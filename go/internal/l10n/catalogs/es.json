@@ -3579,7 +3579,7 @@
     "Session %s returned no response; fresher credentials from profile %s were pushed. Retry the prompt.": "La sesión %s no devolvió respuesta; se enviaron credenciales más recientes del perfil %s. Vuelve a enviar el prompt.",
     "Session %s returned no response; profile %s had no newer credentials to push. The failure is recorded in the transcript.": "La sesión %s no devolvió respuesta; el perfil %s no tenía credenciales más recientes que enviar. El fallo queda registrado en la transcripción.",
     "Session %s was lost because its managed target no longer exists; its record was removed.": "Se perdió la sesión %s porque su destino gestionado ya no existe; se eliminó su registro.",
-    "Session %s was lost because its managed target no longer exists; its record was removed. Its checkout has uncommitted changes, so it was kept at %s.": "Se perdió la sesión %s porque su destino gestionado ya no existe; se eliminó su registro. Su copia de trabajo tiene cambios sin commit, por lo que se conservó en %s.",
+    "Session %s was lost because its managed target no longer exists; its record was removed. Its checkout has uncommitted changes, or commits or stashes in a submodule that are nowhere else, so it was kept at %s.": "Se perdió la sesión %s porque su destino gestionado ya no existe; se eliminó su registro. Su copia de trabajo tiene cambios sin commit, o commits o stashes en un submódulo que no están en ningún otro lugar, por lo que se conservó en %s.",
     "Session %s was lost, but its record could not be removed: %s": "Se perdió la sesión %s, pero no se pudo eliminar su registro: %s",
     "Session %s: %s": "Sesión %s: %s",
     "Session %s: transcript projection failed: %s": "Sesión %s: falló la proyección de la transcripción: %s",

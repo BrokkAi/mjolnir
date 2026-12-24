@@ -2616,14 +2616,127 @@ func managedWorktreeCheckoutIsDirty(executor core.CommandExecutor, worktree *cor
 	if !exists {
 		return false, nil
 	}
-	return checkoutHasUncommittedChanges(executor, worktree.Target, worktree.WorktreeRoot)
+	unsaved, err := checkoutHasUnsavedWork(executor, worktree.Target, worktree.WorktreeRoot)
+	if err != nil || unsaved {
+		return unsaved, err
+	}
+	// The repositories of the worktree's submodules are in the worktree's own
+	// Git directory, which goes with it (#2548). Its own commits and stashes are
+	// in the source repository, which stays.
+	var gitDirs [2]string
+	for i, which := range []string{"--git-dir", "--git-common-dir"} {
+		gitDirs[i], err = managedGitStdout(
+			executor,
+			worktree.Target,
+			worktree.WorktreeRoot,
+			[]string{"rev-parse", "--path-format=absolute", which},
+			"locate the Git directory of "+worktree.WorktreeRoot,
+		)
+		if err != nil {
+			return false, err
+		}
+	}
+	if gitDirs[0] == gitDirs[1] {
+		// Not a linked worktree, so it has no Git directory of its own to lose.
+		return false, nil
+	}
+	return gitDirsHoldUnsavedCommits(executor, worktree.Target,
+		joinOnManagedTarget(worktree.Target, gitDirs[0], "modules"),
+		joinOnManagedTarget(worktree.Target, gitDirs[1], "modules"))
+}
+
+func joinOnManagedTarget(target core.ManagedWorktreeTarget, base, relative string) string {
+	if ssh := targets.ManagedTargetSSH(target); ssh != nil {
+		return core.JoinForSSH(ssh.Os, base, relative)
+	}
+	return core.Join(base, relative)
+}
+
+// Whether a Git directory at `path`, or below it, holds commits or stashes that
+// are nowhere else. Git keeps submodule repositories in a `modules` directory,
+// by submodule name, and one stays there when its submodule is no longer
+// checked out. `source` is where the source repository keeps its own copy, or
+// empty when it has none.
+func gitDirsHoldUnsavedCommits(executor core.CommandExecutor, target core.ManagedWorktreeTarget, path, source string) (bool, error) {
+	names, err := targets.ListPathOnManagedTarget(executor, target, path, "list files in "+path)
+	if err != nil {
+		return false, err
+	}
+	if slices.Contains(names, "HEAD") {
+		unsaved, err := gitDirHoldsUnsavedCommits(executor, target, path, source)
+		if err != nil || unsaved {
+			return unsaved, err
+		}
+		names = []string{"modules"}
+	}
+	for _, name := range names {
+		if name == path || strings.Contains(name, "/") {
+			// `path` is a file or a link. From an SSH host, a path that holds a
+			// newline comes back in parts.
+			continue
+		}
+		sourceBelow := ""
+		if source != "" {
+			sourceBelow = joinOnManagedTarget(target, source, name)
+		}
+		unsaved, err := gitDirsHoldUnsavedCommits(executor, target, joinOnManagedTarget(target, path, name), sourceBelow)
+		if err != nil || unsaved {
+			return unsaved, err
+		}
+	}
+	return false, nil
+}
+
+// A commit is saved when a remote-tracking branch, or the source repository's
+// copy of the submodule, contains it. `--all` lists HEAD too, detached or not,
+// and skips one that has no commit yet. The reflogs find commits that were made
+// here and then left, such as by `git submodule update`, though a branch of the
+// parent can still point to them. They also find commits that only a tag holds.
+// A tag alone proves nothing: many projects publish tags that no branch
+// contains.
+func gitDirHoldsUnsavedCommits(executor core.CommandExecutor, target core.ManagedWorktreeTarget, gitDir, source string) (bool, error) {
+	// `core.worktree` can name a checkout that is gone, which Git refuses.
+	revList := []string{"--git-dir=.", "--work-tree=.", "rev-list"}
+	unsaved, err := managedGitStdout(
+		executor,
+		target,
+		gitDir,
+		append(slices.Clone(revList), "--parents", "--exclude=refs/tags/*", "--all", "--reflog", "--not", "--remotes"),
+		"look for unpushed commits in "+gitDir,
+	)
+	if err != nil || unsaved == "" || source == "" {
+		return unsaved != "", err
+	}
+	var tips []string
+	parents := map[string]bool{}
+	for line := range strings.Lines(unsaved) {
+		commits := strings.Fields(line)
+		tips = append(tips, commits[0])
+		for _, parent := range commits[1:] {
+			parents[parent] = true
+		}
+	}
+	tips = slices.DeleteFunc(tips, func(commit string) bool { return parents[commit] })
+	command := managedGitCommand(
+		core.SshTrafficClassControl,
+		target,
+		source,
+		slices.Concat(revList, []string{"--max-count=1"}, tips, []string{"--not", "--all"}),
+		"look for the same commits in "+source,
+	)
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return false, err
+	}
+	// Git fails when that repository is missing or lacks one of the commits.
+	return output.Status != 0 || len(output.Stdout) != 0, nil
 }
 
 // Git's own status descends into submodules, but a submodule's settings can
 // hide changes, or a failure, in a submodule of its own. So this asks each
 // checkout only about its own files and the commits its submodules are at, and
 // visits every submodule itself (#2410). An error means the answer is unknown.
-func checkoutHasUncommittedChanges(executor core.CommandExecutor, target core.ManagedWorktreeTarget, checkout string) (bool, error) {
+func checkoutHasUnsavedWork(executor core.CommandExecutor, target core.ManagedWorktreeTarget, checkout string) (bool, error) {
 	// Naming the Git directory keeps Git from answering for an outer checkout
 	// when this one's is damaged.
 	status, err := managedGitStdout(
@@ -2652,10 +2765,7 @@ func checkoutHasUncommittedChanges(executor core.CommandExecutor, target core.Ma
 		return false, err
 	}
 	for _, gitlink := range gitlinks {
-		submodule := core.Join(checkout, gitlink)
-		if ssh := targets.ManagedTargetSSH(target); ssh != nil {
-			submodule = core.JoinForSSH(ssh.Os, checkout, gitlink)
-		}
+		submodule := joinOnManagedTarget(target, checkout, gitlink)
 		names, err := targets.ListPathOnManagedTarget(executor, target, submodule, "list files in "+submodule)
 		if err != nil {
 			return false, err
@@ -2669,9 +2779,15 @@ func checkoutHasUncommittedChanges(executor core.CommandExecutor, target core.Ma
 			// checked out.
 			return true, nil
 		}
-		dirty, err := checkoutHasUncommittedChanges(executor, target, submodule)
+		dirty, err := checkoutHasUnsavedWork(executor, target, submodule)
 		if err != nil || dirty {
 			return dirty, err
+		}
+		// A repository added without `git submodule add` keeps its Git directory
+		// in the checkout. For any other submodule, `.git` is a file.
+		unsaved, err := gitDirsHoldUnsavedCommits(executor, target, joinOnManagedTarget(target, submodule, ".git"), "")
+		if err != nil || unsaved {
+			return unsaved, err
 		}
 	}
 	return false, nil

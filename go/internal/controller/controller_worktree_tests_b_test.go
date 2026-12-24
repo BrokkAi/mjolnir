@@ -629,6 +629,167 @@ func hiddenNestedSubmoduleWorkIsNotClean(t *testing.T, target core.ManagedWorktr
 	}
 }
 
+func TestAManagedWorktreeWhoseSubmoduleHoldsTheOnlyCopyOfWorkIsNotClean(t *testing.T) {
+	onlyCopyInASubmoduleIsNotClean(t, core.ManagedWorktreeTargetLocal{})
+}
+
+// Which commits are saved is the same question on every host. These states cover
+// how an SSH host lists Git directories and joins their paths.
+var sshStates = []string{
+	"untouched submodules",
+	"a commit the source repository also has",
+	"a commit in a nested submodule",
+	"a commit in a repository that keeps its Git directory in the checkout",
+}
+
+// Removing a worktree deletes the repositories of its submodules, though Git
+// calls it clean once the parent records the commits they are at (#2548).
+func onlyCopyInASubmoduleIsNotClean(t *testing.T, target core.ManagedWorktreeTarget) {
+	t.Helper()
+	git := func(directory string, args ...string) string {
+		return store.TestGit(directory, append([]string{"-c", "protocol.file.allow=always", "-c", "user.name=Hel Tests", "-c", "user.email=hel@example.invalid"}, args...))
+	}
+	commit := func(directory string) string {
+		git(directory, "commit", "--allow-empty", "-a", "-m", "work")
+		return git(directory, "rev-parse", "HEAD")
+	}
+	stash := func(directory string) {
+		requireNoError(t, os.WriteFile(filepath.Join(directory, "nested/file.txt"), []byte("stashed\n"), 0o666))
+		git(directory, "stash")
+	}
+	// The source repository has "lib/outer" checked out, but not the
+	// submodule "in ner" inside it.
+	type checkouts struct{ upstream, source, worktree, outer, inner string }
+	_, local := target.(core.ManagedWorktreeTargetLocal)
+	for _, test := range []struct {
+		state string
+		keep  bool
+		work  func(at checkouts)
+	}{
+		{"untouched submodules", false, func(checkouts) {}},
+		{"a stash in the worktree itself", false, func(at checkouts) { stash(at.worktree) }},
+		{"a pushed commit", false, func(at checkouts) {
+			commit(at.outer)
+			git(at.outer, "push", "origin", "HEAD:refs/heads/pushed")
+			commit(at.worktree)
+		}},
+		{"a commit the source repository also has", false, func(at checkouts) {
+			commit(at.outer)
+			made := commit(at.outer)
+			commit(at.worktree)
+			git(filepath.Join(at.source, "outer"), "fetch", at.outer, "HEAD")
+			git(filepath.Join(at.source, "outer"), "branch", "kept", made)
+		}},
+		{"an upstream tag that no branch contains", false, func(at checkouts) {
+			git(at.upstream, "checkout", "--detach")
+			commit(at.upstream)
+			git(at.upstream, "tag", "released")
+			git(at.outer, "fetch", "--tags")
+		}},
+		{"a submodule with no remote, at a commit the source repository has", false, func(at checkouts) {
+			git(at.outer, "remote", "remove", "origin")
+		}},
+		{"a submodule that borrows the source repository's Git directory", false, func(at checkouts) {
+			borrowed := filepath.Join(at.source, ".git/modules/lib/outer")
+			commit(filepath.Join(at.source, "outer"))
+			requireNoError(t, os.WriteFile(filepath.Join(at.outer, ".git"), []byte("gitdir: "+filepath.ToSlash(borrowed)+"\n"), 0o666))
+			commit(at.worktree)
+		}},
+		{"a commit the parent records", true, func(at checkouts) {
+			commit(at.outer)
+			commit(at.worktree)
+		}},
+		{"a detached commit with no reflog", true, func(at checkouts) {
+			git(at.outer, "config", "core.logAllRefUpdates", "false")
+			commit(at.outer)
+			commit(at.worktree)
+			git(at.outer, "reflog", "expire", "--expire=now", "--all")
+			if branch := git(at.outer, "branch", "--show-current"); branch != "" {
+				t.Fatalf("the submodule is on branch %s", branch)
+			}
+		}},
+		{"a submodule on a branch with no commit yet", false, func(at checkouts) {
+			git(at.inner, "symbolic-ref", "HEAD", "refs/heads/unborn")
+			git(at.inner, "rm", "-r", "--cached", ".")
+			git(at.worktree, "submodule", "deinit", "--force", "outer")
+		}},
+		{"a commit in a submodule with no remote", true, func(at checkouts) {
+			git(at.outer, "remote", "remove", "origin")
+			commit(at.outer)
+			commit(at.worktree)
+		}},
+		{"a branch that is not checked out", true, func(at checkouts) {
+			git(at.outer, "checkout", "-b", "side")
+			commit(at.outer)
+			git(at.outer, "checkout", "--detach", "HEAD~")
+		}},
+		{"a commit only a tag holds", true, func(at checkouts) {
+			commit(at.outer)
+			git(at.outer, "tag", "mine")
+			git(at.outer, "checkout", "HEAD~")
+		}},
+		{"a stash", true, func(at checkouts) { stash(at.outer) }},
+		{"a commit in a nested submodule", true, func(at checkouts) {
+			commit(at.inner)
+			commit(at.outer)
+			git(at.outer, "push", "origin", "HEAD:refs/heads/pushed")
+			commit(at.worktree)
+		}},
+		{"a stash in a nested submodule", true, func(at checkouts) { stash(at.inner) }},
+		{"a commit only another branch of the parent records", true, func(at checkouts) {
+			commit(at.outer)
+			commit(at.worktree)
+			git(at.worktree, "checkout", "--detach", "HEAD~")
+			git(at.worktree, "submodule", "update")
+		}},
+		{"a commit in a submodule that is no longer checked out", true, func(at checkouts) {
+			commit(at.inner)
+			git(at.worktree, "submodule", "deinit", "--force", "outer")
+		}},
+		{"a commit in a repository that keeps its Git directory in the checkout", true, func(at checkouts) {
+			git(at.worktree, "clone", at.upstream, "vendored")
+			commit(filepath.Join(at.worktree, "vendored"))
+			git(at.worktree, "add", "vendored")
+			commit(at.worktree)
+		}},
+	} {
+		if !local && !slices.Contains(sshStates, test.state) {
+			continue
+		}
+		t.Run(test.state, func(t *testing.T) {
+			if local {
+				t.Parallel()
+			}
+			inner, upstream, repository := CommittedRepository(t), CommittedRepository(t), CommittedRepository(t)
+			git(upstream, "submodule", "add", inner, "in ner")
+			commit(upstream)
+			git(repository, "submodule", "add", "--name", "lib/outer", upstream, "outer")
+			commit(repository)
+			worktree := core.ManagedWorktree{
+				Kind:                   core.ManagedCheckoutKindWorktree,
+				SourceProjectDirectory: repository,
+				SourceRepository:       repository,
+				WorktreeRoot:           filepath.Join(repository, ".mj/worktrees/only"),
+				Branch:                 "mj/only",
+				Target:                 target,
+			}
+			requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, &worktree, nil, primaryCheckoutRequirementClean))
+			git(worktree.WorktreeRoot, "submodule", "update", "--init", "--recursive")
+			outer := filepath.Join(worktree.WorktreeRoot, "outer")
+			test.work(checkouts{upstream, repository, worktree.WorktreeRoot, outer, filepath.Join(outer, "in ner")})
+			if status := git(worktree.WorktreeRoot, "status", "--porcelain", "--ignore-submodules=none"); status != "" {
+				t.Fatalf("Git sees the work itself: %s", status)
+			}
+
+			keep, err := managedWorktreeCheckoutIsDirty(core.ProcessExecutor{}, &worktree)
+			requireNoError(t, err)
+			if keep != test.keep {
+				t.Fatalf("keep = %t, want %t", keep, test.keep)
+			}
+		})
+	}
+}
+
 // A backslash is part of a name on a POSIX host, whatever machine asks (#2410).
 func TestNestedSubmoduleNamesOnAnSSHHostKeepTheirBackslashes(t *testing.T) {
 	oid := strings.Repeat("a", 40)
@@ -643,7 +804,7 @@ func TestNestedSubmoduleNamesOnAnSSHHostKeepTheirBackslashes(t *testing.T) {
 		}
 		return core.CommandOutput{}, nil
 	}}
-	dirty, err := checkoutHasUncommittedChanges(executor, SSHWorktreeTarget(), "/srv/checkout")
+	dirty, err := checkoutHasUnsavedWork(executor, SSHWorktreeTarget(), "/srv/checkout")
 	requireNoError(t, err)
 	if dirty || len(listed) != 2 || !strings.Contains(listed[0], "/srv/checkout/a/b") || !strings.Contains(listed[1], `/srv/checkout/a\b`) {
 		t.Fatalf("dirty = %t, listed %q", dirty, listed)
