@@ -608,28 +608,18 @@ func acpAdditionalDirectories(config *core.WorkerLaunchConfig) []string {
 	return directories
 }
 
-// existingDirectories splits paths into the directories this machine has and
-// the paths it does not. An adapter can refuse a whole session over one
-// additional directory that does not exist (#1939). It fails, naming the
-// path, when one does not answer before ctx ends. The check only reads, so one
-// that is still waiting is left behind and holds up neither the next
-// preparation nor the worker's exit.
-func existingDirectories(ctx context.Context, paths []string, stat func(string) (os.FileInfo, error)) (existing, missing []string, err error) {
-	for _, path := range paths {
-		found, err := fileReadOffRuntime(ctx, "directory check", func() (bool, error) {
-			info, err := stat(path)
-			return err == nil && info.IsDir(), nil
-		})
-		if err != nil {
-			return nil, nil, fmt.Errorf("the writable directory %s did not respond: %w", path, err)
-		}
-		if found {
-			existing = append(existing, path)
-		} else {
-			missing = append(missing, path)
-		}
+// areDirectories is whether this machine has each path as a directory, in the
+// order of paths. It fails, naming the paths, when some do not answer before
+// budget ends.
+func areDirectories(ctx context.Context, budget *preparationStepBudget, paths []string, stat func(string) (os.FileInfo, error)) ([]bool, error) {
+	found, stuckAt, err := allAnswered(readDirectories(ctx, budget, paths, func(_ context.Context, path string, _ func(string)) (bool, error) {
+		info, err := stat(path)
+		return err == nil && info.IsDir(), nil
+	}))
+	if stuckAt != "" {
+		return nil, fmt.Errorf("the writable directory %s did not respond: %w", stuckAt, err)
 	}
-	return existing, missing, nil
+	return found, err
 }
 
 func resolveRelativeWorkerRoot(root string, base string) string {

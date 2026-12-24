@@ -1,0 +1,305 @@
+//go:build !windows
+
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+)
+
+func checkRestartUpload(t *testing.T, mode string, data []byte, dir, root string) {
+	const id = core.LatchRelaySession
+	recovered := strings.HasPrefix(mode, "restart-recovered")
+	lost := strings.HasSuffix(mode, "-lost")
+	ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+	defer cancel()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := func(name string) string { return filepath.Join(dir, name) }
+	read := func(name string) []byte { b, _ := os.ReadFile(path(name)); return b }
+	write := func(name, value string) { t.Helper(); must(os.WriteFile(path(name), []byte(value), 0700)) }
+	write("restart", "")
+	write("scp", "#!/bin/sh\nexit 0\n")
+	write("stand-in", fmt.Sprintf(`#!/bin/sh
+set -eu
+cd "$MJ_TEST_REMOTE"
+[ "${3-}" != --help ] || exit 0
+case "$2" in
+ stop) echo x >>stopped ;;
+ liveness) echo alive ;;
+ build-id) echo '%s' ;;
+ read-launch) if [ -f launch ]; then cat launch;else echo '{}'; fi ;;
+ publish-launch)
+   cat >settings
+   while [ "$1" != --operation-id ]; do shift; done
+   echo '{"operation_id":"'"$2"'","state":"pending","build_id":"%s","revision":1,"boot_inputs":"settings"}' >launch
+   echo published ;;
+ finish-cutover) echo published ;;
+ run) echo x >>started ;;
+ proxy)
+   # The latch relay omits the worker build. The replacement reports the staged build.
+   %s | {
+     IFS= read -r hello
+     printf '%%s\n' "$hello" | sed 's/"relay_version":/"worker_build":"%s","relay_version":/'
+     cat
+   } ;;
+ *) exit 1 ;;
+esac
+`, core.WorkerBuildID(), core.WorkerBuildID(), controller.LatchRelayProxyCommand(filepath.Join(os.Getenv("MJ_DATA_DIR"), "relay")), core.WorkerBuildID()))
+	must(os.Remove(path(root + "/hel")))
+	write(root+"/hel", string(read("stand-in")))
+	t.Setenv(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayProtocolVersion))
+	ctl, channels, handle := controller.CloseCutControllerPlaced(t, ctx, core.SessionStateRunning, false, func(s *core.SessionRecord, config *core.Config) {
+		remote := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "posix.test"}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
+		config.Targets["remote"] = remote
+		s.TargetTemplateID = "remote"
+		s.ProjectDirectory = &dir
+		s.NoProjectMemory = true
+		s.Target = core.TargetLocatorSshBare{Host: "posix.test", Workspace: ".local/share/hel/workspaces/" + id}
+		runtime := core.TargetRuntimeSettingsFromTemplate(remote)
+		s.TargetRuntime = &runtime
+	})
+	controller.WaitUntilTheActorServesAgain(ctx, handle)
+	must(ctl.Config.Save())
+	channels.Updates.Wake.Close()
+	for {
+		if _, ok := channels.Updates.TryRecv(); !ok {
+			break
+		}
+	}
+	state := moveTestRuntime(t, ctl, channels.Control)
+	claim := func() {
+		t.Helper()
+		plan := targets.ContainerUpgradeTestPlan(id)
+		_, err := store.BeginContainerUpgrade(id, plan.OperationID, new(atomic.Bool), plan, nil)
+		must(err)
+	}
+	// A preparation that fails is repeated only if the settings changed meanwhile.
+	ssh, failed := mode == "restart-ssh", mode == "restart-failed"
+	corrected := ssh || mode == "restart-corrected"
+	if corrected || failed {
+		write("break", "")
+	}
+	// Without the session's profile its launch settings cannot be built.
+	unbuildable, broken := mode == "restart-unbuildable", mode == "restart-broken"
+	dropProfile := func() {
+		t.Helper()
+		edited, err := core.ConfigLoad()
+		must(err)
+		delete(edited.Profiles, "codex")
+		must(edited.Save())
+	}
+	if unbuildable {
+		dropProfile()
+	}
+	unprepared := unbuildable || mode == "restart-owned"
+	if mode == "restart-owned" {
+		claim()
+	}
+	var lostMessage string
+	var result lifecycleWatch
+	var acceptance lifecycleAcceptance
+	if recovered {
+		intent, err := store.BeginSessionRestart(id, "recovered", new(atomic.Bool), false)
+		must(err)
+		_, err = state.recoverRestarts(ctx, []store.SessionRestartIntent{intent})
+		must(err)
+		result = withOwner(state, func(owner *runtimeStateOwner) lifecycleWatch { return owner.lifecycle[id].result.Clone() })
+	} else {
+		started, err := state.startRestartSession(ctx, id, false, nil)
+		must(err)
+		result, acceptance = started.result, started.acceptance
+		defer acceptance.Close()
+	}
+	defer result.Close()
+	defer func() {
+		write("teardown", "")
+		write("upload.release", "")
+		write("promote.release", "")
+		pollDaemonTest(t, daemonTestWait, "Restart finish", func() bool { return !fencedLifecycleRunning(state, id) })
+		if t.Failed() {
+			t.Logf("outcome %+v", result.Borrow())
+		}
+	}()
+	wait := func(step string) {
+		t.Helper()
+		pollDaemonTest(t, daemonTestWait, step, func() bool { return len(read(step)) != 0 || result.Borrow() != nil })
+		if len(read(step)) == 0 {
+			t.Fatalf("ended before %s: %+v", step, result.Borrow())
+		}
+	}
+	if !unprepared {
+		wait("upload")
+		gate := state.sessionGate()
+		if labels := gate.ForegroundReservationLabels(id); len(labels) != 0 {
+			t.Fatalf("Restart upload held foreground %v", labels)
+		}
+		waitForUploadWithoutHandoffAdmission(t)
+		// A worker permit retains its admission until its last clone is released.
+		attempt, refusal := gate.TryStart(id, core.BackgroundWorkWorkerObservation)
+		if refusal != nil {
+			t.Fatalf("worker observation refused during upload: %+v", refusal)
+		}
+		permit, err := store.WorkerPermitAcquire(ctx, id, attempt)
+		attempt.Release()
+		must(err)
+		permit.Release()
+		if acceptance != nil && acceptance.Borrow() != nil {
+			t.Fatal("accepted during upload")
+		}
+		if pending, err := store.LoadWorkerRestart(id); err != nil || pending != nil {
+			t.Fatalf("worker start during upload: %+v %v", pending, err)
+		}
+		record, err := store.ReadDurableSessionRecord(id)
+		must(err)
+		switch mode {
+		case "restart-live":
+			refused, err := state.ParkIdleSession(ctx, id, core.IdleParkTerms{})
+			must(err)
+			current, err := store.ReadDurableSessionRecord(id)
+			must(err)
+			if refused != idleParkOtherOperation || current.State != core.SessionStateRunning {
+				t.Fatalf("park = %q state %s", refused, current.State)
+			}
+		case "restart-settings", "restart-corrected":
+			record.NoGithubCredentials = true
+			must(store.SaveSession(record))
+		case "restart-ssh":
+			edited, err := core.ConfigLoad()
+			must(err)
+			remote := edited.Targets["remote"].(core.TargetTemplateSshBare)
+			remote.SSH.ExtraArgs = []string{"-oBatchMode=yes"}
+			edited.Targets["remote"] = remote
+			must(edited.Save())
+		case "restart-broken":
+			dropProfile()
+		case "restart-lost", "restart-recovered-lost":
+			record.State = core.SessionStateLost
+			lostMessage = core.RestartRefusal(id, record.State, record.HasRecoveryCopy()).Message()
+			must(store.SaveSession(record))
+		case "restart-taken":
+			claim()
+		case "restart-cancel":
+			must(state.CancelLifecycleWithIntent(ctx, id))
+		case "restart-handoff":
+			core.UpgradeGate().BeginDraining()
+			must(core.UpgradeGate().WaitForResumableWaiterForTest(ctx))
+			if !core.UpgradeGate().TryClose() {
+				t.Fatal("Restart blocked handoff")
+			}
+		}
+		write("upload.release", "")
+	}
+	success := corrected || mode == "restart-live" || mode == "restart-settings" || mode == "restart-recovered"
+	if success {
+		wait("promote")
+		if acceptance != nil && acceptance.BorrowAndUpdate() == nil {
+			t.Fatal("not accepted before promotion")
+		}
+		write("promote.release", "")
+	}
+	_, err := runtimeStateWaitLifecycleResult(ctx, result)
+	switch {
+	case success:
+		must(err)
+	case lost:
+		if err == nil || !strings.Contains(err.Error(), lostMessage) {
+			t.Fatalf("Lost refusal: %v", err)
+		}
+	case mode == "restart-owned" || mode == "restart-taken":
+		if err == nil || !strings.Contains(err.Error(), "container upgrade") {
+			t.Fatalf("upgrade refusal: %v", err)
+		}
+	case unbuildable || broken:
+		if err == nil || !strings.Contains(err.Error(), "session profile is missing") {
+			t.Fatalf("broken settings: %v", err)
+		}
+	case failed:
+		if err == nil || !strings.Contains(err.Error(), "upload broke") {
+			t.Fatalf("failed preparation: %v", err)
+		}
+	case mode == "restart-handoff":
+		if !isUpgradeHandoffRefusal(err) {
+			t.Fatalf("handoff: %v", err)
+		}
+	case mode == "restart-cancel":
+		if err == nil {
+			t.Fatal("cancelled Restart succeeded")
+		}
+	}
+	if acceptance != nil {
+		pollDaemonTest(t, daemonTestWait, "Restart acceptance closed", func() bool { _, err := acceptance.HasChanged(); return err != nil })
+		if (acceptance.Borrow() != nil) != success {
+			t.Fatal("incorrect acceptance")
+		}
+		gate := state.workspaceResumeGate(core.DefaultWorkspaceID)
+		if _, ok := gate.TryLock(); !ok {
+			t.Fatal("workspace hold retained")
+		}
+		gate.Unlock()
+	}
+	count := func(name string, want int) {
+		t.Helper()
+		if got := bytes.Count(read(name), []byte("x\n")); got != want {
+			t.Errorf("%s count %d want %d", name, got, want)
+		}
+	}
+	if unprepared {
+		count("upload", 0)
+		count("prepare", 0)
+	} else if corrected {
+		count("upload", 2)
+	} else {
+		count("upload", 1)
+	}
+	if success {
+		count("promote", 1)
+		count("stopped", 1)
+		count("started", 1)
+		if !bytes.Equal(read("installed"), data) {
+			t.Fatal("wrong candidate")
+		}
+		launch, err := core.WorkerLaunchConfigRead(path("settings"))
+		must(err)
+		if launch.NoGithubCredentials != (corrected && !ssh || mode == "restart-settings") {
+			t.Fatal("wrong launch settings")
+		}
+	} else {
+		count("promote", 0)
+		count("stopped", 0)
+		count("started", 0)
+	}
+	if corrected || mode == "restart-settings" {
+		count("prepare", 2)
+	} else if !unprepared {
+		count("prepare", 1)
+	}
+	staged, err := filepath.Glob(path(root + "/hel.prepared-*"))
+	must(err)
+	if len(staged) != 0 {
+		t.Fatalf("left staged %v", staged)
+	}
+	if pending, err := store.LoadWorkerRestart(id); err != nil || pending != nil {
+		t.Fatalf("worker intent left: %+v %v", pending, err)
+	}
+	if mode != "restart-owned" && mode != "restart-taken" && !(lost && recovered) {
+		if pending, err := store.LoadSessionRestart(id); err != nil || pending != nil {
+			t.Fatalf("Restart intent left: %+v %v", pending, err)
+		}
+	}
+}

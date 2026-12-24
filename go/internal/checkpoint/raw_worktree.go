@@ -5,7 +5,7 @@ package checkpoint
 // conversion: core.autocrlf, core.eol, and the text, eol, ident, filter and
 // working-tree-encoding attributes, which .git/info/attributes can set where
 // no command-line option overrides it. So `git stash create` or `git diff`
-// captures a dirty file converted, and `git stash apply` or `git apply`
+// captures a dirty file converted, and `git read-tree -u` or `git apply`
 // converts it again on the way back: with core.autocrlf=true (Git for
 // Windows' default) an LF file returns with CRLF, and with input a CRLF file
 // returns with LF.

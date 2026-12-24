@@ -119,7 +119,7 @@ To see it working, use an isolated test instance named `snapshot-test`:
 
 - Decision: working state is captured with Git's own stash commands.
   - `git stash create` captures staged and unstaged tracked changes as a commit, without touching the working tree or the stash list.
-  - `git stash apply --index <commit>` restores the changes onto the saved HEAD.
+  - `git stash apply --index <commit>` restores the changes onto the saved HEAD. (Superseded 2026-12-24 by `git read-tree`; see the end of this log.)
   - `git stash store` rebuilds the stash list.
 
   Rationale: no custom patch format. Applying onto the exact HEAD the commit was made from cannot conflict.
@@ -302,6 +302,9 @@ To see it working, use an isolated test instance named `snapshot-test`:
 - Decision (2026-11-21, raw sessions slice): raw Git checkouts capture `CheckpointRepositoryCapture::OriginDeltaRaw` directly under the relay checkpoint barrier (gated on relay protocol 78, falling back to `MetadataOnly` on older workers until the worker-upgrade slice lands), without running managed-clone quiescence (`OriginDeltaSuspend` / open-file check).
   Rationale: raw checkouts are never deleted on suspend, never abort operations or require untracked consent, and pack what one ref read returns (Cut 7 & Cut 8). Capturing under the relay barrier works identically on local bare and SSH bare targets without extra worker restarts.
   Date/Author: 2026-11-21, implementer.
+- Decision (2026-12-24, #2437): restore no longer runs `git stash apply --index <work>`. It runs `git read-tree --reset -u --no-recurse-submodules <work>` for the files and `git read-tree --reset <work>^2` for the index. Capture still uses `git stash create`.
+  Rationale: HEAD is already the commit the working state was made from, so both trees are known and there is nothing to merge. `git stash apply --index` makes a patch of the staged changes, which leaves out a submodule marked `ignore = all`; when that was the only staged change, `git apply` refused the empty patch and the restore failed. It also refused an unstaged edit to a committed CRLF file under `eol=crlf`, which Git reports as modified straight after checkout. `--reset -u` can overwrite an untracked file, as the `git reset --hard` before it can, so restore must keep running only in a checkout Mjolnir made for that restore.
+  Date/Author: 2026-12-24, implementer.
 
 ## Outcomes & Retrospective
 
@@ -936,7 +939,8 @@ The Git commands at the heart of capture and restore, shown for one managed chec
     git update-ref refs/heads/feature <head-commit>
     git stash store -m keepme <stash-entry-commit>
     git symbolic-ref HEAD refs/heads/feature && git reset --hard <head-commit>
-    git stash apply --index <work>
+    git read-tree --reset -u --no-recurse-submodules <work>   # files
+    git read-tree --reset <work>^2                 # index
     git rev-list --objects --missing=print <every saved tip> | grep '^?' && exit 1   # full graph present
     git submodule update --init -- <recorded paths>   # failure is a notice
     git worktree repair <nested paths>             # after the staging rename

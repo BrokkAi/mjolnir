@@ -451,6 +451,11 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 	// than this belongs to a checkpoint that no longer runs.
 	started := time.Now()
 	defer startupWork.Release()
+	// Before this daemon can retire a clone, so all of these are an earlier one's.
+	inheritedTreeRemovals, err := store.ListPendingTreeRemovals()
+	if err != nil {
+		return fmt.Errorf("list pending tree removals: %w", err)
+	}
 	// Freeze worker sources before any session can be created or upgraded.
 	// Copying binaries belongs on a blocking task, never the runtime event loop.
 	if _, err := blockingTask(ctx, "worker source snapshot task failed", func() (struct{}, error) {
@@ -1275,6 +1280,8 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 	mailboxTask := resultTask(func() error { return mailboxDeliveryRun(ctx, state, managerControl, cancellation) })
 	githubWatchTask := resultTask(func() error { return githubwatch.Run(cancellation, state) })
 	alertTask := resultTask(func() error { return runAlerts(ctx, state, cancellation) })
+	// Never join at shutdown. A partly removed tree remains recorded for startup.
+	treeRemovals := resultTask(func() error { return state.runTreeRemovals(cancellation, inheritedTreeRemovals, removeRetiredTree) })
 	activityTask := resultTask(func() error { return runActivityFeedTracker(ctx, state, cancellation) })
 	var activityOutcome async.Result[struct{}]
 	activityCollected := false
@@ -1447,6 +1454,10 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 				return supervise("loopback HTTP API", apiTask, &apiOutcome, &apiCollected)
 			case <-autoAFK.Done():
 				return supervise("auto AFK service", autoAFK, &autoAFKOutcome, &autoAFKCollected)
+			case <-treeRemovals.Done():
+				var result async.Result[struct{}]
+				err := superviseService(ctx, treeRemovals, &result, cancellation, "tree removal service")
+				return errors.Join(err, result.Err)
 			case <-activityTask.Done():
 				return supervise("Activity service", activityTask, &activityOutcome, &activityCollected)
 			case <-workCompleteTask.Done():
