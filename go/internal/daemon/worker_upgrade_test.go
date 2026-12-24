@@ -5,6 +5,7 @@ package daemon
 import (
 	"database/sql"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -350,6 +351,9 @@ func TestAPanickingAttemptBacksOffAndGivesUpItsSession(t *testing.T) {
 	})
 }
 
+// A configuration file that cannot be read must not keep the failure from
+// being recorded either.
+//
 // Hard-won: #1499: a harness failure was settled on the serving loop, without handoff admission or a revision check.
 func TestHarnessFailureSettlementHoldsHandoffAdmissionAndRespectsTheRevision(t *testing.T) {
 	if !startupPromptTestStore(t) {
@@ -364,6 +368,9 @@ func TestHarnessFailureSettlementHoldsHandoffAdmissionAndRespectsTheRevision(t *
 		t.Fatal(err)
 	}
 	state := testRuntimeState(t)
+	if err := os.WriteFile(core.ConfigPath(), []byte("not a [configuration"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	observe := func(updatedAt string) {
 		withOwner(state, func(owner *runtimeStateOwner) struct{} {
 			observed := session
