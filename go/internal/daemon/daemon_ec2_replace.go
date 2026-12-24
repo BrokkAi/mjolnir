@@ -25,7 +25,8 @@ const ec2ReplacementUnreachableDebounce = 30 * time.Second
 type ec2ReplacementServiceConfig struct {
 	keepS3CleanupFunc                                        func(context.Context, string, *core.RecoveryGate, core.CommandExecutor) (bool, error)
 	recordsRoot, configPath                                  string
-	debounce                                                 time.Duration
+	debounce, preprovisionNoticeTimeout                      time.Duration
+	preprovisionConfirmPollInterval                          time.Duration
 	imdsExecutorFactory                                      func(context.Context) core.CommandExecutor
 	triggerLiveSync                                          func(context.Context, string, string) bool
 	imdsRetryDelay, imdsFlushInterval, imdsFallbackWakeDelay time.Duration
@@ -53,6 +54,9 @@ type ec2ReplacementService struct {
 	retryAttempts       map[string]int
 	imdsWatchers        map[ec2ImdsWatcherKey]*ec2ImdsWatcher
 	interruptionNoticed map[string]struct{}
+	preprovisionNoticed map[string]bool
+	lastNoticeDetail    map[string]string
+	abortedNoticeDetail map[string]string
 	interruptionAt      map[string]time.Time
 }
 
@@ -67,6 +71,16 @@ func newEc2ReplacementServiceWithConfig(r *RuntimeState, parent context.Context,
 	}
 	if c.configPath == "" {
 		c.configPath = core.ConfigPath()
+	}
+	if c.nowFunc == nil {
+		c.nowFunc = time.Now
+	}
+	if c.preprovisionConfirmPollInterval == 0 {
+		c.preprovisionConfirmPollInterval = 15 * time.Second
+	}
+	if c.preprovisionNoticeTimeout == 0 {
+		// Allow the two-minute Spot warning window plus shutdown and API propagation.
+		c.preprovisionNoticeTimeout = 5 * time.Minute
 	}
 	if c.debounce == 0 {
 		c.debounce = ec2ReplacementUnreachableDebounce
@@ -106,7 +120,7 @@ func newEc2ReplacementServiceWithConfig(r *RuntimeState, parent context.Context,
 		}
 	}
 	ctx, cancel := context.WithCancel(parent)
-	s := &ec2ReplacementService{state: r, cfg: c, ctx: ctx, cancel: cancel, suppressed: map[string]struct{}{}, retryAttempts: map[string]int{}, imdsWatchers: map[ec2ImdsWatcherKey]*ec2ImdsWatcher{}, interruptionNoticed: map[string]struct{}{}, interruptionAt: map[string]time.Time{}}
+	s := &ec2ReplacementService{state: r, cfg: c, ctx: ctx, cancel: cancel, suppressed: map[string]struct{}{}, retryAttempts: map[string]int{}, imdsWatchers: map[ec2ImdsWatcherKey]*ec2ImdsWatcher{}, interruptionNoticed: map[string]struct{}{}, preprovisionNoticed: map[string]bool{}, lastNoticeDetail: map[string]string{}, abortedNoticeDetail: map[string]string{}, interruptionAt: map[string]time.Time{}}
 	s.wakes = newEc2ReplacementWakes(ctx, c.debounce, s.runTarget)
 	if r != nil && r.ec2ImdsReconcile != nil && c.imdsExecutorFactory != nil {
 		s.wg.Add(1)
@@ -158,7 +172,7 @@ func (s *ec2ReplacementService) notifySpotHint(n string) {
 }
 func (s *ec2ReplacementService) emitNotice(m string) { s.cfg.notify(m) }
 func (s *ec2ReplacementService) claimEIPDeps() ec2ClaimEIPDeps {
-	return ec2ClaimEIPDeps{recordsRoot: s.cfg.recordsRoot, configPath: s.cfg.configPath, cloudFactory: s.cfg.cloudFactory, executorFactory: s.cfg.executorFactory, isAttached: s.cfg.isAttached, newID: s.cfg.newID, nowFunc: s.cfg.nowFunc, notify: s.emitNotice, scheduleRecheck: s.wakes.schedule, isSuppressed: func(op string) bool { s.mu.Lock(); defer s.mu.Unlock(); _, ok := s.suppressed[op]; return ok }, suppress: func(op string) { s.mu.Lock(); defer s.mu.Unlock(); s.suppressed[op] = struct{}{} }}
+	return ec2ClaimEIPDeps{preprovisionNoticed: s.hasPreprovisionNotice, recordsRoot: s.cfg.recordsRoot, configPath: s.cfg.configPath, cloudFactory: s.cfg.cloudFactory, executorFactory: s.cfg.executorFactory, isAttached: s.cfg.isAttached, newID: s.cfg.newID, nowFunc: s.cfg.nowFunc, notify: s.emitNotice, scheduleRecheck: s.wakes.schedule, isSuppressed: func(op string) bool { s.mu.Lock(); defer s.mu.Unlock(); _, ok := s.suppressed[op]; return ok }, suppress: func(op string) { s.mu.Lock(); defer s.mu.Unlock(); s.suppressed[op] = struct{}{} }}
 }
 func (s *ec2ReplacementService) prestage(ctx context.Context, row core.Ec2HostReplacementRecord) {
 	s.wg.Add(1)
@@ -236,6 +250,20 @@ func (s *ec2ReplacementService) runTarget(ctx context.Context, name string, hint
 		s.scheduleRetry(ctx, name, hint)
 		return
 	}
+	if row != nil && row.PausedBeforeFencing() {
+		next, handled, e := s.recheckPausedStandby(ctx, *row)
+		if e != nil {
+			s.logError(ctx, name, e)
+			s.scheduleRetry(ctx, name, hint)
+			return
+		}
+		if handled {
+			if next.Phase != core.Ec2ReplacementPhaseFencing {
+				return
+			}
+			row = &next
+		}
+	}
 	if row == nil || !row.Phase.IsInFlight() {
 		res, e := claimEc2HostReplacement(ctx, s.state, name, hint, s.claimEIPDeps())
 		if e != nil {
@@ -249,8 +277,18 @@ func (s *ec2ReplacementService) runTarget(ctx context.Context, name string, hint
 		}
 		row = &res.Row
 	}
-	s.stopImdsWatcherForOperation(name, row.OldOperation)
-	defer s.scheduleInFlightRetry(ctx, name)
+	if row.Phase != core.Ec2ReplacementPhasePreprovisioning {
+		s.stopImdsWatcherForOperation(name, row.OldOperation)
+	}
+	defer func() {
+		if err == nil && row != nil && row.Phase == core.Ec2ReplacementPhasePreprovisioning && ctx.Err() == nil && !core.UpgradeIsDraining() {
+			s.wakes.scheduleRetry(name, s.cfg.preprovisionConfirmPollInterval, false)
+		} else if err != nil && row != nil && row.PausedBeforeFencing() {
+			s.scheduleRetry(ctx, name, false)
+		} else {
+			s.scheduleInFlightRetry(ctx, name)
+		}
+	}()
 	cloud := func(ctx context.Context, r core.Ec2HostReplacementRecord) *controller.Ec2Cloud {
 		return s.cfg.cloudFactory(ctx, r.Region, r.AwsProfile)
 	}
@@ -264,6 +302,12 @@ func (s *ec2ReplacementService) runTarget(ctx context.Context, name string, hint
 		var next core.Ec2HostReplacementRecord
 		var cont bool
 		switch row.Phase {
+		case core.Ec2ReplacementPhasePreprovisioning:
+			next, cont, err = s.runEc2ReplacementPreprovisionPhase(ctx, *row, pd)
+			if next.ReplacementID == row.ReplacementID && next.Phase != prevPhase {
+				s.finishPreprovisionNotice(name, row.OldOperation, next.Phase)
+				row = &next
+			}
 		case core.Ec2ReplacementPhaseFencing:
 			next, cont, err = runEc2ReplacementFencingPhase(ctx, s.state, *row, ec2FencingDeps{recordsRoot: s.cfg.recordsRoot, nowFunc: s.cfg.nowFunc, notify: s.emitNotice})
 		case core.Ec2ReplacementPhaseReleasingOldEIP:
@@ -353,7 +397,15 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 	for _, r := range rows {
 		toWake[r.TargetName] = struct{}{}
 		owned[r.OldOperation] = struct{}{}
-		replacingOldOps[r.OldOperation] = struct{}{}
+		if r.Phase == core.Ec2ReplacementPhasePreprovisioning && !ec2PreprovisionFenced(r) {
+			s.mu.Lock()
+			s.interruptionNoticed[r.OldOperation] = struct{}{}
+			s.interruptionAt[r.OldOperation], _ = time.Parse(time.RFC3339Nano, r.StartedAt)
+			s.preprovisionNoticed[r.OldOperation] = true
+			s.mu.Unlock()
+		} else {
+			replacingOldOps[r.OldOperation] = struct{}{}
+		}
 		if r.CurrentAttemptOperation != nil {
 			owned[*r.CurrentAttemptOperation] = struct{}{}
 		}
@@ -400,6 +452,9 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 		return err
 	}
 	for _, row := range attention {
+		if configured[row.OldOperation] == row.TargetName && row.PausedBeforeFencing() {
+			toWake[row.TargetName] = struct{}{}
+		}
 		if row.LastError == nil || *row.LastError == "" {
 			continue
 		}
@@ -433,7 +488,7 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 			if e != nil {
 				return e
 			}
-			if existing == nil || existing.OldOperation != rec.Operation {
+			if existing == nil || existing.OldOperation != rec.Operation || existing.Phase == core.Ec2ReplacementPhasePreprovisionAborted {
 				toWake[name] = struct{}{}
 			}
 		}

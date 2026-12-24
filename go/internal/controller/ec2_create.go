@@ -853,6 +853,8 @@ func ec2DiscoverControllerCIDR(ctx context.Context) (string, error) {
 	return address.String() + "/32", nil
 }
 
+var ErrEc2ProvisionEipDeferred = errors.New("EC2 elastic IP allocation deferred until old host EIP is released")
+
 // ErrEc2ProvisionPostLaunch identifies a failure on a confirmed instance that
 // is safe for the replacement supervisor to clean up.
 var ErrEc2ProvisionPostLaunch = errors.New("EC2 host provisioning failed after launch")
@@ -873,6 +875,7 @@ var ErrEc2ProvisionUncertainEmpty = errors.New("EC2 provisioning outcome is unce
 
 // Ec2ProvisionPlacementOptions describes one durable placement attempt.
 type Ec2ProvisionPlacementOptions struct {
+	DeferEipOnLimit                                  bool
 	KeepS3                                           *bool
 	KeepBucket                                       *string
 	OperationID, TargetName, Region, ExpectedAccount string
@@ -1039,6 +1042,10 @@ func Ec2ProvisionPlacementLocked(ctx context.Context, root string, cloud *Ec2Clo
 	spec := opts.LaunchSpec
 	args := ec2ProvisionArgs{runtime: spec.Runtime, cpus: &spec.CPUs, memoryGiB: &spec.MemoryGiB, diskGiB: &spec.DiskGiB, mbxRemote: opts.MbxRemote, mbxRemoteRegion: opts.MbxRemoteRegion, subnet: spec.Subnet, sshCIDR: spec.SSHCIDR, spotMaxPrice: spec.SpotMaxPrice, diskMbps: spec.DiskMbps, diskIops: spec.DiskIops, zfsCache: spec.ZFSCache, spot: opts.Spot, mbxRemoteEnabled: opts.MbxRemoteEnabled, progress: opts.Progress}
 	_, err = ec2ProvisionBody(ctx, &args, ec2ProvisionPlacement{instanceType: opts.InstanceType, zone: opts.Zone}, cloud, executor, record, root, identity, opts.Lookups)
+	// AllocateAddress persists a cleared pending flag only on definitive rejection.
+	if opts.DeferEipOnLimit && record.InstanceID != nil && record.EipAllocationID == nil && !record.EipAllocationPending && errors.Is(err, ErrEc2ProvisionPostLaunch) && isEc2AddressLimitExceeded(err) {
+		return *record, ErrEc2ProvisionEipDeferred
+	}
 	if err != nil && record.InstanceID == nil && (IsEc2PlacementRefusal(err) || Ec2DefinitiveLaunchRejection(err)) {
 		record.LaunchUncertain = false
 		if saveErr := record.Save(root); saveErr != nil {
