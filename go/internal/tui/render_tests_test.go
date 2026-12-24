@@ -3131,6 +3131,7 @@ func TestEnterOnACpuReportSubagentOpensItsParentViewAndConversation(t *testing.T
 
 func TestDoubleClickOnACpuReportSubagentOpensItsParentView(t *testing.T) {
 	dashboard, parent := dashboardWithSubagents([]string{"kid-a"})
+	advance := stopClickClock(dashboard)
 	dashboard.DispatchCommand(CommandIdSessionCpuReport)
 	first := drawn(dashboard, 120, 35)
 	childRow := point(first, "kid-a")
@@ -3140,6 +3141,7 @@ func TestDoubleClickOnACpuReportSubagentOpensItsParentView(t *testing.T) {
 		t.Fatalf("selected %v", dialog.selectedSessionID)
 	}
 	drawn(dashboard, 120, 35)
+	advance(chat.DoubleClickInterval)
 
 	renderRequireAction(t, clickCPUReport(dashboard, childRow), DashboardActionOpen{SessionID: "kid-a"})
 	renderRequireSubagentParent(t, dashboard, parent)

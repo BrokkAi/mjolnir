@@ -1599,6 +1599,7 @@ func sessionRowArea(t *testing.T, dashboard *DashboardState, index int) uv.Recta
 
 func TestClicksOnDifferentRowsDoNotCountAsADoubleClick(t *testing.T) {
 	dashboard := dashboardWithConversations(3)
+	stopClickClock(dashboard)
 	terminal := newRatatuiTestTerminal(120, 40)
 	terminal.draw(func(frame *chat.Frame) { renderDashboardForTest(frame, dashboard) })
 

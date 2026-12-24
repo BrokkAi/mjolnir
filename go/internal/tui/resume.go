@@ -2744,7 +2744,7 @@ func (d *DashboardState) handleResumeDialogEvent(event tea.Msg) DashboardAction 
 			}
 		}
 	}
-	result := dialog.form.Handle(event)
+	result := dialog.form.HandleAt(event, d.now())
 	d.lastEventConsumed = result.Consumed
 	switch interaction := result.Action.(type) {
 	case chat.InteractionCancel[ResumeFocus]:

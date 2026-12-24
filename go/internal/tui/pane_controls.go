@@ -357,7 +357,7 @@ func (d *DashboardState) handlePaneMenuEvent(event tea.Msg) DashboardAction {
 	}
 	var interaction chat.Interaction[int]
 	if direct < 0 {
-		interaction = menu.form.Handle(event).Action
+		interaction = menu.form.HandleAt(event, d.now()).Action
 	}
 	if _, cancel := interaction.(chat.InteractionCancel[int]); cancel {
 		d.paneMenu = nil
