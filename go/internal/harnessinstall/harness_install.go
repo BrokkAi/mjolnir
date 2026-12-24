@@ -20,6 +20,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -554,7 +555,7 @@ func antigravityMatchesPin(ctx context.Context, program string, environment map[
 	probeEnvironment := maps2Clone(environment)
 	probeEnvironment["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
 	command.Env = harnessEnvironmentList(probeEnvironment)
-	output, err := core.Capture(ctx, command)
+	output, err := core.CaptureUntilOwnerExits(ctx, command, math.MaxInt)
 	if err != nil {
 		return false, fmt.Errorf("check target agy version: %w", err)
 	}
@@ -822,12 +823,11 @@ func compatibleBridge(ctx context.Context, harness core.HarnessKind, bridge core
 	}
 	probe.Dir = cwd
 	probe.Env = harnessEnvironmentList(environment)
-	spawned := false
-	output, err := core.RunBoundedObserved(ctx, probe, 64*1024, harnessCommandTimeout, func(int) { spawned = true })
+	output, err := captureInstallCommand(ctx, probe, 64*1024, harnessCommandTimeout)
 	if err != nil {
 		err = fmt.Errorf("check installed %s bridge version at %s in working directory %s: %w",
 			harness.DisplayName(), selected, cwd, err)
-		if policy == core.HarnessRuntimePolicyAmbient && !spawned && isNotFound(err) {
+		if policy == core.HarnessRuntimePolicyAmbient && isNotFound(err) {
 			slog.Info("target bridge could not start", "error", err.Error())
 			return false, nil
 		}
@@ -1443,7 +1443,9 @@ func lockFile(ctx context.Context, file *os.File, shared bool, purpose string) (
 
 // removeAbandonedStaging deletes the staging and set-aside directories
 // earlier installers and repairs left in harnessRoot. The caller holds the
-// install lock, so no installer is still writing into them. A directory that
+// install lock, so no installer is still writing into them, except the last
+// command of one that just crashed, which its guard is stopping
+// (captureInstallCommand). A directory that
 // will not go is reported and retried by the next resolution; it must not
 // block a launch, because nothing but this sweep ever looks at it.
 func removeAbandonedStaging(harnessRoot string) error {
@@ -1786,7 +1788,7 @@ func verifyInstallScriptsRan(ctx context.Context, staging string, harness core.H
 		return err
 	}
 	command.Dir = staging
-	output, err := core.RunBounded(ctx, command, 1024*1024, harnessCommandTimeout)
+	output, err := captureInstallCommand(ctx, command, 1024*1024, harnessCommandTimeout)
 	if err != nil {
 		return fmt.Errorf("read managed harness install-script status: %w", err)
 	}
@@ -3109,7 +3111,7 @@ func boundedEnvOutput(ctx context.Context, program string, args []string, enviro
 // boundedCommandOutput is boundedEnvOutput for a command the caller built,
 // such as one that runs in a fixed working directory.
 func boundedCommandOutput(ctx context.Context, command *exec.Cmd) (*core.ProcessOutput, error) {
-	output, err := core.RunBounded(ctx, command, 64*1024, harnessCommandTimeout)
+	output, err := captureInstallCommand(ctx, command, 64*1024, harnessCommandTimeout)
 	if err != nil {
 		return nil, fmt.Errorf("probe Node.js runtime: %w", err)
 	}
@@ -3713,10 +3715,32 @@ func downloadVerifiedFirstAsync(ctx context.Context, urls []string, destination,
 	return fmt.Errorf("could not download a verified managed runtime from any configured source: %s", strings.Join(failures, "; "))
 }
 
+// captureInstallCommand runs a command of an installation or a version probe.
+// The command ends with this process, however this process ends (#2350): a
+// crash releases the install lock, and the next installer deletes this one's
+// staging directory. Cancelling ctx or its preparation stops the command too,
+// and so does more than maxBytes on stdout or stderr.
+func captureInstallCommand(ctx context.Context, command *exec.Cmd, maxBytes int, timeout time.Duration) (core.ProcessOutput, error) {
+	preparation := core.PreparationCancellation(ctx)
+	if preparation.Err() != nil {
+		return core.ProcessOutput{}, core.PreparationCancelled{}
+	}
+	bounded, stop := context.WithTimeoutCause(ctx, timeout, errors.New("subprocess timed out"))
+	defer stop()
+	running, cancel := context.WithCancelCause(bounded)
+	defer cancel(nil)
+	defer context.AfterFunc(preparation, func() { cancel(core.PreparationCancelled{}) })()
+	output, err := core.CaptureUntilOwnerExits(running, command, maxBytes)
+	if err != nil && running.Err() != nil {
+		err = context.Cause(running)
+	}
+	return output, err
+}
+
 // runBoundedCommandChecked runs a prepared command with Rust's
 // run_bounded_checked bounds and failure text.
 func runBoundedCommandChecked(ctx context.Context, command *exec.Cmd, operation string, timeout time.Duration) error {
-	output, err := core.RunBounded(ctx, command, 4*1024*1024, timeout)
+	output, err := captureInstallCommand(ctx, command, 4*1024*1024, timeout)
 	if err != nil {
 		return fmt.Errorf("%s: %w", operation, err)
 	}
