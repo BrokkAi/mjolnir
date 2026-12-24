@@ -269,7 +269,7 @@ func nitroRunArgs(template *core.TargetsContainerTemplate, name string, sessionI
 		}
 	}
 	args = append(args, template.Image)
-	args = append(args, "sh", "-c", keepaliveScript)
+	args = append(args, "sh", "-c", KeepaliveScript)
 	return args, nil
 }
 
