@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -692,9 +693,11 @@ func TestSourceStopRecoveryRestoresRunningWithoutDaemonRestart(t *testing.T) {
 	})
 }
 
-// The target of a parked session's Move does not answer when a daemon recovers
-// the Move, and answers later. The Move owns that start, so the same daemon has
-// to settle it, on its own or when a person cancels the Move.
+// The first attempt of a daemon to settle the start of a parked session's Move
+// fails, and a later one can succeed. The Move owns that start, so the same
+// daemon has to settle it, on its own or when a person cancels the Move. The
+// target may not answer, or the attempt may end in an error, at startup or in
+// the Move itself, before it looks at the target.
 //
 // Hard-won: #2280: nothing retried the start of a parked Move whose target did not answer, until the next daemon.
 func TestUnsettledParkedMoveReturnsToItsSourceWithoutDaemonRestart(t *testing.T) {
@@ -702,7 +705,7 @@ func TestUnsettledParkedMoveReturnsToItsSourceWithoutDaemonRestart(t *testing.T)
 	mode, isChild := os.LookupEnv(modeKey)
 	if !isChild {
 		for _, placement := range fencedPlacements() {
-			for _, mode := range []string{"automatic", "cancel"} {
+			for _, mode := range []string{"automatic", "cancel", "recovery-error", "move-error"} {
 				runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(fencedRecoveryModule, t.Name())).
 					Env(modeKey, mode).
 					Env(fencedPlacementKey, string(placement)).
@@ -759,7 +762,7 @@ esac
 		&store.WorkerRestartIntent{OperationID: owner.OperationID(), Target: source.Target}, &destination, nil))
 	owner.Release()
 
-	if mode == "automatic" {
+	if mode != "cancel" {
 		// An uncancelled Move would run once more, which needs a real worker.
 		fencedMustNoError(t, "cancel the Move under the earlier daemon", store.RequestMoveCancellation(id))
 	}
@@ -767,8 +770,31 @@ esac
 	loaded.State, err = store.LoadState()
 	fencedMustNoError(t, "load the state", err)
 	state := moveTestRuntime(t, loaded, channels.Control)
-	_, err = state.recoverMoves(t.Context(), []core.MoveOperation{operation}, map[string]struct{}{}, map[string]struct{}{})
-	fencedMustNoError(t, "recover the Move", err)
+	fails := mode == "recovery-error" || mode == "move-error"
+	var failedLoads atomic.Int32
+	if fails {
+		fencedMustNoError(t, "make the journal readable", os.Remove(unreadable))
+		load := state.controllerLoader
+		state.controllerLoader = func() (controller.Controller, error) {
+			if failedLoads.CompareAndSwap(0, 1) {
+				return controller.Controller{}, errors.New("injected controller load failure")
+			}
+			return load()
+		}
+	}
+	if mode == "move-error" {
+		request := core.MoveSessionRequest{Preparation: core.MovePreparation{
+			OperationID: operation.OperationID, Selection: operation.Selection, InPlace: true,
+		}}
+		started, err := state.admitMoveSession(t.Context(), request, nil, nil)
+		fencedMustNoError(t, "start the Move", err)
+		if _, err := runtimeStateWaitLifecycleResult(t.Context(), started.result); err == nil {
+			t.Fatal("the Move did not fail")
+		}
+	} else {
+		_, err = state.recoverMoves(t.Context(), []core.MoveOperation{operation}, map[string]struct{}{}, map[string]struct{}{})
+		fencedMustNoError(t, "recover the Move", err)
+	}
 	settled := func(what string, done func(*core.SessionRecord, *core.MoveOperation) bool) {
 		t.Helper()
 		deadline := time.Now().Add(30 * time.Second)
@@ -789,16 +815,18 @@ esac
 			time.Sleep(20 * time.Millisecond)
 		}
 	}
-	settled("the first recovery did not leave the start pending", func(record *core.SessionRecord, current *core.MoveOperation) bool {
-		return current.Error != nil && current.IsActive() && record.State == core.SessionStateRunning
-	})
-	owned, err := store.ParkedMoveOwnsBoot(id)
-	fencedMustNoError(t, "read who owns the start", err)
-	if !owned {
-		t.Fatal("the unreadable journal cost the Move its start")
-	}
+	if !fails {
+		settled("the first recovery did not leave the start pending", func(record *core.SessionRecord, current *core.MoveOperation) bool {
+			return current.Error != nil && current.IsActive() && record.State == core.SessionStateRunning
+		})
+		owned, err := store.ParkedMoveOwnsBoot(id)
+		fencedMustNoError(t, "read who owns the start", err)
+		if !owned {
+			t.Fatal("the unreadable journal cost the Move its start")
+		}
 
-	fencedMustNoError(t, "make the journal readable", os.Remove(unreadable))
+		fencedMustNoError(t, "make the journal readable", os.Remove(unreadable))
+	}
 	if mode == "cancel" {
 		outcome, err := state.cancelMoveLifecycle(t.Context(), id, &operation.OperationID)
 		fencedMustNoError(t, "cancel the Move", err)
@@ -809,6 +837,9 @@ esac
 	settled("the live daemon did not settle the start", func(record *core.SessionRecord, current *core.MoveOperation) bool {
 		return record.State == core.SessionStateParked && record.LastProfile == source.LastProfile && current.Phase == core.MovePhaseCancelled
 	})
+	if fails && failedLoads.Load() != 1 {
+		t.Fatal("no attempt failed to load the controller")
+	}
 }
 
 // One automatic attempt per fresh connection. The same generation does not

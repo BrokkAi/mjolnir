@@ -641,6 +641,9 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 		}()
 		if err != nil {
 			state.tellLiveParentAboutStoppedSubagents(ctx, sessionID)
+			// The error does not say how far the Move got. The retry reads
+			// that from the store, and ends if nothing is left to settle.
+			state.armMoveRetry(sessionID, operationID, true)
 			return nil, err
 		}
 		if outcome.Outcome == "interrupted" {
@@ -916,6 +919,8 @@ func (r *RuntimeState) recoverMoves(ctx context.Context, operations []core.MoveO
 			outcome, err := runtimeStateWaitLifecycleResult(context.Background(), result)
 			if err != nil {
 				state.pushNoticef(id, "Move recovery failed: %s", errorChainText(err))
+				// The Move may still own work that only its recovery settles.
+				state.armMoveRetry(id, moveOperationID, true)
 			} else if moved, isMove := outcome.(daemonLifecycleResultMove); isMove {
 				switch {
 				case moved.value.Outcome == "interrupted":
