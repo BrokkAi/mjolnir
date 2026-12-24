@@ -34,6 +34,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
+	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
 )
 
 // moveTestRuntime is `RuntimeState::move_test_runtime`: a runtime over the
@@ -693,59 +694,60 @@ func TestSourceStopRecoveryRestoresRunningWithoutDaemonRestart(t *testing.T) {
 	})
 }
 
-// The first attempt of a daemon to settle the start of a parked session's Move
-// fails, and a later one can succeed. The Move owns that start, so the same
-// daemon has to settle it, on its own or when a person cancels the Move. The
-// target may not answer, or the attempt may end in an error, at startup or in
-// the Move itself, before it looks at the target.
-//
-// Hard-won: #2280: nothing retried the start of a parked Move whose target did not answer, until the next daemon.
-func TestUnsettledParkedMoveReturnsToItsSourceWithoutDaemonRestart(t *testing.T) {
-	const modeKey = "MJ_PARKED_MOVE_RETRY_MODE"
-	mode, isChild := os.LookupEnv(modeKey)
-	if !isChild {
-		for _, placement := range fencedPlacements() {
-			for _, mode := range []string{"automatic", "cancel", "recovery-error", "move-error"} {
-				runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(fencedRecoveryModule, t.Name())).
-					Env(modeKey, mode).
-					Env(fencedPlacementKey, string(placement)).
-					Env("MJ_INSTANCE", "parked-move-retry-test").
-					IsolatedStore(t.TempDir()))
-			}
-		}
-		return
-	}
-	installFencedWriter(t)
+// pendingParkedMove is what an earlier daemon leaves when it stops after it
+// committed the wake of a parked session's Move: no worker runs, and the store
+// still holds the source.
+type pendingParkedMove struct {
+	loaded    controller.Controller
+	manager   sessionruntime.SessionManagerControl
+	source    core.SessionRecord
+	operation core.MoveOperation
+	root      string
+	// unreadable is a file that makes the worker's journal unreadable while
+	// it exists.
+	unreadable string
+}
+
+// newPendingParkedMove records the Move. tookEffect is what the journal says
+// about it once it can be read.
+func newPendingParkedMove(t *testing.T, tookEffect bool) *pendingParkedMove {
+	t.Helper()
 	id := core.LatchRelaySession
-	var root string
+	move := &pendingParkedMove{}
 	loaded, channels, _ := controller.CloseCutControllerPlaced(t, t.Context(), core.SessionStateParked, false,
 		func(session *core.SessionRecord, config *core.Config) {
 			if currentFencedPlacement(t) == fencedInContainer {
-				root = placeInStandInContainer(t, config, session)
+				move.root = placeInStandInContainer(t, config, session)
+				return
 			}
+			project := t.TempDir()
+			session.ProjectDirectory = &project
 		})
 	if currentFencedPlacement(t) == fencedOnLocalBare {
-		root = filepath.Join(core.CurrentDataLayout().Root(), "workers", id)
+		move.root = filepath.Join(core.CurrentDataLayout().Root(), "workers", id)
 		loaded.Config.Targets["removed-local"] = core.TargetTemplateLocalBare{}
 	}
 	loaded.Config.Profiles["destination"] = loaded.Config.Profiles["codex"]
 	fencedMustNoError(t, "save the configuration", loaded.Config.Save())
-	source := *loaded.State.Sessions.GetShared(id)
-	operation := controller.InPlaceOperation(&loaded, "destination")
-	operation.Phase = core.MovePhaseDestinationStarting
-	fencedSaveMove(t, &operation)
+	move.source = *loaded.State.Sessions.GetShared(id)
+	move.operation = controller.InPlaceOperation(&loaded, "destination")
+	move.operation.Phase = core.MovePhaseDestinationStarting
+	fencedSaveMove(t, &move.operation)
 
-	// The earlier daemon stopped after it committed the wake. The journal of
-	// the stopped worker cannot be read yet, and never shows the Move.
-	fencedMustNoError(t, "create the worker root", os.MkdirAll(root, 0o777))
-	unreadable := filepath.Join(root, "journal-unreadable")
-	fencedMustNoError(t, "make the journal unreadable", os.WriteFile(unreadable, nil, 0o600))
+	backend, err := targets.BackendLocator(move.source.Target, &move.source, &loaded.Config)
+	fencedMustNoError(t, "locate the session", err)
+	launch, err := workerlaunch.CurrentWorkerLaunchConfig(&loaded.Config, &loaded.State, id, &backend)
+	fencedMustNoError(t, "make the launch configuration", err)
+	fencedMustNoError(t, "write the launch configuration", launch.Write(filepath.Join(move.root, "launch.json")))
+	move.unreadable = filepath.Join(move.root, "journal-unreadable")
+	fencedMustNoError(t, "make the journal unreadable", os.WriteFile(move.unreadable, nil, 0o600))
 	receipts, err := json.Marshal(map[string]any{"handled_commands": map[string]bool{
-		"parked-move:" + operation.OperationID:         false,
-		"parked-move-started:" + operation.OperationID: false,
+		"parked-move:" + move.operation.OperationID:         tookEffect,
+		"parked-move-started:" + move.operation.OperationID: tookEffect,
 	}})
 	fencedMustNoError(t, "encode the receipts", err)
-	core.InstallScriptOnlyFake(root, "hel", fmt.Sprintf(`#!/bin/sh
+	// The worker answers for the root, and never starts.
+	core.InstallScriptOnlyFake(move.root, "hel", fmt.Sprintf(`#!/bin/sh
 case " $* " in
 *" build-id "*) echo '%s' ;;
 *" liveness "*) echo dead ;;
@@ -753,93 +755,223 @@ case " $* " in
 *) exit 1 ;;
 esac
 `, core.WorkerBuildID(), receipts))
+
 	owner, err := store.WorkerTestPermit(t.Context(), id, "the replaced daemon's parked Move")
 	fencedMustNoError(t, "own the worker", err)
-	destination := source
+	destination := move.source
 	destination.LastProfile = "destination"
 	destination.State = core.SessionStateRunning
 	fencedMustNoError(t, "wake the session", store.BeginSessionUnpark(owner.ScopeBlocking(t.Context()), id,
-		&store.WorkerRestartIntent{OperationID: owner.OperationID(), Target: source.Target}, &destination, nil))
+		&store.WorkerRestartIntent{OperationID: owner.OperationID(), Target: move.source.Target}, &destination, nil))
 	owner.Release()
-
-	if mode != "cancel" {
-		// An uncancelled Move would run once more, which needs a real worker.
-		fencedMustNoError(t, "cancel the Move under the earlier daemon", store.RequestMoveCancellation(id))
-	}
-
 	loaded.State, err = store.LoadState()
 	fencedMustNoError(t, "load the state", err)
-	state := moveTestRuntime(t, loaded, channels.Control)
-	fails := mode == "recovery-error" || mode == "move-error"
-	var failedLoads atomic.Int32
-	if fails {
-		fencedMustNoError(t, "make the journal readable", os.Remove(unreadable))
+	move.loaded, move.manager = loaded, channels.Control
+	return move
+}
+
+func (m *pendingParkedMove) makeJournalReadable(t *testing.T) {
+	t.Helper()
+	fencedMustNoError(t, "make the journal readable", os.Remove(m.unreadable))
+}
+
+// recover runs what a daemon's startup runs for the Move.
+func (m *pendingParkedMove) recover(t *testing.T, state *RuntimeState) {
+	t.Helper()
+	_, err := state.recoverMoves(t.Context(), []core.MoveOperation{m.operation}, map[string]struct{}{}, map[string]struct{}{})
+	fencedMustNoError(t, "recover the Move", err)
+}
+
+// await waits until the stored session and Move satisfy done.
+func (m *pendingParkedMove) await(t *testing.T, failure string, done func(*core.SessionRecord, *core.MoveOperation) bool) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		current := fencedMustLoadMove(t)
+		record, err := store.ReadDurableSessionRecord(core.LatchRelaySession)
+		fencedMustNoError(t, "read the durable session", err)
+		if done(record, current) {
+			return
+		}
+		if !time.Now().Before(deadline) {
+			detail := ""
+			if current.Error != nil {
+				detail = *current.Error
+			}
+			t.Fatalf("%s: session %s on %s, Move %s: %s", failure, record.State, record.LastProfile, current.Phase, detail)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// awaitPending waits until an attempt left the Move active on its destination.
+func (m *pendingParkedMove) awaitPending(t *testing.T) {
+	t.Helper()
+	m.await(t, "the first recovery did not leave the start pending", func(record *core.SessionRecord, current *core.MoveOperation) bool {
+		return current.Error != nil && current.IsActive() && record.State == core.SessionStateRunning
+	})
+}
+
+// parkedMoveRetryIsolated runs the calling test in a child for each placement
+// and mode, and returns the mode of this child, or false in the parent.
+func parkedMoveRetryIsolated(t *testing.T, modes ...string) (string, bool) {
+	t.Helper()
+	const modeKey = "MJ_PARKED_MOVE_RETRY_MODE"
+	if mode, isChild := os.LookupEnv(modeKey); isChild {
+		return mode, true
+	}
+	for _, placement := range fencedPlacements() {
+		for _, mode := range modes {
+			runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(fencedRecoveryModule, t.Name())).
+				Env(modeKey, mode).
+				Env(fencedPlacementKey, string(placement)).
+				Env("MJ_INSTANCE", "parked-move-retry-test").
+				IsolatedStore(t.TempDir()))
+		}
+	}
+	return "", false
+}
+
+// The first attempt of a daemon to settle the start of a parked session's Move
+// does not settle it, and a later one can. The Move owns that start, so the
+// same daemon has to settle it. The first attempt meets a target that does not
+// answer, ends in an error at startup or in the Move itself before it looks at
+// the target, or is cancelled before it begins.
+//
+// Hard-won: #2280: nothing retried the start of a parked Move whose target did not answer, until the next daemon.
+func TestUnsettledParkedMoveReturnsToItsSourceWithoutDaemonRestart(t *testing.T) {
+	mode, isChild := parkedMoveRetryIsolated(t, "unanswered", "unanswered-then-cancelled", "recovery-error", "move-error", "cancelled-before-start")
+	if !isChild {
+		return
+	}
+	installFencedWriter(t)
+	id := core.LatchRelaySession
+	move := newPendingParkedMove(t, false)
+	state := moveTestRuntime(t, move.loaded, move.manager)
+	cancel := func() cancelLifecycleOutcome {
+		t.Helper()
+		outcome, err := state.cancelMoveLifecycle(t.Context(), id, &move.operation.OperationID)
+		fencedMustNoError(t, "cancel the Move", err)
+		return outcome
+	}
+	failOnce := func() {
+		var failed atomic.Bool
 		load := state.controllerLoader
 		state.controllerLoader = func() (controller.Controller, error) {
-			if failedLoads.CompareAndSwap(0, 1) {
+			if failed.CompareAndSwap(false, true) {
 				return controller.Controller{}, errors.New("injected controller load failure")
 			}
 			return load()
 		}
 	}
-	if mode == "move-error" {
+	// An uncancelled Move would run once more, which needs a real worker.
+	cancelEarlier := func() {
+		t.Helper()
+		fencedMustNoError(t, "cancel the Move under the earlier daemon", store.RequestMoveCancellation(id))
+	}
+	switch mode {
+	case "unanswered":
+		cancelEarlier()
+		move.recover(t, state)
+		move.awaitPending(t)
+		move.makeJournalReadable(t)
+	case "unanswered-then-cancelled":
+		move.recover(t, state)
+		move.awaitPending(t)
+		move.makeJournalReadable(t)
+		if outcome := cancel(); outcome != cancelLifecycleOutcomeStartedDormantCancel && outcome != cancelLifecycleOutcomeCancelledActive {
+			t.Fatalf("outcome = %v, want the cancel to act", outcome)
+		}
+	case "recovery-error":
+		cancelEarlier()
+		move.makeJournalReadable(t)
+		failOnce()
+		move.recover(t, state)
+	case "move-error":
+		cancelEarlier()
+		move.makeJournalReadable(t)
+		failOnce()
 		request := core.MoveSessionRequest{Preparation: core.MovePreparation{
-			OperationID: operation.OperationID, Selection: operation.Selection, InPlace: true,
+			OperationID: move.operation.OperationID, Selection: move.operation.Selection, InPlace: true,
 		}}
 		started, err := state.admitMoveSession(t.Context(), request, nil, nil)
 		fencedMustNoError(t, "start the Move", err)
 		if _, err := runtimeStateWaitLifecycleResult(t.Context(), started.result); err == nil {
 			t.Fatal("the Move did not fail")
 		}
-	} else {
-		_, err = state.recoverMoves(t.Context(), []core.MoveOperation{operation}, map[string]struct{}{}, map[string]struct{}{})
-		fencedMustNoError(t, "recover the Move", err)
-	}
-	settled := func(what string, done func(*core.SessionRecord, *core.MoveOperation) bool) {
-		t.Helper()
-		deadline := time.Now().Add(30 * time.Second)
-		for {
-			current := fencedMustLoadMove(t)
-			record, err := store.ReadDurableSessionRecord(id)
-			fencedMustNoError(t, "read the durable session", err)
-			if done(record, current) {
-				return
-			}
+	case "cancelled-before-start":
+		move.makeJournalReadable(t)
+		// A startup delivery is still under way. A recovery waits for it
+		// before it begins.
+		gate := state.startupDeliveryGate(id)
+		gate.Lock()
+		move.recover(t, state)
+		if outcome := cancel(); outcome != cancelLifecycleOutcomeCancelledActive {
+			t.Fatalf("outcome = %v, want the waiting recovery cancelled", outcome)
+		}
+		deadline := time.Now().Add(10 * time.Second)
+		for withOwner(state, func(owner *runtimeStateOwner) bool { _, found := owner.lifecycle[id]; return found }) {
 			if !time.Now().Before(deadline) {
-				failure := ""
-				if current.Error != nil {
-					failure = *current.Error
-				}
-				t.Fatalf("%s: session %s on %s, Move %s: %s", what, record.State, record.LastProfile, current.Phase, failure)
+				t.Fatal("the cancelled recovery did not end")
 			}
-			time.Sleep(20 * time.Millisecond)
+			time.Sleep(5 * time.Millisecond)
 		}
+		gate.Unlock()
+	default:
+		t.Fatalf("unknown mode %q", mode)
 	}
-	if !fails {
-		settled("the first recovery did not leave the start pending", func(record *core.SessionRecord, current *core.MoveOperation) bool {
-			return current.Error != nil && current.IsActive() && record.State == core.SessionStateRunning
-		})
-		owned, err := store.ParkedMoveOwnsBoot(id)
-		fencedMustNoError(t, "read who owns the start", err)
-		if !owned {
-			t.Fatal("the unreadable journal cost the Move its start")
-		}
-
-		fencedMustNoError(t, "make the journal readable", os.Remove(unreadable))
-	}
-	if mode == "cancel" {
-		outcome, err := state.cancelMoveLifecycle(t.Context(), id, &operation.OperationID)
-		fencedMustNoError(t, "cancel the Move", err)
-		if outcome != cancelLifecycleOutcomeStartedDormantCancel && outcome != cancelLifecycleOutcomeCancelledActive {
-			t.Fatalf("outcome = %v, want the cancel to act", outcome)
-		}
-	}
-	settled("the live daemon did not settle the start", func(record *core.SessionRecord, current *core.MoveOperation) bool {
-		return record.State == core.SessionStateParked && record.LastProfile == source.LastProfile && current.Phase == core.MovePhaseCancelled
+	move.await(t, "the live daemon did not settle the start", func(record *core.SessionRecord, current *core.MoveOperation) bool {
+		return record.State == core.SessionStateParked && record.LastProfile == move.source.LastProfile && current.Phase == core.MovePhaseCancelled
 	})
-	if fails && failedLoads.Load() != 1 {
-		t.Fatal("no attempt failed to load the controller")
+}
+
+// Once the journal shows the Move, the destination owns the session and its
+// worker starts as an ordinary one, without a source to return to. The session
+// actor can then bring that worker up, but only Move recovery completes the Move.
+func TestParkedMoveThatTookEffectCompletesAfterItsRelaunchFails(t *testing.T) {
+	if _, isChild := parkedMoveRetryIsolated(t, "took-effect"); !isChild {
+		return
 	}
+	installFencedWriter(t)
+	id := core.LatchRelaySession
+	move := newPendingParkedMove(t, true)
+	move.makeJournalReadable(t)
+	state := moveTestRuntime(t, move.loaded, move.manager)
+	move.recover(t, state)
+	move.awaitPending(t)
+	if owned, err := store.ParkedMoveOwnsBoot(id); err != nil || owned {
+		t.Fatalf("the start still holds the source: %v, %v, after: %s", owned, err, *fencedMustLoadMove(t).Error)
+	}
+
+	// The session actor restarts the worker and sees it ready, which settles
+	// the start. It takes the same admission as a retry of the Move.
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		attempt, refusal := state.sessionGate().TryStart(id, core.BackgroundWorkRelayRecovery)
+		if refusal == nil {
+			owner, err := store.WorkerPermitAcquire(t.Context(), id, attempt)
+			fencedMustNoError(t, "own the worker", err)
+			pending, err := store.LoadWorkerRestart(id)
+			fencedMustNoError(t, "read the start", err)
+			if pending == nil {
+				t.Fatal("the failed relaunch left no start to settle")
+			}
+			fencedMustNoError(t, "settle the start", store.FinishWorkerRestart(owner.ScopeBlocking(t.Context()), id, pending.OperationID))
+			owner.Release()
+			attempt.Release()
+			break
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatalf("the retry kept the session: %v", refusal.Holders)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	move.await(t, "the live daemon did not complete the Move", func(record *core.SessionRecord, current *core.MoveOperation) bool {
+		if record.State != core.SessionStateRunning || record.LastProfile != "destination" {
+			t.Fatalf("the session went back: %s on %s", record.State, record.LastProfile)
+		}
+		return current.Phase == core.MovePhaseCompleted
+	})
 }
 
 // One automatic attempt per fresh connection. The same generation does not

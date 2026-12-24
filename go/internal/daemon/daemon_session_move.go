@@ -69,10 +69,11 @@ func unsettledMove(id string, operationID string) (core.MoveOperation, bool, err
 	return operation, true, nil
 }
 
-// currentUnsettledMove is the session's Move when this daemon must keep
-// retrying it, because an unreachable target kept it from settling: the stop of
-// its source, or the start of a parked session's worker, which nothing else may
-// settle.
+// currentUnsettledMove is the session's Move when this daemon must run its
+// recovery again: the stop of its source, or the start of a parked session's
+// worker, has not settled. Only the stored Move decides that. How an attempt
+// ended does not, and neither does the worker's boot, which the session actor
+// can settle once the destination owns the session.
 func currentUnsettledMove(id string) (core.MoveOperation, bool, error) {
 	operation, err := store.LoadMoveOperation(id)
 	if err != nil {
@@ -95,6 +96,9 @@ func currentUnsettledMove(id string) (core.MoveOperation, bool, error) {
 	if closeRequested {
 		return core.MoveOperation{}, false, nil
 	}
+	if operation.StartsParkedSession(session.State) {
+		return *operation, true, nil
+	}
 	suspendGeneration, err := store.LoadSuspendGeneration(id)
 	if err != nil {
 		return core.MoveOperation{}, false, err
@@ -110,11 +114,7 @@ func currentUnsettledMove(id string) (core.MoveOperation, bool, error) {
 	) {
 		return *operation, true, nil
 	}
-	startingParked, err := store.ParkedMoveOwnsBoot(id)
-	if err != nil || !startingParked {
-		return core.MoveOperation{}, false, err
-	}
-	return *operation, true, nil
+	return core.MoveOperation{}, false, nil
 }
 
 // What a daemon-side lifecycle cancel did.
@@ -572,6 +572,9 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 	}, acceptance, func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission) (daemonLifecycleResult, error) {
 		// The acceptance sender ends with the work, accepted or not.
 		defer accepted.Close()
+		// However the work ends, the retry reads from the store whether the
+		// Move still has something to settle, and ends if it has not.
+		defer state.armMoveRetry(sessionID, operationID, true)
 		outcome, err := func() (core.MoveOutcome, error) {
 			source, err := blocking(ctx, func() (*core.SessionRecord, error) { return store.ReadDurableSessionRecord(sessionID) })
 			if err != nil {
@@ -641,13 +644,7 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 		}()
 		if err != nil {
 			state.tellLiveParentAboutStoppedSubagents(ctx, sessionID)
-			// The error does not say how far the Move got. The retry reads
-			// that from the store, and ends if nothing is left to settle.
-			state.armMoveRetry(sessionID, operationID, true)
 			return nil, err
-		}
-		if outcome.Outcome == "interrupted" {
-			state.armMoveRetry(sessionID, outcome.OperationID, true)
 		}
 		return daemonLifecycleResultMove{value: outcome}, nil
 	})
@@ -919,20 +916,17 @@ func (r *RuntimeState) recoverMoves(ctx context.Context, operations []core.MoveO
 			outcome, err := runtimeStateWaitLifecycleResult(context.Background(), result)
 			if err != nil {
 				state.pushNoticef(id, "Move recovery failed: %s", errorChainText(err))
-				// The Move may still own work that only its recovery settles.
-				state.armMoveRetry(id, moveOperationID, true)
-			} else if moved, isMove := outcome.(daemonLifecycleResultMove); isMove {
-				switch {
-				case moved.value.Outcome == "interrupted":
-					state.armMoveRetry(id, moved.value.OperationID, true)
-				case moved.value.Outcome != "completed" && moved.value.Outcome != "interrupted":
-					if moved.value.Error != nil {
-						state.pushNotice(id, *moved.value.Error)
-					} else {
-						state.pushNoticef(id, "Move recovery needs attention")
-					}
+			} else if moved, isMove := outcome.(daemonLifecycleResultMove); isMove &&
+				moved.value.Outcome != "completed" && moved.value.Outcome != "interrupted" {
+				if moved.value.Error != nil {
+					state.pushNotice(id, *moved.value.Error)
+				} else {
+					state.pushNoticef(id, "Move recovery needs attention")
 				}
 			}
+			// As after the Move itself: a recovery cancelled before it began
+			// ends without an error or an outcome.
+			state.armMoveRetry(id, moveOperationID, true)
 			state.removeCompletedLifecycle(channel)
 		})
 	}
