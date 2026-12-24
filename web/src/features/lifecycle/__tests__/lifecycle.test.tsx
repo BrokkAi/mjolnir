@@ -10,7 +10,6 @@ import type {
 import { useSessionStore } from '../../../stores/useSessionStore';
 import { useUiStore } from '../../../stores/useUiStore';
 import { jsonResponse, liveRow, metadata, mockFetch } from '../../../test-utils';
-import { hasUnreadableUntracked } from '../SuspendDialog';
 import { SessionActionModal } from '../SessionActionModal';
 import { useLifecycleModal } from '../useLifecycleModal';
 
@@ -48,14 +47,11 @@ const preflight: SuspendPreflight = {
     {
       checkout: { repository_id: 'r1', checkout_path: '/repo' },
       path: 'scratch.txt',
-      bytes: 12,
-      identity: 'sha256:abc',
     },
   ],
   nested_repositories: [],
   untracked_stashes: [],
-  keep_dir_entries: [],
-  keep_dir_bytes: 0,
+  keep_dirs: [],
   operations: [
     {
       checkout: { repository_id: 'r1', checkout_path: '/repo' },
@@ -184,7 +180,6 @@ describe('Session lifecycle dialogs', () => {
             Path: {
               checkout: { repository_id: 'r1', checkout_path: '/repo' },
               path: 'scratch.txt',
-              identity: 'sha256:abc',
             },
           },
         ],
@@ -201,9 +196,9 @@ describe('Session lifecycle dialogs', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   });
 
-  it.each([false, true])('retries interrupt refusal preserving consent (unreadable=%s)', async unreadable => {
+  it('retries interrupt refusal preserving consent', async () => {
     const actions: ControllerAction[] = [];
-    const inventory = { ...preflight, interrupting: false, untracked: [{ ...preflight.untracked[0], identity: unreadable ? 'unreadable:12:100' : 'sha256:abc' }] };
+    const inventory = { ...preflight, interrupting: false };
     mockFetch({
       '/api/v1/sessions/s1/suspend-preflight': () => jsonResponse(inventory),
       '/api/v1/actions': (_url, init) => {
@@ -215,54 +210,55 @@ describe('Session lifecycle dialogs', () => {
     });
     render(<SessionActionModal />);
     openModal('suspend');
-    await screen.findByText(unreadable ? 'scratch.txt (unreadable)' : 'scratch.txt');
-    const button = screen.getByRole('button', { name: unreadable ? 'Discard all untracked and suspend' : 'Suspend session' });
+    await screen.findByText('scratch.txt');
+    const button = screen.getByRole('button', { name: 'Suspend session' });
     expect(button).toBeDisabled();
-    if (unreadable) expect(screen.getByText(/contents cannot be verified/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('checkbox', { name: unreadable ? /all untracked files, nested repositories/ : /these untracked files, nested repositories/ }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /these untracked files, nested repositories/ }));
     fireEvent.click(screen.getByRole('checkbox', { name: /these Git operations will be aborted/ }));
     fireEvent.click(button);
     const retry = await screen.findByRole('button', { name: 'Interrupt & suspend' });
     expect(actions[0]).not.toHaveProperty('interrupt');
-    if (unreadable) expect(actions[0]).toHaveProperty('discard_untracked', 'Any');
     fireEvent.click(retry);
     await waitFor(() => expect(actions).toHaveLength(2));
     expect(actions[1]).toEqual({ ...actions[0], interrupt: true });
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   });
 
-  it('requires fresh discard-all consent after a pending preflight refresh', async () => {
-    const inventory = { ...preflight, untracked: [{ ...preflight.untracked[0], identity: 'unreadable:12:100' }] };
+  it('shows a size refusal and clears consent when checking again', async () => {
+    const error = 'the request body is larger than this request accepts (33554432 bytes)';
+    const inventory = preflight;
     let resolveRefresh!: (response: Response) => void;
     const refresh = new Promise<Response>(resolve => { resolveRefresh = resolve; });
     let requests = 0;
     mockFetch({
       '/api/v1/sessions/s1/suspend-preflight': () => ++requests === 1 ? jsonResponse(inventory) : refresh,
-      '/api/v1/actions': () => jsonResponse({ error: 'failed' }, { status: 409 }),
+      '/api/v1/actions': () => jsonResponse({ error }, { status: 413 }),
     });
     render(<SessionActionModal />);
     openModal('suspend');
-    await screen.findByText('scratch.txt (unreadable)');
-    const checkbox = screen.getByRole('checkbox', { name: /all untracked files, nested repositories/ });
+    await screen.findByText('scratch.txt');
+    const checkbox = screen.getByRole('checkbox', { name: /these untracked files, nested repositories/ });
     fireEvent.click(checkbox);
     fireEvent.click(screen.getByRole('checkbox', { name: /these Git operations will be aborted/ }));
-    fireEvent.click(screen.getByRole('button', { name: 'Discard all untracked and suspend' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Suspend session' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(error);
     fireEvent.click(await screen.findByRole('button', { name: 'Check again' }));
     expect(checkbox).toBeDisabled();
     expect(checkbox).not.toBeChecked();
     await act(async () => resolveRefresh(jsonResponse(inventory)));
     expect(checkbox).not.toBeChecked();
-    expect(screen.getByRole('button', { name: 'Discard all untracked and suspend' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Suspend session' })).toBeDisabled();
     fireEvent.click(checkbox);
     fireEvent.click(screen.getByRole('checkbox', { name: /these Git operations will be aborted/ }));
-    expect(screen.getByRole('button', { name: 'Discard all untracked and suspend' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Suspend session' })).toBeEnabled();
   });
 
-  it('sends discard-all and interrupt for an active managed checkout', async () => {
+  it('sends shown and interrupt for an active managed checkout', async () => {
     const actions: ControllerAction[] = [];
-    const entry = { ...preflight.untracked[0], identity: 'unreadable:12:100' };
+    const entry = preflight.untracked[0];
+    const keep_dirs = ['This session', 'Review'].map(title => ({ checkout: entry.checkout, path: '/repo/.mj/keep/' + title, title }));
     mockFetch({
-      '/api/v1/sessions/s1/suspend-preflight': () => jsonResponse({ ...preflight, untracked: [entry], nested_repositories: [entry], keep_dir_entries: [entry] }),
+      '/api/v1/sessions/s1/suspend-preflight': () => jsonResponse({ ...preflight, nested_repositories: [entry], keep_dirs }),
       '/api/v1/actions': (_url, init) => {
         actions.push(JSON.parse(String(init?.body)) as ControllerAction);
         return new Response('', { status: 202 });
@@ -270,24 +266,20 @@ describe('Session lifecycle dialogs', () => {
     });
     render(<SessionActionModal />);
     openModal('suspend');
-    await screen.findByText('scratch.txt (unreadable)');
-    expect(screen.getByText('scratch.txt (nested repository, unreadable)')).toBeInTheDocument();
-    expect(screen.getByText('.mj/keep/scratch.txt (unreadable)')).toBeInTheDocument();
-    expect(screen.getByText(/Suspending requires discarding all untracked files across this session \(all repositories and linked worktrees\)/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('checkbox', { name: /all untracked files, nested repositories, stashes and keep files across this session \(all repositories and linked worktrees\)/ }));
+    await screen.findByText('scratch.txt');
+    expect(screen.getByText('scratch.txt (nested repository)')).toBeInTheDocument();
+    expect(screen.getByText('This session')).toBeInTheDocument();
+    expect(screen.getByText('Review')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('checkbox', { name: /these untracked files, nested repositories/ }));
     fireEvent.click(screen.getByRole('checkbox', { name: /these Git operations will be aborted/ }));
     fireEvent.click(screen.getByRole('checkbox', { name: /Interrupt active work/ }));
-    fireEvent.click(screen.getByRole('button', { name: 'Discard all untracked and suspend' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Suspend session' }));
     await waitFor(() => expect(actions).toHaveLength(1));
-    expect(actions[0]).toMatchObject({ interrupt: true, discard_untracked: 'Any', abort_operations: { Shown: preflight.operations } });
+    expect(actions[0]).toMatchObject({ interrupt: true, discard_untracked: { Shown: [{ Path: entry }, { NestedRepository: entry }, { KeepDir: { checkout: entry.checkout } }] }, abort_operations: { Shown: preflight.operations } });
   });
 
-  it('handles unreadable entries in managed inventories and ignores them for raw checkouts', async () => {
-    const entry = { ...preflight.untracked[0], identity: 'unreadable:12:100' };
-    expect(hasUnreadableUntracked({ ...preflight, untracked: [], nested_repositories: [entry] })).toBe(true);
-    expect(hasUnreadableUntracked({ ...preflight, untracked: [], keep_dir_entries: [entry] })).toBe(true);
-    const raw = { ...preflight, raw: true, untracked: [entry], operations: [] };
-    expect(hasUnreadableUntracked(raw)).toBe(false);
+  it('does not request discard for raw checkouts', async () => {
+    const raw = { ...preflight, raw: true, operations: [] };
     const actions: ControllerAction[] = [];
     mockFetch({
       '/api/v1/sessions/s1/suspend-preflight': () => jsonResponse(raw),
@@ -298,7 +290,7 @@ describe('Session lifecycle dialogs', () => {
     });
     render(<SessionActionModal />);
     openModal('suspend');
-    await screen.findByText('scratch.txt (unreadable)');
+    await screen.findByText('scratch.txt');
     fireEvent.click(screen.getByRole('button', { name: 'Suspend session' }));
     await waitFor(() => expect(actions).toEqual([{ action: 'suspend', session_id: 's1' }]));
   });

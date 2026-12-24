@@ -678,14 +678,11 @@ test('suspend and destroy run through their confirmation dialogs', async ({ brow
         {
           checkout: { repository_id: 'r1', checkout_path: '/proj/app' },
           path: 'tmp/output.txt',
-          bytes: 42,
-          identity: 'ident-1',
         },
       ],
       nested_repositories: [],
       untracked_stashes: [],
-      keep_dir_entries: [],
-      keep_dir_bytes: 0,
+      keep_dirs: [],
       operations: [],
       raw: false,
       interrupting: false,
@@ -724,7 +721,6 @@ test('suspend and destroy run through their confirmation dialogs', async ({ brow
             Path: {
               checkout: { repository_id: 'r1', checkout_path: '/proj/app' },
               path: 'tmp/output.txt',
-              identity: 'ident-1',
             },
           },
         ],

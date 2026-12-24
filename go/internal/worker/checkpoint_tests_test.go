@@ -678,7 +678,9 @@ func TestWorkerSuspendPreflightReportsUntrackedKeepDirAndDryRun(t *testing.T) {
 
 	checkpointTestsMust(t, os.WriteFile(filepath.Join(repo, ".git", "info", "exclude"), []byte("/.mj/keep/\n"), 0o666))
 	checkpointTestsMust(t, os.WriteFile(filepath.Join(repo, "scratch.txt"), []byte("untracked\n"), 0o666))
-	keepDir := filepath.Join(repo, ".mj", "keep", "s1")
+	keepRoot := filepath.Join(repo, ".mj", "keep")
+	keepDir := filepath.Join(keepRoot, "s1")
+	checkpointTestsMust(t, os.MkdirAll(filepath.Join(keepRoot, "other", "empty"), 0o777))
 	checkpointTestsMust(t, os.MkdirAll(keepDir, 0o777))
 	checkpointTestsMust(t, os.WriteFile(filepath.Join(keepDir, "evidence.txt"), []byte("keep\n"), 0o666))
 
@@ -690,7 +692,7 @@ func TestWorkerSuspendPreflightReportsUntrackedKeepDirAndDryRun(t *testing.T) {
 			Path:                   repo,
 			Raw:                    false,
 			ExcludeCommits:         &excludeCommits,
-			KeepDir:                &keepDir,
+			KeepDir:                &keepRoot,
 			OriginOverride:         nil,
 			AcceptedOriginOverride: false,
 		}},
@@ -708,8 +710,8 @@ func TestWorkerSuspendPreflightReportsUntrackedKeepDirAndDryRun(t *testing.T) {
 	if !found {
 		t.Fatalf("expected scratch.txt in untracked: %+v", result.Untracked)
 	}
-	if len(result.KeepDirEntries) != 1 || result.KeepDirEntries[0].Path != "evidence.txt" {
-		t.Fatalf("keep dir entries %+v", result.KeepDirEntries)
+	if len(result.KeepDirs) != 1 || result.KeepDirs[0].Path != keepDir {
+		t.Fatalf("keep dir entries %+v", result.KeepDirs)
 	}
 	if result.KeepDirBytes == 0 {
 		t.Fatal("keep dir bytes are zero")
@@ -723,6 +725,16 @@ func TestWorkerSuspendPreflightReportsUntrackedKeepDirAndDryRun(t *testing.T) {
 	if result.DryRun.GitDeltaBytes == nil {
 		t.Fatal("no Git delta estimate")
 	}
+
+	move, err := core.NewMoveKeep(keepDir, nil)
+	checkpointTestsMust(t, err)
+	spec.MoveKeep = &move
+	result, err = RunSuspendPreflight(&spec, checkpoint.SystemGit{})
+	checkpointTestsMust(t, err)
+	if len(result.KeepDirs) != 0 || result.KeepDirBytes != 0 {
+		t.Fatalf("carried and empty directories: %+v", result)
+	}
+	spec.MoveKeep = nil
 
 	rawRepo := &spec.Repositories[0]
 	rawRepo.Raw = true

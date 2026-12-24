@@ -27,6 +27,25 @@ func loadedSession(record *core.SessionRecord, err error) core.SessionRecord {
 }
 
 func TestClosingConsentReadsLegacyRowsAndRoundTripsAcceptedOrigins(t *testing.T) {
+	legacyRecord, err := decodeClosingConsent(`{"consent":{"discard_untracked":{"Shown":[
+ {"KeepDirFile":{"checkout":{"repository_id":"workspace","checkout_path":""},"path":"a","identity":"abc"}},
+ {"KeepDirFile":{"checkout":{"repository_id":"workspace","checkout_path":""},"path":"b","identity":"xyz"}},
+ {"Path":{"checkout":{"repository_id":"workspace","checkout_path":""},"path":"file","identity":"abc"}}
+ ]}}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shown := legacyRecord.Consent.DiscardUntracked
+	if len(shown.Shown) != 2 || len(shown.Uncovered([]core.UntrackedItem{
+		{Kind: core.UntrackedItemKeepDir, Checkout: core.DefaultCheckoutKey()},
+		{Kind: core.UntrackedItemPath, Checkout: core.DefaultCheckoutKey(), Path: "file"},
+	})) != 0 {
+		t.Fatalf("legacy consent: %+v", shown)
+	}
+	encodedConsent, err := json.Marshal(shown)
+	if err != nil || strings.Contains(string(encodedConsent), "identity") || strings.Contains(string(encodedConsent), "KeepDirFile") {
+		t.Fatalf("re-encoded %s: %v", encodedConsent, err)
+	}
 	for _, legacy := range []string{"{}", `{"without_checkpoint":true}`} {
 		decoded, err := decodeClosingConsent(legacy)
 		if err != nil {

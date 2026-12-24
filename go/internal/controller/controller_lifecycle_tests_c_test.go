@@ -301,18 +301,13 @@ func TestSuspendPreflightAndCaptureAlignSessionKeepDirShownConsent(t *testing.T)
 	preflight, err := controller.SuspendPreflight(sessionID, false, false, false, core.ProcessExecutor{})
 	requireNoError(t, err)
 	keepPaths := []string{}
-	for _, entry := range preflight.KeepDirEntries {
+	for _, entry := range preflight.KeepDirs {
 		keepPaths = append(keepPaths, entry.Path)
 	}
-	if len(keepPaths) != 4 {
-		t.Fatalf("expected legacy, sibling, and session keep files: %v", keepPaths)
+	if len(keepPaths) != 3 || preflight.KeepDirBytes != 0 {
+		t.Fatalf("expected three directories without size: %+v", preflight)
 	}
-	for _, want := range []string{
-		"legacy.txt",
-		filepath.FromSlash("other-session/sibling.txt"),
-		filepath.Join(sessionID, "ignored.txt"),
-		filepath.Join(sessionID, filepath.FromSlash("sub/notes.txt")),
-	} {
+	for _, want := range []string{checkoutKeep, keepDir, filepath.Join(checkoutKeep, "other-session")} {
 		if !slices.Contains(keepPaths, want) {
 			t.Fatalf("keep paths %v lack %s", keepPaths, want)
 		}
@@ -324,13 +319,14 @@ func TestSuspendPreflightAndCaptureAlignSessionKeepDirShownConsent(t *testing.T)
 	_, err = controller.PreflightOriginDeltaSuspension(t.Context(), &admission, sessionID, &core.SuspendConsent{}, core.ProcessExecutor{})
 	preflightRefused := lifecycleCError(t, err, "preflight_origin_delta_suspension must refuse unconsented keep files")
 	preflightRefusedText := lifecycleCLossyChain(preflightRefused)
-	if !(strings.Contains(preflightRefusedText, ".mj/keep/legacy.txt") &&
-		strings.Contains(preflightRefusedText, fmt.Sprintf(".mj/keep/%s/ignored.txt", sessionID)) &&
-		!strings.Contains(preflightRefusedText, fmt.Sprintf(".mj/keep/%s/%s/", sessionID, sessionID))) {
-		t.Fatalf("refusal must show actual keep paths without doubling session_id: %s", preflightRefusedText)
+	if strings.Count(preflightRefusedText, ".mj/keep/") != 1 {
+		t.Fatal(preflightRefusedText)
 	}
-
 	shown := preflight.ShownConsent()
+	requireNoError(t, os.WriteFile(filepath.Join(keepDir, "ignored.txt"), []byte("changed"), 0o600))
+	requireNoError(t, os.WriteFile(filepath.Join(keepDir, "added"), []byte("new"), 0o600))
+	_, err = controller.PreflightOriginDeltaSuspension(t.Context(), &admission, sessionID, &shown, core.ProcessExecutor{})
+	requireNoError(t, err)
 	consent := shown.CaptureConsent()
 	input, err := checkpoint.CutoffSnapshotInput(
 		"workspace",
@@ -353,20 +349,13 @@ func TestSuspendPreflightAndCaptureAlignSessionKeepDirShownConsent(t *testing.T)
 		checkpoint.SessionCaptureConsent{},
 	)
 	refused := lifecycleCError(t, err, "capture_session_snapshot must refuse unconsented keep_dir contents")
-	if !strings.Contains(lifecycleCLossyChain(refused), "legacy.txt") {
-		t.Fatalf("expected legacy.txt in refusal: %s", lifecycleCLossyChain(refused))
+	if !strings.Contains(lifecycleCLossyChain(refused), ".mj/keep/") {
+		t.Fatalf("expected keep directory in refusal: %s", lifecycleCLossyChain(refused))
 	}
 	sessionConsent := checkpoint.SessionCaptureConsent{Repositories: map[string]core.CaptureConsent{"workspace": consent}}
 	if _, err := checkpoint.CaptureSessionSnapshot(checkpoint.SystemGit{}, []checkpoint.RepositoryInput{input}, sessionConsent); err != nil {
 		t.Fatalf("capture_session_snapshot must succeed with Shown consent built from preflight: %v", err)
 	}
-}
-
-// What the older worker's nested `CaptureConsent` reads of the consent: it
-// accepts unknown fields, so it drops `move_keep`.
-type moveKeepPreflightLegacyCaptureConsent struct {
-	Untracked  core.UntrackedConsent `json:"untracked"`
-	Operations core.OperationConsent `json:"operations"`
 }
 
 // Hard-won: #1660: Move asked for discard consent for files its keep stream carries.
@@ -462,6 +451,22 @@ func TestMoveKeepPreflightAndCaptureShareSourceSelection(t *testing.T) {
 	lifecycleCGit(repo, "worktree", "unlock", outside)
 	lifecycleCGit(repo, "worktree", "remove", outside)
 
+	// An older worker reports every file, including carried scratch.
+	var old core.WorkerSuspendPreflightResult
+	requireNoError(t, json.Unmarshal([]byte(`{"keep_dir_bytes":16,"keep_dir_entries":[
+ {"checkout":{"repository_id":"repo","checkout_path":""},"path":"s/carried","bytes":6,"identity":"abc"},
+ {"checkout":{"repository_id":"repo","checkout_path":""},"path":"s/excluded/a","bytes":4,"identity":"abc"},
+ {"checkout":{"repository_id":"repo","checkout_path":""},"path":"s/excluded/b","bytes":6,"identity":"abc"}
+ ],"untracked":[{"checkout":{"repository_id":"repo","checkout_path":""},"path":"file","bytes":1,"identity":"abc"}]}`), &old))
+	oldRoot := "/remote/.mj/keep"
+	oldMove, err := core.NewMoveKeep(oldRoot+"/s", []string{"excluded"})
+	requireNoError(t, err)
+	legacy := checkpoint.NewKeepInventory(&oldMove)
+	requireNoError(t, legacy.FromLegacy([]core.WorkerPreflightRepo{{ID: "repo", KeepDir: &oldRoot}}, old.LegacyKeepFiles, true))
+	if len(old.Untracked) != 1 || len(legacy.Dirs) != 1 || legacy.Dirs[0].Path != oldRoot+"/s" || legacy.Bytes != 10 || legacy.Skipped[0].Bytes != 10 {
+		t.Fatalf("older worker: %+v", legacy)
+	}
+
 	preflight, skips, err := controller.checkpointPreflight(
 		name,
 		true,
@@ -471,23 +476,15 @@ func TestMoveKeepPreflightAndCaptureShareSourceSelection(t *testing.T) {
 		core.ProcessExecutor{},
 	)
 	requireNoError(t, err)
-	wantSkips := []struct {
-		V0 string
-		V1 uint64
-	}{{V0: "excluded", V1: 10}}
+	wantSkips := []core.SkipKeepSize{{Path: "excluded", Bytes: 10}}
 	if !reflect.DeepEqual(skips, wantSkips) {
 		t.Fatalf("skips = %v", skips)
 	}
 	lost := preflight.UntrackedDisplayPaths()
-	wantLost := []string{
-		"untracked.txt",
-		".mj/keep/legacy.txt",
-		fmt.Sprintf(".mj/keep/%s/excluded/cache.dat", name),
-		".mj/keep/sibling/note.txt",
+	if !slices.Equal(lost, []string{"untracked.txt"}) || len(preflight.KeepDirs) != 3 {
+		t.Fatalf("lost: %v, dirs: %v", lost, preflight.KeepDirs)
 	}
-	if !slices.Equal(lost, wantLost) {
-		t.Fatalf("lost = %v", lost)
-	}
+	lost = append(lost, ".mj/keep/")
 	_, err = controller.checkOriginDeltaPreflight(name, &core.SuspendConsent{}, &keep, nil, core.ProcessExecutor{})
 	refusalText := lifecycleCLossyChain(lifecycleCError(t, err, "the Move preflight accepted unconsented scratch"))
 	for _, path := range lost {
@@ -510,23 +507,7 @@ func TestMoveKeepPreflightAndCaptureShareSourceSelection(t *testing.T) {
 	currentWorker := shown.CaptureConsent()
 	moveKeep := keep
 	currentWorker.MoveKeep = &moveKeep
-	// The older worker's nested CaptureConsent accepts unknown fields. Its
-	// capture still sees carried scratch as uncovered and refuses safely.
-	encoded, err := core.SerdeJSON(currentWorker)
-	requireNoError(t, err)
-	var legacy moveKeepPreflightLegacyCaptureConsent
-	requireNoError(t, json.Unmarshal(encoded, &legacy))
-	legacyRefusal := lifecycleCError(t, capture(core.CaptureConsent{
-		Untracked:  legacy.Untracked,
-		Operations: legacy.Operations,
-		MoveKeep:   nil,
-	}), "the older worker's capture accepted carried scratch")
-	if !strings.Contains(lifecycleCLossyChain(legacyRefusal), "evidence.txt") {
-		t.Fatalf("%s", lifecycleCLossyChain(legacyRefusal))
-	}
-
-	// Files created after preview still travel even though the user's consent
-	// only covers the exact lost files they saw.
+	// Files added after preview still travel.
 	requireNoError(t, os.WriteFile(filepath.Join(sourceRoot, "after-preview.txt"), []byte("also carried"), 0o666))
 	_, err = controller.checkOriginDeltaPreflight(name, &shown, &keep, nil, core.ProcessExecutor{})
 	requireNoError(t, err)

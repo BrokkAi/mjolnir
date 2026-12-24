@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -29,6 +30,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -1046,4 +1049,90 @@ func TestMoveProviderChangedRefusalRetainsCode(t *testing.T) {
 	if failure.code != core.MoveProviderChangedCode || failure.kind != dashboardLifecycleFailed {
 		t.Fatalf("failure %#v", failure)
 	}
+}
+
+// The dashboard uses lifecycle/start, so the daemon frame size cannot limit
+// the inventory it echoes over HTTP. Exercise discovery, submission and wait.
+func TestDashboardSuspendConsentLargerThanAControlFrame(t *testing.T) {
+	if rerunInIsolatedChild(t, "MJ_TEST_LARGE_SHOWN_CONSENT") {
+		return
+	}
+	core.EnableTestFixtures()
+	session := store.CheckpointTestSession("large")
+	check(t, store.SaveSessionTo(store.DatabasePath(), &session))
+	listener, metadata := fakeDaemon(t, uint32(os.Getpid()))
+	defer listener.Close()
+	identity := testDaemonIdentity(metadata.BuildVersion)
+	metadata.InstanceID = identity.InstanceID
+	writeMetadata(t, &metadata)
+	api, err := net.Listen("tcp", "127.0.0.1:0")
+	check(t, err)
+	endpoint := client.APIEndpointMetadata{Address: listenerAddress(api), Token: "consent-test", Pid: metadata.Pid, InstanceID: metadata.InstanceID, ProtocolVersion: client.ProtocolVersion}
+	check(t, client.WriteAPIEndpoint(&endpoint))
+	options, err := server.NewServerOptions(endpoint.Address, nil, nil, server.ServerRequests{}, server.BrowserSource{})
+	check(t, err)
+	options.SetLoopbackToken(endpoint.Token)
+	options.SetSubagentBackend(largeConsentBackend{})
+	served := core.Spawn(func() error { return server.RunServerOnListener(t.Context(), options, api) })
+	defer func() {
+		options.ShutdownCancel()
+		result, err := served.Join(context.Background())
+		check(t, err)
+		check(t, result)
+	}()
+	control := core.Spawn(func() error {
+		stream, err := listener.Accept()
+		if err != nil {
+			return err
+		}
+		defer stream.Close()
+		for {
+			request, err := client.ReadFrame[client.RequestEnvelope](stream)
+			if err == io.EOF {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			var reply client.DaemonReply = client.DaemonReplyIdentity{Identity: identity}
+			if _, ok := request.Action.(client.DaemonActionPing); ok {
+				reply = client.DaemonReplyPong{}
+			}
+			answer(t, stream, request, client.DaemonOk(reply))
+		}
+	})
+	tracker, _ := client.NewCriticalOperationTracker()
+	admission := lifecycleSubmission{guard: tracker.Begin("suspend")}
+	defer admission.release()
+	// A long path per item keeps the decoder workload modest under -race.
+	var preflight core.SuspendPreflight
+	for i := range largeConsentPaths {
+		preflight.Untracked = append(preflight.Untracked, core.UntrackedPath{Checkout: core.DefaultCheckoutKey(), Path: strings.Repeat("dir/", 240) + strconv.Itoa(i)})
+	}
+	_, err = awaitSessionLifecycle(admission, client.SessionLifecycleRequestSuspend{SessionID: "large", DiscardUntracked: preflight.ShownUntrackedConsent()})
+	check(t, err)
+	result, err := control.Join(t.Context())
+	check(t, err)
+	check(t, result)
+}
+
+const largeConsentPaths = 9000
+
+type largeConsentBackend struct{ server.SubagentBackend }
+
+func (largeConsentBackend) DashboardBackend() server.DashboardBackend { return largeConsentDashboard{} }
+
+type largeConsentDashboard struct{ server.DashboardBackend }
+
+func (largeConsentDashboard) TerminalStartSessionLifecycle(_ context.Context, request client.SessionLifecycleRequest) (client.LifecycleReceipt, error) {
+	suspend := request.(client.SessionLifecycleRequestSuspend)
+	shown := suspend.DiscardUntracked.Shown
+	if len(shown) != largeConsentPaths || len(shown)*len(shown[0].Path) <= client.MaxFrameBytes {
+		return client.LifecycleReceipt{}, fmt.Errorf("received %d paths", len(shown))
+	}
+	return client.LifecycleReceipt{SessionID: suspend.SessionID, OperationID: "accepted"}, nil
+}
+
+func (largeConsentDashboard) TerminalWaitSessionLifecycle(context.Context, client.LifecycleReceipt) (client.LifecycleCompletion, error) {
+	return client.LifecycleCompletionDone{}, nil
 }

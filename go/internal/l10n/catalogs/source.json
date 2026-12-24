@@ -3828,12 +3828,6 @@
         "internal/cli/ec2_create.go"
       ]
     },
-    ".mj/keep/ size: %d byte (not saved on suspend)": {
-      "in": [
-        "internal/tui/dialogs_render.go"
-      ],
-      "other": ".mj/keep/ size: %d bytes (not saved on suspend)"
-    },
     ".mj/keep/: %s, not saved by suspend; copy out anything you need first, for example with `mj fetch`": {
       "in": [
         "internal/cli/api_commands.go"
@@ -6168,11 +6162,6 @@
         "internal/tui/priority_cards.go"
       ]
     },
-    "Confirming discards all untracked files across this session (all repositories, linked worktrees, and files changed since preflight) while saving your Git checkpoint.": {
-      "in": [
-        "internal/tui/dialogs_render.go"
-      ]
-    },
     "Connect another computer over SSH so sessions can run there, bare or in its Podman or Docker.": {
       "in": [
         "internal/tui/actions.go"
@@ -7881,12 +7870,7 @@
         "internal/tui/workspaces.go"
       ]
     },
-    "Discard all untracked and suspend": {
-      "in": [
-        "internal/tui/dialogs_render.go"
-      ]
-    },
-    "Discard all untracked…": {
+    "Discard and suspend": {
       "in": [
         "internal/tui/dialogs_render.go"
       ]
@@ -10264,6 +10248,11 @@
         "internal/tui/wizards_picker.go"
       ]
     },
+    "Keep directory contents to discard (%s):": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Keep editing": {
       "in": [
         "internal/chat/components_dialog_core.go",
@@ -10675,6 +10664,11 @@
     "Looking for usable runtimes on every machine…": {
       "in": [
         "internal/tui/setup_events.go"
+      ]
+    },
+    "Loose files in .mj/keep": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
       ]
     },
     "Lossy: text only; tool calls + reasoning dropped.": {
@@ -16765,16 +16759,6 @@
         "internal/tui/dialogs_render.go"
       ]
     },
-    "Some untracked files could not be read to verify their contents.": {
-      "in": [
-        "internal/tui/dialogs_render.go"
-      ]
-    },
-    "Some untracked files could not be read, so their contents cannot be verified before discarding.": {
-      "in": [
-        "internal/tui/dialogs_render.go"
-      ]
-    },
     "Sort: Best match": {
       "in": [
         "internal/tui/resume.go"
@@ -17321,6 +17305,11 @@
       ]
     },
     "Suspend (history only)…": {
+      "in": [
+        "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Suspend deletes the keep directory without saving its contents.": {
       "in": [
         "internal/tui/dialogs_render.go"
       ]
@@ -18944,6 +18933,11 @@
     "This raw session has no Git origin remote and can only be resumed on its original target.": {
       "in": [
         "internal/controller/controller_resume_session.go"
+      ]
+    },
+    "This session": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
       ]
     },
     "This session already has an operation in progress.": {

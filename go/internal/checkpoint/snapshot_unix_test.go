@@ -102,7 +102,7 @@ func TestLegacyGitIgnoresExternalNewlineRegistrationOnlyForInCloneScope(t *testi
 	}
 }
 
-func TestUntrackedRawInventoryUsesMetadataForUnreadableEntries(t *testing.T) {
+func TestUntrackedRawInventoryNamesUnreadableEntries(t *testing.T) {
 	t.Parallel()
 	root := newSnapRepo(t)
 	file := filepath.Join(root.checkout, "unreadable")
@@ -132,10 +132,7 @@ func TestUntrackedRawInventoryUsesMetadataForUnreadableEntries(t *testing.T) {
 		if index < 0 {
 			t.Fatalf("no inventory entry for %s", path)
 		}
-		want := snapMust(FileIdentityOf(snapMust(os.Lstat(path))))
-		if entries[index].Identity != want {
-			t.Fatalf("%s: identity %q, want %q", path, entries[index].Identity, want)
-		}
+
 	}
 }
 
@@ -144,16 +141,16 @@ func TestUntrackedRawInventoryUsesMetadataForUnreadableEntries(t *testing.T) {
 func untrackedItems(inventory *WorkspaceInventory) []UntrackedItem {
 	var items []UntrackedItem
 	for _, item := range inventory.Untracked {
-		items = append(items, core.UntrackedItem{Kind: core.UntrackedItemPath, Checkout: item.Checkout, Path: item.Path, Identity: item.Identity})
+		items = append(items, core.UntrackedItem{Kind: core.UntrackedItemPath, Checkout: item.Checkout, Path: item.Path})
 	}
 	for _, item := range inventory.NestedRepositories {
-		items = append(items, core.UntrackedItem{Kind: core.UntrackedItemNestedRepository, Checkout: item.Checkout, Path: item.Path, Identity: item.Identity})
+		items = append(items, core.UntrackedItem{Kind: core.UntrackedItemNestedRepository, Checkout: item.Checkout, Path: item.Path})
 	}
 	return items
 }
 
 // Hard-won: #1765: unreadable untracked files must be discardable with explicit consent.
-func TestUntrackedUnreadableFileRequiresAndInvalidatesConsent(t *testing.T) {
+func TestUntrackedUnreadableFileAcceptsShownConsent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		mode   os.FileMode
@@ -180,29 +177,22 @@ func TestUntrackedUnreadableFileRequiresAndInvalidatesConsent(t *testing.T) {
 		if len(items) == 0 {
 			t.Fatal("no untracked items")
 		}
-		if !slices.ContainsFunc(items, func(item UntrackedItem) bool { return item.HasUnreadableIdentity() }) {
-			t.Fatalf("no unreadable identity in %+v", items)
-		}
 		capture := func(untracked UntrackedConsent) error {
 			_, err := CaptureWorkspaceSnapshot(fileGit{}, root.checkout, CheckoutOwnershipManaged(),
 				filepath.Join(root.temp, "unreadable-pack"),
 				CaptureConsent{Untracked: untracked, Operations: OperationConsent{Kind: core.ConsentNone}}, nil)
 			return err
 		}
-		for _, consent := range []UntrackedConsent{
-			{Kind: core.ConsentNone},
-			{Kind: core.ConsentShown, Shown: items},
-		} {
-			if _, ok := refusedAs[SnapshotRefusedUntracked](capture(consent)); !ok {
-				t.Fatalf("mode %o nested %v: consent %v was accepted", tc.mode, tc.nested, consent.Kind)
-			}
+		if _, ok := refusedAs[SnapshotRefusedUntracked](capture(UntrackedConsent{})); !ok {
+			t.Fatal("accepted without consent")
 		}
+		snapMustDo(capture(UntrackedConsent{Kind: core.ConsentShown, Shown: items}))
 		snapMustDo(capture(UntrackedConsent{Kind: core.ConsentAny}))
 		snapMustDo(os.Chmod(path, 0o600))
 	}
 }
 
-func TestUntrackedNestedRepositoryUnreadableDirectoryRequiresDiscardAll(t *testing.T) {
+func TestUntrackedNestedRepositoryUnreadableDirectoryAcceptsShownConsent(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []os.FileMode{0o000, 0o444} {
 		root := newSnapRepo(t)
@@ -236,52 +226,64 @@ func TestUntrackedNestedRepositoryUnreadableDirectoryRequiresDiscardAll(t *testi
 		if len(items) == 0 {
 			t.Fatal("no untracked items")
 		}
-		if !slices.ContainsFunc(items, func(item UntrackedItem) bool { return item.HasUnreadableIdentity() }) {
-			t.Fatalf("no unreadable identity in %+v", items)
-		}
 		capture := func(untracked UntrackedConsent) error {
 			_, err := CaptureWorkspaceSnapshot(fileGit{}, root.checkout, CheckoutOwnershipManaged(),
 				filepath.Join(root.temp, "unreadable-dir-pack"),
 				CaptureConsent{Untracked: untracked, Operations: OperationConsent{Kind: core.ConsentNone}}, nil)
 			return err
 		}
-		for _, consent := range []UntrackedConsent{
-			{Kind: core.ConsentNone},
-			{Kind: core.ConsentShown, Shown: items},
-		} {
-			if _, ok := refusedAs[SnapshotRefusedUntracked](capture(consent)); !ok {
-				t.Fatalf("mode %o: consent %v was accepted", mode, consent.Kind)
-			}
+		if _, ok := refusedAs[SnapshotRefusedUntracked](capture(UntrackedConsent{})); !ok {
+			t.Fatal("accepted without consent")
 		}
+		snapMustDo(capture(UntrackedConsent{Kind: core.ConsentShown, Shown: items}))
 		snapMustDo(capture(UntrackedConsent{Kind: core.ConsentAny}))
 	}
 }
 
-// Hard-won: #1765: equal-length restored-mtime untracked edits must invalidate shown discard consent.
-func TestUntrackedSymlinkTargetChangeInvalidatesShownDiscardConsent(t *testing.T) {
+// Hard-won: #1765: discard consent used to depend on content changes.
+func TestUnreadableKeepDirectoryNeedsConsentButDoesNotBlock(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every directory")
+	}
+	for _, mode := range []os.FileMode{0o000, 0o444} {
+		keepDir := t.TempDir()
+		locked := filepath.Join(keepDir, "session", "locked")
+		snapMustDo(os.MkdirAll(filepath.Join(locked, "nested"), 0o755))
+		snapMustDo(os.Chmod(locked, mode))
+		t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+		checkout := core.DefaultCheckoutKey()
+		for _, dryRun := range []bool{false, true} {
+			keep := NewKeepInventory(nil)
+			snapMustDo(keep.Scan(checkout, keepDir, dryRun))
+			if len(keep.Dirs) != 1 || filepath.Base(keep.Dirs[0].Path) != "session" {
+				t.Fatalf("mode %o, dry run %v: %+v", mode, dryRun, keep.Dirs)
+			}
+		}
+		if _, ok := refusedAs[SnapshotRefusedUntracked](CheckKeepDirConsent(checkout, keepDir, UntrackedConsent{}, nil)); !ok {
+			t.Fatal("accepted without consent")
+		}
+	}
+}
+
+func TestUntrackedSymlinkTargetChangePreservesShownDiscardConsent(t *testing.T) {
 	t.Parallel()
 	root := newSnapRepo(t)
 	path := filepath.Join(root.checkout, "link")
 	snapMustDo(os.Symlink("first", path))
-	original := snapMust(untrackedFileIdentity(path, snapMust(os.Lstat(path))))
 	inventory := snapMust(WorkspaceInventoryOf(fileGit{}, root.checkout, CheckoutOwnershipManaged()))
 	item := inventory.Untracked[0]
 	consent := CaptureConsent{
 		Untracked: UntrackedConsent{Kind: core.ConsentShown, Shown: []UntrackedItem{{
-			Kind: core.UntrackedItemPath, Checkout: item.Checkout, Path: item.Path, Identity: item.Identity,
+			Kind: core.UntrackedItemPath, Checkout: item.Checkout, Path: item.Path,
 		}}},
 		Operations: OperationConsent{Kind: core.ConsentNone},
 	}
 	snapMustDo(os.Remove(path))
 	snapMustDo(os.Symlink("other", path))
-	if changed := snapMust(untrackedFileIdentity(path, snapMust(os.Lstat(path)))); original == changed {
-		t.Fatal("the symlink identity ignored a target change")
-	}
 	_, err := CaptureWorkspaceSnapshot(fileGit{}, root.checkout, CheckoutOwnershipManaged(),
 		filepath.Join(root.temp, "symlink-pack"), consent, nil)
-	if _, ok := refusedAs[SnapshotRefusedUntracked](err); !ok {
-		t.Fatalf("%v", err)
-	}
+	snapMustDo(err)
 }
 
 func TestRecordedOriginResolutionPreservesFileURLDotSegments(t *testing.T) {

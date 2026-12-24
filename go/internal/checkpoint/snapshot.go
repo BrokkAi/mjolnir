@@ -16,7 +16,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
-	"math/big"
+
 	"os"
 	"path/filepath"
 	"runtime"
@@ -29,7 +29,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"lukechampine.com/blake3"
 )
 
 const rawNotice = "raw checkout is kept; teardown audits are skipped; untracked files and unsupported Git state do not travel with the snapshot"
@@ -172,149 +171,21 @@ func (r *LaunchRecord) UnmarshalJSON(data []byte) error {
 	return checkpointStrictDecode(data, (*plain)(r), false)
 }
 
-// FileIdentityOf is the identity of one metadata observation (Rust's
-// `file_identity`; renamed in Go because the type has the same name). Use
-// the same observation for this identity and the displayed size. The
-// controller can use this for .mj/keep entries as well as untracked files.
-func FileIdentityOf(metadata fs.FileInfo) (core.FileIdentity, error) {
-	identity := blake3.New(32, nil)
-	if err := hashFileMetadata(identity, metadata); err != nil {
-		return "", err
-	}
-	return core.NewFileIdentity(hex.EncodeToString(identity.Sum(nil))), nil
-}
-
-// untrackedFileIdentity identifies the content and relevant permissions a user
-// consented to discard.
-func untrackedFileIdentity(path string, metadata fs.FileInfo) (core.FileIdentity, error) {
-	hasher := blake3.New(32, nil)
-	switch {
-	case metadata.Mode().IsRegular():
-		file, err := openUntrackedFile(path)
-		if errors.Is(err, fs.ErrPermission) {
-			hasher.Write([]byte("unreadable\x00"))
-			if err := hashFileMetadata(hasher, metadata); err != nil {
-				return "", err
-			}
-			return core.NewFileIdentity(core.UnreadableIdentityPrefix + hex.EncodeToString(hasher.Sum(nil))), nil
-		}
-		if err != nil {
-			return "", fmt.Errorf("open untracked file %s: %w", path, err)
-		}
-		defer file.Close() //nolint:errcheck // read-only handle
-		hasher.Write([]byte("file\x00"))
-		opened, err := file.Stat()
-		if err != nil {
-			return "", fmt.Errorf("stat open untracked file %s: %w", path, err)
-		}
-		if !opened.Mode().IsRegular() {
-			return "", fmt.Errorf("untracked path %s is no longer a regular file", path)
-		}
-		if err := hashOpenedFileMode(hasher, opened); err != nil {
-			return "", err
-		}
-		total, err := io.Copy(hasher, file)
-		if err != nil {
-			return "", fmt.Errorf("read untracked file %s: %w", path, err)
-		}
-		hasher.Write(snapshotBigEndian64(uint64(total)))
-	case metadata.Mode()&fs.ModeSymlink != 0:
-		hasher.Write([]byte("symlink\x00"))
-		target, err := os.Readlink(path)
-		if err != nil {
-			return "", err
-		}
-		hasher.Write(snapshotBigEndian64(uint64(len(target))))
-		hasher.Write([]byte(target))
-	default:
-		hasher.Write([]byte("special\x00"))
-		if err := hashFileMetadata(hasher, metadata); err != nil {
-			return "", err
-		}
-	}
-	return core.NewFileIdentity(hex.EncodeToString(hasher.Sum(nil))), nil
-}
-
-// ScanKeepDir scans `.mj/keep/` (or a session's keep directory) for regular
-// files and symlinks, returning each entry with its byte size and file
-// identity plus the total size.
-func ScanKeepDir(checkout CheckoutKey, keepDir string) ([]core.KeepDirEntry, uint64, error) {
-	if !checkpointExists(keepDir) {
-		return []core.KeepDirEntry{}, 0, nil
-	}
-	entries := []core.KeepDirEntry{}
-	var totalBytes uint64
-	stack := []string{keepDir}
-	for len(stack) > 0 {
-		dir := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
-		children, err := os.ReadDir(dir)
-		if err != nil {
-			return nil, 0, fmt.Errorf("read keep directory %s: %w", dir, err)
-		}
-		// os.ReadDir sorts by name, as sorting the child paths does.
-		for _, child := range children {
-			path := gitJoin(dir, child.Name())
-			metadata, err := os.Lstat(path)
-			if err != nil {
-				return nil, 0, fmt.Errorf("stat keep entry %s: %w", path, err)
-			}
-			if metadata.IsDir() {
-				stack = append(stack, path)
-				continue
-			}
-			relative, ok := checkpointStripPrefix(path, keepDir)
-			if !ok {
-				relative = path
-			}
-			size := uint64(metadata.Size())
-			if totalBytes+size < totalBytes {
-				totalBytes = ^uint64(0)
-			} else {
-				totalBytes += size
-			}
-			identity, err := untrackedFileIdentity(path, metadata)
-			if err != nil {
-				return nil, 0, err
-			}
-			entries = append(entries, core.KeepDirEntry{
-				Checkout: checkout,
-				Path:     relative,
-				Bytes:    size,
-				Identity: identity,
-			})
-		}
-	}
-	slices.SortStableFunc(entries, func(a, b core.KeepDirEntry) int { return checkpointPathCompare(a.Path, b.Path) })
-	return entries, totalBytes, nil
-}
-
-// CheckKeepDirConsent verifies that every file currently inside `.mj/keep/`
-// is covered by consent. Called immediately before capture under the
-// barrier so scratch files created after preflight are never silently
-// discarded.
+// CheckKeepDirConsent checks once per checkout, even when several sessions
+// have scratch under this root.
 func CheckKeepDirConsent(checkout CheckoutKey, keepDir string, consent UntrackedConsent, moveKeep *core.MoveKeep) error {
-	entries, _, err := ScanKeepDir(checkout, keepDir)
-	if err != nil {
+	missing := consent.Uncovered([]UntrackedItem{{Kind: core.UntrackedItemKeepDir, Checkout: checkout}})
+	if len(missing) == 0 {
+		return nil
+	}
+	inventory := NewKeepInventory(moveKeep)
+	if err := inventory.Scan(checkout, keepDir, false); err != nil {
 		return err
 	}
-	if len(entries) == 0 {
-		return nil
+	if len(inventory.Dirs) > 0 {
+		return SnapshotRefusedUntracked(missing)
 	}
-	var uncovered []UntrackedItem
-	for _, entry := range entries {
-		if moveKeep != nil && moveKeep.Carries(keepDir, entry.Path) {
-			continue
-		}
-		item := core.UntrackedItem{Kind: core.UntrackedItemKeepDirFile, Checkout: entry.Checkout, Path: entry.Path, Identity: entry.Identity}
-		if !consent.Covers(&item) {
-			uncovered = append(uncovered, item)
-		}
-	}
-	if len(uncovered) == 0 {
-		return nil
-	}
-	return SnapshotRefusedUntracked(uncovered)
+	return nil
 }
 
 type UnrepresentedWorktree struct {
@@ -479,8 +350,10 @@ func SnapshotRefusedDebug(refused SnapshotRefused) string {
 				return "Stash { checkout: " + checkout(item.Checkout) + ", commit: " + quote(item.Commit) +
 					", message: " + quote(item.Message) + " }"
 			}
-			return string(item.Kind) + " { checkout: " + checkout(item.Checkout) + ", path: " + quote(item.Path) +
-				", identity: FileIdentity(" + quote(item.Identity.AsStr()) + ") }"
+			if item.Kind == core.UntrackedItemKeepDir {
+				return "KeepDir { checkout: " + checkout(item.Checkout) + " }"
+			}
+			return string(item.Kind) + " { checkout: " + checkout(item.Checkout) + ", path: " + quote(item.Path) + " }"
 		}) + ")"
 	case SnapshotRefusedOperationInProgress:
 		return "OperationInProgress(GitOperation { checkout: " + checkout(r.Checkout) + ", kind: " + string(r.Kind) + " })"
@@ -899,8 +772,8 @@ func (r SnapshotRefusedUntracked) Error() string {
 			fmt.Fprintf(&text, " %s nested repository %s", formatCheckoutKey(item.Checkout), item.Path)
 		case core.UntrackedItemStash:
 			fmt.Fprintf(&text, " %s stash %s (%s)", formatCheckoutKey(item.Checkout), item.Commit, item.Message)
-		case core.UntrackedItemKeepDirFile:
-			fmt.Fprintf(&text, " %s .mj/keep/%s", formatCheckoutKey(item.Checkout), item.Path)
+		case core.UntrackedItemKeepDir:
+			fmt.Fprintf(&text, " %s .mj/keep/", formatCheckoutKey(item.Checkout))
 		}
 	}
 	text.WriteString(". Commit wanted files, move them outside the clone, or remove them before suspending. Preserve wanted stash contents outside the clone before dropping those stashes.")
@@ -1610,52 +1483,6 @@ func operation(runner GitCommandRunner, checkout string) (GitOperationKind, bool
 		return candidate.kind, true, nil
 	}
 	return "", false, nil
-}
-
-func hashFileMetadata(identity *blake3.Hasher, metadata fs.FileInfo) error {
-	if err := hashFileIdentity(identity, metadata); err != nil {
-		return err
-	}
-	// Shown discard consent includes the displayed length, even when a
-	// writer preserves the inode and restores its previous modification
-	// timestamp.
-	identity.Write(snapshotBigEndian64(uint64(metadata.Size())))
-	epoch := time.Unix(0, 0)
-	modified := metadata.ModTime()
-	if !modified.Before(epoch) {
-		identity.Write([]byte{0})
-		identity.Write(snapshotNanos128(modified.Unix(), int64(modified.Nanosecond())))
-	} else {
-		identity.Write([]byte{1})
-		// The duration before the epoch, as SystemTimeError::duration has it.
-		seconds := -modified.Unix()
-		nanos := -int64(modified.Nanosecond())
-		if nanos < 0 {
-			seconds--
-			nanos += 1_000_000_000
-		}
-		identity.Write(snapshotNanos128(seconds, nanos))
-	}
-	return nil
-}
-
-func snapshotBigEndian64(value uint64) []byte {
-	encoded := make([]byte, 8)
-	for index := 7; index >= 0; index-- {
-		encoded[index] = byte(value)
-		value >>= 8
-	}
-	return encoded
-}
-
-// snapshotNanos128 is Duration::as_nanos().to_be_bytes(): seconds and
-// nanoseconds as a big-endian 128-bit nanosecond count.
-func snapshotNanos128(seconds int64, nanos int64) []byte {
-	total := new(big.Int).Mul(big.NewInt(seconds), big.NewInt(1_000_000_000))
-	total.Add(total, big.NewInt(nanos))
-	encoded := make([]byte, 16)
-	total.FillBytes(encoded)
-	return encoded
 }
 
 func operationRecord(runner GitCommandRunner, checkout string, key CheckoutKey) (*GitOperation, error) {
@@ -2446,7 +2273,7 @@ func relativeSubmoduleURL(base string, relative string, checkout string) (string
 }
 
 func checkStashConsent(runner GitCommandRunner, checkout string, stash []SnapshotStashEntry, consent UntrackedConsent, key CheckoutKey) error {
-	var missing []UntrackedItem
+	var items []UntrackedItem
 	for _, entry := range stash {
 		untracked, err := stashHasUntracked(runner, checkout, entry.Commit)
 		if err != nil {
@@ -2454,12 +2281,10 @@ func checkStashConsent(runner GitCommandRunner, checkout string, stash []Snapsho
 		}
 		if untracked {
 			item := core.UntrackedItem{Kind: core.UntrackedItemStash, Checkout: key, Commit: entry.Commit, Message: entry.Message}
-			if !consent.Covers(&item) {
-				missing = append(missing, item)
-			}
+			items = append(items, item)
 		}
 	}
-	if len(missing) > 0 {
+	if missing := consent.Uncovered(items); len(missing) > 0 {
 		return SnapshotRefusedUntracked(missing)
 	}
 	return nil
@@ -2563,10 +2388,10 @@ func checkUnconditionalBlockers(inventory *WorkspaceInventory) (consentInputs, e
 	var inputs consentInputs
 	for _, tree := range inventoryTrees(inventory) {
 		for _, entry := range tree.Untracked {
-			inputs.untracked = append(inputs.untracked, core.UntrackedItem{Kind: core.UntrackedItemPath, Checkout: entry.Checkout, Path: entry.Path, Identity: entry.Identity})
+			inputs.untracked = append(inputs.untracked, core.UntrackedItem{Kind: core.UntrackedItemPath, Checkout: entry.Checkout, Path: entry.Path})
 		}
 		for _, entry := range tree.NestedRepositories {
-			inputs.untracked = append(inputs.untracked, core.UntrackedItem{Kind: core.UntrackedItemNestedRepository, Checkout: entry.Checkout, Path: entry.Path, Identity: entry.Identity})
+			inputs.untracked = append(inputs.untracked, core.UntrackedItem{Kind: core.UntrackedItemNestedRepository, Checkout: entry.Checkout, Path: entry.Path})
 		}
 		for _, entry := range tree.UntrackedStashes {
 			inputs.untracked = append(inputs.untracked, core.UntrackedItem{Kind: core.UntrackedItemStash, Checkout: entry.Checkout, Commit: entry.Value.Commit, Message: entry.Value.Message})
@@ -2658,12 +2483,7 @@ func checkConsentInputs(raw bool, inputs consentInputs, consent CaptureConsent) 
 	if raw {
 		return nil
 	}
-	var untracked []UntrackedItem
-	for _, entry := range inputs.untracked {
-		if !consent.Untracked.Covers(&entry) {
-			untracked = append(untracked, entry)
-		}
-	}
+	untracked := consent.Untracked.Uncovered(inputs.untracked)
 	if len(untracked) > 0 {
 		return SnapshotRefusedUntracked(untracked)
 	}
@@ -4316,12 +4136,12 @@ func capturePreparedWorkspace(runner GitCommandRunner, repository RepositoryInpu
 		}
 		dropped := inputs.untracked
 		if repository.KeepDir != nil {
-			entries, _, err := ScanKeepDir(key, *repository.KeepDir)
-			if err != nil {
+			keep := NewKeepInventory(consent.MoveKeep)
+			if err := keep.Scan(key, *repository.KeepDir, false); err != nil {
 				return WorkspaceSnapshot{}, err
 			}
-			for _, entry := range entries {
-				dropped = append(dropped, core.UntrackedItem{Kind: core.UntrackedItemKeepDirFile, Checkout: entry.Checkout, Path: entry.Path, Identity: entry.Identity})
+			if len(keep.Dirs) > 0 {
+				dropped = append(dropped, core.UntrackedItem{Kind: core.UntrackedItemKeepDir, Checkout: key})
 			}
 		}
 		if len(dropped) > 0 {
@@ -4534,69 +4354,6 @@ func packPrerequisites(runner GitCommandRunner, checkout string, tips []string, 
 	return slices.Sorted(maps.Keys(boundary)), nil
 }
 
-func nestedRepositoryInventory(root string) (uint64, core.FileIdentity, error) {
-	type pendingPath struct {
-		path     string
-		relative string
-	}
-	pending := []pendingPath{{root, ""}}
-	identity := blake3.New(32, nil)
-	var size uint64
-	unreadable := false
-	for len(pending) > 0 {
-		next := pending[len(pending)-1]
-		pending = pending[:len(pending)-1]
-		encoded := []byte(next.relative)
-		identity.Write(snapshotBigEndian64(uint64(len(encoded))))
-		identity.Write(encoded)
-		metadata, err := os.Lstat(next.path)
-		if errors.Is(err, fs.ErrPermission) {
-			unreadable = true
-			identity.Write([]byte("unreadable-entry\x00"))
-			continue
-		}
-		if err != nil {
-			return 0, "", fmt.Errorf("inspect nested repository %s: %w", next.path, err)
-		}
-		var entryIdentity core.FileIdentity
-		if metadata.IsDir() {
-			entryIdentity, err = FileIdentityOf(metadata)
-		} else {
-			entryIdentity, err = untrackedFileIdentity(next.path, metadata)
-		}
-		if err != nil {
-			return 0, "", err
-		}
-		unreadable = unreadable || strings.HasPrefix(entryIdentity.AsStr(), core.UnreadableIdentityPrefix)
-		identity.Write([]byte(entryIdentity.AsStr()))
-		if metadata.IsDir() {
-			children, err := os.ReadDir(next.path)
-			if errors.Is(err, fs.ErrPermission) {
-				unreadable = true
-				identity.Write([]byte("unreadable-dir\x00"))
-				continue
-			}
-			if err != nil {
-				return 0, "", fmt.Errorf("read nested repository %s: %w", next.path, err)
-			}
-			for index := len(children) - 1; index >= 0; index-- {
-				name := children[index].Name()
-				pending = append(pending, pendingPath{gitJoin(next.path, name), gitJoin(next.relative, name)})
-			}
-		} else {
-			if size+uint64(metadata.Size()) < size {
-				return 0, "", errors.New("nested repository byte size overflow")
-			}
-			size += uint64(metadata.Size())
-		}
-	}
-	prefix := ""
-	if unreadable {
-		prefix = core.UnreadableIdentityPrefix
-	}
-	return size, core.NewFileIdentity(prefix + hex.EncodeToString(identity.Sum(nil))), nil
-}
-
 func keepRelative(repository RepositoryInput) (string, bool, error) {
 	if repository.KeepDir == nil {
 		return "", false, nil
@@ -4696,10 +4453,7 @@ func repositoryInventory(runner GitCommandRunner, repository RepositoryInput, pr
 		}
 		if ok {
 			inventory.KeepDir = repository.KeepDir
-			// `.mj/keep/<session-id>/` files are owned exclusively by
-			// ScanKeepDir / keep_dir_entries / CheckKeepDirConsent so
-			// preflight and dialogs never double-count them in both
-			// `untracked` and `keep_dir_entries`.
+			// Keep contents require one separate consent per checkout.
 			stripKeepPathsFromUntracked(&inventory, keep)
 			head := "HEAD"
 			tracked, err := trackedKeepPaths(runner, repository.Checkout, inventory.Checkout, keep, nil)
@@ -4768,10 +4522,6 @@ func SessionInventoryWithAcceptedOrigin(inner GitCommandRunner, repositories []R
 				inventory.Untracked = append(inventory.Untracked, UntrackedPath{
 					Checkout: inventory.Checkout,
 					Path:     path,
-					// Retained paths only need a display name. Never make
-					// them depend on a successful stat or use them for consent.
-					Bytes:    0,
-					Identity: core.NewFileIdentity(""),
 				})
 			}
 		}
@@ -5358,21 +5108,7 @@ func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested
 			return WorkspaceInventory{}, err
 		}
 		if exists {
-			var size uint64
-			var identity core.FileIdentity
-			if raw {
-				metadata, err := os.Lstat(directory)
-				if err != nil {
-					return WorkspaceInventory{}, err
-				}
-				size = uint64(metadata.Size())
-				if identity, err = FileIdentityOf(metadata); err != nil {
-					return WorkspaceInventory{}, err
-				}
-			} else if size, identity, err = nestedRepositoryInventory(directory); err != nil {
-				return WorkspaceInventory{}, err
-			}
-			nestedRepositories = append(nestedRepositories, UntrackedPath{Checkout: key, Path: path, Bytes: size, Identity: identity})
+			nestedRepositories = append(nestedRepositories, UntrackedPath{Checkout: key, Path: path})
 		}
 	}
 	intentPaths, err := intentToAddPaths(runner, checkout)
@@ -5400,29 +5136,7 @@ func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested
 		}) {
 			continue
 		}
-		fullPath := gitJoin(checkout, path)
-		metadata, err := os.Lstat(fullPath)
-		if err != nil {
-			return WorkspaceInventory{}, fmt.Errorf("inspect %s: %w", path, err)
-		}
-		var size uint64
-		var identity core.FileIdentity
-		switch {
-		case raw:
-			size = uint64(metadata.Size())
-			identity, err = FileIdentityOf(metadata)
-		case metadata.IsDir():
-			// Git collapses an embedded untracked repository to one path.
-			// Consent must cover its files, not just the directory inode.
-			size, identity, err = nestedRepositoryInventory(gitJoin(checkout, path))
-		default:
-			size = uint64(metadata.Size())
-			identity, err = untrackedFileIdentity(fullPath, metadata)
-		}
-		if err != nil {
-			return WorkspaceInventory{}, err
-		}
-		untracked = append(untracked, UntrackedPath{Checkout: key, Identity: identity, Path: path, Bytes: size})
+		untracked = append(untracked, UntrackedPath{Checkout: key, Path: path})
 	}
 	registration := []Scoped[string]{}
 	for _, path := range submodules.untrackedRegistration {

@@ -5,8 +5,10 @@ package core
 import (
 	"encoding/json"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
@@ -102,53 +104,20 @@ func TestSuspendConsentInterruptWireCompatibility(t *testing.T) {
 	}
 }
 
-func TestSuspendConsentDetectsUnreadablePreflightEntries(t *testing.T) {
-	for _, identity := range []string{"readable", "unreadable:file"} {
-		for kind := range 3 {
-			var preflight SuspendPreflight
-			path := UntrackedPath{Checkout: DefaultCheckoutKey(), Path: "file", Bytes: 0, Identity: NewFileIdentity(identity)}
-			switch kind {
-			case 0:
-				preflight.Untracked = append(preflight.Untracked, path)
-			case 1:
-				preflight.NestedRepositories = append(preflight.NestedRepositories, path)
-			default:
-				preflight.KeepDirEntries = append(preflight.KeepDirEntries, KeepDirEntry{
-					Checkout: path.Checkout, Path: path.Path, Bytes: path.Bytes, Identity: path.Identity,
-				})
-			}
-			if got, want := preflight.HasUnreadableUntracked(), strings.HasPrefix(identity, "unreadable:"); got != want {
-				t.Fatalf("%s %d: unreadable = %v, want %v", identity, kind, got, want)
-			}
-			preflight.Raw = true
-			if preflight.HasUnreadableUntracked() {
-				t.Fatalf("%s %d: a raw preflight reports unreadable entries", identity, kind)
-			}
-		}
+func TestSuspendConsentLargeInventoryPreservesComponentEquality(t *testing.T) {
+	items := make([]UntrackedItem, 100000)
+	current := make([]UntrackedItem, len(items))
+	for i := range items {
+		items[i] = UntrackedItem{Kind: UntrackedItemPath, Checkout: CheckoutKey{"repo", "work//tree"}, Path: "dir/./" + strconv.Itoa(i)}
+		current[i] = UntrackedItem{Kind: UntrackedItemPath, Checkout: CheckoutKey{"repo", "work/tree"}, Path: "dir/" + strconv.Itoa(i)}
 	}
-}
-
-// Hard-won: #1765: shown consent cannot authorize an unverifiable identity.
-func TestSuspendConsentUnreadableIdentitiesRequireAny(t *testing.T) {
-	for _, identity := range []string{"unreadable:missing", "readable"} {
-		build := func(kind UntrackedItemKind) UntrackedItem {
-			return UntrackedItem{Kind: kind, Checkout: DefaultCheckoutKey(), Path: "file", Identity: NewFileIdentity(identity)}
-		}
-		items := []UntrackedItem{
-			build(UntrackedItemPath),
-			build(UntrackedItemNestedRepository),
-			build(UntrackedItemKeepDirFile),
-		}
-		for _, item := range items {
-			anyConsent := UntrackedConsent{Kind: ConsentAny}
-			if !anyConsent.Covers(&item) {
-				t.Fatalf("%s %s: any does not cover the item", identity, item.Kind)
-			}
-			shown := UntrackedConsent{Kind: ConsentShown, Shown: []UntrackedItem{item}}
-			if got, want := shown.Covers(&item), identity == "readable"; got != want {
-				t.Fatalf("%s %s: shown covers = %v, want %v", identity, item.Kind, got, want)
-			}
-		}
+	current[0].Path = "dir/other/../0"
+	consent := UntrackedConsent{Kind: ConsentShown, Shown: items}
+	start := time.Now()
+	missing := consent.Uncovered(current)
+	t.Logf("checked %d paths in %s", len(current), time.Since(start))
+	if len(missing) != 1 || missing[0] != current[0] {
+		t.Fatalf("unexpected uncovered paths: %d", len(missing))
 	}
 }
 

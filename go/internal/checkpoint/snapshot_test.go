@@ -1177,10 +1177,8 @@ func newHostGit(path string, name string) hostGit {
 	return hostGit{global: global}
 }
 
-func scopedItemPath(root string, checkout CheckoutKey, path string) UntrackedItem {
-	fullPath := filepath.Join(root, path)
-	identity := snapMust(untrackedFileIdentity(fullPath, snapMust(os.Lstat(fullPath))))
-	return core.UntrackedItem{Kind: core.UntrackedItemPath, Checkout: checkout, Path: path, Identity: identity}
+func scopedItemPath(checkout CheckoutKey, path string) UntrackedItem {
+	return core.UntrackedItem{Kind: core.UntrackedItemPath, Checkout: checkout, Path: path}
 }
 
 func itemStash(commit string, message string) UntrackedItem {
@@ -1398,14 +1396,14 @@ func TestSessionConsentChecksAllRepositoriesBeforeAbortingAny(t *testing.T) {
 			PackPath:  filepath.Join(entry.repo.temp, "snapshot.pack"),
 		})
 	}
-	shownA := UntrackedConsent{Kind: core.ConsentShown, Shown: []UntrackedItem{scopedItemPath(a.checkout, repositoryKey("a"), "notes.txt")}}
+	shownA := UntrackedConsent{Kind: core.ConsentShown, Shown: []UntrackedItem{scopedItemPath(repositoryKey("a"), "notes.txt")}}
 	consent := SessionCaptureConsent{Repositories: map[string]CaptureConsent{
 		"a": {Untracked: shownA, Operations: OperationConsent{Kind: core.ConsentAny}},
 		"b": {Untracked: shownA, Operations: OperationConsent{Kind: core.ConsentAny}},
 	}}
 	_, err := CaptureSessionSnapshot(fileGit{}, repositories, consent)
 	items, ok := refusedAs[SnapshotRefusedUntracked](err)
-	if !ok || !reflect.DeepEqual([]UntrackedItem(items), []UntrackedItem{scopedItemPath(b.checkout, repositoryKey("b"), "notes.txt")}) {
+	if !ok || !reflect.DeepEqual([]UntrackedItem(items), []UntrackedItem{scopedItemPath(repositoryKey("b"), "notes.txt")}) {
 		t.Fatalf("%v", err)
 	}
 	if !checkpointExists(filepath.Join(a.checkout, ".git/MERGE_HEAD")) {
@@ -1696,8 +1694,8 @@ func TestReviewEleventhOfflineOriginMixedSourcesKeepPullOnlyHistoryInPack(t *tes
 	}
 }
 
-// Hard-won: e0cc04156: preserving inode and mtime let changed file sizes reuse discard consent.
-func TestReviewTwelfthShownFileSizeChangesRefuseEvenWithPreservedMtime(t *testing.T) {
+// Hard-won: e0cc04156: a size change used to invalidate consent even with a preserved mtime.
+func TestShownConsentCoversSizeChangesWithPreservedMtime(t *testing.T) {
 	t.Parallel()
 	for _, nested := range []bool{false, true} {
 		root := newSnapRepo(t)
@@ -1713,7 +1711,7 @@ func TestReviewTwelfthShownFileSizeChangesRefuseEvenWithPreservedMtime(t *testin
 		inventory := snapMust(WorkspaceInventoryOf(fileGit{}, root.checkout, CheckoutOwnershipManaged()))
 		var shown []UntrackedItem
 		for _, entry := range inventory.Untracked {
-			shown = append(shown, core.UntrackedItem{Kind: core.UntrackedItemPath, Checkout: entry.Checkout, Path: entry.Path, Identity: entry.Identity})
+			shown = append(shown, core.UntrackedItem{Kind: core.UntrackedItemPath, Checkout: entry.Checkout, Path: entry.Path})
 		}
 		before := snapMust(os.Stat(path))
 		snapMustDo(os.Truncate(path, before.Size()+123))
@@ -1721,10 +1719,10 @@ func TestReviewTwelfthShownFileSizeChangesRefuseEvenWithPreservedMtime(t *testin
 		if !snapMust(os.Stat(path)).ModTime().Equal(before.ModTime()) {
 			t.Fatal("modification time changed")
 		}
-		_, err := CaptureWorkspaceSnapshot(fileGit{}, root.checkout, CheckoutOwnershipManaged(), filepath.Join(root.temp, "refused.pack"), CaptureConsent{
+		_, err := CaptureWorkspaceSnapshot(fileGit{}, root.checkout, CheckoutOwnershipManaged(), filepath.Join(root.temp, "changed.pack"), CaptureConsent{
 			Untracked: UntrackedConsent{Kind: core.ConsentShown, Shown: shown},
 		}, nil)
-		if _, ok := refusedAs[SnapshotRefusedUntracked](err); !ok {
+		if err != nil {
 			t.Fatalf("nested %v: %v", nested, err)
 		}
 	}
@@ -2830,9 +2828,7 @@ func TestConsentStalenessRefusesNewUntrackedOrKeepDirFileAfterCleanPreflight(t *
 	if len(inventory["workspace"].Untracked) != 0 {
 		t.Fatalf("untracked %+v", inventory["workspace"].Untracked)
 	}
-	if entries, _, err := ScanKeepDir(inventory["workspace"].Checkout, keepDir); err != nil || len(entries) != 0 {
-		t.Fatalf("keep entries %+v %v", entries, err)
-	}
+	snapMustDo(CheckKeepDirConsent(inventory["workspace"].Checkout, keepDir, UntrackedConsent{}, nil))
 
 	// 2. A file appears before the capture cut. Capture with no untracked
 	// consent refuses.
@@ -2842,23 +2838,18 @@ func TestConsentStalenessRefusesNewUntrackedOrKeepDirFileAfterCleanPreflight(t *
 		t.Fatalf("expected Untracked refusal, got: %v", err)
 	}
 
-	// 3. Even if the user approved late-scratch.txt via Shown, modifying it
-	// or adding a keep-dir file after preflight refuses because the file
-	// identity / keep-dir changed.
+	// 3. Edits to the shown path are covered.
 	inventory2 := snapMust(SessionInventory(fileGit{}, inputs))
 	shownItem := core.UntrackedItem{Kind: core.UntrackedItemPath,
 		Checkout: inventory2["workspace"].Checkout,
 		Path:     inventory2["workspace"].Untracked[0].Path,
-		Identity: inventory2["workspace"].Untracked[0].Identity,
 	}
 	snapMustDo(os.WriteFile(filepath.Join(r.checkout, "late-scratch.txt"), []byte("different content and size!\n"), 0o644))
-	staleConsent := SessionCaptureConsent{Repositories: map[string]CaptureConsent{
+	pathConsent := SessionCaptureConsent{Repositories: map[string]CaptureConsent{
 		"workspace": {Untracked: UntrackedConsent{Kind: core.ConsentShown, Shown: []UntrackedItem{shownItem}}},
 	}}
-	_, err = CaptureSessionSnapshot(fileGit{}, inputs, staleConsent)
-	if _, ok := refusedAs[SnapshotRefusedUntracked](err); !ok {
-		t.Fatalf("expected Untracked refusal for changed identity, got: %v", err)
-	}
+	_, err = CaptureSessionSnapshot(fileGit{}, inputs, pathConsent)
+	snapMustDo(err)
 
 	// 4. A file created in `.mj/keep/` after preflight is owned solely by
 	// keep_dir scanning (never duplicated into inventory.untracked), and is
@@ -2896,7 +2887,7 @@ func TestConsentStalenessRefusesNewUntrackedOrKeepDirFileAfterCleanPreflight(t *
 	if !strings.HasPrefix(notice, "Dropped untracked items: 2") {
 		t.Fatal(notice)
 	}
-	if !strings.Contains(notice, "late-scratch.txt") || !strings.Contains(notice, ".mj/keep/note.txt") {
+	if !strings.Contains(notice, "late-scratch.txt") || !strings.Contains(notice, ".mj/keep/") {
 		t.Fatal(notice)
 	}
 }
@@ -3178,15 +3169,15 @@ func TestExternalWorktreesCaptureInPlaceAndRestoreUnderStableNames(t *testing.T)
 		t.Fatal("capture without consent succeeded")
 	}
 	shown := first.Inventory.Untracked[0]
-	stale := core.UntrackedItem{Kind: core.UntrackedItemPath, Checkout: shown.Checkout, Path: shown.Path, Identity: shown.Identity}
+	approved := core.UntrackedItem{Kind: core.UntrackedItemPath, Checkout: shown.Checkout, Path: shown.Path}
 	snapMustDo(os.WriteFile(filepath.Join(paths[0], "untracked"), []byte("changed secret and size"), 0o644))
-	staleConsent := CaptureConsent{
-		Untracked:  UntrackedConsent{Kind: core.ConsentShown, Shown: []UntrackedItem{stale}},
+	pathConsent := CaptureConsent{
+		Untracked:  UntrackedConsent{Kind: core.ConsentShown, Shown: []UntrackedItem{approved}},
 		Operations: OperationConsent{Kind: core.ConsentNone},
 	}
 	if _, err := CaptureWorkspaceSnapshot(fileGit{}, root.checkout, CheckoutOwnershipManaged(),
-		filepath.Join(root.temp, "stale"), staleConsent, nil); err == nil {
-		t.Fatal("capture with stale consent succeeded")
+		filepath.Join(root.temp, "changed"), pathConsent, nil); err != nil {
+		t.Fatal(err)
 	}
 	staged := snapGit(paths[0], "diff", "--cached")
 	unstaged := snapGit(paths[0], "diff")
@@ -3410,8 +3401,8 @@ func TestLiveCaptureRawWithoutLaunchExcludesExternalWorktree(t *testing.T) {
 	}
 }
 
-// Hard-won: #1765: embedded repository content edits invalidate discard consent.
-func TestUntrackedNestedRepositoryContentChangeInvalidatesConsent(t *testing.T) {
+// Hard-won: #1765: discard consent used to depend on content changes.
+func TestUntrackedNestedRepositoryContentChangePreservesConsent(t *testing.T) {
 	t.Parallel()
 	root := newSnapRepo(t)
 	nested := filepath.Join(root.checkout, "nested")
@@ -3420,60 +3411,46 @@ func TestUntrackedNestedRepositoryContentChangeInvalidatesConsent(t *testing.T) 
 	path := filepath.Join(nested, "secret.txt")
 	snapMustDo(os.WriteFile(path, []byte("aaaa"), 0o644))
 	before := snapMust(os.Stat(path))
-	_, identity, err := nestedRepositoryInventory(nested)
-	snapMustDo(err)
 	inventory := snapMust(WorkspaceInventoryOf(fileGit{}, root.checkout, CheckoutOwnershipManaged()))
 	item := inventory.Untracked[0]
 	consent := CaptureConsent{
 		Untracked: UntrackedConsent{Kind: core.ConsentShown, Shown: []UntrackedItem{{
-			Kind: core.UntrackedItemPath, Checkout: item.Checkout, Path: item.Path, Identity: item.Identity,
+			Kind: core.UntrackedItemPath, Checkout: item.Checkout, Path: item.Path,
 		}}},
 		Operations: OperationConsent{Kind: core.ConsentNone},
 	}
 	snapMustDo(os.WriteFile(path, []byte("bbbb"), 0o644))
 	snapMustDo(os.Chtimes(path, before.ModTime(), before.ModTime()))
-	_, changed, err := nestedRepositoryInventory(nested)
-	snapMustDo(err)
-	if identity == changed {
-		t.Fatal("the nested repository identity ignored a content edit")
-	}
-	_, err = CaptureWorkspaceSnapshot(fileGit{}, root.checkout, CheckoutOwnershipManaged(),
+	_, err := CaptureWorkspaceSnapshot(fileGit{}, root.checkout, CheckoutOwnershipManaged(),
 		filepath.Join(root.temp, "nested-pack"), consent, nil)
-	if _, ok := refusedAs[SnapshotRefusedUntracked](err); !ok {
-		t.Fatalf("%v", err)
-	}
+	snapMustDo(err)
 }
 
-// Hard-won: #1765: equal-length restored-mtime untracked edits must invalidate shown discard consent.
-func TestUntrackedContentChangeInvalidatesShownDiscardConsent(t *testing.T) {
+// Hard-won: #1765: discard consent used to depend on content changes.
+func TestUntrackedContentChangePreservesShownDiscardConsent(t *testing.T) {
 	t.Parallel()
 	root := newSnapRepo(t)
 	path := filepath.Join(root.checkout, "notes")
 	snapMustDo(os.WriteFile(path, []byte("first"), 0o644))
 	before := snapMust(os.Lstat(path))
-	original := snapMust(untrackedFileIdentity(path, before))
+
 	inventory := snapMust(WorkspaceInventoryOf(fileGit{}, root.checkout, CheckoutOwnershipManaged()))
 	item := inventory.Untracked[0]
 	consent := CaptureConsent{
 		Untracked: UntrackedConsent{Kind: core.ConsentShown, Shown: []UntrackedItem{{
-			Kind: core.UntrackedItemPath, Checkout: item.Checkout, Path: item.Path, Identity: item.Identity,
+			Kind: core.UntrackedItemPath, Checkout: item.Checkout, Path: item.Path,
 		}}},
 		Operations: OperationConsent{Kind: core.ConsentNone},
 	}
 	snapMustDo(os.WriteFile(path, []byte("other"), 0o644))
 	snapMustDo(os.Chtimes(path, before.ModTime(), before.ModTime()))
-	if changed := snapMust(untrackedFileIdentity(path, snapMust(os.Lstat(path)))); original == changed {
-		t.Fatal("the untracked identity ignored a content edit")
-	}
 	_, err := CaptureWorkspaceSnapshot(fileGit{}, root.checkout, CheckoutOwnershipManaged(),
 		filepath.Join(root.temp, "untracked-pack"), consent, nil)
-	if _, ok := refusedAs[SnapshotRefusedUntracked](err); !ok {
-		t.Fatalf("%v", err)
-	}
+	snapMustDo(err)
 }
 
-// Hard-won: #1765: equal-length restored-mtime untracked edits must invalidate shown discard consent.
-func TestKeepDirScanDetectsSameLengthRestoredMtimeEdit(t *testing.T) {
+// Hard-won: #1765: discard consent used to depend on content changes.
+func TestKeepDirConsentCoversNewAndChangedFiles(t *testing.T) {
 	t.Parallel()
 	root := newSnapRepo(t)
 	directory := filepath.Join(root.checkout, ".mj/keep")
@@ -3481,15 +3458,14 @@ func TestKeepDirScanDetectsSameLengthRestoredMtimeEdit(t *testing.T) {
 	path := filepath.Join(directory, "evidence")
 	snapMustDo(os.WriteFile(path, []byte("first"), 0o644))
 	before := snapMust(os.Stat(path))
-	first, _, err := ScanKeepDir(core.DefaultCheckoutKey(), directory)
-	snapMustDo(err)
+	keep := NewKeepInventory(nil)
+	snapMustDo(keep.Scan(core.DefaultCheckoutKey(), directory, false))
+	preflight := core.SuspendPreflight{KeepDirs: keep.Dirs}
+	consent := preflight.ShownUntrackedConsent()
 	snapMustDo(os.WriteFile(path, []byte("other"), 0o644))
 	snapMustDo(os.Chtimes(path, before.ModTime(), before.ModTime()))
-	second, _, err := ScanKeepDir(core.DefaultCheckoutKey(), directory)
-	snapMustDo(err)
-	if first[0].Identity == second[0].Identity {
-		t.Fatal("the keep directory identity ignored a content edit")
-	}
+	snapMustDo(os.WriteFile(filepath.Join(directory, "new"), []byte("later"), 0o644))
+	snapMustDo(CheckKeepDirConsent(core.DefaultCheckoutKey(), directory, consent, nil))
 }
 
 func TestLiveCaptureManagedSubmodulesRestoreInExternalWorktree(t *testing.T) {

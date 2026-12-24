@@ -491,8 +491,6 @@ func (f *remotePreflightStageFake) ExecuteWithStdin(command *core.CommandSpec, i
 				Untracked: []core.UntrackedPath{{
 					Checkout: core.DefaultCheckoutKey(),
 					Path:     "scratch.txt",
-					Bytes:    42,
-					Identity: core.NewFileIdentity("deadbeef"),
 				}},
 			}
 			return core.CommandOutput{Status: 0, Stdout: lifecycleDSerdeJSON(result), Stderr: []byte{}}, nil

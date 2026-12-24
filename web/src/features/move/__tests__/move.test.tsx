@@ -89,7 +89,7 @@ function preparation(skip: string[]): MovePreparation {
       untracked: [],
       nested_repositories: [],
       untracked_stashes: [],
-      keep_dir_entries: [],
+      keep_dirs: [{ checkout: { repository_id: 'workspace', checkout_path: '' }, path: '/repo/.mj/keep/s1', title: 'This session' }],
       keep_dir_bytes: 1234,
       operations: [],
       raw: false,
@@ -1145,6 +1145,7 @@ describe('move session', () => {
     expect(screen.getByText('Direct push to the destination')).toBeInTheDocument();
     expect(screen.getByText(/different harness or model service/)).toBeInTheDocument();
     expect(screen.getByText(/Live sub-agents are stopped/)).toBeInTheDocument();
+    expect(screen.getByText('This session')).toBeInTheDocument();
     expect(screen.getByText(/interrupts the active turn/)).toBeInTheDocument();
     expect(screen.getByText(/1 queued command/)).toBeInTheDocument();
     expect(screen.getByText(/do the thing/)).toBeInTheDocument();

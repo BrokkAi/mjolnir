@@ -427,17 +427,7 @@ func atomicSuspendStandInCase(t *testing.T, scenario string) {
 		if err := os.Chmod(unconsented, 0o000); err != nil {
 			t.Fatal(err)
 		}
-		if file, err := os.Open(unconsented); err == nil {
-			// The file opens anyway (the account bypasses permissions), so
-			// there is nothing unreadable to refuse; Rust returns here too.
-			if err := file.Close(); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Chmod(unconsented, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			return
-		}
+
 	}
 
 	record := store.CheckpointTestSession(id)
@@ -558,17 +548,17 @@ func atomicSuspendStandInCase(t *testing.T, scenario string) {
 		if err != nil {
 			t.Fatalf("suspend preflight: %v", err)
 		}
-		items := make([]core.UntrackedItem, 0, len(preflight.Untracked))
-		unreadable := false
-		for _, item := range preflight.Untracked {
-			converted := core.UntrackedItem{Kind: core.UntrackedItemPath, Checkout: item.Checkout, Path: item.Path, Identity: item.Identity}
-			unreadable = unreadable || converted.HasUnreadableIdentity()
-			items = append(items, converted)
+		shown = preflight.ShownUntrackedConsent()
+		if len(shown.Shown) != 1 {
+			t.Fatalf("shown: %+v", shown)
 		}
-		if !unreadable {
-			t.Fatalf("the preflight found no unreadable identity: %#v", items)
+		keep := filepath.Join(clone, ".mj", "keep", id)
+		if err := os.MkdirAll(keep, 0o755); err != nil {
+			t.Fatal(err)
 		}
-		shown = core.UntrackedConsent{Kind: core.ConsentShown, Shown: items}
+		if err := os.WriteFile(filepath.Join(keep, "late"), []byte("new"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	withoutCheckpoint := scenario == "spoiled" || scenario == "startup" || scenario == "closing" ||
 		scenario == "child-closing" || scenario == "late-mail" || scenario == "error-monitor"
@@ -761,6 +751,10 @@ func atomicSuspendStandInCase(t *testing.T, scenario string) {
 	}
 	message := errorChainText(suspendErr)
 	switch scenario {
+	case "unreadable":
+		if !strings.Contains(message, ".mj/keep/") || strings.Contains(message, "not-consented.txt") {
+			t.Fatalf("expected only late keep refusal, got %s", message)
+		}
 	case "mail", "late-mail":
 		if !strings.Contains(message, "undelivered mailbox events") {
 			t.Fatalf("suspend = %q, want the undelivered-mail refusal", message)

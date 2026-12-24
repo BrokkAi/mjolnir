@@ -1438,15 +1438,12 @@ export interface CheckoutKey {
   checkout_path: string;
 }
 
-/** `FileIdentity` is `#[serde(transparent)]`. */
-export type FileIdentity = string;
-
 /** Default externally tagged: PascalCase variant names. */
 export type UntrackedItem =
-  | { Path: { checkout: CheckoutKey; path: string; identity: FileIdentity } }
-  | { NestedRepository: { checkout: CheckoutKey; path: string; identity: FileIdentity } }
+  | { Path: { checkout: CheckoutKey; path: string } }
+  | { NestedRepository: { checkout: CheckoutKey; path: string } }
   | { Stash: { checkout: CheckoutKey; commit: string; message: string } }
-  | { KeepDirFile: { checkout: CheckoutKey; path: string; identity: FileIdentity } };
+  | { KeepDir: { checkout: CheckoutKey } };
 
 export type GitOperationKind = 'Merge' | 'Rebase' | 'CherryPick' | 'Revert' | 'Am' | 'Bisect';
 
@@ -1471,8 +1468,6 @@ export interface SuspendConsent {
 export interface UntrackedPath {
   checkout: CheckoutKey;
   path: string;
-  bytes: number;
-  identity: FileIdentity;
 }
 
 export interface SuspendUntrackedStash {
@@ -1481,11 +1476,10 @@ export interface SuspendUntrackedStash {
   message: string;
 }
 
-export interface KeepDirEntry {
+export interface KeepDir {
   checkout: CheckoutKey;
   path: string;
-  bytes: number;
-  identity: FileIdentity;
+  title: string;
 }
 
 export interface SuspendBlocker {
@@ -1513,8 +1507,8 @@ export interface SuspendPreflight {
   untracked: UntrackedPath[];
   nested_repositories: UntrackedPath[];
   untracked_stashes: SuspendUntrackedStash[];
-  keep_dir_entries: KeepDirEntry[];
-  keep_dir_bytes: number;
+  keep_dirs: KeepDir[];
+  keep_dir_bytes?: number;
   operations: GitOperation[];
   raw: boolean;
   interrupting: boolean;

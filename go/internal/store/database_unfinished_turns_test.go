@@ -95,6 +95,7 @@ func TestUnfinishedTurnsMigrationBackfillsAndFollowsOlderWriters(t *testing.T) {
 	connection := schemaTestWriter(t, path)
 	fresh := schemaTestTexts(t, connection, "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY type, name")
 	floor := *schemaTestState(t, connection).minimumCompatible
+	schemaTestExec(t, connection, "UPDATE schema_compatibility SET minimum_compatible_version=?1", mirrorManifestRevision)
 	schemaTestExec(t, connection, dropUnfinishedTurnsSQL+fmt.Sprintf(
 		"DELETE FROM schema_migrations WHERE version>%[1]d; PRAGMA user_version=%[1]d;", unfinishedTurnsRevision-1))
 
@@ -124,7 +125,7 @@ func TestUnfinishedTurnsMigrationBackfillsAndFollowsOlderWriters(t *testing.T) {
 
 	schemaTestMust(t, migrateSchema(connection, nil))
 	state := schemaTestState(t, connection)
-	if state.revision != schemaVersion || *state.minimumCompatible != floor || floor >= unfinishedTurnsRevision {
+	if state.revision != schemaVersion || *state.minimumCompatible != floor || floor != minimumCompatibleVersion {
 		t.Fatalf("revision %d with floor %d, want %d and %d", state.revision, *state.minimumCompatible, schemaVersion, floor)
 	}
 	if upgraded := schemaTestTexts(t, connection, "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY type, name"); !reflect.DeepEqual(upgraded, fresh) {

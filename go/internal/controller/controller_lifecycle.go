@@ -1401,10 +1401,7 @@ func (c *Controller) SuspendPreflight(sessionID string, dryRun bool, withoutChec
 	return preflight, nil
 }
 
-func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutCheckpoint bool, historyOnly bool, capture preflightCapture, executor core.CommandExecutor) (core.SuspendPreflight, []struct {
-	V0 string
-	V1 uint64
-}, error) {
+func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutCheckpoint bool, historyOnly bool, capture preflightCapture, executor core.CommandExecutor) (core.SuspendPreflight, []core.SkipKeepSize, error) {
 	if err := c.EnsureSupportedOnWindowsTarget(sessionID, nil, "checkpoint and suspend"); err != nil {
 		return core.SuspendPreflight{}, nil, err
 	}
@@ -1463,6 +1460,7 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 		}
 	}
 
+	keep := checkpoint.NewKeepInventory(moveKeep)
 	if len(repoSpecs) != 0 {
 		if isRemoteTarget {
 			backend, err := targets.BackendLocator(session.Target, &session, &c.Config)
@@ -1489,6 +1487,9 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 				Repositories:   workerRepositories,
 				DryRun:         dryRun,
 				IncludeOrigins: includeOrigins,
+			}
+			if includeOrigins {
+				workerSpec.MoveKeep = moveKeep
 			}
 			specBytes, err := core.SerdeJSON(workerSpec)
 			if err != nil {
@@ -1519,11 +1520,11 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 							return core.WorkerSuspendPreflightResult{}, fmt.Errorf("stage current worker binary for suspend preflight: %w", err)
 						}
 						defer staging.Close()
-						stagedCommand, err := targets.OperationsFor(&backend, workerstaging.ControlWorker{}).WorkerStdinCommand(sessionID, staging.Name(), "suspend-preflight", false)
+						command, err = targets.OperationsFor(&backend, workerstaging.ControlWorker{}).WorkerStdinCommand(sessionID, staging.Name(), "suspend-preflight", false)
 						if err != nil {
 							return core.WorkerSuspendPreflightResult{}, err
 						}
-						output, err = executor.ExecuteWithStdin(&stagedCommand, bytes.NewReader(specBytes))
+						output, err = executor.ExecuteWithStdin(&command, bytes.NewReader(specBytes))
 						if err != nil {
 							return core.WorkerSuspendPreflightResult{}, err
 						}
@@ -1536,6 +1537,27 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 				var decoded core.WorkerSuspendPreflightResult
 				if err := json.Unmarshal(output.Stdout, &decoded); err != nil {
 					return core.WorkerSuspendPreflightResult{}, fmt.Errorf("decode target suspend-preflight result: %w", err)
+				}
+				// A different build can already understand keep_dirs. If it
+				// received the old request, repeat with the Move selection so
+				// it can prune the directory that travels with the session.
+				if moveKeep != nil && workerSpec.MoveKeep == nil && decoded.KeepDirs != nil {
+					workerSpec.MoveKeep = moveKeep
+					data, err := core.SerdeJSON(workerSpec)
+					if err != nil {
+						return decoded, err
+					}
+					output, err = executor.ExecuteWithStdin(&command, bytes.NewReader(data))
+					if err != nil {
+						return decoded, err
+					}
+					if output.Status != 0 {
+						return decoded, fmt.Errorf("target move preflight failed (status %d): %s", output.Status, output.Stderr)
+					}
+					decoded = core.WorkerSuspendPreflightResult{}
+					if err := json.Unmarshal(output.Stdout, &decoded); err != nil {
+						return decoded, err
+					}
 				}
 				return decoded, nil
 			}()
@@ -1567,8 +1589,17 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 			}
 			preflight.NestedRepositories = workerResult.NestedRepositories
 			preflight.UntrackedStashes = workerResult.UntrackedStashes
-			preflight.KeepDirEntries = workerResult.KeepDirEntries
-			preflight.KeepDirBytes = workerResult.KeepDirBytes
+			if workerResult.LegacyKeepFiles != nil {
+				if err := keep.FromLegacy(repoSpecs, workerResult.LegacyKeepFiles, dryRun); err != nil {
+					return core.SuspendPreflight{}, nil, err
+				}
+			} else {
+				keep.Dirs = workerResult.KeepDirs
+				keep.Skipped = workerResult.SkipKeepSizes
+				if dryRun {
+					keep.Bytes = workerResult.KeepDirBytes
+				}
+			}
 			preflight.Operations = workerResult.Operations
 			preflight.Raw = workerResult.Raw
 			preflight.Blockers = make([]core.SuspendBlocker, 0, len(workerResult.Blockers))
@@ -1584,7 +1615,6 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 				gitDeltaTotal = new(uint64)
 			}
 			var gitDeltaUnavailable *string
-			var totalKeepBytes uint64
 
 			for _, repo := range repoSpecs {
 				var input checkpoint.RepositoryInput
@@ -1615,12 +1645,9 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 					preflight.AcceptedOrigins[repo.ID] = core.AcceptedOrigin{Kind: core.AcceptedOriginKindNoOrigin}
 				}
 				if input.KeepDir != nil {
-					keepEntries, keepBytes, err := checkpoint.ScanKeepDir(inventory.Checkout, *input.KeepDir)
-					if err != nil {
+					if err := keep.Scan(inventory.Checkout, *input.KeepDir, dryRun); err != nil {
 						return core.SuspendPreflight{}, nil, err
 					}
-					preflight.KeepDirEntries = append(preflight.KeepDirEntries, keepEntries...)
-					totalKeepBytes = core.SaturatingAddUint64(totalKeepBytes, keepBytes)
 				}
 				if dryRun && gitDeltaUnavailable == nil {
 					if inventory.Operation != nil {
@@ -1669,14 +1696,10 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 				}
 			}
 
-			preflight.KeepDirBytes = totalKeepBytes
 			if dryRun {
 				preflight.DryRun = &core.DryRunEstimate{
 					GitDeltaBytes:             gitDeltaTotal,
 					GitDeltaUnavailableReason: gitDeltaUnavailable,
-					SessionStateBytes:         nil,
-					KeepDirBytes:              totalKeepBytes,
-					TransferRoute:             nil,
 				}
 			}
 		}
@@ -1690,51 +1713,30 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 		}
 	}
 
-	var skipKeepSizes []struct {
-		V0 string
-		V1 uint64
+	preflight.KeepDirs, preflight.KeepDirBytes = keep.Dirs, keep.Bytes
+	if preflight.DryRun != nil {
+		preflight.DryRun.KeepDirBytes = keep.Bytes
 	}
-	if moveKeep != nil {
-		for _, path := range moveKeep.SkippedPaths() {
-			skipKeepSizes = append(skipKeepSizes, struct {
-				V0 string
-				V1 uint64
-			}{path, 0})
-		}
-		keepRoots := map[string]string{}
-		for _, repo := range repoSpecs {
-			if repo.KeepDir != nil {
-				keepRoots[repo.ID] = *repo.KeepDir
+	for index := range preflight.KeepDirs {
+		dir := &preflight.KeepDirs[index]
+		id, _ := core.ProjectFileName(dir.Path)
+		switch {
+		case strings.HasSuffix(filepath.ToSlash(dir.Path), "/.mj/keep"):
+			msg := l10n.Msg("Loose files in .mj/keep")
+			dir.TitleMessage = &msg
+		case id == sessionID:
+			msg := l10n.Msg("This session")
+			dir.TitleMessage = &msg
+		default:
+			if record := c.State.Sessions.GetShared(id); record != nil {
+				dir.Title = record.ListedTitle()
+			} else {
+				dir.Title = core.ShortID(id)
 			}
-		}
-		retained := make([]core.KeepDirEntry, 0, len(preflight.KeepDirEntries))
-		for _, entry := range preflight.KeepDirEntries {
-			root, ok := keepRoots[entry.Checkout.RepositoryID]
-			if !ok {
-				retained = append(retained, entry)
-				continue
-			}
-			if relative, ok := moveKeep.RelativePath(root, entry.Path); ok {
-				for index := range skipKeepSizes {
-					if core.PathStartsWith(relative, skipKeepSizes[index].V0) {
-						skipKeepSizes[index].V1 = core.SaturatingAddUint64(skipKeepSizes[index].V1, entry.Bytes)
-					}
-				}
-			}
-			if !moveKeep.Carries(root, entry.Path) {
-				retained = append(retained, entry)
-			}
-		}
-		preflight.KeepDirEntries = retained
-		preflight.KeepDirBytes = 0
-		for _, entry := range preflight.KeepDirEntries {
-			preflight.KeepDirBytes += entry.Bytes
-		}
-		if preflight.DryRun != nil {
-			preflight.DryRun.KeepDirBytes = preflight.KeepDirBytes
 		}
 	}
-	return preflight, skipKeepSizes, nil
+	preflight.LocalizeKeepDirs(l10n.For(l10n.English))
+	return preflight, keep.Skipped, nil
 }
 
 func (c *Controller) PreflightOriginDeltaSuspension(ctx context.Context, admission *core.SessionAdmission, sessionID string, consent *core.SuspendConsent, executor core.CommandExecutor) (map[string]core.AcceptedOrigin, error) {
@@ -1783,21 +1785,13 @@ func (c *Controller) checkOriginDeltaPreflight(sessionID string, consent *core.S
 		}
 	}
 	var uncoveredPaths []string
-	shown := preflight.ShownUntrackedConsent()
-	if shown.Kind != core.ConsentShown {
-		shown.Shown = nil
-	}
-	for index := range shown.Shown {
-		item := &shown.Shown[index]
-		if consent.DiscardUntracked.Covers(item) {
-			continue
-		}
+	for _, item := range consent.DiscardUntracked.Uncovered(preflight.ShownUntrackedConsent().Shown) {
 		var display string
 		switch item.Kind {
 		case core.UntrackedItemPath, core.UntrackedItemNestedRepository:
 			display = item.Path
-		case core.UntrackedItemKeepDirFile:
-			display = ".mj/keep/" + item.Path
+		case core.UntrackedItemKeepDir:
+			display = ".mj/keep/"
 		case core.UntrackedItemStash:
 			display = fmt.Sprintf("stash %s (%s)", item.Commit[:min(len(item.Commit), 8)], item.Message)
 		}

@@ -2012,7 +2012,7 @@ pull_policy = "never"
         )
         if status != 200 or not isinstance(preflight, dict):
             raise ScenarioFailure(f"suspend preflight returned {status}: {preflight!r}")
-        if any(preflight.get(key) for key in ("untracked", "nested_repositories", "untracked_stashes", "keep_dir_entries")):
+        if any(preflight.get(key) for key in ("untracked", "nested_repositories", "untracked_stashes", "keep_dirs")):
             raise ScenarioFailure(f"expected clean suspend inventory: {preflight!r}")
         # A review's own turn can still be settling when start-review answers.
         # Hard-won: 356497937: checkpoint capture overflowed the daemon stack during suspend.

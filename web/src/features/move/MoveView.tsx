@@ -793,15 +793,16 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                         '%d nested repositories',
                         suspend.nested_repositories.length,
                       ),
-                      tn(
-                        suspend.keep_dir_entries.length,
-                        '%d keep-dir entry (%s)',
-                        '%d keep-dir entries (%s)',
-                        suspend.keep_dir_entries.length,
-                        formatBytes(suspend.keep_dir_bytes),
-                      ),
                     ].join(' · ')}
                   </p>
+                  {suspend.keep_dirs.length > 0 && suspend.dry_run && (
+                    <div className="text-xs text-warn">
+                      <p>{tf('Keep directory contents to discard (%s):', formatBytes(suspend.dry_run.keep_dir_bytes))}</p>
+                      <ul className="ml-4 list-disc break-all">
+                        {suspend.keep_dirs.map(dir => <li key={dir.path}>{dir.title}</li>)}
+                      </ul>
+                    </div>
+                  )}
                   {suspend.interrupting && (
                     <p className="text-sm text-warn">
                       {t('Confirming interrupts the active turn and checkpoints the session.')}

@@ -2589,10 +2589,8 @@ func TestGoldenSuspendRefusalAndDryRunOutput(t *testing.T) {
 		Untracked: []core.UntrackedPath{{
 			Checkout: core.DefaultCheckoutKey(),
 			Path:     "scratch.txt",
-			Bytes:    512,
-			Identity: core.NewFileIdentity("abc"),
 		}},
-		KeepDirBytes: 2048,
+		KeepDirs: []core.KeepDir{{Title: "This session"}}, KeepDirBytes: 2048,
 		DryRun: &core.DryRunEstimate{
 			GitDeltaBytes:     &delta,
 			SessionStateBytes: &state,

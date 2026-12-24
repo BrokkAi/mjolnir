@@ -159,7 +159,11 @@ func (k *MoveKeep) UnmarshalJSON(data []byte) error {
 	case wire.Skipped == nil:
 		return errors.New("missing field `skipped`")
 	}
-	*k = MoveKeep{directory: *wire.Directory, skipped: sortedUniquePaths(wire.Skipped)}
+	normalized, err := NewMoveKeep(*wire.Directory, wire.Skipped)
+	if err != nil {
+		return err
+	}
+	*k = normalized
 	return nil
 }
 

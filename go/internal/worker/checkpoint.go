@@ -148,6 +148,7 @@ func SuspendPreflightFromSpecFile(path string) (core.WorkerSuspendPreflightResul
 // delta a suspend would transfer (or why it cannot be estimated).
 func RunSuspendPreflight(spec *core.WorkerSuspendPreflightSpec, git checkpoint.GitCommandRunner) (core.WorkerSuspendPreflightResult, error) {
 	var result core.WorkerSuspendPreflightResult
+	keep := checkpoint.NewKeepInventory(spec.MoveKeep)
 	if spec.IncludeOrigins {
 		origins := map[string]*string{}
 		result.AcceptedOrigins = &origins
@@ -187,14 +188,10 @@ func RunSuspendPreflight(spec *core.WorkerSuspendPreflightSpec, git checkpoint.G
 		}
 
 		if input.KeepDir != nil {
-			entries, size, err := checkpoint.ScanKeepDir(inventory.Checkout, *input.KeepDir)
-			if err != nil {
+			if err := keep.Scan(inventory.Checkout, *input.KeepDir, spec.DryRun); err != nil {
 				return core.WorkerSuspendPreflightResult{}, err
 			}
-			result.KeepDirEntries = append(result.KeepDirEntries, entries...)
-			result.KeepDirBytes = core.SaturatingAddUint64(result.KeepDirBytes, size)
 		}
-
 		if spec.DryRun && gitDeltaUnavailable == nil {
 			if inventory.Operation != nil {
 				gitDeltaTotal = nil
@@ -243,6 +240,7 @@ func RunSuspendPreflight(spec *core.WorkerSuspendPreflightSpec, git checkpoint.G
 		}
 	}
 
+	result.KeepDirs, result.KeepDirBytes, result.SkipKeepSizes = keep.Dirs, keep.Bytes, keep.Skipped
 	if spec.DryRun {
 		result.DryRun = &core.DryRunEstimate{
 			GitDeltaBytes:             gitDeltaTotal,

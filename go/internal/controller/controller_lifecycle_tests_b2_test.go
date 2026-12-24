@@ -618,11 +618,11 @@ func TestSuspendPreflightInventoriesOriginDeltaCutoffAndKeepDir(t *testing.T) {
 	if preflight.Untracked[0].Path != "scratch.txt" {
 		t.Fatalf("untracked path = %q", preflight.Untracked[0].Path)
 	}
-	if len(preflight.KeepDirEntries) != 1 {
-		t.Fatalf("keep-dir entries = %+v", preflight.KeepDirEntries)
+	if len(preflight.KeepDirs) != 1 {
+		t.Fatalf("keep-dir entries = %+v", preflight.KeepDirs)
 	}
-	if want := filepath.Join(sessionID, "note.txt"); preflight.KeepDirEntries[0].Path != want {
-		t.Fatalf("keep-dir path = %q, want %q", preflight.KeepDirEntries[0].Path, want)
+	if want := keepDir; preflight.KeepDirs[0].Path != want || preflight.KeepDirs[0].Title != "This session" {
+		t.Fatalf("keep-dir path = %q, want %q", preflight.KeepDirs[0].Path, want)
 	}
 	if preflight.UntrackedCount() != 2 {
 		t.Fatalf("untracked count = %d", preflight.UntrackedCount())
@@ -748,11 +748,11 @@ func TestSuspendPreflightManagedWorktreeShownConsentMatchesCaptureRepositoryID(t
 	if preflight.Untracked[0].Checkout.RepositoryID != expectedRepositoryID {
 		t.Fatalf("untracked checkout = %+v", preflight.Untracked[0].Checkout)
 	}
-	if len(preflight.KeepDirEntries) != 1 {
-		t.Fatalf("keep-dir entries = %+v", preflight.KeepDirEntries)
+	if len(preflight.KeepDirs) != 1 {
+		t.Fatalf("keep-dir entries = %+v", preflight.KeepDirs)
 	}
-	if preflight.KeepDirEntries[0].Checkout.RepositoryID != expectedRepositoryID {
-		t.Fatalf("keep-dir checkout = %+v", preflight.KeepDirEntries[0].Checkout)
+	if preflight.KeepDirs[0].Checkout.RepositoryID != expectedRepositoryID {
+		t.Fatalf("keep-dir checkout = %+v", preflight.KeepDirs[0].Checkout)
 	}
 	if len(preflight.Operations) != 1 {
 		t.Fatalf("operations = %+v", preflight.Operations)

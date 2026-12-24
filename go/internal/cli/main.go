@@ -2176,7 +2176,13 @@ func formatMoveDryRun(route *core.RoutePreview, skipKeepSizes []core.SkipKeepSiz
 	}
 	if preflight != nil {
 		out.WriteString(l10n.F("Untracked files: %d, nested repositories: %d, untracked stashes: %d",
-			len(preflight.Untracked)+len(preflight.KeepDirEntries), len(preflight.NestedRepositories), len(preflight.UntrackedStashes)) + "\n")
+			len(preflight.Untracked), len(preflight.NestedRepositories), len(preflight.UntrackedStashes)) + "\n")
+		if len(preflight.KeepDirs) > 0 && preflight.DryRun != nil {
+			out.WriteString(l10n.F("Keep directory contents to discard (%s):", core.FormatBytes(preflight.DryRun.KeepDirBytes)) + "\n")
+			for _, dir := range preflight.KeepDirs {
+				fmt.Fprintf(&out, "  - %s\n", dir.Title)
+			}
+		}
 		if preflight.HasBlockers() {
 			out.WriteString(l10n.T("Blockers:") + "\n")
 			for _, blocker := range preflight.Blockers {
