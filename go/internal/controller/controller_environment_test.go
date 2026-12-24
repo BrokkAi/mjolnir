@@ -1002,6 +1002,21 @@ func TestRecordedPlacementLossRotatedIdentity(t *testing.T) {
 	if loss != nil || err != nil {
 		t.Fatalf("template-backed live key rotation: loss=%v err=%v", loss, err)
 	}
+
+	// Machine-backed hand key rotation that keeps the operation's known_hosts
+	// still identifies the same live EC2 operation without hitting AWS.
+	rotatedMachine := boxSession(t)
+	rotatedMachine.TargetRuntime = &core.TargetRuntimeSettings{Connection: core.TargetConnectionSsh{SSH: core.SshConnection{Host: "box.example.test", IdentityFile: &templateOld}}}
+	rotatedConfig := core.DefaultConfig()
+	rotatedConfig.Machines[*rotatedMachine.MachineID] = core.MachineSsh{SSH: core.SshConnection{
+		Host:         "box.example.test",
+		IdentityFile: &newKey,
+		ExtraArgs:    []string{"-o", "UserKnownHostsFile=" + filepath.Join(core.Ec2RecordsDir(), templateOp, "known_hosts")},
+	}}
+	loss, err = recordedPlacementLoss(&rotatedMachine, &rotatedConfig, newControlledExecutor(nil, false))
+	if loss != nil || err != nil {
+		t.Fatalf("same-operation known_hosts rotation: loss=%v err=%v", loss, err)
+	}
 }
 
 func TestRecordedEc2MixedWorkerReclamation(t *testing.T) {
@@ -1087,5 +1102,48 @@ func TestWorkerSharesPlacementDoesNotMatchNonEc2WorkerByMachineID(t *testing.T) 
 	ec2Worker.Runtime = ec2Placement.Runtime
 	if workerSharesPlacement(&manualPlacement, &ec2Worker) {
 		t.Fatal("non-EC2 placement matched EC2 worker by machine name")
+	}
+}
+
+func TestCommitConfirmedTargetLossSQLiteOnlySetsTargetMissing(t *testing.T) {
+	if !isolatedEnvironmentChild(t, "MJ_TEST_EC2_COMMIT_SQLITE_ONLY") {
+		return
+	}
+	installIsolatedWriter(t)
+	op := strings.Repeat("e", 32)
+	key := filepath.Join(core.Ec2RecordsDir(), op, "id_ed25519")
+	newKey := filepath.Join(core.Ec2RecordsDir(), strings.Repeat("f", 32), "id_ed25519")
+	session := boxSession(t)
+	session.State = core.SessionStateRunning
+	session.TargetRuntime = &core.TargetRuntimeSettings{
+		Kind:            core.LocatorKindName(session.Target),
+		Connection:      core.TargetConnectionSsh{SSH: core.SshConnection{Host: "box.example.test", IdentityFile: &key}},
+		ExecutionPolicy: core.ExecutionPolicyUnconstrained,
+	}
+	requireNoError(t, store.SaveSession(&session))
+	requireNoError(t, store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: op, InstanceID: "i-gone", Region: "us-east-1", Account: "123", TargetName: "box"}))
+
+	cfg := core.DefaultConfig()
+	cfg.Machines[*session.MachineID] = core.MachineSsh{SSH: core.SshConnection{Host: "box.example.test", IdentityFile: &newKey}, WorkspacePrefix: "workspaces"}
+	cfg.Targets[session.TargetTemplateID] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.example.test", IdentityFile: &newKey}, WorkspacePrefix: "workspaces", Permissions: core.PermissionModeGuardian}
+	requireNoError(t, cfg.Save())
+
+	ctrl, err := ControllerLoad()
+	requireNoError(t, err)
+	classified, err := ClassifyTargetLoss(&ctrl, session.ID, newControlledExecutor(nil, false))
+	requireNoError(t, err)
+	lost, ok := classified.(TargetLossClassificationLost)
+	if !ok || lost.Value == nil || lost.Value.ec2Operation != op {
+		t.Fatalf("expected SQLite-confirmed loss for %s, got %#v", op, classified)
+	}
+	state, err := CommitConfirmedTargetLoss(&session, lost.Value)
+	requireNoError(t, err)
+	if state != core.SessionStateLost {
+		t.Fatalf("state=%s, want lost", state)
+	}
+	reloaded, err := store.ReadDurableSessionRecord(session.ID)
+	requireNoError(t, err)
+	if reloaded == nil || reloaded.FailureKind() != core.SessionFailureTargetMissing {
+		t.Fatalf("SQLite-only EC2 loss recorded failure kind %q, want %q", reloaded.FailureKind(), core.SessionFailureTargetMissing)
 	}
 }

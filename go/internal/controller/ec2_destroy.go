@@ -191,6 +191,9 @@ func Ec2CleanupReplacedRecordLocked(ctx context.Context, root, configPath string
 			}
 		}
 	}
+	if err := RecordEc2HostTermination(&progress); err != nil {
+		return err
+	}
 	if progress.SpotRequestID != nil {
 		_, err := clients.ec2.CancelSpotInstanceRequests(ctx, &ec2.CancelSpotInstanceRequestsInput{SpotInstanceRequestIds: []string{*progress.SpotRequestID}})
 		if err != nil && !Ec2AwsErrorCode(err, "InvalidSpotInstanceRequestID.NotFound") && !Ec2AwsErrorCode(err, "IncorrectState") {
@@ -237,9 +240,6 @@ func Ec2CleanupReplacedRecordLocked(ctx context.Context, root, configPath string
 		if _, err := clients.ec2.DeleteKeyPair(ctx, &ec2.DeleteKeyPairInput{KeyPairId: key.KeyPairId}); err != nil {
 			return err
 		}
-	}
-	if err := RecordEc2HostTermination(&progress); err != nil {
-		return err
 	}
 	ec2RetireHostSnapshotCache(filepath.Join(directory, "id_ed25519"))
 	if err := ec2RemoveConfiguration(ctx, record, root, configPath); err != nil {

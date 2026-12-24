@@ -189,15 +189,15 @@ func SSHIdentityFiles(ssh *SshTarget) []string {
 	return files
 }
 
-func ec2IdentityOperation(identity, recordsRoot string) ([]string, string, bool) {
+func ec2ManagedFileOperation(path, recordsRoot, fileName string) ([]string, string, bool) {
 	// Paths compare by components, as Rust's Path does: `.` is dropped and
 	// `..` is kept, never resolved.
-	components := statePathComponents(identity)
-	if len(components) < 3 || components[len(components)-1] != "id_ed25519" {
+	components := statePathComponents(path)
+	if len(components) < 3 || components[len(components)-1] != fileName {
 		return nil, "", false
 	}
 	operation := components[len(components)-2]
-	// Only a key directly inside the records root names a record; this also
+	// Only a file directly inside the records root names a record; this also
 	// rejects `..` components, which never compare equal to the root.
 	if operation == ".." || operation == "/" ||
 		!slices.Equal(components[:len(components)-2], statePathComponents(recordsRoot)) {
@@ -206,20 +206,43 @@ func ec2IdentityOperation(identity, recordsRoot string) ([]string, string, bool)
 	return components, operation, true
 }
 
+func ec2IdentityOperation(identity, recordsRoot string) ([]string, string, bool) {
+	return ec2ManagedFileOperation(identity, recordsRoot, "id_ed25519")
+}
+
 // Ec2IdentityOperation identifies the record named by an EC2 identity path.
 func Ec2IdentityOperation(identity, recordsRoot string) (string, bool) {
 	_, operation, ok := ec2IdentityOperation(identity, recordsRoot)
 	return operation, ok
 }
 
-// Ec2OperationOf extracts the EC2 provisioning operation ID when ssh uses a
-// managed EC2 identity file under Ec2RecordsDir(). It inspects path components
-// only and performs no filesystem I/O.
-func Ec2OperationOf(ssh SshConnection) (string, bool) {
-	if ssh.IdentityFile == nil || *ssh.IdentityFile == "" {
-		return "", false
+// Ec2OperationOfInRoot extracts the EC2 provisioning operation ID when ssh
+// uses a managed EC2 identity file or UserKnownHostsFile under recordsRoot.
+// It inspects path components only and performs no filesystem I/O.
+func Ec2OperationOfInRoot(ssh SshConnection, recordsRoot string) (string, bool) {
+	if ssh.IdentityFile != nil && *ssh.IdentityFile != "" {
+		if op, ok := Ec2IdentityOperation(*ssh.IdentityFile, recordsRoot); ok {
+			return op, true
+		}
 	}
-	return Ec2IdentityOperation(*ssh.IdentityFile, Ec2RecordsDir())
+	if kh := knownHostsFileFromSSHArgs(ssh.ExtraArgs); kh.Kind == KnownHostsFileNamed {
+		if _, op, ok := ec2ManagedFileOperation(kh.Paths, recordsRoot, "known_hosts"); ok {
+			return op, true
+		}
+		for _, field := range strings.Fields(kh.Paths) {
+			if _, op, ok := ec2ManagedFileOperation(field, recordsRoot, "known_hosts"); ok {
+				return op, true
+			}
+		}
+	}
+	return "", false
+}
+
+// Ec2OperationOf extracts the EC2 provisioning operation ID when ssh uses a
+// managed EC2 identity file or UserKnownHostsFile under Ec2RecordsDir(). It
+// inspects path components only and performs no filesystem I/O.
+func Ec2OperationOf(ssh SshConnection) (string, bool) {
+	return Ec2OperationOfInRoot(ssh, Ec2RecordsDir())
 }
 
 func IsEc2ManagedIdentityPath(identity, recordsRoot string) bool {

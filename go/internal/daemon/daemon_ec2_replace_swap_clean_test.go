@@ -629,7 +629,44 @@ func TestEc2LostSessionOnReusedHost(t *testing.T) {
 	if got, err := store.ReadDurableSessionRecord(id); err != nil || got != nil {
 		t.Fatalf("legacy session remains: %v", err)
 	}
-	if calls, err := os.ReadFile(marker); err != nil && !os.IsNotExist(err) || strings.Contains(string(calls), newKey) {
-		t.Fatalf("replacement contacted: %s %v", calls, err)
+	if calls, err := os.ReadFile(marker); !os.IsNotExist(err) {
+		t.Fatalf("explicit destroy contacted replacement host: %s %v", calls, err)
+	}
+
+	// Reusing the same IP with a hand-added non-EC2 key must also refuse contact
+	// during both automatic discard and explicit legacy destroy.
+	manualKey := filepath.Join(t.TempDir(), "manual_id_ed25519")
+	manualSSH := core.SshConnection{Host: ssh.Host, IdentityFile: &manualKey}
+	cfg.Machines[machine] = core.MachineSsh{SSH: manualSSH, WorkspacePrefix: "work"}
+	cfg.Targets["box"] = core.TargetTemplateSshBare{SSH: manualSSH, WorkspacePrefix: "work", Permissions: core.PermissionModeGuardian}
+	resumeMust(t, cfg.Save())
+	manualLegacyID := fmt.Sprintf("%032d", 99)
+	manualLegacy := runtimeTestSession(manualLegacyID, core.DefaultWorkspaceID, core.SessionStateLost)
+	manualLegacy.TargetTemplateID = "box"
+	manualLegacy.MachineID = &machine
+	manualLegacy.SetLastFailure(core.SessionFailureTargetMissing, "missing")
+	manualLegacy.Target = core.TargetLocatorSshBare{Host: ssh.Host, Workspace: "work/" + manualLegacyID}
+	legacyKey := filepath.Join(root, legacy, "id_ed25519")
+	legacySSH := ssh
+	legacySSH.IdentityFile = &legacyKey
+	legacySettings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: legacySSH, WorkspacePrefix: "work", Permissions: core.PermissionModeGuardian})
+	manualLegacy.TargetRuntime = &legacySettings
+	legacyProject := "/work/" + manualLegacyID
+	manualLegacy.ProjectDirectory = &legacyProject
+	resumeSaveSession(t, &manualLegacy)
+	loaded, err = controller.ControllerLoad()
+	resumeMust(t, err)
+	resumeMust(t, store.WorkerTestScope(t.Context(), manualLegacyID, func(ctx context.Context) error {
+		outcome, err := loaded.ForceDestroySession(ctx, manualLegacyID, core.ProcessExecutor{}, controller.BranchDispositionKeep)
+		if len(outcome.Warnings) == 0 {
+			t.Error("missing best-effort cleanup warning for non-EC2 reused host")
+		}
+		return err
+	}))
+	if got, err := store.ReadDurableSessionRecord(manualLegacyID); err != nil || got != nil {
+		t.Fatalf("legacy session on non-EC2 reused host remains: %v", err)
+	}
+	if calls, err := os.ReadFile(marker); !os.IsNotExist(err) {
+		t.Fatalf("explicit destroy contacted non-EC2 replacement host: %s %v", calls, err)
 	}
 }

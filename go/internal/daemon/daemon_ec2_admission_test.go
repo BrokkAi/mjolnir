@@ -17,6 +17,8 @@ import (
 )
 
 func TestEc2ReplacementAdmissionBlockSerializedWithClaim(t *testing.T) {
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
 	old := filepath.Join(core.Ec2RecordsDir(), "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "id_ed25519")
 	next := filepath.Join(core.Ec2RecordsDir(), "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "id_ed25519")
 	cfg := core.DefaultConfig()

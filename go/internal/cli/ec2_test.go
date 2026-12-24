@@ -543,6 +543,7 @@ func TestConfirmedTerminationSurvivesEc2DroppingTheInstanceFromInventory(t *test
 	bin := filepath.Join(fixture, "bin")
 	root := core.Ec2RecordsDir()
 	check(t, ec2Create(ec2TestCreateArgs(), root))
+	check(t, store.InstallIsolatedTestWriter().Shutdown())
 	// Termination succeeds, but a later cleanup step fails.
 	ec2FixtureWrite(t, filepath.Join(bin, "fail-group-delete"), "")
 	err := ec2TestMustFail(t, ec2TestDestroy(root, "builder", false))
@@ -552,6 +553,9 @@ func TestConfirmedTerminationSurvivesEc2DroppingTheInstanceFromInventory(t *test
 	record := ec2TestLatest(t, root)
 	if !record.InstanceTerminated || record.InstanceMissing {
 		t.Fatalf("terminated %v missing %v", record.InstanceTerminated, record.InstanceMissing)
+	}
+	if term, found, err := store.LoadEc2TerminatedOperation(record.Operation); err != nil || !found || term.InstanceID != "i-test" {
+		t.Fatalf("termination not recorded before ancillary cleanup failure: %+v found=%v err=%v", term, found, err)
 	}
 	ec2TestExpectInstanceState(t, bin, "terminated")
 

@@ -2527,15 +2527,52 @@ func TestTargetRuntimeSettingsForDoesNotCrossEc2Operations(t *testing.T) {
 		t.Fatalf("same EC2 operation did not refresh ExtraArgs: %v", gotSame.ExtraArgs)
 	}
 
-	// Hand key rotation on the same live EC2 host (non-managed key path) keeps
-	// refreshing SSH options via both machine and template fallback.
-	cfg.Machines[machineID] = machine(keyManual)
-	cfg.Targets["spot-box"] = template(keyManual)
+	// Hand key rotation on the same live EC2 host keeps the operation's
+	// UserKnownHostsFile option and keeps refreshing SSH options via both
+	// machine and template fallback.
+	knownHostsOld := "-o"
+	knownHostsArg := "UserKnownHostsFile=" + filepath.Join(root, opOld, "known_hosts")
+	cfg.Machines[machineID] = machine(keyManual, knownHostsOld, knownHostsArg)
+	cfg.Targets["spot-box"] = template(keyManual, knownHostsOld, knownHostsArg)
+	if !MachineHostsPlacement(cfg.Machines[machineID], &host, &runtime) {
+		t.Fatalf("MachineHostsPlacement rejected same-operation hand key rotation")
+	}
 	for _, mid := range []*MachineID{&machineID, nil} {
 		got := resolve(&cfg, mid).Connection.(TargetConnectionSsh).SSH
 		if got.IdentityFile == nil || *got.IdentityFile != keyManual {
 			t.Fatalf("manual key rotation failed (mid=%v): got %v, want %s", mid, got.IdentityFile, keyManual)
 		}
+	}
+
+	// A hand-added non-EC2 machine at the reused address names no EC2
+	// operation and must never substitute its key onto an old EC2 placement.
+	cfg.Machines[machineID] = machine(keyManual)
+	cfg.Targets["spot-box"] = template(keyManual)
+	if MachineHostsPlacement(cfg.Machines[machineID], &host, &runtime) {
+		t.Fatalf("MachineHostsPlacement matched a non-EC2 machine at reused address")
+	}
+	for _, mid := range []*MachineID{&machineID, nil} {
+		got := resolve(&cfg, mid).Connection.(TargetConnectionSsh).SSH
+		if got.IdentityFile == nil || *got.IdentityFile != keyOld {
+			t.Fatalf("non-EC2 host at reused address substituted key (mid=%v): got %v, want %s", mid, got.IdentityFile, keyOld)
+		}
+	}
+
+	// Symmetrically, a plain SSH placement must not adopt a new EC2 operation's
+	// key at a reused address.
+	plainRuntime := runtime
+	plainRuntime.Connection = TargetConnectionSsh{SSH: SshConnection{Host: host, User: &user, IdentityFile: &keyManual}}
+	cfg.Machines[machineID] = machine(keyNew, "-o", "IdentitiesOnly=yes")
+	cfg.Targets["spot-box"] = template(keyNew, "-o", "IdentitiesOnly=yes")
+	if MachineHostsPlacement(cfg.Machines[machineID], &host, &plainRuntime) {
+		t.Fatalf("MachineHostsPlacement matched an EC2 machine onto a plain SSH placement")
+	}
+	gotPlain, err := TargetRuntimeSettingsFor("s1", "spot-box", &machineID, locator, &plainRuntime, &cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ssh := gotPlain.Connection.(TargetConnectionSsh).SSH; ssh.IdentityFile == nil || *ssh.IdentityFile != keyManual {
+		t.Fatalf("EC2 host substituted key onto plain SSH placement: got %v, want %s", ssh.IdentityFile, keyManual)
 	}
 }
 

@@ -37,6 +37,13 @@ After this change, two single-owner mechanisms replace both gaps without scatter
 
 ## Decision Log
 
+- On 2026-12-24 (Round 3):
+  - Generalized `core.Ec2OperationOf` to recognize both `<Ec2RecordsDir>/<op>/id_ed25519` and `-o UserKnownHostsFile=<Ec2RecordsDir>/<op>/known_hosts`, and tightened `core.sameSSHPlace` to require exact EC2 operation equality (or none on both sides). Hand key rotation on a live EC2 host keeps the operation's `UserKnownHostsFile`, while hand-added non-EC2 hosts at a reused IP can never adopt or lend credentials across any resolver caller.
+  - Moved `RecordEc2HostTermination(&progress)` in `controller/ec2_destroy.go` to run immediately after EC2 confirms termination (before Spot cancel / EIP release / SG delete / key-pair delete) so ancillary cleanup failures never leave the daemon unaware of a confirmed termination.
+  - Fixed `CommitConfirmedTargetLoss` to choose `core.SessionFailureTargetMissing` when `loss.ec2Operation != ""` (SQLite-only termination), not only when `loss.ec2 != nil`.
+  - Added a missing-record check in `removeRawLaunchRecord` so legacy EC2 sessions with deleted records never dial a reused host (best-effort `mj destroy` records a warning and finishes cleanly with zero SSH invocations).
+  - Filed `BrokkAi/mjolnir#2515` for the pre-existing shared-`MJ_CONFIG_DIR` multi-instance assumption shared across EC2 state rather than introducing a second SQLite database under `MJ_CONFIG_DIR`.
+
 - On 2026-12-24, Slice B used `Ec2RecordsTolerant` during startup. One damaged record produces a warning while the daemon still imports every readable termination. Both the CLI and daemon use `BeginWith(TransactionImmediate)` to serialize tuple checks and enrichment across processes.
 
 - Decision: Use the existing EC2 `operation` UUID embedded in `SshConnection.IdentityFile` (`core.Ec2OperationOf`) rather than adding a new `ec2` metadata field to `config.toml` and `SshConnection`.

@@ -36,6 +36,8 @@ func RecordEc2Termination(record Ec2TerminatedOperationRecord) error {
 		return err
 	}
 	// Local mj ec2 destroy can also run before the first daemon startup.
+	// One EC2 records root pairs with one store (see #2515 for shared MJ_CONFIG_DIR),
+	// so when this store has no database yet, no sessions here reference the operation.
 	path := DatabasePath()
 	if _, err := os.Stat(path); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
