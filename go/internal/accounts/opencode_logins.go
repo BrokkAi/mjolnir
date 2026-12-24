@@ -201,7 +201,7 @@ func opencodeStoredLogins(data string) ([]opencodeLogin, error) {
 	}
 	logins, err := read()
 	if err != nil {
-		return nil, fmt.Errorf("read OpenCode logins from %s: %w", path, err)
+		return nil, fmt.Errorf("read OpenCode logins from %s: %s", path, err)
 	}
 	return logins, nil
 }
@@ -427,14 +427,15 @@ func takenOverByOpencode2(directory string) (bool, error) {
 	}
 	takenOver, err := read()
 	if err != nil {
-		return false, fmt.Errorf("read OpenCode migrations from %s: %w", path, err)
+		return false, fmt.Errorf("read OpenCode migrations from %s: %s", path, err)
 	}
 	return takenOver, nil
 }
 
 // opencodeOpen opens the database read-only. The person's own OpenCode may
 // be writing; a reader waits out its brief write locks instead of failing
-// the launch.
+// the launch. Callers return its errors as text: store.IsLocalFailure takes
+// any SQLite error for one of Mjolnir's own store.
 func opencodeOpen(path string) (*sql.DB, error) {
 	connection, err := sql.Open("sqlite", opencodeReadOnlyURI(path))
 	if err != nil {

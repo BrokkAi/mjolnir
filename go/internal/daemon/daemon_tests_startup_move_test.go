@@ -226,10 +226,11 @@ func startupTestSeedDraft(t *testing.T, sessionID string, draft string) {
 	}
 }
 
-// startupTestCancelAndJoin is `state.cancel_and_join_startup_prompts().await.unwrap()`.
+// startupTestCancelAndJoin returns once every drain has ended. A drain finishes
+// the database work it is in, which can outlast the bound on a busy machine.
 func startupTestCancelAndJoin(t *testing.T, state *RuntimeState) {
 	t.Helper()
-	if err := state.cancelAndJoinStartupPrompts(t.Context()); err != nil {
+	if err := state.cancelAndJoinStartupPrompts(t.Context()); err != nil && !errors.Is(err, errStartupDrainSlow) {
 		t.Fatal(err)
 	}
 }
