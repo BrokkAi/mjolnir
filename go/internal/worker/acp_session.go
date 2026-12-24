@@ -1484,6 +1484,8 @@ func (s *servedSession) command(request CommandRequest) (restart SessionRestart,
 			err = s.sendCancel(stopped)
 		}
 		return nil, false, s.reportCancel(request.RequestID, err)
+	case CommandRequestSteerMailbox:
+		return nil, false, s.emit(core.RuntimeEventMailboxSteerReleased{LeaseID: request.LeaseID, ActivePromptID: request.ActivePromptID})
 	case CommandRequestSteer:
 		return nil, false, s.reject(core.OutcomeReasonAdmissionRejected, request.RequestID, "The requested turn is no longer running")
 	case CommandRequestCancel:
@@ -2236,6 +2238,21 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 			return SessionRestartResume{Value: string(s.sessionID)}, true, nil
 		case turnSteeringTimeout:
 			stopTimer(&steeringDeadline)
+			if pendingSteer == nil {
+				continue
+			}
+			if pendingSteer.isMailbox() {
+				pending := *pendingSteer
+				pendingSteer = nil
+				pending.drop()
+				slog.Warn("ACP mailbox steering timed out after 30s, leaving mail pending for the next turn", "lease_id", pending.mailboxLeaseID)
+				if err := s.emit(core.RuntimeEventMailboxSteerReleased{
+					LeaseID: pending.mailboxLeaseID, ActivePromptID: pending.mailboxActivePromptID,
+				}); err != nil {
+					return nil, true, err
+				}
+				continue
+			}
 			if err := s.emit(core.RuntimeEventSteeringUnconfirmed{
 				RequestID: pendingSteer.requestID,
 				Message:   "No steering acknowledgment after 30s. Delivery is unconfirmed; the prompt remains held.",
@@ -2323,6 +2340,20 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 					core.InterruptTurnChanged); err != nil {
 					return nil, true, err
 				}
+			case CommandRequestSteerMailbox:
+				if command.ActivePromptID != requestID || !promptRunning || cancelDeadline != nil || pendingSteer != nil ||
+					completedSteerResponse != nil || unsettledPromotedSteer != nil || !s.steeringSupported || s.usePromptSteering {
+					if err := s.emit(core.RuntimeEventMailboxSteerReleased{LeaseID: command.LeaseID, ActivePromptID: command.ActivePromptID}); err != nil {
+						return nil, true, err
+					}
+					continue
+				}
+				steer := startSteer(ctx, connection, s.sessionID, command.LeaseID, core.ClaimedSteeringPrompt{Prompt: command.Prompt}, false, send)
+				steer.mailboxLeaseID = command.LeaseID
+				steer.mailboxActivePromptID = requestID
+				pendingSteer = &steer
+				stopTimer(&steeringDeadline)
+				steeringDeadline = time.NewTimer(30 * time.Second)
 			case CommandRequestSteer:
 				if command.ActivePromptID != requestID || !promptRunning || cancelDeadline != nil || pendingSteer != nil ||
 					completedSteerResponse != nil || unsettledPromotedSteer != nil || !s.steeringSupported {

@@ -570,6 +570,24 @@ func (s *RelaySnapshot) ApplyMailboxEventsDelivered(eventKeys []string, path Mai
 		default:
 			return errors.New("tool-hook mailbox claim has invalid hook metadata")
 		}
+	case MailboxDeliveryPathSteering:
+		if promptCommandID == nil || hookEvent != nil || leaseID != nil || steering != nil {
+			return errors.New("steered mailbox claim requires an active prompt ID and no hook metadata")
+		}
+		if snapshot.ActivePrompt == nil || snapshot.ActivePrompt.CommandID != *promptCommandID {
+			return errors.New("steered mailbox claim does not match the active prompt")
+		}
+		var err error
+		if claimed, err = claimPending("steered mailbox claim names an event that is not pending"); err != nil {
+			return err
+		}
+		if snapshot.SteeredPromptContexts == nil {
+			snapshot.SteeredPromptContexts = map[string][]acpschema.ContentBlock{}
+		}
+		snapshot.SteeredPromptContexts[*promptCommandID] = append(
+			snapshot.SteeredPromptContexts[*promptCommandID],
+			relayTextBlock(RenderMailboxEvents(claimed)),
+		)
 	case MailboxDeliveryPathWake:
 		return errors.New("wake mailbox claims are recorded by MailboxWake commands")
 	default:
@@ -597,6 +615,10 @@ func (s *RelaySnapshot) ApplyMailboxEventsDelivered(eventKeys []string, path Mai
 		if err := completeHookSteering(snapshot, steering, ordinal); err != nil {
 			return err
 		}
+	}
+	if path == MailboxDeliveryPathSteering {
+		snapshot.NativeSessionUsed = true
+		snapshot.RecordNativeUse(NativeSessionUseUsed)
 	}
 
 	s.FinalizeSteeringAndCancelling()

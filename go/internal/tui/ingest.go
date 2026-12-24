@@ -589,6 +589,9 @@ func PreparedMaterializedSessionDetailFromAssessedMaterialized(session core.Mate
 	unreadInterruptions := ingestCountAbove(interruptionOrdinals, viewedThroughEventOrdinal)
 	queuedPrompts := make([]core.QueuedPrompt, 0, len(session.QueuedPrompts))
 	for _, prompt := range session.QueuedPrompts {
+		if !core.IsUserVisibleQueuedPrompt(prompt.CommandID) {
+			continue
+		}
 		kind := prompt.Kind
 		if kind == nil {
 			kind = core.QueuedCommandKindPrompt{}

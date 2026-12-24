@@ -748,3 +748,19 @@ func TestFailedClosingRecordIsRecoveryStatusNotAnActiveTransition(t *testing.T) 
 		t.Fatalf("failure kind = %v, want suspending", *kind)
 	}
 }
+
+func TestApplyMaterializedSessionHidesQueuedMailboxWakes(t *testing.T) {
+	dashboard := dashboardWithSession(stoppedSession())
+	session := core.MaterializedSessionEmpty("session-1")
+	session.QueuedPrompts = []core.MaterializedQueuedPrompt{
+		{CommandID: "mailbox-wake-12345678", Kind: core.QueuedCommandKindPrompt{}, Content: []any{}, QueuedAtMs: 1},
+		{CommandID: "user-prompt-1", Kind: core.QueuedCommandKindPrompt{}, Content: []any{map[string]any{"type": "text", "text": "hello"}}, QueuedAtMs: 2},
+		{CommandID: core.RestartContinuationID("mailbox-wake-12345678"), Kind: core.QueuedCommandKindPrompt{}, Content: []any{}, QueuedAtMs: 3},
+	}
+	dashboard.ApplyMaterializedSession(&session)
+
+	queued := ingestDetail(t, dashboard, "session-1").queuedPrompts
+	if len(queued) != 1 || queued[0].ID != "user-prompt-1" || queued[0].Text != "hello" {
+		t.Fatalf("dashboard queued prompts = %#v", queued)
+	}
+}
