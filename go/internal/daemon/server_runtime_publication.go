@@ -226,6 +226,10 @@ func (v *viewerPublication) observeRuntime(next *wiretypes.RuntimeProjection, na
 			}
 		}
 	}
+	if !maps.Equal(previous.WakingSessions, current.WakingSessions) {
+		maps.Copy(v.dirty, previous.WakingSessions)
+		maps.Copy(v.dirty, current.WakingSessions)
+	}
 	for id := range previous.FormHolders.Changes(current.FormHolders, deepEqualValues[string]) {
 		v.dirty[id] = struct{}{}
 	}

@@ -208,27 +208,8 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	if operation, err := store.LoadMoveOperation(sessionID); err != nil {
 		return none, err
 	} else if operation != nil {
-		if !transferringWorkspace && operation.InPlace && operation.HoldsSourceEnvironment() {
-			session := c.State.Sessions.GetShared(sessionID)
-			if session != nil && loss != nil && loss.StillMatches(session, &c.Config) &&
-				reflect.DeepEqual(operation.SourceTarget, session.Target) {
-				if err := c.retireDeadInPlaceMove(
-					sessionID,
-					"Resume confirmed the source target is gone, so its in-place Move was cancelled.",
-				); err != nil {
-					return none, err
-				}
-			}
-		}
-		operation, err := store.LoadMoveOperation(sessionID)
-		if err != nil {
-			return none, err
-		}
-		if operation == nil {
-			return none, errors.New("Move operation disappeared during Resume")
-		}
-		if !(transferringWorkspace || !operation.HoldsSourceEnvironment()) {
-			return none, errors.New("a profile switch retains this environment; retry Move instead of recreating it with Resume")
+		if !transferringWorkspace && operation.HoldsSourceEnvironment() {
+			return none, errors.New("an unfinished Move retains this environment; retry Move instead of recreating it with Resume")
 		}
 	}
 	additionalMounts := options.AdditionalMounts
@@ -1866,7 +1847,7 @@ func (c *Controller) RollbackFailedResume(ctx context.Context, sessionID string,
 // environment and captured it. Ordinary Resume cannot unpark it here.
 func validateResumeSourceState(previous *core.SessionRecord, move *core.MoveOperation, hasPinnedGeneration bool) error {
 	transferring := move != nil
-	parkedMove := transferring && !move.InPlace && move.HoldsSourceEnvironment() && previous.Target != nil &&
+	parkedMove := transferring && move.HoldsSourceEnvironment() && previous.Target != nil &&
 		(move.CheckpointRetained() || hasPinnedGeneration)
 	if previous.State == core.SessionStateStopped || previous.State == core.SessionStateLost ||
 		previous.State == core.SessionStateError ||

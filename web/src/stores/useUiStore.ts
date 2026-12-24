@@ -259,7 +259,10 @@ export interface ReplyDraft {
 
 interface UiState {
   route: Route;
-  /** The hash named no screen; the shell chooses the default from session state. */
+  /**
+   * The page opened on a hash that names no screen, and the shell has not yet
+   * chosen the first one. Once a screen is chosen this never becomes true again.
+   */
   implicitRoute: boolean;
   theme: Theme;
   selectedWorkspaceId: string | null;
@@ -314,7 +317,8 @@ interface UiState {
    */
   pendingSettingsAction: string | null;
 
-  navigate: (route: Route) => void;
+  /** `replace` takes the place of the current history entry, so Back does not return to it. */
+  navigate: (route: Route, options?: { replace?: boolean }) => void;
   /** Open Settings on the prompt for a new machine, remembering `from`. */
   addMachine: (from: Route) => void;
   /** Open Settings on Runtimes and run Detect runtimes, remembering `from`. */
@@ -448,7 +452,7 @@ export const useUiStore = create<UiState>((set, get) => ({
     set({ settingsReturn: from, pendingSettingsAction: 'targets.detect' });
   },
 
-  navigate: route => {
+  navigate: (route, options) => {
     const hash = routeHash(route);
     const changesHash = location.hash !== hash && !(hash === '' && location.hash === '');
     if (changesHash) {
@@ -467,7 +471,9 @@ export const useUiStore = create<UiState>((set, get) => ({
     });
     if (changesHash) {
       pendingNavigationHash = hash;
-      location.hash = hash;
+      // `history.replaceState` would fire no `hashchange`, which `installUiListeners` tracks.
+      if (options?.replace) location.replace(hash || '#');
+      else location.hash = hash;
     }
   },
 
@@ -530,8 +536,8 @@ export const useUiStore = create<UiState>((set, get) => ({
 /** Make the store's route match `location.hash` (called on `hashchange`). */
 export function syncRouteFromLocation(): void {
   const route = parseRoute(location.hash);
-  const implicit = isImplicitRoute(location.hash);
   const current = useUiStore.getState();
+  const implicit = current.implicitRoute && isImplicitRoute(location.hash);
   if (routeHash(current.route) === routeHash(route) && current.implicitRoute === implicit) return;
   useUiStore.setState({
     route,

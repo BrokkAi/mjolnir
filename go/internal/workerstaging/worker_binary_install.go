@@ -1079,37 +1079,6 @@ type StagedWorkerProfile struct {
 	SharedPaths []string
 }
 
-// InstallWorkerFiles verifies the worker build, installs the staged launch
-// configuration, ownership marker and profile, then the worker binary as
-// `hel`.
-func InstallWorkerFiles(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, workerRoot string, profileHome string, worker WorkerInstall, launchConfig string, ownership string, profileStage string, sharedLogin *SharedLogin, sharedPaths []string, layout core.WorkerRootLayout) error {
-	if binary, ok := worker.HostBinary(); ok {
-		if err := core.VerifyWorkerBuild(binary); err != nil {
-			return err
-		}
-	}
-	// Windows private files are written by the worker itself, so it must be
-	// published and linked before streaming their contents.
-	if WindowsHost(locator) != nil {
-		if err := InstallWorkerBinary(executor, locator, sessionID, worker, "hel"); err != nil {
-			return err
-		}
-	}
-	if err := InstallWorkerProfileFiles(executor, locator, sessionID, workerRoot, profileHome, StagedWorkerProfile{
-		Launch:      launchConfig,
-		Ownership:   ownership,
-		Profile:     profileStage,
-		SharedLogin: sharedLogin,
-		SharedPaths: sharedPaths,
-	}, layout); err != nil {
-		return err
-	}
-	if WindowsHost(locator) != nil {
-		return nil
-	}
-	return InstallWorkerBinary(executor, locator, sessionID, worker, "hel")
-}
-
 // InstallWorkerProfileFiles installs the staged launch configuration,
 // ownership marker and profile on the session's target.
 func InstallWorkerProfileFiles(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, workerRoot string, profileHome string, staged StagedWorkerProfile, layout core.WorkerRootLayout) error {

@@ -18,7 +18,8 @@ import (
 func TestWindowsRefreshAndCandidateStageProjectMemory(t *testing.T) {
 	const marker = "MJ_TEST_WINDOWS_MEMORY_REFRESH"
 	if os.Getenv(marker) == "" {
-		targets.NewIsolatedTest(targets.TestName("mj_worker_launch::worker_launch::tests", t.Name())).IsolatedStore(t.TempDir()).Env(marker, "1").Run()
+		targets.NewIsolatedTest(targets.TestName("mj_worker_launch::worker_launch::tests", t.Name())).IsolatedStore(t.TempDir()).Env(marker, "1").
+			Env("MJ_WORKER_BINARY", core.TestWorkerExecutable()).Run()
 		return
 	}
 	writer := store.InstallIsolatedTestWriter()
@@ -54,7 +55,7 @@ func TestWindowsRefreshAndCandidateStageProjectMemory(t *testing.T) {
 	backend := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
 	var previousSequence string
 	for _, preparation := range []workerstaging.WorkerFilePreparation{
-		{Kind: workerstaging.WorkerFilePreparationRefreshProfileOnly},
+		{Kind: workerstaging.WorkerFilePreparationRefreshProfile},
 		{Kind: workerstaging.WorkerFilePreparationStageCandidate, OperationID: "move", ExpectedStoreID: "store", CandidateID: "candidate", WorkerProtocol: core.RelayProtocolVersion},
 	} {
 		var launch *core.WorkerLaunchConfig

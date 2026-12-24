@@ -58,14 +58,6 @@ func TestWorkerCrashFilesFollowTheAttemptAcrossTheLoginReexec(t *testing.T) {
 		return found
 	}
 
-	t.Setenv(core.WorkerTelemetryCapture, "")
-	t.Setenv(core.WorkerTelemetryConsent, "")
-	if err := os.Unsetenv(core.WorkerTelemetryCapture); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Unsetenv(core.WorkerTelemetryConsent); err != nil {
-		t.Fatal(err)
-	}
 	reexecuted := startRealWorker(t, root, scratch, map[string]any{core.WorkerTelemetryCapture: "upload", core.WorkerTelemetryConsent: strings.Repeat("a", 32)})
 	cleanup(t, []int{reexecuted.Process.Pid}, nil)
 	waitFor(t, filepath.Join(root, "control.sock"))

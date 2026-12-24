@@ -19,7 +19,7 @@ import {
   Trash2,
   Users,
 } from 'lucide-react';
-import type { ControllerAction, SessionRow } from '../../api/types';
+import { isParkedRoot, type ControllerAction, type SessionRow } from '../../api/types';
 import { copySessionId } from '../../components/copySessionId';
 import { HeaderActions } from '../../components/shell/HeaderActions';
 import { refreshSessionDetail, selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
@@ -59,10 +59,12 @@ function statusOf(session: SessionRow): { label: string; dot: string } {
   const transition = session.verdict.transition;
   if (transition) return { label: TRANSITION_LABEL[transition]?.() ?? transition, dot: 'bg-warn' };
   if (session.transitioning) return { label: t('Transitioning'), dot: 'bg-warn' };
+  if (session.waking) return { label: t('Waking…'), dot: 'bg-muted animate-pulse' };
   if (session.verdict.working) return { label: t('Working'), dot: 'bg-ok animate-pulse' };
   if (session.attention === 'failed' || session.attention === 'unreachable') {
     return { label: tc('session state', 'Failed'), dot: 'bg-danger' };
   }
+  if (isParkedRoot(session)) return { label: t('Parked'), dot: 'bg-muted' };
   if (session.lifecycle === 'suspended') return { label: t('Suspended'), dot: 'bg-muted' };
   if (session.lifecycle === 'live') return { label: tc('session state', 'Live'), dot: 'bg-ok' };
   return { label: session.lifecycle, dot: 'bg-muted' };

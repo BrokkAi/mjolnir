@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ControllerAction, PriorityItem } from '../../../api/types';
+import { hasStartupAttention } from '../../../stores/selectors';
 import { useSessionStore } from '../../../stores/useSessionStore';
 import { useUiStore } from '../../../stores/useUiStore';
 import { cursor, liveRow, priorityActivity, priorityNotifications, priorityItem, snapshot } from '../../../test-utils';
@@ -319,10 +320,10 @@ it('dismisses a live launch alert and retains it as historical Activity', () => 
   install([], [launch]);
   useSessionStore.setState(state => ({ meta: state.meta ? { ...state.meta, launch_failures: [failure] } : state.meta }));
   useUiStore.setState({ priorityTab: 'activity' });
-  expect(useSessionStore.getState().attentionCount).toBe(1);
+  expect(hasStartupAttention(useSessionStore.getState())).toBe(true);
   render(<NotificationsView />);
   fireEvent.click(screen.getByRole('button', { name: 'Dismiss launch failure' }));
-  expect(useSessionStore.getState().attentionCount).toBe(0);
+  expect(hasStartupAttention(useSessionStore.getState())).toBe(false);
   expect(screen.queryByRole('button', { name: 'Dismiss launch failure' })).toBeNull();
   expect(screen.getByText('Launch failed')).toBeInTheDocument();
 });

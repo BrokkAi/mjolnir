@@ -922,6 +922,7 @@ type ChatState struct {
 	spinnerStyle              core.SpinnerStyle
 	turnStartedAtEpochSeconds *uint64
 	detailedActivityClocks    bool
+	parked, waking            bool
 	activityConnection        client.RelayConnectivity
 	// promptInFlight is whether a prompt of ours is in flight. phase also
 	// goes Running for a turn the harness started on its own, so cancellation

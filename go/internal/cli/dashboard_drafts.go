@@ -13,6 +13,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 )
 
@@ -516,6 +517,7 @@ func (c *dashboardContext) startChatAttach(sessionID string) {
 		Config:  c.controller.Config,
 		Session: sessionRecord,
 	}
+	stored := sessionRecord.State == core.SessionStateParked || c.dashboard.SessionWaking(sessionID)
 	persistence := c.chatDaemonRequests(sessionID)
 	if c.openingChatSessions == nil {
 		c.openingChatSessions = map[tui.PaneId]string{}
@@ -532,6 +534,16 @@ func (c *dashboardContext) startChatAttach(sessionID string) {
 		sessionID,
 		attachTimeout,
 		func(ctx context.Context) (*chat.PreparedChat, error) {
+			var tail *core.MaterializedSession
+			if stored {
+				// No view follows to complete a shorter seed, so this reads as
+				// much as a live view carries.
+				var err error
+				tail, err = storedTranscriptTail(ctx, sessionID, store.ProjectionTailItems)
+				if err != nil {
+					return nil, err
+				}
+			}
 			managed, err := sessions.WaitForSession(ctx, sessionID, attachTimeout)
 			if err != nil {
 				return nil, err
@@ -556,6 +568,7 @@ func (c *dashboardContext) startChatAttach(sessionID string) {
 				}
 				return nil, l10n.Errorf("chat preparation task failed: %w", err)
 			}
+			prepared.StoredTail = tail
 			return &prepared, nil
 		},
 		func(generation uint64, prepared *chat.PreparedChat, err error) {

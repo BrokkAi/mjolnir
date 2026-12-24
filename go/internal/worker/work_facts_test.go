@@ -78,6 +78,7 @@ func workFactsContext(own string) ScanContext {
 	return ScanContext{
 		WorkerPID:        workFactsWorker,
 		HarnessAgeMs:     &age,
+		Launch:           workFactsFirstLaunch,
 		ResolutionMs:     0,
 		OwnExe:           &own,
 		ObserverChildren: map[uint32]struct{}{},
@@ -252,6 +253,10 @@ func workFactsNumberedReader() ProcessReader {
 	})
 }
 
+// workFactsFirstLaunch is a worker's first bridge, started long before the
+// processes of a table.
+var workFactsFirstLaunch = bridgeStart{BeganMs: 1, FirstBeganMs: 1}
+
 // Process ages and the harness's age are measured at one instant. A helper
 // that started just before the harness was configured stays a helper
 // however long the rest of the scan takes; the slow scan used to age the
@@ -260,7 +265,7 @@ func TestASlowScanDoesNotTurnAHelperIntoTheAgentsWork(t *testing.T) {
 	worker := uint32(4_000_000)
 	observer := workFactsTestObserver("one-sampling-instant", worker)
 	sampledMs := core.EpochMillis()
-	observer.HarnessLaunch.Store(&harnessLaunchRecord{ReadyMs: sampledMs - 1_000})
+	observer.HarnessLaunch.Store(&harnessLaunchRecord{ReadyMs: sampledMs - 1_000, bridgeStart: workFactsFirstLaunch})
 	row := func(pid uint32, ageMs int64) ProcRow {
 		return ProcRow{Pid: pid, Ppid: worker, AgeMs: ageMs, Marker: WorkFactsMarkerAbsent}
 	}
@@ -378,25 +383,39 @@ func TestACaptureRunsTheScanAndTheTreeReadTogether(t *testing.T) {
 	}
 }
 
-// ps etime is whole seconds while the harness's readiness age is in
-// milliseconds, so a process that started near readiness reads younger or
+// The ages of a table can be coarser than the harness's readiness age, here
+// whole seconds, so a process that started near readiness reads younger or
 // older than it is. Uncertainty reports the process: one that started within
 // the resolution of readiness counts as the agent's work, and only one that
 // started clearly before it is a helper.
+//
+// After a restart of the harness, its helpers are also under the new bridge.
+// Anything else may have been left by the earlier launch, or started by what
+// that launch left, unless it ran clearly before the worker's first launch.
+// The bridge can start within the resolution of its own readiness and is known
+// by its process ID.
 func TestAProcessNearReadinessCountsAsWorkAtWholeSecondResolution(t *testing.T) {
 	worker := uint32(4_000_000)
 	observer := workFactsTestObserver("whole-second-ages", worker)
 	sampledMs := core.EpochMillis()
-	observer.HarnessLaunch.Store(&harnessLaunchRecord{ReadyMs: sampledMs - 10_000})
-	row := func(pid uint32, ageMs int64) ProcRow {
-		return ProcRow{Pid: pid, Ppid: worker, AgeMs: ageMs, Marker: WorkFactsMarkerAbsent}
+	observer.HarnessLaunch.Store(&harnessLaunchRecord{ReadyMs: sampledMs - 10_000, bridgeStart: bridgeStart{BeganMs: sampledMs - 20_000, FirstBeganMs: sampledMs - 60_000, BridgePID: 30}})
+	row := func(pid, parent uint32, ageMs int64) ProcRow {
+		return ProcRow{Pid: pid, Ppid: parent, AgeMs: ageMs, Marker: WorkFactsMarkerAbsent}
 	}
 	facts := scanProcessesFrom(&observer, func(string) (ProcessTable, error) {
 		return ProcessTable{
-			// Readiness was 10 s ago. 11 started 3 s before it, 12 started
-			// 0.5 s after it (9.5 s old, shown as 9 s), 13 started 0.3 s
-			// before it (10.3 s old, shown as 10 s).
-			Rows:         []ProcRow{row(11, 13_000), row(12, 9_000), row(13, 10_000)},
+			// Readiness was 10 s ago. 11, 12 and 13 are under the bridge 30:
+			// 11 started 3 s before readiness, 12 started 0.5 s after it
+			// (9.5 s old, shown as 9 s), 13 started 0.3 s before it (10.3 s
+			// old, shown as 10 s). The launch began 20 s ago and the
+			// worker's first 60 s ago: 21 was left by the earlier launch, 22
+			// was started by something it left while the new bridge was
+			// getting ready, 23 may have been left, and 24 ran before any
+			// agent did.
+			Rows: []ProcRow{
+				row(30, worker, 20_000), row(11, 30, 13_000), row(12, 30, 9_000), row(13, 30, 10_000),
+				row(21, worker, 40_000), row(22, worker, 13_000), row(23, worker, 60_000), row(24, worker, 61_000),
+			},
 			Reader:       workFactsNumberedReader(),
 			SampledMs:    sampledMs,
 			ResolutionMs: 1_000,
@@ -407,8 +426,17 @@ func TestAProcessNearReadinessCountsAsWorkAtWholeSecondResolution(t *testing.T) 
 	}
 	pids := workFactsShownPids(facts.Value)
 	slices.Sort(pids)
-	if !slices.Equal(pids, []uint32{12, 13}) {
+	if !slices.Equal(pids, []uint32{12, 13, 21, 22, 23}) {
 		t.Fatalf("%v %+v", pids, *facts.Value)
+	}
+
+	// A bridge that was ready within a second of its start.
+	observer.HarnessLaunch.Store(&harnessLaunchRecord{ReadyMs: sampledMs - 10_000, bridgeStart: bridgeStart{BeganMs: sampledMs - 10_400, FirstBeganMs: sampledMs - 10_400, BridgePID: 30}})
+	facts = scanProcessesFrom(&observer, func(string) (ProcessTable, error) {
+		return ProcessTable{Rows: []ProcRow{row(30, worker, 10_000)}, Reader: workFactsNumberedReader(), SampledMs: sampledMs, ResolutionMs: 1_000}, nil
+	})
+	if facts.Value == nil || facts.Value.Running != 0 {
+		t.Fatalf("the bridge counts as the agent's work: %+v", facts)
 	}
 }
 
@@ -477,6 +505,7 @@ func TestHarnessOwnedHelpersAreNotTheAgentsWork(t *testing.T) {
 	scan := ScanContext{
 		WorkerPID:        workFactsWorker,
 		HarnessAgeMs:     &harnessAge,
+		Launch:           workFactsFirstLaunch,
 		HarnessRoot:      root,
 		HarnessHelpers:   []string{"codex-code-mode-host"},
 		ResolutionMs:     1_000,
@@ -517,7 +546,7 @@ func TestAScanReadsTheInstallRootFromTheSharedOwner(t *testing.T) {
 	observer := workFactsTestObserver("shared-owner", worker)
 	sampledMs := core.EpochMillis()
 	root := "/harness/root"
-	observer.HarnessLaunch.Store(&harnessLaunchRecord{ReadyMs: sampledMs - 700_000, Root: root, Helpers: []string{"codex-code-mode-host"}})
+	observer.HarnessLaunch.Store(&harnessLaunchRecord{ReadyMs: sampledMs - 700_000, bridgeStart: workFactsFirstLaunch, Root: root, Helpers: []string{"codex-code-mode-host"}})
 	described := map[uint32]Described{
 		11: {Command: "codex app-server", Exe: workFactsPtr(root + "/bin/codex"), Identity: "boot:11"},
 		12: {Command: "code-mode-host", Exe: workFactsPtr(root + "/bin/codex-code-mode-host"), ExeAuthoritative: true, Identity: "boot:12"},
@@ -562,7 +591,7 @@ func TestAScanCannotMixTwoLaunchesReadinessAndRoot(t *testing.T) {
 	observer := workFactsTestObserver("one-launch", worker)
 	sampledMs := core.EpochMillis()
 	root := "/harness/root"
-	observer.HarnessLaunch.Store(&harnessLaunchRecord{ReadyMs: sampledMs - 700_000, Root: root, Helpers: []string{"codex-code-mode-host"}})
+	observer.HarnessLaunch.Store(&harnessLaunchRecord{ReadyMs: sampledMs - 700_000, bridgeStart: workFactsFirstLaunch, Root: root, Helpers: []string{"codex-code-mode-host"}})
 	described := map[uint32]Described{
 		11: {Command: "codex app-server", Exe: workFactsPtr(root + "/bin/codex"), Identity: "boot:11"},
 		12: {Command: "code-mode-host", Exe: workFactsPtr(root + "/bin/codex-code-mode-host"), ExeAuthoritative: true, Identity: "boot:12"},
@@ -574,7 +603,7 @@ func TestAScanCannotMixTwoLaunchesReadinessAndRoot(t *testing.T) {
 	}
 	facts := scanProcessesFrom(&observer, func(string) (ProcessTable, error) {
 		// The restart stores its launch while the table is being read.
-		observer.HarnessLaunch.Store(&harnessLaunchRecord{ReadyMs: sampledMs - 1_000, Root: "/other/root", Helpers: []string{"codex-code-mode-host"}})
+		observer.HarnessLaunch.Store(&harnessLaunchRecord{ReadyMs: sampledMs - 1_000, bridgeStart: workFactsFirstLaunch, Root: "/other/root", Helpers: []string{"codex-code-mode-host"}})
 		return ProcessTable{
 			Rows: []ProcRow{
 				row(11, worker, 800_000),

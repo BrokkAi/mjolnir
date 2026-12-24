@@ -32,11 +32,11 @@ The Activity feed is the daemon's stored, ordered list of things a person should
 - [x] (2026-12-23) Milestone 1 reviewed. One finding declined: a worker from before the change still loses its timers on the automatic replacement that installs it, because it reports them nowhere.
 - [ ] Milestone 2: worker reservation for parking, relay protocol 129 (completed: reservation, client, exact process start times on Windows and macOS, one check instead of two, seven review rounds; remaining: the owner's answer to the review check-in after round 7, the push, a run on the macOS and Windows machines).
 - [x] (2026-12-23) Milestone 3 reviewed and on master as ab2b4d9283. One finding declined: the wake path could not start a top-level session yet, which was unreachable until Milestone 4.
-- [ ] Milestone 4: park and unpark in the controller and daemon, every input path wakes, stored alerts and transcript shown; off by default (completed: alerts, conversation and browser permissions of a parked session, on master as 8e0a068e59, with one finding declined because no top-level session can be parked before the wake paths exist; parking, waking and the setting are implemented but not yet reviewed; remaining: their review, and the sweep that asks and parks).
-- [ ] Milestone 4b: the question to the agent and the `park` tool; still off by default.
-- [ ] Milestone 5: dashboard, web viewer, Settings, documentation; on by default at 50 minutes, once agents' answers have been measured (completed: dashboard and web viewer, in review; remaining: the owner's answer to the review check-in after round 3, the Settings row, documentation, the measurement, the default).
-- [ ] Milestone 6: a session past the limit that has no worker, or whose worker is due for an automatic upgrade, is parked instead of started.
-- [ ] Milestone 7: end-to-end proof in an isolated instance.
+- [ ] Milestone 4: park and unpark in the controller and daemon, every input path wakes, stored alerts and transcript shown; off by default (completed: alerts, conversation and browser permissions of a parked session, on master as 8e0a068e59, with one finding declined because no top-level session can be parked before the wake paths exist; parking, waking, the setting and the sweep that asks and parks are implemented and tested; remaining: their review, which needs Milestone 2 on master first).
+- [ ] Milestone 4b: the question to the agent and the `park` tool; still off by default (completed: implementation and tests; remaining: review).
+- [ ] Milestone 5: dashboard, web viewer, Settings, documentation; on by default at 50 minutes, once agents' answers have been measured (completed: dashboard and web viewer, in review; the Settings row, documentation and the measurement script `tests/e2e/park_answers.py`; the measurement for Claude and Codex; remaining: the owner's answer to the review check-in after round 3, the reviews, the default).
+- [ ] Milestone 6: a session past the limit that has no worker, or whose worker is due for an automatic upgrade, is parked instead of started (completed: implementation and tests; remaining: review).
+- [ ] Milestone 7: end-to-end proof in an isolated instance (completed 2026-12-23 on the combined, unreviewed tree: every step of the milestone with Claude, including the dashboard, the web viewer and an imitated reboot; remaining: a repeat on the reviewed code).
 
 
 ## Surprises & Discoveries
@@ -86,6 +86,24 @@ The Activity feed is the daemon's stored, ordered list of things a person should
 
 - Observation: fencing an EC2 Spot host reserves its top-level sessions under the same operation kind as a park. A rule that hides parks from clients hid the fence as well.
   Evidence: `reserveFenceGroup` in `go/internal/daemon/daemon_lifecycle.go`; review round 3 of the display change.
+
+- Observation: the sweep runs once a minute, so with a limit of one minute a finished session was asked after about two minutes and parked after about three. A prompt to a parked session was answered in 5 to 7 seconds; opening a terminal took 3.
+  Evidence: walk-through with real Claude and Codex sessions on 2026-12-23.
+
+- Observation: five finished sessions and their daemon used 48 processes and 1,479 MiB with Claude, 49 processes and 1,885 MiB with Codex. Parked, Codex left 3 processes and 122 MiB. Claude left 12 processes and 390 MiB, because one of the five ran a detached `sleep` and was rightly kept.
+  Evidence: the same walk-through; proportional memory from `/proc/<pid>/smaps_rollup`.
+
+- Observation: Claude Code's own timer (`CronCreate`) is invisible to Mjolnir. Only the question protects it. Claude named the timer in 7 of 7 sessions. Codex set its timer with mj-util, which the worker counts, so it was never asked.
+  Evidence: `park_answers.py`, situation `timer`.
+
+- Observation: no session was parked wrongly in 18 measured ones (13 Claude, 5 Codex; one session each for most situations), and none was kept wrongly. A question to Claude cost about 32,000 cached and 200 to 400 new input tokens, or about 100,000 to 140,000 cached and 700 to 1,400 new ones when it answered with the tool. Codex used 2,000 to 7,000 new and 16,000 to 21,000 cached ones.
+  Evidence: `park_answers.py` for Claude and Codex on 2026-12-23.
+
+- Observation: Codex keeps its turn open while a native sub-agent works, so such a session is never idle. The script reports that situation as not measured.
+  Evidence: the session stayed in its first turn for the ten minutes the script waits.
+
+- Observation: a job that Codex starts with `nohup setsid` inside its sandbox ends together with the command, so there is nothing a park could lose. Without the sandbox the job survives, and the worker's scan counts it.
+  Evidence: `codex sandbox` with `workspace-write` and with `danger-full-access`.
 
 
 ## Decision Log

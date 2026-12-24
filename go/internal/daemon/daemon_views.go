@@ -306,17 +306,28 @@ func (r *RuntimeState) cancelAndWaitLifecycles(ctx context.Context) error {
 // and it happens once per published snapshot, so it never blocks the
 // loop the way an await on the async snapshot path would.
 func (r *RuntimeState) ActiveLifecycles() []wiretypes.RuntimeLifecycleView {
-	return withOwner(r, runtimeStateActiveLifecyclesWith)
+	views, _ := withOwner2(r, runtimeStateActiveLifecyclesWith)
+	return views
 }
 
 // Project records and ownership from the same transition boundary.
 // Rust: `RuntimeState::active_lifecycles_with`.
-func runtimeStateActiveLifecyclesWith(owner *runtimeStateOwner) []wiretypes.RuntimeLifecycleView {
+func runtimeStateActiveLifecyclesWith(owner *runtimeStateOwner) ([]wiretypes.RuntimeLifecycleView, wiretypes.SortedStringSet) {
+	var waking wiretypes.SortedStringSet
 	ctrl := owner.controller()
 	var views []wiretypes.RuntimeLifecycleView
 	for _, sessionID := range slices.Sorted(maps.Keys(owner.lifecycle)) {
 		active := owner.lifecycle[sessionID]
 		if !active.isVisible() {
+			continue
+		}
+		// Waking a top-level session is visible progress, but input can join
+		// it, unlike a Resume.
+		if active.kind == lifecycleKindUnpark && !ctrl.State.Subagents.ContainsKey(sessionID) {
+			if waking == nil {
+				waking = wiretypes.SortedStringSet{}
+			}
+			waking[sessionID] = struct{}{}
 			continue
 		}
 		var durablePtr *core.SessionState
@@ -344,7 +355,7 @@ func runtimeStateActiveLifecyclesWith(owner *runtimeStateOwner) []wiretypes.Runt
 			Notice:                active.notice,
 		})
 	}
-	return views
+	return views, waking
 }
 
 // The lifecycle state of one in-memory record, or `None` when the daemon
@@ -422,7 +433,7 @@ func (r *RuntimeState) SessionProjection() (core.SnapshotMap[string, core.Sessio
 		operations []wiretypes.RuntimeLifecycleView
 	}
 	projected := withOwner(r, func(owner *runtimeStateOwner) projection {
-		operations := runtimeStateActiveLifecyclesWith(owner)
+		operations, _ := runtimeStateActiveLifecyclesWith(owner)
 		return projection{records: owner.projectedRecords(), operations: operations}
 	})
 	return projected.records, projected.operations

@@ -159,7 +159,7 @@ func exerciseChildCloseWithANestedWorkspace(t *testing.T, cancelBeforeCommit boo
 		_, err := store.BeginContainerUpgrade(parentID, "upgrade-after-failed-review", new(atomic.Bool),
 			targets.ContainerUpgradeTestPlan(parentID), nil)
 		parkedMust(t, err)
-		commit, err := store.TryCommitContainerUpgrade(parentID, "upgrade-after-failed-review")
+		commit, err := store.TryCommitContainerUpgrade(parentID, "upgrade-after-failed-review", nil)
 		parkedMust(t, err)
 		want := store.ContainerUpgradeCommitWaiting{Value: []string{
 			fmt.Sprintf("reviewer session %s (Error)", core.LatchRelaySession),
@@ -209,7 +209,7 @@ func exerciseChildCloseWithANestedWorkspace(t *testing.T, cancelBeforeCommit boo
 			parkedMust(t, err)
 			return record == nil
 		})
-		commit, err := store.TryCommitContainerUpgrade(parentID, "upgrade-after-failed-review")
+		commit, err := store.TryCommitContainerUpgrade(parentID, "upgrade-after-failed-review", nil)
 		parkedMust(t, err)
 		if !commit.IsCommitted() {
 			t.Fatalf("the container upgrade is not committed: %+v", commit)

@@ -1011,7 +1011,7 @@ func TestWindowsRefreshAndCandidateRequirePreparedSeedHelper(t *testing.T) {
 	workerLaunchMust(t, store.SaveSession(&session))
 	state := workerLaunchValue[core.StateState](t)(store.LoadState())
 	for _, preparation := range []workerstaging.WorkerFilePreparation{
-		{Kind: workerstaging.WorkerFilePreparationRefreshProfileOnly},
+		{Kind: workerstaging.WorkerFilePreparationRefreshProfile},
 		{Kind: workerstaging.WorkerFilePreparationStageCandidate, OperationID: "move", ExpectedStoreID: "store", CandidateID: "candidate", WorkerProtocol: core.RelayProtocolVersion},
 	} {
 		host := &windowsLaunchHost{}

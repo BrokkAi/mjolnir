@@ -2,11 +2,9 @@ import { useActivitySinceViewed } from '../../stores/activitySinceViewed';
 import { ArrowLeft, Menu } from 'lucide-react';
 import { t, tf } from '../../l10n';
 import { useSessionStore, selectConnection, selectSessionRow, type ConnectionState } from '../../stores/useSessionStore';
-import { effectiveRoute } from '../../stores/selectors';
 import { isTopLevelRoute, useUiStore } from '../../stores/useUiStore';
 import { AttentionBadge } from './NavContent';
 import { parentRoute, routeTitle } from './routeMeta';
-import { useStartupAttention } from './useSessionSelectors';
 
 /** Target element for per-view header actions; see `HeaderActions`. */
 export const HEADER_ACTIONS_ID = 'mj-header-actions';
@@ -44,21 +42,15 @@ function connectionLabel(connection: ConnectionState): string {
 /** 52px bar plus the top safe-area inset. Shown below 768px. */
 export function MobileHeader() {
   const route = useUiStore(state => state.route);
-  const implicit = useUiStore(state => state.implicitRoute);
-  const remembered = useUiStore(state => state.selectedWorkspaceId);
-  const workspaces = useSessionStore(state => state.meta?.workspaces);
-  const validRemembered = workspaces?.some(workspace => workspace.id === remembered) ? remembered : null;
   const navigate = useUiStore(state => state.navigate);
   const setDrawerOpen = useUiStore(state => state.setDrawerOpen);
   const activeId = route.name === 'conversation' ? route.sessionId : ('subagentParentId' in route ? route.subagentParentId : undefined);
   const active = useSessionStore(state => activeId ? selectSessionRow(state, activeId) : undefined);
   const parent = useSessionStore(state => active?.subagent_parent_id ? selectSessionRow(state, active.subagent_parent_id) : undefined);
   const connection = useSessionStore(selectConnection);
-  const startupAttention = useStartupAttention();
   const activityCount = useActivitySinceViewed();
-  const shown = effectiveRoute(route, implicit, startupAttention, validRemembered);
   const rowById = (id: string) => id === active?.id ? active : id === parent?.id ? parent : undefined;
-  const top = isTopLevelRoute(shown);
+  const top = isTopLevelRoute(route);
 
   return (
     <header className="shrink-0 border-b border-line bg-surface pt-safe pl-safe pr-safe">
@@ -76,14 +68,14 @@ export function MobileHeader() {
           <button
             type="button"
             aria-label={t('Back')}
-            onClick={() => navigate(parentRoute(shown, rowById))}
+            onClick={() => navigate(parentRoute(route, rowById))}
             className="grid size-11 place-items-center rounded-lg text-fg active:bg-raised"
           >
             <ArrowLeft className="size-5" aria-hidden />
           </button>
         )}
         <h1 className="min-w-0 flex-1 truncate text-[15px] font-semibold tracking-tight">
-          {routeTitle(shown, rowById)}
+          {routeTitle(route, rowById)}
         </h1>
         <div id={HEADER_ACTIONS_ID} className="flex items-center gap-1" />
         {activityCount > 0 && (

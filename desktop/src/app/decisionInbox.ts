@@ -1,7 +1,7 @@
 import type { PriorityNotifications, SessionRow, SnapshotMetadata } from '@/api/types';
 import { sessionTimestamp } from '@/features/notifications/notificationsLogic';
 import { isLiveFailureSession } from '@/stores/selectors';
-import { visiblePriorityNotificationItems, type PendingPriorityAction } from '@/stores/useSessionStore';
+import { visiblePriorityNotificationCount, visiblePriorityNotificationItems, type PendingPriorityAction } from '@/stores/priorityNotifications';
 
 export type SendAndNextTarget =
   | { kind: 'decision'; decisionId: string; sessionId: string }
@@ -54,11 +54,10 @@ export function decisionInbox(
   pending: Readonly<Record<string, PendingPriorityAction>> = {},
 ) {
   const visible = visiblePriorityNotificationItems(decisions, pending);
-  const hidden = (decisions?.items.length ?? 0) - visible.length;
   const waitingSessions = new Set(visible.map(item => item.session_id));
   const waiting = (decisions?.waiting_session_ids ?? [])
     .filter(id => waitingSessions.has(id))
     .map(id => rows[id])
     .filter((row): row is SessionRow => row !== undefined);
-  return { waiting, count: Math.max(0, (decisions?.count ?? 0) - hidden) };
+  return { waiting, count: visiblePriorityNotificationCount(decisions, pending) };
 }
