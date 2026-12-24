@@ -1019,6 +1019,7 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 	// Before the web viewer starts: it shows this service's readings.
 	capacityService := spawnCapacityService(state, cancellation)
 	idleParkedSuspend := spawnIdleParkedOrchestratorSuspender(state, cancellation)
+	idleParkSweep := spawnIdleParkSweeper(state, cancellation)
 	availabilityTask := resultTask(func() error { return run(ctx, state, cancellation) })
 	var availabilityOutcome async.Result[struct{}]
 	availabilityCollected := false
@@ -1659,6 +1660,7 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 		epilogue.begin("join Apple container startup").record(&outcome, joinTask(appleContainerStartup))
 	}
 	epilogue.begin("join idle parked suspender").record(&outcome, joinTask(idleParkedSuspend))
+	epilogue.begin("join idle park sweep").record(&outcome, joinTask(idleParkSweep))
 	epilogue.begin("join capacity service").record(&outcome, joinTask(capacityService))
 	epilogue.begin("join availability service").record(&outcome, serviceResult(&availabilityOutcome, availabilityCollected, availabilityTask, "availability service failed"))
 	epilogue.begin("join notification pruning").record(&outcome, func() async.Result[struct{}] {

@@ -223,6 +223,11 @@ func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller,
 			return nil
 		}
 	case server.ControllerActionPrompt:
+		release, err := services.daemonRuntime.EnsureSessionAwakeForInput(ctx, action.SessionID)
+		if err != nil {
+			return err
+		}
+		defer release()
 		session, err := services.sessions.WaitForSession(ctx, action.SessionID, 5*time.Second)
 		if err != nil {
 			return err
@@ -241,6 +246,11 @@ func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller,
 		}
 		return nil
 	case server.ControllerActionRunShell:
+		release, err := services.daemonRuntime.EnsureSessionAwakeForInput(ctx, action.SessionID)
+		if err != nil {
+			return err
+		}
+		defer release()
 		session, err := services.sessions.WaitForSession(ctx, action.SessionID, 5*time.Second)
 		if err != nil {
 			return err
@@ -317,6 +327,18 @@ func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller,
 		_, err := controllerArg.RenameSession(action.SessionID, action.Title)
 		return err
 	case server.ControllerActionStartReview:
+		// The review host reads the worker's view, so a session that had to be
+		// started must have reported first.
+		release, started, err := services.daemonRuntime.ensureSessionAwake(ctx, action.SessionID)
+		if err != nil {
+			return err
+		}
+		defer release()
+		if started {
+			if err := waitForStartedWorker(ctx, services.sessions.Client(), action.SessionID); err != nil {
+				return err
+			}
+		}
 		// The refusal is a sentence for the person holding the phone --
 		// "prompts are queued", "set [review] profile in config.toml" --
 		// so it travels as a refusal: the phone shows that sentence and

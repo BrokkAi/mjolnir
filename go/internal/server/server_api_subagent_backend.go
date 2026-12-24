@@ -212,6 +212,9 @@ type SubagentBackend interface {
 	// in their prompt history. Agent messages, which also use PromptWithID,
 	// are not recorded.
 	RecordUserPrompt(ctx context.Context, sessionID, commandID, text string)
+	// EnsureSessionAwakeForInput starts a parked session and keeps it from being
+	// parked again until release is called, once its worker has the input.
+	EnsureSessionAwakeForInput(ctx context.Context, sessionID string) (release func(), err error)
 	SubmitHumanPromptWithID(ctx context.Context, sessionID, text string, commandID *string) (uint64, error)
 	// PromptWithID submits under a producer-owned identity, preserving the
 	// receipt on retries (DefaultPromptWithID).
@@ -311,6 +314,11 @@ func (SubagentBackendDefaults) LiveCheckpointPublishedAt(ctx context.Context, se
 }
 
 func (SubagentBackendDefaults) DashboardBackend() DashboardBackend { return nil }
+
+// EnsureSessionAwakeForInput: a backend without a daemon parks nothing.
+func (SubagentBackendDefaults) EnsureSessionAwakeForInput(ctx context.Context, sessionID string) (release func(), err error) {
+	return func() {}, nil
+}
 
 func (SubagentBackendDefaults) CreateBundle(ctx context.Context, source string, exactSources *[]string, discovered, includeProject bool, admission *core.UpgradeWork) (InnerResult[CreateBundleResponse, BundleFailure], error) {
 	return InnerResult[CreateBundleResponse, BundleFailure]{}, controllerUnavailable()

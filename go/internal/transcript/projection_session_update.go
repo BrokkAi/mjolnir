@@ -35,7 +35,10 @@ func projectSessionUpdate(
 	switch {
 	case update.AgentMessageChunk != nil:
 		closeStreamKind(index, mutation, false, event.RecordedAtMs)
-		return pushStreamChunk(current, index, mutation, event, true, running, update.AgentMessageChunk)
+		// An answer to the park question is not a reply to the person.
+		observed, ok := event.Observation.(core.RelayObservationSessionUpdate)
+		reply := !ok || !observed.Quiet
+		return pushStreamChunk(current, index, mutation, event, reply, running, update.AgentMessageChunk)
 	case update.AgentThoughtChunk != nil:
 		return pushStreamChunk(current, index, mutation, event, false, running, update.AgentThoughtChunk)
 	// CommandStarted is the controller's canonical local user message.

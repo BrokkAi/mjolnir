@@ -302,7 +302,7 @@ func (a *ApiBackend) deliverSessionMessageWithPeerEventKey(ctx context.Context, 
 	if auth.managedChild && !peerBypass {
 		// The wake below must not be undone by a park before the message
 		// reaches the child's outbox or worker.
-		release := a.exports.HoldChildInput(targetSessionID)
+		release := a.exports.HoldSessionInput(targetSessionID)
 		defer release()
 		closeBlocksPeer := false
 		if closeKind, closing := a.exports.InProgressCloseKind(targetSessionID); closing {
@@ -460,6 +460,13 @@ func (a *ApiBackend) deliverSessionMessageWithPeerEventKey(ctx context.Context, 
 		}, nil
 	}
 
+	if !auth.managedChild {
+		release, err := a.exports.EnsureSessionAwakeForInput(ctx, targetSessionID)
+		if err != nil {
+			return server.SessionMessageResponse{}, err
+		}
+		defer release()
+	}
 	rendered := core.RenderMailboxEvent(&event)
 	turnID, err := a.PromptWithID(ctx, targetSessionID, rendered, &commandID)
 	if err != nil {
@@ -797,7 +804,7 @@ func (a *ApiBackend) deliverSubagentInputWithDeadline(ctx context.Context, child
 	defer cancelWait()
 	// Until the input is in the child's outbox or worker, a park would stop
 	// the child this delivery may wake for it.
-	release := a.exports.HoldChildInput(child)
+	release := a.exports.HoldSessionInput(child)
 	defer release()
 	a.exports.CancelOrWaitIdleAutoSuspend(waitCtx, child)
 	if err := ctx.Err(); err != nil {

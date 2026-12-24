@@ -898,8 +898,7 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 	} else if err := setup.sharedSubagents.closeSocket(root); err != nil {
 		return nil, err
 	}
-	utilMCPActive, err := controller.reconcile(config.Harness, setup.sessionEnvironment, config.GithubSubscribe, subagents)
-	if err != nil {
+	if err := controller.reconcile(config.Harness, setup.sessionEnvironment, config.GithubSubscribe, subagents); err != nil {
 		return nil, err
 	}
 
@@ -965,10 +964,6 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 		Journal: goalJournal(relay),
 	})
 	terminalOwner := weak.Make(relay)
-	var claudeSocket *UtilMcpSocket
-	if utilMCPActive {
-		claudeSocket = launchUtilMcpSocket(root, config.Harness, config.GithubSubscribe, setup.profileRegistration)
-	}
 	acpSpec := LaunchSpec{
 		OperatorAway:  operatorAway,
 		LoginIdentity: loginIdentity,
@@ -991,7 +986,7 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 		ManagedSubagent:       setup.managedSubagent,
 		TaskName:              launchTaskName(root),
 		InstructionRole:       core.InstructionRoleFromLaunch(&config),
-		UtilMCPSocket:         claudeSocket,
+		UtilMCPSocket:         launchUtilMcpSocket(root, config.GithubSubscribe, setup.profileRegistration),
 		SubagentMCPSocket:     launchSubagentMcpSocket(root, &config, setup.subagentRole, setup.profileRegistration),
 		ProjectMemory:         config.ProjectMemory,
 		ResumeSession:         setup.resumeSession,
@@ -1011,6 +1006,7 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 		StepClock:     stepClock,
 		ToolsInFlight: toolsInFlight,
 		TerminalOwner: &terminalOwner,
+		OwnChildren:   RelayReadValue(relay, func(guard *DurableRelay) *ObserverChildren { return guard.ownChildren }),
 		TurnContext:   turnContext,
 	}
 	guardHandedOn = true
@@ -2024,7 +2020,7 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 		Directory:     config.Cwd,
 		Git:           "git",
 		HarnessLaunch: durableRelay.HarnessLaunchClock(),
-		Children:      &ObserverChildren{},
+		Children:      durableRelay.ownChildren,
 	}
 	var capture *WorkObserver
 	if config.IsManagedSubagent() && config.ReviewerLaunch == nil {
@@ -5216,16 +5212,16 @@ func serveClientWithSharedCredentials(ctx context.Context, stream net.Conn, rela
 			var err error
 			var reservationCommandID string
 			isReservation, suspendReservation := false, false
-			var parkTerms *core.IdleParkTerms
+			park := parkRequestOf(envelope.Request)
 			switch reserve := envelope.Request.(type) {
 			case core.RelayRequestReserveIdle:
-				reservationCommandID, isReservation, parkTerms = reserve.CommandID, true, reserve.Park
+				reservationCommandID, isReservation = reserve.CommandID, true
 			case core.RelayRequestReserveSuspendIdle:
 				reservationCommandID, isReservation, suspendReservation = reserve.CommandID, true, true
 			default:
 			}
-			if parkTerms != nil {
-				response = reserveIdleForPark(ctx, relay, envelope, attachPreparation, runtime.observer, antigravityRefresh, scanProcesses)
+			if park != nil {
+				response = decidePark(ctx, relay, envelope, *park, attachPreparation, runtime.observer, antigravityRefresh, scanProcesses)
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}

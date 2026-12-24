@@ -107,20 +107,13 @@ func TestUtilMcpControllerReconcilesHarnessAndEnvironment(t *testing.T) {
 	root := core.ShortTempDir(t)
 	controller := newUtilMCPController(root, root, utilMCPTestRelay(t, root), newDispatchWakeChannel())
 	guard := &utilMCPControllerGuard{controller: controller}
-	reconcile := func(harness core.HarnessKind, environment map[string]string) bool {
+	reconcile := func(harness core.HarnessKind, environment map[string]string) {
 		t.Helper()
-		active, err := controller.reconcile(harness, environment, false, nil)
-		if err != nil {
+		if err := controller.reconcile(harness, environment, false, nil); err != nil {
 			t.Fatal(err)
 		}
-		return active
 	}
-	if reconcile(core.HarnessKindClaude, map[string]string{}) {
-		t.Fatal("Claude got the utility service")
-	}
-	if !reconcile(core.HarnessKindCodex, utilMCPTestEnvironment()) {
-		t.Fatal("Codex got no utility service")
-	}
+	reconcile(core.HarnessKindCodex, utilMCPTestEnvironment())
 	controller.mu.Lock()
 	running := controller.service.service
 	controller.mu.Unlock()
@@ -132,9 +125,7 @@ func TestUtilMcpControllerReconcilesHarnessAndEnvironment(t *testing.T) {
 	}
 	path := filepath.Join(root, UtilMCPSocket)
 	utilMCPTestRPC(t, path, "monitor_list", map[string]any{})
-	if !reconcile(core.HarnessKindMuse, map[string]string{"MARKER": "updated"}) {
-		t.Fatal("Muse got no utility service")
-	}
+	reconcile(core.HarnessKindMuse, map[string]string{"MARKER": "updated"})
 	controller.mu.Lock()
 	service := controller.service.service
 	controller.mu.Unlock()
@@ -143,15 +134,6 @@ func TestUtilMcpControllerReconcilesHarnessAndEnvironment(t *testing.T) {
 	service.runtimeMu.Unlock()
 	if harness != core.HarnessKindMuse || service.environmentSnapshot()["MARKER"] != "updated" {
 		t.Fatal("the running service was not updated")
-	}
-	if reconcile(core.HarnessKindClaude, map[string]string{}) {
-		t.Fatal("Claude got the utility service")
-	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatalf("the socket stayed: %v", err)
-	}
-	if !reconcile(core.HarnessKindCodex, utilMCPTestEnvironment()) {
-		t.Fatal("Codex got no utility service")
 	}
 	guard.Shutdown()
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
@@ -268,12 +250,8 @@ func TestGhSubscribeTakesExactlyOneOfTargetAndQuery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	active, err := controller.reconcile(core.HarnessKindClaude, map[string]string{}, true, endpoint)
-	if err != nil {
+	if err := controller.reconcile(core.HarnessKindClaude, map[string]string{}, true, endpoint); err != nil {
 		t.Fatal(err)
-	}
-	if !active {
-		t.Fatal("Claude with the gate got no utility service")
 	}
 	controller.mu.Lock()
 	service := controller.service.service

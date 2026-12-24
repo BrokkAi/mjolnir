@@ -1107,7 +1107,7 @@ func hostDaemonLoginEnvironment() (environment map[string]string, found bool, er
 	_, configDir := os.LookupEnv("MJ_CONFIG_DIR")
 	_, dataDir := os.LookupEnv("MJ_DATA_DIR")
 	if restoreDaemonLogin(id || bashEnv, configDir || dataDir, clientInSession) {
-		environment, err := harnessinstall.Discover()
+		environment, err := harnessinstall.Discover(context.Background())
 		if err != nil {
 			return nil, false, l10n.Errorf("restore account login environment for the daemon: %w", err)
 		}

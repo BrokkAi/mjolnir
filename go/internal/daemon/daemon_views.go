@@ -304,6 +304,12 @@ func runtimeStateActiveLifecyclesWith(owner *runtimeStateOwner) ([]wiretypes.Run
 		if !active.isVisible() {
 			continue
 		}
+		// An idle top-level session looks the same until it is parked. Its
+		// worker still answers, and the park reads from this projection
+		// whether the session's work is complete, which an operation hides.
+		if active.kind == lifecycleKindPark && !ctrl.State.Subagents.ContainsKey(sessionID) {
+			continue
+		}
 		// Waking a top-level session is visible progress, but input can join
 		// it, unlike a Resume.
 		if active.kind == lifecycleKindUnpark && !ctrl.State.Subagents.ContainsKey(sessionID) {
@@ -346,16 +352,20 @@ func runtimeStateActiveLifecyclesWith(owner *runtimeStateOwner) ([]wiretypes.Run
 // clone of every record, which is what a poll wants.
 func (r *RuntimeState) SessionState(sessionID string) (core.SessionState, bool) {
 	return withOwner2(r, func(owner *runtimeStateOwner) (core.SessionState, bool) {
-		record := owner.controller().State.Sessions.GetShared(sessionID)
-		if record == nil {
-			return "", false
-		}
-		closeKind, closing := owner.inProgressCloseKind(sessionID)
-		if closing {
-			return projectedSessionState(record.State, &closeKind), true
-		}
-		return record.State, true
+		return owner.sessionState(sessionID)
 	})
+}
+
+func (r *runtimeStateOwner) sessionState(sessionID string) (core.SessionState, bool) {
+	record := r.controller().State.Sessions.GetShared(sessionID)
+	if record == nil {
+		return "", false
+	}
+	closeKind, closing := r.inProgressCloseKind(sessionID)
+	if closing {
+		return projectedSessionState(record.State, &closeKind), true
+	}
+	return record.State, true
 }
 
 // One in-memory session record, or `None` when the daemon holds none.

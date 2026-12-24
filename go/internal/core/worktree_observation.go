@@ -17,7 +17,8 @@ import (
 	"unicode/utf8"
 )
 
-// ObserverChildren is the registry of the observer's own subprocesses. A scan
+// ObserverChildren is the registry of the subprocesses Mjolnir runs for
+// itself: the observer's Git reads and the guardian's reviewer. A scan
 // holds it for the whole scan and a spawn holds it from before the spawn until
 // the new process is recorded, so a scan sees every such process that
 // exists, or none that is not yet recorded. The zero value is an empty
@@ -69,7 +70,22 @@ func (c *ObserverChildren) PIDs() map[uint32]struct{} {
 	return c.pids
 }
 
-// registeredChild is one recorded subprocess of the observer, removed from
+// Start starts command as a recorded subprocess. Call release once it was
+// reaped.
+func (c *ObserverChildren) Start(ctx context.Context, command *exec.Cmd) (release func(), err error) {
+	if err := c.Lock(ctx); err != nil {
+		return nil, err
+	}
+	defer c.Unlock()
+	if err := SpawnChild(command); err != nil {
+		return nil, err
+	}
+	child := &registeredChild{children: c, pid: uint32(command.Process.Pid)}
+	c.PIDs()[child.pid] = struct{}{}
+	return child.release, nil
+}
+
+// registeredChild is one recorded subprocess, removed from
 // the registry by release (Rust: Drop) when the read ended or its request
 // went away.
 type registeredChild struct {

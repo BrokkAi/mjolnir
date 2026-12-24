@@ -109,7 +109,8 @@ func commandExplainsResumption(commandID string) bool {
 	case core.GeneratedPromptSubagentSpawn,
 		core.GeneratedPromptSubagentInput,
 		core.GeneratedPromptSessionMessageTurn,
-		core.GeneratedPromptReviewForward:
+		core.GeneratedPromptReviewForward,
+		core.GeneratedPromptParkQuestion:
 		return true
 	default:
 		return false
@@ -415,57 +416,73 @@ func workCompleteFallbackCandidates(projection *wiretypes.RuntimeProjection) map
 
 func runWorkCompleteTracker(ctx context.Context, state *RuntimeState, cancellation context.Context) error {
 	return runNotificationTracker(ctx, state, cancellation, func() (notificationObservation, error) {
-		projection, err := state.runtimePublication()
-		if err != nil {
-			return nil, err
-		}
 		admission, err := core.UpgradeActivityUnlessDraining("work-complete reconciliation")
 		if err != nil {
 			return notificationObservationDeferred{}, nil
 		}
-		type result struct {
-			changed     bool
-			diagnostics []falseIdleDiagnostic
-			err         error
-		}
-		// Resolve transcript fallbacks before acquiring the database write lock.
-		fallbackCandidates := workCompleteFallbackCandidates(&projection)
-		var fallbackReplies map[string]string
-		if len(fallbackCandidates) > 0 {
-			var readErr error
-			fallbackReplies, readErr = store.Blocking(context.Background(), func() (map[string]string, error) {
-				return store.LastMaterializedTextAgentReplyIDs(fallbackCandidates)
-			})
-			if readErr != nil {
-				admission.Release()
-				slog.Warn("work-complete fallback read failed; retrying", "error", readErr)
-				return notificationObservationFailed{}, nil
-			}
-		}
 		// An admitted write finishes before releasing its upgrade activity.
-		out, blockingErr := store.Blocking(context.Background(), func() (result, error) {
-			var diagnostics []falseIdleDiagnostic
-			changed, err := store.ReconcileWorkComplete(func(rows map[string]store.WorkCompleteRow, facts map[string]store.WorkCompleteSessionFact) ([]store.WorkCompleteMutation, error) {
-				m, d := workCompleteTransitions(&projection, rows, core.EpochMillis(), facts, fallbackReplies)
-				diagnostics = d
-				return m, nil
-			})
-			return result{changed, diagnostics, err}, nil
-		})
+		transient, err := state.reconcileWorkComplete()
 		admission.Release()
-		if blockingErr != nil {
-			return nil, blockingErr
+		if err != nil {
+			return nil, err
 		}
-		if out.err != nil {
-			slog.Warn("work-complete reconciliation failed; retrying", "error", out.err)
+		if transient != nil {
+			slog.Warn("work-complete reconciliation failed; retrying", "error", transient)
 			return notificationObservationFailed{}, nil
-		}
-		for _, d := range out.diagnostics {
-			state.recordWorkCompleteDiagnostic("", d.sessionID, "false-idle", "observed", "resumed", d.fields)
-		}
-		if out.changed {
-			state.publishRevision()
 		}
 		return notificationObservationObserved{}, nil
 	})
+}
+
+// reconcileWorkComplete stores what the current projection says about completed
+// work. The lock covers the projection as well as the write: a pass that waits
+// with an older projection would otherwise undo a newer one, and a parked
+// session has no later pass that corrects it. A transient failure can be
+// retried; err means the daemon cannot go on.
+func (r *RuntimeState) reconcileWorkComplete() (transient error, err error) {
+	r.workComplete.Lock()
+	defer r.workComplete.Unlock()
+	projection, err := r.runtimePublication()
+	if err != nil {
+		return nil, err
+	}
+	type result struct {
+		changed     bool
+		diagnostics []falseIdleDiagnostic
+		err         error
+	}
+	// Resolve transcript fallbacks before acquiring the database write lock.
+	fallbackCandidates := workCompleteFallbackCandidates(&projection)
+	var fallbackReplies map[string]string
+	if len(fallbackCandidates) > 0 {
+		var readErr error
+		fallbackReplies, readErr = store.Blocking(context.Background(), func() (map[string]string, error) {
+			return store.LastMaterializedTextAgentReplyIDs(fallbackCandidates)
+		})
+		if readErr != nil {
+			return fmt.Errorf("read the last replies: %w", readErr), nil
+		}
+	}
+	out, blockingErr := store.Blocking(context.Background(), func() (result, error) {
+		var diagnostics []falseIdleDiagnostic
+		changed, err := store.ReconcileWorkComplete(func(rows map[string]store.WorkCompleteRow, facts map[string]store.WorkCompleteSessionFact) ([]store.WorkCompleteMutation, error) {
+			m, d := workCompleteTransitions(&projection, rows, core.EpochMillis(), facts, fallbackReplies)
+			diagnostics = d
+			return m, nil
+		})
+		return result{changed, diagnostics, err}, nil
+	})
+	if blockingErr != nil {
+		return nil, blockingErr
+	}
+	if out.err != nil {
+		return out.err, nil
+	}
+	for _, d := range out.diagnostics {
+		r.recordWorkCompleteDiagnostic("", d.sessionID, "false-idle", "observed", "resumed", d.fields)
+	}
+	if out.changed {
+		r.publishRevision()
+	}
+	return nil, nil
 }

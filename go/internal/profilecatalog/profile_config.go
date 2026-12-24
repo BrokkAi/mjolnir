@@ -763,8 +763,11 @@ func probeProfile(profileID string, profile *core.HarnessProfile, environment ma
 	if err := core.AtomicWrite(path, body); err != nil {
 		return core.ProfileConfig{}, err
 	}
+	// The worker ends the probe when its input closes, so a daemon that dies
+	// leaves no probe behind.
 	command := core.NewCommandSpec(worker, []string{"worker", "discover-config", "--spec", path}).
-		WithPurpose("discover profile configuration")
+		WithPurpose("discover profile configuration").
+		WithKeepStdinOpen()
 	output, err := executor.Execute(&command)
 	if err != nil {
 		return core.ProfileConfig{}, err

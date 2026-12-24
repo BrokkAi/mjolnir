@@ -380,9 +380,10 @@ const (
 	RelayChildOracleProtocol uint32 = 127
 	RelayLastReplyIDProtocol uint32 = 128
 	// RelayIdleParkProtocol: ReserveIdle takes park terms. The worker then
-	// also looks at its processes and at how long it has been idle, and a
-	// refusal says why.
-	RelayIdleParkProtocol uint32 = 129
+	// also looks at its processes and at whether its agent waits for
+	// anything (ParkInquiry), and a refusal says why. The same worker takes
+	// RelayCommandParkQuestion.
+	RelayIdleParkProtocol uint32 = 130
 	RelayProtocolVersion         = RelayIdleParkProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29

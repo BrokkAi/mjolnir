@@ -1839,21 +1839,18 @@ func applyHarnessReloadTransition(ctx context.Context, relay *RelayCell, monitor
 		nextRefRoot = &launchConfig.Cwd
 		transition.boundaryMailboxHookAvailable = boundary
 		transition.mailboxDeliveryMode = mailbox
-		utilMCPActive := false
+		var utilSocket *UtilMcpSocket
 		if monitors.utilMCP != nil {
-			if utilMCPActive, err = monitors.utilMCP.reconcile(launchConfig.Harness, environment, launchConfig.GithubSubscribe, subagents); err != nil {
+			if err := monitors.utilMCP.reconcile(launchConfig.Harness, environment, launchConfig.GithubSubscribe, subagents); err != nil {
 				return nil, err
 			}
-		}
-		var claudeSocket *UtilMcpSocket
-		if utilMCPActive {
-			claudeSocket = launchUtilMcpSocket(root, launchConfig.Harness, launchConfig.GithubSubscribe, registered)
+			utilSocket = launchUtilMcpSocket(root, launchConfig.GithubSubscribe, registered)
 		}
 		runtime = &AppliedReloadRuntime{
 			committed:         staged,
 			environment:       environment,
 			subagentMCPSocket: launchSubagentMcpSocket(root, &launchConfig, action.capabilities.subagentRole, registered),
-			utilMCPSocket:     claudeSocket,
+			utilMCPSocket:     utilSocket,
 			managedSubagent:   action.capabilities.managedSubagent,
 		}
 	}
@@ -2139,6 +2136,7 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 			return err
 		}
 		relay.SetSteeringSupported(event.SteeringSupported)
+		relay.parkToolBlocker = event.ParkToolBlocker
 		// Every bridge that advertises the steering extension queues the
 		// steer until the running turn can take it, at its next tool
 		// boundary. Hook-based harnesses (Claude, Antigravity) also steer
@@ -2697,6 +2695,7 @@ func dispatchUserShells(relay *RelayCell, userShells *UserShellRegistry) (uint64
 			core.RelayCommandInstallPromptContext,
 			core.RelayCommandMailboxWake,
 			core.RelayCommandNotificationsRead,
+			core.RelayCommandParkQuestion,
 			core.RelayCommandPrompt,
 			core.RelayCommandRecordLocalFinish,
 			core.RelayCommandRecordLocalHandback,
@@ -2726,7 +2725,7 @@ func acpCommand(claimed *core.ClaimedRelayCommand) CommandRequest {
 	switch command := claimed.Command.(type) {
 	case core.RelayCommandClearContext:
 		return CommandRequestClearContext{RequestID: requestID}
-	case core.RelayCommandPrompt, core.RelayCommandHandbackReminder, core.RelayCommandHoldFollowUp,
+	case core.RelayCommandPrompt, core.RelayCommandHandbackReminder, core.RelayCommandParkQuestion, core.RelayCommandHoldFollowUp,
 		core.RelayCommandMailboxWake, core.RelayCommandContinueAuthorizedWork, core.RelayCommandResumeAfterQuota:
 		blocks, ok := core.RelayCommandPromptBlocksForCommand(command, claimed.CommandID)
 		if !ok {

@@ -5,6 +5,7 @@
 package workerbin
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -50,11 +51,11 @@ func prepareRootOwner(owner *worker.WorkerRootOwner, reexec bool) error {
 // Lifecycle probes identify the installed `hel worker run --root` prefix,
 // so the re-exec keeps every argument intact, argv[0] included. On Linux it
 // executes /proc/self/exe.
-func bootstrapLoginEnvironmentReexec(command workerCommand, needsLogin bool, owner *worker.WorkerRootOwner) error {
+func bootstrapLoginEnvironmentReexec(ctx context.Context, command workerCommand, needsLogin bool, owner *worker.WorkerRootOwner) error {
 	var environment harnessinstall.LoginEnvironmentEnvironment
 	var err error
 	if needsLogin {
-		environment, err = harnessinstall.Discover()
+		environment, err = harnessinstall.Discover(ctx)
 	} else {
 		environment, err = harnessinstall.Bootstrap()
 	}
