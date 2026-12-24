@@ -26,7 +26,6 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -146,7 +145,7 @@ func freshNativeResumeBody(t *testing.T, harness core.HarnessKind, opening fresh
 	workerRoot := filepath.Join(directory, sessionID)
 	movedToBare := t.Name() == "TestMoveToBareRecordsDroppedSettingsInTranscript"
 	resumedOnBare := t.Name() == "TestResumeOnBareKeepsTheSavedContainerSettings"
-	if resumedOnBare {
+	if movedToBare || resumedOnBare {
 		// The whole resume runs, so it provisions the root itself.
 		workerRoot = core.CurrentDataLayout().WorkerRoot(sessionID)
 	}
@@ -279,7 +278,7 @@ exit 0
 	if harness == core.HarnessKindClaude {
 		savedMounts = []core.AdditionalMount{{Source: "/saved/library", Destination: "/library", Access: core.MountAccessRo}}
 	}
-	if resumedOnBare {
+	if movedToBare || resumedOnBare {
 		session.State = core.SessionStateStopped
 		session.Target = nil
 		session.ResourceAllocation = savedSize
@@ -305,15 +304,6 @@ exit 0
 	controller.Config.Profiles[profileID] = disabled
 	profile := controller.Config.Profiles[profileID]
 
-	var moveNotice []l10n.Message
-	if movedToBare {
-		source := store.CheckpointTestSession(sessionID)
-		source.ResourceAllocation = savedSize
-		source.AdditionalMounts = savedMounts
-		if notice, ok := moveDestinationNotice(core.TargetTemplateLocalBare{}, &source); ok {
-			moveNotice = append(moveNotice, notice)
-		}
-	}
 	generationMode := os.Getenv("MJ_TEST_RESTORE_GENERATION")
 	preRestoreGeneration, err := store.ReadProjectionGeneration(sessionID)
 	requireNoError(t, err)
@@ -369,9 +359,37 @@ exit 0
 		defer func() { ec2KeepS3Hooks.loadConfig = old; ec2KeepS3Hooks.restoreViaWorker = oldRestore }()
 	}
 	var restoreErr error
+	var settingsNotices []store.SessionNotice
 	store.WorkerTestScopeAsync(ctx, sessionID, func(ctx context.Context) struct{} {
 		if resumedOnBare {
 			_, restoreErr = controller.ResumeSessionControlled(ctx, sessionID, profileID, "local-bare", store.SessionResumeOptions{}, core.ProcessExecutor{})
+			return struct{}{}
+		}
+		if movedToBare {
+			operation := SourceRecoveryOperation(&session)
+			operation.Selection.ProfileID = &profileID
+			operation.Selection.ClearResourceAllocation = true
+			operation.Selection.AdditionalMounts = &[]core.AdditionalMount{}
+			operation.Checkpoint = &archiveMetadata
+			operation.RecoverySession = &session
+			operation.Phase = core.MovePhaseDestinationStarting
+			requireNoError(t, store.SaveMoveOperation(&operation))
+			if _, restoreErr = controller.resumeSessionForCrossTargetMove(ctx, &operation, core.ProcessExecutor{}); restoreErr != nil {
+				return struct{}{}
+			}
+			destination := *controller.State.Sessions.GetShared(sessionID)
+			core.MoveMachineStep(&operation, core.MoveMachineEventDestinationIdentified(&destination))
+			core.MoveMachineStep(&operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindDestinationReady})
+			requireNoError(t, controller.commitMoveDestinationOwns(&operation, &destination, operation.RecoverySession))
+			settingsNotices, err = store.LoadSessionNotices(sessionID)
+			requireNoError(t, err)
+			operation.Queue = core.ResumeQueueDispositionStart
+			content, err := json.Marshal(textPrompt("queued before the Move")[0])
+			requireNoError(t, err)
+			operation.SourceSnapshot = &core.MoveSourceSnapshot{QueuedPrompts: []core.CanonicalQueuedPrompt{{
+				CommandID: "queued-before-move", Content: []json.RawMessage{content}, QueuedAtMs: 1,
+			}}}
+			restoreErr = controller.admitMoveQueue(ctx, &operation, core.ProcessExecutor{})
 			return struct{}{}
 		}
 		owner, err := store.Require(ctx, sessionID)
@@ -431,7 +449,7 @@ exit 0
 				UtilityHandoff:            utilityHandoff,
 				ProjectionBuild:           projectionBuild,
 				MirrorMailbox:             nil,
-				ResumeNotices:             moveNotice,
+				ResumeNotices:             nil,
 				IncludeInPlaceSubagents:   false,
 				InstallAttachedResources:  true,
 				WorkerRootReset:           workerRootResetFreshTarget{},
@@ -523,6 +541,13 @@ exit 0
 				}
 			}
 		}
+		if movedToBare {
+			for _, moved := range []*core.SessionRecord{record, durableRecord} {
+				if moved.ResourceAllocation != nil || len(moved.AdditionalMounts) != 0 {
+					t.Fatalf("the Move left %v and %v saved", moved.ResourceAllocation, moved.AdditionalMounts)
+				}
+			}
+		}
 		wantPolicy := core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
 		if !reflect.DeepEqual(durableRecord.Subagents, &wantPolicy) {
 			t.Fatalf("Resume retains legacy policy across differing creation defaults: %#v", durableRecord.Subagents)
@@ -571,6 +596,22 @@ exit 0
 		relay, err := sessionruntime.ConnectCommand(ctx, &spec, sessionID)
 		requireNoError(t, err)
 		defer relay.Close()
+		if movedToBare {
+			remaining, err := store.LoadSessionNotices(sessionID)
+			requireNoError(t, err)
+			if len(settingsNotices) != 1 || len(remaining) != 0 {
+				t.Fatalf("queued %+v, and %+v remains after the queue was admitted", settingsNotices, remaining)
+			}
+			// A daemon that stopped before it deleted the row delivers it again.
+			_, err = relay.Submit(ctx, settingsNotices[0].CommandID, settingsNotices[0].Command())
+			requireNoError(t, err)
+		}
+		if resumedOnBare {
+			// Hard-won: #2491: a line given to the same worker again was recorded twice.
+			_, _, dropped := destinationSettings(core.TargetTemplateLocalBare{}, savedSize, savedMounts, nil, nil)
+			line, _ := dropped.resumeNotice()
+			requireNoError(t, recordResumeNotice(ctx, relay, line))
+		}
 		_, err = relay.Submit(ctx, "prompt-after-resume", core.RelayCommandPrompt{Prompt: textPrompt("hello again")})
 		requireNoError(t, err)
 		deadline := time.Now().Add(20 * time.Second)
@@ -646,6 +687,18 @@ exit 0
 			if settingsNotice != "" && (mentions(projection, settingsNotice) != 1 || mentions(projection, "container size") != 1) {
 				t.Fatalf("want one line %q: %#v", settingsNotice, projection.Transcript)
 			}
+			if movedToBare {
+				position := func(text string) int {
+					return slices.IndexFunc(projection.Transcript, func(item *core.TranscriptItem) bool {
+						encoded, err := core.SerdeJSON(item)
+						requireNoError(t, err)
+						return strings.Contains(string(encoded), text)
+					})
+				}
+				if line, prompt := position(settingsNotice), position("queued before the Move"); prompt < 0 || line > prompt {
+					t.Fatalf("the settings line is item %d and the queued prompt item %d", line, prompt)
+				}
+			}
 			// The person sees one line about the stopped sub-agent.
 			wantStopped := 0
 			if stoppedSubagents == freshNativeStoppedSubagentsOne {
@@ -702,6 +755,10 @@ func TestRestoreFencesOldGenerationWithAndWithoutRebuild(t *testing.T) {
 	freshNativeResumeForEachHarness(t, freshNativeOpeningNothingToLoad, freshNativeStoppedSubagentsNone)
 }
 
+// The Move restores its destination while the session still has the settings
+// saved. The conversation gets the Move's line and not the Resume's, once and
+// before the queued work that the destination starts.
+//
 // Hard-won: live Move to bare omitted its dropped-settings transcript notice.
 func TestMoveToBareRecordsDroppedSettingsInTranscript(t *testing.T) {
 	skipLocalBareOnWindows(t)
