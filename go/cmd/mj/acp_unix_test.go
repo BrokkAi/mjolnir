@@ -105,11 +105,17 @@ func TestARepeatedSignalEndsAnAdapterWhoseExitPolicyIsStuck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stderrPipe, err := command.StderrPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
+	// Not StderrPipe: spawn reaps the adapter at once, which closes that pipe
+	// and can lose the last line. Reaping waits for this one to be read.
+	stderrPipe, stderrWriter := io.Pipe()
+	command.Stderr = stderrWriter
 	adapter := spawn(t, command)
+	// A test that fails stops reading, which must not hold up the reaping.
+	t.Cleanup(func() { _ = stderrPipe.Close() })
+	go func() {
+		<-adapter.done
+		_ = stderrWriter.Close()
+	}()
 	request := func(line string) {
 		t.Helper()
 		if _, err := stdin.Write([]byte(line + "\n")); err != nil {
