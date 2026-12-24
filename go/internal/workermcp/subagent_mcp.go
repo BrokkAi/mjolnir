@@ -992,8 +992,7 @@ type subagentExchange struct {
 	err      error
 }
 
-// subagentExchangeRequest is one request to the worker and, when the worker asks
-// for it, the acknowledgment of its durable reply.
+// subagentExchangeRequest is one request to the worker.
 func subagentExchangeRequest(socket string, request *core.SubagentToolRequest, timeout time.Duration) (result subagentExchange) {
 	raw, err := SocketRequest[json.RawMessage](socket, request, "sub-agent", timeout)
 	if err != nil {
@@ -1009,28 +1008,7 @@ func subagentExchangeRequest(socket string, request *core.SubagentToolRequest, t
 		return result
 	}
 	result.reply, result.answered = reply, true
-	if required, _ := subagentMCPGet(reply, "acknowledgment_required"); required == true {
-		acknowledged, err := SocketRequest[json.RawMessage](socket,
-			subagentObject("acknowledge_result", request.RequestID),
-			"sub-agent reply acknowledgment", 2*time.Second)
-		switch {
-		case err != nil:
-			slog.Warn("could not acknowledge sub-agent reply; its body remains durable", "error", err)
-		case acknowledged == nil || !subagentMCPAccepted(*acknowledged):
-			slog.Warn("sub-agent reply acknowledgment was not confirmed; its body remains durable")
-		}
-	}
 	return result
-}
-
-// subagentMCPAccepted is whether a worker answer says accepted: true.
-func subagentMCPAccepted(raw json.RawMessage) bool {
-	reply, err := jsonvalue.Parse(raw)
-	if err != nil {
-		return false
-	}
-	accepted, _ := subagentMCPGet(reply, "accepted")
-	return accepted == true
 }
 
 // spawnTwoTaskTypes is how spawn opens when the parent chooses between two

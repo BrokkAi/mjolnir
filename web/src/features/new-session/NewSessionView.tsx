@@ -45,14 +45,22 @@ import { DelegationCheckboxes, delegation, delegationPolicy, type Delegation } f
 import { MountsEditor } from './MountsEditor';
 import { NewRepositoryForm, type FailedCreation } from './NewRepositoryForm';
 import { PathInput } from './PathInput';
-import { GIB, displayGiB, formatGiB, parseGiB } from '../gib';
+import {
+  MIN_CPUS,
+  MIN_MEMORY_GIB,
+  defaultContainerSize,
+  defaultSizeNote,
+  newContainerRefusal,
+  readSizeEdit,
+  sizeFields,
+  type SizeEdit,
+} from '../containerSize';
+import { displayGiB } from '../gib';
 
 /** Props the shell passes. Keep this shape when replacing the placeholder. */
 export type NewSessionViewProps = { workspaceId: string };
 
 const EMPTY_PROFILES: { id: string; harness: string }[] = [];
-const MIN_CPUS = 2;
-const MIN_MEMORY = 4 * GIB;
 
 type ReviewMode = 'inherit' | 'push' | 'off';
 
@@ -212,9 +220,9 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   const [bundleId, setBundleId] = useState('');
   const [projectDirectory, setProjectDirectory] = useState('');
 
-  const [cpuText, setCpuText] = useState('');
-  const [memoryText, setMemoryText] = useState('');
-  const [rememberSize, setRememberSize] = useState(false);
+  // A size typed for this session, and the target whose size to save; both belong to one target.
+  const [sizeEdit, setSizeEdit] = useState<SizeEdit>();
+  const [rememberFor, setRememberFor] = useState('');
   const [mounts, setMounts] = useState<AdditionalMount[]>([]);
 
   const [preflight, setPreflight] = useState<PreflightNew | null>(null);
@@ -263,7 +271,6 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
 
   const initialized = useRef(false);
   const worktreeKey = useRef('');
-  const sizingTarget = useRef('');
   const lastTarget = useRef('');
   const projectDirectories = useRef<Record<string, string>>({});
   const preflightController = useRef<AbortController | null>(null);
@@ -429,29 +436,26 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   /* Sizing                                                                  */
   /* ---------------------------------------------------------------------- */
 
-  useEffect(() => {
-    if (!targetId || !meta || sizingTarget.current === targetId) return;
-    sizingTarget.current = targetId;
-    const target = meta.targets.find(item => item.id === targetId);
-    if (target?.resource_allocation_kind !== 'container') {
-      setCpuText('');
-      setMemoryText('');
-      setRememberSize(false);
-      return;
-    }
-    const remembered = target.remembered_container_size;
-    const fallback = target.default_resource_allocation;
-    const cpus = remembered?.cpus ?? (fallback?.kind === 'container' ? fallback.cpus : MIN_CPUS);
-    const memory =
-      remembered?.memory_bytes ?? (fallback?.kind === 'container' ? fallback.memory_bytes : MIN_MEMORY);
-    setCpuText(String(cpus));
-    setMemoryText(formatGiB(memory));
-    setRememberSize(false);
-  }, [targetId, meta]);
+  const typedSize = useMemo(
+    () => (sizeEdit?.targetId === targetId ? readSizeEdit(sizeEdit, viewerTarget) : undefined),
+    [sizeEdit, targetId, viewerTarget],
+  );
+  // Without a typed size the daemon resolves the default at launch; this only shows it.
+  const defaultSize = defaultContainerSize(
+    viewerTarget,
+    meta?.bundles.find(bundle => bundle.id === bundleId)?.default_container_size,
+  );
+  const shownSize = sizeEdit?.targetId === targetId ? sizeEdit : sizeFields(targetId, defaultSize?.size);
+  const size = typedSize ? typedSize.size : defaultSize?.size;
+  const sizeRefusal = size ? newContainerRefusal(size, viewerTarget) : '';
+  const allocationError = resourceKind === 'container' && typedSize ? typedSize.error || sizeRefusal : '';
+  const rememberSize = rememberFor === targetId;
 
   useEffect(() => {
     if (!targetId || !meta || lastTarget.current === targetId) return;
     lastTarget.current = targetId;
+    setSizeEdit(undefined);
+    setRememberFor('');
     const target = meta.targets.find(item => item.id === targetId);
     if (!target?.requires_project_directory) {
       setProjectDirectory('');
@@ -469,43 +473,6 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     },
     [targetId],
   );
-
-  const allocation = useMemo(() => {
-    if (resourceKind !== 'container') return null;
-    const cpus = Number(cpuText);
-    const memory = parseGiB(memoryText);
-    if (!Number.isInteger(cpus) || cpus < 1 || memory === null) return null;
-    return { kind: 'container' as const, cpus, memory_bytes: memory };
-  }, [resourceKind, cpuText, memoryText]);
-
-  const allocationError = useMemo(() => {
-    if (resourceKind !== 'container') return '';
-    const cpus = Number(cpuText);
-    if (!Number.isInteger(cpus) || cpus < MIN_CPUS) {
-      return tf('CPU must be a whole number of at least %d.', MIN_CPUS);
-    }
-    const memory = parseGiB(memoryText);
-    if (memory === null) return t('Memory must be a positive number of GiB.');
-    if (memory < MIN_MEMORY) return tf('Memory must be at least %s GiB.', displayGiB(MIN_MEMORY));
-    const limit = viewerTarget?.container_capacity?.total ?? viewerTarget?.container_host_limits;
-    if (limit && cpus > limit.cpus) {
-      return tn(limit.cpus, 'CPU exceeds the %d CPU on this host.', 'CPU exceeds the %d CPUs on this host.', limit.cpus);
-    }
-    if (limit && memory > limit.memory_bytes) {
-      return tf('Memory exceeds the %s GiB on this host.', displayGiB(limit.memory_bytes));
-    }
-    const remaining = viewerTarget?.container_capacity?.remaining;
-    if (
-      viewerTarget?.container_memory_hard_limit_reason &&
-      (!viewerTarget.container_capacity?.complete ||
-        (remaining && memory > remaining.memory_bytes))
-    ) {
-      return viewerTarget.container_capacity?.complete
-        ? tf('This host has %s GiB of RAM left; choose less.', displayGiB(remaining?.memory_bytes ?? 0))
-        : t('Mjolnir cannot compute the RAM left on this host because a live container has no recorded size.');
-    }
-    return '';
-  }, [resourceKind, cpuText, memoryText, viewerTarget]);
 
   /* ---------------------------------------------------------------------- */
   /* Preflight                                                               */
@@ -842,8 +809,8 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     if (dirtyRepositories.length) {
       action.dirty_ack = dirtyRepositories.filter(repository => acknowledgement[repository] === true);
     }
-    if (resourceKind === 'container' && allocation) {
-      action.resource_allocation = allocation;
+    if (resourceKind === 'container') {
+      if (typedSize?.size) action.resource_allocation = { kind: 'container', ...typedSize.size };
       action.remember_container_size = rememberSize;
     }
     if (requiresProjectDirectory) {
@@ -885,7 +852,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     dirtyRepositories,
     acknowledgement,
     resourceKind,
-    allocation,
+    typedSize,
     rememberSize,
     worktreeAvailable,
     createManagedWorktree,
@@ -956,7 +923,6 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   const pendingRepairs = preflight?.remote_repairs ?? [];
   const capacity = viewerTarget?.container_capacity;
   const limits = capacity?.total ?? viewerTarget?.container_host_limits;
-  const remaining = capacity?.remaining;
   const projectStatus = projects?.status;
 
   return (
@@ -1038,23 +1004,26 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                     min={MIN_CPUS}
                     step={1}
                     inputMode="numeric"
-                    value={cpuText}
-                    onChange={event => setCpuText(event.target.value)}
+                    value={shownSize.cpu}
+                    onChange={event => setSizeEdit({ ...shownSize, cpu: event.target.value })}
                     className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
                   />
                 </Field>
                 <Field label={t('Memory (GiB)')}>
                   <input
                     type="number"
-                    min={4}
+                    min={MIN_MEMORY_GIB}
                     step="any"
                     inputMode="decimal"
-                    value={memoryText}
-                    onChange={event => setMemoryText(event.target.value)}
+                    value={shownSize.memory}
+                    onChange={event => setSizeEdit({ ...shownSize, memory: event.target.value })}
                     className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
                   />
                 </Field>
               </div>
+              {!typedSize && defaultSize && (
+                <p className="text-xs text-muted">{defaultSizeNote(defaultSize.source)}</p>
+              )}
               <p className="text-xs text-muted">
                 {capacity?.complete
                   ? tf(
@@ -1087,11 +1056,14 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                       )
                     : t('Host capacity is not available; the daemon still enforces its provisioning limits.')}
               </p>
-              {remaining && parseGiB(memoryText) !== null && (parseGiB(memoryText) ?? 0) > remaining.memory_bytes && !allocationError && (
+              {!typedSize && sizeRefusal && (
+                <p className="text-xs text-warn">{tf('This launch would be refused: %s', sizeRefusal)}</p>
+              )}
+              {capacity?.complete && size && size.memory_bytes > capacity.remaining.memory_bytes && !sizeRefusal && (
                 <p className="text-xs text-warn">
                   {tf(
                     'This asks for more RAM than the %s GiB left on the host; it can still start.',
-                    displayGiB(remaining.memory_bytes),
+                    displayGiB(capacity.remaining.memory_bytes),
                   )}
                 </p>
               )}
@@ -1104,7 +1076,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                 <input
                   type="checkbox"
                   checked={rememberSize}
-                  onChange={event => setRememberSize(event.target.checked)}
+                  onChange={event => setRememberFor(event.target.checked ? targetId : '')}
                 />
                 {t('Remember this size for this host')}
               </label>
