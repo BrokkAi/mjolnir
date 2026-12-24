@@ -609,7 +609,7 @@ func TestSshBareOriginDeltaQuiescenceRoutesAllWireAndProcessOpsThroughTargetLoca
 
 	// Exercise the host stop command over SSH. Idle-only stops use the
 	// checked relay request instead.
-	consent := core.SuspendConsent{Interrupt: true, DiscardUntracked: core.UntrackedConsent{Kind: core.ConsentAny}}
+	consent := core.SuspendConsent{Interrupt: true, DiscardUntracked: true}
 	closing := controller.State.Sessions.Index(sessionID)
 	requireNoError(t, store.SaveSuspensionIntent(closing, nil, &consent))
 	target := closing.Target

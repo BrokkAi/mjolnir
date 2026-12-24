@@ -1,9 +1,9 @@
 package store
 
 import (
-	"bytes"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,13 +13,13 @@ import (
 func TestWriterCompatibilityRefusalLogLevel(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
-		level string
+		level slog.Level
 		alter func(*testing.T, string)
 	}{
-		{"incompatible", "INFO", func(t *testing.T, path string) {
+		{"incompatible", slog.LevelInfo, func(t *testing.T, path string) {
 			advanceTestSchema(t, path, schemaVersion+1, schemaVersion+1)
 		}},
-		{"contradictory ledger", "ERROR", func(t *testing.T, path string) {
+		{"contradictory ledger", slog.LevelError, func(t *testing.T, path string) {
 			raw := dtRaw(t, path)
 			dtExec(t, raw, "DELETE FROM schema_migrations WHERE version = ?1", schemaVersion)
 		}},
@@ -30,9 +30,9 @@ func TestWriterCompatibilityRefusalLogLevel(t *testing.T) {
 			t.Cleanup(func() { dtOK(t, owner.Shutdown()) })
 			tc.alter(t, path)
 
-			var output bytes.Buffer
+			log := core.NewCapturedLog()
 			old := slog.Default()
-			slog.SetDefault(slog.New(slog.NewTextHandler(&output, &slog.HandlerOptions{Level: slog.LevelDebug})))
+			slog.SetDefault(slog.New(log))
 			t.Cleanup(func() { slog.SetDefault(old) })
 			ran := false
 			err := dtWrite(owner.writer, "test incompatible write", func(*Connection) error {
@@ -43,15 +43,10 @@ func TestWriterCompatibilityRefusalLogLevel(t *testing.T) {
 			if !errors.As(err, &mismatch) || ran {
 				t.Fatalf("write ran = %v, error = %v", ran, err)
 			}
-			got := output.String()
-			matched := false
-			for _, line := range strings.Split(got, "\n") {
-				if strings.Contains(line, "level="+tc.level) && strings.Contains(line, "could not establish store compatibility") {
-					matched = true
-				}
-			}
-			if !matched {
-				t.Fatalf("refusal log = %q, want %s", got, tc.level)
+			if !slices.ContainsFunc(log.At(tc.level), func(line string) bool {
+				return strings.Contains(line, "could not establish store compatibility")
+			}) {
+				t.Fatalf("refusal log = %v, want %s", log.Events(), tc.level)
 			}
 		})
 	}

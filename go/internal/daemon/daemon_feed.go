@@ -740,6 +740,7 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 						r,
 						capacityHosts,
 						&controllerView.State.Sessions,
+						owner.containerReservations,
 						retired,
 					),
 				},

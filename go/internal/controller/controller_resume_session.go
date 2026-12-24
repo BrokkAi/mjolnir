@@ -825,7 +825,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	// its retained source records what they were.
 	settingsNotice, settingsDropped := dropped.resumeNotice()
 	if moveOperation != nil {
-		settingsNotice, settingsDropped = moveDestinationNotice(targetTemplate, moveOperation)
+		settingsNotice, settingsDropped = moveDestinationNotice(targetTemplate, moveOperation.RecoverySession)
 	}
 	var resumeNotices []l10n.Message
 	if settingsDropped {

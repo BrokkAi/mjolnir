@@ -391,7 +391,7 @@ func ValidateDecisionQuestion(c DecisionCard, question string, seq, now int64) (
 	if c.IsReviewCheckin() {
 		subject, guidance, replacement = "review check-in", "Keep the review paused.", "propose_decision with review_checkin: true"
 	}
-	text := "The user asks about open " + subject + " " + quoteDecision(c.DecisionID) + ". This question grants no approval. " + guidance + " Answer on the open card with append_decision_context. Only if the options change, withdraw_decision and " + replacement + ". A later answer or withdrawal supersedes this question.\n\n<quoted-card-context>\nAgent-authored headline = " + quoteDecision(c.Headline) + "\n</quoted-card-context>\nUser question: " + question
+	text := "The user asks about open " + subject + " " + quoteDecision(c.DecisionID) + ". This question grants no approval. " + guidance + " Answer on the open card with append_decision_context. Only if the problem, root cause, options, or recommendation change, withdraw_decision and " + replacement + ". A later answer or withdrawal supersedes this question.\n\n<quoted-card-context>\nAgent-authored headline = " + quoteDecision(c.Headline) + "\n</quoted-card-context>\nUser question: " + question
 	event := MailboxEvent{Key: fmt.Sprintf("decision-question:%s:%d", c.DecisionID, seq), Source: "decision-question", Wake: true, CreatedAtMs: uint64(max(now, 0)), Body: MailboxEventBodySessionMessage{From: Sender{Type: SenderUser}, Text: text}}
 	return event, ValidateDecisionResponseBudget(event)
 }

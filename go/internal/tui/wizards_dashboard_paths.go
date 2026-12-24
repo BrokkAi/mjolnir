@@ -8,8 +8,6 @@ package tui
 
 import (
 	"fmt"
-	"maps"
-	"slices"
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
@@ -353,7 +351,7 @@ func (d *DashboardState) pathInputContext() string {
 		draft = fmt.Sprintf(
 			"resume:%s:%s:%d:%q:%q:%v",
 			w.sessionID,
-			pathContextNthTarget(config, w.target),
+			pathContextTarget(config, w.target),
 			w.step,
 			w.mounts.source.Value(),
 			w.mounts.destination.Value(),
@@ -421,16 +419,6 @@ func applyFocusedCompletion(screen CompletesPaths, dashboard *DashboardState, pr
 		return false
 	}
 	return input.ApplyCompletion(prefix, completion)
-}
-
-// pathContextNthTarget is pathContextTarget for the index-th configured
-// target, in key order.
-func pathContextNthTarget(config *core.Config, index int) string {
-	ids := slices.Sorted(maps.Keys(config.Targets))
-	if index < 0 || index >= len(ids) {
-		return "None"
-	}
-	return pathContextTarget(config, ids[index])
 }
 
 // pathContextTarget names a target and its machine for PathInputContext:

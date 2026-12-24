@@ -754,6 +754,38 @@
         ]
       }
     },
+    "session end": {
+      "destroyed-with-data-loss": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "error": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "lost": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "parked": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "removed": {
+        "in": [
+          "internal/daemon/review_host_controller_environment.go"
+        ]
+      },
+      "stopped": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      }
+    },
     "session filter": {
       "blocked": {
         "in": [
@@ -1129,6 +1161,38 @@
       "same-host pipe": {
         "in": [
           "internal/core/state_session_move.go"
+        ]
+      }
+    },
+    "turn outcome": {
+      "completed, end of turn": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "completed, waiting for input": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "failed: %s": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "failed: quota limit reached": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "failed: unknown failure": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "interrupted": {
+        "in": [
+          "internal/core/state.go"
         ]
       }
     },
@@ -2301,11 +2365,15 @@
     "%s": {
       "in": [
         "internal/controller/controller_resume_restore.go",
+        "internal/core/review_verdict.go",
+        "internal/core/state.go",
         "internal/daemon/daemon_create.go",
         "internal/daemon/daemon_lifecycle.go",
         "internal/daemon/daemon_session_move.go",
         "internal/daemon/daemon_state.go",
+        "internal/reviewhost/review_host_dispatch.go",
         "internal/reviewhost/review_host_persist.go",
+        "internal/reviewhost/review_host_reviewer_child.go",
         "internal/server/server_actions.go",
         "internal/server/server_viewer_types.go",
         "internal/sessiontypes/lib.go",
@@ -3475,6 +3543,9 @@
         "internal/cli/main.go",
         "internal/client/settings_detection.go",
         "internal/client/settings_machine_check.go",
+        "internal/controller/controller_lifecycle.go",
+        "internal/daemon/review_host_controller_environment.go",
+        "internal/review/driver.go",
         "internal/setup/doctor.go",
         "internal/setup/doctor_internal_inference.go",
         "internal/setup/doctor_ssh.go",
@@ -3829,11 +3900,11 @@
         "internal/cli/ec2_create.go"
       ]
     },
-    ".mj/keep/ size: %d byte (not saved on suspend)": {
+    "... and %d more": {
       "in": [
-        "internal/tui/dialogs_render.go"
+        "internal/tui/suspend_keep.go"
       ],
-      "other": ".mj/keep/ size: %d bytes (not saved on suspend)"
+      "other": "... and %d more"
     },
     ".mj/keep/: %s, not saved by suspend; copy out anything you need first, for example with `mj fetch`": {
       "in": [
@@ -6174,11 +6245,6 @@
         "internal/tui/priority_cards.go"
       ]
     },
-    "Confirming discards all untracked files across this session (all repositories, linked worktrees, and files changed since preflight) while saving your Git checkpoint.": {
-      "in": [
-        "internal/tui/dialogs_render.go"
-      ]
-    },
     "Connect another computer over SSH so sessions can run there, bare or in its Podman or Docker.": {
       "in": [
         "internal/tui/actions.go"
@@ -7882,12 +7948,7 @@
         "internal/tui/workspaces.go"
       ]
     },
-    "Discard all untracked and suspend": {
-      "in": [
-        "internal/tui/dialogs_render.go"
-      ]
-    },
-    "Discard all untracked…": {
+    "Discard and suspend": {
       "in": [
         "internal/tui/dialogs_render.go"
       ]
@@ -8369,6 +8430,11 @@
     "Emit exactly one JSON object containing control credentials": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "Empty directory": {
+      "in": [
+        "internal/tui/suspend_keep.go"
       ]
     },
     "Empty keeps the target's value.": {
@@ -10275,6 +10341,11 @@
         "internal/tui/wizards_picker.go"
       ]
     },
+    "Keep directory contents to discard (%s):": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Keep editing": {
       "in": [
         "internal/chat/components_dialog_core.go",
@@ -10644,7 +10715,8 @@
     },
     "Loading…": {
       "in": [
-        "internal/chat/chat_transcript_render.go"
+        "internal/chat/chat_transcript_render.go",
+        "internal/tui/suspend_keep.go"
       ]
     },
     "Local (Wolf)": {
@@ -10691,6 +10763,11 @@
     "Looking for usable runtimes on every machine…": {
       "in": [
         "internal/tui/setup_events.go"
+      ]
+    },
+    "Loose files in .mj/keep": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
       ]
     },
     "Lossy: text only; tool calls + reasoning dropped.": {
@@ -13607,6 +13684,7 @@
     },
     "Project %s is no longer configured.": {
       "in": [
+        "internal/tui/availability.go",
         "internal/tui/wizards_dashboard_new_session.go"
       ]
     },
@@ -15000,6 +15078,7 @@
       "in": [
         "internal/tui/dialogs.go",
         "internal/tui/dialogs_render.go",
+        "internal/tui/suspend_keep.go",
         "internal/tui/wizards_projects.go",
         "internal/tui/wizards_render.go"
       ]
@@ -15187,7 +15266,13 @@
     },
     "Reviewer %d": {
       "in": [
+        "internal/review/driver.go",
         "internal/tui/review_settings.go"
+      ]
+    },
+    "Reviewer %d (session %s)": {
+      "in": [
+        "internal/review/driver.go"
       ]
     },
     "Reviewer %d effort": {
@@ -16801,16 +16886,6 @@
         "internal/tui/dialogs_render.go"
       ]
     },
-    "Some untracked files could not be read to verify their contents.": {
-      "in": [
-        "internal/tui/dialogs_render.go"
-      ]
-    },
-    "Some untracked files could not be read, so their contents cannot be verified before discarding.": {
-      "in": [
-        "internal/tui/dialogs_render.go"
-      ]
-    },
     "Sort: Best match": {
       "in": [
         "internal/tui/resume.go"
@@ -17361,6 +17436,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Suspend deletes the keep directory without saving its contents.": {
+      "in": [
+        "internal/tui/suspend_keep.go"
+      ]
+    },
     "Suspend every active session first, saving a recovery copy of each, then stop the daemon. A session that does not suspend keeps the daemon running and is named": {
       "in": [
         "internal/cli/main.go"
@@ -17658,6 +17738,11 @@
     "TYPE": {
       "in": [
         "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "Tab browse · Enter open · ← up": {
+      "in": [
+        "internal/tui/suspend_keep.go"
       ]
     },
     "Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions": {
@@ -19013,6 +19098,11 @@
         "internal/controller/controller_resume_session.go"
       ]
     },
+    "This session": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
     "This session already has an operation in progress.": {
       "in": [
         "internal/tui/wizards_dashboard_begin.go"
@@ -19037,6 +19127,11 @@
     "This session failed without a recorded error.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "This session failed, so it has no running agent to restart. Resume it with `mj resume --session %s`.": {
+      "in": [
+        "internal/core/state.go"
       ]
     },
     "This session has no verified recovery copy to resume.": {
@@ -19066,6 +19161,11 @@
     "This session is parked, and Resume starts it where it is. Use `mj move` to change its profile, target, mounts or size, or change its workspace once it runs.": {
       "in": [
         "internal/daemon/daemon_resume.go"
+      ]
+    },
+    "This session is still starting, so it has no agent to restart yet. Wait for it to start, then retry.": {
+      "in": [
+        "internal/core/state.go"
       ]
     },
     "This session is suspended, so it has no running agent to restart. Resume it with `mj resume --session %s`.": {
@@ -21091,6 +21191,11 @@
     "applies queued": {
       "in": [
         "internal/chat/chat.go"
+      ]
+    },
+    "approval recording failed: %s": {
+      "in": [
+        "internal/reviewhost/review_host_resolve.go"
       ]
     },
     "archive yielded to daemon handoff": {
@@ -25370,6 +25475,11 @@
         "internal/chat/chat_autocomplete.go"
       ]
     },
+    "review persistence stopped": {
+      "in": [
+        "internal/reviewhost/review_host_reviewer_child.go"
+      ]
+    },
     "review profile %s is unavailable: %v": {
       "in": [
         "internal/server/server_api_subagents.go"
@@ -25388,6 +25498,11 @@
     "review started on %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "review state is not loaded": {
+      "in": [
+        "internal/reviewhost/review_host_reviewer_child.go"
       ]
     },
     "review: %s": {
@@ -26464,6 +26579,11 @@
         "internal/tui/combined.go"
       ]
     },
+    "the change could not be captured: %s": {
+      "in": [
+        "internal/reviewhost/review_host_dispatch.go"
+      ]
+    },
     "the container daemon no longer has a matching daemon-container.json owner record": {
       "in": [
         "internal/cli/daemon.go"
@@ -26632,7 +26752,7 @@
         "internal/cli/clapparse.go"
       ]
     },
-    "the harness made no session startup progress for %ds; use Restart agent to retry in the existing environment": {
+    "the harness made no session startup progress for %ds": {
       "in": [
         "internal/worker/worker_runtime_unix_dispatch.go"
       ]
@@ -26725,6 +26845,56 @@
     "the request body is larger than this request accepts (%d bytes)": {
       "in": [
         "internal/server/server_errors.go"
+      ]
+    },
+    "the reviewer failed to start: %s": {
+      "in": [
+        "internal/reviewhost/review_host_reviewer_child.go"
+      ]
+    },
+    "the reviewer finished without calling handback": {
+      "in": [
+        "internal/reviewhost/review_host_host.go"
+      ]
+    },
+    "the reviewer reported the review was blocked": {
+      "in": [
+        "internal/review/verdict.go"
+      ]
+    },
+    "the reviewer returned an empty report": {
+      "in": [
+        "internal/review/verdict.go"
+      ]
+    },
+    "the reviewer's session ended (%s)": {
+      "in": [
+        "internal/daemon/daemon_owner.go"
+      ]
+    },
+    "the reviewer's session ended (%s): %s": {
+      "in": [
+        "internal/daemon/daemon_owner.go"
+      ]
+    },
+    "the reviewer's session ended before the review was restored (%s)": {
+      "in": [
+        "internal/reviewhost/review_host_reviewer_child.go"
+      ]
+    },
+    "the reviewer's session was destroyed": {
+      "in": [
+        "internal/daemon/daemon_owner.go"
+      ]
+    },
+    "the reviewer's startup failed: %s": {
+      "in": [
+        "internal/daemon/daemon_state.go"
+      ]
+    },
+    "the reviewer's turn ended (%s) without a handback": {
+      "in": [
+        "internal/daemon/daemon_delegation.go"
       ]
     },
     "the saved default names an unknown profile \"%s\"; name a profile_id": {

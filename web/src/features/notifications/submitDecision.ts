@@ -7,7 +7,8 @@ type Answer = { kind: 'option'; option_id: string } | { kind: 'note'; note: stri
 /**
  * Run one request for a decision and return why it failed. Native actions and
  * mounted cards compete for the same pending slot: it is taken synchronously,
- * so a remount or a second surface cannot submit twice. A request that no
+ * so a remount or a second surface cannot submit twice, and an answered
+ * decision keeps it until its card leaves the list. A request that no
  * longer holds the slot (the viewer signed out) settles nothing and returns null.
  * `onFailed` runs in the same step as that check, so a sign-out cannot come between.
  */
@@ -45,6 +46,11 @@ export async function submitDecision(
   const id = card.decision_id;
   return runDecisionRequest(id,
     () => dispatch({ action: 'respond-decision', session_id: card.session_id, decision_id: id, ...answer }),
-    () => useUiStore.getState().clearDecisionDraft(id),
+    () => {
+      const ui = useUiStore.getState();
+      ui.setDecisionDraft(id, { pending: 'answered' });
+      // The card may have left the list before this response arrived.
+      ui.retireAnsweredDecisions(useSessionStore.getState().decisionCards);
+    },
     onFailed);
 }

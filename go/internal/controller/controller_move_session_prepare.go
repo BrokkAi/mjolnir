@@ -15,6 +15,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -483,10 +484,6 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	if captureSource {
 		keep, err := c.moveKeepSelection(source, &selection, executor)
 		var preflight core.SuspendPreflight
-		var sizes []struct {
-			V0 string
-			V1 uint64
-		}
 		capture := preflightCapture{V0: &keep}
 		if err == nil && !retry {
 			var policy checkpointExportPolicy
@@ -494,7 +491,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 			capture.policy = &policy
 		}
 		if err == nil {
-			preflight, sizes, err = c.checkpointPreflight(source.ID, true, false, false, capture, executor)
+			preflight, skipKeepSizes, err = c.checkpointPreflight(source.ID, true, false, false, capture, executor)
 		}
 		if err != nil {
 			slog.Debug("Move prepare could not collect suspend preflight; continuing without it",
@@ -502,9 +499,6 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 				"error", err.Error())
 		} else {
 			suspendPreflight = &preflight
-			for _, size := range sizes {
-				skipKeepSizes = append(skipKeepSizes, core.SkipKeepSize{Path: size.V0, Bytes: size.V1})
-			}
 		}
 	}
 	var lockedQueue *core.ResumeQueueDisposition
@@ -686,9 +680,18 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 		queue, lockedQueue := core.RetryQueue(request.Queue, retry)
 		updatesRetryPolicy := retry != nil &&
 			!prepareOptionalPolicyEqual(retry.Selection.Subagents, checked.Selection.Subagents)
+		// Acceptance removes the settings a bare target cannot use and queues
+		// the line that says so. A Move to a new environment records that line
+		// itself, from its retained source, once the destination runs.
+		var dropped *l10n.Message
+		if checked.InPlace {
+			if notice, ok := moveDestinationNotice(c.Config.Targets[*checked.Selection.TargetTemplateID], &source); ok {
+				dropped = &notice
+			}
+		}
 		if retry == nil && moveChangesNothing(&source, &checked.Selection) {
 			if err := c.acceptMoveWithExpectedProvider(&prepared.Selection, request.ExpectedProvider, func() error {
-				return store.AcceptUnchangedMove(&checked.Selection)
+				return store.AcceptUnchangedMove(prepared.OperationID, &checked.Selection, dropped)
 			}); err != nil {
 				return none, err
 			}
@@ -781,7 +784,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 					return err
 				}
 			}
-			return store.AcceptMoveOperation(&operation, retry == nil)
+			return store.AcceptMoveOperation(&operation, retry == nil, dropped)
 		}); err != nil {
 			return none, err
 		}
