@@ -62,8 +62,8 @@ Static audit of current checkout. Four calls in `controller_move_session_test_fi
 | `go/internal/daemon/pollers_quota.go:819`: a quota check finished that the poller never started | ERROR | Unexpected state violates an ownership or service invariant. |
 | `go/internal/daemon/pollers_runtime_feed.go:232`: runtime feed stopped | ERROR | Non-cancellation reader failure terminates the feed and is sent to its consumer; context cancellation is DEBUG. |
 | `go/internal/daemon/server_runtime_actions.go:97`: prompt history could not be stored | Removed | The audited message is absent from this checkout; no current call remains at this site. |
-| `go/internal/daemon/worker_upgrade.go:286`: worker upgrade attempt supervisor failed | ERROR | A panic drops the outcome and later observation can retry; repeats; tracked in #2079. |
-| `go/internal/daemon/worker_upgrade.go:415`: worker harness failure settlement task failed | ERROR | Blocking settlement join failure leaves the preparation failure unsettled; repeats; tracked in #2079. |
+| `go/internal/daemon/worker_upgrade.go:286`: worker upgrade attempt supervisor failed | Removed | Settled by #2079: every attempt has a result, so a panic is a failed attempt that waits out the retry delay. |
+| `go/internal/daemon/worker_upgrade.go:415`: worker harness failure settlement task failed | Removed | Settled by #2079: the session actor alone settles a harness preparation failure and retries until it is recorded. |
 | `go/internal/server/server_api.go:105`: daemon HTTP mutation panicked | ERROR | Recovered panic indicates a broken task or handler invariant. |
 | `go/internal/server/server_api_events.go:193`: encode native API event | ERROR | Event encoding failure terminates the stream and indicates a malformed internal event. |
 | `go/internal/server/server_api_events.go:242`: encode transient API activity | ERROR | Event encoding failure terminates the stream and indicates a malformed internal event. |

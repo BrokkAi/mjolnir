@@ -47,10 +47,7 @@ func reportWorkerUpgrade(state *RuntimeState, result *WorkerUpgradeResult) {
 		return
 	}
 	if result.Outcome.Err != nil {
-		slog.Warn("could not upgrade the session worker", "session_id", sessionID, "error", result.Outcome.Err)
-		if result.appliedPreparationFailure != nil {
-			state.pushNotice(sessionID, *result.appliedPreparationFailure)
-		}
+		slog.Warn("could not upgrade the session worker", "session_id", sessionID, "error", alternateText(result.Outcome.Err))
 		return
 	}
 	switch outcome := result.Outcome.Value.(type) {

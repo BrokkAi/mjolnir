@@ -3,27 +3,21 @@
 package daemon
 
 import (
-	"context"
 	"database/sql"
 	"errors"
-	"os"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
-	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
-
-// workerUpgradeTestModule is `module_path!()` of the Rust test module.
-const workerUpgradeTestModule = "mj_daemon::worker_upgrade::tests"
 
 func upgradeTestSession(state core.SessionState) core.SessionRecord {
 	return core.SessionRecord{
@@ -310,55 +304,97 @@ func TestObservingHandsOffWithoutWaiting(t *testing.T) {
 	}
 }
 
-// needsFailUnreadySession skips the test while Controller.FailUnreadySession,
-// which a failure settlement ends in, is a stub of the controller unit.
-func needsFailUnreadySession(t *testing.T) {
-	t.Helper()
-	skipWhenUnported(t, func() {
-		failing := controller.Controller{Config: core.DefaultConfig(), State: core.NewStateState()}
-		_, _ = failing.FailUnreadySession("session-1", "probe", "probe")
+// Hard-won: #2079: an attempt that panicked left no result, so the next
+// observation a second later started it again without a retry delay.
+func TestAPanickingAttemptBacksOffAndGivesUpItsSession(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gate := core.NewRecoveryGate()
+		observationsTx, observationsRx := core.NewObservationChannel[WorkerUpgradeObservation]()
+		resultsTx, resultsRx := core.NewObservationChannel[WorkerUpgradeResult]()
+		observer := WorkerUpgradeObserver{observations: observationsTx}
+		attempts := 0
+		supervised := make(chan struct{})
+		go func() {
+			defer close(supervised)
+			superviseWorkerUpgrades(func(WorkerUpgradeObservation, *core.RecoveryAttempt) (controller.WorkerUpgradeOutcome, error) {
+				attempts++
+				panic("broken attempt")
+			}, gate, observationsRx, resultsTx)
+		}()
+		observe := func() {
+			observer.Observe(upgradeObservation(buildOf("build-a"), true))
+			synctest.Wait()
+		}
+
+		started := time.Now()
+		for time.Since(started) < workerUpgradeRetryInterval {
+			observe()
+			if attempts != 1 {
+				t.Fatalf("attempts = %d after %v, want 1", attempts, time.Since(started))
+			}
+			if gate.IsBusy("session-1") {
+				t.Fatal("the panicked attempt kept its session")
+			}
+			time.Sleep(time.Second)
+		}
+		result, ok := resultsRx.TryRecv()
+		if !ok || result.Cancelled || result.Outcome.Err == nil || !strings.Contains(result.Outcome.Err.Error(), "broken attempt") {
+			t.Fatalf("result = %+v (published %v), want the panic as a failure", result, ok)
+		}
+		observe()
+		if attempts != 2 {
+			t.Fatalf("attempts = %d after the retry interval, want 2", attempts)
+		}
+		gate.Close()
+		<-supervised
 	})
 }
 
-// Hard-won: #1499: failure settlement escaped the coordinator's session admission.
-func TestPreparationFailureSettlementPreservesAdmissionAndLifecycle(t *testing.T) {
-	const child = "MJ_UPGRADE_SETTLEMENT_CHILD"
-	if _, isChild := os.LookupEnv(child); !isChild {
-		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(workerUpgradeTestModule, t.Name())).
-			Env(child, "1").
-			Env("MJ_INSTANCE", "upgrade-settlement-test").
-			IsolatedStore(t.TempDir()))
+// Hard-won: #1499: a harness failure was settled on the serving loop, without handoff admission or a revision check.
+func TestHarnessFailureSettlementHoldsHandoffAdmissionAndRespectsTheRevision(t *testing.T) {
+	if !startupPromptTestStore(t) {
 		return
 	}
-	needsFailUnreadySession(t)
+	ctx := t.Context()
 	if err := core.DefaultConfig().Save(); err != nil {
 		t.Fatal(err)
 	}
-	store.InstallIsolatedTestWriter()
 	session := upgradeTestSession(core.SessionStateRunning)
 	if err := store.SaveSession(&session); err != nil {
 		t.Fatal(err)
 	}
-	failure := sessiontypes.HarnessPreparationFailure{Step: "prepare", ErrorText: "broken harness"}
-	gate := core.NewRecoveryGate()
+	state := testRuntimeState(t)
+	observe := func(updatedAt string) {
+		withOwner(state, func(owner *runtimeStateOwner) struct{} {
+			observed := session
+			observed.UpdatedAt = updatedAt
+			owner.controllerField.State.Sessions.Insert(session.ID, observed)
+			return struct{}{}
+		})
+	}
+	noticed := func() bool {
+		notices := state.notices.Lock()
+		defer state.notices.Unlock()
+		return slices.ContainsFunc(*notices, func(notice surfaceNotice) bool {
+			return notice.notice.SessionID == session.ID && strings.Contains(notice.notice.Text, "broken harness")
+		})
+	}
+	settling := func() bool {
+		return slices.ContainsFunc(core.UpgradeBlockers(), func(blocker core.Blocker) bool { return blocker.Label == "harness failure record" })
+	}
+	failure := sessionruntime.HarnessStartupFailure{Cause: "prepare: broken harness", ObservedUpdatedAt: session.UpdatedAt}
 
-	// A superseding lifecycle revision and a cancelled attempt must each
-	// suppress both the write and the applied-failure notice.
-	if _, applied, err := settlePreparationFailure(session.ID, &failure, "older revision", new(atomic.Bool)); err != nil || applied {
+	// The daemon's records can trail the store: the durable revision decides.
+	observe("older revision")
+	stale := failure
+	stale.ObservedUpdatedAt = "older revision"
+	if applied, err := state.failUnreadySession(ctx, session.ID, stale); err != nil || applied {
 		t.Fatalf("a superseded revision settled: applied=%v err=%v", applied, err)
 	}
-	cancelled := new(atomic.Bool)
-	cancelled.Store(true)
-	if _, applied, err := settlePreparationFailure(session.ID, &failure, session.UpdatedAt, cancelled); err != nil || applied {
-		t.Fatalf("a cancelled attempt settled: applied=%v err=%v", applied, err)
+	if noticed() {
+		t.Fatal("a rejected settlement was announced")
 	}
-	state, err := store.LoadState()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := state.Sessions.GetShared(session.ID).State; got != core.SessionStateRunning {
-		t.Fatalf("state = %v", got)
-	}
+	observe(session.UpdatedAt)
 
 	// Hold SQLite's real writer lock so settlement cannot finish. This
 	// exercises durable write ownership rather than a fake persistence call.
@@ -367,181 +403,62 @@ func TestPreparationFailureSettlementPreservesAdmissionAndLifecycle(t *testing.T
 		t.Fatal(err)
 	}
 	defer database.Close()
-	lock, err := database.Conn(context.Background())
+	lock, err := database.Conn(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer lock.Close()
-	if _, err := lock.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
+	if _, err := lock.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		t.Fatal(err)
 	}
-	admission, refusal := gate.TryStart(session.ID, core.BackgroundWorkWorkerReplacement)
-	if refusal != nil {
-		t.Fatal("the slot starts free")
-	}
-	type settled struct {
-		notice  string
+	type settlement struct {
 		applied bool
 		err     error
 	}
-	type outcome struct {
-		value     settled
-		err       error
-		admission *core.RecoveryAttempt
-	}
-	finished := make(chan outcome, 1)
+	finished := make(chan settlement, 1)
 	go func() {
-		value, attempt, err := core.RecoveryRunBlocking(admission, context.Background(), func(attempt *core.RecoveryAttempt) settled {
-			notice, applied, err := settlePreparationFailure(session.ID, &failure, session.UpdatedAt, attempt.Cancellation())
-			return settled{notice: notice, applied: applied, err: err}
-		})
-		finished <- outcome{value: value, err: err, admission: attempt}
+		applied, err := state.failUnreadySession(ctx, session.ID, failure)
+		finished <- settlement{applied, err}
 	}()
 	deadline := time.Now().Add(5 * time.Second)
-	for !slices.ContainsFunc(core.UpgradeBlockers(), func(blocker core.Blocker) bool { return blocker.Label == "worker harness failure settlement" }) {
+	for !settling() {
 		if time.Now().After(deadline) {
 			t.Fatal("settlement never took its daemon admission")
 		}
 		time.Sleep(time.Millisecond)
-	}
-	if !gate.IsBusy(session.ID) {
-		t.Fatal("the session is not busy while settling")
 	}
 	select {
 	case <-finished:
 		t.Fatal("settlement finished while the writer lock was held")
 	default:
 	}
-	if _, refusal := gate.TryStart(session.ID, core.BackgroundWorkWorkerReplacement); refusal == nil {
-		t.Fatal("a second replacement started while settling")
+	if noticed() {
+		t.Fatal("the failure was announced before it was durable")
 	}
-	independent, refusal := gate.TryStart("other-session", core.BackgroundWorkWorkerReplacement)
-	if refusal != nil {
-		t.Fatal("an unrelated session was refused")
-	}
-	completed, independent, err := core.RecoveryRunBlocking(independent, context.Background(), func(*core.RecoveryAttempt) int { return 42 })
-	if err != nil || completed != 42 {
-		t.Fatalf("unrelated attempts remain concurrent: %v %v", completed, err)
-	}
-	independent.Release()
-	if _, err := lock.ExecContext(context.Background(), "COMMIT"); err != nil {
+	if _, err := lock.ExecContext(ctx, "COMMIT"); err != nil {
 		t.Fatal(err)
 	}
-	var result outcome
 	select {
-	case result = <-finished:
+	case result := <-finished:
+		if result.err != nil || !result.applied {
+			t.Fatalf("settlement = %+v", result)
+		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("settlement did not finish after the writer lock was released")
-	}
-	if result.err != nil || result.value.err != nil || !result.value.applied {
-		t.Fatalf("settlement = %#v", result)
 	}
 	durable, err := store.ReadDurableSessionRecord(session.ID)
 	if err != nil || durable == nil {
 		t.Fatalf("durable record: %v %v", durable, err)
 	}
-	if durable.State != core.SessionStateError {
-		t.Fatalf("state = %v", durable.State)
+	if durable.State != core.SessionStateError || durable.LastError == nil || !strings.Contains(*durable.LastError, "broken harness") {
+		t.Fatalf("durable record = %v %v", durable.State, durable.LastError)
 	}
-	if durable.LastError == nil || !strings.Contains(*durable.LastError, "broken harness") {
-		t.Fatalf("last error = %v", durable.LastError)
+	if !noticed() {
+		t.Fatal("the applied failure was not announced")
 	}
-	if !gate.IsBusy(session.ID) {
-		t.Fatal("publication retains the attempt until supervised completion")
-	}
-	if slices.ContainsFunc(core.UpgradeBlockers(), func(blocker core.Blocker) bool { return blocker.Label == "worker harness failure settlement" }) {
+	if settling() {
 		t.Fatal("settlement kept its daemon admission after it finished")
 	}
-	result.admission.Release()
-	if gate.IsBusy(session.ID) {
-		t.Fatal("the slot stayed taken after the admission was released")
-	}
-}
-
-// Failing the session is a lifecycle write: settlement after a failed
-// preparation waits for work admitted beside it, then holds the session
-// alone, and never cancels that work.
-func TestHarnessFailureSettlementWaitsForWorkBesidePreparation(t *testing.T) {
-	const child = "MJ_UPGRADE_WIDENED_SETTLEMENT_CHILD"
-	if _, isChild := os.LookupEnv(child); !isChild {
-		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(workerUpgradeTestModule, t.Name())).
-			Env(child, "1").
-			Env("MJ_INSTANCE", "upgrade-widened-settlement-test").
-			IsolatedStore(t.TempDir()))
-		return
-	}
-	needsFailUnreadySession(t)
-	if err := core.DefaultConfig().Save(); err != nil {
-		t.Fatal(err)
-	}
-	store.InstallIsolatedTestWriter()
-	session := upgradeTestSession(core.SessionStateRunning)
-	if err := store.SaveSession(&session); err != nil {
-		t.Fatal(err)
-	}
-	gate := core.NewRecoveryGate()
-	upgrade, refusal := gate.TryStart(session.ID, core.BackgroundWorkWorkerPreparation)
-	if refusal != nil {
-		t.Fatal("preparation was refused")
-	}
-	delivery, refusal := gate.TryStart(session.ID, core.BackgroundWorkDelegationDelivery)
-	if refusal != nil {
-		t.Fatal("delivery was refused beside preparation")
-	}
-	type settlement struct {
-		notice    *string
-		admission *core.RecoveryAttempt
-	}
-	finished := make(chan settlement, 1)
-	go func() {
-		notice, admission := settlePreparationFailureExclusively(context.Background(), upgrade, session.ID,
-			sessiontypes.HarnessPreparationFailure{Step: "prepare", ErrorText: "broken harness"}, session.UpdatedAt)
-		finished <- settlement{notice: notice, admission: admission}
-	}()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if refusal := tryQuotaScheduling(gate, session.ID); refusal != nil && slices.Contains(refusal.Holders, "worker upgrade") {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("settlement claims the session alone")
-		}
-		time.Sleep(time.Millisecond)
-	}
-	select {
-	case <-finished:
-		t.Fatal("settlement finished while work beside preparation was running")
-	default:
-	}
-	if delivery.Cancellation().Load() {
-		t.Fatal("settlement cancelled the work admitted beside preparation")
-	}
-	durable, err := store.ReadDurableSessionRecord(session.ID)
-	if err != nil || durable == nil || durable.State != core.SessionStateRunning {
-		t.Fatalf("durable record = %v %v", durable, err)
-	}
-	delivery.Release()
-	// Nothing overtakes the pending settlement once the delivery ends.
-	if refusal := tryQuotaScheduling(gate, session.ID); refusal == nil {
-		t.Fatal("work overtook the pending settlement")
-	}
-	var result settlement
-	select {
-	case result = <-finished:
-	case <-time.After(10 * time.Second):
-		t.Fatal("settlement did not finish after the delivery ended")
-	}
-	if result.notice == nil || !strings.Contains(*result.notice, "broken harness") {
-		t.Fatalf("notice = %v", result.notice)
-	}
-	if work := result.admission.Work(); work != core.BackgroundWorkWorkerReplacement {
-		t.Fatalf("work = %v", work)
-	}
-	durable, err = store.ReadDurableSessionRecord(session.ID)
-	if err != nil || durable == nil || durable.State != core.SessionStateError {
-		t.Fatalf("durable record = %v %v", durable, err)
-	}
-	result.admission.Release()
 }
 
 // An unverified observation follows the ordinary due rules: quiet, Running,
@@ -625,14 +542,4 @@ func TestPublishSessionRetainsUnverifiedPolicy(t *testing.T) {
 	}) {
 		t.Fatal("an unreachable view must still delete the upgrade policy")
 	}
-}
-
-// tryQuotaScheduling asks for the quota scheduling slot, releasing it when it
-// is granted; it returns the refusal otherwise.
-func tryQuotaScheduling(gate *core.RecoveryGate, sessionID string) *core.RecoveryRefusal {
-	attempt, refusal := gate.TryStart(sessionID, core.BackgroundWorkQuotaScheduling)
-	if refusal == nil {
-		attempt.Release()
-	}
-	return refusal
 }
