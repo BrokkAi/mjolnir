@@ -3287,3 +3287,40 @@ func TestDiscardLostSessionRetainsTargetlessParkedChildWithMirror(t *testing.T) 
 		t.Fatalf("unrecoverable child retained: %+v, notices = %v", saved, resumeNoticeTexts(state))
 	}
 }
+
+func TestEc2TerminatedResumeDespiteConnectedWorkers(t *testing.T) {
+	if !resumeInIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	identity := filepath.Join(core.Ec2RecordsDir(), "old", "id_ed25519")
+	owner := ec2PodmanTestSession(identity, "11111111111111111111111111111111", "box", core.SessionStateRunning, nil)
+	resumeSaveSession(t, &owner)
+	child := ec2PodmanTestSession(identity, "22222222222222222222222222222222", "box", core.SessionStateRunning, &owner.ID)
+	resumeRegisterSubagent(t, &child, runtimeTestSubagent(child.ID, owner.ID), false)
+	state, manager := resumeStoreRuntimeWithManager(t, owner.ID, child.ID)
+	connect := func(id string) {
+		resumeMust(t, manager.publisher.Publish(t.Context(), id, client.ManagedSessionView{Connected: true}))
+		resumeWaitConnected(t, manager, id)
+	}
+	connect(child.ID)
+	attached, err := state.lossAffectedWorkerIsAttached(t.Context(), owner.ID)
+	resumeMust(t, err)
+	if !attached {
+		t.Fatal("child must share owner placement")
+	}
+	resumeMust(t, store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: "old"}))
+	for _, self := range []bool{false, true} {
+		if self {
+			connect(owner.ID)
+		}
+		_, found, err := state.inspectDisconnectedTarget(t.Context(), &owner, nil)
+		if err != nil || !found {
+			t.Fatalf("self connected %v: loss %v, %v", self, found, err)
+		}
+	}
+	err = state.ResumeSession(t.Context(), resumeRequest(owner.ID, core.DefaultWorkspaceID, "missing-profile", "missing-target"))
+	if err == nil || !strings.Contains(err.Error(), "no recovery copy") || resumeDurableRecord(t, owner.ID).State != core.SessionStateLost {
+		t.Fatalf("expected conversion to Lost before resume: %v", err)
+	}
+}

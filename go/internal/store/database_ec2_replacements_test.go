@@ -691,6 +691,8 @@ func TestCommitEc2HostFenceGroupBorrowedStartupAndDetachedBindings(t *testing.T)
 		name         string
 		child, owner core.SessionState
 	}{
+		{"legacy", core.SessionStateRunning, core.SessionStateRunning},
+		{"different", core.SessionStateRunning, core.SessionStateRunning},
 		{"closed", core.SessionStateStopped, core.SessionStateRunning},
 		{"cleanup", core.SessionStateStartupCleanup, core.SessionStateRunning},
 		{"creating", core.SessionStateProvisioning, core.SessionStateRunning},
@@ -715,6 +717,12 @@ func TestCommitEc2HostFenceGroupBorrowedStartupAndDetachedBindings(t *testing.T)
 			child.State = core.SessionStateProvisioning
 			target.BorrowedFrom = &owner.ID
 			child.Target, child.TargetRuntime = target, &runtime
+			if tc.name == "legacy" || tc.name == "different" {
+				child.TargetRuntime = nil
+				if tc.name == "legacy" {
+					child.Target = owner.Target
+				}
+			}
 			relation := testSubagent(owner.ID, child.ID)
 			dtOK(t, SaveSubagentSession(&child, &relation))
 			if tc.child != child.State {
@@ -746,7 +754,7 @@ func TestCommitEc2HostFenceGroupBorrowedStartupAndDetachedBindings(t *testing.T)
 			}
 			result, err := CommitEc2HostFenceGroup(Ec2HostFenceGroupCommit{TargetName: tc.name, ReplacementID: tc.name, IdentityPath: identity, EnvironmentID: env.ID, Members: members, Workers: workers, FailureWords: l10n.Msg("Host terminated")})
 			dtOK(t, err)
-			if result.Skipped != (tc.owner == core.SessionStateStartupCleanup) {
+			if result.Skipped != (tc.owner == core.SessionStateStartupCleanup || tc.name == "different") {
 				t.Fatalf("fence: %#v", result)
 			}
 			if result.Skipped {

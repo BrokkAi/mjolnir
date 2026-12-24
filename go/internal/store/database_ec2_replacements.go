@@ -396,9 +396,10 @@ func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOu
 		if len(input.Members) == 0 || input.FailureWords.IsZero() {
 			return skip, errors.New("fencing requires members and failure words")
 		}
+		var env *EnvironmentRecord
 		var environmentOwner string
 		if input.EnvironmentID != "" {
-			env, err := readEnvironment(tx, input.EnvironmentID)
+			env, err = readEnvironment(tx, input.EnvironmentID)
 			if err != nil {
 				return skip, err
 			}
@@ -459,7 +460,14 @@ func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOu
 			if err != nil {
 				return skip, err
 			}
-			if session == nil || session.Target == nil || session.UpdatedAt != member.UpdatedAt || !ec2RuntimeMatches(session.TargetRuntime, input.IdentityPath) {
+			if session == nil || session.Target == nil || session.UpdatedAt != member.UpdatedAt {
+				return skip, nil
+			}
+			// This transaction-local record also feeds the backend decision below.
+			if session.TargetRuntime == nil && env != nil && session.ID != environmentOwner && targetLocatorsEqual(session.Target, env.Placement.Target) {
+				session.TargetRuntime = env.Placement.Runtime
+			}
+			if !ec2RuntimeMatches(session.TargetRuntime, input.IdentityPath) {
 				return skip, nil
 			}
 			switch session.State {

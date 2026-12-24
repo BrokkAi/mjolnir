@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"reflect"
 	"sync"
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
@@ -26,6 +27,33 @@ func (e *ec2AdmissionError) Error() string {
 type deadEc2OperationInfo struct {
 	TargetName, OldOperation, Reason string
 	Unreadable                       bool
+}
+
+// Check under the lifecycle admission lock. Spot confirmation can precede
+// the durable termination record while a replacement is preprovisioning.
+func (o *runtimeStateOwner) sessionOnDeadEc2Host(sessionID string) bool {
+	if len(o.deadConfiguredEc2Operations) == 0 {
+		return false
+	}
+	state := &o.controller().State
+	session := state.Sessions.GetShared(sessionID)
+	if session == nil || session.Target == nil {
+		return false
+	}
+	if session.TargetRuntime == nil {
+		ownerID, known := state.EnvironmentOwnerID(sessionID)
+		if !known || ownerID == sessionID {
+			return false
+		}
+		owner := state.Sessions.GetShared(ownerID)
+		if owner == nil || !reflect.DeepEqual(owner.Target, session.Target) {
+			return false
+		}
+		session = owner
+	}
+	identity, _ := recordedCreateIdentity(session)
+	info, ok := o.deadConfiguredEc2Operations[canonicalEc2Identity(identity)]
+	return ok && !info.Unreadable
 }
 
 func canonicalEc2Identity(identity string) string {

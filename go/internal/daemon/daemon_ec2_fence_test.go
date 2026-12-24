@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/review"
@@ -900,4 +901,76 @@ func TestEc2ReplacementFencingParkedOrchestrators(t *testing.T) {
 	if reports := reportsByChild(t); reports["mirrored"] != 0 || reports["unmirrored"] != 0 || reports["mounted"] != 1 {
 		t.Fatalf("reports during auto-resume = %v", reports)
 	}
+}
+
+func TestEc2ReplacementFencingLegacyBorrower(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	identity := filepath.Join(core.Ec2RecordsDir(), "old", "id_ed25519")
+	for _, name := range []string{"matching", "different"} {
+		row := core.Ec2HostReplacementRecord{TargetName: name, ReplacementID: name, OldOperation: "old", Phase: core.Ec2ReplacementPhaseFencing, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+		_, _, err := store.ClaimEc2HostReplacement(row)
+		resumeMust(t, err)
+		parent := ec2PodmanTestSession(identity, name, name, core.SessionStateRunning, nil)
+		resumeSaveSession(t, &parent)
+		child := ec2PodmanTestSession(identity, name+"-child", name, core.SessionStateRunning, nil)
+		child.TargetRuntime = nil
+		if name == "different" {
+			child.Target = core.TargetLocatorSshPodman{Host: "other", ContainerID: name, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+		}
+		resumeRegisterSubagent(t, &child, runtimeTestSubagent(child.ID, parent.ID), false)
+		groups, err := ec2FenceGroups(identity)
+		resumeMust(t, err)
+		if len(groups) != 1 || slices.ContainsFunc(groups[0].members, func(s core.SessionRecord) bool { return s.ID == child.ID }) != (name == "matching") {
+			t.Fatalf("%s groups: %#v", name, groups)
+		}
+		state, manager := resumeStoreRuntimeWithManager(t, child.ID)
+		resumeMust(t, manager.publisher.Publish(t.Context(), child.ID, client.ManagedSessionView{Connected: true}))
+		resumeWaitConnected(t, manager, child.ID)
+		summary, err := state.fenceConfirmedDeadEc2Host(t.Context(), row, identity)
+		resumeMust(t, err)
+		if name == "matching" {
+			if len(summary.FencedSessions) != 2 || resumeDurableRecord(t, child.ID).State != core.SessionStateLost {
+				t.Fatalf("fence: %#v", summary)
+			}
+		} else if len(summary.FencedSessions) != 0 {
+			t.Fatalf("unexpected fence: %#v", summary)
+		}
+	}
+}
+
+func TestHousekeepingParkDeadEc2(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	identity := filepath.Join(core.Ec2RecordsDir(), "old", "id_ed25519")
+	parent := ec2PodmanTestSession(identity, "parent", "box", core.SessionStateRunning, nil)
+	resumeSaveSession(t, &parent)
+	child := ec2PodmanTestSession(identity, "child", "box", core.SessionStateRunning, nil)
+	child.TargetRuntime = nil
+	resumeRegisterSubagent(t, &child, runtimeTestSubagent(child.ID, parent.ID), false)
+	state := testRuntimeStateLoadingTheStore(t)
+	// A competing reservation makes any attempted park return Busy.
+	_, release, ok := state.reserveFenceGroup([]string{child.ID})
+	if !ok {
+		t.Fatal("reserve child")
+	}
+	defer release()
+	check := func(want core.ParkOutcome) {
+		t.Helper()
+		got, err := state.ParkSubagent(t.Context(), child.ID, 1)
+		if err != nil || got != want {
+			t.Fatalf("park: %v %v, want %v", got, err, want)
+		}
+	}
+	state.markEc2OperationUnreadable(identity, "host", "old", "unreadable")
+	check(core.ParkOutcomeBusy)
+	state.markEc2OperationDead(identity, "host", "old", "confirmed")
+	check(core.ParkOutcomeNotRunning)
+	state.clearEc2OperationDeadAfterReload(identity)
+	resumeMust(t, store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: "old"}))
+	check(core.ParkOutcomeNotRunning)
 }
