@@ -2279,6 +2279,9 @@ func runWorkspaceDashboard(ctx context.Context, requestedWorkspace *string, open
 	var screen *dashboardScreen
 	if interactive && !noSplash && resume == nil && splashWanted() {
 		screen, err = enterDashboardScreen()
+		if errors.Is(err, errTerminalEntryInterrupted) {
+			return dashboardExitInterrupted{}, nil
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -2362,7 +2365,10 @@ func runWorkspaceDashboard(ctx context.Context, requestedWorkspace *string, open
 		if screen == nil {
 			screen, runErr = enterDashboardScreen()
 		}
-		if runErr == nil {
+		if errors.Is(runErr, errTerminalEntryInterrupted) {
+			// The attachment still has to be given back below.
+			result, runErr = dashboardExitInterrupted{}, nil
+		} else if runErr == nil {
 			result, runErr = runDashboardForWorkspace(ctx, *started.loaded, screen, openWorkspaceManager, startGo, attachment.Presence, attachment.DaemonBuild, resume, updateNotice, hooks)
 		}
 	} else {

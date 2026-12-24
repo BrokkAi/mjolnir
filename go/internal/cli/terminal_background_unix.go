@@ -6,11 +6,12 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"math"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -30,20 +31,20 @@ const terminalBackgroundAnswerTimeout = 2 * time.Second
 // primary device attributes (DA1).
 const terminalBackgroundQuery = "\x1b]11;?\x1b\\\x1b[c"
 
-// askTerminalBackground writes the query to the console's output and reads
+// askTerminalBackground writes the query to the terminal's output and reads
 // the replies from the descriptor the input reader uses, which is standard
 // input in the dashboard. The bytes are not logged: keys typed while mj
 // starts arrive here too.
-func askTerminalBackground(console uv.Console) (*chat.Rgb, error) {
-	input, err := consoleInput(console)
+func askTerminalBackground(ctx context.Context, terminal *terminalGuard) (*chat.Rgb, error) {
+	input, err := consoleInput(terminal.console)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := io.WriteString(console.Writer(), terminalBackgroundQuery); err != nil { //l10n:ignore control sequence the terminal answers, not text
+	if err := terminal.write(terminalBackgroundQuery); err != nil {
 		return nil, err
 	}
 	asked := time.Now()
-	replies, err := readTerminalReplies(input, asked.Add(terminalBackgroundAnswerTimeout))
+	replies, err := readTerminalReplies(ctx, input, asked.Add(terminalBackgroundAnswerTimeout))
 	if err != nil {
 		return nil, err
 	}
@@ -77,7 +78,25 @@ func consoleInput(console uv.Console) (int, error) {
 // already here are read whatever the time, so a process that was held up
 // after it asked, on a machine that is paging for instance, still finds the
 // answer the terminal gave in time.
-func readTerminalReplies(input int, deadline time.Time) ([]byte, error) {
+//
+// The end of ctx is a deadline that has passed: it ends the wait at once, and
+// a reply that is already here is still taken from the shell that would read
+// it next.
+func readTerminalReplies(ctx context.Context, input int, deadline time.Time) ([]byte, error) {
+	// Closing cancel, the write end of a pipe, wakes the poll below when ctx
+	// ends. The close may run twice, here and in the callback, which os.File
+	// allows: the second one does not reach the descriptor.
+	cancelled, cancel, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	defer cancelled.Close() //nolint:errcheck // nothing was written to it
+	defer cancel.Close()    //nolint:errcheck // nothing was written to it
+	defer context.AfterFunc(ctx, func() { _ = cancel.Close() })()
+	poll := []unix.PollFd{
+		{Fd: int32(input), Events: unix.POLLIN},
+		{Fd: int32(cancelled.Fd()), Events: unix.POLLIN},
+	}
 	replies := []byte{}
 	for {
 		if _, done := attributesReplyEnd(replies); done {
@@ -90,13 +109,18 @@ func readTerminalReplies(input int, deadline time.Time) ([]byte, error) {
 		if wait > math.MaxInt32 {
 			wait = math.MaxInt32
 		}
-		poll := []unix.PollFd{{Fd: int32(input), Events: unix.POLLIN}}
 		ready, err := unix.Poll(poll, int(wait))
 		if err != nil {
 			if errors.Is(err, unix.EINTR) {
 				continue
 			}
 			return nil, err
+		}
+		if poll[1].Revents != 0 {
+			deadline = time.Now()
+			// poll ignores a negative descriptor.
+			poll[1].Fd, poll[1].Revents = -1, 0
+			continue
 		}
 		if ready == 0 {
 			if remaining == 0 {
