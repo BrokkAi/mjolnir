@@ -1823,19 +1823,40 @@ func (s *NoticeSlot) write(notice *Notice) {
 //
 // Each notice carries the time it was set. That is what lets an incidental
 // key press dismiss a notice the user has had a chance to read while leaving
-// a fresh one standing.
+// a fresh one standing. The bar reads that time and every later one from its
+// own clock, so callers never supply a time to compare with it.
 type Notices struct {
 	shared *noticesShared
 }
 
 type noticesShared struct {
+	now  func() time.Time
 	mu   sync.Mutex
 	slot NoticeSlot
 }
 
-// NewNotices is a fresh, empty notifications bar.
+// NewNotices is a fresh, empty notifications bar on the real clock.
 func NewNotices() Notices {
-	return Notices{shared: &noticesShared{}}
+	return NewNoticesWithClock(time.Now)
+}
+
+// NewNoticesWithClock is a fresh, empty notifications bar that reads the time
+// from now, or from the real clock when now is nil. Background work reports
+// here too, so now must be safe to call from any goroutine.
+func NewNoticesWithClock(now func() time.Time) Notices {
+	if now == nil {
+		now = time.Now
+	}
+	return Notices{shared: &noticesShared{now: now}}
+}
+
+// Now reads the clock that stamps this bar's notices, for showing how old a
+// NoticeRecord is. A zero Notices has no bar and reads the real clock.
+func (n Notices) Now() time.Time {
+	if n.shared == nil || n.shared.now == nil {
+		return time.Now()
+	}
+	return n.shared.now()
 }
 
 // Set sets the notice, replacing whatever is showing. Sanitizes the text so
@@ -1845,10 +1866,10 @@ func (n Notices) Set(notice string) {
 	text := core.SanitizeTerminalLine(notice)
 	slot, unlock := n.lock()
 	defer unlock()
-	if slot.notice != nil && slot.notice.protected && time.Since(slot.notice.setAt) < NoticeMinimumDisplay {
+	if slot.notice != nil && slot.notice.protected && n.Now().Sub(slot.notice.setAt) < NoticeMinimumDisplay {
 		return
 	}
-	slot.write(&Notice{text: text, setAt: time.Now(), protected: false})
+	slot.write(&Notice{text: text, setAt: n.Now(), protected: false})
 }
 
 // SetFailure sets a failure notice that routine background updates cannot
@@ -1861,14 +1882,14 @@ func (n Notices) SetFailure(notice string) {
 	// A failure landing on a failure the person has not had time to read:
 	// keep the newest visible and say how many there were.
 	stacking := slot.notice != nil && slot.notice.protected &&
-		time.Since(slot.notice.setAt) < NoticeMinimumDisplay && slot.notice.text != text
+		n.Now().Sub(slot.notice.setAt) < NoticeMinimumDisplay && slot.notice.text != text
 	if stacking {
 		slot.stackedFailures = max(slot.stackedFailures, 1) + 1
 	} else {
 		slot.stackedFailures = 1
 	}
 	stacked := slot.stackedFailures
-	slot.write(&Notice{text: text, setAt: time.Now(), protected: true})
+	slot.write(&Notice{text: text, setAt: n.Now(), protected: true})
 	if stacked > 1 && slot.notice != nil {
 		// The log keeps the plain text; only the bar carries the count.
 		slot.notice.text = l10n.F("%d failures · latest: %s", stacked, text)
@@ -1899,7 +1920,7 @@ func (n Notices) ReplaceIf(expected string, replacement string) bool {
 		return false
 	}
 	text := core.SanitizeTerminalLine(replacement)
-	slot.write(&Notice{text: text, setAt: time.Now(), protected: false})
+	slot.write(&Notice{text: text, setAt: n.Now(), protected: false})
 	return true
 }
 
@@ -1915,9 +1936,9 @@ func (n Notices) Clear() {
 }
 
 // Dismiss clears the notice if it has been showing for at least
-// NoticeMinimumDisplay at now. Returns whether the bar is clear afterwards,
-// so a caller can tell a survivor from a dismissal.
-func (n Notices) Dismiss(now time.Time) bool {
+// NoticeMinimumDisplay. Returns whether the bar is clear afterwards, so a
+// caller can tell a survivor from a dismissal.
+func (n Notices) Dismiss() bool {
 	slot, unlock := n.lock()
 	defer unlock()
 	if slot.persistentFailure != nil {
@@ -1926,7 +1947,7 @@ func (n Notices) Dismiss(now time.Time) bool {
 	if slot.notice == nil {
 		return true
 	}
-	if now.Sub(slot.notice.setAt) < NoticeMinimumDisplay {
+	if n.Now().Sub(slot.notice.setAt) < NoticeMinimumDisplay {
 		return false
 	}
 	slot.write(nil)
@@ -1961,7 +1982,7 @@ func (n Notices) SetPersistentFailure(err *string) {
 		return
 	}
 	if failure != nil {
-		slot.history = append(slot.history, NoticeRecord{Text: *failure, At: time.Now(), Failure: true})
+		slot.history = append(slot.history, NoticeRecord{Text: *failure, At: n.Now(), Failure: true})
 		if excess := len(slot.history) - NoticeHistory; excess > 0 {
 			slot.history = slices.Delete(slot.history, 0, excess)
 		}

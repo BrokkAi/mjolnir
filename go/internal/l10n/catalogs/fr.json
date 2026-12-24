@@ -720,6 +720,10 @@
       "one": "%d fichier non suivi ne sera pas conservé (les fichiers ignorés ne le sont jamais) :",
       "other": "%d fichiers non suivis ne seront pas conservés (les fichiers ignorés ne le sont jamais) :"
     },
+    "%d untracked item will not be kept": {
+      "one": "%d élément non suivi ne sera pas conservé",
+      "other": "%d éléments non suivis ne seront pas conservés"
+    },
     "%d update": {
       "one": "%d nouveauté",
       "other": "%d nouveautés"
@@ -2271,6 +2275,8 @@
     "Hourly": "Par heure",
     "How new sessions on runtimes that ask for approvals handle Claude's permissions. Auto: Claude's classifier approves or denies each action. Accept edits: file edits run, everything else asks you. Manual: every action that needs permission asks you. Runtimes that allow all actions always bypass permissions.": "Comment les nouvelles sessions sur des environnements d'exécution qui demandent les approbations gèrent les autorisations de Claude. Auto : le classificateur de Claude approuve ou refuse chaque action. Accepter les modifications : les modifications de fichiers s'exécutent, tout le reste vous est demandé. Manuel : chaque action qui nécessite une autorisation vous est demandée. Les environnements d'exécution qui autorisent toutes les actions contournent toujours les autorisations.",
     "How to be told when a session you are not looking at asks a question, fails, or finishes.": "Comment être averti quand une session que vous ne regardez pas pose une question, échoue ou se termine.",
+    "I understand all untracked files, nested repositories and stashes across this session (all repositories and linked worktrees), and any keep files this Move does not carry, including unreadable or newly changed files, will be discarded.": "Je comprends que tous les fichiers non suivis, dépôts imbriqués et stashes de cette session (tous les dépôts et arbres de travail liés), ainsi que les fichiers de conservation que ce déplacement n'emporte pas, y compris les fichiers illisibles ou récemment modifiés, seront abandonnés.",
+    "I understand that Git operations in progress across this session will be aborted.": "Je comprends que les opérations Git en cours dans toute cette session seront abandonnées.",
     "IAM instance profile %s has an unexpected role": "Le profil d'instance IAM %s a un rôle inattendu",
     "IAM role %s already exists for a different purpose": "Le rôle IAM %s existe déjà pour un autre usage",
     "ID": "ID",

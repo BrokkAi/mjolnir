@@ -2226,6 +2226,12 @@
       ],
       "other": "%d untracked files will not be kept (ignored files are never kept):"
     },
+    "%d untracked item will not be kept": {
+      "in": [
+        "internal/tui/wizards_move_consent.go"
+      ],
+      "other": "%d untracked items will not be kept"
+    },
     "%d update": {
       "in": [
         "internal/tui/render_sessions.go"
@@ -5210,7 +5216,8 @@
     },
     "Blockers:": {
       "in": [
-        "internal/cli/main.go"
+        "internal/cli/main.go",
+        "internal/tui/wizards_render.go"
       ]
     },
     "Branch": {
@@ -9760,6 +9767,16 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "I understand all untracked files, nested repositories and stashes across this session (all repositories and linked worktrees), and any keep files this Move does not carry, including unreadable or newly changed files, will be discarded.": {
+      "in": [
+        "internal/tui/wizards_move_consent.go"
+      ]
+    },
+    "I understand that Git operations in progress across this session will be aborted.": {
+      "in": [
+        "internal/tui/wizards_move_consent.go"
+      ]
+    },
     "IAM instance profile %s has an unexpected role": {
       "in": [
         "internal/controller/ec2_create.go"
@@ -10377,7 +10394,8 @@
     },
     "Keep directory contents to discard (%s):": {
       "in": [
-        "internal/cli/main.go"
+        "internal/cli/main.go",
+        "internal/tui/wizards_move_consent.go"
       ]
     },
     "Keep editing": {
@@ -21239,7 +21257,7 @@
     },
     "at least %s": {
       "in": [
-        "internal/cli/api_commands.go"
+        "internal/core/move_workspace.go"
       ]
     },
     "at most 32 attached directories are allowed": {
@@ -26021,7 +26039,7 @@
     },
     "size unknown": {
       "in": [
-        "internal/cli/api_commands.go"
+        "internal/core/move_workspace.go"
       ]
     },
     "sizing failed": {
