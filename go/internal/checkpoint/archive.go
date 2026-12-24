@@ -106,8 +106,7 @@ type GitOperationPayloads = GitOperationPayloadsOf[[]byte]
 // GitOperationPayloadsOf are the files of an unfinished Git operation that
 // are not index entries.
 type GitOperationPayloadsOf[T repositoryPayloadBody] struct {
-	// ConflictedWorktreeTar holds the working-tree files of the unmerged
-	// paths, and an entry for the directory of each unmerged submodule.
+	// ConflictedWorktreeTar holds the working-tree files of the unmerged paths.
 	ConflictedWorktreeTar T
 	// StateTar holds the operation's state files, named as
 	// `git rev-parse --git-path` names them.

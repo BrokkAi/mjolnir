@@ -3842,26 +3842,18 @@ func writeUntrackedTar(
 	return nil
 }
 
-// buildConflictedWorktreeTar archives what the working tree holds at the
-// unmerged paths to output, and returns the paths where it holds nothing. A
-// submodule is recorded as its directory alone.
-func buildConflictedWorktreeTar(repository string, unmerged []core.SavedUnmergedEntry, output io.Writer) (missing []string, err error) {
-	// In a conflict between a file and a submodule, one stage names each.
-	submodules := map[string]bool{}
-	for _, entry := range unmerged {
-		if entry.Mode == "160000" {
-			submodules[entry.Path] = true
-		}
-	}
+// buildConflictedWorktreeTar archives the working-tree files of unmerged
+// paths to output, and returns the paths that had no file.
+func buildConflictedWorktreeTar(repository string, paths []string, output io.Writer) (missing []string, err error) {
 	builder := tar.NewWriter(output)
-	for _, relative := range uniquePaths(unmerged) {
+	for _, relative := range paths {
 		if err := validateWorktreeRelativePath(relative); err != nil {
 			return nil, err
 		}
 		if err := ensureNoSymlinkAncestors(repository, relative); err != nil {
 			return nil, err
 		}
-		source := filepath.FromSlash(gitJoin(repository, relative))
+		source := gitJoin(repository, relative)
 		metadata, err := os.Lstat(source)
 		if errors.Is(err, fs.ErrNotExist) {
 			missing = append(missing, relative)
@@ -3869,16 +3861,6 @@ func buildConflictedWorktreeTar(repository string, unmerged []core.SavedUnmerged
 		}
 		if err != nil {
 			return nil, fmt.Errorf("stat conflicted path %s: %w", source, err)
-		}
-		if metadata.IsDir() {
-			if !submodules[relative] {
-				return nil, fmt.Errorf("cannot checkpoint conflicted path %s: it is a directory, and the conflict is not "+
-					"about a submodule; resolve the conflict, then try again", source)
-			}
-			if err := appendConflictedSubmodule(builder, source, relative, metadata); err != nil {
-				return nil, err
-			}
-			continue
 		}
 		if err := appendWorktreeEntry(builder, repository, relative, metadata, worktreeTarConflicted); err != nil {
 			return nil, err
@@ -3888,34 +3870,6 @@ func buildConflictedWorktreeTar(repository string, unmerged []core.SavedUnmerged
 		return nil, fmt.Errorf("finish conflicted-file tar: %w", err)
 	}
 	return missing, nil
-}
-
-// appendConflictedSubmodule records the directory of a conflicted submodule. A
-// checkpoint never carries the files of a submodule; rejectDirtySubmodules
-// decides whether it would lose changes to them. That inspection does not see
-// files in a directory that is not a checkout, so those are refused here.
-func appendConflictedSubmodule(builder *tar.Writer, source string, relative string, metadata fs.FileInfo) error {
-	checkedOut, err := isNestedRepository(source, metadata)
-	if err != nil {
-		return err
-	}
-	if !checkedOut {
-		entries, err := os.ReadDir(source)
-		if err != nil {
-			return fmt.Errorf("list conflicted submodule directory %s: %w", source, err)
-		}
-		if len(entries) > 0 {
-			return fmt.Errorf("cannot checkpoint conflicted submodule %s: it is not checked out, but its directory holds "+
-				"files; move them elsewhere or resolve the conflict, then try again", source)
-		}
-	}
-	return builder.WriteHeader(&tar.Header{
-		Typeflag: tar.TypeDir,
-		Name:     gitTarName(relative),
-		Mode:     0o755,
-		ModTime:  time.Unix(0, 0),
-		Format:   tar.FormatGNU,
-	})
 }
 
 func isNestedRepository(source string, metadata fs.FileInfo) (bool, error) {
@@ -3976,14 +3930,16 @@ func appendWorktreeEntry(builder *tar.Writer, repository string, relative string
 		_, err = io.Copy(builder, file)
 		return err
 	case metadata.IsDir():
-		nested, err := isNestedRepository(source, metadata)
-		if err != nil {
-			return err
-		}
-		if nested {
-			return fmt.Errorf("%s%s: for a disposable scratch worktree, exclude this path using the outer "+
-				"repository's .git/info/exclude; otherwise preserve its work separately",
-				core.NestedRepositoryCheckpointError, source)
+		if kind == worktreeTarUntracked {
+			nested, err := isNestedRepository(source, metadata)
+			if err != nil {
+				return err
+			}
+			if nested {
+				return fmt.Errorf("%s%s: for a disposable scratch worktree, exclude this path using the outer "+
+					"repository's .git/info/exclude; otherwise preserve its work separately",
+					core.NestedRepositoryCheckpointError, source)
+			}
 		}
 		return fmt.Errorf("unsupported %s directory at %s", kind.label(), source)
 	default:
@@ -4065,8 +4021,7 @@ func validateWorktreeTarReader(reader io.Reader, kind worktreeTar) error {
 			return err
 		}
 		symlink := header.Typeflag == tar.TypeSymlink
-		submodule := kind == worktreeTarConflicted && header.Typeflag == tar.TypeDir
-		if !gitTarIsFile(header) && !symlink && !submodule {
+		if !gitTarIsFile(header) && !symlink {
 			return fmt.Errorf("%s tar contains unsupported entry type for '%s'", label, relative)
 		}
 		if symlink {
@@ -4139,21 +4094,10 @@ func restoreWorktreeTar(repository string, data []byte, kind worktreeTar) error 
 				continue
 			}
 		case worktreeTarConflicted:
-			submodule := header.Typeflag == tar.TypeDir
-			if metadata, err := os.Lstat(destination); submodule && err == nil && metadata.IsDir() {
-				// The checkout made it for the submodule HEAD holds.
-				continue
-			}
 			// The checkout wrote the path's committed version, which the
-			// conflicted one replaces.
+			// conflicted file replaces.
 			if err := removeWorktreeFile(destination); err != nil {
 				return err
-			}
-			if submodule {
-				if err := os.Mkdir(destination, 0o777); err != nil {
-					return fmt.Errorf("create conflicted submodule directory: %w", err)
-				}
-				continue
 			}
 		}
 		if header.Typeflag == tar.TypeSymlink {
