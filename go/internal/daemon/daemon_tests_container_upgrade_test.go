@@ -621,9 +621,14 @@ func TestContainerReplacementSerializesWithChildWakeAndRegistration(t *testing.T
 	if commit().IsCommitted() {
 		t.Fatal("a registered child owns startup before its target is assigned")
 	}
-	preparing.State = core.SessionStateStopped
+	// The parent's pending upgrade does not own the child's startup: hiding its
+	// failure would leave the child in the upgrade's way.
+	preparing.State = core.SessionStateRunning
 	if err := store.SaveSession(&preparing); err != nil {
 		t.Fatal(err)
+	}
+	if failed, err := store.FailUnreadySession("preparing-child", "the child's harness failed", preparing.State, preparing.UpdatedAt); err != nil || failed == nil || failed.State != core.SessionStateError {
+		t.Fatalf("failed child = %+v (%v), want its failure recorded", failed, err)
 	}
 	if !commit().IsCommitted() {
 		t.Fatal("the replacement did not commit once no child could start")

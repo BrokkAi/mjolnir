@@ -5669,7 +5669,7 @@
     "the downloaded %s does not match the checksum in the release; it was not installed": "el archivo %s descargado no coincide con la suma de comprobación de la versión; no se instaló",
     "the file attachment is unavailable": "el archivo adjunto no está disponible",
     "the following required arguments were not provided:": "no se proporcionaron los siguientes argumentos obligatorios:",
-    "the harness made no session startup progress for %ds; resume the session to retry in its existing environment": "el arranque de la sesión del harness no avanzó durante %d s; reanuda la sesión para volver a intentarlo en su entorno existente",
+    "the harness made no session startup progress for %ds": "el arranque de la sesión del harness no avanzó durante %d s",
     "the host did not report its boot ID": "el host no informó su ID de arranque",
     "the idle suspend reservation is no longer held": "la reserva para suspender por inactividad ya no está vigente",
     "the image attachment is unavailable": "la imagen adjunta no está disponible",

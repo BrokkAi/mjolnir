@@ -566,10 +566,13 @@ func harnessFailureReachesTheStore(t *testing.T, state core.SessionState, worker
 		t.Fatal("the failed session has no error text")
 	}
 	text := *record.LastError
-	if !strings.Contains(text, "resume the session") {
+	if !workerDeadline && !strings.Contains(text, "did not observe a usable harness") {
 		t.Fatalf("error = %q", text)
 	}
 	if workerDeadline {
+		if !strings.Contains(text, "resume the session") {
+			t.Fatalf("error = %q", text)
+		}
 		if !strings.Contains(text, "mj login --profile codex") {
 			t.Fatalf("error = %q", text)
 		}

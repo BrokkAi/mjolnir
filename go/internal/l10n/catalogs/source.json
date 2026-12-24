@@ -26537,7 +26537,7 @@
         "internal/cli/clapparse.go"
       ]
     },
-    "the harness made no session startup progress for %ds; resume the session to retry in its existing environment": {
+    "the harness made no session startup progress for %ds": {
       "in": [
         "internal/worker/worker_runtime_unix_dispatch.go"
       ]
