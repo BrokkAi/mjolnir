@@ -21,12 +21,16 @@ type holdState struct {
 	workerUp      bool
 	observed      bool
 	observedAlive bool
-	queryAlive    bool
-	queryReply    bool
-	accepted      bool
-	followupReply bool
-	sent          bool
-	forgotten     bool
+	// observedExpired and queryExpired: the worker decides that the wait is
+	// over, so the daemon knows it only from what it last read.
+	observedExpired bool
+	queryAlive      bool
+	queryExpired    bool
+	queryReply      bool
+	accepted        bool
+	followupReply   bool
+	sent            bool
+	forgotten       bool
 }
 
 type holdAction int
@@ -102,7 +106,8 @@ func (m holdModel) Actions(s holdState) []holdAction {
 	if s.daemonUp && s.workerUp && !s.observed && !s.queryReply {
 		out = append(out, holdActionQuery)
 	}
-	if s.daemonUp && s.workerUp && s.observed && !s.sent && !s.followupReply && s.alive != s.observedAlive {
+	if s.daemonUp && s.workerUp && s.observed && !s.sent && !s.followupReply &&
+		(s.alive != s.observedAlive || s.expired != s.observedExpired) {
 		out = append(out, holdActionRecheck)
 	}
 	if s.daemonUp && s.queryReply {
@@ -148,7 +153,7 @@ func (m holdModel) NextState(s holdState, action holdAction) (holdState, bool) {
 		n.workerUp = true
 	case holdActionQuery:
 		n.queryReply = true
-		n.queryAlive = s.alive
+		n.queryAlive, n.queryExpired = s.alive, s.expired
 	case holdActionRecheck:
 		n.observed = false
 	case holdActionQueryReply:
@@ -158,7 +163,7 @@ func (m holdModel) NextState(s holdState, action holdAction) (holdState, bool) {
 			return holdState{}, false
 		}
 		n.observed = true
-		n.observedAlive = s.queryAlive
+		n.observedAlive, n.observedExpired = s.queryAlive, s.queryExpired
 		if s.accepted {
 			id := HoldFollowUpCommandID(HoldFollowUpKindProcessesExited, 2)
 			if ReminderAdmissionOf(true, []string{id}) == ReminderAdmissionFollowUpSent {
@@ -193,7 +198,7 @@ func (m holdModel) NextState(s holdState, action holdAction) (holdState, bool) {
 
 func (s holdState) Clone() holdState { return s }
 func (s holdState) Key() string {
-	return fmt.Sprintf("faults=%d/%d\nalive=%t expired=%t daemon=%t worker=%t\nobserved=%t observed_alive=%t query_alive=%t query_reply=%t\naccepted=%t followup_reply=%t sent=%t forgotten=%t\n", s.faults.allowed, s.faults.fired, s.alive, s.expired, s.daemonUp, s.workerUp, s.observed, s.observedAlive, s.queryAlive, s.queryReply, s.accepted, s.followupReply, s.sent, s.forgotten)
+	return fmt.Sprintf("faults=%d/%d\nalive=%t expired=%t daemon=%t worker=%t\nobserved=%t observed_alive=%t observed_expired=%t query_alive=%t query_expired=%t query_reply=%t\naccepted=%t followup_reply=%t sent=%t forgotten=%t\n", s.faults.allowed, s.faults.fired, s.alive, s.expired, s.daemonUp, s.workerUp, s.observed, s.observedAlive, s.observedExpired, s.queryAlive, s.queryExpired, s.queryReply, s.accepted, s.followupReply, s.sent, s.forgotten)
 }
 func (m holdModel) Name() string { return "hold" }
 func (m holdModel) Moves(s holdState) iter.Seq2[string, holdState] {
@@ -248,10 +253,6 @@ func (m holdModel) decision(s holdState) ReminderDecision {
 		CompletedOrdinal:  2,
 		Outcome:           TurnOutcomeKindCompleted{StopReason: "end_turn"},
 	}
-	now := int64(0)
-	if s.expired {
-		now = HoldGiveUpMs
-	}
 	alive := uint32(0)
 	if s.observedAlive {
 		alive = 1
@@ -259,9 +260,9 @@ func (m holdModel) decision(s holdState) ReminderDecision {
 	liveness := Liveness{Known: true, Liveness: &WorkLiveness{
 		CompletedOrdinal: 2,
 		Alive:            alive,
-		CheckedAtMs:      uint64(now),
+		WaitedOut:        &s.observedExpired,
 	}}
-	state := ReportStateOf(true, &SubagentReport{}, &turn, &liveness, nil, now)
+	state := ReportStateOf(true, &SubagentReport{}, &turn, &liveness, nil, 0)
 	return ReminderStep(state, false)
 }
 

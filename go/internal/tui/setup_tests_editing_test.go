@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -190,6 +191,12 @@ func TestNumericSettingsRoundTripUseTheirDefaultAndRefuseText(t *testing.T) {
 			return uint64(*c.Sessionwiki.ArchiveAfterDays)
 		}, 0},
 		{"subagents", "max_concurrent", func(c *core.Config) uint64 { return uint64(c.Subagents.MaxConcurrent) }, 8},
+		{"advanced", "idle_park_after_minutes", func(c *core.Config) uint64 {
+			if c.Advanced.IdleParkAfterMinutes == nil {
+				return 99
+			}
+			return uint64(*c.Advanced.IdleParkAfterMinutes)
+		}, 99},
 	}
 	for _, field := range fields {
 		configuration := config()
@@ -223,6 +230,28 @@ func TestNumericSettingsRoundTripUseTheirDefaultAndRefuseText(t *testing.T) {
 		if setupFocusedField(t, dialog).err == nil {
 			t.Fatalf("%s.%s: the invalid field retains its error", field.section, field.key)
 		}
+	}
+
+	// Off is stored: an absent value is the default, which can be on.
+	configuration := config()
+	dialog := newSetupDialog(&configuration)
+	setupEditField(t, dialog, "advanced", "idle_park_after_minutes", "0")
+	if err := setupApplyFocused(t, dialog, false); err != nil {
+		t.Fatal(err)
+	}
+	saved := setupSavedConfig(t, dialog)
+	if minutes := saved.Advanced.IdleParkAfterMinutes; minutes == nil || *minutes != 0 {
+		t.Fatalf("0 minutes saved as %v", minutes)
+	}
+	// The largest time the field accepts is a long one, not a negative one
+	// that would park every session at once.
+	setupEditField(t, dialog, "advanced", "idle_park_after_minutes", "4294967295")
+	if err := setupApplyFocused(t, dialog, false); err != nil {
+		t.Fatal(err)
+	}
+	longest := setupSavedConfig(t, dialog)
+	if limit, on := longest.Advanced.IdleParkLimit(); !on || limit < 200*365*24*time.Hour {
+		t.Fatalf("4294967295 minutes park after %v, %v", limit, on)
 	}
 }
 

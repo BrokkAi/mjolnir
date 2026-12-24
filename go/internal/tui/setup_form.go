@@ -602,6 +602,9 @@ func (d *SetupDialog) emptyFieldHint(path []string) (string, bool) {
 	if slices.Equal(path, []string{"sessionwiki", "archive_after_days"}) {
 		return l10n.T("Never"), true
 	}
+	if slices.Equal(path, []string{"advanced", "idle_park_after_minutes"}) {
+		return client.NullLabel(path, d.draft), true
+	}
 	if hint, ok := d.buildCacheAutomaticLabel(key); ok {
 		return hint, true
 	}

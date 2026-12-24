@@ -516,9 +516,9 @@ type ReminderDecision interface {
 type ReminderDecisionRemind struct{}
 type ReminderDecisionPending struct{}
 
-// ReminderDecisionHold keeps the child held until its next observation, or
-// until RecheckAtMs when the wait has an end the worker does not publish.
-type ReminderDecisionHold struct{ RecheckAtMs *int64 }
+// ReminderDecisionHold keeps the child held until its next observation: the
+// worker publishes every end of the wait.
+type ReminderDecisionHold struct{}
 type ReminderDecisionFollowUp struct {
 	Kind    HoldFollowUpKind
 	Running []string
@@ -543,7 +543,7 @@ func ReminderStep(report ReportState, turnImminent bool) ReminderDecision {
 		return ReminderDecisionPending{}
 	case ReportStateHeld:
 		if report.FollowUp == nil {
-			return ReminderDecisionHold{RecheckAtMs: &report.GiveUpAtMs}
+			return ReminderDecisionHold{}
 		}
 		kind := *report.FollowUp
 		if kind == HoldFollowUpKindProcessesExited && turnImminent {
