@@ -70,7 +70,7 @@ describe('Composer', () => {
     expect(next).not.toHaveBeenCalled();
     finish(new Response(null, { status: 202 }));
     await waitFor(() => expect(next).toHaveBeenCalledOnce());
-    expect(message).toHaveValue('');
+    await waitFor(() => expect(message).toHaveValue(''));
   });
 
   it('cancels only the deferred navigation when Escape is pressed before acceptance', async () => {
@@ -106,7 +106,7 @@ describe('Composer', () => {
     fireEvent.keyDown(message, { key: 'Enter', ctrlKey: true, shiftKey: true, repeat: true });
     finish(new Response(null, { status: 202 }));
     await waitFor(() => expect(next).toHaveBeenCalledOnce());
-    expect(message).toHaveValue('');
+    await waitFor(() => expect(message).toHaveValue(''));
   });
 
   it('keeps the clicked Send & Next button focused while the send is pending', async () => {
@@ -987,7 +987,9 @@ describe('Composer', () => {
         command: { type: 'resolve_steering', data: { steering_id: 'steer-1' } },
       });
 
-      fireEvent.click(screen.getByRole('button', { name: 'Remove queued prompt' }));
+      const remove = screen.getByRole('button', { name: 'Remove queued prompt' });
+      await waitFor(() => expect(remove).toBeEnabled());
+      fireEvent.click(remove);
       await waitFor(() => expect(actionBodies(fetchMock.calls)).toHaveLength(2));
       expect(actionBodies(fetchMock.calls)[1]).toEqual({
         action: 'remove-queued-prompt',
