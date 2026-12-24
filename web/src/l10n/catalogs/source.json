@@ -587,12 +587,6 @@
       ],
       "other": "%d reviews"
     },
-    "%d review has run on this session.": {
-      "in": [
-        "desktop/src/app/SidePanel.tsx"
-      ],
-      "other": "%d reviews have run on this session."
-    },
     "%d review · Local %d%% · Stage 2 %d%% · %s": {
       "in": [
         "web/src/features/settings/GuardianStatsCard.tsx"
@@ -4497,11 +4491,6 @@
     "No results": {
       "in": [
         "desktop/src/app/FindBar.tsx"
-      ]
-    },
-    "No review has run on this session.": {
-      "in": [
-        "desktop/src/app/SidePanel.tsx"
       ]
     },
     "No reviewers yet": {

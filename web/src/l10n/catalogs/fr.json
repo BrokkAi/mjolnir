@@ -248,10 +248,6 @@
       "one": "%d relecture",
       "other": "%d relectures"
     },
-    "%d review has run on this session.": {
-      "one": "%d relecture a été effectuée sur cette session.",
-      "other": "%d relectures ont été effectuées sur cette session."
-    },
     "%d review · Local %d%% · Stage 2 %d%% · %s": {
       "one": "%d relecture · Local %d %% · Étape 2 %d %% · %s",
       "other": "%d relectures · Local %d %% · Étape 2 %d %% · %s"
@@ -1089,7 +1085,6 @@
     "No quota windows reported.": "Aucune fenêtre de quota signalée.",
     "No recovery copy is saved; only the session history can be resumed.": "Aucune copie de récupération n'est enregistrée ; seul l'historique de la session pourra être repris.",
     "No results": "Aucun résultat",
-    "No review has run on this session.": "Aucune relecture n'a été effectuée sur cette session.",
     "No reviewers yet": "Aucun relecteur pour l'instant",
     "No session matches “%s”.": "Aucune session ne correspond à « %s ».",
     "No sessions are waiting for you.": "Aucune session ne vous attend.",

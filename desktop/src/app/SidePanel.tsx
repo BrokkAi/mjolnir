@@ -5,7 +5,7 @@ import type { SessionRow } from '@/api/types';
 import { describeError } from '@/features/conversation/format';
 import { refreshSessionDetail, selectDetailError, selectSessionRow, serverNow, useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore } from '@/stores/useUiStore';
-import { NativeAgentRow, useSessionChildren } from '@/features/conversation/SubagentsSheet';
+import { NativeAgentRow, useChildRows, useSessionChildren } from '@/features/conversation/SubagentsSheet';
 import { t, tf, tn } from '@/l10n';
 import { SessionInfoBody } from '@/features/conversation/SessionInfoSheet';
 import { TurnReview } from '@/features/conversation/LiveActivityBars';
@@ -13,7 +13,6 @@ import { DiffView } from './DiffView';
 import { displayAttention, snippet } from './model';
 import { useDesktop, type PanelMode } from './store';
 import { AttentionGlyph, Button, IconButton, withElements } from './ui';
-import { useViewerSessionsPage } from '@/features/useViewerSessionsPage';
 
 function Empty({ children }: { children: ReactNode }) {
   return <div className="px-4 py-8 text-center text-muted">{children}</div>;
@@ -44,7 +43,7 @@ function Changes({ session }: { session: SessionRow }) {
 }
 
 function LiveChanges({ session }: { session: SessionRow }) {
-  const { index, metadata, text: patch, hasPatchRequest, loading, error, selectedPath: path, setSelectedPath: setPath, refresh } =
+  const { index, text: patch, hasPatchRequest, loading, error, selectedPath: path, setSelectedPath: setPath, refresh } =
     useSessionDiff(session.id, WHOLE_DIFF_FILE_LIMIT);
   const working = session.verdict.working;
   const wasWorking = useRef(working);
@@ -67,7 +66,7 @@ function LiveChanges({ session }: { session: SessionRow }) {
             {tn(tracked.length, '%d changed', '%d changed', tracked.length)}
             {untracked.length > 0 && `, ${tn(index.untracked_total ?? untracked.length, '%d untracked', '%d untracked', index.untracked_total ?? untracked.length)}`} ·{' '}
             <span className="text-ok">+{totals.add}</span> <span className="text-danger">−{totals.del}</span>
-            {metadata?.base && <> · {withElements(t('since %s'), <span className="font-mono">{metadata.base.slice(0, 9)}</span>)}</>}
+            {index.base && <> · {withElements(t('since %s'), <span className="font-mono">{index.base.slice(0, 9)}</span>)}</>}
           </span>
         ) : (
           <span>{t('Working tree changes')}</span>
@@ -78,7 +77,7 @@ function LiveChanges({ session }: { session: SessionRow }) {
           </IconButton>
         </span>
       </div>
-      {metadata && <DiffWarning diff={metadata} />}
+      {index && <DiffWarning diff={index} />}
       {error && <p role="alert" className="border-b border-danger/40 bg-danger/10 px-3 py-2 text-[12px] text-danger">{error}</p>}
       {loading && !index && <Empty><LoaderCircle className="mx-auto size-5 animate-spin" aria-hidden /></Empty>}
       {empty && !error && <Empty>{t('This session has not changed any files.')}</Empty>}
@@ -162,10 +161,7 @@ function ReviewerList({ reviewers }: { reviewers: SessionRow[] }) {
   );
 }
 
-function Review({ session }: { session: SessionRow }) {
-  const rows = useSessionStore(state => state.sessionsById);
-  const page = useViewerSessionsPage({ scope: 'children', parent_id: session.id, child_kind: 'reviewer' });
-  const children = { ...Object.fromEntries(page.rows.map(row => [row.id, row])), ...rows };
+function ReviewSettings({ session }: { session: SessionRow }) {
   const detailError = useSessionStore(state => selectDetailError(state, session.id));
   const open = useDesktop(state => state.open);
   if (session.detail === false) {
@@ -177,35 +173,33 @@ function Review({ session }: { session: SessionRow }) {
     ) : <Empty>{t('Loading session details…')}</Empty>;
   }
   const review = session.turn_review;
-  const reviewers = (session.reviewer_session_ids ?? []).map(id => children[id]).filter((row): row is SessionRow => Boolean(row));
   const start = () =>
     void useSessionStore
       .getState()
       .dispatchAction({ action: 'start-review', session_id: session.id })
       .catch(error => useUiStore.getState().pushToast('error', tf('Could not start a review: %s', describeError(error))));
-  const disabled = Boolean(session.review_unavailable || session.verdict.review_working);
+  const disabled = !session.capabilities.open || Boolean(session.review_unavailable || session.verdict.review_working);
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="space-y-2 p-3">
-        {session.review_unavailable && (
-          <p role="alert" className="rounded border border-danger/50 bg-danger/10 p-2.5 text-[12px] text-danger">{session.review_unavailable}</p>
-        )}
-        {review ? (
-          <TurnReview review={review} openReviewer={open} />
-        ) : (
-          <p className="text-muted">
-            {session.review_count > 0
-              ? tn(session.review_count, '%d review has run on this session.', '%d reviews have run on this session.', session.review_count)
-              : t('No review has run on this session.')}
-          </p>
-        )}
-        <div className="flex items-center gap-2">
-          <Button primary={!review} onClick={start} disabled={disabled}><Eye size={13} aria-hidden /> {review ? t('Review again') : t('Start review')}</Button>
-          <span className="text-[11px] text-muted">{session.review_trigger === 'push' ? t('Automatic review: before every push') : t('Automatic review: off')}</span>
-        </div>
+    <div className="space-y-2 p-3">
+      {session.review_unavailable && (
+        <p role="alert" className="rounded border border-danger/50 bg-danger/10 p-2.5 text-[12px] text-danger">{session.review_unavailable}</p>
+      )}
+      {review && <TurnReview review={review} openReviewer={open} />}
+      <div className="flex items-center gap-2">
+        <Button primary={!review} onClick={start} disabled={disabled}><Eye size={13} aria-hidden /> {review ? t('Review again') : t('Start review')}</Button>
+        <span className="text-[11px] text-muted">{session.review_trigger === 'push' ? t('Automatic review: before every push') : t('Automatic review: off')}</span>
       </div>
-      <ReviewerList reviewers={reviewers} />
+    </div>
+  );
+}
+
+function Review({ session }: { session: SessionRow }) {
+  const { page, loaded } = useChildRows(session.id, 'reviewer');
+  return (
+    <div className="min-h-0 flex-1 overflow-y-auto">
+      <ReviewSettings session={session} />
+      <ReviewerList reviewers={loaded(session.reviewer_session_ids ?? [])} />
       {page.error && <button type="button" onClick={page.retry} role="alert" className="px-3 text-danger">{page.error}</button>}
       {page.hasMore && <Button onClick={page.loadMore} disabled={page.loading}>{t('Load more')}</Button>}
     </div>
@@ -215,7 +209,7 @@ function Review({ session }: { session: SessionRow }) {
 function Agents({ session }: { session: SessionRow }) {
   const parent = useSessionStore(state => session.subagent_parent_id && selectSessionRow(state, session.subagent_parent_id));
   const detail = session.detail === false ? undefined : session;
-  const { page, total, loading, shownSubagents, shownNatives, loadedReviewers, idleToggle } = useSessionChildren({
+  const { page, empty, loading, shownSubagents, shownNatives, loadedReviewers, idleToggle } = useSessionChildren({
     sessionId: session.id,
     subagentSessionIds: session.subagent_session_ids,
     reviewerSessionIds: session.reviewer_session_ids,
@@ -225,7 +219,7 @@ function Agents({ session }: { session: SessionRow }) {
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
       {parent && <SessionLine row={parent} label={t('parent')} />}
-      {total === 0 && <Empty>{t('This session has not started any sub-agents.')}</Empty>}
+      {empty && <Empty>{t('This session has not started any sub-agents.')}</Empty>}
       {loading && <Empty>{t('Loading…')}</Empty>}
       {idleToggle}
       {shownSubagents.map(row => <SessionLine key={row.id} row={row} label={t('sub-agent')} />)}

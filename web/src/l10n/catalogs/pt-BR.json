@@ -248,10 +248,6 @@
       "one": "%d revisão",
       "other": "%d revisões"
     },
-    "%d review has run on this session.": {
-      "one": "%d revisão foi executada nesta sessão.",
-      "other": "%d revisões foram executadas nesta sessão."
-    },
     "%d review · Local %d%% · Stage 2 %d%% · %s": {
       "one": "%d revisão · Local %d%% · Etapa 2 %d%% · %s",
       "other": "%d revisões · Local %d%% · Etapa 2 %d%% · %s"
@@ -1089,7 +1085,6 @@
     "No quota windows reported.": "Nenhuma janela de cota informada.",
     "No recovery copy is saved; only the session history can be resumed.": "Nenhuma cópia de recuperação é salva; apenas o histórico da sessão poderá ser retomado.",
     "No results": "Nenhum resultado",
-    "No review has run on this session.": "Nenhuma revisão foi executada nesta sessão.",
     "No reviewers yet": "Ainda não há revisores",
     "No session matches “%s”.": "Nenhuma sessão corresponde a “%s”.",
     "No sessions are waiting for you.": "Nenhuma sessão está esperando por você.",

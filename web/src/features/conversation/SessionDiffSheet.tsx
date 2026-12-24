@@ -20,36 +20,29 @@ export interface SessionDiffSheetProps {
 
 type DiffRequest = { sessionId: string; paths?: string[] };
 
-function sameQuery(a: DiffRequest | undefined, b: DiffRequest | null) {
-  return a && b && a.sessionId === b.sessionId && a.paths?.length === b.paths?.length &&
-    (!a.paths || a.paths.every((path, i) => path === b.paths?.[i]));
-}
-
 function useDiffRequest(request: DiffRequest | null, enabled = true) {
   const [result, setResult] = useState<{ request: DiffRequest; diff?: SessionDiff; error?: string }>();
+  // Keep the session's index until a new one succeeds. A patch belongs
+  // only to the request created from that index and the current selection.
+  const keptIndex = request && !request.paths && request.sessionId === result?.request.sessionId ? result.diff : undefined;
+  const current = result?.request === request;
+  const pending = enabled && !current ? request : null;
   useEffect(() => {
-    if (!enabled || !request) return;
+    if (!pending) return;
     const abort = new AbortController();
-    getSessionDiff(request.sessionId, { paths: request.paths }, abort.signal)
+    getSessionDiff(pending.sessionId, { paths: pending.paths }, abort.signal)
       .then(diff => {
-        if (!abort.signal.aborted) setResult({ request, diff });
+        if (!abort.signal.aborted) setResult({ request: pending, diff });
       })
       .catch(failure => {
-        if (abort.signal.aborted) return;
-        setResult(previous => ({
-          request,
-          error: describeError(failure),
-          diff: sameQuery(previous?.request, request) ? previous?.diff : undefined,
-        }));
+        if (!abort.signal.aborted) setResult({ request: pending, error: describeError(failure), diff: keptIndex });
       });
     return () => abort.abort();
-  }, [request, enabled]);
-  // A refresh can keep the previous answer for these exact paths. Only
-  // completion of this particular request can end loading or report an error.
+  }, [pending, keptIndex]);
   return {
-    diff: sameQuery(result?.request, request) ? result?.diff : undefined,
-    loading: enabled && request !== null && result?.request !== request,
-    error: enabled && result?.request === request ? result.error : undefined,
+    diff: current ? result?.diff : keptIndex,
+    loading: Boolean(pending),
+    error: enabled && current ? result?.error : undefined,
   };
 }
 
@@ -68,18 +61,13 @@ export function useSessionDiff(sessionId: string, wholeDiffLimit = 0) {
     const paths = selectedPath ? [selectedPath] : files.filter(file => !file.binary).map(file => file.path);
     return paths.length ? { sessionId, paths } : null;
   }, [index, selectedPath, sessionId, wholeDiffLimit]);
-  // During refresh the old index is for display only. Wait for the new
-  // list before sending paths, even if the user changes selection.
-  const patch = useDiffRequest(patchRequest, !indexResult.loading && !indexResult.error);
+  const patch = useDiffRequest(patchRequest, !indexResult.loading);
   return {
     index,
-    // The base, head and ancestry warning describe the patch on screen, which
-    // a refresh keeps until its replacement arrives.
-    metadata: patch.diff ?? index,
     text: patchRequest ? patch.diff?.diff : index?.diff,
     hasPatchRequest: Boolean(patchRequest),
     loading: indexResult.loading || patch.loading,
-    error: indexResult.error ?? patch.error,
+    error: patch.error ?? indexResult.error,
     selectedPath,
     setSelectedPath: (path: string | null) => setSelection(path ? { sessionId, path } : null),
     refresh,
@@ -103,7 +91,7 @@ export function untrackedLabel(diff: SessionDiff) {
 }
 
 export function SessionDiffSheet({ sessionId, onClose }: SessionDiffSheetProps) {
-  const { index: diff, metadata, text, loading, error, selectedPath, setSelectedPath, refresh } = useSessionDiff(sessionId);
+  const { index: diff, text, loading, error, selectedPath, setSelectedPath, refresh } = useSessionDiff(sessionId);
   const tracked = diff?.tracked_files ?? [];
   const untracked = diff?.untracked_files ?? [];
 
@@ -116,10 +104,10 @@ export function SessionDiffSheet({ sessionId, onClose }: SessionDiffSheetProps) 
       footer={
         <div className="flex items-center justify-between gap-2 text-[11px] text-muted">
           <span>
-            {metadata ? (
+            {diff ? (
               <>
-                <span className="font-mono">{metadata.base || t('base')}</span> →{' '}
-                <span className="font-mono">{metadata.head || t('working tree')}</span>
+                <span className="font-mono">{diff.base || t('base')}</span> →{' '}
+                <span className="font-mono">{diff.head || t('working tree')}</span>
               </>
             ) : (
               t('Loading…')
@@ -160,7 +148,7 @@ export function SessionDiffSheet({ sessionId, onClose }: SessionDiffSheetProps) 
       )}
       {diff && (
         <div className="space-y-4">
-          {metadata && <DiffWarning diff={metadata} />}
+          <DiffWarning diff={diff} />
 
           {tracked.length > 0 && (
             <section>
