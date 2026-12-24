@@ -799,6 +799,18 @@ func (w *NewWizard) InputLocked() bool {
 	return w.bundleCreationInFlight || w.bundleRemovalInFlight
 }
 
+// finishProjectCreation unlocks the form once its project creation is
+// answered, and reports whether the answer still applies to the draft. The
+// lock keeps the wizard on the step that asked, unless a config reload sent it
+// back to choose its profile or target again.
+func (w *NewWizard) finishProjectCreation() bool {
+	if !w.bundleCreationInFlight {
+		return false
+	}
+	w.bundleCreationInFlight = false
+	return w.step != WizardStepProfile && w.step != WizardStepTarget
+}
+
 // HandleStepEvent: the bundle creator and the project directory are all
 // text field, so they consume every event the form did not: no shortcut key
 // may edit a field while a footer button owns focus.

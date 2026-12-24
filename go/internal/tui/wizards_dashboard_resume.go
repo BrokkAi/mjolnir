@@ -182,6 +182,18 @@ func (d *DashboardState) startMovePreparation(wizard *ResumeWizard) DashboardAct
 	return action
 }
 
+// requestedMounts is the directory list a Resume or Move asks for. It is nil
+// where the target takes none: the daemon then drops the session's own and
+// says so in the conversation.
+func (d *DashboardState) requestedMounts(wizard *ResumeWizard) *[]core.AdditionalMount {
+	sent, leftOut := d.launchMounts(wizard)
+	if len(leftOut) != 0 {
+		return nil
+	}
+	mounts := append([]core.AdditionalMount{}, sent...)
+	return &mounts
+}
+
 func (w *ResumeWizard) moveSelection(d *DashboardState) core.MoveSelection {
 	if w.destinationLocked() {
 		selection := w.retry.Selection
@@ -191,14 +203,12 @@ func (w *ResumeWizard) moveSelection(d *DashboardState) core.MoveSelection {
 		return selection
 	}
 	profile, target := w.destinationProfile(), w.TargetID(d)
-	sent, _ := d.launchMounts(w)
-	mounts := append([]core.AdditionalMount{}, sent...)
 	selection := core.MoveSelection{
 		SessionID:          w.sessionID,
 		ProfileID:          &profile,
 		TargetTemplateID:   &target,
 		Subagents:          w.subagentChange(d),
-		AdditionalMounts:   &mounts,
+		AdditionalMounts:   d.requestedMounts(w),
 		ResourceAllocation: w.resourceAllocation,
 	}
 	if !d.state.Get().MoveKeepsTarget(w.sessionID) {
@@ -330,7 +340,7 @@ func (d *DashboardState) preflightResumeSessionAction(wizard *ResumeWizard) Dash
 		SessionID:          wizard.sessionID,
 		ProfileID:          profileID,
 		TargetTemplateID:   targetTemplateID,
-		AdditionalMounts:   slices.Clone(mounts),
+		AdditionalMounts:   d.requestedMounts(wizard),
 		ResourceAllocation: wizard.resourceAllocation,
 		DiscardQueue:       wizard.discardQueue,
 	}

@@ -979,7 +979,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			SessionID:          operation.Selection.SessionID,
 			ProfileID:          operation.SourceProfileID,
 			TargetTemplateID:   operation.SourceTargetTemplateID,
-			AdditionalMounts:   operation.SourceAdditionalMounts,
+			AdditionalMounts:   &operation.SourceAdditionalMounts,
 			ResourceAllocation: operation.SourceResourceAllocation,
 			DiscardQueue:       true,
 		})
@@ -1458,13 +1458,12 @@ func startSessionLaunchWithRepositoryPreflight(c *dashboardContext, action tui.D
 		// request began, even if another tab is selected later.
 		request := c.beginLifecycleOperation(launch.SessionID, tui.SessionOperationKindResuming)
 		c.dashboard.SetResumeDestination(launch.SessionID, launch.ProfileID, launch.TargetTemplateID)
-		additionalMounts := launch.AdditionalMounts
 		resume := client.ResumeSessionRequest{
 			SessionID:           launch.SessionID,
 			WorkspaceID:         launch.WorkspaceID,
 			ProfileID:           launch.ProfileID,
 			TargetTemplateID:    launch.TargetTemplateID,
-			AdditionalMounts:    &additionalMounts,
+			AdditionalMounts:    launch.AdditionalMounts,
 			ResourceAllocation:  launch.ResourceAllocation,
 			DiscardQueue:        launch.DiscardQueue,
 			RepositoryPreflight: repositoryPreflight,

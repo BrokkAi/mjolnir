@@ -922,13 +922,9 @@ func (d *DashboardState) reconcileWizardConfig(before wizardChoices) {
 	d.observeMoveWizardReturn()
 	d.reconcileNewWizard()
 	d.returnToRedefinedTarget(before)
-	// The step left behind may have been editing a directory, or waiting for a
-	// path check or a new project. Their answers no longer move the wizard on;
-	// a project that gets created is saved for the next choice.
+	// The step left behind may have been editing a directory or waiting for a
+	// path check, whose answer no longer applies.
 	if wizard := d.openWizard(); wizard != nil && wizard.Step() != before.step {
-		if creating, ok := wizard.(*NewWizard); ok {
-			creating.bundleCreationInFlight = false
-		}
 		closeMountEditor(wizard)
 		wizard.FormMut().SetSubmissionPending(false)
 		wizard.FormMut().Focus(stepInitial(wizard.Step()))

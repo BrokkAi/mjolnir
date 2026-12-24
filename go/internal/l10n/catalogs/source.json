@@ -19073,6 +19073,11 @@
         "internal/tui/stopped_subagents.go"
       ]
     },
+    "This target cannot attach directories. The session loses these: %s": {
+      "in": [
+        "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
     "This target cannot attach directories. The session starts without these: %s": {
       "in": [
         "internal/tui/wizards_dashboard_new_session.go"

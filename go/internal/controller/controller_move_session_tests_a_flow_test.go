@@ -195,9 +195,17 @@ func TestBareDestinationExplicitSizingStillRefuses(t *testing.T) {
 	}
 }
 
-// The Move wizard and the daemon have to agree on what a bare target takes: an
-// empty directory list, where one that names the session's own is refused.
-func TestMoveOntoABareTargetTakesAnEmptyDirectoryList(t *testing.T) {
+type noticeRecorder struct {
+	core.ProcessExecutor
+	notices []string
+}
+
+func (r *noticeRecorder) NotifyNotice(notice string) { r.notices = append(r.notices, notice) }
+
+// The Move wizard and the daemon have to agree on what a bare target takes. A
+// list that names the session's directories is refused; without a list the
+// daemon drops them and says so.
+func TestMoveOntoABareTargetDropsDirectoriesOnlyWithoutAList(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	if !taInChild(t, "MJ_BARE_NO_MOUNTS_CHILD", core.TestWorkerExecutable()) {
 		return
@@ -224,7 +232,8 @@ func TestMoveOntoABareTargetTakesAnEmptyDirectoryList(t *testing.T) {
 	controller.State.Sessions.Insert(session.ID, session)
 	catalog := profilecatalog.NewProfileCatalogWithProbe(profilecatalog.CountingProbe(new(atomic.Int64)))
 	bare := "bare"
-	prepare := func(mounts *[]core.AdditionalMount) error {
+	executor := &noticeRecorder{}
+	prepare := func(mounts *[]core.AdditionalMount) (core.MovePreparation, error) {
 		selection := core.MoveSelection{
 			SessionID:               session.ID,
 			TargetTemplateID:        &bare,
@@ -232,14 +241,20 @@ func TestMoveOntoABareTargetTakesAnEmptyDirectoryList(t *testing.T) {
 			AdditionalMounts:        mounts,
 			SkipKeepPaths:           []string{},
 		}
-		_, err := controller.PrepareMoveSessionControlled(context.Background(), catalog, selection, core.ProcessExecutor{}, nil)
-		return err
+		return controller.PrepareMoveSessionControlled(context.Background(), catalog, selection, executor, nil)
 	}
-	if err := prepare(&session.AdditionalMounts); err == nil || !strings.Contains(alternateErrorText(err), "attached resources are unsupported") {
+	if _, err := prepare(&session.AdditionalMounts); err == nil || !strings.Contains(alternateErrorText(err), "attached resources are unsupported") {
 		t.Fatalf("a list with a directory: %v", err)
 	}
-	if err := prepare(&[]core.AdditionalMount{}); err != nil {
-		t.Fatalf("an empty list: %s", alternateErrorText(err))
+	preparation, err := prepare(nil)
+	if err != nil {
+		t.Fatalf("without a list: %s", alternateErrorText(err))
+	}
+	if mounts := preparation.Selection.AdditionalMounts; mounts == nil || len(*mounts) != 0 {
+		t.Fatalf("the prepared Move keeps %v", mounts)
+	}
+	if len(executor.notices) != 1 || !strings.Contains(executor.notices[0], dir) {
+		t.Fatalf("notices %q do not name %s", executor.notices, dir)
 	}
 }
 

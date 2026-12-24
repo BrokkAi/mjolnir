@@ -288,7 +288,7 @@ func wzDebug(action DashboardAction) string {
 	case DashboardActionResumeSession:
 		return fmt.Sprintf("ResumeSession { workspace_id: %s, session_id: %s, profile_id: %s, target_template_id: %s, additional_mounts: %s, resource_allocation: %s, discard_queue: %t }",
 			wzDebugString(action.WorkspaceID), wzDebugString(action.SessionID), wzDebugString(action.ProfileID),
-			wzDebugString(action.TargetTemplateID), wzDebugMounts(action.AdditionalMounts),
+			wzDebugString(action.TargetTemplateID), wzDebugOption(action.AdditionalMounts, wzDebugMounts),
 			wzDebugAllocation(action.ResourceAllocation), action.DiscardQueue)
 	case DashboardActionCreateSession:
 		return fmt.Sprintf("CreateSession { remember_container_size: %t, create_managed_worktree: %s, subagents: %s, oracle_choice: %s, review: %s, workspace_id: %s, profile_id: %s, provider: %s, bundle_id: %s, project_directory: %s, target_template_id: %s, additional_mounts: %s, resource_allocation: %s, carried: CarriedLaunchSettings { no_project_memory: %t, no_github_events: %t, no_github_credentials: %t, note: %s } }",
@@ -3051,7 +3051,7 @@ func wzResumeLaunchFixture() DashboardActionResumeSession {
 		SessionID:        "session-1",
 		ProfileID:        "codex-1",
 		TargetTemplateID: "podman",
-		AdditionalMounts: []core.AdditionalMount{},
+		AdditionalMounts: &[]core.AdditionalMount{},
 		DiscardQueue:     false,
 	}
 }
@@ -3669,14 +3669,19 @@ func TestARedefinedTargetReturnsTheWizardToItsTargetStep(t *testing.T) {
 		}
 	}
 
-	// A project being created was for the old target too. Its answer neither
-	// moves the wizard on nor keeps it locked.
+	// A project being created was for the old target too. The wizard stays
+	// locked until its answer, so no second creation can take it for its own,
+	// and the answer unlocks the wizard without moving it on.
 	for _, step := range []WizardStep{WizardStepNewBundle, WizardStepProjectDirectory} {
 		dashboard := attachedWizards(t, configuration(containerTarget("alpha", "image")))["new session"]
 		wizard := newWizard(dashboard)
 		wizard.step, wizard.bundleCreationInFlight = step, true
 		reloaded := configuration(containerTarget("beta", "image"))
 		reload(dashboard, reloaded.Targets["podman"])
+		readyKey(dashboard, key(tea.KeyEnter))
+		if wizard := newWizard(dashboard); wizard.step != WizardStepTarget || !wizard.InputLocked() {
+			t.Fatalf("before the project's answer: step %v, locked %t", wizard.step, wizard.InputLocked())
+		}
 		if step == WizardStepNewBundle {
 			dashboard.ApplyCreatedBundle(reloaded, "hel")
 		} else {
@@ -3723,8 +3728,8 @@ func TestARestoreIsReviewedAgainWhenItsOnlyTargetBecomesBare(t *testing.T) {
 }
 
 // A container session with attached directories can go to a bare target, which
-// takes none. Resume and Move leave them out and say which, instead of sending
-// what the daemon refuses.
+// takes none. Resume and Move say which are lost and send no list, which the
+// daemon settles, instead of one it refuses.
 func TestResumeAndMoveOntoABareTargetLeaveDirectoriesOut(t *testing.T) {
 	configuration := config()
 	configuration.Targets["bare"] = core.TargetTemplateLocalBare{}
@@ -3751,16 +3756,12 @@ func TestResumeAndMoveOntoABareTargetLeaveDirectoriesOut(t *testing.T) {
 			}
 			warned := func() bool {
 				text := strings.Join(strings.Fields(strings.ReplaceAll(strings.Join(capturedDrawn(dashboard, 160, 40), " "), "│", " ")), " ")
-				return strings.Contains(text, "The session starts without these: /opt/cache")
+				return strings.Contains(text, "The session loses these: /opt/cache")
 			}
-			sent := func(action DashboardAction) []core.AdditionalMount {
+			sent := func(action DashboardAction) *[]core.AdditionalMount {
 				t.Helper()
 				if name == "move" {
-					move, ok := action.(DashboardActionMoveSession)
-					if !ok || move.AdditionalMounts == nil {
-						t.Fatalf("move %s", wzDebug(action))
-					}
-					return *move.AdditionalMounts
+					return action.(DashboardActionMoveSession).AdditionalMounts
 				}
 				resumeWizard(dashboard).form.Focus(WizardControlSubmit)
 				action = readyKey(dashboard, key(tea.KeyEnter))
@@ -3771,14 +3772,14 @@ func TestResumeAndMoveOntoABareTargetLeaveDirectoriesOut(t *testing.T) {
 			if !warned() {
 				t.Fatal("the review does not name the directory left out")
 			}
-			if mounts := sent(prepare); len(mounts) != 0 {
-				t.Fatalf("sent %v to a bare target", mounts)
+			if mounts := sent(prepare); mounts != nil {
+				t.Fatalf("sent %v to a bare target", *mounts)
 			}
 			prepare = choose("podman")
 			if warned() {
 				t.Fatal("the review still warns on a container target")
 			}
-			if mounts := sent(prepare); !wzEqual(mounts, []core.AdditionalMount{cacheMount()}) {
+			if mounts := sent(prepare); mounts == nil || !wzEqual(*mounts, []core.AdditionalMount{cacheMount()}) {
 				t.Fatalf("sent %v to a container target", mounts)
 			}
 		})

@@ -229,7 +229,7 @@ func (d *DashboardState) beginResumeInWorkspace(sessionID string, workspaceID st
 			WorkspaceID:        session.WorkspaceID,
 			ProfileID:          session.LastProfile,
 			TargetTemplateID:   session.TargetTemplateID,
-			AdditionalMounts:   session.AdditionalMounts,
+			AdditionalMounts:   &session.AdditionalMounts,
 			ResourceAllocation: session.ResourceAllocation,
 			DiscardQueue:       false,
 		}

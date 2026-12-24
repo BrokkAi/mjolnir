@@ -474,7 +474,11 @@ func (d *DashboardState) leftOutMountsWarning(wizard WizardDraft) string {
 	for index, mount := range leftOut {
 		sources[index] = mount.Source
 	}
-	return l10n.F("This target cannot attach directories. The session starts without these: %s", strings.Join(sources, ", "))
+	if wizard.StartsNewSession() {
+		return l10n.F("This target cannot attach directories. The session starts without these: %s", strings.Join(sources, ", "))
+	}
+	// An existing session has them on its record, which does not keep them.
+	return l10n.F("This target cannot attach directories. The session loses these: %s", strings.Join(sources, ", "))
 }
 
 func (d *DashboardState) createSessionActionWithoutClosing(wizard *NewWizard) DashboardAction {
@@ -680,10 +684,9 @@ func (d *DashboardState) ApplyCreatedBundle(config core.Config, bundleID string)
 		return DashboardActionNone{}
 	}
 	wizard := mode.NewWizard
-	if !wizard.bundleCreationInFlight {
+	if !wizard.finishProjectCreation() {
 		return DashboardActionNone{}
 	}
-	wizard.bundleCreationInFlight = false
 	index := slices.Index(bundleIDsByRecentCreation(d.config.Get(), d.launchRecency), bundleID)
 	if index < 0 {
 		d.notices.Set(l10n.F("Selected project %q was not found.", bundleID))
@@ -752,8 +755,7 @@ func (d *DashboardState) FailBundleRemoval(reason string) {
 // create failed. The draft remains untouched so the user can correct and
 // retry it.
 func (d *DashboardState) FailBundleCreation(reason string) {
-	if mode, ok := d.mode.(ModeNew); ok && mode.bundleCreationInFlight {
-		mode.bundleCreationInFlight = false
+	if mode, ok := d.mode.(ModeNew); ok && mode.finishProjectCreation() {
 		message := reason
 		mode.projectPicker.creationError = &message
 	}

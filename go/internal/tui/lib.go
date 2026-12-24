@@ -501,11 +501,13 @@ type DashboardActionResumeSession struct {
 	// WorkspaceID is the workspace selected when resume was submitted.
 	// Nested mount and repository preflight actions carry this launch
 	// unchanged.
-	WorkspaceID        string
-	SessionID          string
-	ProfileID          string
-	TargetTemplateID   string
-	AdditionalMounts   []core.AdditionalMount
+	WorkspaceID      string
+	SessionID        string
+	ProfileID        string
+	TargetTemplateID string
+	// AdditionalMounts is nil to leave the session's own directories to the
+	// daemon, which drops them where the target takes none.
+	AdditionalMounts   *[]core.AdditionalMount
 	ResourceAllocation core.SessionResourceAllocation
 	DiscardQueue       bool
 }

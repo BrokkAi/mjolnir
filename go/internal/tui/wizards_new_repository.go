@@ -118,9 +118,8 @@ func (d *DashboardState) submitNewRepository(wizard *NewWizard, useExisting bool
 // repository was cloned into. TakePrerequisiteCheck then checks it like any
 // other project directory.
 func (d *DashboardState) ApplyCreatedProjectDirectory(directory string) {
-	if mode, ok := d.mode.(ModeNew); ok && mode.bundleCreationInFlight && mode.step == WizardStepProjectDirectory {
+	if mode, ok := d.mode.(ModeNew); ok && mode.finishProjectCreation() {
 		wizard := mode.NewWizard
-		wizard.bundleCreationInFlight = false
 		wizard.newRepository.enabled = false
 		wizard.projectDirectory.SetValue(directory)
 		d.invalidateNewRemotePreflight(wizard)
@@ -138,8 +137,7 @@ func (d *DashboardState) ApplyCreatedProjectDirectory(directory string) {
 // FailProjectCreation reopens the draft after its project could not be
 // created. exists says that the repository is on GitHub all the same.
 func (d *DashboardState) FailProjectCreation(reason string, exists bool) {
-	if mode, ok := d.mode.(ModeNew); ok && mode.bundleCreationInFlight {
-		mode.bundleCreationInFlight = false
+	if mode, ok := d.mode.(ModeNew); ok && mode.finishProjectCreation() {
 		mode.newRepository.exists = exists
 		mode.refuseNewRepository(reason)
 		if exists {
