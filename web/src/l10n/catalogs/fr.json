@@ -649,6 +649,7 @@
     "Could not download the Mjolnir installer (HTTP %d from %s).": "Impossible de télécharger le programme d'installation de Mjolnir (HTTP %d depuis %s).",
     "Could not download the Mjolnir installer: %s": "Impossible de télécharger le programme d'installation de Mjolnir : %s",
     "Could not end AFK: %s": "Impossible de mettre fin à l'absence : %s",
+    "Could not end the shell: %s": "Impossible de fermer le shell : %s",
     "Could not go AFK: %s": "Impossible de s'absenter : %s",
     "Could not initialize desktop notifications: %s": "Impossible d’initialiser les notifications de bureau : %s",
     "Could not install the Mjolnir update: %s": "Impossible d'installer la mise à jour de Mjolnir : %s",
