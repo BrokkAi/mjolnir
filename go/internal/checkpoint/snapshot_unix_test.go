@@ -484,7 +484,10 @@ func TestALinkReplacesATrackedDirectoryInALiveCapture(t *testing.T) {
 				} else if _, err := os.Lstat(filepath.Join(restored, "foo")); !os.IsNotExist(err) {
 					t.Fatalf("foo was restored (%v)", err)
 				}
-				requireSameFile(t, r.checkout, restored, "target/bar")
+				want := checkedOut(t, restored, "target/bar", archiveReadFile(t, filepath.Join(r.checkout, "target/bar")))
+				if got := string(archiveReadFile(t, filepath.Join(restored, "target/bar"))); got != want {
+					t.Fatalf("restored target/bar %q, want %q", got, want)
+				}
 			})
 		}
 	}
