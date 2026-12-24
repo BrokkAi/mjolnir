@@ -24,6 +24,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstore"
 )
 
 // reapChild kills and reaps a child still running when the test ends.
@@ -518,10 +519,32 @@ func TestWindowsHarnessReadsTheAccountsMiseDirectories(t *testing.T) {
 			staged := filepath.Join(root, "staged")
 			home := filepath.Join(staged, "opencode")
 			workerRoot := filepath.Join(root, "worker")
+			store := filepath.Join(root, "worker-binaries")
 			for _, directory := range []string{home, workerRoot} {
 				if err := os.MkdirAll(directory, 0o777); err != nil {
 					t.Fatal(err)
 				}
+			}
+			// Windows launcher-preparation hashes hel.exe in workerRoot and
+			// links session launchers from windows_worker_store.
+			workerImage, err := os.ReadFile(workerExecutable)
+			if err != nil {
+				t.Fatal(err)
+			}
+			hel := filepath.Join(workerRoot, "hel.exe")
+			if err := os.WriteFile(hel, workerImage, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			digest, err := workerstore.WindowsFileDigest(hel)
+			if err != nil {
+				t.Fatal(err)
+			}
+			storeEntry := filepath.Join(store, digest, "hel.exe")
+			if err := os.MkdirAll(filepath.Dir(storeEntry), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Link(hel, storeEntry); err != nil {
+				t.Fatal(err)
 			}
 			seen := filepath.Join(root, "seen")
 			bridge := filepath.Join(root, "bridge.cmd")
@@ -538,9 +561,11 @@ func TestWindowsHarnessReadsTheAccountsMiseDirectories(t *testing.T) {
 				"environment": map[string]any{
 					"XDG_CONFIG_HOME": staged, "XDG_DATA_HOME": filepath.Join(home, ".data"),
 				},
-				"target_environment": test.target,
-				"cwd":                root, "execution_policy": "configured_approvals",
-				"harness_home": home,
+				"target_environment":   test.target,
+				"cwd":                  root,
+				"execution_policy":     "configured_approvals",
+				"harness_home":         home,
+				"windows_worker_store": store,
 			})
 			command := exec.Command(workerExecutable, publishTestLaunch(t, workerRoot, config)...)
 			var diagnostics bytes.Buffer

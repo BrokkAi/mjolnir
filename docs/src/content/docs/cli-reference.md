@@ -731,11 +731,14 @@ and `warning` (omitted when there is none). When the session resumes, its agent
 is told which sub-agents were stopped. `mj interrupt-turn` interrupts only the
 current turn and keeps the session available for another prompt. `mj restart
 --session <id>` restarts the session's agent harness in place without moving or
-rebuilding its checkout.
+rebuilding its checkout. A suspended session has no running agent; use
+`mj resume` for it.
 
 `mj purge-untracked` rewrites legacy (pre-origin-delta) checkpoints of stopped
 sessions to replace stored untracked-file payloads with empty archives while
-keeping tracked Git history and transcript state intact. Select one session with
+keeping tracked Git history and transcript state intact. A file removed with
+`git rm --cached` but left on disk counts as untracked, as it does in Git, so
+the purge deletes its stored copy too. Select one session with
 `--session <id>` or every stopped session with `--all`; pass `--dry-run` to
 estimate reclaimed on-disk bytes without modifying archives. Sessions that are
 running, already use origin-delta format, or whose archive is referenced by

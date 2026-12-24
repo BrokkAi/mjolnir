@@ -61,6 +61,10 @@ type lifecycleStart struct {
 	holdsThroughDrain bool
 	// Durable failure settlement must wait behind a person's queued action.
 	queueAutomatic bool
+	// A Restart becomes a wake when the session is parked, which has no worker
+	// to replace, and joins a wake that is running (#2340). The admission
+	// decides, under the owner lock, so that no park or wake can come between.
+	wakesParked bool
 }
 
 // automatic and holdingThroughDrain take Rust's `self` by value: they return
@@ -444,6 +448,28 @@ func (r *RuntimeState) admitLifecycleModeInner(ctx context.Context, sessionID st
 				active := owner.lifecycle[sessionID]
 				if !first || owner.inputRouting[sessionID] > 0 || (active != nil && active.isRunning()) {
 					return admissionStep{}, &idleAutoSuspendDeferred{}
+				}
+			}
+			if start.wakesParked {
+				active := owner.lifecycle[sessionID]
+				running := active != nil && active.isRunning()
+				joins := running && active.kind == lifecycleKindUnpark && active.isJoinable()
+				durable, known := durableSessionState(owner.controller(), sessionID)
+				starts := !running && first && known && durable == core.SessionStateParked
+				if starts {
+					// The wake prepares its target before it holds the session.
+					if err := refuseRestartDuringMove(sessionID); err != nil {
+						return admissionStep{}, err
+					}
+				}
+				if joins || starts {
+					// Automatic, as every wake is: a person's close cancels it.
+					started, err := r.admitLifecycleLocked(owner, sessionID, lifecycleKindUnpark, lifecycleStart{
+						origin:  core.LifecycleOriginAutomatic,
+						control: start.control,
+						phase:   lifecyclePhaseExecuting{},
+					}, lifecycleAdmissionOptions{mode: admissionModeReplay}, unparkWork)
+					return admissionStep{admitted: true, started: started}, err
 				}
 			}
 			childClose := kind == lifecycleKindSuspend && owner.controller().State.Subagents.ContainsKey(sessionID)
@@ -845,7 +871,12 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 	cancelled := operationControl.Cancelled
 	resultTx, resultRx := async.NewWatch[*lifecycleResult](nil)
 	immediateAcceptance := acceptance == nil
-	if acceptance == nil {
+	var wakeAccepted *async.WatchSender[*async.Result[struct{}]]
+	switch {
+	case acceptance != nil:
+	case kind == lifecycleKindUnpark:
+		wakeAccepted, acceptance = async.NewWatch[*async.Result[struct{}]](nil)
+	default:
 		acceptanceTx, acceptanceRx := async.NewWatch(&async.Result[struct{}]{})
 		// Its sender is gone: the acceptance can never change.
 		acceptanceTx.Close()
@@ -894,6 +925,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 		moveGuard:         moveGuard,
 		result:            resultRx.Clone(),
 		acceptance:        acceptance.Clone(),
+		wakeAccepted:      wakeAccepted,
 	}
 	r.wakeMailboxSessionLocked(lifecycleOwner, sessionID)
 	r.publishRevision()
@@ -1296,8 +1328,10 @@ func (t *lifecycleTask) run() {
 		if !ok {
 			return true
 		}
+		// Input can be waiting on a wake without a receipt, so the
+		// conversation hears of every failed one.
 		accepted := active.acceptance.Borrow()
-		return accepted != nil && accepted.Err == nil
+		return kind == lifecycleKindUnpark || accepted != nil && accepted.Err == nil
 	})
 	if failed && !handedOff && lifecycleWasAccepted {
 		switch kind {
@@ -1472,6 +1506,9 @@ func (t *lifecycleTask) run() {
 		foregroundHold.Release()
 		published := result
 		t.resultTx.SendReplace(&published)
+		if active := owner.lifecycle[sessionID]; active != nil && active.wakeAccepted != nil {
+			active.wakeAccepted.Close()
+		}
 		return struct{}{}
 	})
 	state.publishRevision()
@@ -1842,6 +1879,12 @@ func (r *RuntimeState) removeCompletedLifecycle(channel lifecycleWatch) {
 	withOwner(r, func(owner *runtimeStateOwner) struct{} {
 		for id, active := range owner.lifecycle {
 			if !active.result.SameChannel(channel) || active.isVisible() {
+				continue
+			}
+			// A Restart or Resume that joined this wake asks for its outcome
+			// in a request of its own. The next operation replaces a wake, and
+			// completeLifecycle bounds how many finished ones are kept.
+			if active.kind == lifecycleKindUnpark {
 				continue
 			}
 			if completed, ok := active.phase.(lifecyclePhaseCompleted); ok && active.restartIntent != nil && completed.value.Err != nil {

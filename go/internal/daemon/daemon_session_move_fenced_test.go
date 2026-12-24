@@ -1114,6 +1114,19 @@ func TestDormantCancelStartsRecoveryAndReportsDispatchCompletion(t *testing.T) {
 		fencedSaveFencedMove(t, core.MovePhaseRestoring, false)
 		state, _, _ := fencedFailingRuntime(t)
 		id := core.LatchRelaySession
+		// A finished wake is kept for its outcome. It is not an operation that
+		// a cancel can find instead of the Move.
+		wake, err := state.startOrJoinLifecycle(t.Context(), id, lifecycleKindUnpark, func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
+			return daemonLifecycleResultDone{}, nil
+		})
+		fencedMustNoError(t, "start the wake", err)
+		defer wake.Close()
+		_, err = runtimeStateWaitLifecycleResult(t.Context(), wake)
+		fencedMustNoError(t, "finish the wake", err)
+		state.removeCompletedLifecycle(wake)
+		if kind, kept := activeLifecycleKind(state, id); !kept || kind != lifecycleKindUnpark {
+			t.Fatalf("the finished wake was not kept: %v, %v", kind, kept)
+		}
 		outcome, err := state.cancelLifecycleOrDormantMove(t.Context(), id)
 		fencedMustNoError(t, "cancel the dormant Move", err)
 		if outcome != cancelLifecycleOutcomeStartedDormantCancel {

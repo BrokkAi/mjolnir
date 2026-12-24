@@ -82,15 +82,15 @@ func (o Operations) ListWindowsWorkerOwnershipMarkers(executor core.CommandExecu
 	return markers, nil
 }
 
-// ReadWindowsWorkerOwnership reads a worker root's ownership.json through the
-// pinned read-only helper.
+// ReadWindowsWorkerOwnership reads a worker root's ownership.json, followed by
+// its peer.json when there is one, through the pinned read-only helper.
 func (o Operations) ReadWindowsWorkerOwnership(executor core.CommandExecutor, workerRoot string) ([]byte, error) {
 	windows, ok := WindowsTargetOf(o.locator)
 	if !ok {
 		return nil, errors.New("reading worker ownership requires a Windows target")
 	}
 	if windows.Local() {
-		return os.ReadFile(filepath.Join(workerRoot, "ownership.json"))
+		return core.WorkerRecoveryRecords(workerRoot)
 	}
 	output, err := o.stager.RunWindowsStoreOperation(executor, o.locator, []string{
 		"windows-probe", "--root", core.TextForSSH(core.SshHostOsWindows, workerRoot), "--mode", "ownership",
