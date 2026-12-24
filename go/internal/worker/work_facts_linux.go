@@ -28,6 +28,7 @@ import (
 type workFactsStat struct {
 	zombie     bool
 	ppid       uint32
+	pgid       uint32
 	startTicks uint64
 }
 
@@ -37,8 +38,9 @@ func parseStat(text string) (workFactsStat, bool) {
 		return workFactsStat{}, false
 	}
 	fields := strings.Fields(text[cut+1:])
-	// State is field 3 of the file and so index 0 here; ppid is field 4 and
-	// the start time, in clock ticks since boot, is field 22.
+	// State is field 3 of the file and so index 0 here; ppid is field 4, the
+	// process group field 5 and the start time, in clock ticks since boot,
+	// field 22.
 	if len(fields) < 20 {
 		return workFactsStat{}, false
 	}
@@ -46,11 +48,15 @@ func parseStat(text string) (workFactsStat, bool) {
 	if err != nil {
 		return workFactsStat{}, false
 	}
+	pgid, err := strconv.ParseUint(fields[2], 10, 32)
+	if err != nil {
+		return workFactsStat{}, false
+	}
 	start, err := strconv.ParseUint(fields[19], 10, 64)
 	if err != nil {
 		return workFactsStat{}, false
 	}
-	return workFactsStat{zombie: strings.HasPrefix(fields[0], "Z"), ppid: uint32(ppid), startTicks: start}, true
+	return workFactsStat{zombie: strings.HasPrefix(fields[0], "Z"), ppid: uint32(ppid), pgid: uint32(pgid), startTicks: start}, true
 }
 
 // workFactsAtClockTick is AT_CLKTCK, the auxiliary vector entry the kernel passes
@@ -169,6 +175,7 @@ func readTable(sessionID string) (ProcessTable, error) {
 		rows = append(rows, ProcRow{
 			Pid:    uint32(pid),
 			Ppid:   stat.ppid,
+			Pgid:   stat.pgid,
 			AgeMs:  max(core.SaturatingSubInt64(uptime, startMs), 0),
 			Zombie: stat.zombie,
 			Marker: sessionMarker(uint32(pid), wanted),
