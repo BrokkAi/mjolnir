@@ -134,17 +134,13 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 	finish := func(phase core.Ec2HostReplacementPhase, msg string) (core.Ec2HostReplacementRecord, bool, error) {
 		park := pre && phase == core.Ec2ReplacementPhasePaused
 		updated, changed, err := cas(func(next *core.Ec2HostReplacementRecord) {
-			targetPhase := phase
-			if pre && phase == core.Ec2ReplacementPhaseCancelled && len(next.SessionsToResume) == 0 && (d.confirmedDuringProvision == nil || !d.confirmedDuringProvision.Load()) {
-				targetPhase = core.Ec2ReplacementPhasePreprovisionAborted
-			}
 			if park {
 				disp := core.Ec2AttemptDispositionPreprovisionPaused
 				next.CurrentAttemptDisposition = &disp
-			} else if targetPhase == core.Ec2ReplacementPhasePaused {
+			} else if phase == core.Ec2ReplacementPhasePaused {
 				next.PauseAfterFencing()
 			} else {
-				next.Phase = targetPhase
+				next.Phase = phase
 			}
 			if msg != "" {
 				next.LastError = &msg
@@ -222,6 +218,9 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 			}
 			if !matches {
 				lock.Drop()
+				if pre {
+					return row, true, nil
+				}
 				return finish(core.Ec2ReplacementPhaseCancelled, "")
 			}
 			step := core.Ec2ProvisionStepDecision(decisionInput())
@@ -349,8 +348,8 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 		standby := disp == core.Ec2AttemptReady || deferred
 		if rec.DestroyRequested || rec.InstanceTerminated && !standby || !matches {
 			if pre {
-				defer lock.Drop()
-				return d.commitPreprovisionLocked(ctx, r, d.cloudFactory(ctx, row), row, core.Ec2ReplacementPhasePreprovisionAborted, "", !matches, false)
+				lock.Drop()
+				return row, true, nil
 			}
 			if rec.State != controller.Ec2RecordStateActive && rec.State != controller.Ec2RecordStatePreparing {
 				lock.Drop()

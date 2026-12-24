@@ -78,7 +78,7 @@ func (s *ec2ReplacementService) runEc2ReplacementPreprovisionPhase(ctx context.C
 		if err != nil {
 			return row, false, err
 		}
-		confirmed = old.InstanceTerminated && old.ReplacementTombstone
+		confirmed = old.Operation != "" && old.InstanceTerminated && old.ReplacementTombstone
 		if matches && !confirmed {
 			// Check AWS once before launching or continuing speculative work so
 			// restart recovery after a zero-mirror fence notices confirmed loss
@@ -104,36 +104,35 @@ func (s *ec2ReplacementService) runEc2ReplacementPreprovisionPhase(ctx context.C
 				var wg sync.WaitGroup
 				wg.Go(func() { s.monitorSpotLoss(monitorCtx, row, old, signals, &observed) })
 				d.confirmedDuringProvision = &observed
-				next, cont, err := runEc2ReplacementProvisionPhase(ctx, s.state, row, d)
+				next, cont, provErr := runEc2ReplacementProvisionPhase(ctx, s.state, row, d)
 				stop()
 				unsubscribe()
 				wg.Wait()
-				if (!observed.Load() && !ec2PreprovisionFenced(next)) || ctx.Err() != nil || core.UpgradeIsDraining() {
-					return next, cont, err
+				d.confirmedDuringProvision = nil
+				if ctx.Err() != nil || core.UpgradeIsDraining() {
+					return next, false, provErr
 				}
-				if err != nil {
-					s.logError(ctx, row.TargetName, err)
+				reloaded, loadErr := store.LoadEc2HostReplacement(row.TargetName)
+				if loadErr != nil {
+					return row, false, loadErr
 				}
-				if next.ReplacementID != row.ReplacementID {
-					return next, cont, err
+				if reloaded != nil && reloaded.ReplacementID == row.ReplacementID {
+					row = *reloaded
+				} else if next.ReplacementID == row.ReplacementID {
+					row = next
 				}
-				if next.PausedBeforeFencing() {
-					updated, handled, recErr := s.recheckPausedStandby(ctx, next)
-					if recErr != nil {
-						return next, false, recErr
+				if row.Phase != core.Ec2ReplacementPhasePreprovisioning {
+					return row, false, provErr
+				}
+				confirmed = observed.Load() || ec2PreprovisionFenced(row)
+				if provErr != nil {
+					if !confirmed {
+						return row, false, provErr
 					}
-					return updated, handled && updated.Phase == core.Ec2ReplacementPhaseFencing, nil
+					s.logError(ctx, row.TargetName, provErr)
+				} else if !confirmed && !cont {
+					return row, false, nil
 				}
-				if next.Phase != row.Phase {
-					if next.Phase == core.Ec2ReplacementPhasePreprovisionAborted {
-						// Confirmation arrived after PreprovisionAborted committed and
-						// monitorSpotLoss already stopped the IMDS watcher.
-						s.wakes.wake(row.TargetName, true)
-					}
-					return next, cont, err
-				}
-				row = next
-				confirmed = true
 			}
 		}
 	}
@@ -148,17 +147,26 @@ func (s *ec2ReplacementService) runEc2ReplacementPreprovisionPhase(ctx context.C
 	if err != nil {
 		return row, false, err
 	}
+	confirmed = confirmed || ec2PreprovisionFenced(row) || (old.Operation != "" && old.InstanceTerminated && old.ReplacementTombstone)
+	standbyDestroyed := false
+	if op := ec2ReplacementAttempt(row); op != nil {
+		rec, exists, err := controller.LoadEc2Record(d.recordsRoot, *op)
+		if err != nil {
+			return row, false, err
+		}
+		standby := row.CurrentAttemptDisposition != nil && (*row.CurrentAttemptDisposition == core.Ec2AttemptReady || *row.CurrentAttemptDisposition == core.Ec2AttemptDispositionEipDeferred)
+		if exists && (rec.DestroyRequested || rec.State == controller.Ec2RecordStateCleanedUp || (rec.InstanceTerminated && !standby)) {
+			standbyDestroyed = true
+		}
+	}
 	cloud := d.cloudFactory(ctx, row)
 	now := d.nowFunc().UTC()
 	phase := core.Ec2ReplacementPhasePreprovisionAborted
 	msg := l10n.F("Stopped preparing a replacement for %s because its configuration changed.", row.TargetName)
-	if matches {
-		var verdict controller.SpotInterruptionVerdict = controller.ConfirmedSpot{}
-		if !confirmed && (!old.InstanceTerminated || !old.ReplacementTombstone) {
-			verdict, err = controller.ConfirmSpotInterruption(ctx, &old, cloud)
-			if err != nil {
-				return row, false, err
-			}
+	if !confirmed && matches {
+		verdict, err := controller.ConfirmSpotInterruption(ctx, &old, cloud)
+		if err != nil {
+			return row, false, err
 		}
 		started, err := time.Parse(time.RFC3339Nano, row.StartedAt)
 		if err != nil {
@@ -166,18 +174,12 @@ func (s *ec2ReplacementService) runEc2ReplacementPreprovisionPhase(ctx context.C
 		}
 		switch core.Ec2PreprovisionConfirmDecision(ec2PreprovisionStatus(verdict), now.Sub(started) >= s.cfg.preprovisionNoticeTimeout) {
 		case core.Ec2PreprovisionWait:
-			return row, false, nil
-		case core.Ec2PreprovisionFence:
-			if !old.InstanceTerminated || !old.ReplacementTombstone {
-				old.InstanceTerminated = true
-				old.ReplacementTombstone = true
-				if err := old.Save(d.recordsRoot); err != nil {
-					return row, false, err
-				}
+			if !standbyDestroyed {
+				return row, false, nil
 			}
-			s.state.markEc2OperationDead(filepath.Join(d.recordsRoot, row.OldOperation, "id_ed25519"), row.TargetName, row.OldOperation, "spot interruption confirmed")
-			phase = core.Ec2ReplacementPhaseFencing
 			msg = ""
+		case core.Ec2PreprovisionFence:
+			confirmed = true
 		case core.Ec2PreprovisionAbort:
 			msg = l10n.F("Stopped preparing a replacement for %s because AWS did not confirm the Spot interruption.", row.TargetName)
 			if auth, ok := verdict.(controller.AuthFailed); ok {
@@ -190,66 +192,73 @@ func (s *ec2ReplacementService) runEc2ReplacementPreprovisionPhase(ctx context.C
 			msg = l10n.F("Automatic replacement of %s stopped because AWS did not report a Spot termination.", row.TargetName)
 		}
 	}
-	return d.commitPreprovisionLocked(ctx, s.state, cloud, row, phase, msg, !matches, confirmed)
+	if confirmed {
+		if old.Operation != "" && (!old.InstanceTerminated || !old.ReplacementTombstone) {
+			old.InstanceTerminated = true
+			old.ReplacementTombstone = true
+			if err := old.Save(d.recordsRoot); err != nil {
+				return row, false, err
+			}
+		}
+		s.state.markEc2OperationDead(filepath.Join(d.recordsRoot, row.OldOperation, "id_ed25519"), row.TargetName, row.OldOperation, "spot interruption confirmed")
+		s.stopImdsWatcherForOperation(row.TargetName, row.OldOperation)
+		phase = core.Ec2ReplacementPhaseFencing
+		msg = ""
+	}
+	dropStandby := phase != core.Ec2ReplacementPhaseFencing || !matches || standbyDestroyed
+	return d.commitPreprovisionLocked(ctx, cloud, row, phase, msg, dropStandby)
 }
 
-// Both early cancellation during placement and a later false notice must
-// leave cleanup recoverable until the replacement row drops the attempt.
-func (d ec2ProvisionDeps) commitPreprovisionLocked(ctx context.Context, r *RuntimeState, cloud *controller.Ec2Cloud, row core.Ec2HostReplacementRecord, phase core.Ec2HostReplacementPhase, msg string, configChanged, confirmed bool) (core.Ec2HostReplacementRecord, bool, error) {
+// All phase exits out of pre-provisioning pass through this single locked commit
+// after monitorSpotLoss has stopped, leaving standby cleanup recoverable until
+// the replacement row drops the attempt.
+func (d ec2ProvisionDeps) commitPreprovisionLocked(ctx context.Context, cloud *controller.Ec2Cloud, row core.Ec2HostReplacementRecord, phase core.Ec2HostReplacementPhase, msg string, dropStandby bool) (core.Ec2HostReplacementRecord, bool, error) {
 	var cleanedDir string
-	var err error
-	if op := ec2ReplacementAttempt(row); op != nil && phase != core.Ec2ReplacementPhaseFencing {
+	cleaned := false
+	cleanupFailed := false
+	if op := ec2ReplacementAttempt(row); op != nil && dropStandby {
+		var err error
 		cleanedDir, err = d.cleanPreprovisionLocked(ctx, cloud, row, *op)
 		if err != nil {
 			if ec2ClaimEIPCancelled(ctx, err) {
 				return row, false, err
 			}
-			phase = core.Ec2ReplacementPhasePaused
+			cleanupFailed = true
 			detail := l10n.F("Replacement cleanup failed (%s). Check the replacement and run mj ec2 destroy %s --region %s", err.Error(), *op, row.Region)
 			if msg != "" {
 				msg += " " + detail
 			} else {
 				msg = detail
 			}
+			if phase != core.Ec2ReplacementPhaseFencing {
+				phase = core.Ec2ReplacementPhasePaused
+			}
+		} else {
+			cleaned = true
 		}
 	}
 	if ctx.Err() != nil {
 		return row, false, ctx.Err()
 	}
-	confirmedAbort := false
 	next, changed, err := store.UpdateEc2HostReplacementCAS(row.TargetName, row.ReplacementID, row.Phase, func(next *core.Ec2HostReplacementRecord) error {
-		hasConfirmed := confirmed || len(next.SessionsToResume) > 0 || d.confirmedDuringProvision != nil && d.confirmedDuringProvision.Load()
-		targetPhase := phase
-		if configChanged && hasConfirmed && targetPhase == core.Ec2ReplacementPhasePreprovisionAborted {
-			targetPhase = core.Ec2ReplacementPhaseCancelled
-		}
-		confirmedAbort = !configChanged && (targetPhase == core.Ec2ReplacementPhasePreprovisionAborted || targetPhase == core.Ec2ReplacementPhaseCancelled) && hasConfirmed
-		if !confirmedAbort {
-			next.Phase = targetPhase
-		}
+		next.Phase = phase
 		next.UpdatedAt = d.nowFunc().UTC().Format(time.RFC3339Nano)
-		if confirmedAbort {
-			next.CompletedNewOperation = nil
-			next.CurrentAttemptOperation = nil
-			next.CurrentAttemptDisposition = nil
-			next.LastError = nil
-		} else if targetPhase == core.Ec2ReplacementPhasePaused {
-			if configChanged && hasConfirmed {
-				next.PauseAfterFencing()
-			} else {
-				disp := core.Ec2AttemptDispositionPreprovisionPaused
-				next.CurrentAttemptDisposition = &disp
-			}
+		if phase == core.Ec2ReplacementPhasePaused || cleanupFailed {
+			disp := core.Ec2AttemptDispositionPreprovisionPaused
+			next.CurrentAttemptDisposition = &disp
 			next.LastError = &msg
-		} else if targetPhase == core.Ec2ReplacementPhasePreprovisionAborted || targetPhase == core.Ec2ReplacementPhaseCancelled {
+		} else if cleaned || phase == core.Ec2ReplacementPhasePreprovisionAborted || phase == core.Ec2ReplacementPhaseCancelled {
 			next.CompletedNewOperation = nil
 			next.CurrentAttemptOperation = nil
 			next.CurrentAttemptDisposition = nil
 			next.LastError = nil
+			if phase == core.Ec2ReplacementPhaseFencing {
+				next.CurrentAttemptIndex = 0
+			}
 		} else if next.CurrentAttemptDisposition == nil || *next.CurrentAttemptDisposition != core.Ec2AttemptDispositionPreprovisionPaused {
 			next.LastError = nil
 		}
-		if targetPhase == core.Ec2ReplacementPhaseFencing && ec2ReplacementAttempt(row) == nil {
+		if phase == core.Ec2ReplacementPhaseFencing && ec2ReplacementAttempt(row) == nil && next.CurrentAttemptIndex >= len(next.Placements) {
 			next.CurrentAttemptIndex = 0
 		}
 		return nil
@@ -259,12 +268,7 @@ func (d ec2ProvisionDeps) commitPreprovisionLocked(ctx context.Context, r *Runti
 			slog.Warn("EC2 standby tombstone removal failed, startup will retry", "path", cleanedDir, "error", err)
 		}
 	}
-	if changed && r != nil && next.Phase.IsTerminal() {
-		for _, c := range next.SessionsToResume {
-			r.wakeMailboxChildParent(c.SessionID)
-		}
-	}
-	if changed && !confirmedAbort && msg != "" && d.notify != nil {
+	if changed && msg != "" && d.notify != nil {
 		d.notify(msg)
 	}
 	return next, changed && next.Phase == core.Ec2ReplacementPhaseFencing, err
@@ -318,7 +322,7 @@ func (s *ec2ReplacementService) recheckPausedStandby(ctx context.Context, row co
 	}
 	defer lock.Drop()
 	old, matches, err := ec2ProvisionCheckOld(ec2ProvisionDeps{recordsRoot: d.recordsRoot, configPath: d.configPath}, row)
-	if err != nil || !matches {
+	if err != nil || (!matches && (old.Operation == "" || !old.InstanceTerminated || !old.ReplacementTombstone)) {
 		return row, false, err
 	}
 	if !old.InstanceTerminated || !old.ReplacementTombstone {
