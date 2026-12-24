@@ -3511,11 +3511,14 @@ func formatSuspendDryRun(preflight *core.SuspendPreflight) string {
 			line(l10n.F("    fix: %s", blocker.Remedy))
 		}
 	}
-	if len(preflight.Operations) > 0 {
+	if operations := preflight.OperationsToAbort(); len(operations) > 0 {
 		line(l10n.T("in-progress operations (would be aborted):"))
-		for _, operation := range preflight.Operations {
+		for _, operation := range operations {
 			fmt.Fprintf(&out, "  - %s (%s)\n", operation.DisplayName(), operation.Checkout.RepositoryID)
 		}
+	}
+	if notice, ok := preflight.DisplayOperationsLeftBehind(); ok {
+		line(notice)
 	}
 	if untracked := preflight.UntrackedDisplayPaths(); len(untracked) > 0 {
 		heading := l10n.T("would be lost (ignored files are never kept):")
