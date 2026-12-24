@@ -471,6 +471,7 @@ func TestSameHostFetchLeavesNamesTheDaemonMapsToTheDaemon(t *testing.T) {
 	for _, header := range []string{
 		`{"kind":"file","path":"/w/bad\ufffd","length":0,"encoded_path":"/w/bad%FF"}`,
 		`{"kind":"file","path":"/w/` + checkpoint.FetchComponentDigest("bad\xff") + `","length":0}`,
+		`{"kind":"file","path":"/w/MJ-FETCH-x/a","length":0}`,
 	} {
 		output := runSameHostScript(t, "printf '%s\\n' '"+header+"'", sameHostStore, scratch)
 		body, found, err := sameHostOutcome(core.CommandOutput{Status: output.Status.ExitCode(), Stdout: output.Stdout, Stderr: output.Stderr})

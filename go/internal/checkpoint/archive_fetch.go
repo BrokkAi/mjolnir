@@ -135,7 +135,12 @@ func (h *fetchedHeader) UnmarshalJSON(data []byte) error {
 // so equal filenames from different paths or sessions cannot overwrite each
 // other.
 func (p *FetchedPath) LocalPath(temp, session string) (string, error) {
-	return localFetchPath(p.Kind, p.Path, temp, session)
+	return localFetchPath(p.Kind, p.localSource(), temp, session)
+}
+
+// localSource is Path with the names its copy on this machine gets.
+func (p *FetchedPath) localSource() string {
+	return FetchComponents(p.Path, "/"+string(filepath.Separator))
 }
 
 // FetchedPathFromFile is Rust's FetchedPath::from_file. It takes ownership
@@ -180,11 +185,16 @@ func (p *FetchedPath) Close() error {
 }
 
 func (p *FetchedPath) Save(temp, session string) (SavedFetch, error) {
-	return FetchedPathStore(p.Kind, p.Path, temp, session, p.length, p.Reader())
+	saved, err := FetchedPathStore(p.Kind, p.localSource(), temp, session, p.length, p.Reader())
+	if err == nil {
+		saved.Source = p.Path
+	}
+	return saved, err
 }
 
 // FetchedPathStore stages on the destination filesystem and publishes only a
-// complete transfer. (Rust's FetchedPath::store.)
+// complete transfer. The copy keeps source's names as they are; see
+// FetchComponent. (Rust's FetchedPath::store.)
 func FetchedPathStore(kind FetchedKind, source, temp, session string, expected uint64, reader io.Reader) (SavedFetch, error) {
 	path, err := localFetchPath(kind, source, temp, session)
 	if err != nil {
@@ -362,12 +372,34 @@ const FetchDigestPrefix = "mj-fetch-"
 // source's path. A name that is not UTF-8 is replaced by its digest: macOS
 // refuses such a name, and the JSON that reports where the copy landed could
 // not say it. A name with the digests' prefix is replaced too, so it cannot
-// be another name's digest.
+// be another name's digest. Its letter case does not matter, because the
+// destination may ignore case.
+//
+// Mapping a digest again gives another name, so only the side that knows the
+// source's exact path maps it: FetchedPath.Save, or the daemon before it asks
+// a worker to store the copy. FetchedPathStore takes the names it is given.
 func FetchComponent(name string) string {
-	if utf8.ValidString(name) && !strings.HasPrefix(name, FetchDigestPrefix) {
+	reserved := len(name) >= len(FetchDigestPrefix) && strings.EqualFold(name[:len(FetchDigestPrefix)], FetchDigestPrefix)
+	if utf8.ValidString(name) && !reserved {
 		return name
 	}
 	return FetchComponentDigest(name)
+}
+
+// FetchComponents applies FetchComponent to each part of path between
+// separators.
+func FetchComponents(path, separators string) string {
+	var mapped strings.Builder
+	for {
+		end := strings.IndexAny(path, separators)
+		if end < 0 {
+			mapped.WriteString(FetchComponent(path))
+			return mapped.String()
+		}
+		mapped.WriteString(FetchComponent(path[:end]))
+		mapped.WriteByte(path[end])
+		path = path[end+1:]
+	}
 }
 
 func FetchComponentDigest(name string) string {
@@ -384,7 +416,7 @@ func localFetchPath(kind FetchedKind, source, temp, session string) (string, err
 	named := false
 	for _, component := range archivePathComponents(source) {
 		if component.kind == archiveComponentNormal {
-			local = filepath.Join(local, FetchComponent(component.text))
+			local = filepath.Join(local, component.text)
 			named = true
 		}
 	}
@@ -464,46 +496,53 @@ func resolveFetchPath(path string, roots []string, temp bool) (string, string, e
 	return resolved, strings.ToValidUTF8(resolved, "�"), nil
 }
 
-// refuseOutsideKeep accepts path only inside a `.mj/keep` directory that no
-// symlink replaces, from `.mj` down to path itself. Suspend deletes such a
-// link and not what it leads to, so its contents are not a preview of what
-// is lost.
-func refuseOutsideKeep(path string) error {
-	outside := SessionExportErrorRefused(fmt.Sprintf("%s is not in a .mj/keep directory", strings.ToValidUTF8(path, "�")))
-	// Cleaning would resolve a `..` without following the link before it.
+// refuseOutsideKeep accepts a path that resolved to itself from its first
+// `.mj/keep` down. A link there makes the two differ: Suspend deletes such a
+// link and not what it leads to, so its contents are not a preview of what is
+// lost. Links above `.mj` lead to the same keep directory.
+func refuseOutsideKeep(path, resolved string) error {
+	shown := strings.ToValidUTF8(path, "�")
+	outside := SessionExportErrorRefused(fmt.Sprintf("%s is not in a .mj/keep directory", shown))
+	// Cleaning would undo a link that a `..` follows.
 	if slices.Contains(core.PathComponents(path), "..") {
 		return outside
 	}
-	// A path with a trailing slash names what a link leads to, not the link.
-	path, err := filepath.Abs(path)
+	absolute, err := filepath.Abs(path)
 	if err != nil {
 		return SessionExportErrorFailed{fmt.Errorf("resolve %s: %w", path, err)}
 	}
-	for child := ""; ; path = filepath.Dir(path) {
-		name := filepath.Base(path)
-		info, err := os.Lstat(path)
-		if err == nil && checkpointIsSymlink(info) {
-			return SessionExportErrorRefused(fmt.Sprintf("%s is a symbolic link, not a keep directory", strings.ToValidUTF8(path, "�")))
+	checkout := ""
+	for at := absolute; filepath.Dir(at) != at; at = filepath.Dir(at) {
+		if parent := filepath.Dir(at); filepath.Base(at) == "keep" && filepath.Base(parent) == ".mj" {
+			checkout = filepath.Dir(parent)
 		}
-		if name == ".mj" && child == "keep" {
-			return nil
-		}
-		if filepath.Dir(path) == path {
-			return outside
-		}
-		child = name
 	}
+	if checkout == "" {
+		return outside
+	}
+	within, err := filepath.Rel(checkout, absolute)
+	if err != nil {
+		return SessionExportErrorFailed{fmt.Errorf("resolve %s: %w", path, err)}
+	}
+	canonical, err := core.Canonicalize(checkout)
+	if err != nil {
+		return SessionExportErrorFailed{fmt.Errorf("resolve %s: %w", checkout, err)}
+	}
+	if !core.PathEqual(resolved, filepath.Join(canonical, within)) {
+		return SessionExportErrorRefused(fmt.Sprintf("%s goes through a symbolic link, not a keep directory", shown))
+	}
+	return nil
 }
 
 func fetchSessionPath(path string, roots []string, temp bool, mode FetchMode, payload *os.File) (*FetchedPath, error) {
-	if mode.Keep {
-		if err := refuseOutsideKeep(path); err != nil {
-			return nil, err
-		}
-	}
 	resolved, display, err := resolveFetchPath(path, roots, temp)
 	if err != nil {
 		return nil, err
+	}
+	if mode.Keep {
+		if err := refuseOutsideKeep(path, resolved); err != nil {
+			return nil, err
+		}
 	}
 	info, err := os.Stat(resolved)
 	if err != nil {

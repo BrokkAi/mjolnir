@@ -87,7 +87,12 @@ func (b *keepBrowser) open() DashboardAction {
 			os = core.SshHostOsWindows
 		}
 		child = keepLevel{path: core.JoinForSSH(os, l.path, entry.Name), title: l.title + "/" + entry.Name}
-		if exact, err := core.DecodePath(entry.EncodedPath); err == nil && exact != "" {
+		if entry.EncodedPath != "" {
+			exact, err := core.DecodePath(entry.EncodedPath)
+			if err != nil {
+				l.failure = err.Error()
+				return DashboardActionNone{}
+			}
 			child.path = exact
 		}
 	case b.pending == nil && (l.failure != "" || l.offset < l.total):
@@ -138,7 +143,7 @@ func (d *DashboardState) ApplyKeepListing(request *DashboardActionListKeep, page
 	}
 	for _, e := range page.Entries {
 		// Two names that are not UTF-8 can read the same.
-		if key := cmp.Or(e.EncodedPath, e.Name); !l.seen[key] {
+		if key := cmp.Or(e.EncodedPath, core.EncodePath(e.Name)); !l.seen[key] {
 			l.seen[key] = true
 			l.entries = append(l.entries, e)
 		}

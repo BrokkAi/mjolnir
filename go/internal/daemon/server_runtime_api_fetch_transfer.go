@@ -17,7 +17,6 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
-	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
@@ -79,9 +78,9 @@ func storeBaseArguments(session string) []string {
 // through only conservatively Windows-safe lowercase components and digests
 // every other component, because a Windows volume treats / and \ alike, folds
 // case, and alters reserved or trailing-dot/space names. Every destination gets
-// checkpoint.FetchComponent's names, because its command line must be text. The
-// worker applies that mapping again, which keeps distinct names distinct. The
-// original source stays with the daemon.
+// checkpoint.FetchComponent's names, because its command line must be text, and
+// stores the copy under them as they are. The original source stays with the
+// daemon.
 func fetchSourceForStore(source string, sourceOS, destinationOS core.SshHostOs) (string, error) {
 	switch {
 	case sourceOS == core.SshHostOsWindows && destinationOS == core.SshHostOsPosix:
@@ -92,7 +91,7 @@ func fetchSourceForStore(source string, sourceOS, destinationOS core.SshHostOs) 
 		if !core.IsAbsoluteForSSH(core.SshHostOsWindows, windowsPath) {
 			return "", fmt.Errorf("Windows fetch source is not a drive-rooted path: %s", source)
 		}
-		return fetchComponents(strings.ReplaceAll(windowsPath, `\`, "/"), "/"), nil
+		return checkpoint.FetchComponents(strings.ReplaceAll(windowsPath, `\`, "/"), "/"), nil
 	case sourceOS == core.SshHostOsPosix && destinationOS == core.SshHostOsWindows:
 		parts := strings.Split(source, "/")
 		for index, part := range parts {
@@ -102,25 +101,9 @@ func fetchSourceForStore(source string, sourceOS, destinationOS core.SshHostOs) 
 		}
 		return strings.Join(parts, "/"), nil
 	case sourceOS == core.SshHostOsWindows:
-		return fetchComponents(source, `/\`), nil
+		return checkpoint.FetchComponents(source, `/\`), nil
 	default:
-		return fetchComponents(source, "/"), nil
-	}
-}
-
-// fetchComponents applies checkpoint.FetchComponent to each part of path
-// between separators.
-func fetchComponents(path, separators string) string {
-	var mapped strings.Builder
-	for {
-		end := strings.IndexAny(path, separators)
-		if end < 0 {
-			mapped.WriteString(checkpoint.FetchComponent(path))
-			return mapped.String()
-		}
-		mapped.WriteString(checkpoint.FetchComponent(path[:end]))
-		mapped.WriteByte(path[end])
-		path = path[end+1:]
+		return checkpoint.FetchComponents(source, "/"), nil
 	}
 }
 
@@ -135,7 +118,7 @@ func windowsStoreFetchComponent(name string) string {
 }
 
 func windowsStoreFetchComponentSafe(name string) bool {
-	if name == "" || name == "." || name == ".." || len(name) > 251 || strings.HasPrefix(name, checkpoint.FetchDigestPrefix) {
+	if name == "" || name == "." || name == ".." || len(name) > 251 || checkpoint.FetchComponent(name) != name {
 		return false
 	}
 	if name[0] == ' ' || name[len(name)-1] == ' ' || name[len(name)-1] == '.' {
@@ -404,13 +387,16 @@ func tryTransferSameSSHHost(ctx context.Context, parent string, session string, 
 		if sourceSSH == nil || destinationSSH == nil {
 			return async.Result[sameHostTransfer]{}, nil
 		}
-		// The script cannot stage a worker that takes an encoded path.
-		if !sshTargetsEqual(sourceSSH, destinationSSH) || !utf8.ValidString(path) {
+		if !sshTargetsEqual(sourceSSH, destinationSSH) {
 			return async.Result[sameHostTransfer]{}, nil
 		}
 		fetch, err := fetchArguments(&source, path, checkpoint.FetchMode{})
 		if err != nil {
 			return async.Result[sameHostTransfer]{Err: exportErrorOf(err)}, nil
+		}
+		// The script cannot stage a worker that takes an encoded path.
+		if slices.Contains(fetch, "--encoded") {
+			return async.Result[sameHostTransfer]{}, nil
 		}
 		sourceArgv, err := hostWorkerArgv(&source.Backend, session, fetch)
 		if err != nil {
@@ -492,7 +478,7 @@ die "unexpected fetched kind
 " unless defined $kind && ($kind eq 'file' || $kind eq 'directory');
 die "the fetched path header has no path
 " unless defined $header->{path};
-if (defined $header->{encoded_path} || $header->{path} =~ m{(?:^|/)mj-fetch-}) {
+if (defined $header->{encoded_path} || $header->{path} =~ m{(?:^|/)mj-fetch-}i) {
     print STDERR "` + noPerlSentinel + `";
     exit 71;
 }

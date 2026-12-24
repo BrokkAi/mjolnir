@@ -341,6 +341,18 @@ describe('Session lifecycle dialogs', () => {
     expect(decodeURIComponent(asked[3])).toBe('/r/.mj/keep/s1/a&b+%FF');
   });
 
+  it('keeps directories apart when one name is the other percent-encoded', async () => {
+    const keep_dirs = [{ path: '/r/bad%FF' }, { path: '/r/bad\uFFFD', encoded_path: '/r/bad%FF' }].map(dir => (
+      { checkout: preflight.untracked[0].checkout, session_id: null, title: dir.path, ...dir }));
+    const errors = vi.spyOn(console, 'error');
+    mockFetch({ '/api/v1/sessions/s1/suspend-preflight': () => jsonResponse({ ...keep, keep_dirs }) });
+    render(<SessionActionModal />);
+    openModal('suspend');
+    expect(await screen.findAllByRole('button', { name: /^\/r\/bad/ })).toHaveLength(2);
+    expect(errors.mock.calls.flat().join(' ')).not.toContain('same key');
+    errors.mockRestore();
+  });
+
   it('can suspend with consent while a failed keep listing can be retried', async () => {
     let requests = 0;
     mockFetch({

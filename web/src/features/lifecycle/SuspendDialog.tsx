@@ -40,10 +40,13 @@ function KeepDirectories({ id, dirs }: { id: string; dirs: SuspendPreflight['kee
     <div>
       <p className="text-xs text-warn">{t('Suspend deletes the keep directory without saving its contents.')}</p>
       <ul className="mt-1 max-h-[35dvh] overflow-auto rounded-lg border border-line p-1 text-xs text-fg">
-        {dirs.map(dir => (
-          <KeepDirectory key={dir.encoded_path ?? dir.path} id={id} path={dir.encoded_path ?? encodeURIComponent(dir.path)} title={dir.title}
-            initiallyOpen={dirs.length === 1 || dir.session_id === id} />
-        ))}
+        {dirs.map(dir => {
+          const path = dir.encoded_path ?? encodeURIComponent(dir.path);
+          return (
+            <KeepDirectory key={path} id={id} path={path} title={dir.title}
+              initiallyOpen={dirs.length === 1 || dir.session_id === id} />
+          );
+        })}
       </ul>
     </div>
   );
@@ -71,7 +74,7 @@ function KeepDirectory({ id, path, title, initiallyOpen = false, date }: {
 }
 
 /** Two names that are not UTF-8 can read the same. */
-const entryKey = (entry: ListedEntry) => entry.encoded_path ?? entry.name;
+const entryKey = (entry: ListedEntry) => entry.encoded_path ?? encodeURIComponent(entry.name);
 
 /** `path` is percent-encoded. */
 function KeepListing({ id, path }: { id: string; path: string }) {

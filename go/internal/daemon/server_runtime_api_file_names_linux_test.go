@@ -127,8 +127,10 @@ func TestKeepListingRefusesSymlinks(t *testing.T) {
 	if !isolatedTestStore(t, apiTestsModule) {
 		return
 	}
+	const linked = "goes through a symbolic link"
 	api, session, checkout := fileNameSession(t)
 	requireNoError(t, os.MkdirAll(filepath.Join(checkout, "src", "keep", "s1"), 0700))
+	requireNoError(t, os.MkdirAll(filepath.Join(checkout, "src", ".mj", "keep", "s1"), 0700))
 	link := filepath.Join(checkout, ".mj")
 	list := func(path string) error {
 		_, err := api.HTTP.ListSessionFiles(t.Context(), session, path, "newest", true, 0, 30)
@@ -141,21 +143,25 @@ func TestKeepListingRefusesSymlinks(t *testing.T) {
 		}
 	}
 	requireNoError(t, os.Symlink("src", link))
-	refused(filepath.Join(link, "keep"), ".mj is a symbolic link")
-	refused(filepath.Join(link, "keep", "s1"), ".mj is a symbolic link")
+	refused(filepath.Join(link, "keep"), linked)
+	refused(filepath.Join(link, "keep", "s1"), linked)
 	requireNoError(t, os.Remove(link))
 	requireNoError(t, os.Mkdir(link, 0700))
 	requireNoError(t, os.Symlink("../src/keep", filepath.Join(link, "keep")))
-	refused(filepath.Join(link, "keep"), "keep is a symbolic link")
-	refused(link+"/keep/", "keep is a symbolic link")
-	refused(".mj/keep", "keep is a symbolic link")
-	refused(".mj/keep/", "keep is a symbolic link")
-	refused(filepath.Join(link, "keep", "s1"), "keep is a symbolic link")
+	refused(filepath.Join(link, "keep"), linked)
+	refused(link+"/keep/", linked)
+	refused(".mj/keep", linked)
+	refused(".mj/keep/", linked)
+	refused(filepath.Join(link, "keep", "s1"), linked)
 	requireNoError(t, os.Remove(filepath.Join(link, "keep")))
 	requireNoError(t, os.MkdirAll(filepath.Join(link, "keep", "s1", "deep"), 0700))
 	requireNoError(t, os.Symlink("deep", filepath.Join(link, "keep", "s1", "link")))
-	refused(filepath.Join(link, "keep", "s1", "link"), "link is a symbolic link")
-	refused(filepath.Join(link, "keep", "s1", "link")+"/", "link is a symbolic link")
+	refused(filepath.Join(link, "keep", "s1", "link"), linked)
+	refused(filepath.Join(link, "keep", "s1", "link")+"/", linked)
+	// The keep directory a link leads to is not the one Suspend deletes.
+	requireNoError(t, os.Symlink("../../../src", filepath.Join(link, "keep", "s1", "out")))
+	refused(filepath.Join(link, "keep", "s1", "out", ".mj", "keep"), linked)
+	refused(".mj/keep/s1/out/.mj/keep/s1/", linked)
 	for _, path := range []string{".mj/keep/s1/link/../deep", ".mj/keep/s1/../s1", ".mj/keep/.."} {
 		refused(path, "not in a .mj/keep directory")
 		refused(checkout+"/"+path, "not in a .mj/keep directory")
@@ -167,9 +173,14 @@ func TestKeepListingRefusesSymlinks(t *testing.T) {
 		requireNoError(t, list(filepath.Join(link, path)+"/"))
 		requireNoError(t, list(".mj/"+path))
 	}
+	// A link above `.mj`, as macOS's /var is, leads to the same keep directory.
+	alias := filepath.Join(t.TempDir(), "alias")
+	requireNoError(t, os.Symlink(checkout, alias))
+	requireNoError(t, list(filepath.Join(alias, ".mj/keep/s1")))
+	refused(filepath.Join(alias, ".mj/keep/s1/link"), linked)
 	// The worker is also given a path relative to its own directory.
 	t.Chdir(checkout)
-	for path, reason := range map[string]string{".mj/keep/s1/link/": "link is a symbolic link", ".mj/keep/s1/": "", ".mj/": "not in a .mj/keep directory"} {
+	for path, reason := range map[string]string{".mj/keep/s1/link/": linked, ".mj/keep/s1/": "", ".mj/": "not in a .mj/keep directory"} {
 		payload, err := os.CreateTemp(t.TempDir(), "payload")
 		requireNoError(t, err)
 		fetched, err := checkpoint.FetchSessionPath(path, []string{checkout}, false, checkpoint.FetchMode{List: true, Keep: true}, payload)
@@ -196,7 +207,7 @@ func TestEncodedAndKeepOptionsStageAWorkerOverAnOlderOne(t *testing.T) {
 		path string
 		mode checkpoint.FetchMode
 		flag string
-	}{{"/w/bad\xff", checkpoint.FetchMode{List: true}, "--encoded"}, {"/w/.mj/keep", checkpoint.FetchMode{List: true, Keep: true}, "--keep"}} {
+	}{{"/w/bad\xff", checkpoint.FetchMode{}, "--encoded"}, {"/w/50%FF", checkpoint.FetchMode{List: true}, "/w/50%25FF"}, {"/w/.mj/keep", checkpoint.FetchMode{List: true, Keep: true}, "--keep"}} {
 		args, err := fetchArguments(&layout, test.path, test.mode)
 		requireNoError(t, err)
 		if !slices.Contains(args, test.flag) {
@@ -226,30 +237,56 @@ func TestKeepDirectoryPathSurvivesJSON(t *testing.T) {
 	}
 }
 
-// Whatever mix of machines a fetch crosses, two sources never share a copy,
-// also when one is named like the other's digest.
+// Whatever mix of machines a fetch crosses, and whether the daemon or
+// `mj fetch` stores the copy, two sources never share one, also when one is
+// named like the other's digest or the destination ignores letter case.
 func TestFetchedCopiesNeverShareAPath(t *testing.T) {
 	digest := checkpoint.FetchComponentDigest("bad\xff")
-	names := []string{"bad\xff", "bad\xfe", "bad\uFFFD", digest, checkpoint.FetchComponentDigest(digest)}
+	names := []string{"bad\xff", "bad\xfe", "bad\uFFFD", digest, strings.ToUpper(digest), checkpoint.FetchComponentDigest(digest)}
 	posix, windows := core.SshHostOsPosix, core.SshHostOsWindows
 	for _, route := range []struct {
 		prefix              string
 		source, destination core.SshHostOs
 	}{{"/w/", posix, posix}, {"/w/", posix, windows}, {`C:\w\`, windows, posix}, {`C:\w\`, windows, windows}} {
-		sources, copies := map[string]bool{}, map[string]bool{}
+		temp, copies := t.TempDir(), map[string]string{}
+		store := func(name, copied string) {
+			t.Helper()
+			if other, taken := copies[strings.ToLower(copied)]; taken && other != name {
+				t.Errorf("%+v: %q and %q share %s", route, other, name, copied)
+			}
+			copies[strings.ToLower(copied)] = name
+		}
 		for _, name := range names {
 			source, err := fetchSourceForStore(route.prefix+name, route.source, route.destination)
 			requireNoError(t, err)
 			if !utf8.ValidString(source) {
 				t.Errorf("%q is not text", source)
 			}
-			sources[source] = true
-			saved, err := checkpoint.FetchedPathStore(checkpoint.FetchedKindFile, source, t.TempDir(), "child", 0, strings.NewReader(""))
+			saved, err := checkpoint.FetchedPathStore(checkpoint.FetchedKindFile, source, temp, "child", 0, strings.NewReader(""))
 			requireNoError(t, err)
-			copies[filepath.Base(saved.Path)] = true
-		}
-		if len(sources) != len(names) || len(copies) != len(names) {
-			t.Errorf("%+v: sources %v, copies %v", route, sources, copies)
+			// The worker keeps the names it is given, as older ones do.
+			if !strings.HasSuffix(saved.Path, source) {
+				t.Errorf("%q stored at %s", source, saved.Path)
+			}
+			store(name, saved.Path)
+			// `mj fetch` splits names as the machine it runs on does.
+			if route.source != posix || route.destination != posix {
+				continue
+			}
+			payload, err := os.CreateTemp(t.TempDir(), "payload")
+			requireNoError(t, err)
+			fetched, err := checkpoint.FetchedPathFromFile(checkpoint.FetchedKindFile, route.prefix+name, payload)
+			requireNoError(t, err)
+			direct, err := fetched.Save(temp, "child")
+			requireNoError(t, err)
+			requireNoError(t, fetched.Close())
+			if local, err := fetched.LocalPath(temp, "child"); err != nil || local != direct.Path || direct.Source != route.prefix+name {
+				t.Errorf("%+v, expected at %s: %v", direct, local, err)
+			}
+			if direct.Path != saved.Path {
+				t.Errorf("%q is at %s and %s", name, direct.Path, saved.Path)
+			}
+			store(name, direct.Path)
 		}
 	}
 	if got, err := fetchSourceForStore(`C:\w/a\b.txt`, windows, windows); err != nil || got != `C:\w/a\b.txt` {

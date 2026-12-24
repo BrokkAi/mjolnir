@@ -3062,16 +3062,24 @@ func TestSuspendKeepRepeatedNameAcrossPages(t *testing.T) {
 
 func TestSuspendKeepOpensNamesThatAreNotUTF8(t *testing.T) {
 	d, first := suspendWithKeep(t)
-	total := uint64(2)
+	total := uint64(3)
 	entry := func(encoded string) wiretypes.ListedEntry {
 		return wiretypes.ListedEntry{Name: "bad\uFFFD", EncodedPath: first.Path + "/bad" + encoded, Kind: wiretypes.ListedKindDirectory}
 	}
-	d.ApplyKeepListing(first, wiretypes.SessionListing{Entries: []wiretypes.ListedEntry{entry("%FE"), entry("%FF")}, Total: &total}, nil)
-	if lines := strings.Join(drawn(d, 80, 24), "\n"); strings.Count(lines, "bad\uFFFD/") != 2 {
+	d.ApplyKeepListing(first, wiretypes.SessionListing{Entries: []wiretypes.ListedEntry{entry("%FE"), entry("%FF"), entry("%")}, Total: &total}, nil)
+	if lines := strings.Join(drawn(d, 80, 24), "\n"); strings.Count(lines, "bad\uFFFD/") != 3 {
 		t.Fatal(lines)
 	}
 	d.HandleKey(key(tea.KeyTab))
 	d.HandleKey(key(tea.KeyEnd))
+	// A path that does not decode never opens the directory that reads the same.
+	if opened, ok := d.HandleKey(key(tea.KeyEnter)).(*DashboardActionListKeep); ok {
+		t.Fatalf("%q", opened.Path)
+	}
+	if lines := strings.Join(drawn(d, 80, 24), "\n"); !strings.Contains(lines, "invalid URL escape") {
+		t.Fatal(lines)
+	}
+	d.HandleKey(key(tea.KeyUp))
 	if opened := d.HandleKey(key(tea.KeyEnter)).(*DashboardActionListKeep); opened.Path != first.Path+"/bad\xff" {
 		t.Fatalf("%q", opened.Path)
 	}

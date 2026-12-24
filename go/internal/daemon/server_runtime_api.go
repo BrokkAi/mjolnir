@@ -4506,7 +4506,7 @@ func fetchArguments(layout *controller.SessionExportLayout, path string, mode ch
 	if err != nil {
 		return nil, err
 	}
-	arguments := append([]string{"fetch"}, pathArguments(targetPath)...)
+	arguments := append([]string{"fetch"}, pathArguments(targetPath, mode.List)...)
 	arguments = append(arguments, "--root", root, "--root", layout.ReportRoot, "--temp")
 	if mode.Keep {
 		arguments = append(arguments, "--keep")
@@ -4534,7 +4534,7 @@ func readLinesArguments(layout *controller.SessionExportLayout, path string, act
 	if err != nil {
 		return nil, err
 	}
-	arguments := append([]string{"read-lines"}, pathArguments(targetPath)...)
+	arguments := append([]string{"read-lines"}, pathArguments(targetPath, false)...)
 	arguments = append(arguments, "--root", root, "--root", layout.ReportRoot, "--temp")
 	if action.StartLine != nil {
 		arguments = append(arguments, "--start-line", strconv.FormatUint(*action.StartLine, 10))
@@ -4551,10 +4551,11 @@ func readLinesArguments(layout *controller.SessionExportLayout, path string, act
 // pathArguments names path to the worker. A container engine takes the
 // command as JSON, which would change a path that is not UTF-8. An older
 // worker answers `--encoded` with a usage failure, and the read is repeated
-// through a staged worker.
-func pathArguments(path string) []string {
-	if encoded := core.EncodedPathOf(path); encoded != "" {
-		return []string{"--path", encoded, "--encoded"}
+// through a staged worker. A listing always takes that route, because an older
+// worker would list names it cannot say exactly without a word about it.
+func pathArguments(path string, list bool) []string {
+	if list || core.EncodedPathOf(path) != "" {
+		return []string{"--path", core.EncodePath(path), "--encoded"}
 	}
 	return []string{"--path", path}
 }

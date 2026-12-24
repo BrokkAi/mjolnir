@@ -174,7 +174,7 @@ func TestAFileExportResolvesARelativePathAgainstTheAgentsDirectory(t *testing.T)
 	if got := fetch(&bundle, "../lib/README.md", checkpoint.FetchMode{}); got != "fetch --path /workspace/lib/README.md --root /workspace --root /workspace/.mj-agents --temp" {
 		t.Errorf("bundle fetch = %q", got)
 	}
-	if got := fetch(&bare, "/tmp/rust-veto-cf", checkpoint.FetchMode{List: true}); got != "fetch --path /tmp/rust-veto-cf --root /home/dev/project --root /home/dev/project/.mj/agents --temp --list" {
+	if got := fetch(&bare, "/tmp/rust-veto-cf", checkpoint.FetchMode{List: true}); got != "fetch --path /tmp/rust-veto-cf --encoded --root /home/dev/project --root /home/dev/project/.mj/agents --temp --list" {
 		t.Errorf("bare fetch = %q", got)
 	}
 }
