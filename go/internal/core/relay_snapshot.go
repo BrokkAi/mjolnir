@@ -3696,6 +3696,10 @@ func (v RelayObservationPermissionAutoApproved) MarshalJSON() ([]byte, error) {
 
 type RelayObservationElicitationRequested struct {
 	Request ElicitationRequest `json:"request"`
+	// Words is the request's texts in pieces. The projection puts them on the
+	// request; the worker never does, because it compares its live questions
+	// with the ones in its journal, which have none.
+	Words *ElicitationWords `json:"words,omitempty"`
 }
 
 func (RelayObservationElicitationRequested) isRelayObservation() {}
