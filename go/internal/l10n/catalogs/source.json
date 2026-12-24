@@ -2228,6 +2228,7 @@
     },
     "%d untracked item will not be kept": {
       "in": [
+        "internal/cli/move_consent.go",
         "internal/tui/wizards_move_consent.go"
       ],
       "other": "%d untracked items will not be kept"
@@ -4262,6 +4263,11 @@
     "AWS target template %s requires region, launch_template, and ssh_user": {
       "in": [
         "internal/core/config_targets.go"
+      ]
+    },
+    "Abort Git operations in progress across this session? [y/N] ": {
+      "in": [
+        "internal/cli/move_consent.go"
       ]
     },
     "Abort any in-progress Git operation (merge, rebase, cherry-pick, revert, am, bisect)": {
@@ -7989,6 +7995,11 @@
         "internal/tui/workspaces.go"
       ]
     },
+    "Discard all untracked files, nested repositories and stashes across this session (all repositories and linked worktrees), and any keep files this Move does not carry, including unreadable or newly changed files? [y/N] ": {
+      "in": [
+        "internal/cli/move_consent.go"
+      ]
+    },
     "Discard and suspend": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -10004,6 +10015,7 @@
     },
     "In-progress Git operation (%s) will be aborted, discarding conflict resolution.": {
       "in": [
+        "internal/cli/move_consent.go",
         "internal/tui/dialogs_render.go"
       ]
     },
@@ -10395,6 +10407,7 @@
     "Keep directory contents to discard (%s):": {
       "in": [
         "internal/cli/main.go",
+        "internal/cli/move_consent.go",
         "internal/tui/wizards_move_consent.go"
       ]
     },
@@ -21506,6 +21519,11 @@
         "internal/cli/ec2_create.go"
       ]
     },
+    "cannot move until these blockers are resolved:\n%s": {
+      "in": [
+        "internal/cli/move_consent.go"
+      ]
+    },
     "cannot parse float from empty string": {
       "in": [
         "internal/core/config_targets.go"
@@ -23740,7 +23758,8 @@
     },
     "move cancelled before interruption": {
       "in": [
-        "internal/cli/main.go"
+        "internal/cli/main.go",
+        "internal/cli/move_consent.go"
       ]
     },
     "move cancelled: %s": {
