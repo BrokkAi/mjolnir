@@ -25,6 +25,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 )
 
@@ -74,18 +75,14 @@ case "$1" in
     esac ;;
   top)
     [ "$2" = "$id" ] || exit 64
-    case "$3" in
-      args)
-        printf 'COMMAND\nsleep infinity\n'
-        case "$state" in
-          daemon) echo '/opt/mjolnir/mj daemon-run' ;;
-          legacy-idle) ;;
-          *) printf 'hel worker\ncodex app-server\n' ;;
-        esac ;;
-      pid)
-        printf 'PID\n1\n'
-        [ "$state" = legacy-idle ] || printf '2\n3\n' ;;
-      *) exit 64 ;;
+    [ "$3 $4 $5" = 'pid state args' ] || exit 64
+    echo 'PID STATE COMMAND'
+    echo "1 S /run/podman-init -- sh -c ` + targets.KeepaliveScript + `"
+    printf '2 S sleep infinity\n3 Z [git]\n'
+    case "$state" in
+      daemon) echo '4 S /opt/mjolnir/mj daemon-run' ;;
+      legacy-idle) ;;
+      *) printf '4 S hel worker\n5 S codex app-server\n' ;;
     esac ;;
   start)
     [ "$2" = 'test-container-id' ] || exit 64
@@ -435,7 +432,11 @@ func TestSinglePortContainerIsRecreatedOnlyWhenIdle(t *testing.T) {
 			t.Fatalf("%s: the pending launch's token was replaced by %q", step.state, owner.Token)
 		}
 		calls := engineCalls()
-		if strings.Contains(calls, "top test-container-id pid") == step.pending {
+		// The launch reads the ports, and then asks what runs in the container
+		// unless a pending launch settles that it stays.
+		_, launch, _ := strings.Cut(calls, "\nport ")
+		launch, _, _ = strings.Cut(launch, "\nexec ")
+		if strings.Contains(launch, "top test-container-id pid state args") == step.pending {
 			t.Fatalf("%s: %s", step.state, calls)
 		}
 		if strings.Contains(calls, "rm --force test-container-id") != step.recreate {
@@ -1159,7 +1160,7 @@ func TestLegacyContainerStopRefusesSilenceAndSeedsAnAnsweringOwner(t *testing.T)
 		listener.Close()
 		// The endpoint goes away before the daemon process, as in real
 		// teardown. Wait until the client observes that process.
-		for !strings.Contains(engineCalls(), "top test-container-id args") {
+		for !strings.Contains(engineCalls(), "top test-container-id pid state args") {
 			time.Sleep(10 * time.Millisecond)
 		}
 		if !pathExists(client.MetadataPath()) || !pathExists(client.ContainerOwnerPath()) {

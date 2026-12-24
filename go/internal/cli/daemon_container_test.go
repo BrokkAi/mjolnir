@@ -14,23 +14,60 @@ import (
 )
 
 func TestDockerAndPodmanTopDistinguishDaemonsFromWorkers(t *testing.T) {
-	docker := "COMMAND\nsleep infinity\n/opt/mjolnir/mj daemon-run\n"
-	podman := "COMMAND\nsleep infinity\nmj daemon-run\n"
+	docker := "PID STAT COMMAND\n1 S sleep infinity\n9 S /opt/mjolnir/mj daemon-run\n"
+	podman := "PID STAT COMMAND\n1 S sleep infinity\n9 S mj daemon-run\n"
 	for _, output := range []string{
 		docker,
 		podman,
-		"COMMAND\n/usr/local/bin/mj daemon-run\n",
-		"COMMAND\nmj daemon-wait-exit -- /opt/mjolnir/mj daemon-run\n",
-		"COMMAND\nsh -c exec /opt/mjolnir/mj daemon-run >>\"$MJ_DAEMON_LOG\" 2>&1\n",
-		"COMMAND\n/bin/sh -c exec /opt/mjolnir/mj daemon-wait-exit -- mj daemon-run\n",
+		"PID STAT COMMAND\n9 S /usr/local/bin/mj daemon-run\n",
+		"PID STAT COMMAND\n9 S mj daemon-wait-exit -- /opt/mjolnir/mj daemon-run\n",
+		"PID STAT COMMAND\n9 S sh -c exec /opt/mjolnir/mj daemon-run >>\"$MJ_DAEMON_LOG\" 2>&1\n",
+		"PID STAT COMMAND\n9 S /bin/sh -c exec /opt/mjolnir/mj daemon-wait-exit -- mj daemon-run\n",
 	} {
-		if !topOutputHasDaemonRun(output) {
+		if !commandsHaveDaemonRun(liveCommands(output)) {
 			t.Errorf("%s", output)
 		}
 	}
-	workers := "COMMAND\nsleep infinity\n/usr/local/bin/hel worker\n                       /usr/bin/codex app-server\n/bin/sh -c echo daemon-run\n                       grep daemon-run\n"
-	if topOutputHasDaemonRun(workers) {
+	workers := "PID STAT COMMAND\n1 S sleep infinity\n9 S /usr/local/bin/hel worker\n9 S /usr/bin/codex app-server\n9 S /bin/sh -c echo daemon-run\n9 S grep daemon-run\n"
+	if commandsHaveDaemonRun(liveCommands(workers)) {
 		t.Fatalf("workers read as a daemon: %s", workers)
+	}
+}
+
+// Each engine has its own arguments for a process listing, and Docker refuses
+// one without the PID column. A container is idle when only its placeholder
+// and processes that have ended are left.
+func TestOnlyThePlaceholderAndEndedProcessesLeaveAContainerIdle(t *testing.T) {
+	ctx := context.Background()
+	for program, engine := range map[string]struct{ arguments, init string }{
+		"podman": {"top id pid state args", "/run/podman-init"},
+		"docker": {"top id -o pid,stat,args", "/sbin/docker-init"},
+	} {
+		tools := t.TempDir()
+		t.Setenv("PATH", tools+string(os.PathListSeparator)+os.Getenv("PATH"))
+		core.InstallFakeCommand(tools, program, `
+case "$*" in
+  'inspect --format={{.State.Running}} id') echo true ;;
+  '`+engine.arguments+`') echo 'PID STAT COMMAND'; printf '%s\n' "$MJ_TEST_PROCESSES" ;;
+  *) echo "unexpected arguments: $*" >&2; exit 64 ;;
+esac
+`)
+		placeholder := "1 Ss " + engine.init + " -- sh -c " + targets.KeepaliveScript + "\n7 S sleep infinity"
+		for processes, busy := range map[string]bool{
+			placeholder:                                       false,
+			placeholder + "\n9 Z [git]":                       false,
+			"1 Ss sleep infinity\n9 Z [git]":                  false,
+			"1 Ss sh -c " + targets.KeepaliveScript:           false,
+			placeholder + "\n9 S mj-worker":                   true,
+			placeholder + "\n9 S sh -c foo && sleep infinity": true,
+		} {
+			t.Setenv("MJ_TEST_PROCESSES", processes)
+			got, err := containerHoldsWork(ctx, program, "id")
+			check(t, err)
+			if got != busy {
+				t.Errorf("%s: busy = %t, want %t with\n%s", program, got, busy, processes)
+			}
+		}
 	}
 }
 
