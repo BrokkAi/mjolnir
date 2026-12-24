@@ -62,7 +62,7 @@ func antigravityManagedRuntime(ctx context.Context, environment map[string]strin
 // AntigravityUsageQuery runs `agy -p /usage` against a disposable copy of
 // the profile's login and returns its quota windows.
 func AntigravityUsageQuery(ctx context.Context, home string, environment map[string]string) ([]wiretypes.QuotaWindow, error) {
-	// Only the managed runtime, which is Unix's, adds to this environment.
+	// Only the managed runtime, which is Unix's, adds to the environment.
 	runEnvironment := antigravityRuntimeEnvironment(home, environment)
 	var program string
 	if runtime.GOOS != "windows" {
@@ -123,13 +123,11 @@ func AntigravityUsageQuery(ctx context.Context, home string, environment map[str
 		"XDG_CONFIG_HOME="+filepath.Join(staged, "config"),
 		"XDG_CACHE_HOME="+filepath.Join(staged, "cache"),
 		"XDG_DATA_HOME="+filepath.Join(staged, "data"),
-		// The updater must not run here. On Unix agy starts it in a session of
-		// its own, where it would outlive the check. On Windows the end of the
-		// check would kill it while it replaces the user's own agy.
-		"AGY_CLI_DISABLE_AUTO_UPDATE=true",
 	)
 	command.Dir = staged
-	// agy does not notice that the daemon died (#2272).
+	// agy does not notice that the daemon died (#2272). Its updater runs in a
+	// session of its own, which this would not end; ConfigureHomeEnvironment
+	// has turned the updater off.
 	output, err := core.CaptureUntilOwnerExits(ctx, command)
 	if err != nil {
 		return nil, fmt.Errorf("run agy /usage: %w", err)

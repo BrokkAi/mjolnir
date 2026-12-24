@@ -6,7 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/gob"
 	"errors"
 	"fmt"
 	"io"
@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"time"
 )
 
 // childGuardVariable marks the guard process of CaptureUntilOwnerExits: a copy
@@ -43,8 +42,9 @@ func init() {
 // holds the only write end of the guard's input, so the input closes when ctx
 // is cancelled here and however this process ends. The guard then kills the
 // group. It does the same when the command exits, and in each case ends only
-// after every process of the group has stopped. A descendant that starts a
-// session of its own is not covered, as in Capture.
+// after every process of the group has stopped. A descendant that leaves the
+// group is not covered, as in Capture; one that starts a session of its own
+// does so.
 //
 // The guard's arguments name command's working directory, so the process list
 // shows the directory as long as the group can still write to it. A command
@@ -53,11 +53,9 @@ func CaptureUntilOwnerExits(ctx context.Context, command *exec.Cmd) (ProcessOutp
 	if command.Err != nil {
 		return ProcessOutput{}, fmt.Errorf("start captured subprocess: %w", command.Err)
 	}
-	request, err := json.Marshal(spawnDetachedSpec{
-		Path: command.Path, Args: command.Args, Dir: command.Dir, Env: command.Environ(),
-	})
-	if err != nil {
-		return ProcessOutput{}, fmt.Errorf("start captured subprocess: %w", err)
+	environment := command.Env
+	if environment == nil {
+		environment = command.Environ()
 	}
 	input, lifeline, err := os.Pipe()
 	if err != nil {
@@ -89,14 +87,21 @@ func CaptureUntilOwnerExits(ctx context.Context, command *exec.Cmd) (ProcessOutp
 	waited := make(chan waitResult, 1)
 	go func() { waited <- waitForExit(guard) }()
 
-	// The guard reads the whole request before it writes anything. If it ends
-	// first, the missing report says so.
-	_, _ = lifeline.Write(append(request, '\n'))
+	// gob keeps every byte of a path, an argument or a variable; JSON would
+	// replace those that are not UTF-8. The guard reads the whole request
+	// before it writes anything.
+	sendErr := gob.NewEncoder(lifeline).Encode(spawnDetachedSpec{
+		Path: command.Path, Args: command.Args, Dir: command.Dir, Env: environment,
+	})
+	if sendErr != nil {
+		// The guard must not wait for the rest.
+		_ = lifeline.Close()
+	}
 	report, err := io.ReadAll(reportRead)
 	if err == nil && string(report) != childGuardStarted {
 		err = spawnReportError(string(report))
 	}
-	if err != nil {
+	if err = errors.Join(err, sendErr); err != nil {
 		_ = lifeline.Close()
 		<-waited
 		return ProcessOutput{}, fmt.Errorf("start captured subprocess: %w", err)
@@ -121,16 +126,23 @@ func runChildGuard() {
 	// The command must not keep the report open.
 	syscall.CloseOnExec(childGuardReportFD)
 	report := os.NewFile(childGuardReportFD, "subprocess guard report")
-	input := bufio.NewReader(os.Stdin)
-	request, err := input.ReadBytes('\n')
-	var target spawnDetachedSpec
-	if err == nil {
-		err = json.Unmarshal(request, &target)
-	}
-	if err != nil {
-		// The owner died before it had sent the whole request.
-		reportSpawnFailure(report, fmt.Errorf("read the guarded command: %w", err))
+	fail := func(err error) {
+		reportSpawnFailure(report, err)
 		os.Exit(1)
+	}
+	input := bufio.NewReader(os.Stdin)
+	var target spawnDetachedSpec
+	if err := gob.NewDecoder(input).Decode(&target); err != nil {
+		// The owner died before it had sent the whole request.
+		fail(fmt.Errorf("read the guarded command: %w", err))
+	}
+	if target.Env == nil {
+		// gob does not send an empty list, and nil would mean the guard's own
+		// environment.
+		target.Env = []string{}
+	}
+	if err := adoptOrphans(); err != nil {
+		fail(fmt.Errorf("prepare to wait for the guarded command: %w", err))
 	}
 	command := &exec.Cmd{
 		Path: target.Path, Args: target.Args, Dir: target.Dir, Env: target.Env,
@@ -138,76 +150,32 @@ func runChildGuard() {
 	}
 	prepareOwnedGroup(command)
 	if err := command.Start(); err != nil {
-		reportSpawnFailure(report, err)
-		os.Exit(1)
+		fail(err)
 	}
 	_, _ = io.WriteString(report, childGuardStarted)
 	_ = report.Close()
 
 	ownerGone, stop := ContextUntilInputCloses(context.Background(), input)
 	defer stop()
-	exited := make(chan waitResult, 1)
-	go func() { exited <- waitForExit(command) }()
-	group := command.Process.Pid
-	var outcome waitResult
+	// The command is not reaped here, so its process ID keeps naming its group
+	// until stopOwnedGroup has killed the group.
+	leader := command.Process.Pid
+	exited := make(chan error, 1)
+	go func() { exited <- WaitForExitWithoutReaping(leader) }()
+	var watchErr error
 	select {
-	case outcome = <-exited:
-		killProcessGroup(group)
+	case watchErr = <-exited:
 	case <-ownerGone.Done():
-		killProcessGroup(group)
-		outcome = <-exited
 	}
-	for processGroupRuns(group) {
-		time.Sleep(time.Millisecond)
-	}
-	if outcome.state == nil {
-		fmt.Fprintf(os.Stderr, "wait for the guarded command: %v\n", outcome.err)
+	status, err := stopOwnedGroup(leader)
+	if err = errors.Join(watchErr, err); err != nil {
+		fmt.Fprintf(os.Stderr, "wait for the guarded command: %v\n", err)
 		os.Exit(1)
 	}
-	if status, ok := outcome.state.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+	if status.Signaled() {
 		os.Exit(128 + int(status.Signal()))
 	}
-	os.Exit(outcome.state.ExitCode())
-}
-
-// processGroupRuns is whether a process of group can still do something. A
-// zombie cannot, and nobody may ever reap it: some containers have no init that
-// does.
-func processGroupRuns(group int) bool {
-	// Darwin does not count zombies here.
-	if err := syscall.Kill(-group, 0); err != nil {
-		return false
-	}
-	// Linux does, so look at each member. Without /proc, or when a member has
-	// ended since, the caller asks again.
-	entries, err := os.ReadDir("/proc")
-	if err != nil {
-		return true
-	}
-	ended := false
-	for _, entry := range entries {
-		if _, err := strconv.Atoi(entry.Name()); err != nil {
-			continue
-		}
-		stat, err := os.ReadFile("/proc/" + entry.Name() + "/stat")
-		if err != nil {
-			continue
-		}
-		// The command name may hold any bytes; the fields after its closing
-		// parenthesis start with the state, the parent and the group.
-		text := string(stat)
-		fields := strings.Fields(text[strings.LastIndex(text, ")")+1:])
-		if len(fields) < 18 || fields[2] != strconv.Itoa(group) {
-			continue
-		}
-		// A process whose first thread has ended is shown as a zombie while
-		// other threads still run; the 18th field counts the threads.
-		if (fields[0] != "Z" && fields[0] != "X") || (fields[17] != "0" && fields[17] != "1") {
-			return true
-		}
-		ended = true
-	}
-	return !ended
+	os.Exit(status.ExitStatus())
 }
 
 // reportSpawnFailure tells the process that asked for a spawn why it failed.

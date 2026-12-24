@@ -12,25 +12,34 @@ import (
 )
 
 // The guard relays the request, both outputs and the exit status. The request
-// and each output are larger than a pipe's buffer.
+// and each output are larger than a pipe's buffer and are not UTF-8.
 func TestAGuardedCommandReportsWhatItWroteAndHowItEnded(t *testing.T) {
-	big := strings.Repeat("x", 100*1024)
-	for script, status := range map[string]int{
-		`printf %s "$BIG" >&2; printf %s "$BIG"; exit 7`:     7,
-		`printf %s "$BIG" >&2; printf %s "$BIG"; kill -9 $$`: 128 + 9,
-	} {
-		command := exec.Command("sh", "-c", script)
+	big, argument := strings.Repeat("x", 100*1024)+"\xff", "\xfe"
+	const write = `printf %s "$BIG$1" >&2; printf %s "$BIG$1"; `
+	for end, status := range map[string]int{"exit 7": 7, "kill -9 $$": 128 + 9} {
+		command := exec.Command("sh", "-c", write+end, "sh", argument)
 		command.Env = []string{"PATH=/usr/bin:/bin", "BIG=" + big}
 		output, err := CaptureUntilOwnerExits(t.Context(), command)
 		if err != nil {
-			t.Fatalf("%s: %v", script, err)
+			t.Fatalf("%s: %v", end, err)
 		}
-		if string(output.Stdout) != big || string(output.Stderr) != big {
-			t.Fatalf("%s: read %d and %d bytes: %.200s", script, len(output.Stdout), len(output.Stderr), output.Stderr)
+		if want := big + argument; string(output.Stdout) != want || string(output.Stderr) != want {
+			t.Fatalf("%s: read %d and %d bytes: %.200q", end, len(output.Stdout), len(output.Stderr), output.Stderr)
 		}
 		if output.Status.ExitCode() != status {
-			t.Fatalf("%s: %s", script, output.Status)
+			t.Fatalf("%s: %s", end, output.Status)
 		}
+	}
+}
+
+// An empty environment stays empty: the guard's own would make every copy of
+// this program that the command starts a guard.
+func TestAGuardedCommandDoesNotGetTheGuardsEnvironment(t *testing.T) {
+	command := exec.Command("/usr/bin/env")
+	command.Env = []string{}
+	output, err := CaptureUntilOwnerExits(t.Context(), command)
+	if err != nil || !output.Status.Success() || len(output.Stdout) != 0 {
+		t.Fatalf("%s: %q, %v", output.Status, output.Stdout, err)
 	}
 }
 

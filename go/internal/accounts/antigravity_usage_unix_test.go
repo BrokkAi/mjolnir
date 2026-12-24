@@ -27,7 +27,7 @@ const antigravityOwnerVariable = "MJ_TEST_ANTIGRAVITY_QUOTA_OWNER"
 // finishes, the check is cancelled, or the daemon is killed. In each case the
 // guard, whose arguments name the staged login for the next daemon, ends last.
 // The agy here and its children ignore the polite signals, and the children
-// keep writing to the staged home.
+// keep starting processes that write to the staged home.
 func TestNothingAnAntigravityQuotaCheckStartedOutlivesIt(t *testing.T) {
 	if root := os.Getenv(antigravityOwnerVariable); root != "" {
 		_, err := queryFakeAntigravity(context.Background(), root)
@@ -42,7 +42,7 @@ func TestNothingAnAntigravityQuotaCheckStartedOutlivesIt(t *testing.T) {
 			t.Fatal(err)
 		}
 		for range rounds {
-			root := installFakeAntigravity(t, "cat '"+usage+"'")
+			root := installFakeAntigravity(t, "cat "+core.PosixQuote(usage))
 			t.Setenv("MJ_DATA_DIR", filepath.Join(root, "data"))
 			windows, err := queryFakeAntigravity(t.Context(), root)
 			if err != nil || windows == 0 {
@@ -80,7 +80,6 @@ func TestNothingAnAntigravityQuotaCheckStartedOutlivesIt(t *testing.T) {
 		}
 	})
 
-	// Hard-won: #2272: agy kept running on a staged login after a daemon crash.
 	t.Run("the daemon is killed", func(t *testing.T) {
 		self, err := os.Executable()
 		if err != nil {
@@ -139,15 +138,14 @@ func installFakeAntigravity(t *testing.T, end string) string {
 	started := filepath.Join(root, "started")
 	core.InstallFakeCommand(filepath.Dir(entrypoint), filepath.Base(entrypoint), fmt.Sprintf(`#!/bin/sh
 trap '' TERM HUP INT
-children=
+started=%s
 for name in 1 2 3 4; do
   while :; do mkdir -p "$HOME/busy"; echo login > "$HOME/busy/$name"; done >/dev/null 2>&1 &
-  children="$children $!"
 done
-echo "$PPID $$$children" > '%[1]s.new'
-mv '%[1]s.new' '%[1]s'
-%[2]s
-`, started, end))
+echo "$PPID $$" > "$started.new"
+mv "$started.new" "$started"
+%s
+`, core.PosixQuote(started), end))
 	manifest, err := json.Marshal(core.ManagedHarnessManifestForHarness(kind))
 	if err != nil {
 		t.Fatal(err)
@@ -189,39 +187,32 @@ func expectNothingStaged(t *testing.T, root string) {
 	}
 }
 
-// antigravityCheckProcesses is the process IDs of a check.
+// antigravityCheckProcesses is what a check started.
 type antigravityCheckProcesses struct {
 	guard int
-	// agy is agy and its children.
-	agy []int
+	// agy leads the process group of itself and its descendants.
+	agy int
+	// gone is set once the group has ended and its number may be reused.
+	gone bool
 }
 
 // startedByAntigravityCheck waits for the fake agy's report.
-func startedByAntigravityCheck(t *testing.T, root string) antigravityCheckProcesses {
+func startedByAntigravityCheck(t *testing.T, root string) *antigravityCheckProcesses {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		report, err := os.ReadFile(filepath.Join(root, "started"))
 		if err == nil {
-			var pids []int
-			for _, field := range strings.Fields(string(report)) {
-				pid, err := strconv.Atoi(field)
-				if err != nil {
-					t.Fatalf("report %q: %v", report, err)
-				}
-				pids = append(pids, pid)
-			}
-			if len(pids) != 6 {
-				t.Fatalf("report %q", report)
+			started := &antigravityCheckProcesses{}
+			if _, err := fmt.Sscan(string(report), &started.guard, &started.agy); err != nil {
+				t.Fatalf("report %q: %v", report, err)
 			}
 			t.Cleanup(func() {
-				for _, pid := range pids[1:] {
-					if processRuns(pid) {
-						_ = syscall.Kill(pid, syscall.SIGKILL)
-					}
+				if !started.gone {
+					_ = syscall.Kill(-started.agy, syscall.SIGKILL)
 				}
 			})
-			return antigravityCheckProcesses{guard: pids[0], agy: pids[1:]}
+			return started
 		}
 		if !time.Now().Before(deadline) {
 			t.Fatal("agy never started")
@@ -230,23 +221,21 @@ func startedByAntigravityCheck(t *testing.T, root string) antigravityCheckProces
 	}
 }
 
-func (p antigravityCheckProcesses) expectRunning(t *testing.T) {
+func (p *antigravityCheckProcesses) expectRunning(t *testing.T) {
 	t.Helper()
-	for _, pid := range append([]int{p.guard}, p.agy...) {
-		if !processRuns(pid) {
-			t.Fatalf("%d is not running: %+v", pid, p)
-		}
+	if err := syscall.Kill(-p.agy, 0); err != nil || !processRuns(p.guard) {
+		t.Fatalf("not everything runs: %+v: %v", p, err)
 	}
 }
 
-// expectGone does not wait: the guard has ended, so everything else has.
-func (p antigravityCheckProcesses) expectGone(t *testing.T) {
+// expectGone does not wait: the guard has ended, so the group has. On Linux
+// the guard has also reaped it.
+func (p *antigravityCheckProcesses) expectGone(t *testing.T) {
 	t.Helper()
-	for _, pid := range p.agy {
-		if processRuns(pid) {
-			t.Fatalf("%d outlived the guard: %+v", pid, p)
-		}
+	if syscall.Kill(-p.agy, 0) == nil {
+		t.Fatalf("a process of agy's group outlived the guard: %+v", p)
 	}
+	p.gone = true
 }
 
 // processRuns is whether pid exists and is not a zombie: whoever inherits an
