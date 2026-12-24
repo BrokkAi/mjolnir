@@ -140,30 +140,21 @@ func (g SystemGit) RunToFile(repository string, command *GitCommand, output *os.
 	return finishedGit(repository, result, err)
 }
 
-// finishedGit is a command's result. A repository that cannot be entered is an
-// error, not a status: callers read a nonzero status as an answer about the
+// finishedGit is a command's result. A repository that Git could not enter is
+// an error, not a status: callers read a nonzero status as an answer about the
 // repository, such as "it has no origin".
 func finishedGit(repository string, output core.ProcessOutput, err error) (GitOutput, error) {
-	status := output.Status.ExitCode()
-	// 128 is the status of every fatal Git error, a failed -C included.
-	if err == nil && status == 128 && repository != "" {
-		err = checkEnterable(repository)
-	}
 	if err != nil {
 		return GitOutput{}, fmt.Errorf("run git in %s: %w", repository, err)
 	}
-	return GitOutput{Status: status, Stdout: output.Stdout, Stderr: output.Stderr}, nil
-}
-
-// checkEnterable reports why directory cannot be a working directory.
-func checkEnterable(directory string) error {
-	// Looking up "." inside it needs what changing to it needs.
-	info, err := os.Stat(directory + string(filepath.Separator) + ".")
-	if err == nil && !info.IsDir() {
-		// Windows drops the "." and finds the file itself.
-		err = &fs.PathError{Op: "chdir", Path: directory, Err: syscall.ENOTDIR}
+	result := GitOutput{Status: output.Status.ExitCode(), Stdout: output.Stdout, Stderr: output.Stderr}
+	// Git's own message decides, because looking at the directory from here
+	// could wait for its file system. 128 is the status of every fatal error.
+	// Git translates the "fatal: " before this message but not the message.
+	if result.Status == 128 && bytes.Contains(result.Stderr, []byte("cannot change to '"+repository+"'")) {
+		return GitOutput{}, gitFailure("run git in "+repository, &result)
 	}
-	return err
+	return result, nil
 }
 
 // HostGitLongPathsConfig is also used by the self-contained review hook.

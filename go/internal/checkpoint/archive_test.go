@@ -26,7 +26,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -1884,20 +1883,28 @@ func TestSystemGitChildrenCannotStopOnAPrompt(t *testing.T) {
 
 // Callers read a nonzero status as an answer about the repository, so a
 // repository Git cannot enter must not look like one that has, say, no origin.
-func TestSystemGitReportsARepositoryItCannotEnterAsAnError(t *testing.T) {
+// Git reports both with status 128.
+func TestSystemGitReportsOnlyARepositoryItCannotEnterAsAnError(t *testing.T) {
 	t.Parallel()
 	temp := t.TempDir()
-	file := filepath.Join(temp, "file")
+	plain, file := filepath.Join(temp, "plain"), filepath.Join(temp, "file")
+	if err := os.Mkdir(plain, 0o777); err != nil {
+		t.Fatal(err)
+	}
 	archiveWriteFile(t, file, nil)
-	command := &GitCommand{Arguments: []string{"config", "--get", "remote.origin.url"}}
-	for path, want := range map[string]error{
-		filepath.Join(temp, "missing"): fs.ErrNotExist,
-		file:                           syscall.ENOTDIR,
-	} {
-		for _, runner := range []SystemGit{{}, {Context: t.Context()}} {
-			if output, err := runner.Run(path, command); !errors.Is(err, want) {
-				t.Errorf("%s: status %d, error %v, want %v", path, output.Status, err, want)
+	command := &GitCommand{
+		Arguments: []string{"rev-parse", "--git-dir"},
+		Env:       [][2]string{{"LC_ALL", "C"}, {"GIT_CEILING_DIRECTORIES", temp}},
+	}
+	for _, runner := range []SystemGit{{}, {Context: t.Context()}} {
+		for _, path := range []string{filepath.Join(temp, "missing"), file} {
+			if output, err := runner.Run(path, command); err == nil || !strings.Contains(err.Error(), "cannot change to") {
+				t.Errorf("%s: status %d, error %v", path, output.Status, err)
 			}
+		}
+		output, err := runner.Run(plain, command)
+		if err != nil || output.Status != 128 || !strings.Contains(string(output.Stderr), "not a git repository") {
+			t.Errorf("a directory without a repository: status %d, stderr %q, error %v", output.Status, output.Stderr, err)
 		}
 	}
 }
