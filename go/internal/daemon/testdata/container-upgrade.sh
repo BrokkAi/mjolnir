@@ -12,11 +12,10 @@ case "$*" in
         if [ -f replaced ]; then current=new; running=true; fi
         echo '[{"Name":"test","Image":"sha256:source","ImageName":"source","HostConfig":{},"Mounts":[],"Id":"'"$current"'","Config":{"Image":"source","Labels":{"dev.mj.managed":"true","dev.mj.session":"'"$MJ_TEST_ID"'","dev.mj.container-upgrade":"'"$(cat replaced 2>/dev/null)"'"}},"State":{"Running":'"$running"'}}]' ;;
     "image inspect "*)
-        if [ "$MJ_TEST_MODE" = release-image ] || [ "$MJ_TEST_MODE" = development-image ]; then
-            echo '[{"Config":{"Labels":{"org.brokk.mjolnir.worker-build":"'"$MJ_TEST_BUILD"'"}}}]'
-        else
-            echo '[{}]'
-        fi ;;
+        case "$MJ_TEST_MODE" in
+            release-image|development-image|no-host-worker) echo '[{"Config":{"Labels":{"org.brokk.mjolnir.worker-build":"'"$MJ_TEST_BUILD"'"}}}]' ;;
+            *) echo '[{}]' ;;
+        esac ;;
     "kill "*) touch killed ;;
     "run --rm "*) ;;
     "run --detach "*)
@@ -35,7 +34,7 @@ case "$*" in
     *worker-launch-state*) exit 1 ;;
     *"/opt/mjolnir/mj-worker worker build-id"*)
         case "$MJ_TEST_MODE" in
-            release-image|development-image|restored-link) echo "$MJ_TEST_BUILD" ;;
+            release-image|development-image|no-host-worker|restored-link) echo "$MJ_TEST_BUILD" ;;
             *) echo absent ;;
         esac ;;
     *"worker build-id") echo "$MJ_TEST_BUILD" ;;

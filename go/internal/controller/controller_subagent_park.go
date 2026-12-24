@@ -844,6 +844,9 @@ type PreparedWorker struct {
 	Backend   core.TargetsTargetLocator
 	Candidate *workerstaging.PreparedWorkerBinary
 	Seed      *workerstaging.WindowsStoreRunner
+	// ImageWorker: no host worker exists for a container replacement, and the
+	// new image reports this build, so its own worker is linked instead.
+	ImageWorker bool
 }
 
 func (p *PreparedWorker) Close() {
@@ -868,6 +871,11 @@ func (c *Controller) PrepareContainerWorker(ctx context.Context, sessionID strin
 	}
 	path, err := workerstaging.WorkerBinaryFor(&backend, executor)
 	if err != nil {
+		inspection, inspectErr := plan.InspectPreparedImage(executor)
+		if inspectErr == nil && imageCarriesThisBuild(workerstaging.ImageWorkerLabel(inspection)) {
+			slog.Info("this build has no host worker; the replacement will run its image's worker of the same build", "session_id", sessionID, "error", err)
+			return &PreparedWorker{Backend: backend, ImageWorker: true}
+		}
 		return &PreparedWorker{Err: err}
 	}
 	candidate, err := workerstaging.StageWorkerBinaryForUpgrade(executor, &backend, sessionID, workerstaging.WorkerInstallHost{Path: path})

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -22,7 +23,7 @@ import (
 
 // Hard-won: #1991: the replacement uploaded a worker after stopping the source.
 func TestContainerWorkerUpload(t *testing.T) {
-	for _, mode := range []string{"custom", "release-image", "development-image", "recovered", "cancel", "fail", "drain", "config", "restored-link"} {
+	for _, mode := range []string{"custom", "release-image", "development-image", "no-host-worker", "recovered", "cancel", "fail", "drain", "config", "restored-link"} {
 		// The isolated child's filter matches suffixes, so no mode may end with another.
 		t.Run(mode, func(t *testing.T) { checkContainerWorkerUpload(t, mode) })
 	}
@@ -38,6 +39,7 @@ func checkContainerWorkerUpload(t *testing.T, mode string) {
 	}
 	const id = core.LatchRelaySession
 	recovered := mode == "recovered" || mode == "restored-link"
+	uploads := mode != "release-image" && mode != "no-host-worker" && mode != "restored-link"
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	dir := t.TempDir()
@@ -54,8 +56,12 @@ func checkContainerWorkerUpload(t *testing.T, mode string) {
 	data = append(data, core.WorkerBuildStamp()...)
 	must(os.WriteFile(path("source"), data, 0600))
 	must(os.Symlink(path("source"), path("hel")))
+	var source workerstaging.WorkerBinaryAvailability = workerstaging.WorkerBinaryAvailabilityLocal{Path: path("source")}
+	if mode == "no-host-worker" { // A download that cannot succeed.
+		source = workerstaging.WorkerBinaryAvailabilityRemote{URL: "http://127.0.0.1:1/worker", SHA256: strings.Repeat("a", 64), Triple: "x86_64-unknown-linux-musl"}
+	}
 	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{
-		{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementPortableLinux}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: path("source")}},
+		{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementPortableLinux}: {Availability: source},
 	}})
 	plan := targets.ContainerUpgradeTestPlan(id)
 	t.Setenv("MJ_TEST_REMOTE", dir)
@@ -139,7 +145,7 @@ func checkContainerWorkerUpload(t *testing.T, mode string) {
 			t.Fatalf("wrong intent during upload: %+v", saved)
 		}
 	}
-	if mode != "release-image" && mode != "restored-link" {
+	if uploads {
 		checkUpload()
 		switch mode {
 		case "config":
@@ -193,10 +199,10 @@ func checkContainerWorkerUpload(t *testing.T, mode string) {
 			t.Errorf("%s: %q, want %d", name, data, want)
 		}
 	}
-	if mode == "release-image" || mode == "restored-link" {
-		count("upload", 0)
-	} else {
+	if uploads {
 		count("upload", 1)
+	} else {
+		count("upload", 0)
 	}
 	if mode == "restored-link" {
 		count("promote", 0)
@@ -210,7 +216,7 @@ func checkContainerWorkerUpload(t *testing.T, mode string) {
 	}
 	count("restore", 1)
 	count("start", 1)
-	if mode != "release-image" && mode != "restored-link" {
+	if uploads {
 		info, err := os.Lstat(path("hel"))
 		must(err)
 		installed, err := os.ReadFile(path("hel"))

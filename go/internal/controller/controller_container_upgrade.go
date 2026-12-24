@@ -73,9 +73,14 @@ func (c *Controller) ReconnectLegacyRestart(ctx context.Context, sessionID strin
 	})
 }
 
-// A development build can have uncommitted worker changes with the same ID.
+func imageCarriesThisBuild(build string, carried bool) bool {
+	return carried && build == core.WorkerBuildID()
+}
+
+// A development build can have uncommitted worker changes with the same ID, so
+// it prefers its host worker.
 func canUseContainerImageWorker(build string, carried bool) bool {
-	return carried && build == core.WorkerBuildID() && core.ReleaseImageCarriesWorker()
+	return imageCarriesThisBuild(build, carried) && core.ReleaseImageCarriesWorker()
 }
 
 // Replace an explicitly selected container under the worker's atomic idle
@@ -323,14 +328,15 @@ func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admissio
 func (c *Controller) startReplacementWorker(ctx context.Context, owner *store.WorkerPermit, target core.TargetLocator, backend *core.TargetsTargetLocator, root string, executor core.CommandExecutor, worker LifecycleWorker) error {
 	sessionID := owner.SessionID()
 	var staging *workerstaging.PreparedWorkerBinary
-	if worker.Prepared != nil {
+	if worker.Prepared != nil && !worker.Prepared.ImageWorker {
 		staging = worker.Prepared.Candidate
 	} else {
 		build, carried, err := workerstaging.ImageWorkerBuild(backend, executor)
 		if err != nil {
 			return err
 		}
-		if !canUseContainerImageWorker(build, carried) {
+		noHostWorker := worker.Prepared != nil && imageCarriesThisBuild(build, carried)
+		if !noHostWorker && !canUseContainerImageWorker(build, carried) {
 			return worker.Request
 		}
 		staging, err = workerstaging.StageWorkerBinaryForUpgrade(executor, backend, sessionID, workerstaging.WorkerInstallImage{})
