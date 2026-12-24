@@ -810,6 +810,7 @@ func TestFreshCreateRepointedDuringCapacity(t *testing.T) {
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			t.Setenv("MJ_TEST_CREATE_HOSTS", root)
 			t.Setenv("MJ_TEST_CREATE_MISSING_GIT", fmt.Sprint(scenario.missing))
+			t.Setenv("MJ_TEST_OWNER_PID", strconv.Itoa(os.Getpid()))
 			core.EnableTestHooks()
 			t.Setenv("MJ_CHAOS_ISOLATED", "1")
 			hook := "fresh_create_after_capacity"
@@ -823,7 +824,7 @@ printf 'MJOLNIR-SSH-SESSION-STARTED\n'
 printf '%s\n' "$*" >> "$MJ_TEST_CREATE_HOSTS/commands"
 if [ -e "$MJ_TEST_CREATE_HOSTS/observe-provision" ] && [ ! -e "$MJ_TEST_CREATE_HOSTS/allow-provision" ]; then
   : > "$MJ_TEST_CREATE_HOSTS/provision-observed"
-  while [ ! -e "$MJ_TEST_CREATE_HOSTS/allow-provision" ]; do sleep 0.01; done
+  while [ ! -e "$MJ_TEST_CREATE_HOSTS/allow-provision" ] && [ -d "$MJ_TEST_CREATE_HOSTS" ] && kill -0 "$MJ_TEST_OWNER_PID" 2>/dev/null; do sleep 0.01; done
 fi
 case "$*" in
  *windows-git*)
@@ -911,7 +912,28 @@ esac
 				err        error
 			}
 			result := make(chan createResult, 1)
+			finished := make(chan struct{})
+			// However the test ends, the create and the commands it runs end
+			// before the directories they use are removed.
+			t.Cleanup(func() {
+				control.RequestCancel("test cleanup")
+				for _, name := range []string{"allow-provision", hook + ".continue"} {
+					_ = os.WriteFile(filepath.Join(root, name), nil, 0600)
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), daemonTestWait)
+				defer cancel()
+				select {
+				case <-finished:
+				case <-ctx.Done():
+					t.Error("create did not stop during cleanup")
+					return
+				}
+				if err := state.cancelAndWaitLifecycles(ctx); err != nil {
+					t.Errorf("stop the create lifecycle: %v", err)
+				}
+			})
 			go func() {
+				defer close(finished)
 				registered, _, _, err := state.StartCreateSessionControlled(t.Context(), request, control, publication, nil, false, core.ContainerSizeOverride{})
 				result <- createResult{registered, err}
 			}()
