@@ -30,6 +30,7 @@ interface TerminalInput {
 interface FakeDaemonOptions {
   onAttach?: (body: Json, response: ServerResponse, attempt: number, daemon: FakeDaemon) => void | Promise<void>;
   onInput?: (input: TerminalInput, response: ServerResponse, index: number, daemon: FakeDaemon) => void | Promise<void>;
+  onEnd?: (response: ServerResponse) => void;
   onProbe?: (response: ServerResponse, count: number, daemon: FakeDaemon) => void | Promise<void>;
 }
 
@@ -180,6 +181,7 @@ class FakeDaemon {
       return;
     }
     if (/^\/api\/v1\/viewer\/sessions\/s1\/terminal\/[^/]+$/.test(url.pathname) && request.method === 'DELETE') {
+      if (this.options.onEnd) return this.options.onEnd(response);
       response.writeHead(204).end();
       return;
     }
@@ -279,6 +281,24 @@ test('losing open during suspension preserves the frame until the session stops'
   assert.equal(frame.isDetached(), false);
   daemon.publishSession(4, { lifecycle: 'suspended', state: 'stopped', capabilities: { open: false } });
   await waitFor(() => frame.isDetached());
+});
+
+test('a refused close keeps the shell usable until a successful retry', async t => {
+  let requests = 0;
+  const { daemon, running, frame } = await openTerminalForScenario(t, {
+    onEnd(response) {
+      if (++requests === 1) response.writeHead(503).end(JSON.stringify({ error: 'worker unavailable' }));
+      else response.writeHead(204).end();
+    },
+  });
+  const close = running.page.getByRole('button', { name: 'End this shell' });
+  await close.click();
+  await waitFor(async () => (await terminalText(frame)).includes('worker unavailable'));
+  await paste(frame, 'still here');
+  await waitFor(() => bytesInputs(daemon.accepted).some(input => decodedBytes(input) === 'still here'));
+  await close.click();
+  await waitFor(() => frame.isDetached());
+  assert.equal(requests, 2);
 });
 
 test('wake reattaches a live shell by terminal id and output offset, and recovers from a cut stream', async t => {

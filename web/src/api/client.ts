@@ -681,6 +681,41 @@ export const createManagedProfile = (
     signal,
   });
 
+const sessionTerminal = (id: string) => `/api/v1/viewer/sessions/${seg(id)}/terminal`;
+
+export async function attachSessionTerminal(
+  id: string,
+  attach: { cols: number; rows: number; terminal_id?: string; after?: number },
+  signal: AbortSignal,
+) {
+  const response = await rawFetch(sessionTerminal(id), { json: attach, signal });
+  if (!response.ok) throw await failure(response);
+  const terminalId = response.headers.get('x-mjolnir-terminal-id');
+  if (!terminalId || !response.body) {
+    void response.body?.cancel().catch(() => {});
+    throw new ApiError(`HTTP ${response.status}`, response.status);
+  }
+  return { terminalId, stream: response.body };
+}
+
+type TerminalInput = { Bytes: number[] } | { Resize: { cols: number; rows: number } };
+
+export function sendSessionTerminalInput(
+  id: string, terminalId: string, input: TerminalInput, signal: AbortSignal, attemptState: ApiAttemptState,
+  identity?: { attachment: string; sequence: number },
+): Promise<Response> {
+  return rawFetch(`${sessionTerminal(id)}/${seg(terminalId)}/input`, {
+    json: input, signal, retrySignal: signal, attemptState,
+    headers: identity && {
+      'x-mjolnir-terminal-attachment': identity.attachment,
+      'x-mjolnir-terminal-input-sequence': String(identity.sequence),
+    },
+  });
+}
+
+export const endSessionTerminal = (id: string, terminalId: string) =>
+  apiFetch<void>(`${sessionTerminal(id)}/${seg(terminalId)}`, { method: 'DELETE' });
+
 export const LOGIN_TERMINAL_ID_HEADER = 'x-mjolnir-terminal-id';
 
 /** Open the daemon-owned interactive sign-in terminal for a saved profile. */
@@ -702,7 +737,7 @@ export async function openProfileLoginTerminal(
 /** Send keyboard bytes or a resize to an open login terminal. */
 export async function sendProfileLoginInput(
   terminalId: string,
-  input: { Bytes: number[] } | { Resize: { cols: number; rows: number } },
+  input: TerminalInput,
   signal?: AbortSignal,
 ): Promise<void> {
   const response = await rawFetch(`/api/v1/settings/profiles/login-terminal/${seg(terminalId)}/input`, {

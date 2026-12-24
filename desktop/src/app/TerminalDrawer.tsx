@@ -16,7 +16,7 @@ interface FrameMessage {
   event?: unknown;
 }
 
-export const TERMINAL_RESUME_EVENT = 'mj-terminal-resume';
+const TERMINAL_RESUME_EVENT = 'mj-terminal-resume';
 
 export function notifyTerminalsResume(): void {
   window.dispatchEvent(new Event(TERMINAL_RESUME_EVENT));
@@ -38,7 +38,7 @@ export function TerminalDrawer({ sessionId }: { sessionId: string | null }) {
   const terminals = useDesktop(state => state.terminals);
   const height = useDesktop(state => state.terminalHeight);
   const frames = useRef(new Map<string, HTMLIFrameElement>());
-  const { set, openTerminal, endTerminal } = useDesktop.getState();
+  const { set, openTerminal, setTerminalCanEnd, endTerminal } = useDesktop.getState();
   const session = useSessionStore(state => (sessionId ? selectSessionRow(state, sessionId) : undefined));
   const canStart = useSessionStore(state => {
     const row = sessionId ? state.sessionsById[sessionId] : undefined;
@@ -46,14 +46,14 @@ export function TerminalDrawer({ sessionId }: { sessionId: string | null }) {
   });
   const stopped = useSessionStore(state =>
     terminals
-      .filter(id => {
+      .filter(({ id }) => {
         const row = state.sessionsById[id];
         return !row || row.lifecycle === 'suspended' || row.lifecycle === 'failed';
       })
-      .join('\n'),
+      .map(item => item.id).join('\n'),
   );
   const terminalTitles = useSessionStore(state =>
-    terminals.map(id => selectSessionRow(state, id)?.title || id).join('\0'),
+    terminals.map(({ id }) => selectSessionRow(state, id)?.title || id).join('\0'),
   );
   const titles = terminalTitles ? terminalTitles.split('\0') : [];
 
@@ -71,20 +71,21 @@ export function TerminalDrawer({ sessionId }: { sessionId: string | null }) {
   useEffect(() => {
     const onMessage = (event: MessageEvent<FrameMessage | null>) => {
       if (event.origin !== window.location.origin || event.data?.source !== 'mj-terminal') return;
-      if (event.data.event === 'toggle') set({ terminalOpen: false });
-      else if (event.data.event === 'focus') bridge?.setTerminalFocus(true);
-      else if (event.data.event === 'blur') bridge?.setTerminalFocus(false);
-      else if (event.data.event === 'input') noteFrameActivity();
-      // The frame ended its shell, which the trash button asked it to do.
-      // The drawer closes with it; opening it again starts a new shell.
-      else if (event.data.event === 'ended' && typeof event.data.sessionId === 'string') {
-        endTerminal(event.data.sessionId);
-        set({ terminalOpen: false });
+      const { sessionId: id, event: action } = event.data;
+      if (typeof id !== 'string' || frames.current.get(id)?.contentWindow !== event.source) return;
+      if (action === 'toggle') set({ terminalOpen: false });
+      else if (action === 'focus') bridge?.setTerminalFocus(true);
+      else if (action === 'blur') bridge?.setTerminalFocus(false);
+      else if (action === 'input') noteFrameActivity();
+      else if (action === 'attached' || action === 'ending' || action === 'exited') setTerminalCanEnd(id, action === 'attached');
+      else if (action === 'ended') {
+        endTerminal(id);
+        if (id === sessionId) set({ terminalOpen: false });
       }
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [set, endTerminal]);
+  }, [set, endTerminal, setTerminalCanEnd, sessionId]);
 
   useEffect(() => {
     const onResume = () => {
@@ -98,7 +99,7 @@ export function TerminalDrawer({ sessionId }: { sessionId: string | null }) {
 
   // A frame that is removed while it has the keyboard never says it lost it,
   // and the window's shortcuts would stay suspended for it.
-  const mounted = terminals.join('\n');
+  const mounted = terminals.map(item => item.id).join('\n');
   useEffect(() => {
     if (!(document.activeElement instanceof HTMLIFrameElement)) bridge?.setTerminalFocus(false);
   }, [mounted]);
@@ -114,7 +115,7 @@ export function TerminalDrawer({ sessionId }: { sessionId: string | null }) {
     if (document.activeElement instanceof HTMLIFrameElement) document.activeElement.blur();
   }, [visible, sessionId]);
 
-  const hasShell = sessionId !== null && terminals.includes(sessionId);
+  const frame = terminals.find(item => item.id === sessionId);
   return (
     <section
       aria-label={t('Terminal')}
@@ -152,9 +153,10 @@ export function TerminalDrawer({ sessionId }: { sessionId: string | null }) {
           </span>
         )}
         <span className="ml-auto flex items-center gap-1">
-          {hasShell && (
+          {frame && (
             <IconButton
               title={t('End this shell')}
+              disabled={!frame.canEnd}
               onClick={() => sessionId && frames.current.get(sessionId)?.contentWindow?.postMessage({ source: 'mj-desktop', command: 'end' }, window.location.origin)}
             >
               <Trash2 size={14} />
@@ -164,7 +166,7 @@ export function TerminalDrawer({ sessionId }: { sessionId: string | null }) {
         </span>
       </header>
       <div className="relative min-h-0 flex-1">
-        {terminals.map((id, index) => (
+        {terminals.map(({ id }, index) => (
           <iframe
             key={id}
             title={tf('Terminal for %s', titles[index] || id)}
@@ -176,7 +178,7 @@ export function TerminalDrawer({ sessionId }: { sessionId: string | null }) {
             className={id === sessionId ? 'absolute inset-0 size-full border-0' : 'hidden'}
           />
         ))}
-        {!hasShell && (
+        {!frame && (
           <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center text-muted">
             {!sessionId ? (
               <p>{t('Select a session to open a shell in its working directory.')}</p>
