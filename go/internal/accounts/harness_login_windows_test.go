@@ -17,7 +17,8 @@ func TestLoginResolvesAndRunsAnNpmStyleCmdShimFromTheChildPath(t *testing.T) {
 	if err := os.WriteFile(shim, []byte("@echo off\r\necho harness-ok\r\n"), 0o666); err != nil {
 		t.Fatal(err)
 	}
-	environment := map[string]string{"PATH": directory}
+	// The child receives the last spelling, so that one is searched.
+	environment := map[string]string{"PATH": t.TempDir(), "Path": directory}
 
 	program := resolveHarnessProgram("claude", environment)
 	if !strings.EqualFold(filepath.Base(program), "claude.cmd") {

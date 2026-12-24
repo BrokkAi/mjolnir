@@ -169,15 +169,10 @@ func localSpeechEngine() error {
 // cached and through whose proxy it is downloaded. Windows names the home
 // directory in another variable than the cache root is read from.
 func speechEnvironment() map[string]string {
-	environment := map[string]string{}
-	for _, entry := range os.Environ() {
-		if name, value, ok := strings.Cut(entry, "="); ok {
-			environment[name] = value
-		}
-	}
-	if environment["HOME"] == "" {
+	environment := core.LayerEnvironmentForTarget(os.Environ(), core.ThisMachineOS())
+	if home, _ := core.LookupEnvironment(environment, "HOME"); home == "" {
 		if home, ok := core.UserHome(); ok {
-			environment["HOME"] = home
+			core.SetEnvironmentForTarget(environment, "HOME", home, core.ThisMachineOS())
 		}
 	}
 	return environment

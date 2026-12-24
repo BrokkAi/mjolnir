@@ -4016,12 +4016,22 @@
         "internal/worker/acp.go"
       ]
     },
+    "ACP command channel closed while the prompt was running": {
+      "in": [
+        "internal/worker/acp_session.go"
+      ]
+    },
     "ACP prompt returned no session updates: %s ended the turn without producing any message, thought or tool call, so this prompt may never have been acted on. Check the workspace before resending it, in case the work was done without being reported.": {
       "in": [
         "internal/worker/acp_drive.go"
       ]
     },
     "ACP runtime stopped": {
+      "in": [
+        "internal/worker/worker_runtime_unix_dispatch.go"
+      ]
+    },
+    "ACP runtime stopped before the command completed": {
       "in": [
         "internal/worker/worker_runtime_unix_dispatch.go"
       ]
@@ -17027,6 +17037,26 @@
         "internal/chat/chat_turn_control.go"
       ]
     },
+    "Steering delivery is unconfirmed: %s": {
+      "in": [
+        "internal/worker/acp_session.go"
+      ]
+    },
+    "Steering delivery is unconfirmed: the harness reported a session failure": {
+      "in": [
+        "internal/worker/acp_session.go"
+      ]
+    },
+    "Steering delivery is unconfirmed: the steering prompt was cancelled; queued input is held for review": {
+      "in": [
+        "internal/worker/acp_session.go"
+      ]
+    },
+    "Steering delivery unconfirmed after the turn ended; queued input is held for review": {
+      "in": [
+        "internal/worker/acp_drive.go"
+      ]
+    },
     "Steering request failed: %s": {
       "in": [
         "internal/chat/chat.go"
@@ -18948,9 +18978,19 @@
         "internal/tui/wizards_dashboard_new_session.go"
       ]
     },
+    "This session is not running and cannot be resumed, so it has no agent to restart. Remove it with `mj destroy --session %s`.": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
     "This session is parked, and Resume starts it where it is. Use `mj move` to change its profile, target, mounts or size, or change its workspace once it runs.": {
       "in": [
         "internal/daemon/daemon_resume.go"
+      ]
+    },
+    "This session is suspended, so it has no running agent to restart. Resume it with `mj resume --session %s`.": {
+      "in": [
+        "internal/core/state.go"
       ]
     },
     "This session keeps its current configuration.": {
@@ -18996,6 +19036,11 @@
     "This session was %s. Use Destroy to remove its record.": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "This session was lost, so it has no running agent to restart. Resume it with `mj resume --session %s`.": {
+      "in": [
+        "internal/core/state.go"
       ]
     },
     "This session's Muse runtime does not accept MCP servers, so Mjolnir's session-history and other MCP tools are unavailable in it. %s.": {
@@ -19310,6 +19355,11 @@
         "internal/core/usage_report.go"
       ]
     },
+    "Unexpected steering response; delivery is unconfirmed: %s": {
+      "in": [
+        "internal/worker/acp_drive.go"
+      ]
+    },
     "Unknown": {
       "in": [
         "internal/client/settings_schema.go",
@@ -19582,6 +19632,11 @@
     "Use the selected directory directly.": {
       "in": [
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "User cancelled queued restart recovery": {
+      "in": [
+        "internal/worker/relay_commands.go"
       ]
     },
     "User messages only": {
@@ -24561,6 +24616,11 @@
         "internal/worker/worker_runtime_unix_kimi.go"
       ]
     },
+    "prompt interrupted because the session was closed": {
+      "in": [
+        "internal/worker/acp_session.go"
+      ]
+    },
     "prompt must contain text or an attachment": {
       "in": [
         "internal/server/server_validation.go"
@@ -25664,6 +25724,11 @@
         "internal/server/server_validation.go"
       ]
     },
+    "shell command was cancelled before it started": {
+      "in": [
+        "internal/worker/worker_runtime_unix_dispatch.go"
+      ]
+    },
     "show available Mjolnir and agent commands": {
       "in": [
         "internal/chat/chat_autocomplete.go"
@@ -26450,6 +26515,11 @@
     "the following required arguments were not provided:": {
       "in": [
         "internal/cli/clapparse.go"
+      ]
+    },
+    "the harness made no session startup progress for %ds; use Restart agent to retry in the existing environment": {
+      "in": [
+        "internal/worker/worker_runtime_unix_dispatch.go"
       ]
     },
     "the host did not report its boot ID": {
@@ -27515,6 +27585,16 @@
     "worker relay is %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "worker restarted while the ACP command was in flight; it was not replayed": {
+      "in": [
+        "internal/worker/relay_journal.go"
+      ]
+    },
+    "worker restarted with a retired cancel command": {
+      "in": [
+        "internal/worker/relay_journal.go"
       ]
     },
     "working": {

@@ -23,6 +23,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // decodePromptAttachmentsOffTask verifies staged blobs and normalizes inline
@@ -536,6 +537,22 @@ func requireWorkerSource(ctx context.Context, state *serverState, action Control
 	return nil
 }
 
+// restartRefusal is why a session without the Restart capability cannot take
+// one. The verdict hides Restart only for a state that does not admit it; a
+// session changing state, or one whose environment a Move keeps, is not told
+// to resume.
+func restartRefusal(session *ViewerSession) *apiError {
+	retained := session.MoveRecovery != nil && session.MoveRecovery.EnvironmentRetained
+	if session.Verdict.Restart != wiretypes.SessionOfferHidden || session.Transitioning || retained {
+		return apiErrorBadRequestf("this session cannot be restarted now")
+	}
+	state := core.SessionState(session.State)
+	if session.State == "suspended" {
+		state = core.SessionStateStopped
+	}
+	return apiErrorWording(http.StatusBadRequest, core.RestartRefusal(session.ID, state, session.HasCheckpoint))
+}
+
 // validateActionAgainst is the validation proper. liveConfigOptions is the
 // running session's own list when it answered (Rust's `Some(options)`); it is
 // never empty then (liveSessionConfigOptions reports an empty list as no
@@ -705,7 +722,7 @@ func validateActionAgainst(action ControllerAction, snapshot *ViewerSnapshot, li
 			return err
 		}
 		if !session.Capabilities.Restart {
-			return apiErrorBadRequestf("this session cannot be restarted now")
+			return restartRefusal(session)
 		}
 		return nil
 	case ControllerActionInterruptAll:

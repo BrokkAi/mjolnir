@@ -185,6 +185,10 @@ To see it today: set `language = "fr"` in `config.toml`, start `mj` (or open the
   Rationale: these are the lines a person reads when a turn, a plan or a restore goes wrong (#2189). Decoder and routing diagnostics, terminal reaping, protocol detail while closing and `RuntimeEventSessionFault` ("ACP runtime failed: " and an error) stay English by design: they are for a bug report. The same sentences in `CommandInterrupted.Message`, `TurnDiagnostic.Message` and the model recovery question are #2302.
   Date/Author: 2026-12-24, Claude.
 
+- Decision: an interruption the worker writes carries its words the same way (`RuntimeEventCommandInterrupted`, `RelayObservationCommandInterrupted`, made with `core.RuntimeInterruptionOf`), and the projection nests them in `Work interrupted: %s`. An interruption that is only an error's text, or that the daemon settles for a lost target, has none and reads as before. The lost-target one must stay that way: `priorMirrorSettlement` finds it again by the digest of the event it would write.
+  Rationale: the first part of #2302. The digest there is over a rebuilt event, so a new field in it would no longer match one already stored.
+  Date/Author: 2026-12-24, Claude.
+
 - Decision: the canonical (archive) transcript body does not carry `Words`. `CanonicalTranscriptBodySystem` is decoded strictly, and archives move between hosts that may run different builds, so adding a field there would make an older build refuse the archive. A conversation restored from an archive shows its recorded notices in English.
   Rationale: a one-way degradation of old history is better than an archive an older host cannot read; revisit when archives gain a versioned field.
   Date/Author: 2026-12-11, Claude.

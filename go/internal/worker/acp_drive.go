@@ -2383,11 +2383,8 @@ func settleSteer(ctx context.Context, events *RuntimeEventSender, pending Pendin
 		unexpected = true
 	}
 	if unexpected {
-		return emitRuntimeEvent(ctx, events, core.RuntimeEventCommandInterrupted{
-			Reason:    core.OutcomeReasonRuntimeFailure,
-			RequestID: pending.requestID,
-			Message:   "Unexpected steering response; delivery is unconfirmed: " + steerOutcomeDebug(outcome),
-		})
+		return emitRuntimeEvent(ctx, events, core.RuntimeInterruptionOf(pending.requestID, core.OutcomeReasonRuntimeFailure,
+			l10n.Msg("Unexpected steering response; delivery is unconfirmed: %s", steerOutcomeDebug(outcome))))
 	}
 	var message string
 	if outcome.err == nil {
@@ -2424,11 +2421,8 @@ func settleSteerAtTurnEnd(ctx context.Context, events *RuntimeEventSender, pendi
 		return settleSteer(ctx, events, *pending, outcome)
 	case <-timer.C:
 		pending.drop()
-		return emitRuntimeEvent(ctx, events, core.RuntimeEventCommandInterrupted{
-			Reason:    core.OutcomeReasonRuntimeFailure,
-			RequestID: pending.requestID,
-			Message:   "Steering delivery unconfirmed after the turn ended; queued input is held for review",
-		})
+		return emitRuntimeEvent(ctx, events, core.RuntimeInterruptionOf(pending.requestID, core.OutcomeReasonRuntimeFailure,
+			l10n.Msg("Steering delivery unconfirmed after the turn ended; queued input is held for review")))
 	case <-ctx.Done():
 		return errRelayEventCoordinatorStopped
 	}

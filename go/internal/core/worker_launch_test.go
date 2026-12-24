@@ -628,3 +628,21 @@ func TestParkedMoveLaunchRefusesWhatSerdeRefuses(t *testing.T) {
 		}
 	}
 }
+
+// Older workers read a colocated session's peer.json and ownership.json. Only
+// the first may gain a field: they ignore one they do not know there, and refuse
+// the whole file in the second.
+func TestTheWorkspaceIsRecordedWhereOlderWorkersIgnoreIt(t *testing.T) {
+	var older WorkerPeerInfo
+	if err := json.Unmarshal([]byte(`{"session_id":"session","orchestrator":false,"oracle":false}`), &older); err != nil || older.Workspace != nil {
+		t.Fatalf("a file from an older build: %+v, %v", older, err)
+	}
+	var newer WorkerPeerInfo
+	if err := json.Unmarshal([]byte(`{"session_id":"session","added_by_a_later_build":1}`), &newer); err != nil {
+		t.Fatalf("peer.json must keep ignoring unknown fields: %v", err)
+	}
+	var marker WorkerOwnership
+	if err := json.Unmarshal([]byte(`{"version":3,"session_id":"session","profile_id":"codex","bundle_id":"project","target_template_id":"box","workspace":"/old"}`), &marker); err == nil {
+		t.Fatal("ownership.json accepts unknown fields now, and this test no longer describes it")
+	}
+}
