@@ -1679,7 +1679,7 @@ func (g *BoundedGit) Run(repository string, command *checkpoint.GitCommand) (che
 	spec := core.NewCommandSpec("git", checkpoint.HostGitArguments(command.Arguments)).WithPurpose("prepare push review")
 	cwd := repository
 	spec.Cwd = &cwd
-	for _, pair := range checkpoint.NonInteractiveGitEnv {
+	for _, pair := range checkpoint.RunnerGitEnv {
 		spec.Env[pair[0]] = pair[1]
 	}
 	for _, pair := range command.Env {

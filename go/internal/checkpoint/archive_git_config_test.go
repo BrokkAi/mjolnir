@@ -1,9 +1,11 @@
 package checkpoint
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -62,26 +64,27 @@ func configTestLab(t *testing.T) *operationLab {
 	return &operationLab{directory: directory, origin: origin, source: source, base: base}
 }
 
-// Each setting is one a person uses to read diffs, and each alone broke the
-// staged patch: `git apply` refused it, or it restored something else.
-// diff.srcPrefix and diff.dstPrefix exist since Git 2.45.
-//
+// configTestSettings are settings a person uses to read diffs. Each alone
+// broke the staged patch: `git apply` refused it, or it restored something
+// else. diff.srcPrefix and diff.dstPrefix exist since Git 2.45.
+var configTestSettings = [][2]string{
+	{"diff.noprefix", "true"},
+	{"diff.srcPrefix", "before/this/"},
+	{"diff.dstPrefix", "after/this/"},
+	{"color.ui", "always"},
+	{"color.diff", "always"},
+	{"diff.context", "0"},
+	{"diff.custom.textconv", "git hash-object"},
+	{"diff.submodule", "log"},
+	{"diff.submodule", "diff"},
+	{"diff.ignoreSubmodules", "all"},
+	{"submodule.sub.ignore", "all"},
+}
+
 // Hard-won: #2315: the staged patch followed the user's diff settings, so the checkpoint could not be restored or restored other contents.
 func TestStagedChangesRestoreWhateverTheDiffConfiguration(t *testing.T) {
 	t.Parallel()
-	for _, setting := range [][2]string{
-		{"diff.noprefix", "true"},
-		{"diff.srcPrefix", "before/this/"},
-		{"diff.dstPrefix", "after/this/"},
-		{"color.ui", "always"},
-		{"color.diff", "always"},
-		{"diff.context", "0"},
-		{"diff.custom.textconv", "git hash-object"},
-		{"diff.submodule", "log"},
-		{"diff.submodule", "diff"},
-		{"diff.ignoreSubmodules", "all"},
-		{"submodule.sub.ignore", "all"},
-	} {
+	for _, setting := range configTestSettings {
 		t.Run(setting[0]+"="+setting[1], func(t *testing.T) {
 			t.Parallel()
 			lab := configTestLab(t)
@@ -116,6 +119,51 @@ func TestStagedChangesRestoreWhateverTheDiffConfiguration(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Hard-won: #2347: the exported patch followed the user's diff settings, so git apply refused it or left out the submodule.
+func TestASessionPatchAppliesWhateverTheDiffConfiguration(t *testing.T) {
+	t.Parallel()
+	lab := configTestLab(t)
+	git(lab.source, "mv", "unstaged.txt", "renamed.txt")
+	export := func() []byte {
+		t.Helper()
+		patch, exportErr := SessionDiffPatchBytes(SystemGit{}, lab.source, &lab.base, nil)
+		if exportErr != nil {
+			t.Fatal(exportErr)
+		}
+		return patch
+	}
+	plain := export()
+	patchFile := filepath.Join(lab.directory, "session.patch")
+	for index, setting := range append(slices.Clone(configTestSettings),
+		[2]string{"diff.mnemonicPrefix", "true"},
+		[2]string{"diff.renames", "false"},
+		[2]string{"diff.interHunkContext", "50"},
+		[2]string{"diff.orderFile", filepath.ToSlash(filepath.Join(lab.directory, "missing"))},
+	) {
+		name := setting[0] + "=" + setting[1]
+		git(lab.source, "config", setting[0], setting[1])
+		patch := export()
+		git(lab.source, "config", "--unset", setting[0])
+		if !bytes.Equal(patch, plain) {
+			t.Errorf("%s: patch:\n%s\nwithout the setting:\n%s", name, patch, plain)
+		}
+		archiveWriteFile(t, patchFile, patch)
+		fresh := filepath.Join(lab.directory, fmt.Sprintf("fresh-%d", index))
+		git(lab.directory, "clone", "-q", "-c", "core.autocrlf=false", lab.origin, fresh)
+		if output, err := (SystemGit{}).Run(fresh, &GitCommand{Arguments: []string{"apply", "--check", patchFile}}); err != nil || output.Status != 0 {
+			t.Errorf("%s: git apply --check: %v %s", name, err, output.Stderr)
+			continue
+		}
+		git(fresh, "apply", "--index", patchFile)
+		for _, file := range []string{"staged.txt", "unstaged.txt", "renamed.txt", "both.txt", "edited.x", "new.x", "intent.txt"} {
+			requireSameFile(t, lab.source, fresh, file)
+		}
+		if got, want := gitLine(fresh, "rev-parse", ":sub"), gitLine(filepath.Join(lab.source, "sub"), "rev-parse", "HEAD"); got != want {
+			t.Errorf("%s: submodule at %s, want %s", name, got, want)
+		}
 	}
 }
 
