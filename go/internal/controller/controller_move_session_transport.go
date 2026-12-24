@@ -984,10 +984,11 @@ func tryDirectPush(source *core.TargetsTargetLocator, sourcePath string, destina
 		return 0, false, err
 	}
 	sshCmd := FormatDirectSSHCommand(privPath, khPath, alias, peer.DestinationSSHDestination)
-	script := "set -euo pipefail\n" + exportCmd + " | " + sshCmd + "\n"
+	script := "set -euo pipefail\n" + exportCmd + " | " + core.TagPeerStderr(sshCmd) + "\n"
 	pushSpec := core.LocatorCommand(core.SshTrafficClassBulk, &sourceHost,
 		[]string{"bash", "-c", script, "mj-direct-push"}).
-		WithPurpose("direct push Move stream")
+		WithPurpose("direct push Move stream").
+		WithStderrPeer(locatorSSH(destination).Destination)
 	pushOut, err := executor.ExecuteWithoutDeadline(&pushSpec)
 	if err != nil {
 		return 0, false, err
@@ -1079,10 +1080,11 @@ func tryDirectPull(source *core.TargetsTargetLocator, sourcePath string, destina
 	if err != nil {
 		return 0, false, err
 	}
-	script := "set -euo pipefail\n" + sshCmd + " | " + receiveCmd + "\n"
+	script := "set -euo pipefail\n" + core.TagPeerStderr(sshCmd) + " | " + receiveCmd + "\n"
 	pullSpec := core.LocatorCommand(core.SshTrafficClassBulk, &destHost,
 		[]string{"bash", "-c", script, "mj-direct-pull"}).
-		WithPurpose("direct pull Move stream")
+		WithPurpose("direct pull Move stream").
+		WithStderrPeer(locatorSSH(source).Destination)
 	pullOut, err := executor.ExecuteWithoutDeadline(&pullSpec)
 	if err != nil {
 		return 0, false, err

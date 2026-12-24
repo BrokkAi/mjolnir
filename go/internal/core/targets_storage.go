@@ -316,14 +316,63 @@ func ReportIfNoSpace(host, detail string) bool {
 	return true
 }
 
+// peerStderrTag starts each error line that came from the second host of a
+// command that drives two.
+const peerStderrTag = "mj-peer: "
+
+// TagPeerStderr is the Bash command line script, which runs on another host
+// over ssh, with each line of its stderr marked as that host's. Its stdin,
+// stdout and, under pipefail, exit status are script's own. The marking needs
+// nothing from the other host. WithStderrPeer names the host the marked lines
+// are about.
+func TagPeerStderr(script string) string {
+	return "{ " + script + ` 2>&1 >&3 3>&- | while IFS= read -r line || [ -n "$line" ]; do printf '%s%s\n' ` +
+		PosixQuote(peerStderrTag) + ` "$line"; done >&2 3>&-; } 3>&1`
+}
+
+// WithStderrPeer records that the error lines TagPeerStderr marked in this
+// command's script are about destination rather than the host the command
+// runs on.
+func (c CommandSpec) WithStderrPeer(destination string) CommandSpec {
+	c.stderrPeer = destination
+	return c
+}
+
+// splitPeerStderr separates the lines TagPeerStderr marked, without their
+// mark, from the command's own.
+func splitPeerStderr(stderr string) (own, peer string) {
+	var ownLines, peerLines strings.Builder
+	for line := range strings.Lines(stderr) {
+		if text, ok := strings.CutPrefix(line, peerStderrTag); ok {
+			peerLines.WriteString(text)
+		} else {
+			ownLines.WriteString(line)
+		}
+	}
+	return ownLines.String(), peerLines.String()
+}
+
 // observeCommandOutput is called by every process executor once a command
-// has finished.
+// has finished. It alone decides which host a failed command's errors are
+// about.
 func observeCommandOutput(command *CommandSpec, output *CommandOutput) {
 	if output.Status == 0 {
 		return
 	}
 	stderr := targetsLossyText(output.Stderr)
 	host := StorageHostOfDestination(command.SSHDestination)
+	if command.writesLocally {
+		host = LocalStorageHost
+	}
+	if command.stderrPeer != "" {
+		own, peer := splitPeerStderr(stderr)
+		observeHostStderr(command, StorageHostOfDestination(&command.stderrPeer), peer)
+		stderr = own
+	}
+	observeHostStderr(command, host, stderr)
+}
+
+func observeHostStderr(command *CommandSpec, host, stderr string) {
 	if ReportIfNoSpace(host, stderr) {
 		slog.Warn("target command failed because the disk is full", "stderr", strings.TrimSpace(stderr),
 			"host", host, "purpose", command.Purpose)

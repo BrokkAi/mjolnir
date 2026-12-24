@@ -412,6 +412,14 @@ type CommandSpec struct {
 	// to, when it does. Tagged commands retry a server refusal before
 	// authentication rather than reporting it as a command failure.
 	SSHDestination *string
+	// writesLocally: this command's own writes land on this machine although
+	// it connects to SSHDestination (SCPDownload), so a full disk it reports
+	// is this machine's. Executor-local, never persisted in command plans.
+	writesLocally bool
+	// stderrPeer is the SSH destination of the second host this command
+	// drives, whose error lines TagPeerStderr marked; empty means none.
+	// Executor-local, never persisted in command plans.
+	stderrPeer string
 	// SSHSession is the shared SSH connection this command runs on as one
 	// session, when it does. Just before spawning, the executor leases a
 	// session on one of the connection's masters with SshSessionsLease and
