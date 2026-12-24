@@ -1204,7 +1204,7 @@ func TestEc2PreprovisionGuards(t *testing.T) {
 			t.Fatal(phase)
 		}
 	}
-	if Ec2PreprovisionConfirmDecision(Ec2PreprovisionShuttingDown, true) != Ec2PreprovisionWait || Ec2PreprovisionConfirmDecision(Ec2PreprovisionRejected, false) != Ec2PreprovisionCancel {
+	if Ec2PreprovisionConfirmDecision(Ec2PreprovisionShuttingDown, true) != Ec2PreprovisionWait || Ec2PreprovisionConfirmDecision(Ec2PreprovisionRejected, false) != Ec2PreprovisionCancel || Ec2PreprovisionConfirmDecision(Ec2PreprovisionAuthFailed, false) != Ec2PreprovisionAbort {
 		t.Fatal("incorrect AWS verdict")
 	}
 }

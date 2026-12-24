@@ -1177,7 +1177,8 @@ func TestEc2ImdsExpiredNoticeDoesNotRelaunch(t *testing.T) {
 	c.imdsExecutorFactory = func(ctx context.Context) core.CommandExecutor {
 		return &imdsFixtureExecutor{ctx: ctx, calls: f.calls, responses: f.responses, detail: notices[index.Add(1)-1]}
 	}
-	c.triggerLiveSync = func(context.Context, string, string) bool { return true }
+	var flushes atomic.Int32
+	c.triggerLiveSync = func(context.Context, string, string) bool { flushes.Add(1); return true }
 	s := newEc2ReplacementServiceWithConfig(f.runtime, t.Context(), c)
 	s.wakes.stop()
 	wakes := make(chan struct{}, 3)
@@ -1199,6 +1200,7 @@ func TestEc2ImdsExpiredNoticeDoesNotRelaunch(t *testing.T) {
 	f.responses <- 0
 	expectWake()
 	s.finishPreprovisionNotice("spot", f.newOp, core.Ec2ReplacementPhasePreprovisionAborted)
+	flushesBefore := flushes.Load()
 	f.waitProbe(t)
 	f.responses <- 0
 	select {
@@ -1210,6 +1212,9 @@ func TestEc2ImdsExpiredNoticeDoesNotRelaunch(t *testing.T) {
 		t.Fatal("replayed expired notice as speculative pre-provision")
 	}
 	f.waitProbe(t)
+	if flushes.Load() <= flushesBefore {
+		t.Fatal("aborted notice stopped flushing recovery mirrors")
+	}
 	f.responses <- 0
 	expectWake()
 }

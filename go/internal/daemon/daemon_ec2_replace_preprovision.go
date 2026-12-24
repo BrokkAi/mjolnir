@@ -63,6 +63,8 @@ func ec2PreprovisionStatus(verdict controller.SpotInterruptionVerdict) core.Ec2P
 		return core.Ec2PreprovisionShuttingDown
 	case controller.NotTerminated:
 		return core.Ec2PreprovisionLive
+	case controller.AuthFailed:
+		return core.Ec2PreprovisionAuthFailed
 	default:
 		return core.Ec2PreprovisionRejected
 	}
@@ -173,13 +175,14 @@ func (s *ec2ReplacementService) runEc2ReplacementPreprovisionPhase(ctx context.C
 			msg = ""
 		case core.Ec2PreprovisionAbort:
 			msg = l10n.F("Stopped preparing a replacement for %s because AWS did not confirm the Spot interruption.", row.TargetName)
+			if auth, ok := verdict.(controller.AuthFailed); ok {
+				s.claimEIPDeps().suppress(row.OldOperation)
+				msg = l10n.F("Automatic replacement of %s stopped: AWS authentication failed (%s).", row.TargetName, auth.Code)
+			}
 		case core.Ec2PreprovisionCancel:
 			phase = core.Ec2ReplacementPhaseCancelled
 			s.claimEIPDeps().suppress(row.OldOperation)
 			msg = l10n.F("Automatic replacement of %s stopped because AWS did not report a Spot termination.", row.TargetName)
-			if auth, ok := verdict.(controller.AuthFailed); ok {
-				msg = l10n.F("Automatic replacement of %s stopped: AWS authentication failed (%s).", row.TargetName, auth.Code)
-			}
 		}
 	}
 	return d.commitPreprovisionLocked(ctx, cloud, row, phase, msg)

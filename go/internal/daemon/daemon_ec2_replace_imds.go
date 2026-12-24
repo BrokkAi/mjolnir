@@ -297,6 +297,42 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 	var lastErr, reportedErr string
 	errAttempts := 0
 	abortedAttempts := 0
+	flushFailed := map[string]bool{}
+	flushSessions := func(ids []string, timeout time.Duration) bool {
+		if len(ids) == 0 {
+			return true
+		}
+		if timeout <= 0 {
+			timeout = 5 * time.Second
+		}
+		dispatchCtx, cancel := context.WithTimeout(ctx, timeout)
+		results := make([]bool, len(ids))
+		var wg sync.WaitGroup
+		for index, id := range ids {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				results[index] = s.cfg.triggerLiveSync(dispatchCtx, id, "ec2_spot_interruption")
+			}()
+		}
+		wg.Wait()
+		cancel()
+		if ctx.Err() != nil {
+			return false
+		}
+		for index, id := range ids {
+			if !results[index] {
+				if !flushFailed[id] {
+					flushFailed[id] = true
+					slog.Warn("EC2 Spot interruption mirror flush could not be queued", "target_id", name, "operation", op, "session_id", id)
+					s.emitNotice(l10n.F("Could not queue pre-termination mirror flush for session %s on %s; retrying.", id, name))
+				}
+			} else {
+				delete(flushFailed, id)
+			}
+		}
+		return true
+	}
 	for {
 		clearRecheck()
 		ssh, runningSessions, ok, eligErr := s.imdsEligible(ctx, name, op)
@@ -408,15 +444,24 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 		if pre && noticeKey == s.abortedNoticeDetail[op] {
 			s.mu.Unlock()
 			abortedAttempts++
+			roundStart := time.Now()
 			// Suppress another speculative standby for the same notice while
-			// still waking AWS confirmation if the host transitions later.
+			// still flushing mirrors and waking AWS confirmation until IMDS
+			// clears the notice or AWS confirms termination.
 			s.wakeImdsReplacement(name, op)
-			if !ec2ImdsWait(ctx, ec2ImdsBackoff(s.cfg.imdsRetryDelay, abortedAttempts)) {
+			wait := ec2ImdsBackoff(s.cfg.imdsRetryDelay, abortedAttempts)
+			if !flushSessions(sessions, wait) {
 				return
+			}
+			if remaining := wait - time.Since(roundStart); remaining > 0 {
+				if !ec2ImdsWait(ctx, remaining) {
+					return
+				}
 			}
 			continue
 		}
 		abortedAttempts = 0
+		clear(flushFailed)
 		_, seen := s.interruptionNoticed[op]
 		if !seen {
 			s.interruptionNoticed[op] = struct{}{}
@@ -438,7 +483,6 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 			}
 		}
 		lastFlushErr := ""
-		flushFailed := map[string]bool{}
 		fallbackAttempts := 0
 		for {
 			if ctx.Err() != nil {
@@ -460,36 +504,8 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 					dispatchTimeout = untilFallback
 				}
 			}
-			if dispatchTimeout <= 0 {
-				dispatchTimeout = 5 * time.Second
-			}
-			if len(sessions) > 0 {
-				dispatchCtx, cancel := context.WithTimeout(ctx, dispatchTimeout)
-				results := make([]bool, len(sessions))
-				var wg sync.WaitGroup
-				for index, id := range sessions {
-					wg.Add(1)
-					go func() {
-						defer wg.Done()
-						results[index] = s.cfg.triggerLiveSync(dispatchCtx, id, "ec2_spot_interruption")
-					}()
-				}
-				wg.Wait()
-				cancel()
-				if ctx.Err() != nil {
-					return
-				}
-				for index, id := range sessions {
-					if !results[index] {
-						if !flushFailed[id] {
-							flushFailed[id] = true
-							slog.Warn("EC2 Spot interruption mirror flush could not be queued", "target_id", name, "operation", op, "session_id", id)
-							s.emitNotice(l10n.F("Could not queue pre-termination mirror flush for session %s on %s; retrying.", id, name))
-						}
-					} else {
-						delete(flushFailed, id)
-					}
-				}
+			if !flushSessions(sessions, dispatchTimeout) {
+				return
 			}
 			if remaining := wait - time.Since(roundStart); remaining > 0 {
 				if !ec2ImdsWait(ctx, remaining) {

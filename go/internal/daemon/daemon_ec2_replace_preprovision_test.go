@@ -307,7 +307,7 @@ func testEc2Preprovision(t *testing.T, mode string) {
 		expired.Store(true)
 		s.wakes.wake("spot", true)
 		pollDaemonTest(t, 5*time.Second, "AWS recheck", func() bool { return checks() > n })
-		if mode != "shutting" {
+		if mode == "manual" {
 			waitPhase(core.Ec2ReplacementPhaseCancelled)
 			if cleanups.Load() != 1 || !s.claimEIPDeps().isSuppressed(oldOp) {
 				t.Fatal("unconfirmed loss was not cancelled")
@@ -315,6 +315,28 @@ func testEc2Preprovision(t *testing.T, mode string) {
 			old, _, err := controller.LoadEc2Record(f.root, oldOp)
 			if err != nil || old.InstanceTerminated || old.ReplacementTombstone {
 				t.Fatalf("incorrect tombstone %+v %v", old, err)
+			}
+			return
+		}
+		if mode == "auth" {
+			waitPhase(core.Ec2ReplacementPhasePreprovisionAborted)
+			if cleanups.Load() != 1 || !s.claimEIPDeps().isSuppressed(oldOp) {
+				t.Fatal("auth failure was not aborted and suppressed")
+			}
+			old, _, err := controller.LoadEc2Record(f.root, oldOp)
+			if err != nil || old.InstanceTerminated || old.ReplacementTombstone {
+				t.Fatalf("incorrect tombstone %+v %v", old, err)
+			}
+			s.stop()
+			fake.mu.Lock()
+			fake.running = false
+			fake.verdict = ""
+			fake.mu.Unlock()
+			restart()
+			s.wakes.wake("spot", true)
+			waitPhase(core.Ec2ReplacementPhaseCompleted)
+			if final := load(); final.ResumedSessions["session"] != "resumed" || launches.Load() != 2 {
+				t.Fatalf("auth recovery after restart failed: launches=%d final=%+v", launches.Load(), final)
 			}
 			return
 		}

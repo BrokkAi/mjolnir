@@ -184,6 +184,7 @@ type Ec2PreprovisionStatus int
 
 const (
 	Ec2PreprovisionRejected Ec2PreprovisionStatus = iota
+	Ec2PreprovisionAuthFailed
 	Ec2PreprovisionConfirmed
 	Ec2PreprovisionShuttingDown
 	Ec2PreprovisionLive
@@ -199,10 +200,14 @@ const (
 )
 
 // Only a still-live host can time out. A shutting-down host needs a definitive verdict.
+// An authentication failure aborts the speculative attempt without blocking a
+// later replacement once credentials are repaired and the daemon restarts.
 func Ec2PreprovisionConfirmDecision(status Ec2PreprovisionStatus, expired bool) Ec2PreprovisionEffect {
 	switch {
 	case status == Ec2PreprovisionRejected:
 		return Ec2PreprovisionCancel
+	case status == Ec2PreprovisionAuthFailed:
+		return Ec2PreprovisionAbort
 	case status == Ec2PreprovisionConfirmed:
 		return Ec2PreprovisionFence
 	case status == Ec2PreprovisionLive && expired:
