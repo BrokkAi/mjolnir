@@ -433,6 +433,51 @@ func TestConflictedSubmodulesAreCapturedAndRestored(t *testing.T) {
 	}
 }
 
+func TestACaptureRefusesUnsavedWorkInAConflictedSubmoduleWithoutARegistration(t *testing.T) {
+	t.Parallel()
+	lab := newOperationLab(t)
+	library := filepath.Join(lab.directory, "library")
+	initializeRepository(t, library)
+	for _, contents := range []string{"0\n", "1\n"} {
+		archiveWriteFile(t, filepath.Join(library, "file"), []byte(contents))
+		git(library, "add", "file")
+		git(library, "commit", "-qm", "library")
+	}
+	add := func(revision string) {
+		archiveWriteFile(t, filepath.Join(lab.source, ".gitmodules"), []byte("[submodule \"sub\"]\n\tpath = sub\n\turl = ../library\n"))
+		git(lab.source, "add", ".gitmodules")
+		git(lab.source, "update-index", "--add", "--cacheinfo", "160000,"+gitLine(library, "rev-parse", revision)+",sub")
+	}
+	// They move the submodule. We remove it with its registration, which
+	// leaves its checkout on disk.
+	add("HEAD~1")
+	git(lab.source, "commit", "-qm", "base")
+	add("HEAD")
+	git(lab.source, "commit", "-qm", "theirs")
+	theirs := gitLine(lab.source, "rev-parse", "HEAD")
+	git(lab.source, "reset", "-q", "--hard", "HEAD~1")
+	git(lab.source, "rm", "-q", "--cached", "sub")
+	git(lab.source, "rm", "-q", ".gitmodules")
+	git(lab.source, "commit", "-qm", "ours")
+	git(lab.source, "clone", "-q", library, "sub")
+	operationStepStops(t, lab.source, "merge", theirs)
+
+	capture := func() error {
+		_, err := collectCheckpointRepositories(lab.directory, []CheckpointRepositorySpec{{
+			ID: "source", RelativeDestination: "source",
+			Capture: CheckpointRepositoryCapture{Mode: CheckpointRepositoryCaptureManagedClone, BaseCommit: lab.base},
+		}}, SystemGit{}, t.TempDir())
+		return err
+	}
+	if err := capture(); err != nil {
+		t.Fatalf("a clean checkout was refused: %v", err)
+	}
+	archiveWriteFile(t, filepath.Join(lab.source, "sub", "unsaved.txt"), []byte("work\n"))
+	if err := capture(); err == nil || !strings.Contains(err.Error(), "submodule sub has uncommitted changes") {
+		t.Fatalf("error %v", err)
+	}
+}
+
 func TestACaptureRefusesAConflictedDirectoryWhoseFilesItWouldLose(t *testing.T) {
 	t.Parallel()
 	lab := newOperationLab(t)

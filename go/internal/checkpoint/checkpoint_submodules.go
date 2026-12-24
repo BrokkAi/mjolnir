@@ -25,8 +25,9 @@ import (
 // does not carry. Paths are relative to the top level of the inspected
 // checkout.
 type SubmoduleInspection struct {
-	// Dirty are checked-out submodules, registered in `.gitmodules`, whose
-	// working tree has changes. A snapshot would lose those changes.
+	// Dirty are checked-out submodules, registered in `.gitmodules` or in
+	// conflict, whose working tree has changes. A snapshot would lose those
+	// changes.
 	Dirty []string
 	// Unregistered are gitlinks with no `.gitmodules` entry, which is what a
 	// nested repository committed without `git submodule add` leaves. A
@@ -71,8 +72,8 @@ func InspectSubmodules(runner GitCommandRunner, repository string) (SubmoduleIns
 
 // rejectDirtySubmodules refuses a repository with uncommitted submodule
 // changes, which the snapshot would lose. A gitlink with no `.gitmodules`
-// entry never blocks the checkpoint, but its files are not in the snapshot,
-// so it is named.
+// entry blocks the checkpoint only when it is in conflict, but its files are
+// not in the snapshot, so it is named.
 func rejectDirtySubmodules(runner GitCommandRunner, repository string) error {
 	inspection, err := InspectSubmodules(runner, repository)
 	if err != nil {
@@ -92,7 +93,7 @@ func rejectDirtySubmodules(runner GitCommandRunner, repository string) error {
 // checked-out submodule in turn. prefix is the checkout's path from the
 // outermost top level.
 func inspectCheckout(runner GitCommandRunner, checkout string, prefix string, inspection *SubmoduleInspection) error {
-	links, err := gitlinks(runner, checkout)
+	links, conflicted, err := gitlinks(runner, checkout)
 	if err != nil {
 		return err
 	}
@@ -107,7 +108,11 @@ func inspectCheckout(runner GitCommandRunner, checkout string, prefix string, in
 		named := core.Join(prefix, gitlink)
 		if _, ok := registered[checkpointNormalize(gitlink)]; !ok {
 			inspection.Unregistered = append(inspection.Unregistered, named)
-			continue
+			// A merge can leave a submodule in conflict without its entry: one
+			// side removed both, and its checkout stayed on disk.
+			if !conflicted[gitlink] {
+				continue
+			}
 		}
 		submodule := core.Join(checkout, gitlink)
 		// A submodule that was never checked out has no work to lose.
@@ -130,13 +135,14 @@ func inspectCheckout(runner GitCommandRunner, checkout string, prefix string, in
 
 // gitlinks are the gitlink paths in the checkout's index, sorted and
 // deduplicated as a Rust BTreeSet<PathBuf>. A conflicted gitlink has one
-// entry per stage, so the paths are collected as a set.
-func gitlinks(runner GitCommandRunner, checkout string) ([]string, error) {
+// entry per stage, so the paths are collected as a set, and conflicted holds
+// those paths.
+func gitlinks(runner GitCommandRunner, checkout string) (links []string, conflicted map[string]bool, err error) {
 	listed, err := submoduleGit(runner, checkout, []string{"ls-files", "--stage", "-z"})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var links []string
+	conflicted = map[string]bool{}
 	for _, entry := range bytes.Split(listed, []byte{0}) {
 		if len(entry) == 0 {
 			continue
@@ -144,18 +150,21 @@ func gitlinks(runner GitCommandRunner, checkout string) ([]string, error) {
 		// Each entry is `<mode> <object> <stage>\t<path>`.
 		tab := bytes.IndexByte(entry, '\t')
 		if tab < 0 {
-			return nil, errors.New("failed to inspect submodules: git ls-files printed an entry with no path")
+			return nil, nil, errors.New("failed to inspect submodules: git ls-files printed an entry with no path")
 		}
 		if bytes.HasPrefix(entry, []byte("160000 ")) {
 			path, err := core.FromGitBytes(entry[tab+1:])
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			links = append(links, path)
+			if entry[tab-1] != '0' {
+				conflicted[path] = true
+			}
 		}
 	}
 	slices.SortStableFunc(links, checkpointPathCompare)
-	return slices.CompactFunc(links, checkpointPathEqual), nil
+	return slices.CompactFunc(links, checkpointPathEqual), conflicted, nil
 }
 
 // untrackedPathsWithSubmodules lists names for a retained checkout without
@@ -167,7 +176,7 @@ func untrackedPathsWithSubmodules(runner GitCommandRunner, checkout string) ([]s
 	if err != nil {
 		return nil, err
 	}
-	links, err := gitlinks(runner, checkout)
+	links, _, err := gitlinks(runner, checkout)
 	if err != nil {
 		return nil, err
 	}
@@ -296,7 +305,7 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 		}
 		indexed = links
 	}
-	paths, err := gitlinks(runner, checkout)
+	paths, _, err := gitlinks(runner, checkout)
 	if err != nil {
 		return err
 	}
