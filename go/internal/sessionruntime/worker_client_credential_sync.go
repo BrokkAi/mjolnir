@@ -3073,7 +3073,7 @@ func observeReads(ctx context.Context, relay *RelayClient, reads []core.RelayReq
 	}
 	observed := make(map[string]*async.Result[core.RelayResponsePayload], len(reads))
 	for index, request := range reads {
-		observed[core.RelayRequestMethodName(request)] = &replies[index]
+		observed[core.RelayRequestMethodName(request)] = &replies[index].Result
 	}
 	return observed, nil
 }
