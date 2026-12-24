@@ -2197,6 +2197,72 @@ func TestGlideTrailingMessageKeepsIdentity(t *testing.T) {
 	}
 }
 
+// Text that arrives after a turn stopped early belongs below the marker the
+// transcript shows there, not to the reply above it.
+func TestGlideTrailingTextStaysBelowTheMarkerOfAStoppedTurn(t *testing.T) {
+	const reply, trailing = "The app", " and the worker."
+	for name, test := range map[string]struct {
+		stop func(*testing.T, *DurableRelay)
+		want []string
+	}{
+		"cancelled": {func(t *testing.T, r *DurableRelay) {
+			rtMust(r.RecordCommandCompleted("ask-message", core.RelayCommandOutcomePrompt{StopReason: "cancelled"}))
+		}, []string{reply, core.TurnInterruptedText, trailing}},
+		"interrupted": {func(t *testing.T, r *DurableRelay) {
+			rtMust(r.RecordCommandInterrupted("ask-message", core.OutcomeReasonRuntimeFailure, "bridge failed"))
+		}, []string{reply, "Work interrupted: bridge failed", trailing}},
+		"rejected": {func(t *testing.T, r *DurableRelay) {
+			rtMust(r.RecordCommandRejected("ask-message", core.OutcomeReasonCommandFailed, "refused"))
+		}, []string{reply, "refused", trailing}},
+		"cancelled autonomous turn": {func(t *testing.T, r *DurableRelay) {
+			finishPrompt(r, "ask-message")
+			rtNoErr(r.openHarnessTurnIfAllowed())
+			settledReplyWithID(t, r, nil, "Continuing")
+			rtNoErr(r.settleHarnessTurn(nil, "cancelled"))
+		}, []string{reply, core.HarnessTurnText, "Continuing", core.TurnInterruptedText, trailing}},
+		"interrupted after a steer": {func(t *testing.T, r *DurableRelay) {
+			submitRelay(r, "next-message", prompt("Name both."))
+			submitRelay(r, "steer-message", core.RelayCommandSteer{ActivePromptID: "ask-message", QueuedPromptID: "next-message"})
+			journalTestClaim(t, r)
+			rtMust(r.RecordCommandCompleted("steer-message", core.RelayCommandOutcomeSteered{QueuedCommandID: "next-message"}))
+			settledReplyWithID(t, r, nil, "Both")
+			rtMust(r.RecordCommandInterrupted("ask-message", core.OutcomeReasonRuntimeFailure, "bridge failed"))
+		}, []string{reply, "Both", "Work interrupted: bridge failed", trailing}},
+		// The reply is still running, so its text stays in one message.
+		"queued prompt rejected": {func(t *testing.T, r *DurableRelay) {
+			submitRelay(r, "next-message", prompt("Name both."))
+			rtMust(r.RecordCommandRejected("next-message", core.OutcomeReasonCommandFailed, "refused"))
+		}, []string{reply + trailing, "refused"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := ratingRelay(t, t.TempDir())
+			defer r.Shutdown()
+			r.SetHarnessTurnPolicy(HarnessTurnPolicyDisabled)
+			r.setAcpReady(true)
+			journalTestSessionConfigured(t, r)
+			submitRelay(r, "ask-message", prompt("What was built?"))
+			journalTestClaim(t, r)
+			settledReplyWithID(t, r, nil, reply)
+			test.stop(t, r)
+			settledReplyWithID(t, r, nil, trailing)
+			rtNoErr(r.flushPendingTextChunk())
+			var got []string
+			for _, item := range reportingProjected(t, retainedEvents(r)).Transcript {
+				switch body := item.Body.(type) {
+				case core.TranscriptBodyAgent:
+					got = append(got, core.MaterializedChunksText(body.Chunks))
+				case core.TranscriptBodySystem:
+					got = append(got, body.Text)
+				default:
+				}
+			}
+			if !slices.Equal(got, test.want) {
+				t.Fatalf("transcript %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
 func TestGlidePublishedMessageResumesAfterReadAndNewTurn(t *testing.T) {
 	dir := t.TempDir()
 	r := ratingRelay(t, dir)
