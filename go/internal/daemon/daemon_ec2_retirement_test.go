@@ -255,3 +255,41 @@ func TestDeadHostRetirementDropsUnauthorizedHost(t *testing.T) {
 		t.Fatal("retired session without a released replacement row")
 	}
 }
+
+func TestDeadHostRetirementWaitsForPreSwapAdmissionPublication(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	identity := filepath.Join(core.Ec2RecordsDir(), "preswap-admit", "id_ed25519")
+	clean := filepath.Clean(identity)
+	state := testRuntimeStateLoadingTheStore(t)
+	s := retirementService(t, state, time.Hour)
+	// Hold a pre-swap admission before any session placement is published.
+	withOwner(state, func(o *runtimeStateOwner) struct{} {
+		if o.preSwapAdmissions == nil {
+			o.preSwapAdmissions = make(map[string]int)
+		}
+		o.preSwapAdmissions[clean] = 1
+		return struct{}{}
+	})
+	row := releaseTestFence(t, "preswap-admit", nil)
+	s.trackReleasedFence(&row)
+	// First discovery finds zero groups, yet must keep the host pending while
+	// the pre-swap admission can still publish a placement.
+	lifecycleRegistryWait(t, "discovery recorded empty group while admission active", func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		ids, exists := s.pendingDeadHosts[identity]
+		return exists && ids != nil && len(ids) == 0
+	})
+	// Now the admitted operation publishes its old-host placement and releases its admission.
+	late := ec2PodmanTestSession(identity, "late-published", "late", core.SessionStateRunning, nil)
+	resumeSaveSession(t, &late)
+	withOwner(state, func(o *runtimeStateOwner) struct{} {
+		delete(o.preSwapAdmissions, clean)
+		return struct{}{}
+	})
+	state.wakeDeadHostRetirementForIdentity(clean)
+	waitRetiredEnvironment(t, s, identity, late)
+}

@@ -224,6 +224,7 @@ func (r *RuntimeState) acquireEc2IdentityGuard(selected, targetID string, record
 					}
 					return struct{}{}
 				})
+				r.wakeDeadHostRetirementForIdentity(selected)
 			}
 		})
 	}, nil

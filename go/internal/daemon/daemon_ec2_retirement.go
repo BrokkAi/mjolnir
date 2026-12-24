@@ -29,6 +29,29 @@ func (s *ec2ReplacementService) trackDeadHostRetirement(identity string) {
 	s.deadHostRetirementWake.NotifyOne()
 }
 
+func (r *RuntimeState) hasEc2PreSwapAdmissions(identity string) bool {
+	clean := filepath.Clean(identity)
+	return withOwner(r, func(o *runtimeStateOwner) bool {
+		return o.preSwapAdmissions[clean] > 0
+	})
+}
+
+func (r *RuntimeState) wakeDeadHostRetirementForIdentity(identity string) {
+	s := r.ec2Replacement.Load()
+	if s == nil {
+		return
+	}
+	clean := filepath.Clean(identity)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for pending := range s.pendingDeadHosts {
+		if filepath.Clean(pending) == clean {
+			s.deadHostRetirementWake.NotifyOne()
+			return
+		}
+	}
+}
+
 func (r *RuntimeState) wakeDeadHostRetirementForSession(id string) {
 	s := r.ec2Replacement.Load()
 	if s == nil {
@@ -96,6 +119,10 @@ func (s *ec2ReplacementService) retireDeadHost(ctx context.Context, identity str
 		s.mu.Unlock()
 		return false, nil
 	}
+	// Check pre-swap admissions before discovery: once terminated is true,
+	// no new admission can be acquired for this operation, so checking first
+	// guarantees any in-flight publication will trigger a later pass.
+	admissionsActive := s.state.hasEc2PreSwapAdmissions(identity)
 	groups, err := ec2FenceGroups(identity)
 	if err != nil {
 		return true, err
@@ -110,7 +137,7 @@ func (s *ec2ReplacementService) retireDeadHost(ctx context.Context, identity str
 	s.pendingDeadHosts[identity] = ids
 	s.mu.Unlock()
 	var failures error
-	pending := false
+	pending := admissionsActive
 	for _, group := range groups {
 		if ctx.Err() != nil {
 			return true, ctx.Err()
