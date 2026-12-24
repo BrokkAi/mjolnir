@@ -70,22 +70,26 @@ type gitSandboxRoots struct {
 }
 
 // gitSandboxAccess is what one harness's profile says about the session's Git
-// directories, worked out in full so that writing the profile reads nothing in
-// the workspace.
+// directories, worked out in full so that writing the profile touches nothing
+// in the workspace.
 type gitSandboxAccess struct {
 	// codex is the Codex profile entries, path to `write` or `read`.
 	codex map[string]string
 	// claude is the entries Mjolnir wants in Claude's settings.
 	claude claudeGrants
 	// incomplete is the common directories that lack `hooks` or `modules`.
-	incomplete []incompleteGitDir
+	incomplete []string
 }
 
-// incompleteGitDir is a common directory that lacks `hooks` or `modules`.
-// approved is whether it lies inside an approved root.
-type incompleteGitDir struct {
-	commonDir string
-	approved  bool
+// createAdminDirs creates the missing `hooks` and `modules`. The profiles list
+// both, and the harness's sandbox would materialize a missing one as an empty
+// file. It writes in the workspace, so it runs in the preparation, before a
+// reload commits. Which common directories the harness can write follows from
+// settings a reload has not installed by then, so it covers them all.
+func (a *gitSandboxAccess) createAdminDirs() {
+	for _, commonDir := range a.incomplete {
+		ensureGitAdminDirs(commonDir, gitSandboxAdminDirs...)
+	}
 }
 
 // errGitSandboxNotResolved is a launch that reached the step writing its
@@ -134,12 +138,11 @@ func resolveGitSandboxAccess(harness core.HarnessKind, roots gitSandboxRoots, re
 			commonDirs = gitSandboxSetInsert(commonDirs, commonDir)
 		}
 	}
-	approved := gitSandboxCanonicalAll(roots.approvedRoots, reading)
 	for _, commonDir := range commonDirs {
 		reading(commonDir)
 		for _, name := range gitSandboxAdminDirs {
 			if _, err := os.Lstat(filepath.Join(commonDir, name)); err != nil {
-				resolved.incomplete = append(resolved.incomplete, incompleteGitDir{commonDir, gitSandboxInside(approved, commonDir)})
+				resolved.incomplete = append(resolved.incomplete, commonDir)
 				break
 			}
 		}
@@ -148,8 +151,7 @@ func resolveGitSandboxAccess(harness core.HarnessKind, roots gitSandboxRoots, re
 }
 
 // gitSandboxAdminDirs are the directories of a common directory that the
-// profiles mount read-only. The sandbox would materialize a missing one as an
-// empty file, so staging creates them first.
+// profiles keep read-only.
 var gitSandboxAdminDirs = []string{"hooks", "modules"}
 
 // gitSandboxTarget is the Git directories of one working tree.
@@ -742,11 +744,6 @@ func configureCodexPermissions(config map[string]any, path string, policy core.E
 		return false, fmt.Errorf("permissions in %s must be a table", path)
 	}
 	permissions[codexSandboxProfile] = profile
-	// Git directories the profile mounts read-only that are missing would be
-	// materialized by the sandbox as empty files, so create them first.
-	for _, directory := range sandbox.git.incomplete {
-		ensureGitAdminDirs(directory.commonDir, gitSandboxAdminDirs...)
-	}
 	return changed()
 }
 
@@ -942,12 +939,11 @@ func configureClaudeGitSandbox(root, sessionID, home string, policy core.Executi
 		return fmt.Errorf("read %s: %w", grantsPath, err)
 	}
 	var desired claudeGrants
-	var incomplete []incompleteGitDir
 	if policy == core.ExecutionPolicyConfiguredApprovals {
 		if git == nil {
 			return errGitSandboxNotResolved
 		}
-		desired, incomplete = git.claude, git.incomplete
+		desired = git.claude
 	}
 	if previous.isEmpty() && desired.isEmpty() {
 		return nil
@@ -988,54 +984,7 @@ func configureClaudeGitSandbox(root, sessionID, home string, policy core.Executi
 			return fmt.Errorf("write staged Claude settings %s: %w", settingsPath, err)
 		}
 	}
-	// Missing `hooks` and `modules` would be materialized by Claude's sandbox
-	// as empty files in each directory it can write, so create them first.
-	// Include merged settings allowWrite so user-authored grants enclosing a
-	// subdirectory session's `.git` are covered.
-	granted := claudeAllowWrite(settings)
-	for _, directory := range incomplete {
-		if directory.approved || gitSandboxInside(granted, directory.commonDir) {
-			ensureGitAdminDirs(directory.commonDir, gitSandboxAdminDirs...)
-		}
-	}
 	return writeClaudeGrants(grantsPath, &owned)
-}
-
-// claudeAllowWrite is the absolute `allowWrite` entries of settings as they are
-// written. Their links are not resolved: a reload installs the settings after
-// it has committed, when a file system that does not answer must not stop it.
-func claudeAllowWrite(settings jsonvalue.Object) []string {
-	sandboxValue, ok := settings.Get("sandbox")
-	if !ok {
-		return nil
-	}
-	sandbox, ok := sandboxValue.(jsonvalue.Object)
-	if !ok {
-		return nil
-	}
-	filesystemValue, ok := sandbox.Get("filesystem")
-	if !ok {
-		return nil
-	}
-	filesystem, ok := filesystemValue.(jsonvalue.Object)
-	if !ok {
-		return nil
-	}
-	entriesValue, ok := filesystem.Get("allowWrite")
-	if !ok {
-		return nil
-	}
-	entries, ok := entriesValue.([]any)
-	if !ok {
-		return nil
-	}
-	var roots []string
-	for _, entry := range entries {
-		if text, ok := entry.(string); ok && filepath.IsAbs(text) {
-			roots = append(roots, filepath.Clean(text))
-		}
-	}
-	return roots
 }
 
 func writeClaudeGrants(path string, grants *claudeGrants) error {

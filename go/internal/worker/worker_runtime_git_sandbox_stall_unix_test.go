@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -237,11 +238,19 @@ func TestTheHarnessProfileProtectsWhatThePreparationLookedUp(t *testing.T) {
 			root, home, additional, launch := gitSandboxLaunch(t, harness)
 			clone := filepath.Join(filepath.Dir(launch.Cwd), "clone")
 			relay := preparationTestRelay(t, root)
+			hooks := filepath.Join(additional, ".git/hooks")
+			if err := os.RemoveAll(hooks); err != nil {
+				t.Fatal(err)
+			}
 			prepared, err := prepareHarnessPrivate(context.Background(), root, &launch, relay, nil, false)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer prepared.launch.Release()
+			// Bubblewrap would put an empty file in place of a missing directory.
+			if info, err := os.Lstat(hooks); runtime.GOOS == "linux" && (err != nil || !info.IsDir()) {
+				t.Fatalf("the preparation left hooks missing: %v (%v)", info, err)
+			}
 			for _, repository := range []string{clone, launch.Cwd, additional} {
 				if err := os.Rename(repository, repository+"-away"); err != nil {
 					t.Fatal(err)

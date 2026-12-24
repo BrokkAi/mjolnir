@@ -1073,7 +1073,7 @@ func TestALaunchRestoresARemovedToolCacheAndStartsWithoutOneItCannotCreate(t *te
 			}
 		}
 	})
-	if len(told) != 2 || !strings.Contains(told[0], unmounted) || !strings.Contains(told[1], absent) {
-		t.Fatalf("the person was told %q, want one notice naming %s and one naming %s", told, unmounted, absent)
+	if len(told) != 2 || !strings.Contains(told[0], absent) || !strings.Contains(told[1], unmounted) {
+		t.Fatalf("the person was told %q, want one notice naming %s and one naming %s", told, absent, unmounted)
 	}
 }

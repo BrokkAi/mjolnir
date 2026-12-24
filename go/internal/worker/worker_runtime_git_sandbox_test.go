@@ -1001,12 +1001,15 @@ func gitSandboxExpectAdminDirs(t *testing.T, gitDir string, want fs.FileMode) {
 	}
 }
 
-// access looks the Git directories up as the launch's preparation does.
+// access looks the Git directories up, and completes them, as the launch's
+// preparation does.
 func (i *gitSandboxTestInput) access(harness core.HarnessKind, policy core.ExecutionPolicy) *gitSandboxAccess {
 	if !needsGitSandbox(harness, policy) {
 		return nil
 	}
-	return resolveGitSandboxAccess(harness, gitSandboxRoots{i.gitRoots, i.approvedRoots}, func(string) {})
+	access := resolveGitSandboxAccess(harness, gitSandboxRoots{i.gitRoots, i.approvedRoots}, func(string) {})
+	access.createAdminDirs()
+	return access
 }
 
 func gitSandboxTestCodex(config map[string]any, path string, policy core.ExecutionPolicy, input *gitSandboxTestInput) (bool, error) {
@@ -1147,13 +1150,21 @@ func TestAReadOnlyGitDirectoryDoesNotFailStaging(t *testing.T) {
 	gitSandboxExpectNoAdminDirs(t, gitDir)
 }
 
-func TestGitDirectoriesAreNotPreparedWhenTheProfileDoesNotMountThem(t *testing.T) {
+// The preparation cannot see the settings a reload installs, so under
+// configured approvals it completes every Git directory the session works in,
+// even one the final profile turns out not to list or grant. Another policy
+// touches none.
+func TestGitDirectoriesAreCompletedOnlyUnderConfiguredApprovals(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("bubblewrap materializes the missing paths on Linux only")
 	}
 	repositories := gitSandboxTestRepositories(t)
 	gitDir := filepath.Join(repositories.clone, ".git")
 	gitSandboxRemoveAdminDirs(t, gitDir)
+	info, err := os.Stat(gitDir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	sandbox := gitSandboxTestSandbox([]string{repositories.clone}, nil)
 
 	policy := core.ExecutionPolicyUnconstrained
@@ -1163,52 +1174,24 @@ func TestGitDirectoriesAreNotPreparedWhenTheProfileDoesNotMountThem(t *testing.T
 	if err := gitSandboxClaudeStage(t, repositories.base, policy, sandbox); err != nil {
 		t.Fatal(err)
 	}
+	gitSandboxExpectNoAdminDirs(t, gitDir)
+
+	policy = core.ExecutionPolicyConfiguredApprovals
 	chosen, err := core.TOMLTableFromStr("default_permissions = \":read-only\"\n")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := gitSandboxTestCodex(chosen, "config.toml", core.ExecutionPolicyConfiguredApprovals, sandbox); err != nil {
+	if _, err := gitSandboxTestCodex(chosen, "config.toml", policy, sandbox); err != nil {
 		t.Fatal(err)
 	}
-	// A session in a subdirectory of a clone outside the approved roots is
-	// not granted that clone's `.git`.
+	gitSandboxExpectAdminDirs(t, gitDir, info.Mode())
+
+	// A session in a subdirectory may be granted the enclosing clone by the
+	// person's own settings, through any spelling of its path.
+	gitSandboxRemoveAdminDirs(t, gitDir)
 	nested := filepath.Join(repositories.clone, "crates/foo")
-	if err := gitSandboxClaudeStage(t, repositories.base, core.ExecutionPolicyConfiguredApprovals, &gitSandboxTestInput{
-		gitRoots:      []string{nested},
-		approvedRoots: []string{nested},
-	}); err != nil {
+	if err := gitSandboxClaudeStage(t, repositories.base, policy, gitSandboxTestSandbox([]string{nested}, nil)); err != nil {
 		t.Fatal(err)
 	}
-	gitSandboxExpectNoAdminDirs(t, gitDir)
-	// When the person's own Claude settings already grant write access to the
-	// enclosing clone root, the subdirectory session prepares `hooks` and
-	// `modules` before launch.
-	root := filepath.Join(repositories.base, "worker-allow")
-	home := gitSandboxClaudeHome(t, root)
-	defer os.RemoveAll(root)
-	body, err := json.Marshal(map[string]any{
-		"sandbox": map[string]any{
-			"filesystem": map[string]any{
-				"allowWrite": []string{repositories.clone},
-			},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(home, "settings.json"), body, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := gitSandboxTestClaude(root, "session", home, core.ExecutionPolicyConfiguredApprovals, &gitSandboxTestInput{
-		gitRoots:      []string{nested},
-		approvedRoots: []string{nested},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"hooks", "modules"} {
-		info, err := os.Lstat(filepath.Join(gitDir, name))
-		if err != nil || !info.IsDir() {
-			t.Fatalf("expected %s dir with user allowWrite: info=%v err=%v", name, info, err)
-		}
-	}
+	gitSandboxExpectAdminDirs(t, gitDir, info.Mode())
 }

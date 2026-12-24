@@ -3036,9 +3036,10 @@ func codexMailboxDeliveryMode(provider *core.CodexProvider) core.MailboxDelivery
 // retired), then links the build cache configuration. baseEnvironment is
 // the launch's resolved environment without config's overrides, and sandbox
 // what the preparation looked up for the harness's own sandbox: a reload is
-// already committed here, so nothing here may read the workspace. It returns
-// whether the profile registered Mjolnir's MCP servers, whether the
-// boundary mailbox hook is available, and the mailbox delivery mode.
+// already committed here, so the sandbox profile is written without touching
+// the workspace. It returns whether the profile registered Mjolnir's MCP
+// servers, whether the boundary mailbox hook is available, and the mailbox
+// delivery mode.
 func applyProfileConfiguration(
 	ctx context.Context,
 	root string,
@@ -3708,6 +3709,17 @@ func prepareHarnessPrivateWith(
 		gitSandbox, err = boundedGitSandboxAccess(ctx, &gitBudget, config.Harness, harnessGitSandboxRoots(config), reads.gitSandbox)
 		if err != nil {
 			return nil, err
+		}
+		if len(gitSandbox.incomplete) != 0 {
+			if _, err := boundedBlockingPreparationStep(ctx, &gitBudget, func(stepCtx context.Context) (struct{}, error) {
+				if stepCtx.Err() != nil {
+					return struct{}{}, errors.New("preparation cancelled before creating the missing Git directories")
+				}
+				gitSandbox.createAdminDirs()
+				return struct{}{}, nil
+			}); err != nil {
+				return nil, err
+			}
 		}
 	}
 
