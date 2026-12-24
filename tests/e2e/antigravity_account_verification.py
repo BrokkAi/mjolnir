@@ -96,7 +96,8 @@ def check_output(name: str, result: subprocess.CompletedProcess) -> None:
             or not isinstance(error, str) or not error.strip()):
         raise SystemExit(f"{name}: expected nonzero exit and JSON ERROR with error text, "
                          f"got exit {result.returncode}, {data!r}")
-    last = error.splitlines()[-1]
+    # What Mjolnir reads: everything after the last line feed.
+    last = error.rpartition("\n")[2]
     if name == "appeal":
         if urlsplit(last).hostname == "accounts.google.com":
             raise SystemExit(f"{name}: unexpected Google verification link {last!r}")

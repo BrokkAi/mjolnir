@@ -400,6 +400,15 @@ func (p *QuotaReportPublication) EffectiveReport(profileID string) *wiretypes.Pr
 	return &report
 }
 
+// VerificationRefusal is why no new work may use the profile while its
+// provider wants the account verified.
+func (p *QuotaReportPublication) VerificationRefusal(profileID string) (string, bool) {
+	if p.Report == nil || p.Report.AccountVerificationURL == nil {
+		return "", false
+	}
+	return fmt.Sprintf("the provider requires account verification; run `mj quota --profile %s` for the link", profileID), true
+}
+
 type QuotaReportMap = map[string]QuotaReportPublication
 
 // ProbeResult is one finished check from QuotaManager.StartProbe. It still

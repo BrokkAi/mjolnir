@@ -14,7 +14,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
-	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // Hard-won: 1b077959: refused credentials allowed ten more doomed children to spawn on the same profile.
@@ -60,17 +59,18 @@ func TestAProfileWaitingForAccountVerificationIsNotOfferedUntilAProbeSucceeds(t 
 		return
 	}
 	backend, _ := selectionBackend(t, sameModels)
-	setReport := func(edit func(*wiretypes.ProfileQuota)) {
+	good := quotaReport("codex-high", core.HarnessKindCodex, 60, 55)
+	publish := func(failure string, page *string) {
+		t.Helper()
 		reports := backend.quotaReports.Lock()
 		defer backend.quotaReports.Unlock()
-		publication := (*reports)["codex-high"]
-		if publication.LastGood == nil {
-			publication.LastGood = publication.Report
+		report := cloneProfileQuota(good)
+		if failure != "" {
+			report.Windows, report.Error, report.AccountVerificationURL = nil, &failure, page
 		}
-		report := *publication.LastGood
-		edit(&report)
-		publication.Report = &report
-		(*reports)["codex-high"] = publication
+		if !publishQuotaOutcome(reports, &accounts.QuotaRefreshOutcome{CacheIdentity: "test-identity", Report: report}) {
+			t.Fatal("the check was not published")
+		}
 	}
 	offered := func() bool {
 		t.Helper()
@@ -87,23 +87,36 @@ func TestAProfileWaitingForAccountVerificationIsNotOfferedUntilAProbeSucceeds(t 
 		}
 		return found
 	}
-	setReport(func(report *wiretypes.ProfileQuota) {
-		failure, page := "account verification required", "https://accounts.google.com/v3/signin/continue"
-		report.Windows, report.Error, report.AccountVerificationURL = nil, &failure, &page
-	})
+	page := "https://accounts.google.com/v3/signin/continue"
+	publish("", nil)
+	publish("account verification required", &page)
 	if offered() {
 		t.Fatal("an unverified account was offered")
 	}
-	// Reserve planning does not count its last good allowance either.
+	// A check that failed for another reason does not show that the account
+	// was verified.
+	publish("connection reset by peer", nil)
+	if offered() {
+		t.Fatal("a failed check lifted the block")
+	}
 	func() {
 		reports := backend.quotaReports.Lock()
 		defer backend.quotaReports.Unlock()
 		publication := (*reports)["codex-high"]
+		// Reserve planning does not count its last good allowance either.
 		if report := accounts.SchedulingReport(&publication, int64(core.EpochSeconds())); report != nil {
 			t.Fatalf("scheduling trusts %+v", report)
 		}
+		// A check may publish its refusal while discovery runs, after the
+		// first filter let the profile through.
+		var candidates accounts.SubagentCandidates
+		config := selectionConfig()
+		addCandidate(&candidates, *reports, &accounts.ProfileHealth{}, &config, "codex-high", core.HarnessKindCodex, core.ProfileConfig{})
+		if len(candidates.Offered) != 0 || len(candidates.Unavailable) != 1 {
+			t.Fatalf("candidates = %+v", candidates)
+		}
 	}()
-	setReport(func(*wiretypes.ProfileQuota) {})
+	publish("", nil)
 	if !offered() {
 		t.Fatal("a verified account was not offered again")
 	}

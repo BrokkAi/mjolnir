@@ -907,6 +907,11 @@ func publishQuotaOutcome(reports *accounts.QuotaReportMap, outcome *accounts.Quo
 		return false
 	}
 	report := cloneProfileQuota(outcome.Report)
+	// Only a successful check shows that the account was verified. One that
+	// failed for another reason, such as a timeout, does not.
+	if report.Error != nil && report.AccountVerificationURL == nil && publication.Report != nil {
+		report.AccountVerificationURL = publication.Report.AccountVerificationURL
+	}
 	publication.Report = &report
 	if outcome.Report.Error == nil {
 		good := cloneProfileQuota(outcome.Report)

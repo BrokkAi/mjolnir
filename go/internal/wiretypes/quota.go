@@ -197,10 +197,10 @@ type ProfileQuota struct {
 	Error                   *string          `json:"error"`
 	RefreshedAtEpochSeconds uint64           `json:"refreshed_at_epoch_seconds"`
 	// AccountVerificationURL: the provider refuses this account until its
-	// owner verifies it at this page. Set only beside Error, and only while
-	// that is why the check failed. internal/accounts accepts the page only
-	// on the provider's own sign-in host, so a surface may offer it as a
-	// link.
+	// owner verifies it at this page. Set only beside Error, and kept through
+	// later failed checks until one succeeds. internal/accounts accepts the
+	// page only on the provider's own sign-in host, so a surface may offer it
+	// as a link.
 	AccountVerificationURL *string `json:"account_verification_url,omitempty"`
 	// RateLimitedUntilEpochSeconds: the provider answered 429 (too many
 	// requests): the daemon will not probe this profile again before this
