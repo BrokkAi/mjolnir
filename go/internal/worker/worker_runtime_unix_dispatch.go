@@ -1780,7 +1780,7 @@ func applyHarnessReloadTransition(ctx context.Context, relay *RelayCell, monitor
 		before := maps.Clone(launchConfig.Environment)
 		// Rust runs the configurators under a fresh cancellation token.
 		registered, boundary, mailbox, err := applyProfileConfiguration(context.WithoutCancel(ctx), root, &launchConfig,
-			action.capabilities, environment, action.additionalDirectories, nil)
+			action.capabilities, environment, action.sandbox, nil)
 		if err != nil {
 			return nil, err
 		}
