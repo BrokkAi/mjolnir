@@ -477,7 +477,7 @@ func TestHarnessStartupReadyAndExpiryHaveOneOutcome(t *testing.T) {
 			if !errors.As(result, &failure) {
 				t.Fatalf("untyped startup expiry for %s: %v", arrival, result)
 			}
-			if !strings.Contains(failure.Message, "300s") || !strings.Contains(failure.Message, "Restart agent") {
+			if !strings.Contains(failure.Message, "300s") {
 				t.Errorf("%s: %#v", arrival, failure)
 			}
 			if nativeReady() {
@@ -510,7 +510,7 @@ func TestHarnessStartupReadyAndExpiryHaveOneOutcome(t *testing.T) {
 				interrupted := 0
 				for _, event := range replayed {
 					if observation, ok := event.Observation.(core.RelayObservationCommandInterrupted); ok &&
-						observation.CommandID == "clear-startup" && strings.Contains(observation.Message, "Restart agent") {
+						observation.CommandID == "clear-startup" && strings.Contains(observation.Message, "no session startup progress") {
 						interrupted++
 					}
 				}

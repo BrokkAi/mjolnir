@@ -38,6 +38,11 @@ func prepareOwnedGroup(command *exec.Cmd) {
 // descendants.
 func killProcessGroup(int) {}
 
+// terminateProcessGroup asks nothing on Windows: the only request a console
+// program gets is a console event, and a captured child does not share this
+// process's console.
+func terminateProcessGroup(int) bool { return false }
+
 // OwnedJob is a Windows job object that kills its processes when closed
 // (Rust's OwnedJob).
 type OwnedJob struct {
