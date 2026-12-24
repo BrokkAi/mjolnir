@@ -133,17 +133,27 @@ func isUnstartableLocalWindowsWorker(executable string, err error) bool {
 // same bound (WindowsCleanupAttempts, WindowsCleanupRetryMs); a path still
 // held after the last attempt fails, naming the path and the error.
 func removeLocalWindowsTree(path string) error {
+	return retryHeldPath("remove", path, func() error { return os.RemoveAll(path) })
+}
+
+// RenameRetiredTree waits for transient Windows handles just like deletion.
+// On other hosts heldByAnotherProcess is always false.
+func RenameRetiredTree(path, destination string) error {
+	return retryHeldPath("rename", path, func() error { return os.Rename(path, destination) })
+}
+
+func retryHeldPath(action, path string, work func() error) error {
 	for attempt := 1; ; attempt++ {
-		err := os.RemoveAll(path)
+		err := work()
 		if err == nil {
 			if attempt > 1 {
-				slog.Debug("removed a local Windows session path after retrying",
+				slog.Debug("completed local Windows cleanup after retrying", "action", action,
 					"path", path, "attempts", attempt)
 			}
 			return nil
 		}
 		if !heldByAnotherProcess(err) || attempt == WindowsCleanupAttempts {
-			return fmt.Errorf("cannot remove %s: %w", path, err)
+			return fmt.Errorf("cannot %s %s: %w", action, path, err)
 		}
 		time.Sleep(WindowsCleanupRetryMs * time.Millisecond)
 	}

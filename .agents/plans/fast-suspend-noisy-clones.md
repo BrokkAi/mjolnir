@@ -1,0 +1,131 @@
+# Make Suspend fast when a clone is full of disposable files
+
+This ExecPlan is a living document. The sections `Progress`, `Surprises & Discoveries`, `Decision Log`, and `Outcomes & Retrospective` must be kept up to date as work proceeds. Maintain it in accordance with `.agents/PLANS.md`.
+
+
+## Purpose / Big Picture
+
+
+Suspend saves a session's Git state and logs, then deletes its clone. A clone can also hold millions of files that Suspend does not save: ignored build output, scratch directories, and `.mj/keep`, the per-session directory where agents put scratch and evidence. Today Suspend reads every byte of `.mj/keep` several times, compares the files with the list the user agreed to discard in time that grows with the square of the file count, and makes the user wait until the whole clone is deleted.
+
+After this change the time Suspend takes no longer depends on how much disposable data the clone holds. The user sees the top level of `.mj/keep`, newest first, can open subdirectories, and can load further entries 100 at a time. Agreeing to discard the directory is one yes or no. The clone is renamed aside and deleted in the background while the session is already suspended and can be resumed.
+
+
+## Progress
+
+
+- [x] (2026-12-24) Measured the costs on a real session and mapped the clone removal path.
+- [x] (2026-12-24) Mapped the listing route, consent storage and dialogs; wrote Milestones 2 and 3.
+- [x] (2026-12-24) Milestone 1: rename the clone aside and delete it in the background.
+- [ ] Milestone 2: consent covers paths, not contents; `.mj/keep` is one yes or no.
+- [ ] Milestone 3: browsable keep listing in the terminal, web viewer and desktop app.
+
+
+## Surprises & Discoveries
+
+
+- Observation: the consent check is a linear search per file. Evidence: 1,500, 3,000 and 6,000 files took 0.68 s, 2.6 s and 10 s in an optimized build.
+- Observation: a dashboard suspend sends every shown file back, and the daemon route refuses bodies over 8 MiB, so a session with more than about 32,000 keep files cannot be suspended from the dashboard at all. Evidence: `namedBodyLimit(client.MaxFrameBytes)` in `go/internal/server/server_api_terminal_operations.go`, at about 258 bytes for each file.
+- Observation: the session that prompted this work holds 907,000 files (90 GB) in `.mj/keep` and about 7 million entries in the clone. Git is not slow there: `git status` takes 0.1 s because the files are ignored.
+
+
+## Decision Log
+
+
+- Decision: delete the clone through a rename and a durable list of trees to delete, instead of extending the deferred cleanup that Podman sessions use. Rationale: that cleanup keeps the session's old path occupied, shows the session as being destroyed, and makes Resume wait, so it would only move the delay. Date/Author: 2026-12-24, Claude.
+- Decision: apply the rename at the one place that removes a retired local clone, so Suspend, Destroy, archive and Move all use it. Rationale: one mechanism for one job. Clones on SSH hosts keep the synchronous delete, because a background job there also needs a durable host identity and recovery from lost replies; a follow-up issue records it. Date/Author: 2026-12-24, Claude.
+- Decision: a tree that cannot be deleted is reported once and tried again at the next daemon start, not retried in a loop. Rationale: the usual cause, a file another account owns, does not change by itself, and the project's logging rules treat a repeated identical warning as a defect. Date/Author: 2026-12-24, Claude.
+- Decision: the rename itself wakes the delete task, through `controller.TreeRetired`, instead of the end of each lifecycle operation. Rationale: removing an orphaned worker and cleaning up a source kept after a Move also retire clones, and neither is a lifecycle operation, so their files would have stayed on disk until something else happened. Date/Author: 2026-12-24, Claude.
+- Decision: page the existing file listing route instead of adding a keep-specific one. Rationale: it already runs on every target type and handles older workers. Date/Author: 2026-12-24, Claude.
+- Decision: start with 30 entries and load 100 at a time, with drill-down. Rationale (user): a full list is not useful, but the user must be able to look further. Date/Author: 2026-12-24, user.
+- Decision: no hashes, sizes or timestamps in keep consent. Rationale (user): nobody cares whether a file changed after agreeing to discard it. Date/Author: 2026-12-24, user.
+- Decision: the same for ordinary untracked files and nested repositories, but Suspend still refuses when a path appears that was never shown. Rationale: a new untracked file can be work the agent forgot to `git add`. Date/Author: 2026-12-24, user.
+
+
+## Outcomes & Retrospective
+
+
+Not finished yet.
+
+
+## Context and Orientation
+
+
+The daemon (`go/internal/daemon`) runs lifecycle operations through the controller (`go/internal/controller`) and keeps its records in SQLite (`go/internal/store`, migrations in `go/internal/store/database_schema.go`). A managed clone is the checkout Mjolnir creates for a session at `<repository>/.mj/clones/<session-id>`.
+
+Retiring a checkout ends in `removeManagedWorktreeCheckout` in `go/internal/controller/controller_worktree.go`. For a clone it removes a sibling staging directory `<session-id>.move-keep`, removes the clone through `targets.RemoveTreeOnManagedTarget`, and then tells the build cache tool `mbx` to drop its state for the old path. `cleanupManagedWorktree` afterwards removes `.mj/clones` and `.mj` if they are empty. Every caller has already stopped the session's processes. The session record becomes Stopped only after this returns.
+
+Two other callers in the same file use `targets.RemoveTreeOnManagedTarget` to clean up a clone whose construction failed. They must keep the synchronous delete, because they reuse the path at once.
+
+
+## Plan of Work
+
+
+### Milestone 1: background deletion
+
+
+Add a table `pending_tree_removals` with one row for each renamed tree: its absolute path (primary key) and when it was recorded. The migration is compatible: it adds a table that older code never reads. Add store functions to record, list and forget a path.
+
+In `removeManagedWorktreeCheckout`, for a clone on the local machine, replace each synchronous removal with a detach step. The step returns "absent" when the path does not exist, and falls through to the existing removal when the path is not a real directory. Otherwise it chooses a new sibling name, `.removing-<name>-<random>`, in the same directory, records that name in the store, and renames the tree. The record is written before the rename so that a crash cannot leave an unknown tree. If the rename fails, forget the record and return the error, as a failed delete does now. Renaming a directory on Windows fails while a process holds a file in it, so retry there within the bounds the current Windows delete uses. The `mbx` release still runs in the foreground straight after the rename, before a Resume can reuse the path.
+
+The daemon owns the deleting. One supervised task waits for a wake-up, lists the recorded paths, deletes those that exist, removes `.mj/clones` and `.mj` if that left them empty, and forgets the record. The rename wakes it through `controller.TreeRetired`. The task never derives or touches the original clone path. It holds no upgrade admission and daemon shutdown does not wait for it: a half-deleted tree is still recorded, and the next daemon finishes it. A recorded path that does not exist can belong to a rename that is about to happen, so the running task leaves it alone. Only daemon startup, before any lifecycle operation can run, forgets records whose tree is absent. A failed delete is logged once at WARN with the path, shown to the user as a notice, and not tried again until the next start.
+
+
+### Milestone 2: consent covers paths, not contents
+
+
+Consent is the record of what the user agreed to lose. It lives in `go/internal/core/suspend_consent.go`: `UntrackedConsent` is none, any, or an explicit list of `UntrackedItem`. It is sent by the clients, stored in `sessions.closing_consent` and inside `session_moves.operation_json`, and checked by `checkOriginDeltaPreflight` in `go/internal/controller/controller_lifecycle.go` (before and after the worker stops) and by `CaptureSessionSnapshot` in `go/internal/checkpoint/snapshot.go`.
+
+Remove file identities. `UntrackedPath` and `UntrackedItem` keep the checkout and path and lose the content hash. Decoders ignore an `identity` key written by an older worker or an older stored record. Remove the hashing functions, the "unreadable file" identities, and the extra "discard all untracked" confirmation in the terminal and web, which existed only because an unreadable file cannot be hashed. A nested repository is one path; do not walk it unless something still displays its size.
+
+Replace the per-file keep items with one item, `KeepDir`, that names only the checkout. A stored or received `KeepDirFile` item from an older build decodes as consent for that checkout's keep directory. Replace the per-item `Covers` search with one operation that takes all current items and returns those not covered, using a lookup table, so the check is linear.
+
+The preflight reports `keep_dirs` in place of the file list: one entry for each immediate child of `.mj/keep` that contains at least one file or link, with the checkout, the absolute path on the target, and a display title. The child named after the session is the session's own directory; the others belong to sub-agents and carry the sub-agent's title. If loose files sit directly in `.mj/keep`, that directory gets an entry too. Finding out whether a directory holds anything stops at the first file. A Move leaves out what it carries to the destination. The total size is computed only for a dry run and for paths the user chose to skip in a Move, from file metadata alone.
+
+After the worker stops, Suspend asks the same question again. If the keep directory holds something and no consent covers it, it refuses as it does today. If consent covers it, new or changed files do not matter.
+
+The stored JSON changes shape, so the schema revision is raised and classified breaking, using the metadata-only step that revisions 159 and 184 used. The suspend and action routes stop limiting the request body, because the list of ordinary untracked paths has no fixed bound and the caller is already authenticated.
+
+
+### Milestone 3: browse the keep directory
+
+
+`GET /api/v1/sessions/{id}/files?path=...&list=true` already lists one directory on any kind of target by running `worker fetch` there. Add optional `sort=newest`, `offset` and `limit`, and a `total` in the response. Sorting and slicing happen on the target, so a directory with a million entries sends one page. Without the new parameters the response is unchanged. An older worker rejects the new flags with exit status 2, and the daemon already answers that by staging the current worker binary and retrying. Add a client method for the terminal in `go/internal/client` and for the web in `web/src/api/client.ts`.
+
+Both dialogs show each keep directory from the preflight. The session's own directory opens at once; sub-agent directories start closed. A listing shows directories and files newest first with name, modified date and, for files, size. It starts with 30 entries, and an "... and N more" row loads 100 more each time it is activated. In the terminal the listing is a focusable list inside the suspend dialog: Enter opens a directory or loads more, Left or Backspace goes up, a line shows the current path, and mouse clicks work. In the web viewer it is an expandable tree with its own "N more" row at each level. The desktop app imports the same React component, so it needs no change of its own. Requests run in the background, a late answer for a closed dialog or an older request is dropped, and a failed listing shows the error with a retry but does not block Suspend.
+
+
+## Concrete Steps
+
+
+Work from the repository root. Run focused tests with `go/scripts/go-dev test ./internal/<pkg> -run <filter> -count=1`, then `go/scripts/go-dev vet ./internal/<pkg>`, `gofmt -l` on changed files, `golangci-lint run ./...` in `go/`, and `GOOS=darwin go vet` and `GOOS=windows go vet` on the changed packages.
+
+
+## Validation and Acceptance
+
+
+Milestone 1: a daemon test blocks the background delete after a suspend. The session is already Stopped with no target and offers Resume. A sentinel file is then placed at the original path, the daemon is replaced, and the next daemon deletes the renamed tree and its record while the sentinel survives. A second case records a path and stops before the rename: the next daemon forgets the record and leaves the original clone alone.
+
+Milestone 2: with consent for the keep directory, adding and changing keep files after the dialog does not stop the suspend. Without it, a keep file created before the worker stops makes Suspend refuse. A changed untracked file does not refuse; a new untracked path does. A stored consent from the previous revision still decodes and covers the same things. Checking 100,000 shown paths takes well under a second.
+
+Milestone 3: in an isolated instance, a session whose keep directory has 250 entries shows the newest 30 and "220 more"; activating that row twice shows all of them, and opening a directory lists its contents, in the terminal and in a browser.
+
+
+## Idempotence and Recovery
+
+
+Deleting a recorded tree can be repeated: a tree that is partly or completely gone is success. Test daemons run with their own configuration and data directories.
+
+
+## Artifacts and Notes
+
+
+None yet.
+
+
+## Interfaces and Dependencies
+
+
+No new dependencies.
+
+Revision note (2026-12-24): specified Milestones 2 and 3 after mapping the listing route, the stored consent forms and the dialogs.
