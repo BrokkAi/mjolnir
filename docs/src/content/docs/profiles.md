@@ -1055,9 +1055,12 @@ that the staged file arrives whole.
 
 A session also uses your own patch of DSH's `sdk` profile, for example for a
 custom model endpoint. Mjolnir reads it from `profiles/sdk/cordis.patch.yml` in
-the profile home, where DSH itself keeps it. If that file does not exist,
-Mjolnir reads `dsh-home/profiles/sdk/cordis.patch.yml` in the profile home, the
-only place that releases through 3.15.0 read. It never combines the two files.
+the profile home, where DSH itself keeps it. If that file does not exist or
+holds only an empty list (`[]`), Mjolnir reads
+`dsh-home/profiles/sdk/cordis.patch.yml` in the profile home, the only place
+that releases through 3.15.0 read. DSH generates a file with an empty list when
+it first runs that profile. To stop using a patch in the older place, delete it.
+Mjolnir never combines the two files.
 DSH requires the file to hold one YAML list, so Mjolnir refuses a profile whose
 file does not, and names the file.
 

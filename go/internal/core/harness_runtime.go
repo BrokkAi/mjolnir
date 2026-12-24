@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -508,23 +509,75 @@ const DshHomeDirectory = "dsh-home"
 // home holds it, and DshSdkPatchSource which file of a profile home it is.
 const DshSdkPatchFile = "profiles/sdk/cordis.patch.yml"
 
-// dshSdkPatchSources are the places a profile home may hold that patch, the
-// one that counts first. A profile home is DSH's own home. Releases through
-// 3.15.0 read only the second place, so profiles made for them keep it there
+// dshSdkPatchSources are the places a profile home may hold that patch. A
+// profile home is DSH's own home, so the first is where DSH keeps it. Releases
+// through 3.15.0 read only the second, so profiles made for them keep it there
 // (#2269).
-var dshSdkPatchSources = []string{DshSdkPatchFile, DshHomeDirectory + "/" + DshSdkPatchFile}
+var dshSdkPatchSources = [2]string{DshSdkPatchFile, DshHomeDirectory + "/" + DshSdkPatchFile}
 
-// DshSdkPatchSource is the SDK patch of the profile in home: the first of
-// dshSdkPatchSources that is not missing, so that one that cannot be read is
-// reported rather than passed over. Without any it is where the patch belongs.
+// dshEmptyPatchLimit is the most bytes DshSdkPatchSource reads to see whether
+// a patch is an empty list. The file DSH generates has 217, and a longer one
+// is the person's own.
+const dshEmptyPatchLimit = 4096
+
+// DshSdkPatchSource is the SDK patch of the profile in home. DSH's own place
+// counts first, also when the file there is invalid or cannot be read, so that
+// this is reported rather than passed over. The other place counts only when
+// DSH's own holds no file or an empty list: DSH generates a file with an empty
+// list when it first runs the `sdk` profile.
 func DshSdkPatchSource(home string) string {
-	for _, source := range dshSdkPatchSources {
-		path := filepath.Join(home, source)
-		if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
-			return path
+	own, earlier := filepath.Join(home, dshSdkPatchSources[0]), filepath.Join(home, dshSdkPatchSources[1])
+	if _, err := os.Stat(earlier); errors.Is(err, fs.ErrNotExist) {
+		return own
+	}
+	info, err := os.Stat(own)
+	if errors.Is(err, fs.ErrNotExist) {
+		return earlier
+	}
+	if err != nil || !info.Mode().IsRegular() || info.Size() > dshEmptyPatchLimit {
+		return own
+	}
+	kind, text, err := ReadRegularFile(own)
+	if err != nil || kind != RegularFileBytes {
+		return own
+	}
+	if entries, err := dshPatchEntries(text); err != nil || len(entries) > 0 {
+		return own
+	}
+	return earlier
+}
+
+var errDshPatchNotAList = errors.New("not one YAML list of mappings")
+
+// dshPatchEntries are the entries of a DSH patch file. A file that is YAML but
+// not one list of mappings, which DSH refuses, is errDshPatchNotAList.
+func dshPatchEntries(text []byte) ([]*yaml.Node, error) {
+	var documents []*yaml.Node
+	decoder := yaml.NewDecoder(bytes.NewReader(text))
+	for {
+		var document yaml.Node
+		err := decoder.Decode(&document)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		documents = append(documents, document.Content...)
+	}
+	if len(documents) != 1 || documents[0].Kind != yaml.SequenceNode {
+		return nil, errDshPatchNotAList
+	}
+	entries := documents[0].Content
+	for _, entry := range entries {
+		if entry.Kind == yaml.AliasNode {
+			entry = entry.Alias
+		}
+		if entry.Kind != yaml.MappingNode {
+			return nil, errDshPatchNotAList
 		}
 	}
-	return filepath.Join(home, DshSdkPatchFile)
+	return entries, nil
 }
 
 // McodeConfigFile is mcode's configuration in its data directory.

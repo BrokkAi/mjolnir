@@ -660,7 +660,7 @@ func TestADshProfileWithAnInvalidSdkPatchIsRefusedNamingTheFile(t *testing.T) {
 	if err == nil {
 		t.Fatal("a directory was accepted")
 	}
-	configTestContains(t, err.Error(), "not a regular file")
+	configTestContains(t, err.Error(), patch+" is not a regular file")
 	if err := os.Remove(patch); err != nil {
 		t.Fatal(err)
 	}
@@ -670,7 +670,7 @@ func TestADshProfileWithAnInvalidSdkPatchIsRefusedNamingTheFile(t *testing.T) {
 		if err == nil {
 			t.Fatal("a FIFO was accepted")
 		}
-		configTestContains(t, err.Error(), "not a regular file")
+		configTestContains(t, err.Error(), patch+" is not a regular file")
 		if err := os.Remove(patch); err != nil {
 			t.Fatal(err)
 		}
@@ -683,6 +683,29 @@ func TestADshProfileWithAnInvalidSdkPatchIsRefusedNamingTheFile(t *testing.T) {
 			t.Fatalf("%q was accepted, which DSH refuses", text)
 		}
 		configTestContains(t, err.Error(), patch+" must hold one YAML list")
+	}
+
+	// DSH generates an empty list, which does not hide the earlier place. A
+	// file too long to be that is not read to find out.
+	generated := "# Your patch layer for this dsh profile\n[]\n"
+	configTestWrite(t, patch, generated)
+	if err = profile.EnsureReady("dsh"); err == nil {
+		t.Fatal("an empty list hid the invalid file in the earlier place")
+	}
+	configTestContains(t, err.Error(), earlier)
+	configTestWrite(t, patch, strings.Repeat("# mine\n", dshEmptyPatchLimit)+"[]\n")
+	if err := profile.EnsureReady("dsh"); err != nil {
+		t.Fatalf("a long file was passed over: %v", err)
+	}
+	if err := os.Rename(earlier, earlier+".old"); err != nil {
+		t.Fatal(err)
+	}
+	configTestWrite(t, patch, generated)
+	if err := profile.EnsureReady("dsh"); err != nil {
+		t.Fatalf("the file DSH generates: %v", err)
+	}
+	if err := os.Rename(earlier+".old", earlier); err != nil {
+		t.Fatal(err)
 	}
 
 	// The invalid file in the earlier place no longer counts.

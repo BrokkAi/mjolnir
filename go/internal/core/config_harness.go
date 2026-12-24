@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"log/slog"
 	"net/url"
@@ -26,7 +25,6 @@ import (
 	acpschema "github.com/BrokkAi/acp-go/schema"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/tailscale/hujson"
-	"go.yaml.in/yaml/v4"
 )
 
 // HarnessKind is a harness Mjolnir runs (serde kebab-case; note OpenCode is
@@ -1301,7 +1299,7 @@ func (k HarnessKind) CatalogInputPaths() []string {
 	case HarnessKindAntigravity:
 		return []string{"antigravity-cli/settings.json", "config/projects/default-cli-project.json"}
 	case HarnessKindDsh:
-		return append(slices.Clone(dshSdkPatchSources), k.AgentInstructionsFile())
+		return slices.Concat(dshSdkPatchSources[:], []string{k.AgentInstructionsFile()})
 	case HarnessKindMcode:
 		return []string{}
 	case HarnessKindVibe:
@@ -3307,37 +3305,15 @@ func (h HarnessProfile) ensureDshProfilePatchValid() error {
 	if err != nil {
 		return unreadable(err)
 	}
-	decoder := yaml.NewDecoder(bytes.NewReader(text))
-	documents, lists := 0, 0
-	for {
-		var document yaml.Node
-		err := decoder.Decode(&document)
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			line, column, info := yamlErrorPosition(err)
-			return l10n.NewError("DSH profile patch %s is not valid YAML at line %d, column %d: %s; fix the profile configuration", path, line, column, info)
-		}
-		documents++
-		if isYAMLListOfMappings(&document) {
-			lists++
-		}
-	}
-	if documents != 1 || lists != 1 {
+	_, err = dshPatchEntries(text)
+	if errors.Is(err, errDshPatchNotAList) {
 		return l10n.NewError("DSH profile patch %s must hold one YAML list of plugin entries; fix the profile configuration, or delete the file if it changes nothing", path)
 	}
+	if err != nil {
+		line, column, info := yamlErrorPosition(err)
+		return l10n.NewError("DSH profile patch %s is not valid YAML at line %d, column %d: %s; fix the profile configuration", path, line, column, info)
+	}
 	return nil
-}
-
-func isYAMLListOfMappings(document *yaml.Node) bool {
-	return len(document.Content) == 1 && document.Content[0].Kind == yaml.SequenceNode &&
-		!slices.ContainsFunc(document.Content[0].Content, func(entry *yaml.Node) bool {
-			if entry.Kind == yaml.AliasNode {
-				entry = entry.Alias
-			}
-			return entry.Kind != yaml.MappingNode
-		})
 }
 
 // EnsureStagedInstructionsDeliverable checks the file after Mjolnir adds
