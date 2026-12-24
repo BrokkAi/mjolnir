@@ -1231,7 +1231,6 @@ func installReleaseArchive(ctx context.Context, currentExe string, archiveName s
 		lock.Drop()
 		_ = lockFile.Close()
 	}()
-	sweepReplacedFiles(parent)
 	// Keep staging on the destination filesystem for the final renames.
 	staging, err := os.MkdirTemp(parent, ".mj-self-update-")
 	if err != nil {
@@ -1277,6 +1276,9 @@ func installReleaseArchive(ctx context.Context, currentExe string, archiveName s
 	if err := replaceInstalledFiles(ctx, files, os.Rename); err != nil {
 		return "", err
 	}
+	// Only now: a leftover can be the one copy of a file that an earlier update
+	// could not put back.
+	sweepReplacedFiles(parent)
 	return targetExe, nil
 }
 
@@ -1306,7 +1308,8 @@ func replaceInstalledFiles(ctx context.Context, files []stagedFile, rename func(
 	for index, file := range files {
 		replace := replaceInstalledFile
 		if index == len(files)-1 {
-			// Nothing after it can fail, so its old file need not be kept.
+			// Nothing after it can fail, so it never has to be put back. Its
+			// old file, if Windows moved it aside, is removed below.
 			replace = overwriteInstalledFile
 		}
 		aside, err := replace(file.staged, file.target, rename)

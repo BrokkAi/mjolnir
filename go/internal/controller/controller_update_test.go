@@ -729,14 +729,38 @@ func TestReleaseUpgradeNamesTheFilesItCannotRestoreAndRestoresTheRest(t *testing
 	}
 	requireFileText(t, voice, "old")
 	requireFileText(t, controller, "old")
-	// The old worker is still there to be put back by hand.
-	kept, globErr := filepath.Glob(filepath.Join(root, replacedPrefix+"*"))
-	requireNoError(t, globErr)
-	if !slices.ContainsFunc(kept, func(path string) bool {
-		contents, readErr := os.ReadFile(path)
-		return readErr == nil && string(contents) == "old"
-	}) {
-		t.Fatalf("the old worker is gone; kept %v", kept)
+	requireOldWorkerKept := func() {
+		t.Helper()
+		kept, globErr := filepath.Glob(filepath.Join(root, replacedPrefix+"mj-worker-*"))
+		requireNoError(t, globErr)
+		if !slices.ContainsFunc(kept, func(path string) bool {
+			contents, readErr := os.ReadFile(path)
+			return readErr == nil && string(contents) == "old"
+		}) {
+			t.Fatalf("the old worker is gone; kept %v", kept)
+		}
+	}
+	requireOldWorkerKept()
+
+	// Updating again and failing again must not remove the only copy of it.
+	refused := filepath.Join(root, "mj-worker-x86_64-unknown-linux-musl")
+	requireNoError(t, os.Mkdir(refused, 0o777))
+	archive := releaseTar(t, []releaseEntry{
+		{"mj", []byte("new")}, {"mj-worker", []byte("new")}, {filepath.Base(refused), []byte("new")},
+	})
+	if _, err := installReleaseArchive(t.Context(), controller, "release.tar.gz", archive); err == nil {
+		t.Fatal("a directory was replaced")
+	}
+	requireOldWorkerKept()
+
+	// An update that succeeds removes it.
+	requireNoError(t, os.Remove(refused))
+	_, err = installReleaseArchive(t.Context(), controller, "release.tar.gz", archive)
+	requireNoError(t, err)
+	leftovers, err := filepath.Glob(filepath.Join(root, replacedPrefix+"*"))
+	requireNoError(t, err)
+	if len(leftovers) != 0 {
+		t.Fatalf("leftovers after a successful update: %v", leftovers)
 	}
 }
 
