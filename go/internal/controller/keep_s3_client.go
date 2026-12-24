@@ -24,7 +24,7 @@ import (
 
 // The SDK accepts EOF before the root as an empty result. For listings,
 // deletes and multipart completion that could discard durable recovery data.
-// Check the envelope, then replay the prefix for the SDK's own decoder.
+// Check the envelope, then replay the document for the SDK's own decoder.
 type s3ResultRoot string
 
 func (root s3ResultRoot) apply(o *s3.Options) {
@@ -36,20 +36,30 @@ func (root s3ResultRoot) BeforeDeserialization(ctx context.Context, in *smithyht
 	if resp == nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil
 	}
-	var prefix bytes.Buffer
-	start, err := smithyxml.FetchRootElement(xml.NewDecoder(io.TeeReader(resp.Body, &prefix)))
-	if err != nil || start.Name.Local != string(root) {
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		return &s3ReadError{err}
+	}
+	start, err := smithyxml.FetchRootElement(xml.NewDecoder(bytes.NewReader(body)))
+	if err != nil || start.Name.Local != string(root) {
 		return errInvalidS3Result
 	}
-	resp.Body = struct {
-		io.Reader
-		io.Closer
-	}{io.MultiReader(&prefix, resp.Body), resp.Body}
+	resp.Body = io.NopCloser(bytes.NewReader(body))
 	return nil
 }
+
+// s3ReadError is a failure to read a result document. It keeps its cause,
+// because the SDK decides from the cause whether to retry. The cause comes
+// from the response body, so it holds socket addresses at most; net/http puts
+// the URL only in errors from sending the request.
+type s3ReadError struct{ err error }
+
+func (e *s3ReadError) Error() string { return "read S3 response: " + e.err.Error() }
+func (e *s3ReadError) Unwrap() error { return e.err }
 
 var errInvalidS3Result = errors.New("missing or invalid S3 result document")
 
@@ -95,6 +105,10 @@ func safeS3Error(err error) error {
 	}
 	if errors.Is(err, errInvalidS3Result) {
 		return errInvalidS3Result
+	}
+	var read *s3ReadError
+	if errors.As(err, &read) {
+		return read
 	}
 	e := &s3Error{}
 	_, response := awsServiceResponse(err, s3.ServiceID)

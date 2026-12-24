@@ -88,6 +88,17 @@ func promptSettled(p *startupPrompts, sessionID, commandID string) bool {
 	return settled
 }
 
+// answerAdmission applies the answer to a request to queue a prompt as the
+// event loop does.
+func answerAdmission(p *startupPrompts, dashboard *tui.DashboardState, sessionID string, prompt chat.StartupPrompt, err error) {
+	c := idleDrainContext(dashboard)
+	c.startupPrompts = *p
+	c.applyDashboardIoUpdate(dashboardIoUpdateStartupPromptQueued{
+		sessionID: sessionID, prompt: prompt, err: err, definitelyUnaccepted: admissionFailureIsDefinite(err),
+	})
+	*p = c.startupPrompts
+}
+
 func standbyDraft(t *testing.T, dashboard *tui.DashboardState, sessionID string) string {
 	t.Helper()
 	draft, ok := dashboard.StandbyPromptDraft(sessionID)
@@ -123,9 +134,7 @@ func TestDurableRefusalsRestoreImagesOnceWithoutDuplicatingRecalledInput(t *test
 	var pending startupPrompts
 	inheritedBeforeAdmission := "inherited-before-admission"
 	pending.insertPending("session", prompt.CommandID, waitingPrompt(prompt, &inheritedBeforeAdmission, false, 0))
-	if pending.admissionFailed("session", prompt.CommandID, "lost enqueue acknowledgement", false) {
-		t.Fatal("an uncertain admission must not restore")
-	}
+	answerAdmission(&pending, dashboard, "session", prompt, errors.New("lost enqueue acknowledgement"))
 	if got := standbyDraft(t, dashboard, "session"); got != "newer text" {
 		t.Fatalf("uncertain admission must not restore a resendable duplicate: draft %q", got)
 	}
@@ -152,8 +161,9 @@ func TestDurableRefusalsRestoreImagesOnceWithoutDuplicatingRecalledInput(t *test
 	if !admissionFailureIsDefinite(client.DaemonRefusal{Message: "not admitted"}) {
 		t.Fatal("a daemon refusal is definite")
 	}
-	if pending.admissionFailed("session", prompt.CommandID, conflict.Error(), admissionFailureIsDefinite(conflict)) {
-		t.Fatal("a conflict must not restore")
+	answerAdmission(&pending, dashboard, "session", prompt, conflict)
+	if got := standbyDraft(t, dashboard, "session"); got != saved {
+		t.Fatalf("a conflict must not restore: draft %q", got)
 	}
 	retries = reopened.StartupRetryPrompts()
 	if len(retries) == 0 {
@@ -286,8 +296,9 @@ func TestDurableRefusalsRestoreImagesOnceWithoutDuplicatingRecalledInput(t *test
 	recalledComposer.Paste(" now")
 	dashboard.AdoptStandbyComposer("recalled", recalledComposer.TakeLiveComposer())
 	pending.insertPending("recalled", recalledPrompt.CommandID, waitingPrompt(recalledPrompt, nil, true, 1))
-	if pending.admissionFailed("recalled", recalledPrompt.CommandID, "explicit admission refusal", true) {
-		t.Fatal("a recalled prompt must not restore")
+	answerAdmission(&pending, dashboard, "recalled", recalledPrompt, client.DaemonRefusal{Message: "explicit admission refusal"})
+	if !promptSettled(&pending, "recalled", recalledPrompt.CommandID) {
+		t.Fatal("a refused prompt that is back in the composer must settle")
 	}
 	pending.applyOutcomes("recalled", map[string]wiretypes.StartupPromptOutcome{
 		recalledPrompt.CommandID: wiretypes.StartupPromptOutcomeRefused{
@@ -510,29 +521,18 @@ func TestUnadmittedMovePromptsWaitForExactOriginAndReturnToDraftOnCancel(t *test
 	completed := true
 	pending.observeMove("session", "historical-move", &completed)
 	state := core.NewStateState()
-	pending.flushHeld(&state, updates, tracker)
-	if _, ok, _ := updates.TryRecv(); ok {
+	dashboard := tui.NewDashboardState(core.DefaultConfig(), core.NewStateState(), map[string]wiretypes.ProfileQuota{})
+	dashboard.SeedStandbyPrompt("session", "newer draft")
+	if pending.flushHeld(&state, updates, tracker, dashboard, nil) || !updates.IsEmpty() {
 		t.Fatal("a historical Move must not release the new prompt")
 	}
 	if blockers := tracker.Blockers(); len(blockers) != 1 {
 		t.Fatalf("local admission remains tracked for bounded quit: %v", blockers)
 	}
 	pending.finishMove("session", nil)
-	pending.flushHeld(&state, updates, tracker)
-	received, ok, _ := updates.TryRecv()
-	if !ok {
-		t.Fatal("expected local refusal")
+	if !pending.flushHeld(&state, updates, tracker, dashboard, nil) {
+		t.Fatal("the restored draft asked for no frame")
 	}
-	refusal, ok := received.(dashboardIoUpdateStartupPromptOutcomes)
-	if !ok {
-		t.Fatalf("expected local refusal, got %#v", received)
-	}
-	if refusal.err != nil {
-		t.Fatal(refusal.err)
-	}
-	dashboard := tui.NewDashboardState(core.DefaultConfig(), core.NewStateState(), map[string]wiretypes.ProfileQuota{})
-	dashboard.SeedStandbyPrompt("session", "newer draft")
-	pending.applyOutcomes(refusal.sessionID, refusal.outcomes, dashboard, map[string]*chat.ActiveChat{})
 	if got := standbyDraft(t, dashboard, "session"); got != "newer draft\n\noriginal queued input" {
 		t.Fatalf("draft = %q", got)
 	}
@@ -552,7 +552,7 @@ func TestUnadmittedMovePromptsWaitForExactOriginAndReturnToDraftOnCancel(t *test
 	}
 	pending.enqueue(namedSession{id: "session", name: "Session name"}, prompt, nil, updates, tracker)
 	pending.withdraw(namedSession{id: "session", name: "Session name"}, prompt, dashboard, nil, updates, tracker)
-	if received, ok, _ = updates.TryRecv(); ok || !promptSettled(&pending, "session", "held-b") {
+	if received, ok, _ := updates.TryRecv(); ok || !promptSettled(&pending, "session", "held-b") {
 		t.Fatalf("a prompt the daemon never saw must settle here, got %#v", received)
 	}
 	if blockers := tracker.Blockers(); len(blockers) != 0 {
@@ -689,7 +689,7 @@ func TestARefusedPromptThatDoesNotFitWaitsForTheComposerToChange(t *testing.T) {
 		pending.applyOutcomes("session", map[string]wiretypes.StartupPromptOutcome{
 			"refused": wiretypes.StartupPromptOutcomeRefused{EncodedDraft: payload.EncodeDraft(), Reason: "not taken"},
 		}, dashboard, nil)
-		if got := notice(); !strings.HasPrefix(got, "Could not restore the queued prompt yet") {
+		if got := notice(); !strings.HasPrefix(got, "Could not restore the queued prompt for session session yet") {
 			t.Fatalf("notice = %q", got)
 		}
 		if ids := pending.awaitingOutcome("session"); !slices.Equal(ids, []string{"waiting"}) {
@@ -725,7 +725,7 @@ func TestARefusedPromptThatDoesNotFitWaitsForTheComposerToChange(t *testing.T) {
 		}
 		dashboard.SeedStandbyPrompt("session", withImages(core.MaxImages-1))
 		redraw := pending.retryRefused(dashboard, nil)
-		if got := notice(); !redraw || got != "Queued prompt returned to the draft: not taken" || !promptSettled(pending, "session", "refused") {
+		if got := notice(); !redraw || got != "Queued prompt for session session returned to the draft: not taken" || !promptSettled(pending, "session", "refused") {
 			t.Fatalf("the prompt fits now, but was not settled: %q, redraw %v", got, redraw)
 		}
 		if pending.retryRefused(dashboard, nil) {
@@ -778,7 +778,7 @@ func TestARefusedPromptThatDoesNotFitWaitsForTheComposerToChange(t *testing.T) {
 		}
 		dashboard.SeedStandbyPrompt("session", withImages(core.MaxImages-1))
 		c.startupPrompts.retryRefused(dashboard, nil)
-		if got := notice(); got != "Queued prompt returned to the draft: not taken" {
+		if got := notice(); got != "Queued prompt for session session returned to the draft: not taken" {
 			t.Fatalf("notice = %q, want the first reason", got)
 		}
 	})
@@ -825,21 +825,24 @@ func TestARefusedPromptThatDoesNotFitWaitsForTheComposerToChange(t *testing.T) {
 		pending, dashboard, notice := newRefused(t)
 		pending.beginMove("session", &move)
 		pending.enqueue(named, prompt("held", &move), nil, updates, tracker)
+		// The daemon is being asked about the session's other prompt.
+		stopped, next := false, time.Now().Add(time.Minute)
+		poll := &outcomePoll{task: func() { stopped = true }, next: next, backoff: 8 * time.Second}
+		pending.polls = map[string]*outcomePoll{"session": poll}
 		pending.finishMove("session", nil)
-		state := core.NewStateState()
-		pending.flushHeld(&state, updates, tracker)
-		received, _, _ := updates.TryRecv()
-		refusal, ok := received.(dashboardIoUpdateStartupPromptOutcomes)
-		if !ok {
-			t.Fatalf("expected a local refusal, got %#v", received)
+		c := idleDrainContext(dashboard)
+		c.startupPrompts = *pending
+		if !c.drainFeeds() {
+			t.Fatal("the refusal asked for no frame")
 		}
-		pending.applyOutcomes("session", refusal.outcomes, dashboard, nil)
-		if got := notice(); !strings.HasPrefix(got, "Could not restore the queued prompt yet") {
+		if got := notice(); !strings.HasPrefix(got, "Could not restore the queued prompt for session session yet") {
 			t.Fatalf("notice = %q", got)
 		}
-		pending.flushHeld(&state, updates, tracker)
-		if again, ok, _ := updates.TryRecv(); ok {
-			t.Fatalf("the held prompt was refused again: %#v", again)
+		if stopped || poll.task == nil || !poll.next.Equal(next) || poll.backoff != 8*time.Second {
+			t.Fatalf("refusing the held prompt restarted the question about the other: stopped %v, %#v", stopped, poll)
+		}
+		if c.drainFeeds() || notice() != "" {
+			t.Fatal("the held prompt was refused again")
 		}
 		if blockers := tracker.Blockers(); len(blockers) != 0 {
 			t.Fatalf("quitting waits for a prompt that will not be sent: %q", blockers)
@@ -847,6 +850,102 @@ func TestARefusedPromptThatDoesNotFitWaitsForTheComposerToChange(t *testing.T) {
 		pending.cancelUnadmitted(dashboard, nil)
 		if got := notice(); got != "" {
 			t.Fatalf("closing the terminal refused the prompt again: %q", got)
+		}
+	})
+	t.Run("each reason said once", func(t *testing.T) {
+		filename := "notes.txt"
+		file, err := core.NewFileAttachmentRef([]byte("notes"), filename, "text/plain")
+		if err != nil {
+			t.Fatal(err)
+		}
+		marker := core.FileMarker(1, filename)
+		filePayload := chat.PromptPayload{Text: marker, Files: []chat.PromptFile{{
+			Range: chat.ByteRange{Start: 0, End: len(marker)}, Number: 1, File: chat.AttachedFile{Filename: filename, Reference: &file},
+		}}}
+		withFile := filePayload.EncodeDraft()
+		fullOfFiles := withFile
+		for range core.MaxFiles - 1 {
+			if fullOfFiles, err = core.MergeDrafts(fullOfFiles, withFile); err != nil {
+				t.Fatal(err)
+			}
+		}
+		both, err := core.MergeDrafts(payload.EncodeDraft(), withFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bothPayload, err := chat.PromptPayloadDecodeDraft(both)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pending, dashboard, notice := newRefused(t)
+		pending.insertPending("session", "both", waitingPrompt(chat.StartupPrompt{CommandID: "both", Payload: bothPayload}, nil, false, 2))
+		pending.settle("session", "refused")
+		pending.applyOutcomes("session", map[string]wiretypes.StartupPromptOutcome{
+			"both": wiretypes.StartupPromptOutcomeRefused{EncodedDraft: both, Reason: "not taken"},
+		}, dashboard, nil)
+		said := []string{notice()}
+		for _, draft := range []string{fullOfFiles, withImages(core.MaxImages), fullOfFiles} {
+			dashboard.SeedStandbyPrompt("session", draft)
+			redraw := pending.retryRefused(dashboard, nil)
+			got := notice()
+			if redraw != (got != "") {
+				t.Fatalf("redraw %v with notice %q", redraw, got)
+			}
+			said = append(said, got)
+		}
+		if !strings.Contains(said[0], "10 images") || !strings.Contains(said[1], "10 files") || said[2] != "" || said[3] != "" {
+			t.Fatalf("notices = %q, want each reason once", said)
+		}
+	})
+	t.Run("not taken by the daemon", func(t *testing.T) {
+		for _, closing := range []bool{false, true} {
+			// The notice area is shared, so it names the session of a prompt that
+			// is refused while another session is on screen.
+			dashboard := populatedDashboard()
+			sessionID, title := "session-2", "Second"
+			if shown, _ := dashboard.CurrentSessionID(); shown == sessionID {
+				sessionID, title = "session-1", "First"
+			}
+			dashboard.SeedStandbyPrompt(sessionID, withImages(core.MaxImages))
+			c := idleDrainContext(dashboard)
+			c.startupPrompts.insertPending(sessionID, "refused", waitingPrompt(prompt("refused", nil), nil, false, 0))
+			if closing {
+				c.startupPrompts.retainUnconfirmed(dashboard, nil)
+				requested := time.Now()
+				c.shutdownRequestedAt = &requested
+			}
+			c.applyDashboardIoUpdate(dashboardIoUpdateStartupPromptQueued{
+				sessionID: sessionID, prompt: prompt("refused", nil), err: errors.New("no room"), definitelyUnaccepted: true,
+			})
+			if got, _ := dashboard.Notice(); !strings.HasPrefix(got, "Could not restore the queued prompt for session "+title+" yet") {
+				t.Fatalf("closing %v: notice = %q, want it to name %q", closing, got, title)
+			}
+			if !closing {
+				c.startupPrompts.retainUnconfirmed(dashboard, nil)
+			}
+			// The daemon has no record of the prompt, so queueing it again would
+			// send it.
+			saved := standbyDraft(t, dashboard, sessionID)
+			if ids := keptReceipts(saved); len(ids) != 0 || !strings.Contains(saved, "Not sent: no room") {
+				t.Fatalf("closing %v: opening the session queues %q; saved draft %q", closing, ids, saved)
+			}
+			if closing {
+				continue
+			}
+
+			c.startupPrompts.insertPending(sessionID, "fits", waitingPrompt(prompt("fits", nil), nil, false, 1))
+			dashboard.SeedStandbyPrompt(sessionID, withImages(core.MaxImages))
+			c.applyDashboardIoUpdate(dashboardIoUpdateStartupPromptQueued{
+				sessionID: sessionID, prompt: prompt("fits", nil), err: errors.New("no room"), definitelyUnaccepted: true,
+			})
+			dashboard.ClearNotice()
+			dashboard.SeedStandbyPrompt(sessionID, withImages(1))
+			if !c.drainFeeds() || standbyDraft(t, dashboard, sessionID) != withImages(2) {
+				t.Fatalf("the prompt did not return once it fits: %q", standbyDraft(t, dashboard, sessionID))
+			}
+			if got, _ := dashboard.Notice(); got != "Queued prompt for session "+title+" returned to the draft: no room" {
+				t.Fatalf("notice = %q, want it to name %q", got, title)
+			}
 		}
 	})
 	t.Run("held when the terminal closes", func(t *testing.T) {

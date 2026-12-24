@@ -11,8 +11,6 @@ import (
 	"io"
 	"math"
 	"os"
-	"runtime"
-	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,6 +18,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 )
 
 const recentLogBytes = 12 * 1024
@@ -191,26 +191,28 @@ func ioErrorKindName(err error) string {
 	return "Uncategorized"
 }
 
-// PanicMessage is the message of a recovered panic, with the goroutine's
-// stack when backtraces are explicitly enabled, without invoking stderr's
-// default handler.
+// PanicMessage is the message of a recovered panic, with the stack it began on
+// when backtraces are explicitly enabled, without invoking stderr's default
+// handler.
 func PanicMessage(recovered any) string {
-	var message string
-	switch value := recovered.(type) {
-	case error:
-		message = value.Error()
-	case string:
-		message = value
-	default:
-		message = fmt.Sprint(value)
-	}
-	if file, line, ok := panicLocation(); ok {
-		message = fmt.Sprintf("panicked at %s:%d:\n%s", file, line, message)
-	} else {
-		message = "panicked:\n" + message
+	panicked := async.CapturePanic(recovered)
+	message := "panicked:\n" + panicked.Error()
+	if panicked.Location != "" {
+		message = fmt.Sprintf("panicked at %s:\n%s", panicked.Location, panicked.Error())
 	}
 	if backtraceEnabled() {
-		message += "\n" + string(debug.Stack())
+		message += "\n" + panicked.Stack
+	}
+	return message
+}
+
+// PanicReport is PanicMessage for the log of a process that is about to end
+// with the panic. Go then prints the stack of the goroutine that panicked last,
+// so a panic carried from another goroutine always brings its own.
+func PanicReport(recovered any) string {
+	message := PanicMessage(recovered)
+	if carried, ok := recovered.(*async.TaskPanic); ok && !backtraceEnabled() {
+		message += "\n" + carried.Stack
 	}
 	return message
 }
@@ -513,26 +515,6 @@ func invalidUTF8PrefixLength(bytes []byte) int {
 		length++
 	}
 	return length
-}
-
-// panicLocation is where the panic being recovered was raised: the first
-// frame below the runtime's panic machinery.
-func panicLocation() (string, int, bool) {
-	pcs := make([]uintptr, 64)
-	frames := runtime.CallersFrames(pcs[:runtime.Callers(1, pcs)])
-	panicking := false
-	for {
-		frame, more := frames.Next()
-		if panicking && !strings.HasPrefix(frame.Function, "runtime.") {
-			return frame.File, frame.Line, true
-		}
-		if frame.Function == "runtime.gopanic" {
-			panicking = true
-		}
-		if !more {
-			return "", 0, false
-		}
-	}
 }
 
 // backtraceEnabled is whether backtraces were explicitly asked for, as
