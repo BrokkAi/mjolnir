@@ -787,7 +787,7 @@ func TestCapacitySessionPathPublicationDuringBackpressureKeepsRefreshFollowup(t 
 	})
 }
 
-// outageFixture runs the poller over hosts that answer or fail at once.
+// outageFixture runs the poller over hosts that answer or fail after delay.
 type outageFixture struct {
 	t        *testing.T
 	probes   *capacityProbeState
@@ -796,6 +796,7 @@ type outageFixture struct {
 	began    time.Time
 	// mu guards what the probes share with the test, including logs.
 	mu       sync.Mutex
+	delay    time.Duration
 	failures map[string]string
 	starts   map[string][]int
 	logs     bytes.Buffer
@@ -808,8 +809,9 @@ func newOutageFixture(t *testing.T) *outageFixture {
 	targets, triggers, updates := spawnCapacityPollerWithState(func(ctx context.Context, target core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error) {
 		f.mu.Lock()
 		f.starts[target.ID] = append(f.starts[target.ID], int(time.Since(f.began)/time.Second))
-		text := f.failures[target.ID]
+		text, delay := f.failures[target.ID], f.delay
 		f.mu.Unlock()
+		time.Sleep(delay)
 		// The local sampler has log lines of its own, which must not repeat
 		// the poller's report.
 		usage, err := collectLocalCapacityWith(ctx, func() (core.DeploymentCapacityUsage, error) {
@@ -1004,14 +1006,29 @@ func TestAFailingLocalFreeSpaceProbeIsReportedOnce(t *testing.T) {
 	})
 }
 
-func TestAProbeFromBeforeARefreshDoesNotLengthenTheRestartedWait(t *testing.T) {
-	probes, target, offline := newCapacityProbeState(), capacityTarget("offline"), errors.New("no route to host")
-	probes.settle(target, 0, offline)
-	probes.reconcile([]core.DeploymentCapacityTarget{target}, 1)
-	// This probe was running when the refresh restarted the wait.
-	probes.settle(target, 0, offline)
-	probes.settle(target, 1, offline)
-	if !probes.admitRound(target.ID) {
-		t.Fatal("the next round skipped a host that failed once since the refresh")
+func TestARefreshDuringAFailingProbeRestartsTheWaitOnce(t *testing.T) {
+	for _, failedBefore := range []bool{false, true} {
+		t.Run(fmt.Sprintf("failed before: %t", failedBefore), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newOutageFixture(t)
+				target := capacityTarget("offline")
+				if failedBefore {
+					f.fail("offline", "no route to host")
+				}
+				f.publish(0, target)
+				f.at(209)
+				f.fail("offline", "no route to host")
+				f.mu.Lock()
+				f.delay = 5 * time.Second
+				f.starts["offline"] = nil
+				f.mu.Unlock()
+				f.at(212)
+				f.publish(1, target)
+				f.at(450)
+				// The probe from 210 is still running at the refresh, so the
+				// refresh's own probe follows it at 215.
+				f.expectStarts("after the refresh", "offline", 210, 215, 240, 300, 420)
+			})
+		})
 	}
 }

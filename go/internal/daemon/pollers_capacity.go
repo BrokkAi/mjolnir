@@ -131,7 +131,8 @@ func (s *capacityProbeState) admitRound(targetID string) bool {
 }
 
 // restartWait makes the next timer round probe the target: a launch is about
-// to use the host.
+// to use the host. A probe already running counts as the first of the restarted
+// wait.
 func (s *capacityProbeState) restartWait(targetID string) {
 	if s == nil {
 		return
@@ -160,10 +161,14 @@ func (s *capacityProbeState) settle(target core.DeploymentCapacityTarget, genera
 		outage = &capacityOutage{target: target, generation: generation, since: time.Now()}
 		s.outages[target.ID] = outage
 	}
-	// A probe that ran before the wait ended, for a full disk, does not
-	// lengthen it. Neither does one that began before the refresh that
-	// restarted it.
-	if outage.skipRounds == 0 && generation >= outage.generation {
+	// The first failure that answers a refresh restarts the wait. One probe
+	// runs at a time, so a failure from before the refresh came earlier.
+	if generation > outage.generation {
+		outage.generation, outage.failures, outage.skipRounds = generation, 0, 0
+	}
+	// An extra probe for a full disk leaves the rounds still to skip as they
+	// are. With none left, it stands in for the next round's probe.
+	if outage.skipRounds == 0 {
 		outage.failures++
 		delay := hostRetryDelays[min(outage.failures, len(hostRetryDelays))-1]
 		outage.skipRounds = int(delay/CapacityPollInterval) - 1
@@ -231,9 +236,6 @@ func (s *capacityProbeState) reconcile(targets []core.DeploymentCapacityTarget, 
 		}
 	}
 	for id, outage := range s.outages {
-		if generation > outage.generation {
-			outage.generation, outage.failures, outage.skipRounds = generation, 0, 0
-		}
 		if !slices.ContainsFunc(targets, func(target core.DeploymentCapacityTarget) bool { return target.SameScheduleIdentity(&outage.target) }) {
 			delete(s.outages, id)
 		}
