@@ -3753,7 +3753,9 @@ func TestKeepDirScanDistinguishesFilesAndLinks(t *testing.T) {
 	check(true)
 	snapMustDo(os.Remove(root))
 	snapMustDo(os.Remove(parent))
-	snapMustDo(os.WriteFile(filepath.Join(outside, "keep"), []byte("outside"), 0o600))
+	// The link's target can be ignored scratch elsewhere in the clone.
 	snapMustDo(core.InstallDirectoryLink(outside, parent))
 	check(false)
+	snapMustDo(os.WriteFile(filepath.Join(outside, "keep"), []byte("scratch"), 0o600))
+	check(true)
 }
