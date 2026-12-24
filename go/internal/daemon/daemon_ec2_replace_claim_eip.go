@@ -332,7 +332,11 @@ func ec2ClaimEIPRelease(ctx context.Context, r *RuntimeState, row core.Ec2HostRe
 			msg += l10n.F(" Clean up the replacement with mj ec2 destroy %s --region %s", *op, row.Region)
 		}
 		updated, changed, err := store.UpdateEc2HostReplacementCAS(row.TargetName, row.ReplacementID, core.Ec2ReplacementPhaseReleasingOldEIP, func(current *core.Ec2HostReplacementRecord) error {
-			current.Phase = phase
+			if phase == core.Ec2ReplacementPhasePaused {
+				current.PauseAfterFencing()
+			} else {
+				current.Phase = phase
+			}
 			current.UpdatedAt = d.nowFunc().UTC().Format(time.RFC3339Nano)
 			if msg != "" {
 				current.LastError = &msg

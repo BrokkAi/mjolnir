@@ -16,6 +16,7 @@ import (
 )
 
 type imdsFixtureExecutor struct {
+	detail string
 	action string
 	core.ProcessExecutor
 	ctx       context.Context
@@ -39,7 +40,11 @@ func (e *imdsFixtureExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput
 		if action == "" {
 			action = "terminate"
 		}
-		return core.CommandOutput{Status: status, Stdout: []byte(fmt.Sprintf(`{"action":%q}`, action)), Stderr: []byte("fixture transport failure")}, nil
+		detail := e.detail
+		if detail == "" {
+			detail = fmt.Sprintf(`{"action":%q}`, action)
+		}
+		return core.CommandOutput{Status: status, Stdout: []byte(detail), Stderr: []byte("fixture transport failure")}, nil
 	case <-e.ctx.Done():
 		return core.CommandOutput{}, e.ctx.Err()
 	}
@@ -1152,4 +1157,54 @@ func TestEc2ImdsOtherActionsOnlyFlush(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestEc2ImdsExpiredNoticeDoesNotRelaunch(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	f := newImdsRound2Fixture(t)
+	if err := store.SaveSession(&f.session); err != nil {
+		t.Fatal(err)
+	}
+	c := f.config()
+	notices := []string{
+		`{"action":"terminate","time":"2026-01-01T00:00:00Z"}`,
+		`{"time":"2026-01-01T00:00:00Z", "action":"terminate"}`,
+		`{"action":"terminate","time":"2026-01-01T01:00:00Z"}`,
+	}
+	var index atomic.Int32
+	c.imdsExecutorFactory = func(ctx context.Context) core.CommandExecutor {
+		return &imdsFixtureExecutor{ctx: ctx, calls: f.calls, responses: f.responses, detail: notices[index.Add(1)-1]}
+	}
+	c.triggerLiveSync = func(context.Context, string, string) bool { return true }
+	s := newEc2ReplacementServiceWithConfig(f.runtime, t.Context(), c)
+	s.wakes.stop()
+	wakes := make(chan struct{}, 3)
+	s.wakes = newEc2ReplacementWakes(s.ctx, time.Hour, func(context.Context, string, bool) { wakes <- struct{}{} })
+	defer s.stop()
+	s.ensureImdsWatcher("spot", f.newOp)
+	expectWake := func() {
+		t.Helper()
+		select {
+		case <-wakes:
+		case <-time.After(3 * time.Second):
+			t.Fatal("no pre-provision wake")
+		}
+		if !s.hasPreprovisionNotice(f.newOp) {
+			t.Fatal("missing terminate notice")
+		}
+	}
+	f.waitProbe(t)
+	f.responses <- 0
+	expectWake()
+	s.finishPreprovisionNotice("spot", f.newOp, core.Ec2ReplacementPhasePreprovisionAborted)
+	f.waitProbe(t)
+	f.responses <- 0
+	f.waitProbe(t)
+	if len(wakes) != 0 || s.hasPreprovisionNotice(f.newOp) {
+		t.Fatal("replayed expired notice")
+	}
+	f.responses <- 0
+	expectWake()
 }

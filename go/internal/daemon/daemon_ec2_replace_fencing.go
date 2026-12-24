@@ -53,7 +53,7 @@ func runEc2ReplacementFencingPhase(ctx context.Context, r *RuntimeState, row cor
 	updated, changed, err := store.UpdateEc2HostReplacementCAS(row.TargetName, row.ReplacementID, core.Ec2ReplacementPhaseFencing, func(current *core.Ec2HostReplacementRecord) error {
 		current.ReapTimestamps = timestamps
 		if exceeded {
-			current.Phase = core.Ec2ReplacementPhasePaused
+			current.PauseAfterFencing()
 			current.LastError = &message
 		} else {
 			current.Phase = core.Ec2ReplacementPhaseReleasingOldEIP

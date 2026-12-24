@@ -42,16 +42,10 @@ func ec2ProvisionCheckOld(d ec2ProvisionDeps, row core.Ec2HostReplacementRecord)
 		return controller.Ec2Record{}, false, err
 	}
 	key := filepath.Join(d.recordsRoot, row.OldOperation, "id_ed25519")
-	machine, ok := cfg.Machines[core.MachineID(row.TargetName)].(core.MachineSsh)
-	machineOK := ok && machine.SSH.IdentityFile != nil && core.HostPathEqual(*machine.SSH.IdentityFile, key)
-	target, ok := cfg.Targets[row.TargetName].(core.TargetTemplateSshPodman)
-	id, idOK := cfg.TemplateMachineID(row.TargetName)
-	_, disabled := cfg.DisabledTargets[row.TargetName]
-	targetOK := ok && !disabled && idOK && id == core.MachineID(row.TargetName) && target.SSH.IdentityFile != nil && core.HostPathEqual(*target.SSH.IdentityFile, key)
 	if !found {
 		return controller.Ec2Record{}, false, nil
 	}
-	return *old, machineOK && targetOK && old.AutoReplace && !old.DestroyRequested && old.State == controller.Ec2RecordStateActive && old.LaunchSpec != nil, nil
+	return *old, ec2ClaimEIPConfig(cfg, row.TargetName, key) && old.AutoReplace && !old.DestroyRequested && old.State == controller.Ec2RecordStateActive && old.LaunchSpec != nil, nil
 }
 
 func ec2ProvisionRemoveInert(root string, rec *controller.Ec2Record) (bool, error) {
@@ -143,6 +137,8 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 			if park {
 				disp := core.Ec2AttemptDispositionPreprovisionPaused
 				next.CurrentAttemptDisposition = &disp
+			} else if phase == core.Ec2ReplacementPhasePaused {
+				next.PauseAfterFencing()
 			} else {
 				next.Phase = phase
 			}
@@ -313,9 +309,6 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 			}
 			cleanedInput := decisionInput()
 			cleanedInput.CleanupSettled = true
-			// A deterministic bootstrap failure carries the terminal error written
-			// with FailedCleaning. A reclaimed standby has no provisioning error.
-			cleanedInput.RetryFailedPlacement = row.LastError == nil
 			cleanupDecision := core.Ec2ProvisionStepDecision(cleanedInput)
 			if cleanupDecision.Effect == core.Ec2ProvisionFail {
 				msg := l10n.F("EC2 replacement for %s in region %s failed", row.TargetName, row.Region)
@@ -348,7 +341,13 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 			}
 			return row, false, e
 		}
-		if rec.DestroyRequested || rec.InstanceTerminated && disp != core.Ec2AttemptReady || !matches {
+		deferred := disp == core.Ec2AttemptDispositionEipDeferred
+		standby := disp == core.Ec2AttemptReady || deferred
+		if rec.DestroyRequested || rec.InstanceTerminated && !standby || !matches {
+			if pre {
+				defer lock.Drop()
+				return d.commitPreprovisionLocked(ctx, d.cloudFactory(ctx, row), row, core.Ec2ReplacementPhasePreprovisionAborted, "")
+			}
 			if rec.State != controller.Ec2RecordStateActive && rec.State != controller.Ec2RecordStatePreparing {
 				lock.Drop()
 				return pause(op)
@@ -387,45 +386,44 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 			lock.Drop()
 			return row, true, nil
 		}
-		if !pre && (attemptDecision.Effect == core.Ec2ProvisionReady || disp == core.Ec2AttemptReady) {
-			// A cached HostReady can outlive the Spot instance. A cleared flag
-			// on a ready attempt means we crashed before recording cleanup.
-			if rec.HostReady && !rec.InstanceTerminated {
-				running, terminated, checkErr := controller.CheckEc2StandbyRunning(ctx, d.cloudFactory(ctx, row), rec.InstanceID)
-				if checkErr != nil {
+		if !pre && (disp == core.Ec2AttemptReady || deferred && attemptDecision.Effect == core.Ec2ProvisionLaunchOrContinue || attemptDecision.Effect == core.Ec2ProvisionReady) {
+			// Either type of standby can disappear before the old EIP is released.
+			// A terminated record may already have been saved before a crash.
+			running, terminated := false, rec.InstanceTerminated
+			if !terminated && (rec.HostReady || deferred) {
+				running, terminated, e = controller.CheckEc2StandbyRunning(ctx, d.cloudFactory(ctx, row), rec.InstanceID)
+				if e != nil {
 					lock.Drop()
-					if cancelled(checkErr) {
+					if cancelled(e) {
 						wake("")
 						return row, false, nil
 					}
-					if _, auth := controller.IsEc2AuthError(checkErr); auth {
+					if _, auth := controller.IsEc2AuthError(e); auth {
 						return pause(op)
 					}
-					return row, false, checkErr
+					return row, false, e
 				}
-				if running {
-					lock.Drop()
-					return ready(op)
-				}
+			}
+			if !running {
 				rec.HostReady = false
 				rec.InstanceTerminated = terminated
-				if err := rec.Save(d.recordsRoot); err != nil {
-					lock.Drop()
-					return row, false, err
+				e = rec.Save(d.recordsRoot)
+				lock.Drop()
+				if e != nil {
+					return row, false, e
 				}
+				next, changed, err := cas(func(next *core.Ec2HostReplacementRecord) {
+					cleaning := core.Ec2AttemptRefusedCleaning
+					next.CompletedNewOperation = nil
+					next.CurrentAttemptDisposition = &cleaning
+					next.LastError = nil
+				})
+				if err != nil || !changed {
+					return next, false, err
+				}
+				row = next
+				continue
 			}
-			lock.Drop()
-			next, changed, err := cas(func(next *core.Ec2HostReplacementRecord) {
-				disp := core.Ec2AttemptFailedCleaning
-				next.CompletedNewOperation = nil
-				next.CurrentAttemptDisposition = &disp
-				next.LastError = nil
-			})
-			if err != nil || !changed {
-				return next, false, err
-			}
-			row = next
-			continue
 		}
 		if attemptDecision.Effect == core.Ec2ProvisionReady {
 			lock.Drop()
@@ -435,7 +433,7 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 			lock.Drop()
 			return pause(op)
 		}
-		if attemptDecision.Effect == core.Ec2ProvisionMarkLaunching || disp == core.Ec2AttemptDispositionEipDeferred {
+		if attemptDecision.Effect == core.Ec2ProvisionMarkLaunching || deferred {
 			lock.Drop()
 			next, changed, e := cas(func(next *core.Ec2HostReplacementRecord) {
 				launching := core.Ec2AttemptLaunching

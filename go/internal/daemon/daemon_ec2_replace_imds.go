@@ -94,7 +94,7 @@ func (s *ec2ReplacementService) reconcileImdsWatchers(ctx context.Context) {
 			continue
 		}
 		row, err := store.LoadEc2HostReplacement(name)
-		if err == nil && row != nil && row.OldOperation == op && (ec2PreprovisionFenced(*row) || !core.Ec2ReplacementAllowsImdsWatcher(row.Phase) && !ec2StoppedBeforeConfirmation(row.Phase, rec)) {
+		if err == nil && row != nil && row.OldOperation == op && (ec2PreprovisionFenced(*row) || !core.Ec2ReplacementAllowsImdsWatcher(row.Phase) && !ec2StoppedBeforeConfirmation(row, rec)) {
 			continue
 		}
 		s.ensureImdsWatcher(name, op)
@@ -109,6 +109,7 @@ func (s *ec2ReplacementService) finishPreprovisionNotice(name, op string, phase 
 	s.mu.Lock()
 	delete(s.preprovisionNoticed, op)
 	if phase == core.Ec2ReplacementPhasePreprovisionAborted {
+		s.abortedNoticeDetail[op] = s.lastNoticeDetail[op]
 		delete(s.interruptionNoticed, op)
 		delete(s.interruptionAt, op)
 	}
@@ -190,7 +191,7 @@ func (s *ec2ReplacementService) imdsEligible(ctx context.Context, name, op strin
 		return empty, nil, false, fmt.Errorf("load replacement row: %w", err)
 	}
 	if row != nil && row.OldOperation == op {
-		if ec2PreprovisionFenced(*row) || !core.Ec2ReplacementAllowsImdsWatcher(row.Phase) && !ec2StoppedBeforeConfirmation(row.Phase, rec) {
+		if ec2PreprovisionFenced(*row) || !core.Ec2ReplacementAllowsImdsWatcher(row.Phase) && !ec2StoppedBeforeConfirmation(row, rec) {
 			return empty, nil, false, nil
 		}
 	} else if suppressed {
@@ -320,7 +321,8 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 		var out core.CommandOutput
 		var err error
 		// A durable notice survives daemon handoff even if SSH can no longer probe IMDS.
-		if !s.hasPreprovisionNotice(op) {
+		resuming := s.hasPreprovisionNotice(op)
+		if !resuming {
 			out, err = s.cfg.imdsExecutorFactory(ctx).Execute(&command)
 		}
 		if ctx.Err() != nil {
@@ -377,16 +379,35 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 			}
 		}
 		action, actionTime, parsed := core.ParseEc2SpotInstanceAction(out.Stdout)
+		noticeKey := strings.TrimSpace(string(out.Stdout))
+		if stamp := strings.TrimSpace(actionTime); stamp != "" {
+			noticeKey = strings.ToLower(action) + "|" + stamp
+		}
 		pre := parsed && core.Ec2SpotActionTriggersPreprovision(action) && s.imdsAutoReplace(name, op)
 		s.mu.Lock()
 		if ctx.Err() != nil || s.imdsWatchers[key] != watcher {
 			s.mu.Unlock()
 			return
 		}
+		if resuming && !s.preprovisionNoticed[op] {
+			// The notice was cleared during the eligibility refresh. Probe again
+			// instead of treating the skipped SSH command as an empty notice.
+			s.mu.Unlock()
+			continue
+		}
+		if pre && noticeKey == s.abortedNoticeDetail[op] {
+			s.mu.Unlock()
+			// IMDS can return the expired document immediately on every probe.
+			if !ec2ImdsWait(ctx, s.cfg.imdsRetryDelay) {
+				return
+			}
+			continue
+		}
 		_, seen := s.interruptionNoticed[op]
 		if !seen {
 			s.interruptionNoticed[op] = struct{}{}
 			s.interruptionAt[op] = time.Now()
+			s.lastNoticeDetail[op] = noticeKey
 			if pre {
 				s.preprovisionNoticed[op] = true
 			}

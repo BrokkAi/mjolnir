@@ -55,6 +55,8 @@ type ec2ReplacementService struct {
 	imdsWatchers        map[ec2ImdsWatcherKey]*ec2ImdsWatcher
 	interruptionNoticed map[string]struct{}
 	preprovisionNoticed map[string]bool
+	lastNoticeDetail    map[string]string
+	abortedNoticeDetail map[string]string
 	interruptionAt      map[string]time.Time
 }
 
@@ -118,7 +120,7 @@ func newEc2ReplacementServiceWithConfig(r *RuntimeState, parent context.Context,
 		}
 	}
 	ctx, cancel := context.WithCancel(parent)
-	s := &ec2ReplacementService{state: r, cfg: c, ctx: ctx, cancel: cancel, suppressed: map[string]struct{}{}, retryAttempts: map[string]int{}, imdsWatchers: map[ec2ImdsWatcherKey]*ec2ImdsWatcher{}, interruptionNoticed: map[string]struct{}{}, preprovisionNoticed: map[string]bool{}, interruptionAt: map[string]time.Time{}}
+	s := &ec2ReplacementService{state: r, cfg: c, ctx: ctx, cancel: cancel, suppressed: map[string]struct{}{}, retryAttempts: map[string]int{}, imdsWatchers: map[ec2ImdsWatcherKey]*ec2ImdsWatcher{}, interruptionNoticed: map[string]struct{}{}, preprovisionNoticed: map[string]bool{}, lastNoticeDetail: map[string]string{}, abortedNoticeDetail: map[string]string{}, interruptionAt: map[string]time.Time{}}
 	s.wakes = newEc2ReplacementWakes(ctx, c.debounce, s.runTarget)
 	if r != nil && r.ec2ImdsReconcile != nil && c.imdsExecutorFactory != nil {
 		s.wg.Add(1)
@@ -248,7 +250,7 @@ func (s *ec2ReplacementService) runTarget(ctx context.Context, name string, hint
 		s.scheduleRetry(ctx, name, hint)
 		return
 	}
-	if row != nil && row.Phase == core.Ec2ReplacementPhasePaused {
+	if row != nil && row.PausedBeforeFencing() {
 		next, handled, e := s.recheckPausedStandby(ctx, *row)
 		if e != nil {
 			s.logError(ctx, name, e)
@@ -281,6 +283,8 @@ func (s *ec2ReplacementService) runTarget(ctx context.Context, name string, hint
 	defer func() {
 		if err == nil && row != nil && row.Phase == core.Ec2ReplacementPhasePreprovisioning && ctx.Err() == nil && !core.UpgradeIsDraining() {
 			s.wakes.scheduleRetry(name, s.cfg.preprovisionConfirmPollInterval, false)
+		} else if err != nil && row != nil && row.PausedBeforeFencing() {
+			s.scheduleRetry(ctx, name, false)
 		} else {
 			s.scheduleInFlightRetry(ctx, name)
 		}
@@ -300,7 +304,7 @@ func (s *ec2ReplacementService) runTarget(ctx context.Context, name string, hint
 		switch row.Phase {
 		case core.Ec2ReplacementPhasePreprovisioning:
 			next, cont, err = s.runEc2ReplacementPreprovisionPhase(ctx, *row, pd)
-			if err == nil && next.ReplacementID == row.ReplacementID && next.Phase != prevPhase {
+			if next.ReplacementID == row.ReplacementID && next.Phase != prevPhase {
 				s.finishPreprovisionNotice(name, row.OldOperation, next.Phase)
 				row = &next
 			}
@@ -448,13 +452,13 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 		return err
 	}
 	for _, row := range attention {
+		if configured[row.OldOperation] == row.TargetName && row.PausedBeforeFencing() {
+			toWake[row.TargetName] = struct{}{}
+		}
 		if row.LastError == nil || *row.LastError == "" {
 			continue
 		}
 		if configured[row.OldOperation] == row.TargetName {
-			if _, active := activeRecords[row.OldOperation]; active && row.Phase == core.Ec2ReplacementPhasePaused {
-				toWake[row.TargetName] = struct{}{}
-			}
 			s.emitNotice(*row.LastError)
 			if row.CurrentAttemptOperation != nil && strings.Contains(*row.LastError, *row.CurrentAttemptOperation) {
 				surfacedOps[*row.CurrentAttemptOperation] = struct{}{}

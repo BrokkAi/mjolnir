@@ -109,6 +109,20 @@ type Ec2HostReplacementRecord struct {
 	LastError                                                               *string
 }
 
+// PausedBeforeFencing is durable across a crash between saving the old
+// host tombstone and committing the transition to fencing.
+func (r *Ec2HostReplacementRecord) PausedBeforeFencing() bool {
+	return r.Phase == Ec2ReplacementPhasePaused && r.CurrentAttemptDisposition != nil && *r.CurrentAttemptDisposition == Ec2AttemptDispositionPreprovisionPaused
+}
+
+// PauseAfterFencing keeps the cleanup operation and message for the owner.
+func (r *Ec2HostReplacementRecord) PauseAfterFencing() {
+	r.Phase = Ec2ReplacementPhasePaused
+	if r.PausedBeforeFencing() {
+		r.CurrentAttemptDisposition = nil
+	}
+}
+
 // Ec2ClaimDecision describes whether a replacement can claim a target.
 type Ec2ClaimDecision struct {
 	Allowed                                bool
@@ -221,7 +235,6 @@ const (
 
 // Ec2ProvisionStepInput contains the locked snapshot used for a placement decision.
 type Ec2ProvisionStepInput struct {
-	RetryFailedPlacement                                                                bool
 	Preprovisioning                                                                     bool
 	ReplacementID                                                                       string
 	CurrentAttemptIndex, PlacementCount                                                 int
@@ -296,7 +309,7 @@ func Ec2ProvisionStepDecision(i Ec2ProvisionStepInput) Ec2ProvisionDecision {
 	}
 	switch *i.Disposition {
 	case Ec2AttemptRefusedCleaning, Ec2AttemptFailedCleaning:
-		if i.CleanupSettled && *i.Disposition == Ec2AttemptFailedCleaning && !i.Preprovisioning && !i.RetryFailedPlacement {
+		if i.CleanupSettled && *i.Disposition == Ec2AttemptFailedCleaning {
 			d.Effect = Ec2ProvisionFail
 		} else if i.CleanupSettled {
 			d.Effect = Ec2ProvisionAdvancePlacement
@@ -355,7 +368,8 @@ func Ec2ProvisionStepDecision(i Ec2ProvisionStepInput) Ec2ProvisionDecision {
 	if i.AmbiguousFailure {
 		return d
 	}
-	if i.PlacementRefused && i.InstanceID == "" {
+	// Commit the cleanup outcome before the phase can change during recovery.
+	if i.PlacementRefused && i.InstanceID == "" || i.Preprovisioning && i.DeterministicFailure {
 		d.Effect = Ec2ProvisionMarkRefusedCleaning
 		return d
 	}

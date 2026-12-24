@@ -3,6 +3,8 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -14,7 +16,7 @@ import (
 )
 
 func TestEc2ReplacementPreprovision(t *testing.T) {
-	for _, mode := range []string{"blocked", "uncertain", "reclaimed", "ready", "quota", "restart", "false", "destroy", "cap", "exhausted", "cleanup-error", "auth", "manual", "shutting"} {
+	for _, mode := range []string{"tombstoned-pause", "deferred-loss", "speculative-failure", "cleaned-receipt", "blocked", "uncertain", "reclaimed", "ready", "quota", "restart", "false", "destroy", "cap", "exhausted", "cleanup-error", "auth", "manual", "shutting"} {
 		t.Run(mode, func(t *testing.T) { testEc2Preprovision(t, mode) })
 	}
 }
@@ -24,6 +26,9 @@ func testEc2Preprovision(t *testing.T, mode string) {
 	}
 	f := newImdsRound2Fixture(t)
 	oldOp := f.newOp
+	reclaimed := mode == "reclaimed" || mode == "deferred-loss"
+	retry := reclaimed || mode == "speculative-failure"
+	cleanupFailure := mode == "cleanup-error" || mode == "tombstoned-pause"
 	old, found, err := controller.LoadEc2Record(f.root, oldOp)
 	if err != nil || !found {
 		t.Fatal(err)
@@ -32,7 +37,7 @@ func testEc2Preprovision(t *testing.T, mode string) {
 	old.InstanceID = &id
 	old.Region = "us-east-1"
 	old.LaunchSpec.Zones = []string{"us-east-1a"}
-	if mode == "reclaimed" {
+	if retry {
 		old.LaunchSpec.Zones = append(old.LaunchSpec.Zones, "us-east-1b")
 	}
 	old.LaunchSpec.InstanceTypes = []string{"c7i.large"}
@@ -50,7 +55,7 @@ func testEc2Preprovision(t *testing.T, mode string) {
 	}
 	r := testRuntimeStateFollowingStore(t)
 	fake := &ec2FiveEIPExecutor{oldOp: oldOp, running: true, allocated: 4}
-	if mode == "quota" {
+	if mode == "quota" || mode == "deferred-loss" {
 		fake.allocated = 5
 	}
 	ec2ReplacementAWSFixture(t, fake)
@@ -129,7 +134,10 @@ func testEc2Preprovision(t *testing.T, mode string) {
 			}
 			return *attempt, controller.ErrEc2ProvisionUncertainEmpty
 		}
-		if mode == "reclaimed" && !opts.DeferEipOnLimit && opts.Zone != "us-east-1b" {
+		if mode == "speculative-failure" && opts.DeferEipOnLimit {
+			return *attempt, controller.ErrEc2ProvisionPostLaunch
+		}
+		if retry && !opts.DeferEipOnLimit && opts.Zone != "us-east-1b" {
 			return *attempt, fmt.Errorf("wrong placement %s", opts.Zone)
 		}
 		if _, _, err := controller.Ec2AllocateAddressLocked(cloud, attempt, root); err != nil {
@@ -143,11 +151,17 @@ func testEc2Preprovision(t *testing.T, mode string) {
 		attempt.HostReady = true
 		return *attempt, attempt.Save(root)
 	}
-	c.cleanupLocked = func(_ context.Context, root, _ string, _ *controller.Ec2Cloud, attempt *controller.Ec2Record, _ bool) error {
-		if attempt.Operation == oldOp || mode == "cleanup-error" {
+	var interrupted atomic.Bool
+	c.cleanupLocked = func(ctx context.Context, root, _ string, _ *controller.Ec2Cloud, attempt *controller.Ec2Record, retain bool) error {
+		if mode == "speculative-failure" && !interrupted.Swap(true) {
+			close(blocked)
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		if attempt.Operation == oldOp || cleanupFailure {
 			return fmt.Errorf("cleanup failed")
 		}
-		if mode == "reclaimed" && (attempt.HostReady || !attempt.InstanceTerminated) {
+		if reclaimed && (attempt.HostReady || !attempt.InstanceTerminated) {
 			return fmt.Errorf("standby not retired")
 		}
 		cleanups.Add(1)
@@ -158,7 +172,16 @@ func testEc2Preprovision(t *testing.T, mode string) {
 		}
 		attempt.State = controller.Ec2RecordStateCleanedUp
 		attempt.InstanceTerminated = true
-		return attempt.Save(root)
+		attempt.ReplacementTombstone = retain
+		if err := attempt.Save(root); err != nil {
+			return err
+		}
+		if mode == "cleaned-receipt" && !interrupted.Swap(true) {
+			close(blocked)
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		return nil
 	}
 	s := newEc2ReplacementServiceWithConfig(r, t.Context(), c)
 	defer func() { s.stop() }()
@@ -177,7 +200,7 @@ func testEc2Preprovision(t *testing.T, mode string) {
 		pollDaemonTest(t, 8*time.Second, string(phase), func() bool { row := load(); return row != nil && row.Phase == phase })
 	}
 	checks := func() int { fake.mu.Lock(); defer fake.mu.Unlock(); return fake.confirmAttempts }
-	if mode == "blocked" {
+	if mode == "blocked" || mode == "speculative-failure" {
 		select {
 		case <-blocked:
 		case <-time.After(8 * time.Second):
@@ -223,7 +246,7 @@ func testEc2Preprovision(t *testing.T, mode string) {
 			t.Fatal(row)
 		}
 		switch mode {
-		case "blocked":
+		case "blocked", "speculative-failure":
 			if row.CompletedNewOperation != nil {
 				t.Fatal("unexpected ready host")
 			}
@@ -235,7 +258,7 @@ func testEc2Preprovision(t *testing.T, mode string) {
 			if row.CurrentAttemptIndex != 1 || row.CurrentAttemptOperation != nil || cleanups.Load() != 1 {
 				t.Fatal(row)
 			}
-		case "quota":
+		case "quota", "deferred-loss":
 			if row.CurrentAttemptDisposition == nil || *row.CurrentAttemptDisposition != core.Ec2AttemptDispositionEipDeferred {
 				t.Fatal(row)
 			}
@@ -243,6 +266,12 @@ func testEc2Preprovision(t *testing.T, mode string) {
 			if row.CompletedNewOperation == nil || launches.Load() != 1 {
 				t.Fatal(row)
 			}
+		}
+	}
+	restart := func() {
+		s = newEc2ReplacementServiceWithConfig(r, t.Context(), c)
+		if err := s.runStartupRecovery(t.Context()); err != nil {
+			t.Fatal(err)
 		}
 	}
 	switch mode {
@@ -271,12 +300,9 @@ func testEc2Preprovision(t *testing.T, mode string) {
 	case "restart":
 		s.stop()
 		n, flush := checks(), flushes.Load()
-		s = newEc2ReplacementServiceWithConfig(r, t.Context(), c)
-		if err := s.runStartupRecovery(t.Context()); err != nil {
-			t.Fatal(err)
-		}
+		restart()
 		pollDaemonTest(t, 5*time.Second, "restart", func() bool { return checks() > n && flushes.Load() > flush })
-	case "false", "destroy", "cleanup-error":
+	case "false", "destroy", "cleanup-error", "tombstoned-pause", "cleaned-receipt":
 		if mode == "destroy" {
 			old.DestroyRequested = true
 			if err := old.Save(f.root); err != nil {
@@ -286,7 +312,20 @@ func testEc2Preprovision(t *testing.T, mode string) {
 			expired.Store(true)
 		}
 		s.wakes.wake("spot", true)
-		if mode == "cleanup-error" {
+		if mode == "cleaned-receipt" {
+			select {
+			case <-blocked:
+			case <-time.After(5 * time.Second):
+				t.Fatal("cleanup did not start")
+			}
+			s.stop()
+			rec, found, err := controller.LoadEc2Record(f.root, *row.CurrentAttemptOperation)
+			if err != nil || !found || rec.State != controller.Ec2RecordStateCleanedUp || !rec.ReplacementTombstone || load().Phase != core.Ec2ReplacementPhasePreprovisioning {
+				t.Fatalf("missing cleanup receipt %+v %v", rec, err)
+			}
+			restart()
+		}
+		if cleanupFailure {
 			waitPhase(core.Ec2ReplacementPhasePaused)
 			paused := load()
 			if paused.LastError == nil || !strings.Contains(*paused.LastError, "mj ec2 destroy "+*row.CompletedNewOperation+" --region us-east-1") {
@@ -302,6 +341,18 @@ func testEc2Preprovision(t *testing.T, mode string) {
 			release()
 			n := flushes.Load()
 			pollDaemonTest(t, 3*time.Second, "flush after cleanup failure", func() bool { return flushes.Load() > n })
+			if mode == "tombstoned-pause" {
+				if !paused.PausedBeforeFencing() {
+					t.Fatal("lost fence marker")
+				}
+				s.stop()
+				old.InstanceTerminated = true
+				old.ReplacementTombstone = true
+				if err := old.Save(f.root); err != nil {
+					t.Fatal(err)
+				}
+				break
+			}
 			fake.mu.Lock()
 			fake.verdict = "shutting"
 			previous := fake.confirmAttempts
@@ -315,7 +366,15 @@ func testEc2Preprovision(t *testing.T, mode string) {
 		if cleanups.Load() != 1 {
 			t.Fatal("attempt leaked")
 		}
-		if mode == "destroy" {
+		aborted := load()
+		if aborted.CompletedNewOperation != nil || aborted.CurrentAttemptOperation != nil || aborted.CurrentAttemptDisposition != nil {
+			t.Fatalf("stale attempt %+v", aborted)
+		}
+		pollDaemonTest(t, 3*time.Second, "remove cleaned attempt", func() bool {
+			_, err := os.Stat(filepath.Join(f.root, *row.CurrentAttemptOperation))
+			return os.IsNotExist(err)
+		})
+		if mode == "destroy" || mode == "cleaned-receipt" {
 			return
 		}
 		if len(load().ReapTimestamps) != 1 {
@@ -325,9 +384,14 @@ func testEc2Preprovision(t *testing.T, mode string) {
 	fake.mu.Lock()
 	fake.running = false
 	fake.verdict = ""
-	fake.reclaimed = mode == "reclaimed"
+	fake.reclaimed = reclaimed
 	fake.mu.Unlock()
-	if mode == "blocked" {
+	if mode == "tombstoned-pause" {
+		fake.mu.Lock()
+		fake.verdict = "manual" // A second AWS check would now refuse recovery.
+		fake.mu.Unlock()
+		restart()
+	} else if mode == "blocked" || mode == "speculative-failure" {
 		r.setEc2ReplacementService(s)
 		defer r.setEc2ReplacementService(nil)
 		r.NotifySessionUnreachable("session")
@@ -351,11 +415,20 @@ func testEc2Preprovision(t *testing.T, mode string) {
 			release()
 			t.Fatal("dead host admitted after restart")
 		}
-		close(unblock)
-	} else if mode != "cleanup-error" {
+		if mode == "speculative-failure" {
+			s.stop()
+			saved := load()
+			if saved.CurrentAttemptDisposition == nil || *saved.CurrentAttemptDisposition != core.Ec2AttemptRefusedCleaning {
+				t.Fatalf("failed standby cannot advance %+v", saved)
+			}
+			restart()
+		} else {
+			close(unblock)
+		}
+	} else if !cleanupFailure {
 		s.wakes.wake("spot", true)
 	}
-	if mode == "uncertain" || mode == "cleanup-error" {
+	if mode == "uncertain" || cleanupFailure {
 		pollDaemonTest(t, 8*time.Second, "fenced pause", func() bool {
 			next := load()
 			return next.Phase == core.Ec2ReplacementPhasePaused && len(next.SessionsToResume) == 1
@@ -364,7 +437,7 @@ func testEc2Preprovision(t *testing.T, mode string) {
 		fake.mu.Lock()
 		released := fake.released
 		fake.mu.Unlock()
-		if !released || launches.Load() != 1 || steps.Load() != 1 || final.LastError == nil || !strings.Contains(*final.LastError, "mj ec2 destroy "+*row.CurrentAttemptOperation+" --region us-east-1") {
+		if final.CurrentAttemptDisposition != nil || final.CurrentAttemptOperation == nil || *final.CurrentAttemptOperation != *row.CurrentAttemptOperation || !released || launches.Load() != 1 || steps.Load() != 1 || final.LastError == nil || !strings.Contains(*final.LastError, "mj ec2 destroy "+*row.CurrentAttemptOperation+" --region us-east-1") {
 			t.Fatal(final)
 		}
 	} else if mode == "cap" {
@@ -375,8 +448,8 @@ func testEc2Preprovision(t *testing.T, mode string) {
 		if final.ResumedSessions["session"] != "resumed" {
 			t.Fatal("missing resume", final)
 		}
-		if mode == "reclaimed" {
-			if launches.Load() != 2 || cleanups.Load() != 1 || *final.CompletedNewOperation == *row.CompletedNewOperation {
+		if retry {
+			if launches.Load() != 2 || cleanups.Load() != 1 || *final.CompletedNewOperation == *row.CurrentAttemptOperation {
 				t.Fatal(final)
 			}
 		} else if mode == "false" {

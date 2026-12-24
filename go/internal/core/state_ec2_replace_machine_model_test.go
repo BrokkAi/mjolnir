@@ -140,6 +140,11 @@ func TestEc2ReplaceMachineProvisionRecovery(t *testing.T) {
 		{"refusal first records disposition", func(i *Ec2ProvisionStepInput) { i.PlacementRefused = true }, Ec2ProvisionMarkRefusedCleaning, "", 0},
 		{"refusal waits for cleanup", func(i *Ec2ProvisionStepInput) { i.Disposition = &refused }, Ec2ProvisionCleanAttempt, "", 0},
 		{"refusal advances after cleanup", func(i *Ec2ProvisionStepInput) { i.Disposition = &refused; i.CleanupSettled = true }, Ec2ProvisionAdvancePlacement, "", 1},
+		{"standby failure advances after cleanup", func(i *Ec2ProvisionStepInput) {
+			i.InstanceID = "i-1"
+			i.Preprovisioning = true
+			i.DeterministicFailure = true
+		}, Ec2ProvisionMarkRefusedCleaning, "", 0},
 		{"post launch failure records disposition", func(i *Ec2ProvisionStepInput) { i.InstanceID = "i-1"; i.DeterministicFailure = true }, Ec2ProvisionMarkFailedCleaning, "", 0},
 		{"failure waits for cleanup", func(i *Ec2ProvisionStepInput) { i.Disposition = &failed }, Ec2ProvisionCleanAttempt, "", 0},
 		{"failure after cleanup", func(i *Ec2ProvisionStepInput) { i.Disposition = &failed; i.CleanupSettled = true }, Ec2ProvisionFail, "", 0},
@@ -1352,6 +1357,23 @@ func TestEc2PreprovisionModel(t *testing.T) {
 			}
 		} else if _, ok := result.Violation(string(mutant)); !ok {
 			t.Fatalf("mutant %s survived", mutant)
+		}
+	}
+}
+
+func TestEc2PausedBeforeFencing(t *testing.T) {
+	op, msg := "attempt", "cleanup required"
+	paused := Ec2AttemptDispositionPreprovisionPaused
+	row := Ec2HostReplacementRecord{Phase: Ec2ReplacementPhasePaused, CurrentAttemptDisposition: &paused, CurrentAttemptOperation: &op, LastError: &msg}
+	if !row.PausedBeforeFencing() {
+		t.Fatal("lost outstanding fence")
+	}
+	for _, phase := range []Ec2HostReplacementPhase{Ec2ReplacementPhaseFencing, Ec2ReplacementPhaseReleasingOldEIP, Ec2ReplacementPhaseProvisioning} {
+		next := row
+		next.Phase = phase
+		next.PauseAfterFencing()
+		if next.Phase != Ec2ReplacementPhasePaused || next.PausedBeforeFencing() || next.CurrentAttemptDisposition != nil || next.CurrentAttemptOperation != &op || next.LastError != &msg {
+			t.Fatalf("pause from %s: %+v", phase, next)
 		}
 	}
 }

@@ -296,6 +296,17 @@ func sweepUnreferencedEc2ReplacementTombstones(r *RuntimeState, recordsRoot stri
 			if current.State != controller.Ec2RecordStateCleanedUp || !current.ReplacementTombstone {
 				return nil
 			}
+			// The replacement writer drops this reference only after AWS
+			// cleanup succeeds. A handoff can leave the tombstone as its receipt.
+			row, err := store.LoadEc2HostReplacement(current.Target)
+			if err != nil {
+				return err
+			}
+			if row != nil && row.Phase.IsInFlight() {
+				if op := ec2ReplacementAttempt(*row); op != nil && *op == current.Operation {
+					return nil
+				}
+			}
 			dir, err := current.Directory(recordsRoot)
 			if err != nil {
 				return err
