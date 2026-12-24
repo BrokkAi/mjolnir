@@ -1005,6 +1005,49 @@ func (c *Controller) RestartSessionWorker(ctx context.Context, admission *core.S
 	return err
 }
 
+// finishPendingBoot waits until a worker that an earlier restart left booting
+// serves its relay, and settles that restart. The worker may still be
+// replaying its journal, so a new restart must not stop it before then. The
+// wait can take minutes, so it holds no daemon admission. A worker that is
+// dead, or dies while booting, is left for the restart that replaces it.
+func (c *Controller) finishPendingBoot(ctx context.Context, sessionID string, executor core.CommandExecutor, backend *core.TargetsTargetLocator, workerRoot string, reconnect *core.CommandSpec) error {
+	pending, err := store.LoadWorkerRestart(sessionID)
+	if err != nil || pending == nil {
+		return err
+	}
+	if session := c.State.Sessions.GetShared(sessionID); session == nil || !reflect.DeepEqual(session.Target, pending.Target) {
+		return nil
+	}
+	if err := executor.BeginResumableWork(); err != nil {
+		return err
+	}
+	served, waitErr := func() (bool, error) {
+		dead := func() (bool, error) {
+			output, err := workerstaging.ProbeWorkerLiveness(executor, backend, sessionID, workerRoot)
+			return workerLivenessIsDead(output), err
+		}
+		if gone, err := dead(); err != nil || gone {
+			return false, err
+		}
+		client, connectErr := sessionruntime.ConnectStartedWorkerStatus(ctx, reconnect, sessionID, executor, backend, workerRoot)
+		if connectErr == nil {
+			client.Close()
+			return true, nil
+		}
+		if gone, err := dead(); err == nil && gone {
+			return false, nil
+		}
+		return false, fmt.Errorf("wait for the worker that is still booting: %w", connectErr)
+	}()
+	if err := executor.EndResumableWork("settle the pending worker boot"); err != nil {
+		return err
+	}
+	if waitErr != nil || !served {
+		return waitErr
+	}
+	return store.FinishWorkerRestart(ctx, sessionID, pending.OperationID)
+}
+
 // Stop the worker, install the binary this controller would provision,
 // start it and reconnect to the session it recovers.
 func (c *Controller) restartWorkerWithInstalledBinary(ctx context.Context, sessionID string, executor core.CommandExecutor, restart installedWorkerRestart) (sessionruntime.StandaloneSession, error) {
