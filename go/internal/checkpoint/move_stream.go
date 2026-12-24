@@ -537,7 +537,7 @@ func buildKeepTar(keep core.MoveKeep, writer io.Writer) (uint64, error) {
 	refuse := func(_ string, err error) error { return err }
 	if err := walkCarriedKeep(keep, "", refuse, func(relative string, metadata fs.FileInfo, file *os.File) error {
 		if file != nil {
-			if err := appendKeepFile(builder, file, relative); err != nil {
+			if err := appendKeepFile(builder, file, metadata, relative); err != nil {
 				return fmt.Errorf("append keep file %s: %w", relative, err)
 			}
 			return nil
@@ -595,8 +595,8 @@ func walkCarriedKeep(keep core.MoveKeep, relative string, refuse func(relative s
 			}
 		case metadata.Mode().IsRegular():
 			var file *os.File
-			if file, err = openUntrackedFile(entryPath); err != nil {
-				err = refuse(entryRelative, fmt.Errorf("open keep file %s: %w", entryPath, err))
+			if file, metadata, err = openKeepFile(entryPath); err != nil {
+				err = refuse(entryRelative, err)
 				break
 			}
 			err = carry(entryRelative, metadata, file)
@@ -609,6 +609,27 @@ func walkCarriedKeep(keep core.MoveKeep, relative string, refuse func(relative s
 		}
 	}
 	return nil
+}
+
+// openKeepFile opens a regular file and returns what the open file is. Another
+// process can replace the file after the walk looked at its name, and a pipe or
+// a directory in its place would be copied as an empty file.
+func openKeepFile(path string) (*os.File, fs.FileInfo, error) {
+	file, err := openUntrackedFile(path)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open keep file %s: %w", path, err)
+	}
+	metadata, err := file.Stat()
+	if err != nil {
+		err = fmt.Errorf("stat keep file %s: %w", path, err)
+	} else if !metadata.Mode().IsRegular() {
+		err = fmt.Errorf("refusing unsupported file type inside keep directory: %s", path)
+	}
+	if err != nil {
+		file.Close() //nolint:errcheck // read-only handle
+		return nil, nil, err
+	}
+	return file, metadata, nil
 }
 
 // readKeepDirectory lists a directory by name. A running agent can put a pipe
@@ -627,11 +648,7 @@ func readKeepDirectory(path string) ([]fs.DirEntry, error) {
 // appendKeepFile appends an open regular file as the tar crate's
 // `append_file` does: a header from the open file's metadata, then its
 // contents.
-func appendKeepFile(builder *tar.Writer, file *os.File, relative string) error {
-	metadata, err := file.Stat()
-	if err != nil {
-		return err
-	}
+func appendKeepFile(builder *tar.Writer, file *os.File, metadata fs.FileInfo, relative string) error {
 	header, err := keepTarHeader(metadata, relative, tar.TypeReg)
 	if err != nil {
 		return err

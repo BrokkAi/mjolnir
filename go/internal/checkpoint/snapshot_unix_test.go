@@ -451,6 +451,30 @@ func TestKeepScanDoesNotWaitOnAPipeThatReplacedADirectory(t *testing.T) {
 	}
 }
 
+// A pipe or a directory that replaces a file after the walk looked at its name
+// must stop the copy. Its size is zero, so it would arrive as an empty file.
+func TestKeepCopyRefusesWhatReplacedAFile(t *testing.T) {
+	t.Parallel()
+	directory := t.TempDir()
+	pipe := filepath.Join(directory, "pipe")
+	snapMustDo(syscall.Mkfifo(pipe, 0o600))
+	for _, path := range []string{pipe, directory} {
+		refused := make(chan error, 1)
+		go func() {
+			_, _, err := openKeepFile(path)
+			refused <- err
+		}()
+		select {
+		case err := <-refused:
+			if err == nil || !strings.Contains(err.Error(), "unsupported file type") {
+				t.Fatalf("%s: %v", path, err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("the copy waited for a writer")
+		}
+	}
+}
+
 func TestRecordedOriginResolutionPreservesFileURLDotSegments(t *testing.T) {
 	t.Parallel()
 	checkout := "/srv/session/checkout"
