@@ -260,9 +260,6 @@ func TestIgnoringNotificationsPersistsAndReachesThePublishedProjection(t *testin
 func TestShutdownJoinsIndependentStartupTeardownBeforeClosingTheStore(t *testing.T) {
 	const child = "MJ_TEST_SHUTDOWN_JOINS_STARTUP_CHILD"
 	if _, isChild := os.LookupEnv(child); !isChild {
-		// Failed startup cleanup is deferrable, and admission is process-wide,
-		// so a handoff another test is draining refuses it here. Run alone with
-		// a fresh gate so this measures the shutdown join and not that refusal.
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
 			Env(child, "1").
 			IsolatedStore(t.TempDir()))

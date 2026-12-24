@@ -767,18 +767,18 @@ func (p *parkingQuiescentSessionProbe) recorded() []string {
 	return events
 }
 
-func (p *parkingQuiescentSessionProbe) Execute(*core.CommandSpec) (core.CommandOutput, error) {
-	p.push("unbounded")
-	return core.CommandOutput{}, errors.New("the worker stop must run through the bounded cleanup path")
+func (p *parkingQuiescentSessionProbe) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	p.push(fmt.Sprintf("stop shutdown_only=%t", command.IsShutdownOnly()))
+	return lifecycleDEmptyOutput(), nil
 }
 
 func (p *parkingQuiescentSessionProbe) ExecuteCleanup(command *core.CommandSpec) (core.CommandOutput, error) {
 	return p.Execute(command)
 }
 
-func (p *parkingQuiescentSessionProbe) ExecuteCleanupWithTimeout(command *core.CommandSpec, timeout time.Duration) (core.CommandOutput, error) {
-	p.push(fmt.Sprintf("stop bound=%ds shutdown_only=%t", int64(timeout/time.Second), command.IsShutdownOnly()))
-	return lifecycleDEmptyOutput(), nil
+func (p *parkingQuiescentSessionProbe) ExecuteCleanupWithTimeout(*core.CommandSpec, time.Duration) (core.CommandOutput, error) {
+	p.push("bounded")
+	return core.CommandOutput{}, errors.New("no fixed deadline may bound the worker stop")
 }
 
 func (p *parkingQuiescentSessionProbe) BeginResumableWork() error {
@@ -810,11 +810,11 @@ func (p *parkingQuiescentSessionProbe) PauseDeadline() *core.DeadlinePause {
 }
 
 // Parking a quiescent session after a refused suspend stops its worker under
-// the failed-launch bound and the shutdown-only view, yields admission around
+// the shutdown-only view with no fixed deadline, yields admission around
 // the stop, and requires the readmission before anything durable is written:
 // a handoff that closed admission leaves `Parked` unwritten for the next
 // daemon.
-func TestParkingAQuiescentSessionYieldsAdmissionAndStopsBoundedBeforeAnyWrite(t *testing.T) {
+func TestParkingAQuiescentSessionYieldsAdmissionAndStopsBeforeAnyWrite(t *testing.T) {
 	const sessionID = "parked-rollback-bounds"
 	if !inIsolatedStore(t) {
 		return
@@ -826,8 +826,7 @@ func TestParkingAQuiescentSessionYieldsAdmissionAndStopsBoundedBeforeAnyWrite(t 
 	PersistControllerFixture(&controller)
 	admission := store.SessionAdmission(sessionID)
 	probe := &parkingQuiescentSessionProbe{}
-	shutdownOnly := core.NewShutdownOnly(probe)
-	cleanup := core.NewCleanupTimeout(shutdownOnly, FailedStartupCleanupTimeout)
+	cleanup := core.NewShutdownOnly(probe)
 	refused := errors.New("suspend refused")
 	_, outcome := store.RunAdmitted(t.Context(), &admission, sessionID, func(ctx context.Context) (struct{}, error) {
 		return struct{}{}, controller.parkQuiescentSession(ctx, sessionID, probe, cleanup, refused)
@@ -841,7 +840,7 @@ func TestParkingAQuiescentSessionYieldsAdmissionAndStopsBoundedBeforeAnyWrite(t 
 	}
 	if got, want := probe.recorded(), []string{
 		"yield admission",
-		"stop bound=30s shutdown_only=true",
+		"stop shutdown_only=true",
 		"readmit",
 	}; !slices.Equal(got, want) {
 		t.Fatalf("events = %q, want %q", got, want)

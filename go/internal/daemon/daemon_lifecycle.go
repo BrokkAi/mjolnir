@@ -595,7 +595,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 	// Shutdown closes the session gate before snapshotting this registry
 	// under the same owner lock. Cleanup must be registered before that
 	// snapshot or stay pending for the replacement daemon.
-	if kind == lifecycleKindCleanup && r.sessionGate().IsClosed() {
+	if (kind == lifecycleKindCleanup || kind == lifecycleKindStartupCleanup) && r.sessionGate().IsClosed() {
 		return startedLifecycle{}, core.RefusalPreconditionf("daemon is shutting down; deferred cleanup remains pending").WithCode(core.HandoffRefusalCode)
 	}
 	var supersededRestartIntent *string
@@ -712,15 +712,14 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 	// The wait notice asks the lifecycle registry for the stage
 	// when it renders; the gate keeps no copy.
 	describer := &lifecycleHold{state: r, sessionID: sessionID, operationID: operationReference, kind: kind}
-	// Create and deferred cleanup restart from durable state.
-	// They take short admission only to settle their records.
-	resumable := kind == lifecycleKindCreate || kind == lifecycleKindCleanup
+	// Create, deferred cleanup and failed-startup cleanup restart from durable
+	// state, so a handoff interrupts them instead of waiting. Shutdown still
+	// joins them before the store closes.
+	resumable := kind == lifecycleKindCreate || kind == lifecycleKindCleanup || kind == lifecycleKindStartupCleanup
 	admit := func() (*core.UpgradeWork, error) {
 		switch {
 		case deferrableAdmission != nil:
 			return core.UpgradeActivityUnlessDrainingDescribed(*deferrableAdmission, describer)
-		case kind == lifecycleKindStartupCleanup:
-			return core.UpgradeActivityUnlessDrainingDescribed("failed startup cleanup", describer)
 		case kind == lifecycleKindForceDestroy:
 			if queued || (origin == core.LifecycleOriginPerson && !holdsThroughDrain) {
 				return core.UpgradeDestroyActivityUnlessDraining(sessionID)
