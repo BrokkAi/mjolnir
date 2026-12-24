@@ -37,6 +37,15 @@ func (d *DashboardState) SetPriority(decisions *core.PriorityNotifications, acti
 	}
 	d.reconcilePriorityActionFlights()
 	d.pruneNotificationReplies()
+	var decisionItems, activityItems []core.PriorityItem
+	if decisions != nil {
+		decisionItems = decisions.Items
+	}
+	if activity != nil {
+		activityItems = activity.Items
+	}
+	d.notifications.priority.tabs[PriorityTabNotifications].keepLayouts(decisionItems)
+	d.notifications.priority.tabs[PriorityTabActivity].keepLayouts(activityItems)
 	return activityReset
 }
 
