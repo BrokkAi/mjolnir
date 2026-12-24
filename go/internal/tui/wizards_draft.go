@@ -907,10 +907,12 @@ func (w *ResumeWizard) destinationLocked() bool {
 }
 
 // launchSubmitted reports whether the launch was handed over: the wizard waits
-// on it and its choices no longer change. The directory editor waits for its
-// own check, which is not a launch.
+// on it and its choices no longer change. Only a Move keeps its wizard open for
+// that. Resume closes it, so a Resume in Launching has skipped its review and
+// waits on the checks before the launch. The directory editor waits for its own
+// check, which is not a launch either.
 func (w *ResumeWizard) launchSubmitted() bool {
-	return w.step == WizardStepLaunching || (w.moving && w.step != WizardStepMounts && w.form.SubmissionPending())
+	return w.moving && w.step != WizardStepMounts && w.form.SubmissionPending()
 }
 
 func (w *ResumeWizard) HasBack() bool {
@@ -959,7 +961,7 @@ func (w *ResumeWizard) LaunchError() (string, bool) {
 }
 
 func (w *ResumeWizard) SkipsReview() bool {
-	return !w.moving && draftSkipsReview(w)
+	return !w.moving && !w.choiceReplaced && draftSkipsReview(w)
 }
 
 func (w *ResumeWizard) SizingMut() (*core.SessionResourceAllocation, **string) {

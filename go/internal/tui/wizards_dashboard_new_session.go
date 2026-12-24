@@ -486,7 +486,8 @@ func (d *DashboardState) leftOutMountsWarnings(wizard WizardDraft) []string {
 	_, leftOut := d.launchMounts(wizard)
 	without := sources(leftOut)
 	var lost []string
-	if resume, ok := wizard.(*ResumeWizard); ok && d.leavesMountsToDaemon(resume) {
+	target := d.config.Get().Targets[wizard.TargetID(d)]
+	if resume, ok := wizard.(*ResumeWizard); ok && !resume.StartsNewSession() && target != nil && core.IsBareProjectTarget(target) {
 		if record := d.SessionRecord(resume.sessionID); record != nil {
 			saved := sources(record.AdditionalMounts)
 			without = slices.DeleteFunc(without, func(path string) bool { return slices.Contains(saved, path) })

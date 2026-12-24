@@ -1001,7 +1001,12 @@ type ResumeWizard struct {
 	// out.
 	targetStepSkipped  bool
 	profileStepSkipped bool
-	mounts             MountWizard
+	// choiceReplaced says a reload removed or redefined a profile or target
+	// this draft had chosen. The replacement was not the person's choice, so
+	// the review is shown before the launch even when both selector steps are
+	// skipped.
+	choiceReplaced bool
+	mounts         MountWizard
 
 	resourceAllocation core.SessionResourceAllocation
 	sizingError        *string
@@ -1028,6 +1033,7 @@ func (w *ResumeWizard) equal(other *ResumeWizard) bool {
 		w.target == other.target &&
 		w.profileStepSkipped == other.profileStepSkipped &&
 		w.targetStepSkipped == other.targetStepSkipped &&
+		w.choiceReplaced == other.choiceReplaced &&
 		w.mounts.equal(&other.mounts) &&
 		w.resourceAllocation == other.resourceAllocation &&
 		wizardOptionalStringsEqual(w.sizingError, other.sizingError) &&

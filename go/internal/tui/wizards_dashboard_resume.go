@@ -182,24 +182,6 @@ func (d *DashboardState) startMovePreparation(wizard *ResumeWizard) DashboardAct
 	return action
 }
 
-// leavesMountsToDaemon reports whether a Resume or Move names no directory
-// list. A bare target takes none, whatever the draft lists: the daemon starts
-// without the session's saved ones and says so in the conversation.
-func (d *DashboardState) leavesMountsToDaemon(wizard *ResumeWizard) bool {
-	target := d.config.Get().Targets[wizard.TargetID(d)]
-	return !wizard.StartsNewSession() && target != nil && core.IsBareProjectTarget(target)
-}
-
-// requestedMounts is the directory list a Resume or Move asks for.
-func (d *DashboardState) requestedMounts(wizard *ResumeWizard) *[]core.AdditionalMount {
-	if d.leavesMountsToDaemon(wizard) {
-		return nil
-	}
-	sent, _ := d.launchMounts(wizard)
-	mounts := append([]core.AdditionalMount{}, sent...)
-	return &mounts
-}
-
 func (w *ResumeWizard) moveSelection(d *DashboardState) core.MoveSelection {
 	if w.destinationLocked() {
 		selection := w.retry.Selection
@@ -209,13 +191,14 @@ func (w *ResumeWizard) moveSelection(d *DashboardState) core.MoveSelection {
 		return selection
 	}
 	profile, target := w.destinationProfile(), w.TargetID(d)
+	size, mounts := core.RequestedContainerSettings(d.config.Get().Targets[target], w.resourceAllocation, w.mounts.mounts)
 	selection := core.MoveSelection{
 		SessionID:          w.sessionID,
 		ProfileID:          &profile,
 		TargetTemplateID:   &target,
 		Subagents:          w.subagentChange(d),
-		AdditionalMounts:   d.requestedMounts(w),
-		ResourceAllocation: w.resourceAllocation,
+		AdditionalMounts:   mounts,
+		ResourceAllocation: size,
 	}
 	if !d.state.Get().MoveKeepsTarget(w.sessionID) {
 		switch d.config.Get().Targets[target].(type) {
@@ -341,13 +324,14 @@ func (d *DashboardState) preflightResumeSessionAction(wizard *ResumeWizard) Dash
 		return DashboardActionNone{}
 	}
 	d.beginResumePreflight(wizard)
+	requestedSize, requestedMounts := core.RequestedContainerSettings(d.config.Get().Targets[targetTemplateID], wizard.resourceAllocation, wizard.mounts.mounts)
 	launch := DashboardActionResumeSession{
 		WorkspaceID:        wizard.workspaceID,
 		SessionID:          wizard.sessionID,
 		ProfileID:          profileID,
 		TargetTemplateID:   targetTemplateID,
-		AdditionalMounts:   d.requestedMounts(wizard),
-		ResourceAllocation: wizard.resourceAllocation,
+		AdditionalMounts:   requestedMounts,
+		ResourceAllocation: requestedSize,
 		DiscardQueue:       wizard.discardQueue,
 	}
 	preflight := DashboardActionPreflightResumeRepositories{Launch: launch}

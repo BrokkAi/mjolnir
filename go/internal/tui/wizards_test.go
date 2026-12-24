@@ -3812,6 +3812,110 @@ func TestResumeAndMoveOntoABareTargetLeaveDirectoriesOut(t *testing.T) {
 	}
 }
 
+// A Resume with one profile and one bare target launches after its checks
+// without a review. A reload that removes or redefines one of those choices
+// ends the checks, and the replacement is not launched before a review. A
+// choice that only became unavailable stays with the checks.
+func TestAReloadDuringAnUnreviewedResumeAsksForAReview(t *testing.T) {
+	profile := singleRawConfig().Profiles["claude-1"]
+	for name, test := range map[string]struct {
+		profiles     map[string]core.HarnessProfile
+		targets      map[string]core.TargetTemplate
+		availability wiretypes.RuntimeAvailability
+		want         WizardStep
+	}{
+		"target on another machine": {targets: map[string]core.TargetTemplate{"local": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "beta"}}}, want: WizardStepReview},
+		// This project cannot run on the other target, so its step is shown.
+		"target replaced":  {targets: map[string]core.TargetTemplate{"other": core.TargetTemplateLocalBare{}}, want: WizardStepTarget},
+		"profile replaced": {profiles: map[string]core.HarnessProfile{"claude-2": profile}, want: WizardStepReview},
+		"both replaced": {
+			profiles: map[string]core.HarnessProfile{"claude-2": profile},
+			targets:  map[string]core.TargetTemplate{"other": core.TargetTemplateLocalBare{}},
+			want:     WizardStepTarget,
+		},
+		"target unavailable": {
+			availability: wiretypes.RuntimeAvailability{Targets: map[string]wiretypes.AvailabilityVerdict{"local": {Kind: wiretypes.AvailabilityVerdictMissing, Reason: "not checked"}}},
+			want:         WizardStepLaunching,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dashboard := dashboardWithSession(stoppedSession())
+			dashboard.config.Set(singleRawConfig())
+			wzRawLocalSession(dashboard)
+			_, ok := dashboard.BeginResumeFor("session-1").(DashboardActionPreflightResumeRepositories)
+			generation := dashboard.SessionPreflightGeneration()
+			if !ok || resumeWizard(dashboard).step != WizardStepLaunching {
+				t.Fatalf("the Resume does not skip its review: step %v", resumeWizard(dashboard).step)
+			}
+			reloaded := singleRawConfig()
+			if test.profiles != nil {
+				reloaded.Profiles = test.profiles
+			}
+			if test.targets != nil {
+				reloaded.Targets = test.targets
+			}
+			dashboard.SetRuntimeConfig(reloaded, core.NewSharedSnapshot(test.availability))
+			if current := generation == dashboard.SessionPreflightGeneration(); current != (test.want == WizardStepLaunching) {
+				t.Fatalf("the check still answers for the draft: %t", current)
+			}
+			for range 4 {
+				if action, ok := dashboard.TakePrerequisiteCheck(); ok {
+					t.Fatalf("started by itself: %s", wzDebug(action))
+				}
+			}
+			if step := resumeWizard(dashboard).step; step != test.want {
+				t.Fatalf("step %v, want %v", step, test.want)
+			}
+		})
+	}
+}
+
+// A session keeps the size and directories it was given for containers. The
+// daemon refuses both on a bare target, so no request there repeats them.
+func TestSavedContainerSettingsAreNotSentToABareTarget(t *testing.T) {
+	configuration := config()
+	configuration.Targets["bare"] = core.TargetTemplateLocalBare{}
+	directory := "/work/hel"
+	for _, target := range []string{"bare", "podman"} {
+		session := runningSession()
+		session.TargetTemplateID = target
+		if target == "bare" {
+			session.Target = core.TargetLocatorLocalBare{WorkerRoot: "/w"}
+			session.ProjectDirectory = &directory
+		}
+		session.ResourceAllocation = core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 8 << 30}
+		session.AdditionalMounts = []core.AdditionalMount{cacheMount()}
+		sent := func(name string, size core.SessionResourceAllocation, mounts *[]core.AdditionalMount) {
+			t.Helper()
+			if target == "bare" && (size != nil || mounts != nil) {
+				t.Fatalf("%s to a bare target sent size %v and directories %v", name, size, mounts)
+			}
+			if target != "bare" && (size != session.ResourceAllocation || mounts == nil || !wzEqual(*mounts, session.AdditionalMounts)) {
+				t.Fatalf("%s to a container target sent size %v and directories %v", name, size, mounts)
+			}
+		}
+
+		dashboard := dashboardWithSession(session)
+		dashboard.SetConfig(configuration)
+		dashboard.FocusSessions()
+		dashboard.beginMove()
+		wizard := resumeWizard(dashboard)
+		selection := wizard.moveSelection(dashboard)
+		sent("Move", selection.ResourceAllocation, selection.AdditionalMounts)
+
+		failed := session
+		failed.State = core.SessionStateError
+		dashboard = dashboardWithSession(failed)
+		dashboard.SetConfig(configuration)
+		verdict := dashboard.verdict(failed.ID)
+		verdict.Resume = wiretypes.SessionOfferReady
+		dashboard.setSessionVerdict(failed.ID, verdict)
+		dashboard.SetFailedLaunchRetries(map[string]struct{}{failed.ID: {}})
+		retry := dashboard.BeginResumeFor(failed.ID).(DashboardActionResumeSession)
+		sent("Retry", retry.ResourceAllocation, retry.AdditionalMounts)
+	}
+}
+
 // The only target left can be bare, which the wizard passes without asking. A
 // wizard that waits for a new project does not, or the answer would put a
 // project meant for the old target on the new one.

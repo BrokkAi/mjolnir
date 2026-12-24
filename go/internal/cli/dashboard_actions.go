@@ -974,13 +974,14 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		if operation.RecoverySession != nil {
 			workspaceID = operation.RecoverySession.WorkspaceID
 		}
+		size, mounts := core.RequestedContainerSettings(c.controller.Config.Targets[operation.SourceTargetTemplateID], operation.SourceResourceAllocation, operation.SourceAdditionalMounts)
 		startSessionLaunch(c, tui.DashboardActionResumeSession{
 			WorkspaceID:        workspaceID,
 			SessionID:          operation.Selection.SessionID,
 			ProfileID:          operation.SourceProfileID,
 			TargetTemplateID:   operation.SourceTargetTemplateID,
-			AdditionalMounts:   &operation.SourceAdditionalMounts,
-			ResourceAllocation: operation.SourceResourceAllocation,
+			AdditionalMounts:   mounts,
+			ResourceAllocation: size,
 			DiscardQueue:       true,
 		})
 	case tui.DashboardActionPromptSession:
