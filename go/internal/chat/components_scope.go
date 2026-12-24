@@ -723,6 +723,9 @@ type formCore struct {
 	viewportReveal    viewportReveal
 	viewportActive    bool
 	viewportPaged     bool
+	// undrawn is set while the owner has cleared the geometry and drawn
+	// nothing since, as it does in a terminal too short for the form.
+	undrawn bool
 }
 
 // viewportReveal is what the next layout of the scrolling body brings into
@@ -794,6 +797,7 @@ func (f *formCore) BeginUpdate() {
 //go:noinline
 func (f *formCore) BeginFrame() {
 	f.BeginUpdate()
+	f.undrawn = false
 	f.viewportActive = false
 	f.viewportPaged = false
 	for i := range f.controls {
@@ -879,6 +883,31 @@ func (f *formCore) PageViewport() bool {
 	}
 	f.viewportPaged = rows > 0 && f.viewport.contentHeight > rows
 	return f.viewportPaged
+}
+
+// withholdsInput reports whether event would act on a focused control that the
+// last frame had no room for: it drew nothing, or its scrolling body had no
+// rows. Tab and Escape still work. Before the first frame nothing is withheld.
+func (f *formCore) withholdsInput(event tea.Msg) bool {
+	switch event := event.(type) {
+	case tea.PasteMsg:
+	case tea.KeyPressMsg:
+		if event.Code == tea.KeyTab || event.Code == tea.KeyEscape {
+			return false
+		}
+	default:
+		return false
+	}
+	noRows := f.viewportActive && f.viewport.viewport.areaRect().Dy() == 0
+	if !f.undrawn && !noRows {
+		return false
+	}
+	id, ok := f.Focused()
+	if !ok {
+		return false
+	}
+	control := f.control(id)
+	return control != nil && control.area.Empty()
 }
 
 // RevealFocused reveals the focused block on the next layout, even if focus
@@ -1160,6 +1189,7 @@ func controlKindLengthChanged(before, after ControlKind) bool {
 //go:noinline
 func (f *formCore) Clear() {
 	f.viewport = nil
+	f.undrawn = false
 	f.viewportActive = false
 	f.viewportPaged = false
 	f.viewportFocus = nil
@@ -1198,6 +1228,7 @@ func (f *formCore) SetRowEnabled(id any, enabled []bool) {
 //
 //go:noinline
 func (f *formCore) ResetGeometry() {
+	f.undrawn = true
 	f.viewportActive = false
 	f.viewportPaged = false
 	for i := range f.controls {
@@ -2343,6 +2374,7 @@ func (f *formCore) Clone() formCore {
 	clone.viewportReveal = f.viewportReveal
 	clone.viewportActive = f.viewportActive
 	clone.viewportPaged = f.viewportPaged
+	clone.undrawn = f.undrawn
 	// A physical pointer gesture belongs to the original view, never a draft
 	// copy.
 	clone.pointerOwner = nil

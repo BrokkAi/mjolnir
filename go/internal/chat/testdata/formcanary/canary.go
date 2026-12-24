@@ -96,6 +96,7 @@ func UseDialog[K comparable](dialog *chat.Dialog[K], id K, other K) any {
 	_ = dialog.ConfirmationOpen()
 	_ = dialog.RequestDismissal(chat.InteractionCancel[K]{})
 	var event tea.Msg
+	_ = dialog.WithholdsInput(event)
 	_ = dialog.Handle(event)
 	dialog.RenderConfirmation(frame, area, nil)
 	dialog.DeclareActions([]chat.DialogAction[K]{{ID: id, Label: "a", Role: chat.ActionRoleCancel, Enabled: true}})

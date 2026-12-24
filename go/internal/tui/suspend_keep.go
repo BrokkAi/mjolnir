@@ -215,7 +215,7 @@ func (b *keepBrowser) text(question []chat.Line) []chat.Line {
 	for _, dir := range b.roots {
 		lines = append(lines, chat.RawLine("  "+core.SanitizeTerminalLine(dir.Title)))
 	}
-	return lines
+	return append(lines, chat.RawLine(""))
 }
 
 func keepWarningLine() chat.Line {
@@ -240,15 +240,22 @@ func (b *keepBrowser) fits(area uv.Rectangle) bool {
 	return area.Dy() >= keepConfirmationRows+warning.LineCount(max(area.Dx(), 1))+3
 }
 
-// render draws the warning and the list above the buttons, in an area they
-// fit, and returns the rest for the confirmation.
-func (b *keepBrowser) render(frame *chat.Frame, area uv.Rectangle, form *chat.Dialog[DialogControl]) uv.Rectangle {
+// split divides an area that fits the browser into the confirmation's rows and
+// the browser's below them.
+func (b *keepBrowser) split(area uv.Rectangle) (confirmation, browser uv.Rectangle) {
+	confirmation, browser = area, area
+	browser.Min.Y = area.Max.Y - min(b.height(area.Dx()), area.Dy()-keepConfirmationRows)
+	confirmation.Max.Y = browser.Min.Y
+	return confirmation, browser
+}
+
+// render draws the warning and the list in the browser's part of the dialog.
+func (b *keepBrowser) render(frame *chat.Frame, area uv.Rectangle, form *chat.Dialog[DialogControl]) {
 	warning := keepWarning()
 	h := warning.LineCount(max(area.Dx(), 1))
-	rows := min(keepVisibleRows, area.Dy()-h-2-keepConfirmationRows)
-	list := uv.Rect(area.Min.X, area.Max.Y-rows, area.Dx(), rows)
-	area.Max.Y = list.Min.Y - h - 2
-	frame.RenderWidget(warning, uv.Rect(area.Min.X, list.Min.Y-h-2, area.Dx(), h))
+	list := area
+	list.Min.Y += h + 2
+	frame.RenderWidget(warning, uv.Rect(area.Min.X, area.Min.Y, area.Dx(), h))
 	l := b.current()
 	path := b.heading()
 	if len(b.levels) > 1 {
@@ -258,5 +265,4 @@ func (b *keepBrowser) render(frame *chat.Frame, area uv.Rectangle, form *chat.Di
 	frame.RenderWidget(chat.StyledLine(l10n.T("Tab browse · Enter open · ← up"), chat.Muted()), uv.Rect(area.Min.X, list.Min.Y-1, area.Dx(), 1))
 	chat.ChoiceListRenderWindowed(frame, list, b.rows(), l.selected, func(i int) chat.Line { return b.row(i, list.Dx()) }, &form.Form, DialogControlKeep)
 	form.SetListActivation(DialogControlKeep, chat.ListActivationSingleClick)
-	return area
 }

@@ -104,7 +104,7 @@ func TestFormAndDialogCoresStayInChat(t *testing.T) {
 	for _, method := range []string{
 		"trackDraftPart", "setDismissalScope", "forgetDraftPart", "setActionRole",
 		"renderActionsAligned", "renderActionsStacked", "renderActionsInert", "splitActions",
-		"renderActionsStackedInert", "setSubmit", "confirmationOpen", "requestDismissal",
+		"renderActionsStackedInert", "setSubmit", "confirmationOpen", "withholdsInput", "requestDismissal",
 		"handle", "renderConfirmation", "declareActions", "clone", "equal",
 	} {
 		cores = append(cores, "(*dialogCore)."+method)

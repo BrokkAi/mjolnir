@@ -992,16 +992,6 @@ func renderPalette(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSta
 	if palette.sessionOnly {
 		listRow, descriptionRow = rows[2], rows[3]
 	}
-	if len(facts) > 0 {
-		factsRow := uv.Rect(
-			rows[1].Min.X+2,
-			rows[1].Min.Y,
-			max(rows[1].Dx()-2, 0),
-			max(rows[1].Dy()-1, 0),
-		)
-		frame.RenderWidget(chat.NewParagraph(chat.TextFrom(facts...)), factsRow)
-	}
-
 	form := &palette.form
 	form.BeginFrame()
 	form.SetBounds(popup)
@@ -1018,6 +1008,15 @@ func renderPalette(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSta
 	}
 	outer = outer.WithTitleBottom(chat.DialogShellHints(true))
 	frame.RenderWidget(outer, popup)
+	if len(facts) > 0 {
+		factsRow := uv.Rect(
+			rows[1].Min.X+2,
+			rows[1].Min.Y,
+			max(rows[1].Dx()-2, 0),
+			max(rows[1].Dy()-1, 0),
+		)
+		frame.RenderWidget(chat.NewParagraph(chat.TextFrom(facts...)), factsRow)
+	}
 	if palette.sessionOnly {
 		// The session id copies from an ordinary button in the body's first
 		// row, at the right. That row is the menu's top margin: the title
