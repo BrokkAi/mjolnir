@@ -967,7 +967,9 @@ func snapshotIndexGitlinks(runner GitCommandRunner, checkout string) ([]Snapshot
 			return nil, err
 		}
 		fields := strings.Fields(header)
-		if len(fields) > 2 && fields[2] == "0" {
+		// A conflicted gitlink has no stage 0. Its own side, stage 2, is the
+		// entry a working state records for it (mergeConflictsAsEdits).
+		if len(fields) > 2 && (fields[2] == "0" || fields[2] == "2") {
 			path, err := core.FromGitBytes(entry[tab+1:])
 			if err != nil {
 				return nil, err
