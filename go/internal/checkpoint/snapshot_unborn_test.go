@@ -190,64 +190,47 @@ func TestRestoreMakesRoomForSavedRefs(t *testing.T) {
 	}
 }
 
-// On a disk that ignores case, the clone's main and a saved Main are the same
-// file. Git records such a disk in core.ignorecase.
-func TestRestoreMakesRoomForSavedRefsThatDifferInCase(t *testing.T) {
+// The disk decides which names are one file: main and Main on most Macs and on
+// Windows, and the two ways to write an accent on a Mac. Wherever this runs, a
+// branch saved with no commit must not find the clone's commit under its name.
+func TestABranchWithNoCommitStaysSoBesideASimilarBranchOfTheClone(t *testing.T) {
 	t.Parallel()
-	for name, test := range map[string]struct {
-		prepare func(r *snapRepo)
-		refs    string
-	}{
-		"branch with no commit": {prepare: func(*snapRepo) {}},
-		"branch below the name": {refs: "refs/heads/Main/topic", prepare: func(r *snapRepo) {
-			snapGit(r.checkout, "branch", "Main/topic", "origin/main")
-		}},
+	for _, test := range []struct{ name, seed, saved string }{
+		{name: "case", seed: "main", saved: "Main"},
+		{name: "accent", seed: "caf\u00e9", saved: "cafe\u0301"},
 	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			r := newSnapRepo(t)
-			snapGit(r.checkout, "update-ref", "-d", "refs/heads/main")
-			snapGit(r.checkout, "symbolic-ref", "HEAD", "refs/heads/Main")
-			test.prepare(r)
-			restored, err := captureAndRestore(r, false, func(checkout string) {
-				snapGit(checkout, "config", "core.ignorecase", "true")
+		for _, below := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/branch below the name=%t", test.name, below), func(t *testing.T) {
+				t.Parallel()
+				r := newSnapRepo(t)
+				if test.seed != "main" {
+					snapGit(r.origin, "branch", "-m", "main", test.seed)
+				}
+				commit := snapGit(r.checkout, "rev-parse", "HEAD")
+				// Git on a Mac would otherwise rewrite the accent.
+				asWritten := []string{"-c", "core.precomposeunicode=false"}
+				snapGit(r.checkout, "update-ref", "-d", "refs/heads/main")
+				snapGit(r.checkout, append(asWritten, "symbolic-ref", "HEAD", "refs/heads/"+test.saved)...)
+				if below {
+					snapGit(r.checkout, append(asWritten, "update-ref", "refs/heads/"+test.saved+"/topic", commit)...)
+				}
+				restored, err := captureAndRestore(r, false, func(checkout string) {
+					if got := snapGit(checkout, "rev-parse", "HEAD"); got != commit {
+						t.Fatalf("the clone starts on %s, want %s", got, commit)
+					}
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if head := snapMust(headOID(fileGit{}, restored)); head != "" {
+					t.Fatalf("restored HEAD has commit %s", head)
+				}
+				if below {
+					if got := snapGit(restored, "rev-parse", "refs/heads/"+test.saved+"/topic"); got != commit {
+						t.Fatalf("the branch below the name is at %s, want %s", got, commit)
+					}
+				}
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := snapGit(restored, "for-each-ref", "--format=%(refname)", "refs/heads"); got != test.refs {
-				t.Fatalf("restored branches %q, want %q", got, test.refs)
-			}
-			if got := snapGit(restored, "symbolic-ref", "HEAD"); got != "refs/heads/Main" {
-				t.Fatalf("restored HEAD names %s", got)
-			}
-			if head := snapMust(headOID(fileGit{}, restored)); head != "" {
-				t.Fatalf("restored HEAD has commit %s", head)
-			}
-		})
-	}
-}
-
-// core.ignorecase in the user's own configuration says nothing about the disk,
-// so the clone's main stays beside a saved Main.
-func TestRestoreIgnoresTheUsersSettingForCase(t *testing.T) {
-	r := newSnapRepo(t)
-	settings := filepath.Join(r.temp, "settings")
-	snapMustDo(os.WriteFile(settings, []byte("[core]\n\tignorecase = true\n"), 0o644))
-	t.Setenv("GIT_CONFIG_GLOBAL", settings)
-	snapGit(r.checkout, "checkout", "--detach")
-	snapGit(r.checkout, "branch", "-D", "main")
-	snapGit(r.checkout, "checkout", "-b", "Main")
-	restored, err := captureAndRestore(r, false, func(checkout string) {
-		// Have the clone's own setting and refs as on a disk that minds case,
-		// on every platform: packed refs are lines of a file.
-		snapMust(runGit(fileGit{}, checkout, []string{"config", "--local", "--unset-all", "core.ignorecase"}, nil))
-		snapGit(checkout, "pack-refs", "--all")
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, want := snapGit(restored, "for-each-ref", "--format=%(refname)", "refs/heads"), "refs/heads/Main\nrefs/heads/main"; got != want {
-		t.Fatalf("restored branches %q, want %q", got, want)
+		}
 	}
 }

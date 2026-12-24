@@ -5813,28 +5813,13 @@ func RestoreWorkspaceSnapshotAt(runner GitCommandRunner, snapshot WorkspaceSnaps
 
 // removeSeedRefsInTheWay removes the seed's refs whose place the snapshot
 // needs: Git cannot hold both refs/heads/main and refs/heads/main/topic, and a
-// branch saved with no commit must not exist. The saved checkout cannot have
-// had such a ref beside its own. A ref the snapshot also has is written again
-// by the caller; every other ref of the seed stays.
+// branch saved with no commit must not exist. Every other ref of the seed
+// stays. Git is asked about each saved name, because the disk decides which
+// names are the same file.
 func removeSeedRefsInTheWay(runner GitCommandRunner, destination string, metadata WorkspaceSnapshotMetadata) error {
-	configured, err := runGit(runner, destination, []string{"config", "--local", "--type=bool", "--get", "core.ignorecase"}, nil)
-	if err != nil {
-		return err
-	}
-	// Exit 1: the setting is missing, which means false.
-	if configured.Status > 1 {
-		return gitFailure("read core.ignorecase", &configured)
-	}
-	// Refs are files, so names that differ only in case are one ref on a disk
-	// that ignores case. Git finds that out when it makes the clone and records
-	// it there; the same setting elsewhere says nothing about this disk.
-	place := func(name string) string { return name }
-	if strings.TrimSpace(checkpointLossy(configured.Stdout)) == "true" {
-		place = strings.ToLower
-	}
-	saved := map[string]bool{}
+	saved, remove := map[string]bool{}, map[string]bool{}
 	for name := range metadata.Refs {
-		saved[place(name)] = true
+		saved[name] = true
 	}
 	heads := []SnapshotHead{metadata.Head}
 	for _, tree := range metadata.Worktrees {
@@ -5842,43 +5827,50 @@ func removeSeedRefsInTheWay(runner GitCommandRunner, destination string, metadat
 	}
 	for _, head := range heads {
 		if head.Kind == core.SnapshotHeadBranch && head.Commit == "" {
-			saved[place(head.Name)] = true
+			saved[head.Name], remove[head.Name] = true, true
 		}
 	}
-	// Every directory of a saved name is a name no ref can have.
-	directories := map[string]bool{}
 	for name := range saved {
 		for directory := range refDirectories(name) {
-			directories[directory] = true
+			remove[directory] = true
 		}
 	}
 	listed, err := gitBytes(runner, destination, []string{"for-each-ref", "--format=%(refname)"}, nil, "list the seed's refs")
 	if err != nil {
 		return err
 	}
-	var remove []byte
 	for line := range bytes.Lines(listed) {
 		name := string(bytes.TrimSuffix(line, []byte("\n")))
-		wanted := place(name)
-		inTheWay := saved[wanted] || directories[wanted]
-		for directory := range refDirectories(wanted) {
-			inTheWay = inTheWay || saved[directory]
-		}
-		if inTheWay {
-			remove = append(remove, "delete "+name+"\n"...)
+		for directory := range refDirectories(name) {
+			if saved[directory] {
+				remove[name] = true
+			}
 		}
 	}
-	if len(remove) == 0 {
-		return nil
+	for _, name := range slices.Sorted(maps.Keys(remove)) {
+		existing, err := runGit(runner, destination, []string{"show-ref", "--verify", "--quiet", name}, nil)
+		if err != nil {
+			return err
+		}
+		switch existing.Status {
+		case 0:
+		case 1:
+			continue
+		default:
+			return gitFailure("look for a clone ref in the way of a saved one", &existing)
+		}
+		if _, err := gitText(runner, destination, []string{"update-ref", "--no-deref", "-d", name}); err != nil {
+			return err
+		}
 	}
-	_, err = gitBytes(runner, destination, []string{"update-ref", "--no-deref", "--stdin"}, remove, "remove the seed's refs in the way of saved ones")
-	return err
+	return nil
 }
 
-// refDirectories yields the directories a ref's name lies in, longest first.
+// refDirectories yields the directories a ref's name lies in that could be refs
+// themselves, longest first: refs/heads/a for refs/heads/a/b.
 func refDirectories(name string) iter.Seq[string] {
 	return func(yield func(string) bool) {
-		for index := strings.LastIndexByte(name, '/'); index > 0; index = strings.LastIndexByte(name[:index], '/') {
+		for index := strings.LastIndexByte(name, '/'); strings.Count(name[:max(index, 0)], "/") > 1; index = strings.LastIndexByte(name[:index], '/') {
 			if !yield(name[:index]) {
 				return
 			}
