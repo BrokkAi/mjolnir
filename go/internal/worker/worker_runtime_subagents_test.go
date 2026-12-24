@@ -1852,7 +1852,7 @@ func TestSendInputAcknowledgesStorageWithoutCompletingTheRequest(t *testing.T) {
 }
 
 // Hard-won: 131223a: sub-agent MCP calls returned accepted placeholders instead of their daemon result.
-func TestASocketWaiterIsRegisteredBeforeTheRequestBecomesVisible(t *testing.T) {
+func TestAResultThatLandsAtOnceAnswersTheSocketCall(t *testing.T) {
 	directory := t.TempDir()
 	endpoint, err := SubagentEndpointOpen(directory)
 	subagentsMust(t, err)
@@ -1874,16 +1874,10 @@ func TestASocketWaiterIsRegisteredBeforeTheRequestBecomesVisible(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	endpoint.state.mu.Lock()
-	waiters := endpoint.state.state.liveWaiters["r1"]
-	endpoint.state.mu.Unlock()
-	if waiters != 1 {
-		t.Fatalf("a daemon may complete immediately once it sees the queued request: %d waiters", waiters)
-	}
 	delivered, err := endpoint.Complete(subagentsTestDone("r1"))
 	subagentsMust(t, err)
 	if !delivered {
-		t.Fatal("the live waiter receives the result")
+		t.Fatal("the waiting caller receives the result")
 	}
 	subagentsMust(t, client.SetReadDeadline(time.Now().Add(2*time.Second)))
 	line, err := bufio.NewReader(client).ReadString('\n')
@@ -2081,7 +2075,7 @@ func TestDaemonPresenceRefusesAnUnavailableQueueBeforeEnqueue(t *testing.T) {
 	if payload["will_notify_on_return"] != true {
 		t.Fatalf("%v", payload)
 	}
-	if text, _ := payload["error"].(string); !strings.Contains(text, "was not queued or executed") {
+	if text, _ := payload["error"].(string); !strings.Contains(text, "returned no result and changed nothing") {
 		t.Fatalf("%v", payload)
 	}
 	if queued, _ := endpoint.snapshot(); len(queued) != 0 {
@@ -2395,7 +2389,7 @@ func TestDaemonPresenceKeepsWaitingWhenAPollReconnectsBeforeWithdrawal(t *testin
 	// The daemon's poll started between the wait waking and this decision.
 	poll := presence.connect()
 	presence.queuePollStarted(poll.ConnectionID())
-	reply, err := endpoint.answerUnavailable("still-connected", "list_agents", presence)
+	reply, err := endpoint.answerUnavailable("still-connected", "list_agents", presence, false)
 	subagentsMust(t, err)
 	if _, ok := reply.(unavailableReplyStillConnected); !ok {
 		t.Fatalf("%#v", reply)
@@ -2411,14 +2405,14 @@ func TestDaemonPresenceKeepsWaitingWhenAPollReconnectsBeforeWithdrawal(t *testin
 	}
 }
 
-// A claimed request survives a worker restart, is never withdrawn, and its
-// outcome-unknown answer transfers the caller receipt so the reply retires
-// once the daemon acknowledges it.
+// A claimed request that may have taken effect survives a worker restart, is
+// never withdrawn, and its outcome-unknown answer transfers the caller
+// receipt so the reply retires once the daemon acknowledges it.
 func TestDaemonPresenceNeverWithdrawsAClaimedRequestAndRetiresItsReceipt(t *testing.T) {
 	directory := t.TempDir()
 	endpoint, err := SubagentEndpointOpen(directory)
 	subagentsMust(t, err)
-	_, err = endpoint.enqueue(subagentsTestRequest("claimed"))
+	_, err = endpoint.enqueue(subagentsContentFetch("claimed"))
 	subagentsMust(t, err)
 	claims, err := endpoint.claimRequests([]string{"claimed"})
 	subagentsMust(t, err)
@@ -2440,7 +2434,7 @@ func TestDaemonPresenceNeverWithdrawsAClaimedRequestAndRetiresItsReceipt(t *test
 	endpoint.presence = presence
 	clock.advance(45 * time.Second)
 
-	served, client := subagentsStartCall(t, endpoint, subagentsTestRequest("claimed"))
+	served, client := subagentsStartCall(t, endpoint, subagentsContentFetch("claimed"))
 	reply := subagentsReadReply(t, client, clock)
 	subagentsJoin(t, served)
 	if reply["accepted"] != true || reply["acknowledgment_required"] != false {
@@ -2468,7 +2462,7 @@ func TestDaemonPresenceNeverWithdrawsAClaimedRequestAndRetiresItsReceipt(t *test
 	if len(notice.BlockedTools) != 0 {
 		t.Fatalf("blocked tools = %q", notice.BlockedTools)
 	}
-	if !slices.Equal(notice.UnknownOutcomeTools, []string{"list_agents"}) {
+	if !slices.Equal(notice.UnknownOutcomeTools, []string{"fetch"}) {
 		t.Fatalf("unknown-outcome tools = %q", notice.UnknownOutcomeTools)
 	}
 	if !notice.NeedsSubagentQueue {
@@ -2509,7 +2503,7 @@ func TestDaemonPresenceNeverWithdrawsAClaimedRequestAndRetiresItsReceipt(t *test
 	if !ok {
 		t.Fatal("the return wake is plain text")
 	}
-	if !strings.Contains(plain.Text, "list_agents") || !strings.Contains(plain.Text, "outcome is unknown") {
+	if !strings.Contains(plain.Text, "fetch") || !strings.Contains(plain.Text, "outcome is unknown") {
 		t.Fatal(plain.Text)
 	}
 	daemonQueueResumed(presence, reconnected.ConnectionID(), true, relay, wake)

@@ -2129,11 +2129,10 @@ func (a *sessionActor) handleLease(command ActorCommandLease) {
 	}
 	// Decide before taking the control channel or cancelling reviewers. A
 	// stale idle observation must not hold steering.
-	leaseDecidedAtMs := core.EpochMillis()
 	if replacement, ok := mode.(LeaseModeIdleReplacement); ok &&
 		func() bool {
 			idleContext := core.NewIdleContext(replacement.Harness, replacement.Replacement)
-			return !a.connection.OperationalState().IdleFor(&idleContext, leaseDecidedAtMs).IsIdle()
+			return !a.connection.OperationalState().IdleFor(&idleContext).IsIdle()
 		}() {
 		if !reply.Send(async.Result[*ManagedSessionLease]{Err: SessionNotIdle{}}) {
 			slog.Debug("idle lease requester disconnected", "session_id", id)
@@ -2257,7 +2256,7 @@ func (a *sessionActor) leaseUnverified(command ActorCommandLease, mode LeaseMode
 		// then drops the interrupted connection and returns unanswered.
 		if _, err := syncActorConnectionWithRepair(reqCtx, a.updates.SessionGate, &a.target, &a.connection, &a.repairWaiting); err == nil {
 			idleContext := core.NewIdleContext(mode.Harness, mode.Replacement)
-			if !a.connection.OperationalState().IdleFor(&idleContext, core.EpochMillis()).IsIdle() {
+			if !a.connection.OperationalState().IdleFor(&idleContext).IsIdle() {
 				return notIdle()
 			}
 			a.cancelReviewers()
@@ -2299,7 +2298,7 @@ func (a *sessionActor) leaseUnverified(command ActorCommandLease, mode LeaseMode
 		return notIdle()
 	}
 	idleContext := core.NewIdleContext(mode.Harness, mode.Replacement)
-	if !status.IdleFor(&idleContext, core.EpochMillis()).IsIdle() {
+	if !status.IdleFor(&idleContext).IsIdle() {
 		client.Close()
 		return notIdle()
 	}
@@ -2422,7 +2421,7 @@ func (a *sessionActor) waitUnverifiedBarrierReady(waitCtx context.Context, clien
 	for {
 		if CheckpointBarrierReadyOn(status, commandID) {
 			holding := idleContext.HoldingBarrier()
-			if status.IdleFor(&holding, core.EpochMillis()).IsIdle() {
+			if status.IdleFor(&holding).IsIdle() {
 				return *status.CheckpointReady, nil
 			}
 			return core.RelayCursor{}, errUnverifiedNotHolding

@@ -70,13 +70,13 @@ func QueuedTurnTarget(snapshot *RelaySnapshot, steer bool) RelayCommand {
 
 // mayRetryDispatchNow reports whether an automatic retry may enter the queue
 // at this instant.
-func mayRetryDispatchNow(snapshot *RelaySnapshot, facts ActivityFacts, kind RetryKind, nowMs int64) bool {
+func mayRetryDispatchNow(snapshot *RelaySnapshot, facts ActivityFacts, kind RetryKind) bool {
 	if !SteeringOperationAllowsQueuedCommand(snapshot.Steering, nil) {
 		return false
 	}
 	switch kind := kind.(type) {
 	case RetryKindAuthentication:
-		return CanSubmit(&facts) && !DriverPresentAt(&facts, nowMs) && !kind.PendingCheckpoint
+		return CanSubmit(&facts) && !DriverPresent(&facts) && !kind.PendingCheckpoint
 	case RetryKindCapacity:
 		facts.CapacityRetryArmed = false
 		retry := snapshot.CapacityRetry
@@ -84,7 +84,7 @@ func mayRetryDispatchNow(snapshot *RelaySnapshot, facts ActivityFacts, kind Retr
 			len(snapshot.AssessmentQuestions) == 0 &&
 			!snapshot.Goal.BudgetLimited() &&
 			!(snapshot.Goal.Snapshot != nil && snapshot.Goal.Snapshot.Status == "paused") &&
-			QuietAt(&facts, nowMs).IsYes() &&
+			QuietOf(&facts).IsYes() &&
 			!kind.PendingClose
 	}
 	panic(fmt.Sprintf("unknown retry kind %T", kind))
@@ -206,7 +206,6 @@ type DispatchEventClaimReady struct{ Claims []ClaimedRelayCommand }
 type DispatchEventRetryDue struct {
 	Facts ActivityFacts
 	Kind  RetryKind
-	NowMs int64
 }
 
 type DispatchEventQueuedDispatchHold struct{}
@@ -466,7 +465,7 @@ func DispatchStep(machine *DispatchMachine, event DispatchEvent) []DispatchEffec
 		"dispatch machine stepped with a commit pending")
 	switch event := event.(type) {
 	case DispatchEventRetryDue:
-		return []DispatchEffect{DispatchEffectRetryAllowed{Allowed: mayRetryDispatchNow(machine.snapshot(), event.Facts, event.Kind, event.NowMs)}}
+		return []DispatchEffect{DispatchEffectRetryAllowed{Allowed: mayRetryDispatchNow(machine.snapshot(), event.Facts, event.Kind)}}
 	case DispatchEventComplete:
 		dispatch, ok := machine.snapshot().Dispatches[event.CommandID]
 		if !ok {

@@ -11,7 +11,7 @@ import {
   Users,
 } from 'lucide-react';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import type { SessionRow } from '../../api/types';
+import { isParkedRoot, type SessionRow } from '../../api/types';
 import { copySessionId } from '../../components/copySessionId';
 import { useLifecycleModal } from '../lifecycle/useLifecycleModal';
 import { useSessionStore } from '../../stores/useSessionStore';
@@ -52,6 +52,7 @@ export function formatElapsed(milliseconds: number): string {
 
 /** The one activity line: lifecycle progress, recovery states, then chat phase. */
 export function sessionActivityLabel(row: SessionRow, now = Date.now()): string {
+  if (row.waking) return t('Waking…');
   const operation = row.operation;
   if (operation) {
     const stages = [...(operation.stages ?? [])]
@@ -93,6 +94,7 @@ export function sessionActivityLabel(row: SessionRow, now = Date.now()): string 
   if (row.chat_phase === 'running') return t('Working');
   if (row.chat_phase === 'closing') return t('Closing');
   if (row.chat_phase === 'closed') return tc('session state', 'Closed');
+  if (isParkedRoot(row)) return t('Parked');
   const rawIdle = row.activity_details?.kind === 'idle' ||
     (row.activity_details && 'state' in row.activity_details && row.activity_details.state === 'idle') ||
     row.activity === 'Idle' || row.activity === t('Idle');

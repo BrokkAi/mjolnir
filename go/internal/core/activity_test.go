@@ -642,39 +642,21 @@ func TestADurationAgreesItsUnitWithTheCount(t *testing.T) {
 // --- the layered quiet rule -------------------------------------------------
 
 // Hard-won: 295a3f8: upgrade admission killed a Claude notification turn in the task-settle gap.
-func TestASettledBackgroundTaskIsAnImminentTurnForTheWindow(t *testing.T) {
+func TestAnImminentTurnIsWorkInFlight(t *testing.T) {
 	now := int64(5_000_000)
-	facts := activityFacts(func(f *ActivityFacts) { f.TaskSettledAtMs = agentI64(now - 1_000) })
-	if !TurnImminent(&facts, now) {
-		t.Fatal("not imminent")
-	}
-	if got := QuietAt(&facts, now); got != activityQuietNo("background task settled; its notification turn is about to start") {
+	facts := activityFacts(func(f *ActivityFacts) { f.TurnImminent = true })
+	if got := QuietOf(&facts); got != activityQuietNo("background task settled; its notification turn is about to start") {
 		t.Fatalf("quiet = %+v", got)
 	}
-	if !HasWorkInFlightAt(&facts, now) {
+	if !HasWorkInFlight(&facts) || !DriverPresent(&facts) {
 		t.Fatal("no work in flight")
 	}
-	// The window closes on its own.
-	if TurnImminent(&facts, now+ImminentTurnWindowMs+1) {
-		t.Fatal("window did not close")
-	}
-	if got := QuietAt(&facts, now+ImminentTurnWindowMs+1); got != (Quiet{Kind: QuietYes}) {
-		t.Fatalf("quiet = %+v", got)
-	}
 	// Once the turn the settle promised has opened, the turn itself is the
-	// reason, and the settle no longer counts on its own.
+	// reason.
 	turned := facts
 	turned.HarnessTurnStartedAtMs = agentI64(now)
-	if TurnImminent(&turned, now) {
-		t.Fatal("turned is imminent")
-	}
-	if got := QuietAt(&turned, now); got != activityQuietNo("turn in flight") {
+	if got := QuietOf(&turned); got != activityQuietNo("turn in flight") {
 		t.Fatalf("quiet = %+v", got)
-	}
-	// A settle in the future (clock skew) does not count either.
-	skewed := activityFacts(func(f *ActivityFacts) { f.TaskSettledAtMs = agentI64(now + 10_000) })
-	if TurnImminent(&skewed, now) {
-		t.Fatal("skewed is imminent")
 	}
 }
 
@@ -688,17 +670,17 @@ func TestJevMayDischargeLeftoverProcessesButNeverATurnOrAShell(t *testing.T) {
 		change(&base)
 		return &base
 	}
-	if got := QuietAt(&leftover, now); got != activityQuietNo("background work") {
+	if got := QuietOf(&leftover); got != activityQuietNo("background work") {
 		t.Fatalf("quiet = %+v", got)
 	}
-	if got := QuietAt(with(leftover, func(f *ActivityFacts) { f.BackgroundNeeded = agentBool(true) }), now); got != activityQuietNo("background work") {
+	if got := QuietOf(with(leftover, func(f *ActivityFacts) { f.BackgroundNeeded = agentBool(true) })); got != activityQuietNo("background work") {
 		t.Fatalf("quiet = %+v", got)
 	}
 	unneeded := *with(leftover, func(f *ActivityFacts) { f.BackgroundNeeded = agentBool(false) })
-	if got := QuietAt(&unneeded, now); got != (Quiet{Kind: QuietYes}) {
+	if got := QuietOf(&unneeded); got != (Quiet{Kind: QuietYes}) {
 		t.Fatalf("quiet = %+v", got)
 	}
-	if HasWorkInFlightAt(&unneeded, now) {
+	if HasWorkInFlight(&unneeded) {
 		t.Fatal("unneeded holds work")
 	}
 	if Classify(&unneeded).Kind != ActivityStateIdle {
@@ -708,30 +690,30 @@ func TestJevMayDischargeLeftoverProcessesButNeverATurnOrAShell(t *testing.T) {
 		t.Fatal("unneeded has a driver")
 	}
 	// An agent terminal is judged with the commands; a user's shell is not.
-	if got := QuietAt(with(unneeded, func(f *ActivityFacts) { f.ActiveAgentTerminals = 1 }), now); got != (Quiet{Kind: QuietYes}) {
+	if got := QuietOf(with(unneeded, func(f *ActivityFacts) { f.ActiveAgentTerminals = 1 })); got != (Quiet{Kind: QuietYes}) {
 		t.Fatalf("quiet = %+v", got)
 	}
-	if got := QuietAt(with(unneeded, func(f *ActivityFacts) { f.ActiveUserShells = 1 }), now); got != activityQuietNo("user shell open") {
+	if got := QuietOf(with(unneeded, func(f *ActivityFacts) { f.ActiveUserShells = 1 })); got != activityQuietNo("user shell open") {
 		t.Fatalf("quiet = %+v", got)
 	}
 	// Observed turn facts outrank the judgment.
 	pending := with(unneeded, func(f *ActivityFacts) {
 		f.ToolsInFlight = []InFlightToolCall{{ToolCallID: "t", Status: schema.ToolCallStatusPending, StartedAtMs: now - 1_000}}
 	})
-	if got := QuietAt(pending, now); got != activityQuietNo("tool call in flight") {
+	if got := QuietOf(pending); got != activityQuietNo("tool call in flight") {
 		t.Fatalf("quiet = %+v", got)
 	}
-	if got := QuietAt(with(unneeded, func(f *ActivityFacts) { f.TaskSettledAtMs = agentI64(now - 500) }), now); got != activityQuietNo("background task settled; its notification turn is about to start") {
+	if got := QuietOf(with(unneeded, func(f *ActivityFacts) { f.TurnImminent = true })); got != activityQuietNo("background task settled; its notification turn is about to start") {
 		t.Fatalf("quiet = %+v", got)
 	}
-	if got := QuietAt(with(unneeded, func(f *ActivityFacts) { f.QueuedCommands = 1 }), now); got != activityQuietNo("queued command") {
+	if got := QuietOf(with(unneeded, func(f *ActivityFacts) { f.QueuedCommands = 1 })); got != activityQuietNo("queued command") {
 		t.Fatalf("quiet = %+v", got)
 	}
-	if got := QuietAt(with(unneeded, func(f *ActivityFacts) { f.GoalRunning = true }), now); got != activityQuietNo("turn in flight") {
+	if got := QuietOf(with(unneeded, func(f *ActivityFacts) { f.GoalRunning = true })); got != activityQuietNo("turn in flight") {
 		t.Fatalf("quiet = %+v", got)
 	}
 	// A held barrier is not work, but it is not "quiet" either.
-	if got := QuietAt(with(unneeded, func(f *ActivityFacts) { f.CheckpointBarrier = true }), now); got != (Quiet{Kind: QuietBarrier}) {
+	if got := QuietOf(with(unneeded, func(f *ActivityFacts) { f.CheckpointBarrier = true })); got != (Quiet{Kind: QuietBarrier}) {
 		t.Fatalf("quiet = %+v", got)
 	}
 	if IsQuiet(with(DefaultActivityFacts(), func(f *ActivityFacts) { f.CheckpointBarrier = true })) {
@@ -754,7 +736,7 @@ func TestDurableGoalIntentAllowsReplacementWithoutDiscardingActualWork(t *testin
 	}
 	move := func(facts *ActivityFacts, harness HarnessKind, purpose MovePurpose) bool {
 		ctx := NewMoveIdleContext(harness, purpose)
-		return IdleFor(facts, &ctx, EpochMillis()).IsIdle()
+		return IdleFor(facts, &ctx).IsIdle()
 	}
 	for _, harness := range []HarnessKind{HarnessKindClaude, HarnessKindCodex, HarnessKindKimi} {
 		if !SafeToReplace(&goal, harness) ||
@@ -831,7 +813,7 @@ func TestQuotaMoveKeepsForegroundAndProviderBlockers(t *testing.T) {
 			s.BackgroundCommands = []BackgroundCommand{BackgroundCommandAntigravity(id, now-1, "task")}
 			s.BackgroundNeeded = agentBool(false)
 		}},
-		{"imminent task notification", HarnessKindClaude, func(s *RelayOperationalState) { s.TaskSettledAtMs = &now }},
+		{"imminent task notification", HarnessKindClaude, func(s *RelayOperationalState) { s.TurnImminent = true }},
 		{"Kimi inventory unknown", HarnessKindKimi, func(s *RelayOperationalState) { s.BackgroundWorkKnown = nil }},
 		{"Kimi inventory unsynchronized", HarnessKindKimi, func(s *RelayOperationalState) { s.BackgroundWorkKnown = agentBool(false) }},
 		{"Antigravity inventory unsynchronized", HarnessKindAntigravity, func(s *RelayOperationalState) { s.BackgroundWorkKnown = agentBool(false) }},
@@ -881,7 +863,7 @@ func TestQuotaMovePreservesNativeAndMonitorBlockersUntilTheySettle(t *testing.T)
 		ctx := NewSuspendIdleContext(HarnessKindClaude)
 		for _, needed := range []*bool{nil, agentBool(false)} {
 			state.BackgroundNeeded = needed
-			reasons := state.IdleFor(&ctx, activityNow).Reasons()
+			reasons := state.IdleFor(&ctx).Reasons()
 			if !slices.Equal(reasons, want) {
 				t.Errorf("suspend blockers = %q, want only %q", reasons, want)
 			}
@@ -911,18 +893,18 @@ func TestDashboardIdleUsesMonitorAndBackgroundInventory(t *testing.T) {
 	state.BackgroundWorkKnown = agentBool(true)
 	state.InferredIdleSinceMs = agentI64(activityNow)
 	state.BackgroundCommands = []BackgroundCommand{{ID: "terminal:1"}}
-	if got := state.DashboardIdle(HarnessKindClaude, activityNow); got.State != DashboardIdleBusy || !got.AgentBusy {
+	if got := state.DashboardIdle(HarnessKindClaude); got.State != DashboardIdleBusy || !got.AgentBusy {
 		t.Fatalf("needed background: %+v", got)
 	}
 	state.BackgroundNeeded = agentBool(false)
-	if got := state.DashboardIdle(HarnessKindClaude, activityNow); got.State != DashboardIdleIdle {
+	if got := state.DashboardIdle(HarnessKindClaude); got.State != DashboardIdleIdle {
 		t.Fatalf("unneeded background: %+v", got)
 	}
 	state.BackgroundCommands = append(state.BackgroundCommands, BackgroundCommand{ID: "monitor:1"})
 	if got := BackgroundCommandMonitorCount(state.BackgroundCommands); got != 1 {
 		t.Fatalf("monitor count = %d", got)
 	}
-	if got := state.DashboardIdle(HarnessKindClaude, activityNow); got.State != DashboardIdleBusy {
+	if got := state.DashboardIdle(HarnessKindClaude); got.State != DashboardIdleBusy {
 		t.Fatalf("monitor: %+v", got)
 	}
 }
@@ -933,22 +915,22 @@ func TestDashboardIdlePendingAndUnknown(t *testing.T) {
 	state.Execution = RelayExecutionStateIdle
 	state.BackgroundWorkKnown = agentBool(true)
 	state.Assessment = &TurnAssessment{Status: StatusPending}
-	if got := state.DashboardIdle(HarnessKindClaude, activityNow); got.State != DashboardIdleBusy || got.AgentBusy {
+	if got := state.DashboardIdle(HarnessKindClaude); got.State != DashboardIdleBusy || got.AgentBusy {
 		t.Fatalf("pending: %+v", got)
 	}
 	state.Assessment.Status = StatusFailed
-	if got := state.DashboardIdle(HarnessKindClaude, activityNow); got.State != DashboardIdleIdle {
+	if got := state.DashboardIdle(HarnessKindClaude); got.State != DashboardIdleIdle {
 		t.Fatalf("failed: %+v", got)
 	}
 	state.BackgroundWorkKnown = agentBool(false)
-	if got := state.DashboardIdle(HarnessKindKimi, activityNow); got.State != DashboardIdleUnknown {
+	if got := state.DashboardIdle(HarnessKindKimi); got.State != DashboardIdleUnknown {
 		t.Fatalf("unsynchronized: %+v", got)
 	}
-	if got := state.DashboardIdle(HarnessKindAntigravity, activityNow); got.State != DashboardIdleUnknown {
+	if got := state.DashboardIdle(HarnessKindAntigravity); got.State != DashboardIdleUnknown {
 		t.Fatalf("antigravity unsynchronized: %+v", got)
 	}
 	state.HarnessTurn = &HarnessTurn{StartedAtMs: activityNow}
-	if got := state.DashboardIdle(HarnessKindKimi, activityNow); got.State != DashboardIdleBusy || !got.AgentBusy {
+	if got := state.DashboardIdle(HarnessKindKimi); got.State != DashboardIdleBusy || !got.AgentBusy {
 		t.Fatalf("unsynchronized while working: %+v", got)
 	}
 
@@ -961,30 +943,30 @@ func TestDashboardIdleShellAndImminentTurn(t *testing.T) {
 	state.BackgroundWorkKnown = agentBool(true)
 	state.ActiveUserShells = []ActiveUserShell{{CommandID: "shell"}}
 	state.Activity = ActivityState{Kind: ActivityStateBackground}
-	if got := state.DashboardIdle(HarnessKindClaude, activityNow); got.State != DashboardIdleBusy || got.AgentBusy {
+	if got := state.DashboardIdle(HarnessKindClaude); got.State != DashboardIdleBusy || got.AgentBusy {
 		t.Fatalf("shell: %+v", got)
 	}
 	state.BackgroundCommands = []BackgroundCommand{{ID: "terminal:1"}}
 	state.BackgroundNeeded = agentBool(false)
-	if got := state.DashboardIdle(HarnessKindClaude, activityNow); got.State != DashboardIdleBusy || got.AgentBusy {
+	if got := state.DashboardIdle(HarnessKindClaude); got.State != DashboardIdleBusy || got.AgentBusy {
 		t.Fatalf("shell and unneeded background: %+v", got)
 	}
 	state.BackgroundNeeded = agentBool(true)
-	if got := state.DashboardIdle(HarnessKindClaude, activityNow); got.State != DashboardIdleBusy || !got.AgentBusy {
+	if got := state.DashboardIdle(HarnessKindClaude); got.State != DashboardIdleBusy || !got.AgentBusy {
 		t.Fatalf("shell and needed background: %+v", got)
 	}
 	state.BackgroundCommands = nil
 	state.ExpectedContinuation = agentI64(activityNow)
 	state.InferredIdleSinceMs = agentI64(activityNow)
-	if got := state.DashboardIdle(HarnessKindClaude, activityNow); got.State != DashboardIdleBusy || !got.AgentBusy {
+	if got := state.DashboardIdle(HarnessKindClaude); got.State != DashboardIdleBusy || !got.AgentBusy {
 		t.Fatalf("shell and expecting: %+v", got)
 	}
 	state.ExpectedContinuation = nil
 	state.InferredIdleSinceMs = nil
 	state.ActiveUserShells = nil
 	state.Activity = ActivityState{Kind: ActivityStateIdle}
-	state.TaskSettledAtMs = agentI64(activityNow)
-	if got := state.DashboardIdle(HarnessKindClaude, activityNow); got.State != DashboardIdleBusy || got.TurnImminentUntilMs == nil || *got.TurnImminentUntilMs != activityNow+ImminentTurnWindowMs+1 {
+	state.TurnImminent = true
+	if got := state.DashboardIdle(HarnessKindClaude); got.State != DashboardIdleBusy {
 		t.Fatalf("imminent: %+v", got)
 	}
 }
@@ -996,13 +978,13 @@ func TestDashboardIdleShellAndPendingWithUnknownInventory(t *testing.T) {
 	state.BackgroundWorkKnown = agentBool(false)
 	state.ActiveUserShells = []ActiveUserShell{{CommandID: "shell"}}
 	state.Activity = ActivityState{Kind: ActivityStateBackground}
-	if got := state.DashboardIdle(HarnessKindKimi, activityNow); got.State != DashboardIdleBusy || got.AgentBusy {
+	if got := state.DashboardIdle(HarnessKindKimi); got.State != DashboardIdleBusy || got.AgentBusy {
 		t.Fatalf("shell during unknown inventory should not be agent-busy: %+v", got)
 	}
 	state.ActiveUserShells = nil
 	state.Activity = ActivityState{Kind: ActivityStateIdle}
 	state.Assessment = &TurnAssessment{Status: StatusPending}
-	if got := state.DashboardIdle(HarnessKindKimi, activityNow); got.State != DashboardIdleBusy || got.AgentBusy {
+	if got := state.DashboardIdle(HarnessKindKimi); got.State != DashboardIdleBusy || got.AgentBusy {
 		t.Fatalf("pending assessment during unknown inventory should not be agent-busy: %+v", got)
 	}
 	state.Assessment = nil
@@ -1010,7 +992,7 @@ func TestDashboardIdleShellAndPendingWithUnknownInventory(t *testing.T) {
 	state.Activity = ActivityState{Kind: ActivityStateBackground}
 	state.BackgroundCommands = []BackgroundCommand{{ID: "terminal:1"}}
 	state.BackgroundNeeded = agentBool(true)
-	if got := state.DashboardIdle(HarnessKindKimi, activityNow); got.State != DashboardIdleBusy || !got.AgentBusy {
+	if got := state.DashboardIdle(HarnessKindKimi); got.State != DashboardIdleBusy || !got.AgentBusy {
 		t.Fatalf("shell plus real agent background work during unknown inventory must stay agent-busy: %+v", got)
 	}
 }

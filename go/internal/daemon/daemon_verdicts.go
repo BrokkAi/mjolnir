@@ -406,7 +406,7 @@ func sessionUnreachable(record *core.SessionRecord, view *wiretypes.RuntimeSessi
 	return view != nil && client.RelayConnectivityOf(view.Connected, view.Operational != nil, view.Error) == client.RelayUnreachable
 }
 
-func ownDashboardIdle(runtimeArg *wiretypes.RuntimeProjection, id string, record *core.SessionRecord, lifecycle *wiretypes.RuntimeLifecycleKind, nowMs int64) core.DashboardIdleResult {
+func ownDashboardIdle(runtimeArg *wiretypes.RuntimeProjection, id string, record *core.SessionRecord, lifecycle *wiretypes.RuntimeLifecycleKind) core.DashboardIdleResult {
 	if _, transitioning := transitionKind(record, lifecycle, runtimeArg.Moves.GetShared(id)); transitioning {
 		return core.DashboardIdleResult{State: core.DashboardIdleUnknown}
 	}
@@ -416,7 +416,7 @@ func ownDashboardIdle(runtimeArg *wiretypes.RuntimeProjection, id string, record
 	if record.State == core.SessionStateRunning {
 		view := runtimeArg.Sessions.GetShared(id)
 		if view != nil && view.Connected && view.Operational != nil {
-			return view.Operational.Get().DashboardIdle(record.HarnessKind, nowMs)
+			return view.Operational.Get().DashboardIdle(record.HarnessKind)
 		}
 	}
 	return core.DashboardIdleResult{State: core.DashboardIdleUnknown}
@@ -613,19 +613,16 @@ func sessionVerdictsEqual(a, b *wiretypes.SessionVerdict) bool { return a.Equal(
 
 // Revisit only changed inputs and their ancestors in both snapshots.
 func projectActivity(runtimeArg *wiretypes.RuntimeProjection, previous *wiretypes.RuntimeProjection, committed *store.CommittedState, previousCommitted *store.CommittedState) {
-	projectActivityWithChildren(runtimeArg, previous, committed, previousCommitted, nil, core.EpochMillis(), nil)
+	projectActivityWithChildren(runtimeArg, previous, committed, previousCommitted, nil, core.EpochMillis())
 }
 
-func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previous *wiretypes.RuntimeProjection, committed *store.CommittedState, previousCommitted *store.CommittedState, kids children, nowMs int64, forcedIDs map[string]struct{}) {
+func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previous *wiretypes.RuntimeProjection, committed *store.CommittedState, previousCommitted *store.CommittedState, kids children, nowMs int64) {
 	lifecycles := map[string]wiretypes.RuntimeLifecycleKind{}
 	for i := range runtimeArg.Metadata.Lifecycles {
 		view := &runtimeArg.Metadata.Lifecycles[i]
 		lifecycles[view.SessionID] = view.Kind
 	}
-	changed := maps.Clone(forcedIDs)
-	if changed == nil {
-		changed = map[string]struct{}{}
-	}
+	changed := map[string]struct{}{}
 	addChanged := func(ids iter.Seq[string]) {
 		for id := range ids {
 			changed[id] = struct{}{}
@@ -709,7 +706,7 @@ func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previo
 			if kind, ok := lifecycles[id]; ok {
 				lifecycle = &kind
 			}
-			dashboard := ownDashboardIdle(runtimeArg, id, record, lifecycle, nowMs)
+			dashboard := ownDashboardIdle(runtimeArg, id, record, lifecycle)
 			view := runtimeArg.Sessions.GetShared(id)
 			var live *core.RelayOperationalState
 			if view != nil && view.Operational != nil {
@@ -861,7 +858,7 @@ func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previo
 		verdict.DescendantsBusy = descendantBusy
 		verdict.DescendantsDisconnected = descendantDisconnected
 		verdict.SubtreeIdle = subtree == core.DashboardIdleIdle
-		dashboards.Insert(id, wiretypes.DashboardIdleSnapshot{OwnState: ownDashboard.State, SubtreeState: subtree, OwnAgentBusy: ownDashboard.AgentBusy, SubtreeAgentBusy: ownDashboard.AgentBusy || descendantAgentBusy || verdict.ReviewWorking || own[id].held, Held: own[id].held, Blockers: ownDashboard.Blockers, TurnImminentUntilMs: ownDashboard.TurnImminentUntilMs})
+		dashboards.Insert(id, wiretypes.DashboardIdleSnapshot{OwnState: ownDashboard.State, SubtreeState: subtree, OwnAgentBusy: ownDashboard.AgentBusy, SubtreeAgentBusy: ownDashboard.AgentBusy || descendantAgentBusy || verdict.ReviewWorking || own[id].held, Held: own[id].held, Blockers: ownDashboard.Blockers})
 		verdict.Working = verdict.Working || verdict.WorkingDescendants > 0
 		verdict.InterruptCount = len(interruptTargets(id, runtimeArg, kids, ownOf))
 		verdict.InterruptAll = verdict.InterruptCount != 0

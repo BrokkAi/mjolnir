@@ -11736,7 +11736,7 @@ func TestKimiNativeTerminationAndOpenerInOneScanLeaveNoIdleGap(t *testing.T) {
 		if len(operational.BackgroundCommands) != 0 {
 			t.Fatalf("background %#v", operational.BackgroundCommands)
 		}
-		if guard.ActivityFacts().TaskSettledAtMs != nil {
+		if guard.ActivityFacts().TurnImminent {
 			t.Fatal("the open turn covers the terminated task, so no imminent window is needed")
 		}
 		if started := len(kimiStartedOrdinals(runtimeRelayEvents(t, guard))); started != 1 {
@@ -11810,7 +11810,7 @@ func TestKimiNativeWireTaskThatStartsAndEndsBetweenScansArmsTheGap(t *testing.T)
 	if len(operational.BackgroundCommands) != 0 {
 		t.Fatalf("background %#v", operational.BackgroundCommands)
 	}
-	if operational.TaskSettledAtMs == nil {
+	if !operational.TurnImminent {
 		t.Fatal("the between-scans termination arms its notification gap")
 	}
 	if operational.HarnessTurn != nil {
@@ -11825,7 +11825,7 @@ func TestKimiNativeWireTaskThatStartsAndEndsBetweenScansArmsTheGap(t *testing.T)
 		if operational.HarnessTurn == nil {
 			t.Fatal("the matching notification turn opens")
 		}
-		if operational.TaskSettledAtMs != nil {
+		if operational.TurnImminent {
 			t.Fatal("the notification turn answers the termination")
 		}
 	})

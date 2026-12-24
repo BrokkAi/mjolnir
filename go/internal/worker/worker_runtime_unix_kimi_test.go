@@ -300,9 +300,7 @@ func TestATaskThatStartsAndEndsBeforeSessionOpenArmsTheWindowAfterFlush(t *testi
 	}
 	imminent := func() bool {
 		return RelayWriteValue(relay, func(guard *DurableRelay) bool {
-
-			facts := guard.ActivityFacts()
-			return core.TurnImminent(&facts, core.EpochMillis())
+			return guard.ActivityFacts().TurnImminent
 		})
 	}
 	if imminent() {
@@ -346,10 +344,9 @@ func TestAStartupTerminationAnsweredByItsNotificationTurnArmsNoWindow(t *testing
 	if err := prepareKimiRuntimeEvent(ctx, monitor, relay, &started); err != nil {
 		t.Fatal(err)
 	}
-	settledAt := func() *int64 {
-		return RelayWriteValue(relay, func(guard *DurableRelay) *int64 {
-
-			return guard.ActivityFacts().TaskSettledAtMs
+	imminent := func() bool {
+		return RelayWriteValue(relay, func(guard *DurableRelay) bool {
+			return guard.ActivityFacts().TurnImminent
 		})
 	}
 
@@ -365,7 +362,7 @@ func TestAStartupTerminationAnsweredByItsNotificationTurnArmsNoWindow(t *testing
 	if err := monitor.refresh(ctx, relay, true); err != nil {
 		t.Fatal(err)
 	}
-	if settledAt() != nil {
+	if imminent() {
 		t.Fatal("the held scan must not arm a window before the flush")
 	}
 
@@ -379,7 +376,7 @@ func TestAStartupTerminationAnsweredByItsNotificationTurnArmsNoWindow(t *testing
 	if kimiMonitorHarnessTurnOpen(relay) {
 		t.Fatal("the startup notification turn opened and settled in the flush")
 	}
-	if settledAt() != nil {
+	if imminent() {
 		t.Fatal("the notification turn answered its termination in the same flush")
 	}
 
@@ -388,15 +385,8 @@ func TestAStartupTerminationAnsweredByItsNotificationTurnArmsNoWindow(t *testing
 	if err := monitor.refresh(ctx, relay, true); err != nil {
 		t.Fatal(err)
 	}
-	var facts core.ActivityFacts
-	relay.Write(func(guard *DurableRelay) {
-		facts = guard.ActivityFacts()
-	})
-	if facts.TaskSettledAtMs != nil {
+	if imminent() {
 		t.Fatal("an answered termination must not re-arm after the next refresh")
-	}
-	if core.TurnImminent(&facts, core.EpochMillis()) {
-		t.Fatal("no turn is imminent")
 	}
 }
 

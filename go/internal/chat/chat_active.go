@@ -458,6 +458,8 @@ type ActiveChat struct {
 // thread, then call Open on the UI thread to create thread-local control
 // identities.
 type PreparedChat struct {
+	// StoredTail seeds an input-only handle until a live view arrives.
+	StoredTail  *core.MaterializedSession
 	session     client.SessionHandle
 	bundleID    string
 	context     *ChatSessionContext
@@ -540,13 +542,17 @@ func activeChatFromPrepared(prepared PreparedChat, composer *LiveComposer) *Acti
 	header := prepared.header
 	persistence := prepared.persistence
 	view := session.View()
-	needsInitialSync := view.Snapshot == nil
+	parked := sessionContext != nil && sessionContext.Session.State == core.SessionStateParked
+	needsInitialSync := view.Snapshot == nil && !parked && prepared.StoredTail == nil
 	// The history a tail-first open leaves behind is converted off the
 	// loop; those entries arrive over the I/O feed and are spliced in front
 	// of the tail.
 	empty := core.MaterializedSessionEmpty(session.SessionID())
 	snapshot := view.Snapshot
 	materialized := &empty
+	if prepared.StoredTail != nil {
+		materialized = prepared.StoredTail
+	}
 	var operational *core.RelayOperationalState
 	if snapshot != nil {
 		materialized = &snapshot.Materialized
@@ -559,6 +565,7 @@ func activeChatFromPrepared(prepared PreparedChat, composer *LiveComposer) *Acti
 		availableCommands = operational.AvailableCommands
 	}
 	state := ChatStateFromMaterializedTail(materialized, configOptions, availableCommands)
+	state.parked = parked
 	state.activityConnection = view.Connectivity()
 	state.clearContextSupported = operational != nil && operational.ClearContext
 	state.setPromptImagesSupported(operational != nil && operational.AcceptsPromptImages())
@@ -806,6 +813,27 @@ func (c *ActiveChat) SessionRetiring() bool {
 	return c.sessionRetiring
 }
 
+// SetWaking follows the daemon operation, including a wake requested elsewhere.
+func (c *ChatState) SetWaking(waking bool) { c.waking = waking }
+
+func (c *ChatState) setParked(parked bool) {
+	if c.parked == parked {
+		return
+	}
+	c.parked = parked
+	if parked {
+		c.connectionFeedback = nil
+		c.setTranscriptLoading(false)
+		c.setPromptImagesSupported(false)
+		c.clearContextSupported = false
+		c.acpSurface.SetAgentCommands(nil)
+		c.setConfigOptions(nil)
+		c.SetSessionModes(nil)
+		c.setSessionActivity(client.SessionActivity{})
+		c.setPromptInFlight(false)
+	}
+}
+
 // RefreshContext takes the surface's newer view of the config and this
 // session's record, so a chat that stays open across a config reload offers
 // the profiles that are configured now rather than the ones that were
@@ -846,6 +874,7 @@ func (c *ActiveChat) RefreshContext(config *core.Config, session *core.SessionRe
 	c.SetHarnessKind(harnessKind)
 	c.SetReviewConfig(config.Review)
 	c.SetSessionReview(&sessionContext.Session)
+	c.setParked(sessionContext.Session.State == core.SessionStateParked)
 	c.SetSpinnerStyle(config.Spinner)
 	c.SetDetailedActivityClocks(config.Advanced.DetailedActivityClocks)
 	c.SetToolDisplay(ToolDisplayFromConfig(&config.Advanced))

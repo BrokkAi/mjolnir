@@ -1143,7 +1143,7 @@ func (a *ApiBackend) profileCatalog() *profilecatalog.ProfileCatalog {
 // Durably claim a dispatched sub-agent request before any side effect.
 //
 // Claiming at the dispatcher's single pending-to-executing transition
-// covers non-durable tools such as `list_agents` too. A worker that has
+// covers actions without side effects, which leave no row, too. A worker that has
 // already withdrawn the request is reported as not claimed, and the
 // caller retires it without executing anything.
 func (a *ApiBackend) claimSubagentRequests(ctx context.Context, parent string, requestIDs []string) (client.SubagentRequestClaim, error) {
@@ -1173,8 +1173,17 @@ func (a *ApiBackend) executeSubagentToolDurableWithPeer(ctx context.Context, par
 	if err != nil {
 		return delegationResult{}, err
 	}
-	if _, isListAgents := request.Action.(core.SubagentToolActionListAgents); loaded.prepared == nil && isListAgents {
+	// An action without side effects has no effect to record: a daemon that
+	// stops midway leaves nothing behind, and the request either runs again
+	// or was withdrawn by its worker. Each run resolves a session prefix for
+	// itself, since the caller saw nothing of an earlier one. A request an
+	// older daemon recorded settles its row below.
+	if loaded.prepared == nil && request.Action.SideEffectFree() {
 		result := a.executeSubagentToolPrepared(ctx, parent, request, nil, nil, peerAccepted, peerEventKey)
+		// The cancellation of this daemon is not the request's answer.
+		if err := ctx.Err(); err != nil {
+			return delegationResult{}, err
+		}
 		return delegationResult{result: result, persisted: false}, nil
 	}
 	var prepared store.PreparedDelegation
@@ -1296,8 +1305,6 @@ func (a *ApiBackend) canonicalizeSubagentTarget(ctx context.Context, parentSessi
 		requestedID = action.ChildSessionID
 	case core.SubagentToolActionFetch:
 		requestedID = action.SessionID
-	case core.SubagentToolActionReadRemote:
-		requestedID = action.SessionID
 	default:
 		return nil
 	}
@@ -1331,10 +1338,7 @@ func (a *ApiBackend) canonicalizeSubagentTarget(ctx context.Context, parentSessi
 	case core.SubagentToolActionFetch:
 		action.SessionID = resolved
 		request.Action = action
-	case core.SubagentToolActionReadRemote:
-		action.SessionID = resolved
-		request.Action = action
-	case core.SubagentToolActionListProfiles, core.SubagentToolActionSubscribeGithub, core.SubagentToolActionRequestReview,
+	case core.SubagentToolActionReadRemote, core.SubagentToolActionListProfiles, core.SubagentToolActionSubscribeGithub, core.SubagentToolActionRequestReview,
 		core.SubagentToolActionUnsubscribeGithub, core.SubagentToolActionListGithubSubscriptions,
 		core.SubagentToolActionAskOracle, core.SubagentToolActionOverrideReview, core.SubagentToolActionSetReviewBaseline,
 		core.SubagentToolActionSpawn, core.SubagentToolActionSpawnOrchestrator, core.SubagentToolActionListAgents,
@@ -3015,7 +3019,7 @@ func (a *ApiBackend) resolveListedChild(ctx context.Context, parentID string, re
 // open, all from the live snapshot it just saw: the store's copy can lag
 // it, and deciding from an older turn could skip a prompt the parent
 // needs.
-func (a *ApiBackend) RemindSubagentToHandBack(ctx context.Context, childSessionID string, handbackTool bool, lastTurn *core.MaterializedTurnOutcome, liveness *core.Liveness, inFlight []string, turnImminentUntilMs *int64) (ReportNudge, error) {
+func (a *ApiBackend) RemindSubagentToHandBack(ctx context.Context, childSessionID string, handbackTool bool, lastTurn *core.MaterializedTurnOutcome, liveness *core.Liveness, inFlight []string, turnImminent bool) (ReportNudge, error) {
 	switch core.ReminderAdmissionOf(handbackTool, inFlight) {
 	case core.ReminderAdmissionFollowUpSent:
 		return ReportNudgeFollowUpSent{}, nil
@@ -3034,7 +3038,7 @@ func (a *ApiBackend) RemindSubagentToHandBack(ctx context.Context, childSessionI
 	var commandID string
 	var command core.RelayCommand
 	var followUpKind *core.HoldFollowUpKind
-	switch decision := core.ReminderStep(state, nowMs, turnImminentUntilMs).(type) {
+	switch decision := core.ReminderStep(state, turnImminent).(type) {
 	case core.ReminderDecisionRemind:
 		commandID = core.HandbackReminderCommandID(lastTurn.CompletedOrdinal)
 		command = core.RelayCommandHandbackReminder{
@@ -3074,13 +3078,9 @@ func (a *ApiBackend) RemindSubagentToHandBack(ctx context.Context, childSessionI
 	var refusedErr client.Refused
 	unconfirmed := submitted != nil && errors.As(submitted, &unconfirmedErr)
 	refused := submitted != nil && errors.As(submitted, &refusedErr)
-	var imminent *int64
-	if unconfirmed && followUpKind != nil && *followUpKind == core.HoldFollowUpKindProcessesExited {
-		if recheckAtMs, found := a.liveTurnImminentUntilMs(ctx, childSessionID); found {
-			imminent = &recheckAtMs
-		}
-	}
-	switch outcome := core.ReminderSubmissionOf(submitted == nil, isFollowUp, unconfirmed, refused, imminent).(type) {
+	imminent := unconfirmed && followUpKind != nil && *followUpKind == core.HoldFollowUpKindProcessesExited &&
+		a.liveTurnImminent(ctx, childSessionID)
+	switch core.ReminderSubmissionOf(submitted == nil, isFollowUp, unconfirmed, refused, imminent).(type) {
 	case core.ReminderSubmissionFollowUpSent:
 		return ReportNudgeFollowUpSent{}, nil
 	case core.ReminderSubmissionRecordReminder:
@@ -3096,7 +3096,7 @@ func (a *ApiBackend) RemindSubagentToHandBack(ctx context.Context, childSessionI
 		}
 		return ReportNudgePending{}, nil
 	case core.ReminderSubmissionHold:
-		return ReportNudgeHolding{RecheckAtMs: outcome.RecheckMs}, nil
+		return ReportNudgeHolding{}, nil
 	case core.ReminderSubmissionRetry:
 		return nil, submitted
 	case core.ReminderSubmissionRetryFollowUp:
@@ -3124,16 +3124,16 @@ func (a *ApiBackend) RemindSubagentToHandBack(ctx context.Context, childSessionI
 // The worker's own answer, read now, to whether a harness turn of its own
 // may be about to open. A submitted wake can be refused on that fact
 // before the observation that decided the wake caught up with it.
-func (a *ApiBackend) liveTurnImminentUntilMs(ctx context.Context, childSessionID string) (int64, bool) {
+func (a *ApiBackend) liveTurnImminent(ctx context.Context, childSessionID string) bool {
 	handle, found, err := a.sessionHandleOf(ctx, childSessionID)
 	if err != nil || !found {
-		return 0, false
+		return false
 	}
 	view := handle.View()
 	if view.Snapshot == nil || !view.Connected {
-		return 0, false
+		return false
 	}
-	return sessionruntime.TurnImminentUntilMs(view.Snapshot.Operational.Get(), core.EpochMillis())
+	return view.Snapshot.Operational.Get().TurnImminent
 }
 
 // The processes a handback reminder names, for a child whose worker can
@@ -3341,10 +3341,10 @@ type ReportNudgePending struct{}
 type ReportNudgeFollowUpSent struct{}
 
 // The child waits on processes it started, or on a harness turn of its
-// own that may be about to open. Nothing is reported or stopped before
-// this time, unless the worker publishes a change first.
+// own that may be about to open. Nothing is reported or stopped until the
+// worker publishes a change, or until RecheckAtMs when there is one.
 type ReportNudgeHolding struct {
-	RecheckAtMs int64
+	RecheckAtMs *int64
 }
 
 func (ReportNudgeNotOwed) isReportNudge()      {}

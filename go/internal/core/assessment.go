@@ -67,7 +67,7 @@ const (
 
 // AssessmentBackground is whether anyone still depends on the background
 // commands the session holds. Asked only when leftover processes are the one
-// thing keeping a session from being quiet; see QuietAt.
+// thing keeping a session from being quiet; see QuietOf.
 type AssessmentBackground string
 
 const (

@@ -4174,14 +4174,15 @@ func claimSubagentRequestsBody(endpoint *SubagentEndpoint, requestIDs []string, 
 
 // daemonReturnNoticeText is the wake text for an armed incident.
 //
-// A call refused before execution is safe to retry; a call the daemon
-// already claimed has an unknown outcome and must be inspected first.
+// A call that had no effect is safe to retry; a call the daemon already
+// claimed that may have had one has an unknown outcome and must be inspected
+// first.
 // Keeping the two lists in separate sentences is what stops an agent from
 // blindly repeating a claimed spawn_worker or send_message.
 func daemonReturnNoticeText(notice *DaemonReturnNotice) string {
 	text := "Mjolnir is collecting this session's requests again."
 	if len(notice.BlockedTools) > 0 {
-		text += fmt.Sprintf(" These calls were not queued or executed while the daemon was away and can now be retried: %s.",
+		text += fmt.Sprintf(" These calls returned no result and changed nothing while the daemon was away, and can now be retried: %s.",
 			strings.Join(notice.BlockedTools, ", "))
 	}
 	if len(notice.UnknownOutcomeTools) > 0 {

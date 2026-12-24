@@ -953,7 +953,7 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 			var admitted bool
 			var err error
 			relay.Write(func(guard *DurableRelay) {
-				admitted, err = guard.SubmitDueCapacityRetry(capacityDeadline, core.EpochMillis())
+				admitted, err = guard.SubmitDueCapacityRetry(capacityDeadline)
 			})
 			if err != nil {
 				return false, err

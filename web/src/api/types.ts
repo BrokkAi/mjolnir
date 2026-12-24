@@ -686,6 +686,7 @@ export interface ViewerSession {
   resource_allocation?: SessionResourceAllocation;
   lifecycle: ViewerLifecycleCategory;
   transitioning: boolean;
+  waking?: boolean;
   verdict: SessionVerdict;
   latest_event_ordinal: number;
   last_activity_at_ms?: number;
@@ -749,6 +750,7 @@ export type SummaryField =
   | 'question_message'
   | 'quota_recovery'
   | 'operation'
+  | 'waking'
   | 'move_recovery'
   | 'chat_phase'
   | 'is_idle'
@@ -766,6 +768,10 @@ export type SessionSummary = Pick<ViewerSession, SummaryField> & {
 };
 
 export type SessionRow = ViewerSession | SessionSummary;
+
+export function isParkedRoot(session: SessionRow): boolean {
+  return session.state === 'parked' && !session.subagent_parent_id;
+}
 
 export function isSummaryRow(row: SessionRow): row is SessionSummary {
   return row.detail === false;

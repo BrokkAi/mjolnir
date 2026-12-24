@@ -765,12 +765,12 @@ func (h *heldChild) childEnded(turn *core.MaterializedTurnOutcome) {
 // childEndedWith is the child idle after `turn` with the harness tracking
 // `tasks`, and a prompt queued behind it when `queued`.
 func (h *heldChild) childEndedWith(turn *core.MaterializedTurnOutcome, tasks []core.BackgroundCommand, queued bool) {
-	h.childEndedWithSettle(turn, tasks, queued, nil)
+	h.childEndedWithTurn(turn, tasks, queued, false)
 }
 
-// childEndedWithSettle is childEndedWith carrying the worker's own
-// task-settle fact, so a harness turn of the child's own may be about to open.
-func (h *heldChild) childEndedWithSettle(turn *core.MaterializedTurnOutcome, tasks []core.BackgroundCommand, queued bool, taskSettledAtMs *int64) {
+// childEndedWithTurn is childEndedWith with the worker's word on whether a
+// harness turn of the child's own may be about to open.
+func (h *heldChild) childEndedWithTurn(turn *core.MaterializedTurnOutcome, tasks []core.BackgroundCommand, queued bool, turnImminent bool) {
 	h.t.Helper()
 	view := readyStartupView()
 	last := *turn
@@ -787,7 +787,7 @@ func (h *heldChild) childEndedWithSettle(turn *core.MaterializedTurnOutcome, tas
 	// The journal position marks which publication the actor serves.
 	operational := *view.Snapshot.Operational.Get()
 	operational.BackgroundCommands = tasks
-	operational.TaskSettledAtMs = taskSettledAtMs
+	operational.TurnImminent = turnImminent
 	operational.LatestOrdinal = turn.CompletedOrdinal
 	view.Snapshot.Operational = core.NewSharedSnapshot(operational)
 	h.publishAndWait("child", view, func(served client.ManagedSessionView) bool {
@@ -832,14 +832,14 @@ func (h *heldChild) publishAndWait(session string, view client.ManagedSessionVie
 // commands it sent the child's worker meanwhile.
 func (h *heldChild) settle(liveness *core.WorkLiveness, outcome *core.MaterializedTurnOutcome) (childCompletion, []acceptedSubmission) {
 	h.t.Helper()
-	return h.settleImminent(liveness, outcome, nil)
+	return h.settleImminent(liveness, outcome, false)
 }
 
 // settleImminent is settle with the harness turn the worker may be about to
 // open, as its observation reports it.
-func (h *heldChild) settleImminent(liveness *core.WorkLiveness, outcome *core.MaterializedTurnOutcome, turnImminentUntilMs *int64) (childCompletion, []acceptedSubmission) {
+func (h *heldChild) settleImminent(liveness *core.WorkLiveness, outcome *core.MaterializedTurnOutcome, turnImminent bool) (childCompletion, []acceptedSubmission) {
 	h.t.Helper()
-	done, sent, err := h.settleFailing(liveness, outcome, turnImminentUntilMs, nil)
+	done, sent, err := h.settleFailing(liveness, outcome, turnImminent, nil)
 	if err != nil {
 		h.t.Fatalf("settle: %v", err)
 	}
@@ -847,7 +847,7 @@ func (h *heldChild) settleImminent(liveness *core.WorkLiveness, outcome *core.Ma
 }
 
 // settleFailing is settle with the worker failing the first submissions.
-func (h *heldChild) settleFailing(liveness *core.WorkLiveness, outcome *core.MaterializedTurnOutcome, turnImminentUntilMs *int64, failures []client.SubmitFailure) (childCompletion, []acceptedSubmission, error) {
+func (h *heldChild) settleFailing(liveness *core.WorkLiveness, outcome *core.MaterializedTurnOutcome, turnImminent bool, failures []client.SubmitFailure) (childCompletion, []acceptedSubmission, error) {
 	h.t.Helper()
 	stored := storedChild(h.t)
 	work, err := core.UpgradeActivityUnlessDraining("test completion")
@@ -861,8 +861,8 @@ func (h *heldChild) settleFailing(liveness *core.WorkLiveness, outcome *core.Mat
 	finished := make(chan settled, 1)
 	go func() {
 		done, err := settleChild(h.t.Context(), h.state, h.backend, work, *stored, childSeen{
-			liveness:            liveness,
-			turnImminentUntilMs: turnImminentUntilMs,
+			liveness:     liveness,
+			turnImminent: turnImminent,
 		}, *outcome, false)
 		finished <- settled{done, err}
 	}()
@@ -1020,7 +1020,7 @@ func TestAHeldChildIsWokenOnceAndGivenUpOnOnlyAfterItsDeadline(t *testing.T) {
 		for range 2 {
 			done, sent := held.settle(livenessOfWork(20, 2), &turn)
 			holding, isHeld := done.(childCompletionHeld)
-			if !isHeld || holding.recheckAtMs != now+core.HoldGiveUpMs {
+			if !isHeld || holding.recheckAtMs == nil || *holding.recheckAtMs != now+core.HoldGiveUpMs {
 				t.Fatalf("completion = %s %+v, want Held at %d", completionKind(done), done, now+core.HoldGiveUpMs)
 			}
 			if len(sent) != 0 {
@@ -1144,14 +1144,13 @@ func TestAHeldChildWaitsOutAnImminentHarnessTurnBeforeItsWake(t *testing.T) {
 		reminder := core.HandbackReminderCommandID(10)
 		turn := turnAt(t, reminder, 20, now, oneRunningProcess())
 		held.childEnded(&turn)
-		reopenAt := core.SaturatingAddInt64(core.SaturatingAddInt64(now, core.ImminentTurnWindowMs), 1)
 
 		// The processes exited, but the worker says a settlement it answers
 		// with a turn of its own is still recent. No prompt may race that turn.
-		done, sent := held.settleImminent(livenessOfWork(20, 0), &turn, &reopenAt)
+		done, sent := held.settleImminent(livenessOfWork(20, 0), &turn, true)
 		holding, isHeld := done.(childCompletionHeld)
-		if !isHeld || holding.recheckAtMs != reopenAt {
-			t.Fatalf("the hold must be judged again when the turn window ends: %s %+v", completionKind(done), done)
+		if !isHeld || holding.recheckAtMs != nil {
+			t.Fatalf("the hold must wait for the worker's next word, not a time: %s %+v", completionKind(done), done)
 		}
 		if len(sent) != 0 {
 			t.Fatalf("no prompt may race the notification turn: %+v", sent)
@@ -1163,7 +1162,7 @@ func TestAHeldChildWaitsOutAnImminentHarnessTurnBeforeItsWake(t *testing.T) {
 			t.Errorf("told = %d, want 0", got)
 		}
 
-		// No turn opened. Once the window is over the wake goes out as before.
+		// No turn opened. Once the worker says so the wake goes out as before.
 		done, sent = held.settle(livenessOfWork(20, 0), &turn)
 		requireCompletion[childCompletionFollowUpSent](t, done, nil)
 		if ids := submissionIDs(sent); !slices.Equal(ids, []string{"hold-wake-20"}) {
@@ -1181,7 +1180,7 @@ func TestAHeldChildWaitsOutAnImminentHarnessTurnBeforeItsWake(t *testing.T) {
 // The observation that decided a hold can predate the worker's task settle.
 // The send then goes out with no window in its observation; the worker
 // rechecks its own view, refuses it as "not now", and the daemon must defer
-// to the end of that window instead of ending the hold or retrying on the
+// to the worker's next word instead of ending the hold or retrying on the
 // failure timer.
 func TestAStaleObservationWakeWaitsForTheWorkersOwnTurnWindow(t *testing.T) {
 	if !isolatedHeldTest(t, "delegation-stale-observation") {
@@ -1195,12 +1194,11 @@ func TestAStaleObservationWakeWaitsForTheWorkersOwnTurnWindow(t *testing.T) {
 		turn := turnAt(t, reminder, 20, now, oneRunningProcess())
 		// The worker has published the settle; the observation the daemon
 		// decided from did not carry it.
-		held.childEndedWithSettle(&turn, nil, false, &now)
-		reopenAt := core.SaturatingAddInt64(core.SaturatingAddInt64(now, core.ImminentTurnWindowMs), 1)
+		held.childEndedWithTurn(&turn, nil, false, true)
 
-		done, sent, err := held.settleFailing(livenessOfWork(20, 0), &turn, nil, []client.SubmitFailure{submitFailure(true, false)})
+		done, sent, err := held.settleFailing(livenessOfWork(20, 0), &turn, false, []client.SubmitFailure{submitFailure(true, false)})
 		holding, isHeld := done.(childCompletionHeld)
-		if err != nil || !isHeld || holding.recheckAtMs != reopenAt {
+		if err != nil || !isHeld || holding.recheckAtMs != nil {
 			t.Fatalf("a stale observation must defer to the worker's turn window: %s %+v, %v", completionKind(done), done, err)
 		}
 		if len(sent) != 1 {
@@ -1243,7 +1241,7 @@ func TestAFollowUpThatDidNotArriveIsRetriedAndOnlyAStaleRefusalSettles(t *testin
 		// Not sent (a plain error), and a lost acknowledgement: both retried
 		// with the same id, nothing marked, no report, no park.
 		for _, failing := range []client.SubmitFailure{submitFailure(false, false), submitFailure(true, false)} {
-			_, sent, err := held.settleFailing(livenessOfWork(20, 0), &turn, nil, []client.SubmitFailure{failing})
+			_, sent, err := held.settleFailing(livenessOfWork(20, 0), &turn, false, []client.SubmitFailure{failing})
 			if err == nil {
 				t.Fatal("the loop must retry with backoff")
 			}
@@ -1260,7 +1258,7 @@ func TestAFollowUpThatDidNotArriveIsRetriedAndOnlyAStaleRefusalSettles(t *testin
 
 		// The retry succeeds once; the child is waiting on its follow-up and is
 		// judged again at its next observation.
-		done, sent, err := held.settleFailing(livenessOfWork(20, 0), &turn, nil, nil)
+		done, sent, err := held.settleFailing(livenessOfWork(20, 0), &turn, false, nil)
 		requireCompletion[childCompletionFollowUpSent](t, done, err)
 		if len(sent) != 1 || sent[0].commandID != "hold-wake-20" {
 			t.Fatalf("sent %+v, want one hold-wake-20", sent)
@@ -1268,7 +1266,7 @@ func TestAFollowUpThatDidNotArriveIsRetriedAndOnlyAStaleRefusalSettles(t *testin
 
 		// The worker refuses it as stale: the child moved on, so its last
 		// message is reported once and nothing is sent again.
-		done, sent, err = held.settleFailing(livenessOfWork(20, 0), &turn, nil, []client.SubmitFailure{submitFailure(false, true)})
+		done, sent, err = held.settleFailing(livenessOfWork(20, 0), &turn, false, []client.SubmitFailure{submitFailure(false, true)})
 		requireCompletion[childCompletionSettled](t, done, err)
 		if len(sent) != 1 {
 			t.Fatalf("sent %+v, want one submission", sent)

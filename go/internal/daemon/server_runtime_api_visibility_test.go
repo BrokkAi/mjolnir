@@ -72,7 +72,8 @@ func TestResolveSessionTargetSendMessageFetchRespectsVisibility(t *testing.T) {
 	execute := func(b *ApiBackend, request core.SubagentToolRequest) core.SubagentToolResult {
 		return b.executeSubagentToolPrepared(t.Context(), caller, request, nil, nil, core.PeerEvidenceFromMailbox(false), nil)
 	}
-	fetched, err := backend.executeSubagentToolDurableWithPeer(t.Context(), caller, fetch("fetch-prefix", "BC87D30841"), core.PeerEvidenceFromMailbox(false), nil)
+	contentFetch := core.SubagentToolRequest{RequestID: "fetch-prefix", CreatedAtMs: core.EpochMillis(), Action: core.SubagentToolActionFetch{SessionID: "BC87D30841"}}
+	fetched, err := backend.executeSubagentToolDurableWithPeer(t.Context(), caller, contentFetch, core.PeerEvidenceFromMailbox(false), nil)
 	if err != nil || !strings.Contains(fetched.result.Message, "path must name") {
 		t.Fatalf("fetch = %#v, %v", fetched, err)
 	}
