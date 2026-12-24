@@ -68,17 +68,15 @@ func terminalOperationRoutes(state *serverState) *Router {
 		Route(http.MethodPost, "/sessions/{id}/sync", syncSession).
 		Route(http.MethodPost, "/sessions/{id}/elicitations/{elicitation_id}/respond", terminalRespondElicitation).
 		Route(http.MethodPost, "/sessions/{id}/abandoned-prompts", recordAbandonedPrompt).
-		// Suspend and Move can echo every shown path in a checkout. Both
-		// the dashboard submission and the dedicated routes need the full list.
-		Route(http.MethodPost, "/sessions/lifecycle/start", startSessionLifecycle, disableBodyLimit).
+		Route(http.MethodPost, "/sessions/lifecycle/start", startSessionLifecycle).
 		Route(http.MethodPost, "/sessions/lifecycle/wait", waitSessionLifecycle).
 		Route(http.MethodPost, "/sessions/{id}/lifecycle/suspend-preflight", terminalSuspendPreflight).
-		Route(http.MethodPost, "/sessions/{id}/lifecycle/suspend", suspendSessionWithConsent, disableBodyLimit).
+		Route(http.MethodPost, "/sessions/{id}/lifecycle/suspend", suspendSessionWithConsent).
 		Route(http.MethodPost, "/sessions/{id}/lifecycle/restart", restartSessionWithAck).
 		Route(http.MethodPost, "/sessions/create", startCreateSession).
 		Route(http.MethodPost, "/sessions/{id}/create/wait", waitCreateSession).
 		Route(http.MethodPost, "/sessions/{id}/lifecycle/resume", resumeSession).
-		Route(http.MethodPost, "/sessions/{id}/lifecycle/move", moveSession, disableBodyLimit).
+		Route(http.MethodPost, "/sessions/{id}/lifecycle/move", moveSession).
 		Route(http.MethodPost, "/sessions/{id}/move-sources", moveSources).
 		Route(http.MethodPost, "/sessions/{id}/lifecycle/destroy-stopped", destroyStoppedSession).
 		Route(http.MethodPost, "/sessions/{id}/lifecycle/force-destroy", forceDestroySession).

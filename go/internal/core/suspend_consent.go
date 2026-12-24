@@ -49,10 +49,6 @@ func (k *CheckoutKey) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func (k CheckoutKey) equal(other CheckoutKey) bool {
-	return k.RepositoryID == other.RepositoryID && gitPathKey(k.CheckoutPath) == gitPathKey(other.CheckoutPath)
-}
-
 // UntrackedItemKind names an UntrackedItem variant; the values are the wire
 // tags.
 type UntrackedItemKind string
@@ -110,7 +106,7 @@ func (i *UntrackedItem) UnmarshalJSON(data []byte) error {
 	}
 	for tag, body := range tagged {
 		switch kind := UntrackedItemKind(tag); kind {
-		case UntrackedItemPath, UntrackedItemNestedRepository, UntrackedItemKeepDir, "KeepDirFile":
+		case UntrackedItemPath, UntrackedItemNestedRepository, UntrackedItemKeepDir:
 			var file untrackedItemFile
 			if err := json.Unmarshal(body, &file); err != nil {
 				return err
@@ -118,7 +114,7 @@ func (i *UntrackedItem) UnmarshalJSON(data []byte) error {
 			switch {
 			case file.Checkout == nil:
 				return errors.New("missing field `checkout`")
-			case kind == UntrackedItemKeepDir || kind == "KeepDirFile":
+			case kind == UntrackedItemKeepDir:
 				*i = UntrackedItem{Kind: UntrackedItemKeepDir, Checkout: *file.Checkout}
 			case file.Path == nil:
 				return errors.New("missing field `path`")
@@ -146,22 +142,6 @@ func (i *UntrackedItem) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// Git uses slash-separated paths even when the daemon runs on Windows.
-// A backslash can be part of a name. Never resolve ".." across a symlink.
-func gitPathKey(path string) string {
-	var key strings.Builder
-	for part := range strings.SplitSeq(path, "/") {
-		if part == "" || part == "." {
-			continue
-		}
-		if key.Len() > 0 {
-			key.WriteByte('/')
-		}
-		key.WriteString(part)
-	}
-	return key.String()
-}
-
 // DisplayPath qualifies a Git path with the linked worktree.
 func (k CheckoutKey) DisplayPath(path string) string {
 	return JoinForSSH(SshHostOsPosix, k.CheckoutPath, path)
@@ -176,122 +156,36 @@ func (k CheckoutKey) DisplayLabel(label string) string {
 	return k.CheckoutPath + ": " + label
 }
 
-func (i UntrackedItem) key() UntrackedItem {
-	i.Checkout.CheckoutPath = gitPathKey(i.Checkout.CheckoutPath)
-	i.Path = gitPathKey(i.Path)
-	return i
-}
+// DiscardConsent applies to the whole session, even if its contents change.
+type DiscardConsent bool
 
-func compactKeepDirs(items []UntrackedItem) []UntrackedItem {
-	seen := map[CheckoutKey]bool{}
-	result := items[:0]
-	for _, item := range items {
-		if item.Kind == UntrackedItemKeepDir {
-			key := item.key().Checkout
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-		}
-		result = append(result, item)
-	}
-	return result
-}
-
-// ConsentKind names a consent variant: none, any, or exactly what was shown.
-type ConsentKind int
-
-const (
-	ConsentNone ConsentKind = iota
-	ConsentAny
-	ConsentShown
-)
-
-func marshalConsent[T any](kind ConsentKind, shown []T) ([]byte, error) {
-	switch kind {
-	case ConsentNone:
-		return []byte(`"None"`), nil
-	case ConsentAny:
+func (c DiscardConsent) MarshalJSON() ([]byte, error) {
+	if c {
 		return []byte(`"Any"`), nil
-	case ConsentShown:
-		if shown == nil {
-			shown = []T{}
+	}
+	return []byte(`"None"`), nil
+}
+
+func (c *DiscardConsent) UnmarshalJSON(data []byte) error {
+	var word string
+	if err := json.Unmarshal(data, &word); err == nil {
+		if word != "None" && word != "Any" {
+			return errors.New("expected None or Any")
 		}
-		return json.Marshal(map[string][]T{"Shown": shown})
-	}
-	return nil, fmt.Errorf("invalid consent kind %d", kind)
-}
-
-func unmarshalConsent[T any](data []byte) (ConsentKind, []T, error) {
-	var unit string
-	if err := json.Unmarshal(data, &unit); err == nil {
-		switch unit {
-		case "None":
-			return ConsentNone, nil, nil
-		case "Any":
-			return ConsentAny, nil, nil
-		case "Shown":
-			return 0, nil, errors.New("invalid type: unit variant, expected newtype variant")
-		}
-		return 0, nil, fmt.Errorf("unknown variant `%s`, expected one of `None`, `Any`, `Shown`", unit)
-	}
-	var tagged map[string]json.RawMessage
-	if err := json.Unmarshal(data, &tagged); err != nil {
-		return 0, nil, err
-	}
-	body, ok := tagged["Shown"]
-	if len(tagged) != 1 || !ok {
-		return 0, nil, errors.New("unknown variant, expected one of `None`, `Any`, `Shown`")
-	}
-	var shown []T
-	if err := json.Unmarshal(body, &shown); err != nil {
-		return 0, nil, err
-	}
-	if shown == nil {
-		return 0, nil, errors.New("invalid type: null, expected a sequence")
-	}
-	return ConsentShown, shown, nil
-}
-
-// UntrackedConsent is what untracked state the person agreed to lose. The
-// zero value is ConsentNone.
-type UntrackedConsent struct {
-	Kind  ConsentKind
-	Shown []UntrackedItem
-}
-
-func (c UntrackedConsent) MarshalJSON() ([]byte, error) { return marshalConsent(c.Kind, c.Shown) }
-
-func (c *UntrackedConsent) UnmarshalJSON(data []byte) error {
-	kind, shown, err := unmarshalConsent[UntrackedItem](data)
-	if err != nil {
-		return err
-	}
-	*c = UntrackedConsent{Kind: kind, Shown: compactKeepDirs(shown)}
-	return nil
-}
-
-func (c *UntrackedConsent) IsNone() bool { return c.Kind == ConsentNone }
-
-// Uncovered returns the items that still require consent in inventory order.
-func (c UntrackedConsent) Uncovered(items []UntrackedItem) []UntrackedItem {
-	if c.Kind == ConsentAny || len(items) == 0 {
+		*c = word == "Any"
 		return nil
 	}
-	if c.Kind == ConsentNone {
-		return items
+	// Older clients and saved suspends and moves recorded the items shown.
+	var legacy map[string][]json.RawMessage
+	if err := json.Unmarshal(data, &legacy); err != nil {
+		return err
 	}
-	shown := make(map[UntrackedItem]struct{}, len(c.Shown))
-	for _, item := range c.Shown {
-		shown[item.key()] = struct{}{}
+	shown := legacy["Shown"]
+	if len(legacy) != 1 || shown == nil {
+		return errors.New("expected a Shown array")
 	}
-	var missing []UntrackedItem
-	for _, item := range items {
-		if _, ok := shown[item.key()]; !ok {
-			missing = append(missing, item)
-		}
-	}
-	return missing
+	*c = len(shown) != 0
+	return nil
 }
 
 type GitOperationKind string
@@ -358,49 +252,9 @@ func (o *GitOperation) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// ShownOperation is an in-progress Git operation the person was shown.
-type ShownOperation = GitOperation
-
-// OperationConsent is which in-progress Git operations the person agreed to
-// abort. The zero value is ConsentNone.
-type OperationConsent struct {
-	Kind  ConsentKind
-	Shown []ShownOperation
-}
-
-func (c OperationConsent) MarshalJSON() ([]byte, error) { return marshalConsent(c.Kind, c.Shown) }
-
-func (c *OperationConsent) UnmarshalJSON(data []byte) error {
-	kind, shown, err := unmarshalConsent[ShownOperation](data)
-	if err != nil {
-		return err
-	}
-	*c = OperationConsent{Kind: kind, Shown: shown}
-	return nil
-}
-
-func (c *OperationConsent) IsNone() bool { return c.Kind == ConsentNone }
-
-func (c *OperationConsent) Covers(operation *ShownOperation) bool {
-	switch c.Kind {
-	case ConsentNone:
-		return false
-	case ConsentAny:
-		return true
-	case ConsentShown:
-		for _, shown := range c.Shown {
-			if shown.Kind == operation.Kind && shown.Checkout.equal(operation.Checkout) {
-				return true
-			}
-		}
-		return false
-	}
-	panic(fmt.Sprintf("unclassified consent kind %v", c.Kind))
-}
-
 type CaptureConsent struct {
-	Untracked  UntrackedConsent `json:"untracked"`
-	Operations OperationConsent `json:"operations"`
+	Untracked  DiscardConsent `json:"untracked"`
+	Operations DiscardConsent `json:"operations"`
 	// MoveKeep: older workers ignore this field and keep requiring consent
 	// for these files. They cannot silently discard them because of the new
 	// exemption.
@@ -411,11 +265,11 @@ type CaptureConsent struct {
 // when a suspend is accepted, and sent over the daemon wire and HTTP API.
 // Serialized with deny_unknown_fields.
 type SuspendConsent struct {
-	Interrupt           bool             `json:"interrupt,omitempty"`
-	DiscardUntracked    UntrackedConsent `json:"discard_untracked"`
-	AbortOperations     OperationConsent `json:"abort_operations"`
-	WithoutCheckpoint   bool             `json:"without_checkpoint"`
-	ConfirmNoCheckpoint bool             `json:"confirm_no_checkpoint,omitempty"`
+	Interrupt           bool           `json:"interrupt,omitempty"`
+	DiscardUntracked    DiscardConsent `json:"discard_untracked"`
+	AbortOperations     DiscardConsent `json:"abort_operations"`
+	WithoutCheckpoint   bool           `json:"without_checkpoint"`
+	ConfirmNoCheckpoint bool           `json:"confirm_no_checkpoint,omitempty"`
 	// HistoryOnly saves a verified checkpoint of the conversation history
 	// and native harness artifacts without the workspace's Git state.
 	HistoryOnly bool `json:"history_only,omitempty"`
@@ -441,8 +295,8 @@ func (c *SuspendConsent) UnmarshalJSON(data []byte) error {
 
 func (c *SuspendConsent) CaptureConsent() CaptureConsent {
 	return CaptureConsent{
-		Untracked:  UntrackedConsent{Kind: c.DiscardUntracked.Kind, Shown: append([]UntrackedItem(nil), c.DiscardUntracked.Shown...)},
-		Operations: OperationConsent{Kind: c.AbortOperations.Kind, Shown: append([]ShownOperation(nil), c.AbortOperations.Shown...)},
+		Untracked:  c.DiscardUntracked,
+		Operations: c.AbortOperations,
 	}
 }
 
@@ -754,7 +608,7 @@ type WorkerSuspendPreflightResult struct {
 	KeepDirs           []KeepDir               `json:"keep_dirs"`
 	KeepDirBytes       uint64                  `json:"keep_dir_bytes,omitempty"`
 	SkipKeepSizes      []SkipKeepSize          `json:"skip_keep_sizes,omitempty"`
-	Operations         []ShownOperation        `json:"operations"`
+	Operations         []GitOperation          `json:"operations"`
 	Raw                bool                    `json:"raw"`
 	Blockers           []SuspendBlocker        `json:"blockers"`
 	DryRun             *DryRunEstimate         `json:"dry_run,omitempty"`
@@ -791,7 +645,7 @@ type SuspendPreflight struct {
 	UntrackedStashes        []SuspendUntrackedStash    `json:"untracked_stashes"`
 	KeepDirs                []KeepDir                  `json:"keep_dirs"`
 	KeepDirBytes            uint64                     `json:"keep_dir_bytes,omitempty"`
-	Operations              []ShownOperation           `json:"operations"`
+	Operations              []GitOperation             `json:"operations"`
 	Raw                     bool                       `json:"raw"`
 	Interrupting            bool                       `json:"interrupting"`
 	ChildrenNotHandedBack   []string                   `json:"children_not_handed_back"`
@@ -872,10 +726,10 @@ func (p *SuspendPreflight) RequiresConfirmation() bool {
 	return p.HasBlockers() || p.HasWarnings() || p.Raw
 }
 
-func (p *SuspendPreflight) ShownUntrackedConsent() UntrackedConsent {
+func (p *SuspendPreflight) UntrackedItems() []UntrackedItem {
 	count := p.UntrackedDiscardCount()
 	if count == 0 {
-		return UntrackedConsent{}
+		return nil
 	}
 	items := make([]UntrackedItem, 0, count)
 	for _, entry := range p.Untracked {
@@ -890,21 +744,13 @@ func (p *SuspendPreflight) ShownUntrackedConsent() UntrackedConsent {
 	for _, entry := range p.KeepDirs {
 		items = append(items, UntrackedItem{Kind: UntrackedItemKeepDir, Checkout: entry.Checkout})
 	}
-	return UntrackedConsent{Kind: ConsentShown, Shown: compactKeepDirs(items)}
-}
-
-func (p *SuspendPreflight) ShownOperationConsent() OperationConsent {
-	if len(p.Operations) == 0 {
-		return OperationConsent{}
-	}
-	return OperationConsent{Kind: ConsentShown, Shown: append([]ShownOperation(nil), p.Operations...)}
+	return items
 }
 
 func (p *SuspendPreflight) ShownConsent() SuspendConsent {
 	return SuspendConsent{
-		Interrupt:        false,
-		DiscardUntracked: p.ShownUntrackedConsent(),
-		AbortOperations:  p.ShownOperationConsent(),
+		DiscardUntracked: p.UntrackedDiscardCount() > 0,
+		AbortOperations:  len(p.Operations) > 0,
 	}
 }
 

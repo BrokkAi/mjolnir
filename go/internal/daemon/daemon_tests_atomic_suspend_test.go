@@ -542,15 +542,14 @@ func atomicSuspendStandInCase(t *testing.T, scenario string) {
 	if scenario == "startup" || scenario == "late-mail" || scenario == "spoiled" {
 		pair.install(t, &suspendBeforeEnqueueTestHook)
 	}
-	var shown core.UntrackedConsent
+
 	if scenario == "unreadable" {
 		preflight, err := loaded.SuspendPreflight(id, false, false, false, core.ProcessExecutor{})
 		if err != nil {
 			t.Fatalf("suspend preflight: %v", err)
 		}
-		shown = preflight.ShownUntrackedConsent()
-		if len(shown.Shown) != 1 {
-			t.Fatalf("shown: %+v", shown)
+		if len(preflight.Untracked) != 1 {
+			t.Fatalf("untracked: %+v", preflight.Untracked)
 		}
 		keep := filepath.Join(clone, ".mj", "keep", id)
 		if err := os.MkdirAll(keep, 0o755); err != nil {
@@ -563,7 +562,7 @@ func atomicSuspendStandInCase(t *testing.T, scenario string) {
 	withoutCheckpoint := scenario == "spoiled" || scenario == "startup" || scenario == "closing" ||
 		scenario == "child-closing" || scenario == "late-mail" || scenario == "error-monitor"
 	consent := core.SuspendConsent{
-		DiscardUntracked:    shown,
+
 		WithoutCheckpoint:   withoutCheckpoint,
 		ConfirmNoCheckpoint: withoutCheckpoint,
 		Interrupt:           scenario == "interrupt",
@@ -752,8 +751,8 @@ func atomicSuspendStandInCase(t *testing.T, scenario string) {
 	message := errorChainText(suspendErr)
 	switch scenario {
 	case "unreadable":
-		if !strings.Contains(message, ".mj/keep/") || strings.Contains(message, "not-consented.txt") {
-			t.Fatalf("expected only late keep refusal, got %s", message)
+		if !strings.Contains(message, ".mj/keep/") || !strings.Contains(message, "not-consented.txt") {
+			t.Fatalf("expected unreadable file and late keep refusal, got %s", message)
 		}
 	case "mail", "late-mail":
 		if !strings.Contains(message, "undelivered mailbox events") {

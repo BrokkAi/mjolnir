@@ -1625,7 +1625,7 @@ func (s *legacyRawConversionSnapshot) cleanup() error {
 
 // Capture an untouched legacy raw checkout using Milestone 1's
 // `capture_workspace_snapshot` (`CheckoutOwnership::Raw { launch: None }`,
-// `UntrackedConsent::Any`). Returns the origin-delta `RepositorySnapshot`
+// discard consent). Returns the origin-delta `RepositorySnapshot`
 // (whose pack file lives in `_pack_dir`) and the list of untracked paths that
 // remain in the untouched raw checkout for the resume notice.
 func captureLegacyRawCheckoutSnapshot(checkoutPath string, repositoryID string, source *core.NetworkGitSource, destination string, git checkpoint.GitCommandRunner) (legacyRawConversionSnapshot, error) {
@@ -1672,8 +1672,8 @@ func captureLegacyRawCheckoutSnapshotIn(packDir string, checkoutPath string, rep
 	consent := checkpoint.SessionCaptureConsent{Repositories: map[string]core.CaptureConsent{
 		repositoryID: {
 			MoveKeep:   nil,
-			Untracked:  core.UntrackedConsent{Kind: core.ConsentAny},
-			Operations: core.OperationConsent{Kind: core.ConsentNone},
+			Untracked:  true,
+			Operations: false,
 		},
 	}}
 	captured, err := checkpoint.CaptureSessionSnapshot(git, inputs, consent)
@@ -1791,8 +1791,8 @@ func rawConversionPreviewWithCheckout(session *core.SessionRecord, conversion *r
 
 // The conversion snapshot carries each gitlink as the commit it points to,
 // so uncommitted work in a submodule would not arrive. A gitlink with no
-// `.gitmodules` entry never blocks the move; it is logged because its files
-// stay behind.
+// `.gitmodules` entry blocks the move only while that file is in conflict; it
+// is logged because its files stay behind.
 func rejectDirtySubmodulesForMove(git checkpoint.GitCommandRunner, checkoutPath string) error {
 	inspection, err := checkpoint.InspectSubmodules(git, checkoutPath)
 	if err != nil {

@@ -598,7 +598,6 @@ func TestParkedSourceMigrationKeepsAnInFlightWakeWithoutASource(t *testing.T) {
 	schemaTestMust(t, SaveSessionTo(DatabasePath(), &record))
 	previous := schemaTestOpen(t, DatabasePath())
 	schemaTestExec(t, previous, "ALTER TABLE worker_restart_intents DROP COLUMN parked_source_json")
-	schemaTestExec(t, previous, "UPDATE schema_compatibility SET minimum_compatible_version=?1", mirrorManifestRevision)
 	schemaTestExec(t, previous, fmt.Sprintf("DELETE FROM schema_migrations WHERE version>%[1]d; PRAGMA user_version=%[1]d;", parkedSourceRevision-1))
 	target, err := core.SerdeJSON(record.Target)
 	schemaTestMust(t, err)

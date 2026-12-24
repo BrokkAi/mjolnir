@@ -40,9 +40,6 @@ type (
 	CheckoutKey               = core.CheckoutKey
 	GitOperation              = core.GitOperation
 	GitOperationKind          = core.GitOperationKind
-	OperationConsent          = core.OperationConsent
-	ShownOperation            = core.ShownOperation
-	UntrackedConsent          = core.UntrackedConsent
 	UntrackedItem             = core.UntrackedItem
 	UntrackedPath             = core.UntrackedPath
 	BranchTracking            = core.BranchTracking
@@ -173,15 +170,14 @@ func (r *LaunchRecord) UnmarshalJSON(data []byte) error {
 
 // CheckKeepDirConsent checks once per checkout, even when several sessions
 // have scratch under this root.
-func CheckKeepDirConsent(checkout CheckoutKey, keepDir string, consent UntrackedConsent, moveKeep *core.MoveKeep) error {
-	missing := consent.Uncovered([]UntrackedItem{{Kind: core.UntrackedItemKeepDir, Checkout: checkout}})
-	if len(missing) == 0 {
+func CheckKeepDirConsent(checkout CheckoutKey, keepDir string, consent core.DiscardConsent, moveKeep *core.MoveKeep) error {
+	if consent {
 		return nil
 	}
 	inventory := NewKeepInventory(moveKeep)
 	inventory.Scan(checkout, keepDir, false)
 	if len(inventory.Dirs) > 0 {
-		return SnapshotRefusedUntracked(missing)
+		return SnapshotRefusedUntracked{{Kind: core.UntrackedItemKeepDir, Checkout: checkout}}
 	}
 	return nil
 }
@@ -282,7 +278,7 @@ type SnapshotRefused interface {
 
 type (
 	SnapshotRefusedUntracked                      []UntrackedItem
-	SnapshotRefusedOperationInProgress            ShownOperation
+	SnapshotRefusedOperationInProgress            GitOperation
 	SnapshotRefusedDirtySubmodule                 Scoped[string]
 	SnapshotRefusedMissingManagedOrigin           CheckoutKey
 	SnapshotRefusedOriginRemovedByTeardown        []Scoped[OriginDependency]
@@ -398,7 +394,7 @@ func rustDebugList[T any](items []T, debug func(T) string) string {
 func (r SnapshotRefusedUntracked) refusedDetail() any {
 	return snapshotNonNil([]UntrackedItem(r))
 }
-func (r SnapshotRefusedOperationInProgress) refusedDetail() any { return ShownOperation(r) }
+func (r SnapshotRefusedOperationInProgress) refusedDetail() any { return GitOperation(r) }
 func (r SnapshotRefusedDirtySubmodule) refusedDetail() any      { return Scoped[string](r) }
 func (r SnapshotRefusedMissingManagedOrigin) refusedDetail() any {
 	return CheckoutKey(r)
@@ -482,7 +478,7 @@ func DecodeSnapshotRefused(data []byte) (SnapshotRefused, error) {
 		err := json.Unmarshal(detail, &items)
 		return SnapshotRefusedUntracked(items), err
 	case "operation_in_progress":
-		var operation ShownOperation
+		var operation GitOperation
 		err := json.Unmarshal(detail, &operation)
 		return SnapshotRefusedOperationInProgress(operation), err
 	case "dirty_submodule":
@@ -1807,11 +1803,11 @@ func conflictEntries(runner GitCommandRunner, checkout string, env [][2]string) 
 			unmerged = unmerged[1:]
 		}
 		if chosen.Stage != 2 {
-			exists, err := entryExists(gitJoin(checkout, path))
+			entry, err := worktreeEntry(checkout, path)
 			if err != nil {
 				return nil, err
 			}
-			if !exists {
+			if entry == nil {
 				chosen.Mode = "0"
 			}
 		}
@@ -2284,7 +2280,10 @@ func relativeSubmoduleURL(base string, relative string, checkout string) (string
 	return base + separator + suffix, nil
 }
 
-func checkStashConsent(runner GitCommandRunner, checkout string, stash []SnapshotStashEntry, consent UntrackedConsent, key CheckoutKey) error {
+func checkStashConsent(runner GitCommandRunner, checkout string, stash []SnapshotStashEntry, consent core.DiscardConsent, key CheckoutKey) error {
+	if consent {
+		return nil
+	}
 	var items []UntrackedItem
 	for _, entry := range stash {
 		untracked, err := stashHasUntracked(runner, checkout, entry.Commit)
@@ -2296,8 +2295,8 @@ func checkStashConsent(runner GitCommandRunner, checkout string, stash []Snapsho
 			items = append(items, item)
 		}
 	}
-	if missing := consent.Uncovered(items); len(missing) > 0 {
-		return SnapshotRefusedUntracked(missing)
+	if len(items) > 0 {
+		return SnapshotRefusedUntracked(items)
 	}
 	return nil
 }
@@ -2388,35 +2387,17 @@ func inventoryTrees(inventory *WorkspaceInventory) []*WorkspaceInventory {
 	return trees
 }
 
-// consentPath is path as the user is asked about it. JSON cannot carry a name
-// that is not valid UTF-8, so such a name is quoted and escaped, as is one that
-// begins with a quote. Two different names therefore never read the same.
-func consentPath(path string) string {
-	if utf8.ValidString(path) && !strings.HasPrefix(path, `"`) {
-		return path
-	}
-	return core.RustOsStrDebug(path)
-}
-
 // appendInventoryConsent projects the same paths and operations for the dialog
 // and for the last check before capture, including linked worktrees.
 func appendInventoryConsent(items *core.SuspendPreflight, inventory *WorkspaceInventory) {
-	named := func(key CheckoutKey) CheckoutKey {
-		key.CheckoutPath = consentPath(key.CheckoutPath)
-		return key
-	}
 	for _, tree := range inventoryTrees(inventory) {
-		for _, entry := range tree.Untracked {
-			items.Untracked = append(items.Untracked, UntrackedPath{Checkout: named(entry.Checkout), Path: consentPath(entry.Path)})
-		}
-		for _, entry := range tree.NestedRepositories {
-			items.NestedRepositories = append(items.NestedRepositories, UntrackedPath{Checkout: named(entry.Checkout), Path: consentPath(entry.Path)})
-		}
+		items.Untracked = append(items.Untracked, tree.Untracked...)
+		items.NestedRepositories = append(items.NestedRepositories, tree.NestedRepositories...)
 		for _, stash := range tree.UntrackedStashes {
-			items.UntrackedStashes = append(items.UntrackedStashes, core.SuspendUntrackedStash{Checkout: named(stash.Checkout), Commit: stash.Value.Commit, Message: stash.Value.Message})
+			items.UntrackedStashes = append(items.UntrackedStashes, core.SuspendUntrackedStash{Checkout: stash.Checkout, Commit: stash.Value.Commit, Message: stash.Value.Message})
 		}
 		if tree.Operation != nil {
-			items.Operations = append(items.Operations, core.ShownOperation{Checkout: named(tree.Operation.Checkout), Kind: tree.Operation.Kind})
+			items.Operations = append(items.Operations, *tree.Operation)
 		}
 	}
 }
@@ -2510,14 +2491,11 @@ func checkConsentInputs(raw bool, inputs core.SuspendPreflight, consent CaptureC
 	if raw {
 		return nil
 	}
-	untracked := consent.Untracked.Uncovered(inputs.ShownUntrackedConsent().Shown)
-	if len(untracked) > 0 {
-		return SnapshotRefusedUntracked(untracked)
+	if !consent.Untracked && inputs.UntrackedDiscardCount() != 0 {
+		return SnapshotRefusedUntracked(inputs.UntrackedItems())
 	}
-	for _, operation := range inputs.Operations {
-		if !consent.Operations.Covers(&operation) {
-			return SnapshotRefusedOperationInProgress(operation)
-		}
+	if !consent.Operations && len(inputs.Operations) > 0 {
+		return SnapshotRefusedOperationInProgress(inputs.Operations[0])
 	}
 	return nil
 }
@@ -3322,8 +3300,7 @@ func (r *RepositoryInput) UnmarshalJSON(data []byte) error {
 }
 
 type SessionCaptureConsent struct {
-	// Repositories scopes consent by repository ID, then by the path or item
-	// inside it.
+	// The worker protocol carries the session consent for each repository.
 	Repositories map[string]CaptureConsent `json:"repositories"`
 }
 
@@ -3408,9 +3385,9 @@ type captureMode struct {
 }
 
 // CaptureSessionSnapshot inventories every repository and decides consent
-// for the complete session before the first abort or other mutation. Paths
-// inside consent remain repository-relative. The caller must have stopped
-// all writers to managed checkouts and hold their exclusive ownership until
+// for the complete session before the first abort or other mutation.
+// The caller must have stopped all writers to managed checkouts and hold
+// their exclusive ownership until
 // capture returns. Raw checkouts are never aborted.
 func CaptureSessionSnapshot(inner GitCommandRunner, repositories []RepositoryInput, consent SessionCaptureConsent) (SessionSnapshot, error) {
 	var runner GitCommandRunner = newCaptureGit(inner)
@@ -4161,12 +4138,12 @@ func capturePreparedWorkspace(runner GitCommandRunner, repository RepositoryInpu
 		return WorkspaceSnapshot{}, err
 	}
 	notices := slices.Clone(inventory.Notices)
-	if !inventory.Raw && consent.Untracked.Kind == core.ConsentAny {
+	if !inventory.Raw && bool(consent.Untracked) {
 		inputs, err := checkUnconditionalBlockers(&inventory)
 		if err != nil {
 			return WorkspaceSnapshot{}, err
 		}
-		dropped := inputs.ShownUntrackedConsent().Shown
+		dropped := inputs.UntrackedItems()
 		if repository.KeepDir != nil {
 			keep := NewKeepInventory(moveKeep)
 			keep.Scan(key, *repository.KeepDir, false)
@@ -4553,6 +4530,17 @@ func SessionInventoryWithAcceptedOrigin(inner GitCommandRunner, repositories []R
 					Checkout: inventory.Checkout,
 					Path:     path,
 				})
+			}
+		}
+		if inventory.Raw {
+			// These paths are display-only. Escape non-UTF-8 names before
+			// sending the inventory over the JSON preflight interface.
+			for _, entries := range [][]UntrackedPath{inventory.Untracked, inventory.NestedRepositories} {
+				for i := range entries {
+					if !utf8.ValidString(entries[i].Path) {
+						entries[i].Path = core.RustOsStrDebug(entries[i].Path)
+					}
+				}
 			}
 		}
 		result[repository.ID] = &inventory

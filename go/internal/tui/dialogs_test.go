@@ -147,21 +147,17 @@ func dialogsDebugAction(action DashboardAction) string {
 }
 
 func dialogsDebugConsent(consent core.SuspendConsent) string {
-	kind := func(kind core.ConsentKind, shown any) string {
-		switch kind {
-		case core.ConsentNone:
-			return "None"
-		case core.ConsentAny:
+	kind := func(yes core.DiscardConsent) string {
+		if yes {
 			return "Some(Any)"
-		default:
-			return fmt.Sprintf("Some(Shown(%#v))", shown)
 		}
+		return "None"
 	}
 	return fmt.Sprintf(
 		"SuspendConsent { interrupt: %t, discard_untracked: %s, abort_operations: %s, without_checkpoint: %t, confirm_no_checkpoint: %t, history_only: %t }",
 		consent.Interrupt,
-		kind(consent.DiscardUntracked.Kind, consent.DiscardUntracked.Shown),
-		kind(consent.AbortOperations.Kind, consent.AbortOperations.Shown),
+		kind(consent.DiscardUntracked),
+		kind(consent.AbortOperations),
 		consent.WithoutCheckpoint,
 		consent.ConfirmNoCheckpoint,
 		consent.HistoryOnly,
@@ -1005,7 +1001,7 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 		{"suspend dialog with keep directories", core.SuspendPreflight{SessionID: "session-1", KeepDirs: []core.KeepDir{{SessionID: "session-1", Title: "This session", Path: "/repo/.mj/keep/session-1"}, {SessionID: "review", Title: "Review changes", Path: "/repo/.mj/keep/review"}}}},
 		{"suspend dialog with in-progress operation", core.SuspendPreflight{
 			SessionID: "session-1",
-			Operations: []core.ShownOperation{{
+			Operations: []core.GitOperation{{
 				Checkout: core.DefaultCheckoutKey(),
 				Kind:     core.GitOperationKindRebase,
 			}},
@@ -2874,14 +2870,7 @@ func TestUsageDryForecastAtASafePaceIsStyledAsAWarning(t *testing.T) {
 // Hard-won: #1765: retrying an interrupt refusal must preserve the user's consent.
 func TestSuspendInterruptConfirmationPreservesConsentAndShortcuts(t *testing.T) {
 	consent := core.SuspendConsent{
-		DiscardUntracked: core.UntrackedConsent{Kind: core.ConsentShown, Shown: []core.UntrackedItem{{
-			Kind:    core.UntrackedItemStash,
-			Commit:  "stash-commit",
-			Message: "untracked",
-		}}},
-		AbortOperations: core.OperationConsent{Kind: core.ConsentShown, Shown: []core.ShownOperation{{
-			Kind: core.GitOperationKindMerge,
-		}}},
+		DiscardUntracked: true, AbortOperations: true,
 		HistoryOnly: true,
 	}
 	dashboard := dashboardWithSession(stoppedSession())
@@ -2940,7 +2929,7 @@ func TestSuspendHistoryOnlyConfirmationRequiresExplicitInterrupt(t *testing.T) {
 }
 
 // Hard-won: #1765: untracked files need explicit discard consent.
-func TestSuspendConfirmsOnlyShownPathsAndKeepDirectory(t *testing.T) {
+func TestSuspendConfirmsDiscardAndAbortWithoutInterrupt(t *testing.T) {
 	operation := core.GitOperation{Kind: core.GitOperationKindMerge}
 	preflight := core.SuspendPreflight{
 		Untracked: []core.UntrackedPath{{
@@ -2965,11 +2954,8 @@ func TestSuspendConfirmsOnlyShownPathsAndKeepDirectory(t *testing.T) {
 		t.Fatal("expected suspend after confirmation")
 	}
 	consent := suspend.Consent
-	if !reflect.DeepEqual(consent.DiscardUntracked, preflight.ShownUntrackedConsent()) {
-		t.Fatalf("%#v", consent.DiscardUntracked)
-	}
-	if !reflect.DeepEqual(consent.AbortOperations, core.OperationConsent{Kind: core.ConsentShown, Shown: []core.ShownOperation{operation}}) {
-		t.Fatalf("%#v", consent.AbortOperations)
+	if !consent.DiscardUntracked || !consent.AbortOperations {
+		t.Fatalf("%#v", consent)
 	}
 	if consent.Interrupt || consent.WithoutCheckpoint || consent.HistoryOnly {
 		t.Fatalf("%#v", consent)

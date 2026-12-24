@@ -6649,22 +6649,11 @@ PRAGMA user_version=%[1]d;`, mirrorManifestRevision)); err != nil {
 		}
 	}
 
-	// Breaking, O(1): older daemons require identities and reject KeepDir
-	// in closing_consent and session_moves.operation_json during recovery.
-	if version < pathConsentRevision {
-		if err := func() error {
-			transaction, err := connection.BeginWith(TransactionImmediate)
-			if err != nil {
-				return err
-			}
-			defer transaction.Rollback()
-			if _, err := transaction.Exec(fmt.Sprintf(`UPDATE schema_compatibility SET minimum_compatible_version = %[1]d WHERE singleton = 1;
-             INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
-             PRAGMA user_version=%[1]d;`, pathConsentRevision)); err != nil {
-				return err
-			}
-			return transaction.Commit()
-		}(); err != nil {
+	// Compatible: two nullable columns. An older daemon never reads them. A
+	// device it enrolls has no language and an alert it writes has no words,
+	// and both then read in English. O(1): no existing row is touched.
+	if version < notificationWordsRevision {
+		if err := migrateNotificationWords(connection); err != nil {
 			return err
 		}
 	}

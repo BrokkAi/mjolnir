@@ -3282,10 +3282,10 @@ func suspend(ctx context.Context, args suspendArgs) error {
 	}
 	consent := core.SuspendConsent{Interrupt: args.interrupt, WithoutCheckpoint: args.withoutCheckpoint, ConfirmNoCheckpoint: args.yes, HistoryOnly: args.historyOnly}
 	if args.discardUntracked {
-		consent.DiscardUntracked = core.UntrackedConsent{Kind: core.ConsentAny}
+		consent.DiscardUntracked = true
 	}
 	if args.abortOperation {
-		consent.AbortOperations = core.OperationConsent{Kind: core.ConsentAny}
+		consent.AbortOperations = true
 	}
 	accepted, err := api.suspend(ctx, session, &consent)
 	if err != nil {

@@ -155,8 +155,8 @@ func TestActionsOnOtherSessionsDoNotBlockAdmissionButSameSessionActionsDo(t *tes
 	closeAction := server.ControllerActionSuspend{
 		Interrupt:           false,
 		SessionID:           "session-1",
-		DiscardUntracked:    core.UntrackedConsent{Kind: core.ConsentNone},
-		AbortOperations:     core.OperationConsent{Kind: core.ConsentNone},
+		DiscardUntracked:    false,
+		AbortOperations:     false,
 		WithoutCheckpoint:   false,
 		ConfirmNoCheckpoint: false,
 		HistoryOnly:         false,

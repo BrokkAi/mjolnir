@@ -217,7 +217,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		applyChatToggle(dashboard, visible, chatToggleDictation)
 	case tui.DashboardActionGoPrepareProject:
 		if mode := c.dashboard.GoMode(); mode != nil {
-			spawnCreateBundle([]string{mode.Directory}, c.dashboardIoTx, c.criticalOperations)
+			spawnCreateBundle(action.RequestID, []string{mode.Directory}, c.dashboardIoTx, c.criticalOperations)
 		}
 	case tui.DashboardActionGoLaunch:
 		if mode := c.dashboard.GoMode(); mode != nil {
@@ -342,11 +342,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		spawnAvailabilityCheck(c.dashboardIoTx)
 	case tui.DashboardActionResolveContainerPath:
 		inputContext := c.dashboard.PathInputContext()
-		session, ok := c.controller.State.Sessions.Get(action.SessionID)
-		if !ok {
-			return l10n.Errorf("Session no longer exists")
-		}
-		targetID, source := session.TargetTemplateID, action.Source
+		targetID, source := action.TargetTemplateID, action.Source
 		cancelled, _ := spawnCancellableIOWithToken(c.criticalOperations, l10n.T("resolving attached directory"), c.dashboardIoTx,
 			func(cancelled *atomic.Bool) (string, error) {
 				return machineRequest(cancelled, func(ctx context.Context, api *client.HttpDaemonClient) (string, error) {
@@ -1034,12 +1030,12 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		startSuspension(c, action.SessionID, action.Consent)
 	case tui.DashboardActionCreateBundle:
 		c.dashboard.SetNotice(l10n.T("Preparing project…"))
-		spawnCreateBundle(action.Sources, c.dashboardIoTx, c.criticalOperations)
+		spawnCreateBundle(action.RequestID, action.Sources, c.dashboardIoTx, c.criticalOperations)
 	case tui.DashboardActionCreateProject:
 		c.dashboard.SetNotice(l10n.T("Creating project…"))
-		spawnCreateProject(action.Request, c.dashboardIoTx, c.criticalOperations)
+		spawnCreateProject(action.RequestID, action.Request, c.dashboardIoTx, c.criticalOperations)
 	case tui.DashboardActionRemoveBundle:
-		spawnRemoveBundle(action.BundleID, c.dashboardIoTx, c.criticalOperations)
+		spawnRemoveBundle(action.RequestID, action.BundleID, c.dashboardIoTx, c.criticalOperations)
 	case tui.DashboardActionDestroyStopped:
 		request := c.beginLifecycleOperation(action.SessionID, tui.SessionOperationKindDestroying)
 		markActiveChatRetiring(c.chats[action.SessionID], action.SessionID)

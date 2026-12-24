@@ -121,7 +121,6 @@ func TestActivityDismissedRepliesMigrationAndCascade(t *testing.T) {
 	defer c.Close()
 	record := session("dismissed", "project")
 	schemaTestMust(t, SaveSessionTo(path, &record))
-	schemaTestExec(t, c, "UPDATE schema_compatibility SET minimum_compatible_version=?1", mirrorManifestRevision)
 	schemaTestExec(t, c, fmt.Sprintf(`DROP TABLE activity_dismissed_replies; DELETE FROM schema_migrations WHERE version>%[1]d; PRAGMA user_version=%[1]d`, priorityRedesignRevision))
 	schemaTestMust(t, migrateSchema(c, nil))
 	schemaTestExec(t, c, `INSERT INTO activity_dismissed_replies(session_id,reply_id) VALUES('dismissed','agent:r')`)

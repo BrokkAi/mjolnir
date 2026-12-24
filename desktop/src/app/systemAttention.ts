@@ -4,12 +4,12 @@ import { failureDismissalTarget } from '@/features/notifications/notificationsLo
 import { useOperatorAway } from '@/features/notifications/operatorPresence';
 import { t, tf } from '@/l10n';
 import { useActivitySinceViewed } from '@/stores/activitySinceViewed';
-import { attentionSessions } from '@/stores/selectors';
+import { attentionSessions, isLiveFailureSession } from '@/stores/selectors';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { parseReviewerQuestionId, useUiStore } from '@/stores/useUiStore';
 import type { SessionRow } from '@/api/types';
 import { badgeImage } from './badge';
-import { changedAttention, decisionAttentionIdentity, decisionOfferControls, muteDisposition, failureIsCurrent, withHeldAttention, type AttentionBaseline } from './attentionModel';
+import { awaitingFirstReport, changedAttention, decisionAttentionIdentity, decisionOfferControls, muteDisposition, failureIsCurrent, withHeldAttention, type AttentionBaseline } from './attentionModel';
 import { countsDecisionCard, isSuspending } from './model';
 import { bridge, type AttentionContext, type NotificationAction } from './bridge';
 import { openPriority } from './sessionNavigation';
@@ -105,6 +105,7 @@ export function useSystemAttention(): void {
   const { away } = useOperatorAway();
   const lastReport = useRef<string | null>(null);
   const seenSessions = useRef<AttentionBaseline | null>(null);
+  const awaiting = useRef<ReadonlySet<string> | null>(null);
   const seenDecisions = useRef<AttentionBaseline | null>(null);
   useEffect(() => {
     let active = true;
@@ -146,13 +147,15 @@ export function useSystemAttention(): void {
   // live again, so items raised in between still alert.
   useEffect(() => {
     if (!bridge || !context) return;
-    if (auth === 'signed_out') { seenSessions.current = null; return; }
+    if (auth === 'signed_out') { seenSessions.current = awaiting.current = null; return; }
     if (auth !== 'signed_in' || stream !== 'live' || !cursor) return;
     const next = openAttention(seenSessions.current, rows);
     const changed = new Set(changedAttention(seenSessions.current, next));
     for (const row of attentionSessions(Object.values(rows))) {
       const dismissal = failureDismissalTarget(row);
       if (!changed.has(row.id)) continue;
+      // A first report lists what was already waiting when the app opened. A failure may be new.
+      if (awaiting.current?.has(row.id) && !isLiveFailureSession(row)) continue;
       bridge.notify({
         context, sessionId: row.id,
         target: { kind: 'session', sessionId: row.id },
@@ -167,6 +170,7 @@ export function useSystemAttention(): void {
       });
     }
     seenSessions.current = next;
+    awaiting.current = awaitingFirstReport(awaiting.current, rows);
   }, [context, auth, stream, cursor, rows]);
   useEffect(() => {
     if (!bridge || !context) return;

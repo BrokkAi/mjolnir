@@ -31,7 +31,7 @@ import (
 // minimumCompatibleVersion is the expected compatibility floor shared by
 // migration regressions. Compatible migrations advance the revision without
 // changing this contract.
-const minimumCompatibleVersion int64 = pathConsentRevision
+const minimumCompatibleVersion int64 = mirrorManifestRevision
 
 // forgetVerifiedSchema forgets that this process verified a database's
 // schema. Only tests need it: they simulate a store written by an older
@@ -3526,7 +3526,6 @@ func TestPendingQuestionWordsForwardMigration(t *testing.T) {
 	schemaTestMust(t, SaveMaterializedSessionTo(path, &saved))
 	previous := schemaTestOpen(t, path)
 	schemaTestExec(t, previous, "ALTER TABLE materialized_sessions DROP COLUMN pending_elicitation_words")
-	schemaTestExec(t, previous, "UPDATE schema_compatibility SET minimum_compatible_version=?1", mirrorManifestRevision)
 	schemaTestExec(t, previous, fmt.Sprintf("DELETE FROM schema_migrations WHERE version>%[1]d; PRAGMA user_version=%[1]d;", elicitationWordsRevision-1))
 	schemaTestMust(t, previous.Close())
 	connection := schemaTestWriter(t, path)

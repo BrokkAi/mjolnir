@@ -1578,7 +1578,7 @@ func (dashboard *DashboardState) confirmationBody(confirmation Confirmation, ses
 			chat.RawLine(""),
 			chat.RawLine(l10n.T("Wait for active work to finish and retry, or interrupt it and suspend now.")),
 		}
-		if c.Consent.DiscardUntracked.Kind != core.ConsentNone || c.Consent.AbortOperations.Kind != core.ConsentNone {
+		if c.Consent.DiscardUntracked || c.Consent.AbortOperations {
 			lines = append(lines, chat.RawLine(l10n.T("Previously confirmed workspace discard and operation consent is preserved.")))
 		}
 		return l10n.T(" Interrupt work to suspend? "), lines
