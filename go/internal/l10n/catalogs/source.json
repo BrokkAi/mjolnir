@@ -9969,6 +9969,11 @@
         "internal/setup/doctor_sshd.go"
       ]
     },
+    "In the new image %s, Mjolnir found no working copy of these commands: %s. This upgrade is already committed, so it cannot be cancelled, and a retry uses the same image. The session's storage was kept. To end the upgrade, copy the files you need and destroy the session": {
+      "in": [
+        "internal/daemon/daemon_restart.go"
+      ]
+    },
     "In workspace %s: %s": {
       "in": [
         "internal/tui/dashboard_standby.go"
@@ -11154,6 +11159,11 @@
     "Mjolnir could not remove the worktree at %s: %s. Remove it with `git worktree remove --force %s`.": {
       "in": [
         "internal/controller/controller_resume_session.go"
+      ]
+    },
+    "Mjolnir could not tell which target created worker %s. It is listed under %s, the first target that reaches it. Other targets that reach it: %s. Use --target to adopt it through one of those.": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "Mjolnir daemon %d is using an older development build; restarting it.": {
@@ -18500,6 +18510,16 @@
         "internal/cli/dashboard_startup_prompts.go"
       ]
     },
+    "The new image %s must have a working copy of each of these commands on its PATH: %s. A command that exists only on one of the session's mounts is not enough. Cancel this upgrade, add the commands to the image, then upgrade again": {
+      "in": [
+        "internal/daemon/daemon_restart.go"
+      ]
+    },
+    "The new image %s must have a working copy of each of these commands: %s. The replacement keeps the PATH of the session's current container, so Mjolnir looks for them only in these directories of the image: %s. A command that exists only on one of the session's mounts is not enough. Cancel this upgrade, add the commands to the image in one of those directories, then upgrade again": {
+      "in": [
+        "internal/daemon/daemon_restart.go"
+      ]
+    },
     "The operation ended before the prompt was ready; the draft is kept.": {
       "in": [
         "internal/chat/chat_composer.go"
@@ -18605,6 +18625,11 @@
       "in": [
         "internal/controller/controller_resume_in_place.go",
         "internal/controller/controller_resume_session.go"
+      ]
+    },
+    "The replacement keeps the PATH of the session's current container, which is empty, so it cannot find these commands in the new image %s: %s. Cancel this upgrade to keep the current container, or create a new session to use the image": {
+      "in": [
+        "internal/daemon/daemon_restart.go"
       ]
     },
     "The reply remains in the Notifications pane and this notice.": {
@@ -24203,7 +24228,13 @@
     },
     "note: %s": {
       "in": [
-        "internal/cli/api_commands.go"
+        "internal/cli/api_commands.go",
+        "internal/cli/main.go"
+      ]
+    },
+    "note: if a target's workspace_prefix has changed, put the old value back before you adopt the worker": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "nothing needs you": {
@@ -27866,6 +27897,16 @@
     "work completion acknowledgement": {
       "in": [
         "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "worker %s recorded no usable workspace. Mjolnir assumes %s, from the current workspace_prefix of target %s. If that setting has changed since the session was created, closing the adopted session leaves its real workspace behind.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "worker %s was created on target %s, but it is listed under %s, the first target that reaches it. Other targets that reach it: %s. Use --target to adopt it through one of those.": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "worker adopted; reattaching interrupted; check this instance's session state": {

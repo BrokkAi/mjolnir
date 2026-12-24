@@ -7,6 +7,7 @@ package workerstaging
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -93,17 +94,21 @@ func WorkerInstallForPreparedImage(plan *targets.RetainedContainer, source *core
 		build, carried := ImageWorkerLabel(inspection)
 		return workerInstallForImage(build, carried, func() (string, error) { return WorkerBinaryFor(source, executor) })
 	}
-	// The first line stays the platform's, even if `uname` prints nothing.
-	output, err := plan.RunInPreparedImage("uname -sm || echo; "+imageWorkerBuildScript, executor)
+	// The first line stays the platform's, even if `uname` prints nothing. Its
+	// failure matters only when a host worker is needed.
+	output, err := plan.RunInPreparedImage(`platform=$(uname -sm); status=$?; [ -n "$platform" ] || echo "uname -sm printed no platform and exited with status $status" >&2; echo "$platform"; `+imageWorkerBuildScript, executor)
 	if err != nil {
 		return nil, err
 	}
-	platformText, buildText, _ := strings.Cut(string(output), "\n")
+	platformText, buildText, _ := strings.Cut(string(output.Stdout), "\n")
 	build, carried, err := parseImageWorkerBuild([]byte(buildText))
 	if err != nil {
 		return nil, err
 	}
 	return workerInstallForImage(build, carried, func() (string, error) {
+		if strings.TrimSpace(platformText) == "" {
+			return "", plan.MissingInPreparedImage(errors.New(targets.CommandErrorDetail(output.Stderr)), "uname")
+		}
 		platform, err := targets.TargetPlatformParse(platformText)
 		if err != nil {
 			return "", err

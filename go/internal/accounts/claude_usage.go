@@ -1493,7 +1493,7 @@ func judgeRenewedLogin(ctx context.Context, source LoginSource, before *string, 
 // runClaudeUsage reads Claude's quota, on macOS, through its Keychain-aware
 // CLI.
 func runClaudeUsage(ctx context.Context, environment map[string]string, executor core.CommandExecutor, purpose string, program claudeProgram) (core.CommandOutput, error) {
-	command := core.NewCommandSpec(program.command, []string{"-p", "/usage", "--no-session-persistence"})
+	command := core.NewCommandSpec(program.command, []string{"-p", "/usage", "--no-session-persistence"}).UntilOwnerExits()
 	command.Purpose = purpose
 	command.Env = core.LayerEnvironmentForTarget(nil, core.ThisMachineOS(), environment, program.environment)
 	type executed struct {
@@ -1549,7 +1549,8 @@ func runClaudeRefresh(credentials any, source LoginSource, environment map[strin
 	// (`fn(30000, ...)` in `Npe`, CC 2.1.321) and the profile lookup after
 	// it (`fn(1e4, ...)`) each time out. The executor therefore has no
 	// deadline and no cancellation, and the lock wait is counted apart
-	// (`ClaudeRefreshLockWait`).
+	// (`ClaudeRefreshLockWait`). For the same reason the command is not
+	// marked UntilOwnerExits: it must survive a crash of the daemon.
 	//
 	// The locks and the installation are held until the executor has reaped
 	// its child. The handoff admission ends here: the reread that follows (on

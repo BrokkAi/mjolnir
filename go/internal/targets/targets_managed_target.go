@@ -204,27 +204,6 @@ func RemoveTreeOnManagedTarget(executor core.CommandExecutor, target core.Manage
 	return false, fmt.Errorf("unknown managed target %T", target)
 }
 
-func RemoveEmptyDirectoriesOnManagedTarget(executor core.CommandExecutor, target core.ManagedWorktreeTarget, paths ...string) error {
-	switch target.(type) {
-	case core.ManagedWorktreeTargetLocal:
-		for _, directory := range paths {
-			if err := removeDirectoryIfEmpty(directory); err != nil {
-				return err
-			}
-		}
-		return nil
-	case core.ManagedWorktreeTargetSsh:
-		command := ManagedTargetCommand(core.SshTrafficClassControl, target, "rmdir",
-			append([]string{"--"}, paths...)).
-			WithPurpose("remove empty managed worktree directories")
-		// A directory that still holds something fails `rmdir`, which is the
-		// answer; only a command that cannot run is an error.
-		_, err := executor.Execute(&command)
-		return err
-	}
-	return fmt.Errorf("unknown managed target %T", target)
-}
-
 // The callers own these stopped trees. Skip directory links and make only
 // directories owned by the cleanup account writable so their children unlink.
 const makeOwnedTreeWritableScript = `
@@ -241,25 +220,3 @@ make_owned_tree_writable() {
 const removeManagedWorktreeCheckoutRemoveClone = makeOwnedTreeWritableScript + `
 make_owned_tree_writable "$1" && exec rm -rf -- "$1"
 `
-
-// removeDirectoryIfEmpty is Rust's `std::fs::remove_dir`, which leaves a
-// missing directory and a directory with something in it alone, and refuses
-// anything that is not a directory (`os.Remove` would delete a file).
-func removeDirectoryIfEmpty(directory string) error {
-	info, err := os.Lstat(directory)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if !info.IsDir() {
-		return &os.PathError{Op: "remove", Path: directory, Err: errNotADirectory}
-	}
-	if err := os.Remove(directory); err != nil && !errors.Is(err, os.ErrNotExist) && !isDirectoryNotEmpty(err) {
-		return err
-	}
-	return nil
-}
-
-var errNotADirectory = errors.New("not a directory")

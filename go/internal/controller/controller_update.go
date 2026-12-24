@@ -1209,6 +1209,58 @@ func sha256Hex(bytesArg []byte) string {
 	return hex.EncodeToString(digest[:])
 }
 
+// acquireUpdateLock waits for the lock that every updater of a directory takes.
+// The file stays in place so that all of them lock the same one.
+func acquireUpdateLock(ctx context.Context, path string) (*core.FileLock, error) {
+	// Never writable by everyone, as install.sh creates it.
+	file, refused := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o664)
+	if refused == nil && runtime.GOOS != "windows" {
+		// This update can use the file either way.
+		if err := makeUpdateLockReadable(file); err != nil {
+			slog.Warn("other users may be unable to open the update lock file; continuing", "path", path, "error", err)
+		}
+	}
+	if errors.Is(refused, fs.ErrExist) {
+		// For writing where possible: NFS refuses an exclusive lock otherwise.
+		file, refused = os.OpenFile(path, os.O_RDWR, 0)
+	}
+	if errors.Is(refused, fs.ErrPermission) {
+		// Another user can have created the file (#2516). It is only locked, so
+		// reading is enough. Opening a named pipe to read can wait forever.
+		if info, err := os.Stat(path); err == nil {
+			refused = fmt.Errorf("%w. If no install or update is running, the owner of the directory can delete this file", refused)
+			if info.Mode().IsRegular() {
+				if readable, err := os.Open(path); err == nil {
+					file = readable
+				}
+			}
+		}
+	}
+	if file == nil {
+		return nil, fmt.Errorf("open update lock %s: %w", path, refused)
+	}
+	lock, err := core.AcquireFileLockCancellable(file, func() bool { return ctx.Err() != nil })
+	if err != nil {
+		_ = file.Close()
+		if refused != nil && !errors.Is(err, core.ErrOperationCancelled) {
+			err = fmt.Errorf("%w; opened read-only: %w", err, refused)
+		}
+		return nil, fmt.Errorf("acquire update lock %s: %w", path, err)
+	}
+	return lock, nil
+}
+
+// makeUpdateLockReadable lets the next user open a lock file whatever the umask
+// of this one. The caller must have created the file: a path that was already
+// there can be a link to any file of this user, such as a credential.
+func makeUpdateLockReadable(created *os.File) error {
+	info, err := created.Stat()
+	if err != nil || info.Mode().Perm()&0o444 == 0o444 {
+		return err
+	}
+	return created.Chmod(info.Mode().Perm() | 0o444)
+}
+
 // Extract the complete application bundle before changing any installed file.
 // Companions can be retired in future releases, but mj itself is mandatory.
 func installReleaseArchive(ctx context.Context, currentExe string, archiveName string, archiveBytes []byte) (string, error) {
@@ -1220,21 +1272,11 @@ func installReleaseArchive(ctx context.Context, currentExe string, archiveName s
 	if !ok {
 		return "", fmt.Errorf("executable has no parent: %s", targetExe)
 	}
-	// Keep the lock file in place so every updater locks the same file.
-	lockPath := core.PathPush(parent, updateLockName)
-	lockFile, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE, 0o666)
+	lock, err := acquireUpdateLock(ctx, core.PathPush(parent, updateLockName))
 	if err != nil {
-		return "", fmt.Errorf("open update lock %s: %w", lockPath, err)
+		return "", err
 	}
-	lock, err := core.AcquireFileLockCancellable(lockFile, func() bool { return ctx.Err() != nil })
-	if err != nil {
-		_ = lockFile.Close()
-		return "", fmt.Errorf("acquire update lock %s: %w", lockPath, err)
-	}
-	defer func() {
-		lock.Drop()
-		_ = lockFile.Close()
-	}()
+	defer lock.Drop()
 	// What an update that was killed unpacked (#2456). Under the lock no other
 	// update is using it, and unlike the files swept below it never holds an
 	// installed file, so it goes first and leaves its space to this update.

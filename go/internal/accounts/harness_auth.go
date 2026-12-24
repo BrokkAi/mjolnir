@@ -187,7 +187,7 @@ func ReadClaudeKeychainLogin(executor core.CommandExecutor) (KeychainLogin, erro
 		"-s",
 		core.ClaudeKeychainService,
 		"-w",
-	}).WithPurpose("read Claude Code authentication from the macOS Keychain")
+	}).WithPurpose("read Claude Code authentication from the macOS Keychain").UntilOwnerExits()
 	command.SensitiveOutput = true
 	output, err := executor.Execute(&command)
 	if err != nil {
