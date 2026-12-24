@@ -18,6 +18,10 @@ const (
 // PENDIN is transient kernel state, not one.
 func stableLocalFlags(flags uint64) uint64 { return flags &^ unix.PENDIN }
 
+// stopOutput makes a terminal accept no output, and resumeOutput ends that.
+func stopOutput(fd int) error   { return unix.IoctlSetInt(fd, unix.TIOCSTOP, 0) }
+func resumeOutput(fd int) error { return unix.IoctlSetInt(fd, unix.TIOCSTART, 0) }
+
 // slaveName is the path of the slave side of the PTY master (Rust's ptsname).
 func slaveName(master int) (string, error) {
 	var name [128]byte

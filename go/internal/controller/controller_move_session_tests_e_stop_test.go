@@ -282,7 +282,7 @@ func (s *teSourceStop) run() {
 	controller, channels, handle := &s.controller, s.channels, s.handle
 	operation, admission := &s.operation, &s.admission
 	ctx := s.ctx
-	executor := core.ProcessExecutor{}
+	var executor core.CommandExecutor = core.ProcessExecutor{}
 	if mode == "running_failed" || mode == "running_cancelled" {
 		session := controller.State.Sessions.GetMut(id)
 		session.State = core.SessionStateRunning
@@ -363,9 +363,9 @@ func (s *teSourceStop) run() {
 		s.handoff()
 		return
 	}
-	var drainingChild *teDrainingChild
+	drained := filepath.Join(root, "test-drained")
 	if mode == "late_disconnect" {
-		drainingChild = s.startDrainingWorker()
+		executor = s.startDrainingWorker(drained)
 	}
 	if mode == "pre_request" || mode == "retry_stale" || mode == "recorded_failed" || mode == "recorded_cancelled" ||
 		mode == "recorded_cancel_during_restart" || mode == "restart_failure" {
@@ -399,14 +399,14 @@ func (s *teSourceStop) run() {
 	_, err = teTimeout(t, 15*time.Second, "recover_move_source_stop", func(ctx context.Context) (struct{}, error) {
 		return struct{}{}, controller.recoverMoveSourceStop(ctx, admission, operation, executor, &channels.Control)
 	})
-	if drainingChild != nil {
-		if !drainingChild.exited() {
+	if mode == "late_disconnect" {
+		requireNoError(t, err)
+		if !teExists(drained) {
 			t.Fatal("recovery did not wait for the draining worker")
 		}
 		if operation.SourceCheckpointOnly {
 			t.Fatal("the draining worker must not be replaced by a checkpoint worker")
 		}
-		drainingChild.wait()
 	}
 	if mode == "reject" || mode == "stays_open" {
 		if err == nil {

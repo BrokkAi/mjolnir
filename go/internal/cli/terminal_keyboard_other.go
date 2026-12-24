@@ -4,8 +4,8 @@
 
 package cli
 
-import uv "github.com/charmbracelet/ultraviolet"
+import "context"
 
 // supportsKeyboardEnhancement is false off Unix: crossterm does not ask the
 // Windows console, which it reads as input records.
-func supportsKeyboardEnhancement(uv.Console) bool { return false }
+func supportsKeyboardEnhancement(context.Context, *terminalGuard) bool { return false }
