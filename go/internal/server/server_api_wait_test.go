@@ -12,6 +12,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -1660,5 +1661,53 @@ func TestALaunchFailureForAnotherSessionIsNotThisSessionS(t *testing.T) {
 	observation = buildObservation(&snapshot, firstSession(&snapshot), nil, nil, nil)
 	if !observation.LaunchFailed {
 		t.Fatal("this session's own failed launch is not reported")
+	}
+}
+
+// A question Mjolnir asks itself is worded for the client that reads it, on
+// every surface that carries it, and its words are not in the answer.
+func TestAPendingQuestionIsWordedForTheCaller(t *testing.T) {
+	message := l10n.Msg("Review failed: %s", "the reviewer stopped")
+	question := inputRequest(t)
+	question.Message, question.Words = message.English(), &core.ElicitationWords{Message: &message}
+	var asking ViewerSession
+	app, _ := apiApp(t, &FakeBackend{}, func(snapshot *ViewerSnapshot) {
+		firstSession(snapshot).PendingElicitations = []core.ElicitationRequest{question}
+		asking = *firstSession(snapshot)
+	})
+	const session = "/api/v1/sessions/session-1"
+	for _, language := range []l10n.Language{l10n.English, "fr"} {
+		headers := map[string]string{"Authorization": apiBearer["Authorization"], "Accept-Language": string(language)}
+		want := message.In(l10n.For(language))
+		decoded := func(text string) (value any) {
+			t.Helper()
+			if err := json.Unmarshal([]byte(text), &value); err != nil {
+				t.Fatalf("%q is not JSON: %v", text, err)
+			}
+			return value
+		}
+		get := func(path string) any { return decoded(getWith(app, path, headers).Body.String()) }
+		wait := jsonBody(t, postJSON(app, session+"/wait", headers, `{"return_on_input":true}`))
+		row, err := WireRowOf(&asking, l10n.For(language))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pending, _ := row.Row.Get("pending_elicitations")
+		for where, requests := range map[string]any{
+			"session query":   waitBodyMember(get(session), "pending_elicitations"),
+			"question list":   get(session + "/elicitations"),
+			"wait":            wait["pending_elicitations"],
+			"wait's session":  waitBodyMember(wait["session"], "pending_elicitations"),
+			"web session row": decoded(mustMarshal(t, pending)),
+		} {
+			listed, _ := requests.([]any)
+			if len(listed) != 1 || waitBodyMember(listed[0], "message") != want {
+				t.Errorf("%s: the %s has the questions %v, want %q", language, where, requests, want)
+				continue
+			}
+			if _, has := listed[0].(map[string]any)["words"]; has {
+				t.Errorf("%s: the %s carries the question's words: %v", language, where, listed[0])
+			}
+		}
 	}
 }

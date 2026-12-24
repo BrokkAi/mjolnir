@@ -15,7 +15,7 @@ export interface CommandContext {
   domModalOpen: boolean;
 }
 
-export type CommandDisposition = 'run' | 'close-modal' | 'ignore';
+type CommandDisposition = 'run' | 'close-modal' | 'ignore';
 
 export function commandDisposition(command: string, ctx: CommandContext): CommandDisposition {
   if (!ctx.signedIn || !ctx.loaded) return 'ignore';

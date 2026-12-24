@@ -4398,3 +4398,23 @@ func TestCustomModelIdentityProjection(t *testing.T) {
 
 	}
 }
+
+// A question the relay journal holds with its words waits in the session with
+// them. A text whose words do not say it stays as it was written.
+func TestAPendingQuestionKeepsItsWords(t *testing.T) {
+	session := core.MaterializedSessionEmpty("question-words")
+	title, message, other := l10n.Msg("Settings"), l10n.Msg("Review failed: %s", "the reviewer stopped"), l10n.Msg("Settings")
+	titleText, description := title.English(), "Written by hand"
+	projectionApplyObservation(t, &session, core.RelayObservationElicitationRequested{
+		Request: core.ElicitationRequest{ID: "form-1", Title: &titleText, Message: message.English(), Description: &description, Fields: []core.ElicitationField{}},
+		Words:   &core.ElicitationWords{Title: &title, Message: &message, Description: &other},
+	})
+	french := l10n.For("fr")
+	shown := session.QuestionsIn(french).PendingElicitations
+	if len(shown) != 1 || *shown[0].Title != "Paramètres" || shown[0].Message != message.In(french) || *shown[0].Description != description {
+		t.Errorf("the session's question reads in French %+v", shown)
+	}
+	if held := session.PendingElicitations[0]; *held.Title != "Settings" || held.Message != message.English() {
+		t.Errorf("wording the question changed the session's own: %+v", held)
+	}
+}

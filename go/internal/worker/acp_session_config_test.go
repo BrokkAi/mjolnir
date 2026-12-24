@@ -837,6 +837,16 @@ func sessionConfigRecoveryQuestion(t *testing.T, events *async.MpscReceiver[core
 			if !configured {
 				t.Fatal("the session must be usable before it is asked")
 			}
+			// The words travel beside the question, each saying one of its
+			// texts; the worker's own copy of the question has none.
+			words := event.Words
+			if words == nil || event.Request.Words != nil {
+				t.Fatalf("the question has the words %+v and the event %+v, want them on the event only", event.Request.Words, words)
+			}
+			if words.Title.English() != *event.Request.Title || words.Message.English() != event.Request.Message ||
+				words.Description.English() != *event.Request.Description {
+				t.Fatalf("the words %+v do not say the question %+v", words, event.Request)
+			}
 			return event.Request
 		case core.RuntimeEventStopped:
 			t.Fatal("startup must survive a withdrawn model")

@@ -27,6 +27,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // OperatorAwayAction is the resolution action for a request refused while
@@ -52,6 +54,53 @@ type ElicitationRequest struct {
 	// Its Skip rejects only that tool call and its Cancel stops the agent's
 	// turn.
 	ToolPermission *ToolPermissionForm `json:"tool_permission,omitempty"`
+	// Words is the request's texts in pieces, when Mjolnir asks the question
+	// itself. It stays out of this type's JSON because older readers refuse a
+	// field they do not know; the relay event and the store keep it beside the
+	// request.
+	Words *ElicitationWords `json:"-"`
+}
+
+// ElicitationWords is the texts of a request in pieces, for each reader to word
+// in its own language. A nil text has none.
+type ElicitationWords struct {
+	Title       *l10n.Message `json:"title,omitempty"`
+	Message     *l10n.Message `json:"message,omitempty"`
+	Description *l10n.Message `json:"description,omitempty"`
+}
+
+// In is the request with its texts in the localizer's language. A text counts
+// as worded only while its words say it in English, so words left behind by a
+// writer that did not know them change nothing.
+func (r *ElicitationRequest) In(localizer l10n.Localizer) ElicitationRequest {
+	worded := *r
+	if r.Words == nil {
+		return worded
+	}
+	in := func(text *string, words *l10n.Message) *string {
+		if text == nil || words == nil || words.English() != *text {
+			return text
+		}
+		said := words.In(localizer)
+		return &said
+	}
+	worded.Title = in(r.Title, r.Words.Title)
+	worded.Message = *in(&r.Message, r.Words.Message)
+	worded.Description = in(r.Description, r.Words.Description)
+	return worded
+}
+
+// ElicitationsIn is the requests in the localizer's language; requests itself
+// when none was asked in pieces.
+func ElicitationsIn(requests []ElicitationRequest, localizer l10n.Localizer) []ElicitationRequest {
+	if !slices.ContainsFunc(requests, func(request ElicitationRequest) bool { return request.Words != nil }) {
+		return requests
+	}
+	worded := make([]ElicitationRequest, len(requests))
+	for i := range requests {
+		worded[i] = requests[i].In(localizer)
+	}
+	return worded
 }
 
 func (r *ElicitationRequest) UnmarshalJSON(data []byte) error {

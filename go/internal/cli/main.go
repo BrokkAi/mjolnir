@@ -1048,7 +1048,7 @@ func suspendAllSessions(ctx context.Context, discardUntracked bool) (int, error)
 // Go has no process-wide panic hook; runLoggingPanics calls this for the
 // command's own goroutine before the panic goes on.
 func logPanic(recovered any) {
-	client.PanicLog("Mjolnir panicked: " + core.PanicMessage(recovered))
+	client.PanicLog("Mjolnir panicked: " + core.PanicReport(recovered))
 }
 
 // processKindOf classifies a command for log retention: the persistent

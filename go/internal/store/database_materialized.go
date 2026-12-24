@@ -2704,14 +2704,15 @@ func readMaterializedSessionFields(connection Queryer, sessionID string) (*mater
 	var fields materializedSessionFields
 	var execution, configurationJSON, pendingElicitationsJSON string
 	var runningStartedAtMs *int64
-	var activeTurnJSON, lastTurnOutcomeJSON, lastCommandResultJSON *string
+	var activeTurnJSON, lastTurnOutcomeJSON, lastCommandResultJSON, pendingElicitationWords *string
 	err := connection.QueryRow(`SELECT applied_event_ordinal, applied_event_digest, last_activity_at_ms, last_agent_text_at_ms,
                     execution_state, running_started_at_ms, session_title, configuration_json,
-                    pending_elicitations_json, active_turn_json, last_turn_outcome_json, last_command_result_json
+                    pending_elicitations_json, active_turn_json, last_turn_outcome_json, last_command_result_json,
+                    pending_elicitation_words
              FROM materialized_sessions WHERE session_id = ?1`, sessionID).
 		Scan(&fields.appliedEventOrdinal, &fields.appliedEventDigest, &fields.lastActivityAtMs, &fields.lastMessageAtMs, &execution,
 			&runningStartedAtMs, &fields.sessionTitle, &configurationJSON, &pendingElicitationsJSON,
-			&activeTurnJSON, &lastTurnOutcomeJSON, &lastCommandResultJSON)
+			&activeTurnJSON, &lastTurnOutcomeJSON, &lastCommandResultJSON, &pendingElicitationWords)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -2732,8 +2733,8 @@ func readMaterializedSessionFields(connection Queryer, sessionID string) (*mater
 	if err := json.Unmarshal([]byte(configurationJSON), &fields.configuration); err != nil {
 		return nil, fmt.Errorf("parse materialized configuration for session %s: %w", sessionID, err)
 	}
-	if err := json.Unmarshal([]byte(pendingElicitationsJSON), &fields.pendingElicitations); err != nil {
-		return nil, fmt.Errorf("parse pending elicitations for session %s: %w", sessionID, err)
+	if fields.pendingElicitations, err = parsePendingElicitations(sessionID, pendingElicitationsJSON, pendingElicitationWords); err != nil {
+		return nil, err
 	}
 	if fields.activeTurn, err = decodeMaterializedTurn(activeTurnJSON, sessionID); err != nil {
 		return nil, err
@@ -3602,12 +3603,12 @@ func (p *ProjectionPage) Flush() error {
 		}
 	}
 	if p.pending.PendingElicitations != nil {
-		pending, err := databaseMarshalJSON(nonNilSlice(*p.pending.PendingElicitations))
+		questions, words, err := pendingElicitationColumns(*p.pending.PendingElicitations)
 		if err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`UPDATE materialized_sessions
-                 SET pending_elicitations_json = ?2 WHERE session_id = ?1`, sessionID, string(pending)); err != nil {
+                 SET pending_elicitations_json = ?2, pending_elicitation_words = ?3 WHERE session_id = ?1`, sessionID, questions, words); err != nil {
 			return err
 		}
 	}

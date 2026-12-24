@@ -878,12 +878,12 @@ func TestDetachingAChatKeepsAReviewerDraftWaitingForItsLateStream(t *testing.T) 
 		}))
 	}
 	drawElicitation(chat)
-	chat.HandleElicitationEvent(tea.PasteMsg{Content: "kept reviewer answer"})
+	chat.HandleElicitationEvent(tea.PasteMsg{Content: "kept reviewer answer"}, time.Now())
 	draft := chat.elicitationDraft()
 	if draft == nil {
 		t.Fatal("the reviewer form has a draft")
 	}
-	chat.HandleElicitationEvent(key(tea.KeyEnter))
+	chat.HandleElicitationEvent(key(tea.KeyEnter), time.Now())
 	if chat.reviewerElicitationOpen() {
 		t.Fatal("the accepted answer closes the form")
 	}
@@ -955,7 +955,7 @@ func TestDetachingAChatKeepsAReviewerDraftWaitingForItsLateStream(t *testing.T) 
 		t.Fatal("the failed answer released its result owner")
 	}
 	// Hard-won: f69edee: a standby composer consumed a reviewer failure without its review projection.
-	chat.HandleElicitationEvent(key(tea.KeyEnter))
+	chat.HandleElicitationEvent(key(tea.KeyEnter), time.Now())
 	takeReviewerAnswerResult(t, chat)
 	var config core.Config
 	activeUnmarshal(t, `{"version":0}`, &config)
