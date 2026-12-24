@@ -1212,11 +1212,18 @@ func sha256Hex(bytesArg []byte) string {
 // acquireUpdateLock waits for the lock that every updater of a directory takes.
 // The file stays in place so that all of them lock the same one.
 func acquireUpdateLock(ctx context.Context, path string) (*core.FileLock, error) {
-	// Never writable by everyone, as install.sh creates it.
-	file, refused := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o644)
+	// The mode that install.sh creates the file with. NFS locks it only for those
+	// who can write it, so whoever may write the directory by its group can
+	// (#2527). Never writable by everyone.
+	mode := fs.FileMode(0o644)
+	directory, unknown := os.Stat(filepath.Dir(path))
+	if unknown == nil && directory.Mode().Perm()&0o020 != 0 {
+		mode = 0o664
+	}
+	file, refused := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, mode)
 	if refused == nil && runtime.GOOS != "windows" {
 		// This update can use the file either way.
-		if err := shareUpdateLock(file, filepath.Dir(path)); err != nil {
+		if err := errors.Join(unknown, shareUpdateLock(file, mode)); err != nil {
 			slog.Warn("other users may be unable to lock the update lock file; continuing", "path", path, "error", err)
 		}
 	}
@@ -1250,22 +1257,15 @@ func acquireUpdateLock(ctx context.Context, path string) (*core.FileLock, error)
 	return lock, nil
 }
 
-// shareUpdateLock gives a new lock file the mode that install.sh creates it
-// with, whatever the umask of this user. Everyone can read it, and whoever may
-// write the directory by its group can write the file, because NFS locks it only
-// for those (#2527). The caller must have created the file: a path that was
-// already there can be a link to any file of this user, such as a credential.
-func shareUpdateLock(created *os.File, directory string) error {
-	mode := fs.FileMode(0o644)
-	parent, parentErr := os.Stat(directory)
-	if parentErr == nil && parent.Mode().Perm()&0o020 != 0 {
-		mode = 0o664
-	}
+// shareUpdateLock gives a new lock file its mode whatever the umask of this
+// user. The caller must have created the file: a path that was already there can
+// be a link to any file of this user, such as a credential.
+func shareUpdateLock(created *os.File, mode fs.FileMode) error {
 	info, err := created.Stat()
-	if err == nil && info.Mode().Perm()&mode != mode {
-		err = created.Chmod(info.Mode().Perm() | mode)
+	if err != nil || info.Mode().Perm()&mode == mode {
+		return err
 	}
-	return errors.Join(parentErr, err)
+	return created.Chmod(info.Mode().Perm() | mode)
 }
 
 // Extract the complete application bundle before changing any installed file.
