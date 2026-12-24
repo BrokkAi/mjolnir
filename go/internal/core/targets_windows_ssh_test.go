@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -39,7 +40,6 @@ func TestADirectWindowsCommandQuotesEveryArgumentAndRefusesWhatCmdWouldReinterpr
 		{"empty program", []string{""}},
 		{"program ending in a backslash", []string{`C:\dir\`}},
 		{"double quote", []string{"git", `say "hi"`}},
-		{"percent expansion", []string{"git", "%TEMP%"}},
 		{"carriage return", []string{"git", "a\rb"}},
 		{"line feed", []string{"git", "a\nb"}},
 		{"NUL", []string{"git", "a\x00b"}},
@@ -55,6 +55,60 @@ func TestADirectWindowsCommandQuotesEveryArgumentAndRefusesWhatCmdWouldReinterpr
 	}
 	if _, err := WindowsDirectCommandLine([]string{atLimit + "x"}); err == nil {
 		t.Fatal("a line over the limit was accepted")
+	}
+}
+
+// windowsPercentArguments are arguments cmd.exe would change if their `%`
+// were not kept from it. TestCmdKeepsAPercentInEveryArgument runs the same
+// ones through the real cmd.exe.
+var windowsPercentArguments = []string{
+	`C:\work\100% complete`, `%TEMP%`, `C:\%TEMP%`, `%TEMP%\`, `%TEMP:~0,5%`, `%TEMP:a=b%`,
+	`%`, `%%`, `%%TEMP%%`, `100%`, `%100`, `a\%b`, `x\%\`, `a&b%(c)^d|e<f>g!h`, `%TEMP%&%PATH%`, `日本語 %TEMP%`, "",
+}
+
+// windowsPercentVariables are set on the fake host, so an expansion shows.
+var windowsPercentVariables = map[string]string{
+	"USERPROFILE": `C:\Users\dev`, "SystemRoot": `C:\Windows`, "TEMP": "EXPANDED", "PATH": "EXPANDED",
+}
+
+// Hard-won: #2053: every command naming a path with `%` was refused.
+func TestAPercentInAWindowsArgumentReachesTheProgramUnexpanded(t *testing.T) {
+	line, err := WindowsDirectCommandLine([]string{"git", "-C", `C:\work\100% complete`, `C:\%TEMP%`})
+	if want := `"git" "-C" "C:\work\100"^%" complete" "C:\\"^%"TEMP"^%""`; err != nil || line != want {
+		t.Fatalf("got %q, %v; want %q", line, err, want)
+	}
+	ssh := windowsHostTarget()
+	// Every argument by itself, then all of them on one line.
+	rows := [][]string{append([]string{`C:\100% tools\%TEMP%\hel.exe`}, windowsPercentArguments...), {`C:\100% tools\hel.exe`}}
+	for _, argument := range windowsPercentArguments {
+		rows = append(rows, []string{"hel.exe", argument})
+	}
+	for _, args := range rows {
+		for _, built := range []struct {
+			command CommandSpec
+			want    [][]string
+		}{
+			{SSHWindowsDirectCommand(SshTrafficClassControl, &ssh, args), [][]string{args}},
+			{SSHWindowsDirectCommandInHome(SshTrafficClassControl, &ssh, args), [][]string{{"cd", "/d", `C:\Users\dev`}, args}},
+			{SSHWindowsSystemTarCommandInHome(SshTrafficClassBulk, &ssh, args), [][]string{{"cd", "/d", `C:\Users\dev`}, append([]string{`C:\Windows\System32\tar.exe`}, args...)}},
+		} {
+			if err := built.command.RefuseUnsupportedHost(SshHostOsWindows); err != nil {
+				t.Fatal(err)
+			}
+			line := built.command.Args[len(built.command.Args)-1]
+			marked, err := built.command.windowsLineWithStartMarker(line)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for line, want := range map[string][][]string{
+				line:   built.want,
+				marked: append([][]string{{"echo", strings.TrimSpace(SSHStartMarker)}}, built.want...),
+			} {
+				if got, err := FakeWindowsCommandLine(line, windowsPercentVariables); err != nil || !reflect.DeepEqual(got, want) {
+					t.Errorf("%s\n got %q, %v\nwant %q", line, got, err, want)
+				}
+			}
+		}
 	}
 }
 
@@ -151,9 +205,9 @@ func TestEveryGenericCommandForAWindowsHostIsRefusedByEveryExecutorBeforeItRuns(
 
 func TestAWindowsBuilderRefusesUnsafeInputWhenItRunsAndOnlyForAWindowsHost(t *testing.T) {
 	ssh := windowsHostTarget()
-	unsafeArgument := SSHWindowsDirectCommand(SshTrafficClassControl, &ssh, []string{"git", "%TEMP%"}).WithPurpose("clone")
+	unsafeArgument := SSHWindowsDirectCommand(SshTrafficClassControl, &ssh, []string{"git", `a"b`}).WithPurpose("clone")
 	err := unsafeArgument.RefuseUnsupportedHost(SshHostOsWindows)
-	if err == nil || !strings.Contains(err.Error(), "percent sign") || !strings.HasSuffix(err.Error(), ": clone") {
+	if err == nil || !strings.Contains(err.Error(), "double quote") || !strings.HasSuffix(err.Error(), ": clone") {
 		t.Fatalf("%v", err)
 	}
 
@@ -242,13 +296,13 @@ func TestAWindowsCommandPrintsTheStartMarkerFirstInTheWayItsShellCan(t *testing.
 
 // `cmd.exe` starts the profile-relative command in the profile directory, and a
 // bad argument is still refused.
-func TestADirectCommandInTheProfileDirectoryChangesIntoItAndRefusesWhatCmdWouldExpand(t *testing.T) {
+func TestADirectCommandInTheProfileDirectoryChangesIntoItAndRefusesWhatItCannotQuote(t *testing.T) {
 	args := []string{`C:\tools\hel.exe`, "worker", `.local\share\hel\root`}
 	got, err := WindowsDirectCommandLineInHome(args)
 	if err != nil || got != `cd /d "%USERPROFILE%" && "C:\tools\hel.exe" "worker" ".local\share\hel\root"` {
 		t.Fatalf("got %q, %v", got, err)
 	}
-	for _, bad := range []string{"%TEMP%", `a"b`, "a\nb"} {
+	for _, bad := range []string{`a"b`, "a\nb"} {
 		if _, err := WindowsDirectCommandLineInHome([]string{"x.exe", bad}); err == nil {
 			t.Errorf("%q was accepted", bad)
 		}
