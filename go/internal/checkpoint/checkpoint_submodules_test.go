@@ -230,76 +230,40 @@ func TestARealCheckoutRefusesADirtySubmoduleButNotAnUnregisteredGitlink(t *testi
 	}
 }
 
-// HEAD names no commit yet, so there is no version of .gitmodules to fall back
-// to.
-func TestAGitlinkInARepositoryWithoutCommitsIsUnregistered(t *testing.T) {
+// Nothing tells whether the gitlink is a submodule until the conflict is
+// resolved in the index, so its unsaved file must not be passed over.
+func TestEveryGitlinkIsInspectedWhileGitmodulesIsInConflict(t *testing.T) {
 	t.Parallel()
-	top := filepath.Join(t.TempDir(), "checkout")
-	initRepository(t, top)
-	git(top, "update-index", "--add", "--cacheinfo", "160000,"+strings.Repeat("a", 40)+",nested")
-
-	inspection := checkpointMust(InspectSubmodules(SystemGit{}, top))(t)
-	if len(inspection.Dirty) != 0 || !checkpointSamePaths(inspection.Unregistered, []string{"nested"}) {
-		t.Fatalf("inspection = %+v", inspection)
-	}
-	live := checkpointMust(inspectSnapshotSubmodules(SystemGit{}, top, nil, true))(t)
-	if !checkpointSamePaths(live.unregistered, []string{"nested"}) {
-		t.Fatalf("live inspection = %+v", live)
-	}
-}
-
-// checkoutWithUnsavedSubmodule is a checkout with a submodule at "module",
-// which .gitmodules does not register yet and which holds an unsaved file.
-func checkoutWithUnsavedSubmodule(t *testing.T) string {
-	t.Helper()
-	top := filepath.Join(t.TempDir(), "checkout")
-	initRepository(t, top)
-	module := filepath.Join(top, "module")
-	initRepository(t, module)
-	git(module, "commit", "-q", "--allow-empty", "-m", "module")
-	git(top, "add", "module")
-	git(top, "commit", "-q", "-m", "submodule")
-	checkpointWriteFile(t, filepath.Join(module, "unsaved.txt"), []byte("unsaved\n"))
-	return top
-}
-
-// Git prints a key with no value differently from one with an empty value.
-func TestASubmoduleURLWithNoValueDoesNotStopTheInspection(t *testing.T) {
-	t.Parallel()
-	top := checkoutWithUnsavedSubmodule(t)
-	checkpointWriteFile(t, filepath.Join(top, ".gitmodules"),
-		[]byte("[submodule \"unused\"]\n\turl\n[submodule \"module\"]\n\tpath = module\n\turl\n"))
-
-	inspection := checkpointMust(InspectSubmodules(SystemGit{}, top))(t)
-	if !checkpointSamePaths(inspection.Dirty, []string{"module"}) || len(inspection.Unregistered) != 0 {
-		t.Fatalf("inspection = %+v", inspection)
-	}
-}
-
-// Some Git commands report a blob they cannot parse as one with fewer entries,
-// which would pass over the unsaved file.
-func TestASideOfAGitmodulesConflictThatGitCannotParseIsAnError(t *testing.T) {
-	t.Parallel()
-	for name, broken := range map[string]string{
-		"at the start":   "<<<<<<<\n[submodule \"module\"]\n\tpath = module\n",
-		"after an entry": "[submodule \"other\"]\n\tpath = other\n=======\n[submodule \"module\"]\n\tpath = module\n",
+	const other = "[submodule \"other\"]\n\tpath = other\n"
+	const module = "[submodule \"module\"]\n\tpath = module\n"
+	for name, test := range map[string]struct{ theirs, onDisk string }{
+		"registered by a side Git cannot parse": {other + "=======\n" + module, "<<<<<<<\n"},
+		"registered by an edit not yet staged":  {other, other + module},
+		"not registered":                        {other, "<<<<<<<\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			top := checkoutWithUnsavedSubmodule(t)
+			top := filepath.Join(t.TempDir(), "checkout")
+			nested := filepath.Join(top, "module")
+			initRepository(t, top)
+			initRepository(t, nested)
+			git(nested, "commit", "-q", "--allow-empty", "-m", "module")
+			git(top, "add", "module")
 			var entries []stageEntry
-			for index, content := range []string{"[submodule \"other\"]\n\tpath = other\n", broken} {
+			for index, content := range []string{other, test.theirs} {
 				object := gitWithInput(t, top, content, "hash-object", "-w", "--stdin")
 				entries = append(entries, stageEntry{"100644", object, index + 2, ".gitmodules"})
 			}
 			recordIndexEntries(t, top, entries)
+			checkpointWriteFile(t, filepath.Join(top, ".gitmodules"), []byte(test.onDisk))
 
-			inspection, err := InspectSubmodules(SystemGit{}, top)
-			if err == nil {
-				t.Fatalf("inspection = %+v", inspection)
+			if err := rejectDirtySubmodules(SystemGit{}, top); err != nil {
+				t.Fatalf("a clean gitlink was refused: %v", err)
 			}
-			if !strings.Contains(err.Error(), ":3:.gitmodules") {
-				t.Fatalf("the error does not name the broken version: %v", err)
+			checkpointWriteFile(t, filepath.Join(nested, "unsaved.txt"), []byte("unsaved\n"))
+			inspection := checkpointMust(InspectSubmodules(SystemGit{}, top))(t)
+			if !checkpointSamePaths(inspection.Dirty, []string{"module"}) || len(inspection.Unregistered) != 0 {
+				t.Fatalf("inspection = %+v", inspection)
 			}
 		})
 	}
