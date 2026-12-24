@@ -1171,28 +1171,52 @@
     "transcript role": {
       "Agent": {
         "in": [
-          "internal/chat/chat_transcript_render.go"
+          "internal/chat/chat_transcript_render.go",
+          "internal/client/transcript.go"
+        ]
+      },
+      "Automatic · quota recovery": {
+        "in": [
+          "internal/client/transcript.go"
+        ]
+      },
+      "Automatic · server retry": {
+        "in": [
+          "internal/client/transcript.go"
         ]
       },
       "Plan": {
         "in": [
-          "internal/chat/chat_transcript_render.go"
+          "internal/chat/chat_transcript_render.go",
+          "internal/client/transcript.go"
         ]
       },
       "Proposed plan": {
         "in": [
-          "internal/chat/chat_transcript_render.go"
+          "internal/chat/chat_transcript_render.go",
+          "internal/client/transcript.go"
         ]
       },
       "Thinking": {
         "in": [
-          "internal/chat/chat_transcript_render.go"
+          "internal/chat/chat_transcript_render.go",
+          "internal/client/transcript.go"
         ]
       },
       "Tool": {
         "in": [
           "internal/chat/chat_transcript_render.go",
           "internal/client/web.go"
+        ]
+      },
+      "You": {
+        "in": [
+          "internal/client/transcript.go"
+        ]
+      },
+      "You · Decision": {
+        "in": [
+          "internal/client/transcript.go"
         ]
       }
     },

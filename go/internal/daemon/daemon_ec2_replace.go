@@ -34,7 +34,7 @@ type ec2ReplacementServiceConfig struct {
 	cloudFactory                                             func(context.Context, string, *string) *controller.Ec2Cloud
 	executorFactory                                          func(context.Context) core.CommandExecutor
 	provisionLocked                                          func(context.Context, string, *controller.Ec2Cloud, core.CommandExecutor, controller.Ec2ProvisionPlacementOptions) (controller.Ec2Record, error)
-	cleanupLocked                                            func(context.Context, string, string, *controller.Ec2Cloud, *controller.Ec2Record, bool) error
+	cleanupLocked                                            func(context.Context, string, string, *controller.Ec2Cloud, *controller.Ec2Record) error
 	resumeFunc                                               func(context.Context, core.Ec2ResumeCandidate, string, string, string) (ec2HostResumeOutcome, error)
 	prestageFunc                                             func(context.Context, core.Ec2HostReplacementRecord)
 	isAttached                                               func(context.Context, string) (bool, error)
@@ -333,7 +333,7 @@ func (s *ec2ReplacementService) runTarget(ctx context.Context, name string, hint
 			return
 		case core.Ec2ReplacementPhaseCleaningOldHost:
 			var updated core.Ec2HostReplacementRecord
-			updated, err = runEc2ReplacementCleanOldHostPhase(ctx, s.state, *row, sd)
+			updated, err = runEc2ReplacementCleanOldHostPhase(ctx, *row, sd)
 			s.logError(ctx, name, err)
 			if err == nil && updated.Phase == core.Ec2ReplacementPhaseCompleted && updated.CompletedNewOperation != nil {
 				s.ensureImdsWatcher(name, *updated.CompletedNewOperation)
@@ -430,9 +430,6 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 		return err
 	}
 	configured := ec2ConfiguredOperations(cfg, s.cfg.recordsRoot)
-	if err := sweepUnreferencedEc2ReplacementTombstones(s.state, s.cfg.recordsRoot); err != nil {
-		slog.Warn("EC2 replacement tombstone sweep failed", "error", err)
-	}
 	records, failures, err := controller.Ec2RecordsTolerant(s.cfg.recordsRoot)
 	if err != nil {
 		return err
@@ -440,10 +437,33 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 	for _, failure := range failures {
 		slog.Warn("could not scan EC2 record", "operation", failure.Operation, "path", failure.Path, "error", failure.Err)
 	}
-	activeRecords := map[string]struct{}{}
+	// Records awaiting cleanup still warrant notices, but only an armed
+	// host can be woken for a new Spot claim.
+	activeRecords := map[string]bool{}
 	for _, rec := range records {
-		if rec.State != controller.Ec2RecordStateCleanedUp {
-			activeRecords[rec.Operation] = struct{}{}
+		if rec.State == controller.Ec2RecordStateCleanedUp {
+			continue
+		}
+		op := rec.Operation
+		activeRecords[op] = !rec.DestroyRequested && rec.State == controller.Ec2RecordStateActive
+		name, ok := configured[op]
+		if !ok || !activeRecords[op] {
+			continue
+		}
+		terminated, e := store.IsEc2OperationTerminated(op)
+		if e != nil {
+			return e
+		}
+		if !terminated {
+			continue
+		}
+		replacingOldOps[op] = struct{}{}
+		existing, e := store.LoadEc2HostReplacement(name)
+		if e != nil {
+			return e
+		}
+		if existing == nil || existing.OldOperation != op || existing.Phase == core.Ec2ReplacementPhasePreprovisionAborted {
+			toWake[name] = struct{}{}
 		}
 	}
 	surfacedOps := map[string]struct{}{}
@@ -452,8 +472,18 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 		return err
 	}
 	for _, row := range attention {
-		if configured[row.OldOperation] == row.TargetName && row.PausedBeforeFencing() {
-			toWake[row.TargetName] = struct{}{}
+		if activeRecords[row.OldOperation] && row.PausedBeforeFencing() {
+			wake := configured[row.OldOperation] == row.TargetName
+			if !wake {
+				terminated, e := store.IsEc2OperationTerminated(row.OldOperation)
+				if e != nil {
+					return e
+				}
+				wake = terminated
+			}
+			if wake {
+				toWake[row.TargetName] = struct{}{}
+			}
 		}
 		if row.LastError == nil || *row.LastError == "" {
 			continue
@@ -481,15 +511,6 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 		if configuredHere && ec2ImdsTargetConfig(cfg, name, filepath.Join(s.cfg.recordsRoot, rec.Operation, "id_ed25519")) && ec2ImdsRecordEligible(&rec) {
 			if _, replacing := replacingOldOps[rec.Operation]; !replacing {
 				s.ensureImdsWatcher(name, rec.Operation)
-			}
-		}
-		if configuredHere && rec.Spot && rec.AutoReplace && !rec.DestroyRequested && rec.LaunchSpec != nil && rec.LaunchSpec.Runtime == controller.Ec2Runtime("podman") && rec.State == controller.Ec2RecordStateActive && rec.InstanceTerminated && rec.ReplacementTombstone {
-			existing, e := store.LoadEc2HostReplacement(name)
-			if e != nil {
-				return e
-			}
-			if existing == nil || existing.OldOperation != rec.Operation || existing.Phase == core.Ec2ReplacementPhasePreprovisionAborted {
-				toWake[name] = struct{}{}
 			}
 		}
 		if rec.State != controller.Ec2RecordStateCleanedUp && !configuredHere {
