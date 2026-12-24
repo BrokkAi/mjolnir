@@ -1,12 +1,13 @@
 import { useEffect, useRef, type ReactNode } from 'react';
-import { Bot, Eye, FileDiff, Info, LoaderCircle, RotateCw, ShieldAlert, ShieldCheck, X } from 'lucide-react';
+import { Bot, Eye, FileDiff, Info, LoaderCircle, RotateCw, X } from 'lucide-react';
 import { DiffWarning, untrackedLabel, useSessionDiff } from '@/features/conversation/SessionDiffSheet';
 import type { SessionRow } from '@/api/types';
 import { describeError } from '@/features/conversation/format';
-import { selectSessionRow, serverNow, useSessionStore } from '@/stores/useSessionStore';
+import { refreshSessionDetail, selectDetailError, selectSessionRow, serverNow, useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { NativeAgentRow, useSessionChildren } from '@/features/conversation/SubagentsSheet';
 import { activeLocale, t, tc, tf, tn } from '@/l10n';
+import { TurnReview } from '@/features/conversation/LiveActivityBars';
 import { DiffView } from './DiffView';
 import { displayAttention, snippet } from './model';
 import { useDesktop, type PanelMode } from './store';
@@ -164,49 +165,43 @@ function Review({ session }: { session: SessionRow }) {
   const rows = useSessionStore(state => state.sessionsById);
   const page = useViewerSessionsPage({ scope: 'children', parent_id: session.id, child_kind: 'reviewer' });
   const children = { ...Object.fromEntries(page.rows.map(row => [row.id, row])), ...rows };
-  const config = useSessionStore(state => state.meta?.review_config);
-  const detail = session.detail === false ? undefined : session;
-  const review = detail?.turn_review;
+  const detailError = useSessionStore(state => selectDetailError(state, session.id));
+  const open = useDesktop(state => state.open);
+  if (session.detail === false) {
+    return detailError ? (
+      <div role="alert" className="p-3 text-danger">
+        {detailError}
+        <Button onClick={() => refreshSessionDetail(session.id)}>{t('Retry')}</Button>
+      </div>
+    ) : <Empty>{t('Loading session details…')}</Empty>;
+  }
+  const review = session.turn_review;
   const reviewers = (session.reviewer_session_ids ?? []).map(id => children[id]).filter((row): row is SessionRow => Boolean(row));
   const start = () =>
     void useSessionStore
       .getState()
       .dispatchAction({ action: 'start-review', session_id: session.id })
       .catch(error => useUiStore.getState().pushToast('error', tf('Could not start a review: %s', describeError(error))));
-  const canStart = session.capabilities.open && !session.transitioning && !session.verdict.review_working;
-  const trigger = detail?.review_trigger ?? config?.trigger;
-  const bad = review?.verdict && !/clean|pass|approve|ok/i.test(review.verdict.kind);
+  const disabled = Boolean(session.review_unavailable || session.verdict.review_working);
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
       <div className="space-y-2 p-3">
-        {detail?.review_unavailable && (
-          <p role="alert" className="rounded border border-danger/50 bg-danger/10 p-2.5 text-[12px] text-danger">{detail.review_unavailable}</p>
+        {session.review_unavailable && (
+          <p role="alert" className="rounded border border-danger/50 bg-danger/10 p-2.5 text-[12px] text-danger">{session.review_unavailable}</p>
         )}
         {review ? (
-          <div className={`rounded border bg-surface p-2.5 ${bad ? 'border-danger/50' : 'border-line'}`}>
-            <div className="flex items-center gap-2 font-semibold">
-              {session.verdict.review_working ? <LoaderCircle size={14} className="animate-spin text-accent" aria-hidden /> : bad ? <ShieldAlert size={14} className="text-danger" aria-hidden /> : <ShieldCheck size={14} className="text-ok" aria-hidden />}
-              <span>{tf('Review: %s', review.status)}</span>
-              {review.verdict && <span className={`rounded px-1.5 text-[11px] ${bad ? 'bg-danger text-accent-fg' : 'bg-raised text-muted'}`}>{review.verdict.kind}</span>}
-            </div>
-            {review.verdict?.text && <p className="mt-2 whitespace-pre-wrap text-[12px] leading-relaxed text-fg/90">{review.verdict.text}</p>}
-            {review.roles && review.roles.length > 0 && (
-              <ul className="mt-2 space-y-0.5 text-[12px] text-muted">
-                {review.roles.map(role => <li key={role.label}>{role.label}: <span className="text-fg">{role.state}</span></li>)}
-              </ul>
-            )}
-          </div>
+          <TurnReview review={review} openReviewer={open} />
         ) : (
           <p className="text-muted">
-            {detail && detail.review_count > 0
-              ? tn(detail.review_count, '%d review has run on this session.', '%d reviews have run on this session.', detail.review_count)
+            {session.review_count > 0
+              ? tn(session.review_count, '%d review has run on this session.', '%d reviews have run on this session.', session.review_count)
               : t('No review has run on this session.')}
           </p>
         )}
         <div className="flex items-center gap-2">
-          <Button primary={!review} onClick={start} disabled={!canStart}><Eye size={13} aria-hidden /> {review ? t('Review again') : t('Start review')}</Button>
-          {trigger && <span className="text-[11px] text-muted">{trigger === 'push' ? t('Automatic review: before every push') : t('Automatic review: off')}</span>}
+          <Button primary={!review} onClick={start} disabled={disabled}><Eye size={13} aria-hidden /> {review ? t('Review again') : t('Start review')}</Button>
+          <span className="text-[11px] text-muted">{session.review_trigger === 'push' ? t('Automatic review: before every push') : t('Automatic review: off')}</span>
         </div>
       </div>
       <ReviewerList reviewers={reviewers} />
