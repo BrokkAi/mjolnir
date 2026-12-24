@@ -246,25 +246,30 @@ export default function ConversationView({ sessionId, subagentParentId, childKin
         />
       )}
 
-      {body}
+      {/* The size container that `max-h-composer-input` measures. Overlays that
+          are `fixed` to the window stay outside it or use a portal: in some
+          browsers a size container also contains fixed descendants. */}
+      <div className="flex min-h-0 flex-1 flex-col [container-type:size]">
+        {body}
 
-      {detail && detail.capabilities.open ? (
-        <>
-          <LiveActivityBars session={detail} />
-          <ElicitationHost session={detail} />
-          <Composer session={detail} onFollowBottom={scroll.follow} />
-        </>
-      ) : (
-        <div className="shrink-0 border-t border-line bg-surface px-3 pt-3 pb-keyboard">
-          <p className="mx-auto w-full max-w-3xl text-center text-[11.5px] text-muted">
-            {session && isHistoryOnly(session)
-              ? t('This session has stopped. Its stored history is shown read-only.')
-              : detail
-                ? notLiveMessage(detail)
-                : t('This session is not live.')}
-          </p>
-        </div>
-      )}
+        {detail && detail.capabilities.open ? (
+          <>
+            <LiveActivityBars session={detail} />
+            <ElicitationHost session={detail} />
+            <Composer session={detail} onFollowBottom={scroll.follow} />
+          </>
+        ) : (
+          <div className="shrink-0 border-t border-line bg-surface px-3 pt-3 pb-keyboard">
+            <p className="mx-auto w-full max-w-3xl text-center text-[11.5px] text-muted">
+              {session && isHistoryOnly(session)
+                ? t('This session has stopped. Its stored history is shown read-only.')
+                : detail
+                  ? notLiveMessage(detail)
+                  : t('This session is not live.')}
+            </p>
+          </div>
+        )}
+      </div>
 
       {sheet === 'subagents' && session && (
         <SubagentsSheet

@@ -12,7 +12,7 @@ const {
   expectNoHorizontalOverflow,
   postedActions,
 } = require('./spec-helpers');
-const { snapshot, liveSession } = require('./fixtures');
+const { snapshot, liveSession, transcript, transcriptEntry } = require('./fixtures');
 
 const ALONGSIDE = '\u001falongside';
 
@@ -53,9 +53,9 @@ function markdownSelectRequest(overrides = {}) {
   };
 }
 
-function snapshotWith(request) {
+function snapshotWith(request, session = {}) {
   return snapshot({
-    sessions: [liveSession('s1', { title: 'Asking session', pending_elicitations: [request] })],
+    sessions: [liveSession('s1', { title: 'Asking session', pending_elicitations: [request], ...session })],
   });
 }
 
@@ -72,7 +72,9 @@ function elicitationResponses() {
 
 test.beforeAll(async () => {
   server = await startServer();
-  installCommonRoutes(server);
+  installCommonRoutes(server, {
+    transcripts: { s1: transcript({ entries: Array.from({ length: 12 }, (_, index) => transcriptEntry(index + 1)) }) },
+  });
 });
 
 test.afterAll(async () => {
@@ -126,6 +128,57 @@ test('the card is one scroll container with rendered Markdown, previews and wide
     const confirm = dialog.getByRole('button', { name: 'Confirm selection' });
     await confirm.scrollIntoViewIfNeeded();
     await expect(confirm).toBeInViewport({ ratio: 1 });
+    await guards.assertClean();
+  } finally {
+    await context.close();
+  }
+});
+
+// Hard-won: #2029: a long unsent draft took the whole of a short conversation, hiding the question.
+test('a long draft leaves a short conversation room for the question, then the transcript', async ({ browser }) => {
+  // The Interrupt row makes the composer taller while the agent waits for the answer.
+  server.setSnapshot(snapshotWith(markdownSelectRequest(), { verdict: { working: true, interrupt: true } }));
+  const { context, page, guards } = await guardedPage(browser, {
+    viewport: { width: 1000, height: 800 },
+    allowSignedOut401: true,
+  });
+  const height = async locator => (await locator.boundingBox()).height;
+  try {
+    await openAskingConversation(page);
+    const card = page.getByTestId('elicitation-inline-card');
+    const composer = page.getByTestId('composer');
+    const message = composer.getByLabel('Message', { exact: true });
+    const draft = Array.from({ length: 9 }, (_, index) => `draft line ${index + 1}`).join('\n');
+    await message.fill(draft);
+    await expect(composer.getByRole('button', { name: 'Interrupt', exact: true })).toBeVisible();
+    // With room to spare the draft still grows to its full height.
+    expect(await height(message)).toBe(160);
+
+    for (const viewport of [{ width: 1000, height: 300 }, { width: 390, height: 300 }]) {
+      await page.setViewportSize(viewport);
+      await expect.poll(() => height(card)).toBeGreaterThanOrEqual(80);
+      await expect(composer).toBeInViewport({ ratio: 1 });
+      await expect(composer.getByRole('button', { name: 'Send', exact: true })).toBeInViewport({ ratio: 1 });
+      // The end of the draft is where typing continues.
+      await message.press('Control+End');
+      await message.press('!');
+      expect(await message.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(12);
+    }
+
+    await card.locator('label', { hasText: 'Safe path' }).click();
+    const confirm = card.getByRole('button', { name: 'Confirm selection' });
+    await confirm.scrollIntoViewIfNeeded();
+    await expect(confirm).toBeInViewport({ ratio: 1 });
+    await confirm.click();
+    await expect.poll(() => elicitationResponses().map(body => body.response)).toEqual([
+      { action: 'accept', content: { choice: 'safe' } },
+    ]);
+    await expect(card).toBeHidden();
+    await expect(message).toHaveValue(`${draft}!!`);
+
+    const feed = page.locator('.transcript-scroll');
+    expect(await height(feed)).toBeGreaterThanOrEqual(80);
+    expect(await feed.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
     await guards.assertClean();
   } finally {
     await context.close();

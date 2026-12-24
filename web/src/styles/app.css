@@ -94,6 +94,17 @@
 @utility pb-keyboard {
   padding-bottom: max(var(--mj-keyboard-inset, 0px), env(safe-area-inset-bottom, 0px));
 }
+/* The composer's text box: 10rem where there is room, down to one line in a
+   short conversation. 100cqh is the height below the conversation header, and
+   the 12rem kept back is the rest of the composer (about 4rem) and 8rem for the
+   transcript or a pending question. The keyboard term matches pb-keyboard. */
+@utility max-h-composer-input {
+  max-height: clamp(
+    2.25rem,
+    calc(100cqh - max(var(--mj-keyboard-inset, 0px), env(safe-area-inset-bottom, 0px)) - 12rem),
+    10rem
+  );
+}
 
 html,
 body,
