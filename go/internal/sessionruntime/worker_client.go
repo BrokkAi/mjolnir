@@ -192,9 +192,11 @@ type RelayClient struct {
 	// connection and its digest. A protocol-57 worker skips resending a state
 	// that matches it.
 	knownState *knownRelayState
-	// clockOffsetMs is this host's clock minus the worker's, from the last
-	// attach answer. Zero when the worker is too old to send its time.
-	clockOffsetMs int64
+	// clockOffsetMs is this host's clock minus the worker's, as far as the
+	// attach answers show; see observeWorkerTime. Zero when the worker is too
+	// old to send its time. attachSentAtMs is when this host made the attach
+	// request that is being answered.
+	clockOffsetMs, attachSentAtMs int64
 	// handshakeComplete is whether the relay handshake has finished. An
 	// unestablished proxy dropped on connect cancellation has no protocol
 	// stream to drain, so Close stops its process group immediately instead of
@@ -209,4 +211,8 @@ type RelayClient struct {
 type knownRelayState struct {
 	Digest string
 	State  core.SharedSnapshot[core.RelayOperationalState]
+	// sent is the state as the worker sent it. State is what receivedState made
+	// of it with clockOffsetMs.
+	sent          core.RelayOperationalState
+	clockOffsetMs int64
 }

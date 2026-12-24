@@ -365,14 +365,19 @@ func (c *RelayClient) LocalTime(workerMs int64) int64 {
 	return core.SaturatingAddInt64(workerMs, c.clockOffsetMs)
 }
 
-// observeWorkerTime takes the difference between the two clocks from an attach
-// answer. The time the answer took to arrive counts as part of it, so a
-// converted time is late by that much and never in the future.
+// observeWorkerTime corrects the clock offset from an attach answer. The worker
+// read its clock after the request was made and before the answer arrived, so
+// the offset lies between those two differences. One that already does is kept:
+// a slow answer then moves no time, clocks that agree stay at zero, and a clock
+// that was set is noticed by the next answer.
 func (c *RelayClient) observeWorkerTime(workerMs *int64) {
-	c.clockOffsetMs = 0
-	if workerMs != nil {
-		c.clockOffsetMs = core.SaturatingSubInt64(core.EpochMillis(), *workerMs)
+	if workerMs == nil {
+		c.clockOffsetMs = 0
+		return
 	}
+	least := core.SaturatingSubInt64(c.attachSentAtMs, *workerMs)
+	most := core.SaturatingSubInt64(core.EpochMillis(), *workerMs)
+	c.clockOffsetMs = max(least, min(c.clockOffsetMs, most))
 }
 
 // turnImminentOf is the worker's own TurnImminent, or the answer for an older
@@ -389,6 +394,7 @@ func turnImminentOf(state *core.RelayOperationalState, nowMs int64) bool {
 }
 
 func (c *RelayClient) attachRequest(afterOrdinal uint64, afterDigest string) core.RelayRequest {
+	c.attachSentAtMs = core.EpochMillis()
 	var knownStateDigest *string
 	if c.protocolVersion >= core.RelayStateDigestProtocol && c.knownState != nil {
 		digest := c.knownState.Digest
@@ -417,7 +423,7 @@ func (c *RelayClient) decodeAttachment(request core.RelayRequest, response core.
 		c.observeWorkerTime(response.WorkerTimeMs)
 		state = core.NewSharedSnapshot(c.receivedState(response.State))
 		if response.StateDigest != nil {
-			c.knownState = &knownRelayState{Digest: *response.StateDigest, State: state}
+			c.knownState = &knownRelayState{Digest: *response.StateDigest, State: state, sent: response.State, clockOffsetMs: c.clockOffsetMs}
 		} else {
 			c.knownState = nil
 		}
@@ -427,14 +433,15 @@ func (c *RelayClient) decodeAttachment(request core.RelayRequest, response core.
 			return client.RelayAttachment{}, errors.New("relay answered with a state this connection does not hold")
 		}
 		c.observeWorkerTime(response.WorkerTimeMs)
-		state = c.knownState.State
-		// An older worker resends nothing when the window it opened ends.
-		if imminent := turnImminentOf(state.Get(), core.EpochMillis()); imminent != state.Get().TurnImminent {
-			operational := *state.Get()
-			operational.TurnImminent = imminent
-			state = core.NewSharedSnapshot(operational)
-			c.knownState.State = state
+		known := c.knownState
+		// The worker resends nothing when only a clock was set, and an older
+		// one resends nothing when the window it opened ends.
+		if known.clockOffsetMs != c.clockOffsetMs ||
+			turnImminentOf(&known.sent, core.EpochMillis()) != known.State.Get().TurnImminent {
+			known.State = core.NewSharedSnapshot(c.receivedState(known.sent))
+			known.clockOffsetMs = c.clockOffsetMs
 		}
+		state = known.State
 		events, throughOrdinal, throughDigest = response.Events, response.ThroughOrdinal, response.ThroughDigest
 	default:
 		return client.RelayAttachment{}, errors.New("relay returned an unexpected attach response")

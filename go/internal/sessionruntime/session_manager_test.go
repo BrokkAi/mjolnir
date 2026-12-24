@@ -388,7 +388,7 @@ func TestHarnessSilenceSurvivesClockSkew(t *testing.T) {
 					LastACPActivityAtMs: &last, Activity: activity},
 				ThroughDigest: "digest", StateDigest: &digest, WorkerTimeMs: &workerNow,
 			}
-			attachment, err := relay.decodeAttachment(core.RelayRequestAttach{AfterDigest: "digest"}, answer)
+			attachment, err := relay.decodeAttachment(relay.attachRequest(0, "digest"), answer)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -404,13 +404,28 @@ func TestHarnessSilenceSurvivesClockSkew(t *testing.T) {
 				}
 			}
 			check(*attachment.State.Get())
+			held := attachment.State
 			// An unchanged state is not sent again and keeps its times.
-			attachment, err = relay.decodeAttachment(core.RelayRequestAttach{AfterDigest: "digest", KnownStateDigest: &digest},
+			attachment, err = relay.decodeAttachment(relay.attachRequest(0, "digest"),
 				core.RelayResponsePayloadAttachedWithKnownState{ThroughDigest: "digest", WorkerTimeMs: &workerNow})
 			if err != nil {
 				t.Fatal(err)
 			}
-			check(*attachment.State.Get())
+			if !attachment.State.PtrEq(held) {
+				t.Fatal("an unchanged state was replaced")
+			}
+			// One of the clocks is set, so the difference grows by an hour. The
+			// worker sends no new state for that, but the held times follow it.
+			workerSet := workerNow + time.Hour.Milliseconds()
+			attachment, err = relay.decodeAttachment(relay.attachRequest(0, "digest"),
+				core.RelayResponsePayloadAttachedWithKnownState{ThroughDigest: "digest", WorkerTimeMs: &workerSet})
+			if err != nil {
+				t.Fatal(err)
+			}
+			moved := attachment.State.Get().ActivityState()
+			if silent, ok := moved.SilentForMs(core.EpochMillis()); !ok || silent < silentMs+uint64(time.Hour.Milliseconds()) {
+				t.Fatalf("skew %v: a clock that was set left the silence at %d ms (%v)", skew, silent, ok)
+			}
 		}
 	}
 
@@ -424,6 +439,33 @@ func TestHarnessSilenceSurvivesClockSkew(t *testing.T) {
 	}
 	if got := *attachment.State.Get().LastACPActivityAtMs; got != last {
 		t.Fatalf("an older worker's time moved by %d ms", got-last)
+	}
+}
+
+// How long an answer takes to arrive says nothing about the clocks, so it must
+// not move the worker's times: a success moved later could clear the mark of a
+// failure that came after it.
+func TestASlowAnswerDoesNotMoveAWorkersTimes(t *testing.T) {
+	for _, skew := range []time.Duration{0, 20 * time.Minute, -20 * time.Minute} {
+		relay := &RelayClient{protocolVersion: core.RelayProtocolVersion}
+		answer := func(transit time.Duration) int64 {
+			t.Helper()
+			request := relay.attachRequest(0, "digest")
+			// The worker answered at once, transit ago.
+			relay.attachSentAtMs -= transit.Milliseconds()
+			sent := time.Now().Add(-transit)
+			workerMs := sent.Add(skew).UnixMilli()
+			if _, err := relay.decodeAttachment(request, core.RelayResponsePayloadAttached{ThroughDigest: "digest", WorkerTimeMs: &workerMs}); err != nil {
+				t.Fatal(err)
+			}
+			return relay.LocalTime(workerMs) - sent.UnixMilli()
+		}
+		if skew != 0 {
+			answer(0)
+		}
+		if moved := answer(30 * time.Second); moved < -1000 || moved > 1000 {
+			t.Fatalf("skew %v: a 30 s answer moved the worker's time by %d ms", skew, moved)
+		}
 	}
 }
 
@@ -480,7 +522,7 @@ func TestReplayedFailuresAreRecentByThisHostsClock(t *testing.T) {
 				workerMs := workerNow.UnixMilli()
 				answer.WorkerTimeMs = &workerMs
 			}
-			attachment, err := relay.decodeAttachment(core.RelayRequestAttach{AfterOrdinal: cursor.Ordinal, AfterDigest: cursor.Digest}, answer)
+			attachment, err := relay.decodeAttachment(relay.attachRequest(cursor.Ordinal, cursor.Digest), answer)
 			if err != nil {
 				t.Fatal(err)
 			}
