@@ -409,22 +409,6 @@ func (c *capacityFeed) sample(ctx context.Context, target core.DeploymentCapacit
 	return c.probes.sample(ctx, generation, target, sampleCapacityTarget)
 }
 
-// The latest successful reading for the deployment host that contains
-// `target_id`. A failed probe deliberately leaves the last good total and
-// observed usage in place; admission can still rely on the durable
-// committed-allocation count rather than an empty reading.
-func (c *capacityFeed) readingForTarget(targetID string) (core.DeploymentCapacityTarget, core.DeploymentCapacityUsage, bool) {
-	target, found := c.targetFor(targetID)
-	if !found {
-		return core.DeploymentCapacityTarget{}, core.DeploymentCapacityUsage{}, false
-	}
-	reading, known := c.states.Borrow()[target.ID]
-	if !known || reading.latest.Usage == nil {
-		return core.DeploymentCapacityTarget{}, core.DeploymentCapacityUsage{}, false
-	}
-	return target, *reading.latest.Usage, true
-}
-
 // The deployment target containing `target_id`, even when no successful
 // reading has arrived yet.
 func (c *capacityFeed) targetFor(targetID string) (core.DeploymentCapacityTarget, bool) {
@@ -434,11 +418,6 @@ func (c *capacityFeed) targetFor(targetID string) (core.DeploymentCapacityTarget
 		}
 	}
 	return core.DeploymentCapacityTarget{}, false
-}
-
-func (c *capacityFeed) usageForTarget(targetID string) (core.DeploymentCapacityUsage, bool) {
-	_, usage, found := c.readingForTarget(targetID)
-	return usage, found
 }
 
 // Every host and fleet with its latest reading and storage verdicts.
@@ -531,8 +510,14 @@ func (r *RuntimeState) containerHostLimits(targetID string) *core.HostContainerS
 
 // The physical CPU and RAM totals for the host containing `target_id`.
 // A first launch may arrive before the periodic poll has produced a
-// reading, so this samples the existing deployment target on demand.
-func (r *RuntimeState) containerCapacityInput(ctx context.Context, targetID string) (containerCapacityInput, bool, error) {
+// reading, so this samples the existing deployment target on demand. A failed
+// probe leaves the last good reading in place, and that reading is used.
+//
+// The feed follows the configuration a moment late, so it can still list
+// `target_id` under the host an older configuration named. `template` is the
+// configuration the caller is deciding for: another host's totals are not
+// ready totals for it.
+func (r *RuntimeState) containerCapacityInput(ctx context.Context, targetID string, template core.TargetTemplate) (containerCapacityInput, bool, error) {
 	feed := r.capacityFeed()
 	if feed == nil {
 		return containerCapacityInput{}, false, nil
@@ -541,8 +526,13 @@ func (r *RuntimeState) containerCapacityInput(ctx context.Context, targetID stri
 	if !found || target.Kind != core.DeploymentCapacityKindHost {
 		return containerCapacityInput{}, false, nil
 	}
-	usage, found := feed.usageForTarget(targetID)
-	if !found {
+	// An SSH host may itself be named "local".
+	host, sized := core.ContainerSizeHost(template)
+	if !sized || target.Host != host || target.Local != (template.SSHConnection() == nil) {
+		return containerCapacityInput{}, false, nil
+	}
+	usage := feed.states.Borrow()[target.ID].latest.Usage
+	if usage == nil {
 		sampled, answered, err := feed.sample(ctx, target)
 		if err != nil {
 			return containerCapacityInput{}, false, err
@@ -550,7 +540,7 @@ func (r *RuntimeState) containerCapacityInput(ctx context.Context, targetID stri
 		if !answered {
 			return containerCapacityInput{}, false, fmt.Errorf("no CPU and memory reading is available for target %s", core.RustDebugString(targetID))
 		}
-		usage = sampled
+		usage = &sampled
 	}
 	return containerCapacityInput{
 		targetIDs:    target.TargetIDs,
@@ -613,7 +603,14 @@ func (r *RuntimeState) validateContainerSettingsSize(ctx context.Context, sessio
 	if !found {
 		return fmt.Errorf("unknown session %s", sessionID)
 	}
-	input, found, err := r.containerCapacityInput(ctx, record.TargetTemplateID)
+	template, found := withOwner2(r, func(owner *runtimeStateOwner) (core.TargetTemplate, bool) {
+		template, found := owner.controller().Config.Targets[record.TargetTemplateID]
+		return template, found
+	})
+	if !found {
+		return nil
+	}
+	input, found, err := r.containerCapacityInput(ctx, record.TargetTemplateID, template)
 	if err != nil {
 		return err
 	}
@@ -699,7 +696,7 @@ func (r *RuntimeState) admitContainerLaunch(ctx context.Context, launch containe
 		}
 		return nil
 	}
-	input, ready, err := r.containerCapacityInput(ctx, targetID)
+	input, ready, err := r.containerCapacityInput(ctx, targetID, template.template)
 	if err != nil || !ready {
 		switch {
 		case hardMemory && err != nil:

@@ -1072,7 +1072,7 @@ func TestCreateWithoutAFullSizeRecordsTheDefaultAdmissionResolved(t *testing.T) 
 		CPUPercent: ptrTo(uint8(0)), MemoryTotalBytes: 40 << 30, MemoryPool: true, LogicalCores: 4, Storage: []core.HostStorageSample{},
 	}
 	targetsTx, _ := async.NewWatch(capacityProbeSet{targets: []core.DeploymentCapacityTarget{target}})
-	_, states := async.NewWatch(capacityReadings{"local": reading})
+	statesTx, states := async.NewWatch(capacityReadings{"local": reading})
 	refresh, _ := async.NewWatch(uint64(0))
 	if !state.capacity.Set(capacityFeed{targets: targetsTx.Subscribe(), states: states, refresh: refresh}) {
 		t.Fatal("the capacity feed was already set")
@@ -1091,6 +1091,42 @@ func TestCreateWithoutAFullSizeRecordsTheDefaultAdmissionResolved(t *testing.T) 
 	if _, refused := core.RefusalOf(err); !refused {
 		t.Fatalf("a named size over the host's total: %v, want a refusal", err)
 	}
+	// The target moves to another host while the feed still lists it under the
+	// old one: the old host's totals neither clamp nor admit the launch.
+	config.Targets["strict"] = core.TargetTemplateSshPodman{
+		SSH:               core.SshConnection{Host: "elsewhere"},
+		ContainerTemplate: core.ContainerTemplate{Image: "unused-test-image", MemoryHardLimit: &enforced},
+	}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	moved := containerLaunch{targetID: "strict", defaultForBundle: ptrTo("sized")}
+	if admission, err := state.admitContainerLaunch(t.Context(), moved); err == nil {
+		admission.Drop()
+		t.Fatalf("admitted %#v from the previous host's reading", admission.allocation)
+	} else if refusal, ok := core.RefusalOf(err); !ok {
+		t.Fatalf("a target the feed lists under its old host: %v, want a refusal", err)
+	} else if code, _ := refusal.Code(); code != "container-capacity-unavailable" {
+		t.Fatalf("code = %q", code)
+	}
+	elsewhere := defaultCapacityReading()
+	elsewhere.latest.Usage = &core.DeploymentCapacityUsage{
+		CPUPercent: ptrTo(uint8(0)), MemoryTotalBytes: 16 << 30, MemoryPool: true, LogicalCores: 2, Storage: []core.HostStorageSample{},
+	}
+	statesTx.SendReplace(capacityReadings{"local": reading, "ssh:elsewhere": elsewhere})
+	target.TargetIDs = []string{"podman"}
+	targetsTx.SendReplace(capacityProbeSet{targets: []core.DeploymentCapacityTarget{target, {
+		ID: "ssh:elsewhere", Host: "elsewhere", TargetIDs: []string{"strict"}, Kind: core.DeploymentCapacityKindHost,
+	}}})
+	admission, err := state.admitContainerLaunch(t.Context(), moved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admission.Drop()
+	if want := container(2, 16<<30); admission.allocation != want {
+		t.Fatalf("size on the new host = %#v, want %#v", admission.allocation, want)
+	}
+
 	_, err = create("bare", core.ContainerSizeOverride{Cpus: ptrTo(uint64(2))})
 	if refusal, refused := core.RefusalOf(err); !refused || !strings.Contains(refusal.Message(), "not a container target") {
 		t.Fatalf("a named size on a target that takes none: %v, want a refusal", err)
@@ -1124,7 +1160,7 @@ func TestCreateWithoutAFullSizeRecordsTheDefaultAdmissionResolved(t *testing.T) 
 		_, err := os.Stat(filepath.Join(hooks, hook+".reached"))
 		return err == nil
 	})
-	config.Targets["podman"] = config.Targets["strict"]
+	config.Targets["podman"] = core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "unused-test-image", MemoryHardLimit: &enforced}}
 	if err := config.Save(); err != nil {
 		t.Fatal(err)
 	}
