@@ -13,6 +13,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // validationStatus is the status of the refusal validateAction returned, and
@@ -66,7 +67,21 @@ func TestTerminalSessionActionsValidateAgainstTheirPublishedCapabilities(t *test
 	if validateAction(restart, &snapshot) == nil {
 		t.Fatal("restart was accepted without its capability")
 	}
-	refusal := validationRefusal(t, validateAction(interruptAll, &snapshot))
+	// A suspended session is told to resume, unless it is already changing state.
+	suspended := snapshot.Sessions.Rows.GetMut("session-1")
+	before := *suspended
+	suspended.State, suspended.HasCheckpoint, suspended.Transitioning, suspended.MoveRecovery = "suspended", true, false, nil
+	suspended.Verdict.Restart = wiretypes.SessionOfferHidden
+	refusal := validationRefusal(t, validateAction(restart, &snapshot))
+	if refusal.status != http.StatusBadRequest || !strings.Contains(refusal.message, "`mj resume --session session-1`") {
+		t.Fatalf("restart of a suspended session = %d %q, want 400 naming Resume", refusal.status, refusal.message)
+	}
+	suspended.Transitioning = true
+	if refusal = validationRefusal(t, validateAction(restart, &snapshot)); strings.Contains(refusal.message, "mj resume") {
+		t.Fatalf("restart of a session changing state = %q, want no advice to resume", refusal.message)
+	}
+	*suspended = before
+	refusal = validationRefusal(t, validateAction(interruptAll, &snapshot))
 	if refusal.status != http.StatusConflict {
 		t.Fatalf("interrupt all status = %d, want 409", refusal.status)
 	}

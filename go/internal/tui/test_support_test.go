@@ -649,7 +649,7 @@ func publishFixtureVerdicts(dashboard *DashboardState) {
 			return otherwise
 		}
 		verdict.Stop = offerIf(active, wiretypes.SessionOfferHidden)
-		verdict.Restart = wiretypes.SessionOfferReady
+		verdict.Restart = offerIf(record.State.AdmitsRestart(), wiretypes.SessionOfferHidden)
 		verdict.MoveSession = offerIf(active, wiretypes.SessionOfferHidden)
 		verdict.ChangeWorkspace = offerIf(len(dashboard.workspaceIDs()) > 1, wiretypes.SessionOfferNoOtherWorkspace)
 		target, configured := config.Targets[record.TargetTemplateID]
