@@ -156,7 +156,7 @@ func (o Operations) WriteSuspendRecord(executor core.CommandExecutor, sessionID,
 	}
 	path := root + "/" + name
 	tmp := path + ".tmp.$$"
-	script := fmt.Sprintf("path=%s; tmp=%s; mkdir -p -- \"$(dirname -- \"$path\")\" && cat > \"$tmp\" && mv -f -- \"$tmp\" \"$path\"", core.PosixQuote(path), core.PosixQuote(tmp))
+	script := fmt.Sprintf("export LC_ALL=C; path=%s; tmp=%s; mkdir -p -- \"$(dirname -- \"$path\")\" && cat > \"$tmp\" && mv -f -- \"$tmp\" \"$path\"", core.PosixQuote(path), core.PosixQuote(tmp))
 	body, err := core.SerdeJSON(value)
 	if err != nil {
 		return err
@@ -181,7 +181,7 @@ func (o Operations) WriteSuspendRecord(executor core.CommandExecutor, sessionID,
 	if err != nil {
 		return err
 	}
-	_, err = ExecuteChecked(executor, command.WithSensitiveStdin(body))
+	_, err = ExecuteChecked(executor, command.WithSensitiveStdin(body).WithWritesPathAt(o.locator, path))
 	return err
 }
 

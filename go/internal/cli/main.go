@@ -2247,6 +2247,7 @@ func formatMoveDryRun(route *core.RoutePreview, skipKeepSizes []core.SkipKeepSiz
 				fmt.Fprintf(&out, "  - %s\n", dir.Title)
 			}
 		}
+		out.WriteString(formatDryRunOperations(preflight))
 		if preflight.HasBlockers() {
 			out.WriteString(l10n.T("Blockers:") + "\n")
 			out.WriteString(formatMoveBlockers(preflight.Blockers))
