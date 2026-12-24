@@ -173,19 +173,6 @@ func HostGitArguments(arguments []string) []string {
 	return append([]string{"-c", HostGitLongPathsConfig}, arguments...)
 }
 
-// refLockWaitConfig is how many milliseconds Git waits for the lock of a
-// reftable ref store, which every write to a repository's shared refs takes,
-// whichever ref or linked worktree it is for. Git's own 100 ms is too short:
-// one `fetch --prune` of 50,000 refs held the lock for 288 ms on a local NVMe
-// disk (Git 2.51), and a session that starts meanwhile can fail (#2495).
-//
-// 10 seconds covers such holders on slower disks too. It still ends well
-// before the 3-minute limit of a launch's preparation step, so that Git's own
-// error is reported when a killed Git left its lock file behind. Git's value
-// for no limit, -1, would wait for such a file forever where the caller passes
-// no Context. Git before 2.47 ignores the setting.
-const refLockWaitConfig = "reftable.lockTimeout=10000"
-
 // hostGitEnvironment is the process environment with what every Git started
 // on this host needs. Git for Windows runs its shell scripts, such as
 // `git submodule`, and hooks through MSYS sh, and quotes an argument for it
@@ -211,7 +198,7 @@ func hostGitEnvironment() []string {
 // directory's file system does not answer, the start cannot be cancelled and
 // the next garbage collection stops the whole process (#2356).
 func prepareGitCommand(repository string, command *GitCommand) *exec.Cmd {
-	arguments := append([]string{"-c", refLockWaitConfig}, command.Arguments...)
+	arguments := append([]string{"-c", core.GitRefLockWaitConfig}, command.Arguments...)
 	if repository != "" {
 		arguments = append([]string{"-C", repository}, arguments...)
 	}
