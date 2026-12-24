@@ -33,6 +33,8 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"os/signal"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
@@ -85,10 +87,14 @@ const windowsBinName = "mj.exe"
 
 const voiceWorkerName = "mj-voice-worker"
 
+// Shared with install.sh and install.ps1, which take the same lock.
 const updateLockName = ".mj-self-update.lock"
 
 // Shared with install.ps1, which also sweeps these files.
 const replacedPrefix = ".mj-replaced-"
+
+// The directory a release is unpacked in, beside the installed files.
+const stagingPrefix = ".mj-self-update-"
 
 const npmManagedEnv = "MJOLNIR_MANAGED_BY_NPM"
 
@@ -1229,17 +1235,16 @@ func installReleaseArchive(ctx context.Context, currentExe string, archiveName s
 		lock.Drop()
 		_ = lockFile.Close()
 	}()
-	sweepReplacedFiles(parent)
+	// What an update that was killed unpacked (#2456). Under the lock no other
+	// update is using it, and unlike the files swept below it never holds an
+	// installed file, so it goes first and leaves its space to this update.
+	sweepStagingDirectories(parent)
 	// Keep staging on the destination filesystem for the final renames.
-	staging, err := os.MkdirTemp(parent, ".mj-self-update-")
+	staging, err := os.MkdirTemp(parent, stagingPrefix)
 	if err != nil {
 		return "", fmt.Errorf("create update staging directory: %w", err)
 	}
-	defer func() {
-		if err := os.RemoveAll(staging); err != nil {
-			slog.Warn("could not remove the update staging directory", "path", staging, "error", err)
-		}
-	}()
+	defer core.RemoveAllLeftover(staging, core.LeftoverScratch)
 	binaries, err := stageReleaseArchive(archiveName, archiveBytes, staging)
 	if err != nil {
 		return "", err
@@ -1260,11 +1265,7 @@ func installReleaseArchive(ctx context.Context, currentExe string, archiveName s
 		return cmp.Compare(boolOrder(isController(left)), boolOrder(isController(right)))
 	})
 	stripQuarantine(staging)
-	// The last point at which the update can be cancelled: stopping between two
-	// files would leave binaries of different releases installed.
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
+	files := make([]stagedFile, 0, len(binaries))
 	for _, binary := range binaries {
 		name, ok := core.HostPathFileName(binary)
 		if !ok {
@@ -1274,11 +1275,99 @@ func installReleaseArchive(ctx context.Context, currentExe string, archiveName s
 		if name == executableName {
 			target = targetExe
 		}
-		if err := replaceInstalledFile(binary, target); err != nil {
-			return "", fmt.Errorf("install %s: %w", target, err)
+		files = append(files, stagedFile{staged: binary, target: target})
+	}
+	if err := replaceInstalledFiles(ctx, files, os.Rename); err != nil {
+		return "", err
+	}
+	// Only now: a leftover can be the one copy of a file that an earlier update
+	// could not put back.
+	sweepReplacedFiles(parent)
+	return targetExe, nil
+}
+
+// stagedFile is one unpacked file of a release and the path it is installed at.
+type stagedFile struct{ staged, target string }
+
+// replacedFile is an installed file that was replaced and where the old one is
+// kept, empty when there was none.
+type replacedFile struct{ target, aside string }
+
+// replaceInstalledFiles puts every staged file in its place, or puts the old
+// ones back when one cannot be replaced: an `mj` can refuse a worker of another
+// release (#2389). The controller must come last. Until it is in place it is
+// the old one, so if the process is killed here, updating again repairs the
+// install.
+func replaceInstalledFiles(ctx context.Context, files []stagedFile, rename func(from, to string) error) error {
+	// Ctrl-C between two files would end the process with only some of them
+	// replaced. This takes moments, so the signals are dropped until it is done.
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, updateHeldSignals...)
+	defer signal.Stop(signals)
+	// The last point at which the update can be cancelled.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	replaced := make([]replacedFile, 0, len(files))
+	for index, file := range files {
+		replace := replaceInstalledFile
+		if index == len(files)-1 {
+			// Nothing after it can fail, so it never has to be put back. Its
+			// old file, if Windows moved it aside, is removed below.
+			replace = overwriteInstalledFile
+		}
+		aside, err := replace(file.staged, file.target, rename)
+		if err != nil {
+			err = fmt.Errorf("install %s: %w", file.target, err)
+			if failures := restoreInstalledFiles(replaced, rename); len(failures) != 0 {
+				return fmt.Errorf("%w; files of two releases are installed, run `mj update` again to repair this: %s", err, strings.Join(failures, "; "))
+			}
+			return err
+		}
+		replaced = append(replaced, replacedFile{target: file.target, aside: aside})
+	}
+	// The old files are only leftovers now: the next update sweeps what cannot
+	// go yet.
+	for _, file := range replaced {
+		if file.aside != "" {
+			_ = os.Remove(file.aside)
 		}
 	}
-	return targetExe, nil
+	return nil
+}
+
+// restoreInstalledFiles undoes replacements, the latest first. It goes on past
+// a file it cannot put back and returns what went wrong with each.
+func restoreInstalledFiles(replaced []replacedFile, rename func(from, to string) error) []string {
+	var failures []string
+	for _, file := range slices.Backward(replaced) {
+		var discarded string
+		var err error
+		if file.aside != "" {
+			discarded, err = overwriteInstalledFile(file.aside, file.target, rename)
+		} else {
+			// Moved before it is removed, because Windows does not remove an
+			// executable that something runs.
+			discarded = replacedPath(file.target)
+			err = core.RetryWhileBusy(func() error { return rename(file.target, discarded) })
+			if errors.Is(err, fs.ErrNotExist) {
+				err = nil
+			}
+		}
+		if err != nil {
+			failures = append(failures, fmt.Sprintf("could not restore %s: %s", file.target, err))
+			continue
+		}
+		if discarded != "" {
+			_ = os.Remove(discarded)
+		}
+	}
+	return failures
+}
+
+// replacedPath is a new name beside target for a file that is being replaced.
+func replacedPath(target string) string {
+	return filepath.Join(filepath.Dir(target), replacedPrefix+filepath.Base(target)+"-"+rand.Text())
 }
 
 // boolOrder is `bool`'s `Ord`, false first.
@@ -1287,6 +1376,17 @@ func boolOrder(value bool) int {
 		return 1
 	}
 	return 0
+}
+
+// sweepStagingDirectories removes the staging directories in directory, never
+// one that a symbolic link leads to.
+func sweepStagingDirectories(directory string) {
+	entries, _ := os.ReadDir(directory)
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), stagingPrefix) && entry.IsDir() {
+			core.RemoveAllLeftover(core.PathPush(directory, entry.Name()), core.LeftoverScratch)
+		}
+	}
 }
 
 func sweepReplacedFiles(directory string) {
@@ -1301,73 +1401,93 @@ func sweepReplacedFiles(directory string) {
 	}
 }
 
-// Rust: #[cfg(not(windows))]
-func replaceInstalledFile(staged string, target string) error {
+// overwriteInstalledFile moves source to target. Windows does not overwrite an
+// executable that something runs, so there the file that was at target is moved
+// aside, and its new path is returned.
+func overwriteInstalledFile(source string, target string, rename func(from, to string) error) (string, error) {
 	if runtime.GOOS == "windows" {
-		return replaceInstalledFileRenameAside(staged, target, os.Rename)
+		return replaceInstalledFileRenameAside(source, target, rename)
 	}
-	return os.Rename(staged, target)
+	return "", rename(source, target)
 }
 
-// Rust also defines `replace_installed_file` under #[cfg(windows)]; one Go declaration covers both.
+// replaceInstalledFile moves staged to target and keeps the old file. It returns
+// the old file's path, empty when there was none.
+func replaceInstalledFile(staged string, target string, rename func(from, to string) error) (string, error) {
+	// With a second link to the old file, one rename replaces it and target is
+	// never missing. A symbolic link is moved instead: macOS would link what it
+	// leads to.
+	if metadata, err := os.Lstat(target); runtime.GOOS != "windows" && err == nil && metadata.Mode().IsRegular() {
+		aside := replacedPath(target)
+		err := os.Link(target, aside)
+		if err == nil {
+			if err := rename(staged, target); err != nil {
+				_ = os.Remove(aside)
+				return "", fmt.Errorf("promote staged binary: %w", err)
+			}
+			return aside, nil
+		}
+		// A filesystem without hard links reports either of these.
+		if !errors.Is(err, fs.ErrPermission) && !errors.Is(err, errors.ErrUnsupported) {
+			return "", fmt.Errorf("keep installed binary: %w", err)
+		}
+	}
+	return replaceInstalledFileRenameAside(staged, target, rename)
+}
 
-// Rust: #[cfg(any(windows, test))]
+// replaceInstalledFileRenameAside is replaceInstalledFile with renames alone.
 //
 // Windows refuses to rename a file another program has open without sharing it
 // for deletion, as one that scans new files may (#2282). The whole swap is
 // repeated, not a single rename, so that the installed file is in place while
 // this waits.
-func replaceInstalledFileRenameAside(staged string, target string, rename func(from, to string) error) error {
-	return core.RetryWhileBusy(func() error { return swapInstalledFile(staged, target, rename) })
+func replaceInstalledFileRenameAside(staged string, target string, rename func(from, to string) error) (string, error) {
+	var aside string
+	err := core.RetryWhileBusy(func() error {
+		var err error
+		aside, err = swapInstalledFile(staged, target, rename)
+		return err
+	})
+	return aside, err
 }
 
-// swapInstalledFile tries once to move target aside and staged into its place.
+// swapInstalledFile tries once to move target aside and staged into its place,
+// and returns where the old file is, empty when there was none.
 // When staged cannot be moved, it puts the old file back before it returns.
-func swapInstalledFile(staged string, target string, rename func(from, to string) error) error {
+func swapInstalledFile(staged string, target string, rename func(from, to string) error) (string, error) {
 	metadata, err := os.Lstat(target)
 	switch {
 	case err == nil:
 		if metadata.IsDir() {
-			return fmt.Errorf("%s is a directory", target)
+			return "", fmt.Errorf("%s is a directory", target)
 		}
 	case errors.Is(err, fs.ErrNotExist):
 		if err := rename(staged, target); err != nil {
-			return fmt.Errorf("promote staged binary: %w", err)
+			return "", fmt.Errorf("promote staged binary: %w", err)
 		}
-		return nil
+		return "", nil
 	default:
-		return fmt.Errorf("inspect installed binary: %w", err)
+		return "", fmt.Errorf("inspect installed binary: %w", err)
 	}
-	parent, ok := core.HostPathParent(target)
-	if !ok {
-		return errors.New("installed binary has no parent")
-	}
-	name, ok := core.HostPathFileName(target)
-	if !ok {
-		return errors.New("installed binary has no file name")
-	}
-	aside := core.PathPush(parent, replacedPrefix+name+"-"+rand.Text())
+	aside := replacedPath(target)
 	if err := rename(target, aside); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			if err := rename(staged, target); err != nil {
-				return fmt.Errorf("promote staged binary: %w", err)
+				return "", fmt.Errorf("promote staged binary: %w", err)
 			}
-			return nil
+			return "", nil
 		}
-		return fmt.Errorf("move installed binary aside: %w", err)
+		return "", fmt.Errorf("move installed binary aside: %w", err)
 	}
 	if err := rename(staged, target); err != nil {
 		if restore := core.RetryWhileBusy(func() error { return rename(aside, target) }); restore != nil {
 			// Neither cause is wrapped: a refusal inside this error would have
 			// the swap repeated while the installed file is missing.
-			return fmt.Errorf("promote staged binary and restore %s: %s: %s", aside, core.IOErrorDisplay(restore), core.IOErrorDisplay(err))
+			return "", fmt.Errorf("promote staged binary and restore %s: %s: %s", aside, core.IOErrorDisplay(restore), core.IOErrorDisplay(err))
 		}
-		return fmt.Errorf("promote staged binary: %w", err)
+		return "", fmt.Errorf("promote staged binary: %w", err)
 	}
-	// The old file is only a leftover now: the next update sweeps what
-	// cannot go yet.
-	_ = os.Remove(aside)
-	return nil
+	return aside, nil
 }
 
 func stageReleaseArchive(archiveName string, archiveBytes []byte, directory string) ([]string, error) {

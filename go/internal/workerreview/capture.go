@@ -12,13 +12,14 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io/fs"
+	"log/slog"
 	"os"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
-	"time"
+	"syscall"
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
@@ -1623,82 +1624,55 @@ func EnsureSessionStartHead(runner checkpoint.GitCommandRunner, root, session st
 // session's working directory and its additional roots, each resolved to the
 // Git repository that contains it. A directory that is not in a repository
 // is skipped, and two roots inside one repository collapse to a single
-// entry.
+// entry. A directory Git cannot answer for is skipped with a warning, so that
+// it does not stop the review of the others.
 func DiscoverRepositories(git checkpoint.GitCommandRunner, roots []string) []string {
 	var discovered []string
 	for _, root := range roots {
-		toplevel, ok := RepositoryRoot(git, root)
-		if ok && !captureContainsPath(discovered, toplevel) {
+		toplevel, found, err := RepositoryRoot(git, root)
+		if err != nil {
+			slog.Warn("could not tell whether a workspace directory is in a Git repository; leaving it out of the review", "directory", root, "error", err)
+		}
+		if found && !captureContainsPath(discovered, toplevel) {
 			discovered = append(discovered, toplevel)
 		}
 	}
 	return discovered
 }
 
-// RepositoryRoot is Rust's capture::repository_root: the top level of the
-// repository containing directory.
-func RepositoryRoot(git checkpoint.GitCommandRunner, directory string) (string, bool) {
-	if info, err := os.Stat(directory); err != nil || !info.IsDir() {
-		return "", false
+// RepositoryRoot is the top level of the work tree that contains directory,
+// and false when there is none to review: directory does not exist, is not a
+// directory, is in no repository, or is in a repository without a work tree.
+// Any other failure is an error, because directory may be in a repository.
+func RepositoryRoot(git checkpoint.GitCommandRunner, directory string) (string, bool, error) {
+	info, err := os.Stat(directory)
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || (err == nil && !info.IsDir()) {
+		return "", false, nil
 	}
-	output, err := captureRun(git, directory, []string{"rev-parse", "--show-toplevel"})
-	if err != nil || output.Status != 0 {
-		return "", false
-	}
-	text, err := captureFromUTF8(output.Stdout)
-	trimmed := strings.TrimSpace(text)
-	if err != nil || trimmed == "" {
-		return "", false
-	}
-	return trimmed, true
-}
-
-// WorkspaceStateTimeout bounds each Git command of push-hook preparation.
-const WorkspaceStateTimeout = 120 * time.Second
-
-// BoundedGit is a Git runner that gives every command a deadline.
-//
-// Push-hook preparation uses a deadline so a stuck Git command reports a
-// failure.
-type BoundedGit struct {
-	timeout  time.Duration
-	executor core.CancellableProcessExecutor
-}
-
-func NewBoundedGit(timeout time.Duration) *BoundedGit {
-	return &BoundedGit{timeout: timeout, executor: core.NewCancellableProcessExecutor(new(atomic.Bool))}
-}
-
-// CancellationGuard cancels this runner's commands when the caller's wait
-// ends; call Cancel on every exit path (Rust: Drop).
-func (g *BoundedGit) CancellationGuard() *core.ProcessCancellationGuard {
-	return g.executor.CancelOnDrop()
-}
-
-func (g *BoundedGit) Run(repository string, command *checkpoint.GitCommand) (checkpoint.GitOutput, error) {
-	spec := core.NewCommandSpec("git", checkpoint.HostGitArguments(command.Arguments)).WithPurpose("prepare push review")
-	cwd := repository
-	spec.Cwd = &cwd
-	for _, pair := range checkpoint.RunnerGitEnv {
-		spec.Env[pair[0]] = pair[1]
-	}
-	for _, pair := range command.Env {
-		spec.Env[pair[0]] = pair[1]
-	}
-	// The executor's pipe handler feeds input while it drains output, and
-	// gives up on it at the deadline like any other wait.
-	if len(command.Stdin) > 0 {
-		spec = spec.WithSensitiveStdin(slices.Clone(command.Stdin))
-	}
-	executor := g.executor.WithDeadline(g.timeout)
-	output, err := executor.Execute(&spec)
 	if err != nil {
-		if executor.IsCancelled() && !g.executor.IsCancelled() {
-			return checkpoint.GitOutput{}, &core.CommandTimedOut{Program: spec.Program, Purpose: spec.Purpose, Timeout: g.timeout}
-		}
-		return checkpoint.GitOutput{}, err
+		return "", false, err
 	}
-	return checkpoint.GitOutput{Status: output.Status, Stdout: output.Stdout, Stderr: output.Stderr}, nil
+	// Git translates the messages that tell the cases apart.
+	output, err := git.Run(directory, &checkpoint.GitCommand{
+		Arguments: []string{"rev-parse", "--show-toplevel"},
+		Env:       [][2]string{{"LC_ALL", "C"}},
+	})
+	if err != nil {
+		return "", false, err
+	}
+	if output.Status == 128 && bytes.Contains(output.Stderr, []byte("must be run in a work tree")) {
+		return "", false, nil
+	}
+	// Git names a directory here only when a .git file points to one that is
+	// gone, as in a linked worktree whose repository is not mounted.
+	if output.Status == 128 && bytes.Contains(output.Stderr, []byte("not a git repository: ")) {
+		return "", false, fmt.Errorf("resolve checkout %s: %s", directory, strings.TrimSpace(captureLossy(output.Stderr)))
+	}
+	root, found, err := core.InterpretCheckoutTopLevel(directory, &output.Status, output.Stdout, output.Stderr)
+	if err != nil || !found {
+		return "", false, err
+	}
+	return root, true, nil
 }
 
 // capturePathStartsWith is Rust's Path::starts_with: base's components are

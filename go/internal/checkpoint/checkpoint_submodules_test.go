@@ -64,6 +64,9 @@ func (g *scriptedGit) Run(repository string, command *GitCommand) (GitOutput, er
 	g.mu.Lock()
 	g.ran = append(g.ran, key)
 	g.mu.Unlock()
+	if slices.Contains(arguments, "--unmerged") {
+		return scriptedAnswer(""), nil
+	}
 	output, ok := g.answers[key]
 	if !ok {
 		return GitOutput{}, fmt.Errorf("unexpected Git command in %s: %q", repository, command.Arguments)
@@ -224,6 +227,207 @@ func TestARealCheckoutRefusesADirtySubmoduleButNotAnUnregisteredGitlink(t *testi
 	git(filepath.Join(top, "vendor/library"), "checkout", "--", "lib.txt")
 	if err := rejectDirtySubmodules(SystemGit{}, project); err != nil {
 		t.Fatalf("an unregistered gitlink never blocks the checkpoint: %v", err)
+	}
+}
+
+// Nothing tells whether the gitlink is a submodule until the conflict is
+// resolved in the index, so its unsaved file must not be passed over.
+func TestEveryGitlinkIsInspectedWhileGitmodulesIsInConflict(t *testing.T) {
+	t.Parallel()
+	const other = "[submodule \"other\"]\n\tpath = other\n"
+	const module = "[submodule \"module\"]\n\tpath = module\n"
+	for name, test := range map[string]struct{ theirs, onDisk string }{
+		"registered by a side Git cannot parse": {other + "=======\n" + module, "<<<<<<<\n"},
+		"registered by an edit not yet staged":  {other, other + module},
+		"not registered":                        {other, "<<<<<<<\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			top := filepath.Join(t.TempDir(), "checkout")
+			nested := filepath.Join(top, "module")
+			initRepository(t, top)
+			initRepository(t, nested)
+			git(nested, "commit", "-q", "--allow-empty", "-m", "module")
+			git(top, "add", "module")
+			var entries []stageEntry
+			for index, content := range []string{other, test.theirs} {
+				object := gitWithInput(t, top, content, "hash-object", "-w", "--stdin")
+				entries = append(entries, stageEntry{"100644", object, index + 2, ".gitmodules"})
+			}
+			recordIndexEntries(t, top, entries)
+			checkpointWriteFile(t, filepath.Join(top, ".gitmodules"), []byte(test.onDisk))
+
+			if err := rejectDirtySubmodules(SystemGit{}, top); err != nil {
+				t.Fatalf("a clean gitlink was refused: %v", err)
+			}
+			checkpointWriteFile(t, filepath.Join(nested, "unsaved.txt"), []byte("unsaved\n"))
+			inspection := checkpointMust(InspectSubmodules(SystemGit{}, top))(t)
+			if !checkpointSamePaths(inspection.Dirty, []string{"module"}) || len(inspection.Unregistered) != 0 {
+				t.Fatalf("inspection = %+v", inspection)
+			}
+		})
+	}
+}
+
+// Both readers of .gitmodules must read the version that Git reads, and must
+// not take a version they can read only in part for one that registers fewer
+// submodules. The archive check does not read the file while it is in conflict.
+//
+// Hard-won: #2488: a deleted, partly readable or unusual .gitmodules hid submodules or stopped a suspend.
+func TestBothReadersOfGitmodulesFindEverySubmoduleOrFail(t *testing.T) {
+	t.Parallel()
+	const registered, unregistered, refused = "registered", "unregistered", "refused"
+	const other = "[submodule \"other\"]\n\tpath = other\n"
+	const good = other + "[submodule \"module\"]\n\tpath = module\n\turl = /library\n"
+	const broken = other + "=======\n[submodule \"module\"]\n\tpath = module\n"
+	for name, test := range map[string]struct {
+		// The versions of .gitmodules. An empty one does not exist, and
+		// without a commit there is no HEAD.
+		commit                bool
+		head, index, onDisk   string
+		conflicted            bool
+		archiveCheck, liveCut string
+	}{
+		"no commit and no file":                 {archiveCheck: unregistered, liveCut: unregistered},
+		"no commit, deleted on disk":            {index: good, archiveCheck: registered, liveCut: registered},
+		"no commit, in conflict":                {conflicted: true, onDisk: good, archiveCheck: registered, liveCut: unregistered},
+		"deleted on disk":                       {commit: true, head: good, index: good, archiveCheck: registered, liveCut: registered},
+		"deleted on disk and in the index":      {commit: true, head: good, archiveCheck: registered, liveCut: registered},
+		"broken on disk":                        {commit: true, head: good, index: good, onDisk: broken, archiveCheck: refused, liveCut: refused},
+		"broken in the index, not on disk":      {commit: true, head: good, index: broken, archiveCheck: refused, liveCut: refused},
+		"broken in HEAD and nowhere else":       {commit: true, head: broken, archiveCheck: refused, liveCut: refused},
+		"in conflict, HEAD registers it":        {commit: true, head: good, conflicted: true, onDisk: "<<<<<<<\n", archiveCheck: registered, liveCut: registered},
+		"in conflict, only the disk has it":     {commit: true, head: other, conflicted: true, onDisk: good, archiveCheck: registered, liveCut: unregistered},
+		"in conflict, HEAD broken":              {commit: true, head: broken, conflicted: true, onDisk: good, archiveCheck: registered, liveCut: refused},
+		"URL that is not UTF-8":                 {onDisk: strings.ReplaceAll(good, "library", "\xff"), archiveCheck: registered, liveCut: registered},
+		"name that is not UTF-8":                {onDisk: strings.ReplaceAll(good, "\"module\"", "\"\xff\""), archiveCheck: registered, liveCut: registered},
+		"URL with no value":                     {onDisk: strings.ReplaceAll(good, "url = /library", "url"), archiveCheck: registered, liveCut: registered},
+		"another submodule's path has no value": {onDisk: good + "[submodule \"unset\"]\n\tpath\n", archiveCheck: refused, liveCut: refused},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			top := filepath.Join(t.TempDir(), "checkout")
+			nested := filepath.Join(top, "module")
+			initRepository(t, top)
+			initRepository(t, nested)
+			git(nested, "commit", "-q", "--allow-empty", "-m", "module")
+			checkpointWriteFile(t, filepath.Join(nested, "unsaved.txt"), []byte("unsaved\n"))
+			git(top, "add", "module")
+			record := func(stage int, content string) {
+				entry := stageEntry{path: ".gitmodules"}
+				if content != "" {
+					entry = stageEntry{"100644", gitWithInput(t, top, content, "hash-object", "-w", "--stdin"), stage, ".gitmodules"}
+				}
+				recordIndexEntries(t, top, []stageEntry{entry})
+			}
+			if test.commit {
+				record(0, test.head)
+				git(top, "commit", "-q", "-m", "base")
+			}
+			record(0, test.index)
+			if test.conflicted {
+				record(2, other)
+				record(3, good)
+			}
+			if test.onDisk != "" {
+				checkpointWriteFile(t, filepath.Join(top, ".gitmodules"), []byte(test.onDisk))
+			}
+
+			inspection, err := InspectSubmodules(SystemGit{}, top)
+			got := registered
+			switch {
+			case err != nil:
+				got = refused
+			case checkpointSamePaths(inspection.Unregistered, []string{"module"}):
+				got = unregistered
+			case !checkpointSamePaths(inspection.Dirty, []string{"module"}):
+				t.Fatalf("the unsaved file was not found: %+v", inspection)
+			}
+			if got != test.archiveCheck {
+				t.Errorf("archive check: %s, want %s (error %v)", got, test.archiveCheck, err)
+			}
+			live, err := inspectSnapshotSubmodules(SystemGit{}, top, nil, false)
+			got = registered
+			switch {
+			case err != nil:
+				got = refused
+			case checkpointSamePaths(live.unregistered, []string{"module"}):
+				got = unregistered
+			case len(live.initialized) != 1 || live.initialized[0].Path != "module":
+				t.Fatalf("the submodule was not found: %+v", live)
+			}
+			if got != test.liveCut {
+				t.Errorf("live snapshot: %s, want %s (error %v)", got, test.liveCut, err)
+			}
+		})
+	}
+}
+
+// Hard-won: #2386: Git cannot read conflict markers in .gitmodules, so the submodule check failed.
+func TestAConflictInGitmodulesKeepsTheSubmodulesOfBothSides(t *testing.T) {
+	t.Parallel()
+	library := filepath.Join(t.TempDir(), "library")
+	initRepository(t, library)
+	checkpointWriteFile(t, filepath.Join(library, "lib.txt"), []byte("base\n"))
+	git(library, "add", ".")
+	git(library, "commit", "-q", "-m", "library")
+	// Git keeps the directory of a submodule when it leaves the branch, so
+	// both are checked out.
+	lab := removedLab(t, map[string]string{"plain.txt": "plain\n"}, func(checkout string) {
+		base := gitLine(checkout, "rev-parse", "HEAD")
+		add := func(path string) string {
+			git(checkout, "checkout", "-q", "--detach", base)
+			git(checkout, "-c", "protocol.file.allow=always", "submodule", "add", "-q", library, path)
+			git(checkout, "commit", "-qm", path)
+			return gitLine(checkout, "rev-parse", "HEAD")
+		}
+		theirs := add("theirs")
+		add("ours")
+		operationStepStops(t, checkout, "merge", theirs)
+		archiveWriteFile(t, filepath.Join(checkout, "plain.txt"), []byte("changed\n"))
+	})
+
+	for _, relative := range []string{"", "linked"} {
+		checkout := filepath.Join(lab.source, relative)
+		if err := rejectDirtySubmodules(SystemGit{}, checkout); err != nil {
+			t.Fatalf("%q: clean submodules were refused: %v", relative, err)
+		}
+		for _, side := range []string{"ours", "theirs"} {
+			unsaved := filepath.Join(checkout, side, "unsaved.txt")
+			checkpointWriteFile(t, unsaved, []byte("unsaved\n"))
+			inspection := checkpointMust(InspectSubmodules(SystemGit{}, checkout))(t)
+			if !checkpointSamePaths(inspection.Dirty, []string{side}) || len(inspection.Unregistered) != 0 {
+				t.Fatalf("%q: work in %s: inspection = %+v", relative, side, inspection)
+			}
+			if err := os.Remove(unsaved); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	restored, _ := conflictRoundTrip(t, lab, strictGit{})
+	for _, relative := range []string{"", "linked"} {
+		from, to := filepath.Join(lab.source, relative), filepath.Join(restored, relative)
+		for _, name := range []string{".gitmodules", "plain.txt"} {
+			requireSameFile(t, from, to, name)
+		}
+		listed := []string{"ls-files", "--stage", "--", "ours", "theirs"}
+		if got, want := gitLine(to, listed...), gitLine(from, listed...); got != want {
+			t.Errorf("%q: gitlinks\n%s\nwant\n%s", relative, got, want)
+		}
+	}
+
+	// A live copy taken during a merge restores HEAD, which holds only our
+	// submodule.
+	snapshot := checkpointMust(CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, lab.source, filepath.Join(lab.directory, "live"),
+		nil, nil, nil, false, true))(t)
+	live := filepath.Join(lab.directory, "live-restored")
+	git(lab.directory, "clone", "-q", "--no-checkout", lab.origin, live)
+	if notices := checkpointMust(RestoreWorkspaceSnapshot(fileGit{}, snapshot, live))(t); len(notices) != 0 {
+		t.Fatalf("live restore: %q", notices)
+	}
+	if got, want := gitLine(filepath.Join(live, "ours"), "rev-parse", "HEAD"), gitLine(library, "rev-parse", "HEAD"); got != want {
+		t.Fatalf("live restore has our submodule at %s, want %s", got, want)
 	}
 }
 

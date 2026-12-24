@@ -1454,15 +1454,14 @@ export interface CheckoutKey {
   checkout_path: string;
 }
 
-/** `FileIdentity` is `#[serde(transparent)]`. */
-export type FileIdentity = string;
+/** Git paths use slashes regardless of the viewer's platform. */
+export function checkoutPath({ checkout, path }: UntrackedPath): string {
+  return checkout.checkout_path ? `${checkout.checkout_path}/${path}` : path;
+}
 
-/** Default externally tagged: PascalCase variant names. */
-export type UntrackedItem =
-  | { Path: { checkout: CheckoutKey; path: string; identity: FileIdentity } }
-  | { NestedRepository: { checkout: CheckoutKey; path: string; identity: FileIdentity } }
-  | { Stash: { checkout: CheckoutKey; commit: string; message: string } }
-  | { KeepDirFile: { checkout: CheckoutKey; path: string; identity: FileIdentity } };
+export function checkoutLabel(checkout: CheckoutKey, label: string): string {
+  return checkout.checkout_path ? `${checkout.checkout_path}: ${label}` : label;
+}
 
 export type GitOperationKind = 'Merge' | 'Rebase' | 'CherryPick' | 'Revert' | 'Am' | 'Bisect';
 
@@ -1471,8 +1470,8 @@ export interface GitOperation {
   kind: GitOperationKind;
 }
 
-export type UntrackedConsent = 'None' | 'Any' | { Shown: UntrackedItem[] };
-export type OperationConsent = 'None' | 'Any' | { Shown: GitOperation[] };
+export type UntrackedConsent = 'None' | 'Any';
+export type OperationConsent = 'None' | 'Any';
 
 /** `go/internal/core/suspend_consent.go` `SuspendConsent`. */
 export interface SuspendConsent {
@@ -1487,8 +1486,6 @@ export interface SuspendConsent {
 export interface UntrackedPath {
   checkout: CheckoutKey;
   path: string;
-  bytes: number;
-  identity: FileIdentity;
 }
 
 export interface SuspendUntrackedStash {
@@ -1497,11 +1494,11 @@ export interface SuspendUntrackedStash {
   message: string;
 }
 
-export interface KeepDirEntry {
+export interface KeepDir {
+  session_id?: string;
   checkout: CheckoutKey;
   path: string;
-  bytes: number;
-  identity: FileIdentity;
+  title: string;
 }
 
 export interface SuspendBlocker {
@@ -1524,13 +1521,27 @@ export interface DryRunEstimate {
   transfer_route?: string;
 }
 
+export interface ListedEntry {
+  name: string;
+  kind: 'file' | 'directory' | 'symlink' | 'other';
+  size: number;
+  modified: string | null;
+  target?: string;
+}
+
+export interface SessionListing {
+  path: string;
+  entries: ListedEntry[];
+  total?: number;
+}
+
 export interface SuspendPreflight {
   session_id: string;
   untracked: UntrackedPath[];
   nested_repositories: UntrackedPath[];
   untracked_stashes: SuspendUntrackedStash[];
-  keep_dir_entries: KeepDirEntry[];
-  keep_dir_bytes: number;
+  keep_dirs: KeepDir[];
+  keep_dir_bytes?: number;
   operations: GitOperation[];
   raw: boolean;
   interrupting: boolean;

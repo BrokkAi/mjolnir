@@ -303,7 +303,7 @@ func (w *NewWizard) textInputFocused() bool {
 		case WizardStepProjectDirectory:
 			return id == WizardControlProjectDirectory || id == WizardControlNewRepositoryName
 		case WizardStepNewBundle:
-			return (id == WizardControlNewBundleSource || id == WizardControlNewRepositoryName) && !w.bundleCreationInFlight
+			return (id == WizardControlNewBundleSource || id == WizardControlNewRepositoryName) && !w.creatingProject()
 		case WizardStepMounts:
 			return id == WizardControlMountSource || id == WizardControlMountDestination
 		default:

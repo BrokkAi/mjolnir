@@ -1036,6 +1036,14 @@ directory lists its entries in name order; a file lists itself. Either way the
 `x-mj-fetched-path` header names where the path resolved on the target,
 form-urlencoded because a path need not be valid header text.
 
+With `list=true`, add `sort=newest` to order by modification time, newest
+first, with ties in name order. Use `offset` to skip entries (default 0) and
+`limit` to return at most that many entries (default all remaining entries).
+Both are nonnegative integers. Supplying any of these three parameters adds
+`total` to the JSON response, the entry count before paging. Each request
+reads the directory again, so changes between pages can shift entries.
+Without `list=true`, these parameters return HTTP 400.
+
 A relative path resolves in the directory the session's agent runs in — the
 primary repository's directory, whatever the target kind — so a path the agent
 would use means the same here. A `..` reaches a sibling repository of a
@@ -1537,10 +1545,11 @@ replacement. `DELETE` at the same path cancels a pending request before
 replacement begins. Existing lifecycle status reports progress and cancellation.
 
 `POST /api/v1/sessions/{id}/restart` performs a normal agent restart inside the
-existing container, preserving its filesystem. A suspended session has no running
-agent, so the request returns 400; [resume it](#resume-a-suspended-session)
-instead. Container replacement requires the separate upgrade operation and its
-acknowledgment.
+existing container, preserving its filesystem. A suspended or failed session has
+no running agent, so the request returns 400;
+[resume it](#resume-a-suspended-session) instead. Container replacement requires
+the separate upgrade operation and its acknowledgment, and is refused in the same
+states.
 
 
 ## Additional agent and client routes

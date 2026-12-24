@@ -811,7 +811,6 @@ function validNotificationItem(value: Record<string, unknown>): boolean {
 
 function validOffer(value: unknown): value is DesktopNotification {
   if (!isRecord(value) || !validContext(value.context) || !validNotificationItem(value)
-    || typeof value.incarnation !== 'string' || !value.incarnation
     || typeof value.title !== 'string' || typeof value.body !== 'string' || typeof value.foregroundRelevant !== 'boolean') return false;
   if (value.category !== 'decision') return value.decision === undefined &&
     (value.category === 'ready' || value.category === 'answer' || value.category === 'completed');
@@ -891,8 +890,8 @@ function setupSystemIntegration(): void {
       onOpen: (connectionId, target) => {
         void openNotification(connectionId, target).catch((error: unknown) => reportSystemError(tf('Could not open notification: %s', String(error))));
       },
-      onAction: (context, incarnation, intent) => {
-        if (rendererReady && window && !window.isDestroyed() && attentionContexts.matches(context, connections.selectedId)) send('mj:notification-action', { context, incarnation, intent });
+      onAction: (context, intent) => {
+        if (rendererReady && window && !window.isDestroyed() && attentionContexts.matches(context, connections.selectedId)) send('mj:notification-action', { context, intent });
         else notificationNotice(t('This notification action is no longer available.'));
       },
       onError: reportNotificationFailure,

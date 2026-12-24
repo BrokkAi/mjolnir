@@ -11,7 +11,6 @@
 package tui
 
 import (
-	"maps"
 	"slices"
 
 	tea "charm.land/bubbletea/v2"
@@ -41,18 +40,15 @@ func declareWizardControls(dashboard *DashboardState, wizard WizardDraft) {
 		declareWizardButtons(form, false, wizard.ProfileAdvanceEnabled(dashboard))
 	case WizardStepTarget:
 		enabled := targetAdvanceEnabled(dashboard, wizard)
-		offered := dashboard.offeredTargetIndices()
+		offered := dashboard.offeredTargets()
 		form.DeclareWithEnabled(
 			WizardControlTargetList,
-			chat.ControlKindChoiceList{Len: len(offered), Selected: dashboard.targetRow(wizard.Target(dashboard))},
+			chat.ControlKindChoiceList{Len: len(offered), Selected: dashboard.targetRow(wizard.TargetID(dashboard))},
 			true,
 		)
 		// Indexed by display row, so the table's heading comes first.
 		rows := []bool{false}
-		for index, id := range slices.Sorted(maps.Keys(targets)) {
-			if !slices.Contains(offered, index) {
-				continue
-			}
+		for _, id := range offered {
 			_, rejected := wizard.TargetRejection(dashboard, id)
 			rows = append(rows, !rejected)
 		}
@@ -228,13 +224,10 @@ func (d *DashboardState) applyWizardInteraction(wizard WizardDraft, interaction 
 			wizard.SelectProfileRow(d, it.Index, isClick)
 			return d.keep(wizard)
 		case WizardControlTargetList:
-			// The list shows only the offered targets; the wizard keeps
-			// indexing the full configuration.
-			selected := wizard.Target(d)
-			if offered := d.offeredTargetIndices(); it.Index >= 0 && it.Index < len(offered) {
-				selected = offered[it.Index]
+			if offered := d.offeredTargets(); it.Index >= 0 && it.Index < len(offered) {
+				return d.selectWizardTarget(wizard, offered[it.Index])
 			}
-			return d.selectWizardTarget(wizard, selected)
+			return d.keep(wizard)
 		case WizardControlMountHistory:
 			if length := len(wizard.Mounts().availableHistory()); length > 0 {
 				wizard.MountsMut().historySelection = min(it.Index, length-1)
@@ -347,7 +340,7 @@ func (d *DashboardState) activateWizardControl(wizard WizardDraft, id WizardCont
 }
 
 func (d *DashboardState) activateNewBundleControl(wizard *NewWizard, id WizardControl) DashboardAction {
-	if wizard.bundleCreationInFlight {
+	if wizard.creatingProject() {
 		d.mode = ModeNew{wizard}
 		return DashboardActionNone{}
 	}
@@ -426,11 +419,11 @@ func (d *DashboardState) submitNewBundle(wizard *NewWizard) DashboardAction {
 		d.mode = ModeNew{wizard}
 		return DashboardActionNone{}
 	}
-	wizard.bundleCreationInFlight = true
+	id := d.askProject(wizard, false)
 	wizard.projectPicker.creationError = nil
 	d.notices.Set(l10n.T("Preparing project…"))
 	d.mode = ModeNew{wizard}
-	return DashboardActionCreateBundle{Sources: sources}
+	return DashboardActionCreateBundle{Sources: sources, RequestID: id}
 }
 
 func (d *DashboardState) handleWizardShortcut(key tea.KeyPressMsg, wizard WizardDraft) DashboardAction {
@@ -558,6 +551,7 @@ func (d *DashboardState) validateWizardMount(wizard WizardDraft, targetTemplateI
 	}
 	source := wizard.Mounts().source.String()
 	wizard.FormMut().SetSubmissionPending(true)
+	d.startPathCheck(&wizard.MountsMut().source)
 	d.mode = wizard.IntoMode()
 	return DashboardActionValidateMountSource{
 		TargetTemplateID: targetTemplateID,

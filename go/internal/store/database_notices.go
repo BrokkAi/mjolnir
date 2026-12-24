@@ -48,6 +48,16 @@ func enqueueSessionNoticeWith(connection Queryer, sessionID, text string) (Sessi
 }
 
 func insertSessionNotice(connection Queryer, sessionID, text string, words *l10n.Message) (SessionNotice, error) {
+	commandID, err := core.NewCommandID("action-notice")
+	if err != nil {
+		return SessionNotice{}, err
+	}
+	return insertSessionNoticeAs(connection, commandID, sessionID, text, words)
+}
+
+// insertSessionNoticeAs queues a notice under a command ID its caller derived
+// from the operation it reports. Queueing the same one again changes nothing.
+func insertSessionNoticeAs(connection Queryer, commandID, sessionID, text string, words *l10n.Message) (SessionNotice, error) {
 	var stored any
 	if words != nil {
 		encoded, err := json.Marshal(words)
@@ -56,11 +66,9 @@ func insertSessionNotice(connection Queryer, sessionID, text string, words *l10n
 		}
 		stored = string(encoded)
 	}
-	var commandID string
-	err := connection.QueryRow(`INSERT INTO session_notices(command_id, session_id, text, created_at_ms, words)
-         VALUES ('action-notice-' || lower(hex(randomblob(16))), ?1, ?2, ?3, ?4)
-         RETURNING command_id`, sessionID, text, uint64(max(core.EpochMillis(), 0)), stored).Scan(&commandID)
-	if err != nil {
+	if _, err := connection.Exec(`INSERT INTO session_notices(command_id, session_id, text, created_at_ms, words)
+         VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(command_id) DO NOTHING`,
+		commandID, sessionID, text, uint64(max(core.EpochMillis(), 0)), stored); err != nil {
 		return SessionNotice{}, err
 	}
 	return SessionNotice{CommandID: commandID, SessionID: sessionID, Text: text, Words: words}, nil

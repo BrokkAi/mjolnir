@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -622,12 +623,14 @@ func TestPriorityActivityFormFollowsLiveEligibility(t *testing.T) {
 	p.Subagents.Insert("child", attnSubagent("child", "parent"))
 	p.Records.GetMut("child").NotificationsIgnored = true
 	m := core.MaterializedSessionEmpty("child")
-	req := attnRequest("q", "confirm?")
+	question := l10n.Msg("Resume this goal?")
+	req := attnRequest("q", question.English())
+	req.Words = &core.ElicitationWords{Message: &question}
 	req.ToolPermission = &core.ToolPermissionForm{}
 	m.PendingElicitations = []core.ElicitationRequest{req}
 	p.Transcripts.Insert("child", attnTail(&m, 0))
 	attnUpdate(&prev, &p)
-	prompt := "confirm?"
+	prompt := question.English()
 	feed := &core.ActivityFeed{
 		Revision:     1,
 		HighWaterSeq: 1,
@@ -640,6 +643,7 @@ func TestPriorityActivityFormFollowsLiveEligibility(t *testing.T) {
 			CreatedAtMs:   p.ActivityForms[0].CreatedAtMs,
 			OccurrenceSeq: p.ActivityForms[0].OccurrenceSeq,
 			FormMessage:   &prompt,
+			FormWords:     p.ActivityForms[0].FormWords,
 		}},
 	}
 	priorityFeed = feed
@@ -648,6 +652,17 @@ func TestPriorityActivityFormFollowsLiveEligibility(t *testing.T) {
 	live := p.PriorityActivity.Items[0]
 	if p.PriorityNotifications.Count != 1 || live.Historical || live.Form == nil || live.Form.Message != prompt || p.PriorityActivity.UnreadCount != 1 {
 		t.Fatalf("initial eligible: d=%+v a=%+v", p.PriorityNotifications, p.PriorityActivity)
+	}
+	// The card and both views word the question for the client that reads them.
+	shown := wiretypes.RuntimeFrame{Kind: wiretypes.RuntimeFrameSnapshot, Projection: &p}.In(l10n.For("fr")).Projection
+	for where, message := range map[string]string{
+		"card":          shown.Metadata.NotificationCards.GetShared("parent").Form.Message,
+		"notifications": shown.PriorityNotifications.Items[0].Form.Message,
+		"activity":      shown.PriorityActivity.Items[0].Form.Message,
+	} {
+		if message != "Reprendre cet objectif ?" {
+			t.Errorf("the %s asks a French reader %q", where, message)
+		}
 	}
 	rev1 := p.PriorityActivity.Revision
 	h.full = p

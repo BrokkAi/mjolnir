@@ -228,9 +228,9 @@ export function SessionDiffSheet({ sessionId, onClose }: SessionDiffSheetProps) 
               <UnifiedDiffView text={shown.diff} />
             ) : loading ? t('Loading diff…') : error ? null : (
               <p className="rounded-md border border-line bg-surface px-3 py-2 text-[13px] text-muted">
-                {!hasPatchRequest && tracked.length > 0
-                  ? pickFileLabel(tracked.length)
-                  : selectedPath ? t('No tracked changes for this file.') : t('No tracked changes.')}
+                {selectedPath
+                  ? t('No tracked changes for this file.')
+                  : !hasPatchRequest && tracked.length > 0 ? pickFileLabel(tracked.length) : t('No tracked changes.')}
               </p>
             )}
           </section>

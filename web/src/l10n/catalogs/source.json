@@ -53,7 +53,8 @@
     "file list": {
       "None": {
         "in": [
-          "web/src/features/lifecycle/SuspendDialog.tsx"
+          "web/src/features/lifecycle/SuspendDialog.tsx",
+          "web/src/features/lifecycle/UntrackedLists.tsx"
         ]
       }
     },
@@ -483,12 +484,6 @@
       ],
       "other": "%d files changed. Pick one above to read its diff."
     },
-    "%d keep-dir entry (%s)": {
-      "in": [
-        "web/src/features/move/MoveView.tsx"
-      ],
-      "other": "%d keep-dir entries (%s)"
-    },
     "%d line": {
       "in": [
         "web/src/features/conversation/TranscriptRow.tsx"
@@ -678,7 +673,8 @@
     },
     "%d untracked item will not be kept": {
       "in": [
-        "web/src/features/lifecycle/SuspendDialog.tsx"
+        "web/src/features/lifecycle/SuspendDialog.tsx",
+        "web/src/features/move/MoveView.tsx"
       ],
       "other": "%d untracked items will not be kept"
     },
@@ -787,17 +783,7 @@
     },
     "%s (nested repository)": {
       "in": [
-        "web/src/features/lifecycle/SuspendDialog.tsx"
-      ]
-    },
-    "%s (nested repository, unreadable)": {
-      "in": [
-        "web/src/features/lifecycle/SuspendDialog.tsx"
-      ]
-    },
-    "%s (unreadable)": {
-      "in": [
-        "web/src/features/lifecycle/SuspendDialog.tsx"
+        "web/src/features/lifecycle/UntrackedLists.tsx"
       ]
     },
     "%s B": {
@@ -2737,11 +2723,6 @@
         "web/src/features/settings/SettingsView.tsx"
       ]
     },
-    "Discard all untracked and suspend": {
-      "in": [
-        "web/src/features/lifecycle/SuspendDialog.tsx"
-      ]
-    },
     "Discard and cancel": {
       "in": [
         "web/src/features/elicitation/ElicitationCard.tsx"
@@ -3089,7 +3070,7 @@
     },
     "Files": {
       "in": [
-        "web/src/features/lifecycle/SuspendDialog.tsx"
+        "web/src/features/lifecycle/UntrackedLists.tsx"
       ]
     },
     "Filter bundles or repositories…": {
@@ -3406,9 +3387,19 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "I understand all untracked files, nested repositories and stashes across this session (all repositories and linked worktrees), and any keep files this Move does not carry, including unreadable or newly changed files, will be discarded.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
     "I understand all untracked files, nested repositories, stashes and keep files across this session (all repositories and linked worktrees), including unreadable or newly changed files, will be discarded.": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "I understand that Git operations in progress across this session will be aborted.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
       ]
     },
     "I understand that state in the container's writable layer, including manually installed packages, may be lost, and that a checkpoint does not preserve the whole environment.": {
@@ -3422,11 +3413,6 @@
       ]
     },
     "I understand these Git operations will be aborted.": {
-      "in": [
-        "web/src/features/lifecycle/SuspendDialog.tsx"
-      ]
-    },
-    "I understand these untracked files, nested repositories, stashes and keep files will be discarded.": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
@@ -3639,9 +3625,9 @@
         "web/src/features/conversation/TranscriptFeed.tsx"
       ]
     },
-    "Keep directory files": {
+    "Keep directory contents to discard (%s):": {
       "in": [
-        "web/src/features/lifecycle/SuspendDialog.tsx"
+        "web/src/features/move/MoveView.tsx"
       ]
     },
     "Keep editing": {
@@ -3901,6 +3887,7 @@
         "web/src/features/conversation/SessionDiffSheet.tsx",
         "web/src/features/conversation/SubagentsSheet.tsx",
         "web/src/features/dashboard/DashboardView.tsx",
+        "web/src/features/lifecycle/SuspendDialog.tsx",
         "web/src/features/resume/SuspendedSessions.tsx",
         "web/src/features/usage/UsageView.tsx"
       ]
@@ -4280,7 +4267,7 @@
     },
     "Nested repositories": {
       "in": [
-        "web/src/features/lifecycle/SuspendDialog.tsx"
+        "web/src/features/lifecycle/UntrackedLists.tsx"
       ]
     },
     "Network sources": {
@@ -5691,6 +5678,7 @@
         "web/src/features/conversation/SubagentsSheet.tsx",
         "web/src/features/dashboard/DashboardView.tsx",
         "web/src/features/lifecycle/SessionActionModal.tsx",
+        "web/src/features/lifecycle/SuspendDialog.tsx",
         "web/src/features/move/MoveView.tsx",
         "web/src/features/new-session/NewSessionView.tsx",
         "web/src/features/notifications/InlineElicitationCard.tsx",
@@ -6316,11 +6304,6 @@
         "web/src/features/resume/WikiPanel.tsx"
       ]
     },
-    "Some untracked files could not be read, so their contents cannot be verified before discarding. Suspending requires discarding all untracked files across this session (all repositories and linked worktrees), including files changed or added since this check.": {
-      "in": [
-        "web/src/features/lifecycle/SuspendDialog.tsx"
-      ]
-    },
     "Source": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
@@ -6586,6 +6569,11 @@
       "in": [
         "web/src/features/conversation/ConversationHeader.tsx",
         "web/src/features/notifications/FollowUpCard.tsx"
+      ]
+    },
+    "Suspend deletes the keep directory without saving its contents.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
     "Suspend preflight": {
@@ -6882,11 +6870,6 @@
         "web/src/features/resume/WikiPanel.tsx"
       ]
     },
-    "The keep directory holds %s that will not be saved on suspend.": {
-      "in": [
-        "web/src/features/lifecycle/SuspendDialog.tsx"
-      ]
-    },
     "The quickest way is Tailscale: with MagicDNS and HTTPS certificates turned on for your tailnet, Mjolnir serves the Web UI to your other devices by itself, and this window shows a code to scan.": {
       "in": [
         "desktop/src/app/PhoneDialog.tsx"
@@ -7027,6 +7010,11 @@
     "This daemon is too old to show its phone sign-in here. Update Mjolnir on its machine, or run `mj daemon status` there for the address and code.": {
       "in": [
         "desktop/src/app/PhoneDialog.tsx"
+      ]
+    },
+    "This directory is empty.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
     "This host has %s GiB of RAM left; choose less.": {
@@ -7531,7 +7519,7 @@
     },
     "Untracked stashes": {
       "in": [
-        "web/src/features/lifecycle/SuspendDialog.tsx"
+        "web/src/features/lifecycle/UntrackedLists.tsx"
       ]
     },
     "Up": {
@@ -7858,7 +7846,7 @@
     "and %d more": {
       "in": [
         "desktop/src/app/Away.tsx",
-        "web/src/features/lifecycle/SuspendDialog.tsx"
+        "web/src/features/lifecycle/UntrackedLists.tsx"
       ],
       "other": "and %d more"
     },
@@ -8059,7 +8047,7 @@
     },
     "stash %s (%s)": {
       "in": [
-        "web/src/features/lifecycle/SuspendDialog.tsx"
+        "web/src/features/lifecycle/UntrackedLists.tsx"
       ]
     },
     "stopped by %s": {
@@ -8178,6 +8166,12 @@
         "web/src/features/conversation/ToolCard.tsx"
       ],
       "other": "… +%d lines"
+    },
+    "… and %d more": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ],
+      "other": "… and %d more"
     },
     "‹ Previous": {
       "in": [

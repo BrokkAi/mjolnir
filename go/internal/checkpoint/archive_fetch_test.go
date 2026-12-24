@@ -140,13 +140,13 @@ func TestAFetchStaysInsideTheSharedRootsAndArchivesLinksWithoutFollowingThem(t *
 		filepath.Join(workspace, "escape", "secret.txt"),
 		workspace + "/../" + filepath.Base(outside),
 	} {
-		fetched, err := FetchSessionPath(path, roots, false, FetchModeContent, fetchTestFile(t))
+		fetched, err := FetchSessionPath(path, roots, false, FetchMode{}, fetchTestFile(t))
 		if reason := fetchRefusal(t, fetched, err); !strings.Contains(reason, "outside the directories a session shares") {
 			t.Fatalf("%s: %s", path, reason)
 		}
 	}
 
-	fetched, err := FetchSessionPath(evidence, roots, false, FetchModeContent, fetchTestFile(t))
+	fetched, err := FetchSessionPath(evidence, roots, false, FetchMode{}, fetchTestFile(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +210,7 @@ func TestFetchTransfersFilesAndArchivesBeyondTheFormerSizeLimits(t *testing.T) {
 	file := filepath.Join(directory, "noise.bin")
 	archiveWriteFile(t, file, noise)
 	roots := []string{workspace}
-	fetched, err := FetchSessionPath(file, roots, false, FetchModeContent, fetchTestFile(t))
+	fetched, err := FetchSessionPath(file, roots, false, FetchMode{}, fetchTestFile(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +230,7 @@ func TestFetchTransfersFilesAndArchivesBeyondTheFormerSizeLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	zeros.Close()
-	fetched, err = FetchSessionPath(directory, roots, false, FetchModeContent, fetchTestFile(t))
+	fetched, err = FetchSessionPath(directory, roots, false, FetchMode{}, fetchTestFile(t))
 	if err != nil {
 		t.Fatal(err)
 	}

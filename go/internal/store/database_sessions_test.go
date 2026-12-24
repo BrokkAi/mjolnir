@@ -27,6 +27,23 @@ func loadedSession(record *core.SessionRecord, err error) core.SessionRecord {
 }
 
 func TestClosingConsentReadsLegacyRowsAndRoundTripsAcceptedOrigins(t *testing.T) {
+	legacyRecord, err := decodeClosingConsent(`{"consent":{"discard_untracked":{"Shown":[
+ {"KeepDirFile":{"checkout":{"repository_id":"workspace","checkout_path":""},"path":"a","identity":"abc"}},
+ {"KeepDirFile":{"checkout":{"repository_id":"workspace","checkout_path":""},"path":"b","identity":"xyz"}},
+ {"Path":{"checkout":{"repository_id":"workspace","checkout_path":""},"path":"file","identity":"abc"}}
+ ]},"abort_operations":{"Shown":[]}}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encodedConsent, err := databaseMarshalJSON(legacyRecord)
+	if err != nil || !strings.Contains(string(encodedConsent), `"discard_untracked":"Any"`) || !strings.Contains(string(encodedConsent), `"abort_operations":"None"`) {
+		t.Fatalf("re-encoded %s: %v", encodedConsent, err)
+	}
+	for _, invalid := range []string{`true`, `null`, `"Shown"`, `{"Shown":null}`, `{"Shown":{}}`, `{"Shown":[],"Other":[]}`} {
+		if _, err := decodeClosingConsent(`{"discard_untracked":` + invalid + `}`); err == nil {
+			t.Fatalf("accepted invalid consent %s", invalid)
+		}
+	}
 	for _, legacy := range []string{"{}", `{"without_checkpoint":true}`} {
 		decoded, err := decodeClosingConsent(legacy)
 		if err != nil {
@@ -655,6 +672,20 @@ func TestMarkRemovedHostSessionMissingIfCurrent(t *testing.T) {
 		dtEqual(t, saved.LastError, dtPtr("removed"), id)
 		dtEqual(t, saved.DismissedFailure, (*core.FailureIdentity)(nil), id)
 	}
+
+	// Hard-won: #2418: a failed start on a removed host was cleaned up forever.
+	launch := CheckpointTestSession("launch")
+	launch.State = core.SessionStateProvisioning
+	dtOK(t, SaveSession(&launch))
+	launch.State = core.SessionStateStartupCleanup
+	launch.SetLastFailure("", "launch failed")
+	dtOK(t, SaveLifecycleSession(&launch))
+	connection := dtMust(open(DatabasePath()))
+	defer connection.Close()
+	dtMust(connection.Exec("INSERT OR REPLACE INTO session_create_intents(session_id, operation_id, remember_launch_choices, created_at) VALUES ('launch', 'create-launch', 0, ?1)", now))
+	dtEqual(t, dtMarked(MarkRemovedHostSessionMissingIfCurrent("launch", "removed", now, launch.UpdatedAt)), dtPtr(core.SessionStateLost))
+	dtEqual(t, dtMust(HasSessionCreateIntent("launch")), false)
+	dtEqual(t, dtMust(SessionCreateEnd("launch")), CreateEnd(CreateEndFailed{Message: "launch failed\nremoved"}))
 
 	round, _, err := OpenOraclePoolRound(parent.ID, "question", []core.SubagentChoice{{Model: "first"}})
 	dtOK(t, err)

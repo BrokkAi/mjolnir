@@ -200,7 +200,10 @@ func TestSaveResolvesPendingTargetPathsAndContinuesOnlyForTheMatchingReply(t *te
 	if _, resolving := setupDialog(t, dashboard).pendingSave.(PendingSaveResolving); !resolving {
 		t.Fatal("a reply for another dialog resumed the Save")
 	}
+	// Dialogs can cover the settings while the machine answers.
+	coverWizard(dashboard)
 	dashboard.SetupPathResolved(resolve.Generation, resolve.Draft, resolve.Path, resolve.Value, "/remote/newer", nil)
+	uncoverWizard(dashboard)
 	action, ok := dashboard.TakePrerequisiteCheck()
 	if !ok {
 		t.Fatal("Save resumes after resolution")

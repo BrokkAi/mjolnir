@@ -67,6 +67,15 @@ type ElicitationWords struct {
 	Title       *l10n.Message `json:"title,omitempty"`
 	Message     *l10n.Message `json:"message,omitempty"`
 	Description *l10n.Message `json:"description,omitempty"`
+	// Fields is the words of the fields that have them, by field ID.
+	Fields map[string]ElicitationFieldWords `json:"fields,omitempty"`
+}
+
+// ElicitationFieldWords is the labels of one field in pieces.
+type ElicitationFieldWords struct {
+	Title *l10n.Message `json:"title,omitempty"`
+	// Options is the titles of a select's options, by option value.
+	Options map[string]*l10n.Message `json:"options,omitempty"`
 }
 
 // In is the request with its texts in the localizer's language. A text counts
@@ -78,15 +87,41 @@ func (r *ElicitationRequest) In(localizer l10n.Localizer) ElicitationRequest {
 		return worded
 	}
 	in := func(text *string, words *l10n.Message) *string {
-		if text == nil || words == nil || words.English() != *text {
-			return text
+		if text == nil {
+			return nil
 		}
-		said := words.In(localizer)
+		said := words.WordedAs(*text, localizer)
 		return &said
 	}
 	worded.Title = in(r.Title, r.Words.Title)
-	worded.Message = *in(&r.Message, r.Words.Message)
+	worded.Message = r.Words.Message.WordedAs(r.Message, localizer)
 	worded.Description = in(r.Description, r.Words.Description)
+	if len(r.Words.Fields) == 0 {
+		return worded
+	}
+	// Clients share the request, so what changes is copied.
+	worded.Fields = slices.Clone(r.Fields)
+	for i := range worded.Fields {
+		field := &worded.Fields[i]
+		words := r.Words.Fields[field.ID]
+		field.Title = words.Title.WordedAs(field.Title, localizer)
+		if len(words.Options) == 0 {
+			continue
+		}
+		options := slices.Clone(elicitationSelectOptions(field.Kind))
+		for j := range options {
+			options[j].Title = words.Options[options[j].Value].WordedAs(options[j].Title, localizer)
+		}
+		switch kind := field.Kind.(type) {
+		case ElicitationFieldKindSingleSelect:
+			kind.Options = options
+			field.Kind = kind
+		case ElicitationFieldKindMultiSelect:
+			kind.Options = options
+			field.Kind = kind
+		default:
+		}
+	}
 	return worded
 }
 

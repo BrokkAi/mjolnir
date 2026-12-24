@@ -89,7 +89,7 @@ describe('push banner', () => {
     const api = browser('granted', true, false);
     render(<PushBanner variant={variant} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
-    await waitFor(() => expect(api.setEnabled).toHaveBeenCalledWith(true, expect.anything()));
+    await waitFor(() => expect(api.setEnabled).toHaveBeenCalledWith(true, expect.anything(), 'en'));
   });
 
   it('dismisses delivery errors permanently while retaining them in settings', async () => {

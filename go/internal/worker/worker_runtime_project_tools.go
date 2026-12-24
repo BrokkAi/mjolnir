@@ -182,7 +182,7 @@ func readCheckoutRecipes(
 ) ([]projectRecipe, error) {
 	recipes, stuckAt, err := readProjectRecipes(ctx, workerRoot, status, step, checkouts, reads)
 	if errors.Is(err, context.DeadlineExceeded) {
-		err = projectRecipesStalled{path: cmp.Or(stuckAt, strings.Join(checkouts, ", ")), err: err}
+		err = projectRecipesStalled{path: stuckAt, err: err}
 	}
 	return recipes, err
 }
@@ -224,16 +224,9 @@ func readProjectRecipes(
 	if err != nil {
 		return nil, "", err
 	}
-	return boundedWorkspaceRead(ctx, &budget, func(readCtx context.Context, reading func(string)) ([]projectRecipe, error) {
-		recipes := make([]projectRecipe, len(roots))
-		for index, root := range roots {
-			var err error
-			if recipes[index], err = readProjectRecipe(readCtx, root, reads, reading); err != nil {
-				return nil, err
-			}
-		}
-		return recipes, nil
-	})
+	return allAnswered(readDirectories(ctx, &budget, roots, func(ctx context.Context, root string, reading func(string)) (projectRecipe, error) {
+		return readProjectRecipe(ctx, root, reads, reading)
+	}))
 }
 
 // readProjectRecipe names each path before it touches it, and touches none once
@@ -290,8 +283,9 @@ type projectToolsMissing struct {
 	// packages are `manager:package` entries of `[bootstrap.packages]` that
 	// are missing.
 	packages []string
-	// statusFailure is set when a status command failed; the message then
-	// names the recipe files instead of guessing tool names.
+	// statusFailure is set when a status command failed, or when the recipe
+	// could not be checked for a postinstall hook; the message then names the
+	// recipe files instead of guessing tool names.
 	statusFailure *string
 	// hook is the recipe file whose `[hooks] postinstall` still has to run.
 	hook *string
@@ -309,7 +303,7 @@ func (m *projectToolsMissing) describe() string {
 		items = append(items, fmt.Sprintf("the postinstall hook in %s", *m.hook))
 	}
 	if m.statusFailure != nil || len(items) == 0 {
-		return fmt.Sprintf("everything the recipe in %s declares (%s; mise could not say what is missing)", m.root, files)
+		return fmt.Sprintf("everything the recipe in %s declares (%s; it is not known what is missing)", m.root, files)
 	}
 	return fmt.Sprintf("%s (from %s in %s)", strings.Join(items, ", "), files, m.root)
 }
@@ -543,19 +537,9 @@ func projectToolsPlan(ctx context.Context, workerRoot string, recipes []projectR
 	}
 	// A command may outlive this call, so it works on its own copy.
 	commandEnvironment := maps.Clone(environment)
-	// The checkouts are asked at the same time, so that a slow one leaves the
-	// others their share of the step's time.
-	reported := make([]projectToolsMissing, len(roots))
-	failures := make([]error, len(roots))
-	var asking sync.WaitGroup
-	for index, root := range roots {
-		asking.Go(func() {
-			reported[index], _, failures[index] = boundedWorkspaceRead(ctx, &budget, func(readCtx context.Context, _ func(string)) (projectToolsMissing, error) {
-				return projectToolsStatusIn(readCtx, mise, root, commandEnvironment)
-			})
-		})
-	}
-	asking.Wait()
+	reported := readDirectories(ctx, &budget, roots, func(ctx context.Context, root string, _ func(string)) (projectToolsMissing, error) {
+		return projectToolsStatusIn(ctx, mise, root, commandEnvironment)
+	})
 	install := &projectToolsInstall{
 		mise:        mise,
 		environment: maps.Clone(environment),
@@ -563,10 +547,10 @@ func projectToolsPlan(ctx context.Context, workerRoot string, recipes []projectR
 	}
 	// Nothing here may fail for another reason than cancellation: what follows
 	// decides whether the launch goes on.
-	var answered []int
+	var answered, recheck []int
 	var unanswered []string
 	for index, root := range roots {
-		err := failures[index]
+		err := reported[index].err
 		if err != nil && ctx.Err() != nil {
 			return nil, err
 		}
@@ -574,21 +558,39 @@ func projectToolsPlan(ctx context.Context, workerRoot string, recipes []projectR
 			slog.Warn("mise did not answer in time; installing no project tools in this checkout",
 				"checkout", root, "error", budget.deadlineError())
 			unanswered = append(unanswered, root)
+			recheck = append(recheck, index)
 			continue
 		}
 		if err != nil {
 			failure := err.Error()
-			reported[index] = projectToolsMissing{root: root, statusFailure: &failure}
+			reported[index].value = projectToolsMissing{root: root, statusFailure: &failure}
 		}
 		answered = append(answered, index)
+		if reported[index].value.isEmpty() {
+			recheck = append(recheck, index)
+		}
 	}
-	if len(unanswered) != 0 {
+	current := slices.Clone(recipes)
+	if len(recheck) != 0 {
 		// mise may have been stuck on the checkout. If the checkout does not
 		// answer now either, refuse the launch rather than start the harness
 		// there. An answer does not prove that the checkout is well.
-		if _, err := readCheckoutRecipes(ctx, workerRoot, status, "project-tools-recheck", unanswered, reads); err != nil {
+		//
+		// Where mise found nothing missing, only a postinstall hook decides
+		// whether to install, and it may have been edited since the first read.
+		again := make([]string, len(recheck))
+		for position, index := range recheck {
+			again[position] = roots[index]
+		}
+		read, err := readCheckoutRecipes(ctx, workerRoot, status, "project-tools-recheck", again, reads)
+		if err != nil {
 			return nil, err
 		}
+		for position, index := range recheck {
+			current[index] = read[position]
+		}
+	}
+	if len(unanswered) != 0 {
 		if err := install.tellSkipped(relay, unanswered); err != nil {
 			return nil, err
 		}
@@ -596,11 +598,20 @@ func projectToolsPlan(ctx context.Context, workerRoot string, recipes []projectR
 	// Read at most once, also when that fails.
 	image := sync.OnceValues(func() (projectRecipe, error) { return readImageRecipe(ctx, workerRoot, status, reads) })
 	for _, index := range answered {
-		found := reported[index]
+		found := reported[index].value
 		found.files = recipes[index].names()
 		if found.isEmpty() {
-			if found.hook, err = pendingPostinstallHook(recipes[index], image); err != nil {
-				return nil, err
+			hook, err := pendingPostinstallHook(current[index], image)
+			if ctx.Err() != nil {
+				return nil, cmp.Or(err, ctx.Err())
+			}
+			if err != nil {
+				// Somebody may be writing the file. Install, so that mise reads
+				// it again and reports what is wrong with it.
+				failure := err.Error()
+				found.statusFailure = &failure
+			} else {
+				found.files, found.hook = current[index].names(), hook
 			}
 		}
 		if !found.isEmpty() {
@@ -711,7 +722,7 @@ func (i *projectToolsInstall) install(ctx context.Context, workerRoot string) ([
 	var notices, failures []string
 	for _, missing := range i.missing {
 		if missing.statusFailure != nil {
-			text := fmt.Sprintf("\nmise could not report what is missing in %s: %s\n", missing.root, *missing.statusFailure)
+			text := fmt.Sprintf("\ncould not tell what is missing in %s: %s\n", missing.root, *missing.statusFailure)
 			if _, err := log.WriteString(text); err != nil {
 				return nil, nil, err
 			}

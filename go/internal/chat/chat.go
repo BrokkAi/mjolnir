@@ -1158,6 +1158,18 @@ func pendingHistoryEnd(transcript []*core.TranscriptItem, entries *client.EntryL
 	return max(len(transcript)-client.TailSeedItems, 0)
 }
 
+// replacesEveryItem is whether an updated transcript has only items newer than
+// the view's: it was rewritten, or it moved past them all. Nothing near the
+// reader's place remains, so the view starts again on the tail.
+func replacesEveryItem(transcript []*core.TranscriptItem, entries *client.EntryList) bool {
+	for index := entries.Len() - 1; index >= 0; index-- {
+		if item := entries.At(index).Source.Item; item != nil {
+			return len(transcript) > 0 && transcript[0].Position > item.Position
+		}
+	}
+	return false
+}
+
 // materializedPhase is the worker phase a materialized execution state shows.
 func materializedPhase(execution core.MaterializedExecutionState) core.WorkerPhase {
 	switch execution.(type) {
@@ -1207,6 +1219,9 @@ func (s *ChatState) applyMaterializedWithGoal(session *core.MaterializedSession,
 		// rewritten. Preserve identity, including a deferred restoration.
 		// Bottom needs no remapping and keeps its pending opening reveal.
 		var position *TranscriptPosition
+		if switchedSession || replacesEveryItem(session.Transcript, s.entries) {
+			s.anchor = TranscriptAnchorBottom{}
+		}
 		if _, bottom := s.anchor.(TranscriptAnchorBottom); !bottom {
 			saved := s.TranscriptPosition()
 			position = &saved

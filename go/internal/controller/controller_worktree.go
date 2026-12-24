@@ -6,6 +6,7 @@ package controller
 
 import (
 	"bytes"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -18,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -1623,7 +1625,7 @@ func (s *legacyRawConversionSnapshot) cleanup() error {
 
 // Capture an untouched legacy raw checkout using Milestone 1's
 // `capture_workspace_snapshot` (`CheckoutOwnership::Raw { launch: None }`,
-// `UntrackedConsent::Any`). Returns the origin-delta `RepositorySnapshot`
+// discard consent). Returns the origin-delta `RepositorySnapshot`
 // (whose pack file lives in `_pack_dir`) and the list of untracked paths that
 // remain in the untouched raw checkout for the resume notice.
 func captureLegacyRawCheckoutSnapshot(checkoutPath string, repositoryID string, source *core.NetworkGitSource, destination string, git checkpoint.GitCommandRunner) (legacyRawConversionSnapshot, error) {
@@ -1670,8 +1672,8 @@ func captureLegacyRawCheckoutSnapshotIn(packDir string, checkoutPath string, rep
 	consent := checkpoint.SessionCaptureConsent{Repositories: map[string]core.CaptureConsent{
 		repositoryID: {
 			MoveKeep:   nil,
-			Untracked:  core.UntrackedConsent{Kind: core.ConsentAny},
-			Operations: core.OperationConsent{Kind: core.ConsentNone},
+			Untracked:  true,
+			Operations: false,
 		},
 	}}
 	captured, err := checkpoint.CaptureSessionSnapshot(git, inputs, consent)
@@ -1789,8 +1791,8 @@ func rawConversionPreviewWithCheckout(session *core.SessionRecord, conversion *r
 
 // The conversion snapshot carries each gitlink as the commit it points to,
 // so uncommitted work in a submodule would not arrive. A gitlink with no
-// `.gitmodules` entry never blocks the move; it is logged because its files
-// stay behind.
+// `.gitmodules` entry blocks the move only while that file is in conflict; it
+// is logged because its files stay behind.
 func rejectDirtySubmodulesForMove(git checkpoint.GitCommandRunner, checkoutPath string) error {
 	inspection, err := checkpoint.InspectSubmodules(git, checkoutPath)
 	if err != nil {
@@ -3936,6 +3938,41 @@ func retireManagedWorktree(authority *checkoutRemoval, executor core.CommandExec
 	return cleanupManagedWorktree(authority, executor, worktree, BranchDispositionKeep)
 }
 
+// RetiredTrees hands each renamed clone to the daemon's delete task. The rename
+// itself sends it, so no caller that retires a clone has to.
+var RetiredTrees = async.NewUnbounded[string]()
+
+// Record only the random sibling. Once renamed, the checkout name can
+// immediately belong to a new generation of this session.
+func retireCloneTree(executor core.CommandExecutor, target core.ManagedWorktreeTarget, path string) (bool, error) {
+	const purpose = "remove managed clone after its worker stopped"
+	if _, local := target.(core.ManagedWorktreeTargetLocal); !local {
+		return targets.RemoveTreeOnManagedTarget(executor, target, path, purpose)
+	}
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return targets.RemoveTreeOnManagedTarget(executor, target, path, purpose)
+	}
+	// Split does not clean the path: a "/link/.." in it must stay as written.
+	parent, name := filepath.Split(path)
+	dst := parent + ".removing-" + name + "-" + rand.Text()
+	if err := store.RecordTreeRemoval(dst); err != nil {
+		return false, err
+	}
+	// NFS can report a rename that took effect as failed, so leave the record
+	// for the next daemon start to settle.
+	if err := targets.RenameRetiredTree(path, dst); err != nil {
+		return false, err
+	}
+	return true, RetiredTrees.Send(dst)
+}
+
 // Remove the checkout and its own registration without pruning sibling
 // worktrees. Returns whether the repository is still there to act on at all.
 //
@@ -3949,11 +3986,11 @@ func removeManagedWorktreeCheckout(executor core.CommandExecutor, worktree *core
 	}
 	if worktree.Kind == core.ManagedCheckoutKindClone {
 		if _, local := worktree.Target.(core.ManagedWorktreeTargetLocal); local {
-			if _, err := targets.RemoveTreeOnManagedTarget(executor, worktree.Target, managedCloneMoveKeepStage(worktree), "remove managed clone after its worker stopped"); err != nil {
+			if _, err := retireCloneTree(executor, worktree.Target, managedCloneMoveKeepStage(worktree)); err != nil {
 				return false, err
 			}
 		}
-		removed, err := targets.RemoveTreeOnManagedTarget(executor, worktree.Target, worktree.WorktreeRoot, "remove managed clone after its worker stopped")
+		removed, err := retireCloneTree(executor, worktree.Target, worktree.WorktreeRoot)
 		if err != nil {
 			return false, err
 		}

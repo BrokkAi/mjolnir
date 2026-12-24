@@ -856,6 +856,10 @@ func (c *Controller) reloadSession(sessionID string) error {
 // starts. A wake stages it outside the lifecycle's worker permit. Err is why staging failed; the admitted
 // step that needs the worker reports it, after the checks only it can make.
 type PreparedWorker struct {
+	// Launch is the configuration Restart prepared for, also when Err is set.
+	// It is nil if it could not be built. Restart prepares again unless it and
+	// Backend are still current.
+	Launch    *core.WorkerLaunchConfig
 	Err       error
 	Backend   core.TargetsTargetLocator
 	Candidate *workerstaging.PreparedWorkerBinary
@@ -863,6 +867,15 @@ type PreparedWorker struct {
 	// ImageWorker: a container replacement will link its image's worker, which
 	// it can do only once it runs.
 	ImageWorker bool
+}
+
+func (c *Controller) PrepareRestartWorker(ctx context.Context, sessionID string, executor core.CommandExecutor) *PreparedWorker {
+	backend, _, err := c.workerPlacement(ctx, sessionID)
+	if err != nil {
+		return &PreparedWorker{Err: err}
+	}
+	launch, candidate, err := c.prepareWorkerReplacement(sessionID, &backend, executor)
+	return &PreparedWorker{Backend: backend, Launch: launch, Candidate: candidate, Err: err}
 }
 
 func (p *PreparedWorker) Close() {

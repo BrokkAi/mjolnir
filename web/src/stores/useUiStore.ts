@@ -8,6 +8,7 @@
 
 import { useEffect } from 'react';
 import { create } from 'zustand';
+import type { DecisionCard } from '../api/types';
 
 /* -------------------------------------------------------------------------- */
 /* Routes                                                                     */
@@ -42,16 +43,20 @@ export type Route =
 
 /**
  * A Decision Card's interaction state: the highlighted option, the Quick Reply
- * text, and whether a response is in flight. One owner for all of it, so a
- * card that remounts (Open Session and Back, or a filter change) neither loses
- * the draft nor offers a second submission while the first is pending.
+ * text, and whether it can be answered. One owner for all of it, so a card that
+ * remounts (Open Session and Back, or a filter change) neither loses the draft
+ * nor offers a second submission once the first has started.
  */
 export interface DecisionDraft {
   askId?: string;
   selected: string | null;
   draft: string;
-  /** The request in flight. Only the request that put its symbol here may settle this draft. */
-  pending: symbol | null;
+  /**
+   * What blocks a new request. A symbol is the request in flight, and only that
+   * request may settle this draft. 'answered' means the daemon accepted an
+   * answer; the draft then stays until the card leaves the list.
+   */
+  pending: symbol | 'answered' | null;
   error: string | null;
 }
 
@@ -281,7 +286,8 @@ interface UiState {
   setReplyDraft: (key: string, patch: Partial<ReplyDraft>) => void;
   decisionDrafts: Record<string, DecisionDraft>;
   setDecisionDraft: (decisionId: string, patch: Partial<DecisionDraft>) => void;
-  clearDecisionDraft: (decisionId: string) => void;
+  /** Forget answered decisions whose card is no longer among `cards`. */
+  retireAnsweredDecisions: (cards: readonly DecisionCard[]) => void;
   /** Elicitation/permission submission state by canonical `${holderSessionId}:${requestId}`. */
   elicitationSubmissions: Record<string, ElicitationSubmission>;
   setElicitationSubmission: (
@@ -391,11 +397,11 @@ export const useUiStore = create<UiState>((set, get) => ({
         [decisionId]: { ...EMPTY_DRAFT, ...state.decisionDrafts[decisionId], ...patch },
       },
     })),
-  clearDecisionDraft: decisionId =>
+  retireAnsweredDecisions: cards =>
     set(state => {
-      if (!(decisionId in state.decisionDrafts)) return state;
-      const { [decisionId]: _removed, ...rest } = state.decisionDrafts;
-      return { decisionDrafts: rest };
+      const kept = Object.entries(state.decisionDrafts).filter(([id, draft]) =>
+        draft.pending !== 'answered' || cards.some(card => card.decision_id === id));
+      return kept.length === Object.keys(state.decisionDrafts).length ? state : { decisionDrafts: Object.fromEntries(kept) };
     }),
   elicitationSubmissions: {},
   setElicitationSubmission: (sessionId, requestId, submission) =>

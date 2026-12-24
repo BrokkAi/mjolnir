@@ -5,6 +5,7 @@ package core
 import (
 	"encoding/json"
 	"reflect"
+
 	"strings"
 	"testing"
 
@@ -102,56 +103,6 @@ func TestSuspendConsentInterruptWireCompatibility(t *testing.T) {
 	}
 }
 
-func TestSuspendConsentDetectsUnreadablePreflightEntries(t *testing.T) {
-	for _, identity := range []string{"readable", "unreadable:file"} {
-		for kind := range 3 {
-			var preflight SuspendPreflight
-			path := UntrackedPath{Checkout: DefaultCheckoutKey(), Path: "file", Bytes: 0, Identity: NewFileIdentity(identity)}
-			switch kind {
-			case 0:
-				preflight.Untracked = append(preflight.Untracked, path)
-			case 1:
-				preflight.NestedRepositories = append(preflight.NestedRepositories, path)
-			default:
-				preflight.KeepDirEntries = append(preflight.KeepDirEntries, KeepDirEntry{
-					Checkout: path.Checkout, Path: path.Path, Bytes: path.Bytes, Identity: path.Identity,
-				})
-			}
-			if got, want := preflight.HasUnreadableUntracked(), strings.HasPrefix(identity, "unreadable:"); got != want {
-				t.Fatalf("%s %d: unreadable = %v, want %v", identity, kind, got, want)
-			}
-			preflight.Raw = true
-			if preflight.HasUnreadableUntracked() {
-				t.Fatalf("%s %d: a raw preflight reports unreadable entries", identity, kind)
-			}
-		}
-	}
-}
-
-// Hard-won: #1765: shown consent cannot authorize an unverifiable identity.
-func TestSuspendConsentUnreadableIdentitiesRequireAny(t *testing.T) {
-	for _, identity := range []string{"unreadable:missing", "readable"} {
-		build := func(kind UntrackedItemKind) UntrackedItem {
-			return UntrackedItem{Kind: kind, Checkout: DefaultCheckoutKey(), Path: "file", Identity: NewFileIdentity(identity)}
-		}
-		items := []UntrackedItem{
-			build(UntrackedItemPath),
-			build(UntrackedItemNestedRepository),
-			build(UntrackedItemKeepDirFile),
-		}
-		for _, item := range items {
-			anyConsent := UntrackedConsent{Kind: ConsentAny}
-			if !anyConsent.Covers(&item) {
-				t.Fatalf("%s %s: any does not cover the item", identity, item.Kind)
-			}
-			shown := UntrackedConsent{Kind: ConsentShown, Shown: []UntrackedItem{item}}
-			if got, want := shown.Covers(&item), identity == "readable"; got != want {
-				t.Fatalf("%s %s: shown covers = %v, want %v", identity, item.Kind, got, want)
-			}
-		}
-	}
-}
-
 // The dashboard offers the interrupt confirmation when a suspend refusal names
 // the flag, and the refusal reaches it worded in the dashboard's own language:
 // every language's wording must keep the flag, or the confirmation would be
@@ -169,5 +120,25 @@ func TestEveryInterruptSuspendRefusalNamesTheFlagInEveryLanguage(t *testing.T) {
 				t.Errorf("%s: %q does not name %s", language, text, InterruptRefusalHint)
 			}
 		}
+	}
+}
+
+func TestMoveKeepExclusionsReachTheSourceUnchanged(t *testing.T) {
+	spec := WorkerSuspendPreflightSpec{SessionID: "s", MoveKeep: &MoveKeepSpec{Directory: "/repo/.mj/keep/s", Skipped: []string{"build/cache", "./a//b"}}}
+	encoded, err := json.Marshal(spec)
+	const want = `{"session_id":"s","repositories":[],"dry_run":false,"move_keep":{"directory":"/repo/.mj/keep/s","skipped":["build/cache","./a//b"]}}`
+	if err != nil || string(encoded) != want {
+		t.Fatalf("preflight %s, error %v", encoded, err)
+	}
+	var decoded WorkerSuspendPreflightSpec
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(decoded.MoveKeep, spec.MoveKeep) {
+		t.Fatalf("changed paths: %+v", decoded.MoveKeep)
+	}
+	capture, err := json.Marshal(CaptureConsent{MoveKeep: decoded.MoveKeep})
+	if err != nil || !strings.Contains(string(capture), `"move_keep":{"directory":"/repo/.mj/keep/s","skipped":["build/cache","./a//b"]}`) {
+		t.Fatalf("capture %s, error %v", capture, err)
 	}
 }

@@ -140,3 +140,69 @@ func TestLegacyGitLockedExternalNewlineWorktreeIsIgnored(t *testing.T) {
 		t.Fatalf("worktrees = %v", worktrees)
 	}
 }
+
+// Hard-won: #2387: the capture refused a conflicted path whose directory a link had replaced.
+func TestALinkReplacesTheDirectoryOfAConflictedPath(t *testing.T) {
+	t.Parallel()
+	unmerged := []string{"foo/bar", "was-link/bar"}
+	lab := removedLab(t, map[string]string{"foo/bar": "bar\n", "target/bar": "behind the link\n"}, func(checkout string) {
+		// The restore clears the conflicted paths from a checkout of HEAD,
+		// where was-link still leads to target.
+		removedTestLink(t, "target", filepath.Join(checkout, "was-link"))
+		git(checkout, "add", "was-link")
+		git(checkout, "commit", "-qm", "link")
+		git(checkout, "rm", "-q", "was-link")
+		conflictPaths(t, checkout, unmerged...)
+		removedTestLink(t, "target", filepath.Join(checkout, "foo"))
+		removedTestFile(t, filepath.Join(checkout, "was-link/bar"), "<<<<<<<\n")
+	})
+	restored, _ := conflictRoundTrip(t, lab, strictGit{})
+	for _, relative := range []string{"", "linked"} {
+		from, to := filepath.Join(lab.source, relative), filepath.Join(restored, relative)
+		if got, want := statusExcept(to, unmerged...), statusExcept(from, unmerged...); got != want {
+			t.Errorf("%q: status\n%s\nwant\n%s", relative, got, want)
+		}
+		requireSameEntry(t, from, to, "foo")
+		for _, name := range []string{"target/bar", "was-link/bar"} {
+			requireSameFile(t, from, to, name)
+		}
+	}
+}
+
+// Git registers nothing for such a .gitmodules, and does not read the index in
+// its place, so the unsaved file must not be passed over.
+func TestAGitmodulesThatGitCannotOpenIsRefused(t *testing.T) {
+	t.Parallel()
+	for name, replace := range map[string]func(path string) error{
+		"directory":            func(path string) error { return os.Mkdir(path, 0o755) },
+		"broken symbolic link": func(path string) error { return os.Symlink("missing", path) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			top := filepath.Join(t.TempDir(), "checkout")
+			nested := filepath.Join(top, "module")
+			initRepository(t, top)
+			initRepository(t, nested)
+			git(nested, "commit", "-q", "--allow-empty", "-m", "module")
+			modules := filepath.Join(top, ".gitmodules")
+			archiveWriteFile(t, modules, []byte("[submodule \"module\"]\n\tpath = module\n"))
+			git(top, "add", ".gitmodules", "module")
+			git(top, "commit", "-q", "-m", "submodule")
+			archiveWriteFile(t, filepath.Join(nested, "unsaved.txt"), []byte("unsaved\n"))
+			if err := os.Remove(modules); err != nil {
+				t.Fatal(err)
+			}
+			if err := replace(modules); err != nil {
+				t.Fatal(err)
+			}
+
+			_, archive := InspectSubmodules(SystemGit{}, top)
+			_, live := inspectSnapshotSubmodules(SystemGit{}, top, nil, false)
+			for reader, err := range map[string]error{"archive check": archive, "live snapshot": live} {
+				if err == nil || !strings.Contains(err.Error(), "stage a .gitmodules that Git can read") {
+					t.Errorf("%s: error = %v", reader, err)
+				}
+			}
+		})
+	}
+}

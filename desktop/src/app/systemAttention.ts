@@ -1,15 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { DecisionCard } from '@/api/types';
+import type { DecisionCard, PriorityItem, PriorityNotifications } from '@/api/types';
 import { submitDecision } from '@/features/notifications/submitDecision';
 import { followUpLabel, priorityTargetSessionId } from '@/features/notifications/notificationsLogic';
 import { useOperatorAway } from '@/features/notifications/operatorPresence';
 import { t, tf } from '@/l10n';
 import { useActivitySinceViewed } from '@/stores/activitySinceViewed';
 import { visiblePriorityNotificationCount, visiblePriorityNotificationItems } from '@/stores/priorityNotifications';
-import { useSessionStore } from '@/stores/useSessionStore';
+import { useSessionStore, type SessionState } from '@/stores/useSessionStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { badgeImage } from './badge';
-import { advanceAttention, type AttentionBaseline } from './attentionModel';
+import { advanceAttention, waitingItems, type AttentionBaseline } from './attentionModel';
 import { isSuspending } from './model';
 import { bridge, type AttentionContext, type NotificationAction } from './bridge';
 import { openPriority } from './sessionNavigation';
@@ -27,23 +27,36 @@ function foregroundRelevant(sessionId: string): boolean {
   );
 }
 
-async function performAction(event: NotificationAction, context: AttentionContext): Promise<void> {
+/** The items whose alerts may stay open, less those this client is dismissing. */
+function openItems(
+  previous: AttentionBaseline | null,
+  notifications: PriorityNotifications | undefined,
+  rows: SessionState['sessionsById'],
+  pending: SessionState['pendingPriorityActions'],
+): PriorityItem[] {
+  return notifications
+    ? visiblePriorityNotificationItems({ ...notifications, items: waitingItems(previous, notifications.items, rows) }, pending)
+    : [];
+}
+
+/** `previous` is the list the hook below last compared. */
+async function performAction(event: NotificationAction, context: AttentionContext, previous: AttentionBaseline | null): Promise<void> {
   const state = useSessionStore.getState();
   const { intent } = event;
   const stale = (): void => {
     bridge?.notificationActionError(event.context, t('This notification is no longer current.'));
   };
   if (event.context.epoch !== context.epoch || event.context.connectionId !== context.connectionId ||
-      state.auth !== 'signed_in' || state.streamStatus !== 'live' || !state.cursor ||
-      state.cursor.incarnation !== event.incarnation) return stale();
+      state.auth !== 'signed_in' || state.streamStatus !== 'live') return stale();
   const row = state.sessionsById[intent.sessionId];
   if (!row) return stale();
   if (intent.kind === 'mute' && row.notifications_ignored) return;
-  const item = visiblePriorityNotificationItems(state.meta?.priority_notifications, state.pendingPriorityActions).find(item =>
+  const item = openItems(previous, state.meta?.priority_notifications, state.sessionsById, state.pendingPriorityActions).find(item =>
     item.id === intent.itemId && item.session_id === intent.sessionId);
   if (!item) return stale();
   const headers = { 'x-mj-desktop-action': context.epoch };
-  // The notification was validated against this snapshot. A handoff can
+  // The checks here use this snapshot, whichever daemon process raised the
+  // alert: the item's stored ID says whether it still waits. A handoff can
   // change it before the replacement daemon is ready, so never replay it.
   const options = { headers, retryOnUpgrade: false };
   try {
@@ -77,7 +90,6 @@ export function useSystemAttention(): void {
   const notifications = useSessionStore(state => state.meta?.priority_notifications);
   const pending = useSessionStore(state => state.pendingPriorityActions);
   const cards = useSessionStore(state => state.decisionCards);
-  const cursor = useSessionStore(state => state.cursor);
   const byId = useMemo(() => new Map(cards.map(card => [card.decision_id, card])), [cards]);
   const auth = useSessionStore(state => state.auth);
   const stream = useSessionStore(state => state.streamStatus);
@@ -104,7 +116,7 @@ export function useSystemAttention(): void {
       notificationCount: connected ? visiblePriorityNotificationCount(notifications, pending) : 0,
       badgeCount,
       working: connected ? Object.values(rows).filter(row => row.verdict.working && !isSuspending(row)).length : 0,
-      urgent: connected ? visiblePriorityNotificationItems(notifications, pending).flatMap(item => {
+      urgent: connected ? openItems(seen.current, notifications, rows, pending).flatMap(item => {
         const sessionId = item.session_id;
         const target = { itemId: item.id, sessionId, targetSessionId: priorityTargetSessionId(item) };
         if (item.kind === 'decision') {
@@ -123,17 +135,18 @@ export function useSystemAttention(): void {
       image: bridge.platform === 'win32' ? badgeImage(badgeCount) : null,
     });
   }, [context, rows, notifications, pending, byId, activityCount, auth, stream, away]);
-  // A disconnected stream may catch up: retain its baseline until it is live
-  // again, but never compare snapshots from different daemon incarnations.
+  // A disconnected stream may catch up, and a restarted daemon may replace the
+  // one that raised the last alerts: retain the baseline until the stream is
+  // live again, so items raised in between still alert.
   useEffect(() => {
     if (!bridge || !context) return;
     if (auth === 'signed_out') { seen.current = null; return; }
-    if (auth !== 'signed_in' || stream !== 'live' || !notifications || !cursor) return;
-    const next = advanceAttention(seen.current, cursor.incarnation, notifications.items, byId);
+    if (auth !== 'signed_in' || stream !== 'live' || !notifications) return;
+    const next = advanceAttention(seen.current, notifications.items, byId, rows);
     for (const { item, card } of next.changed) {
       const targetSessionId = priorityTargetSessionId(item);
       const shared = {
-        context, incarnation: cursor.incarnation, itemId: item.id, sessionId: item.session_id, targetSessionId,
+        context, itemId: item.id, sessionId: item.session_id, targetSessionId,
         title: rows[item.session_id]?.title || item.session_id, foregroundRelevant: foregroundRelevant(targetSessionId),
       };
       if (card) {
@@ -150,10 +163,10 @@ export function useSystemAttention(): void {
       }
     }
     seen.current = next.baseline;
-  }, [context, auth, stream, cursor, rows, notifications, byId]);
+  }, [context, auth, stream, rows, notifications, byId]);
   useEffect(() => {
     if (!bridge || !context) return;
-    return bridge.onNotificationAction(event => { void performAction(event, context); });
+    return bridge.onNotificationAction(event => { void performAction(event, context, seen.current); });
   }, [context]);
   // Opening links also works before an attention context is available.
   useEffect(() => {

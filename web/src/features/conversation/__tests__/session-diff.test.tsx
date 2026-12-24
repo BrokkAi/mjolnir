@@ -90,7 +90,6 @@ it('describes the patch on screen when the branch was rebased after the list was
   });
   render(<SessionDiffSheet sessionId="a" onClose={() => {}} />);
   const file = await screen.findByRole('button', { name: /one/ });
-  expect(screen.getByText('1 file changed. Pick one above to read its diff.')).toBeInTheDocument();
   expect(screen.getByText('head1')).toBeInTheDocument();
   expect(screen.queryByText(/does not descend/)).toBeNull();
 
@@ -101,4 +100,22 @@ it('describes the patch on screen when the branch was rebased after the list was
   fireEvent.click(file);
   expect(screen.getByText('head1')).toBeInTheDocument();
   expect(screen.queryByText(/does not descend/)).toBeNull();
+});
+
+// Hard-won: #2461: the sheet said "No tracked changes." under a list of changed files
+it('asks for a file while changed files are listed and none is picked', async () => {
+  let files = [{ path: 'one' }, { path: 'two' }];
+  mockFetch({
+    '/api/v1/sessions/a/diff': url => jsonResponse(url.includes('path=') ? { diff: '' } : { tracked_files: files }),
+  });
+  const { unmount } = render(<SessionDiffSheet sessionId="a" onClose={() => {}} />);
+  expect(await screen.findByText('2 files changed. Pick one above to read its diff.')).toBeVisible();
+  expect(screen.queryByText('No tracked changes.')).toBeNull();
+  fireEvent.click(screen.getByText('one'));
+  expect(await screen.findByText('No tracked changes for this file.')).toBeVisible();
+  unmount();
+
+  files = [];
+  render(<SessionDiffSheet sessionId="a" onClose={() => {}} />);
+  expect(await screen.findByText('No tracked changes.')).toBeVisible();
 });

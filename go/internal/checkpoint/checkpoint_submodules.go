@@ -26,11 +26,13 @@ import (
 // checkout.
 type SubmoduleInspection struct {
 	// Dirty are checked-out submodules, registered in `.gitmodules`, whose
-	// working tree has changes. A snapshot would lose those changes.
+	// working tree has changes. A snapshot would lose those changes. While
+	// `.gitmodules` is in conflict, every checked-out gitlink counts.
 	Dirty []string
 	// Unregistered are gitlinks with no `.gitmodules` entry, which is what a
 	// nested repository committed without `git submodule add` leaves. A
-	// snapshot carries only the commit each one points to.
+	// snapshot carries only the commit each one points to. There are none
+	// while `.gitmodules` is in conflict.
 	Unregistered []string
 }
 
@@ -71,8 +73,8 @@ func InspectSubmodules(runner GitCommandRunner, repository string) (SubmoduleIns
 
 // rejectDirtySubmodules refuses a repository with uncommitted submodule
 // changes, which the snapshot would lose. A gitlink with no `.gitmodules`
-// entry never blocks the checkpoint, but its files are not in the snapshot,
-// so it is named.
+// entry blocks the checkpoint only while that file is in conflict. Its files
+// are not in the snapshot, so it is named.
 func rejectDirtySubmodules(runner GitCommandRunner, repository string) error {
 	inspection, err := InspectSubmodules(runner, repository)
 	if err != nil {
@@ -99,13 +101,26 @@ func inspectCheckout(runner GitCommandRunner, checkout string, prefix string, in
 	if len(links) == 0 {
 		return nil
 	}
-	registered, err := registeredSubmodulePaths(runner, checkout)
+	// Git reads no registration while .gitmodules is in conflict, so nothing
+	// tells a submodule from any other gitlink. Each one is then inspected:
+	// passing over a submodule would lose its unsaved work.
+	conflicted, err := gitmodulesUnmerged(runner, checkout)
 	if err != nil {
 		return err
 	}
+	var registered registeredSubmodules
+	if !conflicted {
+		version, err := currentGitmodules(runner, checkout)
+		if err != nil {
+			return err
+		}
+		if registered, err = readGitmodules(runner, checkout, version); err != nil {
+			return err
+		}
+	}
 	for _, gitlink := range links {
 		named := core.Join(prefix, gitlink)
-		if _, ok := registered[checkpointNormalize(gitlink)]; !ok {
+		if _, ok := registered.name(gitlink); !ok && !conflicted {
 			inspection.Unregistered = append(inspection.Unregistered, named)
 			continue
 		}
@@ -200,49 +215,114 @@ func untrackedPathsWithSubmodules(runner GitCommandRunner, checkout string) ([]s
 	return slices.CompactFunc(paths, checkpointPathEqual), nil
 }
 
-// registeredSubmodulePaths are the submodule paths that `.gitmodules`
-// registers, keyed by normalized path. Git's own submodule commands read the
-// file from the working tree, and so does this.
-func registeredSubmodulePaths(runner GitCommandRunner, checkout string) (map[string]struct{}, error) {
-	registered := map[string]struct{}{}
-	if !checkpointExists(core.Join(checkout, ".gitmodules")) {
+// registeredSubmodules are the submodules that one version of `.gitmodules`
+// registers.
+type registeredSubmodules struct {
+	// names maps each normalized submodule path to the submodule's name.
+	names map[string]string
+	// urls maps names to URLs. A submodule may have none. Names and URLs can
+	// hold bytes that are not UTF-8.
+	urls map[string]string
+}
+
+func (r registeredSubmodules) name(path string) (string, bool) {
+	name, ok := r.names[checkpointNormalize(path)]
+	return name, ok
+}
+
+// readGitmodules reads the version of `.gitmodules` that currentGitmodules or
+// committedGitmodules names. It fails unless it can read every path, because a
+// caller would pass over the submodules it left out. It accepts any URL.
+func readGitmodules(runner GitCommandRunner, checkout string, version []string) (registeredSubmodules, error) {
+	registered := registeredSubmodules{names: map[string]string{}, urls: map[string]string{}}
+	if version == nil {
 		return registered, nil
 	}
-	command := gitCommand([]string{
-		"config",
-		"--file",
-		".gitmodules",
-		"--null",
-		"--get-regexp",
-		`^submodule\..*\.path$`,
-	})
-	output, err := runner.Run(checkout, &command)
+	// --get-regexp succeeds with only the entries before the first line that
+	// Git cannot parse in a blob, and in some locales it leaves out names that
+	// are not UTF-8. --list does neither.
+	settings, err := submoduleGit(runner, checkout, slices.Concat([]string{"config"}, version, []string{"--null", "--list"}))
+	if err != nil {
+		return registeredSubmodules{}, fmt.Errorf("%w; stage a .gitmodules that Git can read, then try again", err)
+	}
+	for _, setting := range snapshotNonEmptyFields(settings, 0) {
+		// Each setting is the key, a newline and the value, or only the key
+		// when it has no value.
+		key, value, valued := bytes.Cut(setting, []byte("\n"))
+		key, found := bytes.CutPrefix(key, []byte("submodule."))
+		if !found {
+			continue
+		}
+		if name, ok := bytes.CutSuffix(key, []byte(".url")); ok && valued {
+			registered.urls[string(name)] = string(value)
+		}
+		name, found := bytes.CutSuffix(key, []byte(".path"))
+		if !found {
+			continue
+		}
+		if !valued {
+			return registeredSubmodules{}, fmt.Errorf("submodule %s has a path with no value in .gitmodules; set the path and stage the file, then try again", checkpointLossy(name))
+		}
+		path, err := core.FromGitBytes(value)
+		if err != nil {
+			return registeredSubmodules{}, err
+		}
+		registered.names[checkpointNormalize(path)] = string(name)
+	}
+	return registered, nil
+}
+
+// currentGitmodules names, as `git config` arguments, the `.gitmodules` that
+// Git reads while the file is not in conflict: the one in the working tree, or
+// when that is missing the one in the index, then in HEAD. It is nil when there
+// is none.
+func currentGitmodules(runner GitCommandRunner, checkout string) ([]string, error) {
+	// Anything at this path counts, even a broken symbolic link: Git does not
+	// fall back to the index for one, and readGitmodules refuses it.
+	if _, err := os.Lstat(core.Join(checkout, ".gitmodules")); err == nil {
+		return []string{"--file", ".gitmodules"}, nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("failed to inspect submodules: %w", err)
+	}
+	indexed, err := submoduleGit(runner, checkout, []string{"ls-files", "--stage", "-z", "--", ".gitmodules"})
 	if err != nil {
 		return nil, err
 	}
-	// `git config` exits 1 when no key matches.
-	if output.Status == 1 {
-		return registered, nil
+	if len(indexed) != 0 {
+		return []string{"--blob", ":.gitmodules"}, nil
 	}
-	if err := ensureInspected(&output); err != nil {
+	return committedGitmodules(runner, checkout)
+}
+
+// committedGitmodules names the `.gitmodules` in HEAD as currentGitmodules
+// does.
+func committedGitmodules(runner GitCommandRunner, checkout string) ([]string, error) {
+	if exists, err := headExists(runner, checkout); err != nil || !exists {
 		return nil, err
 	}
-	// With `--null`, each entry is the key, a newline, the value, and a NUL.
-	for _, entry := range bytes.Split(output.Stdout, []byte{0}) {
-		if len(entry) == 0 {
-			continue
-		}
-		newline := bytes.IndexByte(entry, '\n')
-		if newline < 0 {
-			return nil, errors.New("failed to inspect submodules: git config printed a key with no value")
-		}
-		path, err := core.FromGitBytes(entry[newline+1:])
-		if err != nil {
-			return nil, err
-		}
-		registered[checkpointNormalize(path)] = struct{}{}
+	committed, err := submoduleGit(runner, checkout, []string{"ls-tree", "HEAD", "--", ".gitmodules"})
+	if err != nil || len(committed) == 0 {
+		return nil, err
 	}
-	return registered, nil
+	return []string{"--blob", "HEAD:.gitmodules"}, nil
+}
+
+// headExists is false in a repository with no commits.
+func headExists(runner GitCommandRunner, checkout string) (bool, error) {
+	output, err := runner.Run(checkout, new(gitCommand([]string{"rev-parse", "--verify", "--quiet", "HEAD"})))
+	if err != nil {
+		return false, err
+	}
+	if output.Status == 1 {
+		return false, nil
+	}
+	return true, ensureInspected(&output)
+}
+
+// gitmodulesUnmerged is whether .gitmodules is in conflict in the index.
+func gitmodulesUnmerged(runner GitCommandRunner, checkout string) (bool, error) {
+	unmerged, err := submoduleGit(runner, checkout, []string{"ls-files", "--unmerged", "--", ".gitmodules"})
+	return len(unmerged) != 0, err
 }
 
 func submoduleGit(runner GitCommandRunner, directory string, arguments []string) ([]byte, error) {
@@ -327,12 +407,36 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 	if len(paths) == 0 {
 		return nil
 	}
-	config, err := snapshotRegisteredSubmodules(runner, checkout)
+	// Conflict markers cannot be parsed; the operation policy needs the
+	// committed registration before managed abort/raw committed-only cuts.
+	conflicted, err := gitmodulesUnmerged(runner, checkout)
 	if err != nil {
 		return err
 	}
-	if managed && config.untrackedRegistration && slices.ContainsFunc(paths, config.registered) {
-		inspection.untrackedRegistration = append(inspection.untrackedRegistration, gitJoin(prefix, ".gitmodules"))
+	version := currentGitmodules
+	if conflicted {
+		version = committedGitmodules
+	}
+	source, err := version(runner, checkout)
+	if err != nil {
+		return err
+	}
+	config, err := readGitmodules(runner, checkout, source)
+	if err != nil {
+		return err
+	}
+	isRegistered := func(path string) bool {
+		_, ok := config.name(path)
+		return ok
+	}
+	if managed && slices.ContainsFunc(paths, isRegistered) {
+		untracked, err := submoduleGit(runner, checkout, []string{"ls-files", "--others", "--", ".gitmodules"})
+		if err != nil {
+			return err
+		}
+		if len(untracked) != 0 {
+			inspection.untrackedRegistration = append(inspection.untrackedRegistration, gitJoin(prefix, ".gitmodules"))
+		}
 	}
 	for _, link := range indexed {
 		link.Path = gitJoin(prefix, link.Path)
@@ -340,7 +444,7 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 	}
 	var uninitialized []string
 	for _, path := range paths {
-		if config.registered(path) && !checkpointExists(gitJoin(gitJoin(checkout, path), ".git")) {
+		if isRegistered(path) && !checkpointExists(gitJoin(gitJoin(checkout, path), ".git")) {
 			uninitialized = append(uninitialized, path)
 		}
 	}
@@ -349,7 +453,7 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 	}
 	for _, path := range paths {
 		named := gitJoin(prefix, path)
-		key, ok := config.pathKey(path)
+		name, ok := config.name(path)
 		if !ok {
 			inspection.unregistered = append(inspection.unregistered, named)
 			continue
@@ -359,16 +463,7 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 			// Only survival of the configured local origin is audited. Native
 			// submodule update later decides whether an uninitialized pin exists.
 			if managed {
-				keyText, err := gitDecodeUTF8(key)
-				if err != nil {
-					return err
-				}
-				stem, ok := strings.CutSuffix(keyText, ".path")
-				if !ok {
-					return errors.New("invalid submodule key")
-				}
-				urlKey := stem + ".url"
-				if url, ok := config.urls[urlKey]; ok {
+				if url, ok := config.urls[name]; ok {
 					resolved, err := resolveSubmoduleURL(runner, checkout, url, originOverride)
 					if err != nil {
 						return err
@@ -387,18 +482,15 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 						if err := ensureInspected(&output); err != nil {
 							return err
 						}
-						effective, err := gitDecodeUTF8(bytes.TrimSuffix(output.Stdout, []byte("\n")))
-						if err != nil {
-							return err
-						}
-						route, ok, err := localOriginRoute(neutral, effective)
+						effective := bytes.TrimSuffix(output.Stdout, []byte("\n"))
+						route, ok, err := localOriginRoute(neutral, string(effective))
 						if err != nil {
 							return err
 						}
 						if ok {
 							inspection.uninitializedOrigins = append(inspection.uninitializedOrigins, uninitializedOrigin{
 								owner:     prefix,
-								configKey: urlKey,
+								configKey: "submodule." + name + ".url",
 								route:     route,
 							})
 						}
@@ -507,136 +599,6 @@ func snapshotGitlinkCommits(runner GitCommandRunner, checkout string, path strin
 		}
 	}
 	return commits, nil
-}
-
-type snapshotModulesConfig struct {
-	// paths maps each registered path to its `submodule.<name>.path` key,
-	// sorted by path as a BTreeMap<PathBuf, _>.
-	paths []snapshotModulePath
-	urls  map[string]string
-	// untrackedRegistration is a working-tree .gitmodules Git does not track.
-	untrackedRegistration bool
-}
-
-type snapshotModulePath struct {
-	path string
-	key  []byte
-}
-
-func (c snapshotModulesConfig) pathKey(path string) ([]byte, bool) {
-	for _, entry := range c.paths {
-		if checkpointPathEqual(entry.path, path) {
-			return entry.key, true
-		}
-	}
-	return nil, false
-}
-
-func (c snapshotModulesConfig) registered(path string) bool {
-	_, ok := c.pathKey(path)
-	return ok
-}
-
-func snapshotRegisteredSubmodules(runner GitCommandRunner, checkout string) (snapshotModulesConfig, error) {
-	unmerged, err := submoduleGit(runner, checkout, []string{"ls-files", "--unmerged", "--", ".gitmodules"})
-	if err != nil {
-		return snapshotModulesConfig{}, err
-	}
-	var source [2]string
-	switch {
-	case len(unmerged) != 0:
-		// Conflict markers cannot be parsed; the operation policy needs the
-		// committed registration before managed abort/raw committed-only cuts.
-		committed, err := submoduleGit(runner, checkout, []string{"ls-tree", "HEAD", "--", ".gitmodules"})
-		if err != nil {
-			return snapshotModulesConfig{}, err
-		}
-		if len(committed) == 0 {
-			return snapshotModulesConfig{}, nil
-		}
-		source = [2]string{"--blob", "HEAD:.gitmodules"}
-	case checkpointExists(gitJoin(checkout, ".gitmodules")):
-		source = [2]string{"--file", ".gitmodules"}
-	default:
-		// Match Git's registration fallback when working-tree deletion leaves
-		// the index or HEAD version available, including staged deletions.
-		indexed, err := submoduleGit(runner, checkout, []string{"ls-files", "--stage", "-z", "--", ".gitmodules"})
-		if err != nil {
-			return snapshotModulesConfig{}, err
-		}
-		if len(indexed) != 0 {
-			source = [2]string{"--blob", ":.gitmodules"}
-		} else {
-			committed, err := submoduleGit(runner, checkout, []string{"ls-tree", "HEAD", "--", ".gitmodules"})
-			if err != nil {
-				return snapshotModulesConfig{}, err
-			}
-			if len(committed) == 0 {
-				return snapshotModulesConfig{}, nil
-			}
-			source = [2]string{"--blob", "HEAD:.gitmodules"}
-		}
-	}
-	command := gitCommand([]string{"config", source[0], source[1], "--null", "--get-regexp", `^submodule\..*\.(path|url)$`})
-	output, err := runner.Run(checkout, &command)
-	if err != nil {
-		return snapshotModulesConfig{}, err
-	}
-	if output.Status == 1 {
-		return snapshotModulesConfig{}, nil
-	}
-	if err := ensureInspected(&output); err != nil {
-		return snapshotModulesConfig{}, err
-	}
-	config := snapshotModulesConfig{urls: map[string]string{}}
-	for _, entry := range snapshotNonEmptyFields(output.Stdout, 0) {
-		newline := bytes.IndexByte(entry, '\n')
-		if newline < 0 {
-			return snapshotModulesConfig{}, errors.New("invalid submodule config")
-		}
-		key, value := entry[:newline], entry[newline+1:]
-		if bytes.HasSuffix(key, []byte(".path")) {
-			path, err := core.FromGitBytes(value)
-			if err != nil {
-				return snapshotModulesConfig{}, err
-			}
-			// A BTreeMap insert replaces an earlier key for the same path.
-			replaced := false
-			for index := range config.paths {
-				if checkpointPathEqual(config.paths[index].path, path) {
-					config.paths[index].key = slices.Clone(key)
-					replaced = true
-				}
-			}
-			if !replaced {
-				config.paths = append(config.paths, snapshotModulePath{path: path, key: slices.Clone(key)})
-			}
-		} else {
-			keyText, err := gitDecodeUTF8(key)
-			if err != nil {
-				return snapshotModulesConfig{}, err
-			}
-			valueText, err := gitDecodeUTF8(value)
-			if err != nil {
-				return snapshotModulesConfig{}, err
-			}
-			config.urls[keyText] = valueText
-		}
-	}
-	slices.SortStableFunc(config.paths, func(left, right snapshotModulePath) int {
-		return checkpointPathCompare(left.path, right.path)
-	})
-	if source[0] == "--file" {
-		tracked, err := runner.Run(checkout, new(gitCommand([]string{"ls-files", "--error-unmatch", "--", ".gitmodules"})))
-		if err != nil {
-			return snapshotModulesConfig{}, err
-		}
-		if tracked.Status != 0 && tracked.Status != 1 {
-			return snapshotModulesConfig{}, fmt.Errorf("failed to inspect submodule registration: %s", checkpointLossy(tracked.Stderr))
-		}
-		config.untrackedRegistration = tracked.Status == 1
-	}
-	return config, nil
 }
 
 // inventoryUninitializedFiles lists the ordinary files that uninitialized

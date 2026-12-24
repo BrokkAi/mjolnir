@@ -67,8 +67,8 @@ func TestCloseInterruptStillRequiresUntrackedConsent(t *testing.T) {
 	atomicSuspendStandInCase(t, "interrupt")
 }
 
-// Hard-won: #1765: shown unreadable consent refuses before Closing or worker stop.
-func TestSuspendUnreadableShownConsentRefusesBeforeStop(t *testing.T) {
+// Hard-won: #1765: unreadable files participate in pre-stop consent checks.
+func TestSuspendRefusesUnreadableFileAndNewKeepBeforeStop(t *testing.T) {
 	atomicSuspendStandInCase(t, "unreadable")
 }
 

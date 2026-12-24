@@ -302,6 +302,48 @@ func TestAConflictedFileReplacesADirectoryOfHead(t *testing.T) {
 	}
 }
 
+// Hard-won: #2387: the capture failed when a file had taken the place of a directory above a conflicted path.
+func TestAFileReplacesTheDirectoryOfAConflictedPath(t *testing.T) {
+	t.Parallel()
+	// Each conflicted path is below a file on disk.
+	files := []string{"both", "deleted-by-us", "deleted-by-them", "deep", "was-file", "tracked"}
+	unmerged := []string{"both/bar", "deleted-by-us/bar", "deleted-by-them/bar", "deep/er/est/bar", "was-file/bar", "tracked/bar"}
+	stages := map[string][]int{"deleted-by-us/bar": {1, 3}, "deleted-by-them/bar": {1, 2}}
+	lab := removedLab(t, map[string]string{
+		"both/bar": "bar\n", "both/other/baz": "baz\n", "deleted-by-us/other": "other\n", "deleted-by-them/bar": "bar\n",
+		"deep/er/est/bar": "bar\n", "was-file": "file\n", "tracked": "file\n", "kept/bar": "kept\n",
+	}, func(checkout string) {
+		git(checkout, "rm", "-q", "--cached", "was-file")
+		conflictPaths(t, checkout, unmerged...)
+		object := gitLine(checkout, "rev-parse", "HEAD:both/bar")
+		var entries []stageEntry
+		for path, present := range stages {
+			entries = append(entries, stageEntry{path: path})
+			for _, stage := range present {
+				entries = append(entries, stageEntry{"100644", object, stage, path})
+			}
+		}
+		recordIndexEntries(t, checkout, entries)
+		for _, name := range files {
+			if err := os.RemoveAll(filepath.Join(checkout, name)); err != nil {
+				t.Fatal(err)
+			}
+			archiveWriteFile(t, filepath.Join(checkout, name), []byte(name+" is a file\r\nnow\n"))
+		}
+		archiveWriteFile(t, filepath.Join(checkout, "kept/bar"), []byte("changed\n"))
+	})
+	restored, _ := conflictRoundTrip(t, lab, strictGit{})
+	for _, relative := range []string{"", "linked"} {
+		from, to := filepath.Join(lab.source, relative), filepath.Join(restored, relative)
+		if got, want := statusExcept(to, unmerged...), statusExcept(from, unmerged...); got != want {
+			t.Errorf("%q: status\n%s\nwant\n%s", relative, got, want)
+		}
+		for _, name := range append([]string{"kept/bar"}, files...) {
+			requireSameFile(t, from, to, name)
+		}
+	}
+}
+
 // Hard-won: #2317: a restore refused the empty directory that the checkout makes for a conflicted submodule.
 func TestAConflictedSubmoduleThatIsNoDirectoryIsRestored(t *testing.T) {
 	t.Parallel()

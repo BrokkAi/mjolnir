@@ -574,6 +574,9 @@ func TestReleaseUpgradeWaitsForInstallationLockBeforeSweepingOrReplacingFiles(t 
 	executable := fakeUpdateExecutable(t, filepath.Join(root, windowsBinName))
 	worker := fakeUpdateExecutable(t, filepath.Join(root, "mj-worker-x86_64-unknown-linux-musl"))
 	aside := fakeUpdateExecutable(t, filepath.Join(root, ".mj-replaced-mj-worker-old"))
+	// The owner's, as far as the waiting update can know.
+	staging := filepath.Join(root, ".mj-self-update-owner")
+	requireNoError(t, os.Mkdir(staging, 0o700))
 	lockPath := filepath.Join(root, ".mj-self-update.lock")
 	owner, err := core.AcquireFileLockBlocking(lockPath)
 	requireNoError(t, err)
@@ -599,6 +602,7 @@ func TestReleaseUpgradeWaitsForInstallationLockBeforeSweepingOrReplacingFiles(t 
 	oldExecutable, oldExecutableErr := os.ReadFile(executable)
 	oldWorker, oldWorkerErr := os.ReadFile(worker)
 	oldAside, oldAsideErr := os.ReadFile(aside)
+	_, stagingErr := os.Stat(staging)
 	requireNoError(t, owner.Release())
 	var result error
 	if !premature {
@@ -615,6 +619,7 @@ func TestReleaseUpgradeWaitsForInstallationLockBeforeSweepingOrReplacingFiles(t 
 	requireNoError(t, oldExecutableErr)
 	requireNoError(t, oldWorkerErr)
 	requireNoError(t, oldAsideErr)
+	requireNoError(t, stagingErr)
 	for name, got := range map[string][]byte{"controller": oldExecutable, "worker": oldWorker, "aside": oldAside} {
 		if string(got) != "test executable" {
 			t.Fatalf("the %s changed while the lock was held: %q", name, got)
@@ -624,8 +629,40 @@ func TestReleaseUpgradeWaitsForInstallationLockBeforeSweepingOrReplacingFiles(t 
 	requireFileText(t, executable, "new controller")
 	requireFileText(t, worker, "new worker")
 	requirePathAbsent(t, aside)
+	requirePathAbsent(t, staging)
 	if metadata, err := os.Stat(lockPath); err != nil || !metadata.Mode().IsRegular() {
 		t.Fatalf("the lock file is gone: %v", err)
+	}
+}
+
+// #2456: a killed update left its unpacked release beside mj for good.
+func TestReleaseUpgradeRemovesWhatAKilledUpdateUnpacked(t *testing.T) {
+	root, outside := t.TempDir(), t.TempDir()
+	executable := fakeUpdateExecutable(t, filepath.Join(root, "mj"))
+	aside := fakeUpdateExecutable(t, filepath.Join(root, ".mj-replaced-mj-worker-old"))
+	kept := fakeUpdateExecutable(t, filepath.Join(outside, "mj"))
+	stale := filepath.Join(root, ".mj-self-update-123")
+	requireNoError(t, os.Mkdir(stale, 0o700))
+	fakeUpdateExecutable(t, filepath.Join(stale, "mj-worker"))
+	link := filepath.Join(root, ".mj-self-update-link")
+	if runtime.GOOS != "windows" {
+		requireNoError(t, os.Symlink(outside, link))
+		requireNoError(t, os.Symlink(outside, filepath.Join(stale, "link")))
+	}
+
+	// It goes even when this update fails, unlike a file an update could not
+	// put back.
+	archive := releaseTar(t, []releaseEntry{{"mj-worker", []byte("new worker")}})
+	if _, err := installReleaseArchive(t.Context(), executable, "release.tar.gz", archive); err == nil {
+		t.Fatal("a release without mj was installed")
+	}
+	requirePathAbsent(t, stale)
+	requireFileText(t, aside, "test executable")
+	requireFileText(t, kept, "test executable")
+	if runtime.GOOS != "windows" {
+		if metadata, err := os.Lstat(link); err != nil || metadata.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("a symbolic link was swept: %v", err)
+		}
 	}
 }
 
@@ -635,7 +672,7 @@ func TestRenameAsideRestoresTheOldFileAfterFailedPromotion(t *testing.T) {
 	staged := filepath.Join(root, "missing-stage")
 	requireNoError(t, os.WriteFile(executable, []byte("old executable"), 0o666))
 
-	err := replaceInstalledFileRenameAside(staged, executable, os.Rename)
+	_, err := replaceInstalledFileRenameAside(staged, executable, os.Rename)
 	if err == nil {
 		t.Fatal("a missing staged binary was promoted")
 	}
@@ -648,10 +685,119 @@ func TestRenameAsideRestoresTheOldFileAfterFailedPromotion(t *testing.T) {
 	}
 
 	requireNoError(t, os.WriteFile(staged, []byte("new executable"), 0o666))
-	requireNoError(t, replaceInstalledFileRenameAside(staged, executable, os.Rename))
+	aside, err := replaceInstalledFileRenameAside(staged, executable, os.Rename)
+	requireNoError(t, err)
 	requireFileText(t, executable, "new executable")
-	if got := directoryEntryCount(t, root); got != 1 {
-		t.Fatalf("directory entries = %d, want 1", got)
+	requireFileText(t, aside, "old executable")
+}
+
+// Hard-won: #2389: an update that failed part way left new workers beside the old mj.
+func TestReleaseUpgradeThatCannotReplaceEveryFileRestoresThemAll(t *testing.T) {
+	names := []string{"mj-voice-worker", "mj-worker", "mj-worker-x86_64-unknown-linux-musl", "mj"}
+	var entries []releaseEntry
+	for _, name := range names {
+		entries = append(entries, releaseEntry{"release/" + name, []byte("new " + name)})
+	}
+	archive := releaseTar(t, entries)
+	for _, refused := range []string{"mj-worker-x86_64-unknown-linux-musl", "mj"} {
+		t.Run(refused, func(t *testing.T) {
+			root := t.TempDir()
+			// This install has no voice helper: the release adds it.
+			for _, name := range names[1:] {
+				path := filepath.Join(root, name)
+				if name == refused {
+					// No system replaces a directory with a file.
+					requireNoError(t, os.Mkdir(path, 0o777))
+					continue
+				}
+				requireNoError(t, os.WriteFile(path, []byte("old "+name), 0o666))
+			}
+			if _, err := installReleaseArchive(t.Context(), filepath.Join(root, "mj"), "release.tar.gz", archive); err == nil {
+				t.Fatal("a directory was replaced")
+			}
+			for _, name := range names[1:] {
+				if name != refused {
+					requireFileText(t, filepath.Join(root, name), "old "+name)
+				}
+			}
+			requireDirectory(t, filepath.Join(root, refused))
+			// The three that were there and the lock file.
+			if got := directoryEntryCount(t, root); got != 4 {
+				t.Fatalf("directory entries = %d, want 4", got)
+			}
+		})
+	}
+}
+
+func TestReleaseUpgradeNamesTheFilesItCannotRestoreAndRestoresTheRest(t *testing.T) {
+	root, staging := t.TempDir(), t.TempDir()
+	var files []stagedFile
+	for _, name := range []string{"mj-voice-worker", "mj-worker", "mj"} {
+		file := stagedFile{staged: filepath.Join(staging, name), target: filepath.Join(root, name)}
+		requireNoError(t, os.WriteFile(file.staged, []byte("new"), 0o666))
+		requireNoError(t, os.WriteFile(file.target, []byte("old"), 0o666))
+		files = append(files, file)
+	}
+	voice, worker, controller := files[0].target, files[1].target, files[2].target
+	full := errors.New("the disk is full")
+	workerMoves := 0
+	err := replaceInstalledFiles(t.Context(), files, func(from, to string) error {
+		if to == worker {
+			// The first is the update, the second puts the old one back.
+			if workerMoves++; workerMoves == 2 {
+				return errors.New("restore refused")
+			}
+		}
+		if to == controller && from == files[2].staged {
+			return full
+		}
+		return os.Rename(from, to)
+	})
+	if !errors.Is(err, full) {
+		t.Fatalf("error = %v, want the first failure", err)
+	}
+	for _, want := range []string{"could not restore " + worker + ": ", "restore refused", "run `mj update` again"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %q, want %q in it", err, want)
+		}
+	}
+	if strings.Contains(err.Error(), voice) {
+		t.Errorf("error = %q, which names a file that was restored", err)
+	}
+	requireFileText(t, voice, "old")
+	requireFileText(t, controller, "old")
+	requireOldWorkerKept := func() {
+		t.Helper()
+		kept, globErr := filepath.Glob(filepath.Join(root, replacedPrefix+"mj-worker-*"))
+		requireNoError(t, globErr)
+		if !slices.ContainsFunc(kept, func(path string) bool {
+			contents, readErr := os.ReadFile(path)
+			return readErr == nil && string(contents) == "old"
+		}) {
+			t.Fatalf("the old worker is gone; kept %v", kept)
+		}
+	}
+	requireOldWorkerKept()
+
+	// Updating again and failing again must not remove the only copy of it.
+	refused := filepath.Join(root, "mj-worker-x86_64-unknown-linux-musl")
+	requireNoError(t, os.Mkdir(refused, 0o777))
+	archive := releaseTar(t, []releaseEntry{
+		{"mj", []byte("new")}, {"mj-worker", []byte("new")}, {filepath.Base(refused), []byte("new")},
+	})
+	if _, err := installReleaseArchive(t.Context(), controller, "release.tar.gz", archive); err == nil {
+		t.Fatal("a directory was replaced")
+	}
+	requireOldWorkerKept()
+
+	// An update that succeeds removes it.
+	requireNoError(t, os.Remove(refused))
+	_, err = installReleaseArchive(t.Context(), controller, "release.tar.gz", archive)
+	requireNoError(t, err)
+	leftovers, err := filepath.Glob(filepath.Join(root, replacedPrefix+"*"))
+	requireNoError(t, err)
+	if len(leftovers) != 0 {
+		t.Fatalf("leftovers after a successful update: %v", leftovers)
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -449,6 +450,8 @@ func TestRepairReleasesSettledFailedHoldButKeepsUnsettledStartedHold(t *testing.
 	if !stagedIsolated(t) {
 		return
 	}
+	// A collected connection ends its proxy too, which would hide a leak.
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
 	installIsolatedWriter(t)
 	for _, scenario := range []struct{ settled, legacyRestart bool }{
 		{true, false}, {false, false}, {true, true}, {false, true},
@@ -491,6 +494,7 @@ func TestRepairReleasesSettledFailedHoldButKeepsUnsettledStartedHold(t *testing.
 				_, err := fixture.Controller.repairExistingEnvironment(ctx, core.LatchRelaySession, retainedWorkerLive{}, false, stagedMoveExecutor(), nil, LifecycleWorker{})
 				requireNoError(t, err)
 			}
+			requireRelayProxiesEnded(t)
 			hold := tbRelayHold(t, relayRoot)
 			if (hold == nil) != scenario.settled {
 				t.Fatalf("settled=%v legacy_restart=%v: hold = %+v", scenario.settled, scenario.legacyRestart, hold)

@@ -403,7 +403,7 @@ func TestViewerSuspendDispatchesInterruptAndDiscardAll(t *testing.T) {
 		`{"action":"suspend","session_id":"session-1","interrupt":true,"discard_untracked":"Any"}`)
 	action := receiveAction(t, app.actions)
 	suspend, ok := action.Action.(ControllerActionSuspend)
-	if !ok || !suspend.Interrupt || suspend.DiscardUntracked.Kind != core.ConsentAny {
+	if !ok || !suspend.Interrupt || !bool(suspend.DiscardUntracked) {
 		t.Fatalf("action = %#v, want an interrupting suspend that discards everything", action.Action)
 	}
 	action.Reply.Send(AcceptedOutcome())

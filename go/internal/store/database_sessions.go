@@ -2056,7 +2056,8 @@ func recordAdoptionFailureIfCurrentTo(path string, expected *core.SessionRecord,
 // FailUnreadySession applies either a live preparation failure or a dead
 // worker's startup failure only to the lifecycle state and revision that the
 // caller observed. It returns nil when the record moved on, or when an
-// unfinished create or the Move of a parked session owns it.
+// unfinished create, the session's own committed container upgrade or the Move
+// of a parked session owns it.
 func FailUnreadySession(sessionID string, cause string, observedState core.SessionState, observedUpdatedAt string) (*core.SessionRecord, error) {
 	return submitDatabaseWrite("fail_unready_session", func(connection *Connection) (*core.SessionRecord, error) {
 		tx, err := connection.BeginWith(TransactionImmediate)
@@ -2077,6 +2078,12 @@ func FailUnreadySession(sessionID string, cause string, observedState core.Sessi
 			if creating, err := hasCreateIntentWith(tx, sessionID); err != nil || creating {
 				return nil, err
 			}
+		}
+		// So does the session's own committed container upgrade, even after it
+		// failed. A pending one has not replaced this worker yet, and an upgrade
+		// of a session that shares the environment never starts this worker.
+		if intent, err := loadSessionRestartWith(tx, sessionID); err != nil || intent.IsCommittedContainerUpgrade() {
+			return nil, err
 		}
 		// So does the Move that is starting a parked session: a failed start
 		// returns the session to its source.
@@ -3236,10 +3243,13 @@ func MarkParkedTargetMissingIfCurrent(sessionID, detail, updatedAt, observedUpda
 	return submitTargetMissing("mark_parked_target_missing", sessionID, detail, updatedAt, &observedUpdatedAt, core.SessionStateParked, core.SessionFailureTargetMissing)
 }
 
-// MarkRemovedHostSessionMissingIfCurrent also retires parked sessions. Only
-// the removed-host watcher calls this, under the configuration lock.
+// MarkRemovedHostSessionMissingIfCurrent retires a session whose host left the
+// configuration, as core.RemovedHostOutcome decides. Only the removed-host
+// watcher calls this, under the configuration lock.
 func MarkRemovedHostSessionMissingIfCurrent(sessionID, detail, updatedAt, observedUpdatedAt string) (core.SessionState, bool, error) {
-	return submitTargetMissing("mark_removed_host_session_missing", sessionID, detail, updatedAt, &observedUpdatedAt, core.SessionStateParked, core.SessionFailureHostRemoved)
+	return submitMarkedTarget("mark_removed_host_session_missing", func(connection *Connection) (core.SessionState, bool, error) {
+		return markSessionMissingWith(connection, sessionID, detail, updatedAt, &observedUpdatedAt, core.SessionFailureHostRemoved, core.RemovedHostOutcome)
+	})
 }
 
 // MarkResumeTargetMissingIfCurrent also permits reconfirming an Error
@@ -3253,18 +3263,39 @@ func MarkResumeTargetMissingIfCurrent(session *core.SessionRecord, detail, updat
 }
 
 func submitTargetMissing(label, sessionID, detail, updatedAt string, observedUpdatedAt *string, extraState core.SessionState, kind core.SessionFailureKind) (core.SessionState, bool, error) {
+	return submitMarkedTarget(label, func(connection *Connection) (core.SessionState, bool, error) {
+		return markSessionTargetMissingWith(connection, sessionID, detail, updatedAt, observedUpdatedAt, extraState, kind)
+	})
+}
+
+func submitMarkedTarget(label string, mark func(*Connection) (core.SessionState, bool, error)) (core.SessionState, bool, error) {
 	type marked struct {
 		state core.SessionState
 		ok    bool
 	}
 	result, err := submitDatabaseWrite(label, func(connection *Connection) (marked, error) {
-		state, ok, err := markSessionTargetMissingWith(connection, sessionID, detail, updatedAt, observedUpdatedAt, extraState, kind)
+		state, ok, err := mark(connection)
 		return marked{state, ok}, err
 	})
 	return result.state, result.ok, err
 }
 
+// markSessionTargetMissingWith records a target that was looked for and not
+// found. Only explicit resume and a wake admit an extra state.
 func markSessionTargetMissingWith(connection *Connection, sessionID, detail, updatedAt string, observedUpdatedAt *string, extraState core.SessionState, kind core.SessionFailureKind) (core.SessionState, bool, error) {
+	return markSessionMissingWith(connection, sessionID, detail, updatedAt, observedUpdatedAt, kind,
+		func(state core.SessionState, isSubagent, hasRecoveryCopy bool) (core.SessionState, bool) {
+			switch {
+			case state != core.SessionStateRunning && state != core.SessionStateDisconnected && state != extraState:
+				return "", false
+			case hasRecoveryCopy && (state != core.SessionStateParked || !isSubagent):
+				return core.SessionStateError, true
+			}
+			return core.SessionStateLost, true
+		})
+}
+
+func markSessionMissingWith(connection *Connection, sessionID, detail, updatedAt string, observedUpdatedAt *string, kind core.SessionFailureKind, outcome func(state core.SessionState, isSubagent, hasRecoveryCopy bool) (core.SessionState, bool)) (core.SessionState, bool, error) {
 	tx, err := connection.BeginWith(TransactionImmediate)
 	if err != nil {
 		return "", false, err
@@ -3278,57 +3309,70 @@ func markSessionTargetMissingWith(connection *Connection, sessionID, detail, upd
 		return "", false, nil
 	}
 	// BEGIN IMMEDIATE holds the writer through the eligibility check and
-	// transition. Only explicit resume, a wake and host removal admit an extra
-	// state.
-	var previous string
+	// transition.
+	var stored string
 	var previousError *string
 	found, err := valuesOptional(tx.QueryRow(`SELECT state, last_error FROM sessions
-		WHERE session_id=?1 AND (?2 IS NULL OR updated_at=?2)
-		AND state IN ('running', 'disconnected', ?3)`, sessionID, observedUpdatedAt, extraState.AsStr()).Scan(&previous, &previousError))
+		WHERE session_id=?1 AND (?2 IS NULL OR updated_at=?2)`, sessionID, observedUpdatedAt).Scan(&stored, &previousError))
 	if err != nil || !found {
 		return "", false, err
 	}
-	parkedSubagent := false
-	if storedSessionState(previous) == core.SessionStateParked {
+	previous := storedSessionState(stored)
+	relation, err := loadSubagentWith(tx, sessionID)
+	if err != nil {
+		return "", false, err
+	}
+	hasCheckpoint, err := hasCheckpointWith(tx, sessionID)
+	if err != nil {
+		return "", false, err
+	}
+	state, admitted := outcome(previous, relation != nil, hasCheckpoint)
+	if !admitted {
+		return "", false, nil
+	}
+	if previous == core.SessionStateParked || previous == core.SessionStateError {
 		move, err := loadMoveOperationWith(tx, sessionID)
 		if err != nil || (move != nil && !move.IsResolved()) {
 			return "", false, err
 		}
-		if parkedSubagent, err = isSubagentWith(tx, sessionID); err != nil {
-			return "", false, err
-		}
 	}
-	state := core.SessionStateLost
-	if !parkedSubagent {
-		if hasCheckpoint, err := hasCheckpointWith(tx, sessionID); err != nil {
-			return "", false, err
-		} else if hasCheckpoint {
-			state = core.SessionStateError
-		}
+	// A parked child already reported its finish. An Error child did when its
+	// report names this failure.
+	parentWasTold := relation != nil && (previous == core.SessionStateParked ||
+		(previous == core.SessionStateError && toldOfError(relation.ReportedFinish, previousError)))
+	recorded := detail
+	if kind == core.SessionFailureHostRemoved && previousError != nil && *previousError != detail &&
+		(previous == core.SessionStateError || previous == core.SessionStateStartupCleanup) {
+		// The removal explains why nothing more will be tried. It is not why
+		// the session failed.
+		recorded = *previousError + "\n" + detail
 	}
 	if err := updateOneSession(tx, sessionID, "UPDATE sessions SET state=?2, last_error=?3, updated_at=?4 WHERE session_id=?1",
-		sessionID, state.AsStr(), detail, updatedAt); err != nil {
+		sessionID, state.AsStr(), recorded, updatedAt); err != nil {
 		return "", false, err
 	}
 	if state == core.SessionStateLost {
 		record := core.SessionRecord{ID: sessionID}
-		record.SetLastFailure(kind, detail)
+		record.SetLastFailure(kind, recorded)
 		if err := saveFailureFact(tx, &record); err != nil {
 			return "", false, err
 		}
 	}
+	if err := settleCreateIntentForState(tx, sessionID, state); err != nil {
+		return "", false, err
+	}
 	if err := settleRecipientKeep(tx, sessionID); err != nil {
 		return "", false, err
 	}
-	if parkedSubagent {
-		if err := suppressParkedHostLossWith(tx, sessionID, detail); err != nil {
+	if parentWasTold && state == core.SessionStateLost {
+		if err := suppressToldHostLossWith(tx, sessionID, recorded); err != nil {
 			return "", false, err
 		}
 	}
-	if previousError == nil || *previousError != detail {
+	if previousError == nil || *previousError != recorded {
 		if err := insertAPIEvent(tx, sessionID, time.Now().UnixMilli(), core.ApiEventDataSessionFault{
 			Reason:  core.OutcomeReasonRuntimeUnavailable,
-			Message: detail,
+			Message: recorded,
 		}); err != nil {
 			return "", false, err
 		}
@@ -3339,9 +3383,16 @@ func markSessionTargetMissingWith(connection *Connection, sessionID, detail, upd
 	return state, true, nil
 }
 
-// A parked child already reported its finish. Dismiss the loss using the
+// toldOfError reports whether a child's stored report is the one for the
+// failure its Error record shows.
+func toldOfError(reported *core.SubagentFinishIdentity, failure *string) bool {
+	return reported != nil && reported.Kind == core.SubagentFinishIdentityTerminal && reported.State == "error" &&
+		committedOptionalEqual(reported.Detail, failure)
+}
+
+// The parent was already told that this child ended. Dismiss the loss using the
 // generation assigned by the state-change trigger, before publication.
-func suppressParkedHostLossWith(tx *Transaction, id, detail string) error {
+func suppressToldHostLossWith(tx *Transaction, id, detail string) error {
 	if err := updateOneSession(tx, id, "UPDATE subagent_sessions SET parked_host_loss_suppressed=1 WHERE child_session_id=?1", id); err != nil {
 		return err
 	}
