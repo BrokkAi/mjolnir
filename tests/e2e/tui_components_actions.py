@@ -92,6 +92,25 @@ def absent(tmux, marker):
     tmux.wait_until(lambda: marker not in tmux.capture(), f"{marker!r} dialog dismissed")
 
 
+def open_current(tmux, open_dialog, close, shown, description):
+    """Open a dialog that shows what the daemon has already saved.
+
+    A dialog keeps the values the dashboard knew when it opened, and the
+    dashboard hears of a change after the daemon saves it. Reopen the dialog
+    until it shows the saved values.
+    """
+    deadline = time.monotonic() + 30 * TIMEOUT_SCALE
+    while True:
+        open_dialog()
+        try:
+            tmux.wait_until(shown, description, timeout=2)
+            return
+        except ScenarioFailure:
+            if time.monotonic() >= deadline:
+                raise
+        close()
+
+
 def command(tmux, query, dialog):
     tmux.send_prefix(":")
     tmux.wait_for("Commands")
@@ -185,7 +204,15 @@ def save_review_settings(lab, tmux, evidence):
         "Add a reviewer and click Save",
         "settings close and review runs before push",
     )
-    open_review_settings(tmux)
+
+    def close():
+        click(tmux, "  Cancel  ")
+        absent(tmux, "× Settings")
+
+    open_current(
+        tmux, lambda: open_review_settings(tmux), close,
+        lambda: "Remove" in tmux.capture(), "review settings list the saved reviewer",
+    )
     for _ in lab.snapshot()["review_config"]["reviewers"]:
         click(tmux, "Remove")
     click(tmux, "Save Settings")
@@ -194,26 +221,20 @@ def save_review_settings(lab, tmux, evidence):
 
 
 def open_target_actions(tmux, target):
-    """Open Target actions with the fixture target listed.
-
-    The dialog lists the targets the dashboard knew when it opened. The
-    dashboard can announce a rename before it receives the new target list, so
-    reopen the dialog until the target is there.
-    """
     from tui_components_tmux import locate_text
     # A host row groups runtimes. Select the fixture runtime in the dialog.
     row = f"{target:<24} local bare"
-    deadline = time.monotonic() + 30 * TIMEOUT_SCALE
-    while True:
+
+    def open_dialog():
         tmux.mouse_click(*locate_text(tmux.capture(), "localhost", last=True))
         tmux.send_key("Enter")
-        if row in tmux.wait_for("Target actions"):
-            break
-        if time.monotonic() >= deadline:
-            raise ScenarioFailure(f"Target actions never listed {target!r}:\n{tmux.capture()}")
+        tmux.wait_for("Target actions")
+
+    def close():
         tmux.send_key("Escape")
         absent(tmux, "Target actions")
-        time.sleep(0.5)
+
+    open_current(tmux, open_dialog, close, lambda: row in tmux.capture(), f"Target actions lists {target}")
     click(tmux, row)
 
 
@@ -300,11 +321,17 @@ def save_container_settings(lab, tmux, evidence):
             allocation(json.loads(row[0])) for row in rows if row[0]
         )
     tmux.wait_until(persisted, "container settings persisted")
-    command(tmux, "container settings", "Edit container")
-    tmux.wait_until(editor_shows, f"reopened container editor shows {cpus} CPUs and {memory_gib} GiB")
+
+    def close():
+        click(tmux, "  Cancel  ")
+        absent(tmux, "Edit container")
+
+    open_current(
+        tmux, lambda: command(tmux, "container settings", "Edit container"), close,
+        editor_shows, f"reopened container editor shows {cpus} CPUs and {memory_gib} GiB",
+    )
     record(tmux, evidence, "container-save-reopen", f"Save {cpus} CPUs / {memory_gib} GiB; reopen settings", "Save closes the editor and reopening loads the stored settings")
-    click(tmux, "  Cancel  ")
-    absent(tmux, "Edit container")
+    close()
 
 
 def stop_and_resume(lab, tmux, evidence, session_id, dialogs_only=False):
