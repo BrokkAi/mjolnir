@@ -2653,20 +2653,15 @@ func checkoutHasUncommittedChanges(executor core.CommandExecutor, target core.Ma
 	}
 	for _, gitlink := range gitlinks {
 		submodule := core.Join(checkout, gitlink)
-		// A sparse checkout leaves the directory out.
-		exists, err := targets.PathExistsOnManagedTarget(executor, target, submodule)
-		if err != nil {
-			return false, err
+		if ssh := targets.ManagedTargetSSH(target); ssh != nil {
+			submodule = core.JoinForSSH(ssh.Os, checkout, gitlink)
 		}
-		if !exists {
-			continue
-		}
-		names, err := targets.ListDirectoryOnManagedTarget(executor, target, submodule, "list files in "+submodule)
+		names, err := targets.ListPathOnManagedTarget(executor, target, submodule, "list files in "+submodule)
 		if err != nil {
 			return false, err
 		}
 		if len(names) == 0 {
-			// Never checked out, so there is no work in it.
+			// Never checked out, or left out by a sparse checkout.
 			continue
 		}
 		if !slices.Contains(names, ".git") {

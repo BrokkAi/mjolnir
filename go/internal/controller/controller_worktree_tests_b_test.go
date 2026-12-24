@@ -604,6 +604,14 @@ func hiddenNestedSubmoduleWorkIsNotClean(t *testing.T, target core.ManagedWorktr
 	requireNoError(t, os.Remove(filepath.Join(checked, "new.txt")))
 	expect(false, "that file removed")
 	store.TestGit(outerCheckout, []string{"sparse-checkout", "disable"})
+	// In a sparse checkout, Git would notice the file below.
+	requireNoError(t, os.Remove(checked))
+	store.TestGit(outerCheckout, []string{"update-index", "--skip-worktree", "in ner"})
+	requireNoError(t, os.WriteFile(checked, []byte("unsaved\n"), 0o666))
+	expect(true, "a file in place of the nested submodule that was left out")
+	requireNoError(t, os.Remove(checked))
+	store.TestGit(outerCheckout, []string{"update-index", "--no-skip-worktree", "in ner"})
+	requireNoError(t, os.Mkdir(checked, 0o777))
 	requireNoError(t, os.WriteFile(filepath.Join(checked, "new.txt"), []byte("unsaved\n"), 0o666))
 	expect(true, "a file where the nested submodule is not checked out")
 	requireNoError(t, os.Remove(filepath.Join(checked, "new.txt")))
@@ -618,6 +626,27 @@ func hiddenNestedSubmoduleWorkIsNotClean(t *testing.T, target core.ManagedWorktr
 	requireNoError(t, os.Mkdir(filepath.Join(checked, ".git"), 0o777))
 	if dirty, err := managedWorktreeCheckoutIsDirty(core.ProcessExecutor{}, &worktree); err == nil {
 		t.Fatalf("a nested submodule with a damaged Git directory: dirty = %t, want an error", dirty)
+	}
+}
+
+// A backslash is part of a name on a POSIX host, whatever machine asks (#2410).
+func TestNestedSubmoduleNamesOnAnSSHHostKeepTheirBackslashes(t *testing.T) {
+	oid := strings.Repeat("a", 40)
+	var listed []string
+	executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		line := command.Args[len(command.Args)-1]
+		switch {
+		case strings.Contains(line, "ls-files"):
+			return core.CommandOutput{Stdout: []byte("160000 " + oid + " 0\ta/b\x00160000 " + oid + " 0\ta\\b\x00")}, nil
+		case strings.Contains(line, "mj-list-path"):
+			listed = append(listed, line)
+		}
+		return core.CommandOutput{}, nil
+	}}
+	dirty, err := checkoutHasUncommittedChanges(executor, SSHWorktreeTarget(), "/srv/checkout")
+	requireNoError(t, err)
+	if dirty || len(listed) != 2 || !strings.Contains(listed[0], "/srv/checkout/a/b") || !strings.Contains(listed[1], `/srv/checkout/a\b`) {
+		t.Fatalf("dirty = %t, listed %q", dirty, listed)
 	}
 }
 

@@ -149,18 +149,25 @@ func inspectCheckout(runner GitCommandRunner, checkout string, prefix string, in
 	return nil
 }
 
-// gitlinks are the gitlink paths in the checkout's index.
+// gitlinks are the gitlink paths in the checkout's index, sorted and
+// deduplicated as a Rust BTreeSet<PathBuf>. A conflicted gitlink has one
+// entry per stage, so the paths are collected as a set.
 func gitlinks(runner GitCommandRunner, checkout string) ([]string, error) {
 	listed, err := submoduleGit(runner, checkout, []string{"ls-files", "--stage", "-z"})
 	if err != nil {
 		return nil, err
 	}
-	return GitlinkPaths(listed)
+	links, err := GitlinkPaths(listed)
+	if err != nil {
+		return nil, err
+	}
+	slices.SortStableFunc(links, checkpointPathCompare)
+	return slices.CompactFunc(links, checkpointPathEqual), nil
 }
 
 // GitlinkPaths are the gitlink paths in the output of `git ls-files --stage
-// -z`, sorted and deduplicated as a Rust BTreeSet<PathBuf>. A conflicted
-// gitlink has one entry per stage, so the paths are collected as a set.
+// -z`, as Git wrote them: one for each stage of a conflicted gitlink. They can
+// come from another machine, whose rules for paths are not this one's.
 func GitlinkPaths(listed []byte) ([]string, error) {
 	var links []string
 	for _, entry := range bytes.Split(listed, []byte{0}) {
@@ -180,8 +187,7 @@ func GitlinkPaths(listed []byte) ([]string, error) {
 			links = append(links, path)
 		}
 	}
-	slices.SortStableFunc(links, checkpointPathCompare)
-	return slices.CompactFunc(links, checkpointPathEqual), nil
+	return links, nil
 }
 
 // untrackedPathsWithSubmodules lists names for a retained checkout without
