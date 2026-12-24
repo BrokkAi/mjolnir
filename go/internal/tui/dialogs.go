@@ -1839,10 +1839,14 @@ func (d *DashboardState) handleConfirmationEvent(event tea.Msg, dialog ConfirmDi
 				}
 			}
 		}
-		if focused {
+		// The list takes the keys that would scroll the text, but the buttons'
+		// letters work wherever the focus is.
+		if press, ok := event.(tea.KeyPressMsg); focused && (!ok || !chat.IsCharKeyCode(chat.KeyPressCode(press))) {
 			return d.handleConfirmationControls(dialog, event)
 		}
 	}
+	// Every button has a letter, derived from its label by
+	// confirmationAccelerators, so a confirmation never needs Tab.
 	if press, ok := event.(tea.KeyPressMsg); ok {
 		letter, modifiers := chat.NormalizeKey(chat.KeyPressCode(press), press.Mod)
 		if modifiers&(tea.ModCtrl|tea.ModAlt) == 0 && chat.IsCharKeyCode(letter) {
