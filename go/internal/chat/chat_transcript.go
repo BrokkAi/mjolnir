@@ -60,9 +60,12 @@ type EntryVisual struct {
 type CachedEntry struct {
 	lines      []Line
 	disclosure *RowTrack
-	// tools is where a collapsed run's rows name each of its tools, in row
-	// order.
-	tools []summaryToolRange
+	// summaryStart is the row where a collapsed run's tool summary starts.
+	summaryStart int
+	// tools is where those rows name each tool, in row order. Only a view
+	// that can be clicked works it out, on its first draw of these rows.
+	tools      []summaryToolRange
+	toolsKnown bool
 }
 
 // summaryToolRange is the cells of one row of a collapsed run that open the
@@ -932,12 +935,12 @@ func prepareRenderCache(entries *client.EntryList, cache *TranscriptRenderCache,
 
 // collapsedStreakLines renders one collapsed streak in the requested fixed
 // order: newest thought, then one synthetic tool summary.
-func collapsedStreakLines(members []core.ChatEntry, width int, mode client.TranscriptRenderMode) *CachedEntry {
+func collapsedStreakLines(streak []core.ChatEntry, width int, mode client.TranscriptRenderMode) *CachedEntry {
 	cached := &CachedEntry{}
-	for _, entry := range client.CollapsedStreakEntries(members) {
+	for _, entry := range streak {
 		rows := renderTranscriptEntry(&entry, width, mode)
 		if entry.Role == core.ChatRoleTool {
-			cached.tools = summaryToolRanges(members, rows, len(cached.lines), width)
+			cached.summaryStart = len(cached.lines)
 		}
 		cached.lines = append(cached.lines, rows...)
 	}
@@ -979,7 +982,7 @@ func drawEntry(entries *client.EntryList, cache *TranscriptRenderCache, index in
 	case client.EntryCollapseExpanded:
 		rows = renderTranscriptEntryExpanded(detailEntry, width)
 	case client.EntryCollapseSummary:
-		return collapsedStreakLines(entries.Range(index, collapse.End), width, cache.mode)
+		return collapsedStreakLines(entries.CollapsedStreak(index, collapse.End), width, cache.mode)
 	}
 	if len(rows) > 0 &&
 		(cache.mode == client.TranscriptRenderModeRaw || collapse.Kind == client.EntryCollapseExpanded) {
@@ -2069,6 +2072,10 @@ func (s *ChatState) rebuildTranscriptClickTargets(inner uv.Rectangle, top Anchor
 				(entry.Role == core.ChatRoleTool || entry.ToolDetailTrimmed):
 				addWholeToolRows(targets, inner, entryStart, skip, lines, entry.StartSeq)
 			case collapse.Kind == client.EntryCollapseSummary:
+				if !cached.toolsKnown {
+					cached.tools = summaryToolRanges(entries, index, collapse.End, lines[cached.summaryStart:], cached.summaryStart, cache.width)
+					cached.toolsKnown = true
+				}
 				first, _ := slices.BinarySearchFunc(cached.tools, skip, func(tool summaryToolRange, row int) int {
 					return cmp.Compare(tool.row, row)
 				})
@@ -2509,35 +2516,35 @@ type memberRange struct {
 
 // summaryToolRanges finds the tools of a collapsed run in rows, the summary
 // drawn for them, which starts at row firstRow of the run.
-func summaryToolRanges(members []core.ChatEntry, rows []Line, firstRow int, width int) []summaryToolRange {
-	var tools []*core.ChatEntry
-	for index := range members {
-		if client.IsCompletedTool(&members[index]) {
-			tools = append(tools, &members[index])
+func summaryToolRanges(entries *client.EntryList, start int, end int, rows []Line, firstRow int, width int) []summaryToolRange {
+	var tools []uint64
+	var summaries []string
+	for index := start; index < end; index++ {
+		entry := entries.At(index)
+		if !client.IsCompletedTool(&entry) {
+			continue
+		}
+		tools = append(tools, entry.StartSeq)
+		if entry.ToolSummary != nil {
+			summaries = append(summaries, *entry.ToolSummary)
+		} else {
+			summaries = append(summaries, entry.Text)
 		}
 	}
 	var ranges []summaryToolRange
 	if len(tools) == 1 {
 		for offset := range rows {
-			ranges = append(ranges, summaryToolRange{row: firstRow + offset, width: width, startSeq: tools[0].StartSeq})
+			ranges = append(ranges, summaryToolRange{row: firstRow + offset, width: width, startSeq: tools[0]})
 		}
 		return ranges
 	}
 
-	summaries := make([]string, len(tools))
-	for index, tool := range tools {
-		if tool.ToolSummary != nil {
-			summaries[index] = *tool.ToolSummary
-		} else {
-			summaries[index] = tool.Text
-		}
-	}
 	source := strings.Join(summaries, ", ")
 	memberRanges := make([]memberRange, 0, len(tools))
 	sourceOffset := 0
 	for index, tool := range tools {
 		end := sourceOffset + len(summaries[index])
-		memberRanges = append(memberRanges, memberRange{start: sourceOffset, end: end, startSeq: tool.StartSeq})
+		memberRanges = append(memberRanges, memberRange{start: sourceOffset, end: end, startSeq: tool})
 		sourceOffset = end + len(", ")
 	}
 

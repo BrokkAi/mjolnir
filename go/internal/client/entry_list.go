@@ -62,3 +62,9 @@ func (l *EntryList) Range(start, end int) []core.ChatEntry {
 func (l *EntryList) Collapse(mode TranscriptRenderMode, tools core.ToolOutput, expandedToolCalls map[uint64]struct{}) []EntryCollapse {
 	return EntryCollapseStates(l.entries, mode, tools, expandedToolCalls)
 }
+
+// CollapsedStreak is CollapsedStreakEntries for the entries from start up to
+// end.
+func (l *EntryList) CollapsedStreak(start, end int) []core.ChatEntry {
+	return CollapsedStreakEntries(l.entries[start:end])
+}

@@ -436,3 +436,49 @@ func TestACollapsedRunsWrappedAndUnmatchedRowsKeepLaterTargets(t *testing.T) {
 		"6: last",
 	)
 }
+
+// Finding a run's tools costs as much as the run is long, so only a view that
+// can be clicked may do it, and only once for the rows it drew.
+func TestOnlyAClickableViewFindsTheToolsOfACollapsedRun(t *testing.T) {
+	run := func(summary string) *client.EntryList {
+		list := client.NewEntryList(nil)
+		for index := range uint64(200) {
+			list.Append(completedTool(index+1, summary))
+		}
+		return list
+	}
+
+	preview := &TranscriptSnapshot{entries: run("a command")}
+	preview.RichTailScrolled(40, 10, 0, newTranscriptChat().toolDisplay)
+	if cached := preview.renderCache.entries[0]; cached == nil || cached.toolsKnown {
+		t.Fatalf("a preview drew its run as %+v, want rows without tools", cached)
+	}
+
+	chat := newTranscriptChat()
+	chat.entries = run("a command")
+	chat.entries.Append(core.ChatEntryPlain(201, core.ChatRoleAgent, strings.Repeat("done\n", 60)))
+	view := drawing{width: 40, theme: core.UiThemeLight, symbols: core.SymbolSetAscii}
+	view.draw(chat)
+	chat.scrollHistoryUp(70)
+	if cached := chat.renderCache.entries[0]; cached == nil || cached.toolsKnown {
+		t.Fatalf("scrolling drew the run as %+v, want rows without tools", cached)
+	}
+	view.draw(chat)
+	if len(chat.transcriptClickTargets) == 0 {
+		t.Fatal("the run on screen cannot be clicked")
+	}
+
+	// Markdown removes the marks, so no row of this run is found.
+	chat.entries = run("**a** `b`")
+	chat.setAnchor(TranscriptAnchorBottom{})
+	view.draw(chat)
+	if len(chat.transcriptClickTargets) != 0 {
+		t.Fatalf("found %v, so this proves nothing", chat.transcriptClickTargets)
+	}
+	frame := chat.transcriptLinkFrame
+	if allocations := testing.AllocsPerRun(10, func() {
+		chat.rebuildTranscriptClickTargets(frame.inner, frame.top, frame.visibleRows)
+	}); allocations != 0 {
+		t.Fatalf("an unchanged frame searched the run again: %v allocations", allocations)
+	}
+}

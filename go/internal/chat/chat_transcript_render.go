@@ -680,9 +680,7 @@ func renderDisclosureEntry(entry *core.ChatEntry, width int, expanded map[Transc
 	return rows, track, true
 }
 
-// entryBodyRows is the gutter-prefixed body rows of one entry, shared
-// between the full conversation view and the dashboard preview tail.
-// entryBodyRowsInner is the body rows, and with track what each row records,
+// entryBodyRowsInner is the gutter-prefixed body rows, and with track what each row records,
 // numbered from firstRow (Rust's Option<(&mut RowTrack, usize)>; firstRow is
 // unused when track is nil).
 func entryBodyRowsInner(entry *core.ChatEntry, width int, mode client.TranscriptRenderMode, expandedTool bool, track *RowTrack, firstRow int) []Line {
