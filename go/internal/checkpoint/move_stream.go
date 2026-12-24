@@ -522,7 +522,23 @@ func (w *countingWriter) Write(data []byte) (int, error) {
 func buildKeepTar(keep core.MoveKeep, writer io.Writer) (uint64, error) {
 	counting := &countingWriter{inner: writer}
 	builder := tar.NewWriter(counting)
-	if err := appendKeepDirRecursive(builder, keep, ""); err != nil {
+	refuse := func(_ string, err error) error { return err }
+	if err := walkCarriedKeep(keep, "", refuse, func(relative string, metadata fs.FileInfo, file *os.File) error {
+		if file != nil {
+			if err := appendKeepFile(builder, file, relative); err != nil {
+				return fmt.Errorf("append keep file %s: %w", relative, err)
+			}
+			return nil
+		}
+		header, err := keepTarHeader(metadata, relative, tar.TypeDir)
+		if err == nil {
+			err = builder.WriteHeader(header)
+		}
+		if err != nil {
+			return fmt.Errorf("append keep dir %s: %w", relative, err)
+		}
+		return nil
+	}); err != nil {
 		return 0, err
 	}
 	if err := builder.Close(); err != nil {
@@ -531,55 +547,65 @@ func buildKeepTar(keep core.MoveKeep, writer io.Writer) (uint64, error) {
 	return counting.bytes, nil
 }
 
-func appendKeepDirRecursive(builder *tar.Writer, keep core.MoveKeep, relative string) error {
-	current := gitJoin(keep.Directory(), relative)
-	entries, err := os.ReadDir(current)
-	if err != nil {
-		return fmt.Errorf("read keep directory %s: %w", current, err)
+// walkCarriedKeep calls carry for each entry below relative that a Move
+// copies, in name order: a directory without a file, then what it holds. It
+// calls refuse for each path that a Move cannot copy, and goes on to the next
+// one when refuse returns nil. The keep tar and the Move preview both use it,
+// so they agree on what can be copied.
+func walkCarriedKeep(keep core.MoveKeep, relative string, refuse func(relative string, err error) error, carry func(relative string, metadata fs.FileInfo, file *os.File) error) error {
+	current := keep.Directory()
+	if relative != "" {
+		current = gitJoin(current, relative)
 	}
-	// os.ReadDir sorts by file name, as the Rust code does.
+	entries, err := readKeepDirectory(current)
+	if err != nil {
+		return refuse(relative, fmt.Errorf("read keep directory %s: %w", current, err))
+	}
 	for _, entry := range entries {
 		entryPath := gitJoin(current, entry.Name())
-		entryRelative := entry.Name()
-		if relative != "" {
-			entryRelative = gitJoin(relative, entry.Name())
-		}
+		entryRelative := gitJoin(relative, entry.Name())
 		if keep.Skips(entryRelative) {
 			continue
 		}
 		metadata, err := os.Lstat(entryPath)
-		if err != nil {
-			return fmt.Errorf("lstat %s: %w", entryPath, err)
-		}
 		switch {
+		case err != nil:
+			err = refuse(entryRelative, fmt.Errorf("lstat %s: %w", entryPath, err))
 		case checkpointIsSymlink(metadata):
-			return fmt.Errorf("refusing symlink inside keep directory: %s", entryRelative)
+			err = refuse(entryRelative, fmt.Errorf("refusing symlink inside keep directory: %s", entryRelative))
 		case metadata.IsDir():
-			header, err := keepTarHeader(metadata, entryRelative, tar.TypeDir)
-			if err != nil {
-				return fmt.Errorf("append keep dir %s: %w", entryRelative, err)
-			}
-			if err := builder.WriteHeader(header); err != nil {
-				return fmt.Errorf("append keep dir %s: %w", entryRelative, err)
-			}
-			if err := appendKeepDirRecursive(builder, keep, entryRelative); err != nil {
-				return err
+			if err = carry(entryRelative, metadata, nil); err == nil {
+				err = walkCarriedKeep(keep, entryRelative, refuse, carry)
 			}
 		case metadata.Mode().IsRegular():
-			file, err := os.Open(entryPath)
-			if err != nil {
-				return fmt.Errorf("open keep file %s: %w", entryPath, err)
+			var file *os.File
+			if file, err = openUntrackedFile(entryPath); err != nil {
+				err = refuse(entryRelative, fmt.Errorf("open keep file %s: %w", entryPath, err))
+				break
 			}
-			err = appendKeepFile(builder, file, entryRelative)
+			err = carry(entryRelative, metadata, file)
 			file.Close() //nolint:errcheck // read-only handle
-			if err != nil {
-				return fmt.Errorf("append keep file %s: %w", entryRelative, err)
-			}
 		default:
-			return fmt.Errorf("refusing unsupported file type inside keep directory: %s", entryRelative)
+			err = refuse(entryRelative, fmt.Errorf("refusing unsupported file type inside keep directory: %s", entryRelative))
+		}
+		if err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// readKeepDirectory lists a directory by name. A running agent can put a pipe
+// in its place, which must not block the preview.
+func readKeepDirectory(path string) ([]fs.DirEntry, error) {
+	directory, err := openUntrackedFile(path)
+	if err != nil {
+		return nil, err
+	}
+	defer directory.Close() //nolint:errcheck // read-only handle
+	entries, err := directory.ReadDir(-1)
+	slices.SortFunc(entries, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+	return entries, err
 }
 
 // appendKeepFile appends an open regular file as the tar crate's

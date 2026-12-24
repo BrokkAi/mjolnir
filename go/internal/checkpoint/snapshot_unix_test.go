@@ -6,6 +6,7 @@ package checkpoint
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -309,6 +310,99 @@ func testMoveKeepSizesWithUnreadableFiles(t *testing.T) {
 		lock(path, 0)
 		if keep := scan("build", "open"); !slices.Equal(keep.IncompleteSkips, []string{"build", "open"}) {
 			t.Fatalf("%+v", keep)
+		}
+	}
+}
+
+// Hard-won: #2525: the preview did not name a path that ended the copy after
+// the source had stopped. Root reads and lists everything whatever the mode
+// bits say, so the cases that set modes need an ordinary user. The link and
+// pipe cases run for every user.
+func TestMovePreviewNamesEveryKeepPathTheCopyRefuses(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// modes change the fixture's permissions.
+		modes   map[string]os.FileMode
+		special bool
+		skip    []string
+		want    []string
+	}{
+		{name: "nothing in the way"},
+		{name: "unreadable directory", modes: map[string]os.FileMode{"parent": 0}, want: []string{"parent"}},
+		{name: "unreadable directory, excluded", modes: map[string]os.FileMode{"parent": 0}, skip: []string{"parent"}},
+		{name: "exclusion inside a directory that cannot be listed", modes: map[string]os.FileMode{"parent": 0o111}, skip: []string{"parent/cache"}, want: []string{"parent"}},
+		{name: "unreadable file", modes: map[string]os.FileMode{"parent/note": 0}, want: []string{"parent/note"}},
+		{name: "unreadable file, excluded", modes: map[string]os.FileMode{"parent/note": 0}, skip: []string{"parent/note"}},
+		{name: "unreadable keep directory", modes: map[string]os.FileMode{"": 0}, want: []string{""}},
+		{name: "link and pipe", special: true, want: []string{"parent/link", "pipe"}},
+		{name: "link and pipe, excluded", special: true, skip: []string{"parent/link", "pipe"}},
+		{name: "every kind", modes: map[string]os.FileMode{"parent/cache": 0, "parent/note": 0}, special: true, want: []string{"parent/cache", "parent/note", "parent/link", "pipe"}},
+	} {
+		if len(tc.modes) > 0 && os.Geteuid() == 0 {
+			continue
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			keep := filepath.Join(t.TempDir(), ".mj", "keep", "session")
+			snapMustDo(os.MkdirAll(filepath.Join(keep, "parent", "cache"), 0o755))
+			snapMustDo(os.WriteFile(filepath.Join(keep, "parent", "note"), []byte("x"), 0o600))
+			if tc.special {
+				snapMustDo(os.Symlink("note", filepath.Join(keep, "parent", "link")))
+				snapMustDo(syscall.Mkfifo(filepath.Join(keep, "pipe"), 0o600))
+			}
+			for path, mode := range tc.modes {
+				path = filepath.Join(keep, path)
+				snapMustDo(os.Chmod(path, mode))
+				t.Cleanup(func() { _ = os.Chmod(path, 0o755) })
+			}
+			spec := core.MoveKeepSpec{Directory: keep, Skipped: tc.skip}
+			preview := snapMust(SuspendPreflight(&core.WorkerSuspendPreflightSpec{SessionID: "session", MoveKeep: &spec}, fileGit{}))
+			var named []string
+			for _, blocker := range preview.Blockers {
+				if blocker.Kind != core.SuspendBlockerUncopyableKeepFiles || !strings.Contains(blocker.Remedy, "--skip") {
+					t.Fatalf("%+v", blocker)
+				}
+				for _, path := range blocker.Paths {
+					named = append(named, strings.TrimPrefix(strings.TrimPrefix(path, keep), "/"))
+				}
+			}
+			if !slices.Equal(named, tc.want) {
+				t.Fatalf("named %q, want %q", named, tc.want)
+			}
+			if _, err := buildKeepTar(*snapMust(spec.OnSource()), io.Discard); (err != nil) != (len(named) > 0) {
+				t.Fatalf("the preview named %q, but the copy returned %v", named, err)
+			}
+		})
+	}
+}
+
+// A suspend discards `.mj/keep/`, so only a Move is stopped by what cannot be
+// copied from it.
+func TestSuspendIsNotBlockedByKeepFilesAMoveCannotCopy(t *testing.T) {
+	t.Parallel()
+	root := newSnapRepo(t)
+	snapMustDo(os.WriteFile(filepath.Join(root.checkout, ".git", "info", "exclude"), []byte("/.mj/keep/\n"), 0o600))
+	keepRoot := filepath.Join(root.checkout, ".mj", "keep")
+	session := filepath.Join(keepRoot, "session")
+	snapMustDo(os.MkdirAll(session, 0o755))
+	snapMustDo(os.WriteFile(filepath.Join(session, "locked"), []byte("x"), 0))
+	snapMustDo(os.Symlink("locked", filepath.Join(session, "link")))
+	snapMustDo(syscall.Mkfifo(filepath.Join(session, "pipe"), 0o600))
+	for _, dryRun := range []bool{false, true} {
+		spec := core.WorkerSuspendPreflightSpec{
+			SessionID:    "session",
+			Repositories: []core.WorkerPreflightRepo{{ID: "workspace", Path: root.checkout, KeepDir: &keepRoot}},
+			DryRun:       dryRun,
+		}
+		suspend := snapMust(SuspendPreflight(&spec, fileGit{}))
+		if len(suspend.Blockers) != 0 || len(suspend.KeepDirs) != 1 || suspend.KeepDirs[0].SessionID != "session" {
+			t.Fatalf("dry run %v: %+v", dryRun, suspend)
+		}
+		spec.MoveKeep = &core.MoveKeepSpec{Directory: session}
+		move := snapMust(SuspendPreflight(&spec, fileGit{}))
+		if len(move.Blockers) == 0 || move.Blockers[0].Kind != core.SuspendBlockerUncopyableKeepFiles {
+			t.Fatalf("dry run %v: the Move was not blocked: %+v", dryRun, move)
 		}
 	}
 }

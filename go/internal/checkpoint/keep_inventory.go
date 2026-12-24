@@ -204,3 +204,41 @@ func (k *KeepInventory) scanDirectory(root, relative string, moved, dryRun bool,
 		}
 	}
 }
+
+// moveKeepBlockers names the paths a Move carries but cannot copy. The copy
+// runs after the source has stopped and ends at the first such path, so the
+// Move must not start.
+func moveKeepBlockers(keep core.MoveKeep) []core.SuspendBlocker {
+	exclude := "leave it out of the Move with `mj move --skip <path>` (Skip path on the web Move page), where <path> is relative to " + keep.Directory()
+	unreadable := core.SuspendBlocker{
+		Kind:   core.SuspendBlockerUncopyableKeepFiles,
+		Remedy: "make each path readable for the session's user, or " + exclude,
+	}
+	unsupported := core.SuspendBlocker{
+		Kind:   core.SuspendBlockerUncopyableKeepFiles,
+		Remedy: "a Move copies only regular files and directories; remove each link or special file, or " + exclude,
+	}
+	refuse := func(relative string, err error) error {
+		path := keep.Directory()
+		if relative != "" {
+			path = gitJoin(path, relative)
+		}
+		_, failedRead := errors.AsType[*fs.PathError](err)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			// The agent is still running, so an entry can disappear.
+		case failedRead:
+			unreadable.Paths = append(unreadable.Paths, path)
+		default:
+			unsupported.Paths = append(unsupported.Paths, path)
+		}
+		return nil
+	}
+	err := ensureNoSymlinkedKeepAncestors(keep.Directory())
+	if err != nil {
+		_ = refuse("", err)
+	} else {
+		_ = walkCarriedKeep(keep, "", refuse, func(string, fs.FileInfo, *os.File) error { return nil })
+	}
+	return slices.DeleteFunc([]core.SuspendBlocker{unreadable, unsupported}, func(b core.SuspendBlocker) bool { return len(b.Paths) == 0 })
+}
