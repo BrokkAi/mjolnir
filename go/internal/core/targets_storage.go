@@ -84,6 +84,9 @@ func NoSpacePath(text string) (string, bool) {
 	if path, ok := quoted("write remote \"", '"'); ok {
 		return path, true
 	}
+	if path, ok := quoted("write local \"", '"'); ok {
+		return path, true
+	}
 	if path, ok := quoted("error writing '", '\''); ok {
 		return path, true
 	}

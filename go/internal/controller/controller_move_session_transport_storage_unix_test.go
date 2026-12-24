@@ -43,7 +43,8 @@ exit 1
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("FULL_SIDE", full)
 	t.Setenv("FULL_DISK_ERROR", fullDiskError)
-	t.Setenv(core.ControlMasterEnv, "off")
+	core.SetSSHConnectionSharingForTest(&core.SshSharingForTest{Kind: core.SshSharingForTestDisabled})
+	t.Cleanup(func() { core.SetSSHConnectionSharingForTest(nil) })
 	// The storage board is one per data directory.
 	t.Setenv("MJ_DATA_DIR", t.TempDir())
 	return filepath.Join(bin, "transfer-worker")
