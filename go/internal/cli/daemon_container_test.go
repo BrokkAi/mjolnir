@@ -35,40 +35,46 @@ func TestDockerAndPodmanTopDistinguishDaemonsFromWorkers(t *testing.T) {
 }
 
 // Each engine has its own arguments for a process listing, and Docker refuses
-// one without the PID column. A container is idle when only its own placeholder
-// and processes that have ended are left; a second `sleep infinity` is a
-// session's.
+// one without the PID column. A container is idle when only its placeholder and
+// processes that have ended are left. What a session runs counts as work even
+// when it looks like the placeholder.
 func TestOnlyThePlaceholderAndEndedProcessesLeaveAContainerIdle(t *testing.T) {
 	ctx := context.Background()
-	for program, engine := range map[string]struct{ arguments, init string }{
-		"podman": {"top id pid state args", "/run/podman-init"},
-		"docker": {"top id -o pid,stat,args", "/sbin/docker-init"},
+	const shell = "sh -c " + targets.KeepaliveScript
+	for program, engine := range map[string]struct{ arguments, init, withoutInit string }{
+		"podman": {"top id pid state args", "/run/podman-init -- ", "false"},
+		"docker": {"top id -o pid,stat,args", "/sbin/docker-init -- ", "<nil>"},
 	} {
 		tools := t.TempDir()
 		t.Setenv("PATH", tools+string(os.PathListSeparator)+os.Getenv("PATH"))
 		core.InstallFakeCommand(tools, program, `
 case "$*" in
   'inspect --format={{.State.Running}} id') echo true ;;
+  'inspect --format={{.HostConfig.Init}} id') printf '%s\n' "$MJ_TEST_INIT" ;;
   '`+engine.arguments+`') echo 'PID STAT COMMAND'; printf '%s\n' "$MJ_TEST_PROCESSES" ;;
   *) echo "unexpected arguments: $*" >&2; exit 64 ;;
 esac
 `)
-		placeholder := "1 Ss " + engine.init + " -- sh -c " + targets.KeepaliveScript + "\n7 S sleep infinity"
-		for processes, busy := range map[string]bool{
-			placeholder:                                       false,
-			placeholder + "\n9 Z [git]":                       false,
-			"1 Ss sleep infinity\n9 Z [git]":                  false,
-			"1 Ss sh -c " + targets.KeepaliveScript:           false,
-			placeholder + "\n9 S mj-worker":                   true,
-			placeholder + "\n9 S sleep infinity":              true,
-			"1 Ss sleep infinity\n9 S sleep infinity":         true,
-			placeholder + "\n9 S sh -c foo && sleep infinity": true,
+		for init, idle := range map[string]string{
+			engine.withoutInit: "1 Ss sleep infinity",
+			"true":             "1 Ss " + engine.init + shell + "\n7 S sleep infinity",
 		} {
-			t.Setenv("MJ_TEST_PROCESSES", processes)
-			got, err := containerHoldsWork(ctx, program, "id")
-			check(t, err)
-			if got != busy {
-				t.Errorf("%s: busy = %t, want %t with\n%s", program, got, busy, processes)
+			t.Setenv("MJ_TEST_INIT", init)
+			for added, busy := range map[string]bool{
+				"":                             false,
+				"\n9 Z [git]\n12 Z+ [sh]":      false,
+				"\n9 S mj-worker":              true,
+				"\n9 S sleep infinity":         true,
+				"\n9 S " + shell:               true,
+				"\n9 S " + engine.init + shell: true,
+				"\n?":                          true,
+			} {
+				t.Setenv("MJ_TEST_PROCESSES", idle+added)
+				got, err := containerHoldsWork(ctx, program, "id")
+				check(t, err)
+				if got != busy {
+					t.Errorf("%s, init %s: busy = %t, want %t with\n%s", program, init, got, busy, idle+added)
+				}
 			}
 		}
 	}

@@ -67,18 +67,25 @@ case "$1" in
       *) exit 64 ;;
     esac ;;
   inspect)
-    [ "$2 $3" = "--format={{.State.Running}} $id" ] || exit 64
-    case "$state" in
-      inspect-error) echo 'No such container (simulated engine failure)' >&2; exit 125 ;;
-      stopped) echo false ;;
-      *) echo true ;;
+    [ "$3" = "$id" ] || exit 64
+    case "$2 $state" in
+      *' inspect-error') echo 'No such container (simulated engine failure)' >&2; exit 125 ;;
+      '--format={{.State.Running}} stopped') echo false ;;
+      '--format={{.State.Running}} '*) echo true ;;
+      '--format={{.HostConfig.Init}} legacy-'*) echo false ;;
+      '--format={{.HostConfig.Init}} '*) echo true ;;
+      *) exit 64 ;;
     esac ;;
   top)
     [ "$2" = "$id" ] || exit 64
     [ "$3 $4 $5" = 'pid state args' ] || exit 64
     echo 'PID STATE COMMAND'
-    echo "1 S /run/podman-init -- sh -c ` + targets.KeepaliveScript + `"
-    printf '2 S sleep infinity\n3 Z [git]\n'
+    case "$state" in
+      legacy-*) printf '1 S sleep infinity\n3 Z [git]\n' ;;
+      *)
+        echo "1 S /run/podman-init -- sh -c ` + targets.KeepaliveScript + `"
+        echo '2 S sleep infinity' ;;
+    esac
     case "$state" in
       daemon) echo '4 S /opt/mjolnir/mj daemon-run' ;;
       legacy-idle) ;;
@@ -105,7 +112,7 @@ case "$1" in
   run)
     [ "$state" = removed ] || exit 64
     case "$*" in
-      *--publish=127.0.0.1::8787*--publish=127.0.0.1::8788*) ;;
+      *--publish=127.0.0.1::8787*--publish=127.0.0.1::8788*--init*--stop-signal=KILL*) ;;
       *) exit 64 ;;
     esac
     touch "$MJ_DATA_DIR/engine.recreated"

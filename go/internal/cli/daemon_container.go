@@ -401,17 +401,25 @@ func listContainers(ctx context.Context, program, filter, format string) (string
 	return string(output.Stdout), nil
 }
 
-func containerIsRunning(ctx context.Context, program, id string) (bool, error) {
-	output, err := containerEngine(ctx, program,
-		[]string{"inspect", "--format={{.State.Running}}", id})
+// inspectContainer is one field of the engine's record of a container.
+func inspectContainer(ctx context.Context, program, id, field string) (string, error) {
+	output, err := containerEngine(ctx, program, []string{"inspect", "--format=" + field, id})
 	if err != nil {
-		return false, l10n.Errorf("inspect container %s: %w", id, err)
+		return "", l10n.Errorf("inspect container %s: %w", id, err)
 	}
 	if !output.Status.Success() {
 		exit, stderr := engineExit(&output)
-		return false, l10n.Errorf("%s could not inspect container %s (%s): %s", program, id, exit, stderr)
+		return "", l10n.Errorf("%s could not inspect container %s (%s): %s", program, id, exit, stderr)
 	}
-	switch state := strings.TrimSpace(core.LossyUTF8(output.Stdout)); state {
+	return strings.TrimSpace(core.LossyUTF8(output.Stdout)), nil
+}
+
+func containerIsRunning(ctx context.Context, program, id string) (bool, error) {
+	state, err := inspectContainer(ctx, program, id, "{{.State.Running}}")
+	if err != nil {
+		return false, err
+	}
+	switch state {
 	case "true":
 		return true, nil
 	case "false":
@@ -423,7 +431,8 @@ func containerIsRunning(ctx context.Context, program, id string) (bool, error) {
 }
 
 // containerCommands is the command line of every live process in the
-// container. A process that has ended but was never reaped is not live.
+// container. A process that has ended but was never reaped is not live; one
+// whose row cannot be read is.
 func containerCommands(ctx context.Context, program, id string) ([]string, error) {
 	// Podman takes field names. Docker hands its arguments to ps(1), and
 	// refuses a listing without the PID column.
@@ -451,10 +460,10 @@ func liveCommands(listing string) []string {
 	var commands []string
 	for _, line := range lines {
 		fields := strings.Fields(line)
-		if len(fields) < 2 || strings.HasPrefix(fields[1], "Z") {
+		if len(fields) == 0 || len(fields) > 1 && strings.HasPrefix(fields[1], "Z") {
 			continue
 		}
-		commands = append(commands, strings.Join(fields[2:], " "))
+		commands = append(commands, strings.Join(fields[min(2, len(fields)):], " "))
 	}
 	return commands
 }
@@ -1010,36 +1019,29 @@ func removeIdlePredecessors(ctx context.Context, program string, spec *container
 	return nil
 }
 
-// containerHoldsWork is whether a container runs anything besides its
-// placeholder.
+// containerHoldsWork is whether a container runs more than its placeholder.
+// The processes are counted, because a session can run a command that looks
+// like the placeholder.
 func containerHoldsWork(ctx context.Context, program, id string) (bool, error) {
 	running, err := containerIsRunning(ctx, program, id)
 	if err != nil || !running {
+		return false, err
+	}
+	// Podman prints false for a container without an init, Docker `<nil>`.
+	init, err := inspectContainer(ctx, program, id, "{{.HostConfig.Init}}")
+	if err != nil {
 		return false, err
 	}
 	commands, err := containerCommands(ctx, program, id)
 	if err != nil {
 		return false, err
 	}
-	return !onlyPlaceholder(commands), nil
-}
-
-// onlyPlaceholder is whether commands are no more than a container's own
-// placeholder: one `sleep infinity`, or the engine's init and its one child,
-// which is that `sleep` or the shell about to become it. The command lines of
-// the init and the shell end with the script. Another `sleep infinity` is a
-// process that a session left running.
-func onlyPlaceholder(commands []string) bool {
-	sleeps := 0
-	for _, command := range commands {
-		switch {
-		case command == "sleep infinity":
-			sleeps++
-		case !strings.HasSuffix(command, targets.KeepaliveScript):
-			return false
-		}
+	placeholder := 1
+	if init == "true" {
+		// The init and its one child. The container stops when that child ends.
+		placeholder = 2
 	}
-	return sleeps <= 1 && len(commands) <= 2
+	return len(commands) > placeholder, nil
 }
 
 // ensureContainerRunning is Rust's `ensure_running`.
