@@ -3,9 +3,12 @@ package core
 import (
 	"fmt"
 	"iter"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 type PriorityItemKind string
@@ -51,6 +54,9 @@ type PriorityFormRef struct {
 	RaisedAtMs int64  `json:"raised_at_ms"`
 	Native     bool   `json:"native,omitempty"`
 	Message    string `json:"message"`
+	// Words is Message in pieces, when it is a sentence of ours. A client gets
+	// the message in its own language instead (PriorityFormRef.In).
+	Words *l10n.Message `json:"-"`
 }
 type PriorityLaunchRef struct {
 	LaunchID    string `json:"launch_id"`
@@ -193,6 +199,59 @@ func PriorityReferences(decisions *PriorityNotifications, activity *PriorityActi
 		}
 	}
 }
+
+// In is the notifications with their questions in l's language; n itself when
+// none was asked in pieces.
+func (n *PriorityNotifications) In(l l10n.Localizer) *PriorityNotifications {
+	if n == nil {
+		return nil
+	}
+	items := priorityItemsIn(n.Items, l)
+	if items == nil {
+		return n
+	}
+	worded := *n
+	worded.Items = items
+	return &worded
+}
+
+// In is the activity with its questions in l's language; a itself when none was
+// asked in pieces.
+func (a *PriorityActivity) In(l l10n.Localizer) *PriorityActivity {
+	if a == nil {
+		return nil
+	}
+	items := priorityItemsIn(a.Items, l)
+	if items == nil {
+		return a
+	}
+	worded := *a
+	worded.Items = items
+	return &worded
+}
+
+// In is the form with its message in l's language.
+func (f *PriorityFormRef) In(l l10n.Localizer) *PriorityFormRef {
+	worded := *f
+	worded.Message = f.Words.WordedAs(f.Message, l)
+	return &worded
+}
+
+// priorityItemsIn is a copy of items with their questions in l's language, or
+// nil when none was asked in pieces. Clients share the items.
+func priorityItemsIn(items []PriorityItem, l l10n.Localizer) []PriorityItem {
+	var worded []PriorityItem
+	for i := range items {
+		if form := items[i].Form; form != nil && form.Words != nil {
+			if worded == nil {
+				worded = slices.Clone(items)
+			}
+			worded[i].Form = form.In(l)
+		}
+	}
+	return worded
+}
+
 func TerminalPriorityActivity(a *PriorityActivity) *PriorityActivity {
 	if a == nil {
 		return nil
@@ -290,7 +349,7 @@ func ProjectPriority(in PriorityProjectionInput) (PriorityNotifications, Priorit
 		if f.FormMessage != nil {
 			message = *f.FormMessage
 		}
-		add(PriorityItem{ID: id, SessionID: f.SessionID, TargetSessionID: f.Holder, Kind: kind, CreatedAtMs: f.CreatedAtMs, Form: &PriorityFormRef{Holder: f.Holder, RequestID: f.RequestID, RaisedAtMs: f.CreatedAtMs, Native: f.Native, Message: message}, Actions: PriorityActions{QuickReply: f.Native, Skip: true, OpenSession: true}})
+		add(PriorityItem{ID: id, SessionID: f.SessionID, TargetSessionID: f.Holder, Kind: kind, CreatedAtMs: f.CreatedAtMs, Form: &PriorityFormRef{Holder: f.Holder, RequestID: f.RequestID, RaisedAtMs: f.CreatedAtMs, Native: f.Native, Message: message, Words: f.FormWords}, Actions: PriorityActions{QuickReply: f.Native, Skip: true, OpenSession: true}})
 		liveForms[FormSlotKey(f.Holder, f.Native, f.RequestID)] = f
 	}
 	if in.Feed != nil {
@@ -491,7 +550,7 @@ func projectPriorityActivity(a *PriorityActivity, in PriorityProjectionInput, op
 			if e.FormMessage != nil {
 				message = *e.FormMessage
 			}
-			item.Form = &PriorityFormRef{Holder: e.Holder, RequestID: e.RequestID, RaisedAtMs: e.CreatedAtMs, Native: e.Native, Message: message}
+			item.Form = &PriorityFormRef{Holder: e.Holder, RequestID: e.RequestID, RaisedAtMs: e.CreatedAtMs, Native: e.Native, Message: message, Words: e.FormWords}
 		case ActivityFailure:
 			item.FailureAttention = e.FailureAttention
 			item.Kind = PriorityKindFailure

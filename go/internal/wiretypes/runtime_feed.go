@@ -764,6 +764,14 @@ func (c NotificationCard) MarshalJSON() ([]byte, error) {
 	}{value, c.DecisionForm() != nil})
 }
 
+// In is the card with its question in l's language.
+func (c NotificationCard) In(l l10n.Localizer) NotificationCard {
+	if c.Form != nil {
+		c.Form = c.Form.In(l)
+	}
+	return c
+}
+
 // DecisionForm is the live form shown in Priority's Decisions tab.
 func (c *NotificationCard) DecisionForm() *CardForm {
 	if c != nil && c.Badge == core.NotificationKindNeedsInput && c.Form != nil && c.Form.RequiresElicitation() {
@@ -940,6 +948,16 @@ type CardForm struct {
 	RaisedAtMs int64          `json:"raised_at_ms"`
 	RequestID  string         `json:"request_id"`
 	Message    string         `json:"message"`
+	// Words is Message in pieces, when it is a sentence of ours. A client gets
+	// the message in its own language instead (In).
+	Words *l10n.Message `json:"-"`
+}
+
+// In is the form with its message in l's language.
+func (f *CardForm) In(l l10n.Localizer) *CardForm {
+	worded := *f
+	worded.Message = f.Words.WordedAs(f.Message, l)
+	return &worded
 }
 
 func (f *CardForm) UnmarshalJSON(data []byte) error {
@@ -948,12 +966,16 @@ func (f *CardForm) UnmarshalJSON(data []byte) error {
 }
 
 func CardFormElicitation(request *core.ElicitationRequest, raisedAtMs int64) CardForm {
-	return CardForm{
+	form := CardForm{
 		Source:     CardFormSourceElicitation,
 		RaisedAtMs: raisedAtMs,
 		RequestID:  request.ID,
 		Message:    request.Message,
 	}
+	if request.Words != nil {
+		form.Words = request.Words.Message
+	}
+	return form
 }
 
 // CardFormNative: native input is a notification projection served through
@@ -2296,7 +2318,7 @@ func serializeClientProjection(projection any) ([]byte, error) {
 	return jsonvalue.Marshal(object)
 }
 
-// In is the frame with the notices and the pending questions it carries worded
+// In is the frame with the notices and the questions it carries worded
 // in l's language: the daemon serves terminals of several languages from one
 // publication, so each response words them for the client it answers. The frame
 // itself is not changed; what was made as a plain sentence stays English.
@@ -2304,6 +2326,8 @@ func (f RuntimeFrame) In(l l10n.Localizer) RuntimeFrame {
 	if f.Projection != nil {
 		projection := *f.Projection
 		projection.Metadata = projection.Metadata.in(l)
+		projection.PriorityNotifications = projection.PriorityNotifications.In(l)
+		projection.PriorityActivity = projection.PriorityActivity.In(l)
 		f.Projection = &projection
 	}
 	if f.Changes != nil {
@@ -2312,16 +2336,28 @@ func (f RuntimeFrame) In(l l10n.Localizer) RuntimeFrame {
 			metadata := changes.Metadata.in(l)
 			changes.Metadata = &metadata
 		}
+		changes.PriorityNotifications = changes.PriorityNotifications.In(l)
+		changes.PriorityActivity = changes.PriorityActivity.In(l)
 		changes.Transcripts = transcriptsIn(changes.Transcripts, l)
 		f.Changes = &changes
 	}
 	return f
 }
 
-// in is the metadata with its notices and the reviewers' questions in l's
-// language.
+// in is the metadata with its notices, the reviewers' questions and the
+// questions on its cards in l's language.
 func (m RuntimeMetadata) in(l l10n.Localizer) RuntimeMetadata {
 	m.Notices = NoticesIn(m.Notices, l)
+	if m.NotificationCards != nil {
+		// An insert replaces the copy's tree, so the shared cards stay as they are.
+		cards := *m.NotificationCards
+		for session, card := range m.NotificationCards.All() {
+			if card.Form != nil && card.Form.Words != nil {
+				cards.Insert(session, card.In(l))
+				m.NotificationCards = &cards
+			}
+		}
+	}
 	reviews := m.Reviews
 	for i := range reviews {
 		for j := range reviews[i].Questions {
