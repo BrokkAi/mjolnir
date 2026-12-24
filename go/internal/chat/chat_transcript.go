@@ -78,7 +78,10 @@ type TranscriptScrollbarState struct {
 	// one per entry in entry order, each with what it was made from. They
 	// outlive transcript updates, so an update measures only the entries it
 	// changed. A different textEstimateLayout drops them all.
-	textEstimates      []transcriptTextEstimate
+	textEstimates []transcriptTextEstimate
+	// spareEstimates is the buffer the next draw writes its estimates into.
+	// It holds nothing.
+	spareEstimates     []transcriptTextEstimate
 	textEstimateLayout textEstimateLayout
 	// userMessages are the messages the user wrote, in content order. They
 	// are rebuilt and frozen with estimates.
@@ -181,6 +184,7 @@ func (s *TranscriptScrollbarState) clear() {
 	s.metricGeneration = 0
 	s.estimates = nil
 	s.textEstimates = nil
+	s.spareEstimates = nil
 	s.userMessages = nil
 }
 
@@ -1306,7 +1310,7 @@ func (s *ChatState) prepareTranscriptScrollbarMetrics(width int) {
 	// among equal StartSeqs fails estimates() and is measured again.
 	previous := state.textEstimates
 	next := 0
-	textEstimates := make([]transcriptTextEstimate, len(s.entries))
+	textEstimates := slices.Grow(state.spareEstimates, len(s.entries))[:len(s.entries)]
 	state.estimates = state.estimates[:0]
 	toolView := s.toolDisplay.view()
 	for index := range s.entries {
@@ -1342,7 +1346,8 @@ func (s *ChatState) prepareTranscriptScrollbarMetrics(width int) {
 		}
 		state.estimates = append(state.estimates, rows)
 	}
-	state.textEstimates = textEstimates
+	clear(previous)
+	state.textEstimates, state.spareEstimates = textEstimates, previous[:0]
 	row := 0
 	state.userMessages = state.userMessages[:0]
 	for entry, estimate := range state.estimates {
