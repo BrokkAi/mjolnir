@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 )
 
 func TestFailingProjectRecipeRecordsNoticeAndContinuesPreparation(t *testing.T) {
@@ -496,6 +498,56 @@ esac
 					t.Errorf("agent messages = %#v, want the skipped checkout, the start and the end", payload)
 				}
 			})
+		})
+	}
+}
+
+// The image's own recipe only decides whether a postinstall hook is pending, so
+// it is read once, and only when mise reports nothing missing. Otherwise a file
+// system that does not answer there must not stop the start (#2346).
+func TestTheImageRecipeIsReadOnlyForAPendingHook(t *testing.T) {
+	t.Parallel()
+	imageRecipe := filepath.Join(harnessinstall.ImageRecipeDir, "mise.toml")
+	for _, test := range []struct {
+		name, missing string
+		stalls        bool
+		want          int32
+	}{
+		{"tools missing and the image stalls", `{"node":[{"installed":false,"requested_version":"24"}]}`, true, 0},
+		{"nothing missing", "{}", false, 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			start := newProjectToolsStart(t, "case \"$*\" in *\\ ls\\ *) echo '"+test.missing+"';; *) echo '{}';; esac")
+			other := filepath.Join(start.root, "other")
+			if err := os.CopyFS(other, os.DirFS(start.checkout)); err != nil {
+				t.Fatal(err)
+			}
+			start.others = []string{other}
+			start.reads.workspaceTimeout = 10 * time.Second
+			stalled := newStalledRead(t, imageRecipe)
+			var reads atomic.Int32
+			start.reads.stat = func(path string) (os.FileInfo, error) {
+				if path == imageRecipe {
+					reads.Add(1)
+					if test.stalls {
+						stalled.wait(path)
+					}
+				}
+				return os.Stat(path)
+			}
+			install, err := start.run(t, context.Background())
+			if err != nil || install == nil || len(install.missing) != 2 {
+				t.Fatalf("install = %+v, error = %v, want an installation in both checkouts", install, err)
+			}
+			for _, missing := range install.missing {
+				if pending := missing.hook != nil; pending != (test.want != 0) {
+					t.Errorf("missing = %+v", missing)
+				}
+			}
+			if got := reads.Load(); got != test.want {
+				t.Errorf("the image's recipe was read %d times, want %d", got, test.want)
+			}
 		})
 	}
 }

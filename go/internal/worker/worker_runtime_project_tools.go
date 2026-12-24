@@ -475,10 +475,6 @@ func projectToolsPlan(ctx context.Context, workerRoot string, recipes []projectR
 		}
 		roots[index] = recipe.root
 	}
-	image, err := readProjectRecipes(ctx, workerRoot, status, "project-tools-image", []string{harnessinstall.ImageRecipeDir}, reads)
-	if err != nil {
-		return nil, err
-	}
 	// Installing mise itself (when the image has none) has its own limits.
 	if _, err := preparationStep(ctx, workerRoot, status, projectToolsInstallStep, 0); err != nil {
 		return nil, err
@@ -546,10 +542,17 @@ func projectToolsPlan(ctx context.Context, workerRoot string, recipes []projectR
 			return nil, err
 		}
 	}
+	// The image's own recipe is read once, and only if a checkout needs it.
+	var image []projectRecipe
 	for _, index := range answered {
 		found := reported[index]
 		found.files = recipes[index].names()
 		if found.isEmpty() {
+			if image == nil {
+				if image, err = readProjectRecipes(ctx, workerRoot, status, "project-tools-image", []string{harnessinstall.ImageRecipeDir}, reads); err != nil {
+					return nil, err
+				}
+			}
 			if found.hook, err = pendingPostinstallHook(recipes[index], image[0]); err != nil {
 				return nil, err
 			}
