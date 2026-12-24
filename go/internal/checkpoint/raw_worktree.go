@@ -116,7 +116,7 @@ func rawWorktreeEntries(runner GitCommandRunner, checkout string, env [][2]strin
 	seen := map[string]bool{}
 	for _, from := range []string{index, head} {
 		output, err := gitSuccess(runner, checkout, &GitCommand{
-			Arguments: []string{"diff-tree", "-r", "-z", "--no-renames", from, work}, Env: env,
+			Arguments: []string{"diff-tree", "-r", "-z", "--no-renames", from, work, "--"}, Env: env,
 		}, "list the changed tracked files")
 		if err != nil {
 			return nil, err

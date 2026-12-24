@@ -1662,7 +1662,7 @@ func collectCloneRefs[B repositoryPayloadBody](runner GitCommandRunner, reposito
 	var stashStack []core.SavedStashEntry
 	switch stashPresent.Status {
 	case 0:
-		reflog, err := gitText(runner, repository, []string{"reflog", "show", "--format=%H%x09%gs", "refs/stash"})
+		reflog, err := gitText(runner, repository, []string{"reflog", "show", "--format=%H%x09%gs", "refs/stash", "--"})
 		if err != nil {
 			return cloneRefState[B]{}, err
 		}
@@ -1802,10 +1802,8 @@ func selectGitHistory(runner GitCommandRunner, repository string, mode GitHistor
 // Windows allows no such name.
 func patchCommand(arguments []string, unmergedPaths []string) GitCommand {
 	command := GitCommand{Arguments: slices.Clone(arguments)}
-	if len(unmergedPaths) == 0 {
-		return command
-	}
 	var lines []byte
+	// Without it, Git refuses a revision that is also the name of a file.
 	named := []string{"--"}
 	for _, path := range unmergedPaths {
 		exclusion := ":(exclude,literal)" + path
@@ -1929,7 +1927,7 @@ func workingTrees(runner GitCommandRunner, checkout string, privateIndex string,
 	if err != nil {
 		return treePair{}, err
 	}
-	staged, err := private(append(list, "--cached", head), nil, "list the staged files")
+	staged, err := private(append(list, "--cached", head, "--"), nil, "list the staged files")
 	if err != nil {
 		return treePair{}, err
 	}

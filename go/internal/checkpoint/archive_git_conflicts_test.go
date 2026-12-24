@@ -448,3 +448,43 @@ func TestAConflictedPathWhoseDirectoryWouldLoseFilesIsRefused(t *testing.T) {
 		})
 	}
 }
+
+// Without `--`, Git refuses a revision that is also the name of a file.
+func TestAnArchiveOfACheckoutWithFilesNamedLikeRevisions(t *testing.T) {
+	t.Parallel()
+	for _, head := range []string{"HEAD", "HEAD/nested"} {
+		for name, unmerged := range map[string][]string{"no conflict": nil, "another file in conflict": {"both"}, "all in conflict": {"both", head}} {
+			t.Run(head+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				files := map[string]string{}
+				for _, file := range []string{head, "refs/stash", "both", "staged", "kept"} {
+					files[file] = file + "\n"
+				}
+				lab := removedLab(t, files, func(checkout string) {
+					archiveWriteFile(t, filepath.Join(checkout, "kept"), []byte("stashed\n"))
+					git(checkout, "stash", "push", "-q", "-m", "saved")
+					for file := range files {
+						archiveWriteFile(t, filepath.Join(checkout, file), []byte("edited\r\n"+file+"\n"))
+					}
+					git(checkout, "add", "staged")
+					if len(unmerged) > 0 {
+						conflictPaths(t, checkout, unmerged...)
+					}
+				})
+				restored, _ := conflictRoundTrip(t, lab, strictGit{})
+				if got, want := gitLine(restored, "stash", "list"), gitLine(lab.source, "stash", "list"); got != want {
+					t.Errorf("stashes\n%s\nwant\n%s", got, want)
+				}
+				for _, relative := range []string{"", "linked"} {
+					from, to := filepath.Join(lab.source, relative), filepath.Join(restored, relative)
+					if got, want := statusExcept(to, unmerged...), statusExcept(from, unmerged...); got != want {
+						t.Errorf("%q: status\n%s\nwant\n%s", relative, got, want)
+					}
+					for file := range files {
+						requireSameFile(t, from, to, file)
+					}
+				}
+			})
+		}
+	}
+}
