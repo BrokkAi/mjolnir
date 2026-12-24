@@ -635,7 +635,8 @@ func (r *WorkerSuspendPreflightResult) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// SuspendPreflight is serialized with deny_unknown_fields.
+// SuspendPreflight is what a suspend or Move would lose, for the person to
+// confirm.
 type SuspendPreflight struct {
 	// AcceptedOrigins is never serialized.
 	AcceptedOrigins         map[string]AcceptedOrigin  `json:"-"`
@@ -667,10 +668,15 @@ func (p SuspendPreflight) MarshalJSON() ([]byte, error) {
 	return json.Marshal(plain(p))
 }
 
+// UnmarshalJSON ignores fields it does not know. Older builds stored this
+// answer in an accepted Move, with fields that no longer exist.
 func (p *SuspendPreflight) UnmarshalJSON(data []byte) error {
 	type plain SuspendPreflight
+	if err := agentRequireFields(data, "session_id"); err != nil {
+		return err
+	}
 	var decoded plain
-	if err := workerLaunchDecodeStrict(data, &decoded, "session_id"); err != nil {
+	if err := json.Unmarshal(data, &decoded); err != nil {
 		return err
 	}
 	*p = SuspendPreflight(decoded)

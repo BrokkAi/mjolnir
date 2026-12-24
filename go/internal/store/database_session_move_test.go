@@ -1054,6 +1054,26 @@ func TestInPlaceIntentRoundTripsAndALegacyRowWithoutItReadsAsAFreshEnvironment(t
 	if err := connection.QueryRow("SELECT operation_json FROM session_moves WHERE session_id=?1", record.ID).Scan(&saved); err != nil || !strings.Contains(saved, `"discard_untracked":"Any"`) || !strings.Contains(saved, `"abort_operations":"Any"`) {
 		t.Fatalf("saved move %s: %v", saved, err)
 	}
+	// Older builds stored the preflight the user was shown, in their own form.
+	shown := core.MovePreparation{Selection: intent.Selection, SuspendPreflight: &core.SuspendPreflight{SessionID: record.ID}}
+	accepted := intent
+	core.MoveMachineStep(&accepted, core.MoveMachineEventAccepted(&shown, false))
+	encoded, err := json.Marshal(accepted)
+	schemaTestMust(t, err)
+	if strings.Contains(string(encoded), "suspend_preflight") {
+		t.Fatalf("an accepted Move stores what the user was shown: %s", encoded)
+	}
+	accepted.AcceptedPreparation = &shown
+	encoded, err = json.Marshal(accepted)
+	schemaTestMust(t, err)
+	olderPreflight := strings.Replace(string(encoded), `"keep_dirs":[]`, `"keep_dir_entries":[{"checkout":{"repository_id":"workspace","checkout_path":""},"path":"a","identity":"abc","bytes":1}],"keep_dir_bytes":1`, 1)
+	if olderPreflight == string(encoded) {
+		t.Fatalf("no preflight in %s", encoded)
+	}
+	schemaTestExec(t, connection, "UPDATE session_moves SET operation_json=?1 WHERE session_id=?2", olderPreflight, record.ID)
+	if restored := moveTestLoad(t, connection, record.ID); restored == nil || restored.AcceptedPreparation == nil {
+		t.Fatalf("a Move accepted by an older build was lost: %+v", restored)
+	}
 	legacyValue, err := jsonvalue.Parse([]byte(stored))
 	if err != nil {
 		t.Fatal(err)
