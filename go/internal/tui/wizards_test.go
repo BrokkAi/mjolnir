@@ -6815,6 +6815,36 @@ func TestLateHostLimitsPreserveTypedValuesAndBlockAnOversizedDraft(t *testing.T)
 		core.SessionResourceAllocation(core.SessionResourceAllocationContainer{Cpus: 6, MemoryBytes: 8 << 30})) {
 		t.Fatalf("allocation %s", wzDebugAllocation(allocation))
 	}
+
+	// The target moves: the daemon lists it under its new host, first with a
+	// smaller host's totals, then under one that has no reading yet.
+	moveTo := func(host string, cores uint64) {
+		reading := core.HostCapacityRow{
+			ID: "ssh:" + host, Host: host, TargetIDs: []string{"podman"}, Kind: core.DeploymentCapacityKindHost,
+			HasReading: cores > 0, LogicalCores: cores, MemoryTotalBytes: 64 << 30,
+		}
+		capacities := map[string]wiretypes.RuntimeContainerCapacity{}
+		if cores > 0 {
+			size := core.HostContainerSize{Cpus: cores, MemoryBytes: 64 << 30}
+			capacities[reading.ID] = wiretypes.RuntimeContainerCapacity{
+				TargetIDs: reading.TargetIDs,
+				Capacity:  core.HostContainerCapacity{Total: size, Remaining: size, Complete: true},
+			}
+		}
+		dashboard.SetHostCapacities([]wiretypes.RuntimeHostCapacity{{Reading: reading}})
+		dashboard.SetContainerCapacities(capacities)
+	}
+	moveTo("small", 4)
+	if err := newWizard(dashboard).sizingError; err == nil || !strings.Contains(*err, "CPU exceeds") {
+		t.Fatalf("error on the smaller host = %v", err)
+	}
+	moveTo("unread", 0)
+	if limits := dashboard.containerLimits("podman"); limits != nil {
+		t.Fatalf("limits of a host with no reading = %+v", *limits)
+	}
+	if err := newWizard(dashboard).sizingError; err != nil {
+		t.Fatalf("error on a host with no reading = %s", *err)
+	}
 }
 
 func singleRawConfig() core.Config {

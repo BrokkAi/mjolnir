@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // RetryKind is the retry's worker-owned barriers, evaluated at the same
@@ -239,6 +241,8 @@ type DispatchEventInterrupt struct {
 	CommandID string
 	Reason    OutcomeReason
 	Message   string
+	// Words is Message in pieces, when it is a sentence of ours.
+	Words *l10n.Message
 }
 
 type DispatchEventValidateCompletion struct{ CommandID string }
@@ -678,6 +682,7 @@ func DispatchStep(machine *DispatchMachine, event DispatchEvent) []DispatchEffec
 			CommandID:      event.CommandID,
 			Command:        command,
 			Message:        event.Message,
+			Words:          event.Words,
 		}}}}
 	case DispatchEventSubmit:
 		handled, ok := machine.snapshot().HandledCommands[event.CommandID]

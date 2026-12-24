@@ -1072,6 +1072,15 @@ type RuntimeEventCommandInterrupted struct {
 	Reason    OutcomeReason `json:"reason"`
 	RequestID string        `json:"request_id"`
 	Message   string        `json:"message"`
+	// Words is Message in pieces, for a reader to word in its own language;
+	// nil for one that is only an error's text.
+	Words *l10n.Message `json:"words,omitempty"`
+}
+
+// RuntimeInterruptionOf is the interruption words says: its English text, and
+// the words each reader words it from.
+func RuntimeInterruptionOf(requestID string, reason OutcomeReason, words l10n.Message) RuntimeEventCommandInterrupted {
+	return RuntimeEventCommandInterrupted{RequestID: requestID, Reason: reason, Message: words.English(), Words: &words}
 }
 
 type RuntimeEventCancelApplied struct {

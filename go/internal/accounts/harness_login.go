@@ -145,16 +145,10 @@ func configuredLoginEnvironment(profile *core.HarnessProfile) map[string]string 
 
 // loginAmbientEnvironment is this process's environment, its variables that
 // are not UTF-8 left out (Rust's `std::env::vars_os` filtered through
-// `into_string`).
-func loginAmbientEnvironment() map[string]string {
-	environment := map[string]string{}
-	for _, entry := range os.Environ() {
-		name, value, ok := strings.Cut(entry, "=")
-		if ok && utf8.ValidString(name) && utf8.ValidString(value) {
-			environment[name] = value
-		}
-	}
-	return environment
+// `into_string`), with overrides layered over it.
+func loginAmbientEnvironment(overrides map[string]string) map[string]string {
+	ambient := slices.DeleteFunc(os.Environ(), func(entry string) bool { return !utf8.ValidString(entry) })
+	return core.LayerEnvironmentForTarget(ambient, core.ThisMachineOS(), overrides)
 }
 
 // loginEnvironmentList is environment as exec.Cmd.Env takes it, sorted. An
@@ -171,23 +165,7 @@ func loginEnvironmentList(environment map[string]string) []string {
 // layered over it and removed taken out (Rust's `envs` and `env_remove` on
 // an inheriting Command).
 func loginInheritedEnvironment(environment map[string]string, removed []string) []string {
-	var list []string
-	for _, entry := range os.Environ() {
-		name, _, _ := strings.Cut(entry, "=")
-		if _, overridden := environment[name]; overridden || slices.Contains(removed, name) {
-			continue
-		}
-		list = append(list, entry)
-	}
-	for _, name := range slices.Sorted(maps.Keys(environment)) {
-		if !slices.Contains(removed, name) {
-			list = append(list, name+"="+environment[name])
-		}
-	}
-	if list == nil {
-		list = []string{}
-	}
-	return list
+	return core.ChildEnvironmentForTarget(os.Environ(), environment, removed, core.ThisMachineOS())
 }
 
 // loginCommand is program run with args in exactly the environment list
@@ -202,21 +180,11 @@ func loginCommand(program string, args []string, environment []string) *exec.Cmd
 		command.Err = nil
 		return command
 	}
-	path := ""
-	for _, entry := range environment {
-		if value, ok := strings.CutPrefix(entry, "PATH="); ok {
-			path = value
-		}
-	}
-	for _, directory := range filepath.SplitList(path) {
-		if directory == "" {
-			directory = "."
-		}
-		if found, err := exec.LookPath(filepath.Join(directory, program)); err == nil {
-			command.Path = found
-			command.Err = nil
-			return command
-		}
+	path, _ := core.LookupEnvironment(core.LayerEnvironmentForTarget(environment, core.ThisMachineOS()), "PATH")
+	if found, ok := core.LookPathIn(program, path); ok {
+		command.Path = found
+		command.Err = nil
+		return command
 	}
 	command.Err = &exec.Error{Name: program, Err: exec.ErrNotFound}
 	return command
@@ -317,7 +285,7 @@ func storeClaudeSetupToken(ctx context.Context, profileID string, profile *core.
 	}
 
 	verifyEnvironment := maps.Clone(environment)
-	verifyEnvironment[core.ClaudeOauthTokenEnv] = token
+	core.SetEnvironmentForTarget(verifyEnvironment, core.ClaudeOauthTokenEnv, token, core.ThisMachineOS())
 	command = loginCommand(program, []string{"auth", "status"}, loginInheritedEnvironment(verifyEnvironment, nil))
 	verified, err := core.RunCapturingStdoutCancellable(ctx, command)
 	if err != nil {

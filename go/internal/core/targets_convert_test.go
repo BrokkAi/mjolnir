@@ -217,3 +217,26 @@ func TestUserExtraArgsCanRequireStrictHostKeyChecking(t *testing.T) {
 		t.Fatalf("%q", value)
 	}
 }
+
+// A Windows controller read `\srv/<id>`, which WorkspaceFor gives for the
+// prefix `./\srv`, as the absolute path `/srv/<id>` (#2310). Only the Windows
+// lane can see that; the rule holds on every controller.
+func TestAPosixHostsWorkspaceKeepsItsBackslashes(t *testing.T) {
+	const sessionID = "0123456789abcdef0123456789abcdef"
+	template := TargetTemplateSshBare{SSH: SshConnection{Host: "box.test"}, WorkspacePrefix: `./\srv`}
+	ssh := SshTargetFromSshConnection(&template.SSH)
+	workspace, err := WorkspaceFor(&TargetsTargetTemplate{Kind: TargetsTargetTemplateSshBare, SSH: &ssh, WorkspacePrefix: template.WorkspacePrefix}, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := TargetRuntimeSettingsFromTemplate(template)
+	backend, err := TargetsTargetLocatorFromRecordedTarget(RecordedTarget{
+		Locator: TargetLocatorSshBare{Host: "box.test", Workspace: workspace}, Runtime: &runtime, SessionID: sessionID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `\srv/` + sessionID; workspace != want || backend.Workspace != want {
+		t.Fatalf("created at %q and read as %q, want %q", workspace, backend.Workspace, want)
+	}
+}

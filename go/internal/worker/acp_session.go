@@ -186,17 +186,11 @@ func mergeSegmentUsage(accumulated **core.TokenUsage, usage *core.TokenUsage) {
 func (s *servedSession) settlePromptSteerResponse(requestID, queuedCommandID string, response promptAnswer) error {
 	switch {
 	case promptReportsFailure(response.Meta):
-		return s.emit(core.RuntimeEventCommandInterrupted{
-			RequestID: requestID,
-			Reason:    core.OutcomeReasonRuntimeFailure,
-			Message:   "Steering delivery is unconfirmed: the harness reported a session failure",
-		})
+		return s.emit(core.RuntimeInterruptionOf(requestID, core.OutcomeReasonRuntimeFailure,
+			l10n.Msg("Steering delivery is unconfirmed: the harness reported a session failure")))
 	case schema.StopReason(response.StopReason) == schema.StopReasonCancelled:
-		return s.emit(core.RuntimeEventCommandInterrupted{
-			RequestID: requestID,
-			Reason:    core.OutcomeReasonRequestedCancellation,
-			Message:   "Steering delivery is unconfirmed: the steering prompt was cancelled; queued input is held for review",
-		})
+		return s.emit(core.RuntimeInterruptionOf(requestID, core.OutcomeReasonRequestedCancellation,
+			l10n.Msg("Steering delivery is unconfirmed: the steering prompt was cancelled; queued input is held for review")))
 	}
 	return s.emit(core.RuntimeEventSteerApplied{RequestID: requestID, QueuedCommandID: queuedCommandID})
 }
@@ -232,11 +226,8 @@ func (s *servedSession) reportPromptSteerError(requestID string, err error) erro
 			Message:   fmt.Sprintf("Steering failed: %s. The prompt remains queued.", acpErrorDisplay(err)),
 		})
 	}
-	return s.emit(core.RuntimeEventCommandInterrupted{
-		RequestID: requestID,
-		Reason:    core.OutcomeReasonRuntimeFailure,
-		Message:   "Steering delivery is unconfirmed: " + acpErrorDisplay(err),
-	})
+	return s.emit(core.RuntimeInterruptionOf(requestID, core.OutcomeReasonRuntimeFailure,
+		l10n.Msg("Steering delivery is unconfirmed: %s", acpErrorDisplay(err))))
 }
 
 // promptReportsFailure is whether a prompt response's metadata says the
@@ -2200,9 +2191,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 			if err := s.emit(core.RuntimeWarningOf(message)); err != nil {
 				return nil, true, err
 			}
-			if err := s.emit(core.RuntimeEventCommandInterrupted{
-				RequestID: requestID, Message: message.English(), Reason: core.OutcomeReasonTimedOut,
-			}); err != nil {
+			if err := s.emit(core.RuntimeInterruptionOf(requestID, core.OutcomeReasonTimedOut, message)); err != nil {
 				return nil, true, err
 			}
 			return SessionRestartResume{Value: string(s.sessionID)}, true, nil
@@ -2236,12 +2225,11 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 				"tools_in_flight", toolsInFlight,
 				"pending_steer", pendingSteerID,
 				"cancel_send", cancelSend)
-			if err := s.emit(core.RuntimeWarningOf(l10n.Msg(cancelUnackedWarning))); err != nil {
+			message := l10n.Msg(cancelUnackedWarning)
+			if err := s.emit(core.RuntimeWarningOf(message)); err != nil {
 				return nil, true, err
 			}
-			if err := s.emit(core.RuntimeEventCommandInterrupted{
-				Reason: core.OutcomeReasonRequestedCancellation, RequestID: requestID, Message: string(cancelUnackedWarning),
-			}); err != nil {
+			if err := s.emit(core.RuntimeInterruptionOf(requestID, core.OutcomeReasonRequestedCancellation, message)); err != nil {
 				return nil, true, err
 			}
 			return SessionRestartResume{Value: string(s.sessionID)}, true, nil
@@ -2304,11 +2292,8 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 			if !commandOpen {
 				cancellation := connection.Notify(context.WithoutCancel(ctx), "session/cancel",
 					schema.CancelNotification{SessionID: s.sessionID})
-				if err := s.emit(core.RuntimeEventCommandInterrupted{
-					Reason:    core.OutcomeReasonRuntimeStopped,
-					RequestID: requestID,
-					Message:   "ACP command channel closed while the prompt was running",
-				}); err != nil {
+				if err := s.emit(core.RuntimeInterruptionOf(requestID, core.OutcomeReasonRuntimeStopped,
+					l10n.Msg("ACP command channel closed while the prompt was running"))); err != nil {
 					return nil, true, err
 				}
 				if cancellation != nil {
@@ -2377,11 +2362,8 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 						return nil, true, err
 					}
 				}
-				if err := s.emit(core.RuntimeEventCommandInterrupted{
-					Reason:    core.OutcomeReasonRequestedCancellation,
-					RequestID: requestID,
-					Message:   "prompt interrupted because the session was closed",
-				}); err != nil {
+				if err := s.emit(core.RuntimeInterruptionOf(requestID, core.OutcomeReasonRequestedCancellation,
+					l10n.Msg("prompt interrupted because the session was closed"))); err != nil {
 					return nil, true, err
 				}
 				outcome := acpCall(ctx, connection, "session/close", schema.CloseSessionRequest{SessionID: s.sessionID}, nil)

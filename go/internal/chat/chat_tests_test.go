@@ -28,6 +28,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -1367,7 +1368,7 @@ func TestSameOrdinalMaterializedUpdateKeepsTranscriptCacheButRefreshesQueue(t *t
 	}
 }
 
-func TestMaterializedDiffCountsArriveAfterThePathAndIgnoreStaleRevisions(t *testing.T) {
+func TestMaterializedDiffCountsArriveAfterThePathAndIgnoreAnOlderVersion(t *testing.T) {
 	session := core.MaterializedSessionEmpty("session-diffstats")
 	session.AppliedEventOrdinal = 1
 	session.Transcript = append(session.Transcript, &core.TranscriptItem{
@@ -1396,13 +1397,35 @@ func TestMaterializedDiffCountsArriveAfterThePathAndIgnoreStaleRevisions(t *test
 
 	chat := ChatStateFromMaterialized(&session, nil, nil)
 	requireEqual(t, chat.entries[0].ToolDiffstats, []string{"/workspace/src/lib.rs"})
-	requests := chat.takeDiffstatRequests(1)
-	request := requests[len(requests)-1]
-	exact, exactErr := request.compute()
-	chat.applyDiffstats("tool:edit", 9, exact, exactErr)
+	older := chat.takeDiffstatRequests(1)[0]
+	olderSummary, _ := transcript.MaterializedToolDiffstats(older)
+
+	// The call changes in the same millisecond while its summary is computed.
+	changed := *older
+	body := changed.Body.(core.TranscriptBodyTool)
+	raw, err := json.Marshal(body.Call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body.Call = core.OpaqueToolCallFromValue(bytes.Replace(raw, []byte(`beta\n`), []byte(`beta\ngamma\n`), 1))
+	changed.Body = body
+	session.Transcript = []*core.TranscriptItem{&changed}
+	session.AppliedEventOrdinal = 2
+	chat.ApplyMaterialized(&session, nil, nil)
+	chat.applyDiffstats(older, olderSummary, nil)
 	requireEqual(t, chat.entries[0].ToolDiffstats, []string{"/workspace/src/lib.rs"})
-	chat.applyDiffstats("tool:edit", 10, exact, exactErr)
-	requireEqual(t, chat.entries[0].ToolDiffstats, []string{"/workspace/src/lib.rs  +1 −0"})
+	current := chat.takeDiffstatRequests(1)[0]
+	summary, _ := transcript.MaterializedToolDiffstats(current)
+	chat.applyDiffstats(current, summary, nil)
+	requireEqual(t, chat.entries[0].ToolDiffstats, []string{"/workspace/src/lib.rs  +2 −0"})
+
+	// A summary is computed once.
+	session.AppliedEventOrdinal = 3
+	chat.ApplyMaterialized(&session, nil, nil)
+	if requests := chat.takeDiffstatRequests(1); len(requests) != 0 {
+		t.Fatalf("%d summaries were asked for again", len(requests))
+	}
+	requireEqual(t, chat.entries[0].ToolDiffstats, []string{"/workspace/src/lib.rs  +2 −0"})
 }
 
 func TestClearRequiresCapabilityAndIdleStateBeforeSubmission(t *testing.T) {

@@ -159,13 +159,7 @@ func spawnGrokUsageSession(ctx context.Context, cwd string, env map[string]strin
 	}
 	spec := core.NewCommandSpec(program.command, []string{"agent", "stdio"})
 	spec.Cwd = &cwd
-	spec.Env = make(map[string]string, len(env)+len(program.environment))
-	for name, value := range env {
-		spec.Env[name] = value
-	}
-	for name, value := range program.environment {
-		spec.Env[name] = value
-	}
+	spec.Env = core.LayerEnvironmentForTarget(nil, core.ThisMachineOS(), env, program.environment)
 	stdio, err := targets.SpawnProxy(&spec)
 	if err != nil {
 		program.release()

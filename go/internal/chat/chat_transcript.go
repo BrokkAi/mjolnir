@@ -15,7 +15,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"math"
 	"slices"
@@ -26,13 +25,11 @@ import (
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
-	acp "github.com/BrokkAi/acp-go/schema/unstable"
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
-	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -1187,8 +1184,8 @@ func (s *ChatState) resolveTranscriptPosition() {
 	case SavedTranscriptAnchorBottom:
 		anchor = TranscriptAnchorBottom{}
 	case SavedTranscriptAnchorRow:
-		if position.Entry >= s.unconvertedPrefix {
-			if entry := position.Entry - s.unconvertedPrefix; entry < len(s.entries) {
+		if position.Entry >= len(s.pendingHistory) {
+			if entry := position.Entry - len(s.pendingHistory); entry < len(s.entries) {
 				anchor = TranscriptAnchorRow{Entry: entry, Row: position.Row}
 			}
 		}
@@ -1215,10 +1212,24 @@ func (s *ChatState) resolveTranscriptPosition() {
 				newestStartSeq: position.RevealedThrough,
 			}
 		}
-	} else if s.unconvertedPrefix == 0 && !s.transcriptLoading {
-		// The complete projection no longer contains the saved entry.
+	} else if !s.pendingHistoryHolds(position) && !s.transcriptLoading {
+		// The conversation no longer contains the saved entry.
 		s.anchor = TranscriptAnchorBottom{}
 	}
+}
+
+// pendingHistoryHolds is whether a saved position will resolve once the
+// pending history is converted.
+func (s *ChatState) pendingHistoryHolds(position SavedTranscriptAnchor) bool {
+	if position.Kind == SavedTranscriptAnchorRow {
+		return position.Entry < len(s.pendingHistory)
+	}
+	return slices.ContainsFunc(s.pendingHistory, func(item *core.TranscriptItem) bool {
+		if position.HasStableID {
+			return item.StableID == position.StableID
+		}
+		return item.Position == position.StartSeq
+	})
 }
 
 func (s *ChatState) cancelTranscriptPositionRestore() {
@@ -1483,60 +1494,28 @@ func (s *ChatState) invalidateRenderCache() {
 	s.renderCacheGeneration++
 }
 
-// Rust's ChatState::unconverted_prefix() getter (how many leading transcript
-// items this view has not converted yet; zero once the conversation is
-// complete) is not declared: in Go it would collide with the
-// unconvertedPrefix field, which callers read directly.
-
-// spliceTranscriptPrefix puts the history built off the event loop in front
-// of the tail this view opened with. Reports whether the prefix still fits:
-// the transcript can be rewritten by compaction while the conversion runs,
-// and a prefix that no longer meets the tail is refused rather than spliced
-// into the wrong place.
-//
-// Fitting is an identity question, not a counting one. A rewrite that leaves
-// the transcript at or above the pending prefix's length keeps every count
-// valid, so the seam decides: the prefix's last entry has to be the
-// projection item that still sits immediately in front of the tail. Anything
-// else is history the projection has replaced.
-func (s *ChatState) spliceTranscriptPrefix(prefix []core.ChatEntry) bool {
-	if s.unconvertedPrefix == 0 || len(prefix) != s.unconvertedPrefix {
-		return false
+// spliceTranscriptHistory puts the history converted off the event loop in
+// front of the entries this view opened with. If the pending history changed
+// during the first conversion, nothing happens: the caller converts again,
+// reusing the entries whose items did not change. The second conversion is
+// always used, so a history that keeps changing still arrives. What changed
+// during it is converted here, as any update of a loaded entry is.
+func (s *ChatState) spliceTranscriptHistory(converted ChatIoUpdateTranscriptHistory) {
+	if len(s.pendingHistory) == 0 || !converted.Again && !slices.Equal(converted.Items, s.pendingHistory) {
+		return
 	}
-	meetsTheTail := false
-	if len(prefix) > 0 && s.prefixSeam != nil {
-		// Pointer identity settles the common case; the field comparison
-		// covers items a restore from the canonical log rebuilt with equal
-		// content.
-		last := &prefix[len(prefix)-1]
-		meetsTheTail = last.Source.Is(s.prefixSeam) || client.EntryMatchesTranscriptItem(last, s.prefixSeam)
-	}
-	if !meetsTheTail {
-		return false
-	}
-	// The prefix was converted against the frontier the view opened at, so
-	// its update cursors are restamped against the current one.
-	for index := range prefix {
-		entry := &prefix[index]
-		if item := entry.Source.Item; item != nil {
-			entry.Seq = client.ItemUpdateOrdinal(item, s.latestSeq)
-		} else {
-			entry.Seq = max(s.latestSeq, entry.StartSeq)
-		}
-	}
-	shift := len(prefix)
-	s.entries = append(prefix, s.entries...)
+	history := client.TranscriptEntriesReusing(s.pendingHistory, s.latestSeq, converted.Entries)
+	s.pendingHistory = nil
+	s.entries = append(history, s.entries...)
 	client.ApplyEntryListRules(s.entries, s.pendingElicitations)
-	s.unconvertedPrefix = 0
-	s.prefixSeam = nil
 	if row, ok := s.anchor.(TranscriptAnchorRow); ok {
-		s.anchor = TranscriptAnchorRow{Entry: transcriptSaturatingAdd(row.Entry, shift), Row: row.Row}
+		s.anchor = TranscriptAnchorRow{Entry: transcriptSaturatingAdd(row.Entry, len(history)), Row: row.Row}
 	}
+	s.queueToolDiffstats()
 	if s.hasInlineSubmissions() {
 		s.syncInlineSubmissions()
 	}
 	s.invalidateRenderCache()
-	return true
 }
 
 // restsOnOpeningReveal is whether the view still rests where the opening
@@ -1585,7 +1564,7 @@ func (s *ChatState) viewport(width int, height int) TranscriptViewport {
 			s.revealedAnchor = nil
 		}
 	}
-	if s.revealLatestAgentOnDraw && s.unconvertedPrefix == 0 && anchorIsBottom(s.anchor) {
+	if s.revealLatestAgentOnDraw && len(s.pendingHistory) == 0 && anchorIsBottom(s.anchor) {
 		s.revealLatestAgentOnDraw = false
 		tail := s.tailViewport(height)
 		latestAgent := -1
@@ -2635,50 +2614,21 @@ func compactTerminalCommand(command string) string {
 	return preview.String()
 }
 
-type ToolDiffstatRequest struct {
-	toolCallID string
-	revision   uint64
-	item       *core.TranscriptItem
-}
-
-func toolDiffstatRequestFromItem(item *core.TranscriptItem) (ToolDiffstatRequest, bool) {
-	body, ok := item.Body.(core.TranscriptBodyTool)
-	if !ok {
-		return ToolDiffstatRequest{}, false
+// queueToolDiffstats asks for the summary of every finished tool call among
+// the entries that changed a file.
+func (s *ChatState) queueToolDiffstats() {
+	scheduled := make(map[*core.TranscriptItem]struct{}, len(s.scheduledDiffstats))
+	for index := range s.entries {
+		entry := &s.entries[index]
+		item := entry.Source.Item
+		if item == nil || len(entry.ToolDiffstats) == 0 || entry.ToolStatus == nil ||
+			(*entry.ToolStatus != core.ToolStatusCompleted && *entry.ToolStatus != core.ToolStatusFailed) {
+			continue
+		}
+		if _, asked := s.scheduledDiffstats[item]; !asked {
+			s.pendingDiffstats = append(s.pendingDiffstats, item)
+		}
+		scheduled[item] = struct{}{}
 	}
-	call, err := body.Call.Decode()
-	if err != nil {
-		slog.Warn("could not decode a stored tool call while scheduling diff summary",
-			"stable_id", item.StableID, "error", err)
-		return ToolDiffstatRequest{}, false
-	}
-	status := acp.ToolCallStatusPending
-	if call.Status != nil {
-		status = *call.Status
-	}
-	toolStatus := core.ToolStatusOf(status)
-	terminal := toolStatus == core.ToolStatusCompleted || toolStatus == core.ToolStatusFailed
-	hasDiff := slices.ContainsFunc(call.Content, func(content acp.ToolCallContent) bool {
-		return content.Kind == acp.ToolCallContentKindDiff
-	})
-	if !terminal || !hasDiff {
-		return ToolDiffstatRequest{}, false
-	}
-	var revision uint64
-	if item.LastChangedAtMs > 0 {
-		revision = uint64(item.LastChangedAtMs)
-	}
-	return ToolDiffstatRequest{
-		toolCallID: item.StableID,
-		revision:   revision,
-		item:       item,
-	}, true
-}
-
-func (r ToolDiffstatRequest) compute() ([]string, error) {
-	diffstats, ok := transcript.MaterializedToolDiffstats(r.item)
-	if !ok {
-		return nil, fmt.Errorf("tool %s no longer has a final diff", r.toolCallID)
-	}
-	return diffstats, nil
+	s.scheduledDiffstats = scheduled
 }

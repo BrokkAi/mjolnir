@@ -3888,6 +3888,9 @@ type RelayObservationCommandInterrupted struct {
 	CommandID      string           `json:"command_id"`
 	Command        RelayCommandKind `json:"command"`
 	Message        string           `json:"message"`
+	// Words is Message in pieces, as RelayObservationWarning keeps them; nil
+	// for a message that is only an error's text.
+	Words *l10n.Message `json:"words,omitempty"`
 }
 
 func (RelayObservationCommandInterrupted) isRelayObservation() {}
