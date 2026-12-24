@@ -8,6 +8,8 @@ INSTALL_DIR="${MJOLNIR_INSTALL_DIR:-${INSTALL_DIR:-$HOME/.local/bin}}"
 
 TMP_DIR=""
 STAGE_DIR=""
+# The names of the installed files that STAGE_DIR/old has a copy of.
+KEPT=""
 OS_FAMILY=""
 ARCH=""
 RUST_TARGET=""
@@ -421,6 +423,7 @@ stage_binary() {
     if [[ -L "$dest" ]] || ! in_install_dir ln "$dest" "${STAGE_DIR}/old/${name}" 2>/dev/null; then
       in_install_dir cp -pPR "$dest" "${STAGE_DIR}/old/${name}"
     fi
+    KEPT="${KEPT} ${name}"
   fi
 }
 
@@ -443,7 +446,7 @@ replace_binaries() {
       continue
     fi
     for restore in $replaced; do
-      if [[ -e "${STAGE_DIR}/old/${restore}" || -L "${STAGE_DIR}/old/${restore}" ]]; then
+      if [[ " ${KEPT} " == *" ${restore} "* ]]; then
         in_install_dir mv -f "${STAGE_DIR}/old/${restore}" "${INSTALL_DIR}/${restore}"
       else
         in_install_dir rm -f "${INSTALL_DIR}/${restore}"
@@ -452,7 +455,7 @@ replace_binaries() {
     if [[ -n "$failed" ]]; then
       local kept="$STAGE_DIR"
       STAGE_DIR=""
-      die "cannot replace ${INSTALL_DIR}/${name}, and could not restore${failed}. Files of two releases are installed; run this installer again to repair this. The old files are in ${kept}/old."
+      die "cannot replace ${INSTALL_DIR}/${name}, and could not restore${failed}. Files of two releases are installed; run this installer again to repair this. The old files are in ${kept}/old; delete ${kept} after that."
     fi
     die "cannot replace ${INSTALL_DIR}/${name}. The existing installation was put back."
   done
@@ -563,9 +566,7 @@ install_from_asset() {
   [[ -w "$INSTALL_DIR" ]] || command -v sudo >/dev/null 2>&1 ||
     die "cannot write ${INSTALL_DIR}; set INSTALL_DIR to a writable directory"
   STAGE_DIR="$(in_install_dir mktemp -d "${INSTALL_DIR}/.mj-install-XXXXXX")"
-  # Readable when sudo made it, because this script looks for the old files.
-  in_install_dir chmod 0755 "$STAGE_DIR"
-  in_install_dir mkdir -m 0755 "${STAGE_DIR}/new" "${STAGE_DIR}/old"
+  in_install_dir mkdir "${STAGE_DIR}/new" "${STAGE_DIR}/old"
   local index=0
   for companion in $companion_name; do
     stage_binary "${companion_sources[$index]}" "$companion"
@@ -585,8 +586,6 @@ install_from_asset() {
   done
   mkdir -p "$(dirname "$checksum_record")"
   printf '%s\n' "$expected" > "$checksum_record"
-  # Only now: what an earlier run left behind can hold the one copy of a file.
-  in_install_dir rm -rf "${INSTALL_DIR}"/.mj-install-* || warn "could not remove ${INSTALL_DIR}/.mj-install-*"
 }
 
 install_mjolnir() {

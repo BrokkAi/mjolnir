@@ -154,8 +154,20 @@ test('installing again repairs an installation that was killed part way', t => {
   rmSync(join(f.tools, 'mv'));
   const again = f.run();
   assert.equal(again.status, 0, again.stdout + again.stderr);
-  assert.deepEqual(installed(f), every(f, 'new'));
+  // The staging directory of the killed run stays: this one cannot know that
+  // its owner is gone.
+  const files = Object.entries(installed(f)).filter(([name]) => !name.startsWith('.mj-install-'));
+  assert.deepEqual(Object.fromEntries(files), every(f, 'new'));
   assert.equal(readFileSync(join(f.cache, 'mj.sha256'), 'utf8'), `${f.checksum}\n`);
+});
+
+test('an installer leaves the files of another one that is still running alone', t => {
+  // A second installer runs from start to end between two renames of the first.
+  const f = installer(t, { onMove: `[[ "$dest" == */mj-worker-x86_64-* && ! -e "$FIXTURE/overlapped" ]] && { touch "$FIXTURE/overlapped"; bash '${join(root, 'install.sh')}'; echo "second: $?"; }` });
+  assert.equal(f.result.status, 0, f.result.stdout + f.result.stderr);
+  assert.match(f.result.stdout, /second: 0/);
+  assert.equal(f.result.stdout.match(/installer: done/g).length, 2);
+  assert.deepEqual(installed(f), every(f, 'new'));
 });
 
 function verify(t, { arm = false, version = '2.28', library = 'libc.so.6', machine, interpreter } = {}) {

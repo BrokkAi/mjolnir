@@ -71,8 +71,42 @@ function Switch-MjFile([string] $source, [string] $target, [string] $aside) {
     }
 }
 
+# Wait until no other installer and no `mj update` works in this directory.
+# Windows releases the lock when the process that holds it ends.
+function Wait-MjInstallLock([IO.FileStream] $lock) {
+    $told = $false
+    while ($true) {
+        try {
+            $lock.Lock(0, [int64]::MaxValue)
+            return
+        } catch {
+            # Another process holds the lock.
+            if ($_.Exception.GetBaseException().HResult -ne 0x80070021) { throw }
+        }
+        if (-not $told) {
+            Write-Host 'mjolnir-installer: waiting for another install or update of mj to finish'
+            $told = $true
+        }
+        Start-Sleep -Milliseconds 100
+    }
+}
+
 function Install-MjBinaries($binaries, [string] $installDir) {
     New-Item -ItemType Directory -Path $installDir -Force | Out-Null
+    # The lock file of mj's own updater (updateLockName), which also leaves it
+    # in place. It is shared, so that an updater can open it and wait as well.
+    $lock = [IO.File]::Open((Join-Path $installDir '.mj-self-update.lock'), 'OpenOrCreate', 'ReadWrite', 'ReadWrite, Delete')
+    try {
+        Wait-MjInstallLock $lock
+        Update-MjBinaries $binaries $installDir
+    } finally {
+        $lock.Dispose()
+    }
+}
+
+# The caller holds the install lock: this removes every staged and replaced file
+# in the directory, which must not be those of a run that still needs them.
+function Update-MjBinaries($binaries, [string] $installDir) {
     # The controller goes last. Until it is in place it is the old one, so if
     # this process is killed, installing again repairs the installation.
     $ordered = @($binaries | Where-Object { $_.Name -ne 'mj.exe' }) + @($binaries | Where-Object { $_.Name -eq 'mj.exe' })
