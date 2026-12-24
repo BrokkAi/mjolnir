@@ -19028,6 +19028,21 @@
         "internal/worker/acp_session_config.go"
       ]
     },
+    "This session started without its attached directories %s, which don't apply on a bare target. They stay saved for a later resume in a container.": {
+      "in": [
+        "internal/controller/controller_resume_select.go"
+      ]
+    },
+    "This session started without its container size and attached directories %s, which don't apply on a bare target. They stay saved for a later resume in a container.": {
+      "in": [
+        "internal/controller/controller_resume_select.go"
+      ]
+    },
+    "This session started without its container size, which doesn't apply on a bare target. It stays saved for a later resume in a container.": {
+      "in": [
+        "internal/controller/controller_resume_select.go"
+      ]
+    },
     "This session was %s. Use Destroy to remove its record.": {
       "in": [
         "internal/tui/resume.go"
@@ -19053,7 +19068,7 @@
         "internal/controller/controller_resume_select.go"
       ]
     },
-    "This session's container size don't apply on a bare target and were dropped.": {
+    "This session's container size doesn't apply on a bare target and was dropped.": {
       "in": [
         "internal/controller/controller_resume_select.go"
       ]
