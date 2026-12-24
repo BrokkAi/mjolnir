@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -365,6 +366,35 @@ func (s *projectToolsStart) checkMiseWasKilled(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("the abandoned mise still runs")
 		}
+	}
+}
+
+// A recipe file that cannot be checked, before any other was found, leaves it
+// unknown whether the checkout has a recipe. The user is told, and a reload
+// keeps the environment as it was, also when a later recipe file exists.
+func TestAReloadReportsARecipeFileItCannotCheck(t *testing.T) {
+	t.Parallel()
+	start := newProjectToolsStart(t, "echo '{}'")
+	if err := os.WriteFile(filepath.Join(start.checkout, "mise.lock"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	start.reads.stat = func(path string) (os.FileInfo, error) {
+		if path == start.recipe {
+			return nil, syscall.ELOOP
+		}
+		return os.Stat(path)
+	}
+	before := maps.Clone(start.config.Environment)
+	// A reload has no preparation status.
+	applied, install, err := prepareProjectTools(context.Background(), start.root, []string{start.checkout}, &start.config, nil, nil, start.relay, start.reads)
+	if applied || install != nil || err != nil {
+		t.Fatalf("applied = %t, install = %+v, error = %v, want a reload that goes on without project tools", applied, install, err)
+	}
+	if !maps.Equal(start.config.Environment, before) {
+		t.Errorf("environment = %v, want it unchanged: %v", start.config.Environment, before)
+	}
+	if notices := journaledNotices(start.relay); len(notices) != 1 || !strings.Contains(notices[0], start.recipe) {
+		t.Errorf("notices = %q, want one that names %s", notices, start.recipe)
 	}
 }
 

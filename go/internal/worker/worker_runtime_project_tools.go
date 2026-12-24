@@ -194,7 +194,7 @@ func readCheckoutRecipes(
 func readImageRecipe(ctx context.Context, workerRoot string, status *async.WatchCell[preparationSnapshot], reads harnessPreparationReads) (projectRecipe, error) {
 	recipes, stuckAt, err := readProjectRecipes(ctx, workerRoot, status, "project-tools-image", []string{harnessinstall.ImageRecipeDir}, reads)
 	if ctx.Err() != nil {
-		return projectRecipe{}, err
+		return projectRecipe{}, cmp.Or(err, ctx.Err())
 	}
 	if err == nil {
 		err = recipes[0].readError()
@@ -237,21 +237,26 @@ func readProjectRecipes(
 }
 
 // readProjectRecipe names each path before it touches it, and touches none once
-// ctx has ended, which is its only error.
+// ctx has ended, which is its only error. When a file cannot be checked before
+// any was found, it is unknown whether root has a recipe: the result then has no
+// files, only that failure.
 func readProjectRecipe(ctx context.Context, root string, reads harnessPreparationReads, reading func(path string)) (projectRecipe, error) {
 	recipe := projectRecipe{root: root, files: map[string]recipeFile{}}
 	for _, name := range harnessinstall.RecipeFiles {
 		path := filepath.Join(root, name)
-		reading(path)
 		if err := ctx.Err(); err != nil {
 			return projectRecipe{}, err
 		}
+		reading(path)
 		info, err := reads.stat(path)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err != nil {
 			recipe.err = cmp.Or(recipe.err, fmt.Errorf("check project recipe %s: %w", path, err))
+			if len(recipe.files) == 0 {
+				return recipe, nil
+			}
 			continue
 		}
 		// Reading anything else, such as a pipe or a device, may never end.
