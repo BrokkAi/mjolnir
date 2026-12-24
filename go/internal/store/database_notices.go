@@ -74,6 +74,16 @@ func insertSessionNoticeAs(connection Queryer, commandID, sessionID, text string
 	return SessionNotice{CommandID: commandID, SessionID: sessionID, Text: text, Words: words}, nil
 }
 
+// Command records the notice in the conversation. A row written with words is
+// recorded with them, so each reader words it in their own language; any other
+// row is its English.
+func (n SessionNotice) Command() core.RelayCommandRecordNotice {
+	if n.Words != nil {
+		return core.RecordNoticeOf(*n.Words)
+	}
+	return core.RelayCommandRecordNotice{Text: n.Text}
+}
+
 func LoadSessionNotices(sessionID string) ([]SessionNotice, error) {
 	connection, done, err := openReadSnapshot(DatabasePath())
 	if err != nil {

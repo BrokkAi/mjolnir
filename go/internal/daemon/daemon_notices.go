@@ -76,13 +76,7 @@ func deliverPendingNoticesWith(ctx context.Context, state *RuntimeState, session
 		remaining := 0
 		for _, notice := range notices {
 			commandID := notice.CommandID
-			// A row written with words is recorded with them, so each reader
-			// words it in their own language; any other row is its English.
-			command := core.RelayCommandRecordNotice{Text: notice.Text}
-			if notice.Words != nil {
-				command = core.RecordNoticeOf(*notice.Words)
-			}
-			if _, err := session.Submit(ctx, commandID, command); err != nil {
+			if _, err := session.Submit(ctx, commandID, notice.Command()); err != nil {
 				slog.Debug("session notice is waiting for its worker", "session_id", sessionID, "error", err)
 				remaining++
 				continue

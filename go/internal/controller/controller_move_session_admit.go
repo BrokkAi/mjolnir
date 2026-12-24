@@ -241,6 +241,9 @@ func (c *Controller) admitMoveQueue(ctx context.Context, operation *core.MoveOpe
 	}
 	// The relay is dropped on every path out, as Rust drops it.
 	defer relay.Close()
+	if err := recordMoveSettingsNotice(ctx, relay, operation); err != nil {
+		return err
+	}
 	// The destination's restore left the archived source's pending mail
 	// for this point, after the ownership commit: until then a failed Move
 	// hands the session back to a source that still holds it.
@@ -395,6 +398,30 @@ func (c *Controller) admitMoveQueue(ctx context.Context, operation *core.MoveOpe
 			"operation_id", operation.OperationID,
 			"session_id", operation.Selection.SessionID,
 			"error", err.Error())
+	}
+	return nil
+}
+
+// recordMoveSettingsNotice records the line about the settings the Move removed
+// before the destination takes any work, so the conversation shows it first.
+// The daemon delivers whatever is still queued after a Move; the command ID
+// keeps the line single when both do.
+func recordMoveSettingsNotice(ctx context.Context, relay *sessionruntime.StandaloneSession, operation *core.MoveOperation) error {
+	notices, err := store.LoadSessionNotices(operation.Selection.SessionID)
+	if err != nil {
+		return err
+	}
+	for _, notice := range notices {
+		if notice.CommandID != operation.SettingsNoticeCommandID() {
+			continue
+		}
+		if _, err := relay.Submit(ctx, notice.CommandID, notice.Command()); err != nil {
+			return err
+		}
+		if err := store.DeleteSessionNotice(notice.CommandID); err != nil {
+			slog.Warn("notice was recorded but its store row remains; the daemon delivers it again under the same command ID",
+				"session_id", notice.SessionID, "error", err)
+		}
 	}
 	return nil
 }

@@ -156,7 +156,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
            │Suspend deletes the keep directory without saving its  │
            │contents.                                              │
            │  Cancel     Discard and suspend                       │
-           ╰───────────────────────────────────────────────────────╯
+           ╰ PgUp/PgDn scroll ─────────────────────────────────────╯
 
 
 
@@ -167,7 +167,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
            │Session: session-1                                     │
            │Save a recovery copy and release the environment.      │
            │  Cancel     Discard and suspend                       │
-           ╰───────────────────────────────────────────────────────╯
+           ╰ PgUp/PgDn scroll ─────────────────────────────────────╯
 
 
 
@@ -178,7 +178,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
            │You can resume this session later.                     │
            │                                                       │
            │  Cancel     Discard and suspend                       │
-           ╰───────────────────────────────────────────────────────╯
+           ╰ PgUp/PgDn scroll ─────────────────────────────────────╯
 
 
 
@@ -189,7 +189,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
            │c Cancel  ·  d Discard and suspend                     │
            │                                                       │
            │  Cancel     Discard and suspend                       │
-           ╰───────────────────────────────────────────────────────╯
+           ╰ PgUp/PgDn scroll ─────────────────────────────────────╯
 
 
 
@@ -200,7 +200,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
            │.mj/keep/ (2)                                          │
            │  This session                                         │
            │  Cancel     Discard and suspend                       │
-           ╰───────────────────────────────────────────────────────╯
+           ╰ PgUp/PgDn scroll ─────────────────────────────────────╯
 
 
 
@@ -211,7 +211,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
            │  This session                                         │
            │  Review changes                                       │
            │  Cancel     Discard and suspend                       │
-           ╰───────────────────────────────────────────────────────╯
+           ╰ PgUp/PgDn scroll ─────────────────────────────────────╯
 
 
 
