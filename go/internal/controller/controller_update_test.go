@@ -454,7 +454,7 @@ func TestReleaseUpgradeReplacesEveryPackagedBinaryAndPreservesUnrelatedFiles(t *
 	}
 	archiveEntries := append(slices.Clone(entries), releaseEntry{"release/README.md", []byte("release notes")})
 	archive := releaseTar(t, archiveEntries)
-	installed, err := installReleaseArchive(executable, "release.tar.gz", archive)
+	installed, err := installReleaseArchive(t.Context(), executable, "release.tar.gz", archive)
 	requireNoError(t, err)
 	requireFileText(t, filepath.Join(root, "mj-desktop"), "legacy desktop")
 	resolved, err := core.Canonicalize(executable)
@@ -504,7 +504,7 @@ func TestMalformedReleaseLeavesInstalledBinariesUnchanged(t *testing.T) {
 		} {
 			requireNoError(t, os.WriteFile(executable, []byte("old controller"), 0o666))
 			requireNoError(t, os.WriteFile(worker, []byte("old worker"), 0o666))
-			if _, err := installReleaseArchive(executable, variant.archiveName, variant.archive(t, entries)); err == nil {
+			if _, err := installReleaseArchive(t.Context(), executable, variant.archiveName, variant.archive(t, entries)); err == nil {
 				t.Fatalf("%s %v was installed", variant.archiveName, entries)
 			}
 			requireFileText(t, executable, "old controller")
@@ -521,7 +521,7 @@ func TestReleaseUpgradeAllowsRetiredCompanions(t *testing.T) {
 	executable := filepath.Join(root, "mj")
 	requireNoError(t, os.WriteFile(executable, []byte("old controller"), 0o666))
 	archive := releaseTar(t, []releaseEntry{{"mj", []byte("new controller")}})
-	if _, err := installReleaseArchive(executable, "release.tar.gz", archive); err != nil {
+	if _, err := installReleaseArchive(t.Context(), executable, "release.tar.gz", archive); err != nil {
 		t.Fatalf("main-only release: %v", err)
 	}
 	requireFileText(t, executable, "new controller")
@@ -545,7 +545,7 @@ func TestZipReleaseReplacesApplicationBinariesAndSweepsOnlyReplacedFiles(t *test
 		{"release/mj-worker-aarch64-unknown-linux-musl", []byte("new ARM64 worker")},
 		{"release/LICENSE", []byte("release license")},
 	}
-	installed, err := installReleaseArchive(executable, "release.zip", releaseZip(t, entries))
+	installed, err := installReleaseArchive(t.Context(), executable, "release.zip", releaseZip(t, entries))
 	requireNoError(t, err)
 	resolved, err := core.Canonicalize(executable)
 	requireNoError(t, err)
@@ -585,7 +585,7 @@ func TestReleaseUpgradeWaitsForInstallationLockBeforeSweepingOrReplacingFiles(t 
 	finished := make(chan error, 1)
 	go func() {
 		close(started)
-		_, err := installReleaseArchive(executable, "release.zip", archive)
+		_, err := installReleaseArchive(t.Context(), executable, "release.zip", archive)
 		finished <- err
 	}()
 	<-started
@@ -635,7 +635,7 @@ func TestRenameAsideRestoresTheOldFileAfterFailedPromotion(t *testing.T) {
 	staged := filepath.Join(root, "missing-stage")
 	requireNoError(t, os.WriteFile(executable, []byte("old executable"), 0o666))
 
-	err := replaceInstalledFileRenameAside(staged, executable)
+	err := replaceInstalledFileRenameAside(staged, executable, os.Rename)
 	if err == nil {
 		t.Fatal("a missing staged binary was promoted")
 	}
@@ -648,10 +648,44 @@ func TestRenameAsideRestoresTheOldFileAfterFailedPromotion(t *testing.T) {
 	}
 
 	requireNoError(t, os.WriteFile(staged, []byte("new executable"), 0o666))
-	requireNoError(t, replaceInstalledFileRenameAside(staged, executable))
+	requireNoError(t, replaceInstalledFileRenameAside(staged, executable, os.Rename))
 	requireFileText(t, executable, "new executable")
 	if got := directoryEntryCount(t, root); got != 1 {
 		t.Fatalf("directory entries = %d, want 1", got)
+	}
+}
+
+// cancelledAfterLock is a context cancelled once the update has asked it, which
+// it first does when it takes the installation lock.
+type cancelledAfterLock struct {
+	context.Context
+	asked bool
+}
+
+func (c *cancelledAfterLock) Err() error {
+	if c.asked {
+		return context.Canceled
+	}
+	c.asked = true
+	return nil
+}
+
+func TestReleaseUpgradeCancelledWhileStagingLeavesEveryInstalledBinary(t *testing.T) {
+	root := t.TempDir()
+	executable := filepath.Join(root, "mj")
+	worker := filepath.Join(root, "mj-worker")
+	requireNoError(t, os.WriteFile(executable, []byte("old controller"), 0o666))
+	requireNoError(t, os.WriteFile(worker, []byte("old worker"), 0o666))
+	archive := releaseTar(t, []releaseEntry{{"mj", []byte("new controller")}, {"mj-worker", []byte("new worker")}})
+	ctx := &cancelledAfterLock{Context: t.Context()}
+	if _, err := installReleaseArchive(ctx, executable, "release.tar.gz", archive); !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want cancelled", err)
+	}
+	requireFileText(t, executable, "old controller")
+	requireFileText(t, worker, "old worker")
+	// The two binaries and the lock file: the staged files are gone.
+	if got := directoryEntryCount(t, root); got != 3 {
+		t.Fatalf("directory entries = %d, want 3", got)
 	}
 }
 
