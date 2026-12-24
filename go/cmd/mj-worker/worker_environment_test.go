@@ -812,6 +812,8 @@ func TestHarnessReadsOneMiseConfigurationWhateverItsHomes(t *testing.T) {
 			want: "login/.config/mise"},
 		{name: "explicit directory", files: []string{"container/.config/mise/config.toml"},
 			explicit: map[string]string{"MISE_CONFIG_DIR": "/explicit"}, want: "/explicit"},
+		// mise reads an empty value as unset.
+		{name: "empty target value", explicit: map[string]string{"MISE_CONFIG_DIR": ""}, want: "login/.config/mise"},
 		{name: "explicit file", files: []string{"container/.config/mise/config.toml"},
 			explicit: map[string]string{"MISE_GLOBAL_CONFIG_FILE": "/explicit.toml"}},
 		// mise expands a leading "~" and keeps the rest as it is spelled (#2263).

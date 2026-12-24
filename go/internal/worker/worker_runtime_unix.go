@@ -2963,6 +2963,12 @@ func initializeLaunchEnvironment(config *core.WorkerLaunchConfig, startupDirecto
 	for _, directive := range append([]string{core.SessionNitroMbxEnv, core.SessionGitConfigIncludePath}, core.JevPrivateEnvironment...) {
 		removeEnvKey(environment, directive)
 	}
+	// mise reads an empty value as unset. These settings go on top of the
+	// login environment, where an empty one would replace the directory the
+	// worker chose at startup (harnessinstall.ApplyTargetSettings).
+	if directory, _ := core.LookupEnvironment(environment, "MISE_CONFIG_DIR"); directory == "" {
+		removeEnvKey(environment, "MISE_CONFIG_DIR")
+	}
 	config.Environment = environment
 	resolveRelativeHarnessHome(config, startupDirectory)
 	if config.NoGithubCredentials {
