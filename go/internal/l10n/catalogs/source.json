@@ -10057,6 +10057,11 @@
       ],
       "other": "In-place harness swap kept %d sub-agents attached. Any wait in progress was interrupted; reissue wait without arguments to collect reports. Check list_agents for pending_messages before resending a message."
     },
+    "In-progress Git operation (%s) stays in the raw checkout. Uncommitted changes to tracked files there do not travel with the session.": {
+      "in": [
+        "internal/core/suspend_consent.go"
+      ]
+    },
     "In-progress Git operation (%s) will be aborted, discarding conflict resolution.": {
       "in": [
         "internal/cli/move_consent.go",
