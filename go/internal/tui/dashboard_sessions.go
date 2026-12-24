@@ -1722,11 +1722,11 @@ func (d *DashboardState) profilePredictionKey(id string) (profilePrediction, boo
 	unknown := func(tier uint8) (profilePrediction, bool) {
 		return profilePrediction{tier: tier, unpreferred: unpreferred, primary: math.MaxUint8, fiveHour: math.MaxUint8, id: id}, true
 	}
-	if _, refreshing := d.quotaRefreshing[id]; refreshing {
-		return unknown(1)
-	}
 	quota, ok := d.quotas[id]
-	if !ok {
+	if ok && quota.AccountVerificationURL != nil {
+		return profilePrediction{}, false
+	}
+	if _, refreshing := d.quotaRefreshing[id]; refreshing || !ok {
 		return unknown(1)
 	}
 	if quota.Error != nil {
@@ -1778,11 +1778,7 @@ func (d *DashboardState) profileQuotaCells(id string) (PickerCell, PickerCell) {
 	if !ok {
 		return plain(l10n.T("refreshing"))
 	}
-	if quota.Error != nil {
-		label, ok := quota.DisplayErrorLabel()
-		if !ok {
-			label = l10n.T("unavailable")
-		}
+	if label, ok := quota.DisplayErrorLabel(); ok {
 		return plain(label)
 	}
 	if label, ok := quota.DisplayWindowlessLabel(); ok {

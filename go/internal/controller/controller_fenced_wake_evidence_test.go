@@ -38,7 +38,7 @@ func (fencedWakeExecutor) Execute(command *core.CommandSpec) (core.CommandOutput
 	if command.Purpose == "probe Mjolnir worker daemon liveness" {
 		return core.CommandOutput{Stdout: []byte("dead\n")}, nil
 	}
-	if command.Purpose == "inspect worker command receipts" {
+	if command.Purpose == "inspect stopped worker" {
 		return core.CommandOutput{Stdout: []byte(`{"handled_commands":{"parked-move:missing-directory-move":false,"parked-move-started:missing-directory-move":false}}`)}, nil
 	}
 	return core.CommandOutput{}, fmt.Errorf("unexpected command %q", command.Purpose)

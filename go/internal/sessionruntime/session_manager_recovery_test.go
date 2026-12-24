@@ -35,7 +35,7 @@ func init() {
 
 // recoverWorker is Rust's cfg(test) `recover_worker`.
 func recoverWorker(plan sessiontypes.WorkerRecoveryPlan, restartUnresponsive bool) (WorkerRecoveryOutcome, error) {
-	return RecoverWorkerForSession(context.Background(), core.NewRecoveryGate(), plan, restartUnresponsive, nil)
+	return RecoverWorkerForSession(context.Background(), core.NewRecoveryGate(), plan, restartUnresponsive, nil, nil)
 }
 
 // recoveryShell is the POSIX shell the recovery fixtures run their target
@@ -488,6 +488,10 @@ func TestRecoveryStartsAStoppedTargetBeforeProbingItsWorker(t *testing.T) {
 		Restart:       recoveryRestartPlan("restart test worker", touchSpec(workerRestarted, "restart test worker")),
 	}
 	fixture := newOwnedRecoveryFixture(t, plan)
+	fixture.offer = func(context.Context, string, core.TargetLocator, core.CommandExecutor) func(context.Context) bool {
+		t.Error("offered to park a worker after starting its container")
+		return nil
+	}
 	fixture.expect(false, WorkerRecoveryOutcomeKindRestartedDead)
 	mustExist(t, targetStarted, "the target was not started")
 	mustExist(t, workerRestarted, "the worker was not restarted")
@@ -877,6 +881,22 @@ func TestRecoveryRestartsDeadWorkerWithTruncatedExit(t *testing.T) {
 	fixture.wrap = func(executor core.CancellableProcessExecutor) core.CommandExecutor {
 		return truncatedRecoveryExecutor{executor, &restarted}
 	}
+	fixture.gate = core.NewRecoveryGate()
+	fixture.offer = func(_ context.Context, id string, _ core.TargetLocator, _ core.CommandExecutor) func(context.Context) bool {
+		return func(context.Context) bool {
+			held, refusal := fixture.gate.TryEnterForeground(id, "park", core.LifecycleOriginPerson)
+			if refusal != nil {
+				t.Fatalf("recovery still holds admission: %v", refusal)
+			}
+			held.Release()
+			return false
+		}
+	}
+	offered, err := fixture.run(false)
+	if err != nil || offered.Kind != WorkerRecoveryOutcomeKindOfferPark || restarted || offered.park(t.Context()) {
+		t.Fatalf("handoff before restart: %+v, restarted=%v err=%v", offered, restarted, err)
+	}
+	fixture.offer = nil
 	outcome, err := fixture.run(false)
 	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindRestartedDead || !restarted {
 		t.Fatalf("outcome=%+v restarted=%v err=%v", outcome, restarted, err)

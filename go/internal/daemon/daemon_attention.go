@@ -1116,7 +1116,7 @@ func notificationCard(runtimeArg *wiretypes.RuntimeProjection, id string, attent
 	}
 	if live != nil && live.SupportsNotificationStack() {
 		for _, entry := range live.NotificationStack.Entries {
-			if entry.ReadOrdinal() > runtimeArg.ActivityCutoffs[id] && (entry.Kind == core.NotificationKindNeedsInput || entry.ReadOrdinal() > runtimeArg.LegacyImportant[id]) {
+			if unreadNotice(&entry, runtimeArg.ActivityCutoffs[id], runtimeArg.LegacyImportant[id]) {
 				entry.Kind = core.NotificationKindImportant
 				entries = append(entries, entry)
 			}

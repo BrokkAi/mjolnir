@@ -2292,6 +2292,7 @@
         "internal/daemon/daemon_create.go",
         "internal/daemon/daemon_lifecycle.go",
         "internal/daemon/daemon_session_move.go",
+        "internal/daemon/daemon_state.go",
         "internal/reviewhost/review_host_persist.go",
         "internal/server/server_actions.go",
         "internal/server/server_viewer_types.go",
@@ -3875,6 +3876,11 @@
     "A prompt can contain at most %d images": {
       "in": [
         "internal/chat/chat_input_state.go"
+      ]
+    },
+    "A queued prompt could not be added to your draft: %s. It was saved as a detached draft. To recover it, open Workspaces in the terminal dashboard, select this workspace, and choose Drafts.": {
+      "in": [
+        "internal/store/database_startup.go"
       ]
     },
     "A queued prompt was refused and returned to your draft: %s": {
@@ -6256,6 +6262,11 @@
       ]
     },
     "Copied session ID %s": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "Copied the verification link. Open it in a browser signed in to that account, then refresh quotas.": {
       "in": [
         "internal/cli/dashboard_actions.go"
       ]
@@ -12217,6 +12228,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Open the page where the provider verifies the selected profile's account. Over SSH, copy its link instead.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
     "Open the selected session's actions menu, the same one the ⋯ on its row opens.": {
       "in": [
         "internal/tui/actions.go"
@@ -12331,6 +12347,11 @@
     "Opening session%s select another session to switch; %s quits.": {
       "in": [
         "internal/cli/dashboard_drafts.go"
+      ]
+    },
+    "Opening the verification page in the browser. Refresh quotas when you have verified the account.": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
       ]
     },
     "Operation": {
@@ -13503,6 +13524,11 @@
     "Queued prompt has unsupported attachments and cannot be edited": {
       "in": [
         "internal/chat/chat_input_state.go"
+      ]
+    },
+    "Queued prompt not sent. To recover it, open Workspaces and choose Drafts: %s": {
+      "in": [
+        "internal/cli/dashboard_startup_prompts.go"
       ]
     },
     "Queued prompt removal failed: %s": {
@@ -18718,6 +18744,11 @@
         "internal/controller/controller_move_session_prepare.go"
       ]
     },
+    "To recover it, open Workspaces and choose Drafts.": {
+      "in": [
+        "internal/cli/dashboard_startup_prompts.go"
+      ]
+    },
     "Toggle transcript rendering": {
       "in": [
         "internal/tui/actions.go"
@@ -19220,6 +19251,11 @@
     "Verify `ssh %s` succeeds, then run `mj doctor` again.": {
       "in": [
         "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Verify account": {
+      "in": [
+        "internal/tui/actions.go"
       ]
     },
     "Verify that no container daemon is running, then run `mj daemon stop --force` to clear the unreadable daemon-container.json: %w": {
@@ -21751,6 +21787,11 @@
       ]
     },
     "error: %s (%s)": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "error: verification required. Open this link in a browser signed in to that account, then run `mj quota --refresh`: %s": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -26897,6 +26938,16 @@
     "verdict: %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "verification required": {
+      "in": [
+        "internal/wiretypes/quota.go"
+      ]
+    },
+    "verify account": {
+      "in": [
+        "internal/tui/actions.go"
       ]
     },
     "view": {
