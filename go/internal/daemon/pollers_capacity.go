@@ -161,8 +161,9 @@ func (s *capacityProbeState) settle(target core.DeploymentCapacityTarget, genera
 		s.outages[target.ID] = outage
 	}
 	// A probe that ran before the wait ended, for a full disk, does not
-	// lengthen it.
-	if outage.skipRounds == 0 {
+	// lengthen it. Neither does one that began before the refresh that
+	// restarted it.
+	if outage.skipRounds == 0 && generation >= outage.generation {
 		outage.failures++
 		delay := hostRetryDelays[min(outage.failures, len(hostRetryDelays))-1]
 		outage.skipRounds = int(delay/CapacityPollInterval) - 1

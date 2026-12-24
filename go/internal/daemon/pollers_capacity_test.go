@@ -794,7 +794,7 @@ type outageFixture struct {
 	targets  *async.WatchSender[capacityProbeSet]
 	triggers async.MpscSender[struct{}]
 	began    time.Time
-	// mu orders the concurrent probes; the test reads after synctest.Wait.
+	// mu guards what the probes share with the test, including logs.
 	mu       sync.Mutex
 	failures map[string]string
 	starts   map[string][]int
@@ -804,7 +804,7 @@ type outageFixture struct {
 func newOutageFixture(t *testing.T) *outageFixture {
 	f := &outageFixture{t: t, probes: newCapacityProbeState(), began: time.Now(), failures: map[string]string{}, starts: map[string][]int{}}
 	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&f.logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	slog.SetDefault(slog.New(slog.NewTextHandler(f, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	targets, triggers, updates := spawnCapacityPollerWithState(func(ctx context.Context, target core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error) {
 		f.mu.Lock()
 		f.starts[target.ID] = append(f.starts[target.ID], int(time.Since(f.began)/time.Second))
@@ -838,6 +838,28 @@ func newOutageFixture(t *testing.T) *outageFixture {
 	return f
 }
 
+// Write takes the log lines.
+func (f *outageFixture) Write(line []byte) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.logs.Write(line)
+}
+
+// takeLogs is what was logged since the last call.
+func (f *outageFixture) takeLogs() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	defer f.logs.Reset()
+	return f.logs.String()
+}
+
+// fail makes host's probes fail with text, or succeed when text is empty.
+func (f *outageFixture) fail(host, text string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failures[host] = text
+}
+
 func (f *outageFixture) publish(generation uint64, targets ...core.DeploymentCapacityTarget) {
 	f.targets.SendReplace(capacityProbeSet{targets: targets, refreshGeneration: generation})
 	synctest.Wait()
@@ -851,22 +873,23 @@ func (f *outageFixture) at(second int) {
 
 func (f *outageFixture) expectStarts(when, host string, want ...int) {
 	f.t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if got := f.starts[host]; !reflect.DeepEqual(got, want) {
 		f.t.Fatalf("%s: %s was probed at %v, want %v", when, host, got, want)
 	}
 	f.starts[host] = nil
 }
 
-func (f *outageFixture) expectLogs(when string, want ...string) {
+func (f *outageFixture) expectLogs(when, logs string, want ...string) {
 	f.t.Helper()
 	var got []string
-	for _, line := range strings.Split(f.logs.String(), "\n") {
+	for _, line := range strings.Split(logs, "\n") {
 		if strings.Contains(line, "level=WARN") || strings.Contains(line, "level=INFO") {
 			fields := strings.SplitN(line, " ", 3)
 			got = append(got, fields[1]+" "+fields[2])
 		}
 	}
-	f.logs.Reset()
 	if len(got) != len(want) {
 		f.t.Fatalf("%s: logged %q, want %q", when, got, want)
 	}
@@ -881,7 +904,7 @@ func (f *outageFixture) expectLogs(when string, want ...string) {
 func TestAnOfflineHostIsReportedOnceAndProbedLessOften(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newOutageFixture(t)
-		f.failures["offline"] = "no route to host"
+		f.fail("offline", "no route to host")
 		f.publish(0, capacityTarget("offline"), capacityTarget("healthy"))
 		f.at(450)
 		var every []int
@@ -890,26 +913,27 @@ func TestAnOfflineHostIsReportedOnceAndProbedLessOften(t *testing.T) {
 		}
 		f.expectStarts("offline", "offline", 0, 30, 90, 210, 450)
 		f.expectStarts("offline", "healthy", every...)
-		if got := strings.Count(f.logs.String(), `level=DEBUG msg="capacity probe failed" target_id=offline`); got != 4 {
+		logs := f.takeLogs()
+		if got := strings.Count(logs, `level=DEBUG msg="capacity probe failed" target_id=offline`); got != 4 {
 			t.Fatalf("repeated failures logged at DEBUG %d times, want 4", got)
 		}
-		f.expectLogs("offline", `level=WARN msg="capacity probe failed" target_id=offline error="no route to host"`)
+		f.expectLogs("offline", logs, `level=WARN msg="capacity probe failed" target_id=offline error="no route to host"`)
 
-		f.failures["offline"] = "connection timed out"
+		f.fail("offline", "connection timed out")
 		f.at(930)
-		f.failures["offline"] = "no route to host"
+		f.fail("offline", "no route to host")
 		f.at(3630)
 		f.expectStarts("the wait stops growing", "offline", 930, 1830, 2730, 3630)
-		f.expectLogs("a new error, then one already reported", `level=WARN msg="capacity probe failed" target_id=offline error="connection timed out"`)
+		f.expectLogs("a new error, then one already reported", f.takeLogs(), `level=WARN msg="capacity probe failed" target_id=offline error="connection timed out"`)
 
-		delete(f.failures, "offline")
+		f.fail("offline", "")
 		f.at(4590)
 		f.expectStarts("recovery", "offline", 4530, 4560, 4590)
-		f.expectLogs("recovery", `level=INFO msg="capacity probe answered again" target_id=offline outage_ms=4530000`)
-		f.failures["offline"] = "no route to host"
+		f.expectLogs("recovery", f.takeLogs(), `level=INFO msg="capacity probe answered again" target_id=offline outage_ms=4530000`)
+		f.fail("offline", "no route to host")
 		f.at(4710)
 		f.expectStarts("a second outage", "offline", 4620, 4650, 4710)
-		f.expectLogs("a second outage", `level=WARN msg="capacity probe failed" target_id=offline error="no route to host"`)
+		f.expectLogs("a second outage", f.takeLogs(), `level=WARN msg="capacity probe failed" target_id=offline error="no route to host"`)
 	})
 }
 
@@ -947,17 +971,18 @@ func TestAnOfflineHostsWaitEndsWhenItsInputsChangeOrSomeoneAsks(t *testing.T) {
 				target.StableIdentity = &core.HostCapacityIdentity{Connections: []core.HostCapacityConnection{
 					{SSH: core.SshTarget{Destination: "offline"}},
 				}}
-				f.failures["offline"] = "no route to host"
+				f.fail("offline", "no route to host")
 				f.publish(0, target)
 				f.at(219)
 				time.Sleep(time.Second)
 				f.expectStarts("before", "offline", 0, 30, 90, 210)
-				f.logs.Reset()
+				f.takeLogs()
 				tc.act(f, target)
 				f.at(450)
 				f.expectStarts("after", "offline", tc.want...)
-				if got := strings.Count(f.logs.String(), "level=WARN"); got != tc.logs {
-					t.Fatalf("warned %d times, want %d: %s", got, tc.logs, f.logs.String())
+				logs := f.takeLogs()
+				if got := strings.Count(logs, "level=WARN"); got != tc.logs {
+					t.Fatalf("warned %d times, want %d: %s", got, tc.logs, logs)
 				}
 			})
 		})
@@ -970,11 +995,23 @@ func TestAFailingLocalFreeSpaceProbeIsReportedOnce(t *testing.T) {
 		for range 3 {
 			f.probes.settleLocalStorage(errors.New("deadline has elapsed"))
 		}
-		f.expectLogs("failing", `level=WARN msg="local free-space probe failed" error="deadline has elapsed"`)
+		f.expectLogs("failing", f.takeLogs(), `level=WARN msg="local free-space probe failed" error="deadline has elapsed"`)
 		f.probes.settleLocalStorage(nil)
 		f.probes.settleLocalStorage(nil)
-		f.expectLogs("recovery", `level=INFO msg="local free-space probe answered again"`)
+		f.expectLogs("recovery", f.takeLogs(), `level=INFO msg="local free-space probe answered again"`)
 		f.probes.settleLocalStorage(errors.New("deadline has elapsed"))
-		f.expectLogs("failing again", `level=WARN msg="local free-space probe failed" error="deadline has elapsed"`)
+		f.expectLogs("failing again", f.takeLogs(), `level=WARN msg="local free-space probe failed" error="deadline has elapsed"`)
 	})
+}
+
+func TestAProbeFromBeforeARefreshDoesNotLengthenTheRestartedWait(t *testing.T) {
+	probes, target, offline := newCapacityProbeState(), capacityTarget("offline"), errors.New("no route to host")
+	probes.settle(target, 0, offline)
+	probes.reconcile([]core.DeploymentCapacityTarget{target}, 1)
+	// This probe was running when the refresh restarted the wait.
+	probes.settle(target, 0, offline)
+	probes.settle(target, 1, offline)
+	if !probes.admitRound(target.ID) {
+		t.Fatal("the next round skipped a host that failed once since the refresh")
+	}
 }
