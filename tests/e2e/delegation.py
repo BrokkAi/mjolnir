@@ -1492,18 +1492,22 @@ def main():
             native = stored(child)[2]
             assert native, stored(child)
 
-            def reopened():
+            def reopened(times):
                 assert stored(child)[0].lower() != "error", stored(child)
-                return any(request["params"]["sessionId"] == native
-                           for request in agent_requests("session/load"))
+                return times <= sum(request["params"]["sessionId"] == native
+                                    for request in agent_requests("session/load"))
 
             assert len(assignments_received()) == 1, assignments_received()
-            assert not reopened(), "the child's conversation was reopened before the restart"
+            assert not reopened(1), "the child's conversation was reopened before the restart"
             status, body = api("POST", f"/sessions/{child}/restart")
             assert status in (200, 202, 204), (status, body)
             # The agent reopens the child's conversation, and the idle child
             # parks again. A re-sent assignment would run in between.
-            wait_for("the restarted child to reopen its conversation", reopened)
+            wait_for("the restarted child to reopen its conversation", lambda: reopened(1))
+            wait_parked(child)
+            # `mj restart` waits for a receipt and then for the outcome.
+            cli("restart", "--session", child)
+            wait_for("mj restart to reopen the child's conversation", lambda: reopened(2))
             wait_parked(child)
             received = assignments_received()
             assert len(received) == 1, f"the restart re-sent the child's assignment: {received}"
