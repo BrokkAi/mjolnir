@@ -494,8 +494,8 @@ lock_install_dir() {
     return 1
   fi
   # Every user can read the file, and whoever may write the directory by its
-  # group can write the file, because `mj update` opens it for writing. The
-  # caller's umask does not decide that. #2516 has the cases this leaves out.
+  # group can write the file: NFS locks it only for those, and an older
+  # `mj update` needs it everywhere. The caller's umask does not decide that.
   if [[ -n "$(find -H "$INSTALL_DIR" -prune -perm -020 2>/dev/null)" ]]; then
     mask=002
   fi
