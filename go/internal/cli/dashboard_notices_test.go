@@ -9,12 +9,17 @@
 package cli
 
 import (
+	"context"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -24,6 +29,12 @@ import (
 // State::default(), Default::default())`.
 func emptyDashboard() *tui.DashboardState {
 	return tui.NewDashboardState(core.DefaultConfig(), core.NewStateState(), map[string]wiretypes.ProfileQuota{})
+}
+
+// emptyBar removes whatever notice shows, so a test starts from an empty bar.
+func emptyBar(dashboard *tui.DashboardState) {
+	shown, _ := dashboard.ShownNotice()
+	dashboard.ClearNotice(shown)
 }
 
 // Hard-won: #1444: the terminal overwrote the daemon's missing-target notice while duplicating its persistence write.
@@ -85,28 +96,23 @@ func TestAnAttachedKeepAliveClearsADaemonFailureWithoutATransition(t *testing.T)
 	// connection state alone must still take the failure down, and arm the
 	// reconnect notice's expiry.
 	dashboard := emptyDashboard()
-	now := time.Now()
-	var since *time.Time
 
 	dashboard.SetFailureNotice(daemonUnavailableNotice)
 	var missing DaemonPresence = DaemonPresenceMissing{Reason: "gone"}
-	if reconcileDaemonFailure(dashboard, missing, &since, now) {
+	if reconcileDaemonFailure(dashboard, missing) != 0 {
 		t.Fatal("a missing daemon must not change the bar")
 	}
 	requireNotice(t, dashboard, daemonUnavailableNotice)
 
-	if !reconcileDaemonFailure(dashboard, DaemonPresenceAttached{}, &since, now) {
-		t.Fatal("an attached keep-alive must replace the daemon failure")
-	}
+	notice := reconcileDaemonFailure(dashboard, DaemonPresenceAttached{})
 	requireNotice(t, dashboard, daemonRunningAgainNotice)
-	if since == nil || !since.Equal(now) {
-		t.Fatalf("running-again since = %v, want Some(%v)", since, now)
+	if shown, _ := dashboard.ShownNotice(); notice == 0 || notice != shown {
+		t.Fatalf("the expiry got notice %d, want %d", notice, shown)
 	}
 
 	// An unrelated failure is not the connection state's to clear.
 	dashboard.SetFailureNotice("Could not save the layout.")
-	since = nil
-	if reconcileDaemonFailure(dashboard, DaemonPresenceAttached{}, &since, now) {
+	if reconcileDaemonFailure(dashboard, DaemonPresenceAttached{}) != 0 {
 		t.Fatal("an unrelated failure was cleared by the connection state")
 	}
 	requireNotice(t, dashboard, "Could not save the layout.")
@@ -114,42 +120,307 @@ func TestAnAttachedKeepAliveClearsADaemonFailureWithoutATransition(t *testing.T)
 
 // Hard-won: 98c04fa29d: The reconnect notice had remained for over 16 minutes on an idle dashboard; the clock tick now expires it and preserves replacement notices.
 func TestTheDaemonRunningAgainNoticeExpiresByItself(t *testing.T) {
-	shownAt := time.Now()
-	clock := shownAt
+	clock := time.Now()
 	notices := chat.NewNoticesWithClock(func() time.Time { return clock })
-	notices.Set(daemonRunningAgainNotice)
-	since := &shownAt
+	dashboard := emptyDashboard()
+	dashboard.ShareNotices(notices)
+	notice := showDaemonReattached(dashboard)
 
 	// Still readable: it stays.
-	clock = shownAt.Add(daemonRunningAgainDisplay / 2)
-	if expireDaemonRunningAgain(notices, &since) {
+	clock = clock.Add(daemonRunningAgainDisplay / 2)
+	if notices.Expire(notice, daemonRunningAgainDisplay) {
 		t.Fatal("the notice expired while still readable")
 	}
-	if current, ok := notices.Current(); !ok || current != daemonRunningAgainNotice {
-		t.Fatalf("notice = %q (present %v), want Some(%q)", current, ok, daemonRunningAgainNotice)
-	}
+	requireNotice(t, dashboard, daemonRunningAgainNotice)
 
 	// Past its display time with no key press: the bar clears.
-	clock = shownAt.Add(daemonRunningAgainDisplay)
-	if !expireDaemonRunningAgain(notices, &since) {
+	clock = clock.Add(daemonRunningAgainDisplay / 2)
+	if !notices.Expire(notice, daemonRunningAgainDisplay) {
 		t.Fatal("the notice did not expire after its display time")
 	}
 	if current, ok := notices.Current(); ok {
 		t.Fatalf("notice = %q, want None", current)
 	}
-	if since != nil {
-		t.Fatalf("running-again since = %v, want None", since)
-	}
 
 	// A different notice that has replaced it is not this expiry's to clear.
-	notices.Set(daemonRunningAgainNotice)
-	since = &shownAt
+	notice = showDaemonReattached(dashboard)
 	notices.Set("Could not save the layout.")
-	clock = shownAt.Add(daemonRunningAgainDisplay * 2)
-	if expireDaemonRunningAgain(notices, &since) {
+	clock = clock.Add(daemonRunningAgainDisplay * 2)
+	if notices.Expire(notice, daemonRunningAgainDisplay) {
 		t.Fatal("a replacement notice was cleared by the expiry")
 	}
-	if current, ok := notices.Current(); !ok || current != "Could not save the layout." {
-		t.Fatalf("notice = %q (present %v), want Some(%q)", current, ok, "Could not save the layout.")
+	requireNotice(t, dashboard, "Could not save the layout.")
+}
+
+// noticeOperations is a dashboard that can start operations. In a test under
+// rerunWithoutDaemon each one reports back at once, and the test puts the
+// daemon's answer in its place.
+func noticeOperations() *dashboardContext {
+	updates := async.NewUnbounded[dashboardIoUpdate]()
+	tracker, _ := client.NewCriticalOperationTracker()
+	c := &dashboardContext{
+		dashboard:           actionsPopulatedDashboard(),
+		dashboardIoTx:       updates,
+		dashboardIo:         daemonfeed.NewFeed(daemonfeed.NewUnboundedSource(updates)),
+		lifecycleUpdatesTx:  async.NewUnbounded[dashboardLifecycleUpdate](),
+		lifecycleOperations: map[string]*activeLifecycleOperation{},
+		criticalOperations:  tracker,
+	}
+	c.controller.Config = core.DefaultConfig()
+	c.controller.Config.Targets["podman"] = core.TargetTemplateLocalPodman{}
+	c.controller.Config.Bundles["hel"] = core.ProjectBundle{PrimaryRepo: "project"}
+	c.controller.State = core.NewStateState()
+	return c
+}
+
+// An operation's progress goes when its answer arrives, whether the answer
+// opens a dialog, is reported in a wizard, needs no report, or comes too late
+// for the wizard that asked. A newer notice stays, also when it reads the same
+// because a second operation of the kind set it.
+func TestAnEndedOperationTakesDownOnlyItsOwnProgress(t *testing.T) {
+	if rerunWithoutDaemon(t, "MJ_TEST_ENDED_OPERATION_CHILD") {
+		return
+	}
+	launch := tui.DashboardActionCreateSession{WorkspaceID: core.DefaultWorkspaceID, TargetTemplateID: "podman", BundleID: "hel"}
+	refused := errors.New("refused")
+	wizard := func(d *tui.DashboardState) { d.BeginGo(tui.GoMode{}, true, nil) }
+	originDialog := func(d *tui.DashboardState) {
+		d.ShowRepositoryOriginDialog("session-1", "project", "abc", "old", "new", launch)
+	}
+	closed := (*tui.DashboardState).CancelModal
+	mounts := tui.DashboardActionValidateSessionMounts{TargetTemplateID: "podman", Launch: launch}
+	origin := tui.DashboardActionReplaceResumeRepositoryOrigin{SessionID: "session-1", RepositoryID: "project", Launch: launch}
+	history := tui.DashboardActionPreflightResumeRepositories{Launch: tui.DashboardActionResumeSession{SessionID: "session-1", TargetTemplateID: "podman"}}
+	moved := core.ResumeRepositorySourcePreflightRepositoryMoved{Value: core.ResumeRepositorySourceMismatch{SessionID: "session-1", RepositoryID: "project"}}
+	upgrade := core.ContainerUpgradePreview{SessionID: "session-1", Available: true}
+	repositories := func(preflight core.ResumeRepositorySourcePreflight, err error) func(dashboardIoUpdate) dashboardIoUpdate {
+		return func(update dashboardIoUpdate) dashboardIoUpdate {
+			answer := update.(dashboardIoUpdateResumeRepositoryPreflight)
+			answer.apply.preflight, answer.err = preflight, err
+			return answer
+		}
+	}
+	mountsAnswer := func(failure client.SessionMountValidation) func(dashboardIoUpdate) dashboardIoUpdate {
+		return func(update dashboardIoUpdate) dashboardIoUpdate {
+			answer := update.(dashboardIoUpdateSessionMountValidation)
+			answer.failure, answer.err = failure, nil
+			return answer
+		}
+	}
+	upgradeAnswer := func(update dashboardIoUpdate) dashboardIoUpdate {
+		answer := update.(dashboardIoUpdateContainerUpgradePreview)
+		answer.preview, answer.err = upgrade, nil
+		return answer
+	}
+	projectAnswer := func(update dashboardIoUpdate) dashboardIoUpdate {
+		answer := update.(dashboardIoUpdateProjectValidation)
+		answer.resolved, answer.err = "/work", nil
+		return answer
+	}
+	mountAnswer := func(update dashboardIoUpdate) dashboardIoUpdate {
+		answer := update.(dashboardIoUpdateMountValidation)
+		answer.resolved, answer.err = "/opt", nil
+		return answer
+	}
+	asReported := func(update dashboardIoUpdate) dashboardIoUpdate { return update }
+	for _, test := range []struct {
+		name string
+		// open is what is on screen when the operation starts, and leave what
+		// the person does before it ends; nil for nothing.
+		open   func(*tui.DashboardState)
+		action tui.DashboardAction
+		leave  func(*tui.DashboardState)
+		// answer makes the daemon's answer from what the operation reported.
+		answer func(dashboardIoUpdate) dashboardIoUpdate
+		// want is the notice the answer itself sets, if any.
+		want string
+	}{
+		{name: "container upgrade, confirmation", action: tui.DashboardActionPreviewContainerUpgrade{SessionID: "session-1"}, answer: upgradeAnswer},
+		{name: "container upgrade, normal restart", action: tui.DashboardActionPreviewContainerUpgrade{SessionID: "session-1"}, answer: asReported},
+		{
+			name: "container settings, upgrade needed", action: tui.DashboardActionSaveContainerSettings{SessionID: "session-1"},
+			answer: func(update dashboardIoUpdate) dashboardIoUpdate {
+				answer := update.(dashboardIoUpdateContainerSettings)
+				answer.upgradePreview, answer.err = &upgrade, nil
+				return answer
+			},
+		},
+		{name: "attached directories, refused", open: wizard, action: mounts, answer: mountsAnswer(&wiretypes.DaemonPair[string, string]{First: "/opt", Second: "missing"})},
+		{name: "attached directories, passed", open: wizard, action: mounts, answer: mountsAnswer(nil)},
+		{name: "attached directories, wizard closed", open: wizard, action: mounts, leave: closed, answer: mountsAnswer(nil)},
+		{name: "replacement origin, refused", open: originDialog, action: origin, answer: repositories(nil, refused)},
+		{name: "replacement origin, wrong history", open: originDialog, action: origin, answer: repositories(moved, nil)},
+		{name: "replacement origin, dialog closed", open: originDialog, action: origin, leave: closed, answer: repositories(nil, refused)},
+		{name: "checkpoint history, raw checkout", open: wizard, action: history, answer: repositories(core.ResumeRepositorySourcePreflightConvertingRawCheckout{Preview: &core.RawConversionPreview{}}, nil)},
+		{name: "checkpoint history, origin moved", open: wizard, action: history, answer: repositories(moved, nil)},
+		{name: "checkpoint history, wizard closed", open: wizard, action: history, leave: closed, answer: repositories(moved, nil)},
+		{name: "checkpoint history, failed", open: wizard, action: history, answer: repositories(nil, refused), want: "Could not check checkpoint repositories: refused"},
+		{name: "attached directory, passed", open: wizard, action: tui.DashboardActionValidateMountSource{TargetTemplateID: "podman", Source: "/opt"}, answer: mountAnswer},
+		{name: "attached directory, wizard closed", open: wizard, action: tui.DashboardActionValidateMountSource{TargetTemplateID: "podman", Source: "/opt"}, leave: closed, answer: asReported},
+		{name: "project directory, passed", open: wizard, action: tui.DashboardActionValidateProjectDirectory{TargetTemplateID: "podman", Directory: "/work"}, answer: projectAnswer},
+		{name: "project directory, wizard closed", open: wizard, action: tui.DashboardActionValidateProjectDirectory{TargetTemplateID: "podman", Directory: "/work"}, leave: closed, answer: asReported},
+		{
+			name: "recent projects, wizard closed", open: wizard, action: tui.DashboardActionLoadMountHistory{}, leave: closed,
+			answer: func(update dashboardIoUpdate) dashboardIoUpdate {
+				answer := update.(dashboardIoUpdateProjectCatalog)
+				answer.err = nil
+				return answer
+			},
+		},
+		{
+			name: "clipboard, pasted", action: tui.DashboardActionPasteFromClipboard{},
+			answer: func(update dashboardIoUpdate) dashboardIoUpdate {
+				answer := update.(dashboardIoUpdateClipboardText)
+				answer.text, answer.err = "text", nil
+				return answer
+			},
+		},
+		{
+			name: "one profile's quota, accepted", action: tui.DashboardActionProbeQuotaProfile{ProfileID: "codex-1"},
+			answer: func(update dashboardIoUpdate) dashboardIoUpdate {
+				answer := update.(dashboardIoUpdateQuotaProbeRequested)
+				answer.err = nil
+				return answer
+			},
+		},
+		{
+			name: "project created, wizard closed", open: wizard, action: tui.DashboardActionCreateBundle{RequestID: 7}, leave: closed,
+			answer: func(update dashboardIoUpdate) dashboardIoUpdate {
+				answer := update.(dashboardIoUpdateCreatedBundle)
+				answer.created, answer.err = createdBundleUpdate{bundleID: "hel", bundle: core.ProjectBundle{PrimaryRepo: "project"}}, nil
+				return answer
+			},
+		},
+		{
+			name: "another client's operation, cancelled", action: tui.DashboardActionCancelOperation{SessionID: "session-1", Kind: tui.SessionOperationKindMoving},
+			answer: func(update dashboardIoUpdate) dashboardIoUpdate {
+				answer := update.(dashboardIoUpdateLifecycleCancellation)
+				answer.err = nil
+				return answer
+			},
+		},
+	} {
+		for _, newer := range []string{"nothing newer", "another report", "the same operation again"} {
+			t.Run(test.name+"/"+newer, func(t *testing.T) {
+				c := noticeOperations()
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				if test.open != nil {
+					test.open(c.dashboard)
+				}
+				emptyBar(c.dashboard)
+				if err := applyDashboardAction(ctx, c, test.action); err != nil {
+					t.Fatal(err)
+				}
+				progress, _ := c.dashboard.Notice()
+				if !strings.HasSuffix(progress, "…") {
+					t.Fatalf("the operation started with notice %q", progress)
+				}
+				update, ok := c.dashboardIoTx.Recv(ctx)
+				if _, first := update.(dashboardIoUpdateMountHistory); first {
+					update, ok = c.dashboardIoTx.Recv(ctx)
+				}
+				if !ok {
+					t.Fatal("the operation reported nothing")
+				}
+				if test.leave != nil {
+					test.leave(c.dashboard)
+				}
+				want := test.want
+				if newer != "nothing newer" {
+					other := "Copied."
+					if newer == "the same operation again" {
+						other = progress
+					}
+					c.dashboard.SetNotice(other)
+					if want == "" {
+						want = other
+					}
+				}
+				c.applyDashboardIoUpdate(test.answer(update))
+				if notice, _ := c.dashboard.Notice(); notice != want {
+					t.Errorf("after the answer: notice %q, want %q", notice, want)
+				}
+			})
+		}
+	}
+}
+
+// A refused suspension is reported in a dialog. Its progress goes then, and so
+// does that of its cancellation, which lasts until the suspension ends. The
+// daemon's answer to the cancellation only says that it was asked.
+func TestARefusedSuspensionTakesItsProgressDown(t *testing.T) {
+	if rerunWithoutDaemon(t, "MJ_TEST_REFUSED_SUSPENSION_CHILD") {
+		return
+	}
+	for _, test := range []struct {
+		name            string
+		cancel          bool
+		progress, other string
+	}{
+		{name: "refused", progress: "Suspending First…"},
+		{name: "refused, other notice", progress: "Suspending First…", other: "Copied."},
+		{name: "cancelled", cancel: true, progress: "Cancelling suspending for First…"},
+		{name: "cancelled, other notice", cancel: true, progress: "Cancelling suspending for First…", other: "Copied."},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			c := noticeOperations()
+			c.controller.State.Sessions.Insert("session-1", core.SessionRecord{ID: "session-1", Title: "First"})
+			ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
+			defer stop()
+			if err := applyDashboardAction(ctx, c, tui.DashboardActionSuspend{SessionID: "session-1"}); err != nil {
+				t.Fatal(err)
+			}
+			if test.cancel {
+				if err := applyDashboardAction(ctx, c, tui.DashboardActionCancelOperation{SessionID: "session-1", Kind: tui.SessionOperationKindSuspending}); err != nil {
+					t.Fatal(err)
+				}
+				update, _ := c.dashboardIoTx.Recv(ctx)
+				answer, ok := update.(dashboardIoUpdateLifecycleCancellation)
+				if !ok {
+					t.Fatalf("update %#v, want the cancellation's answer", update)
+				}
+				answer.err = nil
+				c.applyDashboardIoUpdate(answer)
+			}
+			requireNotice(t, c.dashboard, test.progress)
+			if test.other != "" {
+				c.dashboard.SetNotice(test.other)
+			}
+			ended, ok := c.lifecycleUpdatesTx.Recv(ctx)
+			if !ok {
+				t.Fatal("the suspension did not end")
+			}
+			ended.failure = &dashboardLifecycleFailure{kind: dashboardLifecycleFailed, message: "refused"}
+			completion := takeLifecycleCompletion(c.lifecycleOperations, &ended)
+			c.applyLifecycleReloaded(&lifecycleReloaded{reload: lifecycleReload{update: ended, operation: completion.operation}})
+			if !c.dashboard.ModalOpen() {
+				t.Fatal("the refusal opened no dialog")
+			}
+			if notice, _ := c.dashboard.Notice(); notice != test.other {
+				t.Errorf("after the refusal: notice %q, want %q", notice, test.other)
+			}
+		})
+	}
+}
+
+// A saved project waits for the runtime feed to show it. The notice of that
+// wait goes when the feed does, though the wizard that asked has closed.
+func TestTheWaitForTheRuntimeViewTakesItsNoticeDown(t *testing.T) {
+	for _, other := range []string{"", "Copied."} {
+		c := noticeOperations()
+		bundle := core.ProjectBundle{PrimaryRepo: "fresh"}
+		c.applyDashboardIoUpdate(dashboardIoUpdateCreatedBundle{requestID: 7, created: createdBundleUpdate{bundleID: "fresh", bundle: bundle}})
+		requireNotice(t, c.dashboard, "Saved; waiting for the runtime view…")
+		if other != "" {
+			c.dashboard.SetNotice(other)
+		}
+		c.controller.Config.Bundles["fresh"] = bundle
+		if !c.drainDashboardIo() {
+			t.Fatal("the project is still waited for")
+		}
+		if notice, _ := c.dashboard.Notice(); notice != other {
+			t.Errorf("after the wait: notice %q, want %q", notice, other)
+		}
 	}
 }

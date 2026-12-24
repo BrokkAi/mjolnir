@@ -1214,17 +1214,14 @@ func conversation(ctx context.Context, state *serverState, r *http.Request) (*Re
 		WindowStartSeq:  transcript.WindowStartSeq,
 		Reset:           reset,
 	}
-	// The conversation is projected once for every viewer, in English; a line
-	// the daemon recorded with its words and a tool row's generated label are
-	// worded for this request's reader.
+	// The conversation is projected once for every viewer, in English; its
+	// labels and the lines the daemon recorded with their words are worded for
+	// this request's reader.
 	reader := requestLocalizer(ctx)
 	for _, entry := range transcript.Entries {
 		if reset || query.AfterSeq == nil || entry.UpdatedSeq > *query.AfterSeq {
-			if entry.Words != nil || entry.Role == "tool" {
-				worded := entry.WordedIn(reader)
-				entry = &worded
-			}
-			response.Entries = append(response.Entries, entry)
+			worded := entry.WordedIn(reader)
+			response.Entries = append(response.Entries, &worded)
 		}
 	}
 	return JSONResponse(http.StatusOK, response), nil

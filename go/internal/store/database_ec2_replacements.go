@@ -253,93 +253,6 @@ func ec2RuntimeMatches(runtime *core.TargetRuntimeSettings, identity string) boo
 	return ok && ssh.SSH.IdentityFile != nil && filepath.Clean(*ssh.SSH.IdentityFile) == filepath.Clean(identity)
 }
 
-// HasActionableReferencesToEc2Identity checks durable, unrefreshed placements.
-func HasActionableReferencesToEc2Identity(identityPath string) (bool, error) {
-	q, done, err := openReadSnapshot(DatabasePath())
-	if err != nil {
-		return false, err
-	}
-	defer done()
-	ids, err := environmentTextRows(q, 1, "SELECT environment_id FROM environments WHERE phase != 'reclaimed'")
-	if err != nil {
-		return false, err
-	}
-	for _, id := range ids {
-		env, err := readEnvironment(q, id[0])
-		if err != nil {
-			return false, err
-		}
-		if env != nil && ec2RuntimeMatches(env.Placement.Runtime, identityPath) {
-			return true, nil
-		}
-		workers, err := readEnvironmentWorkers(q, id[0])
-		if err != nil {
-			return false, err
-		}
-		for _, w := range workers {
-			if ec2RuntimeMatches(w.Runtime, identityPath) {
-				return true, nil
-			}
-		}
-	}
-	ids, err = environmentTextRows(q, 1, "SELECT DISTINCT session_id FROM session_targets")
-	if err != nil {
-		return false, err
-	}
-	for _, id := range ids {
-		session, err := loadSessionWith(q, id[0], configuredSessionsRoot())
-		if err != nil {
-			return false, err
-		}
-		if session != nil && session.Target != nil && ec2RuntimeMatches(session.TargetRuntime, identityPath) {
-			return true, nil
-		}
-	}
-	moves, err := loadMoveOperationsWith(q)
-	if err != nil {
-		return false, err
-	}
-	for _, move := range moves {
-		if move.IsResolved() {
-			continue
-		}
-		if move.RecoverySession != nil && ec2RuntimeMatches(move.RecoverySession.TargetRuntime, identityPath) {
-			return true, nil
-		}
-		session, err := loadSessionWith(q, move.Selection.SessionID, configuredSessionsRoot())
-		if err != nil {
-			return false, err
-		}
-		if session != nil && targetLocatorsEqual(session.Target, move.SourceTarget) && ec2RuntimeMatches(session.TargetRuntime, identityPath) {
-			return true, nil
-		}
-		var envID sql.NullString
-		err = q.QueryRow("SELECT source_environment_id FROM session_moves WHERE session_id=?", move.Selection.SessionID).Scan(&envID)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return false, err
-		}
-		if envID.Valid {
-			env, err := readEnvironment(q, envID.String)
-			if err != nil {
-				return false, err
-			}
-			if env != nil && ec2RuntimeMatches(env.Placement.Runtime, identityPath) {
-				return true, nil
-			}
-			workers, err := readEnvironmentWorkers(q, envID.String)
-			if err != nil {
-				return false, err
-			}
-			for _, worker := range workers {
-				if ec2RuntimeMatches(worker.Runtime, identityPath) {
-					return true, nil
-				}
-			}
-		}
-	}
-	return false, nil
-}
-
 // Ec2HostFenceGroupCommit holds the exact admission snapshot for one environment.
 // Workers must be those returned by EnvironmentWorkers;
 // their private lease IDs are retained to detect replacement of a lease.
@@ -396,9 +309,10 @@ func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOu
 		if len(input.Members) == 0 || input.FailureWords.IsZero() {
 			return skip, errors.New("fencing requires members and failure words")
 		}
+		var env *EnvironmentRecord
 		var environmentOwner string
 		if input.EnvironmentID != "" {
-			env, err := readEnvironment(tx, input.EnvironmentID)
+			env, err = readEnvironment(tx, input.EnvironmentID)
 			if err != nil {
 				return skip, err
 			}
@@ -459,11 +373,18 @@ func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOu
 			if err != nil {
 				return skip, err
 			}
-			if session == nil || session.Target == nil || session.UpdatedAt != member.UpdatedAt || !ec2RuntimeMatches(session.TargetRuntime, input.IdentityPath) {
+			if session == nil || session.Target == nil || session.UpdatedAt != member.UpdatedAt {
+				return skip, nil
+			}
+			// This transaction-local record also feeds the backend decision below.
+			if session.TargetRuntime == nil && env != nil && session.ID != environmentOwner && env.Placement.Target != nil && env.Placement.Target.SameResource(session.Target) {
+				session.TargetRuntime = env.Placement.Runtime
+			}
+			if !ec2RuntimeMatches(session.TargetRuntime, input.IdentityPath) {
 				return skip, nil
 			}
 			switch session.State {
-			case core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateError, core.SessionStateParked:
+			case core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateError, core.SessionStateParked, core.SessionStateLost:
 			case core.SessionStateStartupCleanup, core.SessionStateProvisioning:
 				if environmentOwner == "" || environmentOwner == session.ID {
 					return skip, nil

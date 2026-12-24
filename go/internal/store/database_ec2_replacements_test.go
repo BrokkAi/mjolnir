@@ -477,71 +477,6 @@ func TestCommitEc2HostFenceGroupAtomicityReplayAndLeaseRecheck(t *testing.T) {
 
 }
 
-func TestHasActionableReferencesToEc2Identity(t *testing.T) {
-	const child = "MJ_EC2_REFERENCES_STORE_TEST"
-	if os.Getenv(child) == "" {
-		targets.NewIsolatedTest(targets.TestName("store", "TestHasActionableReferencesToEc2Identity")).Env(child, "1").IsolatedStore(t.TempDir()).Run(t)
-		return
-	}
-	writer := InstallIsolatedTestWriter()
-	defer writer.Shutdown()
-	id := "/ec2/old/id_ed25519"
-	s := session("s", "project")
-	s.State = core.SessionStateStopped
-	s.Target = core.TargetLocatorSshBare{Host: "host", Workspace: "/work/s"}
-	runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
-	runtime.Kind = core.LocatorKindName(s.Target)
-	runtime.Connection = core.TargetConnectionSsh{SSH: core.SshConnection{Host: "host", IdentityFile: &id}}
-	s.TargetRuntime = &runtime
-	if err := SaveSession(&s); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := HasActionableReferencesToEc2Identity(id); err != nil || !got {
-		t.Fatalf("stopped target: %v %v", got, err)
-	}
-	env, err := SessionEnvironment(s.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	snapshot := s
-	s.Target = nil
-	s.State = core.SessionStateError
-	if err := SaveSession(&s); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := HasActionableReferencesToEc2Identity(id); err != nil || !got {
-		t.Fatalf("active environment: %v %v", got, err)
-	}
-	_, err = submitDatabaseWrite("test reclaim", func(c *Connection) (struct{}, error) {
-		_, err := c.Exec("UPDATE environments SET phase='reclaimed' WHERE environment_id=?", env.ID)
-		return struct{}{}, err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, err := HasActionableReferencesToEc2Identity(id); err != nil || got {
-		t.Fatalf("reclaimed nil target: %v %v", got, err)
-	}
-	move := moveTestOperation(&snapshot)
-	_, err = submitDatabaseWrite("test unresolved move", func(c *Connection) (struct{}, error) { return struct{}{}, saveMoveOperationWith(c, &move) })
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, err := HasActionableReferencesToEc2Identity(id); err != nil || !got {
-		t.Fatalf("unresolved move: %v %v", got, err)
-	}
-	_, err = submitDatabaseWrite("test remove move", func(c *Connection) (struct{}, error) {
-		_, err := c.Exec("DELETE FROM session_moves WHERE session_id=?", s.ID)
-		return struct{}{}, err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, err := HasActionableReferencesToEc2Identity(id); err != nil || got {
-		t.Fatalf("resolved move reference: %v %v", got, err)
-	}
-}
-
 func TestEc2DelegationFinishSuppressionAndStaleVersionRejection(t *testing.T) {
 	const childEnv = "MJ_EC2_FINISH_STORE_TEST"
 	if os.Getenv(childEnv) == "" {
@@ -731,6 +666,8 @@ func TestCommitEc2HostFenceGroupBorrowedStartupAndDetachedBindings(t *testing.T)
 		name         string
 		child, owner core.SessionState
 	}{
+		{"legacy", core.SessionStateRunning, core.SessionStateRunning},
+		{"different", core.SessionStateRunning, core.SessionStateRunning},
 		{"closed", core.SessionStateStopped, core.SessionStateRunning},
 		{"cleanup", core.SessionStateStartupCleanup, core.SessionStateRunning},
 		{"creating", core.SessionStateProvisioning, core.SessionStateRunning},
@@ -755,6 +692,14 @@ func TestCommitEc2HostFenceGroupBorrowedStartupAndDetachedBindings(t *testing.T)
 			child.State = core.SessionStateProvisioning
 			target.BorrowedFrom = &owner.ID
 			child.Target, child.TargetRuntime = target, &runtime
+			if tc.name == "legacy" || tc.name == "different" {
+				child.TargetRuntime = nil
+				if tc.name == "different" {
+					other := target
+					other.Host = "other"
+					child.Target = other
+				}
+			}
 			relation := testSubagent(owner.ID, child.ID)
 			dtOK(t, SaveSubagentSession(&child, &relation))
 			if tc.child != child.State {
@@ -786,7 +731,7 @@ func TestCommitEc2HostFenceGroupBorrowedStartupAndDetachedBindings(t *testing.T)
 			}
 			result, err := CommitEc2HostFenceGroup(Ec2HostFenceGroupCommit{TargetName: tc.name, ReplacementID: tc.name, IdentityPath: identity, EnvironmentID: env.ID, Members: members, Workers: workers, FailureWords: l10n.Msg("Host terminated")})
 			dtOK(t, err)
-			if result.Skipped != (tc.owner == core.SessionStateStartupCleanup) {
+			if result.Skipped != (tc.owner == core.SessionStateStartupCleanup || tc.name == "different") {
 				t.Fatalf("fence: %#v", result)
 			}
 			if result.Skipped {

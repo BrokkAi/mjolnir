@@ -211,7 +211,7 @@ func validatePreparedMoveEnvironment(prepared bool, durable bool) error {
 	return nil
 }
 
-func (r *RuntimeState) reserveContainerCapacityForMove(ctx context.Context, request *core.MoveSessionRequest) (containerCapacityLease, bool, error) {
+func (r *RuntimeState) reserveContainerCapacityForMove(ctx context.Context, request *core.MoveSessionRequest) (containerAdmission, bool, error) {
 	selection := &request.Preparation.Selection
 	type admission struct {
 		targetID   string
@@ -246,15 +246,15 @@ func (r *RuntimeState) reserveContainerCapacityForMove(ctx context.Context, requ
 		return admission{targetID, allocation, inPlace}, nil
 	})
 	if err != nil {
-		return containerCapacityLease{}, false, err
+		return containerAdmission{}, false, err
 	}
 	if err := validatePreparedMoveEnvironment(request.Preparation.InPlace, decided.inPlace); err != nil {
-		return containerCapacityLease{}, false, core.RefusalPrecondition(err.Error())
+		return containerAdmission{}, false, core.RefusalPrecondition(err.Error())
 	}
 	// An in-place Move replaces only the harness in the existing
 	// environment, so it creates no additional container commitment.
 	if decided.inPlace {
-		return containerCapacityLease{}, false, nil
+		return containerAdmission{}, false, nil
 	}
 	admitted, err := r.admitContainerLaunch(ctx, containerLaunch{
 		targetID:   decided.targetID,
@@ -262,11 +262,7 @@ func (r *RuntimeState) reserveContainerCapacityForMove(ctx context.Context, requ
 		sessionID:  &selection.SessionID,
 		replaced:   map[string]struct{}{selection.SessionID: {}},
 	})
-	if err != nil {
-		return containerCapacityLease{}, false, err
-	}
-	lease, held := admitted.intoLease()
-	return lease, held, nil
+	return admitted, err == nil, err
 }
 
 func (r *RuntimeState) PrepareMoveSession(ctx context.Context, selection core.MoveSelection) (core.MovePreparation, error) {
@@ -652,12 +648,12 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 				}
 				return core.MoveOutcome{}, errors.New(hint)
 			}
-			lease, held, err := state.reserveContainerCapacityForMove(ctx, &request)
+			capacity, admitted, err := state.reserveContainerCapacityForMove(ctx, &request)
 			if err != nil {
 				return core.MoveOutcome{}, err
 			}
-			if held {
-				defer lease.Drop()
+			if admitted {
+				defer capacity.Drop()
 			}
 			catalog, installed := state.profileCatalog.Get()
 			if !installed {
@@ -668,6 +664,11 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 					targetID := source.TargetTemplateID
 					if selection.TargetTemplateID != nil {
 						targetID = *selection.TargetTemplateID
+					}
+					if admitted {
+						if err := capacity.validateDestination(&loaded.Config, targetID); err != nil {
+							return core.MoveOutcome{}, err
+						}
 					}
 					release, err := state.acquireEc2AdmissionGuard(&loaded.Config, targetID)
 					if err != nil {

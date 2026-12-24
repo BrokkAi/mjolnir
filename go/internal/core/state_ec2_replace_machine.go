@@ -511,27 +511,20 @@ type Ec2CleanupDecision int
 
 const (
 	Ec2CleanupCompleteRemove Ec2CleanupDecision = iota
-	Ec2CleanupCompleteRetainTombstone
 	Ec2CleanupContinue
 	Ec2CleanupResumeLater
 	Ec2CleanupCompleteWithWarning
 )
 
-// Ec2CleanupInput contains cleanup progress, references, and an optional error.
+// Ec2CleanupInput contains cleanup progress and an optional error.
 type Ec2CleanupInput struct {
-	OldRecordExists, AlreadyCleaned, AWSComplete, ActionableReferences, PreSwapAdmissions bool
-	Err                                                                                   error
+	OldRecordExists, AlreadyCleaned, AWSComplete bool
+	Err                                          error
 }
 
-// Ec2CleanupAndTombstoneDecision preserves retryable cloud records and referenced tombstones.
-func Ec2CleanupAndTombstoneDecision(i Ec2CleanupInput) Ec2CleanupDecision {
-	if !i.OldRecordExists {
-		return Ec2CleanupCompleteRemove
-	}
-	if i.AlreadyCleaned {
-		if i.ActionableReferences || i.PreSwapAdmissions {
-			return Ec2CleanupCompleteRetainTombstone
-		}
+// Ec2CleanupOutcome keeps failed cloud cleanup retryable.
+func Ec2CleanupOutcome(i Ec2CleanupInput) Ec2CleanupDecision {
+	if !i.OldRecordExists || i.AlreadyCleaned {
 		return Ec2CleanupCompleteRemove
 	}
 	if errors.Is(i.Err, context.Canceled) || errors.Is(i.Err, ErrOperationCancelled) {
@@ -540,11 +533,8 @@ func Ec2CleanupAndTombstoneDecision(i Ec2CleanupInput) Ec2CleanupDecision {
 	if i.Err != nil {
 		return Ec2CleanupCompleteWithWarning
 	}
-	if !i.AlreadyCleaned && !i.AWSComplete {
+	if !i.AWSComplete {
 		return Ec2CleanupContinue
-	}
-	if i.ActionableReferences || i.PreSwapAdmissions {
-		return Ec2CleanupCompleteRetainTombstone
 	}
 	return Ec2CleanupCompleteRemove
 }

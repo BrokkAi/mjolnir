@@ -843,7 +843,7 @@ func TestAContainerDaemonThatDoesNotAnswerIsNotReplaced(t *testing.T) {
 case "$*" in
   'ps --all --no-trunc --filter id=busy-container-id --format {{.ID}}') echo busy-container-id ;;
   'inspect --format={{.State.Running}} busy-container-id') echo true ;;
-  'top busy-container-id args') printf 'COMMAND\nsleep infinity\n/opt/mjolnir/mj daemon-run\n' ;;
+  'top busy-container-id pid state args') printf 'PID STATE COMMAND\n1 S sleep infinity\n2 S /opt/mjolnir/mj daemon-run\n' ;;
   *) exit 64 ;;
 esac
 `)

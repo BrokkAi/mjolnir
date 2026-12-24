@@ -1053,7 +1053,12 @@ func TestHarnessPathEndsWithTheEntriesOnlyTheImageDeclares(t *testing.T) {
 		{name: "profile PATH", profile: explicit, want: explicit},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			root := t.TempDir()
+			// The worker names its own directories with symlinks resolved, and
+			// macOS's temporary directory is below one.
+			root, err := core.Canonicalize(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
 			checkout, workerRoot := filepath.Join(root, "checkout"), filepath.Join(root, "worker")
 			imageShims, projectShims := filepath.Join(root, "image", "shims"), filepath.Join(root, "mise", "shims")
 			for _, directory := range []string{filepath.Join(root, "login"), filepath.Join(root, "grok"), checkout, workerRoot, imageShims, projectShims} {

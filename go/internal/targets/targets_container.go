@@ -896,8 +896,8 @@ func containerPidsLimitArgs(engine string, template *core.TargetsContainerTempla
 	return []string{fmt.Sprintf("--pids-limit=%d", containerPidsLimit)}
 }
 
-// keepaliveScript is the command that keeps a Podman or Docker session
-// container alive.
+// KeepaliveScript is the command that keeps a Podman or Docker session
+// container, and the daemon's own container, alive.
 //
 // With `--init`, PID 1 is the engine's init and its only child is this
 // `sleep`. The init forwards SIGTERM and similar signals to that child, and
@@ -911,7 +911,7 @@ func containerPidsLimitArgs(engine string, template *core.TargetsContainerTempla
 // process in the container sends to PID 1. The run arguments set
 // `--stop-signal KILL` so that stopping or removing the container does not
 // wait out the grace period for a signal that is now ignored.
-const keepaliveScript = "trap '' 1 2 3 4 5 6 7 8 10 11 12 13 14 15 16 20 21 22 24 25 26 27 29 30 31; exec sleep infinity"
+const KeepaliveScript = "trap '' 1 2 3 4 5 6 7 8 10 11 12 13 14 15 16 20 21 22 24 25 26 27 29 30 31; exec sleep infinity"
 
 // containerRunArgs builds the engine's `run` arguments. Every argument is an
 // independent input the engine needs: the template, the resource identity,
@@ -1064,7 +1064,7 @@ func containerRunArgs(
 	}
 	args = append(args, template.Image)
 	if engine == "podman" || engine == "docker" {
-		args = append(args, "sh", "-c", keepaliveScript)
+		args = append(args, "sh", "-c", KeepaliveScript)
 	} else {
 		args = append(args, "sleep", "infinity")
 	}

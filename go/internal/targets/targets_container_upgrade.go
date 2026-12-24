@@ -235,9 +235,13 @@ type inspectConfig struct {
 
 // inspectEntrypoint is a container's entrypoint, empty when it has none.
 // Docker and Podman 5 write a list or null. Podman 4 writes one string, the
-// words joined with spaces, and "" for none. The string is kept as one word,
-// because joining loses where a word ends: an entrypoint of several words
-// then matches nothing Mjolnir starts, as its list does not either.
+// words joined with spaces. The string is kept as one word, because joining
+// loses where a word ends: an entrypoint of several words then matches
+// nothing Mjolnir starts, as its list does not either.
+//
+// An entrypoint cleared with --entrypoint "" is one empty word, which every
+// engine skips when it starts the container: "" on Podman 4, [""] on Podman 5
+// (#2561). An empty word among others is not skipped, so it stays.
 type inspectEntrypoint []string
 
 func (e *inspectEntrypoint) UnmarshalJSON(data []byte) error {
@@ -245,14 +249,16 @@ func (e *inspectEntrypoint) UnmarshalJSON(data []byte) error {
 	var err error
 	if trimmed := bytes.TrimSpace(data); len(trimmed) > 0 && trimmed[0] == '"' {
 		var joined string
-		if err = json.Unmarshal(trimmed, &joined); err == nil && joined != "" {
-			words = []string{joined}
-		}
+		err = json.Unmarshal(trimmed, &joined)
+		words = []string{joined}
 	} else {
 		err = json.Unmarshal(data, &words)
 	}
 	if err != nil {
 		return fmt.Errorf("container entrypoint: %w", err)
+	}
+	if len(words) == 1 && words[0] == "" {
+		words = nil
 	}
 	*e = words
 	return nil
@@ -562,9 +568,9 @@ func InspectRetainedContainer(locator *core.TargetsTargetLocator, sessionID stri
 	entrypoint := record.Config.Entrypoint
 	command := record.Config.Cmd
 	if !((len(entrypoint) == 0 &&
-		(slices.Equal(command, []string{"sh", "-c", keepaliveScript}) ||
+		(slices.Equal(command, []string{"sh", "-c", KeepaliveScript}) ||
 			slices.Equal(command, []string{"sleep", "infinity"}))) ||
-		(slices.Equal(entrypoint, []string{"sh"}) && slices.Equal(command, []string{"-c", keepaliveScript}))) {
+		(slices.Equal(entrypoint, []string{"sh"}) && slices.Equal(command, []string{"-c", KeepaliveScript}))) {
 		return RetainedContainer{}, storageUnavailable("container upgrade cannot safely restart this custom container entrypoint; retain the current environment")
 	}
 	nonempty := func(value any) bool {
@@ -1511,7 +1517,7 @@ func (r *RetainedContainer) Replace(sessionID string, instance string, executor 
 		}
 		args = append(args, "--mount", fmt.Sprintf("type=%s,source=%s,target=%s%s", mount.Kind, mount.Source, mount.Destination, readonly))
 	}
-	args = append(args, "--entrypoint", "sh", image, "-c", keepaliveScript)
+	args = append(args, "--entrypoint", "sh", image, "-c", KeepaliveScript)
 	args = append([]string{host.Engine()}, args...)
 	command := host.Command(args, "start replacement on retained storage")
 	if environmentOnStdin {

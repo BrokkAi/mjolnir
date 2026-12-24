@@ -494,7 +494,7 @@ func TestGoldenPlanProposalTranscript(t *testing.T) {
 		Action:        "accept",
 		Reply:         &reply,
 	}
-	encoded, err := resolution.MarshalJSON()
+	encoded, err := core.SerdeJSON(resolution)
 	if err != nil {
 		t.Fatal(err)
 	}

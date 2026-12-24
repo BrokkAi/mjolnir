@@ -132,10 +132,11 @@ func (d *DashboardState) textInputFocused() bool {
 
 func (d *DashboardState) PasteTarget() DashboardPasteTarget {
 	target := DashboardPasteTarget{
-		revision: d.pasteRevision,
-		mode:     modeDiscriminant(d.mode),
-		pane:     d.FocusedPane(),
-		focus:    d.focus,
+		revision:  d.pasteRevision,
+		mode:      modeDiscriminant(d.mode),
+		pane:      d.FocusedPane(),
+		focus:     d.focus,
+		takesText: d.textInputFocused(),
 	}
 	if d.focus.tabStop() == FocusNotifications {
 		if entry := d.activeNotification(); entry != nil {
@@ -173,7 +174,7 @@ func (d *DashboardState) ApplyClipboardText(target *DashboardPasteTarget, text s
 func inputPasteTargetsEqual(left, right *DashboardPasteTarget) bool {
 	if left.revision != right.revision || left.mode != right.mode ||
 		left.pane != right.pane || left.focus != right.focus ||
-		left.itemID != right.itemID || left.decisionID != right.decisionID ||
+		left.takesText != right.takesText || left.itemID != right.itemID || left.decisionID != right.decisionID ||
 		(left.session == nil) != (right.session == nil) {
 		return false
 	}
@@ -665,7 +666,7 @@ func (d *DashboardState) handleDashboardKey(key tea.KeyMsg) DashboardAction {
 		d.recordEventHandled()
 		return DashboardActionExitSubagentWorkspace{}
 	case code == tea.KeyEscape:
-		d.notices.Clear()
+		d.notices.ClearAny()
 		d.recordEventHandled()
 		return DashboardActionNone{}
 	}

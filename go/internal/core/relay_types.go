@@ -9,6 +9,8 @@ package core
 
 import (
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"reflect"
 )
@@ -129,13 +131,13 @@ func (e *SequencedEvent) UnmarshalJSON(data []byte) error {
 		*plain
 		Event json.RawMessage `json:"event"`
 	}{plain: (*plain)(e)}
-	if err := json.Unmarshal(data, &aux); err != nil {
+	if err := relayUnmarshalRaw(data, &aux); err != nil {
 		return err
 	}
 	if aux.Event == nil {
 		return fmt.Errorf("missing field %q", "event")
 	}
-	event, err := UnmarshalWorkerEventJSON(aux.Event)
+	event, err := unmarshalWorkerEventJSON(aux.Event)
 	if err != nil {
 		return err
 	}
@@ -148,7 +150,7 @@ func (e *SequencedEvent) UnmarshalJSON(data []byte) error {
 //
 //sumtype:decl
 type WorkerEvent interface {
-	json.Marshaler
+	jsonv2.MarshalerTo
 	isWorkerEvent()
 }
 
@@ -160,10 +162,10 @@ type WorkerEventPromptAccepted struct {
 
 func (WorkerEventPromptAccepted) isWorkerEvent() {}
 
-// MarshalJSON writes the serde-tagged form of WorkerEventPromptAccepted.
-func (v WorkerEventPromptAccepted) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of WorkerEventPromptAccepted.
+func (v WorkerEventPromptAccepted) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain WorkerEventPromptAccepted
-	return relayAdjacentJSON("type", "data", "prompt_accepted", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "prompt_accepted", plain(v))
 }
 
 type WorkerEventQueuedPromptAdded struct {
@@ -172,10 +174,10 @@ type WorkerEventQueuedPromptAdded struct {
 
 func (WorkerEventQueuedPromptAdded) isWorkerEvent() {}
 
-// MarshalJSON writes the serde-tagged form of WorkerEventQueuedPromptAdded.
-func (v WorkerEventQueuedPromptAdded) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of WorkerEventQueuedPromptAdded.
+func (v WorkerEventQueuedPromptAdded) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain WorkerEventQueuedPromptAdded
-	return relayAdjacentJSON("type", "data", "queued_prompt_added", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "queued_prompt_added", plain(v))
 }
 
 type WorkerEventQueuedPromptRemoved struct {
@@ -184,10 +186,10 @@ type WorkerEventQueuedPromptRemoved struct {
 
 func (WorkerEventQueuedPromptRemoved) isWorkerEvent() {}
 
-// MarshalJSON writes the serde-tagged form of WorkerEventQueuedPromptRemoved.
-func (v WorkerEventQueuedPromptRemoved) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of WorkerEventQueuedPromptRemoved.
+func (v WorkerEventQueuedPromptRemoved) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain WorkerEventQueuedPromptRemoved
-	return relayAdjacentJSON("type", "data", "queued_prompt_removed", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "queued_prompt_removed", plain(v))
 }
 
 type WorkerEventQueuedPromptPromoted struct {
@@ -197,37 +199,37 @@ type WorkerEventQueuedPromptPromoted struct {
 
 func (WorkerEventQueuedPromptPromoted) isWorkerEvent() {}
 
-// MarshalJSON writes the serde-tagged form of WorkerEventQueuedPromptPromoted.
-func (v WorkerEventQueuedPromptPromoted) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of WorkerEventQueuedPromptPromoted.
+func (v WorkerEventQueuedPromptPromoted) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain WorkerEventQueuedPromptPromoted
-	return relayAdjacentJSON("type", "data", "queued_prompt_promoted", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "queued_prompt_promoted", plain(v))
 }
 
 type WorkerEventQueuedPromptsCleared struct{}
 
 func (WorkerEventQueuedPromptsCleared) isWorkerEvent() {}
 
-// MarshalJSON writes the serde-tagged form of WorkerEventQueuedPromptsCleared.
-func (v WorkerEventQueuedPromptsCleared) MarshalJSON() ([]byte, error) {
-	return relayAdjacentJSON("type", "data", "queued_prompts_cleared", nil)
+// MarshalJSONTo writes the serde-tagged form of WorkerEventQueuedPromptsCleared.
+func (v WorkerEventQueuedPromptsCleared) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return relayWriteAdjacent(enc, "type", "data", "queued_prompts_cleared", nil)
 }
 
 type WorkerEventTurnCompleted struct{}
 
 func (WorkerEventTurnCompleted) isWorkerEvent() {}
 
-// MarshalJSON writes the serde-tagged form of WorkerEventTurnCompleted.
-func (v WorkerEventTurnCompleted) MarshalJSON() ([]byte, error) {
-	return relayAdjacentJSON("type", "data", "turn_completed", nil)
+// MarshalJSONTo writes the serde-tagged form of WorkerEventTurnCompleted.
+func (v WorkerEventTurnCompleted) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return relayWriteAdjacent(enc, "type", "data", "turn_completed", nil)
 }
 
 type WorkerEventCancelled struct{}
 
 func (WorkerEventCancelled) isWorkerEvent() {}
 
-// MarshalJSON writes the serde-tagged form of WorkerEventCancelled.
-func (v WorkerEventCancelled) MarshalJSON() ([]byte, error) {
-	return relayAdjacentJSON("type", "data", "cancelled", nil)
+// MarshalJSONTo writes the serde-tagged form of WorkerEventCancelled.
+func (v WorkerEventCancelled) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return relayWriteAdjacent(enc, "type", "data", "cancelled", nil)
 }
 
 type WorkerEventConfigChanged struct {
@@ -237,10 +239,10 @@ type WorkerEventConfigChanged struct {
 
 func (WorkerEventConfigChanged) isWorkerEvent() {}
 
-// MarshalJSON writes the serde-tagged form of WorkerEventConfigChanged.
-func (v WorkerEventConfigChanged) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of WorkerEventConfigChanged.
+func (v WorkerEventConfigChanged) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain WorkerEventConfigChanged
-	return relayAdjacentJSON("type", "data", "config_changed", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "config_changed", plain(v))
 }
 
 type WorkerEventCheckpointed struct {
@@ -250,28 +252,28 @@ type WorkerEventCheckpointed struct {
 
 func (WorkerEventCheckpointed) isWorkerEvent() {}
 
-// MarshalJSON writes the serde-tagged form of WorkerEventCheckpointed.
-func (v WorkerEventCheckpointed) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of WorkerEventCheckpointed.
+func (v WorkerEventCheckpointed) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain WorkerEventCheckpointed
-	return relayAdjacentJSON("type", "data", "checkpointed", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "checkpointed", plain(v))
 }
 
 type WorkerEventClosing struct{}
 
 func (WorkerEventClosing) isWorkerEvent() {}
 
-// MarshalJSON writes the serde-tagged form of WorkerEventClosing.
-func (v WorkerEventClosing) MarshalJSON() ([]byte, error) {
-	return relayAdjacentJSON("type", "data", "closing", nil)
+// MarshalJSONTo writes the serde-tagged form of WorkerEventClosing.
+func (v WorkerEventClosing) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return relayWriteAdjacent(enc, "type", "data", "closing", nil)
 }
 
 type WorkerEventClosed struct{}
 
 func (WorkerEventClosed) isWorkerEvent() {}
 
-// MarshalJSON writes the serde-tagged form of WorkerEventClosed.
-func (v WorkerEventClosed) MarshalJSON() ([]byte, error) {
-	return relayAdjacentJSON("type", "data", "closed", nil)
+// MarshalJSONTo writes the serde-tagged form of WorkerEventClosed.
+func (v WorkerEventClosed) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return relayWriteAdjacent(enc, "type", "data", "closed", nil)
 }
 
 type WorkerEventAdapter struct {
@@ -281,10 +283,10 @@ type WorkerEventAdapter struct {
 
 func (WorkerEventAdapter) isWorkerEvent() {}
 
-// MarshalJSON writes the serde-tagged form of WorkerEventAdapter.
-func (v WorkerEventAdapter) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of WorkerEventAdapter.
+func (v WorkerEventAdapter) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain WorkerEventAdapter
-	return relayAdjacentJSON("type", "data", "adapter", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "adapter", plain(v))
 }
 
 // workerEventVariants decodes each WorkerEvent variant by its wire name.
@@ -305,6 +307,11 @@ var workerEventVariants = map[string]func(json.RawMessage) (WorkerEvent, error){
 
 // UnmarshalWorkerEventJSON decodes the serde-tagged form of WorkerEvent.
 func UnmarshalWorkerEventJSON(data []byte) (WorkerEvent, error) {
+	return relayChecked(data, unmarshalWorkerEventJSON)
+}
+
+// unmarshalWorkerEventJSON is UnmarshalWorkerEventJSON for data known to be valid JSON.
+func unmarshalWorkerEventJSON(data []byte) (WorkerEvent, error) {
 	name, body, err := relaySplitAdjacent(data, "type", "data", false)
 	if err != nil {
 		return nil, fmt.Errorf("decode WorkerEvent: %w", err)

@@ -364,7 +364,7 @@ func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core
 		}
 		core.MoveMachineStep(operation, core.MoveMachineEventDestinationIdentified(&session))
 		core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindDestinationReady})
-		if err := store.CommitMoveDestinationOwns(operation, &session); err != nil {
+		if err := c.commitMoveDestinationOwns(operation, &session, nil); err != nil {
 			return err
 		}
 		if err := c.retireMoveSourceIfNeeded(ctx, operation, executor); err != nil {

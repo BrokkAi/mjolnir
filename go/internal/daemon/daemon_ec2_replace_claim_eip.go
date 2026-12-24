@@ -182,7 +182,11 @@ func ec2ClaimEIPClaim(ctx context.Context, r *RuntimeState, target string, hint 
 	}
 	key := filepath.Join(d.recordsRoot, rec.Operation, "id_ed25519")
 	cloud := d.cloudFactory(ctx, rec.Region, rec.AwsProfile)
-	if !rec.InstanceTerminated || !rec.ReplacementTombstone {
+	terminated, err := store.IsEc2OperationTerminated(rec.Operation)
+	if err != nil {
+		return empty, err
+	}
+	if !terminated {
 		state, err := store.LoadState()
 		if err != nil {
 			return empty, err
@@ -260,7 +264,8 @@ func ec2ClaimEIPClaim(ctx context.Context, r *RuntimeState, target string, hint 
 	}
 	current, eligible, err := ec2ClaimEIPActive(d, target)
 	if err == nil && eligible && current.Operation == rec.Operation {
-		if !current.InstanceTerminated || !current.ReplacementTombstone {
+		terminated, err = store.IsEc2OperationTerminated(current.Operation)
+		if err == nil && !terminated {
 			err = recordSpotHostTerminatedLocked(current, d.recordsRoot)
 		}
 	} else {
