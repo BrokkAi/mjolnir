@@ -196,10 +196,10 @@ func (r *RuntimeState) hydrateDeadConfiguredEc2Operations(ctx context.Context) e
 		if err != nil {
 			return err
 		}
-		if row != nil && row.OldOperation == operation && row.Phase != core.Ec2ReplacementPhaseCompleted {
+		record, found, err := controller.LoadEc2Record(core.Ec2RecordsDir(), operation)
+		if row != nil && row.OldOperation == operation && core.Ec2ReplacementBlocksAdmission(row.Phase) && !ec2StoppedBeforeConfirmation(row.Phase, record) {
 			r.markEc2OperationDead(identity, string(name), operation, "replacement in progress")
 		}
-		record, found, err := controller.LoadEc2Record(core.Ec2RecordsDir(), operation)
 		if err != nil {
 			slog.Warn("could not read EC2 host record during startup hydration; blocking target", "target_id", string(name), "operation", operation, "error", err)
 			r.pushNotice("", l10n.F("EC2 host %s record %s could not be read: %s", string(name), operation, err.Error()))
@@ -211,4 +211,11 @@ func (r *RuntimeState) hydrateDeadConfiguredEc2Operations(ctx context.Context) e
 		}
 	}
 	return nil
+}
+
+// Pauses and cancellations can now occur on either side of confirmation.
+// The old record is tombstoned before fencing, so a live record resolves this
+// ambiguity without changing the persisted format of existing replacements.
+func ec2StoppedBeforeConfirmation(phase core.Ec2HostReplacementPhase, rec *controller.Ec2Record) bool {
+	return (phase == core.Ec2ReplacementPhasePaused || phase == core.Ec2ReplacementPhaseCancelled) && ec2ImdsRecordEligible(rec)
 }

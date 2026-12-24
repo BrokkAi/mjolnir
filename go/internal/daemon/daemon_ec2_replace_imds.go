@@ -94,10 +94,27 @@ func (s *ec2ReplacementService) reconcileImdsWatchers(ctx context.Context) {
 			continue
 		}
 		row, err := store.LoadEc2HostReplacement(name)
-		if err == nil && row != nil && row.OldOperation == op {
+		if err == nil && row != nil && row.OldOperation == op && !core.Ec2ReplacementAllowsImdsWatcher(row.Phase) && !ec2StoppedBeforeConfirmation(row.Phase, rec) {
 			continue
 		}
 		s.ensureImdsWatcher(name, op)
+	}
+}
+func (s *ec2ReplacementService) hasPreprovisionNotice(op string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.preprovisionNoticed[op]
+}
+func (s *ec2ReplacementService) finishPreprovisionNotice(name, op string, phase core.Ec2HostReplacementPhase) {
+	s.mu.Lock()
+	delete(s.preprovisionNoticed, op)
+	if phase == core.Ec2ReplacementPhasePreprovisionAborted {
+		delete(s.interruptionNoticed, op)
+		delete(s.interruptionAt, op)
+	}
+	s.mu.Unlock()
+	if phase == core.Ec2ReplacementPhaseFencing {
+		s.stopImdsWatcherForOperation(name, op)
 	}
 }
 func (s *ec2ReplacementService) isInterruptionNoticed(op string) bool {
@@ -168,14 +185,15 @@ func (s *ec2ReplacementService) imdsEligible(ctx context.Context, name, op strin
 	s.mu.Lock()
 	_, suppressed := s.suppressed[op]
 	s.mu.Unlock()
-	if suppressed {
-		return empty, nil, false, nil
-	}
 	row, err := store.LoadEc2HostReplacement(name)
 	if err != nil {
 		return empty, nil, false, fmt.Errorf("load replacement row: %w", err)
 	}
 	if row != nil && row.OldOperation == op {
+		if !core.Ec2ReplacementAllowsImdsWatcher(row.Phase) && !ec2StoppedBeforeConfirmation(row.Phase, rec) {
+			return empty, nil, false, nil
+		}
+	} else if suppressed {
 		return empty, nil, false, nil
 	}
 	snapshot, err := s.state.indexedState()
@@ -299,7 +317,12 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 			return
 		}
 		command := core.SSHProbeCommand(&ssh, []string{"sh", "-c", ec2ImdsWatchScript}, "watch EC2 Spot interruption notice")
-		out, err := s.cfg.imdsExecutorFactory(ctx).Execute(&command)
+		var out core.CommandOutput
+		var err error
+		// A durable notice survives daemon handoff even if SSH can no longer probe IMDS.
+		if !s.hasPreprovisionNotice(op) {
+			out, err = s.cfg.imdsExecutorFactory(ctx).Execute(&command)
+		}
 		if ctx.Err() != nil {
 			return
 		}
@@ -353,6 +376,8 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 				return
 			}
 		}
+		action, actionTime, parsed := core.ParseEc2SpotInstanceAction(out.Stdout)
+		pre := parsed && core.Ec2SpotActionTriggersPreprovision(action) && s.imdsAutoReplace(name, op)
 		s.mu.Lock()
 		if ctx.Err() != nil || s.imdsWatchers[key] != watcher {
 			s.mu.Unlock()
@@ -362,12 +387,20 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 		if !seen {
 			s.interruptionNoticed[op] = struct{}{}
 			s.interruptionAt[op] = time.Now()
+			if pre {
+				s.preprovisionNoticed[op] = true
+			}
 		}
 		started := s.interruptionAt[op]
 		s.mu.Unlock()
 		if !seen {
-			slog.Info("EC2 Spot interruption notice received", "target_id", name, "operation", op, "detail", strings.TrimSpace(string(out.Stdout)))
-			s.emitNotice(l10n.F("Spot interruption notice received for %s; flushing session mirrors before termination.", name))
+			slog.Info("EC2 Spot interruption notice received", "target_id", name, "operation", op, "action", action, "action_time", actionTime, "detail", strings.TrimSpace(string(out.Stdout)))
+			if pre {
+				s.wakes.wake(name, true)
+				s.emitNotice(l10n.F("Spot interruption notice received for %s; flushing session mirrors and checking replacement eligibility.", name))
+			} else {
+				s.emitNotice(l10n.F("Spot interruption notice received for %s; flushing session mirrors before termination.", name))
+			}
 		}
 		lastFlushErr := ""
 		flushFailed := map[string]bool{}
@@ -375,6 +408,9 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 		for {
 			if ctx.Err() != nil {
 				return
+			}
+			if !s.isInterruptionNoticed(op) {
+				break
 			}
 			roundStart := time.Now()
 			wait := s.cfg.imdsFlushInterval

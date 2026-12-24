@@ -17,17 +17,18 @@ import (
 )
 
 type ec2ClaimEIPDeps struct {
-	recordsRoot     string
-	configPath      string
-	cloudFactory    func(context.Context, string, *string) *controller.Ec2Cloud
-	executorFactory func(context.Context) core.CommandExecutor
-	isAttached      func(context.Context, string) (bool, error)
-	newID           func() (string, error)
-	nowFunc         func() time.Time
-	notify          func(string)
-	scheduleRecheck func(string, time.Duration)
-	isSuppressed    func(string) bool
-	suppress        func(string)
+	preprovisionNoticed func(string) bool
+	recordsRoot         string
+	configPath          string
+	cloudFactory        func(context.Context, string, *string) *controller.Ec2Cloud
+	executorFactory     func(context.Context) core.CommandExecutor
+	isAttached          func(context.Context, string) (bool, error)
+	newID               func() (string, error)
+	nowFunc             func() time.Time
+	notify              func(string)
+	scheduleRecheck     func(string, time.Duration)
+	isSuppressed        func(string) bool
+	suppress            func(string)
 }
 type ec2ClaimResult struct {
 	Claimed bool
@@ -174,7 +175,8 @@ func ec2ClaimEIPClaim(ctx context.Context, r *RuntimeState, target string, hint 
 		return empty, err
 	}
 	now := d.nowFunc().UTC().Format(time.RFC3339Nano)
-	if !core.Ec2ClaimLineageDecision(prev, rec.Operation, "probe", now).Allowed || (d.isSuppressed != nil && d.isSuppressed(rec.Operation)) {
+	lineage := core.Ec2ClaimLineageDecision(prev, rec.Operation, "probe", now)
+	if !lineage.Allowed || (d.isSuppressed != nil && d.isSuppressed(rec.Operation)) {
 		return empty, nil
 	}
 	key := filepath.Join(d.recordsRoot, rec.Operation, "id_ed25519")
@@ -184,23 +186,39 @@ func ec2ClaimEIPClaim(ctx context.Context, r *RuntimeState, target string, hint 
 		if err != nil {
 			return empty, err
 		}
-		unreachable := false
+		pre := !rec.InstanceTerminated && d.preprovisionNoticed != nil && d.preprovisionNoticed(rec.Operation)
+		if capped, _ := core.Ec2SpendCapPeek(lineage.ReapTimestamps, now); capped {
+			pre = false
+		}
+		active := false
 		for session := range state.Sessions.Values() {
 			if !ec2FenceMatches(session, key) {
 				continue
 			}
-			attached, err := d.isAttached(ctx, session.ID)
-			if err != nil {
-				return empty, err
-			}
-			if attached {
-				return empty, nil
+			if !pre {
+				attached, err := d.isAttached(ctx, session.ID)
+				if err != nil {
+					return empty, err
+				}
+				if attached {
+					return empty, nil
+				}
 			}
 			if session.State == core.SessionStateRunning || session.State == core.SessionStateDisconnected {
-				unreachable = true
+				active = true
 			}
 		}
-		if !unreachable && !hint {
+		if pre && active {
+			result, err := claimEc2HostPreprovision(ctx, d, rec, cloud, now)
+			if result.Claimed || ec2ClaimEIPCancelled(ctx, err) {
+				return result, err
+			}
+			// A placement lookup failure must not prevent confirmed losses from fencing.
+			if err != nil {
+				slog.Warn("EC2 pre-provision claim failed, checking for Spot termination", "target_id", target, "error", err)
+			}
+		}
+		if !active && !hint {
 			return empty, nil
 		}
 		verdict, err := controller.ConfirmSpotInterruption(ctx, rec, cloud)
@@ -209,6 +227,9 @@ func ec2ClaimEIPClaim(ctx context.Context, r *RuntimeState, target string, hint 
 		}
 		switch v := verdict.(type) {
 		case controller.NotTerminated:
+			if pre && active && d.scheduleRecheck != nil {
+				d.scheduleRecheck(target, 15*time.Second)
+			}
 			return empty, nil
 		case controller.ShuttingDown:
 			if d.scheduleRecheck != nil {
@@ -264,11 +285,32 @@ func ec2ClaimEIPClaim(ctx context.Context, r *RuntimeState, target string, hint 
 		}
 		lastErr = &message
 	}
+	return ec2SaveClaim(d, rec, target, now, core.Ec2ReplacementPhaseFencing, placements, lastErr)
+}
+
+func claimEc2HostPreprovision(ctx context.Context, d ec2ClaimEIPDeps, rec *controller.Ec2Record, cloud *controller.Ec2Cloud, now string) (ec2ClaimResult, error) {
+	placements, err := controller.Ec2BuildReplacementPlacements(ctx, cloud, rec.LaunchSpec)
+	if err != nil {
+		return ec2ClaimResult{}, err
+	}
+	lock, err := controller.Ec2LockTargetContext(ctx, d.recordsRoot, rec.Target)
+	if err != nil {
+		return ec2ClaimResult{}, err
+	}
+	defer lock.Drop()
+	current, eligible, err := ec2ClaimEIPActive(d, rec.Target)
+	if err != nil || !eligible || current.Operation != rec.Operation || current.InstanceTerminated {
+		return ec2ClaimResult{}, err
+	}
+	return ec2SaveClaim(d, current, rec.Target, now, core.Ec2ReplacementPhasePreprovisioning, placements, nil)
+}
+
+func ec2SaveClaim(d ec2ClaimEIPDeps, rec *controller.Ec2Record, target, now string, phase core.Ec2HostReplacementPhase, placements []core.Ec2PlacementAttempt, lastErr *string) (ec2ClaimResult, error) {
 	id, err := d.newID()
 	if err != nil {
-		return empty, err
+		return ec2ClaimResult{}, err
 	}
-	row := core.Ec2HostReplacementRecord{TargetName: target, ReplacementID: id, OldOperation: rec.Operation, OldInstanceID: *rec.InstanceID, Region: rec.Region, Account: rec.Account, AwsProfile: rec.AwsProfile, Phase: core.Ec2ReplacementPhaseFencing, Placements: placements, LastError: lastErr, StartedAt: now, UpdatedAt: now}
+	row := core.Ec2HostReplacementRecord{TargetName: target, ReplacementID: id, OldOperation: rec.Operation, OldInstanceID: *rec.InstanceID, Region: rec.Region, Account: rec.Account, AwsProfile: rec.AwsProfile, Phase: phase, Placements: placements, LastError: lastErr, StartedAt: now, UpdatedAt: now}
 	got, claimed, err := store.ClaimEc2HostReplacement(row)
 	return ec2ClaimResult{Claimed: claimed, Row: got}, err
 }
@@ -285,6 +327,10 @@ func runEc2ReplacementReleaseEIPPhase(ctx context.Context, r *RuntimeState, row 
 }
 func ec2ClaimEIPRelease(ctx context.Context, r *RuntimeState, row core.Ec2HostReplacementRecord, d ec2ClaimEIPDeps) (core.Ec2HostReplacementRecord, bool, error) {
 	advance := func(phase core.Ec2HostReplacementPhase, msg string) (core.Ec2HostReplacementRecord, bool, error) {
+		if op := ec2ReplacementAttempt(row); op != nil && phase != core.Ec2ReplacementPhaseProvisioning {
+			phase = core.Ec2ReplacementPhasePaused
+			msg += l10n.F(" Clean up the replacement with mj ec2 destroy %s --region %s", *op, row.Region)
+		}
 		updated, changed, err := store.UpdateEc2HostReplacementCAS(row.TargetName, row.ReplacementID, core.Ec2ReplacementPhaseReleasingOldEIP, func(current *core.Ec2HostReplacementRecord) error {
 			current.Phase = phase
 			current.UpdatedAt = d.nowFunc().UTC().Format(time.RFC3339Nano)

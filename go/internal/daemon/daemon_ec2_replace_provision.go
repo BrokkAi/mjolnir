@@ -108,6 +108,7 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 			return hex.EncodeToString(b), err
 		}
 	}
+	pre := row.Phase == core.Ec2ReplacementPhasePreprovisioning
 	wake := func(msg string) {
 		if r != nil {
 			for _, c := range row.SessionsToResume {
@@ -126,13 +127,16 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 			wake("")
 			return row, false, nil
 		}
-		return store.UpdateEc2HostReplacementCAS(row.TargetName, row.ReplacementID, core.Ec2ReplacementPhaseProvisioning, func(next *core.Ec2HostReplacementRecord) error {
+		return store.UpdateEc2HostReplacementCAS(row.TargetName, row.ReplacementID, row.Phase, func(next *core.Ec2HostReplacementRecord) error {
 			fn(next)
 			next.UpdatedAt = d.nowFunc().UTC().Format(time.RFC3339Nano)
 			return nil
 		})
 	}
 	finish := func(phase core.Ec2HostReplacementPhase, msg string) (core.Ec2HostReplacementRecord, bool, error) {
+		if pre && phase == core.Ec2ReplacementPhaseCancelled {
+			phase = core.Ec2ReplacementPhasePreprovisionAborted
+		}
 		updated, changed, err := cas(func(next *core.Ec2HostReplacementRecord) {
 			next.Phase = phase
 			if msg != "" {
@@ -148,6 +152,17 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 		msg := l10n.F("EC2 replacement attempt %s in account %s, region %s needs attention. Run mj ec2 destroy %s --region %s", op, row.Account, row.Region, op, row.Region)
 		return finish(core.Ec2ReplacementPhasePaused, msg)
 	}
+	ready := func(op string) (core.Ec2HostReplacementRecord, bool, error) {
+		return cas(func(next *core.Ec2HostReplacementRecord) {
+			disp := core.Ec2AttemptReady
+			next.CompletedNewOperation = &op
+			next.CurrentAttemptDisposition = &disp
+			next.LastError = nil
+			if !pre {
+				next.Phase = core.Ec2ReplacementPhaseSwappingTarget
+			}
+		})
+	}
 	account := func(cloud *controller.Ec2Cloud) error {
 		got, err := cloud.Account(ctx)
 		if err != nil {
@@ -159,7 +174,7 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 		return nil
 	}
 	decisionInput := func() core.Ec2ProvisionStepInput {
-		return core.Ec2ProvisionStepInput{ReplacementID: row.ReplacementID, CurrentAttemptIndex: row.CurrentAttemptIndex, PlacementCount: len(row.Placements), CurrentAttemptOperation: row.CurrentAttemptOperation, Disposition: row.CurrentAttemptDisposition}
+		return core.Ec2ProvisionStepInput{Preprovisioning: pre, ReplacementID: row.ReplacementID, CurrentAttemptIndex: row.CurrentAttemptIndex, PlacementCount: len(row.Placements), CurrentAttemptOperation: row.CurrentAttemptOperation, Disposition: row.CurrentAttemptDisposition}
 	}
 	for {
 		if cancelled(nil) {
@@ -173,6 +188,10 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 				return row, false, nil
 			}
 			return row, false, err
+		}
+		if row.CompletedNewOperation != nil && (row.CurrentAttemptOperation == nil || *row.CurrentAttemptOperation != *row.CompletedNewOperation) {
+			lock.Drop()
+			return pause(*row.CompletedNewOperation)
 		}
 		if row.CurrentAttemptOperation == nil {
 			old, matches, e := ec2ProvisionCheckOld(d, row)
@@ -188,11 +207,16 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 				lock.Drop()
 				return finish(core.Ec2ReplacementPhaseCancelled, "")
 			}
-			if core.Ec2ProvisionStepDecision(decisionInput()).Effect == core.Ec2ProvisionPause {
+			step := core.Ec2ProvisionStepDecision(decisionInput())
+			if step.Effect == core.Ec2ProvisionWait {
+				lock.Drop()
+				return row, true, nil
+			}
+			if step.Effect == core.Ec2ProvisionPause {
 				lock.Drop()
 				return finish(core.Ec2ReplacementPhasePaused, l10n.F("EC2 replacement for %s in account %s, region %s has an invalid placement index", row.TargetName, row.Account, row.Region))
 			}
-			if core.Ec2ProvisionStepDecision(decisionInput()).Effect == core.Ec2ProvisionFail {
+			if step.Effect == core.Ec2ProvisionFail {
 				lock.Drop()
 				msg := l10n.F("Spot capacity exhausted for %s in region %s", row.TargetName, row.Region)
 				if row.LastError != nil && *row.LastError != "" {
@@ -304,7 +328,7 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 			}
 			return row, false, e
 		}
-		if rec.DestroyRequested || !matches {
+		if rec.DestroyRequested || rec.InstanceTerminated || !matches {
 			if rec.State != controller.Ec2RecordStateActive && rec.State != controller.Ec2RecordStatePreparing {
 				lock.Drop()
 				return pause(op)
@@ -335,21 +359,23 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 		attemptInput := decisionInput()
 		attemptInput.AttemptExists = true
 		attemptInput.HostReady = rec.HostReady
+		if rec.InstanceID != nil {
+			attemptInput.InstanceID = *rec.InstanceID
+		}
 		attemptDecision := core.Ec2ProvisionStepDecision(attemptInput)
+		if attemptDecision.Effect == core.Ec2ProvisionWait {
+			lock.Drop()
+			return row, true, nil
+		}
 		if attemptDecision.Effect == core.Ec2ProvisionReady {
 			lock.Drop()
-			return cas(func(next *core.Ec2HostReplacementRecord) {
-				ready := core.Ec2AttemptReady
-				next.CompletedNewOperation = &op
-				next.CurrentAttemptDisposition = &ready
-				next.Phase = core.Ec2ReplacementPhaseSwappingTarget
-			})
+			return ready(op)
 		}
 		if attemptDecision.Effect == core.Ec2ProvisionPause {
 			lock.Drop()
 			return pause(op)
 		}
-		if attemptDecision.Effect == core.Ec2ProvisionMarkLaunching {
+		if attemptDecision.Effect == core.Ec2ProvisionMarkLaunching || disp == core.Ec2AttemptDispositionEipDeferred {
 			lock.Drop()
 			next, changed, e := cas(func(next *core.Ec2HostReplacementRecord) {
 				launching := core.Ec2AttemptLaunching
@@ -377,15 +403,10 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 		}
 		placement := row.Placements[row.CurrentAttemptIndex]
 		job := row.ReplacementID + ":" + strconv.Itoa(row.CurrentAttemptIndex)
-		result, e := d.provisionLocked(ctx, d.recordsRoot, cloud, d.executorFactory(ctx), controller.Ec2ProvisionPlacementOptions{OperationID: op, TargetName: row.TargetName, Region: row.Region, ExpectedAccount: row.Account, AwsProfile: row.AwsProfile, ReplacementJobID: &job, ExcludeOperations: []string{row.OldOperation}, Zone: placement.Zone, InstanceType: placement.InstanceType, LaunchSpec: old.LaunchSpec, AutoReplace: true, Spot: true, ConfigPath: d.configPath})
+		result, e := d.provisionLocked(ctx, d.recordsRoot, cloud, d.executorFactory(ctx), controller.Ec2ProvisionPlacementOptions{DeferEipOnLimit: pre, OperationID: op, TargetName: row.TargetName, Region: row.Region, ExpectedAccount: row.Account, AwsProfile: row.AwsProfile, ReplacementJobID: &job, ExcludeOperations: []string{row.OldOperation}, Zone: placement.Zone, InstanceType: placement.InstanceType, LaunchSpec: old.LaunchSpec, AutoReplace: true, Spot: true, ConfigPath: d.configPath})
 		lock.Drop()
 		if e == nil && result.HostReady {
-			return cas(func(next *core.Ec2HostReplacementRecord) {
-				ready := core.Ec2AttemptReady
-				next.CompletedNewOperation = &op
-				next.CurrentAttemptDisposition = &ready
-				next.Phase = core.Ec2ReplacementPhaseSwappingTarget
-			})
+			return ready(op)
 		}
 		if cancelled(e) {
 			wake("")
@@ -397,6 +418,13 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 		}
 		if result.LaunchUncertain || result.EipAllocationPending {
 			return pause(op)
+		}
+		if pre && errors.Is(e, controller.ErrEc2ProvisionEipDeferred) && result.InstanceID != nil {
+			return cas(func(next *core.Ec2HostReplacementRecord) {
+				deferred := core.Ec2AttemptDispositionEipDeferred
+				next.CurrentAttemptDisposition = &deferred
+				next.LastError = nil
+			})
 		}
 		resultInput := decisionInput()
 		resultInput.AttemptExists = true

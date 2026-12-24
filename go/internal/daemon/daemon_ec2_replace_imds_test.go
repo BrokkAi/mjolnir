@@ -16,6 +16,7 @@ import (
 )
 
 type imdsFixtureExecutor struct {
+	action string
 	core.ProcessExecutor
 	ctx       context.Context
 	calls     chan string
@@ -34,7 +35,11 @@ func (e *imdsFixtureExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput
 	}
 	select {
 	case status := <-e.responses:
-		return core.CommandOutput{Status: status, Stdout: []byte(`{"action":"terminate"}`), Stderr: []byte("fixture transport failure")}, nil
+		action := e.action
+		if action == "" {
+			action = "terminate"
+		}
+		return core.CommandOutput{Status: status, Stdout: []byte(fmt.Sprintf(`{"action":%q}`, action)), Stderr: []byte("fixture transport failure")}, nil
 	case <-e.ctx.Done():
 		return core.CommandOutput{}, e.ctx.Err()
 	}
@@ -163,6 +168,14 @@ func TestEc2ImdsWatcherFlushWakeAndSwap(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("missing notice")
 	}
+	select {
+	case hint := <-wakes:
+		if !hint || !s.hasPreprovisionNotice(op1) {
+			t.Fatal("terminate did not pre-provision")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing notice wake")
+	}
 	r.NotifySessionUnreachable("session")
 	select {
 	case hint := <-wakes:
@@ -186,8 +199,7 @@ func TestEc2ImdsWatcherFlushWakeAndSwap(t *testing.T) {
 		<-wakes
 	}
 	s.ensureImdsWatcher("spot", op1)
-	receiveCall()
-	responses <- 0
+	// Resume the flush loop directly even when SSH no longer responds.
 	select {
 	case hint := <-wakes:
 		if !hint {
@@ -1109,6 +1121,35 @@ func TestEc2ReplacementImdsMonitorsDifferentlyNamedRuntime(t *testing.T) {
 				defer s.mu.Unlock()
 				return s.imdsWatchers[ec2ImdsWatcherKey{target: "spot", operation: f.newOp}] == nil
 			})
+		})
+	}
+}
+
+func TestEc2ImdsOtherActionsOnlyFlush(t *testing.T) {
+	for _, action := range []string{"stop", "hibernate"} {
+		t.Run(action, func(t *testing.T) {
+			if !inIsolatedParkedTest(t) {
+				return
+			}
+			f := newImdsRound2Fixture(t)
+			if err := store.SaveSession(&f.session); err != nil {
+				t.Fatal(err)
+			}
+			c := f.config()
+			c.imdsExecutorFactory = func(ctx context.Context) core.CommandExecutor {
+				return &imdsFixtureExecutor{ctx: ctx, calls: f.calls, responses: f.responses, action: action}
+			}
+			var flushed atomic.Bool
+			c.triggerLiveSync = func(context.Context, string, string) bool { flushed.Store(true); return true }
+			s := newEc2ReplacementServiceWithConfig(f.runtime, t.Context(), c)
+			defer s.stop()
+			s.ensureImdsWatcher("spot", f.newOp)
+			f.waitProbe(t)
+			f.responses <- 0
+			pollDaemonTest(t, 3*time.Second, "flush", flushed.Load)
+			if s.hasPreprovisionNotice(f.newOp) {
+				t.Fatalf("pre-provisioned on %s", action)
+			}
 		})
 	}
 }
