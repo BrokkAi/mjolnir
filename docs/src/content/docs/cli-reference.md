@@ -745,7 +745,8 @@ running, already use origin-delta format, or whose archive is referenced by
 durable recovery state are skipped and reported.
 
 `mj review start` reviews the turn a session just finished with the session's
-reviewer, as `/review` does in Prompt. It answers once the review has opened,
+reviewer, as `/review` does in Prompt. It also works when review before push is
+off for the session, using the configured reviewers. It answers once the review has opened,
 which can take a few minutes while a reviewer is chosen and started, and fails
 with the reason when the session is still working, has queued prompts, is a
 sub-agent, or has no usable reviewer. `mj review status` prints the open

@@ -98,20 +98,41 @@ func (s *decisionPaneState) ensure() {
 	}
 }
 
+// publishedDecisions is one publication of the daemon's open Decision Cards.
+// Its fields are immutable once published: SetDecisionCards replaces the whole
+// value, so byID and sessions always match list.
+type publishedDecisions struct {
+	// list has the cards in the order the daemon publishes them.
+	list []core.DecisionCard
+	// byID points into list.
+	byID map[string]*core.DecisionCard
+	// sessions are the sessions that have a card.
+	sessions map[string]struct{}
+}
+
+func newPublishedDecisions(cards []core.DecisionCard) publishedDecisions {
+	published := publishedDecisions{
+		list:     slices.Clone(cards),
+		byID:     make(map[string]*core.DecisionCard, len(cards)),
+		sessions: make(map[string]struct{}, len(cards)),
+	}
+	for index := range published.list {
+		card := &published.list[index]
+		published.byID[card.DecisionID] = card
+		published.sessions[card.SessionID] = struct{}{}
+	}
+	return published
+}
+
 // SetDecisionCards updates the daemon's open cards.
 func (d *DashboardState) SetDecisionCards(cards []core.DecisionCard) {
-	if decisionCardsEqual(*d.decisionCards.Get(), cards) {
+	if decisionCardsEqual(d.decisionCards.Get().list, cards) {
 		return
 	}
 	state := &d.notifications.decisions
 	state.ensure()
-	present := make(map[string]struct{}, len(cards))
-	sessions := make(map[string]struct{}, len(cards))
-	for index := range cards {
-		present[cards[index].DecisionID] = struct{}{}
-		sessions[cards[index].SessionID] = struct{}{}
-	}
-	prune := func(id string) bool { _, ok := present[id]; return !ok }
+	published := newPublishedDecisions(cards)
+	prune := func(id string) bool { return published.byID[id] == nil }
 	for id := range state.selected {
 		if prune(id) {
 			delete(state.selected, id)
@@ -143,8 +164,7 @@ func (d *DashboardState) SetDecisionCards(cards []core.DecisionCard) {
 	if state.qaArmed != "" && prune(state.qaArmed) {
 		state.qaArmed = ""
 	}
-	d.decisionSessions = sessions
-	d.decisionCards.Set(slices.Clone(cards))
+	d.decisionCards.Set(published)
 }
 
 func decisionCardsEqual(a, b []core.DecisionCard) bool {
@@ -184,11 +204,7 @@ func (d *DashboardState) decisionEntry(card *core.DecisionCard) NotificationEntr
 }
 
 func (d *DashboardState) decisionCard(decisionID string) *core.DecisionCard {
-	cards := *d.decisionCards.Get()
-	if index := slices.IndexFunc(cards, func(card core.DecisionCard) bool { return card.DecisionID == decisionID }); index >= 0 {
-		return &cards[index]
-	}
-	return nil
+	return d.decisionCards.Get().byID[decisionID]
 }
 
 func (d *DashboardState) decisionReplyMut(decisionID, sessionID string) *QuickReply {

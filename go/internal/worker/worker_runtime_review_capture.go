@@ -271,7 +271,10 @@ func scopedRepositories(cwd string, discovered []string, paths []string) ([]stri
 		}
 		// Resolved as discovery resolves a root, so an override's recapture
 		// reports the same repository keys the verdict recorded.
-		root, ok := workerreview.RepositoryRoot(git, directory)
+		root, ok, err := workerreview.RepositoryRoot(git, directory)
+		if err != nil {
+			return nil, nil, err
+		}
 		if !ok {
 			named := path
 			if path == "." {
