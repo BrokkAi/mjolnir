@@ -42,11 +42,11 @@ machine peut tout de même être déplacée ou reprise dans un conteneur : Mjoln
 reprend un snapshot de cette copie de travail, le conteneur clone le dépôt
 distant réseau de la copie de travail elle-même, et le snapshot restaure
 par-dessus le clone, dans `/workspace/<session id>/<directory name>`, les
-commits sans push de la copie de travail ainsi que ses fichiers indexés, non
-indexés et non suivis. Chaque session obtient son propre répertoire sous
+commits sans push de la copie de travail ainsi que ses modifications indexées et
+non indexées des fichiers suivis. Chaque session obtient son propre répertoire sous
 `/workspace`, de sorte que deux sessions sur un même hôte ne travaillent jamais
 au même chemin ; les sessions dont le conteneur a été créé avant cette version
-conservent le `/workspace` partagé. Les fichiers que Git ignore et tout ce qui
+conservent le `/workspace` partagé. Les fichiers non suivis, ceux que Git ignore et tout ce qui
 se trouve hors de la copie de travail ne sont pas transférés, et une copie de
 travail sans dépôt distant réseau ne peut pas devenir un espace de travail de
 conteneur. Consultez
