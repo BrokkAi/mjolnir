@@ -282,10 +282,14 @@ func representsSubmission(stableID string, id string) bool {
 	return ok && (prefix == "user:" || prefix == "shell:" || prefix == core.ContextBoundaryPrefix)
 }
 
+// inlineSubmissionIDPrefix starts the entry ID of a receipt. The time it was
+// recorded follows, so receipts at one position are in ID order.
+const inlineSubmissionIDPrefix = viewRowIDPrefix + "submission:"
+
 func isInlineSubmissionEntry(entry *core.ChatEntry) bool {
 	return entry.Source.Item == nil &&
 		entry.MessageID != nil &&
-		strings.HasPrefix(*entry.MessageID, "local-submission:")
+		strings.HasPrefix(*entry.MessageID, inlineSubmissionIDPrefix)
 }
 
 func (p *PendingSubmission) isInline() bool {
@@ -707,7 +711,7 @@ func (s *ChatState) syncInlineSubmissions() {
 		}
 		recordedAtMs := pending.recordedAtMs
 		entry := core.ChatEntryPlain(submittedAfter, core.ChatRoleUser, text).WithRecordedAt(&recordedAtMs)
-		messageID := "local-submission:" + pending.id
+		messageID := fmt.Sprintf("%s%020d:%s", inlineSubmissionIDPrefix, recordedAtMs, pending.id)
 		entry.MessageID = &messageID
 		inline = append(inline, entry)
 	}

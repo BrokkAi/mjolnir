@@ -1517,6 +1517,171 @@ func TestARemovedMessageLeadsToTheNextOneOfItsDelivery(t *testing.T) {
 	}
 }
 
+// Rows from one delivery, receipts and /help can share a position. The reader
+// stays at the same row while it remains, and moves to the next one drawn when
+// it leaves, in the open view and in one reopened from a terminal handoff.
+func TestAReaderAtASharedPositionStaysOrMovesToTheNextRow(t *testing.T) {
+	session := core.MaterializedSessionEmpty("shared")
+	for position := uint64(1); position <= 40; position++ {
+		if position != 20 {
+			session.Transcript = append(session.Transcript, fixtureSystemItem(position))
+			continue
+		}
+		for _, key := range []string{"a", "b"} {
+			session.Transcript = append(session.Transcript, fixtureItem(20, core.MessageItemID(key), core.TranscriptBodyMessage{
+				Event: &core.MailboxEvent{Key: key, Body: core.MailboxEventBodyParentMessage{Text: key}},
+			}))
+		}
+		steered := fixtureUserItem(20)
+		steered.StableID = "user:steered"
+		session.Transcript = append(session.Transcript,
+			fixtureItem(20, core.MailboxEventsItemPrefix+"c", core.TranscriptBodySystem{Text: "Mailbox events:\n  - c"}), steered)
+	}
+	session.AppliedEventOrdinal = 40
+
+	handoff := func(t *testing.T, chat *ChatState) TranscriptPosition {
+		t.Helper()
+		encoded, err := json.Marshal(chat.TranscriptPosition())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var position TranscriptPosition
+		if err := json.Unmarshal(encoded, &position); err != nil {
+			t.Fatal(err)
+		}
+		return position
+	}
+	check := func(t *testing.T, when string, chat *ChatState, id string, row int) {
+		t.Helper()
+		anchor, ok := chat.anchor.(TranscriptAnchorRow)
+		if !ok {
+			t.Fatalf("%s: anchor %#v, want %s", when, chat.anchor, id)
+		}
+		entry := chat.entries.At(anchor.Entry)
+		if got := entryID(&entry); got != id || anchor.Row != row {
+			t.Fatalf("%s: at %s row %d, want %s row %d", when, got, anchor.Row, id, row)
+		}
+	}
+
+	for _, step := range []struct {
+		name string
+		at   uint64
+		help int
+		rows []string
+	}{
+		{name: "a delivery and receipts", at: 20, rows: []string{
+			"message:a", "message:b", core.MailboxEventsItemPrefix + "c", "user:steered", "receipt z", "receipt x", "receipt y", "system:21",
+		}},
+		{name: "receipts from before the first item", at: 0, rows: []string{"receipt z", "receipt x", "receipt y", "system:1"}},
+		{name: "help and receipts at the end", at: 40, help: 2, rows: []string{
+			"system:40", "help", "help", "receipt z", "receipt x", "receipt y",
+		}},
+	} {
+		// The IDs are not in the order of the times, whose digits differ in number.
+		pending := func() []PendingSubmission {
+			var receipts []PendingSubmission
+			for index, id := range []string{"z", "x", "y"} {
+				receipts = append(receipts, PendingSubmission{
+					id: id, kind: SubmissionKindPrompt, payload: PromptPayloadText(id),
+					status: pendingStatus{kind: pendingUnconfirmed}, finished: true,
+					recordedAtMs: int64(9 + index), submittedAfter: &step.at,
+				})
+			}
+			return receipts
+		}
+		open := func(session *core.MaterializedSession) *ChatState {
+			chat := ChatStateFromMaterialized(session, nil, nil)
+			chat.restoreSubmissions(pending())
+			for range step.help {
+				chat.showHelp()
+			}
+			return chat
+		}
+		for offset, name := range step.rows {
+			t.Run(fmt.Sprintf("%s/%d %s", step.name, offset, name), func(t *testing.T) {
+				help := name == "help"
+				receipt, isReceipt := strings.CutPrefix(name, "receipt ")
+				at := func() (*ChatState, []string) {
+					chat := open(&session)
+					first := chat.entryIndex(func(entry *core.ChatEntry) bool {
+						return entry.StartSeq == step.at
+					})
+					var ids []string
+					for _, entry := range chat.entries.Range(first, first+len(step.rows)) {
+						ids = append(ids, entryID(&entry))
+					}
+					chat.setAnchor(TranscriptAnchorRow{Entry: first + offset, Row: 1})
+					return chat, ids
+				}
+
+				chat, ids := at()
+				if !help && !isReceipt && ids[offset] != name {
+					t.Fatalf("row %d is %s", offset, ids[offset])
+				}
+				chat.syncInlineSubmissions()
+				check(t, "receipts redrawn", chat, ids[offset], 1)
+
+				// Every transcript update drops the /help rows.
+				updated := cloneMaterializedSession(&session)
+				updated.AppliedEventOrdinal++
+				if !help {
+					updated.Transcript = append(updated.Transcript, fixtureSystemItem(41))
+					chat, ids = at()
+					position := handoff(t, chat)
+					chat.ApplyMaterialized(updated, nil, nil)
+					check(t, "updated", chat, ids[offset], 1)
+					reopened := ChatStateFromMaterialized(updated, nil, nil)
+					reopened.restoreSubmissions(pending())
+					reopened.RestoreTranscriptPosition(position)
+					check(t, "reopened", reopened, ids[offset], 1)
+				}
+
+				next := offset + 1
+				for next < len(step.rows) && step.rows[next] == "help" {
+					next++
+				}
+				if next == len(step.rows) {
+					return
+				}
+				left := cloneMaterializedSession(&session)
+				left.AppliedEventOrdinal++
+				left.Transcript = slices.DeleteFunc(left.Transcript, func(item *core.TranscriptItem) bool {
+					return item.StableID == name
+				})
+				if isReceipt {
+					confirmed := fixtureUserItem(41)
+					confirmed.StableID = "user:" + receipt
+					left.Transcript = append(left.Transcript, confirmed)
+				}
+				chat, ids = at()
+				position := handoff(t, chat)
+				chat.ApplyMaterialized(left, nil, nil)
+				check(t, "left", chat, ids[next], 0)
+				reopened := ChatStateFromMaterialized(left, nil, nil)
+				reopened.restoreSubmissions(pending())
+				reopened.RestoreTranscriptPosition(position)
+				check(t, "left before reopening", reopened, ids[next], 0)
+			})
+		}
+	}
+
+	// Previous builds saved an ID only for messages.
+	for saved, want := range map[string]string{
+		`{"Entry":{"start_seq":21,"row":1}}`:                         "system:21",
+		`{"Entry":{"start_seq":20,"stable_id":null,"row":1}}`:        "message:a",
+		`{"Entry":{"start_seq":20,"stable_id":"message:b","row":1}}`: "message:b",
+		`{"Row":{"entry":21,"row":1}}`:                               core.MailboxEventsItemPrefix + "c",
+	} {
+		var position TranscriptPosition
+		if err := json.Unmarshal([]byte(saved), &position); err != nil {
+			t.Fatal(err)
+		}
+		reopened := ChatStateFromMaterialized(&session, nil, nil)
+		reopened.RestoreTranscriptPosition(position)
+		check(t, saved, reopened, want, 1)
+	}
+}
+
 // The place of a removed message can lead to one that takes no rows, which
 // must be passed over.
 func TestTheScrollbarPassesOverHiddenEntriesWhereMessagesWereRemoved(t *testing.T) {
