@@ -26,17 +26,6 @@ func RecordEc2HostTermination(record *Ec2Record) error {
 	})
 }
 
-// ec2PersistConfirmedTermination writes durable SQLite proof before saving
-// progress to disk, while still persisting disk progress if SQLite fails so
-// AWS confirmation is never lost across a retry or interrupted destroy.
-func ec2PersistConfirmedTermination(progress *Ec2Record, root string) error {
-	sqlErr := RecordEc2HostTermination(progress)
-	if saveErr := progress.Save(root); saveErr != nil {
-		return saveErr
-	}
-	return sqlErr
-}
-
 // Ec2CleanupReplacedRecordLocked deletes everything the record owns. The caller owns the
 // target lock. Keys and configuration disappear only after cloud cleanup.
 func Ec2CleanupReplacedRecordLocked(ctx context.Context, root, configPath string, cloud *Ec2Cloud, record *Ec2Record, retainTombstone bool) error {
@@ -163,17 +152,7 @@ func Ec2CleanupReplacedRecordLocked(ctx context.Context, root, configPath string
 			// records and discovered hosts never had that window: their launch
 			// predates this check, so an empty result means EC2 has forgotten
 			// a terminated VM and cleanup may finish.
-			confirmed := record.InstanceTerminated
-			if !confirmed {
-				term, found, termErr := store.LoadEc2TerminatedOperation(record.Operation)
-				if termErr != nil {
-					return termErr
-				}
-				confirmed = found && term.InstanceID != "" && term.InstanceID == id &&
-					(term.Region == "" || term.Region == record.Region) &&
-					(term.Account == "" || term.Account == record.Account)
-			}
-			if (record.LaunchAcknowledged || record.InstanceMissing) && !confirmed {
+			if (record.LaunchAcknowledged || record.InstanceMissing) && !record.InstanceTerminated {
 				if !record.InstanceMissing {
 					progress.InstanceMissing = true
 					if err := progress.Save(root); err != nil {
@@ -184,7 +163,7 @@ func Ec2CleanupReplacedRecordLocked(ctx context.Context, root, configPath string
 			}
 			if !progress.InstanceTerminated {
 				progress.InstanceTerminated = true
-				if err := ec2PersistConfirmedTermination(&progress, root); err != nil {
+				if err := progress.Save(root); err != nil {
 					return err
 				}
 			}
@@ -317,7 +296,7 @@ func ec2TerminateRecord(cloud *Ec2Cloud, record, progress *Ec2Record, instance t
 		progress.InstanceID = &id
 		progress.InstanceTerminated = true
 		progress.InstanceMissing = false
-		return ec2PersistConfirmedTermination(progress, root)
+		return progress.Save(root)
 	}
 	return nil
 }

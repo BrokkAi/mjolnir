@@ -165,19 +165,14 @@ func (r *RuntimeState) acquireEc2IdentityGuard(selected, targetID string, record
 		}
 	}
 	if selected != "" {
-		// Check SQLite (and the saved EC2 record in case an interrupted destroy
-		// saved InstanceTerminated before SQLite committed) for both configured
-		// and recorded EC2 operations.
+		// Check SQLite for both configured and recorded EC2 operations so a
+		// manual destroy whose config removal failed still blocks admission.
 		if op, ok := core.Ec2IdentityOperation(selected, core.Ec2RecordsDir()); ok {
 			terminated, err := store.IsEc2OperationTerminated(op)
 			if err != nil {
 				return nil, err
 			}
 			if terminated {
-				return nil, &ec2AdmissionError{target: targetID}
-			}
-			if record, found, recErr := controller.LoadEc2Record(core.Ec2RecordsDir(), op); recErr == nil && found && record.InstanceTerminated {
-				r.markEc2OperationDead(selected, record.Target, op, "confirmed terminated")
 				return nil, &ec2AdmissionError{target: targetID}
 			}
 		}
