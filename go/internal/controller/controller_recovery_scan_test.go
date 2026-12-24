@@ -1331,6 +1331,7 @@ aws_secret_access_key = fixture
 		{name: "renamed target", targets: []core.TargetTemplateAwsEc2{template, admin, large, alias}, rows: []string{"a"}, describes: 3, reads: 3, marker: "old", others: []string{"b", "c", "d"}},
 		{name: "named scan", targets: []core.TargetTemplateAwsEc2{template, admin}, rows: []string{"a"}, describes: 1, reads: 1, failLogin: "ubuntu@", namedScan: true, unmarked: true},
 		{name: "duplicate session tag in one target", targets: []core.TargetTemplateAwsEc2{template}, rows: []string{"a"}, describes: 1, reads: 2, duplicateInstance: true, marker: "a"},
+		{name: "duplicate session tag across targets", targets: []core.TargetTemplateAwsEc2{template, admin}, rows: []string{"b"}, describes: 2, reads: 4, duplicateInstance: true, failLogin: "ubuntu@"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var described atomic.Int64
@@ -1418,6 +1419,13 @@ aws_secret_access_key = fixture
 			}
 			if test.hidden && scan.HiddenOtherInstances != 1 {
 				t.Errorf("hidden = %d", scan.HiddenOtherInstances)
+			}
+			if test.duplicateInstance {
+				named, err := controller.ScanOrphanWorkersOnTarget(rows[0], hosts.executor(t), false)
+				requireNoError(t, err)
+				if len(named.Candidates) != 1 || named.Candidates[0].Locator.(core.TargetLocatorAwsEc2).InstanceID != scan.Candidates[0].Locator.(core.TargetLocatorAwsEc2).InstanceID {
+					t.Errorf("named rescan instance mismatch: full=%+v named=%+v", scan.Candidates, named.Candidates)
+				}
 			}
 		})
 	}

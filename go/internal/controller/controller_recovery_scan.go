@@ -205,10 +205,13 @@ func (c *Controller) finishOrphanScan(scan *core.RecoveryScan, allInstances bool
 		}
 		return strings.Compare(left.TargetTemplateID, right.TargetTemplateID)
 	})
-	scan.Candidates = mergeRecoveryEC2(scan.Candidates, c.Config.Targets)
+	// Compact each (session, target) before cross-target EC2 merging so
+	// every listed row (and OtherTargets entry) matches what a named
+	// ScanOrphanWorkersOnTarget rescan selects for that target.
 	scan.Candidates = slices.CompactFunc(scan.Candidates, func(right, left core.RecoveryCandidate) bool {
 		return left.SessionID == right.SessionID && left.TargetTemplateID == right.TargetTemplateID
 	})
+	scan.Candidates = mergeRecoveryEC2(scan.Candidates, c.Config.Targets)
 	if !allInstances {
 		restrictToInstance(scan)
 	}
