@@ -501,6 +501,40 @@ func goalRecoverable(snapshot *core.GoalSnapshot, goal *core.GoalSnapshot) bool 
 	return snapshot != nil && snapshot.SameGoal(goal) && (snapshot.Status == "active" || snapshot.Status == "paused")
 }
 
+// goalRecoveryRequest is the form that asks whether to resume goal, and its
+// texts in pieces. The message is the person's own objective, which has none.
+func goalRecoveryRequest(goal *core.GoalSnapshot) (core.ElicitationRequest, *core.ElicitationWords) {
+	title := l10n.Msg("Resume this goal?")
+	description := l10n.Msg("Resume the existing goal with its remaining budget, or keep it paused.")
+	field, resume, pause := l10n.Msg("Goal"), l10n.Msg("Resume goal"), l10n.Msg("Keep paused")
+	titleText, descriptionText := title.English(), description.English()
+	preselected := "resume"
+	return core.ElicitationRequest{
+		ID:          core.RecoveryID,
+		Title:       &titleText,
+		Message:     goal.Objective,
+		Description: &descriptionText,
+		Fields: []core.ElicitationField{{
+			ID:       "action",
+			Title:    field.English(),
+			Required: true,
+			Kind: core.ElicitationFieldKindSingleSelect{
+				Options: []core.ElicitationOption{
+					{Value: "resume", Title: resume.English()},
+					{Value: "pause", Title: pause.English()},
+				},
+				Default: &preselected,
+			},
+		}},
+	}, &core.ElicitationWords{
+		Title:       &title,
+		Description: &description,
+		Fields: map[string]core.ElicitationFieldWords{
+			"action": {Title: &field, Options: map[string]*l10n.Message{"resume": &resume, "pause": &pause}},
+		},
+	}
+}
+
 // goalRecover resumes or asks about a restored session's goal; the open
 // question when it asks. (Rust goal::recover; renamed because recover is a
 // Go builtin.)
@@ -571,28 +605,9 @@ func goalRecover(
 			return nil, err
 		}
 	}
-	title := "Resume this goal?"
-	description := "Resume the existing goal with its remaining budget, or keep it paused."
-	preselected := "resume"
-	request := pendingElicitations.registerCommandLoop(core.ElicitationRequest{
-		ID:          core.RecoveryID,
-		Title:       &title,
-		Message:     goal.Objective,
-		Description: &description,
-		Fields: []core.ElicitationField{{
-			ID:       "action",
-			Title:    "Goal",
-			Required: true,
-			Kind: core.ElicitationFieldKindSingleSelect{
-				Options: []core.ElicitationOption{
-					{Value: "resume", Title: "Resume goal"},
-					{Value: "pause", Title: "Keep paused"},
-				},
-				Default: &preselected,
-			},
-		}},
-	}, nil)
-	if err := emitRuntimeEvent(ctx, events, core.RuntimeEventElicitationRequested{Request: request.ElicitationRequest}); err != nil {
+	question, words := goalRecoveryRequest(&goal)
+	request := pendingElicitations.registerCommandLoop(question, words)
+	if err := emitRuntimeEvent(ctx, events, core.RuntimeEventElicitationRequested{Request: question, Words: words}); err != nil {
 		request.Close()
 		return nil, err
 	}
