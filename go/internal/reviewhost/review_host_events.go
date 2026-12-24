@@ -90,6 +90,9 @@ type HostEventView struct {
 	// WorkerReviewOpen is whether the worker's relay currently considers a
 	// review open.
 	WorkerReviewOpen *bool
+	// ReviewTools is whether the worker gave its harness the review tools,
+	// nil when its view does not say.
+	ReviewTools *bool
 }
 
 // HostEventReviewOpenPublished: a `SetReviewOpen` publication finished.
@@ -1237,6 +1240,9 @@ type SessionWatch struct {
 	Materialized *core.MaterializedSession
 	// Protocol is the worker's protocol as of the latest view.
 	Protocol *uint32
+	// ReviewTools is whether the worker gave its harness the review tools;
+	// nil when the latest view does not say.
+	ReviewTools *bool
 }
 
 // HostLoop is the host's task: it processes events in order until a shutdown

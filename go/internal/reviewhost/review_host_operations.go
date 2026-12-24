@@ -110,14 +110,28 @@ func ResolveRoots(ctx context.Context, control sessionruntime.SessionManagerCont
 	return repositories.Roots, nil
 }
 
+// reviewToolsUsable reports whether the session's agent can use
+// `override_review` and `set_baseline`, and get a review from
+// `request_review`: review before push is on now, and the running harness was
+// given the tools when it launched. The two differ when the setting changed
+// after the launch, and for a child in its parent's workspace. A worker that
+// does not report its tools counts as having them.
+func (s *HostState) reviewToolsUsable(sessionID string) bool {
+	if !s.Config(sessionID).IsPush() {
+		return false
+	}
+	watch := s.Sessions[sessionID]
+	return watch == nil || watch.ReviewTools == nil || *watch.ReviewTools
+}
+
 // PushOperationRefusal is why a push-review state change cannot start now,
 // with how to proceed; nil when it can. Whether a review owns the roots it
 // would change is decided later, with the roots known.
 func (s *HostState) PushOperationRefusal(sessionID string) *string {
 	var refusal string
 	switch {
-	case !s.Config(sessionID).IsPush():
-		refusal = "this session's review trigger is not push; this tool only works for push review"
+	case !s.reviewToolsUsable(sessionID):
+		refusal = "review before push is off for this session, or was off when it started; this tool only works for push review"
 	case sessionruntime.MoveOwnsSession(sessionID):
 		refusal = "session is moving; try again after the move finishes"
 	default:

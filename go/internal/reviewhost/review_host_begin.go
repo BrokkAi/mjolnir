@@ -123,7 +123,7 @@ func publishReviewOpen(ctx context.Context, control sessionruntime.SessionManage
 
 // Observe records one session's view for reviewer-child questions and
 // recovery.
-func (s *HostState) Observe(sessionID string, snapshot *core.MaterializedSession, protocol *uint32) {
+func (s *HostState) Observe(sessionID string, snapshot *core.MaterializedSession, protocol *uint32, reviewTools *bool) {
 	if snapshot != nil && s.HasSlot(sessionID) {
 		switch snapshot.Execution.(type) {
 		case core.MaterializedExecutionStateClosing, core.MaterializedExecutionStateClosed:
@@ -133,7 +133,7 @@ func (s *HostState) Observe(sessionID string, snapshot *core.MaterializedSession
 		default:
 		}
 	}
-	s.Sessions[sessionID] = &SessionWatch{Materialized: snapshot, Protocol: protocol}
+	s.Sessions[sessionID] = &SessionWatch{Materialized: snapshot, Protocol: protocol, ReviewTools: reviewTools}
 	parents := map[string]struct{}{}
 	for key, slot := range s.Reviews {
 		if registeredChild(&slot.Open, sessionID) {

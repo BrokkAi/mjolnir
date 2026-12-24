@@ -893,33 +893,63 @@ func TestRecordedEc2TombstoneSettlesStoppedCleanupOnReusedIP(t *testing.T) {
 	}
 	installIsolatedWriter(t)
 	records := core.Ec2RecordsDir()
-	oldDir := filepath.Join(records, "old-operation")
-	requireNoError(t, os.MkdirAll(oldDir, 0o777))
+	op := strings.Repeat("a", 32)
+	oldDir := filepath.Join(records, op)
+	configPath := core.CurrentConfigLayout().ConfigTOML()
+	requireNoError(t, os.MkdirAll(filepath.Dir(configPath), 0700))
+	requireNoError(t, os.WriteFile(configPath, []byte("version = 1\n"), 0600))
+	for _, operation := range []string{op, strings.Repeat("b", 32)} {
+		id := "i-" + operation
+		record := Ec2Record{Operation: operation, Target: "box", Region: "us-east-1", Account: "123", InstanceID: &id, State: Ec2RecordStateActive, LaunchAcknowledged: operation == op}
+		requireNoError(t, record.Save(records))
+		inventory := `<Response><reservationSet/></Response>`
+		if record.LaunchAcknowledged {
+			inventory = fmt.Sprintf(`<Response><reservationSet><item><instancesSet><item><instanceId>%s</instanceId><instanceState><name>terminated</name></instanceState><tagSet><item><key>mj:operation</key><value>%s</value></item></tagSet></item></instancesSet></item></reservationSet></Response>`, id, operation)
+		}
+		cloud := (&spotFixtureExecutor{responses: map[string]string{
+			"get-caller-identity":      `<GetCallerIdentityResponse><GetCallerIdentityResult><Account>123</Account></GetCallerIdentityResult></GetCallerIdentityResponse>`,
+			"describe-instances":       inventory,
+			"describe-addresses":       `<Response><addressesSet/></Response>`,
+			"describe-security-groups": `<Response><securityGroupInfo/></Response>`,
+			"describe-key-pairs":       `<Response><keySet/></Response>`,
+		}}).cloud(t)
+		requireNoError(t, Ec2Destroy(t.Context(), records, configPath, operation, cloud))
+		if _, err := os.Stat(filepath.Join(records, operation)); !os.IsNotExist(err) {
+			t.Fatalf("operation directory remains: %v", err)
+		}
+		term, found, err := store.LoadEc2TerminatedOperation(operation)
+		requireNoError(t, err)
+		if !found || term.InstanceID != id {
+			t.Fatalf("missing termination: %+v", term)
+		}
+	}
 	oldKey := filepath.Join(oldDir, "id_ed25519")
 	newKey := filepath.Join(records, "new-operation", "id_ed25519")
-	configPath := filepath.Join(filepath.Dir(records), "config.toml")
 	requireNoError(t, os.WriteFile(configPath, []byte(fmt.Sprintf("version = 1\n[machines.box]\nkind = \"ssh\"\nhost = \"box.example.test\"\nidentity_file = %s\n[targets.box]\nkind = \"bare\"\nmachine = \"box\"\n", tomlBasicString(newKey))), 0o666))
 	config, err := core.ConfigLoadFrom(configPath)
 	requireNoError(t, err)
 	session := boxSession(t)
 	session.State = core.SessionStateStopped
-	session.TargetRuntime = &core.TargetRuntimeSettings{Connection: core.TargetConnectionSsh{SSH: core.SshConnection{IdentityFile: &oldKey}}, ExecutionPolicy: core.ExecutionPolicyUnconstrained}
+	session.TargetRuntime = &core.TargetRuntimeSettings{Connection: core.TargetConnectionSsh{SSH: core.SshConnection{Host: "box.example.test", IdentityFile: &oldKey}}, ExecutionPolicy: core.ExecutionPolicyUnconstrained}
 	requireNoError(t, store.SaveSession(&session))
 	controller := &Controller{Config: config}
 	controller.State.Sessions.Insert(session.ID, session)
 	executor := newControlledExecutor(nil, false)
-	for _, state := range []string{"active", "cleaned_up"} {
-		body := fmt.Sprintf(`{"operation":"old-operation","region":"us-east-1","instance_id":"i-old","instance_terminated":true,"state":%q}`, state)
-		requireNoError(t, os.WriteFile(filepath.Join(oldDir, "resources.json"), []byte(body), 0o666))
-		classification, err := ClassifyTargetLoss(controller, session.ID, executor)
-		requireNoError(t, err)
-		loss, ok := classification.(TargetLossClassificationLost)
-		if !ok {
-			t.Fatalf("got %T", classification)
-		}
-		if !loss.Value.StillMatches(&session, &config) {
-			t.Fatal("loss did not match recorded placement")
-		}
+	if err := controller.startParkedTarget(session.ID, nil, executor); err == nil || !strings.Contains(err.Error(), "terminated") {
+		t.Fatalf("parked wake: %v", err)
+	}
+	raw := session
+	raw.ProjectDirectory = ptrEc2Test("/workspace/raw")
+	raw.TargetRuntime = nil
+	requireNoError(t, controller.removeRawLaunchRecord(&raw, executor))
+	classification, err := ClassifyTargetLoss(controller, session.ID, executor)
+	requireNoError(t, err)
+	loss, ok := classification.(TargetLossClassificationLost)
+	if !ok {
+		t.Fatalf("got %T", classification)
+	}
+	if !loss.Value.StillMatches(&session, &config) {
+		t.Fatal("loss did not match recorded placement")
 	}
 	permit, err := store.WorkerTestPermit(context.Background(), session.ID, "ec2 tombstone")
 	requireNoError(t, err)
@@ -957,5 +987,166 @@ func TestRecordedPlacementLossRotatedIdentity(t *testing.T) {
 	loss, err = recordedPlacementLoss(&session, &config, newControlledExecutor(nil, false))
 	if loss != nil || err == nil {
 		t.Fatalf("managed key rotation: %v %v", loss, err)
+	}
+
+	// Template-backed legacy EC2 session: missing record triggers guidance,
+	// while a live record preserves template SSH key rotation.
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	templateOp := strings.Repeat("a", 32)
+	templateOld := filepath.Join(core.Ec2RecordsDir(), templateOp, "id_ed25519")
+	templateSession := boxSession(t)
+	templateSession.MachineID = nil
+	templateSession.TargetTemplateID = "spot-template"
+	templateSession.TargetRuntime = &core.TargetRuntimeSettings{Connection: core.TargetConnectionSsh{SSH: core.SshConnection{Host: "box.example.test", IdentityFile: &templateOld}}}
+	templateConfig := core.DefaultConfig()
+	templateConfig.Targets["spot-template"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.example.test", IdentityFile: &newKey}}
+	loss, err = recordedPlacementLoss(&templateSession, &templateConfig, newControlledExecutor(nil, false))
+	if loss != nil || err == nil || !strings.Contains(err.Error(), "mj destroy --session") {
+		t.Fatalf("template-backed missing EC2 record: loss=%v err=%v", loss, err)
+	}
+	instanceID := "i-live"
+	rec := Ec2Record{Operation: templateOp, Target: "spot-template", Region: "us-east-1", InstanceID: &instanceID, State: Ec2RecordStateActive}
+	requireNoError(t, rec.Save(core.Ec2RecordsDir()))
+	loss, err = recordedPlacementLoss(&templateSession, &templateConfig, newControlledExecutor(nil, false))
+	if loss != nil || err != nil {
+		t.Fatalf("template-backed live key rotation: loss=%v err=%v", loss, err)
+	}
+}
+
+func TestRecordedEc2MixedWorkerReclamation(t *testing.T) {
+	if !isolatedEnvironmentChild(t, "MJ_TEST_EC2_MIXED") {
+		return
+	}
+	installIsolatedWriter(t)
+	parent := boxSession(t)
+	parent.State = core.SessionStateRunning
+	key := filepath.Join(core.Ec2RecordsDir(), "old", "id_ed25519")
+	parent.TargetRuntime = &core.TargetRuntimeSettings{Connection: core.TargetConnectionSsh{SSH: core.SshConnection{Host: "box.example.test", IdentityFile: &key}}, ExecutionPolicy: core.ExecutionPolicyUnconstrained}
+	requireNoError(t, store.SaveSession(&parent))
+	child := parent
+	child.ID = strings.Repeat("2", 32)
+	child.Target = core.TargetLocatorSshBare{Host: "live.test", Workspace: "/workspace/" + child.ID}
+	child.MachineID = nil
+	child.TargetTemplateID = "live"
+	child.TargetRuntime = &core.TargetRuntimeSettings{Connection: core.TargetConnectionSsh{SSH: core.SshConnection{Host: "live.test", ExtraArgs: []string{"-o", "UserKnownHostsFile=/etc/ssh/known_hosts " + filepath.Join(core.Ec2RecordsDir(), "old", "known_hosts")}}}, ExecutionPolicy: core.ExecutionPolicyUnconstrained}
+	child.TargetRuntime.Kind = core.LocatorKindName(child.Target)
+	relation := core.SubagentRecord{Kind: core.SubagentKindWorker, ChildSessionID: child.ID, ParentSessionID: parent.ID, TaskName: "live", ProfileID: "codex", InitialPrompt: "work", RequestKey: "live", CreatedAt: parent.CreatedAt}
+	requireNoError(t, store.SaveSubagentSession(&child, &relation))
+	requireNoError(t, store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: "old"}))
+	env, err := store.SessionEnvironment(parent.ID)
+	requireNoError(t, err)
+	config := core.DefaultConfig()
+	executor := newControlledExecutor(nil, false)
+	requireNoError(t, store.WorkerTestScope(t.Context(), child.ID, func(ctx context.Context) error {
+		return stopWorkersInEnvironmentsWithLoss(ctx, child.ID, &config, executor, []*store.EnvironmentRecord{env}, nil)
+	}))
+	if calls := executor.recorded(); len(calls) == 0 {
+		t.Fatal("skipped reachable worker")
+	}
+	executor.clearRecorded()
+	requireNoError(t, store.WorkerTestScope(t.Context(), parent.ID, func(ctx context.Context) error {
+		permit, err := store.Require(ctx, parent.ID)
+		if err != nil {
+			return err
+		}
+		admission := permit.Admission()
+		authority, err := reclamationAcquire(ctx, &admission, *env, &config, executor)
+		if err != nil {
+			return err
+		}
+		defer authority.release()
+		if !authority.removedPlacement || len(authority.workers) != 1 || authority.workers[0].V0.SessionID != child.ID {
+			t.Error("wrong workers retained")
+		}
+		return nil
+	}))
+	if calls := executor.recorded(); !slices.Equal(calls, []string{"kill retired Mjolnir worker daemon"}) {
+		t.Fatalf("unexpected calls: %v", calls)
+	}
+}
+
+func TestWorkerSharesPlacementDoesNotMatchNonEc2WorkerByMachineID(t *testing.T) {
+	box := core.MachineID("box")
+	oldKey := filepath.Join(core.Ec2RecordsDir(), strings.Repeat("a", 32), "id_ed25519")
+	manualKey := filepath.Join(t.TempDir(), "id_manual")
+	ec2Placement := &store.EnvironmentPlacement{
+		Target:           core.TargetLocatorSshBare{Host: "box.example.test", Workspace: "/ws/owner"},
+		TargetTemplateID: "box",
+		MachineID:        &box,
+		Runtime:          &core.TargetRuntimeSettings{Connection: core.TargetConnectionSsh{SSH: core.SshConnection{Host: "box.example.test", IdentityFile: &oldKey}}},
+	}
+	manualWorker := &store.EnvironmentWorker{
+		SessionID:        strings.Repeat("2", 32),
+		Target:           core.TargetLocatorSshBare{Host: "box.example.test", Workspace: "/ws/worker"},
+		TargetTemplateID: "box",
+		MachineID:        &box,
+		Runtime:          &core.TargetRuntimeSettings{Connection: core.TargetConnectionSsh{SSH: core.SshConnection{Host: "box.example.test", IdentityFile: &manualKey}}},
+	}
+	if workerSharesPlacement(ec2Placement, manualWorker) {
+		t.Fatal("EC2 placement matched non-EC2 worker by machine name")
+	}
+	sharedKnownHostsWorker := *manualWorker
+	sharedKnownHostsWorker.Runtime = &core.TargetRuntimeSettings{Connection: core.TargetConnectionSsh{SSH: core.SshConnection{
+		Host:         "other.example.test",
+		IdentityFile: &manualKey,
+		ExtraArgs:    []string{"-o", "UserKnownHostsFile=/etc/ssh/known_hosts " + filepath.Join(core.Ec2RecordsDir(), strings.Repeat("a", 32), "known_hosts")},
+	}}}
+	if workerSharesPlacement(ec2Placement, &sharedKnownHostsWorker) {
+		t.Fatal("EC2 placement matched unrelated worker sharing UserKnownHostsFile")
+	}
+	sameOpWorker := *manualWorker
+	sameOpWorker.Runtime = ec2Placement.Runtime
+	if !workerSharesPlacement(ec2Placement, &sameOpWorker) {
+		t.Fatal("EC2 placement did not match same-operation worker")
+	}
+	manualPlacement := *ec2Placement
+	manualPlacement.Runtime = manualWorker.Runtime
+	ec2Worker := *manualWorker
+	ec2Worker.Runtime = ec2Placement.Runtime
+	if workerSharesPlacement(&manualPlacement, &ec2Worker) {
+		t.Fatal("non-EC2 placement matched EC2 worker by machine name")
+	}
+}
+
+func TestCommitConfirmedTargetLossSQLiteOnlySetsTargetMissing(t *testing.T) {
+	if !isolatedEnvironmentChild(t, "MJ_TEST_EC2_COMMIT_SQLITE_ONLY") {
+		return
+	}
+	installIsolatedWriter(t)
+	op := strings.Repeat("e", 32)
+	key := filepath.Join(core.Ec2RecordsDir(), op, "id_ed25519")
+	newKey := filepath.Join(core.Ec2RecordsDir(), strings.Repeat("f", 32), "id_ed25519")
+	session := boxSession(t)
+	session.State = core.SessionStateRunning
+	session.TargetRuntime = &core.TargetRuntimeSettings{
+		Kind:            core.LocatorKindName(session.Target),
+		Connection:      core.TargetConnectionSsh{SSH: core.SshConnection{Host: "box.example.test", IdentityFile: &key}},
+		ExecutionPolicy: core.ExecutionPolicyUnconstrained,
+	}
+	requireNoError(t, store.SaveSession(&session))
+	requireNoError(t, store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: op, InstanceID: "i-gone", Region: "us-east-1", Account: "123", TargetName: "box"}))
+
+	cfg := core.DefaultConfig()
+	cfg.Machines[*session.MachineID] = core.MachineSsh{SSH: core.SshConnection{Host: "box.example.test", IdentityFile: &newKey}, WorkspacePrefix: "workspaces"}
+	cfg.Targets[session.TargetTemplateID] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.example.test", IdentityFile: &newKey}, WorkspacePrefix: "workspaces", Permissions: core.PermissionModeGuardian}
+	requireNoError(t, cfg.Save())
+
+	ctrl, err := ControllerLoad()
+	requireNoError(t, err)
+	classified, err := ClassifyTargetLoss(&ctrl, session.ID, newControlledExecutor(nil, false))
+	requireNoError(t, err)
+	lost, ok := classified.(TargetLossClassificationLost)
+	if !ok || lost.Value == nil || lost.Value.ec2Operation != op {
+		t.Fatalf("expected SQLite-confirmed loss for %s, got %#v", op, classified)
+	}
+	state, err := CommitConfirmedTargetLoss(&session, lost.Value)
+	requireNoError(t, err)
+	if state != core.SessionStateLost {
+		t.Fatalf("state=%s, want lost", state)
+	}
+	reloaded, err := store.ReadDurableSessionRecord(session.ID)
+	requireNoError(t, err)
+	if reloaded == nil || reloaded.FailureKind() != core.SessionFailureTargetMissing {
+		t.Fatalf("SQLite-only EC2 loss recorded failure kind %q, want %q", reloaded.FailureKind(), core.SessionFailureTargetMissing)
 	}
 }

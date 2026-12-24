@@ -272,6 +272,15 @@ for line in sys.stdin:
 			time.Sleep(25 * time.Millisecond)
 		}
 	}()
+	// This launch offers no review tools, and the worker says so.
+	var reviewTools *bool
+	if response := controlRequest(root, core.RelayRequestAttach{AfterDigest: core.RelayEventGenesisDigest}, "review-tools"); response != nil {
+		if ok, isOk := response.Body.(core.RelayResponseBodyOk); isOk {
+			if attached, isAttached := ok.Payload.(core.RelayResponsePayloadAttached); isAttached {
+				reviewTools = attached.State.ReviewTools
+			}
+		}
+	}
 	stopped, stopErr := runControlScript(core.NewBoundedProcessExecutor(ioTimeout), targets.StopWorkerDaemonScript(root))
 	if !received {
 		result = <-running
@@ -285,6 +294,9 @@ for line in sys.stdin:
 			owner = string(result.output.Stderr)
 		}
 		t.Fatalf("%v; worker: %s; worker log: %s; stop: %v %v", observation, owner, workerLog, stopped, stopErr)
+	}
+	if reviewTools == nil || *reviewTools {
+		t.Fatalf("the worker reports review tools = %v, want false", reviewTools)
 	}
 	if seen[0]["id"] != "question-1" {
 		t.Fatalf("%v", seen)

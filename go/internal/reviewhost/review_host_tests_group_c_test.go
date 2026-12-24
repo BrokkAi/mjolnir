@@ -497,6 +497,54 @@ func TestAPersonsReviewWithReviewOffIsCapturedAgainAfterABaseMoves(t *testing.T)
 	groupCShutdown(t, host)
 }
 
+// The saved verdict says whether the agent can use the review tools, and
+// `override_review` is refused in exactly the sessions told not to use it. The
+// tools need review before push on now and a harness launched with them, so a
+// session launched with review off and a child in its parent's workspace lack
+// them while the setting says push (#2497).
+func TestAFindingsVerdictSaysWhetherTheAgentCanUseTheReviewTools(t *testing.T) {
+	given, withheld := true, false
+	for _, test := range []struct {
+		name     string
+		config   ReviewConfigSource
+		reported *bool
+		usable   bool
+	}{
+		{"push-given", pushConfig(), &given, true},
+		{"push-withheld", pushConfig(), &withheld, false},
+		{"push-unreported", pushConfig(), nil, true},
+		{"off-given", reviewOffWithReviewers, &given, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			session := testSessionID("tools" + test.name)
+			manager := newFakeManager(t, session)
+			environment := newFakeEnvironment()
+			host := fastReviewHost(manager.control, test.config, environment)
+			shown := view(t, session, core.MaterializedExecutionStateRunning{StartedAtMs: 1})
+			shown.Snapshot.Operational.Mut().ReviewTools = test.reported
+			groupCPublish(t, manager, session, shown)
+			host.Observe(session, &shown)
+			request := groupCStart(t, host, session)
+			_, reply := groupCNextCapture(manager)
+			groupCMustSend(t, reply, deltaReply([]string{"/workspace/app"}, "newtree"))
+			groupCAccepted(t, awaitPush(t, request))
+			settleReview(t, manager, host, environment, session, waitForChild(t, environment, host, session), "a finding")
+			saved := environment.mailboxEvents()
+			if len(saved) != 1 {
+				t.Fatalf("%d saved messages, want the verdict", len(saved))
+			}
+			if unavailable := saved[0].Body.(core.MailboxEventBodyReviewVerdict).ReviewToolsUnavailable; unavailable == test.usable {
+				t.Fatalf("the verdict says the tools are unavailable = %v, want %v", unavailable, !test.usable)
+			}
+			if !test.usable {
+				override := groupCOverride(t, host, session, []core.ReviewOverride{{Finding: "a finding", Reason: "not a defect"}})
+				groupCRefused(t, awaitPush(t, override))
+			}
+			groupCShutdown(t, host)
+		})
+	}
+}
+
 // Hard-won: 5dde3143c: child registration refusal was acknowledged as a started review.
 func TestReviewStartsReportChildRegistrationRefusalToTheirCallers(t *testing.T) {
 	for _, push := range []bool{false, true} {

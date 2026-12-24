@@ -18,6 +18,8 @@ import (
 )
 
 func TestEc2ReplacementAdmissionBlockSerializedWithClaim(t *testing.T) {
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
 	old := filepath.Join(core.Ec2RecordsDir(), "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "id_ed25519")
 	next := filepath.Join(core.Ec2RecordsDir(), "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "id_ed25519")
 	cfg := core.DefaultConfig()
@@ -410,8 +412,7 @@ func TestEc2RecordedAdmissionForBorrowedRegistration(t *testing.T) {
 	if r.hasPreSwapAdmissionsForEc2Identity(identity) {
 		t.Fatal("admission not released")
 	}
-	record.InstanceTerminated = true
-	if err := record.Save(root); err != nil {
+	if err := recordSpotHostTerminatedLocked(&record, root); err != nil {
 		t.Fatal(err)
 	}
 	r.clearEc2OperationDeadAfterReload(identity)
@@ -457,6 +458,7 @@ func TestEc2RecordedAdmissionForBorrowedCreateAfterSwap(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := testRuntimeStateLoadingTheStore(t)
+	resumeMust(t, state.hydrateDeadConfiguredEc2Operations(t.Context()))
 	loaded := withOwner(state, func(o *runtimeStateOwner) controller.Controller {
 		o.controllerField.Config.Targets["spot"] = core.TargetTemplateSshPodman{SSH: core.SshConnection{IdentityFile: &next}}
 		return o.controllerField
@@ -482,5 +484,80 @@ func TestEc2RecordedAdmissionForBorrowedCreateAfterSwap(t *testing.T) {
 	state.markEc2OperationDead(next, "spot", strings.Repeat("b", 32), "confirmed")
 	if _, err := state.acquireSessionCreateEc2AdmissionGuard(&loaded, child.ID); !errors.As(err, &refusal) {
 		t.Fatalf("borrower without recorded identities: %v", err)
+	}
+}
+
+func TestEc2StartupImportConflictAndConfiguredAdmission(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	root := core.Ec2RecordsDir()
+	conflictOp := strings.Repeat("a", 32)
+	goodOp := strings.Repeat("b", 32)
+	manualOp := strings.Repeat("c", 32)
+	if err := store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: conflictOp, InstanceID: "i-original", Region: "us-east-1", Account: "111111111111", TargetName: "spot-conflict"}); err != nil {
+		t.Fatal(err)
+	}
+	saveTerminated := func(op, target, instance string) string {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(root, op), 0700); err != nil {
+			t.Fatal(err)
+		}
+		rec := controller.Ec2Record{Operation: op, Target: target, Region: "us-east-1", Account: "111111111111", InstanceID: &instance, State: controller.Ec2RecordStateActive, InstanceTerminated: true}
+		if err := rec.Save(root); err != nil {
+			t.Fatal(err)
+		}
+		return filepath.Join(root, op, "id_ed25519")
+	}
+	conflictKey := saveTerminated(conflictOp, "spot-conflict", "i-conflicting")
+	_ = saveTerminated(goodOp, "spot-good", "i-good")
+	manualKey := filepath.Join(root, manualOp, "id_ed25519")
+	cfg := core.DefaultConfig()
+	cfg.Machines["spot-conflict"] = core.MachineSsh{SSH: core.SshConnection{IdentityFile: &conflictKey}}
+	cfg.Targets["spot-conflict"] = core.TargetTemplateSshBare{SSH: core.SshConnection{IdentityFile: &conflictKey}}
+	cfg.Machines["spot-manual"] = core.MachineSsh{SSH: core.SshConnection{IdentityFile: &manualKey}}
+	cfg.Targets["spot-manual"] = core.TargetTemplateSshBare{SSH: core.SshConnection{IdentityFile: &manualKey}}
+
+	r := testRuntimeState(t)
+	withOwner(r, func(o *runtimeStateOwner) struct{} { o.controllerField.Config = cfg; return struct{}{} })
+	if err := r.hydrateDeadConfiguredEc2Operations(t.Context()); err != nil {
+		t.Fatalf("conflict aborted startup hydration: %v", err)
+	}
+	if rec, found, err := store.LoadEc2TerminatedOperation(goodOp); err != nil || !found || rec.InstanceID != "i-good" {
+		t.Fatalf("unrelated termination not imported: %+v found=%v err=%v", rec, found, err)
+	}
+	if rec, found, err := store.LoadEc2TerminatedOperation(conflictOp); err != nil || !found || rec.InstanceID != "i-original" {
+		t.Fatalf("existing termination overwritten: %+v found=%v err=%v", rec, found, err)
+	}
+	var refusal *ec2AdmissionError
+	if _, err := r.acquireEc2AdmissionGuard(&cfg, "spot-conflict"); !errors.As(err, &refusal) {
+		t.Fatalf("conflicting terminated target admitted: %v", err)
+	}
+
+	// Manual destroy records SQLite termination before config removal; a live
+	// daemon must refuse configured admission immediately and after restart.
+	if err := store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: manualOp, InstanceID: "i-manual", Region: "us-east-1", Account: "111111111111", TargetName: "spot-manual"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.acquireEc2AdmissionGuard(&cfg, "spot-manual"); !errors.As(err, &refusal) {
+		t.Fatalf("live daemon admitted manually terminated target: %v", err)
+	}
+	restarted := testRuntimeState(t)
+	withOwner(restarted, func(o *runtimeStateOwner) struct{} { o.controllerField.Config = cfg; return struct{}{} })
+	if err := restarted.hydrateDeadConfiguredEc2Operations(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restarted.acquireEc2AdmissionGuard(&cfg, "spot-manual"); !errors.As(err, &refusal) {
+		t.Fatalf("restarted daemon admitted manually terminated target: %v", err)
+	}
+
+	// Traversal paths must be classified identically by admission and core.
+	traversal := filepath.Join(root, manualOp) + "/../" + manualOp + "/id_ed25519"
+	if got := canonicalEc2Identity(traversal); got != "" {
+		t.Fatalf("canonicalEc2Identity accepted traversal %q -> %q", traversal, got)
+	}
+	if op, ok := core.Ec2OperationOf(core.SshConnection{IdentityFile: &traversal}); ok {
+		t.Fatalf("Ec2OperationOf accepted traversal %q -> %q", traversal, op)
 	}
 }

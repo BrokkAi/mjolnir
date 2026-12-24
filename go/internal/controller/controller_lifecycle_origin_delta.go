@@ -1172,6 +1172,9 @@ func (o *originDeltaSuspend) startWorker(ctx context.Context, controller *Contro
 			if reattachOnly {
 				return nil, errors.New("the retained suspend worker exited, or was not started with the requested run mode and capture scope")
 			}
+			if err := controller.settlePendingCheckpointBoot(ctx, sessionID, executor, &o.backend, o.root, &reconnect); err != nil {
+				return nil, err
+			}
 			// A draining handoff refuses the swap. Step aside instead of
 			// failing the accepted suspend: either the handoff closes the
 			// gate, which interrupts this lifecycle for shutdown and the

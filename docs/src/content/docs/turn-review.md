@@ -53,7 +53,7 @@ Claude Code, Codex, DSH, Kimi Code, and Antigravity sessions receive the `reques
 
 For `/review`, `mj review start`, and `POST /review`, review always uses the default branch. On a feature branch stacked on a published branch on the same remote, `request_review` defaults to `base: "auto"` and reviews commits above that prerequisite. Use `base: "default"` to review against the default branch before pushing a stacked branch directly to it. Stacked base detection and feature-branch remote merge exemptions require `refs/remotes/<remote>/HEAD`; if it is absent, run `git remote set-head <remote> --auto`.
 
-Reviewers read the whole change from its review base. They do not receive prior findings for a corrective pass. A findings verdict tells the agent to address findings and request review again.
+Reviewers read the whole change from its review base. They do not receive prior findings for a corrective pass. A findings verdict tells the agent to address findings and request review again. If the agent has no usable review tools, for example because review before push is off for the session, the verdict instead asks it to fix the findings it agrees with, explain the ones it leaves, and tell you that you can start another review.
 
 The review starts from the last cleanly reviewed commit when that commit is in the current history and is not older than the selected comparison base. Otherwise, it starts from that base, normally the merge base with the default branch or the published prerequisite for a stacked branch. If the agent merges newer default-branch or published prerequisite commits into reviewed work, the review covers only conflict resolutions and later edits.
 

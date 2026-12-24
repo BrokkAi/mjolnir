@@ -980,16 +980,22 @@ var errParkedContainerMissing = errors.New("the session's container no longer ex
 
 // parkedTargetConfirmedEc2Terminated reports whether the EC2 host recorded for
 // a session, or for the owner of the environment it works in, is gone.
-func (c *Controller) parkedTargetConfirmedEc2Terminated(sessionID string) bool {
-	root := core.Ec2RecordsDir()
-	if instance, found := RecordedEc2HostForSession(c.State.Sessions.GetShared(sessionID), root); found && instance.ConfirmedTerminated {
-		return true
+func (c *Controller) parkedTargetConfirmedEc2Terminated(sessionID string) (bool, error) {
+	terminated := func(id string) (bool, error) {
+		session := c.State.Sessions.GetShared(id)
+		if session == nil {
+			return false, nil
+		}
+		_, gone, err := placementEc2Terminated(session.TargetRuntime)
+		return gone, err
+	}
+	if gone, err := terminated(sessionID); err != nil || gone {
+		return gone, err
 	}
 	if ownerID, known := c.State.EnvironmentOwnerID(sessionID); known && ownerID != sessionID {
-		instance, found := RecordedEc2HostForSession(c.State.Sessions.GetShared(ownerID), root)
-		return found && instance.ConfirmedTerminated
+		return terminated(ownerID)
 	}
-	return false
+	return false, nil
 }
 
 // startParkedTarget starts the stopped container a parked session runs in. The
@@ -998,7 +1004,11 @@ func (c *Controller) parkedTargetConfirmedEc2Terminated(sessionID string) bool {
 // upgrade does not commit while the wake's lifecycle is running.
 func (c *Controller) startParkedTarget(sessionID string, backend *core.TargetsTargetLocator, executor core.CommandExecutor) error {
 	session := c.State.Sessions.GetShared(sessionID)
-	if c.parkedTargetConfirmedEc2Terminated(sessionID) {
+	terminated, err := c.parkedTargetConfirmedEc2Terminated(sessionID)
+	if err != nil {
+		return err
+	}
+	if terminated {
 		if c.State.Subagents.ContainsKey(sessionID) {
 			return core.RefusalPreconditionf("The EC2 host for this sub-agent was terminated, so its worker cannot start. Close the sub-agent and start a new one if you still need it.")
 		}
