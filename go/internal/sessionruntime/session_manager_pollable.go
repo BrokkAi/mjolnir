@@ -38,10 +38,10 @@ func TakePollabilityVisits() int {
 // worker when it is ready and then marks the session `Running`, which is when
 // there is something here to poll.
 //
-// `Parked` is excluded because a parked sub-agent's worker was stopped on
+// `Parked` is excluded because a parked session's worker was stopped on
 // purpose: polling it would find a dead worker, and the session manager's
 // recovery would start it again. This predicate is what keeps the session
-// manager, worker recovery and resource sampling away from parked children.
+// manager, worker recovery and resource sampling away from parked sessions.
 func SessionTargetIsPollable(session *core.SessionRecord) bool {
 	// Rust counts under `cfg!(test)` as well as with the fixtures enabled; a
 	// Go test binary opts in to the fixtures from an init function.

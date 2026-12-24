@@ -42,12 +42,12 @@ func (e *handoffCloseExports) CloseSubagentRequest(ctx context.Context, id, pare
 
 type handoffWakeExports struct{ *parkingTestExports }
 
-func (e *handoffWakeExports) UnparkSubagent(ctx context.Context, id string) error {
+func (e *handoffWakeExports) UnparkSession(ctx context.Context, id string) error {
 	if e.deferUnpark.Swap(false) {
 		core.UpgradeGate().BeginDraining()
 		return core.UpgradeHandoffWaitingRefusal()
 	}
-	return e.parkingTestExports.UnparkSubagent(ctx, id)
+	return e.parkingTestExports.UnparkSession(ctx, id)
 }
 
 func TestDurableOracleStartHandoffRemainsQueued(t *testing.T) {

@@ -74,7 +74,7 @@ func (e *parkingTestExports) ChildParkSnapshot(id string) (core.SessionRecord, c
 	r, ok := e.SessionRecord(id)
 	return r, core.ChildLifeOf(r.State, false, false), false, ok
 }
-func (e *parkingTestExports) HoldChildInput(id string) func() {
+func (e *parkingTestExports) HoldSessionInput(id string) func() {
 	e.mu.Lock()
 	if e.holds == nil {
 		e.holds = make(map[string]int)
@@ -83,7 +83,15 @@ func (e *parkingTestExports) HoldChildInput(id string) func() {
 	e.mu.Unlock()
 	return func() { e.mu.Lock(); defer e.mu.Unlock(); e.holds[id]-- }
 }
-func (e *parkingTestExports) UnparkSubagent(_ context.Context, id string) error {
+func (e *parkingTestExports) EnsureSessionAwakeForInput(ctx context.Context, id string) (func(), error) {
+	release := e.HoldSessionInput(id)
+	if err := e.UnparkSession(ctx, id); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
+}
+func (e *parkingTestExports) UnparkSession(_ context.Context, id string) error {
 	e.mu.Lock()
 	if e.holds[id] == 0 {
 		e.unparkWithoutHold.Store(true)

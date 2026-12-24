@@ -40,8 +40,8 @@ func InterruptedLifecycleCause(session *core.SessionRecord) (string, bool) {
 	case core.SessionStateDestroying:
 		return "the daemon stopped while this session was being torn down, and it has no " +
 			"target left to remove", true
-	// A parked sub-agent is settled: its worker was stopped on purpose and
-	// it waits for its parent's next `send_message`.
+	// A parked session is settled: its worker was stopped on purpose, and
+	// its next input starts it.
 	default:
 		return "", false
 	}
