@@ -626,7 +626,7 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 	// session summary chooses a single representative request.
 	var forms []core.ActivityFeedEntry
 	addForm := func(id, holder string, form wiretypes.CardForm, occurrence uint64) {
-		forms = append(forms, core.ActivityFeedEntry{OccurrenceSeq: occurrence, Kind: core.ActivityForm, SessionID: id, Holder: holder, RequestID: form.RequestID, CreatedAtMs: form.RaisedAtMs, Native: form.IsNative(), FormMessage: &form.Message})
+		forms = append(forms, core.ActivityFeedEntry{OccurrenceSeq: occurrence, Kind: core.ActivityForm, SessionID: id, Holder: holder, RequestID: form.RequestID, CreatedAtMs: form.RaisedAtMs, Native: form.IsNative(), FormMessage: &form.Message, FormWords: form.Words})
 	}
 	type nativeForm struct {
 		owner string

@@ -132,6 +132,56 @@ func newDurableTargetExecutor() *durableTargetExecutor {
 	return executor
 }
 
+// Restart prepares again whenever the launch settings differ from those it
+// prepared for, so settings nobody changed must compare equal after a reload.
+func TestUnchangedLaunchSettingsCompareEqualAcrossLoads(t *testing.T) {
+	if !inRegistrationChild(t, "MJ_TEST_UNCHANGED_LAUNCH_SETTINGS_CHILD") {
+		return
+	}
+	installIsolatedWriter(t)
+	config := registrationConfig()
+	config.Targets["podman"] = durableRemoteTemplate(t, "original.test")
+	controller := registrationController(config)
+	options := launchOptions(nil)
+	options.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
+	parentID := register(t, controller, "parent", options)
+	parent := controller.State.Sessions.GetMut(parentID)
+	parent.State = core.SessionStateRunning
+	container, err := core.ResourceName(parentID)
+	requireNoError(t, err)
+	parent.Target = core.TargetLocatorSshPodman{
+		Host:             "original.test",
+		ContainerID:      container,
+		WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{},
+	}
+	parent.BuildCache = &core.SessionBuildCache{Host: "original.test", Directory: "/srv/mbx-cache"}
+	requireNoError(t, store.SaveSession(parent))
+	requireNoError(t, controller.Config.Save())
+	request := workerRequest(parentID, "child", "unchanged-settings", "test child")
+	registered, err := controller.RegisterSubagent(request)
+	requireNoError(t, err)
+
+	for _, id := range []string{parentID, registered.ChildSessionID} {
+		var launches [2]core.WorkerLaunchConfig
+		for i := range launches {
+			loaded, err := ControllerLoad()
+			requireNoError(t, err)
+			if id == parentID && loaded.State.Sessions.Index(id).BuildCache == nil {
+				t.Fatal("the build cache was not saved")
+			}
+			layout, err := loaded.SessionExportLayout(id, newDurableTargetExecutor())
+			requireNoError(t, err)
+			launches[i], err = loaded.currentWorkerLaunchConfig(id, &layout.Backend)
+			requireNoError(t, err)
+		}
+		equal, err := workerLaunchConfigsEqual(&launches[0], &launches[1])
+		requireNoError(t, err)
+		if !equal {
+			t.Fatalf("%s: unchanged settings differ:\n%+v\n%+v", id, launches[0], launches[1])
+		}
+	}
+}
+
 func TestSavedTargetSurvivesConfigRemovalRestartAndFailedCleanup(t *testing.T) {
 	if !inRegistrationChild(t, "MJ_TEST_DURABLE_TARGET_CHILD") {
 		return

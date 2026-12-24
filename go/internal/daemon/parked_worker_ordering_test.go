@@ -30,6 +30,11 @@ func TestParkedWorkerUpload(t *testing.T) {
 	checkWorkerUploads(t, []string{"wake", "preempt", "drain", "restart", "restart-drain"})
 }
 
+// Hard-won: #1991: Restart held foreground admission and the worker permit during upload.
+func TestRestartWorkerUpload(t *testing.T) {
+	checkWorkerUploads(t, []string{"restart-live", "restart-settings", "restart-corrected", "restart-ssh", "restart-failed", "restart-unbuildable", "restart-broken", "restart-cancel", "restart-handoff", "restart-owned", "restart-lost", "restart-taken", "restart-recovered", "restart-recovered-lost"})
+}
+
 // Hard-won: #1991: Resume uploaded a retained worker under foreground admission.
 func TestResumeRepairWorkerUpload(t *testing.T) {
 	checkWorkerUploads(t, []string{"resume", "resume-cancel", "resume-drain", "resume-refused", "resume-live", "resume-missing"})
@@ -97,7 +102,14 @@ for command do :; done
 echo "$command" >> log
 case "$command" in
  *checkout-partial*) if [ -d ".local/share/hel/workers/$MJ_TEST_ID" ]; then echo present >> probes; else echo absent >> probes; fi; exec sh -c "$command";;
- *proxy*--root*) echo x >> reconnect; exit 1;;
+ *proxy*--root*) echo x >> reconnect; if [ -f restart ]; then exec sh -c "$command"; fi; exit 1;;
+ # Platform resolution runs once per preparation, before the first upload.
+ *uname*-sm*) if [ -f restart ]; then echo x >> prepare; fi; exec sh -c "$command";;
+ *prepare-harness*) if [ -f restart ]; then echo MJOLNIR-SSH-SESSION-STARTED; exit 0; fi; exec sh -c "$command";;
+ *hel_launch_log*)
+   # The fake worker just records its start. Let it finish before SSH exits.
+   if [ -f restart ]; then command=$(printf '%s' "$command" | sed "s/ &'$/'/"); fi
+   exec sh -c "$command";;
  *mj-upload*) step=upload;;
  *mj-worker-promote*) step=promote;;
  *) exec sh -c "$command";;
@@ -110,16 +122,27 @@ while [ ! -f "$step.release" ]; do
 done
 if [ -f teardown ]; then echo MJOLNIR-SSH-SESSION-STARTED; exit 1; fi
 if [ "$step" = upload ]; then
+ # The first upload of a failing preparation breaks on the target.
+ if [ -f break ]; then rm break; echo MJOLNIR-SSH-SESSION-STARTED; echo "upload broke" >&2; exit 1; fi
  exec sh -c "$command"
 elif [ -f stand-in ]; then
  sh -c "$command" || exit 1
- cp stand-in ".local/share/hel/workers/$MJ_TEST_ID/hel"
+ installed=".local/share/hel/workers/$MJ_TEST_ID/hel"
+ if [ -f restart ]; then
+   cp "$installed" installed
+   rm -- "$installed"
+ fi
+ cp stand-in "$installed"
 else
  # End the lifecycle here, before it attempts to boot the fixture.
  echo MJOLNIR-SSH-SESSION-STARTED
  exit 1
 fi
 `)
+	if strings.HasPrefix(mode, "restart-") && mode != "restart-drain" {
+		checkRestartUpload(t, mode, data, dir, root)
+		return
+	}
 	if move {
 		fencedMustNoError(t, "reset Move fixture", store.DeleteMoveOperation(id))
 	}

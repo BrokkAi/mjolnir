@@ -1432,6 +1432,23 @@ func EntryCollapseStates(entries []core.ChatEntry, mode TranscriptRenderMode, to
 	return states
 }
 
+// CollapsedToolSeparator stands between the titles of a collapsed run.
+const CollapsedToolSeparator = ", "
+
+// CollapsedTool is one call named in a collapsed run's tool summary.
+type CollapsedTool struct {
+	StartSeq uint64
+	Title    string
+}
+
+// collapsedToolTitle is what a collapsed run calls one of its tools.
+func collapsedToolTitle(entry *core.ChatEntry) string {
+	if entry.ToolSummary != nil {
+		return *entry.ToolSummary
+	}
+	return entry.Text
+}
+
 // CollapsedToolEntry is the single cell that stands in for a streak of
 // completed tools: each member's compact summary in order. Non-tool entries
 // contribute none.
@@ -1445,20 +1462,14 @@ func CollapsedToolEntry(members []core.ChatEntry) core.ChatEntry {
 
 func collapsedToolEntryRefs(members []*core.ChatEntry) core.ChatEntry {
 	var tools []*core.ChatEntry
+	var titles []string
 	for _, member := range members {
 		if IsCompletedTool(member) {
 			tools = append(tools, member)
+			titles = append(titles, collapsedToolTitle(member))
 		}
 	}
-	summaries := make([]string, len(tools))
-	for i, member := range tools {
-		if member.ToolSummary != nil {
-			summaries[i] = *member.ToolSummary
-		} else {
-			summaries[i] = member.Text
-		}
-	}
-	joined := strings.Join(summaries, ", ")
+	joined := strings.Join(titles, CollapsedToolSeparator)
 	first := tools[0]
 	summary := core.ChatEntryTool(first.StartSeq, joined, nil, core.ToolStatusCompleted)
 	summary.Seq = first.Seq

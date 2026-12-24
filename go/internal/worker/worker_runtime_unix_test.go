@@ -1772,9 +1772,8 @@ func TestAWritableDirectoryThatDoesNotRespondReleasesThePreparation(t *testing.T
 	answer := make(chan struct{})
 	defer close(answer)
 	err := preparationWriterTrack(context.Background(), writer, func(prepCtx context.Context) error {
-		checkCtx, cancel := context.WithTimeout(prepCtx, 50*time.Millisecond)
-		defer cancel()
-		_, _, err := existingDirectories(checkCtx, []string{"/stalled"}, func(string) (os.FileInfo, error) {
+		budget := newPreparationStepBudget(prepCtx, "writable-directories", 50*time.Millisecond)
+		_, err := areDirectories(prepCtx, &budget, []string{"/stalled"}, func(string) (os.FileInfo, error) {
 			<-answer
 			return nil, os.ErrNotExist
 		})
