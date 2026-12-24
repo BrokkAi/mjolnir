@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -328,6 +329,57 @@ func TestAnAnsweredQuestionsReplyKeepsItsWordsInTheRelayJournal(t *testing.T) {
 		}
 		if resolved.Words == nil || resolved.Words.English() != test.english || resolved.Words.In(french) != test.french {
 			t.Errorf("%s: the words are %+v, want %q in French", test.name, resolved.Words, test.french)
+		}
+	}
+}
+
+// A question can be answered with thousands of selections, since a form may set
+// no limit and an answer may repeat an option, and can have thousands of fields.
+// The answer is recorded with its whole English text, and with its words when
+// both fit one event.
+func TestAVeryLongAnswerReachesTheRelayJournalWhole(t *testing.T) {
+	for _, test := range []struct {
+		selections, fields int
+		worded             bool
+	}{
+		{selections: 5_000, worded: true},
+		{fields: 4_000, worded: true},
+		{selections: 40_000, fields: 1},
+	} {
+		form := core.ElicitationRequest{ID: "form", Message: "Pick", Fields: []core.ElicitationField{
+			{ID: "many", Title: "Many", Kind: core.ElicitationFieldKindMultiSelect{Options: []core.ElicitationOption{{Value: "a", Title: "An option label"}}}},
+			{ID: "sure", Title: "Sure", Kind: core.ElicitationFieldKindBoolean{}},
+		}}
+		content := map[string]core.ElicitationValue{
+			"many": core.ElicitationValueStringArray(slices.Repeat([]string{"a"}, test.selections+1)),
+			"sure": core.ElicitationValueBoolean(false),
+		}
+		want := "Pick\n\nMany: An option label" + strings.Repeat(", An option label", test.selections) + "\nSure: No"
+		for index := range test.fields {
+			id := fmt.Sprintf("field-%d", index)
+			form.Fields = append(form.Fields, core.ElicitationField{ID: id, Title: id, Kind: core.ElicitationFieldKindBoolean{}})
+			content[id] = core.ElicitationValueBoolean(true)
+			want += "\n" + id + ": Yes"
+		}
+		response := &core.ElicitationResponse{Action: core.ElicitationResponseAccept, Content: content}
+		if err := form.ValidateResponse(response); err != nil {
+			t.Fatal(err)
+		}
+		relay := rtMust(openRelay(t, t.TempDir(), session, "test"))
+		events := newRuntimeEventQueue(1)
+		if err := emitElicitationResolution(context.Background(), RuntimeEventSenderFrom(events), &transcript.TurnContext{}, &form, nil, "accept", response, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := recordRuntimeEventLocked(relay, map[string]core.RelayCommand{}, recvTest(events.rx), nil); err != nil {
+			t.Fatalf("%d selections and %d fields were not recorded: %v", test.selections, test.fields, err)
+		}
+		journal := retainedEvents(relay)
+		resolved, ok := journal[len(journal)-1].Observation.(core.RelayObservationElicitationResolved)
+		if !ok || resolved.Reply == nil || *resolved.Reply != want {
+			t.Fatalf("%d selections and %d fields were not recorded whole", test.selections, test.fields)
+		}
+		if worded := resolved.Words != nil; worded != test.worded || worded && resolved.Words.English() != want {
+			t.Errorf("%d selections and %d fields were recorded with words: %t, want %t", test.selections, test.fields, worded, test.worded)
 		}
 	}
 }

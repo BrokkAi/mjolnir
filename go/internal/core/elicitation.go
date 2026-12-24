@@ -681,6 +681,7 @@ func (r *ElicitationRequest) reply(response *ElicitationResponse, words *Elicita
 	var body any
 	switch response.Action {
 	case ElicitationResponseAccept:
+		var lines []any
 		for _, submitted := range r.submittedFields(response.Content) {
 			var value any
 			if r.FieldIsSecret(submitted.field) {
@@ -693,16 +694,12 @@ func (r *ElicitationRequest) reply(response *ElicitationResponse, words *Elicita
 					ours = true
 				}
 			}
-			line := l10n.Msg("%s: %s", said(submitted.titled.Title, words.Fields[submitted.titled.ID].Title), value)
-			if body == nil {
-				body = line
-			} else {
-				body = l10n.Msg("%s\n%s", body, line)
-			}
+			lines = append(lines, l10n.Msg("%s: %s", said(submitted.titled.Title, words.Fields[submitted.titled.ID].Title), value))
 		}
-		if body == nil {
-			body = own(l10n.MsgC("question reply", "Accepted"))
+		if len(lines) == 0 {
+			lines = append(lines, own(l10n.MsgC("question reply", "Accepted")))
 		}
+		body = joinReplyParts(lines, func(left, right any) l10n.Message { return l10n.Msg("%s\n%s", left, right) })
 	case ElicitationResponseDecline:
 		body = own(l10n.MsgC("question reply", "Skipped"))
 	case ElicitationResponseCancel:
@@ -981,6 +978,21 @@ func (f *ElicitationField) replyValueText(value ElicitationValue) string {
 	return fmt.Sprint(f.replyValue(value, func(option ElicitationOption) any { return option.Title }))
 }
 
+// joinReplyParts is parts joined in order as one argument of a reply. It joins
+// halves, not one part after another: a person can select, and a harness can
+// ask, thousands of things, and a message nested once for each of them is slow
+// to word and too deep for JSON to hold.
+func joinReplyParts(parts []any, join func(left, right any) l10n.Message) any {
+	switch len(parts) {
+	case 0:
+		return ""
+	case 1:
+		return parts[0]
+	}
+	middle := len(parts) / 2
+	return join(joinReplyParts(parts[:middle], join), joinReplyParts(parts[middle:], join))
+}
+
 // replyValue is an answer as an argument of a reply: a string, or a message
 // whose English is that string. label is how an offered option is named.
 func (f *ElicitationField) replyValue(value ElicitationValue, label func(ElicitationOption) any) any {
@@ -996,15 +1008,11 @@ func (f *ElicitationField) replyValue(value ElicitationValue, label func(Elicita
 	case ElicitationValueString:
 		return optionLabel(string(value))
 	case ElicitationValueStringArray:
-		var labels any = ""
+		labels := make([]any, len(value))
 		for i, item := range value {
-			if i == 0 {
-				labels = optionLabel(item)
-			} else {
-				labels = l10n.Msg("%s, %s", labels, optionLabel(item))
-			}
+			labels[i] = optionLabel(item)
 		}
-		return labels
+		return joinReplyParts(labels, func(left, right any) l10n.Message { return l10n.Msg("%s, %s", left, right) })
 	case ElicitationValueInteger:
 		return strconv.FormatInt(int64(value), 10)
 	case ElicitationValueNumber:
