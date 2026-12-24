@@ -966,6 +966,71 @@ describe('move session', () => {
     expect(prepareBodies[0].resource_allocation).toEqual({ kind: 'container', cpus: 3, memory_bytes: 3 * GIB });
   });
 
+  // Hard-won: #2375: the saved directories went into a Move to a bare target, which the daemon refuses.
+  it.each([false, true])('sends no container settings to a bare target and names what the session loses (after a failed Move: %s)', async failed => {
+    const prepareBodies: MoveSelection[] = [];
+    mockFetch({
+      '/api/v1/moves/prepare': (_url, init) => {
+        prepareBodies.push(JSON.parse(String(init?.body)) as MoveSelection);
+        return jsonResponse(preparation([]));
+      },
+    });
+    const accepted: MoveSelection = { ...baseSelection(), target_template_id: 'bare', additional_mounts: [], resource_allocation: null, clear_resource_allocation: true };
+    const row = liveRow('s1', {
+      ...SESSION,
+      compatible_resume_targets: ['t2', 'bare'],
+      move_recovery: !failed ? undefined : {
+        operation_id: 'op', phase: 'failed', queue: 'discard',
+        source_profile_id: 'p1', source_target_template_id: 't1', destination_profile_id: 'p1', destination_target_template_id: 'bare',
+        source_additional_mounts: [], destination_additional_mounts: [], clear_resource_allocation: true,
+        source_resource_allocation: null, destination_resource_allocation: null,
+        checkpoint_retained: false, environment_retained: false, destination_ready: false,
+        queue_admission_started: false, queue_admission_finished: false,
+        destination_locked: false, selection: accepted,
+      },
+    });
+    useSessionStore.getState().applySnapshot(snapshot([row], { meta: {
+      profiles: [viewerProfile('p1')],
+      targets: [viewerTarget('t1'), viewerTarget('t2'), viewerTarget('bare', { kind: 'local-bare', resource_allocation_kind: 'fixed', requires_project_directory: true })],
+      bundles: [],
+    } }));
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    const target = screen.getByLabelText('Target');
+    const prepare = screen.getByRole('button', { name: 'Prepare move' });
+    const loss = 'A bare target cannot attach directories. The session loses its saved directories: /host/x.';
+    if (failed) {
+      expect(target).toHaveValue('bare');
+      expect(screen.getByText(loss)).toBeInTheDocument();
+      fireEvent.change(target, { target: { value: 't2' } });
+    }
+    expect(screen.queryByText(loss)).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Mount source 1')).toHaveValue('/host/x');
+
+    // The warning names what is saved, not what was typed for a container.
+    fireEvent.change(screen.getByLabelText('CPU cores'), { target: { value: '3' } });
+    fireEvent.change(screen.getByLabelText('Mount source 1'), { target: { value: '/host/typed' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add mount' }));
+    expect(prepare).toBeDisabled();
+    fireEvent.change(target, { target: { value: 'bare' } });
+    expect(screen.getByText(loss)).toBeInTheDocument();
+    expect(screen.queryByLabelText('Mount source 1')).not.toBeInTheDocument();
+    expect(prepare).toBeEnabled();
+    fireEvent.click(prepare);
+    await waitFor(() => expect(prepareBodies).toHaveLength(1));
+    expect(prepareBodies[0]).toMatchObject({
+      target_template_id: 'bare', additional_mounts: null, resource_allocation: null, clear_resource_allocation: true,
+    });
+
+    // The typed directories wait for a container. An emptied list removes the saved ones.
+    fireEvent.change(target, { target: { value: 't2' } });
+    expect(screen.getByLabelText('Mount source 1')).toHaveValue('/host/typed');
+    fireEvent.click(screen.getByRole('button', { name: 'Remove mount 2' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove mount 1' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Prepare move' }));
+    await waitFor(() => expect(prepareBodies).toHaveLength(2));
+    expect(prepareBodies[1]).toMatchObject({ target_template_id: 't2', additional_mounts: [] });
+  });
+
   it('leaves the size of a session without one to the daemon until one is typed', async () => {
     const prepareBodies: MoveSelection[] = [];
     mockFetch({
