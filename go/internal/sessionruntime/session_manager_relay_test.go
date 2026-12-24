@@ -27,6 +27,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
 // smRunInIsolatedChild runs the test alone, in a child of this binary with
@@ -816,6 +817,77 @@ func TestAQuietSessionStopsPollingItsWorkerUntilWorkIsInFlight(t *testing.T) {
 	time.Sleep(3 * time.Second)
 	if working := smRelayRequestsLogged(relayRoot) - before; working < 30 {
 		t.Fatalf("a session with work in flight made only %d relay requests in 3 s", working)
+	}
+}
+
+// A verdict lands a moment after its turn went quiet. Waiting for it must not
+// poll the worker, and the change wait must bring it in well before the next
+// sweep, which is up to changeWaitSyncInterval away.
+func TestAVerdictReachesAQuietSessionWithoutPolling(t *testing.T) {
+	const child = "MJ_TEST_VERDICT_LATENCY_CHILD"
+	if !smIsChild(child) {
+		t.Parallel()
+		smRunInIsolatedChild(t, child, "TestAVerdictReachesAQuietSessionWithoutPolling")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	smFailIfTheActorStalls(t, "the verdict test stalled")
+	RegisterLeasedRelaySession()
+	relayRoot := smRelayRoot(t)
+	assessment := core.TurnAssessmentPending("turn", 1, core.EpochMillis(), core.CompletionEvidence{})
+	if err := worker.MutateRelaySnapshot(relayRoot, core.LeasedRelaySession, func(snapshot *core.RelaySnapshot) {
+		pending := assessment
+		snapshot.Assessment = &pending
+	}); err != nil {
+		t.Fatal(err)
+	}
+	target := LeasedRelayTarget(relayRoot)
+	target.Spec.Env[core.RelaySessionConfigured] = "1"
+	actor := smStartActor(t, target)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	waitForStatus := func(status core.Status) {
+		t.Helper()
+		if _, err := actor.view.WaitFor(ctx, func(view client.ManagedSessionView) bool {
+			if view.Snapshot == nil {
+				return false
+			}
+			held := view.Snapshot.Operational.Get().Assessment
+			return held != nil && held.Status == status
+		}); err != nil {
+			t.Fatalf("the session never showed a %s assessment: %v", status, err)
+		}
+	}
+	waitForStatus(core.StatusPending)
+	for {
+		log, _ := os.ReadFile(filepath.Join(relayRoot, core.RelayRequestLog))
+		if strings.Count(string(log), "wait_for_change") >= 2 {
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("the session never settled into its change waits:\n%s", log)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	before := smRelayRequestsLogged(relayRoot)
+	time.Sleep(3 * time.Second)
+	if waiting := smRelayRequestsLogged(relayRoot) - before; waiting > 6 {
+		t.Fatalf("a session waiting for a verdict made %d relay requests in 3 s; it should make at most one sync", waiting)
+	}
+
+	assessment.Status = core.StatusAssessed
+	verdict, err := json.Marshal(assessment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	written := time.Now()
+	if err := core.AtomicWrite(filepath.Join(relayRoot, "turn-assessment.json"), verdict); err != nil {
+		t.Fatal(err)
+	}
+	waitForStatus(core.StatusAssessed)
+	if took := time.Since(written); took > changeWaitSyncInterval/2 {
+		t.Fatalf("the verdict took %v to arrive; the change wait should bring it in at once", took)
 	}
 }
 

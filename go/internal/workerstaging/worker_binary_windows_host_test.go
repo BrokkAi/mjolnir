@@ -32,6 +32,8 @@ type windowsTestHost struct {
 type windowsSeen struct {
 	script string
 	input  []byte
+	// keptOpen is whether the input stays open after input is delivered.
+	keptOpen bool
 }
 
 func newWindowsTestHost(linkStatuses []int, checkStatuses ...int) *windowsTestHost {
@@ -77,7 +79,7 @@ func (h *windowsTestHost) executor() core.CommandExecutor {
 			status = h.linkStatuses[0]
 			h.linkStatuses = h.linkStatuses[1:]
 		}
-		h.seen = append(h.seen, windowsSeen{script, bytes})
+		h.seen = append(h.seen, windowsSeen{script, bytes, command.KeepStdinOpen})
 		return core.CommandOutput{Status: status, Stdout: []byte{}, Stderr: stderr}, nil
 	}
 	return &workerTestExecutor{
@@ -377,7 +379,7 @@ func TestWindowsInstalledHarnessPreparationUsesPrivateSettings(t *testing.T) {
 	if len(host.seen) != 3 {
 		t.Fatalf("commands: %+v", host.seen)
 	}
-	if !bytes.Equal(host.seen[0].input, settings) || !strings.Contains(host.seen[0].script, "write-private-file") || !strings.Contains(host.seen[1].script, "prepare-harness") || !strings.Contains(host.seen[2].script, "remove-pin") {
+	if !bytes.Equal(host.seen[0].input, settings) || !strings.Contains(host.seen[0].script, "write-private-file") || !strings.Contains(host.seen[1].script, "prepare-harness") || !host.seen[1].keptOpen || !strings.Contains(host.seen[2].script, "remove-pin") {
 		t.Fatalf("commands: %+v", host.seen)
 	}
 	for _, command := range host.seen {

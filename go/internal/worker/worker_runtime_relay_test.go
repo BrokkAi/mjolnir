@@ -9436,11 +9436,16 @@ func TestAChangedPreparationIsNeverTakenForAKnownState(t *testing.T) {
 		t.Fatal("the attach carries no state digest")
 	}
 	held := *attached.StateDigest
+	// Both answers carry the worker's time, outside the state so that the time
+	// passing never resends it.
+	if attached.WorkerTimeMs == nil {
+		t.Fatal("the attach carries no worker time")
+	}
 
 	response, err = handleRequest(ctx, relay, attach(&held), preparing)
 	runtimeRelayMust(t, err)
-	if _, ok := runtimeRelayOk(t, response, "an unchanged state").(core.RelayResponsePayloadAttachedWithKnownState); !ok {
-		t.Fatalf("an unchanged state was resent: %#v", response.Body)
+	if unchanged, ok := runtimeRelayOk(t, response, "an unchanged state").(core.RelayResponsePayloadAttachedWithKnownState); !ok || unchanged.WorkerTimeMs == nil {
+		t.Fatalf("an unchanged state was resent, or carries no worker time: %#v", response.Body)
 	}
 	response, err = handleRequest(ctx, relay, attach(&held), core.HarnessPreparationStarted{})
 	runtimeRelayMust(t, err)
