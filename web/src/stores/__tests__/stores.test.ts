@@ -13,7 +13,7 @@ import {
   transcript,
 } from '../../test-utils';
 import { visiblePriorityNotificationCount } from '../priorityNotifications';
-import { attentionSessions, hasStartupAttention } from '../selectors';
+import { hasStartupAttention } from '../selectors';
 import { DETAIL_RETRY_BACKOFF_MS, pruneElicitationSubmissionsForSessions, retainSessionDetail, selectDetailError, selectSessionRow, useSessionStore } from '../useSessionStore';
 import { clearElicitationDraft, loadElicitationDraft, saveElicitationDraft } from '../../features/elicitation/elicitationDrafts';
 import {
@@ -1971,9 +1971,7 @@ describe('hash routing', () => {
     expect(routeHash({ name: 'conversation', sessionId: 's1', from: 'priority' })).toBe('#priority/s1');
   });
 
-  it('counts sessions with a notification card as needing attention, and tells an implicit hash apart', () => {
-    const attention = attentionSessions([liveRow('s1', { notification_card: { badge: 'needs_input', entries: [], dismissal: null, holder: null, form: null } }), liveRow('s2')]);
-    expect(attention.map(row => row.id)).toEqual(['s1']);
+  it('tells an implicit hash apart', () => {
     expect(isImplicitRoute('')).toBe(true);
     expect(isImplicitRoute('#workspace/w1')).toBe(false);
   });

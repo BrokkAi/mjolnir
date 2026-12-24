@@ -2,14 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
-export interface WindowBounds { x: number; y: number; width: number; height: number }
-export interface DisplayRect { x: number; y: number; width: number; height: number }
-export type ResolvedTheme = 'dark' | 'light';
-export interface PersistedWindowState { bounds?: WindowBounds; maximized?: boolean; zoomLevel?: number; resolvedTheme?: ResolvedTheme }
-export interface WindowDefaults { width: number; height: number; minWidth: number; minHeight: number }
-export const DEFAULT_WINDOW_SIZE: WindowDefaults = { width: 1500, height: 950, minWidth: 900, minHeight: 600 };
-export const MIN_ZOOM_LEVEL = -4;
-export const MAX_ZOOM_LEVEL = 4;
+interface WindowBounds { x: number; y: number; width: number; height: number }
+interface DisplayRect { x: number; y: number; width: number; height: number }
+type ResolvedTheme = 'dark' | 'light';
+interface PersistedWindowState { bounds?: WindowBounds; maximized?: boolean; zoomLevel?: number; resolvedTheme?: ResolvedTheme }
+interface WindowDefaults { width: number; height: number; minWidth: number; minHeight: number }
+const DEFAULT_WINDOW_SIZE: WindowDefaults = { width: 1500, height: 950, minWidth: 900, minHeight: 600 };
+const MIN_ZOOM_LEVEL = -4;
+const MAX_ZOOM_LEVEL = 4;
 export const ZOOM_STEP = 0.5;
 const clamp = (n: number, min: number, max: number): number => Math.min(max, Math.max(min, n));
 export function clampZoomLevel(level: number): number {

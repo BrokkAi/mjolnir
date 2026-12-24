@@ -2,32 +2,17 @@
 // browser (`npm run dev`) there is no bridge and the app runs without it.
 
 import { t } from '@/l10n';
+import type { DeepLinkTarget, PriorityTarget } from '../../electron/deeplink';
 import type { DesktopPrefs } from '../../electron/prefs';
 import type { AttentionContext, DesktopNotification, NotificationAction } from '../../electron/notifications';
 import type { SystemAttention } from '../../electron/attentionContext';
 import type { ShortcutStatus } from '../../electron/shortcuts';
 import type { AppUpdateState } from '../../electron/appUpdate';
 import type { ConnectionView as Connection, ConnectionState, ConnectRemoteResult } from '../../electron/connections';
-export type { AttentionContext, NotificationIntent } from '../../electron/notifications';
-export type { DesktopNotification, NotificationAction, SystemAttention };
-export type { ShortcutStatus } from '../../electron/shortcuts';
-export type { AppUpdateState } from '../../electron/appUpdate';
-
-export type { DesktopPrefs } from '../../electron/prefs';
-
-export type { Connection, ConnectionState, ConnectRemoteResult };
+export type { AppUpdateState, AttentionContext, Connection, ConnectionState, DesktopPrefs, NotificationAction };
 export type { LocalStatus } from '../../electron/connections';
 
-export interface OpenPriorityTarget {
-  tab?: 'activity' | 'notifications' | null;
-  decisionId?: string | null;
-}
-
-export type PendingTarget =
-  | { kind: 'session'; sessionId: string }
-  | { kind: 'priority'; tab: 'activity' | 'notifications' | null; decisionId: string | null };
-
-export interface DesktopBridge {
+interface DesktopBridge {
   setTheme(theme: 'dark' | 'light'): void;
   getDesktopPrefs(): Promise<DesktopPrefs>;
   setDesktopPrefs(patch: Partial<DesktopPrefs>): Promise<DesktopPrefs>;
@@ -59,9 +44,9 @@ export interface DesktopBridge {
   getShortcutStatus(): Promise<ShortcutStatus>;
   onShortcutStatus(listener: (status: ShortcutStatus) => void): () => void;
   onOpenSession(handler: (sessionId: string) => void): () => void;
-  onOpenPriority(handler: (target: OpenPriorityTarget) => void): () => void;
+  onOpenPriority(handler: (target: PriorityTarget) => void): () => void;
   /** Claim a deep link or notification target queued while the renderer was starting, and mark it ready for live ones. */
-  takePendingTarget(): Promise<PendingTarget | null>;
+  takePendingTarget(): Promise<DeepLinkTarget | null>;
   onCommand(handler: (command: string) => void): () => void;
   /**
    * The terminal has the keyboard, or gave it up. While it has it on Linux
@@ -97,7 +82,7 @@ export const bridge: DesktopBridge | undefined = desktop ? {
   ...desktop,
   getAttentionContext: () => documentContext ??= desktop.getAttentionContext(),
 } : undefined;
-export const isMac = (bridge?.platform ?? (navigator.platform.toLowerCase().includes('mac') ? 'darwin' : 'linux')) === 'darwin';
+const isMac = (bridge?.platform ?? (navigator.platform.toLowerCase().includes('mac') ? 'darwin' : 'linux')) === 'darwin';
 export const MOD = isMac ? '⌘' : 'Ctrl';
 
 /** What the person calls a connection: the name they gave a remote one, and "This computer" in the window's language. */

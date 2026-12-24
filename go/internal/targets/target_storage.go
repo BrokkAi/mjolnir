@@ -94,8 +94,8 @@ type board struct {
 	publicationMu sync.Mutex
 	publication   *core.SharedSnapshot[[]core.TargetStorageView]
 	refreshMu     sync.Mutex
-	// refresh is the capacity service's wake-up channel, once attached.
-	refresh chan<- struct{}
+	// refresh is where the capacity service hears of full hosts, once attached.
+	refresh *FullHostReports
 	// generation advances whenever a filesystem's verdict or free space
 	// changes. generationMu makes each advance one read-modify-write (Rust:
 	// watch::Sender::send_modify).
@@ -113,17 +113,52 @@ func (b *board) changed() {
 	b.generation.SendReplace(b.generation.Borrow() + 1)
 }
 
-func (b *board) requestRefresh() {
+func (b *board) requestRefresh(host string) {
 	b.refreshMu.Lock()
 	defer b.refreshMu.Unlock()
-	if b.refresh == nil {
-		return
+	if b.refresh != nil {
+		b.refresh.Add(host)
 	}
-	// A full channel already holds a refresh request.
+}
+
+// FullHostReports holds the hosts whose disk was reported full since the
+// capacity poller last took them. It is a set, so reports from two hosts are
+// both kept and a host that keeps failing takes one entry.
+type FullHostReports struct {
+	mu    sync.Mutex
+	hosts map[string]struct{}
+	// ready holds a token while hosts may have entries.
+	ready chan struct{}
+}
+
+// NewFullHostReports is an empty set of reports.
+func NewFullHostReports() *FullHostReports {
+	return &FullHostReports{hosts: map[string]struct{}{}, ready: make(chan struct{}, 1)}
+}
+
+// Add reports host, named as the board names it. It never waits for the
+// reader.
+func (r *FullHostReports) Add(host string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.hosts[host] = struct{}{}
 	select {
-	case b.refresh <- struct{}{}:
+	case r.ready <- struct{}{}:
 	default:
 	}
+}
+
+// Ready receives once after hosts were added; the reader then calls Take.
+func (r *FullHostReports) Ready() <-chan struct{} { return r.ready }
+
+// Take empties the set and returns what it held. A host added between Ready
+// and Take is returned now, and the next Take can then be empty.
+func (r *FullHostReports) Take() map[string]struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	hosts := r.hosts
+	r.hosts = map[string]struct{}{}
+	return hosts
 }
 
 var (
@@ -163,13 +198,21 @@ func InstallNoSpaceObserver() {
 	})
 }
 
-// AttachRefresh lets a no-space observation wake the capacity service for a
-// new reading. Sends never block: a full channel already holds a request.
-func AttachRefresh(refresh chan<- struct{}) {
+// AttachRefresh lets a no-space observation ask the capacity service for a
+// new reading of the host it names, until detach is called.
+func AttachRefresh(refresh *FullHostReports) (detach func()) {
 	b := currentBoard()
 	b.refreshMu.Lock()
 	defer b.refreshMu.Unlock()
 	b.refresh = refresh
+	return func() {
+		b.refreshMu.Lock()
+		defer b.refreshMu.Unlock()
+		// A service that attached later stays attached.
+		if b.refresh == refresh {
+			b.refresh = nil
+		}
+	}
 }
 
 // RecordSamples installs a measurement. It replaces each sampled host's
@@ -308,7 +351,7 @@ func ObserveNoSpaceOn(host string, paths []string, detail string, at uint64) {
 	if changed {
 		b.changed()
 	}
-	b.requestRefresh()
+	b.requestRefresh(host)
 }
 
 // View is what the board says about host, if it has heard anything.
