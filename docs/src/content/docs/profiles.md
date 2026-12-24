@@ -207,7 +207,8 @@ that reach Mjolnir from any harness. A local Wolf Defender Jev model can
 approve short actions it scores as strongly aligned with your task. Other
 actions go to the configured direct utility model, or to a separate review
 on the session's harness and model when none is configured. These reviewers
-receive bounded project instructions from `AGENTS.md`. Any profile can
+receive bounded project instructions from `AGENTS.md` as context, not as your
+authorization. Any profile can
 [turn it off](#turn-off-the-mjolnir-guardian).
 Muse's native guardian is
 muse-acp's auto-review, or Muse's own approval judge on a `muse-native`

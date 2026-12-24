@@ -216,12 +216,16 @@ The utility and ACP reviewers see:
 - Codex's security policy: data exfiltration, credential probing, persistent
   security weakening, and destructive actions, with Codex's risk levels and
   user-authorization scoring.
-- The messages you wrote in the session and a bounded excerpt of project
-  instructions from `AGENTS.md`. The ACP reviewer can also inspect those files
-  where it has read access. Messages Mjolnir delivered on your behalf,
+- The messages you wrote in the session. Messages Mjolnir delivered on your behalf,
   tool output, and the agent's own text supply evidence. A sub-agent session
   has no messages of its own from you, so it has no direct authorization for
   high-risk actions.
+- A bounded excerpt of project instructions from `AGENTS.md`, as context only.
+  The agent can edit that file, so nothing in it counts as your authorization,
+  including a standing permission such as "push when the work is done". To
+  authorize a high-risk action, say so in the session or approve the form. The
+  ACP reviewer can also read project files where it has read access; the same
+  rule applies to them.
 - The recent transcript, within Codex's review budget.
 - The exact action: the tool, its input, and any file edit as a unified patch.
 
