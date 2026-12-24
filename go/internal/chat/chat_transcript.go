@@ -75,10 +75,14 @@ type TranscriptScrollbarState struct {
 	metricGeneration uint64
 	estimates        []int
 	// textEstimates are text-based row estimates for entries not yet drawn,
-	// with the entry render fingerprint each was made from. Cleared when the
-	// width, mode, or tool layout changes, or when entries move.
-	textEstimates     []transcriptTextEstimate
-	textEstimateTools *ToolDisplay
+	// one per entry in entry order, each with what it was made from. They
+	// outlive transcript updates, so an update measures only the entries it
+	// changed. A different textEstimateLayout drops them all.
+	textEstimates []transcriptTextEstimate
+	// spareEstimates is the buffer the next draw writes its estimates into.
+	// It holds nothing.
+	spareEstimates     []transcriptTextEstimate
+	textEstimateLayout textEstimateLayout
 	// userMessages are the messages the user wrote, in content order. They
 	// are rebuilt and frozen with estimates.
 	userMessages []UserMessageRow
@@ -87,12 +91,41 @@ type TranscriptScrollbarState struct {
 }
 
 // transcriptTextEstimate is one element of
-// TranscriptScrollbarState.textEstimates, Rust's Option<(u64, usize)>: the
-// zero value is None.
+// TranscriptScrollbarState.textEstimates: an entry's estimated rows and what
+// they were worked out from. The zero value holds no estimate.
 type transcriptTextEstimate struct {
 	known       bool
+	startSeq    uint64
 	fingerprint uint64
+	role        core.ChatRole
+	text        string
+	plan        []core.PlanLine
+	source      *core.TranscriptItem
+	diffstats   []string
 	rows        int
+}
+
+// estimates reports whether the estimate was made from entry as it is now.
+//
+// A changed transcript item is published at a new address, and a live update
+// raises the entry's revision, which the fingerprint covers. Local
+// submissions have neither and can share a StartSeq with other entries, so
+// what they show is compared too. Diffstats arrive on their own later.
+// Slices are compared by content; an update replaces them, never edits them.
+func (e *transcriptTextEstimate) estimates(entry *core.ChatEntry, fingerprint uint64) bool {
+	return e.known && e.fingerprint == fingerprint && e.role == entry.Role &&
+		e.source == entry.Source.Item && e.text == entry.Text &&
+		slices.Equal(e.plan, entry.Plan) && slices.Equal(e.diffstats, entry.ToolDiffstats)
+}
+
+// textEstimateLayout is everything besides an entry that its row estimate
+// depends on.
+type textEstimateLayout struct {
+	width    int
+	mode     client.TranscriptRenderMode
+	tools    ToolDisplay
+	ascii    bool
+	language l10n.Localizer
 }
 
 // UserMessageRow is a message the user wrote and its estimated first content
@@ -151,7 +184,7 @@ func (s *TranscriptScrollbarState) clear() {
 	s.metricGeneration = 0
 	s.estimates = nil
 	s.textEstimates = nil
-	s.textEstimateTools = nil
+	s.spareEstimates = nil
 	s.userMessages = nil
 }
 
@@ -1265,43 +1298,56 @@ func (s *ChatState) prepareTranscriptScrollbarMetrics(width int) {
 		// Newly rendered entries must not move the thumb under a held pointer.
 		return
 	}
-	if keyChanged || state.textEstimateTools == nil || *state.textEstimateTools != s.toolDisplay {
+	if layout := (textEstimateLayout{width: width, mode: s.renderMode, tools: s.toolDisplay, ascii: ASCII(), language: l10n.Current()}); state.textEstimateLayout != layout {
 		state.textEstimates = nil
-		tools := s.toolDisplay
-		state.textEstimateTools = &tools
+		state.textEstimateLayout = layout
 	}
 	state.metricWidth = width
 	state.metricMode = s.renderMode
 	state.metricGeneration = s.renderCacheGeneration
-	if len(state.textEstimates) >= len(s.entries) {
-		state.textEstimates = state.textEstimates[:len(s.entries)]
-	} else {
-		state.textEstimates = append(state.textEstimates, make([]transcriptTextEstimate, len(s.entries)-len(state.textEstimates))...)
-	}
+	// Entries and their old estimates are both in StartSeq order, so one pass
+	// pairs them after the window slides or rows come and go. A wrong pair
+	// among equal StartSeqs fails estimates() and is measured again.
+	previous := state.textEstimates
+	next := 0
+	textEstimates := slices.Grow(state.spareEstimates, len(s.entries))[:len(s.entries)]
 	state.estimates = state.estimates[:0]
 	toolView := s.toolDisplay.view()
 	for index := range s.entries {
 		entry := &s.entries[index]
+		fingerprint := client.EntryRenderFingerprint(entry)
+		for next < len(previous) && previous[next].startSeq < entry.StartSeq {
+			next++
+		}
+		estimate := &textEstimates[index]
+		if next < len(previous) && previous[next].startSeq == entry.StartSeq {
+			*estimate = previous[next]
+			next++
+		}
+		estimate.startSeq = entry.StartSeq
 		var rows int
 		collapse := s.renderCache.collapse[index]
 		if collapse.Kind == client.EntryCollapseHidden || collapse.Kind == client.EntryCollapseOmitted {
 			rows = 0
 		} else if index < len(s.renderCache.entries) &&
 			s.renderCache.entries[index] != nil &&
-			s.renderCache.entries[index].fingerprint == client.EntryRenderFingerprint(entry) {
+			s.renderCache.entries[index].fingerprint == fingerprint {
 			rows = len(s.renderCache.entries[index].lines)
-		} else if estimate := state.textEstimates[index]; estimate.known && estimate.fingerprint == client.EntryRenderFingerprint(entry) {
-			rows = estimate.rows
 		} else {
-			rows = estimatedEntryRows(entry, width, s.renderMode, toolView)
-			state.textEstimates[index] = transcriptTextEstimate{
-				known:       true,
-				fingerprint: client.EntryRenderFingerprint(entry),
-				rows:        rows,
+			if !estimate.estimates(entry, fingerprint) {
+				*estimate = transcriptTextEstimate{
+					known: true, startSeq: entry.StartSeq, fingerprint: fingerprint,
+					role: entry.Role, text: entry.Text, plan: entry.Plan,
+					source: entry.Source.Item, diffstats: entry.ToolDiffstats,
+					rows: estimatedEntryRows(entry, width, s.renderMode, toolView),
+				}
 			}
+			rows = estimate.rows
 		}
 		state.estimates = append(state.estimates, rows)
 	}
+	clear(previous)
+	state.textEstimates, state.spareEstimates = textEstimates, previous[:0]
 	row := 0
 	state.userMessages = state.userMessages[:0]
 	for entry, estimate := range state.estimates {

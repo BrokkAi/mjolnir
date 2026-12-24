@@ -92,9 +92,18 @@ func jsonGhRulesArrayValueOrCreate(object *hujson.Object, key string) (*hujson.A
 		array, ok := value.Value.(*hujson.Array)
 		return array, ok
 	}
+	array := &hujson.Array{}
+	jsonGhRulesAppendMember(object, key, array)
+	return array, true
+}
+
+// jsonGhRulesAppendMember is `CstObject::append(key, value)`: the member
+// becomes the last one, laid out like the members before it, and a trailing
+// comma is kept.
+func jsonGhRulesAppendMember(object *hujson.Object, key string, value hujson.ValueTrimmed) {
 	member := hujson.ObjectMember{
 		Name:  hujson.Value{Value: hujson.String(key)},
-		Value: hujson.Value{BeforeExtra: hujson.Extra(" "), Value: &hujson.Array{}},
+		Value: hujson.Value{BeforeExtra: hujson.Extra(" "), Value: value},
 	}
 	if count := len(object.Members); count > 0 {
 		last := &object.Members[count-1]
@@ -105,7 +114,21 @@ func jsonGhRulesArrayValueOrCreate(object *hujson.Object, key string) (*hujson.A
 		}
 	}
 	object.Members = append(object.Members, member)
-	return object.Members[len(object.Members)-1].Value.Value.(*hujson.Array), true
+}
+
+// jsonGhRulesSetMember gives every member named key the value, since a reader
+// may take the last of several, and appends one when there is none.
+func jsonGhRulesSetMember(object *hujson.Object, key string, value hujson.ValueTrimmed) {
+	found := false
+	for index := range object.Members {
+		if name, ok := jsonGhRulesStringValue(&object.Members[index].Name); ok && name == key {
+			object.Members[index].Value.Value = value
+			found = true
+		}
+	}
+	if !found {
+		jsonGhRulesAppendMember(object, key, value)
+	}
 }
 
 // jsonGhRulesSeparator is the space before an entry appended after one
@@ -203,14 +226,16 @@ type jsonGhRulesRule struct {
 // permissionlessTools are the tools that change something without
 // consulting OpenCode's permissions, so neither its rules nor the
 // guardian's hook would ever see them. The first twelve are the OpenCode
-// 2.2.7 set; the last five are 2.5.1 additions from the same audit
-// (automation_create now consults permissions, as do machine_copy/move).
+// 2.2.7 set; the last six are 2.5.1 additions from the same audit
+// (machine_copy and machine_move consult permissions). `automation_create`
+// consults them too, but goes with the other automation tools, because
+// automations are off under configured approvals (see configureOpencodeRules).
 // Entries stay after their tools are renamed or removed, because older
 // container images still run them. Under configured approvals they are
 // denied; OpenCode then does not offer them. `worktree_remove` consults only
 // `edit`, which an inside-the-workspace removal passes, so it goes too.
 // Mjolnir sessions use none of them.
-var permissionlessTools = [17]string{
+var permissionlessTools = [18]string{
 	"worktree_create",
 	"worktree_remove",
 	"session_move",
@@ -223,6 +248,7 @@ var permissionlessTools = [17]string{
 	"schedule_delete",
 	"console_watch_watch",
 	"console_watch_unwatch",
+	"automation_create",
 	"automation_pause",
 	"automation_resume",
 	"automation_delete",
@@ -433,13 +459,23 @@ func appendRules(rules *hujson.Array, wanted []jsonGhRulesRule) {
 }
 
 // configureOpencodeRules adds the tools Mjolnir turns off to
-// `OPENCODE_CONFIG_CONTENT`.
+// `OPENCODE_CONFIG_CONTENT` and, under configured approvals, turns OpenCode's
+// automations off there.
 //
 // OpenCode merges its configuration documents in order and takes the last
 // matching permission rule. The staged `opencode.json` is read first, and a
 // project's own `opencode.json` or a profile's `OPENCODE_CONFIG_CONTENT`
 // follows it, so only the document Mjolnir supplies there is guaranteed to
 // win. The staged file keeps everything else the profile configured.
+//
+// Automations are off because the guardian's reviewer is a second
+// `opencode acp` on the session's database, and each one runs OpenCode's
+// scheduler. A reviewer that became the scheduler would run the session's
+// automations: a stored shell command without a permission check, or a queued
+// prompt as the session's own turn. Turning them off for the reviewer alone
+// does not stop the queued prompt. The reviewer inherits this document.
+// `automations` is on when absent, and only an administrator's OpenCode
+// settings load later (#2290).
 func configureOpencodeRules(policy core.ExecutionPolicy, denials openCodeDenials, environment map[string]string) error {
 	original, ok := core.LookupEnvironment(environment, opencodeContent)
 	if !ok {
@@ -457,6 +493,9 @@ func configureOpencodeRules(policy core.ExecutionPolicy, denials openCodeDenials
 	// documents. Keeping this as its own document preserves even scalar
 	// legacy defaults.
 	appendRules(rules, opencodeRules(policy, denials))
+	if policy == core.ExecutionPolicyConfiguredApprovals {
+		jsonGhRulesSetMember(object, "automations", hujson.Bool(false))
+	}
 	if updated := document.String(); updated != original {
 		applyEnvOverrides(environment, map[string]string{opencodeContent: updated})
 	}
