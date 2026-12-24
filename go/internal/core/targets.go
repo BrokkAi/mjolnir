@@ -3199,12 +3199,12 @@ func (c *PipeCollector) finish(stream string, deadline time.Time) ([]byte, error
 func (c *PipeCollector) close() { c.stop.Store(true) }
 
 // terminateCancellableChild ends the child and its process group, and reaps the
-// child. It asks the group to end first, and kills what is left once the child
-// has exited or captureStopGrace has passed: a killed Git leaves its lock files
-// behind (#2509). When the children are preserved, only the child is killed.
+// child. It asks the group to end first, and kills what is left of it after
+// captureStopGrace: a killed Git leaves its lock files behind (#2509). When the
+// children are preserved, only the child is killed.
 func terminateCancellableChild(child *targetChild, preserveChildren bool) {
-	if !preserveChildren && NewProcessGroupGuard(child.pid()).Terminate() {
-		child.waitExit(captureStopGrace)
+	if !preserveChildren {
+		NewProcessGroupGuard(child.pid()).Terminate()
 	}
 	targetsKillChild(child, preserveChildren)
 	<-child.exited

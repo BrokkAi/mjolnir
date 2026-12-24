@@ -551,6 +551,8 @@ func TestCancellingAGitCommandLeavesNoLock(t *testing.T) {
 // not stop by itself (#2509).
 func TestCancelledCommandHasTimeToCleanUp(t *testing.T) {
 	const cleansUp = `trap 'head -c 262144 /dev/zero; head -c 262144 /dev/zero >&2; : > "$2"; exit' TERM; echo $$ > "$1"; while :; do sleep 0.05; done`
+	// The shell ends at once, and the command it runs takes longer.
+	const descendantCleansUp = `sh -c 'trap "sleep 0.2; : > \"$2\"; exit" TERM; echo $$ > "$1"; while :; do sleep 0.05; done' child "$1" "$2"; echo next`
 	const waitsForInput = `trap 'cat <&3 >/dev/null; : > "$2"; exit' TERM; exec 3<&0; echo $$ > "$1"; while :; do sleep 0.05; done`
 	execute := func(executor CancellableProcessExecutor, command *CommandSpec) error {
 		_, err := executor.Execute(command)
@@ -568,6 +570,8 @@ func TestCancelledCommandHasTimeToCleanUp(t *testing.T) {
 	}{
 		{"captured", cleansUp, execute, true},
 		{"streamed", cleansUp, stream, true},
+		{"captured descendant", descendantCleansUp, execute, true},
+		{"streamed descendant", descendantCleansUp, stream, true},
 		{"its input stays open", waitsForInput, stream, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {

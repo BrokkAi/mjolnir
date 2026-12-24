@@ -123,6 +123,8 @@ func TestCaptureWithInputCancellationGivesItsChildTimeToCleanUp(t *testing.T) {
 	}{
 		{"the child cleans up",
 			`trap 'head -c 262144 /dev/zero; head -c 262144 /dev/zero >&2; : > "$2"; exit' TERM; echo $$ > "$1"; while :; do sleep 0.05; done`, true},
+		// The shell ends at once, and the command it runs takes longer (#2509).
+		{"a descendant cleans up", `sh -c 'trap "sleep 0.2; : > \"$2\"; exit" TERM; echo $$ > "$1"; while :; do sleep 0.05; done' child "$1" "$2"; echo next`, true},
 		{"the child ignores the request", `trap '' TERM; echo $$ > "$1"; while :; do sleep 0.05; done`, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
