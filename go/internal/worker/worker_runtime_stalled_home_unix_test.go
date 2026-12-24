@@ -195,3 +195,44 @@ func TestAStalledAntigravityStopSampleDoesNotHoldTheWorkersExit(t *testing.T) {
 	returnsWhileStalled(t, "the worker's exit", release, joinBlockingWork)
 	release()
 }
+
+// Hard-won: #2399: after the harness had exited by itself, a worker whose scan was stalled ignored TERM.
+func TestStoppingEndsTheWaitForACoordinatorInAStalledScan(t *testing.T) {
+	fixture := kimiMonitorTestFixture(t, "")
+	durable, err := openRelay(t, filepath.Join(fixture.temp, "relay"), kimiMonitorTestSession, "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := NewRelayCell(durable)
+	makeAbortTestFifo(t, fixture.wire)
+	monitor := newKimiTaskMonitor(kimiHome{path: fixture.home})
+	monitor.nativeSessionID = new(kimiMonitorTestSession)
+	shells := NewUserShellRegistry(fixture.temp, map[string]string{}, RuntimeEventSenderFrom(newRuntimeEventQueue(1)))
+	acpExited := newCancellationToken()
+	ctx, abort := context.WithCancel(context.Background())
+	defer abort()
+	coordinator := core.Spawn(func() coordinatorResult {
+		accepted, err := runRelayCoordinatorWithQuiesce(ctx, relay, runtimeEventReceiverFrom(newRuntimeEventQueue(1)), newDispatchWakeChannel(), newCommandChannel(1), shells,
+			&taskMonitors{kimi: monitor}, nil, nil, nil, nil, nil, nil, acpExited)
+		return coordinatorResult{accepted: accepted, err: err}
+	})
+	// The coordinator's own poll starts the scan.
+	awaitGoroutineIn(t, "the scan to open the journal", "worker.KimiWireFollowerOpen(")
+	release := func() { releaseFifoReader(t, "the scan to open the journal", fixture.wire) }
+
+	stopping := make(chan struct{})
+	ended := make(chan coordinatorResult, 1)
+	go func() {
+		accepted, err := awaitCoordinatorAfterACP(relay, abort, coordinator, acpExited, stopping)
+		ended <- coordinatorResult{accepted: accepted, err: err}
+	}()
+	awaitGoroutineParkedIn(t, "the worker to wait for the coordinator", "worker.awaitCoordinatorAfterACP(")
+	close(stopping)
+	returnsWhileStalled(t, "the stopping worker", release, func() {
+		if result := <-ended; result.err != nil || result.accepted != nil {
+			t.Errorf("the aborted coordinator ended with %v, %v", result.accepted, result.err)
+		}
+	})
+	release()
+	awaitNoGoroutineIn(t, "the abandoned scan to end", "worker.KimiWireFollowerOpen(")
+}

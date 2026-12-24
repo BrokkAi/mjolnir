@@ -2455,7 +2455,7 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 			acpResult, acpJoinErr = running.acpTask.Join(context.Background())
 		case <-running.acpTask.Done():
 			acpResult, acpJoinErr = running.acpTask.Join(context.Background())
-			accepted, err := awaitCoordinatorAfterACP(running.eventTask, running.acpExited)
+			accepted, err := awaitCoordinatorAfterACP(relay, running.eventAbort, running.eventTask, running.acpExited, stopping)
 			if err != nil {
 				return err
 			}
