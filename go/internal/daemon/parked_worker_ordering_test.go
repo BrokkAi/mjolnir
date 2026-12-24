@@ -33,7 +33,7 @@ func TestResumeRepairWorkerUpload(t *testing.T) {
 
 // Hard-won: #1991: a parked Move held the session while uploading its worker.
 func TestParkedMoveWorkerUpload(t *testing.T) {
-	checkWorkerUploads(t, []string{"move", "move-recovered", "move-drain", "move-recovered-drain", "move-cancel", "move-failed", "move-unchanged", "move-stale", "move-closed"})
+	checkWorkerUploads(t, []string{"move", "move-recovered", "move-drain", "move-recovered-drain", "move-cancel", "move-cancel-bad-config", "move-failed", "move-unchanged", "move-stale", "move-closed"})
 }
 
 func checkWorkerUploads(t *testing.T, modes []string) {
@@ -315,7 +315,10 @@ fi
 			t.Fatalf("Move not accepted in Capturing: %s", op.Phase)
 		}
 		switch mode {
-		case "move", "move-recovered":
+		case "move-recovered":
+			// The Move goes on without reading the settings again.
+			fencedMustNoError(t, "break config", os.WriteFile(core.ConfigPath(), []byte("not = [toml"), 0600))
+		case "move":
 			// The Move keeps the settings it was accepted with.
 			edited, err := core.ConfigLoad()
 			fencedMustNoError(t, "load config", err)
@@ -334,8 +337,18 @@ fi
 			if fencedMustLoadMove(t).OperationID != op.OperationID {
 				t.Fatal("Move replaced during drain")
 			}
-		case "move-cancel", "move-closed", "move-failed":
+		case "move-cancel", "move-cancel-bad-config", "move-closed", "move-failed":
 			switch mode {
+			case "move-cancel-bad-config":
+				fencedMustNoError(t, "break config", os.WriteFile(core.ConfigPath(), []byte("not = [toml"), 0600))
+				fencedMustNoError(t, "cancel Move", state.TerminalCancelMove(t.Context(), id, &op.OperationID))
+				select {
+				case err := <-done:
+					// The daemon's own reload may still report the bad file.
+					t.Logf("Move result: %v", err)
+				case <-time.After(daemonTestWait):
+					t.Fatal("Move did not finish")
+				}
 			case "move-cancel":
 				fencedMustNoError(t, "cancel Move", state.TerminalCancelMove(t.Context(), id, &op.OperationID))
 				moveResult("cancelled")
@@ -355,10 +368,10 @@ fi
 			if len(read("promote")) != 0 || record.State != core.SessionStateParked || record.LastProfile != s.LastProfile || saved.OperationID != op.OperationID || saved.IsActive() != (mode == "move-closed") {
 				t.Fatalf("Move phase %s, session %s profile %s", saved.Phase, record.State, record.LastProfile)
 			}
+			if strings.HasPrefix(mode, "move-cancel") && saved.Phase != core.MovePhaseCancelled {
+				t.Fatalf("phase = %s", saved.Phase)
+			}
 			if mode == "move-cancel" {
-				if saved.Phase != core.MovePhaseCancelled {
-					t.Fatalf("phase = %s", saved.Phase)
-				}
 				retry := startMove()
 				accepted := retry.acceptance.Clone()
 				defer accepted.Close()

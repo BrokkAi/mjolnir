@@ -840,9 +840,6 @@ func (c *Controller) reloadSession(sessionID string) error {
 // starts. A wake stages it outside the lifecycle's worker permit. Err is why staging failed; the admitted
 // step that needs the worker reports it, after the checks only it can make.
 type PreparedWorker struct {
-	// Config is the configuration an accepted Move started with. The pass that
-	// launches it uses the same one, as it did when one pass did both.
-	Config    *core.Config
 	Err       error
 	Backend   core.TargetsTargetLocator
 	Candidate *workerstaging.PreparedWorkerBinary
