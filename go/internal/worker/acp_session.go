@@ -1251,10 +1251,11 @@ func (s *servedSession) tryRetireBridge(purpose core.MovePurpose) bool {
 
 // turnStop asks to stop a turn.
 type turnStop struct {
-	// current reports, at the moment of the stop, whether its target still
-	// runs. nil stops whatever runs then, as Suspend, Move and Restart want.
-	// relay is nil when a prompt runs or the session has no relay.
-	current func(relay *DurableRelay, live *core.GoalState) bool
+	// refuse says, at the moment of the stop, why its target cannot be
+	// stopped: a core.TurnChanged. nil stops whatever runs then, as Suspend,
+	// Move and Restart want. relay is nil when a prompt runs or the session
+	// has no relay.
+	refuse func(relay *DurableRelay, live *core.GoalRecoveryContext) error
 	// prompts counts the running turn's prompt requests the harness has not
 	// answered: the last answer ends the turn. nil when no prompt runs.
 	prompts *int
@@ -1274,9 +1275,6 @@ type stoppedTurn struct {
 	endsOnCancel bool
 }
 
-// errTurnChanged refuses a stop whose target no longer runs.
-var errTurnChanged = errors.New(core.InterruptTurnChanged)
-
 // stopTurn is the one decision that stops a turn. It holds the owner of each
 // fact it reads: the relay writer (when no prompt runs), then the live goal
 // state, then the approvals. A refused stop changes nothing. A reply being
@@ -1293,14 +1291,12 @@ func (s *servedSession) stopTurn(stop turnStop) (*stoppedTurn, error) {
 		decide := func(relay *DurableRelay) error {
 			live, unlock := s.spec.GoalRecovery.Lock()
 			defer unlock()
-			if stop.current != nil && !stop.current(relay, &live.State) {
-				return errTurnChanged
+			if stop.refuse != nil {
+				if err := stop.refuse(relay, live); err != nil {
+					return err
+				}
 			}
-			// Only Codex reports its executions.
-			var execution *string
-			if live.State.Running() {
-				execution = live.State.Execution.TurnID
-			}
+			execution := live.State.RunningTurn() // only Codex reports it
 			turn, form, writing, err := s.pending.tryStop(stop.form, execution)
 			if err != nil || writing != nil {
 				written = writing
@@ -1363,13 +1359,14 @@ func (s *servedSession) cancelTurn(stop turnStop) error {
 
 // reportCancel reports how a cancel command went.
 func (s *servedSession) reportCancel(cancelID string, outcome error) error {
-	switch {
-	case outcome == nil:
+	if outcome == nil {
 		return s.emit(core.RuntimeEventCancelApplied{RequestID: cancelID})
-	case errors.Is(outcome, errTurnChanged):
-		return s.reject(core.OutcomeReasonAdmissionRejected, cancelID, outcome.Error())
 	}
-	return s.reject(core.OutcomeReasonCommandFailed, cancelID, outcome.Error())
+	reason := core.OutcomeReasonCommandFailed
+	if errors.As(outcome, &core.TurnChanged{}) {
+		reason = core.OutcomeReasonAdmissionRejected
+	}
+	return s.reject(reason, cancelID, outcome.Error())
 }
 
 // ownsUnprompted is whether target is the unprompted turn running now. The
@@ -1475,8 +1472,11 @@ func (s *servedSession) command(request CommandRequest) (restart SessionRestart,
 	case CommandRequestCancelTurnFor:
 		return nil, false, s.reject(core.OutcomeReasonAdmissionRejected, request.RequestID, core.InterruptTurnChanged)
 	case CommandRequestCancelUnpromptedTurn:
-		stopped, err := s.stopTurn(turnStop{commandID: request.RequestID, current: func(relay *DurableRelay, live *core.GoalState) bool {
-			return relay != nil && s.ownsUnprompted(relay, live, request.Target)
+		stopped, err := s.stopTurn(turnStop{commandID: request.RequestID, refuse: func(relay *DurableRelay, live *core.GoalRecoveryContext) error {
+			if relay == nil || !s.ownsUnprompted(relay, &live.State, request.Target) {
+				return core.TurnChanged{}
+			}
+			return nil
 		}})
 		if err == nil && spec.Harness == core.HarnessKindKimi {
 			// Kimi's session/cancel stops only a prompt a client sent. A turn
@@ -1755,7 +1755,8 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 	// loop has read an answer yet. The GoalRecovery lock guards it.
 	open := 0
 	send := func(prompt []schema.ContentBlock) (ActivePrompt, context.CancelFunc) {
-		_, unlock := spec.GoalRecovery.Lock()
+		live, unlock := spec.GoalRecovery.Lock()
+		live.PromptSent()
 		open++
 		unlock()
 		if prompt == nil {
@@ -1769,7 +1770,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 		defer unlock()
 		if open--; open == 0 {
 			// A stopped turn is over now, unless its Codex execution runs on.
-			s.pending.endStopped(&live.State, true)
+			s.pending.endStopped(live, true)
 		}
 	})
 	// A prompt abandoned unanswered no longer counts, even if the reader is
@@ -1876,9 +1877,16 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 		return outcome, nil
 	}
 	// An interrupt names this turn. It is over at its last prompt's answer,
-	// unless an approved plan is still to be implemented.
-	running := func(*DurableRelay, *core.GoalState) bool {
-		return open > 0 || approvedPlan != nil || len(implementations.ready()) > 0
+	// unless an approved plan is still to be implemented. Codex can also run
+	// another execution while the prompt is still open.
+	turnChanged := func(_ *DurableRelay, live *core.GoalRecoveryContext) error {
+		switch {
+		case open == 0 && approvedPlan == nil && len(implementations.ready()) == 0:
+			return core.TurnChanged{}
+		case live.AnotherRuns():
+			return core.TurnChanged{PromptOpen: true}
+		}
+		return nil
 	}
 	for {
 		var goalEvents <-chan core.RuntimeEvent
@@ -2317,7 +2325,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 					}
 					continue
 				}
-				outcome, err := cancelRunningPrompt(turnStop{current: running})
+				outcome, err := cancelRunningPrompt(turnStop{refuse: turnChanged})
 				if err != nil {
 					return nil, true, err
 				}
@@ -2424,7 +2432,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 				var outcome error
 				var err error
 				if promptRunning && command.Response.Action == core.ElicitationResponseCancel && s.pending.isToolPermission(command.ElicitationID) {
-					outcome, err = cancelRunningPrompt(turnStop{current: running, form: command.ElicitationID})
+					outcome, err = cancelRunningPrompt(turnStop{refuse: turnChanged, form: command.ElicitationID})
 				} else {
 					outcome, err = s.resolveRunning(command)
 				}
