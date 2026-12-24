@@ -1140,13 +1140,10 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 		fmt.Fprintf(&numstat, "%d\t%d\tsrc/module-%02d.rs\x00", index+1, index, index)
 		fmt.Fprintf(&porcelain, " M src/module-%02d.rs\x00", index)
 	}
-	aheadBehind := "1\t3"
 	changed.SetGitStatus("session-1", client.DaemonOk(core.ParseGitStatus(
 		"/workspace/project",
-		"feature/dialogs",
-		&aheadBehind,
+		"## feature/dialogs...origin/dialogs [ahead 3, behind 1]\x00"+porcelain.String(),
 		numstat.String(),
-		porcelain.String(),
 	)))
 	lines = drawn(changed, 100, 24)
 	appendDialogRender(&output, "changed files first page", 100, 24, lines)

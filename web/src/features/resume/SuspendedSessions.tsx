@@ -17,7 +17,7 @@ import { selectDetailLoading, selectDetailError, selectSessionRowOr, useRetained
 import { useUiStore } from '../../stores/useUiStore';
 import { MountsEditor } from '../new-session/MountsEditor';
 import { RawConversionPreview } from './RawConversionPreview';
-import { formatGiB, parseGiB } from '../gib';
+import { displayGiBLimit, formatGiB, parseGiB } from '../gib';
 import { activeLocale, t, tc, tf, tn } from '../../l10n';
 
 export interface SuspendedSessionsProps {
@@ -246,7 +246,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
       return tn(limit.cpus, 'CPU exceeds the %d CPU on this host.', 'CPU exceeds the %d CPUs on this host.', limit.cpus);
     }
     if (limit && memory > limit.memory_bytes) {
-      return tf('Memory exceeds the %s GiB on this host.', formatGiB(limit.memory_bytes));
+      return tf('Memory exceeds the %s GiB on this host.', displayGiBLimit(limit.memory_bytes));
     }
     return '';
   }, [target, overrideSize, cpuText, memoryText]);
