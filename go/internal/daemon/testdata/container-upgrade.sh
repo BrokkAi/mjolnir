@@ -22,6 +22,7 @@ case "$MJ_TEST_MODE $*" in
         echo '[{"Type":"volume","Name":"workspace","Source":"/volume","Destination":"/workspace","RW":true}]'
         exit ;;
     parked*" container inspect "*)
+        if [ -f stall ]; then echo $$ >stalling; mv stalling stalled; hold unstall; fi
         current=source-container label= running=true status=running
         if [ -f killed ]; then running=false status=exited; fi
         # After its rename, the source is found by its backup name or its ID.

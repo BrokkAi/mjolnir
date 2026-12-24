@@ -5,10 +5,13 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
@@ -20,9 +23,10 @@ import (
 
 // An upgrade wakes a parked session before it records anything, so a wake that
 // fails leaves no upgrade that would withdraw Restart and a second upgrade. A
-// confirmation that no longer matches the container wakes nothing.
+// confirmation that no longer matches the container wakes nothing. An engine
+// that stalls while either is checked does not hold a daemon handoff.
 func TestParkedContainerUpgrade(t *testing.T) {
-	for _, mode := range []string{"parked-running", "parked-stopped", "parked-broken", "parked-stale"} {
+	for _, mode := range []string{"parked-running", "parked-stopped", "parked-broken", "parked-stale", "parked-stalled"} {
 		t.Run(mode, func(t *testing.T) { checkParkedContainerUpgrade(t, mode) })
 	}
 }
@@ -62,11 +66,11 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 }`, controller.LatchRelayProxyCommand(filepath.Join(os.Getenv("MJ_DATA_DIR"), "relay")), core.WorkerBuildID()))
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	t.Setenv(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayProtocolVersion))
-	engine, err := os.ReadFile("testdata/container-upgrade.sh")
+	podman, err := os.ReadFile("testdata/container-upgrade.sh")
 	must(err)
-	write("podman", string(engine))
+	write("podman", string(podman))
 	write("release", "") // Uploads are not what this test orders.
-	if mode == "parked-stopped" || mode == "parked-stale" {
+	if mode == "parked-stopped" || mode == "parked-stale" || mode == "parked-stalled" {
 		write("killed", "")
 	}
 	ctl, channels, handle := controller.CloseCutControllerPlaced(t, ctx, core.SessionStateParked, false, func(session *core.SessionRecord, config *core.Config) {
@@ -116,16 +120,68 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 		ctl.Config.Targets["podman"] = template
 		must(ctl.Config.Save())
 	}
+	// engineStalls returns once an inspection hangs, and engineStopped once that
+	// command is gone.
+	var engine int
+	engineStalls := func() {
+		t.Helper()
+		startupTestWaitUntil(t, daemonTestWait, "the stalled inspection", func() bool { return exists("stalled") })
+		pid, err := os.ReadFile(path("stalled"))
+		must(err)
+		engine, err = strconv.Atoi(strings.TrimSpace(string(pid)))
+		must(err)
+		must(os.Remove(path("stalled")))
+	}
+	engineStopped := func() {
+		t.Helper()
+		startupTestWaitUntil(t, daemonTestWait, "the end of the stalled inspection", func() bool {
+			return errors.Is(syscall.Kill(engine, 0), syscall.ESRCH)
+		})
+	}
+	if mode == "parked-stalled" {
+		write("stall", "")
+		reading, leave := context.WithCancel(ctx)
+		defer leave()
+		left := make(chan error, 1)
+		go func() {
+			_, err := state.PreviewContainerUpgrade(reading, id)
+			left <- err
+		}()
+		engineStalls()
+		if held := core.UpgradeActiveLabels(); len(held) != 0 {
+			t.Errorf("a stalled preview holds a handoff: %v", held)
+		}
+		leave()
+		if err := <-left; !errors.Is(err, context.Canceled) {
+			t.Fatalf("the abandoned preview answered %v", err)
+		}
+		engineStopped()
+	}
 	done := make(chan error, 1)
 	go func() {
 		done <- state.UpgradeContainer(ctx, core.ContainerUpgradeRequest{Selection: selection, AcknowledgeWritableLayerLoss: true})
 	}()
+	if mode == "parked-stalled" {
+		engineStalls()
+		upgrade := core.UpgradeGate()
+		upgrade.BeginDraining()
+		defer upgrade.ExpireDrainForTest()
+	}
 	if refusal := map[string]string{
-		"parked-broken": "no space left on device",
-		"parked-stale":  "refresh the upgrade preview",
+		"parked-broken":  "no space left on device",
+		"parked-stale":   "refresh the upgrade preview",
+		"parked-stalled": "a daemon upgrade handoff is waiting",
 	}[mode]; refusal != "" {
 		if err := <-done; err == nil || !strings.Contains(err.Error(), refusal) {
 			t.Fatalf("the upgrade answered %v, want %q", err, refusal)
+		} else if handoff := mode == "parked-stalled"; isUpgradeHandoffRefusal(err) != handoff {
+			t.Fatalf("the upgrade answered %v, a handoff refusal: %v", err, !handoff)
+		}
+		if mode == "parked-stalled" {
+			engineStopped()
+			if held := core.UpgradeActiveLabels(); len(held) != 0 {
+				t.Errorf("the refused upgrade holds a handoff: %v", held)
+			}
 		}
 		noUpgrade()
 		record, err := store.ReadDurableSessionRecord(id)

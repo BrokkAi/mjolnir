@@ -144,7 +144,7 @@ func (r *RuntimeState) setContainerSettings(ctx context.Context, sessionID strin
 }
 
 func (r *RuntimeState) PreviewContainerUpgrade(ctx context.Context, sessionID string) (core.ContainerUpgradePreview, error) {
-	return blocking(ctx, func() (core.ContainerUpgradePreview, error) {
+	return processProbe(ctx, nil, func(executor *core.CancellableProcessExecutor) (core.ContainerUpgradePreview, error) {
 		intent, session, found, err := store.LoadRestartAndSession(sessionID)
 		if err != nil {
 			return core.ContainerUpgradePreview{}, err
@@ -156,7 +156,7 @@ func (r *RuntimeState) PreviewContainerUpgrade(ctx context.Context, sessionID st
 		if err != nil {
 			return core.ContainerUpgradePreview{}, err
 		}
-		plan, err := loaded.PlanContainerUpgrade(sessionID, "preview", core.ProcessExecutor{})
+		plan, err := loaded.PlanContainerUpgrade(sessionID, "preview", executor)
 		if err != nil {
 			return core.ContainerUpgradePreview{}, err
 		}
@@ -246,14 +246,15 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 			return waking
 		}) {
 			// A stale confirmation is refused before it starts anything. The
-			// plan for a settings change needs the session awake.
+			// plan for a settings change needs the session awake. A handoff stops
+			// the check, because this request holds admission until it answers.
 			if settings == nil {
-				if _, err := blocking(ctx, func() (targets.RetainedContainer, error) {
+				if _, err := prepareWindowsBeforeAdmission(ctx, nil, nil, 0, false, func(_ context.Context, executor core.CancellableProcessExecutor) (targets.RetainedContainer, error) {
 					current, err := controller.ControllerLoad()
 					if err != nil {
 						return targets.RetainedContainer{}, err
 					}
-					return planConfirmedImageUpgrade(&current, "preview", &request.Selection, core.ProcessExecutor{})
+					return planConfirmedImageUpgrade(&current, "preview", &request.Selection, executor)
 				}); err != nil {
 					return err
 				}
