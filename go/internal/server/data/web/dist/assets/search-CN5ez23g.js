@@ -1,4 +1,4 @@
-import{c}from"./main-DC8DFb-o.js";/**
+import{c}from"./main-8SVvWK2j.js";/**
  * @license lucide-react v0.511.0 - ISC
  *
  * This source code is licensed under the ISC license.
