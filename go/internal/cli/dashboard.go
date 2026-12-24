@@ -1228,7 +1228,7 @@ func enterDashboardScreen() (*dashboardScreen, error) {
 	return &dashboardScreen{
 		terminal:    terminal,
 		events:      events,
-		termination: targets.CoordinatorInstall().Token(),
+		termination: targets.CoordinatorInstall(terminal.closeForExit).Token(),
 	}, nil
 }
 
