@@ -396,9 +396,10 @@ func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOu
 		if len(input.Members) == 0 || input.FailureWords.IsZero() {
 			return skip, errors.New("fencing requires members and failure words")
 		}
+		var env *EnvironmentRecord
 		var environmentOwner string
 		if input.EnvironmentID != "" {
-			env, err := readEnvironment(tx, input.EnvironmentID)
+			env, err = readEnvironment(tx, input.EnvironmentID)
 			if err != nil {
 				return skip, err
 			}
@@ -459,11 +460,18 @@ func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOu
 			if err != nil {
 				return skip, err
 			}
-			if session == nil || session.Target == nil || session.UpdatedAt != member.UpdatedAt || !ec2RuntimeMatches(session.TargetRuntime, input.IdentityPath) {
+			if session == nil || session.Target == nil || session.UpdatedAt != member.UpdatedAt {
+				return skip, nil
+			}
+			// This transaction-local record also feeds the backend decision below.
+			if session.TargetRuntime == nil && env != nil && session.ID != environmentOwner && env.Placement.Target != nil && env.Placement.Target.SameResource(session.Target) {
+				session.TargetRuntime = env.Placement.Runtime
+			}
+			if !ec2RuntimeMatches(session.TargetRuntime, input.IdentityPath) {
 				return skip, nil
 			}
 			switch session.State {
-			case core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateError, core.SessionStateParked:
+			case core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateError, core.SessionStateParked, core.SessionStateLost:
 			case core.SessionStateStartupCleanup, core.SessionStateProvisioning:
 				if environmentOwner == "" || environmentOwner == session.ID {
 					return skip, nil
@@ -503,43 +511,66 @@ func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOu
 			}
 			isSubagent := relation != nil
 			parkedSubagent := isSubagent && oldState == core.SessionStateParked
-			decision := core.Ec2FenceMemberDecision(core.Ec2FenceMemberInput{HasTarget: true, Reviewer: isSubagent && relation.Kind == core.SubagentKindReviewer, ParkedSubagent: parkedSubagent, Borrowed: core.IsBorrowed(&backend) || (environmentOwner != "" && environmentOwner != session.ID), HasRecoveryCopy: session.HasRecoveryCopy(), AutoResumeEligible: core.Ec2AutoResumeEligible(session)})
-			previous, err := previousSessionError(tx, session.ID)
-			if err != nil {
-				return skip, err
-			}
-			if decision == core.Ec2FenceRetireToErrorAutoResume || decision == core.Ec2FenceRetireToErrorManualOnly {
-				session.State = core.SessionStateError
-			} else {
-				session.State = core.SessionStateLost
-			}
-			words := input.FailureWords
-			if len(session.AdditionalMounts) > 0 && session.State == core.SessionStateError {
-				if input.MountSkipWords.IsZero() {
-					return skip, errors.New("fencing mounted session requires mount skip words")
+			var pendingStartup, pendingMail bool
+			if parkedSubagent {
+				pendingStartup, err = hasPendingStartupDeliveryWith(tx, session.ID)
+				if err != nil {
+					return skip, err
 				}
-				words = input.MountSkipWords
-				if _, err := insertSessionNotice(tx, session.ID, words.English(), &words); err != nil {
+				pendingMail, err = sessionHasUndeliveredWakingMailWith(tx, session.ID)
+				if err != nil {
 					return skip, err
 				}
 			}
-			session.SetLastFailureWords(core.SessionFailureKind(""), words)
+			decision := core.Ec2FenceMemberDecision(core.Ec2FenceMemberInput{
+				HasTarget: true, Reviewer: isSubagent && relation.Kind == core.SubagentKindReviewer,
+				ParkedSubagent: parkedSubagent, HasPendingWake: pendingStartup || pendingMail,
+				Borrowed:        core.IsBorrowed(&backend) || (environmentOwner != "" && environmentOwner != session.ID),
+				HasRecoveryCopy: session.HasRecoveryCopy(), AutoResumeEligible: core.Ec2AutoResumeEligible(session),
+			})
 			session.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
-			if _, err := tx.Exec("UPDATE sessions SET state=?, close_kind=NULL, last_error=?, updated_at=? WHERE session_id=?", session.State.AsStr(), session.LastError, session.UpdatedAt, session.ID); err != nil {
-				return skip, err
-			}
-			if decision == core.Ec2FenceRetireToLostParkedSuppressed {
-				if _, err := tx.Exec("UPDATE subagent_sessions SET parked_host_loss_suppressed=1 WHERE child_session_id=?", session.ID); err != nil {
+			if decision == core.Ec2FenceRetireToAutoSuspended {
+				if err := suspendFencedChild(tx, session); err != nil {
+					return skip, err
+				}
+			} else {
+				previous, err := previousSessionError(tx, session.ID)
+				if err != nil {
+					return skip, err
+				}
+				if decision == core.Ec2FenceRetireToErrorAutoResume || decision == core.Ec2FenceRetireToErrorManualOnly {
+					session.State = core.SessionStateError
+				} else {
+					session.State = core.SessionStateLost
+				}
+				words := input.FailureWords
+				if len(session.AdditionalMounts) > 0 && session.State == core.SessionStateError {
+					if input.MountSkipWords.IsZero() {
+						return skip, errors.New("fencing mounted session requires mount skip words")
+					}
+					words = input.MountSkipWords
+					if _, err := insertSessionNotice(tx, session.ID, words.English(), &words); err != nil {
+						return skip, err
+					}
+				}
+				session.SetLastFailureWords(core.SessionFailureKind(""), words)
+
+				if _, err := tx.Exec("UPDATE sessions SET state=?, close_kind=NULL, last_error=?, updated_at=? WHERE session_id=?", session.State.AsStr(), session.LastError, session.UpdatedAt, session.ID); err != nil {
+					return skip, err
+				}
+				if decision == core.Ec2FenceRetireToLostParkedSuppressed {
+					if _, err := tx.Exec("UPDATE subagent_sessions SET parked_host_loss_suppressed=1 WHERE child_session_id=?", session.ID); err != nil {
+						return skip, err
+					}
+				}
+				if err := saveFailureFact(tx, session); err != nil {
+					return skip, err
+				}
+				if err := recordSessionFaultTransition(tx, session, previous); err != nil {
 					return skip, err
 				}
 			}
 			if err := settleRecipientKeep(tx, session.ID); err != nil {
-				return skip, err
-			}
-			if err := saveFailureFact(tx, session); err != nil {
-				return skip, err
-			}
-			if err := recordSessionFaultTransition(tx, session, previous); err != nil {
 				return skip, err
 			}
 			if oldState == core.SessionStateStartupCleanup || oldState == core.SessionStateProvisioning {
@@ -589,4 +620,25 @@ func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOu
 		}
 		return result, nil
 	})
+}
+
+// Keep a parked child wakeable from its mirror unless a permanent close won.
+func suspendFencedChild(tx *Transaction, session *core.SessionRecord) error {
+	kind, err := combineCloseKind(tx, session.ID, core.CloseKindSuspend)
+	if err != nil {
+		return err
+	}
+	session.State = core.SessionStateStopped
+	session.LastError, session.LastFailure = nil, nil
+	if _, err := tx.Exec("UPDATE sessions SET state='stopped', last_error=NULL, updated_at=? WHERE session_id=?", session.UpdatedAt, session.ID); err != nil {
+		return err
+	}
+	if kind == core.CloseKindClose {
+		return clearSubagentResumeWithParent(tx, session.ID)
+	}
+	_, err = tx.Exec(`UPDATE subagent_sessions SET record_json=json_set(
+    json_remove(record_json, '$.resume_with_parent'), '$.auto_suspended', json('true'),
+    '$.parked_at', COALESCE(json_extract(record_json, '$.parked_at'), ?2))
+    WHERE child_session_id=?1`, session.ID, session.UpdatedAt)
+	return err
 }

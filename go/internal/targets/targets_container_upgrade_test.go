@@ -197,7 +197,9 @@ func inspectFixture(locator *core.TargetsTargetLocator, securityOpt []string) (R
 }
 
 // Hard-won: #2555: Podman 4 writes the entrypoint as a string, so no container it made could be replaced.
-func TestRetainedInspectionReadsPodman4sStringEntrypoint(t *testing.T) {
+//
+// Podman 5 writes an entrypoint cleared with --entrypoint "" as [""] (#2561).
+func TestRetainedInspectionReadsEachEnginesEntrypoint(t *testing.T) {
 	shell := []string{"sh", "-c", keepaliveScript}
 	for _, testCase := range []struct {
 		name, entrypoint string
@@ -205,10 +207,19 @@ func TestRetainedInspectionReadsPodman4sStringEntrypoint(t *testing.T) {
 		// refusal is part of the expected error, "" when the container is accepted.
 		refusal string
 	}{
-		{"none", `""`, shell, ""},
-		{"replacement", `"sh"`, shell[1:], ""},
-		{"image entrypoint", `"/bin/echo"`, shell, "custom container entrypoint"},
-		{"joined words", `"sh -c"`, shell[2:], "custom container entrypoint"},
+		{"Podman 4 none", `""`, shell, ""},
+		{"Podman 4 replacement", `"sh"`, shell[1:], ""},
+		{"Podman 4 image entrypoint", `"/bin/echo"`, shell, "custom container entrypoint"},
+		{"Podman 4 joined words", `"sh -c"`, shell[2:], "custom container entrypoint"},
+		{"null", `null`, shell, ""},
+		{"empty list", `[]`, shell, ""},
+		{"Podman 5 cleared", `[""]`, shell, ""},
+		{"list replacement", `["sh"]`, shell[1:], ""},
+		{"list image entrypoint", `["/bin/echo"]`, shell, "custom container entrypoint"},
+		// An engine skips only a lone empty word; it would run these as written.
+		{"two empty words", `["", ""]`, shell, "custom container entrypoint"},
+		{"empty word before sh", `["", "sh"]`, shell[1:], "custom container entrypoint"},
+		{"blank word", `[" "]`, shell, "custom container entrypoint"},
 	} {
 		var inspection []map[string]any
 		if err := json.Unmarshal([]byte(retainedInspection([]string{})), &inspection); err != nil {

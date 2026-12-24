@@ -24,6 +24,10 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
+type parkDeadEc2Host struct{}
+
+func (*parkDeadEc2Host) Error() string { return "EC2 host was terminated" }
+
 type parkDeferred struct{}
 
 type idleAutoSuspendDeferred struct{}
@@ -391,6 +395,9 @@ func (r *RuntimeState) admitLifecycleModeInner(ctx context.Context, sessionID st
 			queue := owner.lifecycleIntents[sessionID]
 			intended := len(queue) > 0
 			if mode == admissionModeHousekeepingPark {
+				if owner.sessionOnDeadEc2Host(sessionID) {
+					return &parkDeadEc2Host{}
+				}
 				active, running := owner.lifecycle[sessionID]
 				admission := core.ParkAdmissionOf(&core.ParkAdmissionInput{
 					Owner: &core.OwnerFacts{

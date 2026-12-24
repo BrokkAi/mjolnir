@@ -32,8 +32,9 @@
 //     format uses a directive the web viewer does not format.
 //
 // The check also fails on an empty translation, a translation whose
-// placeholders or surrounding spaces differ from the English, plural forms
-// the language never uses or lacks, a catalog the desktop main process does
+// placeholders or surrounding spaces differ from the English, one with a "?"
+// the English does not have or a U+FFFD (letters an encoding lost), plural
+// forms the language never uses or lacks, a catalog the desktop main process does
 // not import (it cannot list the directory as Vite does), and a file not in
 // the canonical layout (Python's json.dumps(..., ensure_ascii=False,
 // indent=2, sort_keys=True) and a newline, which go/scripts/l10ncheck and
@@ -520,6 +521,10 @@ function translationProblems(label, language, messages, entries, skipped) {
     const [gotStart, gotEnd] = edges(translated);
     if (wantStart !== gotStart || wantEnd !== gotEnd) {
       problems.push(`${label}: ${describe(key)} and its translation ${JSON.stringify(translated)} do not start and end with the same spaces`);
+    }
+    // Hard-won: #2567: an encoding that lost accented letters left "?" in their place.
+    if (translated.split('?').length > english.split('?').length || translated.includes('\uFFFD')) {
+      problems.push(`${label}: the translation ${JSON.stringify(translated)} of ${describe(key)} has a "?" the English does not, or U+FFFD: characters were lost`);
     }
   };
 

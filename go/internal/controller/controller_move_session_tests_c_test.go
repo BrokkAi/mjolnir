@@ -1059,6 +1059,7 @@ func TestRetryingAnInterruptedInPlaceMoveFinishesItsQueue(t *testing.T) {
 	defer fixture.Drop()
 	relayRoot := worker.SeedSourceRelay(fixture.WorkerRoot)
 	operation := InPlaceOperation(&fixture.Controller, InPlaceDestinationProfile)
+	operation.Selection.Consent = core.SuspendConsent{DiscardUntracked: true, AbortOperations: true}
 	operation.Phase = core.MovePhaseFailed
 	operation.QueueAdmissionStarted = true
 	operation.Queue = core.ResumeQueueDispositionStart
@@ -1082,9 +1083,12 @@ func TestRetryingAnInterruptedInPlaceMoveFinishesItsQueue(t *testing.T) {
 			!strings.Contains(err.Error(), "must be retried with the selection") {
 			t.Fatalf("%s: another destination: %v", state, err)
 		}
-		prepared, err := fixture.Controller.PrepareMoveSessionControlled(ctx, catalog, operation.Selection, core.ProcessExecutor{}, nil)
+		// `mj move` asks for consent, so its repeated command line leaves it out.
+		repeated := operation.Selection
+		repeated.Consent = core.SuspendConsent{}
+		prepared, err := fixture.Controller.PrepareMoveSessionControlled(ctx, catalog, repeated, core.ProcessExecutor{}, nil)
 		requireNoError(t, err)
-		if !prepared.InPlace || prepared.OperationID != operation.OperationID ||
+		if !prepared.InPlace || prepared.OperationID != operation.OperationID || prepared.Selection.Consent != operation.Selection.Consent ||
 			prepared.LockedQueue == nil || *prepared.LockedQueue != operation.Queue {
 			t.Fatalf("%s: preparation = %+v", state, prepared)
 		}
