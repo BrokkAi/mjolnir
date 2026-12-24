@@ -92,7 +92,9 @@ func (e *SubagentEndpoint) importLegacyResults() error {
 	return nil
 }
 
-func (e *SubagentEndpoint) acknowledgeReplies(ids []string, caller bool) error {
+// acknowledgeReplies records the daemon's receipt of completions, and deletes
+// the bodies of those whose caller is gone.
+func (e *SubagentEndpoint) acknowledgeReplies(ids []string) error {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -110,12 +112,8 @@ func (e *SubagentEndpoint) acknowledgeReplies(ids []string, caller bool) error {
 		if _, ok := next.completions[id]; !ok {
 			continue
 		}
-		acknowledged := next.daemonAcknowledged
-		if caller {
-			acknowledged = next.callerAcknowledged
-		}
-		if _, ok := acknowledged[id]; !ok {
-			acknowledged[id] = struct{}{}
+		if _, ok := next.daemonAcknowledged[id]; !ok {
+			next.daemonAcknowledged[id] = struct{}{}
 			changed = true
 		}
 	}
