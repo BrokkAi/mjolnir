@@ -240,28 +240,34 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 		// session that housekeeping suspended is not woken; admission refuses it.
 		release := r.HoldSessionInput(sessionID)
 		defer release()
-		r.waitForPark(ctx, sessionID)
-		if withOwner(r, func(owner *runtimeStateOwner) bool {
-			_, _, waking := owner.unparkable(sessionID)
-			return waking
-		}) {
+		// This request holds handoff admission until it answers, so a handoff
+		// stops all of it that comes before acceptance. A wake it leaves behind
+		// goes on by itself.
+		if _, err := prepareWindowsBeforeAdmission(ctx, nil, nil, 0, false, func(ctx context.Context, executor core.CancellableProcessExecutor) (struct{}, error) {
+			r.waitForPark(ctx, sessionID)
+			if err := ctx.Err(); err != nil {
+				return struct{}{}, err
+			}
+			if !withOwner(r, func(owner *runtimeStateOwner) bool {
+				_, _, waking := owner.unparkable(sessionID)
+				return waking
+			}) {
+				return struct{}{}, nil
+			}
 			// A stale confirmation is refused before it starts anything. The
-			// plan for a settings change needs the session awake. A handoff stops
-			// the check, because this request holds admission until it answers.
+			// plan for a settings change needs the session awake.
 			if settings == nil {
-				if _, err := prepareWindowsBeforeAdmission(ctx, nil, nil, 0, false, func(_ context.Context, executor core.CancellableProcessExecutor) (targets.RetainedContainer, error) {
-					current, err := controller.ControllerLoad()
-					if err != nil {
-						return targets.RetainedContainer{}, err
-					}
-					return planConfirmedImageUpgrade(&current, "preview", &request.Selection, executor)
-				}); err != nil {
-					return err
+				current, err := controller.ControllerLoad()
+				if err != nil {
+					return struct{}{}, err
+				}
+				if _, err := planConfirmedImageUpgrade(&current, "preview", &request.Selection, executor); err != nil {
+					return struct{}{}, err
 				}
 			}
-			if err := r.UnparkSession(ctx, sessionID); err != nil {
-				return err
-			}
+			return struct{}{}, r.UnparkSession(ctx, sessionID)
+		}); err != nil {
+			return err
 		}
 	}
 	var phase lifecyclePhase = lifecyclePhaseExecuting{}

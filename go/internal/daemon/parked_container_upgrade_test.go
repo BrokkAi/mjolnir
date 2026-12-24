@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -23,10 +24,11 @@ import (
 
 // An upgrade wakes a parked session before it records anything, so a wake that
 // fails leaves no upgrade that would withdraw Restart and a second upgrade. A
-// confirmation that no longer matches the container wakes nothing. An engine
-// that stalls while either is checked does not hold a daemon handoff.
+// confirmation that no longer matches the container wakes nothing. Until the
+// upgrade is accepted, a daemon handoff ends the request whatever it waits for:
+// a stalled engine, a fence of the host, or the wake's launch.
 func TestParkedContainerUpgrade(t *testing.T) {
-	for _, mode := range []string{"parked-running", "parked-stopped", "parked-broken", "parked-stale", "parked-stalled"} {
+	for _, mode := range []string{"parked-running", "parked-stopped", "parked-broken", "parked-stale", "parked-stalled", "parked-fenced", "parked-launching"} {
 		t.Run(mode, func(t *testing.T) { checkParkedContainerUpgrade(t, mode) })
 	}
 }
@@ -70,7 +72,7 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 	must(err)
 	write("podman", string(podman))
 	write("release", "") // Uploads are not what this test orders.
-	if mode == "parked-stopped" || mode == "parked-stale" || mode == "parked-stalled" {
+	if slices.Contains([]string{"parked-stopped", "parked-stale", "parked-stalled"}, mode) {
 		write("killed", "")
 	}
 	ctl, channels, handle := controller.CloseCutControllerPlaced(t, ctx, core.SessionStateParked, false, func(session *core.SessionRecord, config *core.Config) {
@@ -157,25 +159,46 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 		}
 		engineStopped()
 	}
+	if mode == "parked-fenced" {
+		_, release, ok := state.reserveFenceGroup([]string{id})
+		if !ok {
+			t.Fatal("the session could not be fenced")
+		}
+		defer release()
+	}
+	commands, err := os.ReadFile(path("log"))
+	must(err)
 	done := make(chan error, 1)
 	go func() {
 		done <- state.UpgradeContainer(ctx, core.ContainerUpgradeRequest{Selection: selection, AcknowledgeWritableLayerLoss: true})
 	}()
-	if mode == "parked-stalled" {
-		engineStalls()
-		upgrade := core.UpgradeGate()
+	const handoff = "a daemon upgrade handoff is waiting"
+	upgrade := core.UpgradeGate()
+	reached := map[string]func(){
+		"parked-stalled": engineStalls,
+		"parked-fenced": func() {
+			startupTestWaitUntil(t, daemonTestWait, "the wait for the fence", func() bool { return state.sessionInputRouting(id) })
+		},
+		"parked-launching": func() {
+			startupTestWaitUntil(t, daemonTestWait, "the wake", func() bool { return exists("waking") })
+		},
+	}[mode]
+	if reached != nil {
+		reached()
 		upgrade.BeginDraining()
 		defer upgrade.ExpireDrainForTest()
 	}
 	if refusal := map[string]string{
-		"parked-broken":  "no space left on device",
-		"parked-stale":   "refresh the upgrade preview",
-		"parked-stalled": "a daemon upgrade handoff is waiting",
+		"parked-broken":    "no space left on device",
+		"parked-stale":     "refresh the upgrade preview",
+		"parked-stalled":   handoff,
+		"parked-fenced":    handoff,
+		"parked-launching": handoff,
 	}[mode]; refusal != "" {
 		if err := <-done; err == nil || !strings.Contains(err.Error(), refusal) {
 			t.Fatalf("the upgrade answered %v, want %q", err, refusal)
-		} else if handoff := mode == "parked-stalled"; isUpgradeHandoffRefusal(err) != handoff {
-			t.Fatalf("the upgrade answered %v, a handoff refusal: %v", err, !handoff)
+		} else if isUpgradeHandoffRefusal(err) != (refusal == handoff) {
+			t.Fatalf("the upgrade answered %v, a handoff refusal: %v", err, refusal != handoff)
 		}
 		if mode == "parked-stalled" {
 			engineStopped()
@@ -188,6 +211,26 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 		must(err)
 		if record.State != core.SessionStateParked || exists("started") || exists("replaced") {
 			t.Fatalf("the refused upgrade left the session %s, container started %v", record.State, exists("started"))
+		}
+		if after, _ := os.ReadFile(path("log")); mode == "parked-fenced" && string(after) != string(commands) {
+			t.Errorf("the fenced upgrade went on after the handoff: %s", after[len(commands):])
+		}
+		if mode == "parked-launching" {
+			// The wake outlives the request. It waits for the handoff to give up.
+			write("resume", "")
+			must(upgrade.WaitForResumableWaiterForTest(ctx))
+			if exists("start") {
+				t.Fatal("the wake launched during the handoff")
+			}
+			upgrade.ExpireDrainForTest()
+			write("continue", "")
+			startupTestWaitUntil(t, daemonTestWait, "the wake's end", func() bool { return !fencedLifecycleRunning(state, id) })
+			noUpgrade()
+			record, err := store.ReadDurableSessionRecord(id)
+			must(err)
+			if record.State != core.SessionStateRunning || exists("replaced") {
+				t.Fatalf("the wake left the session %s, container replaced %v", record.State, exists("replaced"))
+			}
 		}
 		return
 	}

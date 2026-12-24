@@ -46,6 +46,8 @@ case "$MJ_TEST_MODE $*" in
         exit ;;
     parked*" rm source-container") touch retired; exit ;;
     parked*mj-worker-promote*) ln -sf source hel; exit ;;
+    # A wake stages its files after preparing its worker and before launching it.
+    parked-launching*" mkdir -p "*) touch waking; hold resume ;;
     parked*" cp "*) if [ "${2##*/}" != source ]; then exit; fi ;;
     parked*" kill "*|parked*" stop "*) rm -f awake ;;
     parked*" run --detach "*)
