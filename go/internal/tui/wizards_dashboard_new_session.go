@@ -83,7 +83,7 @@ func (d *DashboardState) advanceNewWizardStep(wizard *NewWizard) DashboardAction
 		}
 		target, ok := config.Targets[targetTemplateID]
 		if !ok {
-			panic("selected target index is present in config")
+			panic("selected target is present in config")
 		}
 		if wizardSizingFailed(wizard, target) {
 			d.notices.Set(*wizard.sizingError)
@@ -533,7 +533,7 @@ func (d *DashboardState) createSessionActionWithoutClosing(wizard *NewWizard) Da
 		directory := strings.TrimSpace(wizard.projectDirectory.Value())
 		projectDirectory = &directory
 	} else {
-		bundleID = nthBundleKey(config, d.launchRecency, wizard.bundle)
+		bundleID = wizard.bundle
 	}
 	return DashboardActionCreateSession{
 		RememberContainerSize: wizard.rememberContainerSize,
@@ -709,16 +709,15 @@ func (d *DashboardState) newSessionLikeRequest(source *core.SessionRecord) (Dash
 // ApplyCreatedBundle installs the config with the new project and selects it in
 // the wizard whose request it answers.
 func (d *DashboardState) ApplyCreatedBundle(requestID uint64, config core.Config, bundleID string) {
-	d.config.Set(config)
+	d.SetConfig(config)
 	d.answerProject(requestID, func(wizard *NewWizard) {
-		index := slices.Index(bundleIDsByRecentCreation(d.config.Get(), d.launchRecency), bundleID)
-		if index < 0 {
+		if _, ok := d.config.Get().Bundles[bundleID]; !ok {
 			d.notices.Set(l10n.F("Selected project %q was not found.", bundleID))
 			return
 		}
 		d.invalidateNewRemotePreflight(wizard)
 		// A saved project belongs to no profile or target.
-		wizard.bundle = index
+		wizard.bundle = bundleID
 		if wizard.onProjectStep() {
 			wizard.step = WizardStepReview
 		}
@@ -731,11 +730,10 @@ func (d *DashboardState) ApplyCreatedBundle(requestID uint64, config core.Config
 // state.
 func (d *DashboardState) beginBundleRemoval(wizard *NewWizard) DashboardAction {
 	wizard.bundleRemovalOutcome = nil
-	ids := bundleIDsByRecentCreation(d.config.Get(), d.launchRecency)
-	if wizard.bundle < 0 || wizard.bundle >= len(ids) {
+	bundleID := wizard.bundle
+	if _, ok := d.config.Get().Bundles[bundleID]; !ok {
 		return d.keep(wizard)
 	}
-	bundleID := ids[wizard.bundle]
 	if refusal, ok := d.state.Get().BundleRemovalRefusal(bundleID); ok {
 		message := refusal.MessageIn(l10n.Current())
 		wizard.bundleRemovalOutcome = &message
@@ -748,16 +746,14 @@ func (d *DashboardState) beginBundleRemoval(wizard *NewWizard) DashboardAction {
 	return DashboardActionRemoveBundle{BundleID: bundleID, RequestID: id}
 }
 
-// ApplyRemovedBundle installs the config without the removed project and
-// keeps the selection on a row that still exists.
+// ApplyRemovedBundle installs the config without the removed project, which
+// moves the selection to a project that still exists (reconcileNewWizard).
 func (d *DashboardState) ApplyRemovedBundle(requestID uint64, config core.Config, bundleID string) {
-	d.config.Set(config)
+	d.SetConfig(config)
 	d.answerProject(requestID, func(wizard *NewWizard) {
 		wizard.bundleRemovalOutcome = nil
-		bundles := len(d.config.Get().Bundles)
-		wizard.bundle = min(wizard.bundle, max(bundles-1, 0))
 		d.invalidateNewRemotePreflight(wizard)
-		if bundles == 0 {
+		if len(d.config.Get().Bundles) == 0 {
 			wizard.form.Focus(WizardControlAdd)
 		}
 	})

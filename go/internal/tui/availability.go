@@ -194,17 +194,28 @@ func (d *DashboardState) nthOfferedProfile(index int) (string, bool) {
 	return "", false
 }
 
-// offeredTargetIndexOrFirst is the index in config.targets of wanted when it
-// is offered, or of the first offered runtime.
-func (d *DashboardState) offeredTargetIndexOrFirst(wanted string) int {
-	keys := availabilityTargetKeys(d.config.Get())
-	if index := slices.Index(keys, wanted); index >= 0 && d.targetOffered(wanted) {
-		return index
+// offeredTargetOrFirst is wanted when it is offered, or the first offered
+// runtime.
+func (d *DashboardState) offeredTargetOrFirst(wanted string) string {
+	if d.targetOffered(wanted) {
+		return wanted
 	}
-	if index := slices.IndexFunc(keys, d.targetOffered); index >= 0 {
-		return index
+	first, _ := d.replacementTarget(true)
+	return first
+}
+
+// replacementTarget is the target a wizard gets in place of one it cannot
+// keep: the first offered. A launch under way (launching) is left to its own
+// checks, so there a configured target will do.
+func (d *DashboardState) replacementTarget(launching bool) (string, bool) {
+	targets := d.offeredTargets()
+	if len(targets) == 0 && launching {
+		targets = availabilityTargetKeys(d.config.Get())
 	}
-	return 0
+	if len(targets) == 0 {
+		return "", false
+	}
+	return targets[0], true
 }
 
 // availabilityTargetKeys is config.targets' keys in the BTreeMap's order.
@@ -239,78 +250,58 @@ func (d *DashboardState) missingProfileLines() []string {
 	return lines
 }
 
-// resumeWizardSelection is the (profile id, target id) an open resume wizard
-// has chosen, so an answer that removes one can move the wizard off it. The
-// new-session draft keeps its choices by id and reconciles itself; see
-// reconcileNewWizard. Nil when no resume wizard is open; profile is nil
-// while a Move provider is selected.
-func (d *DashboardState) resumeWizardSelection() *wiretypes.DaemonPair[*string, string] {
-	if mode, ok := d.mode.(ModeResume); ok {
-		var profile *string
-		if mode.picker.profile.ID != "" {
-			id := mode.picker.profile.ID
-			profile = &id
-		}
-		return &wiretypes.DaemonPair[*string, string]{First: profile, Second: mode.TargetID(d)}
-	}
-	return nil
-}
-
-// reselectResumeWizard keeps an open resume wizard on the profile and
-// runtime it had chosen, by id. Resume replaces an unavailable profile;
-// Move retains it until the user chooses another. The wizard returns to the
-// affected step before anything launches. A confirmed Move keeps its choices
-// until it is handed over, which checks them again, but only while its target
-// is still configured. A wizard left with nothing to offer, before it
+// reconcileResumeWizard keeps an open resume wizard on the profile and
+// runtime it had chosen while they still exist. Resume replaces an unavailable
+// profile; Move retains it until the user chooses another. The wizard returns
+// to the affected step before anything launches. A confirmed Move keeps its
+// choices until it is handed over, which checks them again, but only while its
+// target is still configured. A wizard left with nothing to offer, before it
 // launches, closes with the reason.
 //
 // A Resume in Launching has only skipped its review and waits for its checks.
 // As in reconcileNewWizard, a choice that is merely unavailable now is left to
 // those checks; one the configuration no longer has ends them (#1370).
-func (d *DashboardState) reselectResumeWizard(selected *wiretypes.DaemonPair[*string, string]) {
-	if selected == nil {
-		return
-	}
-	profileID, targetID := selected.First, selected.Second
+func (d *DashboardState) reconcileResumeWizard() {
 	mode, ok := d.mode.(ModeResume)
 	if !ok {
 		return
 	}
+	config := d.config.Get()
+	targetID := mode.TargetID(d)
+	_, configured := config.Targets[targetID]
 	if mode.destinationLocked() {
 		// The retry owns a fixed destination. Never replace it with another offer.
-		if _, configured := d.config.Get().Targets[targetID]; !configured || !mode.form.SubmissionPending() {
+		if !configured || !mode.form.SubmissionPending() {
 			d.ensureMoveAccount(mode.ResumeWizard)
 		}
 		return
+	}
+	// profileID is nil while a Move provider is selected.
+	var profileID *string
+	if id := mode.picker.profile.ID; id != "" {
+		profileID = &id
 	}
 	var profiles []string
 	for _, profile := range d.resumeWizardProfiles(mode.ResumeWizard) {
 		profiles = append(profiles, profile.ID)
 	}
 	checking := mode.step == WizardStepLaunching
-	config := d.config.Get()
-	targetKeys := availabilityTargetKeys(config)
-	firstTarget := slices.IndexFunc(targetKeys, d.targetOffered)
-	if checking && firstTarget < 0 && len(targetKeys) > 0 {
-		firstTarget = 0
-	}
-	sourceTarget, lockedTarget := "", false
+	firstTarget, haveTarget := d.replacementTarget(checking)
+	lockedTarget := false
 	if mode.moving {
-		sourceTarget, lockedTarget = d.fixedMoveTargetID(mode.sessionID)
+		_, lockedTarget = d.fixedMoveTargetID(mode.sessionID)
 	}
-	previousTarget := targetID
-	if lockedTarget {
-		targetID = sourceTarget
-	}
-	targetIndex := slices.Index(targetKeys, targetID)
-	submitted := mode.launchSubmitted() && targetIndex >= 0
+	// A sub-agent's Move follows its environment to another target.
+	lockMoved := lockedTarget && mode.target != targetID
+	mode.target = targetID
+	submitted := mode.launchSubmitted() && configured
 	profileGone := profileID == nil || !slices.Contains(profiles, *profileID)
 	if checking && profileID != nil {
 		_, enabled := config.EnabledProfile(*profileID)
 		profileGone = !enabled
 	}
 	noProfiles := len(profiles) == 0 && (profileGone || !checking)
-	if !submitted && ((!mode.moving && noProfiles) || (!lockedTarget && firstTarget < 0)) {
+	if !submitted && ((!mode.moving && noProfiles) || (!lockedTarget && !haveTarget)) {
 		d.closeWizardWithoutChoices(profileID, targetID, noProfiles)
 		return
 	}
@@ -322,68 +313,50 @@ func (d *DashboardState) reselectResumeWizard(selected *wiretypes.DaemonPair[*st
 			profileGone = !mode.picker.moveAccountEligible(d)
 		}
 	}
-	target := -1
-	if targetIndex >= 0 && (lockedTarget || checking || d.targetOffered(targetID)) {
-		target = targetIndex
-	}
-	if lockedTarget && !submitted && target < 0 {
-		invalidateMovePreparation(mode.ResumeWizard)
-		mode.picker.profileSelectionRequest = nil
-		mode.target = -1
-		mode.step = WizardStepProfile
-		mode.profileStepSkipped = false
-		mode.form.Focus(WizardControlProfileList)
-		d.notices.Set(subagentMoveTargetMissing.T())
+	if submitted {
 		return
 	}
-	if lockedTarget && !submitted && previousTarget != targetID {
+	targetGone := !configured || (!lockedTarget && !checking && !d.targetOffered(targetID))
+	if lockedTarget && (targetGone || lockMoved) {
 		invalidateMovePreparation(mode.ResumeWizard)
 		mode.picker.profileSelectionRequest = nil
 		mode.step = WizardStepProfile
 		mode.profileStepSkipped = false
 		mode.form.Focus(WizardControlProfileList)
-	}
-	var gone *WizardStep
-	if !submitted && (profileGone || target < 0) {
-		if profileGone {
-			mode.profileStepSkipped = false
-		}
-		// A check still running would launch the choice that is gone.
-		d.EndResumePreflight()
-		mode.choiceReplaced = true
-		if checking {
-			mode.step = WizardStepReview
-		}
-		mode.noteDestinationChange()
-		if mode.moving && profileGone {
-			mode.picker.profileSelectionRequest = nil
+		if targetGone {
+			d.notices.Set(subagentMoveTargetMissing.T())
+			return
 		}
 	}
-	if !submitted {
-		if !mode.moving && profileGone && len(profiles) > 0 {
-			mode.picker.setProfileChoice(profileChoiceProfile(profiles[0]))
-		}
-		switch {
-		case target >= 0:
-			mode.target = target
-		case firstTarget >= 0:
-			mode.target = firstTarget
-		default:
-			mode.target = 0
-		}
-		if returned, moved := returnToChangedStep(&mode.step, profileGone, target < 0); moved {
-			gone = &returned
-		}
-	} else {
-		mode.target = targetIndex
+	if !profileGone && !targetGone {
+		return
 	}
-
-	if gone != nil {
+	if profileGone {
+		mode.profileStepSkipped = false
+	}
+	// A check still running would launch the choice that is gone.
+	d.EndResumePreflight()
+	mode.choiceReplaced = true
+	if checking {
+		mode.step = WizardStepReview
+	}
+	mode.noteDestinationChange()
+	if mode.moving && profileGone {
+		mode.picker.profileSelectionRequest = nil
+	}
+	if !mode.moving && profileGone && len(profiles) > 0 {
+		mode.picker.setProfileChoice(profileChoiceProfile(profiles[0]))
+	}
+	if targetGone {
+		mode.target = firstTarget
+		d.prepareWizardTarget(mode.ResumeWizard)
+	}
+	if returned, moved := returnToChangedStep(&mode.step, profileGone, targetGone, false); moved {
 		var id string
 		if profileID != nil {
 			id = *profileID
 		}
-		d.reportWizardChoiceGone(*gone, id, targetID)
+		d.reportWizardChoiceGone(returned, id, targetID)
 	}
 }
 
@@ -391,10 +364,11 @@ func (d *DashboardState) reselectResumeWizard(selected *wiretypes.DaemonPair[*st
 // exist. The draft holds its profile and target by id, so a reload cannot
 // move them onto another row; this checks each against the new
 // configuration and availability, reseats one that is gone on the first that
-// is offered, and returns to the step where the change must be seen.
+// is offered, and returns to the step where the change must be seen. projects
+// is the project list the draft was showing before the reload.
 // Provider selections still in flight are invalidated here and asked again
 // by TakePrerequisiteCheck only if the draft still asks the same question.
-func (d *DashboardState) reconcileNewWizard() {
+func (d *DashboardState) reconcileNewWizard(projects []string) {
 	mode, ok := d.mode.(ModeNew)
 	if !ok {
 		return
@@ -403,6 +377,7 @@ func (d *DashboardState) reconcileNewWizard() {
 	pending := wizard.profileSelectionRequest != nil
 	targetID := wizard.target
 	chosen := wizard.profile
+	projectID := wizard.bundle
 	var resolved *newWizardResolvedProfile
 	if wizard.resolvedProfile != nil {
 		copied := *wizard.resolvedProfile
@@ -423,17 +398,7 @@ func (d *DashboardState) reconcileNewWizard() {
 	// configuration no longer has is reseated.
 	launching := wizard.step == WizardStepLaunching
 	config := d.config.Get()
-	targetKeys := availabilityTargetKeys(config)
-	firstTarget, haveTarget := "", false
-	for _, id := range targetKeys {
-		if d.targetOffered(id) {
-			firstTarget, haveTarget = id, true
-			break
-		}
-	}
-	if !haveTarget && launching && len(targetKeys) > 0 {
-		firstTarget, haveTarget = targetKeys[0], true
-	}
+	firstTarget, haveTarget := d.replacementTarget(launching)
 	noProfiles := true
 	if launching {
 		for range config.EnabledProfiles() {
@@ -493,9 +458,15 @@ func (d *DashboardState) reconcileNewWizard() {
 		wizard.expandedProviders[revealed] = struct{}{}
 	}
 	if targetGone {
+		// The size and errors shown were for the target that is gone. This
+		// does not note a draft change, which would drop a provider selection
+		// that still asks the same question.
 		wizard.target = firstTarget
+		wizard.clearProjectErrors()
+		d.prepareWizardTarget(wizard)
 	}
-	changed := profileGone || resolvedStale || targetGone
+	projectGone := d.reseatMissingProject(wizard, projects)
+	changed := profileGone || resolvedStale || targetGone || projectGone
 	if changed {
 		// A new-session draft in Launching has only skipped its review:
 		// creation is submitted by closing the wizard, so no launch has been
@@ -509,11 +480,13 @@ func (d *DashboardState) reconcileNewWizard() {
 		wizard.remotePreflightInFlight = false
 		wizard.remotePreflightError = nil
 	}
-	gone, moved := returnToChangedStep(&wizard.step, profileGone || resolvedStale, targetGone)
+	gone, moved := returnToChangedStep(&wizard.step, profileGone || resolvedStale, targetGone, projectGone)
 	if changed {
 		d.invalidateSessionPreflight()
 	}
-	if moved {
+	if moved && gone == WizardStepBundle {
+		d.SetFailureNotice(l10n.F("Project %s is no longer configured.", projectID))
+	} else if moved {
 		id := ""
 		if chosenID != nil {
 			id = *chosenID
@@ -522,16 +495,33 @@ func (d *DashboardState) reconcileNewWizard() {
 	}
 }
 
+// reseatMissingProject moves a draft off a project the configuration no longer
+// has, to the one now on the same row of the list. It reports whether the
+// launch would have used the missing project: a bare target runs in a
+// directory instead.
+func (d *DashboardState) reseatMissingProject(wizard *NewWizard, projects []string) bool {
+	config := d.config.Get()
+	gone := wizard.bundle
+	if _, ok := config.Bundles[gone]; ok {
+		return false
+	}
+	wizard.bundle = ""
+	if ids := bundleIDsByRecentCreation(config, d.launchRecency); len(ids) > 0 {
+		wizard.bundle = ids[min(max(slices.Index(projects, gone), 0), len(ids)-1)]
+	}
+	return gone != "" && !core.IsBareProjectTarget(config.Targets[wizard.target])
+}
+
 // wizardChoices is what an open wizard shows before a new configuration is
 // installed, for reconcileWizardConfig to compare with.
 type wizardChoices struct {
-	// resume is the resume wizard's selection; see resumeWizardSelection.
-	resume *wiretypes.DaemonPair[*string, string]
-	step   WizardStep
+	step WizardStep
 	// targetID and target are the chosen target and its definition, which is
 	// nil when no wizard is open or the target is not configured.
 	targetID string
 	target   core.TargetTemplate
+	// projects is the project list, in the order shown.
+	projects []string
 }
 
 func (d *DashboardState) openWizardChoices() (choices wizardChoices) {
@@ -542,10 +532,10 @@ func (d *DashboardState) openWizardChoices() (choices wizardChoices) {
 		}
 		targetID := wizard.TargetID(d)
 		choices = wizardChoices{
-			resume:   d.resumeWizardSelection(),
 			step:     wizard.Step(),
 			targetID: targetID,
 			target:   d.config.Get().Targets[targetID],
+			projects: bundleIDsByRecentCreation(d.config.Get(), d.launchRecency),
 		}
 	})
 	return choices
@@ -662,7 +652,7 @@ func (d *DashboardState) reportWizardChoiceGone(step WizardStep, profileID strin
 // returnToChangedStep sends a wizard past the step of a choice that just
 // disappeared back to that step. It returns the step it returned to, if it
 // moved. A launch already submitted is left to its own preflight.
-func returnToChangedStep(step *WizardStep, profileGone bool, targetGone bool) (WizardStep, bool) {
+func returnToChangedStep(step *WizardStep, profileGone, targetGone, projectGone bool) (WizardStep, bool) {
 	if *step == WizardStepLaunching {
 		return *step, false
 	}
@@ -673,6 +663,10 @@ func returnToChangedStep(step *WizardStep, profileGone bool, targetGone bool) (W
 	if targetGone && *step != WizardStepProfile && *step != WizardStepTarget {
 		*step = WizardStepTarget
 		return WizardStepTarget, true
+	}
+	if projectGone && (*step == WizardStepReview || *step == WizardStepMounts) {
+		*step = WizardStepBundle
+		return WizardStepBundle, true
 	}
 	return *step, false
 }
