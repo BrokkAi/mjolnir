@@ -64,7 +64,7 @@ interface DesktopState extends Saved {
   /** The terminal drawer is showing. Closing it hides the terminals; their shells run on. */
   terminalOpen: boolean;
   /** Sessions whose terminal was opened in this window, each in its own frame. */
-  terminals: { id: string; canEnd: boolean }[];
+  terminals: string[];
   modal: DesktopModal | null;
   openModal: (modal: DesktopModal) => void;
   toggleModal: (kind: 'palette' | 'shortcuts') => void;
@@ -79,7 +79,6 @@ interface DesktopState extends Saved {
   setCollapsed: (key: string, value: boolean) => void;
   /** Start a shell for the session unless it has one. */
   openTerminal: (id: string) => void;
-  setTerminalCanEnd: (id: string, canEnd: boolean) => void;
   /** Remove the session's terminal frame, once its shell has been ended or its session has stopped. */
   endTerminal: (id: string) => void;
 }
@@ -140,13 +139,10 @@ export const useDesktop = create<DesktopState>((set, get) => ({
     set({ collapsed: { ...get().collapsed, [key]: value } });
   },
   openTerminal(id) {
-    if (!get().terminals.some(item => item.id === id)) set({ terminals: [...get().terminals, { id, canEnd: false }] });
-  },
-  setTerminalCanEnd(id, canEnd) {
-    set({ terminals: get().terminals.map(item => item.id === id ? { id, canEnd } : item) });
+    if (!get().terminals.includes(id)) set({ terminals: [...get().terminals, id] });
   },
   endTerminal(id) {
-    set({ terminals: get().terminals.filter(item => item.id !== id) });
+    set({ terminals: get().terminals.filter(item => item !== id) });
   },
 }));
 

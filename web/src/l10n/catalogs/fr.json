@@ -1580,6 +1580,7 @@
     "This asks for more RAM than the %s GiB left on the host; it can still start.": "Cette demande dépasse les %s GiB de RAM restants sur l'hôte ; la session peut tout de même démarrer.",
     "This computer": "Cet ordinateur",
     "This conversation is moving between states. The transcript resumes automatically.": "Cette conversation change d'état. La transcription reprendra automatiquement.",
+    "This daemon does not serve terminals. Update Mjolnir on its machine.": "Ce démon ne fournit pas de terminaux. Mettez à jour Mjolnir sur sa machine.",
     "This daemon is too old for dictation. Update Mjolnir on its machine.": "Ce démon est trop ancien pour la dictée. Mettez à niveau Mjolnir sur sa machine.",
     "This daemon is too old to show its phone sign-in here. Update Mjolnir on its machine, or run `mj daemon status` there for the address and code.": "Ce démon est trop ancien pour afficher ici sa connexion par téléphone. Mettez à jour Mjolnir sur sa machine, ou exécutez-y `mj daemon status` pour obtenir l'adresse et le code.",
     "This host has %s GiB of RAM left; choose less.": "Il reste %s GiB de RAM sur cet hôte ; choisissez moins.",

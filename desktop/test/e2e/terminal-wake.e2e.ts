@@ -345,6 +345,24 @@ test('Enter after a refused reattachment starts a new shell instead of asking fo
   assert.equal('terminal_id' in daemon.attaches[2].body, false);
 });
 
+test('a terminal that never opened says why and can be removed', async t => {
+  const { daemon, running, frame } = await openTerminalForScenario(t, {
+    onAttach: (_, response, attempt) => {
+      if (attempt === 1) response.writeHead(404).end();
+      else response.writeHead(404).end(JSON.stringify({ error: 'no such session' }));
+    },
+  });
+  const advice = 'Update Mjolnir on its machine';
+  const occurrences = (text: string) => text.replace(/\s+/g, ' ').split(advice).length - 1;
+  await waitFor(async () => occurrences(await terminalText(frame)) === 1);
+  await frame.locator('textarea').press('Enter');
+  await waitFor(async () => (await terminalText(frame)).includes('no such session'));
+  assert.equal(occurrences(await terminalText(frame)), 1);
+  assert.equal(daemon.attaches.length, 2);
+  await running.page.getByRole('button', { name: 'End this shell' }).click();
+  await waitFor(() => frame.isDetached());
+});
+
 test('wake recovers a stalled first open and ignores its late response', async t => {
   const held: { response: ServerResponse | null } = { response: null };
   const { daemon, running, frame } = await openTerminalForScenario(t, {

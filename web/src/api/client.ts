@@ -259,9 +259,10 @@ export function rawFetch(path: string, request: ApiRequest = {}): Promise<Respon
   return send(path, request, async response => response);
 }
 
-async function failure(response: Response): Promise<ApiError> {
+/** `unexplained` is the message for a refusal that carries no reason from the daemon. */
+async function failure(response: Response, unexplained?: string): Promise<ApiError> {
   const text = await response.text().catch(() => '');
-  let message = response.statusText || `HTTP ${response.status}`;
+  let message = unexplained ?? (response.statusText || `HTTP ${response.status}`);
   let code: string | undefined;
   if (text) {
     try {
@@ -269,7 +270,7 @@ async function failure(response: Response): Promise<ApiError> {
       if (typeof body.error === 'string' && body.error) message = body.error;
       if (typeof body.code === 'string') code = body.code;
     } catch {
-      message = text.slice(0, 500);
+      message = unexplained ?? text.slice(0, 500);
     }
   }
   return new ApiError(message, response.status, code);
@@ -689,7 +690,9 @@ export async function attachSessionTerminal(
   signal: AbortSignal,
 ) {
   const response = await rawFetch(sessionTerminal(id), { json: attach, signal });
-  if (!response.ok) throw await failure(response);
+  // A daemon from before terminals has no such route. A missing session is a 404 with a reason.
+  if (!response.ok) throw await failure(response, response.status === 404
+    ? t('This daemon does not serve terminals. Update Mjolnir on its machine.') : undefined);
   const terminalId = response.headers.get('x-mjolnir-terminal-id');
   if (!terminalId || !response.body) {
     void response.body?.cancel().catch(() => {});

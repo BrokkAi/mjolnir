@@ -28,7 +28,7 @@ import { terminalResumeAction } from './resume';
 import './terminal.css';
 
 /** What the frame tells the window around it. `input` is trusted input, which counts as presence for auto-AFK. */
-type TerminalFrameEvent = 'focus' | 'blur' | 'toggle' | 'input' | 'attached' | 'exited' | 'ending' | 'ended';
+type TerminalFrameEvent = 'focus' | 'blur' | 'toggle' | 'input' | 'ended';
 
 /** Bytes of input per request: a paste is sent as several in-order requests, not one large body. */
 const INPUT_CHUNK = 16 * 1024;
@@ -216,10 +216,7 @@ function ended(message: string): void {
   retryTimer = null;
   phase = 'ended';
   // Enter starts a new shell, so it must not ask for the old one again.
-  if (shell) {
-    shell = null;
-    tell('exited');
-  }
+  shell = null;
   attempt = null;
   typed = [];
   terminal.write(`\r\n${DIM}${tf('%s Press Enter to start a new shell.', message)}${RESET}\r\n`);
@@ -287,10 +284,7 @@ async function attachAttempt(controller: AbortController): Promise<string | null
   }
   if (controller.signal.aborted) return null;
   const { terminalId: id, stream } = attachment;
-  if (shell?.id !== id) {
-    shell = { id, next: 0 };
-    tell('attached');
-  }
+  if (shell?.id !== id) shell = { id, next: 0 };
   const attached = shell;
   if (failures > 0) terminal.write(`${DIM}${t('Reconnected.')}${RESET}\r\n`);
   failures = 0;
@@ -339,26 +333,25 @@ async function attachAttempt(controller: AbortController): Promise<string | null
     // The stream was cut: the daemon stopped or restarted, or the network did.
   }
   if (controller.signal.aborted) return null;
-  if (outcome !== null) {
-    shell = null;
-    tell(attached.ending ? 'ended' : 'exited');
-  }
+  if (outcome !== null && attached.ending) tell('ended');
   return outcome;
 }
 
-/** Keep the attachment usable until DELETE succeeds or the stream confirms exit. */
+/**
+ * Have the drawer remove this frame. A running shell stays usable until DELETE
+ * succeeds or the stream confirms that it exited.
+ */
 async function end(): Promise<void> {
   const target = shell;
-  if (!target || target.ending) return;
+  if (!target) return tell('ended');
+  if (target.ending) return;
   target.ending = true;
-  tell('ending');
   try {
     // The worker also acknowledges closing a shell that is already gone.
     await endSessionTerminal(sessionId, target.id);
   } catch (error) {
     if (disposed || shell !== target) return;
     target.ending = false;
-    tell('attached');
     const detail = error instanceof Error ? error.message : String(error);
     terminal.write(`\r\n\x1b[1;33m${tf('Could not end the shell: %s', detail)}${RESET}\r\n`);
     return;

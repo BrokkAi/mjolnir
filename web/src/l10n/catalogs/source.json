@@ -7056,6 +7056,11 @@
         "web/src/features/conversation/ConversationView.tsx"
       ]
     },
+    "This daemon does not serve terminals. Update Mjolnir on its machine.": {
+      "in": [
+        "web/src/api/client.ts"
+      ]
+    },
     "This daemon is too old for dictation. Update Mjolnir on its machine.": {
       "in": [
         "web/src/features/conversation/dictation.ts"
