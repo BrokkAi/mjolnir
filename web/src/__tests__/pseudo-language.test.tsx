@@ -106,8 +106,8 @@ describe('the viewer in the pseudo-language', () => {
       // The snapshot names the language, as a daemon's does.
       await waitFor(() => expect(activeLanguage()).toBe(PSEUDO_LANGUAGE));
       await screen.findAllByRole('navigation');
-      // Each screen loads on its own; scan it once its heading is drawn.
-      await screen.findByRole('heading', { name: pseudoText(heading) });
+      // Each screen loads on its own; scan it once its heading is drawn, besides the phone header's.
+      await waitFor(() => expect(screen.getAllByRole('heading', { name: pseudoText(heading) }).length).toBeGreaterThan(1));
       await flush();
       expect(unmarkedText(document.body)).toEqual([]);
     });

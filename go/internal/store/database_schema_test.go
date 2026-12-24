@@ -5953,6 +5953,27 @@ func TestPendingTreeRemovalsForwardMigration(t *testing.T) {
 	schemaTestExec(t, db, "INSERT INTO pending_tree_removals(path,recorded_at) VALUES ('retired',1)")
 }
 
+func TestAdoptedWorkspaceGuessForwardMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	schemaTestSaveSession(t, path, session("kept", "project"))
+	db := schemaTestOpen(t, path)
+	fresh := schemaTestObjects(t, db)
+	schemaTestExec(t, db, "ALTER TABLE sessions DROP COLUMN adopted_workspace_guess")
+	schemaTestMust(t, db.Close())
+	stampSchemaVersion(t, path, adoptedWorkspaceGuessRevision-1)
+	db = schemaTestWriter(t, path)
+	defer db.Close()
+	schemaTestExpectState(t, schemaTestState(t, db), schemaVersion, minimumCompatibleVersion)
+	if !reflect.DeepEqual(fresh, schemaTestObjects(t, db)) {
+		t.Fatal("migrated store differs from fresh schema")
+	}
+	kept, err := loadSessionWith(db, "kept", sessionsRootFor(path))
+	schemaTestMust(t, err)
+	if kept == nil || kept.AdoptedWorkspaceGuess != "" {
+		t.Fatalf("the session saved before the upgrade reads %+v", kept)
+	}
+}
+
 func TestEc2TerminatedOperationsForwardMigration(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "store.sqlite3")
 	db := schemaTestWriter(t, path)
