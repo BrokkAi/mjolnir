@@ -508,6 +508,11 @@ func elicitationResponse(ctx context.Context, envelope core.RelayRequestEnvelope
 					body = core.RelayError(core.RelayErrorCodeInvalidState, refusal.Error(), false,
 						core.RelayErrorDetailElicitationNotPending{ElicitationID: ended.ElicitationID})
 				}
+				var changed core.TurnChanged
+				if errors.As(refusal, &changed) {
+					body = core.RelayError(core.RelayErrorCodeInvalidState, refusal.Error(), false,
+						core.RelayErrorDetailTurnChanged(changed))
+				}
 			default:
 				body = core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadElicitationResolved{
 					ElicitationID: request.ElicitationID,
