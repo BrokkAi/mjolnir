@@ -670,6 +670,20 @@ test('ordinary local transport recovery keeps its document guard through retry',
   }
 });
 
+test('a notification action refused by a stopped daemon is not sent to its replacement', async t => {
+  const { daemon, mj, connections } = await setup(t);
+  const next = await startFakeDaemon('222222');
+  t.after(() => next.close());
+  await mj.point(next);
+  await daemon.close();
+  const act = (notification: boolean) => forward(new Request('mj://app/api/v1/echo', { method: 'POST', body: 'mute' }), connections, fetch,
+    { current: () => true, notification });
+  assert.equal((await act(true)).status, 502);
+  assert.deepEqual(next.received, []);
+  assert.equal(connections.target()?.origin, next.origin);
+  assert.equal((await act(false)).status, 200);
+});
+
 test('remote notification action 401 keeps the ordinary signed-out response', async () => {
   const connections = new Connections({
     fetch: async () => new Response(null, { status: 204 }), probe: unprobed,

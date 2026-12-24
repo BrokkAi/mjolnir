@@ -81,6 +81,7 @@ export function isDaemonPath(pathname: string): boolean {
 
 interface ForwardScope {
   current(): boolean;
+  /** An alert's action was checked against one daemon's state, so it is never sent again: a replacement may answer. */
   notification?: boolean;
 }
 
@@ -152,7 +153,7 @@ export async function forward(request: Request, connections: Connections, fetchI
       // have applied this write. Only a refused connection proves it didn't.
       if (connections.activeIsLocal) {
         await recover();
-        if (!retry && (read || connectionRefused(error))) continue;
+        if (!retry && !scope.notification && (read || connectionRefused(error))) continue;
       }
       return failure(502, tf('Could not reach the daemon: %s', error instanceof Error ? error.message : String(error)));
     }
