@@ -746,18 +746,15 @@ func prepareReviewGate(
 			names = append(names, repository.name)
 		}
 	}
-	// Repositories can share a hooks directory. The first one installs the
-	// hook for all of them, so that two installs never meet there.
-	installer := func(index int) int {
-		return slices.IndexFunc(repositories, func(other reviewRepository) bool { return other.hooks == repositories[index].hooks })
-	}
 	budget, err = preparationStep(ctx, root, status, "review-gate", reads.workspaceTimeout)
 	if err != nil {
 		return nil, err
 	}
 	session := launch.SessionID
+	installs := new(workerreview.HookInstalls)
 	type outcome struct {
-		refused *l10n.Message
+		// install is nil when there is no directory to install the hook in.
+		install *workerreview.SharedHookInstall
 		failed  error
 	}
 	prepared, stuckAt, err := allAnswered(writeDirectories(ctx, &budget, names, func(ctx context.Context, index int) (outcome, error) {
@@ -771,13 +768,13 @@ func prepareReviewGate(
 			}
 			return outcome{failed: fmt.Errorf("record where the session starts in %s: %w", repository.root, err)}, nil
 		}
-		if repository.hooks == "" || installer(index) != index {
+		if repository.hooks == "" {
 			return outcome{}, nil
 		}
 		if ctx.Err() != nil {
 			return outcome{}, ctx.Err()
 		}
-		return outcome{refused: reviewGateRefusal(workerreview.InstallPrePushHook(repository.hooks))}, nil
+		return outcome{install: installs.Install(repository.hooks)}, nil
 	}))
 	if err != nil {
 		return nil, stalled(stuckAt, err)
@@ -789,8 +786,8 @@ func prepareReviewGate(
 			failures = append(failures, failed)
 		}
 		refused := repository.refused
-		if repository.hooks != "" {
-			refused = prepared[installer(index)].refused
+		if install := prepared[index].install; install != nil {
+			refused = reviewGateRefusal(install.Installed, install.Err)
 		}
 		if refused != nil {
 			notices = append(notices, l10n.Msg("Before-push review in %s: %s; the gate is not installed.", repository.name, *refused))

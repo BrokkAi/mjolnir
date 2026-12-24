@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
@@ -448,14 +449,52 @@ func PrePushHookDirectory(runner checkpoint.GitCommandRunner, root string) (dire
 	return directory, nil, nil
 }
 
-// InstallPrePushHook installs the gate in directory, a PrePushHookDirectory,
-// preserving an existing user hook. Only one install at a time may run in one
-// directory.
-func InstallPrePushHook(directory string) (HookInstall, error) {
-	hook := filepath.Join(directory, "pre-push")
+// HookInstalls installs the gate for repositories that are prepared at the same
+// time. Several of them can use one hooks directory, and two installs there
+// would take each other's hook for the user's. So the first one to ask
+// installs for all. The directory's identity decides, not its path, which can
+// be spelled in several ways on a file system that ignores case.
+type HookInstalls struct {
+	mu       sync.Mutex
+	installs []*SharedHookInstall
+}
+
+// SharedHookInstall is the install in one directory. Installed and Err are set
+// once every HookInstalls.Install call has returned.
+type SharedHookInstall struct {
+	directory os.FileInfo
+	Installed HookInstall
+	Err       error
+}
+
+// Install installs the gate in directory, a PrePushHookDirectory, unless
+// another call does.
+func (h *HookInstalls) Install(directory string) *SharedHookInstall {
 	if err := os.MkdirAll(directory, 0o777); err != nil {
-		return nil, fmt.Errorf("create %s: %w", directory, err)
+		return &SharedHookInstall{Err: fmt.Errorf("create %s: %w", directory, err)}
 	}
+	info, err := os.Stat(directory)
+	if err != nil {
+		return &SharedHookInstall{Err: err}
+	}
+	h.mu.Lock()
+	for _, install := range h.installs {
+		if os.SameFile(install.directory, info) {
+			h.mu.Unlock()
+			return install
+		}
+	}
+	install := &SharedHookInstall{directory: info}
+	h.installs = append(h.installs, install)
+	h.mu.Unlock()
+	install.Installed, install.Err = installPrePushHook(directory)
+	return install
+}
+
+// installPrePushHook installs the gate in directory, which exists, preserving
+// an existing user hook.
+func installPrePushHook(directory string) (HookInstall, error) {
+	hook := filepath.Join(directory, "pre-push")
 	backup := filepath.Join(directory, "pre-push.before-mj")
 	var outcome HookInstall
 	contents, err := os.ReadFile(hook)

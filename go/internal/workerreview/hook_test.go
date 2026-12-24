@@ -3,12 +3,14 @@
 package workerreview
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
@@ -70,11 +72,11 @@ func hookTestInstall(t *testing.T, root string) HookInstall {
 	if refused != nil {
 		return refused
 	}
-	installed, err := InstallPrePushHook(directory)
-	if err != nil {
-		t.Fatal(err)
+	install := new(HookInstalls).Install(directory)
+	if install.Err != nil {
+		t.Fatal(install.Err)
 	}
-	return installed
+	return install.Installed
 }
 
 func hookTestExists(path string) bool {
@@ -1552,5 +1554,37 @@ func TestWindowsGitPushUsesConfiguredDrivePathReceipt(t *testing.T) {
 	result := hookTestPush(t, root, true, "HEAD:refs/heads/feature")
 	if result.Status != 0 {
 		t.Fatalf("Git push rejected the capture receipt: %s", result.Stderr)
+	}
+}
+
+// Installs that run at the same time in one directory must keep the user's
+// hook, whatever path each of them was given (#2479).
+func TestInstallsAtOnceInOneDirectoryUnderSeveralPathsKeepTheUsersHook(t *testing.T) {
+	const users = "#!/bin/sh\nexit 0\n"
+	for range 50 {
+		root := t.TempDir()
+		hooks := filepath.Join(root, "hooks")
+		alias := hooks + string(filepath.Separator) + "."
+		hook := filepath.Join(hooks, "pre-push")
+		if err := errors.Join(os.Mkdir(hooks, 0o755), os.WriteFile(hook, []byte(users), 0o755)); err != nil {
+			t.Fatal(err)
+		}
+		installs := new(HookInstalls)
+		results := make([]*SharedHookInstall, 6)
+		var waiting sync.WaitGroup
+		for index := range results {
+			waiting.Go(func() { results[index] = installs.Install([]string{hooks, alias}[index%2]) })
+		}
+		waiting.Wait()
+		for _, result := range results {
+			if result.Err != nil || result.Installed != (HookInstallInstalled{}) {
+				t.Fatalf("installed = %#v, error = %v", result.Installed, result.Err)
+			}
+		}
+		installed, installedErr := os.ReadFile(hook)
+		kept, keptErr := os.ReadFile(filepath.Join(hooks, "pre-push.before-mj"))
+		if installedErr != nil || keptErr != nil || !strings.Contains(string(installed), marker) || string(kept) != users {
+			t.Fatalf("the user's hook was not kept: %v, %v", installedErr, keptErr)
+		}
 	}
 }

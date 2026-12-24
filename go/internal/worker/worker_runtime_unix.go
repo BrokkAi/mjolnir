@@ -3829,15 +3829,26 @@ func prepareHarnessPrivateWith(
 		if err != nil {
 			return nil, err
 		}
-		if _, err := RelayWriteResult(relay, func(guard *DurableRelay) (struct{}, error) {
-			for _, message := range notices {
-				if _, err := guard.RecordObservation(core.RelayWarningOf(message)); err != nil {
-					return struct{}{}, err
-				}
+		if len(notices) != 0 {
+			budget, err := preparationStep(ctx, root, status, "review-gate-notices", reads.workspaceTimeout)
+			if err != nil {
+				return nil, err
 			}
-			return struct{}{}, nil
-		}); err != nil {
-			return nil, err
+			if _, err := boundedBlockingPreparationStep(ctx, &budget, func(stepCtx context.Context) (struct{}, error) {
+				if stepCtx.Err() != nil {
+					return struct{}{}, stepCtx.Err()
+				}
+				return RelayWriteResult(relay, func(guard *DurableRelay) (struct{}, error) {
+					for _, message := range notices {
+						if _, err := guard.RecordObservation(core.RelayWarningOf(message)); err != nil {
+							return struct{}{}, err
+						}
+					}
+					return struct{}{}, nil
+				})
+			}); err != nil {
+				return nil, err
+			}
 		}
 	}
 
