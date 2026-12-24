@@ -89,7 +89,7 @@ func AntigravityUsageQuery(ctx context.Context, home string, environment map[str
 		program = found
 	}
 	source := core.HarnessAuthenticationMarker(core.HarnessKindAntigravity, home)
-	staged, err := os.MkdirTemp("", ".tmp")
+	staged, err := core.CreateSecretStaging()
 	if err != nil {
 		return nil, fmt.Errorf("stage Antigravity quota login: %w", err)
 	}

@@ -490,7 +490,7 @@ func PrepareManagedHarnessForUpgrade(executor core.CommandExecutor, locator *cor
 	stagingRoot := workerRoot + "/" + id
 	stagingBinary := stagingRoot + "/hel"
 	stagingConfig := stagingRoot + "/settings.json"
-	staging, err := os.MkdirTemp("", ".tmp")
+	staging, err := core.CreateSecretStaging()
 	if err != nil {
 		return fmt.Errorf("create managed harness upgrade staging: %w", rustIOError(err))
 	}
@@ -687,14 +687,9 @@ func prepareWindowsHarnessForUpgrade(executor core.CommandExecutor, locator *cor
 // container fallbacks without touching the live worker's executable, launch
 // config, control connection, or idle state.
 func prepareContainerHarnessForUpgrade(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, worker WorkerInstall, launch *core.WorkerLaunchConfig) error {
-	staging, err := os.MkdirTemp("", "harness-prepare-")
+	name, err := core.NewCommandID("harness-prepare")
 	if err != nil {
-		return rustIOError(err)
-	}
-	defer core.RemoveAllLeftover(staging, core.LeftoverSecret)
-	name, ok := pathFileName(staging)
-	if !ok {
-		return errors.New("harness staging directory has no name")
+		return err
 	}
 	workerRoot, err := core.WorkerRoot(locator, sessionID)
 	if err != nil {

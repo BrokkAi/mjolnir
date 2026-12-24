@@ -8,9 +8,9 @@ import (
 )
 
 // Leftover says what a temporary file or directory holds, which decides how
-// loudly a failure to remove it is reported. Nothing sweeps temporary files
-// later, so a failed cleanup leaves the path on disk until a person deletes
-// it.
+// loudly a failure to remove it is reported. Only the directories of
+// CreateSecretStaging are swept later; elsewhere a failed cleanup leaves the
+// path on disk until a person deletes it.
 type Leftover int
 
 const (
@@ -22,6 +22,18 @@ const (
 	// because a person has to delete it.
 	LeftoverSecret
 )
+
+// CreateSecretStaging creates a private directory for files that can carry
+// credentials while the daemon uses them. Only the daemon may call it: the
+// caller removes the directory with RemoveAllLeftover, and the next daemon of
+// this data directory removes what a daemon that died left behind.
+func CreateSecretStaging() (string, error) {
+	parent := CurrentDataLayout().StagingDir()
+	if err := CreateOwnerOnlyDirectory(parent); err != nil {
+		return "", err
+	}
+	return os.MkdirTemp(parent, "")
+}
 
 // RemoveLeftover removes a temporary file the caller no longer needs and
 // reports a failure; a path that is already gone is not a failure. It is for
