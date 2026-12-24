@@ -219,3 +219,11 @@ func attachmentTestFailure(message string) *AttachmentFailure {
 	failure := attachmentFailureError(message)
 	return &failure
 }
+
+// editEntry edits one entry in place, as a live update does.
+func editEntry(chat *ChatState, index int, edit func(entry *core.ChatEntry)) {
+	chat.entries.Update(func(entries []core.ChatEntry) []core.ChatEntry {
+		edit(&entries[index])
+		return entries
+	})
+}

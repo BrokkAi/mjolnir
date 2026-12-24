@@ -44,7 +44,7 @@ func TestRenameAsideWaitsForAnotherProgramToReleaseTheInstalledFile(t *testing.T
 
 	// The holder lets go once Windows has refused the first move.
 	refusals := 0
-	requireNoError(t, replaceInstalledFileRenameAside(staged, executable, func(from, to string) error {
+	aside, err := replaceInstalledFileRenameAside(staged, executable, func(from, to string) error {
 		err := os.Rename(from, to)
 		if errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
 			refusals++
@@ -53,13 +53,15 @@ func TestRenameAsideWaitsForAnotherProgramToReleaseTheInstalledFile(t *testing.T
 			}
 		}
 		return err
-	}))
+	})
+	requireNoError(t, err)
 	if refusals == 0 {
 		t.Fatal("Windows did not refuse to move a file that is held open")
 	}
 	requireFileText(t, executable, "new executable")
-	if got := directoryEntryCount(t, root); got != 1 {
-		t.Fatalf("directory entries = %d, want 1", got)
+	requireFileText(t, aside, "test executable")
+	if got := directoryEntryCount(t, root); got != 2 {
+		t.Fatalf("directory entries = %d, want 2", got)
 	}
 }
 
@@ -75,7 +77,7 @@ func TestRenameAsideKeepsTheInstalledFileInPlaceWhileTheStagedFileIsHeld(t *test
 	// The holder lets go at the start of the second attempt, once the old
 	// file is seen to be back.
 	asides := 0
-	requireNoError(t, replaceInstalledFileRenameAside(staged, executable, func(from, to string) error {
+	aside, err := replaceInstalledFileRenameAside(staged, executable, func(from, to string) error {
 		if from == executable {
 			asides++
 			requireFileText(t, executable, "test executable")
@@ -84,13 +86,15 @@ func TestRenameAsideKeepsTheInstalledFileInPlaceWhileTheStagedFileIsHeld(t *test
 			}
 		}
 		return os.Rename(from, to)
-	}))
+	})
+	requireNoError(t, err)
 	if asides < 2 {
 		t.Fatalf("the installed file was moved aside %d times, want a second attempt", asides)
 	}
 	requireFileText(t, executable, "new executable")
-	if got := directoryEntryCount(t, root); got != 1 {
-		t.Fatalf("directory entries = %d, want 1", got)
+	requireFileText(t, aside, "test executable")
+	if got := directoryEntryCount(t, root); got != 2 {
+		t.Fatalf("directory entries = %d, want 2", got)
 	}
 }
 
@@ -101,7 +105,7 @@ func TestRenameAsideStopsWhenTheOldFileCannotBePutBack(t *testing.T) {
 	requireNoError(t, os.WriteFile(staged, []byte("new executable"), 0o666))
 
 	promotions := 0
-	err := replaceInstalledFileRenameAside(staged, executable, func(from, to string) error {
+	_, err := replaceInstalledFileRenameAside(staged, executable, func(from, to string) error {
 		switch {
 		case from == staged:
 			promotions++
@@ -113,6 +117,30 @@ func TestRenameAsideStopsWhenTheOldFileCannotBePutBack(t *testing.T) {
 	})
 	if err == nil || promotions != 1 {
 		t.Fatalf("error = %v after %d promotions, want a failure after one", err, promotions)
+	}
+}
+
+// Hard-won: #2389: an update that failed part way left new workers beside the old mj.
+func TestReleaseUpgradeRestoresTheWorkerWhenTheControllerStaysHeld(t *testing.T) {
+	root := t.TempDir()
+	executable := fakeUpdateExecutable(t, filepath.Join(root, windowsBinName))
+	worker := fakeUpdateExecutable(t, filepath.Join(root, "mj-worker-x86_64-unknown-linux-musl"))
+	archive := releaseZip(t, []releaseEntry{
+		{"mj.exe", []byte("new controller")},
+		{"mj-worker-x86_64-unknown-linux-musl", []byte("new worker")},
+	})
+	lock := openWithoutSharing(t, executable)
+	release := sync.OnceValue(func() error { return windows.CloseHandle(lock) })
+	defer func() { _ = release() }()
+	if _, err := installReleaseArchive(t.Context(), executable, "release.zip", archive); !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+		t.Fatalf("error = %v, want a sharing violation", err)
+	}
+	requireNoError(t, release())
+	requireFileText(t, executable, "test executable")
+	requireFileText(t, worker, "test executable")
+	// The two binaries and the lock file.
+	if got := directoryEntryCount(t, root); got != 3 {
+		t.Fatalf("directory entries = %d, want 3", got)
 	}
 }
 
@@ -153,7 +181,7 @@ func TestZipReleaseReplacesARunningWindowsExecutable(t *testing.T) {
 		staged := filepath.Join(staging, windowsBinName)
 		lock := openWithoutSharing(t, staged)
 		defer windows.CloseHandle(lock)
-		err = replaceInstalledFile(staged, executable)
+		_, err = replaceInstalledFile(staged, executable, os.Rename)
 		if err == nil {
 			t.Fatal("a locked staged binary was promoted")
 		}

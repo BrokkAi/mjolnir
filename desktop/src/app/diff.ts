@@ -1,7 +1,7 @@
 // A unified diff, as `git diff` prints it, split into files, hunks and
 // numbered lines so the panel can show line numbers and fold files.
 
-export interface DiffLine {
+interface DiffLine {
   kind: 'context' | 'add' | 'del' | 'note';
   text: string;
   oldLine: number | null;
@@ -20,6 +20,7 @@ export interface DiffFile {
   status: 'modified' | 'added' | 'deleted' | 'renamed' | 'binary';
   additions: number;
   deletions: number;
+  modes: string[];
   hunks: DiffHunk[];
 }
 
@@ -80,7 +81,7 @@ export function parseUnifiedDiff(text: string): DiffFile[] {
   let newLine = 0;
 
   const begin = (path: string): DiffFile => {
-    const next: DiffFile = { path, oldPath: null, status: 'modified', additions: 0, deletions: 0, hunks: [] };
+    const next: DiffFile = { path, oldPath: null, status: 'modified', additions: 0, deletions: 0, modes: [], hunks: [] };
     files.push(next);
     hunk = null;
     return next;
@@ -113,12 +114,10 @@ export function parseUnifiedDiff(text: string): DiffFile[] {
         file.path = unquote(line.slice('rename to '.length));
         continue;
       }
-      if (file && line.startsWith('new file mode')) {
-        file.status = 'added';
-        continue;
-      }
-      if (file && line.startsWith('deleted file mode')) {
-        file.status = 'deleted';
+      if (file && /^(old|new|new file|deleted file) mode /.test(line)) {
+        file.modes.push(line);
+        if (line.startsWith('new file ')) file.status = 'added';
+        if (line.startsWith('deleted file ')) file.status = 'deleted';
         continue;
       }
       if (file && (line.startsWith('Binary files ') || line.startsWith('GIT binary patch'))) {

@@ -175,7 +175,6 @@ func TestFetchAllowsTheSessionTempDirWhenTheProcessTempDirDiffers(t *testing.T) 
 			path:  path,
 			roots: nil,
 			temp:  true,
-			list:  false,
 		}}}, nil)
 		switch {
 		case mode == "allow" && err == nil:
