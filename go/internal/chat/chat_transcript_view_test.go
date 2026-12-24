@@ -1085,8 +1085,17 @@ func TestGrabbingScrollbarThumbDoesNotJumpAndPreservesGrabOffset(t *testing.T) {
 	}
 	grabRow := geometry.Thumb.Max.Y - 1
 	scrollbarMouse(chat, tea.MouseClickMsg{}, geometry.Track.Min.X, grabRow)
-	if !anchorIsBottom(chat.anchor) {
-		t.Fatalf("anchor %#v", chat.anchor)
+	// The bottom of the scrollbar follows new output, held or not.
+	chat.entries = append(chat.entries, core.ChatEntryPlain(2, core.ChatRoleAgent, "new output"))
+	chat.invalidateRenderCache()
+	if rows := drawnTranscript(chat, 60, 24); !shows(rows, "new output") {
+		t.Fatalf("%#v", rows)
+	}
+	if !anchorIsBottom(chat.anchor) || !chat.TranscriptScrollbarDragging() {
+		t.Fatalf("anchor %#v, dragging %v", chat.anchor, chat.TranscriptScrollbarDragging())
+	}
+	if got := transcriptScrollbarGeometry(t, chat); got != geometry {
+		t.Fatalf("the thumb moved: %+v, was %+v", got, geometry)
 	}
 	scrollbarMouse(chat, tea.MouseMotionMsg{}, geometry.Track.Min.X, grabRow-1)
 	if _, ok := chat.anchor.(TranscriptAnchorRow); !ok {
@@ -1196,6 +1205,15 @@ func TestAHeldScrollbarThumbMovesOnlyWithThePointer(t *testing.T) {
 		}},
 		{"messages below the view go", func(chat *ChatState, _ *core.MaterializedSession) {
 			apply(chat, slices.Delete(slices.Clone(items), 560, 590))
+		}},
+		{"older history arrives, the thumb moves, and messages above the view go", func(chat *ChatState, session *core.MaterializedSession) {
+			pending := pendingPrefixOf(session, chat.unconvertedPrefix)
+			if !chat.spliceTranscriptPrefix(client.MaterializedPrefixEntries(pending.items, pending.frontier)) {
+				t.Fatal("the prefix was refused")
+			}
+			geometry := transcriptScrollbarGeometry(t, chat)
+			scrollbarMouse(chat, tea.MouseMotionMsg{}, geometry.Track.Min.X, geometry.Track.Min.Y)
+			apply(chat, slices.Delete(slices.Clone(items), 350, 440))
 		}},
 	} {
 		// A motion can reach the chat before the update is drawn.

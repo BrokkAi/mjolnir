@@ -1335,13 +1335,26 @@ func (s *ChatState) setTranscriptScrollbarTarget(targetScroll int) {
 // entry's current index and the element's, which is len(estimates) when there
 // is none. The transcript may have changed since the estimates were made.
 func (s *ChatState) scrollbarEntryFrom(from int) (entry int, found int) {
+	estimates := s.transcriptScrollbar.estimates
+	if from >= len(estimates) {
+		return 0, len(estimates)
+	}
 	s.prepareEntryRows()
+	for index := range s.entries {
+		if scrollbarIdentityOf(&s.entries[index]) == estimates[from].identity {
+			if s.entryRows(index) > 0 {
+				return index, from
+			}
+			break
+		}
+	}
+	// That entry is gone or hidden. Many after it may be too, so index the
+	// transcript instead of searching it for each.
 	current := make(map[scrollbarEntryIdentity]int, len(s.entries))
 	for index := range s.entries {
 		current[scrollbarIdentityOf(&s.entries[index])] = index
 	}
-	estimates := s.transcriptScrollbar.estimates
-	for found = from; found < len(estimates); found++ {
+	for found = from + 1; found < len(estimates); found++ {
 		index, ok := current[estimates[found].identity]
 		if ok && estimates[found].rows > 0 && s.entryRows(index) > 0 {
 			return index, found
