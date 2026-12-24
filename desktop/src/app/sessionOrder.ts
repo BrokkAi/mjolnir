@@ -2,7 +2,7 @@
 // by created_at, with an unreadable timestamp last and the session id as a
 // deterministic tiebreak.
 
-export interface CreationOrdered {
+interface CreationOrdered {
   id: string;
   created_at: string;
 }

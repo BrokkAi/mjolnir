@@ -151,7 +151,7 @@ func (c *dashboardContext) drainFeeds() bool {
 		c.startupPrompts.observeMove(origin.SessionID, origin.OperationID, origin.Terminal)
 	}
 	c.reconcileComposerOwnership()
-	c.startupPrompts.flushHeld(&c.controller.State, c.dashboardIoTx, c.criticalOperations)
+	heldRefused := c.startupPrompts.flushHeld(&c.controller.State, c.dashboardIoTx, c.criticalOperations, c.dashboard, c.chats)
 	composerCompleted := c.collectPreparedStartupPrompts()
 	refusedRestored := c.startupPrompts.retryRefused(c.dashboard, c.chats)
 	c.startupPrompts.poll(c.dashboardIoTx)
@@ -162,6 +162,7 @@ func (c *dashboardContext) drainFeeds() bool {
 	delivered := []bool{
 		pendingCompleted,
 		composerCompleted,
+		heldRefused,
 		refusedRestored,
 		c.quota.TakeDelivered(),
 		c.profileCapabilities.TakeDelivered(),

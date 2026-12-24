@@ -176,7 +176,7 @@ func setConfig(ctx context.Context, state *serverState, r *http.Request) (*Respo
 	if err != nil {
 		return nil, ApiFailureFromError(ctx, err)
 	}
-	session := ApiSessionFromViewer(record)
+	session := ApiSessionFromViewer(record, requestLocalizer(ctx))
 	// The snapshot has not caught up with the change that just succeeded, so
 	// the answer reports what the session itself holds.
 	harness, err := core.ParseHarnessKind(session.HarnessKind)

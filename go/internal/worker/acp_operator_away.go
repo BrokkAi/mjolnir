@@ -177,16 +177,16 @@ func (o *OperatorAway) keepFixtureQuestionLive(question core.ElicitationRequest)
 
 // liveQuestions are the forms still waiting on a live bridge and responder,
 // by id.
-func (o *OperatorAway) liveQuestions() map[string]core.ElicitationRequest {
+func (o *OperatorAway) liveQuestions() map[string]PendingElicitation {
 	// Recovery calls this with the relay held: Relay -> OperatorAway is the
 	// lock order. This owner never takes the relay lock while held;
 	// answering only wakes a responder, whose FIFO work runs afterwards.
 	state := o.lockState()
 	defer o.mu.Unlock()
-	questions := map[string]core.ElicitationRequest{}
+	questions := map[string]PendingElicitation{}
 	for _, entry := range state.pending {
 		if entry.responder.isAlive() {
-			questions[entry.question.ID] = entry.question
+			questions[entry.question.ID] = *entry
 		}
 	}
 	return questions
@@ -261,7 +261,7 @@ func (p PendingElicitations) close() {
 	b.turn.close()
 }
 
-func (p PendingElicitations) registerCommandLoop(request core.ElicitationRequest) *CommandLoopQuestion {
+func (p PendingElicitations) registerCommandLoop(request core.ElicitationRequest, words *core.ElicitationWords) *CommandLoopQuestion {
 	lifetime := &commandLoopLifetime{}
 	state := p.bridge.owner.lockState()
 	defer p.bridge.owner.mu.Unlock()
@@ -269,6 +269,7 @@ func (p PendingElicitations) registerCommandLoop(request core.ElicitationRequest
 		state.pending = append(state.pending, &PendingElicitation{
 			bridge:    p.bridge,
 			question:  request,
+			words:     words,
 			responder: PendingResponderCommandLoop{lifetime: lifetime},
 		})
 	}
@@ -519,8 +520,10 @@ func (p PendingElicitations) resolve(id string, response core.ElicitationRespons
 type PendingElicitation struct {
 	bridge *PendingBridge
 	// turn is the turn an approval belongs to; nil for a question.
-	turn      *approvalTurn
-	question  core.ElicitationRequest
+	turn     *approvalTurn
+	question core.ElicitationRequest
+	// words is the question's texts in pieces, when Mjolnir asks it itself.
+	words     *core.ElicitationWords
 	responder PendingResponder
 }
 

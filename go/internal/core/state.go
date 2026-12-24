@@ -635,6 +635,17 @@ type MaterializedSession struct {
 	LastCommandResult *CommandResult           `json:"last_command_result,omitempty"`
 }
 
+// QuestionsIn is the session with its pending questions in the localizer's
+// language; the session itself when none was asked in pieces.
+func (s *MaterializedSession) QuestionsIn(localizer l10n.Localizer) *MaterializedSession {
+	if s == nil || !slices.ContainsFunc(s.PendingElicitations, func(request ElicitationRequest) bool { return request.Words != nil }) {
+		return s
+	}
+	worded := *s
+	worded.PendingElicitations = ElicitationsIn(s.PendingElicitations, localizer)
+	return &worded
+}
+
 // MarshalJSON keeps serde's field order while omitting an empty configuration.
 func (s MaterializedSession) MarshalJSON() ([]byte, error) {
 	type mirror struct {

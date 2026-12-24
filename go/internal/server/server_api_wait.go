@@ -357,7 +357,7 @@ func waitForTurn(ctx context.Context, state *serverState, sessionID string, requ
 				failure = err
 			} else {
 				answered = true
-				result = timeoutResponse(session, &observation, &request, timeout, relay)
+				result = timeoutResponse(requestLocalizer(ctx), session, &observation, &request, timeout, relay)
 			}
 		// A wait is a read. When an upgrade handoff ends it, the answer
 		// tells the client to ask the next daemon, which waits on.
@@ -425,7 +425,7 @@ func reminderGraceEnd(observation *sessionruntime.WaitObservation, report *core.
 	return &end
 }
 
-func timeoutResponse(session *ViewerSession, observation *sessionruntime.WaitObservation, request *sessionruntime.WaitRequest, timeout uint64, relay *RelayHealth) WaitResponse {
+func timeoutResponse(localizer l10n.Localizer, session *ViewerSession, observation *sessionruntime.WaitObservation, request *sessionruntime.WaitRequest, timeout uint64, relay *RelayHealth) WaitResponse {
 	// A caller that times out has to decide what to do next, and the one
 	// fact that bears on it is whether the harness is still saying
 	// anything. Mjolnir will not end the turn for silence on its own, so
@@ -443,7 +443,7 @@ func timeoutResponse(session *ViewerSession, observation *sessionruntime.WaitObs
 	}
 	return WaitResponse{
 		Diagnostic:             nil,
-		PendingElicitations:    slices.Clone(session.PendingElicitations),
+		PendingElicitations:    slices.Clone(core.ElicitationsIn(session.PendingElicitations, localizer)),
 		Usage:                  nil,
 		Outcome:                sessionruntime.WaitOutcomeTimeout,
 		StopReason:             nil,
@@ -461,7 +461,7 @@ func timeoutResponse(session *ViewerSession, observation *sessionruntime.WaitObs
 		RetryAssessmentPending: observation.RetryAssessmentPending,
 		QuotaRecovery:          cloneOption(observation.QuotaRecovery),
 		Relay:                  cloneOption(relay),
-		Session:                ApiSessionFromViewer(session),
+		Session:                ApiSessionFromViewer(session, localizer),
 	}
 }
 
@@ -612,7 +612,7 @@ func finishWait(
 	relay *RelayHealth,
 ) (WaitResponse, error) {
 	localizer := requestLocalizer(ctx)
-	session := ApiSessionFromViewer(viewerSession)
+	session := ApiSessionFromViewer(viewerSession, localizer)
 	session.Assessment = cloneOption(observation.Assessment)
 	activity := observation.Activity
 	session.ActivityState = &activity
@@ -705,7 +705,7 @@ func finishWait(
 		response.Usage = cloneOption(decidedTurn.Usage)
 	}
 	if decision.Outcome == sessionruntime.WaitOutcomeInputRequired {
-		response.PendingElicitations = slices.Clone(observation.PendingElicitations)
+		response.PendingElicitations = slices.Clone(core.ElicitationsIn(observation.PendingElicitations, localizer))
 		if response.PendingElicitations == nil {
 			response.PendingElicitations = []core.ElicitationRequest{}
 		}
