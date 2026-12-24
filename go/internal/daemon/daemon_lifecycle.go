@@ -1294,10 +1294,6 @@ func (t *lifecycleTask) run() {
 		}
 		return struct{}{}
 	})
-	if failure, failed := lifecycleFailureOfResult(result); failed && (cancelled || cancelledForFailure || stopped) {
-		// What stopped the work decides how it ended, not the read it cut short.
-		failure.localStore = false
-	}
 	if err := state.ReloadController(ctx); err != nil {
 		reloadError := fmt.Sprintf("reload daemon state after lifecycle operation for %s: %s", sessionID, errorChainText(err))
 		slog.Error("could not reload the controller after a lifecycle operation", "session_id", sessionID, "reference", t.operationReference, "error", reloadError)
@@ -1337,15 +1333,18 @@ func (t *lifecycleTask) run() {
 	})
 	// Input can be waiting on a wake without a receipt, so the conversation
 	// hears of every failed one, except when the daemon's store stopped it
-	// before its start was saved. Whoever asked for it is then still waiting:
+	// before its start was saved. A refusal or a cancellation decides instead
+	// when there is one. Whoever asked for such a wake is still waiting:
 	// queued input and mail try again and report that themselves, and anyone
 	// else gets the error.
 	unsavedWake := false
-	if kind == lifecycleKindUnpark {
-		failure, failed := lifecycleFailureOfResult(outcome)
-		unsavedWake = failed && failure.localStore && !lifecycleWasAccepted
-		lifecycleWasAccepted = true
+	if failure, failed := lifecycleFailureOfResult(outcome); failed {
+		unsavedWake = failure.localStore && kind == lifecycleKindUnpark && !lifecycleWasAccepted &&
+			failure.refusal == nil && !cancelled && !cancelledForFailure && !stopped
+		// Every reader of the result gets this decision, not only this report.
+		failure.localStore = unsavedWake
 	}
+	lifecycleWasAccepted = lifecycleWasAccepted || kind == lifecycleKindUnpark
 	if failed && !handedOff && lifecycleWasAccepted {
 		switch kind {
 		case lifecycleKindSuspend, lifecycleKindRestart, lifecycleKindUpgradeContainer:

@@ -940,13 +940,16 @@ func TestAStoreFailureIsReportedOnceTheWakeIsAccepted(t *testing.T) {
 	configureTopLevel(t, core.HarnessKindCodex)
 	logs := startupRetryLogs(t)
 	state := testRuntimeStateLoadingTheStore(t)
+	unreadable := &store.LocalFailure{Cause: errors.New("disk I/O error")}
 	for _, wake := range []struct {
 		name     string
 		accepted bool
+		failure  error
 		reports  int
 	}{
-		{"waiting", false, 0},
-		{"accepted", true, 1},
+		{"waiting", false, unreadable, 0},
+		{"accepted", true, unreadable, 1},
+		{"refused", false, errors.Join(core.RefusalPrecondition("the container is gone"), unreadable), 1},
 	} {
 		t.Run(wake.name, func(t *testing.T) {
 			record := saveTopLevel(t, wake.name, core.SessionStateParked)
@@ -969,17 +972,17 @@ func TestAStoreFailureIsReportedOnceTheWakeIsAccepted(t *testing.T) {
 				resumed.acceptance.Close()
 				resumed.result.Close()
 			}
-			finish(&store.LocalFailure{Cause: errors.New("disk I/O error")})
-			if _, err := startupTestWaitResult(t, watch, parkTestTimeout); !store.IsLocalFailure(err) {
-				t.Fatalf("the wake ended with %v, want the store failure", err)
+			finish(wake.failure)
+			if _, err := startupTestWaitResult(t, watch, parkTestTimeout); err == nil || store.IsLocalFailure(err) != (wake.reports == 0) {
+				t.Fatalf("the wake ended with %v", err)
 			}
 			if !wake.accepted {
 				if _, err := resumed.accepted(t.Context()); err == nil || !strings.Contains(err.Error(), "disk I/O error") {
 					t.Errorf("the waiting Resume got %v, want the store failure", err)
 				}
 			}
-			if err := waitForResult(t, queued, "queued input"); !store.IsLocalFailure(err) {
-				t.Errorf("queued input got %v, want the store failure", err)
+			if err := waitForResult(t, queued, "queued input"); err == nil || store.IsLocalFailure(err) != (wake.reports == 0) {
+				t.Errorf("queued input got %v", err)
 			}
 			notices, err := store.LoadSessionNotices(record.ID)
 			if err != nil {

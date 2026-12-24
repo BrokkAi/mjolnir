@@ -180,7 +180,8 @@ func TestAnUnreadableStoreDoesNotRefuseStartupSteps(t *testing.T) {
 				t.Fatal("the worker was reached")
 			}
 			repair()
-			startupTestWaitUntil(t, 30*time.Second, "the worker to have the step", func() bool { return workerHas(step.commandID) })
+			// The actor can wait up to 30 seconds before it connects again.
+			startupTestWaitUntil(t, 2*time.Minute, "the worker to have the step", func() bool { return workerHas(step.commandID) })
 			// The stand-in never answers a setting, so only a prompt ends.
 			if _, prompt := step.step.(store.StartupStepApiPrompt); prompt {
 				startupTestWaitUntil(t, 10*time.Second, "the prompt to finish", func() bool { return startupStorePhase(t, step.commandID) == "done" })
