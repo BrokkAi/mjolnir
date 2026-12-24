@@ -13127,7 +13127,8 @@
     },
     "PgUp/PgDn scroll": {
       "in": [
-        "internal/chat/chat_elicitation.go"
+        "internal/chat/chat_elicitation.go",
+        "internal/tui/dialogs_render.go"
       ]
     },
     "PgUp/PgDn scroll the full details. Esc dismisses.": {
