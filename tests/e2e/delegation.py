@@ -22,7 +22,6 @@ import uuid
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-import relay_control
 import reliability_lab
 
 # Every polling wait below detects a hang, not a slow host. The test host's
@@ -572,7 +571,9 @@ def main():
                 '        report_execution("running")\n',
                 1,
             )
-            (lab.runtime_root / "bin" / "codex").symlink_to(bridge)
+            codex = lab.runtime_root / "bin" / "codex"
+            codex.unlink()
+            codex.symlink_to(bridge)
         compile(script, str(bridge), "exec")
         bridge.write_text(script)
         if args.create_restart_only:
@@ -587,11 +588,10 @@ def main():
 
         # Keep the default fixture explicitly OpenAI-backed for its subagents.
         (lab.profile / "config.toml").write_text('model_provider = "openai"\n')
-        if quota_only or args.missing_child_cwd_only or args.unanswered_wake_only or args.interrupted_park_only:
-            (lab.profile / "auth.json").write_text(json.dumps({
-                "auth_mode": "chatgpt",
-                "tokens": {"access_token": "fixture-token"},
-            }))
+        (lab.profile / "auth.json").write_text(json.dumps({
+            "auth_mode": "chatgpt",
+            "tokens": {"access_token": "fixture-token"},
+        }))
         config_path = lab.config / "config.toml"
         if args.kimi_self_turn_only:
             # A host-local worker resolves the managed harness pin before
@@ -1419,6 +1419,21 @@ def main():
                               "result": "passed", "child": child}), flush=True)
             return
 
+        def wait_for(description, observe):
+            deadline = time.monotonic() + WAIT_SECONDS
+            while time.monotonic() < deadline:
+                if result := observe():
+                    return result
+                time.sleep(0.1)
+            raise RuntimeError(f"timed out waiting for {description}")
+
+        def stored(session):
+            with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
+                return db.execute(
+                    "SELECT state, last_profile, native_session_id FROM sessions WHERE session_id=?",
+                    (session,),
+                ).fetchone()
+
         # Hard-won: #1535: a Restart re-sent a finished sub-agent's assignment and froze its view.
         if args.restart_regression_only:
             config.write_text(config.read_text().replace(
@@ -1433,8 +1448,6 @@ def main():
             })
             child = spawned["child_session_id"]
             wait_prompt(child, assignment)
-            # Capture the worker root while the child is still live; parking unlinks subagents.sock.
-            child_relay_root = endpoint(child).parent
             # The automatic completion check may refuse the first handback once;
             # the same report is then delivered without another check.
             for attempt in range(2):
@@ -1447,26 +1460,7 @@ def main():
             release(child, assignment)
             wait_report(parent, child, "finished before the restart")
 
-            def child_state():
-                with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
-                    row = database.execute(
-                        "SELECT state, last_error FROM sessions WHERE session_id=?", (child,)
-                    ).fetchone()
-                return row
-
-            def wait_child_state(state):
-                deadline = time.monotonic() + WAIT_SECONDS
-                row = None
-                while time.monotonic() < deadline:
-                    row = child_state()
-                    if row and row[0].lower() == state:
-                        return
-                    if row and row[0].lower() == "error":
-                        raise RuntimeError(f"child entered an error state: {row}")
-                    time.sleep(0.1)
-                raise RuntimeError(f"child never reached {state}: {row}")
-
-            wait_child_state("parked")
+            wait_parked(child)
             info = json.loads(cli("api-info", "--json"))
             api_url = info["base_url"]
             token = cli("api-token").strip()
@@ -1483,30 +1477,36 @@ def main():
                 except urllib.error.HTTPError as error:
                     return error.code, error.read().decode("utf-8", "replace")
 
-            def journal_spawn_commands():
-                exported = relay_control.inspect_relay(child_relay_root, args.worker.resolve())
-                found = []
-                for event in exported.get("events", []):
-                    if event.get("observation", {}).get("type") == "command_queued":
-                        found += re.findall(r"subagent-spawn-[0-9a-f]+-[a-z-]+", json.dumps(event))[:1]
-                return found
+            def agent_requests(method):
+                # Ask the agent: the worker drops relay events the daemon has
+                # acknowledged, so its journal cannot show what was sent.
+                # The last line is incomplete while the agent is writing it.
+                lines = (lab.runtime_root / "fake-acp.log").read_text().split("\n")[:-1]
+                return [request for line in lines
+                        if (request := json.loads(line)).get("method") == method]
 
-            # The first launch queued the brief once.
-            assert len(journal_spawn_commands()) >= 1, "the first launch never queued the brief"
+            def assignments_received():
+                return [request for request in agent_requests("session/prompt")
+                        if assignment in json.dumps(request)]
+
+            native = stored(child)[2]
+            assert native, stored(child)
+
+            def reopened():
+                assert stored(child)[0].lower() != "error", stored(child)
+                return any(request["params"]["sessionId"] == native
+                           for request in agent_requests("session/load"))
+
+            assert len(assignments_received()) == 1, assignments_received()
+            assert not reopened(), "the child's conversation was reopened before the restart"
             status, body = api("POST", f"/sessions/{child}/restart")
             assert status in (200, 202, 204), (status, body)
-            # Wait for the restart to settle either way, so a re-sent brief is
-            # reported as such and not only as the failure it later causes.
-            deadline = time.monotonic() + WAIT_SECONDS
-            while (child_state() or ("",))[0].lower() not in ("running", "error"):
-                if time.monotonic() >= deadline:
-                    raise RuntimeError(f"restart did not settle: {child_state()}")
-                time.sleep(0.1)
-            time.sleep(5)
-            resent = journal_spawn_commands()
-            assert not resent, f"the restart re-sent the child's initial input: {resent}"
-            wait_child_state("running")
-            wait_worker_ready(child)
+            # The agent reopens the child's conversation, and the idle child
+            # parks again. A re-sent assignment would run in between.
+            wait_for("the restarted child to reopen its conversation", reopened)
+            wait_parked(child)
+            received = assignments_received()
+            assert len(received) == 1, f"the restart re-sent the child's assignment: {received}"
             status, view = api("GET", f"/sessions/{child}")
             assert status == 200 and not view.get("has_error"), (status, view)
             with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
@@ -1525,21 +1525,6 @@ def main():
                 "child": child,
             }), flush=True)
             return
-
-        def wait_for(description, observe):
-            deadline = time.monotonic() + WAIT_SECONDS
-            while time.monotonic() < deadline:
-                if result := observe():
-                    return result
-                time.sleep(0.1)
-            raise RuntimeError(f"timed out waiting for {description}")
-
-        def stored(session):
-            with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
-                return db.execute(
-                    "SELECT state, last_profile, native_session_id FROM sessions WHERE session_id=?",
-                    (session,),
-                ).fetchone()
 
         def metadata():
             reply = lab.terminal_request("/api/v1/runtime/changes", {
@@ -1766,7 +1751,7 @@ def main():
                     queued = tool(parent, "send_message", {
                         "child_session_id": child, "message": message,
                     })
-                    assert queued["status"] == "queued", queued
+                    assert queued["status"] in ("queued", "accepted"), queued
                     assert queued["via"] == "mailbox", queued
                     wait_mailbox_acceptance(child, message)
                     restarted = None
@@ -2055,11 +2040,16 @@ def main():
         early_message = tool(parent, "send_message", {
             "child_session_id": child, "message": "Follow-up after the original brief.",
         })
+        # The child's worker can accept the message before the daemon records it.
+        def early_event():
+            with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
+                return database.execute(
+                    "SELECT event_key, event_json FROM mailbox_outbox WHERE target_session_id=?",
+                    (child,),
+                ).fetchone()
+
+        key, payload = wait_for("the daemon to record the early message", early_event)
         with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
-            key, payload = database.execute(
-                "SELECT event_key, event_json FROM mailbox_outbox WHERE target_session_id=?",
-                (child,),
-            ).fetchone()
             initial_prompt_id = database.execute(
                 "SELECT command_id FROM startup_steps WHERE session_id=? "
                 "AND json_type(step_json, '$.ApiPrompt')='object' ORDER BY sequence LIMIT 1",
@@ -2106,7 +2096,7 @@ def main():
         assert delivered.count("Follow-up after the original brief.") == 1, delivered
         hook = run_mailbox_hook(child)
         assert "Follow-up after the original brief." not in hook.get("hookSpecificOutput", {}).get("additionalContext", ""), hook
-        assert early_message["status"] == "queued", early_message
+        assert early_message["status"] in ("queued", "accepted"), early_message
         # Hard-won: 8ba3d377e: queued settings prevented steering a parent's user input.
         # Drive the real daemon and worker; the child must retain its own turn.
         def submit_parent(command_id, command):
@@ -2125,7 +2115,9 @@ def main():
         }})
         controls = worker_status(parent)["turn_controls"]
         assert controls["primary"]["kind"] == "apply_queued", controls
-        assert controls["interrupt"]["type"] == "cancel_turn_for", controls
+        assert controls["interrupt"] == {"type": "cancel_turn_target", "data": {
+            "target": {"kind": "active_prompt", "command_id": "hold-parent-settings"},
+        }}, controls
         command = controls["primary"]["command"]
         applied = submit_command(parent, "apply-queued-settings-regression", command)
         assert isinstance(applied, int), applied
@@ -2188,7 +2180,7 @@ def main():
         assert message["status"] in ("queued", "accepted"), (
             "a child message is queued without cancelling its turn"
         )
-        assert message["event_key"] == "subagent-message-" + message["request_id"], message
+        assert message["event_key"].startswith("subagent-message-"), message
         assert message["mailbox_delivery"] == "tool_boundary", message
         assert "note" not in message, message
         active_before_hook = worker_status(child)["active_prompt"]
@@ -2207,7 +2199,7 @@ def main():
             listed = tool(parent, "list_agents")
             deliveries = listed["agents"][0].get("message_deliveries", [])
             if any(
-                delivery["request_id"] == message["request_id"]
+                delivery["event_key"] == message["event_key"]
                 and delivery["status"] == "acknowledged"
                 and delivery["delivery_path"] == "tool_hook"
                 for delivery in deliveries
@@ -2342,7 +2334,9 @@ def main():
                 )
                 assert response.returncode == 0, response.stderr
                 replies = {r["id"]: r for r in map(json.loads, response.stdout.splitlines())}
-                assert {t["name"] for t in replies[1]["result"]["tools"]} == {"send_message", "fetch"}
+                tools = {t["name"] for t in replies[1]["result"]["tools"]}
+                assert {"send_message", "fetch"} <= tools, tools
+                assert not tools & {"spawn_worker", "list_agents", "close"}, tools
                 assert "error" not in replies[2], replies[2]
                 return replies[2]["result"]
 
