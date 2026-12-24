@@ -489,3 +489,21 @@ func TestALinkReplacesATrackedDirectoryInALiveCapture(t *testing.T) {
 		}
 	}
 }
+
+// Git reports the files of a directory that a link replaced as deleted. What
+// stands behind the link is not in the checkout, so a suspend leaves it alone.
+func TestARepositoryBehindALinkNeedsNoConsent(t *testing.T) {
+	t.Parallel()
+	r := newSnapRepo(t)
+	removedTestFile(t, filepath.Join(r.checkout, "foo/bar"), "bar\n")
+	snapGit(r.checkout, "add", ".")
+	snapGit(r.checkout, "commit", "-m", "foo")
+	outside := filepath.Join(r.temp, "outside")
+	snapMustDo(os.MkdirAll(filepath.Join(outside, "bar"), 0o777))
+	snapGit(filepath.Join(outside, "bar"), "init")
+	removedTestLink(t, outside, filepath.Join(r.checkout, "foo"))
+	inventory := snapMust(WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged()))
+	if len(inventory.Untracked) != 1 || inventory.Untracked[0].Path != "foo" || len(inventory.NestedRepositories) != 0 {
+		t.Fatalf("untracked %+v, nested %+v; want only the link", inventory.Untracked, inventory.NestedRepositories)
+	}
+}

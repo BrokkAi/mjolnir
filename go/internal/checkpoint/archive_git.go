@@ -3614,12 +3614,19 @@ func repositoriesInPlaceOfFiles(runner GitCommandRunner, checkout string) ([]str
 		}
 		seen[path] = true
 		directory := gitJoin(checkout, path)
-		metadata, err := os.Lstat(directory)
-		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-			continue
+		metadata, err := worktreeEntry(checkout, path)
+		if errors.Is(err, errThroughJunction) {
+			// Git looks through a junction, so what is behind it counts.
+			metadata, err = os.Lstat(directory)
+			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+				continue
+			}
 		}
 		if err != nil {
-			return nil, fmt.Errorf("inspect %s: %w", directory, err)
+			return nil, fmt.Errorf("look for a repository in place of a tracked file: %w", err)
+		}
+		if metadata == nil {
+			continue
 		}
 		// Git cannot list what is in a directory that cannot be read either, so
 		// it needs the same consent.
@@ -4360,6 +4367,10 @@ func removeWorktreeFile(root string, relative string) error {
 	return nil
 }
 
+// errThroughJunction is worktreeEntry's refusal of a path below a Windows
+// junction.
+var errThroughJunction = errors.New("traverses a junction")
+
 // worktreeEntry describes what the checkout at root has at relative, or is nil
 // when it has nothing there. Git finds nothing below a file or a symbolic
 // link, wherever the link leads. No path below one is looked up, because
@@ -4383,7 +4394,7 @@ func worktreeEntry(root string, relative string) (fs.FileInfo, error) {
 			return metadata, nil
 		case metadata.IsDir():
 		case core.ModeIsLink(metadata.Mode()) && metadata.Mode()&fs.ModeSymlink == 0:
-			return nil, fmt.Errorf("path '%s' traverses a junction", relative)
+			return nil, fmt.Errorf("path '%s' %w", relative, errThroughJunction)
 		default:
 			return nil, nil
 		}
