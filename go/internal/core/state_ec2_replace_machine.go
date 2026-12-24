@@ -338,11 +338,11 @@ const (
 type Ec2FenceMemberInput struct{ Contested, BusyLease, Reclaimed, HasTarget, Reviewer, ParkedSubagent, Borrowed, HasRecoveryCopy, AutoResumeEligible bool }
 
 // Ec2AutoResumeEligible is whether a session, as it was before its EC2 host
-// was fenced, may resume on the replacement by itself. A parked top-level
-// session follows the rule of a running one; a parked sub-agent is retired.
-func Ec2AutoResumeEligible(session *SessionRecord, isSubagent bool) bool {
+// was fenced, may resume automatically once fencing establishes that it
+// owns its environment and is not a reviewer.
+func Ec2AutoResumeEligible(session *SessionRecord) bool {
 	open := session.State == SessionStateRunning || session.State == SessionStateDisconnected ||
-		(session.State == SessionStateParked && !isSubagent)
+		session.State == SessionStateParked
 	return open && session.PublishedMirrorAtMs != nil && len(session.AdditionalMounts) == 0
 }
 
@@ -360,10 +360,10 @@ func Ec2FenceMemberDecision(i Ec2FenceMemberInput) Ec2FenceDecision {
 	if i.Reviewer {
 		return Ec2FenceRetireToLostReviewer
 	}
-	if i.ParkedSubagent {
-		return Ec2FenceRetireToLostParkedSuppressed
-	}
 	if i.Borrowed || !i.HasRecoveryCopy {
+		if i.ParkedSubagent {
+			return Ec2FenceRetireToLostParkedSuppressed
+		}
 		return Ec2FenceRetireToLostNotifyParent
 	}
 	if i.AutoResumeEligible {

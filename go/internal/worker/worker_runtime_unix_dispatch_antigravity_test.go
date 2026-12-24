@@ -2174,10 +2174,9 @@ func TestAntigravityReserveIdleRejectsInvalidEnvelopesBeforeScanning(t *testing.
 
 // Go-only, no Rust counterpart: Rust drops the monitor an in-place reload
 // replaces without waiting, and the blocking scan it abandoned drops its
-// follower when it ends. Go has no drop, so the reload must hand that scan
-// to the coordinator's monitors without waiting for it, and they must join
-// it and close its follower's connections later.
-func TestInPlaceReloadReleasesTheReplacedAntigravityMonitorWithoutWaitingAndJoinsItsScanLater(t *testing.T) {
+// follower when it ends. Go has no drop, so the replaced monitor must close
+// the connections when the scan ends, and nothing else may be needed for it.
+func TestInPlaceReloadReleasesTheReplacedAntigravityMonitorWithoutWaitingAndItsScanClosesLater(t *testing.T) {
 	temp := antigravityDispatchTempDir(t)
 	databases := createAntigravityDispatchDatabases(t, temp)
 	relay := antigravityDispatchRelay(t, filepath.Join(temp, "relay"))
@@ -2195,7 +2194,8 @@ func TestInPlaceReloadReleasesTheReplacedAntigravityMonitorWithoutWaitingAndJoin
 	if err := monitors.antigravity.requestIdleReservationRefresh(relay, reply); err != nil {
 		t.Fatal(err)
 	}
-	scan := monitors.antigravity.inFlight.task
+	replaced := monitors.antigravity
+	scan := replaced.inFlight.task
 	restarting := core.RuntimeEvent(core.RuntimeEventHarnessRestarting{Message: "switch harness"})
 	if err := monitors.prepareEvent(context.Background(), relay, &restarting); err != nil {
 		t.Fatal(err)
@@ -2216,9 +2216,6 @@ func TestInPlaceReloadReleasesTheReplacedAntigravityMonitorWithoutWaitingAndJoin
 		t.Fatal("the scan finished while the database was still locked")
 	default:
 	}
-	if monitors.antigravity != nil || len(monitors.abandonedScans) != 1 || monitors.abandonedScans[0] != scan {
-		t.Fatalf("the reload did not hand over the running scan: %+v", monitors.abandonedScans)
-	}
 	antigravityExec(t, databases.steps, "COMMIT")
 	locked = false
 	result, err := scan.Join(context.Background())
@@ -2228,10 +2225,7 @@ func TestInPlaceReloadReleasesTheReplacedAntigravityMonitorWithoutWaitingAndJoin
 	if result.follower == nil {
 		t.Fatal("the scan opened no follower")
 	}
-	monitors.reapAbandonedScans()
-	if len(monitors.abandonedScans) != 0 {
-		t.Fatal("a poll tick kept a finished scan")
-	}
+	replaced.closing.Wait()
 	if result.follower.tasks != nil || result.follower.summary != nil {
 		t.Fatal("the replaced monitor's scan left its SQLite connections open")
 	}

@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -2762,12 +2763,18 @@ func TestRecentMountListFiltersAttachedSourcesAndScrolls(t *testing.T) {
 
 func TestRecentMountSingleClickSelectsAndDoubleClickValidates(t *testing.T) {
 	dashboard := dashboardAtMountEditor("")
+	advance := stopClickClock(dashboard)
 	newWizard(dashboard).mounts.history = []string{"/opt/cache"}
 	terminal := newWizardsTerminal(120, 30)
 	wzAction(t, clickProjectText(t, dashboard, terminal, "/opt/cache"), DashboardActionNone{})
 	if !wizardMounts(dashboard).source.IsEmpty() {
 		t.Fatal("a single click only selects")
 	}
+	// A second click past the interval is another single click, and the one
+	// after it, at the interval's end, completes a double click.
+	advance(chat.DoubleClickInterval + time.Millisecond)
+	wzAction(t, clickProjectText(t, dashboard, terminal, "/opt/cache"), DashboardActionNone{})
+	advance(chat.DoubleClickInterval)
 	if action := clickProjectText(t, dashboard, terminal, "/opt/cache"); !isValidateMountSource(action) {
 		t.Fatalf("action %s, want a mount source validation", wzDebug(action))
 	}
