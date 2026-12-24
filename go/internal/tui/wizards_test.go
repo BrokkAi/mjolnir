@@ -4658,6 +4658,14 @@ func TestTheOfferedRepositoryIsTheOneGithubReported(t *testing.T) {
 		newWizard(dashboard).projectDirectory = chat.PathInputFromValue("/work/fresh")
 		use(t, dashboard, core.CreateProjectRequest{Repository: "acme/tool", TargetID: "remote", Directory: "/work/fresh"})
 	})
+	// The machine can refuse the folder too. The repository is still there.
+	t.Run("the machine refuses the folder", func(t *testing.T) {
+		dashboard := inFolder(t, "")
+		want := core.CreateProjectRequest{Repository: "fresh", TargetID: "remote", Directory: "/work/fresh"}
+		use(t, dashboard, want)
+		dashboard.FailProjectCreation(awaitedProject(dashboard), "/work/fresh is not empty", false)
+		use(t, dashboard, want)
+	})
 }
 
 func cacheMount() core.AdditionalMount {
