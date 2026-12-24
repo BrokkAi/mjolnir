@@ -941,6 +941,7 @@ type ViewerSession struct {
 	AdditionalMounts   []core.AdditionalMount                 `json:"additional_mounts,omitempty" serde:"default"`
 	ResourceAllocation *core.SessionResourceAllocation        `json:"resource_allocation,omitempty" serde:"default"`
 	Lifecycle          sessionruntime.ViewerLifecycleCategory `json:"lifecycle"`
+	Waking             bool                                   `json:"waking,omitempty" serde:"default"`
 	// Transitioning: a lifecycle transition temporarily owns this session's
 	// conversation. This remains separate from the coarse lifecycle category
 	// so Move can hide the old transcript while its durable record is still

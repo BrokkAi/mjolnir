@@ -428,10 +428,14 @@ type DurableRelay struct {
 	// two launches. The record is immutable once stored; the pointer is
 	// shared with the scan. harnessLaunchPending holds the next launch's
 	// root and helpers, written under the relay lock at preparation
-	// time, before the bridge configured from it has started; promotion
-	// at configuration stamps ReadyMs into a new record.
+	// time, before the bridge configured from it has started, and the start
+	// of each bridge, written before that bridge can open a session;
+	// promotion at configuration stamps ReadyMs into a new record.
 	harnessLaunch        *atomic.Pointer[harnessLaunchRecord]
 	harnessLaunchPending harnessLaunchRecord
+	// firstBridgeBeganMs is when this worker process began to start its first
+	// bridge; 0 before that.
+	firstBridgeBeganMs int64
 	// sessionSetup: a bridge has connected and its session is not open yet:
 	// the load or new-session request and the model and mode applied after
 	// it. Output in this window answers no prompt (R8-4). Never recovered
@@ -459,6 +463,16 @@ type DurableRelay struct {
 	// service. They live only in this process, so a replacement nobody asked
 	// for must not end it while one is pending.
 	scheduledWakes int
+	// idleFloorMs is the earliest instant from which a park counts idle time:
+	// when this worker opened its relay, so a session that was just started or
+	// woken is not parked for what it did not do before, and later the end of
+	// the last work the journal does not show (endUnjournaledWork).
+	idleFloorMs int64
+	// unjournaledAdmissions counts every admission of work the journal does
+	// not show: a terminal, a scheduled wakeup, a monitor, a reviewer. Such
+	// work can start and end, and leave a process behind, without moving the
+	// latest ordinal, so a park compares this count as well.
+	unjournaledAdmissions uint64
 	// activeMonitors are the utility monitors that are running, by task id.
 	activeMonitors        map[string]ActiveMonitor
 	nextReviewerAdmission uint64
@@ -1378,6 +1392,7 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 		workerBuild:                   &workerBuild,
 		harnessLaunch:                 new(atomic.Pointer[harnessLaunchRecord]),
 		checkpointOnly:                checkpointOnly,
+		idleFloorMs:                   core.EpochMillis(),
 		pendingParkedMove:             pendingParkedMove,
 		reviewerAdmissions:            map[uint64]string{},
 		activeMonitors:                map[string]ActiveMonitor{},
@@ -1789,12 +1804,22 @@ func (r *DurableRelay) setAcpReady(ready bool) {
 	// as part of the harness. The pending root and helpers follow
 	// readiness: a reconfiguration promotes what its preparation recorded,
 	// and while no harness is configured there is no record at all.
-	readyMs := max(core.EpochMillis(), 1)
+	launch := r.harnessLaunchPending
+	launch.ReadyMs = max(core.EpochMillis(), 1)
 	if current := r.harnessLaunchRecord(); current != nil {
-		readyMs = current.ReadyMs
+		launch.ReadyMs, launch.bridgeStart = current.ReadyMs, current.bridgeStart
 	}
-	pending := r.harnessLaunchPending
-	r.harnessLaunch.Store(&harnessLaunchRecord{ReadyMs: readyMs, Root: pending.Root, Helpers: pending.Helpers})
+	r.harnessLaunch.Store(&launch)
+}
+
+// recordBridgeStart records a bridge that began to start at beganMs as pid,
+// for promotion when its session is configured. The first one this worker
+// starts also fixes the instant before which no agent ran under it.
+func (r *DurableRelay) recordBridgeStart(beganMs int64, pid uint32) {
+	if r.firstBridgeBeganMs == 0 {
+		r.firstBridgeBeganMs = beganMs
+	}
+	r.harnessLaunchPending.bridgeStart = bridgeStart{BeganMs: beganMs, FirstBeganMs: r.firstBridgeBeganMs, BridgePID: pid}
 }
 
 // HarnessLaunchClock is the current harness launch record — readiness,
@@ -1809,7 +1834,8 @@ func (r *DurableRelay) HarnessLaunchClock() *atomic.Pointer[harnessLaunchRecord]
 // promotion when the harness session is configured; the configuration
 // instant is stamped at promotion. Written under the relay lock at
 // preparation time, so a root is never read before the readiness it
-// belongs to.
+// belongs to. It replaces the start of an earlier bridge: until the new one
+// is recorded, the start is unknown.
 func (r *DurableRelay) SetHarnessLaunch(launch harnessLaunchRecord) {
 	r.harnessLaunchPending = launch
 }
@@ -3530,6 +3556,7 @@ func (r *DurableRelay) registerMonitor(taskID, description string) (bool, error)
 		r.knownBackgroundWork = previousWork
 		return false, err
 	}
+	r.unjournaledAdmissions++
 	return true, nil
 }
 
@@ -3546,6 +3573,13 @@ func (r *DurableRelay) cancelMonitor(taskID string) bool {
 
 func (r *DurableRelay) unregisterMonitor(taskID string) {
 	delete(r.activeMonitors, taskID)
+	r.endUnjournaledWork()
+}
+
+// endUnjournaledWork restarts the time a park requires, at the end of work
+// that unjournaledAdmissions counted. The idle clock does not see it end.
+func (r *DurableRelay) endUnjournaledWork() {
+	r.idleFloorMs = core.EpochMillis()
 }
 
 // deliverMonitorOutputWake wakes the agent with a monitor's output. A wake
@@ -3571,7 +3605,7 @@ func (r *DurableRelay) finishMonitorWithWake(taskID, text string) (MonitorFinish
 		return MonitorFinishOutcomeCancelled, nil
 	}
 	if monitor.cancelled {
-		delete(r.activeMonitors, taskID)
+		r.unregisterMonitor(taskID)
 		return MonitorFinishOutcomeCancelled, nil
 	}
 	if r.snapshot.CheckpointBarrier != nil || r.pendingCheckpointBarrier() {
@@ -3580,6 +3614,6 @@ func (r *DurableRelay) finishMonitorWithWake(taskID, text string) (MonitorFinish
 	if err := r.DeliverAgentWake(core.UtilMCPServer, "monitor-finish-"+taskID, text); err != nil {
 		return MonitorFinishOutcomeRetry, err
 	}
-	delete(r.activeMonitors, taskID)
+	r.unregisterMonitor(taskID)
 	return MonitorFinishOutcomeDelivered, nil
 }

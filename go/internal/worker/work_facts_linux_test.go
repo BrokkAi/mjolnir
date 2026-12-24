@@ -191,7 +191,7 @@ func TestTheObserversOwnGitIsNotReportedAsTheAgentsWork(t *testing.T) {
 		HarnessLaunch: new(atomic.Pointer[harnessLaunchRecord]),
 		Children:      &ObserverChildren{},
 	}
-	observer.HarnessLaunch.Store(&harnessLaunchRecord{ReadyMs: core.EpochMillis() - 1})
+	observer.HarnessLaunch.Store(&harnessLaunchRecord{ReadyMs: core.EpochMillis() - 1, bridgeStart: workFactsFirstLaunch})
 	facts := WorkFactsCapture(context.Background(), &observer)
 	if facts.Processes.Value == nil {
 		t.Fatal(facts.Processes.Reason)
@@ -306,6 +306,7 @@ func TestAHelperStartedThroughASymlinkedCacheMatchesTheResolvedInstallRoot(t *te
 		facts := selectProcesses(rows, &ScanContext{
 			WorkerPID:      worker,
 			HarnessAgeMs:   &harnessAge,
+			Launch:         workFactsFirstLaunch,
 			HarnessRoot:    installRoot,
 			HarnessHelpers: []string{"codex-code-mode-host"},
 			ResolutionMs:   0,

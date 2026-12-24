@@ -87,7 +87,7 @@ func sessionMetadataText(session *core.SessionRecord, detail *SessionDetail, ope
 		120,
 		false,
 		wiretypes.SessionVerdict{OwnIdle: idle, SubtreeIdle: detail != nil && idle},
-		detail != nil,
+		detail != nil, false,
 	).String()
 }
 
@@ -3681,6 +3681,31 @@ func TestGoldenDashboardSessionRender(t *testing.T) {
 		}
 	}
 
+	parked := dashboardWithSession(runningSession())
+	applyMaterializedTranscript(parked, numberedConversation(2))
+	id := "session-1"
+	parked.SetPaneSession(parked.ConversationPane(), &id)
+	parkState := *parked.state.Get()
+	parkState.Sessions.GetMut(id).State = core.SessionStateParked
+	parked.SetState(parkState)
+	parked.SetSessionAttentionFor(id, core.SessionAttentionUnread)
+	if _, ok := parked.PaneForSession(id); !ok || !parked.PaneSessionCanAttach(id) {
+		t.Fatal("park detached an open pane")
+	}
+	fixture := client.NewReplacementSessionTestFixture(id, 5)
+	handle, err := fixture.Control.Session(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := &chat.ChatSessionContext{Config: config(), Session: *parkState.Sessions.Index(id)}
+	prepared := chat.ActiveChatPrepareWithPersistence(handle, "bundle", ctx, fixture.Control, chat.SessionHeaderIdentity{Target: "podman", Profile: "codex-1", Title: "ACP pretty name"}, "saved draft", chat.NewNotices(), nil)
+	tail := materializedSessionFor(id, numberedConversation(2))
+	prepared.StoredTail = &tail
+	active := prepared.Open()
+	defer active.Close()
+	lines := newRatatuiTestTerminal(120, 30).drawCombined(parked, map[string]*chat.ActiveChat{id: active})
+	renderAppendGoldenState(&output, "parked with an unread reply", 120, 30, lines)
+
 	dashboard := dashboardWithSession(runningSession())
 	applyMaterializedTranscript(dashboard, numberedConversation(2))
 	clearSessionActivity(dashboard, "session-1")
@@ -4529,11 +4554,11 @@ func TestSessionStatusUsesDaemonVerdictOverRawIdleActivity(t *testing.T) {
 	v.OwnIdle, v.SubtreeIdle, v.Working = false, false, true
 	d.setSessionVerdict(session.ID, v)
 
-	compact := sessionActivityLine("  ", &session, monitorDetail, nil, false, AttentionLevelIdle, nil, 0, nil, 100, "", nil, nil, 80, false, v, true).String()
+	compact := sessionActivityLine("  ", &session, monitorDetail, nil, false, AttentionLevelIdle, nil, 0, nil, 100, "", nil, nil, 80, false, v, true, false).String()
 	if strings.Contains(compact, "Idle") || !strings.Contains(compact, "1 task 10s") {
 		t.Fatalf("monitor compact status = %q, want background task clock", compact)
 	}
-	detailed := sessionActivityLine("  ", &session, monitorDetail, nil, false, AttentionLevelIdle, nil, 0, nil, 100, "", nil, nil, 80, true, v, true).String()
+	detailed := sessionActivityLine("  ", &session, monitorDetail, nil, false, AttentionLevelIdle, nil, 0, nil, 100, "", nil, nil, 80, true, v, true, false).String()
 	if strings.Contains(detailed, "Idle") || !strings.Contains(detailed, "BG 10s") {
 		t.Fatalf("monitor detailed status = %q, want BG clock", detailed)
 	}
@@ -4548,28 +4573,28 @@ func TestSessionStatusUsesDaemonVerdictOverRawIdleActivity(t *testing.T) {
 			ActiveAgentTerminals: []core.ActiveAgentTerminal{{TerminalID: "term-1", StartedAtMs: 80_000}},
 		},
 	}
-	termLine := sessionActivityLine("  ", &session, terminalDetail, nil, false, AttentionLevelIdle, nil, 0, nil, 100, "", nil, nil, 80, false, v, true).String()
+	termLine := sessionActivityLine("  ", &session, terminalDetail, nil, false, AttentionLevelIdle, nil, 0, nil, 100, "", nil, nil, 80, false, v, true, false).String()
 	if strings.Contains(termLine, "Idle") || !strings.Contains(termLine, "1 task 20s") {
 		t.Fatalf("agent terminal status = %q, want 1 task 20s", termLine)
 	}
 
 	// Non-idle working verdict without background commands falls back to Working, never Idle.
 	bareDetail := &SessionDetail{activity: client.SessionActivity{ReportedState: &idleState}}
-	workingLine := sessionActivityLine("  ", &session, bareDetail, nil, false, AttentionLevelIdle, nil, 0, nil, 100, "", nil, nil, 80, false, v, true).String()
+	workingLine := sessionActivityLine("  ", &session, bareDetail, nil, false, AttentionLevelIdle, nil, 0, nil, 100, "", nil, nil, 80, false, v, true, false).String()
 	if strings.Contains(workingLine, "Idle") || !strings.Contains(workingLine, "Working") {
 		t.Fatalf("working fallback status = %q, want Working", workingLine)
 	}
 
 	// Non-idle non-working verdict with real reported idle falls back to Running, never Idle.
 	v.Working = false
-	runningLine := sessionActivityLine("  ", &session, bareDetail, nil, false, AttentionLevelIdle, nil, 0, nil, 100, "", nil, nil, 80, false, v, true).String()
+	runningLine := sessionActivityLine("  ", &session, bareDetail, nil, false, AttentionLevelIdle, nil, 0, nil, 100, "", nil, nil, 80, false, v, true, false).String()
 	if strings.Contains(runningLine, "Idle") || !strings.Contains(runningLine, "Running") {
 		t.Fatalf("non-idle non-working status = %q, want Running", runningLine)
 	}
 
 	// CheckingResponse preserves its specific label even when daemon Idle is false.
 	checkingDetail := &SessionDetail{activity: client.SessionActivity{ReportedState: &idleState, CheckingResponse: true}}
-	checkingLine := sessionActivityLine("  ", &session, checkingDetail, nil, false, AttentionLevelIdle, nil, 0, nil, 100, "", nil, nil, 80, false, v, true).String()
+	checkingLine := sessionActivityLine("  ", &session, checkingDetail, nil, false, AttentionLevelIdle, nil, 0, nil, 100, "", nil, nil, 80, false, v, true, false).String()
 	if !strings.Contains(checkingLine, "Checking response") {
 		t.Fatalf("checking response status = %q, want Checking response", checkingLine)
 	}

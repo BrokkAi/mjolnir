@@ -71,9 +71,10 @@ type RuntimeStateUpdate struct {
 	EnvironmentOwners      core.SnapshotMap[string, string]
 	// Sessions are the live worker views, including the controller-owned
 	// session config policy.
-	Sessions   core.SnapshotMap[string, wiretypes.RuntimeSessionView]
-	Lifecycles []wiretypes.RuntimeLifecycleView
-	Moves      core.SnapshotMap[string, core.MoveOperation]
+	Sessions       core.SnapshotMap[string, wiretypes.RuntimeSessionView]
+	WakingSessions wiretypes.SortedStringSet
+	Lifecycles     []wiretypes.RuntimeLifecycleView
+	Moves          core.SnapshotMap[string, core.MoveOperation]
 	// Subagents are the parent/child relations for the sessions in Records,
 	// so a surface can keep a daemon-created child out of the real workspace
 	// without a full state reload.

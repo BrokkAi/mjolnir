@@ -576,6 +576,7 @@ func (c *dashboardContext) applyRuntimeState(update daemonfeed.RuntimeStateUpdat
 	c.dashboard.SetContainerCapacities(update.ContainerCapacities)
 	c.selectWorkspace(next)
 	c.dashboard.SetSessionVerdicts(update.Verdicts)
+	c.dashboard.SetWakingSessions(update.WakingSessions)
 	c.applyRuntimeRecords(
 		update.Records,
 		update.Sessions,
@@ -705,7 +706,9 @@ func (c *dashboardContext) applyRuntimeRecords(
 	for _, sessionID := range chatIDs {
 		conversation := c.chats[sessionID]
 		record := sessions.GetShared(conversation.SessionID())
-		feedExpected := record != nil && sessionruntime.SessionTargetIsPollable(record)
+		conversation.SetWaking(c.dashboard.SessionWaking(sessionID))
+		feedExpected := record != nil && (sessionruntime.SessionTargetIsPollable(record) ||
+			(record.State == core.SessionStateParked && !subagents.ContainsKey(sessionID)))
 		// A session that is no longer pollable, or that any surface has
 		// asked to stop or destroy, is being retired on purpose: its feed
 		// will close and the chat must not chase a replacement actor.
@@ -935,6 +938,7 @@ func refreshOpenChats(
 			project = ctrl.State.ProjectIdentitySession(record)
 		}
 		conversation.RefreshContext(&ctrl.Config, record, project)
+		conversation.SetWaking(dashboard.SessionWaking(sessionID))
 		if dashboard.GoMode() != nil {
 			conversation.SetDisplayTitle(dashboard.GoConversationTitle(conversation.SessionID()))
 		}

@@ -4929,6 +4929,7 @@
     },
     "Parked": {
       "in": [
+        "web/src/features/conversation/ConversationHeader.tsx",
         "web/src/features/dashboard/SessionCard.tsx"
       ]
     },
@@ -5972,6 +5973,11 @@
     "Send & Next": {
       "in": [
         "desktop/src/app/Chrome.tsx",
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Send a message to wake this session…": {
+      "in": [
         "web/src/features/conversation/Composer.tsx"
       ]
     },
@@ -7681,6 +7687,12 @@
       "in": [
         "web/src/features/dashboard/SessionCard.tsx",
         "web/src/features/notifications/FollowUpCard.tsx"
+      ]
+    },
+    "Waking…": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx",
+        "web/src/features/dashboard/SessionCard.tsx"
       ]
     },
     "Weekly Pace": {

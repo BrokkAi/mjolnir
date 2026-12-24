@@ -89,6 +89,19 @@ describe('ConversationView', () => {
     expect(useTranscriptStore.getState().activeId).toBe('s1');
   });
 
+  it('keeps the transcript and composer available when an idle session parks', () => {
+    mockFetch({ '/api/v1/sessions/s1/client-state': () => jsonResponse({ draft: '', through_event_ordinal: 0 }) });
+    render(<ConversationView sessionId="s1" />);
+    act(() => useSessionStore.getState().applySnapshot(snapshot([liveRow('s1', { state: 'parked' })])));
+    expect(screen.getByText('Hello from the agent')).toBeInTheDocument();
+    expect(screen.getByText('Parked')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('Send a message to wake this session…')).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Resume' })).toBeNull();
+    act(() => useSessionStore.getState().applySnapshot(snapshot([liveRow('s1', { waking: true })])));
+    expect(screen.getByText('Waking…')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('Message the agent…')).toBeEnabled();
+  });
+
   it('shows a stopped session\u2019s stored history with a read-only notice instead of a composer', () => {
     const row = liveRow('c1', { title: 'Stopped child', lifecycle: 'suspended' });
     useSessionStore.getState().applySnapshot(
