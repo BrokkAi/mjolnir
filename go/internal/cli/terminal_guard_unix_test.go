@@ -500,6 +500,41 @@ func TestEscapesReachTheLoopAsCrosstermReportsThem(t *testing.T) {
 	}
 }
 
+// Hard-won: #2332: Ctrl+Shift+C, which copies in many terminals, counted as Ctrl-C and ended a quit that was still saving.
+func TestOnlyCtrlCAloneIsAnInterrupt(t *testing.T) {
+	terminal := newFakeTerminal(t, 80, 24, true)
+	events, err := terminal.enterGuard().startInput()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The Kitty protocol sends one more than the sum of Shift 1, Alt 2,
+	// Ctrl 4, Super 8, Caps Lock 64 and Num Lock 128.
+	for _, key := range []struct {
+		sent      string
+		interrupt bool
+	}{
+		{"\x03", true},
+		{"\x1b[99;5u", true},
+		{"\x1b[99;69u", true},
+		{"\x1b[99;133u", true},
+		{"\x1b[99;197u", true},
+		{"\x1b[99;6u", false},
+		{"\x1b[99;70u", false},
+		{"\x1b[99;7u", false},
+		{"\x1b\x03", false},
+		{"\x1b[99;13u", false},
+	} {
+		terminal.typed(key.sent)
+		event := nextEvent(t, events)
+		if event.err != nil {
+			t.Fatal(event.err)
+		}
+		if got := isInterrupt(event.msg); got != key.interrupt {
+			t.Errorf("%q arrived as %v; interrupt = %t, want %t", key.sent, event.msg, got, key.interrupt)
+		}
+	}
+}
+
 // chunkedInput is a terminal whose reads return these chunks, one per read.
 type chunkedInput []string
 

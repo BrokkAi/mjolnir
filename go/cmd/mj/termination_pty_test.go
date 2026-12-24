@@ -1255,8 +1255,12 @@ func TestCtrlCEndsAQuitThatIsStuckAndRestoresTheTerminal(t *testing.T) {
 	}
 	write(quitKey)
 	waitForScreen(t, master, output, "Ctrl-C exits now; this may not be saved. Waiting for first-run setup", time.Now().Add(ptyTimeout))
-	// Any other key may be a stray one, and must not abandon a save.
-	write("q\x1b")
+	// Any other key may be a stray one, and must not abandon a save: Ctrl+C
+	// with another modifier (Ctrl+Shift+C is Copy in many terminals), `q`, and
+	// Escape.
+	for _, key := range []string{"\x1b[99;6u", "\x1b[99;7u", "\x1b\x03", "q", "\x1b"} {
+		write(key)
+	}
 	time.Sleep(500 * time.Millisecond)
 	drain(t, master, output)
 	if fixture.child.tryWait() != nil {
