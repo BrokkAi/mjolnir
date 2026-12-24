@@ -172,6 +172,7 @@ func (d *DashboardState) beginNewWizard() DashboardAction {
 		workspaceID = **active
 	}
 	picker := defaultProjectPicker()
+	d.invalidateSessionPreflight()
 	d.mode = ModeNew{&NewWizard{
 		subagents:        &delegation,
 		workspaceID:      workspaceID,
@@ -254,6 +255,7 @@ func (d *DashboardState) beginResumeInWorkspace(sessionID string, workspaceID st
 		policy = *session.Subagents
 	}
 	delegation := newSubagentDraft(policy)
+	d.invalidateSessionPreflight()
 	d.mode = ModeResume{&ResumeWizard{
 		subagents:   &delegation,
 		sessionID:   session.ID,
@@ -324,6 +326,7 @@ func (d *DashboardState) beginArchiveRestore(wikiID string, title string, profil
 	if active := d.activeWorkspaceID.Get(); *active != nil {
 		workspaceID = **active
 	}
+	d.invalidateSessionPreflight()
 	d.mode = ModeResume{&ResumeWizard{
 		subagents:   &SubagentDraft{},
 		sessionID:   wikiID,
@@ -396,6 +399,7 @@ func (d *DashboardState) beginMoveOfWithChoice(session core.SessionRecord, retai
 	if active := d.activeWorkspaceID.Get(); *active != nil {
 		workspaceID = **active
 	}
+	d.invalidateSessionPreflight()
 	d.mode = ModeResume{&ResumeWizard{
 		subagents:          &delegation,
 		sessionID:          session.ID,
@@ -505,6 +509,7 @@ func (d *DashboardState) BeginMoveRecovery(operation core.MoveOperation) {
 	wizard.mounts = mountWizardWithMounts(nil, slices.Clone(mounts))
 	wizard.resourceAllocation = allocation
 	wizard.form = chat.NewDialog[WizardControl]()
+	d.invalidateSessionPreflight()
 	d.mode = ModeResume{&wizard}
 }
 
@@ -584,6 +589,10 @@ func (d *DashboardState) TakeMountHistoryRefresh() (DashboardAction, bool) {
 // what the database holds now, by host.
 func (d *DashboardState) ApplyMountHistory(history map[string][]string) {
 	d.state.Mut().MountHistory = core.CollectSnapshotMap(maps.All(history))
+	d.underConfirmations(d.refreshWizardHistory)
+}
+
+func (d *DashboardState) refreshWizardHistory() {
 	entries := d.recentProjectEntries()
 	mode, ok := d.mode.(ModeNew)
 	if !ok {
