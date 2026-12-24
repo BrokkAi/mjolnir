@@ -2249,11 +2249,13 @@ func rawCheckoutDivergenceNotice(directory string, recorded *core.RepositoryMeta
 	if recorded == nil {
 		return l10n.Message{}, false
 	}
-	if recorded.HeadCommit == "" || live.headCommit == "" ||
+	// A branch with no commit yet is a position too; only a record that names
+	// neither a commit nor a branch has nothing to compare.
+	if (recorded.HeadCommit == "" && recorded.Branch == nil) ||
 		(recorded.HeadCommit == live.headCommit && optionalStringsEqual(recorded.Branch, live.branch)) {
 		return l10n.Message{}, false
 	}
-	from, to := shortCommit(recorded.HeadCommit), shortCommit(live.headCommit)
+	from, to := noticeCommit(recorded.HeadCommit), noticeCommit(live.headCommit)
 	// Each end is on a branch or detached: four whole sentences.
 	switch {
 	case recorded.Branch != nil && live.branch != nil:
@@ -2268,6 +2270,15 @@ func rawCheckoutDivergenceNotice(directory string, recorded *core.RepositoryMeta
 	}
 	return l10n.Msg("The working tree at %s moved from %s (detached) to %s (detached) while this session was stopped.",
 		directory, from, to), true
+}
+
+// noticeCommit is a checkout's commit as a notice shows it: a short ID, or
+// words when its branch has no commit.
+func noticeCommit(headCommit string) any {
+	if headCommit == "" {
+		return l10n.Msg("no commits yet")
+	}
+	return shortCommit(headCommit)
 }
 
 func shortCommit(headCommit string) string {

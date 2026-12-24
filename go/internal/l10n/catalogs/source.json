@@ -23930,6 +23930,11 @@
         "internal/tui/resume.go"
       ]
     },
+    "no commits yet": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "no compiled DSN": {
       "in": [
         "internal/cli/telemetry_status.go"

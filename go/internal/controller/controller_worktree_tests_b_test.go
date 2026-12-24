@@ -104,6 +104,11 @@ func TestARawCheckoutThatStayedPutGetsNoConversationLine(t *testing.T) {
 	if notice, ok := rawCheckoutDivergenceNotice(directory, recordedRepository(strings.Repeat("a", 40), ctlStr("main")), &live); ok {
 		t.Fatalf("a checkout that stayed put was reported: %q", notice)
 	}
+
+	unborn := checkoutPosition{branch: ctlStr("pages")}
+	if notice, ok := rawCheckoutDivergenceNotice(directory, recordedRepository("", ctlStr("pages")), &unborn); ok {
+		t.Fatalf("a checkout that stayed on a branch with no commit was reported: %q", notice)
+	}
 }
 
 func TestARawCheckoutComparesFullBranchRefsForOriginDeltaCheckpoints(t *testing.T) {
