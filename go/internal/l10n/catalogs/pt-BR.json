@@ -499,8 +499,6 @@
     "\"%s\" (effort \"%s\")": "\"%s\" (esforço \"%s\")",
     "$%s USD%s": "$%s USD%s",
     "%.0f%% left": "%.0f%% restante",
-    "%.1f KB": "%.1f KB",
-    "%.1f MB": "%.1f MB",
     "%.1fG": "%.1fG",
     "%.1fK": "%.1fK",
     "%.1fM": "%.1fM",
@@ -678,10 +676,6 @@
       "other": "%d shells"
     },
     "%d shell commands active\nOldest: %s\nRunning · %s": "%d comandos de shell ativos\nO mais antigo: %s\nEm execução · %s",
-    "%d staged, %d unstaged, and %d untracked file (%s) will be copied into the container. Ignored files such as build output, .env, and node_modules will not.": {
-      "one": "Arquivos que serão copiados para o contêiner: preparados %d, não preparados %d, não rastreados %d (%s). Arquivos ignorados, como resultados de compilação, .env e node_modules, não serão copiados.",
-      "other": "Arquivos que serão copiados para o contêiner: preparados %d, não preparados %d, não rastreados %d (%s). Arquivos ignorados, como resultados de compilação, .env e node_modules, não serão copiados."
-    },
     "%d started turns without a completion report": "%d turnos iniciados sem relatório de conclusão",
     "%d sub · %d/%d": "%d sub · %d/%d",
     "%d sub-agent has a turn running.": {
@@ -731,6 +725,14 @@
     "%d untracked file will not be kept (ignored files are never kept):": {
       "one": "%d arquivo não rastreado não será mantido (arquivos ignorados nunca são mantidos):",
       "other": "%d arquivos não rastreados não serão mantidos (arquivos ignorados nunca são mantidos):"
+    },
+    "%d untracked item will not be copied into the container and will be lost.": {
+      "one": "%d item não rastreado não será copiado para o contêiner e será perdido.",
+      "other": "%d itens não rastreados não serão copiados para o contêiner e serão perdidos."
+    },
+    "%d untracked item will not be copied into the container. It stays in the original checkout.": {
+      "one": "%d item não rastreado não será copiado para o contêiner. Ele fica na cópia de trabalho original.",
+      "other": "%d itens não rastreados não serão copiados para o contêiner. Eles ficam na cópia de trabalho original."
     },
     "%d untracked item will not be kept": {
       "one": "%d item não rastreado não será mantido",
@@ -1107,6 +1109,7 @@
       "one": "... e mais %d",
       "other": "... e mais %d"
     },
+    ".mj/keep files that cannot be copied": "Arquivos .mj/keep que não podem ser copiados",
     ".mj/keep/: %s, not saved by suspend; copy out anything you need first, for example with `mj fetch`": ".mj/keep/: %s, não é salvo pela suspensão; copie antes o que precisar, por exemplo com `mj fetch`",
     "/%s is not a Mjolnir or agent command; it was not sent": "/%s não é um comando do Mjolnir nem do agente; não foi enviado",
     "/clear requires an idle session with no queued work": "/clear exige uma sessão ociosa sem trabalho na fila",
@@ -2305,6 +2308,7 @@
     "Ignore and Suspend omits untracked nested Git repositories from the recovery copy.": "Ignorar e suspender omite da cópia de recuperação os repositórios Git aninhados não rastreados.",
     "Ignore notifications": "Ignorar notificações",
     "Ignore notifications for this session": "Ignorar as notificações desta sessão",
+    "Ignored files such as build output, .env, and node_modules will not be copied.": "Arquivos ignorados, como resultados de compilação, .env e node_modules, não serão copiados.",
     "Image %s is not present in Apple container storage on %s: %s": "A imagem %s não está presente no armazenamento do contêiner da Apple em %s: %s",
     "Image %s is not present in Docker storage.": "A imagem %s não está presente no armazenamento do Docker.",
     "Image %s is not present in local Podman storage.": "A imagem %s não está presente no armazenamento local do Podman.",
@@ -3761,6 +3765,7 @@
     "Stable SSH destination that the new host can use to reach this host": "Endereço SSH estável que o novo host pode usar para alcançar este host",
     "Stable producer-chosen identity; repeat it after an ambiguous reply": "Identificador estável escolhido pelo produtor; repita-o após uma resposta ambígua",
     "Stage 2": "Etapa 2",
+    "Staged (%d) and unstaged (%d) changes will be copied into the container.": "As alterações preparadas (%d) e não preparadas (%d) serão copiadas para o contêiner.",
     "Start %d queued command after move": {
       "one": "Iniciar %d comando na fila após mover",
       "other": "Iniciar %d comandos na fila após mover"

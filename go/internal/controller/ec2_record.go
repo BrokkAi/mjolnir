@@ -29,7 +29,6 @@ type Ec2Record struct {
 	InstanceID           *string        `json:"instance_id"`
 	Spot                 bool           `json:"spot,omitempty"`
 	DestroyRequested     bool           `json:"destroy_requested,omitempty"`
-	ReplacementTombstone bool           `json:"replacement_tombstone,omitempty"`
 	ReplacementJobID     *string        `json:"replacement_job_id,omitempty"`
 	AutoReplace          bool           `json:"auto_replace,omitempty"`
 	EipAllocationPending bool           `json:"eip_allocation_pending,omitempty"`
@@ -160,7 +159,6 @@ func (r *Ec2Record) UnmarshalJSON(data []byte) error {
 		ec2DecodeMember(members, "instance_id", &record.InstanceID, false, true),
 		ec2DecodeMember(members, "spot", &record.Spot, false, false),
 		ec2DecodeMember(members, "destroy_requested", &record.DestroyRequested, false, false),
-		ec2DecodeMember(members, "replacement_tombstone", &record.ReplacementTombstone, false, false),
 		ec2DecodeMember(members, "replacement_job_id", &record.ReplacementJobID, false, true),
 		ec2DecodeMember(members, "auto_replace", &record.AutoReplace, false, false),
 		ec2DecodeMember(members, "eip_allocation_pending", &record.EipAllocationPending, false, false),
@@ -398,12 +396,8 @@ func Ec2SaveAttempt(record *Ec2Record, root string) error {
 	}
 	for index := range saved {
 		old := &saved[index]
-		if old.Target == record.Target && old.Operation != record.Operation && old.State == Ec2RecordStateCleanedUp && !old.ReplacementTombstone {
-			oldDirectory, err := old.Directory(root)
-			if err != nil {
-				return err
-			}
-			if err := os.RemoveAll(oldDirectory); err != nil {
+		if old.Target == record.Target && old.Operation != record.Operation && old.State == Ec2RecordStateCleanedUp {
+			if err := Ec2RemoveInactiveRecordLocked(root, old); err != nil {
 				return err
 			}
 		}
@@ -411,17 +405,32 @@ func Ec2SaveAttempt(record *Ec2Record, root string) error {
 	return nil
 }
 
-// Ec2LockTarget waits for the exclusive lock of one target, so a single
-// request owns it from its first check to its last change.
-func Ec2LockTargetContext(ctx context.Context, root, target string) (*core.FileLock, error) {
+func ec2TargetLockPath(root, target string) (string, error) {
 	if err := core.ValidateID("EC2 target", target); err != nil {
-		return nil, err
+		return "", err
 	}
 	locks := filepath.Join(root, "locks")
 	if err := os.MkdirAll(locks, 0o777); err != nil {
+		return "", err
+	}
+	return filepath.Join(locks, target+".lock"), nil
+}
+
+// Ec2TryLockTarget skips targets already owned by another operation.
+func Ec2TryLockTarget(root, target string) (*core.FileLock, bool, error) {
+	path, err := ec2TargetLockPath(root, target)
+	if err != nil {
+		return nil, false, err
+	}
+	return core.TryAcquireFileLock(path)
+}
+
+// Ec2LockTargetContext waits for exclusive ownership of one target.
+func Ec2LockTargetContext(ctx context.Context, root, target string) (*core.FileLock, error) {
+	path, err := ec2TargetLockPath(root, target)
+	if err != nil {
 		return nil, err
 	}
-	path := filepath.Join(locks, target+".lock")
 	// Created with the default mode, never truncated.
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o666)
 	if err != nil {
