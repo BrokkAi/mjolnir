@@ -191,6 +191,25 @@ func (r *priorityReuseRig) checkKeptLayouts(t *testing.T, step string) {
 	}
 }
 
+// checkOwnData fails when a kept layout points into the published list of
+// Decision Cards, which would keep every card in it.
+func (r *priorityReuseRig) checkOwnData(t *testing.T, step string) {
+	t.Helper()
+	layouts := []*cardLayout{r.d.inlineDecisions.layout}
+	for tab := range r.d.notifications.priority.tabs {
+		layouts = slices.AppendSeq(layouts, maps.Values(r.d.notifications.priority.tabs[tab].layouts))
+	}
+	for _, layout := range layouts {
+		if layout == nil || layout.inputs.decision == nil {
+			continue
+		}
+		published := r.d.decisionCard(layout.inputs.decision.DecisionID)
+		if layout.inputs.decision == published || layout.content.from.decision == published {
+			t.Fatalf("%s: the layout of %s points into the published cards", step, published.DecisionID)
+		}
+	}
+}
+
 // laid says how many cards a step may lay out: every card when negative.
 type priorityReuseStep struct {
 	name string
@@ -443,6 +462,7 @@ func TestPriorityCardReuseDrawsWhatAFreshLayoutDraws(t *testing.T) {
 		if got, want := reused.frame(), fresh.frame(); got != want {
 			t.Fatalf("%s: reused layouts drew\n%s\nfresh ones\n%s", step.name, got, want)
 		}
+		reused.checkOwnData(t, step.name)
 		if reused.conversation {
 			continue
 		}

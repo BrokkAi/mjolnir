@@ -45,9 +45,10 @@ type cardInputs struct {
 // surroundings change keeps it.
 type cardContent struct {
 	cardContentFacts
-	// These are compared by content. decision and what request points to
-	// are published values: the daemon's updates replace them and nothing
-	// edits them. draft is a copy, because the person edits the form.
+	// These are compared by content. Each points to a copy: a kept layout
+	// holds only its own card's data, never a pointer into a published list,
+	// which would keep every card in that list. The copies of decision and
+	// request are shallow, because nothing edits what is published.
 	decision *core.DecisionCard
 	request  *core.ElicitationRequest
 	draft    *chat.ElicitationDraft
@@ -145,10 +146,6 @@ func layoutContent(in *cardContent) *laidContent {
 	content := &laidContent{from: *in}
 	switch {
 	case in.decision != nil:
-		// A copy, so that keeping the content does not keep every card
-		// published with this one.
-		card := *in.decision
-		content.from.decision = &card
 		content.rows = decisionContentRows(in)
 	case in.request != nil:
 		content.rows = elicitationContentRows(in)
@@ -172,7 +169,8 @@ func (l *cardLayout) shownContent() *laidContent {
 // previous kept.
 func layoutCard(previous *cardLayout, inputs cardInputs) *cardLayout {
 	if previous != nil && previous.inputs.equal(&inputs) {
-		// The equal inputs may be a newer publication; do not keep the old one.
+		// The equal inputs may be a newer publication. Take them, so the next
+		// comparison finds the same storage and need not read the text.
 		previous.inputs = inputs
 		return previous
 	}
@@ -333,8 +331,8 @@ func (c *streamContext) decisionInputs(entry *NotificationEntry) cardInputs {
 	in := c.newInputs(cardShapeDecision, entry)
 	state := &c.dashboard.notifications.decisions
 	state.ensure()
-	card := entry.decision
-	in.decision = card
+	card := *entry.decision
+	in.decision = &card
 	in.selected = state.selected[card.DecisionID]
 	if open := state.expanded[card.DecisionID]; len(open) > 0 {
 		expanded := make([]byte, len(card.ContextQA))
@@ -351,7 +349,7 @@ func (c *streamContext) decisionInputs(entry *NotificationEntry) cardInputs {
 	in.sent = blocked && flight.done
 	in.askSending = blocked && !flight.done && flight.question
 	in.steerSending = blocked && !flight.done && !flight.question
-	in.canSend = c.dashboard.decisionCanSend(card)
+	in.canSend = c.dashboard.decisionCanSend(&card)
 	return in
 }
 

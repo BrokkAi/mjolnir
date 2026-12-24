@@ -94,3 +94,18 @@ func BenchmarkPriorityFrame(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkPriorityUnchangedDecision is what one unchanged Decision Card costs
+// a frame before it is drawn: gathering its inputs and comparing them.
+func BenchmarkPriorityUnchangedDecision(b *testing.B) {
+	d := priorityBenchDashboard(3, PriorityTabNotifications)
+	entry := d.decisionEntry(&(*d.decisionCards.Get())[0])
+	c := newStreamContext(d, 200, true)
+	layout := layoutCard(nil, c.decisionInputs(&entry))
+	b.ReportAllocs()
+	for b.Loop() {
+		if layoutCard(layout, c.decisionInputs(&entry)) != layout {
+			b.Fatal("an unchanged card was laid out again")
+		}
+	}
+}
