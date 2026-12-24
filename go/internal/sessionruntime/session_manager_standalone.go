@@ -796,24 +796,12 @@ func (s *StandaloneSession) StopObserving(ctx context.Context) {
 // FollowsClosely is whether the actor should follow this worker at the fast
 // cadence.
 //
-// True while the worker owns work whose events stream in, while it classifies
-// a turn that just ended (`mj prompt` returns on that verdict and automatic
-// continuation acts on it, and it lands a moment after the turn goes quiet),
-// or while a history search this connection runs still has a result to
-// deliver on its next sync. A classification that is still pending well after
-// its turn ended is left to the slow sweep, so no worker state can hold the
-// fast cadence forever.
+// True while the worker owns work whose events stream in, or while a history
+// search or guardian review this connection runs still has a result to deliver
+// on its next sync. A worker's verdict on the turn that just ended changes its
+// state, so it arrives with the change wait like any other quiet change.
 func (s *StandaloneSession) FollowsClosely() bool {
-	const freshClassificationMs = 60_000
-	now := core.EpochMillis()
-	if len(s.historyActive) != 0 || len(s.guardianActive) != 0 || s.Operational.Get().HasWorkInFlight() {
-		return true
-	}
-	assessment := s.Operational.Get().Assessment
-	return assessment != nil &&
-		assessment.Current() &&
-		assessment.NeedsClassification(now) &&
-		now-assessment.CompletedAtMs < freshClassificationMs
+	return len(s.historyActive) != 0 || len(s.guardianActive) != 0 || s.Operational.Get().HasWorkInFlight()
 }
 
 func (s *StandaloneSession) SyncInPlace(ctx context.Context) (bool, error) {
