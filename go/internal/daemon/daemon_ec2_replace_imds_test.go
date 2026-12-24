@@ -415,11 +415,11 @@ func TestEc2ImdsFallbackRetriesAfterDisconnectUntilClaimOrSuppression(t *testing
 			}, triggerLiveSync: func(context.Context, string, string) bool { return true }, notify: func(string) {}})
 			s.wakes.stop()
 			s.wakes = newEc2ReplacementWakes(s.ctx, time.Hour, func(ctx context.Context, _ string, hint bool) {
-		select {
-		case wakes <- hint:
-		case <-ctx.Done():
-		}
-	})
+				select {
+				case wakes <- hint:
+				case <-ctx.Done():
+				}
+			})
 			defer s.stop()
 			s.ensureImdsWatcher("spot", op)
 			select {
@@ -1279,11 +1279,11 @@ func TestEc2ImdsNitroSpotFlushWithoutReplacement(t *testing.T) {
 			s := newEc2ReplacementServiceWithConfig(r, t.Context(), serviceCfg)
 			s.wakes.stop()
 			s.wakes = newEc2ReplacementWakes(s.ctx, time.Hour, func(ctx context.Context, _ string, hint bool) {
-		select {
-		case wakes <- hint:
-		case <-ctx.Done():
-		}
-	})
+				select {
+				case wakes <- hint:
+				case <-ctx.Done():
+				}
+			})
 			r.setEc2ReplacementService(s)
 			defer func() { r.setEc2ReplacementService(nil); s.stop() }()
 			switch mode {
@@ -1370,11 +1370,11 @@ func TestEc2ReplacementImdsMonitorsDifferentlyNamedRuntime(t *testing.T) {
 			s := newEc2ReplacementServiceWithConfig(r, t.Context(), serviceCfg)
 			s.wakes.stop()
 			s.wakes = newEc2ReplacementWakes(s.ctx, time.Hour, func(ctx context.Context, _ string, hint bool) {
-		select {
-		case wakes <- hint:
-		case <-ctx.Done():
-		}
-	})
+				select {
+				case wakes <- hint:
+				case <-ctx.Done():
+				}
+			})
 			r.setEc2ReplacementService(s)
 			defer func() { r.setEc2ReplacementService(nil); s.stop() }()
 
@@ -1495,4 +1495,144 @@ func TestEc2ImdsExpiredNoticeDoesNotRelaunch(t *testing.T) {
 	}
 	f.responses <- 0
 	expectWake()
+}
+
+func TestEc2ImdsParkedOnlyExpiredNoticeDoesNotSpeculateOnWake(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	root := core.Ec2RecordsDir()
+	op := strings.Repeat("c", 32)
+	id := "i-1"
+	key := filepath.Join(root, op, "id_ed25519")
+	ssh := core.SshConnection{Host: "example", IdentityFile: &key}
+	cfg := core.DefaultConfig()
+	cfg.Machines["spot"] = core.MachineSsh{SSH: ssh, WorkspacePrefix: "work"}
+	cfg.Targets["spot"] = core.TargetTemplateSshPodman{SSH: ssh, ContainerTemplate: core.ContainerTemplate{Image: "image", PullPolicy: core.ImagePullPolicyAuto, WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{}}}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	rec := controller.Ec2Record{
+		Operation: op, Target: "spot", Region: "region", Account: "123", InstanceID: &id,
+		State: controller.Ec2RecordStateActive, Spot: true, AutoReplace: true,
+		LaunchSpec: &controller.Ec2LaunchSpec{Runtime: "podman", Zones: []string{"region-a", "region-b"}, CreatedZone: "region-a", InstanceTypes: []string{"t3.large"}},
+	}
+	if err := rec.Save(root); err != nil {
+		t.Fatal(err)
+	}
+	session := runtimeTestSession("parked-expire-session", core.DefaultWorkspaceID, core.SessionStateParked)
+	session.Target = core.TargetLocatorSshBare{Host: "example", Workspace: "/work/parked-expire-session"}
+	rt := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+	rt.Connection = core.TargetConnectionSsh{SSH: ssh}
+	session.TargetRuntime = &rt
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	r := testRuntimeState(t)
+	followActiveTestStore(t, r)
+	calls := make(chan string, 6)
+	responses := make(chan int, 6)
+	wakes := make(chan bool, 10)
+	awsExec := &ec2ParkedConfirmExecutor{}
+	ec2ReplacementAWSFixture(t, awsExec)
+	var nowUnix atomic.Int64
+	nowUnix.Store(time.Date(2026, 12, 24, 15, 0, 0, 0, time.UTC).UnixNano())
+	nowFunc := func() time.Time { return time.Unix(0, nowUnix.Load()).UTC() }
+	advance := func(d time.Duration) { nowUnix.Add(int64(d)) }
+	notices := []string{
+		`{"action":"terminate","time":"2026-12-24T15:02:00Z"}`,
+		`{"action":"terminate","time":"2026-12-24T15:02:00Z"}`,
+		`{"action":"terminate","time":"2026-12-24T17:02:00Z"}`,
+	}
+	var noticeIdx atomic.Int32
+	s := newEc2ReplacementServiceWithConfig(r, t.Context(), ec2ReplacementServiceConfig{
+		imdsRetryDelay:            5 * time.Millisecond,
+		imdsFlushInterval:         15 * time.Millisecond,
+		imdsFallbackWakeDelay:     10 * time.Millisecond,
+		preprovisionNoticeTimeout: 5 * time.Minute,
+		nowFunc:                   nowFunc,
+		imdsExecutorFactory: func(ctx context.Context) core.CommandExecutor {
+			idx := int(noticeIdx.Add(1) - 1)
+			detail := notices[len(notices)-1]
+			if idx < len(notices) {
+				detail = notices[idx]
+			}
+			return &imdsFixtureExecutor{ctx: ctx, calls: calls, responses: responses, detail: detail}
+		},
+		triggerLiveSync: func(context.Context, string, string) bool { return true },
+		executorFactory: func(context.Context) core.CommandExecutor { return awsExec },
+		isAttached:      func(context.Context, string) (bool, error) { return false, nil },
+		notify:          func(string) {},
+	})
+	s.wakes.stop()
+	s.wakes = newEc2ReplacementWakes(s.ctx, time.Hour, func(ctx context.Context, _ string, hint bool) {
+		select {
+		case wakes <- hint:
+		case <-ctx.Done():
+		}
+	})
+	defer s.stop()
+	s.ensureImdsWatcher("spot", op)
+	select {
+	case <-calls:
+	case <-time.After(3 * time.Second):
+		t.Fatal("missing initial IMDS probe")
+	}
+	responses <- 0
+	pollDaemonTest(t, 3*time.Second, "parked notice recorded", func() bool {
+		return s.isInterruptionNoticed(op) && s.hasPreprovisionNotice(op)
+	})
+	// Advance past the notice timeout while AWS keeps the instance running,
+	// then wake the session to Running. The stale unclaimed notice must not
+	// launch a paid speculative standby, and the watcher must return to IMDS
+	// probing so a genuinely new notice is still detected.
+	advance(6 * time.Minute)
+	if s.hasPreprovisionNotice(op) {
+		t.Fatal("expired unclaimed notice still reports preprovision eligibility")
+	}
+	session.State = core.SessionStateRunning
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	d := s.claimEIPDeps()
+	got, err := claimEc2HostReplacement(t.Context(), r, "spot", true, d)
+	if err != nil || got.Claimed {
+		t.Fatalf("stale notice claimed replacement: %+v %v", got, err)
+	}
+	if row, err := store.LoadEc2HostReplacement("spot"); err != nil || row != nil {
+		t.Fatalf("stale notice created speculative row: %+v %v", row, err)
+	}
+	// The watcher should expire the unclaimed notice and re-probe IMDS.
+	select {
+	case <-calls:
+	case <-time.After(3 * time.Second):
+		t.Fatal("watcher did not return to IMDS probing after unclaimed notice expired")
+	}
+	// Same stale notice stays suppressed for speculation.
+	responses <- 0
+	select {
+	case <-calls:
+	case <-time.After(3 * time.Second):
+		t.Fatal("watcher did not re-probe after suppressed stale notice")
+	}
+	if s.hasPreprovisionNotice(op) {
+		t.Fatal("replayed stale notice re-enabled speculative pre-provision")
+	}
+	// A genuinely new notice is accepted again, and real termination still
+	// fences directly once no fresh speculative notice is active.
+	responses <- 0
+	pollDaemonTest(t, 3*time.Second, "new notice accepted", func() bool {
+		return s.isInterruptionNoticed(op) && s.hasPreprovisionNotice(op)
+	})
+	advance(6 * time.Minute)
+	if s.hasPreprovisionNotice(op) {
+		t.Fatal("second notice did not expire")
+	}
+	awsExec.terminated.Store(true)
+	got, err = claimEc2HostReplacement(t.Context(), r, "spot", true, d)
+	if err != nil || !got.Claimed || got.Row.Phase != core.Ec2ReplacementPhaseFencing {
+		t.Fatalf("confirmed termination after expired notice failed to fence: %+v %v", got, err)
+	}
 }

@@ -103,7 +103,45 @@ func (s *ec2ReplacementService) reconcileImdsWatchers(ctx context.Context) {
 func (s *ec2ReplacementService) hasPreprovisionNotice(op string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.preprovisionNoticed[op] {
+		return false
+	}
+	if s.cfg.preprovisionNoticeTimeout <= 0 {
+		return true
+	}
+	started, ok := s.interruptionAt[op]
+	return !ok || started.IsZero() || s.cfg.nowFunc().Sub(started) < s.cfg.preprovisionNoticeTimeout
+}
+func (s *ec2ReplacementService) hasActivePreprovisionNotice(op string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return s.preprovisionNoticed[op]
+}
+func (s *ec2ReplacementService) expireUnclaimedPreprovisionNotice(name, op string) bool {
+	if s.cfg.preprovisionNoticeTimeout <= 0 {
+		return false
+	}
+	s.mu.Lock()
+	pre := s.preprovisionNoticed[op]
+	started, ok := s.interruptionAt[op]
+	s.mu.Unlock()
+	if !pre || !ok || started.IsZero() || s.cfg.nowFunc().Sub(started) < s.cfg.preprovisionNoticeTimeout {
+		return false
+	}
+	row, err := store.LoadEc2HostReplacement(name)
+	if err != nil || (row != nil && row.OldOperation == op && row.Phase == core.Ec2ReplacementPhasePreprovisioning) {
+		return false
+	}
+	s.mu.Lock()
+	expired := s.preprovisionNoticed[op] && s.interruptionAt[op].Equal(started)
+	if expired {
+		delete(s.preprovisionNoticed, op)
+		s.abortedNoticeDetail[op] = s.lastNoticeDetail[op]
+		delete(s.interruptionNoticed, op)
+		delete(s.interruptionAt, op)
+	}
+	s.mu.Unlock()
+	return expired
 }
 func (s *ec2ReplacementService) hasAbortedPreprovisionNotice(op string) bool {
 	s.mu.Lock()
@@ -363,7 +401,7 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 		var out core.CommandOutput
 		var err error
 		// A durable notice survives daemon handoff even if SSH can no longer probe IMDS.
-		resuming := s.hasPreprovisionNotice(op)
+		resuming := s.hasActivePreprovisionNotice(op)
 		if !resuming {
 			out, err = s.cfg.imdsExecutorFactory(ctx).Execute(&command)
 		}
@@ -371,6 +409,9 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 			return
 		}
 		if err == nil && out.Status == 75 {
+			s.mu.Lock()
+			delete(s.abortedNoticeDetail, op)
+			s.mu.Unlock()
 			if reportedErr != "" {
 				slog.Info("EC2 Spot interruption monitoring resumed", "target_id", name, "operation", op)
 				s.emitNotice(l10n.F("Spot interruption monitoring resumed for %s.", name))
@@ -469,7 +510,7 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 		_, seen := s.interruptionNoticed[op]
 		if !seen {
 			s.interruptionNoticed[op] = struct{}{}
-			s.interruptionAt[op] = time.Now()
+			s.interruptionAt[op] = s.cfg.nowFunc()
 			s.lastNoticeDetail[op] = noticeKey
 			if pre {
 				s.preprovisionNoticed[op] = true
@@ -492,13 +533,14 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 			if ctx.Err() != nil {
 				return
 			}
-			if !s.isInterruptionNoticed(op) {
+			if !s.isInterruptionNoticed(op) || s.expireUnclaimedPreprovisionNotice(name, op) {
 				break
 			}
 			roundStart := time.Now()
 			wait := s.cfg.imdsFlushInterval
 			dispatchTimeout := s.cfg.imdsFlushInterval
-			if elapsed := time.Since(started); elapsed >= s.cfg.imdsFallbackWakeDelay {
+			elapsed := s.cfg.nowFunc().Sub(started)
+			if elapsed >= s.cfg.imdsFallbackWakeDelay {
 				fallbackAttempts++
 				s.wakeImdsReplacement(name, op)
 				wait = ec2ImdsBackoff(s.cfg.imdsFlushInterval, fallbackAttempts)
@@ -506,6 +548,17 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 				wait = untilFallback
 				if untilFallback < dispatchTimeout {
 					dispatchTimeout = untilFallback
+				}
+			}
+			if s.cfg.preprovisionNoticeTimeout > 0 && s.hasActivePreprovisionNotice(op) {
+				if untilExpiry := s.cfg.preprovisionNoticeTimeout - elapsed; untilExpiry < wait {
+					if untilExpiry < 0 {
+						untilExpiry = 0
+					}
+					wait = untilExpiry
+					if untilExpiry < dispatchTimeout {
+						dispatchTimeout = untilExpiry
+					}
 				}
 			}
 			if !flushSessions(sessions, dispatchTimeout) {
