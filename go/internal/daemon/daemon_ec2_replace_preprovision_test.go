@@ -16,7 +16,7 @@ import (
 )
 
 func TestEc2ReplacementPreprovision(t *testing.T) {
-	for _, mode := range []string{"tombstoned-pause", "deferred-loss", "speculative-failure", "cleaned-receipt", "blocked", "uncertain", "reclaimed", "ready", "quota", "restart", "false", "destroy", "cap", "exhausted", "cleanup-error", "auth", "manual", "shutting"} {
+	for _, mode := range []string{"zero-mirror-handoff", "tombstoned-pause", "deferred-loss", "speculative-failure", "cleaned-receipt", "blocked", "uncertain", "reclaimed", "ready", "quota", "restart", "false", "destroy", "cap", "exhausted", "cleanup-error", "auth", "manual", "shutting"} {
 		t.Run(mode, func(t *testing.T) { testEc2Preprovision(t, mode) })
 	}
 }
@@ -45,13 +45,17 @@ func testEc2Preprovision(t *testing.T, mode string) {
 		t.Fatal(err)
 	}
 	f.session.TargetRuntime.Kind = core.LocatorKindName(f.session.Target)
-	mirror := int64(1)
-	f.session.PublishedMirrorAtMs = &mirror
+	if mode != "zero-mirror-handoff" {
+		mirror := int64(1)
+		f.session.PublishedMirrorAtMs = &mirror
+	}
 	if err := store.SaveSession(&f.session); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.PublishGeneration("session", 1, 1, "build", store.MirrorManifestSHA256([]byte("{}")), false); err != nil {
-		t.Fatal(err)
+	if mode != "zero-mirror-handoff" {
+		if _, err := store.PublishGeneration("session", 1, 1, "build", store.MirrorManifestSHA256([]byte("{}")), false); err != nil {
+			t.Fatal(err)
+		}
 	}
 	r := testRuntimeStateFollowingStore(t)
 	fake := &ec2FiveEIPExecutor{oldOp: oldOp, running: true, allocated: 4}
@@ -119,7 +123,7 @@ func testEc2Preprovision(t *testing.T, mode string) {
 				return *attempt, err
 			}
 		}
-		if mode == "blocked" && opts.DeferEipOnLimit {
+		if (mode == "blocked" || mode == "zero-mirror-handoff") && opts.DeferEipOnLimit {
 			close(blocked)
 			select {
 			case <-unblock:
@@ -200,14 +204,34 @@ func testEc2Preprovision(t *testing.T, mode string) {
 		pollDaemonTest(t, 8*time.Second, string(phase), func() bool { row := load(); return row != nil && row.Phase == phase })
 	}
 	checks := func() int { fake.mu.Lock(); defer fake.mu.Unlock(); return fake.confirmAttempts }
-	if mode == "blocked" || mode == "speculative-failure" {
+	if mode == "blocked" || mode == "zero-mirror-handoff" || mode == "speculative-failure" {
 		select {
 		case <-blocked:
 		case <-time.After(8 * time.Second):
 			t.Fatal("bootstrap did not start")
 		}
-	} else {
+	} else if mode == "cap" {
 		pollDaemonTest(t, 8*time.Second, "live host check", func() bool { return checks() > 0 })
+	} else {
+		pollDaemonTest(t, 8*time.Second, "standby settled", func() bool {
+			if checks() < 2 {
+				return false
+			}
+			r := load()
+			if r == nil || r.Phase != core.Ec2ReplacementPhasePreprovisioning {
+				return false
+			}
+			switch mode {
+			case "uncertain":
+				return r.CurrentAttemptDisposition != nil && *r.CurrentAttemptDisposition == core.Ec2AttemptDispositionPreprovisionPaused
+			case "exhausted":
+				return r.CurrentAttemptIndex == 1 && r.CurrentAttemptOperation == nil
+			case "quota", "deferred-loss":
+				return r.CurrentAttemptDisposition != nil && *r.CurrentAttemptDisposition == core.Ec2AttemptDispositionEipDeferred
+			default:
+				return r.CompletedNewOperation != nil
+			}
+		})
 	}
 	before := flushes.Load()
 	pollDaemonTest(t, 3*time.Second, "continued flush", func() bool { return flushes.Load() > before })
@@ -246,7 +270,7 @@ func testEc2Preprovision(t *testing.T, mode string) {
 			t.Fatal(row)
 		}
 		switch mode {
-		case "blocked", "speculative-failure":
+		case "blocked", "zero-mirror-handoff", "speculative-failure":
 			if row.CompletedNewOperation != nil {
 				t.Fatal("unexpected ready host")
 			}
@@ -391,39 +415,55 @@ func testEc2Preprovision(t *testing.T, mode string) {
 		fake.verdict = "manual" // A second AWS check would now refuse recovery.
 		fake.mu.Unlock()
 		restart()
-	} else if mode == "blocked" || mode == "speculative-failure" {
+	} else if mode == "blocked" || mode == "zero-mirror-handoff" || mode == "speculative-failure" {
 		r.setEc2ReplacementService(s)
 		defer r.setEc2ReplacementService(nil)
 		r.NotifySessionUnreachable("session")
-		pollDaemonTest(t, 5*time.Second, "fence before bootstrap returns", func() bool {
-			next := load()
-			return next.Phase == core.Ec2ReplacementPhasePreprovisioning && len(next.SessionsToResume) == 1
-		})
-		session, err := store.ReadDurableSessionRecord("session")
-		if err != nil || session == nil || session.State != core.SessionStateError || session.Target != nil {
-			t.Fatalf("session %+v %v", session, err)
-		}
-		if release, err := r.acquireEc2AdmissionGuard(&cfg, "spot"); err == nil {
-			release()
-			t.Fatal("dead host admitted during bootstrap")
-		}
-		r.clearEc2OperationDeadAfterReload(*cfg.Machines["spot"].(core.MachineSsh).SSH.IdentityFile)
-		if err := r.hydrateDeadConfiguredEc2Operations(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-		if release, err := r.acquireEc2AdmissionGuard(&cfg, "spot"); err == nil {
-			release()
-			t.Fatal("dead host admitted after restart")
-		}
-		if mode == "speculative-failure" {
+		if mode == "zero-mirror-handoff" {
+			pollDaemonTest(t, 5*time.Second, "zero-mirror fence before bootstrap returns", func() bool {
+				session, err := store.ReadDurableSessionRecord("session")
+				return err == nil && session != nil && session.State == core.SessionStateLost && session.Target == nil
+			})
+			if len(load().SessionsToResume) != 0 {
+				t.Fatal("unexpected auto-resume candidate without mirror")
+			}
 			s.stop()
-			saved := load()
-			if saved.CurrentAttemptDisposition == nil || *saved.CurrentAttemptDisposition != core.Ec2AttemptRefusedCleaning {
-				t.Fatalf("failed standby cannot advance %+v", saved)
+			r.clearEc2OperationDeadAfterReload(*cfg.Machines["spot"].(core.MachineSsh).SSH.IdentityFile)
+			if err := r.hydrateDeadConfiguredEc2Operations(t.Context()); err != nil {
+				t.Fatal(err)
 			}
 			restart()
 		} else {
-			close(unblock)
+			pollDaemonTest(t, 5*time.Second, "fence before bootstrap returns", func() bool {
+				next := load()
+				return next.Phase == core.Ec2ReplacementPhasePreprovisioning && len(next.SessionsToResume) == 1
+			})
+			session, err := store.ReadDurableSessionRecord("session")
+			if err != nil || session == nil || session.State != core.SessionStateError || session.Target != nil {
+				t.Fatalf("session %+v %v", session, err)
+			}
+			if release, err := r.acquireEc2AdmissionGuard(&cfg, "spot"); err == nil {
+				release()
+				t.Fatal("dead host admitted during bootstrap")
+			}
+			r.clearEc2OperationDeadAfterReload(*cfg.Machines["spot"].(core.MachineSsh).SSH.IdentityFile)
+			if err := r.hydrateDeadConfiguredEc2Operations(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if release, err := r.acquireEc2AdmissionGuard(&cfg, "spot"); err == nil {
+				release()
+				t.Fatal("dead host admitted after restart")
+			}
+			if mode == "speculative-failure" {
+				s.stop()
+				saved := load()
+				if saved.CurrentAttemptDisposition == nil || *saved.CurrentAttemptDisposition != core.Ec2AttemptRefusedCleaning {
+					t.Fatalf("failed standby cannot advance %+v", saved)
+				}
+				restart()
+			} else {
+				close(unblock)
+			}
 		}
 	} else if !cleanupFailure {
 		s.wakes.wake("spot", true)
@@ -445,7 +485,11 @@ func testEc2Preprovision(t *testing.T, mode string) {
 	} else {
 		waitPhase(core.Ec2ReplacementPhaseCompleted)
 		final := load()
-		if final.ResumedSessions["session"] != "resumed" {
+		if mode == "zero-mirror-handoff" {
+			if len(final.ResumedSessions) != 0 || steps.Load() != 2 {
+				t.Fatalf("unexpected zero-mirror restart steps=%d final=%+v", steps.Load(), final)
+			}
+		} else if final.ResumedSessions["session"] != "resumed" {
 			t.Fatal("missing resume", final)
 		}
 		if retry {

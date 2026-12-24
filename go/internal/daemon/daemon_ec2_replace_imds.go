@@ -105,6 +105,11 @@ func (s *ec2ReplacementService) hasPreprovisionNotice(op string) bool {
 	defer s.mu.Unlock()
 	return s.preprovisionNoticed[op]
 }
+func (s *ec2ReplacementService) hasAbortedPreprovisionNotice(op string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.abortedNoticeDetail[op] != ""
+}
 func (s *ec2ReplacementService) finishPreprovisionNotice(name, op string, phase core.Ec2HostReplacementPhase) {
 	s.mu.Lock()
 	delete(s.preprovisionNoticed, op)
@@ -291,6 +296,7 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 	}
 	var lastErr, reportedErr string
 	errAttempts := 0
+	abortedAttempts := 0
 	for {
 		clearRecheck()
 		ssh, runningSessions, ok, eligErr := s.imdsEligible(ctx, name, op)
@@ -336,6 +342,7 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 			lastErr = ""
 			reportedErr = ""
 			errAttempts = 0
+			abortedAttempts = 0
 			continue
 		}
 		if err != nil || out.Status != 0 {
@@ -344,6 +351,9 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 			if detail != lastErr {
 				slog.Warn("EC2 Spot interruption probe failed", "target_id", name, "operation", op, "error", detail)
 				lastErr = detail
+			}
+			if s.hasAbortedPreprovisionNotice(op) {
+				s.wakeImdsReplacement(name, op)
 			}
 			if detail != reportedErr {
 				_, liveSessions, stillOK, checkErr := s.imdsEligible(ctx, name, op)
@@ -397,12 +407,16 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 		}
 		if pre && noticeKey == s.abortedNoticeDetail[op] {
 			s.mu.Unlock()
-			// IMDS can return the expired document immediately on every probe.
-			if !ec2ImdsWait(ctx, s.cfg.imdsRetryDelay) {
+			abortedAttempts++
+			// Suppress another speculative standby for the same notice while
+			// still waking AWS confirmation if the host transitions later.
+			s.wakeImdsReplacement(name, op)
+			if !ec2ImdsWait(ctx, ec2ImdsBackoff(s.cfg.imdsRetryDelay, abortedAttempts)) {
 				return
 			}
 			continue
 		}
+		abortedAttempts = 0
 		_, seen := s.interruptionNoticed[op]
 		if !seen {
 			s.interruptionNoticed[op] = struct{}{}

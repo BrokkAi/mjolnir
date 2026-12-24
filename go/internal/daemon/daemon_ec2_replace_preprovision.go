@@ -55,6 +55,19 @@ func (s *ec2ReplacementService) monitorSpotLoss(ctx context.Context, row core.Ec
 	}
 }
 
+func ec2PreprovisionStatus(verdict controller.SpotInterruptionVerdict) core.Ec2PreprovisionStatus {
+	switch verdict.(type) {
+	case controller.ConfirmedSpot:
+		return core.Ec2PreprovisionConfirmed
+	case controller.ShuttingDown:
+		return core.Ec2PreprovisionShuttingDown
+	case controller.NotTerminated:
+		return core.Ec2PreprovisionLive
+	default:
+		return core.Ec2PreprovisionRejected
+	}
+}
+
 func (s *ec2ReplacementService) runEc2ReplacementPreprovisionPhase(ctx context.Context, row core.Ec2HostReplacementRecord, d ec2ProvisionDeps) (core.Ec2HostReplacementRecord, bool, error) {
 	confirmed := ec2PreprovisionFenced(row)
 	parked := row.CurrentAttemptDisposition != nil && (*row.CurrentAttemptDisposition == core.Ec2AttemptDispositionEipDeferred || *row.CurrentAttemptDisposition == core.Ec2AttemptDispositionPreprovisionPaused)
@@ -65,37 +78,56 @@ func (s *ec2ReplacementService) runEc2ReplacementPreprovisionPhase(ctx context.C
 		}
 		confirmed = old.InstanceTerminated && old.ReplacementTombstone
 		if matches && !confirmed {
-			signals, unsubscribe := s.wakes.monitorWakes(row.TargetName)
-			monitorCtx, stop := ec2DrainContext(ctx)
-			var observed atomic.Bool
-			var wg sync.WaitGroup
-			wg.Go(func() { s.monitorSpotLoss(monitorCtx, row, old, signals, &observed) })
-			d.confirmedDuringProvision = &observed
-			next, cont, err := runEc2ReplacementProvisionPhase(ctx, s.state, row, d)
-			stop()
-			unsubscribe()
-			wg.Wait()
-			if !observed.Load() || ctx.Err() != nil || core.UpgradeIsDraining() {
-				return next, cont, err
-			}
+			// Check AWS once before launching or continuing speculative work so
+			// restart recovery after a zero-mirror fence notices confirmed loss
+			// immediately without starting another placement step.
+			started, err := time.Parse(time.RFC3339Nano, row.StartedAt)
 			if err != nil {
-				s.logError(ctx, row.TargetName, err)
+				return row, false, err
 			}
-			if next.ReplacementID != row.ReplacementID {
-				return next, cont, err
+			verdict, err := controller.ConfirmSpotInterruption(ctx, &old, d.cloudFactory(ctx, row))
+			if err != nil {
+				return row, false, err
 			}
-			if next.PausedBeforeFencing() {
-				updated, handled, recErr := s.recheckPausedStandby(ctx, next)
-				if recErr != nil {
-					return next, false, recErr
+			decision := core.Ec2PreprovisionConfirmDecision(ec2PreprovisionStatus(verdict), d.nowFunc().UTC().Sub(started) >= s.cfg.preprovisionNoticeTimeout)
+			if decision == core.Ec2PreprovisionFence {
+				confirmed = true
+				s.state.markEc2OperationDead(filepath.Join(d.recordsRoot, row.OldOperation, "id_ed25519"), row.TargetName, row.OldOperation, "spot interruption confirmed")
+				s.stopImdsWatcherForOperation(row.TargetName, row.OldOperation)
+			}
+			if decision == core.Ec2PreprovisionWait {
+				signals, unsubscribe := s.wakes.monitorWakes(row.TargetName)
+				monitorCtx, stop := ec2DrainContext(ctx)
+				var observed atomic.Bool
+				var wg sync.WaitGroup
+				wg.Go(func() { s.monitorSpotLoss(monitorCtx, row, old, signals, &observed) })
+				d.confirmedDuringProvision = &observed
+				next, cont, err := runEc2ReplacementProvisionPhase(ctx, s.state, row, d)
+				stop()
+				unsubscribe()
+				wg.Wait()
+				if !observed.Load() || ctx.Err() != nil || core.UpgradeIsDraining() {
+					return next, cont, err
 				}
-				return updated, handled && updated.Phase == core.Ec2ReplacementPhaseFencing, nil
+				if err != nil {
+					s.logError(ctx, row.TargetName, err)
+				}
+				if next.ReplacementID != row.ReplacementID {
+					return next, cont, err
+				}
+				if next.PausedBeforeFencing() {
+					updated, handled, recErr := s.recheckPausedStandby(ctx, next)
+					if recErr != nil {
+						return next, false, recErr
+					}
+					return updated, handled && updated.Phase == core.Ec2ReplacementPhaseFencing, nil
+				}
+				if next.Phase != row.Phase {
+					return next, cont, err
+				}
+				row = next
+				confirmed = true
 			}
-			if next.Phase != row.Phase {
-				return next, cont, err
-			}
-			row = next
-			confirmed = true
 		}
 	}
 	ctx, cancel := ec2DrainContext(ctx)
@@ -125,18 +157,7 @@ func (s *ec2ReplacementService) runEc2ReplacementPreprovisionPhase(ctx context.C
 		if err != nil {
 			return row, false, err
 		}
-		var status core.Ec2PreprovisionStatus
-		switch verdict.(type) {
-		case controller.ConfirmedSpot:
-			status = core.Ec2PreprovisionConfirmed
-		case controller.ShuttingDown:
-			status = core.Ec2PreprovisionShuttingDown
-		case controller.NotTerminated:
-			status = core.Ec2PreprovisionLive
-		case controller.AuthFailed, controller.UserOrOtherTermination:
-			status = core.Ec2PreprovisionRejected
-		}
-		switch core.Ec2PreprovisionConfirmDecision(status, now.Sub(started) >= s.cfg.preprovisionNoticeTimeout) {
+		switch core.Ec2PreprovisionConfirmDecision(ec2PreprovisionStatus(verdict), now.Sub(started) >= s.cfg.preprovisionNoticeTimeout) {
 		case core.Ec2PreprovisionWait:
 			return row, false, nil
 		case core.Ec2PreprovisionFence:

@@ -1201,10 +1201,15 @@ func TestEc2ImdsExpiredNoticeDoesNotRelaunch(t *testing.T) {
 	s.finishPreprovisionNotice("spot", f.newOp, core.Ec2ReplacementPhasePreprovisionAborted)
 	f.waitProbe(t)
 	f.responses <- 0
-	f.waitProbe(t)
-	if len(wakes) != 0 || s.hasPreprovisionNotice(f.newOp) {
-		t.Fatal("replayed expired notice")
+	select {
+	case <-wakes:
+	case <-time.After(3 * time.Second):
+		t.Fatal("aborted notice stopped confirmation wake")
 	}
+	if s.hasPreprovisionNotice(f.newOp) {
+		t.Fatal("replayed expired notice as speculative pre-provision")
+	}
+	f.waitProbe(t)
 	f.responses <- 0
 	expectWake()
 }

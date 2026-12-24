@@ -16,6 +16,7 @@ A contributor can observe this end-to-end without spending AWS money by running 
 
 ## Progress
 
+- [x] (2026-12-24 13:06Z) Round 3 check-in (`in_memory_with_restart_recovery`) and Round 4 fixes. Added an immediate `ConfirmSpotInterruption` pre-check before entering provisioning so restart recovery after a zero-mirror fence notices confirmed Spot loss right away without starting another placement step; kept AWS confirmation wakes active with exponential backoff (and on SSH probe failure) after aborting a repeated expired IMDS notice; added `zero-mirror-handoff` and confirmation-wake regression tests.
 - [x] (2026-12-24 05:05Z) Round 2 review fixes. Added restart recovery for a tombstoned paused host, revalidation for deferred standbys, explicit retryable cleanup, durable cleanup receipts, and suppression of repeated expired IMDS notices. Added regression tests for all five cases.
 
 - [x] (2026-12-24 04:49Z) Round 1 review fixes. Added concurrent Spot confirmation and fencing during bootstrap, retained confirmation across uncertain attempts and failed cleanup, and checked a cached standby against AWS before adoption. All four regression scenarios passed in the daemon tests.
@@ -60,6 +61,7 @@ A contributor can observe this end-to-end without spending AWS money by running 
 
 ## Decision Log
 
+- (2026-12-24, round 3 check-in / operator decision `dec_2a6a99f630ec1a56caa1bc0e5bdbda5a`) Keep expired-notice deduplication in memory and keep `ec2_host_replacements` schema-neutral (no SQLite migration). Recover a zero-mirror restart during `preprovisioning` by checking `ConfirmSpotInterruption` immediately before entering provisioning (`runEc2ReplacementPreprovisionPhase`), and keep waking AWS confirmation on aborted IMDS notices without launching a second speculative standby.
 - (2026-12-24, round 2) A paused row with preprovision_paused owes fencing. Startup wakes it even after the old host tombstone is durable. A post-fencing pause clears the marker and retains the cleanup command.
 - (2026-12-24, round 2) Check ready and EIP-deferred standbys against AWS before adoption. Reclaimed standbys and speculative bootstrap failures use refused_cleaning to advance placement. Only deterministic failures after confirmation use failed_cleaning. Error text no longer decides retries.
 - (2026-12-24, round 2) Keep a cleaned standby tombstone until the abort or cancellation transaction clears the attempt references. Then remove the directory or allow startup to remove it. Suppress duplicate expired notices per operation for the service lifetime using action and timestamp, falling back to trimmed output if the timestamp is absent.
