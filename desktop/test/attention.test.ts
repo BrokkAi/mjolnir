@@ -17,7 +17,7 @@ test('daemon needs-input attention stays a question and lifts the parent', async
           ? 'export const countsDecisionCard = (card, row) => !!row && card.status === "open" && !card.hidden_in_priority;'
           : args.path.endsWith('/l10n')
             ? 'export const t = x => x; export const tf = x => x;'
-            : 'export const sessionActivityLabel = () => "";',
+            : 'export const sessionActivityLabel = () => ""; export const isParkedRoot = () => false;',
         loader: 'js',
       }));
     } }],

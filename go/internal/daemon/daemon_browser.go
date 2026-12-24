@@ -34,9 +34,6 @@ func conversationPreviewOf(key conversationProjectionKey, transcriptArg *client.
 newest:
 	for entryIndex := len(transcriptArg.Entries) - 1; entryIndex >= 0; entryIndex-- {
 		entry := transcriptArg.Entries[entryIndex]
-		if entry.ParkQuestion {
-			continue
-		}
 		for index := len(entry.Lines) - 1; index >= 0; index-- {
 			line := strings.TrimSpace(entry.Lines[index])
 			if line == "" {

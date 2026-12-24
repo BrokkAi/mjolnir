@@ -71,10 +71,6 @@ type BrowserTranscriptEntry struct {
 	// response to each request words the line in that request's language
 	// (WordedIn). Never sent.
 	Words *l10n.Message `json:"-"`
-	// ParkQuestion marks a row in which Mjolnir only asked whether the session
-	// may be parked, or the agent only answered. The preview in the session
-	// list skips it. Never sent.
-	ParkQuestion bool `json:"-"`
 	// Disclosures are collapsed summaries and complete expanded bodies,
 	// interpreted before line clipping by the same presentation rules the
 	// terminal uses.

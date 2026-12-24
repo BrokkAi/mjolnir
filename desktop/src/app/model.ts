@@ -2,7 +2,7 @@
 // fact here comes from a row the daemon computed; nothing is recomputed that
 // the daemon already decided (attention, verdicts, capabilities).
 
-import type { DecisionCard, SessionAttention, SessionRow, SnapshotMetadata } from '@/api/types';
+import { isParkedRoot, type DecisionCard, type SessionAttention, type SessionRow, type SnapshotMetadata } from '@/api/types';
 import { sessionActivityLabel } from '@/features/dashboard/SessionCard';
 import { t, tf } from '@/l10n';
 import { compareSessionCreation } from './sessionOrder';
@@ -129,14 +129,15 @@ export function relativeAge(ms: number, now: number): string {
 /**
  * One line that says what the session is doing or waiting for. A question
  * comes first; a session doing something shows the same activity label the web
- * viewer's cards use; a quiet one shows the last line it said.
+ * viewer's cards use, as does a parked one; a quiet one shows the last line it
+ * said.
  */
 export function snippet(row: SessionRow, now = Date.now()): string {
   if (row.question_message) return row.question_message;
   const message = row.notification_card?.entries.at(-1)?.message;
   if (message && typeof message === 'object') return message.found;
   const label = sessionActivityLabel(row, now);
-  const quiet = row.lifecycle === 'live' && !row.operation && !row.verdict.transition && !row.verdict.working && row.chat_phase !== 'running';
+  const quiet = row.lifecycle === 'live' && !isParkedRoot(row) && !row.operation && !row.verdict.transition && !row.verdict.working && row.chat_phase !== 'running';
   if (quiet && row.detail !== false) {
     const last = [...(row.preview ?? [])].reverse().find(line => line.trim() && !line.trim().startsWith('```'));
     if (last) return last.replace(/^Mjolnir: /, '');

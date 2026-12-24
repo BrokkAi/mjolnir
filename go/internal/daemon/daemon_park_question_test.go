@@ -3,7 +3,6 @@ package daemon
 import (
 	"encoding/json"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/BrokkAi/acp-go/schema"
@@ -15,8 +14,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
-// An unread reply, its Work Complete entry, the preview and the session's place
-// in the list are the same before, during and after a park question; the
+// An unread reply, its Work Complete entry and the session's place in the list
+// are the same before, during and after a park question; the
 // physical view still shows the worker busy. When the agent works, all of it
 // moves as for any turn.
 func TestAParkQuestionDoesNotDisturbTheSessionsRow(t *testing.T) {
@@ -84,7 +83,6 @@ func TestAParkQuestionDoesNotDisturbTheSessionsRow(t *testing.T) {
 		Attention *core.SessionAttention
 		Activity  client.SessionActivity
 		Complete  store.WorkCompleteRow
-		Preview   []string
 		Unread    *uint64
 		ActiveAt  *int64
 	}
@@ -99,21 +97,19 @@ func TestAParkQuestionDoesNotDisturbTheSessionsRow(t *testing.T) {
 		for _, mutation := range mutations {
 			rows[mutation.Row.SessionID] = mutation.Row
 		}
-		browser := client.MaterializedBrowserTranscript(&session)
 		return row{
 			Verdict:   next.Verdicts.GetShared("parent"),
 			Dashboard: next.DashboardIdle.GetShared("parent"),
 			Attention: next.Metadata.SessionAttention.GetShared("parent"),
 			Activity:  client.SessionActivityOf(&live),
 			Complete:  rows["parent"],
-			Preview:   conversationPreviewOf(conversationProjectionKey{}, &browser).lines,
 			Unread:    next.Transcripts.GetShared("parent").Window.LatestUnreadEventOrdinal,
 			ActiveAt:  session.LastActivityAtMs,
 		}
 	}
 	before := observe()
-	if before.Complete.State != store.WorkCompleteStateOpen || !strings.Contains(strings.Join(before.Preview, "\n"), "migration is finished") {
-		t.Fatalf("the finished turn has no entry or preview: %+v %+v %v", before, *before.Dashboard, *before.Attention)
+	if before.Complete.State != store.WorkCompleteStateOpen {
+		t.Fatalf("the finished turn has no entry: %+v %+v %v", before, *before.Dashboard, *before.Attention)
 	}
 	same := func(when string) {
 		t.Helper()
@@ -159,27 +155,17 @@ func TestAParkQuestionDoesNotDisturbTheSessionsRow(t *testing.T) {
 	// The same question, but the agent goes on to work.
 	session, live = answered, running
 	live.ParkInquiry = &core.ParkInquiry{State: core.ParkStateAsked, Since: 1, Worked: true}
-	// Finished calls share one row, which may begin with a call that only
-	// answers.
-	completed := schema.ToolCallStatusCompleted
-	search, bash := call("search-1", "ToolSearch"), call("bash-1", "systemctl restart job")
-	search.Update.ToolCall.Status, bash.Update.ToolCall.Status = &completed, &completed
-	search.Quiet = true
-	apply(search)
+	bash := call("bash-1", "systemctl restart job")
 	bash.ParkWork = &core.ParkWork{CommandID: question, AcceptedOrdinal: 5, StartedAtMs: 700}
 	apply(bash)
 	if worked := observe(); !worked.Verdict.Working || worked.Dashboard.SubtreeState != core.DashboardIdleBusy {
 		t.Fatalf("the agent's work is not shown: %+v", worked)
 	}
-	browser := client.MaterializedBrowserTranscript(&session)
-	if preview := conversationPreviewOf(conversationProjectionKey{}, &browser).lines; !strings.Contains(strings.Join(preview, "\n"), "systemctl") {
-		t.Fatalf("the preview leaves out the agent's work: %v", preview)
-	}
 	apply(text("The job had failed; I restarted it.", false))
 	apply(core.RelayObservationCommandCompleted{CommandID: question, Outcome: core.RelayCommandOutcomePrompt{StopReason: "end_turn"}})
 	live = idle
 	after := observe()
-	if after.Complete.EpisodeID == before.Complete.EpisodeID || !strings.Contains(strings.Join(after.Preview, "\n"), "I restarted it") {
+	if after.Complete.EpisodeID == before.Complete.EpisodeID {
 		t.Fatalf("the working turn's end is not shown: %+v", after)
 	}
 }
