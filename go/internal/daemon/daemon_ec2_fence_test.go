@@ -901,3 +901,57 @@ func TestEc2ReplacementFencingParkedOrchestrators(t *testing.T) {
 		t.Fatalf("reports during auto-resume = %v", reports)
 	}
 }
+
+func TestPostLifecycleRetireAfterContestedSuspend(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx, cancel := context.WithTimeout(t.Context(), lifecycleRegistryTestTimeout)
+	defer cancel()
+	identity := filepath.Join(core.Ec2RecordsDir(), "old", "id_ed25519")
+	owner := ec2PodmanTestSession(identity, "owner", "group", core.SessionStateRunning, nil)
+	if err := store.SaveSession(&owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PublishGeneration(owner.ID, 1, 1, "build", store.MirrorManifestSHA256([]byte("{}")), false); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	watch, err := state.startOrJoinLifecycle(ctx, owner.ID, lifecycleKindSuspend, func(_ context.Context, _ *RuntimeState, _ string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+		close(entered)
+		select {
+		case <-release:
+			return nil, core.OperationCancelled("suspend cancelled after termination")
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer watch.Close()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	// Only the durable termination survives. There is no replacement row.
+	if err := store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: "old"}); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	if _, err := runtimeStateWaitLifecycleResult(ctx, watch); err == nil || !strings.Contains(err.Error(), "suspend cancelled after termination") {
+		t.Fatalf("original suspend result: %v", err)
+	}
+	stored, err := store.ReadDurableSessionRecord(owner.ID)
+	if err != nil || stored == nil || stored.State != core.SessionStateError || stored.Target != nil {
+		t.Fatalf("owner at completion: %#v %v", stored, err)
+	}
+	env, err := store.SessionEnvironment(owner.ID)
+	if err != nil || env == nil || env.Phase != store.EnvironmentPhaseReclaimed {
+		t.Fatalf("environment at completion: %#v %v", env, err)
+	}
+}

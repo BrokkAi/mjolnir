@@ -417,6 +417,19 @@ func (g *CloseKindGuard) Release() {
 	})
 }
 
+// HasOtherHolders lets a finishing Close distinguish its own intent from
+// another close that still needs the placement.
+func (g *CloseKindGuard) HasOtherHolders() bool {
+	g.gate.mu.Lock()
+	defer g.gate.mu.Unlock()
+	for _, hold := range g.gate.state.closeHolds[g.sessionID] {
+		if hold.token != g.token {
+			return true
+		}
+	}
+	return false
+}
+
 // closeKindLocked is the dominant close intent held on a session.
 func (s *recoveryGateState) closeKindLocked(sessionID string) (CloseKind, bool) {
 	kinds := make([]CloseKind, 0, len(s.closeHolds[sessionID]))

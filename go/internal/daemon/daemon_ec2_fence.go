@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"path/filepath"
@@ -403,7 +404,8 @@ func (r *RuntimeState) fenceEc2Group(ctx context.Context, row core.Ec2HostReplac
 			if err != nil {
 				return empty, false, false, err
 			}
-			outcome, err := store.CommitEc2HostFenceGroup(store.Ec2HostFenceGroupCommit{ExpectedPhase: row.Phase, TargetName: row.TargetName, ReplacementID: row.ReplacementID, IdentityPath: identity, EnvironmentID: envID, Workers: group.workers, Members: group.members, FailureWords: l10n.Msg("The EC2 host was interrupted."), MountSkipWords: l10n.Msg("The EC2 host was interrupted. Automatic resume was skipped because host bind mounts do not carry over to a new EC2 VM. For manual Podman Resume, provide replacement mounts or clear the mounts.")})
+			failureWords, mountSkipWords := ec2FenceWords()
+			outcome, err := store.CommitEc2HostFenceGroup(store.Ec2HostFenceGroupCommit{ExpectedPhase: row.Phase, TargetName: row.TargetName, ReplacementID: row.ReplacementID, IdentityPath: identity, EnvironmentID: envID, Workers: group.workers, Members: group.members, FailureWords: failureWords, MountSkipWords: mountSkipWords})
 			admission.Release()
 			if err != nil {
 				return empty, false, false, fmt.Errorf("fence EC2 environment %s: %w", envID, err)
@@ -420,4 +422,88 @@ func (r *RuntimeState) fenceEc2Group(ctx context.Context, row core.Ec2HostReplac
 			return empty, false, ctx.Err()
 		}
 	}
+}
+
+func ec2FenceWords() (l10n.Message, l10n.Message) {
+	return l10n.Msg("The EC2 host was interrupted."), l10n.Msg("The EC2 host was interrupted. Automatic resume was skipped because host bind mounts do not carry over to a new EC2 VM. For manual Podman Resume, provide replacement mounts or clear the mounts.")
+}
+
+func (r *RuntimeState) retirePostLifecycleOnTerminatedEc2Host(ctx context.Context, id string, hold *core.ForegroundAdmission) error {
+	old, err := store.ReadDurableSessionRecord(id)
+	if err != nil || old == nil || old.Target == nil {
+		return err
+	}
+	var env *store.EnvironmentRecord
+	if old.TargetRuntime == nil {
+		env, err = store.SessionEnvironment(id)
+		if err != nil {
+			return err
+		}
+	}
+	_, op := store.Ec2FencePlacement(old, env)
+	if op == "" {
+		return nil
+	}
+	terminated, err := store.IsEc2OperationTerminated(op)
+	if err != nil || !terminated {
+		return err
+	}
+	contested := withOwner(r, func(owner *runtimeStateOwner) bool {
+		active := owner.lifecycle[id]
+		if active == nil || active.restartIntent != nil {
+			return true
+		}
+		// Permanent Close keeps its own hold through result publication.
+		// The transaction also excludes closing and destroying states.
+		if active.closeHold != nil {
+			return active.closeHold.HasOtherHolders()
+		}
+		_, closing := owner.inProgressCloseKind(id)
+		return closing
+	})
+	if contested {
+		return nil
+	}
+	// Cancellation before admission or between passes leaves no hold.
+	if hold == nil {
+		var refusal *core.RecoveryRefusal
+		hold, refusal = r.sessionGate().TryEnterForeground(id, "EC2 host fencing", core.LifecycleOriginAutomatic)
+		if refusal != nil {
+			return nil
+		}
+		defer hold.Release()
+	}
+	outcome, err := func() (store.Ec2TerminatedSessionRetireOutcome, error) {
+		var skip store.Ec2TerminatedSessionRetireOutcome
+		permit, err := store.WorkerPermitAcquire(ctx, id, hold)
+		if err != nil {
+			return skip, err
+		}
+		defer permit.Release()
+		guard, ok := r.sessionGate().ProjectMemorySyncSlot(id).TryExclusive()
+		if !ok {
+			return skip, nil
+		}
+		defer guard.Release()
+		admission, err := core.UpgradeActivityUnlessDraining("retire session on terminated EC2 host")
+		if err != nil {
+			return skip, err
+		}
+		defer admission.Release()
+		failureWords, mountSkipWords := ec2FenceWords()
+		return store.RetireSessionOnTerminatedEc2Host(store.Ec2TerminatedSessionRetire{
+			SessionID: id, ExpectedUpdatedAt: old.UpdatedAt, FailureWords: failureWords, MountSkipWords: mountSkipWords,
+		})
+	}()
+	if err != nil || !outcome.Retired {
+		return err
+	}
+	if err := r.ReviewHost().Resolve(ctx, id, core.ResolutionCancelled); err != nil {
+		slog.Debug("no cancellable review on fenced session", "session_id", id, "error", err)
+	}
+	relation, err := store.LoadSubagent(id)
+	if relation != nil && (old.State != core.SessionStateParked || outcome.Session.State == core.SessionStateError) {
+		r.wakeMailboxChildParent(id)
+	}
+	return errors.Join(err, r.ReloadController(ctx))
 }

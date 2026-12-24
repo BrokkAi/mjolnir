@@ -818,3 +818,75 @@ func TestPendingEc2AutoResume(t *testing.T) {
 		t.Errorf("empty lookup = %#v, %v", got, err)
 	}
 }
+
+func TestRetireSessionOnTerminatedEc2Host(t *testing.T) {
+	const isolated = "MJ_EC2_RETIRE_STORE_TEST"
+	if os.Getenv(isolated) == "" {
+		targets.NewIsolatedTest(targets.TestName("store", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run(t)
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	identity := filepath.Join(core.Ec2RecordsDir(), "old", "id_ed25519")
+	owner := session("owner", "project")
+	owner.State = core.SessionStateRunning
+	owner.AdditionalMounts = nil
+	owner.Checkpoint = nil
+	target := core.TargetLocatorSshPodman{Host: "host", ContainerID: "shared", WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+	runtime.Kind = core.LocatorKindName(target)
+	runtime.Connection = core.TargetConnectionSsh{SSH: core.SshConnection{Host: "host", IdentityFile: &identity}}
+	owner.Target, owner.TargetRuntime = target, &runtime
+	dtOK(t, SaveSession(&owner))
+	_, err := PublishGeneration(owner.ID, 1, 1, "build", MirrorManifestSHA256([]byte("{}")), false)
+	dtOK(t, err)
+	child := session("child", "project")
+	child.State = core.SessionStateParked
+	child.Checkpoint = nil
+	target.BorrowedFrom = &owner.ID
+	child.Target, child.TargetRuntime = target, nil // Legacy borrower inherits its owner's runtime.
+	relation := testSubagent(owner.ID, child.ID)
+	dtOK(t, SaveSubagentSession(&child, &relation))
+
+	retire := func(id, version string, want bool) {
+		t.Helper()
+		result, err := RetireSessionOnTerminatedEc2Host(Ec2TerminatedSessionRetire{SessionID: id, ExpectedUpdatedAt: version, FailureWords: l10n.Msg("Host terminated")})
+		dtOK(t, err)
+		if result.Retired != want {
+			t.Fatalf("%s at %s retired=%v, want %v", id, version, result.Retired, want)
+		}
+	}
+	retire(owner.ID, owner.UpdatedAt, false)
+	dtOK(t, RecordEc2Termination(Ec2TerminatedOperationRecord{Operation: "old"}))
+	retire(owner.ID, "stale", false)
+	retire(owner.ID, owner.UpdatedAt, true)
+	current, err := ReadDurableSessionRecord(owner.ID)
+	dtOK(t, err)
+	if current.State != core.SessionStateError || current.Target != nil {
+		t.Fatalf("retired owner: %#v", current)
+	}
+	env, err := SessionEnvironment(owner.ID)
+	dtOK(t, err)
+	if env == nil || env.Phase != EnvironmentPhaseActive {
+		t.Fatalf("environment with actionable borrower: %#v", env)
+	}
+	retire(child.ID, child.UpdatedAt, true)
+	current, err = ReadDurableSessionRecord(child.ID)
+	dtOK(t, err)
+	if current.State != core.SessionStateLost || current.Target != nil {
+		t.Fatalf("retired borrower: %#v", current)
+	}
+	final, err := SessionEnvironment(child.ID)
+	dtOK(t, err)
+	if final == nil || final.ID != env.ID || final.Phase != EnvironmentPhaseReclaimed {
+		t.Fatalf("environment after last retirement: %#v", final)
+	}
+	c, err := openReader(DatabasePath())
+	dtOK(t, err)
+	defer c.Close()
+	var suppressed bool
+	dtOK(t, c.QueryRow("SELECT parked_host_loss_suppressed FROM subagent_sessions WHERE child_session_id=?", child.ID).Scan(&suppressed))
+	if !suppressed {
+		t.Fatal("parked host loss was not suppressed")
+	}
+}

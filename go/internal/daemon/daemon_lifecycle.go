@@ -1512,6 +1512,16 @@ func (t *lifecycleTask) run() {
 			slog.Warn("could not persist failed session action notice", "session_id", sessionID, "error", errorChainText(err))
 		}
 	}
+	// A replacement can finish around a contested lifecycle. Retire its
+	// old placement while we still own the session, before publishing
+	// the original result. Close uses Suspend.
+	switch kind {
+	case lifecycleKindMove, lifecycleKindUpgradeContainer, lifecycleKindSuspend, lifecycleKindResume, lifecycleKindRestart:
+		if err := state.retirePostLifecycleOnTerminatedEc2Host(ctx, sessionID, foregroundHold); err != nil {
+			slog.Warn("could not retire session on terminated EC2 host after lifecycle operation", "session_id", sessionID, "error", err)
+			state.pushNoticef(sessionID, "Could not retire the session on its terminated EC2 host: %s", errorChainText(err))
+		}
+	}
 	withOwner(state, func(owner *runtimeStateOwner) struct{} {
 		owner.completeLifecycle(sessionID, t.operationReference, result)
 		state.wakeMailboxSessionLocked(owner, sessionID)
