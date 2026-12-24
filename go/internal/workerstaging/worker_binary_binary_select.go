@@ -315,9 +315,7 @@ func WindowsRecoveryWorkerSource(locator *core.TargetsTargetLocator, executor co
 	}
 }
 
-func WorkerBinaryFor(locator *core.TargetsTargetLocator, executor core.CommandExecutor) (_ string, err error) {
-	ctx, cancel := workerDownloadContext(context.Background(), executor)
-	defer cancel(&err)
+func WorkerBinaryFor(locator *core.TargetsTargetLocator, executor core.CommandExecutor) (string, error) {
 	platform, err := TargetPlatform(locator, executor)
 	if err != nil {
 		return "", err
@@ -326,6 +324,12 @@ func WorkerBinaryFor(locator *core.TargetsTargetLocator, executor core.CommandEx
 	if locator.Kind == core.TargetsTargetLocatorLocalBare {
 		requirement = WorkerBinaryRequirementLocalHost
 	}
+	return workerBinaryForPlatform(platform, requirement, executor)
+}
+
+func workerBinaryForPlatform(platform targets.TargetPlatform, requirement WorkerBinaryRequirement, executor core.CommandExecutor) (_ string, err error) {
+	ctx, cancel := workerDownloadContext(context.Background(), executor)
+	defer cancel(&err)
 	availability, err := workerBinaryForArch(ctx, platform.Architecture, requirement)
 	if err != nil {
 		return "", err

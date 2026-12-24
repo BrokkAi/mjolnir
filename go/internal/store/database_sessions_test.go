@@ -684,3 +684,37 @@ func TestMarkRemovedHostSessionMissingIfCurrent(t *testing.T) {
 		t.Fatalf("outstanding oracle question after retirement: %+v", entries)
 	}
 }
+
+func TestLostSessionBlocksDiscardWithRecoveryCopy(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_LOST_COPY", "lost-copy", t.Name()) {
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	for _, tc := range []struct {
+		id         string
+		state      core.SessionState
+		mirror     bool
+		checkpoint bool
+		want       bool
+	}{
+		{id: "mirror", state: core.SessionStateLost, mirror: true, want: true},
+		{id: "checkpoint", state: core.SessionStateLost, checkpoint: true, want: true},
+		{id: "neither", state: core.SessionStateLost, want: false},
+		{id: "destroyed-mirror", state: core.SessionStateDestroyedWithDataLoss, mirror: true, want: false},
+	} {
+		child := session(tc.id, "project")
+		child.State = tc.state
+		child.Target = nil
+		if !tc.checkpoint {
+			child.Checkpoint = nil
+		}
+		dtOK(t, SaveSession(&child))
+		if tc.mirror {
+			dtMust(PublishGeneration(tc.id, 1, 1, "build", MirrorManifestSHA256([]byte("{}")), false))
+		}
+		if keep := dtMust(LostSessionBlocksDiscard(tc.id)); keep != tc.want {
+			t.Fatalf("%s blocks discard = %t, want %t", tc.id, keep, tc.want)
+		}
+	}
+}

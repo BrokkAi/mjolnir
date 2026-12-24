@@ -94,7 +94,7 @@ func TestAReplyThatHasArrivedIsReadAfterTheDeadline(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	// The process was held up past its wait after it asked.
-	replies, err := readTerminalReplies(context.Background(), input, time.Now())
+	replies, err := readTerminalReplies(context.Background(), nil, input, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestAReplyThatHasArrivedIsReadAfterTheDeadline(t *testing.T) {
 		t.Fatalf("replies = %q", replies)
 	}
 	// With nothing more to read, a passed deadline returns at once.
-	replies, err = readTerminalReplies(context.Background(), input, time.Now())
+	replies, err = readTerminalReplies(context.Background(), nil, input, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func TestACancelledWaitForRepliesEndsAtOnceWithWhatHasArrived(t *testing.T) {
 	}
 	returned := make(chan result, 1)
 	go func() {
-		replies, err := readTerminalReplies(ctx, input, time.Now().Add(time.Hour))
+		replies, err := readTerminalReplies(ctx, nil, input, time.Now().Add(time.Hour))
 		returned <- result{replies, err}
 	}()
 	if _, err := master.WriteString(partial); err != nil {
@@ -162,7 +162,7 @@ func TestAReplyOnARealTerminalIsReadWheneverItArrives(t *testing.T) {
 			answered <- err
 		}()
 		asked := time.Now()
-		replies, err := readTerminalReplies(context.Background(), input, asked.Add(terminalBackgroundAnswerTimeout))
+		replies, err := readTerminalReplies(context.Background(), nil, input, asked.Add(terminalBackgroundAnswerTimeout))
 		if err != nil {
 			t.Fatal(err)
 		}

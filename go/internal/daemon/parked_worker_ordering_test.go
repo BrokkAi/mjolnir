@@ -338,9 +338,10 @@ fi
 		return
 	}
 	wait("upload")
-	if labels, active := gate.ForegroundReservationLabels(id), core.UpgradeGate().ActiveLabels(); len(labels) != 0 || len(active) != 0 {
-		t.Fatalf("upload held foreground %v, upgrade %v", labels, active)
+	if labels := gate.ForegroundReservationLabels(id); len(labels) != 0 {
+		t.Fatalf("upload held foreground %v", labels)
 	}
+	waitForUploadWithoutHandoffAdmission(t)
 	if move {
 		op := fencedMustLoadMove(t)
 		if acceptance != nil {
@@ -409,8 +410,9 @@ esac
 			// worker like the first attempt.
 			done = make(chan error)
 			wait("upload")
-			if labels, active := gate.ForegroundReservationLabels(id), core.UpgradeGate().ActiveLabels(); len(labels) != 0 || len(active) != 0 {
-				t.Fatalf("the retry's upload held foreground %v, upgrade %v", labels, active)
+			waitForUploadWithoutHandoffAdmission(t)
+			if labels := gate.ForegroundReservationLabels(id); len(labels) != 0 {
+				t.Fatalf("the retry's upload held foreground %v", labels)
 			}
 			fencedMustNoError(t, "cancel the retry", state.TerminalCancelMove(t.Context(), id, &op.OperationID))
 			pollDaemonTest(t, daemonTestWait, "the cancelled retry", func() bool { return !fencedMustLoadMove(t).IsActive() })
@@ -542,4 +544,14 @@ esac
 	if !bytes.Equal(uploaded, data) || string(read("upload")) != "x\n" || string(read("promote")) != "x\n" {
 		t.Fatal("expected one intact upload and one promotion")
 	}
+}
+
+// waitForUploadWithoutHandoffAdmission needs an upload that the fixture is
+// blocking: an admission the upload held could then never end, while a short
+// database read by another task does.
+func waitForUploadWithoutHandoffAdmission(t *testing.T) {
+	t.Helper()
+	startupTestWaitUntil(t, daemonTestWait, "the blocked upload to hold no handoff admission", func() bool {
+		return len(core.UpgradeGate().ActiveLabels()) == 0
+	})
 }

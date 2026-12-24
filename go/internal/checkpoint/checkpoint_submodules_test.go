@@ -14,14 +14,14 @@ import (
 	"testing"
 )
 
-// scriptedGitKey is the directory a command runs in and its first argument.
+// scriptedGitKey is the directory a command runs in and its subcommand.
 type scriptedGitKey struct {
 	directory string
 	command   string
 }
 
 // scriptedGit answers each Git command from a script keyed by the directory
-// it runs in and its first argument, and records where each command ran.
+// it runs in and its subcommand, and records where each command ran.
 type scriptedGit struct {
 	answers map[scriptedGitKey]GitOutput
 	mu      sync.Mutex
@@ -56,7 +56,11 @@ func (g *scriptedGit) directories() []string {
 }
 
 func (g *scriptedGit) Run(repository string, command *GitCommand) (GitOutput, error) {
-	key := scriptedGitKey{checkpointNormalize(repository), command.Arguments[0]}
+	arguments := command.Arguments
+	for arguments[0] == "-c" {
+		arguments = arguments[2:]
+	}
+	key := scriptedGitKey{checkpointNormalize(repository), arguments[0]}
 	g.mu.Lock()
 	g.ran = append(g.ran, key)
 	g.mu.Unlock()
@@ -220,6 +224,55 @@ func TestARealCheckoutRefusesADirtySubmoduleButNotAnUnregisteredGitlink(t *testi
 	git(filepath.Join(top, "vendor/library"), "checkout", "--", "lib.txt")
 	if err := rejectDirtySubmodules(SystemGit{}, project); err != nil {
 		t.Fatalf("an unregistered gitlink never blocks the checkpoint: %v", err)
+	}
+}
+
+// Git reports what a submodule's configuration tells it to, so a setting that
+// hides files must not make unsaved work look clean (#2392).
+func TestSubmoduleWorkHiddenByGitConfigurationIsStillDirty(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		directory string
+		setting   [2]string
+		file      string
+	}{
+		"untracked file":                 {"", [2]string{"status.showUntrackedFiles", "no"}, "new.txt"},
+		"file in a nested repository":    {"", [2]string{"diff.ignoreSubmodules", "all"}, "nested/new.txt"},
+		"file a nested repository hides": {"nested", [2]string{"status.showUntrackedFiles", "no"}, "nested/new.txt"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			temp := t.TempDir()
+			library := filepath.Join(temp, "library")
+			initRepository(t, library)
+			checkpointWriteFile(t, filepath.Join(library, "lib.txt"), []byte("base\n"))
+			git(library, "add", ".")
+			git(library, "commit", "-q", "-m", "library")
+			top := filepath.Join(temp, "checkout")
+			initRepository(t, top)
+			git(top, "-c", "protocol.file.allow=always", "submodule", "add", library, "sub")
+			sub := filepath.Join(top, "sub")
+			// Git for Windows checks out with this setting.
+			git(sub, "config", "core.autocrlf", "true")
+			// The gitlink has no .gitmodules entry, so only the submodule that
+			// holds it can report work in it.
+			git(sub, "clone", "-q", library, "nested")
+			git(sub, "add", "nested")
+			git(sub, "-c", "user.name=Hel Test", "-c", "user.email=hel@example.test", "commit", "-q", "-m", "nested")
+			git(top, "add", ".")
+			git(top, "commit", "-q", "-m", "submodule")
+			git(filepath.Join(sub, test.directory), "config", test.setting[0], test.setting[1])
+
+			inspection := checkpointMust(InspectSubmodules(SystemGit{}, top))(t)
+			if len(inspection.Dirty) != 0 {
+				t.Fatalf("a clean submodule is dirty: %+v", inspection)
+			}
+			checkpointWriteFile(t, filepath.Join(sub, test.file), []byte("unsaved\n"))
+			inspection = checkpointMust(InspectSubmodules(SystemGit{}, top))(t)
+			if !checkpointSamePaths(inspection.Dirty, []string{"sub"}) {
+				t.Fatalf("inspection = %+v", inspection)
+			}
+		})
 	}
 }
 

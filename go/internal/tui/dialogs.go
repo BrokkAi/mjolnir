@@ -626,6 +626,41 @@ type ConfirmDialog struct {
 	form        chat.Dialog[DialogControl]
 }
 
+// updatePrevious replaces the mode the confirmation returns to, if it has one,
+// with what update makes of it.
+func (d *ConfirmDialog) updatePrevious(update func(Mode) Mode) {
+	switch c := d.confirmation.(type) {
+	case ConfirmationDismiss:
+		c.Mode = update(c.Mode)
+		d.confirmation = c
+	case ConfirmationRepairRepositoryRemotes:
+		c.Previous = update(c.Previous)
+		d.confirmation = c
+	case ConfirmationConfigurationRepair:
+		c.Previous = update(c.Previous)
+		d.confirmation = c
+	case ConfirmationLaunchFailed:
+		c.Previous = update(c.Previous)
+		d.confirmation = c
+	case ConfirmationImportFailed:
+		c.Previous = update(c.Previous)
+		d.confirmation = c
+	case ConfirmationInstallMbx:
+		c.Previous = update(c.Previous)
+		d.confirmation = c
+	case ConfirmationCloseFailed:
+		c.Previous = update(c.Previous)
+		d.confirmation = c
+	case ConfirmationSuspendInterrupt:
+		c.Previous = update(c.Previous)
+		d.confirmation = c
+	case ConfirmationConvertRawCheckout:
+		c.Previous = update(c.Previous)
+		d.confirmation = c
+	default:
+	}
+}
+
 // newConfirmDialog is ConfirmDialog::new.
 func newConfirmDialog(confirmation Confirmation) ConfirmDialog {
 	return ConfirmDialog{
@@ -1090,7 +1125,7 @@ func (d *DashboardState) handleTargetActionsEvent(event tea.Msg, dialog TargetAc
 	}
 	// The field's kind carries its popup state, so it is re-declared on every
 	// event before the form reads keys against it.
-	result := dialog.form.Handle(event)
+	result := dialog.form.HandleAt(event, d.now())
 	d.lastEventConsumed = result.Consumed
 	switch interaction := result.Action.(type) {
 	case chat.InteractionCancel[DialogControl]:
@@ -1596,7 +1631,7 @@ func (d *DashboardState) handleSessionCpuReportEvent(event tea.Msg, dialog Sessi
 			}
 		}
 	}
-	result := dialog.form.Handle(event)
+	result := dialog.form.HandleAt(event, d.now())
 	d.lastEventConsumed = result.Consumed
 	switch interaction := result.Action.(type) {
 	case chat.InteractionCancel[DialogControl]:

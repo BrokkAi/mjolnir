@@ -168,7 +168,7 @@ func (d *DashboardState) handleWizardEvent(event tea.Msg, wizard WizardDraft) Da
 		fresh.IsRepeat = false
 		formEvent = fresh
 	}
-	result := wizard.Form().Handle(formEvent)
+	result := wizard.Form().HandleAt(formEvent, d.now())
 	d.lastEventConsumed = result.Consumed
 	action, rest, consumed := routePathCompletion(d, wizard, result.Action)
 	if consumed {
@@ -469,8 +469,10 @@ func (d *DashboardState) activateWizardReview(id WizardControl, wizard WizardDra
 	canAttach := core.OffersAttachedDirectories(targets[wizard.TargetID(d)])
 	switch id {
 	case WizardControlReviewAttachments:
-		wizard.NoteDraftChange(d, DraftChangeAttachmentOpened)
-		editSelectedMount(wizard)
+		if canAttach {
+			wizard.NoteDraftChange(d, DraftChangeAttachmentOpened)
+			editSelectedMount(wizard)
+		}
 	case WizardControlCancel:
 		d.CancelModal()
 		return DashboardActionNone{}
@@ -539,12 +541,7 @@ func (d *DashboardState) activateWizardMount(id WizardControl, wizard WizardDraf
 		d.CancelModal()
 		return DashboardActionNone{}
 	case WizardControlBack:
-		mounts := wizard.MountsMut()
-		mounts.source.Clear()
-		mounts.destination.Clear()
-		mounts.error = nil
-		mounts.source.DismissCompletion()
-		wizard.FormMut().ForgetDraftPart("attachment editor")
+		closeMountEditor(wizard)
 		wizard.SetStep(WizardStepReview)
 		wizard.FormMut().Focus(WizardControlAdd)
 		return wizard.ReenterReview(d)

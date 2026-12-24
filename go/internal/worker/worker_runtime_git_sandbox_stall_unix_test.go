@@ -4,6 +4,7 @@ package worker
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -23,6 +24,8 @@ type stalledRead struct {
 	path                       string
 	entered, unstall, returned chan struct{}
 	enter, release, end        sync.Once
+	// contentsOnly is a file system whose cache still answers a stat of path.
+	contentsOnly bool
 }
 
 func newStalledRead(t *testing.T, path string) *stalledRead {
@@ -58,10 +61,17 @@ func (s *stalledRead) ended() {
 // reads is what a launch prepares with on that file system.
 func (s *stalledRead) reads() harnessPreparationReads {
 	reads := launchPreparationReads()
-	reads.statDirectory = func(path string) (os.FileInfo, error) {
+	reads.stat = func(path string) (os.FileInfo, error) {
+		defer s.ended()
+		if !s.contentsOnly {
+			s.wait(path)
+		}
+		return os.Stat(path)
+	}
+	reads.readFile = func(path string) ([]byte, error) {
 		defer s.ended()
 		s.wait(path)
-		return os.Stat(path)
+		return os.ReadFile(path)
 	}
 	reads.gitSandbox = func(harness core.HarnessKind, roots gitSandboxRoots, reading func(string)) *gitSandboxAccess {
 		defer s.ended()
@@ -157,9 +167,36 @@ func (s workspaceStall) path(launch *core.WorkerLaunchConfig) string {
 		return filepath.Join(launch.Cwd, ".mj", "keep")
 	case "exclude file":
 		return filepath.Join(filepath.Dir(launch.Cwd), "clone", ".git", "info", "exclude")
+	case "recipe file", "recipe contents":
+		return filepath.Join(launch.Cwd, "mise.toml")
 	default:
 		return launch.Cwd
 	}
+}
+
+// keepComesFirst is whether the preparation creates the keep directory before
+// it reaches the stall.
+func (s workspaceStall) keepComesFirst() bool { return s.recipe() }
+
+func (s workspaceStall) recipe() bool {
+	return s.where == "recipe file" || s.where == "recipe contents"
+}
+
+// arrange gives the launch what the stalled lookup needs to run at all.
+func (s workspaceStall) arrange(t *testing.T, launch *core.WorkerLaunchConfig) {
+	if !s.recipe() {
+		return
+	}
+	if err := os.WriteFile(s.path(launch), []byte("[tools]\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "mise"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	launch.TargetEnvironment["PATH"] = bin + ":" + launch.TargetEnvironment["PATH"]
+	launch.TargetEnvironment["MISE_DATA_DIR"] = bin
+	launch.Environment[core.SessionProjectToolsRoots] = fmt.Sprintf("[%q]", launch.Cwd)
 }
 
 // workspaceStalls is a stall in each lookup of the workspace. Every harness
@@ -178,18 +215,21 @@ var workspaceStalls = []workspaceStall{
 	{core.HarnessKindOpenCode, core.ExecutionPolicyConfiguredApprovals, "keep directory"},
 	{core.HarnessKindKimi, core.ExecutionPolicyUnconstrained, "working directory"},
 	{core.HarnessKindKimi, core.ExecutionPolicyUnconstrained, "exclude file"},
+	{core.HarnessKindOpenCode, core.ExecutionPolicyUnconstrained, "recipe file"},
+	{core.HarnessKindOpenCode, core.ExecutionPolicyUnconstrained, "recipe contents"},
 }
 
 // A workspace that stops answering while a launch reads it refuses an in-place
 // reload before the coordinator hears of it, so nothing commits and the running
 // harness stays. The stuck read holds neither the next reload nor Suspend
-// (#2285, #2314).
+// (#2285, #2314, #2346).
 func TestAStalledWorkspaceRefusesTheReloadBeforeItCommits(t *testing.T) {
 	t.Parallel()
 	for _, stall := range workspaceStalls {
 		t.Run(stall.String(), func(t *testing.T) {
 			t.Parallel()
 			root, home, additional, launch := gitSandboxLaunch(t, stall.harness, stall.policy)
+			stall.arrange(t, &launch)
 			path := stall.path(&launch)
 			relay := preparationTestRelay(t, root)
 			var storeID string
@@ -218,6 +258,7 @@ func TestAStalledWorkspaceRefusesTheReloadBeforeItCommits(t *testing.T) {
 			}
 
 			stalled := newStalledRead(t, path)
+			stalled.contentsOnly = stall.where == "recipe contents"
 			reads := stalled.reads()
 			// Long enough for the Git commands that run before the stall.
 			reads.workspaceTimeout = 5 * time.Second
@@ -240,10 +281,10 @@ func TestAStalledWorkspaceRefusesTheReloadBeforeItCommits(t *testing.T) {
 			if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
 				t.Fatalf("the live profile home was written: %v (%v)", entries, err)
 			}
-			// No keep directory was created. When the keep lookup is the one
+			// No keep directory was created before the stall. When the keep lookup is the one
 			// that stalls, the git-sandbox step before it may already have
 			// created missing Git directories (#2285).
-			if _, err := os.Lstat(filepath.Join(launch.Cwd, ".mj", "keep", launch.SessionID)); !os.IsNotExist(err) {
+			if _, err := os.Lstat(filepath.Join(launch.Cwd, ".mj", "keep", launch.SessionID)); !stall.keepComesFirst() && !os.IsNotExist(err) {
 				t.Fatalf("the refused reload created the keep directory: %v", err)
 			}
 
@@ -286,9 +327,11 @@ func TestCancellingAStalledWorkspaceReadEndsThePreparation(t *testing.T) {
 		{core.HarnessKindOpenCode, core.ExecutionPolicyUnconstrained, "working directory"},
 		{core.HarnessKindOpenCode, core.ExecutionPolicyUnconstrained, "keep directory"},
 		{core.HarnessKindOpenCode, core.ExecutionPolicyUnconstrained, "exclude file"},
+		{core.HarnessKindOpenCode, core.ExecutionPolicyUnconstrained, "recipe file"},
 	} {
 		t.Run(stall.String(), func(t *testing.T) {
 			root, _, _, launch := gitSandboxLaunch(t, stall.harness, stall.policy)
+			stall.arrange(t, &launch)
 			relay := preparationTestRelay(t, root)
 			gate := relay.preparationWriter
 			writer, refusal := tryAcquirePreparationWriter(gate, "worker startup")
@@ -326,6 +369,9 @@ func TestCancellingAStalledWorkspaceReadEndsThePreparation(t *testing.T) {
 			}
 			writer.release()
 			stalled.finish(t, gate)
+			if stall.keepComesFirst() {
+				return
+			}
 			if _, err := os.Lstat(filepath.Join(launch.Cwd, ".mj", "keep", launch.SessionID)); !os.IsNotExist(err) {
 				t.Errorf("the late read wrote in the workspace: %v", err)
 			}
@@ -352,7 +398,7 @@ func TestALaunchWithoutAGitSandboxIgnoresAdditionalGitDirectories(t *testing.T) 
 		return nil
 	}
 	var read []string
-	reads.statDirectory = func(path string) (os.FileInfo, error) {
+	reads.stat = func(path string) (os.FileInfo, error) {
 		read = append(read, path)
 		return os.Stat(path)
 	}

@@ -191,14 +191,14 @@ func (w *ResumeWizard) moveSelection(d *DashboardState) core.MoveSelection {
 		return selection
 	}
 	profile, target := w.destinationProfile(), w.TargetID(d)
-	mounts := append([]core.AdditionalMount{}, w.mounts.mounts...)
+	size, mounts := core.RequestedContainerSettings(d.config.Get().Targets[target], w.resourceAllocation, w.mounts.mounts)
 	selection := core.MoveSelection{
 		SessionID:          w.sessionID,
 		ProfileID:          &profile,
 		TargetTemplateID:   &target,
 		Subagents:          w.subagentChange(d),
-		AdditionalMounts:   &mounts,
-		ResourceAllocation: w.resourceAllocation,
+		AdditionalMounts:   mounts,
+		ResourceAllocation: size,
 	}
 	if !d.state.Get().MoveKeepsTarget(w.sessionID) {
 		switch d.config.Get().Targets[target].(type) {
@@ -324,13 +324,14 @@ func (d *DashboardState) preflightResumeSessionAction(wizard *ResumeWizard) Dash
 		return DashboardActionNone{}
 	}
 	d.beginResumePreflight(wizard)
+	requestedSize, requestedMounts := core.RequestedContainerSettings(d.config.Get().Targets[targetTemplateID], wizard.resourceAllocation, wizard.mounts.mounts)
 	launch := DashboardActionResumeSession{
 		WorkspaceID:        wizard.workspaceID,
 		SessionID:          wizard.sessionID,
 		ProfileID:          profileID,
 		TargetTemplateID:   targetTemplateID,
-		AdditionalMounts:   slices.Clone(mounts),
-		ResourceAllocation: wizard.resourceAllocation,
+		AdditionalMounts:   requestedMounts,
+		ResourceAllocation: requestedSize,
 		DiscardQueue:       wizard.discardQueue,
 	}
 	preflight := DashboardActionPreflightResumeRepositories{Launch: launch}

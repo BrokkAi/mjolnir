@@ -224,13 +224,14 @@ func (d *DashboardState) beginResumeInWorkspace(sessionID string, workspaceID st
 		return DashboardActionNone{}
 	}
 	if _, retry := d.failedLaunchRetries[sessionID]; retry {
+		size, mounts := core.RequestedContainerSettings(d.config.Get().Targets[session.TargetTemplateID], session.ResourceAllocation, session.AdditionalMounts)
 		return DashboardActionResumeSession{
 			SessionID:          session.ID,
 			WorkspaceID:        session.WorkspaceID,
 			ProfileID:          session.LastProfile,
 			TargetTemplateID:   session.TargetTemplateID,
-			AdditionalMounts:   session.AdditionalMounts,
-			ResourceAllocation: session.ResourceAllocation,
+			AdditionalMounts:   mounts,
+			ResourceAllocation: size,
 			DiscardQueue:       false,
 		}
 	}
