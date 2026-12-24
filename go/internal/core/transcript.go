@@ -807,6 +807,26 @@ type TranscriptBodySystem struct {
 	Words *l10n.Message `json:"words,omitempty"`
 }
 
+// TranscriptBodyWords is a row's text in pieces, for a person's reader to word
+// in its own language: a system line's, or the user's reply to a question. Nil
+// for any other row, for one recorded without its words, and for a reply whose
+// words do not say in English what the row does. What an agent reads is the
+// text, which is English.
+func TranscriptBodyWords(body TranscriptBody) *l10n.Message {
+	switch body := body.(type) {
+	case TranscriptBodySystem:
+		if body.Words != nil && !body.Words.IsZero() {
+			return body.Words
+		}
+	case TranscriptBodyUser:
+		if body.Words != nil && SanitizeTerminalText(body.Words.English()) == MaterializedContentText(body.Content) {
+			return body.Words
+		}
+	default:
+	}
+	return nil
+}
+
 func (TranscriptBodyMessage) isTranscriptBody()        {}
 func (TranscriptBodyUser) isTranscriptBody()           {}
 func (TranscriptBodyAgent) isTranscriptBody()          {}

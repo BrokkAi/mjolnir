@@ -71,7 +71,7 @@ func transcriptHistory(ctx context.Context, state *serverState, r *http.Request)
 		return nil, err
 	}
 	rendered, err := core.SpawnBlockingIn(ctx, func() historyResponse {
-		return historyResponse{Items: client.HistoryEntries(&page), Before: page.Before, Frontier: page.Frontier}
+		return historyResponse{Items: client.HistoryEntries(&page, requestLocalizer(ctx)), Before: page.Before, Frontier: page.Frontier}
 	}).Join(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("history rendering task failed: %w", err)
@@ -138,7 +138,7 @@ func nativeAgentHistory(ctx context.Context, state *serverState, r *http.Request
 			ToolDetailTrimmed: core.TranscriptBodyDetailTrimmed(item.Body),
 			Position:          item.Position,
 			Role:              core.TranscriptItemRole(item.Body),
-			Text:              transcripttext.TranscriptItemText(item),
+			Text:              transcripttext.TranscriptItemTextIn(item, requestLocalizer(ctx)),
 		})
 	}
 	return JSONResponse(http.StatusOK, struct {
@@ -809,7 +809,9 @@ func usageReport(ctx context.Context, state *serverState, r *http.Request) (*Res
 }
 
 // transcript is `GET /api/v1/sessions/{session_id}/transcript`: a
-// TranscriptResponse. Extractors: Path<String>, Query<TranscriptQuery>.
+// TranscriptResponse. Extractors: Path<String>, Query<TranscriptQuery>. Agents
+// read it, so each item's text is English whatever language the request states;
+// its body holds the words `mj transcript` shows a person.
 func transcript(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
 	sessionID := r.PathValue("session_id")
 	query, err := ExtractQuery[TranscriptQuery](r, false)
@@ -1109,7 +1111,8 @@ func startReview(ctx context.Context, state *serverState, r *http.Request) (*Res
 }
 
 // reviewStatus is the review the session has open, if any, as the viewer
-// shows it (`GET /api/v1/sessions/{session_id}/review`).
+// shows it, worded for the client (`GET
+// /api/v1/sessions/{session_id}/review`).
 func reviewStatus(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
 	sessionID := r.PathValue("session_id")
 	snapshot := state.snapshotRx.Borrow()
@@ -1119,7 +1122,7 @@ func reviewStatus(ctx context.Context, state *serverState, r *http.Request) (*Re
 	}
 	response := ReviewStatusResponse{Trigger: session.ReviewTrigger, SessionID: sessionID}
 	if session.TurnReview != nil {
-		review := *session.TurnReview
+		review := session.TurnReview.In(requestLocalizer(ctx))
 		response.Review = &review
 	}
 	return JSONResponse(http.StatusOK, response), nil
@@ -1128,7 +1131,7 @@ func reviewStatus(ctx context.Context, state *serverState, r *http.Request) (*Re
 // finishedReview is a finished review's per-reviewer output. `review` selects
 // one by id; without it the newest finished review answers (`GET
 // /api/v1/sessions/{session_id}/reviews`). Extractors: Path<String>,
-// Query<FinishedReviewQuery> (deny_unknown_fields). Why a reviewer
+// Query<FinishedReviewQuery> (deny_unknown_fields). A reviewer's name, why it
 // failed and why its turn ended are worded for the client.
 func finishedReview(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
 	sessionID := r.PathValue("session_id")
@@ -1157,6 +1160,8 @@ func finishedReview(ctx context.Context, state *serverState, r *http.Request) (*
 		worded := *review
 		worded.Roles = slices.Clone(review.Roles)
 		for i := range worded.Roles {
+			label := core.ReviewRoleLabel(worded.Roles[i].Role)
+			worded.Roles[i].Label = label.WordedAs(worded.Roles[i].Label, requestLocalizer(ctx))
 			worded.Roles[i].Verdict = core.ReviewVerdictIn(worded.Roles[i].Verdict, requestLocalizer(ctx))
 			if turn := worded.Roles[i].Turn; turn != nil {
 				said := turn.In(requestLocalizer(ctx))
