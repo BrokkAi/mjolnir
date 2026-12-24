@@ -53,6 +53,10 @@ func init() {
 // Once stdout or stderr passes maxBytes, the group is killed and the call
 // fails.
 func CaptureUntilOwnerExits(ctx context.Context, command *exec.Cmd, maxBytes int) (ProcessOutput, error) {
+	// An ended ctx starts nothing, as in CaptureWithInput.
+	if err := ctx.Err(); err != nil {
+		return ProcessOutput{}, err
+	}
 	if command.Err != nil {
 		return ProcessOutput{}, fmt.Errorf("start captured subprocess: %w", command.Err)
 	}

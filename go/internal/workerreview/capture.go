@@ -1656,6 +1656,7 @@ func RepositoryRoot(git checkpoint.GitCommandRunner, directory string) (string, 
 	output, err := git.Run(directory, &checkpoint.GitCommand{
 		Arguments: []string{"rev-parse", "--show-toplevel"},
 		Env:       [][2]string{{"LC_ALL", "C"}},
+		ReadOnly:  true,
 	})
 	if err != nil {
 		return "", false, err
