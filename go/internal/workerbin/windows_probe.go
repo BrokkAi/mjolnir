@@ -40,17 +40,14 @@ func runWindowsProbe(command workerCommandWindowsProbe) error {
 		return writeStdout(data)
 	}
 	if command.mode == "claude-jobs" {
-		if info, err := os.Stat(command.root); err != nil || !info.IsDir() {
-			return fmt.Errorf("cannot access Claude launch directory %q", command.root)
-		}
-		_, err := os.Lstat(filepath.Join(command.root, ".claude", "scheduled_tasks.json"))
-		if errors.Is(err, fs.ErrNotExist) {
-			return writeStdout([]byte("absent\n"))
-		}
+		saved, err := worker.HasSavedClaudeJobs(command.root)
 		if err != nil {
 			return err
 		}
-		return writeStdout([]byte("present\n"))
+		if saved {
+			return writeStdout([]byte("present\n"))
+		}
+		return writeStdout([]byte("absent\n"))
 	}
 	if command.mode == "directory" {
 		info, err := os.Stat(command.root)

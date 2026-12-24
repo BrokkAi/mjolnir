@@ -135,20 +135,25 @@ func TestUnparkTopLevelStartsRetainedTargetAndPreservesNotice(t *testing.T) {
 	executor.started = true
 	parkAdmission := store.SessionAdmission(core.LatchRelaySession)
 	deadPark := IdlePark{Mode: IdleParkDeadWorker, Recheck: func() (string, error) { return "", nil }}
-	idle := (&core.RelaySnapshot{Execution: core.RelayExecutionStateIdle}).OperationalState()
-	for reason, change := range map[string]func(*core.RelayOperationalState){
+	idle := (&core.RelaySnapshot{Execution: core.RelayExecutionStateIdle, LatestDigest: core.RelayEventGenesisDigest}).OperationalState()
+	for _, test := range []struct {
+		reason string
+		change func(*core.RelayOperationalState)
+	}{
 		// It accepted something after the last event the daemon stored.
-		"does not end with": func(s *core.RelayOperationalState) { s.LatestOrdinal = 1 },
-		"a review":          func(s *core.RelayOperationalState) { s.ReviewOpen = true },
-		"the nightly build": func(s *core.RelayOperationalState) {
+		{"does not end with", func(s *core.RelayOperationalState) { s.LatestOrdinal = 1 }},
+		// It ends at the same place in another history.
+		{"does not end with", func(s *core.RelayOperationalState) { s.LatestDigest = strings.Repeat("2", 64) }},
+		{"a review", func(s *core.RelayOperationalState) { s.ReviewOpen = true }},
+		{"the nightly build", func(s *core.RelayOperationalState) {
 			s.ParkInquiry = &core.ParkInquiry{State: core.ParkStateWaiting, WaitingFor: "the nightly build"}
-		},
+		}},
 	} {
 		executor.journal = idle
-		change(&executor.journal)
+		test.change(&executor.journal)
 		outcome, why, err := controller.ParkIdleSession(t.Context(), &parkAdmission, session.ID, deadPark, executor, nil)
-		if err != nil || outcome != ParkOutcomeBusy || !strings.Contains(why, reason) {
-			t.Fatalf("dead worker, %s: %v (%s), %v", reason, outcome, why, err)
+		if err != nil || outcome != ParkOutcomeBusy || !strings.Contains(why, test.reason) {
+			t.Fatalf("dead worker, %s: %v (%s), %v", test.reason, outcome, why, err)
 		}
 	}
 	executor.journal = idle

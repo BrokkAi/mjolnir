@@ -65,6 +65,17 @@ func (r *RuntimeState) initActivity(activity *store.ActivityState) error {
 	return nil
 }
 
+// hasCompletion is whether the feed took in the session's completion at
+// ordinal. Its row stays until it is read, and then the cutoff covers it.
+func (o *activityOwner) hasCompletion(sessionID string, ordinal uint64) bool {
+	current := o.current.Load()
+	if current == nil {
+		return false
+	}
+	_, listed := current.state.Rows[activityKey(core.ActivityFeedEntry{Kind: core.ActivityCompletion, SessionID: sessionID, Completion: &core.NotificationStackEntry{CompletedOrdinal: ordinal}})]
+	return listed || ordinal <= max(current.state.Cutoffs[sessionID], current.state.LegacyImportant[sessionID])
+}
+
 func activityKey(e core.ActivityFeedEntry) string {
 	// Quote each string independently. Holder, request and episode IDs can contain colons.
 	if e.Historical {

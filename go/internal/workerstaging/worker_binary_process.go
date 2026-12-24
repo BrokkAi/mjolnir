@@ -213,11 +213,7 @@ func probeWorkerLiveness(executor core.CommandExecutor, locator *core.TargetsTar
 // worker or the daemon's staged control worker while the caller holds
 // lifecycle ownership for the root.
 func InspectWorkerReceipts(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string, commandIDs []string) (map[string]bool, error) {
-	var args []string
-	for _, id := range commandIDs {
-		args = append(args, "--command-id", id)
-	}
-	output, err := inspectWorkerRoot(executor, locator, sessionID, workerRoot, "receipt-check", args...)
+	output, err := inspectWorkerRoot(executor, locator, sessionID, workerRoot, "receipt-check", commandIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -238,7 +234,7 @@ func InspectWorkerReceipts(executor core.CommandExecutor, locator *core.TargetsT
 // InspectStoppedWorker is the state that a stopped worker's journal holds, nil
 // for a root without one. The caller holds lifecycle ownership for the root.
 func InspectStoppedWorker(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string) (*core.RelayOperationalState, error) {
-	output, err := inspectWorkerRoot(executor, locator, sessionID, workerRoot, "summary")
+	output, err := inspectWorkerRoot(executor, locator, sessionID, workerRoot, "summary", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -255,9 +251,15 @@ func InspectStoppedWorker(executor core.CommandExecutor, locator *core.TargetsTa
 	return result.Operational, nil
 }
 
-func inspectWorkerRoot(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot, mode string, options ...string) ([]byte, error) {
-	args := append([]string{"inspect-root", "--root", workerRoot, "--mode", mode}, options...)
-	if _, windows := targets.WindowsTargetOf(locator); windows {
+func inspectWorkerRoot(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot, mode string, commandIDs []string) ([]byte, error) {
+	args := []string{"inspect-root", "--root", workerRoot, "--mode", mode}
+	for _, id := range commandIDs {
+		args = append(args, "--command-id", id)
+	}
+	if host, windows := targets.WindowsTargetOf(locator); windows {
+		if host.Local() {
+			return worker.InspectRoot(workerRoot, mode, commandIDs)
+		}
 		output, err := ControlWorker{}.RunWindowsStoreOperation(executor, locator, args)
 		if err == nil && output.Status != 0 {
 			err = fmt.Errorf("inspect the stopped worker (status %d): %s", output.Status, output.Stderr)

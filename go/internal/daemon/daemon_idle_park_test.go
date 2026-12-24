@@ -527,6 +527,29 @@ func TestDestroyingAParkedTopLevelSessionDoesNotStartItsWorker(t *testing.T) {
 	}
 }
 
+// feedCompletion lets the Activity feed take in a session's completion as an
+// unread alert.
+func feedCompletion(t *testing.T, state *RuntimeState, id string, ordinal uint64) {
+	t.Helper()
+	rows, err := store.LoadActivityState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.initActivity(rows); err != nil {
+		t.Fatal(err)
+	}
+	live, err := state.runtimePublication()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	cards.Insert(id, wiretypes.NotificationCard{Entries: []core.NotificationStackEntry{{CompletedOrdinal: ordinal, Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "unread"}}}})
+	live.Metadata.NotificationCards = &cards
+	if _, err := state.updateActivity(&live, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestDeadWorkerParkRechecksPendingWorkAndInput(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	if !isolatedTestStore(t, daemonTestsModule) {
@@ -540,7 +563,7 @@ func TestDeadWorkerParkRechecksPendingWorkAndInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The dead worker's journal ends where the stored projection does.
-	journal := (&core.RelaySnapshot{Execution: core.RelayExecutionStateIdle, LatestOrdinal: 9}).OperationalState()
+	journal := (&core.RelaySnapshot{Execution: core.RelayExecutionStateIdle, LatestOrdinal: 9, LatestDigest: strings.Repeat("1", 64)}).OperationalState()
 	summary, err := json.Marshal(map[string]any{"operational": journal})
 	if err != nil {
 		t.Fatal(err)
@@ -581,12 +604,17 @@ func TestDeadWorkerParkRechecksPendingWorkAndInput(t *testing.T) {
 		t.Fatal("parking offered with the limit off")
 	}
 	limit(50)
+	// The daemon stored the completion but ended before its feed took it in.
+	if offer() != nil {
+		t.Fatal("offered a park that would lose the unread alert")
+	}
+	feedCompletion(t, state, id, 7)
 	park := offer()
 	if park == nil {
 		t.Fatal("old normal completion did not offer a park")
 	}
 	release := state.HoldSessionInput(id)
-	if park(t.Context()) {
+	if !park(t.Context()) {
 		t.Fatal("parked while input was being routed")
 	}
 	// The upgrade supervisor also hands off to the registered park. An
@@ -595,23 +623,40 @@ func TestDeadWorkerParkRechecksPendingWorkAndInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	attempt, refusal := state.sessionGate().TryStart(id, core.BackgroundWorkWorkerPreparation)
-	if refusal != nil {
-		t.Fatal(refusal)
+	upgradeRefusesPark := func() (refused bool) {
+		t.Helper()
+		attempt, refusal := state.sessionGate().TryStart(id, core.BackgroundWorkWorkerPreparation)
+		if refusal != nil {
+			t.Fatal(refusal)
+		}
+		observation := WorkerUpgradeObservation{runtime: state, Session: record, Config: core.NewSharedSnapshot(config), WorkerBuild: buildOf("old"), Quiet: true}
+		runWorkerUpgradeAttempt(state.sessionManager, observation, attempt, func(done upgradeAttemptFinished) {
+			if done.admission != nil {
+				done.admission.Release()
+			}
+			if done.result != nil {
+				t.Fatalf("upgrade did not hand off: %+v", done)
+			}
+			refused = done.parkRefused
+		})
+		return refused
 	}
-	observation := WorkerUpgradeObservation{runtime: state, Session: record, Config: core.NewSharedSnapshot(config), WorkerBuild: buildOf("old"), Quiet: true}
-	runWorkerUpgradeAttempt(state.sessionManager, observation, attempt, func(done upgradeAttemptFinished) {
-		if done.admission != nil {
-			done.admission.Release()
-		}
-		if !done.parkRefused || done.result != nil {
-			t.Fatalf("upgrade did not hand off: %+v", done)
-		}
-	})
+	if !upgradeRefusesPark() {
+		t.Fatal("upgrade parks a session whose input is being routed")
+	}
 	release()
+	// A daemon that just started copies every session's project memory.
+	memory, free := state.sessionGate().ProjectMemorySyncSlot(id).TryExclusive()
+	if !free {
+		t.Fatal("the session is busy already")
+	}
+	if upgradeRefusesPark() {
+		t.Fatal("a session that is busy for a moment is upgraded instead of offered again")
+	}
+	memory.Release()
 	projection.QueuedPrompts = []core.MaterializedQueuedPrompt{{CommandID: "next", Content: []any{}, QueuedAtMs: core.EpochMillis()}}
 	save()
-	if offer() != nil || park(t.Context()) {
+	if offer() != nil || !park(t.Context()) {
 		t.Fatal("missed a prompt queued after the first check")
 	}
 	projection.QueuedPrompts = nil
@@ -622,23 +667,6 @@ func TestDeadWorkerParkRechecksPendingWorkAndInput(t *testing.T) {
 	}
 	projection.ActiveTurn = nil
 	save()
-	rows, err := store.LoadActivityState()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := state.initActivity(rows); err != nil {
-		t.Fatal(err)
-	}
-	live, err := state.runtimePublication()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
-	cards.Insert(id, wiretypes.NotificationCard{Entries: []core.NotificationStackEntry{{CompletedOrdinal: 7, Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "unread"}}}})
-	live.Metadata.NotificationCards = &cards
-	if _, err := state.updateActivity(&live, nil, 0); err != nil {
-		t.Fatal(err)
-	}
 	if why, err := state.parkIdleSession(t.Context(), id, controller.IdlePark{Mode: controller.IdleParkDeadWorker}, record.Target); why != "" || err != nil {
 		t.Fatalf("dead worker park: %s %v", why, err)
 	}

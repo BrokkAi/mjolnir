@@ -56,8 +56,9 @@ const (
 )
 
 // DeadWorkerPark returns a park to attempt after recovery releases its
-// admission, or nil to continue launching the replacement.
-type DeadWorkerPark func(context.Context, string, core.TargetLocator, core.CommandExecutor) func(context.Context) bool
+// admission, or nil to continue launching the replacement. The park answers
+// whether the next recovery must launch it after all.
+type DeadWorkerPark func(context.Context, string, core.TargetLocator, core.CommandExecutor) func(context.Context) (refused bool)
 
 // WorkerRecoveryOutcome is how a worker recovery attempt ended. It is one
 // struct with a kind field: only OfferPark, AdmissionRefused, WorkspaceMissing and

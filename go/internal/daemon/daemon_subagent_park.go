@@ -523,7 +523,9 @@ func (r *RuntimeState) parkIdleSession(ctx context.Context, sessionID string, pa
 		defer cancel()
 		bounded := executor.WithDeadline(parkTimeout)
 		park.Settle = state.settlePublishedSession
-		park.Recheck = func() (string, error) { return replacementParkRefusal(ctx, &loaded, sessionID, target, bounded) }
+		park.Recheck = func() (string, error) {
+			return state.replacementParkRefusal(ctx, &loaded, sessionID, target, park.Mode, bounded)
+		}
 		outcome, refused, err := loaded.ParkIdleSession(ctx, &sessionAdmission, sessionID, park, bounded, &state.sessionManager)
 		if err != nil {
 			return nil, err

@@ -69,6 +69,19 @@ type inspectEvents struct {
 	HandledCommands map[string]inspectReceipt `json:"handled_commands"`
 }
 
+// HasSavedClaudeJobs is whether Claude Code saved scheduled jobs in its launch
+// directory. Only a confirmed absence is "no"; the schedule itself is not read.
+func HasSavedClaudeJobs(directory string) (bool, error) {
+	if info, err := os.Stat(directory); err != nil || !info.IsDir() {
+		return false, fmt.Errorf("cannot access Claude launch directory %q", directory)
+	}
+	_, err := os.Lstat(filepath.Join(directory, ".claude", "scheduled_tasks.json"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // InspectRoot reads the worker root and answers the mode as compact JSON: the
 // "receipt-check" mode names which of ids the root has receipts for, "summary"
 // the relay's state, and "export-events" its journal. A root with no durable

@@ -1711,7 +1711,7 @@ func (a *sessionActor) recoverWorker(cause error) {
 	case WorkerRecoveryOutcomeKindOfferPark:
 		// No recovery admission or worker permit remains. A refusal gives the
 		// next recovery its normal restart path even if the stored facts persist.
-		a.recoverAfterParkRefusal = !outcome.park(a.ctx)
+		a.recoverAfterParkRefusal = outcome.park(a.ctx)
 		a.lastRecoveryProbe = time.Time{}
 		a.schedule.after(a.reconnectDelayBase())
 	case WorkerRecoveryOutcomeKindRestartedDead, WorkerRecoveryOutcomeKindRestartedUnresponsive:

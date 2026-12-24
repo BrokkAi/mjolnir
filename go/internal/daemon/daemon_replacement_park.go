@@ -13,7 +13,7 @@ import (
 
 // replacementParkRefusal decides from the daemon's last committed view. That a
 // dead worker recorded nothing after it is checked by the park itself.
-func replacementParkRefusal(ctx context.Context, c *controller.Controller, id string, target core.TargetLocator, executor core.CommandExecutor) (string, error) {
+func (r *RuntimeState) replacementParkRefusal(ctx context.Context, c *controller.Controller, id string, target core.TargetLocator, mode controller.IdleParkMode, executor core.CommandExecutor) (string, error) {
 	limit, on := c.Config.Advanced.IdleParkLimit()
 	if !on {
 		return "idle parking is off", nil
@@ -36,8 +36,18 @@ func replacementParkRefusal(ctx context.Context, c *controller.Controller, id st
 	if _, idle := projection.Execution.(core.MaterializedExecutionStateIdle); !idle || projection.ActiveTurn != nil || len(projection.QueuedPrompts) != 0 || len(projection.PendingElicitations) != 0 {
 		return "work or a question is pending", nil
 	}
+	// A live worker's completion is taken in when the park settles its view. A
+	// dead worker shows no view, and only a restart publishes it again.
+	if mode == controller.IdleParkDeadWorker && !r.activity.hasCompletion(id, last.CompletedOrdinal) {
+		return "its last completion is not in the Activity feed", nil
+	}
 	if why, err := c.IdleParkRefusal(session); why != "" || err != nil {
 		return why, err
+	}
+	// It holds off every park until something finishes it, which may be the
+	// very start this park would replace.
+	if restart, err := store.LoadWorkerRestart(id); restart != nil || err != nil {
+		return "a restart of its worker is not finished", err
 	}
 	if session.HarnessKind == core.HarnessKindClaude {
 		jobs, err := c.HasSavedClaudeJobs(ctx, id, executor)
@@ -52,9 +62,12 @@ func replacementParkRefusal(ctx context.Context, c *controller.Controller, id st
 }
 
 // Return work for the caller to run only after releasing recovery or
-// preparation admission. A foreground park cannot take either over.
-func (r *RuntimeState) offerReplacementPark(ctx context.Context, c *controller.Controller, id string, target core.TargetLocator, mode controller.IdleParkMode, executor core.CommandExecutor) func(context.Context) bool {
-	why, err := replacementParkRefusal(ctx, c, id, target, executor)
+// preparation admission. A foreground park cannot take either over. The work
+// answers whether the session must start its worker instead; while another
+// operation holds the session, that is not decided yet and the caller asks
+// again.
+func (r *RuntimeState) offerReplacementPark(ctx context.Context, c *controller.Controller, id string, target core.TargetLocator, mode controller.IdleParkMode, executor core.CommandExecutor) (park func(context.Context) (refused bool)) {
+	why, err := r.replacementParkRefusal(ctx, c, id, target, mode, executor)
 	if err != nil || why != "" {
 		slog.Debug("keeping automatic worker start", "session_id", id, "reason", why, "error", err)
 		return nil
@@ -63,9 +76,9 @@ func (r *RuntimeState) offerReplacementPark(ctx context.Context, c *controller.C
 		why, err := r.parkIdleSession(work, id, controller.IdlePark{Mode: mode}, target)
 		if err != nil || why != "" {
 			slog.Debug("parking instead of automatic start declined", "session_id", id, "reason", why, "error", err)
-			return false
+			return why != idleParkOtherOperation
 		}
-		return true
+		return false
 	}
 }
 

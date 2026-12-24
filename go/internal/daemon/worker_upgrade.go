@@ -252,6 +252,11 @@ func superviseWorkerUpgrades(sessionManager sessionruntime.SessionManagerControl
 			policy.inFlight = false
 			policy.parkRefused = event.parkRefused
 			if event.result == nil {
+				if !event.parkRefused {
+					// Parked, or not decided yet: look again as after a deferral.
+					now := time.Now()
+					policy.deferredAt = &now
+				}
 				continue
 			}
 			result := *event.result
@@ -343,7 +348,7 @@ func runWorkerUpgradeAttempt(sessionManager sessionruntime.SessionManagerControl
 	})
 	if joinErr == nil && work.park != nil {
 		admission.Release()
-		finished.parkRefused = !work.park(context.Background())
+		finished.parkRefused = work.park(context.Background())
 		return
 	}
 	var outcome async.Result[controller.WorkerUpgradeOutcome]

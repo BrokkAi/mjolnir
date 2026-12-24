@@ -7,6 +7,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
@@ -23,7 +24,10 @@ func (c *Controller) HasSavedClaudeJobs(ctx context.Context, id string, executor
 		return false, err
 	}
 	var output core.CommandOutput
-	if _, windows := targets.WindowsTargetOf(&backend); windows {
+	if host, windows := targets.WindowsTargetOf(&backend); windows {
+		if host.Local() {
+			return worker.HasSavedClaudeJobs(launch.Cwd)
+		}
 		output, err = workerstaging.ControlWorker{}.RunWindowsStoreOperation(executor, &backend, []string{"windows-probe", "--root", core.TextForSSH(core.SshHostOsWindows, launch.Cwd), "--mode", "claude-jobs"})
 	} else {
 		const probe = `cd "$1" || exit 2

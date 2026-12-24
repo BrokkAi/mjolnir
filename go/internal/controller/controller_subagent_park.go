@@ -312,7 +312,7 @@ func (c *Controller) stopIdleWorker(ctx context.Context, admission *core.Session
 					refused = "worker death is no longer confirmed"
 					return ParkOutcomeBusy, nil
 				}
-				read, _, _, err := store.MaterializedEventFrontier(sessionID)
+				read, digest, _, err := store.MaterializedEventFrontier(sessionID)
 				if err != nil {
 					return ParkOutcomeNotRunning, err
 				}
@@ -320,7 +320,7 @@ func (c *Controller) stopIdleWorker(ctx context.Context, admission *core.Session
 				switch {
 				case err != nil:
 					refused = fmt.Sprintf("the dead worker's journal cannot be read: %v", err)
-				case stopped == nil || stopped.LatestOrdinal != read:
+				case stopped == nil || stopped.LatestOrdinal != read || stopped.LatestDigest != digest:
 					// A prompt it accepted or a turn it ran. Only a restart
 					// shows that to a person.
 					refused = "the dead worker's journal does not end with the last event that was read"
