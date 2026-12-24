@@ -234,7 +234,7 @@ func browserTranscriptWithDisplay(sourceEntries []core.ChatEntry, latestSeq, las
 func browserTranscriptCollapsed(sourceEntries []core.ChatEntry, collapse []EntryCollapse, latestSeq, lastCompactionSeq uint64, afterSeq *uint64, restartCollapseWindowStart *uint64, display BrowserToolDisplay, previewFor func(*core.ChatEntry) *BrowserToolPreview) WebBrowserTranscript {
 	projected := BrowserProjectionEntries(sourceEntries, collapse, lastCompactionSeq)
 	entries := make([]BrowserTranscriptEntry, 0, len(projected))
-	question := parkQuestionRows(sourceEntries)
+	question := parkQuestionRows(sourceEntries, collapse)
 	for i := range projected {
 		entry := browserEntryWithDisplay(&projected[i], display, previewFor)
 		_, entry.ParkQuestion = question[projected[i].StartSeq]
@@ -274,8 +274,9 @@ func browserTranscriptCollapsed(sourceEntries []core.ChatEntry, collapse []Entry
 
 // parkQuestionRows are the rows in which Mjolnir only asked whether the session
 // may be parked, or the agent only answered, by position. A turn in which the
-// agent does more is an ordinary one from that row on.
-func parkQuestionRows(entries []core.ChatEntry) map[uint64]struct{} {
+// agent does more is an ordinary one from that row on, and so is a collapsed
+// row that stands for any of it.
+func parkQuestionRows(entries []core.ChatEntry, collapse []EntryCollapse) map[uint64]struct{} {
 	rows := map[uint64]struct{}{}
 	inside := false
 	for i := range entries {
@@ -300,6 +301,20 @@ func parkQuestionRows(entries []core.ChatEntry) map[uint64]struct{} {
 		}
 		if inside {
 			rows[item.Position] = struct{}{}
+		}
+	}
+	for index, state := range collapse {
+		if state.Kind != EntryCollapseSummary {
+			continue
+		}
+		members := entries[index:state.End]
+		if slices.ContainsFunc(members, func(entry core.ChatEntry) bool {
+			_, quiet := rows[entry.StartSeq]
+			return !quiet && !entry.RawOnly
+		}) {
+			for _, entry := range members {
+				delete(rows, entry.StartSeq)
+			}
 		}
 	}
 	return rows

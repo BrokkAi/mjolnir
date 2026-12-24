@@ -178,6 +178,9 @@ func TestTheEndOfTheParkQuestionDecidesWhetherTheSessionMayPark(t *testing.T) {
 		{"quota", false, func(owner *DurableRelay, question string) {
 			rtMust(owner.RecordCommandCompleted(question, core.RelayCommandOutcomePrompt{StopReason: core.QuotaStopReason}))
 		}},
+		{"a question to the person", false, func(owner *DurableRelay, question string) {
+			rtMust(owner.RecordCommandCompleted(question, core.RelayCommandOutcomePrompt{StopReason: core.AwaitingInputStopReason}))
+		}},
 		{"cancelled", false, func(owner *DurableRelay, question string) {
 			rtMust(owner.RecordCommandCompleted(question, core.RelayCommandOutcomePrompt{StopReason: "cancelled"}))
 		}},

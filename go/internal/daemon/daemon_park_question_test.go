@@ -159,11 +159,21 @@ func TestAParkQuestionDoesNotDisturbTheSessionsRow(t *testing.T) {
 	// The same question, but the agent goes on to work.
 	session, live = answered, running
 	live.ParkInquiry = &core.ParkInquiry{State: core.ParkStateAsked, Since: 1, Worked: true}
-	bash := call("bash-1", "systemctl restart job")
+	// Finished calls share one row, which may begin with a call that only
+	// answers.
+	completed := schema.ToolCallStatusCompleted
+	search, bash := call("search-1", "ToolSearch"), call("bash-1", "systemctl restart job")
+	search.Update.ToolCall.Status, bash.Update.ToolCall.Status = &completed, &completed
+	search.Quiet = true
+	apply(search)
 	bash.ParkWork = &core.ParkWork{CommandID: question, AcceptedOrdinal: 5, StartedAtMs: 700}
 	apply(bash)
 	if worked := observe(); !worked.Verdict.Working || worked.Dashboard.SubtreeState != core.DashboardIdleBusy {
 		t.Fatalf("the agent's work is not shown: %+v", worked)
+	}
+	browser := client.MaterializedBrowserTranscript(&session)
+	if preview := conversationPreviewOf(conversationProjectionKey{}, &browser).lines; !strings.Contains(strings.Join(preview, "\n"), "systemctl") {
+		t.Fatalf("the preview leaves out the agent's work: %v", preview)
 	}
 	apply(text("The job had failed; I restarted it.", false))
 	apply(core.RelayObservationCommandCompleted{CommandID: question, Outcome: core.RelayCommandOutcomePrompt{StopReason: "end_turn"}})
