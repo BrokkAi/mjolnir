@@ -605,9 +605,6 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 			if got := acpSessionDirectories(&config, env); !slices.Equal(got, expected) {
 				t.Fatalf("%s acpSessionDirectories = %q, want %q", harness, got, expected)
 			}
-			if got := harnessSandbox(&config, env).directories; !slices.Equal(got, expected) {
-				t.Fatalf("%s harnessSandbox = %q, want %q", harness, got, expected)
-			}
 			if got := reviewerWorkspaceDirectories(&config); len(got) != 0 {
 				t.Fatalf("%s reviewerWorkspaceDirectories = %q, want empty", harness, got)
 			}
@@ -815,7 +812,7 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 		// Rewrite config after capture; both sandbox and withhold notice retain the snapshot.
 		toolCacheMust(t, os.WriteFile(configPath, fmt.Appendf(nil, "cache_dir = %q\n", second), 0o600))
 		canonicalFirst := gitSandboxCanonical(first)
-		if got := harnessSandboxWithDirectories(&config, captured.additional).directories; !slices.Equal(got, []string{canonicalFirst}) {
+		if got := (&preparedHarnessEnvironment{sessionDirectories: captured}).sandbox().directories; !slices.Equal(got, []string{canonicalFirst}) {
 			t.Fatalf("sandbox directories = %q, want %q", got, []string{canonicalFirst})
 		}
 		spec := acpDriveSpec("fake", core.HarnessKindGrok, core.ExecutionPolicyConfiguredApprovals, config.Cwd)

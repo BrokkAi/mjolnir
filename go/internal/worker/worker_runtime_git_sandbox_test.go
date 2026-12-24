@@ -38,14 +38,14 @@ func TestCodexProfileGrantsGitDirectoriesAndKeepsHooksAndConfigReadOnly(t *testi
 	}
 	sandbox := gitSandboxTestSandbox([]string{repositories.worktree}, []string{repositories.clone, memory})
 
-	changed, err := configureCodexPermissions(config, "config.toml", core.ExecutionPolicyConfiguredApprovals, sandbox)
+	changed, err := gitSandboxTestCodex(config, "config.toml", core.ExecutionPolicyConfiguredApprovals, sandbox)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !changed {
 		t.Fatal("the first staging changed nothing")
 	}
-	changed, err = configureCodexPermissions(config, "config.toml", core.ExecutionPolicyConfiguredApprovals, sandbox)
+	changed, err = gitSandboxTestCodex(config, "config.toml", core.ExecutionPolicyConfiguredApprovals, sandbox)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func TestCodexProfileProtectsHooksAndWorktreeConfigThatDoNotExistYet(t *testing.
 	profile := func(roots []string) []string {
 		t.Helper()
 		config := map[string]any{}
-		if _, err := configureCodexPermissions(config, "config.toml", core.ExecutionPolicyConfiguredApprovals, gitSandboxTestSandbox(roots, nil)); err != nil {
+		if _, err := gitSandboxTestCodex(config, "config.toml", core.ExecutionPolicyConfiguredApprovals, gitSandboxTestSandbox(roots, nil)); err != nil {
 			t.Fatal(err)
 		}
 		filesystem := config["permissions"].(map[string]any)[codexSandboxProfile].(map[string]any)["filesystem"].(map[string]any)
@@ -193,12 +193,12 @@ func TestAWorktreeSessionCannotReachItsSiblingsInCodexOrClaude(t *testing.T) {
 		{repositories.worktree},
 		{repositories.worktree, repositories.clone},
 	} {
-		sandbox := &gitHarnessSandbox{
+		sandbox := &gitSandboxTestInput{
 			gitRoots:      []string{repositories.worktree},
 			approvedRoots: approved,
 		}
 		config := map[string]any{}
-		if _, err := configureCodexPermissions(config, "config.toml", core.ExecutionPolicyConfiguredApprovals, sandbox); err != nil {
+		if _, err := gitSandboxTestCodex(config, "config.toml", core.ExecutionPolicyConfiguredApprovals, sandbox); err != nil {
 			t.Fatal(err)
 		}
 		filesystem := config["permissions"].(map[string]any)[codexSandboxProfile].(map[string]any)["filesystem"].(map[string]any)
@@ -218,7 +218,7 @@ func TestAWorktreeSessionCannotReachItsSiblingsInCodexOrClaude(t *testing.T) {
 
 		root := filepath.Join(repositories.base, "worker")
 		home := gitSandboxClaudeHome(t, root)
-		if err := configureClaudeGitSandbox(root, "session", home, core.ExecutionPolicyConfiguredApprovals, sandbox); err != nil {
+		if err := gitSandboxTestClaude(root, "session", home, core.ExecutionPolicyConfiguredApprovals, sandbox); err != nil {
 			t.Fatal(err)
 		}
 		deny := gitSandboxClaudeDenials(t, home)
@@ -248,7 +248,7 @@ func TestACloneSessionProtectsTheConfigurationAndBacklinksOfExistingWorktrees(t 
 	sandbox := gitSandboxTestSandbox([]string{repositories.clone}, nil)
 
 	config := map[string]any{}
-	if _, err := configureCodexPermissions(config, "config.toml", core.ExecutionPolicyConfiguredApprovals, sandbox); err != nil {
+	if _, err := gitSandboxTestCodex(config, "config.toml", core.ExecutionPolicyConfiguredApprovals, sandbox); err != nil {
 		t.Fatal(err)
 	}
 	filesystem := config["permissions"].(map[string]any)[codexSandboxProfile].(map[string]any)["filesystem"].(map[string]any)
@@ -267,7 +267,7 @@ func TestACloneSessionProtectsTheConfigurationAndBacklinksOfExistingWorktrees(t 
 
 	root := filepath.Join(repositories.base, "worker")
 	home := gitSandboxClaudeHome(t, root)
-	if err := configureClaudeGitSandbox(root, "session", home, core.ExecutionPolicyConfiguredApprovals, sandbox); err != nil {
+	if err := gitSandboxTestClaude(root, "session", home, core.ExecutionPolicyConfiguredApprovals, sandbox); err != nil {
 		t.Fatal(err)
 	}
 	if deny := gitSandboxClaudeDenials(t, home); !slices.Contains(deny, filepath.Join(gitDir, "worktrees/sibling/gitdir")) {
@@ -287,7 +287,7 @@ func TestAPointerFileThatIsNotARegularFileIsSkippedWithoutBlocking(t *testing.T)
 	resolve := func(roots []string) []gitSandboxTarget {
 		t.Helper()
 		done := make(chan []gitSandboxTarget, 1)
-		go func() { done <- resolveGitSandboxTargets(roots, roots) }()
+		go func() { done <- resolveGitSandboxTargets(roots, roots, func(string) {}) }()
 		select {
 		case targets := <-done:
 			return targets
@@ -352,15 +352,15 @@ func TestInitializedSubmodulesStayReadOnlyUnlessTheSessionWorksInOne(t *testing.
 	modules := filepath.Join(gitDir, "modules")
 	stage := func(gitRoots []string) (map[string]any, []string) {
 		t.Helper()
-		sandbox := &gitHarnessSandbox{gitRoots: gitRoots, approvedRoots: slices.Clone(gitRoots)}
+		sandbox := &gitSandboxTestInput{gitRoots: gitRoots, approvedRoots: slices.Clone(gitRoots)}
 		config := map[string]any{}
-		if _, err := configureCodexPermissions(config, "config.toml", core.ExecutionPolicyConfiguredApprovals, sandbox); err != nil {
+		if _, err := gitSandboxTestCodex(config, "config.toml", core.ExecutionPolicyConfiguredApprovals, sandbox); err != nil {
 			t.Fatal(err)
 		}
 		codex := config["permissions"].(map[string]any)[codexSandboxProfile].(map[string]any)["filesystem"].(map[string]any)
 		root := filepath.Join(repositories.base, "worker")
 		home := gitSandboxClaudeHome(t, root)
-		if err := configureClaudeGitSandbox(root, "session", home, core.ExecutionPolicyConfiguredApprovals, sandbox); err != nil {
+		if err := gitSandboxTestClaude(root, "session", home, core.ExecutionPolicyConfiguredApprovals, sandbox); err != nil {
 			t.Fatal(err)
 		}
 		claude := gitSandboxClaudeDenials(t, home)
@@ -417,7 +417,7 @@ func TestARootThatIsASymlinkIsResolvedWhereItLeads(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	targets := resolveGitSandboxTargets([]string{alias}, []string{alias})
+	targets := resolveGitSandboxTargets([]string{alias}, []string{alias}, func(string) {})
 
 	want := []gitSandboxTarget{{
 		gitDir:     filepath.Join(repositories.clone, ".git/worktrees/linked"),
@@ -440,7 +440,7 @@ func TestClaudeProtectsPreservedOwnerRootsTheChildDoesNotWorkIn(t *testing.T) {
 	home := gitSandboxClaudeHome(t, root)
 	// The child works outside any repository; its owner's clone is only an
 	// additional directory to Claude, writable and unprotected.
-	if err := configureClaudeGitSandbox(root, "session", home, core.ExecutionPolicyConfiguredApprovals, &gitHarnessSandbox{
+	if err := gitSandboxTestClaude(root, "session", home, core.ExecutionPolicyConfiguredApprovals, &gitSandboxTestInput{
 		approvedRoots: []string{unrelated, repositories.clone},
 	}); err != nil {
 		t.Fatal(err)
@@ -477,7 +477,7 @@ func TestAMalformedGrantRecordIsAnErrorThatLeavesTheSettingsAlone(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	err := configureClaudeGitSandbox(root, "session", home, core.ExecutionPolicyConfiguredApprovals,
+	err := gitSandboxTestClaude(root, "session", home, core.ExecutionPolicyConfiguredApprovals,
 		gitSandboxTestSandbox([]string{repositories.worktree}, nil))
 
 	if err == nil || !strings.Contains(err.Error(), "parse sandbox grant record") {
@@ -543,7 +543,7 @@ func TestCodexProfileKeepsAPersonsNetworkRefusal(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := configureCodexPermissions(config, "config.toml", core.ExecutionPolicyConfiguredApprovals, gitSandboxTestSandbox(nil, nil)); err != nil {
+		if _, err := gitSandboxTestCodex(config, "config.toml", core.ExecutionPolicyConfiguredApprovals, gitSandboxTestSandbox(nil, nil)); err != nil {
 			t.Fatal(err)
 		}
 		return config["permissions"].(map[string]any)[codexSandboxProfile].(map[string]any)["network"].(map[string]any)["enabled"].(bool)
@@ -576,7 +576,9 @@ func TestAWorkspaceCannotPointTheSandboxAtGitDirectoriesThatAreNotItsOwn(t *test
 		}
 		return root
 	}
-	resolve := func(root string) []gitSandboxTarget { return resolveGitSandboxTargets([]string{root}, []string{root}) }
+	resolve := func(root string) []gitSandboxTarget {
+		return resolveGitSandboxTargets([]string{root}, []string{root}, func(string) {})
+	}
 	pointingAt := func(directory string) string { return fmt.Sprintf("gitdir: %s\n", directory) }
 
 	// A directory that is no repository (an `.ssh`).
@@ -654,7 +656,7 @@ func TestAWorkspaceCannotPointTheSandboxAtGitDirectoriesThatAreNotItsOwn(t *test
 	if got := resolve(moved); len(got) != 0 {
 		t.Fatalf("the backlink no longer matches: %+v", got)
 	}
-	trusted := resolveGitSandboxTargets([]string{moved}, []string{moved, repositories.clone})
+	trusted := resolveGitSandboxTargets([]string{moved}, []string{moved, repositories.clone}, func(string) {})
 	if !slices.ContainsFunc(trusted, func(target gitSandboxTarget) bool {
 		return target.isWorktree && target.gitDir == filepath.Join(repositories.clone, ".git/worktrees/other")
 	}) {
@@ -675,7 +677,7 @@ func TestCodexProfileYieldsToThePersonsPermissionsAndIsRemovedWhenUnconstrained(
 	}
 	stage := func(config map[string]any, policy core.ExecutionPolicy) bool {
 		t.Helper()
-		changed, err := configureCodexPermissions(config, "config.toml", policy, sandbox)
+		changed, err := gitSandboxTestCodex(config, "config.toml", policy, sandbox)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -783,7 +785,7 @@ func TestClaudeWorktreeGrantsFollowTheWorkspaceAndNeverTouchThePersonsEntries(t 
 	}
 	stage := func(policy core.ExecutionPolicy, roots []string) {
 		t.Helper()
-		if err := configureClaudeGitSandbox(root, "session", home, policy, gitSandboxTestSandbox(roots, nil)); err != nil {
+		if err := gitSandboxTestClaude(root, "session", home, policy, gitSandboxTestSandbox(roots, nil)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -862,7 +864,7 @@ func TestClaudeWorktreeGrantsFollowTheWorkspaceAndNeverTouchThePersonsEntries(t 
 
 	bareRoot := filepath.Join(repositories.base, "bare-worker")
 	bare := gitSandboxClaudeHome(t, bareRoot)
-	if err := configureClaudeGitSandbox(bareRoot, "session", bare, core.ExecutionPolicyConfiguredApprovals, gitSandboxTestSandbox(nil, nil)); err != nil {
+	if err := gitSandboxTestClaude(bareRoot, "session", bare, core.ExecutionPolicyConfiguredApprovals, gitSandboxTestSandbox(nil, nil)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(bare, "settings.json")); !os.IsNotExist(err) {
@@ -874,15 +876,15 @@ func TestClaudeWorktreeGrantsFollowTheWorkspaceAndNeverTouchThePersonsEntries(t 
 // filesystem entries and Claude's denyWrite.
 func gitSandboxStage(t *testing.T, base string, gitRoots []string) (map[string]any, []string) {
 	t.Helper()
-	sandbox := &gitHarnessSandbox{gitRoots: gitRoots, approvedRoots: slices.Clone(gitRoots)}
+	sandbox := &gitSandboxTestInput{gitRoots: gitRoots, approvedRoots: slices.Clone(gitRoots)}
 	config := map[string]any{}
-	if _, err := configureCodexPermissions(config, "config.toml", core.ExecutionPolicyConfiguredApprovals, sandbox); err != nil {
+	if _, err := gitSandboxTestCodex(config, "config.toml", core.ExecutionPolicyConfiguredApprovals, sandbox); err != nil {
 		t.Fatal(err)
 	}
 	codex := config["permissions"].(map[string]any)[codexSandboxProfile].(map[string]any)["filesystem"].(map[string]any)
 	root := filepath.Join(base, "worker")
 	home := gitSandboxClaudeHome(t, root)
-	if err := configureClaudeGitSandbox(root, "session", home, core.ExecutionPolicyConfiguredApprovals, sandbox); err != nil {
+	if err := gitSandboxTestClaude(root, "session", home, core.ExecutionPolicyConfiguredApprovals, sandbox); err != nil {
 		t.Fatal(err)
 	}
 	deny := gitSandboxClaudeDenials(t, home)
@@ -999,6 +1001,22 @@ func gitSandboxExpectAdminDirs(t *testing.T, gitDir string, want fs.FileMode) {
 	}
 }
 
+// access looks the Git directories up as the launch's preparation does.
+func (i *gitSandboxTestInput) access(harness core.HarnessKind, policy core.ExecutionPolicy) *gitSandboxAccess {
+	if !needsGitSandbox(harness, policy) {
+		return nil
+	}
+	return resolveGitSandboxAccess(harness, gitSandboxRoots{i.gitRoots, i.approvedRoots}, func(string) {})
+}
+
+func gitSandboxTestCodex(config map[string]any, path string, policy core.ExecutionPolicy, input *gitSandboxTestInput) (bool, error) {
+	return configureCodexPermissions(config, path, policy, &gitHarnessSandbox{input.directories, input.access(core.HarnessKindCodex, policy)})
+}
+
+func gitSandboxTestClaude(root, sessionID, home string, policy core.ExecutionPolicy, input *gitSandboxTestInput) error {
+	return configureClaudeGitSandbox(root, sessionID, home, policy, input.access(core.HarnessKindClaude, policy))
+}
+
 func gitSandboxExpectNoAdminDirs(t *testing.T, gitDir string) {
 	t.Helper()
 	for _, name := range []string{"hooks", "modules"} {
@@ -1008,12 +1026,12 @@ func gitSandboxExpectNoAdminDirs(t *testing.T, gitDir string) {
 	}
 }
 
-func gitSandboxClaudeStage(t *testing.T, base string, policy core.ExecutionPolicy, sandbox *gitHarnessSandbox) error {
+func gitSandboxClaudeStage(t *testing.T, base string, policy core.ExecutionPolicy, sandbox *gitSandboxTestInput) error {
 	t.Helper()
 	root := filepath.Join(base, "worker")
 	home := gitSandboxClaudeHome(t, root)
 	defer os.RemoveAll(root)
-	return configureClaudeGitSandbox(root, "session", home, policy, sandbox)
+	return gitSandboxTestClaude(root, "session", home, policy, sandbox)
 }
 
 func TestStagingCreatesMissingHooksAndModulesWithTheGitDirectorysModeUnderAUmask(t *testing.T) {
@@ -1031,7 +1049,7 @@ func TestStagingCreatesMissingHooksAndModulesWithTheGitDirectorysModeUnderAUmask
 	sandbox := gitSandboxTestSandbox([]string{repositories.clone}, nil)
 
 	gitSandboxRemoveAdminDirs(t, gitDir)
-	if _, err := configureCodexPermissions(map[string]any{}, "config.toml", core.ExecutionPolicyConfiguredApprovals, sandbox); err != nil {
+	if _, err := gitSandboxTestCodex(map[string]any{}, "config.toml", core.ExecutionPolicyConfiguredApprovals, sandbox); err != nil {
 		t.Fatal(err)
 	}
 	gitSandboxExpectAdminDirs(t, gitDir, want)
@@ -1120,7 +1138,7 @@ func TestAReadOnlyGitDirectoryDoesNotFailStaging(t *testing.T) {
 		}
 	}()
 	sandbox := gitSandboxTestSandbox([]string{repositories.clone}, nil)
-	if _, err := configureCodexPermissions(map[string]any{}, "config.toml", core.ExecutionPolicyConfiguredApprovals, sandbox); err != nil {
+	if _, err := gitSandboxTestCodex(map[string]any{}, "config.toml", core.ExecutionPolicyConfiguredApprovals, sandbox); err != nil {
 		t.Fatal(err)
 	}
 	if err := gitSandboxClaudeStage(t, repositories.base, core.ExecutionPolicyConfiguredApprovals, sandbox); err != nil {
@@ -1139,7 +1157,7 @@ func TestGitDirectoriesAreNotPreparedWhenTheProfileDoesNotMountThem(t *testing.T
 	sandbox := gitSandboxTestSandbox([]string{repositories.clone}, nil)
 
 	policy := core.ExecutionPolicyUnconstrained
-	if _, err := configureCodexPermissions(map[string]any{}, "config.toml", policy, sandbox); err != nil {
+	if _, err := gitSandboxTestCodex(map[string]any{}, "config.toml", policy, sandbox); err != nil {
 		t.Fatal(err)
 	}
 	if err := gitSandboxClaudeStage(t, repositories.base, policy, sandbox); err != nil {
@@ -1149,13 +1167,13 @@ func TestGitDirectoriesAreNotPreparedWhenTheProfileDoesNotMountThem(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := configureCodexPermissions(chosen, "config.toml", core.ExecutionPolicyConfiguredApprovals, sandbox); err != nil {
+	if _, err := gitSandboxTestCodex(chosen, "config.toml", core.ExecutionPolicyConfiguredApprovals, sandbox); err != nil {
 		t.Fatal(err)
 	}
 	// A session in a subdirectory of a clone outside the approved roots is
 	// not granted that clone's `.git`.
 	nested := filepath.Join(repositories.clone, "crates/foo")
-	if err := gitSandboxClaudeStage(t, repositories.base, core.ExecutionPolicyConfiguredApprovals, &gitHarnessSandbox{
+	if err := gitSandboxClaudeStage(t, repositories.base, core.ExecutionPolicyConfiguredApprovals, &gitSandboxTestInput{
 		gitRoots:      []string{nested},
 		approvedRoots: []string{nested},
 	}); err != nil {
@@ -1181,7 +1199,7 @@ func TestGitDirectoriesAreNotPreparedWhenTheProfileDoesNotMountThem(t *testing.T
 	if err := os.WriteFile(filepath.Join(home, "settings.json"), body, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := configureClaudeGitSandbox(root, "session", home, core.ExecutionPolicyConfiguredApprovals, &gitHarnessSandbox{
+	if err := gitSandboxTestClaude(root, "session", home, core.ExecutionPolicyConfiguredApprovals, &gitSandboxTestInput{
 		gitRoots:      []string{nested},
 		approvedRoots: []string{nested},
 	}); err != nil {
