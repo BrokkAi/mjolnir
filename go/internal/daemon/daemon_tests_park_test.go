@@ -801,6 +801,10 @@ func TestUnparkHandoffWithOpenGateHasNoNoticeButFailureDoes(t *testing.T) {
 	}
 	parkedChild(t, t.TempDir(), parkTestChild, parkTestParent, workspace.ID)
 	state := testRuntimeStateLoadingTheStore(t)
+	logs := &lifecycleLogBuffer{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
 	for _, spec := range []struct {
 		name    string
 		result  error
@@ -828,6 +832,10 @@ func TestUnparkHandoffWithOpenGateHasNoNoticeButFailureDoes(t *testing.T) {
 			notices, err := store.LoadSessionNotices(parkTestChild)
 			if err != nil || len(notices) != spec.notices {
 				t.Fatalf("notices = %v, %v", notices, err)
+			}
+			// The log tells a wake from a Restart, which people read as one (#2417).
+			if spec.name == "failure" && !strings.Contains(logs.String(), `level=ERROR msg="lifecycle operation failed" session_id=`+parkTestChild+" kind=wake") {
+				t.Fatalf("the failed wake was not logged as one:\n%s", logs.String())
 			}
 		})
 	}
