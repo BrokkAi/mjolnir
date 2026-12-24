@@ -104,15 +104,18 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 		}
 	}
 	pre := row.Phase == core.Ec2ReplacementPhasePreprovisioning
-	wake := func(msg string) {
+	wakeCandidates := func(candidates []core.Ec2ResumeCandidate, msg string) {
 		if r != nil {
-			for _, c := range row.SessionsToResume {
+			for _, c := range candidates {
 				r.wakeMailboxChildParent(c.SessionID)
 			}
 		}
 		if msg != "" && d.notify != nil {
 			d.notify(msg)
 		}
+	}
+	wake := func(msg string) {
+		wakeCandidates(row.SessionsToResume, msg)
 	}
 	cancelled := func(err error) bool {
 		return ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, core.ErrOperationCancelled)
@@ -129,31 +132,26 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 		})
 	}
 	finish := func(phase core.Ec2HostReplacementPhase, msg string) (core.Ec2HostReplacementRecord, bool, error) {
-		if pre && phase == core.Ec2ReplacementPhaseCancelled {
-			phase = core.Ec2ReplacementPhasePreprovisionAborted
-		}
 		park := pre && phase == core.Ec2ReplacementPhasePaused
-		confirmedAbort := false
 		updated, changed, err := cas(func(next *core.Ec2HostReplacementRecord) {
-			confirmedAbort = pre && phase == core.Ec2ReplacementPhasePreprovisionAborted &&
-				(len(next.SessionsToResume) > 0 || d.confirmedDuringProvision != nil && d.confirmedDuringProvision.Load())
-			if confirmedAbort {
-				return
+			targetPhase := phase
+			if pre && phase == core.Ec2ReplacementPhaseCancelled && len(next.SessionsToResume) == 0 && (d.confirmedDuringProvision == nil || !d.confirmedDuringProvision.Load()) {
+				targetPhase = core.Ec2ReplacementPhasePreprovisionAborted
 			}
 			if park {
 				disp := core.Ec2AttemptDispositionPreprovisionPaused
 				next.CurrentAttemptDisposition = &disp
-			} else if phase == core.Ec2ReplacementPhasePaused {
+			} else if targetPhase == core.Ec2ReplacementPhasePaused {
 				next.PauseAfterFencing()
 			} else {
-				next.Phase = phase
+				next.Phase = targetPhase
 			}
 			if msg != "" {
 				next.LastError = &msg
 			}
 		})
-		if changed && !confirmedAbort {
-			wake(msg)
+		if changed {
+			wakeCandidates(updated.SessionsToResume, msg)
 		}
 		return updated, changed && park, err
 	}
@@ -352,7 +350,7 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 		if rec.DestroyRequested || rec.InstanceTerminated && !standby || !matches {
 			if pre {
 				defer lock.Drop()
-				return d.commitPreprovisionLocked(ctx, d.cloudFactory(ctx, row), row, core.Ec2ReplacementPhasePreprovisionAborted, "")
+				return d.commitPreprovisionLocked(ctx, r, d.cloudFactory(ctx, row), row, core.Ec2ReplacementPhasePreprovisionAborted, "", !matches, false)
 			}
 			if rec.State != controller.Ec2RecordStateActive && rec.State != controller.Ec2RecordStatePreparing {
 				lock.Drop()

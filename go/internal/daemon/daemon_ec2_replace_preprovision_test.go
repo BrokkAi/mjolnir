@@ -702,3 +702,138 @@ func TestEc2PreprovisionAbortRacePreservesConfirmedLoss(t *testing.T) {
 		t.Fatalf("cleaned destroyed standby dir remained: %v", err)
 	}
 }
+
+func TestEc2PreprovisionConfigChangeSettlesConfirmedLoss(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	f := newImdsRound2Fixture(t)
+	oldOp := f.newOp
+	old, found, err := controller.LoadEc2Record(f.root, oldOp)
+	if err != nil || !found {
+		t.Fatal(err)
+	}
+	oldID := "i-old"
+	old.InstanceID = &oldID
+	old.Region = "us-east-1"
+	old.LaunchSpec.Zones = []string{"us-east-1a"}
+	old.LaunchSpec.InstanceTypes = []string{"c7i.large"}
+	if err := old.Save(f.root); err != nil {
+		t.Fatal(err)
+	}
+	f.session.TargetRuntime.Kind = core.LocatorKindName(f.session.Target)
+	mirror := int64(1)
+	f.session.PublishedMirrorAtMs = &mirror
+	if err := store.SaveSession(&f.session); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PublishGeneration("session", 1, 1, "build", store.MirrorManifestSHA256([]byte("{}")), false); err != nil {
+		t.Fatal(err)
+	}
+	r := testRuntimeStateFollowingStore(t)
+	fake := &ec2FiveEIPExecutor{oldOp: oldOp, running: true, allocated: 4}
+	ec2ReplacementAWSFixture(t, fake)
+
+	start := time.Now().UTC()
+	stamp := start.Format(time.RFC3339Nano)
+	standbyOp := "dddddddddddddddddddddddddddddddd"
+	job := "rep-cfg:0"
+	attempt, err := controller.Ec2PrepareInertAttemptLocked(f.root, standbyOp, "spot", "us-east-1", old.Account, nil, job, old.LaunchSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	standbyID := "i-standby-cfg"
+	attempt.InstanceID = &standbyID
+	attempt.State = controller.Ec2RecordStateActive
+	attempt.LaunchAcknowledged = true
+	if err := attempt.Save(f.root); err != nil {
+		t.Fatal(err)
+	}
+	ready := core.Ec2AttemptReady
+	row := core.Ec2HostReplacementRecord{
+		TargetName:                "spot",
+		ReplacementID:             "rep-cfg",
+		OldOperation:              oldOp,
+		OldInstanceID:             oldID,
+		Region:                    "us-east-1",
+		Account:                   old.Account,
+		Phase:                     core.Ec2ReplacementPhasePreprovisioning,
+		StartedAt:                 stamp,
+		UpdatedAt:                 stamp,
+		CurrentAttemptIndex:       0,
+		CurrentAttemptOperation:   &standbyOp,
+		CompletedNewOperation:     &standbyOp,
+		CurrentAttemptDisposition: &ready,
+		Placements:                []core.Ec2PlacementAttempt{{Zone: "us-east-1a", InstanceType: "c7i.large"}},
+	}
+	if _, ok, err := store.ClaimEc2HostReplacement(row); err != nil || !ok {
+		t.Fatalf("claim: %v %v", ok, err)
+	}
+	// Fence session into SessionsToResume during Preprovisioning (as monitorSpotLoss does),
+	// then disable the target before the next phase transition.
+	key := filepath.Join(f.root, oldOp, "id_ed25519")
+	if _, err := r.fenceConfirmedDeadEc2Host(t.Context(), row, key); err != nil {
+		t.Fatalf("fence: %v", err)
+	}
+	fenced, err := store.ReadDurableSessionRecord("session")
+	if err != nil || fenced == nil || fenced.State != core.SessionStateError {
+		t.Fatalf("fenced session: %+v %v", fenced, err)
+	}
+	cfg, err := core.ConfigLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.DisabledTargets == nil {
+		cfg.DisabledTargets = map[string]struct{}{}
+	}
+	cfg.DisabledTargets["spot"] = struct{}{}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	var cleanups atomic.Int32
+	c := f.config()
+	c.nowFunc = func() time.Time { return start }
+	c.executorFactory = func(context.Context) core.CommandExecutor { return fake }
+	c.cleanupLocked = func(_ context.Context, root, _ string, _ *controller.Ec2Cloud, rec *controller.Ec2Record, retain bool) error {
+		cleanups.Add(1)
+		rec.State = controller.Ec2RecordStateCleanedUp
+		rec.InstanceTerminated = true
+		rec.ReplacementTombstone = retain
+		return rec.Save(root)
+	}
+	s := newEc2ReplacementServiceWithConfig(r, t.Context(), c)
+	defer s.stop()
+	if err := s.runStartupRecovery(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	pollDaemonTest(t, 8*time.Second, "config change settles confirmed loss to cancelled", func() bool {
+		got, err := store.LoadEc2HostReplacement("spot")
+		return err == nil && got != nil && got.Phase == core.Ec2ReplacementPhaseCancelled
+	})
+	if cleanups.Load() != 1 {
+		t.Fatalf("expected standby cleanup, got %d", cleanups.Load())
+	}
+	if _, err := os.Stat(filepath.Join(f.root, standbyOp)); !os.IsNotExist(err) {
+		t.Fatalf("cleaned standby dir remained: %v", err)
+	}
+	inFlight, err := store.ListInFlightEc2HostReplacements()
+	if err != nil || len(inFlight) != 0 {
+		t.Fatalf("stale in-flight replacement after cancel: %+v err=%v", inFlight, err)
+	}
+	// A new host operation on the same target name must be able to claim cleanly.
+	nextRow := core.Ec2HostReplacementRecord{
+		TargetName:    "spot",
+		ReplacementID: "rep-new-host",
+		OldOperation:  "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+		OldInstanceID: "i-newer",
+		Region:        "us-east-1",
+		Account:       old.Account,
+		Phase:         core.Ec2ReplacementPhaseFencing,
+		StartedAt:     stamp,
+		UpdatedAt:     stamp,
+	}
+	if _, claimed, err := store.ClaimEc2HostReplacement(nextRow); err != nil || !claimed {
+		t.Fatalf("new operation blocked from claiming target after cancel: claimed=%v err=%v", claimed, err)
+	}
+}
