@@ -1093,7 +1093,7 @@ func fileStampFromMetadata(path string, metadata os.FileInfo) (FileStamp, error)
 		read += count
 	}
 	modified := metadata.ModTime()
-	device, inode := fileIdentity(metadata)
+	device, inode := kimiFileIdentity(metadata)
 	return FileStamp{
 		len:      uint64(max(metadata.Size(), 0)),
 		modified: &modified,
