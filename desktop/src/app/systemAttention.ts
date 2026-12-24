@@ -1,5 +1,6 @@
 import { submitDecision } from '@/features/notifications/submitDecision';
 import { useEffect, useRef, useState } from 'react';
+import type { PriorityItem, SessionRow } from '@/api/types';
 import { useOperatorAway } from '@/features/notifications/operatorPresence';
 import { t, tf } from '@/l10n';
 import { useActivitySinceViewed } from '@/stores/activitySinceViewed';
@@ -8,7 +9,7 @@ import { useUiStore } from '@/stores/useUiStore';
 import { badgeImage } from './badge';
 import { advanceAttention, decisionOfferControls, muteDisposition, waitingNotifications, type AttentionBaseline } from './attentionModel';
 import { isSuspending } from './model';
-import { bridge, type AttentionContext, type NotificationAction } from './bridge';
+import { bridge, type AttentionContext, type DesktopNotification, type NotificationAction } from './bridge';
 import { openPriority } from './sessionNavigation';
 import { useDesktop } from './store';
 
@@ -18,6 +19,13 @@ function foregroundRelevant(sessionId: string): boolean {
     route.name === 'conversation' &&
     (route.sessionId === sessionId || useDesktop.getState().splitRoute?.sessionId === sessionId)
   );
+}
+
+/** Names the event as Priority's card does. */
+function sessionAlert(item: PriorityItem, row: SessionRow | undefined): Pick<DesktopNotification, 'category' | 'body'> {
+  if (item.form) return { category: 'ready', body: item.form.message || row?.question_message || t('The session needs you.') };
+  if (item.reasons?.includes('answer')) return { category: 'answer', body: t('New answer') };
+  return { category: 'completed', body: t('Work complete') };
 }
 
 export async function performAction(event: NotificationAction, context: AttentionContext): Promise<void> {
@@ -100,10 +108,10 @@ export function useSystemAttention(): void {
       count: activeCount,
       working: connected ? Object.values(rows).filter(row => row.verdict.working && !isSuspending(row)).length : 0,
       // One entry per decision, and one per session for everything else.
-      urgent: connected ? [...new Map(waitingNotifications(items ?? [], cards).map(({ item, card }) => [
-        card?.decision_id ?? item.session_id,
-        card ? { sessionId: item.session_id, decisionId: card.decision_id, label: card.headline }
-          : { sessionId: item.session_id, label: rows[item.session_id]?.title || item.session_id },
+      urgent: connected ? [...new Map(waitingNotifications(items ?? [], cards).map(({ sessionId, card }) => [
+        card?.decision_id ?? sessionId,
+        card ? { sessionId, decisionId: card.decision_id, label: card.headline }
+          : { sessionId, label: rows[sessionId]?.title || sessionId },
       ])).values()] : [],
       away: connected && away,
     };
@@ -129,28 +137,27 @@ export function useSystemAttention(): void {
     const changed = new Set(next.changed);
     // A session has one alert besides its decisions; the daemon lists its most urgent item first.
     const alerted = new Set<string>();
-    for (const { item, card } of waiting) {
+    for (const { item, sessionId, card } of waiting) {
       if (!changed.has(item.id)) continue;
-      const row = rows[item.session_id];
+      const row = rows[sessionId];
       const shared = {
-        context, incarnation: cursor.incarnation, sessionId: item.session_id,
-        title: row?.title || 'Mjolnir', foregroundRelevant: foregroundRelevant(item.session_id),
+        context, incarnation: cursor.incarnation, sessionId,
+        title: row?.title || 'Mjolnir', foregroundRelevant: foregroundRelevant(sessionId),
       };
       if (card) {
         bridge.notify({
           ...shared,
           target: { kind: 'priority', tab: 'notifications', decisionId: card.decision_id },
-          category: 'decision', body: card.headline, canMute: false,
+          category: 'decision', body: card.headline,
           decision: { decisionId: card.decision_id, ...decisionOfferControls(card) },
         });
-      } else if (!alerted.has(item.session_id)) {
-        alerted.add(item.session_id);
+      } else if (!alerted.has(sessionId)) {
+        alerted.add(sessionId);
         bridge.notify({
           ...shared,
-          target: { kind: 'session', sessionId: item.session_id },
-          category: item.form ? 'ready' : 'completed',
-          body: item.form?.message || row?.question_message || t('The session needs you.'),
-          canMute: true,
+          target: { kind: 'session', sessionId },
+          ...sessionAlert(item, row),
+          muteSessionId: item.session_id,
         });
       }
     }

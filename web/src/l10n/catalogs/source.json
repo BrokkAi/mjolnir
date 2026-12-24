@@ -1328,6 +1328,11 @@
         "web/src/features/elicitation/ElicitationCard.tsx"
       ]
     },
+    "Answers": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Anyone who scans this can run your sessions. Do not share a screenshot of it.": {
       "in": [
         "desktop/src/app/PhoneDialog.tsx"
@@ -4297,6 +4302,11 @@
     "New Session": {
       "in": [
         "desktop/electron/main.ts"
+      ]
+    },
+    "New answer": {
+      "in": [
+        "desktop/src/app/systemAttention.ts"
       ]
     },
     "New session": {
@@ -7761,6 +7771,7 @@
     },
     "Work complete": {
       "in": [
+        "desktop/src/app/systemAttention.ts",
         "web/src/features/notifications/FollowUpCard.tsx"
       ]
     },

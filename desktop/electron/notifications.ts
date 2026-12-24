@@ -14,12 +14,13 @@ export interface NotificationOffer {
   context: AttentionContext;
   incarnation: string;
   target: DeepLinkTarget;
-  category: 'decision' | 'ready' | 'completed';
+  category: 'decision' | 'ready' | 'answer' | 'completed';
   title: string;
   body: string;
   silent: boolean;
   sessionId: string;
-  canMute?: boolean;
+  /** The session whose notifications Mute turns off; a sub-agent's question is muted on its parent. */
+  muteSessionId?: string;
   decision?: { decisionId: string; recommendedOptionId?: string; canReply: boolean; canDismiss?: boolean };
 }
 
@@ -29,6 +30,7 @@ export type NotificationAction = { context: AttentionContext; incarnation: strin
 export interface NotificationLabels {
   urgentDecisions: string;
   readyForInput: string;
+  answers: string;
   completedSessions: string;
   acceptRecommendation: string;
   dismiss: string;
@@ -109,11 +111,13 @@ export class NotificationManager {
     const decision = offer.decision ? { ...offer.decision } : undefined;
     if (sessionId && decision?.recommendedOptionId) actions.push({ label: labels.acceptRecommendation, intent: { kind: 'accept', sessionId, decisionId: decision.decisionId, optionId: decision.recommendedOptionId } });
     if (sessionId && decision?.canDismiss) actions.push({ label: labels.dismiss, intent: { kind: 'dismiss-decision', sessionId, decisionId: decision.decisionId } });
-    if (offer.canMute && offer.sessionId) actions.push({ label: labels.muteSession, intent: { kind: 'mute', sessionId: offer.sessionId } });
+    if (offer.muteSessionId) actions.push({ label: labels.muteSession, intent: { kind: 'mute', sessionId: offer.muteSessionId } });
     const hasReply = Boolean(sessionId && decision?.canReply && (this.platform === 'darwin' || this.platform === 'win32'));
     // macOS ignores all but the first action when inline reply is present.
     const visibleActions = this.platform === 'darwin' && hasReply ? actions.slice(0, 1) : actions;
-    const groupTitle = offer.category === 'decision' ? labels.urgentDecisions : offer.category === 'ready' ? labels.readyForInput : labels.completedSessions;
+    const groupTitle = {
+      decision: labels.urgentDecisions, ready: labels.readyForInput, answer: labels.answers, completed: labels.completedSessions,
+    }[offer.category];
     const native = new this.api({
       id: notificationId(), groupId: `mj-${offer.category}`, groupTitle,
       title: offer.title.slice(0, 120), body: offer.body.slice(0, 400), silent: offer.silent,

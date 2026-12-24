@@ -23,10 +23,10 @@ class FakeNotification extends EventEmitter {
   close() { this.closed = true; this.emit('close', { reason: 'applicationHidden' }); }
 }
 
-const labels = () => ({ urgentDecisions: 'Urgent', readyForInput: 'Ready', completedSessions: 'Completed', acceptRecommendation: 'Accept', dismiss: 'Dismiss', muteSession: 'Mute', reply: 'Reply' });
+const labels = () => ({ urgentDecisions: 'Urgent', readyForInput: 'Ready', answers: 'Answers', completedSessions: 'Completed', acceptRecommendation: 'Accept', dismiss: 'Dismiss', muteSession: 'Mute', reply: 'Reply' });
 const offer: NotificationOffer = {
   context: { connectionId: 'daemon-a', epoch: 'epoch-a' }, incarnation: 'turn-1', target: { kind: 'priority', tab: 'notifications', decisionId: 'd1' }, category: 'decision',
-  title: 'Title', body: 'Body', silent: true, sessionId: 's1', canMute: true,
+  title: 'Title', body: 'Body', silent: true, sessionId: 's1', muteSessionId: 'parent',
   decision: { decisionId: 'd1', recommendedOptionId: 'o1', canReply: true, canDismiss: true },
 };
 
@@ -84,7 +84,7 @@ test('separates connections and maps only offered actions', async () => {
   session.emit('action', { actionIndex: 0 });
   session.emit('action', { actionIndex: 100 });
   other.emit('action', { actionIndex: 0 });
-  assert.deepEqual(actions, [[offer.context, 'turn-1', { kind: 'mute', sessionId: 's1' }], [{ connectionId: 'daemon-b', epoch: 'epoch-b' }, 'turn-1', { kind: 'mute', sessionId: 's1' }]]);
+  assert.deepEqual(actions, [[offer.context, 'turn-1', { kind: 'mute', sessionId: 'parent' }], [{ connectionId: 'daemon-b', epoch: 'epoch-b' }, 'turn-1', { kind: 'mute', sessionId: 'parent' }]]);
   manager.clearConnection('daemon-a');
   assert.equal(other.closed, false);
   manager.dispose();

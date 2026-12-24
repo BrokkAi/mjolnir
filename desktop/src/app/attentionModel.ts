@@ -39,6 +39,8 @@ export function decisionOfferControls(card: {
 
 export interface WaitingNotification {
   item: PriorityItem;
+  /** Where the person answers: a sub-agent's question is listed under its parent. */
+  sessionId: string;
   card?: DecisionCard;
   /** A change replaces the item's alert once. */
   identity: string;
@@ -51,9 +53,10 @@ export interface WaitingNotification {
 export function waitingNotifications(items: readonly PriorityItem[], cards: readonly DecisionCard[]): WaitingNotification[] {
   const byId = new Map(cards.map(card => [card.decision_id, card]));
   return items.flatMap((item): WaitingNotification[] => {
-    if (item.kind !== 'decision') return [{ item, identity: '' }];
+    const sessionId = item.target_session_id || item.session_id;
+    if (item.kind !== 'decision') return [{ item, sessionId, identity: '' }];
     const card = item.decision_id ? byId.get(item.decision_id) : undefined;
-    return card ? [{ item, card, identity: JSON.stringify(decisionOfferControls(card)) }] : [];
+    return card ? [{ item, sessionId, card, identity: JSON.stringify(decisionOfferControls(card)) }] : [];
   });
 }
 

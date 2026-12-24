@@ -12,7 +12,7 @@ import { useUiStore, type Route, type Theme } from '@/stores/useUiStore';
 import { t, tc, tf, tn } from '@/l10n';
 import { AwayButton, goAfk } from './Away';
 import { bridge, connectionName, MOD, type AppUpdateState } from './bridge';
-import { displayAttention, effectiveAttention, isSuspending, lastActivityMs, projectOf, rank, visibleDecisionCounts } from './model';
+import { displayAttention, effectiveAttention, isSuspending, lastActivityMs, projectOf, rank } from './model';
 import { useActiveConnection } from './connectionsStore';
 import { openPriority } from './sessionNavigation';
 import { useDesktop } from './store';
@@ -264,7 +264,6 @@ interface Command {
 
 export function CommandPalette() {
   const rows = useSessionStore(state => state.sessionsById);
-  const decisionCards = useSessionStore(state => state.decisionCards);
   const { set, open } = useDesktop.getState();
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -274,7 +273,6 @@ export function CommandPalette() {
     { enabled: Boolean(trimmed), limit: 50 },
   );
   const close = useDesktop.getState().closeModal;
-  const decisionCounts = useMemo(() => visibleDecisionCounts(decisionCards, rows), [decisionCards, rows]);
   const commands = useMemo<Command[]>(() => {
     const navigate = (route: Route) => useUiStore.getState().navigate(route);
     const emit = (name: string) => window.dispatchEvent(new CustomEvent('mj-command', { detail: name }));
@@ -326,11 +324,11 @@ export function CommandPalette() {
     });
     const nonLiveMatches = trimmed ? search.rows.filter(row => !rows[row.id]) : [];
     const jump: Command[] = [...liveMatches, ...nonLiveMatches]
-      .sort((a, b) => rank(effectiveAttention(a, decisionCounts)) - rank(effectiveAttention(b, decisionCounts)) || lastActivityMs(b) - lastActivityMs(a))
+      .sort((a, b) => rank(effectiveAttention(a)) - rank(effectiveAttention(b)) || lastActivityMs(b) - lastActivityMs(a))
       .map(row => ({ id: 's:' + row.id, label: row.title || row.id, hint: projectOf(row) + ' · ' + row.target_id, row, run: () => open(row.id) }));
     const filteredActions = actions.filter(command => !needle || (command.label + ' ' + (command.hint ?? '')).toLowerCase().includes(needle));
     return [...jump, ...filteredActions];
-  }, [trimmed, rows, search.rows, decisionCounts, open, set]);
+  }, [trimmed, rows, search.rows, open, set]);
   const active = useMemo(() => {
     if (commands.length === 0) return -1;
     if (selectedId) {

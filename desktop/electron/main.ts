@@ -816,8 +816,8 @@ function validOffer(value: unknown): value is NotificationOffer & { foregroundRe
   if (!isRecord(value) || !validContext(value.context) || !validTarget(value.target)
     || typeof value.incarnation !== 'string' || !value.incarnation || typeof value.sessionId !== 'string' || !value.sessionId
     || typeof value.title !== 'string' || typeof value.body !== 'string' || typeof value.foregroundRelevant !== 'boolean'
-    || !['decision', 'ready', 'completed'].includes(String(value.category))
-    || (value.canMute !== undefined && typeof value.canMute !== 'boolean')) return false;
+    || !['decision', 'ready', 'answer', 'completed'].includes(String(value.category))
+    || (value.muteSessionId !== undefined && typeof value.muteSessionId !== 'string')) return false;
   if (value.decision !== undefined) {
     if (!isRecord(value.decision) || typeof value.decision.decisionId !== 'string' || !value.decision.decisionId
       || typeof value.decision.canReply !== 'boolean'
@@ -891,7 +891,7 @@ function setupSystemIntegration(): void {
     },
   });
   notificationsReady = NotificationManager.create(Notification, process.platform, () => ({
-      urgentDecisions: t('Urgent decisions'), readyForInput: t('Ready for input'), completedSessions: t('Completed sessions'),
+      urgentDecisions: t('Urgent decisions'), readyForInput: t('Ready for input'), answers: t('Answers'), completedSessions: t('Completed sessions'),
       acceptRecommendation: t('Accept recommendation'), dismiss: t('Dismiss'), muteSession: t('Mute session'), reply: t('Reply'),
     }), {
       onOpen: (connectionId, target) => {
@@ -953,9 +953,7 @@ function registerAttentionIpc(): void {
     const offer = { ...input, silent: !prefs.notificationSound };
     void notificationsReady?.then(manager => {
       const stillUrgent = currentTrayState?.connected && currentTrayState.urgent.some(item =>
-        input.target.kind === 'session'
-          ? item.sessionId === input.target.sessionId && item.decisionId === undefined
-          : item.decisionId === input.target.decisionId && item.sessionId === input.sessionId);
+        item.sessionId === input.sessionId && item.decisionId === input.decision?.decisionId);
       if (manager && stillUrgent && rendererReady && attentionContexts.matches(input.context, connections.selectedId)
         && (!window?.isFocused() || (!input.foregroundRelevant && desktopPrefs.get().notifyUnfocusedSessions))) manager.offer(offer);
     }).catch(reportNotificationFailure);
