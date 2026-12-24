@@ -1045,10 +1045,11 @@ type RuntimeMetadata struct {
 	// MountHistory is read by the browser directly from the capture. Native
 	// paths may contain bytes JSON cannot represent, so it is never
 	// serialized.
-	MountHistory core.SnapshotMap[string, []string] `json:"-"`
-	Lifecycles   []RuntimeLifecycleView             `json:"lifecycles"`
-	Reviews      []RuntimeReviewView                `json:"reviews"`
-	Notices      []RuntimeNotice                    `json:"notices"`
+	MountHistory   core.SnapshotMap[string, []string] `json:"-"`
+	WakingSessions SortedStringSet                    `json:"waking_sessions,omitempty"`
+	Lifecycles     []RuntimeLifecycleView             `json:"lifecycles"`
+	Reviews        []RuntimeReviewView                `json:"reviews"`
+	Notices        []RuntimeNotice                    `json:"notices"`
 	// UIRequests is requests to change the dashboard made on the person's
 	// behalf, newest last. Bounded like Notices; see ui_request.go.
 	UIRequests []UiRequest `json:"ui_requests,omitempty"`

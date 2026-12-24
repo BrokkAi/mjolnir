@@ -41,6 +41,7 @@ func reviewerAdmissionAcquire(relay *RelayCell, label string) (*ReviewerAdmissio
 		id := owner.nextReviewerAdmission + 1
 		owner.nextReviewerAdmission = id
 		owner.reviewerAdmissions[id] = label
+		owner.unjournaledAdmissions++
 		return &ReviewerAdmission{relay: relay, id: id}, nil
 	})
 }
@@ -51,5 +52,6 @@ func (a *ReviewerAdmission) Release() {
 	id := a.id
 	a.relay.WriteDetached(func(owner *DurableRelay) {
 		delete(owner.reviewerAdmissions, id)
+		owner.endUnjournaledWork()
 	})
 }

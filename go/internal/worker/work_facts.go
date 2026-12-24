@@ -5,19 +5,25 @@
 // with the turn's outcome. WatchLiveness then republishes how many of those
 // processes are still alive.
 //
-// The processes of a session are those that descend from this worker (the
-// harness and everything its tools start) plus any process anywhere that
-// carries the session's MJ_SESSION_ID. The second set matters: a process
-// started with setsid, or whose launching shell exited, has been handed to
-// PID 1 and no walk of parent links finds it. The controller exports the
-// variable to every harness, and tool shells pass it on.
+// The processes of a session are those that a stop of this worker ends, which
+// are its descendants (the harness and everything its tools start) and the
+// process groups they are in, plus any process anywhere that carries the
+// session's MJ_SESSION_ID. The last set matters: a process started with
+// setsid, or whose launching shell exited, has been handed to PID 1 and no
+// walk of parent links finds it. The controller exports the variable to every
+// harness, and tool shells pass it on. The groups matter where the variable
+// cannot be read, as for the programs that come with macOS.
 //
 // Helpers the harness needs are not work, and they are identified by which
 // processes they are, never by which program they run: the harness's bridge
 // and its helper processes (an MCP server, a language runtime the bridge
-// runs on) are the descendants of this worker that already existed when the
+// runs on) are the descendants of this worker that existed before the
 // harness session was configured, and Mjolnir's own commands are processes
-// of its own executable. A descendant that started after that moment was
+// of its own executable. A restart of the harness
+// inside a running worker ends the bridge's process group and nothing else,
+// so what the agent detached under an earlier launch is still a descendant
+// of the worker, outside the tree of the bridge that runs now, and it is work.
+// A descendant that started after the session was configured was
 // started by the agent, even when it runs the very node the bridge runs on
 // — with one exception the scan proves per process, parent first from the
 // worker: a process whose parent is harness-owned is the harness's own when
@@ -40,7 +46,7 @@
 // Names that collide with other mj-worker modules carry this module's
 // prefix: WorkFactsCapture (Rust capture) and WorkFactsMarker (Rust
 // Marker). The platform readers are readTable in work_facts_linux.go,
-// work_facts_macos_darwin.go and work_facts_other.go.
+// work_facts_macos_darwin.go and work_facts_windows.go.
 
 package worker
 
@@ -49,6 +55,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"os"
 	"runtime"
@@ -95,7 +102,8 @@ type WorkObserver struct {
 type ObserverChildren = core.ObserverChildren
 
 // harnessLaunchRecord is one harness launch: ReadyMs is epoch
-// milliseconds at which its session was configured, Root its managed
+// milliseconds at which its session was configured, bridgeStart when and as
+// which process its bridge started, Root its managed
 // install root ("" for a launch Mjolnir did not manage, which leaves the
 // provenance proof inactive) and Helpers the declared lazy-helper
 // executable base names inside Root (see core.HarnessPin.LazyHelpers).
@@ -104,8 +112,25 @@ type ObserverChildren = core.ObserverChildren
 // from it, so a restart mid-scan cannot pair two launches' state.
 type harnessLaunchRecord struct {
 	ReadyMs int64
+	bridgeStart
 	Root    string
 	Helpers []string
+}
+
+// bridgeStart is the start of a launch's bridge process. The zero value is a
+// launch whose start nobody recorded: nothing is then known to be its own, so
+// every process under the worker is reported.
+type bridgeStart struct {
+	// BeganMs is epoch milliseconds just before the bridge was started.
+	BeganMs int64
+	// FirstBeganMs is BeganMs of the first bridge this worker started. No
+	// agent ran under this worker before it, so what is older was started by
+	// the worker's own preparation (a daemon left by the login shell, an
+	// install).
+	FirstBeganMs int64
+	// BridgePID is the bridge process. A process an earlier launch left is
+	// never its descendant: an orphan is adopted by the worker.
+	BridgePID uint32
 }
 
 // ProcRow is one process as the platform reader sees it. Cheap fields only;
@@ -114,6 +139,8 @@ type harnessLaunchRecord struct {
 type ProcRow struct {
 	Pid  uint32
 	Ppid uint32
+	// Pgid is the process group; zero on Windows, which has none.
+	Pgid uint32
 	// AgeMs is the milliseconds the process has existed, on the host's
 	// monotonic clock, rounded down to the table's resolution.
 	AgeMs  int64
@@ -160,6 +187,10 @@ type ScanContext struct {
 	// HarnessAgeMs is the age of the harness's configured session in ms;
 	// nil before it exists.
 	HarnessAgeMs *int64
+	// Launch is the launch's bridge and its start, on the clock of SampledMs.
+	Launch bridgeStart
+	// SampledMs is the instant the ages in the table were measured at.
+	SampledMs int64
 	// HarnessRoot is this launch's managed harness install root; "" while
 	// the launch names none, which leaves the provenance exception
 	// inactive.
@@ -182,37 +213,51 @@ type ScanContext struct {
 // selectProcesses decides which rows are the agent's work. Pure: the
 // platform readers feed it.
 func selectProcesses(rows []ProcRow, scan *ScanContext, describe func(*ProcRow) Described) core.ProcessFacts {
-	children := map[uint32][]uint32{}
-	for _, row := range rows {
+	children, groups := map[uint32][]uint32{}, map[uint32][]uint32{}
+	rowByPid := make(map[uint32]*ProcRow, len(rows))
+	for index := range rows {
+		row := &rows[index]
+		rowByPid[row.Pid] = row
 		children[row.Ppid] = append(children[row.Ppid], row.Pid)
+		if row.Pgid > 1 {
+			groups[row.Pgid] = append(groups[row.Pgid], row.Pid)
+		}
 	}
-	// descend adds every descendant of pending to set.
-	descend := func(set map[uint32]struct{}, pending []uint32) {
-		for len(pending) > 0 {
+	workerGroup := uint32(0)
+	if worker := rowByPid[scan.WorkerPID]; worker != nil {
+		workerGroup = worker.Pgid
+	}
+	// reached is what stopSignalTree would signal from the seeds: them, their
+	// descendants and the groups of those. The worker's own group is no sign
+	// of who started a process, so it is not followed.
+	reached := func(seeds ...uint32) map[uint32]struct{} {
+		set, expanded := map[uint32]struct{}{}, map[uint32]struct{}{workerGroup: {}}
+		for pending := seeds; len(pending) > 0; {
 			pid := pending[len(pending)-1]
 			pending = pending[:len(pending)-1]
-			for _, child := range children[pid] {
-				if _, seen := set[child]; !seen {
-					set[child] = struct{}{}
-					pending = append(pending, child)
+			if _, seen := set[pid]; seen {
+				continue
+			}
+			set[pid] = struct{}{}
+			pending = append(pending, children[pid]...)
+			if row := rowByPid[pid]; row != nil {
+				// Once for each group, or a group of n would add n*n entries.
+				if _, seen := expanded[row.Pgid]; !seen {
+					expanded[row.Pgid] = struct{}{}
+					pending = append(pending, groups[row.Pgid]...)
 				}
 			}
 		}
+		return set
 	}
-	tree := map[uint32]struct{}{}
-	descend(tree, []uint32{scan.WorkerPID})
+	seeds := []uint32{scan.WorkerPID}
+	if workerGroup == scan.WorkerPID {
+		// A worker that leads its group is stopped with all of it.
+		seeds = append(seeds, groups[workerGroup]...)
+	}
+	tree := reached(seeds...)
 	// The observer's own subprocesses, with everything they started.
-	own := map[uint32]struct{}{}
-	pending := make([]uint32, 0, len(scan.ObserverChildren))
-	for pid := range scan.ObserverChildren {
-		own[pid] = struct{}{}
-		pending = append(pending, pid)
-	}
-	descend(own, pending)
-	rowByPid := make(map[uint32]*ProcRow, len(rows))
-	for index := range rows {
-		rowByPid[rows[index].Pid] = &rows[index]
-	}
+	own := reached(slices.Collect(maps.Keys(scan.ObserverChildren))...)
 	// One describe per survivor: the ownership closure below and the work
 	// loop both read a process, and a second read could disagree with the
 	// first about one that is exiting.
@@ -225,7 +270,11 @@ func selectProcesses(rows []ProcRow, scan *ScanContext, describe func(*ProcRow) 
 		describedByPid[row.Pid] = described
 		return described
 	}
-	harnessOwned := workFactsHarnessOwned(rows, rowByPid, children, tree, own, scan, describeCached)
+	bridge := map[uint32]struct{}{}
+	if scan.Launch.BridgePID != 0 {
+		bridge = reached(scan.Launch.BridgePID)
+	}
+	harnessOwned := workFactsHarnessOwned(rows, rowByPid, children, tree, own, bridge, scan, describeCached)
 	type workItem struct {
 		row       *ProcRow
 		described Described
@@ -240,8 +289,8 @@ func selectProcesses(rows []ProcRow, scan *ScanContext, describe func(*ProcRow) 
 		}
 		_, inTree := tree[row.Pid]
 		if !inTree && row.Marker == WorkFactsMarkerUnreadable {
-			// Not the harness's descendant and not readable: it may be work
-			// the agent detached, and it is counted rather than left out.
+			// Out of the worker's reach and not readable: it may be work the
+			// agent detached, and it is counted rather than left out.
 			if unattributed < math.MaxUint32 {
 				unattributed++
 			}
@@ -251,8 +300,8 @@ func selectProcesses(rows []ProcRow, scan *ScanContext, describe func(*ProcRow) 
 			continue
 		}
 		// Harness-owned processes are not the agent's work, by either
-		// proof in workFactsHarnessOwned. Detached processes are
-		// never harness-owned: their parent is gone or not the harness's.
+		// proof in workFactsHarnessOwned. Processes out of the worker's reach
+		// are never harness-owned.
 		if _, owned := harnessOwned[row.Pid]; owned {
 			continue
 		}
@@ -269,7 +318,8 @@ func selectProcesses(rows []ProcRow, scan *ScanContext, describe func(*ProcRow) 
 			slices.Equal(workFactsPathComponents(*described.Exe), workFactsPathComponents(*scan.OwnExe)) {
 			continue
 		}
-		work = append(work, workItem{row: row, described: described, detached: !inTree})
+		_, parentInTree := tree[row.Ppid]
+		work = append(work, workItem{row: row, described: described, detached: !parentInTree})
 	}
 	// Longest running first; the process ID makes the order total.
 	slices.SortStableFunc(work, func(a, b workItem) int {
@@ -305,17 +355,19 @@ func selectProcesses(rows []ProcRow, scan *ScanContext, describe func(*ProcRow) 
 // harness's own, computed parent first from the worker. Two proofs, each
 // per process and never a subtree:
 //
-//   - existed at readiness: the descendant already ran when the harness
-//     session was configured (before that moment every tree process is a
-//     helper, so a nil harness age owns the whole tree);
+//   - part of this launch before readiness: the descendant already ran
+//     when the harness session was configured, and no earlier launch can
+//     have left it (workFactsNotLeftBehind), or it is the bridge itself.
+//     Before that moment every tree process is a helper, so a nil harness
+//     age owns the whole tree;
 //   - provenance: the parent is harness-owned and the executable is one
 //     of the harness's declared lazy helpers inside this launch's managed
 //     harness install root.
 //
 // The worker itself never seeds ownership: the only seeds are processes
-// that existed at readiness, so a process orphaned onto the worker (its
-// subreaper) stays the agent's work however it was born.
-func workFactsHarnessOwned(rows []ProcRow, rowByPid map[uint32]*ProcRow, children map[uint32][]uint32, tree, own map[uint32]struct{}, scan *ScanContext, describe func(*ProcRow) Described) map[uint32]struct{} {
+// of the first proof, so a process the agent orphaned onto the worker (its
+// subreaper) stays the agent's work, across a restart of the harness too.
+func workFactsHarnessOwned(rows []ProcRow, rowByPid map[uint32]*ProcRow, children map[uint32][]uint32, tree, own, bridge map[uint32]struct{}, scan *ScanContext, describe func(*ProcRow) Described) map[uint32]struct{} {
 	owned := map[uint32]struct{}{}
 	var queue []uint32
 	for index := range rows {
@@ -332,11 +384,13 @@ func workFactsHarnessOwned(rows []ProcRow, rowByPid map[uint32]*ProcRow, childre
 		// A descendant that existed when the harness session was configured
 		// is part of the harness. Before that moment nothing is the agent's.
 		// A process is taken to be a helper only when its age puts its start
-		// before readiness by more than the ages' resolution (whole seconds
-		// on macOS): one that may have started on either side of it is
-		// reported as work, so uncertainty shows a process and never hides
-		// one.
-		if scan.HarnessAgeMs == nil || row.AgeMs >= core.SaturatingAddInt64(*scan.HarnessAgeMs, scan.ResolutionMs) {
+		// before readiness by more than the ages' resolution: one that may
+		// have started on either side of it is reported as work, so
+		// uncertainty shows a process and never hides one.
+		_, underBridge := bridge[row.Pid]
+		if scan.HarnessAgeMs == nil || row.Pid == scan.Launch.BridgePID ||
+			row.AgeMs >= core.SaturatingAddInt64(*scan.HarnessAgeMs, scan.ResolutionMs) &&
+				(underBridge || workFactsNotLeftBehind(row, scan)) {
 			owned[row.Pid] = struct{}{}
 			queue = append(queue, row.Pid)
 		}
@@ -369,6 +423,22 @@ func workFactsHarnessOwned(rows []ProcRow, rowByPid map[uint32]*ProcRow, childre
 		}
 	}
 	return owned
+}
+
+// workFactsNotLeftBehind is whether row, which is not under the bridge, can
+// still not be something an earlier launch of the harness left: this launch is
+// the worker's first, or row ran before the first one began. As at readiness, a
+// start within the ages' resolution of that instant proves nothing. A process
+// younger than this launch proves nothing either, because what an earlier
+// launch left can start another one at any time.
+func workFactsNotLeftBehind(row *ProcRow, scan *ScanContext) bool {
+	launch := scan.Launch
+	if launch.BeganMs == 0 {
+		return false
+	}
+	firstAge := core.SaturatingSubInt64(scan.SampledMs, launch.FirstBeganMs)
+	return launch.BeganMs == launch.FirstBeganMs ||
+		row.AgeMs >= core.SaturatingAddInt64(firstAge, scan.ResolutionMs)
 }
 
 // workFactsUnderHarnessRoot is the provenance proof: the process is still
@@ -439,8 +509,8 @@ type ProcessTable struct {
 	// work.
 	SampledMs int64
 	// ResolutionMs is the resolution of the ages in Rows, in milliseconds:
-	// the true age of a process is somewhere within it of the age given. ps
-	// on macOS reports whole seconds; Linux gives the clock tick.
+	// the true age of a process is somewhere within it of the age given. Linux
+	// gives the clock tick; macOS and Windows give the start time itself.
 	ResolutionMs int64
 }
 
@@ -476,6 +546,7 @@ func scanProcessesFrom(observer *WorkObserver, readTable func(sessionID string) 
 	scan := ScanContext{
 		WorkerPID:        observer.WorkerPID,
 		ResolutionMs:     table.ResolutionMs,
+		SampledMs:        table.SampledMs,
 		OwnExe:           ownExe,
 		ObserverChildren: observer.Children.PIDs(),
 	}
@@ -486,6 +557,7 @@ func scanProcessesFrom(observer *WorkObserver, readTable func(sessionID string) 
 		scan.HarnessAgeMs = &age
 	}
 	if launch != nil {
+		scan.Launch = launch.bridgeStart
 		scan.HarnessRoot = launch.Root
 		scan.HarnessHelpers = launch.Helpers
 	}
@@ -548,17 +620,27 @@ func captureFrom(processes func() core.Observed[core.ProcessFacts], worktree fun
 // exited, not a limit on anything: a recount reads the process table once.
 const LivenessInterval = 5 * time.Second
 
-// countAlive is how many of identities are still alive: the ones a fresh
-// scan finds with the same pid and start identity, so a reused pid does not
-// count.
+// countAlive is how many of identities are still alive: the ones the process
+// table holds with the same pid and start identity, so a reused pid does not
+// count. The turn's scan decided that they are work. That is not judged
+// again: while the harness restarts no launch is there to judge by, and the
+// processes would read as gone.
 func countAlive(observer *WorkObserver, identities []core.ProcessIdentity) core.Observed[uint32] {
-	now := scanProcesses(observer)
-	if now.Value == nil {
-		return core.ObservedUnavailable[uint32](now.Reason)
+	table, err := readTable(observer.SessionID)
+	if err != nil {
+		return core.ObservedUnavailable[uint32](err.Error())
+	}
+	rows := make(map[uint32]*ProcRow, len(table.Rows))
+	for index := range table.Rows {
+		rows[table.Rows[index].Pid] = &table.Rows[index]
 	}
 	alive := uint32(0)
 	for _, wanted := range identities {
-		if slices.Contains(now.Value.Identities, wanted) {
+		row, running := rows[wanted.Pid]
+		if !running || row.Zombie {
+			continue
+		}
+		if described := table.Reader.describe(row); !described.Gone && described.Identity == wanted.Start {
 			alive++
 		}
 	}

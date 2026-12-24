@@ -1383,6 +1383,7 @@ type workspaceScrollSelection struct {
 // The fields wrapped in Tracked are the inputs the session facts and the
 // Sessions pane's order are derived from (see session_view.go).
 type DashboardState struct {
+	wakingSessions         wiretypes.SortedStringSet
 	notificationCards      *core.SnapshotMap[string, wiretypes.NotificationCard]
 	formHolders            core.SnapshotMap[string, string]
 	unreadFrontiers        core.SnapshotMap[string, uint64]

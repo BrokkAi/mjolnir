@@ -11,6 +11,32 @@
 ╰──────────────────────────────────────────────────────────────────────────────╯
 foreground: host=Rgb(151, 163, 163), session title=Rgb(239, 237, 232)
 
+=== parked (80x10) ===
+╭ podman  Parked  codex3  Review the build ────────────────────────────────────╮
+│ No messages yet — send a prompt to begin.                                   ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+╰──────────────────────────────────────────────────────────────────────────────╯
+foreground: host=Rgb(151, 163, 163), session title=Rgb(239, 237, 232)
+
+=== waking (80x10) ===
+╭ podman  Waking…  codex3  Review the build ───────────────────────────────────╮
+│ No messages yet — send a prompt to begin.                                   ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+╰──────────────────────────────────────────────────────────────────────────────╯
+foreground: host=Rgb(151, 163, 163), session title=Rgb(239, 237, 232)
+
 === reviewing (80x10) ===
 ╭ podman  [Reviewing]  codex3  Review the build ───────────────────────────────╮
 │ No messages yet — send a prompt to begin.                                   ▐│

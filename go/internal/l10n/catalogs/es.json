@@ -4222,6 +4222,7 @@
     "Waiting for the session's form update…": "Esperando la actualización del formulario de la sesión…",
     "Waiting for you:": "Te esperan:",
     "Waiting for your input": "Esperando tu respuesta",
+    "Waking…": "Reactivando…",
     "Walk the sessions that need a person in the other direction.": "Recorrer en sentido contrario las sesiones que necesitan a una persona.",
     "Warning: --mbx-remote and --mbx-remote-region apply only to Nitro hosts. Ignoring them for Podman.": "Advertencia: --mbx-remote y --mbx-remote-region solo se aplican a los hosts Nitro. Se ignoran para Podman.",
     "Warning: Nitro engine preparation failed: %s. The host is registered.": "Advertencia: falló la preparación del motor Nitro: %s. El host está registrado.",

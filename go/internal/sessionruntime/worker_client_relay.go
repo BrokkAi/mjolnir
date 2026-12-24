@@ -2041,6 +2041,34 @@ func (c *RelayClient) ReserveIdle(ctx context.Context, commandID string, unreque
 	return false, errors.New("relay returned an unexpected idle reservation response")
 }
 
+// ReserveIdleForPark asks the worker to hold itself for parking under terms.
+// refused is empty when the worker granted the reservation, and otherwise
+// says why it did not. A worker that cannot decide this is not asked:
+// ErrIdleParkUnsupported.
+func (c *RelayClient) ReserveIdleForPark(ctx context.Context, commandID string, terms core.IdleParkTerms) (refused string, err error) {
+	request := core.RelayRequestReserveIdle{CommandID: commandID, Unrequested: true, Park: &terms}
+	if !core.RelayRequestSupportedAt(request, c.protocolVersion) {
+		return "", ErrIdleParkUnsupported
+	}
+	payload, err := c.Call(ctx, request)
+	if err != nil {
+		return "", err
+	}
+	if reservation, ok := payload.(core.RelayResponsePayloadIdleReservation); ok {
+		switch {
+		case reservation.Ordinal != nil && reservation.Refused == nil:
+			return "", nil
+		case reservation.Ordinal == nil && reservation.Refused != nil && *reservation.Refused != "":
+			return *reservation.Refused, nil
+		}
+	}
+	return "", errors.New("relay returned an unexpected park reservation response")
+}
+
+// ErrIdleParkUnsupported: the session's worker was started by a build that
+// does not look for the processes a park would end, so it must not be parked.
+var ErrIdleParkUnsupported = errors.New("the session's worker predates idle parking")
+
 // SessionTerminal runs one operation on the session terminal the worker
 // hosts. A read waits for output up to core.RelayChangeWaitBound, so it is
 // given that long on top of an ordinary request's time.
