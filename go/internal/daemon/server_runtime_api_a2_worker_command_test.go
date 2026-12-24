@@ -211,7 +211,7 @@ func TestAFetchFromARootWithoutHelStagesTheControlWorker(t *testing.T) {
 		createsRoot: true,
 		staged:      count,
 	}
-	fetched, err := readWithStager(t.Context(), workerCommandTestSession, "out", checkpoint.FetchModeContent, stager)
+	fetched, err := readWithStager(t.Context(), workerCommandTestSession, "out", checkpoint.FetchMode{}, stager)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -510,4 +510,80 @@ func (controlStager) CheckLocalWindowsOwner(string) error {
 }
 func (controlStager) StopLocalWindowsOwner(string) error {
 	return errors.New("local Windows owner stop unsupported by test stager")
+}
+
+func TestPagedListingThroughHTTPAndWorker(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	checkout := t.TempDir()
+	root := filepath.Join(t.TempDir(), workerCommandTestSession)
+	requireNoError(t, os.Mkdir(root, 0700))
+	executable, err := os.Executable()
+	requireNoError(t, err)
+	// TestMain runs the real worker entry point.
+	requireNoError(t, os.Symlink(executable, filepath.Join(root, "hel")))
+	session := store.CheckpointTestSession(workerCommandTestSession)
+	session.State = core.SessionStateError
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
+	session.TargetTemplateID = "local-bare"
+	session.ProjectDirectory = &checkout
+	requireNoError(t, store.SaveSession(&session))
+	// All four times look identical on the wire. The tie spans two pages.
+	for name, ms := range map[string]int{"a": 100, "b": 200, "c": 200, "z": 300} {
+		path := filepath.Join(checkout, name)
+		requireNoError(t, os.WriteFile(path, nil, 0600))
+		modified := time.Unix(1700000000, int64(ms)*int64(time.Millisecond))
+		requireNoError(t, os.Chtimes(path, modified, modified))
+	}
+	api := startTestHTTPAPI(t, testRuntimeStateLoadingTheStore(t))
+	for _, page := range []struct {
+		offset uint64
+		names  []string
+	}{
+		{0, []string{"z", "b"}}, {2, []string{"c", "a"}}, {99, []string{}},
+	} {
+		listing, err := api.HTTP.ListSessionFiles(t.Context(), session.ID, checkout, "newest", page.offset, 2)
+		requireNoError(t, err)
+		if listing.Total == nil || *listing.Total != 4 || listing.Entries == nil {
+			t.Fatalf("offset %d: %+v", page.offset, listing)
+		}
+		var names []string
+		for _, entry := range listing.Entries {
+			names = append(names, entry.Name)
+		}
+		if !slices.Equal(names, page.names) {
+			t.Fatalf("offset %d: got %v, want %v", page.offset, names, page.names)
+		}
+	}
+}
+
+func TestPagedListingRetriesOlderWorkerUsageError(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	root := filepath.Join(t.TempDir(), workerCommandTestSession)
+	requireNoError(t, os.Mkdir(root, 0700))
+	layout := localBareLayout(root)
+	layout.WorkspaceRoot = t.TempDir()
+	layout.Repositories = []checkpoint.CheckpointRepositorySpec{{ID: "project", RelativeDestination: "project"}}
+	layout.ReportRoot = layout.WorkspaceRoot
+	// An older worker knows fetch --list but rejects the new flags.
+	core.InstallScriptOnlyFake(root, "hel", `case "$*" in
+ *--list*--sort*) exit 2 ;;
+ *) exit 1 ;;
+ esac`)
+	args, err := fetchArguments(&layout, layout.WorkspaceRoot, checkpoint.FetchMode{
+		List: true, Sort: new("newest"), Offset: new(uint64(1)), Limit: new(uint64(2)),
+	})
+	requireNoError(t, err)
+	stager := controlStager{staged: new(atomic.Int64), script: `case "$*" in
+ *"--list --sort newest --offset 1 --limit 2") printf '%s\n' '{"kind":"listing","path":"/w","length":0}' ;;
+ *) exit 1 ;;
+ esac`}
+	fetched, err := fetchWithStager(&layout, workerCommandTestSession, args, fetchExecutor(t.Context()), stager)
+	requireNoError(t, err)
+	defer fetched.Close()
+	if fetched.Kind != checkpoint.FetchedKindListing || stager.staged.Load() != 1 {
+		t.Fatalf("kind %s, staged %d", fetched.Kind, stager.staged.Load())
+	}
 }
