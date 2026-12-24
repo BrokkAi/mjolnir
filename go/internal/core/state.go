@@ -3476,11 +3476,71 @@ func CountedContainerAllocation(session *SessionRecord) SessionResourceAllocatio
 	return AppliedContainerSettingsOf(session).ResourceAllocation
 }
 
-// RetainedContainerAllocation is one container owner for
-// ComputeHostContainerCapacity: its target and the size it is charged at
-// (nil when unknown). Rust passes these as (target id, allocation) pairs.
-type RetainedContainerAllocation struct {
-	TargetID   string
+// LocalCapacityHostID is the capacity host of this machine.
+const LocalCapacityHostID = "local"
+
+// SSHCapacityHostID is the capacity host of an SSH destination.
+func SSHCapacityHostID(host string) string { return "ssh:" + host }
+
+// ContainerCapacityHostID is the capacity host that holds a container, from
+// where the container was created. False for a locator that names no container.
+func ContainerCapacityHostID(target TargetLocator) (string, bool) {
+	if target == nil {
+		return "", false
+	}
+	_, host, _, container := target.CpuContainerScope()
+	switch {
+	case !container:
+		return "", false
+	case host == nil:
+		return LocalCapacityHostID, true
+	}
+	return SSHCapacityHostID(*host), true
+}
+
+// SessionContainerCapacityHostID is the capacity host that a session's
+// container is charged to: the one it was created on, or, while it is still
+// being provisioned, the one its recorded target access reaches. A target that
+// keeps its ID can be configured on another host since. False when the session
+// has recorded neither.
+func SessionContainerCapacityHostID(session *SessionRecord) (string, bool) {
+	if session.Target != nil {
+		return ContainerCapacityHostID(session.Target)
+	}
+	if session.TargetRuntime == nil {
+		return "", false
+	}
+	switch connection := session.TargetRuntime.Connection.(type) {
+	case TargetConnectionLocal:
+		return LocalCapacityHostID, true
+	case TargetConnectionSsh:
+		return SSHCapacityHostID(connection.SSH.Host), true
+	case TargetConnectionAws:
+		// No capacity host: each session has an instance of its own.
+		return "", true
+	}
+	return "", false
+}
+
+// SessionChargesCapacityHost reports whether a session's own container is
+// charged to hostID. targetIDs are the targets configured on that host now. They
+// decide only for a session that has recorded no host: provisioning will use
+// its target as configured now.
+func SessionChargesCapacityHost(session *SessionRecord, hostID string, targetIDs []string) bool {
+	if !SessionOwnsContainer(session) {
+		return false
+	}
+	if recorded, known := SessionContainerCapacityHostID(session); known {
+		return recorded == hostID
+	}
+	return slices.Contains(targetIDs, session.TargetTemplateID)
+}
+
+// ContainerCharge is a container that ComputeHostContainerCapacity counts
+// without a session record: its capacity host and the size it is charged at
+// (nil when unknown).
+type ContainerCharge struct {
+	HostID     string
 	Allocation SessionResourceAllocation
 }
 
@@ -3491,9 +3551,9 @@ type RetainedContainerAllocation struct {
 // A new or resuming owner has no target locator while provisioning, so
 // those states reserve their requested size. Once a target exists, a
 // container child whose locator names a parent is skipped because it
-// already consumes the parent's allocation. Retained allocations account
-// for physical owners that have no typed session record.
-func ComputeHostContainerCapacity(total HostContainerSize, memoryIsPool bool, targetIDs []string, sessions []*SessionRecord, retained []RetainedContainerAllocation) HostContainerCapacity {
+// already consumes the parent's allocation. Charges account for containers
+// that no session record in sessions stands for.
+func ComputeHostContainerCapacity(total HostContainerSize, memoryIsPool bool, hostID string, targetIDs []string, sessions []*SessionRecord, charges []ContainerCharge) HostContainerCapacity {
 	// A pool set aside at boot is already net of the host's own needs.
 	reserved := HostContainerSize{}
 	if !memoryIsPool {
@@ -3517,17 +3577,19 @@ func ComputeHostContainerCapacity(total HostContainerSize, memoryIsPool bool, ta
 	}
 	var committed HostContainerSize
 	complete := true
-	active := make([]RetainedContainerAllocation, 0, len(sessions)+len(retained))
+	allocations := make([]SessionResourceAllocation, 0, len(sessions)+len(charges))
 	for _, session := range sessions {
-		if SessionOwnsContainer(session) {
-			active = append(active, RetainedContainerAllocation{session.TargetTemplateID, CountedContainerAllocation(session)})
+		if SessionChargesCapacityHost(session, hostID, targetIDs) {
+			allocations = append(allocations, CountedContainerAllocation(session))
 		}
 	}
-	for _, owner := range append(active, retained...) {
-		if !slices.Contains(targetIDs, owner.TargetID) {
-			continue
+	for _, charge := range charges {
+		if charge.HostID == hostID {
+			allocations = append(allocations, charge.Allocation)
 		}
-		container, ok := owner.Allocation.(SessionResourceAllocationContainer)
+	}
+	for _, allocation := range allocations {
+		container, ok := allocation.(SessionResourceAllocationContainer)
 		if !ok {
 			complete = false
 			continue

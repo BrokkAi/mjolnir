@@ -382,10 +382,10 @@ func TestContainerCapacityCountsOwnersAndProvisioningButNotBorrowedChildren(t *t
 
 	total := HostContainerSize{Cpus: 10, MemoryBytes: 20 << 30}
 	sessions := []*SessionRecord{&parent, &child, &provisioning}
-	capacity := ComputeHostContainerCapacity(total, false, []string{"podman"}, sessions, nil)
+	capacity := ComputeHostContainerCapacity(total, false, LocalCapacityHostID, []string{"podman"}, sessions, nil)
 	// A boot-time pool is already net of the host's own needs: the same
 	// commitments leave exactly the reserve more.
-	pool := ComputeHostContainerCapacity(total, true, []string{"podman"}, sessions, nil)
+	pool := ComputeHostContainerCapacity(total, true, LocalCapacityHostID, []string{"podman"}, sessions, nil)
 	if pool.Reserved.MemoryBytes != 0 {
 		t.Fatalf("pool reserve = %d", pool.Reserved.MemoryBytes)
 	}
@@ -430,7 +430,7 @@ func TestContainerCapacityCountsOwnersAndProvisioningButNotBorrowedChildren(t *t
 	settings.ResourceAllocation = nil
 	defaultsRuntime.ContainerSettings = &settings
 	defaults.TargetRuntime = &defaultsRuntime
-	unknown := ComputeHostContainerCapacity(total, false, []string{"podman"}, []*SessionRecord{&defaults}, nil)
+	unknown := ComputeHostContainerCapacity(total, false, LocalCapacityHostID, []string{"podman"}, []*SessionRecord{&defaults}, nil)
 	if unknown.Complete {
 		t.Fatal("an unrecorded applied allocation was counted")
 	}
@@ -467,7 +467,7 @@ func TestAnUnrecordedOwnerAllocationMakesRemainingCapacityUnknown(t *testing.T) 
 	for session := range state.Sessions.Values() {
 		sessions = append(sessions, session)
 	}
-	capacity := ComputeHostContainerCapacity(HostContainerSize{Cpus: 10, MemoryBytes: 20 << 30}, false, []string{"podman"}, sessions, nil)
+	capacity := ComputeHostContainerCapacity(HostContainerSize{Cpus: 10, MemoryBytes: 20 << 30}, false, LocalCapacityHostID, []string{"podman"}, sessions, nil)
 	if capacity.Complete {
 		t.Fatal("capacity complete")
 	}

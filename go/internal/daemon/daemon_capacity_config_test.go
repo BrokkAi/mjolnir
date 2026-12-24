@@ -268,6 +268,7 @@ func TestSameHostMoveChargesItsSourceBeforeTheFeedKnowsTheDestination(t *testing
 	}
 	fixture.serve(after)
 	source := podmanSource("moving")
+	source.Target = core.TargetLocatorSshPodman{Host: "shared", ContainerID: "container", WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
 	withOwner(fixture.state, func(owner *runtimeStateOwner) struct{} {
 		owner.editSessions(func(sessions *core.SnapshotMap[string, core.SessionRecord]) any {
 			sessions.Insert(source.ID, source)
@@ -276,15 +277,22 @@ func TestSameHostMoveChargesItsSourceBeforeTheFeedKnowsTheDestination(t *testing
 		return struct{}{}
 	})
 	lease, held, err := fixture.state.reserveContainerCapacityForMove(t.Context(), &core.MoveSessionRequest{
-		Preparation: core.MovePreparation{Selection: core.MoveSelection{SessionID: source.ID, TargetTemplateID: ptrTo("destination")}},
+		Preparation: core.MovePreparation{Selection: core.MoveSelection{SessionID: source.ID, TargetTemplateID: ptrTo("destination"), ResourceAllocation: container(2, 4<<30)}},
 	})
 	if err != nil || !held {
 		t.Fatalf("held = %v, err = %v", held, err)
 	}
 	defer lease.Drop()
 	reservation := fixture.state.containerCapacityReservations()[source.ID]
-	if reservation.source == nil || reservation.source.hostID != "ssh:shared" || reservation.source.targetID != "podman" || reservation.hostID != "ssh:shared" {
-		t.Fatalf("reservation = %+v, source = %+v", reservation, reservation.source)
+	if reservation.hostID != "ssh:shared" {
+		t.Fatalf("reservation = %+v", reservation)
+	}
+	projection, err := fixture.state.runtimePublication()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := (*projection.Metadata.ContainerCapacities.Get())["ssh:shared"].Capacity.Committed.Cpus; got != 8 {
+		t.Fatalf("committed cpus = %d, want the source's 8", got)
 	}
 }
 
@@ -303,6 +311,7 @@ func TestReservationsStayOnTheirHostWhileItsTargetsChange(t *testing.T) {
 	fixture := newCapacityConfigFixture(t, initial, map[string]uint64{"ssh:a": 64, "ssh:b": 32})
 	source := podmanSource("moving")
 	source.TargetTemplateID = "source"
+	source.Target = core.TargetLocatorSshPodman{Host: "b", ContainerID: "container", WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
 	source.ResourceAllocation = container(5, 5<<30)
 	withOwner(fixture.state, func(owner *runtimeStateOwner) struct{} {
 		owner.editSessions(func(sessions *core.SnapshotMap[string, core.SessionRecord]) any {
@@ -321,9 +330,7 @@ func TestReservationsStayOnTheirHostWhileItsTargetsChange(t *testing.T) {
 	}
 	allocation := container(9, 18<<30)
 	input := inputFor(initial, "launch")
-	lease := fixture.state.reserveMoveCapacityLease(t, source.ID, &input, allocation, &containerCapacityCommitment{
-		hostID: "ssh:b", targetID: "source", allocation: source.ResourceAllocation,
-	})
+	lease := fixture.state.reserveContainerCapacity(t, source.ID, &input, allocation)
 	committed := func() string {
 		t.Helper()
 		projection, err := fixture.state.runtimePublication()

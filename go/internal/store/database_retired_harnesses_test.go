@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 func TestRetiredHarnessDeletionRespectsChildrenAndOwnership(t *testing.T) {
@@ -76,5 +78,43 @@ func TestRetiredHarnessDeletionRespectsChildrenAndOwnership(t *testing.T) {
 	}
 	if retired := dtMust(retiredReadSessions(connection, nil)); len(retired) != 0 {
 		t.Fatalf("retired sessions after removal = %+v", retired)
+	}
+}
+
+// Hard-won: #2388: a retired container was charged by target ID, so it moved
+// between hosts when that target was configured on another one.
+func TestRetiredContainersAreChargedToTheHostTheyWereCreatedOn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "controller.sqlite")
+	size := core.SessionResourceAllocationContainer{Cpus: 2, MemoryBytes: 4 << 30}
+	storage := core.PodmanWorkspaceLocatorContainerLayer{}
+	// One target ID, whose host changed from a to b to this machine.
+	want := map[string][]core.ContainerCharge{}
+	state := core.NewStateState()
+	for id, created := range map[string]struct {
+		target core.TargetLocator
+		hostID string
+	}{
+		"11111111111111111111111111111111": {core.TargetLocatorSshPodman{Host: "a", ContainerID: "one", WorkspaceStorage: storage}, "ssh:a"},
+		"22222222222222222222222222222222": {core.TargetLocatorSshPodman{Host: "b", ContainerID: "two", WorkspaceStorage: storage}, "ssh:b"},
+		"33333333333333333333333333333333": {core.TargetLocatorLocalPodman{ContainerID: "three", WorkspaceStorage: storage}, "local"},
+	} {
+		record := CheckpointTestSession(id)
+		record.Target, record.ResourceAllocation = created.target, size
+		state.Sessions.Insert(id, record)
+		want[id] = []core.ContainerCharge{{HostID: created.hostID, Allocation: size}}
+	}
+	dtOK(t, SaveStateTo(path, &state))
+	connection := dtMust(open(path))
+	defer connection.Close()
+	dtExec(t, connection, "UPDATE sessions SET harness_kind='retired-harness'")
+
+	got := map[string][]core.ContainerCharge{}
+	allocations := dtMust(loadRetiredContainerAllocationsWith(connection))
+	for id := range want {
+		charges, _ := allocations.Get(id)
+		got[id] = charges
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("charges = %+v, want %+v", got, want)
 	}
 }

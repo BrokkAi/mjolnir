@@ -265,9 +265,14 @@ type runtimeStateOwner struct {
 	// Sessions with input being routed to them, by count: a park refuses
 	// while one is held (HoldSessionInput).
 	inputRouting map[string]int
-	sessionGate  *core.RecoveryGate
-	indexes      recordIndexes
-	sessions     core.SnapshotMap[string, wiretypes.RuntimeSessionView]
+	// Containers that running resumes, Moves and launch retries were admitted
+	// to create, by session. They live beside the session records so that one
+	// view has both: a lifecycle saves its last record before it releases its
+	// reservation, so a view without the reservation has that record.
+	containerReservations map[string]containerCapacityReservation
+	sessionGate           *core.RecoveryGate
+	indexes               recordIndexes
+	sessions              core.SnapshotMap[string, wiretypes.RuntimeSessionView]
 	// Actors publish tails here. Parked roots retain theirs and load
 	// it from the materialized projection on demand after a restart.
 	transcripts core.SnapshotMap[string, wiretypes.SessionTail]
@@ -771,23 +776,24 @@ func newRuntimeStateOwner(controllerArg controller.Controller, reviewerEnded rev
 	indexes := recordIndexesBootstrap(&controllerArg.State)
 	lastRoleSnapshot := core.RoleAssignmentSnapshotFromConfig(&controllerArg.Config)
 	return runtimeStateOwner{
-		lastRoleSnapshot:    &lastRoleSnapshot,
-		roleSync:            nil,
-		configSnapshot:      core.NewSharedSnapshot(controllerArg.Config),
-		configKeys:          core.DaemonCapabilityKeys(&controllerArg.Config),
-		controllerField:     controllerArg,
-		lifecycle:           map[string]*activeLifecycle{},
-		lifecycleIntents:    map[string][]*lifecycleTicket{},
-		sessionGate:         core.NewRecoveryGate(),
-		indexes:             indexes,
-		relaySessions:       map[string]struct{}{},
-		backgroundPolicies:  map[string]backgroundPolicyState{},
-		store:               storeStateBootstrap{},
-		reviewerEnded:       reviewerEnded,
-		quotaReserveRefresh: async.NewNotify(),
-		machineGained:       async.NewNotify(),
-		ec2ImdsReconcile:    async.NewNotify(),
-		keepS3CleanupWake:   async.NewNotify(),
+		lastRoleSnapshot:      &lastRoleSnapshot,
+		roleSync:              nil,
+		configSnapshot:        core.NewSharedSnapshot(controllerArg.Config),
+		configKeys:            core.DaemonCapabilityKeys(&controllerArg.Config),
+		controllerField:       controllerArg,
+		lifecycle:             map[string]*activeLifecycle{},
+		lifecycleIntents:      map[string][]*lifecycleTicket{},
+		containerReservations: map[string]containerCapacityReservation{},
+		sessionGate:           core.NewRecoveryGate(),
+		indexes:               indexes,
+		relaySessions:         map[string]struct{}{},
+		backgroundPolicies:    map[string]backgroundPolicyState{},
+		store:                 storeStateBootstrap{},
+		reviewerEnded:         reviewerEnded,
+		quotaReserveRefresh:   async.NewNotify(),
+		machineGained:         async.NewNotify(),
+		ec2ImdsReconcile:      async.NewNotify(),
+		keepS3CleanupWake:     async.NewNotify(),
 	}
 }
 

@@ -248,7 +248,6 @@ func runtimeStateNewWithWorkspaceListingAndControllerLoader(sessionManager sessi
 	initLocked(&state.startupDeliveryGates, map[string]weak.Pointer[async.Mutex[struct{}]]{})
 	initLocked(&state.interruptAdmissions, map[string][]interruptAdmissionEntry{})
 	initLocked(&state.borrowerRegistrationGates, map[string]weak.Pointer[async.RwLock[struct{}]]{})
-	initLocked(&state.containerReservations, map[string]containerCapacityReservation{})
 	initLocked(&state.browser, defaultBrowserState())
 	return state
 }
