@@ -10,7 +10,9 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -251,6 +253,26 @@ func TestUnreadableKeepDirectoryNeedsConsentButDoesNotBlock(t *testing.T) {
 		if _, ok := refusedAs[SnapshotRefusedUntracked](CheckKeepDirConsent(checkout, keepDir, false, nil)); !ok {
 			t.Fatal("accepted without consent")
 		}
+	}
+}
+
+// A running agent can replace a listed directory before the scan opens it.
+func TestKeepScanDoesNotWaitOnAPipeThatReplacedADirectory(t *testing.T) {
+	t.Parallel()
+	pipe := filepath.Join(t.TempDir(), "session")
+	snapMustDo(syscall.Mkfifo(pipe, 0o600))
+	found := make(chan bool, 1)
+	go func() {
+		var total uint64
+		found <- scanKeepTree(pipe, false, &total)
+	}()
+	select {
+	case present := <-found:
+		if !present {
+			t.Fatal("the pipe was not reported as something to discard")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the scan waited for a writer")
 	}
 }
 

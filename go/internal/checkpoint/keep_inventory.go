@@ -179,7 +179,8 @@ func scanKeepTree(root string, dryRun bool, total *uint64) bool {
 
 // Read in batches so finding a file doesn't require listing the entire directory.
 func scanKeepDirectory(path string, dryRun bool, total *uint64, pending *[]string) bool {
-	dir, err := os.Open(path)
+	// A running agent can put a pipe or link here after the parent was listed.
+	dir, err := openUntrackedFile(path)
 	if err != nil {
 		return unreadableKeep(err)
 	}

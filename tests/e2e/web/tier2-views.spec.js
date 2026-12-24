@@ -734,17 +734,7 @@ test('suspend and destroy run through their confirmation dialogs', async ({ brow
     expect(postedActions(server).find(body => body.action === 'suspend')).toEqual({
       action: 'suspend',
       session_id: 's1',
-      discard_untracked: {
-        Shown: [
-          {
-            Path: {
-              checkout,
-              path: 'tmp/output.txt',
-            },
-          },
-          { KeepDir: { checkout } },
-        ],
-      },
+      discard_untracked: 'Any',
     });
     await expect(suspendDialog).toBeHidden();
 
