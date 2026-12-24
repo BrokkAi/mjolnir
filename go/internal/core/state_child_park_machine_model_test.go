@@ -1597,7 +1597,7 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 		} else {
 			liveness = c.livenessOf(&n, probe)
 		}
-		switch ChildParkWakeFailureOf(liveness, false) {
+		switch ChildParkWakeFailureOf(liveness, false, false) {
 		case ChildParkWakeFailureRollbackToParked:
 			n.rec = cpRecParked
 			if c.mutant == cpMutantNonAtomicRollback {
@@ -1621,7 +1621,7 @@ func (c *cpChild) NextState(s cpState, action cpAction) (cpState, bool) {
 		// The worker exited with the marker.
 		n.worker = cpWorkerDead
 		n.ready = false
-		switch ChildParkWakeFailureOf(ChildParkLivenessDead, true) {
+		switch ChildParkWakeFailureOf(ChildParkLivenessDead, true, false) {
 		case ChildParkWakeFailureMarkError:
 			n.rec = cpRecError
 			n.intent = cpPhaseNone

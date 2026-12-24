@@ -10,7 +10,7 @@ import (
 )
 
 // PrepareCrashOutput runs only while this process owns the worker root. A
-// process that inherited an attempt ID from a login re-exec appends to that
+// process that adopted an attempt ID from a login re-exec appends to that
 // attempt's file; any other start, even one launched with its login
 // environment ready, begins a new attempt.
 func (o *WorkerRootOwner) PrepareCrashOutput(capture, consent string) {
@@ -45,20 +45,15 @@ func (o *WorkerRootOwner) prepareCrashOutput(capture, consent string) error {
 	if !telemetry.ValidConsent(consent) {
 		consent = ""
 	}
-	attempt := os.Getenv("MJ_WORKER_ATTEMPT")
-	if err := os.Unsetenv("MJ_WORKER_ATTEMPT"); err != nil {
-		return err
-	}
-	reexec := attempt != ""
+	reexec := o.attempt != ""
 	if !reexec {
-		var err error
-		attempt, err = core.NewSessionID()
+		attempt, err := core.NewSessionID()
 		if err != nil {
 			return err
 		}
+		o.attempt = attempt
 	}
-	o.attempt = attempt
-	header := telemetry.NewCrashHeader("worker", attempt)
+	header := telemetry.NewCrashHeader("worker", o.attempt)
 	header.Capture, header.Consent = capture, consent
-	return telemetry.OpenCrashFile(filepath.Join(o.root, "worker-crash-"+attempt+".txt"), header, reexec)
+	return telemetry.OpenCrashFile(filepath.Join(o.root, "worker-crash-"+o.attempt+".txt"), header, reexec)
 }

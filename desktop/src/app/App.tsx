@@ -7,6 +7,7 @@ import { ToastContainer } from '@/components/shell/ToastContainer';
 import { UpgradeBanner } from '@/components/shell/UpgradeBanner';
 import { useConversationRoute } from '@/components/shell/useConversationRoute';
 import { installActivitySinceViewed } from '@/stores/activitySinceViewed';
+import { hasStartupAttention } from '@/stores/selectors';
 import { selectSessionRow, useSessionStore } from '@/stores/useSessionStore';
 import { startTranscriptSync } from '@/stores/useTranscriptStore';
 import { installUiListeners, usePendingDecisionInputGuard, useUiStore } from '@/stores/useUiStore';
@@ -557,7 +558,7 @@ export function App() {
         startup.current = 'done';
         return;
       }
-      if (useSessionStore.getState().hasStartupAttention) {
+      if (hasStartupAttention(useSessionStore.getState())) {
         startup.current = 'done';
         useUiStore.getState().navigate({ name: 'priority' });
         return;
@@ -576,7 +577,7 @@ export function App() {
       }
       if (decisionCardsSynced) {
         startup.current = 'done';
-        if (useSessionStore.getState().hasStartupAttention) {
+        if (hasStartupAttention(useSessionStore.getState())) {
           useUiStore.getState().navigate({ name: 'priority' });
         }
         return;

@@ -1503,13 +1503,17 @@ func (o *MoveOperation) OffersRetry() bool {
 		(o.RetryRetained() || o.QueueAdmissionIncomplete())
 }
 
-// HoldsSourceEnvironment reports whether this unfinished Move holds the
-// source environment (the target, its worker root and the checkout) for an
-// explicit retry. While it does, Resume would recreate what the Move
-// promised to keep, so only a retried Move or Destroy may act on the
-// session.
+// HoldsSourceEnvironment reports whether this unfinished cross-target Move
+// holds its sealed source environment (the target, its worker root and the
+// checkout) for an explicit retry. While it does, Resume would recreate what
+// the Move promised to keep, so only a retried Move or Destroy may act on
+// the session.
+//
+// An in-place Move never seals its source. Until the destination commits,
+// the session record is the source; afterwards it is the destination. The
+// worker's fence (AwaitsWorkerReload) is the only state a retry resumes.
 func (o *MoveOperation) HoldsSourceEnvironment() bool {
-	return o.RetainsSourceEnvironment() && !o.IsResolved() && o.RecoverySession != nil
+	return !o.InPlace && o.RetainsSourceEnvironment() && !o.IsResolved() && o.RecoverySession != nil
 }
 
 func (o *MoveOperation) IsActive() bool {

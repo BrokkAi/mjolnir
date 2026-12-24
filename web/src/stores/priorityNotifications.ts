@@ -19,3 +19,13 @@ export function visiblePriorityNotificationItems(
 ): PriorityItem[] {
   return (decisions?.items ?? []).filter(item => !pending[priorityActionKey(item, 'dismiss')]);
 }
+
+/** The daemon's count of waiting notifications, less those this client is dismissing. */
+export function visiblePriorityNotificationCount(
+  decisions: PriorityNotifications | undefined,
+  pending: Readonly<Record<string, PendingPriorityAction>>,
+): number {
+  if (!decisions) return 0;
+  const hidden = decisions.items.length - visiblePriorityNotificationItems(decisions, pending).length;
+  return Math.max(0, decisions.count - hidden);
+}

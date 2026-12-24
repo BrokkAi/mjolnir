@@ -37,7 +37,7 @@ To see it working, run the native interleaving tests in `Validation and Acceptan
 ## Decision Log
 
 - Decision: a launch's identity is the operation ID of the daemon's existing durable restart intent (`store/database_worker_restart.go`, created by `StartWorkerDurablyWithAwsProfile` in `go/internal/workerstaging/worker_binary_process.go`). No new stored fact is added on the daemon side. Where an intent is begun without a desired build, the build actually staged is recorded on it before publication.
-  Rationale: one owner per fact (`AGENTS.md`). The intent already precedes the spawn and survives daemon replacement. The worker build identifies an image, not an invocation; the process ID exists only after the process does; `MJ_WORKER_ATTEMPT` is crash and re-exec metadata.
+  Rationale: one owner per fact (`AGENTS.md`). The intent already precedes the spawn and survives daemon replacement. The worker build identifies an image, not an invocation; the process ID exists only after the process does; the worker's attempt ID (`--worker-attempt`) is crash and re-exec metadata.
   Date/Author: 2026-12-12, parent, on advice of the oracle.
 
 - Decision: `worker.lock` is the single point where a launch is decided. The daemon publishes a launch, and the worker accepts it, each while holding that lock; the root's launch record (which launch is pending, accepted or revoked) is written only under it. No second lock is added.

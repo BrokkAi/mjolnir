@@ -1113,6 +1113,96 @@ func TestProcessPendingRunsWakeOffBatchWithoutBlockingUnrelatedDelivery(t *testi
 	await(targetedDone)
 }
 
+// storedWakeRecipients reads each recipient from the store and starts a parked
+// or auto-suspended one there.
+type storedWakeRecipients struct {
+	idleMailboxProbe
+	started []string
+}
+
+func (r *storedWakeRecipients) UnparkSubagent(_ context.Context, id string) error {
+	conn, err := store.OpenConnection(store.DatabasePath())
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	r.started = append(r.started, id)
+	_, err = conn.Exec("UPDATE sessions SET state='running', close_kind=NULL WHERE session_id=?1", id)
+	return err
+}
+
+// Hard-won: #2229: an oracle's answer was queued without starting the parked
+// orchestrator that waited for it, so it was never delivered.
+func TestOracleAnswerStartsAWaitingOrchestratorOnceAndArrives(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	lead := runtimeTestSession("lead", "default", core.SessionStateRunning)
+	resumeSaveSession(t, &lead)
+	conn, err := store.OpenConnection(store.DatabasePath())
+	resumeMust(t, err)
+	defer conn.Close()
+	ids := []string{"single-parked", "single-suspended", "pool-parked", "pool-suspended"}
+	manager := newTestRemoteManager(t, ids...)
+	for _, id := range ids {
+		orchestrator := runtimeTestSession(id, "default", core.SessionStateRunning)
+		relation := runtimeTestSubagent(id, lead.ID)
+		relation.Orchestrator = true
+		resumeRegisterSubagent(t, &orchestrator, relation, true)
+		mailboxBatchConnected(t, manager, id)
+
+		requestKey := "question-" + id
+		if strings.HasPrefix(id, "pool") {
+			round, _, err := store.OpenOraclePoolRound(id, requestKey, []core.SubagentChoice{{Model: "sol"}})
+			resumeMust(t, err)
+			requestKey = round.Members[0].DispatchKey
+		}
+		oracle := runtimeTestSession("oracle-"+id, "default", core.SessionStateRunning)
+		answering := runtimeTestSubagent(oracle.ID, id)
+		answering.Kind, answering.RequestKey = core.SubagentKindOracle, requestKey
+		resumeRegisterSubagent(t, &oracle, answering, false)
+
+		if strings.HasSuffix(id, "suspended") {
+			_, err = conn.Exec("UPDATE sessions SET state='stopped', close_kind='suspend' WHERE session_id=?1", id)
+			resumeMust(t, err)
+			_, err = conn.Exec("UPDATE subagent_sessions SET record_json=json_set(record_json,'$.auto_suspended',json('true')) WHERE child_session_id=?1", id)
+		} else {
+			_, err = conn.Exec("UPDATE sessions SET state='parked' WHERE session_id=?1", id)
+		}
+		resumeMust(t, err)
+
+		output := "the answer"
+		resumeMust(t, store.EnqueueSubagentReports(id, []store.SubagentFinishReport{{
+			Identity: core.SubagentFinishIdentity{Kind: core.SubagentFinishIdentityTurn, State: "completed", StartPosition: 1, CompletedOrdinal: 2},
+			Report:   core.SubagentFinishedReport{Oracle: true, ChildSessionID: oracle.ID, State: "completed", Finished: true, Output: &output},
+		}}, nil))
+
+		recipients := &storedWakeRecipients{}
+		done := make(chan error, 1)
+		go func() {
+			done <- processPending(t.Context(), recipients, manager.control, t.Context(), map[string]core.RecipientDelivery{}, []string{id}, true, nil)
+		}()
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		request, ok := manager.requests.Recv(ctx)
+		cancel()
+		if !ok {
+			t.Fatalf("%s: the answer was not submitted; starts %v", id, recipients.started)
+		}
+		submit, ok := request.(sessionruntime.RemoteSessionRequestSubmit)
+		if !ok || submit.SessionID != id {
+			t.Fatalf("%s: request = %#v", id, request)
+		}
+		submit.Reply.Send(sessionruntime.ClientSubmitReply{Ordinal: 42})
+		resumeMust(t, <-done)
+		if !slices.Equal(recipients.started, []string{id}) {
+			t.Fatalf("%s: starts = %v, want one", id, recipients.started)
+		}
+		if pending, err := store.SessionHasUndeliveredWakingMail(id); err != nil || pending {
+			t.Fatalf("%s: answer still pending = %v, %v", id, pending, err)
+		}
+	}
+}
+
 func TestMailboxWakeHoldsAutoSuspendingRecipient(t *testing.T) {
 	recipient := &mailboxWakeTestRecipient{life: core.ChildLifeAutoSuspending}
 	runner := newMailboxWakeRunner(t.Context(), time.Now)

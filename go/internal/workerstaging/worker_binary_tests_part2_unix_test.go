@@ -437,9 +437,9 @@ func TestSSHContainerInstallCarriesWorkerFilesOnTheInstallScriptStdin(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := InstallWorkerFiles(executor, &fixture.Locator, session, root, root+"/profile",
+	if err := installWorkerFiles(executor, &fixture.Locator, session, root, root+"/profile",
 		WorkerInstallHost{Path: fixture.WorkerBinary}, fixture.LaunchConfig, fixture.Ownership,
-		fixture.ProfileStage, nil, nil, core.WorkerRootLayouts(false)); err != nil {
+		fixture.ProfileStage, core.WorkerRootLayouts(false)); err != nil {
 		t.Fatal(err)
 	}
 	commands := executor.recorder.take()

@@ -392,7 +392,7 @@ func TestRecoveredContainerReplacementKeepsCommitAuthorityAfterFailure(t *testin
 	if _, err := store.BeginContainerUpgrade("session-1", "upgrade-test", new(atomic.Bool), targets.ContainerUpgradeTestPlan("session-1"), nil); err != nil {
 		t.Fatal(err)
 	}
-	if commit, err := store.TryCommitContainerUpgrade("session-1", "upgrade-test"); err != nil || !commit.IsCommitted() {
+	if commit, err := store.TryCommitContainerUpgrade("session-1", "upgrade-test", nil); err != nil || !commit.IsCommitted() {
 		t.Fatalf("commit = %#v (%v), want committed", commit, err)
 	}
 	state := testRuntimeState(t)
@@ -536,7 +536,7 @@ func TestContainerReplacementSerializesWithChildWakeAndRegistration(t *testing.T
 	scoped := owner.Scope(ctx)
 	commit := func() store.ContainerUpgradeCommit {
 		t.Helper()
-		commit, err := store.TryCommitContainerUpgrade("session-1", "upgrade-test")
+		commit, err := store.TryCommitContainerUpgrade("session-1", "upgrade-test", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -642,6 +642,59 @@ func TestRestartComparesPersistedAppliedSettingsAndSerializesMountEdits(t *testi
 		t.Fatal(err)
 	}
 	if err := store.SetSessionContainerSettings("session-1", nil, nil, "later"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Hard-won: #1898: a wake that started the stopped container after an upgrade
+// stopped it made the engine refuse the replacement.
+func TestContainerReplacementWaitsForAWakeThatHasSavedNothingYet(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 120*time.Second)
+	defer cancel()
+	parent := runtimeTestSession("session-1", core.DefaultWorkspaceID, core.SessionStateRunning)
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	child := runtimeTestSession("child-1", core.DefaultWorkspaceID, core.SessionStateParked)
+	child.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/isolated/child-1")}
+	childRecord := runtimeTestSubagent("child-1", "session-1")
+	if err := store.SaveSubagentSession(&child, &childRecord); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.BeginContainerUpgrade("session-1", "upgrade-test", new(atomic.Bool), targets.ContainerUpgradeTestPlan("session-1"), nil); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeState(t)
+	releaseUpgrade, releaseWake := make(chan struct{}), make(chan struct{})
+	hold := func(release chan struct{}) func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
+		return func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
+			<-release
+			return daemonLifecycleResultDone{}, nil
+		}
+	}
+	upgrade, err := state.startOrJoinLifecycle(ctx, "session-1", lifecycleKindUpgradeContainer, hold(releaseUpgrade))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wake, err := state.startOrJoinLifecycle(ctx, "child-1", lifecycleKindUnpark, hold(releaseWake))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if committed, err := state.tryCommitContainerUpgrade("session-1", "upgrade-test"); err != nil || committed {
+		t.Fatalf("commit during the wake = %v (%v), want it to wait", committed, err)
+	}
+	close(releaseWake)
+	if _, err := runtimeStateWaitLifecycleResult(ctx, wake); err != nil {
+		t.Fatal(err)
+	}
+	if committed, err := state.tryCommitContainerUpgrade("session-1", "upgrade-test"); err != nil || !committed {
+		t.Fatalf("commit after the wake = %v (%v), want committed", committed, err)
+	}
+	close(releaseUpgrade)
+	if _, err := runtimeStateWaitLifecycleResult(ctx, upgrade); err != nil {
 		t.Fatal(err)
 	}
 }

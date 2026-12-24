@@ -286,7 +286,7 @@ func TestMoveRecoveryProjectionExposesSafeRetrySettingsOnly(t *testing.T) {
 	operation.Selection.Consent.DiscardUntracked.Kind = core.ConsentAny
 	operation.Selection.Consent.AbortOperations.Kind = core.ConsentAny
 	operation.InPlace = true
-	operation.RecoverySession = &core.SessionRecord{}
+	operation.InPlaceState.FenceDispatch("store")
 	recovery := sessiontypes.ViewerMoveRecoveryFromOperation(&operation)
 	if recovery == nil {
 		t.Fatal("a cancelled move that is not resolved has no recovery projection")

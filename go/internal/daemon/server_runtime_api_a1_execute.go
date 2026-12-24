@@ -888,6 +888,9 @@ func (a *ApiBackend) executeHandback(ctx context.Context, childID string, reques
 			if err != nil {
 				return nil, err
 			}
+			// An agent cannot close an oracle that never answers, so an oracle
+			// does not refuse a handback. A late answer starts the orchestrator.
+			active = slices.DeleteFunc(active, func(child activeChildSummary) bool { return child.Oracle })
 			if len(active) != 0 {
 				list := make([]string, 0, len(active))
 				for _, child := range active {

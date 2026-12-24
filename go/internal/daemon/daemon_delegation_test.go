@@ -357,7 +357,8 @@ func saveParentAndChild(t *testing.T, workspaceName string, edit func(*core.Suba
 	}
 	relation := runtimeTestSubagent("child", "parent")
 	edit(&relation)
-	if err := store.SaveSubagentSession(&child, &relation); err != nil {
+	// An orchestrator has its own environment, which it needs to ask an oracle.
+	if err := store.RegisterSubagentWithStartup(&child, &relation, nil, nil, nil, relation.Orchestrator); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1791,6 +1792,100 @@ func TestOrchestratorAwaitsLiveDepthTwoChildrenAndUndeliveredMail(t *testing.T) 
 	})
 }
 
+// Hard-won: #2229: an orchestrator that ended its turn to wait for its oracle
+// was reminded to hand back, reported as finished and parked.
+func TestOrchestratorWaitsForItsOraclesAnswer(t *testing.T) {
+	if !isolatedHeldTest(t, "delegation-orchestrator-awaiting-oracle") {
+		return
+	}
+	skipWhenUnported(t, func() {
+		installIsolatedWriter(t)
+		held := newHeldOrchestrator(t, "orchestrator")
+		child, err := store.LoadSessionRecord("child")
+		if err != nil {
+			t.Fatal(err)
+		}
+		oracle := runtimeTestSession("oracle", child.WorkspaceID, core.SessionStateRunning)
+		relation := runtimeTestSubagent(oracle.ID, child.ID)
+		relation.Kind, relation.HandbackTool = core.SubagentKindOracle, true
+		if err := store.SaveSubagentSession(&oracle, &relation); err != nil {
+			t.Fatal(err)
+		}
+		held.parentView(core.MaterializedExecutionStateRunning{StartedAtMs: 1}, 1, nil)
+		turn := turnAt(t, "asked", 10, core.EpochMillis(), nil)
+		held.childEnded(&turn)
+		waits := func(why string) {
+			t.Helper()
+			done, sent := held.settle(nil, &turn)
+			requireCompletion[childCompletionAwaitingChildren](t, done, nil)
+			reports, err := store.PendingMailboxEvents(10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			told := slices.ContainsFunc(reports, func(row store.MailboxOutboxEntry) bool { return row.TargetSessionID == "parent" })
+			if len(sent) != 0 || told || held.parks.parks.Load() != 0 {
+				t.Fatalf("%s: sent %+v, told the parent %v, parks %d", why, sent, told, held.parks.parks.Load())
+			}
+		}
+		waits("the oracle has not completed a turn")
+		answered := storeFinishedTurn(t, oracle.ID, "answer", 5)
+		waits("the answer is not reported")
+
+		// The report and the event that carries it commit together. The oracle
+		// keeps running, as it does until the turn that reads the answer ends.
+		output := "the answer"
+		if err := store.EnqueueSubagentReports(child.ID, []store.SubagentFinishReport{{
+			Identity: core.SubagentFinishIdentity{Kind: core.SubagentFinishIdentityTurn, State: "completed", CompletedOrdinal: answered.CompletedOrdinal},
+			Report:   core.SubagentFinishedReport{Oracle: true, ChildSessionID: oracle.ID, State: "completed", Finished: true, Output: &output},
+		}}, nil); err != nil {
+			t.Fatal(err)
+		}
+		waits("the answer is not delivered")
+		mail, err := store.PendingMailboxEvents(10)
+		if err != nil || len(mail) != 1 || mail[0].TargetSessionID != child.ID {
+			t.Fatalf("answer = %+v, %v", mail, err)
+		}
+		recordMailboxReceipt(t, mail[0].EventKey, "answer-command", 11)
+
+		waits("the turn that reads the answer has not started")
+
+		// The answered oracle no longer holds the orchestrator: the turn that
+		// read the answer without handing back is reminded.
+		turn = storeFinishedTurn(t, child.ID, "read", 12)
+		held.childEnded(&turn)
+		done, sent := held.settle(nil, &turn)
+		if _, waiting := done.(childCompletionAwaitingChildren); waiting || len(sent) != 1 {
+			t.Fatalf("after the answer: %T, sent %+v", done, sent)
+		}
+
+		// A second question holds it from the moment it is asked, also while
+		// the oracle's worker has it and no turn runs yet.
+		question := core.MailboxEvent{Key: core.ParentMessageEventKey("again"), Source: "mjolnir", Wake: true, CreatedAtMs: 1,
+			Body: core.MailboxEventBodyParentMessage{Text: "and this?"}}
+		encoded, err := core.SerdeJSON(&question)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.EnqueueTurnMailboxEvent(question.Key, oracle.ID, string(encoded), true); err != nil {
+			t.Fatal(err)
+		}
+		turn = storeFinishedTurn(t, child.ID, "handed-back", 14)
+		held.childEnded(&turn)
+		waits("the second question is not delivered")
+		recordMailboxReceipt(t, question.Key, "question-command", 6)
+		waits("the second question has not started a turn")
+
+		// A handback ends the wait even while an oracle is still answering: no
+		// agent can close an oracle that hangs.
+		if recorded, err := store.RecordSubagentHandback("child", &core.SubagentHandback{CommandID: turn.CommandID, Message: "done", RecordedAtMs: 1}); err != nil || !recorded {
+			t.Fatalf("handback = %v, %v", recorded, err)
+		}
+		if done, _ := held.settle(nil, &turn); held.told() != 1 {
+			t.Fatalf("handed back: %T, told %d", done, held.told())
+		}
+	})
+}
+
 // Settled observations wait for a new publication, while busy retries retain their backoff.
 func TestDelegationCompletionObservationAndRetry(t *testing.T) {
 	if !isolatedHeldTest(t, "delegation-observation-retry-1807") {
@@ -1951,7 +2046,7 @@ func TestPeerWakeOutboxPreventsPark(t *testing.T) {
 		}
 		check := func(want bool) {
 			t.Helper()
-			got, err := store.ChildHasUndeliveredMail("child")
+			got, err := store.SessionHasUndeliveredWakingMail("child")
 			if err != nil || got != want {
 				t.Fatalf("undelivered = %v, %v, want %v", got, err, want)
 			}
@@ -1970,8 +2065,9 @@ func TestPeerWakeOutboxPreventsPark(t *testing.T) {
 			t.Fatal(err)
 		}
 		check(false)
+		// Older daemons queued waking messages without the unpark flag.
 		enqueue("session-message-no-unpark", false)
-		check(false)
+		check(true)
 	})
 }
 

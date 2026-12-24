@@ -8409,11 +8409,6 @@
         "internal/client/settings_view.go"
       ]
     },
-    "Environment and checkpoint retained. Retry Move on the same target; the checkout will not be recreated.": {
-      "in": [
-        "internal/controller/controller_move_session.go"
-      ]
-    },
     "Environment kept; Restart could not save its recovery checkpoint. Retry Restart.": {
       "in": [
         "internal/sessiontypes/lib.go"
@@ -8422,6 +8417,16 @@
     "Environment kept; the worker refused the checkpoint: %s.": {
       "in": [
         "internal/server/server_actions.go"
+      ]
+    },
+    "Environment retained. Resume the session before moving it again.": {
+      "in": [
+        "internal/controller/controller_move_session.go"
+      ]
+    },
+    "Environment retained. Retry Move on the same target; the checkout will not be recreated.": {
+      "in": [
+        "internal/controller/controller_move_session.go"
       ]
     },
     "Environment variables": {
@@ -17737,6 +17742,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "The container of this sub-agent no longer exists, so its worker cannot start. Close the sub-agent and start a new one if you still need it.": {
+      "in": [
+        "internal/controller/controller_subagent_park.go"
+      ]
+    },
     "The container user cannot change the uploaded worker's permissions. If using a custom image, try the standard Mjolnir agent image. Include the diagnostic below when reporting this problem.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -18179,6 +18189,11 @@
         "internal/cli/main.go"
       ]
     },
+    "The sub-agent is still parked on its previous profile. Retry Move when ready.": {
+      "in": [
+        "internal/controller/controller_move_session.go"
+      ]
+    },
     "The sub-agent's current target is no longer configured.": {
       "in": [
         "internal/tui/availability.go",
@@ -18476,6 +18491,11 @@
     "This profile requires MFA. Mjolnir cannot prompt for a code or reuse the AWS CLI role cache. Use a signed-in IAM Identity Center profile or a noninteractive credential_process": {
       "in": [
         "internal/targets/aws_sdk.go"
+      ]
+    },
+    "This question was already answered or has ended.": {
+      "in": [
+        "internal/sessionruntime/worker_client_reviewer.go"
       ]
     },
     "This raw session has no Git origin remote and can only be resumed on its original target.": {

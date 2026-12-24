@@ -19,7 +19,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
-	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func requestPhoneActionCancellation(sessionID string, actionSessions map[uint64]string, actionCancellations map[uint64]phoneActionControl) bool {
@@ -306,17 +305,14 @@ func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller,
 		_, err := services.daemonRuntime.RespondDecision(ctx, store.RespondDecisionInput{SessionID: action.SessionID, DecisionID: action.DecisionID, Kind: action.Kind, OptionID: action.OptionID, Note: action.Note})
 		return err
 	case server.ControllerActionRespondElicitation:
-		sessionID, elicitationID := action.SessionID, action.ElicitationID
-		if target, found := services.daemonRuntime.ReviewHost().QuestionTarget(ctx, sessionID, elicitationID); found {
-			sessionID, elicitationID = target.ChildSessionID, target.QuestionID
-		} else if _, _, reviewer := wiretypes.ParseReviewerQuestionID(elicitationID); reviewer {
-			return errors.New("that reviewer question is no longer active")
+		err := services.daemonRuntime.TerminalRespondElicitation(ctx, action.SessionID, action.ElicitationID, action.Response)
+		if client.IsElicitationNotPending(err) {
+			// Another client answered between this answer's check against
+			// the snapshot and its delivery. The question is settled, and
+			// the conversation shows how.
+			return nil
 		}
-		session, err := services.sessions.Session(ctx, sessionID)
-		if err != nil {
-			return err
-		}
-		return session.RespondElicitation(ctx, elicitationID, action.Response)
+		return err
 	case server.ControllerActionRename:
 		_, err := controllerArg.RenameSession(action.SessionID, action.Title)
 		return err

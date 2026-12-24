@@ -1,11 +1,10 @@
-import { Component, lazy, Suspense, type ErrorInfo, type ReactNode } from 'react';
+import { Component, lazy, Suspense, useLayoutEffect, type ErrorInfo, type ReactNode } from 'react';
 import { AlertTriangle, LoaderCircle } from 'lucide-react';
 import { isChunkLoadError, reloadOnceForStaleChunk } from '../../chunkReload';
 import { t } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
-import { effectiveRoute } from '../../stores/selectors';
-import { routeHash, useUiStore } from '../../stores/useUiStore';
-import { useStartupAttention } from './useSessionSelectors';
+import { hasStartupAttention, rememberedWorkspaceId } from '../../stores/selectors';
+import { routeHash, syncRouteFromLocation, useUiStore } from '../../stores/useUiStore';
 
 // One chunk per screen. Each feature folder default-exports its view and its
 // props type, so a slice replaces a file without touching this map.
@@ -82,57 +81,72 @@ export class RouteErrorBoundary extends Component<{ children: ReactNode; resetKe
   }
 }
 
+/** Choose the first screen: Priority when something needs the person, otherwise the workspace they last chose. */
+function chooseFirstScreen(): void {
+  // A link followed a moment ago has changed the hash, but its `hashchange` may
+  // still be queued. The screen it names wins.
+  syncRouteFromLocation();
+  if (!useUiStore.getState().implicitRoute) return;
+  const session = useSessionStore.getState();
+  const { navigate, selectedWorkspaceId } = useUiStore.getState();
+  const workspaceId = rememberedWorkspaceId(session.meta?.workspaces, selectedWorkspaceId);
+  navigate(
+    hasStartupAttention(session) ? { name: 'priority' } : { name: 'workspace', ...(workspaceId ? { workspaceId } : {}) },
+    { replace: true },
+  );
+}
+
+/** Mounted only once the first snapshot has landed, so the choice below is made from session state. */
 export function RouteOutlet() {
   const route = useUiStore(state => state.route);
   const implicit = useUiStore(state => state.implicitRoute);
-  const remembered = useUiStore(state => state.selectedWorkspaceId);
-  const workspaces = useSessionStore(state => state.meta?.workspaces);
-  const validRemembered = workspaces?.some(workspace => workspace.id === remembered) ? remembered : null;
-  const startupAttention = useStartupAttention();
-  // Until the first snapshot lands, an empty hash must not flash the wrong default.
-  const loaded = useSessionStore(state => state.meta !== null);
-  const shown = effectiveRoute(route, implicit, loaded && startupAttention, validRemembered);
+  // Chosen once, before the first paint. Attention that comes or goes later must
+  // not replace a screen the person is using.
+  useLayoutEffect(() => {
+    if (implicit) chooseFirstScreen();
+  }, [implicit]);
+  if (implicit) return <Loading />;
 
   let view;
-  switch (shown.name) {
+  switch (route.name) {
     case 'priority':
       view = <NotificationsView />;
       break;
     case 'workspace':
       view = (
         <DashboardView
-          workspaceId={shown.workspaceId}
-          subagentParentId={shown.subagentParentId}
-          childKind={shown.childKind}
+          workspaceId={route.workspaceId}
+          subagentParentId={route.subagentParentId}
+          childKind={route.childKind}
         />
       );
       break;
     case 'conversation':
       view = (
         <ConversationView
-          key={shown.sessionId}
-          sessionId={shown.sessionId}
-          subagentParentId={shown.subagentParentId}
-          childKind={shown.childKind}
-          from={shown.from}
+          key={route.sessionId}
+          sessionId={route.sessionId}
+          subagentParentId={route.subagentParentId}
+          childKind={route.childKind}
+          from={route.from}
         />
       );
       break;
     case 'new':
-      view = <NewSessionView workspaceId={shown.workspaceId} />;
+      view = <NewSessionView workspaceId={route.workspaceId} />;
       break;
     case 'resume':
       view = (
         <ResumeView
-          workspaceId={shown.workspaceId}
-          sessionId={shown.sessionId}
-          wikiId={shown.wikiId}
-          from={shown.from}
+          workspaceId={route.workspaceId}
+          sessionId={route.sessionId}
+          wikiId={route.wikiId}
+          from={route.from}
         />
       );
       break;
     case 'move':
-      view = <MoveView workspaceId={shown.workspaceId} sessionId={shown.sessionId} />;
+      view = <MoveView workspaceId={route.workspaceId} sessionId={route.sessionId} />;
       break;
     case 'targets':
       view = <TargetsView />;
@@ -144,12 +158,12 @@ export function RouteOutlet() {
       view = <QuotaView />;
       break;
     case 'settings':
-      view = <SettingsView path={shown.path} />;
+      view = <SettingsView path={route.path} />;
       break;
   }
 
   return (
-    <RouteErrorBoundary resetKey={routeHash(shown)}>
+    <RouteErrorBoundary resetKey={routeHash(route)}>
       <Suspense fallback={<Loading />}>{view}</Suspense>
     </RouteErrorBoundary>
   );

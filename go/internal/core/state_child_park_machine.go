@@ -559,17 +559,22 @@ const (
 	// child returns to Parked, the failure is recorded and the intent released
 	// in one transaction.
 	ChildParkWakeFailureRollbackToParked ChildParkWakeFailure = iota
-	// ChildParkWakeFailureMarkError: the working directory is gone for good:
-	// the child is Error.
+	// ChildParkWakeFailureMarkError: the working directory is gone for good,
+	// and a plain wake would only repeat the failure: the child is Error.
 	ChildParkWakeFailureMarkError
 	// ChildParkWakeFailureLeaveForActor: the worker may be alive: leave
 	// Running and the intent for the actor.
 	ChildParkWakeFailureLeaveForActor
 )
 
-// ChildParkWakeFailureOf is `wake_failure`.
-func ChildParkWakeFailureOf(liveness ChildParkLiveness, workingDirectoryMissing bool) ChildParkWakeFailure {
+// ChildParkWakeFailureOf is `wake_failure`. A missing working directory
+// stops the worker before it opens its relay, so a Move that finds one has not
+// taken effect and the child returns to its source profile.
+func ChildParkWakeFailureOf(liveness ChildParkLiveness, workingDirectoryMissing, moving bool) ChildParkWakeFailure {
 	if workingDirectoryMissing {
+		if moving {
+			return ChildParkWakeFailureRollbackToParked
+		}
 		return ChildParkWakeFailureMarkError
 	} else if liveness.IsDead() {
 		return ChildParkWakeFailureRollbackToParked

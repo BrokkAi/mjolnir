@@ -141,9 +141,15 @@ func TargetRecoveryPlan(locator *core.TargetsTargetLocator, sessionID string) (*
 	if core.IsBorrowed(locator) {
 		return nil, nil
 	}
+	return containerRecoveryPlan(locator, sessionID), nil
+}
+
+// containerRecoveryPlan is the plan for the container that ownerID's label
+// names; nil when the target is not a container this plan can inspect.
+func containerRecoveryPlan(locator *core.TargetsTargetLocator, ownerID string) *core.TargetRecoveryPlan {
 	endpoint, ok := locator.ContainerEndpoint()
 	if !ok {
-		return nil, nil
+		return nil
 	}
 	containerID := endpoint.ContainerID
 	var exists, inspect, start core.CommandSpec
@@ -174,7 +180,7 @@ func TargetRecoveryPlan(locator *core.TargetsTargetLocator, sessionID string) (*
 		start = core.NewCommandSpec("docker", []string{"start", containerID}).
 			WithPurpose("start stopped Mjolnir Docker session container")
 	case "container":
-		return nil, nil
+		return nil
 	case core.MicrovmEngine:
 		exists = core.EngineCommand(core.MicrovmEngine, []string{"container", "exists", containerID}).
 			WithPurpose("check for remote Mjolnir session sandbox")
@@ -188,8 +194,66 @@ func TargetRecoveryPlan(locator *core.TargetsTargetLocator, sessionID string) (*
 	exists = endpoint.HostCommand(core.SshTrafficClassControl, exists)
 	inspect = endpoint.HostCommand(core.SshTrafficClassControl, inspect)
 	start = endpoint.HostCommand(core.SshTrafficClassControl, start)
-	return &core.TargetRecoveryPlan{Exists: exists, Inspect: inspect, Start: start, SessionID: sessionID}, nil
+	return &core.TargetRecoveryPlan{Exists: exists, Inspect: inspect, Start: start, SessionID: ownerID}
 }
+
+// ParkedContainer is the container a parked sub-agent's worker runs in, its
+// own or one it borrows. No worker runs there while the child is parked, so
+// nothing else restarts the container when it stops.
+type ParkedContainer struct {
+	endpoint core.ContainerEndpoint
+	// plan is nil for an Apple container, which has no inspection plan.
+	plan *core.TargetRecoveryPlan
+}
+
+// ParkedContainerOf is the container behind locator; nil for a bare target.
+func ParkedContainerOf(locator *core.TargetsTargetLocator, sessionID string) (*ParkedContainer, error) {
+	if err := core.VerifyLocator(locator, sessionID); err != nil {
+		return nil, err
+	}
+	endpoint, ok := locator.ContainerEndpoint()
+	if !ok {
+		return nil, nil
+	}
+	owner := sessionID
+	if core.IsBorrowed(locator) {
+		owner = *locator.BorrowedFrom
+	}
+	return &ParkedContainer{endpoint: endpoint, plan: containerRecoveryPlan(locator, owner)}, nil
+}
+
+// State inspects the container without starting it.
+func (p *ParkedContainer) State(executor core.CommandExecutor) (ContainerState, error) {
+	if p.plan == nil {
+		return appleContainerState(p.endpoint, executor)
+	}
+	return recoveryTargetState(executor, p.plan)
+}
+
+// Start starts the container when it is stopped.
+func (p *ParkedContainer) Start(executor core.CommandExecutor) error {
+	if p.plan != nil {
+		outcome, err := EnsureRecoveryTargetRunning(executor, p.plan)
+		if err == nil && outcome == core.TargetRecoveryOutcomeMissing {
+			return errors.New("the container disappeared before it was started")
+		}
+		return err
+	}
+	availability, err := AppleContainerAvailability(p.endpoint, executor, true)
+	if err == nil && availability != TargetAvailabilityReachable {
+		return errors.New("the container became unavailable before it was started")
+	}
+	return err
+}
+
+// ContainerState is what an inspection found.
+type ContainerState int
+
+const (
+	ContainerStateMissing ContainerState = iota
+	ContainerStateStopped
+	ContainerStateRunning
+)
 
 // EnsureRecoveryTargetRunning starts a confirmed stopped container target
 // and verifies it reached `running`. Missing or foreign containers,
@@ -199,6 +263,37 @@ func EnsureRecoveryTargetRunning(executor core.CommandExecutor, plan *core.Targe
 	if plan == nil {
 		return core.TargetRecoveryOutcomeNotRequired, nil
 	}
+	state, err := recoveryTargetState(executor, plan)
+	if err != nil {
+		return 0, err
+	}
+	switch state {
+	case ContainerStateMissing:
+		return core.TargetRecoveryOutcomeMissing, nil
+	case ContainerStateRunning:
+		return core.TargetRecoveryOutcomeAlreadyRunning, nil
+	case ContainerStateStopped:
+	}
+	output, err := executor.Execute(&plan.Start)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := core.CheckedCommandOutput(&plan.Start, output); err != nil {
+		return 0, fmt.Errorf("start confirmed stopped container session target: %w", err)
+	}
+	after, err := inspectRecoveryTarget(executor, plan)
+	if err != nil {
+		return 0, fmt.Errorf("verify container session target after starting it: %w", err)
+	}
+	if after != "running" {
+		return 0, fmt.Errorf("container session target reported %s after start", core.RustDebugString(after))
+	}
+	return core.TargetRecoveryOutcomeStarted, nil
+}
+
+// recoveryTargetState checks that the container exists and belongs to the
+// plan's session, and fails for a state that cannot be started.
+func recoveryTargetState(executor core.CommandExecutor, plan *core.TargetRecoveryPlan) (ContainerState, error) {
 	existence, err := executor.Execute(&plan.Exists)
 	if err != nil {
 		return 0, fmt.Errorf("check whether container session target exists: %w", err)
@@ -209,7 +304,7 @@ func EnsureRecoveryTargetRunning(executor core.CommandExecutor, plan *core.Targe
 		// Podman existence plans report 1 only from a successful engine
 		// listing; `podman exists` itself also returns 1 when its rootless
 		// runtime is broken (#1708). SSH preserves the remote status.
-		return core.TargetRecoveryOutcomeMissing, nil
+		return ContainerStateMissing, nil
 	default:
 		if _, err := core.CheckedCommandOutput(&plan.Exists, existence); err != nil {
 			return 0, fmt.Errorf("check whether container session target exists: %w", err)
@@ -222,23 +317,9 @@ func EnsureRecoveryTargetRunning(executor core.CommandExecutor, plan *core.Targe
 	}
 	switch status {
 	case "running":
-		return core.TargetRecoveryOutcomeAlreadyRunning, nil
+		return ContainerStateRunning, nil
 	case "created", "initialized", "stopped", "exited":
-		output, err := executor.Execute(&plan.Start)
-		if err != nil {
-			return 0, err
-		}
-		if _, err := core.CheckedCommandOutput(&plan.Start, output); err != nil {
-			return 0, fmt.Errorf("start confirmed stopped container session target: %w", err)
-		}
-		after, err := inspectRecoveryTarget(executor, plan)
-		if err != nil {
-			return 0, fmt.Errorf("verify container session target after starting it: %w", err)
-		}
-		if after != "running" {
-			return 0, fmt.Errorf("container session target reported %s after start", core.RustDebugString(after))
-		}
-		return core.TargetRecoveryOutcomeStarted, nil
+		return ContainerStateStopped, nil
 	case "paused", "removing", "stopping", "unknown":
 		return 0, fmt.Errorf("refusing to start container session target in %s state", core.RustDebugString(status))
 	}
