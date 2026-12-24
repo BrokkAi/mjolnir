@@ -952,3 +952,10 @@ func reportError(stderr io.Writer, err error) int {
 type exitStatus struct{ code int }
 
 func (e *exitStatus) Error() string { return fmt.Sprintf("exit status %d", e.code) }
+
+// forcedExit ends the process at once: it was asked to stop, and then told
+// not to wait for the work that was holding it. That work may never finish,
+// so nothing between the command and the process's exit may wait for it.
+type forcedExit struct{ message string }
+
+func (e *forcedExit) Error() string { return e.message }
