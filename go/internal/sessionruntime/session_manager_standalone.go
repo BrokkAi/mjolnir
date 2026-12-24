@@ -1332,11 +1332,28 @@ func (s *StandaloneSession) applyCatchUp(ctx context.Context, catchUp RelayCatch
 		operational.AcknowledgedThrough = cursor.Ordinal
 		operational.AcknowledgedDigest = cursor.Digest
 	}
+	operational.WorkLiveness = workLivenessOf(operational.WorkLiveness, s.Materialized.LastTurnOutcome, core.EpochMillis())
 	if !core.ValueEqual(*s.Operational.Get(), operational) {
 		operational.ShareUnchangedFields(s.Operational.Get())
 		s.Operational = core.NewSharedSnapshot(operational)
 	}
 	return nil
+}
+
+// workLivenessOf is the worker's own WorkLiveness, or the answer for an older
+// worker that does not say whether the wait has lasted long enough. The end of
+// that worker's turn is from its clock and is compared with this host's, so
+// clock skew moves the end of the wait; the comparison goes away with the
+// older worker. It runs on every sync, because such a worker sends nothing when
+// the wait ends.
+func workLivenessOf(liveness *core.WorkLiveness, turn *core.MaterializedTurnOutcome, nowMs int64) *core.WorkLiveness {
+	if liveness == nil || liveness.WaitedOut != nil || turn == nil || turn.CompletedOrdinal != liveness.CompletedOrdinal ||
+		core.SaturatingSubInt64(nowMs, turn.CompletedAtMs) < core.HoldGiveUpMs {
+		return liveness
+	}
+	waitedOut, waited := *liveness, true
+	waitedOut.WaitedOut = &waited
+	return &waitedOut
 }
 
 func (s *StandaloneSession) RepairProjection(ctx context.Context) error {

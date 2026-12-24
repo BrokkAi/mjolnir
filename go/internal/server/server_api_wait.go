@@ -286,14 +286,7 @@ func waitForTurn(ctx context.Context, state *serverState, sessionID string, requ
 				// lifecycle switches its profile.
 				observation.Resuming = observation.Resuming ||
 					(viewerSession.Operation != nil && viewerSession.Operation.Kind == ViewerOperationKindStop)
-				for _, end := range []*time.Time{
-					reminderGraceEnd(&observation, &childReport.Report, now),
-					holdGiveUpEnd(&observation, now),
-				} {
-					if end != nil && (reportDeadline == nil || end.Before(*reportDeadline)) {
-						reportDeadline = end
-					}
-				}
+				reportDeadline = reminderGraceEnd(&observation, &childReport.Report, now)
 			}
 			if decision := sessionruntime.ResolveWait(&observation, &request); decision != nil {
 				response, err := finishWait(ctx, backend, sessionID, viewerSession, observation, *decision, relay)
@@ -427,21 +420,6 @@ func reminderGraceEnd(observation *sessionruntime.WaitObservation, report *core.
 		return nil
 	}
 	// One millisecond past the end, so the next pass reads it as over.
-	end := time.Now().Add(time.Duration(remaining+1) * time.Millisecond)
-	return &end
-}
-
-// holdGiveUpEnd is when a held child's wait on its own processes ends.
-// Nothing is republished at that moment, so the wait wakes itself, one
-// millisecond past it.
-func holdGiveUpEnd(observation *sessionruntime.WaitObservation, nowMs int64) *time.Time {
-	if observation.HoldGiveUpAtMs == nil {
-		return nil
-	}
-	remaining := core.SaturatingSubInt64(*observation.HoldGiveUpAtMs, nowMs)
-	if remaining < 0 {
-		return nil
-	}
 	end := time.Now().Add(time.Duration(remaining+1) * time.Millisecond)
 	return &end
 }
