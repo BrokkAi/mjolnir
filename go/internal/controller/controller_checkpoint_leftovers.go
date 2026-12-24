@@ -260,14 +260,12 @@ func hostSweepLedgerKeyOf(host string) hostSweepLedgerKey {
 	return hostSweepLedgerKey{root: root, host: name}
 }
 
-// hostIsBackedOff reports whether a host that failed is left alone. One that
-// left the configuration is not tried again by this daemon.
-func hostIsBackedOff(host string, now time.Time, configured bool) bool {
+func hostIsBackedOff(host string, now time.Time) bool {
 	ledger := leftoversHostSweepBackoff()
 	entries := ledger.Lock()
 	defer ledger.Unlock()
 	backoff, ok := (*entries)[hostSweepLedgerKeyOf(host)]
-	return ok && (!configured || backoff.retryAt.After(now))
+	return ok && backoff.retryAt.After(now)
 }
 
 // recordHostSweepFailure backs the host off and reports whether this failure
@@ -300,7 +298,7 @@ func clearHostSweepBackoff(host string) {
 // Remove one host's overdue copies in order. An SSH host that fails once is
 // not asked about its remaining copies: they would fail the same way, after
 // the same wait. It is left alone until its backoff expires.
-func sweepHostSnapshotGroup(hostKey string, entries []store.HostSnapshotCacheEntry, config *core.Config, executor core.CommandExecutor, now time.Time, stop func() bool) CheckpointLeftovers {
+func sweepHostSnapshotGroup(hostKey string, entries []store.HostSnapshotCacheEntry, executor core.CommandExecutor, now time.Time, stop func() bool) CheckpointLeftovers {
 	var swept CheckpointLeftovers
 	host, err := parseHostCacheKey(hostKey)
 	if err != nil {
@@ -310,7 +308,6 @@ func sweepHostSnapshotGroup(hostKey string, entries []store.HostSnapshotCacheEnt
 			"error", alternateErrorText(err))
 		return swept
 	}
-	configured := true
 	if ssh, ok := host.(hostCacheTargetSsh); ok {
 		terminated, err := sshTargetEc2Terminated(&ssh.value)
 		if err != nil {
@@ -325,11 +322,6 @@ func sweepHostSnapshotGroup(hostKey string, entries []store.HostSnapshotCacheEnt
 			slog.Info("forgot snapshot cache copies on a terminated EC2 host", "host", ssh.value.Destination, "rows", len(entries))
 			return swept
 		}
-		// An unreadable configuration does not show that a host left it.
-		configured = config == nil || sshTargetConfigured(&ssh.value, config)
-	}
-	if hostIsBackedOff(hostKey, now, configured) {
-		return swept
 	}
 	for _, entry := range entries {
 		if stop() {
@@ -339,7 +331,7 @@ func sweepHostSnapshotGroup(hostKey string, entries []store.HostSnapshotCacheEnt
 		// one bad path is not retried on every sweep. The ledger's key is
 		// opaque, so the path joins the host in it.
 		pathKey := hostKey + " " + entry.Path
-		if hostIsBackedOff(pathKey, now, configured) {
+		if hostIsBackedOff(pathKey, now) {
 			continue
 		}
 		bytes, err := removeHostCacheFile(host, entry.Path, executor)
@@ -401,15 +393,11 @@ func SweepExpiredHostSnapshotCache(executor core.CommandExecutor, now time.Time,
 	}
 	hosts := make([]string, 0, len(groups))
 	for host := range groups {
-		hosts = append(hosts, host)
-	}
-	sort.Strings(hosts)
-	var config *core.Config
-	if len(hosts) > 0 {
-		if loaded, err := core.ConfigLoad(); err == nil {
-			config = &loaded
+		if !hostIsBackedOff(host, now) {
+			hosts = append(hosts, host)
 		}
 	}
+	sort.Strings(hosts)
 	// Each host is swept on a goroutine of its own, so a slow or unreachable
 	// host never holds back a healthy one.
 	results := make([]CheckpointLeftovers, len(hosts))
@@ -423,7 +411,7 @@ func SweepExpiredHostSnapshotCache(executor core.CommandExecutor, now time.Time,
 					slog.Error("host snapshot cache sweep panicked", "panic", core.CommandThreadPanicMessage(recovered))
 				}
 			}()
-			results[index] = sweepHostSnapshotGroup(host, groups[host], config, executor, now, stop)
+			results[index] = sweepHostSnapshotGroup(host, groups[host], executor, now, stop)
 		}()
 	}
 	group.Wait()

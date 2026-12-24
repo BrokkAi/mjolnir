@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -81,16 +80,6 @@ func (h *cleanupHosts) count(host string) int {
 	return h.calls[host]
 }
 
-func writeCleanupConfig(t *testing.T, hosts ...string) {
-	t.Helper()
-	text := "version = 1\n"
-	for index, host := range hosts {
-		text += fmt.Sprintf("[machines.m%d]\nkind = \"ssh\"\nhost = %q\n", index, host)
-	}
-	requireNoError(t, os.MkdirAll(filepath.Dir(core.ConfigPath()), 0o755))
-	requireNoError(t, os.WriteFile(core.ConfigPath(), []byte(text), 0o600))
-}
-
 // ec2CleanupArgs is how a machine whose own key is an EC2 operation's connects.
 func ec2CleanupArgs(operation string, extraArgs ...string) []string {
 	key := ec2CleanupKey(operation)
@@ -143,34 +132,30 @@ func TestMoveGrantCleanupForgetsOnlyRevokedAndTerminatedHosts(t *testing.T) {
 	}
 	installIsolatedWriter(t)
 	logs := cleanupLogs(t)
-	writeCleanupConfig(t, "offline.test", "live-ec2.test")
+	// The configuration names none of these hosts, which proves nothing.
 	hosts := &cleanupHosts{calls: map[string]int{}, up: map[string]bool{
-		"offline.test": false, "live-ec2.test": false, "removed.test": false, "removed-up.test": true, "destroyed.test": false, "gone.test": false,
+		"up.test": true, "offline.test": false, "live-ec2.test": false, "gone.test": false,
 	}}
 	session := saveGrants(t, map[string][]string{
-		"offline.test": nil, "removed.test": nil, "removed-up.test": nil,
-		"live-ec2.test":  ec2CleanupArgs("live"),
-		"gone.test":      ec2CleanupArgs("gone"),
-		"destroyed.test": ec2CleanupArgs("destroyed"),
+		"up.test": nil, "offline.test": nil,
+		"live-ec2.test": ec2CleanupArgs("live"),
+		"gone.test":     ec2CleanupArgs("gone"),
 	})
 	terminateEc2Operation(t, "gone")
-	var cleanup moveKeyCleanup
-	pass := func(want int) {
+	var failures core.FailureLog
+	pass := func(want ...string) {
 		t.Helper()
-		retry, err := cleanup.pass(hosts.executor())
+		remaining, err := cleanupPendingMoveKeys(hosts.executor(), &failures)
 		requireNoError(t, err)
-		if retry != want {
-			t.Fatalf("grants to retry = %d, want %d", retry, want)
+		if got := remainingGrants(t, session); remaining != len(want) || !slices.Equal(got, want) {
+			t.Fatalf("%d grants to retry, stored %v, want %v", remaining, got, want)
 		}
 	}
 	for range 3 {
-		pass(2)
-	}
-	if got, want := remainingGrants(t, session), []string{"destroyed.test", "live-ec2.test", "offline.test", "removed.test"}; !slices.Equal(got, want) {
-		t.Fatalf("grants = %v, want %v", got, want)
+		pass("live-ec2.test", "offline.test")
 	}
 	// Two commands for each attempt: the key entry, then the staged files.
-	for host, want := range map[string]int{"offline.test": 6, "live-ec2.test": 6, "removed.test": 2, "destroyed.test": 2, "removed-up.test": 2, "gone.test": 0} {
+	for host, want := range map[string]int{"up.test": 2, "offline.test": 6, "live-ec2.test": 6, "gone.test": 0} {
 		if got := hosts.count(host); got != want {
 			t.Errorf("commands sent to %s = %d, want %d", host, got, want)
 		}
@@ -180,64 +165,37 @@ func TestMoveGrantCleanupForgetsOnlyRevokedAndTerminatedHosts(t *testing.T) {
 			t.Errorf("%d warnings for %s, want one for each command", got, host)
 		}
 	}
-	if got := logs.count("level=WARN", "left the configuration", "authorized_keys=/home/u/.ssh/authorized_keys", "key_comment=mj-move-removed.test", "no route to removed.test"); got != 1 {
-		t.Errorf("%d notices about the grant on a removed host, want 1", got)
-	}
-	if got := logs.count("level=WARN", "removed.test"); got != 1 {
-		t.Errorf("%d warnings in all about a removed host, want 1", got)
-	}
 
-	// Removing the last hosts ends the loop, and the next daemon tries again.
-	writeCleanupConfig(t)
-	pass(0)
-	pass(0)
-	if got := hosts.count("offline.test"); got != 8 {
-		t.Errorf("commands sent to a host after it was removed = %d, want 8", got)
-	}
-	hosts.up["removed.test"] = true
-	cleanup = moveKeyCleanup{}
-	pass(0)
-	if got, want := remainingGrants(t, session), []string{"destroyed.test", "live-ec2.test", "offline.test"}; !slices.Equal(got, want) {
-		t.Fatalf("grants after the next start = %v, want %v", got, want)
-	}
-
-	// So does a host that is configured again, in the same daemon.
+	// A host that returns is cleaned, and one terminated since then is
+	// forgotten without another command.
 	hosts.up["offline.test"] = true
-	pass(0)
-	if got := hosts.count("offline.test"); got != 10 {
-		t.Errorf("commands sent to a removed host already tried = %d, want 10", got)
-	}
-	writeCleanupConfig(t, "offline.test")
-	pass(0)
-	if got, want := remainingGrants(t, session), []string{"destroyed.test", "live-ec2.test"}; !slices.Equal(got, want) {
-		t.Fatalf("grants after the host returned = %v, want %v", got, want)
-	}
-
-	// A grant already tried is forgotten once its instance is terminated.
-	contacts := hosts.count("destroyed.test")
-	terminateEc2Operation(t, "destroyed")
-	pass(0)
-	if got, want := remainingGrants(t, session), []string{"live-ec2.test"}; !slices.Equal(got, want) {
-		t.Fatalf("grants after a later termination = %v, want %v", got, want)
-	}
-	if got := hosts.count("destroyed.test"); got != contacts {
+	pass("live-ec2.test")
+	terminateEc2Operation(t, "live")
+	contacts := hosts.count("live-ec2.test")
+	pass()
+	if got := hosts.count("live-ec2.test"); got != contacts {
 		t.Errorf("a terminated instance was sent %d more commands", got-contacts)
 	}
+}
 
-	// A failed check is not evidence. It neither forgets a grant nor contacts
-	// a host that was already tried.
-	contacts = hosts.count("live-ec2.test")
+func TestMoveGrantCleanupKeepsAGrantWhenTerminationCannotBeChecked(t *testing.T) {
+	if !isolatedEnvironmentChild(t, "MJ_TEST_MOVE_GRANT_UNCHECKED") {
+		return
+	}
+	installIsolatedWriter(t)
+	hosts := &cleanupHosts{calls: map[string]int{}, up: map[string]bool{"gone.test": false}}
+	session := saveGrants(t, map[string][]string{"gone.test": ec2CleanupArgs("gone")})
+	terminateEc2Operation(t, "gone")
 	connection, err := sql.Open("sqlite", store.DatabasePath())
 	requireNoError(t, err)
 	defer connection.Close()
 	_, err = connection.Exec("DROP TABLE ec2_terminated_operations")
 	requireNoError(t, err)
-	if _, err := sshTargetEc2Terminated(&core.SshTarget{SSHArgs: ec2CleanupArgs("live")}); err == nil {
-		t.Fatal("the check still answers")
+	if _, err := cleanupPendingMoveKeys(hosts.executor(), nil); err != nil {
+		t.Fatal(err)
 	}
-	pass(0)
-	if got := hosts.count("live-ec2.test"); got != contacts || !slices.Equal(remainingGrants(t, session), []string{"live-ec2.test"}) {
-		t.Errorf("an unanswered check: %d more commands, grants %v", got-contacts, remainingGrants(t, session))
+	if got := remainingGrants(t, session); !slices.Equal(got, []string{"gone.test"}) {
+		t.Fatalf("grants = %v, want the unchecked one kept", got)
 	}
 }
 
@@ -289,81 +247,23 @@ func TestOnlyTheGrantsOwnMachineKeyProvesItsHostIsGone(t *testing.T) {
 	}
 }
 
-func TestOnlyTheConfiguredConnectionKeepsAHostConfigured(t *testing.T) {
-	launchKey, staticKey := "/keys/launch", "/keys/static"
-	options := []string{"-p", "2222"}
-	config := core.Config{Machines: map[core.MachineID]core.Machine{
-		"alias":  core.MachineSsh{SSH: core.SshConnection{Host: "dev@with-user.test"}},
-		"plain":  core.MachineSsh{SSH: core.SshConnection{Host: "plain.test", User: ctlStr("dev")}},
-		"launch": core.MachineAwsEc2{SSHUser: "ubuntu", SSHArgs: options, IdentityFile: &launchKey},
-	}}
-	for _, test := range []struct {
-		name        string
-		destination string
-		args        []string
-		want        bool
-	}{
-		{"host configured with its user", "dev@with-user.test", nil, true},
-		{"host configured with a separate user", "dev@plain.test", nil, true},
-		{"host that left the configuration", "dev@removed.test", nil, false},
-		{"launch template instance", "ubuntu@10.0.0.9", core.SSHArgsWithIdentity(options, &launchKey), true},
-		{"template user with another key", "ubuntu@removed.test", core.SSHArgsWithIdentity(options, &staticKey), false},
-		{"template user with other options", "ubuntu@removed.test", core.SSHArgsWithIdentity(nil, &launchKey), false},
-		{"template key with another user", "dev@removed.test", core.SSHArgsWithIdentity(options, &launchKey), false},
-		{"no user", "removed.test", core.SSHArgsWithIdentity(options, &launchKey), false},
-	} {
-		ssh := core.SshTarget{Destination: test.destination, SSHArgs: test.args}
-		if got := sshTargetConfigured(&ssh, &config); got != test.want {
-			t.Errorf("%s: configured = %t, want %t", test.name, got, test.want)
-		}
-	}
-}
-
-func TestMoveKeyCleanupLoopKeepsARequestThatArrivesAsItEnds(t *testing.T) {
-	var loop moveKeyCleanupLoop
-	if !loop.request() || loop.request() {
-		t.Fatal("two requests must start one loop")
-	}
-	if loop.settle() {
-		t.Fatal("the loop ended with a request outstanding")
-	}
-	if !loop.settle() || !loop.request() {
-		t.Fatal("an ended loop must start again")
-	}
-}
-
-func TestSnapshotCacheSweepEndsForHostsThatAreGone(t *testing.T) {
+func TestSnapshotCacheSweepForgetsOnlyTerminatedHosts(t *testing.T) {
 	if !hostCacheInIsolatedStore(t, "MJ_HOST_SWEEP_GONE_CHILD") {
 		return
 	}
 	installIsolatedWriter(t)
 	clearHostSweepBackoffForTest()
 	start := time.Now()
-	writeCleanupConfig(t, "offline.test")
-	hosts := &cleanupHosts{calls: map[string]int{}, up: map[string]bool{"offline.test": false, "removed.test": false, "gone.test": false}}
-	for host, sshArgs := range map[string][]string{
-		"offline.test": nil, "removed.test": nil, "gone.test": ec2CleanupArgs("gone"),
-	} {
+	hosts := &cleanupHosts{calls: map[string]int{}, up: map[string]bool{"live-ec2.test": false, "gone.test": false}}
+	for host, sshArgs := range map[string][]string{"live-ec2.test": ec2CleanupArgs("live", "-i", ec2CleanupKey("gone")), "gone.test": ec2CleanupArgs("gone")} {
 		_, err := store.RecordHostSnapshotCacheEntry(host, HostCacheKey(hostCacheSSHBare(core.SshTarget{Destination: "u@" + host, SSHArgs: sshArgs}, "/work", nil)), "sha", "/cache/archive.hel.zip", core.FormatChronoRFC3339(start.Add(-49*time.Hour)))
 		requireNoError(t, err)
 	}
 	terminateEc2Operation(t, "gone")
-	sweep := func(after time.Duration) {
-		SweepExpiredHostSnapshotCache(hosts.executor(), start.Add(after), func() bool { return false })
-	}
-	for hour := range 3 {
-		sweep(time.Duration(hour) * time.Hour)
-	}
-	for host, want := range map[string][2]int{"offline.test": {3, 1}, "removed.test": {1, 1}, "gone.test": {0, 0}} {
+	SweepExpiredHostSnapshotCache(hosts.executor(), start, func() bool { return false })
+	for host, want := range map[string][2]int{"live-ec2.test": {1, 1}, "gone.test": {0, 0}} {
 		if got := [2]int{hosts.count(host), leftoverRows(t, host)}; got != want {
 			t.Errorf("%s: calls and rows = %v, want %v", host, got, want)
 		}
-	}
-	// The configuration can name the host again.
-	hosts.up["removed.test"] = true
-	writeCleanupConfig(t, "offline.test", "removed.test")
-	sweep(4 * time.Hour)
-	if rows := leftoverRows(t, "removed.test"); rows != 0 {
-		t.Errorf("a host that returned kept %d rows", rows)
 	}
 }

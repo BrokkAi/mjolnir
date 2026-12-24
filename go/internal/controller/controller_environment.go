@@ -972,46 +972,18 @@ func PlacementNoLongerConfigured(locator core.TargetLocator, targetTemplateID st
 		_, configured := config.Machines[machine]
 		return !configured
 	}
-	return !sshHostConfigured(host, config)
-}
-
-// sshHostConfigured compares host names without a login user, which the
-// configuration and a recorded destination can both carry before an `@`.
-func sshHostConfigured(host string, config *core.Config) bool {
-	host = sshHostOf(&core.SshTarget{Destination: host})
 	for _, candidate := range config.Machines {
-		if ssh, ok := candidate.(core.MachineSsh); ok {
-			configured := core.SshTargetFromSshConnection(&ssh.SSH)
-			if sshHostOf(&configured) == host {
-				return true
-			}
+		if ssh, ok := candidate.(core.MachineSsh); ok && ssh.SSH.Host == host {
+			return false
 		}
 	}
-	return false
-}
-
-// sshTargetConfigured reports whether the configuration can still name the
-// machine ssh reaches. It does not list the instances of an EC2 launch
-// template, so a target that connects exactly as a template's instances do
-// counts as one of them.
-func sshTargetConfigured(ssh *core.SshTarget, config *core.Config) bool {
-	if sshHostConfigured(ssh.Destination, config) {
-		return true
-	}
-	user, _, _ := directRsplitOnce(ssh.Destination, '@')
-	for _, candidate := range config.Machines {
-		if template, ok := candidate.(core.MachineAwsEc2); ok && template.SSHUser == user &&
-			slices.Equal(ssh.SSHArgs, core.SSHArgsWithIdentity(template.SSHArgs, template.IdentityFile)) {
-			return true
-		}
-	}
-	return false
+	return true
 }
 
 // sshTargetEc2Terminated reports whether ssh reached an EC2 instance that is
 // confirmed terminated. Housekeeping rows keep only this SSH destination, whose
 // own key names the instance's operation. Nothing else proves that a host is
-// gone: a host that left the configuration can still be running.
+// gone: one that left the configuration can still be running.
 func sshTargetEc2Terminated(ssh *core.SshTarget) (bool, error) {
 	identity, _ := core.SSHMachineIdentity(ssh)
 	operation, _ := core.Ec2IdentityOperation(identity, core.Ec2RecordsDir())
