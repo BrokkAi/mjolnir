@@ -31,12 +31,15 @@ export function canNavigate(): boolean {
   return commandDisposition('find', currentCommandContext()) === 'run';
 }
 
-function currentSession(): string | null {
+export function focusedRoute() {
   const route = useUiStore.getState().route;
-  if (route.name !== 'conversation') return null;
   const { focused, splitRoute } = useDesktop.getState();
-  const splitId = splitRoute?.sessionId;
-  return focused === 'split' && splitId ? splitId : route.sessionId;
+  return route.name === 'conversation' && focused === 'split' && splitRoute ? splitRoute : route;
+}
+
+function currentSession(): string | null {
+  const route = focusedRoute();
+  return route.name === 'conversation' ? route.sessionId : null;
 }
 
 function available(id: string): boolean {
@@ -59,9 +62,12 @@ export function canLeaveConversations(sentPane?: Pane): boolean {
   return true;
 }
 
-export function openSessionResume(session: SessionRow): void {
-  if (!session.workspace_id || !canLeaveConversations()) return;
-  useUiStore.getState().navigate({ name: 'resume', workspaceId: session.workspace_id, sessionId: session.id });
+export function sessionResumeAction(session: SessionRow): (() => void) | undefined {
+  const workspaceId = session.workspace_id;
+  if (!session.capabilities.resume || !workspaceId) return;
+  return () => {
+    if (canLeaveConversations()) useUiStore.getState().navigate({ name: 'resume', workspaceId, sessionId: session.id });
+  };
 }
 
 export function openPriority(target?: { tab?: 'activity' | 'notifications' | null; decisionId?: string | null }, sentPane?: Pane): boolean {

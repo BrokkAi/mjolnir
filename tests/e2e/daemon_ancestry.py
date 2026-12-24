@@ -6,6 +6,7 @@ import os
 import re
 from pathlib import Path
 import shlex
+import shutil
 import socket
 import subprocess
 import time
@@ -125,9 +126,15 @@ def main():
         # The startup warning and both diagnostic surfaces must report it.
         cli("daemon", "stop")
         marker = lab.runtime_root / "legacy-daemon.pid"
+        # Fill each marker under another name: the wait below only checks that
+        # it exists. The session shell's PATH has no system directories, so
+        # name mv by its absolute path.
+        staged = marker.with_suffix(".tmp")
+        publish = shlex.quote(shutil.which("mv") or "/bin/mv")
         legacy = (f"{session_env} {shlex.quote(str(args.mj.resolve()))} --instance {shlex.quote(args.instance)} "
                   f"daemon-run > {shlex.quote(str(lab.runtime_root / 'legacy-daemon.stderr'))} 2>&1 & "
-                  f"printf '%s' $! > {shlex.quote(str(marker))}; wait $!")
+                  f"printf '%s' $! > {shlex.quote(str(staged))} && "
+                  f"{publish} {shlex.quote(str(staged))} {shlex.quote(str(marker))}; wait $!")
         submit_shell(root_a, legacy, "t1718-legacy-start")
         wait_for(marker.exists, "legacy daemon launch")
         legacy_pid = int(marker.read_text())
@@ -146,10 +153,12 @@ def main():
         for number, background in enumerate([False, True]):
             before = daemon_pid()
             marker = lab.runtime_root / f"restart-{number}.result"
+            staged = marker.with_suffix(".tmp")
             command = f"{session_env} {shlex.quote(str(args.mj.resolve()))} --instance {shlex.quote(args.instance)} daemon restart"
             if background:
                 command = f"({command}) & wait $!"
-            command = f"{command}; printf '%s' $? > {shlex.quote(str(marker))}"
+            command = (f"{command}; printf '%s' $? > {shlex.quote(str(staged))} && "
+                       f"{publish} {shlex.quote(str(staged))} {shlex.quote(str(marker))}")
             submit_shell(root_a, command, f"t1718-restart-{number}")
             wait_for(marker.exists, "session restart command")
             assert marker.read_text() == "0", marker.read_text()
