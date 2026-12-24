@@ -109,7 +109,15 @@ func TestSendMessageWhileStartingIsQueuedOnce(t *testing.T) {
 	if err != nil || step == nil {
 		t.Fatalf("step = %#v, %v", step, err)
 	}
-	if err := store.FailRetainedStartupStep(step.CommandID, "the message was not delivered: the session is Error"); err != nil {
+	undelivered, err := core.SerdeJSON(core.MailboxEvent{
+		Key: "undelivered", Source: "startup", Wake: true,
+		Body: core.MailboxEventBodyPlainText{Text: "not delivered"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.FailSessionMessageStep(step.CommandID, "the message was not delivered: the session is Error",
+		"undelivered", "no-such-sender", string(undelivered)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.PruneSettledStartupDeliveries(); err != nil {

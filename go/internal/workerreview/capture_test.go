@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -669,6 +670,60 @@ func TestPushCaptureShowsSubmoduleChangesThatDiffSettingsIgnore(t *testing.T) {
 	}
 	if !strings.Contains(captured.Delta.Patch, "Subproject commit") {
 		t.Fatal(captured.Delta.Patch)
+	}
+}
+
+// Each setting is one a person uses to read diffs, and each alone changed the
+// patch that reviewers read. diff.orderFile also reordered the file counts.
+//
+// Hard-won: #2342: the review's patch followed the user's diff settings, so a textconv driver hid a file's contents and color codes made the diffstat count nothing.
+func TestPushCaptureIsTheSameWhateverTheDiffConfiguration(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	lines := "1\n2\n3\n4\n5\n6\n7\n8\n9\n"
+	pushTestWrite(t, filepath.Join(root, ".gitattributes"), "*.x diff=custom\n")
+	pushTestWrite(t, filepath.Join(root, "edited.txt"), lines)
+	pushTestWrite(t, filepath.Join(root, "old.txt"), lines+"moved\n")
+	testsGit(root, "add", ".")
+	testsGit(root, "commit", "-qm", "files")
+	testsGit(root, "push", "-q", "origin", "main")
+	start := testsGit(root, "rev-parse", "HEAD")
+	testsGit(root, "checkout", "-qb", "feature")
+	pushTestWrite(t, filepath.Join(root, "edited.txt"), strings.Replace(lines, "5", "five", 1))
+	pushTestWrite(t, filepath.Join(root, "new.x"), "one\ntwo\nthree\n")
+	testsGit(root, "mv", "old.txt", "renamed.txt")
+	testsGit(root, "add", ".")
+	testsGit(root, "update-index", "--add", "--cacheinfo", "160000,"+start+",vendored")
+	testsGit(root, "commit", "-qm", "feature")
+	// Git reports a submodule without its directory as deleted.
+	if err := os.Mkdir(filepath.Join(root, "vendored"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	order := filepath.Join(temp, "order")
+	pushTestWrite(t, order, "vendored\nrenamed.txt\n")
+
+	plain := pushTestCapture(t, root, start).Delta
+	if files := len(plain.Files); files != 4 || plain.ChangedLines != 6 || !strings.Contains(plain.Patch, "rename from old.txt") {
+		t.Fatalf("%d files, %d changed lines:\n%s", files, plain.ChangedLines, plain.Patch)
+	}
+	for _, setting := range [][2]string{
+		{"diff.custom.textconv", "git hash-object"},
+		{"color.ui", "always"},
+		{"color.diff", "always"},
+		{"diff.noprefix", "true"},
+		{"diff.context", "0"},
+		{"diff.submodule", "log"},
+		{"diff.submodule", "diff"},
+		{"diff.renames", "false"},
+		{"diff.orderFile", order},
+	} {
+		t.Run(setting[0]+"="+filepath.Base(setting[1]), func(t *testing.T) {
+			testsGit(root, "config", setting[0], setting[1])
+			defer testsGit(root, "config", "--unset", setting[0])
+			if got := pushTestCapture(t, root, start).Delta; !reflect.DeepEqual(got, plain) {
+				t.Errorf("captured %+v\n%s\nwithout the setting %+v\n%s", got.Files, got.Patch, plain.Files, plain.Patch)
+			}
+		})
 	}
 }
 

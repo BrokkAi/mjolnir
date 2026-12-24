@@ -6,6 +6,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -157,7 +158,13 @@ func (m *interruptedParkedMove) recoverMove(t *testing.T) core.MoveOutcome {
 	channels, err := sessionruntime.SpawnSessionManager(ctx)
 	requireNoError(t, err)
 	admission := store.SessionAdmission(core.LatchRelaySession)
-	outcome, err := m.controller.RecoverMoveManagedControlled(ctx, &admission, m.operation, m.executor, &channels.Control)
+	request := errors.New("prepare worker")
+	outcome, err := m.controller.RecoverMoveManagedControlled(ctx, &admission, m.operation, m.executor, &channels.Control, LifecycleWorker{Request: request})
+	if errors.Is(err, request) {
+		op, loadErr := store.LoadMoveOperation(core.LatchRelaySession)
+		requireNoError(t, loadErr)
+		outcome, err = m.controller.RecoverMoveManagedControlled(ctx, &admission, *op, m.executor, &channels.Control, LifecycleWorker{Prepared: prepareTestWake(t, &m.controller, ctx, m.executor)})
+	}
 	requireNoError(t, err)
 	requireNoError(t, channels.Shutdown.Shutdown(ctx))
 	return outcome
@@ -364,4 +371,126 @@ func TestRecoveredParkedMoveThatNeverLaunchedRunsAgainWithItsOwnSettings(t *test
 			})
 		})
 	}
+}
+
+// unreachableTarget is a target that does not answer while down is set. Once
+// it answers, the worker's exit record is read from its real files.
+type unreachableTarget struct {
+	core.CommandExecutor
+	down *atomic.Bool
+}
+
+func (u unreachableTarget) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if u.down.Load() {
+		return core.CommandOutput{}, errors.New("ssh: connect to host: No route to host")
+	}
+	if command.Purpose == "read the Mjolnir worker's exit record" {
+		return core.ProcessExecutor{}.Execute(command)
+	}
+	return u.CommandExecutor.Execute(command)
+}
+
+// recoverAsActor runs what the session actor runs when it cannot connect.
+func (m *interruptedParkedMove) recoverAsActor(t *testing.T) sessionruntime.WorkerRecoveryOutcome {
+	t.Helper()
+	ctx := context.Background()
+	state, err := store.LoadState()
+	requireNoError(t, err)
+	m.controller.State = state
+	saved, err := store.LoadMoveOperation(core.LatchRelaySession)
+	requireNoError(t, err)
+	plan, err := m.controller.WorkerRecoveryPlan(ctx, core.LatchRelaySession, saved)
+	requireNoError(t, err)
+	id := core.LatchRelaySession
+	outcome, err := sessionruntime.RecoverWorkerControlledPrepared(ctx, plan, false, &id, m.executor)
+	requireNoError(t, err)
+	return outcome
+}
+
+// The session actor may see the target again before Move recovery does. The
+// start is still the Move's, so a destination that fails then has a source to
+// return to.
+//
+// Hard-won: #2280: the session actor settled a start that Move recovery had left pending, which lost the source.
+func TestSessionActorLeavesAPendingParkedMoveToMoveRecovery(t *testing.T) {
+	for _, boot := range []struct {
+		name  string
+		stage parkedMoveStage
+		// exitRecord: the dead worker recorded why it did not start.
+		exitRecord bool
+		// unreadable: the target answers, and the worker's journal does not.
+		unreadable bool
+	}{
+		{"died with a startup failure", workerDied, true, false},
+		{"died without a record", workerDied, false, false},
+		{"launch pending", launchPublished, false, false},
+		{"never launched", wakeCommitted, false, false},
+		{"journal unreadable", launchPublished, false, true},
+	} {
+		t.Run(boot.name, func(t *testing.T) {
+			eachParkedRole(t, func(t *testing.T, topLevel bool) {
+				move := interruptParkedMove(t, topLevel, boot.stage, failedBootMarkerUnreadable)
+				if !boot.exitRecord {
+					err := os.Remove(filepath.Join(parkWorkerRootOnHost(t, &move.controller), core.FencedWorkerExitFile))
+					if err != nil && !errors.Is(err, os.ErrNotExist) {
+						t.Fatal(err)
+					}
+				}
+				var down atomic.Bool
+				down.Store(!boot.unreadable)
+				move.executor = unreachableTarget{move.executor, &down}
+				if outcome := move.recoverMove(t); outcome.Outcome != "interrupted" {
+					t.Fatalf("outcome = %+v, error %s", outcome, optionalString(outcome.Error))
+				}
+				down.Store(false)
+				move.target.failedBootJournal.marker = failedBootMarkerAbsent
+
+				before, err := store.LoadWorkerRestart(core.LatchRelaySession)
+				requireNoError(t, err)
+				if before == nil || !before.HasParkedSource {
+					t.Fatalf("Move recovery did not keep the start: %+v", before)
+				}
+				if outcome := move.recoverAsActor(t); outcome.Kind != sessionruntime.WorkerRecoveryOutcomeKindMoveOwnsBoot {
+					t.Errorf("the session actor's recovery = %+v", outcome)
+				}
+				after, err := store.LoadWorkerRestart(core.LatchRelaySession)
+				requireNoError(t, err)
+				record, err := store.LoadSessionRecord(core.LatchRelaySession)
+				requireNoError(t, err)
+				if !reflect.DeepEqual(after, before) || move.workerStarts() != 0 || record.State != core.SessionStateRunning {
+					t.Fatalf("the session actor left a %s session and start %+v after %d worker starts, want %+v",
+						record.State, after, move.workerStarts(), before)
+				}
+
+				// The Move runs once more, and the destination fails again.
+				move.target.failedBootJournal.nextBootStarts = false
+				move.controller.State, err = store.LoadState()
+				requireNoError(t, err)
+				if outcome := move.recoverMove(t); outcome.Outcome != "failed" {
+					t.Fatalf("outcome = %+v, error %s", outcome, optionalString(outcome.Error))
+				}
+				move.requireParkedOnSource(t)
+			})
+		})
+	}
+}
+
+// Once the journal shows the Move, the destination owns the session. Its worker
+// is then an ordinary one, which the session actor starts again when it dies.
+func TestSessionActorRestartsADestinationThatTookTheMove(t *testing.T) {
+	eachParkedRole(t, func(t *testing.T, topLevel bool) {
+		move := interruptParkedMove(t, topLevel, workerDied, failedBootMarkerStarted)
+		requireNoError(t, os.Remove(filepath.Join(parkWorkerRootOnHost(t, &move.controller), core.FencedWorkerExitFile)))
+		var down atomic.Bool
+		move.executor = unreachableTarget{move.executor, &down}
+		if outcome := move.recoverMove(t); outcome.Outcome != "interrupted" {
+			t.Fatalf("outcome = %+v", outcome)
+		}
+		before := move.workerStarts()
+		move.target.deadBeforeStart.Store(true)
+		move.target.failedBootJournal.nextBootStarts = true
+		if outcome := move.recoverAsActor(t); outcome.Kind == sessionruntime.WorkerRecoveryOutcomeKindMoveOwnsBoot || move.workerStarts() != before+1 {
+			t.Fatalf("the session actor's recovery = %+v after %d more starts", outcome, move.workerStarts()-before)
+		}
+	})
 }

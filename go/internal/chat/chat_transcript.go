@@ -66,28 +66,61 @@ type CachedEntry struct {
 }
 
 // TranscriptScrollbarState is the primary transcript scrollbar. Its geometry
-// is rebuilt after every draw. During a drag, frozen row estimates keep newly
-// rendered history from shifting the thumb under the pointer.
+// is rebuilt after every draw.
+//
+// A held thumb keeps the scale it was grabbed on: until it is released, no
+// draw replaces estimates and only the pointer changes scroll. No transcript
+// update can therefore move the thumb under the pointer. The scale names the
+// entries that were drawn, so the pointer looks an entry up among the current
+// ones when it needs it (see scrollbarEntryFrom).
 type TranscriptScrollbarState struct {
-	pointer          ScrollbarDrag
-	metricWidth      int
-	metricMode       client.TranscriptRenderMode
-	metricGeneration uint64
-	estimates        []int
+	pointer ScrollbarDrag
+	// layout is what the estimates were measured for.
+	layout textEstimateLayout
+	// estimates is the scale: the entries last measured and the rows of each.
+	estimates []scrollbarEntryRows
+	// scroll is the rows above the thumb.
+	scroll int
 	// textEstimates are text-based row estimates for entries not yet drawn,
 	// one per entry in entry order, each with what it was made from. They
 	// outlive transcript updates, so an update measures only the entries it
-	// changed. A different textEstimateLayout drops them all.
+	// changed. A different layout drops them all.
 	textEstimates []transcriptTextEstimate
 	// spareEstimates is the buffer the next draw writes its estimates into.
 	// It holds nothing.
-	spareEstimates     []transcriptTextEstimate
-	textEstimateLayout textEstimateLayout
+	spareEstimates []transcriptTextEstimate
 	// userMessages are the messages the user wrote, in content order. They
-	// are rebuilt and frozen with estimates.
+	// are rebuilt and frozen with estimates, and name its elements.
 	userMessages []UserMessageRow
 	// marks are the user-message marks drawn on the latest geometry.
 	marks []UserMessageMark
+}
+
+// scrollbarEntryRows is one element of TranscriptScrollbarState.estimates.
+type scrollbarEntryRows struct {
+	identity scrollbarEntryIdentity
+	// start is the entry's first row on the scale, where the entry before it
+	// ends.
+	start int
+	rows  int
+}
+
+// scrollbarEntryIdentity finds an entry again after others were added or
+// removed. Entries can share a StartSeq, so it has the entry's own ID too.
+type scrollbarEntryIdentity struct {
+	startSeq uint64
+	id       string
+}
+
+func scrollbarIdentityOf(entry *core.ChatEntry) scrollbarEntryIdentity {
+	identity := scrollbarEntryIdentity{startSeq: entry.StartSeq}
+	switch {
+	case entry.StableID != nil:
+		identity.id = *entry.StableID
+	case entry.MessageID != nil:
+		identity.id = *entry.MessageID
+	}
+	return identity
 }
 
 // transcriptTextEstimate is one element of
@@ -128,15 +161,15 @@ type textEstimateLayout struct {
 	language l10n.Localizer
 }
 
-// UserMessageRow is a message the user wrote and its estimated first content
-// row.
+// UserMessageRow is a message the user wrote, as an index into the scrollbar's
+// estimates, and its estimated first content row.
 type UserMessageRow struct {
 	entry int
 	row   int
 }
 
 // UserMessageMark is a user-message mark on the scrollbar track. A click on
-// it opens entry.
+// it opens entry, an index into the scrollbar's estimates.
 type UserMessageMark struct {
 	trackRow int
 	entry    int
@@ -170,7 +203,7 @@ func userMessageMarks(geometry ScrollbarGeometry, contentLength int, messages []
 }
 
 func defaultTranscriptScrollbarState() TranscriptScrollbarState {
-	return TranscriptScrollbarState{metricMode: client.TranscriptRenderModeRich}
+	return TranscriptScrollbarState{}
 }
 
 func (s *TranscriptScrollbarState) clearGeometry() {
@@ -180,9 +213,9 @@ func (s *TranscriptScrollbarState) clearGeometry() {
 
 func (s *TranscriptScrollbarState) clear() {
 	s.clearGeometry()
-	s.metricWidth = 0
-	s.metricGeneration = 0
+	s.layout = textEstimateLayout{}
 	s.estimates = nil
+	s.scroll = 0
 	s.textEstimates = nil
 	s.spareEstimates = nil
 	s.userMessages = nil
@@ -1218,14 +1251,23 @@ func (s *ChatState) handleTranscriptScrollbarMouse(mouse tea.MouseMsg) bool {
 		s.transcriptScrollbar.clearGeometry()
 		return wasDragging
 	}
-	if entry, ok := s.transcriptScrollbarMarkAt(mouse); ok {
-		s.setAnchor(TranscriptAnchorRow{Entry: entry, Row: 0})
+	if marked, ok := s.transcriptScrollbarMarkAt(mouse); ok {
+		// A mark whose message is gone opens nothing.
+		if entry, found := s.scrollbarEntryFrom(marked); found == marked {
+			s.setAnchor(TranscriptAnchorRow{Entry: entry, Row: 0})
+		}
 		return true
 	}
 	switch pointer := s.transcriptScrollbar.pointer.HandleMouse(mouse).(type) {
 	case ScrollbarPointerConsumed:
+		if s.transcriptScrollbar.pointer.IsDragging() {
+			// Taking hold of the thumb is navigation: no automatic reveal
+			// may move the view under it.
+			s.setAnchor(s.anchor)
+		}
 		return true
 	case ScrollbarPointerScrollTo:
+		s.transcriptScrollbar.scroll = pointer.Offset
 		s.setTranscriptScrollbarTarget(pointer.Offset)
 		return true
 	default:
@@ -1270,41 +1312,67 @@ func (s *ChatState) setTranscriptScrollbarTarget(targetScroll int) {
 		s.setAnchor(TranscriptAnchorBottom{})
 		return
 	}
-	remaining := targetScroll
-	for entry := 0; entry < len(s.transcriptScrollbar.estimates); entry++ {
-		estimated := s.transcriptScrollbar.estimates[entry]
-		if remaining < estimated {
-			actual := s.entryRows(entry)
-			s.setAnchor(TranscriptAnchorRow{
-				Entry: entry,
-				Row:   remaining * actual / estimated,
-			})
-			return
-		}
-		remaining = max(remaining-estimated, 0)
+	estimates := s.transcriptScrollbar.estimates
+	// Each entry starts where the one before it ends, so the first to end
+	// below the target has the target row.
+	target := sort.Search(len(estimates), func(index int) bool {
+		return targetScroll < estimates[index].start+estimates[index].rows
+	})
+	entry, found := s.scrollbarEntryFrom(target)
+	switch {
+	case found == len(estimates):
+		s.setAnchor(TranscriptAnchorBottom{})
+	case found == target:
+		row := targetScroll - estimates[target].start
+		s.setAnchor(TranscriptAnchorRow{Entry: entry, Row: row * s.entryRows(entry) / estimates[target].rows})
+	default:
+		s.setAnchor(TranscriptAnchorRow{Entry: entry, Row: 0})
 	}
-	s.setAnchor(TranscriptAnchorBottom{})
+}
+
+// scrollbarEntryFrom finds the first element of the scrollbar's estimates, at
+// from or after it, whose entry the transcript still shows. It returns the
+// entry's current index and the element's, which is len(estimates) when there
+// is none. The transcript may have changed since the estimates were made.
+func (s *ChatState) scrollbarEntryFrom(from int) (entry int, found int) {
+	estimates := s.transcriptScrollbar.estimates
+	if from >= len(estimates) {
+		return 0, len(estimates)
+	}
+	s.prepareEntryRows()
+	for index := range s.entries {
+		if scrollbarIdentityOf(&s.entries[index]) == estimates[from].identity {
+			if s.entryRows(index) > 0 {
+				return index, from
+			}
+			break
+		}
+	}
+	// That entry is gone or hidden. Many after it may be too, so index the
+	// transcript instead of searching it for each.
+	current := make(map[scrollbarEntryIdentity]int, len(s.entries))
+	for index := range s.entries {
+		current[scrollbarIdentityOf(&s.entries[index])] = index
+	}
+	for found = from + 1; found < len(estimates); found++ {
+		index, ok := current[estimates[found].identity]
+		if ok && estimates[found].rows > 0 && s.entryRows(index) > 0 {
+			return index, found
+		}
+	}
+	return 0, len(estimates)
 }
 
 func (s *ChatState) prepareTranscriptScrollbarMetrics(width int) {
 	state := &s.transcriptScrollbar
-	keyChanged := state.metricWidth != width ||
-		state.metricMode != s.renderMode ||
-		state.metricGeneration != s.renderCacheGeneration
-	if keyChanged {
+	if layout := (textEstimateLayout{width: width, mode: s.renderMode, tools: s.toolDisplay, ascii: ASCII(), language: l10n.Current()}); state.layout != layout {
 		state.clearGeometry()
+		state.textEstimates = nil
+		state.layout = layout
 	}
 	if state.pointer.IsDragging() {
-		// Newly rendered entries must not move the thumb under a held pointer.
 		return
 	}
-	if layout := (textEstimateLayout{width: width, mode: s.renderMode, tools: s.toolDisplay, ascii: ASCII(), language: l10n.Current()}); state.textEstimateLayout != layout {
-		state.textEstimates = nil
-		state.textEstimateLayout = layout
-	}
-	state.metricWidth = width
-	state.metricMode = s.renderMode
-	state.metricGeneration = s.renderCacheGeneration
 	// Entries and their old estimates are both in StartSeq order, so one pass
 	// pairs them after the window slides or rows come and go. A wrong pair
 	// among equal StartSeqs fails estimates() and is measured again.
@@ -1312,6 +1380,8 @@ func (s *ChatState) prepareTranscriptScrollbarMetrics(width int) {
 	next := 0
 	textEstimates := slices.Grow(state.spareEstimates, len(s.entries))[:len(s.entries)]
 	state.estimates = state.estimates[:0]
+	state.userMessages = state.userMessages[:0]
+	row := 0
 	toolView := s.toolDisplay.view()
 	for index := range s.entries {
 		entry := &s.entries[index]
@@ -1344,37 +1414,29 @@ func (s *ChatState) prepareTranscriptScrollbarMetrics(width int) {
 			}
 			rows = estimate.rows
 		}
-		state.estimates = append(state.estimates, rows)
+		state.estimates = append(state.estimates, scrollbarEntryRows{identity: scrollbarIdentityOf(entry), start: row, rows: rows})
+		if rows > 0 && entry.IsUserAuthored() {
+			state.userMessages = append(state.userMessages, UserMessageRow{entry: index, row: row})
+		}
+		row = transcriptSaturatingAdd(row, rows)
 	}
 	clear(previous)
 	state.textEstimates, state.spareEstimates = textEstimates, previous[:0]
-	row := 0
-	state.userMessages = state.userMessages[:0]
-	for entry, estimate := range state.estimates {
-		if estimate > 0 && s.entries[entry].IsUserAuthored() {
-			state.userMessages = append(state.userMessages, UserMessageRow{entry: entry, row: row})
-		}
-		row = transcriptSaturatingAdd(row, estimate)
-	}
 }
 
 func (s *ChatState) transcriptScrollbarOffset(top AnchorRow, anchor TranscriptAnchor) int {
 	if anchorIsBottom(anchor) {
 		return math.MaxInt
 	}
-	estimated := 0
+	var estimate scrollbarEntryRows
 	if top.entry < len(s.transcriptScrollbar.estimates) {
-		estimated = s.transcriptScrollbar.estimates[top.entry]
+		estimate = s.transcriptScrollbar.estimates[top.entry]
 	}
-	actual := estimated
+	actual := estimate.rows
 	if top.entry < len(s.renderCache.entries) && s.renderCache.entries[top.entry] != nil {
 		actual = len(s.renderCache.entries[top.entry].lines)
 	}
-	above := 0
-	for _, rows := range s.transcriptScrollbar.estimates[:min(top.entry, len(s.transcriptScrollbar.estimates))] {
-		above += rows
-	}
-	return transcriptSaturatingAdd(above, top.row*estimated/max(actual, 1))
+	return transcriptSaturatingAdd(estimate.start, top.row*estimate.rows/max(actual, 1))
 }
 
 func (s *ChatState) updateTranscriptScrollbar(track uv.Rectangle, width int, viewportRows int, top AnchorRow, anchor TranscriptAnchor) (ScrollbarGeometry, bool) {
@@ -1387,24 +1449,21 @@ func (s *ChatState) updateTranscriptScrollbar(track uv.Rectangle, width int, vie
 	}
 	s.prepareTranscriptScrollbarMetrics(width)
 	viewportRows = max(viewportRows, 1)
-	totalRows := 0
-	for _, rows := range s.transcriptScrollbar.estimates {
-		totalRows += rows
+	state := &s.transcriptScrollbar
+	contentLength := viewportRows
+	if count := len(state.estimates); count > 0 {
+		last := state.estimates[count-1]
+		contentLength = max(last.start+last.rows, viewportRows)
 	}
-	totalRows = max(totalRows, viewportRows)
-	maxScroll := max(totalRows-viewportRows, 0)
-	rawScroll := s.transcriptScrollbarOffset(top, anchor)
-	scroll := min(rawScroll, maxScroll)
-	if rawScroll == math.MaxInt {
-		scroll = maxScroll
+	if !state.pointer.IsDragging() {
+		state.scroll = min(s.transcriptScrollbarOffset(top, anchor), contentLength-viewportRows)
 	}
-	geometry, ok := NewScrollbarGeometry(track, totalRows, scroll, viewportRows)
+	geometry, ok := NewScrollbarGeometry(track, contentLength, state.scroll, viewportRows)
 	if !ok {
 		return ScrollbarGeometry{}, false
 	}
-	state := &s.transcriptScrollbar
 	state.pointer.SetGeometry(geometry, true)
-	state.marks = userMessageMarks(geometry, totalRows, state.userMessages)
+	state.marks = userMessageMarks(geometry, contentLength, state.userMessages)
 	return geometry, true
 }
 
@@ -1672,7 +1731,7 @@ func (s *ChatState) activeTerminalFallback() (core.ChatEntry, bool) {
 	var unclaimed []*core.ActiveAgentTerminal
 	for index := range s.activeAgentTerminals {
 		terminal := &s.activeAgentTerminals[index]
-		if claimedAtMs, claimed := s.claimedAgentTerminals[terminal.TerminalID]; !claimed || claimedAtMs < terminal.StartedAtMs {
+		if _, claimed := s.claimedAgentTerminals[terminal.TerminalID]; !claimed {
 			unclaimed = append(unclaimed, terminal)
 		}
 	}

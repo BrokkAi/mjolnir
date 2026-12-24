@@ -173,11 +173,13 @@ func TestDeliveringTheNoteClearsOnlyTheSubAgentsItNamed(t *testing.T) {
 func TestASubagentPromptOrdinalIsKeptForChildrenAndOnlyMovesForward(t *testing.T) {
 	path := dtDatabase(t, "state.sqlite3")
 	parent, child := subagentPair(t, path)
-	dtOK(t, recordSubagentPromptTo(path, child.ID, 20))
-	dtOK(t, recordSubagentPromptTo(path, child.ID, 45))
-	dtOK(t, recordSubagentPromptTo(path, child.ID, 30))
+	connection := dtMust(open(path))
+	defer connection.Close()
+	dtOK(t, recordSubagentPromptWith(connection, child.ID, 20))
+	dtOK(t, recordSubagentPromptWith(connection, child.ID, 45))
+	dtOK(t, recordSubagentPromptWith(connection, child.ID, 30))
 	dtEqual(t, dtMust(loadSubagentReportFrom(path, child.ID)).AwaitedOrdinal, dtPtr(uint64(45)))
-	dtOK(t, recordSubagentPromptTo(path, parent.ID, 7))
+	dtOK(t, recordSubagentPromptWith(connection, parent.ID, 7))
 	dtEqual(t, dtMust(loadSubagentReportFrom(path, parent.ID)), core.SubagentReport{},
 		"a session that is not a child records nothing")
 }

@@ -845,8 +845,8 @@ These stay:
   the forms in the table, as each harness documents them, and changes nothing
   else.
 - Every rule in a file Mjolnir cannot parse. The daemon log then has a warning.
-- Everything in a Muse or MiniMax Code profile: neither has a setting known to
-  allow a path.
+
+A Muse or MiniMax Code profile has no setting known to allow a path.
 
 To allow a directory on another machine, use the runtime's
 [`writable_paths`](/targets/#writable-directories), if the harness supports
@@ -856,7 +856,38 @@ Mjolnir copies the profile when a session starts or resumes, when it moves or
 switches profile, and when a parked sub-agent wakes. Restarting, upgrading or
 recovering a session's worker keeps the copy it has. A session created by an
 older version can therefore keep earlier path rules, next to `writable_paths`,
-until its profile is copied again.
+or folder trust, until its profile is copied again.
+
+### Folder trust
+
+A harness can remember that you trust a folder, so that the folder's own
+settings, hooks and MCP servers take effect. That trust is also given to a path
+on the machine that holds the profile, so Mjolnir leaves it out of the
+session's copy in the same cases. The daemon log says how many entries were
+left out.
+
+| Harness | Left out of the session's copy |
+| --- | --- |
+| Codex | `trust_level = "trusted"` of each project in `config.toml` |
+| Claude Code | `hasTrustDialogAccepted` and `hasClaudeMdExternalIncludesApproved` of each project in `.claude.json` |
+| Copilot | `trustedFolders` in `config.json` |
+| Muse | projects marked `trusted` in `trust.json` |
+| Antigravity | `trustedWorkspaces` in `antigravity-cli/settings.json` |
+
+A folder you marked `untrusted` in Codex or Muse stays so, and Claude Code's
+other project data stays too, such as the MCP servers you added to a project.
+Mjolnir does not copy the files where Grok Build, Kimi Code and Vibe keep trust.
+
+No harness stops to ask whether you trust the session's project:
+
+- Codex, Muse and Vibe treat the project as trusted. Codex does not if you
+  marked that same path `untrusted`.
+- Claude Code loads the project's `CLAUDE.md`, hooks and `.mcp.json`, but
+  ignores the `allow` rules in the project's own settings, so it asks about
+  those tools as it does about any other. It also does not read files outside
+  the project that `CLAUDE.md` imports.
+- Copilot loads the project's instructions and hooks, but does not start the
+  MCP servers in the project's `.mcp.json`.
 
 ## Configure a profile
 
