@@ -733,6 +733,13 @@ type dashboardIoUpdateClipboardText struct {
 // successful copy is already on screen.
 type dashboardIoUpdateClipboardWritten struct{ err error }
 
+// dashboardIoUpdateVerificationOpened: the browser was started on an account
+// verification page, or was not.
+type dashboardIoUpdateVerificationOpened struct {
+	url string
+	err error
+}
+
 func (dashboardIoUpdateResumeRows) isDashboardIoUpdate()                    {}
 func (dashboardIoUpdateGuardianStats) isDashboardIoUpdate()                 {}
 func (dashboardIoUpdateProviderProfileSelection) isDashboardIoUpdate()      {}
@@ -834,6 +841,7 @@ func (dashboardIoUpdateSetupPathResolved) isDashboardIoUpdate()             {}
 func (dashboardIoUpdateProjectValidation) isDashboardIoUpdate()             {}
 func (dashboardIoUpdateClipboardText) isDashboardIoUpdate()                 {}
 func (dashboardIoUpdateClipboardWritten) isDashboardIoUpdate()              {}
+func (dashboardIoUpdateVerificationOpened) isDashboardIoUpdate()            {}
 
 // activeLifecycleOperation is a lifecycle operation this dashboard started
 // and is still waiting on.
@@ -1429,7 +1437,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			}
 			return
 		}
-		if finishNotificationReply(c.dashboard, c.chats, sessionID, &prompt, errors.New(failure)) {
+		if finishNotificationReply(c.dashboard, c.chats, sessionID, &prompt, errors.New(failure), false) {
 			return
 		}
 		var restored error
@@ -1747,6 +1755,14 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 	case dashboardIoUpdateClipboardWritten:
 		if update.err != nil {
 			c.dashboard.SetFailureNotice(l10n.F("Copy to the system clipboard failed: %s", update.err.Error()))
+		}
+	case dashboardIoUpdateVerificationOpened:
+		if update.err == nil {
+			return
+		}
+		slog.Warn("could not open the account verification page; copying its link instead", "error", update.err.Error())
+		if err := c.copyText(update.url, copiedVerificationLinkNotice()); err != nil {
+			slog.Warn("copying the account verification link failed", "error", err.Error())
 		}
 	case dashboardIoUpdateClipboardText:
 		c.clipboardReadInFlight = false

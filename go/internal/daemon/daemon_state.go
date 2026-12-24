@@ -1223,38 +1223,93 @@ func (r *RuntimeState) startPersistedStartupDelivery(delivery store.StartupDeliv
 	// One owned task: cancelling and joining it also settles the producer
 	// before a cancellation releases its durable command receipts.
 	task := core.Spawn(func() struct{} {
-		initialBackoff := r.startupRetryBackoff
-		if initialBackoff == 0 {
-			initialBackoff = time.Second
-		}
-		backoff := initialBackoff
-		failedRounds := uint32(0)
-		for {
-			r.drainStartupQueueRecovering(work, sessionID, cancelCtx)
-			if cancelCtx.Err() != nil {
-				r.retireStartupDrain(sessionID, identity)
-				return struct{}{}
-			}
-			if !r.startupDrainRegistered(sessionID, identity) {
-				return struct{}{}
-			}
-			// The queue is still registered because this round failed.
-			failedRounds++
-			if failedRounds >= startupStepAttempts {
-				r.abandonStartupStep(work, sessionID)
-				failedRounds = 0
-				backoff = initialBackoff
-			}
-			select {
-			case <-cancelCtx.Done():
-				r.retireStartupDrain(sessionID, identity)
-				return struct{}{}
-			case <-time.After(backoff):
-			}
-			backoff = min(backoff*2, 30*time.Second)
-		}
+		r.runStartupQueue(work, sessionID, cancelCtx, identity)
+		return struct{}{}
 	})
 	(*queues)[sessionID] = startupQueue{identity: identity, cancelCtx: cancelCtx, cancel: cancel, task: task}
+}
+
+// startupRetry counts consecutive failures at one thing: reading a session's
+// queue, or one step of it.
+type startupRetry struct {
+	// commandID is empty while the queue itself cannot be read.
+	commandID string
+	failures  uint32
+	lastError string
+	// uncertain is whether the last failure leaves open that the worker
+	// accepted the step.
+	uncertain bool
+	panicked  bool
+	// refusal is why the step will not be delivered, once that is decided.
+	// Until its settlement is saved, only the settlement is tried again. A
+	// daemon that restarts before then finds the step as unconfirmed as any
+	// interrupted delivery, and offers it again under its command ID.
+	refusal *l10n.Message
+}
+
+// runStartupQueue is the only owner of retries for a session's durable
+// startup steps. It ends when the queue is empty or cancelled.
+func (r *RuntimeState) runStartupQueue(ctx context.Context, sessionID string, cancel context.Context, identity *arcIdentity) {
+	backoff := r.startupRetryBackoff
+	if backoff == 0 {
+		backoff = time.Second
+	}
+	// A queue that cannot be read says nothing about its step, so an outage
+	// neither uses up the step's attempts nor forgets what was decided.
+	var reading, delivery startupRetry
+	for {
+		failing := &reading
+		step, err := r.nextStartupStep(ctx, sessionID, cancel)
+		if err == nil && step == nil {
+			return
+		}
+		if err == nil {
+			if delivery.commandID != step.CommandID {
+				delivery = startupRetry{commandID: step.CommandID}
+			}
+			delivery.uncertain = false
+			failing = &delivery
+			err = r.drainStartupStepRecovering(ctx, sessionID, cancel, step, &delivery)
+		}
+		if cancel.Err() != nil {
+			r.retireStartupDrain(sessionID, identity)
+			return
+		}
+		if err == nil {
+			reading = startupRetry{}
+			continue
+		}
+		failing.failures++
+		failing.lastError = errorChainText(err)
+		r.reportStartupFailure(sessionID, failing)
+		// The round after the last attempt settles the step, so it does not wait.
+		if failing.failures == startupStepAttempts {
+			continue
+		}
+		select {
+		case <-cancel.Done():
+		case <-time.After(min(backoff<<min(failing.failures-1, 5), 30*time.Second)):
+		}
+	}
+}
+
+// reportStartupFailure reports a failing step twice at most: when it first
+// fails, and when it is still unfinished after its attempts ran out.
+func (r *RuntimeState) reportStartupFailure(sessionID string, retry *startupRetry) {
+	reason := retry.lastError
+	switch {
+	case retry.failures == 1:
+	case retry.failures == startupStepAttempts+1 && retry.uncertain:
+		reason = "worker acceptance is still unknown; it will keep reconciling with its original command ID: " + reason
+	case retry.failures == startupStepAttempts+1:
+		slog.Error("startup delivery is blocked; still retrying", "session_id", sessionID, "command_id", retry.commandID, "error", reason)
+		return
+	default:
+		slog.Debug("startup delivery is still paused", "session_id", sessionID, "command_id", retry.commandID, "attempt", retry.failures, "error", reason)
+		return
+	}
+	r.pushNoticef(sessionID, "Startup work remains saved for this session: %s. It has not been restored as an unsent draft because delivery may have been accepted.", reason)
+	slog.Warn("durable startup delivery paused; retrying", "session_id", sessionID, "command_id", retry.commandID, "error", reason)
 }
 
 func (r *RuntimeState) retireStartupDrain(sessionID string, identity *arcIdentity) {
@@ -1263,14 +1318,6 @@ func (r *RuntimeState) retireStartupDrain(sessionID string, identity *arcIdentit
 	if queue, ok := (*queues)[sessionID]; ok && queue.identity == identity {
 		queue.cancel()
 		delete(*queues, sessionID)
-	}
-}
-
-// Wait for the session's harness, then carry out its queued steps in
-// order. Failure leaves the durable queue intact; accepted commands use
-// retained worker receipts so restart can safely reconcile lost replies.
-func (r *RuntimeState) drainStartupQueue(ctx context.Context, sessionID string, cancel context.Context) {
-	for r.drainStartupStep(ctx, sessionID, cancel) {
 	}
 }
 
@@ -1440,8 +1487,7 @@ func (r *RuntimeState) runStartupStep(ctx context.Context, sessionID string, han
 // not be. `Proceed` means the drain should deliver it once the harness
 // is ready.
 func (r *RuntimeState) settleIfSessionMessageCannotDeliver(ctx context.Context, sessionID string, step *store.StartupDelivery, decoded store.StartupStep) (sessionMessageHold, error) {
-	if _, isMessage := decoded.(store.StartupStepSessionMessage); !isMessage ||
-		step.Phase == "cancelling" || step.Phase == "rejecting" || step.Phase == "accepted" {
+	if _, isMessage := decoded.(store.StartupStepSessionMessage); !isMessage {
 		return sessionMessageHoldProceed, nil
 	}
 	exists, err := r.sessionMessageReceiptExists(ctx, sessionID, step.CommandID)
@@ -1713,91 +1759,81 @@ func (r *RuntimeState) isSeededChildStartup(sessionID string, step *store.Startu
 	})
 }
 
-// A step that failed `STARTUP_STEP_ATTEMPTS` rounds in a row is given
-// up: an API group fails so its client's wait answers, a user's prompt
-// goes back to the draft, and anything else is marked failed. The drain
-// then continues with the next step.
-func (r *RuntimeState) abandonStartupStep(ctx context.Context, sessionID string) {
-	step, err := blocking(ctx, func() (*store.StartupDelivery, error) { return store.NextStartupDelivery(sessionID) })
-	if err != nil {
-		slog.Error("could not read the startup step to abandon", "session_id", sessionID, "error", err)
-		return
+// startupOutcomeUncertain is whether the worker may already have accepted a
+// step whose delivery keeps failing. Such a step keeps its identity and
+// reconciles until the worker's receipt decides; running out of attempts
+// proves no refusal. An optional setting never waits on that: a lost
+// acknowledgement settles it at once.
+func startupOutcomeUncertain(step *store.StartupDelivery, decoded store.StartupStep) bool {
+	if step.Phase != "delivering" {
+		return false
 	}
-	if step == nil {
-		return
+	switch typed := decoded.(type) {
+	case store.StartupStepPrompt:
+		return step.GroupID == nil
+	case store.StartupStepConfigure:
+		return !typed.Optional
+	default:
+		return false
 	}
-	// A retry budget cannot establish the outcome of worker-owned input.
-	if r.isSeededChildStartup(sessionID, step) {
-		return
-	}
-	lastError := "delivery kept failing"
-	queues := r.startupPrompts.Lock()
-	if queue, ok := (*queues)[sessionID]; ok && queue.lastError != nil {
-		lastError = *queue.lastError
-	}
-	r.startupPrompts.Unlock()
-	// reason is the English the store and the worker keep; the notice at the
-	// end is the same sentence for each client to word.
-	reasonWords := l10n.Msg("startup delivery gave up after %d attempts: %s", startupStepAttempts, lastError)
-	reason := reasonWords.English()
-	decoded, decodeErr := store.UnmarshalStartupStep([]byte(step.StepJSON))
-	if decodeErr != nil {
-		decoded = nil
-	}
-	if step.Phase == "delivering" {
-		// A lost acknowledgement may hide an accepted prompt or an applied
-		// required setting. Keep its identity and reconcile until the
-		// worker's receipt decides; a retry budget proves no refusal.
-		// An optional setting never waits on that: a lost acknowledgement
-		// settles it at once.
-		unsettled := ""
-		switch typed := decoded.(type) {
-		case store.StartupStepPrompt:
-			if step.GroupID == nil {
-				unsettled = "saved prompt"
-			}
-		case store.StartupStepConfigure:
-			if !typed.Optional {
-				unsettled = "startup configuration"
-			}
-		default:
-			// Rust's `_ => None`: no other step waits on a lost acknowledgement.
-		}
-		if unsettled != "" {
-			r.failStartupQueue(ctx, sessionID, fmt.Sprintf("worker acceptance is still unknown; %s will keep reconciling with its original command ID", unsettled))
-			return
-		}
-	}
+}
+
+// startupRefused is whether err is a definite answer that this step will not
+// be taken, as opposed to a delivery that failed.
+func startupRefused(step *store.StartupDelivery, decoded store.StartupStep, err error) bool {
 	if step.GroupID != nil {
-		if _, err := r.rejectStartup(ctx, sessionID, *step.GroupID, reason); err != nil {
-			slog.Error("could not fail an abandoned startup group", "session_id", sessionID, "error", err)
+		var rejected *startupRejected
+		return errors.As(err, &rejected)
+	}
+	if _, isPrompt := decoded.(store.StartupStepPrompt); !isPrompt {
+		return false
+	}
+	var refused client.Refused
+	var wake *startupWakeFailure
+	// A handoff or a cancelled wake is tried again; any other failure to start
+	// the session gives the prompt back to the person.
+	wakeFailed := errors.As(err, &wake) && !isUpgradeHandoffRefusal(err) && !errors.Is(err, core.ErrOperationCancelled)
+	return wakeFailed || errors.As(err, &refused)
+}
+
+// settleRefusedStartupStep ends a step that will not be delivered: an API
+// group fails so its client's wait answers, a user's prompt goes back to
+// them, a peer message is reported to its sender, and anything else is marked
+// failed. decoded is nil when the payload cannot be read. It reports false,
+// with nothing settled, when a child's worker took work first.
+func (r *RuntimeState) settleRefusedStartupStep(ctx context.Context, sessionID string, step *store.StartupDelivery, decoded store.StartupStep, words l10n.Message) (bool, error) {
+	reason := words.English()
+	if step.GroupID != nil {
+		return r.rejectStartup(ctx, sessionID, *step.GroupID, reason)
+	}
+	switch decoded.(type) {
+	case nil, store.StartupStepPrompt:
+		refusal, err := blocking(ctx, func() (*store.StartupRefusal, error) {
+			return store.RefuseStartupPrompt(step.CommandID, reason)
+		})
+		if err != nil || refusal == nil {
+			return err == nil, err
 		}
-		return
-	}
-	if prompt, isPrompt := decoded.(store.StartupStepPrompt); isPrompt {
-		if err := r.returnStartupPromptToDraft(ctx, sessionID, step.CommandID, promptDraftText(prompt), reason); err != nil {
-			slog.Error("startup draft recovery remains saved", "session_id", sessionID, "error", err)
+		r.publishRevision()
+		if refusal.Notice != nil {
+			r.pushNoticeMsg(sessionID, *refusal.Notice.Words)
+			spawnPendingNoticeDelivery(r, sessionID)
+		} else {
+			r.pushNoticef(sessionID, "A queued prompt was refused and returned to your draft: %s", reason)
 		}
-		return
-	}
-	if message, isMessage := decoded.(store.StartupStepSessionMessage); isMessage {
-		if exists, err := r.sessionMessageReceiptExists(ctx, sessionID, step.CommandID); err == nil && exists {
-			if err := r.finishSessionMessageStep(ctx, step.CommandID); err != nil {
-				slog.Error("could not settle a delivered session message", "session_id", sessionID, "error", err)
-			}
-		} else if err := r.reportUndeliveredSessionMessage(ctx, sessionID, message, step.CommandID, reason); err != nil {
-			slog.Error("could not report an abandoned session message", "session_id", sessionID, "error", err)
+	case store.StartupStepSessionMessage:
+		if err := r.reportUndeliveredSessionMessage(ctx, sessionID, decoded, step.CommandID, reason); err != nil {
+			return false, err
 		}
-		return
+	default:
+		if _, err := blocking(ctx, func() (struct{}, error) {
+			return struct{}{}, store.SetStartupDeliveryPhase(step.CommandID, "failed", &reason)
+		}); err != nil {
+			return false, err
+		}
+		r.pushNoticeMsg(sessionID, words)
 	}
-	commandID := step.CommandID
-	persisted := reason
-	if _, err := blocking(ctx, func() (struct{}, error) {
-		return struct{}{}, store.SetStartupDeliveryPhase(commandID, "failed", &persisted)
-	}); err != nil {
-		slog.Error("could not mark an abandoned startup step failed", "session_id", sessionID, "error", err)
-	}
-	r.pushNoticeMsg(sessionID, reasonWords)
+	return true, nil
 }
 
 func (r *RuntimeState) isReviewerChild(sessionID string) bool {
@@ -1848,48 +1884,6 @@ func (r *RuntimeState) reportReviewerStartupRejection(sessionID string, reason s
 	if r.isReviewerChild(sessionID) {
 		r.ReviewHost().ChildEnded(sessionID, fmt.Sprintf("the reviewer's startup failed: %s", reason))
 	}
-}
-
-// A prompt the worker will not take is the user's text again, not a
-// row that retries forever.
-func (r *RuntimeState) returnStartupPromptToDraft(ctx context.Context, sessionID string, commandID string, text string, reason string) error {
-	if _, err := blocking(ctx, func() (struct{}, error) {
-		return struct{}{}, store.RejectStartupPrompt(commandID, reason)
-	}); err != nil {
-		return err
-	}
-	if _, err := blocking(ctx, func() (struct{}, error) {
-		return struct{}{}, store.RecoverStartupPrompt(commandID, text)
-	}); err != nil {
-		return err
-	}
-	r.publishRevision()
-	r.pushNoticef(sessionID, "A queued prompt was refused and returned to your draft: %s", reason)
-	return nil
-}
-
-// Stop this drain without turning uncertain accepted input into a new draft.
-func (r *RuntimeState) failStartupQueue(ctx context.Context, sessionID string, reason string) {
-	changed := func() bool {
-		queues := r.startupPrompts.Lock()
-		defer r.startupPrompts.Unlock()
-		queue, ok := (*queues)[sessionID]
-		if !ok {
-			return false
-		}
-		if queue.lastError != nil && *queue.lastError == reason {
-			return false
-		}
-		recorded := reason
-		queue.lastError = &recorded
-		(*queues)[sessionID] = queue
-		return true
-	}()
-	if !changed {
-		return
-	}
-	r.pushNoticef(sessionID, "Startup work remains saved for this session: %s. It has not been restored as an unsent draft because delivery may have been accepted.", reason)
-	slog.Warn("durable startup delivery paused", "session_id", sessionID, "reason", reason)
 }
 
 // Stop every startup queue and wait for its drain to report, so the text
@@ -1965,21 +1959,18 @@ func spawnRoleSync(owner *async.Mutex[runtimeStateOwner]) (*async.Unbounded[role
 	return requests, task
 }
 
-// drainStartupStep carries out the session's next queued step, and reports
-// whether the drain goes on to the next one. One call is one iteration of the
-// drain loop: the delivery gate it takes is released when the call returns,
-// whichever way the iteration ends.
-func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, cancel context.Context) bool {
+// nextStartupStep reads the head of the session's queue. An empty queue ends
+// its registration in the same decision and returns nil.
+func (r *RuntimeState) nextStartupStep(ctx context.Context, sessionID string, cancel context.Context) (*store.StartupDelivery, error) {
 	// Admission orders durable insertion and the empty-queue decision.
 	// No pending payload list or notification can lose an earlier row.
 	if _, locked := lockUnlessDone(cancel, &r.startupEnqueue); !locked {
-		return false
+		return nil, cancel.Err()
 	}
+	defer r.startupEnqueue.Unlock()
 	step, err := blocking(ctx, func() (*store.StartupDelivery, error) { return store.NextStartupDelivery(sessionID) })
 	if err != nil {
-		r.startupEnqueue.Unlock()
-		r.failStartupQueue(ctx, sessionID, errorChainText(err))
-		return false
+		return nil, fmt.Errorf("read the startup queue: %w", err)
 	}
 	if step == nil {
 		queues := r.startupPrompts.Lock()
@@ -1988,263 +1979,196 @@ func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, c
 			delete(*queues, sessionID)
 		}
 		r.startupPrompts.Unlock()
-		r.startupEnqueue.Unlock()
-		return false
 	}
-	r.startupEnqueue.Unlock()
+	return step, nil
+}
+
+// drainStartupStep makes one attempt at a step. An error leaves the step in
+// the queue, and runStartupQueue decides when to try again. The delivery gate
+// it takes is released when the call returns.
+func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, cancel context.Context, step *store.StartupDelivery, retry *startupRetry) error {
+	// These steps are decided. Only their final phase is missing, so they need
+	// neither their session nor a readable payload, and are never given up.
+	switch step.Phase {
+	case "accepted":
+		return r.finishStartupStep(ctx, step, "done")
+	case "cancelling":
+		return r.finishStartupStep(ctx, step, "dismissed")
+	}
+	// Initial worker input is already in the worker's FIFO. This
+	// daemon owns only its durable receipt monitoring, including after
+	// a fast first turn has finished and the child has parked.
+	workerInitial := r.isSeededChildStartup(sessionID, step)
+	refuse := func(decoded store.StartupStep, words l10n.Message) error {
+		retry.refusal = &words
+		settled, err := r.settleRefusedStartupStep(ctx, sessionID, step, decoded, words)
+		switch {
+		case err != nil || settled:
+			return err
+		case workerInitial && step.Phase == "delivering":
+			// The child went on without this setting. Proceed to observing
+			// the seeded brief without resubmitting it.
+			return r.acceptStartupStep(ctx, step, nil)
+		}
+		retry.uncertain = true
+		return errors.New("child worker already accepted work; startup rejection held")
+	}
 	decoded, err := store.UnmarshalStartupStep([]byte(step.StepJSON))
 	if err != nil {
-		r.failStartupQueue(ctx, sessionID, fmt.Sprintf("invalid durable startup step: %s", err))
-		return false
+		// The payload never changes, so no later attempt can read it.
+		settleErr := refuse(nil, l10n.Msg("%s", "invalid durable startup step: "+err.Error()))
+		if settleErr == nil {
+			slog.Error("a saved startup step could not be read; it was given up", "session_id", sessionID, "command_id", step.CommandID, "error", err)
+		}
+		return settleErr
+	}
+	if step.Phase == "rejecting" {
+		// Written by builds that refused a step and settled it separately.
+		reason := "startup work was refused"
+		if step.Error != nil {
+			reason = *step.Error
+		}
+		return refuse(decoded, l10n.Msg("%s", reason))
 	}
 	var moveOrigin *string
 	if prompt, ok := decoded.(store.StartupStepPrompt); ok {
 		moveOrigin = prompt.MoveOperationID
 	}
 	hold, err := r.settleIfSessionMessageCannotDeliver(ctx, sessionID, step, decoded)
-	if err != nil {
-		r.failStartupQueue(ctx, sessionID, errorChainText(err))
-		return false
+	if err != nil || hold == sessionMessageHoldSettled {
+		return err
 	}
-	if hold == sessionMessageHoldSettled {
-		return true
+	if retry.refusal != nil {
+		return refuse(decoded, *retry.refusal)
 	}
-	// A step that is accepted, cancelling or rejecting only needs its
-	// final phase written, so it settles even after its session is gone.
-	delivers := step.Phase != "accepted" && step.Phase != "cancelling" && step.Phase != "rejecting"
-	// Initial worker input is already in the worker's FIFO. This
-	// daemon owns only its durable receipt monitoring, including after
-	// a fast first turn has finished and the child has parked.
-	workerInitial := delivers && r.isSeededChildStartup(sessionID, step)
+	uncertain := workerInitial || startupOutcomeUncertain(step, decoded)
+	if retry.failures >= startupStepAttempts && !uncertain {
+		return refuse(decoded, l10n.Msg("startup delivery gave up after %d attempts: %s", startupStepAttempts, retry.lastError))
+	}
 	var handle *sessionruntime.ManagedSessionHandle
-	if delivers && !workerInitial {
+	if !workerInitial {
 		ready, gate, err := r.waitForReadySession(cancel, sessionID, step.CommandID, moveOrigin)
 		if err != nil {
 			var changed *startupQueueChanged
-			var wake *startupWakeFailure
-			var refused client.Refused
-			// A handoff or a cancelled wake is tried again; any other failure
-			// to start the session gives the prompt back to the person.
-			wakeFailed := errors.As(err, &wake) && !isUpgradeHandoffRefusal(err) && !errors.Is(err, core.ErrOperationCancelled)
 			switch {
 			case cancel.Err() != nil:
-				r.failStartupQueue(ctx, sessionID, "the daemon stopped before the session was ready")
-				return false
+				return cancel.Err()
 			case errors.As(err, &changed):
-				return true
-			case (wakeFailed || errors.As(err, &refused)) && step.Phase == "pending" && step.GroupID == nil:
-				if prompt, ok := decoded.(store.StartupStepPrompt); ok {
-					if recovery := r.returnStartupPromptToDraft(ctx, sessionID, step.CommandID, promptDraftText(prompt), errorChainText(err)); recovery != nil {
-						r.failStartupQueue(ctx, sessionID, fmt.Sprintf("draft recovery remains saved: %s", errorChainText(recovery)))
-						return false
-					}
-					return true
-				}
-				r.failStartupQueue(ctx, sessionID, errorChainText(err))
-				return false
-			default:
-				if _, isMessage := decoded.(store.StartupStepSessionMessage); isMessage {
-					hold, persistence := r.settleIfSessionMessageCannotDeliver(ctx, sessionID, step, decoded)
-					if persistence != nil {
-						r.failStartupQueue(ctx, sessionID, errorChainText(persistence))
-						return false
-					}
-					if hold == sessionMessageHoldSettled {
-						return true
-					}
-				}
-				reason := errorChainText(err)
-				if _, persistence := blocking(ctx, func() (struct{}, error) {
-					return struct{}{}, store.FailUnavailableStartupGroups(sessionID, reason)
-				}); persistence != nil {
-					slog.Error("could not record unavailable startup session", "session_id", sessionID, "error", persistence)
-				}
-				r.failStartupQueue(ctx, sessionID, errorChainText(err))
-				return false
+				return nil
+			case step.Phase == "pending" && startupRefused(step, decoded, err):
+				return refuse(decoded, l10n.Msg("%s", errorChainText(err)))
 			}
+			// The wait may have outlasted a message's session or group.
+			if hold, holdErr := r.settleIfSessionMessageCannotDeliver(ctx, sessionID, step, decoded); holdErr != nil || hold == sessionMessageHoldSettled {
+				return holdErr
+			}
+			reason := errorChainText(err)
+			if _, failure := blocking(ctx, func() (struct{}, error) {
+				return struct{}{}, store.FailUnavailableStartupGroups(sessionID, reason)
+			}); failure != nil {
+				return fmt.Errorf("record the unavailable startup session: %w", failure)
+			}
+			retry.uncertain = uncertain
+			return err
 		}
 		handle = &ready
 		defer gate.Unlock()
 	}
 	commandID := step.CommandID
-	if step.Phase == "rejecting" {
-		if prompt, ok := decoded.(store.StartupStepPrompt); ok {
-			reason := "prompt refused"
-			if step.Error != nil {
-				reason = *step.Error
-			}
-			if err := r.returnStartupPromptToDraft(ctx, sessionID, commandID, promptDraftText(prompt), reason); err != nil {
-				r.failStartupQueue(ctx, sessionID, fmt.Sprintf("draft recovery remains saved: %s", errorChainText(err)))
-				return false
-			}
-			return true
-		}
-	}
-	if step.Phase != "cancelling" && step.Phase != "rejecting" {
-		if handoff, ok := decoded.(store.StartupStepInstallHandoff); ok {
-			text, err := r.prepareArchiveHandoff(cancel, sessionID, handoff.Value)
-			if err != nil {
-				if cancel.Err() != nil {
-					return false
-				}
-				r.failStartupQueue(ctx, sessionID, errorChainText(err))
-				return false
-			}
-			decoded = store.StartupStepPreparedHandoff{Text: text}
-			preparedJSON, err := core.SerdeJSON(decoded)
-			if err != nil {
-				r.failStartupQueue(ctx, sessionID, errorChainText(err))
-				return false
-			}
-			if _, err := blocking(ctx, func() (struct{}, error) {
-				return struct{}{}, store.PrepareStartupDelivery(commandID, string(preparedJSON))
-			}); err != nil {
-				r.failStartupQueue(ctx, sessionID, errorChainText(err))
-				return false
-			}
-		}
-	}
-	if handle != nil || workerInitial {
-		claimed, err := blocking(ctx, func() (bool, error) { return store.ClaimStartupDelivery(commandID) })
+	if handoff, ok := decoded.(store.StartupStepInstallHandoff); ok {
+		text, err := r.prepareArchiveHandoff(cancel, sessionID, handoff.Value)
 		if err != nil {
-			r.failStartupQueue(ctx, sessionID, errorChainText(err))
-			return false
+			return err
 		}
-		// Withdrawn while this drain waited for the harness: the
-		// next read sees the step cancelling and settles it.
-		if !claimed {
-			return true
-		}
-		// A delivering retry may already have been accepted. Only the
-		// worker's receipt can decide that case, even if destination
-		// capabilities changed in the meantime.
-		unsupportedImage := false
-		if prompt, ok := decoded.(store.StartupStepPrompt); ok && step.Phase == "pending" && prompt.Prompt != nil && handle != nil {
-			hasImage := slices.ContainsFunc(prompt.Prompt, func(block schema.ContentBlock) bool { return block.Image != nil })
-			view := handle.View.Borrow()
-			unsupportedImage = hasImage && (view.Snapshot == nil || !view.Snapshot.Operational.Get().AcceptsPromptImages())
-		}
-		var ordinal uint64
-		var accepted bool
-		var outcomeErr error
-		switch {
-		case workerInitial:
-			ordinal, accepted, outcomeErr = r.observeWorkerStartupStep(cancel, sessionID, decoded, commandID)
-			if outcomeErr != nil && cancel.Err() != nil {
-				return false
-			}
-		case unsupportedImage:
-			outcomeErr = &errorContext{message: "the destination harness does not support image prompts", cause: client.Refused{}}
-		default:
-			ordinal, accepted, outcomeErr = r.runStartupStep(cancel, sessionID, handle, decoded, commandID, step.Phase == "delivering")
-			if outcomeErr != nil && cancel.Err() != nil {
-				outcomeErr = errors.New("the daemon stopped before startup delivery settled")
-			}
-		}
-		if outcomeErr != nil {
-			var rejected *startupRejected
-			if errors.As(outcomeErr, &rejected) && step.GroupID != nil {
-				settled, err := r.rejectStartup(ctx, sessionID, *step.GroupID, errorChainText(outcomeErr))
-				switch {
-				case err != nil:
-					r.failStartupQueue(ctx, sessionID, errorChainText(err))
-					return false
-				case settled:
-					return true
-				case workerInitial:
-					// Proceed to observing the seeded brief without resubmitting it.
-					ordinal, accepted = 0, false
-				default:
-					return false
-				}
-			} else {
-				var refused client.Refused
-				if prompt, ok := decoded.(store.StartupStepPrompt); ok && errors.As(outcomeErr, &refused) && step.GroupID == nil {
-					// The worker refused this prompt outright, so it was
-					// never accepted: give the text back rather than
-					// retrying something that will be refused again.
-					if err := r.returnStartupPromptToDraft(ctx, sessionID, commandID, promptDraftText(prompt), errorChainText(outcomeErr)); err != nil {
-						r.failStartupQueue(ctx, sessionID, fmt.Sprintf("draft recovery remains saved: %s", errorChainText(err)))
-						return false
-					}
-					return true
-				}
-				r.failStartupQueue(ctx, sessionID, errorChainText(outcomeErr))
-				return false
-			}
-		}
-		var acceptedOrdinal *uint64
-		if accepted {
-			acceptedOrdinal = &ordinal
+		decoded = store.StartupStepPreparedHandoff{Text: text}
+		preparedJSON, err := core.SerdeJSON(decoded)
+		if err != nil {
+			return err
 		}
 		if _, err := blocking(ctx, func() (struct{}, error) {
-			return struct{}{}, store.SetStartupDeliveryAccepted(commandID, acceptedOrdinal)
+			return struct{}{}, store.PrepareStartupDelivery(commandID, string(preparedJSON))
 		}); err != nil {
-			r.failStartupQueue(ctx, sessionID, fmt.Sprintf("delivery accepted but settlement failed: %s", errorChainText(err)))
-			return false
+			return err
 		}
 	}
-	if step.Phase == "rejecting" && step.GroupID != nil {
-		reason := "session startup failed"
-		if step.Error != nil {
-			reason = *step.Error
+	// A delivering retry may already have been accepted. Only the
+	// worker's receipt can decide that case, even if destination
+	// capabilities changed in the meantime.
+	if prompt, ok := decoded.(store.StartupStepPrompt); ok && step.Phase == "pending" && handle != nil {
+		hasImage := slices.ContainsFunc(prompt.Prompt, func(block schema.ContentBlock) bool { return block.Image != nil })
+		view := handle.View.Borrow()
+		if hasImage && (view.Snapshot == nil || !view.Snapshot.Operational.Get().AcceptsPromptImages()) {
+			return refuse(decoded, l10n.Msg("%s", "the destination harness does not support image prompts"))
 		}
-		settled, err := r.rejectStartup(ctx, sessionID, *step.GroupID, reason)
-		if err != nil {
-			r.failStartupQueue(ctx, sessionID, errorChainText(err))
-			return false
-		}
-		if settled {
-			return true
-		}
-		r.failStartupQueue(ctx, sessionID, "child worker already accepted work; persisted startup rejection held")
-		return false
 	}
-	finalPhase := "done"
-	switch step.Phase {
-	case "cancelling":
-		finalPhase = "dismissed"
-	case "rejecting":
-		finalPhase = "failed"
+	claimed, err := blocking(ctx, func() (bool, error) { return store.ClaimStartupDelivery(commandID) })
+	if err != nil {
+		return err
 	}
-	finalError := step.Error
-	if _, err := blocking(ctx, func() (struct{}, error) {
-		return struct{}{}, store.SetStartupDeliveryPhase(commandID, finalPhase, finalError)
-	}); err != nil {
-		r.failStartupQueue(ctx, sessionID, fmt.Sprintf("startup settlement failed: %s", errorChainText(err)))
-		return false
+	// Withdrawn while this drain waited for the harness: the
+	// next read sees the step cancelling and settles it.
+	if !claimed {
+		return nil
 	}
-	return true
+	redelivery := step.Phase == "delivering"
+	step.Phase = "delivering"
+	var ordinal uint64
+	var accepted bool
+	if workerInitial {
+		ordinal, accepted, err = r.observeWorkerStartupStep(cancel, sessionID, decoded, commandID)
+	} else {
+		ordinal, accepted, err = r.runStartupStep(cancel, sessionID, handle, decoded, commandID, redelivery)
+	}
+	switch {
+	case err == nil:
+	case cancel.Err() != nil:
+		return cancel.Err()
+	case startupRefused(step, decoded, err):
+		return refuse(decoded, l10n.Msg("%s", errorChainText(err)))
+	default:
+		retry.uncertain = uncertain
+		return err
+	}
+	var acceptedOrdinal *uint64
+	if accepted {
+		acceptedOrdinal = &ordinal
+	}
+	return r.acceptStartupStep(ctx, step, acceptedOrdinal)
 }
 
-// drainStartupQueueRecovering runs one round of the drain and turns a panic
-// into the paused-queue notice Rust's `catch_unwind` gives, with the panic
-// itself logged so it is not lost.
-func (r *RuntimeState) drainStartupQueueRecovering(ctx context.Context, sessionID string, cancel context.Context) {
+// acceptStartupStep records that the worker has the step, and finishes it.
+func (r *RuntimeState) acceptStartupStep(ctx context.Context, step *store.StartupDelivery, ordinal *uint64) error {
+	if _, err := blocking(ctx, func() (struct{}, error) {
+		return struct{}{}, store.SetStartupDeliveryAccepted(step.CommandID, ordinal)
+	}); err != nil {
+		return fmt.Errorf("delivery accepted but settlement failed: %w", err)
+	}
+	return r.finishStartupStep(ctx, step, "done")
+}
+
+// finishStartupStep writes the final phase of a step whose outcome is known.
+func (r *RuntimeState) finishStartupStep(ctx context.Context, step *store.StartupDelivery, phase string) error {
+	if _, err := blocking(ctx, func() (struct{}, error) {
+		return struct{}{}, store.SetStartupDeliveryPhase(step.CommandID, phase, nil)
+	}); err != nil {
+		return fmt.Errorf("startup settlement failed: %w", err)
+	}
+	return nil
+}
+
+// drainStartupStepRecovering turns a panic into a failed attempt, as Rust's
+// `catch_unwind` does. The step's first panic is logged with its stack.
+func (r *RuntimeState) drainStartupStepRecovering(ctx context.Context, sessionID string, cancel context.Context, step *store.StartupDelivery, retry *startupRetry) (err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			slog.Error("the startup delivery task panicked", "session_id", sessionID, "panic", recovered, "stack", string(debug.Stack()))
-			r.failStartupQueue(ctx, sessionID, "the startup delivery task panicked")
+			if !retry.panicked {
+				retry.panicked = true
+				slog.Error("the startup delivery task panicked", "session_id", sessionID, "command_id", retry.commandID, "panic", recovered, "stack", string(debug.Stack()))
+			}
+			err = errors.New("the startup delivery task panicked")
 		}
 	}()
-	r.drainStartupQueue(ctx, sessionID, cancel)
-}
-
-// startupDrainRegistered reports whether `identity` is still the drain
-// registered for the session.
-func (r *RuntimeState) startupDrainRegistered(sessionID string, identity *arcIdentity) bool {
-	queues := r.startupPrompts.Lock()
-	defer r.startupPrompts.Unlock()
-	queue, ok := (*queues)[sessionID]
-	return ok && queue.identity == identity
-}
-
-// promptDraftText is the text a refused prompt goes back to the draft as.
-func promptDraftText(prompt store.StartupStepPrompt) string {
-	if prompt.EncodedDraft != nil {
-		return *prompt.EncodedDraft
-	}
-	return prompt.Text
+	return r.drainStartupStep(ctx, sessionID, cancel, step, retry)
 }
 
 // errorChainText is anyhow's `{:#}`: the error and its causes.

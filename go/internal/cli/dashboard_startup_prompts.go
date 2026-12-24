@@ -25,17 +25,21 @@ import (
 // finishNotificationReply is the one outcome owner for detached replies,
 // including admission failures and durable refusals. The card may no longer
 // exist when either arrives. result is nil when the reply was accepted;
-// otherwise its text is the failure.
-func finishNotificationReply(dashboard *tui.DashboardState, chats map[string]*chat.ActiveChat, sessionID string, prompt *chat.StartupPrompt, result error) bool {
+// otherwise its text is the failure. savedApart is whether the daemon already
+// holds the text as a detached draft, so no composer takes a second copy.
+func finishNotificationReply(dashboard *tui.DashboardState, chats map[string]*chat.ActiveChat, sessionID string, prompt *chat.StartupPrompt, result error, savedApart bool) bool {
 	settled, recoverableInCard := dashboard.NotificationReplyFinished(sessionID, prompt.CommandID, result)
 	if !settled {
 		return false
 	}
 	if result != nil {
 		var recovery string
-		if recoverableInCard {
+		switch {
+		case recoverableInCard:
 			recovery = l10n.T("The reply remains in the Notifications pane and this notice.")
-		} else {
+		case savedApart:
+			recovery = l10n.T("To recover it, open Workspaces and choose Drafts.")
+		default:
 			var restored *error
 			if active := chats[sessionID]; !dashboard.HasStandbyComposer(sessionID) && active != nil {
 				if active.Draft() == "" {
@@ -897,14 +901,17 @@ func (p *startupPrompts) applyOutcomes(sessionID string, outcomes map[string]wir
 			continue
 		}
 		var replyResult error
+		// The daemon returns no draft for a prompt it saved apart.
+		savedApart := false
 		switch outcome := outcome.(type) {
 		case wiretypes.StartupPromptOutcomeAccepted:
 		case wiretypes.StartupPromptOutcomeRefused:
 			replyResult = errors.New(outcome.Reason)
+			savedApart = outcome.EncodedDraft == ""
 		case wiretypes.StartupPromptOutcomeWithdrawn:
 			replyResult = l10n.Errorf("The reply was withdrawn")
 		}
-		if finishNotificationReply(dashboard, chats, sessionID, &prompt, replyResult) {
+		if finishNotificationReply(dashboard, chats, sessionID, &prompt, replyResult, savedApart) {
 			p.settle(sessionID, commandID)
 			continue
 		}
@@ -916,6 +923,10 @@ func (p *startupPrompts) applyOutcomes(sessionID string, outcomes map[string]wir
 		var applied error
 		switch outcome := outcome.(type) {
 		case wiretypes.StartupPromptOutcomeRefused:
+			if savedApart {
+				dashboard.SetFailureNotice(l10n.F("Queued prompt not sent. To recover it, open Workspaces and choose Drafts: %s", outcome.Reason))
+				break
+			}
 			if !recalled {
 				payload, err := chat.PromptPayloadDecodeDraft(outcome.EncodedDraft)
 				if err != nil {
