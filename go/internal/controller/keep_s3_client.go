@@ -3,19 +3,16 @@ package controller
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"strings"
-	"syscall"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
@@ -101,29 +98,8 @@ func (e *s3Error) Error() string {
 	return fmt.Sprintf("S3 request failed (HTTP %d, code %s)", e.Status, e.Code)
 }
 
-// s3HTTPClient sends only this client's S3 requests; credential providers have
-// clients of their own. So an s3SendError always comes from S3's connection,
-// which the SDK's own error types do not show: its credential clients return
-// the same smithyhttp.RequestSendError.
-type s3HTTPClient struct{ *http.Client }
-
-func (c s3HTTPClient) Do(r *http.Request) (*http.Response, error) {
-	resp, err := c.Client.Do(r)
-	if err != nil {
-		err = &s3SendError{err}
-	}
-	return resp, err
-}
-
-// s3SendError carries the raw cause to the SDK, which decides from it whether
-// to retry. The cause can hold the URL, so safeS3Error never returns it.
-type s3SendError struct{ err error }
-
-func (e *s3SendError) Error() string { return e.err.Error() }
-func (e *s3SendError) Unwrap() error { return e.err }
-
 // s3TransportError says why no S3 answer arrived. It keeps no error, only
-// text from s3TransportReason.
+// text from core.HTTPSendReason.
 type s3TransportError struct {
 	reason  string
 	timeout bool
@@ -134,59 +110,6 @@ func (e *s3TransportError) Is(target error) bool {
 	return e.timeout && target == context.DeadlineExceeded
 }
 
-// s3TransportReason builds its text from constants, operating system error
-// numbers and IP addresses. It must not print any other part of err: net/http
-// puts URLs, proxy passwords and response headers in its errors.
-func s3TransportReason(err error) string {
-	var dns *net.DNSError
-	var errno syscall.Errno
-	var authority x509.UnknownAuthorityError
-	var host x509.HostnameError
-	var invalid x509.CertificateInvalidError
-	var certificate *tls.CertificateVerificationError
-	var record tls.RecordHeaderError
-	var timeout interface{ Timeout() bool }
-	reason := "HTTP client error (details withheld)"
-	switch {
-	case errors.As(err, &dns) && dns.IsNotFound:
-		reason = "DNS lookup failed: no such host"
-	case errors.As(err, &dns) && dns.IsTimeout:
-		reason = "DNS lookup timed out"
-	case errors.As(err, &dns):
-		reason = "DNS lookup failed"
-	case errors.As(err, &errno):
-		reason = errno.Error()
-	case errors.As(err, &authority):
-		reason = "TLS certificate signed by an unknown authority"
-	case errors.As(err, &host):
-		reason = "TLS certificate is not valid for the host name"
-	case errors.As(err, &invalid) && invalid.Reason == x509.Expired:
-		reason = "TLS certificate has expired or is not yet valid"
-	case errors.As(err, &certificate):
-		reason = "TLS certificate verification failed"
-	case errors.Is(err, http.ErrSchemeMismatch), errors.As(err, &record):
-		reason = "the server did not answer with TLS"
-	case errors.As(err, &timeout) && timeout.Timeout():
-		reason = "timed out"
-	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
-		reason = "the server closed the connection"
-	}
-	proxy := ""
-	var op *net.OpError
-	for cause := err; errors.As(cause, &op); cause = op.Err {
-		if addr, ok := op.Addr.(*net.TCPAddr); ok {
-			reason = addr.String() + ": " + reason
-		}
-		switch op.Op {
-		case "proxyconnect":
-			proxy = "proxy "
-		case "remote error":
-			reason = "the server sent a TLS alert"
-		}
-	}
-	return proxy + reason
-}
-
 func safeS3Error(err error) error {
 	if err == nil {
 		return nil
@@ -194,9 +117,9 @@ func safeS3Error(err error) error {
 	if errors.Is(err, context.Canceled) {
 		return context.Canceled
 	}
-	var send *s3SendError
+	var send *core.HTTPSendError
 	if errors.As(err, &send) {
-		return &s3TransportError{s3TransportReason(send.err), errors.Is(send.err, context.DeadlineExceeded)}
+		return &s3TransportError{core.HTTPSendReason(send), errors.Is(send, context.DeadlineExceeded)}
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return context.DeadlineExceeded
@@ -238,7 +161,9 @@ func (c *s3Client) client() *s3.Client {
 		httpClient = &clone
 	}
 	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	cfg.HTTPClient = s3HTTPClient{httpClient}
+	// Credential providers have clients of their own, so a core.HTTPSendError
+	// always comes from S3's connection.
+	cfg.HTTPClient = core.HTTPSendClient{Client: httpClient}
 	cfg.Region = c.Region
 	cfg.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
 	cfg.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired

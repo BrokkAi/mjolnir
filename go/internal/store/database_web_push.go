@@ -15,12 +15,41 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
-func PushSubscribe(subscription Subscription) error {
+// migrateNotificationWords adds the language a device's pushes are worded in and
+// the words of an alert's text.
+func migrateNotificationWords(c *Connection) error {
+	tx, err := c.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, added := range []struct{ table, column string }{{"push_devices", "language"}, {"alert_events", "words"}} {
+		present, err := tableHasColumn(tx, added.table, added.column)
+		if err != nil {
+			return err
+		}
+		if present {
+			continue
+		}
+		if _, err := tx.Exec(fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s TEXT", added.table, added.column)); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(fmt.Sprintf(`INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, notificationWordsRevision)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// PushSubscribe enrolls a device, whose pushes are worded in language.
+func PushSubscribe(subscription Subscription, language l10n.Language) error {
 	_, err := submitDatabaseWrite("subscribe Web Push device", func(db *Connection) (struct{}, error) {
-		return struct{}{}, pushSubscribeWith(db, subscription)
+		return struct{}{}, pushSubscribeWith(db, subscription, language)
 	})
 	if err == nil {
 		Wake()
@@ -28,19 +57,19 @@ func PushSubscribe(subscription Subscription) error {
 	return err
 }
 
-func pushSubscribeWith(db *Connection, subscription Subscription) error {
+func pushSubscribeWith(db *Connection, subscription Subscription, language l10n.Language) error {
 	tx, err := db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if err := pushSubscribeIn(tx, subscription); err != nil {
+	if err := pushSubscribeIn(tx, subscription, language); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-func pushSubscribeIn(db Queryer, subscription Subscription) error {
+func pushSubscribeIn(db Queryer, subscription Subscription, language l10n.Language) error {
 	encoded, err := databaseMarshalJSON(subscription)
 	if err != nil {
 		return err
@@ -76,16 +105,18 @@ func pushSubscribeIn(db Queryer, subscription Subscription) error {
 			return fmt.Errorf("generate Web Push enrollment identifier: %w", err)
 		}
 	}
-	_, err = db.Exec("INSERT INTO push_devices(endpoint,subscription,enrollment) VALUES(?1,?2,?3) ON CONFLICT(endpoint) DO UPDATE SET subscription=excluded.subscription,enrollment=excluded.enrollment",
-		subscription.Endpoint, string(encoded), enrollment)
+	_, err = db.Exec("INSERT INTO push_devices(endpoint,subscription,enrollment,language) VALUES(?1,?2,?3,?4) ON CONFLICT(endpoint) DO UPDATE SET subscription=excluded.subscription,enrollment=excluded.enrollment,language=excluded.language",
+		subscription.Endpoint, string(encoded), enrollment, string(language))
 	// Routine device reconciliation must preserve retry deadlines and
 	// errors.
 	return err
 }
 
-func PushRenew(oldEndpoint string, subscription Subscription) error {
+// PushRenew moves a device's enrollment to the endpoint its browser replaced
+// the old one with.
+func PushRenew(oldEndpoint string, subscription Subscription, language l10n.Language) error {
 	_, err := submitDatabaseWrite("renew Web Push subscription", func(db *Connection) (struct{}, error) {
-		return struct{}{}, pushRenewWith(db, oldEndpoint, subscription)
+		return struct{}{}, pushRenewWith(db, oldEndpoint, subscription, language)
 	})
 	if err == nil {
 		Wake()
@@ -93,16 +124,16 @@ func PushRenew(oldEndpoint string, subscription Subscription) error {
 	return err
 }
 
-func pushRenewWith(db *Connection, oldEndpoint string, subscription Subscription) error {
+func pushRenewWith(db *Connection, oldEndpoint string, subscription Subscription, language l10n.Language) error {
 	if oldEndpoint == subscription.Endpoint {
-		return pushSubscribeWith(db, subscription)
+		return pushSubscribeWith(db, subscription, language)
 	}
 	tx, err := db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if err := pushSubscribeIn(tx, subscription); err != nil {
+	if err := pushSubscribeIn(tx, subscription, language); err != nil {
 		return err
 	}
 	// Preserve known receipts across native endpoint rotation. Old
@@ -168,7 +199,7 @@ func alertEventsSinceWith(db *Connection, after *uint64) (uint64, []wiretypes.Al
 	}
 	events := []wiretypes.AlertEvent{}
 	err = func() error {
-		rows, err := tx.Query("SELECT sequence,destination,session_title,text,kind,identity FROM alert_events WHERE sequence>?1 AND sequence<=?2 ORDER BY sequence",
+		rows, err := tx.Query("SELECT sequence,destination,session_title,text,kind,identity,words FROM alert_events WHERE sequence>?1 AND sequence<=?2 ORDER BY sequence",
 			lower, high)
 		if err != nil {
 			return err
@@ -177,12 +208,14 @@ func alertEventsSinceWith(db *Connection, after *uint64) (uint64, []wiretypes.Al
 		for rows.Next() {
 			var event wiretypes.AlertEvent
 			var kind string
-			if err := rows.Scan(&event.Sequence, &event.Destination, &event.SessionTitle, &event.Text, &kind, &event.Identity); err != nil {
+			var words sql.NullString
+			if err := rows.Scan(&event.Sequence, &event.Destination, &event.SessionTitle, &event.Text, &kind, &event.Identity, &words); err != nil {
 				return err
 			}
 			if err := json.Unmarshal([]byte(kind), &event.Kind); err != nil {
 				return err
 			}
+			event.Words = decodeSessionNoticeWords(words)
 			events = append(events, event)
 		}
 		return rows.Err()
@@ -435,8 +468,17 @@ func pushObserveIn(tx *Transaction, runtime *wiretypes.RuntimeProjection, entrie
 		if err != nil {
 			return false, err
 		}
-		if _, err := tx.Exec("INSERT INTO alert_events(identity,destination,session_title,text,kind) VALUES(?1,?2,?3,?4,?5)",
-			identity, entry.Holder, notice.Title, notice.Body, string(kind)); err != nil {
+		var words *string
+		if notice.Words != nil {
+			encoded, err := databaseMarshalJSON(notice.Words)
+			if err != nil {
+				return false, err
+			}
+			text := string(encoded)
+			words = &text
+		}
+		if _, err := tx.Exec("INSERT INTO alert_events(identity,destination,session_title,text,kind,words) VALUES(?1,?2,?3,?4,?5,?6)",
+			identity, entry.Holder, notice.Title, notice.Body, string(kind), words); err != nil {
 			return false, err
 		}
 	}
@@ -491,7 +533,7 @@ type PushDelivery struct {
 // until re-enrollment. The flight keeps the tag it sent even if a live form
 // moves to another card.
 const readyPush = `WITH ranked AS (
- SELECT d.subscription,d.enrollment,q.identity,q.failures,e.session,
+ SELECT d.subscription,d.enrollment,d.language,q.identity,q.failures,e.session,
         max(q.retry_at,d.retry_at) AS due,
         row_number() OVER (
             PARTITION BY q.endpoint,e.session
@@ -519,12 +561,15 @@ func pushClaimIn(tx *Transaction, runtime *wiretypes.RuntimeProjection, entries 
 	}
 	type dueRow struct {
 		subscription, enrollment, identity string
-		failures                           uint32
-		session                            *string
+		// language is the device's; NULL reads as English. An older daemon, or a
+		// page that has not reported it yet, recorded none.
+		language sql.NullString
+		failures uint32
+		session  *string
 	}
 	var due []dueRow
 	err := func() error {
-		rows, err := tx.Query(readyPush+` SELECT subscription,enrollment,identity,failures,session
+		rows, err := tx.Query(readyPush+` SELECT subscription,enrollment,language,identity,failures,session
          FROM ranked WHERE rank=1 AND due<=?2`, automatic, now)
 		if err != nil {
 			return err
@@ -532,7 +577,7 @@ func pushClaimIn(tx *Transaction, runtime *wiretypes.RuntimeProjection, entries 
 		defer rows.Close()
 		for rows.Next() {
 			var row dueRow
-			if err := rows.Scan(&row.subscription, &row.enrollment, &row.identity, &row.failures, &row.session); err != nil {
+			if err := rows.Scan(&row.subscription, &row.enrollment, &row.language, &row.identity, &row.failures, &row.session); err != nil {
 				return err
 			}
 			due = append(due, row)
@@ -544,12 +589,18 @@ func pushClaimIn(tx *Transaction, runtime *wiretypes.RuntimeProjection, entries 
 	}
 	admitted := []PushDelivery{}
 	snapshotLagged := false
-	notices := map[string]string{}
+	// One item goes to devices in several languages, each with its own payload.
+	type payloadKey struct {
+		identity string
+		language l10n.Language
+	}
+	payloads := map[payloadKey]string{}
 	for _, row := range due {
 		var subscription Subscription
 		if err := json.Unmarshal([]byte(row.subscription), &subscription); err != nil {
 			return nil, false, err
 		}
+		localizer := l10n.For(l10n.Language(row.language.String))
 		var payload string
 		if row.session != nil {
 			entry, ok := entries[row.identity]
@@ -560,30 +611,33 @@ func pushClaimIn(tx *Transaction, runtime *wiretypes.RuntimeProjection, entries 
 				snapshotLagged = true
 				continue
 			}
-			if cached, ok := notices[row.identity]; ok {
+			key := payloadKey{row.identity, localizer.Language()}
+			if cached, ok := payloads[key]; ok {
 				payload = cached
 			} else {
 				message, err := pushEntryText(tx, runtime, &entry)
 				if err != nil {
 					return nil, false, err
 				}
-				encoded, err := databaseMarshalJSON(entry.Notice(runtime, row.identity, message))
+				encoded, err := databaseMarshalJSON(entry.Notice(runtime, row.identity, message).In(localizer))
 				if err != nil {
 					return nil, false, err
 				}
 				payload = string(encoded)
-				notices[row.identity] = payload
+				payloads[key] = payload
 			}
 		} else {
+			body := l10n.Msg("Notifications are enabled on this device")
 			encoded, err := databaseMarshalJSON(Notice{
 				Title:            "Mjolnir",
-				Body:             "Notifications are enabled on this device",
+				Body:             body.English(),
+				Words:            &body,
 				SessionID:        nil,
 				URL:              "/",
 				Tag:              "test",
 				Episode:          nil,
 				ObservedRevision: 0,
-			})
+			}.In(localizer))
 			if err != nil {
 				return nil, false, err
 			}

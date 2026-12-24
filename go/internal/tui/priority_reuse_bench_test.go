@@ -126,7 +126,8 @@ func BenchmarkPriorityLoadedTranscripts(b *testing.B) {
 }
 
 // BenchmarkPriorityDeck builds the stream of 500 cards from 100 sessions, as
-// input handling does outside a frame.
+// input handling does outside a frame. In "decisions" every card is a Decision
+// Card.
 func BenchmarkPriorityDeck(b *testing.B) {
 	for tab, name := range []string{"activity", "notifications"} {
 		d := priorityBenchDashboard(500, PriorityTab(tab))
@@ -137,13 +138,28 @@ func BenchmarkPriorityDeck(b *testing.B) {
 			}
 		})
 	}
+	d := priorityBenchDashboard(0, PriorityTabNotifications)
+	cards := make([]core.DecisionCard, 500)
+	items := make([]core.PriorityItem, len(cards))
+	for i := range cards {
+		cards[i] = decisionFixtureCard(fmt.Sprintf("dec%d", i), fmt.Sprintf("b%d", i%100))
+		items[i] = d.decisionEntry(&cards[i]).item
+	}
+	d.SetDecisionCards(cards)
+	setTestPriority(d, items, nil)
+	b.Run("decisions", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			d.buildPriorityEntries(PriorityTabNotifications)
+		}
+	})
 }
 
 // BenchmarkPriorityUnchangedDecision is what one unchanged Decision Card costs
 // a frame before it is drawn: gathering its inputs and comparing them.
 func BenchmarkPriorityUnchangedDecision(b *testing.B) {
 	d := priorityBenchDashboard(3, PriorityTabNotifications)
-	entry := d.decisionEntry(&(*d.decisionCards.Get())[0])
+	entry := d.decisionEntry(&d.decisionCards.Get().list[0])
 	c := newStreamContext(d, 200, true)
 	layout := layoutCard(nil, c.decisionInputs(&entry))
 	b.ReportAllocs()

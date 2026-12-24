@@ -151,10 +151,12 @@ func (s *HostState) BeginPush(sessionID string, scope ReviewScope, defaultBase b
 		return
 	}
 	config := s.Config(sessionID)
-	if !config.IsPush() {
-		// Review is off for this session: a request is accepted without
-		// choosing reviewers, and the pushed trees are recorded so a gate
-		// installed while review was on lets the push through.
+	if _, person := scope.(ReviewScopeWorkspace); !person && !config.IsPush() {
+		// Review before push is off for this session: an agent's request is
+		// accepted without choosing reviewers, and the pushed trees are
+		// recorded so a gate installed while review was on lets the push
+		// through. A person who asks for a review gets one from the configured
+		// reviewers, or is refused below when there are none (#2454).
 		s.SpawnOperation(sessionID, reply, "review-off",
 			func(ctx context.Context, control sessionruntime.SessionManagerControl, link OperationLink, owner string) (any, error) {
 				return runReviewOff(ctx, control, link, owner, scope)
@@ -244,7 +246,8 @@ func optionalString(value *string) any {
 	return *value
 }
 
-// runReviewOff accepts a review request from a session whose review is off.
+// runReviewOff accepts an agent's review request while review is off for its
+// session.
 // It performs no review; it only records the current trees as allowed to
 // push, after the host agrees that no open review owns them.
 func runReviewOff(ctx context.Context, control sessionruntime.SessionManagerControl, link OperationLink, sessionID string, scope ReviewScope) (any, error) {

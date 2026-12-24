@@ -27,11 +27,11 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -191,6 +191,15 @@ type Notice struct {
 	Tag              string  `json:"tag"`
 	Episode          *string `json:"episode"`
 	ObservedRevision uint64  `json:"observed_revision"`
+	// Words is the message Body is the line of, in pieces, when it is a
+	// sentence of ours. A device gets the body in its own language instead (In).
+	Words *l10n.Message `json:"-"`
+}
+
+// In is the notice with its body in l's language.
+func (n Notice) In(l l10n.Localizer) Notice {
+	n.Body = wiretypes.AlertLineIn(n.Body, n.Words, l)
+	return n
 }
 
 // UnmarshalJSON requires the fields serde requires; session_id, episode and
@@ -451,21 +460,6 @@ func encryptRecord(ikm []byte, salt [16]byte, sender, payload []byte) ([]byte, e
 	return append(out, record...), nil
 }
 
-// phoneLine is the first line of text, trimmed and cut to 180 characters
-// (a presentation length, not a transport or admission limit), or fallback
-// when that is empty.
-func phoneLine(text, fallback string) string {
-	line, _, _ := strings.Cut(text, "\n")
-	line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
-	if utf8.RuneCountInString(line) > 180 {
-		line = string([]rune(line)[:180])
-	}
-	if line == "" {
-		return fallback
-	}
-	return line
-}
-
 // PushEntry is one pushable notification card item. Rust borrows its strings
 // from the runtime projection (PushEntry<&str>) or owns them
 // (PushEntry<String>); Go strings serve both.
@@ -478,7 +472,9 @@ type PushEntry struct {
 	Holder           string
 	Kind             core.NotificationKind
 	Text             *string
-	MessageID        *string
+	// Words is Text in pieces, when it is a sentence of ours.
+	Words     *l10n.Message
+	MessageID *string
 	// URL is where the push opens, when it is not the holder's conversation.
 	URL string
 }
@@ -564,6 +560,7 @@ func CardEntries(runtime *wiretypes.RuntimeProjection) (map[string]PushEntry, bo
 					Holder:        holder,
 					Kind:          core.NotificationKindNeedsInput,
 					Text:          &message,
+					Words:         card.Form.Words,
 				}
 			}
 		}
@@ -589,20 +586,24 @@ func (e *PushEntry) Owned() PushEntry {
 	return owned
 }
 
-// Notice is the push this entry sends under identity, with message as its
-// body when the message is known.
+// Notice is the push this entry sends under identity, in English, with message
+// as its body when the message is known. A message that shows nothing gives way
+// to a sentence that says what kind of item this is.
 func (e *PushEntry) Notice(runtime *wiretypes.RuntimeProjection, identity string, message *string) Notice {
-	fallback := "Has a reply for you"
-	if e.Kind == core.NotificationKindNeedsInput {
-		fallback = "Needs your input"
-	}
 	title := "Mjolnir"
 	if record, ok := runtime.Records.Get(e.Session); ok {
 		title = record.ListedTitle()
 	}
-	body := ""
+	body, words := "", e.Words
 	if message != nil {
-		body = *message
+		body = wiretypes.AlertLine(*message)
+	}
+	if body == "" {
+		sentence := l10n.Msg("Has a reply for you")
+		if e.Kind == core.NotificationKindNeedsInput {
+			sentence = l10n.Msg("Needs your input")
+		}
+		body, words = sentence.English(), &sentence
 	}
 	session := e.Session
 	url := e.URL
@@ -611,11 +612,12 @@ func (e *PushEntry) Notice(runtime *wiretypes.RuntimeProjection, identity string
 	}
 	return Notice{
 		Title:            title,
-		Body:             phoneLine(body, fallback),
+		Body:             body,
 		SessionID:        &session,
 		URL:              url,
 		Tag:              e.Session,
 		Episode:          &identity,
 		ObservedRevision: runtime.Revision,
+		Words:            words,
 	}
 }

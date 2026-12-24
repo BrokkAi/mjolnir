@@ -1145,11 +1145,11 @@ func (d *DashboardState) drawSessionDecisions(frame *chat.Frame, available uv.Re
 	if !ok || available.Dy()/2 < 3 || available.Dx() < 5 {
 		return available
 	}
-	if _, open := d.decisionSessions[id]; !open || !d.state.Get().Sessions.ContainsKey(id) {
+	if _, open := d.decisionCards.Get().sessions[id]; !open || !d.state.Get().Sessions.ContainsKey(id) {
 		return available
 	}
 	var cards []*core.DecisionCard
-	all := *d.decisionCards.Get()
+	all := d.decisionCards.Get().list
 	for i := range all {
 		card := &all[i]
 		if card.SessionID == id && card.Status == core.DecisionCardStatusOpen {
