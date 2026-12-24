@@ -407,7 +407,10 @@ const (
 	// anything (ParkInquiry), and a refusal says why. The same worker takes
 	// RelayCommandParkQuestion.
 	RelayIdleParkProtocol uint32 = 130
-	RelayProtocolVersion         = RelayIdleParkProtocol
+	// The first protocol whose workers read an ownership marker that names its
+	// workspace; earlier ones refuse the unknown field. No message changed.
+	RelayOwnershipWorkspaceProtocol uint32 = 131
+	RelayProtocolVersion                   = RelayOwnershipWorkspaceProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 

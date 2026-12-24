@@ -741,7 +741,21 @@ type windowsLaunchHost struct {
 	mu      sync.Mutex
 	archive []byte
 	launch  []byte
-	notices []string
+	// ownership is the last ownership marker written.
+	ownership []byte
+	notices   []string
+}
+
+// ownedWorkspace is the workspace the last ownership marker names, "" when it
+// has none.
+func (h *windowsLaunchHost) ownedWorkspace(t *testing.T) string {
+	t.Helper()
+	var marker core.WorkerOwnership
+	workerLaunchMust(t, json.Unmarshal(h.ownership, &marker))
+	if marker.Workspace == nil {
+		return ""
+	}
+	return *marker.Workspace
 }
 
 func (h *windowsLaunchHost) NotifyNotice(message string) { h.notices = append(h.notices, message) }
@@ -783,6 +797,8 @@ func (h *windowsLaunchHost) ExecuteWithStdin(command *core.CommandSpec, input io
 	switch {
 	case strings.Contains(script, "write-private-file") && strings.Contains(script, "launch.json"):
 		h.launch = bytes
+	case strings.Contains(script, "write-private-file") && strings.Contains(script, "ownership.json"):
+		h.ownership = bytes
 	case strings.Contains(script, `\System32\tar.exe" "-xzf" "-" "-C"`):
 		// The profile, as a gzipped tar (a worker upload is `-C $up`).
 		h.archive = bytes
@@ -888,6 +904,29 @@ func TestAWindowsSessionStagesMjolnirIntegrationsAndItsOwnPaths(t *testing.T) {
 			}
 			return struct{}{}
 		})
+
+		if got := host.ownedWorkspace(t); got != workspace {
+			t.Fatalf("%v: the ownership marker names workspace %q, want %q", kind, got, workspace)
+		}
+		// An in-place Move writes the marker for the worker already running,
+		// and one below the protocol cannot read a marker with the field.
+		for protocol, want := range map[uint32]string{
+			core.RelayOwnershipWorkspaceProtocol - 1: "",
+			core.RelayOwnershipWorkspaceProtocol:     workspace,
+		} {
+			candidateHost := &windowsLaunchHost{}
+			store.WorkerTestScope(ctx, id, func(ctx context.Context) struct{} {
+				_, err := PrepareWorkerFilesFor(ctx, &config, &state, id, &backend, root, candidateHost, workerstaging.WorkerFilePreparation{
+					Kind: workerstaging.WorkerFilePreparationStageCandidate, OperationID: "move", ExpectedStoreID: "store",
+					CandidateID: "candidate", WorkerProtocol: protocol,
+				}, workerstaging.LaunchHistoryStored{})
+				workerLaunchMust(t, err)
+				return struct{}{}
+			})
+			if got := candidateHost.ownedWorkspace(t); got != want {
+				t.Fatalf("%v: the marker for a protocol %d worker names workspace %q, want %q", kind, protocol, got, want)
+			}
+		}
 
 		// The profile arrives as one archive, unpacked into the session's
 		// profile home.
@@ -1012,6 +1051,18 @@ func TestWindowsBorrowedChildCapturedLaunchUsesTargetDirectory(t *testing.T) {
 	workerLaunchMust(t, err)
 	if launch.Cwd != `C:\work\repo` {
 		t.Fatalf("captured child cwd = %q", launch.Cwd)
+	}
+	// The workspace is the parent's, so recovery must not take it for the
+	// child's own.
+	root := workerLaunchValue[string](t)(core.WorkerRoot(backend, childID))
+	host := &windowsLaunchHost{}
+	store.WorkerTestScope(context.Background(), childID, func(ctx context.Context) struct{} {
+		_, err := PrepareWorkerFiles(ctx, &config, &state, childID, backend, root, host, workerstaging.LaunchHistoryStored{})
+		workerLaunchMust(t, err)
+		return struct{}{}
+	})
+	if got := host.ownedWorkspace(t); got != "" {
+		t.Fatalf("a sub-agent's ownership marker names its parent's workspace %q", got)
 	}
 }
 

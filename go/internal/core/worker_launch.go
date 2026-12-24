@@ -183,6 +183,11 @@ type WorkerOwnership struct {
 	// InstanceID is the instance that created the worker
 	// (InstanceIdentity). Markers written before version 3 omit it.
 	InstanceID *string `json:"instance_id,omitempty"`
+	// Workspace is the directory a bare SSH session owns on its host, as its
+	// locator records it. It is absent for every other target, for a sub-agent
+	// in its parent's workspace, and in markers from older builds. A worker
+	// below RelayOwnershipWorkspaceProtocol refuses a marker that has it.
+	Workspace *string `json:"workspace,omitempty"`
 }
 
 func (o *WorkerOwnership) UnmarshalJSON(data []byte) error {

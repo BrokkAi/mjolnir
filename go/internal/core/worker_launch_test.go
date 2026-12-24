@@ -628,3 +628,41 @@ func TestParkedMoveLaunchRefusesWhatSerdeRefuses(t *testing.T) {
 		}
 	}
 }
+
+// Markers outlive the build that wrote them, and builds before
+// RelayOwnershipWorkspaceProtocol refuse a field they do not know. So an older
+// marker must stay readable, and one without a workspace must not name it.
+func TestOwnershipMarkersStayReadableAcrossTheWorkspaceField(t *testing.T) {
+	const common = `"session_id":"session","profile_id":"codex","bundle_id":"project","target_template_id":"box"`
+	for name, stored := range map[string]string{
+		"version 1":                     `{"version":1,` + common + `}`,
+		"version 3 without a workspace": `{"version":3,"workspace_id":"default",` + common + `,"instance_id":"qa"}`,
+	} {
+		var marker WorkerOwnership
+		if err := json.Unmarshal([]byte(stored), &marker); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if marker.Workspace != nil || marker.WorkspaceID != DefaultWorkspaceID {
+			t.Fatalf("%s: %+v", name, marker)
+		}
+		written, err := json.Marshal(&marker)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(written), `"workspace":`) {
+			t.Fatalf("%s: an older worker refuses %s", name, written)
+		}
+	}
+	workspace := `C:\work\session`
+	written, err := json.Marshal(&WorkerOwnership{Version: WorkerOwnershipVersion, SessionID: "session", Workspace: &workspace})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var read WorkerOwnership
+	if err := json.Unmarshal(written, &read); err != nil {
+		t.Fatal(err)
+	}
+	if read.Workspace == nil || *read.Workspace != workspace {
+		t.Fatalf("%s was read as %+v", written, read)
+	}
+}
