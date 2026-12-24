@@ -68,11 +68,13 @@ func ec2PreprovisionStatus(verdict controller.SpotInterruptionVerdict) core.Ec2P
 	}
 }
 
-// Manual destroy records termination too. Only an armed, configured host
-// can supply durable confirmation of a Spot interruption.
+// Manual destroy records termination too. Only an active host without
+// DestroyRequested can supply durable confirmation of a Spot interruption;
+// matches separately decides whether the target configuration still allows
+// keeping the standby.
 func ec2CheckPreprovisionHost(d ec2ProvisionDeps, row core.Ec2HostReplacementRecord) (old controller.Ec2Record, matches, terminated bool, err error) {
 	old, matches, err = ec2ProvisionCheckOld(d, row)
-	if err == nil && matches {
+	if err == nil && old.Operation != "" && !old.DestroyRequested && old.State == controller.Ec2RecordStateActive {
 		terminated, err = store.IsEc2OperationTerminated(row.OldOperation)
 	}
 	return
@@ -301,7 +303,7 @@ func (s *ec2ReplacementService) recheckPausedStandby(ctx context.Context, row co
 	}
 	defer lock.Drop()
 	old, matches, terminated, err := ec2CheckPreprovisionHost(ec2ProvisionDeps{recordsRoot: d.recordsRoot, configPath: d.configPath}, row)
-	if err != nil || !matches {
+	if err != nil || (!matches && !terminated) {
 		return row, false, err
 	}
 	if !terminated {

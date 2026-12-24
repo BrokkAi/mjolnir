@@ -1244,3 +1244,112 @@ func TestEc2PreprovisionDeferredStandbyHandoffReclaimAdvancesPlacement(t *testin
 		t.Fatalf("unexpected counts: cleanups=%d launches=%d index=%d", cleanups.Load(), launches.Load(), next.CurrentAttemptIndex)
 	}
 }
+
+func TestEc2PreprovisionConfigChangePreservesRecordedSpotTermination(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	f := newImdsRound2Fixture(t)
+	oldOp := f.newOp
+	old, found, err := controller.LoadEc2Record(f.root, oldOp)
+	if err != nil || !found {
+		t.Fatal(err)
+	}
+	oldID := "i-old-cfg"
+	old.InstanceID = &oldID
+	old.Region = "us-east-1"
+	old.LaunchSpec.Zones = []string{"us-east-1a"}
+	old.LaunchSpec.InstanceTypes = []string{"c7i.large"}
+	if err := old.Save(f.root); err != nil {
+		t.Fatal(err)
+	}
+	// Record Spot termination without DestroyRequested (simulating a daemon
+	// stop after recording termination and before committing Fencing).
+	if err := recordSpotHostTerminatedLocked(old, f.root); err != nil {
+		t.Fatal(err)
+	}
+	// Remove the target from config.toml so matches becomes false before restart.
+	cfg, err := core.ConfigLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(cfg.Targets, "spot")
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	standbyOp := strings.Repeat("e", 32)
+	attempt, err := controller.Ec2PrepareInertAttemptLocked(f.root, standbyOp, "spot", "us-east-1", old.Account, nil, "rep-cfg-term:0", old.LaunchSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	standbyID := "i-standby-cfg-term"
+	attempt.InstanceID = &standbyID
+	attempt.State = controller.Ec2RecordStateActive
+	attempt.LaunchAcknowledged = true
+	if err := attempt.Save(f.root); err != nil {
+		t.Fatal(err)
+	}
+
+	stamp := time.Now().UTC().Format(time.RFC3339Nano)
+	ready := core.Ec2AttemptReady
+	row := core.Ec2HostReplacementRecord{
+		TargetName:                "spot",
+		ReplacementID:             "rep-cfg-term",
+		OldOperation:              oldOp,
+		OldInstanceID:             oldID,
+		Region:                    "us-east-1",
+		Account:                   old.Account,
+		Phase:                     core.Ec2ReplacementPhasePreprovisioning,
+		StartedAt:                 stamp,
+		UpdatedAt:                 stamp,
+		CurrentAttemptOperation:   &standbyOp,
+		CompletedNewOperation:     &standbyOp,
+		CurrentAttemptDisposition: &ready,
+		Placements:                []core.Ec2PlacementAttempt{{Zone: "us-east-1a", InstanceType: "c7i.large"}},
+	}
+	if _, ok, err := store.ClaimEc2HostReplacement(row); err != nil || !ok {
+		t.Fatalf("claim: %v %v", ok, err)
+	}
+
+	r := testRuntimeStateFollowingStore(t)
+	fake := &ec2FiveEIPExecutor{oldOp: oldOp, running: true, allocated: 1}
+	ec2ReplacementAWSFixture(t, fake)
+	var cleanups atomic.Int32
+	s := newEc2ReplacementServiceWithConfig(r, t.Context(), ec2ReplacementServiceConfig{recordsRoot: f.root, configPath: core.ConfigPath(), notify: func(string) {}})
+	defer s.stop()
+	pd := ec2ProvisionDeps{
+		recordsRoot: f.root,
+		configPath:  core.ConfigPath(),
+		cloudFactory: func(ctx context.Context, r core.Ec2HostReplacementRecord) *controller.Ec2Cloud {
+			return controller.NewEc2Cloud(&r.Region, r.AwsProfile, fake)
+		},
+		cleanupLocked: func(_ context.Context, root, _ string, _ *controller.Ec2Cloud, rec *controller.Ec2Record) error {
+			cleanups.Add(1)
+			return os.RemoveAll(filepath.Join(root, rec.Operation))
+		},
+		nowFunc: time.Now,
+	}
+	next, cont, err := s.runEc2ReplacementPreprovisionPhase(t.Context(), row, pd)
+	if err != nil || !cont || next.Phase != core.Ec2ReplacementPhaseFencing {
+		t.Fatalf("expected Fencing after config change with recorded Spot loss, got phase=%s cont=%v err=%v", next.Phase, cont, err)
+	}
+	if cleanups.Load() != 1 || next.CompletedNewOperation != nil || next.CurrentAttemptOperation != nil {
+		t.Fatalf("expected standby dropped on config change: cleanups=%d next=%+v", cleanups.Load(), next)
+	}
+
+	// Verify recheckPausedStandby also advances to Fencing when Spot loss was recorded before config changed.
+	pausedDisp := core.Ec2AttemptDispositionPreprovisionPaused
+	pausedRow, changed, err := store.UpdateEc2HostReplacementCAS("spot", "rep-cfg-term", next.Phase, func(cur *core.Ec2HostReplacementRecord) error {
+		cur.Phase = core.Ec2ReplacementPhasePaused
+		cur.CurrentAttemptDisposition = &pausedDisp
+		return nil
+	})
+	if err != nil || !changed {
+		t.Fatalf("reset to paused: changed=%v err=%v", changed, err)
+	}
+	rechecked, handled, err := s.recheckPausedStandby(t.Context(), pausedRow)
+	if err != nil || !handled || rechecked.Phase != core.Ec2ReplacementPhaseFencing {
+		t.Fatalf("expected recheckPausedStandby to fence on recorded Spot loss after config change, got phase=%s handled=%v err=%v", rechecked.Phase, handled, err)
+	}
+}
