@@ -2413,6 +2413,10 @@ func decideExistingDaemon(ctx context.Context) (existingDaemon, error) {
 		configured, configuredInContainer := "", false
 		if config, err := loadDaemonConfig(ctx); err == nil {
 			resolved, err := resolvePlacement(ctx, &config)
+			if ctx.Err() != nil {
+				daemon.Close()
+				return nil, ctx.Err()
+			}
 			if err != nil {
 				slog.Warn("could not resolve where Settings run the daemon", "error", err.Error())
 			} else {
