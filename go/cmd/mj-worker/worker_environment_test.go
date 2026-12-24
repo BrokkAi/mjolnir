@@ -901,8 +901,9 @@ func TestHarnessKeepsTheAccountsMiseToolsUnlessTheCheckoutHasARecipe(t *testing.
 	}{
 		{name: "bare target", bare: true, want: "login/.local/share/mise"},
 		{name: "login data home", bare: true, loginXDG: "/data", want: "/data/mise"},
-		// mise expands this spelling itself, in either variable.
-		{name: "login data home under ~", bare: true, loginXDG: "~/data", want: "~/data/mise"},
+		// mise expands "~" itself, in either variable, so the path must
+		// reach it uncleaned.
+		{name: "login data home beside ~", bare: true, loginXDG: "~/../shared", want: "~/../shared/mise"},
 		{name: "container without a recipe", want: "login/.local/share/mise"},
 		{name: "container with a recipe", recipe: true, want: projectTools},
 		{name: "empty value with a recipe", recipe: true, image: &empty, want: projectTools},
