@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { compareSessionCreation } from '../src/app/sessionOrder.ts';
+import { compareSessionCreation } from '../../web/src/features/conversation/sessionOrder.ts';
 
 const row = (id: string, created_at: string) => ({ id, created_at });
 
