@@ -1078,3 +1078,124 @@ func TestEc2PreprovisionStandbyAccountMismatchPausesUntouched(t *testing.T) {
 		t.Fatalf("standby record modified on account mismatch: %+v ok=%v err=%v", recAfter, ok, err)
 	}
 }
+
+func TestEc2PreprovisionDeferredStandbyHandoffReclaimAdvancesPlacement(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	f := newImdsRound2Fixture(t)
+	oldOp := f.newOp
+	old, found, err := controller.LoadEc2Record(f.root, oldOp)
+	if err != nil || !found {
+		t.Fatal(err)
+	}
+	oldID := "i-old"
+	old.InstanceID = &oldID
+	old.Region = "us-east-1"
+	old.InstanceTerminated = true
+	old.ReplacementTombstone = true
+	old.LaunchSpec.Zones = []string{"us-east-1a", "us-east-1b"}
+	old.LaunchSpec.InstanceTypes = []string{"c7i.large"}
+	if err := old.Save(f.root); err != nil {
+		t.Fatal(err)
+	}
+	standbyOp := "1234567890abcdef1234567890abcdef"
+	job := "rep-def-handoff:0"
+	attempt, err := controller.Ec2PrepareInertAttemptLocked(f.root, standbyOp, "spot", "us-east-1", old.Account, nil, job, old.LaunchSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	standbyID := "i-new-1"
+	attempt.InstanceID = &standbyID
+	attempt.State = controller.Ec2RecordStateActive
+	attempt.LaunchAcknowledged = true
+	if err := attempt.Save(f.root); err != nil {
+		t.Fatal(err)
+	}
+	stamp := time.Now().UTC().Format(time.RFC3339Nano)
+	deferred := core.Ec2AttemptDispositionEipDeferred
+	row := core.Ec2HostReplacementRecord{
+		TargetName:                "spot",
+		ReplacementID:             "rep-def-handoff",
+		OldOperation:              oldOp,
+		OldInstanceID:             oldID,
+		Region:                    "us-east-1",
+		Account:                   old.Account,
+		Phase:                     core.Ec2ReplacementPhaseProvisioning,
+		StartedAt:                 stamp,
+		UpdatedAt:                 stamp,
+		CurrentAttemptIndex:       0,
+		CurrentAttemptOperation:   &standbyOp,
+		CurrentAttemptDisposition: &deferred,
+		Placements: []core.Ec2PlacementAttempt{
+			{Zone: "us-east-1a", InstanceType: "c7i.large"},
+			{Zone: "us-east-1b", InstanceType: "c7i.large"},
+		},
+	}
+	if _, ok, err := store.ClaimEc2HostReplacement(row); err != nil || !ok {
+		t.Fatalf("claim: %v %v", ok, err)
+	}
+	fake := &ec2FiveEIPExecutor{oldOp: oldOp, running: false, reclaimed: false, allocated: 4}
+	ec2ReplacementAWSFixture(t, fake)
+	r := testRuntimeStateFollowingStore(t)
+	var cleanups, launches atomic.Int32
+	firstCtx, cancelFirst := context.WithCancel(t.Context())
+	defer cancelFirst()
+	pd := ec2ProvisionDeps{
+		recordsRoot: f.root,
+		configPath:  core.ConfigPath(),
+		cloudFactory: func(ctx context.Context, row core.Ec2HostReplacementRecord) *controller.Ec2Cloud {
+			return controller.NewEc2Cloud(&row.Region, row.AwsProfile, fake)
+		},
+		executorFactory: func(context.Context) core.CommandExecutor { return fake },
+		cleanupLocked: func(_ context.Context, root, _ string, _ *controller.Ec2Cloud, rec *controller.Ec2Record, retain bool) error {
+			cleanups.Add(1)
+			rec.State = controller.Ec2RecordStateCleanedUp
+			rec.InstanceTerminated = true
+			rec.ReplacementTombstone = retain
+			return rec.Save(root)
+		},
+		provisionLocked: func(ctx context.Context, root string, _ *controller.Ec2Cloud, _ core.CommandExecutor, opts controller.Ec2ProvisionPlacementOptions) (controller.Ec2Record, error) {
+			if opts.OperationID == standbyOp {
+				cancelFirst()
+				return controller.Ec2Record{}, context.Canceled
+			}
+			if opts.Zone != "us-east-1b" {
+				return controller.Ec2Record{}, fmt.Errorf("expected second placement us-east-1b, got %s", opts.Zone)
+			}
+			rec, ok, err := controller.LoadEc2Record(root, opts.OperationID)
+			if err != nil || !ok {
+				return controller.Ec2Record{}, fmt.Errorf("missing attempt: %v", err)
+			}
+			id := fmt.Sprintf("i-fresh-%d", launches.Add(1))
+			platform := "linux/amd64"
+			rec.InstanceID = &id
+			rec.State = controller.Ec2RecordStateActive
+			rec.LaunchAcknowledged = true
+			rec.Platform = &platform
+			rec.HostReady = true
+			return *rec, rec.Save(root)
+		},
+	}
+	// First run starts completing EIP on the running deferred standby, then is
+	// interrupted by handoff/cancellation. Disposition must stay EipDeferred.
+	if _, cont, err := runEc2ReplacementProvisionPhase(firstCtx, r, row, pd); err != nil || cont {
+		t.Fatalf("expected cancelled return on handoff, got cont=%v err=%v", cont, err)
+	}
+	saved, err := store.LoadEc2HostReplacement("spot")
+	if err != nil || saved == nil || saved.CurrentAttemptDisposition == nil || *saved.CurrentAttemptDisposition != core.Ec2AttemptDispositionEipDeferred {
+		t.Fatalf("expected EipDeferred preserved across handoff, got %+v err=%v", saved, err)
+	}
+	// Standby is reclaimed before the restarted runner resumes; it must advance
+	// to placement 2 instead of failing post-launch on the dead instance.
+	fake.mu.Lock()
+	fake.reclaimed = true
+	fake.mu.Unlock()
+	next, cont, err := runEc2ReplacementProvisionPhase(t.Context(), r, *saved, pd)
+	if err != nil || !cont || next.Phase != core.Ec2ReplacementPhaseSwappingTarget {
+		t.Fatalf("expected SwappingTarget after deferred handoff reclaim, got phase=%s cont=%v err=%v", next.Phase, cont, err)
+	}
+	if cleanups.Load() != 1 || launches.Load() != 1 || next.CurrentAttemptIndex != 1 {
+		t.Fatalf("unexpected counts: cleanups=%d launches=%d index=%d", cleanups.Load(), launches.Load(), next.CurrentAttemptIndex)
+	}
+}

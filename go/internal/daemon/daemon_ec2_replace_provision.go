@@ -445,7 +445,7 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 			lock.Drop()
 			return pause(op)
 		}
-		if attemptDecision.Effect == core.Ec2ProvisionMarkLaunching || deferred {
+		if attemptDecision.Effect == core.Ec2ProvisionMarkLaunching {
 			lock.Drop()
 			next, changed, e := cas(func(next *core.Ec2HostReplacementRecord) {
 				launching := core.Ec2AttemptLaunching
