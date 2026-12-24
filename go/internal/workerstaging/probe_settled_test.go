@@ -3,7 +3,6 @@
 package workerstaging
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -123,27 +122,44 @@ func TestProbingAWorkerThatExitsDuringTheProbeReadsItsLastRecords(t *testing.T) 
 			finalExit: exit("b"), finalStartup: startup("b", lastStep),
 			launch: "a", step: lastStep, exitLaunch: "a",
 		},
+		"launches without an ID": {
+			startup: startup("", "durable-relay"), exit: "null",
+			finalExit: exit(""), finalStartup: startup("", lastStep),
+			step: "durable-relay",
+		},
+		"a record is torn": {
+			startup: startup("a", lastStep), exit: exit("a"),
+			finalExit: `{"reason":`, finalStartup: startup("a", lastStep),
+			launch: "a", step: lastStep, exitLaunch: "a",
+		},
 		// An unanswered holder question does not say that the lock is free, so
 		// nothing makes the second read final.
+		"the holder question failed": {
+			startup: startup("a", "durable-relay"), exit: "null", holder: `,"holder_error":"denied"`,
+			finalExit: exit("a"), finalStartup: startup("a", lastStep),
+			launch: "a", step: "durable-relay",
+		},
 		"the holder is unknown": {
-			startup: startup("a", "durable-relay"), exit: "null", holder: `"holder":"unknown","holder_error":"denied",`,
+			startup: startup("a", "durable-relay"), exit: "null", holder: `,"holder":"unknown","holder_error":"denied"`,
 			finalExit: exit("a"), finalStartup: startup("a", lastStep),
 			launch: "a", step: "durable-relay",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			var probe WorkerProbe
-			if err := json.Unmarshal(fmt.Appendf(nil, `{"startup":%s,"exit":%s,"pids":[],%s"final":{"exit":%s,"startup":%s}}`,
-				test.startup, test.exit, test.holder, test.finalExit, test.finalStartup), &probe); err != nil {
+			probe, err := parseWorkerProbe(&core.CommandOutput{Stdout: fmt.Appendf(nil, `{"startup":%s,"exit":%s,"pids":[]%s}
+{"exit":%s,"startup":%s}`, test.startup, test.exit, test.holder, test.finalExit, test.finalStartup)})
+			if err != nil {
 				t.Fatal(err)
 			}
-			requireProbeRecords(t, &probe, test.launch, test.step, test.exitLaunch)
+			requireProbeRecords(t, probe, test.launch, test.step, test.exitLaunch)
 		})
 	}
 }
 
-// A launch that claims the root removes the records of the one before it. A
-// fake cat removes them between the script's check and its read.
+// A launch that claims the root removes the records of the one before it and
+// writes its own. A fake cat does that between the script's check and its
+// read. The probe must still succeed, which needs the script to exit 0, and
+// report what it read before.
 func TestProbingAWorkerWhoseRecordsAreRemovedDuringTheProbe(t *testing.T) {
 	const session = "0123456789abcdef0123456789abcdef"
 	realCat, err := exec.LookPath("cat")
@@ -151,11 +167,11 @@ func TestProbingAWorkerWhoseRecordsAreRemovedDuringTheProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, test := range map[string]struct {
-		cat     string // runs for each read after the holder answered
-		failure string
+		cat string // runs for each read after the holder answered
 	}{
 		"removed":    {cat: "rm \"$1\"\n"},
-		"unreadable": {cat: "echo 'record is unreadable' >&2; exit 1\n", failure: "record is unreadable"},
+		"recreated":  {cat: "echo '{\"launch_id\":\"b\",\"step\":\"start\"}' > \"$1\"; exit 1\n"},
+		"unreadable": {cat: "exit 1\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			directory := t.TempDir()
@@ -175,10 +191,6 @@ func TestProbingAWorkerWhoseRecordsAreRemovedDuringTheProbe(t *testing.T) {
 			probe, err := ProbeWorker(core.ProcessExecutor{}, &locator, session, root)
 			if _, statErr := os.Stat(filepath.Join(directory, "answered")); statErr != nil {
 				t.Fatal(statErr)
-			}
-			if test.failure != "" {
-				requireErrorContains(t, err, test.failure)
-				return
 			}
 			if err != nil {
 				t.Fatal(err)
