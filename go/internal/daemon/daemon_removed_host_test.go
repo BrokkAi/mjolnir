@@ -28,7 +28,8 @@ func goneHostSession(t *testing.T, id string, state core.SessionState) core.Sess
 	session := runtimeTestSession(id, core.DefaultWorkspaceID, state)
 	session.TargetTemplateID = "gone"
 	session.MachineID = &machine
-	session.Target = core.TargetLocatorSshPodman{Host: "gone.invalid", ContainerID: "container-" + id, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	session.Target = core.TargetLocatorSshPodman{Host: "gone.invalid", ContainerID: strings.Repeat("c", 64), WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	session.TargetRuntime = &core.TargetRuntimeSettings{Kind: "ssh-podman", Connection: core.TargetConnectionSsh{SSH: core.SshConnection{Host: "gone.invalid"}}, ExecutionPolicy: core.ExecutionPolicyUnconstrained}
 	return session
 }
 
@@ -83,13 +84,13 @@ func TestRemovedHostEndsFailedStartsThatAnOfflineHostKeepsRetrying(t *testing.T)
 	}
 	logs := startupRetryLogs(t)
 	writeGoneHostConfig(t, goneHostConfig)
-	parent := runtimeTestSession("parent", core.DefaultWorkspaceID, core.SessionStateRunning)
+	parent := runtimeTestSession("parent-session", core.DefaultWorkspaceID, core.SessionStateRunning)
 	resumeSaveSession(t, &parent)
 	model := "requested-model"
 	const failure = "the worker did not become ready"
 	commands := map[string]string{}
 	for id, sessionState := range map[string]core.SessionState{
-		"told": core.SessionStateError, "untold": core.SessionStateError, "starting": core.SessionStateStartupCleanup,
+		"told-child": core.SessionStateError, "untold-child": core.SessionStateError, "starting-child": core.SessionStateStartupCleanup,
 	} {
 		child := goneHostSession(t, id, core.SessionStateRunning)
 		relation := runtimeTestSubagent(id, parent.ID)
@@ -104,9 +105,9 @@ func TestRemovedHostEndsFailedStartsThatAnOfflineHostKeepsRetrying(t *testing.T)
 		resumeMust(t, store.SaveLifecycleSession(&child))
 	}
 	// Top-level sessions have no parent. One can still be resumed as it is.
-	launch := goneHostSession(t, "launch", core.SessionStateStartupCleanup)
+	launch := goneHostSession(t, "launch-session", core.SessionStateStartupCleanup)
 	resumeSaveSession(t, &launch)
-	lead := goneHostSession(t, "lead", core.SessionStateError)
+	lead := goneHostSession(t, "lead-session", core.SessionStateError)
 	lead.SetLastFailure("", failure)
 	resumeSaveSession(t, &lead)
 
@@ -129,9 +130,9 @@ func TestRemovedHostEndsFailedStartsThatAnOfflineHostKeepsRetrying(t *testing.T)
 		}
 		return counts
 	}
-	_, err := backend.reconcileExamined(t.Context(), parent.ID, []string{"told"})
+	_, err := backend.reconcileExamined(t.Context(), parent.ID, []string{"told-child"})
 	resumeMust(t, err)
-	if got := finishes(); got["told"] != 1 || len(got) != 1 {
+	if got := finishes(); got["told-child"] != 1 || len(got) != 1 {
 		t.Fatalf("finishes before the host was removed = %v", got)
 	}
 
@@ -143,13 +144,13 @@ func TestRemovedHostEndsFailedStartsThatAnOfflineHostKeepsRetrying(t *testing.T)
 		state.resumeStartupCleanups(t.Context(), t.Context(), true)
 		startupTestWaitUntil(t, 60*time.Second, "the startup cleanups to end", func() bool {
 			return withOwner(state, func(owner *runtimeStateOwner) bool {
-				return owner.lifecycle["starting"] == nil && owner.lifecycle["launch"] == nil
+				return owner.lifecycle["starting-child"] == nil && owner.lifecycle["launch-session"] == nil
 			})
 		})
 	}
 	cleanupPass()
 	cleanupPass()
-	for _, id := range []string{"told", "untold"} {
+	for _, id := range []string{"told-child", "untold-child"} {
 		startupTestWaitUntil(t, 60*time.Second, "the stop of "+id+" to be retried", func() bool {
 			return startupLogLines(logs, "DEBUG", "command_id="+commands[id]+" ") >= 2*int(startupStepAttempts)
 		})
@@ -159,7 +160,7 @@ func TestRemovedHostEndsFailedStartsThatAnOfflineHostKeepsRetrying(t *testing.T)
 			}
 		}
 	}
-	for _, id := range []string{"starting", "launch"} {
+	for _, id := range []string{"starting-child", "launch-session"} {
 		pending := 0
 		for line := range strings.Lines(logs.String()) {
 			if strings.Contains(line, "level=WARN") && strings.Contains(line, "startup cleanup remains pending") && strings.Contains(line, "session_id="+id+" ") {
@@ -177,8 +178,8 @@ func TestRemovedHostEndsFailedStartsThatAnOfflineHostKeepsRetrying(t *testing.T)
 		t.Fatalf("an offline host was taken for a removed one: %v", got)
 	}
 	for id, want := range map[string]core.SessionState{
-		"told": core.SessionStateError, "untold": core.SessionStateError, "lead": core.SessionStateError,
-		"starting": core.SessionStateStartupCleanup, "launch": core.SessionStateStartupCleanup,
+		"told-child": core.SessionStateError, "untold-child": core.SessionStateError, "lead-session": core.SessionStateError,
+		"starting-child": core.SessionStateStartupCleanup, "launch-session": core.SessionStateStartupCleanup,
 	} {
 		if got := resumeDurableRecord(t, id).State; got != want {
 			t.Errorf("%s = %s on an offline host, want %s", id, got, want)
@@ -195,19 +196,19 @@ func TestRemovedHostEndsFailedStartsThatAnOfflineHostKeepsRetrying(t *testing.T)
 			resumeMust(t, result.Err)
 		}
 		clear(inflight)
-		return len(state.removedHostObservations()) == 0 && resumeDurableRecord(t, "told").State == core.SessionStateLost &&
-			resumeDurableRecord(t, "untold").State == core.SessionStateLost
+		return len(state.removedHostObservations()) == 0 && resumeDurableRecord(t, "told-child").State == core.SessionStateLost &&
+			resumeDurableRecord(t, "untold-child").State == core.SessionStateLost
 	})
-	for _, id := range []string{"told", "untold", "starting", "launch"} {
+	for _, id := range []string{"told-child", "untold-child", "starting-child", "launch-session"} {
 		saved := resumeDurableRecord(t, id)
 		if saved.State != core.SessionStateLost || saved.Target == nil || saved.FailureKind() != core.SessionFailureHostRemoved {
 			t.Errorf("%s on a removed host = %+v", id, saved)
 		}
-		if id != "launch" && !strings.HasPrefix(*saved.LastError, failure) {
+		if id != "launch-session" && !strings.HasPrefix(*saved.LastError, failure) {
 			t.Errorf("%s lost the cause of its failure: %q", id, *saved.LastError)
 		}
 	}
-	if saved := resumeDurableRecord(t, "lead"); saved.State != core.SessionStateError || *saved.LastError != failure {
+	if saved := resumeDurableRecord(t, "lead-session"); saved.State != core.SessionStateError || *saved.LastError != failure {
 		t.Errorf("the top-level failure was rewritten: %+v", saved)
 	}
 	startupTestWaitUntil(t, 60*time.Second, "every startup queue to end", func() bool {
@@ -219,9 +220,9 @@ func TestRemovedHostEndsFailedStartsThatAnOfflineHostKeepsRetrying(t *testing.T)
 		return true
 	})
 	startupTestCancelAndJoin(t, state)
-	_, err = backend.reconcileExamined(t.Context(), parent.ID, []string{"told", "untold", "starting"})
+	_, err = backend.reconcileExamined(t.Context(), parent.ID, []string{"told-child", "untold-child", "starting-child"})
 	resumeMust(t, err)
-	if got := finishes(); got["told"] != 1 || got["untold"] != 1 || got["starting"] != 1 {
+	if got := finishes(); got["told-child"] != 1 || got["untold-child"] != 1 || got["starting-child"] != 1 {
 		t.Errorf("finishes told to the parent = %v, want one for each child", got)
 	}
 }
