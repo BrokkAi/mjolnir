@@ -1621,6 +1621,7 @@
     "Could not confirm whether the prompt was queued: %s; checking its status.": "Não foi possível confirmar se o prompt entrou na fila: %s; verificando o status dele.",
     "Could not continue container storage cleanup: %s": "Não foi possível continuar a limpeza do armazenamento do contêiner: %s",
     "Could not create project: %s": "Não foi possível criar o projeto: %s",
+    "Could not delete %s: %v. Mjolnir will try again when the daemon restarts.": "Não foi possível excluir %s: %v. O Mjolnir tentará novamente quando o daemon reiniciar.",
     "Could not determine the Git version from %s; Git %s or newer is required.": "Não foi possível determinar a versão do Git a partir de %s; é necessário o Git %s ou mais recente.",
     "Could not discover a project in %s for target %s: %v. Supply a bundle_id, or use a bare target to open the directory.": "Não foi possível descobrir um projeto em %s para o destino %s: %v. Informe um bundle_id ou use um destino bare para abrir o diretório.",
     "Could not dismiss notification for %s: %s": "Não foi possível dispensar a notificação de %s: %s",

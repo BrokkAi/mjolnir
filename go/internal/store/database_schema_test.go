@@ -5941,3 +5941,15 @@ func TestToolDetailMigrationTracksOlderWritersAndResumesWithoutRewritingBodies(t
 	dtExec(t, c, "DELETE FROM materialized_sessions WHERE session_id='history'")
 	dtEqual(t, pending(), 0)
 }
+
+func TestPendingTreeRemovalsForwardMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	db := schemaTestWriter(t, path)
+	schemaTestExec(t, db, "DROP TABLE pending_tree_removals")
+	schemaTestMust(t, db.Close())
+	stampSchemaVersion(t, path, pendingTreeRemovalsRevision-1)
+	db = schemaTestWriter(t, path)
+	defer db.Close()
+	schemaTestExpectState(t, schemaTestState(t, db), schemaVersion, minimumCompatibleVersion)
+	schemaTestExec(t, db, "INSERT INTO pending_tree_removals(path,recorded_at) VALUES ('retired',1)")
+}

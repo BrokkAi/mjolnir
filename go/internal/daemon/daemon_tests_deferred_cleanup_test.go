@@ -19,7 +19,9 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -131,4 +133,140 @@ func TestDeferredCleanupYieldsHandoffReapsRemovalAndRetriesOnStartup(t *testing.
 	if _, err := os.Stat(filepath.Join(root, "volume")); err != nil {
 		t.Fatalf("the retained workspace volume is gone: %v", err)
 	}
+}
+
+// Keep the repository in the parent test's directory across both daemon processes.
+type cleanupRepository string
+
+func (r cleanupRepository) TempDir() string { return string(r) }
+
+func TestRetiredCloneRemovalSurvivesHandoff(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	root, phase, child := resumeDeferredCleanupTest(t, "handoff", "recovery")
+	if !child {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx, cancel := context.WithTimeout(t.Context(), deferredCleanupTestTimeout)
+	defer cancel()
+	id := resumeDeferredCleanupSession
+	repo := filepath.Join(root, "repository")
+	clone := filepath.Join(repo, ".mj", "clones", id)
+	sentinel := filepath.Join(clone, "replacement")
+	if phase == "recovery" {
+		state := testRuntimeStateLoadingTheStore(t)
+		paths, err := store.ListPendingTreeRemovals()
+		resumeMust(t, err)
+		if len(paths) != 1 {
+			t.Fatalf("pending removals = %v", paths)
+		}
+		resumeMust(t, state.runTreeRemovals(ctx, paths, func(ctx context.Context, path string) error {
+			defer cancel()
+			return removeRetiredTree(ctx, path)
+		}))
+		if _, err := os.Lstat(paths[0]); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("retired tree survived: %v", err)
+		}
+		paths, err = store.ListPendingTreeRemovals()
+		resumeMust(t, err)
+		if len(paths) != 0 {
+			t.Fatalf("pending removals = %v", paths)
+		}
+		_, err = os.Stat(sentinel)
+		resumeMust(t, err)
+		return
+	}
+	resumeMust(t, os.Mkdir(repo, 0700))
+	session := controller.ManagedCloneSession(controller.CommittedRepository(cleanupRepository(repo)), id)
+	session.State = core.SessionStateClosing
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(root, id)}
+	archive := controller.WriteCheckpointGateArchive(root, id, 7)
+	session.Checkpoint = &archive
+	loaded := controller.Controller{Config: core.DefaultConfig(), State: core.NewStateState()}
+	loaded.Config.Targets[session.TargetTemplateID] = core.TargetTemplateLocalBare{}
+	loaded.State.Sessions.Insert(id, session)
+	resumeMust(t, loaded.Config.Save())
+	controller.PersistControllerFixture(&loaded)
+	resumeMust(t, store.WorkerTestScope(ctx, id, func(ctx context.Context) error {
+		_, err := loaded.DestroyAfterVerifiedCheckpointWith(ctx, id, &archive, core.ProcessExecutor{}, store.SaveLifecycleSession)
+		return err
+	}))
+	state := testRuntimeStateLoadingTheStore(t)
+	shutdown := newCancellationToken(context.Background())
+	started := make(chan string, 1)
+	// A real filesystem walk cannot observe shutdown until it returns.
+	blocked := resultTask(func() error {
+		return state.runTreeRemovals(shutdown, nil, func(_ context.Context, path string) error {
+			started <- path
+			<-ctx.Done()
+			return ctx.Err()
+		})
+	})
+	select {
+	case path := <-started:
+		if !strings.HasPrefix(path, filepath.Join(filepath.Dir(clone), ".removing-"+id+"-")) {
+			t.Fatalf("unexpected removal path %s", path)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	// A stalled tree must not hold up the next one.
+	resumeMust(t, controller.RetiredTrees.Send("next"))
+	select {
+	case path := <-started:
+		if path != "next" {
+			t.Fatalf("unexpected removal path %s", path)
+		}
+	case <-ctx.Done():
+		t.Fatal("the blocked removal held up the next one")
+	}
+	stopped := resumeDurableRecord(t, id)
+	if stopped == nil || stopped.State != core.SessionStateStopped || stopped.Target != nil {
+		t.Fatalf("expected a stopped session without a target: %+v", stopped)
+	}
+	projection, _, err := state.RuntimeProjection()
+	resumeMust(t, err)
+	if !verdictOf(t, &projection, id).Resume.Offered() {
+		t.Fatal("Resume unavailable during deletion")
+	}
+	resumeMust(t, os.Mkdir(clone, 0700))
+	resumeMust(t, os.WriteFile(sentinel, nil, 0600))
+	metadata := testMetadata(netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), 0))
+	_, err = handleAction(ctx, client.DaemonActionPrepareUpgrade{}, &metadata, state, shutdown)
+	resumeMust(t, err)
+	if shutdown.Err() == nil {
+		t.Fatal("handoff blocked by deletion")
+	}
+	cancel()
+	result, err := blocked.Join(t.Context())
+	resumeMust(t, err)
+	resumeMust(t, result.Err)
+}
+
+func TestInterruptedCloneRenameLeavesOriginalAlone(t *testing.T) {
+	root, phase, child := resumeDeferredCleanupTest(t, "record", "recovery")
+	if !child {
+		return
+	}
+	installIsolatedWriter(t)
+	clone := filepath.Join(root, "clone")
+	if phase == "record" {
+		resumeMust(t, os.Mkdir(clone, 0700))
+		path := filepath.Join(root, ".removing-clone-unused")
+		resumeMust(t, store.RecordTreeRemoval(path))
+		return
+	}
+	paths, err := store.ListPendingTreeRemovals()
+	resumeMust(t, err)
+	if len(paths) != 1 {
+		t.Fatalf("pending removals = %v", paths)
+	}
+	resumeMust(t, removeRetiredTree(t.Context(), paths[0]))
+	paths, err = store.ListPendingTreeRemovals()
+	resumeMust(t, err)
+	if len(paths) != 0 {
+		t.Fatalf("pending removals = %v", paths)
+	}
+	_, err = os.Stat(clone)
+	resumeMust(t, err)
 }
