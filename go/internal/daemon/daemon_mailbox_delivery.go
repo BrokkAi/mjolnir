@@ -313,7 +313,7 @@ type mailboxRecipients interface {
 	// ChildParkSnapshot is the recipient's record, whether it is parked or
 	// parking, and whether a close is requested, read together.
 	ChildParkSnapshot(sessionID string) (core.SessionRecord, core.ChildLife, bool, bool)
-	UnparkSubagent(ctx context.Context, sessionID string) error
+	UnparkSession(ctx context.Context, sessionID string) error
 }
 
 type mailboxWakeBackoff struct {
@@ -366,7 +366,7 @@ func (w *mailboxWakeRunner) schedule(sessionID string, state mailboxRecipients) 
 				store.NotifyMailboxDeliveryTargetChanged(sessionID)
 			}
 		}()
-		err := state.UnparkSubagent(w.ctx, sessionID)
+		err := state.UnparkSession(w.ctx, sessionID)
 		if w.ctx.Err() != nil {
 			return
 		}
@@ -1317,7 +1317,7 @@ func deliverMailboxEventWithWakeRunner(ctx context.Context, state mailboxRecipie
 			reason, _ := wakes.schedule(sessionID, state)
 			return sweepOf(mailboxDeliveryPending(reason)), nil
 		}
-		wake = state.UnparkSubagent(ctx, sessionID)
+		wake = state.UnparkSession(ctx, sessionID)
 		refreshed, found := state.SessionRecord(sessionID)
 		if !found {
 			return sweepOf(mailboxDeliveryPending("the daemon has no record of the session")), nil

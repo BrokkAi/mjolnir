@@ -226,6 +226,12 @@ for line in sys.stdin:
 	connection := antigravityDispatchServe(t, relay, newDispatchWakeChannel(),
 		newSharedCredentials(credentialEndpointResult{err: errors.New("no credentials")}), runtime)
 	defer connection.finish(t)
+	// The agent expects nothing more, so only the process can refuse.
+	relay.Write(func(owner *DurableRelay) {
+		next := relayStagedSnapshot(&owner.snapshot)
+		next.RecordParkAnswer("")
+		rtNoErr(owner.commitSnapshot(next))
+	})
 	ordinal, refused := parkAnswer(t, relay, "after-restart", connection.exchange(t, core.RelayRequestEnvelope{
 		RequestID: "after-restart", ProtocolVersion: core.RelayProtocolVersion,
 		Request: core.RelayRequestReserveIdle{CommandID: "after-restart", Park: &core.IdleParkTerms{}},

@@ -5,6 +5,7 @@
 package setup
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -511,7 +512,7 @@ func sessionEnvironmentCheck() (DoctorCheck, bool) {
 	shell, err := harnessinstall.AccountShell()
 	var environment map[string]string
 	if err == nil {
-		environment, err = harnessinstall.Discover()
+		environment, err = harnessinstall.Discover(context.Background())
 	}
 	elapsed := time.Since(started)
 	if err != nil {

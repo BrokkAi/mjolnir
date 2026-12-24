@@ -894,7 +894,7 @@ func (r *mailboxWakeTestRecipient) ChildParkSnapshot(string) (core.SessionRecord
 	defer r.mu.Unlock()
 	return core.SessionRecord{}, r.life, false, true
 }
-func (r *mailboxWakeTestRecipient) UnparkSubagent(ctx context.Context, _ string) error {
+func (r *mailboxWakeTestRecipient) UnparkSession(ctx context.Context, _ string) error {
 	r.mu.Lock()
 	r.calls++
 	gate, started, err := r.gate, r.started, r.err
@@ -994,7 +994,7 @@ func (r *batchWakeRecipients) ChildParkSnapshot(id string) (core.SessionRecord, 
 	}
 	return rec, core.ChildLifeOther, false, true
 }
-func (r *batchWakeRecipients) UnparkSubagent(ctx context.Context, id string) error {
+func (r *batchWakeRecipients) UnparkSession(ctx context.Context, id string) error {
 	r.mu.Lock()
 	r.calls++
 	r.mu.Unlock()
@@ -1120,7 +1120,7 @@ type storedWakeRecipients struct {
 	started []string
 }
 
-func (r *storedWakeRecipients) UnparkSubagent(_ context.Context, id string) error {
+func (r *storedWakeRecipients) UnparkSession(_ context.Context, id string) error {
 	conn, err := store.OpenConnection(store.DatabasePath())
 	if err != nil {
 		return err

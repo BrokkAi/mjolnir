@@ -369,7 +369,7 @@ func subagentWaitingForBackground(runtimeArg *wiretypes.RuntimeProjection, commi
 
 func projectedActivity(view *wiretypes.RuntimeSessionView) core.ActivityState {
 	if view != nil && view.Connected && view.Operational != nil {
-		return view.Operational.Get().ActivityState()
+		return view.Operational.Get().WithoutParkQuestion().ActivityState()
 	}
 	var execution core.MaterializedExecutionState = core.MaterializedExecutionStateIdle{}
 	var lastActivity *int64
@@ -455,10 +455,13 @@ func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, id string, record *core
 	if view != nil && view.Operational != nil {
 		live = view.Operational.Get()
 	}
+	// What the session's row says is about its own work; what an interrupt can
+	// reach is about the worker.
+	seen := live.WithoutParkQuestion()
 	form := hasWaitingForm(view)
 	running := false
 	if live != nil {
-		running = live.HasRunningTurnOrRetry()
+		running = seen.HasRunningTurnOrRetry()
 		if !running {
 			if tail := runtimeArg.Transcripts.GetShared(id); tail != nil && tail.Header.ActiveTurn != nil {
 				running = true
@@ -482,8 +485,8 @@ func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, id string, record *core
 		activeWork = running
 		if !activeWork && live != nil {
 			// Retained turn facts still inform interrupt and work ownership.
-			activity := live.ActivityState()
-			activeWork = live.HasWorkInFlight() || activity.HasWorkInFlight()
+			activity := seen.ActivityState()
+			activeWork = seen.HasWorkInFlight() || activity.HasWorkInFlight()
 		}
 	}
 	canInterrupt := !queueHeld && !form && state.HasLiveWorker()
@@ -515,16 +518,13 @@ func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, id string, record *core
 	}
 	reviewIsWorking := reviewWorking(runtimeArg, id)
 
-	moveRetry := false
-	if moveOp != nil {
-		moveRetry = moveOp.CanRetry(record.LifecycleGenerationPinned)
-	}
+	moveRetry := transition == nil && moveOp != nil && moveOp.CanRetry(record.LifecycleGenerationPinned)
 	neededBackgroundHiddenByInference := false
 	if live != nil {
 		facts := live.Facts()
 		neededBackgroundHiddenByInference = !form && facts.InferredIdleSinceMs != nil && (((facts.BackgroundNeeded == nil || *facts.BackgroundNeeded) && (facts.BackgroundCommands > 0 || facts.ActiveAgentTerminals > 0)) || core.BackgroundCommandMonitorCount(live.BackgroundCommands) > 0)
 	}
-	working := (connectedWorker && live != nil && (live.IsComputing(form) || neededBackgroundHiddenByInference)) || held || launching || reviewIsWorking
+	working := (connectedWorker && live != nil && (seen.IsComputing(form) || neededBackgroundHiddenByInference)) || held || launching || reviewIsWorking
 	stop := wiretypes.SessionOfferHidden
 	if state.IsActive() {
 		stop = operation
@@ -581,12 +581,39 @@ func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, id string, record *core
 	}
 }
 
+// waitingFor belongs to the same display verdict as the idle clock. A change
+// in attention alone (for example closing a decision) can reveal it again.
+func waitingFor(runtime *wiretypes.RuntimeProjection, id string, verdict *wiretypes.SessionVerdict, attention *core.SessionAttention) string {
+	if attention == nil || !verdict.SubtreeIdle || verdict.Working || verdict.Unfinished || verdict.Transition != nil || verdict.MoveQueueHeld {
+		return ""
+	}
+	switch *attention {
+	case core.SessionAttentionIdle, core.SessionAttentionUnread, core.SessionAttentionImportant:
+		// An unread or important reply has a mark of its own beside the reason.
+	default:
+		return ""
+	}
+	if _, waking := runtime.Metadata.WakingSessions[id]; waking {
+		return ""
+	}
+	record := runtime.Records.GetShared(id)
+	view := runtime.Sessions.GetShared(id)
+	if record == nil || record.State != core.SessionStateRunning || view == nil || view.Operational == nil {
+		return ""
+	}
+	if inquiry := view.Operational.Get().ParkInquiry; inquiry != nil && inquiry.State == core.ParkStateWaiting {
+		return core.SanitizeTerminalLine(inquiry.WaitingFor)
+	}
+	return ""
+}
+
 func stampNeedsPerson(runtimeArg *wiretypes.RuntimeProjection, previous *wiretypes.RuntimeProjection) {
 	attention := runtimeArg.Metadata.SessionAttention
 	ids := map[string]struct{}{}
 	stale := func(id string) {
 		verdict := runtimeArg.Verdicts.GetShared(id)
-		if verdict != nil && verdict.NeedsPerson != needsPerson(attention.GetShared(id)) {
+		state := attention.GetShared(id)
+		if verdict != nil && (verdict.NeedsPerson != needsPerson(state) || verdict.WaitingFor != waitingFor(runtimeArg, id, verdict, state)) {
 			ids[id] = struct{}{}
 		}
 	}
@@ -602,6 +629,7 @@ func stampNeedsPerson(runtimeArg *wiretypes.RuntimeProjection, previous *wiretyp
 			panic("existing verdict")
 		}
 		verdict.NeedsPerson = needsPerson(attention.GetShared(id))
+		verdict.WaitingFor = waitingFor(runtimeArg, id, verdict, attention.GetShared(id))
 	}
 }
 
@@ -631,6 +659,10 @@ func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previo
 	addChanged(changedKeys(previous.Subagents.Changes(runtimeArg.Subagents, deepEqualValues[core.SubagentMetadata])))
 	addChanged(changedKeys(previous.NativeAgents.Changes(runtimeArg.NativeAgents, deepEqualValues[core.NativeAgentSummary])))
 	addChanged(changedKeys(previous.Transcripts.Changes(runtimeArg.Transcripts, sessionTailsEqual)))
+	if !maps.Equal(previous.Metadata.WakingSessions, runtimeArg.Metadata.WakingSessions) {
+		maps.Copy(changed, previous.Metadata.WakingSessions)
+		maps.Copy(changed, runtimeArg.Metadata.WakingSessions)
+	}
 	if !slices.EqualFunc(previous.Metadata.Lifecycles, runtimeArg.Metadata.Lifecycles, func(a, b wiretypes.RuntimeLifecycleView) bool {
 		return reflect.DeepEqual(a, b)
 	}) {
@@ -861,6 +893,9 @@ func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previo
 		verdict.InterruptAll = verdict.InterruptCount != 0
 		before := previous.Verdicts.GetShared(id)
 		verdict.NeedsPerson = before != nil && before.NeedsPerson
+		// Attention is projected after work. stampNeedsPerson refreshes the
+		// reason if the row's attention changes in this same publication.
+		verdict.WaitingFor = waitingFor(runtimeArg, id, &verdict, previous.Metadata.SessionAttention.GetShared(id))
 		if before == nil || !before.Equal(verdict) {
 			verdicts.Insert(id, verdict)
 		}

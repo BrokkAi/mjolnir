@@ -104,6 +104,8 @@ func RelayCommandPromptBlocks(command RelayCommand) ([]acpschema.ContentBlock, b
 		return []acpschema.ContentBlock{relayTextBlock(HandbackReminderText(command.Running))}, true
 	case RelayCommandHoldFollowUp:
 		return []acpschema.ContentBlock{relayTextBlock(HoldFollowUpText(command.Kind, command.Running))}, true
+	case RelayCommandParkQuestion:
+		return []acpschema.ContentBlock{relayTextBlock(ParkQuestionText(command.MinIdleMs))}, true
 	case RelayCommandMailboxWake:
 		return []acpschema.ContentBlock{relayTextBlock(RenderMailboxEvents(command.Events))}, true
 	case RelayCommandContinueAuthorizedWork, RelayCommandResumeAfterQuota:
@@ -116,6 +118,11 @@ func RelayCommandPromptBlocks(command RelayCommand) ([]acpschema.ContentBlock, b
 // RelayCommandAcceptsPromptContext reports whether a prompt may receive
 // hidden mailbox and quota context.
 func RelayCommandAcceptsPromptContext(command RelayCommand) bool {
+	// The park question leaves everything that waits for a turn to the next
+	// real one.
+	if _, question := command.(RelayCommandParkQuestion); question {
+		return false
+	}
 	prompt, ok := RelayCommandPromptBlocks(command)
 	if !ok {
 		return false
@@ -160,6 +167,8 @@ func RelayCommandMinimumProtocol(command RelayCommand) uint32 {
 		return 28
 	case RelayCommandHoldFollowUp:
 		return RelayWorkLivenessProtocol
+	case RelayCommandParkQuestion:
+		return RelayIdleParkProtocol
 	case RelayCommandHandbackReminder:
 		if len(command.Running) > 0 {
 			return RelayWorkLivenessProtocol
@@ -224,7 +233,7 @@ func relayPromptAsUnstable(prompt []acpschema.ContentBlock) ([]acpunstable.Conte
 // durable command queue.
 func RelayCommandIsQueueEntry(command RelayCommand) bool {
 	switch command.(type) {
-	case RelayCommandPrompt, RelayCommandHandbackReminder, RelayCommandHoldFollowUp, RelayCommandMailboxWake,
+	case RelayCommandPrompt, RelayCommandHandbackReminder, RelayCommandHoldFollowUp, RelayCommandParkQuestion, RelayCommandMailboxWake,
 		RelayCommandContinueAuthorizedWork, RelayCommandResumeAfterQuota, RelayCommandSetConfig:
 		return true
 	default:
@@ -262,7 +271,7 @@ func RelayCommandNeedsRetryFinish(command RelayCommand) bool {
 
 func RelayCommandIsEffectfulACP(command RelayCommand) bool {
 	switch command.(type) {
-	case RelayCommandClearContext, RelayCommandPrompt, RelayCommandHandbackReminder, RelayCommandHoldFollowUp,
+	case RelayCommandClearContext, RelayCommandPrompt, RelayCommandHandbackReminder, RelayCommandHoldFollowUp, RelayCommandParkQuestion,
 		RelayCommandMailboxWake, RelayCommandContinueAuthorizedWork, RelayCommandResumeAfterQuota,
 		RelayCommandSetConfig, RelayCommandRestoreExecutionMode, RelayCommandGoalControl,
 		RelayCommandSetSessionMode, RelayCommandCancelTurn, RelayCommandSteer, RelayCommandCancelTurnFor,
@@ -287,7 +296,7 @@ func RelayCommandKindOf(command RelayCommand) RelayCommandKind {
 	switch command.(type) {
 	case RelayCommandClearContext:
 		return RelayCommandKindClearContext
-	case RelayCommandPrompt, RelayCommandHandbackReminder, RelayCommandHoldFollowUp, RelayCommandMailboxWake,
+	case RelayCommandPrompt, RelayCommandHandbackReminder, RelayCommandHoldFollowUp, RelayCommandParkQuestion, RelayCommandMailboxWake,
 		RelayCommandContinueAuthorizedWork, RelayCommandResumeAfterQuota:
 		return RelayCommandKindPrompt
 	case RelayCommandRunUserShell:
@@ -809,6 +818,9 @@ func (BackgroundTaskStopTargetUtilMonitor) isBackgroundTaskStopTarget()    {}
 // models it as a turn rather than as idle chatter.
 type HarnessTurn struct {
 	StartedAtMs int64 `json:"started_at_ms"`
+	// ParkQuestion: the turn is the harness's side of a park question that
+	// has only answered so far.
+	ParkQuestion bool `json:"park_question,omitempty"`
 }
 
 type UserShellStatus string
@@ -972,6 +984,9 @@ type RelayOperationalState struct {
 	NotificationsReadThrough uint64            `json:"notifications_read_through"`
 	// Retained for checkpoint export; attention reads OpenRequest.
 	PersonInputThrough uint64 `json:"person_input_through"`
+	// Whether the agent keeps the session from being parked; nil when the
+	// session never had a turn. Meaningful from RelayIdleParkProtocol on.
+	ParkInquiry *ParkInquiry `json:"park_inquiry,omitempty"`
 	// Whether the latest finished turn's work processes are still alive.
 	WorkLiveness *WorkLiveness `json:"work_liveness,omitempty"`
 	// Keys of mailbox events the worker accepted but has not yet handed to the
@@ -1442,8 +1457,10 @@ func (s *RelayOperationalState) IdleFor(context *IdleContext) IdleVerdict {
 	return IdleFor(&facts, &adjusted)
 }
 
-// DashboardIdle combines worker quiescence with the activity interpretation.
+// DashboardIdle combines worker quiescence with the activity interpretation,
+// as the person sees the session.
 func (s *RelayOperationalState) DashboardIdle(harness HarnessKind) DashboardIdleResult {
+	s = s.WithoutParkQuestion()
 	if s == nil || s.HarnessPreparationFailed() || s.CheckpointOnly || s.Execution == RelayExecutionStateClosed || s.Execution == RelayExecutionStateClosing || (s.ACPReady != nil && !*s.ACPReady) {
 		return DashboardIdleResult{State: DashboardIdleUnknown}
 	}
@@ -1892,6 +1909,10 @@ type StoredHarnessTurn struct {
 	StartedAtMs int64 `json:"started_at_ms"`
 	// Ordinal of the harness_turn_started event that opened this turn.
 	FirstOrdinal uint64 `json:"first_ordinal"`
+	// ParkQuestion is the park question this turn is the harness's side of,
+	// while the question has only answered. Codex can settle the turn after
+	// the prompt has ended.
+	ParkQuestion string `json:"park_question,omitempty"`
 }
 
 // UnmarshalJSON refuses unknown fields, as serde's deny_unknown_fields does,
@@ -2210,6 +2231,9 @@ type RelaySnapshot struct {
 	HandbackChecks  HandbackChecks   `json:"handback_checks"`
 	// Survives queue removal and receipt GC, fencing reminders for older turns.
 	LatestPromptAcceptedOrdinal *uint64 `json:"latest_prompt_accepted_ordinal,omitempty"`
+	// ParkInquiry is whether the agent keeps the session from being parked. Absent before
+	// the first turn and from older workers; read CurrentParkInquiry.
+	ParkInquiry *ParkInquiry `json:"park_inquiry,omitempty"`
 	// Sorted and unique (a Rust BTreeSet).
 	AssessmentQuestions []string `json:"assessment_questions"`
 	// Worker-owned form bodies survive acknowledgement-based journal GC.
@@ -2617,7 +2641,7 @@ func (s *RelaySnapshot) OperationalState() RelayOperationalState {
 	}
 	var harnessTurn *HarnessTurn
 	if s.HarnessTurn != nil {
-		harnessTurn = &HarnessTurn{StartedAtMs: s.HarnessTurn.StartedAtMs}
+		harnessTurn = &HarnessTurn{StartedAtMs: s.HarnessTurn.StartedAtMs, ParkQuestion: s.HarnessTurn.ParkQuestion != ""}
 	}
 	var openRequest *OpenRequest
 	if request := s.OpenRequest(); request != nil {
@@ -2649,6 +2673,7 @@ func (s *RelaySnapshot) OperationalState() RelayOperationalState {
 		NotificationsReadThrough:      s.NotificationsReadThrough,
 		PersonInputThrough:            s.PersonInputThrough,
 		WorkLiveness:                  s.WorkLiveness,
+		ParkInquiry:                   s.CurrentParkInquiry(),
 		UndeliveredMailboxEventKeys:   undelivered,
 		HasPinnedFinishedKeys:         s.HasPinnedFinishedKeys(),
 		AssessmentContext:             s.AssessmentContext,
@@ -2914,6 +2939,23 @@ func (RelayCommandHoldFollowUp) isRelayCommand() {}
 func (v RelayCommandHoldFollowUp) MarshalJSON() ([]byte, error) {
 	type plain RelayCommandHoldFollowUp
 	return relayAdjacentJSON("type", "data", "hold_follow_up", plain(v))
+}
+
+// RelayCommandParkQuestion tells the agent that its idle session is about to be
+// parked, and asks what it waits for. The worker accepts it only when nothing
+// but the agent's answer is missing.
+type RelayCommandParkQuestion struct {
+	// MinIdleMs is how long the session must have been idle, as in
+	// IdleParkTerms.
+	MinIdleMs uint64 `json:"min_idle_ms"`
+}
+
+func (RelayCommandParkQuestion) isRelayCommand() {}
+
+// MarshalJSON writes the serde-tagged form of RelayCommandParkQuestion.
+func (v RelayCommandParkQuestion) MarshalJSON() ([]byte, error) {
+	type plain RelayCommandParkQuestion
+	return relayAdjacentJSON("type", "data", "park_question", plain(v))
 }
 
 // Add one event to the durable mailbox. Pending keys and recently
@@ -3301,6 +3343,7 @@ var relayCommandVariants = map[string]func(json.RawMessage) (RelayCommand, error
 	"set_subagent_wait":        relayVariant[RelayCommandSetSubagentWait, RelayCommand](true),
 	"handback_reminder":        relayVariant[RelayCommandHandbackReminder, RelayCommand](true),
 	"hold_follow_up":           relayVariant[RelayCommandHoldFollowUp, RelayCommand](true),
+	"park_question":            relayVariant[RelayCommandParkQuestion, RelayCommand](true),
 	"deliver_mailbox_event":    relayVariant[RelayCommandDeliverMailboxEvent, RelayCommand](true),
 	"mailbox_wake":             relayVariant[RelayCommandMailboxWake, RelayCommand](true),
 	"continue_authorized_work": relayVariant[RelayCommandContinueAuthorizedWork, RelayCommand](true),
@@ -3619,8 +3662,15 @@ func (v RelayObservationSessionModesConfigured) MarshalJSON() ([]byte, error) {
 type RelayObservationSessionUpdate struct {
 	// RatingItem records the transcript item this update extends or closes.
 	// Empty for workers without a classifier and for unrelated events.
-	RatingItem string                  `json:"rating_item,omitempty"`
-	Update     acpschema.SessionUpdate `json:"update"`
+	RatingItem string `json:"rating_item,omitempty"`
+	// Quiet marks an update from a park question's turn that has only answered
+	// so far. Agent text in it is not a reply: it changes no reply, rating or
+	// unread state.
+	Quiet bool `json:"quiet,omitempty"`
+	// ParkWork is set on the tool call with which the park question's turn
+	// became an ordinary turn.
+	ParkWork *ParkWork               `json:"park_work,omitempty"`
+	Update   acpschema.SessionUpdate `json:"update"`
 }
 
 func (RelayObservationSessionUpdate) isRelayObservation() {}
@@ -4175,6 +4225,9 @@ type RelayCommandOutcomePrompt struct {
 	// the facts and the outcome are one record and replay carries them.
 	// Absent for a session that is not a sub-agent and from older workers.
 	WorkFacts *WorkFacts `json:"work_facts,omitempty"`
+	// Quiet marks the end of a park question whose turn did nothing but
+	// answer. Nothing about the session's latest turn changes.
+	Quiet bool `json:"quiet,omitempty"`
 }
 
 func (RelayCommandOutcomePrompt) isRelayCommandOutcome() {}

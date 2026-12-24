@@ -1,0 +1,634 @@
+package controller
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	acpschema "github.com/BrokkAi/acp-go/schema"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
+)
+
+// wakingTopLevelController supplies the same real store and relay as the
+// child wake fixtures, but has no subagent row and owns its container. The
+// stand-in relay is idle, as the worker of a parked session was.
+func wakingTopLevelController(t *testing.T, root string) Controller {
+	t.Helper()
+	session := store.CheckpointTestSession(core.LatchRelaySession)
+	session.State = core.SessionStateParked
+	session.NoProjectMemory = true
+	session.ProjectDirectory = &root
+	session.TargetTemplateID = "local-bare"
+	switch currentParkPlacement(t) {
+	case parkOnLocalBare:
+		session.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(root, session.ID)}
+	case parkInContainer:
+		id, err := core.ResourceName(session.ID)
+		requireNoError(t, err)
+		session.TargetTemplateID = parkContainerTemplateID
+		session.Target = core.TargetLocatorLocalDocker{ContainerID: id}
+	}
+	requireNoError(t, store.SaveSession(&session))
+	relay := LatchRelayTarget(root, nil, ReleaseSupportSupported, false)
+	controller := loadedParkController(t)
+	controller.Config = ResumeCompatibilityConfig()
+	if currentParkPlacement(t) == parkInContainer {
+		installParkContainerRelay(t, relay.Spec.Env)
+		controller.Config.Targets[parkContainerTemplateID] = parkContainerTemplate()
+	} else {
+		workerRoot := filepath.Join(root, session.ID)
+		requireNoError(t, os.MkdirAll(workerRoot, 0700))
+		var script strings.Builder
+		script.WriteString("#!/bin/sh\n")
+		for _, key := range slices.Sorted(maps.Keys(relay.Spec.Env)) {
+			fmt.Fprintf(&script, "export %s=%s\n", key, core.PosixQuote(relay.Spec.Env[key]))
+		}
+		fmt.Fprintf(&script, "exec %s\n", core.JoinRemoteCommand(append([]string{relay.Spec.Program}, relay.Spec.Args...)))
+		core.InstallScriptOnlyFake(workerRoot, "hel", script.String())
+	}
+	home := filepath.Join(root, "profile")
+	requireNoError(t, os.MkdirAll(home, 0700))
+	controller.Config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, home)
+	return controller
+}
+
+type topLevelWakeTarget struct {
+	*wakeTarget
+	started     bool
+	failCapture bool
+}
+
+func (w *topLevelWakeTarget) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	switch command.Purpose {
+	case "inspect local Git checkout":
+		w.recordPurpose(command.Purpose)
+		return core.ProcessExecutor{}.Execute(command)
+	case "resolve checkout top level for session keep directory":
+		w.recordPurpose(command.Purpose)
+		return core.CommandOutput{Stdout: []byte("\n/source\n")}, nil
+	case "start detached Mjolnir worker":
+		if w.failCapture {
+			return core.CommandOutput{}, fmt.Errorf("injected parked capture start failure")
+		}
+	case "check for Mjolnir Docker session container":
+		w.recordPurpose(command.Purpose)
+		return core.CommandOutput{}, nil
+	case "inspect Mjolnir Docker session container":
+		w.recordPurpose(command.Purpose)
+		status := "exited"
+		if w.started {
+			status = "running"
+		}
+		data, err := json.Marshal([]any{map[string]any{"Config": map[string]any{"Labels": map[string]string{core.ManagedLabel: "true", core.SessionLabel: core.LatchRelaySession}}, "State": map[string]string{"Status": status}}})
+		return core.CommandOutput{Stdout: data}, err
+	case "start stopped Mjolnir Docker session container":
+		w.recordPurpose(command.Purpose)
+		w.started = true
+		return core.CommandOutput{}, nil
+	}
+	return w.wakeTarget.Execute(command)
+}
+
+func TestUnparkTopLevelStartsRetainedTargetAndPreservesNotice(t *testing.T) {
+	if !subagentParkInChild(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	root := t.TempDir()
+	controller := wakingTopLevelController(t, root)
+	executor := &topLevelWakeTarget{wakeTarget: newWakeTarget(t)}
+	_, workerRoot, err := controller.workerPlacement(context.Background(), core.LatchRelaySession)
+	requireNoError(t, err)
+	if executor.container != nil {
+		workerRoot = executor.container.path(workerRoot)
+	}
+	requireNoError(t, os.MkdirAll(workerRoot, 0700))
+	notice := filepath.Join(workerRoot, core.DaemonReturnNoticeFile)
+	requireNoError(t, os.WriteFile(notice, []byte("notice"), 0600))
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	admission := store.SessionAdmission(core.LatchRelaySession)
+	requireNoError(t, controller.UnparkSession(ctx, &admission, core.LatchRelaySession, nil, executor, nil))
+	record, err := store.ReadDurableSessionRecord(core.LatchRelaySession)
+	requireNoError(t, err)
+	if record.State != core.SessionStateRunning {
+		t.Fatalf("state = %v", record.State)
+	}
+	if _, err := os.Stat(notice); err != nil {
+		t.Fatalf("return notice removed: %v", err)
+	}
+	if executor.container != nil {
+		purposes := executor.recordedPurposes()
+		start := slices.Index(purposes, "start stopped Mjolnir Docker session container")
+		launch := slices.Index(purposes, "start detached Mjolnir worker")
+		if start < 0 || launch <= start {
+			t.Fatalf("target not started before worker: %v", purposes)
+		}
+	}
+}
+
+// Without its container a parked session cannot start. It must not stay
+// parked, where every message would fail and nothing offers its recovery copy.
+func TestWakeOfATopLevelSessionWhoseContainerIsGoneOffersItsRecoveryCopy(t *testing.T) {
+	if !subagentParkInChild(t) {
+		return
+	}
+	if currentParkPlacement(t) != parkInContainer {
+		t.Skip("a bare target has no container to lose")
+	}
+	installIsolatedWriter(t)
+	controller := wakingTopLevelController(t, t.TempDir())
+	parked := *controller.State.Sessions.Index(core.LatchRelaySession)
+	admission := store.SessionAdmission(core.LatchRelaySession)
+	for _, test := range []struct {
+		checkpoint *core.CheckpointMetadata
+		state      core.SessionState
+		advice     string
+	}{
+		{nil, core.SessionStateLost, "Start a new session"},
+		{&core.CheckpointMetadata{ArchivePath: "/archive", CreatedAt: parked.CreatedAt}, core.SessionStateError, "Resume the session"},
+	} {
+		record := parked
+		record.Checkpoint = test.checkpoint
+		requireNoError(t, store.SaveSession(&record))
+		controller.State.Sessions.Insert(record.ID, record)
+		executor := newWakeTarget(t)
+		executor.container.owner = record.ID
+		executor.container.setStatus("missing")
+		err := controller.UnparkSession(context.Background(), &admission, record.ID, nil, executor, nil)
+		if err == nil || !strings.Contains(err.Error(), test.advice) {
+			t.Fatalf("wake: %v, want advice %q", err, test.advice)
+		}
+		stored, err := store.ReadDurableSessionRecord(record.ID)
+		requireNoError(t, err)
+		if stored.State != test.state || stored.LastError == nil {
+			t.Fatalf("the session is %s with failure %v, want %s", stored.State, stored.LastError, test.state)
+		}
+	}
+}
+
+func TestUnparkTopLevelFailureRollsBackWithoutChildRecord(t *testing.T) {
+	if !subagentParkInChild(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	root := t.TempDir()
+	controller := wakingTopLevelController(t, root)
+	executor := &topLevelWakeTarget{wakeTarget: newWakeTarget(t)}
+	executor.deadBeforeStart.Store(true)
+	_, workerRoot, err := controller.workerPlacement(context.Background(), core.LatchRelaySession)
+	requireNoError(t, err)
+	if executor.container != nil {
+		workerRoot = executor.container.path(workerRoot)
+	}
+	requireNoError(t, os.MkdirAll(workerRoot, 0700))
+	executor.failedBootJournal = &failedBootJournal{path: filepath.Join(workerRoot, core.RelayStateFile), marker: failedBootMarkerAbsent}
+	admission := store.SessionAdmission(core.LatchRelaySession)
+	err = controller.UnparkSession(context.Background(), &admission, core.LatchRelaySession, nil, executor, nil)
+	if err == nil || !strings.Contains(err.Error(), "simulated destination harness startup failure") {
+		t.Fatalf("wake error = %v", err)
+	}
+	record, err := store.ReadDurableSessionRecord(core.LatchRelaySession)
+	requireNoError(t, err)
+	if record.State != core.SessionStateParked {
+		t.Fatalf("state = %v", record.State)
+	}
+	pending, err := store.LoadWorkerRestart(core.LatchRelaySession)
+	requireNoError(t, err)
+	if pending != nil {
+		t.Fatalf("boot intent remains: %+v", pending)
+	}
+}
+
+func TestParkedTopLevelInPlaceMove(t *testing.T) {
+	if !subagentParkInChild(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	root := t.TempDir()
+	controller := wakingTopLevelController(t, root)
+	_, workerRoot, err := controller.workerPlacement(context.Background(), core.LatchRelaySession)
+	requireNoError(t, err)
+	executor := &topLevelWakeTarget{wakeTarget: newWakeTarget(t)}
+	if executor.container != nil {
+		workerRoot = executor.container.path(workerRoot)
+	}
+	requireNoError(t, os.MkdirAll(workerRoot, 0700))
+	controller.Config.Profiles["destination"] = controller.Config.Profiles["codex"]
+	previous := *controller.State.Sessions.Index(core.LatchRelaySession)
+	operation := SourceRecoveryOperation(&previous)
+	operation.InPlace = true
+	template := previous.TargetTemplateID
+	operation.Selection.TargetTemplateID = &template
+	channels := spawnLatchSessionManager(context.Background(), t)
+	admission := store.SessionAdmission(core.LatchRelaySession)
+	err = controller.ExecuteMove(context.Background(), &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{})
+	requireNoError(t, err)
+	saved, err := store.LoadMoveOperation(core.LatchRelaySession)
+	requireNoError(t, err)
+	if saved == nil || saved.Phase != core.MovePhaseCompleted {
+		t.Fatalf("move = %+v", saved)
+	}
+	record, err := store.ReadDurableSessionRecord(core.LatchRelaySession)
+	requireNoError(t, err)
+	if record.State != core.SessionStateRunning || record.LastProfile != "destination" {
+		t.Fatalf("destination = %+v", record)
+	}
+	shutdownLatchSessionManager(context.Background(), t, channels)
+}
+
+func TestParkedTopLevelInPlaceMoveFailureRestoresSource(t *testing.T) {
+	if !subagentParkInChild(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	root := t.TempDir()
+	controller := wakingTopLevelController(t, root)
+	executor := &topLevelWakeTarget{wakeTarget: newWakeTarget(t)}
+	executor.deadBeforeStart.Store(true)
+	_, workerRoot, err := controller.workerPlacement(context.Background(), core.LatchRelaySession)
+	requireNoError(t, err)
+	if executor.container != nil {
+		workerRoot = executor.container.path(workerRoot)
+	}
+	requireNoError(t, os.MkdirAll(workerRoot, 0700))
+	executor.failedBootJournal = &failedBootJournal{path: filepath.Join(workerRoot, core.RelayStateFile), marker: failedBootMarkerAbsent}
+	controller.Config.Profiles["destination"] = controller.Config.Profiles["codex"]
+	previous := *controller.State.Sessions.Index(core.LatchRelaySession)
+	operation := SourceRecoveryOperation(&previous)
+	operation.OperationID = "failed-boot-move"
+	operation.InPlace = true
+	template := previous.TargetTemplateID
+	operation.Selection.TargetTemplateID = &template
+	channels := spawnLatchSessionManager(context.Background(), t)
+	admission := store.SessionAdmission(core.LatchRelaySession)
+	err = controller.ExecuteMove(context.Background(), &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{})
+	if err == nil || !strings.Contains(err.Error(), "simulated destination harness startup failure") {
+		t.Fatalf("move error = %v", err)
+	}
+	record, err := store.ReadDurableSessionRecord(core.LatchRelaySession)
+	requireNoError(t, err)
+	if record.State != core.SessionStateParked || record.LastProfile != previous.LastProfile {
+		t.Fatalf("source = %+v", record)
+	}
+	shutdownLatchSessionManager(context.Background(), t, channels)
+}
+
+func TestParkedTopLevelSuspendRefusesUntrackedFiles(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	temp := t.TempDir()
+	id := "parked-untracked-suspend"
+	origin, clone := initManagedCloneWithOrigin(t, temp, id)
+	path := filepath.Join(clone, "untracked.txt")
+	requireNoError(t, os.WriteFile(path, []byte("untracked\n"), 0600))
+	session := store.CheckpointTestSession(id)
+	session.State = core.SessionStateParked
+	attachLocalManagedClone(&session, clone, origin)
+	session.TargetTemplateID = "local-bare"
+	root := filepath.Join(temp, "workers", id)
+	requireNoError(t, os.MkdirAll(root, 0700))
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
+	controller := lifecycleCController(lifecycleCLocalBareConfig("local-bare"), id, session)
+	PersistControllerFixture(&controller)
+	admission := store.SessionAdmission(id)
+	err := controller.SuspendSessionControlled(context.Background(), &admission, id, core.ProcessExecutor{})
+	if err == nil || !strings.Contains(lifecycleCLossyChain(err), "untracked.txt") {
+		t.Fatalf("suspend refusal = %v", err)
+	}
+	record, err := store.ReadDurableSessionRecord(id)
+	requireNoError(t, err)
+	if record.State != core.SessionStateParked {
+		t.Fatalf("state = %v", record.State)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("untracked file lost: %v", err)
+	}
+}
+
+func TestParkedTopLevelManualSuspendWithoutCheckpoint(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	id := "parked-manual-suspend"
+	root := filepath.Join(t.TempDir(), id)
+	requireNoError(t, os.MkdirAll(root, 0700))
+	session := store.CheckpointTestSession(id)
+	session.State = core.SessionStateParked
+	session.TargetTemplateID = "local"
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
+	controller := lifecycleCController(lifecycleCLocalBareConfig("local"), id, session)
+	PersistControllerFixture(&controller)
+	channels := spawnLatchSessionManager(context.Background(), t)
+	admission := store.SessionAdmission(id)
+	consent := lifecycleCWithoutCheckpointConsent(true)
+	_, err := controller.SuspendSessionManagedControlled(context.Background(), &admission, id, core.ProcessExecutor{}, &channels.Control, &consent, nil, SuspendSettlementSuspend)
+	requireNoError(t, err)
+	record, err := store.ReadDurableSessionRecord(id)
+	requireNoError(t, err)
+	if record.State != core.SessionStateStopped {
+		t.Fatalf("state = %v", record.State)
+	}
+	shutdownLatchSessionManager(context.Background(), t, channels)
+}
+
+func TestParkedTopLevelManualSuspendCaptureFailureRollsBack(t *testing.T) {
+	if !subagentParkInChild(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	root := t.TempDir()
+	controller := wakingTopLevelController(t, root)
+	executor := &topLevelWakeTarget{wakeTarget: newWakeTarget(t), failCapture: true}
+	executor.deadBeforeStart.Store(true)
+	_, workerRoot, err := controller.workerPlacement(context.Background(), core.LatchRelaySession)
+	requireNoError(t, err)
+	if executor.container != nil {
+		workerRoot = executor.container.path(workerRoot)
+	}
+	requireNoError(t, os.MkdirAll(workerRoot, 0700))
+	backend, _, err := controller.workerPlacement(context.Background(), core.LatchRelaySession)
+	requireNoError(t, err)
+	launch, err := controller.currentWorkerLaunchConfig(core.LatchRelaySession, &backend)
+	requireNoError(t, err)
+	requireNoError(t, launch.Write(filepath.Join(workerRoot, "launch.json")))
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	channels := spawnLatchSessionManager(ctx, t)
+	admission := store.SessionAdmission(core.LatchRelaySession)
+	consent := core.SuspendConsent{HistoryOnly: true}
+	_, err = controller.SuspendSessionManagedControlled(ctx, &admission, core.LatchRelaySession, executor, &channels.Control, &consent, nil, SuspendSettlementSuspend)
+	if err == nil || !strings.Contains(err.Error(), "injected parked capture start failure") {
+		t.Fatalf("capture error = %v", err)
+	}
+	record, err := store.ReadDurableSessionRecord(core.LatchRelaySession)
+	requireNoError(t, err)
+	if record.State != core.SessionStateParked {
+		t.Fatalf("state = %v", record.State)
+	}
+	shutdownLatchSessionManager(ctx, t, channels)
+}
+
+func TestParkedTopLevelCrossTargetMoveCaptureFailureRollsBack(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !checkpointTestsInChild(t, latchTestChild, func(test *targets.IsolatedTest, root string) {
+		test.Env(subagentParkPlacementKey, string(parkOnLocalBare)).Env("MJ_WORKER_BINARY", core.FakeWorkerDispatcher()).IsolatedStore(root)
+	}) {
+		return
+	}
+	installIsolatedWriter(t)
+	root := t.TempDir()
+	controller := wakingTopLevelController(t, root)
+	repository := CommittedRepository(t)
+	controller.State.Sessions.GetMut(core.LatchRelaySession).ProjectDirectory = &repository
+	requireNoError(t, store.SaveSession(controller.State.Sessions.Index(core.LatchRelaySession)))
+	executor := &topLevelWakeTarget{wakeTarget: newWakeTarget(t), failCapture: true}
+	executor.deadBeforeStart.Store(true)
+	_, workerRoot, err := controller.workerPlacement(context.Background(), core.LatchRelaySession)
+	requireNoError(t, err)
+	if executor.container != nil {
+		workerRoot = executor.container.path(workerRoot)
+	}
+	requireNoError(t, os.MkdirAll(workerRoot, 0700))
+	backend, _, err := controller.workerPlacement(context.Background(), core.LatchRelaySession)
+	requireNoError(t, err)
+	launch, err := controller.currentWorkerLaunchConfig(core.LatchRelaySession, &backend)
+	requireNoError(t, err)
+	requireNoError(t, launch.Write(filepath.Join(workerRoot, "launch.json")))
+	previous := *controller.State.Sessions.Index(core.LatchRelaySession)
+	operation := SourceRecoveryOperation(&previous)
+	operation.InPlace = false
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	channels := spawnLatchSessionManager(ctx, t)
+	admission := store.SessionAdmission(core.LatchRelaySession)
+	err = controller.ExecuteMove(ctx, &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{})
+	if err == nil || !strings.Contains(err.Error(), "injected parked capture start failure") {
+		t.Fatalf("capture error = %v; purposes=%v", err, executor.recordedPurposes())
+	}
+	record, err := store.ReadDurableSessionRecord(core.LatchRelaySession)
+	requireNoError(t, err)
+	if record.State != core.SessionStateParked {
+		t.Fatalf("state = %v", record.State)
+	}
+	shutdownLatchSessionManager(ctx, t, channels)
+}
+
+// idleParkFixture is a running top-level session whose worker serves park
+// reservations. processes is how many the worker finds running.
+func idleParkFixture(ctx context.Context, t *testing.T, processes string) (string, Controller, *sessionruntime.SessionManagerChannels, *sessionruntime.ManagedSessionHandle) {
+	t.Helper()
+	root := t.TempDir()
+	controller := wakingTopLevelController(t, root)
+	session := controller.State.Sessions.GetMut(core.LatchRelaySession)
+	session.State = core.SessionStateRunning
+	stale := "before-clear"
+	session.NativeSessionID = &stale
+	requireNoError(t, store.SaveSession(session))
+	relay, err := worker.DurableRelayOpen(root, core.LatchRelaySession, "1.0.0")
+	requireNoError(t, err)
+	// It never had a turn, so it is parked without a question to its agent.
+	_, err = relay.RecordObservation(core.RelayObservationSessionOpened{NativeSessionID: "after-clear"})
+	requireNoError(t, err)
+	_, err = relay.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
+	requireNoError(t, err)
+	relay.Shutdown()
+	requireNoError(t, os.WriteFile(filepath.Join(root, "park-processes"), []byte(processes), 0o600))
+	channels := spawnLatchSessionManager(ctx, t)
+	sendLatchTargets(t, channels, LatchRelayTarget(root, nil, ReleaseSupportSupported, false))
+	handle := waitForLatchSession(ctx, t, channels)
+	waitUntilTheActorIsSafeToReplace(ctx, t, handle, core.HarnessKindCodex)
+	return root, controller, channels, handle
+}
+
+// idleParkTarget is the target of a park. onStop, when given, runs in place of
+// the worker's stop.
+type idleParkTarget struct {
+	*topLevelWakeTarget
+	onStop func() error
+}
+
+func newIdleParkTarget(t *testing.T, onStop func() error) *idleParkTarget {
+	return &idleParkTarget{topLevelWakeTarget: &topLevelWakeTarget{wakeTarget: newWakeTarget(t), started: true}, onStop: onStop}
+}
+
+func (i *idleParkTarget) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if command.Purpose == "stop Mjolnir worker daemon" && i.onStop != nil {
+		if err := i.onStop(); err != nil {
+			return core.CommandOutput{}, err
+		}
+	}
+	return i.topLevelWakeTarget.Execute(command)
+}
+
+func (i *idleParkTarget) ExecuteWithoutDeadline(command *core.CommandSpec) (core.CommandOutput, error) {
+	return i.Execute(command)
+}
+
+func (i *idleParkTarget) ExecuteCleanup(command *core.CommandSpec) (core.CommandOutput, error) {
+	return i.Execute(command)
+}
+
+func (i *idleParkTarget) ExecuteCleanupWithTimeout(command *core.CommandSpec, _ time.Duration) (core.CommandOutput, error) {
+	return i.Execute(command)
+}
+
+func TestParkingAnIdleSessionSettlesItsViewThenStopsItAndTurnsAwayARacingPrompt(t *testing.T) {
+	if !subagentParkInChild(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	t.Setenv(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayIdleParkProtocol))
+	ctx := context.Background()
+	_, controller, channels, handle := idleParkFixture(ctx, t, "0")
+	defer startTargetRefresher(t, channels, core.SessionStateParked)()
+	racedPrompt := make(chan error, 1)
+	executor := newIdleParkTarget(t, func() error {
+		go func() {
+			_, err := handle.Submit(context.Background(), "raced-prompt", core.RelayCommandPrompt{Prompt: textPrompt("one more thing")})
+			racedPrompt <- err
+		}()
+		return nil
+	})
+	admission := store.SessionAdmission(core.LatchRelaySession)
+	settled := false
+	outcome, refused, err := controller.ParkIdleSession(ctx, &admission, core.LatchRelaySession, IdlePark{
+		Settle: func(_ context.Context, id string, ordinal uint64) error {
+			settled = true
+			// What the daemon stores is the published view, so the view must
+			// show everything up to the reservation before anything is stopped.
+			view := handle.CurrentView().Snapshot
+			if id != core.LatchRelaySession || view == nil || view.Materialized.AppliedEventOrdinal != ordinal {
+				t.Errorf("settle %s at %d saw the view %+v", id, ordinal, view)
+			}
+			if purposes := executor.recordedPurposes(); slices.Contains(purposes, "stop Mjolnir worker daemon") {
+				t.Errorf("the worker was stopped before its view was stored: %v", purposes)
+			}
+			return nil
+		},
+	}, executor, &channels.Control)
+	requireNoError(t, err)
+	if outcome != ParkOutcomeParked || refused != "" || !settled {
+		t.Fatalf("outcome = %v, refused %q, settled %v", outcome, refused, settled)
+	}
+	if !slices.Contains(executor.recordedPurposes(), "stop Mjolnir worker daemon") {
+		t.Fatalf("worker stop missing: %v", executor.recordedPurposes())
+	}
+	select {
+	case raced := <-racedPrompt:
+		var unconfirmed client.DeliveryUnconfirmed
+		if raced == nil || errors.As(raced, &unconfirmed) {
+			t.Fatalf("a prompt that arrived during the park is known not to be delivered: %v", raced)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the stop raced a prompt")
+	}
+	record, err := store.ReadDurableSessionRecord(core.LatchRelaySession)
+	requireNoError(t, err)
+	if record.State != core.SessionStateParked || record.NativeSessionID == nil || *record.NativeSessionID != "after-clear" {
+		t.Fatalf("record = %+v", record)
+	}
+	if _, err := channels.Control.Session(ctx, core.LatchRelaySession); err == nil {
+		t.Fatal("the park returned before the session's actor was gone")
+	}
+	shutdownLatchSessionManager(ctx, t, channels)
+}
+
+func TestAParkThatDoesNotFinishLeavesTheSessionRunningWithoutABarrier(t *testing.T) {
+	if !subagentParkInChild(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	t.Setenv(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayIdleParkProtocol))
+	ctx := context.Background()
+	root, controller, channels, handle := idleParkFixture(ctx, t, "0")
+	admission := store.SessionAdmission(core.LatchRelaySession)
+	for _, test := range []struct {
+		name, processes string
+		terms           core.IdleParkTerms
+		settle          error
+		stopFails       bool
+		refused, failed string
+	}{
+		{name: "not idle long enough", processes: "0", terms: core.IdleParkTerms{MinIdleMs: 3_600_000}, refused: "has been idle for"},
+		{name: "a process is running", processes: "1", refused: "still running"},
+		{name: "the view could not be stored", processes: "0", settle: errors.New("disk full"), failed: "disk full"},
+		{name: "the stop failed", processes: "0", stopFails: true, failed: "injected stop failure"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			requireNoError(t, os.WriteFile(filepath.Join(root, "park-processes"), []byte(test.processes), 0o600))
+			waitUntilTheActorIsSafeToReplace(ctx, t, handle, core.HarnessKindCodex)
+			executor := newIdleParkTarget(t, func() error {
+				if test.stopFails {
+					return errors.New("injected stop failure")
+				}
+				return nil
+			})
+			outcome, refused, err := controller.ParkIdleSession(ctx, &admission, core.LatchRelaySession, IdlePark{
+				Terms:  test.terms,
+				Settle: func(context.Context, string, uint64) error { return test.settle },
+			}, executor, &channels.Control)
+			if outcome == ParkOutcomeParked || (err != nil) != (test.failed != "") || !strings.Contains(refused, test.refused) ||
+				(refused == "") != (test.refused == "") || (err != nil && !strings.Contains(err.Error(), test.failed)) {
+				t.Fatalf("outcome = %v, refused %q, error %v", outcome, refused, err)
+			}
+			if slices.Contains(executor.recordedPurposes(), "stop Mjolnir worker daemon") {
+				t.Fatal("the worker was stopped")
+			}
+			record, err := store.ReadDurableSessionRecord(core.LatchRelaySession)
+			requireNoError(t, err)
+			if record.State != core.SessionStateRunning {
+				t.Fatalf("state = %v", record.State)
+			}
+			waitUntilTheActorIsSafeToReplace(ctx, t, handle, core.HarnessKindCodex)
+			if barrier := handle.CurrentView().Snapshot.Operational.Get().CheckpointBarrier; barrier != nil {
+				t.Fatalf("the barrier %s is still held", *barrier)
+			}
+		})
+	}
+	shutdownLatchSessionManager(ctx, t, channels)
+}
+
+// A worker that cannot look at its processes must not be asked the older,
+// weaker question instead.
+func TestAnIdleSessionWithAnOlderWorkerIsNotReserved(t *testing.T) {
+	if !subagentParkInChild(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	t.Setenv(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayIdleParkProtocol-1))
+	ctx := context.Background()
+	root, controller, channels, _ := idleParkFixture(ctx, t, "0")
+	requireNoError(t, os.WriteFile(filepath.Join(root, "upgrade-goal-peer"), []byte("record requests"), 0o600))
+	admission := store.SessionAdmission(core.LatchRelaySession)
+	outcome, _, err := controller.ParkIdleSession(ctx, &admission, core.LatchRelaySession, IdlePark{
+		Settle: func(context.Context, string, uint64) error { return nil },
+	}, newIdleParkTarget(t, nil), &channels.Control)
+	if outcome == ParkOutcomeParked || !errors.Is(err, sessionruntime.ErrIdleParkUnsupported) {
+		t.Fatalf("outcome = %v, error %v", outcome, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "upgrade-requests.log")); err == nil {
+		if requests := rustLines(string(data)); slices.Contains(requests, "reserve_idle") || slices.Contains(requests, "begin_checkpoint") {
+			t.Fatalf("unexpected requests: %v", requests)
+		}
+	}
+	shutdownLatchSessionManager(ctx, t, channels)
+}

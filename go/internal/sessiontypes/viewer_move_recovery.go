@@ -45,7 +45,8 @@ type ViewerMoveRecovery struct {
 	DestinationAdditionalMounts   []core.AdditionalMount         `json:"destination_additional_mounts"`
 	DestinationResourceAllocation core.SessionResourceAllocation `json:"destination_resource_allocation"`
 	// CheckpointRetained: the Move still has the checkpoint a retry
-	// restores, so Retry Move is possible. Read from
+	// restores. Whether a retry is offered is the verdict's MoveRetry, not
+	// this: some retries have no checkpoint. Read from
 	// core.MoveOperation.CheckpointRetained, the fact the published recovery
 	// guidance is written from.
 	CheckpointRetained bool `json:"checkpoint_retained"`
@@ -243,7 +244,7 @@ func ViewerMoveRecoveryFromOperation(operation *core.MoveOperation) *ViewerMoveR
 	accepted := core.DeepClone(selection)
 	return &ViewerMoveRecovery{
 		FailureNotice:                 nil,
-		DestinationLocked:             operation.MoveDestinationLocked(),
+		DestinationLocked:             operation.HoldsRetryState(),
 		DelegationLocked:              operation.MoveDelegationLocked(),
 		OracleChoice:                  accepted.OracleChoice,
 		Selection:                     accepted,

@@ -5713,6 +5713,13 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "Retry move": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx",
+        "web/src/features/conversation/ConversationHeader.tsx",
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
     "Retry project catalog": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -7680,6 +7687,12 @@
       "in": [
         "web/src/features/dashboard/SessionCard.tsx",
         "web/src/features/notifications/FollowUpCard.tsx"
+      ]
+    },
+    "Waiting for: %s": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx",
+        "web/src/features/dashboard/SessionCard.tsx"
       ]
     },
     "Waking…": {

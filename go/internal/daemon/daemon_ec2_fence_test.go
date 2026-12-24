@@ -10,6 +10,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/review"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func TestEc2ReplacementFencingGroupReservation(t *testing.T) {
@@ -38,8 +39,45 @@ func TestEc2ReplacementFencingGroupReservation(t *testing.T) {
 	})
 	lifecycleRegistryWait(t, "resume to queue", func() bool { return lifecycleRegistryIntents(state, "child") == 1 })
 	waiting.pending(t, "resume while fenced")
+	published := func(id string) *wiretypes.RuntimeLifecycleView {
+		for _, view := range state.ActiveLifecycles() {
+			if view.SessionID == id {
+				return &view
+			}
+		}
+		return nil
+	}
+	// Clients see a fence of any session as an operation nobody can cancel.
+	for _, id := range ids {
+		if view := published(id); view == nil || view.Kind != wiretypes.RuntimeLifecycleKindStopSubagent || view.Cancellable {
+			t.Fatalf("the fence of %s is published as %+v", id, view)
+		}
+	}
+	input := make(chan error, 1)
+	go func() {
+		done, err := state.EnsureSessionAwakeForInput(ctx, "parent")
+		if err == nil {
+			done()
+		}
+		input <- err
+	}()
+	stillWaiting(t, input, "input to a fenced session")
 	release()
 	release = nil
+	if err := waitForResult(t, input, "input to a fenced session"); err != nil {
+		t.Fatal(err)
+	}
+	// A park of the same top-level session is not one.
+	finish := make(chan struct{})
+	park, err := state.startOrJoinLifecycle(ctx, "parent", lifecycleKindPark, closeTestWaiter(finish))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer park.Close()
+	if view := published("parent"); view != nil {
+		t.Fatalf("the park is published as %+v", view)
+	}
+	close(finish)
 	watch, err := waiting.await(t, "resume")
 	if err != nil {
 		t.Fatal(err)

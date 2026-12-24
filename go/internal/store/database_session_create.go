@@ -234,7 +234,7 @@ func FailedFirstLaunch(session *core.SessionRecord, isSubagent bool, movement *c
 			(session.State == core.SessionStateError && session.Target == nil)) &&
 		!(movement != nil && (movement.IsActive() ||
 			movement.HoldsSourceEnvironment() ||
-			(movement.QueueAdmissionStarted && !movement.QueueAdmissionFinished)))
+			movement.QueueAdmissionIncomplete()))
 }
 
 func failedLaunchRecordWith(connection Queryer, id string) (*core.SessionRecord, error) {

@@ -741,7 +741,7 @@ func (r *DurableRelay) handleInner(envelope *core.RelayRequestEnvelope, observed
 		}
 	case core.RelayRequestReserveIdle:
 		if request.Park != nil {
-			// reserveIdleForPark takes the park terms out once they are met.
+			// decidePark takes the park terms out once they are met.
 			// Here nobody has looked at the worker's processes.
 			payload = core.RelayResponsePayloadIdleReservation{Refused: stringPointer("this worker did not look at its processes")}
 			break

@@ -90,14 +90,15 @@ type WorkObserver struct {
 	// (re)configuration, and the scan loads it once, so readiness and
 	// provenance always judge the same launch.
 	HarnessLaunch *atomic.Pointer[harnessLaunchRecord]
-	// Children are the processes this worker has started to collect facts
-	// (its Git reads), whichever request started them, while they run.
+	// Children are the processes this worker has started for Mjolnir itself
+	// (its Git reads and the guardian's reviewer), whichever request started
+	// them, while they run.
 	// Shared by every connection's copy of the observer, so a scan for one
 	// request never reports the subprocess of another as the agent's work.
 	Children *ObserverChildren
 }
 
-// ObserverChildren is the registry of the observer's own subprocesses; the
+// ObserverChildren is the registry of Mjolnir's own subprocesses; the
 // core owns it, because the sub-agent spawn reads the worktree through it too.
 type ObserverChildren = core.ObserverChildren
 
@@ -205,7 +206,7 @@ type ScanContext struct {
 	// OwnExe is Mjolnir's own executable: its commands are never the
 	// agent's work.
 	OwnExe *string
-	// ObserverChildren are the observer's own subprocesses; they and their
+	// ObserverChildren are Mjolnir's own subprocesses; they and their
 	// descendants are never the agent's work.
 	ObserverChildren map[uint32]struct{}
 }
@@ -256,7 +257,7 @@ func selectProcesses(rows []ProcRow, scan *ScanContext, describe func(*ProcRow) 
 		seeds = append(seeds, groups[workerGroup]...)
 	}
 	tree := reached(seeds...)
-	// The observer's own subprocesses, with everything they started.
+	// Mjolnir's own subprocesses, with everything they started.
 	own := reached(slices.Collect(maps.Keys(scan.ObserverChildren))...)
 	// One describe per survivor: the ownership closure below and the work
 	// loop both read a process, and a second read could disagree with the

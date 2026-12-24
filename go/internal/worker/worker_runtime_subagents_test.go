@@ -525,7 +525,7 @@ func TestClaudeProfileRepairAcceptsSymlinkedAncestorsWithDifferentPathSpellings(
 		if got := subagentsStrings(subagentsGet(settings, "permissions", "allow")); !slices.Equal(got, []string{
 			"mcp__mj-agents__send_message", "mcp__mj-agents__fetch", "mcp__mj-agents__read_remote",
 			"mcp__mj-agents__propose_decision", "mcp__mj-agents__append_decision_context", "mcp__mj-agents__withdraw_decision",
-			"mcp__mj-agents__ask_oracle",
+			"mcp__mj-agents__ask_oracle", "mcp__mj-util__park",
 		}) {
 			t.Fatalf("allow = %q", got)
 		}
@@ -1072,7 +1072,7 @@ func TestAMessageOnlySessionGetsSendMessageOnAProfileStagedWithoutIt(t *testing.
 	if allow := subagentsClaudeAllow(t, home); !slices.Equal(allow, []string{
 		"mcp__mj-agents__send_message", "mcp__mj-agents__fetch", "mcp__mj-agents__read_remote",
 		"mcp__mj-agents__propose_decision", "mcp__mj-agents__append_decision_context", "mcp__mj-agents__withdraw_decision",
-		"mcp__mj-agents__ask_oracle",
+		"mcp__mj-agents__ask_oracle", "mcp__mj-util__park",
 	}) {
 		t.Fatalf("allow = %q", allow)
 	}
@@ -1085,16 +1085,15 @@ func TestAMessageOnlySessionGetsSendMessageOnAProfileStagedWithoutIt(t *testing.
 		t.Fatalf("config = %v", config)
 	}
 
-	// A session with no role writes nothing it did not already have.
+	// A session with no role gets only the utility server.
 	bare := t.TempDir()
 	bareHome := filepath.Join(bare, "profile")
 	subagentsMust(t, os.Mkdir(bareHome, 0o777))
 	_, err = configureClaudeSubagentMCP(bare, "session", bareHome, nil, true, true, true, false)
 	subagentsMust(t, err)
-	for _, name := range []string{".claude.json", "settings.json"} {
-		if _, err := os.Stat(filepath.Join(bareHome, name)); err == nil {
-			t.Fatalf("%s must not be written", name)
-		}
+	servers := subagentsGet(subagentsJSONFile(t, filepath.Join(bareHome, ".claude.json")), "mcpServers").(map[string]any)
+	if allow := subagentsClaudeAllow(t, bareHome); len(servers) != 1 || servers["mj-util"] == nil || !slices.Equal(allow, []string{"mcp__mj-util__park"}) {
+		t.Fatalf("servers = %v, allow = %q", servers, allow)
 	}
 }
 
@@ -1128,7 +1127,7 @@ func TestTheClaudeProfileAllowsItsOwnSubAgentTools(t *testing.T) {
 	root := profile()
 	subagentsWrite(t, filepath.Join(root, "profile/settings.json"), `{"model":"opus","permissions":{"allow":["Bash(ls:*)"],"deny":["WebFetch"]}}`)
 	settings, _, allow := configure(root, core.SubagentMcpRoleChild, true)
-	if !slices.Equal(allow, []string{"Bash(ls:*)", "mcp__mj-agents__handback", "mcp__mj-agents__fetch", "mcp__mj-agents__read_remote", "mcp__mj-agents__send_message"}) {
+	if !slices.Equal(allow, []string{"Bash(ls:*)", "mcp__mj-agents__handback", "mcp__mj-agents__fetch", "mcp__mj-agents__read_remote", "mcp__mj-agents__send_message", "mcp__mj-util__park"}) {
 		t.Fatalf("allow = %q", allow)
 	}
 	if !reflect.DeepEqual(subagentsGet(settings, "permissions", "deny"), []any{"WebFetch"}) || settings["model"] != "opus" {
@@ -2557,14 +2556,14 @@ func TestClaudePrivateProfileSubscribeIsDeferredAndCleansStaleServers(t *testing
 	}
 	registered, err = configureClaudeSubagentMCPWithGithub(root, "session", home, nil, false, false, true, false, false)
 	subagentsMust(t, err)
-	if registered {
-		t.Fatal("a launch without the gate registered a server")
+	if !registered {
+		t.Fatal("the utility server went away with the gate")
 	}
 	config, allow = reviewGateClaudeFiles(t, home)
-	if _, ok := config["mcpServers"].(map[string]any)["mj-util"]; ok {
-		t.Fatal("mj-util stayed registered")
+	if slices.Contains(subagentsStrings(subagentsGet(config, "mcpServers", "mj-util", "args")), "--github-subscribe") {
+		t.Fatal("the subscription tools stayed offered")
 	}
-	if slices.Contains(allow, "mcp__mj-util__gh_subscribe") {
+	if slices.Contains(allow, "mcp__mj-util__gh_subscribe") || !slices.Contains(allow, "mcp__mj-util__park") {
 		t.Fatalf("allow = %q", allow)
 	}
 }

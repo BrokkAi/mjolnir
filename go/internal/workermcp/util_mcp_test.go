@@ -63,7 +63,7 @@ func TestSubscribeAdvertisementAndForwardingFollowLaunchGate(t *testing.T) {
 	listener := listenLocal(t, socket)
 	defer listener.Close()
 	disabled := utilMCPExchangeWithGithub(t, socket, core.HarnessKindClaude, false, "tools/list", map[string]any{})
-	if tools := mcpField(disabled, "result", "tools").([]any); len(tools) != 0 {
+	if tools := mcpField(disabled, "result", "tools").([]any); len(tools) != 1 || mcpField(tools[0], "name") != core.ParkToolName {
 		t.Fatalf("a launch without the gate advertised %v", tools)
 	}
 	for _, name := range []string{"gh_subscribe", "gh_unsubscribe", "gh_subscriptions"} {
@@ -79,7 +79,7 @@ func TestSubscribeAdvertisementAndForwardingFollowLaunchGate(t *testing.T) {
 	for _, entry := range tools {
 		names = append(names, mcpField(entry, "name").(string))
 	}
-	if !reflect.DeepEqual(names, []string{"gh_subscribe", "gh_unsubscribe", "gh_subscriptions"}) {
+	if !reflect.DeepEqual(names, []string{"gh_subscribe", "gh_unsubscribe", "gh_subscriptions", core.ParkToolName}) {
 		t.Fatalf("%v", names)
 	}
 	annotations := mcpField(tools[0], "annotations").(map[string]any)
@@ -156,7 +156,7 @@ func TestUtilMcpStdioSelectivelyAdvertisesToolsAndInstructions(t *testing.T) {
 		for _, tool := range mcpField(reply, "result", "tools").([]any) {
 			actual = append(actual, mcpField(tool, "name").(string))
 		}
-		if !slices.Equal(actual, check.expected) {
+		if !slices.Equal(actual, append(slices.Clone(check.expected), core.ParkToolName)) {
 			t.Fatalf("%s: %q, want %q", check.harness, actual, check.expected)
 		}
 		initialized := utilMCPExchange(t, "/missing.sock", check.harness, "initialize", map[string]any{"protocolVersion": "2025-03-26"})

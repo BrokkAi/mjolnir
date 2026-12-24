@@ -266,11 +266,11 @@ describe('move session', () => {
       ...SESSION, subagents: source, oracle_choice: undefined, compatible_resume_targets: ['t1', 't2'],
       borrowed_workspace: phase === 'borrowed',
       move_recovery: {
-        operation_id: 'op', phase: 'failed', queue: 'discard',
+        operation_id: 'op', phase: 'failed', queue: queued ? 'start' : 'discard',
         source_profile_id: 'p1', source_target_template_id: 't1', destination_profile_id: 'p2', destination_target_template_id: 't2',
         source_additional_mounts: [], destination_additional_mounts: [], clear_resource_allocation: false,
         source_resource_allocation: null, destination_resource_allocation: { kind: 'container', cpus: 3, memory_bytes: 10 * GIB },
-        checkpoint_retained: true, environment_retained: !queued, destination_ready: queued,
+        checkpoint_retained: !queued, environment_retained: !queued, destination_ready: queued,
         queue_admission_started: queued, queue_admission_finished: false,
         destination_locked: true, delegation_locked: locked, selection: accepted,
       },
@@ -284,10 +284,17 @@ describe('move session', () => {
       },
     }));
     const selections: MoveSelection[] = [];
+    const actions: unknown[] = [];
     mockFetch({
       '/api/v1/moves/prepare': (_url, init) => {
         selections.push(JSON.parse(String(init?.body)));
-        return jsonResponse(preparation([]));
+        return jsonResponse(queued
+          ? { ...preparation([]), active: false, selection: accepted, locked_queue: 'start' }
+          : preparation([]));
+      },
+      '/api/v1/actions': (_url, init) => {
+        actions.push(JSON.parse(String(init?.body)));
+        return new Response(null, { status: 202 });
       },
     });
     render(<MoveView workspaceId="w1" sessionId="s1" />);
@@ -297,6 +304,13 @@ describe('move session', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
     await waitFor(() => expect(selections[0]).toEqual(accepted));
     expect(screen.getByText(/Container: 3 CPUs/)).toBeVisible();
+    if (queued) {
+      expect(await screen.findByText(/Queue choice locked to start/)).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm move' }));
+      await waitFor(() => expect(actions).toMatchObject([
+        { action: 'move', request: { queue: 'start', preparation: { selection: accepted } } },
+      ]));
+    }
     if (locked) {
       for (const label of ['Workers', 'Orchestrators', 'Oracle']) expect(screen.getByLabelText(label)).toBeDisabled();
       return;

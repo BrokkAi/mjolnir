@@ -362,15 +362,43 @@ func (r *RuntimeState) borrowerResumeGuard(sessionID string) (*restartWorkspaceH
 }
 
 func (r *RuntimeState) startResumeSession(ctx context.Context, request client.ResumeSessionRequest, control LifecycleControl) (startedLifecycle, error) {
+	r.waitForPark(ctx, request.SessionID)
+	if err := ctx.Err(); err != nil {
+		return startedLifecycle{}, err
+	}
+	parked := withOwner(r, func(owner *runtimeStateOwner) *core.SessionRecord {
+		record, _, waking := owner.unparkable(request.SessionID)
+		if !waking || owner.controller().State.Subagents.ContainsKey(request.SessionID) {
+			return nil
+		}
+		return &record
+	})
+	if parked != nil {
+		// Everything a resume would restore is still in place, and a parked
+		// worker had nothing queued, so starting the worker is the whole resume.
+		if !keepsPlacement(request, parked) {
+			return startedLifecycle{}, core.RefusalPreconditionf("This session is parked, and Resume starts it where it is. Use `mj move` to change its profile, target, mounts or size, or change its workspace once it runs.")
+		}
+		return r.admitLifecycleMode(ctx, request.SessionID, lifecycleKindUnpark, lifecycleStart{
+			origin:  core.LifecycleOriginAutomatic,
+			control: &control,
+			phase:   lifecyclePhaseExecuting{},
+		}, nil, admissionModeReplay, false, unparkWork)
+	}
 	return r.startResumeSessionWithParent(ctx, request, control, false)
 }
 
+// keepsPlacement is whether the request leaves the session where record has it.
+func keepsPlacement(request client.ResumeSessionRequest, record *core.SessionRecord) bool {
+	return request.WorkspaceID == record.WorkspaceID &&
+		request.ProfileID == record.LastProfile &&
+		request.TargetTemplateID == record.TargetTemplateID &&
+		(request.AdditionalMounts == nil || slices.Equal(*request.AdditionalMounts, record.AdditionalMounts)) &&
+		(request.ResourceAllocation == nil || reflect.DeepEqual(request.ResourceAllocation, record.ResourceAllocation))
+}
+
 func validateFailedLaunchRequest(request client.ResumeSessionRequest, record *core.SessionRecord) error {
-	if request.WorkspaceID != record.WorkspaceID ||
-		request.ProfileID != record.LastProfile ||
-		request.TargetTemplateID != record.TargetTemplateID ||
-		(request.AdditionalMounts != nil && !slices.Equal(*request.AdditionalMounts, record.AdditionalMounts)) ||
-		(request.ResourceAllocation != nil && !reflect.DeepEqual(request.ResourceAllocation, record.ResourceAllocation)) ||
+	if !keepsPlacement(request, record) ||
 		request.RepositoryPreflight != nil || request.DiscardQueue {
 		return core.RefusalPreconditionf("Retry launch uses the session's stored launch request. Retry without changing its settings.")
 	}

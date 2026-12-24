@@ -298,24 +298,33 @@ func mcpProgressHandle(output *mcpOutput, token any, hasToken bool, interval tim
 	}
 }
 
-// mcpToolResponse is the JSON-RPC response to one call's result.
-func mcpToolResponse(id any, structured any, isError bool, err error) any {
+// mcpToolResponse is the JSON-RPC response to one call's result. MCP allows
+// only an object as structured content, and Claude Code rejects the whole reply
+// over anything else, so other results are text alone.
+func mcpToolResponse(id any, result any, isError bool, err error) any {
 	if err != nil {
 		return mcpRPCError(id, -32602, err.Error())
 	}
-	text, prettyErr := mcpPrettyJSON(structured)
-	if prettyErr != nil {
-		compact, _ := jsonvalue.Marshal(structured)
-		text = string(compact)
+	text, sentence := result.(string)
+	if !sentence {
+		pretty, prettyErr := mcpPrettyJSON(result)
+		if prettyErr != nil {
+			compact, _ := jsonvalue.Marshal(result)
+			pretty = string(compact)
+		}
+		text = pretty
 	}
-	return mcpRPCResult(id, jsonvalue.Object{
+	response := jsonvalue.Object{
 		{Key: "content", Value: []any{jsonvalue.Object{
 			{Key: "type", Value: "text"},
 			{Key: "text", Value: text},
 		}}},
-		{Key: "structuredContent", Value: structured},
-		{Key: "isError", Value: isError},
-	})
+	}
+	if !sentence && strings.HasPrefix(text, "{") {
+		response.Set("structuredContent", result)
+	}
+	response.Set("isError", isError)
+	return mcpRPCResult(id, response)
 }
 
 // mcpPrettyJSON is serde_json::to_string_pretty: two-space indentation,

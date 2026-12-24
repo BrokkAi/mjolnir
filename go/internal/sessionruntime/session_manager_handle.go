@@ -217,6 +217,19 @@ type ManagedSessionLease struct {
 	// to revalidate the cut before stopping the worker.
 	BarrierCommandID   string
 	BarrierReadyCursor core.RelayCursor
+	// publish hands a snapshot to the session's view; nil on an unverified
+	// lease.
+	publish func(core.ManagedSessionSnapshot)
+}
+
+// Publish publishes snapshot, read through the lease, as the session's view.
+// The actor does not read the worker while the lease is out, so a holder that
+// is about to end the worker publishes what it read last.
+func (l *ManagedSessionLease) Publish(snapshot core.ManagedSessionSnapshot) {
+	if l.publish == nil {
+		panic("an unverified lease has no projection to publish")
+	}
+	l.publish(snapshot)
 }
 
 // ConnectionMut is the leased connection.
@@ -484,6 +497,19 @@ func (h *ManagedSessionHandle) InstallGithubToken(ctx context.Context, token str
 	return installed
 }
 
+// AskParkQuestion is RelayClient.AskParkQuestion on this session's own relay
+// connection. It is refused with a RelayJobDeferred while a lifecycle
+// operation holds the connection: the question is not worth queueing.
+func (h *ManagedSessionHandle) AskParkQuestion(ctx context.Context, since uint64, terms core.IdleParkTerms) (refused string, err error) {
+	reply, response := async.NewOneshot[async.Result[string]]()
+	h.RunOnConnection(ctx, &askParkQuestionJob{since: since, terms: terms, reply: reply})
+	answer, err := response.Recv(ctx)
+	if err != nil {
+		return "", fmt.Errorf("the park question did not receive a relay result: %w", err)
+	}
+	return answer.Value, answer.Err
+}
+
 func (h *ManagedSessionHandle) LeaseConnection(ctx context.Context, admission core.HoldsSession) (*ManagedSessionLease, error) {
 	return h.leaseConnectionFor(ctx, LeaseModeNormal{}, admission)
 }
@@ -614,6 +640,24 @@ func (j *installGithubTokenJob) Refuse(err error) {
 
 // WakeWhenUsable is the trait's default: false.
 func (j *installGithubTokenJob) WakeWhenUsable() bool { return false }
+
+// askParkQuestionJob is the relay job behind AskParkQuestion.
+type askParkQuestionJob struct {
+	since uint64
+	terms core.IdleParkTerms
+	reply *async.OneshotSender[async.Result[string]]
+}
+
+func (j *askParkQuestionJob) Run(ctx context.Context, relay *RelayClient) {
+	refused, err := relay.AskParkQuestion(ctx, j.since, j.terms)
+	if !j.reply.Send(async.Result[string]{Value: refused, Err: err}) {
+		slog.Debug("park question result receiver was dropped")
+	}
+}
+
+func (j *askParkQuestionJob) Refuse(err error) { j.reply.Send(async.Result[string]{Err: err}) }
+
+func (j *askParkQuestionJob) WakeWhenUsable() bool { return false }
 
 // SessionNotIdle is the error of a lease that needed an idle session.
 type SessionNotIdle struct{}

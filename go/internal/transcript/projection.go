@@ -91,6 +91,9 @@ func HistoricalReferencesOf(events []core.RelayEvent) (HistoricalReferences, err
 		switch observation := event.Observation.(type) {
 		case core.RelayObservationSessionUpdate:
 			update := &observation.Update
+			if work := observation.ParkWork; work != nil {
+				historicalCommandReferences(ids, work.CommandID)
+			}
 			var content []schema.ToolCallContent
 			switch {
 			case update.ToolCall != nil:
@@ -102,7 +105,9 @@ func HistoricalReferencesOf(events []core.RelayEvent) (HistoricalReferences, err
 			case update.AgentMessageChunk != nil:
 				if observation.RatingItem != "" {
 					ids[observation.RatingItem] = struct{}{}
-				} else if id := update.AgentMessageChunk.MessageID; id != nil {
+				} else if id := update.AgentMessageChunk.MessageID; id != nil && observation.Quiet {
+					ids["thought:"+string(*id)] = struct{}{}
+				} else if id != nil {
 					ids["agent:"+string(*id)] = struct{}{}
 				}
 			case update.AgentThoughtChunk != nil:
@@ -175,6 +180,9 @@ func historicalCommandReferences(ids map[string]struct{}, commandID string) {
 	ids[userShellItemID(commandID)] = struct{}{}
 	ids[clearContextQueuedItemID(commandID)] = struct{}{}
 	ids["user:"+commandID] = struct{}{}
+	if core.IsParkQuestion(commandID) {
+		ids[parkQuestionItemID(commandID)] = struct{}{}
+	}
 }
 
 // NewProjectionIndex is ProjectionIndex::new.
@@ -486,6 +494,11 @@ func ProjectRelayEventIndexed(current *core.MaterializedSession, index *Projecti
 	mutation := core.MaterializedSessionMutation{LastActivityAtMs: &recordedAtMs}
 	if err := projectObservation(current, index, event, &mutation); err != nil {
 		return ProjectedRelayEvent{}, err
+	}
+	if ofParkQuestion(event) && !parkQuestionWorks(current, *event.CommandID) && mutation.ActiveTurn == nil {
+		// Mjolnir asked, not the person: the session keeps its place in the
+		// list, and its title, until the agent does more than answer.
+		mutation.LastActivityAtMs, mutation.LastMessageAtMs, mutation.SessionTitle = nil, nil, nil
 	}
 	mutation.APIEvents = apiEventsDerive(current, index, event, &mutation)
 	for _, apiEvent := range mutation.APIEvents {

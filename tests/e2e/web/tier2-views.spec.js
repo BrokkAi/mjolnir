@@ -388,6 +388,53 @@ test('move prepares against a destination and confirms with the preparation', as
   }
 });
 
+// Hard-won: #2179: the viewer hid Retry move while queued work was held.
+test('retry move replays the saved destination and locked queue without a checkpoint', async ({ browser }) => {
+  const selection = {
+    session_id: 's1', profile_id: 'p1', target_template_id: 'pod',
+    skip_keep_paths: ['out'], additional_mounts: null, resource_allocation: null,
+    subagents: { mode: 'native' }, oracle_choice: null,
+  };
+  server.setSnapshot(snapshot({
+    meta: { targets: [target('localhost'), target('pod', { kind: 'container' })] },
+    sessions: [liveSession('s1', {
+      title: 'Interrupted move', has_checkpoint: false,
+      verdict: { move_queue_held: true, move_session: 'move_queue_held', move_retry: true },
+      move_recovery: {
+        operation_id: 'op-1', phase: 'failed', queue: 'start', selection,
+        source_profile_id: 'p1', source_target_template_id: 'localhost',
+        destination_profile_id: 'p1', destination_target_template_id: 'pod',
+        source_additional_mounts: [], destination_additional_mounts: [],
+        checkpoint_retained: false, environment_retained: false, destination_ready: true,
+        queue_admission_started: true, queue_admission_finished: false,
+        destination_locked: true, delegation_locked: true,
+      },
+    })],
+  }));
+  server.handle('POST', '/api/v1/moves/prepare', ({ entry }) => ({ json: {
+    destination_checks: 'checked', route_preview: 'same_host', selection: entry.body,
+    source_profile_id: 'p1', source_target_template_id: 'localhost',
+    cross_harness: false, active: false, locked_queue: 'start',
+    queued_commands: [{ command_id: 'c1', content: [{ type: 'text', text: 'Continue' }], queued_at_ms: 1 }],
+    fingerprint: 'fp-1', operation_id: 'op-1',
+  } }));
+  const { context, page, guards } = await guardedPage(browser, { viewport: PHONE, allowSignedOut401: true });
+  try {
+    await openDashboard(page);
+    await page.getByTestId('session-card-s1').getByRole('button', { name: 'Actions for Interrupted move', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Retry move' }).click();
+    await page.getByRole('button', { name: 'Prepare move' }).click();
+    await expect(page.getByText(/Queue choice locked to start/)).toBeVisible();
+    expect(lastRequest('POST', '/api/v1/moves/prepare').body).toEqual(selection);
+    await page.getByRole('button', { name: 'Confirm move' }).click();
+    await expect.poll(() => postedActions(server).find(body => body.action === 'move')?.request)
+      .toMatchObject({ queue: 'start', preparation: { selection } });
+    await guards.assertClean();
+  } finally {
+    await context.close();
+  }
+});
+
 test('move from a gone source shows the Resume command without confirmation', async ({ browser }) => {
   server.setSnapshot(snapshot({
     meta: { targets: [target('localhost'), target('pod', { kind: 'container' })] },

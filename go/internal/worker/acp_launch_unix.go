@@ -9,12 +9,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// launchUtilMcpSocket is the worker's utility socket for a harness that
-// lacks some Claude Code utility tool, nil for one that has them all.
-func launchUtilMcpSocket(root string, harness core.HarnessKind, githubSubscribe bool, profileRegistration bool) *UtilMcpSocket {
-	if core.UtilMcpCapabilitiesForLaunch(harness, githubSubscribe).IsEmpty() {
-		return nil
-	}
+// launchUtilMcpSocket is the worker's utility socket.
+func launchUtilMcpSocket(root string, githubSubscribe bool, profileRegistration bool) *UtilMcpSocket {
 	return &UtilMcpSocket{Path: filepath.Join(root, UtilMCPSocket), GithubSubscribe: githubSubscribe, ProfileRegistration: profileRegistration}
 }
 

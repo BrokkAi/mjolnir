@@ -131,6 +131,12 @@ func utilMCPDefinition(name string) any {
 		description = "List this session's GitHub query subscriptions."
 		properties = jsonvalue.Object{}
 		required = []any{}
+	case core.ParkToolName:
+		description = "Tell Mjolnir whether it may stop this session's processes while the session is idle. The conversation is kept and continues when someone sends a message, but anything that only a running session can finish is lost: your own timers and cron jobs, background jobs, sub-agents. When Mjolnir announces that it is about to stop the idle session, call this with `waiting_for` if you wait for such a thing; the session then keeps running, and you are told again after it has been idle for as long once more. Otherwise you need not call it. Without `waiting_for`, the session is stopped as soon as it is idle; do that only when the user tells you to."
+		properties = jsonvalue.Object{
+			{Key: "waiting_for", Value: utilMCPProperty(member{Key: "type", Value: "string"}, member{Key: "description", Value: "What you wait for that stopping the session would lose, such as a timer, a cron job, a background job or a sub-agent. A reply that only the user can give is not such a thing."})},
+		}
+		required = []any{}
 	case "web_fetch":
 		description = "Fetch an HTTP(S) URL as Markdown, text, or raw content with character paging."
 		properties = jsonvalue.Object{
@@ -201,7 +207,7 @@ func utilMCPDefinition(name string) any {
 		{Key: "inputSchema", Value: schema},
 	}
 	switch name {
-	case "gh_subscribe", "gh_unsubscribe":
+	case "gh_subscribe", "gh_unsubscribe", core.ParkToolName:
 		definition.Set("annotations", jsonvalue.Object{
 			{Key: "readOnlyHint", Value: false},
 			{Key: "destructiveHint", Value: false},

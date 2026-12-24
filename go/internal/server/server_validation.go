@@ -251,8 +251,7 @@ func validateMoveSession(sessionID string, snapshot *ViewerSnapshot) error {
 	if err != nil {
 		return err
 	}
-	retryableMove := session.MoveRecovery != nil && session.MoveRecovery.CheckpointRetained
-	if !session.Capabilities.MoveSession && !retryableMove {
+	if !session.Capabilities.MoveSession {
 		return newApiErrorf(http.StatusConflict, "this session cannot be moved now")
 	}
 	return nil

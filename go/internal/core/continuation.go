@@ -380,6 +380,9 @@ const (
 	// GeneratedPromptHoldGiveUp: the prompt that asks a held child to hand
 	// back after the hold ended.
 	GeneratedPromptHoldGiveUp
+	// GeneratedPromptParkQuestion: the question whether an idle session waits
+	// for anything. IsParkQuestion is the test for it.
+	GeneratedPromptParkQuestion
 	// GeneratedPromptSessionMessageTurn: another session's message delivered
 	// as a turn.
 	GeneratedPromptSessionMessageTurn
@@ -403,6 +406,7 @@ var GeneratedPromptAll = []GeneratedPrompt{
 	GeneratedPromptHandbackReminder,
 	GeneratedPromptHoldWake,
 	GeneratedPromptHoldGiveUp,
+	GeneratedPromptParkQuestion,
 	GeneratedPromptSessionMessageTurn,
 	GeneratedPromptServerRetry,
 	GeneratedPromptCapacityRetry,
@@ -421,6 +425,7 @@ var generatedPromptPrefixes = [...]string{
 	GeneratedPromptHandbackReminder:    "handback-reminder-",
 	GeneratedPromptHoldWake:            "hold-wake-",
 	GeneratedPromptHoldGiveUp:          "hold-give-up-",
+	GeneratedPromptParkQuestion:        "park-question-",
 	GeneratedPromptSessionMessageTurn:  "session-message-turn-",
 	GeneratedPromptServerRetry:         "server-retry-",
 	GeneratedPromptCapacityRetry:       "capacity-retry-",
@@ -441,6 +446,7 @@ func (p GeneratedPrompt) IsHarnessPrompt() bool {
 		GeneratedPromptHandbackReminder,
 		GeneratedPromptHoldWake,
 		GeneratedPromptHoldGiveUp,
+		GeneratedPromptParkQuestion,
 		GeneratedPromptServerRetry,
 		GeneratedPromptCapacityRetry:
 		return true
