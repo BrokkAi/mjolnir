@@ -4,15 +4,76 @@ package core
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
 func TestTestHooksStayOffWithoutExplicitOptIn(t *testing.T) {
 	if TestHooksEnabled() || TestFixturesEnabled() {
 		t.Fatal("test hooks or fixtures are on without an opt-in")
+	}
+}
+
+// Hard-won: #2419: a reader could see the marker after it was created and before it was filled.
+func TestReachTestHookPublishesAWholeMarkerAndKeepsTheFirst(t *testing.T) {
+	const name = "marker_publication"
+	t.Setenv("MJ_TEST_HOOK", name)
+	t.Setenv("MJ_CHAOS_ISOLATED", "1")
+	EnableTestHooks()
+	t.Cleanup(func() { testHooksEnabled.Store(false) })
+	want := fmt.Sprintf("pid=%d\n", os.Getpid())
+	for range 20 {
+		directory := t.TempDir()
+		t.Setenv("MJ_TEST_HOOK_DIR", directory)
+		if err := os.WriteFile(filepath.Join(directory, name+".continue"), nil, 0o666); err != nil {
+			t.Fatal(err)
+		}
+		reached := filepath.Join(directory, name+".reached")
+		// Each reader takes the marker the moment it appears, as a waiting
+		// test does. ReadSharedFile lets Windows remove the staged file meanwhile.
+		// Once the hook has returned, a missing marker is a failure.
+		var returned atomic.Bool
+		var readers sync.WaitGroup
+		for range 4 {
+			readers.Go(func() {
+				last := returned.Load()
+				body, err := ReadSharedFile(reached)
+				for errors.Is(err, fs.ErrNotExist) && !last {
+					last = returned.Load()
+					body, err = ReadSharedFile(reached)
+				}
+				if err != nil || string(body) != want {
+					t.Errorf("marker %q, error %v; want %q", body, err, want)
+				}
+			})
+		}
+		err := ReachTestHook(name)
+		returned.Store(true)
+		readers.Wait()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if entries, err := os.ReadDir(directory); err != nil || len(entries) != 2 {
+			t.Fatalf("hook directory holds %v, error %v; want the marker and its continuation", entries, err)
+		}
+
+		const first = "pid=1\n"
+		if err := os.WriteFile(reached, []byte(first), 0o666); err != nil {
+			t.Fatal(err)
+		}
+		if err := ReachTestHook(name); err != nil {
+			t.Fatal(err)
+		}
+		if body, err := os.ReadFile(reached); err != nil || string(body) != first {
+			t.Fatalf("marker %q, error %v; want the first process's %q", body, err, first)
+		}
 	}
 }
 
