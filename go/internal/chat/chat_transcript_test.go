@@ -741,8 +741,11 @@ func entryTexts(entries []core.ChatEntry) []string {
 }
 
 // convertedHistory is the result of the conversion the view waits for.
-func convertedHistory(chat *ChatState) []core.ChatEntry {
-	return client.TranscriptEntriesReusing(chat.pendingHistory, chat.latestSeq, nil)
+func convertedHistory(chat *ChatState) ChatIoUpdateTranscriptHistory {
+	return ChatIoUpdateTranscriptHistory{
+		Items:   chat.pendingHistory,
+		Entries: client.TranscriptEntriesReusing(chat.pendingHistory, chat.latestSeq, nil),
+	}
 }
 
 // Hard-won: 2b229f70: opening a large session blocked the dashboard for seconds.
@@ -804,7 +807,7 @@ func TestPermissionMarksFollowOpenRequestsAcrossPrefixSpliceAndRenderCache(t *te
 	session.PendingElicitations = []core.ElicitationRequest{permission(tail), permission("6")}
 	chat.ApplyMaterialized(session, nil, nil)
 	assertStrings(t, marks(chat), transcript.ToolItemID(tail))
-	chat.spliceTranscriptHistory(prefix)
+	applyChatIoUpdate(chat, prefix)
 	assertStrings(t, marks(chat), "tool:6", transcript.ToolItemID(tail))
 	session.PendingElicitations = nil
 	chat.ApplyMaterialized(session, nil, nil)
@@ -863,7 +866,7 @@ func TestAnUpdateWhileThePrefixIsPendingKeepsTheTailAndStillSplices(t *testing.T
 	}
 	assertStrings(t, entryTexts(chat.entries), entryTexts(client.MaterializedChatEntries(session)[pending:])...)
 
-	chat.spliceTranscriptHistory(prefix)
+	applyChatIoUpdate(chat, prefix)
 	assertStrings(t, entryTexts(chat.entries), entryTexts(client.MaterializedChatEntries(session))...)
 	for index := 1; index < len(chat.entries); index++ {
 		if chat.entries[index-1].StartSeq >= chat.entries[index].StartSeq {
@@ -883,7 +886,7 @@ func TestSplicingThePrefixDropsRenderRowsCachedAtTheOldPositions(t *testing.T) {
 		t.Fatalf("%#v", tailTop)
 	}
 
-	chat.spliceTranscriptHistory(prefix)
+	applyChatIoUpdate(chat, prefix)
 	chat.anchor = TranscriptAnchorRow{Entry: 0, Row: 0}
 	splicedTop := drawnTranscript(chat, 60, 24)
 
@@ -2066,7 +2069,7 @@ func TestQuestionTargetResolvesAfterOlderHistoryLoadAndMissingTargetFallsBack(t 
 	if rows := drawnTranscript(reopened, 60, 24); !shows(rows, "Loading") {
 		t.Fatalf("%#v", rows)
 	}
-	reopened.spliceTranscriptHistory(prefix)
+	applyChatIoUpdate(reopened, prefix)
 	if got := drawnTranscript(reopened, 60, 24); !slices.Equal(got, expected) {
 		t.Fatalf("got %#v, want %#v", got, expected)
 	}
@@ -2125,7 +2128,7 @@ func TestAReopenedScrollSurvivesTailFirstHistoryLoadingInEitherOrder(t *testing.
 					saved := reopened.TranscriptPosition()
 					reopened.RestoreTranscriptPosition(saved)
 				}
-				reopened.spliceTranscriptHistory(prefix)
+				applyChatIoUpdate(reopened, prefix)
 				if got := drawnTranscript(reopened, 60, 24); !slices.Equal(got, expected) {
 					t.Fatalf("entry %d, draw before history %v, saved %#v: got %#v, want %#v",
 						entry, drawBeforeHistory, saved, got, expected)
@@ -2156,7 +2159,7 @@ func TestAReopenedScrollSurvivesTailFirstHistoryLoadingInEitherOrder(t *testing.
 	if rows := drawnTranscript(reopened, 60, 24); !shows(rows, "Loading") {
 		t.Fatalf("%#v", rows)
 	}
-	reopened.spliceTranscriptHistory(prefix)
+	applyChatIoUpdate(reopened, prefix)
 	if got := drawnTranscript(reopened, 60, 24); !slices.Equal(got, expected) {
 		t.Fatalf("got %#v, want %#v", got, expected)
 	}

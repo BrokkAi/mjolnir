@@ -2131,7 +2131,7 @@ func TestTheConvertedHistoryCompletesAChatOpenedOnItsTail(t *testing.T) {
 		t.Fatal("a long session opens on its tail")
 	}
 
-	applyChatIoUpdate(chat, ChatIoUpdateTranscriptHistory{Entries: convertedHistory(chat)})
+	applyChatIoUpdate(chat, convertedHistory(chat))
 
 	if len(chat.pendingHistory) != 0 {
 		t.Fatalf("%d items still pending", len(chat.pendingHistory))
@@ -4264,7 +4264,7 @@ func TestToolCallDetailClickLoadsRetriesAndRendersTheSameAsInlineDetail(t *testi
 	if !ok {
 		t.Fatal("the full tool row has a final diff")
 	}
-	inline.applyDiffstats("tool:1", 120, diffstats, nil)
+	inline.applyDiffstats(full.Transcript[0], diffstats, nil)
 	clickToolDetail(t, inline, 1)
 	if inlineRows := drawnTranscript(inline, 90, 24); !slices.Equal(rendered, inlineRows) {
 		t.Fatalf("%q != %q", rendered, inlineRows)

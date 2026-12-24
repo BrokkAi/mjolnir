@@ -5,6 +5,7 @@
 package chat
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode"
 
 	tea "charm.land/bubbletea/v2"
@@ -1185,7 +1187,7 @@ func TestAHeldScrollbarThumbMovesOnlyWithThePointer(t *testing.T) {
 		update func(chat *ChatState, session *core.MaterializedSession)
 	}{
 		{"older history arrives", func(chat *ChatState, session *core.MaterializedSession) {
-			chat.spliceTranscriptHistory(convertedHistory(chat))
+			applyChatIoUpdate(chat, convertedHistory(chat))
 		}},
 		{"a message arrives", func(chat *ChatState, _ *core.MaterializedSession) {
 			apply(chat, append(slices.Clone(items), reply(601, strings.Repeat("new\n", 80))))
@@ -1204,7 +1206,7 @@ func TestAHeldScrollbarThumbMovesOnlyWithThePointer(t *testing.T) {
 			apply(chat, slices.Delete(slices.Clone(items), 560, 590))
 		}},
 		{"older history arrives, the thumb moves, and messages above the view go", func(chat *ChatState, session *core.MaterializedSession) {
-			chat.spliceTranscriptHistory(convertedHistory(chat))
+			applyChatIoUpdate(chat, convertedHistory(chat))
 			geometry := transcriptScrollbarGeometry(t, chat)
 			scrollbarMouse(chat, tea.MouseMotionMsg{}, geometry.Track.Min.X, geometry.Track.Min.Y)
 			apply(chat, slices.Delete(slices.Clone(items), 350, 440))
@@ -1276,10 +1278,11 @@ func TestAHeldScrollbarThumbMovesOnlyWithThePointer(t *testing.T) {
 // Hard-won: 93fa5d9a: a same-size compaction rewrite let stale history match
 // the current transcript.
 func TestUpdatesWhileOlderHistoryLoadsKeepTheViewAndTheHistory(t *testing.T) {
-	tool := func(position uint64, status string) *core.TranscriptItem {
+	tool := func(position uint64, status, newText string) *core.TranscriptItem {
 		return fixtureItem(position, fmt.Sprintf("item %04d", position), core.TranscriptBodyTool{
 			Call: core.OpaqueToolCallFromValue(json.RawMessage(fmt.Sprintf(
-				`{"toolCallId":"%d","title":"go test ./pkg-%d","kind":"execute","status":"%s"}`, position, position, status))),
+				`{"toolCallId":"%d","title":"Edit","kind":"edit","status":"%s","content":[{"type":"diff","path":"/%d.go","oldText":"a\n","newText":%q}]}`,
+				position, status, position, newText))),
 		})
 	}
 	reply := func(position uint64, id int, text string) *core.TranscriptItem {
@@ -1296,7 +1299,11 @@ func TestUpdatesWhileOlderHistoryLoadsKeepTheViewAndTheHistory(t *testing.T) {
 				Event: &core.MailboxEvent{Key: key, Body: core.MailboxEventBodyParentMessage{Text: key}},
 			}))
 		case id%10 == 0:
-			opened = append(opened, tool(uint64(id), "in_progress"))
+			status := "in_progress"
+			if id%20 == 0 {
+				status = "completed"
+			}
+			opened = append(opened, tool(uint64(id), status, "b\n"))
 		default:
 			opened = append(opened, reply(uint64(id), id, fmt.Sprintf("message %d", id)))
 		}
@@ -1339,20 +1346,29 @@ func TestUpdatesWhileOlderHistoryLoadsKeepTheViewAndTheHistory(t *testing.T) {
 		{name: "a shorter rewrite", updates: [][]*core.TranscriptItem{rewritten[:100]}, gone: true},
 		{name: "a cleared conversation", updates: [][]*core.TranscriptItem{nil}, gone: true},
 		{name: "a pending message is edited", updates: [][]*core.TranscriptItem{replacing(reply(99, 99, "edited"))}},
-		// Same revision time, so only the content differs.
-		{name: "a pending tool call ends", updates: [][]*core.TranscriptItem{replacing(tool(100, "completed"))}},
+		{name: "a pending edit ends", updates: [][]*core.TranscriptItem{replacing(tool(110, "completed", "b\nc\n"))}},
+		// The same revision, so only the content differs.
+		{name: "a finished edit changes", updates: [][]*core.TranscriptItem{replacing(tool(100, "completed", "b\nc\n"))}},
 		{name: "another session", session: "other", updates: [][]*core.TranscriptItem{rewritten}, gone: true},
 	} {
 		t.Run(step.name, func(t *testing.T) {
 			session := core.MaterializedSessionEmpty("history")
 			session.Transcript = opened
 			session.AppliedEventOrdinal = 2000
-			chat := ChatStateFromMaterializedTail(&session, nil, nil)
+			fixture := client.NewReplacementSessionTestFixture("history", 12)
+			view := managedView(session)
+			fixture.ReplacementView.SendReplace(view)
+			handle, err := fixture.Control.Session(context.Background(), "history")
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Opening starts the conversion. Its result waits for the pump below.
+			active := activeOpenChat(t, handle, nil, fixture.Control, SessionHeaderIdentity{}, "")
+			chat := active.ChatState
 			chat.setAnchor(TranscriptAnchorRow{Entry: 0, Row: 0})
 			drawnTranscript(chat, 60, 24)
 			geometry := transcriptScrollbarGeometry(t, chat)
 			scrollbarMouse(chat, tea.MouseClickMsg{}, geometry.Thumb.Min.X, geometry.Thumb.Min.Y)
-			converted := convertedHistory(chat)
 
 			check := func(when string) {
 				t.Helper()
@@ -1379,14 +1395,21 @@ func TestUpdatesWhileOlderHistoryLoadsKeepTheViewAndTheHistory(t *testing.T) {
 				}
 				session.Transcript = items
 				session.AppliedEventOrdinal++
+				fixture.ReplacementView.SendReplace(managedView(session))
 				chat.ApplyMaterialized(&session, nil, nil)
 				check("after an update")
 			}
-			applyChatIoUpdate(chat, ChatIoUpdateTranscriptHistory{Entries: converted})
-			check("after the history arrived")
-			if !chatEntriesEqual(t, chat.entries, client.MaterializedChatEntries(&session)) {
-				t.Fatalf("got %q", entryTexts(chat.entries))
+			diffstats := map[string][]string{}
+			for _, item := range session.Transcript {
+				if summary, ok := transcript.MaterializedToolDiffstats(item); ok {
+					diffstats[item.StableID] = summary
+				}
 			}
+			want := client.MaterializedChatEntriesWithDiffstats(&session, diffstats)
+			activePumpUntil(t, active, 30*time.Second, func() bool {
+				check("while the history arrives")
+				return len(chat.pendingHistory) == 0 && chatEntriesEqual(t, chat.entries, want)
+			}, "the older history or its diff summaries never matched the transcript")
 			if notice, ok := chat.Notice(); ok {
 				t.Fatalf("notice %q", notice)
 			}
@@ -1454,7 +1477,7 @@ func TestADragTellsMessagesOfOneDeliveryApartWhenHistoryArrives(t *testing.T) {
 	if got := top(); got != "message 1" {
 		t.Fatalf("the drag reached %q", got)
 	}
-	chat.spliceTranscriptHistory(convertedHistory(chat))
+	applyChatIoUpdate(chat, convertedHistory(chat))
 	if got := top(); got != "message 1" {
 		t.Fatalf("the same pointer row shows %q", got)
 	}
@@ -1890,7 +1913,7 @@ func TestRowEstimatesFollowEveryTranscriptChangeAndOutliveTheOthers(t *testing.T
 	assertDrawsLikeAFreshView(t, "removed items", chat)
 
 	tool := slices.IndexFunc(chat.entries, func(entry core.ChatEntry) bool { return entry.StartSeq == 50 })
-	chat.applyDiffstats(*chat.entries[tool].ToolCallID, chat.entries[tool].Revision,
+	chat.applyDiffstats(chat.entries[tool].Source.Item,
 		[]string{"a.go +1 -1", "b.go +2 -2", "c.go +3 -3"}, nil)
 	assertDrawsLikeAFreshView(t, "late diffstats", chat)
 

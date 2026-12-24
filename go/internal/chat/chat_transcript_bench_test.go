@@ -73,7 +73,7 @@ func BenchmarkLongConversationFrame(b *testing.B) {
 				draw(chat, 240)
 				history := convertedHistory(chat)
 				b.StartTimer()
-				chat.spliceTranscriptHistory(history)
+				applyChatIoUpdate(chat, history)
 				draw(chat, 240)
 			}
 		})

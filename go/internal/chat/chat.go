@@ -656,13 +656,6 @@ type ChatSessionContext struct {
 	Session core.SessionRecord
 }
 
-// diffstatKey is one scheduled tool diff summary: the tool call and its
-// revision.
-type diffstatKey struct {
-	toolCallID string
-	revision   uint64
-}
-
 // submissionRender is a submission row's command id and when it was first
 // rendered.
 type submissionRender struct {
@@ -714,8 +707,12 @@ type ChatState struct {
 	entries               []core.ChatEntry
 	earlier               *EarlierMessages
 	earlierGeneration     uint64
-	pendingDiffstats      []ToolDiffstatRequest
-	scheduledDiffstats    map[diffstatKey]struct{}
+	// pendingDiffstats is the finished tool calls whose diff summary is still
+	// to be computed. scheduledDiffstats is those asked for so far among
+	// entries. A tool call that changes is a new item, so it is asked for
+	// again and the summary of its old version finds no entry.
+	pendingDiffstats   []*core.TranscriptItem
+	scheduledDiffstats map[*core.TranscriptItem]struct{}
 	// pendingHistory is the transcript items older than entries that are not
 	// converted yet, because a large session opens on its tail and converts
 	// the rest off the event loop. Empty once the projection is complete.
@@ -978,7 +975,7 @@ func NewChatState(snapshot *core.WorkerSnapshot, events []core.SequencedEvent) *
 	state := &ChatState{
 		sessionID:                snapshot.SessionID,
 		phase:                    snapshot.Phase,
-		scheduledDiffstats:       map[diffstatKey]struct{}{},
+		scheduledDiffstats:       map[*core.TranscriptItem]struct{}{},
 		composerRuntime:          defaultComposerRuntime(),
 		nextImageNumber:          1,
 		nextFileNumber:           1,
@@ -1230,7 +1227,7 @@ func (s *ChatState) applyMaterializedWithGoal(session *core.MaterializedSession,
 		if position != nil {
 			s.RestoreTranscriptPosition(*position)
 		}
-		s.queueDiffstatRequests(toolDiffstatRequests(session.Transcript[len(s.pendingHistory):]))
+		s.queueToolDiffstats()
 	}
 	// Queue persistence can reach the materialized view independently of
 	// transcript projection. Keep the small queue authoritative even when
@@ -1322,48 +1319,28 @@ func queuedPromptsEqual(left, right []QueuedPrompt) bool {
 	})
 }
 
-func (s *ChatState) takeDiffstatRequests(maximum int) []ToolDiffstatRequest {
+func (s *ChatState) takeDiffstatRequests(maximum int) []*core.TranscriptItem {
 	count := min(maximum, len(s.pendingDiffstats))
 	taken := slices.Clone(s.pendingDiffstats[:count])
 	s.pendingDiffstats = s.pendingDiffstats[count:]
 	return taken
 }
 
-func (s *ChatState) queueDiffstatRequests(requests []ToolDiffstatRequest) {
-	for _, request := range requests {
-		key := diffstatKey{toolCallID: request.toolCallID, revision: request.revision}
-		if _, scheduled := s.scheduledDiffstats[key]; scheduled {
-			continue
-		}
-		s.scheduledDiffstats[key] = struct{}{}
-		s.pendingDiffstats = append(s.pendingDiffstats, request)
-	}
-}
-
-// applyDiffstats records the diff summary computed for one tool call
-// revision, or reports why it could not be computed (err non-nil).
-func (s *ChatState) applyDiffstats(toolCallID string, revision uint64, diffstats []string, err error) {
-	key := diffstatKey{toolCallID: toolCallID, revision: revision}
-	var entry *core.ChatEntry
-	for index := len(s.entries) - 1; index >= 0; index-- {
-		candidate := &s.entries[index]
-		if candidate.ToolCallID != nil && *candidate.ToolCallID == toolCallID && candidate.Revision == revision {
-			entry = candidate
-			break
-		}
-	}
-	if entry == nil {
-		delete(s.scheduledDiffstats, key)
+// applyDiffstats records the diff summary computed for one tool call, or
+// reports why it could not be computed (err non-nil). The summary of a call
+// that changed or went meanwhile is dropped.
+func (s *ChatState) applyDiffstats(item *core.TranscriptItem, diffstats []string, err error) {
+	index := slices.IndexFunc(s.entries, func(entry core.ChatEntry) bool { return entry.Source.Is(item) })
+	if index < 0 {
 		return
 	}
 	if err == nil {
-		entry.ToolDiffstats = diffstats
+		s.entries[index].ToolDiffstats = diffstats
 		s.invalidateRenderCache()
 		return
 	}
-	delete(s.scheduledDiffstats, key)
-	slog.Warn("could not calculate a tool diff summary",
-		"tool_call_id", toolCallID, "revision", revision, "error", err)
+	delete(s.scheduledDiffstats, item)
+	slog.Warn("could not calculate a tool diff summary", "tool_call_id", item.StableID, "error", err)
 	s.SetNotice(l10n.F("Could not calculate diff summary: %v", err))
 }
 

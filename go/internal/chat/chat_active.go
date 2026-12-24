@@ -23,6 +23,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -83,16 +84,15 @@ type ChatIoUpdateEarlierMessages struct {
 // ChatIoUpdateTranscriptHistory is the history a large session did not
 // convert when it opened, built off the event loop.
 type ChatIoUpdateTranscriptHistory struct {
-	Entries   []core.ChatEntry
-	Diffstats []ToolDiffstatRequest
-	Err       error
+	Items   []*core.TranscriptItem
+	Entries []core.ChatEntry
+	Err     error
 }
 
 type ChatIoUpdateToolDiffstats struct {
-	ToolCallID string
-	Revision   uint64
-	Diffstats  []string
-	Err        error
+	Item      *core.TranscriptItem
+	Diffstats []string
+	Err       error
 }
 
 type ChatIoUpdateSessionReconnected struct {
@@ -116,7 +116,7 @@ func (ChatIoUpdateLinkOpenFailed) isChatIoUpdate()     {}
 
 func dispatchDiffstatRequests(chat *ChatState, updates *async.Unbounded[ChatIoUpdate], inFlight *int) {
 	available := max(maxDiffstatTasks-*inFlight, 0)
-	for _, request := range chat.takeDiffstatRequests(available) {
+	for _, item := range chat.takeDiffstatRequests(available) {
 		*inFlight++
 		core.Spawn(func() struct{} {
 			type computed struct {
@@ -124,17 +124,19 @@ func dispatchDiffstatRequests(chat *ChatState, updates *async.Unbounded[ChatIoUp
 				err       error
 			}
 			result, joinErr := core.SpawnBlocking(func() computed {
-				diffstats, err := request.compute()
-				return computed{diffstats: diffstats, err: err}
+				diffstats, ok := transcript.MaterializedToolDiffstats(item)
+				if !ok {
+					return computed{err: fmt.Errorf("tool %s no longer has a final diff", item.StableID)}
+				}
+				return computed{diffstats: diffstats}
 			}).Join(context.Background())
 			if joinErr != nil {
 				result = computed{err: fmt.Errorf("diff summary task failed: %w", joinErr)}
 			}
 			if err := updates.Send(ChatIoUpdateToolDiffstats{
-				ToolCallID: request.toolCallID,
-				Revision:   request.revision,
-				Diffstats:  result.diffstats,
-				Err:        result.err,
+				Item:      item,
+				Diffstats: result.diffstats,
+				Err:       result.err,
 			}); err != nil {
 				slog.Debug("tool diff summary dropped because the chat closed", "error", err)
 			}
@@ -145,20 +147,13 @@ func dispatchDiffstatRequests(chat *ChatState, updates *async.Unbounded[ChatIoUp
 
 // spawnTranscriptHistory converts the unloaded history on a blocking thread
 // and reports it back over the chat's I/O feed, including the failure of the
-// conversion itself.
-func spawnTranscriptHistory(items []*core.TranscriptItem, frontier uint64, updates *async.Unbounded[ChatIoUpdate]) {
+// conversion itself. previous is what an earlier conversion made of it.
+func spawnTranscriptHistory(items []*core.TranscriptItem, frontier uint64, previous []core.ChatEntry, updates *async.Unbounded[ChatIoUpdate]) {
 	core.Spawn(func() struct{} {
-		type converted struct {
-			entries   []core.ChatEntry
-			diffstats []ToolDiffstatRequest
-		}
-		result, err := core.SpawnBlocking(func() converted {
-			return converted{
-				entries:   client.TranscriptEntriesReusing(items, frontier, nil),
-				diffstats: toolDiffstatRequests(items),
-			}
+		entries, err := core.SpawnBlocking(func() []core.ChatEntry {
+			return client.TranscriptEntriesReusing(items, frontier, previous)
 		}).Join(context.Background())
-		update := ChatIoUpdateTranscriptHistory{Entries: result.entries, Diffstats: result.diffstats}
+		update := ChatIoUpdateTranscriptHistory{Items: items, Entries: entries}
 		if err != nil {
 			update = ChatIoUpdateTranscriptHistory{Err: fmt.Errorf("history conversion task failed: %w", err)}
 		}
@@ -194,10 +189,9 @@ func applyChatIoUpdate(chat *ChatState, update ChatIoUpdate) {
 			chat.SetNotice(l10n.F("Earlier messages failed to load: %v", update.Err))
 			break
 		}
-		chat.spliceTranscriptHistory(update.Entries)
-		chat.queueDiffstatRequests(update.Diffstats)
+		chat.spliceTranscriptHistory(update.Items, update.Entries)
 	case ChatIoUpdateToolDiffstats:
-		chat.applyDiffstats(update.ToolCallID, update.Revision, update.Diffstats, update.Err)
+		chat.applyDiffstats(update.Item, update.Diffstats, update.Err)
 	case ChatIoUpdateLinkOpenFailed:
 		slog.Warn("browser launch for a transcript link failed", "url", update.URL, "error", update.Error)
 		chat.SetNotice(l10n.F("Could not open %s: %s", update.URL, update.Error))
@@ -552,7 +546,7 @@ func activeChatFromPrepared(prepared PreparedChat, composer *LiveComposer) *Acti
 		return session.Clone(), nil
 	}, persistence)
 	if len(state.pendingHistory) > 0 {
-		spawnTranscriptHistory(state.pendingHistory, state.latestSeq, chatIo)
+		spawnTranscriptHistory(state.pendingHistory, state.latestSeq, nil, chatIo)
 	}
 	voiceUpdates := async.NewUnbounded[VoiceUpdate]()
 	remote := spawnChatRemoteSupervisor(session.Clone(), prepared.control)

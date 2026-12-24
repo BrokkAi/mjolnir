@@ -15,7 +15,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"math"
 	"slices"
@@ -26,13 +25,11 @@ import (
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
-	acp "github.com/BrokkAi/acp-go/schema/unstable"
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
-	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -1498,21 +1495,22 @@ func (s *ChatState) invalidateRenderCache() {
 }
 
 // spliceTranscriptHistory puts the history converted off the event loop in
-// front of the entries this view opened with. converted may be out of date:
-// pendingHistory decides which items belong there, and an item that changed
-// or arrived since the conversion started is converted here. The next update
-// schedules such an item's diff summary.
-func (s *ChatState) spliceTranscriptHistory(converted []core.ChatEntry) {
-	if len(s.pendingHistory) == 0 {
+// front of the entries this view opened with. items is what was converted. If
+// that is no longer the pending history, nothing happens: the caller converts
+// again, reusing the entries whose items did not change.
+func (s *ChatState) spliceTranscriptHistory(items []*core.TranscriptItem, converted []core.ChatEntry) {
+	if len(s.pendingHistory) == 0 || !slices.Equal(items, s.pendingHistory) {
 		return
 	}
-	history := client.TranscriptEntriesReusing(s.pendingHistory, s.latestSeq, converted)
+	// Every item is unchanged, so this only brings the update cursors forward.
+	history := client.TranscriptEntriesReusing(items, s.latestSeq, converted)
 	s.pendingHistory = nil
 	s.entries = append(history, s.entries...)
 	client.ApplyEntryListRules(s.entries, s.pendingElicitations)
 	if row, ok := s.anchor.(TranscriptAnchorRow); ok {
 		s.anchor = TranscriptAnchorRow{Entry: transcriptSaturatingAdd(row.Entry, len(history)), Row: row.Row}
 	}
+	s.queueToolDiffstats()
 	if s.hasInlineSubmissions() {
 		s.syncInlineSubmissions()
 	}
@@ -2615,60 +2613,21 @@ func compactTerminalCommand(command string) string {
 	return preview.String()
 }
 
-type ToolDiffstatRequest struct {
-	toolCallID string
-	revision   uint64
-	item       *core.TranscriptItem
-}
-
-func toolDiffstatRequests(items []*core.TranscriptItem) []ToolDiffstatRequest {
-	var requests []ToolDiffstatRequest
-	for _, item := range items {
-		if request, ok := toolDiffstatRequestFromItem(item); ok {
-			requests = append(requests, request)
+// queueToolDiffstats asks for the summary of every finished tool call among
+// the entries that changed a file.
+func (s *ChatState) queueToolDiffstats() {
+	scheduled := make(map[*core.TranscriptItem]struct{}, len(s.scheduledDiffstats))
+	for index := range s.entries {
+		entry := &s.entries[index]
+		item := entry.Source.Item
+		if item == nil || len(entry.ToolDiffstats) == 0 || entry.ToolStatus == nil ||
+			(*entry.ToolStatus != core.ToolStatusCompleted && *entry.ToolStatus != core.ToolStatusFailed) {
+			continue
 		}
+		if _, asked := s.scheduledDiffstats[item]; !asked {
+			s.pendingDiffstats = append(s.pendingDiffstats, item)
+		}
+		scheduled[item] = struct{}{}
 	}
-	return requests
-}
-
-func toolDiffstatRequestFromItem(item *core.TranscriptItem) (ToolDiffstatRequest, bool) {
-	body, ok := item.Body.(core.TranscriptBodyTool)
-	if !ok {
-		return ToolDiffstatRequest{}, false
-	}
-	call, err := body.Call.Decode()
-	if err != nil {
-		slog.Warn("could not decode a stored tool call while scheduling diff summary",
-			"stable_id", item.StableID, "error", err)
-		return ToolDiffstatRequest{}, false
-	}
-	status := acp.ToolCallStatusPending
-	if call.Status != nil {
-		status = *call.Status
-	}
-	toolStatus := core.ToolStatusOf(status)
-	terminal := toolStatus == core.ToolStatusCompleted || toolStatus == core.ToolStatusFailed
-	hasDiff := slices.ContainsFunc(call.Content, func(content acp.ToolCallContent) bool {
-		return content.Kind == acp.ToolCallContentKindDiff
-	})
-	if !terminal || !hasDiff {
-		return ToolDiffstatRequest{}, false
-	}
-	var revision uint64
-	if item.LastChangedAtMs > 0 {
-		revision = uint64(item.LastChangedAtMs)
-	}
-	return ToolDiffstatRequest{
-		toolCallID: item.StableID,
-		revision:   revision,
-		item:       item,
-	}, true
-}
-
-func (r ToolDiffstatRequest) compute() ([]string, error) {
-	diffstats, ok := transcript.MaterializedToolDiffstats(r.item)
-	if !ok {
-		return nil, fmt.Errorf("tool %s no longer has a final diff", r.toolCallID)
-	}
-	return diffstats, nil
+	s.scheduledDiffstats = scheduled
 }

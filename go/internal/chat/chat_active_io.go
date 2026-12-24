@@ -300,6 +300,11 @@ func (c *ActiveChat) applyIoUpdate(update ChatIoUpdate) {
 		c.diffstatsInFlight = max(c.diffstatsInFlight-1, 0)
 	}
 	applyChatIoUpdate(c.ChatState, update)
+	if history, ok := update.(ChatIoUpdateTranscriptHistory); ok && history.Err == nil && len(c.pendingHistory) > 0 {
+		// The transcript changed during the conversion. Only what changed is
+		// converted again.
+		spawnTranscriptHistory(c.pendingHistory, c.latestSeq, history.Entries, c.chatIo)
+	}
 	dispatchDiffstatRequests(c.ChatState, c.chatIo, &c.diffstatsInFlight)
 }
 
