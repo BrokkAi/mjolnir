@@ -90,6 +90,9 @@ func (r *RuntimeState) resumeSessionForHostReplacement(ctx context.Context, cand
 
 func waitHostReplacementResume(ctx context.Context, candidate core.Ec2ResumeCandidate, started startedLifecycle, control LifecycleControl) (ec2HostResumeOutcome, error) {
 	result, err := waitStartedLifecycle(ctx, started)
+	if errors.Is(err, controller.ErrReplacementResumeHandedOff) {
+		return "failed", err
+	}
 	if err != nil {
 		current, loadErr := blocking(ctx, func() (*core.SessionRecord, error) { return store.ReadDurableSessionRecord(candidate.SessionID) })
 		if loadErr != nil {
@@ -99,8 +102,7 @@ func waitHostReplacementResume(ctx context.Context, candidate core.Ec2ResumeCand
 			// The controller retains the destination when startup might have succeeded.
 			return "failed", err
 		}
-		// Lifecycle waiters receive a reconstructed error. Shutdown can stop
-		// provisioning before the replacement runner's context is cancelled.
+		// Shutdown before acceptance has no controller rollback to signal a retry.
 		if control.StoppedForShutdown() && current != nil && current.State == core.SessionStateError && current.Target == nil && current.UpdatedAt == candidate.ExpectedUpdatedAt {
 			return "failed", core.OperationCancelled(err.Error())
 		}

@@ -1871,6 +1871,10 @@ func worktreeCleanupNotice(worktreeRoot string, errorArg error) l10n.Message {
 	)
 }
 
+// ErrReplacementResumeHandedOff tells the lifecycle that shutdown left the
+// detached source ready for the next daemon to retry.
+var ErrReplacementResumeHandedOff = core.OperationCancelled("host replacement resume handed off to the next daemon")
+
 func applyFailedResumeRollbackWithOwnership(current *core.SessionRecord, previous *core.SessionRecord, currentOwnsManagedCheckout bool, originalError string, cleanupError *string, preserveSourceOnShutdown bool) error {
 	if cleanupError == nil {
 		// A resume that was accepted already moved the session to the
@@ -1880,7 +1884,7 @@ func applyFailedResumeRollbackWithOwnership(current *core.SessionRecord, previou
 		*current = *previous
 		current.WorkspaceID = workspaceID
 		if preserveSourceOnShutdown && previous.State == core.SessionStateError && previous.Target == nil {
-			return core.OperationCancelled(originalError)
+			return ErrReplacementResumeHandedOff
 		}
 		if (previous.State == core.SessionStateClosing || previous.State == core.SessionStateParked) && previous.Target != nil {
 			// Cross-target Move retained the source environment across

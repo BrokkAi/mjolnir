@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
@@ -95,6 +96,14 @@ func TestEc2ReplacementResumeHandoffLeavesCandidatePending(t *testing.T) {
 }
 
 func TestEc2ReplacementResumeRetriesAfterShutdownRollback(t *testing.T) {
+	testReplacementResumeRollback(t, true)
+}
+
+func TestEc2ReplacementResumeFailureQueuesNotice(t *testing.T) {
+	testReplacementResumeRollback(t, false)
+}
+
+func testReplacementResumeRollback(t *testing.T, shutdown bool) {
 	if !inIsolatedParkedTest(t) {
 		return
 	}
@@ -117,7 +126,7 @@ func TestEc2ReplacementResumeRetriesAfterShutdownRollback(t *testing.T) {
 
 	// Exercise the real lifecycle result channel while simulating provisioning
 	// on the replacement host. Only the lifecycle sees shutdown.
-	interrupt := true
+	failUpload := true
 	resume := func(ctx context.Context, candidate core.Ec2ResumeCandidate, target, replacement, operation string) (ec2HostResumeOutcome, error) {
 		control := NewLifecycleControl()
 		started, err := state.admitPreparedLifecycle(ctx, candidate.SessionID, lifecycleKindResume,
@@ -149,8 +158,10 @@ func TestEc2ReplacementResumeRetriesAfterShutdownRollback(t *testing.T) {
 				if err := store.AcceptResumedSession(current, &store.SessionResumeOptions{RequireVerifiedMirror: true}); err != nil {
 					return nil, err
 				}
-				if interrupt {
-					control.cancelForShutdown()
+				if failUpload {
+					if shutdown {
+						control.cancelForShutdown()
+					}
 					executor := newDaemonStageReportingExecutor(control.executor(), state, id)
 					failure, err := c.RollbackFailedResume(ctx, id, &previous, source, false, errors.New("upload interrupted"), executor.ShutdownInterrupted())
 					return nil, errors.Join(failure, err)
@@ -164,11 +175,21 @@ func TestEc2ReplacementResumeRetriesAfterShutdownRollback(t *testing.T) {
 		}
 		return waitHostReplacementResume(ctx, candidate, started, control)
 	}
-	if err := state.resumeEc2ReplacementSessions(t.Context(), row, resume); !errors.Is(err, core.ErrOperationCancelled) {
-		t.Fatalf("shutdown: %v", err)
-	}
+	resumeErr := state.resumeEc2ReplacementSessions(t.Context(), row, resume)
 	saved, err := store.LoadEc2HostReplacement(row.TargetName)
 	requireNoError(t, err)
+	notices, err := store.LoadSessionNotices(session.ID)
+	requireNoError(t, err)
+	if !shutdown {
+		requireNoError(t, resumeErr)
+		if saved.ResumedSessions[session.ID] != "failed" || len(notices) != 1 || !strings.HasPrefix(notices[0].Text, lifecycleKindResume.failurePrefix()) {
+			t.Fatalf("failed replacement: %+v notices %+v", saved, notices)
+		}
+		return
+	}
+	if !errors.Is(resumeErr, core.ErrOperationCancelled) || len(notices) != 0 {
+		t.Fatalf("shutdown: %v notices %+v", resumeErr, notices)
+	}
 	got, err := store.ReadDurableSessionRecord(session.ID)
 	requireNoError(t, err)
 	if saved.Phase != core.Ec2ReplacementPhaseResumingSessions || len(saved.ResumedSessions) != 0 ||
@@ -176,7 +197,7 @@ func TestEc2ReplacementResumeRetriesAfterShutdownRollback(t *testing.T) {
 		!reflect.DeepEqual(got.LastError, session.LastError) || !reflect.DeepEqual(got.LastFailure, session.LastFailure) {
 		t.Fatalf("interrupted replacement: %+v session %+v", saved, got)
 	}
-	interrupt = false
+	failUpload = false
 	requireNoError(t, state.resumeEc2ReplacementSessions(t.Context(), *saved, resume))
 	saved, err = store.LoadEc2HostReplacement(row.TargetName)
 	requireNoError(t, err)
