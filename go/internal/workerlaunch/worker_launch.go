@@ -299,7 +299,6 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		BundleID:            session.BundleID,
 		TargetTemplateID:    session.TargetTemplateID,
 		InstanceID:          &instance,
-		Workspace:           ownershipWorkspace(target, preparation),
 	}
 	if err := ownership.Write(ownershipPath); err != nil {
 		return fail(err)
@@ -319,6 +318,9 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 			return fail(err)
 		}
 		peer.ReportDir = report.ReportDir
+	}
+	if bare, ok := target.(core.TargetLocatorSshBare); ok && bare.WorkerID == nil {
+		peer.Workspace = &bare.Workspace
 	}
 	peerBody, err := core.SerdeJSON(peer)
 	if err != nil {
@@ -609,25 +611,6 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		}
 	}
 	return &launch, stagedProfile, nil
-}
-
-// ownershipWorkspace is the workspace the ownership marker records, for
-// recovery to find once the session's record is lost: that of a bare SSH
-// session which owns it. Recovery works out the other targets' workspaces
-// without the marker, and a sub-agent works in its parent's.
-func ownershipWorkspace(target core.TargetLocator, preparation workerstaging.WorkerFilePreparation) *string {
-	bare, ok := target.(core.TargetLocatorSshBare)
-	if !ok || bare.WorkerID != nil {
-		return nil
-	}
-	// A reload candidate goes to the worker already running, which may be too
-	// old to read the field. Every other preparation has this build's worker
-	// installed before the marker.
-	if preparation.Kind == workerstaging.WorkerFilePreparationStageCandidate &&
-		preparation.WorkerProtocol < core.RelayOwnershipWorkspaceProtocol {
-		return nil
-	}
-	return &bare.Workspace
 }
 
 // installCurrentWorker puts this build's worker in the session's root. A

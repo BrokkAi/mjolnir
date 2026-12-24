@@ -35,3 +35,21 @@ func WorkerOwnershipMarkers(workersRoot string) ([]string, error) {
 	}
 	return markers, nil
 }
+
+// WorkerRecoveryRecords is a worker root's ownership marker followed by its
+// peer metadata, when it has any: what `cat` of the two files gives the POSIX
+// recovery scan.
+func WorkerRecoveryRecords(root string) ([]byte, error) {
+	records, err := os.ReadFile(filepath.Join(root, "ownership.json"))
+	if err != nil {
+		return nil, err
+	}
+	peer, err := os.ReadFile(filepath.Join(root, WorkerPeerFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return records, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return append(records, peer...), nil
+}

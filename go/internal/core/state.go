@@ -5546,6 +5546,9 @@ type RecoveryCandidate struct {
 	// resource the session record no longer names can only be destroyed,
 	// never adopted, because the session id is already taken.
 	TrackedSession *SessionState `json:"tracked_session,omitempty"`
+	// IgnoredWorkspace is the workspace the worker's files record when it is
+	// not a safe one for this session. The scan turns it into a warning.
+	IgnoredWorkspace *string `json:"-"`
 }
 
 func (c *RecoveryCandidate) UnmarshalJSON(data []byte) error {

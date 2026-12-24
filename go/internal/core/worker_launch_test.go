@@ -629,40 +629,20 @@ func TestParkedMoveLaunchRefusesWhatSerdeRefuses(t *testing.T) {
 	}
 }
 
-// Markers outlive the build that wrote them, and builds before
-// RelayOwnershipWorkspaceProtocol refuse a field they do not know. So an older
-// marker must stay readable, and one without a workspace must not name it.
-func TestOwnershipMarkersStayReadableAcrossTheWorkspaceField(t *testing.T) {
-	const common = `"session_id":"session","profile_id":"codex","bundle_id":"project","target_template_id":"box"`
-	for name, stored := range map[string]string{
-		"version 1":                     `{"version":1,` + common + `}`,
-		"version 3 without a workspace": `{"version":3,"workspace_id":"default",` + common + `,"instance_id":"qa"}`,
-	} {
-		var marker WorkerOwnership
-		if err := json.Unmarshal([]byte(stored), &marker); err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		if marker.Workspace != nil || marker.WorkspaceID != DefaultWorkspaceID {
-			t.Fatalf("%s: %+v", name, marker)
-		}
-		written, err := json.Marshal(&marker)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(string(written), `"workspace":`) {
-			t.Fatalf("%s: an older worker refuses %s", name, written)
-		}
+// Older workers read a colocated session's peer.json and ownership.json. Only
+// the first may gain a field: they ignore one they do not know there, and refuse
+// the whole file in the second.
+func TestTheWorkspaceIsRecordedWhereOlderWorkersIgnoreIt(t *testing.T) {
+	var older WorkerPeerInfo
+	if err := json.Unmarshal([]byte(`{"session_id":"session","orchestrator":false,"oracle":false}`), &older); err != nil || older.Workspace != nil {
+		t.Fatalf("a file from an older build: %+v, %v", older, err)
 	}
-	workspace := `C:\work\session`
-	written, err := json.Marshal(&WorkerOwnership{Version: WorkerOwnershipVersion, SessionID: "session", Workspace: &workspace})
-	if err != nil {
-		t.Fatal(err)
+	var newer WorkerPeerInfo
+	if err := json.Unmarshal([]byte(`{"session_id":"session","added_by_a_later_build":1}`), &newer); err != nil {
+		t.Fatalf("peer.json must keep ignoring unknown fields: %v", err)
 	}
-	var read WorkerOwnership
-	if err := json.Unmarshal(written, &read); err != nil {
-		t.Fatal(err)
-	}
-	if read.Workspace == nil || *read.Workspace != workspace {
-		t.Fatalf("%s was read as %+v", written, read)
+	var marker WorkerOwnership
+	if err := json.Unmarshal([]byte(`{"version":3,"session_id":"session","profile_id":"codex","bundle_id":"project","target_template_id":"box","workspace":"/old"}`), &marker); err == nil {
+		t.Fatal("ownership.json accepts unknown fields now, and this test no longer describes it")
 	}
 }

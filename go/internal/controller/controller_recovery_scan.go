@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"reflect"
@@ -79,7 +80,7 @@ func (c *Controller) ScanOrphanWorkers(executor core.CommandExecutor, allInstanc
 	// The configured targets are a sorted map in Rust; warnings follow its order.
 	for _, targetID := range slices.Sorted(maps.Keys(c.Config.Targets)) {
 		template := c.Config.Targets[targetID]
-		candidates, err := scanTargetWorkers(targetID, template, executor)
+		candidates, err := c.scanTargetWorkers(targetID, template, executor)
 		if err != nil {
 			scan.Warnings = append(scan.Warnings, fmt.Sprintf("target %s: %s", targetID, err))
 			continue
@@ -108,7 +109,7 @@ func (c *Controller) ScanOrphanWorkersOnTarget(targetID string, executor core.Co
 	if err != nil {
 		return scan, fmt.Errorf("cannot read Move resource ownership: %w", err)
 	}
-	candidates, err := scanTargetWorkers(targetID, template, executor)
+	candidates, err := c.scanTargetWorkers(targetID, template, executor)
 	if err != nil {
 		return scan, fmt.Errorf("target %s: %w", targetID, err)
 	}
@@ -172,14 +173,9 @@ func (c *Controller) settleBareWorkspaces(scan *core.RecoveryScan) {
 	kept := scan.Candidates[:0]
 	for _, candidate := range scan.Candidates {
 		bare, isBare := candidate.Locator.(core.TargetLocatorSshBare)
-		if marker := candidate.Ownership; marker != nil && marker.Workspace != nil {
-			if isBare && *marker.Workspace != bare.Workspace {
-				scan.Warnings = append(scan.Warnings, fmt.Sprintf("target %s: worker %s records the unsafe workspace %q, which was ignored",
-					candidate.TargetTemplateID, candidate.SessionID, *marker.Workspace))
-			}
-			// The locator carries the workspace from here on. Clients of the
-			// current protocol refuse a marker with this field.
-			marker.Workspace = nil
+		if candidate.IgnoredWorkspace != nil {
+			scan.Warnings = append(scan.Warnings, fmt.Sprintf("target %s: worker %s records the unsafe workspace %q, which was ignored",
+				candidate.TargetTemplateID, candidate.SessionID, *candidate.IgnoredWorkspace))
 		}
 		if template, ok := c.Config.Targets[candidate.TargetTemplateID].(core.TargetTemplateSshBare); ok && isBare && bare.Workspace == "" {
 			target := refused[candidate.TargetTemplateID]
@@ -212,7 +208,7 @@ func (c *Controller) settleBareWorkspaces(scan *core.RecoveryScan) {
 // alone, so one login has one worker per session, and a Move between bare
 // targets of one login keeps it. The session's record placed at that login
 // therefore stands for it whatever the workspace paths say: for a worker whose
-// marker names no workspace, the scan derives the path from the prefix as
+// files name no workspace, the scan derives the path from the prefix as
 // configured now, and the record keeps the one the session was created with.
 // The record's own settings say which login that is, because its target may
 // have been changed or removed since.
@@ -567,7 +563,7 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 		}
 		var created *string
 		if template, ok := c.Config.Targets[targetID]; ok {
-			if candidates, err := scanTargetWorkers(targetID, template, executor); err == nil {
+			if candidates, err := c.scanTargetWorkers(targetID, template, executor); err == nil {
 				for _, candidate := range candidates {
 					if sameResource(locator, candidate.Locator) {
 						created = candidate.InstanceID
@@ -1148,7 +1144,7 @@ func adoptionUnfinished(record *core.SessionRecord, targetID string) (bool, erro
 	return !intent, nil
 }
 
-func scanTargetWorkers(targetID string, template core.TargetTemplate, executor core.CommandExecutor) (_ []core.RecoveryCandidate, err error) {
+func (c *Controller) scanTargetWorkers(targetID string, template core.TargetTemplate, executor core.CommandExecutor) (_ []core.RecoveryCandidate, err error) {
 	var candidates []core.RecoveryCandidate
 	managedFilter := "label=" + core.ManagedLabel + "=true"
 	psArguments := func(engine ...string) []string {
@@ -1209,7 +1205,7 @@ func scanTargetWorkers(targetID string, template core.TargetTemplate, executor c
 			if listErr != nil {
 				err = listErr
 			} else {
-				return sshBareCandidates(targetID, template, []byte(strings.Join(markers, "\n")), executor), nil
+				return c.sshBareCandidates(targetID, template, []byte(strings.Join(markers, "\n")), executor), nil
 			}
 		} else {
 			var output core.CommandOutput
@@ -1217,7 +1213,7 @@ func scanTargetWorkers(targetID string, template core.TargetTemplate, executor c
 				sshSpec(&template.SSH, []string{"find", ".local/share/hel/workers", "-mindepth", "2", "-maxdepth", "2", "-name", "ownership.json", "-print"}),
 				"scan bare SSH worker markers")
 			if err == nil {
-				return sshBareCandidates(targetID, template, output.Stdout, executor), nil
+				return c.sshBareCandidates(targetID, template, output.Stdout, executor), nil
 			}
 		}
 	default:
@@ -1228,22 +1224,23 @@ func scanTargetWorkers(targetID string, template core.TargetTemplate, executor c
 	}
 	for index := range candidates {
 		candidate := &candidates[index]
-		if marker, ok := readRecoveryOwnership(template, candidate, executor); ok {
-			applyRecoveryOwnership(candidate, marker)
+		marker, ok := readRecoveryOwnership(template, candidate, executor)
+		if !ok {
+			continue
 		}
+		if marker.TargetTemplateID != candidate.TargetTemplateID {
+			slog.Debug("recovery worker ownership marker did not match the candidate",
+				"session_id", candidate.SessionID,
+				"marker_target_template_id", marker.TargetTemplateID)
+			continue
+		}
+		applyRecoveryOwnership(candidate, marker)
 	}
 	return candidates, nil
 }
 
-// applyRecoveryOwnership takes a candidate's metadata from its worker's
-// marker, unless the marker was written for another target template.
+// applyRecoveryOwnership takes a candidate's metadata from its worker's marker.
 func applyRecoveryOwnership(candidate *core.RecoveryCandidate, marker core.WorkerOwnership) {
-	if marker.TargetTemplateID != candidate.TargetTemplateID {
-		slog.Debug("recovery worker ownership marker did not match the candidate",
-			"session_id", candidate.SessionID,
-			"marker_target_template_id", marker.TargetTemplateID)
-		return
-	}
 	candidate.Ownership = &marker
 	// The label is authoritative; the marker only fills in when the
 	// resource carries no stamp (bare SSH workers have no labels at all).
@@ -1256,12 +1253,17 @@ func applyRecoveryOwnership(candidate *core.RecoveryCandidate, marker core.Worke
 // sshBareCandidates is the workers a bare SSH host's `ownership.json`
 // markers name. A marker path that is not valid is skipped and logged.
 //
-// The workspace is the one the marker records, whatever the target's
+// The workspace is the one the worker's files record, whatever the target's
 // workspace_prefix or name is now: the worker's directory on this login is the
-// same one. Only a marker without a usable workspace leaves it to be derived
-// from the prefix as configured now. When that is refused too, the locator's
+// same one. Only a worker without a usable record leaves it to be derived from
+// the prefix as configured now. When that is refused too, the locator's
 // workspace is empty until settleBareWorkspaces reports the worker.
-func sshBareCandidates(targetID string, template core.TargetTemplateSshBare, stdout []byte, executor core.CommandExecutor) []core.RecoveryCandidate {
+//
+// A marker names the target the session was created on. When no target has that
+// name any more, the target that reaches the worker now stands for it. While
+// one does, only that one takes the marker, so that two targets of one login do
+// not both offer the worker.
+func (c *Controller) sshBareCandidates(targetID string, template core.TargetTemplateSshBare, stdout []byte, executor core.CommandExecutor) []core.RecoveryCandidate {
 	var candidates []core.RecoveryCandidate
 	ssh := core.SshTargetFromSshConnection(&template.SSH)
 	host := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh}
@@ -1280,12 +1282,20 @@ func sshBareCandidates(targetID string, template core.TargetTemplateSshBare, std
 			slog.Debug("recovery scan skipped an invalid session id", "session_id", sessionID, "error", err.Error())
 			continue
 		}
-		marker, marked := readRecoveryMarker(&host, core.SshBareWorkerRoot(ssh.Os, sessionID), sessionID, executor)
+		marker, recorded, marked := readRecoveryMarker(&host, core.SshBareWorkerRoot(ssh.Os, sessionID), sessionID, executor)
 		var workspace string
-		if marked && marker.Workspace != nil && core.VerifySessionWorkspaceFor(ssh.Os, *marker.Workspace, sessionID) == nil {
-			workspace = *marker.Workspace
-		} else if derived, err := configuredBareWorkspace(template, sessionID); err == nil {
-			workspace = derived
+		var ignored *string
+		if recorded != nil {
+			if core.VerifySessionWorkspaceFor(ssh.Os, *recorded, sessionID) == nil {
+				workspace = *recorded
+			} else {
+				ignored = recorded
+			}
+		}
+		if workspace == "" {
+			if derived, err := configuredBareWorkspace(template, sessionID); err == nil {
+				workspace = derived
+			}
 		}
 		candidate := core.RecoveryCandidate{
 			SessionID:        sessionID,
@@ -1298,9 +1308,13 @@ func sshBareCandidates(targetID string, template core.TargetTemplateSshBare, std
 				// back to it, so the root still resolves.
 				WorkerID: nil,
 			},
+			IgnoredWorkspace: ignored,
 		}
 		if marked {
-			applyRecoveryOwnership(&candidate, marker)
+			_, configured := c.Config.Targets[marker.TargetTemplateID]
+			if marker.TargetTemplateID == targetID || !configured {
+				applyRecoveryOwnership(&candidate, marker)
+			}
 		}
 		candidates = append(candidates, candidate)
 	}
@@ -1498,40 +1512,41 @@ func readRecoveryOwnership(template core.TargetTemplate, candidate *core.Recover
 		slog.Debug("could not derive a recovery worker root", "session_id", candidate.SessionID, "error", err.Error())
 		return core.WorkerOwnership{}, false
 	}
-	return readRecoveryMarker(&backend, root, candidate.SessionID, executor)
+	marker, _, ok := readRecoveryMarker(&backend, root, candidate.SessionID, executor)
+	return marker, ok
 }
 
-// readRecoveryMarker reads the ownership marker in a worker's root. ok is
-// false when there is none to read, or it names another session. backend only
-// has to reach the host: a bare SSH worker's workspace is not known yet.
-func readRecoveryMarker(backend *core.TargetsTargetLocator, root, sessionID string, executor core.CommandExecutor) (_ core.WorkerOwnership, ok bool) {
+// readRecoveryMarker reads the ownership marker in a worker's root, and with it
+// the workspace the worker's peer metadata records, nil when it has none. One
+// command reads both, since a scan does this for every worker. ok is false when
+// there is no marker to read, or it names another session. backend only has to
+// reach the host: a bare SSH worker's workspace is not known yet.
+func readRecoveryMarker(backend *core.TargetsTargetLocator, root, sessionID string, executor core.CommandExecutor) (marker core.WorkerOwnership, workspace *string, ok bool) {
 	var data []byte
 	var err error
 	if _, windows := targets.WindowsTargetOf(backend); windows {
 		data, err = targets.OperationsFor(backend, workerstaging.ControlWorker{}).
 			ReadWindowsWorkerOwnership(executor, root)
-		if err != nil {
-			slog.Debug("could not read a recovery worker ownership marker", "session_id", sessionID, "error", err.Error())
-			return core.WorkerOwnership{}, false
-		}
 	} else {
-		command := core.LocatorCommand(core.SshTrafficClassControl, backend, []string{"cat", root + "/ownership.json"}).
+		command := core.LocatorCommand(core.SshTrafficClassControl, backend, []string{"cat", root + "/ownership.json", root + "/" + core.WorkerPeerFile}).
 			WithPurpose("read worker ownership marker")
-		output, executeErr := executor.Execute(&command)
-		if executeErr != nil {
-			slog.Debug("could not read a recovery worker ownership marker", "session_id", sessionID, "error", executeErr.Error())
-			return core.WorkerOwnership{}, false
-		}
-		if output.Status != 0 {
+		var output core.CommandOutput
+		output, err = executor.Execute(&command)
+		if err == nil && output.Status != 0 {
+			// `cat` also fails when only the peer metadata is missing, as
+			// older workers' is. What it printed decides.
 			slog.Debug("recovery worker ownership probe returned a failure", "session_id", sessionID, "status", output.Status)
-			return core.WorkerOwnership{}, false
 		}
 		data = output.Stdout
 	}
-	var marker core.WorkerOwnership
-	if err := json.Unmarshal(data, &marker); err != nil {
+	if err != nil {
+		slog.Debug("could not read a recovery worker ownership marker", "session_id", sessionID, "error", err.Error())
+		return core.WorkerOwnership{}, nil, false
+	}
+	records := json.NewDecoder(bytes.NewReader(data))
+	if err := records.Decode(&marker); err != nil {
 		slog.Debug("recovery worker ownership marker was not valid JSON", "session_id", sessionID, "error", err.Error())
-		return core.WorkerOwnership{}, false
+		return core.WorkerOwnership{}, nil, false
 	}
 	if marker.Version < 1 || marker.Version > core.WorkerOwnershipVersion ||
 		marker.SessionID != sessionID {
@@ -1539,9 +1554,17 @@ func readRecoveryMarker(backend *core.TargetsTargetLocator, root, sessionID stri
 			"session_id", sessionID,
 			"marker_session_id", marker.SessionID,
 			"marker_version", marker.Version)
-		return core.WorkerOwnership{}, false
+		return core.WorkerOwnership{}, nil, false
 	}
-	return marker, true
+	var peer core.WorkerPeerInfo
+	if err := records.Decode(&peer); err != nil {
+		if !errors.Is(err, io.EOF) {
+			slog.Debug("recovery worker peer metadata was not valid JSON", "session_id", sessionID, "error", err.Error())
+		}
+	} else if peer.SessionID == sessionID {
+		workspace = peer.Workspace
+	}
+	return marker, workspace, true
 }
 
 // noManagedOrphan says that a scan of one target did not find the worker, with

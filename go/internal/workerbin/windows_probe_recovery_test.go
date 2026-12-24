@@ -54,6 +54,13 @@ func TestWindowsProbeListsRecoveryMarkersAndReadsOwnership(t *testing.T) {
 	if ownership != `{"version":1}` {
 		t.Fatalf("ownership = %q", ownership)
 	}
+	if err := os.WriteFile(filepath.Join(root, "peer.json"), []byte(`{"session_id":"a"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	both, err := captureWindowsProbe(t, workerCommandWindowsProbe{root: root, mode: "ownership"})
+	if err != nil || both != `{"version":1}{"session_id":"a"}` {
+		t.Fatalf("ownership and peer metadata = %q, err = %v", both, err)
+	}
 }
 
 func TestSavedClaudeScheduleSurvivesUnreadableContents(t *testing.T) {

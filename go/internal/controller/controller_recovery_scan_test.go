@@ -781,7 +781,8 @@ func TestABareSSHWorkerItsSessionStillNamesIsNotAnOrphan(t *testing.T) {
 	}
 }
 
-// bareMarkerHost is a POSIX host holding the given ownership markers by session.
+// bareMarkerHost is a POSIX host whose `cat` of each session's worker files
+// prints the given records. Like `cat`, it fails when the second file is missing.
 // Every command that does not read them succeeds and says nothing.
 func bareMarkerHost(markers map[string]string, commands *[]string) *ctlTestExecutor {
 	return &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
@@ -796,7 +797,11 @@ func bareMarkerHost(markers map[string]string, commands *[]string) *ctlTestExecu
 		if strings.Contains(line, "'cat'") {
 			for sessionID, marker := range markers {
 				if strings.Contains(line, sessionID+"/ownership.json") {
-					return core.CommandOutput{Stdout: []byte(marker)}, nil
+					status := 0
+					if !strings.Contains(marker, "}{") {
+						status = 1
+					}
+					return core.CommandOutput{Status: status, Stdout: []byte(marker)}, nil
 				}
 			}
 		}
@@ -807,20 +812,25 @@ func bareMarkerHost(markers map[string]string, commands *[]string) *ctlTestExecu
 	}}
 }
 
-// bareMarker is a stored marker as text. An empty workspace leaves the field
-// out, as every build before it did.
+// bareMarker is a worker's ownership marker and peer metadata. An empty
+// workspace leaves the metadata out, as the oldest builds did; "-" gives
+// metadata without a workspace, as later builds did.
 func bareMarker(sessionID, targetID, instanceID, workspace string) string {
-	field := ""
-	if workspace != "" {
-		field = fmt.Sprintf(`,"workspace":%q`, workspace)
+	peer := ""
+	switch workspace {
+	case "":
+	case "-":
+		peer = fmt.Sprintf(`{"session_id":%q,"orchestrator":false,"oracle":false}`, sessionID)
+	default:
+		peer = fmt.Sprintf(`{"session_id":%q,"orchestrator":false,"oracle":false,"workspace":%q}`, sessionID, workspace)
 	}
-	return fmt.Sprintf(`{"version":3,"workspace_id":"default","session_id":%q,"profile_id":"codex","bundle_id":"project","target_template_id":%q,"instance_id":%q%s}`,
-		sessionID, targetID, instanceID, field)
+	return fmt.Sprintf(`{"version":3,"workspace_id":"default","session_id":%q,"profile_id":"codex","bundle_id":"project","target_template_id":%q,"instance_id":%q}%s`,
+		sessionID, targetID, instanceID, peer)
 }
 
 // Recovery guessed the workspace of a bare SSH worker from the prefix as
 // configured now, and hid the worker when that prefix was refused (#2310).
-func TestABareSSHOrphanIsRecoveredAtTheWorkspaceItsMarkerRecords(t *testing.T) {
+func TestABareSSHOrphanIsRecoveredAtTheWorkspaceItsWorkerRecords(t *testing.T) {
 	if !isolatedScan(t) {
 		return
 	}
@@ -837,6 +847,8 @@ func TestABareSSHOrphanIsRecoveredAtTheWorkspaceItsMarkerRecords(t *testing.T) {
 		markedTarget string
 		recorded     string
 		tracked      bool
+		// twin is a second configured target of the same login.
+		twin string
 		// want is the workspace of the listed worker, "" when none is listed.
 		want     string
 		warnings []string
@@ -845,8 +857,10 @@ func TestABareSSHOrphanIsRecoveredAtTheWorkspaceItsMarkerRecords(t *testing.T) {
 		"a prefix since changed":                {prefix: "/srv", instance: mine, recorded: "/old/" + sessionID, want: "/old/" + sessionID},
 		"an older reading of the prefix":        {prefix: "~//srv", instance: mine, recorded: "/srv/" + sessionID, want: "/srv/" + sessionID},
 		"a target since renamed":                {prefix: "/srv", instance: mine, markedTarget: "old-name", recorded: "/old/" + sessionID, want: "/old/" + sessionID},
+		"a target sharing the login":            {prefix: "/srv", instance: mine, markedTarget: "twin", twin: "twin", recorded: "/old/" + sessionID, want: "/old/" + sessionID, hidden: 1},
 		"a backslash in a POSIX name":           {prefix: "/srv", instance: mine, recorded: `\srv/` + sessionID, want: `\srv/` + sessionID},
 		"a marker from an older build":          {prefix: "/srv", instance: mine, want: "/srv/" + sessionID},
+		"metadata from an older build":          {prefix: "/srv", instance: mine, recorded: "-", want: "/srv/" + sessionID},
 		"a refused prefix and a recorded path":  {prefix: "./", instance: mine, recorded: "/old/" + sessionID, want: "/old/" + sessionID},
 		"a refused prefix and an older marker":  {prefix: "./", instance: mine, warnings: []string{`target box: workspace_prefix "./" must name`}},
 		"a refused prefix and a tracked worker": {prefix: "./", instance: mine, tracked: true},
@@ -861,6 +875,9 @@ func TestABareSSHOrphanIsRecoveredAtTheWorkspaceItsMarkerRecords(t *testing.T) {
 		template := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.test"}, WorkspacePrefix: test.prefix}
 		config := core.DefaultConfig()
 		config.Targets["box"] = template
+		if test.twin != "" {
+			config.Targets[test.twin] = template
+		}
 		controller := Controller{Config: config, State: core.NewStateState()}
 		if test.tracked {
 			record := adoptedSessionRecord(sessionID, "box", "codex", core.HarnessKindCodex, "project", core.DefaultWorkspaceID,
@@ -875,14 +892,13 @@ func TestABareSSHOrphanIsRecoveredAtTheWorkspaceItsMarkerRecords(t *testing.T) {
 		}
 		host := bareMarkerHost(map[string]string{sessionID: bareMarker(sessionID, markedTarget, test.instance, test.recorded)}, nil)
 
-		// A marker for another target name gives no instance, as before.
-		scan := controller.ScanOrphanWorkers(host, test.markedTarget != "")
+		scan := controller.ScanOrphanWorkers(host, false)
 
 		got := ""
 		for _, candidate := range scan.Candidates {
 			got += candidate.Locator.(core.TargetLocatorSshBare).Workspace
-			if candidate.Ownership != nil && candidate.Ownership.Workspace != nil {
-				t.Errorf("%s: the scan sent clients a marker field they refuse", name)
+			if candidate.Ownership == nil || candidate.Ownership.ProfileID != "codex" || candidate.Ownership.BundleID != "project" {
+				t.Errorf("%s: adoption would need the profile and project: %+v", name, candidate)
 			}
 		}
 		if got != test.want || scan.HiddenOtherInstances != test.hidden || len(scan.Warnings) != len(test.warnings) {

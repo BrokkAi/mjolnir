@@ -31,7 +31,7 @@ func TestWindowsBareSSHOrphanScanUsesPinnedHelper(t *testing.T) {
 	controller := Controller{Config: config, State: core.NewStateState()}
 	// The recorded path is read as Windows does, whatever this controller is.
 	workspace := `D:\work\` + sessionID
-	ownership := `{"version":3,"workspace_id":"default","session_id":"` + sessionID + `","profile_id":"codex","bundle_id":"project","target_template_id":"winbox","workspace":"D:\\work\\` + sessionID + `"}`
+	ownership := `{"version":3,"workspace_id":"default","session_id":"` + sessionID + `","profile_id":"codex","bundle_id":"project","target_template_id":"winbox"}{"session_id":"` + sessionID + `","workspace":"D:\\work\\` + sessionID + `"}`
 	var commands []string
 	executor := &checkpointTestsExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 		if command.Purpose == "detect target platform" {
