@@ -3075,7 +3075,7 @@ func (a *ApiBackend) RemindSubagentToHandBack(ctx context.Context, childSessionI
 	case core.ReminderDecisionPending:
 		return ReportNudgePending{}, nil
 	case core.ReminderDecisionHold:
-		return ReportNudgeHolding{RecheckAtMs: decision.RecheckAtMs}, nil
+		return ReportNudgeHolding{}, nil
 	case core.ReminderDecisionFollowUp:
 		kind := decision.Kind
 		commandID = core.HoldFollowUpCommandID(kind, lastTurn.CompletedOrdinal)
@@ -3368,10 +3368,8 @@ type ReportNudgeFollowUpSent struct{}
 
 // The child waits on processes it started, or on a harness turn of its
 // own that may be about to open. Nothing is reported or stopped until the
-// worker publishes a change, or until RecheckAtMs when there is one.
-type ReportNudgeHolding struct {
-	RecheckAtMs *int64
-}
+// worker publishes a change.
+type ReportNudgeHolding struct{}
 
 func (ReportNudgeNotOwed) isReportNudge()      {}
 func (ReportNudgePending) isReportNudge()      {}
@@ -3826,9 +3824,7 @@ func assembleChildProgress(facts childProgressFacts, liveness *core.Liveness) ch
 			}
 		}
 	case core.ReportStateHeld:
-		if state.GiveUpAtMs > evaluatedAtMs {
-			recheckAtMs = state.GiveUpAtMs
-		}
+		// The child's worker publishes every end of the hold.
 	case core.ReportStateDelivered, core.ReportStateFallback:
 		// A delivered or fallen-back report is settled: no clock decides it
 		// again, so there is nothing to recheck.

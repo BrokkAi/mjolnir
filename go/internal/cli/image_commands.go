@@ -265,7 +265,11 @@ func runImage(ctx context.Context, args imageArgs) error {
 			}
 			message := *follow.Result.Err
 			if !resubmitted && strings.Contains(message, "cancelled") {
-				next, err := apiClientConnect(ctx)
+				next, err := apiClientConnect(interrupted)
+				if interrupted.Err() != nil && ctx.Err() == nil {
+					// The operation has already ended, so nothing is left to cancel.
+					return errors.New(message)
+				}
 				if err != nil {
 					return err
 				}
@@ -282,16 +286,18 @@ func runImage(ctx context.Context, args imageArgs) error {
 			}
 			return errors.New(message)
 		}
-		next, err := apiClientConnect(ctx)
+		next, err := apiClientConnect(interrupted)
+		if err == nil && followErr != nil && isDaemonHandoff(followErr) {
+			for err == nil && sameDaemonInstance(next, api) {
+				next, err = apiClientConnectAfterHandoff(interrupted)
+			}
+		}
+		if interrupted.Err() != nil && ctx.Err() == nil {
+			// The next follow finds the interrupt and cancels the operation.
+			continue
+		}
 		if err != nil {
 			return err
-		}
-		if followErr != nil && isDaemonHandoff(followErr) {
-			for sameDaemonInstance(next, api) {
-				if next, err = apiClientConnectAfterHandoff(ctx); err != nil {
-					return err
-				}
-			}
 		}
 		if resubmitted || sameDaemonInstance(next, api) {
 			if followErr != nil {

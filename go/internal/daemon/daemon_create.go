@@ -587,6 +587,16 @@ func (r *RuntimeState) startSubagentSessionPrepared(ctx context.Context, request
 			defer gate.RUnlock()
 		}
 	}
+	if !request.Orchestrator && existing == nil {
+		identity, targetID := withOwner2(r, func(owner *runtimeStateOwner) (string, string) {
+			return recordedCreateIdentity(owner.controller().State.Sessions.GetShared(request.ParentSessionID))
+		})
+		releaseRecordedEc2, err := r.acquireRecordedEc2AdmissionGuard(identity, targetID)
+		if err != nil {
+			return core.SubagentRecord{}, err
+		}
+		defer releaseRecordedEc2()
+	}
 	existingAtAdmission := existing != nil
 	type registration struct {
 		relation          core.SubagentRecord
@@ -1140,6 +1150,34 @@ prepareDestination:
 	return registered, registration.reviewNotice, warning, nil
 }
 
+func recordedCreateIdentity(record *core.SessionRecord) (string, string) {
+	if record != nil && record.TargetRuntime != nil {
+		if ssh, ok := record.TargetRuntime.Connection.(core.TargetConnectionSsh); ok && ssh.SSH.IdentityFile != nil {
+			return *ssh.SSH.IdentityFile, record.TargetTemplateID
+		}
+	}
+	return "", ""
+}
+
+func (r *RuntimeState) acquireSessionCreateEc2AdmissionGuard(loaded *controller.Controller, sessionID string) (func(), error) {
+	record := loaded.State.Sessions.GetShared(sessionID)
+	if record == nil {
+		return func() {}, nil
+	}
+	// A borrower still uses its owner's recorded host after the configured
+	// target has been swapped to a replacement.
+	if ownerID, known := loaded.State.EnvironmentOwnerID(sessionID); known && ownerID != sessionID {
+		identity, targetID := recordedCreateIdentity(record)
+		if identity == "" {
+			identity, targetID = recordedCreateIdentity(loaded.State.Sessions.GetShared(ownerID))
+		}
+		if identity != "" {
+			return r.acquireRecordedEc2AdmissionGuard(identity, targetID)
+		}
+	}
+	return r.acquireEc2AdmissionGuard(&loaded.Config, record.TargetTemplateID)
+}
+
 // Admit the Create lifecycle of a registered session, top-level or
 // sub-agent: the one create body. A create is resumable: shutdown
 // interrupts it before it commits instead of cancelling it, it holds no
@@ -1157,14 +1195,11 @@ func (r *RuntimeState) startCreateLifecycle(ctx context.Context, sessionID strin
 		if err != nil {
 			return err
 		}
-		record := snapshot.State.Sessions.GetShared(sessionID)
-		if record != nil {
-			release, err := r.acquireEc2AdmissionGuard(&snapshot.Config, record.TargetTemplateID)
-			if err != nil {
-				return err
-			}
-			release()
+		release, err := r.acquireSessionCreateEc2AdmissionGuard(&snapshot, sessionID)
+		if err != nil {
+			return err
 		}
+		release()
 		var hosts windowsCreateHostInventory
 		if inputs.preparedWindowsHosts != nil {
 			hosts = *inputs.preparedWindowsHosts
@@ -1431,17 +1466,15 @@ func (r *RuntimeState) runAdmittedCreate(ctx context.Context, sessionID string, 
 		return nil, loaded.err
 	}
 	loadedState := loaded.controller
-	if record := loadedState.State.Sessions.GetShared(sessionID); record != nil {
-		release, admissionErr := r.acquireEc2AdmissionGuard(&loadedState.Config, record.TargetTemplateID)
-		if admissionErr != nil {
-			executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
-			if err := loadedState.FailInterruptedCreate(ctx, sessionID, admissionErr, &executor); err != nil {
-				return nil, err
-			}
-			return daemonLifecycleResultDone{}, nil
+	release, admissionErr := r.acquireSessionCreateEc2AdmissionGuard(&loadedState, sessionID)
+	if admissionErr != nil {
+		executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
+		if err := loadedState.FailInterruptedCreate(ctx, sessionID, admissionErr, &executor); err != nil {
+			return nil, err
 		}
-		defer release()
+		return daemonLifecycleResultDone{}, nil
 	}
+	defer release()
 	// Recovery may already have settled this registration before
 	// admission; replay never provisions a finished session. A
 	// recovering create is checked by its reset instead.
