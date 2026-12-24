@@ -478,12 +478,8 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		source.Target != nil {
 		keep, err := c.moveKeepSelection(source, &selection, executor)
 		var preflight core.SuspendPreflight
-		var sizes []struct {
-			V0 string
-			V1 uint64
-		}
 		if err == nil {
-			preflight, sizes, err = c.checkpointPreflight(source.ID, true, false, false, preflightCapture{V0: &keep, V1: nil}, executor)
+			preflight, skipKeepSizes, err = c.checkpointPreflight(source.ID, true, false, false, preflightCapture{V0: &keep, V1: nil}, executor)
 		}
 		if err != nil {
 			slog.Debug("Move prepare could not collect suspend preflight; continuing without it",
@@ -491,9 +487,6 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 				"error", err.Error())
 		} else {
 			suspendPreflight = &preflight
-			for _, size := range sizes {
-				skipKeepSizes = append(skipKeepSizes, core.SkipKeepSize{Path: size.V0, Bytes: size.V1})
-			}
 		}
 	}
 	var lockedQueue *core.ResumeQueueDisposition

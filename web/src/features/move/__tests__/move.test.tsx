@@ -89,14 +89,13 @@ function preparation(skip: string[]): MovePreparation {
       untracked: [],
       nested_repositories: [],
       untracked_stashes: [],
-      keep_dir_entries: [],
-      keep_dir_bytes: 1234,
+      keep_dirs: [],
       operations: [],
       raw: false,
       interrupting: true,
       children_not_handed_back: [],
       blockers: [],
-      dry_run: { transfer_route: 'direct_push', keep_dir_bytes: 1234 },
+      dry_run: { transfer_route: 'direct_push', keep_dir_bytes: 0 },
     },
     selection: { ...baseSelection(), skip_keep_paths: skip },
     source_profile_id: 'p1',
@@ -293,7 +292,7 @@ describe('move session', () => {
               ...preparation([]), operation_id: 'op', active: false, selection: accepted, locked_queue: 'start',
               suspend_preflight: {
                 ...preparation([]).suspend_preflight!,
-                untracked: [{ checkout: { repository_id: 'main', checkout_path: '' }, path: 'left.txt', bytes: 1, identity: 'x' }],
+                untracked: [{ checkout: { repository_id: 'main', checkout_path: '' }, path: 'left.txt' }],
               },
             }
           : preparation([]));
@@ -362,14 +361,16 @@ describe('move session', () => {
       return screen.findByRole('button', { name: 'Confirm move' });
     };
     const checkout = { repository_id: 'main', checkout_path: '' };
-    const file = (path: string) => ({ checkout, path, bytes: 1, identity: `id:${path}` });
+    const file = (path: string) => ({ checkout, path });
+    const keepDir = { checkout, path: '/repo/.mj/keep/child', title: 'Review the parser' };
 
     // Hard-won: #2459: the Move page never sent consent, so the Move failed after it was confirmed
     it.each<[string, Partial<Preflight>, string]>([
       ['file', { untracked: [file('notes.txt')] }, 'notes.txt'],
       ['nested repository', { nested_repositories: [file('vendor/lib')] }, 'vendor/lib (nested repository)'],
       ['stash', { untracked_stashes: [{ checkout, commit: '0123456789ab', message: 'WIP' }] }, 'stash 01234567 (WIP)'],
-      ['keep file', { keep_dir_entries: [file('receipt.json')] }, '.mj/keep/receipt.json'],
+      ['keep directory', { keep_dirs: [keepDir], keep_dir_bytes: 2048 }, 'Review the parser'],
+      ['file in a linked worktree', { untracked: [{ checkout: { ...checkout, checkout_path: 'wt/x' }, path: 'notes.txt' }] }, 'wt/x/notes.txt'],
     ])('asks once before discarding a %s and sends the answer', async (_kind, found, shown) => {
       const { selections, moves } = daemon(() => found);
       const confirm = await openPrepared();
@@ -476,7 +477,7 @@ describe('move session', () => {
     });
 
     it('does not confirm the earlier preparation when changing a skipped keep path fails', async () => {
-      let found: Partial<Preflight> | 'fails' = { keep_dir_entries: [file('cache/big.bin')] };
+      let found: Partial<Preflight> | 'fails' = { keep_dirs: [keepDir] };
       const { selections } = daemon(() => found);
       await openPrepared();
       const skip = () => screen.getByRole('checkbox', { name: /^Skip cache\/big\.bin/ });

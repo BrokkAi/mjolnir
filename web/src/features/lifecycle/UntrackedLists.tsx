@@ -1,15 +1,10 @@
-import type { SuspendPreflight } from '../../api/types';
+import { checkoutLabel, checkoutPath, type SuspendPreflight } from '../../api/types';
 import { t, tc, tf, tn } from '../../l10n';
 
-const UNREADABLE_IDENTITY_PREFIX = 'unreadable:';
-
-export function unreadable(identity: string): boolean {
-  return identity.startsWith(UNREADABLE_IDENTITY_PREFIX);
-}
-
-export function untrackedCount(preflight: SuspendPreflight): number {
-  return preflight.untracked.length + preflight.nested_repositories.length +
-    preflight.untracked_stashes.length + preflight.keep_dir_entries.length;
+/** Counts what will be lost. A checkout's keep directory counts once, however many agents wrote in it. */
+export function countUntracked(preflight: SuspendPreflight): number {
+  return preflight.untracked.length + preflight.nested_repositories.length + preflight.untracked_stashes.length +
+    new Set(preflight.keep_dirs.map(({ checkout }) => JSON.stringify([checkout.repository_id, checkout.checkout_path]))).size;
 }
 
 export function pathList(paths: string[], empty: string) {
@@ -31,7 +26,7 @@ export function pathList(paths: string[], empty: string) {
   );
 }
 
-/** What a preflight found that Git does not track, by kind. */
+/** What a preflight found that Git does not track, by kind. The caller lists the keep directories. */
 export function UntrackedLists({ preflight }: { preflight: SuspendPreflight }) {
   return (
     <>
@@ -39,9 +34,7 @@ export function UntrackedLists({ preflight }: { preflight: SuspendPreflight }) {
         <div>
           <p className="text-xs font-medium text-fg">{t('Files')}</p>
           {pathList(
-            preflight.untracked.map(entry =>
-              unreadable(entry.identity) ? tf('%s (unreadable)', entry.path) : entry.path,
-            ),
+            preflight.untracked.map(checkoutPath),
             tc('file list', 'None'),
           )}
         </div>
@@ -50,11 +43,7 @@ export function UntrackedLists({ preflight }: { preflight: SuspendPreflight }) {
         <div>
           <p className="text-xs font-medium text-fg">{t('Nested repositories')}</p>
           {pathList(
-            preflight.nested_repositories.map(entry =>
-              unreadable(entry.identity)
-                ? tf('%s (nested repository, unreadable)', entry.path)
-                : tf('%s (nested repository)', entry.path),
-            ),
+            preflight.nested_repositories.map(entry => tf('%s (nested repository)', checkoutPath(entry))),
             tc('file list', 'None'),
           )}
         </div>
@@ -64,20 +53,8 @@ export function UntrackedLists({ preflight }: { preflight: SuspendPreflight }) {
           <p className="text-xs font-medium text-fg">{t('Untracked stashes')}</p>
           {pathList(
             preflight.untracked_stashes.map(entry =>
-              tf('stash %s (%s)', entry.commit.slice(0, 8), entry.message),
+              checkoutLabel(entry.checkout, tf('stash %s (%s)', entry.commit.slice(0, 8), entry.message)),
             ),
-            tc('file list', 'None'),
-          )}
-        </div>
-      )}
-      {preflight.keep_dir_entries.length > 0 && (
-        <div>
-          <p className="text-xs font-medium text-fg">{t('Keep directory files')}</p>
-          {pathList(
-            preflight.keep_dir_entries.map(entry => {
-              const path = `.mj/keep/${entry.path}`;
-              return unreadable(entry.identity) ? tf('%s (unreadable)', path) : path;
-            }),
             tc('file list', 'None'),
           )}
         </div>

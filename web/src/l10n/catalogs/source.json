@@ -485,12 +485,6 @@
       ],
       "other": "%d files changed. Pick one above to read its diff."
     },
-    "%d keep-dir entry (%s)": {
-      "in": [
-        "web/src/features/move/MoveView.tsx"
-      ],
-      "other": "%d keep-dir entries (%s)"
-    },
     "%d line": {
       "in": [
         "web/src/features/conversation/TranscriptRow.tsx"
@@ -789,16 +783,6 @@
       "other": "%ds ago"
     },
     "%s (nested repository)": {
-      "in": [
-        "web/src/features/lifecycle/UntrackedLists.tsx"
-      ]
-    },
-    "%s (nested repository, unreadable)": {
-      "in": [
-        "web/src/features/lifecycle/UntrackedLists.tsx"
-      ]
-    },
-    "%s (unreadable)": {
       "in": [
         "web/src/features/lifecycle/UntrackedLists.tsx"
       ]
@@ -2725,11 +2709,6 @@
         "web/src/features/settings/SettingsView.tsx"
       ]
     },
-    "Discard all untracked and suspend": {
-      "in": [
-        "web/src/features/lifecycle/SuspendDialog.tsx"
-      ]
-    },
     "Discard and cancel": {
       "in": [
         "web/src/features/elicitation/ElicitationCard.tsx"
@@ -3425,11 +3404,6 @@
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
-    "I understand these untracked files, nested repositories, stashes and keep files will be discarded.": {
-      "in": [
-        "web/src/features/lifecycle/SuspendDialog.tsx"
-      ]
-    },
     "I understand this checkout will move into an isolated workspace.": {
       "in": [
         "web/src/features/resume/SuspendedSessions.tsx"
@@ -3638,9 +3612,9 @@
         "web/src/features/conversation/TranscriptFeed.tsx"
       ]
     },
-    "Keep directory files": {
+    "Keep directory contents to discard (%s):": {
       "in": [
-        "web/src/features/lifecycle/UntrackedLists.tsx"
+        "web/src/features/move/MoveView.tsx"
       ]
     },
     "Keep editing": {
@@ -6316,11 +6290,6 @@
         "web/src/features/resume/WikiPanel.tsx"
       ]
     },
-    "Some untracked files could not be read, so their contents cannot be verified before discarding. Suspending requires discarding all untracked files across this session (all repositories and linked worktrees), including files changed or added since this check.": {
-      "in": [
-        "web/src/features/lifecycle/SuspendDialog.tsx"
-      ]
-    },
     "Source": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
@@ -6586,6 +6555,11 @@
       "in": [
         "web/src/features/conversation/ConversationHeader.tsx",
         "web/src/features/notifications/FollowUpCard.tsx"
+      ]
+    },
+    "Suspend deletes the keep directory without saving its contents.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
     "Suspend preflight": {
@@ -6881,11 +6855,6 @@
     "The index is updating; results may be incomplete.": {
       "in": [
         "web/src/features/resume/WikiPanel.tsx"
-      ]
-    },
-    "The keep directory holds %s that will not be saved on suspend.": {
-      "in": [
-        "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
     "The quickest way is Tailscale: with MagicDNS and HTTPS certificates turned on for your tailnet, Mjolnir serves the Web UI to your other devices by itself, and this window shows a code to scan.": {
