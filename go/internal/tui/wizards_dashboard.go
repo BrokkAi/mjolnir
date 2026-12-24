@@ -261,13 +261,15 @@ func (d *DashboardState) applyWizardFieldEdit(wizard WizardDraft, id WizardContr
 	if id == WizardControlResourceCpu || id == WizardControlResourceMemory {
 		editor := wizard.ResourceEditorMut()
 		*editor = d.shownResourceEditor(wizard)
-		wizard.FormMut().TrackDraftPart("resources", editor.draftValues())
+		before := editor.draftValues()
+		wizard.FormMut().TrackDraftPart("resources", before)
 		input := &editor.memory
 		if id == WizardControlResourceCpu {
 			input = &editor.cpu
 		}
 		if chat.TextFieldApply(input, edit) == chat.EditOutcomeChanged {
-			editor.edited = true
+			// Moving the cursor also counts as a change; it chooses no size.
+			editor.edited = editor.edited || !slices.Equal(before, editor.draftValues())
 			d.validateWizardResources(wizard)
 			d.recordEventHandled()
 		}

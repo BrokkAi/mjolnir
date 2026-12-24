@@ -4060,8 +4060,11 @@ func TestUneditedContainerSizeIsShownFromTheCurrentDefaultsAndNeverSent(t *testi
 	wizard.step = WizardStepTarget
 	wizard.form.Focus(WizardControlResourceCpu)
 	capturedDrawn(dashboard, 120, 30)
-	readyKey(dashboard, key('0'))
-	want := core.SessionResourceAllocation(core.SessionResourceAllocationContainer{Cpus: 60, MemoryBytes: 12 * gib})
+	// Moving the cursor chooses no size; typing goes in where it was left.
+	readyKey(dashboard, key(tea.KeyLeft))
+	wzDefaultSizeIs(t, dashboard, core.HostContainerSize{Cpus: 6, MemoryBytes: 12 * gib})
+	readyKey(dashboard, key('1'))
+	want := core.SessionResourceAllocation(core.SessionResourceAllocationContainer{Cpus: 16, MemoryBytes: 12 * gib})
 	if allocation := newWizard(dashboard).resourceAllocation; !wzEqual(allocation, want) {
 		t.Fatalf("typed allocation %s, want %s", wzDebugAllocation(allocation), wzDebugAllocation(want))
 	}
