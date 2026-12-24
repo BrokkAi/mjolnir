@@ -2280,6 +2280,10 @@ func TestGoldenTuiCheckpointOriginDialog(t *testing.T) {
 	terminal.draw(dashboard)
 	appendState(&output, "wheel reaches the end of the error", terminal, 60, 15)
 
+	dashboard.HandleKey(key(tea.KeyPgDown))
+	terminal.draw(dashboard)
+	appendState(&output, "Page Down reaches the repository details", terminal, 60, 15)
+
 	dashboard.ApplyRepositoryOriginFailure("bifrost", rejected)
 	terminal.draw(dashboard)
 	appendState(&output, "a new error returns to the top", terminal, 60, 15)

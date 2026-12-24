@@ -130,6 +130,27 @@ source field focused: true
 both actions selected: true
 Cancel action focused: false
 
+=== Page Down reaches the repository details (60x15) ===
+
+                                                      ).
+       ╭ × Repository history is missing ──────────╮
+       │                                           │
+       │Repository: bifrost                        │
+       │                                           │
+       │The configured source does not contain     │
+       │Source:                                    │
+       │                                           │
+       │Type or paste into Source · Tab moves · Ent│
+       │                                           │
+       │  Cancel     Check origin                  │
+       ╰───────────────────────────────────────────╯
+
+
+cursor: (16, 7)
+source field focused: true
+both actions selected: true
+Cancel action focused: false
+
 === a new error returns to the top (60x15) ===
 
                                                       ).

@@ -1290,6 +1290,22 @@ func (d *DashboardState) ApplyRepositoryOriginFailure(repositoryID string, messa
 }
 
 func (d *DashboardState) handleRepositoryOriginEvent(event tea.Msg, dialog RepositoryOriginDialog) DashboardAction {
+	// An open completion list keeps the page keys for its own rows.
+	if press, ok := event.(tea.KeyPressMsg); ok && !dialog.replacement.IsCompleting() {
+		rows := 0
+		switch chat.KeyPressCode(press) {
+		case tea.KeyPgDown:
+			rows = 5
+		case tea.KeyPgUp:
+			rows = -5
+		}
+		if rows != 0 {
+			dialog.form.ScrollViewport(rows)
+			d.recordEventHandled()
+			d.mode = ModeRepositoryOrigin{&dialog}
+			return DashboardActionNone{}
+		}
+	}
 	// The field's kind carries its popup state, so it is re-declared on every
 	// event before the form reads keys against it.
 	dialog.form.Declare(DialogControlField, dialog.replacement.ControlKind())
