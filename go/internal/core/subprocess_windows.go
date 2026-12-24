@@ -66,6 +66,14 @@ func spawnOwnedChild(command *exec.Cmd) (*childJob, error) {
 	return job, nil
 }
 
+// spawnChildUntilOwnerExits is spawnOwnedChild: Windows closes the job when
+// this process ends, however it ends, and that kills the command.
+func spawnChildUntilOwnerExits(command *exec.Cmd) (*childJob, error) { return spawnOwnedChild(command) }
+
+// ownedGroup is the process group of a command with process ID pid, which
+// killProcessGroup ignores here: the job owns the command.
+func (j *OwnedJob) ownedGroup(pid int) int { return pid }
+
 // killAndReap kills a started command and waits for it.
 func killAndReap(command *exec.Cmd) {
 	_ = command.Process.Kill()

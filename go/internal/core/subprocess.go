@@ -580,16 +580,30 @@ func ContextUntilInputCloses(parent context.Context, input io.Reader) (context.C
 // or size limit. Cancelling ctx kills its process group; output pipes drain
 // concurrently.
 func Capture(ctx context.Context, command *exec.Cmd) (ProcessOutput, error) {
+	return captureWith(ctx, command, spawnOwnedChild)
+}
+
+// CaptureUntilOwnerExits is Capture for a command that must not outlive this
+// process, however this process ends. Use it for a program that does not watch
+// for its caller's death itself. On Unix it covers the command's process group,
+// as cancelling Capture does, and not a descendant that starts a session of its
+// own.
+func CaptureUntilOwnerExits(ctx context.Context, command *exec.Cmd) (ProcessOutput, error) {
+	return captureWith(ctx, command, spawnChildUntilOwnerExits)
+}
+
+// captureWith is Capture with the command started by spawn.
+func captureWith(ctx context.Context, command *exec.Cmd, spawn func(*exec.Cmd) (*childJob, error)) (ProcessOutput, error) {
 	var stdout, stderr bytes.Buffer
 	command.Stdin = nil
 	command.Stdout, command.Stderr = &stdout, &stderr
 	prepareOwnedGroup(command)
-	job, err := spawnOwnedChild(command)
+	job, err := spawn(command)
 	if err != nil {
 		return ProcessOutput{}, fmt.Errorf("start captured subprocess: %w", err)
 	}
 	defer job.close()
-	group := NewProcessGroupGuard(command.Process.Pid)
+	group := NewProcessGroupGuard(job.ownedGroup(command.Process.Pid))
 	defer group.Close()
 	waited := make(chan waitResult, 1)
 	go func() { waited <- waitForExit(command) }()
@@ -600,8 +614,9 @@ func Capture(ctx context.Context, command *exec.Cmd) (ProcessOutput, error) {
 		}
 		return ProcessOutput{Status: outcome.state, Stdout: stdout.Bytes(), Stderr: stderr.Bytes()}, nil
 	case <-ctx.Done():
-		// On Windows the job, not the group, holds what the command started,
-		// and a descendant that keeps an output pipe open would hold the wait.
+		// On Windows, and for a guarded command, the job and not the group
+		// holds what the command started, and a descendant that keeps an
+		// output pipe open would hold the wait.
 		group.Kill()
 		job.close()
 		_ = command.Process.Kill()

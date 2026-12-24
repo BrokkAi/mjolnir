@@ -41,14 +41,8 @@ func killProcessGroup(pid int) {
 // ProcessBirthIdentity is the birth identity of process pid.
 func ProcessBirthIdentity(pid uint32) (string, error) { return processBirthIdentityShell(pid) }
 
-// childJob is a Windows job object; Unix owns children by process group.
-type childJob struct{}
-
 // spawnOwnedChild starts command, whose process group owns its descendants.
 func spawnOwnedChild(command *exec.Cmd) (*childJob, error) { return nil, SpawnChild(command) }
-
-// close is the job's Drop.
-func (j *childJob) close() {}
 
 // isBrokenPipe is whether a write failed because the reader is gone.
 func isBrokenPipe(err error) bool { return errors.Is(err, syscall.EPIPE) }
