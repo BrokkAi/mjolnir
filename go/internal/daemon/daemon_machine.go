@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
@@ -175,13 +176,13 @@ func (r *RuntimeState) MachineDiscoverSetup(ctx context.Context, request client.
 func discoverRuntimesAndProbeMachines(executor core.CommandExecutor, machines []setup.MachineEntry) ([]setup.RuntimeProbe, []setup.MachineProbe) {
 	type probed struct {
 		machines []setup.MachineProbe
-		panicked any
+		panicked *async.TaskPanic
 	}
 	done := make(chan probed, 1)
 	go func() {
 		var result probed
 		defer func() {
-			result.panicked = recover()
+			result.panicked = async.CapturePanic(recover())
 			done <- result
 		}()
 		result.machines = setup.ProbeMachines(machines, executor)

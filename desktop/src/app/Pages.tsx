@@ -23,7 +23,7 @@ const UsageView = lazy(() => import('@/features/usage/UsageView'));
 const QuotaView = lazy(() => import('@/features/quota/QuotaView'));
 const SettingsView = lazy(() => import('@/features/settings/SettingsView'));
 
-export type PageRoute = Exclude<Route, { name: 'conversation' } | { name: 'workspace' }>;
+type PageRoute = Exclude<Route, { name: 'conversation' } | { name: 'workspace' }>;
 
 export function isPageRoute(route: Route): route is PageRoute {
   return route.name !== 'conversation' && route.name !== 'workspace';

@@ -110,22 +110,8 @@ func ReachTestHook(name string) error {
 		return fmt.Errorf("test hook directory %s does not exist", directory)
 	}
 	reached := filepath.Join(directory, name+".reached")
-	marker, err := os.OpenFile(reached, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
-	switch {
-	case err == nil:
-		_, writeErr := fmt.Fprintf(marker, "pid=%d\n", os.Getpid())
-		if writeErr != nil {
-			_ = marker.Close()
-			return fmt.Errorf("write test hook marker %s: %w", reached, writeErr)
-		}
-		if syncErr := marker.Sync(); syncErr != nil {
-			_ = marker.Close()
-			return fmt.Errorf("sync test hook marker %s: %w", reached, syncErr)
-		}
-		_ = marker.Close()
-	case errors.Is(err, fs.ErrExist):
-	default:
-		return fmt.Errorf("create test hook marker %s: %w", reached, err)
+	if err := publishTestHookMarker(reached); err != nil {
+		return fmt.Errorf("publish test hook marker %s: %w", reached, err)
 	}
 	continuation := filepath.Join(directory, name+".continue")
 	deadline := time.Now().Add(120 * time.Second)
@@ -138,6 +124,22 @@ func ReachTestHook(name string) error {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// publishTestHookMarker writes this process's ID to reached. Tests wait for
+// the file to exist and then read it, so it appears only once it is complete.
+// The first process to reach a hook keeps the marker: linking, unlike
+// renaming, never replaces one that is already there.
+func publishTestHookMarker(reached string) error {
+	staged, err := stageReplacement(reached, fmt.Appendf(nil, "pid=%d\n", os.Getpid()), LeftoverScratch)
+	if err != nil {
+		return err
+	}
+	defer RemoveLeftover(staged, LeftoverScratch)
+	if err := os.Link(staged, reached); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	return nil
 }
 
 // FakeCommandDispatcher is the checked-in executable used by fake commands

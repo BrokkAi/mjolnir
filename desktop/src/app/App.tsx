@@ -539,64 +539,20 @@ export function App() {
   }, []);
   useConversationRoute();
   useSplitConversation(splitId);
-  // A launch that names no screen opens Priority when anything needs the
-  // person, otherwise the first row of the inbox right away so a stalled or
-  // failing event stream never leaves the window on Welcome. If the person has
-  // not moved on or acted before the first decision-card sync arrives, open
-  // Priority when synced cards need them.
+  // Choose once from the initial snapshot unless the launch named a screen.
   const implicit = useUiStore(state => state.implicitRoute);
-  const decisionCardsSynced = useSessionStore(state => state.decisionCardsCursor !== null);
-  const startup = useRef<'pending' | 'done' | { route: typeof route }>('pending');
+  const startupDone = useRef(false);
   useEffect(() => {
-    if (!loaded) {
-      if (startup.current !== 'pending') startup.current = 'done';
+    if (!loaded || startupDone.current) return;
+    startupDone.current = true;
+    if (!implicit || route.name !== 'workspace') return;
+    if (hasStartupAttention(useSessionStore.getState())) {
+      useUiStore.getState().navigate({ name: 'priority' });
       return;
     }
-    if (startup.current === 'done') return;
-    if (startup.current === 'pending') {
-      if (!implicit || route.name !== 'workspace') {
-        startup.current = 'done';
-        return;
-      }
-      if (hasStartupAttention(useSessionStore.getState())) {
-        startup.current = 'done';
-        useUiStore.getState().navigate({ name: 'priority' });
-        return;
-      }
-      const first = visibleSessionIds()[0];
-      if (first) useDesktop.getState().open(first);
-      if (decisionCardsSynced) {
-        startup.current = 'done';
-        return;
-      }
-      startup.current = { route: useUiStore.getState().route };
-    } else {
-      if (route !== startup.current.route || splitId !== null || modal !== null) {
-        startup.current = 'done';
-        return;
-      }
-      if (decisionCardsSynced) {
-        startup.current = 'done';
-        if (hasStartupAttention(useSessionStore.getState())) {
-          useUiStore.getState().navigate({ name: 'priority' });
-        }
-        return;
-      }
-    }
-    const cancel = () => {
-      startup.current = 'done';
-    };
-    window.addEventListener('pointerdown', cancel, { capture: true, once: true });
-    window.addEventListener('keydown', cancel, { capture: true, once: true });
-    window.addEventListener('wheel', cancel, { capture: true, once: true, passive: true });
-    window.addEventListener('touchstart', cancel, { capture: true, once: true, passive: true });
-    return () => {
-      window.removeEventListener('pointerdown', cancel, true);
-      window.removeEventListener('keydown', cancel, true);
-      window.removeEventListener('wheel', cancel, true);
-      window.removeEventListener('touchstart', cancel, true);
-    };
-  }, [loaded, decisionCardsSynced, implicit, route, splitId, modal]);
+    const first = visibleSessionIds()[0];
+    if (first) useDesktop.getState().open(first);
+  }, [loaded, implicit, route]);
   useShortcuts();
   useSystemAttention();
   // Input anywhere in the window counts as presence for auto-AFK.

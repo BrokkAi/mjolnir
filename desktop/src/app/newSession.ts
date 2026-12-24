@@ -9,6 +9,7 @@ import { tf } from '@/l10n';
 import { selectedWorkspaceId } from '@/stores/selectors';
 import { selectSessionRow, useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore } from '@/stores/useUiStore';
+import { focusedRoute } from './sessionNavigation';
 
 // The name the terminal dashboard falls back to when the directory it runs in
 // cannot name one. Stored as written, so it stays English. The daemon treats a
@@ -33,10 +34,9 @@ function createFirstWorkspace(): Promise<string> {
 
 /** Open the New session or Resume screen in the workspace the person is working in, making the first workspace when there is none. */
 export function openNewSession(screen: 'new' | 'resume'): void {
-  const { route } = useUiStore.getState();
   const state = useSessionStore.getState();
   const { meta } = state;
-  const workspaceId = selectedWorkspaceId(route, meta?.workspaces ?? [], id => selectSessionRow(state, id));
+  const workspaceId = selectedWorkspaceId(focusedRoute(), meta?.workspaces ?? [], id => selectSessionRow(state, id));
   if (workspaceId) {
     useUiStore.getState().navigate({ name: screen, workspaceId });
     return;
