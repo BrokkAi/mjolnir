@@ -3515,6 +3515,69 @@ func TestPermissionCallIdsRaiseTheStoreCompatibilityFloor(t *testing.T) {
 	}
 }
 
+// A revision-218 store keeps its pending question in English. A question saved
+// or projected later keeps its words until it is answered, and words an older
+// daemon left behind when it replaced the question do not count.
+func TestPendingQuestionWordsForwardMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	record := session("asking", "project")
+	schemaTestMust(t, SaveSessionTo(path, &record))
+	saved := MaterializedSession("asking")
+	schemaTestMust(t, SaveMaterializedSessionTo(path, &saved))
+	previous := schemaTestOpen(t, path)
+	schemaTestExec(t, previous, "ALTER TABLE materialized_sessions DROP COLUMN pending_elicitation_words")
+	schemaTestExec(t, previous, fmt.Sprintf("DELETE FROM schema_migrations WHERE version>%[1]d; PRAGMA user_version=%[1]d;", elicitationWordsRevision-1))
+	schemaTestMust(t, previous.Close())
+	connection := schemaTestWriter(t, path)
+	schemaTestExpectState(t, schemaTestState(t, connection), schemaVersion, minimumCompatibleVersion)
+
+	message := l10n.Msg("Review failed: %s", "the reviewer stopped")
+	worded := core.ElicitationRequest{ID: "form-1", Message: message.English(), Fields: []core.ElicitationField{}, Words: &core.ElicitationWords{Message: &message}}
+	french := l10n.For("fr")
+	expect := func(when string, want ...string) {
+		t.Helper()
+		loaded, err := LoadMaterializedSessionFrom(path, "asking")
+		schemaTestMust(t, err)
+		var shown []string
+		for _, request := range loaded.QuestionsIn(french).PendingElicitations {
+			shown = append(shown, request.Message)
+		}
+		if !slices.Equal(shown, want) {
+			t.Fatalf("%s: the questions read in French %q, want %q", when, shown, want)
+		}
+	}
+	expect("after the migration", "Choose one")
+
+	saved.PendingElicitations = append(saved.PendingElicitations, worded)
+	schemaTestMust(t, SaveMaterializedSessionTo(path, &saved))
+	expect("saved whole", "Choose one", message.In(french))
+
+	ordinal := saved.AppliedEventOrdinal
+	digest := saved.AppliedEventDigest
+	project := func(pending ...core.ElicitationRequest) {
+		t.Helper()
+		if pending == nil {
+			pending = []core.ElicitationRequest{}
+		}
+		ordinal++
+		_, err := applyProjectionEventTest(path, "asking", ordinal, digest, EventDigest(ordinal), &core.MaterializedSessionMutation{PendingElicitations: &pending})
+		schemaTestMust(t, err)
+		digest = EventDigest(ordinal)
+	}
+	project()
+	expect("answered")
+	if left := schemaTestInt(t, connection, "SELECT count(*) FROM materialized_sessions WHERE pending_elicitation_words IS NOT NULL"); left != 0 {
+		t.Fatal("the answered question left its words behind")
+	}
+	project(worded)
+	expect("projected", message.In(french))
+
+	schemaTestExec(t, connection, `UPDATE materialized_sessions SET pending_elicitations_json=replace(pending_elicitations_json, 'Review failed', 'Backup failed')`)
+	expect("replaced by an older daemon", "Backup failed: the reviewer stopped")
+	schemaTestExec(t, connection, `UPDATE materialized_sessions SET pending_elicitation_words='{"form-1":7}'`)
+	expect("words that cannot be read", "Backup failed: the reviewer stopped")
+}
+
 func TestNativeUseArchiveMigrationFencesRevision145(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "mj.sqlite3")

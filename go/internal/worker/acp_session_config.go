@@ -66,8 +66,8 @@ func selectorsWords(selectors []string) l10n.Message {
 
 // sessionConfigRecoveryRequest is the one form that asks the operator to
 // replace every selector this startup had to drop, or nil when the harness
-// offers no choice for any of them.
-func sessionConfigRecoveryRequest(dropped []sessionConfigSelector, options []schema.SessionConfigOption) *core.ElicitationRequest {
+// offers no choice for any of them. words is its texts in pieces.
+func sessionConfigRecoveryRequest(dropped []sessionConfigSelector, options []schema.SessionConfigOption) (request *core.ElicitationRequest, words *core.ElicitationWords) {
 	var fields []core.ElicitationField
 	for _, selector := range dropped {
 		choices := core.SessionConfigChoices(options, selector.key)
@@ -103,17 +103,19 @@ func sessionConfigRecoveryRequest(dropped []sessionConfigSelector, options []sch
 		})
 	}
 	if len(fields) == 0 {
-		return nil
+		return nil, nil
 	}
-	title := "Choose a replacement"
-	description := "Pick what this session should use from now on. Declining keeps the current configuration."
+	title := l10n.Msg("Choose a replacement")
+	message := droppedSelectorWarning(dropped, options)
+	description := l10n.Msg("Pick what this session should use from now on. Declining keeps the current configuration.")
+	titleText, descriptionText := title.English(), description.English()
 	return &core.ElicitationRequest{
 		ID:          core.SessionConfigRecoveryID,
-		Title:       &title,
-		Message:     droppedSelectorWarning(dropped, options).English(),
-		Description: &description,
+		Title:       &titleText,
+		Message:     message.English(),
+		Description: &descriptionText,
 		Fields:      fields,
-	}
+	}, &core.ElicitationWords{Title: &title, Message: &message, Description: &description}
 }
 
 // resolveSessionConfigRecovery answers the recovery question Hel raised for

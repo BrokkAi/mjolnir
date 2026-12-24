@@ -559,14 +559,14 @@ func RecoveryRunBackgroundOwned[T any](g *RecoveryGate, ctx context.Context, ses
 	defer cancelWork()
 	handed := admission.Clone()
 	type outcome struct {
-		value     T
-		recovered any
+		value    T
+		panicked *async.TaskPanic
 	}
 	done := make(chan outcome, 1)
 	go func() {
 		var result outcome
 		defer func() {
-			result.recovered = recover()
+			result.panicked = async.CapturePanic(recover())
 			done <- result
 		}()
 		result.value = work(workCtx, handed)
@@ -584,8 +584,8 @@ func RecoveryRunBackgroundOwned[T any](g *RecoveryGate, ctx context.Context, ses
 		}
 		select {
 		case result := <-done:
-			if result.recovered != nil {
-				panic(result.recovered)
+			if result.panicked != nil {
+				panic(result.panicked)
 			}
 			if cancelled.Load() {
 				return zero, false

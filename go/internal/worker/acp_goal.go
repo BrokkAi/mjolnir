@@ -591,7 +591,7 @@ func goalRecover(
 				Default: &preselected,
 			},
 		}},
-	})
+	}, nil)
 	if err := emitRuntimeEvent(ctx, events, core.RuntimeEventElicitationRequested{Request: request.ElicitationRequest}); err != nil {
 		request.Close()
 		return nil, err
