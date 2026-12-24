@@ -584,8 +584,13 @@ func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, id string, record *core
 // waitingFor belongs to the same display verdict as the idle clock. A change
 // in attention alone (for example closing a decision) can reveal it again.
 func waitingFor(runtime *wiretypes.RuntimeProjection, id string, verdict *wiretypes.SessionVerdict, attention *core.SessionAttention) string {
-	if attention == nil || *attention != core.SessionAttentionIdle || !verdict.SubtreeIdle ||
-		verdict.Working || verdict.Unfinished || verdict.Transition != nil || verdict.MoveQueueHeld {
+	if attention == nil || !verdict.SubtreeIdle || verdict.Working || verdict.Unfinished || verdict.Transition != nil || verdict.MoveQueueHeld {
+		return ""
+	}
+	switch *attention {
+	case core.SessionAttentionIdle, core.SessionAttentionUnread, core.SessionAttentionImportant:
+		// An unread or important reply has a mark of its own beside the reason.
+	default:
 		return ""
 	}
 	if _, waking := runtime.Metadata.WakingSessions[id]; waking {

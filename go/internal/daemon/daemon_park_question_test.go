@@ -220,6 +220,11 @@ func TestIdleRowShowsTheAgentsWaitUntilARealTurn(t *testing.T) {
 	check("", core.SessionAttentionNeedsInput)
 	runtime.DecisionCards.Remove("decision")
 	check("CI results", core.SessionAttentionIdle)
+	unread, empty := uint64(3), core.MaterializedSessionEmpty("parent")
+	runtime.Transcripts.Insert("parent", wiretypes.SessionTailOf(&empty, &core.ProjectionWindow{LatestUnreadEventOrdinal: &unread}, 0))
+	check("CI results", core.SessionAttentionUnread)
+	runtime.Records.GetMut("parent").ViewedThroughEventOrdinal = unread
+	check("CI results", core.SessionAttentionIdle)
 	start("person", core.RelayCommandPrompt{}, 4)
 	check("", core.SessionAttentionWorking)
 	if err := relay.ApplyCommandCompleted("person", nil, nil, core.RelayCommandOutcomePrompt{StopReason: "end_turn"}, 6, 600); err != nil {
