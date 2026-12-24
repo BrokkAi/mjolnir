@@ -806,7 +806,8 @@ func (f *formCore) BeginFrame() {
 
 // Viewport lays out this form's scrolling body. Focus changes reveal the
 // entire half-open content row block; ordinary redraws preserve wheel
-// scrolling.
+// scrolling. A block taller than the area shows its first rows, so the control
+// must be on them.
 //
 //go:noinline
 func (f *formCore) Viewport(area uv.Rectangle, contentHeight int, focusedBlock *RowRange) FormViewport {

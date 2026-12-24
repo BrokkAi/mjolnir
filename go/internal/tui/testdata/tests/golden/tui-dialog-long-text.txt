@@ -122,6 +122,27 @@ Enter op                                                                palette
 
 
 
+=== import: Shift-Tab shows the project root under its label (60x9) ===
+
+                                                      .
+       ╭ × Confirm import ─────────────────────────╮
+       │Project root on daemon host:               │
+       │/work/repo2                                │
+       │  Cancel     Continue                      │
+       ╰ PgUp/PgDn scroll ─────────────────────────╯
+
+
+
+=== import: one row shows what is typed (60x8) ===
+
+                                                      .
+       ╭ × Confirm import ─────────────────────────╮
+       │/work/repo26                               │
+       │  Cancel     Continue                      │
+       ╰ PgUp/PgDn scroll ─────────────────────────╯
+
+
+
 === progress: a long message (80x24) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────╮
 │ default                            ≡ ││                                      │

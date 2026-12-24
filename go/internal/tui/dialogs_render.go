@@ -303,8 +303,6 @@ func renderImportProgress(frame *chat.Frame, area uv.Rectangle, progress *Import
 	form := &progress.form
 	form.BeginFrame()
 	rows := paragraph.LineCount(inner.Dx())
-	viewport := form.Viewport(uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), inner.Dy()-1), rows, nil)
-	renderViewportText(frame, viewport, paragraph, 0, rows)
 	title := dismissibleModalTitle(
 		&form.Form,
 		popup,
@@ -312,7 +310,9 @@ func renderImportProgress(frame *chat.Frame, area uv.Rectangle, progress *Import
 		chat.Title(true),
 		progress.cancellable,
 	)
-	frame.RenderWidget(scrollingModal(form, title), popup)
+	body := uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), inner.Dy()-1)
+	viewport := renderScrollingModal(frame, form, popup, title, body, rows, nil)
+	renderViewportText(frame, viewport, paragraph, 0, rows)
 	chat.ButtonRender(
 		frame,
 		uv.Rect(inner.Min.X, max(inner.Max.Y-1, 0), inner.Dx(), 1),
@@ -387,15 +387,15 @@ func renderImportBundleConfirmation(frame *chat.Frame, area uv.Rectangle, confir
 	var focusedRows *chat.RowRange
 	switch {
 	case form.IsFocused(DialogControlField):
-		focusedRows = &chat.RowRange{Start: fields, End: fields + 2}
+		// The label shows with the input when there is room for both.
+		focusedRows = &chat.RowRange{Start: fields + 2 - min(2, max(body.Dy(), 1)), End: fields + 2}
 	case form.IsFocused(DialogControlImportManagedWorktree):
 		focusedRows = &chat.RowRange{Start: fields + 2, End: fields + 3}
 	}
 	form.BeginFrame()
-	viewport := form.Viewport(body, fields+fieldRows, focusedRows)
-	renderViewportText(frame, viewport, bodyParagraph, 0, textRows)
 	title := dismissibleModalTitle(&form.Form, popup, l10n.T("Confirm import"), chat.Title(true), true)
-	frame.RenderWidget(scrollingModal(form, title), popup)
+	viewport := renderScrollingModal(frame, form, popup, title, body, fields+fieldRows, focusedRows)
+	renderViewportText(frame, viewport, bodyParagraph, 0, textRows)
 	renderViewportText(frame, viewport, dialogsTextParagraph(l10n.T("Project root on daemon host:")), fields, 1)
 	chat.TextFieldRender(frame, viewport.Row(fields+1, 1), &confirmation.projectRoot, &form.Form, DialogControlField)
 	// The worktree choice only exists when the import can create one.
@@ -779,6 +779,13 @@ func renderTargetActions(frame *chat.Frame, area uv.Rectangle, dashboard *Dashbo
 	shared := max(inner.Dy()-gap-controls, 0)
 	listHeight := max(min(len(listRows), max(shared-statusRows, shared/2)), 1)
 	listArea := uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), listHeight)
+	footer := uv.Rect(inner.Min.X, max(inner.Max.Y-1, 0), inner.Dx(), 1)
+	form := &dialog.form
+	form.BeginFrame()
+	statusArea := uv.Rect(inner.Min.X, listArea.Max.Y+gap, inner.Dx(), max(shared-listHeight, 0))
+	title := dismissibleModalTitle(&form.Form, popup, l10n.T("Target actions"), chat.Title(true), true)
+	viewport := renderScrollingModal(frame, form, popup, title, statusArea, statusRows, nil)
+	renderViewportText(frame, viewport, status, 0, statusRows)
 	if gap > 0 {
 		frame.RenderWidget(
 			dialogsTextParagraph(l10n.T("Up/Down selects target · Tab selects action · Esc closes")).
@@ -786,13 +793,6 @@ func renderTargetActions(frame *chat.Frame, area uv.Rectangle, dashboard *Dashbo
 			uv.Rect(inner.Min.X, inner.Max.Y-2, inner.Dx(), 1),
 		)
 	}
-	footer := uv.Rect(inner.Min.X, max(inner.Max.Y-1, 0), inner.Dx(), 1)
-	form := &dialog.form
-	form.BeginFrame()
-	statusArea := uv.Rect(inner.Min.X, listArea.Max.Y+gap, inner.Dx(), max(shared-listHeight, 0))
-	renderViewportText(frame, form.Viewport(statusArea, statusRows, nil), status, 0, statusRows)
-	title := dismissibleModalTitle(&form.Form, popup, l10n.T("Target actions"), chat.Title(true), true)
-	frame.RenderWidget(scrollingModal(form, title), popup)
 	chat.ChoiceListRender(frame, listArea, listRows, dialog.targetIndex, &form.Form, DialogControlTargetList)
 	form.RenderActions(frame, footer, []chat.ButtonSpec[DialogControl]{
 		{ID: DialogControlTargetRename, Label: l10n.T("Rename"), Enabled: true},
@@ -1464,6 +1464,11 @@ func renderRepositoryOrigin(frame *chat.Frame, area uv.Rectangle, dialog *Reposi
 		controls = 2
 	}
 	text := uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), max(inner.Dy()-controls, 0))
+	form := &dialog.form
+	form.BeginFrame()
+	title := dismissibleModalTitle(&form.Form, popup, l10n.T("Repository history is missing"), chat.Title(true), true)
+	viewport := renderScrollingModal(frame, form, popup, title, text, total, nil)
+	renderViewportText(frame, viewport, bodyParagraph, 0, total)
 	fieldY := inner.Min.Y + text.Dy()
 	// The field starts one column after the label, however long the
 	// language makes it.
@@ -1480,11 +1485,6 @@ func renderRepositoryOrigin(frame *chat.Frame, area uv.Rectangle, dialog *Reposi
 		)
 	}
 	footer := uv.Rect(inner.Min.X, max(inner.Max.Y-1, 0), inner.Dx(), 1)
-	form := &dialog.form
-	form.BeginFrame()
-	renderViewportText(frame, form.Viewport(text, total, nil), bodyParagraph, 0, total)
-	title := dismissibleModalTitle(&form.Form, popup, l10n.T("Repository history is missing"), chat.Title(true), true)
-	frame.RenderWidget(scrollingModal(form, title), popup)
 	chat.PathFieldRender(frame, field, &dialog.replacement, &form.Form, DialogControlField)
 	form.RenderActions(frame, footer, []chat.ButtonSpec[DialogControl]{
 		{ID: DialogControlCancel, Label: l10n.T("Cancel"), Enabled: true},

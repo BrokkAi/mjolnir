@@ -9,6 +9,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -57,6 +58,13 @@ func TestGoldenTuiDialogLongText(t *testing.T) {
 	drawn(importing, 60, 12)
 	importing.HandleKey(key(' '))
 	state("import: Space returns to the checkbox it changes", importing, 60, 12)
+	importing.HandleKey(wzBackTab())
+	state("import: Shift-Tab shows the project root under its label", importing, 60, 9)
+	drawn(importing, 60, 8)
+	importing.HandleKey(key(tea.KeyPgUp))
+	drawn(importing, 60, 8)
+	importing.HandleKey(key('6'))
+	state("import: one row shows what is typed", importing, 60, 8)
 
 	importing.ShowImportProgress("Chosen session")
 	importing.UpdateImportProgress(2, nil, failure)
@@ -235,4 +243,65 @@ func TestGoldenTuiDialogLongText(t *testing.T) {
 	state("wizard: Down brings back the field and its completions", wizard, 60, 14)
 
 	core.AssertGolden(t, "testdata", "tui-dialog-long-text", strings.TrimRight(output.String(), "\n"))
+}
+
+// The text goldens do not record colors, which a modal's background resets in
+// everything drawn before it.
+func TestScrollingDialogsKeepTheColorsOfTheirText(t *testing.T) {
+	const failure = "disk is full"
+	palette := chat.ThemePalette()
+	shows := func(dashboard *DashboardState, text string, want chat.Color) {
+		t.Helper()
+		terminal := newDialogsTerminal(100, 40)
+		terminal.draw(dashboard)
+		at := point(bufferLines(terminal.buffer), text)
+		if got := chat.CellStyle(terminal.buffer.CellAt(at.X, at.Y)).Fg; got != want {
+			t.Errorf("%q is drawn in %v, want %v", text, got, want)
+		}
+	}
+
+	importing := dashboardWithSession(stoppedSession())
+	importing.ShowImportBundleConfirmation([]string{"/work/dirty"}, []string{"/work/omitted"}, []string{"/work/scratch"},
+		core.ManagedWorktreeOptions{Available: true, DefaultCreate: true}, "/work/repo")
+	for _, path := range []string{"/work/dirty", "/work/omitted", "/work/scratch"} {
+		shows(importing, path, palette.Warning)
+	}
+	importing.ShowImportProgress("Chosen session")
+	shows(importing, "The dashboard remains responsive", palette.Muted)
+
+	identity := dashboardWithSession(runningSession())
+	identity.RequireGitIdentityCheck()
+	identity.DispatchCommand(CommandIdNewSessionWizard)
+	name := "Ada Lovelace"
+	identity.ApplyGitIdentityCheck(client.GitIdentity{Name: &name}, nil)
+	shows(identity, "Git on this host", palette.Muted)
+	identity.HandleKey(key('a'))
+	identity.HandleKey(key(tea.KeyEnter))
+	shows(identity, "Saving Git identity", palette.Muted)
+	identity.ApplyGitIdentitySave(client.GitIdentity{}, errors.New(failure))
+	shows(identity, failure, palette.Warning)
+
+	targets := dashboardWithSession(runningSession())
+	targets.beginTargetActions()
+	for range 2 {
+		targets.HandleKey(key(tea.KeyTab))
+	}
+	targets.HandleKey(key(tea.KeyEnter))
+	shows(targets, "Testing podman", palette.Accent)
+	shows(targets, "Up/Down selects target", palette.Muted)
+	targets.ApplyTargetTest("podman", errors.New(failure))
+	shows(targets, failure, palette.Warning)
+
+	container := dashboardWithContainerSession()
+	container.beginContainerEdit()
+	editor := containerEditor(t, container)
+	editor.source.SetValue("~/cache")
+	editor.form.Focus(ContainerEditFocusSource)
+	container.HandleKey(key(tea.KeyEnter))
+	container.ContainerPathResolved(container.PathInputContext(), "", errors.New(failure))
+	shows(container, failure, palette.Warning)
+
+	origin := dashboardWithSession(stoppedSession())
+	origin.ShowRepositoryOriginDialog("session-1", "repo", "b41dc78", "/work/archived", "/work/configured", DashboardActionNone{})
+	shows(origin, "Type or paste into Source", palette.Muted)
 }

@@ -79,15 +79,18 @@ func popupHeight(paragraph *chat.Paragraph, widthPercent, nominal, controls int,
 	return max(nominal, wrapped) + controls + 2
 }
 
-// scrollingModal is a modal's border around the form's scrolling body. While
-// the body does not fit, Page Up and Page Down scroll it and the bottom border
-// says so. Call it after form.Viewport.
-func scrollingModal[K comparable](form *chat.Dialog[K], title chat.Line) chat.Block {
+// renderScrollingModal draws a modal's border and background and returns the
+// scrolling body inside it. While the body does not fit, Page Up and Page Down
+// scroll it and the bottom border says so. The modal's background resets the
+// colors of what it covers, so everything inside is drawn after it.
+func renderScrollingModal[K comparable](frame *chat.Frame, form *chat.Dialog[K], popup uv.Rectangle, title chat.Line, body uv.Rectangle, rows int, focused *chat.RowRange) chat.FormViewport {
+	viewport := form.Viewport(body, rows, focused)
 	modal := chat.Modal().WithTitle(title)
 	if form.PageViewport() {
 		modal = modal.WithTitleBottom(chat.StyledLine(" "+l10n.T("PgUp/PgDn scroll")+" ", chat.Muted()))
 	}
-	return modal
+	frame.RenderWidget(modal, popup)
+	return viewport
 }
 
 // renderViewportText draws the part of paragraph that viewport shows, when its
