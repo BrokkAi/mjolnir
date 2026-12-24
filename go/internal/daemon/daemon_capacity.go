@@ -48,47 +48,29 @@ func (c *containerCapacityInput) equal(other *containerCapacityInput) bool {
 	return c.hostID == other.hostID && slices.Equal(c.targetIDs, other.targetIDs) && c.total == other.total && c.memoryIsPool == other.memoryIsPool
 }
 
-// containerCapacityCommitment is the container a Move leaves behind. Like the
-// reservation that carries it, it stays on the host it was decided on while
-// the configuration changes which targets that host has.
-type containerCapacityCommitment struct {
-	hostID string
-	// targetID is the target the source's record names while it owns the
-	// container.
-	targetID string
-	// allocation is nil when the source's size is unknown (`None`).
-	allocation core.SessionResourceAllocation
-}
-
-func (c *containerCapacityCommitment) equal(other *containerCapacityCommitment) bool {
-	return c.hostID == other.hostID && c.targetID == other.targetID && reflect.DeepEqual(c.allocation, other.allocation)
-}
-
+// containerCapacityReservation is the container a resume, Move or launch retry
+// was admitted to create. A container the session already has is not part of it:
+// the session's record charges that one.
 type containerCapacityReservation struct {
 	leases     int
 	hardMemory bool
 	// Destination capacity host and allocation.
-	hostID     string
+	hostID string
+	// nitro is whether the admitted target runs Nitro sandboxes.
+	nitro      bool
 	allocation core.SessionResourceAllocation
-	// The running source a same- or cross-host Move has not retired yet.
-	source *containerCapacityCommitment
 }
 
 // equal is the derived `PartialEq`.
 func (c *containerCapacityReservation) equal(other *containerCapacityReservation) bool {
-	if c.leases != other.leases || c.hardMemory != other.hardMemory ||
-		c.hostID != other.hostID || !reflect.DeepEqual(c.allocation, other.allocation) {
-		return false
-	}
-	if (c.source == nil) != (other.source == nil) {
-		return false
-	}
-	return c.source == nil || c.source.equal(other.source)
+	return c.leases == other.leases && c.hardMemory == other.hardMemory &&
+		c.hostID == other.hostID && c.nitro == other.nitro && reflect.DeepEqual(c.allocation, other.allocation)
 }
 
-// Owns one in-memory resume or move reservation until the lifecycle either
-// publishes its durable `Provisioning` record or ends. Joined holders retain
-// that reservation until the last holder finishes.
+// Owns one in-memory reservation until the resume or Move that holds it
+// finishes, which is after its `Provisioning` record is saved. A launch retry
+// releases it once that record is saved. Joined holders retain the reservation
+// until the last holder finishes.
 //
 // Rust releases the lease when it is dropped; here its owner calls Drop on
 // every exit path. Copies share one release, so a second Drop does nothing.
@@ -166,21 +148,22 @@ func (c *containerCapacityLease) Drop() {
 	if c.released == nil || !c.released.CompareAndSwap(false, true) {
 		return
 	}
-	reservations := c.state.containerReservations.Lock()
-	reservation, held := (*reservations)[c.sessionID]
-	if !held {
-		c.state.containerReservations.Unlock()
-		panic("a live capacity lease retains its reservation")
-	}
-	reservation.leases--
-	if reservation.leases == 0 {
-		delete(*reservations, c.sessionID)
-		c.state.containerReservations.Unlock()
+	ended := withOwner(c.state, func(owner *runtimeStateOwner) bool {
+		reservation, held := owner.containerReservations[c.sessionID]
+		if !held {
+			panic("a live capacity lease retains its reservation")
+		}
+		reservation.leases--
+		if reservation.leases == 0 {
+			delete(owner.containerReservations, c.sessionID)
+			return true
+		}
+		owner.containerReservations[c.sessionID] = reservation
+		return false
+	})
+	if ended {
 		c.state.publishRevision()
-		return
 	}
-	(*reservations)[c.sessionID] = reservation
-	c.state.containerReservations.Unlock()
 }
 
 type capacityReadings = map[string]capacityReading
@@ -598,47 +581,35 @@ func (r *RuntimeState) sampleContainerHost(ctx context.Context, config *core.Con
 	return sampled, err
 }
 
-func (r *RuntimeState) containerCapacityReservations() map[string]containerCapacityReservation {
-	reservations := r.containerReservations.Lock()
-	defer r.containerReservations.Unlock()
-	return maps.Clone(*reservations)
-}
-
 // Joining and retaining the reservation are one decision with its release.
 // A different launch must not inherit a prior operation's admission.
-func (r *RuntimeState) joinedContainerCapacityLease(sessionID string, input *containerCapacityInput, allocation core.SessionResourceAllocation, hardMemory bool) (containerCapacityLease, bool, error) {
-	reservations := r.containerReservations.Lock()
-	defer r.containerReservations.Unlock()
-	reservation, found := (*reservations)[sessionID]
+func (r *RuntimeState) joinedContainerCapacityLease(sessionID string, wanted containerCapacityReservation) (containerCapacityLease, bool, error) {
+	owner := r.owner()
+	defer r.ownerField.Unlock()
+	reservation, found := owner.containerReservations[sessionID]
 	if !found {
 		return containerCapacityLease{}, false, nil
 	}
-	if reservation.hostID != input.hostID ||
-		!reflect.DeepEqual(reservation.allocation, allocation) ||
-		reservation.hardMemory != hardMemory {
+	wanted.leases = reservation.leases
+	if !reservation.equal(&wanted) {
 		return containerCapacityLease{}, false, core.RefusalPreconditionf(
 			"another container launch with different sizing or a different target is already in progress; wait for it to finish and retry",
 		)
 	}
 	reservation.leases++
-	(*reservations)[sessionID] = reservation
+	owner.containerReservations[sessionID] = reservation
 	return r.newContainerCapacityLease(sessionID), true, nil
 }
 
-func (r *RuntimeState) reserveContainerCapacityWithSource(sessionID string, input *containerCapacityInput, allocation core.SessionResourceAllocation, source *containerCapacityCommitment, hardMemory bool) containerCapacityLease {
-	reservations := r.containerReservations.Lock()
-	if _, occupied := (*reservations)[sessionID]; occupied {
-		r.containerReservations.Unlock()
-		panic("serialized launch admission already joined any existing reservation")
-	}
-	(*reservations)[sessionID] = containerCapacityReservation{
-		leases:     1,
-		hardMemory: hardMemory,
-		hostID:     input.hostID,
-		allocation: allocation,
-		source:     source,
-	}
-	r.containerReservations.Unlock()
+func (r *RuntimeState) installContainerCapacityReservation(sessionID string, reservation containerCapacityReservation) containerCapacityLease {
+	reservation.leases = 1
+	withOwner(r, func(owner *runtimeStateOwner) struct{} {
+		if _, occupied := owner.containerReservations[sessionID]; occupied {
+			panic("serialized launch admission already joined any existing reservation")
+		}
+		owner.containerReservations[sessionID] = reservation
+		return struct{}{}
+	})
 	r.publishRevision()
 	return r.newContainerCapacityLease(sessionID)
 }
@@ -676,7 +647,6 @@ type containerLaunch struct {
 	override  core.ContainerSizeOverride
 	sessionID *string
 	replaced  map[string]struct{}
-	source    *containerCapacityCommitment
 }
 
 // admitContainerLaunch is the one serialized decision for create, resume and
@@ -778,8 +748,10 @@ func (r *RuntimeState) admitContainerLaunch(ctx context.Context, launch containe
 			guard.release()
 		}
 	}()
+	_, nitro := template.template.(core.TargetTemplateSshNitro)
+	reservation := containerCapacityReservation{hardMemory: hardMemory, hostID: input.hostID, nitro: nitro, allocation: allocation}
 	if sessionID != nil {
-		lease, joined, err := r.joinedContainerCapacityLease(*sessionID, &input, allocation, hardMemory)
+		lease, joined, err := r.joinedContainerCapacityLease(*sessionID, reservation)
 		if err != nil {
 			return containerAdmission{}, err
 		}
@@ -791,15 +763,19 @@ func (r *RuntimeState) admitContainerLaunch(ctx context.Context, launch containe
 		if r.committed == nil {
 			return core.HostContainerCapacity{}, errors.New("committed state is unavailable")
 		}
-		captured, err := r.indexedState()
-		if err != nil {
-			return core.HostContainerCapacity{}, err
-		}
-		if captured.committed == nil {
-			return core.HostContainerCapacity{}, errors.New("committed state is unavailable")
-		}
-		sessions := slices.Collect(captured.records(captured.indexes.active))
-		return capacityWithReservationsAfter(&input, sessions, r.containerCapacityReservations(), launch.replaced, captured.committed.RetiredContainerAllocations), nil
+		// One owner view, so a lifecycle that ends meanwhile is seen either
+		// with its reservation or with the record it left.
+		return withOwner2(r, func(owner *runtimeStateOwner) (core.HostContainerCapacity, error) {
+			if err := owner.ensureAvailable(); err != nil {
+				return core.HostContainerCapacity{}, err
+			}
+			committed := owner.committed()
+			if committed == nil {
+				return core.HostContainerCapacity{}, errors.New("committed state is unavailable")
+			}
+			sessions := slices.Collect(owner.activeRecords())
+			return capacityWithReservationsAfter(&input, sessions, owner.containerReservations, launch.replaced, committed.RetiredContainerAllocations), nil
+		})
 	})
 	if err != nil {
 		return containerAdmission{}, err
@@ -821,7 +797,7 @@ func (r *RuntimeState) admitContainerLaunch(ctx context.Context, launch containe
 		}
 	}
 	if sessionID != nil {
-		lease := r.reserveContainerCapacityWithSource(*sessionID, &input, allocation, launch.source, hardMemory)
+		lease := r.installContainerCapacityReservation(*sessionID, reservation)
 		return containerAdmission{target: template.template, lease: &lease, warning: warning, allocation: allocation}, nil
 	}
 	// Only a hard limit needs the check and the durable record to be one
@@ -843,118 +819,30 @@ func capacityRefusal(capacity core.HostContainerCapacity, allocation core.Sessio
 	return core.RefusalUnusableMsg(capacity.RefusalWords(allocation, reason.Explanation())).WithCode(code)
 }
 
-// Capacity with reservations and sessions that are about to be replaced
-// removed from the durable counts.
-func capacityWithReservationsAfter(input *containerCapacityInput, sessions []*core.SessionRecord, reservations map[string]containerCapacityReservation, additionallyReplaced map[string]struct{}, retired store.RetiredContainerAllocations) core.HostContainerCapacity {
-	type matched struct {
-		sessionID   string
-		reservation containerCapacityReservation
+// capacityWithReservationsAfter is a host's capacity with the containers that
+// reservations will create and without the sessions about to be replaced.
+//
+// Records and reservations are each charged to their own host, so a launch that
+// lands on another host than it was admitted to is charged on both.
+func capacityWithReservationsAfter(input *containerCapacityInput, sessions []*core.SessionRecord, reservations map[string]containerCapacityReservation, replaced map[string]struct{}, retired store.RetiredContainerAllocations) core.HostContainerCapacity {
+	if len(replaced) != 0 {
+		sessions = slices.DeleteFunc(slices.Clone(sessions), func(session *core.SessionRecord) bool {
+			_, skipped := replaced[session.ID]
+			return skipped
+		})
 	}
-	var matching []matched
-	reservedIDs := maps.Clone(additionallyReplaced)
-	if reservedIDs == nil {
-		reservedIDs = map[string]struct{}{}
+	charges := make([]core.ContainerCharge, 0, len(reservations)+retired.Len())
+	for sessionID, reservation := range reservations {
+		charges = append(charges, core.ContainerCharge{
+			ContainerPlacement: core.ContainerPlacement{HostID: reservation.hostID, Nitro: reservation.nitro},
+			SessionID:          sessionID,
+			Allocation:         reservation.allocation,
+		})
 	}
-	// Rust walks a `BTreeMap`: by session id.
-	for _, sessionID := range slices.Sorted(maps.Keys(reservations)) {
-		reservation := reservations[sessionID]
-		if reservation.hostID == input.hostID || (reservation.source != nil && reservation.source.hostID == input.hostID) {
-			matching = append(matching, matched{sessionID: sessionID, reservation: reservation})
-			reservedIDs[sessionID] = struct{}{}
-		}
-	}
-	unreserved := make([]*core.SessionRecord, 0, len(sessions))
-	for _, session := range sessions {
-		if _, reserved := reservedIDs[session.ID]; !reserved {
-			unreserved = append(unreserved, session)
-		}
-	}
-	var retainedOwners []core.RetainedContainerAllocation
 	for allocations := range retired.Values() {
-		retainedOwners = append(retainedOwners, (*allocations)...)
+		charges = append(charges, (*allocations)...)
 	}
-	capacity := core.ComputeHostContainerCapacity(input.total, input.memoryIsPool, input.targetIDs, unreserved, retainedOwners)
-	complete := capacity.Complete
-	for _, entry := range matching {
-		reservation := &entry.reservation
-		// Option<Option<HostContainerSize>>: present when the reservation
-		// charges this host at all, known when its size is.
-		var destination, source optionalCommitment
-		if reservation.hostID == input.hostID {
-			size, known := containerCommitment(reservation.allocation)
-			destination = optionalCommitment{present: true, known: known, size: size}
-		}
-		if held := reservation.source; held != nil &&
-			held.hostID == input.hostID && sourceCommitmentIsLive(entry.sessionID, held, sessions) {
-			var size core.HostContainerSize
-			known := false
-			if held.allocation != nil {
-				size, known = containerCommitment(held.allocation)
-			}
-			source = optionalCommitment{present: true, known: known, size: size}
-		}
-		switch {
-		case source.present && source.known && destination.present && destination.known:
-			// Until the source stop is durable both containers can own
-			// host resources. Hold the larger allocation. Once the
-			// durable record no longer owns that source allocation, only
-			// the destination remains charged.
-			addContainerCommitment(&capacity, max(source.size.Cpus, destination.size.Cpus), max(source.size.MemoryBytes, destination.size.MemoryBytes))
-		case source.present && source.known && !destination.present:
-			addContainerCommitment(&capacity, source.size.Cpus, source.size.MemoryBytes)
-		case source.present && !source.known:
-			complete = false
-		case !source.present && destination.present && destination.known:
-			addContainerCommitment(&capacity, destination.size.Cpus, destination.size.MemoryBytes)
-		case source.present && source.known && destination.present && !destination.known,
-			!source.present && destination.present && !destination.known:
-			complete = false
-		}
-	}
-	if !complete {
-		usable := core.HostContainerSize{
-			Cpus:        satSub(input.total.Cpus, capacity.Reserved.Cpus),
-			MemoryBytes: satSub(input.total.MemoryBytes, capacity.Reserved.MemoryBytes),
-		}
-		capacity.Complete = false
-		capacity.Committed = usable
-		capacity.Remaining = core.HostContainerSize{}
-	}
-	return capacity
-}
-
-// optionalCommitment is an `Option<Option<HostContainerSize>>`.
-type optionalCommitment struct {
-	present bool
-	known   bool
-	size    core.HostContainerSize
-}
-
-func sourceCommitmentIsLive(sessionID string, source *containerCapacityCommitment, sessions []*core.SessionRecord) bool {
-	for _, session := range sessions {
-		if session.ID != sessionID {
-			continue
-		}
-		return session.TargetTemplateID == source.targetID &&
-			core.SessionOwnsContainer(session) &&
-			reflect.DeepEqual(core.CountedContainerAllocation(session), source.allocation)
-	}
-	return false
-}
-
-func containerCommitment(allocation core.SessionResourceAllocation) (core.HostContainerSize, bool) {
-	container, ok := allocation.(core.SessionResourceAllocationContainer)
-	if !ok {
-		return core.HostContainerSize{}, false
-	}
-	return core.HostContainerSize{Cpus: container.Cpus, MemoryBytes: container.MemoryBytes}, true
-}
-
-func addContainerCommitment(capacity *core.HostContainerCapacity, cpus uint64, memoryBytes uint64) {
-	capacity.Committed.Cpus = core.SaturatingAddUint64(capacity.Committed.Cpus, cpus)
-	capacity.Committed.MemoryBytes = core.SaturatingAddUint64(capacity.Committed.MemoryBytes, memoryBytes)
-	capacity.Remaining.Cpus = satSub(capacity.Remaining.Cpus, cpus)
-	capacity.Remaining.MemoryBytes = satSub(capacity.Remaining.MemoryBytes, memoryBytes)
+	return core.ComputeHostContainerCapacity(input.total, input.memoryIsPool, input.hostID, input.targetIDs, sessions, charges)
 }
 
 // Runtime history is the single publisher of capacity. Record differences
@@ -973,8 +861,9 @@ type containerCapacityProjection struct {
 }
 
 // project publishes the headroom of each host in configured, which is the
-// grouping of the configuration published beside it.
-func (c *containerCapacityProjection) project(state *RuntimeState, configured []core.DeploymentCapacityTarget, records *core.SnapshotMap[string, core.SessionRecord], retired store.RetiredContainerAllocations) core.SharedSnapshot[map[string]wiretypes.RuntimeContainerCapacity] {
+// grouping of the configuration published beside it. records and reservations
+// come from one owner view.
+func (c *containerCapacityProjection) project(state *RuntimeState, configured []core.DeploymentCapacityTarget, records *core.SnapshotMap[string, core.SessionRecord], reservations map[string]containerCapacityReservation, retired store.RetiredContainerAllocations) core.SharedSnapshot[map[string]wiretypes.RuntimeContainerCapacity] {
 	changed := false
 	for id, record := range c.records.Changes(*records, deepEqualValues[core.SessionRecord]) {
 		var owner *core.SessionRecord
@@ -985,6 +874,7 @@ func (c *containerCapacityProjection) project(state *RuntimeState, configured []
 		switch {
 		case before != nil && owner != nil &&
 			before.TargetTemplateID == owner.TargetTemplateID &&
+			sameContainerPlacement(before, owner) &&
 			reflect.DeepEqual(core.CountedContainerAllocation(before), core.CountedContainerAllocation(owner)):
 		case owner != nil:
 			c.owners.Insert(id, *owner)
@@ -1016,7 +906,6 @@ func (c *containerCapacityProjection) project(state *RuntimeState, configured []
 			})
 		}
 	}
-	reservations := state.containerCapacityReservations()
 	if changed ||
 		!slices.EqualFunc(c.hosts, hosts, func(a, b containerCapacityInput) bool { return a.equal(&b) }) ||
 		!maps.EqualFunc(c.reservations, reservations, func(a, b containerCapacityReservation) bool { return a.equal(&b) }) ||
@@ -1032,9 +921,15 @@ func (c *containerCapacityProjection) project(state *RuntimeState, configured []
 		c.publication = core.NewSharedSnapshot(published)
 		c.hosts = hosts
 		c.retired = retired
-		c.reservations = reservations
+		c.reservations = maps.Clone(reservations)
 	}
 	return c.publication
+}
+
+func sameContainerPlacement(a, b *core.SessionRecord) bool {
+	left, leftKnown := core.SessionContainerPlacement(a)
+	right, rightKnown := core.SessionContainerPlacement(b)
+	return left == right && leftKnown == rightKnown
 }
 
 // snapshotMapEqualBy is `a.changes(b).next().is_none()`.
@@ -1045,9 +940,9 @@ func snapshotMapEqualBy[V any](a, b core.SnapshotMap[string, V], equal func(x, y
 	return true
 }
 
-func retiredAllocationsEqual(a, b *[]core.RetainedContainerAllocation) bool {
-	return slices.EqualFunc(*a, *b, func(x, y core.RetainedContainerAllocation) bool {
-		return x.TargetID == y.TargetID && reflect.DeepEqual(x.Allocation, y.Allocation)
+func retiredAllocationsEqual(a, b *[]core.ContainerCharge) bool {
+	return slices.EqualFunc(*a, *b, func(x, y core.ContainerCharge) bool {
+		return x.ContainerPlacement == y.ContainerPlacement && reflect.DeepEqual(x.Allocation, y.Allocation)
 	})
 }
 
