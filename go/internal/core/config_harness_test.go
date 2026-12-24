@@ -62,7 +62,7 @@ func TestCapabilityKeysGolden(t *testing.T) {
 	t.Setenv("MINIMAX_API_KEY", "golden-value")
 	p = NewHarnessProfile(HarnessKindMcode, "/profiles/inherited")
 	p.InheritProviderKey()
-	if value, ok := p.Environment.Get("MINIMAX_API_KEY"); !ok || value != "golden-value" {
+	if value, ok := p.Environment.Get("MINIMAX_API_KEY", ThisMachineOS()); !ok || value != "golden-value" {
 		t.Fatal("the golden profile did not inherit its provider key")
 	}
 	keys["inherited"] = p.CapabilitiesKey("inherited")

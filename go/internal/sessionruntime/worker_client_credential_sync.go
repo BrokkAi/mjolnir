@@ -2502,17 +2502,17 @@ type passLoginReader interface {
 }
 
 // CurrentClaudeAccessToken is the hash of the access token in the profile's
-// Claude login as its store holds it now, or nil when the profile is not a
-// Claude login or it cannot be read. This is the answer to "is the token that
+// Claude login as its store holds it now, or nil when a session on target
+// does not sign in with the profile's Claude login or it cannot be read. This is the answer to "is the token that
 // failed still current?" for every consumer that is not itself a sync pass
 // (#1547).
 //
 // A plain read, without the native login lock: only a sync pass, which reads
 // under the lock, creates a refusal. This only re-checks whether the login has
 // changed since, so during a renewal it can lag but never invent one.
-func CurrentClaudeAccessToken(ctx context.Context, profile *core.HarnessProfile) *string {
+func CurrentClaudeAccessToken(ctx context.Context, profile *core.HarnessProfile, target core.SshHostOs) *string {
 	if profile.Kind != core.HarnessKindClaude ||
-		!core.CopiedLoginCustody(profile.Kind, core.LoginSchemeOf(profile.AuthScheme())).HoldsPullableCopy() {
+		!core.CopiedLoginCustody(profile.Kind, core.LoginSchemeOf(profile.AuthSchemeForTarget(nil, target))).HoldsPullableCopy() {
 		return nil
 	}
 	store := profile.Kind.LoginStore(core.HarnessHostCurrent(), profile.Home)
@@ -2894,7 +2894,7 @@ func runWork(ctx context.Context, relay *RelayClient, target *core.CredentialSyn
 	if runtime != nil {
 		pending, err := runtime.PendingRetiredLogins(target.SessionID)
 		if err == nil {
-			adopted, drained = DrainRetiredLogins(ctx, relay, pending,
+			adopted, drained = DrainRetiredLogins(ctx, relay, target.HostOS, pending,
 				runtime.CredentialProfile,
 				func(id string) error { return runtime.ClearPendingRetiredLogin(target.SessionID, id) },
 				func(id string) (bool, error) {
@@ -3320,9 +3320,10 @@ func (j *CredentialSyncJob) Refuse(err error) {
 }
 
 // AdoptCopiedLogin: canonical adoption uses the same locked file/Keychain path
-// as ordinary sync.
-func AdoptCopiedLogin(ctx context.Context, profile *core.HarnessProfile, data []byte) (bool, error) {
-	if !core.CopiedLoginCustody(profile.Kind, core.LoginSchemeOf(profile.AuthScheme())).HoldsPullableCopy() {
+// as ordinary sync. target is the system of the host the copy comes from: its
+// name rules decide whether a session there signs in with the login at all.
+func AdoptCopiedLogin(ctx context.Context, profile *core.HarnessProfile, target core.SshHostOs, data []byte) (bool, error) {
+	if !core.CopiedLoginCustody(profile.Kind, core.LoginSchemeOf(profile.AuthSchemeForTarget(nil, target))).HoldsPullableCopy() {
 		return false, errors.New("profile no longer uses a native login")
 	}
 	harvestable, err := core.HarvestableLoginBytes(profile.Kind, data)
@@ -3351,8 +3352,9 @@ func AdoptCopiedLogin(ctx context.Context, profile *core.HarnessProfile, data []
 // before clearing authority. Installed profile IDs survive partial failures so
 // callers can refresh cached canonical readings. Only complete, non-deferred
 // scans may prune absent receipts. No secret enters an event or a checkpoint.
-// The result is the installed profile ids and the first error.
-func DrainRetiredLogins(ctx context.Context, relay *RelayClient, pending []core.PendingRetiredLogin, profile func(profileID string) (*core.HarnessProfile, bool), clear func(operationID string) error, mayPrune func(operationID string) (bool, error)) (map[string]struct{}, error) {
+// target is the system of the relay's host. The result is the installed
+// profile ids and the first error.
+func DrainRetiredLogins(ctx context.Context, relay *RelayClient, target core.SshHostOs, pending []core.PendingRetiredLogin, profile func(profileID string) (*core.HarnessProfile, bool), clear func(operationID string) error, mayPrune func(operationID string) (bool, error)) (map[string]struct{}, error) {
 	adopted := map[string]struct{}{}
 	if len(pending) == 0 {
 		return adopted, nil
@@ -3406,7 +3408,7 @@ func DrainRetiredLogins(ctx context.Context, relay *RelayClient, pending []core.
 			err := func() error {
 				switch plan {
 				case core.ReceiptPlanAdopt:
-					installed, err := AdoptCopiedLogin(ctx, sourceProfile, login.Bytes)
+					installed, err := AdoptCopiedLogin(ctx, sourceProfile, target, login.Bytes)
 					if err != nil {
 						return err
 					}
