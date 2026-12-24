@@ -1794,7 +1794,8 @@ func workingState(runner GitCommandRunner, checkout string, skipped bool) (*stri
 // edit of it. A path its own side does not hold keeps the entry of another
 // side while there is something on disk, which would otherwise be untracked and
 // left out. When there is nothing, the entry's mode is 0, which removes the
-// path from an index.
+// path from an index. A directory is something only for a submodule: the files
+// in one that has replaced a file have paths of their own (#2477).
 func conflictEntries(runner GitCommandRunner, checkout string, env [][2]string) ([]core.SavedUnmergedEntry, error) {
 	unmerged, err := unmergedEntries(runner, checkout, env)
 	if err != nil {
@@ -1814,7 +1815,7 @@ func conflictEntries(runner GitCommandRunner, checkout string, env [][2]string) 
 			if err != nil {
 				return nil, err
 			}
-			if entry == nil {
+			if entry == nil || entry.IsDir() && chosen.Mode != "160000" {
 				chosen.Mode = "0"
 			}
 		}

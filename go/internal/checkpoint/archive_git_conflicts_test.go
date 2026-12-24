@@ -374,3 +374,77 @@ func TestAConflictedSubmoduleThatIsNoDirectoryIsRestored(t *testing.T) {
 		}
 	}
 }
+
+// Hard-won: #2477: the capture refused a directory that had replaced a conflicted file, and failed on one that had replaced a staged edit.
+func TestADirectoryReplacesAConflictedFile(t *testing.T) {
+	t.Parallel()
+	unmerged := []string{"both", "deleted-by-us", "empty", "link"}
+	lab := removedLab(t, map[string]string{"both": "both\n", "empty": "empty\n", "staged": "staged\n", "kept": "kept\n"}, func(checkout string) {
+		conflictPaths(t, checkout, unmerged...)
+		object := gitLine(checkout, "rev-parse", "HEAD:both")
+		recordIndexEntries(t, checkout, []stageEntry{
+			{path: "deleted-by-us"}, {"100644", object, 1, "deleted-by-us"}, {"100644", object, 3, "deleted-by-us"},
+			{path: "link"}, {"120000", object, 1, "link"}, {"120000", object, 2, "link"}, {"120000", object, 3, "link"},
+		})
+		archiveWriteFile(t, filepath.Join(checkout, "staged"), []byte("edited\n"))
+		git(checkout, "add", "staged")
+		for _, name := range append([]string{"staged"}, unmerged...) {
+			if err := os.RemoveAll(filepath.Join(checkout, name)); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(filepath.Join(checkout, name), 0o777); err != nil {
+				t.Fatal(err)
+			}
+			if name != "empty" {
+				removedTestFile(t, filepath.Join(checkout, name, "deep", "new"), "new\r\nin "+name+"\n")
+			}
+		}
+		archiveWriteFile(t, filepath.Join(checkout, "kept"), []byte("changed\n"))
+	})
+	restored, _ := conflictRoundTrip(t, lab, strictGit{})
+	for _, relative := range []string{"", "linked"} {
+		from, to := filepath.Join(lab.source, relative), filepath.Join(restored, relative)
+		if got, want := statusExcept(to, unmerged...), statusExcept(from, unmerged...); got != want {
+			t.Errorf("%q: status\n%s\nwant\n%s", relative, got, want)
+		}
+		for _, name := range []string{"both/deep/new", "deleted-by-us/deep/new", "link/deep/new", "staged/deep/new", "kept"} {
+			requireSameFile(t, from, to, name)
+		}
+		// Git does not record an empty directory, and the file must not return.
+		if _, err := os.Lstat(filepath.Join(to, "empty")); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%q: empty was restored (%v)", relative, err)
+		}
+	}
+}
+
+// The files in such a directory can be unsaved, and nothing else would carry
+// or name them (#2317).
+func TestAConflictedPathWhoseDirectoryWouldLoseFilesIsRefused(t *testing.T) {
+	t.Parallel()
+	for name, prepare := range map[string]func(checkout string){
+		"submodule on one side": func(checkout string) {
+			object := gitLine(checkout, "rev-parse", "HEAD:file")
+			recordIndexEntries(t, checkout, []stageEntry{
+				{path: "file"}, {"100644", object, 2, "file"}, {"160000", strings.Repeat("3", 40), 3, "file"},
+			})
+		},
+		"repository": func(checkout string) {
+			conflictPaths(t, checkout, "file")
+			git(filepath.Join(checkout, "file"), "init", "-q")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			lab := removedLab(t, map[string]string{"file": "file\n"}, func(string) {})
+			replaceWithDirectory(lab.source, "file")
+			prepare(lab.source)
+			_, err := CollectGitSnapshot(strictGit{}, lab.source, &GitCollectionSpec{
+				ID: "repo", RelativeDestination: "repo", History: GitHistoryModeCloneFrom(lab.base),
+			})
+			if err == nil {
+				t.Fatal("the capture passed over the directory")
+			}
+			archiveAssertErrorContains(t, err, "unsupported conflicted directory")
+		})
+	}
+}

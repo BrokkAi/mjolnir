@@ -3993,15 +3993,34 @@ func writeUntrackedTar(
 
 // buildConflictedWorktreeTar archives the working-tree files of unmerged
 // paths to output, and returns the paths that had no file.
-func buildConflictedWorktreeTar(repository string, paths []string, output io.Writer) (missing []string, err error) {
+//
+// A directory that has replaced a conflicted file is not that file. The files
+// in it are untracked and travel with those (#2477). It stays refused where a
+// side of the conflict is a submodule, whose files nothing here carries
+// (#2317), and where it is a repository of its own, which Git does not list
+// among the untracked files.
+func buildConflictedWorktreeTar(repository string, unmerged []core.SavedUnmergedEntry, output io.Writer) (missing []string, err error) {
+	submodules := map[string]bool{}
+	for _, entry := range unmerged {
+		submodules[entry.Path] = submodules[entry.Path] || entry.Mode == "160000"
+	}
 	builder := tar.NewWriter(output)
-	for _, relative := range paths {
+	for _, relative := range uniquePaths(unmerged) {
 		if err := validateWorktreeRelativePath(relative); err != nil {
 			return nil, err
 		}
 		metadata, err := worktreeEntry(repository, relative)
 		if err != nil {
 			return nil, err
+		}
+		if metadata != nil && metadata.IsDir() && !submodules[relative] {
+			nested, err := isNestedRepository(gitJoin(repository, relative), metadata)
+			if err != nil {
+				return nil, err
+			}
+			if !nested {
+				metadata = nil
+			}
 		}
 		if metadata == nil {
 			missing = append(missing, relative)

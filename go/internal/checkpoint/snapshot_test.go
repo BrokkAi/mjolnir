@@ -424,6 +424,35 @@ func TestCaptureKeepsConflictsWithNoOperationInProgress(t *testing.T) {
 			files:  []string{"binary"},
 			notice: "binary",
 		},
+		// The files in the directory are untracked, so the snapshot leaves them out.
+		"a directory replaces a file after a stash pop": {
+			make: func(t *testing.T, checkout string, write func(name, content string)) {
+				write("file", "stashed\n")
+				snapGit(checkout, "stash", "push")
+				write("file", "head\n")
+				snapGit(checkout, "commit", "-am", "head")
+				expectConflict(t, checkout, "stash", "pop")
+				replaceWithDirectory(checkout, "file")
+			},
+			status: " D file",
+			notice: "file",
+		},
+		"a directory replaces a file with an edit in its entry": {
+			make: func(t *testing.T, checkout string, write func(name, content string)) {
+				conflictPaths(t, checkout, "file")
+				replaceWithDirectory(checkout, "file")
+			},
+			status: "MD file",
+			notice: "file",
+		},
+		"a directory replaces a file deleted by us": {
+			make: func(t *testing.T, checkout string, write func(name, content string)) {
+				pickConflict(t, checkout, func() { write("file", "theirs\n") }, func() { snapGit(checkout, "rm", "file") })
+				replaceWithDirectory(checkout, "file")
+			},
+			status: "",
+			notice: "file",
+		},
 		// The old name is deleted on both sides, and a file is there again.
 		"renamed on both sides": {
 			make: func(t *testing.T, checkout string, write func(name, content string)) {
