@@ -191,7 +191,7 @@ func RunLauncher(name string, args []string) int {
 // The stable Windows bootstrap passes the original launcher's path when it
 // delegates to the worker executable installed at the session root.
 func RunLauncherAt(name, executable string, args []string) int {
-	l := &launcher{name: name, self: executable, bin: filepath.Dir(executable), env: launcherEnvironmentOf(os.Environ()), stderr: os.Stderr}
+	l := &launcher{name: name, self: executable, bin: filepath.Dir(executable), env: core.LayerEnvironmentForTarget(os.Environ(), core.ThisMachineOS()), stderr: os.Stderr}
 	return l.run(args)
 }
 
@@ -258,7 +258,9 @@ func (l *launcher) runGh(args []string) int {
 	if err != nil {
 		return l.notFound("gh")
 	}
-	l.env.set("PATH", strings.Join(l.cleanPath(), string(os.PathListSeparator)))
+	if err := l.setPath(l.cleanPath()); err != nil {
+		return l.fail(err)
+	}
 	return l.exec(real, args)
 }
 
@@ -298,7 +300,9 @@ func (l *launcher) runSlopcop(args []string) int {
 		l.say("slopcop is not installed where this session runs\n")
 		return 127
 	}
-	l.env.set("PATH", strings.Join(l.cleanPath(), string(os.PathListSeparator)))
+	if err := l.setPath(l.cleanPath()); err != nil {
+		return l.fail(err)
+	}
 	return l.exec(real, args)
 }
 
@@ -332,7 +336,9 @@ func (l *launcher) runGitSSH(args []string) int {
 			"-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "IdentityAgent=none",
 		}, args...)
 	}
-	l.env.set("PATH", strings.Join(l.cleanPath(), string(os.PathListSeparator)))
+	if err := l.setPath(l.cleanPath()); err != nil {
+		return l.fail(err)
+	}
 	return l.exec(ssh, args)
 }
 
@@ -363,7 +369,9 @@ func (l *launcher) runGit(args []string) int {
 		return l.notFound("git")
 	}
 	clean := l.cleanPath()
-	l.env.set("PATH", strings.Join(clean, string(os.PathListSeparator)))
+	if err := l.setPath(clean); err != nil {
+		return l.fail(err)
+	}
 	keys, status, ok := l.repositoryAuthenticationKeys(real, args)
 	if !ok {
 		return status
@@ -378,7 +386,9 @@ func (l *launcher) runGit(args []string) int {
 		}
 	}
 	// Hooks and aliases must route their own Git calls through this policy too.
-	l.env.set("PATH", strings.Join(append([]string{l.bin}, clean...), string(os.PathListSeparator)))
+	if err := l.setPath(append([]string{l.bin}, clean...)); err != nil {
+		return l.fail(err)
+	}
 	return l.exec(real, append(overrides, args...))
 }
 
@@ -535,6 +545,16 @@ func launcherSamePath(a, b string) bool {
 	return a == b
 }
 
+// setPath makes entries the PATH of what this launcher runs.
+func (l *launcher) setPath(entries []string) error {
+	path, err := core.JoinPathListForTarget(entries, core.ThisMachineOS())
+	if err != nil {
+		return fmt.Errorf("set PATH: %w", err)
+	}
+	l.env.set("PATH", path)
+	return nil
+}
+
 // lookPath finds program on cleanPath. A file that is this launcher itself, or
 // another link of the same executable, is never the real program.
 func (l *launcher) lookPath(program string) (string, error) {
@@ -598,53 +618,20 @@ func launcherFirstLines(path string, count int) ([]string, bool) {
 // case-insensitive: setting `PATH` replaces `Path`.
 type launcherEnvironment map[string]string
 
-func launcherEnvironmentOf(entries []string) launcherEnvironment {
-	environment := launcherEnvironment{}
-	for _, entry := range entries {
-		// A name may start with `=` (`=C:`), so the separator is the first
-		// `=` after the first character.
-		start := min(1, len(entry))
-		if separator := strings.IndexByte(entry[start:], '='); separator >= 0 {
-			environment[entry[:separator+start]] = entry[separator+start+1:]
-		}
-	}
-	return environment
-}
-
-func (e launcherEnvironment) names(name string) []string {
-	var found []string
-	for key := range e {
-		if key == name || (runtime.GOOS == "windows" && strings.EqualFold(key, name)) {
-			found = append(found, key)
-		}
-	}
-	return found
-}
-
 func (e launcherEnvironment) get(name string) (string, bool) {
-	if names := e.names(name); len(names) > 0 {
-		return e[names[0]], true
-	}
-	return "", false
+	return core.LookupEnvironment(e, name)
 }
 
 func (e launcherEnvironment) unset(names ...string) {
 	for _, name := range names {
-		for _, key := range e.names(name) {
-			delete(e, key)
-		}
+		core.RemoveEnvironmentForTarget(e, name, core.ThisMachineOS())
 	}
 }
 
 func (e launcherEnvironment) set(name, value string) {
-	e.unset(name)
-	e[name] = value
+	core.SetEnvironmentForTarget(e, name, value, core.ThisMachineOS())
 }
 
 func (e launcherEnvironment) list() []string {
-	entries := make([]string, 0, len(e))
-	for key, value := range e {
-		entries = append(entries, key+"="+value)
-	}
-	return entries
+	return workerRuntimeEnvironmentList(e)
 }

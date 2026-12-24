@@ -236,7 +236,7 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 	if target != nil {
 		targetID = *target
 	}
-	config := WithConfigOf(r, func(config *core.Config) core.Config { return *config })
+	config := *projection.Metadata.Config.Get()
 	template, err := config.EnsureTargetEnabled(targetID)
 	if err != nil {
 		return core.SubagentRecord{}, err

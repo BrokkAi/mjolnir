@@ -49,27 +49,25 @@ type gitConfigEntry struct {
 }
 
 // prependGithubCLIPath puts bin first on the environment's PATH, removing
-// any other occurrence of it.
-func prependGithubCLIPath(bin string, environment map[string]string) error {
-	key, inherited, ok := core.LookupEnvironmentKey(environment, "PATH")
+// any other occurrence of it. host is the system the worker runs on.
+func prependGithubCLIPath(bin string, environment map[string]string, host core.SshHostOs) error {
+	key, inherited, ok := core.LookupEnvironmentKeyForTarget(environment, "PATH", host)
 	if !ok {
 		key = "PATH"
 	}
 	entries := []string{bin}
 	if inherited != "" {
-		for _, entry := range filepath.SplitList(inherited) {
+		for _, entry := range core.SplitPathListForTarget(inherited, host) {
 			if entry != bin {
 				entries = append(entries, entry)
 			}
 		}
 	}
-	// Rust's env::join_paths refuses an entry that contains the separator.
-	for _, entry := range entries {
-		if strings.ContainsRune(entry, os.PathListSeparator) {
-			return fmt.Errorf("prepend session GitHub CLI to PATH: path segment contains separator `%c`", os.PathListSeparator)
-		}
+	path, err := core.JoinPathListForTarget(entries, host)
+	if err != nil {
+		return fmt.Errorf("prepend session GitHub CLI to PATH: %w", err)
 	}
-	applyEnvOverrides(environment, map[string]string{key: strings.Join(entries, string(os.PathListSeparator))})
+	core.SetEnvironmentForTarget(environment, key, path, host)
 	return nil
 }
 
@@ -210,7 +208,7 @@ func AttachSessionGitEnvironment(root string, environment map[string]string, noG
 	if err := validate(); err != nil {
 		return fmt.Errorf("load session Git authentication from %s; %s: %w", root, SessionSetupGuidance, err)
 	}
-	if err := prependGithubCLIPath(paths.bin, environment); err != nil {
+	if err := prependGithubCLIPath(paths.bin, environment, core.ThisMachineOS()); err != nil {
 		return err
 	}
 	globalKey, _, exists := core.LookupEnvironmentKey(environment, "GIT_CONFIG_GLOBAL")
@@ -420,7 +418,7 @@ func configureGitSetupWithInstaller(ctx context.Context, root, tokenPath string,
 		return err
 	}
 
-	if err := prependGithubCLIPath(bin, environment); err != nil {
+	if err := prependGithubCLIPath(bin, environment, core.ThisMachineOS()); err != nil {
 		return err
 	}
 	applyEnvOverrides(environment, map[string]string{githubCLIBinEnv: bin})

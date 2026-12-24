@@ -5,6 +5,7 @@ package core
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -250,5 +251,84 @@ func TestTheDshHomePatchKeepsThePersonsInstructionSettingsGolden(t *testing.T) {
 		if patch, err := DshSessionHomePatch([]byte(personal), true); err == nil || patch != plain {
 			t.Errorf("%s\ngave %v and:\n%s", personal, err, patch)
 		}
+	}
+}
+
+// Windows treats two spellings of a name as one variable, so a layer must
+// replace the spelling below it. Leaving both made the daemon's `Path` beat a
+// profile's `PATH`, and let map order choose for some readers.
+func TestEnvironmentLayersHoldOneSpellingOfEachWindowsName(t *testing.T) {
+	ambient := []string{`=C:=C:\work`, `Path=C:\daemon`, "LocalAppData=daemon", "temp=first", "TEMP=second", "KEPT=1"}
+	profile := map[string]string{"PATH": `C:\profile`, "LOCALAPPDATA": "", "NO_PROXY": "upper", "No_Proxy": "mixed", "no_proxy": "lower"}
+	windows := map[string]string{`=C:`: `C:\work`, "PATH": `C:\profile`, "LOCALAPPDATA": "", "TEMP": "second", "KEPT": "1", "no_proxy": "lower"}
+	posix := map[string]string{`=C:`: `C:\work`, "Path": `C:\daemon`, "LocalAppData": "daemon", "temp": "first", "TEMP": "second", "KEPT": "1"}
+	maps.Copy(posix, profile)
+	// Map order differs from run to run.
+	for range 100 {
+		if got := LayerEnvironmentForTarget(ambient, SshHostOsWindows, profile); !maps.Equal(got, windows) {
+			t.Fatalf("Windows environment = %q, want %q", got, windows)
+		}
+		if got := LayerEnvironmentForTarget(ambient, SshHostOsPosix, profile); !maps.Equal(got, posix) {
+			t.Fatalf("POSIX environment = %q, want %q", got, posix)
+		}
+	}
+}
+
+func TestAChildEnvironmentFollowsTheHostsNameRules(t *testing.T) {
+	inherited := []string{`=C:=C:\work`, "Path=daemon", "gh_token=secret", "KEPT=1"}
+	set := map[string]string{"PATH": "upper", "PaTh": "mixed", "ADDED": "1", "Dropped": "1"}
+	remove := []string{"GH_TOKEN", "DROPPED"}
+	for range 100 {
+		want := []string{`=C:=C:\work`, "KEPT=1", "ADDED=1", "PaTh=mixed"}
+		if got := ChildEnvironmentForTarget(inherited, set, remove, SshHostOsWindows); !slices.Equal(got, want) {
+			t.Fatalf("Windows child environment = %q, want %q", got, want)
+		}
+		want = append(slices.Clone(inherited), "ADDED=1", "Dropped=1", "PATH=upper", "PaTh=mixed")
+		if got := ChildEnvironmentForTarget(inherited, set, remove, SshHostOsPosix); !slices.Equal(got, want) {
+			t.Fatalf("POSIX child environment = %q, want %q", got, want)
+		}
+	}
+	// nil would make exec.Cmd inherit this process's environment.
+	if got := ChildEnvironmentForTarget(nil, nil, nil, SshHostOsPosix); got == nil {
+		t.Fatal("an empty child environment is nil")
+	}
+}
+
+func TestPathListsKeepEveryEntryWhenRejoined(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		target  SshHostOs
+		path    string
+		entries []string
+		joined  string
+	}{
+		{"semicolon in a directory", SshHostOsWindows, `"C:\tools;x";C:\y`, []string{`C:\tools;x`, `C:\y`}, `"C:\tools;x";C:\y`},
+		{"quotes nothing needs", SshHostOsWindows, `"C:\Program Files\a";D:\`, []string{`C:\Program Files\a`, `D:\`}, `C:\Program Files\a;D:\`},
+		{"quoted part", SshHostOsWindows, `C:\"a;b"\c;\\host\share`, []string{`C:\a;b\c`, `\\host\share`}, `"C:\a;b\c";\\host\share`},
+		{"empty entries", SshHostOsWindows, `;C:\a;;`, []string{"", `C:\a`, "", ""}, `;C:\a;;`},
+		{"unclosed quote", SshHostOsWindows, `C:\a;"C:\b;C:\ü`, []string{`C:\a`, `C:\b;C:\ü`}, `C:\a;"C:\b;C:\ü"`},
+		{"empty Windows list", SshHostOsWindows, "", []string{""}, ""},
+		{"POSIX quotes and semicolons are text", SshHostOsPosix, `/a;b:"/c:/d"::`, []string{"/a;b", `"/c`, `/d"`, "", ""}, `/a;b:"/c:/d"::`},
+		{"empty POSIX list", SshHostOsPosix, "", []string{""}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entries := SplitPathListForTarget(tc.path, tc.target)
+			if !slices.Equal(entries, tc.entries) {
+				t.Fatalf("entries = %q, want %q", entries, tc.entries)
+			}
+			joined, err := JoinPathListForTarget(entries, tc.target)
+			if err != nil || joined != tc.joined {
+				t.Fatalf("joined = %q, %v; want %q", joined, err, tc.joined)
+			}
+			if again := SplitPathListForTarget(joined, tc.target); !slices.Equal(again, tc.entries) {
+				t.Fatalf("entries after rejoining = %q, want %q", again, tc.entries)
+			}
+		})
+	}
+	if joined, err := JoinPathListForTarget([]string{`C:\a"b`}, SshHostOsWindows); err == nil {
+		t.Fatalf("joined an entry with a quote as %q", joined)
+	}
+	if joined, err := JoinPathListForTarget([]string{"/a:b"}, SshHostOsPosix); err == nil {
+		t.Fatalf("joined an entry with a colon as %q", joined)
 	}
 }

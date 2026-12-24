@@ -29,7 +29,9 @@ func TestWindowsBareSSHOrphanScanUsesPinnedHelper(t *testing.T) {
 		WorkspacePrefix: `.local\share\hel\workspaces`,
 	}
 	controller := Controller{Config: config, State: core.NewStateState()}
-	ownership := `{"version":3,"workspace_id":"default","session_id":"` + sessionID + `","profile_id":"codex","bundle_id":"project","target_template_id":"winbox"}`
+	// The recorded path is read as Windows does, whatever this controller is.
+	workspace := `D:\work\` + sessionID
+	ownership := `{"version":3,"workspace_id":"default","session_id":"` + sessionID + `","profile_id":"codex","bundle_id":"project","target_template_id":"winbox"}{"session_id":"` + sessionID + `","workspace":"D:\\work\\` + sessionID + `"}`
 	var commands []string
 	executor := &checkpointTestsExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 		if command.Purpose == "detect target platform" {
@@ -68,7 +70,7 @@ func TestWindowsBareSSHOrphanScanUsesPinnedHelper(t *testing.T) {
 		t.Fatalf("ownership = %+v", candidate.Ownership)
 	}
 	locator, ok := candidate.Locator.(core.TargetLocatorSshBare)
-	if !ok || locator.Host != "win.test" {
+	if !ok || locator.Host != "win.test" || locator.Workspace != workspace {
 		t.Fatalf("locator = %+v", candidate.Locator)
 	}
 	if len(commands) != 2 {
