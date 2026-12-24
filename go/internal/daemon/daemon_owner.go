@@ -15,6 +15,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -265,9 +266,14 @@ type runtimeStateOwner struct {
 	// Sessions with input being routed to them, by count: a park refuses
 	// while one is held (HoldSessionInput).
 	inputRouting map[string]int
-	sessionGate  *core.RecoveryGate
-	indexes      recordIndexes
-	sessions     core.SnapshotMap[string, wiretypes.RuntimeSessionView]
+	// Containers that running resumes, Moves and launch retries were admitted
+	// to create, by session. They live beside the session records so that one
+	// view has both: a lifecycle saves its last record before it releases its
+	// reservation, so a view without the reservation has that record.
+	containerReservations map[string]containerCapacityReservation
+	sessionGate           *core.RecoveryGate
+	indexes               recordIndexes
+	sessions              core.SnapshotMap[string, wiretypes.RuntimeSessionView]
 	// Actors publish tails here. Parked roots retain theirs and load
 	// it from the materialized projection on demand after a restart.
 	transcripts core.SnapshotMap[string, wiretypes.SessionTail]
@@ -313,30 +319,30 @@ type roleSyncRequest struct {
 }
 
 // Receives a reviewer child's session id and why its session ended.
-type reviewerEnded = func(string, string)
+type reviewerEnded = func(child string, reason l10n.Message)
 
 // Why a reviewer child's session just ended, when this change is the one
 // that ended it: it left a live state for a terminal one, or its record was
 // removed (a destroy). Any other change, and any other session, is `None`.
-func reviewerChildEnd(before *core.StateState, id string, after *core.SessionRecord) (string, bool) {
+func reviewerChildEnd(before *core.StateState, id string, after *core.SessionRecord) (l10n.Message, bool) {
 	prior := before.Sessions.GetShared(id)
 	if prior == nil {
-		return "", false
+		return l10n.Message{}, false
 	}
 	relation := before.Subagents.GetShared(id)
 	if relation == nil || relation.Kind != core.SubagentKindReviewer || sessionruntime.SessionHasEnded(prior.State) {
-		return "", false
+		return l10n.Message{}, false
 	}
 	if after == nil {
-		return "the reviewer's session was destroyed", true
+		return l10n.Msg("the reviewer's session was destroyed"), true
 	}
 	if sessionruntime.SessionHasEnded(after.State) {
 		if after.LastError != nil {
-			return fmt.Sprintf("the reviewer's session ended (%s): %s", after.State.AsStr(), *after.LastError), true
+			return l10n.Msg("the reviewer's session ended (%s): %s", after.State.EndWords(), *after.LastError), true
 		}
-		return fmt.Sprintf("the reviewer's session ended (%s)", after.State.AsStr()), true
+		return l10n.Msg("the reviewer's session ended (%s)", after.State.EndWords()), true
 	}
-	return "", false
+	return l10n.Message{}, false
 }
 
 //sumtype:decl
@@ -771,23 +777,24 @@ func newRuntimeStateOwner(controllerArg controller.Controller, reviewerEnded rev
 	indexes := recordIndexesBootstrap(&controllerArg.State)
 	lastRoleSnapshot := core.RoleAssignmentSnapshotFromConfig(&controllerArg.Config)
 	return runtimeStateOwner{
-		lastRoleSnapshot:    &lastRoleSnapshot,
-		roleSync:            nil,
-		configSnapshot:      core.NewSharedSnapshot(controllerArg.Config),
-		configKeys:          core.DaemonCapabilityKeys(&controllerArg.Config),
-		controllerField:     controllerArg,
-		lifecycle:           map[string]*activeLifecycle{},
-		lifecycleIntents:    map[string][]*lifecycleTicket{},
-		sessionGate:         core.NewRecoveryGate(),
-		indexes:             indexes,
-		relaySessions:       map[string]struct{}{},
-		backgroundPolicies:  map[string]backgroundPolicyState{},
-		store:               storeStateBootstrap{},
-		reviewerEnded:       reviewerEnded,
-		quotaReserveRefresh: async.NewNotify(),
-		machineGained:       async.NewNotify(),
-		ec2ImdsReconcile:    async.NewNotify(),
-		keepS3CleanupWake:   async.NewNotify(),
+		lastRoleSnapshot:      &lastRoleSnapshot,
+		roleSync:              nil,
+		configSnapshot:        core.NewSharedSnapshot(controllerArg.Config),
+		configKeys:            core.DaemonCapabilityKeys(&controllerArg.Config),
+		controllerField:       controllerArg,
+		lifecycle:             map[string]*activeLifecycle{},
+		lifecycleIntents:      map[string][]*lifecycleTicket{},
+		containerReservations: map[string]containerCapacityReservation{},
+		sessionGate:           core.NewRecoveryGate(),
+		indexes:               indexes,
+		relaySessions:         map[string]struct{}{},
+		backgroundPolicies:    map[string]backgroundPolicyState{},
+		store:                 storeStateBootstrap{},
+		reviewerEnded:         reviewerEnded,
+		quotaReserveRefresh:   async.NewNotify(),
+		machineGained:         async.NewNotify(),
+		ec2ImdsReconcile:      async.NewNotify(),
+		keepS3CleanupWake:     async.NewNotify(),
 	}
 }
 

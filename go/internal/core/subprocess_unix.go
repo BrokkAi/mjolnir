@@ -38,6 +38,11 @@ func killProcessGroup(pid int) {
 	TerminateProcessGroup(pid, syscall.SIGKILL)
 }
 
+func terminateProcessGroup(pid int) bool {
+	TerminateProcessGroup(pid, syscall.SIGTERM)
+	return true
+}
+
 // ProcessBirthIdentity is the birth identity of process pid.
 func ProcessBirthIdentity(pid uint32) (string, error) { return processBirthIdentityShell(pid) }
 

@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"math"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -1929,14 +1928,19 @@ func RequestedContainerSettings(target TargetTemplate, size SessionResourceAlloc
 // checked under one still holds under the other. Other settings, such as the
 // image, may differ.
 func SameTargetMachine(left, right TargetTemplate) bool {
-	if reflect.TypeOf(left) != reflect.TypeOf(right) {
-		return false
+	return TargetMachineKey(left) == TargetMachineKey(right)
+}
+
+// TargetMachineKey names the kind of environment and the machine that
+// SameTargetMachine compares. It is only for comparing with another key.
+func TargetMachineKey(template TargetTemplate) string {
+	kind := fmt.Sprintf("%T", template)
+	connection := targetTemplateSSHConnection(template)
+	if connection == nil {
+		return kind
 	}
-	from, to := targetTemplateSSHConnection(left), targetTemplateSSHConnection(right)
-	if from == nil || to == nil {
-		return from == to
-	}
-	return from.Os == to.Os && SameSshConnection(*from, *to)
+	ssh := SshTargetFromSshConnection(connection)
+	return fmt.Sprintf("%s %q %q", kind, connection.Os, connectionKey(&ssh, SshTrafficClassControl))
 }
 
 // ProjectHistoryHost is the host key whose project-directory history belongs

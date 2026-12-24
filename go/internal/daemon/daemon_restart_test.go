@@ -190,8 +190,10 @@ func TestRestartTargetProbeOnlyAllowsFallbackForAProvenMissingTarget(t *testing.
 // A session can stop while a Restart waits, and `mj restart` does not read the
 // published offer, so the admitted Restart refuses an inactive session itself.
 // A stopped session keeps its target while cleanup is deferred, which must not
-// let the Restart reach that environment.
-func TestRestartOfAnInactiveSessionIsRefusedWithWhatToDoInstead(t *testing.T) {
+// let the Restart reach that environment. An active session without a relay
+// actor is refused the same way (#2378), and so is a new container upgrade,
+// which must not leave an intent that then blocks Resume.
+func TestRestartWithoutAWorkerIsRefusedWithWhatToDoInstead(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
@@ -210,10 +212,20 @@ func TestRestartOfAnInactiveSessionIsRefusedWithWhatToDoInstead(t *testing.T) {
 		{"stopped-no-copy", core.SessionStateStopped, nil, nil, []string{"cannot be resumed", "`mj destroy --session stopped-no-copy`"}},
 		{"lost", core.SessionStateLost, nil, archive, []string{"was lost", "`mj resume --session lost`"}},
 		{"data-loss", core.SessionStateDestroyedWithDataLoss, nil, archive, []string{"cannot be resumed", "`mj destroy --session data-loss`"}},
+		{"error-copy", core.SessionStateError, nil, archive, []string{"session failed", "`mj resume --session error-copy`"}},
+		{"error-target", core.SessionStateError, kept, nil, []string{"session failed", "`mj resume --session error-target`"}},
+		{"error-nothing", core.SessionStateError, nil, nil, []string{"cannot be resumed", "`mj destroy --session error-nothing`"}},
+		{"failed-launch", core.SessionStateStartupCleanup, kept, nil, []string{"session failed", "`mj resume --session failed-launch`"}},
+		{"destroying", core.SessionStateDestroying, kept, archive, []string{"cannot be resumed", "`mj destroy --session destroying`"}},
 	} {
 		t.Run(tc.id, func(t *testing.T) {
 			session := runtimeTestSession(tc.id, "default", tc.state)
 			session.Target, session.Checkpoint = tc.target, tc.copy
+			if tc.id != "failed-launch" {
+				// A session that opened its conversation is not a failed launch.
+				native := "native-" + tc.id
+				session.NativeSessionID = &native
+			}
 			if err := store.SaveSession(&session); err != nil {
 				t.Fatal(err)
 			}
@@ -226,15 +238,24 @@ func TestRestartOfAnInactiveSessionIsRefusedWithWhatToDoInstead(t *testing.T) {
 			if err != nil {
 				t.Fatalf("start the restart: %v", err)
 			}
-			_, err = started.confirmAcceptance(t.Context())
-			refusal, refused := core.RefusalOf(err)
-			if !refused {
-				t.Fatalf("restart error = %v, want a refusal", err)
-			}
-			for _, want := range tc.want {
-				if !strings.Contains(refusal.Message(), want) {
-					t.Fatalf("refusal = %q, want %q", refusal.Message(), want)
+			_, restartErr := started.confirmAcceptance(t.Context())
+			upgradeErr := state.UpgradeContainer(t.Context(), core.ContainerUpgradeRequest{
+				Selection:                    core.ContainerUpgradePreview{SessionID: tc.id, Available: true},
+				AcknowledgeWritableLayerLoss: true,
+			})
+			for operation, err := range map[string]error{"restart": restartErr, "container upgrade": upgradeErr} {
+				refusal, refused := core.RefusalOf(err)
+				if !refused {
+					t.Fatalf("%s error = %v, want a refusal", operation, err)
 				}
+				for _, want := range tc.want {
+					if !strings.Contains(refusal.Message(), want) {
+						t.Fatalf("%s refusal = %q, want %q", operation, refusal.Message(), want)
+					}
+				}
+			}
+			if intent, err := store.LoadSessionRestart(tc.id); err != nil || intent != nil {
+				t.Fatalf("the refusal left intent %+v, error %v", intent, err)
 			}
 			after, err := store.LoadSessionRecord(tc.id)
 			if err != nil {

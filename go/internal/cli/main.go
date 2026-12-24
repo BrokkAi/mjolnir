@@ -1018,7 +1018,7 @@ func suspendAllSessions(ctx context.Context, discardUntracked bool) (int, error)
 				defer existing.Close()
 				consent := core.SuspendConsent{}
 				if discardUntracked {
-					consent.DiscardUntracked = core.UntrackedConsent{Kind: core.ConsentAny}
+					consent.DiscardUntracked = true
 				}
 				return existing.SuspendSessionWithConsent(ctx, id, consent)
 			}()
@@ -1613,10 +1613,10 @@ func moveSession(ctx context.Context, args moveArgs) error {
 		ClearResourceAllocation: args.clearResources,
 	}
 	if args.discardUntracked {
-		selection.Consent.DiscardUntracked = core.UntrackedConsent{Kind: core.ConsentAny}
+		selection.Consent.DiscardUntracked = true
 	}
 	if args.abortOperation {
-		selection.Consent.AbortOperations = core.OperationConsent{Kind: core.ConsentAny}
+		selection.Consent.AbortOperations = true
 	}
 	preparation, err := func() (core.MovePreparation, error) {
 		api, err := daemon.HTTP(ctx)
@@ -1692,9 +1692,7 @@ func moveSession(ctx context.Context, args moveArgs) error {
 	}
 	if !args.json && len(preparation.SkipKeepSizes) > 0 {
 		fmt.Fprintln(os.Stderr, l10n.T("Skipped .mj/keep/ paths (deleted when managed source is retired; kept on raw checkout):"))
-		for _, skipped := range preparation.SkipKeepSizes {
-			fmt.Fprintf(os.Stderr, "  %s (%s)\n", skipped.Path, core.FormatBytes(skipped.Bytes))
-		}
+		fmt.Fprint(os.Stderr, formatSkipKeepSizes(preparation.SkipKeepSizes, preparation.SuspendPreflight))
 	}
 	pending := len(preparation.QueuedCommands)
 	var queue *core.ResumeQueueDisposition
@@ -2162,6 +2160,16 @@ func confirmMovePrompt(ctx context.Context) (bool, error) {
 	return strings.EqualFold(strings.TrimSpace(line), "y"), nil
 }
 
+// formatSkipKeepSizes is one line for each keep path a Move leaves out.
+func formatSkipKeepSizes(sizes []core.SkipKeepSize, preflight *core.SuspendPreflight) string {
+	var out strings.Builder
+	for _, skipped := range sizes {
+		incomplete := preflight != nil && slices.Contains(preflight.IncompleteSkipKeepPaths, skipped.Path)
+		fmt.Fprintf(&out, "  %s (%s)\n", skipped.Path, keepSizeLabel(skipped.Bytes, incomplete, core.FormatBytes, core.FormatBytesDown))
+	}
+	return out.String()
+}
+
 // formatMoveDryRun is what `mj move --dry-run` prints without `--json`.
 func formatMoveDryRun(route *core.RoutePreview, skipKeepSizes []core.SkipKeepSize, preflight *core.SuspendPreflight) string {
 	var out strings.Builder
@@ -2170,13 +2178,18 @@ func formatMoveDryRun(route *core.RoutePreview, skipKeepSizes []core.SkipKeepSiz
 	}
 	if len(skipKeepSizes) > 0 {
 		out.WriteString(l10n.T("Skipped .mj/keep/ paths (deleted when managed source is retired; kept on raw checkout):") + "\n")
-		for _, skipped := range skipKeepSizes {
-			fmt.Fprintf(&out, "  %s (%s)\n", skipped.Path, core.FormatBytes(skipped.Bytes))
-		}
+		out.WriteString(formatSkipKeepSizes(skipKeepSizes, preflight))
 	}
 	if preflight != nil {
 		out.WriteString(l10n.F("Untracked files: %d, nested repositories: %d, untracked stashes: %d",
-			len(preflight.Untracked)+len(preflight.KeepDirEntries), len(preflight.NestedRepositories), len(preflight.UntrackedStashes)) + "\n")
+			len(preflight.Untracked), len(preflight.NestedRepositories), len(preflight.UntrackedStashes)) + "\n")
+		if len(preflight.KeepDirs) > 0 && preflight.DryRun != nil {
+			out.WriteString(l10n.F("Keep directory contents to discard (%s):",
+				keepSizeLabel(preflight.DryRun.KeepDirBytes, preflight.KeepDirBytesIncomplete, core.FormatBytes, core.FormatBytesDown)) + "\n")
+			for _, dir := range preflight.KeepDirs {
+				fmt.Fprintf(&out, "  - %s\n", dir.Title)
+			}
+		}
 		if preflight.HasBlockers() {
 			out.WriteString(l10n.T("Blockers:") + "\n")
 			for _, blocker := range preflight.Blockers {

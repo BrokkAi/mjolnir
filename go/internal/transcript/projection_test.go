@@ -3339,6 +3339,50 @@ func TestARecordedNoticeBecomesASystemLineThatKeepsItsWords(t *testing.T) {
 	}
 }
 
+// The reply to a question keeps the words the worker recorded, through an
+// archive too. What agents and the guardian read of it stays English. Every
+// other user row has none: the session's worker packs its archive, and an older
+// one refuses a field it does not know there.
+func TestAnAnsweredQuestionBecomesAUserRowThatKeepsItsWords(t *testing.T) {
+	session := core.MaterializedSessionEmpty("reply-words")
+	words := l10n.Msg("%s\n\n%s", l10n.Msg("Settings"), l10n.MsgC("question reply", "Skipped"))
+	reply := words.English()
+	projectionApplyObservation(t, &session, core.RelayObservationElicitationResolved{ElicitationID: "q-1", Action: "decline", Reply: &reply, Words: &words})
+	projectionApplyObservation(t, &session, core.RelayObservationElicitationResolved{ElicitationID: "q-2", Action: "decline", Reply: &reply})
+	if len(session.Transcript) != 2 {
+		t.Fatalf("the transcript holds %d rows, want 2", len(session.Transcript))
+	}
+	for index, item := range session.Transcript {
+		canonical := canonicalItemShared(item)
+		restored := MaterializedTranscriptItemFromCanonical(&canonical)
+		for _, row := range []*core.TranscriptItem{item, &restored} {
+			body, ok := row.Body.(core.TranscriptBodyUser)
+			if !ok || TranscriptItemText(row) != "Settings\n\nSkipped" {
+				t.Fatalf("row %d reads %q, want the English reply of the user", index, TranscriptItemText(row))
+			}
+			if index == 1 {
+				if body.Words != nil {
+					t.Errorf("a reply recorded without words holds %+v", body.Words)
+				}
+				continue
+			}
+			if body.Words == nil || body.Words.In(l10n.For("fr")) != "Paramètres\n\nIgnoré" {
+				t.Errorf("the reply holds the words %+v", body.Words)
+			}
+		}
+	}
+	session.Transcript = append(session.Transcript, &core.TranscriptItem{StableID: "agent:1", Position: 9, Body: core.TranscriptBodyAgent{
+		Chunks: []json.RawMessage{json.RawMessage(`{"content":{"type":"text","text":"Skipping it."}}`)},
+	}})
+	evidence, err := Evidence(&session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if said := projectionJSONText(t, evidence); strings.Count(said, "Skipped") != 2 || strings.Contains(said, "question reply") {
+		t.Errorf("the authorization evidence is %s, want the English reply alone", said)
+	}
+}
+
 // The lines the projection writes itself from what the worker observed carry
 // their words too, so a warning reads in each reader's language while the
 // English text beside it stays what an older reader and the log show.
@@ -4211,6 +4255,34 @@ func TestMirrorCanonicalRestartClosesAnIdleOrphanedStream(t *testing.T) {
 // waited on the ordinal the relay accepted has nothing to answer from unless
 // the command's result names that ordinal. `mj prompt /clear` hangs until its
 // timeout otherwise.
+// An interrupted clear keeps its reason in pieces for the wait that reports it,
+// while the event agents read is English alone.
+func TestAnInterruptedClearKeepsItsWords(t *testing.T) {
+	classified := core.OutcomeReasonWorkerRestarted
+	for _, reason := range []*core.OutcomeReason{&classified, nil} {
+		session := core.MaterializedSessionEmpty("session")
+		projectionApplyObservation(t, &session, core.RelayObservationCommandQueued{
+			CommandID: "clear-request", Command: core.RelayCommandClearContext{}, CreatedAtMs: 200,
+		})
+		words := l10n.Msg("worker restarted while the ACP command was in flight; it was not replayed")
+		interrupted := projectionEvent(t, &session, core.RelayObservationCommandInterrupted{
+			CommandID: "clear-request", Command: core.RelayCommandKindClearContext, Reason: reason, Message: words.English(), Words: &words,
+		})
+		projected, err := ProjectRelayEvent(&session, &interrupted)
+		if err != nil {
+			t.Fatal(err)
+		}
+		projectionApply(t, &session, interrupted)
+		result := session.LastCommandResult
+		if result == nil || result.Message == nil || *result.Message != words.English() || result.Words == nil || result.Words.English() != words.English() {
+			t.Fatalf("last command result = %+v", result)
+		}
+		if events, err := json.Marshal(projected.Mutation.APIEvents); err != nil || strings.Contains(string(events), `"words"`) {
+			t.Fatalf("the events are %s (%v), want no words", events, err)
+		}
+	}
+}
+
 func TestAClearedContextAnswersTheOrdinalItsCallerWaitsOn(t *testing.T) {
 	session := core.MaterializedSessionEmpty("session")
 	queued := projectionEvent(t, &session, core.RelayObservationCommandQueued{

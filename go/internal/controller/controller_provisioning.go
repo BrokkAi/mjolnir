@@ -620,13 +620,6 @@ func (c *Controller) CleanupFailedStartupControlled(ctx context.Context, session
 			// still asks for it, so the next daemon runs it at once.
 			return struct{}{}, core.RetryScheduled(outcome)
 		}
-		finished := []any{"session_id", sessionID, "elapsed_ms", time.Since(started).Milliseconds()}
-		if outcome == nil {
-			finished = append(finished, "outcome", "succeeded")
-		} else {
-			finished = append(finished, "outcome", "failed", "error", alternateErrorText(outcome))
-		}
-		slog.Info("failed startup cleanup finished", finished...)
 		record := c.State.Sessions.GetMut(sessionID)
 		record.UpdatedAt = now()
 		cause := "startup failed"
@@ -643,6 +636,15 @@ func (c *Controller) CleanupFailedStartupControlled(ctx context.Context, session
 		} else {
 			failed := fmt.Sprintf("%s; startup cleanup failed: %s", cause, alternateErrorText(outcome))
 			record.SetLastFailure("", failed)
+		}
+		elapsed := time.Since(started).Milliseconds()
+		switch {
+		case outcome == nil:
+			slog.Info("failed startup cleanup finished", "session_id", sessionID, "elapsed_ms", elapsed, "outcome", "succeeded")
+		case previous.LastError != nil && *previous.LastError == *record.LastError:
+			slog.Debug("failed startup cleanup is still failing; retry in 30s", "session_id", sessionID, "elapsed_ms", elapsed, "error", alternateErrorText(outcome))
+		default:
+			slog.Warn("failed startup cleanup remains pending; retry in 30s", "session_id", sessionID, "elapsed_ms", elapsed, "error", alternateErrorText(outcome))
 		}
 		archive := outcome == nil && child
 		if archive {

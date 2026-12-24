@@ -7,10 +7,7 @@
 package tui
 
 import (
-	"encoding/json"
 	"fmt"
-	"maps"
-	"slices"
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
@@ -124,6 +121,10 @@ func (w *ResumeWizard) dismissUnfocusedCompletions() {
 // for it. A reply for a draft the screen has moved on from is dropped: typed
 // input always outranks a suggestion.
 func (d *DashboardState) ApplyPathCompletions(context string, prefix string, completion core.PathCompletion) {
+	d.underConfirmations(func() { d.applyPathCompletions(context, prefix, completion) })
+}
+
+func (d *DashboardState) applyPathCompletions(context string, prefix string, completion core.PathCompletion) {
 	if d.PathInputContext() != context {
 		return
 	}
@@ -139,6 +140,7 @@ func (d *DashboardState) ApplyPathCompletions(context string, prefix string, com
 	case ModeEditContainer:
 		if applyFocusedCompletion(screen.ContainerEditor, d, prefix, completion) {
 			screen.prepare()
+			screen.settlePathCheck()
 		}
 	case ModeSetup:
 		if applyFocusedCompletion(screen.SetupDialog, d, prefix, completion) {
@@ -233,6 +235,12 @@ func (d *DashboardState) ApplyMountSourceValidation(source string, forced *strin
 // managed-worktree options and whether review turns off there, or err when
 // it could not be resolved.
 func (d *DashboardState) ApplyResolvedProjectDirectory(context string, directory string, resolved string, options core.ManagedWorktreeOptions, reviewTurnsOff bool, err error) {
+	d.underConfirmations(func() {
+		d.applyResolvedProjectDirectory(context, directory, resolved, options, reviewTurnsOff, err)
+	})
+}
+
+func (d *DashboardState) applyResolvedProjectDirectory(context string, directory string, resolved string, options core.ManagedWorktreeOptions, reviewTurnsOff bool, err error) {
 	if d.PathInputContext() != context {
 		return
 	}
@@ -280,7 +288,13 @@ func (d *DashboardState) ApplyResolvedProjectDirectory(context string, directory
 
 // ApplyResolvedMountSource applies the resolved mount source and why its
 // overlay is forced off, or err when it could not be resolved.
-func (d *DashboardState) ApplyResolvedMountSource(context string, source string, resolved string, forced *string, err error) DashboardAction {
+func (d *DashboardState) ApplyResolvedMountSource(context string, source string, resolved string, forced *string, err error) (action DashboardAction) {
+	action = DashboardActionNone{}
+	d.underConfirmations(func() { action = d.applyResolvedMountSource(context, source, resolved, forced, err) })
+	return action
+}
+
+func (d *DashboardState) applyResolvedMountSource(context string, source string, resolved string, forced *string, err error) DashboardAction {
 	if d.PathInputContext() != context {
 		return DashboardActionNone{}
 	}
@@ -299,9 +313,23 @@ func (d *DashboardState) ApplyResolvedMountSource(context string, source string,
 	return d.ApplyMountSourceValidation(value, forced, nil)
 }
 
+// startPathCheck numbers a new check of the path in input, which makes every
+// earlier path answer stale. The field forgets the completion it waits for,
+// whose answer is now stale too, so it can ask for that completion again.
+func (d *DashboardState) startPathCheck(input *chat.PathInput) {
+	d.pathChecks++
+	input.DismissCompletion()
+}
+
 // PathInputContext identifies the draft a background path operation is
-// allowed to update.
-func (d *DashboardState) PathInputContext() string {
+// allowed to update, on screen or under a confirmation. A target counts by its
+// machine, because its other settings do not change what a path there is.
+func (d *DashboardState) PathInputContext() (context string) {
+	d.underConfirmations(func() { context = d.pathInputContext() })
+	return context
+}
+
+func (d *DashboardState) pathInputContext() string {
 	config := d.config.Get()
 	var draft string
 	switch mode := d.mode.(type) {
@@ -323,7 +351,7 @@ func (d *DashboardState) PathInputContext() string {
 		draft = fmt.Sprintf(
 			"resume:%s:%s:%d:%q:%q:%v",
 			w.sessionID,
-			pathContextNthTarget(config, w.target),
+			pathContextTarget(config, w.target),
 			w.step,
 			w.mounts.source.Value(),
 			w.mounts.destination.Value(),
@@ -335,17 +363,13 @@ func (d *DashboardState) PathInputContext() string {
 		e := mode.ContainerEditor
 		target := "None"
 		if session := d.state.Get().Sessions.GetShared(e.sessionID); session != nil {
-			if template, ok := config.Targets[session.TargetTemplateID]; ok {
-				target = "Some(" + pathContextTemplate(template) + ")"
-			}
+			target = pathContextTarget(config, session.TargetTemplateID)
 		}
 		draft = fmt.Sprintf(
-			"container:%s:%s:%q:%q:%v",
+			"container:%s:%s:%s",
 			e.sessionID,
 			target,
-			e.source.Value(),
-			e.destination.Value(),
-			e.access,
+			e.directoryDraft(),
 		)
 	case ModeRepositoryOrigin:
 		draft = fmt.Sprintf(
@@ -356,7 +380,7 @@ func (d *DashboardState) PathInputContext() string {
 		)
 	default:
 	}
-	return fmt.Sprintf("%d:%s", d.SessionPreflightGeneration(), draft)
+	return fmt.Sprintf("%d:%d:%s", d.SessionPreflightGeneration(), d.pathChecks, draft)
 }
 
 func (d *DashboardState) ApplyProjectDirectoryValidation(directory string, err error) {
@@ -397,34 +421,12 @@ func applyFocusedCompletion(screen CompletesPaths, dashboard *DashboardState, pr
 	return input.ApplyCompletion(prefix, completion)
 }
 
-// pathContextNthTarget names the index-th configured target and its
-// settings, in key order, for PathInputContext (Rust's Debug of
-// `config.targets.iter().nth(index)`). The text is only compared with
-// itself, so it needs to change exactly when the target does.
-func pathContextNthTarget(config *core.Config, index int) string {
-	ids := slices.Sorted(maps.Keys(config.Targets))
-	if index < 0 || index >= len(ids) {
-		return "None"
-	}
-	return pathContextTarget(config, ids[index])
-}
-
-// pathContextTarget is `config.targets.get_key_value(id)` as Debug text:
+// pathContextTarget names a target and its machine for PathInputContext:
 // "None" when the target is gone.
 func pathContextTarget(config *core.Config, id string) string {
 	template, ok := config.Targets[id]
 	if !ok {
 		return "None"
 	}
-	return fmt.Sprintf("Some((%q, %s))", id, pathContextTemplate(template))
-}
-
-// pathContextTemplate is a target template's settings as PathInputContext
-// compares them: its wire form, which carries every field by value.
-func pathContextTemplate(template core.TargetTemplate) string {
-	encoded, err := json.Marshal(template)
-	if err != nil {
-		return fmt.Sprintf("unencodable target: %s", err)
-	}
-	return string(encoded)
+	return fmt.Sprintf("%q on %s", id, core.TargetMachineKey(template))
 }

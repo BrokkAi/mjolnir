@@ -9371,7 +9371,7 @@ func TestPushGateStartupAndEnvironmentFollowHarnessAndPrimaryOwnership(t *testin
 		launch.Harness = harness
 		launch.ReviewTrigger = core.ReviewTriggerPush
 		launch.Environment["MJ_REVIEW_GATE"] = "inherited"
-		notices, err := prepareReviewGate(&launch)
+		notices, err := prepareReviewGate(context.Background(), temp, &launch, nil, launchPreparationReads())
 		runtimeRelayMust(t, err)
 		spec := primarySupervisorSpec(&launch)
 		if harness == core.HarnessKindMuse {
@@ -9401,7 +9401,7 @@ func TestPushGateStartupAndEnvironmentFollowHarnessAndPrimaryOwnership(t *testin
 		// The controller writes Off for workers that borrow the workspace.
 		launch.ReviewTrigger = core.ReviewTriggerOff
 		launch.Environment[core.SessionManagedSubagentEnv] = "1"
-		notices, err = prepareReviewGate(&launch)
+		notices, err = prepareReviewGate(context.Background(), temp, &launch, nil, launchPreparationReads())
 		runtimeRelayMust(t, err)
 		if len(notices) != 0 {
 			t.Fatalf("%v: managed child notices = %q", harness, notices)
@@ -9430,7 +9430,7 @@ func TestAnOwningOrchestratorPinsTheStartAndInstallsThePushGate(t *testing.T) {
 	if !launch.PreparesReview() || !launch.ReviewGate() {
 		t.Fatalf("prepares review = %v, review gate = %v", launch.PreparesReview(), launch.ReviewGate())
 	}
-	notices, err := prepareReviewGate(&launch)
+	notices, err := prepareReviewGate(context.Background(), temp, &launch, nil, launchPreparationReads())
 	runtimeRelayMust(t, err)
 	if len(notices) != 0 {
 		t.Fatalf("notices = %q", notices)
@@ -9455,7 +9455,7 @@ func TestAnOwningOrchestratorPinsTheStartAndInstallsThePushGate(t *testing.T) {
 	if launch.PreparesReview() {
 		t.Fatal("Muse prepares review")
 	}
-	notices, err = prepareReviewGate(&launch)
+	notices, err = prepareReviewGate(context.Background(), temp, &launch, nil, launchPreparationReads())
 	runtimeRelayMust(t, err)
 	if len(notices) != 0 {
 		t.Fatalf("notices = %q", notices)
@@ -9472,7 +9472,7 @@ func TestPushGateStartupReportsARefusedHookInstallOnce(t *testing.T) {
 	launch := launchConfig("/test/profile")
 	launch.Cwd = repository
 	launch.ReviewTrigger = core.ReviewTriggerPush
-	notices, err := prepareReviewGate(&launch)
+	notices, err := prepareReviewGate(context.Background(), temp, &launch, nil, launchPreparationReads())
 	runtimeRelayMust(t, err)
 	if len(notices) != 1 {
 		t.Fatalf("notices = %q", notices)

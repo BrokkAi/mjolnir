@@ -640,7 +640,7 @@ func (d *bridgeDriver) permission(ctx context.Context, turn *approvalTurn, reque
 			}
 		}
 	}
-	if err := emitElicitationResolution(d.taskCtx, d.events, d.spec.TurnContext, &form, action, human, permissionDecision); err != nil {
+	if err := emitElicitationResolution(d.taskCtx, d.events, d.spec.TurnContext, &form, nil, action, human, permissionDecision); err != nil {
 		slog.Debug("harness permission result receiver closed", "error", err)
 	}
 	if ctx.Err() != nil {
@@ -937,7 +937,7 @@ func (d *bridgeDriver) planReview(ctx context.Context, turn *approvalTurn, reque
 		default:
 		}
 	}
-	if err := emitElicitationResolution(d.taskCtx, d.events, d.spec.TurnContext, &review, action, human, permissionDecision); err != nil {
+	if err := emitElicitationResolution(d.taskCtx, d.events, d.spec.TurnContext, &review, nil, action, human, permissionDecision); err != nil {
 		slog.Debug("could not report permission response to relay coordinator",
 			"id", id, "operation", "elicitation_resolved", "error", err)
 	}
@@ -1169,7 +1169,7 @@ func (d *bridgeDriver) extRequest(ctx context.Context, method string, params jso
 			action = response.actionName()
 			human = response.human()
 		}
-		if err := emitElicitationResolution(d.taskCtx, d.events, d.spec.TurnContext, &request, action, human, nil); err != nil {
+		if err := emitElicitationResolution(d.taskCtx, d.events, d.spec.TurnContext, &request, nil, action, human, nil); err != nil {
 			slog.Debug("could not report elicitation response to relay coordinator",
 				"id", id, "operation", "elicitation_resolved", "error", err)
 		}
@@ -1213,7 +1213,7 @@ func (d *bridgeDriver) grokPlanReview(ctx context.Context, turn *approvalTurn, c
 		action = response.actionName()
 		human = response.human()
 	}
-	if err := emitElicitationResolution(d.taskCtx, d.events, d.spec.TurnContext, &review, action, human, nil); err != nil {
+	if err := emitElicitationResolution(d.taskCtx, d.events, d.spec.TurnContext, &review, nil, action, human, nil); err != nil {
 		slog.Debug("could not report plan review response to relay coordinator",
 			"id", id, "operation", "plan_review_resolved", "error", err)
 	}

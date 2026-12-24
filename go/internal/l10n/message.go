@@ -98,6 +98,17 @@ func nestedMessage(argument any) (Message, bool) {
 // English is the message in the source's language.
 func (m Message) English() string { return m.In(Localizer{}) }
 
+// WordedAs is text, an English sentence kept beside the message it was made
+// from, in l's language. The message counts only while it says text in English,
+// so one left behind by a writer that did not know it changes nothing. A nil
+// message leaves text as it is.
+func (m *Message) WordedAs(text string, l Localizer) string {
+	if m == nil || m.English() != text {
+		return text
+	}
+	return m.In(l)
+}
+
 // String is the English message, so a Message formats as the sentence the
 // daemon's log and an older client have always had.
 func (m Message) String() string { return m.English() }

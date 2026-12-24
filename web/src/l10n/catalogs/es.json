@@ -183,10 +183,6 @@
       "one": "%d archivo modificado. Elige uno arriba para ver sus diferencias.",
       "other": "%d archivos modificados. Elige uno arriba para ver sus diferencias."
     },
-    "%d keep-dir entry (%s)": {
-      "one": "%d entrada del directorio de conservación (%s)",
-      "other": "%d entradas del directorio de conservación (%s)"
-    },
     "%d line": {
       "one": "%d línea",
       "other": "%d líneas"
@@ -346,8 +342,6 @@
       "other": "hace %d s"
     },
     "%s (nested repository)": "%s (repositorio anidado)",
-    "%s (nested repository, unreadable)": "%s (repositorio anidado, ilegible)",
-    "%s (unreadable)": "%s (ilegible)",
     "%s B": "%s B",
     "%s CPU · %s": "%s CPU · %s",
     "%s GB": "%s GB",
@@ -458,8 +452,10 @@
     "Answer sent.": "Respuesta enviada.",
     "Answer the highlighted field before continuing.": "Responde el campo resaltado antes de continuar.",
     "Answer the highlighted fields before submitting.": "Responde los campos resaltados antes de enviar.",
+    "Answers": "Respuestas",
     "Anyone who scans this can run your sessions. Do not share a screenshot of it.": "Cualquiera que lo escanee puede manejar tus sesiones. No compartas una captura de pantalla.",
     "Anywhere": "En cualquier lugar",
+    "App %s": "Aplicación %s",
     "Appearance and account": "Apariencia y cuenta",
     "Apply queued": "Aplicar la cola",
     "Archived session": "Sesión archivada",
@@ -700,6 +696,7 @@
     "Cut": "Cortar",
     "Cycle recent sessions in reverse": "Recorrer sesiones recientes en orden inverso",
     "Daemon": "Daemon",
+    "Daemon %s": "Daemon %s",
     "Decision": "Decisión",
     "Decisions": "Decisiones",
     "Decline": "Rechazar",
@@ -734,7 +731,6 @@
     "Disable plan mode": "Desactivar el modo plan",
     "Disabled": "Desactivado",
     "Discard": "Descartar",
-    "Discard all untracked and suspend": "Descartar todos los archivos sin seguimiento y suspender",
     "Discard and cancel": "Eliminar respuesta y cancelar",
     "Discard and decline": "Eliminar respuesta y rechazar",
     "Discard and dismiss": "Eliminar respuesta y descartar",
@@ -876,11 +872,12 @@
     "How to set it up": "Cómo configurarlo",
     "I installed it myself": "Lo instalé yo mismo",
     "I understand %s has uncommitted changes": "Entiendo que %s tiene cambios sin commit",
+    "I understand all untracked files, nested repositories and stashes across this session (all repositories and linked worktrees), and any keep files this Move does not carry, including unreadable or newly changed files, will be discarded.": "Entiendo que se descartarán todos los archivos sin seguimiento, repositorios anidados y stashes de esta sesión (todos los repositorios y árboles de trabajo vinculados), y los archivos de conservación que este traslado no lleve, incluidos los archivos ilegibles o modificados recientemente.",
     "I understand all untracked files, nested repositories, stashes and keep files across this session (all repositories and linked worktrees), including unreadable or newly changed files, will be discarded.": "Entiendo que se descartarán todos los archivos sin seguimiento, repositorios anidados, stashes y archivos de conservación de esta sesión (todos los repositorios y árboles de trabajo vinculados), incluidos los archivos ilegibles o modificados recientemente.",
+    "I understand that Git operations in progress across this session will be aborted.": "Entiendo que se cancelarán las operaciones de Git en curso en toda esta sesión.",
     "I understand that state in the container's writable layer, including manually installed packages, may be lost, and that a checkpoint does not preserve the whole environment.": "Entiendo que se puede perder el estado de la capa escribible del contenedor, incluidos los paquetes instalados manualmente, y que un punto de control no conserva todo el entorno.",
     "I understand the active turn is interrupted and the session is checkpointed before it moves.": "Entiendo que el turno activo se interrumpe y que se crea un punto de control de la sesión antes del traslado.",
     "I understand these Git operations will be aborted.": "Entiendo que se cancelarán estas operaciones de Git.",
-    "I understand these untracked files, nested repositories, stashes and keep files will be discarded.": "Entiendo que se descartarán estos archivos sin seguimiento, repositorios anidados, stashes y archivos de conservación.",
     "I understand this checkout will move into an isolated workspace.": "Entiendo que esta copia de trabajo se trasladará a un espacio de trabajo aislado.",
     "I updated it myself": "Lo actualicé yo mismo",
     "I'm back": "He vuelto",
@@ -921,7 +918,7 @@
     "Interrupt this turn; queued input stays ordered.": "Interrumpir este turno; la entrada en cola conserva su orden.",
     "Jump to a session or run a command": "Ir a una sesión o ejecutar un comando",
     "Jump to bottom": "Ir al final",
-    "Keep directory files": "Archivos del directorio de conservación",
+    "Keep directory contents to discard (%s):": "Contenido del directorio de conservación que se descartará (%s):",
     "Keep editing": "Seguir editando",
     "Keep only commits reachable from At and Diff base": "Conservar solo los commits accesibles desde el commit de inicio y la base de comparación",
     "Keep queued": "Mantener en cola",
@@ -1430,7 +1427,6 @@
     "Skip large .mj/keep paths that the destination should not copy. Changing this list prepares the move again.": "Omitir las rutas grandes de .mj/keep que el destino no debe copiar. Cambiar esta lista vuelve a preparar el traslado.",
     "Skip path": "Omitir la ruta",
     "Some archived sessions may be missing. %s": "Es posible que falten algunas sesiones archivadas. %s",
-    "Some untracked files could not be read, so their contents cannot be verified before discarding. Suspending requires discarding all untracked files across this session (all repositories and linked worktrees), including files changed or added since this check.": "No se pudieron leer algunos archivos sin seguimiento, así que no se puede verificar su contenido antes de descartarlos. Para suspender hay que descartar todos los archivos sin seguimiento de esta sesión (todos los repositorios y árboles de trabajo vinculados), incluidos los archivos modificados o agregados desde esta comprobación.",
     "Source": "Origen",
     "Source directories must exist on the selected target's host.": "Los directorios de origen deben existir en el host del destino seleccionado.",
     "Source sizing retained": "Se conserva el dimensionamiento del origen",
@@ -1485,6 +1481,7 @@
     "Subtle model": "Modelo para tareas sutiles",
     "Subtle subagents": "Subagentes sutiles",
     "Suspend": "Suspender",
+    "Suspend deletes the keep directory without saving its contents.": "Al suspender se elimina el directorio de conservación sin guardar su contenido.",
     "Suspend preflight": "Comprobación previa de la suspensión",
     "Suspend session": "Suspender la sesión",
     "Suspend with history only": "Suspender solo con el historial",
@@ -1543,7 +1540,6 @@
     "The first dictation downloads a speech model to the daemon's machine (about %d MB, once). This one is transcribed when that finishes.": "El primer dictado descarga un modelo de voz en la máquina del daemon (unos %d MB, una sola vez). Este se transcribe cuando termine.",
     "The head does not descend from the base commit.": "El head no desciende del commit base.",
     "The index is updating; results may be incomplete.": "El índice se está actualizando; los resultados pueden estar incompletos.",
-    "The keep directory holds %s that will not be saved on suspend.": "El directorio de conservación contiene %s que no se guardarán al suspender.",
     "The quickest way is Tailscale: with MagicDNS and HTTPS certificates turned on for your tailnet, Mjolnir serves the Web UI to your other devices by itself, and this window shows a code to scan.": "La forma más rápida es Tailscale: con MagicDNS y los certificados HTTPS activados en tu tailnet, Mjolnir sirve la interfaz web a tus otros dispositivos por sí mismo, y esta ventana muestra un código para escanear.",
     "The recording failed.": "La grabación falló.",
     "The selected account is no longer available.": "La cuenta seleccionada ya no está disponible.",
@@ -1551,8 +1547,6 @@
     "The selected provider is no longer available.": "El proveedor seleccionado ya no está disponible.",
     "The server reports that this replacement is not currently available.": "El servidor informa que este reemplazo no está disponible por ahora.",
     "The server returned an invalid session detail row": "El servidor devolvió una fila de detalle de sesión no válida",
-    "The session failed.": "La sesión falló.",
-    "The session needs you.": "La sesión te necesita.",
     "The session reported an error.": "La sesión informó de un error.",
     "The shell exited with status %d.": "El shell terminó con el estado %d.",
     "The shell exited.": "El shell terminó.",
@@ -1573,6 +1567,7 @@
     "This daemon does not serve terminals. Update Mjolnir on its machine.": "Este daemon no ofrece terminales. Actualiza Mjolnir en su máquina.",
     "This daemon is too old for dictation. Update Mjolnir on its machine.": "Este daemon es demasiado antiguo para el dictado. Actualiza Mjolnir en su máquina.",
     "This daemon is too old to show its phone sign-in here. Update Mjolnir on its machine, or run `mj daemon status` there for the address and code.": "Este daemon es demasiado antiguo para mostrar aquí su inicio de sesión desde el teléfono. Actualiza Mjolnir en su máquina o ejecuta allí `mj daemon status` para ver la dirección y el código.",
+    "This directory is empty.": "Este directorio está vacío.",
     "This host has %s GiB of RAM left; choose less.": "A este host le quedan %s GiB de RAM; elige menos.",
     "This host sets the Git author per repository directory. Sessions use each repository's configured identity, so a global value saved here is only a fallback.": "Este host define el autor de Git por directorio de repositorio. Las sesiones usan la identidad configurada de cada repositorio, así que un valor global guardado aquí solo sirve de alternativa.",
     "This index was written by an older daemon. Run Sync to rebuild it.": "Este índice lo escribió un daemon más antiguo. Sincroniza para reconstruirlo.",
@@ -1735,6 +1730,7 @@
       "other": "y %d más"
     },
     "archived": "archivada",
+    "at least %s": "al menos %s",
     "base": "base",
     "binary": "binario",
     "code": "código",
@@ -1770,6 +1766,7 @@
     "signed in": "sesión iniciada",
     "signed out": "sesión cerrada",
     "since %s": "desde %s",
+    "size unknown": "tamaño desconocido",
     "slack · ~%d%% unused": "holgura · ~%d %% sin usar",
     "started %s": "iniciada %s",
     "stash %s (%s)": "stash %s (%s)",
@@ -1803,6 +1800,10 @@
     "… +%d line": {
       "one": "… +%d línea",
       "other": "… +%d líneas"
+    },
+    "… and %d more": {
+      "one": "… y %d más",
+      "other": "… y %d más"
     },
     "‹ Previous": "‹ Anterior",
     "● working": "● trabajando"

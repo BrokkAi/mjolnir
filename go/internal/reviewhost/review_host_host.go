@@ -14,6 +14,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -263,7 +264,8 @@ func (h TurnReviewHost) SetPushBase(ctx context.Context, sessionID string, commi
 }
 
 // Start is a person's review of every workspace repository: `/review`,
-// `mj review start` and `POST /review` name no repository.
+// `mj review start` and `POST /review` name no repository. It runs whether or
+// not the session is reviewed before push.
 func (h TurnReviewHost) Start(ctx context.Context, sessionID string) error {
 	_, err := h.BeginPush(ctx, sessionID, ReviewScopeWorkspace{})
 	return err
@@ -333,14 +335,14 @@ func (h TurnReviewHost) CloseChild(childSessionID string) {
 // destroyed or failed). The daemon's record owner calls this once per such
 // transition. A role that already has an outcome, and a child no open group
 // tracks, are left alone.
-func (h TurnReviewHost) ChildEnded(childSessionID string, reason string) {
+func (h TurnReviewHost) ChildEnded(childSessionID string, reason l10n.Message) {
 	_ = h.Events.Send(HostEventChildEnded{ChildSessionID: childSessionID, Reason: reason})
 }
 
 // ReviewerFinished reports a reviewer's handback (answer nil: it finished
 // without calling handback).
 func (h TurnReviewHost) ReviewerFinished(ctx context.Context, sessionID string, childSessionID string, answer *string) error {
-	var report ReviewerReport = ReviewerReportFailed{Reason: "the reviewer finished without calling handback"}
+	var report ReviewerReport = ReviewerReportFailed{Reason: l10n.Msg("the reviewer finished without calling handback")}
 	if answer != nil {
 		report = ReviewerReportAnswer{Text: *answer}
 	}
@@ -351,7 +353,7 @@ func (h TurnReviewHost) ReviewerFinished(ctx context.Context, sessionID string, 
 // handback and says how the turn ended. A turn that was interrupted or
 // rejected is not a reviewer that forgot to hand back, so the caller words
 // the reason from the turn.
-func (h TurnReviewHost) ReviewerEndedWithoutHandback(ctx context.Context, sessionID string, childSessionID string, reason string) error {
+func (h TurnReviewHost) ReviewerEndedWithoutHandback(ctx context.Context, sessionID string, childSessionID string, reason l10n.Message) error {
 	return h.reportReviewer(ctx, sessionID, childSessionID, ReviewerReportFailed{Reason: reason})
 }
 

@@ -847,7 +847,7 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 				}
 				return false, dispatch()
 			}
-			stalled := l10n.Msg("the harness made no session startup progress for %ds; use Restart agent to retry in the existing environment",
+			stalled := l10n.Msg("the harness made no session startup progress for %ds",
 				int64(core.NativeSessionStartupTimeout/time.Second))
 			cause := stalled.English()
 			proceed, err := RelayWriteResult(relay, func(guard *DurableRelay) (bool, error) {
@@ -2210,6 +2210,7 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 			ElicitationID:      event.ElicitationID,
 			Action:             event.Action,
 			Reply:              event.Reply,
+			Words:              event.Words,
 			Answers:            event.Answers,
 			PermissionDecision: event.PermissionDecision,
 		})

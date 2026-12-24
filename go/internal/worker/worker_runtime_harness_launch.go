@@ -21,6 +21,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
@@ -651,51 +653,123 @@ func primarySupervisorSpec(config *core.WorkerLaunchConfig) AcpSupervisorSpec {
 	return spec
 }
 
-// prepareReviewGate records each repository's session start and, for a
-// gated primary, installs the before-push hook; it returns notices for the
-// user.
-func prepareReviewGate(launch *core.WorkerLaunchConfig) ([]l10n.Message, error) {
+// reviewRepository is a repository whose review a launch prepares.
+type reviewRepository struct {
+	// name is what a message calls it, or empty for a directory that is in no
+	// repository.
+	name string
+	// unreadable is why Git could not tell whether name is in a repository.
+	unreadable error
+}
+
+// prepareReviewGate records each repository's session start, so that its first
+// review covers the commits made after it, and installs the before-push hook.
+// It returns notices for the user.
+//
+// The repositories are looked up at the same time, by reads that hold nothing.
+// They are written to in turn, because they can share what is written:
+// linked worktrees have one ref store and one hooks directory, and
+// core.hooksPath can give any repositories the same one. Each has a step of
+// its own, so a slow one does not use up the time of the next. One that does
+// not answer stops the launch and is named; its write may still be running, so
+// no other may start.
+func prepareReviewGate(
+	ctx context.Context,
+	root string,
+	launch *core.WorkerLaunchConfig,
+	status *async.WatchCell[preparationSnapshot],
+	reads harnessPreparationReads,
+) ([]l10n.Message, error) {
 	if !launch.PreparesReview() {
 		return nil, nil
 	}
-	var notices []l10n.Message
 	if !launch.ReviewTools() {
-		notices = append(notices, l10n.Msg("Before-push review is not available for %s; this session runs without review.", launch.Harness.DisplayName()))
-		return notices, nil
+		return []l10n.Message{l10n.Msg("Before-push review is not available for %s; this session runs without review.", launch.Harness.DisplayName())}, nil
 	}
-	runner := workerreview.NewBoundedGit(workerreview.WorkspaceStateTimeout)
-	cancelRunner := runner.CancellationGuard()
-	defer cancelRunner.Cancel()
-	roots := append([]string{launch.Cwd}, reviewerWorkspaceDirectories(launch)...)
-	for _, repository := range workerreview.DiscoverRepositories(runner, roots) {
-		// Every session that may request review records where its work
-		// starts, so its first review covers the commits made after it.
-		if _, err := workerreview.EnsureSessionStartHead(runner, repository, launch.SessionID); err != nil {
-			return nil, err
+	stalled := func(stuckAt string, err error) error {
+		return fmt.Errorf("%s did not respond, so before-push review cannot be prepared there: %w. Make sure the file system responds, or use a workspace without that directory, then try again", stuckAt, err)
+	}
+	budget, err := preparationStep(ctx, root, status, "review-gate-repositories", reads.workspaceTimeout)
+	if err != nil {
+		return nil, err
+	}
+	directories := append([]string{launch.Cwd}, reviewerWorkspaceDirectories(launch)...)
+	found, stuckAt, err := allAnswered(readDirectories(ctx, &budget, directories, func(ctx context.Context, directory string, _ func(string)) (reviewRepository, error) {
+		toplevel, _, err := workerreview.RepositoryRoot(reads.reviewGit(ctx), directory)
+		if ctx.Err() != nil {
+			return reviewRepository{}, ctx.Err()
 		}
-		// Only a gated primary also holds its pushes to review.
-		if !launch.ReviewGate() {
+		if err != nil {
+			return reviewRepository{name: directory, unreadable: err}, nil
+		}
+		return reviewRepository{name: toplevel}, nil
+	}))
+	if stuckAt != "" {
+		return nil, stalled(stuckAt, err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var notices []l10n.Message
+	var prepared []string
+	for _, repository := range found {
+		if repository.name == "" || slices.ContainsFunc(prepared, func(name string) bool { return workerRuntimePathEqual(name, repository.name) }) {
 			continue
 		}
-		var reason *l10n.Message
-		installed, err := workerreview.InstallPrePushHook(runner, repository)
-		if err != nil {
-			words := l10n.Msg("%s", err.Error())
-			reason = &words
+		prepared = append(prepared, repository.name)
+		var refused *l10n.Message
+		if repository.unreadable != nil {
+			// The session can be used without the gate.
+			words := l10n.Msg("%s", repository.unreadable.Error())
+			refused = &words
 		} else {
-			switch installed := installed.(type) {
-			case workerreview.HookInstallRefusedExistingBackup:
-				words := l10n.Msg("%s already exists", installed.Path)
-				reason = &words
-			case workerreview.HookInstallRefusedWorkTreeHooksDirectory:
-				words := l10n.Msg("%s is inside the work tree and is not ignored", installed.Path)
-				reason = &words
-			case workerreview.HookInstallInstalled, workerreview.HookInstallRewritten:
+			budget, err := preparationStep(ctx, root, status, "review-gate", reads.workspaceTimeout)
+			if err != nil {
+				return nil, err
+			}
+			session := launch.SessionID
+			refused, err = boundedBlockingPreparationStep(ctx, &budget, func(ctx context.Context) (*l10n.Message, error) {
+				return prepareRepositoryReview(ctx, reads.reviewGit(ctx), repository.name, session)
+			})
+			if errors.Is(err, context.DeadlineExceeded) {
+				return nil, stalled(repository.name, err)
+			}
+			if err != nil {
+				return nil, err
 			}
 		}
-		if reason != nil {
-			notices = append(notices, l10n.Msg("Before-push review in %s: %s; the gate is not installed.", repository, *reason))
+		if refused != nil {
+			notices = append(notices, l10n.Msg("Before-push review in %s: %s; the gate is not installed.", repository.name, *refused))
 		}
 	}
 	return notices, nil
+}
+
+// prepareRepositoryReview records repository's session start and installs the
+// push hook. It returns why the hook is not installed, or nil.
+func prepareRepositoryReview(ctx context.Context, git checkpoint.GitCommandRunner, repository, session string) (*l10n.Message, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if _, err := workerreview.EnsureSessionStartHead(git, repository, session); err != nil {
+		return nil, fmt.Errorf("record where the session starts in %s: %w", repository, err)
+	}
+	var reason l10n.Message
+	installed, err := workerreview.InstallPrePushHook(git, repository)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		reason = l10n.Msg("%s", err.Error())
+		return &reason, nil
+	}
+	switch installed := installed.(type) {
+	case workerreview.HookInstallRefusedExistingBackup:
+		reason = l10n.Msg("%s already exists", installed.Path)
+	case workerreview.HookInstallRefusedWorkTreeHooksDirectory:
+		reason = l10n.Msg("%s is inside the work tree and is not ignored", installed.Path)
+	case workerreview.HookInstallInstalled, workerreview.HookInstallRewritten:
+		return nil, nil
+	}
+	return &reason, nil
 }

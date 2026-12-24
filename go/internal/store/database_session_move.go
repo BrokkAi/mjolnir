@@ -20,6 +20,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 func RetainedMoveSources(sessionID string) ([]core.RetainedMoveSource, error) {
@@ -172,8 +173,8 @@ func finishMoveQueueAdmissionWith(connection *Connection, operation *core.MoveOp
 }
 
 // AcceptMoveOperation records the person's requests atomically with
-// acceptance of the Move intent.
-func AcceptMoveOperation(operation *core.MoveOperation, newMove bool) error {
+// acceptance of the Move intent. dropped is as for updateMoveRequests.
+func AcceptMoveOperation(operation *core.MoveOperation, newMove bool, dropped *l10n.Message) error {
 	_, err := submitDatabaseWrite("accept Move", func(connection *Connection) (struct{}, error) {
 		tx, err := connection.Begin()
 		if err != nil {
@@ -183,7 +184,7 @@ func AcceptMoveOperation(operation *core.MoveOperation, newMove bool) error {
 		if err := ensureNoPeerContainerUpgrade(tx, operation.Selection.SessionID); err != nil {
 			return struct{}{}, err
 		}
-		if err := updateMoveRequests(tx, &operation.Selection); err != nil {
+		if err := updateMoveRequests(tx, operation.OperationID, &operation.Selection, dropped); err != nil {
 			return struct{}{}, err
 		}
 		if newMove && !operation.InPlace {
@@ -205,15 +206,15 @@ func AcceptMoveOperation(operation *core.MoveOperation, newMove bool) error {
 }
 
 // AcceptUnchangedMove: an unchanged Move still accepts the person's explicit
-// next-creation choices.
-func AcceptUnchangedMove(selection *core.MoveSelection) error {
+// next-creation choices. dropped is as for updateMoveRequests.
+func AcceptUnchangedMove(operationID string, selection *core.MoveSelection, dropped *l10n.Message) error {
 	_, err := submitDatabaseWrite("accept unchanged Move", func(connection *Connection) (struct{}, error) {
 		tx, err := connection.Begin()
 		if err != nil {
 			return struct{}{}, err
 		}
 		defer tx.Rollback()
-		if err := updateMoveRequests(tx, selection); err != nil {
+		if err := updateMoveRequests(tx, operationID, selection, dropped); err != nil {
 			return struct{}{}, err
 		}
 		return struct{}{}, tx.Commit()
@@ -221,7 +222,17 @@ func AcceptUnchangedMove(selection *core.MoveSelection) error {
 	return err
 }
 
-func updateMoveRequests(tx *Transaction, selection *core.MoveSelection) error {
+// updateMoveRequests saves the container settings a Move asks for. When that
+// removes settings the session had saved, dropped says so, and the line for the
+// conversation is queued in the same transaction: afterwards nothing records
+// what the settings were, so a recovered Move could not word it. The daemon
+// delivers it under the Move's own command ID, so it is recorded once.
+func updateMoveRequests(tx *Transaction, operationID string, selection *core.MoveSelection, dropped *l10n.Message) error {
+	if dropped != nil {
+		if _, err := insertSessionNoticeAs(tx, operationID+"-settings-notice", selection.SessionID, dropped.English(), dropped); err != nil {
+			return err
+		}
+	}
 	var allocation *core.SessionResourceAllocation
 	switch {
 	case selection.ClearResourceAllocation:

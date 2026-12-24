@@ -6634,6 +6634,30 @@ PRAGMA user_version=%[1]d;`, mirrorManifestRevision)); err != nil {
 		}
 	}
 
+	// Compatible: older writers ignore these independent rows even when destroying sessions.
+	if version < pendingTreeRemovalsRevision {
+		if _, err := connection.Exec(fmt.Sprintf(`BEGIN IMMEDIATE;
+             CREATE TABLE IF NOT EXISTS pending_tree_removals (
+                 path TEXT PRIMARY KEY,
+                 recorded_at INTEGER NOT NULL
+             ) STRICT;
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+             PRAGMA user_version=%[1]d;
+             COMMIT;`, pendingTreeRemovalsRevision)); err != nil {
+			return err
+		}
+	}
+
+	// Compatible: two nullable columns. An older daemon never reads them. A
+	// device it enrolls has no language and an alert it writes has no words,
+	// and both then read in English. O(1): no existing row is touched.
+	if version < notificationWordsRevision {
+		if err := migrateNotificationWords(connection); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err

@@ -5,9 +5,9 @@ import { dirname } from 'node:path';
 import { languages } from './l10n.ts';
 
 /** `daemon` follows Mjolnir's shared language; `auto` follows the system locale; anything else is a catalog tag. */
-export type DesktopLanguage = string;
+type DesktopLanguage = string;
 
-export function isDesktopLanguage(value: unknown): value is DesktopLanguage {
+function isDesktopLanguage(value: unknown): value is DesktopLanguage {
   return typeof value === 'string'
     && (value === 'daemon' || value === 'auto' || languages().includes(value));
 }

@@ -469,7 +469,7 @@ func canonicalItemShared(item *core.TranscriptItem) core.CanonicalTranscriptItem
 	var body core.CanonicalTranscriptBody
 	switch source := item.Body.(type) {
 	case core.TranscriptBodyUser:
-		body = core.CanonicalTranscriptBodyUser{Content: slices.Clone(source.Content)}
+		body = core.CanonicalTranscriptBodyUser{Content: slices.Clone(source.Content), Words: source.Words}
 	case core.TranscriptBodyMessage:
 		var event *core.MailboxEvent
 		if source.Event != nil {
@@ -558,7 +558,7 @@ func MaterializedTranscriptItemFromCanonical(item *core.CanonicalTranscriptItem)
 	var body core.TranscriptBody
 	switch source := item.Body.(type) {
 	case core.CanonicalTranscriptBodyUser:
-		body = core.TranscriptBodyUser{Content: slices.Clone(source.Content)}
+		body = core.TranscriptBodyUser{Content: slices.Clone(source.Content), Words: source.Words}
 	case core.CanonicalTranscriptBodyMessage:
 		var event *core.MailboxEvent
 		if source.Event != nil {

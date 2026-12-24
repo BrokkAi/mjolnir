@@ -9,11 +9,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -101,17 +104,17 @@ type pendingCapacityProbe struct {
 }
 
 type capacityPollerFixture struct {
-	t        *testing.T
-	targets  *async.WatchSender[capacityProbeSet]
-	triggers async.MpscSender[struct{}]
-	updates  *async.MpscReceiver[capacityPollUpdate]
-	started  *async.Unbounded[pendingCapacityProbe]
+	t       *testing.T
+	targets *async.WatchSender[capacityProbeSet]
+	reports *targets.FullHostReports
+	updates *async.MpscReceiver[capacityPollUpdate]
+	started *async.Unbounded[pendingCapacityProbe]
 }
 
 func newCapacityPollerFixture(t *testing.T) *capacityPollerFixture {
 	t.Helper()
 	started := async.NewUnbounded[pendingCapacityProbe]()
-	targets, triggers, updates := spawnCapacityPollerWith(func(ctx context.Context, target core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error) {
+	targets, reports, updates := spawnCapacityPollerWith(func(ctx context.Context, target core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error) {
 		finish, result := async.NewOneshot[capacityProbeResult]()
 		// A probe the poller drops (aborts) drops its receiver.
 		defer result.Drop()
@@ -130,7 +133,7 @@ func newCapacityPollerFixture(t *testing.T) *capacityPollerFixture {
 		}
 		return *finished.usage, true, nil
 	})
-	fixture := &capacityPollerFixture{t: t, targets: targets, triggers: triggers, updates: updates, started: started}
+	fixture := &capacityPollerFixture{t: t, targets: targets, reports: reports, updates: updates, started: started}
 	t.Cleanup(fixture.close)
 	return fixture
 }
@@ -184,15 +187,20 @@ func (p pendingCapacityProbe) finishWith(result capacityProbeResult) {
 	}
 }
 
+// capacityTarget is this machine when id is "local", otherwise an SSH host.
 func capacityTarget(id string) core.DeploymentCapacityTarget {
-	return core.DeploymentCapacityTarget{
+	target := core.DeploymentCapacityTarget{
 		ID:        id,
 		Host:      id,
 		TargetIDs: []string{id},
 		Kind:      core.DeploymentCapacityKindHost,
-		Local:     true,
+		Local:     id == "local",
 		Probes:    []core.CommandSpec{},
 	}
+	if !target.Local {
+		target.Probes = append(target.Probes, core.NewCommandSpec("probe", nil).WithSSHDestination("mj@"+id))
+	}
+	return target
 }
 
 func requireSameTarget(t *testing.T, got, want core.DeploymentCapacityTarget) {
@@ -247,9 +255,7 @@ func TestCapacityCoReadyDiskWakeAndRefreshUseTheLatestPaths(t *testing.T) {
 
 			target.LocalStoragePaths = []string{"new-cache-filesystem"}
 			fixture.targets.SendReplace(capacityProbeSet{targets: []core.DeploymentCapacityTarget{target}, refreshGeneration: 1})
-			if err := fixture.triggers.TrySend(struct{}{}); err != nil {
-				t.Fatal(err)
-			}
+			fixture.reports.Add("local")
 			refreshed := fixture.nextStart()
 			requireSameTarget(t, refreshed.target, target)
 			refreshed.finishWith(capacityProbeResult{})
@@ -303,7 +309,8 @@ func TestCapacityBusyTargetsCoalesceRequestsWithoutBlockingOtherTargets(t *testi
 			t.Fatalf("second target = %q", second.target.ID)
 		}
 
-		requireNoError(t, fixture.triggers.Send(context.Background(), struct{}{}))
+		fixture.reports.Add("first")
+		fixture.reports.Add("second")
 		fixture.assertNoStart()
 		time.Sleep(CapacityPollInterval)
 		fixture.assertNoStart()
@@ -336,7 +343,7 @@ func TestCapacityChangedTargetsGetOneFollowUpAndRemovedResultsAreDiscarded(t *te
 			t.Fatalf("result error = %v", err)
 		}
 
-		requireNoError(t, fixture.triggers.Send(context.Background(), struct{}{}))
+		fixture.reports.Add("local")
 		removed := fixture.nextStart()
 		fixture.publishTargets(nil)
 		fixture.assertNoStart()
@@ -359,7 +366,7 @@ func TestCapacityProbePanicIsHeldUntilTheTargetOrRefreshChanges(t *testing.T) {
 		var calls atomic.Int32
 		var panicking atomic.Bool
 		panicking.Store(true)
-		targetsTx, triggers, updates := spawnCapacityPollerWith(func(context.Context, core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error) {
+		targetsTx, reports, updates := spawnCapacityPollerWith(func(context.Context, core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error) {
 			calls.Add(1)
 			if panicking.Swap(false) {
 				panic("test capacity probe panic")
@@ -402,7 +409,7 @@ func TestCapacityProbePanicIsHeldUntilTheTargetOrRefreshChanges(t *testing.T) {
 		}
 		// The same target and refresh generation neither rerun the probe nor
 		// repeat the failure.
-		requireNoError(t, triggers.Send(context.Background(), struct{}{}))
+		reports.Add("local")
 		time.Sleep(10 * time.Millisecond)
 		if got := calls.Load(); got != 1 {
 			t.Fatalf("unchanged target reran the panicked probe: %d calls", got)
@@ -699,7 +706,7 @@ func TestCapacitySessionPathsPreserveCadenceAndInflightRefreshes(t *testing.T) {
 		}
 		fixture.assertNoStart()
 
-		requireNoError(t, fixture.triggers.Send(context.Background(), struct{}{}))
+		fixture.reports.Add("host")
 		old := fixture.nextStart()
 		requireSameTarget(t, old.target, target)
 		fixture.targets.SendModify(func(inputs *capacityProbeSet) { inputs.refreshGeneration = 1 })
@@ -754,7 +761,7 @@ func TestCapacitySessionPathPublicationDuringBackpressureKeepsRefreshFollowup(t 
 		// waiting on reserve() so its latest watch value is read after publication.
 		for index := range 64 {
 			if index != 0 {
-				requireNoError(t, fixture.triggers.Send(context.Background(), struct{}{}))
+				fixture.reports.Add("host")
 			}
 			fixture.nextStart().finishWith(capacityProbeResult{})
 			fixture.assertNoStart()
@@ -762,7 +769,7 @@ func TestCapacitySessionPathPublicationDuringBackpressureKeepsRefreshFollowup(t 
 		if got := fixture.updates.Len(); got != 64 {
 			t.Fatalf("queued updates = %d, want 64", got)
 		}
-		requireNoError(t, fixture.triggers.Send(context.Background(), struct{}{}))
+		fixture.reports.Add("host")
 		old := fixture.nextStart()
 		fixture.targets.SendModify(func(inputs *capacityProbeSet) { inputs.refreshGeneration = 1 })
 		fixture.assertNoStart()
@@ -784,4 +791,419 @@ func TestCapacitySessionPathPublicationDuringBackpressureKeepsRefreshFollowup(t 
 		}
 		fixture.assertNoStart()
 	})
+}
+
+// outageFixture runs the poller over hosts that answer or fail after delay.
+type outageFixture struct {
+	t       *testing.T
+	probes  *capacityProbeState
+	targets *async.WatchSender[capacityProbeSet]
+	reports *targets.FullHostReports
+	began   time.Time
+	// mu guards what the probes share with the test, including logs.
+	mu       sync.Mutex
+	delay    time.Duration
+	failures map[string]string
+	starts   map[string][]int
+	logs     bytes.Buffer
+}
+
+func newOutageFixture(t *testing.T) *outageFixture {
+	f := &outageFixture{t: t, probes: newCapacityProbeState(), began: time.Now(), failures: map[string]string{}, starts: map[string][]int{}}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(f, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	targets, reports, updates := spawnCapacityPollerWithState(func(ctx context.Context, target core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error) {
+		f.mu.Lock()
+		f.starts[target.ID] = append(f.starts[target.ID], int(time.Since(f.began)/time.Second))
+		text, delay := f.failures[target.ID], f.delay
+		f.mu.Unlock()
+		time.Sleep(delay)
+		// The local sampler has log lines of its own, which must not repeat
+		// the poller's report.
+		usage, err := collectLocalCapacityWith(ctx, func() (core.DeploymentCapacityUsage, error) {
+			if text != "" {
+				return core.DeploymentCapacityUsage{}, errors.New(text)
+			}
+			return core.DeploymentCapacityUsage{}, nil
+		})
+		return usage, err == nil, err
+	}, f.probes)
+	f.targets, f.reports = targets, reports
+	ctx, stop := context.WithCancel(context.Background())
+	go func() {
+		for {
+			if _, ok := updates.Recv(ctx); !ok {
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		stop()
+		targets.Close()
+		synctest.Wait()
+		slog.SetDefault(previous)
+	})
+	return f
+}
+
+// Write takes the log lines.
+func (f *outageFixture) Write(line []byte) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.logs.Write(line)
+}
+
+// takeLogs is what was logged since the last call.
+func (f *outageFixture) takeLogs() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	defer f.logs.Reset()
+	return f.logs.String()
+}
+
+// fail makes host's probes fail with text, or succeed when text is empty.
+func (f *outageFixture) fail(host, text string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failures[host] = text
+}
+
+func (f *outageFixture) publish(generation uint64, targets ...core.DeploymentCapacityTarget) {
+	f.targets.SendReplace(capacityProbeSet{targets: targets, refreshGeneration: generation})
+	synctest.Wait()
+}
+
+// at runs the poller until just after second.
+func (f *outageFixture) at(second int) {
+	time.Sleep(time.Until(f.began.Add(time.Duration(second)*time.Second + time.Millisecond)))
+	synctest.Wait()
+}
+
+func (f *outageFixture) expectStarts(when, host string, want ...int) {
+	f.t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if got := f.starts[host]; !reflect.DeepEqual(got, want) {
+		f.t.Fatalf("%s: %s was probed at %v, want %v", when, host, got, want)
+	}
+	f.starts[host] = nil
+}
+
+func (f *outageFixture) expectLogs(when, logs string, want ...string) {
+	f.t.Helper()
+	var got []string
+	for _, line := range strings.Split(logs, "\n") {
+		if strings.Contains(line, "level=WARN") || strings.Contains(line, "level=INFO") {
+			fields := strings.SplitN(line, " ", 3)
+			got = append(got, fields[1]+" "+fields[2])
+		}
+	}
+	if len(got) != len(want) {
+		f.t.Fatalf("%s: logged %q, want %q", when, got, want)
+	}
+	for index := range want {
+		if !strings.HasPrefix(got[index], want[index]) {
+			f.t.Fatalf("%s: logged %q, want %q", when, got[index], want[index])
+		}
+	}
+}
+
+// Hard-won: #2427: an offline host was probed and warned about every 30 seconds.
+func TestAnOfflineHostIsReportedOnceAndProbedLessOften(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newOutageFixture(t)
+		f.fail("offline", "no route to host")
+		f.publish(0, capacityTarget("offline"), capacityTarget("healthy"))
+		f.at(450)
+		var every []int
+		for second := 0; second <= 450; second += 30 {
+			every = append(every, second)
+		}
+		f.expectStarts("offline", "offline", 0, 30, 90, 210, 450)
+		f.expectStarts("offline", "healthy", every...)
+		logs := f.takeLogs()
+		if got := strings.Count(logs, `level=DEBUG msg="capacity probe failed" target_id=offline`); got != 4 {
+			t.Fatalf("repeated failures logged at DEBUG %d times, want 4", got)
+		}
+		f.expectLogs("offline", logs, `level=WARN msg="capacity probe failed" target_id=offline error="no route to host"`)
+
+		f.fail("offline", "connection timed out")
+		f.at(930)
+		f.fail("offline", "no route to host")
+		f.at(3630)
+		f.expectStarts("the wait stops growing", "offline", 930, 1830, 2730, 3630)
+		f.expectLogs("a new error, then one already reported", f.takeLogs(), `level=WARN msg="capacity probe failed" target_id=offline error="connection timed out"`)
+
+		f.fail("offline", "")
+		f.at(4590)
+		f.expectStarts("recovery", "offline", 4530, 4560, 4590)
+		f.expectLogs("recovery", f.takeLogs(), `level=INFO msg="capacity probe answered again" target_id=offline outage_ms=4530000`)
+		f.fail("offline", "no route to host")
+		f.at(4710)
+		f.expectStarts("a second outage", "offline", 4620, 4650, 4710)
+		f.expectLogs("a second outage", f.takeLogs(), `level=WARN msg="capacity probe failed" target_id=offline error="no route to host"`)
+	})
+}
+
+func TestAnOfflineHostsWaitEndsWhenItsInputsChangeOrSomeoneAsks(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		act  func(f *outageFixture, target core.DeploymentCapacityTarget)
+		want []int
+		logs int
+	}{
+		{"refresh", func(f *outageFixture, target core.DeploymentCapacityTarget) { f.publish(1, target) }, []int{220, 240, 300, 420}, 0},
+		{"changed connection", func(f *outageFixture, target core.DeploymentCapacityTarget) {
+			target.StableIdentity = &core.HostCapacityIdentity{Connections: []core.HostCapacityConnection{
+				{SSH: core.SshTarget{Destination: "offline", SSHArgs: []string{"-p", "2222"}}},
+			}}
+			f.publish(0, target)
+		}, []int{220, 240, 300, 420}, 1},
+		{"launch", func(f *outageFixture, target core.DeploymentCapacityTarget) { f.probes.restartWait(target.ID) }, []int{240, 270, 330, 450}, 0},
+		{"removed and added again", func(f *outageFixture, target core.DeploymentCapacityTarget) {
+			f.publish(0)
+			if len(f.probes.outages) != 0 {
+				f.t.Fatalf("a removed host kept %d outages", len(f.probes.outages))
+			}
+			f.publish(0, target)
+		}, []int{220, 240, 300, 420}, 1},
+		{"disk full", func(f *outageFixture, target core.DeploymentCapacityTarget) {
+			f.reports.Add("offline")
+			synctest.Wait()
+		}, []int{220, 450}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newOutageFixture(t)
+				target := capacityTarget("offline")
+				target.StableIdentity = &core.HostCapacityIdentity{Connections: []core.HostCapacityConnection{
+					{SSH: core.SshTarget{Destination: "offline"}},
+				}}
+				f.fail("offline", "no route to host")
+				f.publish(0, target)
+				f.at(219)
+				time.Sleep(time.Second)
+				f.expectStarts("before", "offline", 0, 30, 90, 210)
+				f.takeLogs()
+				tc.act(f, target)
+				f.at(450)
+				f.expectStarts("after", "offline", tc.want...)
+				logs := f.takeLogs()
+				if got := strings.Count(logs, "level=WARN"); got != tc.logs {
+					t.Fatalf("warned %d times, want %d: %s", got, tc.logs, logs)
+				}
+			})
+		})
+	}
+}
+
+func TestAFailingLocalFreeSpaceProbeIsReportedOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newOutageFixture(t)
+		for range 3 {
+			f.probes.settleLocalStorage(errors.New("deadline has elapsed"))
+		}
+		f.expectLogs("failing", f.takeLogs(), `level=WARN msg="local free-space probe failed" error="deadline has elapsed"`)
+		f.probes.settleLocalStorage(nil)
+		f.probes.settleLocalStorage(nil)
+		f.expectLogs("recovery", f.takeLogs(), `level=INFO msg="local free-space probe answered again"`)
+		f.probes.settleLocalStorage(errors.New("deadline has elapsed"))
+		f.expectLogs("failing again", f.takeLogs(), `level=WARN msg="local free-space probe failed" error="deadline has elapsed"`)
+	})
+}
+
+func TestARefreshDuringAFailingProbeRestartsTheWaitOnce(t *testing.T) {
+	for _, failedBefore := range []bool{false, true} {
+		t.Run(fmt.Sprintf("failed before: %t", failedBefore), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newOutageFixture(t)
+				target := capacityTarget("offline")
+				if failedBefore {
+					f.fail("offline", "no route to host")
+				}
+				f.publish(0, target)
+				f.at(209)
+				f.fail("offline", "no route to host")
+				f.mu.Lock()
+				f.delay = 5 * time.Second
+				f.starts["offline"] = nil
+				f.mu.Unlock()
+				f.at(212)
+				f.publish(1, target)
+				f.at(450)
+				// The probe from 210 is still running at the refresh, so the
+				// refresh's own probe follows it at 215.
+				f.expectStarts("after the refresh", "offline", 210, 215, 240, 300, 420)
+			})
+		})
+	}
+}
+
+// #2471: a full disk on one host also probed every other offline host.
+func TestAFullDiskReportProbesOnlyTheHostsThatReportedIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newOutageFixture(t)
+		hosts := []string{"first", "second", "unrelated"}
+		var published []core.DeploymentCapacityTarget
+		for _, host := range hosts {
+			f.fail(host, "no route to host")
+			published = append(published, capacityTarget(host))
+		}
+		f.publish(0, published...)
+		f.at(219)
+		for _, host := range hosts {
+			f.expectStarts("before", host, 0, 30, 90, 210)
+		}
+		f.reports.Add("first")
+		f.reports.Add("second")
+		f.reports.Add("not-configured")
+		f.at(450)
+		f.expectStarts("after", "first", 219, 450)
+		f.expectStarts("after", "second", 219, 450)
+		f.expectStarts("after", "unrelated", 450)
+		if left := f.reports.Take(); len(left) != 0 {
+			t.Fatalf("reports were kept: %v", left)
+		}
+	})
+}
+
+func TestFullDiskReportsFromConcurrentWritersAreAllTaken(t *testing.T) {
+	reports := targets.NewFullHostReports()
+	var writers sync.WaitGroup
+	want := map[string]struct{}{}
+	for index := range 64 {
+		host := fmt.Sprint(index)
+		want[host] = struct{}{}
+		writers.Go(func() { reports.Add(host) })
+	}
+	taken := map[string]struct{}{}
+	for len(taken) < len(want) {
+		select {
+		case <-reports.Ready():
+			maps.Copy(taken, reports.Take())
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%d of %d reports arrived", len(taken), len(want))
+		}
+	}
+	writers.Wait()
+	if !maps.Equal(taken, want) {
+		t.Fatalf("took %v", taken)
+	}
+}
+
+func TestAFullDiskReportDuringAFailingProbeIsProbedAgainAtOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		fails     string
+		refreshes bool
+		want      []int
+		unrelated []int
+	}{
+		// The probe from 210 ends at 215. It leaves a wait until 450.
+		{"the probe fails", "no route to host", false, []int{210, 215, 450}, []int{210, 450}},
+		// One follow-up answers both the report and the refresh, and the
+		// refresh restarts the wait.
+		{"the probe fails beside a refresh", "no route to host", true, []int{210, 215, 240, 300, 420}, []int{210, 215, 240, 300, 420}},
+		// A probe that answers ends the wait, so the next round is enough.
+		{"the probe answers", "", false, []int{210, 240, 270, 300, 330, 360, 390, 420, 450}, []int{210, 450}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newOutageFixture(t)
+				f.fail("full", "no route to host")
+				f.fail("unrelated", "no route to host")
+				full, unrelated := capacityTarget("full"), capacityTarget("unrelated")
+				f.publish(0, full, unrelated)
+				f.at(209)
+				f.fail("full", tc.fails)
+				f.mu.Lock()
+				f.delay = 5 * time.Second
+				f.starts = map[string][]int{}
+				f.mu.Unlock()
+				f.at(212)
+				f.reports.Add("full")
+				f.reports.Add("full")
+				synctest.Wait()
+				if tc.refreshes {
+					f.publish(1, full, unrelated)
+				}
+				// The probes that began at 450 have ended.
+				f.at(456)
+				f.expectStarts("after the report", "full", tc.want...)
+				f.expectStarts("after the report", "unrelated", tc.unrelated...)
+			})
+		})
+	}
+}
+
+// A report and a probe target get their host names from different code, which
+// must agree for every kind of target.
+func TestAFullDiskReportNamesTheProbeOfEachTargetKind(t *testing.T) {
+	isolateTestStore(t)
+	user := "build"
+	config := core.DefaultConfig()
+	config.Targets = map[string]core.TargetTemplate{
+		"here":   core.TargetTemplateLocalPodman{},
+		"plain":  core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "plain", User: &user}},
+		"inline": core.TargetTemplateSshPodman{SSH: core.SshConnection{Host: "build@inline"}},
+		"fleet":  core.TargetTemplateAwsEc2{Region: "us-east-1", LaunchTemplate: "fixture", SSHUser: "ubuntu", AddressSource: core.AwsAddressSourcePublicDNS},
+	}
+	address := "203.0.113.9"
+	state := core.NewStateState()
+	locators := map[string]core.TargetLocator{
+		"local":            core.TargetLocatorLocalPodman{},
+		"ssh:plain":        core.TargetLocatorSshBare{Host: "build@plain", Workspace: "/srv/work"},
+		"ssh:build@inline": core.TargetLocatorSshPodman{Host: "build@inline"},
+		"aws:fleet":        core.TargetLocatorAwsEc2{InstanceID: "i-0123456789abcdef0", Address: &address},
+	}
+	instance := runtimeTestSession("fleet-session", "workspace", core.SessionStateRunning)
+	instance.TargetTemplateID, instance.Target = "fleet", locators["aws:fleet"]
+	runtime := core.TargetRuntimeSettingsFromTemplate(config.Targets["fleet"])
+	instance.TargetRuntime = &runtime
+	state.Sessions.Insert(instance.ID, instance)
+	probed := targets.DeploymentCapacityTargets(&config, &state, func() ([]string, error) { return nil, nil })
+	if len(probed) != len(locators) {
+		t.Fatalf("probed targets = %+v", probed)
+	}
+	reports := targets.NewFullHostReports()
+	detach := targets.AttachRefresh(reports)
+	for id, locator := range locators {
+		// The executor names the host by the command's SSH destination, and
+		// recovery by the session's locator.
+		index := slices.IndexFunc(probed, func(target core.DeploymentCapacityTarget) bool { return target.ID == id })
+		if index < 0 {
+			t.Fatalf("no target %s", id)
+		}
+		var destination *string
+		if len(probed[index].Probes) != 0 {
+			destination = probed[index].Probes[0].SSHDestination
+		}
+		for _, host := range []string{core.StorageHostOfDestination(destination), core.SessionStoragePathsOf(locator, instance.ID, nil).Host} {
+			targets.ObserveNoSpace(host, "No space left on device")
+			hosts := reports.Take()
+			var matched []string
+			for index := range probed {
+				if writesToAny(&probed[index], hosts) {
+					matched = append(matched, probed[index].ID)
+				}
+			}
+			if !slices.Equal(matched, []string{id}) {
+				t.Errorf("a full disk on %s (%s) probes %v", host, id, matched)
+			}
+		}
+	}
+	// A stopped service collects no more reports, and does not detach the one
+	// that took its place.
+	next := targets.NewFullHostReports()
+	detachNext := targets.AttachRefresh(next)
+	detach()
+	targets.ObserveNoSpace("plain", "No space left on device")
+	if old, current := reports.Take(), next.Take(); len(old) != 0 || len(current) != 1 {
+		t.Errorf("after replacement the old service took %v and the new one %v", old, current)
+	}
+	detachNext()
+	targets.ObserveNoSpace("plain", "No space left on device")
+	if left := next.Take(); len(left) != 0 {
+		t.Errorf("a detached service took %v", left)
+	}
 }

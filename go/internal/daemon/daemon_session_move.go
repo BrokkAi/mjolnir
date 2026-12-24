@@ -19,7 +19,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
-	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // moveRetryState is one Move this daemon runs again until it settles; see
@@ -217,7 +216,6 @@ func (r *RuntimeState) reserveContainerCapacityForMove(ctx context.Context, requ
 	type admission struct {
 		targetID   string
 		allocation core.SessionResourceAllocation
-		source     *containerCapacityCommitment
 		inPlace    bool
 	}
 	decided, err := withOwner2(r, func(owner *runtimeStateOwner) (admission, error) {
@@ -245,18 +243,7 @@ func (r *RuntimeState) reserveContainerCapacityForMove(ctx context.Context, requ
 				allocation = source.ResourceAllocation
 			}
 		}
-		var sourceCommitment *containerCapacityCommitment
-		if core.SessionOwnsContainer(source) {
-			hosts := targets.CapacityHosts(&controllerArg.Config, owner.activeRecords())
-			if host, found := capacityHostOf(hosts, source.TargetTemplateID); found && host.Kind == core.DeploymentCapacityKindHost {
-				sourceCommitment = &containerCapacityCommitment{
-					hostID:     host.ID,
-					targetID:   source.TargetTemplateID,
-					allocation: core.CountedContainerAllocation(source),
-				}
-			}
-		}
-		return admission{targetID, allocation, sourceCommitment, inPlace}, nil
+		return admission{targetID, allocation, inPlace}, nil
 	})
 	if err != nil {
 		return containerCapacityLease{}, false, err
@@ -274,7 +261,6 @@ func (r *RuntimeState) reserveContainerCapacityForMove(ctx context.Context, requ
 		allocation: decided.allocation,
 		sessionID:  &selection.SessionID,
 		replaced:   map[string]struct{}{selection.SessionID: {}},
-		source:     decided.source,
 	})
 	if err != nil {
 		return containerCapacityLease{}, false, err

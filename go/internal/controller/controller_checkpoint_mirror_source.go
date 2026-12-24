@@ -111,6 +111,10 @@ func (c *Controller) mirrorRepositoryTemplates(session *core.SessionRecord, mani
 	if manifest.HistoryOnly {
 		for index := range repositories {
 			template := &repositories[index]
+			if template.PlainDirectory {
+				// A plain directory has no Git source or refs to record.
+				continue
+			}
 			id := template.ID
 			if template.ID == HostCheckoutRepository {
 				bundle := session.ProjectBundle(&c.Config)

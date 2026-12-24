@@ -3,22 +3,24 @@
 import type {
   FailureIdentity,
   NotificationMessageSelector,
+  PriorityItem,
   PriorityMessageRef,
-  SessionAttention,
   SessionRow,
 } from '../../api/types';
 import { activeLocale, t, tc, tn } from '../../l10n';
 
+// A question can appear under a different session from the one that holds it.
+export function priorityTargetSessionId(item: PriorityItem): string {
+  return item.target_session_id || item.form?.holder || item.session_id;
+}
+
+export function followUpLabel(item: PriorityItem) {
+  if (item.form || item.kind === 'native') return { category: 'ready', label: t('Needs input') } as const;
+  if (item.reasons?.includes('answer')) return { category: 'answer', label: t('Answer') } as const;
+  return { category: 'completed', label: item.kind === 'update' ? t('Update') : t('Work complete') } as const;
+}
+
 export type InboxBadge = 'needs_input' | 'important' | 'failed' | 'unreachable' | 'attention';
-
-function isFailedAttention(attention: SessionAttention | undefined): boolean {
-  return attention === 'failed' || attention === 'unreachable';
-}
-
-/** A session whose failure needs a person, not merely a status row. */
-export function isFailedSession(row: SessionRow): boolean {
-  return isFailedAttention(row.attention);
-}
 
 export function failureDismissalTarget(row: SessionRow): { failure: FailureIdentity } | null {
   const target = row.notification_dismissal;
@@ -28,11 +30,6 @@ export function failureDismissalTarget(row: SessionRow): { failure: FailureIdent
 /** Whether this session's notifications are muted on the server. */
 export function notificationsIgnored(row: SessionRow): boolean {
   return row.notifications_ignored === true;
-}
-
-/** Whether the daemon published a live vanilla elicitation for this row. */
-export function hasLiveElicitation(row: SessionRow): boolean {
-  return !notificationsIgnored(row) && row.notification_card?.has_decision_form === true;
 }
 
 export function elicitationTimestamp(row: SessionRow): number {

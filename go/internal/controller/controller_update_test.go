@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -570,13 +571,25 @@ func TestZipReleaseReplacesApplicationBinariesAndSweepsOnlyReplacedFiles(t *test
 }
 
 func TestReleaseUpgradeWaitsForInstallationLockBeforeSweepingOrReplacingFiles(t *testing.T) {
+	// The holder has the file open for writing. The update may not write to a
+	// file that is 0444, as with one that another user created (#2516).
+	for _, mode := range []fs.FileMode{0o644, 0o444} {
+		t.Run(mode.String(), func(t *testing.T) { requireReleaseUpgradeWaitsForLock(t, mode) })
+	}
+}
+
+func requireReleaseUpgradeWaitsForLock(t *testing.T, mode fs.FileMode) {
 	root := t.TempDir()
 	executable := fakeUpdateExecutable(t, filepath.Join(root, windowsBinName))
 	worker := fakeUpdateExecutable(t, filepath.Join(root, "mj-worker-x86_64-unknown-linux-musl"))
 	aside := fakeUpdateExecutable(t, filepath.Join(root, ".mj-replaced-mj-worker-old"))
+	// The owner's, as far as the waiting update can know.
+	staging := filepath.Join(root, ".mj-self-update-owner")
+	requireNoError(t, os.Mkdir(staging, 0o700))
 	lockPath := filepath.Join(root, ".mj-self-update.lock")
 	owner, err := core.AcquireFileLockBlocking(lockPath)
 	requireNoError(t, err)
+	requireNoError(t, os.Chmod(lockPath, mode))
 	archive := releaseZip(t, []releaseEntry{
 		{"mj.exe", []byte("new controller")},
 		{"mj-worker-x86_64-unknown-linux-musl", []byte("new worker")},
@@ -599,6 +612,7 @@ func TestReleaseUpgradeWaitsForInstallationLockBeforeSweepingOrReplacingFiles(t 
 	oldExecutable, oldExecutableErr := os.ReadFile(executable)
 	oldWorker, oldWorkerErr := os.ReadFile(worker)
 	oldAside, oldAsideErr := os.ReadFile(aside)
+	_, stagingErr := os.Stat(staging)
 	requireNoError(t, owner.Release())
 	var result error
 	if !premature {
@@ -615,6 +629,7 @@ func TestReleaseUpgradeWaitsForInstallationLockBeforeSweepingOrReplacingFiles(t 
 	requireNoError(t, oldExecutableErr)
 	requireNoError(t, oldWorkerErr)
 	requireNoError(t, oldAsideErr)
+	requireNoError(t, stagingErr)
 	for name, got := range map[string][]byte{"controller": oldExecutable, "worker": oldWorker, "aside": oldAside} {
 		if string(got) != "test executable" {
 			t.Fatalf("the %s changed while the lock was held: %q", name, got)
@@ -624,8 +639,40 @@ func TestReleaseUpgradeWaitsForInstallationLockBeforeSweepingOrReplacingFiles(t 
 	requireFileText(t, executable, "new controller")
 	requireFileText(t, worker, "new worker")
 	requirePathAbsent(t, aside)
+	requirePathAbsent(t, staging)
 	if metadata, err := os.Stat(lockPath); err != nil || !metadata.Mode().IsRegular() {
 		t.Fatalf("the lock file is gone: %v", err)
+	}
+}
+
+// #2456: a killed update left its unpacked release beside mj for good.
+func TestReleaseUpgradeRemovesWhatAKilledUpdateUnpacked(t *testing.T) {
+	root, outside := t.TempDir(), t.TempDir()
+	executable := fakeUpdateExecutable(t, filepath.Join(root, "mj"))
+	aside := fakeUpdateExecutable(t, filepath.Join(root, ".mj-replaced-mj-worker-old"))
+	kept := fakeUpdateExecutable(t, filepath.Join(outside, "mj"))
+	stale := filepath.Join(root, ".mj-self-update-123")
+	requireNoError(t, os.Mkdir(stale, 0o700))
+	fakeUpdateExecutable(t, filepath.Join(stale, "mj-worker"))
+	link := filepath.Join(root, ".mj-self-update-link")
+	if runtime.GOOS != "windows" {
+		requireNoError(t, os.Symlink(outside, link))
+		requireNoError(t, os.Symlink(outside, filepath.Join(stale, "link")))
+	}
+
+	// It goes even when this update fails, unlike a file an update could not
+	// put back.
+	archive := releaseTar(t, []releaseEntry{{"mj-worker", []byte("new worker")}})
+	if _, err := installReleaseArchive(t.Context(), executable, "release.tar.gz", archive); err == nil {
+		t.Fatal("a release without mj was installed")
+	}
+	requirePathAbsent(t, stale)
+	requireFileText(t, aside, "test executable")
+	requireFileText(t, kept, "test executable")
+	if runtime.GOOS != "windows" {
+		if metadata, err := os.Lstat(link); err != nil || metadata.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("a symbolic link was swept: %v", err)
+		}
 	}
 }
 

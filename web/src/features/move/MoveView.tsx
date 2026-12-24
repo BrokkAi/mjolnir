@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LoaderCircle } from 'lucide-react';
 import { ApiError, prepareMove, selectProviderProfile } from '../../api/client';
 import {
+  checkoutLabel,
   isSummaryRow,
   normalizeMountAccess,
   serializeAdditionalMount,
@@ -12,11 +13,13 @@ import {
   type ResumeQueueDisposition,
   type RoutePreview,
   type SessionResourceAllocation,
+  type SuspendConsent,
 } from '../../api/types';
 import { t, tf, tfc, tn } from '../../l10n';
 import { selectDetailLoading, selectDetailError, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { DelegationCheckboxes, delegation, delegationPolicy, type Delegation } from '../Delegation';
+import { UntrackedLists, countUntracked } from '../lifecycle/UntrackedLists';
 import { MountsEditor } from '../new-session/MountsEditor';
 import { ProfilePicker, useProfilePicker } from '../profile-picker/ProfilePicker';
 import { RawConversionPreview, formatBytes } from '../resume/RawConversionPreview';
@@ -32,6 +35,12 @@ import { displayGiB, displayGiBLimit } from '../gib';
 
 /** Props the shell passes. Keep this shape when replacing the placeholder. */
 export type MoveViewProps = { workspaceId: string; sessionId: string };
+
+/** An incomplete size leaves out files that could not be read. */
+function keepSizeLabel(bytes: number, incomplete = false): string {
+  if (!incomplete) return formatBytes(bytes);
+  return bytes === 0 ? t('size unknown') : tf('at least %s', formatBytes(bytes, true));
+}
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -145,9 +154,11 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const [mounts, setMounts] = useState<AdditionalMount[]>([]);
   const [delegationEdit, setDelegationEdit] = useState<Delegation>();
 
-  const [preview, setPreview] = useState<{ preparation: MovePreparation; key: string } | null>(null);
+  const [preview, setPreview] = useState<{ preparation: MovePreparation; key: string; superseded?: boolean } | null>(null);
   const preparation = preview?.preparation;
   const [preparing, setPreparing] = useState(false);
+  // The person's answer. The daemon binds consent into the preparation, so an answer prepares again.
+  const [answer, setAnswer] = useState<SuspendConsent>();
   const [prepareError, setPrepareError] = useState('');
   const [skipKeepPaths, setSkipKeepPaths] = useState<string[]>([]);
   const [skipInput, setSkipInput] = useState('');
@@ -167,6 +178,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     initialized.current = '';
     allocationTarget.current = '';
     setPreview(null);
+    setAnswer(undefined);
     setPrepareError('');
     setMoveError('');
     setReviewStale(false);
@@ -221,6 +233,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const currentChoice = useRef(choiceKey);
   currentChoice.current = choiceKey;
   const reviewStale = invalidated || (!!preview && preview.key !== choiceKey);
+  const consent = reviewStale ? undefined : answer;
   const destinationKind = destinationTarget?.resource_allocation_kind ?? 'fixed';
   // Only a bare target requires a project directory. It cannot attach others, so edits wait for another target.
   const bareDestination = !!destinationTarget?.requires_project_directory;
@@ -261,6 +274,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
 
   const invalidate = useCallback(() => {
     prepareController.current?.abort();
+    setAnswer(undefined);
     if (submitting.current) {
       setReviewStale(true);
       return;
@@ -295,10 +309,12 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   }, [autoProvider, picker.rejectSelection, profileId, targetId, sessionId]);
 
   const buildSelection = useCallback(
-    (skip: string[]): MoveSelection => {
+    (skip: string[], consent?: SuspendConsent): MoveSelection => {
       // The display summary includes inherited values. Replay the original
       // request, changing only an editable delegation choice.
-      if (retained) return subagents ? { ...retained.selection, subagents } : retained.selection;
+      if (retained) {
+        return { ...retained.selection, ...(subagents ? { subagents } : {}), ...(consent ? { consent } : {}) };
+      }
       return {
         session_id: sessionId,
         profile_id: profileId || null,
@@ -309,6 +325,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
         additional_mounts: bareDestination ? null : mounts.map(serializeAdditionalMount),
         resource_allocation: typedSize?.size ? { kind: 'container', ...typedSize.size } : null,
         skip_keep_paths: skip,
+        ...(consent ? { consent } : {}),
       };
     },
     [
@@ -326,8 +343,12 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   );
 
   const runPrepare = useCallback(
-    async (skip: string[]) => {
-      if (!detail || submitting.current || delegationError) return;
+    async (skip: string[], consent?: SuspendConsent) => {
+      if (submitting.current) return;
+      // Until this attempt succeeds, the card shows choices the last preparation does not carry.
+      setPreview(previous => previous && { ...previous, superseded: true });
+      setAnswer(consent);
+      if (!detail || delegationError) return;
       if (!targetId || !profileValid) {
         setPrepareError(t('Choose a destination profile and target.'));
         return;
@@ -347,15 +368,19 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
       setPrepareError('');
       setMoveError('');
       const expectedChoice = choiceKey;
+      const sameChoice = !reviewStale;
       try {
         await validateAutoSelection(controller, expectedChoice);
         if (controller.signal.aborted || currentChoice.current !== expectedChoice) return;
-        const next = await prepareMove(buildSelection(skip), controller.signal);
+        const next = await prepareMove(buildSelection(skip, consent), controller.signal);
         if (controller.signal.aborted || currentChoice.current !== expectedChoice) return;
         setPreview({ preparation: next, key: expectedChoice });
+        // A retry starts from the consent its Move was accepted with.
+        setAnswer(next.selection.consent);
         setReviewStale(false);
         setSkipKeepPaths(next.selection.skip_keep_paths ?? skip);
-        setAcknowledge(false);
+        // Answering another question prepares again; it does not take back this answer.
+        setAcknowledge(acknowledged => sameChoice && acknowledged && next.active);
       } catch (error) {
         if (!controller.signal.aborted && currentChoice.current === expectedChoice) setPrepareError(describe(error));
       } finally {
@@ -365,7 +390,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
         }
       }
     },
-    [detail, targetId, profileValid, delegationError, allocationError, mountsIncomplete, buildSelection, choiceKey, validateAutoSelection],
+    [detail, targetId, profileValid, delegationError, allocationError, mountsIncomplete, buildSelection, choiceKey, reviewStale, validateAutoSelection],
   );
 
   const toggleSkip = useCallback(
@@ -375,9 +400,9 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
         ? [...new Set([...skipKeepPaths, path])]
         : skipKeepPaths.filter(item => item !== path);
       setSkipKeepPaths(next);
-      void runPrepare(next);
+      void runPrepare(next, consent);
     },
-    [skipKeepPaths, runPrepare],
+    [skipKeepPaths, runPrepare, consent],
   );
 
   const addSkip = useCallback(() => {
@@ -387,8 +412,8 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     const next = [...new Set([...skipKeepPaths, path])];
     setSkipInput('');
     setSkipKeepPaths(next);
-    void runPrepare(next);
-  }, [skipInput, skipKeepPaths, runPrepare]);
+    void runPrepare(next, consent);
+  }, [skipInput, skipKeepPaths, runPrepare, consent]);
 
   const confirm = useCallback(async () => {
     if (!preparation || submitting.current || preparing || reviewStale || !profileValid) return;
@@ -437,7 +462,20 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     !delegationError &&
     !allocationError &&
     !mountsIncomplete;
-  const canConfirm = Boolean(preparation) && profileValid && !reviewStale && !preparing && !moving && (!preparation?.active || acknowledge);
+  const suspend = preparation?.suspend_preflight;
+  // A retry of a sealed Move keeps the consent it was accepted with; the daemon refuses any other.
+  const sealedRetry = !!retained && preparation?.operation_id === retained.operation_id;
+  const discardAgreed = consent?.discard_untracked === 'Any';
+  const abortAgreed = consent?.abort_operations === 'Any';
+  // An answer that will be sent stays on screen, even once nothing is listed, so it can be withdrawn.
+  const lost = suspend && !suspend.raw ? countUntracked(suspend) : 0;
+  const asksDiscard = !sealedRetry && (lost > 0 || discardAgreed);
+  const asksAbort = !sealedRetry && (!!suspend?.operations.length || abortAgreed);
+  // An unavailable source is recovered from its saved data, so its checkout blocks nothing.
+  const blocked = !!suspend?.blockers.length && !preparation?.source_unavailable;
+  const canConfirm = !!preview && !preview.superseded && profileValid && !reviewStale && !preparing && !moving &&
+    (!preparation?.active || acknowledge) && !blocked &&
+    (!asksDiscard || discardAgreed) && (!asksAbort || abortAgreed);
 
   const compatibleTargets = useMemo(() => {
     const ids = [
@@ -446,7 +484,6 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     ];
     return [...new Set(ids)];
   }, [detail]);
-  const suspend = preparation?.suspend_preflight;
 
   return (
     <section className="mx-auto flex w-full max-w-3xl flex-col gap-3 p-4">
@@ -679,7 +716,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
             <button
               type="button"
               disabled={!canPrepare}
-              onClick={() => void runPrepare(skipKeepPaths)}
+              onClick={() => void runPrepare(skipKeepPaths, consent)}
               className="inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-lg bg-accent px-4 text-sm font-semibold text-accent-fg disabled:opacity-50"
             >
               {preparing && <LoaderCircle className="size-4 animate-spin" aria-hidden />}
@@ -694,7 +731,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
             <p className="text-sm text-warn">{t('The destination changed. Prepare the move again.')}</p>
           )}
           {preparation && (
-            <fieldset disabled={moving} className="flex min-w-0 flex-col gap-3 rounded-xl border border-line bg-surface p-4">
+            <fieldset disabled={moving || reviewStale} className="flex min-w-0 flex-col gap-3 rounded-xl border border-line bg-surface p-4">
               <h2 className="text-sm font-semibold text-fg">{t('Preparation')}</h2>
               {preparation.source_recovery ? (
                 <p className="rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm text-warn">
@@ -793,13 +830,6 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                         '%d nested repositories',
                         suspend.nested_repositories.length,
                       ),
-                      tn(
-                        suspend.keep_dir_entries.length,
-                        '%d keep-dir entry (%s)',
-                        '%d keep-dir entries (%s)',
-                        suspend.keep_dir_entries.length,
-                        formatBytes(suspend.keep_dir_bytes),
-                      ),
                     ].join(' · ')}
                   </p>
                   {suspend.interrupting && (
@@ -819,7 +849,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                   )}
                   {suspend.operations.map((operation, index) => (
                     <p key={`${operation.kind}:${index}`} className="text-sm text-warn">
-                      {tf('In-flight %s in %s.', operation.kind, operation.checkout.repository_id)}
+                      {tf('In-flight %s in %s.', operation.kind, checkoutLabel(operation.checkout, operation.checkout.repository_id))}
                     </p>
                   ))}
                   {suspend.blockers.map(blocker => (
@@ -831,6 +861,59 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                     <p className="text-xs text-muted">
                       {checkpointSummary(suspend.existing_checkpoint)}
                     </p>
+                  )}
+                </div>
+              )}
+
+              {(asksAbort || asksDiscard) && (
+                <div className="flex flex-col gap-2 rounded-lg border border-line bg-raised p-3">
+                  {asksAbort && (
+                    <label className="flex items-start gap-2 text-sm text-fg">
+                      <input
+                        type="checkbox"
+                        checked={abortAgreed}
+                        onChange={event => void runPrepare(skipKeepPaths, {
+                          ...consent,
+                          abort_operations: event.target.checked ? 'Any' : 'None',
+                        })}
+                        className="mt-0.5"
+                      />
+                      {t('I understand that Git operations in progress across this session will be aborted.')}
+                    </label>
+                  )}
+                  {asksDiscard && (
+                    <div className="flex flex-col gap-1.5">
+                      {suspend && lost > 0 && (
+                        <>
+                          <p className="text-sm text-danger">
+                            {tn(lost, '%d untracked item will not be kept', '%d untracked items will not be kept', lost)}
+                          </p>
+                          <UntrackedLists preflight={suspend} />
+                          {suspend.keep_dirs.length > 0 && (
+                            <div className="text-xs text-warn">
+                              <p>{tf('Keep directory contents to discard (%s):', keepSizeLabel(suspend.keep_dir_bytes ?? 0, suspend.keep_dir_bytes_incomplete))}</p>
+                              <ul className="ml-4 list-disc break-all">
+                                {suspend.keep_dirs.map(dir => <li key={dir.path}>{dir.title}</li>)}
+                              </ul>
+                            </div>
+                          )}
+                        </>
+                      )}
+                      <label className="flex items-start gap-2 text-sm text-fg">
+                        <input
+                          type="checkbox"
+                          checked={discardAgreed}
+                          onChange={event => void runPrepare(skipKeepPaths, {
+                            ...consent,
+                            discard_untracked: event.target.checked ? 'Any' : 'None',
+                          })}
+                          className="mt-0.5"
+                        />
+                        {t(
+                          'I understand all untracked files, nested repositories and stashes across this session (all repositories and linked worktrees), and any keep files this Move does not carry, including unreadable or newly changed files, will be discarded.',
+                        )}
+                      </label>
+                    </div>
                   )}
                 </div>
               )}
@@ -853,7 +936,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                         onChange={event => toggleSkip(path, event.target.checked)}
                       />
                       {t('Skip')} <span className="font-mono text-xs">{path}</span>
-                      <span className="text-xs text-muted">({formatBytes(bytes)})</span>
+                      <span className="text-xs text-muted">({keepSizeLabel(bytes, suspend?.incomplete_skip_keep_paths?.includes(path))})</span>
                     </label>
                   ))}
                   <div className="flex flex-wrap items-center gap-2">

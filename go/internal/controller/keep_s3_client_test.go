@@ -2,9 +2,12 @@ package controller
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -18,8 +21,10 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/credentials/endpointcreds"
 	"github.com/aws/aws-sdk-go-v2/service/sso"
 	"github.com/aws/smithy-go"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
@@ -322,6 +327,10 @@ func keepS3CredentialFailureCases() []keepS3CredentialFailureCase {
 				return aws.Credentials{}, &smithy.GenericAPIError{Code: "NotFound", Message: "private"}
 			})
 		}},
+		// This client's failure has the SDK type that a failed S3 connection has.
+		{"credential_endpoint_refused", func(*testing.T) aws.CredentialsProvider {
+			return endpointcreds.New("http://127.0.0.1:1/private?token=private", func(o *endpointcreds.Options) { o.Retryer = aws.NopRetryer{} })
+		}},
 	}
 }
 
@@ -331,7 +340,7 @@ func TestKeepS3SDKCredentialErrorsAreNotS3Responses(t *testing.T) {
 			c := testS3Client("https://example.test")
 			c.config.Credentials = tc.provider(t)
 			err := c.HeadBucket(t.Context(), "bucket")
-			if err == nil || isMissingKeepS3Bucket(err) || isAccessDeniedKeepS3(err) || strings.Contains(err.Error(), "private") {
+			if err == nil || isMissingKeepS3Bucket(err) || isAccessDeniedKeepS3(err) || err.Error() != "S3 request failed without an S3 answer (cause withheld)" {
 				t.Fatalf("provider error classified as S3: %v", err)
 			}
 			region, err := c.ResolveBucketRegion(t.Context(), "bucket")
@@ -577,6 +586,99 @@ func TestKeepS3SDKEarlyResponseKeepsItsConnection(t *testing.T) {
 	}
 	if err := <-wrote; err != nil {
 		t.Errorf("the transport failed a request that the server answered: %v", err)
+	}
+}
+
+// Hard-won: #2445: a request that S3 never answered was reported as "HTTP 0, code " without the cause.
+func TestKeepS3SDKNamesTransportFailures(t *testing.T) {
+	const refused = "127.0.0.1:1"
+	var errno syscall.Errno
+	if _, err := net.Dial("tcp", refused); !errors.As(err, &errno) {
+		t.Fatalf("dial %s: %v", refused, err)
+	}
+	dns, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dns.Close()
+	go func() {
+		query := make([]byte, 1500)
+		for {
+			n, from, err := dns.ReadFrom(query)
+			if err != nil {
+				return
+			}
+			query[2] |= 0x80 // response
+			query[3] = 0x83  // recursion available, NXDOMAIN
+			_, _ = dns.WriteTo(query[:n], from)
+		}
+	}()
+	resolver := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return new(net.Dialer).DialContext(ctx, "udp", dns.LocalAddr().String())
+	}}
+	secure := httptest.NewUnstartedServer(http.NotFoundHandler())
+	secure.Config.ErrorLog = log.New(io.Discard, "", 0)
+	secure.TLS = &tls.Config{MinVersion: tls.VersionTLS13}
+	secure.StartTLS()
+	defer secure.Close()
+	trusted := x509.NewCertPool()
+	trusted.AddCert(secure.Certificate())
+	overTLS := func(config *tls.Config) *http.Transport {
+		return &http.Transport{TLSClientConfig: config, DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return new(net.Dialer).DialContext(ctx, network, secure.Listener.Addr().String())
+		}}
+	}
+	slow := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+	defer slow.Close()
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", "http://private%zz/?X-Amz-Signature=private")
+		w.WriteHeader(http.StatusTemporaryRedirect)
+	}))
+	defer redirect.Close()
+	const withheld = "HTTP client error (details withheld)"
+	for _, tc := range []struct {
+		name, endpoint string
+		transport      *http.Transport
+		attempts       int
+		want           string
+		deadline       bool
+	}{
+		{"refused", "http://" + refused, &http.Transport{}, 3, refused + ": " + errno.Error(), false},
+		{"DNS", "http://private.test.", &http.Transport{DialContext: (&net.Dialer{Resolver: resolver}).DialContext}, 1, "DNS lookup failed: no such host", false},
+		{"certificate authority", "https://example.com", overTLS(&tls.Config{RootCAs: x509.NewCertPool()}), 3, "TLS certificate signed by an unknown authority", false},
+		{"certificate host", "https://private.test", overTLS(&tls.Config{RootCAs: trusted}), 3, "TLS certificate is not valid for the host name", false},
+		{"TLS alert", "https://private.test", overTLS(&tls.Config{RootCAs: trusted, MaxVersion: tls.VersionTLS12}), 3, "the server sent a TLS alert", false},
+		{"proxy refused", "https://private.test", &http.Transport{Proxy: http.ProxyURL(&url.URL{Scheme: "http", User: url.UserPassword("user", "private"), Host: refused})}, 3, "proxy " + refused + ": " + errno.Error(), false},
+		{"proxy address", "https://private.test", &http.Transport{Proxy: func(*http.Request) (*url.URL, error) {
+			// The text net/http gives for an HTTPS_PROXY it cannot parse.
+			return nil, fmt.Errorf("invalid proxy address %q", "http://user:private@proxy:port")
+		}}, 3, withheld, false},
+		{"redirect", redirect.URL, &http.Transport{}, 3, withheld, false},
+		{"timeout", slow.URL, &http.Transport{ResponseHeaderTimeout: 20 * time.Millisecond}, 3, "timed out", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			defer tc.transport.CloseIdleConnections()
+			attempts := 0
+			c := testS3Client(tc.endpoint)
+			c.config.Retryer = func() aws.Retryer {
+				return retry.AddWithMaxBackoffDelay(retry.NewStandard(), time.Millisecond)
+			}
+			c.config.HTTPClient = &http.Client{Transport: ec2FixtureTransport(func(r *http.Request) (*http.Response, error) {
+				attempts++
+				return tc.transport.RoundTrip(r)
+			})}
+			err := c.HeadBucket(t.Context(), "private")
+			if err == nil || err.Error() != "S3 request failed: "+tc.want || attempts != tc.attempts {
+				t.Fatalf("%d attempts, error %v", attempts, err)
+			}
+			if errors.Is(err, context.DeadlineExceeded) != tc.deadline {
+				t.Errorf("deadline exceeded: %t", !tc.deadline)
+			}
+			var sent *url.Error
+			if text := fmt.Sprintf("%v %+v %#v", err, err, err); errors.As(err, &sent) || strings.Contains(text, "private") {
+				t.Errorf("private detail kept: %s", text)
+			}
+		})
 	}
 }
 

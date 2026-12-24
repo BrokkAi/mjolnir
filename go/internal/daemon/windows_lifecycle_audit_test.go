@@ -54,7 +54,7 @@ func TestWindowsLifecycleSuspendPreflight(t *testing.T) {
 	for index := range spec.Repositories {
 		spec.Repositories[index].Path = os.Getenv("MJ_TEST_WINDOWS_AUDIT_LOCAL_CHECKOUT")
 	}
-	result, err := worker.RunSuspendPreflight(&spec, checkpoint.SystemGit{})
+	result, err := checkpoint.SuspendPreflight(&spec, checkpoint.SystemGit{})
 	if err != nil {
 		os.Exit(1)
 	}

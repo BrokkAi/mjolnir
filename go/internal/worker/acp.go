@@ -1976,7 +1976,8 @@ func emitRuntimeEvent(ctx context.Context, events *RuntimeEventSender, event cor
 
 // emitElicitationResolution publishes human evidence before handing control
 // back to the harness. response is nil without a human answer, and
-// permissionDecision without a permission option the person chose.
+// permissionDecision without a permission option the person chose. words is
+// the form's texts in pieces, when Mjolnir asked the question itself.
 //
 // The slot is reserved first, as Rust's Sender::reserve does: a coordinator
 // that stopped (or a ctx that ended) leaves the answer unrecorded. The turn
@@ -1988,15 +1989,17 @@ func emitElicitationResolution(
 	events *RuntimeEventSender,
 	turnContext *transcript.TurnContext,
 	form *core.ElicitationRequest,
+	words *core.ElicitationWords,
 	action string,
 	response *core.ElicitationResponse,
 	permissionDecision *core.ManualPermissionDecision,
 ) error {
 	var reply *string
+	var replyWords *l10n.Message
 	var answers *[]core.TrustedUserAnswerField
 	if response != nil {
 		text := form.ReplyText(response)
-		reply = &text
+		reply, replyWords = &text, form.ReplyWords(response, words)
 		if response.Action != core.ElicitationResponseCancel {
 			trusted := form.TrustedAnswers(response)
 			answers = &trusted
@@ -2007,6 +2010,7 @@ func emitElicitationResolution(
 		ElicitationID:      form.ID,
 		Action:             action,
 		Reply:              reply,
+		Words:              replyWords,
 		Answers:            answers,
 		PermissionDecision: permissionDecision,
 	}

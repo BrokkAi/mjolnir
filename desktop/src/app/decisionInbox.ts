@@ -1,9 +1,9 @@
 import type { PriorityNotifications, SessionRow, SnapshotMetadata } from '@/api/types';
-import { sessionTimestamp } from '@/features/notifications/notificationsLogic';
+import { priorityTargetSessionId, sessionTimestamp } from '@/features/notifications/notificationsLogic';
 import { isLiveFailureSession } from '@/stores/selectors';
 import { visiblePriorityNotificationCount, visiblePriorityNotificationItems, type PendingPriorityAction } from '@/stores/priorityNotifications';
 
-export type SendAndNextTarget =
+type SendAndNextTarget =
   | { kind: 'decision'; decisionId: string; sessionId: string }
   | { kind: 'session'; row: SessionRow };
 
@@ -31,7 +31,7 @@ export function sendAndNextTargets(
   const targets: SendAndNextTarget[] = [];
   const seen = new Set<string>();
   for (const item of visiblePriorityNotificationItems(decisions, pending)) {
-    const id = item.session_id;
+    const id = priorityTargetSessionId(item);
     if (id === currentSessionId) continue;
     if (item.kind === 'decision' && item.decision_id) {
       targets.push({ kind: 'decision', decisionId: item.decision_id, sessionId: id });

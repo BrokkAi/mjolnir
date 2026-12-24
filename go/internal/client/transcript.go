@@ -628,11 +628,25 @@ func SystemLineText(body *core.TranscriptBodySystem) string {
 	return body.Words.In(l10n.Current())
 }
 
+// userReplyWords is the words of the user's reply to a question, or nil for any
+// other user row and for words that do not say in English what the row does.
+func userReplyWords(body *core.TranscriptBodyUser) *l10n.Message {
+	if body.Words == nil ||
+		core.SanitizeTerminalText(body.Words.English()) != core.MaterializedContentText(body.Content) {
+		return nil
+	}
+	return body.Words
+}
+
 func MaterializedChatEntryWithOutputs(item *core.TranscriptItem, outputs *core.TerminalOutputs[core.TerminalOutputRecord], frontier uint64, exactDiffstats *[]string) core.ChatEntry {
 	var entry core.ChatEntry
 	switch body := item.Body.(type) {
 	case core.TranscriptBodyUser:
-		entry = core.ChatEntryPlain(item.Position, EntryRole(item), core.MaterializedContentText(body.Content))
+		text := core.MaterializedContentText(body.Content)
+		if words := userReplyWords(&body); words != nil {
+			text = words.In(l10n.Current())
+		}
+		entry = core.ChatEntryPlain(item.Position, EntryRole(item), text)
 	case core.TranscriptBodyMessage:
 		if body.Event.IsDecisionResponse() {
 			entry = core.ChatEntryDecisionResponse(item.Position, body.Event)
@@ -917,9 +931,15 @@ func browserEntryWithDisplay(entry *core.ChatEntry, display BrowserToolDisplay, 
 		}
 	}
 	var words *l10n.Message
-	if item := entry.Source.Item; item != nil && entry.Role == core.ChatRoleSystem {
-		if system, ok := item.Body.(core.TranscriptBodySystem); ok && system.Words != nil && !system.Words.IsZero() {
-			words = system.Words
+	if item := entry.Source.Item; item != nil {
+		switch body := item.Body.(type) {
+		case core.TranscriptBodySystem:
+			if body.Words != nil && !body.Words.IsZero() {
+				words = body.Words
+			}
+		case core.TranscriptBodyUser:
+			words = userReplyWords(&body)
+		default:
 		}
 	}
 	var toolTitle string
@@ -1432,6 +1452,23 @@ func EntryCollapseStates(entries []core.ChatEntry, mode TranscriptRenderMode, to
 	return states
 }
 
+// CollapsedToolSeparator stands between the titles of a collapsed run.
+const CollapsedToolSeparator = ", "
+
+// CollapsedTool is one call named in a collapsed run's tool summary.
+type CollapsedTool struct {
+	StartSeq uint64
+	Title    string
+}
+
+// collapsedToolTitle is what a collapsed run calls one of its tools.
+func collapsedToolTitle(entry *core.ChatEntry) string {
+	if entry.ToolSummary != nil {
+		return *entry.ToolSummary
+	}
+	return entry.Text
+}
+
 // CollapsedToolEntry is the single cell that stands in for a streak of
 // completed tools: each member's compact summary in order. Non-tool entries
 // contribute none.
@@ -1445,20 +1482,14 @@ func CollapsedToolEntry(members []core.ChatEntry) core.ChatEntry {
 
 func collapsedToolEntryRefs(members []*core.ChatEntry) core.ChatEntry {
 	var tools []*core.ChatEntry
+	var titles []string
 	for _, member := range members {
 		if IsCompletedTool(member) {
 			tools = append(tools, member)
+			titles = append(titles, collapsedToolTitle(member))
 		}
 	}
-	summaries := make([]string, len(tools))
-	for i, member := range tools {
-		if member.ToolSummary != nil {
-			summaries[i] = *member.ToolSummary
-		} else {
-			summaries[i] = member.Text
-		}
-	}
-	joined := strings.Join(summaries, ", ")
+	joined := strings.Join(titles, CollapsedToolSeparator)
 	first := tools[0]
 	summary := core.ChatEntryTool(first.StartSeq, joined, nil, core.ToolStatusCompleted)
 	summary.Seq = first.Seq

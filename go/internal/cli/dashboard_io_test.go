@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -29,6 +30,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
+
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -36,22 +38,7 @@ import (
 // Hard-won: #1765: interrupt refusals retain submitted suspend consent.
 func TestSuspendInterruptFailureRoutesAndPreservesConsent(t *testing.T) {
 	consent := core.SuspendConsent{
-		DiscardUntracked: core.UntrackedConsent{
-			Kind: core.ConsentShown,
-			Shown: []core.UntrackedItem{{
-				Kind:     core.UntrackedItemStash,
-				Checkout: core.DefaultCheckoutKey(),
-				Commit:   "stash-commit",
-				Message:  "untracked",
-			}},
-		},
-		AbortOperations: core.OperationConsent{
-			Kind: core.ConsentShown,
-			Shown: []core.ShownOperation{{
-				Checkout: core.DefaultCheckoutKey(),
-				Kind:     core.GitOperationKindMerge,
-			}},
-		},
+		DiscardUntracked: true, AbortOperations: true,
 		HistoryOnly: true,
 	}
 	operation := func(consent core.SuspendConsent) *activeLifecycleOperation {
@@ -189,8 +176,8 @@ func TestLifecycleQuitProtectsSubmissionButNotDaemonCompletion(t *testing.T) {
 				return daemonHTTP.StartSessionLifecycle(context.Background(), client.SessionLifecycleRequestSuspend{
 					Interrupt:           false,
 					SessionID:           sessionID,
-					DiscardUntracked:    core.UntrackedConsent{Kind: core.ConsentAny},
-					AbortOperations:     core.OperationConsent{Kind: core.ConsentNone},
+					DiscardUntracked:    true,
+					AbortOperations:     false,
 					WithoutCheckpoint:   false,
 					ConfirmNoCheckpoint: false,
 					HistoryOnly:         false,
@@ -243,6 +230,41 @@ func TestLifecycleQuitProtectsSubmissionButNotDaemonCompletion(t *testing.T) {
 	case failure := <-handlerFailures:
 		t.Fatalf("the daemon stand-in: %s", failure)
 	default:
+	}
+}
+
+// Without its request, or the repository it created, an answer could change
+// another wizard or let a second repository be created.
+func TestEveryProjectAnswerNamesItsRequest(t *testing.T) {
+	const asked = 7
+	directory, failed := "/work/fresh", errors.New("no")
+	saved := &core.SavedProject{BundleID: "fresh"}
+	for name, test := range map[string]struct{ got, want dashboardIoUpdate }{
+		"folder": {
+			createdProjectUpdate(asked, core.CreatedProject{Repository: "me/fresh", Directory: &directory}, nil),
+			dashboardIoUpdateCreatedProject{requestID: asked, repository: "me/fresh", directory: directory},
+		},
+		"saved project": {
+			createdProjectUpdate(asked, core.CreatedProject{Repository: "me/fresh", Project: saved}, nil),
+			dashboardIoUpdateCreatedBundle{requestID: asked, created: createdBundleUpdate{bundleID: "fresh"}},
+		},
+		"failure": {
+			createdProjectUpdate(asked, core.CreatedProject{}, failed),
+			dashboardIoUpdateCreatedProject{requestID: asked, err: failed},
+		},
+	} {
+		if !reflect.DeepEqual(test.got, test.want) {
+			t.Errorf("%s: %#v, want %#v", name, test.got, test.want)
+		}
+	}
+	// The feed may never confirm a saved change; the wizard is unlocked then too.
+	created, ok := runtimeWaitExpired(dashboardIoUpdateCreatedBundle{requestID: asked}).(dashboardIoUpdateCreatedBundle)
+	if !ok || created.requestID != asked || created.err == nil {
+		t.Errorf("expired creation: %#v", created)
+	}
+	removed, ok := runtimeWaitExpired(dashboardIoUpdateRemovedBundle{requestID: asked, bundleID: "fresh"}).(dashboardIoUpdateRemovedBundle)
+	if !ok || removed.requestID != asked || removed.err == nil {
+		t.Errorf("expired removal: %#v", removed)
 	}
 }
 

@@ -129,15 +129,14 @@ func runtimeStateArchiveSelection(controllerArg *controller.Controller, now time
 		return history.ArchiveSelection{}, err
 	}
 	selection.Ready = slices.DeleteFunc(selection.Ready, func(id string) bool {
-		owns, _ := controllerArg.State.OwnsEnvironment(id)
-		return owns && controllerArg.DeferredCleanupFailureUnchanged(id)
+		return controllerArg.DeferredCleanupFailureUnchanged(id)
 	})
 	return selection, nil
 }
 
 // Reserve the host resources a resume would create before its potentially
-// long preflight begins. The lease lives until the daemon has published
-// the resumed session as `Provisioning` or the lifecycle ends.
+// long preflight begins. The caller holds the lease until the resume finishes,
+// which is after the resumed session is saved as `Provisioning`.
 //
 // The allocation decided here is the one decision for this resume: the
 // caller carries it into the controller's resume as the sizeless default,
@@ -1293,9 +1292,9 @@ func (r *RuntimeState) tearDownStoppedSession(ctx context.Context, sessionID str
 			// If archive won the queue before automatic cleanup, finish
 			// the stopped target's checkpoint-preserving retirement
 			// without holding daemon handoff admission.
-			// The borrower shutdown path retires only this child's workers.
-			// Target retirement and checkout recovery belong to the owner.
-			if session := loaded.State.Sessions.GetShared(sessionID); !borrowed && session != nil &&
+			// A borrower's cleanup stops only this child's worker. Target
+			// retirement and checkout recovery belong to the owner.
+			if session := loaded.State.Sessions.GetShared(sessionID); session != nil &&
 				session.State == core.SessionStateStopped && session.Target != nil {
 				if err := executor.BeginResumableWork(); err != nil {
 					return nil, err

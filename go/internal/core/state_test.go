@@ -5,6 +5,7 @@ package core
 import (
 	"encoding/json"
 	"maps"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
@@ -381,10 +382,21 @@ func TestContainerCapacityCountsOwnersAndProvisioningButNotBorrowedChildren(t *t
 
 	total := HostContainerSize{Cpus: 10, MemoryBytes: 20 << 30}
 	sessions := []*SessionRecord{&parent, &child, &provisioning}
-	capacity := ComputeHostContainerCapacity(total, false, []string{"podman"}, sessions, nil)
+	capacity := ComputeHostContainerCapacity(total, false, LocalCapacityHostID, []string{"podman"}, sessions, nil)
 	// A boot-time pool is already net of the host's own needs: the same
-	// commitments leave exactly the reserve more.
-	pool := ComputeHostContainerCapacity(total, true, []string{"podman"}, sessions, nil)
+	// commitments, from Nitro sandboxes, leave exactly the reserve more.
+	var sandboxes []*SessionRecord
+	for _, session := range sessions {
+		sandbox := *session
+		settings := TargetRuntimeSettingsFromTemplate(TargetTemplateSshNitro{SSH: SshConnection{Host: "nitro"}})
+		settings.ContainerSettings = session.TargetRuntime.ContainerSettings
+		sandbox.TargetRuntime = &settings
+		if local, created := session.Target.(TargetLocatorLocalPodman); created {
+			sandbox.Target = TargetLocatorSshNitro{Host: "nitro", ContainerID: local.ContainerID, BorrowedFrom: local.BorrowedFrom}
+		}
+		sandboxes = append(sandboxes, &sandbox)
+	}
+	pool := ComputeHostContainerCapacity(total, true, SSHCapacityHostID("nitro"), nil, sandboxes, nil)
 	if pool.Reserved.MemoryBytes != 0 {
 		t.Fatalf("pool reserve = %d", pool.Reserved.MemoryBytes)
 	}
@@ -429,9 +441,82 @@ func TestContainerCapacityCountsOwnersAndProvisioningButNotBorrowedChildren(t *t
 	settings.ResourceAllocation = nil
 	defaultsRuntime.ContainerSettings = &settings
 	defaults.TargetRuntime = &defaultsRuntime
-	unknown := ComputeHostContainerCapacity(total, false, []string{"podman"}, []*SessionRecord{&defaults}, nil)
+	unknown := ComputeHostContainerCapacity(total, false, LocalCapacityHostID, []string{"podman"}, []*SessionRecord{&defaults}, nil)
 	if unknown.Complete {
 		t.Fatal("an unrecorded applied allocation was counted")
+	}
+}
+
+// A regular container can stay on a host whose targets are all Nitro now. Its
+// RAM is outside the pool that the sandboxes use.
+func TestRegularContainersTakeNoRAMFromANitroPool(t *testing.T) {
+	const gib = 1 << 30
+	hostID := SSHCapacityHostID("shared")
+	podman := TargetLocatorSshPodman{Host: "shared", ContainerID: "regular", WorkspaceStorage: PodmanWorkspaceLocatorContainerLayer{}}
+	record := func(id string, target TargetLocator, allocation SessionResourceAllocation) *SessionRecord {
+		return &SessionRecord{ID: id, State: SessionStateRunning, Target: target, ResourceAllocation: allocation}
+	}
+	size := func(cpus, memory uint64) SessionResourceAllocation {
+		return SessionResourceAllocationContainer{Cpus: cpus, MemoryBytes: memory * gib}
+	}
+	access := TargetRuntimeSettingsFromTemplate(TargetTemplateSshDocker{SSH: SshConnection{Host: "shared"}})
+	provisioning := record("provisioning", nil, size(1, 100))
+	provisioning.State, provisioning.TargetRuntime = SessionStateProvisioning, &access
+	regular := ContainerPlacement{HostID: hostID}
+	sandbox := ContainerPlacement{HostID: hostID, Nitro: true}
+	capacity := ComputeHostContainerCapacity(HostContainerSize{Cpus: 64, MemoryBytes: 32 * gib}, true, hostID, nil,
+		[]*SessionRecord{
+			record("sandbox", TargetLocatorSshNitro{Host: "shared", ContainerID: "sandbox"}, size(2, 8)),
+			record("regular", podman, size(4, 100)),
+			record("unsized", podman, nil),
+			record("moving", podman, size(16, 100)),
+			provisioning,
+		},
+		[]ContainerCharge{
+			// The moving session's sandbox replaces its regular container.
+			{ContainerPlacement: sandbox, SessionID: "moving", Allocation: size(8, 4)},
+			{ContainerPlacement: regular, SessionID: "admitted", Allocation: size(1, 100)},
+			{ContainerPlacement: regular, Allocation: size(1, 100)},
+			{ContainerPlacement: regular, Allocation: nil},
+		})
+	if want := (HostContainerSize{Cpus: 2 + 4 + 16 + 1 + 1 + 1, MemoryBytes: 12 * gib}); capacity.Committed != want || !capacity.Complete {
+		t.Fatalf("committed = %+v (complete %v), want %+v", capacity.Committed, capacity.Complete, want)
+	}
+	if capacity.Refuses(size(2, 20), true) {
+		t.Fatal("a sandbox that fits the pool was refused")
+	}
+	unsized := []ContainerCharge{{ContainerPlacement: sandbox}}
+	if ComputeHostContainerCapacity(capacity.Total, true, hostID, nil, nil, unsized).Complete {
+		t.Fatal("a sandbox of unknown size was not counted against the pool")
+	}
+}
+
+// Hard-won: #2388: a session being provisioned on a bare target counted as a
+// container of unknown size, which left its host no RAM to give.
+func TestProvisioningWithoutAContainerChargesNoHost(t *testing.T) {
+	ssh := SshConnection{Host: "shared"}
+	for _, entry := range []struct {
+		template TargetTemplate
+		charged  bool
+	}{
+		{TargetTemplateLocalBare{}, false},
+		{TargetTemplateSshBare{SSH: ssh}, false},
+		{TargetTemplateAwsEc2{}, false},
+		{TargetTemplateLocalDocker{}, true},
+		{TargetTemplateSshPodman{SSH: ssh}, true},
+	} {
+		for _, state := range []SessionState{SessionStateProvisioning, SessionStateStartupCleanup} {
+			access := TargetRuntimeSettingsFromTemplate(entry.template)
+			session := SessionRecord{ID: "session", State: state, TargetTemplateID: "target", TargetRuntime: &access}
+			charged := false
+			for _, hostID := range []string{LocalCapacityHostID, SSHCapacityHostID("shared")} {
+				capacity := ComputeHostContainerCapacity(HostContainerSize{Cpus: 8, MemoryBytes: 16 << 30}, false, hostID, []string{"target"}, []*SessionRecord{&session}, nil)
+				charged = charged || !capacity.Complete
+			}
+			if charged != entry.charged {
+				t.Errorf("%s %s: charged = %v, want %v", entry.template.KindName(), state, charged, entry.charged)
+			}
+		}
 	}
 }
 
@@ -466,7 +551,7 @@ func TestAnUnrecordedOwnerAllocationMakesRemainingCapacityUnknown(t *testing.T) 
 	for session := range state.Sessions.Values() {
 		sessions = append(sessions, session)
 	}
-	capacity := ComputeHostContainerCapacity(HostContainerSize{Cpus: 10, MemoryBytes: 20 << 30}, false, []string{"podman"}, sessions, nil)
+	capacity := ComputeHostContainerCapacity(HostContainerSize{Cpus: 10, MemoryBytes: 20 << 30}, false, LocalCapacityHostID, []string{"podman"}, sessions, nil)
 	if capacity.Complete {
 		t.Fatal("capacity complete")
 	}
@@ -2455,6 +2540,86 @@ func TestTargetRuntimeFollowsTheRecordedMachineWhenItsTemplateIsGone(t *testing.
 	config.Machines[machineID] = machine("/keys/old")
 	if got := identity(&config); got == nil || *got != "/keys/old" {
 		t.Fatalf("a machine that reaches the placement is not overridden by the template: %v", got)
+	}
+}
+
+func TestTargetRuntimeSettingsForDoesNotCrossEc2Operations(t *testing.T) {
+	t.Setenv("MJOLNIR_CONFIG", filepath.Join(t.TempDir(), "config.toml"))
+	root := Ec2RecordsDir()
+	opOld := "11111111111111111111111111111111"
+	opNew := "22222222222222222222222222222222"
+	keyOld := filepath.Join(root, opOld, "id_ed25519")
+	keyNew := filepath.Join(root, opNew, "id_ed25519")
+	keyManual := filepath.Join(t.TempDir(), "rotated_id_ed25519")
+	host := "198.51.100.10"
+	user := "ubuntu"
+
+	runtime := TargetRuntimeSettings{
+		Kind: "ssh-podman",
+		Connection: TargetConnectionSsh{SSH: SshConnection{
+			Host:         host,
+			User:         &user,
+			IdentityFile: &keyOld,
+			ExtraArgs:    []string{"-o", "IdentitiesOnly=yes"},
+		}},
+		ExecutionPolicy: ExecutionPolicyUnconstrained,
+	}
+	locator := TargetLocatorSshPodman{Host: host, ContainerID: "c1", WorkspaceStorage: PodmanWorkspaceLocatorContainerLayer{}}
+	machineID := MachineID("spot-box")
+	machine := func(key string, extra ...string) MachineSsh {
+		return MachineSsh{SSH: SshConnection{Host: host, User: &user, IdentityFile: &key, ExtraArgs: extra}}
+	}
+	template := func(key string, extra ...string) TargetTemplate {
+		return TargetTemplateSshPodman{
+			SSH:               SshConnection{Host: host, User: &user, IdentityFile: &key, ExtraArgs: extra},
+			ContainerTemplate: ContainerTemplate{Image: "test"},
+		}
+	}
+	resolve := func(cfg *Config, mid *MachineID) *TargetRuntimeSettings {
+		t.Helper()
+		got, err := TargetRuntimeSettingsFor("s1", "spot-box", mid, locator, &runtime, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	// Reusing the same host name AND Elastic IP for a new EC2 operation must
+	// never substitute the replacement operation's SSH key via machine or
+	// template fallback, and MachineHostsPlacement must return false.
+	cfg := DefaultConfig()
+	cfg.Machines[machineID] = machine(keyNew, "-o", "IdentitiesOnly=yes")
+	cfg.Targets["spot-box"] = template(keyNew, "-o", "IdentitiesOnly=yes")
+	if MachineHostsPlacement(cfg.Machines[machineID], &host, &runtime) {
+		t.Fatalf("MachineHostsPlacement matched a different EC2 operation")
+	}
+	for _, mid := range []*MachineID{&machineID, nil} {
+		got := resolve(&cfg, mid)
+		ssh := got.Connection.(TargetConnectionSsh).SSH
+		if ssh.IdentityFile == nil || *ssh.IdentityFile != keyOld {
+			t.Fatalf("different EC2 operation substituted key (mid=%v): got %v, want %s", mid, ssh.IdentityFile, keyOld)
+		}
+	}
+
+	// Same EC2 operation at the same host/user/port refreshes extra args.
+	cfg.Machines[machineID] = machine(keyOld, "-o", "IdentitiesOnly=yes", "-o", "ServerAliveInterval=30")
+	if !MachineHostsPlacement(cfg.Machines[machineID], &host, &runtime) {
+		t.Fatalf("MachineHostsPlacement rejected the same EC2 operation")
+	}
+	gotSame := resolve(&cfg, &machineID).Connection.(TargetConnectionSsh).SSH
+	if !slices.Contains(gotSame.ExtraArgs, "ServerAliveInterval=30") {
+		t.Fatalf("same EC2 operation did not refresh ExtraArgs: %v", gotSame.ExtraArgs)
+	}
+
+	// Hand key rotation on the same live EC2 host (non-managed key path) keeps
+	// refreshing SSH options via both machine and template fallback.
+	cfg.Machines[machineID] = machine(keyManual)
+	cfg.Targets["spot-box"] = template(keyManual)
+	for _, mid := range []*MachineID{&machineID, nil} {
+		got := resolve(&cfg, mid).Connection.(TargetConnectionSsh).SSH
+		if got.IdentityFile == nil || *got.IdentityFile != keyManual {
+			t.Fatalf("manual key rotation failed (mid=%v): got %v, want %s", mid, got.IdentityFile, keyManual)
+		}
 	}
 }
 

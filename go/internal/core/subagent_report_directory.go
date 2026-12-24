@@ -3,7 +3,6 @@ package core
 import (
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -91,6 +90,8 @@ func ValidateSubagentReportIDs(ids []string) error {
 }
 
 // RemoveSubagentReports removes child reports beneath the recorded placement.
+// The report root stays even when empty: sessions of one project share it, and
+// another can be about to create its own report directory there.
 func RemoveSubagentReports(root, expectedRoot string, ids []string) error {
 	targetOS := SshHostOsPosix
 	if runtime.GOOS == "windows" {
@@ -153,45 +154,14 @@ func RemoveSubagentReports(root, expectedRoot string, ids []string) error {
 		defer intermediate.Close() //nolint:errcheck // read-only directory handle
 		parent = intermediate
 	}
-	name := path[len(path)-1]
-	report, err := checkedReportDirectory(parent, name)
+	report, err := checkedReportDirectory(parent, path[len(path)-1])
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	empty, removalErr := removeOpenSubagentReports(report, ids)
-	if empty {
-		if err := removeEmptyReportDirectory(parent, report, name); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			removalErr = errors.Join(removalErr, err)
-		}
-	}
-	if err := report.Close(); err != nil {
-		removalErr = errors.Join(removalErr, err)
-	}
-	return removalErr
-}
-
-// removeEmptyReportDirectory checks the name again while the verified directory
-// stays open. Root.Remove with a trailing separator rejects an ordinary file;
-// Go has no atomic same-directory-only removal relative to an os.Root.
-func removeEmptyReportDirectory(parent, report *os.Root, name string) error {
-	info, err := parent.Lstat(name)
-	if err != nil {
-		return err
-	}
-	if ModeIsLink(info.Mode()) || !info.IsDir() {
-		return fmt.Errorf("report path %q changed during removal", name)
-	}
-	opened, err := report.Stat(".")
-	if err != nil {
-		return err
-	}
-	if !os.SameFile(info, opened) {
-		return fmt.Errorf("report path %q changed during removal", name)
-	}
-	return parent.Remove(name + string(filepath.Separator))
+	return errors.Join(removeOpenSubagentReports(report, ids), report.Close())
 }
 
 // reportRootLayout is called only after validating the whole suffix.
@@ -233,24 +203,12 @@ func openCheckedReportDirectory(parent *os.Root, name string, info os.FileInfo) 
 }
 
 // removeOpenSubagentReports operates relative to the checked report root.
-func removeOpenSubagentReports(root *os.Root, ids []string) (bool, error) {
+func removeOpenSubagentReports(root *os.Root, ids []string) error {
 	var removalErr error
 	for _, id := range ids {
 		if err := root.RemoveAll(id); err != nil {
 			removalErr = errors.Join(removalErr, fmt.Errorf("remove reports for %s: %w", id, err))
 		}
 	}
-	dir, err := root.Open(".")
-	if err != nil {
-		return false, errors.Join(removalErr, err)
-	}
-	defer dir.Close() //nolint:errcheck // read-only directory handle
-	_, err = dir.ReadDir(1)
-	if errors.Is(err, io.EOF) {
-		return true, removalErr
-	}
-	if err != nil {
-		return false, errors.Join(removalErr, err)
-	}
-	return false, removalErr
+	return removalErr
 }

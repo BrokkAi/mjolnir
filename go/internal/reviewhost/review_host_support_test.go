@@ -23,6 +23,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/review"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -61,6 +62,11 @@ func testContext(t *testing.T) context.Context {
 
 // strPtr is a pointer to a copy of text (Rust's `Some(text.into())`).
 func strPtr(text string) *string { return &text }
+
+func endedAs(state core.SessionState) *l10n.Message {
+	words := state.EndWords()
+	return &words
+}
 
 // operational is an idle relay state for the primary session view.
 func operational(t *testing.T) core.RelayOperationalState {

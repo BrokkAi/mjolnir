@@ -108,18 +108,18 @@ func TestFetchLsRendersARealDirectoryListing(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	list := func(path string) checkpoint.SessionListing {
+	list := func(path string) wiretypes.SessionListing {
 		t.Helper()
 		payload, err := os.CreateTemp(t.TempDir(), "payload")
 		if err != nil {
 			t.Fatal(err)
 		}
-		fetched, err := checkpoint.FetchSessionPath(path, []string{root}, false, checkpoint.FetchModeListing, payload)
+		fetched, err := checkpoint.FetchSessionPath(path, []string{root}, false, checkpoint.FetchMode{List: true}, payload)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer fetched.Close()
-		var listing checkpoint.SessionListing
+		var listing wiretypes.SessionListing
 		if err := json.NewDecoder(fetched.Reader()).Decode(&listing); err != nil {
 			t.Fatal(err)
 		}
@@ -127,8 +127,8 @@ func TestFetchLsRendersARealDirectoryListing(t *testing.T) {
 	}
 	directory := list(probes)
 	if runtime.GOOS == "windows" {
-		directory.Entries = slices.Insert(directory.Entries, 0, checkpoint.ListedEntry{
-			Name: "latest", Kind: checkpoint.ListedKindSymlink, Size: 9, Target: stringPointer("report.md"),
+		directory.Entries = slices.Insert(directory.Entries, 0, wiretypes.ListedEntry{
+			Name: "latest", Kind: wiretypes.ListedKindSymlink, Size: 9, Target: stringPointer("report.md"),
 		})
 	}
 	// The standard library cannot set a symlink's own time, so the link's
@@ -2589,10 +2589,8 @@ func TestGoldenSuspendRefusalAndDryRunOutput(t *testing.T) {
 		Untracked: []core.UntrackedPath{{
 			Checkout: core.DefaultCheckoutKey(),
 			Path:     "scratch.txt",
-			Bytes:    512,
-			Identity: core.NewFileIdentity("abc"),
 		}},
-		KeepDirBytes: 2048,
+		KeepDirs: []core.KeepDir{{Title: "This session"}}, KeepDirBytes: 2048,
 		DryRun: &core.DryRunEstimate{
 			GitDeltaBytes:     &delta,
 			SessionStateBytes: &state,
@@ -2601,13 +2599,22 @@ func TestGoldenSuspendRefusalAndDryRunOutput(t *testing.T) {
 	})
 	dryRunRebase := formatSuspendDryRun(&core.SuspendPreflight{
 		SessionID:  "session-2",
-		Operations: []core.ShownOperation{{Checkout: core.DefaultCheckoutKey(), Kind: core.GitOperationKindRebase}},
+		Operations: []core.GitOperation{{Checkout: core.DefaultCheckoutKey(), Kind: core.GitOperationKindRebase}},
 		DryRun: &core.DryRunEstimate{
 			GitDeltaUnavailableReason: stringPointer("Git size estimate unavailable during rebase"),
 			KeepDirBytes:              0,
 		},
 	})
+	unreadableKeep := func(bytes uint64) string {
+		return formatSuspendDryRun(&core.SuspendPreflight{
+			SessionID: "session-3", KeepDirs: []core.KeepDir{{Title: "This session"}}, KeepDirBytes: bytes,
+			KeepSizeGaps: core.KeepSizeGaps{KeepDirBytesIncomplete: true},
+			DryRun:       &core.DryRunEstimate{GitDeltaBytes: &delta, KeepDirBytes: bytes},
+		})
+	}
 	output := fmt.Sprintf("=== untracked refusal ===\n%s\n\n=== dry run ===\n%s\n=== dry run during rebase ===\n%s", refusal, dryRunClean, dryRunRebase)
+	output += "\n=== dry run with part of the keep directory unreadable ===\n" + unreadableKeep(12<<20+99_999) + unreadableKeep(1<<20-1) + unreadableKeep(1024)
+	output += "\n=== dry run with all of the keep directory unreadable ===\n" + unreadableKeep(0)
 	core.AssertGolden(t, "testdata", "api-suspend-consent", output)
 }
 

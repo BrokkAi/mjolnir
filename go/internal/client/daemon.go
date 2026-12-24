@@ -1014,13 +1014,13 @@ type SessionLifecycleRequest interface {
 }
 
 type SessionLifecycleRequestSuspend struct {
-	SessionID           string                `json:"session_id"`
-	Interrupt           bool                  `json:"interrupt,omitempty"`
-	DiscardUntracked    core.UntrackedConsent `json:"discard_untracked" serde:"default"`
-	AbortOperations     core.OperationConsent `json:"abort_operations" serde:"default"`
-	WithoutCheckpoint   bool                  `json:"without_checkpoint" serde:"default"`
-	ConfirmNoCheckpoint bool                  `json:"confirm_no_checkpoint,omitempty"`
-	HistoryOnly         bool                  `json:"history_only,omitempty"`
+	SessionID           string              `json:"session_id"`
+	Interrupt           bool                `json:"interrupt,omitempty"`
+	DiscardUntracked    core.DiscardConsent `json:"discard_untracked" serde:"default"`
+	AbortOperations     core.DiscardConsent `json:"abort_operations" serde:"default"`
+	WithoutCheckpoint   bool                `json:"without_checkpoint" serde:"default"`
+	ConfirmNoCheckpoint bool                `json:"confirm_no_checkpoint,omitempty"`
+	HistoryOnly         bool                `json:"history_only,omitempty"`
 }
 
 type SessionLifecycleRequestRestart struct {
@@ -2970,6 +2970,15 @@ func (c *DaemonClient) WaitSessionLifecycle(ctx context.Context, receipt Lifecyc
 		return reply, nil
 	}
 	panic(fmt.Sprintf("unclassified LifecycleCompletion %T", reply))
+}
+
+// ListSessionFiles requests one page in name order (empty sort) or newest first.
+func (c *DaemonClient) ListSessionFiles(ctx context.Context, sessionID, path, sort string, offset, limit uint64) (wiretypes.SessionListing, error) {
+	api, err := c.HTTP(ctx)
+	if err != nil {
+		return wiretypes.SessionListing{}, err
+	}
+	return api.ListSessionFiles(ctx, sessionID, path, sort, offset, limit)
 }
 
 func (c *DaemonClient) SuspendPreflight(ctx context.Context, sessionID string, dryRun, withoutCheckpoint, historyOnly bool) (core.SuspendPreflight, error) {

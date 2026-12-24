@@ -407,29 +407,31 @@ func unmarshalTurnOutcomeKind(data []byte) (TurnOutcomeKind, error) {
 }
 
 // turnOutcomeKindString is the Display impl of TurnOutcomeKind.
-func turnOutcomeKindString(kind TurnOutcomeKind) string {
+func turnOutcomeKindString(kind TurnOutcomeKind) string { return TurnOutcomeWords(kind).English() }
+
+// TurnOutcomeWords is how a turn ended, for each reader to word. A stop reason
+// and a failure's text stay as they were reported.
+func TurnOutcomeWords(kind TurnOutcomeKind) l10n.Message {
 	result := kind.Result()
 	switch result.Kind {
 	case TurnResultKindCompleted:
-		return "completed, end of turn"
+		return l10n.MsgC("turn outcome", "completed, end of turn")
 	case TurnResultKindInputRequired:
-		return "completed, waiting for input"
+		return l10n.MsgC("turn outcome", "completed, waiting for input")
 	case TurnResultKindCancelled, TurnResultKindInterrupted:
-		return "interrupted"
+		return l10n.MsgC("turn outcome", "interrupted")
 	case TurnResultKindFailed, TurnResultKindRejected:
 		if result.Kind == TurnResultKindFailed && result.Reason != nil && *result.Reason == OutcomeReasonQuotaLimit {
-			return "failed: quota limit reached"
+			return l10n.MsgC("turn outcome", "failed: quota limit reached")
 		}
-		message := "unknown failure"
-		if result.Message != nil {
-			message = *result.Message
+		if result.Message == nil {
+			return l10n.MsgC("turn outcome", "failed: unknown failure")
 		}
 		if result.StopReason != nil {
-			return "failed: " + stopReasonWords(message)
+			return l10n.MsgC("turn outcome", "failed: %s", stopReasonWords(*result.Message))
 		}
-		first, _, _ := strings.Cut(message, "\n")
-		first = strings.TrimSuffix(first, "\r")
-		return "failed: " + strings.TrimSpace(first)
+		first, _, _ := strings.Cut(*result.Message, "\n")
+		return l10n.MsgC("turn outcome", "failed: %s", strings.TrimSpace(first))
 	}
 	panic(fmt.Sprintf("unclassified turn result kind %q", string(result.Kind)))
 }
@@ -534,6 +536,21 @@ func (o *MaterializedTurnOutcome) DiagnosticIn(localizer l10n.Localizer) *TurnDi
 		worded.Message = o.Words.In(localizer)
 	}
 	return &worded
+}
+
+// In is the turn with the reason it ended in the localizer's language, whether
+// that is a diagnostic or an interruption.
+func (o MaterializedTurnOutcome) In(localizer l10n.Localizer) MaterializedTurnOutcome {
+	if o.Words == nil {
+		return o
+	}
+	if o.Diagnostic != nil {
+		o.Diagnostic = o.DiagnosticIn(localizer)
+	} else if interrupted, ok := o.Outcome.(TurnOutcomeKindInterrupted); ok {
+		interrupted.Message = o.Words.In(localizer)
+		o.Outcome = interrupted
+	}
+	return o
 }
 
 func (o *MaterializedTurnOutcome) UnmarshalJSON(data []byte) error {
@@ -1342,6 +1359,26 @@ func (s SessionState) DisplayLabel() string {
 	return string(s)
 }
 
+// EndWords is the state a session ended in, for a sentence each reader words.
+// Its English is the wire spelling.
+func (s SessionState) EndWords() l10n.Message {
+	switch s {
+	case SessionStateStopped:
+		return l10n.MsgC("session end", "stopped")
+	case SessionStateParked:
+		return l10n.MsgC("session end", "parked")
+	case SessionStateLost:
+		return l10n.MsgC("session end", "lost")
+	case SessionStateError:
+		return l10n.MsgC("session end", "error")
+	case SessionStateDestroyedWithDataLoss:
+		return l10n.MsgC("session end", "destroyed-with-data-loss")
+	default:
+		// A session does not end in any other state.
+		return l10n.Msg("%s", s.AsStr())
+	}
+}
+
 // SessionStateFromStored reads a stored spelling. Rows written before the
 // verb was renamed still say "archived".
 func SessionStateFromStored(value string) (SessionState, bool) {
@@ -1390,21 +1427,62 @@ func (s SessionState) IsActive() bool {
 	}
 }
 
+// HasRelayActor reports whether the session manager drives the worker of a
+// session in this state, provided the session has a target. See
+// sessionruntime.SessionTargetIsPollable for why the other active states have
+// no actor.
+func (s SessionState) HasRelayActor() bool {
+	switch s {
+	case SessionStateRunning, SessionStateDisconnected, SessionStateCheckpointing, SessionStateClosing:
+		return true
+	default:
+		return false
+	}
+}
+
+// RemovedHostOutcome is the only rule for which sessions leave their state when
+// their host is removed from configuration, and for the state they enter.
+//
+// Lost keeps the target and every recovery copy. A sub-agent becomes Lost from
+// Error too, because an Error record with a target still asks for its worker to
+// be stopped, and that host can never answer. A top-level Error session already
+// shows its failure and can be resumed, so it stays as it is.
+func RemovedHostOutcome(state SessionState, isSubagent, hasRecoveryCopy bool) (SessionState, bool) {
+	switch state {
+	case SessionStateRunning, SessionStateDisconnected, SessionStateParked, SessionStateStartupCleanup:
+		if hasRecoveryCopy && !isSubagent {
+			return SessionStateError, true
+		}
+		return SessionStateLost, true
+	case SessionStateError:
+		return SessionStateLost, isSubagent
+	default:
+		return "", false
+	}
+}
+
 // AdmitsRestart reports whether a session in this state may be asked to
-// restart its agent. Restart replaces the worker inside the session's
-// environment, which an inactive session has given up. A stopped record can
-// still name its target while cleanup is deferred, so the target does not
-// answer this. The published offer and the daemon's admission both ask here.
-func (s SessionState) AdmitsRestart() bool { return s.IsActive() }
+// restart its agent. Restart replaces the worker through the session's relay
+// actor, or wakes a parked session. A stopped record can still name its target
+// while cleanup is deferred, so the target does not answer this. The published
+// offer and the daemon's admission both ask here.
+func (s SessionState) AdmitsRestart() bool {
+	return s.HasRelayActor() || s == SessionStateParked
+}
 
 // RestartRefusal is why a session whose state does not admit a Restart cannot
-// take one, and what to do instead. A lost session can be resumed from its
-// recovery copy as a suspended one can.
-func RestartRefusal(sessionID string, state SessionState, hasRecoveryCopy bool) Refusal {
+// take one, and what to do instead. canResume is whether the session has
+// something to resume from: see SessionRecord.HasResumeSource, or a failed
+// first launch, which Resume runs again.
+func RestartRefusal(sessionID string, state SessionState, canResume bool) Refusal {
 	switch {
-	case hasRecoveryCopy && state == SessionStateStopped:
+	case state == SessionStateProvisioning:
+		return RefusalPreconditionf("This session is still starting, so it has no agent to restart yet. Wait for it to start, then retry.")
+	case canResume && (state == SessionStateError || state == SessionStateStartupCleanup):
+		return RefusalPreconditionf("This session failed, so it has no running agent to restart. Resume it with `mj resume --session %s`.", sessionID)
+	case canResume && state == SessionStateStopped:
 		return RefusalPreconditionf("This session is suspended, so it has no running agent to restart. Resume it with `mj resume --session %s`.", sessionID)
-	case hasRecoveryCopy && state == SessionStateLost:
+	case canResume && state == SessionStateLost:
 		return RefusalPreconditionf("This session was lost, so it has no running agent to restart. Resume it with `mj resume --session %s`.", sessionID)
 	default:
 		return RefusalPreconditionf("This session is not running and cannot be resumed, so it has no agent to restart. Remove it with `mj destroy --session %s`.", sessionID)
@@ -3242,6 +3320,13 @@ func (r *SessionRecord) HasRecoveryCopy() bool {
 	return r.Checkpoint != nil || r.PublishedMirrorAtMs != nil
 }
 
+// HasResumeSource reports whether Resume has something to work from: a
+// recovery copy, or the environment a failed session kept, which Resume
+// repairs in place.
+func (r *SessionRecord) HasResumeSource() bool {
+	return r.HasRecoveryCopy() || (r.State == SessionStateError && r.Target != nil)
+}
+
 // LatestRecoveryCopyAtMs is the time of the newest recovery copy, the
 // published mirror generation or the legacy archive, whichever is later;
 // Resume selects the same one.
@@ -3369,13 +3454,17 @@ func ReservedContainerCapacity(total HostContainerSize) HostContainerSize {
 
 // SessionOwnsContainer reports whether an active session owns a container
 // whose CPU and RAM are charged to its deployment host. A borrowed child
-// runs inside its parent's limit.
+// runs inside its parent's limit, and a session that is being provisioned on a
+// bare target or an EC2 instance of its own will have no container.
 func SessionOwnsContainer(session *SessionRecord) bool {
 	if !session.State.IsActive() {
 		return false
 	}
 	if session.Target != nil {
 		return session.Target.OwnsContainer()
+	}
+	if session.TargetRuntime != nil && !session.TargetRuntime.runsContainer() {
+		return false
 	}
 	return session.State == SessionStateProvisioning || session.State == SessionStateStartupCleanup
 }
@@ -3413,11 +3502,69 @@ func CountedContainerAllocation(session *SessionRecord) SessionResourceAllocatio
 	return AppliedContainerSettingsOf(session).ResourceAllocation
 }
 
-// RetainedContainerAllocation is one container owner for
-// ComputeHostContainerCapacity: its target and the size it is charged at
-// (nil when unknown). Rust passes these as (target id, allocation) pairs.
-type RetainedContainerAllocation struct {
-	TargetID   string
+// LocalCapacityHostID is the capacity host of this machine.
+const LocalCapacityHostID = "local"
+
+// SSHCapacityHostID is the capacity host of an SSH destination.
+func SSHCapacityHostID(host string) string { return "ssh:" + host }
+
+// ContainerPlacement is what a container draws its CPU and RAM from.
+type ContainerPlacement struct {
+	// HostID is the capacity host the container was created on.
+	HostID string
+	// Nitro is whether it is a Nitro sandbox, whose RAM comes from the pool
+	// its host set aside at boot. Every other container uses the rest.
+	Nitro bool
+}
+
+// ContainerPlacementOf is where a locator's container was created. False for a
+// locator that names no container.
+func ContainerPlacementOf(target TargetLocator) (ContainerPlacement, bool) {
+	if target == nil {
+		return ContainerPlacement{}, false
+	}
+	_, host, _, container := target.CpuContainerScope()
+	if !container {
+		return ContainerPlacement{}, false
+	}
+	if host == nil {
+		return ContainerPlacement{HostID: LocalCapacityHostID}, true
+	}
+	_, nitro := target.(TargetLocatorSshNitro)
+	return ContainerPlacement{HostID: SSHCapacityHostID(*host), Nitro: nitro}, true
+}
+
+// SessionContainerPlacement is what a session's container is charged to: where
+// it was created, or, while it is still being provisioned, where its recorded
+// target access reaches. A target that keeps its ID can be configured on
+// another host since. False when the session has recorded neither.
+func SessionContainerPlacement(session *SessionRecord) (ContainerPlacement, bool) {
+	if session.Target != nil {
+		return ContainerPlacementOf(session.Target)
+	}
+	runtime := session.TargetRuntime
+	if runtime == nil || !runtime.runsContainer() {
+		return ContainerPlacement{}, false
+	}
+	if connection, ssh := runtime.Connection.(TargetConnectionSsh); ssh {
+		return ContainerPlacement{
+			HostID: SSHCapacityHostID(connection.SSH.Host),
+			Nitro:  runtime.Kind == TargetTemplateSshNitro{}.KindName(),
+		}, true
+	}
+	return ContainerPlacement{HostID: LocalCapacityHostID}, true
+}
+
+// ContainerCharge is a container that ComputeHostContainerCapacity counts
+// besides those of the session records.
+type ContainerCharge struct {
+	ContainerPlacement
+	// SessionID is the session whose own container this one replaces. Until the
+	// old one is gone both can hold resources of a host, so a session is
+	// charged there once, at the larger size. Empty for a container that
+	// replaces none.
+	SessionID string
+	// Allocation is the size it is charged at, nil when unknown.
 	Allocation SessionResourceAllocation
 }
 
@@ -3428,9 +3575,16 @@ type RetainedContainerAllocation struct {
 // A new or resuming owner has no target locator while provisioning, so
 // those states reserve their requested size. Once a target exists, a
 // container child whose locator names a parent is skipped because it
-// already consumes the parent's allocation. Retained allocations account
-// for physical owners that have no typed session record.
-func ComputeHostContainerCapacity(total HostContainerSize, memoryIsPool bool, targetIDs []string, sessions []*SessionRecord, retained []RetainedContainerAllocation) HostContainerCapacity {
+// already consumes the parent's allocation. Charges account for containers
+// that no session record in sessions stands for.
+//
+// targetIDs are the targets configured on the host now. They decide only for a
+// session that has recorded no placement: provisioning will use its target as
+// configured now.
+//
+// When the total is a Nitro pool, other containers on the host take CPU but
+// none of its RAM, so an unknown size of theirs does not hide what is left.
+func ComputeHostContainerCapacity(total HostContainerSize, memoryIsPool bool, hostID string, targetIDs []string, sessions []*SessionRecord, charges []ContainerCharge) HostContainerCapacity {
 	// A pool set aside at boot is already net of the host's own needs.
 	reserved := HostContainerSize{}
 	if !memoryIsPool {
@@ -3454,23 +3608,39 @@ func ComputeHostContainerCapacity(total HostContainerSize, memoryIsPool bool, ta
 	}
 	var committed HostContainerSize
 	complete := true
-	active := make([]RetainedContainerAllocation, 0, len(sessions)+len(retained))
+	bySession := map[string]HostContainerSize{}
+	charge := func(sessionID string, nitro bool, allocation SessionResourceAllocation) {
+		container, known := allocation.(SessionResourceAllocationContainer)
+		if memoryIsPool && !nitro {
+			container.MemoryBytes = 0
+		} else if !known {
+			complete = false
+			return
+		}
+		held := bySession[sessionID]
+		if sessionID != "" {
+			bySession[sessionID] = HostContainerSize{Cpus: max(held.Cpus, container.Cpus), MemoryBytes: max(held.MemoryBytes, container.MemoryBytes)}
+		}
+		// Only what this container adds to the session's earlier one.
+		committed.Cpus = saturatingAdd(committed.Cpus, saturatingSub(container.Cpus, held.Cpus))
+		committed.MemoryBytes = saturatingAdd(committed.MemoryBytes, saturatingSub(container.MemoryBytes, held.MemoryBytes))
+	}
 	for _, session := range sessions {
-		if SessionOwnsContainer(session) {
-			active = append(active, RetainedContainerAllocation{session.TargetTemplateID, CountedContainerAllocation(session)})
+		if !SessionOwnsContainer(session) {
+			continue
+		}
+		placement, recorded := SessionContainerPlacement(session)
+		if !recorded && slices.Contains(targetIDs, session.TargetTemplateID) {
+			placement = ContainerPlacement{HostID: hostID, Nitro: memoryIsPool}
+		}
+		if placement.HostID == hostID {
+			charge(session.ID, placement.Nitro, CountedContainerAllocation(session))
 		}
 	}
-	for _, owner := range append(active, retained...) {
-		if !slices.Contains(targetIDs, owner.TargetID) {
-			continue
+	for _, other := range charges {
+		if other.HostID == hostID {
+			charge(other.SessionID, other.Nitro, other.Allocation)
 		}
-		container, ok := owner.Allocation.(SessionResourceAllocationContainer)
-		if !ok {
-			complete = false
-			continue
-		}
-		committed.Cpus = saturatingAdd(committed.Cpus, container.Cpus)
-		committed.MemoryBytes = saturatingAdd(committed.MemoryBytes, container.MemoryBytes)
 	}
 	if !complete {
 		committed = usable

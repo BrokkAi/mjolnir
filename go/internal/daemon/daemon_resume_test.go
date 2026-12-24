@@ -511,6 +511,10 @@ func TestRefusedResumeKeepsSessionAndDraftInOriginalWorkspace(t *testing.T) {
 // Hard-won: 41e5b2ddd: a phone Resume could outlive cancellation while queued for workspace admission.
 func TestCancellingResumeRetiresItsWorkspaceWaitWithoutAdmission(t *testing.T) {
 	isolateTestStore(t)
+	// The first read of a new store creates its schema, which takes seconds on
+	// a busy host. Do it before the Resume, whose own first step is a read.
+	_, err := store.LoadState()
+	resumeMust(t, err)
 	state := testRuntimeState(t)
 	workspaceID := "resume-cancellation"
 	closing := state.workspaceResumeGate(workspaceID)
@@ -527,8 +531,11 @@ func TestCancellingResumeRetiresItsWorkspaceWaitWithoutAdmission(t *testing.T) {
 		}, control)
 		resumed <- err
 	}()
-	// The resume waits for the workspace admission the close holds.
-	time.Sleep(100 * time.Millisecond)
+	// Cancel only once the resume waits for the workspace admission the close
+	// holds: an earlier cancel is refused before the wait and proves nothing.
+	pollDaemonTest(t, daemonTestWait, "the resume to wait for workspace admission", func() bool {
+		return len(resumed) != 0 || goroutineBlockedOnMutex("acquireWorkspaceResumeGate")
+	})
 	select {
 	case err := <-resumed:
 		t.Fatalf("a resume ended while the workspace admission was held: %v", err)
@@ -2508,8 +2515,11 @@ func TestAGracefulStopWaitsForADestroyInFlight(t *testing.T) {
 	if loaded.Sessions.ContainsKey(parentID) {
 		t.Fatal("the destroyed parent kept its record")
 	}
-	if _, err := os.Stat(reports); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("parent destroy removes its children's reports and empty root: %v", err)
+	if _, err := os.Stat(filepath.Join(reports, childID)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("parent destroy removes its children's reports: %v", err)
+	}
+	if _, err := os.Stat(reports); err != nil {
+		t.Fatalf("parent destroy keeps the shared report root: %v", err)
 	}
 }
 

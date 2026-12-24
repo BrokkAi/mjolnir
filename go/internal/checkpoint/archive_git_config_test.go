@@ -167,8 +167,8 @@ func TestASessionPatchAppliesWhateverTheDiffConfiguration(t *testing.T) {
 	}
 }
 
-// Both ways a checkout is restored give a patch to `git apply`: the archive
-// makes its own, and the workspace snapshot has `git stash apply` make one.
+// The archive restores a checkout with `git apply`, and the workspace
+// snapshot with `git read-tree`, which makes no patch.
 //
 // Hard-won: #2315: GIT_DIFF_OPTS in the environment took the context lines out of the patches, and git apply refused them.
 func TestDirtyFilesRestoreWithGitDiffOptsInTheEnvironment(t *testing.T) {

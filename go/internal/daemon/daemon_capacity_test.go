@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -31,23 +32,25 @@ func capacityWithReservations(input *containerCapacityInput, sessions []*core.Se
 	return capacityWithReservationsAfter(input, sessions, reservations, map[string]struct{}{}, store.RetiredContainerAllocations{})
 }
 
-// reserveMoveCapacityLease is the Rust test helper `reserve_move_capacity_lease`.
-func (r *RuntimeState) reserveMoveCapacityLease(t *testing.T, sessionID string, input *containerCapacityInput, allocation core.SessionResourceAllocation, source *containerCapacityCommitment) containerCapacityLease {
+// containerCapacityReservations is a copy of the reservations held now.
+func (r *RuntimeState) containerCapacityReservations() map[string]containerCapacityReservation {
+	return withOwner(r, func(owner *runtimeStateOwner) map[string]containerCapacityReservation {
+		return maps.Clone(owner.containerReservations)
+	})
+}
+
+// reserveContainerCapacity joins or installs a session's reservation.
+func (r *RuntimeState) reserveContainerCapacity(t *testing.T, sessionID string, input *containerCapacityInput, allocation core.SessionResourceAllocation) containerCapacityLease {
 	t.Helper()
-	lease, joined, err := r.joinedContainerCapacityLease(sessionID, input, allocation, false)
+	wanted := containerCapacityReservation{hostID: input.hostID, allocation: allocation}
+	lease, joined, err := r.joinedContainerCapacityLease(sessionID, wanted)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if joined {
 		return lease
 	}
-	return r.reserveContainerCapacityWithSource(sessionID, input, allocation, source, false)
-}
-
-// reserveContainerCapacity is the Rust test helper `reserve_container_capacity`.
-func (r *RuntimeState) reserveContainerCapacity(t *testing.T, sessionID string, input *containerCapacityInput, allocation core.SessionResourceAllocation) containerCapacityLease {
-	t.Helper()
-	return r.reserveMoveCapacityLease(t, sessionID, input, allocation, nil)
+	return r.installContainerCapacityReservation(sessionID, wanted)
 }
 
 func container(cpus uint64, memoryBytes uint64) core.SessionResourceAllocation {
@@ -580,11 +583,6 @@ func TestSameHostMoveTracksTheSourceUntilItsDurableStop(t *testing.T) {
 			hardMemory: false,
 			hostID:     "local",
 			allocation: container(2, 4<<30),
-			source: &containerCapacityCommitment{
-				hostID:     "local",
-				targetID:   "podman",
-				allocation: source.ResourceAllocation,
-			},
 		},
 	}
 
@@ -623,17 +621,13 @@ func TestSameHostMoveTracksTheSourceUntilItsDurableStop(t *testing.T) {
 // Hard-won: d27eb9f56: a cross-host Move could release its source host early.
 func TestCrossHostMoveChargesEachDeploymentHostOnce(t *testing.T) {
 	source := podmanSource("moving-session")
+	source.Target = core.TargetLocatorSshPodman{Host: "podman", ContainerID: "container", WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
 	reservations := map[string]containerCapacityReservation{
 		source.ID: {
 			leases:     1,
 			hardMemory: false,
 			hostID:     "ssh:docker",
 			allocation: container(4, 8<<30),
-			source: &containerCapacityCommitment{
-				hostID:     "ssh:podman",
-				targetID:   "podman",
-				allocation: source.ResourceAllocation,
-			},
 		},
 	}
 	input := func(targetID string) *containerCapacityInput {
@@ -827,11 +821,7 @@ func TestRuntimeCapacityProjectionIncludesTheMoveReservation(t *testing.T) {
 		source := podmanSource("moving-session")
 		sessions := core.NewStateState()
 		sessions.Sessions.Insert(source.ID, source)
-		lease := state.reserveMoveCapacityLease(t, source.ID, &input, container(9, 18<<30), &containerCapacityCommitment{
-			hostID:     "local",
-			targetID:   "podman",
-			allocation: source.ResourceAllocation,
-		})
+		lease := state.reserveContainerCapacity(t, source.ID, &input, container(9, 18<<30))
 
 		for index := 0; index < 6_000; index++ {
 			stopped := source
@@ -841,7 +831,7 @@ func TestRuntimeCapacityProjectionIncludesTheMoveReservation(t *testing.T) {
 		}
 		var publisher containerCapacityProjection
 		retired := store.RetiredContainerAllocations{}
-		projection := publisher.project(state, hosts, &sessions.Sessions, retired)
+		projection := publisher.project(state, hosts, &sessions.Sessions, state.containerCapacityReservations(), retired)
 
 		if got, want := (*projection.Get())["local"].Capacity.Committed, (core.HostContainerSize{Cpus: 9, MemoryBytes: 18 << 30}); got != want {
 			t.Fatalf("committed = %+v, want %+v", got, want)
@@ -855,12 +845,12 @@ func TestRuntimeCapacityProjectionIncludesTheMoveReservation(t *testing.T) {
 		for index := 0; index < 20; index++ {
 			sessions.Sessions.GetMut("history-000001").Title = fmt.Sprintf("history %d", index)
 			sessions.Sessions.GetMut(source.ID).Title = fmt.Sprintf("live %d", index)
-			if !projection.PtrEq(publisher.project(state, hosts, &sessions.Sessions, retired)) {
+			if !projection.PtrEq(publisher.project(state, hosts, &sessions.Sessions, state.containerCapacityReservations(), retired)) {
 				t.Fatalf("title edit %d republished the capacity", index)
 			}
 		}
 		lease.Drop()
-		released := publisher.project(state, hosts, &sessions.Sessions, retired)
+		released := publisher.project(state, hosts, &sessions.Sessions, state.containerCapacityReservations(), retired)
 		if got := (*released.Get())["local"].Capacity.Committed.Cpus; got != 8 {
 			t.Fatalf("committed cpus after the release = %d, want 8", got)
 		}
@@ -868,7 +858,7 @@ func TestRuntimeCapacityProjectionIncludesTheMoveReservation(t *testing.T) {
 			t.Fatalf("held publication stays immutable: committed cpus = %d, want 9", got)
 		}
 		sessions.Sessions.GetMut(source.ID).State = core.SessionStateStopped
-		stopped := publisher.project(state, hosts, &sessions.Sessions, retired)
+		stopped := publisher.project(state, hosts, &sessions.Sessions, state.containerCapacityReservations(), retired)
 		if got := (*stopped.Get())["local"].Capacity.Committed.Cpus; got != 0 {
 			t.Fatalf("committed cpus after the stop = %d, want 0", got)
 		}
@@ -877,11 +867,11 @@ func TestRuntimeCapacityProjectionIncludesTheMoveReservation(t *testing.T) {
 			resized.LogicalCores = 12
 			reading.latest.Usage = &resized
 		})
-		resized := publisher.project(state, hosts, &sessions.Sessions, retired)
+		resized := publisher.project(state, hosts, &sessions.Sessions, state.containerCapacityReservations(), retired)
 		if got := (*resized.Get())["local"].Capacity.Remaining.Cpus; got != 12 {
 			t.Fatalf("remaining cpus after the resize = %d, want 12", got)
 		}
-		if got := *publisher.project(state, nil, &sessions.Sessions, retired).Get(); len(got) != 0 {
+		if got := *publisher.project(state, nil, &sessions.Sessions, state.containerCapacityReservations(), retired).Get(); len(got) != 0 {
 			t.Fatalf("a configuration with no targets published %d hosts", len(got))
 		}
 	})
@@ -898,25 +888,25 @@ func TestRetiredHarnessCapacityTracksOwnedContainersThroughReclamation(t *testin
 	}
 	installIsolatedWriter(t)
 	config := core.DefaultConfig()
-	hardLimit := true
-	config.Targets["podman"] = core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "unused-test-image", MemoryHardLimit: &hardLimit}}
+	config.Targets["nitro"] = core.TargetTemplateSshNitro{SSH: core.SshConnection{Host: "nitro"}, ContainerTemplate: core.ContainerTemplate{Image: "unused-test-image"}}
 	if err := config.Save(); err != nil {
 		t.Fatal(err)
 	}
 	runtime := testRuntimeStateFollowingStore(t)
-	targetsTx, _ := async.NewWatch(capacityProbeSet{targets: []core.DeploymentCapacityTarget{{
-		ID: "local", Host: "local", TargetIDs: []string{"docker", "podman"}, Kind: core.DeploymentCapacityKindHost, Local: true,
-	}}})
+	hosts := targets.CapacityHosts(&config, core.NewStateState().Sessions.Values())
+	targetsTx, _ := async.NewWatch(capacityProbeSet{targets: hosts})
 	reading := defaultCapacityReading()
+	nitro, _ := capacityHostOf(hosts, "nitro")
+	reading.source = nitro.StableIdentity
 	reading.latest.Usage = &core.DeploymentCapacityUsage{LogicalCores: 8, MemoryTotalBytes: 16 << 30, MemoryPool: true}
-	_, states := async.NewWatch(capacityReadings{"local": reading})
+	_, states := async.NewWatch(capacityReadings{"ssh:nitro": reading})
 	refresh, _ := async.NewWatch(uint64(0))
 	if !runtime.capacity.Set(capacityFeed{targets: targetsTx.Subscribe(), states: states, refresh: refresh}) {
 		t.Fatal("the capacity feed was already set")
 	}
 	input := containerCapacityInput{
-		hostID:       "local",
-		targetIDs:    []string{"docker", "podman"},
+		hostID:       "ssh:nitro",
+		targetIDs:    []string{"nitro"},
 		total:        core.HostContainerSize{Cpus: 8, MemoryBytes: 16 << 30},
 		memoryIsPool: true,
 	}
@@ -943,12 +933,9 @@ func TestRetiredHarnessCapacityTracksOwnedContainersThroughReclamation(t *testin
 	} {
 		session := store.CheckpointTestSession(entry.id)
 		session.State = core.SessionStateStopped
-		session.TargetTemplateID = "podman"
+		session.TargetTemplateID = "nitro"
 		session.ResourceAllocation = entry.allocation
-		session.Target = core.TargetLocatorLocalPodman{
-			ContainerID:      "mj-" + entry.id,
-			WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{},
-		}
+		session.Target = core.TargetLocatorSshNitro{Host: "nitro", ContainerID: "mj-" + entry.id}
 		if err := store.SaveSession(&session); err != nil {
 			t.Fatal(err)
 		}
@@ -957,7 +944,7 @@ func TestRetiredHarnessCapacityTracksOwnedContainersThroughReclamation(t *testin
 		}
 
 		active := capacity()
-		if admission, err := runtime.admitContainerLaunch(t.Context(), containerLaunch{targetID: "podman", allocation: container(2, 14<<30)}); err == nil {
+		if admission, err := runtime.admitContainerLaunch(t.Context(), containerLaunch{targetID: "nitro", allocation: container(2, 14<<30)}); err == nil {
 			admission.Drop()
 			t.Fatalf("%s: admission ignored the retired container", entry.id)
 		}
@@ -991,7 +978,7 @@ func TestRetiredHarnessCapacityTracksOwnedContainersThroughReclamation(t *testin
 		if reclaimed.Remaining != input.total {
 			t.Fatalf("%s: remaining = %+v, want %+v", entry.id, reclaimed.Remaining, input.total)
 		}
-		admission, err := runtime.admitContainerLaunch(t.Context(), containerLaunch{targetID: "podman", allocation: container(2, 14<<30)})
+		admission, err := runtime.admitContainerLaunch(t.Context(), containerLaunch{targetID: "nitro", allocation: container(2, 14<<30)})
 		if err != nil {
 			t.Fatalf("%s: admission after reclamation: %v", entry.id, err)
 		}
@@ -1000,7 +987,7 @@ func TestRetiredHarnessCapacityTracksOwnedContainersThroughReclamation(t *testin
 	publication := runtime.committed.Borrow()
 	runtime.committed.SendReplace(store.CommittedPublication{Err: "test publication failure"})
 	defer runtime.committed.SendReplace(publication)
-	if admission, err := runtime.admitContainerLaunch(t.Context(), containerLaunch{targetID: "podman", allocation: container(2, 4<<30)}); err == nil {
+	if admission, err := runtime.admitContainerLaunch(t.Context(), containerLaunch{targetID: "nitro", allocation: container(2, 4<<30)}); err == nil {
 		admission.Drop()
 		t.Fatal("admission ignored the publication failure")
 	} else if !strings.Contains(err.Error(), "test publication failure") {
@@ -1094,7 +1081,8 @@ func TestCreateWithoutAFullSizeRecordsTheDefaultAdmissionResolved(t *testing.T) 
 		return core.DeploymentCapacityUsage{}, false, errors.New("unexpected sample")
 	}
 	collect := unsampled
-	if !state.capacity.Set(capacityFeed{targets: targetsTx.Subscribe(), states: states, refresh: refresh,
+	probes := newCapacityProbeState()
+	if !state.capacity.Set(capacityFeed{targets: targetsTx.Subscribe(), states: states, refresh: refresh, probes: probes,
 		collect: func(ctx context.Context, target core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error) {
 			return collect(ctx, target)
 		},
@@ -1174,6 +1162,11 @@ func TestCreateWithoutAFullSizeRecordsTheDefaultAdmissionResolved(t *testing.T) 
 	statesTx.SendReplace(capacityReadings{"local": reading, "ssh:elsewhere": elsewhere})
 	target.TargetIDs = []string{"podman"}
 	targetsTx.SendReplace(capacityProbeSet{targets: []core.DeploymentCapacityTarget{target, newHost}})
+	// The poller is waiting before it tries this host again. A launch that uses
+	// the older reading still ends the wait.
+	for range 2 {
+		probes.settle(newHost, 0, errors.New("unreachable"))
+	}
 	admission, err := state.admitContainerLaunch(t.Context(), moved)
 	if err != nil {
 		t.Fatal(err)
@@ -1181,6 +1174,9 @@ func TestCreateWithoutAFullSizeRecordsTheDefaultAdmissionResolved(t *testing.T) 
 	admission.Drop()
 	if want := container(2, 16<<30); admission.allocation != want {
 		t.Fatalf("size on the new host = %#v, want %#v", admission.allocation, want)
+	}
+	if !probes.admitRound(newHost.ID) {
+		t.Fatal("a launch on a failing host left its wait in place")
 	}
 	// The host keeps its name but is reached another way, or runs another
 	// runtime. The feed still holds the reading from before, which describes
@@ -1266,5 +1262,114 @@ func TestCreateWithoutAFullSizeRecordsTheDefaultAdmissionResolved(t *testing.T) 
 	}
 	if after.Sessions.Len() != before.Sessions.Len() {
 		t.Fatal("a refused launch registered a session")
+	}
+}
+
+// Hard-won: #2388: a target that moved to another host took the containers
+// created on the old host with it, so the new host was charged for them and the
+// old one was not.
+func TestContainersStayChargedToTheHostTheyWereCreatedOn(t *testing.T) {
+	on := func(host string) core.TargetLocator {
+		return core.TargetLocatorSshPodman{Host: host, ContainerID: "container", WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	}
+	access := func(host string) *core.TargetRuntimeSettings {
+		runtime := core.TargetRuntimeSettingsFromTemplate(sshPodman(core.SshConnection{Host: host}))
+		return &runtime
+	}
+	// The one target, "podman", is configured on host b now. Each record names it.
+	record := func(edit func(*core.SessionRecord)) []*core.SessionRecord {
+		session := podmanSource("session")
+		session.Target, session.TargetRuntime = on("a"), access("a")
+		edit(&session)
+		return []*core.SessionRecord{&session}
+	}
+	provisioning := func(runtime *core.TargetRuntimeSettings) []*core.SessionRecord {
+		return record(func(session *core.SessionRecord) {
+			session.State, session.Target, session.TargetRuntime = core.SessionStateProvisioning, nil, runtime
+		})
+	}
+	reservedOn := func(host string, size core.SessionResourceAllocation) map[string]containerCapacityReservation {
+		return map[string]containerCapacityReservation{"session": {leases: 1, hostID: "ssh:" + host, allocation: size}}
+	}
+	retired := func(charges ...core.ContainerCharge) store.RetiredContainerAllocations {
+		allocations := core.NewSnapshotMap[string, []core.ContainerCharge]()
+		allocations.Insert("retired", charges)
+		return allocations
+	}
+	unchanged := func(*core.SessionRecord) {}
+	for _, entry := range []struct {
+		name         string
+		sessions     []*core.SessionRecord
+		reservations map[string]containerCapacityReservation
+		retired      store.RetiredContainerAllocations
+		want         string
+	}{
+		{name: "running, created on a", sessions: record(unchanged), want: "a=8 b=0"},
+		{name: "running, created on b", sessions: record(func(s *core.SessionRecord) { s.Target = on("b") }), want: "a=0 b=8"},
+		{name: "running on this machine before the target moved", sessions: record(func(s *core.SessionRecord) {
+			s.Target = core.TargetLocatorLocalDocker{ContainerID: "container"}
+		}), want: "a=0 b=0"},
+		{name: "provisioning on a", sessions: provisioning(access("a")), want: "a=8 b=0"},
+		{name: "provisioning with no access recorded yet", sessions: provisioning(nil), want: "a=0 b=8"},
+		{name: "resume provisioning where it was admitted", sessions: provisioning(access("a")), reservations: reservedOn("a", container(8, 16<<30)), want: "a=8 b=0"},
+		{name: "resume finished where it was admitted", sessions: record(unchanged), reservations: reservedOn("a", container(8, 16<<30)), want: "a=8 b=0"},
+		// #2249: a launch admitted for a can create its container on b.
+		{name: "resume landed on another host", sessions: provisioning(access("b")), reservations: reservedOn("a", container(8, 16<<30)), want: "a=8 b=8"},
+		{name: "Move from b admitted for a landed back on b", sessions: record(func(s *core.SessionRecord) {
+			s.Target, s.ResourceAllocation = on("b"), container(5, 5<<30)
+		}), reservations: reservedOn("a", container(5, 5<<30)), want: "a=5 b=5"},
+		{name: "Move with its source still on a", sessions: record(unchanged), reservations: reservedOn("b", container(3, 6<<30)), want: "a=8 b=3"},
+		{name: "retired on a", retired: retired(core.ContainerCharge{ContainerPlacement: core.ContainerPlacement{HostID: "ssh:a"}, Allocation: container(2, 4<<30)}), want: "a=2 b=0"},
+	} {
+		if entry.retired.Len() == 0 {
+			entry.retired = retired()
+		}
+		cpus := func(host string, targetIDs ...string) uint64 {
+			return capacityWithReservationsAfter(&containerCapacityInput{
+				hostID: "ssh:" + host, targetIDs: targetIDs, total: core.HostContainerSize{Cpus: 64, MemoryBytes: 256 << 30},
+			}, entry.sessions, entry.reservations, nil, entry.retired).Committed.Cpus
+		}
+		if got := fmt.Sprintf("a=%d b=%d", cpus("a"), cpus("b", "podman")); got != entry.want {
+			t.Errorf("%s: %s, want %s", entry.name, got, entry.want)
+		}
+	}
+}
+
+// A lifecycle saves its last record and then releases its reservation. An owner
+// view taken before that record must keep the reservation until the view ends,
+// or it has neither and the container is not counted (#2388).
+func TestAnOwnerViewKeepsAReservationWhoseRecordItHasNotSeen(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	state := testRuntimeStateFollowingStore(t)
+	input := containerCapacityInput{
+		hostID: "local", targetIDs: []string{"podman"}, total: core.HostContainerSize{Cpus: 8, MemoryBytes: 16 << 30},
+	}
+	record := podmanSource("resuming")
+	lease := state.reserveContainerCapacity(t, record.ID, &input, record.ResourceAllocation)
+	released := make(chan struct{})
+	committed := func(owner *runtimeStateOwner) uint64 {
+		return capacityWithReservationsAfter(&input, slices.Collect(owner.activeRecords()), owner.containerReservations, nil, store.RetiredContainerAllocations{}).Committed.Cpus
+	}
+	during := withOwner(state, func(owner *runtimeStateOwner) uint64 {
+		if err := store.SaveSession(&record); err != nil {
+			t.Error(err)
+		}
+		go func() {
+			defer close(released)
+			lease.Drop()
+		}()
+		select {
+		case <-released:
+			t.Error("the reservation ended inside an owner view that lacks its record")
+		case <-time.After(50 * time.Millisecond):
+		}
+		return committed(owner)
+	})
+	<-released
+	if after := withOwner(state, committed); during != 8 || after != 8 {
+		t.Fatalf("committed cpus = %d during the release and %d after it, want 8", during, after)
 	}
 }

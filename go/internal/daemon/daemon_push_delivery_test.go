@@ -49,7 +49,7 @@ func TestPushDeliveryRunWakesOnStoreAndLagOnly(t *testing.T) {
 	next()
 	state.publishRevision()
 	subscription := store.Subscription{Endpoint: "https://push.example.com/device", Keys: store.SubscriptionKeys{P256dh: "key", Auth: "auth"}}
-	if err := store.PushSubscribe(subscription); err != nil {
+	if err := store.PushSubscribe(subscription, "fr"); err != nil {
 		t.Fatal(err)
 	}
 	next()

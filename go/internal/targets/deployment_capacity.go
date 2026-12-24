@@ -3,7 +3,6 @@ package targets
 import (
 	"fmt"
 	"iter"
-	"log/slog"
 	"slices"
 	"strings"
 
@@ -46,7 +45,7 @@ func CapacityHosts(config *core.Config, activeRecords iter.Seq[*core.SessionReco
 		host := core.DeploymentCapacityTarget{Kind: core.DeploymentCapacityKindHost}
 		switch template.(type) {
 		case core.TargetTemplateLocalBare, core.TargetTemplateLocalPodman, core.TargetTemplateLocalDocker, core.TargetTemplateAppleContainer:
-			host.ID, host.Host, host.Local = "local", "local", true
+			host.ID, host.Host, host.Local = core.LocalCapacityHostID, "local", true
 		case core.TargetTemplateSshBare, core.TargetTemplateSshPodman, core.TargetTemplateSshDocker,
 			core.TargetTemplateSshAppleContainer, core.TargetTemplateSshNitro:
 			ssh := TemplateSSH(template)
@@ -55,7 +54,7 @@ func CapacityHosts(config *core.Config, activeRecords iter.Seq[*core.SessionReco
 			if ssh.Os.IsWindows() {
 				continue
 			}
-			host.ID, host.Host = "ssh:"+ssh.Host, ssh.Host
+			host.ID, host.Host = core.SSHCapacityHostID(ssh.Host), ssh.Host
 		case core.TargetTemplateAwsEc2:
 			host.ID, host.Host, host.Kind = "aws:"+targetID, targetID, core.DeploymentCapacityKindAwsFleet
 		case nil:
@@ -167,7 +166,8 @@ func addFleetProbes(host *core.DeploymentCapacityTarget, config *core.Config, st
 func addLocalStoragePaths(host *core.DeploymentCapacityTarget, config *core.Config, state *core.StateState, readLocalStoragePaths func() ([]string, error)) {
 	mbxPaths, err := readLocalStoragePaths()
 	if err != nil {
-		slog.Warn("local mbx configuration could not be read; omitting mbx paths from local disk capacity", "error", err.Error())
+		// The caller reports StorageWarning: only it knows whether this
+		// failure is new.
 		mbxPaths = nil
 		warning := strings.Join(strings.Fields("mbx config: "+err.Error()), " ")
 		host.StorageWarning = &warning

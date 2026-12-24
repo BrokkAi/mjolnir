@@ -3727,6 +3727,10 @@ type RelayObservationElicitationResolved struct {
 	Action        string `json:"action"`
 	// Rendered user reply, with secret fields masked before recording.
 	Reply *string `json:"reply,omitempty"`
+	// Words is Reply in pieces, for each reader to word, when it says
+	// something of ours. Reply and Answers stay English: agents and the
+	// guardian read those.
+	Words *l10n.Message `json:"words,omitempty"`
 	// Answers is the person's submitted values; nil is none, as Rust's
 	// Option.
 	Answers *[]TrustedUserAnswerField `json:"answers,omitempty"`

@@ -731,8 +731,8 @@ and `warning` (omitted when there is none). When the session resumes, its agent
 is told which sub-agents were stopped. `mj interrupt-turn` interrupts only the
 current turn and keeps the session available for another prompt. `mj restart
 --session <id>` restarts the session's agent harness in place without moving or
-rebuilding its checkout. A suspended session has no running agent; use
-`mj resume` for it.
+rebuilding its checkout. A suspended or failed session has no running
+agent; use `mj resume` for it.
 
 `mj purge-untracked` rewrites legacy (pre-origin-delta) checkpoints of stopped
 sessions to replace stored untracked-file payloads with empty archives while
@@ -745,7 +745,8 @@ running, already use origin-delta format, or whose archive is referenced by
 durable recovery state are skipped and reported.
 
 `mj review start` reviews the turn a session just finished with the session's
-reviewer, as `/review` does in Prompt. It answers once the review has opened,
+reviewer, as `/review` does in Prompt. It also works when review before push is
+off for the session, using the configured reviewers. It answers once the review has opened,
 which can take a few minutes while a reviewer is chosen and started, and fails
 with the reason when the session is still working, has queued prompts, is a
 sub-agent, or has no usable reviewer. `mj review status` prints the open

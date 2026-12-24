@@ -115,6 +115,16 @@ func (s *TargetRuntimeSettings) isLocalBare() bool {
 	return s.Kind == TargetTemplateLocalBare{}.KindName()
 }
 
+// runsContainer is whether these settings place a session in a container on a
+// shared host, not on a machine directly or on an EC2 instance of its own.
+func (s *TargetRuntimeSettings) runsContainer() bool {
+	switch s.Kind {
+	case TargetTemplateLocalBare{}.KindName(), TargetTemplateSshBare{}.KindName(), TargetTemplateAwsEc2{}.KindName():
+		return false
+	}
+	return true
+}
+
 // ContainerSettings: desired settings and the applied creation snapshot
 // share one representation.
 type ContainerSettings struct {
@@ -301,9 +311,15 @@ func MachineHostsPlacement(machine Machine, locatorHost *string, runtime *Target
 }
 
 // sameSSHPlace reports whether two SSH connections reach the same place: the
-// same host, login user and port. The other options say how to connect, not
+// same host, login user and port, and—when both use managed EC2 identities—the
+// same EC2 provisioning operation. The other options say how to connect, not
 // where.
 func sameSSHPlace(recorded, now SshConnection) bool {
+	if recOp, recOK := Ec2OperationOf(recorded); recOK {
+		if nowOp, nowOK := Ec2OperationOf(now); nowOK && recOp != nowOp {
+			return false
+		}
+	}
 	location := func(ssh *SshConnection) ManagedWorktreeTargetSsh {
 		target := SshTargetFromSshConnection(ssh)
 		return ManagedWorktreeTargetSsh{Destination: target.Destination, SSHArgs: slices.Clone(ssh.ExtraArgs)}
