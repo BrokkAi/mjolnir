@@ -102,7 +102,7 @@ func ViewerLifecycleCategoryOf(state core.SessionState) ViewerLifecycleCategory 
 	switch state {
 	case core.SessionStateProvisioning:
 		return ViewerLifecycleCategoryStarting
-	// A parked sub-agent stays on the dashboard with its parent.
+	// A parked session stays on the dashboard, a sub-agent with its parent.
 	case core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateCheckpointing, core.SessionStateParked:
 		return ViewerLifecycleCategoryLive
 	case core.SessionStateClosing, core.SessionStateDestroying, core.SessionStateStartupCleanup:

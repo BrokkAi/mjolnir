@@ -567,7 +567,7 @@ func TestUnparkAcceptsNativeReadinessWhileDurableWorkIsRunning(t *testing.T) {
 		bounded, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		admission := store.SessionAdmission(core.LatchRelaySession)
-		err = controller.UnparkSubagentWorker(bounded, &admission, core.LatchRelaySession, nil, executor, nil)
+		err = controller.UnparkSession(bounded, &admission, core.LatchRelaySession, nil, executor, nil)
 		if bounded.Err() != nil {
 			t.Fatal("a running turn must not delay readiness")
 		}
@@ -1047,7 +1047,7 @@ func failedParkedBootCase(t *testing.T, marker failedBootMarker) {
 			marker: marker,
 		}
 		admission := store.SessionAdmission(core.LatchRelaySession)
-		unparkErr := controller.UnparkSubagentWorker(ctx, &admission, core.LatchRelaySession, &struct {
+		unparkErr := controller.UnparkSession(ctx, &admission, core.LatchRelaySession, &struct {
 			V0 *core.SessionRecord
 			V1 core.ParkedMoveLaunch
 		}{&destination, parked}, executor, nil)
@@ -1231,7 +1231,7 @@ func TestWakeStartsTheStoppedContainerOfAParkedChild(t *testing.T) {
 			return executor
 		}
 		wake := func(executor *wakeTarget) error {
-			return controller.UnparkSubagentWorker(ctx, &admission, core.LatchRelaySession, nil, executor, nil)
+			return controller.UnparkSession(ctx, &admission, core.LatchRelaySession, nil, executor, nil)
 		}
 		requireRefused := func(name string, executor *wakeTarget, err error, want string) {
 			t.Helper()
@@ -1399,9 +1399,9 @@ func TestUnparkStartsTheWorkerWithTheProfilesCurrentLogin(t *testing.T) {
 		requireNoError(t, os.WriteFile(profile.AuthenticationMarker(), []byte(`{"login":"renewed while it was parked"}`), 0o666))
 		admission := store.SessionAdmission(core.LatchRelaySession)
 		executor := newWakeTarget(t)
-		requireNoError(t, controller.UnparkSubagentWorker(context.Background(), &admission, core.LatchRelaySession, nil, executor, nil))
+		requireNoError(t, controller.UnparkSession(context.Background(), &admission, core.LatchRelaySession, nil, executor, nil))
 		// An upgraded daemon's settings must not land beside the worker the
-		// child parked with (#2185).
+		// session parked with (#2185).
 		purposes := executor.recordedPurposes()
 		checked := slices.Index(purposes, "identify installed Mjolnir worker binary")
 		published := slices.IndexFunc(purposes, func(purpose string) bool {
@@ -1445,7 +1445,7 @@ func TestSlowUnparkReleasesHandoffAndItsNextActorPreservesTheLiveBoot(t *testing
 				results <- result
 			}()
 			admission := store.SessionAdmission(core.LatchRelaySession)
-			result.err = controller.UnparkSubagentWorker(ctx, &admission, core.LatchRelaySession, nil, executor, nil)
+			result.err = controller.UnparkSession(ctx, &admission, core.LatchRelaySession, nil, executor, nil)
 		}()
 		waiting, cancelWaiting := context.WithTimeout(ctx, 10*time.Second)
 		defer cancelWaiting()
@@ -1617,7 +1617,7 @@ func TestUnparkNoticeRemovalFailureStopsWake(t *testing.T) {
 		executor.failNoticeRemoval = true
 		admission := store.SessionAdmission(core.LatchRelaySession)
 		defer admission.Release()
-		err := controller.UnparkSubagentWorker(context.Background(), &admission, core.LatchRelaySession, nil, executor, nil)
+		err := controller.UnparkSession(context.Background(), &admission, core.LatchRelaySession, nil, executor, nil)
 		if err == nil || !strings.Contains(err.Error(), "notice removal failed") {
 			t.Fatalf("wake error: %v", err)
 		}
