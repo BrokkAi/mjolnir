@@ -192,10 +192,7 @@ func (a *ApiBackend) executeFetch(ctx context.Context, parentSessionID string, a
 	if action.Path == "" {
 		return nil, errors.New("path must name a file or directory on the session's target")
 	}
-	mode := checkpoint.FetchModeContent
-	if action.Ls {
-		mode = checkpoint.FetchModeListing
-	}
+	mode := checkpoint.FetchMode{List: action.Ls}
 	if !action.Ls {
 		// Both sessions on one remote host: the payload stays there.
 		if err := a.requireLiveTarget(targetID); err != nil {
@@ -218,8 +215,8 @@ func (a *ApiBackend) executeFetch(ctx context.Context, parentSessionID string, a
 	}
 	defer fetched.Close() //nolint:errcheck // anonymous fetch spool: discarded on close, nothing to keep
 	if action.Ls {
-		listing, err := apiBlocking(ctx, "decode fetched listing", func() (checkpoint.SessionListing, error) {
-			var listing checkpoint.SessionListing
+		listing, err := apiBlocking(ctx, "decode fetched listing", func() (wiretypes.SessionListing, error) {
+			var listing wiretypes.SessionListing
 			body, err := io.ReadAll(fetched.Reader())
 			if err == nil {
 				err = json.Unmarshal(body, &listing)

@@ -96,8 +96,7 @@ type GitOutput struct {
 // fast instead.
 //
 // GIT_DIFF_OPTS is cleared because it overrides even an explicit number of
-// context lines, also in the patches `git stash apply` makes for itself, and
-// `git apply` refuses a patch without context.
+// context lines, and `git apply` refuses a patch without context.
 var RunnerGitEnv = [...][2]string{
 	{"GIT_TERMINAL_PROMPT", "0"},
 	{"GIT_NO_LAZY_FETCH", "1"},
@@ -164,9 +163,8 @@ const HostGitLongPathsConfig = "core.longpaths=true"
 // this host needs. Git for Windows refuses a path longer than Windows'
 // MAX_PATH of 260 characters unless core.longpaths is set, which its
 // installer leaves unset, and a checkout under a user's profile reaches it:
-// a session-start ref is 156 characters below .git, and `git stash apply`
-// first tries a revision range of two object names as a file name. Git
-// passes -c settings on to the Git commands it starts itself.
+// a session-start ref is 156 characters below .git. Git passes -c settings
+// on to the Git commands it starts itself.
 func HostGitArguments(arguments []string) []string {
 	if runtime.GOOS != "windows" {
 		return arguments
