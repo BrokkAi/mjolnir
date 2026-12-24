@@ -153,6 +153,77 @@ func TestWorkCompleteTransitions(t *testing.T) {
 	}
 }
 
+// Muting a finished session, or finding a question in its answer, must not
+// restart the time it has been idle. A turn that began or ended since does, even
+// when no pass saw the session busy.
+func TestWorkCompleteKeepsTheEndOfWorkUntilANewTurn(t *testing.T) {
+	const ended, now = int64(100), int64(900)
+	turn := func(ordinal uint64, outcome core.TurnOutcomeKind) *core.MaterializedTurnOutcome {
+		return &core.MaterializedTurnOutcome{CompletedOrdinal: ordinal, CompletedAtMs: 1, Outcome: outcome}
+	}
+	started := uint64(12)
+	finished := core.TurnOutcomeKindCompleted{StopReason: "end_turn"}
+	for _, test := range []struct {
+		name  string
+		state store.WorkCompleteState
+		last  *core.MaterializedTurnOutcome
+		live  func(*core.RelayOperationalState)
+		want  int64
+	}{
+		{"no new turn", store.WorkCompleteStateOpen, turn(10, finished), nil, ended},
+		{"notice dismissed, no new turn", store.WorkCompleteStateDismissed, turn(10, finished), nil, ended},
+		{"work resumed", store.WorkCompleteStateArmed, turn(10, finished), nil, now},
+		{"new turn completed", store.WorkCompleteStateOpen, turn(14, finished), nil, now},
+		{"new turn interrupted", store.WorkCompleteStateOpen, turn(14, core.TurnOutcomeKindInterrupted{}), nil, now},
+		{"new turn waits for an answer", store.WorkCompleteStateOpen, turn(10, finished), func(live *core.RelayOperationalState) {
+			live.ActivePrompt = &core.ActiveRelayPrompt{CommandID: "next"}
+		}, now},
+		{"new turn's end is not stored yet", store.WorkCompleteStateOpen, turn(10, finished), func(live *core.RelayOperationalState) {
+			live.TurnCompletion = &core.TurnCompletion{CompletedOrdinal: 14}
+		}, now},
+		{"harness took a turn of its own", store.WorkCompleteStateOpen, turn(10, finished), func(live *core.RelayOperationalState) {
+			live.LastHarnessTurnStartedOrdinal = &started
+		}, now},
+	} {
+		for cause, apply := range map[string]func(p *wiretypes.RuntimeProjection){
+			"muted": func(p *wiretypes.RuntimeProjection) { p.Records.GetMut("s").NotificationsIgnored = true },
+			"needs input": func(p *wiretypes.RuntimeProjection) {
+				p.Metadata.SessionAttention.Insert("s", core.SessionAttentionNeedsInput)
+			},
+			"failed": func(p *wiretypes.RuntimeProjection) {
+				p.Metadata.SessionAttention.Insert("s", core.SessionAttentionFailed)
+			},
+		} {
+			var p wiretypes.RuntimeProjection
+			p.Records.Insert("s", runtimeTestSession("s", "default", core.SessionStateRunning))
+			live := runtimeTestOperational("s")
+			if test.live != nil {
+				test.live(&live)
+			}
+			p.Sessions.Insert("s", operationalView("s", live))
+			p.DashboardIdle.Insert("s", wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleIdle})
+			tail := wiretypes.SessionTail{}
+			tail.Header.LastTurnOutcome = test.last
+			p.Transcripts.Insert("s", tail)
+			apply(&p)
+			rows := map[string]store.WorkCompleteRow{"s": {SessionID: "s", State: test.state, EpisodeID: "episode", CompletedOrdinal: 10, IdleSinceMs: ended, UpdatedAtMs: ended + 1}}
+			mutations, _ := workCompleteTransitions(&p, rows, now, nil, nil)
+			if len(mutations) != 1 || mutations[0].Row.State != store.WorkCompleteStateDismissed || mutations[0].Row.EpisodeID != "" {
+				t.Fatalf("%s, %s: %+v", test.name, cause, mutations)
+			}
+			row := mutations[0].Row
+			if got := row.WorkEndedAtMs(); got != test.want {
+				t.Errorf("%s, %s: work ended at %d, want %d", test.name, cause, got, test.want)
+			}
+			// The next pass finds nothing to change.
+			rows["s"] = row
+			if again, _ := workCompleteTransitions(&p, rows, now+1, nil, nil); len(again) != 0 {
+				t.Errorf("%s, %s: a second pass changed %+v", test.name, cause, again)
+			}
+		}
+	}
+}
+
 func TestWorkCompleteInterruptedAndCoalesced(t *testing.T) {
 	var p wiretypes.RuntimeProjection
 	verdInsertRunningSession(&p, "s")
