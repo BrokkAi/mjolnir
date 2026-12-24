@@ -1374,7 +1374,7 @@ func (t *lifecycleTask) run() {
 	}
 	// Queued input and mail try such a wake again until the store answers, and
 	// report that themselves. Anyone else gets the error.
-	unreadableWake := kind == lifecycleKindUnpark && outcomeFailed && outcomeFailure.localStore
+	storeFailedWake := kind == lifecycleKindUnpark && outcomeFailed && outcomeFailure.localStore
 	_, deferredCleanup := result.Value.(daemonLifecycleResultDeferredCleanup)
 	deferredCleanup = deferredCleanup && result.Err == nil
 	if handedOff {
@@ -1409,8 +1409,8 @@ func (t *lifecycleTask) run() {
 			// an expected interruption here, even when a rollback turned
 			// the cancellation into text (#2050).
 			slog.Info("lifecycle operation stopped by daemon exit", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "error", outcomeFailure.detail)
-		case unreadableWake:
-			slog.Debug("a session wake could not read the daemon's store; its requester retries or is told", "session_id", sessionID, "reference", t.operationReference, "error", outcomeFailure.detail)
+		case storeFailedWake:
+			slog.Debug("a session wake could not use the daemon's store; its requester retries or is told", "session_id", sessionID, "reference", t.operationReference, "error", outcomeFailure.detail)
 		default:
 			slog.Error("lifecycle operation failed", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", outcomeFailure.detail)
 		}
@@ -1448,7 +1448,7 @@ func (t *lifecycleTask) run() {
 		}
 	}
 	var failureNotice *l10n.Message
-	if moved, isMove := result.Value.(daemonLifecycleResultMove); failed && !handedOff && lifecycleWasAccepted && !unreadableWake {
+	if moved, isMove := result.Value.(daemonLifecycleResultMove); failed && !handedOff && lifecycleWasAccepted && !storeFailedWake {
 		notice := failure.publicWords(kind.failurePrefixWords(), t.operationReference)
 		failureNotice = &notice
 	} else if result.Err == nil && isMove && moved.value.Outcome == "failed" {

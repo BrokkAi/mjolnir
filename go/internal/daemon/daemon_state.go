@@ -1789,7 +1789,7 @@ func startupOutcomeUncertain(step *store.StartupDelivery, decoded store.StartupS
 
 // startupRefused is whether err is a definite answer that this step will not
 // be taken, as opposed to a delivery that failed or was not decided because
-// this daemon could not read its own store.
+// this daemon could not use its own store.
 func startupRefused(step *store.StartupDelivery, decoded store.StartupStep, err error) bool {
 	if store.IsLocalFailure(err) {
 		return false

@@ -990,7 +990,7 @@ type lifecycleFailure struct {
 	cancellationOnly           bool
 	retryScheduled             bool
 	replacementResumeHandedOff bool
-	// localStore: this daemon could not read its own store, which says nothing
+	// localStore: this daemon could not use its own store, which says nothing
 	// about the session.
 	localStore bool
 	detail     string

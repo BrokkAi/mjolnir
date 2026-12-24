@@ -507,8 +507,7 @@ func decodeSubagentRecord(text string) (core.SubagentRecord, error) {
 	return record, nil
 }
 
-func LoadSubagent(childSessionID string) (_ *core.SubagentRecord, err error) {
-	defer markLocalFailure(&err)
+func LoadSubagent(childSessionID string) (*core.SubagentRecord, error) {
 	connection, err := openReader(DatabasePath())
 	if err != nil {
 		return nil, err
@@ -828,8 +827,7 @@ func clearStoppedSubagentsFrom(path string, parentSessionID string, childSession
 
 // LoadSessionState is one session's stored lifecycle state; false when the
 // store holds no such session.
-func LoadSessionState(sessionID string) (_ core.SessionState, _ bool, err error) {
-	defer markLocalFailure(&err)
+func LoadSessionState(sessionID string) (core.SessionState, bool, error) {
 	connection, err := openReader(DatabasePath())
 	if err != nil {
 		return "", false, err

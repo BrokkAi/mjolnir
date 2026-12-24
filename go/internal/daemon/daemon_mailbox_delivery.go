@@ -319,7 +319,7 @@ type mailboxRecipients interface {
 type mailboxWakeBackoff struct {
 	next     time.Time
 	failures uint32
-	// unreadable: the last wake could not read this daemon's store.
+	// unreadable: the last wake could not use this daemon's store.
 	unreadable bool
 }
 

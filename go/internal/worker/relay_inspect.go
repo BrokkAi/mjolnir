@@ -145,7 +145,9 @@ func InspectRoot(root, mode string, ids []string) ([]byte, error) {
 	}
 	image, err := relayDBInspectReadOnly(root, mode == "export-events")
 	if err != nil {
-		return nil, err
+		// On a local Windows host the daemon calls this itself, and
+		// store.IsLocalFailure takes any SQLite error for one of its own store.
+		return nil, errors.New(err.Error())
 	}
 	var snapshot core.RelaySnapshot
 	var events []core.RelayEvent

@@ -623,8 +623,7 @@ func BoundEnvironmentMemberIDs(member string) ([]string, error) {
 	return ids, nil
 }
 
-func environmentPeers(conn Queryer, member string) (_ []environmentPeer, err error) {
-	defer markLocalFailure(&err)
+func environmentPeers(conn Queryer, member string) ([]environmentPeer, error) {
 	return valuesQueryMap(conn, `SELECT s.session_id, s.state, t.session_id IS NOT NULL,
                 json_extract(c.record_json, '$.kind'), r.phase, w.session_id IS NOT NULL
          FROM environment_bindings b
@@ -735,8 +734,7 @@ func TryCommitContainerUpgrade(sessionID, operationID string, waking []string) (
 // ContainerUpgradeOwnsTarget is whether a retained-container intent owns the
 // session's environment. The intent is the sole authority over its
 // environment, including after an engine failure or daemon replacement.
-func ContainerUpgradeOwnsTarget(sessionID string) (_ bool, err error) {
-	defer markLocalFailure(&err)
+func ContainerUpgradeOwnsTarget(sessionID string) (bool, error) {
 	reader, err := openReader(DatabasePath())
 	if err != nil {
 		return false, err

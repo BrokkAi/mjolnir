@@ -1921,6 +1921,16 @@ func (a *sessionActor) handleSubmit(command ActorCommandSubmit) {
 	a.deliver(submission)
 }
 
+// answeredFailureLevel is the level at which the actor logs a failure that it
+// also returns to its caller. While the daemon's own store fails, every retry
+// fails the same way, so only the caller that owns the retries reports it.
+func answeredFailureLevel(err error) slog.Level {
+	if store.IsLocalFailure(err) {
+		return slog.LevelDebug
+	}
+	return slog.LevelWarn
+}
+
 func (a *sessionActor) handleSyncCommand(command ActorCommandSync) {
 	id := a.target.SessionID
 	if a.lifecycle.IsLeased() {
@@ -1936,7 +1946,7 @@ func (a *sessionActor) handleSyncCommand(command ActorCommandSync) {
 	}
 	if err != nil {
 		a.dropConnection()
-		slog.Warn("explicit relay synchronization failed", "session_id", id, "operation", "sync", "error", err)
+		slog.Log(a.ctx, answeredFailureLevel(err), "explicit relay synchronization failed", "session_id", id, "operation", "sync", "error", err)
 	}
 	if !command.Reply.Send(err) {
 		slog.Debug("sync result receiver was already closed", "session_id", id, "operation", "sync")
@@ -2694,7 +2704,7 @@ func DeliverSubmit(ctx context.Context, target *sessiontypes.RelaySessionTarget,
 			"command_id", submission.CommandID, "error", err.Error())
 	}
 	if err != nil && !deferred && !IsSubmissionFenced(err) {
-		slog.Warn("relay command submission failed", "session_id", id, "operation", "submit",
+		slog.Log(ctx, answeredFailureLevel(err), "relay command submission failed", "session_id", id, "operation", "submit",
 			"command_id", submission.CommandID, "retryable", !IsFinalRejection(err), "error", err.Error())
 	}
 	if err != nil && submissionDropsConnection(err) {

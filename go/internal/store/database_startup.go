@@ -876,8 +876,7 @@ func hasPendingStartupDeliveryWith(connection Queryer, sessionID string) (bool, 
 
 // NextStartupDelivery reads only the first unfinished step using the
 // pending-session index.
-func NextStartupDelivery(sessionID string) (_ *StartupDelivery, err error) {
-	defer markLocalFailure(&err)
+func NextStartupDelivery(sessionID string) (*StartupDelivery, error) {
 	connection, err := openReader(DatabasePath())
 	if err != nil {
 		return nil, err

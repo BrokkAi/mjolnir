@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -139,6 +140,27 @@ func TestAFailedStoreReadIsNoAnswerToASubmission(t *testing.T) {
 		var connection *StandaloneSession
 		_, err := submit(t.Context(), unreachable, &connection, "unreachable", "hello")
 		smRequireFailure(t, err, false, false, false)
+	})
+
+	t.Run("missing tables", func(t *testing.T) {
+		var connection *StandaloneSession
+		met, err := store.MeetMissingTables(func() (bool, error) {
+			_, err := submit(t.Context(), target, &connection, "missing-tables", "hello")
+			if err != nil && (errors.Is(err, client.DeliveryUnconfirmed{}) || errors.Is(err, client.Refused{})) {
+				t.Errorf("a submission that was never sent = %v", err)
+			}
+			return err == nil, err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The last one is written when a new connection saves what the worker
+		// has, and a failed write is no answer either.
+		for _, table := range []string{"worker_restart_intents", "subagent_sessions", "materialized_sessions", "operator_away_workers"} {
+			if !slices.Contains(met, table) {
+				t.Errorf("the submission did not need %s, only %q", table, met)
+			}
+		}
 	})
 
 	t.Run("reconnecting after a send", func(t *testing.T) {

@@ -184,6 +184,11 @@ func TestAnUnreadableStoreDoesNotRefuseStartupSteps(t *testing.T) {
 		})
 	}
 	startupTestCancelAndJoin(t, state)
+	for _, message := range []string{"relay command submission failed", "explicit relay synchronization failed"} {
+		if startupLogLines(logs, "WARN", message) != 0 || startupLogLines(logs, "DEBUG", message) == 0 {
+			t.Errorf("the actor did not leave the report %q to the queue", message)
+		}
+	}
 }
 
 // A wake that could not read the store leaves the prompt in the queue and says
@@ -232,9 +237,9 @@ func TestAnUnreadableStoreKeepsAPromptForAParkedSession(t *testing.T) {
 		return len(notices)
 	}
 
-	// The wake reads the first table before it starts anything, and the second
-	// while it takes the session.
-	for _, table := range []string{"worker_restart_intents", "session_restart_intents"} {
+	// The wake reads the first table before it starts anything, the second while
+	// it prepares the worker, and the third while it takes the session.
+	for _, table := range []string{"worker_restart_intents", "session_memory_keys", "session_restart_intents"} {
 		t.Run("unreadable "+table, func(t *testing.T) {
 			if err := store.SaveLifecycleSession(&record); err != nil {
 				t.Fatal(err)

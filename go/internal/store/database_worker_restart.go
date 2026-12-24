@@ -119,7 +119,6 @@ func beginWorkerRestartFor(ctx context.Context, sessionID string, intent *Worker
 		defer tx.Rollback()
 		record, err := loadSessionWith(tx, sessionID, configuredSessionsRoot())
 		if err != nil {
-			markLocalFailure(&err)
 			return struct{}{}, err
 		}
 		if record == nil || record.Target == nil || !workerLifecycleSameTarget(record.Target, intent.Target) {
@@ -277,8 +276,7 @@ func AdvanceWorkerRestart(ctx context.Context, sessionID, operationID string, ph
 	return err
 }
 
-func LoadWorkerRestart(sessionID string) (_ *WorkerRestartIntent, err error) {
-	defer markLocalFailure(&err)
+func LoadWorkerRestart(sessionID string) (*WorkerRestartIntent, error) {
 	connection, err := openReader(DatabasePath())
 	if err != nil {
 		return nil, err

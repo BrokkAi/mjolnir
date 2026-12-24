@@ -13,7 +13,6 @@ import (
 // was accepted (Rust's inner None). The shape matches
 // client.SessionHandleBackend's ConfigResult.
 func LoadConfigResult(sessionID, commandID string) (rejection *string, done bool, err error) {
-	defer markLocalFailure(&err)
 	reader, err := openReader(DatabasePath())
 	if err != nil {
 		return nil, false, err

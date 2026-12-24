@@ -513,7 +513,7 @@ type SubmitFailure struct {
 	Code    *core.RelayErrorCode
 
 	submissionFenced bool
-	// localStore: this daemon could not read its own store. Whether the command
+	// localStore: this daemon could not use its own store. Whether the command
 	// may have been sent is Failure.Unconfirmed's to say.
 	localStore bool
 }

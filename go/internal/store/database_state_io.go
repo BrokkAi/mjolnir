@@ -2723,8 +2723,7 @@ func LoadSessionRecord(id string) (*core.SessionRecord, error) {
 // ReadDurableSessionRecord: recovery checks storage under target ownership
 // before touching a process. This bounded read also detects a broken store
 // even without a pending write.
-func ReadDurableSessionRecord(id string) (_ *core.SessionRecord, err error) {
-	defer markLocalFailure(&err)
+func ReadDurableSessionRecord(id string) (*core.SessionRecord, error) {
 	reader, err := openReader(DatabasePath())
 	if err != nil {
 		return nil, err
