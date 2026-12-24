@@ -212,7 +212,12 @@ var opencodePathActions = []string{"read", "edit", "external_directory", "write"
 // afterwards. A rule whose effect is a reference stays: it may be a denial.
 func omitFromOpencode(data []byte) ([]byte, []string, error) {
 	var references []string
-	number := func(index int) string { return fmt.Sprintf("90817263545%06d", index) }
+	// Digits the file does not have, so only a reference is put back.
+	marker := "90817263545"
+	for bytes.Contains(data, []byte(marker)) {
+		marker += "0"
+	}
+	number := func(index int) string { return fmt.Sprintf("%s%06d", marker, index) }
 	data = core.OpenCodeEnvironmentReference.ReplaceAllFunc(data, func(reference []byte) []byte {
 		references = append(references, string(reference))
 		return []byte(number(len(references) - 1))

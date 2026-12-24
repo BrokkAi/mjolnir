@@ -67,6 +67,7 @@ func TestProfilePathGrantsStayOnTheProfilesOwnMachine(t *testing.T) {
 			"OpenCode", core.HarnessKindOpenCode, "opencode.jsonc", `{
   // The last matching rule decides.
   "timeout": {env:TIMEOUT},
+  "username": "90817263545000000",
   "permission": {
     "read": {"*": "ask", "/tmp/*": "allow", "src/*": "allow", "~/.ssh/*": "deny"},
     "external_directory": {"$HOME/share/*": "allow", "local:C:/data/*": "allow", "{env:DATA_DIR}/*": "allow", "/maybe/*": "{env:ACCESS}"},
@@ -86,6 +87,7 @@ func TestProfilePathGrantsStayOnTheProfilesOwnMachine(t *testing.T) {
 `, `{
   // The last matching rule decides.
   "timeout": {env:TIMEOUT},
+  "username": "90817263545000000",
   "permission": {
     "read": {"*": "ask", "src/*": "allow", "~/.ssh/*": "deny"},
     "external_directory": { "/maybe/*": "{env:ACCESS}"},
