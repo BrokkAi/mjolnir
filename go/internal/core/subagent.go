@@ -2415,6 +2415,8 @@ func WakeFailureDecode(text string) (string, *WakeFailure) {
 // is in Error.
 const FailedChildCloseGuidance = "Use close to close this child, then spawn a replacement if needed."
 
+const PendingEc2AutoResumeGuidance = "This child's EC2 Spot host was interrupted and automatic resume onto the replacement host is queued. Wait for it to resume instead of closing it, or check list_agents for status."
+
 // LoginInvalidReason is what a parent is told about a profile whose login
 // the provider refused.
 func LoginInvalidReason(profileID string) string {

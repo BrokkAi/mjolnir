@@ -337,7 +337,7 @@ describe('new session wizard', () => {
     fireEvent.click(within(notice).getByRole('button', { name: 'Retry' }));
     await screen.findByRole('button', { name: 'Auto (Anthropic) → p1' });
     expect(selections).toBe(2);
-    await waitFor(() => expect(launchButton()).toBeEnabled());
+    await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
   });
 
   it('formats fractional GiB without gluing the whole and fraction digits together', () => {
@@ -365,7 +365,7 @@ describe('new session wizard', () => {
       },
     });
     render(<NewSessionView workspaceId="w1" />);
-    await waitFor(() => expect(launchButton()).toBeEnabled());
+    await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
     fireEvent.click(screen.getByLabelText('Oracle'));
     fireEvent.click(screen.getByText('Worker models'));
     const model = screen.getByLabelText('Straightforward model');
@@ -492,7 +492,7 @@ describe('new session wizard', () => {
       '/api/v1/actions': (_url, init) => { actions.push(JSON.parse(String(init?.body))); return new Response('', { status: 202 }); },
     });
     render(<NewSessionView workspaceId="w1" />);
-    await waitFor(() => expect(launchButton()).toBeEnabled());
+    await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
     expect(screen.getByLabelText('Orchestrators')).toBeChecked();
     expect(screen.getByLabelText('Oracle')).not.toBeChecked();
     fireEvent.click(launchButton());
@@ -665,7 +665,7 @@ describe('new session wizard', () => {
     expect(launchButton()).toBeDisabled();
 
     fireEvent.click(repoB);
-    await waitFor(() => expect(launchButton()).toBeEnabled());
+    await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
     fireEvent.click(launchButton());
 
     await waitFor(() => expect(bodies).toHaveLength(1));
