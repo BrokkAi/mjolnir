@@ -155,6 +155,7 @@ case "$last" in
       "$MJ_TEST_WINDOWS_AUDIT_PROXY_EXE" -test.run '^TestWindowsLifecycleRelayProxy$' -test.v | grep --line-buffered '^{'
     fi
     exit 0;;
+  *'"prepare-harness"'*) exit 0;;
   *hel.exe*) cat >/dev/null; exit 0;;
   *"git"*) exit 0;;
   *) echo "unimplemented direct Windows lifecycle command: $last" >&2; exit 99;;
