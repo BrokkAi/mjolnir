@@ -1403,7 +1403,15 @@ func qrPenalty(code *coding.Code) int {
 }
 
 func renderRepositoryOrigin(frame *chat.Frame, area uv.Rectangle, dialog *RepositoryOriginDialog, surfaces *chat.FrameSurfaces) {
-	lines := []chat.Line{
+	var lines []chat.Line
+	// A short terminal cuts the text off at the bottom, so the reason comes first.
+	if dialog.error != nil {
+		for _, line := range dialogsLines(*dialog.error) {
+			lines = append(lines, chat.StyledLine(line, dialogsWarningStyle()))
+		}
+		lines = append(lines, chat.RawLine(""))
+	}
+	lines = append(lines,
 		chat.RawLine(l10n.F("Repository: %s", dialog.repositoryID)),
 		chat.RawLine(""),
 		chat.RawLine(l10n.F("The configured source does not contain checkpoint base %s.", dialog.missingCommit)),
@@ -1411,20 +1419,16 @@ func renderRepositoryOrigin(frame *chat.Frame, area uv.Rectangle, dialog *Reposi
 		chat.RawLine(l10n.F("Configured source checked: %s", dialog.configuredOrigin)),
 		chat.RawLine(""),
 		chat.RawLine(l10n.T("Enter a GitHub origin or absolute local path that contains this history:")),
-	}
-	if dialog.error != nil {
-		lines = append(lines, chat.StyledLine(*dialog.error, dialogsWarningStyle()))
-	}
+	)
 	bodyParagraph := dialogsParagraph(lines).WithWrap(chat.Wrap{Trim: false})
-	popup := centeredModal(frame, surfaces, 76, popupHeight(&bodyParagraph, 76, 14, area), area)
+	const controlsHeight = 5
+	popup := centeredModal(frame, surfaces, 76, popupHeight(&bodyParagraph, 76, 7, area)+controlsHeight+2, area)
 	inner := dialogsInner(popup)
 	if inner.Dy() == 0 {
 		clearDialogFormGeometry(&dialog.form)
 		return
 	}
-	const controlsHeight = 5
 	text := uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), max(inner.Dy()-controlsHeight, 0))
-	frame.RenderWidget(bodyParagraph, text)
 	fieldY := inner.Min.Y + text.Dy()
 	// The field starts one column after the label, however long the
 	// language makes it.
@@ -1442,6 +1446,8 @@ func renderRepositoryOrigin(frame *chat.Frame, area uv.Rectangle, dialog *Reposi
 	footer := uv.Rect(inner.Min.X, max(inner.Max.Y-1, 0), inner.Dx(), 1)
 	form := &dialog.form
 	form.BeginFrame()
+	viewport := form.Viewport(text, bodyParagraph.LineCount(text.Dx()), &chat.RowRange{Start: 0, End: 1})
+	frame.RenderWidget(bodyParagraph.WithScroll(viewport.Offset(), 0), text)
 	title := dismissibleModalTitle(&form.Form, popup, l10n.T("Repository history is missing"), chat.Title(true), true)
 	frame.RenderWidget(chat.Modal().WithTitle(title), popup)
 	chat.PathFieldRender(frame, field, &dialog.replacement, &form.Form, DialogControlField)

@@ -1284,6 +1284,7 @@ func (d *DashboardState) ApplyRepositoryOriginFailure(repositoryID string, messa
 		if mode, ok := d.mode.(ModeRepositoryOrigin); ok && mode.repositoryID == repositoryID {
 			mode.error = &message
 			mode.form.Focus(DialogControlField)
+			mode.form.RevealFocused()
 		}
 	})
 }
@@ -1311,6 +1312,7 @@ func (d *DashboardState) handleRepositoryOriginEvent(event tea.Msg, dialog Repos
 				message := l10n.T("Enter the repository's new origin.")
 				dialog.error = &message
 				dialog.form.Focus(DialogControlField)
+				dialog.form.RevealFocused()
 				d.mode = ModeRepositoryOrigin{&dialog}
 			} else {
 				action := DashboardActionReplaceResumeRepositoryOrigin{
