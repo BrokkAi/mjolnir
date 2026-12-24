@@ -781,7 +781,8 @@ func comboBoxRender(
 	display := clippedDisplay(value, area.Dx())
 	frame.RenderWidget(NewParagraph(RawText(display)).WithStyle(controlStyle(form, id, enabled)), area)
 
-	if !expanded {
+	// A field scrolled out of view has no row for its popup to hang from.
+	if !expanded || area.Dy() == 0 {
 		return uv.Rectangle{}, uv.Rectangle{}, false
 	}
 	optionWidth := 0

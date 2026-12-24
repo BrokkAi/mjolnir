@@ -3531,6 +3531,11 @@
         "internal/tui/render_quotas.go"
       ]
     },
+    "%s.": {
+      "in": [
+        "internal/server/server_actions.go"
+      ]
+    },
     "%s. %s The daemon log records the reason under reference %s": {
       "in": [
         "internal/controller/controller_move_session.go"
