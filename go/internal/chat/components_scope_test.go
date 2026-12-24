@@ -619,6 +619,83 @@ func TestValidationCanRevealAGrowingBlockWithoutChangingFocus(t *testing.T) {
 	requireOffset(t, form.Viewport(area, 20, rowRange(3, 6)), 3)
 }
 
+func TestPageKeysScrollOnlyABodyThatDoesNotFit(t *testing.T) {
+	area := uv.Rect(0, 5, 20, 4)
+	const rows = 12
+	combo := func(selected int, expanded bool) ControlKind {
+		return ControlKindComboBox{Len: 9, Selected: selected, Expanded: expanded}
+	}
+	path := func(selected int, expanded bool) ControlKind {
+		return ControlKindPathField{Len: 9, Selected: selected, Expanded: expanded}
+	}
+	draw := func(form *Form[uint8], kind ControlKind, contentRows int) (FormViewport, bool) {
+		form.BeginFrame()
+		viewport := form.Viewport(area, contentRows, nil)
+		paged := form.PageViewport()
+		form.Register(1, kind, uv.Rect(0, 0, 20, 3), true)
+		form.EndFrame(1)
+		return viewport, paged
+	}
+	for _, test := range []struct {
+		name        string
+		kind        ControlKind
+		contentRows int
+		// offset is where Page Down leaves the body, and moved whether the
+		// control took the key instead.
+		offset int
+		moved  bool
+	}{
+		{"a list beside a body that fits", ControlKindChoiceList{Len: 9}, area.Dy(), 0, true},
+		{"a list beside a longer body", ControlKindChoiceList{Len: 9}, rows, 4, false},
+		{"a closed combobox", combo(0, false), rows, 4, false},
+		{"an open combobox", combo(0, true), rows, 0, true},
+		{"a closed path field", path(0, false), rows, 4, false},
+		{"an open path field", path(0, true), rows, 0, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			form := NewForm[uint8]()
+			if _, paged := draw(&form, test.kind, test.contentRows); paged != (test.contentRows > area.Dy()) {
+				t.Fatalf("the form offers the page keys: %t", paged)
+			}
+			// Events reach a clone of the drawn form.
+			form = form.Clone()
+			var want Interaction[uint8]
+			if test.moved {
+				want = InteractionSelect[uint8]{ID: 1, Index: 5}
+			}
+			requireAction(t, form.Handle(key(tea.KeyPgDown)).Action, want)
+			viewport, _ := draw(&form, test.kind, test.contentRows)
+			requireOffset(t, viewport, test.offset)
+		})
+	}
+
+	// A cleared form has no body, so a list declared after it gets the keys.
+	form := NewForm[uint8]()
+	draw(&form, ControlKindChoiceList{Len: 9}, rows)
+	form.Clear()
+	form.Declare(1, ControlKindChoiceList{Len: 9})
+	form.EndFrame(1)
+	requireAction[uint8](t, form.Handle(key(tea.KeyPgDown)).Action, InteractionSelect[uint8]{ID: 1, Index: 5})
+}
+
+func TestTheLastRevealRequestedBeforeALayoutWins(t *testing.T) {
+	form := scopeForm()
+	area := uv.Rect(0, 0, 20, 4)
+	requireOffset(t, form.Viewport(area, 20, rowRange(12, 13)), 9)
+	// A new message grows the popup, which alone would reveal the focus.
+	taller := uv.Rect(0, 0, 20, 5)
+	form.RevealFocused()
+	form.RevealTop()
+	requireOffset(t, form.Viewport(taller, 22, rowRange(14, 15)), 0)
+	requireOffset(t, form.Viewport(taller, 22, rowRange(14, 15)), 0)
+	form.RevealTop()
+	form.RevealFocused()
+	requireOffset(t, form.Viewport(taller, 22, rowRange(14, 15)), 10)
+	form.RevealTop()
+	form.Focus(2)
+	requireOffset(t, form.Viewport(taller, 22, rowRange(20, 21)), 16)
+}
+
 func TestEnterWaitsForADisabledButtonOnlyUntilFocusMoves(t *testing.T) {
 	const (
 		list uint8 = iota + 1

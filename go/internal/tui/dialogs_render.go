@@ -273,28 +273,38 @@ func dialogsWarningStyle() chat.Style {
 	return chat.Style{}.Foreground(chat.ThemePalette().Warning)
 }
 
+// dialogsMessageLines is text in style, one line for each of its own.
+func dialogsMessageLines(text string, style chat.Style) []chat.Line {
+	var lines []chat.Line
+	for _, line := range dialogsLines(text) {
+		lines = append(lines, chat.StyledLine(line, style))
+	}
+	return lines
+}
+
 func renderImportProgress(frame *chat.Frame, area uv.Rectangle, progress *ImportProgress, surfaces *chat.FrameSurfaces) {
 	total := "?"
 	if progress.total != nil {
 		total = strconv.Itoa(*progress.total)
 	}
-	status := importProgressStatus(progress)
-	paragraph := dialogsParagraph([]chat.Line{
+	lines := []chat.Line{
 		chat.StyledLine(truncateToCells(progress.sessionTitle, 60, TruncateSummary), chat.Style{}.Bold()),
 		chat.RawLine(""),
-		chat.RawLine(progress.message),
-		status,
-		chat.RawLine(""),
-	}).WithWrap(chat.Wrap{Trim: false})
-	popup := centeredModal(frame, surfaces, 76, popupHeight(&paragraph, 76, 11, area), area)
+	}
+	lines = append(lines, dialogsMessageLines(progress.message, chat.Style{})...)
+	lines = append(lines, importProgressStatus(progress))
+	paragraph := dialogsParagraph(lines).WithWrap(chat.Wrap{Trim: false})
+	popup := centeredModal(frame, surfaces, 76, popupHeight(&paragraph, 76, 7, 2, area), area)
 	inner := dialogsInner(popup)
 	if inner.Dy() == 0 {
 		clearDialogFormGeometry(&progress.form)
 		return
 	}
-	frame.RenderWidget(paragraph, uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), max(inner.Dy()-1, 0)))
 	form := &progress.form
 	form.BeginFrame()
+	rows := paragraph.LineCount(inner.Dx())
+	viewport := form.Viewport(uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), inner.Dy()-1), rows, nil)
+	renderViewportText(frame, viewport, paragraph, 0, rows)
 	title := dismissibleModalTitle(
 		&form.Form,
 		popup,
@@ -302,7 +312,7 @@ func renderImportProgress(frame *chat.Frame, area uv.Rectangle, progress *Import
 		chat.Title(true),
 		progress.cancellable,
 	)
-	frame.RenderWidget(chat.Modal().WithTitle(title), popup)
+	frame.RenderWidget(scrollingModal(form, title), popup)
 	chat.ButtonRender(
 		frame,
 		uv.Rect(inner.Min.X, max(inner.Max.Y-1, 0), inner.Dx(), 1),
@@ -353,33 +363,46 @@ func renderImportBundleConfirmation(frame *chat.Frame, area uv.Rectangle, confir
 	} else {
 		lines = append(lines, chat.RawLine(l10n.T("The imported session will use this project on the daemon host.")))
 	}
-	controlLines := 4
+	fieldRows := 2
 	if confirmation.managedWorktree.Available {
-		controlLines++
+		fieldRows++
 	}
 	bodyParagraph := dialogsParagraph(lines).WithWrap(chat.Wrap{Trim: false})
-	height := popupHeight(&bodyParagraph, 76, controlLines+10, area)
-	popup := centeredModal(frame, surfaces, 76, height, area)
+	popup := centeredModal(frame, surfaces, 76, popupHeight(&bodyParagraph, 76, 7, fieldRows+3, area), area)
 	inner := dialogsInner(popup)
 	if inner.Dy() == 0 {
 		clearDialogFormGeometry(&confirmation.form)
 		return
 	}
-	bodyHeight := max(inner.Dy()-controlLines, 0)
-	frame.RenderWidget(dialogsParagraph(lines).WithWrap(chat.Wrap{Trim: false}), uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), bodyHeight))
+	// The fields follow the text and scroll with it, above the fixed buttons.
+	// Spare rows go between the text and the fields.
+	body := uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), inner.Dy()-1)
+	textRows := bodyParagraph.LineCount(inner.Dx())
+	fields := max(textRows, body.Dy()-1-fieldRows)
+	if fields+fieldRows > body.Dy() {
+		// The body scrolls anyway, so it has room to set the fields apart.
+		fields++
+	}
 	form := &confirmation.form
+	var focusedRows *chat.RowRange
+	switch {
+	case form.IsFocused(DialogControlField):
+		focusedRows = &chat.RowRange{Start: fields, End: fields + 2}
+	case form.IsFocused(DialogControlImportManagedWorktree):
+		focusedRows = &chat.RowRange{Start: fields + 2, End: fields + 3}
+	}
 	form.BeginFrame()
+	viewport := form.Viewport(body, fields+fieldRows, focusedRows)
+	renderViewportText(frame, viewport, bodyParagraph, 0, textRows)
 	title := dismissibleModalTitle(&form.Form, popup, l10n.T("Confirm import"), chat.Title(true), true)
-	frame.RenderWidget(chat.Modal().WithTitle(title), popup)
-	y := inner.Min.Y + bodyHeight
-	frame.RenderWidget(dialogsTextParagraph(l10n.T("Project root on daemon host:")), uv.Rect(inner.Min.X, y, inner.Dx(), 1))
-	chat.TextFieldRender(frame, uv.Rect(inner.Min.X, y+1, inner.Dx(), 1), &confirmation.projectRoot, &form.Form, DialogControlField)
-	y += 2
+	frame.RenderWidget(scrollingModal(form, title), popup)
+	renderViewportText(frame, viewport, dialogsTextParagraph(l10n.T("Project root on daemon host:")), fields, 1)
+	chat.TextFieldRender(frame, viewport.Row(fields+1, 1), &confirmation.projectRoot, &form.Form, DialogControlField)
 	// The worktree choice only exists when the import can create one.
 	if confirmation.managedWorktree.Available {
 		chat.CheckboxRender(
 			frame,
-			uv.Rect(inner.Min.X, y, inner.Dx(), 1),
+			viewport.Row(fields+2, 1),
 			l10n.T("Create isolated checkout"),
 			confirmation.createManagedWorktree,
 			true,
@@ -708,33 +731,21 @@ func renderTargetActions(frame *chat.Frame, area uv.Rectangle, dashboard *Dashbo
 	if len(rows) == 0 {
 		listRows = []chat.Line{chat.StyledLine(l10n.T("No targets configured."), chat.Style{}.Foreground(chat.ThemePalette().Muted))}
 	}
-	height := max(len(listRows)+8, 12)
-	popup := centeredModal(frame, surfaces, 72, height, area)
-	inner := dialogsInner(popup)
-	if inner.Dy() == 0 {
-		clearDialogFormGeometry(&dialog.form)
-		return
-	}
-	listHeight := min(len(listRows), max(inner.Dy()-4, 0))
-	listArea := uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), max(listHeight, 1))
-	statusY := listArea.Max.Y + 1
+	var statusLines []chat.Line
 	if dialog.testing != nil {
 		cancelKey := "Esc"
 		if key, ok := dashboard.FirstKeyLabel(CommandIdCancelOperation); ok {
 			cancelKey = key
 		}
 		cancelHint := l10n.F(" %s cancels test", cancelKey)
-		frame.RenderWidget(
-			dialogsParagraph([]chat.Line{chat.LineFrom(
-				chat.CompactSpan(config.Spinner, chat.ElapsedMs()),
-				chat.StyledSpan(
-					l10n.F(" Testing %s", *dialog.testing)+chat.ThemeGlyphs().Ellipsis,
-					chat.Style{}.Foreground(chat.ThemePalette().Accent),
-				),
-				chat.StyledSpan(cancelHint, chat.Muted()),
-			)}),
-			uv.Rect(inner.Min.X, statusY, inner.Dx(), 1),
-		)
+		statusLines = []chat.Line{chat.LineFrom(
+			chat.CompactSpan(config.Spinner, chat.ElapsedMs()),
+			chat.StyledSpan(
+				l10n.F(" Testing %s", *dialog.testing)+chat.ThemeGlyphs().Ellipsis,
+				chat.Style{}.Foreground(chat.ThemePalette().Accent),
+			),
+			chat.StyledSpan(cancelHint, chat.Muted()),
+		)}
 	} else if result := dialog.result; result != nil {
 		text := l10n.F("%s: ready", result.targetID)
 		color := chat.ThemePalette().Success
@@ -746,22 +757,42 @@ func renderTargetActions(frame *chat.Frame, area uv.Rectangle, dashboard *Dashbo
 			text = result.targetID + ": " + *result.failure
 			color = chat.ThemePalette().Warning
 		}
+		statusLines = dialogsMessageLines(text, chat.Style{}.Foreground(color))
+	}
+	status := dialogsParagraph(statusLines).WithWrap(chat.Wrap{Trim: false})
+	// Around the list and the status: a blank row between them, another below,
+	// the hint and the buttons.
+	const spacedRows = 4
+	height := max(popupHeight(&status, 72, 1, len(listRows)+spacedRows+1, area), 12)
+	popup := centeredModal(frame, surfaces, 72, height, area)
+	inner := dialogsInner(popup)
+	if inner.Dy() == 0 {
+		clearDialogFormGeometry(&dialog.form)
+		return
+	}
+	statusRows := status.LineCount(inner.Dx())
+	gap, controls := 1, spacedRows-1
+	if len(listRows)+statusRows+spacedRows > inner.Dy() {
+		// The list and the status share the rows of the hint and the blanks.
+		gap, controls = 0, 1
+	}
+	shared := max(inner.Dy()-gap-controls, 0)
+	listHeight := max(min(len(listRows), max(shared-statusRows, shared/2)), 1)
+	listArea := uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), listHeight)
+	if gap > 0 {
 		frame.RenderWidget(
-			dialogsTextParagraph(text).WithStyle(chat.Style{}.Foreground(color)),
-			uv.Rect(inner.Min.X, statusY, inner.Dx(), 1),
+			dialogsTextParagraph(l10n.T("Up/Down selects target · Tab selects action · Esc closes")).
+				WithStyle(chat.Style{}.Foreground(chat.ThemePalette().Muted)),
+			uv.Rect(inner.Min.X, inner.Max.Y-2, inner.Dx(), 1),
 		)
 	}
-	hint := uv.Rect(inner.Min.X, max(inner.Max.Y-2, 0), inner.Dx(), 1)
-	frame.RenderWidget(
-		dialogsTextParagraph(l10n.T("Up/Down selects target · Tab selects action · Esc closes")).
-			WithStyle(chat.Style{}.Foreground(chat.ThemePalette().Muted)),
-		hint,
-	)
 	footer := uv.Rect(inner.Min.X, max(inner.Max.Y-1, 0), inner.Dx(), 1)
 	form := &dialog.form
 	form.BeginFrame()
+	statusArea := uv.Rect(inner.Min.X, listArea.Max.Y+gap, inner.Dx(), max(shared-listHeight, 0))
+	renderViewportText(frame, form.Viewport(statusArea, statusRows, nil), status, 0, statusRows)
 	title := dismissibleModalTitle(&form.Form, popup, l10n.T("Target actions"), chat.Title(true), true)
-	frame.RenderWidget(chat.Modal().WithTitle(title), popup)
+	frame.RenderWidget(scrollingModal(form, title), popup)
 	chat.ChoiceListRender(frame, listArea, listRows, dialog.targetIndex, &form.Form, DialogControlTargetList)
 	form.RenderActions(frame, footer, []chat.ButtonSpec[DialogControl]{
 		{ID: DialogControlTargetRename, Label: l10n.T("Rename"), Enabled: true},
@@ -1406,10 +1437,7 @@ func renderRepositoryOrigin(frame *chat.Frame, area uv.Rectangle, dialog *Reposi
 	var lines []chat.Line
 	// A short terminal cuts the text off at the bottom, so the reason comes first.
 	if dialog.error != nil {
-		for _, line := range dialogsLines(*dialog.error) {
-			lines = append(lines, chat.StyledLine(line, dialogsWarningStyle()))
-		}
-		lines = append(lines, chat.RawLine(""))
+		lines = append(dialogsMessageLines(*dialog.error, dialogsWarningStyle()), chat.RawLine(""))
 	}
 	lines = append(lines,
 		chat.RawLine(l10n.F("Repository: %s", dialog.repositoryID)),
@@ -1422,7 +1450,7 @@ func renderRepositoryOrigin(frame *chat.Frame, area uv.Rectangle, dialog *Reposi
 	)
 	bodyParagraph := dialogsParagraph(lines).WithWrap(chat.Wrap{Trim: false})
 	const controlsHeight = 5
-	popup := centeredModal(frame, surfaces, 76, popupHeight(&bodyParagraph, 76, 7, area)+controlsHeight+2, area)
+	popup := centeredModal(frame, surfaces, 76, popupHeight(&bodyParagraph, 76, 7, controlsHeight, area), area)
 	inner := dialogsInner(popup)
 	if inner.Dy() == 0 {
 		clearDialogFormGeometry(&dialog.form)
@@ -1454,15 +1482,9 @@ func renderRepositoryOrigin(frame *chat.Frame, area uv.Rectangle, dialog *Reposi
 	footer := uv.Rect(inner.Min.X, max(inner.Max.Y-1, 0), inner.Dx(), 1)
 	form := &dialog.form
 	form.BeginFrame()
-	// Moving focus scrolls back to the top, where the reason is.
-	viewport := form.Viewport(text, total, &chat.RowRange{Start: 0, End: 1})
-	frame.RenderWidget(bodyParagraph.WithScroll(viewport.Offset(), 0), text)
+	renderViewportText(frame, form.Viewport(text, total, nil), bodyParagraph, 0, total)
 	title := dismissibleModalTitle(&form.Form, popup, l10n.T("Repository history is missing"), chat.Title(true), true)
-	modal := chat.Modal().WithTitle(title)
-	if total > text.Dy() {
-		modal = modal.WithTitleBottom(chat.StyledLine(" "+l10n.T("PgUp/PgDn scroll")+" ", chat.Muted()))
-	}
-	frame.RenderWidget(modal, popup)
+	frame.RenderWidget(scrollingModal(form, title), popup)
 	chat.PathFieldRender(frame, field, &dialog.replacement, &form.Form, DialogControlField)
 	form.RenderActions(frame, footer, []chat.ButtonSpec[DialogControl]{
 		{ID: DialogControlCancel, Label: l10n.T("Cancel"), Enabled: true},
@@ -1921,12 +1943,11 @@ func renderConfirmation(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	case ConfirmationForceDestroy:
 		nominal = 11
 	}
-	bodyWidth := max(centeredRect(72, 1, area).Dx()-2, 0)
-	title, lines := dashboard.confirmationBody(confirmation, dialog.sessionName, bodyWidth)
+	innerWidth := popupInnerWidth(72, area)
+	title, lines := dashboard.confirmationBody(confirmation, dialog.sessionName, innerWidth)
 	buttons := confirmationButtons(confirmation)
 	lines = append(lines, chat.RawLine(""), confirmationKeyLine(buttons), chat.RawLine(""))
 	paragraph := dialogsParagraph(lines).WithWrap(chat.Wrap{Trim: false})
-	innerWidth := max(centeredRect(72, 1, area).Dx()-2, 0)
 	buttonsWidth := 0
 	for _, label := range buttons {
 		buttonsWidth += chat.RawLine(label).Width() + 5
@@ -1941,7 +1962,7 @@ func renderConfirmation(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	if suspend.keep != nil {
 		nominal, keepHeight = 0, suspend.keep.height(innerWidth)
 	}
-	height := popupHeight(&paragraph, 72, nominal, area) + keepHeight + controlsHeight + 2
+	height := popupHeight(&paragraph, 72, nominal, keepHeight+controlsHeight, area)
 	popup := centeredModal(frame, surfaces, 72, height, area)
 	inner := dialogsInner(popup)
 	if inner.Dy() == 0 {

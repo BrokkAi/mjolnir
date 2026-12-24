@@ -1,0 +1,132 @@
+package tui
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+// Hard-won: #2554: five dialogs cut off warnings and errors that did not fit,
+// with no way to scroll to the rest.
+func TestGoldenTuiDialogLongText(t *testing.T) {
+	const failure = "could not lock config file /home/ada/.config/git/config: Permission denied\n" +
+		"fatal: unable to write the new configuration because the directory is owned by another user"
+	var output strings.Builder
+	state := func(label string, dashboard *DashboardState, width, height int) {
+		t.Helper()
+		appendDialogRender(&output, label, width, height, drawn(dashboard, width, height))
+	}
+
+	importing := dashboardWithSession(stoppedSession())
+	var checkouts []string
+	for index := range 10 {
+		checkouts = append(checkouts, fmt.Sprintf("/work/repo-%02d — 1 tracked change", index+1))
+	}
+	importing.ShowImportBundleConfirmation(checkouts, nil, nil, core.ManagedWorktreeOptions{Available: true, DefaultCreate: true}, "/work/repo")
+	state("import: every checkout fits", importing, 80, 24)
+	state("import: the first checkouts on a short terminal", importing, 60, 12)
+	importing.HandleKey(key(tea.KeyPgDown))
+	state("import: Page Down", importing, 60, 12)
+	importing.HandleMouse(tea.MouseWheelMsg{X: 20, Y: 5, Button: tea.MouseWheelDown})
+	state("import: the wheel", importing, 60, 12)
+	for !dialogsImportBundleFocused(importing, DialogControlField) {
+		importing.HandleKey(key(tea.KeyTab))
+	}
+	state("import: Tab shows the project root", importing, 60, 12)
+	pageUp := func() {
+		for range 4 {
+			importing.HandleKey(key(tea.KeyPgUp))
+		}
+	}
+	pageUp()
+	state("import: Page Up from the project root", importing, 60, 12)
+	importing.HandleKey(key('2'))
+	state("import: typing returns to the project root", importing, 60, 12)
+	for !dialogsImportBundleFocused(importing, DialogControlImportManagedWorktree) {
+		importing.HandleKey(key(tea.KeyTab))
+	}
+	drawn(importing, 60, 12)
+	pageUp()
+	drawn(importing, 60, 12)
+	importing.HandleKey(key(' '))
+	state("import: Space returns to the checkbox it changes", importing, 60, 12)
+
+	importing.ShowImportProgress("Chosen session")
+	importing.UpdateImportProgress(2, nil, failure)
+	state("progress: a long message", importing, 80, 24)
+	importing.ShowImportRegistration()
+	importing.UpdateImportProgress(3, nil, failure)
+	state("progress: a short terminal", importing, 60, 12)
+	importing.HandleKey(key(tea.KeyPgDown))
+	state("progress: Page Down while it cannot be cancelled", importing, 60, 12)
+
+	identity := dashboardWithSession(runningSession())
+	identity.RequireGitIdentityCheck()
+	identity.DispatchCommand(CommandIdNewSessionWizard)
+	name := "Ada Lovelace"
+	identity.ApplyGitIdentityCheck(client.GitIdentity{Name: &name}, nil)
+	state("identity: the focused field on a short terminal", identity, 60, 9)
+	identity.HandleKey(key('a'))
+	identity.HandleKey(key(tea.KeyEnter))
+	identity.ApplyGitIdentitySave(client.GitIdentity{}, errors.New(failure))
+	state("identity: a failure comes into view", identity, 60, 9)
+	identity.HandleKey(key('b'))
+	state("identity: typing returns to the field", identity, 60, 9)
+	state("identity: the whole failure", identity, 80, 24)
+
+	targets := dashboardWithSession(runningSession())
+	template := targets.config.Get().Targets["podman"]
+	for index := range 9 {
+		targets.config.Mut().Targets[fmt.Sprintf("spare-%d", index)] = template
+	}
+	targets.beginTargetActions()
+	drawn(targets, 60, 12)
+	targets.HandleKey(key(tea.KeyPgDown))
+	state("targets: Page Down moves the selection while nothing scrolls", targets, 60, 12)
+	for range 2 {
+		targets.HandleKey(key(tea.KeyTab))
+	}
+	targets.HandleKey(key(tea.KeyEnter))
+	mode, ok := targets.mode.(ModeTargetActions)
+	if !ok || mode.testing == nil {
+		t.Fatalf("no test runs in %T", targets.mode)
+	}
+	targets.ApplyTargetTest(*mode.testing, errors.New(failure))
+	state("targets: a failure beside the list", targets, 60, 12)
+	targets.HandleKey(key(tea.KeyPgDown))
+	state("targets: Page Down scrolls the failure", targets, 60, 12)
+	targets.HandleKey(key(tea.KeyDown))
+	state("targets: Down moves the selection", targets, 60, 12)
+	state("targets: the whole failure", targets, 100, 40)
+
+	container := dashboardWithContainerSession()
+	container.beginContainerEdit()
+	editor := containerEditor(t, container)
+	editor.source.SetValue("~/cache")
+	editor.form.Focus(ContainerEditFocusSource)
+	state("container: the focused field on a short terminal", container, 60, 12)
+	container.HandleKey(key(tea.KeyEnter))
+	container.ContainerPathResolved(container.PathInputContext(), "", errors.New(failure))
+	state("container: a failure comes into view", container, 60, 12)
+	container.HandleKey(key(tea.KeyPgDown))
+	state("container: Page Down", container, 60, 12)
+	container.HandleKey(key('s'))
+	state("container: typing returns to the field", container, 60, 12)
+	var candidates []string
+	for index := range 9 {
+		candidates = append(candidates, fmt.Sprintf("~/caches-%d/", index))
+	}
+	container.HandleKey(dialogsControlKey(' '))
+	container.ApplyPathCompletions(container.PathInputContext(), "~/caches", core.PathCompletion{Candidates: candidates})
+	drawn(container, 60, 15)
+	container.HandleKey(key(tea.KeyPgDown))
+	state("container: Page Down moves in the open completions", container, 60, 15)
+
+	core.AssertGolden(t, "testdata", "tui-dialog-long-text", strings.TrimRight(output.String(), "\n"))
+}

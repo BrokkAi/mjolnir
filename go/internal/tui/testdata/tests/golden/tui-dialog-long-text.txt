@@ -1,0 +1,405 @@
+=== import: every checkout fits (80x24) ===
+╭ Worksp                                                                ───────╮
+│ defaul                                                                       │
+╰───────  ╭ × Confirm import ────────────────────────────────────────╮         │
+╭ Sessio  │These checkouts have uncommitted changes:                 │         │
+│ Create  │/work/repo-01 — 1 tracked change                          │  nversat│
+│         │/work/repo-02 — 1 tracked change                          │         │
+│  Prior  │/work/repo-03 — 1 tracked change                          │         │
+│         │/work/repo-04 — 1 tracked change                          │         │
+│hel ───  │/work/repo-05 — 1 tracked change                          │         │
+│› ■ ACP  │/work/repo-06 — 1 tracked change                          │  ───────╯
+│  Stopp  │/work/repo-07 — 1 tracked change                          │  ───────╮
+│  │ No   │/work/repo-08 — 1 tracked change                          │         │
+│  │      │/work/repo-09 — 1 tracked change                          │  ter on │
+╰───────  │/work/repo-10 — 1 tracked change                          │  ───────╯
+╭ Target  │                                                          │   ▁   ▄ ╮
+│  Host   │Checked creates a clean, separate checkout. Unchecked uses│  achine │
+╰───────  │the original directory with its current files.            │  ───────╯
+╭ Profil  │Project root on daemon host:                              │   ▁   ▄ ╮
+│ANTHROP  │/work/repo                                                │         │
+│ + refr  │☒ Create isolated checkout                                │         │
+│OPENAI   │  Cancel     Continue                                     │         │
+│ + 2 re  ╰──────────────────────────────────────────────────────────╯         │
+╰───────                                                                ───────╯
+Enter op                                                                palette
+
+=== import: the first checkouts on a short terminal (60x12) ===
+
+                                                      ).
+       ╭ × Confirm import ─────────────────────────╮
+       │These checkouts have uncommitted changes:  │
+       │/work/repo-01 — 1 tracked change           │
+       │/work/repo-02 — 1 tracked change           │
+       │/work/repo-03 — 1 tracked change           │
+       │/work/repo-04 — 1 tracked change           │
+       │  Cancel     Continue                      │
+       ╰ PgUp/PgDn scroll ─────────────────────────╯
+
+
+
+=== import: Page Down (60x12) ===
+
+                                                      ).
+       ╭ × Confirm import ─────────────────────────╮
+       │/work/repo-05 — 1 tracked change           │
+       │/work/repo-06 — 1 tracked change           │
+       │/work/repo-07 — 1 tracked change           │
+       │/work/repo-08 — 1 tracked change           │
+       │/work/repo-09 — 1 tracked change           │
+       │  Cancel     Continue                      │
+       ╰ PgUp/PgDn scroll ─────────────────────────╯
+
+
+
+=== import: the wheel (60x12) ===
+
+                                                      ).
+       ╭ × Confirm import ─────────────────────────╮
+       │/work/repo-06 — 1 tracked change           │
+       │/work/repo-07 — 1 tracked change           │
+       │/work/repo-08 — 1 tracked change           │
+       │/work/repo-09 — 1 tracked change           │
+       │/work/repo-10 — 1 tracked change           │
+       │  Cancel     Continue                      │
+       ╰ PgUp/PgDn scroll ─────────────────────────╯
+
+
+
+=== import: Tab shows the project root (60x12) ===
+
+                                                      ).
+       ╭ × Confirm import ─────────────────────────╮
+       │Unchecked uses the original directory with │
+       │its current files.                         │
+       │                                           │
+       │Project root on daemon host:               │
+       │/work/repo                                 │
+       │  Cancel     Continue                      │
+       ╰ PgUp/PgDn scroll ─────────────────────────╯
+
+
+
+=== import: Page Up from the project root (60x12) ===
+
+                                                      ).
+       ╭ × Confirm import ─────────────────────────╮
+       │These checkouts have uncommitted changes:  │
+       │/work/repo-01 — 1 tracked change           │
+       │/work/repo-02 — 1 tracked change           │
+       │/work/repo-03 — 1 tracked change           │
+       │/work/repo-04 — 1 tracked change           │
+       │  Cancel     Continue                      │
+       ╰ PgUp/PgDn scroll ─────────────────────────╯
+
+
+
+=== import: typing returns to the project root (60x12) ===
+
+                                                      ).
+       ╭ × Confirm import ─────────────────────────╮
+       │Unchecked uses the original directory with │
+       │its current files.                         │
+       │                                           │
+       │Project root on daemon host:               │
+       │/work/repo2                                │
+       │  Cancel     Continue                      │
+       ╰ PgUp/PgDn scroll ─────────────────────────╯
+
+
+
+=== import: Space returns to the checkbox it changes (60x12) ===
+
+                                                      ).
+       ╭ × Confirm import ─────────────────────────╮
+       │its current files.                         │
+       │                                           │
+       │Project root on daemon host:               │
+       │/work/repo2                                │
+       │☐ Create isolated checkout                 │
+       │  Cancel     Continue                      │
+       ╰ PgUp/PgDn scroll ─────────────────────────╯
+
+
+
+=== progress: a long message (80x24) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────╮
+│ default                            ≡ ││                                      │
+╰──────────────────────────────────────╯│           ✦  M J O L N I R           │
+╭ Sessions ───────────────────── ▁   ▄ ╮│                                      │
+│ Create                                                                nversat│
+│                                                                              │
+│  Prior  ╭ × Importing session · progress 2/? ──────────────────────╮         │
+│         │Chosen session                                            │         │
+│hel ───  │                                                          │         │
+│› ■ ACP  │could not lock config file /home/ada/.config/git/config:  │  ───────╯
+│  Stopp  │Permission denied                                         │  ───────╮
+│  │ No   │fatal: unable to write the new configuration because the  │         │
+│  │      │directory is owned by another user                        │  ter on │
+╰───────  │The dashboard remains responsive while the import runs.   │  ───────╯
+╭ Target  │                                                          │   ▁   ▄ ╮
+│  Host   │                          Cancel                          │  achine │
+╰───────  ╰──────────────────────────────────────────────────────────╯  ───────╯
+╭ Profil                                                                 ▁   ▄ ╮
+│ANTHROP                                                                       │
+│ + refreshing…                                                                │
+│OPENAI                                                                        │
+│ + 2 refreshing…                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? palette
+
+=== progress: a short terminal (60x12) ===
+
+                                                      ).
+       ╭ × Importing session · progress 3/? ───────╮
+       │Chosen session                             │
+       │                                           │
+       │could not lock config file                 │
+       │/home/ada/.config/git/config: Permission   │
+       │denied                                     │
+       │                  Cancel                   │
+       ╰ PgUp/PgDn scroll ─────────────────────────╯
+
+
+
+=== progress: Page Down while it cannot be cancelled (60x12) ===
+
+                                                      ).
+       ╭ × Importing session · progress 3/? ───────╮
+       │fatal: unable to write the new             │
+       │configuration because the directory is     │
+       │owned by another user                      │
+       │The dashboard remains responsive while the │
+       │import runs.                               │
+       │                  Cancel                   │
+       ╰ PgUp/PgDn scroll ─────────────────────────╯
+
+
+
+=== identity: the focused field on a short terminal (60x9) ===
+
+     Incre                                        y 9).
+            ╭ × Set up Git identity ───────────╮
+            │Name:  Ada Lovelace               │
+            │Email:                            │
+            │  Skip     Save                   │
+            ╰ PgUp/PgDn scroll ────────────────╯
+
+
+
+=== identity: a failure comes into view (60x9) ===
+
+     Incre                                        y 9).
+            ╭ × Set up Git identity ───────────╮
+            │could not lock config file        │
+            │/home/ada/.config/git/config:     │
+            │  Skip     Save                   │
+            ╰ PgUp/PgDn scroll ────────────────╯
+
+
+
+=== identity: typing returns to the field (60x9) ===
+
+     Incre                                        y 9).
+            ╭ × Set up Git identity ───────────╮
+            │Name:  Ada Lovelace               │
+            │Email: ab                         │
+            │  Skip     Save                   │
+            ╰ PgUp/PgDn scroll ────────────────╯
+
+
+
+=== identity: the whole failure (80x24) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────╮
+│ default                            ≡ ││                                      │
+╰─────────────                                                     R           │
+╭ Sessions ───                                                                 │
+│ Create   Ope  ╭ × Set up Git identity ───────────────────────╮  its conversat│
+│               │could not lock config file                    │               │
+│  Priority —   │/home/ada/.config/git/config: Permission      │               │
+│               │denied                                        │               │
+│hel ─────────  │fatal: unable to write the new configuration  │               │
+│› · ACP prett  │because the directory is owned by another user│  ─────────────╯
+│  Idle  podma  │                                              │  ─────────────╮
+│  │ No messag  │Git on this host has no commit author, so     │               │
+│  │            │sessions cannot commit. Mjolnir saves this to │  hen Enter on │
+╰─────────────  │your global Git configuration.                │  ─────────────╯
+╭ Targets ▾ ──  │                                              │  ────── ▁   ▄ ╮
+│  Host / flee  │Name:  Ada Lovelace                           │   Add machine │
+╰─────────────  │Email: ab                                     │  ─────────────╯
+╭ Profiles ▾ (  │                                              │  ────── ▁   ▄ ╮
+│ANTHROPIC      │  Skip     Save                               │               │
+│ + refreshing  ╰──────────────────────────────────────────────╯               │
+│OPENAI                                                                        │
+│ + 2 refreshi                                                                 │
+╰──────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? palette
+
+=== targets: Page Down moves the selection while nothing scrolls (60x12) ===
+
+     I                                               2).
+        ╭ × Target actions ───────────────────────╮
+        │spare-2                  local Podman    │
+        │spare-3                  local Podman    │
+        │spare-4                  local Podman    │
+        │spare-5                  local Podman    │
+        │spare-6                  local Podman    │
+        │  Rename     Test     Settings           │
+        ╰─────────────────────────────────────────╯
+
+
+
+=== targets: a failure beside the list (60x12) ===
+
+     I                                               2).
+        ╭ × Target actions ───────────────────────╮
+        │spare-3                  local Podman    │
+        │spare-4                  local Podman    │
+        │spare-4: could not lock config file      │
+        │/home/ada/.config/git/config: Permission │
+        │denied                                   │
+        │  Rename     Test     Settings           │
+        ╰ PgUp/PgDn scroll ───────────────────────╯
+
+
+
+=== targets: Page Down scrolls the failure (60x12) ===
+
+     I                                               2).
+        ╭ × Target actions ───────────────────────╮
+        │spare-3                  local Podman    │
+        │spare-4                  local Podman    │
+        │fatal: unable to write the new           │
+        │configuration because the directory is   │
+        │owned by another user                    │
+        │  Rename     Test     Settings           │
+        ╰ PgUp/PgDn scroll ───────────────────────╯
+
+
+
+=== targets: Down moves the selection (60x12) ===
+
+     I                                               2).
+        ╭ × Target actions ───────────────────────╮
+        │spare-4                  local Podman    │
+        │spare-5                  local Podman    │
+        │fatal: unable to write the new           │
+        │configuration because the directory is   │
+        │owned by another user                    │
+        │  Rename     Test     Settings           │
+        ╰ PgUp/PgDn scroll ───────────────────────╯
+
+
+
+=== targets: the whole failure (100x40) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
+│ default                            ≡ ││                                                          │
+╰──────────────────────────────────────╯│                                                          │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
+│ Create   Open   Filter: _____________││                                                          │
+│                                      ││                                                          │
+│  Priority — nothing needs you        ││                                                          │
+│                                                                                                  │
+│hel ───────                                                                                       │
+│› · ACP pre  ╭ × Target actions ────────────────────────────────────────────────────╮             │
+│  Idle  pod  │podman                   local Podman                                 │             │
+│  │ No mess  │spare-0                  local Podman                                 │             │
+│  │          │spare-1                  local Podman                                 │  on.        │
+│             │spare-2                  local Podman                                 │             │
+│             │spare-3                  local Podman                                 │             │
+│             │spare-4                  local Podman                                 │             │
+│             │spare-5                  local Podman                                 │             │
+│             │spare-6                  local Podman                                 │             │
+│             │spare-7                  local Podman                                 │             │
+│             │spare-8                  local Podman                                 │             │
+│             │                                                                      │             │
+│             │spare-4: could not lock config file /home/ada/.config/git/config:     │             │
+│             │Permission denied                                                     │             │
+│             │fatal: unable to write the new configuration because the directory is │             │
+│             │owned by another user                                                 │             │
+│             │                                                                      │  ───────────╯
+│             │                                                                      │  ───────────╮
+│             │Up/Down selects target · Tab selects action · Esc closes              │             │
+│             │  Rename     Test     Settings                                        │  o open.    │
+╰───────────  ╰──────────────────────────────────────────────────────────────────────╯  ───────────╯
+╭ Targets ▾                                                                             ──── ▁   ▄ ╮
+│  Host / fl                                                                            dd machine │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Profiles ▾ (not refreshed)──────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│ANTHROPIC                                                                                         │
+│ + refreshing…                                                                                    │
+│OPENAI                                                                                            │
+│ + 2 refreshing…                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
+
+=== container: the focused field on a short terminal (60x12) ===
+
+     In                                              2).
+         ╭ × Edit container size and mounts ──────╮
+         │Attached directories                    │
+         │/srv/data -> /mnt/data · cow            │
+         │                                        │
+         │Attach host directory: ~/cache          │
+         │Enter attaches/accepts · Space edits · d│
+         │  Cancel     Save                       │
+         ╰ PgUp/PgDn scroll ──────────────────────╯
+
+
+
+=== container: a failure comes into view (60x12) ===
+
+     In                                              2).
+         ╭ × Edit container size and mounts ──────╮
+         │could not lock config file              │
+         │/home/ada/.config/git/config: Permission│
+         │denied                                  │
+         │fatal: unable to write the new          │
+         │Enter attaches/accepts · Space edits · d│
+         │  Cancel     Save                       │
+         ╰ PgUp/PgDn scroll ──────────────────────╯
+
+
+
+=== container: Page Down (60x12) ===
+
+     In                                              2).
+         ╭ × Edit container size and mounts ──────╮
+         │configuration because the directory is  │
+         │owned by another user                   │
+         │                                        │
+         │Session: ACP pretty name                │
+         │Enter attaches/accepts · Space edits · d│
+         │  Cancel     Save                       │
+         ╰ PgUp/PgDn scroll ──────────────────────╯
+
+
+
+=== container: typing returns to the field (60x12) ===
+
+     In                                              2).
+         ╭ × Edit container size and mounts ──────╮
+         │Attached directories                    │
+         │/srv/data -> /mnt/data · cow            │
+         │                                        │
+         │Attach host directory: ~/caches         │
+         │Enter attaches/accepts · Space edits · d│
+         │  Cancel     Save                       │
+         ╰ PgUp/PgDn scroll ──────────────────────╯
+
+
+
+=== container: Page Down moves in the open completions (60x15) ===
+
+     In                                              5).
+         ╭ × Edit container size ╭ matches ──────╮╮
+         │Attached directories   │~/caches-1/    ││
+         │/srv/data -> /mnt/data │~/caches-2/    ││
+         │                       │~/caches-3/    ││
+         │Attach host directory: │~/caches-4/    ││
+         │Container destination: │~/caches-5/    ││
+         │Access: ro · read-only │~/caches-6/    ││
+         │                       │~/caches-7/    ││
+         │Enter attaches/accepts │~/caches-8/    ││
+         │  Cancel     Save      ╰───────────────╯│
+         ╰ PgUp/PgDn scroll ──────────────────────╯

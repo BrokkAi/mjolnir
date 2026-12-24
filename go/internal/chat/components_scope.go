@@ -720,15 +720,28 @@ type formCore struct {
 	blockedActivation *any
 	viewport          *formViewport
 	viewportFocus     *any
-	viewportReveal    bool
+	viewportReveal    viewportReveal
 	viewportActive    bool
+	viewportPaged     bool
 }
+
+// viewportReveal is what the next layout of the scrolling body brings into
+// view. The last request wins.
+type viewportReveal uint8
+
+const (
+	// revealNothing keeps the scroll position, unless the focus or the
+	// body's area changed.
+	revealNothing viewportReveal = iota
+	revealFocus
+	revealTop
+)
 
 // newFormCore creates an empty form core.
 func newFormCore() formCore {
 	return formCore{
 		eventTime:      time.Now(),
-		viewportReveal: true,
+		viewportReveal: revealFocus,
 	}
 }
 
@@ -782,6 +795,7 @@ func (f *formCore) BeginUpdate() {
 func (f *formCore) BeginFrame() {
 	f.BeginUpdate()
 	f.viewportActive = false
+	f.viewportPaged = false
 	for i := range f.controls {
 		control := &f.controls[i]
 		control.cursorMap = nil
@@ -801,22 +815,28 @@ func (f *formCore) Viewport(area uv.Rectangle, contentHeight int, focusedBlock *
 	if focused == nil {
 		focused = f.focusedKey()
 	}
-	reveal := f.viewportReveal ||
-		!optionalKeysEqual(f.viewportFocus, focused) ||
-		(f.viewport != nil && f.viewport.viewport.areaRect() != area)
+	reveal := f.viewportReveal
+	if reveal == revealNothing && (!optionalKeysEqual(f.viewportFocus, focused) ||
+		(f.viewport != nil && f.viewport.viewport.areaRect() != area)) {
+		reveal = revealFocus
+	}
 	previous := 0
 	if f.viewport != nil {
 		previous = f.viewport.viewport.Offset()
 	}
 	var block *RowRange
-	if reveal {
+	switch reveal {
+	case revealFocus:
 		block = focusedBlock
+	case revealTop:
+		block = &RowRange{Start: 0, End: 1}
+	case revealNothing:
 	}
 	viewport := NewFormViewport(area, contentHeight, previous, block)
 	f.viewport = &formViewport{viewport: viewport, contentHeight: contentHeight}
 	f.viewportActive = true
 	f.viewportFocus = focused
-	f.viewportReveal = false
+	f.viewportReveal = revealNothing
 	return viewport
 }
 
@@ -841,7 +861,20 @@ func (f *formCore) ScrollViewport(rows int) {
 	if f.viewportFocus == nil {
 		f.viewportFocus = f.focusedKey()
 	}
-	f.viewportReveal = false
+	f.viewportReveal = revealNothing
+}
+
+// viewportPageRows is how far a page key moves the scrolling body.
+const viewportPageRows = 5
+
+// PageViewport gives Page Up and Page Down to the scrolling body when it does
+// not fit its area, and reports whether it did.
+//
+//go:noinline
+func (f *formCore) PageViewport() bool {
+	f.viewportPaged = f.viewport != nil && f.viewportActive &&
+		f.viewport.contentHeight > f.viewport.viewport.areaRect().Dy()
+	return f.viewportPaged
 }
 
 // RevealFocused reveals the focused block on the next layout, even if focus
@@ -850,7 +883,15 @@ func (f *formCore) ScrollViewport(rows int) {
 //
 //go:noinline
 func (f *formCore) RevealFocused() {
-	f.viewportReveal = true
+	f.viewportReveal = revealFocus
+}
+
+// RevealTop scrolls the body to its first row on the next layout, whatever
+// has focus. Use for a message placed above the controls.
+//
+//go:noinline
+func (f *formCore) RevealTop() {
+	f.viewportReveal = revealTop
 }
 
 // SetFieldUsesVerticalKeys reserves vertical arrows for a field's editor or
@@ -1116,8 +1157,9 @@ func controlKindLengthChanged(before, after ControlKind) bool {
 func (f *formCore) Clear() {
 	f.viewport = nil
 	f.viewportActive = false
+	f.viewportPaged = false
 	f.viewportFocus = nil
-	f.viewportReveal = true
+	f.viewportReveal = revealFocus
 	f.CancelPointer()
 	f.order = f.order[:0]
 	f.lastOrder = f.lastOrder[:0]
@@ -1265,7 +1307,7 @@ func (f *formCore) Focus(id any) {
 // for a disabled button: nobody chose the control they focus.
 func (f *formCore) setFocus(id any) {
 	if current, ok := f.Focused(); !ok || current != id {
-		f.viewportReveal = true
+		f.viewportReveal = revealFocus
 	}
 	if control := f.activeControl(id); control != nil && control.enabled {
 		if f.focusTree.isValidWidget(control.flag) {
@@ -1615,6 +1657,16 @@ func (f *formCore) handleKey(event tea.Msg) (formResult, bool) {
 		}
 		return with(formAction{kind: actionCancel})
 	}
+	// An open popup keeps the page keys for its own rows.
+	if ordinary && f.viewportPaged && (code == tea.KeyPgUp || code == tea.KeyPgDown) &&
+		!(hasFocused && (controlKindIsExpandedComboBox(f.kind(focusedID)) || controlKindIsExpandedPathField(f.kind(focusedID)))) {
+		rows := viewportPageRows
+		if code == tea.KeyPgUp {
+			rows = -rows
+		}
+		f.ScrollViewport(rows)
+		return handled()
+	}
 
 	if !hasFocused {
 		return formResult{}, false
@@ -1774,7 +1826,7 @@ func (f *formCore) focusPendingSibling(forward bool) bool {
 			changed = f.focusTree.prev()
 		}
 		if !optionalKeysEqual(f.focusedKey(), previous) {
-			f.viewportReveal = true
+			f.viewportReveal = revealFocus
 			f.blockedActivation = nil
 		}
 		return changed
@@ -2279,6 +2331,7 @@ func (f *formCore) Clone() formCore {
 	clone.viewportFocus = optionalKey(f.viewportFocus)
 	clone.viewportReveal = f.viewportReveal
 	clone.viewportActive = f.viewportActive
+	clone.viewportPaged = f.viewportPaged
 	// A physical pointer gesture belongs to the original view, never a draft
 	// copy.
 	clone.pointerOwner = nil

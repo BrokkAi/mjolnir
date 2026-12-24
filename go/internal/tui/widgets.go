@@ -17,6 +17,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // Truncate is chat's Truncate (`mj_chat::components::Truncate`).
@@ -64,13 +65,37 @@ func modalArea(area uv.Rectangle) uv.Rectangle {
 	return chat.ModalArea(area)
 }
 
-// popupHeight is the popup height that keeps every wrapped line of
-// paragraph visible, never shrinking below the dialog's nominal height.
-func popupHeight(paragraph *chat.Paragraph, widthPercent, nominal int, area uv.Rectangle) int {
-	innerWidth := max(centeredRect(widthPercent, 1, area).Dx()-2, 0)
+// popupInnerWidth is the width inside the border of a popup of widthPercent.
+func popupInnerWidth(widthPercent int, area uv.Rectangle) int {
+	return max(centeredRect(widthPercent, 1, area).Dx()-2, 0)
+}
+
+// popupHeight is the height of a popup that shows every wrapped line of
+// paragraph, and at least nominal rows for it, above controls rows and inside
+// a border.
+func popupHeight(paragraph *chat.Paragraph, widthPercent, nominal, controls int, area uv.Rectangle) int {
 	// Rust's height is a u16 and saturates there.
-	wrapped := min(paragraph.LineCount(innerWidth), math.MaxUint16)
-	return max(nominal, wrapped)
+	wrapped := min(paragraph.LineCount(popupInnerWidth(widthPercent, area)), math.MaxUint16)
+	return max(nominal, wrapped) + controls + 2
+}
+
+// scrollingModal is a modal's border around the form's scrolling body. While
+// the body does not fit, Page Up and Page Down scroll it and the bottom border
+// says so. Call it after form.Viewport.
+func scrollingModal[K comparable](form *chat.Dialog[K], title chat.Line) chat.Block {
+	modal := chat.Modal().WithTitle(title)
+	if form.PageViewport() {
+		modal = modal.WithTitleBottom(chat.StyledLine(" "+l10n.T("PgUp/PgDn scroll")+" ", chat.Muted()))
+	}
+	return modal
+}
+
+// renderViewportText draws the part of paragraph that viewport shows, when its
+// height wrapped rows start at content row start.
+func renderViewportText(frame *chat.Frame, viewport chat.FormViewport, paragraph chat.Paragraph, start, height int) {
+	if rect := viewport.Row(start, height); rect.Dy() > 0 {
+		frame.RenderWidget(paragraph.WithScroll(max(viewport.Offset()-start, 0), 0), rect)
+	}
 }
 
 // formatResourceBytes is core's FormatResourceBytes.
