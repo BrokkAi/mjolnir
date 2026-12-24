@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -35,15 +36,26 @@ func TestResumeRepairWorkerUpload(t *testing.T) {
 }
 
 // Hard-won: #1991: a parked Move held the session while uploading its worker.
+// Hard-won: #2371: the runtime of a finished case held the upgrade gate and retried the Move of a later case.
 func TestParkedMoveWorkerUpload(t *testing.T) {
 	checkWorkerUploads(t, []string{"move", "move-recovered", "move-drain", "move-recovered-drain", "move-cancel", "move-cancel-bad-config", "move-failed", "move-unchanged", "move-stale", "move-retried", "move-closed"})
 }
 
+// Each case runs in a process and store of its own. The background work of a
+// finished case outlives its runtime: in a shared process it held the upgrade
+// gate during a later case's upload and ran that case's Move itself.
 func checkWorkerUploads(t *testing.T, modes []string) {
-	t.Helper()
-	if !isolatedTestStore(t, daemonTestsModule) {
-		return
+	for _, mode := range modes {
+		t.Run(mode, func(t *testing.T) {
+			if isolatedTestStore(t, daemonTestsModule) {
+				checkWorkerUpload(t, mode, pinUploadedWorker(t))
+			}
+		})
 	}
+}
+
+func pinUploadedWorker(t *testing.T) []byte {
+	t.Helper()
 	// The SSH transport compresses stdin. Keep the upload larger than a pipe.
 	data := make([]byte, 128<<10)
 	_, err := rand.Read(data)
@@ -54,9 +66,7 @@ func checkWorkerUploads(t *testing.T, modes []string) {
 	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{
 		{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementPortableLinux}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}},
 	}})
-	for _, mode := range modes {
-		t.Run(mode, func(t *testing.T) { checkWorkerUpload(t, mode, data) })
-	}
+	return data
 }
 
 func checkWorkerUpload(t *testing.T, mode string, data []byte) {
@@ -78,6 +88,7 @@ func checkWorkerUpload(t *testing.T, mode string, data []byte) {
 	write(root+"/hel", []byte("stale"))
 	t.Setenv("MJ_TEST_REMOTE", dir)
 	t.Setenv("MJ_TEST_ID", id)
+	t.Setenv("MJ_TEST_OWNER_PID", strconv.Itoa(os.Getpid()))
 	fencedMustNoError(t, "remote platform", os.WriteFile(path("uname"), []byte("#!/bin/sh\necho Linux x86_64\n"), 0700))
 	installWindowsOrderingSSH(t, dir, `#!/bin/sh
 export HOME="$MJ_TEST_REMOTE"
@@ -92,7 +103,11 @@ case "$command" in
  *) exec sh -c "$command";;
 esac
 echo x >> "$step"
-while [ ! -f "$step.release" ]; do sleep .02; done
+# A held step also ends once its directory or the test process is gone.
+while [ ! -f "$step.release" ]; do
+ [ -d "$HOME" ] && kill -0 "$MJ_TEST_OWNER_PID" 2>/dev/null || exit 1
+ sleep .02
+done
 if [ -f teardown ]; then echo MJOLNIR-SSH-SESSION-STARTED; exit 1; fi
 if [ "$step" = upload ]; then
  exec sh -c "$command"
