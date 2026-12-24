@@ -566,13 +566,13 @@ func notificationMessage(ctx context.Context, state *serverState, r *http.Reques
 		if card := session.NotificationCard; card != nil && card.Form != nil &&
 			card.ItemDestination(sessionID, len(card.Entries)) == *expected.Holder &&
 			card.Form.RequestID == *expected.RequestID && card.Form.RaisedAtMs == *expected.RaisedAtMs {
-			return JSONResponse(http.StatusOK, map[string]string{"session_id": *expected.Holder, "text": card.Form.Message}), nil
+			return JSONResponse(http.StatusOK, map[string]string{"session_id": *expected.Holder, "text": card.Form.In(requestLocalizer(ctx)).Message}), nil
 		}
 		// Other live requests can share a session. History already carries
 		// its prompt and must never satisfy a live form selector.
 		for ref := range core.PriorityReferences(snapshot.PriorityNotifications, nil) {
 			if !ref.Historical && ref.SessionID == sessionID && ref.Form != nil && ref.Form.Holder == *expected.Holder && ref.Form.RequestID == *expected.RequestID && ref.Form.RaisedAtMs == *expected.RaisedAtMs {
-				return JSONResponse(http.StatusOK, map[string]string{"session_id": ref.Form.Holder, "text": ref.Form.Message}), nil
+				return JSONResponse(http.StatusOK, map[string]string{"session_id": ref.Form.Holder, "text": ref.Form.In(requestLocalizer(ctx)).Message}), nil
 			}
 		}
 		return nil, apiErrorNotFoundf("notification form not found")

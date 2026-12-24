@@ -1,6 +1,10 @@
 package core
 
-import "iter"
+import (
+	"iter"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+)
 
 // ActivityFeed is immutable once published. Entries are oldest first.
 type ActivityFeed struct {
@@ -69,7 +73,9 @@ type ActivityFeedEntry struct {
 	RequestID         string                   `json:"request_id,omitempty"`
 	Native            bool                     `json:"native,omitempty"`
 	FormMessage       *string                  `json:"form_message,omitempty"`
-	EpisodeID         string                   `json:"episode_id,omitempty"`
-	FailureGen        uint64                   `json:"failure_gen,omitempty"`
-	FailureAttention  SessionAttention         `json:"failure_attention,omitempty"`
+	// FormWords is FormMessage in pieces, when it is a sentence of ours.
+	FormWords        *l10n.Message    `json:"form_words,omitempty"`
+	EpisodeID        string           `json:"episode_id,omitempty"`
+	FailureGen       uint64           `json:"failure_gen,omitempty"`
+	FailureAttention SessionAttention `json:"failure_attention,omitempty"`
 }
