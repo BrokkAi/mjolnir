@@ -1213,11 +1213,11 @@ func sha256Hex(bytesArg []byte) string {
 // The file stays in place so that all of them lock the same one.
 func acquireUpdateLock(ctx context.Context, path string) (*core.FileLock, error) {
 	// Never writable by everyone, as install.sh creates it.
-	file, refused := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o664)
+	file, refused := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o644)
 	if refused == nil && runtime.GOOS != "windows" {
 		// This update can use the file either way.
-		if err := makeUpdateLockReadable(file); err != nil {
-			slog.Warn("other users may be unable to open the update lock file; continuing", "path", path, "error", err)
+		if err := shareUpdateLock(file, filepath.Dir(path)); err != nil {
+			slog.Warn("other users may be unable to lock the update lock file; continuing", "path", path, "error", err)
 		}
 	}
 	if errors.Is(refused, fs.ErrExist) {
@@ -1250,15 +1250,22 @@ func acquireUpdateLock(ctx context.Context, path string) (*core.FileLock, error)
 	return lock, nil
 }
 
-// makeUpdateLockReadable lets the next user open a lock file whatever the umask
-// of this one. The caller must have created the file: a path that was already
-// there can be a link to any file of this user, such as a credential.
-func makeUpdateLockReadable(created *os.File) error {
-	info, err := created.Stat()
-	if err != nil || info.Mode().Perm()&0o444 == 0o444 {
-		return err
+// shareUpdateLock gives a new lock file the mode that install.sh creates it
+// with, whatever the umask of this user. Everyone can read it, and whoever may
+// write the directory by its group can write the file, because NFS locks it only
+// for those (#2527). The caller must have created the file: a path that was
+// already there can be a link to any file of this user, such as a credential.
+func shareUpdateLock(created *os.File, directory string) error {
+	mode := fs.FileMode(0o644)
+	parent, parentErr := os.Stat(directory)
+	if parentErr == nil && parent.Mode().Perm()&0o020 != 0 {
+		mode = 0o664
 	}
-	return created.Chmod(info.Mode().Perm() | 0o444)
+	info, err := created.Stat()
+	if err == nil && info.Mode().Perm()&mode != mode {
+		err = created.Chmod(info.Mode().Perm() | mode)
+	}
+	return errors.Join(parentErr, err)
 }
 
 // Extract the complete application bundle before changing any installed file.
