@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
@@ -344,91 +345,97 @@ func TestAWorkerWithoutAProjectionIsNotRetriedUntilItsViewChanges(t *testing.T) 
 }
 
 func TestDroppingRuntimeFeedCancelsADelayedPoll(t *testing.T) {
-	var pollDropped atomic.Bool
-	started := make(chan struct{}, 1)
-	feed := spawnRuntimeFeedWith("workspace-1", func(ctx context.Context, _ string, _ uint64) (wiretypes.RuntimeProjection, error) {
-		started <- struct{}{}
-		<-ctx.Done()
-		pollDropped.Store(true)
-		return wiretypes.RuntimeProjection{}, ctx.Err()
-	}, func(context.Context, string) (storedProjection, error) { return nil, nil })
-	select {
-	case <-started:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the delayed poll did not start")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		var pollDropped atomic.Bool
+		started := make(chan struct{}, 1)
+		feed := spawnRuntimeFeedWith("workspace-1", func(ctx context.Context, _ string, _ uint64) (wiretypes.RuntimeProjection, error) {
+			started <- struct{}{}
+			<-ctx.Done()
+			pollDropped.Store(true)
+			return wiretypes.RuntimeProjection{}, ctx.Err()
+		}, func(context.Context, string) (storedProjection, error) { return nil, nil })
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the delayed poll did not start")
+		}
 
-	feed.Drop()
-	waitForFlag(t, &pollDropped)
+		feed.Drop()
+		waitForFlag(t, &pollDropped)
+	})
 }
 
 func TestDroppingRuntimeFeedCancelsADelayedProjectionLoad(t *testing.T) {
-	var loadDropped atomic.Bool
-	started := make(chan struct{}, 1)
-	feed := spawnRuntimeFeedWith("workspace-1", func(context.Context, string, uint64) (wiretypes.RuntimeProjection, error) {
-		return feedSnapshot(1, []wiretypes.RuntimeSessionView{runtimeFeedView("session-1", 1, "digest-1")}, nil), nil
-	}, func(ctx context.Context, _ string) (storedProjection, error) {
-		started <- struct{}{}
-		<-ctx.Done()
-		loadDropped.Store(true)
-		return nil, ctx.Err()
-	})
-	t.Cleanup(feed.Drop)
-	if _, ok := recvFeedUpdate(t, &feed).(RuntimeFeedUpdateSnapshot); !ok {
-		t.Fatal("expected a snapshot")
-	}
-	select {
-	case <-started:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the delayed load did not start")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		var loadDropped atomic.Bool
+		started := make(chan struct{}, 1)
+		feed := spawnRuntimeFeedWith("workspace-1", func(context.Context, string, uint64) (wiretypes.RuntimeProjection, error) {
+			return feedSnapshot(1, []wiretypes.RuntimeSessionView{runtimeFeedView("session-1", 1, "digest-1")}, nil), nil
+		}, func(ctx context.Context, _ string) (storedProjection, error) {
+			started <- struct{}{}
+			<-ctx.Done()
+			loadDropped.Store(true)
+			return nil, ctx.Err()
+		})
+		t.Cleanup(feed.Drop)
+		if _, ok := recvFeedUpdate(t, &feed).(RuntimeFeedUpdateSnapshot); !ok {
+			t.Fatal("expected a snapshot")
+		}
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the delayed load did not start")
+		}
 
-	feed.Drop()
-	waitForFlag(t, &loadDropped)
+		feed.Drop()
+		waitForFlag(t, &loadDropped)
+	})
 }
 
 // Hard-won: d1572bd123: four slow tails kept later sessions from attaching during upgrade.
 func TestBlockedSessionLoadsDoNotQueueOtherSessions(t *testing.T) {
-	var sessions []wiretypes.RuntimeSessionView
-	for id := 1; id <= 5; id++ {
-		sessions = append(sessions, runtimeFeedView(fmt.Sprintf("session-%d", id), 1, "digest-1"))
-	}
-	started := make(chan string, len(sessions))
-	dropped := make(chan string, len(sessions))
-	feed := spawnRuntimeFeedWith("workspace-1", func(context.Context, string, uint64) (wiretypes.RuntimeProjection, error) {
-		return feedSnapshot(1, sessions, nil), nil
-	}, func(ctx context.Context, sessionID string) (storedProjection, error) {
-		started <- sessionID
-		if sessionID != "session-5" {
-			<-ctx.Done()
-			dropped <- sessionID
-			return nil, ctx.Err()
+	synctest.Test(t, func(t *testing.T) {
+		var sessions []wiretypes.RuntimeSessionView
+		for id := 1; id <= 5; id++ {
+			sessions = append(sessions, runtimeFeedView(fmt.Sprintf("session-%d", id), 1, "digest-1"))
 		}
-		return feedProjection(sessionID, 1, "digest-1"), nil
+		started := make(chan string, len(sessions))
+		dropped := make(chan string, len(sessions))
+		feed := spawnRuntimeFeedWith("workspace-1", func(context.Context, string, uint64) (wiretypes.RuntimeProjection, error) {
+			return feedSnapshot(1, sessions, nil), nil
+		}, func(ctx context.Context, sessionID string) (storedProjection, error) {
+			started <- sessionID
+			if sessionID != "session-5" {
+				<-ctx.Done()
+				dropped <- sessionID
+				return nil, ctx.Err()
+			}
+			return feedProjection(sessionID, 1, "digest-1"), nil
+		})
+		t.Cleanup(feed.Drop)
+		if _, ok := recvFeedUpdate(t, &feed).(RuntimeFeedUpdateSnapshot); !ok {
+			t.Fatal("expected a snapshot")
+		}
+		timeout := time.After(5 * time.Second)
+		for range sessions {
+			select {
+			case <-started:
+			case <-timeout:
+				t.Fatal("a session read waited on another session")
+			}
+		}
+		if update, ok := recvFeedUpdate(t, &feed).(RuntimeFeedUpdateSession); !ok || update.SessionID != "session-5" {
+			t.Fatalf("expected fifth session, got %+v", update)
+		}
+		feed.Drop()
+		for range len(sessions) - 1 {
+			select {
+			case <-dropped:
+			case <-timeout:
+				t.Fatal("a pending read survived cancellation")
+			}
+		}
 	})
-	t.Cleanup(feed.Drop)
-	if _, ok := recvFeedUpdate(t, &feed).(RuntimeFeedUpdateSnapshot); !ok {
-		t.Fatal("expected a snapshot")
-	}
-	timeout := time.After(5 * time.Second)
-	for range sessions {
-		select {
-		case <-started:
-		case <-timeout:
-			t.Fatal("a session read waited on another session")
-		}
-	}
-	if update, ok := recvFeedUpdate(t, &feed).(RuntimeFeedUpdateSession); !ok || update.SessionID != "session-5" {
-		t.Fatalf("expected fifth session, got %+v", update)
-	}
-	feed.Drop()
-	for range len(sessions) - 1 {
-		select {
-		case <-dropped:
-		case <-timeout:
-			t.Fatal("a pending read survived cancellation")
-		}
-	}
 }
 
 func TestRuntimeProjectionViewReportsAPersistentMismatchAfterBoundedRetries(t *testing.T) {

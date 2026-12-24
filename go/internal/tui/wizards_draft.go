@@ -192,12 +192,12 @@ func draftSkipsReview(wizard WizardDraft) bool {
 	return wizard.ProfileStepSkipped() && wizard.TargetStepSkipped() && !draftNeedsReview(wizard)
 }
 
-// draftNeedsReview keeps the review of a new session that has attached
-// directories, from a `mj go` recipe, when the other steps are skipped. The
-// target step is skipped only for a target that cannot attach directories, and
-// the review names the ones left out.
+// draftNeedsReview keeps the review of a draft that has attached directories,
+// from a `mj go` recipe or the session being resumed, when the other steps are
+// skipped. The target step is skipped only for a target that cannot attach
+// directories, and the review names the ones left out.
 func draftNeedsReview(wizard WizardDraft) bool {
-	return wizard.StartsNewSession() && len(wizard.Mounts().mounts) != 0
+	return len(wizard.Mounts().mounts) != 0
 }
 
 // draftHasBack is WizardDraft's default has_back.
@@ -799,6 +799,19 @@ func (w *NewWizard) InputLocked() bool {
 	return w.bundleCreationInFlight || w.bundleRemovalInFlight
 }
 
+// finishProjectCreation unlocks the form once its project creation is
+// answered. answered is false when the draft waits for none. onStep says
+// whether the wizard is still on the step that asked, so the answer can move
+// it on: the lock keeps it there unless a config reload sent it back to choose
+// its profile or target again. What was created is the draft's either way.
+func (w *NewWizard) finishProjectCreation() (answered, onStep bool) {
+	if !w.bundleCreationInFlight {
+		return false, false
+	}
+	w.bundleCreationInFlight = false
+	return true, w.step != WizardStepProfile && w.step != WizardStepTarget
+}
+
 // HandleStepEvent: the bundle creator and the project directory are all
 // text field, so they consume every event the form did not: no shortcut key
 // may edit a field while a footer button owns focus.
@@ -894,6 +907,15 @@ func (w *ResumeWizard) destinationLocked() bool {
 	return w.retry != nil && w.retry.HoldsRetryState()
 }
 
+// launchSubmitted reports whether the person confirmed the launch and the
+// dashboard has not taken it yet. Only a Move waits like that, until
+// TakeMovePreparation checks it again and closes the wizard. A Resume in
+// Launching has skipped its review and waits on the checks before the launch.
+// The directory editor waits for its own check, which is not a launch either.
+func (w *ResumeWizard) launchSubmitted() bool {
+	return w.moving && w.step != WizardStepMounts && w.form.SubmissionPending()
+}
+
 func (w *ResumeWizard) HasBack() bool {
 	return !w.destinationLocked() && draftHasBack(w)
 }
@@ -940,7 +962,7 @@ func (w *ResumeWizard) LaunchError() (string, bool) {
 }
 
 func (w *ResumeWizard) SkipsReview() bool {
-	return !w.moving && draftSkipsReview(w)
+	return !w.moving && !w.choiceReplaced && draftSkipsReview(w)
 }
 
 func (w *ResumeWizard) SizingMut() (*core.SessionResourceAllocation, **string) {
