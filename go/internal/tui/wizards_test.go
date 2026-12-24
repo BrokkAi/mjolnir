@@ -447,7 +447,9 @@ func wzPtr[T any](value T) *T {
 // wzNewDashboard is Rust's `DashboardState::new(config, state,
 // BTreeMap::new())`.
 func wzNewDashboard(configuration core.Config, state core.StateState) *DashboardState {
-	return NewDashboardState(configuration, state, map[string]wiretypes.ProfileQuota{})
+	dashboard := NewDashboardState(configuration, state, map[string]wiretypes.ProfileQuota{})
+	stopClickClock(dashboard)
+	return dashboard
 }
 
 // wzFocusIs fails t unless control holds the form's focus.
