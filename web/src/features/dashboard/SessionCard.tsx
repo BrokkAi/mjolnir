@@ -95,6 +95,7 @@ export function sessionActivityLabel(row: SessionRow, now = Date.now()): string 
   if (row.chat_phase === 'closing') return t('Closing');
   if (row.chat_phase === 'closed') return tc('session state', 'Closed');
   if (isParkedRoot(row)) return t('Parked');
+  if (row.verdict?.waiting_for) return tf('Waiting for: %s', row.verdict.waiting_for);
   const rawIdle = row.activity_details?.kind === 'idle' ||
     (row.activity_details && 'state' in row.activity_details && row.activity_details.state === 'idle') ||
     row.activity === 'Idle' || row.activity === t('Idle');
@@ -439,7 +440,7 @@ export const SessionCard = memo(function SessionCard({ session, workspaceName }:
           aria-label={tf('Status: %s', activity)}
           className={`size-2.5 shrink-0 rounded-full ${DOT_TONE[tone]} ${tone === 'working' ? 'animate-pulse' : ''}`}
         />
-        <span className="min-w-0 flex-1 basis-[12rem] break-words text-[13px] text-fg">
+        <span className={`min-w-0 flex-1 basis-[12rem] text-[13px] text-fg ${session.verdict.waiting_for ? 'truncate' : 'break-words'}`}>
           {activity}
         </span>
         {badge && (

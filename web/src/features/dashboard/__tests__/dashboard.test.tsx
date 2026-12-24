@@ -197,7 +197,7 @@ describe('Workspaces dashboard', () => {
   it('shows active counts and keeps historical children reachable in actions', () => {
     const base = liveRow('idle');
     hydrate([
-      liveRow('idle', { title: 'Idle parent', subagent_session_ids: ['child', 'review'], reviewer_session_ids: ['review'], verdict: { ...base.verdict, working_descendants: 0, working_children: 0 } }),
+      liveRow('idle', { title: 'Idle parent', subagent_session_ids: ['child', 'review'], reviewer_session_ids: ['review'], verdict: { ...base.verdict, waiting_for: 'CI results', working_descendants: 0, working_children: 0 } }),
       liveRow('child', { subagent_parent_id: 'idle', active: false }),
       liveRow('review', { subagent_parent_id: 'idle', active: true, verdict: { ...base.verdict, working: false } }),
       liveRow('busy', { title: 'Busy parent', subagent_session_ids: ['managed'], verdict: { ...base.verdict, working_descendants: 3, working_children: 2 } }),
@@ -205,6 +205,7 @@ describe('Workspaces dashboard', () => {
     mockFetch({});
     render(<DashboardView />);
     const idle = within(screen.getByTestId('session-card-idle'));
+    expect(idle.getByText('Waiting for: CI results')).toBeInTheDocument();
     expect(idle.queryByRole('button', { name: /sub-agent|reviewer/i })).not.toBeInTheDocument();
     fireEvent.click(idle.getByRole('button', { name: 'Actions for Idle parent' }));
     fireEvent.click(idle.getByRole('menuitem', { name: 'Sub-agents' }));

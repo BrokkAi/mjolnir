@@ -7689,6 +7689,12 @@
         "web/src/features/notifications/FollowUpCard.tsx"
       ]
     },
+    "Waiting for: %s": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx",
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
     "Waking…": {
       "in": [
         "web/src/features/conversation/ConversationHeader.tsx",

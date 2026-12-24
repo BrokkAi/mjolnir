@@ -137,6 +137,7 @@ export function snippet(row: SessionRow, now = Date.now()): string {
   const message = row.notification_card?.entries.at(-1)?.message;
   if (message && typeof message === 'object') return message.found;
   const label = sessionActivityLabel(row, now);
+  if (row.verdict.waiting_for) return label;
   const quiet = row.lifecycle === 'live' && !isParkedRoot(row) && !row.operation && !row.verdict.transition && !row.verdict.working && row.chat_phase !== 'running';
   if (quiet && row.detail !== false) {
     const last = [...(row.preview ?? [])].reverse().find(line => line.trim() && !line.trim().startsWith('```'));

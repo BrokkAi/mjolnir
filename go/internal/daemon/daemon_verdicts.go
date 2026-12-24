@@ -581,12 +581,39 @@ func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, id string, record *core
 	}
 }
 
+// waitingFor belongs to the same display verdict as the idle clock. A change
+// in attention alone (for example closing a decision) can reveal it again.
+func waitingFor(runtime *wiretypes.RuntimeProjection, id string, verdict *wiretypes.SessionVerdict, attention *core.SessionAttention) string {
+	if attention == nil || !verdict.SubtreeIdle || verdict.Working || verdict.Unfinished || verdict.Transition != nil || verdict.MoveQueueHeld {
+		return ""
+	}
+	switch *attention {
+	case core.SessionAttentionIdle, core.SessionAttentionUnread, core.SessionAttentionImportant:
+		// An unread or important reply has a mark of its own beside the reason.
+	default:
+		return ""
+	}
+	if _, waking := runtime.Metadata.WakingSessions[id]; waking {
+		return ""
+	}
+	record := runtime.Records.GetShared(id)
+	view := runtime.Sessions.GetShared(id)
+	if record == nil || record.State != core.SessionStateRunning || view == nil || view.Operational == nil {
+		return ""
+	}
+	if inquiry := view.Operational.Get().ParkInquiry; inquiry != nil && inquiry.State == core.ParkStateWaiting {
+		return core.SanitizeTerminalLine(inquiry.WaitingFor)
+	}
+	return ""
+}
+
 func stampNeedsPerson(runtimeArg *wiretypes.RuntimeProjection, previous *wiretypes.RuntimeProjection) {
 	attention := runtimeArg.Metadata.SessionAttention
 	ids := map[string]struct{}{}
 	stale := func(id string) {
 		verdict := runtimeArg.Verdicts.GetShared(id)
-		if verdict != nil && verdict.NeedsPerson != needsPerson(attention.GetShared(id)) {
+		state := attention.GetShared(id)
+		if verdict != nil && (verdict.NeedsPerson != needsPerson(state) || verdict.WaitingFor != waitingFor(runtimeArg, id, verdict, state)) {
 			ids[id] = struct{}{}
 		}
 	}
@@ -602,6 +629,7 @@ func stampNeedsPerson(runtimeArg *wiretypes.RuntimeProjection, previous *wiretyp
 			panic("existing verdict")
 		}
 		verdict.NeedsPerson = needsPerson(attention.GetShared(id))
+		verdict.WaitingFor = waitingFor(runtimeArg, id, verdict, attention.GetShared(id))
 	}
 }
 
@@ -631,6 +659,10 @@ func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previo
 	addChanged(changedKeys(previous.Subagents.Changes(runtimeArg.Subagents, deepEqualValues[core.SubagentMetadata])))
 	addChanged(changedKeys(previous.NativeAgents.Changes(runtimeArg.NativeAgents, deepEqualValues[core.NativeAgentSummary])))
 	addChanged(changedKeys(previous.Transcripts.Changes(runtimeArg.Transcripts, sessionTailsEqual)))
+	if !maps.Equal(previous.Metadata.WakingSessions, runtimeArg.Metadata.WakingSessions) {
+		maps.Copy(changed, previous.Metadata.WakingSessions)
+		maps.Copy(changed, runtimeArg.Metadata.WakingSessions)
+	}
 	if !slices.EqualFunc(previous.Metadata.Lifecycles, runtimeArg.Metadata.Lifecycles, func(a, b wiretypes.RuntimeLifecycleView) bool {
 		return reflect.DeepEqual(a, b)
 	}) {
@@ -861,6 +893,9 @@ func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previo
 		verdict.InterruptAll = verdict.InterruptCount != 0
 		before := previous.Verdicts.GetShared(id)
 		verdict.NeedsPerson = before != nil && before.NeedsPerson
+		// Attention is projected after work. stampNeedsPerson refreshes the
+		// reason if the row's attention changes in this same publication.
+		verdict.WaitingFor = waitingFor(runtimeArg, id, &verdict, previous.Metadata.SessionAttention.GetShared(id))
 		if before == nil || !before.Equal(verdict) {
 			verdicts.Insert(id, verdict)
 		}
