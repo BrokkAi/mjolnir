@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode"
@@ -1435,4 +1436,176 @@ func TestAURLInsideALinkLabelOpensTheLinksDestination(t *testing.T) {
 	chat, rows := agentRows("[https://example.com/label](https://example.com/dest)", 80)
 
 	assertAction(t, clickTextAction(t, chat, rows, "label"), opens("https://example.com/dest"))
+}
+
+// assertDrawsLikeAFreshView draws chat, and a view that never drew before
+// over the same entries, and wants the same screen and scrollbar metrics.
+func assertDrawsLikeAFreshView(t *testing.T, step string, chat *ChatState) {
+	t.Helper()
+	// Estimates cover only rows not drawn yet, so the changes at the end of
+	// the conversation have to stay off screen.
+	chat.setAnchor(TranscriptAnchorRow{Entry: 0, Row: 0})
+	fresh := newTranscriptChat()
+	fresh.entries = slices.Clone(chat.entries)
+	fresh.renderMode = chat.renderMode
+	fresh.toolDisplay = chat.toolDisplay
+	fresh.anchor = chat.anchor
+	fresh.revealLatestAgentOnDraw = false
+	got := drawnTranscript(chat, 60, 24)
+	want := drawnTranscript(fresh, 60, 24)
+	if !slices.Equal(chat.transcriptScrollbar.estimates, fresh.transcriptScrollbar.estimates) {
+		t.Fatalf("%s: estimates\n%v, a fresh view has\n%v",
+			step, chat.transcriptScrollbar.estimates, fresh.transcriptScrollbar.estimates)
+	}
+	if !slices.Equal(chat.transcriptScrollbar.userMessages, fresh.transcriptScrollbar.userMessages) {
+		t.Fatalf("%s: user messages %v, a fresh view has %v",
+			step, chat.transcriptScrollbar.userMessages, fresh.transcriptScrollbar.userMessages)
+	}
+	// The composer and the status rows below it are not the transcript's.
+	height := transcriptScrollbarGeometry(t, chat).Track.Max.Y
+	if !slices.Equal(got[1:height], want[1:height]) {
+		t.Fatalf("%s: drew\n%s\na fresh view draws\n%s",
+			step, strings.Join(got[1:height], "\n"), strings.Join(want[1:height], "\n"))
+	}
+}
+
+// Hard-won: #1983: every transcript update wrapped the whole conversation
+// again to size the scrollbar.
+//
+// The view keeps its old row estimates across updates, so each step below
+// changes entries far from the drawn rows, and the estimates have to follow.
+// Every item keeps one timestamp: a revision cannot tell the versions apart.
+func TestRowEstimatesFollowEveryTranscriptChangeAndOutliveTheOthers(t *testing.T) {
+	plan := func(position uint64, steps int) *core.TranscriptItem {
+		entries := make([]string, steps)
+		for step := range entries {
+			entries[step] = `{"content":"a step","priority":"medium","status":"pending"}`
+		}
+		return fixtureItem(position, fmt.Sprintf("plan:%d", position),
+			core.TranscriptBodyPlan{Plan: json.RawMessage(`{"entries":[` + strings.Join(entries, ",") + `]}`)})
+	}
+	reply := func(position uint64, words int) *core.TranscriptItem {
+		return agentMessageItem(fmt.Sprintf("agent:%d", position), position, strings.Repeat("word ", words))
+	}
+	session := core.MaterializedSessionEmpty("estimates")
+	for position := uint64(1); position <= 60; position++ {
+		item := reply(position, int(position%7)*20)
+		switch position % 5 {
+		case 0:
+			item = fixtureToolItem(position)
+		case 1:
+			item = userTranscriptItem(position, "a request")
+		}
+		session.Transcript = append(session.Transcript, item)
+	}
+	session.AppliedEventOrdinal = 60
+	chat := ChatStateFromMaterialized(&session, nil, nil)
+	apply := func(change func(items []*core.TranscriptItem) []*core.TranscriptItem) {
+		session.Transcript = change(slices.Clone(session.Transcript))
+		session.AppliedEventOrdinal++
+		chat.ApplyMaterialized(&session, nil, nil)
+	}
+	replaceLast := func(item *core.TranscriptItem) {
+		apply(func(items []*core.TranscriptItem) []*core.TranscriptItem {
+			items[len(items)-1] = item
+			return items
+		})
+	}
+	add := func(item *core.TranscriptItem) {
+		apply(func(items []*core.TranscriptItem) []*core.TranscriptItem { return append(items, item) })
+	}
+	assertDrawsLikeAFreshView(t, "opening", chat)
+
+	add(reply(61, 10))
+	assertDrawsLikeAFreshView(t, "a new message", chat)
+	replaceLast(reply(61, 200))
+	assertDrawsLikeAFreshView(t, "a message that grew", chat)
+	apply(func(items []*core.TranscriptItem) []*core.TranscriptItem { return items[7:] })
+	assertDrawsLikeAFreshView(t, "a window that slid", chat)
+	apply(func(items []*core.TranscriptItem) []*core.TranscriptItem { return slices.Delete(items, 30, 33) })
+	assertDrawsLikeAFreshView(t, "removed items", chat)
+
+	tool := slices.IndexFunc(chat.entries, func(entry core.ChatEntry) bool { return entry.StartSeq == 50 })
+	chat.applyDiffstats(*chat.entries[tool].ToolCallID, chat.entries[tool].Revision,
+		[]string{"a.go +1 -1", "b.go +2 -2", "c.go +3 -3"}, nil)
+	assertDrawsLikeAFreshView(t, "late diffstats", chat)
+
+	add(plan(70, 2))
+	assertDrawsLikeAFreshView(t, "a plan", chat)
+	replaceLast(plan(70, 9))
+	assertDrawsLikeAFreshView(t, "a longer plan", chat)
+
+	// Unconfirmed submissions share the StartSeq of the plan they follow.
+	chat.latestSeq = 70
+	session.AppliedEventOrdinal = 70
+	for id, lines := range []int{1, 12, 4} {
+		id := strconv.Itoa(id)
+		chat.beginSubmission(id, SubmissionKindPrompt, PromptPayloadText(strings.Repeat("a line\n", lines)), pendingSending)
+		chat.unconfirmSubmission(id, "connection reset")
+		assertDrawsLikeAFreshView(t, "unconfirmed submission "+id, chat)
+	}
+	shared := 0
+	for index := range chat.entries {
+		if chat.entries[index].StartSeq == 70 {
+			shared++
+		}
+	}
+	if shared != 4 {
+		t.Fatalf("%d entries at one StartSeq", shared)
+	}
+	chat.dismissSubmission("0")
+	assertDrawsLikeAFreshView(t, "the first of three submissions gone", chat)
+	replaceLast(plan(70, 3))
+	assertDrawsLikeAFreshView(t, "the plan above the submissions changed", chat)
+	apply(func(items []*core.TranscriptItem) []*core.TranscriptItem { return items[:len(items)-1] })
+	assertDrawsLikeAFreshView(t, "the plan above the submissions gone", chat)
+
+	// Entries without a source item, as a live replay builds them.
+	last := &chat.entries[len(chat.entries)-1]
+	for _, lines := range [][]core.PlanLine{{{Text: "one"}}, {{Text: "one"}, {Text: "two"}, {Text: "three"}}} {
+		*last = core.ChatEntryPlan(70, lines)
+		chat.invalidateRenderCache()
+		assertDrawsLikeAFreshView(t, "a sourceless plan in a submission's place", chat)
+	}
+	for _, role := range []core.ChatRole{core.ChatRoleAgent, core.ChatRoleMessage} {
+		*last = core.ChatEntryPlain(70, role, strings.Repeat("a line\n", 5))
+		id := "message"
+		last.MessageID = &id
+		chat.invalidateRenderCache()
+		assertDrawsLikeAFreshView(t, "one text under another role", chat)
+	}
+
+	chat.renderMode = client.TranscriptRenderModeRaw
+	assertDrawsLikeAFreshView(t, "raw mode", chat)
+	toolCall := func(output string) *core.TranscriptItem {
+		return fixtureItem(80, "tool:80", core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(json.RawMessage(
+			`{"toolCallId":"80","title":"run","status":"in_progress","content":[{"type":"content","content":{"type":"text","text":"` + output + `"}}]}`))})
+	}
+	add(toolCall("short"))
+	assertDrawsLikeAFreshView(t, "a tool call", chat)
+	replaceLast(toolCall(strings.Repeat("output ", 100)))
+	assertDrawsLikeAFreshView(t, "more output under the same title", chat)
+	chat.renderMode = client.TranscriptRenderModeRich
+	chat.toolDisplay = ToolDisplay{Layout: core.ToolOutputInline, OutputLines: 5}
+	chat.invalidateRenderCache()
+	assertDrawsLikeAFreshView(t, "inline tool output", chat)
+
+	// An update measures only what it changed. A mark on each kept estimate
+	// shows that it was not made again.
+	const mark = 1000
+	for index := range chat.transcriptScrollbar.textEstimates {
+		chat.transcriptScrollbar.textEstimates[index].rows += mark
+	}
+	position := session.Transcript[len(session.Transcript)-1].Position + 1
+	add(reply(position, 30))
+	drawnTranscript(chat, 60, 24)
+	var measured []uint64
+	for index, rows := range chat.transcriptScrollbar.estimates {
+		if rows > 0 && rows < mark && chat.renderCache.entries[index] == nil {
+			measured = append(measured, chat.entries[index].StartSeq)
+		}
+	}
+	if !slices.Contains(measured, position) || len(measured) > 3 {
+		t.Fatalf("one new message measured the entries at %v", measured)
+	}
 }

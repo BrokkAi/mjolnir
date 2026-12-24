@@ -266,20 +266,14 @@ This opens Mjolnir's terminal surface. Press **Create** or **prefix+c** from
 anywhere for the full new-session wizard.
 It walks you through picking a profile, a target, and a bundle.
 
-Before launch, you can size the container's CPU and memory allocation. The
-wizard starts with the allocation remembered for that physical host, or with
-4 CPUs and 8 GiB when no allocation has been remembered. The smallest accepted
-allocation is 2 CPUs and 4 GiB. Check **Save as default sizing** to remember the
-selected size for that physical host; leave it unchecked to keep the previous
-default:
-
-| Key | Effect |
-| --- | --- |
-| `+` | Doubles the current allocation |
-| `-` | Halves the current allocation |
-| `c` | Adds 8 CPUs |
-| `m` | Adds 50% memory |
-| `r` | Resets to the 4-CPU/8-GiB baseline |
+Before launch, you can size the container's CPU and memory allocation. Until
+you type a size, the wizard shows the default: the project's configured size,
+else the target's, else the size remembered for that physical host, else 4 CPUs
+and 8 GiB, never more than the host has. The project is chosen after the
+target, so the review step shows the final default and where it comes from. The
+smallest accepted allocation is 2 CPUs and 4 GiB. Check **Save as default
+sizing** to remember the session's size for that physical host; leave it
+unchecked to keep the previous default.
 
 Mjolnir also shows how much CPU and RAM remains after accounting for every
 live container on the physical host and a reserve for the host operating

@@ -973,6 +973,11 @@ func (d *bridgeDriver) planReview(ctx context.Context, turn *approvalTurn, reque
 	if response == nil {
 		return answer, nil
 	}
+	if plan == PlanPermissionCodex && answer.Outcome.Selected != nil && answer.Outcome.Selected.OptionID == codexImplementPlan {
+		goal, unlock := d.spec.GoalRecovery.Lock()
+		goal.PlanApproved()
+		unlock()
+	}
 	// Written before the handoff is told, so completion reports whether the
 	// peer's transport took the answer (Rust: responder.respond(..).is_ok()).
 	delivered := d.reply(ctx, answer)
@@ -1331,9 +1336,9 @@ func (d *bridgeDriver) sessionUpdate(notification RawSessionNotification) error 
 	}
 	suppressCodexSandboxWarning(harness, spec.ExecutionPolicy, &update)
 	goal, unlockGoal := spec.GoalRecovery.Lock()
-	changed, err := goal.State.Apply(&update)
+	changed, err := goal.Apply(&update)
 	if changed {
-		d.pending.endStopped(&goal.State, false)
+		d.pending.endStopped(goal, false)
 	}
 	unlockGoal()
 	if err != nil {

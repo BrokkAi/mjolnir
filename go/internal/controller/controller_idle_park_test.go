@@ -834,3 +834,44 @@ func TestBorrowedTerminatedEc2HostWakeAndStartupCleanupWithoutSSH(t *testing.T) 
 		t.Fatalf("unexpected commands: %v", calls)
 	}
 }
+
+// Hard-won: #2297: a bare SSH locator names no owner, and asking it for one
+// panicked every wake of a parked sub-agent there.
+func TestWakeOfABareSSHSubagentAsksTheEnvironmentOwnersHost(t *testing.T) {
+	if !subagentParkInChild(t, parkInContainer) {
+		return
+	}
+	installIsolatedWriter(t)
+	parent := terminatedEc2ParkSession(t, core.SessionStateRunning)
+	bare := core.TargetLocatorSshBare{Host: "host", Workspace: "/srv/workspaces/" + parent.ID}
+	parent.Target = bare
+	parent.TargetRuntime.Kind = core.LocatorKindName(bare)
+	requireNoError(t, store.SaveSession(&parent))
+	child := store.CheckpointTestSession("0123456789abcdef0123456789abcdef")
+	child.State = core.SessionStateParked
+	child.TargetTemplateID = parent.TargetTemplateID
+	target, err := borrowedLocator(bare, parent.ID, child.ID)
+	requireNoError(t, err)
+	child.Target, child.TargetRuntime = target, parent.TargetRuntime
+	relation := failedSubagentRelation(child.ID)
+	relation.ParentSessionID = parent.ID
+	requireNoError(t, store.SaveSubagentSession(&child, &relation))
+	controller := loadedParkController(t)
+	executor := newWakeTarget(t)
+	backend, err := core.TargetsTargetLocatorFromRecordedTarget(core.RecordedTarget{Locator: child.Target, Runtime: child.TargetRuntime, SessionID: child.ID})
+	requireNoError(t, err)
+
+	// Older borrowers can lack an identity of their own.
+	controller.State.Sessions.IndexMut(child.ID).TargetRuntime = nil
+	err = controller.startParkedTarget(child.ID, &backend, executor)
+	var refusal core.Refusal
+	if !errors.As(err, &refusal) || refusal.Kind() != core.RefusalKindPrecondition || !strings.Contains(err.Error(), "EC2 host for this sub-agent was terminated") {
+		t.Fatalf("wake on the terminated host: %v", err)
+	}
+	// Any other SSH host has no container to start, and the wake goes on.
+	controller.State.Sessions.IndexMut(parent.ID).TargetRuntime = nil
+	requireNoError(t, controller.startParkedTarget(child.ID, &backend, executor))
+	if calls := executor.recordedPurposes(); len(calls) != 0 {
+		t.Fatalf("unexpected commands: %v", calls)
+	}
+}
