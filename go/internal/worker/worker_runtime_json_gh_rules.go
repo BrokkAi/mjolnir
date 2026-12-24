@@ -116,6 +116,21 @@ func jsonGhRulesAppendMember(object *hujson.Object, key string, value hujson.Val
 	object.Members = append(object.Members, member)
 }
 
+// jsonGhRulesSetMember gives every member named key the value, since a reader
+// may take the last of several, and appends one when there is none.
+func jsonGhRulesSetMember(object *hujson.Object, key string, value hujson.ValueTrimmed) {
+	found := false
+	for index := range object.Members {
+		if name, ok := jsonGhRulesStringValue(&object.Members[index].Name); ok && name == key {
+			object.Members[index].Value.Value = value
+			found = true
+		}
+	}
+	if !found {
+		jsonGhRulesAppendMember(object, key, value)
+	}
+}
+
 // jsonGhRulesSeparator is the space before an entry appended after one
 // whose leading space was `before`: the same line break and indentation
 // when the entries sit one per line, else a single space.
@@ -211,14 +226,16 @@ type jsonGhRulesRule struct {
 // permissionlessTools are the tools that change something without
 // consulting OpenCode's permissions, so neither its rules nor the
 // guardian's hook would ever see them. The first twelve are the OpenCode
-// 2.2.7 set; the last five are 2.5.1 additions from the same audit
-// (automation_create now consults permissions, as do machine_copy/move).
+// 2.2.7 set; the last six are 2.5.1 additions from the same audit
+// (machine_copy and machine_move consult permissions). `automation_create`
+// consults them too, but goes with the other automation tools, because
+// automations are off under configured approvals (see configureOpencodeRules).
 // Entries stay after their tools are renamed or removed, because older
 // container images still run them. Under configured approvals they are
 // denied; OpenCode then does not offer them. `worktree_remove` consults only
 // `edit`, which an inside-the-workspace removal passes, so it goes too.
 // Mjolnir sessions use none of them.
-var permissionlessTools = [17]string{
+var permissionlessTools = [18]string{
 	"worktree_create",
 	"worktree_remove",
 	"session_move",
@@ -231,6 +248,7 @@ var permissionlessTools = [17]string{
 	"schedule_delete",
 	"console_watch_watch",
 	"console_watch_unwatch",
+	"automation_create",
 	"automation_pause",
 	"automation_resume",
 	"automation_delete",
@@ -308,10 +326,8 @@ var reviewerRules = [8]jsonGhRulesRule{
 // reviewer's hook, so the reviewer never drains the session's mailbox, and
 // with reviewerRules appended. The person's own plugins stay, since a
 // provider may need one to sign in; the reviewer's hook is registered after
-// them. Automations are off: `opencode acp` also runs OpenCode's scheduler, on
-// the session's database, and a stored shell command runs without another
-// permission check. A session launched without the guardian's plugin cannot
-// have a contained reviewer, so that is an error.
+// them. A session launched without the guardian's plugin cannot have a
+// contained reviewer, so that is an error.
 func opencodeReviewerEnvironment(environment map[string]string) (map[string]string, error) {
 	original, ok := core.LookupEnvironment(environment, opencodeContent)
 	if !ok {
@@ -371,13 +387,6 @@ func opencodeReviewerEnvironment(environment map[string]string) (map[string]stri
 			{"action", rule.action}, {"resource", rule.resource}, {"effect", rule.effect},
 		}))
 	}
-	// The setting is on when absent. This document overrides the person's own
-	// configuration files.
-	object.Members = slices.DeleteFunc(object.Members, func(member hujson.ObjectMember) bool {
-		name, ok := jsonGhRulesStringValue(&member.Name)
-		return ok && name == "automations"
-	})
-	jsonGhRulesAppendMember(object, "automations", hujson.Bool(false))
 	reviewer := maps.Clone(environment)
 	// OpenCode looks for a project configuration in every parent directory,
 	// past a `.git`. This setting turns that off, and wins over
@@ -450,13 +459,23 @@ func appendRules(rules *hujson.Array, wanted []jsonGhRulesRule) {
 }
 
 // configureOpencodeRules adds the tools Mjolnir turns off to
-// `OPENCODE_CONFIG_CONTENT`.
+// `OPENCODE_CONFIG_CONTENT` and, under configured approvals, turns OpenCode's
+// automations off there.
 //
 // OpenCode merges its configuration documents in order and takes the last
 // matching permission rule. The staged `opencode.json` is read first, and a
 // project's own `opencode.json` or a profile's `OPENCODE_CONFIG_CONTENT`
 // follows it, so only the document Mjolnir supplies there is guaranteed to
 // win. The staged file keeps everything else the profile configured.
+//
+// Automations are off because the guardian's reviewer is a second
+// `opencode acp` on the session's database, and each one runs OpenCode's
+// scheduler. A reviewer that became the scheduler would run the session's
+// automations: a stored shell command without a permission check, or a queued
+// prompt as the session's own turn. Turning them off for the reviewer alone
+// does not stop the queued prompt. The reviewer inherits this document.
+// `automations` is on when absent, and only an administrator's OpenCode
+// settings load later (#2290).
 func configureOpencodeRules(policy core.ExecutionPolicy, denials openCodeDenials, environment map[string]string) error {
 	original, ok := core.LookupEnvironment(environment, opencodeContent)
 	if !ok {
@@ -474,6 +493,9 @@ func configureOpencodeRules(policy core.ExecutionPolicy, denials openCodeDenials
 	// documents. Keeping this as its own document preserves even scalar
 	// legacy defaults.
 	appendRules(rules, opencodeRules(policy, denials))
+	if policy == core.ExecutionPolicyConfiguredApprovals {
+		jsonGhRulesSetMember(object, "automations", hujson.Bool(false))
+	}
 	if updated := document.String(); updated != original {
 		applyEnvOverrides(environment, map[string]string{opencodeContent: updated})
 	}

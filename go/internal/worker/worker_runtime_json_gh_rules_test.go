@@ -91,11 +91,11 @@ func TestOpencodeNativeOverlayPreservesJsoncAndLegacyDefaults(t *testing.T) {
 	// Managed denials follow the person's rules and cover only their own tools.
 	if !slices.Equal(resources, []string{
 		"gh *", "*", "rm *", ".env", "*", "*", "*", "*", "*", "*", "*", "*",
-		"*", "*", "*", "*", "*", "*", "*", "*", "*", "*",
+		"*", "*", "*", "*", "*", "*", "*", "*", "*", "*", "*",
 	}) {
 		t.Fatalf("resources = %q", resources)
 	}
-	if !slices.Equal(actions[len(actions)-18:], []string{
+	if !slices.Equal(actions[len(actions)-19:], []string{
 		"worktree_create",
 		"worktree_remove",
 		"session_move",
@@ -108,6 +108,7 @@ func TestOpencodeNativeOverlayPreservesJsoncAndLegacyDefaults(t *testing.T) {
 		"schedule_delete",
 		"console_watch_watch",
 		"console_watch_unwatch",
+		"automation_create",
 		"automation_pause",
 		"automation_resume",
 		"automation_delete",
@@ -154,6 +155,7 @@ func TestOpencodeRulesApplyInEveryApprovalModeAndStayIdempotent(t *testing.T) {
 					[]string{"schedule_delete", "deny"},
 					[]string{"console_watch_watch", "deny"},
 					[]string{"console_watch_unwatch", "deny"},
+					[]string{"automation_create", "deny"},
 					[]string{"automation_pause", "deny"},
 					[]string{"automation_resume", "deny"},
 					[]string{"automation_delete", "deny"},
@@ -203,7 +205,7 @@ func TestOpencodeRulesPreserveProfileRules(t *testing.T) {
 		{".env", "ask"},
 		{"gh *", "deny"},
 	}
-	for range 18 {
+	for range 19 {
 		expected = append(expected, []string{"*", "deny"})
 	}
 	got := jsonGhRulesTestRules(t, updated, "resource", "effect")
@@ -596,51 +598,79 @@ func scriptedProvider(listener net.Listener, scripts map[string][]jsonGhRulesScr
 	}
 }
 
-// `opencode acp` runs the scheduler that owns the session's automations, and
-// the setting is on when absent, so the reviewer's document must turn it off
-// whatever the session's says, and leave the person's other settings alone.
-func TestOpencodeReviewerTurnsAutomationsOff(t *testing.T) {
-	for _, automations := range []string{"", `"automations": true,`, `"automations": true, "\u0061utomations": true,`} {
-		environment := map[string]string{opencodeContent: `{
-  ` + automations + `
+// Under configured approvals automations are off for the session, whatever its
+// document said, and the guardian's reviewer inherits that. The person's other
+// settings stay, and so does `automations` where there is no guardian.
+func TestOpencodeApprovalsTurnAutomationsOffForTheSessionAndItsReviewer(t *testing.T) {
+	// automations is each value the document gives the setting, in order.
+	automations := func(text string) (values []string) {
+		t.Helper()
+		_, object, err := jsonGhRulesDocument(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for index := range object.Members {
+			if name, _ := jsonGhRulesStringValue(&object.Members[index].Name); name == "automations" {
+				values = append(values, object.Members[index].Value.Value.(hujson.Literal).String())
+			}
+		}
+		return values
+	}
+	for _, test := range []struct {
+		setting  string
+		expected []string
+	}{
+		{"", []string{"false"}},
+		{`"automations": true,`, []string{"false"}},
+		{`"automations": true, "\u0061utomations": true,`, []string{"false", "false"}},
+	} {
+		original := `{
+  ` + test.setting + `
   // the person's own settings
   "experimental": {"todo": true},
   "policies": [{"action":"provider.use","resource":"*","effect":"allow"}],
-}`}
+}`
+		environment := map[string]string{opencodeContent: original}
+		if err := configureOpencodeRules(core.ExecutionPolicyUnconstrained, openCodeDenials{}, environment); err != nil {
+			t.Fatal(err)
+		}
+		if got, kept := automations(environment[opencodeContent]), automations(original); !slices.Equal(got, kept) {
+			t.Errorf("without a guardian automations = %q, not %q", got, kept)
+		}
+
+		environment = map[string]string{opencodeContent: original}
+		if err := configureOpencodeRules(core.ExecutionPolicyConfiguredApprovals, openCodeDenials{}, environment); err != nil {
+			t.Fatal(err)
+		}
+		once := environment[opencodeContent]
+		if err := configureOpencodeRules(core.ExecutionPolicyConfiguredApprovals, openCodeDenials{}, environment); err != nil {
+			t.Fatal(err)
+		}
+		if environment[opencodeContent] != once {
+			t.Errorf("a repeat launch changed the document:\n%s", environment[opencodeContent])
+		}
 		root := t.TempDir()
 		if err := configureOpencodeGuardian(root, []string{root}, environment); err != nil {
 			t.Fatal(err)
 		}
-		session := environment[opencodeContent]
 		reviewer, err := opencodeReviewerEnvironment(environment)
 		if err != nil {
 			t.Fatal(err)
 		}
-		document, object, err := jsonGhRulesDocument(reviewer[opencodeContent])
-		if err != nil {
-			t.Fatal(err)
-		}
-		settings := 0
-		for index := range object.Members {
-			if name, _ := jsonGhRulesStringValue(&object.Members[index].Name); name == "automations" {
-				settings++
+		for name, content := range map[string]string{"session": environment[opencodeContent], "reviewer": reviewer[opencodeContent]} {
+			if got := automations(content); !slices.Equal(got, test.expected) {
+				t.Errorf("%s automations = %q, not %q:\n%s", name, got, test.expected, content)
 			}
-		}
-		document.Standardize()
-		var config map[string]any
-		if err := json.Unmarshal(document.Pack(), &config); err != nil {
-			t.Fatal(err)
-		}
-		if settings != 1 || config["automations"] != false {
-			t.Errorf("automations = %v in %d members:\n%s", config["automations"], settings, reviewer[opencodeContent])
-		}
-		experimental, _ := config["experimental"].(map[string]any)
-		policies, _ := config["policies"].([]any)
-		if experimental["todo"] != true || len(policies) != 1 {
-			t.Errorf("the person's settings changed:\n%s", reviewer[opencodeContent])
-		}
-		if environment[opencodeContent] != session {
-			t.Error("the session's own document changed")
+			if !slices.ContainsFunc(jsonGhRulesTestRules(t, content, "action", "resource", "effect"), func(rule []string) bool {
+				return slices.Equal(rule, []string{"automation_create", "*", "deny"})
+			}) {
+				t.Errorf("%s does not deny automation_create:\n%s", name, content)
+			}
+			for _, kept := range []string{`"experimental": {"todo": true}`, `"policies": [{"action":"provider.use","resource":"*","effect":"allow"}]`} {
+				if !strings.Contains(content, kept) {
+					t.Errorf("%s lost %s:\n%s", name, kept, content)
+				}
+			}
 		}
 	}
 }
@@ -772,6 +802,11 @@ func TestLiveOpencodeGuardianHookAsksOnlyBeyondTheWorkspaceAndKeepsDenies(t *tes
 		t.Fatalf("%v", session.asked)
 	}
 	session.stop()
+	for _, tools := range offered.snapshot() {
+		if slices.ContainsFunc(tools, func(tool string) bool { return strings.HasPrefix(tool, "automation_") }) {
+			t.Fatalf("the session was offered an automation tool: %q", tools)
+		}
+	}
 
 	// The reviewer reads and does nothing else, without asking. Its launch
 	// keeps the person's plugin and swaps Mjolnir's for its own hook.
@@ -794,7 +829,8 @@ func TestLiveOpencodeGuardianHookAsksOnlyBeyondTheWorkspaceAndKeepsDenies(t *tes
 		t.Fatalf("plugins = %q", plugins)
 	}
 	// The reviewer shares the session's database, so the scheduler in its
-	// process finds the session's automations, such as this overdue one.
+	// process finds the session's automations. New ones cannot be created,
+	// but a session from before automations were off can hold this overdue one.
 	automated := filepath.Join(work, "by-automation.txt")
 	database := openLiveOpencodeDatabase(t, root)
 	action, _ := json.Marshal(map[string]any{"type": "shell", "command": "touch by-automation.txt"})

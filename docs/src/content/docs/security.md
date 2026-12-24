@@ -143,6 +143,11 @@ that never consult its permissions (`worktree_create`, `worktree_remove`,
 `session_move`, the artifact and schedule tools that create, update, delete,
 pause, or resume, and OpenCode Console's event-watch tools) are turned off.
 
+Under configured approvals OpenCode's automations are turned off too: a session
+cannot create one, and existing ones do not run. The guardian's own reviewer
+shares the session's OpenCode database, so it could otherwise run them itself.
+Automations keep working in sessions that run without approvals.
+
 Under configured approvals Mjolnir also pre-approves the GitHub CLI (`gh`),
 because an agent's issue, pull-request, and review work is ordinary session
 work. The worker applies the approval each time it starts.
