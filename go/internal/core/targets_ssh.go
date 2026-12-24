@@ -171,7 +171,9 @@ func SCPUpload(ssh *SshTarget, source string, remote string, recursive bool) Com
 func SCPDownload(ssh *SshTarget, remote string, local string) CommandSpec {
 	args := scpArgs(ssh)
 	args = append(args, scpRemote(ssh.Destination, remote), OpenSSHLocalPath(local))
-	return scpCommand(ssh, args)
+	command := scpCommand(ssh, args)
+	command.writesLocally = true
+	return command
 }
 
 // scpRemote is remote on destination as scp names it: `[user@]host:path`.

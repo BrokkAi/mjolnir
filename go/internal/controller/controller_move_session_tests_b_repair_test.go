@@ -464,6 +464,7 @@ func stagedReleasedReloadFailureCase(t *testing.T, storedByEarlierRelease bool) 
 	core.MoveMachineStep(&operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindDispatchReleaseStarted})
 	requireNoError(t, store.SaveMoveOperation(&operation))
 	requireNoError(t, fixture.Controller.settleInPlaceReloadFailure(&operation, committedReloadFailure{message: "startup failed"}))
+	requireNoSwitchedInPlaceNotice(t)
 	if storedByEarlierRelease {
 		operation.QueueAdmissionFinished = false
 		requireNoError(t, store.SaveMoveOperation(&operation))
@@ -502,4 +503,6 @@ func stagedReleasedReloadFailureCase(t *testing.T, storedByEarlierRelease bool) 
 	if !settled.IsResolved() {
 		t.Fatalf("the retired Move is unresolved: %+v", settled)
 	}
+	requireNoError(t, store.SaveMoveOperation(settled))
+	requireNoSwitchedInPlaceNotice(t)
 }

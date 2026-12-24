@@ -1,0 +1,214 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+func losingPreparation(consent core.SuspendConsent, files int) core.MovePreparation {
+	preparation := movePreparation()
+	preparation.Active = false
+	preparation.Selection.Consent = consent
+	preflight := &core.SuspendPreflight{
+		SessionID:          "session-1",
+		NestedRepositories: []core.UntrackedPath{{Path: "vendor/lib"}},
+		UntrackedStashes:   []core.SuspendUntrackedStash{{Commit: "0123456789abcdef", Message: "WIP"}},
+		KeepDirs:           []core.KeepDir{{SessionID: "child", Title: "Reviewer"}},
+		KeepDirBytes:       1999,
+		KeepSizeGaps:       core.KeepSizeGaps{KeepDirBytesIncomplete: true},
+		Operations:         []core.GitOperation{{Kind: core.GitOperationKindMerge}},
+	}
+	for index := range files {
+		preflight.Untracked = append(preflight.Untracked, core.UntrackedPath{Path: fmt.Sprintf("notes-%d.txt", index)})
+	}
+	preparation.SuspendPreflight = preflight
+	return preparation
+}
+
+// answerMoveQuestion presses Space on one question and returns the
+// preparation the dashboard then asks for.
+func answerMoveQuestion(t *testing.T, dashboard *DashboardState, id WizardControl) DashboardActionMoveSession {
+	t.Helper()
+	resumeWizard(dashboard).form.Focus(id)
+	capturedDrawn(dashboard, 100, 44)
+	readyKey(dashboard, key(tea.KeySpace))
+	check, _ := dashboard.TakePrerequisiteCheck()
+	captureAction(check)
+	move, ok := check.(DashboardActionMoveSession)
+	if !ok || move.PreparationRequestID == nil {
+		t.Fatalf("an answer must prepare the Move again, got %s", wzDebug(check))
+	}
+	return move
+}
+
+func pressMove(dashboard *DashboardState) (DashboardActionMoveSession, bool) {
+	resumeWizard(dashboard).form.Focus(WizardControlSubmit)
+	capturedDrawn(dashboard, 100, 44)
+	move, ok := readyKey(dashboard, key(tea.KeyEnter)).(DashboardActionMoveSession)
+	return move, ok && move.PreparedMove != nil
+}
+
+func moveAsksBeforeItDiscards(t *testing.T) {
+	dashboard := dashboardWithSession(runningSession())
+	first := openMoveReview(t, dashboard)
+	if !dashboard.ApplyMovePreparation(first, losingPreparation(core.SuspendConsent{}, 9)) {
+		t.Fatal("the preparation applies")
+	}
+	if _, submitted := pressMove(dashboard); submitted {
+		t.Fatal("a Move that discards files was submitted without an answer")
+	}
+
+	abort := answerMoveQuestion(t, dashboard, WizardControlAbortOperations)
+	if !abort.Consent.AbortOperations || abort.Consent.DiscardUntracked {
+		t.Fatalf("the two answers are separate: %+v", abort.Consent)
+	}
+	if !dashboard.ApplyMovePreparation(*abort.PreparationRequestID, losingPreparation(abort.Consent, 9)) {
+		t.Fatal("the preparation applies")
+	}
+	if _, submitted := pressMove(dashboard); submitted {
+		t.Fatal("one answer must not stand for both")
+	}
+
+	// Listing every path and going back changes neither the answers nor the
+	// preparation.
+	wizard := resumeWizard(dashboard)
+	preparation, consent := wizard.preparation, wizard.consent
+	for _, all := range []bool{true, false} {
+		wzAction(t, readyKey(dashboard, key('v')), DashboardActionNone{})
+		text := wzSpacedText(drawn(dashboard, 100, 44))
+		if check, ok := dashboard.TakePrerequisiteCheck(); ok {
+			t.Fatalf("viewing the paths prepared the Move again: %s", wzDebug(check))
+		}
+		if wizard.consent.viewingAll != all || strings.Contains(text, "v to view all") == all {
+			t.Fatalf("v must switch the full list to %v:\n%s", all, text)
+		}
+		if wizard.preparation != preparation || wizard.consent.given != consent.given || wizard.consent.found != consent.found {
+			t.Fatal("viewing the paths changed the reviewed Move")
+		}
+	}
+
+	discard := answerMoveQuestion(t, dashboard, WizardControlDiscardUntracked)
+	if _, submitted := pressMove(dashboard); submitted {
+		t.Fatal("a superseded preparation was submitted")
+	}
+	if dashboard.ApplyMovePreparation(*abort.PreparationRequestID, losingPreparation(abort.Consent, 9)) {
+		t.Fatal("a late answer replaced the newer request")
+	}
+	// The yes covers the session: files that appear later ask nothing.
+	prepared := losingPreparation(discard.Consent, 12)
+	if !dashboard.ApplyMovePreparation(*discard.PreparationRequestID, prepared) {
+		t.Fatal("the preparation applies")
+	}
+	move, submitted := pressMove(dashboard)
+	if !submitted || !bool(move.PreparedMove.Selection.Consent.DiscardUntracked) || !bool(move.PreparedMove.Selection.Consent.AbortOperations) {
+		t.Fatalf("the answered Move must be submitted as prepared: %+v", move)
+	}
+}
+
+func moveListsSourceBlockersAndChecksAgain(t *testing.T) {
+	dashboard := dashboardWithSession(runningSession())
+	first := openMoveReview(t, dashboard)
+	preparation := movePreparation()
+	preparation.SuspendPreflight = &core.SuspendPreflight{Blockers: []core.SuspendBlocker{{
+		Kind: "dirty_submodule", Paths: []string{"vendor/sub"}, Remedy: "commit or stash the submodule's changes",
+	}}}
+	if !dashboard.ApplyMovePreparation(first, preparation) {
+		t.Fatal("the preparation applies")
+	}
+	capturedDrawn(dashboard, 100, 44)
+	wzPreparationRequest(t, readyKey(dashboard, key(tea.KeyEnter)), "Retry checks the source again")
+}
+
+func TestGoldenMoveConsent(t *testing.T) {
+	wzCaptureGolden(t, "move-consent", []wzScenario{
+		{"move_asks_before_it_discards", moveAsksBeforeItDiscards},
+		{"move_lists_source_blockers_and_checks_again", moveListsSourceBlockersAndChecksAgain},
+	})
+}
+
+// An answer belongs to one destination. It survives a failed preparation, and
+// an edit that changes the destination asks again.
+func TestMoveConsentOutlivesAFailedPreparationButNotADestinationChange(t *testing.T) {
+	dashboard := dashboardWithSession(runningSession())
+	dashboard.config.Mut().Subagents.Oracle = []core.SubagentChoice{{Model: "advisor"}}
+	first := openMoveReview(t, dashboard)
+	dashboard.takeSubagentDiscovery()
+	preparation := losingPreparation(core.SuspendConsent{}, 1)
+	preparation.SuspendPreflight.Operations = nil
+	if !dashboard.ApplyMovePreparation(first, preparation) {
+		t.Fatal("the preparation applies")
+	}
+	discard := answerMoveQuestion(t, dashboard, WizardControlDiscardUntracked)
+	if !dashboard.SetMovePreparationFailed("session-1", *discard.PreparationRequestID, "destination is unavailable") {
+		t.Fatal("the failure applies")
+	}
+	capturedDrawn(dashboard, 100, 44)
+	resumeWizard(dashboard).form.Focus(WizardControlSubmit)
+	retry, ok := readyKey(dashboard, key(tea.KeyEnter)).(DashboardActionMoveSession)
+	if !ok || retry.PreparationRequestID == nil || !bool(retry.Consent.DiscardUntracked) {
+		t.Fatalf("Retry must keep the answer: %+v", retry)
+	}
+	preparation.Selection.Consent = retry.Consent
+	if !dashboard.ApplyMovePreparation(*retry.PreparationRequestID, preparation) {
+		t.Fatal("the preparation applies")
+	}
+
+	wizard := resumeWizard(dashboard)
+	wizard.ApplyExtraInteraction(dashboard, chat.InteractionToggle[WizardControl]{ID: WizardControlOracle})
+	check, _ := dashboard.TakePrerequisiteCheck()
+	changed, ok := check.(DashboardActionMoveSession)
+	if !ok || changed.PreparationRequestID == nil || changed.Consent != (core.SuspendConsent{}) {
+		t.Fatalf("a changed destination must ask again: %+v", check)
+	}
+}
+
+// A Move carries this session's keep files, so the preflight lists none and
+// the review must not ask about them.
+func TestMoveAsksNothingAboutKeepFilesItCarries(t *testing.T) {
+	dashboard := dashboardWithSession(runningSession())
+	first := openMoveReview(t, dashboard)
+	preparation := movePreparation()
+	preparation.SuspendPreflight = &core.SuspendPreflight{SessionID: "session-1"}
+	if !dashboard.ApplyMovePreparation(first, preparation) {
+		t.Fatal("the preparation applies")
+	}
+	text := wzSpacedText(drawn(dashboard, 100, 44))
+	wzNotContains(t, text, "I understand")
+	wzNotContains(t, text, "Keep directory contents")
+	if _, submitted := pressMove(dashboard); !submitted {
+		t.Fatal("a Move that loses nothing needs no answer")
+	}
+}
+
+func TestSealedMoveRetryKeepsItsConsentUnasked(t *testing.T) {
+	session := runningSession()
+	dashboard := dashboardWithSession(session)
+	operation := resumeIncompleteMove()
+	operation.InPlace = true
+	operation.InPlaceState.FenceDispatch("store")
+	operation.CaptureContainerSettings(&session)
+	operation.QueueAdmissionStarted = false
+	operation.Selection.TargetTemplateID = wzPtr("podman")
+	operation.Selection.Consent.DiscardUntracked = true
+	dashboard.BeginMoveRecovery(operation)
+	move, ok := dashboard.startMovePreparation(resumeWizard(dashboard)).(DashboardActionMoveSession)
+	if !ok || move.Consent != operation.Selection.Consent {
+		t.Fatalf("the retry sends its own consent: %+v", move)
+	}
+	preparation := losingPreparation(operation.Selection.Consent, 1)
+	preparation.Selection = operation.Selection
+	preparation.OperationID = operation.OperationID
+	if !dashboard.ApplyMovePreparation(*move.PreparationRequestID, preparation) {
+		t.Fatal("the preparation applies")
+	}
+	wzNotContains(t, wzSpacedText(drawn(dashboard, 100, 44)), "I understand")
+	if move, submitted := pressMove(dashboard); !submitted || move.PreparedMove.Selection.Consent != operation.Selection.Consent {
+		t.Fatalf("the sealed retry is submitted unchanged: %+v", move)
+	}
+}

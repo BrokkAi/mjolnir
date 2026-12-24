@@ -518,7 +518,7 @@ func TestARestartDuringTheBriefReplaysTheWriterAndNeverStartsReviewersEarly(t *t
 		t.Fatalf("%#v", restored.Phase())
 	}
 	assertRequests(t, restored.RecoveryRequests(), requests)
-	if restored.Status() != "writing a relation brief for the reviewers…" {
+	if restored.Status().English() != "writing a relation brief for the reviewers…" {
 		t.Fatal(restored.Status())
 	}
 
@@ -594,5 +594,27 @@ func TestALeakedCleanReviewerHandbackSkipsTheBrief(t *testing.T) {
 	}
 	if driver.Snapshot().Seed.Brief != nil {
 		t.Fatalf("%q", *driver.Snapshot().Seed.Brief)
+	}
+}
+
+// The group's verdict keeps every failure's words, for the notice and the live
+// status a person reads, and its reason stays the English an agent is sent.
+func TestAFailedGroupKeepsTheWordsOfEveryFailure(t *testing.T) {
+	driver, _ := TurnReviewDriverStart(driverTestSeed(), "group-words", 3)
+	driver.DeltaCaptured(driverTestChangedDelta())
+	driver.RoleFailed("reviewer-2", nil, l10n.Msg("%s", "harness exited"))
+	// A stored failure that does not name its reviewer is named by its role.
+	driver.roles[2].Outcome = core.ReviewVerdictFailed{Reason: "gone"}
+	driver = roundTrip(t, driver)
+	driver.RoleFailed("reviewer-1", nil, l10n.Msg("the reviewer returned an empty report"))
+	failed, ok := driver.LastVerdict().(core.ReviewVerdictFailed)
+	if !ok || failed.Reason != "Reviewer 1: the reviewer returned an empty report; Reviewer 2: harness exited; Reviewer 3: gone" {
+		t.Fatalf("verdict %#v", driver.LastVerdict())
+	}
+	if got := failed.Message().In(l10n.For("fr")); got != "Relecteur 1 : le relecteur a rendu un rapport vide ; Relecteur 2 : harness exited ; Relecteur 3 : gone" {
+		t.Fatalf("in French: %q", got)
+	}
+	if got := driver.Status().In(l10n.For("es")); got != "la revisión falló: Revisor 1: el revisor devolvió un informe vacío; Revisor 2: harness exited; Revisor 3: gone" {
+		t.Fatalf("the status in Spanish: %q", got)
 	}
 }

@@ -4683,13 +4683,8 @@ func TestProjectMemoryTransferPagesLargeFilesAndPreservesCasAndCleanup(t *testin
 	ctx := context.Background()
 	script := `
 import base64, gzip, json, pathlib, sys, time
-mode, size, marker = sys.argv[1], int(sys.argv[2]), pathlib.Path(sys.argv[3])
-alphabet = b'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
-state, content = 7, bytearray(size)
-for i in range(size):
-    state = (state * 1664525 + 1013904223) & 0xffffffff
-    content[i] = alphabet[state >> 26]
-tree = {'files': {'/one-huge.md': content.decode()}}
+mode, content, marker = sys.argv[1], pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])
+tree = {'files': {'/one-huge.md': content.read_bytes().decode()}}
 current = {'files': dict(tree['files'], **{'/delete.md': 'remove this'})}
 active, ident, injected = None, 0, False
 limit = 8 * 1024 * 1024
@@ -4788,8 +4783,14 @@ for line in sys.stdin:
 			state = state*1664525 + 1013904223
 			content[index] = alphabet[state>>26]
 		}
+		// The peer reads these bytes rather than generating them: a 12 MiB loop in
+		// Python kept a busy host from answering hello in time (#2538).
+		contentFile := filepath.Join(directory, "content")
+		if err := os.WriteFile(contentFile, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
 		tree := core.ProjectMemorySnapshot{Files: map[string]string{"/one-huge.md": string(content)}}
-		spec := core.NewCommandSpec(core.TestPython(), []string{"-c", script, mode, strconv.Itoa(size), marker, SessionID}).
+		spec := core.NewCommandSpec(core.TestPython(), []string{"-c", script, mode, contentFile, marker, SessionID}).
 			WithPurpose("paged project-memory protocol peer")
 		client, err := connectWithTimeout(ctx, &spec, SessionID, 30*time.Second)
 		if err != nil {

@@ -173,7 +173,9 @@ type HistoryEntry struct {
 	RecordedAtMs      *int64  `json:"recorded_at_ms,omitempty"`
 }
 
-func HistoryEntries(page *core.TranscriptHistoryPage) []HistoryEntry {
+// HistoryEntries is a page of stored history for a reader of l's language: what
+// Mjolnir wrote itself is worded in it.
+func HistoryEntries(page *core.TranscriptHistoryPage, l l10n.Localizer) []HistoryEntry {
 	entries := make([]HistoryEntry, 0, len(page.Items))
 	for _, item := range page.Items {
 		entry := HistoryEntry{
@@ -200,7 +202,7 @@ func HistoryEntries(page *core.TranscriptHistoryPage) []HistoryEntry {
 			recordedAt := item.CreatedAtMs
 			entry.RecordedAtMs = &recordedAt
 		} else {
-			entry.Text = transcript.TranscriptItemText(item)
+			entry.Text = transcript.TranscriptItemTextIn(item, l)
 		}
 		entries = append(entries, entry)
 	}
@@ -285,11 +287,8 @@ func MaterializedChatEntriesWithDiffstats(session *core.MaterializedSession, dif
 	return entries
 }
 
-// TailSeedItems is how many transcript items a freshly opened chat converts
-// on the caller's goroutine. Several screens of scrollback are ready in the
-// first frame, and the rest of the history is converted off the event loop;
-// a long session has thousands of items, and converting them all inline
-// costs seconds.
+// TailSeedItems is how much of its stored transcript a resumed session shows
+// until its first live view arrives: several screens of scrollback.
 const TailSeedItems = 256
 
 // MaterializedChatEntriesReusing rebuilds the entry list, keeping the
@@ -299,19 +298,10 @@ const TailSeedItems = 256
 // for items that were rebuilt with equal content, which is what a restore
 // from the canonical log produces.
 //
-// skip is the number of leading transcript items that are not converted
-// yet, so previous lines up with session.Transcript[skip:]. It is zero for a
-// complete projection.
-func MaterializedChatEntriesReusing(session *core.MaterializedSession, skip int, previous []core.ChatEntry) []core.ChatEntry {
-	entries := TranscriptEntriesReusing(session.Transcript[min(skip, len(session.Transcript)):], session.AppliedEventOrdinal, previous)
-	ApplyEntryListRules(entries, session.PendingElicitations)
-	return entries
-}
-
-// TranscriptEntriesReusing is MaterializedChatEntriesReusing for one run of
-// transcript items. The caller applies the list-wide rules once it has joined
-// the runs.
-func TranscriptEntriesReusing(items []*core.TranscriptItem, frontier uint64, previous []core.ChatEntry) []core.ChatEntry {
+// It only reads previous, and what an entry points to is never edited, so a
+// goroutine may run it on a copy of a list another one owns.
+func MaterializedChatEntriesReusing(session *core.MaterializedSession, previous []core.ChatEntry) []core.ChatEntry {
+	items, frontier := session.Transcript, session.AppliedEventOrdinal
 	next := 0
 	entries := make([]core.ChatEntry, 0, len(items))
 	for _, item := range items {
@@ -343,11 +333,11 @@ func TranscriptEntriesReusing(items []*core.TranscriptItem, frontier uint64, pre
 		}
 		entries = append(entries, MaterializedChatEntryWithDiffstats(item, frontier, nil))
 	}
+	ApplyEntryListRules(entries, session.PendingElicitations)
 	return entries
 }
 
-// ApplyEntryListRules updates list-wide presentation after a build or
-// splice, including reused rows. The session's pending requests own which
+// ApplyEntryListRules updates list-wide presentation after a build, including reused rows. The session's pending requests own which
 // permissions are open.
 func ApplyEntryListRules(entries []core.ChatEntry, pending []core.ElicitationRequest) {
 	open := map[string]struct{}{}
@@ -379,7 +369,7 @@ func ApplyEntryListRules(entries []core.ChatEntry, pending []core.ElicitationReq
 // what started the turn: the mail a wake delivered just before its own
 // marker, or the context compaction that is the turn's first row. Mail a hook
 // delivered during an earlier turn does not explain the next one. Raw mode
-// still shows every marker. The rule runs on every build and splice, so a
+// still shows every marker. The rule runs on every build, so a
 // marker hides once its compaction row arrives.
 func hideExplainedHarnessTurnMarkers(entries []core.ChatEntry) {
 	item := func(index int) *core.TranscriptItem {
@@ -617,33 +607,12 @@ func toolRawOnly(call *acp.ToolCall, outputs []core.TerminalOutputRecord) bool {
 	return true
 }
 
-// SystemLineText is a system line as this process's reader reads it: the
-// words it was recorded with, in the process's language, or the English text
-// it was stored with when it has none (a line recorded before the words were
-// kept, or by a worker that does not keep them).
-func SystemLineText(body *core.TranscriptBodySystem) string {
-	if body.Words == nil || body.Words.IsZero() {
-		return body.Text
-	}
-	return body.Words.In(l10n.Current())
-}
-
-// userReplyWords is the words of the user's reply to a question, or nil for any
-// other user row and for words that do not say in English what the row does.
-func userReplyWords(body *core.TranscriptBodyUser) *l10n.Message {
-	if body.Words == nil ||
-		core.SanitizeTerminalText(body.Words.English()) != core.MaterializedContentText(body.Content) {
-		return nil
-	}
-	return body.Words
-}
-
 func MaterializedChatEntryWithOutputs(item *core.TranscriptItem, outputs *core.TerminalOutputs[core.TerminalOutputRecord], frontier uint64, exactDiffstats *[]string) core.ChatEntry {
 	var entry core.ChatEntry
 	switch body := item.Body.(type) {
 	case core.TranscriptBodyUser:
 		text := core.MaterializedContentText(body.Content)
-		if words := userReplyWords(&body); words != nil {
+		if words := core.TranscriptBodyWords(body); words != nil {
 			text = words.In(l10n.Current())
 		}
 		entry = core.ChatEntryPlain(item.Position, EntryRole(item), text)
@@ -747,7 +716,11 @@ func MaterializedChatEntryWithOutputs(item *core.TranscriptItem, outputs *core.T
 	case core.TranscriptBodyPlanProposal:
 		entry = core.ChatEntryPlain(item.Position, core.ChatRolePlanProposal, body.Plan)
 	case core.TranscriptBodySystem:
-		entry = core.ChatEntryPlain(item.Position, core.ChatRoleSystem, SystemLineText(&body))
+		text := body.Text
+		if words := core.TranscriptBodyWords(body); words != nil {
+			text = words.In(l10n.Current())
+		}
+		entry = core.ChatEntryPlain(item.Position, core.ChatRoleSystem, text)
 	}
 	entry.Seq = ItemUpdateOrdinal(item, frontier)
 	recordedAt := item.CreatedAtMs
@@ -932,15 +905,7 @@ func browserEntryWithDisplay(entry *core.ChatEntry, display BrowserToolDisplay, 
 	}
 	var words *l10n.Message
 	if item := entry.Source.Item; item != nil {
-		switch body := item.Body.(type) {
-		case core.TranscriptBodySystem:
-			if body.Words != nil && !body.Words.IsZero() {
-				words = body.Words
-			}
-		case core.TranscriptBodyUser:
-			words = userReplyWords(&body)
-		default:
-		}
+		words = core.TranscriptBodyWords(item.Body)
 	}
 	var toolTitle string
 	var toolPreview *BrowserToolPreview
@@ -1664,7 +1629,7 @@ func (p *BrowserTranscriptProjector) Project(session *core.MaterializedSession) 
 // output preview.
 func (p *BrowserTranscriptProjector) ProjectWithDisplay(session *core.MaterializedSession, display BrowserToolDisplay, loader BrowserToolDetailLoader) WebBrowserTranscript {
 	display = display.normalized()
-	p.entries = MaterializedChatEntriesReusing(session, 0, p.entries)
+	p.entries = MaterializedChatEntriesReusing(session, p.entries)
 	previews := make(map[browserToolPreviewKey]browserToolPreviewCache)
 	for i := range p.entries {
 		entry := &p.entries[i]

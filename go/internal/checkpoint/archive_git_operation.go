@@ -292,7 +292,7 @@ func operationCollect[B repositoryPayloadBody](runner GitCommandRunner, reposito
 	}
 	var missingWorktreePaths []string
 	conflictedWorktreeTar, err := payloads.write(func(output io.Writer) error {
-		missing, err := buildConflictedWorktreeTar(repository, paths, output)
+		missing, err := buildConflictedWorktreeTar(repository, unmerged, output)
 		missingWorktreePaths = missing
 		return err
 	})

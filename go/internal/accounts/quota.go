@@ -216,7 +216,7 @@ func (r *QuotaRefreshRequest) RunsHostHarness() bool {
 // asks for quota the same way, and so a provider key is read from exactly
 // one place.
 func QuotaRefreshRequestForProfile(profileID string, profile *core.HarnessProfile, cwd string) QuotaRefreshRequest {
-	environment := maps.Clone(profile.Environment.Resolved())
+	environment := maps.Clone(profile.Environment.Resolved(core.ThisMachineOS()))
 	if environment == nil {
 		environment = map[string]string{}
 	}

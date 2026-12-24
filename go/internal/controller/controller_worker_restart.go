@@ -1005,6 +1005,61 @@ func (c *Controller) RestartSessionWorker(ctx context.Context, admission *core.S
 	return err
 }
 
+// settlePendingCheckpointBoot waits for a worker that an earlier restart left
+// booting, and settles that restart if the worker runs without its harness. The
+// worker may still be replaying its journal, so a new restart must not stop it
+// before then. The wait can take minutes, so it holds no daemon admission. The
+// restart of a worker that is dead, or that runs its harness, stays pending.
+func (c *Controller) settlePendingCheckpointBoot(ctx context.Context, sessionID string, executor core.CommandExecutor, backend *core.TargetsTargetLocator, workerRoot string, reconnect *core.CommandSpec) error {
+	pending, err := store.LoadWorkerRestart(sessionID)
+	if err != nil || pending == nil {
+		return err
+	}
+	owner, err := store.Require(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	if session := c.State.Sessions.GetShared(sessionID); session == nil || !reflect.DeepEqual(session.Target, pending.Target) {
+		return nil
+	}
+	if err := executor.BeginResumableWork(); err != nil {
+		return err
+	}
+	booted, waitErr := func() (*core.ManagedSessionSnapshot, error) {
+		dead := func() (bool, error) {
+			output, err := workerstaging.ProbeWorkerLiveness(executor, backend, sessionID, workerRoot)
+			return workerLivenessIsDead(output), err
+		}
+		if gone, err := dead(); err != nil || gone {
+			return nil, err
+		}
+		connection, connectErr := sessionruntime.ConnectStartedWorkerWithTimeout(ctx, reconnect, sessionID, executor, backend, workerRoot, workerRestartTimeout)
+		if connectErr == nil {
+			defer connection.Close()
+			snapshot := connection.Snapshot()
+			return &snapshot, nil
+		}
+		if gone, err := dead(); err == nil && gone {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("wait for the worker that is still booting: %w", connectErr)
+	}()
+	if err := executor.EndResumableWork("settle the pending worker boot"); err != nil {
+		return err
+	}
+	if waitErr != nil || booted == nil {
+		return waitErr
+	}
+	if operational := booted.Operational.Get(); operational == nil || !operational.CheckpointOnly {
+		return nil
+	}
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil {
+		return nil
+	}
+	return store.ObserveWorkerRestartOutcome(owner, session.Target, booted)
+}
+
 // Stop the worker, install the binary this controller would provision,
 // start it and reconnect to the session it recovers.
 func (c *Controller) restartWorkerWithInstalledBinary(ctx context.Context, sessionID string, executor core.CommandExecutor, restart installedWorkerRestart) (sessionruntime.StandaloneSession, error) {

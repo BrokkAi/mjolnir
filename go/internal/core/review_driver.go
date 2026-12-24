@@ -8,6 +8,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // ReviewRequest is what the driver needs the caller to do next. Externally
@@ -313,6 +317,20 @@ func UnmarshalTurnReviewPhase(data []byte) (TurnReviewPhase, error) {
 // registration of the review group but never a reviewer slot, so it has no
 // verdict of its own.
 const BriefWriterRole = "brief-writer"
+
+// ReviewRoleLabel is the name of a review role in pieces, for a surface to word
+// beside the English label it holds. Zero for a role with no name of its own.
+func ReviewRoleLabel(role string) l10n.Message {
+	if role == BriefWriterRole {
+		return l10n.Msg("Brief writer")
+	}
+	if number, ok := strings.CutPrefix(role, "reviewer-"); ok {
+		if n, err := strconv.Atoi(number); err == nil {
+			return l10n.Msg("Reviewer %d", n)
+		}
+	}
+	return l10n.Message{}
+}
 
 // BriefWriterCommandID is the driver-local key for the brief stage. The
 // daemon owns the child's startup prompt ID separately, through its

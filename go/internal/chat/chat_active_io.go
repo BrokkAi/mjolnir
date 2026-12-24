@@ -47,7 +47,7 @@ func ActiveChatPump(ctx context.Context, chat *ActiveChat) {
 		case pumpWakeupVoice:
 			chat.applyVoiceUpdate(wakeup.update)
 		case pumpWakeupView:
-			chat.applySessionView(wakeup.view, wakeup.err)
+			chat.applySessionView(wakeup.prepared)
 		}
 	}
 	chat.drain(ctx)
@@ -71,10 +71,7 @@ type pumpWakeupComposer struct{ update composerIoUpdate }
 
 type pumpWakeupVoice struct{ update VoiceUpdate }
 
-type pumpWakeupView struct {
-	view client.ManagedSessionView
-	err  error
-}
+type pumpWakeupView struct{ prepared preparedView }
 
 func (pumpWakeupRemote) isPumpWakeup()   {}
 func (pumpWakeupIo) isPumpWakeup()       {}
@@ -130,13 +127,14 @@ func (c *ActiveChat) awaitWakeups(ctx context.Context) []pumpWakeup {
 		return pumpWakeupVoice{update: update}, ok
 	})
 	if c.sessionOpen {
-		session := c.session
+		feed := c.feed
 		arm(func() (pumpWakeup, bool) {
-			view, err := session.Changed(armCtx)
-			if err != nil && armCtx.Err() != nil {
+			select {
+			case prepared := <-feed.views:
+				return pumpWakeupView{prepared: prepared}, true
+			case <-armCtx.Done():
 				return nil, false
 			}
-			return pumpWakeupView{view: view, err: err}, true
 		})
 	}
 	finished := make(chan struct{})
@@ -197,14 +195,11 @@ func (c *ActiveChat) drain(ctx context.Context) {
 		c.applyVoiceUpdate(update)
 	}
 	for c.sessionOpen {
-		changed, err := c.session.HasChanged()
-		if err != nil || !changed {
+		prepared, ok := c.feed.next()
+		if !ok {
 			break
 		}
-		// A change is pending, so this returns at once; the caller's context
-		// ending must not read as the feed failing.
-		view, err := c.session.Changed(context.Background())
-		c.applySessionView(view, err)
+		c.applySessionView(prepared)
 	}
 	c.publishConversationNotices()
 	// Applying an update can queue a history page or listing; every wakeup
@@ -300,11 +295,6 @@ func (c *ActiveChat) applyIoUpdate(update ChatIoUpdate) {
 		c.diffstatsInFlight = max(c.diffstatsInFlight-1, 0)
 	}
 	applyChatIoUpdate(c.ChatState, update)
-	if history, ok := update.(ChatIoUpdateTranscriptHistory); ok && history.Err == nil && len(c.pendingHistory) > 0 {
-		// The transcript changed during the first conversion. Only what
-		// changed is converted again.
-		spawnTranscriptHistory(c.pendingHistory, c.latestSeq, history.Entries, c.chatIo)
-	}
 	dispatchDiffstatRequests(c.ChatState, c.chatIo, &c.diffstatsInFlight)
 }
 
@@ -413,8 +403,17 @@ func (c *ActiveChat) applyVoiceUpdate(update VoiceUpdate) {
 
 // applySessionView applies one view of the session, or the error that closed
 // its feed.
-func (c *ActiveChat) applySessionView(view client.ManagedSessionView, err error) {
-	if c.sessionRetiring && err != nil {
+func (c *ActiveChat) applySessionView(prepared preparedView) {
+	if failure := prepared.failure; failure != nil {
+		// What is on screen stays, and so does its read position. The next
+		// view is prepared as usual.
+		slog.Warn("chat transcript could not be converted; it stays as it was until the next view",
+			"error", failure, "session_id", c.session.SessionID())
+		c.cancelTranscriptPositionRestore()
+		c.SetNotice(l10n.F("transcript projection failed: %s", failure.Error()))
+		return
+	}
+	if err := prepared.err; c.sessionRetiring && err != nil {
 		// The feed closing is the expected end of a deliberate stop or
 		// destroy, so it is neither a lost connection nor a reason to chase
 		// a replacement actor. The transcript stays readable.
@@ -423,7 +422,10 @@ func (c *ActiveChat) applySessionView(view client.ManagedSessionView, err error)
 		c.sessionOpen = false
 		return
 	}
-	c.sessionOpen = applySessionView(c.ChatState, view, err)
+	if prepared.err == nil {
+		c.applied = prepared.view
+	}
+	c.sessionOpen = applySessionView(c.ChatState, prepared)
 	c.applyDeferredElicitationDraft()
 	c.surfaceReviewerElicitations()
 	if !c.sessionOpen && !c.sessionRetiring {
@@ -486,17 +488,13 @@ func (c *ActiveChat) finishSessionReconnect(session client.SessionHandle, err er
 		}
 		return
 	}
-	view := session.View()
 	c.instance = newChatInstance()
+	c.feed.stop()
 	c.session = session
-	c.sessionOpen = applySessionView(c.ChatState, view, nil)
-	c.applyDeferredElicitationDraft()
-	if c.sessionOpen {
-		c.reconnectNoticePendingSync = true
-		c.connectionFeedback = nil
-	} else {
-		c.beginSessionReconnect()
-	}
+	c.feed = followSession(session, c.entries)
+	c.sessionOpen = true
+	c.reconnectNoticePendingSync = true
+	c.connectionFeedback = nil
 }
 
 // dictationNotChecked is shown until the first availability probe answers.

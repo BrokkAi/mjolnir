@@ -713,10 +713,6 @@ type ChatState struct {
 	// again and the summary of its old version finds no entry.
 	pendingDiffstats   []*core.TranscriptItem
 	scheduledDiffstats map[*core.TranscriptItem]struct{}
-	// pendingHistory is the transcript items older than entries that are not
-	// converted yet, because a large session opens on its tail and converts
-	// the rest off the event loop. Empty once the projection is complete.
-	pendingHistory []*core.TranscriptItem
 	// Only the first session snapshot can establish that a transcript is empty.
 	transcriptLoading bool
 	// standby is a composer parked in front of a session that is not attached
@@ -1120,45 +1116,38 @@ func ChatStateFromTail(sessionID string, phase core.WorkerPhase, latestSeq uint6
 }
 
 func ChatStateFromMaterialized(session *core.MaterializedSession, configOptions []schema.SessionConfigOption, availableCommands []schema.AvailableCommand) *ChatState {
-	return chatStateFromMaterializedWithHistory(session, configOptions, availableCommands, nil)
+	return chatStateFromPrepared(session, nil, configOptions, availableCommands)
 }
 
-// ChatStateFromMaterializedTail is like ChatStateFromMaterialized, but a
-// session longer than TailSeedItems converts only its tail here. The caller
-// converts pendingHistory off the event loop and hands it back to
-// spliceTranscriptHistory, so opening a long conversation costs the tail
-// rather than the history.
-func ChatStateFromMaterializedTail(session *core.MaterializedSession, configOptions []schema.SessionConfigOption, availableCommands []schema.AvailableCommand) *ChatState {
-	prefix := max(len(session.Transcript)-client.TailSeedItems, 0)
-	return chatStateFromMaterializedWithHistory(session, configOptions, availableCommands, session.Transcript[:prefix])
-}
-
-func chatStateFromMaterializedWithHistory(session *core.MaterializedSession, configOptions []schema.SessionConfigOption, availableCommands []schema.AvailableCommand, history []*core.TranscriptItem) *ChatState {
+// chatStateFromPrepared is ChatStateFromMaterialized with the entries that
+// were already converted from the session's transcript.
+func chatStateFromPrepared(session *core.MaterializedSession, entries []core.ChatEntry, configOptions []schema.SessionConfigOption, availableCommands []schema.AvailableCommand) *ChatState {
 	snapshot := core.WorkerSnapshotSummary(session.SessionID, materializedPhase(session.Execution), session.AppliedEventOrdinal)
 	state := NewChatState(&snapshot, nil)
 	state.latestSeq = math.MaxUint64
-	state.pendingHistory = history
-	state.ApplyMaterialized(session, configOptions, availableCommands)
+	goal := core.GoalState{}
+	if session.Configuration.Goal != nil {
+		goal = *session.Configuration.Goal
+	}
+	state.applyPrepared(session, entries, configOptions, availableCommands, &goal)
 	return state
 }
 
-// pendingHistoryEnd is where the history still to convert ends in an updated
-// transcript: at the first item the view already shows, so that no update
-// takes a loaded message away. A transcript with none of them was rewritten,
-// and the view starts again on its tail.
-func pendingHistoryEnd(transcript []*core.TranscriptItem, entries *client.EntryList) int {
-	loaded := make(map[string]struct{}, entries.Len())
-	for _, entry := range entries.All() {
-		if item := entry.Source.Item; item != nil {
-			loaded[item.StableID] = struct{}{}
+// keepFinishedDiffstats keeps the diff summaries that finished on screen while
+// entries were converted. Both lists hold copies of one conversion for a tool
+// call that did not change, so they share its presentation.
+func keepFinishedDiffstats(entries, shown []core.ChatEntry) {
+	finished := make(map[*core.ToolCallPresentation][]string)
+	for index := range shown {
+		if entry := &shown[index]; entry.ToolPresentation != nil && len(entry.ToolDiffstats) > 0 {
+			finished[entry.ToolPresentation] = entry.ToolDiffstats
 		}
 	}
-	for index, item := range transcript {
-		if _, ok := loaded[item.StableID]; ok {
-			return index
+	for index := range entries {
+		if diffstats, ok := finished[entries[index].ToolPresentation]; ok {
+			entries[index].ToolDiffstats = diffstats
 		}
 	}
-	return max(len(transcript)-client.TailSeedItems, 0)
 }
 
 // replacesEveryItem is whether an updated transcript has only items newer than
@@ -1193,10 +1182,13 @@ func (s *ChatState) ApplyMaterialized(session *core.MaterializedSession, configO
 	if session.Configuration.Goal != nil {
 		goal = *session.Configuration.Goal
 	}
-	s.applyMaterializedWithGoal(session, configOptions, availableCommands, &goal)
+	s.applyPrepared(session, nil, configOptions, availableCommands, &goal)
 }
 
-func (s *ChatState) applyMaterializedWithGoal(session *core.MaterializedSession, configOptions []schema.SessionConfigOption, availableCommands []schema.AvailableCommand, goal *core.GoalState) {
+// applyPrepared applies one projection of the session: its transcript, its
+// read position (latestSeq) and its queue together. entries are the
+// transcript already converted, which this takes over; nil converts it here.
+func (s *ChatState) applyPrepared(session *core.MaterializedSession, entries []core.ChatEntry, configOptions []schema.SessionConfigOption, availableCommands []schema.AvailableCommand, goal *core.GoalState) {
 	switchedSession := s.sessionID != session.SessionID
 	if switchedSession {
 		s.AdoptSessionID(session.SessionID)
@@ -1229,11 +1221,12 @@ func (s *ChatState) applyMaterializedWithGoal(session *core.MaterializedSession,
 			saved := s.TranscriptPosition()
 			position = &saved
 		}
-		if len(s.pendingHistory) > 0 {
-			s.pendingHistory = session.Transcript[:pendingHistoryEnd(session.Transcript, s.entries)]
-		}
 		s.entries.Update(func(previous []core.ChatEntry) []core.ChatEntry {
-			return client.MaterializedChatEntriesReusing(session, len(s.pendingHistory), previous)
+			if entries == nil {
+				return client.MaterializedChatEntriesReusing(session, previous)
+			}
+			keepFinishedDiffstats(entries, previous)
+			return entries
 		})
 		if s.hasInlineSubmissions() {
 			s.syncInlineSubmissions()
@@ -1830,19 +1823,40 @@ func (s *NoticeSlot) write(notice *Notice) {
 //
 // Each notice carries the time it was set. That is what lets an incidental
 // key press dismiss a notice the user has had a chance to read while leaving
-// a fresh one standing.
+// a fresh one standing. The bar reads that time and every later one from its
+// own clock, so callers never supply a time to compare with it.
 type Notices struct {
 	shared *noticesShared
 }
 
 type noticesShared struct {
+	now  func() time.Time
 	mu   sync.Mutex
 	slot NoticeSlot
 }
 
-// NewNotices is a fresh, empty notifications bar.
+// NewNotices is a fresh, empty notifications bar on the real clock.
 func NewNotices() Notices {
-	return Notices{shared: &noticesShared{}}
+	return NewNoticesWithClock(time.Now)
+}
+
+// NewNoticesWithClock is a fresh, empty notifications bar that reads the time
+// from now, or from the real clock when now is nil. Background work reports
+// here too, so now must be safe to call from any goroutine.
+func NewNoticesWithClock(now func() time.Time) Notices {
+	if now == nil {
+		now = time.Now
+	}
+	return Notices{shared: &noticesShared{now: now}}
+}
+
+// Now reads the clock that stamps this bar's notices, for showing how old a
+// NoticeRecord is. A zero Notices has no bar and reads the real clock.
+func (n Notices) Now() time.Time {
+	if n.shared == nil || n.shared.now == nil {
+		return time.Now()
+	}
+	return n.shared.now()
 }
 
 // Set sets the notice, replacing whatever is showing. Sanitizes the text so
@@ -1852,10 +1866,10 @@ func (n Notices) Set(notice string) {
 	text := core.SanitizeTerminalLine(notice)
 	slot, unlock := n.lock()
 	defer unlock()
-	if slot.notice != nil && slot.notice.protected && time.Since(slot.notice.setAt) < NoticeMinimumDisplay {
+	if slot.notice != nil && slot.notice.protected && n.Now().Sub(slot.notice.setAt) < NoticeMinimumDisplay {
 		return
 	}
-	slot.write(&Notice{text: text, setAt: time.Now(), protected: false})
+	slot.write(&Notice{text: text, setAt: n.Now(), protected: false})
 }
 
 // SetFailure sets a failure notice that routine background updates cannot
@@ -1868,14 +1882,14 @@ func (n Notices) SetFailure(notice string) {
 	// A failure landing on a failure the person has not had time to read:
 	// keep the newest visible and say how many there were.
 	stacking := slot.notice != nil && slot.notice.protected &&
-		time.Since(slot.notice.setAt) < NoticeMinimumDisplay && slot.notice.text != text
+		n.Now().Sub(slot.notice.setAt) < NoticeMinimumDisplay && slot.notice.text != text
 	if stacking {
 		slot.stackedFailures = max(slot.stackedFailures, 1) + 1
 	} else {
 		slot.stackedFailures = 1
 	}
 	stacked := slot.stackedFailures
-	slot.write(&Notice{text: text, setAt: time.Now(), protected: true})
+	slot.write(&Notice{text: text, setAt: n.Now(), protected: true})
 	if stacked > 1 && slot.notice != nil {
 		// The log keeps the plain text; only the bar carries the count.
 		slot.notice.text = l10n.F("%d failures · latest: %s", stacked, text)
@@ -1906,7 +1920,7 @@ func (n Notices) ReplaceIf(expected string, replacement string) bool {
 		return false
 	}
 	text := core.SanitizeTerminalLine(replacement)
-	slot.write(&Notice{text: text, setAt: time.Now(), protected: false})
+	slot.write(&Notice{text: text, setAt: n.Now(), protected: false})
 	return true
 }
 
@@ -1922,9 +1936,9 @@ func (n Notices) Clear() {
 }
 
 // Dismiss clears the notice if it has been showing for at least
-// NoticeMinimumDisplay at now. Returns whether the bar is clear afterwards,
-// so a caller can tell a survivor from a dismissal.
-func (n Notices) Dismiss(now time.Time) bool {
+// NoticeMinimumDisplay. Returns whether the bar is clear afterwards, so a
+// caller can tell a survivor from a dismissal.
+func (n Notices) Dismiss() bool {
 	slot, unlock := n.lock()
 	defer unlock()
 	if slot.persistentFailure != nil {
@@ -1933,7 +1947,7 @@ func (n Notices) Dismiss(now time.Time) bool {
 	if slot.notice == nil {
 		return true
 	}
-	if now.Sub(slot.notice.setAt) < NoticeMinimumDisplay {
+	if n.Now().Sub(slot.notice.setAt) < NoticeMinimumDisplay {
 		return false
 	}
 	slot.write(nil)
@@ -1968,7 +1982,7 @@ func (n Notices) SetPersistentFailure(err *string) {
 		return
 	}
 	if failure != nil {
-		slot.history = append(slot.history, NoticeRecord{Text: *failure, At: time.Now(), Failure: true})
+		slot.history = append(slot.history, NoticeRecord{Text: *failure, At: n.Now(), Failure: true})
 		if excess := len(slot.history) - NoticeHistory; excess > 0 {
 			slot.history = slices.Delete(slot.history, 0, excess)
 		}

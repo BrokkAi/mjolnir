@@ -145,7 +145,7 @@ func TestLiveGoalCommandsFollowWorkerStateDespiteADamagedProjection(t *testing.T
 		t.Fatalf("/goal resume submitted %#v", action)
 	}
 	for range 2 {
-		if !applySessionView(chat, activeCloneView(view), nil) {
+		if !applySessionView(chat, preparedView{view: activeCloneView(view)}) {
 			t.Fatal("the view keeps the feed open")
 		}
 		chat.setInput("/goal finish the work")
@@ -165,7 +165,7 @@ func TestLiveGoalCommandsFollowWorkerStateDespiteADamagedProjection(t *testing.T
 	activeEditOperational(&view, func(operational *core.RelayOperationalState) {
 		operational.Goal = core.GoalState{}
 	})
-	applySessionView(chat, view, nil)
+	applySessionView(chat, preparedView{view: view})
 	chat.setInput("/goal finish the work")
 	if action := chat.submitInput(); !reflect.DeepEqual(action, ChatActionNone{}) {
 		t.Fatalf("/goal finish the work submitted %#v", action)
@@ -256,7 +256,7 @@ func TestADisconnectedViewWithoutASnapshotStopsStaleAnimation(t *testing.T) {
 	if !chat.NeedsAnimation() {
 		t.Fatal("a running turn animates")
 	}
-	applySessionView(chat, client.ManagedSessionView{Snapshot: nil, Connected: false, ConnectionGeneration: 0, Error: nil}, nil)
+	applySessionView(chat, preparedView{view: client.ManagedSessionView{Snapshot: nil, Connected: false, ConnectionGeneration: 0, Error: nil}})
 	if chat.NeedsAnimation() {
 		t.Fatal("a disconnected view stops the animation")
 	}
@@ -426,7 +426,7 @@ func TestDetachingLeavesTheUnsentInputWhereTheDashboardSavesItFrom(t *testing.T)
 	session := core.MaterializedSessionEmpty("session-detach")
 	session.AppliedEventOrdinal = 12
 	session.Transcript = []*core.TranscriptItem{agentTranscriptItem("read through here", 12)}
-	applySessionView(chat, managedView(session), nil)
+	applySessionView(chat, preparedView{view: managedView(session)})
 	chat.queuedPrompts = append(chat.queuedPrompts, queued("queued-1", "queued"))
 
 	// Detaching keeps the composer intact: the warm chat goes on holding
@@ -566,8 +566,7 @@ func TestParkedChatKeepsTheStoredTailAndRestoresARefusedSend(t *testing.T) {
 	tail := core.MaterializedSessionEmpty(id)
 	tail.AppliedEventOrdinal = 5
 	tail.Transcript = []*core.TranscriptItem{agentMessageItem("reply", 5, "stored reply")}
-	prepared.StoredTail = &tail
-	active := prepared.Open()
+	active := prepared.WithStoredTail(&tail).Open()
 	defer active.Close()
 	if active.transcriptLoading || active.LatestSeq() != 5 || active.input != "continue" || !remoteTranscriptShows(active.ChatState, "stored reply") {
 		t.Fatalf("parked chat: loading=%v seq=%d input=%q", active.transcriptLoading, active.LatestSeq(), active.input)
@@ -612,7 +611,7 @@ func TestAnOffScreenChatFollowsTheSessionView(t *testing.T) {
 		started := int64(12_345)
 		operational.CurrentStepStartedAtMs = &started
 	})
-	if !applySessionView(chat, firstView, nil) {
+	if !applySessionView(chat, preparedView{view: firstView}) {
 		t.Fatal("the view keeps the feed open")
 	}
 	if chat.LatestSeq() != 5 {
@@ -630,7 +629,7 @@ func TestAnOffScreenChatFollowsTheSessionView(t *testing.T) {
 
 	session.AppliedEventOrdinal = 8
 	session.Transcript = append(slices.Clone(session.Transcript), agentTranscriptItem("second", 8))
-	if !applySessionView(chat, managedView(session), nil) {
+	if !applySessionView(chat, preparedView{view: managedView(session)}) {
 		t.Fatal("the view keeps the feed open")
 	}
 	if chat.LatestSeq() != 8 {
@@ -648,7 +647,7 @@ func TestATransientErrorBeforeTheFirstSnapshotKeepsTheLoadingRow(t *testing.T) {
 	chat := activeTestSnapshotChat()
 	chat.setTranscriptLoading(true)
 	chat.SetHeaderSummary("host", "profile", "session")
-	applySessionView(chat, client.ManagedSessionView{}, nil)
+	applySessionView(chat, preparedView{})
 	if title := transcriptTitle(chat, 0).String(); !strings.Contains(title, "Connecting") {
 		t.Fatalf("initial title = %q", title)
 	}
@@ -664,7 +663,7 @@ func TestATransientErrorBeforeTheFirstSnapshotKeepsTheLoadingRow(t *testing.T) {
 		Error:                &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindUnreachable, Message: "database is busy"},
 	}
 
-	if !applySessionView(chat, view, nil) {
+	if !applySessionView(chat, preparedView{view: view}) {
 		t.Fatal("the view keeps the feed open")
 	}
 	if title := transcriptTitle(chat, 0).String(); !strings.Contains(title, "Unreachable") {
@@ -680,7 +679,7 @@ func TestATransientErrorBeforeTheFirstSnapshotKeepsTheLoadingRow(t *testing.T) {
 	if text := transcriptText(chat, 80); !slices.Equal(text, []string{"Loading…"}) {
 		t.Fatalf("transcript = %q", text)
 	}
-	applySessionView(chat, managedView(core.MaterializedSessionEmpty("session")), nil)
+	applySessionView(chat, preparedView{view: managedView(core.MaterializedSessionEmpty("session"))})
 	if chat.transcriptLoading || chat.connectionFeedback != nil {
 		t.Fatal("a connected snapshot must end loading and clear the connection notice")
 	}
@@ -690,7 +689,7 @@ func TestAStoppedSessionManagerRetiresItsFeedAndSaysSo(t *testing.T) {
 	chat := activeTestSnapshotChat()
 	chat.setTranscriptLoading(true)
 
-	open := applySessionView(chat, client.ManagedSessionView{}, errors.New("session manager stopped"))
+	open := applySessionView(chat, preparedView{err: errors.New("session manager stopped")})
 
 	if open {
 		t.Fatal("a stopped manager retires the feed")
@@ -1350,7 +1349,7 @@ func TestARetiringSessionDoesNotReconnectWhenItsFeedCloses(t *testing.T) {
 	chat := activeOpenChat(t, fixture.Stopped, nil, fixture.Control, SessionHeaderIdentity{}, "")
 	chat.SetSessionRetiring(true)
 
-	chat.applySessionView(client.ManagedSessionView{}, errors.New("session manager stopped: channel closed"))
+	chat.applySessionView(preparedView{err: errors.New("session manager stopped: channel closed")})
 
 	if chat.SessionFeedOpen() {
 		t.Fatal("the feed is retired")
@@ -1395,7 +1394,7 @@ func TestRetiringTheSessionFeedKeepsAClosingPhaseInPlace(t *testing.T) {
 	chat := activeTestSnapshotChat()
 	chat.phase = core.WorkerPhaseClosed
 
-	if applySessionView(chat, client.ManagedSessionView{}, errors.New("session manager stopped")) {
+	if applySessionView(chat, preparedView{err: errors.New("session manager stopped")}) {
 		t.Fatal("a stopped manager retires the feed")
 	}
 	if chat.Phase() != core.WorkerPhaseClosed {
@@ -1536,7 +1535,7 @@ func TestLegacyEscapeInterruptsANativeGoalTurnWithoutAnActivePrompt(t *testing.T
 				operational.HarnessTurn = &core.HarnessTurn{StartedAtMs: 1}
 			}
 		})
-		applySessionView(chat.ChatState, view, nil)
+		applySessionView(chat.ChatState, preparedView{view: view})
 		if chat.promptInFlight {
 			t.Fatal("no prompt of ours is in flight")
 		}
@@ -1589,7 +1588,7 @@ func TestEscapeUsesTheWorkerTargetWithoutAnActivePrompt(t *testing.T) {
 				Interrupt: command,
 			}
 		})
-		applySessionView(chat.ChatState, view, nil)
+		applySessionView(chat.ChatState, preparedView{view: view})
 		if chat.promptInFlight {
 			t.Fatal("no prompt of ours is in flight")
 		}
@@ -1611,7 +1610,7 @@ func TestEscapeUsesTheWorkerTargetWithoutAnActivePrompt(t *testing.T) {
 			operational.TurnControls = nil
 			operational.HarnessTurn = &core.HarnessTurn{StartedAtMs: 1}
 		})
-		applySessionView(chat.ChatState, view, nil)
+		applySessionView(chat.ChatState, preparedView{view: view})
 		if control := promptBottomQueueControl(chat.ChatState); control != nil {
 			t.Fatalf("queue control = %#v", control)
 		}
@@ -1713,7 +1712,7 @@ func TestEscapeNamesSteeringThroughSubmissionAndAcceptance(t *testing.T) {
 					StartedAtMs: 0,
 				}
 			})
-			applySessionView(chat.ChatState, view, nil)
+			applySessionView(chat.ChatState, preparedView{view: view})
 			screen := strings.Join(drawnTranscript(chat.ChatState, 100, 24), "\n")
 			if !strings.Contains(screen, hint) {
 				t.Fatal(screen)
@@ -2110,60 +2109,6 @@ func TestComposerBorderHoldsActivityWithoutMovingTheTranscriptOrInput(t *testing
 	}
 }
 
-// longSession is a conversation long enough that opening it converts the
-// tail only.
-func longSession() core.MaterializedSession {
-	session := core.MaterializedSessionEmpty("session-long")
-	session.Transcript = nil
-	for position := uint64(1); position <= 300; position++ {
-		session.Transcript = append(session.Transcript,
-			agentMessageItem(fmt.Sprintf("agent:%d", position), position, fmt.Sprintf("message %d", position)))
-	}
-	session.AppliedEventOrdinal = 301
-	return session
-}
-
-// Hard-won: 2b229f7: opening a long conversation blocked the event loop for seconds
-func TestTheConvertedHistoryCompletesAChatOpenedOnItsTail(t *testing.T) {
-	session := longSession()
-	chat := ChatStateFromMaterializedTail(&session, nil, nil)
-	if len(chat.pendingHistory) == 0 {
-		t.Fatal("a long session opens on its tail")
-	}
-
-	applyChatIoUpdate(chat, convertedHistory(chat))
-
-	if len(chat.pendingHistory) != 0 {
-		t.Fatalf("%d items still pending", len(chat.pendingHistory))
-	}
-	if chat.entries.Len() != len(session.Transcript) {
-		t.Fatalf("%d entries", chat.entries.Len())
-	}
-	if chat.entries.At(0).Text != "message 1" {
-		t.Fatalf("first entry %q", chat.entries.At(0).Text)
-	}
-	if notice, ok := chat.Notice(); ok {
-		t.Fatalf("notice = %q", notice)
-	}
-}
-
-func TestAFailedHistoryConversionIsReportedInsteadOfDropped(t *testing.T) {
-	session := longSession()
-	chat := ChatStateFromMaterializedTail(&session, nil, nil)
-	var saved TranscriptPosition
-	activeUnmarshal(t, `{"Row": {"entry": 0, "row": 0}}`, &saved)
-	chat.RestoreTranscriptPosition(saved)
-
-	applyChatIoUpdate(chat, ChatIoUpdateTranscriptHistory{Err: errors.New("worker panicked")})
-
-	if chat.anchor != (TranscriptAnchorBottom{}) {
-		t.Fatalf("anchor = %#v", chat.anchor)
-	}
-	if notice, _ := chat.Notice(); notice != "Earlier messages failed to load: worker panicked" {
-		t.Fatalf("notice = %q", notice)
-	}
-}
-
 func TestEarlierHistoryIgnoresClosedReadersAndAllowsRetryWithoutLosingTheDraft(t *testing.T) {
 	worker := core.WorkerSnapshotSummary("history", core.WorkerPhaseIdle, 0)
 	chat := NewChatState(&worker, nil)
@@ -2228,7 +2173,7 @@ func TestClipboardCapabilityFollowsInitializedSessionViews(t *testing.T) {
 			activeUnmarshal(t, row.wire, &capabilities)
 			operational.AgentCapabilities = &capabilities
 		})
-		applySessionView(chat, activeCloneView(view), nil)
+		applySessionView(chat, preparedView{view: activeCloneView(view)})
 		if chat.clipboardIsTextOnly() != row.textOnly {
 			t.Fatalf("%s: text only = %v", row.wire, chat.clipboardIsTextOnly())
 		}
@@ -2236,7 +2181,7 @@ func TestClipboardCapabilityFollowsInitializedSessionViews(t *testing.T) {
 	activeEditOperational(&view, func(operational *core.RelayOperationalState) {
 		operational.AgentCapabilities = nil
 	})
-	applySessionView(chat, view, nil)
+	applySessionView(chat, preparedView{view: view})
 	if !chat.clipboardIsTextOnly() {
 		t.Fatal("no capabilities paste text only")
 	}
@@ -2798,9 +2743,6 @@ func TestGoldenActiveChatRender(t *testing.T) {
 	chat.transcriptLoading = true
 	appendActiveGoldenState(&output, "transcript still loading", activeGoldenBuffer(chat, 100, 24), nil)
 	chat.transcriptLoading = false
-	chat.pendingHistory = []*core.TranscriptItem{fixtureUserItem(1)}
-	appendActiveGoldenState(&output, "history prefix not converted", activeGoldenBuffer(chat, 100, 24), nil)
-	chat.pendingHistory = nil
 	chat.entries.Append(core.ChatEntryPlain(1, core.ChatRoleUser, "Hello"))
 	appendActiveGoldenState(&output, "conversation has history", activeGoldenBuffer(chat, 100, 24), nil)
 	chat.entries = client.NewEntryList(nil)
@@ -4032,8 +3974,7 @@ func TestUnconfirmedSubmissionCanBeResentWithItsIdentityOrDismissed(t *testing.T
 			delivered.AppliedEventOrdinal = 2
 			delivered.Transcript = append(delivered.Transcript, activeUserItem("user:"+id, 2, "original prompt"))
 			fixture.ReplacementView.SendReplace(managedView(delivered))
-			view, err := chat.session.Changed(context.Background())
-			chat.applySessionView(view, err)
+			activePumpUntil(t, chat, 2*time.Second, func() bool { return chat.latestSeq == 2 }, "the delivered prompt arrives")
 		} else if _, ok := tryRecv(observedIDs); ok {
 			t.Fatal("dismiss must not send a command")
 		}
@@ -4087,8 +4028,7 @@ func TestGoldenUnconfirmedSubmissionPrecedesNewerTurns(t *testing.T) {
 		agentMessageItem("agent:later", 20, "A later turn"),
 		agentMessageItem("agent:latest", 30, "Newest reply"))
 	fixture.ReplacementView.SendReplace(managedView(session))
-	view, err := chat.session.Changed(context.Background())
-	chat.applySessionView(view, err)
+	activePumpUntil(t, chat, 2*time.Second, func() bool { return chat.latestSeq == 30 }, "the later turns arrive")
 	// Timestamps are unrelated to placement and vary with the local timezone.
 	for index := range chat.entries.All() {
 		editEntry(chat.ChatState, index, func(entry *core.ChatEntry) { entry.RecordedAtMs = nil })
@@ -4338,7 +4278,7 @@ func TestToolCallDetailRefetchesExpandedToolsAndRejectsSupersededReplies(t *test
 	}
 
 	activeReviseTool(&full, 2, "intermediate tool output")
-	if !applySessionView(chat, managedView(compact(full)), nil) {
+	if !applySessionView(chat, preparedView{view: managedView(compact(full))}) {
 		t.Fatal("the view keeps the feed open")
 	}
 	intermediate := activePopToolDetailRequest(t, chat)
@@ -4353,7 +4293,7 @@ func TestToolCallDetailRefetchesExpandedToolsAndRejectsSupersededReplies(t *test
 
 	// The next update arrives in the same millisecond as the in-flight one.
 	activeReviseTool(&full, 3, "latest tool output")
-	if !applySessionView(chat, managedView(compact(full)), nil) {
+	if !applySessionView(chat, preparedView{view: managedView(compact(full))}) {
 		t.Fatal("the view keeps the feed open")
 	}
 	latest := activePopToolDetailRequest(t, chat)
@@ -4379,7 +4319,7 @@ func TestToolCallDetailIgnoresASessionSwitchReplyForTheSameStableID(t *testing.T
 	clickToolDetail(t, chat, 1)
 	previousGeneration := chat.toolDetailGeneration
 	projection.SessionID = "second"
-	if !applySessionView(chat, managedView(projection), nil) {
+	if !applySessionView(chat, preparedView{view: managedView(projection)}) {
 		t.Fatal("the view keeps the feed open")
 	}
 	if len(chat.pendingToolDetailRequests) != 0 {

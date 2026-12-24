@@ -112,12 +112,14 @@ func ScheduleDueCredentialSyncs(tracker *CredentialSyncSignalTracker, credential
 	}
 }
 
-func currentProfileLogin(ctx context.Context, profile *core.HarnessProfile) (core.LoginFingerprint, error) {
+// currentProfileLogin is the login a session on target copies from profile,
+// as its store holds it now; nil when such a session uses no copied login.
+func currentProfileLogin(ctx context.Context, profile *core.HarnessProfile, target core.SshHostOs) (core.LoginFingerprint, error) {
 	kind := profile.Kind
 	if kind == core.HarnessKindClaude {
 		// A plain read (also for the Keychain): only the sync pass reads under
 		// the native lock and creates a refusal; this re-checks it and may lag.
-		if token := sessionruntime.CurrentClaudeAccessToken(ctx, profile); token != nil {
+		if token := sessionruntime.CurrentClaudeAccessToken(ctx, profile, target); token != nil {
 			return core.LoginFingerprintAccessToken{Value: *token}, nil
 		}
 		return nil, nil
@@ -133,7 +135,7 @@ func currentProfileLogin(ctx context.Context, profile *core.HarnessProfile) (cor
 	}
 	read, err := core.SpawnBlockingIn(ctx, func() reading {
 		// Codex's auth scheme comes from its config file.
-		scheme := copied.AuthScheme()
+		scheme := copied.AuthSchemeForTarget(nil, target)
 		if !core.CopiedLoginCustody(kind, core.LoginSchemeOf(scheme)).HoldsPullableCopy() {
 			return reading{}
 		}

@@ -759,7 +759,7 @@ func runParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
 		destination := controller.Config.Profiles["destination"]
 		destination.Kind = core.HarnessKindClaude
 		// The fake destination must never consult a host's Claude Keychain.
-		resolved := maps.Clone(destination.Environment.Resolved())
+		resolved := maps.Clone(destination.Environment.Resolved(core.ThisMachineOS()))
 		if resolved == nil {
 			resolved = map[string]string{}
 		}
@@ -990,6 +990,13 @@ func runParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
 	if saved == nil || saved.Phase != core.MovePhaseCompleted {
 		t.Fatalf("the Move did not complete: %+v", saved)
 	}
+	said := fmt.Sprintf("Switched from %s / %s to destination / %s in place; the workspace and environment were kept. Queued work was discarded; ready and idle. The interrupted prompt was not replayed.",
+		previous.LastProfile, template, template)
+	if quota {
+		said = fmt.Sprintf("Switched from %s to destination in place because quota exhausted; the workspace and environment were kept. Queued work was accepted.",
+			previous.LastProfile)
+	}
+	requireSwitchedInPlaceNotice(t, operation.OperationID, said)
 	active, err := store.LoadSessionRecord(core.LatchRelaySession)
 	requireNoError(t, err)
 	if active.LastProfile != "destination" {
