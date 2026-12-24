@@ -2185,3 +2185,69 @@ describe('transcript cache: a change of language', () => {
     expect(held.map(({ language, path }) => `${language} ${path}`)).toEqual(['en live', 'en history', 'fr live']);
   });
 });
+
+describe('runtime stream: a change of language', () => {
+  afterEach(() => configureLanguage('en'));
+
+  it('replaces what the daemon worded for the previous language, and follows the new one', async () => {
+    await configureLanguage('en');
+    const waiting = (language: string) => liveRow('s1', { pending_elicitations: [{ id: 'q1', message: `asked in ${language}`, fields: [] }] });
+    mockFetch({ '/api/v1/snapshot': () => jsonResponse(snapshot([waiting('en')], { sequence: 4 })) });
+    await sessions().boot();
+    const english = FakeEventSource.last;
+    expect(english.url).toContain('language=en');
+
+    await configureLanguage('fr');
+    const french = FakeEventSource.last;
+    expect(new URL(french.url, 'http://x').searchParams.get('language')).toBe('fr');
+    // Resuming from a cursor would send only later changes.
+    expect(french.url).not.toContain('since=');
+    expect(english.closed).toBe(true);
+    french.emit('runtime', { kind: 'snapshot', cursor: cursor(4), snapshot: snapshot([waiting('fr')], { sequence: 4 }) });
+    const row = sessions().sessionsById.s1 as ViewerSession;
+    expect(row.pending_elicitations?.[0].message).toBe('asked in fr');
+
+    // The configuration names the same language again with every snapshot; that is not a change.
+    const connections = FakeEventSource.instances.length;
+    await configureLanguage('fr');
+    expect(FakeEventSource.instances).toHaveLength(connections);
+  });
+
+  it('reads an open stopped session again in the new language, and settles', async () => {
+    await configureLanguage('en');
+    const stop = startTranscriptSync();
+    try {
+      const stopped = liveRow('s1', { state: 'stopped', latest_event_ordinal: 2, capabilities: { ...liveRow('s1').capabilities, open: false, read_history: true } });
+      const net = mockFetch({
+        '/api/v1/snapshot': () => jsonResponse(snapshot([], { sequence: 4 })),
+        '/api/v1/sessions/s1/row': () => jsonResponse({ row: stopped }),
+        '/api/v1/sessions/s1/history': (_url, init) => jsonResponse({
+          items: [{ stable_id: 'a1', position: 1, role: 'agent', label: new Headers(init?.headers).get('accept-language'), text: 'reply' }],
+          before: null,
+          frontier: 1,
+        }),
+      });
+      await sessions().boot();
+      await sessions().ensureSessionDetail('s1');
+      await transcripts().openConversation('s1');
+      const labels = () => transcripts().entries.s1.olderItems.map(item => item.label);
+      expect(labels()).toEqual(['en']);
+
+      await configureLanguage('fr');
+      await flush();
+      expect(labels()).toEqual(['fr']);
+      FakeEventSource.last.emit('runtime', { kind: 'snapshot', cursor: cursor(4), snapshot: snapshot([], { sequence: 4 }) });
+      await flush();
+      expect(transcripts().activeId).toBe('s1');
+      expect(labels()).toEqual(['fr']);
+      expect(transcripts().entries.s1).toMatchObject({ loading: false, historyLoaded: true, error: null });
+      // One read for the new language and one for the new connection, as any reconnection makes.
+      const reads = () => net.urls().filter(url => url.endsWith('/history')).length;
+      expect(reads()).toBe(3);
+      await flush();
+      expect(reads()).toBe(3);
+    } finally {
+      stop();
+    }
+  });
+});

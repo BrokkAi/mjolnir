@@ -111,6 +111,37 @@ describe('App shell', () => {
     }
   });
 
+  it('connects the feed again once when the configuration names another language than this browser showed last', async () => {
+    const configured = snapshot([liveRow('s1')], { meta: { language: 'fr' } });
+    const net = mockFetch({
+      '/api/v1/snapshot': () => jsonResponse(configured),
+      '/api/v1/conversations/s1': (_url, init) => jsonResponse(transcript({
+        entries: [entry(3, { role: 'system', label: 'system', lines: [`worded in ${new Headers(init?.headers).get('accept-language')}`] })],
+      })),
+      '/api/v1/conversations/s1/read': () => new Response(null, { status: 204 }),
+    });
+    const languages = () => FakeEventSource.instances.map(source => new URL(source.url, 'http://x').searchParams.get('language'));
+    location.hash = '#conversation/s1';
+    useUiStore.setState({ route: { name: 'conversation', sessionId: 's1' }, implicitRoute: false });
+    render(<App />);
+    try {
+      expect(await screen.findByText('worded in fr')).toBeInTheDocument();
+      expect(languages()).toEqual(['en', 'fr']);
+      // The new connection's snapshot names the language already shown.
+      const { cursor: at, ...rest } = configured;
+      act(() => FakeEventSource.last.emit('runtime', {
+        kind: 'snapshot', cursor: at, snapshot: rest, conversation_versions: { s1: { latest_seq: 3, presentation_key: 'k' } },
+      }));
+      await act(() => flush());
+      expect(languages()).toEqual(['en', 'fr']);
+      expect(FakeEventSource.instances.map(source => source.closed)).toEqual([true, false]);
+      expect(net.urls().filter(url => url.startsWith('/api/v1/conversations/s1') && !url.endsWith('/read'))).toHaveLength(2);
+    } finally {
+      act(() => useUiStore.getState().navigate({ name: 'workspace' }));
+      await act(async () => { await configureLanguage('en'); });
+    }
+  });
+
   describe('the first screen of a bare URL', () => {
     const answer = priorityItem({ id: 'reply:s1:r1', kind: 'follow_up', session_id: 's1', reasons: ['answer'], actions: { quick_reply: true, open_session: true } });
     const waiting = { priority_notifications: priorityNotifications([answer]), priority_activity: priorityActivity([answer]) };
