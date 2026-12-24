@@ -1601,16 +1601,14 @@
     },
     "CPU exceeds the %d CPU on this host.": {
       "in": [
-        "web/src/features/move/MoveView.tsx",
-        "web/src/features/new-session/NewSessionView.tsx",
+        "web/src/features/containerSize.ts",
         "web/src/features/resume/SuspendedSessions.tsx"
       ],
       "other": "CPU exceeds the %d CPUs on this host."
     },
     "CPU must be a whole number of at least %d.": {
       "in": [
-        "web/src/features/move/MoveView.tsx",
-        "web/src/features/new-session/NewSessionView.tsx",
+        "web/src/features/containerSize.ts",
         "web/src/features/resume/SuspendedSessions.tsx"
       ]
     },
@@ -3976,23 +3974,20 @@
     },
     "Memory exceeds the %s GiB on this host.": {
       "in": [
-        "web/src/features/move/MoveView.tsx",
-        "web/src/features/new-session/NewSessionView.tsx",
+        "web/src/features/containerSize.ts",
         "web/src/features/resume/SuspendedSessions.tsx"
       ]
     },
     "Memory must be a positive number of GiB.": {
       "in": [
+        "web/src/features/containerSize.ts",
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx",
-        "web/src/features/move/MoveView.tsx",
-        "web/src/features/new-session/NewSessionView.tsx",
         "web/src/features/resume/SuspendedSessions.tsx"
       ]
     },
     "Memory must be at least %s GiB.": {
       "in": [
-        "web/src/features/move/MoveView.tsx",
-        "web/src/features/new-session/NewSessionView.tsx"
+        "web/src/features/containerSize.ts"
       ]
     },
     "Message": {
@@ -4045,7 +4040,7 @@
     },
     "Mjolnir cannot compute the RAM left on this host because a live container has no recorded size.": {
       "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
+        "web/src/features/containerSize.ts"
       ]
     },
     "Mjolnir internal work": {
@@ -7068,7 +7063,7 @@
     },
     "This host has %s GiB of RAM left; choose less.": {
       "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
+        "web/src/features/containerSize.ts"
       ]
     },
     "This host sets the Git author per repository directory. Sessions use each repository's configured identity, so a global value saved here is only a fallback.": {
@@ -7079,6 +7074,31 @@
     "This index was written by an older daemon. Run Sync to rebuild it.": {
       "in": [
         "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "This is Mjolnir's default size.": {
+      "in": [
+        "web/src/features/containerSize.ts"
+      ]
+    },
+    "This is the project's default size.": {
+      "in": [
+        "web/src/features/containerSize.ts"
+      ]
+    },
+    "This is the size saved for this host.": {
+      "in": [
+        "web/src/features/containerSize.ts"
+      ]
+    },
+    "This is the target's default size.": {
+      "in": [
+        "web/src/features/containerSize.ts"
+      ]
+    },
+    "This launch would be refused: %s": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "This message is truncated.": {
