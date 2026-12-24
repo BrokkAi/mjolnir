@@ -17709,7 +17709,7 @@
         "internal/core/state_session_move.go"
       ]
     },
-    "Switched from %s to %s in place because %s; the workspace and environment were kept. Continuing the interrupted work. Queued work was accepted.": {
+    "Switched from %s to %s in place because %s; the workspace and environment were kept. Queued work was accepted.": {
       "in": [
         "internal/core/state_session_move.go"
       ]

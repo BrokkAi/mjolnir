@@ -1426,7 +1426,9 @@ func (o *MoveOperation) SwitchedInPlaceNotice() l10n.Message {
 		return l10n.Msg("Switched from %s / %s to %s / %s in place; the workspace and environment were kept. Queued work was discarded; ready and idle. The interrupted prompt was not replayed.",
 			o.SourceProfileID, o.SourceTargetTemplateID, profile, target)
 	case o.QuotaStopReason != nil:
-		return l10n.Msg("Switched from %s to %s in place because %s; the workspace and environment were kept. Continuing the interrupted work. Queued work was accepted.",
+		// It does not say that the interrupted work continues: a child that
+		// handed back has its continuation refused or withdrawn.
+		return l10n.Msg("Switched from %s to %s in place because %s; the workspace and environment were kept. Queued work was accepted.",
 			o.SourceProfileID, profile, *o.QuotaStopReason)
 	default:
 		return l10n.Msg("Switched from %s / %s to %s / %s in place; the workspace and environment were kept. Queued work was accepted. The interrupted prompt was not replayed.",

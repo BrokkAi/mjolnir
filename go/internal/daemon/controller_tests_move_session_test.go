@@ -814,7 +814,7 @@ func TestInPlaceMoveSaysOnceThatItSwitchedAndWhichContainerSettingsItDropped(t *
 	switch flow {
 	case "unchanged", "refused":
 	case "quota":
-		expected[switched] = fmt.Sprintf("Switched from %s to %s in place because the source reached its limit; the workspace and environment were kept. Continuing the interrupted work. Queued work was accepted.",
+		expected[switched] = fmt.Sprintf("Switched from %s to %s in place because the source reached its limit; the workspace and environment were kept. Queued work was accepted.",
 			controller.InPlaceSourceProfile, profile)
 	default:
 		expected[switched] = fmt.Sprintf("Switched from %s / %s to %s / %s in place; the workspace and environment were kept. %s",

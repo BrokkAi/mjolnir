@@ -993,7 +993,7 @@ func runParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
 	said := fmt.Sprintf("Switched from %s / %s to destination / %s in place; the workspace and environment were kept. Queued work was discarded; ready and idle. The interrupted prompt was not replayed.",
 		previous.LastProfile, template, template)
 	if quota {
-		said = fmt.Sprintf("Switched from %s to destination in place because quota exhausted; the workspace and environment were kept. Continuing the interrupted work. Queued work was accepted.",
+		said = fmt.Sprintf("Switched from %s to destination in place because quota exhausted; the workspace and environment were kept. Queued work was accepted.",
 			previous.LastProfile)
 	}
 	requireSwitchedInPlaceNotice(t, operation.OperationID, said)
