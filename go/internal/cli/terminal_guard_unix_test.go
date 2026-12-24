@@ -639,6 +639,8 @@ func TestTheGuardIsGivenBackWhileTheLoopIsNotReading(t *testing.T) {
 // busyLoop draws frames that differ in every cell, one after another, until
 // stopping is set.
 type busyLoop struct {
+	// rendered counts the frames made, and frames those also written.
+	rendered atomic.Int64
 	frames   atomic.Int64
 	stopping atomic.Bool
 	stopped  chan struct{}
@@ -657,6 +659,7 @@ func startBusyLoop(t *testing.T, guard *terminalGuard) *busyLoop {
 						frame.Buffer().SetCell(x, y, uv.NewCell(ansi.WcWidth, letter))
 					}
 				}
+				loop.rendered.Add(1)
 			}); err != nil {
 				t.Errorf("draw: %v", err)
 				return
@@ -996,8 +999,9 @@ func TestAForcedExitDoesNotWaitForATerminalThatTakesNoOutput(t *testing.T) {
 	defer resume()
 	loop := startBusyLoop(t, guard)
 	deadline := time.Now().Add(20 * time.Second)
+	// The first frame may already block: macOS holds less than one.
 	for drawn, since := int64(0), time.Now(); time.Since(since) < 300*time.Millisecond; time.Sleep(time.Millisecond) {
-		if now := loop.frames.Load(); now != drawn || now == 0 {
+		if now := loop.rendered.Load(); now != drawn || now == 0 {
 			drawn, since = now, time.Now()
 		}
 		if time.Now().After(deadline) {

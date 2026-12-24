@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -40,6 +41,11 @@ func TestRecoverAdoptsARenamedTargetsWorkerAndSaysWhatItGuessed(t *testing.T) {
 	volume := core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "unused", PullPolicy: core.ImagePullPolicyNever, WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{}}}
 	const renamed = "note: worker " + sessionID +
 		" was created on target old-name, but it is listed under box-a, the first target that reaches it. Other targets that reach it: %s. Use --target to adopt it through one of those.\n"
+	// Podman on this computer is also a built-in target, except on macOS.
+	others := "box-b, podman"
+	if runtime.GOOS == "darwin" {
+		others = "box-b"
+	}
 	for name, test := range map[string]struct {
 		first, second core.TargetTemplate
 		// unmarked is a worker without a readable marker. Its adoption has to
@@ -58,13 +64,12 @@ func TestRecoverAdoptsARenamedTargetsWorkerAndSaysWhatItGuessed(t *testing.T) {
 				", from the current workspace_prefix of target %s. If that setting has changed since the session was created, closing the adopted session leaves its real workspace behind.\n",
 		},
 		"Podman": {
-			// Podman on this computer is also a built-in target.
-			first: layer, second: volume, chosen: fmt.Sprintf(renamed, "box-b, podman"),
+			first: layer, second: volume, chosen: fmt.Sprintf(renamed, others),
 		},
 		"Podman without a marker": {
 			first: layer, second: volume, unmarked: true,
 			chosen: "note: Mjolnir could not tell which target created worker " + sessionID +
-				". It is listed under box-a, the first target that reaches it. Other targets that reach it: box-b, podman. Use --target to adopt it through one of those.\n",
+				". It is listed under box-a, the first target that reaches it. Other targets that reach it: " + others + ". Use --target to adopt it through one of those.\n",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

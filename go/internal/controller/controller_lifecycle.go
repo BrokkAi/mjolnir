@@ -1608,6 +1608,11 @@ func (c *Controller) checkOriginDeltaPreflight(sessionID string, consent *core.S
 		if err != nil {
 			return nil, err
 		}
+		// A Move was accepted without blockers, so one that appeared since
+		// must refuse it before the source stops.
+		if moveKeep != nil && preflight.HasBlockers() {
+			return nil, core.RefusalPrecondition(core.FormatSuspendBlockers(preflight.Blockers))
+		}
 		return preflight.AcceptedOrigins, nil
 	}
 	preflight, _, err := c.checkpointPreflight(sessionID, false, false, false, capture, executor)
