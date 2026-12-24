@@ -14,7 +14,13 @@ import tomllib
 import traceback
 
 import reliability_lab
-from reliability_lab import Lab, ScenarioFailure
+from mirror_manifest import read_mirror
+from reliability_lab import Lab, ScenarioFailure, replace_present
+
+
+def checkout_of(record):
+    # A managed checkout's path is stored only in its managed worktree.
+    return pathlib.Path(record["managed_worktree"]["worktree_root"])
 
 
 def run(lab):
@@ -23,17 +29,21 @@ def run(lab):
     config = config_path.read_text()
     second_home = lab.runtime_root / "second-profile"
     second_home.mkdir()
+    # The daemon spawns sub-agents only on a profile that is logged in.
+    for home in (lab.profile, second_home):
+        (home / "auth.json").write_text(json.dumps({"auth_mode": "chatgpt", "tokens": {"access_token": "fixture-token"}}))
     profile = config.split("[profiles.fake]", 1)[1].split("[bundles.fixture]", 1)[0]
-    profile = profile.replace(str(lab.profile), str(second_home)).replace('"60000"', '"0"')
+    profile = replace_present(profile, str(lab.profile), str(second_home))
+    profile = replace_present(profile, '"60000"', '"0"')
     config_path.write_text(config + "\n[profiles.destination]\n" + profile + '\n[targets.destination]\nkind = "bare"\n' + '\n[subagents.straightforward]\nmodel = "fixture-straightforward"\neffort = "low"\n[subagents.subtle]\nmodel = "fixture-subtle"\neffort = "high"\n')
     bridge = lab.runtime_root / "fake_acp.py"
     options = [
         {"id":"model", "name":"Model", "category":"model", "type":"select", "currentValue":"fixture-straightforward", "options":[{"value":model,"name":model} for model in ["fixture-straightforward","fixture-subtle"]]},
         {"id":"effort", "name":"Effort", "category":"thought_level", "type":"select", "currentValue":"low", "options":[{"value":effort,"name":effort} for effort in ["low","high"]]},
     ]
-    script = bridge.read_text().replace('for line in sys.stdin:', 'config_options = ' + repr(options) + '\nfor line in sys.stdin:')
-    script = script.replace('            "sessionId": session_id,\n            "modes":', '            "sessionId": session_id,\n            "configOptions": config_options,\n            "modes":')
-    script = script.replace('    elif method == "session/set_mode":', '    elif method == "session/set_config_option":\n        params = message["params"]\n        for option in config_options:\n            if option["id"] == params["configId"]:\n                option["currentValue"] = params["value"]\n        result = {"configOptions": config_options}\n    elif method == "session/set_mode":')
+    script = replace_present(bridge.read_text(), 'for line in sys.stdin:', 'config_options = ' + repr(options) + '\nfor line in sys.stdin:')
+    script = replace_present(script, '            "sessionId": session_id,\n            "modes":', '            "sessionId": session_id,\n            "configOptions": config_options,\n            "modes":')
+    script = replace_present(script, '    elif method == "session/set_mode":', '    elif method == "session/set_config_option":\n        params = message["params"]\n        for option in config_options:\n            if option["id"] == params["configId"]:\n                option["currentValue"] = params["value"]\n        result = {"configOptions": config_options}\n    elif method == "session/set_mode":')
     compile(script, str(bridge), "exec")
     bridge.write_text(script)
     client = lab.start_tui("tui-1")
@@ -49,7 +59,7 @@ def run(lab):
     for profile_id in tomllib.loads(configured)["profiles"]:
         if profile_id not in {"fake", "destination"}:
             section = f"[profiles.{profile_id}]\n"
-            configured = configured.replace(section, section + "enabled = false\n")
+            configured = replace_present(configured, section, section + "enabled = false\n")
     config_path.write_text(configured)
     code, _ = lab.wait_daemon_status(port)
     assert lab.request("POST", "/auth/session", {"code": code})[0] == 204
@@ -69,7 +79,7 @@ def run(lab):
         return value
 
     original = record()
-    checkout = pathlib.Path(original["project_directory"])
+    checkout = checkout_of(original)
     content = "recoverable uncommitted content\n" * 4096
     (checkout / "move-untracked.txt").write_text(content)
     (checkout / "move-committed.txt").write_text("committed during the session\n")
@@ -126,8 +136,8 @@ def run(lab):
         launch_path = pathlib.Path(current["target"]["worker_root"]) / worker_launch.layout(current["target"]["worker_root"])["settings"]
         assert json.loads(launch_path.read_text())["subagents"] == expected_policy
         assert current["native_session_id"] == original["native_session_id"]
-        assert pathlib.Path(current["project_directory"], "move-untracked.txt").read_text() == content
-        restored = pathlib.Path(current["project_directory"])
+        assert (checkout_of(current) / "move-untracked.txt").read_text() == content
+        restored = checkout_of(current)
         assert lab.git_output(["rev-parse", "HEAD"], cwd=restored).strip() == expected_head
         assert lab.git_output(["status", "--porcelain"], cwd=restored) == expected_status
         lab.record_action("move", operation_id=outcome["operation_id"], queue=queue,
@@ -160,7 +170,7 @@ def run(lab):
     swap_locator = before_swap["target"]
     assert swap_locator["kind"] == "local-bare", swap_locator
     worker_root = pathlib.Path(swap_locator["worker_root"])
-    survivor = pathlib.Path(before_swap["project_directory"]) / "in-place-survivor.txt"
+    survivor = checkout_of(before_swap) / "in-place-survivor.txt"
     survivor_content = "survives an in-place harness swap\n" * 4096
     survivor.write_text(survivor_content)
     ignored = checkout / "ignored-build-output"
@@ -205,6 +215,7 @@ def run(lab):
     native_marker = staged_home / "restart-retained-native-state"
     native_marker.write_text("retained native state\n")
     before_restart = record()
+    copy_before = read_mirror(lab.data, session_id, live=True)
     restart_started = time.monotonic()
     lab.restart_session(session_id, timeout=90)
     lab.record_action("restart", elapsed_seconds=round(time.monotonic() - restart_started, 3))
@@ -212,7 +223,9 @@ def run(lab):
     assert after_restart["state"] == "running", after_restart
     assert after_restart["target"] == before_restart["target"]
     assert after_restart["native_session_id"] == before_restart["native_session_id"]
-    assert after_restart.get("checkpoint") == before_restart.get("checkpoint")
+    # Restart keeps the full recovery copy and does not seal it, as Suspend would.
+    generation, _, manifest, sealed = read_mirror(lab.data, session_id, live=True)
+    assert generation >= copy_before[0] and not sealed and not manifest["history_only"], (generation, sealed, manifest)
     assert checkout.stat().st_ino == checkout_identity, "Restart recreated its checkout"
     assert staged_home.stat().st_ino == staged_identity, "Restart restaged its native home"
     assert native_marker.read_text() == "retained native state\n"
@@ -236,10 +249,8 @@ def run(lab):
     # Same selections are an idempotent no-op, without checkpointing again.
     unchanged = json.loads(lab.command("move", "--session", session_id, "--profile", "destination", "--yes", "--json").stdout)
     assert unchanged["outcome"] == "unchanged", unchanged
-    assert lab.request("POST", "/api/v1/actions", {
-        "action": "suspend", "session_id": session_id,
-        "acknowledge_unpublished_work": True,
-    })[0] == 202
+    # The two untracked files have done their job. Suspend asks before it drops them.
+    lab.command("suspend", "--session", session_id, "--discard-untracked", timeout=90)
     lab.wait_snapshot(lambda s: (lab.session(s, session_id) or {}).get("state") == "suspended", "final cleanup")
     lab.stop_daemon()
     lab.integrity()
