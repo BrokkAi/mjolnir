@@ -16,40 +16,74 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// stalledGitLookup is the Git directory lookup on a file system that stops
-// answering at path until unstall is closed. entered is closed when the lookup
-// reaches path, and returned when it ends.
-type stalledGitLookup struct {
+// stalledRead is a preparation's reads of a workspace whose file system stops
+// answering at path until unstall is closed. entered is closed when a read
+// reaches path, and returned when the lookup that made it ends.
+type stalledRead struct {
 	path                       string
 	entered, unstall, returned chan struct{}
-	enter, release             sync.Once
+	enter, release, end        sync.Once
 }
 
-func newStalledGitLookup(t *testing.T, path string) *stalledGitLookup {
-	stalled := &stalledGitLookup{path: path, entered: make(chan struct{}), unstall: make(chan struct{}), returned: make(chan struct{})}
+func newStalledRead(t *testing.T, path string) *stalledRead {
+	stalled := &stalledRead{path: path, entered: make(chan struct{}), unstall: make(chan struct{}), returned: make(chan struct{})}
 	t.Cleanup(func() { stalled.release.Do(func() { close(stalled.unstall) }) })
 	return stalled
 }
 
-func (s *stalledGitLookup) lookup(harness core.HarnessKind, roots gitSandboxRoots, reading func(string)) *gitSandboxAccess {
-	defer close(s.returned)
-	return resolveGitSandboxAccess(harness, roots, func(path string) {
+// wait returns once path answers.
+func (s *stalledRead) wait(path string) {
+	if path == s.path {
+		s.enter.Do(func() { close(s.entered) })
+		<-s.unstall
+	}
+}
+
+func (s *stalledRead) reading(reading func(string)) func(string) {
+	return func(path string) {
 		reading(path)
-		if path == s.path {
-			s.enter.Do(func() { close(s.entered) })
-			<-s.unstall
-		}
-	})
+		s.wait(path)
+	}
+}
+
+// ended reports that a lookup ended, if it is the one that stalled.
+func (s *stalledRead) ended() {
+	select {
+	case <-s.entered:
+		s.end.Do(func() { close(s.returned) })
+	default:
+	}
+}
+
+// reads is what a launch prepares with on that file system.
+func (s *stalledRead) reads() harnessPreparationReads {
+	reads := launchPreparationReads()
+	reads.statDirectory = func(path string) (os.FileInfo, error) {
+		defer s.ended()
+		s.wait(path)
+		return os.Stat(path)
+	}
+	reads.gitSandbox = func(harness core.HarnessKind, roots gitSandboxRoots, reading func(string)) *gitSandboxAccess {
+		defer s.ended()
+		return resolveGitSandboxAccess(harness, roots, s.reading(reading))
+	}
+	reads.sessionKeep = func(ctx context.Context, cwd, sessionID string, reading func(string)) (*core.SessionKeepPlan, error) {
+		defer s.ended()
+		// A read the kernel holds does not see ctx end, so once released it
+		// runs to its end.
+		return core.PlanSessionKeepDir(context.WithoutCancel(ctx), cwd, sessionID, s.reading(reading))
+	}
+	return reads
 }
 
 // finish checks that the worker's stop, which joins the preparation gate, does
 // not wait for the lookup while it is still stalled, then ends the lookup.
-func (s *stalledGitLookup) finish(t *testing.T, gate *preparationGate) {
+func (s *stalledRead) finish(t *testing.T, gate *preparationGate) {
 	t.Helper()
 	select {
 	case <-gate.close():
 	case <-time.After(ioTimeout):
-		t.Error("Suspend waits for the stalled lookup")
+		t.Error("Suspend waits for the stalled read")
 	}
 	select {
 	case <-s.returned:
@@ -60,9 +94,9 @@ func (s *stalledGitLookup) finish(t *testing.T, gate *preparationGate) {
 	<-s.returned
 }
 
-// gitSandboxLaunch is a configured-approvals launch of harness in a linked
-// worktree, with a second repository as its additional directory.
-func gitSandboxLaunch(t *testing.T, harness core.HarnessKind) (root, home, additional string, launch core.WorkerLaunchConfig) {
+// gitSandboxLaunch is a launch of harness under policy in a linked worktree,
+// with a second repository as its additional directory.
+func gitSandboxLaunch(t *testing.T, harness core.HarnessKind, policy core.ExecutionPolicy) (root, home, additional string, launch core.WorkerLaunchConfig) {
 	t.Helper()
 	repositories := gitSandboxTestRepositories(t)
 	additional = filepath.Join(repositories.base, "additional")
@@ -71,11 +105,15 @@ func gitSandboxLaunch(t *testing.T, harness core.HarnessKind) (root, home, addit
 	home = gitSandboxClaudeHome(t, root)
 	launch = launchConfig(home)
 	launch.Harness = harness
-	launch.ExecutionPolicy = core.ExecutionPolicyConfiguredApprovals
+	launch.ExecutionPolicy = policy
 	launch.Environment = map[string]string{harness.HomeEnv(): home}
 	launch.TargetEnvironment = map[string]string{"PATH": "/usr/bin:/bin"}
 	launch.Cwd = repositories.worktree
 	launch.AdditionalDirectories = []string{additional}
+	// An earlier session left its keep directory's parent.
+	if err := os.MkdirAll(filepath.Join(launch.Cwd, ".mj", "keep"), 0o777); err != nil {
+		t.Fatal(err)
+	}
 	return root, home, additional, launch
 }
 
@@ -99,133 +137,231 @@ func gitSandboxProtected(t *testing.T, harness core.HarnessKind, home string) []
 	return protected
 }
 
-// A session directory that stops answering while its Git directories are
-// looked up refuses an in-place reload before the coordinator hears of it, so
-// nothing commits and the running harness stays. The stuck lookup holds
-// neither the next reload nor Suspend (#2285).
-func TestAStalledGitDirectoryLookupRefusesTheReloadBeforeItCommits(t *testing.T) {
-	for _, harness := range []core.HarnessKind{core.HarnessKindClaude, core.HarnessKindCodex} {
-		for _, stalls := range []string{"working directory", "additional directory"} {
-			t.Run(harness.ID()+" "+stalls, func(t *testing.T) {
-				root, home, additional, launch := gitSandboxLaunch(t, harness)
-				path := launch.Cwd
-				if stalls == "additional directory" {
-					path = additional
-				}
-				relay := preparationTestRelay(t, root)
-				var storeID string
-				relay.Write(func(guard *DurableRelay) {
-					storeID = *guard.OperationalState().StoreID
-					_ = guard.Handle(core.RelayRequestEnvelope{
-						RequestID:       "hold",
-						ProtocolVersion: core.RelayProtocolVersion,
-						Request:         core.RelayRequestHoldInPlaceMoveDispatch{OperationID: "move", ExpectedStoreID: storeID},
-					})
-				})
-				endpoint, endpointErr := credentialEndpoint(&launch)
-				credentials := newSharedCredentials(credentialEndpointResult{endpoint: endpoint, err: endpointErr})
-				commands := newCommandChannel(1)
-				reload := func(reads harnessPreparationReads) core.RelayResponseEnvelope {
-					return restartHarnessInPlaceResponseWith(context.Background(), core.RelayRequestEnvelope{
-						RequestID:       "reload",
-						ProtocolVersion: 90,
-						Request: core.RelayRequestRestartHarnessInPlace{
-							OperationID: "move", ExpectedStoreID: storeID, LaunchConfig: launch,
-						},
-					}, commands, relay, credentials, root, &sharedSubagents{}, nil, reads)
-				}
+// workspaceStall is a launch and where its workspace stops answering.
+type workspaceStall struct {
+	harness core.HarnessKind
+	policy  core.ExecutionPolicy
+	where   string
+}
 
-				stalled := newStalledGitLookup(t, path)
-				reads := launchPreparationReads()
-				reads.gitSandbox, reads.gitSandboxTimeout = stalled.lookup, 200*time.Millisecond
-				response := reload(reads)
-				refused, ok := response.Body.(core.RelayResponseBodyError)
-				if !ok || refused.Error.Detail != nil || !strings.Contains(refused.Error.Message, path+", or the Git directory it uses, did not respond") {
-					t.Fatalf("response = %#v, want a refusal that names %s", response.Body, path)
-				}
-				select {
-				case <-commands.rx.Ready():
-					t.Fatal("the refused reload reached the coordinator, which commits it")
-				default:
-				}
-				if message := RelayReadValue(relay, func(guard *DurableRelay) string {
-					message, _ := guard.failedAfterCommitReloadMessage()
-					return message
-				}); message != "" {
-					t.Fatalf("the reload was recorded as failed after its commit: %s", message)
-				}
-				if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
-					t.Fatalf("the live profile home was written: %v (%v)", entries, err)
-				}
-				// Nothing wrote in the workspace while its state was unknown.
-				if _, err := os.Lstat(filepath.Join(launch.Cwd, ".mj")); !os.IsNotExist(err) {
-					t.Fatalf("the workspace was written: %v", err)
-				}
+func (s workspaceStall) String() string {
+	return s.harness.ID() + " " + string(s.policy) + " " + s.where
+}
 
-				// The first lookup is still stuck; the next reload applies.
-				applied := make(chan error, 1)
-				go func() {
-					request := recvTest(commands.rx).(CommandRequestReloadLaunchConfig)
-					_, err := applyHarnessReloadTransition(context.Background(), relay, &taskMonitors{}, request.OnRestart)
-					request.Resolved.answer(ReloadResolution{Kind: ReloadResolutionStarted})
-					request.Leases.Release()
-					applied <- err
-				}()
-				response = reload(launchPreparationReads())
-				if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
-					t.Fatalf("the next reload was refused: %#v", response.Body)
-				}
-				if err := <-applied; err != nil {
-					t.Fatal(err)
-				}
-				if protected := gitSandboxProtected(t, harness, home); !slices.Contains(protected, filepath.Join(additional, ".git/hooks")) {
-					t.Fatalf("protected = %q", protected)
-				}
-				stalled.finish(t, relay.preparationWriter)
-			})
-		}
+// path is the place in launch's workspace that stops answering.
+func (s workspaceStall) path(launch *core.WorkerLaunchConfig) string {
+	switch s.where {
+	case "additional directory":
+		return launch.AdditionalDirectories[0]
+	case "keep directory":
+		return filepath.Join(launch.Cwd, ".mj", "keep")
+	case "exclude file":
+		return filepath.Join(filepath.Dir(launch.Cwd), "clone", ".git", "info", "exclude")
+	default:
+		return launch.Cwd
 	}
 }
 
-// Cancelling a preparation during a stalled lookup ends it at once, long
-// before the step's own limit, and leaves nothing for the worker's stop to
-// join.
-func TestCancellingAStalledGitDirectoryLookupEndsThePreparation(t *testing.T) {
-	root, _, additional, launch := gitSandboxLaunch(t, core.HarnessKindClaude)
-	relay := preparationTestRelay(t, root)
-	gate := relay.preparationWriter
-	writer, refusal := tryAcquirePreparationWriter(gate, "worker startup")
-	if refusal != nil {
-		t.Fatal(refusal.Message)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	stalled := newStalledGitLookup(t, additional)
-	reads := launchPreparationReads()
-	reads.gitSandbox = stalled.lookup
-	ended := make(chan error, 1)
-	go func() {
-		ended <- preparationWriterTrack(ctx, writer, func(ctx context.Context) error {
-			_, err := prepareHarnessPrivateWith(ctx, root, &launch, relay, nil, false, reads)
-			return err
+// workspaceStalls is a stall in each lookup of the workspace. Every harness
+// and policy prepares a keep directory; only Claude and Codex with configured
+// approvals look up Git directories first.
+var workspaceStalls = []workspaceStall{
+	{core.HarnessKindClaude, core.ExecutionPolicyConfiguredApprovals, "working directory"},
+	{core.HarnessKindClaude, core.ExecutionPolicyConfiguredApprovals, "additional directory"},
+	{core.HarnessKindClaude, core.ExecutionPolicyConfiguredApprovals, "keep directory"},
+	{core.HarnessKindCodex, core.ExecutionPolicyConfiguredApprovals, "working directory"},
+	{core.HarnessKindCodex, core.ExecutionPolicyConfiguredApprovals, "additional directory"},
+	{core.HarnessKindClaude, core.ExecutionPolicyUnconstrained, "working directory"},
+	{core.HarnessKindCodex, core.ExecutionPolicyUnconstrained, "exclude file"},
+	{core.HarnessKindOpenCode, core.ExecutionPolicyConfiguredApprovals, "working directory"},
+	{core.HarnessKindOpenCode, core.ExecutionPolicyConfiguredApprovals, "additional directory"},
+	{core.HarnessKindOpenCode, core.ExecutionPolicyConfiguredApprovals, "keep directory"},
+	{core.HarnessKindKimi, core.ExecutionPolicyUnconstrained, "working directory"},
+	{core.HarnessKindKimi, core.ExecutionPolicyUnconstrained, "exclude file"},
+}
+
+// A workspace that stops answering while a launch reads it refuses an in-place
+// reload before the coordinator hears of it, so nothing commits and the running
+// harness stays. The stuck read holds neither the next reload nor Suspend
+// (#2285, #2314).
+func TestAStalledWorkspaceRefusesTheReloadBeforeItCommits(t *testing.T) {
+	t.Parallel()
+	for _, stall := range workspaceStalls {
+		t.Run(stall.String(), func(t *testing.T) {
+			t.Parallel()
+			root, home, additional, launch := gitSandboxLaunch(t, stall.harness, stall.policy)
+			path := stall.path(&launch)
+			relay := preparationTestRelay(t, root)
+			var storeID string
+			relay.Write(func(guard *DurableRelay) {
+				storeID = *guard.OperationalState().StoreID
+				_ = guard.Handle(core.RelayRequestEnvelope{
+					RequestID:       "hold",
+					ProtocolVersion: core.RelayProtocolVersion,
+					Request:         core.RelayRequestHoldInPlaceMoveDispatch{OperationID: "move", ExpectedStoreID: storeID},
+				})
+			})
+			endpoint, endpointErr := credentialEndpoint(&launch)
+			credentials := newSharedCredentials(credentialEndpointResult{endpoint: endpoint, err: endpointErr})
+			commands := newCommandChannel(1)
+			reload := func(reads harnessPreparationReads) core.RelayResponseEnvelope {
+				// A reload that wrongly reaches the coordinator would wait for it.
+				ctx, stop := context.WithTimeout(context.Background(), ioTimeout)
+				defer stop()
+				return restartHarnessInPlaceResponseWith(ctx, core.RelayRequestEnvelope{
+					RequestID:       "reload",
+					ProtocolVersion: 90,
+					Request: core.RelayRequestRestartHarnessInPlace{
+						OperationID: "move", ExpectedStoreID: storeID, LaunchConfig: launch,
+					},
+				}, commands, relay, credentials, root, &sharedSubagents{}, nil, reads)
+			}
+
+			stalled := newStalledRead(t, path)
+			reads := stalled.reads()
+			// Long enough for the Git commands that run before the stall.
+			reads.workspaceTimeout = 5 * time.Second
+			response := reload(reads)
+			refused, ok := response.Body.(core.RelayResponseBodyError)
+			if !ok || refused.Error.Detail != nil || !strings.Contains(refused.Error.Message, path) || !strings.Contains(refused.Error.Message, "did not respond") {
+				t.Fatalf("response = %#v, want a refusal that names %s", response.Body, path)
+			}
+			select {
+			case <-commands.rx.Ready():
+				t.Fatal("the refused reload reached the coordinator, which commits it")
+			default:
+			}
+			if message := RelayReadValue(relay, func(guard *DurableRelay) string {
+				message, _ := guard.failedAfterCommitReloadMessage()
+				return message
+			}); message != "" {
+				t.Fatalf("the reload was recorded as failed after its commit: %s", message)
+			}
+			if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
+				t.Fatalf("the live profile home was written: %v (%v)", entries, err)
+			}
+			// Nothing wrote in the workspace while its state was unknown.
+			if _, err := os.Lstat(filepath.Join(launch.Cwd, ".mj", "keep", launch.SessionID)); !os.IsNotExist(err) {
+				t.Fatalf("the workspace was written: %v", err)
+			}
+
+			// The first read is still stuck; the next reload applies.
+			applied := make(chan error, 1)
+			go func() {
+				request := recvTest(commands.rx).(CommandRequestReloadLaunchConfig)
+				_, err := applyHarnessReloadTransition(context.Background(), relay, &taskMonitors{}, request.OnRestart)
+				request.Resolved.answer(ReloadResolution{Kind: ReloadResolutionStarted})
+				request.Leases.Release()
+				applied <- err
+			}()
+			response = reload(launchPreparationReads())
+			if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
+				t.Fatalf("the next reload was refused: %#v", response.Body)
+			}
+			if err := <-applied; err != nil {
+				t.Fatal(err)
+			}
+			if info, err := os.Lstat(filepath.Join(launch.Cwd, ".mj", "keep", launch.SessionID)); err != nil || !info.IsDir() {
+				t.Fatalf("the next reload prepared no keep directory: %v", err)
+			}
+			if needsGitSandbox(stall.harness, stall.policy) {
+				if protected := gitSandboxProtected(t, stall.harness, home); !slices.Contains(protected, filepath.Join(additional, ".git/hooks")) {
+					t.Fatalf("protected = %q", protected)
+				}
+			}
+			stalled.finish(t, relay.preparationWriter)
 		})
-	}()
-	select {
-	case <-stalled.entered:
-	case err := <-ended:
-		t.Fatalf("the preparation ended before its lookup: %v", err)
 	}
-	cancel()
-	select {
-	case err := <-ended:
-		if err == nil || !strings.Contains(err.Error(), "git-sandbox cancelled") {
-			t.Errorf("error = %v, want the step's cancellation", err)
-		}
-	case <-time.After(ioTimeout):
-		t.Fatal("the cancelled preparation waits for the stalled lookup")
+}
+
+// Cancelling a preparation during a stalled read ends it at once, long before
+// the step's own limit, and leaves nothing for the worker's stop to join. A read
+// that ends later writes nothing.
+func TestCancellingAStalledWorkspaceReadEndsThePreparation(t *testing.T) {
+	for _, stall := range []workspaceStall{
+		{core.HarnessKindClaude, core.ExecutionPolicyConfiguredApprovals, "additional directory"},
+		{core.HarnessKindOpenCode, core.ExecutionPolicyUnconstrained, "additional directory"},
+		{core.HarnessKindOpenCode, core.ExecutionPolicyUnconstrained, "working directory"},
+		{core.HarnessKindOpenCode, core.ExecutionPolicyUnconstrained, "keep directory"},
+		{core.HarnessKindOpenCode, core.ExecutionPolicyUnconstrained, "exclude file"},
+	} {
+		t.Run(stall.String(), func(t *testing.T) {
+			root, _, _, launch := gitSandboxLaunch(t, stall.harness, stall.policy)
+			relay := preparationTestRelay(t, root)
+			gate := relay.preparationWriter
+			writer, refusal := tryAcquirePreparationWriter(gate, "worker startup")
+			if refusal != nil {
+				t.Fatal(refusal.Message)
+			}
+			exclude := workspaceStall{where: "exclude file"}.path(&launch)
+			before, err := os.ReadFile(exclude)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			stalled := newStalledRead(t, stall.path(&launch))
+			ended := make(chan error, 1)
+			go func() {
+				ended <- preparationWriterTrack(ctx, writer, func(ctx context.Context) error {
+					_, err := prepareHarnessPrivateWith(ctx, root, &launch, relay, nil, false, stalled.reads())
+					return err
+				})
+			}()
+			select {
+			case <-stalled.entered:
+			case err := <-ended:
+				t.Fatalf("the preparation ended before its read: %v", err)
+			}
+			cancel()
+			select {
+			case err := <-ended:
+				if err == nil || !strings.Contains(err.Error(), "cancel") {
+					t.Errorf("error = %v, want the step's cancellation", err)
+				}
+			case <-time.After(ioTimeout):
+				t.Fatal("the cancelled preparation waits for the stalled read")
+			}
+			writer.release()
+			stalled.finish(t, gate)
+			if _, err := os.Lstat(filepath.Join(launch.Cwd, ".mj", "keep", launch.SessionID)); !os.IsNotExist(err) {
+				t.Errorf("the late read wrote in the workspace: %v", err)
+			}
+			if after, err := os.ReadFile(exclude); err != nil || string(after) != string(before) {
+				t.Errorf("the late read changed the exclude file: %q (%v)", after, err)
+			}
+		})
 	}
-	writer.release()
-	stalled.finish(t, gate)
+}
+
+// Without a Git sandbox, a launch needs only that its additional directories
+// answer. One that is missing does, and nothing reads the Git directory that
+// another names, which may be on a file system that does not answer (#2314).
+func TestALaunchWithoutAGitSandboxIgnoresAdditionalGitDirectories(t *testing.T) {
+	root, _, _, launch := gitSandboxLaunch(t, core.HarnessKindOpenCode, core.ExecutionPolicyUnconstrained)
+	linked := t.TempDir()
+	if err := os.WriteFile(filepath.Join(linked, ".git"), []byte("gitdir: /stalled/clone/.git/worktrees/linked\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	launch.AdditionalDirectories = []string{filepath.Join(t.TempDir(), "missing"), linked}
+	reads := launchPreparationReads()
+	reads.gitSandbox = func(core.HarnessKind, gitSandboxRoots, func(string)) *gitSandboxAccess {
+		t.Error("the launch looked up Git directories")
+		return nil
+	}
+	var read []string
+	reads.statDirectory = func(path string) (os.FileInfo, error) {
+		read = append(read, path)
+		return os.Stat(path)
+	}
+	prepared, err := prepareHarnessPrivateWith(context.Background(), root, &launch, preparationTestRelay(t, root), nil, false, reads)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer prepared.launch.Release()
+	if !slices.Equal(read, launch.AdditionalDirectories) {
+		t.Errorf("read %q, want only the additional directories", read)
+	}
 }
 
 // The profile is written after a reload has committed, so it must use what the
@@ -235,7 +371,7 @@ func TestCancellingAStalledGitDirectoryLookupEndsThePreparation(t *testing.T) {
 func TestTheHarnessProfileProtectsWhatThePreparationLookedUp(t *testing.T) {
 	for _, harness := range []core.HarnessKind{core.HarnessKindClaude, core.HarnessKindCodex} {
 		t.Run(harness.ID(), func(t *testing.T) {
-			root, home, additional, launch := gitSandboxLaunch(t, harness)
+			root, home, additional, launch := gitSandboxLaunch(t, harness, core.ExecutionPolicyConfiguredApprovals)
 			clone := filepath.Join(filepath.Dir(launch.Cwd), "clone")
 			relay := preparationTestRelay(t, root)
 			hooks := filepath.Join(additional, ".git/hooks")

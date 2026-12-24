@@ -316,7 +316,13 @@ func attemptWorkerUpgrade(sessionManager sessionruntime.SessionManagerControl) w
 		}
 		executor := core.NewCancellableProcessExecutor(attempt.Cancellation()).WithDeadline(workerUpgradeTimeout)
 		if observation.runtime != nil && !observation.Unverified && !controller.WorkerRunsInstalledBuild(observation.WorkerBuild, core.WorkerBuildID()) {
-			if park := observation.runtime.offerReplacementPark(context.Background(), &upgradeController, sessionID, session.Target, controller.IdleParkInsteadOfUpgrade, executor); park != nil {
+			park := observation.runtime.offerReplacementPark(context.Background(), &upgradeController, sessionID, session.Target, controller.IdleParkInsteadOfUpgrade, executor)
+			if attempt.Cancelled() {
+				// What needs the session now decides about it: a check that was
+				// stopped is no reason to park it or to replace its worker.
+				return nil, nil, core.OperationCancelled("worker upgrade cancelled while checking whether to park the session instead")
+			}
+			if park != nil {
 				return controller.WorkerUpgradeOutcomeDeferred{}, park, nil
 			}
 		}
