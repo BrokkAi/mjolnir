@@ -5,11 +5,15 @@ package core
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
 func TestMemoryWirePreservesLegacyBytesAndRejectsCorruptCompression(t *testing.T) {
@@ -72,7 +76,7 @@ func TestARelayResponseDecodesInAnyFieldOrder(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		members, err := relayOrderedObject(written)
+		members, _, err := serdejson.Members(written)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -80,8 +84,9 @@ func TestARelayResponseDecodesInAnyFieldOrder(t *testing.T) {
 		reversed.WriteString(`{"added_later":{"x":1}`)
 		for _, member := range slices.Backward(members) {
 			reversed.WriteByte(',')
-			relayWriteKey(&reversed, member.key)
-			reversed.Write(member.value)
+			reversed.Write(member.Literal)
+			reversed.WriteByte(':')
+			reversed.Write(member.Value)
 		}
 		reversed.WriteByte('}')
 		text := reversed.String()
@@ -1446,5 +1451,111 @@ func TestIdleParkMembersAreAbsentUnlessTheReservationIsForParking(t *testing.T) 
 		RelayRequestSupportedAt(parked, 129) || !RelayRequestSupportedAt(parked, 130) ||
 		!RelayRequestSupportedAt(RelayRequestReserveIdle{CommandID: "c"}, 128) {
 		t.Fatal("park protocol boundary")
+	}
+}
+
+// Each level a value nests in used to encode or decode its bytes again, so a
+// large frame cost 10 passes to write and 18 to 26 to read. A pass that
+// repeats the work also copies the bytes, so the bytes allocated show it.
+//
+// Hard-won: #2564: large relay frames were scanned once or more per nesting level
+func TestALargeRelayFrameIsCopiedAFixedNumberOfTimes(t *testing.T) {
+	chunk := strings.Repeat("QUJD", 1<<20)
+	request := RelayRequestEnvelope{RequestID: "r", ProtocolVersion: RelayProtocolVersion, Request: RelayRequestProjectMemoryTransfer{
+		Action: ProjectMemoryTransferActionAppendUpload{Chunk: chunk},
+	}}
+	response := RelayResponseEnvelope{RequestID: "r", ProtocolVersion: RelayProtocolVersion, Body: RelayResponseBodyOk{
+		Payload: RelayResponsePayloadProjectMemoryTransfer{Result: ProjectMemoryTransferResultSnapshotPage{Chunk: chunk}},
+	}}
+	requestFrame, responseFrame := encodedFrame(t, request), encodedFrame(t, response)
+	for _, step := range []struct {
+		name   string
+		copies uint64
+		run    func() error
+	}{
+		// The encoder's buffer grows by doubling, then its bytes are cloned.
+		{"encode a request", 5, func() error { _, err := SerdeJSON(request); return err }},
+		{"encode a response", 5, func() error { _, err := SerdeJSON(response); return err }},
+		{"decode a request", 1, func() error {
+			if decoded := DecodeRelayRequest(requestFrame); !reflect.DeepEqual(decoded, DecodedRelayRequestKnown{Envelope: &request}) {
+				return fmt.Errorf("decoded as %T", decoded)
+			}
+			return nil
+		}},
+		{"decode a response", 1, func() error {
+			var decoded RelayResponseEnvelope
+			return json.Unmarshal(responseFrame, &decoded)
+		}},
+	} {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		if err := step.run(); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		runtime.ReadMemStats(&after)
+		allocated := after.TotalAlloc - before.TotalAlloc
+		if limit := step.copies*uint64(len(chunk)) + 1<<20; allocated > limit {
+			t.Errorf("%s allocated %d bytes for a %d byte chunk, want at most %d", step.name, allocated, len(chunk), limit)
+		}
+		t.Logf("%s: %.2f copies", step.name, float64(allocated)/float64(len(chunk)))
+	}
+}
+
+func encodedFrame(t *testing.T, envelope any) []byte {
+	t.Helper()
+	encoded, err := SerdeJSON(envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encoded
+}
+
+// The decoders under a checked frame only split it, so an exported one has to
+// refuse malformed JSON itself, wherever in the document it is.
+func TestExportedRelayDecodersRefuseMalformedJSON(t *testing.T) {
+	for name, decode := range map[string]func([]byte) error{
+		"RelayCommand":                func(data []byte) error { _, err := UnmarshalRelayCommandJSON(data); return err },
+		"HarnessPreparation":          func(data []byte) error { _, err := UnmarshalHarnessPreparationJSON(data); return err },
+		"RelayObservation":            func(data []byte) error { _, err := UnmarshalRelayObservationJSON(data); return err },
+		"RelayCommandOutcome":         func(data []byte) error { _, err := UnmarshalRelayCommandOutcomeJSON(data); return err },
+		"WorkerEvent":                 func(data []byte) error { _, err := UnmarshalWorkerEventJSON(data); return err },
+		"KnownFileState":              func(data []byte) error { _, err := UnmarshalKnownFileStateJSON(data); return err },
+		"GitCapture":                  func(data []byte) error { _, err := UnmarshalGitCaptureJSON(data); return err },
+		"SyncFileDelta":               func(data []byte) error { _, err := UnmarshalSyncFileDeltaJSON(data); return err },
+		"ProjectMemoryWireTree":       func(data []byte) error { _, err := UnmarshalProjectMemoryWireTreeJSON(data); return err },
+		"ProjectMemoryTransferAction": func(data []byte) error { _, err := UnmarshalProjectMemoryTransferActionJSON(data); return err },
+		"ProjectMemoryUploadKind":     func(data []byte) error { _, err := UnmarshalProjectMemoryUploadKindJSON(data); return err },
+		"ProjectMemoryTransferResult": func(data []byte) error { _, err := UnmarshalProjectMemoryTransferResultJSON(data); return err },
+		"RelayRequest":                func(data []byte) error { _, err := UnmarshalRelayRequestJSON(data); return err },
+		"ReviewerRequest":             func(data []byte) error { _, err := UnmarshalReviewerRequestJSON(data); return err },
+		"RelayResponseBody":           func(data []byte) error { _, err := UnmarshalRelayResponseBodyJSON(data); return err },
+		"RelayResponsePayload":        func(data []byte) error { _, err := UnmarshalRelayResponsePayloadJSON(data); return err },
+		"RelayErrorDetail":            func(data []byte) error { _, err := UnmarshalRelayErrorDetailJSON(data); return err },
+		"SuspendBusyReason":           func(data []byte) error { _, err := UnmarshalSuspendBusyReasonJSON(data); return err },
+		"TurnInterruptTarget":         func(data []byte) error { _, err := UnmarshalTurnInterruptTargetJSON(data); return err },
+	} {
+		for _, malformed := range []string{
+			``, `{`, `{"type":"x"} y`, `{"type":"x","other":{]}`, `{"type":"x","data":{"a":01}}`, "{\"type\":\"x\",\"data\":\"\x01\"}",
+		} {
+			var syntax *json.SyntaxError
+			if err := decode([]byte(malformed)); !errors.As(err, &syntax) {
+				t.Errorf("%s of %q: %v, want a syntax error", name, malformed, err)
+			}
+		}
+	}
+}
+
+// An event keeps the bytes its observation was read from. They must be its
+// own: shared, they would keep a whole frame in memory and change with it.
+func TestADecodedRelayEventDoesNotShareTheFrame(t *testing.T) {
+	frame := encodedFrame(t, RelayEvent{Format: 2, Ordinal: 1, Observation: RelayObservationWarning{Message: "kept"}})
+	var event RelayEvent
+	if err := json.Unmarshal(frame, &event); err != nil {
+		t.Fatal(err)
+	}
+	want := string(event.observationJSON)
+	clear(frame)
+	if got := string(event.observationJSON); got != want || !strings.Contains(got, "kept") {
+		t.Fatalf("the event's bytes changed with the frame: %q, want %q", got, want)
 	}
 }

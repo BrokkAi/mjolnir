@@ -17,6 +17,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"os"
@@ -859,23 +860,16 @@ func relayMarshalJSON(v any) ([]byte, error) {
 // SerdeCollections writes them, and strings with serde_json's minimal
 // escaping. encoding/json escapes U+2028 and U+2029 in every string, and a
 // type whose MarshalJSON calls json.Marshal escapes <, > and &; serde_json
-// escapes only the quote, the backslash and control characters. Format
-// rewrites each string that way and leaves numbers, member order and
-// everything else as encoding/json wrote it.
+// escapes only the quote, the backslash and control characters. The options
+// below write each string that way, raw JSON included, and leave numbers,
+// member order and everything else as encoding/json writes it.
+//
+// A type that nests other values should implement MarshalJSONTo rather than
+// MarshalJSON: encoding/json scans what MarshalJSON returns again at every
+// level above it, and scans nothing that MarshalJSONTo writes.
 func SerdeJSON(v any) ([]byte, error) {
-	var b bytes.Buffer
-	encoder := json.NewEncoder(&b)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(SerdeCollections(v)); err != nil {
-		return nil, err
-	}
-	encoded := jsontext.Value(bytes.TrimSuffix(b.Bytes(), []byte("\n")))
-	// Only string escaping changes here: names serde would also repeat and
-	// text a harness sent stay as they were written.
-	if err := encoded.Format(jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true)); err != nil {
-		return nil, err
-	}
-	return encoded, nil
+	return jsonv2.Marshal(SerdeCollections(v), json.DefaultOptionsV1(),
+		jsontext.EscapeForHTML(false), jsontext.EscapeForJS(false), jsontext.PreserveRawStrings(false))
 }
 
 // SerdeStringLiteralError is why serde_json refuses to decode the JSON
@@ -986,20 +980,17 @@ func SerdeCollections(v any) any {
 
 var (
 	serdeJSONMarshalerType = reflect.TypeFor[json.Marshaler]()
+	serdeMarshalerToType   = reflect.TypeFor[jsonv2.MarshalerTo]()
 	serdeTextMarshalerType = reflect.TypeFor[interface{ MarshalText() ([]byte, error) }]()
 )
 
 // serdeEncodesItself is whether encoding/json may hand a value of this type
 // to its own MarshalJSON or MarshalText.
 func serdeEncodesItself(typ reflect.Type) bool {
-	if typ.Implements(serdeJSONMarshalerType) || typ.Implements(serdeTextMarshalerType) {
-		return true
+	if typ.Kind() != reflect.Pointer && typ.Kind() != reflect.Interface {
+		typ = reflect.PointerTo(typ) // its method set includes typ's own
 	}
-	if typ.Kind() != reflect.Pointer {
-		pointer := reflect.PointerTo(typ)
-		return pointer.Implements(serdeJSONMarshalerType) || pointer.Implements(serdeTextMarshalerType)
-	}
-	return false
+	return typ.Implements(serdeJSONMarshalerType) || typ.Implements(serdeMarshalerToType) || typ.Implements(serdeTextMarshalerType)
 }
 
 // serdeEmptyCollection is an empty value for a nil slice or map that serde
@@ -1155,25 +1146,41 @@ func serdeTagHasOption(options, option string) bool {
 	return false
 }
 
-// relayAdjacentJSON writes a serde adjacently tagged variant:
+// relayEncode writes v into enc as SerdeJSON writes it, except that enc's own
+// options decide which characters are escaped beyond what JSON requires.
+func relayEncode(enc *jsontext.Encoder, v any) error {
+	return jsonv2.MarshalEncode(enc, SerdeCollections(v), jsontext.PreserveRawStrings(false))
+}
+
+// relayWriteAdjacent writes a serde adjacently tagged variant:
 // {"<tag>":"<name>","<content>":<fields>}, or {"<tag>":"<name>"} for a unit
-// variant (fields nil).
-func relayAdjacentJSON(tag, content, name string, fields any) ([]byte, error) {
-	var b bytes.Buffer
-	b.WriteByte('{')
-	relayWriteKey(&b, tag)
-	relayWriteString(&b, name)
-	if fields != nil {
-		encoded, err := relayMarshalJSON(fields)
-		if err != nil {
-			return nil, err
-		}
-		b.WriteByte(',')
-		relayWriteKey(&b, content)
-		b.Write(encoded)
+// variant (fields nil). It writes into the encoder of the value that holds
+// the variant, so a payload is encoded once however deeply variants nest.
+func relayWriteAdjacent(enc *jsontext.Encoder, tag, content, name string, fields any) error {
+	if fields == nil {
+		return relayWriteObject(enc, relayMember{tag, name})
 	}
-	b.WriteByte('}')
-	return b.Bytes(), nil
+	return relayWriteObject(enc, relayMember{tag, name}, relayMember{content, fields})
+}
+
+type relayMember struct {
+	name  string
+	value any
+}
+
+func relayWriteObject(enc *jsontext.Encoder, members ...relayMember) error {
+	if err := enc.WriteToken(jsontext.BeginObject); err != nil {
+		return err
+	}
+	for _, member := range members {
+		if err := enc.WriteToken(jsontext.String(member.name)); err != nil {
+			return err
+		}
+		if err := relayEncode(enc, member.value); err != nil {
+			return err
+		}
+	}
+	return enc.WriteToken(jsontext.EndObject)
 }
 
 // relayInternalJSON writes a serde internally tagged variant: the tag first,
@@ -1211,11 +1218,83 @@ func relayWriteString(b *bytes.Buffer, text string) {
 	b.Write(encoded)
 }
 
+// The unexported relay decoders, and the relay types' UnmarshalJSON methods,
+// take data that is already known to be valid JSON, as encoding/json passes it
+// to UnmarshalJSON. The outermost decode checks a frame once; the levels under
+// it only split it (serdejson.Members), and each value is read where it is
+// stored.
+
+// relayChecked checks data for an exported relay decoder, then decodes it, so
+// that no caller can have malformed JSON accepted.
+func relayChecked[T any](data []byte, decode func([]byte) (T, error)) (T, error) {
+	if !json.Valid(data) {
+		var zero T
+		err := json.Unmarshal(data, new(json.RawMessage)) // words what is wrong
+		return zero, fmt.Errorf("decode %s: %w", reflect.TypeFor[T]().Name(), err)
+	}
+	return decode(data)
+}
+
+// relayMembers returns the members of a JSON object, the last of a repeated
+// one, as decoding into a map of raw values does. The values share data.
+func relayMembers(data []byte) (map[string]json.RawMessage, error) {
+	members, isObject, err := serdejson.Members(data)
+	object := make(map[string]json.RawMessage, len(members))
+	if err != nil || !isObject {
+		return object, json.Unmarshal(data, &object) // null, or words the error
+	}
+	for _, member := range members {
+		object[member.Name] = member.Value
+	}
+	return object, nil
+}
+
+// relayUnmarshal is json.Unmarshal without a second check of data for a
+// target that decodes itself.
+func relayUnmarshal(data []byte, target any) error {
+	if unmarshaler, ok := target.(json.Unmarshaler); ok {
+		return unmarshaler.UnmarshalJSON(data)
+	}
+	return json.Unmarshal(data, target)
+}
+
+// relayUnmarshalRaw is json.Unmarshal for a pointer to a struct that keeps
+// some members raw to decode them by their variant: it points the struct's own
+// json.RawMessage fields at their members' bytes in data without reading them,
+// and decodes the other members. A caller that keeps a raw field past its own
+// return must copy it.
+func relayUnmarshalRaw(data []byte, target any) error {
+	members, isObject, err := serdejson.Members(data)
+	if err != nil || !isObject {
+		return json.Unmarshal(data, target) // null, or words the error
+	}
+	value := reflect.ValueOf(target).Elem()
+	raw := map[string]reflect.Value{}
+	for i := range value.NumField() {
+		if field := value.Type().Field(i); field.Type == reflect.TypeFor[json.RawMessage]() {
+			name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+			raw[name] = value.Field(i)
+		}
+	}
+	rest := []byte{'{'}
+	for _, member := range members {
+		if field, ok := raw[member.Name]; ok {
+			field.SetBytes(member.Value)
+			continue
+		}
+		if len(rest) > 1 {
+			rest = append(rest, ',')
+		}
+		rest = append(append(append(rest, member.Literal...), ':'), member.Value...)
+	}
+	return json.Unmarshal(append(rest, '}'), target)
+}
+
 // relaySplitAdjacent reads the tag and content of a serde adjacently tagged
 // value. strict refuses keys other than the two (deny_unknown_fields).
 func relaySplitAdjacent(data []byte, tag, content string, strict bool) (string, json.RawMessage, error) {
-	var object map[string]json.RawMessage
-	if err := json.Unmarshal(data, &object); err != nil {
+	object, err := relayMembers(data)
+	if err != nil {
 		return "", nil, err
 	}
 	rawName, ok := object[tag]
@@ -1238,8 +1317,8 @@ func relaySplitAdjacent(data []byte, tag, content string, strict bool) (string, 
 
 // relaySplitInternal reads the tag of a serde internally tagged value.
 func relaySplitInternal(data []byte, tag string) (string, error) {
-	var object map[string]json.RawMessage
-	if err := json.Unmarshal(data, &object); err != nil {
+	object, err := relayMembers(data)
+	if err != nil {
 		return "", err
 	}
 	rawName, ok := object[tag]
@@ -1264,7 +1343,7 @@ func relayVariant[T any, I any](strict bool) func(json.RawMessage) (I, error) {
 					return zero, err
 				}
 			}
-			if err := json.Unmarshal(body, &value); err != nil {
+			if err := relayUnmarshal(body, &value); err != nil {
 				var zero I
 				return zero, err
 			}
@@ -1287,11 +1366,11 @@ func relayRequiredVariant[T any, I any]() func(json.RawMessage) (I, error) {
 			}
 			return any(value).(I), nil
 		}
-		if _, err := serdejson.Check(body, reflect.TypeFor[T](), serdejson.Options{Deny: true}); err != nil {
+		if _, err := serdejson.Check(body, reflect.TypeFor[T](), serdejson.Options{Valid: true, Deny: true}); err != nil {
 			var zero I
 			return zero, err
 		}
-		if err := json.Unmarshal(body, &value); err != nil {
+		if err := relayUnmarshal(body, &value); err != nil {
 			var zero I
 			return zero, err
 		}
@@ -1308,7 +1387,7 @@ func relayRequireFields(data []byte, structType reflect.Type) error {
 		}
 		return nil
 	}
-	_, err := serdejson.Check(data, structType, serdejson.Options{})
+	_, err := serdejson.Check(data, structType, serdejson.Options{Valid: true})
 	return err
 }
 
@@ -1326,7 +1405,7 @@ func relayRequireVariantContent(body json.RawMessage, structType reflect.Type, c
 	if len(body) == 0 || string(body) == "null" {
 		return missingField(content)
 	}
-	_, err := serdejson.Check(body, structType, serdejson.Options{RejectNull: true})
+	_, err := serdejson.Check(body, structType, serdejson.Options{Valid: true, RejectNull: true})
 	return err
 }
 
@@ -1340,7 +1419,7 @@ func relayRequireKeys(data []byte, structType reflect.Type, names ...string) err
 	if names == nil {
 		names = []string{} // nil would mean the struct's own required fields
 	}
-	_, err := serdejson.Check(data, structType, serdejson.Options{Required: names, RejectNull: true, Noun: "struct"})
+	_, err := serdejson.Check(data, structType, serdejson.Options{Valid: true, Required: names, RejectNull: true, Noun: "struct"})
 	return err
 }
 
@@ -1375,7 +1454,7 @@ func relayInternalVariant[T any, I any](tag string, strict bool) func(json.RawMe
 				return zero, err
 			}
 		}
-		if err := json.Unmarshal(body, &value); err != nil {
+		if err := relayUnmarshal(body, &value); err != nil {
 			var zero I
 			return zero, err
 		}
@@ -1393,7 +1472,7 @@ func relayRejectUnknownFields(data []byte, structType reflect.Type, extra string
 		extras = []string{extra}
 	}
 	_, err := serdejson.Check(data, structType, serdejson.Options{
-		Deny: true, Extra: extras, Required: []string{}, Noun: "struct",
+		Valid: true, Deny: true, Extra: extras, Required: []string{}, Noun: "struct",
 	})
 	return err
 }

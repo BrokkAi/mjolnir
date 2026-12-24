@@ -11,6 +11,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+
+	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
 // DecodedRelayRequest is the outcome of decoding one relay request frame.
@@ -49,8 +51,8 @@ func (DecodedRelayRequestInvalid) isDecodedRelayRequest() {}
 // answered on this relay's own protocol version, because no version the peer
 // asked for could be recovered from the frame.
 func DecodeRelayRequest(data []byte) DecodedRelayRequest {
-	var identity map[string]json.RawMessage
-	_ = json.Unmarshal(data, &identity)
+	// This checks the whole frame; what follows only splits it.
+	identity, _, invalid := serdejson.ReadObject(data, nil)
 	requestID := "invalid-request"
 	if raw, ok := identity["request_id"]; ok {
 		var text string
@@ -66,20 +68,23 @@ func DecodeRelayRequest(data []byte) DecodedRelayRequest {
 		}
 	}
 	var raw rawRequestEnvelope
-	if err := json.Unmarshal(data, &raw); err != nil {
+	decode := relayUnmarshal
+	if invalid != nil {
+		decode = json.Unmarshal // words what is wrong
+	}
+	if err := decode(data, &raw); err != nil {
 		return DecodedRelayRequestInvalid{
 			RequestID:       requestID,
 			ProtocolVersion: protocolVersion,
 			Message:         fmt.Sprintf("invalid relay request envelope: %v", err),
 		}
 	}
-	var fields map[string]json.RawMessage
-	_ = json.Unmarshal(raw.Request, &fields)
+	fields, _ := relayMembers(raw.Request)
 	method := ""
 	if rawMethod, ok := fields["method"]; ok {
 		_ = json.Unmarshal(rawMethod, &method)
 	}
-	request, err := UnmarshalRelayRequestJSON(raw.Request)
+	request, err := unmarshalRelayRequestJSON(raw.Request)
 	switch {
 	case err == nil:
 		return DecodedRelayRequestKnown{Envelope: &RelayRequestEnvelope{
@@ -125,8 +130,8 @@ func (e *rawRequestEnvelope) UnmarshalJSON(data []byte) error {
 	if err := relayRejectUnknownFields(data, reflect.TypeFor[plain](), ""); err != nil {
 		return err
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
+	fields, err := relayMembers(data)
+	if err != nil {
 		return err
 	}
 	for _, name := range []string{"request_id", "protocol_version", "request"} {
@@ -134,5 +139,5 @@ func (e *rawRequestEnvelope) UnmarshalJSON(data []byte) error {
 			return fmt.Errorf("missing field `%s`", name)
 		}
 	}
-	return json.Unmarshal(data, (*plain)(e))
+	return relayUnmarshalRaw(data, (*plain)(e))
 }
