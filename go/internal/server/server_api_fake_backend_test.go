@@ -375,6 +375,8 @@ func notifyOne(ch chan struct{}) {
 // in Go.
 type FakeBackend struct {
 	SubagentBackendDefaults
+	// wakeInput answers EnsureSessionAwakeForInput; nil parks nothing.
+	wakeInput func(ctx context.Context, sessionID string) (func(), error)
 
 	// mu guards the fields a test may change while a handler reads them:
 	// turnStates, transcript, childReport, events, bundleCalls, purgeCalls
@@ -1259,4 +1261,11 @@ func apiAppWithPreferences(
 func apiApp(t *testing.T, backend *FakeBackend, adjust func(*ViewerSnapshot)) (http.Handler, *testServer) {
 	t.Helper()
 	return apiAppWithPreferences(t, backend, adjust, absentPreferencesPath(t))
+}
+
+func (b *FakeBackend) EnsureSessionAwakeForInput(ctx context.Context, sessionID string) (func(), error) {
+	if b.wakeInput == nil {
+		return b.SubagentBackendDefaults.EnsureSessionAwakeForInput(ctx, sessionID)
+	}
+	return b.wakeInput(ctx, sessionID)
 }

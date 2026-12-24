@@ -730,14 +730,16 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 					return false, false, startErr
 				case errors.As(startErr, &unsealed):
 					return false, false, c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, manager, attempt, previous, startErr)
+				case attempt.alreadyQuiescent() && !userCancelled():
+					// A parked source has no worker to go back to: end the
+					// capture and leave the session parked, for a Suspend and
+					// a Move alike.
+					return false, false, c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, manager, attempt, previous, startErr)
 				case owningSuspend:
 					if userCancelled() {
 						if _, err := restartReason(attempt); err != nil {
 							return false, false, err
 						}
-					}
-					if attempt.alreadyQuiescent() && !userCancelled() {
-						return false, false, c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, manager, attempt, previous, startErr)
 					}
 					return false, false, startErr
 				}

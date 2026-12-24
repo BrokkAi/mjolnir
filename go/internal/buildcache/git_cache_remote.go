@@ -82,15 +82,12 @@ func RunGitCacheHelper(input io.Reader) error {
 	if err != nil {
 		return err
 	}
-	signalled, stop := signal.NotifyContext(context.Background(), syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	ctx, cancel := context.WithCancel(signalled)
-	defer cancel()
 	if request.Prepare != nil {
-		go func() {
-			_, _ = io.Copy(io.Discard, reader)
-			cancel()
-		}()
+		var cancel context.CancelFunc
+		ctx, cancel = core.ContextUntilInputCloses(ctx, reader)
+		defer cancel()
 	}
 	return operation.run(core.NewCancellableProcessExecutor(&atomic.Bool{}).WithCancellation(ctx))
 }

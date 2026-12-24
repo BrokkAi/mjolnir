@@ -285,7 +285,11 @@ type surfaceNotice struct {
 }
 
 type RuntimeState struct {
-	activity      activityOwner
+	activity activityOwner
+	// activityFlush and workComplete each admit one writer at a time: the
+	// tracker, or a park that needs a session's facts stored (settlePublishedSession).
+	activityFlush sync.Mutex
+	workComplete  sync.Mutex
 	decisionLogMu sync.Mutex
 	decisionLog   *core.DecisionLog
 
@@ -465,11 +469,16 @@ const (
 	// teardown of `ForceDestroy`, owned by the parent's suspend, so it is
 	// shown as a stop and cannot be cancelled on its own.
 	lifecycleKindStopSubagent
-	// A sub-agent whose turn ended and whose parent was told is having its
-	// worker stopped, keeping everything else (#1161).
+	// An idle session is having its worker stopped, keeping everything else: a
+	// sub-agent whose turn ended and whose parent was told (#1161), or a
+	// top-level session that nobody uses.
 	lifecycleKindPark
-	// A parked sub-agent's worker is being started again for its parent's
-	// `send_message`.
+	// The environment of an interrupted EC2 Spot host is being fenced off.
+	// Only reserveFenceGroup makes one, already committed and without an
+	// admission. Clients see the same wire kind and words as for a park.
+	lifecycleKindFence
+	// A parked session's worker is being started again, for a sub-agent's
+	// parent or for any input to a top-level session.
 	lifecycleKindUnpark
 	lifecycleKindCleanup
 	lifecycleKindStartupCleanup
@@ -523,7 +532,7 @@ func (l lifecycleKind) isTeardown() bool {
 // whose close cancels or waits for them.
 func (l lifecycleKind) cancelledOnlyByItsOwner() bool {
 	switch l {
-	case lifecycleKindStopSubagent, lifecycleKindPark, lifecycleKindUnpark:
+	case lifecycleKindStopSubagent, lifecycleKindPark, lifecycleKindFence, lifecycleKindUnpark:
 		return true
 	default:
 		return false
@@ -554,7 +563,7 @@ func (l lifecycleKind) label() string {
 		return "force destroy"
 	case lifecycleKindStopSubagent:
 		return "stop"
-	case lifecycleKindPark:
+	case lifecycleKindPark, lifecycleKindFence:
 		return "park"
 	case lifecycleKindUnpark:
 		return "restart"
@@ -580,7 +589,7 @@ func lifecycleOwnsWorkerTarget(kind lifecycleKind, state *core.SessionState) boo
 	switch kind {
 	case lifecycleKindSuspend:
 		return state != nil && *state == core.SessionStateDestroying
-	case lifecycleKindPark:
+	case lifecycleKindPark, lifecycleKindFence:
 		return false
 	case lifecycleKindUnpark:
 		return state != nil && *state == core.SessionStateParked
@@ -952,6 +961,8 @@ type daemonLifecycleResultMove struct {
 
 type daemonLifecycleResultPark struct {
 	value core.ParkOutcome
+	// refused is why a top-level session was left running.
+	refused string
 }
 
 func (daemonLifecycleResultDone) isDaemonLifecycleResult()            {}
@@ -1139,8 +1150,9 @@ func fromRuntimeLifecycleKindFrom(kind lifecycleKind) wiretypes.RuntimeLifecycle
 	case lifecycleKindForceDestroy:
 		return wiretypes.RuntimeLifecycleKindForceDestroy
 	// A park is shown as the sub-agent stop it is, and an unpark as
-	// the resume it is; neither needs a wire kind of its own.
-	case lifecycleKindStopSubagent, lifecycleKindPark:
+	// the resume it is; neither needs a wire kind of its own. A fence stops
+	// the workers of a lost host and is shown the same way.
+	case lifecycleKindStopSubagent, lifecycleKindPark, lifecycleKindFence:
 		return wiretypes.RuntimeLifecycleKindStopSubagent
 	case lifecycleKindUnpark:
 		return wiretypes.RuntimeLifecycleKindResume
