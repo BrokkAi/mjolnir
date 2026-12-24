@@ -300,7 +300,9 @@ scheduled tasks is started instead.
 - it holds a failure that you have not dealt with.
 
 **Which sessions are never asked.** Mjolnir asks only when the agent can answer
-without a person's approval. These sessions therefore keep running:
+without a person's approval. The sessions below are therefore not parked just
+for being idle. A restart of the computer or an upgrade can still park them, as
+described above:
 
 - any session whose agent is in plan mode;
 - sessions that ask for approvals and run OpenCode, Grok Build, Copilot CLI,
