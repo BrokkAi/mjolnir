@@ -253,7 +253,9 @@ func (c *Controller) stopIdleSubagentWorker(ctx context.Context, admission *core
 		if err := workerstaging.StopWorkerAfterTargetRecovery(ctx, executor, &backend, sessionID, workerRoot); err != nil {
 			return ParkOutcomeNotRunning, fmt.Errorf("stop the sub-agent's worker: %w", err)
 		}
-		c.harvestParkedLogin(ctx, sessionID, session, &backend, executor)
+		if err := c.harvestParkedLogin(ctx, sessionID, session, &backend, executor); err != nil {
+			return ParkOutcomeNotRunning, err
+		}
 		record := *session
 		record.State = core.SessionStateParked
 		record.LastError = nil
@@ -284,7 +286,7 @@ func (c *Controller) stopIdleSubagentWorker(ctx context.Context, admission *core
 		if err := saveErr; err != nil {
 			return ParkOutcomeNotRunning, fmt.Errorf("record the stopped sub-agent: %w", err)
 		}
-		if !waitForManagerToDrop(ctx, manager, sessionID) {
+		if !waitForManagerToDrop(ctx, manager, sessionID) && ctx.Err() == nil {
 			slog.Warn("the session manager still held the stopped sub-agent; releasing it anyway", "session_id", sessionID)
 		}
 		return ParkOutcomeParked, nil
@@ -491,12 +493,19 @@ func decodeStagedOwnershipProfile(data []byte) (harvestStoppedLoginStagedOwnersh
 //
 // Keyed by `session.last_profile`, which is the profile the stopped home
 // was staged for. Failures are logged rather than aborting `Parked`
-// publication because the worker is already stopped.
-func (c *Controller) harvestParkedLogin(ctx context.Context, sessionID string, session *core.SessionRecord, backend *core.TargetsTargetLocator, executor core.CommandExecutor) {
-	if _, err := c.harvestStoppedLogin(ctx, sessionID, session, backend, executor); err != nil {
+// publication because the worker is already stopped. A pull that daemon
+// shutdown interrupted is returned instead: nothing reads the staged login
+// of a parked child again, so the child must not become `Parked` without it.
+func (c *Controller) harvestParkedLogin(ctx context.Context, sessionID string, session *core.SessionRecord, backend *core.TargetsTargetLocator, executor core.CommandExecutor) error {
+	_, err := c.harvestStoppedLogin(ctx, sessionID, session, backend, executor)
+	if err != nil && executor.ShutdownInterrupted() {
+		return fmt.Errorf("pull the stopped sub-agent's native login: %w", err)
+	}
+	if err != nil {
 		slog.Warn("could not pull parked native login",
 			"session_id", sessionID, "profile_id", session.LastProfile, "error", err.Error())
 	}
+	return nil
 }
 
 // Finish a durable parked Move boot before admitting destination work.
