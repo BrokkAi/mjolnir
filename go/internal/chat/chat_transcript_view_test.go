@@ -1190,6 +1190,9 @@ func TestAHeldScrollbarThumbMovesOnlyWithThePointer(t *testing.T) {
 			}
 			apply(chat, grown)
 		}},
+		{"messages above the view go", func(chat *ChatState, _ *core.MaterializedSession) {
+			apply(chat, slices.Delete(slices.Clone(items), 350, 440))
+		}},
 		{"messages below the view go", func(chat *ChatState, _ *core.MaterializedSession) {
 			apply(chat, slices.Delete(slices.Clone(items), 560, 590))
 		}},

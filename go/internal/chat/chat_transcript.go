@@ -69,9 +69,10 @@ type CachedEntry struct {
 // is rebuilt after every draw.
 //
 // A held thumb keeps the scale it was grabbed on. Until it is released, only
-// the pointer changes scroll, contentLength stays, each entry keeps its rows,
-// and entries that arrive count none. No transcript update can therefore move
-// the thumb under the pointer. Only another track or layout ends a drag.
+// the pointer changes scroll, contentLength stays, each entry keeps its place,
+// entries that arrive take no rows, and entries that go leave theirs empty. No
+// transcript update can therefore move the thumb under the pointer. Only
+// another track or layout ends a drag.
 type TranscriptScrollbarState struct {
 	pointer ScrollbarDrag
 	// layout is what the estimates were measured for.
@@ -104,7 +105,9 @@ type TranscriptScrollbarState struct {
 // startSeq finds the entry again after entries were added or removed.
 type scrollbarEntryRows struct {
 	startSeq uint64
-	rows     int
+	// start is the entry's first row on the scale.
+	start int
+	rows  int
 }
 
 // transcriptTextEstimate is one element of
@@ -1298,18 +1301,16 @@ func (s *ChatState) setTranscriptScrollbarTarget(targetScroll int) {
 		return
 	}
 	s.prepareEntryRows()
-	remaining := targetScroll
-	for entry := range s.transcriptScrollbar.estimates {
-		estimated := s.transcriptScrollbar.estimates[entry].rows
-		if remaining < estimated {
-			actual := s.entryRows(entry)
+	for entry, estimate := range s.transcriptScrollbar.estimates {
+		if targetScroll < estimate.start+estimate.rows {
+			// A row of a removed entry shows the start of the next one.
+			row := max(targetScroll-estimate.start, 0)
 			s.setAnchor(TranscriptAnchorRow{
 				Entry: entry,
-				Row:   remaining * actual / estimated,
+				Row:   row * s.entryRows(entry) / estimate.rows,
 			})
 			return
 		}
-		remaining = max(remaining-estimated, 0)
 	}
 	s.setAnchor(TranscriptAnchorBottom{})
 }
@@ -1333,6 +1334,7 @@ func (s *ChatState) prepareTranscriptScrollbarMetrics(width int) {
 	next := 0
 	textEstimates := slices.Grow(state.spareEstimates, len(s.entries))[:len(s.entries)]
 	state.estimates = state.estimates[:0]
+	row := 0
 	toolView := s.toolDisplay.view()
 	for index := range s.entries {
 		entry := &s.entries[index]
@@ -1365,7 +1367,8 @@ func (s *ChatState) prepareTranscriptScrollbarMetrics(width int) {
 			}
 			rows = estimate.rows
 		}
-		state.estimates = append(state.estimates, scrollbarEntryRows{startSeq: entry.StartSeq, rows: rows})
+		state.estimates = append(state.estimates, scrollbarEntryRows{startSeq: entry.StartSeq, start: row, rows: rows})
+		row = transcriptSaturatingAdd(row, rows)
 	}
 	clear(previous)
 	state.textEstimates, state.spareEstimates = textEstimates, previous[:0]
@@ -1374,7 +1377,7 @@ func (s *ChatState) prepareTranscriptScrollbarMetrics(width int) {
 
 // alignTranscriptScrollbar lines the scale of the last draw up with the
 // current entries, which an update may have added, removed or moved. An entry
-// keeps the rows it had, and a new one counts none.
+// keeps its place on the scale, and a new one takes no rows.
 func (s *ChatState) alignTranscriptScrollbar() {
 	state := &s.transcriptScrollbar
 	if state.estimatesGeneration == s.renderCacheGeneration {
@@ -1383,18 +1386,20 @@ func (s *ChatState) alignTranscriptScrollbar() {
 	state.estimatesGeneration = s.renderCacheGeneration
 	// Both lists are in StartSeq order, so one pass pairs them.
 	previous := state.estimates
-	next := 0
+	next, row := 0, 0
 	state.estimates = make([]scrollbarEntryRows, len(s.entries))
 	for index := range s.entries {
 		startSeq := s.entries[index].StartSeq
-		state.estimates[index].startSeq = startSeq
 		for next < len(previous) && previous[next].startSeq < startSeq {
 			next++
 		}
+		estimate := scrollbarEntryRows{startSeq: startSeq, start: row}
 		if next < len(previous) && previous[next].startSeq == startSeq {
-			state.estimates[index].rows = previous[next].rows
+			estimate = previous[next]
 			next++
 		}
+		state.estimates[index] = estimate
+		row = estimate.start + estimate.rows
 	}
 	s.locateUserMessages()
 	if geometry, ok := state.pointer.Geometry(); ok {
@@ -1405,13 +1410,11 @@ func (s *ChatState) alignTranscriptScrollbar() {
 // locateUserMessages finds the user's messages on the scrollbar's scale.
 func (s *ChatState) locateUserMessages() {
 	state := &s.transcriptScrollbar
-	row := 0
 	state.userMessages = state.userMessages[:0]
 	for entry, estimate := range state.estimates {
 		if estimate.rows > 0 && s.entries[entry].IsUserAuthored() {
-			state.userMessages = append(state.userMessages, UserMessageRow{entry: entry, row: row})
+			state.userMessages = append(state.userMessages, UserMessageRow{entry: entry, row: estimate.start})
 		}
-		row = transcriptSaturatingAdd(row, estimate.rows)
 	}
 }
 
@@ -1419,19 +1422,15 @@ func (s *ChatState) transcriptScrollbarOffset(top AnchorRow, anchor TranscriptAn
 	if anchorIsBottom(anchor) {
 		return math.MaxInt
 	}
-	estimated := 0
+	var estimate scrollbarEntryRows
 	if top.entry < len(s.transcriptScrollbar.estimates) {
-		estimated = s.transcriptScrollbar.estimates[top.entry].rows
+		estimate = s.transcriptScrollbar.estimates[top.entry]
 	}
-	actual := estimated
+	actual := estimate.rows
 	if top.entry < len(s.renderCache.entries) && s.renderCache.entries[top.entry] != nil {
 		actual = len(s.renderCache.entries[top.entry].lines)
 	}
-	above := 0
-	for _, estimate := range s.transcriptScrollbar.estimates[:min(top.entry, len(s.transcriptScrollbar.estimates))] {
-		above += estimate.rows
-	}
-	return transcriptSaturatingAdd(above, top.row*estimated/max(actual, 1))
+	return transcriptSaturatingAdd(estimate.start, top.row*estimate.rows/max(actual, 1))
 }
 
 func (s *ChatState) updateTranscriptScrollbar(track uv.Rectangle, width int, viewportRows int, top AnchorRow, anchor TranscriptAnchor) (ScrollbarGeometry, bool) {
@@ -1447,8 +1446,9 @@ func (s *ChatState) updateTranscriptScrollbar(track uv.Rectangle, width int, vie
 	state := &s.transcriptScrollbar
 	if !state.pointer.IsDragging() {
 		totalRows := 0
-		for _, estimate := range state.estimates {
-			totalRows += estimate.rows
+		if count := len(state.estimates); count > 0 {
+			last := state.estimates[count-1]
+			totalRows = last.start + last.rows
 		}
 		state.contentLength = max(totalRows, viewportRows)
 		state.scroll = min(s.transcriptScrollbarOffset(top, anchor), state.contentLength-viewportRows)
