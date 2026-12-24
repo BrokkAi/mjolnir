@@ -5,7 +5,7 @@
 import { useSyncExternalStore } from 'react';
 import { bridge, type DesktopPrefs } from './bridge';
 
-export interface DesktopPrefsState {
+interface DesktopPrefsState {
   prefs: DesktopPrefs | null;
   /** The main process has answered, or could not be reached. */
   ready: boolean;

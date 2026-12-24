@@ -584,6 +584,16 @@ func (l lifecycleKind) label() string {
 	panic("unreachable lifecycle kind")
 }
 
+// logLabel names this operation in the log. A person reads a wake as a
+// restart, but the log must not: a failed wake once sent the search for a panic
+// into Restart's code (#2417).
+func (l lifecycleKind) logLabel() string {
+	if l == lifecycleKindUnpark {
+		return "wake"
+	}
+	return l.label()
+}
+
 // Whether a lifecycle has exclusive ownership of the worker target, so the
 // session manager must stop polling it. A graceful close needs the manager's
 // relay lease through checkpointing and sealing; once the durable state says
@@ -868,7 +878,7 @@ func (a *activeLifecycle) requestCancel(sessionID string, cause string) bool {
 func (a *activeLifecycle) requestCancelWith(sessionID, cause string, cancel func(*LifecycleControl) bool) bool {
 	accepted := a.cancelWith(cancel)
 	if accepted {
-		slog.Info("lifecycle cancellation accepted", "session_id", sessionID, "kind", a.kind.label(), "reference", a.operationID, "cause", cause)
+		slog.Info("lifecycle cancellation accepted", "session_id", sessionID, "kind", a.kind.logLabel(), "reference", a.operationID, "cause", cause)
 	}
 	return accepted
 }
