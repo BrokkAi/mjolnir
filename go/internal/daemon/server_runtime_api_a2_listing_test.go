@@ -1117,3 +1117,81 @@ func TestListAgentsDisplayFactsFollowTheProjectionRecord(t *testing.T) {
 	_, agents, _ = parseListing(t, run(core.SubagentToolActionListAgents{Target: &targetB}))
 	listingWantIDs(t, agents)
 }
+
+func queueEc2ChildResume(t *testing.T) core.SessionRecord {
+	t.Helper()
+	storeParentAndChild(t, "child-1")
+	child := apiParentRecord("child-1", "helper")
+	child.State = core.SessionStateError
+	child.SetLastFailure("", "Spot interruption")
+	if err := store.SaveLifecycleSession(&child); err != nil {
+		t.Fatal(err)
+	}
+	r := core.Ec2HostReplacementRecord{
+		TargetName: "host", ReplacementID: "replacement", OldOperation: "old", Phase: core.Ec2ReplacementPhaseFencing,
+		StartedAt: child.UpdatedAt, UpdatedAt: child.UpdatedAt,
+		SessionsToResume: []core.Ec2ResumeCandidate{{SessionID: child.ID, ExpectedUpdatedAt: child.UpdatedAt}},
+	}
+	if _, ok, err := store.ClaimEc2HostReplacement(r); err != nil || !ok {
+		t.Fatalf("claim: %v %v", ok, err)
+	}
+	return child
+}
+
+func TestListAgentsPendingEc2AutoResume(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	child := queueEc2ChildResume(t)
+	projection := listingProjection(t, 17)
+	check := func(pending bool, guidance string) {
+		t.Helper()
+		_, agents, _ := parseListing(t, runListing(t, projection, core.SubagentToolActionListAgents{}))
+		listingWantIDs(t, agents, child.ID)
+		agent := agents[0]
+		if got, found := agent.Get("auto_resume_pending"); found != pending || (found && got != true) {
+			t.Fatalf("pending=%t: %#v", pending, agent)
+		}
+		for key, want := range map[string]string{"state": "error", "error": *child.LastError, "next_action": guidance} {
+			if got, _ := agent.Get(key); got != want {
+				t.Errorf("%s = %v, want %s", key, got, want)
+			}
+		}
+	}
+	check(true, core.PendingEc2AutoResumeGuidance)
+	if _, ok, err := store.UpdateEc2HostReplacementCAS("host", "replacement", core.Ec2ReplacementPhaseFencing, func(r *core.Ec2HostReplacementRecord) error {
+		r.ResumedSessions = map[string]string{child.ID: "failed"}
+		return nil
+	}); err != nil || !ok {
+		t.Fatalf("settle: %v %v", ok, err)
+	}
+	check(false, core.FailedChildCloseGuidance)
+}
+
+func TestSendMessageAndParentMailboxPendingEc2AutoResume(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	child := queueEc2ChildResume(t)
+	exports := newParkingTestExports(child.State, nil, true)
+	exports.records[child.ID] = child
+	backend, _ := parkedScriptedBackend(exports, child.ID)
+	request := core.SubagentToolRequest{RequestID: "message", CreatedAtMs: core.EpochMillis(), Action: core.SubagentToolActionSendMessage{ChildSessionID: child.ID, Message: "hello"}}
+	answer := backend.executeSubagentToolPrepared(t.Context(), "parent-1", request, nil, nil, core.PeerEvidenceFromMailbox(false), nil)
+	if !answer.IsError || !strings.Contains(answer.Message, core.PendingEc2AutoResumeGuidance) || strings.Contains(answer.Message, core.FailedChildCloseGuidance) {
+		t.Fatalf("send_message: %s", answer.Message)
+	}
+	// An unarchived error holds the message for resume. Archiving makes
+	// the same recipient refuse delivery while the replacement is queued.
+	if err := store.SetSessionArchived(child.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	event := core.MailboxEvent{Key: "queued", Body: core.MailboxEventBodyParentMessage{}}
+	machine := core.DeliveryRecover(child.ID, []core.DeliveryRow{{Key: event.Key}})
+	core.DeliveryStep(&machine, core.DeliveryEventSweep{AttemptID: "attempt"})
+	result, err := deliverMailboxEventWithMachine(t.Context(), exports, nil, child.ID, event, true, &machine, struct{ V0, V1 string }{store.MailboxCommandID(event.Key), "attempt"})
+	refusal, ok := result.(sweepDeliveryClosed)
+	if err != nil || !ok || refusal.reason != *child.LastError+". "+core.PendingEc2AutoResumeGuidance {
+		t.Fatalf("parent mailbox: %#v, %v", result, err)
+	}
+}
