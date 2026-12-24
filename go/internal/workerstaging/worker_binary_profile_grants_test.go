@@ -66,6 +66,7 @@ func TestProfilePathGrantsStayOnTheProfilesOwnMachine(t *testing.T) {
 		{
 			"OpenCode", core.HarnessKindOpenCode, "opencode.jsonc", `{
   // The last matching rule decides.
+  "timeout": {env:TIMEOUT},
   "permission": {
     "read": {"*": "ask", "/tmp/*": "allow", "src/*": "allow", "~/.ssh/*": "deny"},
     "external_directory": {"$HOME/share/*": "allow", "local:C:/data/*": "allow", "{env:HOME}/x/*": "allow"},
@@ -84,6 +85,7 @@ func TestProfilePathGrantsStayOnTheProfilesOwnMachine(t *testing.T) {
 }
 `, `{
   // The last matching rule decides.
+  "timeout": {env:TIMEOUT},
   "permission": {
     "read": {"*": "ask", "src/*": "allow", "~/.ssh/*": "deny"},
     "external_directory": {},
@@ -195,20 +197,26 @@ pattern = "/etc/**"
 		},
 		{
 			"DSH", core.HarnessKindDsh, core.DshSdkProfilePatchPath, `# mine
+- id: cache
+  config: {root: &scratch /scratch}
 - id: sandbox-policy
   config:
-    additionalWritableRoots: [/data, !!js "process.env.CACHE"]
+    additionalWritableRoots: [&data /data, !!js "process.env.CACHE", *scratch]
 - id: other
   config:
+    root: *data
     additionalWritableRoots: [/kept]
 `, `# mine
+- id: cache
+  config: {root: &scratch /scratch}
 - id: sandbox-policy
   config:
     additionalWritableRoots: [!!js "process.env.CACHE"]
 - id: other
   config:
+    root: /data
     additionalWritableRoots: [/kept]
-`, []string{"/data"},
+`, []string{"/data", "/scratch"},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -253,12 +261,11 @@ pattern = "/etc/**"
 	}
 }
 
-// OpenCode replaces {env:…} in the text before it reads it, so a file can be
-// valid for OpenCode and not for Mjolnir. The session must still start.
+// OpenCode starts without a file it cannot read, so the session must too.
 func TestAnOpenCodeFileMjolnirCannotReadDoesNotStopTheSession(t *testing.T) {
 	home := t.TempDir()
 	path := filepath.Join(home, "opencode.json")
-	const profile = `{"timeout": {env:TIMEOUT}, "permission": {"read": {"/data/*": "allow"}}}`
+	const profile = `{"timeout": , "permission": {"read": {"/data/*": "allow"}}}`
 	writeFixture(t, path, []byte(profile))
 	backend := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalPodman}
 	if omitted, err := OmitProfilePathGrants(core.HarnessKindOpenCode, home, &backend); err != nil || len(omitted) != 0 || readFixture(t, path) != profile {

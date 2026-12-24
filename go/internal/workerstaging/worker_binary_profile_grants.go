@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -82,24 +83,7 @@ func profileGrantFiles(harness core.HarnessKind, hostOS core.SshHostOs) []profil
 			{[]string{"sandbox", "network", "allowUnixSockets"}, plainPath},
 		})}}
 	case core.HarnessKindOpenCode:
-		var grants []pathGrants
-		for _, scope := range [][]string{nil, {"agent", "*"}, {"agents", "*"}, {"mode", "*"}} {
-			grants = append(grants, pathGrants{slices.Concat(scope, []string{"permissions"}), opencodeRulePath})
-			for _, action := range opencodePathActions {
-				grants = append(grants, pathGrants{slices.Concat(scope, []string{"permission", action}), opencodeResourcePath})
-			}
-		}
-		omit := func(data []byte) ([]byte, []string, error) {
-			output, omitted, err := omitFromJSON(grants)(data)
-			if err != nil {
-				// OpenCode warns about such a file and starts without it,
-				// unless its own {env:…} substitution makes it valid.
-				slog.Warn("could not read the path rules of an OpenCode configuration file, so the session gets it unchanged", "error", err)
-				return data, nil, nil
-			}
-			return output, omitted, nil
-		}
-		return []profileGrantFile{{"opencode.json", omit}, {"opencode.jsonc", omit}}
+		return []profileGrantFile{{"opencode.json", omitFromOpencode}, {"opencode.jsonc", omitFromOpencode}}
 	case core.HarnessKindAntigravity:
 		return []profileGrantFile{
 			{"antigravity-cli/settings.json", omitFromJSON([]pathGrants{
@@ -220,6 +204,51 @@ func claudeSandboxPath(key string, entry any) string {
 // are earlier names for edit.
 var opencodePathActions = []string{"read", "edit", "external_directory", "write", "patch", "apply_patch"}
 
+// opencodeReference is text OpenCode replaces, anywhere in the file, with the
+// value of an environment variable before it reads the JSON.
+var opencodeReference = regexp.MustCompile(`\{env:[^}]+\}`)
+
+// omitFromOpencode reads the file with a number in the place of each
+// reference, which is valid both as a value and within a string, and puts the
+// references back afterwards.
+func omitFromOpencode(data []byte) ([]byte, []string, error) {
+	var references []string
+	number := func(index int) string { return fmt.Sprintf("90817263545%06d", index) }
+	data = opencodeReference.ReplaceAllFunc(data, func(reference []byte) []byte {
+		references = append(references, string(reference))
+		return []byte(number(len(references) - 1))
+	})
+	restore := func(text string) string {
+		for index, reference := range references {
+			text = strings.ReplaceAll(text, number(index), reference)
+		}
+		return text
+	}
+	resource := func(resource string, effect any) string { return opencodeResourcePath(restore(resource), effect) }
+	rule := func(_ string, entry any) string {
+		rule, _ := entry.(map[string]any)
+		if action, _ := rule["action"].(string); !slices.Contains(opencodePathActions, action) {
+			return ""
+		}
+		path, _ := rule["resource"].(string)
+		return resource(path, rule["effect"])
+	}
+	var grants []pathGrants
+	for _, scope := range [][]string{nil, {"agent", "*"}, {"agents", "*"}, {"mode", "*"}} {
+		grants = append(grants, pathGrants{slices.Concat(scope, []string{"permissions"}), rule})
+		for _, action := range opencodePathActions {
+			grants = append(grants, pathGrants{slices.Concat(scope, []string{"permission", action}), resource})
+		}
+	}
+	output, omitted, err := omitFromJSON(grants)(data)
+	if err != nil {
+		// OpenCode warns about a file it cannot read and starts without it.
+		slog.Warn("could not read the path rules of an OpenCode configuration file, so the session gets it unchanged", "error", err)
+		return nil, nil, nil
+	}
+	return []byte(restore(string(output))), omitted, nil
+}
+
 // opencodeResourcePath reads a member of an action's table: a path, which can
 // follow the name of a machine and a colon, and what the rule does.
 func opencodeResourcePath(resource string, effect any) string {
@@ -230,16 +259,6 @@ func opencodeResourcePath(resource string, effect any) string {
 		return resource
 	}
 	return ""
-}
-
-func opencodeRulePath(_ string, entry any) string {
-	rule, _ := entry.(map[string]any)
-	action, _ := rule["action"].(string)
-	resource, _ := rule["resource"].(string)
-	if !slices.Contains(opencodePathActions, action) {
-		return ""
-	}
-	return opencodeResourcePath(resource, rule["effect"])
 }
 
 func antigravityRulePath(key string, entry any) string {
@@ -450,17 +469,34 @@ func omitDshWritableRoots(data []byte) ([]byte, []string, error) {
 		}
 		return nil
 	}
+	// inline replaces the references to a node that is left out with its text.
+	var inline func(node, target *yaml.Node)
+	inline = func(node, target *yaml.Node) {
+		if node.Kind == yaml.AliasNode && node.Alias == target {
+			*node = yaml.Node{Kind: target.Kind, Tag: target.Tag, Style: target.Style, Value: target.Value}
+		}
+		for _, child := range node.Content {
+			inline(child, target)
+		}
+	}
 	var omitted []string
 	var visit func(node *yaml.Node)
 	visit = func(node *yaml.Node) {
 		if id := member(node, "id"); id != nil && id.Value == "sandbox-policy" {
 			if roots := member(member(node, "config"), "additionalWritableRoots"); roots != nil {
 				roots.Content = slices.DeleteFunc(roots.Content, func(root *yaml.Node) bool {
-					literal := root.Kind == yaml.ScalarNode && root.Tag == "!!str" && machinePath(root.Value)
-					if literal {
-						omitted = append(omitted, root.Value)
+					value := root
+					if root.Kind == yaml.AliasNode {
+						value = root.Alias
 					}
-					return literal
+					if value.Kind != yaml.ScalarNode || value.Tag != "!!str" || !machinePath(value.Value) {
+						return false
+					}
+					omitted = append(omitted, value.Value)
+					if root.Anchor != "" {
+						inline(&document, root)
+					}
+					return true
 				})
 			}
 		}
