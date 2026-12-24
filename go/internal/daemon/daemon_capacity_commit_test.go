@@ -160,6 +160,37 @@ func TestRetryAfterAcceptanceConfigChanged(t *testing.T) {
 	f.checkRefusal(t, f.resume(t.Context()))
 }
 
+func checkRetryTargetRemoved(t *testing.T, afterAcceptance bool) {
+	t.Helper()
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	f := newCapacityCommitFixture(t, core.SessionStateError)
+	f.state.controllerLoader = func() (controller.Controller, error) {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return controller.Controller{}, err
+		}
+		record, err := store.ReadDurableSessionRecord(f.session.ID)
+		if err != nil {
+			return controller.Controller{}, err
+		}
+		if !afterAcceptance || record.State == core.SessionStateProvisioning {
+			delete(loaded.Config.Targets, "podman")
+		}
+		return loaded, nil
+	}
+	f.checkRefusal(t, f.resume(t.Context()))
+}
+
+func TestRetryTargetRemovedBeforeAcceptance(t *testing.T) {
+	checkRetryTargetRemoved(t, false)
+}
+
+func TestRetryTargetRemovedAfterAcceptance(t *testing.T) {
+	checkRetryTargetRemoved(t, true)
+}
+
 func TestResumeConfigChanged(t *testing.T) {
 	if !inIsolatedParkedTest(t) {
 		return

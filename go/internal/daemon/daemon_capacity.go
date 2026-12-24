@@ -112,7 +112,8 @@ func (c *containerAdmission) holdsFor(current core.TargetTemplate) bool {
 }
 
 func (c *containerAdmission) validateDestination(config *core.Config, targetID string) error {
-	if destination, found := config.Targets[targetID]; found && !c.holdsFor(destination) {
+	destination, found := config.Targets[targetID]
+	if !found || !c.holdsFor(destination) {
 		return core.RefusalPreconditionf("Target %s configuration changed during launch admission", targetID)
 	}
 	return nil
