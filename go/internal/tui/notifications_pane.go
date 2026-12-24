@@ -94,10 +94,9 @@ type NotificationsPane struct {
 	// selection surface; it changes with the message and not with the stream.
 	formTextGeneration uint64
 	textRows           *chat.SelectableText
-	// textSignature and textSignatureWidth identify the stream textRows was
-	// built from, so a redraw that changes neither reuses it untouched.
+	// textSignature identifies the text textRows was built from, so a redraw
+	// that does not change it reuses the rows untouched.
 	textSignature      uint64
-	textSignatureWidth int
 	textSignatureValid bool
 	// textSelection pins the stream text rows a Priority drag started on.
 	textSelection *priorityTextSelection

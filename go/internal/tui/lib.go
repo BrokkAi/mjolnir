@@ -216,10 +216,6 @@ func (f SessionStateFilter) admits(level AttentionLevel) bool {
 // dashboardPaneCount is the full-height session sidebar, targets, and quotas.
 const dashboardPaneCount = 3
 
-// doubleClickInterval is the maximum gap between two left clicks on the same
-// session row for the pair to count as a double click.
-const doubleClickInterval = 500 * time.Millisecond
-
 // testVersionLabel stands in for the build on the workspace pane in tests and
 // the committed documentation screenshots, so goldens and captures do not
 // change with every release and nobody reads them as a claim about the
@@ -501,11 +497,13 @@ type DashboardActionResumeSession struct {
 	// WorkspaceID is the workspace selected when resume was submitted.
 	// Nested mount and repository preflight actions carry this launch
 	// unchanged.
-	WorkspaceID        string
-	SessionID          string
-	ProfileID          string
-	TargetTemplateID   string
-	AdditionalMounts   []core.AdditionalMount
+	WorkspaceID      string
+	SessionID        string
+	ProfileID        string
+	TargetTemplateID string
+	// AdditionalMounts is nil to leave the session's saved directories to the
+	// daemon, which starts without them where the target takes none.
+	AdditionalMounts   *[]core.AdditionalMount
 	ResourceAllocation core.SessionResourceAllocation
 	DiscardQueue       bool
 }
@@ -1823,8 +1821,8 @@ type DashboardState struct {
 	// lastEventConsumed is whether a handler took responsibility for the
 	// event being dispatched.
 	lastEventConsumed bool
-	// nowFunc overrides time.Now for Priority age rendering and the Decisions
-	// preview click window when tests need deterministic time.
+	// nowFunc overrides time.Now for Priority age rendering and for every
+	// click window when tests need deterministic time.
 	nowFunc func() time.Time
 }
 

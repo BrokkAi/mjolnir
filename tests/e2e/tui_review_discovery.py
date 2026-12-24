@@ -25,7 +25,7 @@ def exercise_offline_cancel(lab, tmux, evidence):
     click(tmux, "Add reviewer")
     # The model offered comes from the daemon's cache of what each profile
     # advertises, so it is there although no worker is running.
-    tmux.wait_for("tiny ▾")
+    tmux.wait_for("Tiny fixture [Codex] ▾")
     click(tmux, "  Cancel  ")
     absent(tmux, "× Settings")
     expect_no_adapter_traffic(lab, offset)

@@ -4,6 +4,7 @@ package chat
 
 import (
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -231,7 +232,13 @@ func (d *Dialog[K]) RequestDismissal(action Interaction[K]) EventResult[Interact
 // Handle routes an event to the discard prompt when it is open, otherwise
 // to the form, applying the dialog's escape, submit, and dismissal rules.
 func (d *Dialog[K]) Handle(event tea.Msg) EventResult[Interaction[K]] {
-	return resultOf[K](d.core.handle(&d.Form.core, event))
+	return d.HandleAt(event, time.Now())
+}
+
+// HandleAt is Handle at an explicit time. It keeps a dialog's rules in force
+// for a caller with its own clock: the embedded Form's HandleAt skips them.
+func (d *Dialog[K]) HandleAt(event tea.Msg, now time.Time) EventResult[Interaction[K]] {
+	return resultOf[K](d.core.handle(&d.Form.core, event, now))
 }
 
 // RenderConfirmation draws the reusable discard prompt above the owning

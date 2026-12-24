@@ -976,13 +976,14 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		if operation.RecoverySession != nil {
 			workspaceID = operation.RecoverySession.WorkspaceID
 		}
+		size, mounts := core.RequestedContainerSettings(c.controller.Config.Targets[operation.SourceTargetTemplateID], operation.SourceResourceAllocation, operation.SourceAdditionalMounts)
 		startSessionLaunch(c, tui.DashboardActionResumeSession{
 			WorkspaceID:        workspaceID,
 			SessionID:          operation.Selection.SessionID,
 			ProfileID:          operation.SourceProfileID,
 			TargetTemplateID:   operation.SourceTargetTemplateID,
-			AdditionalMounts:   operation.SourceAdditionalMounts,
-			ResourceAllocation: operation.SourceResourceAllocation,
+			AdditionalMounts:   mounts,
+			ResourceAllocation: size,
 			DiscardQueue:       true,
 		})
 	case tui.DashboardActionPromptSession:
@@ -1460,13 +1461,12 @@ func startSessionLaunchWithRepositoryPreflight(c *dashboardContext, action tui.D
 		// request began, even if another tab is selected later.
 		request := c.beginLifecycleOperation(launch.SessionID, tui.SessionOperationKindResuming)
 		c.dashboard.SetResumeDestination(launch.SessionID, launch.ProfileID, launch.TargetTemplateID)
-		additionalMounts := launch.AdditionalMounts
 		resume := client.ResumeSessionRequest{
 			SessionID:           launch.SessionID,
 			WorkspaceID:         launch.WorkspaceID,
 			ProfileID:           launch.ProfileID,
 			TargetTemplateID:    launch.TargetTemplateID,
-			AdditionalMounts:    &additionalMounts,
+			AdditionalMounts:    launch.AdditionalMounts,
 			ResourceAllocation:  launch.ResourceAllocation,
 			DiscardQueue:        launch.DiscardQueue,
 			RepositoryPreflight: repositoryPreflight,

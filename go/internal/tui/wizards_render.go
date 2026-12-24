@@ -286,7 +286,8 @@ func targetStepHidden[W WizardDraft](dashboard *DashboardState, wizard W) bool {
 
 // stepCounter is a step's place in its wizard's title, such as `2/4`.
 // position and total count every step, with the target step second; a
-// hidden target step is taken out of both.
+// hidden target step is taken out of both, and so is a review the wizard
+// skips.
 func stepCounter[W WizardDraft](position int, total int, targetHidden bool, wizard W) string {
 	// count is Rust's usize::from(bool).
 	count := func(value bool) int {
@@ -296,7 +297,7 @@ func stepCounter[W WizardDraft](position int, total int, targetHidden bool, wiza
 		return 0
 	}
 	profileHidden := wizard.ProfileStepSkipped()
-	reviewHidden := profileHidden && targetHidden && !draftNeedsReview(wizard)
+	reviewHidden := wizard.SkipsReview()
 	skipped := count(profileHidden) + count(targetHidden) + count(reviewHidden)
 	before := count(profileHidden && position > 1) + count(targetHidden && position > 2)
 	return fmt.Sprintf("%d/%d", position-before, total-skipped)
@@ -398,19 +399,19 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 			area,
 			dashboard,
 			ReviewWizardView{
-				worktree:      worktree,
-				profileID:     wizard.selectedProfileLabel(dashboard),
-				projectLabel:  projectLabel,
-				project:       project,
-				projectNote:   projectNote,
-				targetID:      targetID,
-				allocation:    size,
-				sizeNote:      dashboard.defaultSizeNote(wizard),
-				sizeWarning:   dashboard.wizardSizeWarning(wizard, size),
-				mountsWarning: dashboard.leftOutMountsWarning(wizard),
-				mounts:        &wizard.mounts,
-				title:         title,
-				submitLabel:   submitLabel,
+				worktree:       worktree,
+				profileID:      wizard.selectedProfileLabel(dashboard),
+				projectLabel:   projectLabel,
+				project:        project,
+				projectNote:    projectNote,
+				targetID:       targetID,
+				allocation:     size,
+				sizeNote:       dashboard.defaultSizeNote(wizard),
+				sizeWarning:    dashboard.wizardSizeWarning(wizard, size),
+				mountsWarnings: dashboard.leftOutMountsWarnings(wizard),
+				mounts:         &wizard.mounts,
+				title:          title,
+				submitLabel:    submitLabel,
 				submitEnabled: (!rawProject || hasOptions || wizard.remotePreflightError != nil) &&
 					!subagentError,
 				subagents:               wizard.subagents,
@@ -868,8 +869,8 @@ type ReviewWizardView struct {
 	// that the host has no room for it; empty when there is nothing to say.
 	sizeNote    string
 	sizeWarning string
-	// mountsWarning names the attached directories this launch leaves out.
-	mountsWarning      string
+	// mountsWarnings name the attached directories this launch leaves out.
+	mountsWarnings     []string
 	mounts             *MountWizard
 	title              string
 	submitLabel        string
@@ -961,8 +962,8 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	if view.sizeWarning != "" {
 		lines = append(lines, blank, chat.StyledLine(view.sizeWarning, warning))
 	}
-	if view.mountsWarning != "" {
-		lines = append(lines, blank, chat.StyledLine(view.mountsWarning, warning))
+	for _, mountsWarning := range view.mountsWarnings {
+		lines = append(lines, blank, chat.StyledLine(mountsWarning, warning))
 	}
 	if moving && view.crossHarness {
 		lines = append(lines, blank, chat.StyledLine(l10n.T("Lossy: text only; tool calls + reasoning dropped."), warning))
@@ -1714,7 +1715,7 @@ func renderResumeWizardReview(frame *chat.Frame, area uv.Rectangle, dashboard *D
 			addMachineNote:    addMachineNote,
 			allocation:        size,
 			sizeNote:          sizeNote,
-			mountsWarning:     dashboard.leftOutMountsWarning(wizard),
+			mountsWarnings:    dashboard.leftOutMountsWarnings(wizard),
 			mounts:            &wizard.mounts,
 			title:             reviewTitle,
 			submitLabel:       submitLabel,

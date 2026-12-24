@@ -5,6 +5,7 @@ package tui
 import (
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 
 	tea "charm.land/bubbletea/v2"
@@ -24,6 +25,7 @@ func componentEventsClick(dashboard *DashboardState, position uv.Position) Dashb
 
 func TestDoubleClickOnNextCannotSkipAWizardStep(t *testing.T) {
 	dashboard := dashboardWithSession(runningSession())
+	advance := stopClickClock(dashboard)
 	dashboard.beginNew()
 	position := point(componentEventsDraw(dashboard), "Next")
 	componentEventsClick(dashboard, position)
@@ -31,6 +33,7 @@ func TestDoubleClickOnNextCannotSkipAWizardStep(t *testing.T) {
 		t.Fatalf("mode = %#v, want the wizard on its Target step", dashboard.mode)
 	}
 	componentEventsDraw(dashboard)
+	advance(chat.DoubleClickInterval)
 	componentEventsClick(dashboard, position)
 	if wizard, ok := dashboard.mode.(ModeNew); !ok || wizard.step != WizardStepTarget {
 		t.Fatalf("mode = %#v, want the wizard still on its Target step", dashboard.mode)

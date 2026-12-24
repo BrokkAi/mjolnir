@@ -241,11 +241,13 @@ func (r *RuntimeState) fenceConfirmedDeadEc2Host(ctx context.Context, row core.E
 			if relation != nil && relation.Kind == core.SubagentKindReviewer {
 				summary.DeadReviewers = append(summary.DeadReviewers, member.ID)
 			}
-			if relation != nil && before[member.ID].State != core.SessionStateParked {
+			old := before[member.ID]
+			// Parked children needing manual recovery must report their error.
+			// The mailbox gates delivery while an automatic resume is pending.
+			if relation != nil && (old.State != core.SessionStateParked || member.State == core.SessionStateError) {
 				r.wakeMailboxChildParent(member.ID)
 			}
-			old := before[member.ID]
-			if member.State == core.SessionStateError && core.Ec2AutoResumeEligible(&old, relation != nil) {
+			if member.State == core.SessionStateError && core.Ec2AutoResumeEligible(&old) {
 				summary.AutoResumeCandidates = append(summary.AutoResumeCandidates, member.ID)
 			}
 			children, err := store.ListSubagentIDs(member.ID)

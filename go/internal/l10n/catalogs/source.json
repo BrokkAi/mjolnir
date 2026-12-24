@@ -18101,6 +18101,11 @@
         "internal/tui/combined.go"
       ]
     },
+    "The configuration of %s changed. Check your choices before you continue.": {
+      "in": [
+        "internal/tui/availability.go"
+      ]
+    },
     "The configured source does not contain checkpoint base %s.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -19126,6 +19131,11 @@
     "This sub-agent left no transcript.": {
       "in": [
         "internal/tui/stopped_subagents.go"
+      ]
+    },
+    "This target cannot attach directories. The session loses these: %s": {
+      "in": [
+        "internal/tui/wizards_dashboard_new_session.go"
       ]
     },
     "This target cannot attach directories. The session starts without these: %s": {
@@ -23380,6 +23390,11 @@
     "message text must contain 1 to %d bytes": {
       "in": [
         "internal/server/server_api_mailbox.go"
+      ]
+    },
+    "mise did not answer in time in %s, so Mjolnir did not install the project tools of that checkout. The session continues. To install them, run `mise bootstrap packages apply --yes` and then `mise install` in that checkout.": {
+      "in": [
+        "internal/worker/worker_runtime_project_tools.go"
       ]
     },
     "missing Git repo": {

@@ -504,13 +504,14 @@ pull_policy = "never"
 
 // rerunTest is the command that runs only the named test of this test
 // binary again as a child process (Rust: current_exe with `--exact name`).
+// The child has no `mj` build.
 func rerunTest(t testing.TB, name string) *exec.Cmd {
 	t.Helper()
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return newCommand(executable, "-test.run=^"+name+"$", "-test.count=1")
+	return setEnv(newCommand(executable, "-test.run=^"+name+"$", "-test.count=1"), rerunVariable, "1")
 }
 
 func TestDaemonUnreadableConfigPreservesTelemetryConsent(t *testing.T) {

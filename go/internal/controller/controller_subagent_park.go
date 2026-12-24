@@ -183,6 +183,14 @@ func (c *Controller) IdleParkRefusal(session *core.SessionRecord) (string, error
 			return fmt.Sprintf("session %s still runs in its environment", id), nil
 		}
 	}
+	// A session that waits for a person's decision is not idle.
+	deciding, err := store.SessionHasOpenDecision(session.ID)
+	if err != nil {
+		return "", err
+	}
+	if deciding {
+		return "a decision is open", nil
+	}
 	pending, err := store.NextStartupDelivery(session.ID)
 	if err != nil {
 		return "", err
@@ -387,6 +395,14 @@ func (c *Controller) stopIdleWorker(ctx context.Context, admission *core.Session
 			return outcome, nil
 		}
 		if request.idle != nil {
+			if request.idle.Mode == IdleParkAfterInquiry {
+				// Facts stored since the first check. A decision whose turn was
+				// interrupted may still be stored after this one: its answer
+				// wakes the session.
+				if refused, err = c.IdleParkRefusal(session); err != nil || refused != "" {
+					return ParkOutcomeBusy, err
+				}
+			}
 			if request.idle.Mode == IdleParkInsteadOfUpgrade {
 				if WorkerRunsInstalledBuild(snapshot.WorkerBuild, core.WorkerBuildID()) {
 					refused = "worker already current"
@@ -844,12 +860,41 @@ type PreparedWorker struct {
 	Backend   core.TargetsTargetLocator
 	Candidate *workerstaging.PreparedWorkerBinary
 	Seed      *workerstaging.WindowsStoreRunner
+	// ImageWorker: a container replacement will link its image's worker, which
+	// it can do only once it runs.
+	ImageWorker bool
 }
 
 func (p *PreparedWorker) Close() {
 	if p != nil && p.Candidate != nil {
 		p.Candidate.Close()
 	}
+}
+
+// PrepareContainerWorker stages the worker a container replacement will run.
+// While the source exists it always stages a host worker's bytes: even an
+// identical installed worker can be a link into the old image.
+func (c *Controller) PrepareContainerWorker(ctx context.Context, sessionID string, plan *targets.RetainedContainer, executor core.CommandExecutor) *PreparedWorker {
+	backend, _, err := c.workerPlacement(ctx, sessionID)
+	if err != nil {
+		return &PreparedWorker{Err: err}
+	}
+	source, err := plan.SourceIsCurrent(executor)
+	if err != nil {
+		return &PreparedWorker{Err: err}
+	}
+	if !source {
+		return prepareWorkerRefresh(&backend, sessionID, executor, false)
+	}
+	install, err := workerstaging.WorkerInstallForPreparedImage(plan, &backend, executor)
+	if err != nil {
+		return &PreparedWorker{Err: err}
+	}
+	if _, image := install.(workerstaging.WorkerInstallImage); image {
+		return &PreparedWorker{Backend: backend, ImageWorker: true}
+	}
+	candidate, err := workerstaging.StageWorkerBinaryForUpgrade(executor, &backend, sessionID, install)
+	return &PreparedWorker{Backend: backend, Candidate: candidate, Err: err}
 }
 
 // PrepareWake starts the parked target and stages a private worker.
@@ -878,16 +923,8 @@ func (c *Controller) prepareRetainedWorker(ctx context.Context, sessionID string
 			return &PreparedWorker{Err: fmt.Errorf("prepare Windows wake helper: %w", err)}
 		}
 	}
-	plan, err := workerstaging.WorkerBinaryRefreshPlan(&backend, sessionID)
-	if err != nil {
-		return &PreparedWorker{Err: err}
-	}
-	refresh := plan.(sessiontypes.WorkerBinaryRefreshDeferred)
-	prepare := workerstaging.PrepareRecoveryWorkerBinary
-	if !wake {
-		prepare = workerstaging.PrepareResumeWorkerBinary
-	}
-	candidate, err := prepare(executor, &refresh.Refresh)
+	prepared := prepareWorkerRefresh(&backend, sessionID, executor, !wake)
+	candidate, err := prepared.Candidate, prepared.Err
 	if err != nil {
 		if candidate != nil {
 			candidate.Close()
@@ -908,6 +945,20 @@ func (c *Controller) prepareRetainedWorker(ctx context.Context, sessionID string
 		}
 	}
 	return &PreparedWorker{Backend: backend, Candidate: candidate, Seed: seed}
+}
+
+func prepareWorkerRefresh(backend *core.TargetsTargetLocator, sessionID string, executor core.CommandExecutor, resume bool) *PreparedWorker {
+	plan, err := workerstaging.WorkerBinaryRefreshPlan(backend, sessionID)
+	if err != nil {
+		return &PreparedWorker{Err: err}
+	}
+	refresh := plan.(sessiontypes.WorkerBinaryRefreshDeferred)
+	prepare := workerstaging.PrepareRecoveryWorkerBinary
+	if resume {
+		prepare = workerstaging.PrepareResumeWorkerBinary
+	}
+	candidate, err := prepare(executor, &refresh.Refresh)
+	return &PreparedWorker{Backend: *backend, Candidate: candidate, Err: err}
 }
 
 // errParkedContainerMissing marks the refusal to start a parked session whose
