@@ -956,5 +956,5 @@ func (c *Controller) finishParkedInPlaceMove(ctx context.Context, admission *cor
 	core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindHandoffInstalled})
 	core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindParkedMoveCompleted})
 	operation.UpdatedAt = now()
-	return store.SaveMoveOperation(operation)
+	return store.CompleteInPlaceMove(operation)
 }

@@ -678,7 +678,7 @@ func (c *Controller) finishInPlaceDispatchReleasedOnRelay(ctx context.Context, o
 	}
 	core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindDispatchReleaseCompleted})
 	operation.UpdatedAt = now()
-	if err := store.SaveMoveOperation(operation); err != nil {
+	if err := store.CompleteInPlaceMove(operation); err != nil {
 		return err
 	}
 	RestoreMoveQueueHold(operation)

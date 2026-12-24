@@ -598,7 +598,7 @@ func (c *Controller) executeInPlaceSwap(ctx context.Context, admission *core.Ses
 	}
 	core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindDispatchReleaseCompleted})
 	operation.UpdatedAt = now()
-	if err := store.SaveMoveOperation(operation); err != nil {
+	if err := store.CompleteInPlaceMove(operation); err != nil {
 		return err
 	}
 	for _, change := range operation.DeferredEnvironmentChanges {
