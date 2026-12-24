@@ -406,30 +406,19 @@ func (d *DashboardState) skipTargetStep(wizard WizardDraft) bool {
 // keystrokes; they never replace typed values with a silently clamped
 // allocation.
 func (d *DashboardState) refreshWizardResourceLimits(affected []string) {
-	var index int
-	var initialized bool
-	switch mode := d.mode.(type) {
-	case ModeNew:
-		index, initialized = mode.Target(d), mode.resourceEditor.targetID != nil
-	case ModeResume:
-		index, initialized = mode.Target(d), mode.resourceEditor.targetID != nil
-	default:
+	wizard := d.openWizard()
+	if wizard == nil || wizard.ResourceEditor().targetID == nil {
 		return
 	}
-	targets := d.config.Get().Targets
-	id := nthKey(targets, index)
-	if !initialized || !slices.Contains(affected, id) || !core.IsContainerTarget(targets[id]) {
+	// A sub-agent's Move keeps naming its target after that is removed.
+	id := wizard.TargetID(d)
+	target, configured := d.config.Get().Targets[id]
+	if !configured || !slices.Contains(affected, id) || !core.IsContainerTarget(target) {
 		return
 	}
 	mode := d.mode
 	d.mode = ModeDashboard{}
-	switch wizard := mode.(type) {
-	case ModeNew:
-		d.refreshResourceDraft(wizard.NewWizard)
-	case ModeResume:
-		d.refreshResourceDraft(wizard.ResumeWizard)
-	default:
-	}
+	d.refreshResourceDraft(wizard)
 	d.mode = mode
 }
 

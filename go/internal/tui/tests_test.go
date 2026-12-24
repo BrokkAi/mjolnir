@@ -1840,7 +1840,7 @@ func TestRetryLaunchFromTheFailedSessionDialogUsesTheSavedDestination(t *testing
 		WorkspaceID:        session.WorkspaceID,
 		ProfileID:          session.LastProfile,
 		TargetTemplateID:   session.TargetTemplateID,
-		AdditionalMounts:   slices.Clone(session.AdditionalMounts),
+		AdditionalMounts:   &session.AdditionalMounts,
 		ResourceAllocation: session.ResourceAllocation,
 		DiscardQueue:       false,
 	}

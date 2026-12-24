@@ -196,6 +196,92 @@ func TestBareDestinationExplicitSizingStillRefuses(t *testing.T) {
 	}
 }
 
+type noticeRecorder struct {
+	core.ProcessExecutor
+	notices []string
+}
+
+func (r *noticeRecorder) NotifyNotice(notice string) { r.notices = append(r.notices, notice) }
+
+// The Move wizard and the daemon have to agree on what a bare target takes. A
+// list that names the session's directories is refused; without a list the
+// daemon drops them and says so.
+func TestMoveOntoABareTargetDropsDirectoriesOnlyWithoutAList(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !taInChild(t, "MJ_BARE_NO_MOUNTS_CHILD", core.TestWorkerExecutable()) {
+		return
+	}
+	installIsolatedWriter(t)
+	dir := t.TempDir()
+	store.TestGit(dir, []string{"init", "-q"})
+	store.TestGit(dir, []string{"-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "--allow-empty", "-m", "initial"})
+	config := core.DefaultConfig()
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, dir)
+	config.Targets["bare"] = core.TargetTemplateLocalBare{}
+	config.Targets["podman"] = core.TargetTemplateLocalPodman{
+		ContainerTemplate: containerTarget("ghcr.io/example/dev:latest", core.ImagePullPolicyAuto),
+	}
+	config.Bundles["project"] = store.LocalBundle(dir)
+	session := store.CheckpointTestSession("bare-no-mounts")
+	session.State = core.SessionStateRunning
+	session.LastProfile = "codex"
+	session.TargetTemplateID = "podman"
+	session.AdditionalMounts = []core.AdditionalMount{{Source: dir, Destination: "/attached", Access: core.MountAccessRo}}
+	requireNoError(t, store.SaveSession(&session))
+	controller := Controller{Config: config, State: core.NewStateState()}
+	controller.State.EnvironmentOwners.Insert(session.ID, session.ID)
+	controller.State.Sessions.Insert(session.ID, session)
+	catalog := profilecatalog.NewProfileCatalogWithProbe(profilecatalog.CountingProbe(new(atomic.Int64)))
+	bare := "bare"
+	executor := &noticeRecorder{}
+	prepare := func(mounts *[]core.AdditionalMount) (core.MovePreparation, error) {
+		selection := core.MoveSelection{
+			SessionID:               session.ID,
+			TargetTemplateID:        &bare,
+			ClearResourceAllocation: true,
+			AdditionalMounts:        mounts,
+			SkipKeepPaths:           []string{},
+		}
+		return controller.PrepareMoveSessionControlled(context.Background(), catalog, selection, executor, nil)
+	}
+	if _, err := prepare(&session.AdditionalMounts); err == nil || !strings.Contains(alternateErrorText(err), "attached resources are unsupported") {
+		t.Fatalf("a list with a directory: %v", err)
+	}
+	preparation, err := prepare(nil)
+	if err != nil {
+		t.Fatalf("without a list: %s", alternateErrorText(err))
+	}
+	if mounts := preparation.Selection.AdditionalMounts; mounts == nil || len(*mounts) != 0 {
+		t.Fatalf("the prepared Move keeps %v", mounts)
+	}
+	if len(executor.notices) != 1 || !strings.Contains(executor.notices[0], dir) {
+		t.Fatalf("notices %q do not name %s", executor.notices, dir)
+	}
+}
+
+// The Resume wizard says that a session starts without its saved directories on
+// a bare target, not that it loses them. That holds only while accepting a
+// Resume without a list leaves the stored ones alone.
+func TestAcceptingAResumeWithoutAListKeepsTheSavedDirectories(t *testing.T) {
+	if !taInChild(t, "MJ_RESUME_KEEPS_MOUNTS_CHILD", core.TestWorkerExecutable()) {
+		return
+	}
+	installIsolatedWriter(t)
+	session := store.CheckpointTestSession("resume-keeps-mounts")
+	session.State = core.SessionStateStopped
+	saved := []core.AdditionalMount{{Source: "/old", Destination: "/old", Access: core.MountAccessRo}}
+	session.AdditionalMounts = saved
+	requireNoError(t, store.SaveSession(&session))
+	session.State = core.SessionStateProvisioning
+	session.AdditionalMounts = []core.AdditionalMount{}
+	requireNoError(t, store.AcceptResumedSession(&session, &store.SessionResumeOptions{}))
+	accepted, err := store.LoadSessionRecord(session.ID)
+	requireNoError(t, err)
+	if !reflect.DeepEqual(accepted.AdditionalMounts, saved) {
+		t.Fatalf("saved directories = %v, want %v", accepted.AdditionalMounts, saved)
+	}
+}
+
 // A cross-target Move that clears its size takes the destination's
 // default, clamped to the destination host's published totals (the
 // limits the daemon passes in). When those totals are below the launch

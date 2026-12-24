@@ -18111,6 +18111,11 @@
         "internal/tui/combined.go"
       ]
     },
+    "The configuration of %s changed. Check your choices before you continue.": {
+      "in": [
+        "internal/tui/availability.go"
+      ]
+    },
     "The configured source does not contain checkpoint base %s.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -19136,6 +19141,11 @@
     "This sub-agent left no transcript.": {
       "in": [
         "internal/tui/stopped_subagents.go"
+      ]
+    },
+    "This target cannot attach directories. The session loses these: %s": {
+      "in": [
+        "internal/tui/wizards_dashboard_new_session.go"
       ]
     },
     "This target cannot attach directories. The session starts without these: %s": {
