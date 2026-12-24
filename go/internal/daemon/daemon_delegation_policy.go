@@ -559,14 +559,11 @@ func (p *policy) reconcilePublications(requests []accounts.QuotaRefreshRequest) 
 				if !found || publication.LastGood != nil {
 					continue
 				}
-				cached, err := store.LoadQuotaCache(publication.CacheIdentity)
-				switch {
-				case err != nil:
+				if err := restoreQuotaPublication(&publication); err != nil {
 					slog.Warn("could not seed the last good quota reading", "profile_id", id, "error", err)
-				case cached != nil && cached.Error == nil:
-					publication.LastGood = cached
-					(*reports)[id] = publication
+					continue
 				}
+				(*reports)[id] = publication
 			}
 		}
 		// ReconcileSources must wake readers even when the source reverted
@@ -898,6 +895,23 @@ func replaceSourceRequests(batch *QuotaRefreshBatch, profiles *async.WatchSender
 	return true
 }
 
+// restoreQuotaPublication gives a new publication what the store kept for its
+// identity: the last good reading, or the refusal of an account that still
+// waits for verification.
+func restoreQuotaPublication(publication *accounts.QuotaReportPublication) error {
+	cached, err := store.LoadQuotaCache(publication.CacheIdentity)
+	switch {
+	case err != nil:
+		return err
+	case cached == nil:
+	case cached.AccountVerificationURL != nil:
+		publication.Report = cached
+	case cached.Error == nil:
+		publication.LastGood = cached
+	}
+	return nil
+}
+
 func publishQuotaOutcome(reports *accounts.QuotaReportMap, outcome *accounts.QuotaRefreshOutcome) bool {
 	publication, found := (*reports)[outcome.Report.ProfileID]
 	if !found {
@@ -907,6 +921,11 @@ func publishQuotaOutcome(reports *accounts.QuotaReportMap, outcome *accounts.Quo
 		return false
 	}
 	report := cloneProfileQuota(outcome.Report)
+	// Only a successful check shows that the account was verified. One that
+	// failed for another reason, such as a timeout, does not.
+	if report.Error != nil && report.AccountVerificationURL == nil && publication.Report != nil {
+		report.AccountVerificationURL = publication.Report.AccountVerificationURL
+	}
 	publication.Report = &report
 	if outcome.Report.Error == nil {
 		good := cloneProfileQuota(outcome.Report)
