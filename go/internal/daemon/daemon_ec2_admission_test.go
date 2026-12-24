@@ -409,8 +409,7 @@ func TestEc2RecordedAdmissionForBorrowedRegistration(t *testing.T) {
 	if r.hasPreSwapAdmissionsForEc2Identity(identity) {
 		t.Fatal("admission not released")
 	}
-	record.InstanceTerminated = true
-	if err := record.Save(root); err != nil {
+	if err := recordSpotHostTerminatedLocked(&record, root); err != nil {
 		t.Fatal(err)
 	}
 	r.clearEc2OperationDeadAfterReload(identity)
@@ -456,6 +455,7 @@ func TestEc2RecordedAdmissionForBorrowedCreateAfterSwap(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := testRuntimeStateLoadingTheStore(t)
+	resumeMust(t, state.hydrateDeadConfiguredEc2Operations(t.Context()))
 	loaded := withOwner(state, func(o *runtimeStateOwner) controller.Controller {
 		o.controllerField.Config.Targets["spot"] = core.TargetTemplateSshPodman{SSH: core.SshConnection{IdentityFile: &next}}
 		return o.controllerField

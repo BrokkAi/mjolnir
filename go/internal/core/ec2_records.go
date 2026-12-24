@@ -32,10 +32,9 @@ type Ec2InstanceRef struct {
 	Region     string
 	// Account is the AWS account the record names, nil for a locator that
 	// names none.
-	Account             *string
-	AwsProfile          *string
-	ConfirmedTerminated bool
-	Spot                bool
+	Account    *string
+	AwsProfile *string
+	Spot       bool
 }
 
 // ec2StoredState mirrors `mj ec2`'s record state; legacy records without one
@@ -243,10 +242,10 @@ func LookupEc2HostForIdentityChecked(identity, root string) (Ec2InstanceRef, boo
 		return Ec2InstanceRef{}, false, fmt.Errorf("read EC2 record %s: %w", operation, err)
 	}
 	record, ok := decodeEc2StoredRecord(data)
-	if !ok || record.operation != operation || (record.state != ec2StoredStateActive && !(record.state == ec2StoredStateCleanedUp && record.instanceTerminated)) || record.instanceID == nil || *record.instanceID == "" {
+	if !ok || record.operation != operation || record.state != ec2StoredStateActive || record.instanceID == nil || *record.instanceID == "" {
 		return Ec2InstanceRef{}, false, fmt.Errorf("invalid or inactive EC2 record %s", operation)
 	}
-	return Ec2InstanceRef{InstanceID: *record.instanceID, Region: record.region, Account: record.account, AwsProfile: record.awsProfile, ConfirmedTerminated: record.instanceTerminated, Spot: record.spot}, true, nil
+	return Ec2InstanceRef{InstanceID: *record.instanceID, Region: record.region, Account: record.account, AwsProfile: record.awsProfile, Spot: record.spot}, true, nil
 }
 
 // ec2ComponentsPath is the path whose Path::components are components (the

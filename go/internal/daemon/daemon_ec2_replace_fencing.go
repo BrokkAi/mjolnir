@@ -11,6 +11,15 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
+func recordSpotHostTerminatedLocked(record *controller.Ec2Record, root string) error {
+	record.InstanceTerminated = true
+	if err := controller.RecordEc2HostTermination(record); err != nil {
+		return err
+	}
+	record.ReplacementTombstone = true
+	return record.Save(root)
+}
+
 type ec2FencingDeps struct {
 	recordsRoot string
 	nowFunc     func() time.Time
@@ -29,9 +38,7 @@ func runEc2ReplacementFencingPhase(ctx context.Context, r *RuntimeState, row cor
 	}
 	record, found, err := controller.LoadEc2Record(deps.recordsRoot, row.OldOperation)
 	if err == nil && found && (!record.InstanceTerminated || !record.ReplacementTombstone) {
-		record.InstanceTerminated = true
-		record.ReplacementTombstone = true
-		err = record.Save(deps.recordsRoot)
+		err = recordSpotHostTerminatedLocked(record, deps.recordsRoot)
 	}
 	lock.Drop()
 	if err != nil {

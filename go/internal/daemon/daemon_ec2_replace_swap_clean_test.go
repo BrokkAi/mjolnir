@@ -549,3 +549,87 @@ func TestEc2ReplacementSwapAndCleanupContinuesPastUnrelatedTombstoneFailure(t *t
 		t.Fatalf("healthy sibling remains: %v", err)
 	}
 }
+
+func TestEc2LostSessionOnReusedHost(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	root := core.Ec2RecordsDir()
+	old, legacy, next := strings.Repeat("a", 32), strings.Repeat("b", 32), strings.Repeat("c", 32)
+	newKey := filepath.Join(root, next, "id_ed25519")
+	machine := core.MachineID("box")
+	ssh := core.SshConnection{Host: "203.0.113.1", IdentityFile: &newKey}
+	cfg := core.DefaultConfig()
+	cfg.Machines[machine] = core.MachineSsh{SSH: ssh, WorkspacePrefix: "work"}
+	cfg.Targets["box"] = core.TargetTemplateSshBare{SSH: ssh, WorkspacePrefix: "work", Permissions: core.PermissionModeGuardian}
+	resumeMust(t, cfg.Save())
+	record := controller.Ec2Record{Operation: old, Target: "box", Region: "region", Account: "123", State: controller.Ec2RecordStateCleanedUp, InstanceTerminated: true, ReplacementTombstone: true}
+	resumeMust(t, record.Save(root))
+	bad := filepath.Join(root, strings.Repeat("d", 32))
+	resumeMust(t, os.MkdirAll(bad, 0700))
+	resumeMust(t, os.WriteFile(filepath.Join(bad, "resources.json"), []byte("bad json"), 0600))
+	var ids []string
+	for i, op := range []string{old, old, legacy} {
+		id := fmt.Sprintf("%032d", i+1)
+		session := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateLost)
+		session.TargetTemplateID = "box"
+		session.MachineID = &machine
+		session.SetLastFailure(core.SessionFailureTargetMissing, "missing")
+		session.Target = core.TargetLocatorSshBare{Host: ssh.Host, Workspace: "work/" + id}
+		key := filepath.Join(root, op, "id_ed25519")
+		original := ssh
+		original.IdentityFile = &key
+		settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: original, WorkspacePrefix: "work", Permissions: core.PermissionModeGuardian})
+		session.TargetRuntime = &settings
+		if i != 0 {
+			path := "/work/" + id
+			session.ProjectDirectory = &path
+		}
+		resumeSaveSession(t, &session)
+		ids = append(ids, id)
+	}
+	state, _ := resumeStoreRuntimeWithManager(t, ids...)
+	resumeMust(t, state.hydrateDeadConfiguredEc2Operations(t.Context()))
+	if term, ok, err := store.LoadEc2TerminatedOperation(old); err != nil || !ok || term.TargetName != "box" {
+		t.Fatalf("import: %+v %v", term, err)
+	}
+	resumeMust(t, os.Remove(filepath.Join(root, old, "resources.json")))
+	bin := t.TempDir()
+	marker := filepath.Join(bin, "calls")
+	t.Setenv("MJ_EC2_UNEXPECTED_CALLS", marker)
+	for _, name := range []string{"ssh", "aws"} {
+		resumeMust(t, os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\necho \"$*\" >> \"$MJ_EC2_UNEXPECTED_CALLS\"\nexit 1\n"), 0700))
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for i, id := range ids {
+		state.discardLostSession(t.Context(), id)
+		got, err := store.ReadDurableSessionRecord(id)
+		resumeMust(t, err)
+		if (got != nil) != (i == 2) {
+			t.Fatalf("wrong discard decision for %s: %v", id, resumeNoticeTexts(state))
+		}
+	}
+	if calls, err := os.ReadFile(marker); !os.IsNotExist(err) {
+		t.Fatalf("automatic cleanup contacted host: %s %v", calls, err)
+	}
+	id := ids[2]
+	if !strings.Contains(strings.Join(resumeNoticeTexts(state), " "), "mj destroy --session "+id) {
+		t.Fatalf("missing recovery guidance: %v", resumeNoticeTexts(state))
+	}
+	loaded, err := controller.ControllerLoad()
+	resumeMust(t, err)
+	resumeMust(t, store.WorkerTestScope(t.Context(), id, func(ctx context.Context) error {
+		outcome, err := loaded.ForceDestroySession(ctx, id, core.ProcessExecutor{}, controller.BranchDispositionKeep)
+		if len(outcome.Warnings) == 0 {
+			t.Error("missing best-effort cleanup warning")
+		}
+		return err
+	}))
+	if got, err := store.ReadDurableSessionRecord(id); err != nil || got != nil {
+		t.Fatalf("legacy session remains: %v", err)
+	}
+	if calls, err := os.ReadFile(marker); err != nil && !os.IsNotExist(err) || strings.Contains(string(calls), newKey) {
+		t.Fatalf("replacement contacted: %s %v", calls, err)
+	}
+}

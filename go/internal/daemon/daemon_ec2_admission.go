@@ -176,8 +176,14 @@ func (r *RuntimeState) acquireEc2IdentityGuard(selected, targetID string, record
 	if recorded {
 		// The configured target may already point at a replacement, with
 		// the dead operation cleared from the owner's admission map.
-		if ref, found := core.LookupEc2HostForIdentity(selected, core.Ec2RecordsDir()); found && ref.ConfirmedTerminated {
-			return nil, &ec2AdmissionError{target: targetID}
+		if op, ok := core.Ec2IdentityOperation(selected, core.Ec2RecordsDir()); ok {
+			terminated, err := store.IsEc2OperationTerminated(op)
+			if err != nil {
+				return nil, err
+			}
+			if terminated {
+				return nil, &ec2AdmissionError{target: targetID}
+			}
 		}
 	}
 	if recorded || result.recheck != nil {
@@ -208,6 +214,23 @@ func (r *RuntimeState) acquireEc2IdentityGuard(selected, targetID string, record
 }
 
 func (r *RuntimeState) hydrateDeadConfiguredEc2Operations(ctx context.Context) error {
+	// Older builds kept termination evidence only in resources.json.
+	records, failures, err := controller.Ec2RecordsTolerant(core.Ec2RecordsDir())
+	if err != nil {
+		slog.Warn("could not scan EC2 records for terminated hosts", "error", err)
+	}
+	for _, failure := range failures {
+		slog.Warn("could not read EC2 record for termination import", "path", failure.Path, "error", failure.Err)
+	}
+	for i := range records {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := controller.RecordEc2HostTermination(&records[i]); err != nil {
+			return fmt.Errorf("import EC2 termination %s: %w", records[i].Operation, err)
+		}
+	}
+
 	cfg := withOwner(r, func(o *runtimeStateOwner) core.Config { return o.controllerField.Config })
 	for name, machine := range cfg.Machines {
 		if err := ctx.Err(); err != nil {

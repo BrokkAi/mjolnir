@@ -10,12 +10,23 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
 )
 
-// ec2CleanupRecord deletes everything the record owns. The caller owns the
+// RecordEc2HostTermination keeps confirmed VM loss after local cleanup.
+func RecordEc2HostTermination(record *Ec2Record) error {
+	if record == nil || record.Operation == "" || !record.InstanceTerminated {
+		return nil
+	}
+	return store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{
+		Operation: record.Operation, InstanceID: aws.ToString(record.InstanceID), Region: record.Region, Account: record.Account, TargetName: record.Target,
+	})
+}
+
+// Ec2CleanupReplacedRecordLocked deletes everything the record owns. The caller owns the
 // target lock. Keys and configuration disappear only after cloud cleanup.
 func Ec2CleanupReplacedRecordLocked(ctx context.Context, root, configPath string, cloud *Ec2Cloud, record *Ec2Record, retainTombstone bool) error {
 	cloud = cloud.withContext(ctx)
@@ -150,6 +161,12 @@ func Ec2CleanupReplacedRecordLocked(ctx context.Context, root, configPath string
 				}
 				return l10n.Errorf("saved instance %s is not visible in EC2; a recent launch can be absent from inventory briefly. Retry destroy later, or check AWS and use --forget-uncertain to delete only the local record and keys", id)
 			}
+			if !progress.InstanceTerminated {
+				progress.InstanceTerminated = true
+				if err := progress.Save(root); err != nil {
+					return err
+				}
+			}
 		} else {
 			// EC2 lists the instance, so it is no longer missing even if its
 			// operation tags need attention before cleanup can proceed.
@@ -220,6 +237,9 @@ func Ec2CleanupReplacedRecordLocked(ctx context.Context, root, configPath string
 		if _, err := clients.ec2.DeleteKeyPair(ctx, &ec2.DeleteKeyPairInput{KeyPairId: key.KeyPairId}); err != nil {
 			return err
 		}
+	}
+	if err := RecordEc2HostTermination(&progress); err != nil {
+		return err
 	}
 	ec2RetireHostSnapshotCache(filepath.Join(directory, "id_ed25519"))
 	if err := ec2RemoveConfiguration(ctx, record, root, configPath); err != nil {
@@ -363,6 +383,9 @@ func Ec2Destroy(ctx context.Context, root, configPath, operation string, cloud *
 		}
 		directory, err := current.Directory(root)
 		if err != nil {
+			return err
+		}
+		if err := RecordEc2HostTermination(current); err != nil {
 			return err
 		}
 		if current.ReplacementTombstone {
