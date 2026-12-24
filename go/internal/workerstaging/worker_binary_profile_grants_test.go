@@ -265,23 +265,135 @@ pattern = "/etc/**"
 				if !slices.Equal(omitted, test.omitted) {
 					t.Errorf("omitted %q, want %q", omitted, test.omitted)
 				}
+				requireStagedProfileFile(t, path, test.want)
 				staged := readFixture(t, path)
-				if strings.HasSuffix(test.file, ".toml") {
-					var got, want map[string]any
-					if _, err := toml.Decode(staged, &got); err != nil {
-						t.Fatal(err)
-					}
-					if _, err := toml.Decode(test.want, &want); err != nil {
-						t.Fatal(err)
-					}
-					if !reflect.DeepEqual(got, want) {
-						t.Errorf("staged %v\nwant %v", got, want)
-					}
-				} else if staged != test.want {
-					t.Errorf("staged:\n%s\nwant:\n%s", staged, test.want)
-				}
 				if omitted, err := OmitProfilePathGrants(test.harness, home, &backend); err != nil || len(omitted) != 0 || readFixture(t, path) != staged {
 					t.Errorf("a file with nothing to leave out changed: %q, %v", omitted, err)
+				}
+			}
+		})
+	}
+}
+
+// requireStagedProfileFile compares a staged file with the text it should
+// have, or a TOML file, which is written anew, with the values.
+func requireStagedProfileFile(t *testing.T, path, text string) {
+	t.Helper()
+	staged := readFixture(t, path)
+	if !strings.HasSuffix(path, ".toml") {
+		if staged != text {
+			t.Errorf("staged:\n%s\nwant:\n%s", staged, text)
+		}
+		return
+	}
+	var got, want map[string]any
+	if _, err := toml.Decode(staged, &got); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := toml.Decode(text, &want); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("staged %v\nwant %v", got, want)
+	}
+}
+
+// Trust in a folder is given to a path on the profile's own machine. What
+// surrounds it has to survive: a refusal to trust, and a project's other data.
+func TestProfileFolderTrustStaysOnTheProfilesOwnMachine(t *testing.T) {
+	muse := `{"schema_version":1,"projects":{"/home/me/app":{"decision":"trusted"},"/home/me/bad":{"decision":"untrusted"}}}`
+	museWant := `{"schema_version":1,"projects":{"/home/me/bad":{"decision":"untrusted"}}}`
+	for _, test := range []struct {
+		name          string
+		harness       core.HarnessKind
+		file          string
+		profile, want string
+		omitted       int
+	}{
+		{
+			"Codex", core.HarnessKindCodex, "config.toml", `
+model = "m"
+[projects."/home/me/app"]
+trust_level = "trusted"
+[projects."/home/me/bad"]
+trust_level = "untrusted"
+[projects.'C:\work']
+trust_level = "trusted"
+note = "kept"
+[hooks.state."/home/me/app/.codex/hooks.json:stop:0:0"]
+trusted_hash = "sha256:1"
+`, `
+model = "m"
+[projects."/home/me/bad"]
+trust_level = "untrusted"
+[projects.'C:\work']
+note = "kept"
+[hooks.state."/home/me/app/.codex/hooks.json:stop:0:0"]
+trusted_hash = "sha256:1"
+`, 2,
+		},
+		{
+			"Claude", core.HarnessKindClaude, ".claude.json", `{
+  "numStartups": 9007199254740993,
+  "projects": {
+    "/home/me/app": {
+      "allowedTools": [],
+      "mcpServers": {"notes": {"command": "notes", "hasTrustDialogAccepted": true}},
+      "hasTrustDialogAccepted": true,
+      "hasClaudeMdExternalIncludesApproved": true
+    },
+    "C:/work": {"hasTrustDialogAccepted": true, "projectOnboardingSeenCount": 4},
+    "/home/me/new": {"hasTrustDialogAccepted": false, "hasClaudeMdExternalIncludesApproved": false}
+  },
+  "hasTrustDialogAccepted": true
+}
+`, `{
+  "numStartups": 9007199254740993,
+  "projects": {
+    "/home/me/app": {
+      "allowedTools": [],
+      "mcpServers": {"notes": {"command": "notes", "hasTrustDialogAccepted": true}}
+    },
+    "C:/work": { "projectOnboardingSeenCount": 4},
+    "/home/me/new": {"hasTrustDialogAccepted": false, "hasClaudeMdExternalIncludesApproved": false}
+  },
+  "hasTrustDialogAccepted": true
+}
+`, 3,
+		},
+		{
+			"Copilot", core.HarnessKindCopilot, "config.json",
+			"// Managed by Copilot.\n// Do not edit.\n" + `{"trustedFolders":["/home/me/app","C:\\work"],"trusted_folders":["/home/me/old"],"firstLaunchAt":"2026-12-24"}`,
+			"// Managed by Copilot.\n// Do not edit.\n" + `{"trustedFolders":[],"trusted_folders":[],"firstLaunchAt":"2026-12-24"}`, 3,
+		},
+		{"Muse", core.HarnessKindMuse, "trust.json", muse, museWant, 1},
+		{"Muse, native ACP", core.HarnessKindMuseNative, "trust.json", muse, museWant, 1},
+		{
+			"Antigravity", core.HarnessKindAntigravity, "antigravity-cli/settings.json",
+			`{"trustedWorkspaces":["/home/me/app"],"model":"m"}`, `{"trustedWorkspaces":[],"model":"m"}`, 1,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			home := t.TempDir()
+			path := filepath.Join(home, filepath.FromSlash(test.file))
+			ssh := core.SshTargetFromSshConnection(&core.SshConnection{Host: "host.test"})
+			for _, backend := range []core.TargetsTargetLocator{
+				{Kind: core.TargetsTargetLocatorLocalBare},
+				{Kind: core.TargetsTargetLocatorLocalPodman},
+				{Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh},
+			} {
+				writeFixture(t, path, []byte(test.profile))
+				want, count := test.want, test.omitted
+				if backend.Kind == core.TargetsTargetLocatorLocalBare {
+					want, count = test.profile, 0
+				}
+				if omitted, err := OmitProfileFolderTrust(test.harness, home, &backend); err != nil || omitted != count {
+					t.Fatalf("%v: omitted %d, %v, want %d", backend.Kind, omitted, err, count)
+				}
+				requireStagedProfileFile(t, path, want)
+				staged := readFixture(t, path)
+				if omitted, err := OmitProfileFolderTrust(test.harness, home, &backend); err != nil || omitted != 0 || readFixture(t, path) != staged {
+					t.Errorf("%v: a file with nothing to leave out changed: %d, %v", backend.Kind, omitted, err)
 				}
 			}
 		})
@@ -358,11 +470,15 @@ func TestAProfileFileMjolnirCannotReadDoesNotStopTheSession(t *testing.T) {
 	}{
 		{core.HarnessKindOpenCode, "opencode.json", `{"timeout": , "permission": {"read": {"/data/*": "allow"}}}`},
 		{core.HarnessKindGrok, "config.toml", "permission = {\n  allow = [\"Read(/data/**)\"],\n}\n"},
+		{core.HarnessKindClaude, ".claude.json", `{"projects": {"/data": {"hasTrustDialogAccepted": true}`},
 	} {
 		path := filepath.Join(home, test.file)
 		writeFixture(t, path, []byte(test.profile))
 		if omitted, err := OmitProfilePathGrants(test.harness, home, &backend); err != nil || len(omitted) != 0 || readFixture(t, path) != test.profile {
 			t.Errorf("%s: omitted %q, %v; the file is now %s", test.file, omitted, err, readFixture(t, path))
+		}
+		if omitted, err := OmitProfileFolderTrust(test.harness, home, &backend); err != nil || omitted != 0 || readFixture(t, path) != test.profile {
+			t.Errorf("%s: omitted %d trusted folders, %v; the file is now %s", test.file, omitted, err, readFixture(t, path))
 		}
 	}
 }
