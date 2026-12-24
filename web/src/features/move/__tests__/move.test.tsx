@@ -443,10 +443,12 @@ describe('move session', () => {
       await waitFor(() => expect(screen.getByRole('button', { name: 'Confirm move' })).toBeEnabled());
       found = 'fails';
       fireEvent.click(screen.getByLabelText(DISCARD));
-      await waitFor(() => expect(screen.getByLabelText(DISCARD)).toBeEnabled());
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: 'Confirm move' })).toBeDisabled();
+        expect(screen.getByRole('button', { name: 'Prepare move' })).toBeEnabled();
+      });
       expect(selections).toHaveLength(3);
       expect(screen.getByLabelText(DISCARD)).not.toBeChecked();
-      expect(screen.getByRole('button', { name: 'Confirm move' })).toBeDisabled();
       // The source is clean by the next attempt, which must not bring the answer back.
       found = {};
       fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));

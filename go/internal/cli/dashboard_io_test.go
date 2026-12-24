@@ -239,18 +239,19 @@ func TestEveryProjectAnswerNamesItsRequest(t *testing.T) {
 	const asked = 7
 	directory, failed := "/work/fresh", errors.New("no")
 	saved := &core.SavedProject{BundleID: "fresh"}
+	progress := progressNotice{3}
 	for name, test := range map[string]struct{ got, want dashboardIoUpdate }{
 		"folder": {
-			createdProjectUpdate(asked, core.CreatedProject{Repository: "me/fresh", Directory: &directory}, nil),
-			dashboardIoUpdateCreatedProject{requestID: asked, repository: "me/fresh", directory: directory},
+			createdProjectUpdate(progress, asked, core.CreatedProject{Repository: "me/fresh", Directory: &directory}, nil),
+			dashboardIoUpdateCreatedProject{progressNotice: progress, requestID: asked, repository: "me/fresh", directory: directory},
 		},
 		"saved project": {
-			createdProjectUpdate(asked, core.CreatedProject{Repository: "me/fresh", Project: saved}, nil),
-			dashboardIoUpdateCreatedBundle{requestID: asked, created: createdBundleUpdate{bundleID: "fresh"}},
+			createdProjectUpdate(progress, asked, core.CreatedProject{Repository: "me/fresh", Project: saved}, nil),
+			dashboardIoUpdateCreatedBundle{progressNotice: progress, requestID: asked, created: createdBundleUpdate{bundleID: "fresh"}},
 		},
 		"failure": {
-			createdProjectUpdate(asked, core.CreatedProject{}, failed),
-			dashboardIoUpdateCreatedProject{requestID: asked, err: failed},
+			createdProjectUpdate(progress, asked, core.CreatedProject{}, failed),
+			dashboardIoUpdateCreatedProject{progressNotice: progress, requestID: asked, err: failed},
 		},
 	} {
 		if !reflect.DeepEqual(test.got, test.want) {

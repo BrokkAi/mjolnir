@@ -9,8 +9,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -355,11 +353,9 @@ func TestARepairIsReportedAfterItsWizardIsGone(t *testing.T) {
 // Hard-won: #2541: the end of a repair removed another operation's notice, and
 // a repair whose wizard had closed left its progress on screen
 func TestARepairOfGitTrackingChangesOnlyItsOwnNotice(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "file")
-	if err := os.WriteFile(file, nil, 0o600); err != nil {
-		t.Fatal(err)
+	if rerunWithoutDaemon(t, "MJ_TEST_REPAIR_NOTICE_CHILD") {
+		return
 	}
-	t.Setenv("MJ_DATA_DIR", filepath.Join(file, "data"))
 	const repairing, repaired = "Repairing Git tracking…", "Git tracking repaired."
 	for _, test := range []struct {
 		name string
@@ -425,17 +421,15 @@ func TestARepairOfGitTrackingChangesOnlyItsOwnNotice(t *testing.T) {
 	}
 }
 
-// A restore whose attached directories passed their check starts. The data
-// directory is unusable, so no daemon can start and the attempt reports back with the restore for Retry.
+// A restore whose attached directories passed their check starts. No daemon
+// can start, so the attempt reports back with the restore for Retry.
 //
 // Hard-won: #2442: a passing check closed the dialog over the wizard, and
 // launched after Settings had replaced the wizard
 func TestACheckedArchiveRestoreStarts(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "file")
-	if err := os.WriteFile(file, nil, 0o600); err != nil {
-		t.Fatal(err)
+	if rerunWithoutDaemon(t, "MJ_TEST_CHECKED_RESTORE_CHILD") {
+		return
 	}
-	t.Setenv("MJ_DATA_DIR", filepath.Join(file, "data"))
 	updates := async.NewUnbounded[dashboardIoUpdate]()
 	tracker, _ := client.NewCriticalOperationTracker()
 	c := dashboardContext{dashboard: actionsPopulatedDashboard(), dashboardIoTx: updates, criticalOperations: tracker}
