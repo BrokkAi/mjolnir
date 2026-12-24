@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"math"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
@@ -1322,31 +1323,24 @@ func (r *RetainedContainer) Replace(sessionID string, instance string, executor 
 		input = append(input, assignment...)
 		input = append(input, '\n')
 	}
-	var environmentFile *os.File
-	// dropEnvironment removes the private environment file, as dropping
-	// Rust's NamedTempFile does. Repeating it is safe.
-	dropEnvironment := func() {
-		if environmentFile != nil {
-			_ = environmentFile.Close()
-			_ = os.Remove(environmentFile.Name())
-		}
-	}
-	defer dropEnvironment()
+	environmentPath := "/dev/stdin"
+	environmentOnStdin := true
+	// dropEnvironment removes the private environment file. Repeating it is
+	// safe.
+	dropEnvironment := func() {}
 	switch host.Kind {
 	case core.ImageHostSshPodman, core.ImageHostSshDocker:
 	default:
-		file, err := os.CreateTemp("", ".tmp")
+		staging, err := core.CreateSecretStaging()
 		if err != nil {
 			return fmt.Errorf("create private container environment file: %w", err)
 		}
-		environmentFile = file
-		if _, err := file.Write(input); err != nil {
+		dropEnvironment = func() { core.RemoveAllLeftover(staging, core.LeftoverSecret) }
+		defer dropEnvironment()
+		environmentPath, environmentOnStdin = filepath.Join(staging, "environment"), false
+		if err := os.WriteFile(environmentPath, input, 0o600); err != nil {
 			return fmt.Errorf("write private container environment: %w", err)
 		}
-	}
-	environmentPath := "/dev/stdin"
-	if environmentFile != nil {
-		environmentPath = environmentFile.Name()
 	}
 	args = append(args, "--env-file", environmentPath)
 	if r.networkMode != "" {
@@ -1393,7 +1387,7 @@ func (r *RetainedContainer) Replace(sessionID string, instance string, executor 
 	args = append(args, "--entrypoint", "sh", image, "-c", keepaliveScript)
 	args = append([]string{host.Engine()}, args...)
 	command := host.Command(args, "start replacement on retained storage")
-	if environmentFile == nil {
+	if environmentOnStdin {
 		command = command.WithSensitiveStdin(input)
 	}
 	result, err := executor.Execute(&command)
@@ -1401,7 +1395,6 @@ func (r *RetainedContainer) Replace(sessionID string, instance string, executor 
 		return err
 	}
 	dropEnvironment()
-	environmentFile = nil
 	if result.Status != 0 {
 		detail := preflightLossy(result.Stderr)
 		failure := fmt.Errorf("replacement start failed; source and all storage retained: %s%s",

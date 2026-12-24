@@ -108,6 +108,7 @@ const (
 	layoutTerminalUpgrades       = "terminal-upgrades"
 	layoutUploads                = "uploads"
 	layoutFetchSpool             = "fetch-spool"
+	layoutStaging                = "staging"
 	layoutSnapshotCache          = "snapshot-cache"
 	layoutGithubStudent          = "github-student"
 	layoutGithubStudentNative    = "github-student-native"
@@ -192,6 +193,7 @@ var dataEntries = []layoutEntry{
 	{layoutTerminalUpgrades, MigrateActionSkip},
 	{layoutUploads, MigrateActionSkip},
 	{layoutFetchSpool, MigrateActionSkip},
+	{layoutStaging, MigrateActionSkip},
 	{layoutSnapshotCache, MigrateActionSkip},
 	{layoutGithubStudent, MigrateActionSkip},
 	{layoutGithubStudentNative, MigrateActionSkip},
@@ -452,6 +454,10 @@ func (l DataLayout) DaemonLog() string              { return l.entry(layoutDaemo
 func (l DataLayout) LogsDir() string                { return l.entry(layoutLogs) }
 func (l DataLayout) DiagnosticsDir() string         { return l.entry(layoutDiagnostics) }
 func (l DataLayout) JevDecisionsDir() string        { return l.entry(layoutJevDecisions) }
+
+// StagingDir holds the daemon's short-lived directories of files that can
+// carry credentials; see CreateSecretStaging.
+func (l DataLayout) StagingDir() string { return l.entry(layoutStaging) }
 
 // MigrateStage is where `mj migrate-receive` stages an incoming store before
 // publication.

@@ -337,6 +337,7 @@ func TestInstalledAntigravityUsageReadsEverySubscriptionPoolWithoutATurn(t *test
 	if !ok {
 		t.Fatal("set a copied credential home")
 	}
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
 	cache := t.TempDir()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
