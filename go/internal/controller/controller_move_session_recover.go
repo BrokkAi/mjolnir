@@ -947,7 +947,12 @@ func (c *Controller) prepareInPlaceHandoff(ctx context.Context, id string, previ
 
 func (c *Controller) finishParkedInPlaceMove(ctx context.Context, admission *core.SessionAdmission, operation *core.MoveOperation, executor core.CommandExecutor) error {
 	id := operation.Selection.SessionID
-	if err := c.settlePendingParkedMoveBoot(ctx, admission, id, executor); err != nil {
+	rerun, err := c.settlePendingParkedMoveBoot(ctx, admission, id, operation.OperationID, executor)
+	if rerun {
+		slog.Info("running a parked Move again whose worker was never started", "session_id", id, "operation_id", operation.OperationID)
+		return c.executeParkedInPlaceMove(ctx, admission, operation, executor)
+	}
+	if err != nil {
 		return err
 	}
 	core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindHandoffInstalled})

@@ -3130,6 +3130,7 @@ func renameProfileReferencesAt(path string, oldID string, newID string) (int, er
 	for _, statement := range []string{
 		"UPDATE session_contexts SET profile_id = ?2 WHERE profile_id = ?1",
 		"UPDATE session_turn_selections SET profile = ?2 WHERE profile = ?1",
+		renameParkedSourceSQL("last_profile"),
 		// The source wins on a rename. A retry after commit finds no source
 		// row.
 		`INSERT INTO subagent_preference(profile_id, policy)
@@ -3185,6 +3186,9 @@ func renameSessionReferenceAt(path string, column string, oldID string, newID st
 	defer tx.Rollback()
 	changed, err := changedRows(tx.Exec(fmt.Sprintf("UPDATE sessions SET %s = ?2 WHERE %s = ?1", column, column), oldID, newID))
 	if err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(renameParkedSourceSQL(column), oldID, newID); err != nil {
 		return 0, err
 	}
 	if err := tx.Commit(); err != nil {

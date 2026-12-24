@@ -55,6 +55,9 @@ const (
 type failedBootJournal struct {
 	path   string
 	marker failedBootMarker
+	// nextBootStarts lets the next launch succeed: the journal belongs to a
+	// boot that failed before this executor was made.
+	nextBootStarts bool
 }
 
 // Target command boundaries are controlled; the store and relay journal
@@ -261,7 +264,7 @@ func (w *wakeTarget) Execute(command *core.CommandSpec) (core.CommandOutput, err
 				}
 			}
 		})
-		if journal := w.failedBootJournal; journal != nil {
+		if journal := w.failedBootJournal; journal != nil && !journal.nextBootStarts {
 			snapshot := core.NewRelaySnapshot(core.LatchRelaySession)
 			if journal.marker == failedBootMarkerPresent || journal.marker == failedBootMarkerStarted {
 				receipt := "parked-move:failed-boot-move"
@@ -504,8 +507,8 @@ func TestDeadUnparkReturnsToParkedAndReleasesItsBootAtomically(t *testing.T) {
 		if !known || state != core.SessionStateRunning {
 			t.Fatalf("state = %q (known: %v)", state, known)
 		}
-		requireNoError(t, store.FailSessionUnparkWithRollback(ctx, core.LatchRelaySession, owner.OperationID(),
-			store.SessionUnparkFailureRetryable{Detail: detail, Evidence: &evidence}, &previous))
+		requireNoError(t, store.FailSessionUnpark(ctx, core.LatchRelaySession, owner.OperationID(),
+			store.SessionUnparkFailureRetryable{Detail: detail, Evidence: &evidence}))
 		record, err := store.ReadDurableSessionRecord(core.LatchRelaySession)
 		requireNoError(t, err)
 		if record.State != core.SessionStateParked {
@@ -813,6 +816,14 @@ func runParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
 				Target:       previous.Target,
 				DesiredBuild: "",
 			}, &destination, &stagedAws))
+		if deadBoot {
+			// An older daemon stored no source to return to.
+			connection, err := store.OpenConnection(store.DatabasePath())
+			requireNoError(t, err)
+			_, err = connection.Exec("UPDATE worker_restart_intents SET parked_source_json = NULL")
+			requireNoError(t, err)
+			requireNoError(t, connection.Close())
+		}
 		owner.Release()
 		state, err := store.LoadState()
 		requireNoError(t, err)
@@ -1342,8 +1353,8 @@ func TestParkedMoveFailureSettlementUsesTheDurableBootState(t *testing.T) {
 		if operation.Error == nil || !strings.Contains(*operation.Error, "temporary readiness disconnect") {
 			t.Fatalf("error = %v", operation.Error)
 		}
-		requireNoError(t, store.FailSessionUnparkWithRollback(ctx, core.LatchRelaySession, owner.OperationID(),
-			store.SessionUnparkFailureRetryable{Detail: "worker exited", Evidence: nil}, &previous))
+		requireNoError(t, store.FailSessionUnpark(ctx, core.LatchRelaySession, owner.OperationID(),
+			store.SessionUnparkFailureRetryable{Detail: "worker exited", Evidence: nil}))
 		// Conversely, a stale Running cache must not retain a rolled-back boot.
 		if state := controller.State.Sessions.Index(core.LatchRelaySession).State; state != core.SessionStateRunning {
 			t.Fatalf("cached state = %q", state)
