@@ -4,13 +4,24 @@ package core
 
 import (
 	"errors"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
 
-// heldByAnotherProcess is whether err is a refusal that can end when another
-// process closes its handle. A file waiting to be deleted answers access
-// denied, as a real lack of permission does, so that one is repeated too.
-func heldByAnotherProcess(err error) bool {
-	return errors.Is(err, windows.ERROR_ACCESS_DENIED) || errors.Is(err, windows.ERROR_SHARING_VIOLATION)
+// RetryWhileBusy repeats an operation Windows refuses while another process,
+// often a virus scanner reading a file just written, holds a handle on it, for
+// up to two seconds, as Go's own toolchain does (cmd/go's robustio).
+func RetryWhileBusy(operation func() error) error {
+	deadline := time.Now().Add(2 * time.Second)
+	wait := time.Millisecond
+	for {
+		err := operation()
+		busy := errors.Is(err, windows.ERROR_ACCESS_DENIED) || errors.Is(err, windows.ERROR_SHARING_VIOLATION)
+		if !busy || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(wait)
+		wait = min(2*wait, 100*time.Millisecond)
+	}
 }

@@ -1260,6 +1260,11 @@ func installReleaseArchive(ctx context.Context, currentExe string, archiveName s
 		return cmp.Compare(boolOrder(isController(left)), boolOrder(isController(right)))
 	})
 	stripQuarantine(staging)
+	// The last point at which the update can be cancelled: stopping between two
+	// files would leave binaries of different releases installed.
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	for _, binary := range binaries {
 		name, ok := core.HostPathFileName(binary)
 		if !ok {
@@ -1269,7 +1274,7 @@ func installReleaseArchive(ctx context.Context, currentExe string, archiveName s
 		if name == executableName {
 			target = targetExe
 		}
-		if err := replaceInstalledFile(ctx, binary, target); err != nil {
+		if err := replaceInstalledFile(binary, target); err != nil {
 			return "", fmt.Errorf("install %s: %w", target, err)
 		}
 	}
@@ -1297,9 +1302,9 @@ func sweepReplacedFiles(directory string) {
 }
 
 // Rust: #[cfg(not(windows))]
-func replaceInstalledFile(ctx context.Context, staged string, target string) error {
+func replaceInstalledFile(staged string, target string) error {
 	if runtime.GOOS == "windows" {
-		return replaceInstalledFileRenameAside(ctx, staged, target, os.Rename)
+		return replaceInstalledFileRenameAside(staged, target, os.Rename)
 	}
 	return os.Rename(staged, target)
 }
@@ -1310,10 +1315,10 @@ func replaceInstalledFile(ctx context.Context, staged string, target string) err
 //
 // Windows refuses to rename a file another program has open without sharing it
 // for deletion, as one that scans new files may (#2282). The whole swap is
-// repeated, not a single rename, so that the installed file is in place during
-// every wait and cancellation never falls between the two renames.
-func replaceInstalledFileRenameAside(ctx context.Context, staged string, target string, rename func(from, to string) error) error {
-	return core.RetryWhileBusyContext(ctx, func() error { return swapInstalledFile(staged, target, rename) })
+// repeated, not a single rename, so that the installed file is in place while
+// this waits.
+func replaceInstalledFileRenameAside(staged string, target string, rename func(from, to string) error) error {
+	return core.RetryWhileBusy(func() error { return swapInstalledFile(staged, target, rename) })
 }
 
 // swapInstalledFile tries once to move target aside and staged into its place.

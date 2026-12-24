@@ -44,7 +44,7 @@ func TestRenameAsideWaitsForAnotherProgramToReleaseTheInstalledFile(t *testing.T
 
 	// The holder lets go once Windows has refused the first move.
 	refusals := 0
-	requireNoError(t, replaceInstalledFileRenameAside(t.Context(), staged, executable, func(from, to string) error {
+	requireNoError(t, replaceInstalledFileRenameAside(staged, executable, func(from, to string) error {
 		err := os.Rename(from, to)
 		if errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
 			refusals++
@@ -75,7 +75,7 @@ func TestRenameAsideKeepsTheInstalledFileInPlaceWhileTheStagedFileIsHeld(t *test
 	// The holder lets go at the start of the second attempt, once the old
 	// file is seen to be back.
 	asides := 0
-	requireNoError(t, replaceInstalledFileRenameAside(t.Context(), staged, executable, func(from, to string) error {
+	requireNoError(t, replaceInstalledFileRenameAside(staged, executable, func(from, to string) error {
 		if from == executable {
 			asides++
 			requireFileText(t, executable, "test executable")
@@ -101,7 +101,7 @@ func TestRenameAsideStopsWhenTheOldFileCannotBePutBack(t *testing.T) {
 	requireNoError(t, os.WriteFile(staged, []byte("new executable"), 0o666))
 
 	promotions := 0
-	err := replaceInstalledFileRenameAside(t.Context(), staged, executable, func(from, to string) error {
+	err := replaceInstalledFileRenameAside(staged, executable, func(from, to string) error {
 		switch {
 		case from == staged:
 			promotions++
@@ -153,7 +153,7 @@ func TestZipReleaseReplacesARunningWindowsExecutable(t *testing.T) {
 		staged := filepath.Join(staging, windowsBinName)
 		lock := openWithoutSharing(t, staged)
 		defer windows.CloseHandle(lock)
-		err = replaceInstalledFile(t.Context(), staged, executable)
+		err = replaceInstalledFile(staged, executable)
 		if err == nil {
 			t.Fatal("a locked staged binary was promoted")
 		}

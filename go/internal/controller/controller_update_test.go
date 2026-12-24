@@ -635,7 +635,7 @@ func TestRenameAsideRestoresTheOldFileAfterFailedPromotion(t *testing.T) {
 	staged := filepath.Join(root, "missing-stage")
 	requireNoError(t, os.WriteFile(executable, []byte("old executable"), 0o666))
 
-	err := replaceInstalledFileRenameAside(t.Context(), staged, executable, os.Rename)
+	err := replaceInstalledFileRenameAside(staged, executable, os.Rename)
 	if err == nil {
 		t.Fatal("a missing staged binary was promoted")
 	}
@@ -648,30 +648,44 @@ func TestRenameAsideRestoresTheOldFileAfterFailedPromotion(t *testing.T) {
 	}
 
 	requireNoError(t, os.WriteFile(staged, []byte("new executable"), 0o666))
-	requireNoError(t, replaceInstalledFileRenameAside(t.Context(), staged, executable, os.Rename))
+	requireNoError(t, replaceInstalledFileRenameAside(staged, executable, os.Rename))
 	requireFileText(t, executable, "new executable")
 	if got := directoryEntryCount(t, root); got != 1 {
 		t.Fatalf("directory entries = %d, want 1", got)
 	}
 }
 
-func TestRenameAsideFinishesTheSwapItStartedWhenCancelled(t *testing.T) {
-	root := t.TempDir()
-	executable := filepath.Join(root, windowsBinName)
-	staged := filepath.Join(root, "staged")
-	requireNoError(t, os.WriteFile(executable, []byte("old executable"), 0o666))
-	requireNoError(t, os.WriteFile(staged, []byte("new executable"), 0o666))
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
+// cancelledAfterLock is a context cancelled once the update has asked it, which
+// it first does when it takes the installation lock.
+type cancelledAfterLock struct {
+	context.Context
+	asked bool
+}
 
-	// The update is cancelled once the old file is out of the way.
-	requireNoError(t, replaceInstalledFileRenameAside(ctx, staged, executable, func(from, to string) error {
-		defer cancel()
-		return os.Rename(from, to)
-	}))
-	requireFileText(t, executable, "new executable")
-	if got := directoryEntryCount(t, root); got != 1 {
-		t.Fatalf("directory entries = %d, want 1", got)
+func (c *cancelledAfterLock) Err() error {
+	if c.asked {
+		return context.Canceled
+	}
+	c.asked = true
+	return nil
+}
+
+func TestReleaseUpgradeCancelledWhileStagingLeavesEveryInstalledBinary(t *testing.T) {
+	root := t.TempDir()
+	executable := filepath.Join(root, "mj")
+	worker := filepath.Join(root, "mj-worker")
+	requireNoError(t, os.WriteFile(executable, []byte("old controller"), 0o666))
+	requireNoError(t, os.WriteFile(worker, []byte("old worker"), 0o666))
+	archive := releaseTar(t, []releaseEntry{{"mj", []byte("new controller")}, {"mj-worker", []byte("new worker")}})
+	ctx := &cancelledAfterLock{Context: t.Context()}
+	if _, err := installReleaseArchive(ctx, executable, "release.tar.gz", archive); !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want cancelled", err)
+	}
+	requireFileText(t, executable, "old controller")
+	requireFileText(t, worker, "old worker")
+	// The two binaries and the lock file: the staged files are gone.
+	if got := directoryEntryCount(t, root); got != 3 {
+		t.Fatalf("directory entries = %d, want 3", got)
 	}
 }
 

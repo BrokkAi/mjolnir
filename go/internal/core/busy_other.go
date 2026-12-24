@@ -2,6 +2,6 @@
 
 package core
 
-// heldByAnotherProcess is always false: only Windows refuses an operation
-// because another process holds the file open.
-func heldByAnotherProcess(error) bool { return false }
+// RetryWhileBusy runs operation once: only Windows refuses one because another
+// process holds the file open.
+func RetryWhileBusy(operation func() error) error { return operation() }
