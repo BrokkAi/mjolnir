@@ -302,6 +302,43 @@ func runGit(directory string, args ...string) (ProcessOutput, error) {
 	return Capture(context.Background(), command)
 }
 
+// GitRepositoryAbsence is what a failed Git command says about the repository
+// it looked for.
+type GitRepositoryAbsence int
+
+const (
+	// GitRepositoryNotAbsent is every other result. A failure may then hide a
+	// repository that Git could not read.
+	GitRepositoryNotAbsent GitRepositoryAbsence = iota
+	// GitRepositoryNone is a directory that is in no repository.
+	GitRepositoryNone
+	// GitRepositoryGone is a .git file that names a repository which is not
+	// there, as in a linked worktree whose repository was deleted or is not
+	// mounted. A command that reads submodules also reports one of theirs so.
+	GitRepositoryGone
+)
+
+// ReadGitRepositoryAbsence is the one reader of the messages Git ends with
+// when it finds no repository. The command must have run with LC_ALL=C,
+// because Git translates them.
+func ReadGitRepositoryAbsence(status int, stderr []byte) GitRepositoryAbsence {
+	if status != 128 {
+		return GitRepositoryNotAbsent
+	}
+	// A remote shell may print lines of its own before Git's.
+	for line := range bytes.Lines(stderr) {
+		switch {
+		// The first wording is Git's before 2.56, the second its later one.
+		case bytes.HasPrefix(line, []byte("fatal: not a git repository: ")),
+			bytes.HasPrefix(line, []byte("fatal: gitfile does not point to a valid repository: ")):
+			return GitRepositoryGone
+		case bytes.HasPrefix(line, []byte("fatal: not a git repository")):
+			return GitRepositoryNone
+		}
+	}
+	return GitRepositoryNotAbsent
+}
+
 // fromUTF8Lossy is Rust's `String::from_utf8_lossy`.
 func fromUTF8Lossy(bytes []byte) string {
 	if utf8.Valid(bytes) {

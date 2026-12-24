@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -130,6 +131,58 @@ func TestALocalFolderThatIsNotARepositoryIsAPlainProject(t *testing.T) {
 	}
 }
 
+// Git reworded the message for a .git file whose repository is gone in 2.56.
+// The outputs are recorded from Git 2.43.0 and 2.98.0.
+func TestEachGitVersionsAnswerForAMissingRepositoryIsRead(t *testing.T) {
+	const boundary = "\nStopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).\n"
+	for _, row := range []struct {
+		status int
+		stderr string
+		want   GitRepositoryAbsence
+	}{
+		{128, "fatal: not a git repository (or any of the parent directories): .git\n", GitRepositoryNone},
+		{128, "fatal: not a git repository (or any parent up to mount point /)" + boundary, GitRepositoryNone},
+		{128, "fatal: not a git repository: /unmounted\n", GitRepositoryGone},
+		{128, "fatal: gitfile does not point to a valid repository: /work/.git\n", GitRepositoryGone},
+		// Windows line ends, and a remote login script that prints first.
+		{128, "stty: 'standard input'\r\nfatal: gitfile does not point to a valid repository: C:/work/.git\r\n", GitRepositoryGone},
+		{128, "fatal: invalid gitfile format: /work/.git\n", GitRepositoryNotAbsent},
+		{128, "fatal: detected dubious ownership in repository at '/work/not a git repository'\n", GitRepositoryNotAbsent},
+		{255, "fatal: not a git repository: /unmounted\n", GitRepositoryNotAbsent},
+	} {
+		if got := ReadGitRepositoryAbsence(row.status, []byte(row.stderr)); got != row.want {
+			t.Errorf("%d %q = %d, want %d", row.status, row.stderr, got, row.want)
+		}
+	}
+}
+
+// Whatever Git is installed, a linked worktree whose repository is gone is
+// used as a plain directory.
+func TestADirectoryWhoseRepositoryIsGoneIsUsedAsAPlainOne(t *testing.T) {
+	directory, err := Canonicalize(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	below := filepath.Join(directory, "below")
+	gitfile := []byte("gitdir: " + filepath.ToSlash(filepath.Join(directory, "unmounted")) + "\n")
+	if err := errors.Join(os.Mkdir(below, 0o755), os.WriteFile(filepath.Join(directory, ".git"), gitfile, 0o644)); err != nil {
+		t.Fatal(err)
+	}
+
+	resolved, err := ResolveLocalDirectory(directory, ProcessExecutor{})
+	if err != nil || !resolved.PlainDirectory || resolved.CheckoutRoot != directory {
+		t.Errorf("project = %#v, %v", resolved, err)
+	}
+	keep, err := InstallSessionKeepDir(below, "gone", map[string]string{})
+	if want := filepath.Join(below, keepParent, keepName, "gone"); err != nil || keep != want {
+		t.Errorf("keep directory = %q, %v; want %q", keep, err, want)
+	}
+	reports := filepath.Join(directory, "reports")
+	if _, err := PrepareSubagentReportDirectory(reports, &directory); err != nil {
+		t.Errorf("sub-agent report directory: %v", err)
+	}
+}
+
 func TestUnavailableLocalHistoryIsDistinctFromGitFailures(t *testing.T) {
 	refusedGit := fakeGitExecutor{execute: func(command *CommandSpec) (CommandOutput, error) {
 		if command.Env["LC_ALL"] != "C" {
@@ -164,6 +217,8 @@ func TestUnavailableRemoteHistoryPreservesTransportAndAccessFailures(t *testing.
 		{128, "fatal: cannot change to '/projects/deleted': No such file or directory", true},
 		{128, "fatal: cannot change to '/projects/file/child': Not a directory", true},
 		{128, "fatal: not a git repository (or any of the parent directories): .git", true},
+		{128, "fatal: not a git repository: /projects/gone/.git/worktrees/checkout", true},
+		{128, "fatal: gitfile does not point to a valid repository: /projects/checkout/.git", true},
 		{128, "fatal: cannot change to '/projects/private': Permission denied", false},
 		{128, "fatal: detected dubious ownership in repository", false},
 		{255, "ssh: connect to host remote port 22: No route to host", false},
