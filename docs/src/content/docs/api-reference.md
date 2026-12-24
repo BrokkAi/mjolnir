@@ -848,7 +848,8 @@ to date. `limit` defaults to 200 and is clamped to 1000.
 
 `role` is a stable word — `user`, `agent`, `thought`, `tool`, `terminal`,
 `plan`, `plan_proposal`, or `system` — and `text` is the
-item flattened the way the other surfaces flatten it. `body` is the raw stored
+item flattened the way the other surfaces flatten it. It is English whatever
+`Accept-Language` says. `body` is the raw stored
 item, shaped by the harness and the ACP traffic behind it. **`body` is not
 stable**: read it when you need structure the text cannot carry, and expect its
 shape to change between Mjolnir versions.

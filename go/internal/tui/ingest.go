@@ -520,6 +520,9 @@ func PreparedMaterializedSessionDetailFromAssessedMaterialized(session core.Mate
 			continue
 		}
 		text := core.MaterializedContentText(user.Content)
+		if words := core.TranscriptBodyWords(user); words != nil {
+			text = words.In(l10n.Current())
+		}
 		if strings.TrimSpace(text) != "" {
 			lastUser = &indexedText{index: index, text: text}
 			break
