@@ -129,7 +129,7 @@ func TestQuiescencePreservesInProcessUtilityReplyAfterDaemonCompletion(t *testin
 	// are stored, and the gate closed, in one hold of the queue lock that the
 	// caller needs to read the result; the caller is woken after.
 	endpoint.state.mu.Lock()
-	err = endpoint.storeResultWith(&endpoint.state.state, core.SubagentToolResult{RequestID: id, CompletedAtMs: 1, IsError: false, Message: "{}"}, false)
+	err = endpoint.storeResult(&endpoint.state.state, core.SubagentToolResult{RequestID: id, CompletedAtMs: 1, IsError: false, Message: "{}"})
 	if err == nil {
 		// The daemon's receipt, as acknowledgeReplies(.., false) records it.
 		next := endpoint.state.state.clone()

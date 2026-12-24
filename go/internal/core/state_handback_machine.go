@@ -515,7 +515,10 @@ type ReminderDecision interface {
 
 type ReminderDecisionRemind struct{}
 type ReminderDecisionPending struct{}
-type ReminderDecisionHold struct{ RecheckAtMs int64 }
+
+// ReminderDecisionHold keeps the child held until its next observation, or
+// until RecheckAtMs when the wait has an end the worker does not publish.
+type ReminderDecisionHold struct{ RecheckAtMs *int64 }
 type ReminderDecisionFollowUp struct {
 	Kind    HoldFollowUpKind
 	Running []string
@@ -528,8 +531,10 @@ func (ReminderDecisionHold) isReminderDecision()     {}
 func (ReminderDecisionFollowUp) isReminderDecision() {}
 func (ReminderDecisionNotOwed) isReminderDecision()  {}
 
-// ReminderStep is `reminder_step`. turnImminentUntilMs is nil for None.
-func ReminderStep(report ReportState, nowMs int64, turnImminentUntilMs *int64) ReminderDecision {
+// ReminderStep is `reminder_step`. turnImminent is the worker's word that a
+// harness turn of the child's own may be about to open; it publishes the end
+// of that wait, so the hold needs no time of its own.
+func ReminderStep(report ReportState, turnImminent bool) ReminderDecision {
 	switch report := report.(type) {
 	case ReportStatePending:
 		if report.Remind {
@@ -538,11 +543,11 @@ func ReminderStep(report ReportState, nowMs int64, turnImminentUntilMs *int64) R
 		return ReminderDecisionPending{}
 	case ReportStateHeld:
 		if report.FollowUp == nil {
-			return ReminderDecisionHold{RecheckAtMs: report.GiveUpAtMs}
+			return ReminderDecisionHold{RecheckAtMs: &report.GiveUpAtMs}
 		}
 		kind := *report.FollowUp
-		if kind == HoldFollowUpKindProcessesExited && turnImminentUntilMs != nil && nowMs < *turnImminentUntilMs {
-			return ReminderDecisionHold{RecheckAtMs: *turnImminentUntilMs}
+		if kind == HoldFollowUpKindProcessesExited && turnImminent {
+			return ReminderDecisionHold{}
 		}
 		running := []string{}
 		if kind == HoldFollowUpKindGiveUp {
@@ -564,7 +569,7 @@ type ReminderSubmission interface {
 
 type ReminderSubmissionFollowUpSent struct{}
 type ReminderSubmissionRecordReminder struct{}
-type ReminderSubmissionHold struct{ RecheckMs int64 }
+type ReminderSubmissionHold struct{}
 type ReminderSubmissionRetry struct{}
 type ReminderSubmissionRetryFollowUp struct{}
 type ReminderSubmissionRecordFailed struct{}
@@ -576,16 +581,16 @@ func (ReminderSubmissionRetry) isReminderSubmission()          {}
 func (ReminderSubmissionRetryFollowUp) isReminderSubmission()  {}
 func (ReminderSubmissionRecordFailed) isReminderSubmission()   {}
 
-// ReminderSubmissionOf is `reminder_submission`. imminent is nil for None.
-func ReminderSubmissionOf(success, followUp, unconfirmed, refused bool, imminent *int64) ReminderSubmission {
+// ReminderSubmissionOf is `reminder_submission`.
+func ReminderSubmissionOf(success, followUp, unconfirmed, refused, imminent bool) ReminderSubmission {
 	if success {
 		if followUp {
 			return ReminderSubmissionFollowUpSent{}
 		}
 		return ReminderSubmissionRecordReminder{}
 	}
-	if imminent != nil {
-		return ReminderSubmissionHold{RecheckMs: *imminent}
+	if imminent {
+		return ReminderSubmissionHold{}
 	}
 	if unconfirmed {
 		return ReminderSubmissionRetry{}

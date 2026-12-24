@@ -135,7 +135,7 @@ func TestDelegationCompletesWithWebDisabledAndDashboardUnconsumed(t *testing.T) 
 		t.Fatalf("oversized: %+v", oversized)
 	}
 	request.RequestID = "slow-reply-at-handoff"
-	request.Action = core.SubagentToolActionListProfiles{}
+	request.Action = core.SubagentToolActionFetch{SessionID: "missing", Path: "notes.txt"}
 	writeRequest()
 	waitFor(10*time.Second, "second reply reaches slow exchange", func() bool { return count() == 3 })
 	prepared, _, err := store.LoadDelegation(core.LeasedRelaySession, request.RequestID)

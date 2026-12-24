@@ -273,13 +273,12 @@ func (o SessionOffer) Offered() bool { return o == SessionOfferReady }
 
 // RuntimeProjection is the daemon's runtime publication.
 type DashboardIdleSnapshot struct {
-	OwnState            core.DashboardIdleState
-	SubtreeState        core.DashboardIdleState
-	SubtreeAgentBusy    bool
-	OwnAgentBusy        bool
-	Held                bool
-	Blockers            []string
-	TurnImminentUntilMs *int64
+	OwnState         core.DashboardIdleState
+	SubtreeState     core.DashboardIdleState
+	SubtreeAgentBusy bool
+	OwnAgentBusy     bool
+	Held             bool
+	Blockers         []string
 }
 
 type RuntimeProjection struct {

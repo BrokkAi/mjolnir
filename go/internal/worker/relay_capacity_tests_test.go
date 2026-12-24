@@ -55,9 +55,9 @@ func capacityAssess(t *testing.T, relay *DurableRelay, retryable bool) {
 	}
 }
 
-func capacitySubmitDue(t *testing.T, relay *DurableRelay, dueDeadlineMs, nowMs int64) bool {
+func capacitySubmitDue(t *testing.T, relay *DurableRelay, dueDeadlineMs int64) bool {
 	t.Helper()
-	submitted, err := relay.SubmitDueCapacityRetry(dueDeadlineMs, nowMs)
+	submitted, err := relay.SubmitDueCapacityRetry(dueDeadlineMs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestCapacityRetryWaitsForUncertainSteeringResolution(t *testing.T) {
 		t.Fatal("capacity retry armed")
 	}
 	deadline := retry.RetryAtMs
-	if capacitySubmitDue(t, relay, deadline, deadline) {
+	if capacitySubmitDue(t, relay, deadline) {
 		t.Fatal("the retry was submitted over an uncertain steer")
 	}
 	if relay.snapshot.CapacityRetry.Submitted {
@@ -122,27 +122,26 @@ func TestCapacityRetryWaitsForUncertainSteeringResolution(t *testing.T) {
 	}
 }
 
-func TestCapacityRetryUsesWallTimeAfterClockMovesBackwards(t *testing.T) {
+func TestCapacityRetryWaitsOutAnImminentNotificationTurn(t *testing.T) {
 	root := t.TempDir()
 	relay := capacityOpen(t, root)
 	retry := core.NewCapacityRetry(1, 7, 1_000_000)
 	deadline := retry.RetryAtMs
 	relay.snapshot.CapacityRetry = &retry
-	// The monotonic timer fired after the wall clock moved back; a background
-	// task has just settled on the new clock and may open a notification turn.
-	settled := int64(900_000)
+	// A background task has just settled and may open a notification turn.
+	settled := core.EpochMillis()
 	relay.taskSettledAtMs = &settled
-	if capacitySubmitDue(t, relay, deadline, settled+1) {
+	if capacitySubmitDue(t, relay, deadline) {
 		t.Fatal("the retry was submitted while a notification turn was imminent")
 	}
 	if relay.snapshot.CapacityRetry.Submitted {
 		t.Fatal("the retry is marked submitted")
 	}
-	afterWindow := settled + core.ImminentTurnWindowMs + 1
-	if capacitySubmitDue(t, relay, deadline-1, afterWindow) {
+	settled -= core.ImminentTurnWindowMs + 1
+	if capacitySubmitDue(t, relay, deadline-1) {
 		t.Fatal("a timer for another deadline submitted the retry")
 	}
-	if !capacitySubmitDue(t, relay, deadline, afterWindow) {
+	if !capacitySubmitDue(t, relay, deadline) {
 		t.Fatal("the due retry was not submitted")
 	}
 }
@@ -171,13 +170,13 @@ func TestServerRetryRequiresAJevVerdictAndRetriesWithBackoff(t *testing.T) {
 		if delay := retry.RetryAtMs - relay.hotEvents[len(relay.hotEvents)-1].RecordedAtMs; delay != minutes*60_000 {
 			t.Fatalf("retry delay %d ms, want %d minutes", delay, minutes)
 		}
-		if capacitySubmitDue(t, relay, retry.RetryAtMs-1, retry.RetryAtMs-1) {
+		if capacitySubmitDue(t, relay, retry.RetryAtMs-1) {
 			t.Fatal("the retry was submitted early")
 		}
-		if !capacitySubmitDue(t, relay, retry.RetryAtMs, retry.RetryAtMs) {
+		if !capacitySubmitDue(t, relay, retry.RetryAtMs) {
 			t.Fatal("the due retry was not submitted")
 		}
-		if capacitySubmitDue(t, relay, retry.RetryAtMs, retry.RetryAtMs) {
+		if capacitySubmitDue(t, relay, retry.RetryAtMs) {
 			t.Fatal("the retry was submitted twice")
 		}
 		if user := relay.snapshot.Continuation.UserCommandID; user == nil || *user != "original-prompt" {
@@ -321,7 +320,7 @@ func TestRetryDispatchesForEachHarnessAfterJevApproval(t *testing.T) {
 		if !armed {
 			t.Fatalf("%v: no retry armed", configuration.harness)
 		}
-		if !capacitySubmitDue(t, relay, due, due) {
+		if !capacitySubmitDue(t, relay, due) {
 			t.Fatalf("%v: the due retry was not submitted", configuration.harness)
 		}
 		if claimed := journalTestClaim(t, relay); journalTestJSON(t, claimed[0].Command) != journalTestJSON(t, prompt("Continue")) {
@@ -403,10 +402,10 @@ func TestPendingAssessmentAndArmedRetrySurviveWorkerReopen(t *testing.T) {
 	if armed := relay.OperationalState().CapacityRetry; armed == nil || !reflect.DeepEqual(*armed, retry) {
 		t.Fatalf("retry after reopening = %+v, want %+v", armed, retry)
 	}
-	if !capacitySubmitDue(t, relay, retry.RetryAtMs, retry.RetryAtMs) {
+	if !capacitySubmitDue(t, relay, retry.RetryAtMs) {
 		t.Fatal("the due retry was not submitted")
 	}
-	if capacitySubmitDue(t, relay, retry.RetryAtMs, retry.RetryAtMs) {
+	if capacitySubmitDue(t, relay, retry.RetryAtMs) {
 		t.Fatal("the retry was submitted twice")
 	}
 }
@@ -458,10 +457,10 @@ func TestAutonomousProviderFailureArmsOneRetryAndSurvivesRestart(t *testing.T) {
 	if deadline, armed := relay.CapacityRetryDeadline(); !armed || deadline != retry.RetryAtMs {
 		t.Fatalf("deadline after reopening = %d, %v", deadline, armed)
 	}
-	if !capacitySubmitDue(t, relay, retry.RetryAtMs, retry.RetryAtMs) {
+	if !capacitySubmitDue(t, relay, retry.RetryAtMs) {
 		t.Fatal("the due retry was not submitted")
 	}
-	if capacitySubmitDue(t, relay, retry.RetryAtMs, retry.RetryAtMs) {
+	if capacitySubmitDue(t, relay, retry.RetryAtMs) {
 		t.Fatal("the retry was submitted twice")
 	}
 	if claimed := journalTestClaim(t, relay); len(claimed) != 1 {

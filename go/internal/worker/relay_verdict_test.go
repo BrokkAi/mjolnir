@@ -1524,32 +1524,47 @@ func settledTask(id string) AirTaskFixture {
 func TestACompletedTaskKeepsTheSessionBusyUntilItsTurnOpens(t *testing.T) {
 	dir := t.TempDir()
 	relay := settledClaudeRelay(t, dir)
-	verdictSetAirTasks(t, relay, []AirTaskFixture{settledTask("a"), settledTask("b")})
-	if relay.ActivityFacts().TaskSettledAtMs != nil {
+	// Nothing but the settle keeps this session busy.
+	relay.setAcpReady(true)
+	verdictSetAirTasks(t, relay, []AirTaskFixture{settledTask("a")})
+	if relay.ActivityFacts().TurnImminent {
 		t.Fatal("a settle was recorded before any task ended")
 	}
 
 	// The adapter's edge update for a completed task.
 	verdictAirTaskChanged(t, relay, core.AirTaskUpdateFinished{TaskID: "a", Settled: true, Failed: false})
-	facts := relay.ActivityFacts()
-	if facts.TaskSettledAtMs == nil {
-		t.Fatal("settle recorded")
-	}
-	settled := *facts.TaskSettledAtMs
-	if !core.TurnImminent(&facts, settled+1_000) {
+	settled := *relay.taskSettledAtMs
+	if !relay.ActivityFacts().TurnImminent {
 		t.Fatal("a settled task does not predict a turn")
 	}
-	if published := relay.OperationalState().TaskSettledAtMs; published == nil || *published != settled {
-		t.Fatalf("published settle = %v", published)
+	open := relay.OperationalState()
+	if !open.TurnImminent || open.TaskSettledAtMs != nil {
+		t.Fatalf("published imminent = %v, settle = %v", open.TurnImminent, open.TaskSettledAtMs)
 	}
 	if verdictStateOf(relay).IsQuiet() {
 		t.Fatal("a settled task is a turn about to start")
 	}
 
+	// A turn that never opens: the window ends on the worker's clock, and the
+	// state it publishes changes, which is what tells the daemon.
+	if !relay.turnImminent(settled+core.ImminentTurnWindowMs) || relay.turnImminent(settled+core.ImminentTurnWindowMs+1) {
+		t.Fatal("the window does not end where it should")
+	}
+	expired := core.EpochMillis() - core.ImminentTurnWindowMs - 1
+	relay.taskSettledAtMs = &expired
+	over := relay.OperationalState()
+	if over.TurnImminent || !over.IsQuiet() {
+		t.Fatal("the window outlasted its deadline")
+	}
+	if rtMust(core.RelayStateDigest(&open)) == rtMust(core.RelayStateDigest(&over)) {
+		t.Fatal("the end of the window did not change the published state")
+	}
+	relay.taskSettledAtMs = &settled
+
 	// The notification turn opens: the settle has done its job, and the turn
 	// itself is now the reason the session is busy.
 	journalTestRecord(t, relay, core.RelayObservationHarnessTurnStarted{StartedAtMs: settled + 2_000})
-	if relay.ActivityFacts().TaskSettledAtMs != nil {
+	if relay.ActivityFacts().TurnImminent {
 		t.Fatal("the settle survived the turn that answers it")
 	}
 	if relay.ActivityFacts().HarnessTurnStartedAtMs == nil {
@@ -1581,7 +1596,7 @@ func TestAnAutonomousTurnTaskDoesNotSettleOrOfferStop(t *testing.T) {
 	if err := relay.applyClaudeTaskFixture("autonomous-turn-uuid", false, false, true, false); err != nil {
 		t.Fatal(err)
 	}
-	if relay.ActivityFacts().TaskSettledAtMs != nil {
+	if relay.ActivityFacts().TurnImminent {
 		t.Fatal("an autonomous turn's end predicted a notification turn")
 	}
 	if !verdictStateOf(relay).IsQuiet() {
@@ -1629,7 +1644,7 @@ func TestAConfidentUnneededJudgmentReleasesTheLeftoverTasksUntilTheEvidenceMoves
 		state := relay.OperationalState()
 		for _, replacement := range []core.WorkerReplacement{core.WorkerReplacementOther, core.WorkerReplacementAutomaticUpgrade, core.WorkerReplacementIdlePark} {
 			context := core.NewIdleContext(core.HarnessKindClaude, replacement)
-			if verdict := state.IdleFor(&context, core.EpochMillis()); verdict.IsIdle() != wantIdle {
+			if verdict := state.IdleFor(&context); verdict.IsIdle() != wantIdle {
 				t.Errorf("%s replacement %v: %#v", stage, replacement, verdict)
 			}
 		}
@@ -1827,19 +1842,19 @@ func TestStoppedTasksDoNotAnticipateANotificationTurn(t *testing.T) {
 	verdictSetAirTasks(t, relay, []AirTaskFixture{settledTask("a"), settledTask("b")})
 	// A stop the user asked for is answered with a notice, not a turn.
 	verdictAirTaskChanged(t, relay, core.AirTaskUpdateFinished{TaskID: "b", Settled: false, Failed: false})
-	if relay.ActivityFacts().TaskSettledAtMs != nil {
+	if relay.ActivityFacts().TurnImminent {
 		t.Fatal("a stopped task predicted a turn")
 	}
 	if count := len(relay.OperationalState().BackgroundCommands); count != 1 {
 		t.Fatalf("%d background commands", count)
 	}
 	verdictAirTaskChanged(t, relay, core.AirTaskUpdateFinished{TaskID: "a", Settled: true, Failed: false})
-	if relay.ActivityFacts().TaskSettledAtMs == nil {
+	if !relay.ActivityFacts().TurnImminent {
 		t.Fatal("a completed task did not predict a turn")
 	}
 	// A restart forgets it with the rest of the harness's processes.
 	relay.forgetHarnessProcesses()
-	if relay.ActivityFacts().TaskSettledAtMs != nil {
+	if relay.ActivityFacts().TurnImminent {
 		t.Fatal("the settle survived forgetting the harness's processes")
 	}
 }

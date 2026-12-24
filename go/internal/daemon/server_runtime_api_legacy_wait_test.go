@@ -43,9 +43,9 @@ func TestLegacyWorkerWaitRequestsAnswerImmediatelyWithoutMarkingReports(t *testi
 		if payload["status"] != "reports_arrive_as_messages" || !ok || !strings.Contains(next, "end your turn") {
 			t.Fatalf("payload = %v", payload)
 		}
-		_, stored, err := store.LoadDelegation("parent-1", spec.id)
-		if err != nil || stored == nil || len(stored.ReportedFinishes) != 0 {
-			t.Fatalf("stored = %#v, %v", stored, err)
+		prepared, stored, err := store.LoadDelegation("parent-1", spec.id)
+		if err != nil || answer.persisted || prepared != nil || stored != nil {
+			t.Fatalf("a wait has no effect to record, but left %#v, %#v, %v", prepared, stored, err)
 		}
 		child, err := store.LoadSubagent("child-1")
 		if err != nil || child == nil || child.ReportedFinish != nil {

@@ -332,6 +332,28 @@ func (c *RelayClient) Attach(ctx context.Context, afterOrdinal uint64, afterDige
 	return c.decodeAttachment(request, response)
 }
 
+// receivedState is a state the worker sent, with what this connection adds
+// to it.
+func (c *RelayClient) receivedState(state core.RelayOperationalState) core.RelayOperationalState {
+	protocol := c.protocolVersion
+	state.RelayProtocolVersion = &protocol
+	state.TurnImminent = turnImminentOf(&state, core.EpochMillis())
+	return state
+}
+
+// turnImminentOf is the worker's own TurnImminent, or the answer for an older
+// worker that publishes only when the task settled. That time is from the
+// worker's clock and is compared with this host's, so clock skew can end the
+// window early; the comparison goes away with the older worker, which is
+// replaced once it is idle.
+func turnImminentOf(state *core.RelayOperationalState, nowMs int64) bool {
+	if state.TaskSettledAtMs == nil {
+		return state.TurnImminent
+	}
+	age := core.SaturatingSubInt64(nowMs, *state.TaskSettledAtMs)
+	return age >= 0 && age <= core.ImminentTurnWindowMs
+}
+
 func (c *RelayClient) attachRequest(afterOrdinal uint64, afterDigest string) core.RelayRequest {
 	var knownStateDigest *string
 	if c.protocolVersion >= core.RelayStateDigestProtocol && c.knownState != nil {
@@ -358,10 +380,7 @@ func (c *RelayClient) decodeAttachment(request core.RelayRequest, response core.
 	)
 	switch response := response.(type) {
 	case core.RelayResponsePayloadAttached:
-		operational := response.State
-		protocol := c.protocolVersion
-		operational.RelayProtocolVersion = &protocol
-		state = core.NewSharedSnapshot(operational)
+		state = core.NewSharedSnapshot(c.receivedState(response.State))
 		if response.StateDigest != nil {
 			c.knownState = &knownRelayState{Digest: *response.StateDigest, State: state}
 		} else {
@@ -373,6 +392,13 @@ func (c *RelayClient) decodeAttachment(request core.RelayRequest, response core.
 			return client.RelayAttachment{}, errors.New("relay answered with a state this connection does not hold")
 		}
 		state = c.knownState.State
+		// An older worker resends nothing when the window it opened ends.
+		if imminent := turnImminentOf(state.Get(), core.EpochMillis()); imminent != state.Get().TurnImminent {
+			operational := *state.Get()
+			operational.TurnImminent = imminent
+			state = core.NewSharedSnapshot(operational)
+			c.knownState.State = state
+		}
 		events, throughOrdinal, throughDigest = response.Events, response.ThroughOrdinal, response.ThroughDigest
 	default:
 		return client.RelayAttachment{}, errors.New("relay returned an unexpected attach response")
@@ -474,9 +500,7 @@ func (c *RelayClient) Status(ctx context.Context) (core.RelayOperationalState, e
 		return core.RelayOperationalState{}, err
 	}
 	if status, ok := payload.(core.RelayResponsePayloadStatus); ok {
-		state := status.State
-		protocol := c.protocolVersion
-		state.RelayProtocolVersion = &protocol
+		state := c.receivedState(status.State)
 		c.latestOrdinal = state.LatestOrdinal
 		c.latestDigest = state.LatestDigest
 		return state, nil

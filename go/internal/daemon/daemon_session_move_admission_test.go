@@ -645,7 +645,9 @@ func TestAHandoffDoesNotWaitForASlowPathMoveCopy(t *testing.T) {
 
 		// The closing daemon cancels the lifecycles it leaves behind.
 		stopping := time.Now()
-		admissionUnwrap(t, state.cancelAndWaitLifecycles(t.Context()))
+		stopCtx, cancelStop := context.WithTimeout(t.Context(), shutdownForceExitTimeout)
+		admissionUnwrap(t, state.cancelAndWaitLifecycles(stopCtx))
+		cancelStop()
 		if time.Since(stopping) >= admissionBound {
 			t.Fatalf("stopping the lifecycles took %v", time.Since(stopping))
 		}
