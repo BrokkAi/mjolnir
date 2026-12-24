@@ -300,6 +300,39 @@ func loadWorkerRestartWith(conn Queryer, sessionID string) (*WorkerRestartIntent
 	return &intent, nil
 }
 
+// ParkedMoveOwnsBoot reports whether Move recovery owns the session's pending
+// boot: the active Move woke a parked session, and the boot intent holds the
+// settings to return to. Until Move recovery settles that boot, nothing else
+// may retire or replace the intent, start the worker or fail the session;
+// each of those would lose the settings (#2280). An intent whose Move is over
+// has no such owner. Hold the session's worker permit, or read inside the
+// transaction that acts on the answer.
+func ParkedMoveOwnsBoot(sessionID string) (bool, error) {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return false, err
+	}
+	defer connection.Close()
+	return parkedMoveOwnsBootWith(connection, sessionID)
+}
+
+func parkedMoveOwnsBootWith(conn Queryer, sessionID string) (bool, error) {
+	intent, err := loadWorkerRestartWith(conn, sessionID)
+	if err != nil || intent == nil || !intent.HasParkedSource {
+		return false, err
+	}
+	operation, err := loadMoveOperationWith(conn, sessionID)
+	if err != nil || operation == nil {
+		return false, err
+	}
+	var state string
+	found, err := valuesOptional(conn.QueryRow("SELECT state FROM sessions WHERE session_id=?1", sessionID).Scan(&state))
+	if err != nil || !found {
+		return false, err
+	}
+	return operation.StartsParkedSession(storedSessionState(state)), nil
+}
+
 // RecordWorkerRestartBuild binds the installed image to the current intent.
 func RecordWorkerRestartBuild(ctx context.Context, sessionID, operationID, buildID string) error {
 	owner, err := Require(ctx, sessionID)
