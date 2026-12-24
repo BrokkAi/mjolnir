@@ -2985,7 +2985,7 @@ func (c *Controller) failInterruptedLifecycleWith(sessionID string, cause string
 // Returns whether anything changed.
 func (c *Controller) FailUnreadySession(sessionID string, cause string, observedState core.SessionState, observedUpdatedAt string) (bool, error) {
 	if record := c.State.Sessions.GetShared(sessionID); record != nil {
-		cause = launchFailureText(&c.Config, record.LastProfile, cause, "use Restart agent in the existing session")
+		cause = launchFailureText(&c.Config, record.LastProfile, cause, "resume the session in its existing environment")
 	}
 	record, err := store.FailUnreadySession(sessionID, cause, observedState, observedUpdatedAt)
 	if err != nil {

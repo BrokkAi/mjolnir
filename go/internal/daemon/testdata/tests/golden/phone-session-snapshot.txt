@@ -1662,7 +1662,7 @@
       "interrupt_all": false,
       "interrupt_count": 0,
       "stop": "transitioning",
-      "restart": "transitioning",
+      "restart": "hidden",
       "move_session": "transitioning",
       "change_workspace": "no_other_workspace",
       "container_settings": "hidden",
