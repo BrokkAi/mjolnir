@@ -81,7 +81,9 @@ func (r *priorityReuseRig) frame() string {
 	chat.WithTheme(r.theme, func() {
 		chat.WithSymbols(symbols, func() {
 			if !r.conversation {
-				(&ratatuiTestTerminal{width: r.w, height: r.h, buffer: buffer}).drawPriority(d, r.chats)
+				terminal := newRatatuiTestTerminal(r.w, r.h)
+				terminal.drawPriority(d, r.chats)
+				buffer = terminal.buffer
 				return
 			}
 			d.beginSurfaceFrame()
