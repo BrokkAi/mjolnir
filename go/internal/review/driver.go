@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // TurnReviewDriver is one before-push review, from its committed-change
@@ -510,11 +511,11 @@ func (d *TurnReviewDriver) RoleTurnCompleted(commandID, childSessionID, answer s
 	switch verdict := outcome.(type) {
 	case core.ReviewVerdictFindings:
 		outcome = core.ReviewVerdictFindings{
-			Synthesis: label + "\n" + verdict.Synthesis,
+			Synthesis: label.English() + "\n" + verdict.Synthesis,
 			Evidence:  verdict.Evidence,
 		}
 	case core.ReviewVerdictFailed:
-		outcome = core.ReviewVerdictFailed{Reason: label + ": " + verdict.Reason}
+		outcome = roleFailure(label, verdict.Message())
 	default:
 	}
 	d.roles[index].Outcome = outcome
@@ -523,7 +524,7 @@ func (d *TurnReviewDriver) RoleTurnCompleted(commandID, childSessionID, answer s
 
 // RoleFailed records an explicit lifecycle or harness failure of one role.
 // childSessionID is nil when the role has no session.
-func (d *TurnReviewDriver) RoleFailed(role string, childSessionID *string, reason string) []core.ReviewRequest {
+func (d *TurnReviewDriver) RoleFailed(role string, childSessionID *string, reason l10n.Message) []core.ReviewRequest {
 	if _, ok := d.phase.(core.TurnReviewPhaseRunning); !ok {
 		return []core.ReviewRequest{}
 	}
@@ -534,16 +535,22 @@ func (d *TurnReviewDriver) RoleFailed(role string, childSessionID *string, reaso
 		return []core.ReviewRequest{}
 	}
 	label := d.roleLabel(index, childSessionID)
-	d.roles[index].Outcome = core.ReviewVerdictFailed{Reason: label + ": " + reason}
+	d.roles[index].Outcome = roleFailure(label, reason)
 	return d.roleSettled()
 }
 
 // roleLabel names the reviewer at index, with its session when known.
-func (d *TurnReviewDriver) roleLabel(index int, childSessionID *string) string {
+func (d *TurnReviewDriver) roleLabel(index int, childSessionID *string) l10n.Message {
 	if childSessionID != nil {
-		return fmt.Sprintf("Reviewer %d (session %s)", index+1, *childSessionID)
+		return l10n.Msg("Reviewer %d (session %s)", index+1, *childSessionID)
 	}
-	return fmt.Sprintf("Reviewer %d", index+1)
+	return l10n.Msg("Reviewer %d", index+1)
+}
+
+// roleFailure is the outcome of a reviewer that failed for reason. roleSettled
+// reads the label back from the English text, up to the first ": ".
+func roleFailure(label, reason l10n.Message) core.ReviewVerdictFailed {
+	return core.ReviewFailureOf(l10n.Msg("%s: %s", label, reason))
 }
 
 // roleSettled reaches the group's verdict once every slot has an outcome.
@@ -598,11 +605,11 @@ func (d *TurnReviewDriver) roleSettled() []core.ReviewRequest {
 // RequestFailed records that a group-wide request, such as capture, failed
 // before role results can decide the verdict. Role-specific failures use
 // RoleFailed instead.
-func (d *TurnReviewDriver) RequestFailed(message string) []core.ReviewRequest {
+func (d *TurnReviewDriver) RequestFailed(message l10n.Message) []core.ReviewRequest {
 	if d.Finished() {
 		return []core.ReviewRequest{}
 	}
-	return d.reachVerdict(core.ReviewVerdictFailed{Reason: message})
+	return d.reachVerdict(core.ReviewFailureOf(message))
 }
 
 // reachVerdict settles every open slot with verdict, shows it, and reaps

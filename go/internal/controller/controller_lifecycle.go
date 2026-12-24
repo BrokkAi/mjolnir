@@ -1542,6 +1542,9 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 		preflight.Blockers = append(preflight.Blockers, blocker)
 	}
 	preflight.DryRun = workerResult.DryRun
+	severalRepositories := slices.ContainsFunc(preflight.KeepDirs, func(dir core.KeepDir) bool {
+		return dir.Checkout.RepositoryID != preflight.KeepDirs[0].Checkout.RepositoryID
+	})
 	for index := range preflight.KeepDirs {
 		dir := &preflight.KeepDirs[index]
 		id := dir.SessionID
@@ -1558,6 +1561,15 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 			} else {
 				dir.Title = core.ShortID(id)
 			}
+		}
+		if severalRepositories {
+			// An agent can keep files in each repository of its session.
+			var title any = dir.Title
+			if dir.TitleMessage != nil {
+				title = *dir.TitleMessage
+			}
+			msg := l10n.Msg("%s: %s", dir.Checkout.RepositoryID, title)
+			dir.TitleMessage = &msg
 		}
 	}
 	preflight.LocalizeKeepDirs(l10n.For(l10n.English))

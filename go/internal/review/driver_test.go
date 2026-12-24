@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 func driverTestSeed() core.TurnReviewSeed {
@@ -194,7 +195,7 @@ func TestACompletionForAnotherCommandIsIgnored(t *testing.T) {
 
 func TestARequestFailureClosesWithoutAdvancingCoverage(t *testing.T) {
 	driver, _ := running(t)
-	requests := driver.RequestFailed("the reviewer could not start")
+	requests := driver.RequestFailed(l10n.Msg("the reviewer could not start"))
 	assertRequests(t, requests, []core.ReviewRequest{core.ReviewRequestCloseReviewer{Role: "reviewer-1"}})
 	if _, ok := driver.LastVerdict().(core.ReviewVerdictFailed); !ok {
 		t.Fatalf("%#v", driver.LastVerdict())
@@ -251,7 +252,7 @@ func TestOutOfOrderReportsRemainInLaunchOrderAndPartialFindingsKeepCoverageOpen(
 		t.Fatal("one report cannot settle the group")
 	}
 	sessionTwo := "session-two"
-	if len(driver.RoleFailed("reviewer-2", &sessionTwo, "harness exited")) != 0 {
+	if len(driver.RoleFailed("reviewer-2", &sessionTwo, l10n.Msg("harness exited"))) != 0 {
 		t.Fatal("one failure cannot settle the group")
 	}
 	driver = roundTrip(t, driver)
@@ -393,7 +394,7 @@ func TestABriefWriterRunsAloneAndItsBriefReachesEveryReviewerPrompt(t *testing.T
 		t.Fatalf("%#v", driver.AwaitedCommands())
 	}
 	// A reviewer report or failure cannot settle a role before it starts.
-	if len(driver.RoleFailed("reviewer-1", nil, "early")) != 0 {
+	if len(driver.RoleFailed("reviewer-1", nil, l10n.Msg("early"))) != 0 {
 		t.Fatal("a reviewer failed before it started")
 	}
 
@@ -498,7 +499,7 @@ func TestCancellingWhileTheWriterWorksClosesItAndStartsNoReviewer(t *testing.T) 
 
 func TestAGroupWideFailureWhileTheWriterWorksClosesTheWriter(t *testing.T) {
 	driver, _ := writingDriver("brief-group-failure")
-	requests := driver.RequestFailed("the worker is gone")
+	requests := driver.RequestFailed(l10n.Msg("the worker is gone"))
 	if !slices.Contains(requests, core.ReviewRequest(core.ReviewRequestCloseBriefWriter{})) {
 		t.Fatalf("%#v", requests)
 	}

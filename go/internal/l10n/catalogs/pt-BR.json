@@ -224,6 +224,14 @@
     "runtime choice": {
       "Apple container": "Contêiner da Apple"
     },
+    "session end": {
+      "destroyed-with-data-loss": "destruída com perda de dados",
+      "error": "erro",
+      "lost": "perdida",
+      "parked": "em repouso",
+      "removed": "removida",
+      "stopped": "parada"
+    },
     "session filter": {
       "blocked": "bloqueadas",
       "done": "concluídas",
@@ -325,6 +333,14 @@
       "direct pull": "pull direto",
       "direct push": "push direto",
       "same-host pipe": "pipe no mesmo host"
+    },
+    "turn outcome": {
+      "completed, end of turn": "concluído, fim do turno",
+      "completed, waiting for input": "concluído, à espera de resposta",
+      "failed: %s": "falhou: %s",
+      "failed: quota limit reached": "falhou: limite de cota atingido",
+      "failed: unknown failure": "falhou: causa desconhecida",
+      "interrupted": "interrompido"
     },
     "usage filter": {
       "All": "Todos"
@@ -1062,6 +1078,10 @@
     "--workspace NAME (this instance has none yet. Create one with `mj workspaces create NAME`)": "--workspace NAME (esta instância ainda não tem nenhum. Crie um com `mj workspaces create NAME`)",
     "--workspace cannot be combined with --session or --parent": "--workspace não pode ser combinado com --session ou --parent",
     "--zfs-cache is not available for Nitro hosts": "--zfs-cache não está disponível para hosts Nitro",
+    "... and %d more": {
+      "one": "... e mais %d",
+      "other": "... e mais %d"
+    },
     ".mj/keep/: %s, not saved by suspend; copy out anything you need first, for example with `mj fetch`": ".mj/keep/: %s, não é salvo pela suspensão; copie antes o que precisar, por exemplo com `mj fetch`",
     "/%s is not a Mjolnir or agent command; it was not sent": "/%s não é um comando do Mjolnir nem do agente; não foi enviado",
     "/clear requires an idle session with no queued work": "/clear exige uma sessão ociosa sem trabalho na fila",
@@ -1977,6 +1997,7 @@
     "Email:": "E-mail:",
     "Emit a machine-readable array of prerequisite checks": "Emitir um array legível por máquina com as verificações de pré-requisitos",
     "Emit exactly one JSON object containing control credentials": "Emitir exatamente um objeto JSON com as credenciais de controle",
+    "Empty directory": "Diretório vazio",
     "Empty keeps the target's value.": "Se ficar vazio, mantém o valor do destino.",
     "Enable orchestrators (requires Mjolnir delegation)": "Ativar os orquestradores (requer a delegação do Mjolnir)",
     "Enable the profile before signing in.": "Ative o perfil antes de entrar.",
@@ -3352,6 +3373,7 @@
     "Review trigger: %s": "Gatilho da revisão: %s",
     "Review was cancelled when Mjolnir restarted; request review again.": "A revisão foi cancelada quando o Mjolnir reiniciou; solicite a revisão novamente.",
     "Reviewer %d": "Revisor %d",
+    "Reviewer %d (session %s)": "Revisor %d (sessão %s)",
     "Reviewer %d effort": "Esforço do revisor %d",
     "Reviewer %d effort is unavailable.": "O esforço do revisor %d está indisponível.",
     "Reviewer %d model": "Modelo do revisor %d",
@@ -3877,6 +3899,7 @@
     "TLS certificate file": "Arquivo do certificado TLS",
     "TLS private key file": "Arquivo da chave privada TLS",
     "TYPE": "TIPO",
+    "Tab browse · Enter open · ← up": "Tab explorar · Enter abrir · ← subir",
     "Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions": "Tab controles · ↑/↓ escolher · Space alternar · Enter responder · Alt+←/→ perguntas",
     "Tab moves": "Tab mudar de campo",
     "Tab to Ask or Steer · Alt+1-9 choose": "Tab para Perguntar ou Orientar · Alt+1-9 escolher",
@@ -4572,6 +4595,7 @@
     "another operation is already running for this session": "já há outra operação em andamento para esta sessão",
     "answering a decision card": "resposta a um cartão de decisão",
     "applies queued": "aplicar a fila",
+    "approval recording failed: %s": "falha ao registrar a aprovação: %s",
     "archive yielded to daemon handoff": "o arquivamento cedeu lugar à transferência do daemon",
     "archived · %d message": {
       "one": "arquivada · %d mensagem",
@@ -5426,10 +5450,12 @@
     "reverse-i-search [%s]: ": "busca reversa [%s]: ",
     "review %s: %s, finished %s": "revisão %s: %s, término %s",
     "review committed work now, or report how review is configured": "revisar agora o trabalho com commit, ou informar como a revisão está configurada",
+    "review persistence stopped": "o salvamento da revisão parou",
     "review profile %s is unavailable: %v": "o perfil de revisão %s está indisponível: %v",
     "review profile %s model discovery timed out": "a descoberta de modelos do perfil de revisão %s expirou",
     "review runs before push when reviewers are set in Settings › Code Review": "a revisão é executada antes do push quando há revisores definidos em Configurações › Revisão de código",
     "review started on %s": "revisão iniciada em %s",
+    "review state is not loaded": "o estado da revisão não está carregado",
     "review: %s": "revisão: %s",
     "reviewer model discovery timed out for model %s": "a descoberta de modelos do revisor expirou para o modelo %s",
     "reviewer model must not be empty": "o modelo do revisor não deve estar vazio",
@@ -5644,6 +5670,7 @@
     "the argument '%s' cannot be used with:": "o argumento '%s' não pode ser usado com:",
     "the attachment filename must be valid UTF-8": "o nome de arquivo do anexo deve ser UTF-8 válido",
     "the cancel key to cancel %s": "tecla de cancelamento para cancelar: %s",
+    "the change could not be captured: %s": "não foi possível capturar a alteração: %s",
     "the container daemon no longer has a matching daemon-container.json owner record": "o daemon do contêiner não tem mais um registro de proprietário daemon-container.json correspondente",
     "the container upgrade did not finish; its environment and recovery intent were retained": "a atualização do contêiner não terminou; o ambiente e a intenção de recuperação foram mantidos",
     "the controller could not check this checkout": "o controlador não conseguiu verificar esta cópia de trabalho",
@@ -5696,6 +5723,16 @@
     "the provider could not stop this background task": "o provedor não conseguiu parar esta tarefa em segundo plano",
     "the release's update manifest has no checksum for %s": "o manifesto de atualização da versão não tem checksum para %s",
     "the request body is larger than this request accepts (%d bytes)": "o corpo da requisição é maior do que esta requisição aceita (%d bytes)",
+    "the reviewer failed to start: %s": "o revisor não pôde iniciar: %s",
+    "the reviewer finished without calling handback": "o revisor terminou sem chamar handback",
+    "the reviewer reported the review was blocked": "o revisor informou que a revisão estava bloqueada",
+    "the reviewer returned an empty report": "o revisor entregou um relatório vazio",
+    "the reviewer's session ended (%s)": "a sessão do revisor terminou (%s)",
+    "the reviewer's session ended (%s): %s": "a sessão do revisor terminou (%s): %s",
+    "the reviewer's session ended before the review was restored (%s)": "a sessão do revisor terminou antes de a revisão ser restaurada (%s)",
+    "the reviewer's session was destroyed": "a sessão do revisor foi destruída",
+    "the reviewer's startup failed: %s": "falha ao iniciar o revisor: %s",
+    "the reviewer's turn ended (%s) without a handback": "o turno do revisor terminou (%s) sem relatório de devolução",
     "the saved default names an unknown profile \"%s\"; name a profile_id": "o padrão salvo aponta para um perfil desconhecido \"%s\"; informe um profile_id",
     "the saved default names an unknown target \"%s\"; name a target_id": "o padrão salvo aponta para um destino desconhecido \"%s\"; informe um target_id",
     "the server at this URL did not answer with %s; it is not a Mjolnir API": "o servidor nesta URL não respondeu com %s; não é uma API do Mjolnir",
