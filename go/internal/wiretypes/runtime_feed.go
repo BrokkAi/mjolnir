@@ -1554,6 +1554,12 @@ func SessionTailReplyOf(tail *SessionTail) SessionTailReply {
 	return SessionTailReply{Kind: SessionTailReplyTail, Header: &header, Window: tail.Window, Items: items}
 }
 
+// In is the reply with the session's pending questions in l's language.
+func (r SessionTailReply) In(l l10n.Localizer) SessionTailReply {
+	r.Header = r.Header.QuestionsIn(l)
+	return r
+}
+
 func (r SessionTailReply) MarshalJSON() ([]byte, error) {
 	switch r.Kind {
 	case SessionTailReplyTail:
@@ -2290,22 +2296,66 @@ func serializeClientProjection(projection any) ([]byte, error) {
 	return jsonvalue.Marshal(object)
 }
 
-// NoticesIn is the frame with the notices it carries worded in l's language:
-// the daemon serves terminals of several languages from one publication, so
-// each response words them for the client it answers. The frame itself is not
-// changed; a notice made as a plain sentence stays English.
-func (f RuntimeFrame) NoticesIn(l l10n.Localizer) RuntimeFrame {
+// In is the frame with the notices and the pending questions it carries worded
+// in l's language: the daemon serves terminals of several languages from one
+// publication, so each response words them for the client it answers. The frame
+// itself is not changed; what was made as a plain sentence stays English.
+func (f RuntimeFrame) In(l l10n.Localizer) RuntimeFrame {
 	if f.Projection != nil {
 		projection := *f.Projection
-		projection.Metadata.Notices = NoticesIn(projection.Metadata.Notices, l)
+		projection.Metadata = projection.Metadata.in(l)
 		f.Projection = &projection
 	}
-	if f.Changes != nil && f.Changes.Metadata != nil {
+	if f.Changes != nil {
 		changes := *f.Changes
-		metadata := *changes.Metadata
-		metadata.Notices = NoticesIn(metadata.Notices, l)
-		changes.Metadata = &metadata
+		if changes.Metadata != nil {
+			metadata := changes.Metadata.in(l)
+			changes.Metadata = &metadata
+		}
+		changes.Transcripts = transcriptsIn(changes.Transcripts, l)
 		f.Changes = &changes
 	}
 	return f
+}
+
+// in is the metadata with its notices and the reviewers' questions in l's
+// language.
+func (m RuntimeMetadata) in(l l10n.Localizer) RuntimeMetadata {
+	m.Notices = NoticesIn(m.Notices, l)
+	reviews := m.Reviews
+	for i := range reviews {
+		for j := range reviews[i].Questions {
+			question := &reviews[i].Questions[j]
+			if question.Request.Words == nil {
+				continue
+			}
+			if &m.Reviews[0] == &reviews[0] {
+				m.Reviews = slices.Clone(reviews)
+			}
+			if &m.Reviews[i].Questions[0] == &reviews[i].Questions[0] {
+				m.Reviews[i].Questions = slices.Clone(reviews[i].Questions)
+			}
+			m.Reviews[i].Questions[j].Request = question.Request.In(l)
+		}
+	}
+	return m
+}
+
+// transcriptsIn is the changes with the pending questions of their headers in
+// l's language.
+func transcriptsIn(changes []KeyedTranscriptChange, l l10n.Localizer) []KeyedTranscriptChange {
+	var worded []KeyedTranscriptChange
+	for i := range changes {
+		header := changes[i].Change.Items.Header
+		if in := header.QuestionsIn(l); in != header {
+			if worded == nil {
+				worded = slices.Clone(changes)
+			}
+			worded[i].Change.Items.Header = in
+		}
+	}
+	if worded == nil {
+		return changes
+	}
+	return worded
 }

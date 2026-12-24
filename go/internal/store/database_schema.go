@@ -6624,6 +6624,16 @@ PRAGMA user_version=%[1]d;`, mirrorManifestRevision)); err != nil {
 		}
 	}
 
+	// Compatible: a nullable column. An older daemon never reads it, and when
+	// it changes the questions beside it the words stay behind: words count
+	// only while they say the question's text in English. O(1): no existing
+	// row is touched.
+	if version < elicitationWordsRevision {
+		if err := migrateElicitationWords(connection); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err

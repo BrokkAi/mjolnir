@@ -2,6 +2,7 @@ package worker
 
 import (
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -157,6 +158,13 @@ func TestAnOversizedLineIsRecordedInEnglishAlone(t *testing.T) {
 		interrupted.Words != nil || interrupted.Message != oversized.English() {
 		t.Errorf("an oversized interruption was not recorded whole in English alone (%v)", err)
 	}
+	form := core.ElicitationRequest{ID: "form-1", Message: oversized.English(), Fields: []core.ElicitationField{}}
+	clamped, err = core.ClampObservation(core.RelayObservationElicitationRequested{
+		Request: form, Words: &core.ElicitationWords{Message: &oversized},
+	}, core.RelayEventByteBudget)
+	if asked, ok := clamped.(core.RelayObservationElicitationRequested); err != nil || !ok || asked.Words != nil || !reflect.DeepEqual(asked.Request, form) {
+		t.Errorf("an oversized question was not recorded whole in English alone (%v)", err)
+	}
 	var lines []string
 	for _, event := range retainedEvents(relay) {
 		switch line := event.Observation.(type) {
@@ -183,5 +191,44 @@ func TestAnOversizedLineIsRecordedInEnglishAlone(t *testing.T) {
 	}
 	if lines[2] != lines[3] || !strings.Contains(lines[2], "mj truncated") {
 		t.Errorf("a line too long by itself holds %d bytes, want the %d a line without words keeps", len(lines[2]), len(lines[3]))
+	}
+}
+
+// The question about a model that is gone reaches the relay journal with its
+// words and keeps them when the worker restarts, while the question the worker
+// compares with its live one stays as it was asked.
+func TestARecoveryQuestionKeepsItsWordsInTheRelayJournal(t *testing.T) {
+	root := t.TempDir()
+	relay := rtMust(openRelay(t, root, session, "test"))
+	title, message := l10n.Msg("Settings"), l10n.Msg("Review failed: %s", "the reviewer stopped")
+	titleText := title.English()
+	request := core.ElicitationRequest{ID: "form-1", Title: &titleText, Message: message.English(), Fields: []core.ElicitationField{}}
+	event := core.RuntimeEventElicitationRequested{Request: request, Words: &core.ElicitationWords{Title: &title, Message: &message}}
+	if err := recordRuntimeEventLocked(relay, map[string]core.RelayCommand{}, event, nil); err != nil {
+		t.Fatal(err)
+	}
+	if held := relay.snapshot.PendingElicitations["form-1"]; !reflect.DeepEqual(held, &request) {
+		t.Errorf("the worker holds the question %+v, want %+v", held, request)
+	}
+	relay.Shutdown()
+	relay = rtMust(openRelay(t, root, session, "test"))
+
+	french := l10n.For("fr")
+	var asked int
+	for _, event := range retainedEvents(relay) {
+		question, ok := event.Observation.(core.RelayObservationElicitationRequested)
+		if !ok {
+			continue
+		}
+		asked++
+		if !reflect.DeepEqual(question.Request, request) {
+			t.Errorf("the journal's question is %+v, want %+v", question.Request, request)
+		}
+		if words := question.Words; words == nil || words.Title.In(french) != "Paramètres" || words.Message.In(french) != message.In(french) || words.Description != nil {
+			t.Errorf("the journal's question has the words %+v", words)
+		}
+	}
+	if asked != 1 {
+		t.Errorf("the journal holds %d questions, want 1", asked)
 	}
 }
