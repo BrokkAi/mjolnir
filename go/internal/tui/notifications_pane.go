@@ -112,16 +112,9 @@ type NotificationsPane struct {
 // wrappedText is one card text's wrapped rows, grouped by source line, with
 // the source line each group wraps.
 type wrappedText struct {
-	source  wrapSource
 	logical []string
 	parts   []chat.SelectableText
 	rows    int
-}
-
-// wrapSource is what a wrapped text was made from.
-type wrapSource struct {
-	cardSurface
-	prefix, text string
 }
 
 // notificationMessageKey is where a message was read from.
@@ -1094,15 +1087,13 @@ func (d *DashboardState) syncNotificationSelection(entry *NotificationEntry) {
 	d.resetNotificationItem()
 }
 
-// wrapNotificationText wraps source's text to its width, with its prefix
-// before the first line.
-func wrapNotificationText(source wrapSource) wrappedText {
-	wrapped := wrappedText{source: source}
-	width := source.width
-	for i, md := range chat.MarkdownLines(source.text, width, chat.Style{}) {
+// wrapNotificationText wraps text to width, with prefix before the first line.
+func wrapNotificationText(prefix, text string, width int) wrappedText {
+	var wrapped wrappedText
+	for i, md := range chat.MarkdownLines(text, width, chat.Style{}) {
 		line := md.Line
-		if i == 0 && source.prefix != "" {
-			line.Spans = append([]chat.Span{chat.RawSpan(source.prefix)}, line.Spans...)
+		if i == 0 && prefix != "" {
+			line.Spans = append([]chat.Span{chat.RawSpan(prefix)}, line.Spans...)
 		}
 		part := chat.NewSelectableStyledText(line, width, md.ContinuationIndent)
 		wrapped.rows += len(part.Rows())

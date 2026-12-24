@@ -1295,7 +1295,7 @@ func TestDecisionMarkdownAndRecommendationSpacing(t *testing.T) {
 	body := func() []decisionRow {
 		entry := d.decisionEntry(&card)
 		inputs := newStreamContext(d, 80, false).decisionInputs(&entry)
-		return buildDecisionBody(&inputs)
+		return buildDecisionBody(&inputs.cardContent)
 	}
 	rows := body()
 	if rows[1].text != "Keep both." || rows[2].line.String() != "" || rows[3].text != "Recommendation: Choose one." {
@@ -1320,7 +1320,7 @@ func TestDecisionMarkdownAndRecommendationSpacing(t *testing.T) {
 func TestActivityMarkdownSelectionAndChainedMarker(t *testing.T) {
 	const source = "# **Result**\n\nUse `one` long sentence."
 	for _, prefix := range []string{"! ", ""} {
-		wrapped := wrapNotificationText(wrapSource{prefix: prefix, text: source, cardSurface: cardSurface{width: 12}})
+		wrapped := wrapNotificationText(prefix, source, 12)
 		if wrapped.logical[0] != prefix+"# Result" || wrapped.logical[len(wrapped.logical)-1] != "Use one long sentence." {
 			t.Fatalf("logical text for %q = %q", prefix, wrapped.logical)
 		}

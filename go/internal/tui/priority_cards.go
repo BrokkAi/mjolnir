@@ -35,7 +35,16 @@ const (
 // good when the cards above come and go. What changes without moving a row
 // (ages, live state, focus, drafts) is read by a row's paint when it is drawn.
 type cardInputs struct {
-	cardFacts
+	cardContent
+	cardSurroundings
+}
+
+// cardContent is what the long part of a card is laid out from: the Decision
+// Card's body when it has a decision, the question's preview when it has a
+// request, else its message. It is laid out from this alone, so a card whose
+// surroundings change keeps it.
+type cardContent struct {
+	cardContentFacts
 	// These are compared by content. decision and what request points to
 	// are published values: the daemon's updates replace them and nothing
 	// edits them. draft is a copy, because the person edits the form.
@@ -44,9 +53,20 @@ type cardInputs struct {
 	draft    *chat.ElicitationDraft
 }
 
-// cardFacts are the inputs compared with ==, so a new one is always compared.
-type cardFacts struct {
+// cardContentFacts are the content inputs compared with ==, so a new one is
+// always compared.
+type cardContentFacts struct {
 	cardSurface
+	prefix, text string
+	// An interactive Decision Card's client-local state. expanded has one
+	// byte for each context item, '1' when it is open.
+	selected, expanded string
+	blocked            bool
+}
+
+// cardSurroundings are the inputs of everything around the content: the
+// header, status, form, quick reply and buttons. They are compared with ==.
+type cardSurroundings struct {
 	shape cardShape
 	key   priorityCardKey
 	// conversation is the card in its session's pane, outside the stream.
@@ -55,16 +75,13 @@ type cardFacts struct {
 	// preview clips the message to its first rows.
 	preview bool
 
-	prefix, text string
 	actions      core.PriorityActions
 	canReply     bool
 	canOpenInbox bool
 	canDismiss   bool
 
-	// An interactive Decision Card's client-local state. expanded has one
-	// byte for each context item, '1' when it is open.
-	selected, expanded       string
-	blocked, canSend         bool
+	// The buttons of an interactive Decision Card.
+	canSend                  bool
 	askSending, steerSending bool
 	sent                     bool
 
@@ -87,10 +104,10 @@ type cardSurface struct {
 	language l10n.Localizer
 }
 
-func (in *cardInputs) equal(other *cardInputs) bool {
+func (in *cardContent) equal(other *cardContent) bool {
 	sameRequest := in.request == other.request || in.request != nil && other.request != nil && in.request.Equal(other.request)
 	sameDraft := in.draft == other.draft || in.draft != nil && other.draft != nil && in.draft.Equal(other.draft)
-	return in.cardFacts == other.cardFacts && sameRequest && sameDraft && reflect.DeepEqual(in.decision, other.decision)
+	return in.cardContentFacts == other.cardContentFacts && sameRequest && sameDraft && reflect.DeepEqual(in.decision, other.decision)
 }
 
 // cardLayout is one card laid out: its rows, and what they were made from.
@@ -99,9 +116,8 @@ type cardLayout struct {
 	rows   []streamRow
 	// reply is the card's Quick reply row, or -1.
 	reply int
-	// wrapped is the card's message, which it keeps when only what is
-	// around the message changes, as when an Activity card opens.
-	wrapped wrappedText
+	// content is made from inputs.cardContent alone.
+	content *laidContent
 	// block is the rows of the live form, or nil.
 	block *streamBlock
 	// text is the rows a selection copies from, one for each of rows.
@@ -112,17 +128,39 @@ type cardLayout struct {
 	signature uint64
 }
 
+// laidContent is a card's content laid out: its message, or the rows of its
+// question or decision.
+type laidContent struct {
+	message wrappedText
+	rows    []streamRow
+}
+
+func layoutContent(in *cardContent) *laidContent {
+	switch {
+	case in.decision != nil:
+		return &laidContent{rows: decisionContentRows(in)}
+	case in.request != nil:
+		return &laidContent{rows: elicitationContentRows(in)}
+	default:
+		return &laidContent{message: wrapNotificationText(in.prefix, in.text, in.width)}
+	}
+}
+
 // layoutCard is the card laid out from inputs: previous, when that was made
-// from the same inputs, else a new layout.
+// from the same inputs, else a new layout, with previous's content when that
+// was.
 func layoutCard(previous *cardLayout, inputs cardInputs) *cardLayout {
-	if previous != nil && previous.inputs.equal(&inputs) {
+	sameContent := previous != nil && previous.inputs.cardContent.equal(&inputs.cardContent)
+	if sameContent && previous.inputs.cardSurroundings == inputs.cardSurroundings {
 		// The equal inputs may be a newer publication; do not keep the old one.
 		previous.inputs = inputs
 		return previous
 	}
 	l := &cardLayout{inputs: inputs, reply: -1, signature: fnvOffsetBasis64}
-	if previous != nil {
-		l.wrapped = previous.wrapped
+	if sameContent {
+		l.content = previous.content
+	} else {
+		l.content = layoutContent(&inputs.cardContent)
 	}
 	switch inputs.shape {
 	case cardShapeDecision:
@@ -198,9 +236,9 @@ type priorityPreviewKey struct {
 	sessionID, requestID string
 }
 
-// addElicitationPreview adds a snapshot of the question without its controls.
-func (l *cardLayout) addElicitationPreview() {
-	rendered := chat.ElicitationPreview(*l.inputs.request, l.inputs.draft, l.inputs.width)
+// elicitationContentRows is a snapshot of the question without its controls.
+func elicitationContentRows(in *cardContent) []streamRow {
+	rendered := chat.ElicitationPreview(*in.request, in.draft, in.width)
 	var rows []streamRow
 	for _, line := range rendered.Message {
 		rows = append(rows, streamRow{text: line.Text, continuation: line.Continuation, paint: paintLine(line.Paint)})
@@ -235,14 +273,7 @@ func (l *cardLayout) addElicitationPreview() {
 			}
 		}})
 	}
-	if l.inputs.status != "" {
-		// The active card's status replaces the preview's "Click to answer"
-		// hint, the last row.
-		rows = rows[:len(rows)-1]
-	}
-	for _, row := range rows {
-		l.appendRow(row)
-	}
+	return rows
 }
 
 // quickReplyLabel is the label in front of a card's Quick reply input, and the
@@ -268,10 +299,10 @@ func (c *streamContext) inputs(entry *NotificationEntry, grouped, active, chaine
 }
 
 func (c *streamContext) newInputs(shape cardShape, entry *NotificationEntry) cardInputs {
-	return cardInputs{cardFacts: cardFacts{
-		cardSurface: cardSurface{width: c.width, theme: c.theme, ascii: c.ascii, language: c.language},
-		shape:       shape, key: entry.key(), conversation: c.conversation, actions: entry.item.Actions,
-	}}
+	var in cardInputs
+	in.cardSurface = cardSurface{width: c.width, theme: c.theme, ascii: c.ascii, language: c.language}
+	in.cardSurroundings = cardSurroundings{shape: shape, key: entry.key(), conversation: c.conversation, actions: entry.item.Actions}
+	return in
 }
 
 func (c *streamContext) decisionInputs(entry *NotificationEntry) cardInputs {
@@ -309,21 +340,8 @@ func (l *cardLayout) buildDecision() {
 		return SurfaceControlDecision{DecisionID: card.DecisionID, Kind: kind, Conversation: in.conversation}
 	}
 	l.add((*streamContext).drawDecisionHeader)
-	for _, body := range buildDecisionBody(in) {
-		var target *SurfaceControlDecision
-		enabled := false
-		if body.control != nil {
-			enabled = body.control.Kind == decisionControlQA || !in.blocked
-			copied := *body.control
-			copied.Conversation = in.conversation
-			target = &copied
-		}
-		l.appendRow(streamRow{text: body.text, selectable: body.selectable, continuation: body.continuation, paint: func(c *streamContext, _ *NotificationEntry, frame *chat.Frame, row uv.Rectangle) {
-			frame.RenderWidget(chat.NewParagraph(chat.TextFrom(body.line)), row)
-			if target != nil {
-				c.dashboard.surfaceForm.Register(*target, chat.ControlKindButton{}, row, enabled)
-			}
-		}})
+	for _, row := range l.content.rows {
+		l.appendRow(row)
 	}
 	l.add(func(c *streamContext, entry *NotificationEntry, frame *chat.Frame, row uv.Rectangle) {
 		text, style := c.decisionStatusText(entry.decision, c.isActive(entry))
@@ -373,6 +391,24 @@ func (l *cardLayout) buildDecision() {
 		buttons = append(buttons, l.command(CommandIdNotificationSkip, l10n.T("Skip"), true))
 	}
 	l.addButtonRows(buttons)
+}
+
+// decisionContentRows is everything a Decision Card says, with its options and
+// context items as controls.
+func decisionContentRows(in *cardContent) []streamRow {
+	var rows []streamRow
+	for _, body := range buildDecisionBody(in) {
+		enabled := body.control != nil && (body.control.Kind == decisionControlQA || !in.blocked)
+		rows = append(rows, streamRow{text: body.text, selectable: body.selectable, continuation: body.continuation, paint: func(c *streamContext, _ *NotificationEntry, frame *chat.Frame, row uv.Rectangle) {
+			frame.RenderWidget(chat.NewParagraph(chat.TextFrom(body.line)), row)
+			if body.control != nil {
+				target := *body.control
+				target.Conversation = c.conversation
+				c.dashboard.surfaceForm.Register(target, chat.ControlKindButton{}, row, enabled)
+			}
+		}})
+	}
+	return rows
 }
 
 // command is a button that runs a notification command on the card.
@@ -444,7 +480,7 @@ func (l *cardLayout) buildLoadingDecision() {
 		dashboard.surfaceForm.Register(c.cardControl(entry), chat.ControlKindButton{}, row, true)
 		frame.RenderWidget(chat.NewParagraph(chat.TextFrom(chat.TruncateLineToWidth(left, row.Dx()))), row)
 	})
-	l.addWrappedText("", l10n.T("Loading decision…"))
+	l.addStatus(l10n.T("Loading decision…"))
 	var buttons []streamButton
 	if l.inputs.actions.OpenSession {
 		buttons = append(buttons, l.command(CommandIdNotificationOpen, l10n.T("Go to Session"), true))
@@ -599,13 +635,13 @@ func (l *cardLayout) buildNotification() {
 		l.add((*streamContext).drawNotificationHeader)
 	}
 	if in.preview {
-		l.addPreviewText(in.prefix, in.text)
+		l.addMessagePreview()
 		return
 	}
 	if in.formHeight > 0 {
 		l.addFormBlock()
 	} else {
-		l.addWrappedText(in.prefix, in.text)
+		l.addMessage(&l.content.message)
 	}
 	if in.canReply {
 		l.reply = len(l.rows)
@@ -753,14 +789,22 @@ func (l *cardLayout) buildElicitation() {
 		// shows them; the enlarge hint follows the question, as in the
 		// fallback text.
 		if in.status != "" && !in.statusAfter {
-			l.addWrappedText("", in.status)
+			l.addStatus(in.status)
 		}
-		l.addElicitationPreview()
+		rows := l.content.rows
+		if in.status != "" {
+			// The active card's status replaces the preview's "Click to
+			// answer" hint, the last row.
+			rows = rows[:len(rows)-1]
+		}
+		for _, row := range rows {
+			l.appendRow(row)
+		}
 		if in.status != "" && in.statusAfter {
-			l.addWrappedText("", in.status)
+			l.addStatus(in.status)
 		}
 	default:
-		l.addWrappedText("", in.text)
+		l.addMessage(&l.content.message)
 	}
 	l.add(func(c *streamContext, entry *NotificationEntry, frame *chat.Frame, row uv.Rectangle) {
 		// Go to Session leads: the row draws only the buttons that fit, and it
@@ -827,10 +871,10 @@ func drawActivityHeaderBand(frame *chat.Frame, row uv.Rectangle) {
 // shows.
 const previewTextRows = 5
 
-// addPreviewText adds the first rows of a message, marked where it is cut.
-func (l *cardLayout) addPreviewText(prefix, text string) {
+// addMessagePreview adds the first rows of the message, marked where it is cut.
+func (l *cardLayout) addMessagePreview() {
 	width := l.inputs.width
-	wrapped := l.wrap(prefix, text)
+	wrapped := &l.content.message
 	remaining := min(wrapped.rows, previewTextRows)
 	for group, part := range wrapped.parts {
 		if remaining == 0 {
@@ -863,20 +907,13 @@ func (l *cardLayout) addPreviewText(prefix, text string) {
 	}
 }
 
-// wrap is the text wrapped to the card, reused when it is the text wrapped
-// last and wraps the same.
-func (l *cardLayout) wrap(prefix, text string) *wrappedText {
-	in := &l.inputs
-	source := wrapSource{prefix: prefix, text: text, cardSurface: in.cardSurface}
-	if l.wrapped.source != source {
-		l.wrapped = wrapNotificationText(source)
-	}
-	wrapped := l.wrapped
-	return &wrapped
+// addStatus adds a short text that is not the card's content.
+func (l *cardLayout) addStatus(text string) {
+	wrapped := wrapNotificationText("", text, l.inputs.width)
+	l.addMessage(&wrapped)
 }
 
-func (l *cardLayout) addWrappedText(prefix, text string) {
-	wrapped := l.wrap(prefix, text)
+func (l *cardLayout) addMessage(wrapped *wrappedText) {
 	for group, part := range wrapped.parts {
 		for index, line := range part.Rows() {
 			row := streamRow{continuation: index > 0, paint: paintLine(line)}

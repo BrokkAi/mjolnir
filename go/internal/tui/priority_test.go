@@ -4786,7 +4786,10 @@ func TestActivityPreviewSelectionKeepsWrappedRows(t *testing.T) {
 			for range 120 {
 				text.WriteString(characters[rng.Intn(len(characters))])
 			}
-			layout := layoutCard(nil, cardInputs{cardFacts: cardFacts{cardSurface: cardSurface{width: width}, chained: true, preview: true, text: text.String()}})
+			layout := layoutCard(nil, cardInputs{
+				cardContent:      cardContent{cardContentFacts: cardContentFacts{cardSurface: cardSurface{width: width}, text: text.String()}},
+				cardSurroundings: cardSurroundings{chained: true, preview: true},
+			})
 			if len(layout.text.Rows()) != len(layout.rows) {
 				t.Fatalf("width %d, input %q: %d selection rows, %d painted rows", width, text.String(), len(layout.text.Rows()), len(layout.rows))
 			}

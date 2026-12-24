@@ -261,6 +261,7 @@ func priorityReuseScript() []priorityReuseStep {
 			r.d.state.Mut().Sessions.Insert("q2", s)
 		}),
 		step("skip", func(r *priorityReuseRig) { r.d.notifications.skipped = append(r.d.notifications.skipped, "p1") }),
+		step("all cards resolved", func(r *priorityReuseRig) { r.act, r.dec, r.cards = nil, nil, nil; r.publish() }),
 	}
 	var script []priorityReuseStep
 	script = append(script, step("activity", func(r *priorityReuseRig) { r.d.SetPriorityTab(PriorityTabActivity) }))
@@ -375,6 +376,15 @@ func priorityReuseScript() []priorityReuseStep {
 	return script
 }
 
+// priorityContentKept are the steps that change what is around a card's
+// message, question or decision (which card is active, its status, whether it
+// can be answered) and so must not lay that out again.
+var priorityContentKept = []string{
+	"activity/up", "activity/up2", "activity/down", "activity/reply", "activity/actions",
+	"activity/click after insert", "activity/click after remove",
+	"actions", "type", "done", "form error",
+}
+
 // A card laid out for an earlier frame must draw, hit-test and copy as one laid
 // out for this frame does, whatever changed in between, and only the cards
 // a step changed are laid out for it.
@@ -399,11 +409,20 @@ func TestPriorityCardReuseDrawsWhatAFreshLayoutDraws(t *testing.T) {
 		if cards := len(reused.d.priorityDeck()); len(after) != cards {
 			t.Fatalf("%s: %d layouts kept for %d cards", step.name, len(after), cards)
 		}
-		laid := 0
+		laid, contents := 0, 0
 		for key, layout := range after {
 			if before[key] != layout {
 				laid++
 			}
+			if before[key] == nil || before[key].content != layout.content {
+				contents++
+			}
+		}
+		if strings.HasSuffix(step.name, "all cards resolved") && len(after) != 0 {
+			t.Fatalf("%d layouts kept for a resolved deck", len(after))
+		}
+		if slices.Contains(priorityContentKept, step.name) && (laid == 0 || contents != 0) {
+			t.Fatalf("%s laid out %d cards and the content of %d, want only what is around the content", step.name, laid, contents)
 		}
 		if step.laid >= 0 && laid > step.laid {
 			t.Fatalf("%s laid out %d of %d cards, want at most %d", step.name, laid, len(after), step.laid)

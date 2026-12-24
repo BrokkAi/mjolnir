@@ -713,7 +713,7 @@ func decisionTableLines(table core.DecisionEvidenceTable, width int) []chat.Line
 }
 
 // buildDecisionBody lays out everything the card says.
-func buildDecisionBody(in *cardInputs) []decisionRow {
+func buildDecisionBody(in *cardContent) []decisionRow {
 	card, width := in.decision, in.width
 	rows := decisionRows{width: width}
 	bold := chat.Style{}.Add(chat.ModifierBold)
