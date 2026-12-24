@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -165,15 +166,11 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 		log = core.NewCapturedLog()
 		slog.SetDefault(slog.New(log))
 	}
-	// crashes is the crash reports logged since the last captureLog.
-	crashes := func() []string {
-		var lines []string
-		for _, line := range log.At(slog.LevelError) {
-			if strings.Contains(line, "session worker crashed") {
-				lines = append(lines, line)
-			}
-		}
-		return lines
+	// crashes is the crash reports logged since the last captureLog, at any level.
+	crashes := func() []core.CapturedLogEvent {
+		return slices.DeleteFunc(log.Events(), func(event core.CapturedLogEvent) bool {
+			return !strings.Contains(event.Text, "session worker crashed")
+		})
 	}
 	captureLog()
 	target := sessiontypes.RelaySessionTarget{SessionID: core.LeasedRelaySession}
@@ -188,7 +185,7 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 	if err := reportWorkerCrashes(ctx, second, core.LeasedRelaySession); err != nil {
 		t.Fatal(err)
 	}
-	if got := crashes(); len(got) != 1 || !strings.Contains(got[0], `category="signal/SIGQUIT"`) || !strings.Contains(got[0], fmt.Sprintf("session_id=%q", core.LeasedRelaySession)) {
+	if got := crashes(); len(got) != 1 || got[0].Level != slog.LevelError || !strings.Contains(got[0].Text, `category="signal/SIGQUIT"`) || !strings.Contains(got[0].Text, fmt.Sprintf("session_id=%q", core.LeasedRelaySession)) {
 		t.Fatalf("logs: %v", log.Events())
 	}
 
@@ -707,7 +704,7 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 	if got := len(crashes()); got != total {
 		t.Fatalf("logged %d crashes, want %d", got, total)
 	}
-	if got := strings.Count(strings.Join(crashes(), "\n"), `category="signal/SIGQUIT"`); got != total {
+	if got := strings.Count(fmt.Sprint(crashes()), `category="signal/SIGQUIT"`); got != total {
 		t.Fatalf("logged %d signal categories, want %d", got, total)
 	}
 	for i := range total {
