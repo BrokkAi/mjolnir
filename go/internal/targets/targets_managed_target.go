@@ -78,8 +78,7 @@ func PathExistsOnManagedTarget(executor core.CommandExecutor, target core.Manage
 
 // ListPathOnManagedTarget is the names in the directory at path, the path
 // itself when something else is there, such as a file or a link, or nothing when
-// nothing is there. It fails when that cannot be read. A name that holds a
-// newline comes back in parts from an SSH host.
+// nothing is there. It fails when that cannot be read.
 func ListPathOnManagedTarget(executor core.CommandExecutor, target core.ManagedWorktreeTarget, path string, purpose string) ([]string, error) {
 	var names []string
 	if isLocalManagedTarget(target) {
@@ -106,18 +105,28 @@ func ListPathOnManagedTarget(executor core.CommandExecutor, target core.ManagedW
 	if err != nil {
 		return nil, err
 	}
-	for name := range strings.Lines(string(output.Stdout)) {
-		names = append(names, strings.TrimSuffix(name, "\n"))
+	for name := range strings.SplitAfterSeq(string(output.Stdout), "\x00") {
+		if name, ended := strings.CutSuffix(name, "\x00"); ended {
+			names = append(names, name)
+		}
 	}
 	return names, nil
 }
 
+// A name can hold a newline, so each one ends with a NUL. The patterns say
+// nothing about a directory that cannot be read, so ls reports that first.
 const listPathScript = `if [ -L "$1" ]; then
-	printf '%s\n' "$1"
+	printf '%s\0' "$1"
 elif [ -d "$1" ]; then
-	exec ls -A -- "$1"
+	ls -A -- "$1" >/dev/null || exit
+	CDPATH= cd -- "$1" || exit
+	for name in .[!.]* ..?* *; do
+		if [ -e "$name" ] || [ -L "$name" ]; then
+			printf '%s\0' "$name"
+		fi
+	done
 elif [ -e "$1" ]; then
-	printf '%s\n' "$1"
+	printf '%s\0' "$1"
 fi`
 
 // isLocalManagedTarget is the exhaustive target-kind check for operations on

@@ -2662,7 +2662,10 @@ func gitDirsHoldUnsavedCommits(executor core.CommandExecutor, target core.Manage
 	if err != nil {
 		return false, err
 	}
-	if slices.Contains(names, "HEAD") {
+	// What Git looks for in a Git directory. One of these names alone can be a
+	// submodule's.
+	if slices.Contains(names, "HEAD") && slices.Contains(names, "objects") &&
+		(slices.Contains(names, "refs") || slices.Contains(names, "reftable")) {
 		unsaved, err := gitDirHoldsUnsavedCommits(executor, target, path, source)
 		if err != nil || unsaved {
 			return unsaved, err
@@ -2670,9 +2673,8 @@ func gitDirsHoldUnsavedCommits(executor core.CommandExecutor, target core.Manage
 		names = []string{"modules"}
 	}
 	for _, name := range names {
-		if name == path || strings.Contains(name, "/") {
-			// `path` is a file or a link. From an SSH host, a path that holds a
-			// newline comes back in parts.
+		if name == path {
+			// A file or a link, not a directory.
 			continue
 		}
 		sourceBelow := ""
