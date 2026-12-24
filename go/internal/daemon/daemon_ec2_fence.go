@@ -40,7 +40,7 @@ func ec2FenceGroups(identity string) ([]ec2FenceGroup, error) {
 	}
 	groups := make(map[string]*ec2FenceGroup)
 	for session := range state.Sessions.Values() {
-		if !ec2FenceMatches(session, identity) {
+		if session.Target == nil || (session.TargetRuntime != nil && !ec2FenceMatches(session, identity)) {
 			continue
 		}
 		env, err := store.SessionEnvironment(session.ID)
@@ -49,6 +49,13 @@ func ec2FenceGroups(identity string) ([]ec2FenceGroup, error) {
 		}
 		if env != nil && env.Phase == store.EnvironmentPhaseReclaimed {
 			continue
+		}
+		if session.TargetRuntime == nil {
+			legacy := *session
+			legacy.TargetRuntime = borrowedEc2Runtime(session, env)
+			if !ec2FenceMatches(&legacy, identity) {
+				continue
+			}
 		}
 		key := "orphan:" + session.ID
 		if env != nil {
@@ -160,8 +167,9 @@ func (r *RuntimeState) cancelDeadEc2HostLifecycles(ctx context.Context, identity
 					continue
 				}
 				if id != group.owner && current.TargetRuntime == nil {
-					// Legacy borrowers only recorded the runtime on their owner.
-					current = owner.controller().State.Sessions.GetShared(group.owner)
+					legacy := *current
+					legacy.TargetRuntime = borrowedEc2Runtime(current, group.environment)
+					current = &legacy
 				}
 				if current == nil || !ec2FenceMatches(current, identity) {
 					continue
@@ -290,15 +298,6 @@ func (r *RuntimeState) fenceEc2Group(ctx context.Context, row core.Ec2HostReplac
 		if contested {
 			return empty, true, nil
 		}
-		for _, id := range group.ids {
-			attached, err := r.lossAffectedWorkerIsAttached(ctx, id)
-			if err != nil {
-				return empty, false, err
-			}
-			if attached {
-				return empty, true, nil
-			}
-		}
 		gates, release, ok := r.reserveFenceGroup(group.ids)
 		if !ok {
 			if core.UpgradeIsDraining() || r.sessionGate().IsClosed() {
@@ -336,13 +335,6 @@ func (r *RuntimeState) fenceEc2Group(ctx context.Context, row core.Ec2HostReplac
 				guards = append(guards, guard)
 			}
 			for _, id := range group.ids {
-				attached, err := r.lossAffectedWorkerIsAttached(ctx, id)
-				if err != nil {
-					return empty, false, false, err
-				}
-				if attached {
-					return empty, false, true, nil
-				}
 				move, err := store.LoadMoveOperation(id)
 				if err != nil {
 					return empty, false, false, err
@@ -386,7 +378,7 @@ func (r *RuntimeState) fenceEc2Group(ctx context.Context, row core.Ec2HostReplac
 					return empty, false, true, nil
 				}
 				switch session.State {
-				case core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateError, core.SessionStateParked:
+				case core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateError, core.SessionStateParked, core.SessionStateLost:
 				case core.SessionStateStartupCleanup, core.SessionStateProvisioning:
 					if group.environment == nil || group.owner == id {
 						return empty, false, true, nil

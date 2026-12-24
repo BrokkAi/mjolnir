@@ -299,7 +299,24 @@ func (r *RuntimeState) stopIdleSubagent(ctx context.Context, childSessionID stri
 	var result daemonLifecycleResult
 	var err error
 	if housekeeping {
-		result, err = r.runHousekeepingPark(ctx, childSessionID, work)
+		terminated, errCheck := blocking(ctx, func() (bool, error) {
+			session, err := store.ReadDurableSessionRecord(childSessionID)
+			if err != nil {
+				return false, err
+			}
+			return sessionConfirmedTerminatedEc2(session)
+		})
+		if errCheck != nil {
+			return core.ParkOutcomeNotRunning, errCheck
+		}
+		if !terminated {
+			result, err = r.runHousekeepingPark(ctx, childSessionID, work)
+		}
+		var dead *parkDeadEc2Host
+		if terminated || errors.As(err, &dead) {
+			slog.Debug("skipping housekeeping park on terminated EC2 host", "session_id", childSessionID)
+			return core.ParkOutcomeNotRunning, nil
+		}
 	} else {
 		// The startup queue owns this retry and reports it, so the lifecycle
 		// does not report each attempt as a failure of its own.
