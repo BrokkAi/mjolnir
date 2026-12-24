@@ -35,13 +35,25 @@ while [ "$n" -gt 0 ]; do
     set -- "$@" "$a"
     n=$((n - 1))
 done
-[ "$1 $2" = 'exec -i' ] || { echo "unexpected podman $*" >&2; exit 97; }
-shift 3
+[ "$1" = exec ] || { echo "unexpected podman $*" >&2; exit 97; }
+shift
+[ "$1" != -i ] || shift
+shift
 FULL_DISK_CONTAINER=1 exec "$@"
 `
 
-// NewFullDiskHost puts the host's `ssh`, `podman` and `cat` on PATH and
-// records a measurement of healthy file systems. As in a real one, each lists
+// fullDiskPrograms are the host's programs that write its disk, each with how
+// it words a failed write in English and in German, as GNU's do. writes is the
+// shell test of whether a call writes a file; the others only feed pipes.
+var fullDiskPrograms = []struct{ name, writes, english, german string }{
+	{"cat", "[ -f /dev/stdout ]", "write error", "Schreibfehler"},
+	{"head", "[ -f /dev/stdout ]", "error writing 'standard output'", "Fehler beim Schreiben von 'standard output'"},
+	{"cp", ":", "error writing '$last'", "Fehler beim Schreiben von '$last'"},
+	{"tar", ":", "./file: Cannot write", "./file: Funktion write fehlgeschlagen"},
+}
+
+// NewFullDiskHost puts the host's `ssh`, `podman` and fullDiskPrograms on PATH
+// and records a measurement of healthy file systems. As in a real one, each lists
 // the directories measured on it, and none of them contains `/var/lib/hel`.
 func NewFullDiskHost(t testing.TB) *FullDiskHost {
 	t.Helper()
@@ -50,26 +62,28 @@ func NewFullDiskHost(t testing.TB) *FullDiskHost {
 		SSH:  &core.SshTarget{Destination: "user@build", SSHArgs: []string{}},
 		room: filepath.Join(t.TempDir(), "room"),
 	}
-	cat, err := exec.LookPath("cat")
-	if err != nil {
-		t.Fatal(err)
-	}
 	bin := t.TempDir()
 	core.InstallScriptOnlyFake(bin, "ssh", `for last; do :; done
 cd "$HOME" && exec sh -c "$last"
 `)
 	core.InstallScriptOnlyFake(bin, "podman", fullDiskHostPodman)
-	// Only a `cat` into a file writes to the disk; others feed pipes.
-	core.InstallScriptOnlyFake(bin, "cat", `if [ ! -f /dev/stdout ] || [ -e `+core.PosixQuote(host.room)+` ]; then exec `+core.PosixQuote(cat)+` "$@"; fi
+	for _, program := range fullDiskPrograms {
+		path, err := exec.LookPath(program.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		core.InstallScriptOnlyFake(bin, program.name, `if [ -e `+core.PosixQuote(host.room)+` ] || ! `+program.writes+`; then exec `+core.PosixQuote(path)+` "$@"; fi
+for last; do :; done
 if [ "$LC_ALL $FULL_DISK_CONTAINER" = 'C 1' ]; then
     echo 'sh: 1: cannot create /var/lib/hel/file: No space left on device' >&2
 elif [ "$LC_ALL" = C ]; then
-    echo 'cat: write error: No space left on device' >&2
+    echo "`+program.name+`: `+program.english+`: No space left on device" >&2
 else
-    echo 'cat: Schreibfehler: Auf dem Gerät ist kein Speicherplatz mehr verfügbar' >&2
+    echo "`+program.name+`: `+program.german+`: Auf dem Gerät ist kein Speicherplatz mehr verfügbar" >&2
 fi
 exit 1
 `)
+	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("LC_ALL", "POSIX")
 	t.Setenv("HOME", host.Home)

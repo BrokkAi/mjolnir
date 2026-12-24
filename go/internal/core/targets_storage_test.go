@@ -58,6 +58,8 @@ func TestANoSpaceFailureNamesThePathItCouldNotWrite(t *testing.T) {
 		{"scp: write local \"/home/u/my transfers/a.zip\": No space left on device", "/home/u/my transfers/a.zip", true},
 		{"cp: error writing '/home/u/Projects/x/y': No space left on device", "/home/u/Projects/x/y", true},
 		{"Error: write /var/lib/hel/workers/x/hel: no space left on device", "/var/lib/hel/workers/x/hel", true},
+		{"head: error writing 'standard output': No space left on device", "", false},
+		{"head: error writing \"standard output\": No space left on device", "", false},
 		{"Error response from daemon: ENOSPC: no space left on device, write", "", false},
 	}
 	for _, c := range cases {
