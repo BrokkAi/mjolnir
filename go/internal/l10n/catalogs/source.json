@@ -23402,6 +23402,11 @@
         "internal/server/server_api_mailbox.go"
       ]
     },
+    "mise did not answer in time in %s, so Mjolnir did not install the project tools of that checkout. The session continues. To install them, run `mise bootstrap packages apply --yes` and then `mise install` in that checkout.": {
+      "in": [
+        "internal/worker/worker_runtime_project_tools.go"
+      ]
+    },
     "missing Git repo": {
       "in": [
         "internal/cli/import_dashboard.go"

@@ -5045,6 +5045,7 @@
     "message queued for session %s": "mensagem colocada na fila para a sessão %s",
     "message queued for session %s as turn %d": "mensagem colocada na fila para a sessão %s como turno %d",
     "message text must contain 1 to %d bytes": "o texto da mensagem deve conter de 1 a %d bytes",
+    "mise did not answer in time in %s, so Mjolnir did not install the project tools of that checkout. The session continues. To install them, run `mise bootstrap packages apply --yes` and then `mise install` in that checkout.": "O mise não respondeu a tempo em %s, então o Mjolnir não instalou as ferramentas do projeto dessa cópia de trabalho. A sessão continua. Para instalá-las, execute `mise bootstrap packages apply --yes` e depois `mise install` nessa cópia de trabalho.",
     "missing Git repo": "repositório Git ausente",
     "mj %s is a development build. Build it again to update it.": "O mj %s é uma compilação de desenvolvimento. Compile-a novamente para atualizá-la.",
     "mj %s is available; this is %s. Run: %s": "O mj %s está disponível; este é o %s. Execute: %s",
