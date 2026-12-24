@@ -6,11 +6,9 @@
 package cli
 
 import (
-	"io"
+	"context"
 	"log/slog"
 	"time"
-
-	uv "github.com/charmbracelet/ultraviolet"
 )
 
 // terminalKeyboardQuery asks for the Kitty keyboard protocol's flags
@@ -25,10 +23,10 @@ const terminalKeyboardAnswerTimeout = 2 * time.Second
 
 // supportsKeyboardEnhancement is whether the terminal reports its Kitty
 // keyboard flags, which is what lets it report keys unambiguously. A terminal
-// that does not answer, or answers with an error, does not support it. Call
-// in raw mode, before anything else reads the terminal's input.
-func supportsKeyboardEnhancement(console uv.Console) bool {
-	supported, err := askKeyboardEnhancement(console)
+// that does not answer before ctx ends, or answers with an error, does not
+// support it. Call in raw mode, before anything else reads the terminal's input.
+func supportsKeyboardEnhancement(ctx context.Context, terminal *terminalGuard) bool {
+	supported, err := askKeyboardEnhancement(ctx, terminal)
 	if err != nil {
 		slog.Warn("could not ask the terminal about keyboard enhancement", "error", err)
 		return false
@@ -36,15 +34,15 @@ func supportsKeyboardEnhancement(console uv.Console) bool {
 	return supported
 }
 
-func askKeyboardEnhancement(console uv.Console) (bool, error) {
-	input, err := consoleInput(console)
+func askKeyboardEnhancement(ctx context.Context, terminal *terminalGuard) (bool, error) {
+	input, err := consoleInput(terminal.console)
 	if err != nil {
 		return false, err
 	}
-	if _, err := io.WriteString(console.Writer(), terminalKeyboardQuery); err != nil { //l10n:ignore control sequence the terminal answers, not text
+	if err := terminal.write(terminalKeyboardQuery); err != nil {
 		return false, err
 	}
-	replies, err := readTerminalReplies(input, time.Now().Add(terminalKeyboardAnswerTimeout))
+	replies, err := readTerminalReplies(ctx, input, time.Now().Add(terminalKeyboardAnswerTimeout))
 	if err != nil {
 		return false, err
 	}
