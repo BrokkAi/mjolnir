@@ -174,7 +174,7 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 	if hasOwner {
 		owner = &ownerPID
 	}
-	cancellation := newCancellationToken(targets.CoordinatorInstall().Token())
+	cancellation := newCancellationToken(targets.CoordinatorInstall(nil).Token())
 	opening := time.Now()
 	layout := core.CurrentDataLayout()
 	if err := core.CreateOwnerOnlyDirectory(layout.Root()); err != nil {
