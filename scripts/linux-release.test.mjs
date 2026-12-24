@@ -182,9 +182,11 @@ test('installing the release that is installed downloads no archive', t => {
   const f = reinstall(t);
   assert.match(f.again.stdout, /mj v9\.9\.9 is already installed; skipping download/);
   assert.doesNotMatch(readFileSync(join(f.dir, 'downloads'), 'utf8'), /\.tar\.gz$/m);
+  const files = [...f.companions, 'mj'].map(name => sha256(join(f.bin, name)));
+  assert.equal(readFileSync(join(f.cache, 'mj.sha256'), 'utf8'), [f.checksum, ...files, ''].join('\n'));
 });
 
-// Hard-won: #2465: after `mj update` the record of the last install made its release look installed.
+// #2465: after `mj update` the record of the last install made its release look installed.
 test('installing a release again replaces the files of the one mj update installed', t => {
   reinstall(t, f => { for (const name of [...f.companions, 'mj']) script(join(f.bin, name), 'echo "mj 9.9.10"'); });
 });
@@ -204,17 +206,20 @@ test('installing a release again replaces a companion that is not a regular file
 });
 
 test('a file that cannot be hashed does not count as installed', t => {
-  // The record is that of an earlier installer: the archive's checksum alone.
-  reinstall(t, f => {
+  // Without the hashes, the record is that of an earlier installer: the
+  // archive's checksum alone.
+  const f = reinstall(t, f => {
     writeFileSync(join(f.cache, 'mj.sha256'), `${f.checksum}\n`);
-    for (const name of f.companions) rmSync(join(f.bin, name));
-    script(join(f.tools, 'sha256sum'), '[[ "$(readlink /proc/self/fd/0)" == "$MJOLNIR_INSTALL_DIR"/mj ]] && exit 1\nPATH=/usr/bin:/bin exec sha256sum "$@"');
+    script(join(f.tools, 'sha256sum'), '[[ "$(readlink /proc/self/fd/0)" == "$MJOLNIR_INSTALL_DIR"/* ]] && exit 1\nPATH=/usr/bin:/bin exec sha256sum "$@"');
   });
+  assert.match(readFileSync(join(f.dir, 'downloads'), 'utf8'), /\.tar\.gz$/m);
 });
 
 test('an installation in a directory with a backslash in its name is recognized', t => {
   const f = installer(t);
-  const env = { MJOLNIR_INSTALL_DIR: join(f.dir, 'back\\slash') };
+  const bin = join(f.dir, 'back\\slash');
+  // On PATH, so that the installer does not ask on a terminal to add it.
+  const env = { MJOLNIR_INSTALL_DIR: bin, PATH: `${f.tools}:${bin}:${process.env.PATH}` };
   const first = f.run(env);
   assert.equal(first.status, 0, first.stdout + first.stderr);
   assert.match(f.run(env).stdout, /already installed; skipping download/);

@@ -588,7 +588,10 @@ install_from_asset() {
   stage_binary "$src" "$bin_name"
 
   # The record says that the whole archive is installed, so it goes before the
-  # first file is replaced and comes back after the last.
+  # first file is replaced and comes back after the last. It is of the files
+  # unpacked here, not of those in INSTALL_DIR, which another process may have
+  # replaced by then.
+  current="$(install_record "$expected" ${companion_sources[@]+"${companion_sources[@]}"} "$src")"
   rm -f "$record"
   # shellcheck disable=SC2086 # the companions are a list of names
   replace_binaries $companion_name "$bin_name"
@@ -596,9 +599,7 @@ install_from_asset() {
     log "installed ${companion} to ${INSTALL_DIR}/${companion}"
   done
   mkdir -p "$(dirname "$record")"
-  # Of the files unpacked here, not of those in INSTALL_DIR, which another
-  # process may have replaced by now.
-  install_record "$expected" ${companion_sources[@]+"${companion_sources[@]}"} "$src" >"$record"
+  printf '%s\n' "$current" >"$record"
 }
 
 install_mjolnir() {

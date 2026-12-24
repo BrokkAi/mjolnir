@@ -635,7 +635,7 @@ func TestReleaseUpgradeWaitsForInstallationLockBeforeSweepingOrReplacingFiles(t 
 	}
 }
 
-// Hard-won: #2456: a killed update left its unpacked release beside mj for good.
+// #2456: a killed update left its unpacked release beside mj for good.
 func TestReleaseUpgradeRemovesWhatAKilledUpdateUnpacked(t *testing.T) {
 	root, outside := t.TempDir(), t.TempDir()
 	executable := fakeUpdateExecutable(t, filepath.Join(root, "mj"))
