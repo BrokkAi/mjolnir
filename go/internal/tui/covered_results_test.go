@@ -3,6 +3,7 @@ package tui
 import (
 	"errors"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 
@@ -329,5 +330,24 @@ func TestSettingsOnAFailedLaunchKeepsTheDialogBeneath(t *testing.T) {
 	dashboard.HandleKey(key('s'))
 	if !isMode[ModeSetup](dashboard.mode) {
 		t.Errorf("Settings did not open over the dashboard: %T", dashboard.mode)
+	}
+}
+
+// A failure that has just taken the bar keeps it. A result reported meanwhile
+// shows nowhere else when its wizard does not open, so the log has it.
+func TestAResultReportedUnderAFreshFailureIsLogged(t *testing.T) {
+	dashboard := dashboardWithSession(runningSession())
+	dashboard.ShowLaunchFailure("failed", nil)
+	failure, _ := dashboard.Notice()
+	dashboard.SetNotice("Imported codex session native.")
+	if notice, _ := dashboard.Notice(); notice != failure {
+		t.Errorf("the bar shows %q", notice)
+	}
+	var logged []string
+	for _, record := range dashboard.notices.History() {
+		logged = append(logged, record.Text)
+	}
+	if !slices.Equal(logged, []string{"Imported codex session native.", failure}) {
+		t.Errorf("log %q", logged)
 	}
 }

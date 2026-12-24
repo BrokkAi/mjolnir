@@ -1808,18 +1808,25 @@ func (s *NoticeSlot) nextID() NoticeID {
 	return s.lastID
 }
 
-func (s *NoticeSlot) write(notice *Notice) {
-	if notice != nil && (len(s.history) == 0 || s.history[len(s.history)-1].Text != notice.text) {
-		s.history = append(s.history, NoticeRecord{
-			Text:    notice.text,
-			At:      notice.setAt,
-			Failure: notice.protected,
-		})
-		if excess := len(s.history) - NoticeHistory; excess > 0 {
-			s.history = slices.Delete(s.history, 0, excess)
-		}
+// record adds notice to the log, unless it repeats the newest entry.
+func (s *NoticeSlot) record(notice *Notice) {
+	if len(s.history) > 0 && s.history[len(s.history)-1].Text == notice.text {
+		return
 	}
-	if notice == nil {
+	s.history = append(s.history, NoticeRecord{
+		Text:    notice.text,
+		At:      notice.setAt,
+		Failure: notice.protected,
+	})
+	if excess := len(s.history) - NoticeHistory; excess > 0 {
+		s.history = slices.Delete(s.history, 0, excess)
+	}
+}
+
+func (s *NoticeSlot) write(notice *Notice) {
+	if notice != nil {
+		s.record(notice)
+	} else {
 		s.stackedFailures = 0
 	}
 	var currentText, nextText *string
@@ -1884,13 +1891,14 @@ func (n Notices) Now() time.Time {
 // escape sequences or stray carriage returns from background work cannot
 // corrupt the footer row.
 //
-// It returns the new notice's id, or zero when a fresh failure keeps the bar
-// and the notice is dropped.
+// It returns the new notice's id, or zero when a fresh failure keeps the bar.
+// The notice then goes to the log only.
 func (n Notices) Set(notice string) NoticeID {
 	text := core.SanitizeTerminalLine(notice)
 	slot, unlock := n.lock()
 	defer unlock()
 	if slot.notice != nil && slot.notice.protected && n.Now().Sub(slot.notice.setAt) < NoticeMinimumDisplay {
+		slot.record(&Notice{text: text, setAt: n.Now()})
 		return 0
 	}
 	id := slot.nextID()
