@@ -3,6 +3,7 @@
 package controller
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -77,36 +78,43 @@ func TestReleaseUpgradeNeverLeavesACompanionMissing(t *testing.T) {
 	requireFileText(t, target, "old")
 }
 
-// #2516: the next user must be able to open the lock file that an update
-// creates. A lock path that is already there can lead to a private file.
-func TestReleaseUpgradeMakesOnlyALockFileItCreatesReadable(t *testing.T) {
-	defer syscall.Umask(syscall.Umask(0o077))
+// #2516, #2527: the next user must be able to lock the lock file that an update
+// creates, which takes write permission on NFS. The modes are those of
+// install.sh. A lock path that is already there can lead to a private file.
+func TestReleaseUpgradeSharesOnlyALockFileItCreates(t *testing.T) {
+	create := func(string, string) error { return nil }
 	for _, lock := range []struct {
-		name  string
-		place func(private, path string) error
-		mode  os.FileMode
+		name      string
+		place     func(private, path string) error
+		directory os.FileMode
+		mode      os.FileMode
 	}{
-		{"created", func(string, string) error { return nil }, 0o644},
-		{"symbolic link", os.Symlink, 0o600},
-		{"hard link", os.Link, 0o600},
+		{"created", create, 0o755, 0o644},
+		{"created for a group", create, 0o775, 0o664},
+		{"symbolic link", os.Symlink, 0o775, 0o600},
+		{"hard link", os.Link, 0o775, 0o600},
 	} {
-		t.Run(lock.name, func(t *testing.T) {
-			root := t.TempDir()
-			executable, private := filepath.Join(root, "mj"), filepath.Join(root, "private")
-			requireNoError(t, os.WriteFile(executable, []byte("old"), 0o700))
-			requireNoError(t, os.WriteFile(private, []byte("secret"), 0o600))
-			lockPath := filepath.Join(root, updateLockName)
-			requireNoError(t, lock.place(private, lockPath))
-			_, err := installReleaseArchive(t.Context(), executable, "release.tar.gz", releaseTar(t, []releaseEntry{{"mj", []byte("new")}}))
-			requireNoError(t, err)
-			requireFileText(t, executable, "new")
-			for path, want := range map[string]os.FileMode{lockPath: lock.mode, private: 0o600} {
-				info, err := os.Stat(path)
+		for _, umask := range []int{0o002, 0o022, 0o077} {
+			t.Run(fmt.Sprintf("%s, umask %03o", lock.name, umask), func(t *testing.T) {
+				defer syscall.Umask(syscall.Umask(umask))
+				root := t.TempDir()
+				requireNoError(t, os.Chmod(root, lock.directory))
+				executable, private := filepath.Join(root, "mj"), filepath.Join(root, "private")
+				requireNoError(t, os.WriteFile(executable, []byte("old"), 0o700))
+				requireNoError(t, os.WriteFile(private, []byte("secret"), 0o600))
+				lockPath := filepath.Join(root, updateLockName)
+				requireNoError(t, lock.place(private, lockPath))
+				_, err := installReleaseArchive(t.Context(), executable, "release.tar.gz", releaseTar(t, []releaseEntry{{"mj", []byte("new")}}))
 				requireNoError(t, err)
-				if info.Mode().Perm() != want {
-					t.Errorf("%s is %s, want %s", path, info.Mode().Perm(), want)
+				requireFileText(t, executable, "new")
+				for path, want := range map[string]os.FileMode{lockPath: lock.mode, private: 0o600} {
+					info, err := os.Stat(path)
+					requireNoError(t, err)
+					if info.Mode().Perm() != want {
+						t.Errorf("%s is %s, want %s", path, info.Mode().Perm(), want)
+					}
 				}
-			}
-		})
+			})
+		}
 	}
 }
