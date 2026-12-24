@@ -594,9 +594,9 @@
       "one": "%d activée",
       "other": "%d activées"
     },
-    "%d path rule in the Codex profile was left out, because it is written for this machine and does not apply to this session's runtime: %s. %s": {
-      "one": "%d règle de chemin du profil Codex a été omise, car elle est écrite pour cette machine et ne s'applique pas à l'environnement d'exécution de cette session : %s. %s",
-      "other": "%d règles de chemin du profil Codex ont été omises, car elles sont écrites pour cette machine et ne s'appliquent pas à l'environnement d'exécution de cette session : %s. %s"
+    "%d path rule in the %s profile was left out, because it is written for this machine and does not apply to this session's runtime: %s. %s": {
+      "one": "%d règle de chemin du profil %s a été omise, car elle est écrite pour cette machine et ne s'applique pas à l'environnement d'exécution de cette session : %s. %s",
+      "other": "%d règles de chemin du profil %s ont été omises, car elles sont écrites pour cette machine et ne s'appliquent pas à l'environnement d'exécution de cette session : %s. %s"
     },
     "%d queued": {
       "one": "%d en file",
@@ -2212,6 +2212,7 @@
     "INSTANCE": "INSTANCE",
     "Id of the input request to answer, as `mj elicitations` lists it": "ID de la demande de saisie à laquelle répondre, tel que `mj elicitations` la liste",
     "Idle": "Inactive",
+    "If the agent supports extra directories, you can allow writing to one there: add it to the runtime's writable directories in Settings.": "Si l'agent prend en charge des répertoires supplémentaires, vous pouvez y autoriser l'écriture dans l'un d'eux : ajoutez-le aux répertoires accessibles en écriture de l'environnement d'exécution dans les Paramètres.",
     "If the worker never becomes idle, the only way forward is to destroy it: %s": "Si le worker ne devient jamais inactif, la seule issue est de le détruire : %s",
     "Ignore": "Ignorer",
     "Ignore and Suspend omits untracked nested Git repositories from the recovery copy.": "Ignorer et suspendre omet de la copie de récupération les dépôts Git imbriqués non suivis.",
@@ -4119,7 +4120,6 @@
     "Timed out saving %s after %d seconds; the latest choice may not have been saved": "Délai dépassé pour l'enregistrement (%s) après %d secondes ; le dernier choix n'a peut-être pas été enregistré",
     "Title displayed in Mjolnir's dashboard": "Titre affiché dans le tableau de bord de Mjolnir",
     "Title shown in session lists. Defaults to the project and profile": "Titre affiché dans les listes de sessions. Par défaut, le projet et le profil",
-    "To allow writing to a directory there, add it to the runtime's writable directories in Settings.": "Pour y autoriser l'écriture dans un répertoire, ajoutez-le aux répertoires accessibles en écriture de l'environnement d'exécution dans les Paramètres.",
     "To give a container a directory, attach it to the session.": "Pour donner un répertoire à un conteneur, attachez-le à la session.",
     "To keep worker choices, select Mjolnir delegation and omit worker model overrides.": "Pour conserver les modèles des agents de travail, sélectionnez la délégation Mjolnir sans préciser de nouveaux modèles pour ces agents.",
     "To recover it, open Workspaces and choose Drafts.": "Pour la récupérer, ouvrez Espaces de travail et choisissez Brouillons.",

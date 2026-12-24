@@ -348,7 +348,7 @@ func (c *RelayClient) receivedState(state core.RelayOperationalState) core.Relay
 // on this host's clock, which every surface subtracts them from to say how long
 // it has been silent. The silence reads short by at most the time the answer
 // took. An unchanged state is not sent again and keeps these times.
-func activityOnThisClock(state core.RelayOperationalState, clock client.WorkerClock) core.RelayOperationalState {
+func activityOnThisClock(state core.RelayOperationalState, clock core.WorkerClock) core.RelayOperationalState {
 	latest := func(at *int64) *int64 {
 		if at == nil {
 			return nil
@@ -406,7 +406,7 @@ func (c *RelayClient) decodeAttachment(request core.RelayRequest, reply RelayRep
 		events         []core.RelayEvent
 		throughOrdinal uint64
 		throughDigest  string
-		clock          client.WorkerClock
+		clock          core.WorkerClock
 	)
 	switch response := reply.Value.(type) {
 	case core.RelayResponsePayloadAttached:
