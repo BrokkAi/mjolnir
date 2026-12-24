@@ -73,7 +73,9 @@ export function useSessionDiff(sessionId: string, wholeDiffLimit = 0) {
   const patch = useDiffRequest(patchRequest, !indexResult.loading && !indexResult.error);
   return {
     index,
-    metadata: patch.loading || patch.error ? index : patch.diff ?? index,
+    // The base, head and ancestry warning describe the patch on screen, which
+    // a refresh keeps until its replacement arrives.
+    metadata: patch.diff ?? index,
     text: patchRequest ? patch.diff?.diff : index?.diff,
     hasPatchRequest: Boolean(patchRequest),
     loading: indexResult.loading || patch.loading,

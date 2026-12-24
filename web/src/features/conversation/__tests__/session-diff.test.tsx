@@ -32,11 +32,12 @@ it('never requests the previous session’s files or keeps a failed patch after 
 
 it('keeps matching results through a refresh but waits for the new index before requesting paths', async () => {
   let files = ['one', 'two'];
-  let patch = Promise.resolve(jsonResponse({ diff: 'first' }));
+  let head = 'old';
+  let patch = Promise.resolve(jsonResponse({ diff: 'first', head }));
   const { urls } = mockFetch({
     '/api/v1/sessions/a/diff': url => url.includes('path=')
       ? patch
-      : jsonResponse({ tracked_files: files.map(path => ({ path })) }),
+      : jsonResponse({ tracked_files: files.map(path => ({ path })), head }),
   });
   const { result } = renderHook(() => useSessionDiff('a'));
   await waitFor(() => expect(result.current.index).toBeDefined());
@@ -46,18 +47,21 @@ it('keeps matching results through a refresh but waits for the new index before 
   const index = result.current.index;
   let finish!: (response: Response) => void;
   patch = new Promise(resolve => { finish = resolve; });
+  head = 'rebased';
   act(() => result.current.refresh());
   expect(result.current.index).toBe(index);
   expect(result.current.text).toBe('first');
   expect(result.current.loading).toBe(true);
-  await waitFor(() => expect(result.current.index).not.toBe(index));
+  await waitFor(() => expect(result.current.index?.head).toBe('rebased'));
   expect(result.current.text).toBe('first');
+  expect(result.current.metadata?.head).toBe('old');
   expect(result.current.loading).toBe(true);
   finish(jsonResponse({ error: 'read failed' }, { status: 400 }));
   await waitFor(() => expect(result.current.error).toBeTruthy());
   expect(result.current.loading).toBe(false);
+  expect(result.current.metadata?.head).toBe('old');
 
-  patch = Promise.resolve(jsonResponse({ diff: 'second' }));
+  patch = Promise.resolve(jsonResponse({ diff: 'second', head }));
   act(() => result.current.refresh());
   await waitFor(() => expect(result.current.text).toBe('second'));
   expect(result.current.error).toBeUndefined();

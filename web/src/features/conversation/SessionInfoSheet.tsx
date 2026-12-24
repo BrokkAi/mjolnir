@@ -105,7 +105,7 @@ export function SessionInfoBody({ session }: Pick<SessionInfoSheetProps, 'sessio
         )}
         {full?.publication_state && <Row label={t('Publication')}>{full.publication_state}</Row>}
         {full?.managed_checkout_kind && <Row label={t('Checkout')}>{full.managed_checkout_kind}</Row>}
-        <Row label={t('Checkpoint')}>{full?.has_checkpoint ? tc('checkpoint', 'Present') : tc('checkpoint', 'None')}</Row>
+        <Row label={t('Checkpoint')}>{!full ? '—' : full.has_checkpoint ? tc('checkpoint', 'Present') : tc('checkpoint', 'None')}</Row>
         <Row label={t('Created')}>{session.created_at}</Row>
         <Row label={t('Updated')}>{session.updated_at}</Row>
       </dl>
