@@ -1601,25 +1601,16 @@
     },
     "CPU exceeds the %d CPU on this host.": {
       "in": [
-        "web/src/features/move/MoveView.tsx",
-        "web/src/features/new-session/NewSessionView.tsx",
-        "web/src/features/resume/SuspendedSessions.tsx"
+        "web/src/features/containerSize.ts"
       ],
       "other": "CPU exceeds the %d CPUs on this host."
     },
     "CPU must be a whole number of at least %d.": {
       "in": [
-        "web/src/features/move/MoveView.tsx",
-        "web/src/features/new-session/NewSessionView.tsx",
-        "web/src/features/resume/SuspendedSessions.tsx"
+        "web/src/features/containerSize.ts"
       ]
     },
     "CPUs": {
-      "in": [
-        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
-      ]
-    },
-    "CPUs must be a positive whole number.": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
       ]
@@ -3365,11 +3356,11 @@
         "web/src/features/new-session/MountsEditor.tsx"
       ]
     },
-    "Host limit: %d CPU and %s RAM per container.": {
+    "Host limit: %d CPU and %s GiB RAM per container.": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
       ],
-      "other": "Host limit: %d CPUs and %s RAM per container."
+      "other": "Host limit: %d CPUs and %s GiB RAM per container."
     },
     "Host: %s · left: %s.": {
       "in": [
@@ -3976,23 +3967,17 @@
     },
     "Memory exceeds the %s GiB on this host.": {
       "in": [
-        "web/src/features/move/MoveView.tsx",
-        "web/src/features/new-session/NewSessionView.tsx",
-        "web/src/features/resume/SuspendedSessions.tsx"
+        "web/src/features/containerSize.ts"
       ]
     },
     "Memory must be a positive number of GiB.": {
       "in": [
-        "web/src/features/lifecycle/ContainerSettingsDialog.tsx",
-        "web/src/features/move/MoveView.tsx",
-        "web/src/features/new-session/NewSessionView.tsx",
-        "web/src/features/resume/SuspendedSessions.tsx"
+        "web/src/features/containerSize.ts"
       ]
     },
     "Memory must be at least %s GiB.": {
       "in": [
-        "web/src/features/move/MoveView.tsx",
-        "web/src/features/new-session/NewSessionView.tsx"
+        "web/src/features/containerSize.ts"
       ]
     },
     "Message": {
@@ -4045,7 +4030,7 @@
     },
     "Mjolnir cannot compute the RAM left on this host because a live container has no recorded size.": {
       "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
+        "web/src/features/containerSize.ts"
       ]
     },
     "Mjolnir internal work": {
@@ -7068,7 +7053,7 @@
     },
     "This host has %s GiB of RAM left; choose less.": {
       "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
+        "web/src/features/containerSize.ts"
       ]
     },
     "This host sets the Git author per repository directory. Sessions use each repository's configured identity, so a global value saved here is only a fallback.": {
@@ -7079,6 +7064,31 @@
     "This index was written by an older daemon. Run Sync to rebuild it.": {
       "in": [
         "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "This is Mjolnir's default size.": {
+      "in": [
+        "web/src/features/containerSize.ts"
+      ]
+    },
+    "This is the project's default size.": {
+      "in": [
+        "web/src/features/containerSize.ts"
+      ]
+    },
+    "This is the size saved for this host.": {
+      "in": [
+        "web/src/features/containerSize.ts"
+      ]
+    },
+    "This is the target's default size.": {
+      "in": [
+        "web/src/features/containerSize.ts"
+      ]
+    },
+    "This launch would be refused: %s": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "This message is truncated.": {
@@ -7257,17 +7267,6 @@
     "This session no longer exists.": {
       "in": [
         "web/src/stores/useSessionStore.ts"
-      ]
-    },
-    "This target allows at most %d CPU per container.": {
-      "in": [
-        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
-      ],
-      "other": "This target allows at most %d CPUs per container."
-    },
-    "This target allows at most %s RAM per container.": {
-      "in": [
-        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
       ]
     },
     "This target does not use container sizing; the session's allocation is cleared.": {

@@ -1,6 +1,7 @@
 package workerstaging
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -118,4 +119,32 @@ func WithPreparedProject[T any](executor core.CommandExecutor, template core.Tar
 		return zero, err
 	}
 	return validate()
+}
+
+// RunWindowsSessionGit runs Git on an SSH Windows host through the session's
+// own installed worker. Unlike the daemon's pinned helper, that worker is
+// there for as long as the session is, including after a daemon upgrade, and
+// needs no command to find out which build the host takes.
+func RunWindowsSessionGit(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, args []string, purpose string) (core.CommandOutput, error) {
+	ssh := WindowsHost(locator)
+	if ssh == nil {
+		return core.CommandOutput{}, errors.New("Windows host required")
+	}
+	root, err := core.WorkerRoot(locator, sessionID)
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
+	encoded, err := core.EncodeWindowsGitRequest(core.WindowsGitRequest{Args: args})
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
+	command := targets.WindowsWorkerCommand(core.SshTrafficClassControl, ssh, root,
+		[]string{"--hel-run", "windows-git", "--request", encoded}).WithPurpose(purpose)
+	return runWindowsStoreOperation(func() (core.CommandOutput, error) {
+		output, err := executor.Execute(&command)
+		if err == nil && windowsStoreDidNotStart(output) {
+			err = fmt.Errorf("the session's worker did not start on this Windows computer; it may not be installed yet: %s", bytes.TrimSpace(output.Stderr))
+		}
+		return output, err
+	}, func() error { return errors.New("the session's worker did not start") })
 }

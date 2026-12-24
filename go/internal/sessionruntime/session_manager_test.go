@@ -546,6 +546,93 @@ func TestReplayedFailuresAreRecentByThisHostsClock(t *testing.T) {
 	}
 }
 
+// A turn's end is stored as the worker recorded it. After a daemon restart the
+// new connection replays nothing, and its first answer must still place that
+// time on this host's clock.
+func TestAStoredTurnIsPlacedByTheNewConnectionsClock(t *testing.T) {
+	const child = "MJ_TEST_STORED_TURN_CLOCK_CHILD"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestAStoredTurnIsPlacedByTheNewConnectionsClock")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	RegisterLeasedRelaySession()
+	for _, c := range []struct {
+		name       string
+		skew       time.Duration
+		sendsClock bool
+	}{
+		{"same clock", 0, true},
+		{"worker ahead", time.Hour, true},
+		{"worker behind", -time.Hour, true},
+		{"older worker", time.Hour, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			// sync catches a new connection up with an answer made at.
+			sync := func(at int64, finished bool) core.ManagedSessionSnapshot {
+				t.Helper()
+				materialized, window, generation, err := LoadProjection(t.Context(), core.LeasedRelaySession)
+				if err != nil {
+					t.Fatal(err)
+				}
+				acknowledged := time.Now()
+				session := &StandaloneSession{Client: &RelayClient{protocolVersion: core.RelayProtocolVersion}, Materialized: materialized, Window: window,
+					projectionGeneration: generation, Operational: core.NewSharedSnapshot(core.RelayOperationalState{}), lastAckSent: &acknowledged}
+				after := core.RelayCursor{Ordinal: materialized.AppliedEventOrdinal, Digest: materialized.AppliedEventDigest}
+				through := after
+				workerMs := at + c.skew.Milliseconds()
+				answer := core.RelayResponsePayloadAttached{}
+				if finished {
+					command := fmt.Sprintf("turn-%d", after.Ordinal+1)
+					event := core.RelayEvent{Format: core.RelayEventFormatV2, Ordinal: after.Ordinal + 1, CommandID: &command, RecordedAtMs: workerMs,
+						Observation: core.RelayObservationCommandCompleted{CommandID: command, Outcome: core.RelayCommandOutcomePrompt{StopReason: "quota_limit"}}}
+					if event.Digest, err = core.RelayEventDigest(&event); err != nil {
+						t.Fatal(err)
+					}
+					answer.Events = []core.RelayEvent{event}
+					through = core.RelayCursor{Ordinal: event.Ordinal, Digest: event.Digest}
+				}
+				answer.ThroughOrdinal, answer.ThroughDigest = through.Ordinal, through.Digest
+				answer.State = core.RelayOperationalState{LatestOrdinal: through.Ordinal, LatestDigest: through.Digest,
+					AcknowledgedThrough: through.Ordinal, AcknowledgedDigest: through.Digest}
+				if c.sendsClock {
+					answer.WorkerTimeMs = &workerMs
+				}
+				reply := smReply(answer)
+				reply.sentMs, reply.receivedMs = at, at
+				attachment, err := session.Client.decodeAttachment(session.Client.attachRequest(after.Ordinal, after.Digest), reply)
+				if err != nil {
+					t.Fatal(err)
+				}
+				catchUp, err := catchUpFromAttachment(after.Ordinal, after.Digest, attachment)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := session.applyCatchUp(t.Context(), catchUp); err != nil {
+					t.Fatal(err)
+				}
+				return session.Snapshot()
+			}
+			restarted := core.EpochMillis()
+			ended := restarted - (10 * time.Minute).Milliseconds()
+			want := ended
+			if !c.sendsClock {
+				want += c.skew.Milliseconds()
+			}
+			sync(ended, true)
+			snapshot := sync(restarted, false)
+			turn := snapshot.Materialized.LastTurnOutcome
+			if turn == nil || turn.CompletedAtMs != ended+c.skew.Milliseconds() {
+				t.Fatalf("the stored turn is %+v, want the worker's own time", turn)
+			}
+			if at := snapshot.Clock.Earliest(turn.CompletedAtMs); at != want {
+				t.Fatalf("the stored turn was placed %d ms from its end", at-want)
+			}
+		})
+	}
+}
+
 // An older worker publishes no end of the wait. The hold must end for it while
 // its state stays the same, 30 minutes after the turn ended even when some of
 // the processes exited, and were counted again, since then.

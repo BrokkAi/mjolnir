@@ -6603,6 +6603,14 @@ PRAGMA user_version=%[1]d;`, mirrorManifestRevision)); err != nil {
 		}
 	}
 
+	// Compatible: older daemons leave the column NULL, which recovery reads as
+	// a wake that recorded no source, and they ignore a value they find.
+	if version < parkedSourceRevision {
+		if err := migrateParkedSource(connection); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err

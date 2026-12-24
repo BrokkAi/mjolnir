@@ -17,7 +17,7 @@ import { selectDetailLoading, selectDetailError, selectSessionRowOr, useRetained
 import { useUiStore } from '../../stores/useUiStore';
 import { MountsEditor } from '../new-session/MountsEditor';
 import { RawConversionPreview } from './RawConversionPreview';
-import { formatGiB, parseGiB } from '../gib';
+import { containerSizeOf, readSizeEdit, sizeFields } from '../containerSize';
 import { activeLocale, t, tc, tf, tn } from '../../l10n';
 
 export interface SuspendedSessionsProps {
@@ -118,8 +118,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
   const [conversionAcknowledged, setConversionAcknowledged] = useState(false);
   const [overrideSize, setOverrideSize] = useState(false);
   const [overrideMounts, setOverrideMounts] = useState(false);
-  const [cpuText, setCpuText] = useState('');
-  const [memoryText, setMemoryText] = useState('');
+  const [size, setSize] = useState(() => sizeFields(''));
   const [mounts, setMounts] = useState<AdditionalMount[]>([]);
   const [actionError, setActionError] = useState('');
   const [resuming, setResuming] = useState(false);
@@ -170,16 +169,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
         : (meta?.profiles[0]?.id ?? ''),
     );
     setQueue('start');
-    setCpuText(
-      detail.resource_allocation?.kind === 'container'
-        ? String(detail.resource_allocation.cpus)
-        : '',
-    );
-    setMemoryText(
-      detail.resource_allocation?.kind === 'container'
-        ? formatGiB(detail.resource_allocation.memory_bytes)
-        : '',
-    );
+    setSize(sizeFields(detail.target_id, containerSizeOf(detail.resource_allocation)));
     setMounts((detail.additional_mounts ?? []).map(normalizeMountAccess));
     setOverrideSize(false);
     setOverrideMounts(false);
@@ -227,29 +217,13 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
       : 0;
   const incompatible = detail?.incompatible_resume_targets ?? [];
 
-  const allocation = useMemo(() => {
-    if (target?.resource_allocation_kind !== 'container' || !overrideSize) return null;
-    const cpus = Number(cpuText);
-    const memory = parseGiB(memoryText);
-    if (!Number.isInteger(cpus) || cpus < 1 || memory === null) return null;
-    return { kind: 'container' as const, cpus, memory_bytes: memory };
-  }, [target, overrideSize, cpuText, memoryText]);
-
-  const allocationError = useMemo(() => {
-    if (target?.resource_allocation_kind !== 'container' || !overrideSize) return '';
-    const cpus = Number(cpuText);
-    const memory = parseGiB(memoryText);
-    if (!Number.isInteger(cpus) || cpus < 1) return tf('CPU must be a whole number of at least %d.', 1);
-    if (memory === null) return t('Memory must be a positive number of GiB.');
-    const limit = target.container_capacity?.total ?? target.container_host_limits;
-    if (limit && cpus > limit.cpus) {
-      return tn(limit.cpus, 'CPU exceeds the %d CPU on this host.', 'CPU exceeds the %d CPUs on this host.', limit.cpus);
-    }
-    if (limit && memory > limit.memory_bytes) {
-      return tf('Memory exceeds the %s GiB on this host.', formatGiB(limit.memory_bytes));
-    }
-    return '';
-  }, [target, overrideSize, cpuText, memoryText]);
+  const typedSize = useMemo(
+    () => (target?.resource_allocation_kind === 'container' && overrideSize
+      ? readSizeEdit(size, target, 'any')
+      : undefined),
+    [target, overrideSize, size],
+  );
+  const allocationError = typedSize?.error ?? '';
 
   const conversionBlocked = preflight?.kind === 'converting-raw-checkout' && !conversionAcknowledged;
   const canResume = Boolean(
@@ -277,7 +251,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
         profile_id: profileId,
         target_id: targetId,
         queue,
-        ...(overrideSize && allocation ? { resource_allocation: allocation } : {}),
+        ...(typedSize?.size ? { resource_allocation: { kind: 'container' as const, ...typedSize.size } } : {}),
         ...(overrideMounts ? { additional_mounts: mounts.map(serializeAdditionalMount) } : {}),
       });
       page.refresh();
@@ -296,8 +270,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
     profileId,
     targetId,
     queue,
-    overrideSize,
-    allocation,
+    typedSize,
     overrideMounts,
     mounts,
     pushToast,
@@ -554,8 +527,8 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
                             type="number"
                             min={1}
                             step={1}
-                            value={cpuText}
-                            onChange={event => setCpuText(event.target.value)}
+                            value={size.cpu}
+                            onChange={event => setSize({ ...size, cpu: event.target.value })}
                             className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
                           />
                         </label>
@@ -563,10 +536,10 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
                           <span>{t('Memory (GiB)')}</span>
                           <input
                             type="number"
-                            min={1}
+                            min={0}
                             step="any"
-                            value={memoryText}
-                            onChange={event => setMemoryText(event.target.value)}
+                            value={size.memory}
+                            onChange={event => setSize({ ...size, memory: event.target.value })}
                             className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
                           />
                         </label>

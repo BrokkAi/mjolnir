@@ -594,9 +594,9 @@
       "one": "%d ativada",
       "other": "%d ativadas"
     },
-    "%d path rule in the Codex profile was left out, because it is written for this machine and does not apply to this session's runtime: %s. %s": {
-      "one": "%d regra de caminho do perfil do Codex foi omitida, porque foi escrita para esta máquina e não se aplica ao ambiente de execução desta sessão: %s. %s",
-      "other": "%d regras de caminho do perfil do Codex foram omitidas, porque foram escritas para esta máquina e não se aplicam ao ambiente de execução desta sessão: %s. %s"
+    "%d path rule in the %s profile was left out, because it is written for this machine and does not apply to this session's runtime: %s. %s": {
+      "one": "%d regra de caminho do perfil do %s foi omitida, porque foi escrita para esta máquina e não se aplica ao ambiente de execução desta sessão: %s. %s",
+      "other": "%d regras de caminho do perfil do %s foram omitidas, porque foram escritas para esta máquina e não se aplicam ao ambiente de execução desta sessão: %s. %s"
     },
     "%d queued": {
       "one": "%d na fila",
@@ -2212,6 +2212,7 @@
     "INSTANCE": "INSTÂNCIA",
     "Id of the input request to answer, as `mj elicitations` lists it": "ID da solicitação de entrada a responder, como `mj elicitations` a lista",
     "Idle": "Ociosa",
+    "If the agent supports extra directories, you can allow writing to one there: add it to the runtime's writable directories in Settings.": "Se o agente aceitar diretórios adicionais, você pode permitir a escrita em um deles lá: adicione-o aos diretórios com escrita do ambiente de execução em Configurações.",
     "If the worker never becomes idle, the only way forward is to destroy it: %s": "Se o worker nunca ficar ocioso, a única saída é destruí-lo: %s",
     "Ignore": "Ignorar",
     "Ignore and Suspend omits untracked nested Git repositories from the recovery copy.": "Ignorar e suspender omite da cópia de recuperação os repositórios Git aninhados não rastreados.",
@@ -3872,6 +3873,9 @@
     "The AWS credential chain could not be verified.": "Não foi possível verificar a cadeia de credenciais da AWS.",
     "The AWS credential chain is available; model access is checked by the harness.": "A cadeia de credenciais da AWS está disponível; o acesso aos modelos é verificado pelo harness.",
     "The Apple container check exited with status %d: %s": "A verificação do contêiner da Apple terminou com o status %d: %s",
+    "The EC2 host for this session was terminated, and there is no recovery copy to resume from. Start a new session to continue the work.": "O host EC2 desta sessão foi encerrado, e não há nenhuma cópia de recuperação a partir da qual retomá-la. Inicie uma nova sessão para continuar o trabalho.",
+    "The EC2 host for this session was terminated, so its worker cannot start. Resume the session to continue from its latest recovery copy.": "O host EC2 desta sessão foi encerrado, então o worker dela não pode ser iniciado. Retome a sessão para continuar a partir da cópia de recuperação mais recente.",
+    "The EC2 host for this sub-agent was terminated, so its worker cannot start. Close the sub-agent and start a new one if you still need it.": "O host EC2 deste subagente foi encerrado, então o worker dele não pode ser iniciado. Feche o subagente e inicie um novo se ainda precisar dele.",
     "The EC2 host was interrupted.": "O host EC2 foi interrompido.",
     "The EC2 host was interrupted. Automatic resume was skipped because host bind mounts do not carry over to a new EC2 VM. For manual Podman Resume, provide replacement mounts or clear the mounts.": "O host EC2 foi interrompido. A retomada automática foi ignorada porque montagens do host não são transferidas para uma nova VM EC2. Para retomar manualmente no Podman, informe montagens de substituição ou limpe as montagens.",
     "The EC2 instance will be created and checked after you confirm Move.": "A instância EC2 será criada e verificada depois que você confirmar a movimentação.",
@@ -4116,7 +4120,6 @@
     "Timed out saving %s after %d seconds; the latest choice may not have been saved": "Tempo esgotado ao salvar (%s) após %d segundos; a última escolha pode não ter sido salva",
     "Title displayed in Mjolnir's dashboard": "Título exibido no dashboard do Mjolnir",
     "Title shown in session lists. Defaults to the project and profile": "Título exibido nas listas de sessões. O padrão é o projeto e o perfil",
-    "To allow writing to a directory there, add it to the runtime's writable directories in Settings.": "Para permitir a escrita em um diretório lá, adicione-o aos diretórios com escrita do ambiente de execução em Configurações.",
     "To give a container a directory, attach it to the session.": "Para dar um diretório a um contêiner, anexe-o à sessão.",
     "To keep worker choices, select Mjolnir delegation and omit worker model overrides.": "Para manter os modelos dos agentes de trabalho, selecione a delegação do Mjolnir sem especificar novos modelos para esses agentes.",
     "To recover it, open Workspaces and choose Drafts.": "Para recuperá-la, abra Espaços de trabalho e escolha Rascunhos.",
