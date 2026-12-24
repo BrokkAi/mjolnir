@@ -233,7 +233,9 @@ Moving work in and out:
 - `mj fetch` — copy a file, or a directory as a zip, from a session's target
   (its workspace, sub-agent reports, or temporary directory) into
   `$TMPDIR/mjolnir/<session>/`; prints the local path. `--stdout` streams it
-  instead; `--ls` lists the path with sizes and modification times.
+  instead; `--ls` lists the path with sizes and modification times. A path
+  that is not valid UTF-8 is listed with an `encoded_path`; pass that as the
+  path with `--encoded` (`encoded: true` in the tools below).
   Sessions also get the `mj-agents.fetch` tool with `session_id`, `path`, and
   optional `ls`, even with Mjolnir sub-agents disabled. Copies land in the
   calling session's target temporary directory; listings return structured data.

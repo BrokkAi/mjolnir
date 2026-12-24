@@ -4502,15 +4502,10 @@ func fetchArguments(layout *controller.SessionExportLayout, path string, mode ch
 	if err != nil {
 		return nil, err
 	}
-	arguments := []string{
-		"fetch",
-		"--path",
-		targetPath,
-		"--root",
-		root,
-		"--root",
-		layout.ReportRoot,
-		"--temp",
+	arguments := append([]string{"fetch"}, pathArguments(targetPath)...)
+	arguments = append(arguments, "--root", root, "--root", layout.ReportRoot, "--temp")
+	if mode.Keep {
+		arguments = append(arguments, "--keep")
 	}
 	if mode.List {
 		arguments = append(arguments, "--list")
@@ -4535,16 +4530,8 @@ func readLinesArguments(layout *controller.SessionExportLayout, path string, act
 	if err != nil {
 		return nil, err
 	}
-	arguments := []string{
-		"read-lines",
-		"--path",
-		targetPath,
-		"--root",
-		root,
-		"--root",
-		layout.ReportRoot,
-		"--temp",
-	}
+	arguments := append([]string{"read-lines"}, pathArguments(targetPath)...)
+	arguments = append(arguments, "--root", root, "--root", layout.ReportRoot, "--temp")
 	if action.StartLine != nil {
 		arguments = append(arguments, "--start-line", strconv.FormatUint(*action.StartLine, 10))
 	}
@@ -4555,6 +4542,17 @@ func readLinesArguments(layout *controller.SessionExportLayout, path string, act
 		arguments = append(arguments, "--byte-offset", strconv.FormatUint(*action.ByteOffset, 10))
 	}
 	return arguments, nil
+}
+
+// pathArguments names path to the worker. A container engine takes the
+// command as JSON, which would change a path that is not UTF-8. An older
+// worker answers `--encoded` with a usage failure, and the read is repeated
+// through a staged worker.
+func pathArguments(path string) []string {
+	if encoded := core.EncodedPathOf(path); encoded != "" {
+		return []string{"--path", encoded, "--encoded"}
+	}
+	return []string{"--path", path}
 }
 
 // fetchTargetPath resolves a caller path to the export root it resolves

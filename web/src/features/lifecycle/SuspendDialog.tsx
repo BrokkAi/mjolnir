@@ -1,6 +1,6 @@
 import { AlertTriangle, CheckCircle2, ChevronRight, LoaderCircle, RefreshCw } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
-import { listSessionFiles, suspendPreflight } from '../../api/client';
+import { listKeepFiles, suspendPreflight } from '../../api/client';
 import { checkoutLabel } from '../../api/types';
 import type {
   ControllerAction,
@@ -41,7 +41,7 @@ function KeepDirectories({ id, dirs }: { id: string; dirs: SuspendPreflight['kee
       <p className="text-xs text-warn">{t('Suspend deletes the keep directory without saving its contents.')}</p>
       <ul className="mt-1 max-h-[35dvh] overflow-auto rounded-lg border border-line p-1 text-xs text-fg">
         {dirs.map(dir => (
-          <KeepDirectory key={dir.path} id={id} path={dir.path} title={dir.title}
+          <KeepDirectory key={dir.encoded_path ?? dir.path} id={id} path={dir.encoded_path ?? encodeURIComponent(dir.path)} title={dir.title}
             initiallyOpen={dirs.length === 1 || dir.session_id === id} />
         ))}
       </ul>
@@ -70,6 +70,10 @@ function KeepDirectory({ id, path, title, initiallyOpen = false, date }: {
   );
 }
 
+/** Two names that are not UTF-8 can read the same. */
+const entryKey = (entry: ListedEntry) => entry.encoded_path ?? entry.name;
+
+/** `path` is percent-encoded. */
 function KeepListing({ id, path }: { id: string; path: string }) {
   const [entries, setEntries] = useState<ListedEntry[]>([]);
   const [total, setTotal] = useState(0);
@@ -80,14 +84,14 @@ function KeepListing({ id, path }: { id: string; path: string }) {
     if (status !== 'loading') return;
     const controller = new AbortController();
     const { signal } = controller;
-    listSessionFiles(id, path, 'newest', offset, offset === 0 ? 30 : 100, signal)
+    listKeepFiles(id, path, offset, offset === 0 ? 30 : 100, signal)
       .then(page => {
         if (signal.aborted) return;
         // A new file can shift a name onto the next page. Advance by the
         // raw page length, even when that name is already on screen.
         setEntries(previous => {
-          const byName = new Map(previous.map(entry => [entry.name, entry]));
-          for (const entry of page.entries) byName.set(entry.name, entry);
+          const byName = new Map(previous.map(entry => [entryKey(entry), entry]));
+          for (const entry of page.entries) byName.set(entryKey(entry), entry);
           return [...byName.values()];
         });
         setOffset(offset + page.entries.length);
@@ -100,7 +104,7 @@ function KeepListing({ id, path }: { id: string; path: string }) {
     return () => controller.abort();
   }, [id, path, offset, status]);
 
-  const separator = path.startsWith('/') ? '/' : '\\';
+  const separator = /^(\/|%2F)/i.test(path) ? '/' : '\\';
   const remaining = total - offset;
   return (
     <ul className="ml-2 border-l border-line pl-1">
@@ -111,10 +115,11 @@ function KeepListing({ id, path }: { id: string; path: string }) {
           </span>
         );
         return entry.kind === 'directory' ? (
-          <KeepDirectory key={entry.name} id={id} path={path + separator + entry.name}
+          <KeepDirectory key={entryKey(entry)} id={id}
+            path={entry.encoded_path ?? path + encodeURIComponent(separator + entry.name)}
             title={entry.name + '/'} date={date} />
         ) : (
-          <li key={entry.name} className="flex items-center gap-2 py-1 pl-6 pr-1">
+          <li key={entryKey(entry)} className="flex items-center gap-2 py-1 pl-6 pr-1">
             <span className="min-w-0 flex-1 break-all">{entry.name}</span>
             {entry.kind === 'file' && <span className="shrink-0 text-muted">{formatBytes(entry.size)}</span>}
             {date}

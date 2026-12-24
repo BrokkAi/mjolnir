@@ -544,7 +544,7 @@ func TestPagedListingThroughHTTPAndWorker(t *testing.T) {
 	}{
 		{0, []string{"z", "b"}}, {2, []string{"c", "a"}}, {99, []string{}},
 	} {
-		listing, err := api.HTTP.ListSessionFiles(t.Context(), session.ID, checkout, "newest", page.offset, 2)
+		listing, err := api.HTTP.ListSessionFiles(t.Context(), session.ID, checkout, "newest", false, page.offset, 2)
 		requireNoError(t, err)
 		if listing.Total == nil || *listing.Total != 4 || listing.Entries == nil {
 			t.Fatalf("offset %d: %+v", page.offset, listing)

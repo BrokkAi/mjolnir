@@ -139,6 +139,10 @@ func TestFetchLsRendersARealDirectoryListing(t *testing.T) {
 			directory.Entries[index].Modified = stringPointer("2026-10-22T09:00:00Z")
 		}
 	}
+	// Only Linux can hold a name that is not UTF-8.
+	directory.Entries = append(directory.Entries, wiretypes.ListedEntry{
+		Name: "caf\uFFFD", Kind: wiretypes.ListedKindFile, Size: 9, EncodedPath: core.EncodedPathOf("/tmp/a b/caf\xe9"),
+	})
 	file := list(filepath.Join(probes, "probe.log"))
 	output := fmt.Sprintf("=== mj fetch --ls <directory> ===\n%s\n=== mj fetch --ls <file> ===\n%s",
 		strings.Join(listingLines(&directory), "\n"), strings.Join(listingLines(&file), "\n"))

@@ -1037,6 +1037,12 @@ directory lists its entries in name order; a file lists itself. Either way the
 `x-mj-fetched-path` header names where the path resolved on the target,
 form-urlencoded because a path need not be valid header text.
 
+On Linux a file name can hold bytes that are not valid UTF-8. JSON cannot carry
+them, so `name` shows U+FFFD in their place and the entry also has
+`encoded_path`: its whole path, percent-encoded. Use that value as it is in the
+query (`files?path=<encoded_path>`) to read the entry. `path` is taken byte for
+byte, spaces included. Older workers do not send `encoded_path`.
+
 With `list=true`, add `sort=newest` to order by modification time, newest
 first, with ties in name order. Use `offset` to skip entries (default 0) and
 `limit` to return at most that many entries (default all remaining entries).
@@ -1044,6 +1050,9 @@ Both are nonnegative integers. Supplying any of these three parameters adds
 `total` to the JSON response, the entry count before paging. Each request
 reads the directory again, so changes between pages can shift entries.
 Without `list=true`, these parameters return HTTP 400.
+
+Add `keep=true` to read only inside a `.mj/keep` directory. A path anywhere else,
+or one that a symlink replaces from `.mj` down, answers `409`.
 
 A relative path resolves in the directory the session's agent runs in — the
 primary repository's directory, whatever the target kind — so a path the agent

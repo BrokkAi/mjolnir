@@ -1748,7 +1748,7 @@ func spawnKeepListing(c *dashboardContext, request *tui.DashboardActionListKeep)
 	core.Spawn(func() struct{} {
 		ctx := request.Context
 		page, err := actionDaemonRequest(ctx, ConnectOrStart, func(api *client.DaemonClient) (wiretypes.SessionListing, error) {
-			return api.ListSessionFiles(ctx, request.SessionID, request.Path, "newest", request.Offset, request.Limit)
+			return api.ListSessionFiles(ctx, request.SessionID, request.Path, "newest", true, request.Offset, request.Limit)
 		})
 		if ctx.Err() == nil {
 			report("listing keep directory", updates, dashboardIoUpdate(dashboardIoUpdateKeepListing{request, page, err}))

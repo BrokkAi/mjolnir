@@ -545,6 +545,7 @@ type fetchArgs struct {
 	SessionID string `json:"session_id"`
 	Path      string `json:"path"`
 	Ls        bool   `json:"ls" serde:"default"`
+	Encoded   bool   `json:"encoded,omitempty"`
 }
 
 func (a *fetchArgs) UnmarshalJSON(data []byte) error {
@@ -558,6 +559,7 @@ type readRemoteArgs struct {
 	StartLine  *uint64 `json:"start_line,omitempty"`
 	EndLine    *uint64 `json:"end_line,omitempty"`
 	ByteOffset *uint64 `json:"byte_offset,omitempty"`
+	Encoded    bool    `json:"encoded,omitempty"`
 }
 
 func (a *readRemoteArgs) UnmarshalJSON(data []byte) error {
@@ -623,13 +625,13 @@ func callWithBudgetAndOptions(socket string, role core.SubagentMcpRole, params j
 		if err := json.Unmarshal(arguments, &args); err != nil {
 			return nil, false, err
 		}
-		action = core.SubagentToolActionFetch{SessionID: args.SessionID, Path: args.Path, Ls: args.Ls}
+		action = core.SubagentToolActionFetch{SessionID: args.SessionID, Path: args.Path, Ls: args.Ls, Encoded: args.Encoded}
 	case "read_remote":
 		var args readRemoteArgs
 		if err := json.Unmarshal(arguments, &args); err != nil {
 			return nil, false, err
 		}
-		action = core.SubagentToolActionReadRemote{SessionID: args.SessionID, Path: args.Path, StartLine: args.StartLine, EndLine: args.EndLine, ByteOffset: args.ByteOffset}
+		action = core.SubagentToolActionReadRemote{SessionID: args.SessionID, Path: args.Path, StartLine: args.StartLine, EndLine: args.EndLine, ByteOffset: args.ByteOffset, Encoded: args.Encoded}
 	case "spawn_worker":
 		for _, key := range []string{"files", "context"} {
 			if subagentMCPHasMember(arguments, key) {
@@ -1465,11 +1467,16 @@ func readRemoteTool() jsonvalue.Object {
 				"start_line", subagentObject("type", "integer", "minimum", 1, "description", "First line to return, 1-based inclusive. Defaults to 1."),
 				"end_line", subagentObject("type", "integer", "minimum", 1, "description", "Last line to return, 1-based inclusive. Defaults to the end of the file."),
 				"byte_offset", subagentObject("type", "integer", "minimum", 0, "description", "Bytes to skip from the start of start_line, for continuing a truncated read with next_byte_offset. Defaults to 0."),
+				"encoded", encodedPathProperty(),
 			),
 			"required", []any{"session_id", "path"},
 			"additionalProperties", false,
 		),
 	))
+}
+
+func encodedPathProperty() jsonvalue.Object {
+	return subagentObject("type", "boolean", "description", "Set to true when path is an `encoded_path` from a listing, which an entry has when its path is not valid UTF-8.", "default", false)
 }
 
 func fetchTool() jsonvalue.Object {
@@ -1482,6 +1489,7 @@ func fetchTool() jsonvalue.Object {
 				"session_id", subagentObject("type", "string", "description", "Full ID or unique case-insensitive hexadecimal prefix (at least 8 characters) of the source Mjolnir session."),
 				"path", subagentObject("type", "string", "description", "File or directory on the source session's target."),
 				"ls", subagentObject("type", "boolean", "description", "List the path instead of copying its content.", "default", false),
+				"encoded", encodedPathProperty(),
 			),
 			"required", []any{"session_id", "path"},
 			"additionalProperties", false,

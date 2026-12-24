@@ -6,6 +6,7 @@ import (
 	"archive/zip"
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -31,6 +32,9 @@ type FetchMode struct {
 	List          bool
 	Sort          *string
 	Offset, Limit *uint64
+	// Keep refuses a path that is not in a session keep directory or that a
+	// symlink leads out of one.
+	Keep bool
 }
 
 func (m FetchMode) paged() bool {
@@ -114,11 +118,17 @@ type fetchedHeader struct {
 	Kind   FetchedKind `json:"kind"`
 	Path   string      `json:"path"`
 	Length *uint64     `json:"length,omitempty"`
+	// EncodedPath is the exact path when Path cannot hold it.
+	EncodedPath string `json:"encoded_path,omitempty"`
 }
 
 func (h *fetchedHeader) UnmarshalJSON(data []byte) error {
 	type plain fetchedHeader
-	return fetchDecodeRequired(data, (*plain)(h), "kind", "path")
+	err := fetchDecodeRequired(data, (*plain)(h), "kind", "path")
+	if err == nil && h.EncodedPath != "" {
+		h.Path, err = core.DecodePath(h.EncodedPath)
+	}
+	return err
 }
 
 // LocalPath keeps the source's whole path below `<temp>/mjolnir/<session>`
@@ -244,7 +254,7 @@ func FetchedPathStore(kind FetchedKind, source, temp, session string, expected u
 // followed by payload bytes. It returns the bytes written.
 func (p *FetchedPath) WriteTo(writer io.Writer) (int64, error) {
 	length := p.length
-	header, err := fetchMarshal(fetchedHeader{Kind: p.Kind, Path: p.Path, Length: &length})
+	header, err := fetchMarshal(fetchedHeader{Kind: p.Kind, Path: p.Path, Length: &length, EncodedPath: core.EncodedPathOf(p.Path)})
 	if err != nil {
 		return 0, err
 	}
@@ -344,6 +354,26 @@ func (s *stagedFetch) drop() {
 	}
 }
 
+// FetchDigestPrefix starts a name that stands for one the destination of a
+// fetch cannot hold.
+const FetchDigestPrefix = "mj-fetch-"
+
+// FetchComponent is the name a fetched copy gives one component of its
+// source's path. A name that is not UTF-8 is replaced by its digest: macOS
+// refuses such a name, and the JSON that reports where the copy landed could
+// not say it.
+func FetchComponent(name string) string {
+	if utf8.ValidString(name) {
+		return name
+	}
+	return FetchComponentDigest(name)
+}
+
+func FetchComponentDigest(name string) string {
+	digest := sha256.Sum256([]byte(name))
+	return FetchDigestPrefix + hex.EncodeToString(digest[:])
+}
+
 func localFetchPath(kind FetchedKind, source, temp, session string) (string, error) {
 	sessionComponents := archivePathComponents(session)
 	if len(sessionComponents) != 1 || sessionComponents[0].kind != archiveComponentNormal {
@@ -353,7 +383,7 @@ func localFetchPath(kind FetchedKind, source, temp, session string) (string, err
 	named := false
 	for _, component := range archivePathComponents(source) {
 		if component.kind == archiveComponentNormal {
-			local = filepath.Join(local, component.text)
+			local = filepath.Join(local, FetchComponent(component.text))
 			named = true
 		}
 	}
@@ -433,7 +463,43 @@ func resolveFetchPath(path string, roots []string, temp bool) (string, string, e
 	return resolved, strings.ToValidUTF8(resolved, "�"), nil
 }
 
+// refuseOutsideKeep accepts path only inside a `.mj/keep` directory that no
+// symlink replaces, from `.mj` down to path itself. Suspend deletes such a
+// link and not what it leads to, so its contents are not a preview of what
+// is lost.
+func refuseOutsideKeep(path string) error {
+	outside := SessionExportErrorRefused(fmt.Sprintf("%s is not in a .mj/keep directory", strings.ToValidUTF8(path, "�")))
+	// Cleaning would resolve a `..` without following the link before it.
+	if slices.Contains(core.PathComponents(path), "..") {
+		return outside
+	}
+	// A path with a trailing slash names what a link leads to, not the link.
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return SessionExportErrorFailed{fmt.Errorf("resolve %s: %w", path, err)}
+	}
+	for child := ""; ; path = filepath.Dir(path) {
+		name := filepath.Base(path)
+		info, err := os.Lstat(path)
+		if err == nil && checkpointIsSymlink(info) {
+			return SessionExportErrorRefused(fmt.Sprintf("%s is a symbolic link, not a keep directory", strings.ToValidUTF8(path, "�")))
+		}
+		if name == ".mj" && child == "keep" {
+			return nil
+		}
+		if filepath.Dir(path) == path {
+			return outside
+		}
+		child = name
+	}
+}
+
 func fetchSessionPath(path string, roots []string, temp bool, mode FetchMode, payload *os.File) (*FetchedPath, error) {
+	if mode.Keep {
+		if err := refuseOutsideKeep(path); err != nil {
+			return nil, err
+		}
+	}
 	resolved, display, err := resolveFetchPath(path, roots, temp)
 	if err != nil {
 		return nil, err
@@ -468,7 +534,7 @@ func fetchSessionPath(path string, roots []string, temp bool, mode FetchMode, pa
 	default:
 		return nil, SessionExportErrorRefused(fmt.Sprintf("%s is neither a regular file nor a directory", display))
 	}
-	fetched, err := FetchedPathFromFile(kind, display, payload)
+	fetched, err := FetchedPathFromFile(kind, resolved, payload)
 	if err != nil {
 		return nil, SessionExportErrorFailed{err}
 	}
@@ -790,6 +856,7 @@ func listPath(path string, info fs.FileInfo, mode FetchMode, writer io.Writer) e
 		if err != nil {
 			return SessionExportErrorFailed{err}
 		}
+		entry.EncodedPath = core.EncodedPathOf(entryPath)
 		listing.Entries = append(listing.Entries, entry)
 	}
 	encoded, err := fetchMarshal(listing)

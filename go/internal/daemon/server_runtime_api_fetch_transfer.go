@@ -7,7 +7,6 @@ package daemon
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
@@ -100,11 +100,16 @@ func fetchSourceForStore(source string, sourceOS, destinationOS core.SshHostOs) 
 		}
 		return strings.Join(parts, "/"), nil
 	default:
-		return source, nil
+		if utf8.ValidString(source) {
+			return source, nil
+		}
+		parts := strings.Split(source, "/")
+		for index, part := range parts {
+			parts[index] = checkpoint.FetchComponent(part)
+		}
+		return strings.Join(parts, "/"), nil
 	}
 }
-
-const windowsStoreFetchDigestPrefix = "mj-fetch-"
 
 // windowsStoreFetchComponent keeps a component only when it is conservatively
 // safe on Windows and already lowercase; otherwise it replaces it with a
@@ -113,12 +118,11 @@ func windowsStoreFetchComponent(name string) string {
 	if windowsStoreFetchComponentSafe(name) {
 		return name
 	}
-	digest := sha256.Sum256([]byte(name))
-	return windowsStoreFetchDigestPrefix + core.LowerHex(digest[:])
+	return checkpoint.FetchComponentDigest(name)
 }
 
 func windowsStoreFetchComponentSafe(name string) bool {
-	if name == "" || name == "." || name == ".." || len(name) > 251 || strings.HasPrefix(name, windowsStoreFetchDigestPrefix) {
+	if name == "" || name == "." || name == ".." || len(name) > 251 || strings.HasPrefix(name, checkpoint.FetchDigestPrefix) {
 		return false
 	}
 	if name[0] == ' ' || name[len(name)-1] == ' ' || name[len(name)-1] == '.' {
@@ -387,7 +391,8 @@ func tryTransferSameSSHHost(ctx context.Context, parent string, session string, 
 		if sourceSSH == nil || destinationSSH == nil {
 			return async.Result[sameHostTransfer]{}, nil
 		}
-		if !sshTargetsEqual(sourceSSH, destinationSSH) {
+		// The script hands the header's text path to the destination.
+		if !sshTargetsEqual(sourceSSH, destinationSSH) || !utf8.ValidString(path) {
 			return async.Result[sameHostTransfer]{}, nil
 		}
 		fetch, err := fetchArguments(&source, path, checkpoint.FetchMode{})

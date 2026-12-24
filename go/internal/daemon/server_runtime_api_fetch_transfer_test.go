@@ -118,7 +118,7 @@ func TestPosixFetchSourceToWindowsWorkerKeepsWindowsCollisionsApart(t *testing.T
 	}
 	unsafe := []string{"Report.md", `a\b.txt`, "CON", "CON.txt", "con.txt", "NUL.tar.gz", "file.", "file ", "é.txt", "mj-fetch-" + strings.Repeat("a", 64)}
 	for _, name := range unsafe {
-		if mapped := windowsStoreFetchComponent(name); mapped == name || !strings.HasPrefix(mapped, windowsStoreFetchDigestPrefix) {
+		if mapped := windowsStoreFetchComponent(name); mapped == name || !strings.HasPrefix(mapped, checkpoint.FetchDigestPrefix) {
 			t.Fatalf("unsafe Windows component %q mapped to %q", name, mapped)
 		}
 	}

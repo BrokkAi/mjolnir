@@ -3060,6 +3060,24 @@ func TestSuspendKeepRepeatedNameAcrossPages(t *testing.T) {
 	d.CancelModal()
 }
 
+func TestSuspendKeepOpensNamesThatAreNotUTF8(t *testing.T) {
+	d, first := suspendWithKeep(t)
+	total := uint64(2)
+	entry := func(encoded string) wiretypes.ListedEntry {
+		return wiretypes.ListedEntry{Name: "bad\uFFFD", EncodedPath: first.Path + "/bad" + encoded, Kind: wiretypes.ListedKindDirectory}
+	}
+	d.ApplyKeepListing(first, wiretypes.SessionListing{Entries: []wiretypes.ListedEntry{entry("%FE"), entry("%FF")}, Total: &total}, nil)
+	if lines := strings.Join(drawn(d, 80, 24), "\n"); strings.Count(lines, "bad\uFFFD/") != 2 {
+		t.Fatal(lines)
+	}
+	d.HandleKey(key(tea.KeyTab))
+	d.HandleKey(key(tea.KeyEnd))
+	if opened := d.HandleKey(key(tea.KeyEnter)).(*DashboardActionListKeep); opened.Path != first.Path+"/bad\xff" {
+		t.Fatalf("%q", opened.Path)
+	}
+	d.CancelModal()
+}
+
 func TestSuspendKeepFailureAllowsRetryAndSuspend(t *testing.T) {
 	d, first := suspendWithKeep(t)
 	failure := errors.New("listing failed")

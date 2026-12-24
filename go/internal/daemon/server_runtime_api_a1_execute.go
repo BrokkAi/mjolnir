@@ -182,6 +182,19 @@ func resolveFetchTarget(ctx context.Context, requestedID string) (string, error)
 	})
 }
 
+// agentPath is the path a tool call names. JSON cannot carry one that is not
+// UTF-8 as text, so the agent gives the encoded path that a listing shows.
+func agentPath(path string, encoded bool) (string, error) {
+	if !encoded {
+		return path, nil
+	}
+	decoded, err := core.DecodePath(path)
+	if err != nil {
+		return "", fmt.Errorf("path is not a percent-encoded path: %w", err)
+	}
+	return decoded, nil
+}
+
 // The `Fetch` arm: read a file of another session and store it on the
 // requester's target.
 func (a *ApiBackend) executeFetch(ctx context.Context, parentSessionID string, action *core.SubagentToolActionFetch) (any, error) {
@@ -192,6 +205,10 @@ func (a *ApiBackend) executeFetch(ctx context.Context, parentSessionID string, a
 	if action.Path == "" {
 		return nil, errors.New("path must name a file or directory on the session's target")
 	}
+	path, err := agentPath(action.Path, action.Encoded)
+	if err != nil {
+		return nil, err
+	}
 	mode := checkpoint.FetchMode{List: action.Ls}
 	if !action.Ls {
 		// Both sessions on one remote host: the payload stays there.
@@ -201,7 +218,7 @@ func (a *ApiBackend) executeFetch(ctx context.Context, parentSessionID string, a
 		if err := a.requireLiveTarget(parentSessionID); err != nil {
 			return nil, exportFailure(err)
 		}
-		output, found, err := a.exports.TryFetchSameHost(ctx, parentSessionID, targetID, action.Path)
+		output, found, err := a.exports.TryFetchSameHost(ctx, parentSessionID, targetID, path)
 		if err != nil {
 			return nil, exportFailure(err)
 		}
@@ -209,7 +226,7 @@ func (a *ApiBackend) executeFetch(ctx context.Context, parentSessionID string, a
 			return decodeSavedFetch(output)
 		}
 	}
-	fetched, err := a.ReadFile(ctx, targetID, action.Path, mode)
+	fetched, err := a.ReadFile(ctx, targetID, path, mode)
 	if err != nil {
 		return nil, exportFailure(err)
 	}
@@ -252,6 +269,10 @@ func (a *ApiBackend) executeReadRemote(ctx context.Context, action *core.Subagen
 	if action.Path == "" {
 		return nil, errors.New("path must name a file on the session's target")
 	}
+	path, err := agentPath(action.Path, action.Encoded)
+	if err != nil {
+		return nil, err
+	}
 	if err := a.requireLiveTarget(targetID); err != nil {
 		return nil, exportFailure(err)
 	}
@@ -259,7 +280,7 @@ func (a *ApiBackend) executeReadRemote(ctx context.Context, action *core.Subagen
 	if err != nil {
 		return nil, exportFailure(err)
 	}
-	arguments, err := readLinesArguments(&layout, action.Path, action)
+	arguments, err := readLinesArguments(&layout, path, action)
 	if err != nil {
 		return nil, exportFailure(err)
 	}

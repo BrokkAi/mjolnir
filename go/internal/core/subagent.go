@@ -733,6 +733,7 @@ type SubagentToolActionFetch struct {
 	SessionID string `json:"session_id"`
 	Path      string `json:"path"`
 	Ls        bool   `json:"ls" serde:"default"`
+	Encoded   bool   `json:"encoded,omitempty"`
 }
 
 // SubagentToolActionReadRemote reads one bounded text slice of a file on
@@ -746,6 +747,7 @@ type SubagentToolActionReadRemote struct {
 	StartLine  *uint64 `json:"start_line,omitempty"`
 	EndLine    *uint64 `json:"end_line,omitempty"`
 	ByteOffset *uint64 `json:"byte_offset,omitempty"`
+	Encoded    bool    `json:"encoded,omitempty"`
 }
 
 type SubagentToolActionListProfiles struct{}

@@ -1083,6 +1083,9 @@ type fetchArgs struct {
 	// lie in the session's workspace, its sub-agent report directories, or
 	// the target's temporary directory.
 	path string
+	// encoded says path is percent-encoded, as `--ls` shows one that is not
+	// valid UTF-8.
+	encoded bool
 	// stdout writes the file, or the directory's zip archive, to standard
 	// output instead of the temporary directory. Conflicts with json.
 	stdout bool
@@ -1100,6 +1103,7 @@ func (args *fetchArgs) bind(cmd *cobra.Command, run func() error) {
 	meta := clapOf(cmd)
 	meta.option("session", sessionIDHelp, storeString(&args.session), required())
 	meta.option("path", "File or directory to fetch: relative to the directory the session's agent runs in, or absolute on the session's target. It must lie in the session's workspace, its sub-agent report directories, or the target's temporary directory", storeString(&args.path), required())
+	meta.flag(&args.encoded, "encoded", "The path is percent-encoded, as `--ls` shows a path that is not valid UTF-8")
 	meta.flag(&args.stdout, "stdout", "Write the file, or the directory's zip archive, to standard output instead of the temporary directory", conflictsWith("json"))
 	meta.flag(&args.ls, "ls", "List the directory, or the file, with each entry's size and modification time, on standard output. Symlinks are listed, not followed")
 	meta.flag(&args.json, "json", "Print the result as JSON: the listing with `--ls`, otherwise where the copy landed")
@@ -2939,11 +2943,19 @@ func fetch(ctx context.Context, args fetchArgs) error {
 	if args.json {
 		speakEnglish()
 	}
+	path := args.path
+	if args.encoded {
+		decoded, err := core.DecodePath(path)
+		if err != nil {
+			return err
+		}
+		path = decoded
+	}
 	api, err := apiClientConnect(ctx)
 	if err != nil {
 		return err
 	}
-	fetched, err := api.fetch(ctx, args.session, args.path, args.ls)
+	fetched, err := api.fetch(ctx, args.session, path, args.ls)
 	if err != nil {
 		return err
 	}
@@ -3001,6 +3013,10 @@ func listingLines(listing *wiretypes.SessionListing) []string {
 			name += "/"
 		case entry.Kind == wiretypes.ListedKindSymlink && entry.Target != nil:
 			name += " -> " + *entry.Target
+		}
+		if entry.EncodedPath != "" {
+			// The options that fetch this entry; its name does not.
+			name += "  (--encoded --path " + entry.EncodedPath + ")"
 		}
 		modified := "-"
 		if entry.Modified != nil {
