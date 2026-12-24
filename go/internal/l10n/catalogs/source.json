@@ -8365,11 +8365,6 @@
         "internal/chat/chat_earlier.go"
       ]
     },
-    "Earlier messages failed to load: %v": {
-      "in": [
-        "internal/chat/chat_active.go"
-      ]
-    },
     "Earlier turns were compacted by the native harness.": {
       "in": [
         "internal/mjimport/import_adapter_transcript.go"
@@ -9967,6 +9962,11 @@
     "In an SSH connection to the host, run `set -- $SSH_CONNECTION; sudo sshd -T -C \"user=$(id -un),addr=$1,host=$1,laddr=$3,lport=$4\"` and check MaxSessions and MaxStartups; mj recommends 200 and 100:30:300 respectively.": {
       "in": [
         "internal/setup/doctor_sshd.go"
+      ]
+    },
+    "In the new image %s, Mjolnir found no working copy of these commands: %s. This upgrade is already committed, so it cannot be cancelled, and a retry uses the same image. The session's storage was kept. To end the upgrade, copy the files you need and destroy the session": {
+      "in": [
+        "internal/daemon/daemon_restart.go"
       ]
     },
     "In workspace %s: %s": {
@@ -18505,6 +18505,16 @@
         "internal/cli/dashboard_startup_prompts.go"
       ]
     },
+    "The new image %s must have a working copy of each of these commands on its PATH: %s. A command that exists only on one of the session's mounts is not enough. Cancel this upgrade, add the commands to the image, then upgrade again": {
+      "in": [
+        "internal/daemon/daemon_restart.go"
+      ]
+    },
+    "The new image %s must have a working copy of each of these commands: %s. The replacement keeps the PATH of the session's current container, so Mjolnir looks for them only in these directories of the image: %s. A command that exists only on one of the session's mounts is not enough. Cancel this upgrade, add the commands to the image in one of those directories, then upgrade again": {
+      "in": [
+        "internal/daemon/daemon_restart.go"
+      ]
+    },
     "The operation ended before the prompt was ready; the draft is kept.": {
       "in": [
         "internal/chat/chat_composer.go"
@@ -18610,6 +18620,11 @@
       "in": [
         "internal/controller/controller_resume_in_place.go",
         "internal/controller/controller_resume_session.go"
+      ]
+    },
+    "The replacement keeps the PATH of the session's current container, which is empty, so it cannot find these commands in the new image %s: %s. Cancel this upgrade to keep the current container, or create a new session to use the image": {
+      "in": [
+        "internal/daemon/daemon_restart.go"
       ]
     },
     "The reply remains in the Notifications pane and this notice.": {
@@ -27374,7 +27389,8 @@
     },
     "transcript projection failed: %s": {
       "in": [
-        "internal/chat/chat_active.go"
+        "internal/chat/chat_active.go",
+        "internal/chat/chat_active_io.go"
       ]
     },
     "transfer route: %s": {

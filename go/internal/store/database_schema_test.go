@@ -5952,3 +5952,18 @@ func TestPendingTreeRemovalsForwardMigration(t *testing.T) {
 	schemaTestExpectState(t, schemaTestState(t, db), schemaVersion, minimumCompatibleVersion)
 	schemaTestExec(t, db, "INSERT INTO pending_tree_removals(path,recorded_at) VALUES ('retired',1)")
 }
+
+func TestEc2TerminatedOperationsForwardMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	db := schemaTestWriter(t, path)
+	fresh := schemaTestObjects(t, db)
+	schemaTestExec(t, db, "DROP TABLE ec2_terminated_operations")
+	schemaTestMust(t, db.Close())
+	stampSchemaVersion(t, path, ec2TerminatedOperationsRevision-1)
+	db = schemaTestWriter(t, path)
+	defer db.Close()
+	schemaTestExpectState(t, schemaTestState(t, db), schemaVersion, mirrorManifestRevision)
+	if !reflect.DeepEqual(fresh, schemaTestObjects(t, db)) {
+		t.Fatal("migrated store differs from fresh schema")
+	}
+}

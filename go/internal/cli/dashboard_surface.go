@@ -520,7 +520,7 @@ func (c *dashboardContext) dropWarmChatFor(retirement *chatRetirement) {
 		// through the normal session-switch path. Preserve its latest
 		// composer before dropping that actor as well.
 		c.recordChatDetach(sessionID)
-		delete(c.chats, sessionID)
+		c.dropChat(sessionID)
 		if current, ok := c.dashboard.CurrentSessionID(); ok && current == sessionID {
 			c.selection.Clear()
 		}

@@ -1378,7 +1378,7 @@ func targetTemplateEnsureReady(t TargetTemplate, id string) error {
 	if container == nil {
 		return nil
 	}
-	if err := container.Environment.EnsureResolved(); err != nil {
+	if err := container.Environment.EnsureResolved(SshHostOsPosix); err != nil {
 		return RefusalPreconditionf("target %s: %s", debugString(id), err)
 	}
 	return nil

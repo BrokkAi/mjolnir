@@ -210,6 +210,7 @@ func (h TurnReviewHost) Observe(sessionID string, view *client.ManagedSessionVie
 		}
 		reviewOpen := operational.ReviewOpen
 		event.WorkerReviewOpen = &reviewOpen
+		event.ReviewTools = operational.ReviewTools
 		materialized := view.Snapshot.Materialized
 		event.Snapshot = &materialized
 	}

@@ -132,6 +132,10 @@ func backend(worker *store.EnvironmentWorker, config *core.Config) (core.Targets
 }
 
 func workerSharesPlacement(placement *store.EnvironmentPlacement, worker *store.EnvironmentWorker) bool {
+	ownerOp, workerOp := placementEc2Operation(placement.Runtime), placementEc2Operation(worker.Runtime)
+	if ownerOp != "" || workerOp != "" {
+		return ownerOp == workerOp
+	}
 	if placement.Target != nil && placement.Target.SameResource(worker.Target) {
 		return true
 	}
@@ -216,8 +220,14 @@ func reclamationAcquireWithLoss(ctx context.Context, admission *core.SessionAdmi
 		reflect.DeepEqual(placement.Target, loss.target) &&
 		optionalMachineIDEqual(placement.MachineID, loss.machineID) &&
 		placement.TargetTemplateID == loss.targetTemplateID
-	workerRemoved := func(worker *store.EnvironmentWorker) bool {
-		return removedPlacement && workerSharesPlacement(placement, worker)
+	if loss != nil && loss.ec2Operation != "" {
+		removedPlacement = removedPlacement && loss.ec2Operation == placementEc2Operation(placement.Runtime)
+	}
+	if !removedPlacement {
+		_, removedPlacement, err = placementEc2Terminated(placement.Runtime)
+		if err != nil {
+			return reclamation{}, err
+		}
 	}
 	if removedPlacement {
 		slog.Warn("retiring placement confirmed gone", "session_id", environment.OwnerSessionID, "target_id", placement.TargetTemplateID, "machine_id", placement.MachineID)
@@ -244,36 +254,36 @@ func reclamationAcquireWithLoss(ctx context.Context, admission *core.SessionAdmi
 		}
 		permits = append(permits, permit)
 	}
+	retained := make([]reclaimedWorker, 0, len(workers))
 	for i := range workers {
 		worker := &workers[i]
-		if !workerRemoved(worker) {
-			continue
-		}
-		intent, err := store.LoadWorkerRestart(worker.SessionID)
-		if err != nil {
-			return reclamation{}, err
-		}
-		if intent != nil && intent.Target.SameResource(worker.Target) {
-			if err := store.FinishWorkerRestart(ctx, worker.SessionID, intent.OperationID); err != nil {
+		removed := removedPlacement && workerSharesPlacement(placement, worker)
+		if !removed {
+			_, removed, err = placementEc2Terminated(worker.Runtime)
+			if err != nil {
 				return reclamation{}, err
 			}
 		}
-	}
-	retained := make([]reclaimedWorker, 0, len(workers))
-	for i := range workers {
-		worker := workers[i]
-		removed := workerRemoved(&worker)
-		if removed && !(removedPlacement && worker.SessionID == environment.OwnerSessionID) {
-			slog.Warn("retiring worker placement removed from configuration", "session_id", worker.SessionID, "target_id", worker.TargetTemplateID, "machine_id", worker.MachineID)
-		}
 		if removed {
+			if !removedPlacement || worker.SessionID != environment.OwnerSessionID {
+				slog.Warn("retiring worker placement confirmed gone", "session_id", worker.SessionID, "target_id", worker.TargetTemplateID, "machine_id", worker.MachineID)
+			}
+			intent, err := store.LoadWorkerRestart(worker.SessionID)
+			if err != nil {
+				return reclamation{}, err
+			}
+			if intent != nil && intent.Target.SameResource(worker.Target) {
+				if err := store.FinishWorkerRestart(ctx, worker.SessionID, intent.OperationID); err != nil {
+					return reclamation{}, err
+				}
+			}
 			continue
 		}
-		target, err := backend(&worker, config)
+		target, err := backend(worker, config)
 		if err != nil {
 			return reclamation{}, fmt.Errorf("resolve environment worker %s: %w", worker.SessionID, err)
 		}
-		retained = append(retained, reclaimedWorker{V0: worker, V1: target})
+		retained = append(retained, reclaimedWorker{V0: *worker, V1: target})
 	}
 	var quiesced []core.TargetLocator
 	for i := range retained {
@@ -567,7 +577,7 @@ func stopWorkersInEnvironmentsWithLoss(ctx context.Context, sessionID string, co
 		return true
 	}
 	for _, environment := range environments {
-		if environment.Phase == store.EnvironmentPhaseReclaimed || runtimeConfirmedEc2Terminated(environment.Placement.Runtime, core.Ec2RecordsDir()) {
+		if environment.Phase == store.EnvironmentPhaseReclaimed {
 			continue
 		}
 		workers, err := store.EnvironmentWorkers(environment.ID)
@@ -575,7 +585,14 @@ func stopWorkersInEnvironmentsWithLoss(ctx context.Context, sessionID string, co
 			return err
 		}
 		for i := range workers {
-			if workers[i].SessionID != sessionID || runtimeConfirmedEc2Terminated(workers[i].Runtime, core.Ec2RecordsDir()) {
+			if workers[i].SessionID != sessionID {
+				continue
+			}
+			_, terminated, err := placementEc2Terminated(workers[i].Runtime)
+			if err != nil {
+				return err
+			}
+			if terminated {
 				continue
 			}
 			target, err := backend(&workers[i], config)
@@ -642,9 +659,9 @@ func retireOwnedEnvironmentWithClonePrerequisite(ctx context.Context, environmen
 
 func retireOwnedEnvironmentWithLoss(ctx context.Context, environment store.EnvironmentRecord, config *core.Config, executor core.CommandExecutor, branch BranchDisposition, checkout CheckoutDisposition, clonePrerequisite cloneRetirementPrerequisite, loss *ConfirmedTargetLoss) (string, bool, error) {
 	sessionID := environment.OwnerSessionID
-	if loss == nil {
+	if loss == nil && !(environment.Phase == store.EnvironmentPhaseReclaimed && environment.Placement.ManagedWorktree == nil) {
 		placement := environment.Placement
-		recorded := &core.SessionRecord{Target: placement.Target, MachineID: placement.MachineID, TargetTemplateID: placement.TargetTemplateID, TargetRuntime: placement.Runtime}
+		recorded := &core.SessionRecord{ID: sessionID, Target: placement.Target, MachineID: placement.MachineID, TargetTemplateID: placement.TargetTemplateID, TargetRuntime: placement.Runtime}
 		var err error
 		loss, err = recordedPlacementLoss(recorded, config, executor)
 		if err != nil {
@@ -1269,6 +1286,7 @@ type ConfirmedTargetLoss struct {
 	target           core.TargetLocator
 	machineID        *core.MachineID
 	targetTemplateID string
+	ec2Operation     string
 	ec2              *core.Ec2InstanceRef
 	machine          core.Machine
 	template         core.TargetTemplate
@@ -1311,13 +1329,18 @@ func recordedSSHIdentity(session *core.SessionRecord) (string, bool) {
 	return runtimeSSHIdentity(session.TargetRuntime)
 }
 
-func runtimeConfirmedEc2Terminated(runtime *core.TargetRuntimeSettings, recordsRoot string) bool {
-	identity, ok := runtimeSSHIdentity(runtime)
-	if !ok {
-		return false
+func placementEc2Operation(runtime *core.TargetRuntimeSettings) string {
+	if runtime != nil {
+		if ssh, ok := runtime.Connection.(core.TargetConnectionSsh); ok {
+			op, _ := core.Ec2OperationOf(ssh.SSH)
+			return op
+		}
 	}
-	instance, found := core.LookupEc2HostForIdentity(identity, recordsRoot)
-	return found && instance.ConfirmedTerminated
+	return ""
+}
+
+func placementEc2Terminated(runtime *core.TargetRuntimeSettings) (store.Ec2TerminatedOperationRecord, bool, error) {
+	return store.LoadEc2TerminatedOperation(placementEc2Operation(runtime))
 }
 
 func runtimeSSHIdentity(runtime *core.TargetRuntimeSettings) (string, bool) {
@@ -1348,6 +1371,17 @@ func (c *ConfirmedTargetLoss) StillMatches(session *core.SessionRecord, config *
 		!optionalMachineIDEqual(machine, c.machineID) ||
 		session.TargetTemplateID != c.targetTemplateID {
 		return false
+	}
+	if c.ec2Operation != "" {
+		if placementEc2Operation(session.TargetRuntime) != c.ec2Operation {
+			return false
+		}
+		if terminated, err := store.IsEc2OperationTerminated(c.ec2Operation); err == nil && terminated {
+			return true
+		}
+		if c.ec2 == nil {
+			return false
+		}
 	}
 	if c.ec2 == nil {
 		return PlacementNoLongerConfigured(c.target, session.TargetTemplateID, c.machineID, config)
@@ -1396,7 +1430,7 @@ func CommitConfirmedTargetLoss(session *core.SessionRecord, loss *ConfirmedTarge
 		return current.State, nil
 	}
 	kind := core.SessionFailureHostRemoved
-	if loss.ec2 != nil {
+	if loss.ec2 != nil || loss.ec2Operation != "" {
 		kind = core.SessionFailureTargetMissing
 	}
 	state, ok, err := store.MarkResumeTargetMissingIfCurrent(
@@ -1454,34 +1488,72 @@ func recordedPlacementLoss(session *core.SessionRecord, config *core.Config, exe
 	if !recorded {
 		return nil, nil
 	}
-	instance, found := RecordedEc2HostForSession(session, core.Ec2RecordsDir())
 	var machine core.Machine
 	if session.MachineID != nil {
 		machine = config.Machines[*session.MachineID]
 	}
+	template := config.Targets[session.TargetTemplateID]
+	evidence := &ConfirmedTargetLoss{target: session.Target, machineID: session.MachineID, targetTemplateID: session.TargetTemplateID, machine: machine, template: template}
+	term, terminated, err := placementEc2Terminated(session.TargetRuntime)
+	if err != nil {
+		return nil, err
+	}
+	if terminated {
+		evidence.ec2Operation = term.Operation
+		return evidence, nil
+	}
+	recOp := placementEc2Operation(session.TargetRuntime)
+	sameConfiguredHost := func(conn core.SshConnection) bool {
+		return conn.IdentityFile != nil && core.HostPathEqual(identity, *conn.IdentityFile)
+	}
 	configured, ssh := machine.(core.MachineSsh)
-	changed := ssh && (configured.SSH.IdentityFile == nil || !core.HostPathEqual(identity, *configured.SSH.IdentityFile))
-	if !found {
-		if changed && core.IsEc2ManagedIdentityPath(identity, core.Ec2RecordsDir()) {
-			return nil, errors.New("recorded SSH identity differs from configured host and its EC2 record cannot prove termination")
+	if !ssh {
+		if recOp == "" || template == nil {
+			return nil, nil
+		}
+		templateSSH := template.SSHConnection()
+		if templateSSH == nil || sameConfiguredHost(*templateSSH) {
+			return nil, nil
+		}
+		if _, found := RecordedEc2HostForSession(session, core.Ec2RecordsDir()); !found {
+			return nil, fmt.Errorf("recorded SSH identity differs from configured host and its EC2 record cannot prove termination; run mj destroy --session %s to remove a stuck session", session.ID)
 		}
 		return nil, nil
 	}
-	gone := instance.ConfirmedTerminated
-	if !gone && changed {
-		var err error
-		gone, err = ec2InstanceGone(context.Background(), &instance, executor)
-		if err != nil {
-			return nil, err
+	if sameConfiguredHost(configured.SSH) {
+		return nil, nil
+	}
+	instance, found := RecordedEc2HostForSession(session, core.Ec2RecordsDir())
+	if !found {
+		if recOp != "" {
+			return nil, fmt.Errorf("recorded SSH identity differs from configured host and its EC2 record cannot prove termination; run mj destroy --session %s to remove a stuck session", session.ID)
 		}
-		if !gone {
-			return nil, errors.New("recorded EC2 instance is not terminated; restore access or terminate it before retrying")
-		}
+		return nil, nil
+	}
+	gone, err := ec2InstanceGone(context.Background(), &instance, executor)
+	if err != nil {
+		return nil, err
 	}
 	if !gone {
-		return nil, nil
+		return nil, errors.New("recorded EC2 instance is not terminated; restore access or terminate it before retrying")
 	}
-	return &ConfirmedTargetLoss{target: session.Target, machineID: session.MachineID, targetTemplateID: session.TargetTemplateID, ec2: &instance, machine: machine, template: config.Targets[session.TargetTemplateID]}, nil
+	evidence.recordEc2Loss(session, &instance)
+	return evidence, nil
+}
+
+func (c *ConfirmedTargetLoss) recordEc2Loss(session *core.SessionRecord, instance *core.Ec2InstanceRef) {
+	c.ec2 = instance
+	c.ec2Operation = placementEc2Operation(session.TargetRuntime)
+	if c.ec2Operation == "" {
+		return
+	}
+	target := session.TargetTemplateID
+	if session.MachineID != nil {
+		target = session.MachineID.String()
+	}
+	if err := store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: c.ec2Operation, InstanceID: instance.InstanceID, Region: instance.Region, Account: aws.ToString(instance.Account), TargetName: target}); err != nil {
+		slog.Warn("could not save confirmed EC2 termination", "operation", c.ec2Operation, "error", err)
+	}
 }
 
 // Classify loss only for an explicit user operation; network failure alone is unknown.
@@ -1571,7 +1643,7 @@ func ClassifyTargetLoss(controller *Controller, sessionID string, executor core.
 		}
 		return nil, fmt.Errorf("EC2 host %s is not terminated but is unreachable. Restore access or terminate it in AWS if it is no longer needed, then run the command again%s", host, recovery)
 	}
-	evidence.ec2 = &instance
+	evidence.recordEc2Loss(&effective, &instance)
 	return TargetLossClassificationLost{Value: &evidence}, nil
 }
 

@@ -189,6 +189,13 @@ func TestGoldenMailboxAgentContext(t *testing.T) {
 			Verdict:    verdict,
 		})
 	}
+	withoutTools := func(reviewID string, value ReviewVerdict) MailboxEvent {
+		event := verdict(reviewID, value)
+		body := event.Body.(MailboxEventBodyReviewVerdict)
+		body.ReviewToolsUnavailable = true
+		event.Body = body
+		return event
+	}
 	const macroTitle = "Model Rust built-in macro values for CQ07"
 	lifecycle := func(number uint64, title, actor string, recipient LifecycleRecipient) MailboxEvent {
 		return mailboxTestEvent(MailboxEventBodyGithubPullRequestLifecycle{
@@ -223,6 +230,32 @@ func TestGoldenMailboxAgentContext(t *testing.T) {
 			}}},
 		}),
 		verdict("failed-review", ReviewVerdictFailed{Reason: "reviewer disconnected"}),
+		// The same verdicts for an agent that cannot use the review tools.
+		withoutTools("clean-review", ReviewVerdictClean{}),
+		withoutTools("findings-review", ReviewVerdictFindings{Synthesis: "Fix the parser race."}),
+		withoutTools("round-review", ReviewVerdictFindings{
+			Synthesis: "Fix the parser race.",
+			Evidence:  ReviewPassEvidence{ChainRound: mailboxTestPtr(uint32(2))},
+		}),
+		withoutTools("user-checkin", ReviewVerdictFindings{
+			Synthesis: "Fix the parser race.",
+			Evidence:  ReviewPassEvidence{ChainRound: mailboxTestPtr(uint32(3)), Checkin: mailboxTestPtr(ReviewCheckinTargetUser)},
+		}),
+		withoutTools("parent-checkin", ReviewVerdictFindings{
+			Synthesis: "Fix the parser race.",
+			Evidence:  ReviewPassEvidence{ChainRound: mailboxTestPtr(uint32(3)), Checkin: mailboxTestPtr(ReviewCheckinTargetParent)},
+		}),
+		withoutTools("repeat-checkin", ReviewVerdictFindings{
+			Synthesis: "Fix the parser race.",
+			Evidence:  ReviewPassEvidence{ChainRound: mailboxTestPtr(uint32(5)), Checkin: mailboxTestPtr(ReviewCheckinTargetCard)},
+		}),
+		withoutTools("incomplete-review", ReviewVerdictFindings{
+			Synthesis: "Reviewer 1 (session reviewer-one)\nFix the parser race.\n\nReviewer 2 (session reviewer-two)\nReview failed: worker disconnected",
+			Evidence: ReviewPassEvidence{ReviewerFailures: []ReviewerFailure{{
+				Label: "Reviewer 2 (session reviewer-two)", Reason: "worker disconnected",
+			}}},
+		}),
+		withoutTools("failed-review", ReviewVerdictFailed{Reason: "reviewer disconnected"}),
 		report(`{"child_session_id":"child-1", "task_name":"Check parser", "state":"completed", "finished":true,
 			"parked":true, "output":"Fixed <parser>.\nTests passed: \"parser\".", "report_dir":"/reports/child-1", "report_source":"handback",
 			"failure":{"kind":"login_invalid", "profile_id":"claude"}, "pending_messages":["message-1"],
@@ -463,6 +496,32 @@ func TestReviewCheckinTargetRenderingAndProtocol(t *testing.T) {
 		var decoded ReviewCheckinTarget
 		if err := json.Unmarshal(encoded, &decoded); err != nil || decoded != target {
 			t.Fatalf("%s decode: %s %v", target, decoded, err)
+		}
+	}
+}
+
+// A verdict saved by a daemon that did not record whether the agent has the
+// review tools still decodes, and asks for the tools as that daemon did.
+func TestASavedVerdictWithoutTheReviewToolsFactKeepsItsInstructions(t *testing.T) {
+	const row = `{"key":"push-review:s:r:/repo","source":"review","wake":true,"created_at_ms":1,"body":{"type":"review_verdict","review_id":"r","repository":"/repo","base_commit":"aaaaaaa","head_commit":"bbbbbbb","tree":"ccccccc","verdict":{"verdict":"findings","synthesis":"finding","evidence":{"lanes":[]}}%s}}`
+	for _, test := range []struct {
+		member string
+		asks   bool
+	}{{"", true}, {`,"review_tools_unavailable":true`, false}} {
+		saved := fmt.Sprintf(row, test.member)
+		var event MailboxEvent
+		if err := json.Unmarshal([]byte(saved), &event); err != nil {
+			t.Fatal(err)
+		}
+		if text := RenderMailboxEvent(&event); strings.Contains(text, "Call override_review once now") != test.asks {
+			t.Fatalf("%q renders:\n%s", test.member, text)
+		}
+		encoded, err := json.Marshal(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(encoded) != saved {
+			t.Fatalf("saved again as\n%s\nwant\n%s", encoded, saved)
 		}
 	}
 }

@@ -23,7 +23,7 @@ func TestRecordedEc2TombstoneRetainedMoveOnReusedIP(t *testing.T) {
 	requireNoError(t, os.MkdirAll(oldDir, 0o777))
 	oldKey := filepath.Join(oldDir, "id_ed25519")
 	newKey := filepath.Join(records, "new-operation", "id_ed25519")
-	requireNoError(t, os.WriteFile(filepath.Join(oldDir, "resources.json"), []byte(`{"operation":"old-operation","region":"us-east-1","instance_id":"i-old","instance_terminated":true,"state":"cleaned_up"}`), 0o666))
+	requireNoError(t, store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: "old-operation", InstanceID: "i-old"}))
 	path := filepath.Join(filepath.Dir(records), "config.toml")
 	requireNoError(t, os.WriteFile(path, []byte(fmt.Sprintf("version = 1\n[machines.box]\nkind = \"ssh\"\nhost = \"box.example.test\"\nidentity_file = %s\n[targets.box]\nkind = \"bare\"\nmachine = \"box\"\n", tomlBasicString(newKey))), 0o666))
 	config, err := core.ConfigLoadFrom(path)
