@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Bot, Eye, FileDiff, Info, LoaderCircle, RotateCw, ShieldAlert, ShieldCheck, X } from 'lucide-react';
-import { getSessionDiff } from '@/api/client';
-import type { NativeAgent, SessionDiff, SessionRow } from '@/api/types';
+import { DiffWarning, untrackedLabel, useSessionDiff } from '@/features/conversation/SessionDiffSheet';
+import type { NativeAgent, SessionRow } from '@/api/types';
 import { describeError } from '@/features/conversation/format';
 import { selectSessionRow, serverNow, useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore } from '@/stores/useUiStore';
@@ -39,73 +39,22 @@ function Changes({ session }: { session: SessionRow }) {
       </Empty>
     );
   }
-  return <LiveChanges session={session} />;
+  return <LiveChanges key={session.id} session={session} />;
 }
 
 function LiveChanges({ session }: { session: SessionRow }) {
-  const id = session.id;
-  const [index, setIndex] = useState<SessionDiff | null>(null);
-  const [patch, setPatch] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [path, setPath] = useState<string | null>(null);
-  const [reload, setReload] = useState(0);
+  const { index, metadata, text: patch, hasPatchRequest, loading, error, selectedPath: path, setSelectedPath: setPath, refresh } =
+    useSessionDiff(session.id, WHOLE_DIFF_FILE_LIMIT);
   const working = session.verdict.working;
   const wasWorking = useRef(working);
-
-  // A finished turn is when the tree most likely changed.
   useEffect(() => {
-    if (wasWorking.current && !working) setReload(value => value + 1);
+    if (wasWorking.current && !working) refresh();
     wasWorking.current = working;
-  }, [working]);
+  }, [working, refresh]);
 
-  useEffect(() => {
-    const abort = new AbortController();
-    setLoading(true);
-    setError(null);
-    getSessionDiff(id, {}, abort.signal)
-      .then(result => {
-        setIndex(result);
-        // A file that is no longer changed cannot stay selected.
-        setPath(current => (current && result.tracked_files?.some(file => file.path === current) ? current : null));
-      })
-      .catch(failure => {
-        if (abort.signal.aborted) return;
-        setIndex(null);
-        setError(describeError(failure));
-      })
-      .finally(() => {
-        if (!abort.signal.aborted) setLoading(false);
-      });
-    return () => abort.abort();
-  }, [id, reload]);
-
-  const tracked = useMemo(() => index?.tracked_files ?? [], [index]);
+  const tracked = index?.tracked_files ?? [];
   const untracked = index?.untracked_files ?? [];
   const tooMany = tracked.length > WHOLE_DIFF_FILE_LIMIT;
-  const wanted = useMemo(
-    () => (path ? [path] : tooMany ? [] : tracked.filter(file => !file.binary).map(file => file.path)),
-    [path, tooMany, tracked],
-  );
-  const wantedKey = wanted.join('\n');
-
-  useEffect(() => {
-    if (!index || wanted.length === 0) {
-      setPatch(null);
-      return;
-    }
-    const abort = new AbortController();
-    setPatch(null);
-    getSessionDiff(id, { paths: wanted }, abort.signal)
-      .then(result => setPatch(result.diff))
-      .catch(failure => {
-        if (!abort.signal.aborted) setError(describeError(failure));
-      });
-    return () => abort.abort();
-    // `wanted` is fully described by its joined key.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, index, wantedKey]);
-
   const totals = tracked.reduce((sum, file) => ({ add: sum.add + (file.insertions ?? 0), del: sum.del + (file.deletions ?? 0) }), { add: 0, del: 0 });
   const empty = index && tracked.length === 0 && untracked.length === 0;
 
@@ -117,17 +66,18 @@ function LiveChanges({ session }: { session: SessionRow }) {
             {tn(tracked.length, '%d changed', '%d changed', tracked.length)}
             {untracked.length > 0 && `, ${tn(index.untracked_total ?? untracked.length, '%d untracked', '%d untracked', index.untracked_total ?? untracked.length)}`} ·{' '}
             <span className="text-ok">+{totals.add}</span> <span className="text-danger">−{totals.del}</span>
-            {index.base && <> · {withElements(t('since %s'), <span className="font-mono">{index.base.slice(0, 9)}</span>)}</>}
+            {metadata?.base && <> · {withElements(t('since %s'), <span className="font-mono">{metadata.base.slice(0, 9)}</span>)}</>}
           </span>
         ) : (
           <span>{t('Working tree changes')}</span>
         )}
         <span className="ml-auto">
-          <IconButton title={t('Refresh changes')} disabled={loading} onClick={() => setReload(value => value + 1)}>
+          <IconButton title={t('Refresh changes')} disabled={loading} onClick={refresh}>
             <RotateCw size={13} className={loading ? 'animate-spin' : ''} />
           </IconButton>
         </span>
       </div>
+      {metadata && <DiffWarning diff={metadata} />}
       {error && <p role="alert" className="border-b border-danger/40 bg-danger/10 px-3 py-2 text-[12px] text-danger">{error}</p>}
       {loading && !index && <Empty><LoaderCircle className="mx-auto size-5 animate-spin" aria-hidden /></Empty>}
       {empty && !error && <Empty>{t('This session has not changed any files.')}</Empty>}
@@ -149,6 +99,7 @@ function LiveChanges({ session }: { session: SessionRow }) {
                 </button>
               </li>
             ))}
+            {untracked.length > 0 && <li className="px-3 py-1 font-sans text-muted">{untrackedLabel(index)}</li>}
             {untracked.map(file => (
               <li key={file} className="flex items-center gap-2 px-3 py-0.5 text-muted">
                 <span className="min-w-0 flex-1 truncate" title={file}>{file}</span>
@@ -162,13 +113,13 @@ function LiveChanges({ session }: { session: SessionRow }) {
                 {tf('Showing %s. Show all files', path)}
               </button>
             )}
-            {wanted.length === 0 ? (
+            {!hasPatchRequest ? (
               <Empty>
                 {tooMany
                   ? tn(tracked.length, '%d file changed. Pick one above to read its diff.', '%d files changed. Pick one above to read its diff.', tracked.length)
                   : t('Only untracked or binary files changed; there is no diff to show.')}
               </Empty>
-            ) : patch === null ? (
+            ) : patch === undefined ? (
               !error && <Empty><LoaderCircle className="mx-auto size-5 animate-spin" aria-hidden /></Empty>
             ) : patch ? (
               <DiffView text={patch} />
