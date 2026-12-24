@@ -11,10 +11,14 @@ import (
 
 const goneWindowsConfig = "[machines.gone]\nkind = \"ssh\"\nhost = \"gone.invalid\"\nos = \"windows\"\n[targets.gone]\nkind = \"bare\"\nmachine = \"gone\"\n"
 
+// startupCleanupWarnings reads only each line's message: the test's own name is
+// in its data directory, so any error that names a path mentions a cleanup.
 func startupCleanupWarnings(logs *lockedBuffer) []string {
 	var warnings []string
 	for line := range strings.Lines(logs.String()) {
-		if strings.Contains(line, "level=WARN") && strings.Contains(line, "leanup") {
+		_, text, _ := strings.Cut(line, `level=WARN msg="`)
+		message, _, _ := strings.Cut(text, `"`)
+		if strings.Contains(message, "leanup") {
 			warnings = append(warnings, line)
 		}
 	}
