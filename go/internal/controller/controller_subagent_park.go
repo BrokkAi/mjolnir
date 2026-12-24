@@ -891,14 +891,15 @@ func (c *Controller) PrepareWindowsWake(ctx context.Context, sessionID string, e
 // container no longer exists.
 var errParkedContainerMissing = errors.New("the session's container no longer exists")
 
-func (c *Controller) parkedTargetConfirmedEc2Terminated(session *core.SessionRecord, backend *core.TargetsTargetLocator) bool {
+// parkedTargetConfirmedEc2Terminated reports whether the EC2 host recorded for
+// a session, or for the owner of the environment it works in, is gone.
+func (c *Controller) parkedTargetConfirmedEc2Terminated(sessionID string) bool {
 	root := core.Ec2RecordsDir()
-	if instance, found := RecordedEc2HostForSession(session, root); found && instance.ConfirmedTerminated {
+	if instance, found := RecordedEc2HostForSession(c.State.Sessions.GetShared(sessionID), root); found && instance.ConfirmedTerminated {
 		return true
 	}
-	if core.IsBorrowed(backend) {
-		owner := c.State.Sessions.GetShared(*backend.BorrowedFrom)
-		instance, found := RecordedEc2HostForSession(owner, root)
+	if ownerID, known := c.State.EnvironmentOwnerID(sessionID); known && ownerID != sessionID {
+		instance, found := RecordedEc2HostForSession(c.State.Sessions.GetShared(ownerID), root)
 		return found && instance.ConfirmedTerminated
 	}
 	return false
@@ -910,7 +911,7 @@ func (c *Controller) parkedTargetConfirmedEc2Terminated(session *core.SessionRec
 // upgrade does not commit while the wake's lifecycle is running.
 func (c *Controller) startParkedTarget(sessionID string, backend *core.TargetsTargetLocator, executor core.CommandExecutor) error {
 	session := c.State.Sessions.GetShared(sessionID)
-	if c.parkedTargetConfirmedEc2Terminated(session, backend) {
+	if c.parkedTargetConfirmedEc2Terminated(sessionID) {
 		if c.State.Subagents.ContainsKey(sessionID) {
 			return core.RefusalPreconditionf("The EC2 host for this sub-agent was terminated, so its worker cannot start. Close the sub-agent and start a new one if you still need it.")
 		}
@@ -944,7 +945,7 @@ func (c *Controller) startParkedTarget(sessionID string, backend *core.TargetsTa
 		}
 		return core.RefusalPreconditionf("The container of this session no longer exists, so its worker cannot start. Resume the session to continue from its latest recovery copy.").Wrap(errParkedContainerMissing)
 	}
-	if core.IsBorrowed(backend) {
+	if backend.BorrowedFrom != nil {
 		owner, known, err := store.LoadSessionState(*backend.BorrowedFrom)
 		if err != nil {
 			return err
