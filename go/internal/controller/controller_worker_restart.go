@@ -278,7 +278,7 @@ func WorkerUpgradeOutcomeBuild(self WorkerUpgradeOutcome) (string, bool) {
 // identity of the binary this controller would provision.
 //
 // A missing or different identity cannot establish compatibility.
-func workerRunsInstalledBuild(reported *string, installed string) bool {
+func WorkerRunsInstalledBuild(reported *string, installed string) bool {
 	return reported != nil && *reported == installed
 }
 
@@ -454,7 +454,7 @@ func (c *Controller) upgradeSessionWorker(ctx context.Context, admission *core.S
 	installed := core.WorkerBuildID()
 	// Worker-binary maintenance has no authority over the container or
 	// its storage, regardless of the image a new session would use.
-	if workerRunsInstalledBuild(reportedBuild, installed) {
+	if WorkerRunsInstalledBuild(reportedBuild, installed) {
 		return WorkerUpgradeOutcomeAlreadyCurrent{Build: installed}, nil
 	}
 	owned, err := store.ContainerUpgradeOwnsTarget(sessionID)
@@ -619,7 +619,7 @@ func (c *Controller) upgradeSessionWorker(ctx context.Context, admission *core.S
 	// Relay recovery may run beside preparation and restart the
 	// worker onto this build; replacing it again would only reload
 	// its native session.
-	if workerRunsInstalledBuild(reserved.WorkerBuild, installed) {
+	if WorkerRunsInstalledBuild(reserved.WorkerBuild, installed) {
 		return WorkerUpgradeOutcomeAlreadyCurrent{Build: installed}, nil
 	}
 	// The accepted swap records its target before touching a process. Once
@@ -670,7 +670,7 @@ func (c *Controller) upgradeSessionWorker(ctx context.Context, admission *core.S
 			connection.Close()
 		}
 	}()
-	if !workerRunsInstalledBuild(connection.Client.WorkerBuild(), installed) {
+	if !WorkerRunsInstalledBuild(connection.Client.WorkerBuild(), installed) {
 		return nil, errors.New("replacement worker reported an unexpected build")
 	}
 	if connection.OperationalState().CheckpointOnly != (launch.RunMode == core.WorkerRunModeCheckpointOnly) {
@@ -904,7 +904,7 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 				connection.Close()
 			}
 		}()
-		if !workerRunsInstalledBuild(connection.Client.WorkerBuild(), installed) {
+		if !WorkerRunsInstalledBuild(connection.Client.WorkerBuild(), installed) {
 			return withWorkerRestartLeftNoWorker(errors.New("replacement worker reported an unexpected build"))
 		}
 		if connection.OperationalState().CheckpointOnly != (launch.RunMode == core.WorkerRunModeCheckpointOnly) {

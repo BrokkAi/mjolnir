@@ -6267,6 +6267,11 @@
         "internal/cli/dashboard_actions.go"
       ]
     },
+    "Copied the verification link. Open it in a browser signed in to that account, then refresh quotas.": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
+      ]
+    },
     "Copy a file, or a directory as a zip archive, from a session's target into this machine's temporary directory and print where it landed": {
       "in": [
         "internal/cli/root.go"
@@ -12234,6 +12239,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Open the page where the provider verifies the selected profile's account. Over SSH, copy its link instead.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
     "Open the selected session's actions menu, the same one the ⋯ on its row opens.": {
       "in": [
         "internal/tui/actions.go"
@@ -12348,6 +12358,11 @@
     "Opening session%s select another session to switch; %s quits.": {
       "in": [
         "internal/cli/dashboard_drafts.go"
+      ]
+    },
+    "Opening the verification page in the browser. Refresh quotas when you have verified the account.": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
       ]
     },
     "Operation": {
@@ -19265,6 +19280,11 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
+    "Verify account": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
     "Verify that no container daemon is running, then run `mj daemon stop --force` to clear the unreadable daemon-container.json: %w": {
       "in": [
         "internal/cli/daemon.go"
@@ -21799,6 +21819,11 @@
       ]
     },
     "error: %s (%s)": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "error: verification required. Open this link in a browser signed in to that account, then run `mj quota --refresh`: %s": {
       "in": [
         "internal/cli/api_commands.go"
       ]
@@ -26960,6 +26985,16 @@
     "verdict: %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "verification required": {
+      "in": [
+        "internal/wiretypes/quota.go"
+      ]
+    },
+    "verify account": {
+      "in": [
+        "internal/tui/actions.go"
       ]
     },
     "view": {

@@ -430,7 +430,12 @@ func renderControls(frame *chat.Frame, bounds uv.Rectangle, body uv.Rectangle, d
 			summary := rowSummary(dialog.path, key, value, dialog.draft, automatic)
 			if slices.Equal(dialog.path, []string{"profiles"}) && dialog.savedIdentityMatches(key) {
 				if status, ok := dashboard.profileLoginStatus(key); ok {
-					summary = fmt.Sprintf("%s  %s  ›", strings.TrimSuffix(summary, "  ›"), status.Label())
+					label := status.Label()
+					// The login itself is fine, but the account cannot be used.
+					if quota := dashboard.quotas[key]; quota.AccountVerificationURL != nil {
+						label, _ = quota.DisplayErrorLabel()
+					}
+					summary = fmt.Sprintf("%s  %s  ›", strings.TrimSuffix(summary, "  ›"), label)
 				}
 			}
 			if slices.Equal(dialog.path, []string{"machines"}) {
