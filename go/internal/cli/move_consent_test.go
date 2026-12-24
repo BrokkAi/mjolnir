@@ -1,0 +1,110 @@
+package cli
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+// The daemon refuses a Move whose preparation carries other consent than it
+// was submitted with, and files can change while a person answers. So every
+// answer must reach a new preparation, and no question may be asked twice.
+func TestGoldenInteractiveMoveAsksOnceForWhatItWouldLose(t *testing.T) {
+	path := func(name string) core.UntrackedPath {
+		return core.UntrackedPath{Checkout: core.DefaultCheckoutKey(), Path: name}
+	}
+	untracked := core.SuspendPreflight{
+		Untracked:          []core.UntrackedPath{path("scratch.txt"), path("evil\x1b[2K\rname.txt")},
+		NestedRepositories: []core.UntrackedPath{path("vendor/tool")},
+		UntrackedStashes:   []core.SuspendUntrackedStash{{Checkout: core.DefaultCheckoutKey(), Commit: "0123456789abcdef", Message: "WIP"}},
+		KeepDirs:           []core.KeepDir{{Checkout: core.DefaultCheckoutKey(), Title: "Loose files in .mj/keep"}},
+		KeepDirBytes:       12_099_999,
+		KeepSizeGaps:       core.KeepSizeGaps{KeepDirBytesIncomplete: true},
+	}
+	rebase := core.SuspendPreflight{Operations: []core.GitOperation{{Checkout: core.DefaultCheckoutKey(), Kind: core.GitOperationKindRebase}}}
+	both := untracked
+	both.Operations = rebase.Operations
+	more := untracked
+	more.Untracked = append([]core.UntrackedPath{path("later.txt")}, untracked.Untracked...)
+	blocked := untracked
+	blocked.Blockers = []core.SuspendBlocker{{Kind: "dirty_submodule", Paths: []string{"vendor/module"}, Remedy: "commit or discard the changes in vendor/module"}}
+	raw := both
+	raw.Raw = true
+	discard, abort := core.SuspendConsent{DiscardUntracked: true}, core.SuspendConsent{AbortOperations: true}
+
+	var golden strings.Builder
+	for _, tc := range []struct {
+		name    string
+		given   core.SuspendConsent
+		finds   []*core.SuspendPreflight // one for each preparation
+		answers string
+		fails   bool
+		lost    bool // the last preparation finds the source gone
+	}{
+		{name: "untracked, accepted, and another file appears", finds: []*core.SuspendPreflight{&untracked, &more}, answers: "y"},
+		{name: "untracked, declined", finds: []*core.SuspendPreflight{&untracked}, answers: "n"},
+		{name: "both, accepted", finds: []*core.SuspendPreflight{&both, &both}, answers: "yy"},
+		{name: "both, only the operation accepted", finds: []*core.SuspendPreflight{&both}, answers: "yn"},
+		{name: "a rebase starts after the first answer", finds: []*core.SuspendPreflight{&untracked, &both, &both}, answers: "yy"},
+		{name: "a blocker", finds: []*core.SuspendPreflight{&blocked}},
+		{name: "a blocker appears after the answer", finds: []*core.SuspendPreflight{&untracked, &blocked}, answers: "y"},
+		{name: "preparing again fails", finds: []*core.SuspendPreflight{&untracked}, answers: "y", fails: true},
+		{name: "the source is lost after the answer", finds: []*core.SuspendPreflight{&untracked, nil}, answers: "y", lost: true},
+		{name: "--discard-untracked", given: discard, finds: []*core.SuspendPreflight{&untracked}},
+		{name: "--abort-operation", given: abort, finds: []*core.SuspendPreflight{&both, &both}, answers: "y"},
+		{name: "raw checkout", finds: []*core.SuspendPreflight{&raw}},
+		{name: "in place", finds: []*core.SuspendPreflight{nil}},
+	} {
+		fmt.Fprintf(&golden, "=== %s ===\n", tc.name)
+		finds, answers := tc.finds, tc.answers
+		prepare := func(consent core.SuspendConsent) (core.MovePreparation, error) {
+			if len(finds) == 0 {
+				if tc.fails {
+					return core.MovePreparation{}, errors.New("the destination is gone")
+				}
+				t.Fatalf("%s: prepared once more than expected", tc.name)
+			}
+			found := finds[0]
+			finds = finds[1:]
+			preparation := core.MovePreparation{
+				Selection:              core.MoveSelection{SessionID: "session-1", Consent: consent},
+				SourceTargetTemplateID: "podman",
+				SuspendPreflight:       found,
+			}
+			if tc.lost && len(finds) == 0 {
+				preparation.SourceUnavailable = true
+				preparation.SourceRecovery = &core.MoveRecoveryNotice{CreatedAt: "2026-12-24T00:00:00Z", LiveCheckpoint: true}
+			}
+			return preparation, nil
+		}
+		first, err := prepare(tc.given)
+		if err != nil {
+			t.Fatal(err)
+		}
+		settled, refusal, err := consentToMove(first, prepare, func(question string) (bool, error) {
+			if answers == "" {
+				t.Fatalf("%s: unexpected question: %s", tc.name, question)
+			}
+			answer := answers[:1]
+			answers = answers[1:]
+			golden.WriteString(question + answer + "\n")
+			return answer == "y", nil
+		})
+		if len(finds) != 0 || answers != "" {
+			t.Errorf("%s: %d preparations and answers %q left over", tc.name, len(finds), answers)
+		}
+		switch {
+		case refusal != nil:
+			fmt.Fprintf(&golden, "refused: %s\n\n", refusal)
+		case err != nil:
+			fmt.Fprintf(&golden, "failed: %s\n\n", err)
+		default:
+			consent := settled.Selection.Consent
+			fmt.Fprintf(&golden, "submitted: discard %t, abort %t\n\n", consent.DiscardUntracked, consent.AbortOperations)
+		}
+	}
+	core.AssertGolden(t, "testdata", "move-consent", golden.String())
+}

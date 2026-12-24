@@ -416,6 +416,10 @@ type CommandSpec struct {
 	// it connects to SSHDestination (SCPDownload), so a full disk it reports
 	// is this machine's. Executor-local, never persisted in command plans.
 	writesLocally bool
+	// writesPath is the one target path this command writes, for a command
+	// whose full-disk error does not name it, such as `cat > path`; empty
+	// means unknown. Executor-local, never persisted in command plans.
+	writesPath string
 	// stderrPeer is the SSH destination of the second host this command
 	// drives, whose error lines TagPeerStderr marked; empty means none.
 	// Executor-local, never persisted in command plans.

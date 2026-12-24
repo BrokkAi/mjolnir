@@ -658,13 +658,13 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			return delta != nil && !delta.HistoryCutoff && delta.OriginURL == nil
 		})
 		if originless {
-			return none, core.RefusalPreconditionf("This raw session has no Git origin remote and can only be resumed on its original target.")
+			return none, core.RefusalPreconditionf("This raw session has no Git origin remote and can only be resumed on its original target.").Final()
 		}
 		if isHistoryCutoffOriginDelta && plan == client.ResumePlanWorkspaceToRaw {
-			return none, core.RefusalPreconditionf("A history-cutoff session cannot be resumed into a bare checkout.")
+			return none, core.RefusalPreconditionf("A history-cutoff session cannot be resumed into a bare checkout.").Final()
 		}
 		if _, localBare := targetTemplate.(core.TargetTemplateLocalBare); plan == client.ResumePlanWorkspaceToRaw && !localBare {
-			return none, core.RefusalPreconditionf("Resuming an OriginDelta checkpoint onto an SSH bare target is not supported yet; resume on a local bare or container target.")
+			return none, core.RefusalPreconditionf("Resuming an OriginDelta checkpoint onto an SSH bare target is not supported yet; resume on a local bare or container target.").Final()
 		}
 	}
 	if !originDelta && !historyOnlyArchive && !transferringWorkspace &&
@@ -675,7 +675,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				return none, err
 			}
 			if exists {
-				return none, core.RefusalPreconditionf("This older session still has a local managed checkout on disk; resume it on its original target first, then suspend or move it.")
+				return none, core.RefusalPreconditionf("This older session still has a local managed checkout on disk; resume it on its original target first, then suspend or move it.").Final()
 			}
 		}
 		token, found, err := c.githubTokenForRepositoryPreflight(ctx, sessionID)
@@ -825,15 +825,13 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		return none, err
 	}
 	historyMounts := slices.Clone(destinationMounts)
-	// A Resume leaves the settings saved. A Move has already removed them, and
-	// its retained source records what they were.
-	settingsNotice, settingsDropped := dropped.resumeNotice()
-	if moveOperation != nil {
-		settingsNotice, settingsDropped = moveDestinationNotice(targetTemplate, moveOperation.RecoverySession)
-	}
+	// A Resume leaves the settings saved and says so. A Move removes them when
+	// its destination takes over, and commitMoveDestinationOwns queues the line.
 	var resumeNotices []l10n.Message
-	if settingsDropped {
-		resumeNotices = append(resumeNotices, settingsNotice)
+	if moveOperation == nil {
+		if notice, ok := dropped.resumeNotice(); ok {
+			resumeNotices = append(resumeNotices, notice)
+		}
 	}
 	if generation, isMirror := selectedSource.(restoreSourceMirror); transientArchive != nil && isMirror {
 		if notice, ok := mirrorRestoreNotice(&generation.value); ok {

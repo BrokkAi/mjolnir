@@ -133,6 +133,11 @@ type containerRowText struct {
 	line chat.Line
 }
 
+// paragraph is the row's text, wrapped to the editor's width.
+func (row containerRowText) paragraph() chat.Paragraph {
+	return dialogsParagraph([]chat.Line{row.line}).WithWrap(chat.Wrap{Trim: false})
+}
+
 type containerRowField struct {
 	id ContainerEditFocus
 	// label is the field's translated label, with its colon.
@@ -155,10 +160,14 @@ func (containerRowField) isContainerRow()  {}
 func (containerRowAccess) isContainerRow() {}
 func (containerRowList) isContainerRow()   {}
 
-// containerRowHeight is Row::height.
-func containerRowHeight(row containerRow) int {
-	if list, ok := row.(containerRowList); ok {
-		return max(len(list.lines), 1)
+// containerRowHeight is how many rows of width row takes.
+func containerRowHeight(row containerRow, width int) int {
+	switch row := row.(type) {
+	case containerRowText:
+		return max(row.paragraph().LineCount(width), 1)
+	case containerRowList:
+		return max(len(row.lines), 1)
+	case containerRowField, containerRowAccess:
 	}
 	return 1
 }
@@ -238,7 +247,22 @@ func (e *ContainerEditor) fieldMut(id ContainerEditFocus) *chat.TextInput {
 
 func (e *ContainerEditor) rows() []containerRow {
 	muted := chat.Style{}.Foreground(chat.ThemePalette().Muted)
-	rows := []containerRow{
+	var rows []containerRow
+	// A short terminal cuts the body off at the bottom, so the reason an action
+	// failed comes first.
+	switch {
+	case e.pathCheck != nil:
+		rows = append(rows,
+			containerRowText{chat.StyledLine(l10n.T("Resolving attached directory…"), dialogsWarningStyle())},
+			containerRowText{chat.RawLine("")},
+		)
+	case e.error != nil:
+		for _, line := range dialogsMessageLines(*e.error, dialogsWarningStyle()) {
+			rows = append(rows, containerRowText{line})
+		}
+		rows = append(rows, containerRowText{chat.RawLine("")})
+	}
+	rows = append(rows,
 		containerRowText{chat.RawLine(l10n.F("Session: %s", FitSessionName(e.sessionName, 58)))},
 		containerRowText{chat.StyledLine(containerEditScope.T(), muted)},
 		containerRowText{chat.RawLine("")},
@@ -247,7 +271,7 @@ func (e *ContainerEditor) rows() []containerRow {
 		containerRowText{chat.StyledLine(l10n.T("Empty keeps the target's value."), muted)},
 		containerRowText{chat.RawLine("")},
 		containerRowText{chat.RawLine(l10n.T("Attached directories"))},
-	}
+	)
 	if len(e.mounts) == 0 {
 		rows = append(rows, containerRowText{chat.StyledLine("  "+l10n.Tc("attached directories", "none"), muted)})
 	} else {
@@ -280,19 +304,17 @@ func (e *ContainerEditor) rows() []containerRow {
 	if e.buildCache != nil {
 		buildCache = "  " + *e.buildCache
 	}
-	rows = append(rows,
+	return append(rows,
 		containerRowText{chat.RawLine("")},
 		containerRowText{chat.RawLine(l10n.T("Build cache"))},
 		containerRowText{chat.StyledLine(buildCache, muted)},
 	)
-	warning := chat.Style{}.Foreground(chat.ThemePalette().Warning)
-	switch {
-	case e.pathCheck != nil:
-		rows = append(rows, containerRowText{chat.StyledLine(l10n.T("Resolving attached directory…"), warning)})
-	case e.error != nil:
-		rows = append(rows, containerRowText{chat.StyledLine(*e.error, warning)})
-	}
-	return rows
+}
+
+// fail shows why an action was refused, wherever the body is scrolled to.
+func (e *ContainerEditor) fail(message string) {
+	e.error = &message
+	e.form.RevealTop()
 }
 
 // prepare refreshes eligibility after a domain change, including before the
@@ -311,13 +333,13 @@ func (e *ContainerEditor) prepare() {
 }
 
 // addMount adds the typed mount, filling in a default destination, or
-// replaces the listed one the fields were loaded from. It returns the reason
-// it was rejected, if it was.
-func (e *ContainerEditor) addMount() *string {
+// replaces the listed one the fields were loaded from. It reports whether the
+// mount was accepted; the editor shows why one was not.
+func (e *ContainerEditor) addMount() bool {
 	source := strings.TrimSpace(e.source.Value())
 	if source == "" {
-		message := l10n.T("Enter a host directory to attach.")
-		return &message
+		e.fail(l10n.T("Enter a host directory to attach."))
+		return false
 	}
 	destination := strings.TrimSpace(e.destination.Value())
 	if destination == "" {
@@ -338,15 +360,17 @@ func (e *ContainerEditor) addMount() *string {
 		if refusal, ok := core.RefusalOf(err); ok {
 			message = refusal.MessageIn(l10n.Current())
 		}
-		return &message
+		e.fail(message)
+		return false
 	}
+	e.error = nil
 	e.mounts = mounts
 	e.source.Clear()
 	e.destination.Clear()
 	e.access = core.MountAccessRo
 	e.editingMount = nil
 	e.mountIndex = index
-	return nil
+	return true
 }
 
 // editSelectedMount loads the selected attached directory into the editor
@@ -430,9 +454,10 @@ func (e *ContainerEditor) save() (DashboardAction, error) {
 
 func renderContainerEditor(frame *chat.Frame, area uv.Rectangle, editor *ContainerEditor, surfaces *chat.FrameSurfaces) {
 	rows := editor.rows()
+	width := popupInnerWidth(70, area)
 	total := 0
 	for _, row := range rows {
-		total += containerRowHeight(row)
+		total += containerRowHeight(row, width)
 	}
 	popup := centeredModal(frame, surfaces, 70, max(total+5, 18), area)
 	inner := chat.RectInner(popup, chat.Margin{Horizontal: 1, Vertical: 1})
@@ -448,31 +473,25 @@ func renderContainerEditor(frame *chat.Frame, area uv.Rectangle, editor *Contain
 			}
 			focusRow = &chat.RowRange{Start: rowY + offset, End: rowY + offset + 1}
 		}
-		rowY += containerRowHeight(row)
+		rowY += containerRowHeight(row, width)
 	}
 	form := &editor.form
 	form.BeginFrame()
-	viewport := form.Viewport(body, total, focusRow)
 	title := dismissibleModalTitle(&form.Form, popup, l10n.T("Edit container size and mounts"), chat.Title(true), true)
-	frame.RenderWidget(chat.Modal().WithTitle(title), popup)
+	viewport := renderScrollingModal(frame, form, popup, chat.Modal().WithTitle(title), body, total, focusRow)
 	rowY = 0
 	choices := accessChoices(false)
 	var accessField, sourceField *uv.Rectangle
 	for _, row := range rows {
-		height := containerRowHeight(row)
+		height := containerRowHeight(row, width)
 		rect := viewport.Row(rowY, height)
-		visibleHeight := rect.Dy()
 		switch row := row.(type) {
 		case containerRowText:
-			if visibleHeight > 0 {
-				frame.RenderWidget(row.line, rect)
-			}
+			renderViewportText(frame, viewport, row.paragraph(), rowY, height)
 		case containerRowField:
 			label := row.label + " "
 			labelWidth := min(chat.RawLine(label).Width(), max(rect.Dx()-1, 0))
-			if visibleHeight > 0 {
-				frame.RenderWidget(chat.RawLine(label), uv.Rect(rect.Min.X, rect.Min.Y, labelWidth, rect.Dy()))
-			}
+			frame.RenderWidget(chat.RawLine(label), uv.Rect(rect.Min.X, rect.Min.Y, labelWidth, rect.Dy()))
 			fieldArea := uv.Rect(rect.Min.X+labelWidth, rect.Min.Y, max(rect.Dx()-labelWidth, 0), rect.Dy())
 			switch row.id {
 			case ContainerEditFocusSource:
@@ -486,9 +505,7 @@ func renderContainerEditor(frame *chat.Frame, area uv.Rectangle, editor *Contain
 		case containerRowAccess:
 			label := l10n.T("Access:") + " "
 			labelWidth := min(chat.RawLine(label).Width(), max(rect.Dx()-1, 0))
-			if visibleHeight > 0 {
-				frame.RenderWidget(chat.RawLine(label), uv.Rect(rect.Min.X, rect.Min.Y, labelWidth, rect.Dy()))
-			}
+			frame.RenderWidget(chat.RawLine(label), uv.Rect(rect.Min.X, rect.Min.Y, labelWidth, rect.Dy()))
 			field := uv.Rect(rect.Min.X+labelWidth, rect.Min.Y, max(rect.Dx()-labelWidth, 0), rect.Dy())
 			renderAccessCombo(frame, inner, field, editor.access, choices, &editor.accessCombo, false, &form.Form, ContainerEditFocusAccess)
 			accessField = &field
@@ -591,20 +608,19 @@ func (d *DashboardState) containerPathResolved(context string, path string, err 
 	}
 	editor.waitForPath(nil)
 	if d.PathInputContext() != context {
-		reason := d.containerTargetChanged(editor.sessionID)
-		editor.error = &reason
+		editor.fail(d.containerTargetChanged(editor.sessionID))
 		editor.prepare()
 		return
 	}
 	if err != nil {
-		message := err.Error()
-		editor.error = &message
+		editor.fail(err.Error())
 		return
 	}
 	draft := editor.source
 	editor.source.SetValue(path)
-	editor.error = editor.addMount()
-	if editor.error != nil {
+	if editor.addMount() {
+		editor.form.RevealFocused()
+	} else {
 		editor.source = draft
 	}
 	editor.prepare()
@@ -641,6 +657,7 @@ func (d *DashboardState) applyContainerEditEvent(event tea.Msg, editor Container
 			if modifiers == 0 && (code == tea.KeyDelete || code == 'd') &&
 				(focused == ContainerEditFocusMounts || focused == ContainerEditFocusSuggestions) {
 				editor.removeSelected()
+				editor.form.RevealFocused()
 				editor.prepare()
 				d.mode = ModeEditContainer{&editor}
 				return DashboardActionNone{}
@@ -717,16 +734,14 @@ func (d *DashboardState) applyContainerEditEvent(event tea.Msg, editor Container
 		case ContainerEditFocusSource, ContainerEditFocusDestination:
 			needsHome, err := core.NeedsHome(strings.TrimSpace(editor.source.Value()))
 			if err != nil {
-				message := err.Error()
-				editor.error = &message
+				editor.fail(err.Error())
 				d.mode = ModeEditContainer{&editor}
 				return DashboardActionNone{}
 			}
 			if needsHome {
 				session := d.state.Get().Sessions.GetShared(editor.sessionID)
 				if session == nil {
-					reason := d.containerTargetChanged(editor.sessionID)
-					editor.error = &reason
+					editor.fail(d.containerTargetChanged(editor.sessionID))
 					d.mode = ModeEditContainer{&editor}
 					return DashboardActionNone{}
 				}
@@ -737,11 +752,12 @@ func (d *DashboardState) applyContainerEditEvent(event tea.Msg, editor Container
 				editor.error = nil
 				d.startPathCheck(&editor.source)
 				d.mode = ModeEditContainer{&editor}
+				editor.form.RevealTop()
 				editor.waitForPath(&containerPathCheck{context: d.PathInputContext(), directory: editor.directoryDraft()})
 				editor.prepare()
 				return action
 			}
-			editor.error = editor.addMount()
+			editor.addMount()
 			changedStructure = true
 		case ContainerEditFocusCpus, ContainerEditFocusMemory, ContainerEditFocusMounts, ContainerEditFocusSave:
 			action, err := editor.save()
@@ -753,7 +769,7 @@ func (d *DashboardState) applyContainerEditEvent(event tea.Msg, editor Container
 			if refusal, ok := core.RefusalOf(err); ok {
 				message = refusal.MessageIn(l10n.Current())
 			}
-			editor.error = &message
+			editor.fail(message)
 		}
 	}
 	// An open combobox's cursor lives in the declared control kind, so it is

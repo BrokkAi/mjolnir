@@ -156,7 +156,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
            │Suspend deletes the keep directory without saving its  │
            │contents.                                              │
            │  Cancel     Discard and suspend                       │
-           ╰───────────────────────────────────────────────────────╯
+           ╰ PgUp/PgDn scroll ─────────────────────────────────────╯
 
 
 
@@ -167,7 +167,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
            │Session: session-1                                     │
            │Save a recovery copy and release the environment.      │
            │  Cancel     Discard and suspend                       │
-           ╰───────────────────────────────────────────────────────╯
+           ╰ PgUp/PgDn scroll ─────────────────────────────────────╯
 
 
 
@@ -178,7 +178,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
            │You can resume this session later.                     │
            │                                                       │
            │  Cancel     Discard and suspend                       │
-           ╰───────────────────────────────────────────────────────╯
+           ╰ PgUp/PgDn scroll ─────────────────────────────────────╯
 
 
 
@@ -189,7 +189,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
            │c Cancel  ·  d Discard and suspend                     │
            │                                                       │
            │  Cancel     Discard and suspend                       │
-           ╰───────────────────────────────────────────────────────╯
+           ╰ PgUp/PgDn scroll ─────────────────────────────────────╯
 
 
 
@@ -200,7 +200,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
            │.mj/keep/ (2)                                          │
            │  This session                                         │
            │  Cancel     Discard and suspend                       │
-           ╰───────────────────────────────────────────────────────╯
+           ╰ PgUp/PgDn scroll ─────────────────────────────────────╯
 
 
 
@@ -211,7 +211,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
            │  This session                                         │
            │  Review changes                                       │
            │  Cancel     Discard and suspend                       │
-           ╰───────────────────────────────────────────────────────╯
+           ╰ PgUp/PgDn scroll ─────────────────────────────────────╯
 
 
 
@@ -1785,10 +1785,10 @@ notice while the check runs: Some("Still checking the Git identity on this host�
 │hel ─────────────  │commit. Mjolnir saves this to your global Git             │                   │
 │› · ACP pretty na  │configuration.                                            │  ─────────────────╯
 │  Idle  podman  c  │                                                          │  ─────────────────╮
-│  │ No messages y  │Name:  Ada Lovelace                                       │                   │
-│  │                │Email: ada.example.com                                    │   one to open.    │
-╰─────────────────  │                                                          │  ─────────────────╯
-╭ Targets ▾ ──────  │                                                          │  ────────── ▁   ▄ ╮
+│  │ No messages y  │                                                          │                   │
+│  │                │                                                          │   one to open.    │
+╰─────────────────  │Name:  Ada Lovelace                                       │  ─────────────────╯
+╭ Targets ▾ ──────  │Email: ada.example.com                                    │  ────────── ▁   ▄ ╮
 │  Host / fleet  T  │                                                          │       Add machine │
 ╰─────────────────  │  Skip     Save                                           │  ─────────────────╯
 ╭ Profiles ▾ (not   ╰──────────────────────────────────────────────────────────╯  ────────── ▁   ▄ ╮
@@ -1809,14 +1809,14 @@ escape while saving: None
 │ Create   Open                                                                   ersation.        │
 │                                                                                                  │
 │  Priority — noth  ╭ × Set up Git identity ───────────────────────────────────╮                   │
-│                   │Git on this host has no commit author, so sessions cannot │                   │
-│hel ─────────────  │commit. Mjolnir saves this to your global Git             │                   │
-│› · ACP pretty na  │configuration.                                            │  ─────────────────╯
-│  Idle  podman  c  │                                                          │  ─────────────────╮
-│  │ No messages y  │Name:  Ada Lovelace                                       │                   │
-│  │                │Email: ada.example.com                                    │   one to open.    │
-╰─────────────────  │                                                          │  ─────────────────╯
-╭ Targets ▾ ──────  │Saving Git identity…                                      │  ────────── ▁   ▄ ╮
+│                   │Saving Git identity…                                      │                   │
+│hel ─────────────  │                                                          │                   │
+│› · ACP pretty na  │Git on this host has no commit author, so sessions cannot │  ─────────────────╯
+│  Idle  podman  c  │commit. Mjolnir saves this to your global Git             │  ─────────────────╮
+│  │ No messages y  │configuration.                                            │                   │
+│  │                │                                                          │   one to open.    │
+╰─────────────────  │Name:  Ada Lovelace                                       │  ─────────────────╯
+╭ Targets ▾ ──────  │Email: ada.example.com                                    │  ────────── ▁   ▄ ╮
 │  Host / fleet  T  │                                                          │       Add machine │
 ╰─────────────────  │  Skip     Save                                           │  ─────────────────╯
 ╭ Profiles ▾ (not   ╰──────────────────────────────────────────────────────────╯  ────────── ▁   ▄ ╮
@@ -1835,14 +1835,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │ Create   Open                                                                   ersation.        │
 │                                                                                                  │
 │  Priority — noth  ╭ × Set up Git identity ───────────────────────────────────╮                   │
-│                   │Git on this host has no commit author, so sessions cannot │                   │
-│hel ─────────────  │commit. Mjolnir saves this to your global Git             │                   │
-│› · ACP pretty na  │configuration.                                            │  ─────────────────╯
-│  Idle  podman  c  │                                                          │  ─────────────────╮
-│  │ No messages y  │Name:  Ada Lovelace                                       │                   │
-│  │                │Email: ada.example.com                                    │   one to open.    │
-╰─────────────────  │                                                          │  ─────────────────╯
-╭ Targets ▾ ──────  │Git email "ada.example.com" needs an @                    │  ────────── ▁   ▄ ╮
+│                   │Git email "ada.example.com" needs an @                    │                   │
+│hel ─────────────  │                                                          │                   │
+│› · ACP pretty na  │Git on this host has no commit author, so sessions cannot │  ─────────────────╯
+│  Idle  podman  c  │commit. Mjolnir saves this to your global Git             │  ─────────────────╮
+│  │ No messages y  │configuration.                                            │                   │
+│  │                │                                                          │   one to open.    │
+╰─────────────────  │Name:  Ada Lovelace                                       │  ─────────────────╯
+╭ Targets ▾ ──────  │Email: ada.example.com                                    │  ────────── ▁   ▄ ╮
 │  Host / fleet  T  │                                                          │       Add machine │
 ╰─────────────────  │  Skip     Save                                           │  ─────────────────╯
 ╭ Profiles ▾ (not   ╰──────────────────────────────────────────────────────────╯  ────────── ▁   ▄ ╮

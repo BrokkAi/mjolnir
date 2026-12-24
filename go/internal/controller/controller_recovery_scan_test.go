@@ -1022,6 +1022,7 @@ type recoveryHosts struct {
 	instance string
 	// failing makes every listing fail.
 	failing      bool
+	failLogin    string
 	lists, reads []string
 }
 
@@ -1030,6 +1031,9 @@ func (h *recoveryHosts) executor(t *testing.T) *ctlTestExecutor {
 		line := command.Program + " " + strings.Join(command.Args, " ")
 		if strings.Contains(line, "ownership.json") && strings.Contains(line, "cat") {
 			h.reads = append(h.reads, line)
+			if h.failLogin != "" && strings.Contains(line, h.failLogin) {
+				return core.CommandOutput{Status: 255}, nil
+			}
 			for sessionID, marker := range h.markers {
 				container, err := core.ResourceName(sessionID)
 				requireNoError(t, err)
@@ -1248,9 +1252,8 @@ func TestAFullRecoveryScanReadsEachEngineOnce(t *testing.T) {
 	}
 }
 
-// EC2 targets that differ only in what they launch ask one account the same
-// question. A target with its own SSH login stays separate, because the scan
-// reads the marker with it (#2362).
+// Each profile and login gets its own scan. Repeated sightings of an EC2
+// worker should yield one row under a usable target (#2362, #2443).
 func TestARecoveryScanAsksOneAwsAccountOnce(t *testing.T) {
 	if !isolatedScan(t) {
 		return
@@ -1261,53 +1264,155 @@ func TestARecoveryScanAsksOneAwsAccountOnce(t *testing.T) {
 	identity, err := store.OwnershipIdentity()
 	requireNoError(t, err)
 	const sessionID = "0123456789abcdef0123456789abcdef"
-	var described atomic.Int64
-	api := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
-		described.Add(1)
-		response.Header().Set("Content-Type", "text/xml")
-		tag := func(key, value string) string {
-			return "<item><key>" + key + "</key><value>" + value + "</value></item>"
-		}
-		_, _ = fmt.Fprintf(response, `<DescribeInstancesResponse><reservationSet><item><instancesSet><item><instanceId>i-0123456789abcdef0</instanceId><privateIpAddress>10.0.0.7</privateIpAddress><tagSet>%s%s%s</tagSet></item></instancesSet></item></reservationSet></DescribeInstancesResponse>`,
-			tag(core.ManagedTag, "true"), tag(core.SessionTag, sessionID), tag(core.InstanceTag, identity.String()))
-	}))
-	defer api.Close()
 	settings := filepath.Join(t.TempDir(), "aws")
-	requireNoError(t, os.WriteFile(settings, []byte("[default]\naws_access_key_id = fixture\naws_secret_access_key = fixture\n"), 0o600))
-	t.Setenv("AWS_CONFIG_FILE", settings)
+	requireNoError(t, os.WriteFile(settings, []byte(`[default]
+aws_access_key_id = fixture
+aws_secret_access_key = fixture
+[alias]
+aws_access_key_id = alias
+aws_secret_access_key = fixture
+[other]
+aws_access_key_id = other
+aws_secret_access_key = fixture
+`), 0o600))
+	t.Setenv("AWS_CONFIG_FILE", filepath.Join(t.TempDir(), "config"))
 	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", settings)
-	t.Setenv("AWS_ENDPOINT_URL", api.URL)
 
 	template := core.TargetTemplateAwsEc2{Region: "us-east-1", LaunchTemplate: "small", SSHUser: "ubuntu", AddressSource: core.AwsAddressSourcePrivateIP}
-	large, named, other := template, template, template
+	large, named, admin, public, dns := template, template, template, template, template
+	alias, other, west, key := template, template, template, template
 	large.LaunchTemplate = "large"
-	named.AWSProfile, named.LaunchTemplate = ctlStr("default"), "named"
-	other.SSHUser = "admin"
-	for name, test := range map[string]struct {
-		targets map[string]core.TargetTemplate
-		rows    []string
+	named.AWSProfile = ctlStr("default")
+	admin.SSHUser = "admin"
+	public.AddressSource = core.AwsAddressSourcePublicIP
+	dns.AddressSource = core.AwsAddressSourcePublicDNS
+	alias.AWSProfile = ctlStr("alias")
+	other.AWSProfile = ctlStr("other")
+	west.Region = "us-west-2"
+	key.IdentityFile = ctlStr("old-key")
+	for _, test := range []struct {
+		name                    string
+		targets                 []core.TargetTemplateAwsEc2
+		rows                    []string
+		describes, reads        int
+		failLogin, denyDescribe string
+		hidden, namedScan       bool
+		duplicateInstance       bool
+		marker, address         string
+		unmarked                bool
+		others                  []string
 	}{
-		"what they launch": {map[string]core.TargetTemplate{"a": template, "b": large, "c": named}, []string{"b"}},
-		"their SSH user":   {map[string]core.TargetTemplate{"a": template, "b": other}, []string{"a", "b"}},
+		{name: "what they launch", targets: []core.TargetTemplateAwsEc2{template, large, named}, rows: []string{"b"}, describes: 1, reads: 1},
+		{name: "their SSH user", targets: []core.TargetTemplateAwsEc2{template, admin, large}, rows: []string{"b"}, describes: 2, reads: 2, failLogin: "ubuntu@"},
+		{name: "their address source", targets: []core.TargetTemplateAwsEc2{template, public}, rows: []string{"b"}, describes: 2, reads: 2, failLogin: "10.0.0.7", marker: "a", address: "192.0.2.7"},
+		{name: "their identity file", targets: []core.TargetTemplateAwsEc2{key, template}, rows: []string{"b"}, describes: 2, reads: 2, failLogin: "old-key"},
+		{name: "same account", targets: []core.TargetTemplateAwsEc2{template, alias}, rows: []string{"b"}, describes: 2, reads: 4, hidden: true},
+		{name: "first profile denied describe", targets: []core.TargetTemplateAwsEc2{template, alias}, rows: []string{"b"}, describes: 2, reads: 1, denyDescribe: "Credential=fixture/"},
+		{name: "second profile denied describe", targets: []core.TargetTemplateAwsEc2{template, alias}, rows: []string{"a"}, describes: 2, reads: 1, denyDescribe: "Credential=alias/"},
+		{name: "different accounts", targets: []core.TargetTemplateAwsEc2{template, other}, rows: []string{"a", "b"}, describes: 2, reads: 2},
+		{name: "different regions", targets: []core.TargetTemplateAwsEc2{template, west}, rows: []string{"a", "b"}, describes: 2, reads: 2},
+		{name: "no working login", targets: []core.TargetTemplateAwsEc2{template, admin, large}, rows: []string{"a"}, describes: 2, reads: 2, failLogin: "10.0.0.7", unmarked: true, others: []string{"b", "c"}},
+		{name: "first address missing", targets: []core.TargetTemplateAwsEc2{dns, template}, rows: []string{"b"}, describes: 2, reads: 2, failLogin: "ubuntu@", unmarked: true, address: "10.0.0.7"},
+		{name: "renamed target", targets: []core.TargetTemplateAwsEc2{template, admin, large, alias}, rows: []string{"a"}, describes: 3, reads: 3, marker: "old", others: []string{"b", "c", "d"}},
+		{name: "named scan", targets: []core.TargetTemplateAwsEc2{template, admin}, rows: []string{"a"}, describes: 1, reads: 1, failLogin: "ubuntu@", namedScan: true, unmarked: true},
+		{name: "duplicate session tag in one target", targets: []core.TargetTemplateAwsEc2{template}, rows: []string{"a"}, describes: 1, reads: 2, duplicateInstance: true, marker: "a"},
+		{name: "duplicate session tag across targets", targets: []core.TargetTemplateAwsEc2{template, admin}, rows: []string{"b"}, describes: 2, reads: 4, duplicateInstance: true, failLogin: "ubuntu@"},
 	} {
-		config := core.DefaultConfig()
-		config.Targets = test.targets
-		controller := Controller{Config: config, State: core.NewStateState()}
-		hosts := &recoveryHosts{markers: map[string]string{sessionID: bareMarker(sessionID, "b", identity.String(), "-")}}
-		described.Store(0)
-
-		scan := controller.ScanOrphanWorkers(hosts.executor(t), false)
-
-		var rows []string
-		for _, candidate := range scan.Candidates {
-			rows = append(rows, candidate.TargetTemplateID)
-			if candidate.Ownership == nil {
-				t.Errorf("targets that differ in %s: %+v", name, candidate)
+		t.Run(test.name, func(t *testing.T) {
+			var described atomic.Int64
+			api := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, r *http.Request) {
+				response.Header().Set("Content-Type", "text/xml")
+				if action := r.FormValue("Action"); action != "DescribeInstances" {
+					t.Errorf("unexpected AWS action %q", action)
+					response.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				described.Add(1)
+				if test.denyDescribe != "" && strings.Contains(r.Header.Get("Authorization"), test.denyDescribe) {
+					response.WriteHeader(http.StatusForbidden)
+					_, _ = fmt.Fprint(response, `<Response><Errors><Error><Code>UnauthorizedOperation</Code><Message>denied</Message></Error></Errors></Response>`)
+					return
+				}
+				worker := func(id, session, owner, addresses string) string {
+					return fmt.Sprintf(`<item><instanceId>%s</instanceId>%s<tagSet><item><key>%s</key><value>true</value></item><item><key>%s</key><value>%s</value></item><item><key>%s</key><value>%s</value></item></tagSet></item>`, id, addresses, core.ManagedTag, core.SessionTag, session, core.InstanceTag, owner)
+				}
+				instanceID := "i-0123456789abcdef0"
+				auth := r.Header.Get("Authorization")
+				switch {
+				case strings.Contains(auth, "Credential=other/"):
+					instanceID = "i-0123456789abcdef2"
+				case strings.Contains(auth, "/us-west-2/"):
+					instanceID = "i-0123456789abcdef3"
+				}
+				workers := worker(instanceID, sessionID, identity.String(), "<privateIpAddress>10.0.0.7</privateIpAddress><ipAddress>192.0.2.7</ipAddress>")
+				if test.duplicateInstance {
+					workers += worker("i-0123456789abcdef9", sessionID, identity.String(), "<privateIpAddress>10.0.0.8</privateIpAddress><ipAddress>192.0.2.8</ipAddress>")
+				}
+				if test.hidden {
+					workers += worker("i-0123456789abcdef1", "1123456789abcdef0123456789abcdef", "other", "")
+				}
+				_, _ = fmt.Fprintf(response, `<DescribeInstancesResponse><reservationSet><item><instancesSet>%s</instancesSet></item></reservationSet></DescribeInstancesResponse>`, workers)
+			}))
+			defer api.Close()
+			t.Setenv("AWS_ENDPOINT_URL", api.URL)
+			config := core.DefaultConfig()
+			config.Targets = map[string]core.TargetTemplate{}
+			for i, target := range test.targets {
+				config.Targets[string(rune('a'+i))] = target
 			}
-		}
-		if !slices.Equal(rows, test.rows) || int(described.Load()) != len(test.rows) || len(hosts.reads) != len(test.rows) || len(scan.Warnings) != 0 {
-			t.Errorf("targets that differ in %s: rows %q, %d requests, %d marker reads, warnings %q", name, rows, described.Load(), len(hosts.reads), scan.Warnings)
-		}
+			controller := Controller{Config: config, State: core.NewStateState()}
+			marker := test.marker
+			if marker == "" {
+				marker = "b"
+			}
+			hosts := &recoveryHosts{markers: map[string]string{sessionID: bareMarker(sessionID, marker, identity.String(), "-")}, failLogin: test.failLogin}
+			var scan core.RecoveryScan
+			if test.namedScan {
+				var err error
+				scan, err = controller.ScanOrphanWorkersOnTarget("a", hosts.executor(t), false)
+				requireNoError(t, err)
+			} else {
+				scan = controller.ScanOrphanWorkers(hosts.executor(t), false)
+			}
+			var rows []string
+			for _, candidate := range scan.Candidates {
+				rows = append(rows, candidate.TargetTemplateID)
+				if (candidate.Ownership == nil) != test.unmarked || !slices.Equal(candidate.OtherTargets, test.others) {
+					t.Errorf("unexpected ownership or alternative targets: %+v", candidate)
+				}
+				if test.address != "" {
+					address := candidate.Locator.(core.TargetLocatorAwsEc2).Address
+					if address == nil || *address != test.address {
+						t.Errorf("lost working address: %+v", candidate)
+					}
+				}
+			}
+			if !slices.Equal(rows, test.rows) || int(described.Load()) != test.describes || len(hosts.reads) != test.reads {
+				t.Fatalf("rows %q, %d describes, marker reads %q, warnings %q", rows, described.Load(), hosts.reads, scan.Warnings)
+			}
+			if test.denyDescribe != "" {
+				if len(scan.Warnings) != 1 || !strings.Contains(scan.Warnings[0], "UnauthorizedOperation") {
+					t.Errorf("expected permission warning, got %q", scan.Warnings)
+				}
+				named, err := controller.ScanOrphanWorkersOnTarget(rows[0], hosts.executor(t), false)
+				requireNoError(t, err)
+				if len(named.Candidates) != 1 || named.Candidates[0].Ownership == nil {
+					t.Errorf("named rescan lost worker: %+v", named)
+				}
+			} else if len(scan.Warnings) != 0 {
+				t.Errorf("unexpected warnings: %q", scan.Warnings)
+			}
+			if test.hidden && scan.HiddenOtherInstances != 1 {
+				t.Errorf("hidden = %d", scan.HiddenOtherInstances)
+			}
+			if test.duplicateInstance {
+				named, err := controller.ScanOrphanWorkersOnTarget(rows[0], hosts.executor(t), false)
+				requireNoError(t, err)
+				if len(named.Candidates) != 1 || named.Candidates[0].Locator.(core.TargetLocatorAwsEc2).InstanceID != scan.Candidates[0].Locator.(core.TargetLocatorAwsEc2).InstanceID {
+					t.Errorf("named rescan instance mismatch: full=%+v named=%+v", scan.Candidates, named.Candidates)
+				}
+			}
+		})
 	}
 }
 

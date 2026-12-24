@@ -1830,7 +1830,7 @@ func (c *Controller) ensureSuspendTargetRunning(ctx context.Context, admission *
 		return err
 	}
 	if recovered && outcome == core.TargetRecoveryOutcomeMissing {
-		return core.RefusalPreconditionf("The retained suspend target is missing. Resume the session to recover its runtime.")
+		return core.RefusalPreconditionf("The retained suspend target is missing. Resume the session to recover its runtime.").Final()
 	}
 	return nil
 }

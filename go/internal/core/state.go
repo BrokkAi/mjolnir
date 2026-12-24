@@ -1479,13 +1479,13 @@ func RestartRefusal(sessionID string, state SessionState, canResume bool) Refusa
 	case state == SessionStateProvisioning:
 		return RefusalPreconditionf("This session is still starting, so it has no agent to restart yet. Wait for it to start, then retry.")
 	case canResume && (state == SessionStateError || state == SessionStateStartupCleanup):
-		return RefusalPreconditionf("This session failed, so it has no running agent to restart. Resume it with `mj resume --session %s`.", sessionID)
+		return RefusalPreconditionf("This session failed, so it has no running agent to restart. Resume it with `mj resume --session %s`.", sessionID).Final()
 	case canResume && state == SessionStateStopped:
-		return RefusalPreconditionf("This session is suspended, so it has no running agent to restart. Resume it with `mj resume --session %s`.", sessionID)
+		return RefusalPreconditionf("This session is suspended, so it has no running agent to restart. Resume it with `mj resume --session %s`.", sessionID).Final()
 	case canResume && state == SessionStateLost:
-		return RefusalPreconditionf("This session was lost, so it has no running agent to restart. Resume it with `mj resume --session %s`.", sessionID)
+		return RefusalPreconditionf("This session was lost, so it has no running agent to restart. Resume it with `mj resume --session %s`.", sessionID).Final()
 	default:
-		return RefusalPreconditionf("This session is not running and cannot be resumed, so it has no agent to restart. Remove it with `mj destroy --session %s`.", sessionID)
+		return RefusalPreconditionf("This session is not running and cannot be resumed, so it has no agent to restart. Remove it with `mj destroy --session %s`.", sessionID).Final()
 	}
 }
 
@@ -1906,9 +1906,9 @@ func targetLocatorOwnsContainer(l TargetLocator) bool {
 	panic(fmt.Sprintf("unclassified target locator %T", l))
 }
 
-// targetLocatorIsBare is whether a session runs on a machine directly. It is
+// TargetLocatorIsBare is whether a session runs on a machine directly. It is
 // false while no placement is recorded.
-func targetLocatorIsBare(l TargetLocator) bool {
+func TargetLocatorIsBare(l TargetLocator) bool {
 	switch l.(type) {
 	case TargetLocatorLocalBare, TargetLocatorSshBare, TargetLocatorSshHostBare:
 		return true
@@ -3482,7 +3482,7 @@ type AppliedContainerSettings struct {
 // AppliedContainerSettingsOf is state.rs applied_container_settings (renamed:
 // the function and its result type share a name).
 func AppliedContainerSettingsOf(session *SessionRecord) AppliedContainerSettings {
-	if targetLocatorIsBare(session.Target) {
+	if TargetLocatorIsBare(session.Target) {
 		return AppliedContainerSettings{}
 	}
 	if session.TargetRuntime != nil && session.TargetRuntime.ContainerSettings != nil {

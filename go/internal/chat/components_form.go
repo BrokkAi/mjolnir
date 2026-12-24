@@ -136,11 +136,12 @@ func (f *Form[K]) Viewport(area uv.Rectangle, contentHeight int, focusedBlock *R
 	return f.core.Viewport(area, contentHeight, focusedBlock)
 }
 
-// ScrollViewport moves the scrolling body by rows, up when negative, and at
-// most one body height. The wheel scrolls it without this call; use it for a
-// screen's page keys.
-func (f *Form[K]) ScrollViewport(rows int) {
-	f.core.ScrollViewport(rows)
+// PageViewport gives Page Up and Page Down to the scrolling body when it does
+// not fit its area, and reports whether it did, so the caller can name the
+// keys. Call it after Viewport in each frame. The wheel scrolls the body
+// without this call. Lists in the form lose their page keys while it applies.
+func (f *Form[K]) PageViewport() bool {
+	return f.core.PageViewport()
 }
 
 // RevealFocused reveals the focused block on the next layout, even if focus
@@ -148,6 +149,12 @@ func (f *Form[K]) ScrollViewport(rows int) {
 // existing field.
 func (f *Form[K]) RevealFocused() {
 	f.core.RevealFocused()
+}
+
+// RevealTop scrolls the body to its first row on the next layout, whatever
+// has focus. Use for a message placed above the controls.
+func (f *Form[K]) RevealTop() {
+	f.core.RevealTop()
 }
 
 // SetFieldUsesVerticalKeys reserves vertical arrows for a field's editor or
@@ -172,6 +179,12 @@ func (f *Form[K]) IsDefaultAction(id K) bool {
 // declared control.
 func (f *Form[K]) SetListActivation(id K, activation ListActivation) {
 	f.core.SetListActivation(id, activation)
+}
+
+// SetListKeepsPageKeys gives Page Up and Page Down to a declared list while it
+// has the focus, for a list drawn beside a scrolling body.
+func (f *Form[K]) SetListKeepsPageKeys(id K) {
+	f.core.SetListKeepsPageKeys(id)
 }
 
 // SetListContents identifies list contents independently of selection

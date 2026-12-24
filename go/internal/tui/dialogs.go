@@ -615,9 +615,6 @@ const (
 // ConfirmDialog is a confirmation dialog and its persistent standard-control
 // state.
 type ConfirmDialog struct {
-	scroll       int
-	maxScroll    int
-	pageRows     int // how far a page key scrolls, measured with maxScroll
 	confirmation Confirmation
 	// sessionName is the name the Sessions list shows for the session the
 	// confirmation is about. The body names the session by it, and falls back
@@ -1254,6 +1251,7 @@ func (d *DashboardState) ApplyTargetTest(targetID string, err error) {
 		result.failure = &failure
 	}
 	dialog.result = result
+	dialog.form.RevealTop()
 	syncTargetActionsForm(dialog)
 }
 
@@ -1284,28 +1282,12 @@ func (d *DashboardState) ApplyRepositoryOriginFailure(repositoryID string, messa
 		if mode, ok := d.mode.(ModeRepositoryOrigin); ok && mode.repositoryID == repositoryID {
 			mode.error = &message
 			mode.form.Focus(DialogControlField)
-			mode.form.RevealFocused()
+			mode.form.RevealTop()
 		}
 	})
 }
 
 func (d *DashboardState) handleRepositoryOriginEvent(event tea.Msg, dialog RepositoryOriginDialog) DashboardAction {
-	// An open completion list keeps the page keys for its own rows.
-	if press, ok := event.(tea.KeyPressMsg); ok && !dialog.replacement.IsCompleting() {
-		rows := 0
-		switch chat.KeyPressCode(press) {
-		case tea.KeyPgDown:
-			rows = 5
-		case tea.KeyPgUp:
-			rows = -5
-		}
-		if rows != 0 {
-			dialog.form.ScrollViewport(rows)
-			d.recordEventHandled()
-			d.mode = ModeRepositoryOrigin{&dialog}
-			return DashboardActionNone{}
-		}
-	}
 	// The field's kind carries its popup state, so it is re-declared on every
 	// event before the form reads keys against it.
 	dialog.form.Declare(DialogControlField, dialog.replacement.ControlKind())
@@ -1328,7 +1310,7 @@ func (d *DashboardState) handleRepositoryOriginEvent(event tea.Msg, dialog Repos
 				message := l10n.T("Enter the repository's new origin.")
 				dialog.error = &message
 				dialog.form.Focus(DialogControlField)
-				dialog.form.RevealFocused()
+				dialog.form.RevealTop()
 				d.mode = ModeRepositoryOrigin{&dialog}
 			} else {
 				action := DashboardActionReplaceResumeRepositoryOrigin{
@@ -1514,10 +1496,6 @@ func (d *DashboardState) FinishImport() {
 }
 
 func (d *DashboardState) handleImportProgressEvent(event tea.Msg, progress ImportProgress) DashboardAction {
-	if !progress.cancellable {
-		d.mode = ModeImporting{&progress}
-		return DashboardActionNone{}
-	}
 	result := progress.form.Handle(event)
 	d.lastEventConsumed = result.Consumed
 	cancel := false
@@ -1527,7 +1505,7 @@ func (d *DashboardState) handleImportProgressEvent(event tea.Msg, progress Impor
 	case chat.InteractionActivate[DialogControl]:
 		cancel = interaction.ID == DialogControlCancel
 	}
-	if cancel {
+	if cancel && progress.cancellable {
 		dialog := newConfirmDialog(ConfirmationDismiss{
 			Mode:   ModeImporting{&progress},
 			Intent: DismissalIntentCancelImport,
@@ -1879,11 +1857,6 @@ func (d *DashboardState) handleConfirmationEvent(event tea.Msg, dialog ConfirmDi
 				}
 			}
 		}
-		// The list takes the keys that would scroll the text, but the buttons'
-		// letters work wherever the focus is.
-		if press, ok := event.(tea.KeyPressMsg); focused && (!ok || !chat.IsCharKeyCode(chat.KeyPressCode(press))) {
-			return d.handleConfirmationControls(dialog, event)
-		}
 	}
 	// Every button has a letter, derived from its label by
 	// confirmationAccelerators, so a confirmation never needs Tab.
@@ -1909,29 +1882,6 @@ func (d *DashboardState) handleConfirmationEvent(event tea.Msg, dialog ConfirmDi
 			}
 		}
 	}
-	switch dialog.confirmation.(type) {
-	case ConfirmationConfigurationRepair, ConfirmationLaunchFailed, ConfirmationImportFailed,
-		ConfirmationRepairRepositoryRemotes, ConfirmationConvertRawCheckout, ConfirmationSuspendSession:
-		if press, ok := event.(tea.KeyPressMsg); ok {
-			switch chat.KeyPressCode(press) {
-			case tea.KeyPgDown:
-				dialog.scroll = min(dialog.scroll+dialog.pageRows, dialog.maxScroll)
-			case tea.KeyPgUp:
-				dialog.scroll = max(dialog.scroll-dialog.pageRows, 0)
-			case tea.KeyHome:
-				dialog.scroll = 0
-			default:
-				return d.handleConfirmationControls(dialog, event)
-			}
-			d.mode = ModeConfirm{&dialog}
-			return DashboardActionNone{}
-		}
-	default:
-	}
-	return d.handleConfirmationControls(dialog, event)
-}
-
-func (d *DashboardState) handleConfirmationControls(dialog ConfirmDialog, event tea.Msg) DashboardAction {
 	// The field's kind carries its popup state, so it is re-declared on every
 	// event before the form reads keys against it.
 	result := dialog.form.Handle(event)

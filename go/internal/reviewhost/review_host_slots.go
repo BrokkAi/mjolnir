@@ -9,6 +9,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -38,7 +39,8 @@ func (s *ReviewSlot) View(sessionID string, reviewID string) wiretypes.RuntimeRe
 	case core.ReviewVerdictFindings:
 		verdict = &wiretypes.VerdictView{Kind: wiretypes.VerdictKindFindings, Text: last.Synthesis, Allowed: []core.Resolution{}}
 	case core.ReviewVerdictFailed:
-		verdict = &wiretypes.VerdictView{Kind: wiretypes.VerdictKindFailed, Text: last.Reason, Allowed: []core.Resolution{}}
+		reason := last.Message()
+		verdict = &wiretypes.VerdictView{Kind: wiretypes.VerdictKindFailed, Text: last.Reason, Words: &reason, Allowed: []core.Resolution{}}
 	}
 	roles := s.Driver.Roles()
 	if group := s.Open.ActiveGroup; group != nil {
@@ -65,16 +67,17 @@ func (s *ReviewSlot) View(sessionID string, reviewID string) wiretypes.RuntimeRe
 		for index := range s.Reviewers {
 			descriptions[index] = s.Reviewers[index].Description()
 		}
-		status = fmt.Sprintf("%s · %s", strings.Join(descriptions, "; "), status)
+		status = l10n.Msg("%s · %s", strings.Join(descriptions, "; "), status)
 	}
 	return wiretypes.RuntimeReviewView{
-		SessionID: sessionID,
-		ReviewID:  reviewID,
-		Roots:     s.Roots(),
-		Phase:     s.Driver.Phase(),
-		Roles:     roles,
-		Status:    status,
-		Verdict:   verdict,
+		SessionID:   sessionID,
+		ReviewID:    reviewID,
+		Roots:       s.Roots(),
+		Phase:       s.Driver.Phase(),
+		Roles:       roles,
+		Status:      status.English(),
+		StatusWords: &status,
+		Verdict:     verdict,
 	}
 }
 

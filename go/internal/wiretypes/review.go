@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"iter"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -29,6 +30,9 @@ type RuntimeReviewView struct {
 	Roles []core.RoleStatus    `json:"roles"`
 	// Status is what the review is doing, in one line.
 	Status string `json:"status"`
+	// StatusWords is Status in pieces: each delivery to a client words it in
+	// that client's language (In). Never sent.
+	StatusWords *l10n.Message `json:"-"`
 	// Verdict is present once the review has reached a verdict.
 	Verdict *VerdictView `json:"verdict"`
 	// Questions are forms a reviewing harness is waiting for a person to
@@ -45,6 +49,28 @@ func (v RuntimeReviewView) MarshalJSON() ([]byte, error) {
 func (v *RuntimeReviewView) UnmarshalJSON(data []byte) error {
 	type plain RuntimeReviewView
 	return DaemonDecodeStruct(data, (*plain)(v), true)
+}
+
+// In is the review as a client that reads l's language is shown it: its status,
+// its reviewers' names, why it failed and what its reviewers ask. v is not
+// changed.
+func (v RuntimeReviewView) In(l l10n.Localizer) RuntimeReviewView {
+	v.Status = v.StatusWords.WordedAs(v.Status, l)
+	v.Roles = slices.Clone(v.Roles)
+	for i, role := range v.Roles {
+		label := core.ReviewRoleLabel(role.Role)
+		v.Roles[i].Label = label.WordedAs(role.Label, l)
+	}
+	if v.Verdict != nil {
+		verdict := *v.Verdict
+		verdict.Text = verdict.Words.WordedAs(verdict.Text, l)
+		v.Verdict = &verdict
+	}
+	v.Questions = slices.Clone(v.Questions)
+	for i, question := range v.Questions {
+		v.Questions[i].Request = question.Request.In(l)
+	}
+	return v
 }
 
 // ReviewerQuestion is a form and the reviewer child session that owns it.
@@ -245,6 +271,8 @@ type VerdictView struct {
 	// Text is the findings, or the failure's reason. Empty for a clean
 	// verdict, which resolves itself and is never on screen.
 	Text string `json:"text"`
+	// Words is a failure's reason in pieces. Never sent.
+	Words *l10n.Message `json:"-"`
 	// Allowed is legacy resolution data retained for terminal handoff
 	// compatibility.
 	Allowed []core.Resolution `json:"allowed"`

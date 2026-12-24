@@ -15,7 +15,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -173,6 +172,10 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		// surface sealed. Only the destination's delegation policy can
 		// change on a failed pre-destination retry.
 		sealed := &retained.Selection
+		// Consent can be an answer to a question, which the repeated command
+		// line does not carry.
+		selection.Consent.DiscardUntracked = selection.Consent.DiscardUntracked || sealed.Consent.DiscardUntracked
+		selection.Consent.AbortOperations = selection.Consent.AbortOperations || sealed.Consent.AbortOperations
 		if selection.AdditionalMounts == nil {
 			selection.AdditionalMounts = prepareCloneMounts(sealed.AdditionalMounts)
 		}
@@ -680,15 +683,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 		queue, lockedQueue := core.RetryQueue(request.Queue, retry)
 		updatesRetryPolicy := retry != nil &&
 			!prepareOptionalPolicyEqual(retry.Selection.Subagents, checked.Selection.Subagents)
-		// Acceptance removes the settings a bare target cannot use and queues
-		// the line that says so. A Move to a new environment records that line
-		// itself, from its retained source, once the destination runs.
-		var dropped *l10n.Message
-		if checked.InPlace {
-			if notice, ok := moveDestinationNotice(c.Config.Targets[*checked.Selection.TargetTemplateID], &source); ok {
-				dropped = &notice
-			}
-		}
+		dropped := moveDestinationNotice(core.IsBareProjectTarget(c.Config.Targets[*checked.Selection.TargetTemplateID]), &source)
 		if retry == nil && moveChangesNothing(&source, &checked.Selection) {
 			if err := c.acceptMoveWithExpectedProvider(&prepared.Selection, request.ExpectedProvider, func() error {
 				return store.AcceptUnchangedMove(prepared.OperationID, &checked.Selection, dropped)
