@@ -125,8 +125,10 @@ func TestUsageRollupTimeIndex(t *testing.T) {
 		plan += detail + "\n"
 	}
 	usageMust(t, rows.Err())
-	if !strings.Contains(plan, "session_turn_usage_completed_time") {
-		t.Fatalf("completed-at index missing: %s", plan)
+	for _, table := range []string{"session_turn_usage", "session_quiet_turn_usage"} {
+		if !strings.Contains(plan, "SEARCH "+table+" USING INDEX "+table+"_completed_time") {
+			t.Fatalf("completed-at index of %s missing: %s", table, plan)
+		}
 	}
 }
 

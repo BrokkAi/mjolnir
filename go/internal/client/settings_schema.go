@@ -110,6 +110,7 @@ func Defaults(path []string, value any) any {
 			{Key: "tool_output", Value: "grouped"},
 			{Key: "tool_output_lines", Value: uint64(core.DefaultToolOutputLines)},
 			{Key: "auto_afk_minutes", Value: uint64(0)},
+			{Key: "idle_park_after_minutes", Value: nil},
 		}
 	case first == "notify":
 		return jsonvalue.Object{
@@ -270,6 +271,7 @@ func targetDefaults(kind string) any {
 	}
 	if kind == "bare" {
 		fields.Set("permissions", nil)
+		fields.Set("writable_paths", []any{})
 	} else {
 		fields.Set("keep_s3", nil)
 		fields.Set("keep_bucket", nil)
@@ -385,6 +387,10 @@ func WholeNumberOf(path []string) (WholeNumber, bool) {
 		return WholeNumber{0, core.MaxToolOutputLines, "Enter a whole number from 0 to 50.", true}, true
 	case settingsPathIs(path, "advanced", "auto_afk_minutes"):
 		return WholeNumber{0, math.MaxUint32, "Enter a whole number of minutes from 0 to 4294967295.", true}, true
+	// Not Defaulted: 0 turns parking off, and a cleared field is stored as
+	// absent, which is the default.
+	case settingsPathIs(path, "advanced", "idle_park_after_minutes"):
+		return WholeNumber{0, math.MaxUint32, "Enter a whole number of minutes from 0 to 4294967295.", false}, true
 	case settingsPathIs(path, "sessionwiki", "archive_after_days"):
 		return WholeNumber{1, math.MaxUint32, "Enter a whole number of days, at least 1. Clear the field to keep every session.", false}, true
 	case settingsPathIs(path, "profiles", "*", "context_window_bytes"):
@@ -449,6 +455,7 @@ var settingsLabels = map[string]l10n.Text{
 	"tool_output":                        "Tool calls",
 	"tool_output_lines":                  "Tool output lines",
 	"auto_afk_minutes":                   "Auto-AFK after (minutes)",
+	"idle_park_after_minutes":            "Park sessions after (minutes)",
 	"notify":                             "Notifications",
 	"mode":                               "Notify through",
 	"bell":                               "Ring the terminal bell",
@@ -524,6 +531,7 @@ var settingsLabels = map[string]l10n.Text{
 	"extra_args":                         "SSH arguments",
 	"ssh_args":                           "SSH arguments",
 	"permissions":                        "Agent permissions",
+	"writable_paths":                     "Writable directories",
 	"workspace_prefix":                   "Workspace directory for bare runtimes",
 	"aws_profile":                        "AWS account profile",
 	"region":                             "AWS region",
@@ -666,6 +674,9 @@ func (s SettingsText) NullLabel(path []string, draft any) string {
 		return s.loc.F("%d (default)", core.DefaultToolOutputLines)
 	case settingsPathIs(path, "advanced", "auto_afk_minutes"):
 		return s.loc.F("%d (disabled)", 0)
+	case settingsPathIs(path, "advanced", "idle_park_after_minutes"):
+		limit, _ := (core.AdvancedConfig{}).IdleParkLimit()
+		return s.loc.F("%d (default)", int(limit.Minutes()))
 	// Unset symbols follow the terminal: ASCII on the Linux console or
 	// without a UTF-8 locale, Unicode otherwise.
 	case settingsPathIs(path, "advanced", "symbols"):
@@ -787,6 +798,13 @@ func (s SettingsText) SectionSummary(key string, draft any, theme func(value, dr
 		}
 		if minutes, ok := settingsU64(settingsGet(section, "auto_afk_minutes")); ok && minutes > 0 {
 			parts = append(parts, s.loc.F("auto-AFK after %d min", minutes))
+		}
+		var parking core.AdvancedConfig
+		if minutes, ok := settingsU64(settingsGet(section, "idle_park_after_minutes")); ok {
+			parking.IdleParkAfterMinutes = new(uint32(minutes))
+		}
+		if limit, on := parking.IdleParkLimit(); on {
+			parts = append(parts, s.loc.F("parks after %d min", int(limit.Minutes())))
 		}
 		return strings.Join(parts, " · "), true
 	case "notify":
@@ -1359,7 +1377,7 @@ func (s SettingsText) SpecificHelp(path []string) (string, bool) {
 	case last == "phone":
 		return s.loc.T("Web access changes take effect when the background server next starts. Remote access requires a certificate and key."), true
 	case last == "advanced":
-		return s.loc.T("Display options, activity clocks, session order, symbols, tool calls, and automatic AFK."), true
+		return s.loc.T("Display options, clocks, session order, symbols, tool calls, automatic AFK, and parking."), true
 	case last == "notify":
 		return s.loc.T("How to be told when a session you are not looking at asks a question, fails, or finishes."), true
 	case last == "oracle_mode" && first == "subagents":
@@ -1384,6 +1402,8 @@ func (s SettingsText) SpecificHelp(path []string) (string, bool) {
 		return s.loc.T("Output rows under each inline tool call: the first and last lines, with a count of the rest. 0 hides output."), true
 	case last == "auto_afk_minutes":
 		return s.loc.T("Enter AFK after this many minutes without input in the terminal or web UI. Input resets the timer. 0 disables automatic AFK. Use the AFK return action to come back."), true
+	case last == "idle_park_after_minutes":
+		return s.loc.T("After this long without activity, Mjolnir asks the session's agent whether it waits for anything. If not, it stops the session's processes to free memory. The session stays in the list and starts again when you send a message. 0 turns this off. Blank uses the default."), true
 	case last == "bundles":
 		return s.loc.T("Projects can contain one or more repositories. Choose the main repository where the agent starts."), true
 	case last == "repositories":
@@ -1398,6 +1418,8 @@ func (s SettingsText) SpecificHelp(path []string) (string, bool) {
 		return s.loc.T("The daemon container's image. Blank uses this build's daemon image."), true
 	case last == "mounts" && first == "daemon":
 		return s.loc.T("Directories the daemon container sees, beside your home, Mjolnir's data and settings, and /tmp. Add local projects kept elsewhere."), true
+	case last == "writable_paths":
+		return s.loc.T("Directories on the runtime's machine that agents may write beside the project when they ask for approvals: a full path, or one starting with ~/. Runtimes that allow all actions do not need this. Applies when a session starts or resumes."), true
 	case last == "jev":
 		return s.loc.T("Sends turn text to a classifier; quota recovery needs it. Off stops both; sessions follow on resume or restart."), true
 	case last == "fastino_key" && first == "jev":

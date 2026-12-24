@@ -189,6 +189,11 @@ func carriesImageVariable(name string) bool {
 // container. The directory is the login account's, unless that is missing or
 // empty and the container's is not. An explicit choice is kept.
 //
+// A leading "~" is expanded here as mise expands it, because this function
+// reads the directory. The rest of the path is not cleaned: ".." after a
+// symbolic link would name another directory. A path mise would read relative
+// to its working directory, such as "~user", is not exported.
+//
 // Any entry in the login account's directory keeps it, whether or not mise
 // would read it. Which files mise reads depends on its version, MISE_ENV and
 // the project, and a rule here that missed one would take a working session's
@@ -198,14 +203,15 @@ func PinMiseConfigDirectory(environment LoginEnvironmentEnvironment, containerHo
 	if environment["MISE_CONFIG_DIR"] != "" || environment["MISE_GLOBAL_CONFIG_FILE"] != "" {
 		return
 	}
-	configHome := environment["XDG_CONFIG_HOME"]
+	home, configHome := environment["HOME"], environment["XDG_CONFIG_HOME"]
 	if configHome == "" {
-		configHome = filepath.Join(environment["HOME"], ".config")
+		configHome = core.PathPush(home, ".config")
 	}
-	directory := filepath.Join(configHome, "mise")
-	if !filepath.IsAbs(directory) {
+	configHome, err := core.ExpandHome(configHome, &home)
+	if err != nil || !filepath.IsAbs(configHome) {
 		return
 	}
+	directory := core.PathPush(configHome, "mise")
 	container := filepath.Join(containerHome, ".config", "mise")
 	if filepath.IsAbs(container) && container != directory {
 		if entries, _ := os.ReadDir(container); len(entries) > 0 {
@@ -219,6 +225,35 @@ func PinMiseConfigDirectory(environment LoginEnvironmentEnvironment, containerHo
 		}
 	}
 	environment["MISE_CONFIG_DIR"] = directory
+}
+
+// MiseDataDirectory is the MISE_DATA_DIR that makes mise keep an account's
+// installed tools and shims where it does when the variable is unset. account
+// is an environment whose XDG_DATA_HOME is still the account's, not a staged
+// harness home's. "" when the environment names no home.
+//
+// The account's part of the path is never judged or cleaned: only mise knows
+// what it means. mise expands a leading "~" itself, so cleaning
+// "~/../shared" would name another directory.
+func MiseDataDirectory(account LoginEnvironmentEnvironment) string {
+	names, homeName, leaf := []string{"XDG_DATA_HOME"}, "HOME", filepath.Join(".local", "share")
+	if runtime.GOOS == "windows" {
+		names, homeName, leaf = append(names, "LOCALAPPDATA"), "USERPROFILE", filepath.Join("AppData", "Local")
+	}
+	dataHome := ""
+	for _, name := range names {
+		if dataHome == "" {
+			dataHome, _ = core.LookupEnvironment(account, name)
+		}
+	}
+	if dataHome == "" {
+		home, _ := core.LookupEnvironment(account, homeName)
+		if home == "" {
+			return ""
+		}
+		dataHome = core.PathPush(home, leaf)
+	}
+	return core.PathPush(dataHome, "mise")
 }
 
 // Bootstrap is the minimal account identity for recovery that must not

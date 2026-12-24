@@ -299,23 +299,23 @@ func subagentsArrayEntry(object *jsonvalue.Object, key string, invalid string) (
 	return array, nil
 }
 
-// configureDshNativeSubagents: DSH composes every profile over a home-level
-// `cordis.patch.yml`, the supported deployment seam for removing plugins. A
-// session whose delegation policy suppresses native sub-agents gets DSH's
-// native-delegation rows disabled there, so DSH never presents itself as the
-// root agent above Mjolnir's tree. A native session gets an empty patch, so
-// a retained home cannot keep an earlier launch's suppression.
+// configureDshHomePatch: DSH composes every profile over a home-level
+// `cordis.patch.yml`, the supported deployment seam for configuring and
+// removing plugins. Every session gets an instruction budget there that holds
+// the staged AGENTS.md whole. A session whose delegation policy suppresses
+// native sub-agents also gets DSH's native-delegation rows disabled, so DSH
+// never presents itself as the root agent above Mjolnir's tree.
 //
 // The worker writes this on every harness start, because an upgrade or
 // recovery replaces the launch configuration without restaging the profile.
 // A home that is not the session's private staged profile may be the
 // person's own and is left alone.
-func configureDshNativeSubagents(root string, sessionID string, home string, suppressNative bool) error {
+func configureDshHomePatch(root string, sessionID string, home string, suppressNative bool) error {
 	if !privateStagedHome(root, sessionID, home) {
 		return nil
 	}
 	path := filepath.Join(home, core.DshHomeDirectory, core.DshHomePatchFile)
-	patch := core.DshNativeSubagentsPatch(suppressNative)
+	patch := core.DshSessionHomePatch(suppressNative)
 	if err := core.AtomicWrite(path, []byte(patch)); err != nil {
 		return fmt.Errorf("write DSH home patch %s: %w", path, err)
 	}
@@ -1520,9 +1520,9 @@ type queueState struct {
 	// them. Only a claimed request whose action is free of side effects may
 	// be withdrawn: any other may already have taken effect.
 	claimedRequests map[string]struct{}
-	// answeredWithoutAck are requests already answered to the MCP caller
-	// without an acknowledgement being required. Completion transfers them
-	// to callerAcknowledged.
+	// answeredWithoutAck are requests whose caller will not acknowledge the
+	// reply, because its call ended or it was answered without one (see
+	// callerLeft). Completion transfers them to callerAcknowledged.
 	answeredWithoutAck map[string]struct{}
 	// peerAcceptedRequests are requests a colocated target worker explicitly
 	// accepted. This is distinct from answeredWithoutAck: an outcome-unknown
@@ -1938,6 +1938,20 @@ func (s *queueState) dropRequest(id string) {
 	delete(s.pendingLocalReviewRequests, id)
 }
 
+// callerLeft records that no caller will acknowledge the reply to id, so that
+// only the daemon still holds its admission slot. An outstanding request stays
+// outstanding, and its completion transfers the receipt.
+//
+// The mark needs no queue write of its own: the next write saves it, and
+// SubagentEndpointOpen makes it for every request of an earlier worker.
+func (s *queueState) callerLeft(id string) {
+	if _, queued := s.requests[id]; queued {
+		s.answeredWithoutAck[id] = struct{}{}
+	} else if _, completed := s.completions[id]; completed {
+		s.callerAcknowledged[id] = struct{}{}
+	}
+}
+
 // clone is Rust's derive(Clone): every map is copied.
 func (s *queueState) clone() queueState {
 	return queueState{
@@ -2233,6 +2247,14 @@ func SubagentEndpointOpen(root string) (*SubagentEndpoint, error) {
 	}
 	if err := endpoint.importLegacyResults(); err != nil {
 		return nil, err
+	}
+	// No call outlives the worker that served it.
+	opened := &endpoint.state.state
+	for id := range opened.requests {
+		opened.callerLeft(id)
+	}
+	for id := range opened.completions {
+		opened.callerLeft(id)
 	}
 	return endpoint, nil
 }
@@ -3245,9 +3267,7 @@ func (e *SubagentEndpoint) answerUnavailable(requestID, tool string, presence *D
 	_, answered := state.answeredWithoutAck[requestID]
 	_, deliveryUnconfirmed := state.peerDeliveryUnconfirmed[requestID]
 	if queued && (claimed || answered || deliveryUnconfirmed) && !request.Action.SideEffectFree() {
-		if err := e.recordAnsweredWithoutAck(requestID); err != nil {
-			return nil, err
-		}
+		state.callerLeft(requestID)
 		// Wake the agent with outcome-unknown guidance rather than "retry
 		// now".
 		presence.armUnknownOutcomeTool(tool)
@@ -3267,22 +3287,11 @@ func (e *SubagentEndpoint) answerUnavailable(requestID, tool string, presence *D
 	return unavailableReplyAnswered{subagentAnswer{result: daemonUnavailableResult(requestID, tool, seconds)}}, nil
 }
 
-// recordAnsweredWithoutAck records that a queued request's caller has been
-// answered and will not acknowledge the reply, so the request's completion
-// transfers the receipt. The caller holds the queue lock.
-func (e *SubagentEndpoint) recordAnsweredWithoutAck(requestID string) error {
-	state := &e.state.state
-	_, queued := state.requests[requestID]
-	if _, answered := state.answeredWithoutAck[requestID]; !queued || answered {
-		return nil
-	}
-	next := state.clone()
-	next.answeredWithoutAck[requestID] = struct{}{}
-	if err := e.persist(&next); err != nil {
-		return err
-	}
-	*state = next
-	return nil
+// callerLeft ends the claim of the caller of requestID on its reply.
+func (e *SubagentEndpoint) callerLeft(requestID string) {
+	e.state.mu.Lock()
+	defer e.state.mu.Unlock()
+	e.state.state.callerLeft(requestID)
 }
 
 // preparePeerSend resolves a send_message target to a colocated sibling this
@@ -3904,13 +3913,9 @@ func (e *SubagentEndpoint) generations() *async.WatchCell[uint64] {
 // takeResultAtDeadline inspects a result under the same lock used by
 // Complete, so timeout and completion have one serialized winner.
 //
-// Without a result the caller is answered that the request is still
-// pending, and its call ends: every call has a fresh request ID, so no
-// caller ever acknowledges the reply a later completion stores. Recording
-// the request as answered without an acknowledgement here lets that
-// completion transfer the receipt, so the reply retires once the daemon
-// acknowledges it instead of holding a slot of the admission bound forever
-// (#1866).
+// Without a result the caller is answered that the request is still pending,
+// so it is recorded as gone in the same hold of the lock: another call for the
+// request must not withdraw what this one was told is pending.
 func (e *SubagentEndpoint) takeResultAtDeadline(requestID string) (*core.SubagentToolResult, error) {
 	e.state.mu.Lock()
 	defer e.state.mu.Unlock()
@@ -3918,7 +3923,8 @@ func (e *SubagentEndpoint) takeResultAtDeadline(requestID string) (*core.Subagen
 	if err != nil || result != nil {
 		return result, err
 	}
-	return nil, e.recordAnsweredWithoutAck(requestID)
+	e.state.state.callerLeft(requestID)
+	return nil, nil
 }
 
 // socketReply is the worker's answer on the sub-agent socket (serde
@@ -4090,7 +4096,13 @@ func subagentsServeOne(ctx context.Context, stream net.Conn, endpoint *SubagentE
 // subagentsExecuteRequest runs one tool request through this worker's queue
 // to its answer: the socket server serves its callers with it, and so does
 // the worker's own utility service for gh_subscribe.
+//
+// A caller is gone once the call that serves it has ended, however it ended
+// and whether or not the answer reaches the caller: every call has a request
+// ID of its own, so no later call acknowledges the reply. The acknowledgement
+// a caller does send only lets the reply's body be deleted sooner.
 func subagentsExecuteRequest(ctx context.Context, request core.SubagentToolRequest, endpoint *SubagentEndpoint) (socketReply, error) {
+	defer endpoint.callerLeft(request.RequestID)
 	// Enqueue and direct peer delivery share one admission with the cut.
 	// Even read-only tools persist a request in the daemon queue.
 	mutationGuard, err := endpoint.tryEnterQuiesceMutation()

@@ -217,9 +217,6 @@ type WaitObservation struct {
 	// running are alive, as its worker published it. Only the live snapshot
 	// carries it.
 	WorkLiveness core.Liveness
-	// HoldGiveUpAtMs is when a held child, waiting for those processes, is
-	// asked to hand back what it has. The wait wakes then.
-	HoldGiveUpAtMs *int64
 	// Handback is the report a child handed back, and the turn it answers.
 	Handback *Handback
 }
@@ -433,19 +430,10 @@ func (o *WaitObservation) ApplySubagentReport(handbackTool bool, report *core.Su
 		inFlight = append(inFlight, o.ActiveTurn.CommandID)
 	}
 	switch state := core.ReportStateOf(handbackTool, report, turn, &o.WorkLiveness, inFlight, nowMs).(type) {
-	case core.ReportStatePending:
+	// A held child waits for its own processes: its turn is no ending yet.
+	case core.ReportStatePending, core.ReportStateHeld:
 		commandID := turn.CommandID
 		o.ReportPendingFor = &commandID
-	// A held child waits for its own processes: its turn is no ending yet,
-	// and the wait wakes when the hold gives up.
-	case core.ReportStateHeld:
-		commandID := turn.CommandID
-		o.ReportPendingFor = &commandID
-		o.HoldGiveUpAtMs = nil
-		if state.FollowUp == nil {
-			giveUpAtMs := state.GiveUpAtMs
-			o.HoldGiveUpAtMs = &giveUpAtMs
-		}
 	case core.ReportStateDelivered:
 		o.Handback = &Handback{Report: state.Message, TurnID: turn.CommandID}
 	case core.ReportStateFallback:

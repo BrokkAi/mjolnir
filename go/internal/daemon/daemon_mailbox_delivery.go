@@ -1365,7 +1365,26 @@ func deliverMailboxEventWithWakeRunner(ctx context.Context, state mailboxRecipie
 		}
 		detail = cause
 		if _, parentMessage := event.Body.(core.MailboxEventBodyParentMessage); parentMessage {
-			detail = fmt.Sprintf("%s. %s", cause, core.FailedChildCloseGuidance)
+			version := record.UpdatedAt
+			if effectiveState == core.SessionStateError && record.State != effectiveState {
+				durable, workErr, taskErr := mailboxBlocking(ctx, func() (*core.SessionRecord, error) {
+					return store.ReadDurableSessionRecord(record.ID)
+				})
+				if taskErr != nil {
+					return nil, fmt.Errorf("load durable recipient version failed: %w", taskErr)
+				}
+				if workErr != nil {
+					return nil, workErr
+				}
+				if durable != nil {
+					version = durable.UpdatedAt
+				}
+			}
+			guidance, err := childFailureGuidance(ctx, effectiveState, record.ID, version)
+			if err != nil {
+				return nil, err
+			}
+			detail = fmt.Sprintf("%s. %s", cause, guidance)
 		}
 	} else {
 		detail = "recipient closed before delivery was confirmed"

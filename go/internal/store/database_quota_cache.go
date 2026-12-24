@@ -11,7 +11,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
-// LoadQuotaSnapshots lists the last successful observation per identity.
+// LoadQuotaSnapshots lists the last successful observation per identity, or
+// the verification refusal that followed it.
 // Saving a usable history sample updates this table in the same transaction,
 // so even retired profiles can be found without scanning the full history.
 func LoadQuotaSnapshots() (map[string]*wiretypes.ProfileQuota, error) {
@@ -303,7 +304,9 @@ func quotaCacheSaveReport(conn *Connection, identity string, report *wiretypes.P
 		identity, report.ProfileID, report.Harness.ID(), int64(report.RefreshedAtEpochSeconds), string(body)); err != nil {
 		return err
 	}
-	if report.Error != nil {
+	// A failed probe leaves the cache alone. A verification refusal is not a
+	// failed reading: it holds until a probe succeeds, across restarts too.
+	if report.Error != nil && report.AccountVerificationURL == nil {
 		return transaction.Commit()
 	}
 	merged := *report

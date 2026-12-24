@@ -38,7 +38,7 @@ func TestIsolatedProfileStagingRemovesTheHostCliSkillAndMatchesSync(t *testing.T
 		if err := StageManagedSkills(kind, stage, core.SkillsScopeIsolated); err != nil {
 			t.Fatal(err)
 		}
-		if fixtureExists(filepath.Join(stage, directory)) {
+		if fixtureExists(filepath.Join(stage, kind.StagedUserPath(directory))) {
 			t.Fatalf("%v kept the host CLI skill", kind)
 		}
 		installed, err := core.CollectSkills(kind, stage)
@@ -56,7 +56,7 @@ func TestIsolatedProfileStagingRemovesTheHostCliSkillAndMatchesSync(t *testing.T
 		if err != nil {
 			t.Fatal(err)
 		}
-		if readFixture(t, filepath.Join(stage, relative)) != "review" {
+		if readFixture(t, filepath.Join(stage, kind.StagedUserPath(filepath.ToSlash(relative)))) != "review" {
 			t.Fatalf("%v lost the user's skill", kind)
 		}
 	}
@@ -105,19 +105,19 @@ func TestStagingLeavesHarnessOwnedSkillsToTheHarness(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if readFixture(t, filepath.Join(staged, skill)) != skill+"\n" {
+		if readFixture(t, filepath.Join(staged, kind.StagedUserPath(skill))) != skill+"\n" {
 			t.Fatalf("%v lost the user's skill", kind)
 		}
 		for _, path := range kind.HarnessOwnedSkillPaths() {
 			if !slices.ContainsFunc(owned, func(relative string) bool { return strings.HasPrefix(relative, path+"/") }) {
 				t.Fatalf("no test file under %v %s", kind, path)
 			}
-			if fixtureExists(filepath.Join(staged, path)) {
+			if fixtureExists(filepath.Join(staged, kind.StagedUserPath(path))) {
 				t.Fatalf("%v %s was staged", kind, path)
 			}
 		}
 		for _, relative := range owned {
-			if fixtureExists(filepath.Join(staged, relative)) {
+			if fixtureExists(filepath.Join(staged, kind.StagedUserPath(relative))) {
 				t.Fatalf("%v %s was staged", kind, relative)
 			}
 		}

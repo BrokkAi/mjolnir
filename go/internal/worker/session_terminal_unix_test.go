@@ -14,6 +14,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -101,6 +102,12 @@ func TestSessionTerminalIsOneShellWhoseOutputAViewerCanRejoin(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("SHELL", "/bin/sh")
 	t.Setenv("ENV", "")
+	// As the worker does before it serves. A process that a script starts with
+	// `&` begins with SIGINT ignored, and so would every command below it;
+	// catching the signal gives the shell its default action back (#2227).
+	interrupts := make(chan os.Signal, 1)
+	signal.Notify(interrupts, os.Interrupt)
+	defer signal.Stop(interrupts)
 	directory := filepath.Join(home, "it's a dir")
 	if err := os.Mkdir(directory, 0o755); err != nil {
 		t.Fatal(err)
@@ -142,7 +149,13 @@ func TestSessionTerminalIsOneShellWhoseOutputAViewerCanRejoin(t *testing.T) {
 		}
 	}
 	jobs(0)
-	first.typeIn("sleep 600\n")
+	// The shell makes a job the foreground group before the job's process has
+	// dropped the shell's own SIGINT handler, and a Ctrl-C in between is lost
+	// (#2227). The job's own line says that it is past that. The typed line
+	// echoes `job=$$`; only the job's line has digits.
+	first.typeIn("sh -c 'echo job=$$; exec sleep 600'\n")
+	printed := regexp.MustCompile(`job=\d+\r?\n`)
+	first.until("the job's own line", func() bool { return printed.MatchString(first.text) })
 	jobs(1)
 	first.typeIn("\x03")
 	jobs(0)
@@ -345,6 +358,38 @@ func TestSessionTerminalInputIdentityDeduplicatesRetriedWrites(t *testing.T) {
 	}
 }
 
+// startJobThatIgnoresHangup runs a job that ignores the hangup, with a shell
+// that waits on it, and answers the job's process id.
+func startJobThatIgnoresHangup(t *testing.T, terminals *SessionTerminals, id string) int {
+	t.Helper()
+	reader := &terminalReader{t: t, terminals: terminals, id: id}
+	reader.typeIn("sh -c 'trap \"\" HUP; echo job=$$; sleep 600'\n")
+	// The typed line echoes `job=$$`; only the job's own line has digits.
+	printed := regexp.MustCompile(`job=(\d+)\r?\n`)
+	reader.until("the job's pid", func() bool { return printed.MatchString(reader.text) })
+	job, err := strconv.Atoi(printed.FindStringSubmatch(reader.text)[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return job
+}
+
+// awaitJobGone waits for a job that was killed before its terminal finished.
+// Whoever adopted it reaps it a moment later, and until then its process id
+// still answers signal 0, which only asks whether the process exists.
+func awaitJobGone(t *testing.T, job int) {
+	t.Helper()
+	gone := time.Now().Add(30 * time.Second)
+	for syscall.Kill(job, 0) == nil {
+		if time.Now().After(gone) {
+			// The job leads its own process group; leave nothing running.
+			_ = syscall.Kill(-job, syscall.SIGKILL)
+			t.Fatalf("job %d outlived its terminal", job)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // Ending the terminal ends a shell that is in the middle of something, and
 // what it left running, and waits for both: nothing of a session's terminal
 // outlives its worker.
@@ -364,16 +409,7 @@ func TestClosingSessionTerminalsEndsTheShellAndItsJobs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reader := &terminalReader{t: t, terminals: terminals, id: answer.TerminalID}
-	// A job that ignores the hangup, and a shell that waits on it.
-	reader.typeIn("sh -c 'trap \"\" HUP; echo job=$$; sleep 600'\n")
-	// The typed line echoes `job=$$`; only the job's own line has digits.
-	printed := regexp.MustCompile(`job=(\d+)\r?\n`)
-	reader.until("the job's pid", func() bool { return printed.MatchString(reader.text) })
-	job, err := strconv.Atoi(printed.FindStringSubmatch(reader.text)[1])
-	if err != nil {
-		t.Fatal(err)
-	}
+	job := startJobThatIgnoresHangup(t, terminals, answer.TerminalID)
 	closed := make(chan struct{})
 	go func() {
 		terminals.Close()
@@ -387,17 +423,51 @@ func TestClosingSessionTerminalsEndsTheShellAndItsJobs(t *testing.T) {
 	if released.Load() != 1 {
 		t.Fatalf("%d admissions returned, want 1", released.Load())
 	}
-	// The job was killed before Close returned; whoever adopted it reaps it
-	// a moment later, and until then its process id still answers signal 0,
-	// which only asks whether the process exists.
-	gone := time.Now().Add(30 * time.Second)
-	for syscall.Kill(job, 0) == nil {
-		if time.Now().After(gone) {
-			t.Fatalf("job %d outlived its terminal", job)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	awaitJobGone(t, job)
 	if _, err := terminals.Serve(context.Background(), core.RelayRequestSessionTerminal{Operation: core.RelaySessionTerminalEnsure, Cols: 80, Rows: 24}); err == nil {
 		t.Fatal("a shell started after the terminals were closed")
 	}
+}
+
+// The hangup can end the shell before the terminal's supervisor is told that
+// the terminal is ending. The jobs that stay are killed all the same (#2265).
+func TestEndingSessionTerminalKillsItsJobsWhenTheShellExitsFirst(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SHELL", "/bin/sh")
+	t.Setenv("ENV", "")
+	// Under nohup the shell would ignore the hangup too; catching the signal
+	// gives the shell its default action back.
+	hangups := make(chan os.Signal, 1)
+	signal.Notify(hangups, syscall.SIGHUP)
+	defer signal.Stop(hangups)
+	terminals := NewSessionTerminals(home, func(core.RelaySessionTerminalOperation) (func(), error) {
+		return func() {}, nil
+	})
+	defer terminals.Close()
+	answer, err := terminals.Serve(context.Background(), core.RelayRequestSessionTerminal{Operation: core.RelaySessionTerminalEnsure, Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := startJobThatIgnoresHangup(t, terminals, answer.TerminalID)
+	terminal, err := terminals.find(answer.TerminalID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// What end does, stopped just before it announces the end: the
+	// supervisor has only the shell's exit to go by.
+	terminal.mu.Lock()
+	terminal.killRest = sessionTerminalHangUp(terminal.process)
+	terminal.mu.Unlock()
+	finished := make(chan struct{})
+	go func() {
+		terminals.lifetimes.Wait()
+		close(finished)
+	}()
+	select {
+	case <-finished:
+	case <-time.After(60 * time.Second):
+		t.Fatal("the terminal did not finish after its shell exited")
+	}
+	awaitJobGone(t, job)
 }

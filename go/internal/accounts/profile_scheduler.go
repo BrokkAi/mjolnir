@@ -93,10 +93,14 @@ func CandidateQuotaFromPublication(publication *QuotaReportPublication, harness 
 
 // SchedulingReport is the report scheduling trusts for one publication: a
 // clean latest probe, else a schedulable `last_good` during a transient
-// failure.
+// failure. An account waiting for verification has none: its last good
+// allowance cannot be used.
 func SchedulingReport(publication *QuotaReportPublication, nowSeconds int64) *wiretypes.ProfileQuota {
 	if publication.Report != nil && publication.Report.Error == nil {
 		return publication.Report
+	}
+	if publication.Report != nil && publication.Report.AccountVerificationURL != nil {
+		return nil
 	}
 	if publication.LastGood != nil && lastGoodSchedulable(publication.LastGood, nowSeconds) {
 		return publication.LastGood

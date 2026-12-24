@@ -543,9 +543,12 @@ type DurableRelay struct {
 	// open a turn. The runtime sets this from the configured harness right
 	// after open.
 	harnessTurns HarnessTurnPolicy
-	// The last targeted stop that passed the ACP inbox's ownership check.
-	// Only relevant while that command is in flight on this worker.
+	// The last stop the ACP session accepted with no prompt running. Only
+	// relevant while that command is in flight on this worker.
 	acpStopID string
+	// acpStopTurn is the approval turn that stop closed, when it is over
+	// once the harness turn settles. nil otherwise.
+	acpStopTurn *approvalTurn
 	// backgroundWork is where commands the agent left running are read from.
 	backgroundWork BackgroundWorkPolicy
 	// foregroundTools are tool calls that still report pending or
@@ -1768,6 +1771,7 @@ func (r *DurableRelay) OperationalState() core.RelayOperationalState {
 	state.InferredIdleSinceMs = facts.InferredIdleSinceMs
 	state.TurnImminent = facts.TurnImminent
 	state.BackgroundNeeded = facts.BackgroundNeeded
+	state.WorkLiveness = r.publishedWorkLiveness(core.EpochMillis())
 	state.Activity = core.Classify(&facts)
 	if count := len(facts.ToolsInFlight); count > 0 {
 		started := facts.ToolsInFlight[count-1].StartedAtMs
@@ -2121,31 +2125,47 @@ func (r *DurableRelay) watchedWork() (core.WorkLiveness, []core.ProcessIdentity,
 	if liveness == nil || liveness.Alive == 0 {
 		return core.WorkLiveness{}, nil, false
 	}
-	completion := r.snapshot.TurnCompletion
-	if completion == nil || completion.CompletedOrdinal != liveness.CompletedOrdinal {
+	facts := r.finishedTurnFacts(liveness.CompletedOrdinal)
+	if facts == nil {
 		return core.WorkLiveness{}, nil, false
-	}
-	// A prompted turn's facts are in its handled command; an autonomous
-	// harness turn's are on its settlement.
-	var facts *core.WorkFacts
-	handled, ok := r.snapshot.HandledCommands[completion.CommandID]
-	if prompt, isPrompt := handled.Outcome.(core.RelayCommandOutcomePrompt); ok && isPrompt {
-		if prompt.WorkFacts == nil {
-			return core.WorkLiveness{}, nil, false
-		}
-		facts = prompt.WorkFacts
-	} else {
-		work := r.snapshot.HarnessTurnWork
-		if work == nil || work.CompletedOrdinal != liveness.CompletedOrdinal {
-			return core.WorkLiveness{}, nil, false
-		}
-		facts = &work.Facts
 	}
 	processes := facts.Processes.Known()
 	if processes == nil {
 		return core.WorkLiveness{}, nil, false
 	}
 	return *liveness, slices.Clone(processes.Identities), true
+}
+
+// finishedTurnFacts is what was observed when the latest finished turn ended,
+// or nil when completedOrdinal names another turn. A prompted turn's facts are
+// in its handled command; an autonomous harness turn's are on its settlement.
+func (r *DurableRelay) finishedTurnFacts(completedOrdinal uint64) *core.WorkFacts {
+	completion := r.snapshot.TurnCompletion
+	if completion == nil || completion.CompletedOrdinal != completedOrdinal {
+		return nil
+	}
+	handled, ok := r.snapshot.HandledCommands[completion.CommandID]
+	if prompt, isPrompt := handled.Outcome.(core.RelayCommandOutcomePrompt); ok && isPrompt {
+		return prompt.WorkFacts
+	}
+	if work := r.snapshot.HarnessTurnWork; work != nil && work.CompletedOrdinal == completedOrdinal {
+		return &work.Facts
+	}
+	return nil
+}
+
+// publishedWorkLiveness is the recorded liveness with the worker's word on
+// whether the wait for those processes has lasted long enough. Both the end of
+// the turn and nowMs come from this host's clock.
+func (r *DurableRelay) publishedWorkLiveness(nowMs int64) *core.WorkLiveness {
+	if r.snapshot.WorkLiveness == nil {
+		return nil
+	}
+	published := *r.snapshot.WorkLiveness
+	facts := r.finishedTurnFacts(published.CompletedOrdinal)
+	waitedOut := facts != nil && core.SaturatingSubInt64(nowMs, int64(facts.ObservedAtMs)) >= core.HoldGiveUpMs
+	published.WaitedOut = &waitedOut
+	return &published
 }
 
 // recordWorkLiveness publishes a recount, unless the turn it counts is no
@@ -2811,8 +2831,8 @@ func (r *DurableRelay) configurationRequestInFlight() bool {
 	return false
 }
 
-// A result can beat CancelApplied. CancelTurn goes straight to the harness,
-// but a targeted stop can still be rejected in the ACP inbox after claim.
+// A result can beat CancelApplied, and a claimed stop can still be rejected
+// in the ACP inbox, so a stop in flight counts once the session accepted it.
 func (r *DurableRelay) harnessStopStarted(ordinal uint64) bool {
 	stop := r.snapshot.CancellingHarnessTurn
 	if stop == nil || stop.FirstOrdinal != ordinal {
@@ -2821,19 +2841,8 @@ func (r *DurableRelay) harnessStopStarted(ordinal uint64) bool {
 	if stop.Applied {
 		return true
 	}
-	for id, dispatch := range r.snapshot.Dispatches {
-		if dispatch.State != core.RelayDispatchStateInFlight {
-			continue
-		}
-		switch command := dispatch.Command.(type) {
-		case core.RelayCommandCancelTurn:
-			return true
-		case core.RelayCommandCancelTurnTarget:
-			return id == r.acpStopID && command.Target == (core.TurnInterruptTargetAutonomous{StartOrdinal: ordinal})
-		default:
-		}
-	}
-	return false
+	dispatch, ok := r.snapshot.Dispatches[r.acpStopID]
+	return ok && dispatch.State == core.RelayDispatchStateInFlight
 }
 
 func (r *DurableRelay) settleHarnessTurn(origin *string, stopReason string) error {
@@ -2880,6 +2889,10 @@ func (r *DurableRelay) settleHarnessTurn(origin *string, stopReason string) erro
 	})
 	if err != nil {
 		return err
+	}
+	if r.acpStopTurn != nil {
+		r.acpStopTurn.end()
+		r.acpStopTurn = nil
 	}
 	// Settlement and detachment share the relay owner lock. Keep task IDs as
 	// tombstones so late terminal updates cannot claim a successor. Late

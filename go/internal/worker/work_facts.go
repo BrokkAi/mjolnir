@@ -185,9 +185,8 @@ type Described struct {
 
 type ScanContext struct {
 	WorkerPID uint32
-	// HarnessAgeMs is the age of the harness's configured session in ms;
-	// nil before it exists.
-	HarnessAgeMs *int64
+	// HarnessAgeMs is the age of the harness's configured session in ms.
+	HarnessAgeMs int64
 	// Launch is the launch's bridge and its start, on the clock of SampledMs.
 	Launch bridgeStart
 	// SampledMs is the instant the ages in the table were measured at.
@@ -358,9 +357,7 @@ func selectProcesses(rows []ProcRow, scan *ScanContext, describe func(*ProcRow) 
 //
 //   - part of this launch before readiness: the descendant already ran
 //     when the harness session was configured, and no earlier launch can
-//     have left it (workFactsNotLeftBehind), or it is the bridge itself.
-//     Before that moment every tree process is a helper, so a nil harness
-//     age owns the whole tree;
+//     have left it (workFactsNotLeftBehind), or it is the bridge itself;
 //   - provenance: the parent is harness-owned and the executable is one
 //     of the harness's declared lazy helpers inside this launch's managed
 //     harness install root.
@@ -383,21 +380,18 @@ func workFactsHarnessOwned(rows []ProcRow, rowByPid map[uint32]*ProcRow, childre
 			continue
 		}
 		// A descendant that existed when the harness session was configured
-		// is part of the harness. Before that moment nothing is the agent's.
+		// is part of the harness.
 		// A process is taken to be a helper only when its age puts its start
 		// before readiness by more than the ages' resolution: one that may
 		// have started on either side of it is reported as work, so
 		// uncertainty shows a process and never hides one.
 		_, underBridge := bridge[row.Pid]
-		if scan.HarnessAgeMs == nil || row.Pid == scan.Launch.BridgePID ||
-			row.AgeMs >= core.SaturatingAddInt64(*scan.HarnessAgeMs, scan.ResolutionMs) &&
+		if row.Pid == scan.Launch.BridgePID ||
+			row.AgeMs >= core.SaturatingAddInt64(scan.HarnessAgeMs, scan.ResolutionMs) &&
 				(underBridge || workFactsNotLeftBehind(row, scan)) {
 			owned[row.Pid] = struct{}{}
 			queue = append(queue, row.Pid)
 		}
-	}
-	if scan.HarnessAgeMs == nil {
-		return owned
 	}
 	// Parent first: a process is judged only once its parent's ownership
 	// is settled, and a process the harness owns extends the proof to its
@@ -540,6 +534,10 @@ func scanProcessesFrom(observer *WorkObserver, readTable func(sessionID string) 
 	if observer.HarnessLaunch != nil {
 		launch = observer.HarnessLaunch.Load()
 	}
+	if launch == nil {
+		// Before the first session is configured, and after a bridge died.
+		return core.ObservedUnavailable[core.ProcessFacts]("the agent is not ready, so its processes cannot be told from its work")
+	}
 	table, err := readTable(observer.SessionID)
 	if err != nil {
 		return core.ObservedUnavailable[core.ProcessFacts](err.Error())
@@ -550,17 +548,12 @@ func scanProcessesFrom(observer *WorkObserver, readTable func(sessionID string) 
 		SampledMs:        table.SampledMs,
 		OwnExe:           ownExe,
 		ObserverChildren: observer.Children.PIDs(),
-	}
-	// The configured moment is wall-clock; ages are monotonic, so convert
-	// through the instant the ages were sampled at, not the present.
-	if launch != nil && launch.ReadyMs > 0 {
-		age := core.SaturatingSubInt64(table.SampledMs, launch.ReadyMs)
-		scan.HarnessAgeMs = &age
-	}
-	if launch != nil {
-		scan.Launch = launch.bridgeStart
-		scan.HarnessRoot = launch.Root
-		scan.HarnessHelpers = launch.Helpers
+		// The configured moment is wall-clock; ages are monotonic, so convert
+		// through the instant the ages were sampled at, not the present.
+		HarnessAgeMs:   core.SaturatingSubInt64(table.SampledMs, launch.ReadyMs),
+		Launch:         launch.bridgeStart,
+		HarnessRoot:    launch.Root,
+		HarnessHelpers: launch.Helpers,
 	}
 	return core.ObservedKnown(selectProcesses(table.Rows, &scan, table.Reader.describe))
 }

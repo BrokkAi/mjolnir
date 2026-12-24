@@ -39,7 +39,7 @@ func publishBackgroundResults(state *RuntimeState, upgrades iter.Seq[WorkerUpgra
 }
 
 // Log one finished worker upgrade, and tell the surfaces about the one that
-// changed something.
+// changed something. The coordinator has already logged a failure.
 func reportWorkerUpgrade(state *RuntimeState, result *WorkerUpgradeResult) {
 	sessionID := result.SessionID
 	if result.Cancelled {
@@ -47,10 +47,6 @@ func reportWorkerUpgrade(state *RuntimeState, result *WorkerUpgradeResult) {
 		return
 	}
 	if result.Outcome.Err != nil {
-		slog.Warn("could not upgrade the session worker", "session_id", sessionID, "error", result.Outcome.Err)
-		if result.appliedPreparationFailure != nil {
-			state.pushNotice(sessionID, *result.appliedPreparationFailure)
-		}
 		return
 	}
 	switch outcome := result.Outcome.Value.(type) {

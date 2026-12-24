@@ -5221,11 +5221,24 @@ func (l *TargetsTargetLocator) ContainerEngine() (string, bool) {
 // managed target back online. Only runtimes whose stopped resources retain
 // their durable files provide one; callers leave every other target kind
 // alone.
+//
+// Probe and Stop are optional (populated for Podman). When conmon dies without
+// writing its exit file, Podman's inspect still reports State.Status="running"
+// even though OCI exec fails and `podman start` is a no-op; Probe verifies a
+// reported-running container accepts exec, and Stop reconciles a proven-dead
+// container back to a startable stopped state before Start runs.
+//
+// ContainerKey uniquely identifies the container across every session sharing
+// it (owner and borrowed sub-agents) so recovery transitions serialize on one
+// decision point per container.
 type TargetRecoveryPlan struct {
-	Exists    CommandSpec
-	Inspect   CommandSpec
-	Start     CommandSpec
-	SessionID string
+	Exists       CommandSpec
+	Inspect      CommandSpec
+	Probe        *CommandSpec
+	Stop         *CommandSpec
+	Start        CommandSpec
+	SessionID    string
+	ContainerKey string
 }
 
 // TargetRecoveryOutcome is what recovering a target did.

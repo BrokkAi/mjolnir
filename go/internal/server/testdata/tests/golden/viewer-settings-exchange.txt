@@ -191,9 +191,9 @@
                   "advanced"
                 ],
                 "label": "Advanced",
-                "help": "Display options, activity clocks, session order, symbols, tool calls, and automatic AFK.",
+                "help": "Display options, clocks, session order, symbols, tool calls, automatic AFK, and parking.",
                 "control": "page",
-                "summary": "All off"
+                "summary": "All off · parks after 50 min"
               }
             ]
           },
@@ -589,9 +589,9 @@
                   "advanced"
                 ],
                 "label": "Advanced",
-                "help": "Display options, activity clocks, session order, symbols, tool calls, and automatic AFK.",
+                "help": "Display options, clocks, session order, symbols, tool calls, automatic AFK, and parking.",
                 "control": "page",
-                "summary": "All off"
+                "summary": "All off · parks after 50 min"
               }
             ]
           },
@@ -985,9 +985,9 @@
                   "advanced"
                 ],
                 "label": "Advanced",
-                "help": "Display options, activity clocks, session order, symbols, tool calls, and automatic AFK.",
+                "help": "Display options, clocks, session order, symbols, tool calls, automatic AFK, and parking.",
                 "control": "page",
-                "summary": "All off"
+                "summary": "All off · parks after 50 min"
               }
             ]
           },
@@ -3068,9 +3068,9 @@
                   "advanced"
                 ],
                 "label": "Avancé",
-                "help": "Options d'affichage, chronomètres d'activité, ordre des sessions, symboles, appels d'outil et absence automatique.",
+                "help": "Options d'affichage, chronomètres, ordre des sessions, symboles, appels d'outil, absence automatique et mise en veille.",
                 "control": "page",
-                "summary": "Tout désactivé"
+                "summary": "Tout désactivé · mise en veille après 50 min"
               }
             ]
           },

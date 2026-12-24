@@ -48,11 +48,8 @@ type childCompletionAwaitingChildren struct{}
 type childCompletionDraining struct{}
 
 // The child ended its reminder turn waiting for processes it started: no
-// report, no park. Judged again when the worker publishes a change, or at
-// recheckAtMs, the give-up deadline, when that wait has one.
-type childCompletionHeld struct {
-	recheckAtMs *int64
-}
+// report, no park. Judged again when the worker publishes a change.
+type childCompletionHeld struct{}
 
 // The reviewer's turn ended while its worker still holds a handback the
 // daemon has not executed. The worker's queue owns that request, so the
@@ -169,11 +166,11 @@ func completionRetrySchedule(previous *completionRetry, ordinal uint64, now time
 	}, report
 }
 
-// A completion that is waiting on a fact, not failing: it runs again at
-// `at`, or when an observation clears this entry.
+// A completion that is waiting on a fact, not failing: it runs again when an
+// observation clears this entry.
 // Rust: `CompletionRetry::waiting`.
-func completionRetryWaiting(ordinal uint64, at *time.Time) completionRetry {
-	return completionRetry{ordinal: ordinal, at: at, untilObserved: true}
+func completionRetryWaiting(ordinal uint64) completionRetry {
+	return completionRetry{ordinal: ordinal, untilObserved: true}
 }
 
 func (c *completionRetry) holds(ordinal uint64, now time.Time) bool {
@@ -827,7 +824,7 @@ func (l *delegationLoop) completing(child string) bool {
 func (l *delegationLoop) observed(id string, observation *sessionruntime.DelegationObservation) {
 	// A change in the parent ends the wait of children whose park
 	// follows its turn; a change in a held child's liveness ends
-	// its wait for the give-up time.
+	// its hold.
 	for child, parent := range l.parkedBehind {
 		if parent == id {
 			delete(l.retry, child)
@@ -969,7 +966,7 @@ func (l *delegationLoop) completionFinished(joined async.JoinResult[async.Result
 			delete(l.retry, id)
 			return
 		}
-		l.retry[id] = completionRetryWaiting(ordinal, nil)
+		l.retry[id] = completionRetryWaiting(ordinal)
 	case childCompletionRetryPark, childCompletionAwaitingReview, childCompletionAwaitingChildren, childCompletionDraining:
 		delete(l.parkedBehind, id)
 		next, _ := completionRetrySchedule(l.takeRetry(id), ordinal, time.Now(), nil)
@@ -981,19 +978,13 @@ func (l *delegationLoop) completionFinished(joined async.JoinResult[async.Result
 		if l.versions.changedSince(&judged, id, nil) {
 			return
 		}
-		if held, isHeld := done.(childCompletionHeld); isHeld && held.recheckAtMs != nil {
-			remaining := time.Duration(max(*held.recheckAtMs-core.EpochMillis(), 0)) * time.Millisecond
-			at := time.Now().Add(remaining)
-			l.retry[id] = completionRetryWaiting(ordinal, &at)
-			return
-		}
-		l.retry[id] = completionRetryWaiting(ordinal, nil)
+		l.retry[id] = completionRetryWaiting(ordinal)
 	case childCompletionParkAfterParentTurn:
 		if l.versions.changedSince(&judged, id, &done.parent) {
 			return
 		}
 		l.parkedBehind[id] = done.parent
-		l.retry[id] = completionRetryWaiting(ordinal, nil)
+		l.retry[id] = completionRetryWaiting(ordinal)
 	}
 }
 
@@ -1248,8 +1239,8 @@ func settleChild(ctx context.Context, state *RuntimeState, backend *ApiBackend, 
 		if _, followUp := nudge.(ReportNudgeFollowUpSent); followUp {
 			return childCompletionFollowUpSent{}, nil
 		}
-		if holding, held := nudge.(ReportNudgeHolding); held {
-			return childCompletionHeld{recheckAtMs: holding.RecheckAtMs}, nil
+		if _, held := nudge.(ReportNudgeHolding); held {
+			return childCompletionHeld{}, nil
 		}
 		ordinal := outcome.CompletedOrdinal
 		if _, err := joinBlocking(ctx, func() (struct{}, error) {
