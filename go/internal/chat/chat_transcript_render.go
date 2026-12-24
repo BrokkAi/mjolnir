@@ -562,19 +562,13 @@ func estimatedEntryRows(entry *core.ChatEntry, width int, mode client.Transcript
 			return len(inlineOutput(entry, inline.OutputLines)) + 2
 		}
 	}
-	// The body is wrapped as plain text by the same wrapper that draws it, so
-	// only Markdown formatting is left out of the count.
+	// The body is counted as plain text by the rules of the wrapper that draws
+	// it, so only Markdown formatting is left out of the count.
 	contentWidth := max(width-roleGutterWidth, 1)
-	wrapped := func(logical logicalLine) int {
-		return styledRowCount(logical.line, contentWidth, logical.continuationIndent)
-	}
 	body := 0
 	if entry.Role == core.ChatRolePlan {
 		for _, item := range entry.Plan {
-			body += wrapped(logicalLine{
-				line:               RawLine(ThemeGlyphs().Pending + " " + item.Text),
-				continuationIndent: 2,
-			})
+			body += plainRowCount(ThemeGlyphs().Pending+" "+item.Text, contentWidth, 2)
 		}
 	} else {
 		source := entryBodySource(entry, mode, false)
@@ -582,8 +576,8 @@ func estimatedEntryRows(entry *core.ChatEntry, width int, mode client.Transcript
 			// Markdown drops the newline that ends the last paragraph.
 			source = strings.TrimRight(source, "\n")
 		}
-		for _, logical := range rawLines(source, Style{}) {
-			body += wrapped(logical)
+		for line := range strings.SplitSeq(source, "\n") {
+			body += plainRowCount(line, contentWidth, leadingSpaceWidth(line))
 		}
 	}
 	return body + 2
