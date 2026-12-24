@@ -227,13 +227,16 @@ func TestStoppedSessionsArriveUnderTheDestroyQuestion(t *testing.T) {
 func TestALateRestartQuestionKeepsWhatIsOpen(t *testing.T) {
 	image := "sha256:next"
 	preview := core.ContainerUpgradePreview{SessionID: "session-1", Available: true, TargetImageID: &image}
+	settings := preview
+	settings.Settings = &core.ContainerSettingsChange{Mounts: []core.AdditionalMount{}}
 	for name, test := range map[string]struct {
 		ask  func(*DashboardState)
 		want string
 	}{
-		"restart":         {func(d *DashboardState) { d.ShowNormalRestart("session-1") }, "Restart agent"},
-		"upgrade":         {func(d *DashboardState) { d.ShowContainerUpgradePreview(preview, true) }, "Upgrade container"},
-		"restart upgrade": {func(d *DashboardState) { d.ShowContainerUpgradePreview(preview, false) }, "Restart agent"},
+		"restart":            {func(d *DashboardState) { d.ShowNormalRestart("session-1") }, "Restart agent"},
+		"upgrade":            {func(d *DashboardState) { d.ShowContainerUpgradePreview(preview, true) }, "Upgrade container"},
+		"restart upgrade":    {func(d *DashboardState) { d.ShowContainerUpgradePreview(preview, false) }, "Restart agent"},
+		"container settings": {func(d *DashboardState) { d.ShowContainerUpgradePreview(settings, true) }, "were not saved: they need the container recreated. Choose Container settings again."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			for _, covered := range []bool{false, true} {

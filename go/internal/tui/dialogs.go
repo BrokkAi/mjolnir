@@ -2316,7 +2316,7 @@ func (d *DashboardState) ShowContainerUpgradePreview(preview core.ContainerUpgra
 		}
 		return
 	}
-	d.showRestartQuestion(preview.SessionID, upgradeOnly, ConfirmationRestartContainer{
+	d.showRestartQuestion(preview.SessionID, ConfirmationRestartContainer{
 		SessionID:   preview.SessionID,
 		Preview:     preview,
 		UpgradeOnly: upgradeOnly,
@@ -2325,13 +2325,13 @@ func (d *DashboardState) ShowContainerUpgradePreview(preview core.ContainerUpgra
 
 func (d *DashboardState) ShowNormalRestart(sessionID string) {
 	interrupting := d.hasActiveWork(sessionID)
-	d.showRestartQuestion(sessionID, false, ConfirmationRestartAgent{SessionID: sessionID, Interrupting: interrupting})
+	d.showRestartQuestion(sessionID, ConfirmationRestartAgent{SessionID: sessionID, Interrupting: interrupting})
 }
 
 // showRestartQuestion opens question unless the person has opened something
 // else since they chose the command. Then a notice says that nothing was
 // restarted and which command asks again.
-func (d *DashboardState) showRestartQuestion(sessionID string, upgradeOnly bool, question Confirmation) {
+func (d *DashboardState) showRestartQuestion(sessionID string, question Confirmation) {
 	if d.openLate(func() {
 		dialog := newConfirmDialog(question)
 		d.mode = ModeConfirm{&dialog}
@@ -2339,9 +2339,15 @@ func (d *DashboardState) showRestartQuestion(sessionID string, upgradeOnly bool,
 		return
 	}
 	name := FitSessionName(d.state.Get().SessionNoticeName(sessionID), NoticeNameCells)
-	if upgradeOnly {
+	container, _ := question.(ConfirmationRestartContainer)
+	switch {
+	case container.Preview.Settings != nil:
+		// Only the preview holds the new settings: another upgrade question
+		// would be about the stored ones.
+		d.SetNotice(l10n.F("The container settings of %s were not saved: they need the container recreated. Choose Container settings again.", name))
+	case container.UpgradeOnly:
 		d.SetNotice(l10n.F("The container upgrade of %s needs your confirmation. Choose Upgrade container again.", name))
-	} else {
+	default:
 		d.SetNotice(l10n.F("The restart of %s needs your confirmation. Choose Restart agent again.", name))
 	}
 }

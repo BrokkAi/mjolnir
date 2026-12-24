@@ -18432,6 +18432,11 @@
         "internal/controller/controller_subagent_park.go"
       ]
     },
+    "The container settings of %s were not saved: they need the container recreated. Choose Container settings again.": {
+      "in": [
+        "internal/tui/dialogs.go"
+      ]
+    },
     "The container upgrade of %s needs your confirmation. Choose Upgrade container again.": {
       "in": [
         "internal/tui/dialogs.go"
