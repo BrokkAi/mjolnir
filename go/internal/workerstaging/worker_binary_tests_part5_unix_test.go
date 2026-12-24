@@ -351,10 +351,13 @@ func TestContainerRuntimePreparesBeforeStartupAndPreservesTheLiveWorkerOnUpgrade
 
 func TestInstalledDigestMatchesBytesOnLinuxAndDarwinWithQuotedPaths(t *testing.T) {
 	directory := t.TempDir()
-	// macOS ships shasum but not GNU sha256sum. Exercise the Linux command
-	// shape there through the native digest tool as well.
+	// macOS ships shasum but not GNU sha256sum, and a Linux host may keep
+	// shasum outside the PATH below. Exercise the other system's command
+	// shape through the native digest tool as well.
 	if runtime.GOOS == "darwin" {
 		core.InstallFakeCommand(directory, "sha256sum", "#!/bin/sh\nexec /usr/bin/shasum -a 256 \"$@\"\n")
+	} else {
+		core.InstallFakeCommand(directory, "shasum", "#!/bin/sh\n[ \"$1 $2\" = \"-a 256\" ] || exit 2\nshift 2\nexec sha256sum \"$@\"\n")
 	}
 	file := filepath.Join(directory, "worker's bytes")
 	writeFixture(t, file, []byte(strings.Repeat("\x5a", 128*1024)))

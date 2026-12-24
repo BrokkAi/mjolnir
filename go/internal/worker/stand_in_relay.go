@@ -1644,6 +1644,26 @@ func ServeLeasedRelayOn(lookup func(string) (string, bool), stdin io.Reader, std
 				ProtocolVersion: envelope.ProtocolVersion,
 				Body:            core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadReviewBaselineAdvanced{}},
 			}
+		case core.RelayRequestRespondElicitation:
+			// The file holds the ID of the one question still open; the first
+			// answer empties it. Without the file the relay refuses the
+			// request itself, as it does any request it cannot serve.
+			path := at("pending-elicitation")
+			if !standInExists(path) {
+				response = relay.Handle(envelope)
+				break
+			}
+			pending, err := os.ReadFile(path)
+			standInMust(err, "read the pending elicitation")
+			response = core.RelayResponseEnvelope{RequestID: envelope.RequestID, ProtocolVersion: envelope.ProtocolVersion}
+			if string(pending) == r.ElicitationID {
+				standInMust(os.WriteFile(path, nil, 0o666), "settle the pending elicitation")
+				response.Body = core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadElicitationResolved{ElicitationID: r.ElicitationID}}
+			} else {
+				ended := core.ElicitationNotPending{ElicitationID: r.ElicitationID}
+				response.Body = core.RelayError(core.RelayErrorCodeInvalidState, ended.Error(), false,
+					core.RelayErrorDetailElicitationNotPending{ElicitationID: ended.ElicitationID})
+			}
 		case core.RelayRequestSetOperatorAway:
 			standInAppendLine(at("operator-presence.log"), fmt.Sprintf("%d %t", r.Revision, r.Away), "log the operator presence")
 			response = core.RelayResponseEnvelope{

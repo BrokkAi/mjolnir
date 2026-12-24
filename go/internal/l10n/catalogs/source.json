@@ -18492,6 +18492,11 @@
         "internal/targets/aws_sdk.go"
       ]
     },
+    "This question was already answered or has ended.": {
+      "in": [
+        "internal/sessionruntime/worker_client_reviewer.go"
+      ]
+    },
     "This raw session has no Git origin remote and can only be resumed on its original target.": {
       "in": [
         "internal/controller/controller_resume_session.go"

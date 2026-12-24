@@ -34,7 +34,8 @@ type WorkerFilePreparationKind int
 // WorkerFilePreparation). OperationID, ExpectedStoreID, CandidateID and
 // WorkerProtocol are set only for WorkerFilePreparationStageCandidate.
 type WorkerFilePreparation struct {
-	// BinaryInstalled means this operation already installed its current worker.
+	// BinaryInstalled means this operation already installed its current
+	// worker. Otherwise staging installs it before changing any live file.
 	BinaryInstalled bool
 	Kind            WorkerFilePreparationKind
 	OperationID     string
@@ -52,14 +53,9 @@ const (
 	// touching live files.
 	WorkerFilePreparationStageCandidate
 	// WorkerFilePreparationRefreshProfile restages the profile into a
-	// retained home, and replaces the worker binary when the retained
-	// worker's build differs.
-	WorkerFilePreparationRefreshProfile
-	// WorkerFilePreparationRefreshProfileOnly restages the profile into a
 	// retained home before a stopped worker starts, so it starts with the
-	// profile's current login (#1547). The worker binary is the caller's
-	// business.
-	WorkerFilePreparationRefreshProfileOnly
+	// profile's current login (#1547).
+	WorkerFilePreparationRefreshProfile
 )
 
 // LaunchHistory is the session history a launch continues:

@@ -448,7 +448,7 @@ func (c *Controller) stageRetainedNativeRestore(ctx context.Context, sessionID s
 		backend,
 		workerRoot,
 		&syncing,
-		workerstaging.WorkerFilePreparation{Kind: workerstaging.WorkerFilePreparationRefreshProfile},
+		workerstaging.WorkerFilePreparation{Kind: workerstaging.WorkerFilePreparationRefreshProfile, BinaryInstalled: true},
 		workerstaging.LaunchHistoryRestored{Snapshot: canonicalSession},
 	)
 	if err != nil {

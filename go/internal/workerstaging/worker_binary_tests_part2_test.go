@@ -1158,14 +1158,24 @@ func (h *sshHostExecutor) takeUploads() [][]byte {
 	return uploads
 }
 
+// installWorkerFiles installs the worker and then its files, in the order
+// workerlaunch.StageWorkerFilesFor does.
+func installWorkerFiles(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot, profileHome string, worker WorkerInstall, launchConfig, ownership, profileStage string, layout core.WorkerRootLayout) error {
+	if err := InstallWorkerBinary(executor, locator, sessionID, worker, "hel"); err != nil {
+		return err
+	}
+	return InstallWorkerProfileFiles(executor, locator, sessionID, workerRoot, profileHome,
+		StagedWorkerProfile{Launch: launchConfig, Ownership: ownership, Profile: profileStage}, layout)
+}
+
 func installOnSSHHost(t *testing.T, executor *sshHostExecutor, fixture *PodmanInstallFixture, locator *core.TargetsTargetLocator, session string) []string {
 	t.Helper()
 	root, err := core.WorkerRoot(locator, session)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := InstallWorkerFiles(executor, locator, session, root, root+"/profile", WorkerInstallHost{Path: fixture.WorkerBinary},
-		fixture.LaunchConfig, fixture.Ownership, fixture.ProfileStage, nil, nil, core.WorkerRootLayouts(false)); err != nil {
+	if err := installWorkerFiles(executor, locator, session, root, root+"/profile", WorkerInstallHost{Path: fixture.WorkerBinary},
+		fixture.LaunchConfig, fixture.Ownership, fixture.ProfileStage, core.WorkerRootLayouts(false)); err != nil {
 		t.Fatal(err)
 	}
 	return renderedCommands(executor.recorder.take())
@@ -1346,8 +1356,8 @@ func TestDockerUploadsAndReplacementsAreUsableByTheNonRootWorker(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(fixture.ProfileStage, "credential"), []byte("private"), 0o666); err != nil {
 			return err
 		}
-		if err := InstallWorkerFiles(process, &locator, session, root, profile, WorkerInstallHost{Path: fixture.WorkerBinary},
-			fixture.LaunchConfig, fixture.Ownership, fixture.ProfileStage, nil, nil, core.WorkerRootLayouts(false)); err != nil {
+		if err := installWorkerFiles(process, &locator, session, root, profile, WorkerInstallHost{Path: fixture.WorkerBinary},
+			fixture.LaunchConfig, fixture.Ownership, fixture.ProfileStage, core.WorkerRootLayouts(false)); err != nil {
 			return err
 		}
 		owner, err := store.WorkerTestPermit(context.Background(), session, "test binary replacement")

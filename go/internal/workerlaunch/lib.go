@@ -35,7 +35,6 @@
 package workerlaunch
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -74,52 +73,4 @@ func rustIOError(err error) error {
 		return nil
 	}
 	return ioError{err: err}
-}
-
-// strFromUTF8 is Rust's `std::str::from_utf8`, failing with the text of
-// Rust's Utf8Error ("invalid utf-8 sequence of 1 bytes from index 3",
-// "incomplete utf-8 byte sequence from index 3").
-func strFromUTF8(text []byte) (string, error) {
-	index := 0
-	for index < len(text) {
-		first := text[index]
-		if first < 0x80 {
-			index++
-			continue
-		}
-		width := 0
-		switch {
-		case first >= 0xC2 && first <= 0xDF:
-			width = 2
-		case first >= 0xE0 && first <= 0xEF:
-			width = 3
-		case first >= 0xF0 && first <= 0xF4:
-			width = 4
-		}
-		if width == 0 {
-			return "", fmt.Errorf("invalid utf-8 sequence of 1 bytes from index %d", index)
-		}
-		low, high := byte(0x80), byte(0xBF)
-		switch first {
-		case 0xE0:
-			low = 0xA0
-		case 0xED:
-			high = 0x9F
-		case 0xF0:
-			low = 0x90
-		case 0xF4:
-			high = 0x8F
-		}
-		for offset := 1; offset < width; offset++ {
-			if index+offset >= len(text) {
-				return "", fmt.Errorf("incomplete utf-8 byte sequence from index %d", index)
-			}
-			next := text[index+offset]
-			if offset == 1 && (next < low || next > high) || offset > 1 && (next < 0x80 || next > 0xBF) {
-				return "", fmt.Errorf("invalid utf-8 sequence of %d bytes from index %d", offset, index)
-			}
-		}
-		index += width
-	}
-	return string(text), nil
 }

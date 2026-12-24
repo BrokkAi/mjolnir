@@ -372,16 +372,12 @@ func saveTurnReviewStateTransaction(conn *Transaction, sessionID string, state *
 	}
 	queued := false
 	if len(events) > 0 {
-		isSubagent, err := isSubagentWith(conn, sessionID)
-		if err != nil {
-			return false, err
-		}
 		for _, event := range events {
 			encoded, err := databaseMarshalJSON(event)
 			if err != nil {
 				return false, err
 			}
-			enqueued, err := EnqueueMailboxEventWith(conn, event.Key, sessionID, string(encoded), event.Wake, isSubagent || event.Wake)
+			enqueued, err := EnqueueTurnMailboxEventWith(conn, event.Key, sessionID, string(encoded), event.Wake)
 			if err != nil {
 				return false, err
 			}

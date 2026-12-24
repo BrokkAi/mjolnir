@@ -126,10 +126,6 @@ func NewIsolatedTest(name string) *IsolatedTest {
 	// layout, so a child owns it: an inherited one changes output the
 	// child's goldens pin. A test that needs an instance sets it with Env.
 	test.EnvRemove("MJ_INSTANCE")
-	// A worker passes its attempt to its own re-exec. Inherited from a
-	// session's shell, it makes the child's crash output append to the
-	// attempt file of a worker that never ran here.
-	test.EnvRemove("MJ_WORKER_ATTEMPT")
 	test.Env(IsolatedTestChildEnv, "1")
 	// The child gets its own empty configuration directory by default: an
 	// inherited MJ_CONFIG_DIR (a session's shell exports one for the

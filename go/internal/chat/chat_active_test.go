@@ -962,7 +962,7 @@ func TestDetachingAChatKeepsAReviewerDraftWaitingForItsLateStream(t *testing.T) 
 		t.Fatal("a removed question does not come back")
 	}
 	parked = *draft
-	chat.applyRemoteResult(chatRemoteResultReviewerAnswer{Draft: &parked, Err: client.ElicitationNotPending{Err: errors.New("the request had already ended")}})
+	chat.applyRemoteResult(chatRemoteResultReviewerAnswer{Draft: &parked, Err: core.RefusalPrecondition("the request had already ended").WithCode(client.ElicitationNotPendingCode)})
 	if chat.reviewerElicitationOpen() {
 		t.Fatal("a removed question does not come back")
 	}
@@ -972,7 +972,7 @@ func TestDetachingAChatKeepsAReviewerDraftWaitingForItsLateStream(t *testing.T) 
 		t.Fatal("the undelivered answer is reported")
 	}
 	notices := len(chat.conversationNotices)
-	chat.applyRemoteResult(chatRemoteResultReviewerAnswer{Draft: nil, Err: client.ElicitationNotPending{Err: errors.New("the request had already ended")}})
+	chat.applyRemoteResult(chatRemoteResultReviewerAnswer{Draft: nil, Err: core.RefusalPrecondition("the request had already ended").WithCode(client.ElicitationNotPendingCode)})
 	if len(chat.conversationNotices) != notices {
 		t.Fatal("automatic late plan answers stay quiet")
 	}

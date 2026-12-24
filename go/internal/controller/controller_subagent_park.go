@@ -827,11 +827,17 @@ func (c *Controller) UnparkSubagentWorker(ctx context.Context, admission *core.S
 		if moveDestination != nil {
 			staging.State.Sessions.Insert(sessionID, *moveDestination.V0)
 		}
+		// Without a candidate the installed worker is already current.
+		if preparedWake != nil && preparedWake.Candidate != nil {
+			if err := preparedWake.Candidate.InstallWithExecutor(owner, executor); err != nil {
+				return struct{}{}, fmt.Errorf("%s: %w", restartFromParked.Replace, err)
+			}
+		}
 		// Stage the current login even when the parked child kept its profile.
 		staged, err := staging.prepareWorkerFilesFor(ctx, sessionID, &backend, workerRoot, executor,
-			workerstaging.WorkerFilePreparation{Kind: workerstaging.WorkerFilePreparationRefreshProfileOnly, WindowsMemorySeedRunner: seedRunner}, workerstaging.LaunchHistoryStored{})
+			workerstaging.WorkerFilePreparation{Kind: workerstaging.WorkerFilePreparationRefreshProfile, BinaryInstalled: preparedWake != nil, WindowsMemorySeedRunner: seedRunner}, workerstaging.LaunchHistoryStored{})
 		if err != nil {
-			return struct{}{}, fmt.Errorf("stage the current profile login for the parked sub-agent: %w", err)
+			return struct{}{}, fmt.Errorf("stage the current worker and profile login for the parked sub-agent: %w", err)
 		}
 		staging.State.Sessions.GetMut(sessionID).StagedAwsProfile = staged.AwsProfile
 		launch, err := staging.currentWorkerLaunchConfig(sessionID, &backend)
@@ -842,15 +848,6 @@ func (c *Controller) UnparkSubagentWorker(ctx context.Context, admission *core.S
 		if moveDestination != nil {
 			parked := moveDestination.V1
 			launch.ParkedMove = &parked
-		}
-		if preparedWake != nil {
-			if preparedWake.Candidate != nil {
-				if err := preparedWake.Candidate.InstallWithExecutor(owner, executor); err != nil {
-					return struct{}{}, fmt.Errorf("%s: %w", restartFromParked.Replace, err)
-				}
-			}
-		} else if err := workerstaging.RefreshInstalledWorkerBinary(executor, &backend, sessionID); err != nil {
-			return struct{}{}, fmt.Errorf("%s: %w", restartFromParked.Replace, err)
 		}
 		if err := staging.prepareLaunchConfig(ctx, sessionID, &backend, &launch, executor); err != nil {
 			return struct{}{}, err
