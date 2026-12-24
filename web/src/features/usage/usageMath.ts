@@ -74,7 +74,7 @@ export interface ProviderRow {
   roles: { name: string; share: number; pace: number | null; cost: number; unknownCost: boolean; models: ModelUsageEstimate[] }[];
 }
 
-export function providerRows(report: SessionUsageReport, duration: number, now = Date.now() / 1000): ProviderRow[] {
+export function providerRows(report: SessionUsageReport, duration: number, nowSeconds: number): ProviderRow[] {
   const ids = new Set([
     ...(report.quota_usage ?? []).map(q => q.profile),
     ...(report.profile_role_usage ?? []).map(r => r.profile),
@@ -147,9 +147,9 @@ export function providerRows(report: SessionUsageReport, duration: number, now =
       const seenReset = new Set<string>();
       const balances = new Map(selected.map(p => [p.profile_id, p.remaining_percent * weight(p.profile_id) / totalWeight]));
       const events = selected.flatMap(p => {
-        if (p.resets_at_epoch_seconds == null || p.resets_at_epoch_seconds <= now) return [];
+        if (p.resets_at_epoch_seconds == null || p.resets_at_epoch_seconds <= nowSeconds) return [];
         const result: { t: number; cap: number; id: string }[] = [];
-        for (let t = (p.resets_at_epoch_seconds - now) / 3600; t <= 168; t += 168) {
+        for (let t = (p.resets_at_epoch_seconds - nowSeconds) / 3600; t <= 168; t += 168) {
           result.push({ t, cap: 100 * weight(p.profile_id) / totalWeight, id: p.profile_id });
         }
         return result;

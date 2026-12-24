@@ -107,8 +107,12 @@ type WizardDraft interface {
 	// SizingBundle is the project whose own default size the session gets
 	// when none is chosen; false until the draft has a project.
 	SizingBundle(dashboard *DashboardState) (string, bool)
+	// StartsNewSession is whether the launch creates a session, which the
+	// daemon holds to the minimum size and the RAM left. A restored archive
+	// is one; a resumed or moved session is not.
+	StartsNewSession() bool
 	// RememberContainerSize is the explicit save-as-default checkbox, which
-	// only exists on new sessions.
+	// only the new-session wizard offers.
 	RememberContainerSize() (bool, bool)
 	// SizingMut is the allocation and its validation error, which are
 	// edited together.
@@ -185,7 +189,15 @@ type WizardDraft interface {
 
 // draftSkipsReview is WizardDraft's default skips_review.
 func draftSkipsReview(wizard WizardDraft) bool {
-	return wizard.ProfileStepSkipped() && wizard.TargetStepSkipped()
+	return wizard.ProfileStepSkipped() && wizard.TargetStepSkipped() && !draftNeedsReview(wizard)
+}
+
+// draftNeedsReview keeps the review of a new session that has attached
+// directories, from a `mj go` recipe, when the other steps are skipped. The
+// target step is skipped only for a target that cannot attach directories, and
+// the review names the ones left out.
+func draftNeedsReview(wizard WizardDraft) bool {
+	return wizard.StartsNewSession() && len(wizard.Mounts().mounts) != 0
 }
 
 // draftHasBack is WizardDraft's default has_back.
@@ -196,7 +208,7 @@ func draftHasBack(wizard WizardDraft) bool {
 	case WizardStepTarget:
 		return !wizard.ProfileStepSkipped()
 	case WizardStepBundle, WizardStepProjectDirectory:
-		return !wizard.SkipsReview()
+		return !wizard.ProfileStepSkipped() || !wizard.TargetStepSkipped()
 	default:
 		return true
 	}
@@ -294,6 +306,8 @@ func (w *NewWizard) SizingBundle(dashboard *DashboardState) (string, bool) {
 	}
 	return nthBundleKey(config, dashboard.launchRecency, w.bundle), true
 }
+
+func (w *NewWizard) StartsNewSession() bool { return true }
 
 func (w *NewWizard) RememberContainerSize() (bool, bool) {
 	return w.rememberContainerSize, true
@@ -905,8 +919,10 @@ func (w *ResumeWizard) SizingBundle(dashboard *DashboardState) (string, bool) {
 	return "", false
 }
 
-// RememberContainerSize: the save-as-default checkbox only exists on new
-// sessions.
+func (w *ResumeWizard) StartsNewSession() bool { return w.source == ResumeSourceArchive }
+
+// RememberContainerSize: only the new-session wizard offers the
+// save-as-default checkbox.
 func (w *ResumeWizard) RememberContainerSize() (bool, bool) {
 	return false, false
 }
@@ -924,7 +940,7 @@ func (w *ResumeWizard) LaunchError() (string, bool) {
 }
 
 func (w *ResumeWizard) SkipsReview() bool {
-	return !w.moving && w.profileStepSkipped && w.targetStepSkipped
+	return !w.moving && draftSkipsReview(w)
 }
 
 func (w *ResumeWizard) SizingMut() (*core.SessionResourceAllocation, **string) {
@@ -971,6 +987,9 @@ func (w *ResumeWizard) ReviewBackStep(dashboard *DashboardState) WizardStep {
 // draft, so every edit but a bundle choice (which resume has no step for)
 // discards it.
 func (w *ResumeWizard) NoteDraftChange(dashboard *DashboardState, change DraftChange) {
+	// A check still running describes the draft before this change; its
+	// answer must not launch that one.
+	dashboard.EndResumePreflight()
 	switch change {
 	case DraftChangeTargetSelected, DraftChangeProfileSelected, DraftChangeResourcesAdjusted:
 		w.noteDestinationChange()

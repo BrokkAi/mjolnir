@@ -14,7 +14,7 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { isParkedRoot, type SessionRow } from '../../api/types';
 import { copySessionId } from '../../components/copySessionId';
 import { useLifecycleModal } from '../lifecycle/useLifecycleModal';
-import { useSessionStore } from '../../stores/useSessionStore';
+import { serverNow, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { failureDismissalTarget, notificationsIgnored, openRouteFor } from '../notifications/notificationsLogic';
 import { activeLocale, t, tc, tf, tn } from '../../l10n';
@@ -50,8 +50,8 @@ export function formatElapsed(milliseconds: number): string {
   return tf('%dd%sh', days, String(hours % 24).padStart(2, '0'));
 }
 
-/** The one activity line: lifecycle progress, recovery states, then chat phase. */
-export function sessionActivityLabel(row: SessionRow, now = Date.now()): string {
+/** The one activity line: lifecycle progress, recovery states, then chat phase. `now` is on the daemon's clock. */
+export function sessionActivityLabel(row: SessionRow, now: number): string {
   if (row.waking) return t('Waking…');
   const operation = row.operation;
   if (operation) {
@@ -211,7 +211,7 @@ export const SessionCard = memo(function SessionCard({ session, workspaceName }:
   const reviewWorking = session.verdict?.review_working === true;
   const questions = pendingCount(session);
   const queued = queuedCount(session);
-  const activity = sessionActivityLabel(session);
+  const activity = sessionActivityLabel(session, serverNow());
 
   const can = session.capabilities ?? {};
   const openDestination = openRouteFor(session);

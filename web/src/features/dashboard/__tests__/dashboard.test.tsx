@@ -554,7 +554,7 @@ it('keeps the needs-input tone while a decision session is working', async () =>
   const base = liveRow('decision', { attention: 'needs_input', notification_card: null });
   const row = { ...base, verdict: { ...base.verdict, working: true } };
   expect(statusTone(row)).toBe('waiting');
-  expect(sessionActivityLabel(row)).toBe('Working');
+  expect(sessionActivityLabel(row, 0)).toBe('Working');
 });
 
 
@@ -562,28 +562,28 @@ it('says a sub-agent is disconnected instead of Idle, but only when nothing unde
   const { sessionActivityLabel } = await import('../SessionCard');
   const base = liveRow('parent', { activity: 'Idle', activity_details: { kind: 'idle' }, is_idle: true, attention: 'idle' });
   const disconnected = { ...base, verdict: { ...base.verdict, idle: true, working: false, descendants_disconnected: true } };
-  expect(sessionActivityLabel(disconnected)).toBe('Sub-agent disconnected');
+  expect(sessionActivityLabel(disconnected, 0)).toBe('Sub-agent disconnected');
   // A sibling that is really working is what the row reports.
   const working = { ...disconnected, verdict: { ...disconnected.verdict, working: true } };
-  expect(sessionActivityLabel(working)).toBe('Working');
+  expect(sessionActivityLabel(working, 0)).toBe('Working');
   // A session that needs a person keeps its own label.
   const asking = { ...disconnected, attention: 'needs_input' as const };
-  expect(sessionActivityLabel(asking)).not.toBe('Sub-agent disconnected');
+  expect(sessionActivityLabel(asking, 0)).not.toBe('Sub-agent disconnected');
 });
 
 it('uses the daemon working verdict over a stale raw idle activity', async () => {
   const { sessionActivityLabel } = await import('../SessionCard');
   const base = liveRow('connected', { activity: 'Idle', activity_details: { kind: 'idle' }, is_idle: false });
   const row = { ...base, verdict: { ...base.verdict, working: true } };
-  expect(sessionActivityLabel(row)).toBe('Working');
-  expect(sessionActivityLabel({ ...row, activity: 'Checking quota', activity_details: { kind: 'turn' } })).toBe('Checking quota');
+  expect(sessionActivityLabel(row, 0)).toBe('Working');
+  expect(sessionActivityLabel({ ...row, activity: 'Checking quota', activity_details: { kind: 'turn' } }, 0)).toBe('Checking quota');
   const legacy = { ...row, activity_details: { state: 'idle' } } as unknown as SessionRow;
-  expect(sessionActivityLabel(legacy)).toBe('Working');
+  expect(sessionActivityLabel(legacy, 0)).toBe('Working');
 });
 
 it('keeps Suspended status text when a suspended session has a pending decision', async () => {
   const { sessionActivityLabel, statusTone } = await import('../SessionCard');
   const row = liveRow('suspended-decision', { lifecycle: 'suspended', state: 'stopped', attention: 'needs_input', is_idle: false, activity: '' });
   expect(statusTone(row)).toBe('waiting');
-  expect(sessionActivityLabel(row)).toBe('Suspended');
+  expect(sessionActivityLabel(row, 0)).toBe('Suspended');
 });

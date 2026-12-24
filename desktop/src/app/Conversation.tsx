@@ -10,7 +10,7 @@ import { useConversationScroll } from '@/features/conversation/useConversationSc
 import { ElicitationHost } from '@/features/elicitation/ElicitationHost';
 import { DecisionCardItem } from '@/features/notifications/DecisionCardItem';
 import { priorityDestination } from '@/features/notifications/notificationsLogic';
-import { refreshSessionDetail, selectDetailError, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '@/stores/useSessionStore';
+import { refreshSessionDetail, selectDetailError, selectSessionRow, useRetainedSessionDetail, useServerNow, useSessionStore } from '@/stores/useSessionStore';
 import { resolveSendAndNext } from './decisionInbox';
 import { connectionName } from './bridge';
 import { useActiveConnection } from './connectionsStore';
@@ -125,7 +125,7 @@ function Header({ session, pane }: { session: SessionRow; pane: 'main' | 'split'
 export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'main' | 'split' }) {
   const session = useSessionStore(state => selectSessionRow(state, sessionId));
   const cards = useSessionStore(state => state.decisionCards);
-  const serverTime = useSessionStore(state => state.meta?.server_time_ms);
+  const now = useServerNow();
   const decisions = cards.filter(card => card.session_id === sessionId && card.status === 'open');
   const parent = useSessionStore(state => (session?.subagent_parent_id ? selectSessionRow(state, session.subagent_parent_id) : undefined));
   const cached = useTranscriptStore(state => state.entries[sessionId]);
@@ -284,7 +284,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
           <section key={sessionId} aria-label={t('Decisions')} className="max-h-1/2 min-h-0 overflow-y-auto overscroll-contain">
             <div className="mx-auto max-w-3xl space-y-3 p-3">
               {decisions.map(card => (
-                <DecisionCardItem key={card.decision_id} card={card} row={session} now={serverTime ?? Date.now()} conversation />
+                <DecisionCardItem key={card.decision_id} card={card} row={session} now={now} conversation />
               ))}
             </div>
           </section>

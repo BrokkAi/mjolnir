@@ -1155,7 +1155,8 @@ export type ViewerFrame =
       children_changed_parents?: string[];
       from: RuntimeCursor;
       cursor: RuntimeCursor;
-      metadata: Partial<SnapshotMetadata> & { revision: number; server_time_ms: number; generated_at: string };
+      /** Empty in a delta that only moves `conversation_versions`. */
+      metadata: Partial<SnapshotMetadata>;
       sessions: [string, WireSessionRow | null][];
       detail_changed: string[];
       interned: InternedTable;

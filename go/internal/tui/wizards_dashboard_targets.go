@@ -557,12 +557,12 @@ func (d *DashboardState) validateWizardResources(wizard WizardDraft) {
 		return
 	}
 	targetID := wizard.TargetID(d)
-	_, usesRemaining := wizard.RememberContainerSize()
+	startsNew := wizard.StartsNewSession()
 	// Remaining capacity is advisory except where RAM has a hard limit.
 	// Editors still cap values at the physical host totals. Only a new
 	// session is refused here: a resumed or moved session may already be
 	// counted in the projection, and the daemon excludes it when deciding.
-	value, err := wizard.ResourceEditor().allocation((*HostLimits)(d.containerLimits(targetID)), usesRemaining)
+	value, err := wizard.ResourceEditor().allocation((*HostLimits)(d.containerLimits(targetID)), startsNew)
 	allocation, failure := wizard.SizingMut()
 	if err != nil {
 		*allocation = nil
@@ -571,7 +571,7 @@ func (d *DashboardState) validateWizardResources(wizard WizardDraft) {
 		return
 	}
 	*failure = nil
-	if usesRemaining {
+	if startsNew {
 		if message, refused := d.containerSizeRefusal(targetID, value); refused {
 			*failure = &message
 		}

@@ -163,8 +163,12 @@ func HostGitArguments(arguments []string) []string {
 // by a native program as a glob, so `[` in a path made a pattern:
 // `git submodule update -- 'sub[0]'` initialized the module at sub0. Its
 // noglob option turns the expansion off.
+//
+// GIT_DIFF_OPTS is cleared because it overrides even an explicit number of
+// context lines, also in the patches `git stash apply` makes for itself, and
+// `git apply` refuses a patch without context.
 func hostGitEnvironment() []string {
-	environment := os.Environ()
+	environment := append(os.Environ(), "GIT_DIFF_OPTS=")
 	if runtime.GOOS != "windows" {
 		return environment
 	}
@@ -1779,8 +1783,19 @@ func patchCommand(arguments []string, unmergedPaths []string) GitCommand {
 	return command
 }
 
+// patchFormat is how both patches of a checkpoint are written, for
+// diff-index and diff-tree. `git diff` would follow the user's display
+// settings: diff.noprefix or color.ui=always make a patch `git apply`
+// refuses, and a textconv driver or diff.submodule=log one that restores
+// something else (#2315). The commands used here ignore those settings; the
+// flags cover submodule.<name>.ignore, which they do follow.
+var patchFormat = []string{"-p", "--binary", "--no-ext-diff", "--ignore-submodules=none"}
+
+// collectStagedPatch is the patch from HEAD to the index. As in `git diff`,
+// a file added with `git add -N` is not in the index yet.
 func collectStagedPatch[B repositoryPayloadBody](runner GitCommandRunner, repository string, unmergedPaths []string, payloads capturePayloads[B]) (B, error) {
-	command := patchCommand([]string{"diff", "--binary", "--cached", "--no-ext-diff"}, unmergedPaths)
+	command := patchCommand(slices.Concat([]string{"diff-index", "--cached"}, patchFormat,
+		[]string{"-M", "--ita-invisible-in-index", "HEAD"}), unmergedPaths)
 	return payloads.git(runner, repository, command, "collect staged Git patch")
 }
 
@@ -1797,7 +1812,7 @@ func collectUnstagedPatch[B repositoryPayloadBody](runner GitCommandRunner, repo
 	if err != nil {
 		return empty, err
 	}
-	command := GitCommand{Arguments: []string{"diff-tree", "-p", "--binary", "--no-renames", index, work}, Env: objects.env}
+	command := GitCommand{Arguments: slices.Concat([]string{"diff-tree"}, patchFormat, []string{"--no-renames", index, work}), Env: objects.env}
 	return payloads.git(runner, repository, command, "collect unstaged Git patch")
 }
 
@@ -1838,8 +1853,8 @@ func unstagedTrees(runner GitCommandRunner, repository string, unmergedPaths []s
 	}
 	var changed []byte
 	for _, arguments := range [][]string{
-		{"diff", "--name-only", "-z", "--no-renames"},
-		{"diff", "--cached", "--name-only", "-z", "--no-renames"},
+		{"diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=none"},
+		{"diff", "--cached", "--name-only", "-z", "--no-renames", "--ignore-submodules=none"},
 	} {
 		command := patchCommand(arguments, unmergedPaths)
 		listed, err := gitSuccess(runner, repository, &command, "list the changed tracked files")
