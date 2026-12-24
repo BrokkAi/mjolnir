@@ -8,6 +8,8 @@ package core
 import (
 	"encoding/json"
 	"fmt"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // OutcomeReason is why a turn or command ended as it did. The Rust default
@@ -194,6 +196,10 @@ type CommandResult struct {
 	// that were never accepted, and for results written before this field
 	// existed.
 	AcceptedOrdinal *uint64 `json:"accepted_ordinal,omitempty"`
+	// Words is Message in pieces, when it is a sentence of ours. It stays out
+	// of this type's JSON because older readers of a session's header refuse a
+	// field they do not know; the store keeps it beside the result.
+	Words *l10n.Message `json:"-"`
 }
 
 // CommandResultWorker is CommandResult::worker.
