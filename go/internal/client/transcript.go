@@ -173,7 +173,9 @@ type HistoryEntry struct {
 	RecordedAtMs      *int64  `json:"recorded_at_ms,omitempty"`
 }
 
-func HistoryEntries(page *core.TranscriptHistoryPage) []HistoryEntry {
+// HistoryEntries is a page of stored history for a reader of l's language: what
+// Mjolnir wrote itself is worded in it.
+func HistoryEntries(page *core.TranscriptHistoryPage, l l10n.Localizer) []HistoryEntry {
 	entries := make([]HistoryEntry, 0, len(page.Items))
 	for _, item := range page.Items {
 		entry := HistoryEntry{
@@ -200,7 +202,7 @@ func HistoryEntries(page *core.TranscriptHistoryPage) []HistoryEntry {
 			recordedAt := item.CreatedAtMs
 			entry.RecordedAtMs = &recordedAt
 		} else {
-			entry.Text = transcript.TranscriptItemText(item)
+			entry.Text = transcript.TranscriptItemTextIn(item, l)
 		}
 		entries = append(entries, entry)
 	}
@@ -605,33 +607,12 @@ func toolRawOnly(call *acp.ToolCall, outputs []core.TerminalOutputRecord) bool {
 	return true
 }
 
-// SystemLineText is a system line as this process's reader reads it: the
-// words it was recorded with, in the process's language, or the English text
-// it was stored with when it has none (a line recorded before the words were
-// kept, or by a worker that does not keep them).
-func SystemLineText(body *core.TranscriptBodySystem) string {
-	if body.Words == nil || body.Words.IsZero() {
-		return body.Text
-	}
-	return body.Words.In(l10n.Current())
-}
-
-// userReplyWords is the words of the user's reply to a question, or nil for any
-// other user row and for words that do not say in English what the row does.
-func userReplyWords(body *core.TranscriptBodyUser) *l10n.Message {
-	if body.Words == nil ||
-		core.SanitizeTerminalText(body.Words.English()) != core.MaterializedContentText(body.Content) {
-		return nil
-	}
-	return body.Words
-}
-
 func MaterializedChatEntryWithOutputs(item *core.TranscriptItem, outputs *core.TerminalOutputs[core.TerminalOutputRecord], frontier uint64, exactDiffstats *[]string) core.ChatEntry {
 	var entry core.ChatEntry
 	switch body := item.Body.(type) {
 	case core.TranscriptBodyUser:
 		text := core.MaterializedContentText(body.Content)
-		if words := userReplyWords(&body); words != nil {
+		if words := core.TranscriptBodyWords(body); words != nil {
 			text = words.In(l10n.Current())
 		}
 		entry = core.ChatEntryPlain(item.Position, EntryRole(item), text)
@@ -735,7 +716,11 @@ func MaterializedChatEntryWithOutputs(item *core.TranscriptItem, outputs *core.T
 	case core.TranscriptBodyPlanProposal:
 		entry = core.ChatEntryPlain(item.Position, core.ChatRolePlanProposal, body.Plan)
 	case core.TranscriptBodySystem:
-		entry = core.ChatEntryPlain(item.Position, core.ChatRoleSystem, SystemLineText(&body))
+		text := body.Text
+		if words := core.TranscriptBodyWords(body); words != nil {
+			text = words.In(l10n.Current())
+		}
+		entry = core.ChatEntryPlain(item.Position, core.ChatRoleSystem, text)
 	}
 	entry.Seq = ItemUpdateOrdinal(item, frontier)
 	recordedAt := item.CreatedAtMs
@@ -920,15 +905,7 @@ func browserEntryWithDisplay(entry *core.ChatEntry, display BrowserToolDisplay, 
 	}
 	var words *l10n.Message
 	if item := entry.Source.Item; item != nil {
-		switch body := item.Body.(type) {
-		case core.TranscriptBodySystem:
-			if body.Words != nil && !body.Words.IsZero() {
-				words = body.Words
-			}
-		case core.TranscriptBodyUser:
-			words = userReplyWords(&body)
-		default:
-		}
+		words = core.TranscriptBodyWords(item.Body)
 	}
 	var toolTitle string
 	var toolPreview *BrowserToolPreview
