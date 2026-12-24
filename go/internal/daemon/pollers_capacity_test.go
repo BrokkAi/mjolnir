@@ -1183,7 +1183,7 @@ func TestAFullDiskReportNamesTheProbeOfEachTargetKind(t *testing.T) {
 			hosts := reports.Take()
 			var matched []string
 			for index := range probed {
-				if writesToAny(&probed[index], hosts) {
+				if len(hostsWrittenTo(&probed[index], hosts)) != 0 {
 					matched = append(matched, probed[index].ID)
 				}
 			}
@@ -1206,4 +1206,446 @@ func TestAFullDiskReportNamesTheProbeOfEachTargetKind(t *testing.T) {
 	if left := next.Take(); len(left) != 0 {
 		t.Errorf("a detached service took %v", left)
 	}
+}
+
+// fleetFixture runs the poller over a fleet whose instances answer, fail or
+// hang, and records what the poller publishes as the capacity service does.
+type fleetFixture struct {
+	t       *testing.T
+	probes  *capacityProbeState
+	targets *async.WatchSender[capacityProbeSet]
+	reports *targets.FullHostReports
+	states  *async.WatchReceiver[capacityReadings]
+	began   time.Time
+	// mu guards what the probes share with the test.
+	mu        sync.Mutex
+	instances map[string]fleetInstance
+	starts    map[string][]int
+}
+
+type fleetInstance struct {
+	freeKiB uint64
+	delay   time.Duration
+	// fails is the probe's error; "hang" leaves it to the probe's deadline.
+	fails string
+}
+
+func newFleetFixture(t *testing.T) *fleetFixture {
+	f := &fleetFixture{t: t, probes: newCapacityProbeState(), began: time.Now(), instances: map[string]fleetInstance{}, starts: map[string][]int{}}
+	run := func(ctx context.Context, command *core.CommandSpec) (core.CommandOutput, error) {
+		host := probeStorageHost(command)
+		f.mu.Lock()
+		f.starts[host] = append(f.starts[host], int(time.Since(f.began)/time.Second))
+		instance := f.instances[host]
+		f.mu.Unlock()
+		if instance.fails == "hang" {
+			instance.delay = time.Hour
+		}
+		select {
+		case <-ctx.Done():
+			return core.CommandOutput{}, ctx.Err()
+		case <-time.After(instance.delay):
+		}
+		if instance.fails != "" {
+			return core.CommandOutput{}, errors.New(instance.fails)
+		}
+		return core.CommandOutput{Stdout: fmt.Appendf(nil, "memory.total=1000\nlogical.cores=4\ndisk.total=2000\nhome=/home/ubuntu\nstorage=%d\t1000000000\t0\t/\t/home/ubuntu\n", instance.freeKiB)}, nil
+	}
+	targetsTx, reports, updates := spawnCapacityPollerWithState(func(ctx context.Context, target core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error) {
+		return f.probes.sampleTargetWith(ctx, target, run)
+	}, f.probes)
+	statesTx, statesRx := async.NewWatch(capacityReadings{})
+	f.targets, f.reports, f.states = targetsTx, reports, statesRx
+	detach := targets.AttachRefresh(reports)
+	ctx, stop := context.WithCancel(context.Background())
+	go func() {
+		for {
+			update, ok := updates.Recv(ctx)
+			if !ok {
+				return
+			}
+			recordCapacityUpdate(statesTx, &update)
+		}
+	}()
+	t.Cleanup(func() {
+		detach()
+		stop()
+		targetsTx.Close()
+		synctest.Wait()
+	})
+	return f
+}
+
+func (f *fleetFixture) set(host string, instance fleetInstance) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.instances[host] = instance
+}
+
+func (f *fleetFixture) publish(generation uint64, hosts ...string) {
+	fleet := core.DeploymentCapacityTarget{ID: "aws:fleet", Host: "fleet", TargetIDs: []string{"fleet"}, Kind: core.DeploymentCapacityKindAwsFleet}
+	for _, host := range hosts {
+		if host == "no address" {
+			fleet.ProbeError = &host
+			continue
+		}
+		fleet.Probes = append(fleet.Probes, core.NewCommandSpec("probe", nil).WithSSHDestination("ubuntu@"+host))
+	}
+	f.targets.SendReplace(capacityProbeSet{targets: []core.DeploymentCapacityTarget{fleet}, refreshGeneration: generation})
+	synctest.Wait()
+}
+
+func (f *fleetFixture) at(second int) {
+	time.Sleep(time.Until(f.began.Add(time.Duration(second)*time.Second + time.Millisecond)))
+	synctest.Wait()
+}
+
+func (f *fleetFixture) expectStarts(host string, want ...int) {
+	f.t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if got := f.starts[host]; !slices.Equal(got, want) {
+		f.t.Errorf("%s was probed at %v, want %v", host, got, want)
+	}
+	f.starts[host] = nil
+}
+
+// expectRoom checks whether the storage owner lets a write to host through.
+func (f *fleetFixture) expectRoom(when, host string, want bool) {
+	f.t.Helper()
+	view, known := targets.View(host)
+	if !known {
+		f.t.Fatalf("%s: nothing is known about %s", when, host)
+	}
+	if view.FilesystemFor("/home/ubuntu") == nil {
+		f.t.Fatalf("%s: %s was not measured", when, host)
+	}
+	if refusal, refused := view.RefuseWrite("/home/ubuntu", 0, "a file"); refused == want {
+		f.t.Errorf("%s: a write to %s was refused: %t %s", when, host, refused, refusal)
+	}
+}
+
+func (f *fleetFixture) reading() core.TargetCapacityState {
+	return f.states.Borrow()["aws:fleet"].latest
+}
+
+const roomKiB = 500_000_000
+
+func runFleetTest(t *testing.T, test func(t *testing.T, f *fleetFixture)) {
+	t.Helper()
+	isolateTestStore(t)
+	synctest.Test(t, func(t *testing.T) { test(t, newFleetFixture(t)) })
+}
+
+func TestAnUnavailableInstanceDoesNotHideTheStorageOfTheOthers(t *testing.T) {
+	for _, tc := range []struct{ name, fails, probeError string }{
+		{"it does not answer in time", "hang", "deadline has elapsed"},
+		{"it fails before the others answer", "connection refused", "connection refused"},
+		{"it has no address yet", "", "no address"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runFleetTest(t, func(t *testing.T, f *fleetFixture) {
+				hosts := []string{"offline", "healthy"}
+				if tc.fails == "" {
+					hosts[0] = "no address"
+				}
+				f.set("offline", fleetInstance{fails: tc.fails})
+				f.set("healthy", fleetInstance{delay: time.Second})
+				f.publish(0, hosts...)
+				f.at(16)
+				f.expectRoom("a full disk", "healthy", false)
+				f.set("healthy", fleetInstance{freeKiB: roomKiB, delay: time.Second})
+				// The fleet waits from 90 to 210. The healthy instance does not.
+				f.at(119)
+				f.expectStarts("healthy", 0, 30, 60, 90)
+				if tc.fails != "" {
+					f.expectStarts("offline", 0, 30, 90)
+				}
+				f.expectRoom("space was freed", "healthy", true)
+				reading := f.reading()
+				if reading.Usage != nil || reading.ProbeError == nil || !strings.Contains(*reading.ProbeError, tc.probeError) {
+					t.Errorf("a partial probe was published as the fleet's reading: %+v", reading)
+				}
+			})
+		})
+	}
+}
+
+func TestAFullDiskOnOneInstanceProbesOnlyThatInstance(t *testing.T) {
+	runFleetTest(t, func(t *testing.T, f *fleetFixture) {
+		for _, host := range []string{"full", "other"} {
+			f.set(host, fleetInstance{freeKiB: roomKiB})
+		}
+		f.publish(0, "full", "other")
+		f.at(1)
+		before := f.reading()
+		if before.Usage == nil || before.Usage.LogicalCores != 8 {
+			t.Fatalf("the fleet's total = %+v", before.Usage)
+		}
+		// In a healthy fleet.
+		f.at(5)
+		targets.ObserveNoSpace("full", "No space left on device")
+		f.at(6)
+		f.expectStarts("full", 0, 5)
+		f.expectStarts("other", 0)
+		if after := f.reading(); !reflect.DeepEqual(after, before) {
+			t.Errorf("a storage probe changed the fleet's reading: %+v", after)
+		}
+		f.expectRoom("a reading as old as the failure", "full", false)
+		f.at(31)
+		f.expectRoom("the next round", "full", true)
+
+		// While the fleet waits for an offline instance, from 150 to 270.
+		f.set("other", fleetInstance{fails: "hang"})
+		f.at(169)
+		f.expectStarts("full", 30, 60, 90, 120, 150)
+		f.expectStarts("other", 30, 60, 90, 150)
+		targets.ObserveNoSpace("full", "No space left on device")
+		f.at(170)
+		f.expectRoom("a reading as old as the failure", "full", false)
+		f.at(269)
+		f.expectStarts("full", 169, 180, 210, 240)
+		f.expectStarts("other")
+		f.expectRoom("a round the fleet sat out", "full", true)
+		f.at(271)
+		f.expectStarts("full", 270)
+		f.expectStarts("other", 270)
+	})
+}
+
+func TestAnInstanceThatRecoversInAnOfflineFleetIsMeasuredAgain(t *testing.T) {
+	runFleetTest(t, func(t *testing.T, f *fleetFixture) {
+		for _, host := range []string{"recovers", "offline"} {
+			f.set(host, fleetInstance{fails: "no route to host"})
+		}
+		f.publish(0, "recovers", "offline")
+		f.at(219)
+		f.expectStarts("recovers", 0, 30, 90, 210)
+		f.expectStarts("offline", 0, 30, 90, 210)
+		// The fleet waits from 210 to 450.
+		f.set("recovers", fleetInstance{freeKiB: roomKiB})
+		targets.ObserveNoSpace("recovers", "No space left on device")
+		f.at(220)
+		f.expectRoom("a reading as old as the failure", "recovers", false)
+		f.at(271)
+		f.expectStarts("recovers", 219, 240, 270)
+		f.expectStarts("offline")
+		f.expectRoom("a round the fleet sat out", "recovers", true)
+		if reading := f.reading(); reading.Usage != nil || reading.ProbeError == nil {
+			t.Errorf("a storage probe was published as the fleet's reading: %+v", reading)
+		}
+	})
+}
+
+// A brief failure of a healthy instance must not leave it unmeasured until the
+// fleet's wait for another instance ends.
+func TestABriefFailureOfAnInstanceIsRetriedInTheNextRound(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		fails, recovers int
+	}{
+		{"of a storage probe", 235, 245},
+		{"of a probe of the whole fleet", 205, 215},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runFleetTest(t, func(t *testing.T, f *fleetFixture) {
+				f.set("healthy", fleetInstance{freeKiB: roomKiB})
+				f.set("offline", fleetInstance{fails: "no route to host"})
+				f.publish(0, "healthy", "offline")
+				f.at(tc.fails)
+				f.set("healthy", fleetInstance{fails: "session refused"})
+				f.at(tc.recovers)
+				f.set("healthy", fleetInstance{freeKiB: roomKiB})
+				f.at(451)
+				f.expectStarts("healthy", 0, 30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330, 360, 390, 420, 450)
+				f.expectStarts("offline", 0, 30, 90, 210, 450)
+			})
+		})
+	}
+}
+
+func TestEachInstanceOfAnOfflineFleetHasItsOwnWait(t *testing.T) {
+	runFleetTest(t, func(t *testing.T, f *fleetFixture) {
+		f.set("first", fleetInstance{fails: "no route to host"})
+		for _, host := range []string{"second", "third"} {
+			f.set(host, fleetInstance{freeKiB: roomKiB})
+		}
+		f.publish(0, "first", "second", "third")
+		f.at(451)
+		f.expectStarts("first", 0, 30, 90, 210, 450)
+		f.mu.Lock()
+		f.starts = map[string][]int{}
+		f.mu.Unlock()
+		// The fleet waits from 450 to 930. The second instance goes offline
+		// and waits as long as any other host that does.
+		f.set("second", fleetInstance{fails: "no route to host"})
+		f.at(719)
+		f.expectStarts("first")
+		f.expectStarts("second", 480, 510, 570, 690)
+		// Its wait would last until 930. An answer to a full disk ends it.
+		f.set("second", fleetInstance{freeKiB: roomKiB})
+		targets.ObserveNoSpace("second", "No space left on device")
+		f.at(771)
+		f.expectRoom("a round the fleet sat out", "second", true)
+		f.at(931)
+		f.expectStarts("second", 719, 720, 750, 780, 810, 840, 870, 900, 930)
+		f.expectStarts("first", 930)
+	})
+	fleet := func(hosts ...string) core.DeploymentCapacityTarget {
+		target := core.DeploymentCapacityTarget{ID: "aws:fleet", Kind: core.DeploymentCapacityKindAwsFleet}
+		for _, host := range hosts {
+			target.Probes = append(target.Probes, core.NewCommandSpec("probe", nil).WithSSHDestination("ubuntu@"+host))
+		}
+		return target
+	}
+	probes := newCapacityProbeState()
+	probes.settle(fleet("left", "stays"), 0, nil, errors.New("no route to host"))
+	probes.settle(fleet("stays", "joined"), 0, nil, errors.New("no route to host"))
+	waits := map[string]int{}
+	for host, wait := range probes.outages["aws:fleet"].instances {
+		waits[host] = wait.failures
+	}
+	if want := map[string]int{"stays": 2, "joined": 1}; !maps.Equal(waits, want) {
+		t.Errorf("failures of the instances = %v, want %v", waits, want)
+	}
+}
+
+func TestAFullDiskReportIsKeptWhileItsFleetIsProbed(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// act happens while the whole fleet is probed, from 210 to 215.
+		act           func(f *fleetFixture)
+		full, offline []int
+	}{
+		{"by an instance that answers", func(f *fleetFixture) {
+			targets.ObserveNoSpace("full", "No space left on device")
+		}, []int{210, 240}, []int{210}},
+		{"by an instance that does not answer", func(f *fleetFixture) {
+			targets.ObserveNoSpace("offline", "No space left on device")
+		}, []int{210, 240}, []int{210, 215}},
+		{"by an instance that leaves the fleet", func(f *fleetFixture) {
+			targets.ObserveNoSpace("offline", "No space left on device")
+			f.publish(0, "full", "third")
+		}, []int{210, 215, 240}, []int{210}},
+		{"beside a refresh", func(f *fleetFixture) {
+			targets.ObserveNoSpace("offline", "No space left on device")
+			f.publish(1, "full", "offline", "third")
+		}, []int{210, 215, 240}, []int{210, 215, 240}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runFleetTest(t, func(t *testing.T, f *fleetFixture) {
+				f.set("offline", fleetInstance{fails: "no route to host", delay: 5 * time.Second})
+				for _, host := range []string{"full", "third"} {
+					f.set(host, fleetInstance{freeKiB: roomKiB})
+				}
+				f.publish(0, "full", "offline", "third")
+				f.at(209)
+				f.expectStarts("full", 0, 30, 60, 90, 120, 150, 180)
+				f.expectStarts("offline", 0, 30, 90)
+				f.at(212)
+				tc.act(f)
+				f.at(241)
+				f.expectStarts("full", tc.full...)
+				f.expectStarts("offline", tc.offline...)
+			})
+		})
+	}
+}
+
+func TestWhatFallsDueDuringAStorageProbeFollowsIt(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// act happens at 27, while a storage probe of "slow" runs from 25 to 35.
+		act         func(f *fleetFixture)
+		until       int
+		slow, other []int
+	}{
+		{"nothing but the round at 30", func(*fleetFixture) {}, 36, []int{25, 35}, []int{35}},
+		{"a refresh", func(f *fleetFixture) { f.publish(1, "slow", "other") }, 36, []int{25, 35}, []int{35}},
+		{"a full disk on another instance", func(f *fleetFixture) {
+			targets.ObserveNoSpace("other", "No space left on device")
+		}, 36, []int{25, 35}, []int{35}},
+		{"a changed address", func(f *fleetFixture) { f.publish(0, "moved", "other") }, 36, []int{25}, []int{35}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runFleetTest(t, func(t *testing.T, f *fleetFixture) {
+				for _, host := range []string{"slow", "other", "moved"} {
+					f.set(host, fleetInstance{freeKiB: roomKiB})
+				}
+				f.publish(0, "slow", "other")
+				f.at(24)
+				f.set("slow", fleetInstance{freeKiB: roomKiB, delay: 10 * time.Second})
+				f.at(25)
+				f.expectStarts("slow", 0)
+				f.expectStarts("other", 0)
+				targets.ObserveNoSpace("slow", "No space left on device")
+				f.at(27)
+				tc.act(f)
+				f.at(tc.until)
+				f.expectStarts("slow", tc.slow...)
+				f.expectStarts("other", tc.other...)
+			})
+		})
+	}
+	t.Run("no second probe for a round during a probe of the whole fleet", func(t *testing.T) {
+		runFleetTest(t, func(t *testing.T, f *fleetFixture) {
+			f.set("healthy", fleetInstance{freeKiB: roomKiB})
+			f.set("offline", fleetInstance{fails: "no route to host", delay: 5 * time.Second})
+			f.publish(0, "healthy", "offline")
+			f.at(210)
+			f.set("healthy", fleetInstance{fails: "session refused"})
+			f.at(237)
+			f.expectStarts("healthy", 0, 30, 60, 90, 120, 150, 180, 210)
+			f.expectStarts("offline", 0, 30, 90, 210)
+			f.publish(1, "healthy", "offline")
+			f.at(271)
+			f.expectStarts("healthy", 237, 270)
+			f.expectStarts("offline", 237, 270)
+		})
+	})
+	t.Run("the round of an instance that answers", func(t *testing.T) {
+		runFleetTest(t, func(t *testing.T, f *fleetFixture) {
+			f.set("healthy", fleetInstance{freeKiB: roomKiB})
+			f.set("offline", fleetInstance{fails: "no route to host", delay: 5 * time.Second})
+			f.publish(0, "healthy", "offline")
+			f.at(237)
+			f.expectStarts("healthy", 0, 30, 60, 90, 120, 150, 180, 210)
+			f.expectStarts("offline", 0, 30, 90, 210)
+			targets.ObserveNoSpace("offline", "No space left on device")
+			f.at(271)
+			f.expectStarts("healthy", 242, 270)
+			f.expectStarts("offline", 237)
+		})
+	})
+	t.Run("a full disk on another instance, between rounds", func(t *testing.T) {
+		runFleetTest(t, func(t *testing.T, f *fleetFixture) {
+			f.set("slow", fleetInstance{delay: 10 * time.Second})
+			f.set("other", fleetInstance{freeKiB: roomKiB})
+			f.publish(0, "slow", "other")
+			f.at(12)
+			targets.ObserveNoSpace("slow", "No space left on device")
+			f.at(14)
+			targets.ObserveNoSpace("other", "No space left on device")
+			targets.ObserveNoSpace("gone", "No space left on device")
+			f.at(29)
+			f.expectStarts("slow", 0, 12)
+			f.expectStarts("other", 0, 22)
+			f.expectStarts("gone")
+		})
+	})
+}
+
+// An instance that answered before its disk filled must not look measured
+// after it, however long the rest of the fleet takes.
+func TestASlowFleetProbeDoesNotEndTheHoldOfALaterFailure(t *testing.T) {
+	runFleetTest(t, func(t *testing.T, f *fleetFixture) {
+		f.set("full", fleetInstance{freeKiB: roomKiB})
+		f.set("offline", fleetInstance{fails: "hang"})
+		f.publish(0, "full", "offline")
+		targets.ObserveNoSpace("full", "No space left on device")
+		f.at(16)
+		f.expectRoom("the reading is from before the failure", "full", false)
+		f.at(46)
+		f.expectRoom("the next round", "full", true)
+	})
 }

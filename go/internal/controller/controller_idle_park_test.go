@@ -14,6 +14,7 @@ import (
 	"time"
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -901,5 +902,114 @@ func TestWakeOfABareSSHSubagentAsksTheEnvironmentOwnersHost(t *testing.T) {
 	requireNoError(t, controller.startParkedTarget(child.ID, &backend, executor))
 	if calls := executor.recordedPurposes(); len(calls) != 0 {
 		t.Fatalf("unexpected commands: %v", calls)
+	}
+}
+
+// Hard-won: #2353: a Move retried after its parked source was woken skipped its capture and lost the newer work
+func TestMoveAfterAWakeCapturesTheParkedSourceAgain(t *testing.T) {
+	if !subagentParkInChild(t) {
+		return
+	}
+	for _, mode := range []struct {
+		name     string
+		wakeDies bool
+		cleanup  bool
+		cause    error
+	}{
+		{name: "failed Move", cause: errors.New("destination failed")},
+		{name: "cancelled Move", cause: core.OperationCancelled("cancelled")},
+		{name: "cancelled Move with its destination left to clean up", cause: core.OperationCancelled("cancelled"), cleanup: true},
+		{name: "failed wake", cause: errors.New("destination failed"), wakeDies: true},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Setenv("MJ_DATA_DIR", t.TempDir())
+			installIsolatedWriter(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			id := core.LatchRelaySession
+			controller := wakingTopLevelController(t, t.TempDir())
+			_, workerRoot, err := controller.workerPlacement(ctx, id)
+			requireNoError(t, err)
+			executor := &topLevelWakeTarget{wakeTarget: newWakeTarget(t)}
+			if executor.container != nil {
+				workerRoot = executor.container.path(workerRoot)
+			}
+			requireNoError(t, os.MkdirAll(workerRoot, 0o700))
+			if mode.wakeDies {
+				executor.deadBeforeStart.Store(true)
+				executor.failedBootJournal = &failedBootJournal{path: filepath.Join(workerRoot, core.RelayStateFile), marker: failedBootMarkerAbsent}
+			}
+
+			// A Move captured the parked source, and failed without returning it.
+			source := *controller.State.Sessions.Index(id)
+			closing := source
+			closing.State = core.SessionStateClosing
+			requireNoError(t, store.SaveLifecycleSession(&closing))
+			publishTestGeneration(t, id, 1, "capture", "{}")
+			requireNoError(t, store.RecordSuspendGeneration(id, 1, false))
+			operation := SourceRecoveryOperation(&source)
+			operation.RecoverySession = &source
+			operation.Phase = core.MovePhaseDestinationStarting
+			if mode.cleanup {
+				instance := "i-0123456789abcdef0"
+				runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateAwsEc2{Region: "us-east-1", LaunchTemplate: "fixture", SSHUser: "ubuntu", AddressSource: core.AwsAddressSourcePublicDNS})
+				operation.PreparedDestination = &core.PreparedMoveDestination{Runtime: runtime, State: core.PreparedDestinationStateCleanupPending{InstanceID: &instance}}
+			}
+			requireNoError(t, store.SaveMoveSourceCut(&operation))
+			requireNoError(t, store.SaveLifecycleSession(&source))
+			var finisher core.CommandExecutor = core.ProcessExecutor{}
+			if mode.cleanup {
+				finisher = suspendCancellingFailingExecutor{}
+			}
+			_, err = controller.FinishMoveResult(&operation, async.Result[struct{}]{Err: mode.cause}, finisher)
+			requireNoError(t, err)
+			reload := func() (*core.MoveOperation, *core.SessionRecord) {
+				t.Helper()
+				state, err := store.LoadState()
+				requireNoError(t, err)
+				controller.State = state
+				saved, err := store.LoadMoveOperation(id)
+				requireNoError(t, err)
+				return saved, controller.State.Sessions.GetShared(id)
+			}
+			saved, record := reload()
+			if record.State != core.SessionStateParked || !core.RetryMoveOperation(saved, record, &operation.Selection) {
+				t.Fatalf("a %s session offers no retry of %+v", record.State, saved)
+			}
+
+			admission := store.SessionAdmission(id)
+			err = controller.UnparkSession(ctx, &admission, id, nil, nil, executor, prepareTestWake(t, &controller, ctx, executor))
+			if (err != nil) != mode.wakeDies {
+				t.Fatalf("wake: %v", err)
+			}
+			_, record = reload()
+			parked := *record
+			parked.State = core.SessionStateParked
+			requireNoError(t, store.SaveLifecycleSession(&parked))
+
+			saved, record = reload()
+			if mode.cleanup {
+				if saved.PreparedDestination == nil || !saved.PreparedDestination.OwnsResource() {
+					t.Fatalf("the wake lost the pending cleanup: %+v", saved.PreparedDestination)
+				}
+				saved.PreparedDestination.State = core.PreparedDestinationStateReleased{}
+				requireNoError(t, RecordFinishedMoveRecovery(&controller.State, saved))
+				saved, record = reload()
+			}
+			if saved.HoldsSourceEnvironment() || core.RetryMoveOperation(saved, record, &operation.Selection) {
+				t.Fatalf("the Move still offers its old capture: %+v", saved)
+			}
+			if closeRefusedByUnsealedMove(saved) {
+				t.Fatal("the Move blocks Suspend of the session it released")
+			}
+			channels := spawnLatchSessionManager(ctx, t)
+			next := SourceRecoveryOperation(record)
+			next.OperationID = "next-move"
+			err = controller.executeCrossTargetMove(ctx, &admission, &next, nil, suspendCancellingFailingExecutor{}, &channels.Control, &MoveSourceRelay{})
+			if err == nil || !strings.Contains(err.Error(), "Move cancelled before source interruption") {
+				t.Fatalf("the next Move did not start with a capture: %v", err)
+			}
+			shutdownLatchSessionManager(ctx, t, channels)
+		})
 	}
 }

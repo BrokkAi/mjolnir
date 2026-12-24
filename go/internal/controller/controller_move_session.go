@@ -464,10 +464,6 @@ func releaseInPlaceMoveSources(state *core.StateState, operations []core.MoveOpe
 			continue
 		}
 		operation.RecoverySession = nil
-		if record != nil &&
-			core.CancelledMoveLeftSourceIntact(operation, record.State, false) {
-			operation.QueueAdmissionFinished = true
-		}
 		if err := RecordFinishedMoveRecovery(state, operation); err != nil {
 			return err
 		}
@@ -498,16 +494,20 @@ func recordMissingMoveArchives(state *core.StateState, operations []core.MoveOpe
 	return nil
 }
 
-// Refresh recovery guidance when a durable background cleanup changes it.
+// Settle a finished Move after a durable background cleanup, and refresh the
+// recovery guidance the cleanup changes.
 func RecordFinishedMoveRecovery(state *core.StateState, operation *core.MoveOperation) error {
 	record := state.Sessions.GetShared(operation.Selection.SessionID)
 	operation.UpdatedAt = now()
+	generation, err := store.LoadSuspendGeneration(operation.Selection.SessionID)
+	if err != nil {
+		return err
+	}
+	if record != nil && core.CancelledMoveLeftSourceIntact(operation, record.State, generation != nil) {
+		operation.QueueAdmissionFinished = true
+	}
 	if !operation.IsActive() &&
 		record != nil && record.FailureKind() == core.SessionFailureMove {
-		generation, err := store.LoadSuspendGeneration(operation.Selection.SessionID)
-		if err != nil {
-			return err
-		}
 		message := failedMoveMessage(
 			nil,
 			operation.Phase == core.MovePhaseCancelled,

@@ -377,7 +377,7 @@ func crossOperation(s *crossTargetState) MoveOperation {
 	}
 	op.QueueAdmissionStarted = s.store.queueStarted
 	op.CancellationRequested = s.store.cancelRequested
-	if s.store.session == storedSessionClosing {
+	if s.store.session == storedSessionClosing || (s.store.stage >= 1 && s.store.stage <= 3) {
 		source := retainedSource()
 		op.RecoverySession = &source
 	}
