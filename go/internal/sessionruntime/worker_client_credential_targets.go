@@ -33,6 +33,9 @@ type StagedCredentialSessions = map[string]workerlaunch.StagedProfileOwnership
 func CredentialSyncTargets(config *core.Config, state *core.StateState) []core.CredentialSyncTarget {
 	schemes := make(map[string]bool, len(config.Profiles))
 	for id, profile := range config.Profiles {
+		if profile.Kind != core.HarnessKindCodex {
+			continue
+		}
 		schemes[id] = !profile.AuthScheme().SyncsLogin()
 	}
 	return CredentialSyncTargetsWithAuth(config, state, schemes)
@@ -105,6 +108,10 @@ func StagedCredentialSessionsWithCache(ctx context.Context, config *core.Config,
 	return staged
 }
 
+// CredentialSyncTargetsFromSources is the sync target of each staged session.
+// schemes says, per Codex profile, whether the login file sync skips it: that
+// answer comes from files the caller has parsed. Any other profile's comes
+// from its environment, where the session's host decides which names count.
 func CredentialSyncTargetsFromSources(config *core.Config, state *core.StateState, schemes map[string]bool, staged StagedCredentialSessions) []core.CredentialSyncTarget {
 	targets := []core.CredentialSyncTarget{}
 	resolver := core.NewCodexProviderResolver()
@@ -127,14 +134,19 @@ func CredentialSyncTargetsFromSources(config *core.Config, state *core.StateStat
 			slog.Warn("could not select AWS credential sync source", "error", err, "session_id", session.ID)
 			continue
 		}
-		skipsLogin, ok := schemes[session.LastProfile]
-		if !ok {
-			continue
-		}
-		skipsLogin = syncSkipsLoginFileWithResolver(&profile, session, skipsLogin, ownership, resolver)
 		if session.Target == nil {
 			continue
 		}
+		hostOS := session.HostOS(config)
+		var skipsLogin bool
+		if profile.Kind == core.HarnessKindCodex {
+			if skipsLogin, ok = schemes[session.LastProfile]; !ok {
+				continue
+			}
+		} else {
+			skipsLogin = !profile.AuthSchemeForTarget(resolver, hostOS).SyncsLogin()
+		}
+		skipsLogin = syncSkipsLoginFileWithResolver(&profile, session, skipsLogin, ownership, resolver)
 		targets = append(targets, core.CredentialSyncTarget{
 			SessionID:          session.ID,
 			ProfileID:          session.LastProfile,
@@ -145,6 +157,7 @@ func CredentialSyncTargetsFromSources(config *core.Config, state *core.StateStat
 			SkipsLoginFileSync: skipsLogin,
 			Github:             config.Github,
 			SyncGithubToken:    !session.NoGithubCredentials && TargetSyncsGithubToken(session.Target),
+			HostOS:             hostOS,
 			SkillsScope:        session.Target.SkillsScope(),
 			Spec:               spec,
 		})

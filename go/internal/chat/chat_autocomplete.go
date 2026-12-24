@@ -440,9 +440,14 @@ func (c *ChatState) showHelp() {
 		lines = append(lines, fmt.Sprintf("/%s%s — %s [%s]",
 			command.name, commandHint(command.inputHint), command.description, commandSourceLabel(command.source)))
 	}
-	c.entries.Append(core.ChatEntryPlain(c.latestSeq, core.ChatRoleSystem, l10n.F(
+	entry := core.ChatEntryPlain(c.latestSeq, core.ChatRoleSystem, l10n.F(
 		"Clipboard: %s paste text/image (Ctrl-Alt-V if intercepted by your terminal) · Backspace/Delete remove image markers\n\nAvailable commands:\n!<command> — run a Bash command in this session [mj]\n%s",
-		PasteShortcut, strings.Join(lines, "\n"))))
+		PasteShortcut, strings.Join(lines, "\n")))
+	id := fmt.Sprintf("%shelp:%020d", viewRowIDPrefix, c.entries.Revision())
+	entry.MessageID = &id
+	c.entries.Append(entry)
+	// Receipts at the same position go after it (viewRowIDPrefix).
+	c.syncInlineSubmissions()
 }
 
 // commandHint is a command's input hint as ` <hint>`, or nothing.

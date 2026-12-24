@@ -1031,13 +1031,15 @@ func TestEc2FenceParkedSubagent(t *testing.T) {
 		input Ec2FenceMemberInput
 		want  Ec2FenceDecision
 	}{
-		{"reviewer", Ec2FenceMemberInput{Reviewer: true, HasRecoveryCopy: true, AutoResumeEligible: true}, Ec2FenceRetireToLostReviewer},
-		{"borrowed", Ec2FenceMemberInput{Borrowed: true, HasRecoveryCopy: true, AutoResumeEligible: true}, Ec2FenceRetireToLostParkedSuppressed},
-		{"unmirrored", Ec2FenceMemberInput{}, Ec2FenceRetireToLostParkedSuppressed},
-		{"mirrored", Ec2FenceMemberInput{HasRecoveryCopy: true, AutoResumeEligible: true}, Ec2FenceRetireToErrorAutoResume},
-		{"manual", Ec2FenceMemberInput{HasRecoveryCopy: true}, Ec2FenceRetireToErrorManualOnly},
+		{"reviewer", Ec2FenceMemberInput{ParkedSubagent: true, Reviewer: true, HasRecoveryCopy: true, AutoResumeEligible: true}, Ec2FenceRetireToLostReviewer},
+		{"borrowed", Ec2FenceMemberInput{ParkedSubagent: true, Borrowed: true, HasRecoveryCopy: true, AutoResumeEligible: true}, Ec2FenceRetireToLostParkedSuppressed},
+		{"unmirrored", Ec2FenceMemberInput{ParkedSubagent: true}, Ec2FenceRetireToLostParkedSuppressed},
+		{"mirrored", Ec2FenceMemberInput{ParkedSubagent: true, HasRecoveryCopy: true, AutoResumeEligible: true}, Ec2FenceRetireToAutoSuspended},
+		{"pending wake", Ec2FenceMemberInput{ParkedSubagent: true, HasPendingWake: true, HasRecoveryCopy: true, AutoResumeEligible: true}, Ec2FenceRetireToErrorAutoResume},
+		{"top level", Ec2FenceMemberInput{HasRecoveryCopy: true, AutoResumeEligible: true}, Ec2FenceRetireToErrorAutoResume},
+		{"manual", Ec2FenceMemberInput{ParkedSubagent: true, HasRecoveryCopy: true}, Ec2FenceRetireToErrorManualOnly},
 	} {
-		tc.input.HasTarget, tc.input.ParkedSubagent = true, true
+		tc.input.HasTarget = true
 		if got := Ec2FenceMemberDecision(tc.input); got != tc.want {
 			t.Fatalf("parked %s classified as %v, want %v", tc.name, got, tc.want)
 		}

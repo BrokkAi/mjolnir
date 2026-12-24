@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/acp-go/jsonvalue"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/review"
@@ -856,7 +858,7 @@ func TestEc2ReplacementFencingParkedOrchestrators(t *testing.T) {
 	parent := runtimeTestSession("parent", core.DefaultWorkspaceID, core.SessionStateRunning)
 	resumeSaveSession(t, &parent)
 	identity := "/ec2/old/id_ed25519"
-	for _, id := range []string{"mirrored", "mounted", "unmirrored"} {
+	for _, id := range []string{"mirrored", "waking", "mounted", "unmirrored"} {
 		child := ec2PodmanTestSession(identity, id, id, core.SessionStateParked, nil)
 		if id == "mounted" {
 			child.AdditionalMounts = []core.AdditionalMount{{Source: "/host", Destination: "/guest", Access: core.MountAccessRw}}
@@ -869,18 +871,31 @@ func TestEc2ReplacementFencingParkedOrchestrators(t *testing.T) {
 			resumeMust(t, err)
 		}
 	}
+	event := core.MailboxEvent{Key: core.ParentMessageEventKey("pending"), Source: parent.ID, Wake: true, Body: core.MailboxEventBodyParentMessage{Text: "continue"}}
+	encoded, err := core.SerdeJSON(event)
+	resumeMust(t, err)
+	_, err = store.EnqueueMailboxEvent(event.Key, "waking", string(encoded), true, true)
+	resumeMust(t, err)
 	state, _, _ := testRuntimeStateLoadingTheStoreWithLiveRecovery(t)
 	summary, err := state.fenceConfirmedDeadEc2Host(t.Context(), row, identity)
 	resumeMust(t, err)
-	if !slices.Equal(summary.AutoResumeCandidates, []string{"mirrored"}) {
+	if !slices.Equal(summary.AutoResumeCandidates, []string{"waking"}) {
 		t.Fatalf("fence summary: %+v", summary)
 	}
 	replacement, err := store.LoadEc2HostReplacement(row.TargetName)
 	resumeMust(t, err)
 	mirrored := resumeDurableRecord(t, "mirrored")
-	if mirrored.State != core.SessionStateError || mirrored.Target != nil || mirrored.PublishedMirrorAtMs == nil ||
-		!slices.Equal(replacement.SessionsToResume, []core.Ec2ResumeCandidate{{SessionID: mirrored.ID, ExpectedUpdatedAt: mirrored.UpdatedAt}}) {
-		t.Fatalf("mirrored child = %+v, replacement = %+v", mirrored, replacement)
+	relation, err := store.LoadSubagent(mirrored.ID)
+	resumeMust(t, err)
+	snapshot, err := store.ActorSubmissionCheck(mirrored.ID, nil)
+	resumeMust(t, err)
+	if mirrored.State != core.SessionStateStopped || mirrored.Target != nil || mirrored.PublishedMirrorAtMs == nil || mirrored.State.HasLiveWorker() ||
+		!core.IsAutoSuspendedChild(mirrored, snapshot.CloseKind, snapshot.AutoSuspended) || relation.ParkedAt == nil || *relation.ParkedAt != mirrored.UpdatedAt || relation.ResumeWithParent {
+		t.Fatalf("mirrored child=%+v relation=%+v snapshot=%+v", mirrored, relation, snapshot)
+	}
+	waking := resumeDurableRecord(t, "waking")
+	if waking.State != core.SessionStateError || waking.Target != nil || !slices.Equal(replacement.SessionsToResume, []core.Ec2ResumeCandidate{{SessionID: waking.ID, ExpectedUpdatedAt: waking.UpdatedAt}}) {
+		t.Fatalf("waking child=%+v replacement=%+v", waking, replacement)
 	}
 	if lost := resumeDurableRecord(t, "unmirrored"); lost.State != core.SessionStateLost || lost.Target != nil {
 		t.Fatalf("unmirrored child = %+v", lost)
@@ -896,8 +911,142 @@ func TestEc2ReplacementFencingParkedOrchestrators(t *testing.T) {
 	}
 	reviewHostReady(t, state)
 	backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, delegationExports{state})
+	observation := backend.observeChildLifecycle(mirrored.ID)
+	if observation.life == nil || *observation.life != core.ChildLifeAutoSuspended {
+		t.Fatalf("child lifecycle=%+v", observation)
+	}
+	var entry jsonvalue.Object
+	markParkedObserved(&entry, observation)
+	progress := core.Progress{LastCompletedOrdinal: new(uint64(1)), ReportView: core.ReportViewAbsent{}}
+	status := core.SubagentStatusForObserved(mirrored, &core.MaterializedSessionSummary{}, nil, nil, false, &progress, observation.isAutoSuspended())
+	if parked, _ := entry.Get("parked"); parked != true || status.State != "completed" {
+		t.Fatalf("parked=%v status=%+v", parked, status)
+	}
 	resumeMust(t, backend.reconcileParentReports(t.Context(), parent.ID))
-	if reports := reportsByChild(t); reports["mirrored"] != 0 || reports["unmirrored"] != 0 || reports["mounted"] != 1 {
+	if reports := reportsByChild(t); reports["mirrored"] != 0 || reports["waking"] != 0 || reports["unmirrored"] != 0 || reports["mounted"] != 1 {
 		t.Fatalf("reports during auto-resume = %v", reports)
+	}
+}
+
+func TestEc2ReplacementFencingLegacyBorrower(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	identity := filepath.Join(core.Ec2RecordsDir(), "old", "id_ed25519")
+	for _, name := range []string{"matching", "different"} {
+		row := core.Ec2HostReplacementRecord{TargetName: name, ReplacementID: name, OldOperation: "old", Phase: core.Ec2ReplacementPhaseFencing, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+		_, _, err := store.ClaimEc2HostReplacement(row)
+		resumeMust(t, err)
+		parent := ec2PodmanTestSession(identity, name, name, core.SessionStateRunning, nil)
+		resumeSaveSession(t, &parent)
+		child := ec2PodmanTestSession(identity, name+"-child", name, core.SessionStateRunning, nil)
+		child.TargetRuntime = nil
+		borrowed := child.Target.(core.TargetLocatorSshPodman)
+		borrowed.BorrowedFrom = &parent.ID
+		if name == "different" {
+			borrowed.Host = "other"
+		}
+		child.Target = borrowed
+		resumeRegisterSubagent(t, &child, runtimeTestSubagent(child.ID, parent.ID), false)
+		groups, err := ec2FenceGroups(identity)
+		resumeMust(t, err)
+		if len(groups) != 1 || slices.ContainsFunc(groups[0].members, func(s core.SessionRecord) bool { return s.ID == child.ID }) != (name == "matching") {
+			t.Fatalf("%s groups: %#v", name, groups)
+		}
+		state, manager := resumeStoreRuntimeWithManager(t, child.ID)
+		resumeMust(t, manager.publisher.Publish(t.Context(), child.ID, client.ManagedSessionView{Connected: true}))
+		resumeWaitConnected(t, manager, child.ID)
+		summary, err := state.fenceConfirmedDeadEc2Host(t.Context(), row, identity)
+		resumeMust(t, err)
+		if name == "matching" {
+			if len(summary.FencedSessions) != 2 || resumeDurableRecord(t, child.ID).State != core.SessionStateLost {
+				t.Fatalf("fence: %#v", summary)
+			}
+		} else if len(summary.FencedSessions) != 0 {
+			t.Fatalf("unexpected fence: %#v", summary)
+		}
+	}
+}
+
+func TestHousekeepingParkDeadEc2(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	identity := filepath.Join(core.Ec2RecordsDir(), "old", "id_ed25519")
+	parent := ec2PodmanTestSession(identity, "parent", "box", core.SessionStateRunning, nil)
+	resumeSaveSession(t, &parent)
+	child := ec2PodmanTestSession(identity, "child", "box", core.SessionStateRunning, nil)
+	child.TargetRuntime = nil
+	borrowed := child.Target.(core.TargetLocatorSshPodman)
+	borrowed.BorrowedFrom = &parent.ID
+	child.Target = borrowed
+	resumeRegisterSubagent(t, &child, runtimeTestSubagent(child.ID, parent.ID), false)
+	state := testRuntimeStateLoadingTheStore(t)
+	// A competing reservation makes any attempted park return Busy.
+	_, release, ok := state.reserveFenceGroup([]string{child.ID})
+	if !ok {
+		t.Fatal("reserve child")
+	}
+	defer release()
+	check := func(want core.ParkOutcome) {
+		t.Helper()
+		got, err := state.ParkSubagent(t.Context(), child.ID, 1)
+		if err != nil || got != want {
+			t.Fatalf("park: %v %v, want %v", got, err, want)
+		}
+	}
+	state.markEc2OperationUnreadable(identity, "host", "old", "unreadable")
+	check(core.ParkOutcomeBusy)
+	state.markEc2OperationDead(identity, "host", "old", "confirmed")
+	check(core.ParkOutcomeNotRunning)
+	state.clearEc2OperationDeadAfterReload(identity)
+	resumeMust(t, store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: "old"}))
+	check(core.ParkOutcomeNotRunning)
+}
+
+func TestEc2ReplacementFencingAllowsAlreadyLostMemberWithTarget(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	identity := filepath.Join(core.Ec2RecordsDir(), "old", "id_ed25519")
+	row := core.Ec2HostReplacementRecord{TargetName: "box", ReplacementID: "rep", OldOperation: "old", Phase: core.Ec2ReplacementPhaseFencing, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+	_, _, err := store.ClaimEc2HostReplacement(row)
+	resumeMust(t, err)
+	parent := ec2PodmanTestSession(identity, "parent", "box", core.SessionStateRunning, nil)
+	resumeSaveSession(t, &parent)
+	_, err = store.PublishGeneration(parent.ID, 1, 1, "build", store.MirrorManifestSHA256([]byte("{}")), false)
+	resumeMust(t, err)
+	child := ec2PodmanTestSession(identity, "child", "box", core.SessionStateRunning, &parent.ID)
+	borrowed := child.Target.(core.TargetLocatorSshPodman)
+	borrowed.BorrowedFrom = &parent.ID
+	child.Target = borrowed
+	resumeRegisterSubagent(t, &child, runtimeTestSubagent(child.ID, parent.ID), false)
+	resumeMust(t, store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: "old"}))
+	state, manager := resumeStoreRuntimeWithManager(t, child.ID)
+	resumeMust(t, manager.publisher.Publish(t.Context(), child.ID, client.ManagedSessionView{Connected: true}))
+	resumeWaitConnected(t, manager, child.ID)
+	// A manual Resume of the borrowed child converts it to Lost while retaining Target.
+	err = state.ResumeSession(t.Context(), resumeRequest(child.ID, core.DefaultWorkspaceID, "missing-profile", "missing-target"))
+	if err == nil || !strings.Contains(err.Error(), "no recovery copy") {
+		t.Fatalf("expected no-recovery-copy error, got: %v", err)
+	}
+	lostChild := resumeDurableRecord(t, child.ID)
+	if lostChild == nil || lostChild.State != core.SessionStateLost || lostChild.Target == nil {
+		t.Fatalf("child should be Lost with retained Target: %+v", lostChild)
+	}
+	// Spot fencing must still retire both members and queue the parent for auto-resume.
+	summary, err := state.fenceConfirmedDeadEc2Host(t.Context(), row, identity)
+	resumeMust(t, err)
+	if len(summary.SkippedSessions) != 0 || len(summary.FencedSessions) != 2 || !slices.Contains(summary.AutoResumeCandidates, parent.ID) {
+		t.Fatalf("unexpected fence summary: %+v", summary)
+	}
+	if got := resumeDurableRecord(t, parent.ID); got == nil || got.State != core.SessionStateError || got.Target != nil {
+		t.Fatalf("parent after fence: %+v", got)
+	}
+	if got := resumeDurableRecord(t, child.ID); got == nil || got.State != core.SessionStateLost || got.Target != nil {
+		t.Fatalf("child after fence: %+v", got)
 	}
 }

@@ -456,7 +456,7 @@ func (l DataLayout) DiagnosticsDir() string         { return l.entry(layoutDiagn
 func (l DataLayout) JevDecisionsDir() string        { return l.entry(layoutJevDecisions) }
 
 // StagingDir holds the daemon's short-lived directories of files that can
-// carry credentials; see CreateSecretStaging.
+// carry credentials or a person's voice; see CreateSecretStaging.
 func (l DataLayout) StagingDir() string { return l.entry(layoutStaging) }
 
 // MigrateStage is where `mj migrate-receive` stages an incoming store before

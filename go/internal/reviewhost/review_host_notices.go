@@ -105,21 +105,22 @@ func (s *HostState) Publish(sessionID string) {
 	}
 	// A placeholder sorts after every review (`~` follows the letters), so
 	// a surface that shows one view per session shows a real review first.
-	placeholder := func(status string) wiretypes.RuntimeReviewView {
+	placeholder := func(status l10n.Message) wiretypes.RuntimeReviewView {
 		return wiretypes.RuntimeReviewView{
-			SessionID: sessionID,
-			Phase:     core.TurnReviewPhaseLaunchingReviewer{},
-			Status:    status,
+			SessionID:   sessionID,
+			Phase:       core.TurnReviewPhaseLaunchingReviewer{},
+			Status:      status.English(),
+			StatusWords: &status,
 		}
 	}
 	for request, preparation := range s.Preparations {
 		if preparation.SessionID == sessionID {
-			next[fmt.Sprintf("~preparing-%d", request)] = placeholder("Preparing reviewer…")
+			next[fmt.Sprintf("~preparing-%d", request)] = placeholder(l10n.Msg("Preparing reviewer…"))
 		}
 	}
 	for operation, held := range s.Operations {
 		if held.SessionID == sessionID {
-			next[fmt.Sprintf("~operation-%d", operation)] = placeholder("Overriding review…")
+			next[fmt.Sprintf("~operation-%d", operation)] = placeholder(l10n.Msg("Overriding review…"))
 		}
 	}
 	changed := s.Shared.updateViews(sessionID, next)

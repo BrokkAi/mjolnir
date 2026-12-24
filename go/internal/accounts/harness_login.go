@@ -135,7 +135,7 @@ func Login(ctx context.Context, profileID string, profile *core.HarnessProfile, 
 }
 
 func configuredLoginEnvironment(profile *core.HarnessProfile) map[string]string {
-	environment := maps.Clone(profile.Environment.Resolved())
+	environment := maps.Clone(profile.Environment.Resolved(core.ThisMachineOS()))
 	if environment == nil {
 		environment = map[string]string{}
 	}

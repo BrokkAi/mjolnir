@@ -148,35 +148,6 @@ env_key = "FIXTURE_KEY"
 	}
 }
 
-// Hard-won: #1322: the cache never skipped a non-Codex profile, so the poller pulled an OpenCode session's staged logins into the profile home.
-func TestEveryHarnessSkipsLoginFileSyncExactlyAsItsAuthSchemeSays(t *testing.T) {
-	home := t.TempDir()
-	config := core.DefaultConfig()
-	for _, kind := range core.HarnessKindAll {
-		config.Profiles[kind.ID()] = profileFromJSON(t, map[string]any{
-			"kind": kind, "home": filepath.Join(home, kind.ID()),
-		})
-	}
-	config.Profiles["bedrock"] = profileFromJSON(t, map[string]any{
-		"kind": "claude", "home": filepath.Join(home, "bedrock"),
-		"environment": map[string]any{"CLAUDE_CODE_USE_BEDROCK": "1"},
-	})
-
-	var cache providerAuthCache
-	if !cache.refresh(&config) {
-		t.Fatal("the first refresh publishes the schemes")
-	}
-
-	for id, profile := range config.Profiles {
-		if got, want := cache.schemes[id], !profile.AuthScheme().SyncsLogin(); got != want {
-			t.Fatalf("%s: skips login file sync = %v, want %v", id, got, want)
-		}
-	}
-	if cache.schemes["opencode"] {
-		t.Fatal("OpenCode's logins are pushed from its database")
-	}
-}
-
 func TestAnInlineKeyProviderSkipsLoginFileSyncLikeItsAuthScheme(t *testing.T) {
 	// Hard-won: 4b4e1e27c: an inline-`experimental_bearer_token` provider
 	// kept syncing the login file, so the daemon read the staged

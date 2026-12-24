@@ -387,7 +387,7 @@ func (c *dashboardContext) openChatSessionInto(pane tui.PaneId, sessionID string
 		c.saveQuestionDraft(outgoing)
 		c.recordChatDetach(outgoing)
 		if outgoingPane, ok := c.dashboard.PaneForSession(outgoing); ok && outgoingPane == pane && !formRetained {
-			delete(c.chats, outgoing)
+			c.dropChat(outgoing)
 		}
 	}
 	c.dashboard.SetPaneSession(pane, &sessionID)
@@ -550,6 +550,7 @@ func (c *dashboardContext) startChatAttach(sessionID string) {
 			}
 			// Only the blocking preparation needs a thread of its own.
 			preparation := core.SpawnBlocking(func() chat.PreparedChat {
+				// Converting the transcript belongs here too, not on the event loop.
 				return chat.ActiveChatPrepareWithPersistence(
 					managed.Client(),
 					bundleID,
@@ -559,7 +560,7 @@ func (c *dashboardContext) startChatAttach(sessionID string) {
 					draft,
 					notices,
 					persistence,
-				)
+				).WithStoredTail(tail)
 			})
 			prepared, err := preparation.Join(ctx)
 			if err != nil {
@@ -568,7 +569,6 @@ func (c *dashboardContext) startChatAttach(sessionID string) {
 				}
 				return nil, l10n.Errorf("chat preparation task failed: %w", err)
 			}
-			prepared.StoredTail = tail
 			return &prepared, nil
 		},
 		func(generation uint64, prepared *chat.PreparedChat, err error) {

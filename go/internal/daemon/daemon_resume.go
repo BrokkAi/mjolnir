@@ -189,21 +189,53 @@ func (r *RuntimeState) lossAffectedWorkerIsAttached(ctx context.Context, session
 	return false, nil
 }
 
+// Legacy borrowers recorded only their locator. Inherit the environment
+// runtime only while the borrower still has that exact placement.
+func borrowedEc2Runtime(session *core.SessionRecord, env *store.EnvironmentRecord) *core.TargetRuntimeSettings {
+	if env != nil && env.OwnerSessionID != session.ID && env.Placement.Target != nil && env.Placement.Target.SameResource(session.Target) {
+		return env.Placement.Runtime
+	}
+	return nil
+}
+
+func sessionConfirmedTerminatedEc2(session *core.SessionRecord) (bool, error) {
+	runtime, err := controller.EffectiveSessionTargetRuntime(session)
+	if err != nil || runtime == nil {
+		return false, err
+	}
+	ssh, ok := runtime.Connection.(core.TargetConnectionSsh)
+	if !ok {
+		return false, nil
+	}
+	op, ok := core.Ec2OperationOf(ssh.SSH)
+	if !ok {
+		return false, nil
+	}
+	return store.IsEc2OperationTerminated(op)
+}
+
 // Inspect the actor's attachment before probing a target for explicit recovery.
 func (r *RuntimeState) inspectDisconnectedTarget(ctx context.Context, session *core.SessionRecord, control *LifecycleControl) (controller.ConfirmedTargetLoss, bool, error) {
-	handle, err := r.sessionManager.FindSession(ctx, session.ID)
+	terminatedEc2, err := blocking(ctx, func() (bool, error) { return sessionConfirmedTerminatedEc2(session) })
 	if err != nil {
 		return controller.ConfirmedTargetLoss{}, false, err
 	}
-	if handle != nil && handle.CurrentView().Connected {
-		return controller.ConfirmedTargetLoss{}, false, nil
-	}
-	attached, err := r.lossAffectedWorkerIsAttached(ctx, session.ID)
-	if err != nil {
-		return controller.ConfirmedTargetLoss{}, false, err
-	}
-	if attached {
-		return controller.ConfirmedTargetLoss{}, false, nil
+	// A relay can still publish Connected after AWS confirmed termination.
+	if !terminatedEc2 {
+		handle, err := r.sessionManager.FindSession(ctx, session.ID)
+		if err != nil {
+			return controller.ConfirmedTargetLoss{}, false, err
+		}
+		if handle != nil && handle.CurrentView().Connected {
+			return controller.ConfirmedTargetLoss{}, false, nil
+		}
+		attached, err := r.lossAffectedWorkerIsAttached(ctx, session.ID)
+		if err != nil {
+			return controller.ConfirmedTargetLoss{}, false, err
+		}
+		if attached {
+			return controller.ConfirmedTargetLoss{}, false, nil
+		}
 	}
 	id := session.ID
 	var executor core.CancellableProcessExecutor
@@ -364,7 +396,7 @@ func (r *RuntimeState) startResumeSession(ctx context.Context, request client.Re
 		// Everything a resume would restore is still in place, and a parked
 		// worker had nothing queued, so starting the worker is the whole resume.
 		if !keepsPlacement(request, parked) {
-			return startedLifecycle{}, core.RefusalPreconditionf("This session is parked, and Resume starts it where it is. Use `mj move` to change its profile, target, mounts or size, or change its workspace once it runs.")
+			return startedLifecycle{}, core.RefusalPreconditionf("This session is parked, and Resume starts it where it is. Use `mj move` to change its profile, target, mounts or size, or change its workspace once it runs.").Final()
 		}
 		return r.admitLifecycleMode(ctx, request.SessionID, lifecycleKindUnpark, lifecycleStart{
 			origin:  core.LifecycleOriginAutomatic,
@@ -387,7 +419,7 @@ func keepsPlacement(request client.ResumeSessionRequest, record *core.SessionRec
 func validateFailedLaunchRequest(request client.ResumeSessionRequest, record *core.SessionRecord) error {
 	if !keepsPlacement(request, record) ||
 		request.RepositoryPreflight != nil || request.DiscardQueue {
-		return core.RefusalPreconditionf("Retry launch uses the session's stored launch request. Retry without changing its settings.")
+		return core.RefusalPreconditionf("Retry launch uses the session's stored launch request. Retry without changing its settings.").Final()
 	}
 	return nil
 }
@@ -587,11 +619,17 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			}
 			attached := false
 			if session != nil && session.State == core.SessionStateRunning {
-				handle, err := state.sessionManager.FindSession(ctx, sessionID)
+				terminatedEc2, err := blocking(ctx, func() (bool, error) { return sessionConfirmedTerminatedEc2(session) })
 				if err != nil {
 					return nil, err
 				}
-				attached = handle != nil && handle.CurrentView().Connected
+				if !terminatedEc2 {
+					handle, err := state.sessionManager.FindSession(ctx, sessionID)
+					if err != nil {
+						return nil, err
+					}
+					attached = handle != nil && handle.CurrentView().Connected
+				}
 			}
 			// Only a mirror-backed conversion needs its retained host classified.
 			stoppedConversion := false

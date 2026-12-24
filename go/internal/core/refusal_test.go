@@ -39,3 +39,16 @@ func TestAnUnmarkedErrorCarriesNoRefusal(t *testing.T) {
 		t.Fatal("an unmarked error carries no refusal")
 	}
 }
+
+func TestRefusalFinalSurvivesWrapping(t *testing.T) {
+	original := RefusalPrecondition("Start a new session.").WithCode("missing")
+	final := original.Final()
+	if original.IsFinal() || !final.IsFinal() || original.Equal(final) {
+		t.Fatal("Final must produce a distinct final refusal")
+	}
+	err := fmt.Errorf("wake: %w", final.Wrap(errors.New("container missing")))
+	got, ok := RefusalOf(err)
+	if !ok || !got.IsFinal() || !got.Equal(final) {
+		t.Fatalf("lost final refusal: %+v", got)
+	}
+}

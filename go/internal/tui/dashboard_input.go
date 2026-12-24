@@ -13,7 +13,6 @@ package tui
 import (
 	"slices"
 	"strings"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -51,7 +50,7 @@ func (d *DashboardState) HandleEventResult(event tea.Msg) chat.EventResult[Dashb
 	var action DashboardAction = DashboardActionNone{}
 	switch event := event.(type) {
 	case tea.KeyMsg:
-		action = d.HandleKeyAt(event, time.Now())
+		action = d.HandleKey(event)
 	case tea.MouseMsg:
 		action = d.HandleMouse(event)
 	case tea.PasteMsg:
@@ -71,13 +70,6 @@ func (d *DashboardState) HandleEventResult(event tea.Msg) chat.EventResult[Dashb
 }
 
 func (d *DashboardState) HandleKey(key tea.KeyMsg) DashboardAction {
-	return d.HandleKeyAt(key, time.Now())
-}
-
-// HandleKeyAt handles one key with an explicit reading of the clock. now
-// decides whether the notice on screen has been readable long enough for
-// this key press to dismiss it.
-func (d *DashboardState) HandleKeyAt(key tea.KeyMsg, now time.Time) DashboardAction {
 	defer func() {
 		if d.focus != FocusNotifications && d.focus.tabStop() != FocusSessionDecisions {
 			d.notifications.decisions.qaArmed = ""
@@ -126,7 +118,7 @@ func (d *DashboardState) HandleKeyAt(key tea.KeyMsg, now time.Time) DashboardAct
 	// Retire the notice this key press is stepping past, but only once it
 	// has been on screen long enough to read: for a background failure this
 	// bar is the only report there is.
-	d.notices.Dismiss(now)
+	d.notices.Dismiss()
 	if d.componentModalOpen() {
 		return d.handleComponentEvent(press)
 	}
@@ -288,7 +280,7 @@ func inputMouseWheel(mouse tea.MouseMsg, direction tea.MouseButton) bool {
 // beginPointerPress abandons keyboard-only navigation modes on every
 // surface.
 func (d *DashboardState) beginPointerPress() {
-	d.notices.Dismiss(time.Now())
+	d.notices.Dismiss()
 	d.prefixPending = false
 }
 

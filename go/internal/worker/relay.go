@@ -494,6 +494,11 @@ type DurableRelay struct {
 	// service. They live only in this process, so a replacement nobody asked
 	// for must not end it while one is pending.
 	scheduledWakes int
+	// unfinishedToolRequests counts the session's tool requests that the
+	// daemon has not finished and that have an effect. Their queue owns them
+	// (SubagentEndpoint). Nil while no queue is open. It takes the queue's
+	// lock, which is taken after this owner, never before.
+	unfinishedToolRequests func() int
 	// idleFloorMs is the earliest instant from which a park counts idle time:
 	// when this worker opened its relay, so a session that was just started or
 	// woken is not parked for what it did not do before, and later the end of

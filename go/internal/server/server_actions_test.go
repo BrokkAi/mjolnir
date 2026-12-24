@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 )
 
 func TestNewActionResourceAllocationRoundTripsAndRemainsOptional(t *testing.T) {
@@ -170,6 +172,29 @@ func TestControllerActionsWithInterfaceMembersRoundTrip(t *testing.T) {
 		}
 		if !reflect.DeepEqual(decoded, action) {
 			t.Fatalf("%s read back as %#v, want %#v", encoded, decoded, action)
+		}
+	}
+}
+
+func TestLifecycleFailureWordsRefusal(t *testing.T) {
+	prefix := l10n.Msg("%s", "Restart failed")
+	retry := core.RefusalPrecondition("Wait for startup")
+	final := core.RefusalPrecondition("Resume the session").Final()
+	finalDot := core.RefusalPrecondition("Resume the session.").Final()
+	checkpoint := sessiontypes.LifecycleFailureReasonRestartCheckpoint
+	for _, tc := range []struct {
+		refusal core.Refusal
+		reason  *sessiontypes.LifecycleFailureReason
+		want    string
+	}{
+		{retry, nil, "Wait for startup. Follow this guidance, then retry the action."},
+		{final, nil, "Resume the session."},
+		{finalDot, nil, "Resume the session."},
+		{final, &checkpoint, "Environment kept; the worker refused the checkpoint: Resume the session."},
+	} {
+		got := LifecycleFailureWords(prefix, &tc.refusal, tc.reason, "123").English()
+		if want := "Restart failed: " + tc.want + " Reference 123."; got != want {
+			t.Errorf("got %q, want %q", got, want)
 		}
 	}
 }

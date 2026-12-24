@@ -1322,6 +1322,26 @@ func lossPlacement(session *core.SessionRecord) (core.TargetLocator, *core.Machi
 	return environment.Placement.Target, environment.Placement.MachineID, true, nil
 }
 
+// EffectiveSessionTargetRuntime returns the session's recorded runtime, or for
+// legacy borrowers without one, the environment placement runtime when the
+// borrower still shares that exact resource.
+func EffectiveSessionTargetRuntime(session *core.SessionRecord) (*core.TargetRuntimeSettings, error) {
+	if session == nil || session.Target == nil {
+		return nil, nil
+	}
+	if session.TargetRuntime != nil {
+		return session.TargetRuntime, nil
+	}
+	env, err := store.SessionEnvironment(session.ID)
+	if err != nil {
+		return nil, err
+	}
+	if env != nil && env.OwnerSessionID != session.ID && env.Placement.Target != nil && env.Placement.Target.SameResource(session.Target) {
+		return env.Placement.Runtime, nil
+	}
+	return nil, nil
+}
+
 func recordedSSHIdentity(session *core.SessionRecord) (string, bool) {
 	if session == nil {
 		return "", false
@@ -1372,8 +1392,16 @@ func (c *ConfirmedTargetLoss) StillMatches(session *core.SessionRecord, config *
 		session.TargetTemplateID != c.targetTemplateID {
 		return false
 	}
+	effective := *session
+	if effective.TargetRuntime == nil {
+		runtime, err := EffectiveSessionTargetRuntime(session)
+		if err != nil {
+			return false
+		}
+		effective.TargetRuntime = runtime
+	}
 	if c.ec2Operation != "" {
-		if placementEc2Operation(session.TargetRuntime) != c.ec2Operation {
+		if placementEc2Operation(effective.TargetRuntime) != c.ec2Operation {
 			return false
 		}
 		if terminated, err := store.IsEc2OperationTerminated(c.ec2Operation); err == nil && terminated {
@@ -1394,8 +1422,8 @@ func (c *ConfirmedTargetLoss) StillMatches(session *core.SessionRecord, config *
 		!reflect.DeepEqual(c.template, config.Targets[c.targetTemplateID]) {
 		return false
 	}
-	if _, recorded := recordedSSHIdentity(session); recorded {
-		current, found := RecordedEc2HostForSession(session, core.Ec2RecordsDir())
+	if _, recorded := recordedSSHIdentity(&effective); recorded {
+		current, found := RecordedEc2HostForSession(&effective, core.Ec2RecordsDir())
 		return found && reflect.DeepEqual(current, *c.ec2)
 	}
 	backend, err := targets.BackendLocator(c.target, session, config)
@@ -1572,6 +1600,13 @@ func ClassifyTargetLoss(controller *Controller, sessionID string, executor core.
 	effective := *session
 	effective.Target = target
 	effective.MachineID = machineID
+	if effective.TargetRuntime == nil {
+		runtime, err := EffectiveSessionTargetRuntime(&effective)
+		if err != nil {
+			return nil, err
+		}
+		effective.TargetRuntime = runtime
+	}
 	var machine core.Machine
 	if effective.MachineID != nil {
 		machine = controller.Config.Machines[*effective.MachineID]
@@ -1613,8 +1648,8 @@ func ClassifyTargetLoss(controller *Controller, sessionID string, executor core.
 		}
 	}
 	unconfirmed := fmt.Sprintf("SSH host %s is unreachable and not confirmed gone. Restore access, then run the command again", host)
-	instance, found := RecordedEc2HostForSession(session, core.Ec2RecordsDir())
-	if _, recorded := recordedSSHIdentity(session); !recorded {
+	instance, found := RecordedEc2HostForSession(&effective, core.Ec2RecordsDir())
+	if _, recorded := recordedSSHIdentity(&effective); !recorded {
 		instance, found = core.LookupEc2HostForLocator(&backend)
 	}
 	if !found {

@@ -6,6 +6,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +16,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	tea "charm.land/bubbletea/v2"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
@@ -306,8 +309,52 @@ func TestArchiveRestoreRequestCarriesTheWizardsSizeAndDirectories(t *testing.T) 
 	}
 }
 
+// openSettingsFromLaunchFailure opens Settings from a dialog, which leaves
+// what the dialog covered.
+func openSettingsFromLaunchFailure(dashboard *tui.DashboardState) {
+	dashboard.ShowLaunchFailure("failed", nil)
+	dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyRight})
+	dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyEnter})
+}
+
+// A repair of Git tracking that ends after Settings replaced its wizard has no
+// wizard or dialog to report in. The footer reports a failure. A success leaves
+// it alone, because its notice may be about a newer repair.
+func TestARepairIsReportedAfterItsWizardIsGone(t *testing.T) {
+	const repairing = "Repairing Git tracking…"
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{nil, repairing},
+		{errors.New("remote refused"), "Could not repair Git tracking: remote refused"},
+	} {
+		dashboard := actionsPopulatedDashboard()
+		context := dashboardContext{dashboard: dashboard}
+		dashboard.BeginGo(tui.GoMode{}, true, nil)
+		generation := dashboard.SessionPreflightGeneration()
+		openSettingsFromLaunchFailure(dashboard)
+		dashboard.ClearNotice()
+		dashboard.SetNotice(repairing)
+		context.applyDashboardIoUpdate(dashboardIoUpdateRepositoryRemotesRepaired{
+			generation: &generation,
+			retry:      tui.DashboardActionPreflightCreateSession{Launch: tui.DashboardActionCreateSession{}},
+			err:        c.err,
+		})
+		if notice, _ := dashboard.Notice(); notice != c.want {
+			t.Errorf("%v: notice %q, want %q", c.err, notice, c.want)
+		}
+		if !dashboard.ModalOpen() {
+			t.Errorf("%v: the answer closed Settings", c.err)
+		}
+	}
+}
+
 // A restore whose attached directories passed their check starts. The data
 // directory is unusable, so no daemon can start and the attempt reports back with the restore for Retry.
+//
+// Hard-won: #2442: a passing check closed the dialog over the wizard, and
+// launched after Settings had replaced the wizard
 func TestACheckedArchiveRestoreStarts(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "file")
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
@@ -317,10 +364,38 @@ func TestACheckedArchiveRestoreStarts(t *testing.T) {
 	updates := async.NewUnbounded[dashboardIoUpdate]()
 	tracker, _ := client.NewCriticalOperationTracker()
 	c := dashboardContext{dashboard: actionsPopulatedDashboard(), dashboardIoTx: updates, criticalOperations: tracker}
-	c.applyDashboardIoUpdate(dashboardIoUpdateSessionMountValidation{
-		generation: c.dashboard.SessionPreflightGeneration(),
-		launch:     tui.DashboardActionRestoreArchivedSession{WikiID: "wiki-1"},
-	})
+	checked := func() {
+		c.applyDashboardIoUpdate(dashboardIoUpdateSessionMountValidation{
+			generation: c.dashboard.SessionPreflightGeneration(),
+			launch:     tui.DashboardActionRestoreArchivedSession{WikiID: "wiki-1"},
+		})
+	}
+	openWizard := func() {
+		c.dashboard.BeginGo(tui.GoMode{}, true, nil)
+		if !c.dashboard.ModalOpen() {
+			t.Fatal("no wizard")
+		}
+	}
+	// Settings, opened from a dialog over the wizard, stay open and nothing
+	// starts.
+	openWizard()
+	openSettingsFromLaunchFailure(c.dashboard)
+	checked()
+	if !c.dashboard.ModalOpen() {
+		t.Fatal("the answer closed Settings")
+	}
+	c.dashboard.CancelModal()
+
+	openWizard()
+	c.dashboard.ShowLaunchFailure("failed", nil)
+	checked()
+	if !c.dashboard.ModalOpen() {
+		t.Fatal("the answer closed the dialog")
+	}
+	c.dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if c.dashboard.ModalOpen() {
+		t.Fatal("the wizard outlived its launch")
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	update, ok := updates.Recv(ctx)
