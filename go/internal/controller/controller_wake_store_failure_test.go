@@ -65,7 +65,7 @@ func TestAWakeReportsEveryUnreadableTableAsAStoreFailure(t *testing.T) {
 
 // A wake whose worker did not run is undone. When the store stopped the wake,
 // it can be tried again and the session records no error, unless the worker
-// left a failure of its own.
+// left a failure of its own or what it left cannot be read.
 func TestAnUndoneWakeKeepsItsStoreFailure(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	if !subagentParkInChild(t, parkOnLocalBare) {
@@ -79,12 +79,14 @@ func TestAnUndoneWakeKeepsItsStoreFailure(t *testing.T) {
 	for _, wake := range []struct {
 		name    string
 		failure error
-		exited  bool
+		exit    string
+		want    string
 		local   bool
 	}{
-		{"the store failed", unreadable, false, true},
-		{"the store and the worker failed", unreadable, true, false},
-		{"the connection failed", errors.New("connection failed"), false, false},
+		{"the store failed", unreadable, `{"launch_id":"an-earlier-launch","reason":"startup failed"}`, unreadable.Error(), true},
+		{"the store and the worker failed", unreadable, `{"launch_id":"this-launch","reason":"startup failed"}`, "the worker exited: startup failed", false},
+		{"the store failed and the exit record is unreadable", unreadable, `{"launch_id":`, unreadable.Error(), false},
+		{"the connection failed", errors.New("connection failed"), `{"launch_id":"an-earlier-launch","reason":"startup failed"}`, "connection failed", false},
 	} {
 		t.Run(wake.name, func(t *testing.T) {
 			owner, err := store.WorkerTestPermit(context.Background(), core.LatchRelaySession, "undone wake")
@@ -93,11 +95,7 @@ func TestAnUndoneWakeKeepsItsStoreFailure(t *testing.T) {
 			ctx := owner.ScopeBlocking(context.Background())
 			target := controller.State.Sessions.Index(core.LatchRelaySession).Target
 			requireNoError(t, store.BeginSessionUnpark(ctx, core.LatchRelaySession, &store.WorkerRestartIntent{OperationID: owner.OperationID(), Target: target}, nil, nil))
-			launch := "an-earlier-launch"
-			if wake.exited {
-				launch = owner.OperationID()
-			}
-			exit := fmt.Sprintf(`{"launch_id":%q,"reason":"startup failed"}`, launch)
+			exit := strings.ReplaceAll(wake.exit, "this-launch", owner.OperationID())
 			requireNoError(t, os.WriteFile(filepath.Join(root, core.FencedWorkerExitFile), []byte(exit), 0o600))
 			pending := worker.LaunchRecord{Revision: 1, OperationID: owner.OperationID(), State: worker.LaunchPending}
 			record, err := json.Marshal(pending)
@@ -106,15 +104,15 @@ func TestAnUndoneWakeKeepsItsStoreFailure(t *testing.T) {
 			executor := newFenceFixtureExecutor(t, fencedWakeExecutor{})
 			executor.fence.launch.With(func(record *worker.LaunchRecord) { *record = pending })
 			outcome, err := controller.settleFailedUnpark(ctx, owner, core.LatchRelaySession, failedWakeBoot{ID: owner.OperationID()}, wake.failure, executor, &backend, root)
-			if outcome != failedWakeSettled || err == nil || err.Error() != wake.failure.Error() {
-				t.Fatalf("settled = %v, %v, want the wake undone with its own failure", outcome, err)
+			if outcome != failedWakeSettled || err == nil || err.Error() != wake.want {
+				t.Fatalf("settled = %v, %v, want the wake undone with %q", outcome, err, wake.want)
 			}
 			if local := store.IsLocalFailure(err); local != wake.local {
 				t.Errorf("local store failure = %v, want %v", local, wake.local)
 			}
 			undone, err := store.ReadDurableSessionRecord(core.LatchRelaySession)
 			requireNoError(t, err)
-			if undone.State != core.SessionStateParked || (undone.LastError == nil) != wake.local {
+			if undone.State != core.SessionStateParked || (undone.LastError == nil) != wake.local || undone.LastError != nil && *undone.LastError != wake.want {
 				t.Errorf("the undone wake left state %v and error %v", undone.State, undone.LastError)
 			}
 		})

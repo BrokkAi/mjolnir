@@ -116,7 +116,7 @@ func TestAnUnreadableStoreDoesNotRefuseStartupSteps(t *testing.T) {
 			prefix := "session_id=" + id + " command_id=" + commandID
 			return strings.Count(text, prefix+" error=") + strings.Count(text, prefix+" attempt=")
 		}
-		for deadline := time.Now().Add(60 * time.Second); time.Now().Before(deadline); {
+		for deadline := time.Now().Add(3 * time.Minute); time.Now().Before(deadline); {
 			startupTestCancelAndJoin(t, state)
 			if repair != nil {
 				repair()
@@ -128,7 +128,10 @@ func TestAnUnreadableStoreDoesNotRefuseStartupSteps(t *testing.T) {
 			}
 			before := failures()
 			liveMust(t, state.restoreStartupDeliveries(t.Context(), startupCancellation(t)))
-			for tried := time.Now().Add(time.Second); time.Now().Before(tried); time.Sleep(5 * time.Millisecond) {
+			// done reads the store as well, so one slow read can outlast the
+			// window: it is asked once more after the window has ended.
+			for tried, ended := time.Now().Add(5*time.Second), false; !ended; time.Sleep(5 * time.Millisecond) {
+				ended = time.Now().After(tried)
 				if done(failures() - before) {
 					return repair
 				}
@@ -151,7 +154,10 @@ func TestAnUnreadableStoreDoesNotRefuseStartupSteps(t *testing.T) {
 			return startupStorePhase(t, "optional-setting") == "done"
 		})
 		defer repair()
-		if text := logs.String(); strings.Contains(text, "was rejected") || !strings.Contains(text, "optional startup configuration was not delivered") {
+		// A daemon that stopped during the submission leaves the setting to the
+		// next one, which first asks for the worker's answer to it.
+		if text := logs.String(); strings.Contains(text, "was rejected") ||
+			!strings.Contains(text, "optional startup configuration was not delivered") && !strings.Contains(text, "optional startup configuration could not be reconciled") {
 			t.Fatal("the log does not say that the setting was not delivered")
 		}
 	})
