@@ -384,8 +384,6 @@ type RuntimeState struct {
 	// Serializes a new container reservation with the durable creation of the
 	// provisioning session that represents it.
 	containerAdmission async.Mutex[struct{}]
-	// Resume reservations that precede their durable `Provisioning` state.
-	containerReservations async.Mutex[map[string]containerCapacityReservation]
 	// What `[review]` last said, republished by the target refresher.
 	reviewConfig *async.Mutex[core.ReviewConfig]
 	// Turn review runs here, in the process that owns every session, so a
