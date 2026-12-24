@@ -615,9 +615,6 @@ const (
 // ConfirmDialog is a confirmation dialog and its persistent standard-control
 // state.
 type ConfirmDialog struct {
-	scroll       int
-	maxScroll    int
-	pageRows     int // how far a page key scrolls, measured with maxScroll
 	confirmation Confirmation
 	// sessionName is the name the Sessions list shows for the session the
 	// confirmation is about. The body names the session by it, and falls back
@@ -1860,11 +1857,6 @@ func (d *DashboardState) handleConfirmationEvent(event tea.Msg, dialog ConfirmDi
 				}
 			}
 		}
-		// The list takes the keys that would scroll the text, but the buttons'
-		// letters work wherever the focus is.
-		if press, ok := event.(tea.KeyPressMsg); focused && (!ok || !chat.IsCharKeyCode(chat.KeyPressCode(press))) {
-			return d.handleConfirmationControls(dialog, event)
-		}
 	}
 	// Every button has a letter, derived from its label by
 	// confirmationAccelerators, so a confirmation never needs Tab.
@@ -1890,29 +1882,6 @@ func (d *DashboardState) handleConfirmationEvent(event tea.Msg, dialog ConfirmDi
 			}
 		}
 	}
-	switch dialog.confirmation.(type) {
-	case ConfirmationConfigurationRepair, ConfirmationLaunchFailed, ConfirmationImportFailed,
-		ConfirmationRepairRepositoryRemotes, ConfirmationConvertRawCheckout, ConfirmationSuspendSession:
-		if press, ok := event.(tea.KeyPressMsg); ok {
-			switch chat.KeyPressCode(press) {
-			case tea.KeyPgDown:
-				dialog.scroll = min(dialog.scroll+dialog.pageRows, dialog.maxScroll)
-			case tea.KeyPgUp:
-				dialog.scroll = max(dialog.scroll-dialog.pageRows, 0)
-			case tea.KeyHome:
-				dialog.scroll = 0
-			default:
-				return d.handleConfirmationControls(dialog, event)
-			}
-			d.mode = ModeConfirm{&dialog}
-			return DashboardActionNone{}
-		}
-	default:
-	}
-	return d.handleConfirmationControls(dialog, event)
-}
-
-func (d *DashboardState) handleConfirmationControls(dialog ConfirmDialog, event tea.Msg) DashboardAction {
 	// The field's kind carries its popup state, so it is re-declared on every
 	// event before the form reads keys against it.
 	result := dialog.form.Handle(event)

@@ -34,7 +34,6 @@ func checkRestartUpload(t *testing.T, mode string, data []byte, dir, root string
 	read := func(name string) []byte { b, _ := os.ReadFile(path(name)); return b }
 	write := func(name, value string) { t.Helper(); must(os.WriteFile(path(name), []byte(value), 0700)) }
 	write("restart", "")
-	write("scp", "#!/bin/sh\nexit 0\n")
 	write("stand-in", fmt.Sprintf(`#!/bin/sh
 set -eu
 cd "$MJ_TEST_REMOTE"

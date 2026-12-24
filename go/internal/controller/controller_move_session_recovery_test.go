@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 func recoveryTestTarget(name string) core.TargetLocator {
@@ -438,5 +440,42 @@ func TestParkedRetainedMoveResumeValidation(t *testing.T) {
 	move.RecoverySession = nil
 	if err := validateResumeSourceState(&source, &move, true); err == nil {
 		t.Fatal("accepted source without retained environment")
+	}
+}
+
+// A Move that an earlier release accepted has already lost its saved container
+// settings. The daemon that restores its destination words the line from the
+// retained source. A daemon that finds the destination ready does not: the
+// earlier release has recorded the line there.
+func TestAMoveAcceptedByAnEarlierReleaseStillSaysWhichSettingsItDropped(t *testing.T) {
+	if !taInChild(t, "MJ_MOVE_EARLIER_RELEASE_SETTINGS", core.TestWorkerExecutable()) {
+		return
+	}
+	installIsolatedWriter(t)
+	session := store.CheckpointTestSession("earlier-release-move")
+	session.State = core.SessionStateRunning
+	session.TargetTemplateID = "local-bare"
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(t.TempDir(), session.ID)}
+	session.ResourceAllocation, session.AdditionalMounts = nil, nil
+	requireNoError(t, store.SaveSession(&session))
+	controller := Controller{State: core.NewStateState()}
+	accepted := session
+	accepted.ResourceAllocation = core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 8 << 30}
+	operation := SourceRecoveryOperation(&session)
+	operation.RecoverySession = &accepted
+	operation.Phase = core.MovePhaseDestinationOwns
+
+	requireNoError(t, controller.commitMoveDestinationOwns(&operation, &session, nil))
+	notices, err := store.LoadSessionNotices(session.ID)
+	requireNoError(t, err)
+	if len(notices) != 0 {
+		t.Fatalf("the ready destination already has the line: %+v", notices)
+	}
+	requireNoError(t, controller.commitMoveDestinationOwns(&operation, &session, operation.RecoverySession))
+	notices, err = store.LoadSessionNotices(session.ID)
+	requireNoError(t, err)
+	if len(notices) != 1 || notices[0].CommandID != operation.OperationID+"-settings-notice" ||
+		notices[0].Text != "This session's container size doesn't apply on a bare target and was dropped." {
+		t.Fatalf("notices = %+v", notices)
 	}
 }

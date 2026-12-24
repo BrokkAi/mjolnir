@@ -34,6 +34,7 @@ package tui
 import (
 	"fmt"
 
+	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
@@ -51,6 +52,9 @@ type ModalSurface interface {
 	// captured.
 	cancelPointer() bool
 	resetGeometry()
+	// withholdsInput reports whether event is for a focused control that the
+	// terminal is too short to show.
+	withholdsInput(event tea.Msg) bool
 	// textInputFocused says whether the keyboard's text keys belong to this
 	// modal rather than to the dashboard's own shortcuts.
 	textInputFocused() bool
@@ -122,6 +126,10 @@ func (s dialogModalSurface[K]) cancelPointer() bool {
 
 func (s dialogModalSurface[K]) resetGeometry() {
 	s.modal.dialog().ResetGeometry()
+}
+
+func (s dialogModalSurface[K]) withholdsInput(event tea.Msg) bool {
+	return s.modal.dialog().WithholdsInput(event)
 }
 
 func (s dialogModalSurface[K]) textInputFocused() bool {
@@ -296,6 +304,9 @@ func (e *ContainerEditor) textInputFocused() bool {
 func (w *NewWizard) dialog() *chat.Dialog[WizardControl] { return &w.form }
 
 func (w *NewWizard) textInputFocused() bool {
+	if w.InputLocked() {
+		return false
+	}
 	if id, ok := w.form.Focused(); ok {
 		switch w.step {
 		case WizardStepTarget:
