@@ -1,6 +1,7 @@
 // What the end-to-end tests share: cleanup that runs however a test ends, the
 // launch of the app, and polling.
 
+import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -40,11 +41,17 @@ async function closeApp(app: ElectronApplication): Promise<void> {
   } catch (error) {
     if (main.exitCode === null && main.signalCode === null) {
       const exited = once(main, 'exit');
-      // The group holds the app's helper processes. Its ID is the app's own
-      // process ID, so this cannot reach the test's group: if the app leads no
-      // group, there is none with that ID and the call throws.
-      try { process.kill(-main.pid!, 'SIGKILL'); }
-      catch { main.kill('SIGKILL'); }
+      try {
+        // On Windows `main` is the shell Playwright starts the app through, so
+        // the app is in the tree below it. Elsewhere the app leads a process
+        // group that holds its helpers. The group's ID is the app's own process
+        // ID, so this cannot reach the test's group: if the app leads no group,
+        // there is none with that ID and the call throws.
+        if (process.platform === 'win32') execFileSync('taskkill', ['/pid', String(main.pid), '/T', '/F']);
+        else process.kill(-main.pid!, 'SIGKILL');
+      } catch {
+        main.kill('SIGKILL');
+      }
       await exited;
     }
     throw error;
@@ -78,7 +85,9 @@ export async function launchApp(cleanup: AsyncDisposableStack, { userData, remot
       ...(executablePath ? [] : [appRoot]),
       `--user-data-dir=${userData}`,
     ],
-    env,
+    // A packaged build that has downloaded an update asks about it before it
+    // quits, and closing the app would wait for the answer.
+    env: { MJOLNIR_NO_UPDATE_CHECK: '1', ...(env ?? process.env as Record<string, string>) },
   });
   cleanup.defer(() => closeApp(app));
   const page = await app.firstWindow();
