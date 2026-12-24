@@ -43,6 +43,9 @@ type ContainerEditor struct {
 	mountIndex         int
 	suggestionIndex    int
 	error              *string
+	// pathCheck is the PathInputContext of the last path check. The form's
+	// pending submission says whether the editor still waits for it.
+	pathCheck string
 	// editingMount is the listed attachment the editor fields are editing,
 	// when they were loaded from one. Adding then replaces that entry
 	// instead of appending.
@@ -243,8 +246,12 @@ func (e *ContainerEditor) rows() []containerRow {
 		containerRowText{chat.RawLine(l10n.T("Build cache"))},
 		containerRowText{chat.StyledLine(buildCache, muted)},
 	)
-	if e.error != nil {
-		rows = append(rows, containerRowText{chat.StyledLine(*e.error, chat.Style{}.Foreground(chat.ThemePalette().Warning))})
+	warning := chat.Style{}.Foreground(chat.ThemePalette().Warning)
+	switch {
+	case e.form.SubmissionPending():
+		rows = append(rows, containerRowText{chat.StyledLine(l10n.T("Resolving attached directory…"), warning)})
+	case e.error != nil:
+		rows = append(rows, containerRowText{chat.StyledLine(*e.error, warning)})
 	}
 	return rows
 }
@@ -527,16 +534,29 @@ func (d *DashboardState) beginContainerEdit() {
 
 // ContainerPathResolved takes the host's resolution of the attached
 // directory typed for context: the resolved path, or the error that stopped
-// it.
+// it. The answer to a check that no longer describes the editor, because the
+// session's target now names another machine or is gone, ends the wait and says
+// so.
 func (d *DashboardState) ContainerPathResolved(context string, path string, err error) {
-	if d.PathInputContext() != context {
-		return
-	}
+	d.underConfirmations(func() { d.containerPathResolved(context, path, err) })
+}
+
+func (d *DashboardState) containerPathResolved(context string, path string, err error) {
 	mode, ok := d.mode.(ModeEditContainer)
 	if !ok {
 		return
 	}
 	editor := mode.ContainerEditor
+	if d.PathInputContext() != context {
+		if editor.form.SubmissionPending() && editor.pathCheck == context {
+			editor.form.SetSubmissionPending(false)
+			reason := d.containerTargetChanged(editor.sessionID)
+			editor.error = &reason
+			editor.prepare()
+		}
+		return
+	}
+	editor.form.SetSubmissionPending(false)
 	if err != nil {
 		message := err.Error()
 		editor.error = &message
@@ -549,6 +569,19 @@ func (d *DashboardState) ContainerPathResolved(context string, path string, err 
 		editor.source = draft
 	}
 	editor.prepare()
+}
+
+// containerTargetChanged says why a path check for a session's container
+// cannot be used any more.
+func (d *DashboardState) containerTargetChanged(sessionID string) string {
+	session := d.state.Get().Sessions.GetShared(sessionID)
+	if session == nil {
+		return l10n.T("This session is no longer available.")
+	}
+	if _, configured := d.config.Get().Targets[session.TargetTemplateID]; !configured {
+		return l10n.F("%s is no longer available.", session.TargetTemplateID)
+	}
+	return l10n.F("The configuration of %s changed. Check your choices before you continue.", session.TargetTemplateID)
 }
 
 func (d *DashboardState) handleContainerEditEvent(event tea.Msg, editor ContainerEditor) DashboardAction {
@@ -646,9 +679,11 @@ func (d *DashboardState) handleContainerEditEvent(event tea.Msg, editor Containe
 					SessionID: editor.sessionID,
 					Source:    editor.source.String(),
 				}
-				message := l10n.T("Resolving attached directory…")
-				editor.error = &message
+				editor.error = nil
+				editor.form.SetSubmissionPending(true)
 				d.mode = ModeEditContainer{&editor}
+				editor.pathCheck = d.PathInputContext()
+				editor.prepare()
 				return action
 			}
 			editor.error = editor.addMount()

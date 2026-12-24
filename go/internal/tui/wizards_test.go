@@ -3730,6 +3730,142 @@ func TestARedefinedTargetReturnsTheWizardToItsTargetStep(t *testing.T) {
 	}
 }
 
+// coverWizard puts two dialogs over what is on screen, as failures elsewhere
+// do. uncoverWizard draws and closes them.
+func coverWizard(dashboard *DashboardState) {
+	dashboard.ShowLaunchFailure("failed", DashboardActionNone{})
+	dashboard.ShowImportFailure("failed")
+}
+
+func uncoverWizard(dashboard *DashboardState) {
+	for range 2 {
+		capturedDrawn(dashboard, 120, 30)
+		dashboard.HandleKey(key(tea.KeyEsc))
+	}
+}
+
+// interruptions are what must not cost a path check its answer: a reload that
+// changes a setting but not the machine, and dialogs over the wizard.
+func interruptions(reload func(*DashboardState)) map[string]func(dashboard *DashboardState, answer func()) {
+	return map[string]func(*DashboardState, func()){
+		"reload": func(dashboard *DashboardState, answer func()) {
+			reload(dashboard)
+			answer()
+		},
+		"dialogs": func(dashboard *DashboardState, answer func()) {
+			coverWizard(dashboard)
+			answer()
+			uncoverWizard(dashboard)
+		},
+		"reload under dialogs": func(dashboard *DashboardState, answer func()) {
+			coverWizard(dashboard)
+			reload(dashboard)
+			answer()
+			uncoverWizard(dashboard)
+		},
+	}
+}
+
+// Hard-won: #2359: a new image or a dialog left the directory editor waiting for good.
+func TestAPathCheckOutlivesInterruptions(t *testing.T) {
+	configuration := func(image string) core.Config {
+		configuration := config()
+		configuration.Targets["podman"] = containerTarget("alpha", image)
+		return configuration
+	}
+	reload := func(dashboard *DashboardState) {
+		dashboard.SetRuntimeConfig(configuration("newer"), core.SharedSnapshot[wiretypes.RuntimeAvailability]{})
+	}
+	for change, interrupt := range interruptions(reload) {
+		for name, dashboard := range attachedWizards(t, configuration("image")) {
+			t.Run("directory editor/"+change+"/"+name, func(t *testing.T) {
+				dashboard.activateWizardControl(dashboard.openWizard(), WizardControlAdd)
+				wizard := dashboard.openWizard()
+				wizard.MountsMut().source = chat.PathInputFromValue("/opt/other")
+				wizard.MountsMut().destination = chat.PathInputFromValue("/mnt/other")
+				if action := dashboard.activateWizardControl(wizard, WizardControlAdd); !isValidateMountSource(action) {
+					t.Fatalf("path check %s", wzDebug(action))
+				}
+				context := dashboard.PathInputContext()
+				interrupt(dashboard, func() {
+					// The dashboard cancels a check whose context has changed.
+					if dashboard.PathInputContext() != context {
+						t.Error("the check would be cancelled")
+					}
+					action := dashboard.ApplyResolvedMountSource(context, "/opt/other", "/opt/other", nil, nil)
+					if _, prepares := action.(DashboardActionMoveSession); prepares != (name == "move") {
+						t.Errorf("action %s", wzDebug(action))
+					}
+				})
+				wizard = dashboard.openWizard()
+				if wizard.Step() != WizardStepReview || wizard.Form().SubmissionPending() || len(wizard.Mounts().mounts) != 2 {
+					t.Fatalf("step %v, pending %t, directories %v", wizard.Step(), wizard.Form().SubmissionPending(), wizard.Mounts().mounts)
+				}
+			})
+		}
+	}
+
+	bare := func(paths ...string) core.Config {
+		configuration := config()
+		configuration.Targets = map[string]core.TargetTemplate{
+			"box":   core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "alpha"}, WritablePaths: paths},
+			"spare": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "gamma"}},
+		}
+		return configuration
+	}
+	reload = func(dashboard *DashboardState) {
+		dashboard.SetRuntimeConfig(bare("/extra"), core.SharedSnapshot[wiretypes.RuntimeAvailability]{})
+	}
+	for change, interrupt := range interruptions(reload) {
+		for _, step := range []WizardStep{WizardStepProjectDirectory, WizardStepReview} {
+			t.Run(fmt.Sprintf("project directory/%s/step %v", change, step), func(t *testing.T) {
+				dashboard := wzNewDashboard(bare(), core.NewStateState())
+				readyOpenNewWizard(dashboard)
+				wizard := newWizard(dashboard)
+				wizard.target, wizard.step, wizard.projectDirectory = "box", step, chat.PathInputFromValue("/work/p")
+				if step == WizardStepReview {
+					dashboard.TakePrerequisiteCheck()
+				} else {
+					dashboard.validateNewProject(wizard)
+				}
+				if !wizard.remotePreflightInFlight && !wizard.form.SubmissionPending() {
+					t.Fatal("no check started")
+				}
+				context := dashboard.PathInputContext()
+				interrupt(dashboard, func() {
+					dashboard.ApplyResolvedProjectDirectory(context, "/work/p", "/work/p", core.ManagedWorktreeOptions{}, false, nil)
+				})
+				wizard = newWizard(dashboard)
+				if _, checked := wizard.selectedWorktreeOptions(); !checked || wizard.step != WizardStepReview ||
+					wizard.form.SubmissionPending() || wizard.remotePreflightInFlight {
+					t.Fatalf("checked %t, step %v, pending %t, in flight %t", checked, wizard.step, wizard.form.SubmissionPending(), wizard.remotePreflightInFlight)
+				}
+			})
+		}
+	}
+}
+
+// A path check answered under a dialog can start a Move's preparation there,
+// so the preparation's own answer must reach the covered review too.
+func TestAMovePreparationReachesACoveredReview(t *testing.T) {
+	for _, failed := range []bool{false, true} {
+		dashboard := dashboardWithSession(runningSession())
+		requestID := openMoveReview(t, dashboard)
+		coverWizard(dashboard)
+		applied := false
+		if failed {
+			applied = dashboard.SetMovePreparationFailed("session-1", requestID, "destination is unavailable")
+		} else {
+			applied = dashboard.ApplyMovePreparation(requestID, movePreparation())
+		}
+		uncoverWizard(dashboard)
+		wizard := resumeWizard(dashboard)
+		if !applied || wizard.preparing || (wizard.preparationError != nil) != failed || (wizard.preparation != nil) == failed {
+			t.Fatalf("failed %t: applied %t, preparing %t, preparation %v, error %v", failed, applied, wizard.preparing, wizard.preparation, wizard.preparationError)
+		}
+	}
+}
+
 // The only target left can be bare, which the wizard passes without asking.
 // The restore still waits for its review.
 func TestARestoreIsReviewedAgainWhenItsOnlyTargetBecomesBare(t *testing.T) {

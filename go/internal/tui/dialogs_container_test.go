@@ -4,6 +4,7 @@ package tui
 
 import (
 	"errors"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func dialogsOpenContainerEditor(t *testing.T) *DashboardState {
@@ -61,6 +63,84 @@ func TestContainerPathApplyWaitsForResolutionAndPreservesFailure(t *testing.T) {
 	}
 	if !editor.source.IsEmpty() {
 		t.Fatalf("source %q", editor.source.Value())
+	}
+}
+
+// Hard-won: #2359: the editor said "Resolving attached directory…" for good
+// when its target changed or a dialog covered it during the check.
+func TestContainerPathCheckEndsWhateverHappensToItsTarget(t *testing.T) {
+	for name, test := range map[string]struct {
+		target  core.TargetTemplate
+		covered bool
+		// says is the reason the answer cannot be used, empty when it is.
+		says string
+	}{
+		"new image":       {target: containerTarget("alpha", "newer")},
+		"dialogs":         {target: containerTarget("alpha", "image"), covered: true},
+		"another machine": {target: containerTarget("beta", "image"), says: "The configuration of podman changed. Check your choices before you continue."},
+		"covered machine": {target: containerTarget("beta", "image"), covered: true, says: "The configuration of podman changed. Check your choices before you continue."},
+		"target removed":  {says: "podman is no longer available."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dashboard := dialogsOpenContainerEditor(t)
+			configure := func(target core.TargetTemplate) {
+				configuration := *dashboard.config.Get()
+				configuration.Targets = maps.Clone(configuration.Targets)
+				delete(configuration.Targets, "podman")
+				if target != nil {
+					configuration.Targets["podman"] = target
+				}
+				dashboard.SetRuntimeConfig(configuration, core.SharedSnapshot[wiretypes.RuntimeAvailability]{})
+			}
+			configure(containerTarget("alpha", "image"))
+			ask := func() string {
+				t.Helper()
+				containerEditor(t, dashboard).form.Focus(ContainerEditFocusSource)
+				if _, ok := dashboard.HandleKey(key(tea.KeyEnter)).(DashboardActionResolveContainerPath); !ok {
+					t.Fatal("no path check")
+				}
+				return dashboard.PathInputContext()
+			}
+			editor := containerEditor(t, dashboard)
+			editor.source.SetValue("~/old")
+			editor.destination.SetValue("/mnt/cache")
+			old := ask()
+			dashboard.HandleKey(key('x'))
+			context := ask()
+			lines := dialogsContainerDraw(dashboard, 100, 40)
+			if !dialogsContainsLine(lines, "Resolving attached directory…") || !dialogsContainsLine(lines, "Working…") {
+				t.Fatalf("the wait is not shown:\n%s", strings.Join(lines, "\n"))
+			}
+			// Save waits too, or it would leave the directory out.
+			containerEditor(t, dashboard).form.Focus(ContainerEditFocusCpus)
+			if action := dashboard.HandleKey(key(tea.KeyEnter)); !wizardActionIsNone(action) {
+				t.Fatalf("saved during the check: %#v", action)
+			}
+
+			if test.covered {
+				coverWizard(dashboard)
+			}
+			configure(test.target)
+			dashboard.ContainerPathResolved(old, "/remote/old", nil)
+			dashboard.ContainerPathResolved(context, "/remote/oldx", nil)
+			if test.covered {
+				uncoverWizard(dashboard)
+			}
+			editor = containerEditor(t, dashboard)
+			lines = dialogsContainerDraw(dashboard, 100, 40)
+			if editor.form.SubmissionPending() || dialogsContainsLine(lines, "Resolving attached directory…") {
+				t.Fatalf("still waiting:\n%s", strings.Join(lines, "\n"))
+			}
+			if test.says == "" {
+				if len(editor.mounts) != 1 || editor.mounts[0].Source != "/remote/oldx" || editor.error != nil {
+					t.Fatalf("directories %v, error %v", editor.mounts, editor.error)
+				}
+				return
+			}
+			if len(editor.mounts) != 0 || editor.source.Value() != "~/oldx" || editor.error == nil || *editor.error != test.says {
+				t.Fatalf("directories %v, source %q, error %v", editor.mounts, editor.source.Value(), editor.error)
+			}
+		})
 	}
 }
 
