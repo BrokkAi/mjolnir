@@ -307,7 +307,7 @@ func TestContainerRuntimePreparesBeforeStartupAndPreservesTheLiveWorkerOnUpgrade
 			t.Fatal(err)
 		}
 		commands := recorder.all()
-		if len(commands) != 1 || !strings.Contains(strings.Join(commands[0].Args, " "), "prepare-harness") {
+		if len(commands) != 1 || !strings.Contains(strings.Join(commands[0].Args, " "), "prepare-harness") || !commands[0].KeepStdinOpen {
 			t.Fatalf("%#v", commands)
 		}
 		for _, failPrepare := range []bool{false, true} {
@@ -325,7 +325,7 @@ func TestContainerRuntimePreparesBeforeStartupAndPreservesTheLiveWorkerOnUpgrade
 				}
 				return commands[index]
 			}
-			if prepare := find("prepare exact container harness before worker upgrade"); !strings.Contains(strings.Join(prepare.Args, " "), "harness-prepare-") {
+			if prepare := find("prepare exact container harness before worker upgrade"); !strings.Contains(strings.Join(prepare.Args, " "), "harness-prepare-") || !prepare.KeepStdinOpen {
 				t.Fatalf("%#v", prepare)
 			}
 			if stage := find("stage container harness launch configuration"); !strings.Contains(strings.Join(stage.Args, " "), "harness-prepare-") {

@@ -26,6 +26,9 @@ func TestWindowsUpgradeHarnessPreparationFailureLeavesLiveWorkerAlone(t *testing
 			return core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
 		}
 		if command.Purpose == "prepare exact managed harness" {
+			if !command.KeepStdinOpen {
+				t.Error("the preparation's input is not kept open")
+			}
 			return core.CommandOutput{Status: 1, Stderr: []byte("hel-run-start\ninstaller: no space left on device\nhel-run-exit: 1\n")}, nil
 		}
 		return base.Execute(command)

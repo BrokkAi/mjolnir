@@ -37,8 +37,7 @@ func TestDiscoveryEndsWhenTheProcessThatStartedItIsKilled(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	script := fmt.Sprintf("#!/bin/sh\nsleep 300 &\necho \"$PPID $$ $!\" > '%[1]s.new'\nmv '%[1]s.new' '%[1]s'\nwait\n", pids)
-	installExecutable(t, entrypoint, []byte(script))
+	installExecutable(t, entrypoint, hangingScript(pids))
 	writeJSON(t, filepath.Join(install, core.ManifestFile), core.ManagedHarnessManifestForInstall(kind, selected.InstallID))
 	if err := os.WriteFile(filepath.Join(install, core.LeaseFile), nil, 0o666); err != nil {
 		t.Fatal(err)
@@ -49,51 +48,164 @@ func TestDiscoveryEndsWhenTheProcessThatStartedItIsKilled(t *testing.T) {
 		HarnessRuntime: core.LocalHarnessRuntime(),
 	})
 
+	owner := startOwner(t, root, pids, discoveryOwnerVariable+"="+spec)
+	// The discovery worker is the supervisor's parent.
+	started := owner.started(t)
+	owner.killAndExpectGone(t, map[string]int{
+		"supervisor": started[0], "harness": started[1], "harness child": started[2],
+		"discovery worker": parentPid(t, started[0]),
+	})
+}
+
+// A harness preparation must not outlive the daemon that started it, on either
+// path, and its private configuration must not outlive the preparation. The
+// Node.js it checks first never answers and has a child of its own, so only the
+// worker can end it.
+func TestPreparationEndsWhenTheProcessThatStartedItIsKilled(t *testing.T) {
+	for _, path := range []string{preparationForUpgrade, preparationInstalled} {
+		t.Run(path, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "prepared-session")
+			if err := os.Mkdir(root, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			installed := filepath.Join(root, "hel")
+			if err := os.Symlink(workerExecutable, installed); err != nil {
+				t.Fatal(err)
+			}
+			pids := filepath.Join(root, "node.pids")
+			tools := filepath.Join(root, "bin")
+			for _, name := range []string{"node", "npm", "npx"} {
+				installExecutable(t, filepath.Join(tools, name), hangingScript(pids))
+			}
+			launch := core.WorkerLaunchConfig{
+				InitialCommands: []core.InitialWorkerCommand{},
+				Subagents:       core.SubagentPolicy{Mode: core.SubagentPolicyNative},
+				ReviewTrigger:   core.ReviewTriggerOff,
+				SessionID:       filepath.Base(root),
+				Harness:         core.HarnessKindCodex,
+				BridgeCommand:   "ignored",
+				BridgeArgs:      []string{},
+				HarnessRuntime:  core.HarnessRuntimePolicyManaged,
+				HarnessHome:     filepath.Join(root, "profile"),
+				TargetEnvironment: map[string]string{
+					"XDG_CACHE_HOME": filepath.Join(root, "cache"),
+					"PATH":           tools + ":/usr/bin:/bin",
+				},
+				Environment:           map[string]string{},
+				ExcludedEnvironment:   []string{},
+				Cwd:                   root,
+				AdditionalDirectories: []string{},
+				ExecutionPolicy:       core.ExecutionPolicyConfiguredApprovals,
+				ClaudePermissionMode:  core.ClaudePermissionModeAuto,
+			}
+			if err := launch.Write(filepath.Join(root, "launch.json")); err != nil {
+				t.Fatal(err)
+			}
+
+			owner := startOwner(t, root, pids, preparationOwnerVariable+"="+root, path)
+			started := owner.started(t)
+			processes := map[string]int{"preparation worker": started[0], "node": started[1], "node child": started[2]}
+			configs := func() []string {
+				found, err := filepath.Glob(filepath.Join(root, "harness-config.*"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return found
+			}
+			if path == preparationInstalled {
+				processes["preparation script"] = parentPid(t, started[0])
+				if len(configs()) != 1 {
+					t.Fatalf("the running preparation has no configuration of its own: %q", configs())
+				}
+			}
+			owner.killAndExpectGone(t, processes)
+			if left := configs(); len(left) != 0 {
+				t.Fatalf("the preparation left its configuration behind: %q", left)
+			}
+		})
+	}
+}
+
+// hangingScript is a program that writes its parent's, its own and its
+// child's process IDs to pids, then answers nothing.
+func hangingScript(pids string) []byte {
+	return fmt.Appendf(nil, "#!/bin/sh\nsleep 300 &\necho \"$PPID $$ $!\" > '%[1]s.new'\nmv '%[1]s.new' '%[1]s'\nwait\n", pids)
+}
+
+func parentPid(t *testing.T, pid int) int {
+	t.Helper()
+	parent, err := strconv.Atoi(token(run(t, exec.Command("ps", "-o", "ppid=", "-p", strconv.Itoa(pid)))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return parent
+}
+
+// workOwner is this test binary in the daemon's place: the process that
+// starts a worker command and is then killed.
+type workOwner struct {
+	command *exec.Cmd
+	child   *reapedChild
+	log     string
+	pids    string
+}
+
+// startOwner runs this test binary as the owner environment selects. pids is
+// where the hangingScript its work reaches reports itself.
+func startOwner(t *testing.T, root, pids, environment string, arguments ...string) *workOwner {
+	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	ownerLog, err := os.Create(filepath.Join(root, "owner.log"))
+	log, err := os.Create(filepath.Join(root, "owner.log"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ownerLog.Close() //nolint:errcheck // the test only reads it back by name
-	owner := exec.Command(self, workerExecutable)
-	owner.Env = append(os.Environ(), discoveryOwnerVariable+"="+spec)
-	owner.Stderr = ownerLog
-	child := startReaped(t, owner)
+	t.Cleanup(func() { _ = log.Close() })
+	command := exec.Command(self, append([]string{workerExecutable}, arguments...)...)
+	command.Env = append(os.Environ(), environment)
+	command.Stderr = log
+	return &workOwner{command: command, child: startReaped(t, command), log: log.Name(), pids: pids}
+}
 
+// started waits for the hangingScript and returns the IDs it reports.
+func (o *workOwner) started(t *testing.T) []int {
+	t.Helper()
 	deadline := time.Now().Add(ioTimeout)
 	for {
-		if _, err := os.Stat(pids); err == nil {
+		if _, err := os.Stat(o.pids); err == nil {
 			break
 		}
 		select {
-		case <-child.done:
-			log, _ := os.ReadFile(ownerLog.Name())
-			t.Fatalf("the probe ended before its harness started: %v: %s", child.err, log)
+		case <-o.child.done:
+			log, _ := os.ReadFile(o.log)
+			t.Fatalf("the work ended before it was running: %v: %s", o.child.err, log)
 		case <-time.After(10 * time.Millisecond):
 		}
 		if !time.Now().Before(deadline) {
-			t.Fatal("the harness never started")
+			t.Fatal("the work never started")
 		}
 	}
-	text, err := os.ReadFile(pids)
+	text, err := os.ReadFile(o.pids)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The discovery worker is the supervisor's parent.
-	names := []string{"supervisor", "harness", "harness child", "discovery worker"}
-	fields := strings.Fields(string(text))
-	parent := run(t, exec.Command("ps", "-o", "ppid=", "-p", fields[0]))
-	processes := map[string]int{}
-	for index, field := range append(fields, token(parent)) {
+	var started []int
+	for _, field := range strings.Fields(string(text)) {
 		pid, err := strconv.Atoi(field)
 		if err != nil {
 			t.Fatal(err)
 		}
-		processes[names[index]] = pid
+		started = append(started, pid)
 	}
+	return started
+}
+
+// killAndExpectGone kills the owner and waits until every named process,
+// each running before the kill, has ended.
+func (o *workOwner) killAndExpectGone(t *testing.T, processes map[string]int) {
+	t.Helper()
 	t.Cleanup(func() {
 		for _, pid := range processes {
 			if process, err := os.FindProcess(pid); err == nil {
@@ -106,16 +218,15 @@ func TestDiscoveryEndsWhenTheProcessThatStartedItIsKilled(t *testing.T) {
 			t.Fatalf("%s %d is not running before the kill", name, pid)
 		}
 	}
-
-	if err := owner.Process.Kill(); err != nil {
+	if err := o.command.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
-	<-child.done
-	deadline = time.Now().Add(ioTimeout)
+	<-o.child.done
+	deadline := time.Now().Add(ioTimeout)
 	for name, pid := range processes {
 		for !gone(t, pid) {
 			if !time.Now().Before(deadline) {
-				t.Fatalf("%s %d outlived the process that started the probe: %v", name, pid, processes)
+				t.Fatalf("%s %d outlived the process that started it: %v", name, pid, processes)
 			}
 			time.Sleep(20 * time.Millisecond)
 		}
