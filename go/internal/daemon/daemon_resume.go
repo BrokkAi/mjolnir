@@ -129,8 +129,7 @@ func runtimeStateArchiveSelection(controllerArg *controller.Controller, now time
 		return history.ArchiveSelection{}, err
 	}
 	selection.Ready = slices.DeleteFunc(selection.Ready, func(id string) bool {
-		owns, _ := controllerArg.State.OwnsEnvironment(id)
-		return owns && controllerArg.DeferredCleanupFailureUnchanged(id)
+		return controllerArg.DeferredCleanupFailureUnchanged(id)
 	})
 	return selection, nil
 }
@@ -1293,9 +1292,9 @@ func (r *RuntimeState) tearDownStoppedSession(ctx context.Context, sessionID str
 			// If archive won the queue before automatic cleanup, finish
 			// the stopped target's checkpoint-preserving retirement
 			// without holding daemon handoff admission.
-			// The borrower shutdown path retires only this child's workers.
-			// Target retirement and checkout recovery belong to the owner.
-			if session := loaded.State.Sessions.GetShared(sessionID); !borrowed && session != nil &&
+			// A borrower's cleanup stops only this child's worker. Target
+			// retirement and checkout recovery belong to the owner.
+			if session := loaded.State.Sessions.GetShared(sessionID); session != nil &&
 				session.State == core.SessionStateStopped && session.Target != nil {
 				if err := executor.BeginResumableWork(); err != nil {
 					return nil, err

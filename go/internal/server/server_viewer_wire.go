@@ -494,11 +494,12 @@ func wireSnapshotWithScope(snapshot *ViewerSnapshot, scope browserFeedScope, cur
 
 // wireMetadata is the snapshot's metadata members as an ordered object.
 //
-// The notices are worded in language, the language of the browser it is for.
+// The notices and the questions in Priority are worded in language, the language
+// of the browser it is for.
 func wireMetadata(snapshot *ViewerSnapshot, serverTimeMs int64, language l10n.Localizer) (jsonvalue.Object, error) {
 	return serdeObject(snapshotMetadata{
-		PriorityNotifications:   snapshot.PriorityNotifications,
-		PriorityActivity:        snapshot.PriorityActivity,
+		PriorityNotifications:   snapshot.PriorityNotifications.In(language),
+		PriorityActivity:        snapshot.PriorityActivity.In(language),
 		OperatorAway:            snapshot.OperatorAway,
 		OperatorAwayRevision:    snapshot.OperatorAwayRevision,
 		AutoAfkMinutes:          snapshot.AutoAfkMinutes,
@@ -531,8 +532,8 @@ func wireMetadata(snapshot *ViewerSnapshot, serverTimeMs int64, language l10n.Lo
 // WireRowOf is `viewer_wire::row`: the session projected for a browser, with
 // interned members replaced by their keys.
 //
-// The session's failure sentence and its pending questions are worded in
-// language, the language of the client the row is for.
+// The session's failure sentence, its pending questions and the question on its
+// card are worded in language, the language of the client the row is for.
 func WireRowOf(session *ViewerSession, language l10n.Localizer) (WireRow, error) {
 	return projectRow(session, isSummary(session), language)
 }
@@ -540,6 +541,10 @@ func WireRowOf(session *ViewerSession, language l10n.Localizer) (WireRow, error)
 func projectRow(session *ViewerSession, summary bool, language l10n.Localizer) (WireRow, error) {
 	shown := *session
 	shown.PendingElicitations = core.ElicitationsIn(session.PendingElicitations, language)
+	if card := session.NotificationCard; card != nil {
+		worded := card.In(language)
+		shown.NotificationCard = &worded
+	}
 	row, err := serdeObject(&shown, "viewer session")
 	if err != nil {
 		return WireRow{}, err

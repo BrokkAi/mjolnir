@@ -78,3 +78,56 @@ func TestFramesWordTheirQuestionsForEachClientWithoutChangingTheSharedFrame(t *t
 		}
 	}
 }
+
+// The questions on cards and in both Priority views are worded for each client,
+// and the shared ones stay as they were. Words that do not say the message, and
+// a message without words, leave it alone.
+func TestFramesWordTheirCardsAndPriorityForEachClientWithoutChangingTheSharedFrame(t *testing.T) {
+	message, stale := l10n.Msg("Settings"), l10n.Msg("Resume this goal?")
+	forms := []struct {
+		message string
+		words   *l10n.Message
+	}{{message.English(), &message}, {"Asked by the agent", nil}, {"Rewritten by an older daemon", &stale}}
+	var cards core.SnapshotMap[string, NotificationCard]
+	var items []core.PriorityItem
+	for i, form := range forms {
+		id := string(rune('a' + i))
+		cards.Insert(id, NotificationCard{Form: &CardForm{Source: CardFormSourceElicitation, RequestID: id, Message: form.message, Words: form.words}})
+		items = append(items, core.PriorityItem{ID: id, Form: &core.PriorityFormRef{RequestID: id, Message: form.message, Words: form.words}})
+	}
+	cards.Insert("no question", NotificationCard{})
+	items = append(items, core.PriorityItem{ID: "no question"})
+	metadata := RuntimeMetadata{NotificationCards: &cards}
+	notifications, activity := &core.PriorityNotifications{Items: items}, &core.PriorityActivity{Items: items}
+	snapshot := RuntimeFrame{Kind: RuntimeFrameSnapshot, Projection: &RuntimeProjection{Metadata: metadata, PriorityNotifications: notifications, PriorityActivity: activity}}
+	delta := RuntimeFrame{Kind: RuntimeFrameDelta, Changes: &RuntimeDelta{Metadata: &metadata, PriorityNotifications: notifications, PriorityActivity: activity}}
+	for _, test := range []struct {
+		language l10n.Language
+		want     string
+	}{{"fr", "Paramètres"}, {"es", "Configuración"}, {l10n.English, "Settings"}} {
+		in := l10n.For(test.language)
+		if want := message.In(in); want != test.want {
+			t.Fatalf("%s: the catalog says %q", test.language, want)
+		}
+		projection, changes := snapshot.In(in).Projection, delta.In(in).Changes
+		for where, shown := range map[string][]core.PriorityItem{
+			"snapshot's notifications": projection.PriorityNotifications.Items, "snapshot's activity": projection.PriorityActivity.Items,
+			"delta's notifications": changes.PriorityNotifications.Items, "delta's activity": changes.PriorityActivity.Items,
+		} {
+			for i, want := range []string{test.want, forms[1].message, forms[2].message} {
+				if shown[i].Form.Message != want {
+					t.Errorf("%s: the %s asks %q, want %q", test.language, where, shown[i].Form.Message, want)
+				}
+			}
+		}
+		for where, shown := range map[string]*core.SnapshotMap[string, NotificationCard]{
+			"snapshot's card": projection.Metadata.NotificationCards, "delta's card": changes.Metadata.NotificationCards,
+		} {
+			for i, want := range []string{test.want, forms[1].message, forms[2].message} {
+				if card := shown.GetShared(string(rune('a' + i))); card.Form.Message != want {
+					t.Errorf("%s: the %s asks %q, want %q", test.language, where, card.Form.Message, want)
+				}
+			}
+		}
+	}
+}

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_VERSION="1.0.9"
+SCRIPT_VERSION="1.0.10"
 
 OWNER="${MJOLNIR_GITHUB_OWNER:-BrokkAi}"
 INSTALL_DIR="${MJOLNIR_INSTALL_DIR:-${INSTALL_DIR:-$HOME/.local/bin}}"
@@ -226,11 +226,26 @@ stored_checksum_path() {
 hash_file() {
   local file="$1"
 
+  # From standard input: with a name that has a backslash in it, sha256sum
+  # prints another one in front of the hash.
   if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$file" | awk '{print $1}'
+    sha256sum <"$file" | awk '{print $1}'
   else
-    shasum -a 256 "$file" | awk '{print $1}'
+    shasum -a 256 <"$file" | awk '{print $1}'
   fi
+}
+
+# install_record <archive checksum> <file>...: what the installer remembers of an
+# installation: the archive's checksum, then that of each file it installed. It
+# fails when one of them is not a file it can read.
+install_record() {
+  local file
+
+  printf '%s\n' "$1"
+  shift
+  for file in "$@"; do
+    [[ -f "$file" ]] && hash_file "$file" || return 1
+  done
 }
 
 verify_checksum() {
@@ -498,25 +513,23 @@ install_from_asset() {
   asset_url="$(select_asset "$release_file" "$label" "$tag" "$@")"
   asset_name="${asset_url##*/}"
 
-  # Skip only when the checksum matches and the installed CLI still starts.
   expected="$(fetch_checksum "$release_file" "$asset_name" || true)"
   [[ -n "$expected" ]] || die "release ${tag} is missing the checksum ${asset_name}.sha256"
-  local companions_present=1
+  # Skip only when this release was the last one installed here, every file is
+  # still the one it installed, and the CLI still starts. Something else may
+  # have replaced them, as `mj update` does (#2465).
+  local record
+  record="$(stored_checksum_path "$bin_name")"
   local companion
-  for companion in $companion_name; do
-    [[ -f "${INSTALL_DIR}/${companion}" ]] || companions_present=0
+  local -a installed=()
+  for companion in $companion_name "$bin_name"; do
+    installed+=("${INSTALL_DIR}/${companion}")
   done
-  if [[ -n "$expected" && -f "$dest" && "$companions_present" == 1 ]]; then
-    local stored_checksum_file
-    stored_checksum_file="$(stored_checksum_path "$bin_name")"
-    if [[ -f "$stored_checksum_file" ]]; then
-      local stored
-      stored="$(cat "$stored_checksum_file")"
-      if [[ "$expected" == "$stored" ]] && "$dest" --version >/dev/null 2>&1; then
-        log "${bin_name} ${tag} is already installed; skipping download"
-        return 0
-      fi
-    fi
+  local current
+  if [[ -f "$record" ]] && current="$(install_record "$expected" "${installed[@]}" 2>/dev/null)" &&
+    [[ "$(cat "$record")" == "$current" ]] && "$dest" --version >/dev/null 2>&1; then
+    log "${bin_name} ${tag} is already installed; skipping download"
+    return 0
   fi
 
   asset_file="${TMP_DIR}/${asset_name}"
@@ -574,18 +587,19 @@ install_from_asset() {
   done
   stage_binary "$src" "$bin_name"
 
-  # The stored checksum says that the whole archive is installed, so it goes
-  # before the first file is replaced and comes back after the last.
-  local checksum_record
-  checksum_record="$(stored_checksum_path "$bin_name")"
-  rm -f "$checksum_record"
+  # The record says that the whole archive is installed, so it goes before the
+  # first file is replaced and comes back after the last. It is of the files
+  # unpacked here, not of those in INSTALL_DIR, which another process may have
+  # replaced by then.
+  current="$(install_record "$expected" ${companion_sources[@]+"${companion_sources[@]}"} "$src")"
+  rm -f "$record"
   # shellcheck disable=SC2086 # the companions are a list of names
   replace_binaries $companion_name "$bin_name"
   for companion in $companion_name "$bin_name"; do
     log "installed ${companion} to ${INSTALL_DIR}/${companion}"
   done
-  mkdir -p "$(dirname "$checksum_record")"
-  printf '%s\n' "$expected" > "$checksum_record"
+  mkdir -p "$(dirname "$record")"
+  printf '%s\n' "$current" >"$record"
 }
 
 install_mjolnir() {

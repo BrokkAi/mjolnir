@@ -54,9 +54,8 @@ rm -rf "$stage"
 trap 'rm -rf "$stage"' EXIT
 mj_build_all "$stage"
 
-# The release installer skips its download while the checksum it recorded for
-# its last install is still there and `mj` starts. The record goes before the
-# first file is replaced, so that it never describes part of an installation.
+# What the release installer recorded of its last install goes before the first
+# file is replaced, so that it never describes part of an installation.
 rm -f "$HOME/.cache/mjolnir-installer/checksums/mj.sha256"
 
 # Replace each binary by rename, so the copy never writes into an executable
