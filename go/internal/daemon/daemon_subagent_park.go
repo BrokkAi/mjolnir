@@ -404,14 +404,16 @@ func (t *lifecycleTask) stageParkedWorker(ctx context.Context, timeout time.Dura
 				return loaded.PrepareWake(ctx, t.sessionID, &executor), nil
 			})
 		}()
-		if err != nil {
-			prepared.Close()
-			return nil, err
-		}
-		if !attempt.Cancelled() && prepCtx.Err() == nil && !t.cancelled.Load() {
+		// Whatever stopped the work decides how it ends, not the error of the
+		// step it interrupted.
+		interrupted := attempt.Cancelled() || prepCtx.Err() != nil || t.cancelled.Load()
+		if err == nil && !interrupted {
 			return prepared, nil
 		}
 		prepared.Close()
+		if !interrupted {
+			return nil, err
+		}
 	}
 	select {
 	case <-draining:
