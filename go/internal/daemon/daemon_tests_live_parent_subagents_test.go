@@ -91,8 +91,8 @@ func liveSuspendRequest(withoutCheckpoint bool) client.SessionLifecycleRequestSu
 	return client.SessionLifecycleRequestSuspend{
 		Interrupt:           false,
 		SessionID:           core.LatchRelaySession,
-		DiscardUntracked:    core.UntrackedConsent{},
-		AbortOperations:     core.OperationConsent{},
+		DiscardUntracked:    false,
+		AbortOperations:     false,
 		WithoutCheckpoint:   withoutCheckpoint,
 		ConfirmNoCheckpoint: false,
 		HistoryOnly:         false,

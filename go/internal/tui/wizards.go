@@ -156,6 +156,22 @@ type WorktreeDirectoryCheck struct {
 	ReviewTurnsOff bool
 }
 
+// projectRequest is the project creation or removal a new-session draft waits
+// for; the zero value is none. Both rewrite the config, so the form is frozen
+// until the answer, which names the request by id.
+type projectRequest struct {
+	id      uint64
+	removal bool
+}
+
+func (w *NewWizard) creatingProject() bool {
+	return w.projectRequest.id != 0 && !w.projectRequest.removal
+}
+
+func (w *NewWizard) removingProject() bool {
+	return w.projectRequest.id != 0 && w.projectRequest.removal
+}
+
 // NewWizard is the new-session wizard's draft.
 type NewWizard struct {
 	subagents *SubagentDraft
@@ -169,7 +185,8 @@ type NewWizard struct {
 	step        WizardStep
 
 	profilePicker
-	bundle int
+	// bundle is the chosen project, by id; empty while none is configured.
+	bundle string
 	// target is the chosen target template, by id.
 	target string
 	// targetStepSkipped says the draft passed the target step without
@@ -180,15 +197,12 @@ type NewWizard struct {
 	profileStepSkipped bool
 	mounts             MountWizard
 
-	projectPicker          *ProjectPicker
-	newBundleSelected      int
-	newBundleRepositories  []string
-	newBundleSource        chat.PathInput
-	newRepository          newRepositoryDraft
-	bundleCreationInFlight bool
-	// bundleRemovalInFlight: removing a saved project rewrites the config,
-	// so the project list is frozen until the runtime feed shows it gone.
-	bundleRemovalInFlight bool
+	projectPicker         *ProjectPicker
+	newBundleSelected     int
+	newBundleRepositories []string
+	newBundleSource       chat.PathInput
+	newRepository         newRepositoryDraft
+	projectRequest        projectRequest
 	// bundleRemovalOutcome is the last removal refusal or failure, shown
 	// inside the project picker.
 	bundleRemovalOutcome  *string
@@ -640,8 +654,7 @@ func (w *NewWizard) equal(other *NewWizard) bool {
 		slices.Equal(w.newBundleRepositories, other.newBundleRepositories) &&
 		w.newBundleSource.Equal(&other.newBundleSource) &&
 		w.newRepository.equal(&other.newRepository) &&
-		w.bundleCreationInFlight == other.bundleCreationInFlight &&
-		w.bundleRemovalInFlight == other.bundleRemovalInFlight &&
+		w.projectRequest == other.projectRequest &&
 		wizardOptionalStringsEqual(w.bundleRemovalOutcome, other.bundleRemovalOutcome) &&
 		w.projectDirectory.Equal(&other.projectDirectory) &&
 		wizardOptionalStringsEqual(w.projectDirectoryError, other.projectDirectoryError) &&
@@ -994,7 +1007,9 @@ type ResumeWizard struct {
 	step             WizardStep
 
 	picker profilePicker
-	target int
+	// target is the chosen target template, by id. TargetID also applies the
+	// destination a retry or a sub-agent's Move is held to.
+	target string
 	// targetStepSkipped says the draft passed the target step without
 	// showing it, because that step offered one target and nothing else to
 	// decide. Back and the step numbers in the title then leave that step
@@ -1182,12 +1197,10 @@ func (w *NewWizard) newBundleSourcesForSubmit() []string {
 	return sources
 }
 
-func nthBundleKey(config *core.Config, recency []wiretypes.LaunchRecency, index int) string {
-	ids := bundleIDsByRecentCreation(config, recency)
-	if index < 0 || index >= len(ids) {
-		panic("wizard is only opened for non-empty configuration")
-	}
-	return ids[index]
+// bundleRow is where the chosen project is drawn in the project list, which
+// moves as projects are added and launched.
+func (w *NewWizard) bundleRow(dashboard *DashboardState) int {
+	return max(slices.Index(bundleIDsByRecentCreation(dashboard.config.Get(), dashboard.launchRecency), w.bundle), 0)
 }
 
 // mostRecentConfiguredSession is the newest launch whose profile, project

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/review"
 )
 
@@ -413,7 +414,7 @@ func TestAFailedReviewerKeepsNoHandbackFromAnotherCommand(t *testing.T) {
 	}))
 	driver, _ := review.TurnReviewDriverStart(dtReviewSeed(), "failed-review", 1)
 	driver.DeltaCaptured([]core.RepoDelta{dtRepoDelta("/workspace/app")})
-	driver.RoleFailed("reviewer-1", dtPtr(child), "the reviewer's session ended before it handed back")
+	driver.RoleFailed("reviewer-1", dtPtr(child), l10n.Msg("the reviewer's session ended before it handed back"))
 	state := core.TurnReviewState{
 		OpenReviews: []core.OpenReview{{
 			Active: dtPtr("failed-review"),

@@ -15,6 +15,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -99,6 +100,80 @@ func TestViewerSnapshotRejectsUnauthenticatedRequestsAndAcceptsACookie(t *testin
 	authorized := request(app.handler, http.MethodGet, "/api/v1/snapshot", cookieHeader(cookie), "")
 	if authorized.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", authorized.Code)
+	}
+}
+
+// A question Mjolnir asks is worded for the browser wherever a card or Priority
+// carries its text, and its words are not in the answer.
+func TestACardsQuestionIsWordedForTheBrowser(t *testing.T) {
+	message := l10n.Msg("Resume this goal?")
+	holder := "session-1"
+	items := []core.PriorityItem{{SessionID: holder, Kind: core.PriorityKindForm, Form: &core.PriorityFormRef{
+		Holder: holder, RequestID: "listed", RaisedAtMs: 12, Message: message.English(), Words: &message,
+	}}}
+	app := newViewerApp(t, nil, func(snapshot *ViewerSnapshot) {
+		snapshot.Sessions.Rows.GetMut(holder).NotificationCard = &wiretypes.NotificationCard{
+			Badge: core.NotificationKindNeedsInput, Holder: &holder,
+			Form: &wiretypes.CardForm{Source: wiretypes.CardFormSourceElicitation, RaisedAtMs: 42, RequestID: "carded", Message: message.English(), Words: &message},
+		}
+		snapshot.PriorityNotifications = &core.PriorityNotifications{Items: items}
+		snapshot.PriorityActivity = &core.PriorityActivity{Items: items}
+	}, nil)
+	cookie := loginCookie(t, app.handler)
+	for _, test := range []struct{ language, want string }{
+		{"fr", "Reprendre cet objectif ?"}, {"es", "¿Reanudar este objetivo?"}, {"en", "Resume this goal?"},
+	} {
+		get := func(path string) any {
+			t.Helper()
+			response := request(app.handler, http.MethodGet, path, map[string]string{"Cookie": cookie, "Accept-Language": test.language}, "")
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s: %s: status = %d: %s", test.language, path, response.Code, response.Body)
+			}
+			return jsonValue(t, response.Body.String())
+		}
+		snapshot := get("/api/v1/snapshot")
+		form := func(path ...any) any {
+			value := snapshot
+			for _, step := range path {
+				switch step := step.(type) {
+				case string:
+					object, _ := value.(map[string]any)
+					value = object[step]
+				case int:
+					list, _ := value.([]any)
+					if step >= len(list) {
+						return nil
+					}
+					value = list[step]
+				}
+			}
+			return value
+		}
+		var card any
+		sessions, _ := form("sessions").([]any)
+		for i := range sessions {
+			if form("sessions", i, "id") == holder {
+				card = form("sessions", i, "notification_card", "form")
+			}
+		}
+		if want := map[string]any{"source": "elicitation", "raised_at_ms": 42.0, "request_id": "carded", "message": test.want}; !reflect.DeepEqual(card, want) {
+			t.Errorf("%s: the card's form is %v, want %v", test.language, card, want)
+		}
+		listed := map[string]any{"holder": holder, "request_id": "listed", "raised_at_ms": 12.0, "message": test.want}
+		for _, list := range []string{"priority_notifications", "priority_activity"} {
+			if got := form(list, "items", 0, "form"); !reflect.DeepEqual(got, listed) {
+				t.Errorf("%s: %s has the form %v, want %v", test.language, list, got, listed)
+			}
+		}
+		for _, query := range []string{"request_id=carded&raised_at_ms=42", "request_id=listed&raised_at_ms=12"} {
+			got := get("/api/v1/sessions/session-1/notification-message?holder=session-1&" + query)
+			if want := map[string]any{"session_id": holder, "text": test.want}; !reflect.DeepEqual(got, want) {
+				t.Errorf("%s: %s answers %v, want %v", test.language, query, got, want)
+			}
+		}
+	}
+	if items[0].Form.Message != message.English() {
+		t.Errorf("wording Priority for a browser changed the shared item to %q", items[0].Form.Message)
 	}
 }
 

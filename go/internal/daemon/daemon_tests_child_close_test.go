@@ -23,6 +23,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/review"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -141,7 +142,7 @@ func exerciseChildCloseWithANestedWorkspace(t *testing.T, cancelBeforeCommit boo
 			ChangedLines: 1,
 		}})
 		childID := core.LatchRelaySession
-		driver.RoleFailed("reviewer-1", &childID, "startup failed")
+		driver.RoleFailed("reviewer-1", &childID, l10n.Msg("startup failed"))
 		parkedMust(t, store.SaveTurnReviewState(parentID, &core.TurnReviewState{
 			OpenReviews: []core.OpenReview{{
 				ActiveGroup: &core.ActiveReviewGroup{

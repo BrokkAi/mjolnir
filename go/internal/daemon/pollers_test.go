@@ -18,6 +18,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
@@ -156,7 +157,7 @@ func TestStartupRecoveryUsesFrozenActiveMembership(t *testing.T) {
 		state.Sessions.Insert(entry.id, record)
 	}
 	loaded := controller.Controller{Config: core.DefaultConfig(), State: state}
-	owner := newRuntimeStateOwner(loaded, func(string, string) {})
+	owner := newRuntimeStateOwner(loaded, func(string, l10n.Message) {})
 	owned := map[string]struct{}{"b-move-owned": {}}
 	sessions := owner.activeRecords()
 	if got, want := interruptedSuspendSessionIDs(sessions), InterruptedSuspendSessionIDs(&loaded); !slices.Equal(got, want) || !slices.Equal(got, []string{"c-closing", "e-destroying"}) {

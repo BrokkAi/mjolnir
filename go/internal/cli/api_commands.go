@@ -2945,7 +2945,7 @@ func fetch(ctx context.Context, args fetchArgs) error {
 	}
 	defer fetched.Close() //nolint:errcheck // anonymous fetch spool: discarded on close, nothing to keep
 	if args.ls {
-		var listing checkpoint.SessionListing
+		var listing wiretypes.SessionListing
 		if err := json.NewDecoder(fetched.Reader()).Decode(&listing); err != nil {
 			return l10n.Errorf("decode the listing: %w", err)
 		}
@@ -2977,9 +2977,9 @@ func fetch(ctx context.Context, args fetchArgs) error {
 // a directory and the target after a symlink. A directory's own size says
 // nothing about what it holds and differs between filesystems, so it shows
 // as `-`.
-func listingLines(listing *checkpoint.SessionListing) []string {
-	size := func(entry *checkpoint.ListedEntry) string {
-		if entry.Kind == checkpoint.ListedKindDirectory {
+func listingLines(listing *wiretypes.SessionListing) []string {
+	size := func(entry *wiretypes.ListedEntry) string {
+		if entry.Kind == wiretypes.ListedKindDirectory {
 			return "-"
 		}
 		return strconv.FormatUint(entry.Size, 10)
@@ -2993,9 +2993,9 @@ func listingLines(listing *checkpoint.SessionListing) []string {
 		entry := &listing.Entries[index]
 		name := entry.Name
 		switch {
-		case entry.Kind == checkpoint.ListedKindDirectory:
+		case entry.Kind == wiretypes.ListedKindDirectory:
 			name += "/"
-		case entry.Kind == checkpoint.ListedKindSymlink && entry.Target != nil:
+		case entry.Kind == wiretypes.ListedKindSymlink && entry.Target != nil:
 			name += " -> " + *entry.Target
 		}
 		modified := "-"
@@ -3282,10 +3282,10 @@ func suspend(ctx context.Context, args suspendArgs) error {
 	}
 	consent := core.SuspendConsent{Interrupt: args.interrupt, WithoutCheckpoint: args.withoutCheckpoint, ConfirmNoCheckpoint: args.yes, HistoryOnly: args.historyOnly}
 	if args.discardUntracked {
-		consent.DiscardUntracked = core.UntrackedConsent{Kind: core.ConsentAny}
+		consent.DiscardUntracked = true
 	}
 	if args.abortOperation {
-		consent.AbortOperations = core.OperationConsent{Kind: core.ConsentAny}
+		consent.AbortOperations = true
 	}
 	accepted, err := api.suspend(ctx, session, &consent)
 	if err != nil {
@@ -3469,10 +3469,13 @@ func formatSuspendDryRun(preflight *core.SuspendPreflight) string {
 		}
 		// Suspend saves only Git state, so never present the keep
 		// directory's size as kept here (#1645).
-		if estimate.KeepDirBytes == 0 {
+		if len(preflight.KeepDirs) == 0 && estimate.KeepDirBytes == 0 {
 			out.WriteString(".mj/keep/: 0 B\n")
 		} else {
 			line(l10n.F(".mj/keep/: %s, not saved by suspend; copy out anything you need first, for example with `mj fetch`", formatHumanBytes(estimate.KeepDirBytes)))
+		}
+		for _, dir := range preflight.KeepDirs {
+			fmt.Fprintf(&out, "  - %s\n", dir.Title)
 		}
 		if estimate.TransferRoute != nil {
 			line(l10n.F("transfer route: %s", *estimate.TransferRoute))
@@ -3491,7 +3494,7 @@ func formatSuspendDryRun(preflight *core.SuspendPreflight) string {
 	if len(preflight.Operations) > 0 {
 		line(l10n.T("in-progress operations (would be aborted):"))
 		for _, operation := range preflight.Operations {
-			fmt.Fprintf(&out, "  - %s (%s)\n", operation.Kind, operation.Checkout.RepositoryID)
+			fmt.Fprintf(&out, "  - %s (%s)\n", operation.DisplayName(), operation.Checkout.RepositoryID)
 		}
 	}
 	if untracked := preflight.UntrackedDisplayPaths(); len(untracked) > 0 {

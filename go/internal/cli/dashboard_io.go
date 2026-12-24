@@ -569,22 +569,27 @@ type dashboardIoUpdateReadReceipt struct {
 	err       error
 }
 
-// dashboardIoUpdateCreatedProject is the folder a new repository was cloned
-// into, or why the project could not be created. A project without a folder
-// arrives as a dashboardIoUpdateCreatedBundle.
+// dashboardIoUpdateCreatedProject is a new repository (owner/name) and the
+// folder it was cloned into, or why the project could not be created. A
+// project without a folder arrives as a dashboardIoUpdateCreatedBundle.
+// requestID here and in the two updates below is the action's.
 type dashboardIoUpdateCreatedProject struct {
-	directory string
-	err       error
+	requestID  uint64
+	repository string
+	directory  string
+	err        error
 }
 
 type dashboardIoUpdateCreatedBundle struct {
-	created createdBundleUpdate
-	err     error
+	requestID uint64
+	created   createdBundleUpdate
+	err       error
 }
 
 type dashboardIoUpdateRemovedBundle struct {
-	bundleID string
-	err      error
+	requestID uint64
+	bundleID  string
+	err       error
 }
 
 type dashboardIoUpdateImportedSessionApplied struct {
@@ -607,6 +612,14 @@ type dashboardIoUpdateContainerUpgradePreview struct {
 	preview     core.ContainerUpgradePreview
 	err         error
 }
+
+type dashboardIoUpdateKeepListing struct {
+	request *tui.DashboardActionListKeep
+	page    wiretypes.SessionListing
+	err     error
+}
+
+func (dashboardIoUpdateKeepListing) isDashboardIoUpdate() {}
 
 type dashboardIoUpdateSuspendPreflight struct {
 	sessionID string
@@ -1088,9 +1101,9 @@ func runtimeWaitExpired(update dashboardIoUpdate) dashboardIoUpdate {
 	err := l10n.Errorf(runtimeConfirmationMissing)
 	switch update := update.(type) {
 	case dashboardIoUpdateCreatedBundle:
-		return dashboardIoUpdateCreatedBundle{err: err}
+		return dashboardIoUpdateCreatedBundle{requestID: update.requestID, err: err}
 	case dashboardIoUpdateRemovedBundle:
-		return dashboardIoUpdateRemovedBundle{bundleID: update.bundleID, err: err}
+		return dashboardIoUpdateRemovedBundle{requestID: update.requestID, bundleID: update.bundleID, err: err}
 	case dashboardIoUpdateImportedSessionApplied:
 		return dashboardIoUpdateImportedSessionApplied{err: err}
 	case dashboardIoUpdateCreateSession:
@@ -1771,10 +1784,10 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		c.finishReadReceipt(update.sessionID, update.through, update.err)
 	case dashboardIoUpdateCreatedBundle:
 		if update.err != nil {
-			c.dashboard.FailBundleCreation(update.err.Error())
+			c.dashboard.FailBundleCreation(update.requestID, update.err.Error())
 			return
 		}
-		c.dashboard.ApplyCreatedBundle(c.controller.Config, update.created.bundleID)
+		c.dashboard.ApplyCreatedBundle(update.requestID, c.controller.Config, update.created.bundleID)
 	case dashboardIoUpdateCreatedProject:
 		if update.err != nil {
 			reason, exists := update.err.Error(), false
@@ -1783,16 +1796,16 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 				reason = failure.Message
 				exists = failure.Code != nil && *failure.Code == core.GithubRepositoryExistsCode
 			}
-			c.dashboard.FailProjectCreation(reason, exists)
+			c.dashboard.FailProjectCreation(update.requestID, reason, exists)
 			return
 		}
-		c.dashboard.ApplyCreatedProjectDirectory(update.directory)
+		c.dashboard.ApplyCreatedProjectDirectory(update.requestID, update.repository, update.directory)
 	case dashboardIoUpdateRemovedBundle:
 		if update.err != nil {
-			c.dashboard.FailBundleRemoval(update.err.Error())
+			c.dashboard.FailBundleRemoval(update.requestID, update.err.Error())
 			return
 		}
-		c.dashboard.ApplyRemovedBundle(c.controller.Config, update.bundleID)
+		c.dashboard.ApplyRemovedBundle(update.requestID, c.controller.Config, update.bundleID)
 	case dashboardIoUpdateImportedSessionApplied:
 		if update.err != nil {
 			slog.Info("Saving imported session failed", "error", update.err.Error())
@@ -1836,10 +1849,12 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		} else {
 			c.dashboard.SetFailureNotice(l10n.F("Could not send cleanup request: %s", update.err.Error()))
 		}
+	case dashboardIoUpdateKeepListing:
+		c.dashboard.ApplyKeepListing(update.request, update.page, update.err)
 	case dashboardIoUpdateSuspendBlockersResolved:
 		if update.err == nil {
 			c.dashboard.SetNotice(update.result.Summary())
-			c.dashboard.ApplySuspendPreflight(update.requestID, update.result.Preflight)
+			c.applySuspendPreflight(update.requestID, update.result.Preflight)
 		} else {
 			c.dashboard.DismissSuspendPreflight(update.sessionID, update.requestID)
 			c.dashboard.SetFailureNotice(l10n.F("Could not fix safe blockers: %s", update.err.Error()))
@@ -1854,9 +1869,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			}
 			return
 		}
-		if suspend, ok := c.dashboard.ApplySuspendPreflight(update.requestID, update.preflight).(tui.DashboardActionSuspend); ok {
-			startSuspension(c, suspend.SessionID, suspend.Consent)
-		}
+		c.applySuspendPreflight(update.requestID, update.preflight)
 	case dashboardIoUpdateContainerUpgradeQueued:
 		if update.err == nil {
 			c.dashboard.SetNotice(l10n.T("Container upgrade pending; waiting for accepted work. Cancel through the session operation."))
@@ -2444,4 +2457,14 @@ func lifecycleNoticeName(state *core.StateState, sessionID string, takenAtStart 
 		return tui.FitSessionName(*takenAtStart, tui.NoticeNameCells)
 	}
 	return sessionNoticeName(state, sessionID)
+}
+
+func (c *dashboardContext) applySuspendPreflight(id uint64, p core.SuspendPreflight) {
+	switch a := c.dashboard.ApplySuspendPreflight(id, p).(type) {
+	case tui.DashboardActionSuspend:
+		startSuspension(c, a.SessionID, a.Consent)
+	case *tui.DashboardActionListKeep:
+		spawnKeepListing(c, a)
+	default:
+	}
 }

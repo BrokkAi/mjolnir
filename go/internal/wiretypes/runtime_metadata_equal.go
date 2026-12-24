@@ -2,6 +2,7 @@ package wiretypes
 
 import (
 	"maps"
+	"reflect"
 	"slices"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -63,7 +64,7 @@ func (m *RuntimeMetadata) Equal(other *RuntimeMetadata) bool {
 		!notificationCardsEqual(m.NotificationCards, other.NotificationCards) {
 		return false
 	}
-	return slices.Equal(m.AlertEvents, other.AlertEvents) &&
+	return slices.EqualFunc(m.AlertEvents, other.AlertEvents, alertEventEqual) &&
 		maps.Equal(m.DefaultTargets, other.DefaultTargets) &&
 		launchPreferencesEqual(&m.LaunchPreferences, &other.LaunchPreferences) &&
 		maps.Equal(m.WorkspaceNames, other.WorkspaceNames) &&
@@ -132,6 +133,13 @@ func containerCapacitiesEqual(a, b *map[string]RuntimeContainerCapacity) bool {
 	})
 }
 
+// alertEventEqual compares alerts without their words: an alert never changes
+// once it has its sequence number.
+func alertEventEqual(a, b AlertEvent) bool {
+	a.Words, b.Words = nil, nil
+	return a == b
+}
+
 // notificationCardsEqual: an absent set of cards is not an empty one, which
 // serializes as {}.
 func notificationCardsEqual(a, b *core.SnapshotMap[string, NotificationCard]) bool {
@@ -146,7 +154,17 @@ func notificationCardEqual(a, b *NotificationCard) bool {
 		sliceEqual(a.Entries, b.Entries, notificationStackEntryEqual) &&
 		notificationDismissalEqual(&a.Dismissal, &b.Dismissal) &&
 		optionalEqual(a.Holder, b.Holder) &&
-		optionalEqual(a.Form, b.Form)
+		cardFormEqual(a.Form, b.Form)
+}
+
+// cardFormEqual compares the words by value: each publication reads them anew.
+func cardFormEqual(a, b *CardForm) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	left, right := *a, *b
+	left.Words, right.Words = nil, nil
+	return left == right && reflect.DeepEqual(a.Words, b.Words)
 }
 
 func notificationStackEntryEqual(a, b *core.NotificationStackEntry) bool {

@@ -492,6 +492,28 @@ func renderEntryTracking(entry *core.ChatEntry, width int, mode client.Transcrip
 		return out
 	}
 	visual := entryVisual(entry)
+	out, headerCopies := entryHeaderRows(entry, &visual, width, tool)
+	if track != nil {
+		track.Copies = append(track.Copies, headerCopies...)
+	}
+	headerRowCount := len(out)
+	out = append(out, entryBodyRowsInner(
+		entry,
+		width,
+		mode,
+		tool == (ToolViewExpanded{}),
+		track,
+		headerRowCount,
+	)...)
+	out = append(out, emptyRow())
+	if track != nil {
+		track.Copies = append(track.Copies, rowCopy{})
+	}
+	return out
+}
+
+// entryHeaderRows is the rows of an entry's mark, label and time.
+func entryHeaderRows(entry *core.ChatEntry, visual *EntryVisual, width int, tool ToolView) ([]Line, []rowCopy) {
 	timeText, hasTime := "", false
 	switch entry.Role {
 	case core.ChatRoleUser, core.ChatRoleAgent, core.ChatRoleMessage, core.ChatRoleSystem:
@@ -517,23 +539,7 @@ func renderEntryTracking(entry *core.ChatEntry, width int, mode client.Transcrip
 		}
 		out = append(out, line)
 	}
-	if track != nil {
-		track.Copies = append(track.Copies, headerCopies...)
-	}
-	headerRowCount := len(out)
-	out = append(out, entryBodyRowsInner(
-		entry,
-		width,
-		mode,
-		tool == (ToolViewExpanded{}),
-		track,
-		headerRowCount,
-	)...)
-	out = append(out, emptyRow())
-	if track != nil {
-		track.Copies = append(track.Copies, rowCopy{})
-	}
-	return out
+	return out, headerCopies
 }
 
 // estimatedEntryRows is the rows an entry is likely to take at width, worked
@@ -571,7 +577,7 @@ func estimatedEntryRows(entry *core.ChatEntry, width int, mode client.Transcript
 			body += plainRowCount(ThemeGlyphs().Pending+" "+item.Text, contentWidth, 2)
 		}
 	} else {
-		source := entryBodySource(entry, mode, false)
+		source := entryBodySource(entry, mode)
 		if mode == client.TranscriptRenderModeRich {
 			// Markdown drops the newline that ends the last paragraph.
 			source = strings.TrimRight(source, "\n")
@@ -821,10 +827,7 @@ func entryLogicalLines(entry *core.ChatEntry, mode client.TranscriptRenderMode, 
 		return lines
 	}
 
-	if expandedTool &&
-		mode == client.TranscriptRenderModeRich &&
-		entry.Role == core.ChatRoleTool &&
-		(entry.ToolInput != nil || entry.ToolError != nil) {
+	if expandedTool && mode == client.TranscriptRenderModeRich && entry.Role == core.ChatRoleTool {
 		title := transcript.ToolDisplayTitle(entry.Text)
 		// A shell command the title already shows, once the terminal sanitizer
 		// has treated both alike (CRLF and LF compare equal), is not repeated
@@ -848,12 +851,11 @@ func entryLogicalLines(entry *core.ChatEntry, mode client.TranscriptRenderMode, 
 		if entry.LeadingOmitted {
 			title = l10n.T("[… earlier content omitted …]") + "\n" + title
 		}
-		// With one copy of the command, preserve its literal shell syntax.
+		// A title is not Markdown: it can hold shell syntax, or name a file
+		// such as __init__.py.
 		var lines []logicalLine
-		if repeatedKey != "" {
-			lines = rawLines(title, visual.bodyStyle)
-		} else {
-			lines = markdownLines(title, visual.bodyStyle, visual.headerStyle, width)
+		if title = strings.TrimRight(title, "\n"); title != "" {
+			lines = linkedLines(title, visual.bodyStyle)
 		}
 		var input *string
 		switch {
@@ -878,8 +880,11 @@ func entryLogicalLines(entry *core.ChatEntry, mode client.TranscriptRenderMode, 
 		if input != nil {
 			lines = append(lines, rawLines(l10n.T("Input arguments")+"\n"+*input, visual.bodyStyle)...)
 		}
-		if details := strings.Join(toolDetails(entry), "\n"); details != "" {
-			lines = append(lines, markdownLines(details, visual.bodyStyle, visual.headerStyle, width)...)
+		if content := strings.Join(toolContentWithoutError(entry), "\n"); content != "" {
+			lines = append(lines, markdownLines(content, visual.bodyStyle, visual.headerStyle, width)...)
+		}
+		if paths := slices.Concat(entry.ToolDiffstats, entry.ToolLocations); len(paths) > 0 {
+			lines = append(lines, rawLines(strings.Join(paths, "\n"), visual.bodyStyle)...)
 		}
 		if entry.ToolError != nil {
 			toolError := l10n.T("Error") + "\n" + core.SanitizeTerminalText(*entry.ToolError)
@@ -888,15 +893,17 @@ func entryLogicalLines(entry *core.ChatEntry, mode client.TranscriptRenderMode, 
 		lines = append(lines, toolPatchLines(entry, visual.bodyStyle)...)
 		return lines
 	}
-	source := entryBodySource(entry, mode, expandedTool)
+	source := entryBodySource(entry, mode)
 	var lines []logicalLine
-	switch mode {
-	case client.TranscriptRenderModeRaw:
+	switch {
+	// A compact tool row names a call, and what it names is not Markdown: a
+	// file may be called __init__.py.
+	case mode == client.TranscriptRenderModeRaw, entry.Role == core.ChatRoleTool:
 		lines = rawLines(source, visual.bodyStyle)
 	default:
 		lines = markdownLines(source, visual.bodyStyle, visual.headerStyle, width)
 	}
-	if expandedTool || mode == client.TranscriptRenderModeRaw {
+	if mode == client.TranscriptRenderModeRaw {
 		lines = append(lines, toolPatchLines(entry, visual.bodyStyle)...)
 	}
 	return lines
@@ -974,9 +981,9 @@ func toolInputPretty(input json.RawMessage) string {
 	return pretty.String()
 }
 
-// entryBodySource is the text an entry's body is drawn from. Plans and an
-// opened tool call with arguments draw their own bodies and do not use it.
-func entryBodySource(entry *core.ChatEntry, mode client.TranscriptRenderMode, expandedTool bool) string {
+// entryBodySource is the text an entry's body is drawn from. Plans and
+// opened tool calls draw their own bodies and do not use it.
+func entryBodySource(entry *core.ChatEntry, mode client.TranscriptRenderMode) string {
 	details := toolDetails(entry)
 	if mode == client.TranscriptRenderModeRaw && entry.ToolInput != nil {
 		input := core.SanitizeTerminalText(toolInputPretty(entry.ToolInput))
@@ -991,12 +998,6 @@ func entryBodySource(entry *core.ChatEntry, mode client.TranscriptRenderMode, ex
 	}
 	var source string
 	switch {
-	case mode == client.TranscriptRenderModeRich && expandedTool && entry.Role == core.ChatRoleTool:
-		if len(details) == 0 {
-			source = text
-		} else {
-			source = text + "\n" + strings.Join(details, "\n")
-		}
 	case mode == client.TranscriptRenderModeRaw && len(details) > 0:
 		source = text + "\n" + strings.Join(details, "\n")
 	case mode == client.TranscriptRenderModeRich && len(entry.ToolDiffstats) > 0:

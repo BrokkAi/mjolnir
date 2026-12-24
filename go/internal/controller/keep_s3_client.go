@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
@@ -91,14 +92,34 @@ type s3Error struct {
 }
 
 func (e *s3Error) Error() string {
+	if e.Status == 0 {
+		return "S3 request failed without an S3 answer (cause withheld)"
+	}
 	return fmt.Sprintf("S3 request failed (HTTP %d, code %s)", e.Status, e.Code)
 }
+
+// s3TransportError says why no S3 answer arrived. It keeps no error, only
+// text from core.HTTPSendReason.
+type s3TransportError struct {
+	reason  string
+	timeout bool
+}
+
+func (e *s3TransportError) Error() string { return "S3 request failed: " + e.reason }
+func (e *s3TransportError) Is(target error) bool {
+	return e.timeout && target == context.DeadlineExceeded
+}
+
 func safeS3Error(err error) error {
 	if err == nil {
 		return nil
 	}
 	if errors.Is(err, context.Canceled) {
 		return context.Canceled
+	}
+	var send *core.HTTPSendError
+	if errors.As(err, &send) {
+		return &s3TransportError{core.HTTPSendReason(send), errors.Is(send, context.DeadlineExceeded)}
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return context.DeadlineExceeded
@@ -140,7 +161,9 @@ func (c *s3Client) client() *s3.Client {
 		httpClient = &clone
 	}
 	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	cfg.HTTPClient = httpClient
+	// Credential providers have clients of their own, so a core.HTTPSendError
+	// always comes from S3's connection.
+	cfg.HTTPClient = core.HTTPSendClient{Client: httpClient}
 	cfg.Region = c.Region
 	cfg.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
 	cfg.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired

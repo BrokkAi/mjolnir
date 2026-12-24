@@ -19,12 +19,17 @@ globalThis.MjPush = (() => {
     } finally { db.close(); }
   }
   const locked = work => navigator.locks.request('mj-notifications', work);
-  async function action(body) {
-    const response = await fetch('/api/v1/actions', { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  // The daemon words this device's notifications in the language the request
+  // asks for. Only a page knows the one it is shown in, so the state keeps it
+  // for the service worker.
+  async function action(state, body) {
+    const headers = { 'Content-Type': 'application/json', ...(state.language ? { 'Accept-Language': state.language } : {}) };
+    const response = await fetch('/api/v1/actions', { method: 'POST', credentials: 'include', headers, body: JSON.stringify(body) });
     if (!response.ok) throw new Error(`Notification sync failed (HTTP ${response.status}). Check sign-in and try again.`);
   }
-  async function reconcileLocked(registration, oldEndpoint) {
+  async function reconcileLocked(registration, oldEndpoint, language) {
     const state = await store();
+    if (language) state.language = language;
     let subscription = await registration.pushManager.getSubscription();
     state.endpoints = [...new Set([...state.endpoints, oldEndpoint, subscription?.endpoint].filter(Boolean))];
     await store(state);
@@ -37,14 +42,14 @@ globalThis.MjPush = (() => {
       }
       // The previous endpoint remains durable until atomic renewal completes.
       for (const endpoint of state.endpoints.filter(endpoint => endpoint !== subscription.endpoint)) {
-        await action({ action: 'push-renew', old_endpoint: endpoint, subscription: subscription.toJSON() });
+        await action(state, { action: 'push-renew', old_endpoint: endpoint, subscription: subscription.toJSON() });
       }
-      await action({ action: 'push-subscribe', subscription: subscription.toJSON() });
+      await action(state, { action: 'push-subscribe', subscription: subscription.toJSON() });
       state.endpoints = [subscription.endpoint];
       await store(state);
       return true;
     }
-    for (const endpoint of state.endpoints) await action({ action: 'push-unsubscribe', endpoint });
+    for (const endpoint of state.endpoints) await action(state, { action: 'push-unsubscribe', endpoint });
     if (subscription && !await subscription.unsubscribe()) throw new Error('Could not disable notifications. Try again.');
     state.endpoints = [];
     await store(state);
@@ -53,12 +58,12 @@ globalThis.MjPush = (() => {
   return {
     state: () => locked(() => store()),
     dismiss: () => locked(async () => { const state = await store(); state.dismissed = true; await store(state); }),
-    reconcile: (registration, oldEndpoint) => locked(() => reconcileLocked(registration, oldEndpoint)),
-    setEnabled: (enabled, registration) => locked(async () => {
+    reconcile: (registration, oldEndpoint, language) => locked(() => reconcileLocked(registration, oldEndpoint, language)),
+    setEnabled: (enabled, registration, language) => locked(async () => {
       const state = await store();
       state.enabled = enabled;
       await store(state);
-      return reconcileLocked(registration);
+      return reconcileLocked(registration, undefined, language);
     }),
   };
 })();

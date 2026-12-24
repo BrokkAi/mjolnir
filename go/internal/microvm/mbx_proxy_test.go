@@ -310,7 +310,7 @@ func TestMbxProxyProtocolBoundary(t *testing.T) {
 
 	fake.put(key, bytes.Repeat([]byte{0x5a}, len(microvmMbxLarge)))
 	status, body = microvmMbxRequest(t, http.MethodGet, url+path, microvmMbxTestNamespace, nil)
-	if status != http.StatusBadGateway || !strings.Contains(string(body), "failed digest verification") {
+	if status != http.StatusBadGateway || string(body) != microvmMbxReadFailed {
 		t.Fatalf("a mismatched blob answered %d: %s", status, body)
 	}
 	if entries, err := os.ReadDir(cache); err != nil || len(entries) != 0 {

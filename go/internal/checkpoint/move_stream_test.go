@@ -6,6 +6,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"crypto/sha256"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -513,5 +514,73 @@ func TestRejectsSymlinkedKeepAncestorsOnExportAndReceive(t *testing.T) {
 	}
 	if checkpointExists(dstArchive) {
 		t.Fatal("dst archive must not exist")
+	}
+}
+
+// An exclusion matches only the exact name in the directory. On macOS and
+// Windows the scan used to open a wrong-case one and count files that the tar
+// carries (#2483).
+func TestMoveKeepScanAccountsForEverythingOmittedFromTar(t *testing.T) {
+	t.Parallel()
+	root := filepath.Join(t.TempDir(), ".mj", "keep")
+	dir := filepath.Join(root, "session")
+	files := []string{"build/cache/a", "build/cache/sub/b", "build/carried", "a/b", "a/c", "other"}
+	for _, file := range files {
+		path := filepath.Join(dir, file)
+		snapMustDo(os.MkdirAll(filepath.Dir(path), 0o755))
+		snapMustDo(os.WriteFile(path, []byte("x"), 0o600))
+	}
+	raw := []string{"build/cache/sub", "./a//b", "build/cache", "missing", "Build/carried", "OTHER"}
+	want := map[string]uint64{"build/cache": 2, "build/cache/sub": 1, "missing": 0, "a/b": 1, "Build/carried": 0, "OTHER": 0}
+	total := uint64(3)
+	// Where both spellings can exist, only the one the exclusion names is left out.
+	if other := filepath.Join(dir, "OTHER"); !checkpointExists(other) {
+		snapMustDo(os.WriteFile(other, []byte("x"), 0o600))
+		files = append(files, "OTHER")
+		want["OTHER"] = 1
+		total++
+	}
+	spec := core.MoveKeepSpec{Directory: dir, Skipped: raw}
+	scan := NewKeepInventory(snapMust(spec.OnSource()))
+	scan.Scan(core.DefaultCheckoutKey(), root, true)
+	if len(scan.Dirs) != 1 || scan.Dirs[0].SessionID != "session" || scan.Bytes != total {
+		t.Fatalf("scan %+v", scan)
+	}
+	for _, skip := range scan.Skipped {
+		path := filepath.ToSlash(skip.Path)
+		if size, ok := want[path]; !ok || size != skip.Bytes {
+			t.Fatalf("skip: %+v", skip)
+		}
+		delete(want, path)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing sizes %v", want)
+	}
+	var buf bytes.Buffer
+	_, err := buildKeepTar(snapMust(core.NewMoveKeep(dir, raw)), &buf)
+	snapMustDo(err)
+	archive := tar.NewReader(&buf)
+	carried := map[string]bool{}
+	for {
+		h, err := archive.Next()
+		if err == io.EOF {
+			break
+		}
+		snapMustDo(err)
+		if h.Typeflag == tar.TypeReg {
+			carried[filepath.ToSlash(h.Name)] = true
+		}
+	}
+	for _, file := range files {
+		excluded := false
+		for _, skip := range scan.Skipped {
+			path := filepath.ToSlash(skip.Path)
+			if file == path || strings.HasPrefix(file, path+"/") {
+				excluded = true
+			}
+		}
+		if carried[file] == excluded {
+			t.Fatalf("%s: carried %v, excluded %v; tar %v", file, carried[file], excluded, carried)
+		}
 	}
 }

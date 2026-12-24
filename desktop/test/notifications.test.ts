@@ -26,7 +26,7 @@ class FakeNotification extends EventEmitter {
 const labels = () => ({ urgentDecisions: 'Urgent', readyForInput: 'Ready', answers: 'Answers', completedSessions: 'Completed', acceptRecommendation: 'Accept', dismiss: 'Dismiss', muteSession: 'Mute', reply: 'Reply' });
 const decisionTarget = { kind: 'priority', tab: 'notifications', decisionId: 'd1' };
 const offer: NotificationOffer = {
-  context: { connectionId: 'daemon-a', epoch: 'epoch-a' }, incarnation: 'turn-1', category: 'decision',
+  context: { connectionId: 'daemon-a', epoch: 'epoch-a' }, category: 'decision',
   title: 'Title', body: 'Body', silent: true, itemId: 'decision:d1', sessionId: 's1', targetSessionId: 's1',
   decision: { decisionId: 'd1', recommendedOptionId: 'o1', canDismiss: true },
 };
@@ -36,11 +36,11 @@ async function setup(platform: NodeJS.Platform = 'win32') {
   FakeNotification.history = [];
   FakeNotification.removed = [];
   const opened: [string, DeepLinkTarget][] = [];
-  const actions: [AttentionContext, string, NotificationIntent][] = [];
+  const actions: [AttentionContext, NotificationIntent][] = [];
   const errors: string[] = [];
   const manager = await NotificationManager.create(FakeNotification as unknown as Parameters<typeof NotificationManager.create>[0], platform, labels, {
     onOpen: (connectionId, target) => opened.push([connectionId, target]),
-    onAction: (context, incarnation, intent) => actions.push([context, incarnation, intent]),
+    onAction: (context, intent) => actions.push([context, intent]),
     onError: error => errors.push(error),
   });
   return { manager, opened, actions, errors };
@@ -61,7 +61,7 @@ test('replacement invalidates old events while preserving the creation connectio
   second.emit('action', { actionIndex: 0 });
   second.emit('reply', { reply: 'Yes' });
   assert.deepEqual(opened, [['daemon-a', decisionTarget]]);
-  assert.deepEqual(actions, [[offer.context, 'turn-1', { kind: 'accept', sessionId: 's1', itemId: 'decision:d1', optionId: 'o1' }]]);
+  assert.deepEqual(actions, [[offer.context, { kind: 'accept', sessionId: 's1', itemId: 'decision:d1', optionId: 'o1' }]]);
   second.emit('click');
   assert.equal(opened.length, 2);
   manager.clearConnection('daemon-a');
@@ -85,7 +85,7 @@ test('separates connections and maps only offered actions', async () => {
   session.emit('action', { actionIndex: 0 });
   session.emit('action', { actionIndex: 100 });
   other.emit('action', { actionIndex: 0 });
-  assert.deepEqual(actions, [[offer.context, 'turn-1', { kind: 'mute', itemId: 'elicitation:q1', sessionId: 'parent' }]]);
+  assert.deepEqual(actions, [[offer.context, { kind: 'mute', itemId: 'elicitation:q1', sessionId: 'parent' }]]);
   manager.clearConnection('daemon-a');
   assert.equal(other.closed, false);
   manager.dispose();
@@ -114,10 +114,10 @@ test('failed notification reports failure and cannot deliver stale events', asyn
 });
 
 
-test('reply carries the offered epoch and incarnation, and dispatch is one-shot', async () => {
+test('reply carries the offered epoch, and dispatch is one-shot', async () => {
   const { manager, actions, opened } = await setup();
   const context = { connectionId: 'daemon-a', epoch: 'epoch-1' };
-  manager.offer({ ...offer, context, incarnation: 'generation-2' });
+  manager.offer({ ...offer, context });
   const native = FakeNotification.instances[0];
   context.epoch = 'changed';
   native.emit('reply', { reply: '   ' });
@@ -125,7 +125,7 @@ test('reply carries the offered epoch and incarnation, and dispatch is one-shot'
   native.emit('reply', { reply: 'Again' });
   native.emit('action', { actionIndex: 0 });
   native.emit('click');
-  assert.deepEqual(actions, [[{ connectionId: 'daemon-a', epoch: 'epoch-1' }, 'generation-2', { kind: 'reply', sessionId: 's1', itemId: 'decision:d1', text: 'Yes' }]]);
+  assert.deepEqual(actions, [[{ connectionId: 'daemon-a', epoch: 'epoch-1' }, { kind: 'reply', sessionId: 's1', itemId: 'decision:d1', text: 'Yes' }]]);
   assert.deepEqual(opened, [['daemon-a', decisionTarget]]);
 });
 

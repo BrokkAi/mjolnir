@@ -804,7 +804,7 @@ func writeMaterializedSessionWithMirrorCut(tx *Transaction, materialized *core.M
 		}
 		lastTurnOutcome = serialized
 	}
-	lastCommandResult, err := optionalJSONColumn(materialized.LastCommandResult)
+	lastCommandResult, err := commandResultColumn(materialized.LastCommandResult)
 	if err != nil {
 		return err
 	}

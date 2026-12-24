@@ -18,6 +18,7 @@ package worker
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -694,8 +695,21 @@ func (b *preparationStepBudget) remaining() time.Duration {
 // deadlineError reports the step exceeding its deadline, with the timeout in
 // Rust's Duration Debug form.
 func (b *preparationStepBudget) deadlineError() error {
-	return fmt.Errorf("worker preparation step %s exceeded its %s deadline", b.step, preparationDurationDebug(b.timeout))
+	return preparationStepExceeded{step: b.step, timeout: b.timeout}
 }
+
+// preparationStepExceeded is the error of a step that ran out of time. It is
+// context.DeadlineExceeded, as the error of a read that did is.
+type preparationStepExceeded struct {
+	step    string
+	timeout time.Duration
+}
+
+func (e preparationStepExceeded) Error() string {
+	return fmt.Sprintf("worker preparation step %s exceeded its %s deadline", e.step, preparationDurationDebug(e.timeout))
+}
+
+func (preparationStepExceeded) Is(target error) bool { return target == context.DeadlineExceeded }
 
 // preparationDurationDebug formats a duration as Rust's `{:?}` does: "180s",
 // "200ms", "1.5s", "20µs".
@@ -3479,6 +3493,8 @@ type harnessPreparationReads struct {
 	readFile         func(string) ([]byte, error)
 	gitSandbox       gitSandboxLookup
 	sessionKeep      sessionKeepLookup
+	// reviewGit runs the review gate's Git commands until ctx ends.
+	reviewGit func(ctx context.Context) checkpoint.GitCommandRunner
 }
 
 // launchPreparationReads is what every launch prepares with.
@@ -3491,6 +3507,9 @@ func launchPreparationReads() harnessPreparationReads {
 		readFile:           os.ReadFile,
 		gitSandbox:         resolveGitSandboxAccess,
 		sessionKeep:        core.PlanSessionKeepDir,
+		reviewGit: func(ctx context.Context) checkpoint.GitCommandRunner {
+			return checkpoint.SystemGit{Context: ctx}
+		},
 	}
 }
 
@@ -3709,20 +3728,29 @@ func prepareHarnessPrivateWith(
 	if err != nil {
 		return nil, err
 	}
-	checkCtx, stopChecking := context.WithDeadline(ctx, writableBudget.deadline)
-	existing, missing, err := existingDirectories(checkCtx, config.WritableDirectories, reads.stat)
-	if err == nil && !needsGitSandbox(config.Harness, config.ExecutionPolicy) {
+	checked := config.WritableDirectories
+	if !needsGitSandbox(config.Harness, config.ExecutionPolicy) {
 		// Later steps also read the additional directories. A missing one is no
 		// failure; one that does not answer stops the launch here. The
-		// git-sandbox step reads them itself.
-		_, _, err = existingDirectories(checkCtx, config.AdditionalDirectories, reads.stat)
+		// git-sandbox steps read them themselves.
+		checked = slices.Concat(checked, config.AdditionalDirectories)
 	}
-	stopChecking()
+	found, err := areDirectories(ctx, &writableBudget, checked, reads.stat)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, err
 		}
 		return nil, fmt.Errorf("%w. Make sure its file system responds, or remove it from the runtime's writable directories in Settings if it is listed there, then start the session again", err)
+	}
+	// An adapter can refuse a whole session over one additional directory that
+	// does not exist (#1939).
+	var existing, missing []string
+	for index, directory := range config.WritableDirectories {
+		if found[index] {
+			existing = append(existing, directory)
+		} else {
+			missing = append(missing, directory)
+		}
 	}
 	config.WritableDirectories = existing
 	if len(missing) != 0 {
@@ -3740,15 +3768,21 @@ func prepareHarnessPrivateWith(
 	// holds nothing and a reload leaves the running harness alone.
 	var gitSandbox *gitSandboxAccess
 	if needsGitSandbox(config.Harness, config.ExecutionPolicy) {
-		gitBudget, err := preparationStep(ctx, root, status, "git-sandbox", reads.workspaceTimeout)
-		if err != nil {
-			return nil, err
+		passes := gitSandboxPasses{
+			begin: func(step string) (preparationStepBudget, error) {
+				return preparationStep(ctx, root, status, step, reads.workspaceTimeout)
+			},
+			reading: func(string) {},
 		}
-		gitSandbox, err = boundedGitSandboxAccess(ctx, &gitBudget, config.Harness, harnessGitSandboxRoots(config), reads.gitSandbox)
+		gitSandbox, err = reads.gitSandbox(ctx, passes, config.Harness, harnessGitSandboxRoots(config))
 		if err != nil {
 			return nil, err
 		}
 		if len(gitSandbox.incomplete) != 0 {
+			gitBudget, err := passes.begin("git-sandbox-directories")
+			if err != nil {
+				return nil, err
+			}
 			if _, err := boundedBlockingPreparationStep(ctx, &gitBudget, func(stepCtx context.Context) (struct{}, error) {
 				if stepCtx.Err() != nil {
 					return struct{}{}, errors.New("preparation cancelled before creating the missing Git directories")
@@ -3790,31 +3824,31 @@ func prepareHarnessPrivateWith(
 		}
 	}
 
-	if status != nil && config.PreparesReview() {
-		budget, err := preparationStep(ctx, root, status, "review-gate", localPreparationStepTimeout)
+	if status != nil {
+		notices, err := prepareReviewGate(ctx, root, config, status, reads)
 		if err != nil {
 			return nil, err
 		}
-		launch := *config
-		if _, err := boundedBlockingPreparationStep(ctx, &budget, func(stepCtx context.Context) (struct{}, error) {
-			if stepCtx.Err() != nil {
-				return struct{}{}, errors.New("review gate preparation cancelled")
-			}
-			notices, err := prepareReviewGate(&launch)
+		if len(notices) != 0 {
+			budget, err := preparationStep(ctx, root, status, "review-gate-notices", reads.workspaceTimeout)
 			if err != nil {
-				return struct{}{}, err
+				return nil, err
 			}
-			return RelayWriteResult(relay, func(guard *DurableRelay) (struct{}, error) {
-
-				for _, message := range notices {
-					if _, err := guard.RecordObservation(core.RelayWarningOf(message)); err != nil {
-						return struct{}{}, err
-					}
+			if _, err := boundedBlockingPreparationStep(ctx, &budget, func(stepCtx context.Context) (struct{}, error) {
+				if stepCtx.Err() != nil {
+					return struct{}{}, stepCtx.Err()
 				}
-				return struct{}{}, nil
-			})
-		}); err != nil {
-			return nil, err
+				return RelayWriteResult(relay, func(guard *DurableRelay) (struct{}, error) {
+					for _, message := range notices {
+						if _, err := guard.RecordObservation(core.RelayWarningOf(message)); err != nil {
+							return struct{}{}, err
+						}
+					}
+					return struct{}{}, nil
+				})
+			}); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -3964,30 +3998,103 @@ func boundedWorkspaceRead[T any](
 	return value, stuckAt, err
 }
 
-// gitSandboxLookup is resolveGitSandboxAccess, or a test's stand-in for it.
-type gitSandboxLookup func(harness core.HarnessKind, roots gitSandboxRoots, reading func(path string)) *gitSandboxAccess
+// directoryRead is what reading one directory gave.
+type directoryRead[T any] struct {
+	value T
+	// stuckAt is the path that did not answer within the step's limit, or empty.
+	stuckAt string
+	err     error
+}
 
-// boundedGitSandboxAccess looks up a launch's Git directories within the
-// step's budget. Past it the launch fails: the session would still be given
-// the directory, so a profile written without its Git directories would leave
-// their hooks and configuration writable.
-func boundedGitSandboxAccess(
+// readDirectories runs read for every directory at the same time, each within
+// the whole of the step's budget, so a slow directory neither uses up the time
+// of another nor is mistaken for it. The results are in the order of
+// directories. A read that a stalled file system holds is left behind, as in
+// boundedWorkspaceRead, so read must not change anything its caller can see.
+func readDirectories[T any](
 	ctx context.Context,
 	budget *preparationStepBudget,
-	harness core.HarnessKind,
-	roots gitSandboxRoots,
-	lookup gitSandboxLookup,
-) (*gitSandboxAccess, error) {
-	access, stuckAt, err := boundedWorkspaceRead(ctx, budget, func(_ context.Context, reading func(string)) (*gitSandboxAccess, error) {
-		return lookup(harness, roots, reading), nil
-	})
-	switch {
-	case err == nil:
-		return access, nil
-	case stuckAt == "":
+	directories []string,
+	read func(ctx context.Context, directory string, reading func(path string)) (T, error),
+) []directoryRead[T] {
+	results := make([]directoryRead[T], len(directories))
+	var waiting sync.WaitGroup
+	for index, directory := range directories {
+		waiting.Go(func() {
+			result := &results[index]
+			result.value, result.stuckAt, result.err = boundedWorkspaceRead(ctx, budget, func(ctx context.Context, reading func(string)) (T, error) {
+				reading(directory)
+				return read(ctx, directory, reading)
+			})
+			if errors.Is(result.err, context.DeadlineExceeded) {
+				result.stuckAt = cmp.Or(result.stuckAt, directory)
+			}
+		})
+	}
+	waiting.Wait()
+	return results
+}
+
+// allAnswered is the values of reads, for a step that needs every directory.
+// stuckAt names each path that did not answer in time, in the order of reads.
+// Any other failure comes first, because waiting longer would not change it.
+func allAnswered[T any](reads []directoryRead[T]) (values []T, stuckAt string, err error) {
+	var stuck []string
+	var late error
+	for _, read := range reads {
+		switch {
+		case read.err == nil:
+			values = append(values, read.value)
+		case read.stuckAt == "":
+			return nil, "", read.err
+		default:
+			// A directory can be listed more than once.
+			if !slices.Contains(stuck, read.stuckAt) {
+				stuck = append(stuck, read.stuckAt)
+			}
+			late = cmp.Or(late, read.err)
+		}
+	}
+	if late != nil {
+		return nil, strings.Join(stuck, ", "), late
+	}
+	return values, "", nil
+}
+
+// gitSandboxPasses is how a lookup of Git directories reads the workspace. The
+// lookup takes several passes over the directories, because what a later pass
+// reads depends on what an earlier one found in all of them. Each pass is a
+// step with its own limit, so that a directory that was slow in one pass does
+// not shorten the next one for the others.
+type gitSandboxPasses struct {
+	begin func(step string) (preparationStepBudget, error)
+	// reading is told each path before it is read; a test stalls there.
+	reading func(path string)
+}
+
+// gitSandboxLookup is resolveGitSandboxAccess, or a test's stand-in for it.
+type gitSandboxLookup func(ctx context.Context, passes gitSandboxPasses, harness core.HarnessKind, roots gitSandboxRoots) (*gitSandboxAccess, error)
+
+// gitSandboxPass is one pass over directories. When one does not answer the
+// launch fails: the session would still be given the directory, so a profile
+// written without its Git directories would leave their hooks and configuration
+// writable.
+func gitSandboxPass[T any](ctx context.Context, passes gitSandboxPasses, step string, directories []string, read func(directory string) T) ([]T, error) {
+	budget, err := passes.begin(step)
+	if err != nil {
+		return nil, err
+	}
+	values, stuckAt, err := allAnswered(readDirectories(ctx, &budget, directories, func(_ context.Context, directory string, _ func(string)) (T, error) {
+		passes.reading(directory)
+		return read(directory), nil
+	}))
+	if stuckAt != "" {
+		return nil, fmt.Errorf("the directory %s, or the Git directory it uses, did not respond, so its Git hooks and configuration cannot be protected: %w. Make sure its file system responds, or use a workspace without that directory, then try again", stuckAt, err)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("look up the session's Git directories: %w", err)
 	}
-	return nil, fmt.Errorf("the directory %s, or the Git directory it uses, did not respond, so its Git hooks and configuration cannot be protected: %w. Make sure its file system responds, or use a workspace without that directory, then try again", stuckAt, err)
+	return values, nil
 }
 
 // sessionKeepLookup is core.PlanSessionKeepDir, or a test's stand-in for it.

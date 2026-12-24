@@ -45,7 +45,8 @@ func goroutineBlockedOnMutex(frame string) bool {
 	}
 	for _, goroutine := range strings.Split(string(buffer), "\n\n") {
 		header, _, _ := strings.Cut(goroutine, "\n")
-		if strings.Contains(header, "[sync.Mutex.Lock") && strings.Contains(goroutine, frame) {
+		locking := strings.Contains(header, "[sync.Mutex.Lock") || strings.Contains(header, "[sync.RWMutex.RLock")
+		if locking && strings.Contains(goroutine, frame) {
 			return true
 		}
 	}
