@@ -915,7 +915,7 @@ func TestPodmanVolumeWorkspaceIsPerSessionAndMountedForLocalAndSSHTargets(t *tes
 		t.Fatalf("%q", create.Args)
 	}
 
-	other, err := core.PodmanWorkspaceLocatorFor(&container, "118f9dd2-a3b4-7c8d-9000-123456789abc")
+	other, err := core.PodmanWorkspaceLocatorNamed(&container, mustResourceName(t, "118f9dd2-a3b4-7c8d-9000-123456789abc"))
 	if err != nil {
 		t.Fatal(err)
 	}

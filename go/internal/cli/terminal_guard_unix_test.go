@@ -954,7 +954,8 @@ func TestASignalEndsAnEntryWhoseWriteIsBlocked(t *testing.T) {
 }
 
 // A hangup turns raw mode off without waiting for the entry, so it can come
-// at any point of it. Raw mode must not outlast it, or come back.
+// at any point of it. Raw mode must not outlast it, or come back, and the
+// entry must not go on to an exit of its own.
 func TestAHangupAtAnyPointOfTheEntryLeavesRawModeOff(t *testing.T) {
 	terminal := newFakeTerminal(t, 80, 24, true)
 	cooked := terminal.state()
@@ -967,6 +968,12 @@ func TestAHangupAtAnyPointOfTheEntryLeavesRawModeOff(t *testing.T) {
 		if got := terminal.state(); got != cooked {
 			t.Fatalf("round %d: the hangup left the terminal in raw mode:\n got %s\nwant %s", round, got, cooked)
 		}
+		if guard.rawMu.TryLock() {
+			t.Fatalf("round %d: the hangup let the entry go on", round)
+		}
+		// The process would end here. In the test the entry goes on, so give
+		// it the lock.
+		guard.rawMu.Unlock()
 		if err := <-entered; err != nil && !errors.Is(err, errTerminalEntryInterrupted) {
 			t.Fatalf("round %d: the entry ended with %v", round, err)
 		}

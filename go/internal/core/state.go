@@ -5855,10 +5855,12 @@ func ShortID(id string) string {
 }
 
 type RecoveryCandidate struct {
-	SessionID        string           `json:"session_id"`
-	TargetTemplateID string           `json:"target_template_id"`
-	Locator          TargetLocator    `json:"locator"`
-	Ownership        *WorkerOwnership `json:"ownership"`
+	SessionID        string `json:"session_id"`
+	TargetTemplateID string `json:"target_template_id"`
+	// Locator's workspace storage is always the container layer for a Podman
+	// worker, because a scan does not read its mounts. Adoption does.
+	Locator   TargetLocator    `json:"locator"`
+	Ownership *WorkerOwnership `json:"ownership"`
 	// InstanceID is the instance that created the worker, from its label or
 	// tag, else from the ownership marker. Nil means an older build left no
 	// stamp.

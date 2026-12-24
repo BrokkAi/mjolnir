@@ -80,6 +80,10 @@ func spawnOwnedChild(command *exec.Cmd) (*childJob, error) {
 //
 // Once stdout or stderr passes maxBytes, the job is closed and the call fails.
 func CaptureUntilOwnerExits(ctx context.Context, command *exec.Cmd, maxBytes int) (ProcessOutput, error) {
+	// An ended ctx starts nothing, as in CaptureWithInput.
+	if err := ctx.Err(); err != nil {
+		return ProcessOutput{}, err
+	}
 	// A descendant can hold the output pipes for as long as it runs. Closing
 	// the job then ends it.
 	command.WaitDelay = ioDrainTimeout
