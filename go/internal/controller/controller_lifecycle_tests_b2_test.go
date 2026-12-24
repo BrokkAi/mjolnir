@@ -1011,6 +1011,10 @@ func TestFinalSyncFailureRetainsTheStoppedCheckout(t *testing.T) {
 	requireNoError(t, err)
 	launch, err := controller.currentWorkerLaunchConfig(core.LatchRelaySession, &backend)
 	requireNoError(t, err)
+	// An interrupted Suspend left its scoped worker running.
+	scope := core.SuspendCapture{Operation: "parked-origin-delta-suspend-interrupted", Checkout: checkout}
+	requireNoError(t, core.WorkerSuspendWrite(workerRoot, core.WorkerSuspendAccepted, scope))
+	launch.SuspendCapture = &scope
 	launch.RunMode = core.WorkerRunModeCheckpointOnly
 	requireNoError(t, launch.Write(filepath.Join(workerRoot, "launch.json")))
 	proxy := LatchRelayProxyCommand(filepath.Join(data, "relay"))
