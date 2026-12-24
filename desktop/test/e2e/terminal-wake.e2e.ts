@@ -13,7 +13,7 @@ import { appRoot, cleanupFor, launchApp, tempDir, waitFor } from './harness.ts';
 
 const require = createRequire(import.meta.url);
 const fixtures = require(join(appRoot, '..', 'tests', 'e2e', 'web', 'fixtures.js')) as {
-  snapshot: (options: { sessions?: unknown[]; meta?: Record<string, unknown> }) => unknown;
+  snapshot: (options: { sessions?: unknown[]; meta?: Record<string, unknown>; sequence?: number }) => { cursor: unknown };
   liveSession: (id: string, overrides?: Record<string, unknown>) => unknown;
   transcript: (options?: Record<string, unknown>) => unknown;
 };
@@ -92,6 +92,14 @@ class FakeDaemon {
     this.sse.clear();
     this.server.closeAllConnections();
     await new Promise<void>(resolve => this.server.close(() => resolve()));
+  }
+
+  publishSession(sequence: number, overrides: Json) {
+    this.snapshot = fixtures.snapshot({
+      sessions: [fixtures.liveSession('s1', overrides)], meta: { language: 'en' }, sequence,
+    });
+    const frame = { kind: 'snapshot', cursor: this.snapshot.cursor, snapshot: this.snapshot };
+    for (const stream of this.sse) stream.write(`event: runtime\ndata: ${JSON.stringify(frame)}\n\n`);
   }
 
   writeOutput(text: string): void {
@@ -260,6 +268,18 @@ async function openTerminalForScenario(t: TestContext, options: FakeDaemonOption
   await waitFor(() => daemon.attaches.length >= 1);
   return { daemon, running, frame };
 }
+
+test('losing open during suspension preserves the frame until the session stops', async t => {
+  const { daemon, running, frame } = await openTerminalForScenario(t);
+  await waitFor(() => resizeInputs(daemon.accepted).length > 0);
+  daemon.publishSession(2, { title: 'Moving session', transitioning: true, capabilities: { open: false } });
+  await running.page.getByText('Moving session').first().waitFor();
+  daemon.publishSession(3, { title: 'Suspending session', lifecycle: 'suspending', capabilities: { open: false } });
+  await running.page.getByText('Suspending session').first().waitFor();
+  assert.equal(frame.isDetached(), false);
+  daemon.publishSession(4, { lifecycle: 'suspended', state: 'stopped', capabilities: { open: false } });
+  await waitFor(() => frame.isDetached());
+});
 
 test('wake reattaches a live shell by terminal id and output offset, and recovers from a cut stream', async t => {
   const { daemon, running, frame } = await openTerminalForScenario(t);

@@ -40,7 +40,7 @@ export function TerminalDrawer({ sessionId }: { sessionId: string | null }) {
   const frames = useRef(new Map<string, HTMLIFrameElement>());
   const { set, openTerminal, endTerminal } = useDesktop.getState();
   const session = useSessionStore(state => (sessionId ? selectSessionRow(state, sessionId) : undefined));
-  const live = useSessionStore(state => {
+  const canStart = useSessionStore(state => {
     const row = sessionId ? state.sessionsById[sessionId] : undefined;
     return row?.lifecycle === 'live' && row.capabilities.open === true;
   });
@@ -48,7 +48,7 @@ export function TerminalDrawer({ sessionId }: { sessionId: string | null }) {
     terminals
       .filter(id => {
         const row = state.sessionsById[id];
-        return !(row?.lifecycle === 'live' && row.capabilities.open === true);
+        return !row || row.lifecycle === 'suspended' || row.lifecycle === 'failed';
       })
       .join('\n'),
   );
@@ -59,8 +59,8 @@ export function TerminalDrawer({ sessionId }: { sessionId: string | null }) {
 
   // Opening the drawer on a running session starts its shell.
   useEffect(() => {
-    if (visible && sessionId && live) openTerminal(sessionId);
-  }, [visible, sessionId, live, openTerminal]);
+    if (visible && sessionId && canStart) openTerminal(sessionId);
+  }, [visible, sessionId, canStart, openTerminal]);
 
   // A session that stopped or was destroyed took its worker, and so its
   // shell, with it; the frame has nothing left to end.
@@ -180,7 +180,7 @@ export function TerminalDrawer({ sessionId }: { sessionId: string | null }) {
           <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center text-muted">
             {!sessionId ? (
               <p>{t('Select a session to open a shell in its working directory.')}</p>
-            ) : live ? (
+            ) : canStart ? (
               <p>{t('Starting a shell…')}</p>
             ) : (
               <p>
