@@ -569,8 +569,7 @@ func ensureContainerParentAvailable(conn Queryer, member string) error {
 
 // EnsureContainerParentAvailable refuses while the session's environment is
 // being replaced, for a caller about to use its running container.
-func EnsureContainerParentAvailable(sessionID string) (err error) {
-	defer markLocalFailure(&err)
+func EnsureContainerParentAvailable(sessionID string) error {
 	reader, err := openReader(DatabasePath())
 	if err != nil {
 		return err
@@ -624,7 +623,8 @@ func BoundEnvironmentMemberIDs(member string) ([]string, error) {
 	return ids, nil
 }
 
-func environmentPeers(conn Queryer, member string) ([]environmentPeer, error) {
+func environmentPeers(conn Queryer, member string) (_ []environmentPeer, err error) {
+	defer markLocalFailure(&err)
 	return valuesQueryMap(conn, `SELECT s.session_id, s.state, t.session_id IS NOT NULL,
                 json_extract(c.record_json, '$.kind'), r.phase, w.session_id IS NOT NULL
          FROM environment_bindings b

@@ -319,6 +319,8 @@ type mailboxRecipients interface {
 type mailboxWakeBackoff struct {
 	next     time.Time
 	failures uint32
+	// unreadable: the last wake could not read this daemon's store.
+	unreadable bool
 }
 
 type mailboxWakeRunner struct {
@@ -380,8 +382,14 @@ func (w *mailboxWakeRunner) schedule(sessionID string, state mailboxRecipients) 
 			b := w.backoff[sessionID]
 			b.failures++
 			b.next = w.now().Add(core.BackoffDelay(workerSweep, parentRetryCeiling, b.failures))
+			// The wake itself reports every other failure.
+			level, unreadable := slog.LevelDebug, store.IsLocalFailure(err)
+			if unreadable && !b.unreadable {
+				level = slog.LevelWarn
+			}
+			b.unreadable = unreadable
 			w.backoff[sessionID] = b
-			slog.Debug("mailbox recipient wake failed; retrying", "session_id", sessionID, "next_retry_at", b.next, "error", err)
+			slog.Log(w.ctx, level, "mailbox recipient wake failed; retrying", "session_id", sessionID, "next_retry_at", b.next, "error", err)
 		}
 		w.mu.Unlock()
 		notify = done

@@ -99,36 +99,43 @@ func TestAnUnreadableStoreDoesNotRefuseStartupSteps(t *testing.T) {
 	handle, err := channels.Control.WaitForSession(t.Context(), id, 10*time.Second)
 	liveMust(t, err)
 
-	gate := state.startupDeliveryGate(id)
-	// tryUnreadable queues a step for an actor that has no connection and
-	// cannot read what it reads before it connects, until done. The actor still
-	// says that the session is ready, but only until its own next attempt to
-	// connect, so more tries than that need a new connection to lose. The
-	// queue tries only while this leaves it the delivery gate.
-	tryUnreadable := func(t *testing.T, commandID string, step store.StartupStep, done func() bool) (repair func()) {
+	// tryUnreadable has a daemon deliver a saved step while the actor has no
+	// connection and cannot read what it reads before it connects, until done.
+	// The actor still says that the session is ready, but only until its own
+	// next attempts to connect fail. A step that is not done by then waits for
+	// the session, so it gets another daemon and a new connection to lose. done
+	// gets how often this daemon's delivery failed.
+	tryUnreadable := func(t *testing.T, commandID string, step store.StartupStep, done func(failures int) bool) (repair func()) {
 		t.Helper()
-		gate.Lock()
-		startupStoreQueue(t, state, id, commandID, step)
-		for deadline := time.Now().Add(60 * time.Second); ; gate.Lock() {
+		encoded, err := core.SerdeJSON(step)
+		liveMust(t, err)
+		_, err = store.EnqueueStartupDeliveries([]store.StartupDelivery{{SessionID: id, CommandID: commandID, StepJSON: string(encoded), GroupID: &commandID}})
+		liveMust(t, err)
+		failures := func() int {
+			text := logs.String()
+			prefix := "session_id=" + id + " command_id=" + commandID
+			return strings.Count(text, prefix+" error=") + strings.Count(text, prefix+" attempt=")
+		}
+		for deadline := time.Now().Add(60 * time.Second); time.Now().Before(deadline); {
+			startupTestCancelAndJoin(t, state)
 			if repair != nil {
 				repair()
 			}
 			liveMust(t, handle.SyncNow(t.Context()))
 			repair = startupUnreadable(t, "worker_restart_intents")
-			err := handle.SyncNow(t.Context())
-			gate.Unlock()
-			if err == nil || !strings.Contains(errorChainText(err), "worker_restart_intents") {
+			if err := handle.SyncNow(t.Context()); err == nil || !strings.Contains(errorChainText(err), "worker_restart_intents") {
 				t.Fatalf("sync = %v, want the failed store read", err)
 			}
+			before := failures()
+			liveMust(t, state.restoreStartupDeliveries(t.Context(), startupCancellation(t)))
 			for tried := time.Now().Add(time.Second); time.Now().Before(tried); time.Sleep(5 * time.Millisecond) {
-				if done() {
+				if done(failures() - before) {
 					return repair
 				}
 			}
-			if time.Now().After(deadline) {
-				t.Fatalf("%s was not tried often enough", commandID)
-			}
 		}
+		t.Fatalf("%s was not tried often enough", commandID)
+		return nil
 	}
 	workerHas := func(commandID string) bool {
 		t.Helper()
@@ -140,7 +147,7 @@ func TestAnUnreadableStoreDoesNotRefuseStartupSteps(t *testing.T) {
 	}
 
 	t.Run("optional setting", func(t *testing.T) {
-		repair := tryUnreadable(t, "optional-setting", store.StartupStepConfigure{Key: "fast-mode", Value: "on", Optional: true}, func() bool {
+		repair := tryUnreadable(t, "optional-setting", store.StartupStepConfigure{Key: "fast-mode", Value: "on", Optional: true}, func(int) bool {
 			return startupStorePhase(t, "optional-setting") == "done"
 		})
 		defer repair()
@@ -151,16 +158,14 @@ func TestAnUnreadableStoreDoesNotRefuseStartupSteps(t *testing.T) {
 	for _, step := range []struct {
 		name, commandID string
 		step            store.StartupStep
-		tries           int
+		failures        int
 	}{
-		{"prompt", "grouped-prompt", store.StartupStepApiPrompt{Text: "grouped prompt"}, 2 * int(startupStepAttempts)},
+		{"prompt", "grouped-prompt", store.StartupStepApiPrompt{Text: "grouped prompt"}, int(startupStepAttempts) + 1},
 		{"required setting", "required-setting", store.StartupStepConfigure{Key: "model", Value: "model-b"}, 1},
 	} {
 		t.Run(step.name, func(t *testing.T) {
-			repair := tryUnreadable(t, step.commandID, step.step, func() bool {
-				tries := startupLogLines(logs, "WARN", "startup delivery paused; retrying\" session_id="+id+" command_id="+step.commandID+" ") +
-					startupLogLines(logs, "DEBUG", "command_id="+step.commandID+" ")
-				return tries >= step.tries || startupStorePhase(t, step.commandID) == "failed"
+			repair := tryUnreadable(t, step.commandID, step.step, func(failures int) bool {
+				return failures >= step.failures || startupStorePhase(t, step.commandID) == "failed"
 			})
 			if phase := startupStorePhase(t, step.commandID); phase != "delivering" {
 				t.Fatalf("phase = %q, want the step still in delivery", phase)
@@ -196,6 +201,13 @@ func TestAnUnreadableStoreKeepsAPromptForAParkedSession(t *testing.T) {
 	})
 	configureTopLevel(t, core.HarnessKindCodex)
 	record := saveTopLevel(t, "session-1", core.SessionStateParked)
+	// A wake writes to its worker root before it takes the session.
+	project := t.TempDir()
+	record.ProjectDirectory = &project
+	record.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(t.TempDir(), record.ID)}
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
 	state, manager, _ := storeRuntimeWithManager(t, "session-1")
 	state.startupRetryBackoff = time.Millisecond
 	deliver := func(t *testing.T, commandID string) {
@@ -220,41 +232,61 @@ func TestAnUnreadableStoreKeepsAPromptForAParkedSession(t *testing.T) {
 		return len(notices)
 	}
 
-	t.Run("unreadable", func(t *testing.T) {
-		repair := startupUnreadable(t, "worker_restart_intents")
-		request := queuedPromptAction("kept")
-		if err := state.TerminalQueueStartupPrompt(t.Context(), record.ID, request, startupCancellation(t)); err != nil {
-			t.Fatal(err)
-		}
-		startupTestWaitUntil(t, 10*time.Second, "the wake to be tried past the step's attempts", func() bool {
-			return startupLogLines(logs, "DEBUG", "command_id="+request.CommandID+" ") > int(startupStepAttempts)
+	// The wake reads the first table before it starts anything, and the second
+	// while it takes the session.
+	for _, table := range []string{"worker_restart_intents", "session_restart_intents"} {
+		t.Run("unreadable "+table, func(t *testing.T) {
+			if err := store.SaveLifecycleSession(&record); err != nil {
+				t.Fatal(err)
+			}
+			if err := state.ReloadController(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			repair := startupUnreadable(t, table)
+			request := queuedPromptAction("kept-" + table)
+			if err := state.TerminalQueueStartupPrompt(t.Context(), record.ID, request, startupCancellation(t)); err != nil {
+				t.Fatal(err)
+			}
+			startupTestWaitUntil(t, 10*time.Second, "the wake to be tried past the step's attempts", func() bool {
+				return startupLogLines(logs, "DEBUG", "command_id="+request.CommandID+" ") > int(startupStepAttempts)
+			})
+			if phase := startupStorePhase(t, request.CommandID); phase != "pending" {
+				t.Errorf("phase = %q, want pending", phase)
+			}
+			if draft := sessionDraftInput(t, state); draft != "" {
+				t.Errorf("the prompt was returned to the draft: %q", draft)
+			}
+			if count := conversationNotices(t); count != 0 {
+				t.Errorf("the conversation has %d notices about the failed reads", count)
+			}
+			if startupLogLines(logs, "ERROR", "lifecycle operation failed") != 0 || startupLogLines(logs, "WARN", "session wake") != 0 {
+				t.Error("a wake that the queue tries again was reported by the wake as well")
+			}
+			// Another daemon finds the session started, so the prompt can go on.
+			startupTestCancelAndJoin(t, state)
+			startupTestWaitUntil(t, 10*time.Second, "the last wake to end", func() bool {
+				return withOwner(state, func(owner *runtimeStateOwner) bool {
+					active := owner.lifecycle[record.ID]
+					return active == nil || !active.isRunning()
+				})
+			})
+			running := record
+			running.State = core.SessionStateRunning
+			if err := store.SaveLifecycleSession(&running); err != nil {
+				t.Fatal(err)
+			}
+			repair()
+			startupTestPublish(t, manager, record.ID, readyStartupView())
+			if err := state.ReloadController(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := state.restoreStartupDeliveries(t.Context(), startupCancellation(t)); err != nil {
+				t.Fatal(err)
+			}
+			deliver(t, request.CommandID)
+			startupTestWaitUntil(t, 5*time.Second, "the queue to finish", func() bool { return len(startupTestDeliveries(t)) == 0 })
 		})
-		if phase := startupStorePhase(t, request.CommandID); phase != "pending" {
-			t.Errorf("phase = %q, want pending", phase)
-		}
-		if draft := sessionDraftInput(t, state); draft != "" {
-			t.Errorf("the prompt was returned to the draft: %q", draft)
-		}
-		if count := conversationNotices(t); count != 0 {
-			t.Errorf("the conversation has %d notices about the failed reads", count)
-		}
-		if startupLogLines(logs, "ERROR", "lifecycle operation failed") != 0 {
-			t.Error("a wake that will be tried again was logged as an error")
-		}
-		// Something else starts the session, so the prompt can go on.
-		running := record
-		running.State = core.SessionStateRunning
-		if err := store.SaveLifecycleSession(&running); err != nil {
-			t.Fatal(err)
-		}
-		repair()
-		startupTestPublish(t, manager, record.ID, readyStartupView())
-		if err := state.ReloadController(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-		deliver(t, request.CommandID)
-		startupTestWaitUntil(t, 5*time.Second, "the queue to finish", func() bool { return len(startupTestDeliveries(t)) == 0 })
-	})
+	}
 	t.Run("failed wake", func(t *testing.T) {
 		if err := store.SaveLifecycleSession(&record); err != nil {
 			t.Fatal(err)

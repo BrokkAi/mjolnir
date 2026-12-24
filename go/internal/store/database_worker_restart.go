@@ -119,6 +119,7 @@ func beginWorkerRestartFor(ctx context.Context, sessionID string, intent *Worker
 		defer tx.Rollback()
 		record, err := loadSessionWith(tx, sessionID, configuredSessionsRoot())
 		if err != nil {
+			markLocalFailure(&err)
 			return struct{}{}, err
 		}
 		if record == nil || record.Target == nil || !workerLifecycleSameTarget(record.Target, intent.Target) {
