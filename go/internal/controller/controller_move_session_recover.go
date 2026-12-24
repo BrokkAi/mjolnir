@@ -60,10 +60,13 @@ type moveSourceStopProbe struct {
 	checkpointOnly bool
 }
 
-func (c *Controller) RecoverMoveManagedControlled(ctx context.Context, admission *core.SessionAdmission, operation core.MoveOperation, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl) (core.MoveOutcome, error) {
+func (c *Controller) RecoverMoveManagedControlled(ctx context.Context, admission *core.SessionAdmission, operation core.MoveOperation, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, worker LifecycleWorker) (core.MoveOutcome, error) {
 	id := operation.Selection.SessionID
 	return store.RunAdmitted(ctx, admission, id, func(ctx context.Context) (core.MoveOutcome, error) {
-		err := c.recoverMoveManagedBody(ctx, admission, &operation, executor, manager)
+		err := c.recoverMoveManagedBody(ctx, admission, &operation, executor, manager, worker)
+		if worker.Request != nil && errors.Is(err, worker.Request) {
+			return core.MoveOutcome{}, worker.Request
+		}
 		return c.finishMoveResultWithSubagentRecovery(
 			ctx,
 			admission,
@@ -88,7 +91,7 @@ func canResumeReconciledCapture(operation *core.MoveOperation, state core.Sessio
 
 // The inner `async` block of `recover_move_managed_controlled`, whose result
 // the caller hands to `finish_move_result_with_subagent_recovery`.
-func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core.SessionAdmission, operation *core.MoveOperation, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl) error {
+func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core.SessionAdmission, operation *core.MoveOperation, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, worker LifecycleWorker) error {
 	id := operation.Selection.SessionID
 	shared := c.State.Sessions.GetShared(id)
 	if shared == nil {
@@ -109,12 +112,10 @@ func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core
 			if operation.CancellationRequested {
 				return core.OperationCancelled("Move cancelled")
 			}
-			return c.ExecuteMove(ctx, admission, operation, nil, executor, manager, MoveSourceRelay{})
+			return c.ExecuteMove(ctx, admission, operation, nil, executor, manager, MoveSourceRelay{}, worker)
 		}
-		if operation.Phase == core.MovePhaseDestinationStarting &&
-			inPlaceSession.State == core.SessionStateRunning &&
-			!operation.InPlaceState.IsFenced() {
-			return c.finishParkedInPlaceMove(ctx, admission, operation, executor)
+		if operation.StartsParkedSession(inPlaceSession.State) {
+			return c.finishParkedInPlaceMove(ctx, admission, operation, executor, worker)
 		}
 		if !(!operation.InPlaceState.IsFenced() &&
 			(operation.CancellationRequested || operation.Phase == core.MovePhaseCancelled)) {
@@ -209,7 +210,7 @@ func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core
 		// `execute_move` owns the relay from here.
 		held := relay
 		relay = MoveSourceRelay{}
-		return c.ExecuteMove(ctx, admission, operation, nil, executor, manager, held)
+		return c.ExecuteMove(ctx, admission, operation, nil, executor, manager, held, worker)
 	}
 	if recovery.Entry != nil && *recovery.Entry == core.RecoveryEntryDestinationOwned {
 		if !core.DestinationQueueMayContinue(operation) {
@@ -240,7 +241,7 @@ func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core
 				}
 				return core.OperationCancelled("Move was cancelled; source retained")
 			}
-			return c.ExecuteMove(ctx, admission, operation, nil, executor, manager, MoveSourceRelay{})
+			return c.ExecuteMove(ctx, admission, operation, nil, executor, manager, MoveSourceRelay{}, worker)
 		}
 	}
 	if session.State == core.SessionStateClosing || session.State == core.SessionStateDestroying {
@@ -338,7 +339,7 @@ func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core
 			}
 			return errors.New("Move source stop recovered; no destination work was started")
 		}
-		return c.ExecuteMove(ctx, admission, operation, nil, executor, manager, MoveSourceRelay{})
+		return c.ExecuteMove(ctx, admission, operation, nil, executor, manager, MoveSourceRelay{}, worker)
 	case core.RecoveryContinuationCancelBeforeInterruption:
 		if !c.State.Sessions.ContainsKey(id) {
 			return errors.New("move source is missing")
@@ -433,7 +434,7 @@ func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core
 					"reference", operation.OperationID,
 					"phase", operation.Phase,
 				)
-				return c.ExecuteMove(ctx, admission, operation, nil, executor, manager, MoveSourceRelay{})
+				return c.ExecuteMove(ctx, admission, operation, nil, executor, manager, MoveSourceRelay{}, worker)
 			}
 		}
 		if destinationTeardownConfirmed {
@@ -481,7 +482,7 @@ func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core
 				return err
 			}
 			if retained {
-				return c.ExecuteMove(ctx, admission, operation, nil, executor, manager, MoveSourceRelay{})
+				return c.ExecuteMove(ctx, admission, operation, nil, executor, manager, MoveSourceRelay{}, worker)
 			}
 		}
 		if operation.Error != nil {
@@ -945,7 +946,7 @@ func (c *Controller) prepareInPlaceHandoff(ctx context.Context, id string, previ
 	return handoff, nil
 }
 
-func (c *Controller) finishParkedInPlaceMove(ctx context.Context, admission *core.SessionAdmission, operation *core.MoveOperation, executor core.CommandExecutor) error {
+func (c *Controller) finishParkedInPlaceMove(ctx context.Context, admission *core.SessionAdmission, operation *core.MoveOperation, executor core.CommandExecutor, worker LifecycleWorker) error {
 	id := operation.Selection.SessionID
 	returned, err := c.settlePendingParkedMoveBoot(ctx, admission, id, operation.OperationID, executor)
 	if returned {
@@ -953,7 +954,7 @@ func (c *Controller) finishParkedInPlaceMove(ctx context.Context, admission *cor
 		// that finds it later would run as well.
 		slog.Warn("the worker of a parked Move did not start under an earlier daemon; running the Move again",
 			"session_id", id, "operation_id", operation.OperationID, "error", err.Error())
-		return c.executeParkedInPlaceMove(ctx, admission, operation, executor)
+		return c.executeParkedInPlaceMove(ctx, admission, operation, executor, worker)
 	}
 	if err != nil {
 		return err

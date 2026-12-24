@@ -36,6 +36,7 @@ import (
 	"io/fs"
 	"iter"
 	"log/slog"
+	"maps"
 	"math"
 	"net/netip"
 	"os"
@@ -3197,8 +3198,15 @@ func configUpdateToLocked[T any](path string, edit func(*Config) (T, error)) (Co
 	if err != nil {
 		return Config{}, zero, err
 	}
+	// An edit may change these maps in place.
+	previous := config
+	previous.Machines = maps.Clone(config.Machines)
+	previous.Targets = maps.Clone(config.Targets)
 	value, err := edit(&config)
 	if err != nil {
+		return Config{}, zero, err
+	}
+	if err := config.ValidateEditFrom(previous); err != nil {
 		return Config{}, zero, err
 	}
 	stripProjectCredentials(config.Bundles)
@@ -3234,6 +3242,10 @@ func ConfigSaveReviewTo(path string, review ReviewConfig) (Config, error) {
 // marker this config loaded with *and* a fresh look at the file, since a
 // newer build may have written it since. Overwriting would silently drop
 // settings this build cannot represent.
+//
+// It writes a whole configuration, such as the one a migration carries over,
+// so there is nothing to compare it with and ValidateEditFrom does not run. A
+// change to a configuration in use goes through ConfigUpdate.
 func (c Config) SaveTo(path string) error {
 	lock, err := configLockAcquire(path)
 	if err != nil {

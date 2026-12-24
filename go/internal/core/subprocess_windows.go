@@ -6,6 +6,7 @@
 package core
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -64,6 +65,15 @@ func spawnOwnedChild(command *exec.Cmd) (*childJob, error) {
 		return nil, err
 	}
 	return job, nil
+}
+
+// CaptureUntilOwnerExits is Capture for a command that must not outlive this
+// process, however this process ends. The job that spawnOwnedChild gives every
+// command does that here: Windows closes it when this process ends. A process
+// that is killed after it created the command and before it assigned the job
+// leaves the command behind, suspended, with none of its code run (#2349).
+func CaptureUntilOwnerExits(ctx context.Context, command *exec.Cmd) (ProcessOutput, error) {
+	return Capture(ctx, command)
 }
 
 // killAndReap kills a started command and waits for it.

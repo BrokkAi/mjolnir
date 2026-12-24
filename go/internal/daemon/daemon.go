@@ -335,7 +335,7 @@ type RuntimeState struct {
 	// Automatic recovery attempts for fenced in-place Moves, keyed by
 	// session. See `maybe_recover_fenced_in_place_move`.
 	fencedMoveRecovery async.Mutex[map[string]fencedMoveRecoveryState]
-	sourceStopRecovery async.Mutex[map[string]sourceStopRecoveryState]
+	moveRetries        async.Mutex[map[string]moveRetryState]
 	loginTerminals     async.Mutex[map[string]loginInput]
 	// sessionTerminals is the input connections of the session terminals
 	// viewers are attached to (daemon_session_terminal.go).
@@ -768,6 +768,8 @@ type activeLifecycle struct {
 	moveGuard         *sessionruntime.MoveMutationGuard
 	result            lifecycleWatch
 	acceptance        lifecycleAcceptance
+	// wakeAccepted confirms an Unpark once its start is durable (acceptWake).
+	wakeAccepted *async.WatchSender[*async.Result[struct{}]]
 }
 
 //sumtype:decl

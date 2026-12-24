@@ -1,0 +1,28 @@
+# A person's own patch of DSH's sdk profile. The golden dsh-session-home-patch
+# holds what Mjolnir's home patch keeps of it, and
+# tests/e2e/dsh_native_subagent_patch.py runs both with the pinned DSH.
+- id: llm-retry
+  config: &retry
+    maxAttempts: 3
+- id: agent-instructions # replaced below, as DSH does
+  disabled: true
+  config:
+    maxBytes: 1024
+    projectRootMarkers: [never]
+- insert:
+    - id: agent-instructions-note
+      name: '@deepseek-ai/dsh-agent-instructions'
+      disabled: true
+      config: {maxBytes: 1}
+- id: agent-instructions
+  config:
+    maxBytes: 2048 # Mjolnir's own budget wins
+    maxSourceBytes: 16
+    # Names keep their text however they are written.
+    projectRootMarkers:
+      - .hg
+      - "yes: no" # quoted
+      - &name Größe 📦
+    instructionFileCandidates: &candidates [AGENTS.md, *name]
+    localInstructionFileCandidates: *candidates
+    retry: *retry

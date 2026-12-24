@@ -463,7 +463,11 @@ func TestSettingsSaveRefusalsAreInTheBrowsersLanguage(t *testing.T) {
 	if err := os.MkdirAll(home, 0o777); err != nil {
 		t.Fatal(err)
 	}
-	writeConfig(t, path, fmt.Sprintf("version = %d\n\n[profiles.codex]\nkind = \"codex\"\nhome = %s\n",
+	// The machine "old" holds a prefix no session can use, which does not stand
+	// in the way of the other settings.
+	writeConfig(t, path, fmt.Sprintf("version = %d\n\n[profiles.codex]\nkind = \"codex\"\nhome = %s\n\n"+
+		"[machines.old]\nkind = \"ssh\"\nhost = \"old.test\"\nworkspace_prefix = \"./\"\n\n"+
+		"[machines.box]\nkind = \"ssh\"\nhost = \"box.test\"\nworkspace_prefix = \"~/work\"\n",
 		core.ConfigVersion, strconv.Quote(home)))
 	session := store.TestSession("session-1", "project")
 	session.State = core.SessionStateRunning
@@ -492,6 +496,15 @@ func TestSettingsSaveRefusalsAreInTheBrowsersLanguage(t *testing.T) {
 			"La configuration modifierait le profil d'agent \"codex\", qu'une session active utilise encore. " +
 				"Arrêtez d'abord ces sessions, ou enregistrez les nouveaux paramètres sous un nouveau nom. " +
 				"Sessions qui l'utilisent : \"Agent title\"."},
+		// A workspace directory that no session could use (#2303).
+		{func(draft *any) {
+			machines := valueMember(*draft, "machines").(jsonvalue.Object)
+			box := valueMember(machines, "box").(jsonvalue.Object)
+			box.Set("workspace_prefix", "~/.")
+			machines.Set("box", box)
+			setValueMember(draft, "machines", machines)
+		}, "machine \"box\" : workspace_prefix \"~/.\" doit nommer un répertoire sous le répertoire personnel du compte, " +
+			"comme ~/workspaces, ou un chemin absolu sous la racine, comme /srv/workspaces, sans .."},
 	} {
 		draft := cloneValue(valueMember(opened, "draft"))
 		tc.change(&draft)
@@ -511,6 +524,20 @@ func TestSettingsSaveRefusalsAreInTheBrowsersLanguage(t *testing.T) {
 		if readText(t, path) != before {
 			t.Fatal("a refused save wrote the file")
 		}
+	}
+
+	draft := cloneValue(valueMember(opened, "draft"))
+	setValueMember(&draft, "spinner", "wave")
+	save := mustMarshal(t, jsonvalue.Object{{Key: "original", Value: valueMember(opened, "original")}, {Key: "draft", Value: draft}})
+	if status, body := settingsRequest(app, cookie, "/api/v1/settings/save", &save); status != http.StatusOK {
+		t.Fatalf("%d %s", status, body)
+	}
+	saved, err := core.ConfigLoadFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if old, ok := saved.Machines["old"].(core.MachineSsh); saved.Spinner != core.SpinnerStyleWave || !ok || old.WorkspacePrefix != "./" {
+		t.Fatalf("saved %v %+v", saved.Spinner, saved.Machines)
 	}
 }
 

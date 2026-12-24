@@ -7386,6 +7386,11 @@
         "internal/core/config_harness.go"
       ]
     },
+    "DSH profile patch %s must hold one YAML list of plugin entries; fix the profile configuration, or delete the file if it changes nothing": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
     "Daemon": {
       "in": [
         "internal/client/settings_schema.go"
@@ -19068,6 +19073,11 @@
         "internal/tui/stopped_subagents.go"
       ]
     },
+    "This target cannot attach directories. The session starts without these: %s": {
+      "in": [
+        "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
     "This target kind cannot share a build cache.": {
       "in": [
         "internal/tui/setup_results.go"
@@ -23131,6 +23141,16 @@
       ]
     },
     "machine %s is this machine, which is always called %s": {
+      "in": [
+        "internal/core/config_machines.go"
+      ]
+    },
+    "machine %s: workspace_prefix %s must name a directory below the login's home, such as ~/workspaces, or an absolute path below the root, such as /srv/workspaces, without ..": {
+      "in": [
+        "internal/core/config_machines.go"
+      ]
+    },
+    "machine %s: workspace_prefix %s must name a directory below the login's home, such as ~/workspaces, or below the root of a drive, such as C:\\workspaces, without ..": {
       "in": [
         "internal/core/config_machines.go"
       ]

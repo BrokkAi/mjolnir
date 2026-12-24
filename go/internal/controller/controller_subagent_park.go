@@ -854,12 +854,22 @@ func (p *PreparedWorker) Close() {
 
 // PrepareWake starts the parked target and stages a private worker.
 func (c *Controller) PrepareWake(ctx context.Context, sessionID string, executor core.CommandExecutor) *PreparedWorker {
+	return c.prepareRetainedWorker(ctx, sessionID, executor, true)
+}
+
+func (c *Controller) PrepareResumeWorker(ctx context.Context, sessionID string, executor core.CommandExecutor) *PreparedWorker {
+	return c.prepareRetainedWorker(ctx, sessionID, executor, false)
+}
+
+func (c *Controller) prepareRetainedWorker(ctx context.Context, sessionID string, executor core.CommandExecutor, wake bool) *PreparedWorker {
 	backend, _, err := c.workerPlacement(ctx, sessionID)
 	if err != nil {
 		return &PreparedWorker{Err: err}
 	}
-	if err := c.startParkedTarget(sessionID, &backend, executor); err != nil {
-		return &PreparedWorker{Err: err}
+	if wake {
+		if err := c.startParkedTarget(sessionID, &backend, executor); err != nil {
+			return &PreparedWorker{Err: err}
+		}
 	}
 	windows, ok := targets.WindowsTargetOf(&backend)
 	sshWindows := ok && !windows.Local()
@@ -873,10 +883,17 @@ func (c *Controller) PrepareWake(ctx context.Context, sessionID string, executor
 		return &PreparedWorker{Err: err}
 	}
 	refresh := plan.(sessiontypes.WorkerBinaryRefreshDeferred)
-	candidate, err := workerstaging.PrepareRecoveryWorkerBinary(executor, &refresh.Refresh)
+	prepare := workerstaging.PrepareRecoveryWorkerBinary
+	if !wake {
+		prepare = workerstaging.PrepareResumeWorkerBinary
+	}
+	candidate, err := prepare(executor, &refresh.Refresh)
 	if err != nil {
 		if candidate != nil {
 			candidate.Close()
+		}
+		if !wake {
+			return &PreparedWorker{Err: err}
 		}
 		return &PreparedWorker{Err: fmt.Errorf("prepare parked worker: %w", err)}
 	}
@@ -984,11 +1001,12 @@ func recordParkedTargetMissing(session *core.SessionRecord, missing error) error
 }
 
 // UnparkSession starts the worker of any parked session. moveDestination is
-// the session as an in-place Move changes it.
+// the session as an in-place Move changes it. onLaunched, unless nil, is called
+// once the start is durable: from then on the next daemon finishes it.
 func (c *Controller) UnparkSession(ctx context.Context, admission *core.SessionAdmission, sessionID string, moveDestination *struct {
 	V0 *core.SessionRecord
 	V1 core.ParkedMoveLaunch
-}, executor core.CommandExecutor, preparedWake *PreparedWorker) error {
+}, onLaunched func(), executor core.CommandExecutor, preparedWake *PreparedWorker) error {
 	if session := c.State.Sessions.GetShared(sessionID); session != nil && session.State == core.SessionStateParked && preparedWake == nil {
 		return errors.New("parked worker was not prepared")
 	}
@@ -1049,11 +1067,8 @@ func (c *Controller) UnparkSession(ctx context.Context, admission *core.SessionA
 		if _, live := decision.(core.UnparkDecisionRefuseLiveBoot); live {
 			return struct{}{}, errors.New("parked session still has a live worker boot")
 		}
-		if preparedWake.Err != nil {
-			return struct{}{}, preparedWake.Err
-		}
-		if !reflect.DeepEqual(preparedWake.Backend, backend) {
-			return struct{}{}, errors.New("parked session's placement changed after worker preparation")
+		if err := preparedWake.checkPlacement(backend, "parked session"); err != nil {
+			return struct{}{}, err
 		}
 		if _, retire := decision.(core.UnparkDecisionRetireDeadIntent); retire {
 			if session.Target == nil {
@@ -1079,15 +1094,13 @@ func (c *Controller) UnparkSession(ctx context.Context, admission *core.SessionA
 		if moveDestination != nil {
 			staging.State.Sessions.Insert(sessionID, *moveDestination.V0)
 		}
-		// Without a candidate the installed worker is already current.
-		if preparedWake.Candidate != nil {
-			if err := preparedWake.Candidate.InstallWithExecutor(owner, executor); err != nil {
-				return struct{}{}, fmt.Errorf("%s: %w", restartFromParked.Replace, err)
-			}
+		files := workerstaging.WorkerFilePreparation{Kind: workerstaging.WorkerFilePreparationRefreshProfile}
+		if err := preparedWake.install(owner, executor, &files); err != nil {
+			return struct{}{}, fmt.Errorf("%s: %w", restartFromParked.Replace, err)
 		}
 		// Stage the current login even when the parked session kept its profile.
 		staged, err := staging.prepareWorkerFilesFor(ctx, sessionID, &backend, workerRoot, executor,
-			workerstaging.WorkerFilePreparation{Kind: workerstaging.WorkerFilePreparationRefreshProfile, BinaryInstalled: true, WindowsMemorySeedRunner: preparedWake.Seed}, workerstaging.LaunchHistoryStored{})
+			files, workerstaging.LaunchHistoryStored{})
 		if err != nil {
 			return struct{}{}, fmt.Errorf("stage the current worker and profile login for the parked session: %w", err)
 		}
@@ -1130,6 +1143,9 @@ func (c *Controller) UnparkSession(ctx context.Context, admission *core.SessionA
 		stagedAws := staged.AwsProfile
 		if err := owner.BeginUnpark(ctx, target, destination, &stagedAws); err != nil {
 			return struct{}{}, err
+		}
+		if onLaunched != nil {
+			onLaunched()
 		}
 		settings, err := workerstaging.EncodeWorkerLaunchSettings(&launch)
 		if err != nil {
@@ -1230,7 +1246,9 @@ type failedWakeOutcome int
 
 const (
 	// failedWakePending: the worker may be alive, or nothing proves what it
-	// did. The session stays Running and keeps its boot intent.
+	// did. The session stays Running and keeps its boot intent. Move recovery
+	// retries a boot that holds the settings of the source, and the session
+	// actor any other.
 	failedWakePending failedWakeOutcome = iota
 	// failedWakeMoveTookEffect: the worker is dead, but its journal has the
 	// Move, so the destination keeps the session and its boot intent.
@@ -1370,4 +1388,26 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 // wakeExitMatchesLaunch excludes evidence from earlier wake attempts.
 func wakeExitMatchesLaunch(exit *workerstaging.WorkerExitRecord, launchID string) bool {
 	return launchID != "" && exit.LaunchID == launchID
+}
+
+func (p *PreparedWorker) checkPlacement(backend core.TargetsTargetLocator, subject string) error {
+	if p.Err != nil {
+		return p.Err
+	}
+	if !reflect.DeepEqual(p.Backend, backend) {
+		return fmt.Errorf("%s's placement changed after worker preparation", subject)
+	}
+	return nil
+}
+
+func (p *PreparedWorker) install(owner *store.WorkerPermit, executor core.CommandExecutor, files *workerstaging.WorkerFilePreparation) error {
+	// Without a candidate the installed worker is already current.
+	if p.Candidate != nil {
+		if err := p.Candidate.InstallWithExecutor(owner, executor); err != nil {
+			return err
+		}
+	}
+	files.BinaryInstalled = true
+	files.WindowsMemorySeedRunner = p.Seed
+	return nil
 }

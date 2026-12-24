@@ -845,8 +845,8 @@ These stay:
   the forms in the table, as each harness documents them, and changes nothing
   else.
 - Every rule in a file Mjolnir cannot parse. The daemon log then has a warning.
-- Everything in a Muse or MiniMax Code profile: neither has a setting known to
-  allow a path.
+
+A Muse or MiniMax Code profile has no setting known to allow a path.
 
 To allow a directory on another machine, use the runtime's
 [`writable_paths`](/targets/#writable-directories), if the harness supports
@@ -856,7 +856,38 @@ Mjolnir copies the profile when a session starts or resumes, when it moves or
 switches profile, and when a parked sub-agent wakes. Restarting, upgrading or
 recovering a session's worker keeps the copy it has. A session created by an
 older version can therefore keep earlier path rules, next to `writable_paths`,
-until its profile is copied again.
+or folder trust, until its profile is copied again.
+
+### Folder trust
+
+A harness can remember that you trust a folder, so that the folder's own
+settings, hooks and MCP servers take effect. That trust is also given to a path
+on the machine that holds the profile, so Mjolnir leaves it out of the
+session's copy in the same cases. The daemon log says how many entries were
+left out.
+
+| Harness | Left out of the session's copy |
+| --- | --- |
+| Codex | `trust_level = "trusted"` of each project in `config.toml` |
+| Claude Code | `hasTrustDialogAccepted` and `hasClaudeMdExternalIncludesApproved` of each project in `.claude.json` |
+| Copilot | `trustedFolders` in `config.json` |
+| Muse | projects marked `trusted` in `trust.json` |
+| Antigravity | `trustedWorkspaces` in `antigravity-cli/settings.json` |
+
+A folder you marked `untrusted` in Codex or Muse stays so, and Claude Code's
+other project data stays too, such as the MCP servers you added to a project.
+Mjolnir does not copy the files where Grok Build, Kimi Code and Vibe keep trust.
+
+No harness stops to ask whether you trust the session's project:
+
+- Codex, Muse and Vibe treat the project as trusted. Codex does not if you
+  marked that same path `untrusted`.
+- Claude Code loads the project's `CLAUDE.md`, hooks and `.mcp.json`, but
+  ignores the `allow` rules in the project's own settings, so it asks about
+  those tools as it does about any other. It also does not read files outside
+  the project that `CLAUDE.md` imports.
+- Copilot loads the project's instructions and hooks, but does not start the
+  MCP servers in the project's `.mcp.json`.
 
 ## Configure a profile
 
@@ -1051,8 +1082,37 @@ dsh-acp does not pass a system prompt sent over ACP to the model, so this file
 carries all of it. Mjolnir clears `DSH_ACP_SYSTEM_PROMPT` so a target login
 shell cannot add another prompt. DSH shows the model at most 64 KiB of
 instructions by default; Mjolnir raises that limit in the session's DSH home so
-that the staged file arrives whole. This replaces any `agent-instructions`
-settings in your own DSH profile patch.
+that the staged file arrives whole.
+
+A session also uses your own patch of DSH's `sdk` profile, for example for a
+custom model endpoint. Mjolnir reads it from `profiles/sdk/cordis.patch.yml` in
+the profile home, where DSH itself keeps it. If that file does not exist or
+holds only an empty list (`[]`), Mjolnir reads
+`dsh-home/profiles/sdk/cordis.patch.yml` in the profile home, the only place
+that releases through 3.15.0 read. DSH generates a file with an empty list when
+it first runs that profile. To stop using a patch in the older place, delete it.
+Mjolnir never combines the two files.
+DSH requires the file to hold one YAML list, so Mjolnir refuses a profile whose
+file does not, and names the file.
+
+Some of the patch works differently in a session. Your own file is never
+changed.
+
+- DSH's `agent-instructions` plugin stays on, even if your patch sets
+  `disabled: true`, because it delivers the session's instructions, project
+  memory, and sub-agent roles. Your `projectRootMarkers`,
+  `instructionFileCandidates`, and `localInstructionFileCandidates` apply when
+  each is a plain list of names. Mjolnir sets the size limits itself and ignores
+  the plugin's other settings.
+- On a runtime other than a `bare` one on this machine, Mjolnir leaves out
+  [paths written for this machine](#paths-in-a-profile).
+- The Mjolnir guardian uses only the `llm-deepseek` and `llm-retry` entries. If
+  one of them has a value that DSH computes (`!!js`), the guardian does not
+  start and permission requests come to you. DSH would run that value as code,
+  and a session can edit its copy of the patch.
+
+A session does not use a `cordis.patch.yml` directly in the profile home, or
+plugins that your patch adds from the profile's own files.
 
 DSH authenticates with a DeepSeek API key, `DEEPSEEK_API_KEY`. Mjolnir uses
 the first of these that holds one:

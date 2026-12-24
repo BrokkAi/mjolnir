@@ -7,6 +7,7 @@ package chat
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"reflect"
 	"slices"
 	"strconv"
@@ -1084,8 +1085,17 @@ func TestGrabbingScrollbarThumbDoesNotJumpAndPreservesGrabOffset(t *testing.T) {
 	}
 	grabRow := geometry.Thumb.Max.Y - 1
 	scrollbarMouse(chat, tea.MouseClickMsg{}, geometry.Track.Min.X, grabRow)
-	if !anchorIsBottom(chat.anchor) {
-		t.Fatalf("anchor %#v", chat.anchor)
+	// The bottom of the scrollbar follows new output, held or not.
+	chat.entries = append(chat.entries, core.ChatEntryPlain(2, core.ChatRoleAgent, "new output"))
+	chat.invalidateRenderCache()
+	if rows := drawnTranscript(chat, 60, 24); !shows(rows, "new output") {
+		t.Fatalf("%#v", rows)
+	}
+	if !anchorIsBottom(chat.anchor) || !chat.TranscriptScrollbarDragging() {
+		t.Fatalf("anchor %#v, dragging %v", chat.anchor, chat.TranscriptScrollbarDragging())
+	}
+	if got := transcriptScrollbarGeometry(t, chat); got != geometry {
+		t.Fatalf("the thumb moved: %+v, was %+v", got, geometry)
 	}
 	scrollbarMouse(chat, tea.MouseMotionMsg{}, geometry.Track.Min.X, grabRow-1)
 	if _, ok := chat.anchor.(TranscriptAnchorRow); !ok {
@@ -1146,6 +1156,243 @@ func TestScrollbarDragKeepsItsMappingWhenHistoryRendersOrOutputArrives(t *testin
 	drawnTranscript(chat, 60, 24)
 	if chat.anchor != anchor {
 		t.Fatalf("anchor %#v, want %#v", chat.anchor, anchor)
+	}
+}
+
+// Hard-won: #2292: a transcript update ended a scrollbar drag, and older
+// history arriving also moved the thumb; a drag motion between an update and
+// the next draw panicked.
+func TestAHeldScrollbarThumbMovesOnlyWithThePointer(t *testing.T) {
+	reply := func(position uint64, text string) *core.TranscriptItem {
+		return agentMessageItem(fmt.Sprintf("agent:%d", position), position, text)
+	}
+	items := make([]*core.TranscriptItem, 0, 600)
+	for position := uint64(1); position <= 600; position++ {
+		item := reply(position, fmt.Sprintf("message %d\n", position)+strings.Repeat("a line\n", int(position%9)))
+		if position%50 == 0 {
+			item = userTranscriptItem(position, fmt.Sprintf("message %d", position))
+		}
+		items = append(items, item)
+	}
+	apply := func(chat *ChatState, items []*core.TranscriptItem) {
+		session := core.MaterializedSessionEmpty("drag")
+		session.Transcript = items
+		session.AppliedEventOrdinal = chat.latestSeq + 1
+		chat.ApplyMaterialized(&session, nil, nil)
+	}
+	for _, step := range []struct {
+		name   string
+		update func(chat *ChatState, session *core.MaterializedSession)
+	}{
+		{"older history arrives", func(chat *ChatState, session *core.MaterializedSession) {
+			pending := pendingPrefixOf(session, chat.unconvertedPrefix)
+			if !chat.spliceTranscriptPrefix(client.MaterializedPrefixEntries(pending.items, pending.frontier)) {
+				t.Fatal("the prefix was refused")
+			}
+		}},
+		{"a message arrives", func(chat *ChatState, _ *core.MaterializedSession) {
+			apply(chat, append(slices.Clone(items), reply(601, strings.Repeat("new\n", 80))))
+		}},
+		{"every message grows", func(chat *ChatState, _ *core.MaterializedSession) {
+			grown := make([]*core.TranscriptItem, 0, len(items))
+			for _, item := range items {
+				grown = append(grown, reply(item.Position, fmt.Sprintf("message %d\n", item.Position)+strings.Repeat("grown\n", 30)))
+			}
+			apply(chat, grown)
+		}},
+		{"messages above the view go", func(chat *ChatState, _ *core.MaterializedSession) {
+			apply(chat, slices.Delete(slices.Clone(items), 350, 440))
+		}},
+		{"messages below the view go", func(chat *ChatState, _ *core.MaterializedSession) {
+			apply(chat, slices.Delete(slices.Clone(items), 560, 590))
+		}},
+		{"older history arrives, the thumb moves, and messages above the view go", func(chat *ChatState, session *core.MaterializedSession) {
+			pending := pendingPrefixOf(session, chat.unconvertedPrefix)
+			if !chat.spliceTranscriptPrefix(client.MaterializedPrefixEntries(pending.items, pending.frontier)) {
+				t.Fatal("the prefix was refused")
+			}
+			geometry := transcriptScrollbarGeometry(t, chat)
+			scrollbarMouse(chat, tea.MouseMotionMsg{}, geometry.Track.Min.X, geometry.Track.Min.Y)
+			apply(chat, slices.Delete(slices.Clone(items), 350, 440))
+		}},
+	} {
+		// A motion can reach the chat before the update is drawn.
+		for _, drawFirst := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, drawn first %v", step.name, drawFirst), func(t *testing.T) {
+				session := core.MaterializedSessionEmpty("drag")
+				session.Transcript = items
+				session.AppliedEventOrdinal = 600
+				chat := ChatStateFromMaterializedTail(&session, nil, nil)
+				drawnTranscript(chat, 60, 24)
+				geometry := transcriptScrollbarGeometry(t, chat)
+				middle := geometry.Track.Min.Y + geometry.Track.Dy()/2
+				// messageAt is the message the thumb leads to on a track row.
+				messageAt := func(row int) uint64 {
+					scrollbarMouse(chat, tea.MouseMotionMsg{}, geometry.Track.Min.X, row)
+					anchor, ok := chat.anchor.(TranscriptAnchorRow)
+					if !ok {
+						return math.MaxUint64
+					}
+					return chat.entries[anchor.Entry].StartSeq
+				}
+				scrollbarMouse(chat, tea.MouseClickMsg{}, geometry.Thumb.Min.X, geometry.Thumb.Min.Y)
+				var messages []uint64
+				for row := geometry.Track.Min.Y; row < geometry.Track.Max.Y; row++ {
+					messages = append(messages, messageAt(row))
+				}
+				message := messageAt(middle)
+				drawnTranscript(chat, 60, 24)
+				held := transcriptScrollbarGeometry(t, chat)
+
+				step.update(chat, &session)
+				if drawFirst {
+					drawnTranscript(chat, 60, 24)
+				}
+				if got := messageAt(middle); got != message {
+					t.Fatalf("the same pointer row shows message %d, was %d", got, message)
+				}
+				drawnTranscript(chat, 60, 24)
+				if !chat.TranscriptScrollbarDragging() {
+					t.Fatal("the update ended the drag")
+				}
+				if got := transcriptScrollbarGeometry(t, chat); got != held {
+					t.Fatalf("the thumb moved under the pointer: %+v, was %+v", got, held)
+				}
+				for index, before := range messages {
+					got := messageAt(geometry.Track.Min.Y + index)
+					remains := slices.ContainsFunc(chat.entries, func(entry core.ChatEntry) bool { return entry.StartSeq == before })
+					if remains && got != before || got < before {
+						t.Fatalf("track row %d shows message %d, was %d", index, got, before)
+					}
+				}
+
+				// Release measures the conversation as it is now.
+				scrollbarMouse(chat, tea.MouseReleaseMsg{}, geometry.Track.Min.X, middle)
+				assertDrawsLikeAFreshView(t, "after release", chat)
+			})
+		}
+	}
+}
+
+// The place of a removed message can lead to one that takes no rows, which
+// must be passed over.
+func TestTheScrollbarPassesOverHiddenEntriesWhereMessagesWereRemoved(t *testing.T) {
+	for _, drawFirst := range []bool{true, false} {
+		for _, drag := range []bool{true, false} {
+			chat := newTranscriptChat()
+			for index := range uint64(100) {
+				entry := core.ChatEntryPlain(index, core.ChatRoleAgent, strings.Repeat("a line\n", 20))
+				entry.RawOnly = index%2 == 1
+				chat.entries = append(chat.entries, entry)
+			}
+			chat.setAnchor(TranscriptAnchorRow{Entry: 40, Row: 0})
+			drawnTranscript(chat, 60, 24)
+			geometry := transcriptScrollbarGeometry(t, chat)
+			top := geometry.Track.Min.Y
+			if drag {
+				scrollbarMouse(chat, tea.MouseClickMsg{}, geometry.Thumb.Min.X, geometry.Thumb.Min.Y)
+			}
+			chat.entries = slices.Delete(chat.entries, 0, 1)
+			chat.invalidateRenderCache()
+			if drag && drawFirst {
+				drawnTranscript(chat, 60, 24)
+			}
+			if drag {
+				scrollbarMouse(chat, tea.MouseMotionMsg{}, geometry.Track.Min.X, top)
+			} else {
+				scrollbarMouse(chat, tea.MouseClickMsg{}, geometry.Track.Min.X, top)
+			}
+			anchor, ok := chat.anchor.(TranscriptAnchorRow)
+			if !ok || anchor.Row != 0 || chat.entries[anchor.Entry].StartSeq != 2 {
+				t.Fatalf("drawn first %v, drag %v: anchor %#v", drawFirst, drag, chat.anchor)
+			}
+		}
+	}
+}
+
+func TestADragTellsMessagesOfOneDeliveryApartWhenHistoryArrives(t *testing.T) {
+	session := core.MaterializedSessionEmpty("delivery")
+	for index := range client.TailSeedItems + 1 {
+		// The first two messages share a position. Only the second is in
+		// the tail the view opens on.
+		session.Transcript = append(session.Transcript,
+			agentMessageItem(fmt.Sprintf("message %d", index), uint64(max(index, 1)), strings.Repeat("a line\n", 8)))
+	}
+	session.AppliedEventOrdinal = 300
+	chat := ChatStateFromMaterializedTail(&session, nil, nil)
+	drawnTranscript(chat, 60, 24)
+	geometry := transcriptScrollbarGeometry(t, chat)
+	top := func() string {
+		scrollbarMouse(chat, tea.MouseMotionMsg{}, geometry.Track.Min.X, geometry.Track.Min.Y)
+		anchor, ok := chat.anchor.(TranscriptAnchorRow)
+		if !ok {
+			t.Fatalf("anchor %#v", chat.anchor)
+		}
+		return *chat.entries[anchor.Entry].StableID
+	}
+	scrollbarMouse(chat, tea.MouseClickMsg{}, geometry.Thumb.Min.X, geometry.Thumb.Min.Y)
+	if got := top(); got != "message 1" {
+		t.Fatalf("the drag reached %q", got)
+	}
+	pending := pendingPrefixOf(&session, chat.unconvertedPrefix)
+	if !chat.spliceTranscriptPrefix(client.MaterializedPrefixEntries(pending.items, pending.frontier)) {
+		t.Fatal("the prefix was refused")
+	}
+	if got := top(); got != "message 1" {
+		t.Fatalf("the same pointer row shows %q", got)
+	}
+}
+
+// A mark stays on screen until the next draw, so it can be clicked after its
+// message is gone or has moved.
+func TestAMarkClickedBeforeTheNextDrawOpensOnlyItsOwnMessage(t *testing.T) {
+	for _, removed := range []int{0, 1} {
+		chat := markedScrollbarChat()
+		drawnTranscript(chat, 60, 24)
+		geometry := transcriptScrollbarGeometry(t, chat)
+		mark := chat.transcriptScrollbar.marks[1]
+		message := chat.entries[mark.entry].StartSeq
+		before := chat.entries[chat.anchor.(TranscriptAnchorRow).Entry].StartSeq
+		gone := mark.entry
+		want := before
+		if removed == 0 {
+			// Another message goes, and this one moves up.
+			gone, want = 0, message
+		}
+		position := chat.TranscriptPosition()
+		chat.entries = slices.Delete(chat.entries, gone, gone+1)
+		chat.invalidateRenderCache()
+		chat.RestoreTranscriptPosition(position)
+		scrollbarMouse(chat, tea.MouseClickMsg{}, geometry.Track.Min.X, mark.trackRow)
+		if chat.TranscriptScrollbarDragging() {
+			t.Fatal("a mark click starts no drag")
+		}
+		if got := chat.entries[chat.anchor.(TranscriptAnchorRow).Entry].StartSeq; got != want {
+			t.Fatalf("the click on message %d's mark shows message %d, want %d", message, got, want)
+		}
+	}
+}
+
+// The opening view moves by itself, to the latest reply and then back to the
+// tail when something newer arrives. Holding the thumb is navigation, so it
+// has to stop that.
+func TestHoldingTheScrollbarThumbStopsTheOpeningReveal(t *testing.T) {
+	chat := markedScrollbarChat()
+	drawnTranscript(chat, 60, 24)
+	if chat.revealedAnchor == nil {
+		t.Fatal("the view opens on the latest reply")
+	}
+	anchor := chat.anchor
+	geometry := transcriptScrollbarGeometry(t, chat)
+	scrollbarMouse(chat, tea.MouseClickMsg{}, geometry.Thumb.Min.X, geometry.Thumb.Min.Y)
+	chat.entries = append(chat.entries, longReply(100))
+	chat.invalidateRenderCache()
+	drawnTranscript(chat, 60, 24)
+	if chat.anchor != anchor {
+		t.Fatalf("anchor %#v, was %#v", chat.anchor, anchor)
+	}
+	if got := transcriptScrollbarGeometry(t, chat); got != geometry {
+		t.Fatalf("the thumb moved: %+v, was %+v", got, geometry)
 	}
 }
 
@@ -1600,8 +1847,8 @@ func TestRowEstimatesFollowEveryTranscriptChangeAndOutliveTheOthers(t *testing.T
 	add(reply(position, 30))
 	drawnTranscript(chat, 60, 24)
 	var measured []uint64
-	for index, rows := range chat.transcriptScrollbar.estimates {
-		if rows > 0 && rows < mark && chat.renderCache.entries[index] == nil {
+	for index, estimate := range chat.transcriptScrollbar.estimates {
+		if estimate.rows > 0 && estimate.rows < mark && chat.renderCache.entries[index] == nil {
 			measured = append(measured, chat.entries[index].StartSeq)
 		}
 	}

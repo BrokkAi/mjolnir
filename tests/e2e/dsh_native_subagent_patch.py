@@ -4,7 +4,7 @@
 Mjolnir writes `<dsh-home>/cordis.patch.yml` for every dsh-acp session
 (`configureDshHomePatch` in go/internal/worker/worker_runtime_subagents.go)
 with the text of `DshSessionHomePatch` (go/internal/core/harness_runtime.go):
-a larger instruction budget, and the `DshNativeSubagentPluginRows` disabled for
+the `agent-instructions` row with a larger budget, and the `DshNativeSubagentPluginRows` disabled for
 a session that must not delegate natively. The home patch is DSH's supported
 deployment seam and applies after every bundle layer of the `sdk` profile
 dsh-acp boots. This script checks against the pinned dsh-acp and its pinned
@@ -23,7 +23,12 @@ DSH runtime that
   5. an `AGENTS.md` of DshACPInstructionsLimit bytes in `<dsh-home>` reaches
      the model whole beside an equally long `~/.agents/AGENTS.md`, and so does
      a skill in `<dsh-home>/skills`, while text beside `<dsh-home>` or in an
-     ACP system prompt does not (`StagedUserPath` and `DeliveredByStaging`).
+     ACP system prompt does not (`StagedUserPath` and `DeliveredByStaging`);
+  6. DSH applies a person's own `profiles/sdk/cordis.patch.yml` before the home
+     patch and replaces a row's whole config, so the home patch Mjolnir writes
+     for one (`DshSessionHomePatch`) leaves the plugin loaded with the person's
+     settings, and the staged `AGENTS.md` still arrives whole, also when the
+     person's lists of instruction files do not name it.
 
 The row ids and the patch text come from go/internal/core/harness_runtime.go,
 not from a copy here, so an edit there fails this check. No login, quota, or
@@ -51,6 +56,11 @@ import time
 
 REPO = Path(__file__).resolve().parents[2]
 RUNTIME_GO = REPO / "go/internal/core/harness_runtime.go"
+# A person's SDK patch, and the home patch Mjolnir writes for it. The Go test
+# TestTheDshHomePatchKeepsThePersonsInstructionSettingsGolden keeps them equal
+# to what the code does.
+PERSONAL_PATCH = REPO / "go/internal/core/testdata/dsh_home_patch/personal.yml"
+PERSONAL_HOME_PATCH = REPO / "go/internal/core/testdata/tests/golden/dsh-session-home-patch.txt"
 
 # The delegation tool names the disabled rows register: send_message,
 # list_agents and wait_agent come from tool-subagent-control, subagent from
@@ -288,13 +298,13 @@ class DshAcp:
         data_dir = scratch / "data"
         dsh_home = data_dir / "dsh-home"  # the layout Mjolnir stages into
         dsh_home.mkdir(parents=True)
-        (dsh_home / "cordis.patch.yml").write_text(patch)
+        (dsh_home / "cordis.patch.yml").write_text(patch, encoding="utf-8")
         user_home = scratch / "user-home"
         user_home.mkdir()
         for name, contents in files.items():
             path = scratch / name
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(contents)
+            path.write_text(contents, encoding="utf-8")
         env = clean_env(
             HOME=str(user_home),
             DEEPSEEK_API_KEY="fake-key",
@@ -514,6 +524,33 @@ def main() -> None:
         "dsh-acp now delivers an ACP system prompt; remove DSH from DeliveredByStaging")
     print(f"a {limit}-byte AGENTS.md and a skill in dsh-home reach the model whole; "
           "files beside dsh-home and an ACP system prompt do not")
+
+    # The person's patch turns the plugin off in one entry, allows 2 KiB in
+    # another, and makes a directory with .hg the project root and "Größe 📦"
+    # an instruction file. The workspace is one directory below that root.
+    personal, home_patch = (path.read_text(encoding="utf-8") for path in (PERSONAL_PATCH, PERSONAL_HOME_PATCH))
+    root_file = {".hg/requires": "", "Größe 📦": "PROJECT-ROOT-INSTRUCTIONS"}
+    body, stderr = run_acp_scenario(node, dsh_acp_bin, home_patch, {
+        "data/dsh-home/profiles/sdk/cordis.patch.yml": personal,
+        "data/dsh-home/AGENTS.md": filled("STAGED"),
+        **root_file,
+    })
+    request = json.dumps(body)
+    assert "did not activate" not in stderr, f"DSH refused a plugin's settings:\n{stderr}"
+    for marker in ("STAGED-HEAD", "STAGED-TAIL", "PROJECT-ROOT-INSTRUCTIONS"):
+        assert marker in request, f"{marker} did not reach the model with a person's own SDK patch"
+    body, _ = run_acp_scenario(node, dsh_acp_bin, native_patch, root_file)
+    assert "PROJECT-ROOT-INSTRUCTIONS" not in json.dumps(body), "the settings under test are DSH's defaults"
+    print("a person's agent-instructions settings apply beside Mjolnir's budget")
+
+    # Those lists choose files in project directories only.
+    for names in ("[]", '["OTHER.md"]'):
+        lists = f"    instructionFileCandidates: {names}\n    localInstructionFileCandidates: {names}\n"
+        body, _ = run_acp_scenario(node, dsh_acp_bin, native_patch + lists, {"data/dsh-home/AGENTS.md": filled("STAGED")})
+        request = json.dumps(body)
+        for marker in ("STAGED-HEAD", "STAGED-TAIL"):
+            assert marker in request, f"{marker} did not reach the model with instruction file lists {names}"
+    print("the staged AGENTS.md arrives whatever instruction files the person lists")
 
 
 if __name__ == "__main__":

@@ -365,6 +365,13 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 				len(removed), profile.Kind.DisplayName(), strings.Join(removed, ", "), remedy))
 		}
 	}
+	trusted, err := workerstaging.OmitProfileFolderTrust(profile.Kind, profileStage, backend)
+	if err != nil {
+		return fail(err)
+	}
+	if trusted > 0 {
+		slog.Info("omitted the profile's folder trust, which is given to folders of this machine", "session_id", sessionID, "entries", trusted)
+	}
 	if paths := workerstaging.ConfiguredWritablePaths(config, session, backend, launch.ExecutionPolicy); len(paths) > 0 && profile.Kind == core.HarnessKindMuse {
 		executor.NotifyNotice(l10n.F("Muse works in one directory, so it cannot use the runtime's writable directories: %s", strings.Join(paths, ", ")))
 	}

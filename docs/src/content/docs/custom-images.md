@@ -84,6 +84,17 @@ the command through `bash -lc`, so a custom image must also provide `bash` on
 `PATH` for that surface to work. Those commands intentionally use the session
 user's shell environment.
 
+On the session's `PATH`, the entries from the image user's shell come before
+those that only the image's `ENV PATH` declares. Empty and relative entries in
+the image's `PATH` are left out. If Mjolnir runs a harness with the image's
+Node.js, the directory of that Node.js comes first. A `PATH` set in the target's
+or profile's environment is used as written, without the image's entries.
+
+A login shell can still drop the image's entries. If the image's `/etc/profile`
+sets `PATH` itself, commands run through `bash -lc` do not see them. For those
+commands, also add the directories to `PATH` in a script under
+`/etc/profile.d`.
+
 Mjolnir can install Muse Code and its ACP adapter on demand. To bake them
 into a custom image, place `muse-acp` on `PATH` and set `MUSE_CLI` to the
 absolute path of the native `muse` executable. The managed installer's

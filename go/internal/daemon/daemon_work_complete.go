@@ -217,6 +217,17 @@ func liveReplyForCompletion(live *core.RelayOperationalState, baseline, complete
 	return live.LastReplyItemID, true
 }
 
+// nothingSince is whether no turn is open, and none began or ended after
+// decided, the ordinal a session's stored row covers. lastEnd is where its last
+// stored turn ended. A turn can come and go between two passes, so an idle
+// session does not prove it. A turn that the harness began on its own moves no
+// end, so it counts as news even when the row was decided after it.
+func nothingSince(live *core.RelayOperationalState, lastEnd, decided uint64) bool {
+	return live != nil && live.ActivePrompt == nil && live.HarnessTurn == nil && lastEnd <= decided &&
+		(live.TurnCompletion == nil || live.TurnCompletion.CompletedOrdinal <= decided) &&
+		(live.LastHarnessTurnStartedOrdinal == nil || *live.LastHarnessTurnStartedOrdinal <= decided)
+}
+
 func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]store.WorkCompleteRow, now int64, facts map[string]store.WorkCompleteSessionFact, fallbackReplies map[string]string) ([]store.WorkCompleteMutation, []falseIdleDiagnostic) {
 	// The trigger advances failure_generation when state or last_error changes;
 	// decisions_epoch also fences same-state archives and real discards.
@@ -264,7 +275,9 @@ func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]sto
 		} else if live != nil && live.Assessment != nil {
 			ordinal, completedAt = live.Assessment.CompletedOrdinal, live.Assessment.CompletedAtMs
 		}
-		baseline := func() {
+		// endedAt is when the work ended, for a change that is not new work; zero
+		// is now.
+		baseline := func(endedAt int64) {
 			if exists && row.State == store.WorkCompleteStateDismissed && row.EpisodeID == "" && row.ReplyID == "" && row.CompletedOrdinal >= max(ordinal, effectiveBaseline) {
 				return
 			}
@@ -274,7 +287,7 @@ func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]sto
 				row.CompletedOrdinal, row.CompletedAtMs = ordinal, completedAt
 			}
 			row.CompletedOrdinal = max(row.CompletedOrdinal, effectiveBaseline)
-			row.IdleSinceMs, row.ArmedAtMs, row.UpdatedAtMs = 0, 0, now
+			row.IdleSinceMs, row.ArmedAtMs, row.UpdatedAtMs = endedAt, 0, now
 			mutations = append(mutations, store.WorkCompleteMutation{Row: row})
 		}
 		if !fact.State.IsActive() {
@@ -284,7 +297,7 @@ func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]sto
 				continue
 			}
 			if (exists && (row.State != store.WorkCompleteStateDismissed || row.EpisodeID != "" || max(ordinal, effectiveBaseline) > row.CompletedOrdinal)) || (!exists && max(ordinal, effectiveBaseline) > 0) {
-				baseline()
+				baseline(0)
 			}
 			continue
 		}
@@ -346,7 +359,7 @@ func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]sto
 			mutations = append(mutations, store.WorkCompleteMutation{Row: row})
 		case core.DashboardIdleIdle:
 			if !exists {
-				baseline()
+				baseline(0)
 				continue
 			}
 			attention := p.Metadata.SessionAttention.GetShared(id)
@@ -359,7 +372,13 @@ func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]sto
 				disqualified = true
 			}
 			if disqualified {
-				baseline()
+				// Muting a finished session or a question found in its answer
+				// is not work: how long the session has been idle goes on.
+				endedAt := int64(0)
+				if row.State != store.WorkCompleteStateArmed && nothingSince(live, ordinal, row.CompletedOrdinal) {
+					endedAt = row.WorkEndedAtMs()
+				}
+				baseline(endedAt)
 				continue
 			}
 			if row.State == store.WorkCompleteStateArmed || newCompletion {

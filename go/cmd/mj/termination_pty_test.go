@@ -1062,6 +1062,18 @@ func releaseOnDrop(t testing.TB, path string) func() {
 	return release
 }
 
+// requireRestoredFlags checks that the dashboard left the terminal's own
+// modes, not the raw ones it ran with.
+func requireRestoredFlags(t *testing.T, master *os.File, before *unix.Termios) {
+	t.Helper()
+	after := readTermios(t, master)
+	if after.Iflag != before.Iflag || after.Oflag != before.Oflag ||
+		stableLocalFlags(uint64(after.Lflag)) != stableLocalFlags(uint64(before.Lflag)) {
+		t.Fatalf("restored terminal flags = %#x %#x %#x, want %#x %#x %#x",
+			after.Iflag, after.Oflag, after.Lflag, before.Iflag, before.Oflag, before.Lflag)
+	}
+}
+
 func TestSigtermRestoresRealPtyTerminal(t *testing.T) {
 	fixture := spawnDashboardPty(t)
 	master, output, before := fixture.master, fixture.output, fixture.originalTermios
@@ -1076,16 +1088,7 @@ func TestSigtermRestoresRealPtyTerminal(t *testing.T) {
 	if !status.Success() {
 		t.Fatalf("PTY child exit: %s", status)
 	}
-	after := readTermios(t, master)
-	if after.Iflag != before.Iflag {
-		t.Fatalf("restore input flags: %#x, want %#x", after.Iflag, before.Iflag)
-	}
-	if after.Oflag != before.Oflag {
-		t.Fatalf("restore output flags: %#x, want %#x", after.Oflag, before.Oflag)
-	}
-	if stableLocalFlags(uint64(after.Lflag)) != stableLocalFlags(uint64(before.Lflag)) {
-		t.Fatalf("restore local flags: %#x, want %#x", after.Lflag, before.Lflag)
-	}
+	requireRestoredFlags(t, master, before)
 
 	text := output.String()
 	if !strings.Contains(text, "\x1b[?1049h") {
@@ -1181,16 +1184,7 @@ func TestDashboardDetachRestoresTerminalThenExitsPromptlyWithFinalMessage(t *tes
 	if !status.Success() {
 		t.Fatalf("PTY child exit: %s", status)
 	}
-	after := readTermios(t, master)
-	if after.Iflag != before.Iflag {
-		t.Fatalf("restore input flags: %#x, want %#x", after.Iflag, before.Iflag)
-	}
-	if after.Oflag != before.Oflag {
-		t.Fatalf("restore output flags: %#x, want %#x", after.Oflag, before.Oflag)
-	}
-	if stableLocalFlags(uint64(after.Lflag)) != stableLocalFlags(uint64(before.Lflag)) {
-		t.Fatalf("restore local flags: %#x, want %#x", after.Lflag, before.Lflag)
-	}
+	requireRestoredFlags(t, master, before)
 
 	text := output.String()
 	leaveScreen := strings.LastIndex(text, "\x1b[?1049l")
@@ -1255,8 +1249,12 @@ func TestCtrlCEndsAQuitThatIsStuckAndRestoresTheTerminal(t *testing.T) {
 	}
 	write(quitKey)
 	waitForScreen(t, master, output, "Ctrl-C exits now; this may not be saved. Waiting for first-run setup", time.Now().Add(ptyTimeout))
-	// Any other key may be a stray one, and must not abandon a save.
-	write("q\x1b")
+	// Any other key may be a stray one, and must not abandon a save: Ctrl+C
+	// with another modifier (Ctrl+Shift+C is Copy in many terminals), `q`, and
+	// Escape.
+	for _, key := range []string{"\x1b[99;6u", "\x1b[99;7u", "\x1b\x03", "q", "\x1b"} {
+		write(key)
+	}
 	time.Sleep(500 * time.Millisecond)
 	drain(t, master, output)
 	if fixture.child.tryWait() != nil {
@@ -1274,17 +1272,64 @@ func TestCtrlCEndsAQuitThatIsStuckAndRestoresTheTerminal(t *testing.T) {
 	if status.ExitCode() != 1 {
 		t.Fatalf("PTY child exit: %s, want status 1", status)
 	}
-	after := readTermios(t, master)
-	if after.Iflag != before.Iflag || after.Oflag != before.Oflag ||
-		stableLocalFlags(uint64(after.Lflag)) != stableLocalFlags(uint64(before.Lflag)) {
-		t.Fatalf("restored terminal flags = %#x %#x %#x, want %#x %#x %#x",
-			after.Iflag, after.Oflag, after.Lflag, before.Iflag, before.Oflag, before.Lflag)
-	}
+	requireRestoredFlags(t, master, before)
 	text := output.String()
 	leaveScreen := strings.LastIndex(text, "\x1b[?1049l")
 	message := strings.Index(text, "Exited without waiting for: first-run setup. Changes may not have been saved.")
 	if disableMouseCapture := lastIndex(t, text, mouseCaptureDisable); disableMouseCapture >= leaveScreen || leaveScreen >= message {
 		t.Fatalf("mouse capture off at %d, alternate screen left at %d, message at %d: %q", disableMouseCapture, leaveScreen, message, text)
+	}
+}
+
+// Hard-won: #2312: a repeated termination signal ended the dashboard at once and left the shell in raw mode on the alternate screen.
+func TestARepeatedSignalEndsAStuckQuitAndRestoresTheTerminal(t *testing.T) {
+	const leaveScreen = "\x1b[?1049l"
+	for _, test := range []struct {
+		first, second syscall.Signal
+	}{
+		{syscall.SIGTERM, syscall.SIGTERM},
+		{syscall.SIGINT, syscall.SIGINT},
+		// A hangup says the terminal is gone, so nothing is written to it.
+		{syscall.SIGTERM, syscall.SIGHUP},
+	} {
+		t.Run(fmt.Sprintf("%s then %s", test.first, test.second), func(t *testing.T) {
+			fixture := spawnDashboardPtyWithSetupAndArgs(t, true, false, false, nil, nil, setupAnswerHeld, nil)
+			master := fixture.master
+			output := fixture.takeOutput()
+			waitForReady(t, fixture.child.child, master, output, readyMarker)
+			answer := holdSetupAnswer(t, fixture, output)
+			defer answer.Close()
+			pid := int(fixture.child.id())
+			if err := syscall.Kill(pid, test.first); err != nil {
+				t.Fatal(err)
+			}
+			waitForScreen(t, master, output, "Waiting for first-run setup", time.Now().Add(ptyTimeout))
+			if err := syscall.Kill(pid, test.second); err != nil {
+				t.Fatal(err)
+			}
+			status := waitForExit(t, fixture.child.child, master, output, "the second signal")
+			if want := 128 + int(test.second); status.ExitCode() != want {
+				t.Fatalf("PTY child exit: %s, want status %d", status, want)
+			}
+			if test.second == syscall.SIGHUP {
+				drain(t, master, output)
+				if text := output.String(); strings.Contains(text, leaveScreen) {
+					t.Fatalf("a hangup wrote to the terminal: %q", text)
+				}
+				return
+			}
+			requireRestoredFlags(t, master, fixture.originalTermios)
+			waitForOutput(t, master, output, leaveScreen+"\x1b[?25h", time.Now().Add(ptyTimeout))
+			// Neither a frame nor the ordinary quit's message follows.
+			text := output.String()
+			left := strings.LastIndex(text, leaveScreen)
+			if after := text[left+len(leaveScreen):]; after != "\x1b[?25h" {
+				t.Fatalf("after leaving the alternate screen the dashboard wrote %q", after)
+			}
+			if disabled := lastIndex(t, text, mouseCaptureDisable); disabled >= left {
+				t.Fatalf("mouse capture off at %d, alternate screen left at %d: %q", disabled, left, text)
+			}
+		})
 	}
 }
 
