@@ -1401,6 +1401,13 @@ func (c *Controller) SuspendPreflight(sessionID string, dryRun bool, withoutChec
 	return preflight, nil
 }
 
+func acceptedPreflightOrigin(origin *string) core.AcceptedOrigin {
+	if origin == nil {
+		return core.AcceptedOrigin{Kind: core.AcceptedOriginKindNoOrigin}
+	}
+	return core.AcceptedOrigin{Kind: core.AcceptedOriginKindURL, URL: *origin}
+}
+
 func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutCheckpoint bool, historyOnly bool, capture preflightCapture, executor core.CommandExecutor) (core.SuspendPreflight, []core.SkipKeepSize, error) {
 	if err := c.EnsureSupportedOnWindowsTarget(sessionID, nil, "checkpoint and suspend"); err != nil {
 		return core.SuspendPreflight{}, nil, err
@@ -1467,139 +1474,64 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 			if err != nil {
 				return core.SuspendPreflight{}, nil, err
 			}
-			buildProbe, err := targets.OperationsFor(&backend, workerstaging.ControlWorker{}).WorkerBuildIDCommand(sessionID)
-			if err != nil {
-				return core.SuspendPreflight{}, nil, err
+			operations := targets.OperationsFor(&backend, workerstaging.ControlWorker{})
+			// Older preflights read and hash every file. Leave the running worker
+			// alone and run a temporary copy unless hel is the current build.
+			binary := "hel"
+			probe, err := operations.WorkerBuildIDCommand(sessionID)
+			var probed core.CommandOutput
+			if err == nil {
+				probed, err = executor.Execute(&probe)
 			}
-			// An exact current build has protocol 105. Unknown builds keep
-			// receiving the old preflight shape, which they can parse.
-			probed, probeErr := executor.Execute(&buildProbe)
-			includeOrigins := probeErr == nil && probed.Status == 0 &&
-				strings.TrimSpace(core.LossyUTF8(probed.Stdout)) == core.WorkerBuildID()
-			workerRepositories := slices.Clone(repoSpecs)
-			if !includeOrigins {
-				for index := range workerRepositories {
-					workerRepositories[index].AcceptedOriginOverride = false
-				}
-			}
-			workerSpec := core.WorkerSuspendPreflightSpec{
-				SessionID:      sessionID,
-				Repositories:   workerRepositories,
-				DryRun:         dryRun,
-				IncludeOrigins: includeOrigins,
-			}
-			if includeOrigins {
-				workerSpec.MoveKeep = moveKeep
-			}
-			specBytes, err := core.SerdeJSON(workerSpec)
-			if err != nil {
-				return core.SuspendPreflight{}, nil, err
-			}
-			workerResult, err := func() (core.WorkerSuspendPreflightResult, error) {
-				command, err := targets.OperationsFor(&backend, workerstaging.ControlWorker{}).WorkerStdinCommand(sessionID, "hel", "suspend-preflight", false)
+			if err != nil || probed.Status != 0 || strings.TrimSpace(core.LossyUTF8(probed.Stdout)) != core.WorkerBuildID() {
+				worker, err := workerstaging.WorkerInstallForTarget(&backend, executor)
 				if err != nil {
-					return core.WorkerSuspendPreflightResult{}, err
+					return core.SuspendPreflight{}, nil, fmt.Errorf("resolve current worker binary for suspend preflight: %w", err)
 				}
-				output, err := executor.ExecuteWithStdin(&command, bytes.NewReader(specBytes))
+				staging, err := workerstaging.StageWorkerBinaryForUpgrade(executor, &backend, sessionID, worker)
 				if err != nil {
-					return core.WorkerSuspendPreflightResult{}, err
+					return core.SuspendPreflight{}, nil, fmt.Errorf("stage current worker binary for suspend preflight: %w", err)
 				}
-				if output.Status != 0 {
-					stderr := core.LossyUTF8(output.Stderr)
-					if strings.Contains(stderr, "unrecognized subcommand") && strings.Contains(stderr, "suspend-preflight") {
-						// Pre-upgrade SSH/container workers lack `suspend-preflight`.
-						// Stage the current worker binary beside `{root}/hel` without
-						// disturbing the running worker, run preflight once, and let
-						// the prepared binary's close remove the temporary copy.
-						worker, err := workerstaging.WorkerInstallForTarget(&backend, executor)
-						if err != nil {
-							return core.WorkerSuspendPreflightResult{}, fmt.Errorf("resolve current worker binary for suspend preflight: %w", err)
-						}
-						staging, err := workerstaging.StageWorkerBinaryForUpgrade(executor, &backend, sessionID, worker)
-						if err != nil {
-							return core.WorkerSuspendPreflightResult{}, fmt.Errorf("stage current worker binary for suspend preflight: %w", err)
-						}
-						defer staging.Close()
-						command, err = targets.OperationsFor(&backend, workerstaging.ControlWorker{}).WorkerStdinCommand(sessionID, staging.Name(), "suspend-preflight", false)
-						if err != nil {
-							return core.WorkerSuspendPreflightResult{}, err
-						}
-						output, err = executor.ExecuteWithStdin(&command, bytes.NewReader(specBytes))
-						if err != nil {
-							return core.WorkerSuspendPreflightResult{}, err
-						}
-					}
-				}
-				if output.Status != 0 {
-					stderr := core.LossyUTF8(output.Stderr)
-					return core.WorkerSuspendPreflightResult{}, fmt.Errorf("target suspend-preflight failed (status %d): %s", output.Status, strings.TrimSpace(stderr))
-				}
-				var decoded core.WorkerSuspendPreflightResult
-				if err := json.Unmarshal(output.Stdout, &decoded); err != nil {
-					return core.WorkerSuspendPreflightResult{}, fmt.Errorf("decode target suspend-preflight result: %w", err)
-				}
-				// A different build can already understand keep_dirs. If it
-				// received the old request, repeat with the Move selection so
-				// it can prune the directory that travels with the session.
-				if moveKeep != nil && workerSpec.MoveKeep == nil && decoded.KeepDirs != nil {
-					workerSpec.MoveKeep = moveKeep
-					data, err := core.SerdeJSON(workerSpec)
-					if err != nil {
-						return decoded, err
-					}
-					output, err = executor.ExecuteWithStdin(&command, bytes.NewReader(data))
-					if err != nil {
-						return decoded, err
-					}
-					if output.Status != 0 {
-						return decoded, fmt.Errorf("target move preflight failed (status %d): %s", output.Status, output.Stderr)
-					}
-					decoded = core.WorkerSuspendPreflightResult{}
-					if err := json.Unmarshal(output.Stdout, &decoded); err != nil {
-						return decoded, err
-					}
-				}
-				return decoded, nil
-			}()
+				defer staging.Close()
+				binary = staging.Name()
+			}
+			command, err := operations.WorkerStdinCommand(sessionID, binary, "suspend-preflight", false)
 			if err != nil {
 				return core.SuspendPreflight{}, nil, err
+			}
+			specBytes, err := core.SerdeJSON(core.WorkerSuspendPreflightSpec{
+				SessionID:    sessionID,
+				Repositories: repoSpecs,
+				DryRun:       dryRun,
+				MoveKeep:     moveKeep,
+			})
+			if err != nil {
+				return core.SuspendPreflight{}, nil, err
+			}
+			output, err := executor.ExecuteWithStdin(&command, bytes.NewReader(specBytes))
+			if err != nil {
+				return core.SuspendPreflight{}, nil, err
+			}
+			if output.Status != 0 {
+				return core.SuspendPreflight{}, nil, fmt.Errorf("target suspend-preflight failed (status %d): %s", output.Status, strings.TrimSpace(core.LossyUTF8(output.Stderr)))
+			}
+			var workerResult core.WorkerSuspendPreflightResult
+			if err := json.Unmarshal(output.Stdout, &workerResult); err != nil {
+				return core.SuspendPreflight{}, nil, fmt.Errorf("decode target suspend-preflight result: %w", err)
+			}
+			for _, repo := range repoSpecs {
+				reported, present := workerResult.AcceptedOrigins[repo.ID]
+				if !present {
+					return core.SuspendPreflight{}, nil, fmt.Errorf("target suspend-preflight omitted the origin for repository %q", repo.ID)
+				}
+				preflight.AcceptedOrigins[repo.ID] = acceptedPreflightOrigin(reported)
 			}
 			preflight.Untracked = workerResult.Untracked
-			for _, repo := range repoSpecs {
-				var accepted core.AcceptedOrigin
-				var reported *string
-				present := false
-				if workerResult.AcceptedOrigins != nil {
-					reported, present = (*workerResult.AcceptedOrigins)[repo.ID]
-				}
-				switch {
-				case present && reported != nil:
-					accepted = core.AcceptedOrigin{Kind: core.AcceptedOriginKindURL, URL: *reported}
-				case present:
-					accepted = core.AcceptedOrigin{Kind: core.AcceptedOriginKindNoOrigin}
-				// Before 105 the inventory omitted origins. Passing a managed
-				// inventory proves an origin was present; raw is retained and
-				// cutoff capture uses explicit commits instead of a remote.
-				case repo.Raw || repo.ExcludeCommits != nil:
-					accepted = core.AcceptedOrigin{Kind: core.AcceptedOriginKindNotAccepted}
-				default:
-					accepted = core.AcceptedOrigin{Kind: core.AcceptedOriginKindPresentURLUnknown}
-				}
-				preflight.AcceptedOrigins[repo.ID] = accepted
-			}
 			preflight.NestedRepositories = workerResult.NestedRepositories
 			preflight.UntrackedStashes = workerResult.UntrackedStashes
-			if workerResult.LegacyKeepFiles != nil {
-				if err := keep.FromLegacy(repoSpecs, workerResult.LegacyKeepFiles, dryRun); err != nil {
-					return core.SuspendPreflight{}, nil, err
-				}
-			} else {
-				keep.Dirs = workerResult.KeepDirs
-				keep.Skipped = workerResult.SkipKeepSizes
-				if dryRun {
-					keep.Bytes = workerResult.KeepDirBytes
-				}
-			}
+			keep.Dirs = workerResult.KeepDirs
+			keep.Skipped = workerResult.SkipKeepSizes
+			keep.Bytes = workerResult.KeepDirBytes
 			preflight.Operations = workerResult.Operations
 			preflight.Raw = workerResult.Raw
 			preflight.Blockers = make([]core.SuspendBlocker, 0, len(workerResult.Blockers))
@@ -1639,11 +1571,7 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 				if !ok {
 					return core.SuspendPreflight{}, nil, errors.New("session inventory returned no repository")
 				}
-				if inventory.ObservedOrigin != nil {
-					preflight.AcceptedOrigins[repo.ID] = core.AcceptedOrigin{Kind: core.AcceptedOriginKindURL, URL: *inventory.ObservedOrigin}
-				} else {
-					preflight.AcceptedOrigins[repo.ID] = core.AcceptedOrigin{Kind: core.AcceptedOriginKindNoOrigin}
-				}
+				preflight.AcceptedOrigins[repo.ID] = acceptedPreflightOrigin(inventory.ObservedOrigin)
 				if input.KeepDir != nil {
 					if err := keep.Scan(inventory.Checkout, *input.KeepDir, dryRun); err != nil {
 						return core.SuspendPreflight{}, nil, err
@@ -1721,7 +1649,7 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 		dir := &preflight.KeepDirs[index]
 		id, _ := core.ProjectFileName(dir.Path)
 		switch {
-		case strings.HasSuffix(filepath.ToSlash(dir.Path), "/.mj/keep"):
+		case id == "keep": // the keep root itself, not a session's directory
 			msg := l10n.Msg("Loose files in .mj/keep")
 			dir.TitleMessage = &msg
 		case id == sessionID:

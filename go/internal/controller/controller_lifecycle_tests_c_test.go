@@ -20,7 +20,6 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -450,22 +449,6 @@ func TestMoveKeepPreflightAndCaptureShareSourceSelection(t *testing.T) {
 	}
 	lifecycleCGit(repo, "worktree", "unlock", outside)
 	lifecycleCGit(repo, "worktree", "remove", outside)
-
-	// An older worker reports every file, including carried scratch.
-	var old core.WorkerSuspendPreflightResult
-	requireNoError(t, json.Unmarshal([]byte(`{"keep_dir_bytes":16,"keep_dir_entries":[
- {"checkout":{"repository_id":"repo","checkout_path":""},"path":"s/carried","bytes":6,"identity":"abc"},
- {"checkout":{"repository_id":"repo","checkout_path":""},"path":"s/excluded/a","bytes":4,"identity":"abc"},
- {"checkout":{"repository_id":"repo","checkout_path":""},"path":"s/excluded/b","bytes":6,"identity":"abc"}
- ],"untracked":[{"checkout":{"repository_id":"repo","checkout_path":""},"path":"file","bytes":1,"identity":"abc"}]}`), &old))
-	oldRoot := "/remote/.mj/keep"
-	oldMove, err := core.NewMoveKeep(oldRoot+"/s", []string{"excluded"})
-	requireNoError(t, err)
-	legacy := checkpoint.NewKeepInventory(&oldMove)
-	requireNoError(t, legacy.FromLegacy([]core.WorkerPreflightRepo{{ID: "repo", KeepDir: &oldRoot}}, old.LegacyKeepFiles, true))
-	if len(old.Untracked) != 1 || len(legacy.Dirs) != 1 || legacy.Dirs[0].Path != oldRoot+"/s" || legacy.Bytes != 10 || legacy.Skipped[0].Bytes != 10 {
-		t.Fatalf("older worker: %+v", legacy)
-	}
 
 	preflight, skips, err := controller.checkpointPreflight(
 		name,

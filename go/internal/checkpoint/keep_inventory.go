@@ -146,10 +146,30 @@ func (k *KeepInventory) scanSkipped(root string, dryRun bool) (bool, error) {
 	return found, nil
 }
 
-// Read in batches so finding a file doesn't require sorting or even listing
-// the rest of a large directory. Only a dry run needs file metadata.
+// scanKeepTree looks for a file anywhere below root and, for a dry run, adds up
+// the sizes. It closes each directory before it enters the next, so the depth
+// of the tree doesn't matter.
 func scanKeepTree(root string, dryRun bool, total *uint64) (bool, error) {
-	dir, err := os.Open(root)
+	found := false
+	pending := []string{root}
+	for len(pending) > 0 && (dryRun || !found) {
+		last := len(pending) - 1
+		directory := pending[last]
+		pending = pending[:last]
+		present, err := scanKeepDirectory(directory, dryRun, total, &pending)
+		if err != nil {
+			return false, err
+		}
+		found = found || present
+	}
+	return found, nil
+}
+
+// scanKeepDirectory reads in batches so finding a file doesn't require sorting
+// or even listing the rest of a large directory. Only a dry run needs file
+// metadata.
+func scanKeepDirectory(path string, dryRun bool, total *uint64, pending *[]string) (bool, error) {
+	dir, err := os.Open(path)
 	if err != nil {
 		return keepPresent(err)
 	}
@@ -166,70 +186,21 @@ func scanKeepTree(root string, dryRun bool, total *uint64) (bool, error) {
 		}
 		for _, child := range children {
 			if child.IsDir() {
-				present, err := scanKeepTree(filepath.Join(root, child.Name()), dryRun, total)
-				if err != nil {
-					return false, err
-				}
-				found = found || present
-			} else {
-				found = true
-				if dryRun {
-					info, err := child.Info()
-					if err != nil {
-						if _, err := keepPresent(err); err != nil {
-							return false, err
-						}
-						continue
-					}
-					*total = core.SaturatingAddUint64(*total, uint64(info.Size()))
-				}
-			}
-			if found && !dryRun {
-				return true, nil
-			}
-		}
-	}
-}
-
-// FromLegacy groups older workers' relative file paths under the keep roots
-// in the request. Those workers always measured every file before replying.
-func (k *KeepInventory) FromLegacy(repos []core.WorkerPreflightRepo, files []core.LegacyKeepFile, dryRun bool) error {
-	roots := map[string]string{}
-	for _, repo := range repos {
-		if repo.KeepDir != nil {
-			roots[repo.ID] = *repo.KeepDir
-		}
-	}
-	seen := map[core.KeepDir]bool{}
-	for _, file := range files {
-		root, ok := roots[file.Checkout.RepositoryID]
-		if !ok {
-			return errors.New("worker reported files outside the requested keep directories")
-		}
-		if k.move != nil {
-			if k.move.Carries(root, file.Path) {
+				*pending = append(*pending, filepath.Join(path, child.Name()))
 				continue
 			}
-			if relative, ok := k.move.RelativePath(root, file.Path); ok && dryRun {
-				for i, skip := range k.Skipped {
-					if core.PathStartsWith(relative, skip.Path) {
-						k.Skipped[i].Bytes = core.SaturatingAddUint64(skip.Bytes, file.Bytes)
-					}
-				}
+			found = true
+			if !dryRun {
+				return true, nil
 			}
-		}
-		if dryRun {
-			k.Bytes = core.SaturatingAddUint64(k.Bytes, file.Bytes)
-		}
-		path := root
-		if child, _, ok := strings.Cut(filepath.ToSlash(file.Path), "/"); ok {
-			path = core.Join(root, child)
-		}
-		dir := core.KeepDir{Checkout: file.Checkout, Path: path}
-		if !seen[dir] {
-			seen[dir] = true
-			k.Dirs = append(k.Dirs, dir)
+			info, err := child.Info()
+			if err != nil {
+				if _, err := keepPresent(err); err != nil {
+					return false, err
+				}
+				continue
+			}
+			*total = core.SaturatingAddUint64(*total, uint64(info.Size()))
 		}
 	}
-	return nil
 }

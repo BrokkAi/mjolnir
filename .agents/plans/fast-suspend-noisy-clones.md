@@ -17,8 +17,9 @@ After this change the time Suspend takes no longer depends on how much disposabl
 - [x] (2026-12-24) Measured the costs on a real session and mapped the clone removal path.
 - [x] (2026-12-24) Mapped the listing route, consent storage and dialogs; wrote Milestones 2 and 3.
 - [x] (2026-12-24) Milestone 1: rename the clone aside and delete it in the background.
-- [ ] Milestone 2: consent covers paths, not contents; `.mj/keep` is one yes or no.
-- [ ] Milestone 3: browsable keep listing in the terminal, web viewer and desktop app.
+- [x] (2026-12-24) Milestone 2: consent covers paths, not contents; `.mj/keep` is one yes or no.
+- [x] (2026-12-24) Milestone 3, listing route: newest first, one page at a time.
+- [ ] Milestone 3, dialogs: browsable keep listing in the terminal, web viewer and desktop app.
 
 
 ## Surprises & Discoveries
@@ -38,6 +39,9 @@ After this change the time Suspend takes no longer depends on how much disposabl
 - Decision: the rename hands its path to the delete task, instead of waking a task that rereads the table. Rationale: removing an orphaned worker and cleaning up a source kept after a Move also retire clones, and neither is a lifecycle operation, so waking the task from there missed them. Review then found that rereading the table also made one slow tree block the rest, let a failed read strand every tree, and needed a disk check during daemon startup. Handing over the path removes all of these. Date/Author: 2026-12-24, Claude.
 - Decision: the background task does not remove empty parent directories. Rationale: creating a clone is "make the parent, then make the child", so anything that removes the parent outside that sequence can make a Resume fail. Nothing owns those directories across sessions and instances, and an empty ignored directory is harmless. The older foreground cleanup of SSH clones and linked worktrees still does this; an issue records it. Date/Author: 2026-12-24, Claude, after review.
 - Decision: accept that a tree still being deleted when the store moves to another host with `mj migrate` stays on the old host, and that a tree on a file system that is not mounted at daemon start is forgotten. Rationale: both cost disk space only, never work, and need a rare coincidence. Date/Author: 2026-12-24, Claude.
+- Decision: an unreadable entry in the keep directory counts as something to discard, and one that disappears during the scan is skipped. Rationale: with a yes or no for the whole directory, neither is a reason to block a suspend. Both used to. Date/Author: 2026-12-24, Claude.
+- Decision: the terminal's suspend and move requests have no size limit; the web action route keeps its 32 MiB prompt limit. Rationale: the terminal sends back the whole shown list, over a local authenticated route. The web route is reachable from remote browsers, and at about 95 bytes for each path it still has room for more than 300,000 untracked files. Date/Author: 2026-12-24, Claude.
+- Decision: run the suspend preflight only with the current worker build; stage it beside an older installed one. Rationale: an older worker reads and hashes every file, and a parked remote session can keep one for a long time. The host stores each worker build once, so staging again costs a link. This also removed the translation of old results. Date/Author: 2026-12-24, Claude.
 - Decision: page the existing file listing route instead of adding a keep-specific one. Rationale: it already runs on every target type and handles older workers. Date/Author: 2026-12-24, Claude.
 - Decision: start with 30 entries and load 100 at a time, with drill-down. Rationale (user): a full list is not useful, but the user must be able to look further. Date/Author: 2026-12-24, user.
 - Decision: no hashes, sizes or timestamps in keep consent. Rationale (user): nobody cares whether a file changed after agreeing to discard it. Date/Author: 2026-12-24, user.
@@ -78,7 +82,7 @@ The daemon owns the deleting. The rename hands its path to one supervised task t
 
 Consent is the record of what the user agreed to lose. It lives in `go/internal/core/suspend_consent.go`: `UntrackedConsent` is none, any, or an explicit list of `UntrackedItem`. It is sent by the clients, stored in `sessions.closing_consent` and inside `session_moves.operation_json`, and checked by `checkOriginDeltaPreflight` in `go/internal/controller/controller_lifecycle.go` (before and after the worker stops) and by `CaptureSessionSnapshot` in `go/internal/checkpoint/snapshot.go`.
 
-Remove file identities. `UntrackedPath` and `UntrackedItem` keep the checkout and path and lose the content hash. Decoders ignore an `identity` key written by an older worker or an older stored record. Remove the hashing functions, the "unreadable file" identities, and the extra "discard all untracked" confirmation in the terminal and web, which existed only because an unreadable file cannot be hashed. A nested repository is one path; do not walk it unless something still displays its size.
+Remove file identities. `UntrackedPath` and `UntrackedItem` keep the checkout and path and lose the content hash. Decoders ignore an `identity` key in an older stored record. Remove the hashing functions, the "unreadable file" identities, and the extra "discard all untracked" confirmation in the terminal and web, which existed only because an unreadable file cannot be hashed. A nested repository is one path; do not walk it unless something still displays its size.
 
 Replace the per-file keep items with one item, `KeepDir`, that names only the checkout. A stored or received `KeepDirFile` item from an older build decodes as consent for that checkout's keep directory. Replace the per-item `Covers` search with one operation that takes all current items and returns those not covered, using a lookup table, so the check is linear.
 

@@ -149,10 +149,7 @@ func SuspendPreflightFromSpecFile(path string) (core.WorkerSuspendPreflightResul
 func RunSuspendPreflight(spec *core.WorkerSuspendPreflightSpec, git checkpoint.GitCommandRunner) (core.WorkerSuspendPreflightResult, error) {
 	var result core.WorkerSuspendPreflightResult
 	keep := checkpoint.NewKeepInventory(spec.MoveKeep)
-	if spec.IncludeOrigins {
-		origins := map[string]*string{}
-		result.AcceptedOrigins = &origins
-	}
+	result.AcceptedOrigins = make(map[string]*string, len(spec.Repositories))
 	var gitDeltaTotal *uint64
 	if spec.DryRun {
 		gitDeltaTotal = new(uint64)
@@ -183,9 +180,7 @@ func RunSuspendPreflight(spec *core.WorkerSuspendPreflightSpec, git checkpoint.G
 		if !ok {
 			return core.WorkerSuspendPreflightResult{}, errors.New("session inventory returned no repository")
 		}
-		if result.AcceptedOrigins != nil {
-			(*result.AcceptedOrigins)[repo.ID] = inventory.ObservedOrigin
-		}
+		result.AcceptedOrigins[repo.ID] = inventory.ObservedOrigin
 
 		if input.KeepDir != nil {
 			if err := keep.Scan(inventory.Checkout, *input.KeepDir, spec.DryRun); err != nil {
