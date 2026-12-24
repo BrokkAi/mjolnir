@@ -296,6 +296,14 @@ func TestStaleRunningPodmanTargetIsStoppedAndRestarted(t *testing.T) {
 			stderr: "Error: OCI runtime error: crun: the container `84f944b60b4915baffae59f396d346335349024ae71327efa37ab6d395c540b1` is not running",
 		},
 		{
+			name:   "crun remote suffix format",
+			stderr: "Error: crun: the container `84f944b60b4915baffae59f396d346335349024ae71327efa37ab6d395c540b1` is not running: OCI runtime error",
+		},
+		{
+			name:   "ssh warning plus crun container not running",
+			stderr: "Warning: Permanently added 'builder.test' (ED25519) to the list of known hosts.\nError: OCI runtime error: crun: container not running\n",
+		},
+		{
 			name:   "runc stopped container",
 			stderr: "Error: OCI runtime error: runc: exec failed: cannot exec in a stopped container",
 		},
@@ -425,6 +433,11 @@ func TestRunningPodmanProbeUnrelatedFailureNeverStopsContainer(t *testing.T) {
 	}
 	for _, stderr := range []string{
 		"ssh: connect to host example.test port 22: Connection refused",
+		"Warning: Identity file /home/user/container not running/id_ed25519 not accessible: No such file or directory.\nssh: connect to host example.test port 22: Permission denied",
+		"no such identity: /tmp/cannot exec in a stopped container/id_ed25519: No such file or directory",
+		"Warning: Identity file /tmp/Error: OCI runtime error: crun: container not running/key not accessible: No such file or directory.",
+		`Load key "/tmp/crun: container not running: OCI runtime error": Permission denied`,
+		"Error: container not running",
 		"Error: crun: clone: Resource temporarily unavailable",
 		"Error: cannot connect to Podman: podman-machine-default is not running",
 		"Error: container daemon is not running",

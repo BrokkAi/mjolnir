@@ -505,29 +505,68 @@ func recoveryTargetDetailedState(executor core.CommandExecutor, plan *core.Targe
 	return 0, fmt.Errorf("container session target reported unexpected state %s", core.RustDebugString(status))
 }
 
-var ociContainerNotRunningPattern = regexp.MustCompile(`(?i)\bcontainer\s+(?:[` + "`" + `'"][0-9a-zA-Z_.-]+[` + "`" + `'"]|mj-[0-9a-zA-Z_.-]+|[0-9a-f]{12,64})\s+is not running\b`)
+var ociContainerNotRunningPattern = regexp.MustCompile(`^(?i)(?:the\s+)?container\s+(?:[` + "`" + `'"][0-9a-zA-Z_.-]+[` + "`" + `'"]|mj-[0-9a-zA-Z_.-]+|[0-9a-f]{12,64})\s+is not running$`)
 
-// isOciContainerNotRunning reports whether a failed `podman exec` stderr
-// carries direct OCI runtime (crun/runc) proof that the container process is
-// dead while Podman's DB still reports "running" (for example after conmon
-// died without writing an exit file). Generic Podman state errors such as
-// "can only create exec sessions on running containers: container state
-// improper" are intentionally excluded because Podman emits them for paused
-// containers too; transport failures, PIDs exhaustion, and host/machine errors
-// also return false so recovery never force-stops a live or paused container.
-func isOciContainerNotRunning(stderr string) bool {
-	lower := strings.ToLower(stderr)
-	for _, needle := range []string{
-		"cannot exec in a stopped container",
+// extractPodmanOCIRuntimeMessage extracts the OCI runtime diagnostic from one
+// Podman CLI stderr line. Podman's libpod getOCIRuntimeError formats
+// "<runtime>: <msg>: OCI runtime error" and cmd/podman's formatError reorders
+// it to "Error: OCI runtime error: <runtime>: <msg>". Anchoring to Podman's
+// OCI runtime error envelope ensures unrelated SSH or transport diagnostics
+// (such as an identity-file path containing "container not running") never
+// trigger a destructive Stop.
+func extractPodmanOCIRuntimeMessage(line string) (string, bool) {
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return "", false
+	}
+	const ociTag = "OCI runtime error"
+	body := strings.TrimPrefix(line, "Error: ")
+	var rest string
+	switch {
+	case strings.HasPrefix(body, ociTag+": "):
+		rest = strings.TrimSpace(strings.TrimPrefix(body, ociTag+": "))
+		rest = strings.TrimSpace(strings.TrimSuffix(rest, ": "+ociTag))
+	case strings.HasSuffix(body, ": "+ociTag):
+		rest = strings.TrimSpace(strings.TrimSuffix(body, ": "+ociTag))
+	default:
+		return "", false
+	}
+	runtimeName, msg, ok := strings.Cut(rest, ": ")
+	if !ok || runtimeName == "" || strings.ContainsAny(runtimeName, " \t") {
+		return "", false
+	}
+	return strings.TrimSpace(msg), true
+}
+
+func isOciDeadContainerMessage(msg string) bool {
+	lower := strings.ToLower(msg)
+	lower = strings.TrimPrefix(lower, "runc ")
+	lower = strings.TrimPrefix(lower, "exec failed: ")
+	switch lower {
+	case "cannot exec in a stopped container",
 		"cannot exec in a container that has stopped",
 		"cannot exec in a stopped state",
-		"container not running",
-	} {
-		if strings.Contains(lower, needle) {
+		"container not running":
+		return true
+	}
+	return ociContainerNotRunningPattern.MatchString(msg)
+}
+
+// isOciContainerNotRunning reports whether a failed `podman exec` stderr
+// carries a Podman OCI runtime diagnostic (crun/runc) proving the container
+// process is dead while Podman's DB still reports "running" (for example after
+// conmon died without writing an exit file). Generic Podman state errors such
+// as "can only create exec sessions on running containers: container state
+// improper" and non-OCI SSH/transport errors return false so recovery never
+// force-stops a live or paused container.
+func isOciContainerNotRunning(stderr string) bool {
+	for _, line := range strings.Split(stderr, "\n") {
+		msg, ok := extractPodmanOCIRuntimeMessage(line)
+		if ok && isOciDeadContainerMessage(msg) {
 			return true
 		}
 	}
-	return ociContainerNotRunningPattern.MatchString(stderr)
+	return false
 }
 
 func probeRecoveryTarget(executor core.CommandExecutor, probe *core.CommandSpec) (recoveryInspectState, error) {
