@@ -1336,10 +1336,7 @@ func EffectiveSessionTargetRuntime(session *core.SessionRecord) (*core.TargetRun
 	if err != nil {
 		return nil, err
 	}
-	if env != nil && env.OwnerSessionID != session.ID && env.Placement.Target != nil && env.Placement.Target.SameResource(session.Target) {
-		return env.Placement.Runtime, nil
-	}
-	return nil, nil
+	return store.Ec2FenceRuntime(session, env), nil
 }
 
 func recordedSSHIdentity(session *core.SessionRecord) (string, bool) {

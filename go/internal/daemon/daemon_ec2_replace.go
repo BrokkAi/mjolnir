@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
@@ -43,21 +44,23 @@ type ec2ReplacementServiceConfig struct {
 	notify                                                   func(string)
 }
 type ec2ReplacementService struct {
-	state               *RuntimeState
-	cfg                 ec2ReplacementServiceConfig
-	ctx                 context.Context
-	cancel              context.CancelFunc
-	wakes               *ec2ReplacementWakes
-	wg                  sync.WaitGroup
-	mu                  sync.Mutex
-	suppressed          map[string]struct{}
-	retryAttempts       map[string]int
-	imdsWatchers        map[ec2ImdsWatcherKey]*ec2ImdsWatcher
-	interruptionNoticed map[string]struct{}
-	preprovisionNoticed map[string]bool
-	lastNoticeDetail    map[string]string
-	abortedNoticeDetail map[string]string
-	interruptionAt      map[string]time.Time
+	state                  *RuntimeState
+	cfg                    ec2ReplacementServiceConfig
+	ctx                    context.Context
+	cancel                 context.CancelFunc
+	wakes                  *ec2ReplacementWakes
+	wg                     sync.WaitGroup
+	mu                     sync.Mutex
+	deadHostRetirementWake *async.Notify
+	pendingDeadHosts       map[string]map[string]struct{}
+	suppressed             map[string]struct{}
+	retryAttempts          map[string]int
+	imdsWatchers           map[ec2ImdsWatcherKey]*ec2ImdsWatcher
+	interruptionNoticed    map[string]struct{}
+	preprovisionNoticed    map[string]bool
+	lastNoticeDetail       map[string]string
+	abortedNoticeDetail    map[string]string
+	interruptionAt         map[string]time.Time
 }
 
 func spawnEc2ReplacementService(r *RuntimeState, ctx context.Context) *ec2ReplacementService {
@@ -121,6 +124,10 @@ func newEc2ReplacementServiceWithConfig(r *RuntimeState, parent context.Context,
 	}
 	ctx, cancel := context.WithCancel(parent)
 	s := &ec2ReplacementService{state: r, cfg: c, ctx: ctx, cancel: cancel, suppressed: map[string]struct{}{}, retryAttempts: map[string]int{}, imdsWatchers: map[ec2ImdsWatcherKey]*ec2ImdsWatcher{}, interruptionNoticed: map[string]struct{}{}, preprovisionNoticed: map[string]bool{}, lastNoticeDetail: map[string]string{}, abortedNoticeDetail: map[string]string{}, interruptionAt: map[string]time.Time{}}
+	s.deadHostRetirementWake = async.NewNotify()
+	s.pendingDeadHosts = make(map[string]map[string]struct{})
+	s.wg.Add(1)
+	go func() { defer s.wg.Done(); s.runDeadHostRetirement() }()
 	s.wakes = newEc2ReplacementWakes(ctx, c.debounce, s.runTarget)
 	if r != nil && r.ec2ImdsReconcile != nil && c.imdsExecutorFactory != nil {
 		s.wg.Add(1)
@@ -250,6 +257,7 @@ func (s *ec2ReplacementService) runTarget(ctx context.Context, name string, hint
 		s.scheduleRetry(ctx, name, hint)
 		return
 	}
+	s.trackReleasedFence(row)
 	if row != nil && row.PausedBeforeFencing() {
 		next, handled, e := s.recheckPausedStandby(ctx, *row)
 		if e != nil {
@@ -325,6 +333,7 @@ func (s *ec2ReplacementService) runTarget(ctx context.Context, name string, hint
 					if reloaded.Phase != prevPhase || reloaded.UpdatedAt != prevUpdatedAt {
 						s.resetRetry(name)
 					}
+					s.trackReleasedFence(reloaded)
 					row = reloaded
 					continue
 				}
@@ -334,6 +343,7 @@ func (s *ec2ReplacementService) runTarget(ctx context.Context, name string, hint
 		case core.Ec2ReplacementPhaseCleaningOldHost:
 			var updated core.Ec2HostReplacementRecord
 			updated, err = runEc2ReplacementCleanOldHostPhase(ctx, *row, sd)
+			s.trackReleasedFence(&updated)
 			s.logError(ctx, name, err)
 			if err == nil && updated.Phase == core.Ec2ReplacementPhaseCompleted && updated.CompletedNewOperation != nil {
 				s.ensureImdsWatcher(name, *updated.CompletedNewOperation)
@@ -342,6 +352,7 @@ func (s *ec2ReplacementService) runTarget(ctx context.Context, name string, hint
 		default:
 			return
 		}
+		s.trackReleasedFence(&next)
 		if next.ReplacementID != "" && (next.Phase != prevPhase || next.UpdatedAt != prevUpdatedAt) {
 			s.resetRetry(name)
 		}
@@ -387,6 +398,13 @@ func ec2ConfiguredOperations(cfg core.Config, recordsRoot string) map[string]str
 }
 
 func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
+	released, err := store.ListReleasedEc2ReplacementOldOperations()
+	if err != nil {
+		return err
+	}
+	for _, op := range released {
+		s.trackDeadHostRetirement(filepath.Join(s.cfg.recordsRoot, op, "id_ed25519"))
+	}
 	rows, err := store.ListInFlightEc2HostReplacements()
 	if err != nil {
 		return err
