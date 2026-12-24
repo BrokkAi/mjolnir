@@ -76,11 +76,48 @@ func WorkerInstallForTarget(locator *core.TargetsTargetLocator, executor core.Co
 	if err != nil {
 		return nil, err
 	}
+	return workerInstallForImage(imageBuild, carried, func() (string, error) { return WorkerBinaryFor(locator, executor) })
+}
+
+// WorkerInstallForPreparedImage makes the same choice for a replacement that
+// does not exist yet. It asks the pinned image, because the source container
+// can have another worker and another architecture.
+func WorkerInstallForPreparedImage(plan *targets.RetainedContainer, source *core.TargetsTargetLocator, executor core.CommandExecutor) (WorkerInstall, error) {
+	if source.Kind == core.TargetsTargetLocatorSshNitro {
+		// Nitro runs no command from an image without starting a VM, and its
+		// images always have the host's platform.
+		inspection, err := plan.InspectPreparedImage(executor)
+		if err != nil {
+			return nil, err
+		}
+		build, carried := ImageWorkerLabel(inspection)
+		return workerInstallForImage(build, carried, func() (string, error) { return WorkerBinaryFor(source, executor) })
+	}
+	// The first line stays the platform's, even if `uname` prints nothing.
+	output, err := plan.RunInPreparedImage("uname -sm || echo; "+imageWorkerBuildScript, executor)
+	if err != nil {
+		return nil, err
+	}
+	platformText, buildText, _ := strings.Cut(string(output), "\n")
+	build, carried, err := parseImageWorkerBuild([]byte(buildText))
+	if err != nil {
+		return nil, err
+	}
+	return workerInstallForImage(build, carried, func() (string, error) {
+		platform, err := targets.TargetPlatformParse(platformText)
+		if err != nil {
+			return "", err
+		}
+		return workerBinaryForPlatform(platform, WorkerBinaryRequirementForOs(platform.Os), executor)
+	})
+}
+
+func workerInstallForImage(imageBuild string, carried bool, hostWorker func() (string, error)) (WorkerInstall, error) {
 	imageIsCurrent := carried && imageBuild == core.WorkerBuildID()
 	if imageIsCurrent && core.ReleaseImageCarriesWorker() {
 		return WorkerInstallImage{}, nil
 	}
-	binary, err := WorkerBinaryFor(locator, executor)
+	binary, err := hostWorker()
 	if err == nil {
 		return WorkerInstallHost{Path: binary}, nil
 	}

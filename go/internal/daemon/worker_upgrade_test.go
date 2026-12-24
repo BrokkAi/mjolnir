@@ -407,7 +407,7 @@ func TestHarnessFailureSettlementHoldsHandoffAdmissionAndRespectsTheRevision(t *
 
 	// Hold SQLite's real writer lock so settlement cannot finish. This
 	// exercises durable write ownership rather than a fake persistence call.
-	database, err := sql.Open("sqlite", store.DatabasePath())
+	database, err := sql.Open("sqlite", store.DatabasePath()+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -593,7 +593,7 @@ func TestHarnessFailureSettlementAndALifecycleExcludeEachOther(t *testing.T) {
 	held.Release()
 
 	// Hold SQLite's writer lock so the settlement stops at its write.
-	database, err := sql.Open("sqlite", store.DatabasePath())
+	database, err := sql.Open("sqlite", store.DatabasePath()+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		t.Fatal(err)
 	}
