@@ -828,7 +828,7 @@ func (r *RuntimeState) waitForReadySession(ctx context.Context, sessionID string
 		}
 		if tried.parked {
 			// The queued step itself keeps the session from being parked again.
-			started, err := r.unparkSession(ctx, sessionID)
+			started, err := r.unparkSession(ctx, sessionID, true)
 			if err != nil {
 				return sessionruntime.ManagedSessionHandle{}, nil, &startupWakeFailure{cause: err}
 			}

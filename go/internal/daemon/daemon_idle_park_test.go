@@ -929,3 +929,65 @@ func TestReplacementParkCountsTheIdleLimitOnTheDaemonsClock(t *testing.T) {
 		}
 	}
 }
+
+// A Resume is answered once the wake is stored, so its client may be gone when
+// the wake fails. A store failure is then left to a requester that tries the
+// wake again, and is otherwise reported.
+func TestAStoreFailureAfterAnAcceptedWakeIsReportedOnce(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	configureTopLevel(t, core.HarnessKindCodex)
+	logs := startupRetryLogs(t)
+	state := testRuntimeStateLoadingTheStore(t)
+	for _, requester := range []struct {
+		name    string
+		retries bool
+		reports int
+	}{
+		{"resume", false, 1},
+		{"resume-and-queued-input", true, 0},
+	} {
+		t.Run(requester.name, func(t *testing.T) {
+			record := saveTopLevel(t, requester.name, core.SessionStateParked)
+			if err := state.ReloadController(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			watch, finish := heldUnpark(t, state, record)
+			resumed, err := state.startResumeSession(t.Context(), client.ResumeSessionRequest{SessionID: record.ID, WorkspaceID: record.WorkspaceID, ProfileID: record.LastProfile, TargetTemplateID: record.TargetTemplateID}, NewLifecycleControl())
+			if err != nil {
+				t.Fatal(err)
+			}
+			queued := make(chan error, 1)
+			if requester.retries {
+				go func() { queued <- state.RetryUnparkSession(t.Context(), record.ID) }()
+				stillWaiting(t, queued, "queued input")
+			}
+			state.acceptWake(record.ID)
+			if _, err := resumed.accepted(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			resumed.acceptance.Close()
+			resumed.result.Close()
+			finish(&store.LocalFailure{Cause: errors.New("disk I/O error")})
+			if _, err := startupTestWaitResult(t, watch, parkTestTimeout); !store.IsLocalFailure(err) {
+				t.Fatalf("the wake ended with %v, want the store failure", err)
+			}
+			if requester.retries {
+				if err := waitForResult(t, queued, "queued input"); !store.IsLocalFailure(err) {
+					t.Errorf("queued input got %v, want the store failure", err)
+				}
+			}
+			notices, err := store.LoadSessionNotices(record.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(notices) != requester.reports {
+				t.Errorf("the conversation has %d notices, want %d", len(notices), requester.reports)
+			}
+			if count := startupLogLines(logs, "ERROR", "session_id="+record.ID+" "); count != requester.reports {
+				t.Errorf("the log has %d errors, want %d", count, requester.reports)
+			}
+		})
+	}
+}

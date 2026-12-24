@@ -65,7 +65,7 @@ func TestAWakeReportsEveryUnreadableTableAsAStoreFailure(t *testing.T) {
 
 // A wake whose worker did not run is undone. When the store stopped the wake,
 // it can be tried again and the session records no error, unless the worker
-// left a failure of its own or what it left cannot be read.
+// left a failure of its own that can be read.
 func TestAnUndoneWakeKeepsItsStoreFailure(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	if !subagentParkInChild(t, parkOnLocalBare) {
@@ -85,7 +85,7 @@ func TestAnUndoneWakeKeepsItsStoreFailure(t *testing.T) {
 	}{
 		{"the store failed", unreadable, `{"launch_id":"an-earlier-launch","reason":"startup failed"}`, unreadable.Error(), true},
 		{"the store and the worker failed", unreadable, `{"launch_id":"this-launch","reason":"startup failed"}`, "the worker exited: startup failed", false},
-		{"the store failed and the exit record is unreadable", unreadable, `{"launch_id":`, unreadable.Error(), false},
+		{"the store failed and the exit record is unreadable", unreadable, `{"launch_id":`, unreadable.Error(), true},
 		{"the connection failed", errors.New("connection failed"), `{"launch_id":"an-earlier-launch","reason":"startup failed"}`, "connection failed", false},
 	} {
 		t.Run(wake.name, func(t *testing.T) {

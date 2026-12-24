@@ -403,12 +403,19 @@ func (t *lifecycleTask) prepareWorker(ctx context.Context, prepare workerPrepara
 // after its record says Running: only the end of the operation says whether it
 // succeeded.
 func (r *RuntimeState) UnparkSession(ctx context.Context, sessionID string) error {
-	_, err := r.unparkSession(ctx, sessionID)
+	_, err := r.unparkSession(ctx, sessionID, false)
+	return err
+}
+
+// RetryUnparkSession is UnparkSession for a caller that tries again when the
+// daemon's store stopped the wake, and that reports such a failure itself.
+func (r *RuntimeState) RetryUnparkSession(ctx context.Context, sessionID string) error {
+	_, err := r.unparkSession(ctx, sessionID, true)
 	return err
 }
 
 // unparkSession also reports whether the session had to be started.
-func (r *RuntimeState) unparkSession(ctx context.Context, sessionID string) (started bool, err error) {
+func (r *RuntimeState) unparkSession(ctx context.Context, sessionID string, requesterRetries bool) (started bool, err error) {
 	// A park still finishing would otherwise refuse this as a second
 	// lifecycle operation; waiting for it keeps input that raced the park from
 	// failing.
@@ -427,12 +434,16 @@ func (r *RuntimeState) unparkSession(ctx context.Context, sessionID string) (sta
 		}
 		return false, nil
 	}
-	watch, err := r.startOrJoinLifecycleControlledWork(ctx, sessionID, lifecycleKindUnpark, nil, nil, nil, unparkWork)
+	wake, err := r.admitLifecycleMode(ctx, sessionID, lifecycleKindUnpark, lifecycleStart{
+		origin:           core.LifecycleOriginAutomatic,
+		phase:            lifecyclePhaseExecuting{},
+		requesterRetries: requesterRetries,
+	}, nil, admissionModeReplay, false, unparkWork)
 	if err != nil {
 		return false, err
 	}
-	defer watch.Close()
-	if _, err := runtimeStateWaitLifecycleResult(ctx, watch); err != nil {
+	defer wake.result.Close()
+	if _, err := runtimeStateWaitLifecycleResult(ctx, wake.result); err != nil {
 		return false, err
 	}
 	r.publishRevision()
@@ -493,7 +504,7 @@ func (r *RuntimeState) ensureSessionAwake(ctx context.Context, sessionID string)
 		return func() {}, false, nil
 	}
 	release = r.HoldSessionInput(sessionID)
-	started, err = r.unparkSession(ctx, sessionID)
+	started, err = r.unparkSession(ctx, sessionID, false)
 	if err == nil && started {
 		// The start has ended before the target feed installs the actor.
 		_, err = r.sessionManager.WaitForSession(ctx, sessionID, 5*time.Second)
