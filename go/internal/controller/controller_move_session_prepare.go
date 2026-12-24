@@ -280,21 +280,21 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	if selection.ClearResourceAllocation {
 		inheritedSize = nil
 	}
-	size, mounts, destinationNotice := destinationSettings(
+	size, mounts, dropped := destinationSettings(
 		target,
 		inheritedSize,
 		source.AdditionalMounts,
 		selection.ResourceAllocation,
 		selection.AdditionalMounts,
 	)
-	if destinationNotice != nil {
+	if dropped.any() {
 		if size == nil {
 			selection.ClearResourceAllocation = true
 		}
 		selection.AdditionalMounts = &mounts
 	}
-	if destinationNotice != nil {
-		executor.NotifyNotice(destinationNotice.English())
+	if notice, ok := dropped.moveNotice(); ok {
+		executor.NotifyNotice(notice.English())
 	}
 	// The environment decision and the destination size are one decision,
 	// so one function makes both and the sealed selection is what it

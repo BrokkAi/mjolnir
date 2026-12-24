@@ -1433,3 +1433,41 @@ func TestLiveSyncReportsRefChangesAfterToolCompletions(t *testing.T) {
 		t.Fatal("the new ref was not reported")
 	}
 }
+
+// A Git that the kernel holds in a file system that does not answer ends only
+// when the file system does. The probe here ignores its cancellation the same
+// way.
+func TestClosingTheRefMonitorLeavesAProbeThatCannotEnd(t *testing.T) {
+	durable, err := openRelay(t, filepath.Join(t.TempDir(), "relay"), "018f9dd2-a3b4-7c8d-9000-123456789abc", "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := NewRelayCell(durable)
+	probing, answer := make(chan struct{}), make(chan struct{})
+	monitor := startRefMonitorWith(relay, func(context.Context) ([]gitRefProbe, error) {
+		close(probing)
+		<-answer
+		return []gitRefProbe{{stdout: []byte("late")}}, nil
+	}, 10*time.Millisecond)
+	<-probing
+	monitor.toolFinished()
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		monitor.close()
+	}()
+	select {
+	case <-closed:
+	case <-time.After(10 * time.Second):
+		t.Error("close waits for a probe that cannot end")
+	}
+	close(answer)
+	select {
+	case <-monitor.done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the monitor's loop did not end after its probe did")
+	}
+	if changes := relay.gitRefChanges.Borrow(); changes != 0 {
+		t.Fatalf("a closed monitor reported %d ref changes", changes)
+	}
+}

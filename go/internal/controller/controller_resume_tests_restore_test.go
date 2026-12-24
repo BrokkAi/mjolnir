@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -96,10 +97,6 @@ func freshNativeResumeForEachHarness(t *testing.T, opening freshNativeOpening, s
 		return
 	}
 	for _, harness := range []string{"claude", "codex"} {
-		dropNotice := "0"
-		if t.Name() == "TestMoveToBareRecordsDroppedSettingsInTranscript" {
-			dropNotice = "1"
-		}
 		liveSync := "0"
 		if strings.HasPrefix(t.Name(), "TestLiveSync") {
 			liveSync = "1"
@@ -113,7 +110,6 @@ func freshNativeResumeForEachHarness(t *testing.T, opening freshNativeOpening, s
 		}
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName("controller::resume::tests", t.Name())).
 			Env(freshNativeResumeChild, harness).
-			Env("MJ_TEST_MOVE_DROP_NOTICE", dropNotice).
 			Env("MJ_TEST_LIVE_SYNC_RESTORE", liveSync).
 			Env("MJ_TEST_RESTORE_GENERATION", generation).
 			Env("MJ_WORKER_BINARY", core.FakeWorkerDispatcher()).
@@ -148,6 +144,12 @@ func freshNativeResumeBody(t *testing.T, harness core.HarnessKind, opening fresh
 	directory := t.TempDir()
 	// A local bare worker root has to end in the session id.
 	workerRoot := filepath.Join(directory, sessionID)
+	movedToBare := t.Name() == "TestMoveToBareRecordsDroppedSettingsInTranscript"
+	resumedOnBare := t.Name() == "TestResumeOnBareKeepsTheSavedContainerSettings"
+	if resumedOnBare {
+		// The whole resume runs, so it provisions the root itself.
+		workerRoot = core.CurrentDataLayout().WorkerRoot(sessionID)
+	}
 	// A checkout at its repository's root is recorded with a trailing
 	// separator, as `<repo>/.mj/clones/<id>/`.
 	checkout := filepath.Join(directory, "checkout") + string(filepath.Separator)
@@ -271,6 +273,18 @@ exit 0
 		session.NativeSessionID = &native
 	}
 	session.Checkpoint = &archiveMetadata
+	// Claude has a size and a directory saved for a container, Codex a size.
+	savedSize := core.SessionResourceAllocationContainer{Cpus: 2, MemoryBytes: 1024 * 1024 * 1024}
+	var savedMounts []core.AdditionalMount
+	if harness == core.HarnessKindClaude {
+		savedMounts = []core.AdditionalMount{{Source: "/saved/library", Destination: "/library", Access: core.MountAccessRo}}
+	}
+	if resumedOnBare {
+		session.State = core.SessionStateStopped
+		session.Target = nil
+		session.ResourceAllocation = savedSize
+		session.AdditionalMounts = savedMounts
+	}
 	requireNoError(t, store.SaveSession(&session))
 	requireNoError(t, store.SaveMaterializedSession(&archivedProjection))
 	stopped := core.StoppedSubagent{
@@ -292,10 +306,10 @@ exit 0
 	profile := controller.Config.Profiles[profileID]
 
 	var moveNotice []l10n.Message
-	if os.Getenv("MJ_TEST_MOVE_DROP_NOTICE") == "1" {
+	if movedToBare {
 		source := store.CheckpointTestSession(sessionID)
-		allocation := core.SessionResourceAllocationContainer{Cpus: 2, MemoryBytes: 1024 * 1024 * 1024}
-		source.ResourceAllocation = allocation
+		source.ResourceAllocation = savedSize
+		source.AdditionalMounts = savedMounts
 		operation := SourceRecoveryOperation(&source)
 		operation.RecoverySession = &source
 		if notice, ok := moveDestinationNotice(core.TargetTemplateLocalBare{}, &operation); ok {
@@ -358,6 +372,10 @@ exit 0
 	}
 	var restoreErr error
 	store.WorkerTestScopeAsync(ctx, sessionID, func(ctx context.Context) struct{} {
+		if resumedOnBare {
+			_, restoreErr = controller.ResumeSessionControlled(ctx, sessionID, profileID, "local-bare", store.SessionResumeOptions{}, core.ProcessExecutor{})
+			return struct{}{}
+		}
 		owner, err := store.Require(ctx, sessionID)
 		requireNoError(t, err)
 		gate, _ := owner.Admission().GateAndSession()
@@ -500,6 +518,13 @@ exit 0
 		if durableRecord.NativeSessionID == nil || *durableRecord.NativeSessionID != "fresh-native" {
 			t.Fatalf("durable native session = %v", durableRecord.NativeSessionID)
 		}
+		if resumedOnBare {
+			for _, kept := range []*core.SessionRecord{record, durableRecord} {
+				if !reflect.DeepEqual(kept.ResourceAllocation, core.SessionResourceAllocation(savedSize)) || !slices.Equal(kept.AdditionalMounts, savedMounts) {
+					t.Fatalf("the resume left %v and %v saved", kept.ResourceAllocation, kept.AdditionalMounts)
+				}
+			}
+		}
 		wantPolicy := core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
 		if !reflect.DeepEqual(durableRecord.Subagents, &wantPolicy) {
 			t.Fatalf("Resume retains legacy policy across differing creation defaults: %#v", durableRecord.Subagents)
@@ -609,13 +634,19 @@ exit 0
 			if got := mentions(projection, "[session restarted]"); got != replacedLines {
 				t.Fatalf("%d, want %d", got, replacedLines)
 			}
-			if os.Getenv("MJ_TEST_MOVE_DROP_NOTICE") == "1" {
-				if got := mentions(projection, "container size"); got != 1 {
-					t.Fatalf("%d: %#v", got, projection.Transcript)
-				}
-				if got := mentions(projection, "were dropped"); got != 1 {
-					t.Fatalf("%d: %#v", got, projection.Transcript)
-				}
+			settingsNotice := ""
+			switch {
+			case movedToBare && len(savedMounts) > 0:
+				settingsNotice = "This session's container size and attached directories /saved/library don't apply on a bare target and were dropped."
+			case movedToBare:
+				settingsNotice = "This session's container size doesn't apply on a bare target and was dropped."
+			case resumedOnBare && len(savedMounts) > 0:
+				settingsNotice = "This session started without its container size and attached directories /saved/library, which don't apply on a bare target. They stay saved for a later resume in a container."
+			case resumedOnBare:
+				settingsNotice = "This session started without its container size, which doesn't apply on a bare target. It stays saved for a later resume in a container."
+			}
+			if settingsNotice != "" && (mentions(projection, settingsNotice) != 1 || mentions(projection, "container size") != 1) {
+				t.Fatalf("want one line %q: %#v", settingsNotice, projection.Transcript)
 			}
 			// The person sees one line about the stopped sub-agent.
 			wantStopped := 0
@@ -675,6 +706,12 @@ func TestRestoreFencesOldGenerationWithAndWithoutRebuild(t *testing.T) {
 
 // Hard-won: live Move to bare omitted its dropped-settings transcript notice.
 func TestMoveToBareRecordsDroppedSettingsInTranscript(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	freshNativeResumeForEachHarness(t, freshNativeOpeningNothingToLoad, freshNativeStoppedSubagentsNone)
+}
+
+// Hard-won: #2376: the line after a Resume said the saved settings were dropped, although the session keeps them.
+func TestResumeOnBareKeepsTheSavedContainerSettings(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	freshNativeResumeForEachHarness(t, freshNativeOpeningNothingToLoad, freshNativeStoppedSubagentsNone)
 }

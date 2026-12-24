@@ -636,6 +636,9 @@ Test breaking migrations with isolated `MJ_CONFIG_DIR` and `MJ_DATA_DIR`. A
 feature request does not authorize an incompatible upgrade of the live store.
 Keep existing isolated tests isolated even for compatible changes. Never rewrite
 an already-applied migration; give subsequent schema changes a new revision.
+Never reuse a revision number, even one whose change was withdrawn before it
+was pushed: a store that recorded it skips the new change. Leave a step that
+only records the number.
 
 Keep startup migrations O(1) on large tables (`materialized_transcript_items`,
 `api_events`, `native_agent_transcript`): never run a blocking full-table

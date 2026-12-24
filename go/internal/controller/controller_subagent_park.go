@@ -183,6 +183,14 @@ func (c *Controller) IdleParkRefusal(session *core.SessionRecord) (string, error
 			return fmt.Sprintf("session %s still runs in its environment", id), nil
 		}
 	}
+	// A session that waits for a person's decision is not idle.
+	deciding, err := store.SessionHasOpenDecision(session.ID)
+	if err != nil {
+		return "", err
+	}
+	if deciding {
+		return "a decision is open", nil
+	}
 	pending, err := store.NextStartupDelivery(session.ID)
 	if err != nil {
 		return "", err
@@ -387,6 +395,14 @@ func (c *Controller) stopIdleWorker(ctx context.Context, admission *core.Session
 			return outcome, nil
 		}
 		if request.idle != nil {
+			if request.idle.Mode == IdleParkAfterInquiry {
+				// Facts stored since the first check. A decision whose turn was
+				// interrupted may still be stored after this one: its answer
+				// wakes the session.
+				if refused, err = c.IdleParkRefusal(session); err != nil || refused != "" {
+					return ParkOutcomeBusy, err
+				}
+			}
 			if request.idle.Mode == IdleParkInsteadOfUpgrade {
 				if WorkerRunsInstalledBuild(snapshot.WorkerBuild, core.WorkerBuildID()) {
 					refused = "worker already current"
