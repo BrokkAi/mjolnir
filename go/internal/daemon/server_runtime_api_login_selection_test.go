@@ -14,6 +14,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 // Hard-won: 1b077959: refused credentials allowed ten more doomed children to spawn on the same profile.
@@ -53,7 +54,8 @@ func TestSpawnRefusesAProfileWhoseLoginIsKnownToBeRefused(t *testing.T) {
 	}
 }
 
-// Hard-won: #2064: an account Google wants verified fails every turn, but its quota read as unknown or as its last good reading, so load balancing offered it.
+// An account Google wants verified fails every turn, yet its quota would read
+// as unknown or as its last good reading, which load balancing accepts.
 func TestAProfileWaitingForAccountVerificationIsNotOfferedUntilAProbeSucceeds(t *testing.T) {
 	if !isolatedTestStore(t, apiTestsModule) {
 		return
@@ -67,6 +69,9 @@ func TestAProfileWaitingForAccountVerificationIsNotOfferedUntilAProbeSucceeds(t 
 		report := cloneProfileQuota(good)
 		if failure != "" {
 			report.Windows, report.Error, report.AccountVerificationURL = nil, &failure, page
+		}
+		if err := store.SaveQuotaReport("test-identity", &report); err != nil {
+			t.Fatal(err)
 		}
 		if !publishQuotaOutcome(reports, &accounts.QuotaRefreshOutcome{CacheIdentity: "test-identity", Report: report}) {
 			t.Fatal("the check was not published")
@@ -98,6 +103,19 @@ func TestAProfileWaitingForAccountVerificationIsNotOfferedUntilAProbeSucceeds(t 
 	publish("connection reset by peer", nil)
 	if offered() {
 		t.Fatal("a failed check lifted the block")
+	}
+	// The next daemon starts from the store.
+	func() {
+		reports := backend.quotaReports.Lock()
+		defer backend.quotaReports.Unlock()
+		publication := accounts.QuotaReportPublication{CacheIdentity: "test-identity"}
+		if err := restoreQuotaPublication(&publication); err != nil {
+			t.Fatal(err)
+		}
+		(*reports)["codex-high"] = publication
+	}()
+	if offered() {
+		t.Fatal("a restart lifted the block")
 	}
 	func() {
 		reports := backend.quotaReports.Lock()

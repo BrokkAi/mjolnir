@@ -138,8 +138,18 @@ func TestQuotaHistoryRetainsRawProbesWhileTheCachePreservesResetTimes(t *testing
 	if got := load(); quotaTestJSON(t, got) != quotaTestJSON(t, lastGood) {
 		t.Fatalf("a failed probe replaced the cache: %s", quotaTestJSON(t, got))
 	}
-	report.Error = nil
+	// A verification refusal is kept, with the known reset times, through
+	// later failures and until a probe succeeds.
 	report.RateLimitedUntilEpochSeconds = nil
+	for _, page := range []*string{text("https://accounts.google.com/verify"), nil} {
+		report.AccountVerificationURL = page
+		save("account-a")
+		observed = append(observed, quotaTestClone(t, report))
+		if got := load(); got.AccountVerificationURL == nil || quotaTestJSON(t, got.Windows) != quotaTestJSON(t, lastGood.Windows) {
+			t.Fatalf("stored refusal = %s", quotaTestJSON(t, got))
+		}
+	}
+	report.Error = nil
 	save("account-a")
 	observed = append(observed, quotaTestClone(t, report))
 	// Different configurations under the same profile stay distinguishable.
