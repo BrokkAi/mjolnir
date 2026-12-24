@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -426,38 +427,77 @@ func TestUtilMcpShutdownWaitsForAnOutputDeliveryInFlight(t *testing.T) {
 func TestUtilMcpMonitorDeliversAllOutputWhenDeliveryOutlastsTheCommand(t *testing.T) {
 	root := core.ShortTempDir(t)
 	relay := utilMCPTestRelay(t, root)
+	// Comparing the growing mailbox after every commit is quadratic.
+	relay.Write(func(durable *DurableRelay) { durable.db.skipVerify = true })
 	guard := utilMCPTestService(t, root, relay, newDispatchWakeChannel())
 	defer guard.Shutdown()
+	// More than a pipe holds; then a line whose delivery the test holds; then
+	// what fits in the smallest pipe Linux gives (two pages), so the command
+	// can exit while that delivery is held.
+	monitor := utilMCPTestRPC(t, filepath.Join(root, UtilMCPSocket), "monitor", map[string]any{
+		"description": "held",
+		"command": `seq 15000
+while [ ! -e armed ]; do sleep 0.01; done; echo held
+while [ ! -e holding ]; do sleep 0.01; done; seq 15001 16200; touch exiting`,
+	})
+	id := monitor["task_id"].(string)
+	var first, rest strings.Builder
+	for line := 1; line <= 15000; line++ {
+		fmt.Fprintln(&first, line)
+	}
+	for line := 15001; line <= 16200; line++ {
+		fmt.Fprintln(&rest, line)
+	}
+	header := fmt.Sprintf("[mj-util monitor %s: held]\n", id)
+	delivered := func() string {
+		var got strings.Builder
+		relay.Write(func(durable *DurableRelay) {
+			for _, event := range durable.snapshot.PendingMailboxEvents {
+				if output, ok := strings.CutPrefix(event.Body.(core.MailboxEventBodyPlainText).Text, header); ok {
+					got.WriteString(output)
+				}
+			}
+		})
+		return got.String()
+	}
+	await := func(what string, done func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(30 * time.Second); !done(); time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for %s", what)
+			}
+		}
+	}
+	touch := func(name string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	await("the first output", func() bool { return delivered() == first.String() })
 	gate := &utilMCPMonitorGate{reached: make(chan struct{}), release: make(chan struct{})}
 	guard.service.monitorBeforeOutputMu.Lock()
 	guard.service.monitorBeforeOutput = gate
 	guard.service.monitorBeforeOutputMu.Unlock()
-	// More than one wake holds, and little enough beyond it that the command
-	// can write the rest and exit while the first wake is held.
-	monitor := utilMCPTestRPC(t, filepath.Join(root, UtilMCPSocket), "monitor", map[string]any{"description": "held", "command": "seq 4500"})
+	release := sync.OnceFunc(func() { close(gate.release) })
+	defer release()
+	touch("armed")
 	select {
 	case <-gate.reached:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the monitor's output never reached its delivery")
+	case <-time.After(30 * time.Second):
+		t.Fatal("the held output never reached its delivery")
 	}
-	time.Sleep(1500 * time.Millisecond)
-	close(gate.release)
-	id := monitor["task_id"].(string)
-	utilMCPTestWaitGone(t, guard, id, 30*time.Second)
-	var want, got strings.Builder
-	for line := 1; line <= 4500; line++ {
-		fmt.Fprintln(&want, line)
-	}
-	header := fmt.Sprintf("[mj-util monitor %s: held]\n", id)
-	relay.Write(func(durable *DurableRelay) {
-		for _, event := range durable.snapshot.PendingMailboxEvents {
-			if output, ok := strings.CutPrefix(event.Body.(core.MailboxEventBodyPlainText).Text, header); ok {
-				got.WriteString(output)
-			}
-		}
+	touch("holding")
+	await("the command to end", func() bool {
+		_, err := os.Stat(filepath.Join(root, "exiting"))
+		return err == nil
 	})
-	if got.String() != want.String() {
-		t.Fatalf("delivered %d bytes ending %q, want %d ending %q", got.Len(), tail(got.String()), want.Len(), tail(want.String()))
+	// Longer than the second the monitor allows after the exit.
+	time.Sleep(1500 * time.Millisecond)
+	release()
+	utilMCPTestWaitGone(t, guard, id, 30*time.Second)
+	if got, want := delivered(), first.String()+"held\n"+rest.String(); got != want {
+		t.Fatalf("delivered %d bytes ending %q, want %d ending %q", len(got), tail(got), len(want), tail(want))
 	}
 }
 
