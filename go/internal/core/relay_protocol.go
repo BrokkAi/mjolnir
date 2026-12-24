@@ -1397,7 +1397,9 @@ func (e RelayRequestEnvelope) MarshalJSONTo(enc *jsontext.Encoder) error {
 func (e RelayRequestEnvelope) requestForPeer() (any, error) {
 	_, isSync := e.Request.(RelayRequestPrepareSync)
 	_, isTerminal := e.Request.(RelayRequestSessionTerminal)
-	if !isSync && !isTerminal && e.ProtocolVersion != RelayLegacyMailboxProtocol {
+	oldSync := isSync && e.ProtocolVersion < max(RelaySyncReportDirectoriesProtocol, RelayManagedWorktreeSyncProtocol, RelaySyncRepositoryBorrowedProtocol)
+	oldTerminal := isTerminal && e.ProtocolVersion < RelaySessionTerminalInputProtocol
+	if !oldSync && !oldTerminal && e.ProtocolVersion != RelayLegacyMailboxProtocol {
 		return e.Request, nil
 	}
 	encoded, err := relayMarshalJSON(e.Request)

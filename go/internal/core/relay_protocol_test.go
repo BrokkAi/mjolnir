@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"runtime"
 	"slices"
@@ -1557,5 +1558,81 @@ func TestADecodedRelayEventDoesNotShareTheFrame(t *testing.T) {
 	clear(frame)
 	if got := string(event.observationJSON); got != want || !strings.Contains(got, "kept") {
 		t.Fatalf("the event's bytes changed with the frame: %q, want %q", got, want)
+	}
+}
+
+// Requests with a form for older peers are rewritten only for those peers: a
+// member is sent from the protocol that added it, and a peer that takes every
+// member is written the request itself, not a separate encoding of it.
+func TestRequestsAreRewrittenOnlyForPeersThatNeedIt(t *testing.T) {
+	sync := RelayRequestPrepareSync{
+		Repositories: []SyncRepository{{
+			ID: "r", Checkout: "/r", Managed: true, Borrowed: true, AcceptedOrigin: AcceptedOrigin{Kind: AcceptedOriginKindNoOrigin},
+		}},
+		ReportDirectories: &[]string{"/reports"},
+	}
+	terminal := RelayRequestSessionTerminal{Operation: RelaySessionTerminalWrite, TerminalID: "t", InputAttachment: "viewer", InputSequence: 7}
+	for _, step := range []struct {
+		request RelayRequest
+		added   map[string]uint32
+	}{
+		{sync, map[string]uint32{
+			"report_directories": RelaySyncReportDirectoriesProtocol, "accepted_origin": RelaySyncReportDirectoriesProtocol,
+			"managed": RelayManagedWorktreeSyncProtocol, "borrowed": RelaySyncRepositoryBorrowedProtocol, "checkout": 0,
+		}},
+		{terminal, map[string]uint32{
+			"input_attachment": RelaySessionTerminalInputProtocol, "input_sequence": RelaySessionTerminalInputProtocol, "terminal_id": 0,
+		}},
+	} {
+		newest := slices.Max(slices.Collect(maps.Values(step.added)))
+		for version := RelayLegacyMailboxProtocol; version <= RelayProtocolVersion; version++ {
+			envelope := RelayRequestEnvelope{RequestID: "r", ProtocolVersion: version, Request: step.request}
+			frame := string(encodedFrame(t, envelope))
+			for member, since := range step.added {
+				if sent := strings.Contains(frame, `"`+member+`":`); sent != (version >= since) {
+					t.Errorf("protocol %d, %q sent: %v: %s", version, member, sent, frame)
+				}
+			}
+			forPeer, err := envelope.requestForPeer()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, rewritten := forPeer.(json.RawMessage); rewritten != (version < newest) {
+				t.Errorf("protocol %d, %T encoded separately: %v", version, step.request, rewritten)
+			}
+		}
+	}
+}
+
+// encoding/json matches a member name that differs only in case and keeps the
+// last of repeated members. It also decodes a json.RawMessage into the bytes
+// the field already has, which here are the frame's own.
+func TestRawMembersFollowEncodingJSONAndLeaveTheFrameAlone(t *testing.T) {
+	type target struct {
+		ID   int             `json:"id"`
+		Body json.RawMessage `json:"body_rest"`
+	}
+	names := []string{"body_rest", "BODY_REST", "Body_Rest", "body_re\u017ft", "bodyrest", "body-rest"}
+	for _, first := range names {
+		for _, second := range names {
+			for _, values := range [][2]string{{`"long value"`, `1`}, {`1`, `"long value"`}, {`{"a":1}`, `null`}} {
+				frame := fmt.Sprintf(`{%q:%s,"ID":1,%q:%s,"id":2}`, first, values[0], second, values[1])
+				var want, got target
+				if err := json.Unmarshal([]byte(frame), &want); err != nil {
+					t.Fatal(err)
+				}
+				data := []byte(frame)
+				if err := relayUnmarshalRaw(data, &got); err != nil {
+					t.Fatal(err)
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("%s decoded as %d %s, want %d %s", frame, got.ID, got.Body, want.ID, want.Body)
+				}
+				_ = append(got.Body, "overwrites what follows"...)
+				if string(data) != frame {
+					t.Errorf("decoding changed the frame %s to %s", frame, data)
+				}
+			}
+		}
 	}
 }

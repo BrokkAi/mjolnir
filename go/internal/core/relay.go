@@ -1270,16 +1270,23 @@ func relayUnmarshalRaw(data []byte, target any) error {
 	}
 	value := reflect.ValueOf(target).Elem()
 	raw := map[string]reflect.Value{}
+	var names []string
 	for i := range value.NumField() {
 		if field := value.Type().Field(i); field.Type == reflect.TypeFor[json.RawMessage]() {
 			name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
 			raw[name] = value.Field(i)
+			names = append(names, name)
 		}
 	}
 	rest := []byte{'{'}
 	for _, member := range members {
 		if field, ok := raw[member.Name]; ok {
 			field.SetBytes(member.Value)
+			continue
+		}
+		// encoding/json also accepts a name that differs in case.
+		if name := slices.IndexFunc(names, func(name string) bool { return strings.EqualFold(name, member.Name) }); name >= 0 {
+			raw[names[name]].SetBytes(member.Value)
 			continue
 		}
 		if len(rest) > 1 {
