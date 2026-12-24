@@ -345,11 +345,7 @@ func TestAQueuedPromptReturnsToTheDraftWhenTheSessionCannotStart(t *testing.T) {
 		core.UpgradeGate().BeginDraining()
 		defer core.UpgradeGate().ExpireDrainForTest()
 		state, request := queue(t, "handed-over")
-		pollDaemonTest(t, daemonTestWait, "the refused start is recorded", func() bool {
-			queues := state.startupPrompts.Lock()
-			defer state.startupPrompts.Unlock()
-			return (*queues)["handed-over"].lastError != nil
-		})
+		waitForStartupPause(t, state)
 		if err := state.cancelAndJoinStartupPrompts(t.Context()); err != nil {
 			t.Fatal(err)
 		}

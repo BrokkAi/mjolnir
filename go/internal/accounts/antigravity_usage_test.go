@@ -4,8 +4,10 @@ package accounts
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -256,6 +258,72 @@ func TestRecordedUsageScoresArgonAgainstItsOwnPoolWhenThePlanKeepsItApart(t *tes
 	}
 	if score := antigravityScore(t, fresh, "gemini-4-argon", now); score == nil || *score <= 0 {
 		t.Fatalf("fresh gemini-4-argon score = %v", score)
+	}
+}
+
+// The fixtures are what agy 1.6.1 printed when a fake of Google's service gave
+// it these refusals; tests/e2e/antigravity_account_verification.py repeats
+// that against a new pin. agy has no field for a pending verification, so the
+// link that ends the text decides.
+func TestRecordedRefusalsReportOnlyAGoogleVerificationPage(t *testing.T) {
+	const page = "https://accounts.google.com/v3/signin/continue?plt=FAKE&flowName=GlifWebSignIn"
+	read := func(stdout []byte) *AccountVerificationRequired {
+		t.Helper()
+		// agy exits nonzero with each of these; no status counts as that.
+		_, err := antigravityUsageRead(&core.ProcessOutput{Stdout: stdout, Stderr: []byte("error: see stdout")})
+		if err == nil {
+			t.Fatalf("%s was read as quota", stdout)
+		}
+		var verification *AccountVerificationRequired
+		errors.As(err, &verification)
+		return verification
+	}
+	// A complete reading from an agy that then failed is not a successful
+	// check, which would lift the block on an unverified account.
+	usage, err := os.ReadFile(filepath.Join("testdata", "tests", "fixtures", "antigravity-usage.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if verification := read(usage); verification != nil {
+		t.Fatalf("a reading asked for verification at %q", verification.URL)
+	}
+	for name, want := range map[string]string{
+		"verify-tier":         page,
+		"verify-403":          page,
+		"verify-http-link":    "",
+		"verify-without-link": "",
+		"terms-of-service":    "",
+		"restricted-age":      "",
+	} {
+		stdout, err := os.ReadFile(filepath.Join("testdata", "tests", "fixtures", "antigravity-refusals", name+".json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := ""
+		if verification := read(stdout); verification != nil {
+			got = verification.URL
+			if strings.Contains(verification.Error(), "accounts.google.com") {
+				t.Fatalf("%s: the error text carries the account's page: %s", name, verification)
+			}
+		}
+		if got != want {
+			t.Fatalf("%s: page %q, want %q", name, got, want)
+		}
+	}
+	// Text the service chose must not become a link to anywhere else.
+	for _, link := range []string{
+		"https://accounts.google.com.evil.example/x",
+		"https://accounts.google.com@evil.example/x",
+		"https://user@accounts.google.com/x",
+		"https://accounts.google.com:8443/x",
+		"https://accounts.google.com/x\u001b]8;;https://evil.example",
+		"https://accounts.google.com/x\u202e",
+		"see https://accounts.google.com/x",
+		"javascript:alert(1)//accounts.google.com",
+	} {
+		if verification := read([]byte(`{"status":"ERROR","error":"Verify:\n` + link + `"}`)); verification != nil {
+			t.Fatalf("%q was accepted as %q", link, verification.URL)
+		}
 	}
 }
 

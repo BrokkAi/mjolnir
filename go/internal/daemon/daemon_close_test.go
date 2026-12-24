@@ -48,6 +48,18 @@ func closeTestWaiter(release <-chan struct{}) func(context.Context, *RuntimeStat
 	}
 }
 
+// closeTestEnteredWaiter is closeTestWaiter with a channel that closes once the
+// operation owns its session. A cancel sent before that ends the wait for
+// admission, and the work never runs.
+func closeTestEnteredWaiter(release <-chan struct{}) (<-chan struct{}, func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error)) {
+	entered := make(chan struct{})
+	work := closeTestWaiter(release)
+	return entered, func(ctx context.Context, state *RuntimeState, id string, control LifecycleControl, admission core.SessionAdmission) (daemonLifecycleResult, error) {
+		close(entered)
+		return work(ctx, state, id, control, admission)
+	}
+}
+
 // closeTestReceive reads one value from ch, or fails the test after the bound.
 func closeTestReceive[T any](t *testing.T, ch <-chan T, what string) T {
 	t.Helper()
@@ -213,13 +225,8 @@ func TestCloseWaitsForCancelledOrCommittedProvisioningToReleaseOwnership(t *test
 		control := NewLifecycleControl()
 		release := make(chan struct{})
 		ctx, cancel := context.WithTimeout(t.Context(), closeTestTimeout)
-		begun := make(chan struct{})
-		work := closeTestWaiter(release)
-		if _, err := state.startOrJoinLifecycleControlled(ctx, "close-race", lifecycleKindCreate, nil, nil, &control,
-			func(ctx context.Context, state *RuntimeState, id string, control LifecycleControl, admission core.SessionAdmission) (daemonLifecycleResult, error) {
-				close(begun)
-				return work(ctx, state, id, control, admission)
-			}); err != nil {
+		begun, work := closeTestEnteredWaiter(release)
+		if _, err := state.startOrJoinLifecycleControlled(ctx, "close-race", lifecycleKindCreate, nil, nil, &control, work); err != nil {
 			t.Fatal(err)
 		}
 		// Cancelled before it enters the session gate, the create owns
@@ -474,10 +481,12 @@ func TestRestartIntentChecksCancellationAndRecordsItsSealedCheckpoint(t *testing
 
 	control := NewLifecycleControl()
 	release := make(chan struct{})
-	operation, err := state.startOrJoinLifecycleControlled(ctx, "session-1", lifecycleKindRestart, nil, nil, &control, closeTestWaiter(release))
+	entered, work := closeTestEnteredWaiter(release)
+	operation, err := state.startOrJoinLifecycleControlled(ctx, "session-1", lifecycleKindRestart, nil, nil, &control, work)
 	if err != nil {
 		t.Fatal(err)
 	}
+	closeTestReceive(t, entered, "the Restart to own the session")
 	cancelled := control.Cancelled
 	intent, err := store.BeginSessionRestart("session-1", "restart-accepted", cancelled, true)
 	if err != nil {
@@ -573,9 +582,11 @@ func TestRestartIntentChecksCancellationAndRecordsItsSealedCheckpoint(t *testing
 	insertTestSession(state, second)
 	secondControl := NewLifecycleControl()
 	secondRelease := make(chan struct{})
-	if _, err := state.startOrJoinLifecycleControlled(ctx, "session-2", lifecycleKindRestart, nil, nil, &secondControl, closeTestWaiter(secondRelease)); err != nil {
+	secondEntered, secondWork := closeTestEnteredWaiter(secondRelease)
+	if _, err := state.startOrJoinLifecycleControlled(ctx, "session-2", lifecycleKindRestart, nil, nil, &secondControl, secondWork); err != nil {
 		t.Fatal(err)
 	}
+	closeTestReceive(t, secondEntered, "the second Restart to own the session")
 	if _, err := store.BeginSessionRestart("session-2", "restart-preempted", secondControl.Cancelled, true); err != nil {
 		t.Fatal(err)
 	}
