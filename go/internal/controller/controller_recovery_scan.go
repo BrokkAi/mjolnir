@@ -1266,17 +1266,27 @@ func scanTargetWorkers(group []string, templates map[string]core.TargetTemplate,
 	case core.TargetTemplateSshAppleContainer:
 		candidates, err = remoteScan(&template.SSH, []string{"container", "list", "--all", "--format", "json"}, "scan remote Apple container workers")
 	case core.TargetTemplateAwsEc2:
-		profile := recoveryAWSProfile(template)
 		ctx, finish := core.CommandExecutorContext(context.Background(), executor, "EC2 recovery scan")
 		defer finish(&err)
-		cloud := NewEc2Cloud(&template.Region, &profile, executor).withContext(ctx)
-		var instances []types.Instance
-		instances, err = cloud.DescribeInstances(&ec2.DescribeInstancesInput{Filters: []types.Filter{
+		var profiles []string
+		for _, id := range group {
+			profile := recoveryAWSProfile(templates[id].(core.TargetTemplateAwsEc2))
+			if !slices.Contains(profiles, profile) {
+				profiles = append(profiles, profile)
+			}
+		}
+		input := &ec2.DescribeInstancesInput{Filters: []types.Filter{
 			{Name: aws.String("tag:" + core.ManagedTag), Values: []string{"true"}},
 			{Name: aws.String("instance-state-name"), Values: []string{"pending", "running", "stopping", "stopped"}},
-		}})
-		if err == nil {
-			return candidatesFromAwsInstances(group, templates, instances, executor)
+		}}
+		var instances []types.Instance
+		for _, profile := range profiles {
+			p := profile
+			cloud := NewEc2Cloud(&template.Region, &p, executor).withContext(ctx)
+			instances, err = cloud.DescribeInstances(input)
+			if err == nil {
+				return candidatesFromAwsInstances(group, templates, instances, executor)
+			}
 		}
 	case core.TargetTemplateSshBare:
 		if template.SSH.Os.IsWindows() {

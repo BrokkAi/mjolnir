@@ -1312,7 +1312,9 @@ aws_secret_access_key = fixture
 		rows                       []string
 		reads                      int
 		failLogin                  string
+		denyDescribe               string
 		failSTS, hidden, namedScan bool
+		describes                  int
 		marker, address            string
 		unmarked                   bool
 		others                     []string
@@ -1322,6 +1324,7 @@ aws_secret_access_key = fixture
 		{name: "their address source", targets: []core.TargetTemplateAwsEc2{template, public}, sts: 1, rows: []string{"b"}, reads: 2, failLogin: "10.0.0.7", marker: "a", address: "192.0.2.7", others: []string{"a"}},
 		{name: "their identity file", targets: []core.TargetTemplateAwsEc2{key, template}, sts: 1, rows: []string{"b"}, reads: 2, failLogin: "old-key"},
 		{name: "same account", targets: []core.TargetTemplateAwsEc2{template, alias}, sts: 2, rows: []string{"b"}, reads: 1, hidden: true},
+		{name: "first profile denied describe", targets: []core.TargetTemplateAwsEc2{template, alias}, sts: 2, rows: []string{"b"}, reads: 1, denyDescribe: "Credential=fixture/", describes: 2},
 		{name: "different accounts", targets: []core.TargetTemplateAwsEc2{template, other}, sts: 2, rows: []string{"a", "b"}, reads: 2},
 		{name: "different regions", targets: []core.TargetTemplateAwsEc2{template, west}, sts: 1, rows: []string{"a", "b"}, reads: 2},
 		{name: "STS unavailable", targets: []core.TargetTemplateAwsEc2{template, named, alias}, sts: 2, rows: []string{"b", "c"}, reads: 2, failSTS: true},
@@ -1347,6 +1350,11 @@ aws_secret_access_key = fixture
 					_, _ = fmt.Fprintf(response, `<GetCallerIdentityResponse><GetCallerIdentityResult><Account>%s</Account></GetCallerIdentityResult></GetCallerIdentityResponse>`, account)
 				case "DescribeInstances":
 					described.Add(1)
+					if test.denyDescribe != "" && strings.Contains(r.Header.Get("Authorization"), test.denyDescribe) {
+						response.WriteHeader(http.StatusForbidden)
+						_, _ = fmt.Fprint(response, `<Response><Errors><Error><Code>UnauthorizedOperation</Code><Message>denied</Message></Error></Errors></Response>`)
+						return
+					}
 					worker := func(id, session, owner, addresses string) string {
 						return fmt.Sprintf(`<item><instanceId>%s</instanceId>%s<tagSet><item><key>%s</key><value>true</value></item><item><key>%s</key><value>%s</value></item><item><key>%s</key><value>%s</value></item></tagSet></item>`, id, addresses, core.ManagedTag, core.SessionTag, session, core.InstanceTag, owner)
 					}
@@ -1393,7 +1401,11 @@ aws_secret_access_key = fixture
 					}
 				}
 			}
-			if !slices.Equal(rows, test.rows) || int(described.Load()) != len(test.rows) || int(lookups.Load()) != test.sts || len(hosts.reads) != test.reads || len(scan.Warnings) != 0 {
+			wantDescribes := test.describes
+			if wantDescribes == 0 {
+				wantDescribes = len(test.rows)
+			}
+			if !slices.Equal(rows, test.rows) || int(described.Load()) != wantDescribes || int(lookups.Load()) != test.sts || len(hosts.reads) != test.reads || len(scan.Warnings) != 0 {
 				t.Errorf("rows %q, %d describes, %d STS calls, marker reads %q, warnings %q", rows, described.Load(), lookups.Load(), hosts.reads, scan.Warnings)
 			}
 			if test.hidden && scan.HiddenOtherInstances != 1 {
