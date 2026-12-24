@@ -567,7 +567,7 @@ func TestUnparkAcceptsNativeReadinessWhileDurableWorkIsRunning(t *testing.T) {
 		bounded, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		admission := store.SessionAdmission(core.LatchRelaySession)
-		err = controller.UnparkSession(bounded, &admission, core.LatchRelaySession, nil, executor, nil)
+		err = controller.UnparkSession(bounded, &admission, core.LatchRelaySession, nil, executor, prepareTestWake(t, &controller, bounded, executor))
 		if bounded.Err() != nil {
 			t.Fatal("a running turn must not delay readiness")
 		}
@@ -826,7 +826,7 @@ func runParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
 	requireNoError(t, err)
 	admission := store.SessionAdmission(core.LatchRelaySession)
 	if pendingBoot {
-		outcome, err := controller.RecoverMoveManagedControlled(ctx, &admission, operation, executor, &channels.Control)
+		outcome, err := controller.RecoverMoveManagedControlled(ctx, &admission, prepareTestWake(t, &controller, ctx, executor), operation, executor, &channels.Control)
 		if err != nil {
 			t.Fatalf("recovery: %v, purposes: %v", err, executor.recordedPurposes())
 		}
@@ -874,7 +874,7 @@ func runParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
 			t.Fatalf("staged_aws_profile = %v", aws)
 		}
 	} else {
-		requireNoError(t, controller.ExecuteMove(ctx, &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{}))
+		requireNoError(t, controller.ExecuteMove(ctx, &admission, prepareTestWake(t, &controller, ctx, executor), &operation, nil, executor, &channels.Control, MoveSourceRelay{}))
 	}
 	if executor.gate.TryClose() {
 		t.Fatal("Move completion must hold daemon admission")
@@ -955,7 +955,7 @@ func runParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
 		operation.InPlaceState = core.InPlaceMoveState{Kind: core.InPlaceMoveStateUnfenced}
 		requireNoError(t, store.SaveMoveOperation(&operation))
 		recovery := store.SessionAdmission(core.LatchRelaySession)
-		outcome, err := controller.RecoverMoveManagedControlled(ctx, &recovery, operation, newWakeTarget(t), &channels.Control)
+		outcome, err := controller.RecoverMoveManagedControlled(ctx, &recovery, prepareTestWake(t, &controller, ctx, executor), operation, newWakeTarget(t), &channels.Control)
 		requireNoError(t, err)
 		if outcome.Outcome != "completed" {
 			t.Fatalf("%+v", outcome)
@@ -1050,7 +1050,7 @@ func failedParkedBootCase(t *testing.T, marker failedBootMarker) {
 		unparkErr := controller.UnparkSession(ctx, &admission, core.LatchRelaySession, &struct {
 			V0 *core.SessionRecord
 			V1 core.ParkedMoveLaunch
-		}{&destination, parked}, executor, nil)
+		}{&destination, parked}, executor, prepareTestWake(t, &controller, ctx, executor))
 		if unparkErr == nil {
 			t.Fatal("the failed boot was reported as a success")
 		}
@@ -1160,7 +1160,7 @@ func TestFailedParkedMoveLeavesTheChildParkedAndMovable(t *testing.T) {
 				}
 			}
 			requireNoError(t, store.SaveMoveOperation(&operation))
-			moveErr := controller.ExecuteMove(ctx, &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{})
+			moveErr := controller.ExecuteMove(ctx, &admission, prepareTestWake(t, &controller, ctx, executor), &operation, nil, executor, &channels.Control, MoveSourceRelay{})
 			outcome, err := controller.FinishMoveResult(&operation, async.Result[struct{}]{Err: moveErr}, executor)
 			requireNoError(t, err)
 			if outcome.Outcome != want {
@@ -1187,7 +1187,8 @@ func TestFailedParkedMoveLeavesTheChildParkedAndMovable(t *testing.T) {
 		operation := newMove()
 		operation.OperationID = "retried-move"
 		requireNoError(t, store.SaveMoveOperation(&operation))
-		requireNoError(t, controller.ExecuteMove(ctx, &admission, &operation, nil, newWakeTarget(t), &channels.Control, MoveSourceRelay{}))
+		retryExecutor := newWakeTarget(t)
+		requireNoError(t, controller.ExecuteMove(ctx, &admission, prepareTestWake(t, &controller, ctx, retryExecutor), &operation, nil, retryExecutor, &channels.Control, MoveSourceRelay{}))
 		requireNoError(t, channels.Shutdown.Shutdown(ctx))
 		moved, err := store.LoadSessionRecord(core.LatchRelaySession)
 		requireNoError(t, err)
@@ -1231,7 +1232,7 @@ func TestWakeStartsTheStoppedContainerOfAParkedChild(t *testing.T) {
 			return executor
 		}
 		wake := func(executor *wakeTarget) error {
-			return controller.UnparkSession(ctx, &admission, core.LatchRelaySession, nil, executor, nil)
+			return controller.UnparkSession(ctx, &admission, core.LatchRelaySession, nil, executor, prepareTestWake(t, &controller, ctx, executor))
 		}
 		requireRefused := func(name string, executor *wakeTarget, err error, want string) {
 			t.Helper()
@@ -1274,7 +1275,7 @@ func TestWakeStartsTheStoppedContainerOfAParkedChild(t *testing.T) {
 			operation.InPlace = true
 			operation.Selection.TargetTemplateID = &record.TargetTemplateID
 			requireNoError(t, store.SaveMoveOperation(&operation))
-			requireNoError(t, controller.ExecuteMove(ctx, &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{}))
+			requireNoError(t, controller.ExecuteMove(ctx, &admission, prepareTestWake(t, &controller, ctx, executor), &operation, nil, executor, &channels.Control, MoveSourceRelay{}))
 			requireAwake(t, "Move", "destination")
 		}
 		requireNoError(t, channels.Shutdown.Shutdown(ctx))
@@ -1399,7 +1400,7 @@ func TestUnparkStartsTheWorkerWithTheProfilesCurrentLogin(t *testing.T) {
 		requireNoError(t, os.WriteFile(profile.AuthenticationMarker(), []byte(`{"login":"renewed while it was parked"}`), 0o666))
 		admission := store.SessionAdmission(core.LatchRelaySession)
 		executor := newWakeTarget(t)
-		requireNoError(t, controller.UnparkSession(context.Background(), &admission, core.LatchRelaySession, nil, executor, nil))
+		requireNoError(t, controller.UnparkSession(context.Background(), &admission, core.LatchRelaySession, nil, executor, prepareTestWake(t, &controller, context.Background(), executor)))
 		// An upgraded daemon's settings must not land beside the worker the
 		// session parked with (#2185).
 		purposes := executor.recordedPurposes()
@@ -1445,7 +1446,7 @@ func TestSlowUnparkReleasesHandoffAndItsNextActorPreservesTheLiveBoot(t *testing
 				results <- result
 			}()
 			admission := store.SessionAdmission(core.LatchRelaySession)
-			result.err = controller.UnparkSession(ctx, &admission, core.LatchRelaySession, nil, executor, nil)
+			result.err = controller.UnparkSession(ctx, &admission, core.LatchRelaySession, nil, executor, prepareTestWake(t, &controller, ctx, executor))
 		}()
 		waiting, cancelWaiting := context.WithTimeout(ctx, 10*time.Second)
 		defer cancelWaiting()
@@ -1617,7 +1618,7 @@ func TestUnparkNoticeRemovalFailureStopsWake(t *testing.T) {
 		executor.failNoticeRemoval = true
 		admission := store.SessionAdmission(core.LatchRelaySession)
 		defer admission.Release()
-		err := controller.UnparkSession(context.Background(), &admission, core.LatchRelaySession, nil, executor, nil)
+		err := controller.UnparkSession(context.Background(), &admission, core.LatchRelaySession, nil, executor, prepareTestWake(t, &controller, context.Background(), executor))
 		if err == nil || !strings.Contains(err.Error(), "notice removal failed") {
 			t.Fatalf("wake error: %v", err)
 		}
@@ -1625,4 +1626,13 @@ func TestUnparkNoticeRemovalFailureStopsWake(t *testing.T) {
 			t.Fatal("worker started despite notice removal failure")
 		}
 	})
+}
+
+func prepareTestWake(t *testing.T, c *Controller, ctx context.Context, executor core.CommandExecutor) *PreparedWorker {
+	if c.State.Sessions.Index(core.LatchRelaySession).State != core.SessionStateParked {
+		return nil
+	}
+	prepared := c.PrepareWake(ctx, core.LatchRelaySession, executor)
+	t.Cleanup(prepared.Close)
+	return prepared
 }

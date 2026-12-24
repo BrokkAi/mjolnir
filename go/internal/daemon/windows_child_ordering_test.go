@@ -1352,7 +1352,10 @@ esac
 	state := testRuntimeStateLoadingTheStore(t)
 	control := NewLifecycleControl()
 	task := lifecycleTask{state: state, sessionID: child.ID, operationControl: control, cancelled: control.Cancelled}
-	prepared, err := task.prepareUnparkWorker(t.Context(), time.Second)
+	prepared, err := task.stageParkedWorker(t.Context(), time.Second)
+	if err == nil {
+		err = prepared.Err
+	}
 	prepared.Close()
 	if err == nil || !strings.Contains(err.Error(), "timed out") {
 		t.Fatalf("wake preparation timeout = %v", err)

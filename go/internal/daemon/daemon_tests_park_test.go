@@ -400,6 +400,10 @@ func stalledUnparkReleasesAdmission(t *testing.T, inputEnds bool) {
 		return
 	}
 	synctest.Test(t, func(t *testing.T) {
+		// Refresh this isolated process's drain notification inside the bubble.
+		// Otherwise the preparation watcher waits on a real-time channel and
+		// the clock cannot advance while the digest command drains its pipes.
+		core.UpgradeGate().ExpireDrainForTest()
 		installIsolatedWriter(t)
 		ctx := t.Context()
 		workspace, err := store.CreateWorkspace("Parked child stall")

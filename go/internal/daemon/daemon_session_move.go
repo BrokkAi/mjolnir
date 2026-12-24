@@ -549,7 +549,8 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 	if quotaMove != nil {
 		origin = core.LifecycleOriginAutomatic
 	}
-	result, err := r.admitPreparedLifecycle(ctx, sessionID, lifecycleKindMove, lifecycleStart{
+	result, err := r.admitLifecycleMode(ctx, sessionID, lifecycleKindMove, lifecycleStart{
+		inPlaceMove:            inPlace,
 		origin:                 origin,
 		automaticQuotaRecovery: quotaMove != nil,
 		resumeWorkspaceID:      nil,
@@ -559,7 +560,7 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 		moveOperationID:        &operationID,
 		deferrableAdmission:    nil,
 		holdsThroughDrain:      false,
-	}, acceptance, func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission) (daemonLifecycleResult, error) {
+	}, acceptance, admissionModeFreshRequest, false, func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission, preparedWake *controller.PreparedWorker) (daemonLifecycleResult, error) {
 		// The acceptance sender ends with the work, accepted or not.
 		defer accepted.Close()
 		outcome, err := func() (core.MoveOutcome, error) {
@@ -615,7 +616,7 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 					defer release()
 					outcome, err := loaded.MoveSessionManagedControlledWithAdmission(
 						ctx,
-						&sessionAdmission,
+						&sessionAdmission, preparedWake,
 						catalog,
 						request,
 						quotaMove,
@@ -876,7 +877,8 @@ func (r *RuntimeState) recoverMoves(ctx context.Context, operations []core.MoveO
 			phase = lifecyclePhaseMovingDestination{}
 		}
 		moveOperationID := operation.OperationID
-		result, err := r.admitLifecycle(ctx, id, lifecycleKindMove, lifecycleStart{
+		result, err := r.admitLifecycleWork(ctx, id, lifecycleKindMove, lifecycleStart{
+			inPlaceMove:         inPlace,
 			origin:              core.LifecycleOriginAutomatic,
 			resumeWorkspaceID:   nil,
 			requestKey:          &key,
@@ -885,10 +887,10 @@ func (r *RuntimeState) recoverMoves(ctx context.Context, operations []core.MoveO
 			moveOperationID:     &moveOperationID,
 			deferrableAdmission: nil,
 			holdsThroughDrain:   false,
-		}, func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission) (daemonLifecycleResult, error) {
+		}, func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission, preparedWake *controller.PreparedWorker) (daemonLifecycleResult, error) {
 			outcome, err := state.runMoveControllerWork(ctx, sessionID, control,
 				func(ctx context.Context, loaded controller.Controller, executor *daemonStageReportingExecutor[core.CancellableProcessExecutor], manager *sessionruntime.SessionManagerControl) (core.MoveOutcome, error) {
-					return loaded.RecoverMoveManagedControlled(ctx, &sessionAdmission, operation, executor, manager)
+					return loaded.RecoverMoveManagedControlled(ctx, &sessionAdmission, preparedWake, operation, executor, manager)
 				})
 			if err != nil {
 				return nil, err
@@ -1079,7 +1081,8 @@ func (r *RuntimeState) recoverSourceStop(ctx context.Context, sessionID string, 
 	defer admissionGuard.Drop()
 	expected := operationID
 	label := "Move source stop recovery"
-	watch, err := r.admitLifecycle(ctx, sessionID, lifecycleKindMove, lifecycleStart{
+	watch, err := r.admitLifecycleWork(ctx, sessionID, lifecycleKindMove, lifecycleStart{
+		inPlaceMove:         newer.InPlace,
 		origin:              core.LifecycleOriginAutomatic,
 		resumeWorkspaceID:   nil,
 		requestKey:          nil,
@@ -1088,7 +1091,7 @@ func (r *RuntimeState) recoverSourceStop(ctx context.Context, sessionID string, 
 		moveOperationID:     &expected,
 		deferrableAdmission: &label,
 		holdsThroughDrain:   false,
-	}, func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, admission core.SessionAdmission) (daemonLifecycleResult, error) {
+	}, func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, admission core.SessionAdmission, preparedWake *controller.PreparedWorker) (daemonLifecycleResult, error) {
 		id := sessionID
 		outcome, err := state.runMoveControllerWork(ctx, sessionID, control,
 			func(ctx context.Context, loaded controller.Controller, executor *daemonStageReportingExecutor[core.CancellableProcessExecutor], manager *sessionruntime.SessionManagerControl) (core.MoveOutcome, error) {
@@ -1099,7 +1102,7 @@ func (r *RuntimeState) recoverSourceStop(ctx context.Context, sessionID string, 
 				if !found {
 					return runtimeStateUnchangedMoveOutcome(id, expected), nil
 				}
-				return loaded.RecoverMoveManagedControlled(ctx, &admission, current, executor, manager)
+				return loaded.RecoverMoveManagedControlled(ctx, &admission, preparedWake, current, executor, manager)
 			})
 		if err != nil {
 			return nil, err
@@ -1404,7 +1407,8 @@ func (r *RuntimeState) maybeRecoverFencedInPlaceMove(ctx context.Context, sessio
 	}
 	recoveryOperationID := operationID
 	label := "in-place Move recovery"
-	watch, err := r.admitLifecycle(ctx, sessionID, lifecycleKindMove, lifecycleStart{
+	watch, err := r.admitLifecycleWork(ctx, sessionID, lifecycleKindMove, lifecycleStart{
+		inPlaceMove:         operation.InPlace,
 		origin:              core.LifecycleOriginAutomatic,
 		resumeWorkspaceID:   nil,
 		requestKey:          nil,
@@ -1413,7 +1417,7 @@ func (r *RuntimeState) maybeRecoverFencedInPlaceMove(ctx context.Context, sessio
 		moveOperationID:     &recoveryOperationID,
 		deferrableAdmission: &label,
 		holdsThroughDrain:   false,
-	}, func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission) (daemonLifecycleResult, error) {
+	}, func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission, preparedWake *controller.PreparedWorker) (daemonLifecycleResult, error) {
 		reloadSessionID := sessionID
 		reloadOperationID := recoveryOperationID
 		outcome, err := state.runMoveControllerWork(ctx, sessionID, control,
@@ -1431,7 +1435,7 @@ func (r *RuntimeState) maybeRecoverFencedInPlaceMove(ctx context.Context, sessio
 				if current.OperationID != reloadOperationID || !runtimeStateFencedInPlaceMoveNeedsRecovery(current) {
 					return runtimeStateUnchangedMoveOutcome(reloadSessionID, reloadOperationID), nil
 				}
-				return loaded.RecoverMoveManagedControlled(ctx, &sessionAdmission, *current, executor, manager)
+				return loaded.RecoverMoveManagedControlled(ctx, &sessionAdmission, preparedWake, *current, executor, manager)
 			})
 		if err != nil {
 			return nil, err

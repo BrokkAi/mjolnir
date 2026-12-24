@@ -528,7 +528,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 }
 
 // Publish acceptance only after the existing Move intent is committed.
-func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Context, admission *core.SessionAdmission, catalog *profilecatalog.ProfileCatalog, request core.MoveSessionRequest, quotaMove *struct {
+func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Context, admission *core.SessionAdmission, preparedWake *PreparedWorker, catalog *profilecatalog.ProfileCatalog, request core.MoveSessionRequest, quotaMove *struct {
 	V0 string
 	V1 core.QuotaMoveContinuation
 }, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, onAccepted func()) (core.MoveOutcome, error) {
@@ -797,7 +797,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 		// in Rust.
 		moved := sourceRelay
 		sourceRelay = MoveSourceRelay{}
-		executed := c.ExecuteMove(ctx, admission, &operation, &checked, executor, manager, moved)
+		executed := c.ExecuteMove(ctx, admission, preparedWake, &operation, &checked, executor, manager, moved)
 		return c.finishMoveResultWithSubagentRecovery(ctx, admission, &operation, async.Result[struct{}]{Err: executed}, executor, manager)
 	})
 }

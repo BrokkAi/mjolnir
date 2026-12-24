@@ -182,7 +182,7 @@ func TestUnparkTopLevelStartsRetainedTargetAndPreservesNotice(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	admission := store.SessionAdmission(core.LatchRelaySession)
-	requireNoError(t, controller.UnparkSession(ctx, &admission, core.LatchRelaySession, nil, executor, nil))
+	requireNoError(t, controller.UnparkSession(ctx, &admission, core.LatchRelaySession, nil, executor, prepareTestWake(t, &controller, ctx, executor)))
 	record, err := store.ReadDurableSessionRecord(core.LatchRelaySession)
 	requireNoError(t, err)
 	var launch core.WorkerLaunchConfig
@@ -233,7 +233,7 @@ func TestWakeOfATopLevelSessionWhoseContainerIsGoneOffersItsRecoveryCopy(t *test
 		executor := newWakeTarget(t)
 		executor.container.owner = record.ID
 		executor.container.setStatus("missing")
-		err := controller.UnparkSession(context.Background(), &admission, record.ID, nil, executor, nil)
+		err := controller.UnparkSession(context.Background(), &admission, record.ID, nil, executor, prepareTestWake(t, &controller, context.Background(), executor))
 		if err == nil || !strings.Contains(err.Error(), test.advice) {
 			t.Fatalf("wake: %v, want advice %q", err, test.advice)
 		}
@@ -262,7 +262,7 @@ func TestUnparkTopLevelFailureRollsBackWithoutChildRecord(t *testing.T) {
 	requireNoError(t, os.MkdirAll(workerRoot, 0700))
 	executor.failedBootJournal = &failedBootJournal{path: filepath.Join(workerRoot, core.RelayStateFile), marker: failedBootMarkerAbsent}
 	admission := store.SessionAdmission(core.LatchRelaySession)
-	err = controller.UnparkSession(context.Background(), &admission, core.LatchRelaySession, nil, executor, nil)
+	err = controller.UnparkSession(context.Background(), &admission, core.LatchRelaySession, nil, executor, prepareTestWake(t, &controller, context.Background(), executor))
 	if err == nil || !strings.Contains(err.Error(), "simulated destination harness startup failure") {
 		t.Fatalf("wake error = %v", err)
 	}
@@ -300,7 +300,7 @@ func TestParkedTopLevelInPlaceMove(t *testing.T) {
 	operation.Selection.TargetTemplateID = &template
 	channels := spawnLatchSessionManager(context.Background(), t)
 	admission := store.SessionAdmission(core.LatchRelaySession)
-	err = controller.ExecuteMove(context.Background(), &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{})
+	err = controller.ExecuteMove(context.Background(), &admission, prepareTestWake(t, &controller, context.Background(), executor), &operation, nil, executor, &channels.Control, MoveSourceRelay{})
 	requireNoError(t, err)
 	saved, err := store.LoadMoveOperation(core.LatchRelaySession)
 	requireNoError(t, err)
@@ -340,7 +340,7 @@ func TestParkedTopLevelInPlaceMoveFailureRestoresSource(t *testing.T) {
 	operation.Selection.TargetTemplateID = &template
 	channels := spawnLatchSessionManager(context.Background(), t)
 	admission := store.SessionAdmission(core.LatchRelaySession)
-	err = controller.ExecuteMove(context.Background(), &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{})
+	err = controller.ExecuteMove(context.Background(), &admission, prepareTestWake(t, &controller, context.Background(), executor), &operation, nil, executor, &channels.Control, MoveSourceRelay{})
 	if err == nil || !strings.Contains(err.Error(), "simulated destination harness startup failure") {
 		t.Fatalf("move error = %v", err)
 	}
@@ -485,7 +485,7 @@ func TestParkedTopLevelCrossTargetMoveCaptureFailureRollsBack(t *testing.T) {
 	defer cancel()
 	channels := spawnLatchSessionManager(ctx, t)
 	admission := store.SessionAdmission(core.LatchRelaySession)
-	err = controller.ExecuteMove(ctx, &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{})
+	err = controller.ExecuteMove(ctx, &admission, nil, &operation, nil, executor, &channels.Control, MoveSourceRelay{})
 	if err == nil || !strings.Contains(err.Error(), "injected parked capture start failure") {
 		t.Fatalf("capture error = %v; purposes=%v", err, executor.recordedPurposes())
 	}

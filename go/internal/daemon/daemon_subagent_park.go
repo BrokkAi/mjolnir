@@ -20,7 +20,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
-	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // How long a whole park may run: an idle reservation, one stop, one write.
@@ -318,41 +317,57 @@ func (r *RuntimeState) stopIdleSubagent(ctx context.Context, childSessionID stri
 	return parked.value, nil
 }
 
-// prepareUnparkWorker runs on the joinable lifecycle before foreground admission.
-func (t *lifecycleTask) prepareUnparkWorker(ctx context.Context, timeout time.Duration) (*controller.PreparedWindowsWake, error) {
-	type placement struct {
-		windows bool
-		err     error
-	}
-	target := withOwner(t.state, func(owner *runtimeStateOwner) placement {
-		loaded := owner.controller()
-		session := loaded.State.Sessions.GetShared(t.sessionID)
-		if session == nil || session.Target == nil {
-			return placement{}
+// prepareParkedWorker stages the worker a wake or a parked in-place Move
+// needs, before the lifecycle holds the session (#1991). nil means the session
+// needs no start. The work is safe to stop, so it holds no handoff admission:
+// a wake stays yielded until its launch, a Move takes admission back here.
+func (t *lifecycleTask) prepareParkedWorker(ctx context.Context, executor core.CommandExecutor) (*controller.PreparedWorker, error) {
+	if !t.inPlaceMove {
+		if err := executor.BeginResumableWork(); err != nil {
+			return nil, err
 		}
-		backend, err := targets.BackendLocator(session.Target, session, &loaded.Config)
-		if err != nil {
-			return placement{err: err}
-		}
-		windows, ok := targets.WindowsTargetOf(&backend)
-		return placement{windows: ok && !windows.Local()}
-	})
-	if target.err != nil {
-		return nil, target.err
+		return t.stageParkedWorker(ctx, unparkTimeout)
 	}
-	if !target.windows {
+	loaded, err := blocking(ctx, controller.ControllerLoad)
+	if err != nil {
+		return nil, err
+	}
+	if session := loaded.State.Sessions.GetShared(t.sessionID); session == nil || session.State != core.SessionStateParked {
 		return nil, nil
 	}
-	attempt, refusal := t.state.sessionGate().TryStart(t.sessionID, core.BackgroundWorkWorkerPreparation)
-	if refusal != nil {
-		if refusal.Cause == core.RefusalCauseDaemonDraining || core.UpgradeIsDraining() {
-			return nil, core.UpgradeHandoffWaitingRefusal()
+	for {
+		if err := executor.BeginResumableWork(); err != nil {
+			return nil, err
 		}
-		return nil, fmt.Errorf("cannot prepare parked worker while session is busy: %v", refusal.Holders)
+		// A Move has no deadline.
+		prepared, err := t.stageParkedWorker(ctx, 0)
+		// A person's request is not accepted yet, so its client can send it to
+		// the next daemon. Nothing sends an automatic Move again here if the
+		// handoff is abandoned, so that one waits the drain out.
+		drained := t.origin == core.LifecycleOriginAutomatic && isUpgradeHandoffRefusal(err)
+		if err != nil && !drained {
+			return nil, err
+		}
+		if err := executor.EndResumableWork("Move"); err != nil {
+			prepared.Close()
+			return nil, err
+		}
+		if !drained {
+			return prepared, nil
+		}
 	}
-	defer attempt.Release()
+}
+
+// stageParkedWorker waits while another operation holds the session, and
+// stages again after one preempts it.
+func (t *lifecycleTask) stageParkedWorker(ctx context.Context, timeout time.Duration) (*controller.PreparedWorker, error) {
 	prepCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	if shutdown := t.operationControl.shutdown; shutdown != nil {
+		defer context.AfterFunc(shutdown, cancel)()
+	}
+	draining, stopDrain := cancelOnDrain(prepCtx, cancel)
+	defer stopDrain()
 	cancelled, stopCancelled := watchCancelled(prepCtx, &t.operationControl)
 	defer stopCancelled()
 	go func() {
@@ -362,23 +377,48 @@ func (t *lifecycleTask) prepareUnparkWorker(ctx context.Context, timeout time.Du
 		case <-prepCtx.Done():
 		}
 	}()
-	loaded, err := blocking(prepCtx, controller.ControllerLoad)
-	if err != nil {
-		return nil, err
-	}
-	// The deadline covers preparation commands, while transfers remain untimed (#1571), as in the wake callback.
-	prepared, err := prepareWindowsBeforeAdmission(prepCtx, t.operationControl.shutdown, attempt.Cancellation(), timeout, false, func(ctx context.Context, executor core.CancellableProcessExecutor) (*controller.PreparedWindowsWake, error) {
-		return loaded.PrepareWindowsWake(ctx, t.sessionID, executor)
-	})
-	if err != nil {
+	gate := t.state.sessionGate()
+	changed := gate.Subscribe()
+	const kind = core.BackgroundWorkWakePreparation
+	for prepCtx.Err() == nil && !t.cancelled.Load() && gate.WaitForBackgroundRelease(prepCtx, t.sessionID, kind, changed) {
+		attempt, refusal := gate.TryStart(t.sessionID, kind)
+		if refusal != nil {
+			if refusal.Cause == core.RefusalCauseDaemonDraining {
+				return nil, core.UpgradeHandoffWaitingRefusal()
+			}
+			continue
+		}
+		prepared, err := func() (*controller.PreparedWorker, error) {
+			defer attempt.Release()
+			// The operation this waited for may have changed the session.
+			loaded, err := blocking(prepCtx, controller.ControllerLoad)
+			if err != nil {
+				return nil, err
+			}
+			if session := loaded.State.Sessions.GetShared(t.sessionID); session == nil || session.State != core.SessionStateParked {
+				return nil, nil
+			}
+			// Start the command deadline after the wait. Transfers remain untimed (#1571).
+			return prepareWindowsBeforeAdmission(prepCtx, t.operationControl.shutdown, attempt.Cancellation(), timeout, false, func(ctx context.Context, inner core.CancellableProcessExecutor) (*controller.PreparedWorker, error) {
+				executor := newDaemonStageReportingExecutor(inner, t.state, t.sessionID)
+				return loaded.PrepareWake(ctx, t.sessionID, &executor), nil
+			})
+		}()
+		if err != nil {
+			prepared.Close()
+			return nil, err
+		}
+		if !attempt.Cancelled() && prepCtx.Err() == nil && !t.cancelled.Load() {
+			return prepared, nil
+		}
 		prepared.Close()
-		return nil, err
 	}
-	if attempt.Cancelled() || t.cancelled.Load() || prepCtx.Err() != nil {
-		prepared.Close()
+	select {
+	case <-draining:
+		return nil, core.UpgradeHandoffWaitingRefusal()
+	default:
 		return nil, core.OperationCancelled("parked worker preparation interrupted")
 	}
-	return prepared, nil
 }
 
 // UnparkSession starts a parked session of any role again, or resumes a child
@@ -429,7 +469,7 @@ func (r *RuntimeState) unparkSession(ctx context.Context, sessionID string) (sta
 // startup independently, including after daemon replacement. A close cancels
 // preparation or readiness observation, then settles the session through its
 // ordinary lifecycle.
-func unparkWork(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission, prepared *controller.PreparedWindowsWake) (daemonLifecycleResult, error) {
+func unparkWork(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission, prepared *controller.PreparedWorker) (daemonLifecycleResult, error) {
 	started := time.Now()
 	executor := newDaemonStageReportingExecutor(control.executor().WithDeadline(unparkTimeout), state, sessionID)
 	loaded, err := blocking(ctx, controller.ControllerLoad)
