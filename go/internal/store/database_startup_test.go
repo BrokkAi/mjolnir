@@ -13,6 +13,7 @@ import (
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
@@ -185,4 +186,196 @@ func TestStartupStepPromptDismissPriorityItemRoundTripAndCompatibility(t *testin
 	if !ok || prompt.DismissPriorityItem == nil || *prompt.DismissPriorityItem != item {
 		t.Fatalf("round-trip dismissal subject = %#v", decoded)
 	}
+}
+
+func startupRefusalImageDraft(images int) string {
+	var text strings.Builder
+	entries := []string{}
+	for number := 1; number <= images; number++ {
+		marker := fmt.Sprintf("[image %d]", number)
+		entries = append(entries, fmt.Sprintf(`{"range":{"start":%d,"end":%d},"number":%d,"image":{}}`, text.Len(), text.Len()+len(marker), number))
+		text.WriteString(marker)
+	}
+	return fmt.Sprintf(`%s{"text":%q,"images":[%s]}`, core.ChatDraftPrefix, text.String(), strings.Join(entries, ","))
+}
+
+func TestRefusedStartupInputEndsItsStepAndIsNeverLost(t *testing.T) {
+	const child = "MJ_TEST_STARTUP_REFUSAL"
+	if _, ok := os.LookupEnv(child); !ok {
+		root := t.TempDir()
+		targets.NewIsolatedTest(targets.TestName(
+			"mj_store::database::startup::tests",
+			"TestRefusedStartupInputEndsItsStepAndIsNeverLost",
+		)).
+			Env(child, "1").
+			IsolatedStore(root).
+			Run()
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	raw := dtRaw(t, DatabasePath())
+	promptJSON := func(text, draft string) string {
+		return string(dtMust(json.Marshal(StartupStepPrompt{Text: text, EncodedDraft: &draft})))
+	}
+	enqueue := func(sessionID, commandID, stepJSON string) {
+		t.Helper()
+		dtMust(EnqueueStartupDeliveries([]StartupDelivery{{SessionID: sessionID, CommandID: commandID, StepJSON: stepJSON}}))
+	}
+	sevenImages := startupRefusalImageDraft(7)
+	malformed := `{"Prompt":{"text":"cut off`
+	// The session's draft still lists this step and another as queued.
+	queuedBeside := core.ChatDraftPrefix + strings.Replace(strings.TrimPrefix(sevenImages, core.ChatDraftPrefix), "{",
+		`{"pending":[{"id":"command-listed-as-queued","startup_origin":{}},{"id":"other","startup_origin":{}}],`, 1)
+	damagedReceipts := core.ChatDraftPrefix + `{"text":"plain words","images":[],"pending":5}`
+	for _, tc := range []struct{ name, sessionDraft, stepJSON, saved string }{
+		{"merged", "typed since", promptJSON("queued", "queued"), ""},
+		{"too-many-images", sevenImages, promptJSON("seven more", sevenImages), sevenImages},
+		{"listed-as-queued", queuedBeside, promptJSON("seven more", sevenImages), sevenImages},
+		{"empty-encoded-draft", core.ChatDraftPrefix + "broken", promptJSON("plain words", ""), "plain words"},
+		{"unreadable-session-draft", core.ChatDraftPrefix + "broken", promptJSON("queued", "queued"), "queued"},
+		{"unreadable-both", core.ChatDraftPrefix + "broken", promptJSON("plain words", core.ChatDraftPrefix+"also broken"), "plain words\n\n" + core.ChatDraftPrefix + "also broken"},
+		{"damaged-receipts", "typed since", promptJSON("plain words", damagedReceipts), "plain words\n\n" + damagedReceipts},
+		{"malformed-step", "typed since", malformed, malformed},
+		{"unknown-step", "typed since", `{"FromTheFuture":{"text":"words"}}`, `{"FromTheFuture":{"text":"words"}}`},
+		{"empty-step", "typed since", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := session(tc.name, "project")
+			record.DraftInput = tc.sessionDraft
+			dtOK(t, SaveSession(&record))
+			enqueue(tc.name, "command-"+tc.name, tc.stepJSON)
+			// Losing the last write must leave nothing behind, so that the
+			// same call can be repeated.
+			dtMust(raw.Exec(`CREATE TRIGGER refuse_settlement BEFORE UPDATE OF phase ON startup_steps
+				WHEN NEW.phase IN ('failed','dismissed') BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`))
+			if _, err := RefuseStartupPrompt("command-"+tc.name, "refused"); err == nil {
+				t.Fatal("a refusal that could not be saved reported success")
+			}
+			dtMust(raw.Exec("DROP TRIGGER refuse_settlement"))
+			if step := dtMust(LoadStartupDelivery("command-" + tc.name)); step == nil || step.Phase != "pending" {
+				t.Fatalf("a failed refusal changed the step: %+v", step)
+			}
+			drafts := func() (saved []string) {
+				for _, draft := range dtMust(ListAllDetachedDrafts()) {
+					if draft.SessionID != nil && *draft.SessionID == tc.name {
+						saved = append(saved, dtMust(ReadDetachedDraft(draft.ID)).Text)
+					}
+				}
+				return saved
+			}
+			if saved := drafts(); len(saved) != 0 || len(dtMust(LoadSessionNotices(tc.name))) != 0 {
+				t.Fatalf("a failed refusal saved %q", saved)
+			}
+
+			refusal := dtMust(RefuseStartupPrompt("command-"+tc.name, "refused"))
+			wantDraft, wantSaved := tc.sessionDraft, []string{}
+			switch {
+			case tc.saved != "":
+				wantSaved = []string{tc.saved}
+				if tc.name == "listed-as-queued" {
+					wantDraft = dtMust(core.RemoveStartupReceipt(tc.sessionDraft, "command-"+tc.name))
+				}
+			case tc.name == "merged":
+				wantDraft = "typed since\n\nqueued"
+			}
+			dtEqual(t, drafts(), wantSaved)
+			var draft string
+			dtOK(t, raw.QueryRow("SELECT draft_input FROM sessions WHERE session_id=?1", tc.name).Scan(&draft))
+			if draft != wantDraft {
+				t.Fatalf("session draft = %q, want %q", draft, wantDraft)
+			}
+			notices := dtMust(LoadSessionNotices(tc.name))
+			if told := tc.saved != ""; refusal == nil || (refusal.Notice != nil) != told || (len(notices) == 1) != told {
+				t.Fatalf("refusal %+v with notices %+v, want a notice: %v", refusal, notices, told)
+			}
+			if next := dtMust(NextStartupDelivery(tc.name)); next != nil {
+				t.Fatalf("the refused step is still queued: %+v", next)
+			}
+			// Another caller that decided the same thing finds it done.
+			if again := dtMust(RefuseStartupPrompt("command-"+tc.name, "refused")); again != nil {
+				t.Fatalf("a settled step was refused again: %+v", again)
+			}
+			dtEqual(t, drafts(), wantSaved)
+		})
+	}
+	// A step whose session is gone has nobody to return its input to.
+	enqueue("deleted-session", "orphan", promptJSON("queued", "queued"))
+	if refusal := dtMust(RefuseStartupPrompt("orphan", "refused")); refusal != nil {
+		t.Fatalf("an orphaned step was refused: %+v", refusal)
+	}
+	if next := dtMust(NextStartupDelivery("deleted-session")); next != nil {
+		t.Fatalf("an orphaned step stayed queued: %+v", next)
+	}
+}
+
+func TestAFailedMoveReturnsItsPromptsOnceBesideUnreadableSteps(t *testing.T) {
+	const child = "MJ_TEST_STARTUP_MOVE_REFUSAL"
+	if _, ok := os.LookupEnv(child); !ok {
+		root := t.TempDir()
+		targets.NewIsolatedTest(targets.TestName(
+			"mj_store::database::startup::tests",
+			"TestAFailedMoveReturnsItsPromptsOnceBesideUnreadableSteps",
+		)).
+			Env(child, "1").
+			IsolatedStore(root).
+			Run()
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	record := session("moving", "project")
+	record.DraftInput = core.ChatDraftPrefix + "broken"
+	dtOK(t, SaveSession(&record))
+	operation := moveTestOperation(&record)
+	origin, other := operation.OperationID, "another-move"
+	for _, step := range []struct{ id, json string }{
+		{"unreadable", `{"Prompt":{"text":"cut off`},
+		{"moved", string(dtMust(json.Marshal(StartupStepPrompt{Text: "for the destination", MoveOperationID: &origin})))},
+		{"other", string(dtMust(json.Marshal(StartupStepPrompt{Text: "for another Move", MoveOperationID: &other})))},
+	} {
+		dtMust(EnqueueStartupDeliveries([]StartupDelivery{{SessionID: record.ID, CommandID: step.id, StepJSON: step.json}}))
+	}
+	operation.Phase = core.MovePhaseFailed
+	for range 2 {
+		dtOK(t, SaveMoveOperation(&operation))
+		dtOK(t, RefusePendingMoveStartupPrompts(record.ID, origin, "Move failed"))
+		saved := dtMust(ListAllDetachedDrafts())
+		if len(saved) != 1 || saved[0].Text != "for the destination" {
+			t.Fatalf("detached drafts = %+v, want the Move's prompt once", saved)
+		}
+	}
+	dtEqual(t, startupTestRemaining(t), []string{"unreadable", "other"})
+}
+
+func TestMalformedSettledStepsDoNotStopStartupPruning(t *testing.T) {
+	const child = "MJ_TEST_STARTUP_MALFORMED_PRUNING"
+	if _, ok := os.LookupEnv(child); !ok {
+		root := t.TempDir()
+		targets.NewIsolatedTest(targets.TestName(
+			"mj_store::database::startup::tests",
+			"TestMalformedSettledStepsDoNotStopStartupPruning",
+		)).
+			Env(child, "1").
+			IsolatedStore(root).
+			Run()
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	raw := dtRaw(t, DatabasePath())
+	group := "group-1"
+	for _, step := range []struct {
+		phase string
+		group *string
+	}{{"done", nil}, {"failed", nil}, {"dismissed", nil}, {"dismissed", &group}} {
+		id := fmt.Sprintf("%s-%v", step.phase, step.group != nil)
+		dtMust(EnqueueStartupDeliveries([]StartupDelivery{{SessionID: "session-1", CommandID: id, StepJSON: `{"Prompt":`, GroupID: step.group}}))
+		dtMust(raw.Exec("UPDATE startup_steps SET phase=?2 WHERE command_id=?1", id, step.phase))
+	}
+	dtMust(EnqueueStartupDeliveries([]StartupDelivery{startupTestDelivery("still-pending", nil)}))
+	if removed := dtMust(PruneSettledStartupDeliveries()); removed != 4 {
+		t.Fatalf("pruned %d malformed steps, want 4", removed)
+	}
+	dtEqual(t, startupTestRemaining(t), []string{"still-pending"})
 }

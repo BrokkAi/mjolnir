@@ -15,7 +15,7 @@ Each terminal session row starts with a fixed status symbol. Symbols stay visibl
 | `?` | Open decision, permission request or input form |
 | `!` | Important update, including a possible question in a reply |
 | `✓` | Idle with unread activity, or a completed clean review |
-| `○` | Idle with no unread activity, including a parked sub-agent (its row reads "Parked") |
+| `○` | Idle with no unread activity, including a parked session or sub-agent (its row reads "Parked") |
 | `·` | Activity not yet available |
 | `×` | Disconnected or unreachable |
 | `×` | Failed or lost |
@@ -241,6 +241,91 @@ age of the previous checkpoint that Resume will return to — or warns when no
 prior checkpoint exists, so the session cannot be resumed. Stopping without a
 checkpoint releases the environment on a best-effort basis and reports any
 unreachable resources as warnings.
+
+### Parked sessions
+
+An idle session still holds a worker and a harness in memory. Mjolnir
+can stop those processes when nobody has used the session for a while. The
+session is then parked.
+
+A parked session stays in the Sessions list with its place, its unread mark and
+its Activity notices, and reads "Parked". Its conversation can be read, and its
+files stay where they are.
+
+| | Parked | Suspended |
+| --- | --- | --- |
+| Who does it | Mjolnir, for an idle session | You |
+| Worker and harness | Stopped | Stopped |
+| Container, instance or checkout | Kept | Released after a recovery copy is saved |
+| Where it is listed | Sessions | The **Suspended** tab of **Open** |
+| How it continues | Send it something | Resume it |
+
+**What starts it again.** Mjolnir starts a parked session when you send a
+prompt, run a `!` command, open a new terminal in it or start a review, and
+when a message arrives that needs a turn, such as a message from another
+agent, an answer to one of its questions or a GitHub event it subscribed to.
+The input is delivered once the harness has loaded the conversation, which can
+take tens of seconds. If the start fails, the session stays parked and Mjolnir
+reports why. Opening the session, reading it and typing a draft do not start it.
+You can move, suspend or destroy a parked session as it is.
+
+**The agent is asked first.** When a session has been idle for 50 minutes, or
+the time you set, Mjolnir tells its agent that it is about to stop the session's
+processes. The conversation shows this as a line from Mjolnir. The agent can:
+
+- Name something it waits for, such as a timer or a background job. The session
+  keeps running, and the agent is asked again after the same idle time.
+- Answer nothing, or say that nothing is pending. The session is parked soon
+  afterwards.
+
+If the question fails, for example because the provider reports an error, the
+session keeps running and the agent is asked again later. A session that never
+had a turn is parked without a question.
+
+**Sessions that were idle for longer.** After a restart of the computer, or when
+Mjolnir would replace a worker to upgrade it, it does not start a worker only to
+ask. The session is parked at once if it was idle for longer than the time
+above, its last turn ended normally, its agent did not say that it waits for
+something, and nothing in the list below is pending. A Claude session with saved
+scheduled tasks is started instead.
+
+**What keeps a session running.** Mjolnir does not park a session while:
+
+- a turn, a queued prompt, a `!` command or a review is running or waiting;
+- a program the agent started is still running, even in the background;
+- a terminal is open in the session;
+- a wakeup or cron job set through Mjolnir's own tools is scheduled;
+- a question or a permission request waits for your answer;
+- a sub-agent still runs in its environment;
+- it holds a failure that you have not dealt with.
+
+**Which sessions are never asked.** Mjolnir asks only when the agent can answer
+without a person's approval. The sessions below are therefore not parked just
+for being idle. A restart of the computer or an upgrade can still park them, as
+described above:
+
+- any session whose agent is in plan mode;
+- sessions that ask for approvals and run OpenCode, Grok Build, Copilot CLI,
+  Mistral Vibe, MiniMax Code or the native Muse program, and Kimi Code sessions
+  in which Mjolnir's approval rules are not installed;
+- sessions whose harness does not offer Mjolnir's tools.
+
+Sub-agents are not asked either. They are parked when their turn ends, as
+described [below](#parked-sub-agents).
+
+**Parking a session yourself.** Tell the agent to park its session. Mjolnir
+parks it as soon as nothing in the list above keeps it running, also when
+automatic parking is off.
+
+**Limit.** Mjolnir cannot see a timer that exists only inside the
+harness, such as one set with the harness's own scheduling tool. If the agent
+does not mention it when asked, the session is parked and that timer is lost.
+
+Set the idle time under **Settings → Advanced → Park sessions after
+(minutes)**, or with `idle_park_after_minutes` in the
+[`[advanced]` section](/configuration/#advanced-display-options-advanced).
+The default is 50. `0` turns automatic parking off. Sessions that are already
+parked still start again when you send them something.
 
 ### Parked sub-agents
 

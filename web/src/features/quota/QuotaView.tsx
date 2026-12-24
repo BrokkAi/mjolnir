@@ -191,7 +191,21 @@ function QuotaSection({
         </div>
       </div>
 
-      {quota.windows?.length ? (
+      {quota.account_verification_url ? (
+        <>
+          <p className="text-xs text-fg">
+            {t('Open this link in a browser where you’re signed in to this Google account, then select Refresh.')}
+          </p>
+          <a
+            href={quota.account_verification_url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex h-8 items-center self-start rounded-lg border border-line px-2.5 text-xs font-medium text-fg hover:bg-raised"
+          >
+            {t('Verify account')}
+          </a>
+        </>
+      ) : quota.windows?.length ? (
         <ul aria-label={t('Quota windows')} className="flex flex-col gap-2">
           {quota.windows.map((window, index) => (
             <QuotaWindow key={`${window.label}-${window.pool ?? ''}-${index}`} window={window} nowMs={nowMs} />

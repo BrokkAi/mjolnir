@@ -14,20 +14,17 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"reflect"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
-	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -49,6 +46,7 @@ const workerUpgradeTimeout time.Duration = 15 * 60 * time.Second
 
 // One session view, reduced to what the upgrade decision reads.
 type WorkerUpgradeObservation struct {
+	runtime *RuntimeState
 	Session core.SessionRecord
 	Config  core.SharedSnapshot[core.Config]
 	// Worker-input compatibility identity reported in hello, or `None` when
@@ -83,8 +81,6 @@ func (w *WorkerUpgradeObserver) Observe(observation WorkerUpgradeObservation) {
 type WorkerUpgradeResult struct {
 	SessionID string
 	Outcome   async.Result[controller.WorkerUpgradeOutcome]
-	// Notice for a failure durably applied before this result was published.
-	appliedPreparationFailure *string
 	// The attempt was preempted by a lifecycle operation or by coordinator
 	// shutdown. It judged nothing, so it is neither a success nor a failure.
 	Cancelled bool
@@ -122,10 +118,11 @@ type upgradeObservationsEnded struct{}
 
 // upgradeAttemptFinished carries an attempt's result and the admission it
 // still holds, which stays held until the result is recorded and published.
-// A nil admission and result mark an attempt that panicked.
+// An attempt that offered to park the session instead is a deferred upgrade.
 type upgradeAttemptFinished struct {
-	result    *WorkerUpgradeResult
-	admission *core.RecoveryAttempt
+	result      WorkerUpgradeResult
+	parkRefused bool
+	admission   *core.RecoveryAttempt
 }
 
 func (upgradeGateClosed) isUpgradeEvent()        {}
@@ -140,7 +137,7 @@ func WorkerUpgradeCoordinatorSpawn(sessionManager sessionruntime.SessionManagerC
 	resultsTx, resultsRx := core.NewObservationChannel[WorkerUpgradeResult]()
 	gate := recovery
 	supervisor := core.Spawn(func() struct{} {
-		superviseWorkerUpgrades(sessionManager, gate, observationsRx, resultsTx)
+		superviseWorkerUpgrades(attemptWorkerUpgrade(sessionManager), gate, observationsRx, resultsTx)
 		return struct{}{}
 	})
 	return &WorkerUpgradeCoordinator{
@@ -154,7 +151,7 @@ func WorkerUpgradeCoordinatorSpawn(sessionManager sessionruntime.SessionManagerC
 // superviseWorkerUpgrades is the coordinator's one decision point: it owns
 // the per-session policies and the attempts in flight, and ends once the
 // gate is closed and every attempt has settled.
-func superviseWorkerUpgrades(sessionManager sessionruntime.SessionManagerControl, gate *core.RecoveryGate, observations *core.ObservationReceiver[WorkerUpgradeObservation], results *core.ObservationSender[WorkerUpgradeResult]) {
+func superviseWorkerUpgrades(attemptUpgrade workerUpgradeAttempt, gate *core.RecoveryGate, observations *core.ObservationReceiver[WorkerUpgradeObservation], results *core.ObservationSender[WorkerUpgradeResult]) {
 	events := make(chan upgradeEvent)
 	feed, stopFeeds := context.WithCancel(context.Background())
 	var feeders sync.WaitGroup
@@ -223,7 +220,7 @@ func superviseWorkerUpgrades(sessionManager sessionruntime.SessionManagerControl
 			sessionID := observation.Session.ID
 			policy := policyOf(sessionID)
 			policy.observe(&observation)
-			if !policy.due(&observation, time.Now()) {
+			if policy.inFlight || !policy.due(&observation, time.Now()) {
 				continue
 			}
 			// Preparation shares the session; the swap widens this admission (#1601).
@@ -233,19 +230,22 @@ func superviseWorkerUpgrades(sessionManager sessionruntime.SessionManagerControl
 				continue
 			}
 			inFlight++
-			go runWorkerUpgradeAttempt(sessionManager, observation, attempt, func(finished upgradeAttemptFinished) {
-				// The supervisor reads until every attempt has finished.
-				events <- finished
-			})
+			policy.inFlight = true
+			if policy.parkRefused {
+				observation.runtime = nil
+			}
+			// The supervisor reads until every attempt has finished.
+			go func() { events <- runWorkerUpgradeAttempt(attemptUpgrade, observation, attempt) }()
 		case upgradeAttemptFinished:
 			inFlight--
-			if event.result == nil {
-				continue
-			}
-			result := *event.result
-			policyOf(result.SessionID).record(&result, time.Now())
+			result := event.result
+			policy := policyOf(result.SessionID)
+			policy.inFlight, policy.parkRefused = false, event.parkRefused
+			policy.record(&result, time.Now())
+			// Logged here, not where results are published: this loop still
+			// runs after the serving loop has read its last result.
 			if result.Outcome.Err != nil && !result.Cancelled {
-				slog.Warn("background worker upgrade failed", "session_id", result.SessionID, "error", result.Outcome.Err.Error())
+				slog.Warn("could not upgrade the session worker; retrying after a delay", "session_id", result.SessionID, "error", alternateText(result.Outcome.Err))
 			}
 			results.Send(result.SessionID, result, func(WorkerUpgradeResult, *WorkerUpgradeResult) {})
 			// Keep the per-session slot through settlement: foreground
@@ -256,98 +256,79 @@ func superviseWorkerUpgrades(sessionManager sessionruntime.SessionManagerControl
 	}
 }
 
-// attemptWork is what an upgrade attempt's blocking part reports: either its
-// outcome and the preparation failure that came with it, or the message of
-// the failure that kept it from running (Rust's
-// `Result<(Result<Outcome, String>, Option<HarnessPreparationFailure>), String>`).
-type attemptWork struct {
-	outcome            async.Result[controller.WorkerUpgradeOutcome]
-	preparationFailure *sessiontypes.HarnessPreparationFailure
-	err                error
+// workerUpgradeAttempt is the blocking part of one upgrade attempt, run under
+// the attempt's admission. A park it answers with takes the session's place in
+// the upgrade, and runs only after that admission is released.
+type workerUpgradeAttempt func(observation WorkerUpgradeObservation, attempt *core.RecoveryAttempt) (outcome controller.WorkerUpgradeOutcome, park func(context.Context) (refused bool), err error)
+
+// runWorkerUpgradeAttempt runs one attempt to its result. RecoveryRunBlocking
+// reports a panic as an error, so every attempt has a result to record and a
+// failure of any kind starts the retry delay.
+func runWorkerUpgradeAttempt(attemptUpgrade workerUpgradeAttempt, observation WorkerUpgradeObservation, attempt *core.RecoveryAttempt) upgradeAttemptFinished {
+	var park func(context.Context) bool
+	outcome, admission, joinErr := core.RecoveryRunBlocking(attempt, context.Background(), func(attempt *core.RecoveryAttempt) async.Result[controller.WorkerUpgradeOutcome] {
+		value, offered, err := attemptUpgrade(observation, attempt)
+		park = offered
+		return async.Result[controller.WorkerUpgradeOutcome]{Value: value, Err: err}
+	})
+	if joinErr != nil {
+		outcome.Err = fmt.Errorf("worker upgrade task failed: %w", joinErr)
+	}
+	finished := upgradeAttemptFinished{
+		result: WorkerUpgradeResult{
+			SessionID: observation.Session.ID,
+			Outcome:   outcome,
+			Cancelled: admission.Cancelled(),
+		},
+		admission: admission,
+	}
+	if park != nil {
+		admission.Release()
+		finished.parkRefused = park(context.Background())
+	}
+	return finished
 }
 
-// runWorkerUpgradeAttempt is one attempt, on its own goroutine. Whatever
-// happens, finish is called once, so the supervisor's count of attempts in
-// flight ends; a panic is logged and releases the admission the attempt held.
-func runWorkerUpgradeAttempt(sessionManager sessionruntime.SessionManagerControl, observation WorkerUpgradeObservation, upgrade *core.RecoveryAttempt, finish func(upgradeAttemptFinished)) {
-	var finished upgradeAttemptFinished
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			slog.Error("worker upgrade attempt supervisor failed", "panic", fmt.Sprint(recovered))
-			upgrade.Release()
-			finished = upgradeAttemptFinished{}
-		}
-		finish(finished)
-	}()
-	sessionID := observation.Session.ID
-	taskCancelled := upgrade.Cancellation()
-	observedUpdatedAt := observation.Session.UpdatedAt
-	work, admission, joinErr := core.RecoveryRunBlocking(upgrade, context.Background(), func(cancelled *core.RecoveryAttempt) attemptWork {
+// attemptWorkerUpgrade upgrades the observed worker, unless its session moved
+// on since the observation. A replacement whose harness cannot be prepared is
+// only a failed attempt here: the session's actor reads that from the worker
+// and fails the session.
+func attemptWorkerUpgrade(sessionManager sessionruntime.SessionManagerControl) workerUpgradeAttempt {
+	return func(observation WorkerUpgradeObservation, attempt *core.RecoveryAttempt) (controller.WorkerUpgradeOutcome, func(context.Context) bool, error) {
+		sessionID := observation.Session.ID
 		session, err := store.CurrentBackgroundSession(&observation.Session, observation.Unverified)
 		if err != nil {
-			return attemptWork{err: fmt.Errorf("read current upgrade placement: %s", alternateText(err))}
+			return nil, nil, fmt.Errorf("read current upgrade placement: %w", err)
 		}
 		if session == nil {
-			return attemptWork{outcome: async.Result[controller.WorkerUpgradeOutcome]{Value: controller.WorkerUpgradeOutcomeDeferred{}}}
+			return controller.WorkerUpgradeOutcomeDeferred{}, nil, nil
 		}
 		state, err := store.LoadState()
 		if err != nil {
-			return attemptWork{err: fmt.Errorf("load worker upgrade ownership: %s", alternateText(err))}
+			return nil, nil, fmt.Errorf("load worker upgrade ownership: %w", err)
 		}
 		if current := state.Sessions.GetShared(sessionID); current == nil || !reflect.DeepEqual(current, session) {
-			return attemptWork{outcome: async.Result[controller.WorkerUpgradeOutcome]{Value: controller.WorkerUpgradeOutcomeDeferred{}}}
+			return controller.WorkerUpgradeOutcomeDeferred{}, nil, nil
 		}
 		upgradeController := controller.Controller{
 			Config: *observation.Config.Get(),
 			State:  state,
 		}
-		executor := core.NewCancellableProcessExecutor(cancelled.Cancellation()).WithDeadline(workerUpgradeTimeout)
-		held := cancelled.Admission()
-		defer held.Release()
-		var outcome controller.WorkerUpgradeOutcome
-		if observation.Unverified {
-			outcome, err = upgradeController.UpgradeSessionWorkerUnverified(context.Background(), &held, sessionID, executor, &sessionManager, observation.WorkerBuild)
-		} else {
-			outcome, err = upgradeController.UpgradeSessionWorker(context.Background(), &held, sessionID, executor, &sessionManager, observation.WorkerBuild)
-		}
-		var preparationFailure *sessiontypes.HarnessPreparationFailure
-		var failure sessiontypes.HarnessPreparationFailure
-		if err != nil && errors.As(err, &failure) {
-			preparationFailure = &failure
-		}
-		if err != nil {
-			return attemptWork{
-				outcome:            async.Result[controller.WorkerUpgradeOutcome]{Err: errors.New(alternateText(err))},
-				preparationFailure: preparationFailure,
+		executor := core.NewCancellableProcessExecutor(attempt.Cancellation()).WithDeadline(workerUpgradeTimeout)
+		if observation.runtime != nil && !observation.Unverified && !controller.WorkerRunsInstalledBuild(observation.WorkerBuild, core.WorkerBuildID()) {
+			if park := observation.runtime.offerReplacementPark(context.Background(), &upgradeController, sessionID, session.Target, controller.IdleParkInsteadOfUpgrade, executor); park != nil {
+				return controller.WorkerUpgradeOutcomeDeferred{}, park, nil
 			}
 		}
-		return attemptWork{outcome: async.Result[controller.WorkerUpgradeOutcome]{Value: outcome}}
-	})
-	var outcome async.Result[controller.WorkerUpgradeOutcome]
-	var preparationFailure *sessiontypes.HarnessPreparationFailure
-	switch {
-	case joinErr != nil:
-		outcome.Err = fmt.Errorf("worker upgrade task failed: %w", joinErr)
-	case work.err != nil:
-		outcome.Err = work.err
-	default:
-		outcome = work.outcome
-		preparationFailure = work.preparationFailure
+		held := attempt.Admission()
+		defer held.Release()
+		upgrade := upgradeController.UpgradeSessionWorker
+		if observation.Unverified {
+			upgrade = upgradeController.UpgradeSessionWorkerUnverified
+		}
+		outcome, err := upgrade(context.Background(), &held, sessionID, executor, &sessionManager, observation.WorkerBuild)
+		return outcome, nil, err
 	}
-	// Keep the per-session slot through settlement: foreground lifecycle
-	// work cancels us and waits for this slot before changing placement or
-	// revision.
-	var appliedPreparationFailure *string
-	if preparationFailure != nil {
-		appliedPreparationFailure, admission = settlePreparationFailureExclusively(context.Background(), admission, sessionID, *preparationFailure, observedUpdatedAt)
-	}
-	result := WorkerUpgradeResult{
-		SessionID:                 sessionID,
-		Outcome:                   outcome,
-		appliedPreparationFailure: appliedPreparationFailure,
-		Cancelled:                 taskCancelled.Load(),
-	}
-	finished = upgradeAttemptFinished{result: &result, admission: admission}
 }
 
 // alternateText is anyhow's `{error:#}`: the whole chain on one line.
@@ -376,78 +357,13 @@ func (w *WorkerUpgradeCoordinator) TryResult() (WorkerUpgradeResult, bool) {
 	return w.results.TryRecv()
 }
 
-// Settle a harness-preparation failure under the attempt's own admission.
-// Failing the session is a lifecycle write, so the admission is widened first:
-// it waits for work admitted beside preparation and then shares the session
-// with nothing. A lifecycle operation or handoff that takes the session first
-// leaves the unusable worker for the next attempt.
-func settlePreparationFailureExclusively(ctx context.Context, admission *core.RecoveryAttempt, sessionID string, failure sessiontypes.HarnessPreparationFailure, observedUpdatedAt string) (*string, *core.RecoveryAttempt) {
-	refusal, err := admission.WidenForSwap(ctx)
-	if err != nil {
-		return nil, admission
-	}
-	if refusal != nil {
-		slog.Debug("worker harness failure settlement stood down", "session_id", sessionID, "holders", refusal.Holders)
-		return nil, admission
-	}
-	type settled struct {
-		notice string
-		has    bool
-		err    error
-	}
-	value, admission, joinErr := core.RecoveryRunBlocking(admission, ctx, func(attempt *core.RecoveryAttempt) settled {
-		notice, has, err := settlePreparationFailure(sessionID, &failure, observedUpdatedAt, attempt.Cancellation())
-		return settled{notice: notice, has: has, err: err}
-	})
-	var notice *string
-	switch {
-	case joinErr != nil:
-		slog.Error("worker harness failure settlement task failed", "session_id", sessionID, "error", joinErr.Error())
-	case value.err != nil:
-		slog.Warn("could not persist worker harness preparation failure", "session_id", sessionID, "error", alternateText(value.err))
-	case value.has:
-		notice = &value.notice
-	}
-	return notice, admission
-}
-
-// Preparation is disposable; once failure settlement is accepted its short
-// durable write holds daemon admission as well as the session's recovery slot.
-func settlePreparationFailure(sessionID string, failure *sessiontypes.HarnessPreparationFailure, observedUpdatedAt string, cancelled *atomic.Bool) (string, bool, error) {
-	if cancelled.Load() {
-		return "", false, nil
-	}
-	settling, err := core.UpgradeActivityUnlessDraining("worker harness failure settlement")
-	if err != nil {
-		// Nothing accepted: the next daemon reobserves the unusable worker.
-		return "", false, nil
-	}
-	defer settling.Release()
-	// This transition only reads records. Use the writer's committed snapshot
-	// so settlement never waits for unrelated configuration filesystem reads.
-	state, err := store.LoadState()
-	if err != nil {
-		return "", false, err
-	}
-	failing := controller.Controller{Config: core.DefaultConfig(), State: state}
-	if cancelled.Load() {
-		return "", false, nil
-	}
-	cause := failure.Error()
-	failed, err := failing.FailUnreadySession(sessionID, cause, observedUpdatedAt)
-	if err != nil {
-		return "", false, err
-	}
-	if !failed {
-		return "", false, nil
-	}
-	return cause, true, nil
-}
-
 // What the coordinator remembers about one session between observations.
 //
 // Rust derives: Debug, Default, PartialEq, Eq
 type policyState struct {
+	// Parking releases the preparation slot. Keep the attempt single until
+	// it finishes, and let a refused park through to the ordinary upgrade.
+	inFlight, parkRefused bool
 	// The build proved current for this coordinator. While the observed
 	// build still matches it, no attempt is needed and nothing is hashed.
 	currentBuild        *string

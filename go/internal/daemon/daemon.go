@@ -701,8 +701,7 @@ func durableSessionState(controllerArg *controller.Controller, sessionID string)
 
 // One supervised drain per session. Pending payloads stay in SQLite.
 type startupQueue struct {
-	identity  *arcIdentity
-	lastError *string
+	identity *arcIdentity
 	// cancel ends the drain; cancelCtx is the context the drain runs under.
 	cancelCtx context.Context
 	cancel    context.CancelFunc

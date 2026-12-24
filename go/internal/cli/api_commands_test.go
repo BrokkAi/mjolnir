@@ -2302,6 +2302,7 @@ func TestAPIQuotaMatchesCLIGolden(t *testing.T) {
 		enabled bool
 	}{
 		{"agy", core.HarnessKindAntigravity, true},
+		{"agy-new", core.HarnessKindAntigravity, true},
 		{"claude", core.HarnessKindClaude, true},
 		{"codex", core.HarnessKindCodex, true},
 		{"kimi", core.HarnessKindKimi, true},
@@ -2332,6 +2333,8 @@ func TestAPIQuotaMatchesCLIGolden(t *testing.T) {
 		poolWindow(core.AntigravityQuotaPoolClaude, "5H", 100, nil),
 		poolWindow(core.AntigravityQuotaPoolArgon, "Week", 40, seconds(6*24*3600+23*3600)),
 	}, nil, nil, 90)
+	agyNew := report("agy-new", core.HarnessKindAntigravity, []wiretypes.QuotaWindow{}, nil, stringPointer("account verification required"), 45)
+	agyNew.AccountVerificationURL = stringPointer("https://accounts.google.com/v3/signin/continue?plt=FAKE&flowName=GlifWebSignIn")
 	codex := report("codex", core.HarnessKindCodex, []wiretypes.QuotaWindow{}, stringPointer(wiretypes.APILabel), nil, 60)
 	codex.PaidCredits = wiretypes.NewPaidCreditsLimited(43.2)
 	kimi := report("kimi", core.HarnessKindKimi, []wiretypes.QuotaWindow{}, stringPointer(wiretypes.NotReportedLabel), nil, 30)
@@ -2343,7 +2346,7 @@ func TestAPIQuotaMatchesCLIGolden(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"reports": {}, "probing": ["opencode"], "cycles": 7}`), &snapshot); err != nil {
 		t.Fatal(err)
 	}
-	snapshot.Reports = map[string]wiretypes.ProfileQuota{"agy": agy, "claude": claude, "codex": codex, "kimi": kimi, "grok": grok}
+	snapshot.Reports = map[string]wiretypes.ProfileQuota{"agy": agy, "agy-new": agyNew, "claude": claude, "codex": codex, "kimi": kimi, "grok": grok}
 	metadata := wiretypes.RuntimeMetadata{
 		Config: core.NewSharedSnapshot(config),
 		Quotas: core.NewSharedSnapshot(snapshot),

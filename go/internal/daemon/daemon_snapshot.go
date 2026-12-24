@@ -85,6 +85,7 @@ func (r *RuntimeState) removedHostObservations() []removedHostObservation {
 func (r *RuntimeState) observeBackgroundPolicy(session *core.SessionRecord, config *core.SharedSnapshot[core.Config], policy *backgroundPolicyState) {
 	if policy.quiet {
 		r.workerUpgradeObserver.Observe(WorkerUpgradeObservation{
+			runtime:     r,
 			Session:     *session,
 			Config:      *config,
 			WorkerBuild: policy.workerBuild,
@@ -353,7 +354,10 @@ func (r *RuntimeState) harnessFailureRecord(id string) (string, bool) {
 }
 
 // Fail one session whose harness never became usable, so it stops looking
-// like a session a driver can wait for.
+// like a session a driver can wait for. It holds handoff admission, so it
+// reads the configuration in use, never the file: a slow or broken one must
+// not hold up a handoff or keep the failure from being recorded. The record
+// reaches the owner through the committed-state feed.
 func (r *RuntimeState) failUnreadySession(ctx context.Context, sessionID string, failure sessionruntime.HarnessStartupFailure) (bool, error) {
 	activity, err := core.UpgradeActivityUnlessDraining("harness failure record")
 	if err != nil {
@@ -365,12 +369,14 @@ func (r *RuntimeState) failUnreadySession(ctx context.Context, sessionID string,
 	}
 	cause := failure.CauseText()
 	observedUpdatedAt := failure.ObservedUpdatedAt
+	config := withOwner(r, func(owner *runtimeStateOwner) core.SharedSnapshot[core.Config] { return owner.configSnapshot })
 	slog.Warn("runtime snapshot failed", "session_id", sessionID, "detail", cause)
 	applied, err := blocking(ctx, func() (*string, error) {
-		loaded, err := controller.ControllerLoad()
+		state, err := store.LoadState()
 		if err != nil {
 			return nil, err
 		}
+		loaded := controller.Controller{Config: *config.Get(), State: state}
 		failed, err := loaded.FailUnreadySession(sessionID, cause, observedUpdatedAt)
 		if err != nil {
 			return nil, err
@@ -386,11 +392,7 @@ func (r *RuntimeState) failUnreadySession(ctx context.Context, sessionID string,
 	if applied == nil {
 		return false, nil
 	}
-	if err := r.ReloadController(ctx); err != nil {
-		slog.Warn("could not reload state after failing an unready session", "session_id", sessionID, "error", strings.Join(core.ErrorChain(err), ": "))
-	}
 	r.pushNotice(sessionID, *applied)
-	r.publishRevision()
 	return true, nil
 }
 
