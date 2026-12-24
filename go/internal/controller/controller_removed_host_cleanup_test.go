@@ -90,23 +90,15 @@ func writeCleanupConfig(t *testing.T, hosts ...string) {
 	requireNoError(t, os.WriteFile(core.ConfigPath(), []byte(text), 0o600))
 }
 
-// ec2CleanupKey is the key of an EC2 operation. An empty record writes none, as
-// `mj ec2 destroy` leaves it.
-func ec2CleanupKey(t *testing.T, operation, record string) string {
-	t.Helper()
-	directory := filepath.Join(core.Ec2RecordsDir(), operation)
-	if record != "" {
-		requireNoError(t, os.MkdirAll(directory, 0o755))
-		requireNoError(t, os.WriteFile(filepath.Join(directory, "resources.json"), []byte(fmt.Sprintf(`{"operation":%q,"region":"us-east-1","instance_id":"i-old",%s}`, operation, record)), 0o600))
-	}
-	return filepath.Join(directory, "id_ed25519")
+// ec2CleanupKey is the key of an EC2 operation, which names its instance.
+func ec2CleanupKey(operation string) string {
+	return filepath.Join(core.Ec2RecordsDir(), operation, "id_ed25519")
 }
 
-const (
-	fencedEc2Host = `"state":"active","instance_terminated":true`
-	goneEc2Host   = `"state":"cleaned_up","instance_terminated":true`
-	liveEc2Host   = `"state":"active"`
-)
+func terminateEc2Operation(t *testing.T, operation string) {
+	t.Helper()
+	requireNoError(t, store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: operation, InstanceID: "i-" + operation}))
+}
 
 func saveGrants(t *testing.T, grants map[string][]string) string {
 	t.Helper()
@@ -146,15 +138,15 @@ func TestMoveGrantCleanupForgetsOnlyRevokedAndTerminatedHosts(t *testing.T) {
 	logs := cleanupLogs(t)
 	writeCleanupConfig(t, "offline.test", "live-ec2.test")
 	hosts := &cleanupHosts{calls: map[string]int{}, up: map[string]bool{
-		"offline.test": false, "live-ec2.test": false, "removed.test": false, "removed-up.test": true, "destroyed.test": false, "fenced.test": false, "gone.test": false,
+		"offline.test": false, "live-ec2.test": false, "removed.test": false, "removed-up.test": true, "destroyed.test": false, "gone.test": false,
 	}}
 	session := saveGrants(t, map[string][]string{
 		"offline.test": nil, "removed.test": nil, "removed-up.test": nil,
-		"live-ec2.test":  {"-i", ec2CleanupKey(t, "live", liveEc2Host)},
-		"fenced.test":    {"-i", ec2CleanupKey(t, "fenced", fencedEc2Host)},
-		"gone.test":      {"-i", ec2CleanupKey(t, "gone", goneEc2Host)},
-		"destroyed.test": {"-i", ec2CleanupKey(t, "destroyed", "")},
+		"live-ec2.test":  {"-i", ec2CleanupKey("live")},
+		"gone.test":      {"-i", ec2CleanupKey("gone")},
+		"destroyed.test": {"-i", ec2CleanupKey("destroyed")},
 	})
+	terminateEc2Operation(t, "gone")
 	var cleanup moveKeyCleanup
 	pass := func(want int) {
 		t.Helper()
@@ -171,7 +163,7 @@ func TestMoveGrantCleanupForgetsOnlyRevokedAndTerminatedHosts(t *testing.T) {
 		t.Fatalf("grants = %v, want %v", got, want)
 	}
 	// Two commands for each attempt: the key entry, then the staged files.
-	for host, want := range map[string]int{"offline.test": 6, "live-ec2.test": 6, "removed.test": 2, "destroyed.test": 2, "removed-up.test": 2, "fenced.test": 0, "gone.test": 0} {
+	for host, want := range map[string]int{"offline.test": 6, "live-ec2.test": 6, "removed.test": 2, "destroyed.test": 2, "removed-up.test": 2, "gone.test": 0} {
 		if got := hosts.count(host); got != want {
 			t.Errorf("commands sent to %s = %d, want %d", host, got, want)
 		}
@@ -216,7 +208,7 @@ func TestMoveGrantCleanupForgetsOnlyRevokedAndTerminatedHosts(t *testing.T) {
 
 	// A grant already tried is forgotten once its instance is terminated.
 	contacts := hosts.count("destroyed.test")
-	ec2CleanupKey(t, "destroyed", goneEc2Host)
+	terminateEc2Operation(t, "destroyed")
 	pass(0)
 	if got, want := remainingGrants(t, session), []string{"live-ec2.test"}; !slices.Equal(got, want) {
 		t.Fatalf("grants after a later termination = %v, want %v", got, want)
@@ -279,11 +271,12 @@ func TestSnapshotCacheSweepEndsForHostsThatAreGone(t *testing.T) {
 	writeCleanupConfig(t, "offline.test")
 	hosts := &cleanupHosts{calls: map[string]int{}, up: map[string]bool{"offline.test": false, "removed.test": false, "gone.test": false}}
 	for host, sshArgs := range map[string][]string{
-		"offline.test": nil, "removed.test": nil, "gone.test": {"-i", ec2CleanupKey(t, "gone", goneEc2Host)},
+		"offline.test": nil, "removed.test": nil, "gone.test": {"-i", ec2CleanupKey("gone")},
 	} {
 		_, err := store.RecordHostSnapshotCacheEntry(host, HostCacheKey(hostCacheSSHBare(core.SshTarget{Destination: "u@" + host, SSHArgs: sshArgs}, "/work", nil)), "sha", "/cache/archive.hel.zip", core.FormatChronoRFC3339(start.Add(-49*time.Hour)))
 		requireNoError(t, err)
 	}
+	terminateEc2Operation(t, "gone")
 	sweep := func(after time.Duration) {
 		SweepExpiredHostSnapshotCache(hosts.executor(), start.Add(after), func() bool { return false })
 	}
