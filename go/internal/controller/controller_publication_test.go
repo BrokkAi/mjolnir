@@ -87,7 +87,9 @@ func TestPublicationCheckNeverFetchesFromAPromisorRemote(t *testing.T) {
 	store.TestGit(origin, []string{"commit", "--allow-empty", "-m", "fetched tip"})
 	fetched := store.TestGit(origin, []string{"rev-parse", "HEAD"})
 	clone := filepath.Join(t.TempDir(), "clone")
-	store.TestGit(origin, []string{"clone", "--no-checkout", "--filter=blob:none", "file://" + filepath.ToSlash(origin), clone})
+	// A drive path follows a third slash in a file URL: file:///C:/...
+	url := "file:///" + strings.TrimPrefix(filepath.ToSlash(origin), "/")
+	store.TestGit(origin, []string{"clone", "--no-checkout", "--filter=blob:none", url, clone})
 	// A repository may allow the protocol explicitly.
 	store.TestGit(clone, []string{"config", "protocol.file.allow", "always"})
 	store.TestGit(origin, []string{"commit", "--allow-empty", "-m", "tip the clone never fetched"})
