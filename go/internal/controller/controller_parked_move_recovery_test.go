@@ -44,8 +44,9 @@ const (
 	workerDied
 )
 
-// interruptParkedMove commits the wake of a Move that changes every setting a
-// Move can change, and stops at the given stage.
+// interruptParkedMove commits the wake of a Move and stops at the given stage.
+// The Move keeps the harness: with another one, running it again would first
+// need a handoff from the source's transcript.
 func interruptParkedMove(t *testing.T, topLevel bool, stage parkedMoveStage, marker failedBootMarker) interruptedParkedMove {
 	t.Helper()
 	launched := stage == workerDied
@@ -91,11 +92,6 @@ func interruptParkedMove(t *testing.T, topLevel bool, stage parkedMoveStage, mar
 	}
 	operation.Selection.Subagents = &policy
 	destinationProfile := controller.Config.Profiles["codex"]
-	if launched {
-		// A different harness also drops the conversation. A Move that is run
-		// again would first need a handoff, so only a launched one changes it.
-		destinationProfile.Kind = core.HarnessKindClaude
-	}
 	controller.Config.Profiles["destination"] = destinationProfile
 	requireNoError(t, store.SaveMoveOperation(&operation))
 
@@ -123,9 +119,6 @@ func interruptParkedMove(t *testing.T, topLevel bool, stage parkedMoveStage, mar
 		launch, err := moved.currentWorkerLaunchConfig(core.LatchRelaySession, &backend)
 		requireNoError(t, err)
 		launch.ParkedMove = &core.ParkedMoveLaunch{OperationID: operation.OperationID}
-		if launched {
-			launch.ParkedMove.DiscardNativeSessionID = &thread
-		}
 		settings, err := json.Marshal(launch)
 		requireNoError(t, err)
 		published := worker.LaunchRecord{Revision: 1, OperationID: owner.OperationID(), State: worker.LaunchPending, BuildID: core.WorkerBuildID(), BootInputs: "/fixture/boot.json"}
@@ -231,11 +224,8 @@ func TestRecoveredParkedMoveWhoseWorkerDiedReturnsToTheSource(t *testing.T) {
 	eachParkedRole(t, func(t *testing.T, topLevel bool) {
 		move := interruptParkedMove(t, topLevel, workerDied, failedBootMarkerAbsent)
 		outcome := move.recoverMove(t)
-		if outcome.Outcome != "failed" || !strings.Contains(optionalString(outcome.Error), "workspace disappeared") {
+		if outcome.Outcome != "failed" || !strings.Contains(optionalString(outcome.Error), "simulated destination harness startup failure") {
 			t.Fatalf("outcome = %+v, error %s", outcome, optionalString(outcome.Error))
-		}
-		if starts := move.workerStarts(); starts != 0 {
-			t.Fatalf("recovery started the dead destination %d times", starts)
 		}
 		move.requireParkedOnSource(t)
 		saved, err := store.LoadMoveOperation(core.LatchRelaySession)
@@ -288,9 +278,6 @@ func TestRecoveredParkedMoveWhoseWorkerDiesWhileObservedReturnsToTheSource(t *te
 		move.executor = workerDiesWhileObserved{CommandExecutor: move.executor, target: move.target}
 		if outcome := move.recoverMove(t); outcome.Outcome != "failed" {
 			t.Fatalf("outcome = %+v, error %s", outcome, optionalString(outcome.Error))
-		}
-		if starts := move.workerStarts(); starts != 0 {
-			t.Fatalf("recovery started the dead destination %d times", starts)
 		}
 		move.requireParkedOnSource(t)
 	})

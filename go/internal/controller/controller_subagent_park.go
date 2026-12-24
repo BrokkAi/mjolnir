@@ -35,7 +35,6 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -611,9 +610,9 @@ func (c *Controller) harvestParkedLogin(ctx context.Context, sessionID string, s
 
 // Finish a durable parked Move boot before admitting destination work. A boot
 // that failed before the Move took effect returns the session to Parked on its
-// source, as it does while one daemon watches it. rerun is true when no worker
-// had accepted that boot's launch, so the Move can start over.
-func (c *Controller) settlePendingParkedMoveBoot(ctx context.Context, admission *core.SessionAdmission, sessionID, moveOperationID string, executor core.CommandExecutor) (rerun bool, err error) {
+// source, as it does while one daemon watches it. returned is then true, and
+// err is why the boot failed.
+func (c *Controller) settlePendingParkedMoveBoot(ctx context.Context, admission *core.SessionAdmission, sessionID, moveOperationID string, executor core.CommandExecutor) (returned bool, err error) {
 	intent, err := store.LoadWorkerRestart(sessionID)
 	if err != nil {
 		return false, err
@@ -650,21 +649,11 @@ func (c *Controller) settlePendingParkedMoveBoot(ctx context.Context, admission 
 		// boot only starts the destination again.
 		canReturn := intent.HasParkedSource
 		if canReturn && workerProvedDead(liveness) {
-			// The intent's phase advances before the start command runs, so only
-			// the worker's own acceptance proves that the launch reached it.
-			record, _, err := workerstaging.ReadWorkerRootFence(executor, &backend, workerRoot)
-			if err != nil {
-				return false, err
-			}
-			launched := record.OperationID == intent.OperationID && record.State == launchfence.LaunchAccepted
-			failure := errors.New("the daemon stopped before it started the moved session's worker")
-			if launched {
-				failure = workerstaging.WorkerProbeDiagnosis(executor, &backend, workerRoot, sessionID,
-					errors.New("the moved session's worker exited before the Move took effect"))
-			}
+			failure := workerstaging.WorkerProbeDiagnosis(executor, &backend, workerRoot, sessionID,
+				errors.New("the daemon stopped while it started the moved session's worker, and no worker is running"))
 			outcome, err := c.returnFailedMoveToSource(ctx, owner, sessionID, boot, failure, executor, &backend, workerRoot)
 			if outcome != failedWakeMoveTookEffect {
-				return outcome == failedWakeSettled && !launched, err
+				return outcome == failedWakeSettled, err
 			}
 			// The destination owns the session, so its boot has nothing to
 			// return to.
@@ -726,7 +715,8 @@ func (c *Controller) settlePendingParkedMoveBoot(ctx context.Context, admission 
 			// Without admission a handoff is under way, and the next daemon
 			// settles the boot.
 			if canReturn && held == nil {
-				_, observed = c.returnFailedMoveToSource(ctx, owner, sessionID, boot, observed, executor, &backend, workerRoot)
+				outcome, err := c.returnFailedMoveToSource(ctx, owner, sessionID, boot, observed, executor, &backend, workerRoot)
+				return outcome == failedWakeSettled, err
 			}
 			return false, observed
 		}
@@ -741,11 +731,14 @@ func (c *Controller) settlePendingParkedMoveBoot(ctx context.Context, admission 
 }
 
 // returnFailedMoveToSource settles a failed boot of a parked Move and reads
-// back the session, whose record here names the destination.
+// back the session, whose record here names the destination. Without that
+// record nothing may go on, so the boot does not count as settled.
 func (c *Controller) returnFailedMoveToSource(ctx context.Context, owner *store.WorkerPermit, sessionID string, boot failedWakeBoot, failure error, executor core.CommandExecutor, backend *core.TargetsTargetLocator, workerRoot string) (failedWakeOutcome, error) {
 	outcome, err := c.settleFailedUnpark(ctx, owner, sessionID, boot, failure, executor, backend, workerRoot)
 	if outcome == failedWakeSettled {
-		err = errors.Join(err, c.reloadSession(sessionID))
+		if reload := c.reloadSession(sessionID); reload != nil {
+			return failedWakePending, errors.Join(err, reload)
+		}
 	}
 	return outcome, err
 }

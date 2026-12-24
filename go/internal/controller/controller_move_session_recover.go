@@ -947,9 +947,12 @@ func (c *Controller) prepareInPlaceHandoff(ctx context.Context, id string, previ
 
 func (c *Controller) finishParkedInPlaceMove(ctx context.Context, admission *core.SessionAdmission, operation *core.MoveOperation, executor core.CommandExecutor) error {
 	id := operation.Selection.SessionID
-	rerun, err := c.settlePendingParkedMoveBoot(ctx, admission, id, operation.OperationID, executor)
-	if rerun {
-		slog.Info("running a parked Move again whose worker was never started", "session_id", id, "operation_id", operation.OperationID)
+	returned, err := c.settlePendingParkedMoveBoot(ctx, admission, id, operation.OperationID, executor)
+	if returned {
+		// The Move is still accepted work on a parked session, which a daemon
+		// that finds it later would run as well.
+		slog.Warn("the worker of a parked Move did not start under an earlier daemon; running the Move again",
+			"session_id", id, "operation_id", operation.OperationID, "error", err.Error())
 		return c.executeParkedInPlaceMove(ctx, admission, operation, executor)
 	}
 	if err != nil {
