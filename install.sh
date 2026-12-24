@@ -262,7 +262,8 @@ is_installed() {
   local names
   local current
 
-  record="$(cat "$(stored_checksum_path "$2")" 2>/dev/null)" || return 1
+  record="$(stored_checksum_path "$2")"
+  [[ -f "$record" ]] && record="$(cat "$record")" || return 1
   names="$(LC_ALL=C awk 'NR > 1 {
     if ($2 !~ /^mj(-voice-worker|-worker(-[A-Za-z0-9._-]+)?)?$/) exit 1
     print $2
