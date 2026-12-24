@@ -7,6 +7,7 @@ package store
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,13 +16,14 @@ import (
 )
 
 // storedTurnOutcome is a turn's stored body: the semantic outcome's fields
-// (serde flatten) followed by raw_outcome.
+// (serde flatten) followed by raw_outcome and, when the turn's message is a
+// sentence of ours, words: that message in pieces.
 type storedTurnOutcome struct {
 	semantic   core.ApiTurnOutcome
 	rawOutcome core.MaterializedTurnOutcome
 }
 
-// MarshalJSON writes the flattened semantic fields, then raw_outcome.
+// MarshalJSON writes the flattened semantic fields, then raw_outcome and words.
 func (s storedTurnOutcome) MarshalJSON() ([]byte, error) {
 	semantic, err := databaseMarshalJSON(s.semantic)
 	if err != nil {
@@ -41,6 +43,13 @@ func (s storedTurnOutcome) MarshalJSON() ([]byte, error) {
 	}
 	out = append(out, `"raw_outcome":`...)
 	out = append(out, raw...)
+	if s.rawOutcome.Words != nil {
+		words, err := databaseMarshalJSON(s.rawOutcome.Words)
+		if err != nil {
+			return nil, err
+		}
+		out = append(append(out, `,"words":`...), bytes.TrimSpace(words)...)
+	}
 	return append(out, '}'), nil
 }
 
@@ -55,12 +64,20 @@ func serializeTurnOutcome(turn *core.MaterializedTurnOutcome) (string, error) {
 func deserializeTurnOutcome(body string) (core.MaterializedTurnOutcome, error) {
 	var raw struct {
 		RawOutcome *core.MaterializedTurnOutcome `json:"raw_outcome"`
+		Words      json.RawMessage               `json:"words"`
 	}
 	if err := json.Unmarshal([]byte(body), &raw); err != nil {
 		return core.MaterializedTurnOutcome{}, err
 	}
 	if raw.RawOutcome == nil {
 		return core.MaterializedTurnOutcome{}, errors.New("missing field `raw_outcome`")
+	}
+	// The words count only while they say the stored message; a body rewritten
+	// by a build that did not know them reads in English.
+	if words := decodeSessionNoticeWords(sql.NullString{String: string(raw.Words), Valid: raw.Words != nil}); words != nil {
+		if message := raw.RawOutcome.Result().Message; message != nil && *message == words.English() {
+			raw.RawOutcome.Words = words
+		}
 	}
 	return *raw.RawOutcome, nil
 }

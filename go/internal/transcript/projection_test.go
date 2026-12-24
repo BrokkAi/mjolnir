@@ -3194,6 +3194,17 @@ func TestAWarningTheWorkerObservedBecomesASystemLineWordedForEachReader(t *testi
 		if line.Text != test.wantEnglish || line.Words == nil || line.Words.In(french) != test.wantFrench {
 			t.Errorf("the line is %+v, want %q and words that say %q", line, test.wantEnglish, test.wantFrench)
 		}
+		if failure, ok := test.observed.(core.RelayObservationCommandInterrupted); ok && session.LastTurnOutcome.Words != failure.Words {
+			t.Errorf("the turn's outcome has the words %v, want %v", session.LastTurnOutcome.Words, failure.Words)
+		}
+	}
+	stalled := l10n.Msg("mj stopped waiting for the harness")
+	session := core.MaterializedSessionEmpty("turn-words")
+	projectionStartPromptAndQueueASteer(t, &session)
+	projectionApplyObservation(t, &session, core.RelayObservationCommandCompleted{CommandID: "prompt-1", Outcome: core.RelayCommandOutcomePrompt{
+		StopReason: "TurnStalled", Diagnostic: &core.TurnDiagnostic{Message: stalled.English()}, DiagnosticWords: &stalled}})
+	if diagnostic := session.LastTurnOutcome.DiagnosticIn(french); diagnostic.Message != stalled.In(french) || diagnostic.Message == stalled.English() {
+		t.Errorf("the turn's diagnostic reads in French %q", diagnostic.Message)
 	}
 }
 
