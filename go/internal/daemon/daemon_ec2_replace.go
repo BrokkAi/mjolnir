@@ -172,7 +172,7 @@ func (s *ec2ReplacementService) notifySpotHint(n string) {
 }
 func (s *ec2ReplacementService) emitNotice(m string) { s.cfg.notify(m) }
 func (s *ec2ReplacementService) claimEIPDeps() ec2ClaimEIPDeps {
-	return ec2ClaimEIPDeps{preprovisionNoticed: s.hasPreprovisionNotice, recordsRoot: s.cfg.recordsRoot, configPath: s.cfg.configPath, cloudFactory: s.cfg.cloudFactory, executorFactory: s.cfg.executorFactory, isAttached: s.cfg.isAttached, newID: s.cfg.newID, nowFunc: s.cfg.nowFunc, notify: s.emitNotice, scheduleRecheck: s.wakes.schedule, isSuppressed: func(op string) bool { s.mu.Lock(); defer s.mu.Unlock(); _, ok := s.suppressed[op]; return ok }, suppress: func(op string) { s.mu.Lock(); defer s.mu.Unlock(); s.suppressed[op] = struct{}{} }}
+	return ec2ClaimEIPDeps{preprovisionNoticed: s.hasPreprovisionNotice, preprovisionNoticeTime: s.preprovisionNoticeTime, recordsRoot: s.cfg.recordsRoot, configPath: s.cfg.configPath, cloudFactory: s.cfg.cloudFactory, executorFactory: s.cfg.executorFactory, isAttached: s.cfg.isAttached, newID: s.cfg.newID, nowFunc: s.cfg.nowFunc, notify: s.emitNotice, scheduleRecheck: s.wakes.schedule, isSuppressed: func(op string) bool { s.mu.Lock(); defer s.mu.Unlock(); _, ok := s.suppressed[op]; return ok }, suppress: func(op string) { s.mu.Lock(); defer s.mu.Unlock(); s.suppressed[op] = struct{}{} }}
 }
 func (s *ec2ReplacementService) prestage(ctx context.Context, row core.Ec2HostReplacementRecord) {
 	s.wg.Add(1)

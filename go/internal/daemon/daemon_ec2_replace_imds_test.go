@@ -1636,3 +1636,95 @@ func TestEc2ImdsParkedOnlyExpiredNoticeDoesNotSpeculateOnWake(t *testing.T) {
 		t.Fatalf("confirmed termination after expired notice failed to fence: %+v %v", got, err)
 	}
 }
+
+func TestEc2ImdsPreprovisionClaimUsesNoticeStartTimeAndRechecksExpiry(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	root := core.Ec2RecordsDir()
+	op := strings.Repeat("d", 32)
+	id := "i-1"
+	key := filepath.Join(root, op, "id_ed25519")
+	ssh := core.SshConnection{Host: "example", IdentityFile: &key}
+	cfg := core.DefaultConfig()
+	cfg.Machines["spot"] = core.MachineSsh{SSH: ssh, WorkspacePrefix: "work"}
+	cfg.Targets["spot"] = core.TargetTemplateSshPodman{SSH: ssh, ContainerTemplate: core.ContainerTemplate{Image: "image", PullPolicy: core.ImagePullPolicyAuto, WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{}}}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	rec := controller.Ec2Record{
+		Operation: op, Target: "spot", Region: "region", Account: "123", InstanceID: &id,
+		State: controller.Ec2RecordStateActive, Spot: true, AutoReplace: true,
+		LaunchSpec: &controller.Ec2LaunchSpec{Runtime: "podman", Zones: []string{"region-a", "region-b"}, CreatedZone: "region-a", InstanceTypes: []string{"t3.large"}},
+	}
+	if err := rec.Save(root); err != nil {
+		t.Fatal(err)
+	}
+	session := runtimeTestSession("claim-notice-clock", core.DefaultWorkspaceID, core.SessionStateRunning)
+	session.Target = core.TargetLocatorSshBare{Host: "example", Workspace: "/work/claim-notice-clock"}
+	rt := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+	rt.Connection = core.TargetConnectionSsh{SSH: ssh}
+	session.TargetRuntime = &rt
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	r := testRuntimeState(t)
+	followActiveTestStore(t, r)
+	awsExec := &ec2ParkedConfirmExecutor{}
+	ec2ReplacementAWSFixture(t, awsExec)
+	noticeAt := time.Date(2026, 12, 24, 15, 0, 0, 0, time.UTC)
+	var nowUnix atomic.Int64
+	nowUnix.Store(noticeAt.UnixNano())
+	nowFunc := func() time.Time { return time.Unix(0, nowUnix.Load()).UTC() }
+	s := newEc2ReplacementServiceWithConfig(r, t.Context(), ec2ReplacementServiceConfig{
+		preprovisionNoticeTimeout: 5 * time.Minute,
+		nowFunc:                   nowFunc,
+		executorFactory:           func(context.Context) core.CommandExecutor { return awsExec },
+		isAttached:                func(context.Context, string) (bool, error) { return false, nil },
+		notify:                    func(string) {},
+	})
+	defer s.stop()
+	s.mu.Lock()
+	s.interruptionNoticed[op] = struct{}{}
+	s.interruptionAt[op] = noticeAt
+	s.preprovisionNoticed[op] = true
+	s.mu.Unlock()
+
+	// Case 1: notice expires during claim before the target-lock recheck ->
+	// no Preprovisioning row is created and no 15s recheck is scheduled.
+	var scheduled atomic.Int32
+	var calls atomic.Int32
+	d := s.claimEIPDeps()
+	d.scheduleRecheck = func(string, time.Duration) { scheduled.Add(1) }
+	d.preprovisionNoticeTime = func(checkOp string) (time.Time, bool) {
+		if calls.Add(1) == 2 {
+			nowUnix.Store(noticeAt.Add(5*time.Minute + time.Second).UnixNano())
+		}
+		return s.preprovisionNoticeTime(checkOp)
+	}
+	nowUnix.Store(noticeAt.Add(4*time.Minute + 59*time.Second).UnixNano())
+	got, err := claimEc2HostReplacement(t.Context(), r, "spot", true, d)
+	if err != nil || got.Claimed {
+		t.Fatalf("expired-during-claim wrote row: %+v %v", got, err)
+	}
+	if scheduled.Load() != 0 {
+		t.Fatalf("expired-during-claim scheduled %d rechecks", scheduled.Load())
+	}
+	if row, err := store.LoadEc2HostReplacement("spot"); err != nil || row != nil {
+		t.Fatalf("unexpected row after expiry during claim: %+v %v", row, err)
+	}
+
+	// Case 2: claim succeeds at 4m58s -> StartedAt keeps the original notice
+	// receipt timestamp rather than resetting the 5-minute clock to claim time.
+	nowUnix.Store(noticeAt.Add(4*time.Minute + 58*time.Second).UnixNano())
+	d2 := s.claimEIPDeps()
+	got, err = claimEc2HostReplacement(t.Context(), r, "spot", true, d2)
+	if err != nil || !got.Claimed || got.Row.Phase != core.Ec2ReplacementPhasePreprovisioning {
+		t.Fatalf("expected preprovisioning claim: %+v %v", got, err)
+	}
+	if got.Row.StartedAt != noticeAt.Format(time.RFC3339Nano) {
+		t.Fatalf("StartedAt = %q, want notice time %q", got.Row.StartedAt, noticeAt.Format(time.RFC3339Nano))
+	}
+}

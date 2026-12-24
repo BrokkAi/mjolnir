@@ -100,17 +100,24 @@ func (s *ec2ReplacementService) reconcileImdsWatchers(ctx context.Context) {
 		s.ensureImdsWatcher(name, op)
 	}
 }
-func (s *ec2ReplacementService) hasPreprovisionNotice(op string) bool {
+func (s *ec2ReplacementService) preprovisionNoticeTime(op string) (time.Time, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.preprovisionNoticed[op] {
-		return false
-	}
-	if s.cfg.preprovisionNoticeTimeout <= 0 {
-		return true
+		return time.Time{}, false
 	}
 	started, ok := s.interruptionAt[op]
-	return !ok || started.IsZero() || s.cfg.nowFunc().Sub(started) < s.cfg.preprovisionNoticeTimeout
+	if !ok || started.IsZero() {
+		return s.cfg.nowFunc(), true
+	}
+	if s.cfg.preprovisionNoticeTimeout > 0 && s.cfg.nowFunc().Sub(started) >= s.cfg.preprovisionNoticeTimeout {
+		return time.Time{}, false
+	}
+	return started, true
+}
+func (s *ec2ReplacementService) hasPreprovisionNotice(op string) bool {
+	_, ok := s.preprovisionNoticeTime(op)
+	return ok
 }
 func (s *ec2ReplacementService) hasActivePreprovisionNotice(op string) bool {
 	s.mu.Lock()
