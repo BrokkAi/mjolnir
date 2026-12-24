@@ -852,7 +852,7 @@ func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.Ses
 	if !ok {
 		return nil, errors.New("harness profile disappeared before provisioning")
 	}
-	if err := profile.EnsureReady(session.LastProfile); err != nil {
+	if err := profile.EnsureReadyForTarget(session.LastProfile, selected.HostOS()); err != nil {
 		return nil, err
 	}
 	runtime, err := validatedProvisioningTargetRuntime(&c.Config, session, selected)

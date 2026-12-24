@@ -268,18 +268,19 @@ func environmentFromProcess(key string) (string, bool) {
 
 // supply gives key a value that outranks the table's own entry for it. The
 // value is not an entry, so a save never writes it, and it settles an entry
-// whose reference did not resolve.
-func (e *Environment) supply(key, value string) {
-	delete(e.unresolved, key)
+// whose reference did not resolve. host is the system of the machine loading
+// the table: on Windows an entry in another case is an entry for key too.
+func (e *Environment) supply(key, value string, host SshHostOs) {
+	RemoveEnvironmentForTarget(e.unresolved, key, host)
 	if e.resolved == nil {
 		e.resolved = map[string]string{}
 	}
-	e.resolved[key] = value
+	SetEnvironmentForTarget(e.resolved, key, value, host)
 }
 
 // refuse makes key unusable for reason, whatever the table says.
-func (e *Environment) refuse(key string, reason error) {
-	delete(e.resolved, key)
+func (e *Environment) refuse(key string, reason error, host SshHostOs) {
+	RemoveEnvironmentForTarget(e.resolved, key, host)
 	if e.unresolved == nil {
 		e.unresolved = map[string]error{}
 	}
@@ -342,20 +343,15 @@ func (e Environment) InheritedNames() iter.Seq[string] {
 	}
 }
 
-// Resolved is the values the entries stand for. Rust's Deref target: read
-// values through it (Get is a shortcut).
+// Resolved is the values the entries stand for, under the names as written.
+// Get reads one of them.
 func (e Environment) Resolved() map[string]string { return e.resolved }
 
-// Get is the resolved value of key.
-func (e Environment) Get(key string) (string, bool) {
-	value, ok := e.resolved[key]
-	return value, ok
-}
-
-// ContainsKey reports whether key has a resolved value.
-func (e Environment) ContainsKey(key string) bool {
-	_, ok := e.resolved[key]
-	return ok
+// Get is the resolved value a process on target reads as key. The same table
+// serves this machine and every session's host, and only Windows ignores the
+// case of a name, so the caller says which system will use the value.
+func (e Environment) Get(key string, target SshHostOs) (string, bool) {
+	return LookupEnvironmentForTarget(e.resolved, key, target)
 }
 
 // IntoResolved is the values the entries stand for, for a caller that

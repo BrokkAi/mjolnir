@@ -293,7 +293,7 @@ func TestStagingACustomProviderProfileWritesACatalogTheSessionCanPickFrom(t *tes
 	var asked [][2]string
 
 	// The one staging call every session, reviewer and probe makes.
-	if err := StageProfileWithCatalog("glm", &profile, core.SkillSourcesForHome(profile.Home), staged, func(url, key string) ([]byte, error) {
+	if err := StageProfileWithCatalog("glm", &profile, core.SkillSourcesForHome(profile.Home), staged, core.ThisMachineOS(), func(url, key string) ([]byte, error) {
 		asked = append(asked, [2]string{url, key})
 		return []byte(zaiCatalog), nil
 	}, cache); err != nil {
@@ -362,7 +362,7 @@ func TestStagingACodexProfileOverlayLayersItOverTheBaseConfiguration(t *testing.
 	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
-	if err := StageCodexCatalog("codex-ds", &profile, staged, func(url, _ string) ([]byte, error) {
+	if err := StageCodexCatalog("codex-ds", &profile, staged, core.ThisMachineOS(), func(url, _ string) ([]byte, error) {
 		asked = append(asked, url)
 		return []byte(zaiCatalog), nil
 	}, cache); err != nil {
@@ -423,7 +423,7 @@ func TestAProfileAuthoredCatalogIsDiscardedAndTheStagedKeyReplacesItsOwn(t *test
 	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
-	if err := StageCodexCatalog("deepseek", &profile, staged, func(string, string) ([]byte, error) {
+	if err := StageCodexCatalog("deepseek", &profile, staged, core.ThisMachineOS(), func(string, string) ([]byte, error) {
 		return []byte(deepseekList), nil
 	}, newIsolatedCatalogCache()); err != nil {
 		t.Fatalf("a profile-authored catalog is merged, not refused: %v", err)
@@ -454,7 +454,7 @@ func TestAFailedCatalogFetchFallsBackToTheLastCachedCatalog(t *testing.T) {
 	profile := zaiProfile(t, home)
 	cache := newIsolatedCatalogCache()
 
-	if err := StageCodexCatalog("glm", &profile, staged, func(string, string) ([]byte, error) {
+	if err := StageCodexCatalog("glm", &profile, staged, core.ThisMachineOS(), func(string, string) ([]byte, error) {
 		return []byte(zaiCatalog), nil
 	}, cache); err != nil {
 		t.Fatal(err)
@@ -464,7 +464,7 @@ func TestAFailedCatalogFetchFallsBackToTheLastCachedCatalog(t *testing.T) {
 	}
 
 	unreachable := func(string, string) ([]byte, error) { return nil, errors.New("the provider is unreachable") }
-	if err := StageCodexCatalog("glm", &profile, staged, unreachable, cache); err != nil {
+	if err := StageCodexCatalog("glm", &profile, staged, core.ThisMachineOS(), unreachable, cache); err != nil {
 		t.Fatalf("a provider outage must not block a launch: %v", err)
 	}
 	fallback := readStagedCatalog(t, staged)
@@ -474,7 +474,7 @@ func TestAFailedCatalogFetchFallsBackToTheLastCachedCatalog(t *testing.T) {
 
 	// With nothing cached for a different provider, the launch fails and
 	// says which profile and URL could not be reached.
-	err := StageCodexCatalog("glm", &profile, staged, unreachable, newIsolatedCatalogCache())
+	err := StageCodexCatalog("glm", &profile, staged, core.ThisMachineOS(), unreachable, newIsolatedCatalogCache())
 	requireErrorContains(t, err, "glm", "https://api.z.ai/api/v1/models")
 }
 
@@ -502,7 +502,7 @@ func deepseekProfile(t *testing.T, home string) core.HarnessProfile {
 
 func stageCatalogFor(t *testing.T, profile *core.HarnessProfile, body, staged string) (core.CodexCatalog, error) {
 	t.Helper()
-	if err := StageCodexCatalog("deepseek", profile, staged, func(string, string) ([]byte, error) {
+	if err := StageCodexCatalog("deepseek", profile, staged, core.ThisMachineOS(), func(string, string) ([]byte, error) {
 		return []byte(body), nil
 	}, newIsolatedCatalogCache()); err != nil {
 		return core.CodexCatalog{}, err
@@ -571,7 +571,7 @@ func TestAnInlineTokenProviderStagesItsCatalogAndGuardianReviewer(t *testing.T) 
 	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
-	if err := StageCodexCatalog("deepseek-inline", &profile, staged, func(url, key string) ([]byte, error) {
+	if err := StageCodexCatalog("deepseek-inline", &profile, staged, core.ThisMachineOS(), func(url, key string) ([]byte, error) {
 		asked = append(asked, [2]string{url, key})
 		return []byte(deepseekList), nil
 	}, newIsolatedCatalogCache()); err != nil {

@@ -18,15 +18,15 @@ func (c *Controller) ReviewerLaunchConfig(sessionID string, profileID string, ge
 	if !ok {
 		return core.ReviewerLaunchConfig{}, errors.New("reviewer profile is unavailable")
 	}
-	if err := profile.EnsureReady(profileID); err != nil {
-		return core.ReviewerLaunchConfig{}, err
-	}
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {
 		return core.ReviewerLaunchConfig{}, errors.New("review parent is missing")
 	}
 	runtime, err := session.TargetRuntimeSettings(&c.Config)
 	if err != nil {
+		return core.ReviewerLaunchConfig{}, err
+	}
+	if err := profile.EnsureReadyForTarget(profileID, runtime.HostOS()); err != nil {
 		return core.ReviewerLaunchConfig{}, err
 	}
 	executionPolicy := runtime.ExecutionPolicy

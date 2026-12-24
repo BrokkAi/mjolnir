@@ -1,6 +1,7 @@
 package core
 
 import (
+	"maps"
 	"os"
 	"testing"
 )
@@ -23,7 +24,7 @@ func TestVibeAPIKeyPrefersSignInThenProfileThenProcess(t *testing.T) {
 	}
 	assertKey := func(profile HarnessProfile, expected string) {
 		t.Helper()
-		if got, _ := profile.Environment.Get(name); got != expected {
+		if got, _ := profile.Environment.Get(name, ThisMachineOS()); got != expected {
 			t.Fatalf("expected %s, got %q", expected, got)
 		}
 	}
@@ -39,7 +40,7 @@ func TestVibeAPIKeyPrefersSignInThenProfileThenProcess(t *testing.T) {
 	// A stored key that cannot be read must not hand sessions another key.
 	assertRefused := func(profile HarnessProfile) {
 		t.Helper()
-		if profile.Environment.EnsureResolved() == nil || profile.SuppliesAPIKey(name) {
+		if profile.Environment.EnsureResolved() == nil || profile.SuppliesAPIKey(name, ThisMachineOS()) {
 			t.Fatal("another source hid an unusable key")
 		}
 	}
@@ -53,4 +54,42 @@ func TestVibeAPIKeyPrefersSignInThenProfileThenProcess(t *testing.T) {
 	assertKey(resolve(profileKey), "profile-key")
 	assertKey(resolve(nil), "process-key")
 	assertRefused(resolve(missingSecret))
+}
+
+// One profile serves this machine and every session's host, and only a
+// Windows host reads a name in another case.
+func TestAProfilesKeyIsReadByTheNameRulesOfTheHostThatUsesIt(t *testing.T) {
+	dsh := NewHarnessProfile(HarnessKindDsh, t.TempDir())
+	dsh.Environment = EnvironmentFromMap(map[string]string{"DeepSeek_Api_Key": "entry"})
+	if err := dsh.EnsureReadyForTarget("dsh", SshHostOsWindows); err != nil {
+		t.Errorf("a Windows host reads the key: %v", err)
+	}
+	if err := dsh.EnsureReadyForTarget("dsh", SshHostOsPosix); err == nil {
+		t.Error("a POSIX host does not read the key, but the profile is ready")
+	}
+
+	copilot := NewHarnessProfile(HarnessKindCopilot, t.TempDir())
+	copilot.Environment = EnvironmentFromMap(map[string]string{"Copilot_GitHub_Token": "entry"})
+	if _, token := copilot.AuthSchemeForTarget(nil, SshHostOsWindows).(AuthSchemeApiKey); !token {
+		t.Error("a Windows host signs in with the token")
+	}
+	if _, login := copilot.AuthSchemeForTarget(nil, SshHostOsPosix).(AuthSchemeNativeLogin); !login {
+		t.Error("a POSIX host uses the stored login")
+	}
+
+	// A key Mjolnir supplies outranks the entry on a host that reads both
+	// names as one, where the last spelling would win.
+	for host, want := range map[SshHostOs]map[string]string{
+		SshHostOsWindows: {"DEEPSEEK_API_KEY": "stored"},
+		SshHostOsPosix:   {"DEEPSEEK_API_KEY": "stored", "DeepSeek_Api_Key": "entry"},
+	} {
+		environment := dsh.Environment.Clone()
+		environment.supply("DEEPSEEK_API_KEY", "stored", host)
+		if got := environment.Resolved(); !maps.Equal(got, want) {
+			t.Errorf("%v: supplied environment = %q, want %q", host, got, want)
+		}
+		if got, _ := environment.Get("DEEPSEEK_API_KEY", host); got != "stored" {
+			t.Errorf("%v: the harness reads %q", host, got)
+		}
+	}
 }

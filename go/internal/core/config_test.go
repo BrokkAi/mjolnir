@@ -371,7 +371,7 @@ func TestAnAPIKeyCodexProfileNeedsItsKeyInTheProfileEnvironment(t *testing.T) {
 	if scheme := withKey.AuthScheme(); scheme != (AuthSchemeApiKey{EnvKey: "ZAI_API_KEY"}) {
 		t.Fatalf("auth scheme %#v", scheme)
 	}
-	if key, ok := withKey.CodexProviderAPIKey(); !ok || key != "secret" {
+	if key, ok := withKey.CodexProviderAPIKey(ThisMachineOS()); !ok || key != "secret" {
 		t.Fatalf("provider key %q", key)
 	}
 	if marker := withKey.AuthenticationMarker(); marker != filepath.Join(home, "config.toml") {
@@ -454,7 +454,7 @@ func TestAnInlineTokenCodexProfileIsAuthenticatedWithoutALoginFile(t *testing.T)
 	if _, ok := profile.CredentialExpiry([]byte("{}")); ok {
 		t.Fatal("no expiry")
 	}
-	if key, ok := profile.CodexProviderAPIKey(); !ok || key != "inline-deepseek-key" {
+	if key, ok := profile.CodexProviderAPIKey(ThisMachineOS()); !ok || key != "inline-deepseek-key" {
 		t.Fatalf("provider key %q", key)
 	}
 	_, _, err := LoginCommand(&profile)
@@ -475,7 +475,7 @@ func TestACodexProfileInheritsItsProviderKeyFromTheEnvironmentMjolnirRunsIn(t *t
 
 	exported := configTestRead(t, text, map[string]string{"ZAI_API_KEY": "from-the-shell"}, map[string]string{})
 	profile := exported.Profiles["glm"]
-	if value, _ := profile.Environment.Get("ZAI_API_KEY"); value != "from-the-shell" {
+	if value, _ := profile.Environment.Get("ZAI_API_KEY", ThisMachineOS()); value != "from-the-shell" {
 		t.Fatalf("inherited %q", value)
 	}
 	if err := profile.EnsureReady("glm"); err != nil {
@@ -488,7 +488,7 @@ func TestACodexProfileInheritsItsProviderKeyFromTheEnvironmentMjolnirRunsIn(t *t
 	// An entry the profile sets wins over the environment.
 	explicit := text + "\n[profiles.glm.environment]\nZAI_API_KEY = \"configured\"\n"
 	configured := configTestRead(t, explicit, map[string]string{"ZAI_API_KEY": "from-the-shell"}, map[string]string{})
-	if value, _ := configured.Profiles["glm"].Environment.Get("ZAI_API_KEY"); value != "configured" {
+	if value, _ := configured.Profiles["glm"].Environment.Get("ZAI_API_KEY", ThisMachineOS()); value != "configured" {
 		t.Fatalf("configured %q", value)
 	}
 
@@ -539,7 +539,7 @@ func TestADshProfileTakesItsKeyFromDshBeforeTheEnvironmentAndSecrets(t *testing.
 	secrets := map[string]string{"DEEPSEEK_API_KEY": "sk-mjolnir-secret"}
 	read := func(process map[string]string) Config { return configTestRead(t, text, process, secrets) }
 	key := func(config Config) string {
-		value, _ := config.Profiles["dsh"].Environment.Get("DEEPSEEK_API_KEY")
+		value, _ := config.Profiles["dsh"].Environment.Get("DEEPSEEK_API_KEY", ThisMachineOS())
 		return value
 	}
 	exported := map[string]string{"DEEPSEEK_API_KEY": "sk-exported"}
@@ -858,10 +858,10 @@ func TestEnvironmentReferencesResolveFromTheSecretsFileAndSurviveASave(t *testin
 	configTestWrite(t, path, original)
 	config := configTestLoad(t, path)
 	environment := config.Profiles["codex"].Environment
-	if value, _ := environment.Get("PROVIDER_API_KEY"); value != "stored-value" {
+	if value, _ := environment.Get("PROVIDER_API_KEY", ThisMachineOS()); value != "stored-value" {
 		t.Fatalf("secret %q", value)
 	}
-	if value, _ := environment.Get("PLAIN"); value != "value" {
+	if value, _ := environment.Get("PLAIN", ThisMachineOS()); value != "value" {
 		t.Fatalf("plain %q", value)
 	}
 	if source := environment.Sources()["PROVIDER_API_KEY"]; source != (EnvironmentValueFromSecret{Value: "PROVIDER_API_KEY"}) {
@@ -881,7 +881,7 @@ func TestEnvironmentReferencesResolveFromTheSecretsFileAndSurviveASave(t *testin
 	// unreadable, and an unrelated save still writes the reference back.
 	configTestWrite(t, secrets, "")
 	config = configTestLoad(t, path)
-	if _, ok := config.Profiles["codex"].Environment.Get("PROVIDER_API_KEY"); ok {
+	if _, ok := config.Profiles["codex"].Environment.Get("PROVIDER_API_KEY", ThisMachineOS()); ok {
 		t.Fatal("a missing secret has no value")
 	}
 	config.Notify.Bell = true
@@ -1860,7 +1860,7 @@ func TestSaveReviewReloadsLatestConfigAndPreservesUnrelatedSections(t *testing.T
 	if !serdeEqual(saved.Daemon, latest.Daemon) || saved.Phone.Enabled {
 		t.Fatal("unrelated sections changed")
 	}
-	if value, _ := saved.Profiles["codex-1"].Environment.Get("LATEST_SETTING"); value != "kept" {
+	if value, _ := saved.Profiles["codex-1"].Environment.Get("LATEST_SETTING", ThisMachineOS()); value != "kept" {
 		t.Fatalf("LATEST_SETTING %q", value)
 	}
 	configTestAssertEqual(t, configTestLoad(t, path), saved)
@@ -1943,7 +1943,7 @@ func TestUpdateToSerializesDisjointProcessEdits(t *testing.T) {
 		if config.Phone.Enabled {
 			t.Fatal("the phone edit was lost")
 		}
-		if value, _ := config.Profiles["codex-1"].Environment.Get("CONCURRENT"); value != "kept" {
+		if value, _ := config.Profiles["codex-1"].Environment.Get("CONCURRENT", ThisMachineOS()); value != "kept" {
 			t.Fatal("the profile edit was lost")
 		}
 		return

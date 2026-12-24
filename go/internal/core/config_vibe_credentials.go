@@ -58,12 +58,12 @@ func (h *HarnessProfile) resolveVibeKey(name string) {
 	if err == nil && stored {
 		var key string
 		if key, err = validateOpaqueToken(vibeSignInKeyLabel, maxVibeSignInKeyBytes, data); err == nil {
-			h.Environment.supply(name, key)
+			h.Environment.supply(name, key, ThisMachineOS())
 			return
 		}
 	}
 	if err != nil {
-		h.Environment.refuse(name, err)
+		h.Environment.refuse(name, err, ThisMachineOS())
 		return
 	}
 	h.Environment.inherit(name)

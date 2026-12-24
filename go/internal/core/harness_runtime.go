@@ -144,7 +144,7 @@ func SetEnvironmentForTarget(environment map[string]string, name, value string, 
 }
 
 // RemoveEnvironmentForTarget removes every matching key under target OS rules.
-func RemoveEnvironmentForTarget(environment map[string]string, name string, target SshHostOs) {
+func RemoveEnvironmentForTarget[V any](environment map[string]V, name string, target SshHostOs) {
 	if !target.IsWindows() {
 		delete(environment, name)
 		return

@@ -49,7 +49,7 @@ func TestEveryReferenceFormResolvesAndSerializesAsWritten(t *testing.T) {
 	}
 	environment := read.environment
 	for key, want := range map[string]string{"LITERAL": "plain", "A": "process-value", "B": "stored-value"} {
-		if got, ok := environment.Get(key); !ok || got != want {
+		if got, ok := environment.Get(key, ThisMachineOS()); !ok || got != want {
 			t.Fatalf("%s = %q, %v", key, got, ok)
 		}
 	}
@@ -151,10 +151,10 @@ func TestAMissingSecretOrVariableStillReadsAndNamesWhatToSet(t *testing.T) {
 	if missingSecret.err != nil {
 		t.Fatal(missingSecret.err)
 	}
-	if _, ok := missingSecret.environment.Get("KEY"); ok {
+	if _, ok := missingSecret.environment.Get("KEY", ThisMachineOS()); ok {
 		t.Fatal("an absent secret has a value")
 	}
-	if got, _ := missingSecret.environment.Get("OTHER"); got != "kept" {
+	if got, _ := missingSecret.environment.Get("OTHER", ThisMachineOS()); got != "kept" {
 		t.Fatalf("OTHER = %q", got)
 	}
 	err := missingSecret.environment.EnsureResolved()
@@ -221,7 +221,7 @@ func TestTheSecretsFileIsAFlatTableOfStrings(t *testing.T) {
 	if read.err != nil {
 		t.Fatal(read.err)
 	}
-	if got, _ := read.environment.Get("KEY"); got != "from-file" {
+	if got, _ := read.environment.Get("KEY", ThisMachineOS()); got != "from-file" {
 		t.Fatalf("KEY = %q", got)
 	}
 }
@@ -290,7 +290,7 @@ func TestAKeySavedFromSetupIsWhatTheProfileEntryReads(t *testing.T) {
 	if read.err != nil {
 		t.Fatal(read.err)
 	}
-	if got, ok := read.environment.Get("MINIMAX_API_KEY"); !ok || got != "sk-minimax" {
+	if got, ok := read.environment.Get("MINIMAX_API_KEY", ThisMachineOS()); !ok || got != "sk-minimax" {
 		t.Fatalf("MINIMAX_API_KEY = %q, %v", got, ok)
 	}
 }

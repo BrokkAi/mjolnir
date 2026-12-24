@@ -204,7 +204,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 	if !ok {
 		return fail(errors.New("session profile is missing"))
 	}
-	if err := profile.EnsureReady(session.LastProfile); err != nil {
+	if err := profile.EnsureReadyForTarget(session.LastProfile, backend.HostOS()); err != nil {
 		return fail(err)
 	}
 	runtime, err := session.TargetRuntimeSettings(config)
@@ -340,6 +340,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		&profile,
 		core.CanonicalSkillSources(profile.Kind),
 		profileStage,
+		backend.HostOS(),
 		workerstaging.FetchCatalogOverHTTPS,
 		workerstaging.SharedCatalogCache{},
 	)
