@@ -236,7 +236,8 @@ func draftValueEqual(a, b any) bool {
 
 // RemoveStartupReceipt retires exactly one saved startup receipt when its
 // payload becomes a draft. Native submissions and other startup identities
-// keep their saved ownership.
+// keep their saved ownership. A receipt list that is not a list names no
+// submission, so it is dropped and the rest of the draft is kept.
 func RemoveStartupReceipt(draft, commandID string) (string, error) {
 	envelope, err := envelopeDecode(draft)
 	if err != nil {
@@ -248,7 +249,8 @@ func RemoveStartupReceipt(draft, commandID string) (string, error) {
 	}
 	pending, ok := pendingValue.([]any)
 	if !ok {
-		return "", errors.New("invalid pending composer submissions")
+		envelope.fields.SwapDelete("pending")
+		return envelope.encode()
 	}
 	kept := make([]any, 0, len(pending))
 	for _, submission := range pending {

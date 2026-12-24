@@ -86,15 +86,21 @@ func init() {
 }
 
 // runStandInDocker carries out one `docker` invocation and returns its exit
-// status. It runs `exec` only and refuses any other use of the engine, so a
-// test that reaches the container some other way fails naming the command.
+// status. It runs `exec`, and answers `container inspect` for the running
+// container of the fixtures' session. It refuses any other use of the engine, so a test that reaches the
+// container some other way fails naming the command.
 func runStandInDocker(args []string) (int, error) {
 	root, shell := os.Getenv(standInContainerRootKey), os.Getenv(standInContainerShellKey)
 	if root == "" || shell == "" {
 		return 125, fmt.Errorf("%s and %s must name the container's file system and shell", standInContainerRootKey, standInContainerShellKey)
 	}
+	if len(args) == 3 && args[0] == "container" && args[1] == "inspect" {
+		fmt.Printf(`[{"Config":{"Labels":{%q:"true",%q:%q}},"State":{"Status":"running"}}]`+"\n",
+			core.ManagedLabel, core.SessionLabel, core.LatchRelaySession)
+		return 0, nil
+	}
 	if len(args) == 0 || args[0] != "exec" {
-		return 125, fmt.Errorf("runs only `exec`, not %q", args)
+		return 125, fmt.Errorf("runs only `exec` and `container inspect`, not %q", args)
 	}
 	rest := args[1:]
 	for len(rest) > 0 && strings.HasPrefix(rest[0], "-") {

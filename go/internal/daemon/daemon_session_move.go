@@ -20,7 +20,9 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
-type sourceStopRecoveryState struct {
+// moveRetryState is one Move this daemon runs again until it settles; see
+// currentUnsettledMove for which Moves those are.
+type moveRetryState struct {
 	operationID string
 	generation  uint64
 	failures    uint32
@@ -29,7 +31,7 @@ type sourceStopRecoveryState struct {
 
 // If the caller disappears while admission is pending, leave a timer owning
 // the durable intent rather than leaving an in-flight marker behind.
-type sourceStopAdmissionGuard struct {
+type moveRetryAdmissionGuard struct {
 	state       *RuntimeState
 	sessionID   string
 	operationID string
@@ -37,13 +39,13 @@ type sourceStopAdmissionGuard struct {
 }
 
 // Rust: `Drop::drop`.
-func (s *sourceStopAdmissionGuard) Drop() {
+func (s *moveRetryAdmissionGuard) Drop() {
 	if !s.armed {
 		return
 	}
 	retry := func() bool {
-		entries := s.state.sourceStopRecovery.Lock()
-		defer s.state.sourceStopRecovery.Unlock()
+		entries := s.state.moveRetries.Lock()
+		defer s.state.moveRetries.Unlock()
 		entry, found := (*entries)[s.sessionID]
 		if !found || entry.operationID != s.operationID || !entry.inFlight {
 			return false
@@ -54,19 +56,24 @@ func (s *sourceStopAdmissionGuard) Drop() {
 		return true
 	}()
 	if retry {
-		s.state.armSourceStopRecovery(s.sessionID, s.operationID, false)
+		s.state.armMoveRetry(s.sessionID, s.operationID, false)
 	}
 }
 
-func unsettledSourceStop(id string, operationID string) (core.MoveOperation, bool, error) {
-	operation, found, err := currentUnsettledSourceStop(id)
+// unsettledMove is currentUnsettledMove for one exact Move.
+func unsettledMove(id string, operationID string) (core.MoveOperation, bool, error) {
+	operation, found, err := currentUnsettledMove(id)
 	if err != nil || !found || operation.OperationID != operationID {
 		return core.MoveOperation{}, false, err
 	}
 	return operation, true, nil
 }
 
-func currentUnsettledSourceStop(id string) (core.MoveOperation, bool, error) {
+// currentUnsettledMove is the session's Move when this daemon must run its
+// recovery again: the stop of its source has not settled, or it owns the start
+// of a parked session's worker, which nothing else in this daemon settles. The
+// store decides that, not how an attempt ended.
+func currentUnsettledMove(id string) (core.MoveOperation, bool, error) {
 	operation, err := store.LoadMoveOperation(id)
 	if err != nil {
 		return core.MoveOperation{}, false, err
@@ -92,7 +99,7 @@ func currentUnsettledSourceStop(id string) (core.MoveOperation, bool, error) {
 	if err != nil {
 		return core.MoveOperation{}, false, err
 	}
-	if !core.MoveAwaitsSourceStopReconciliation(
+	if core.MoveAwaitsSourceStopReconciliation(
 		operation.InPlace,
 		operation.Phase,
 		operation.QueueAdmissionStarted,
@@ -101,7 +108,11 @@ func currentUnsettledSourceStop(id string) (core.MoveOperation, bool, error) {
 		operation.CheckpointRetained(),
 		suspendGeneration != nil,
 	) {
-		return core.MoveOperation{}, false, nil
+		return *operation, true, nil
+	}
+	ownsBoot, err := store.ParkedMoveOwnsBoot(id)
+	if err != nil || !ownsBoot {
+		return core.MoveOperation{}, false, err
 	}
 	return *operation, true, nil
 }
@@ -530,7 +541,6 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 }) (startedLifecycle, error) {
 	selection := request.Preparation.Selection
 	operationID := request.Preparation.OperationID
-	inPlace := request.Preparation.InPlace
 	// Preparation resolves inherited settings. Compare those settings,
 	// never just the verb or a freshly generated preparation identifier.
 	// serde writes the quota half, an `Option<(String, _)>`, as null or a
@@ -562,6 +572,9 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 	}, acceptance, func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission) (daemonLifecycleResult, error) {
 		// The acceptance sender ends with the work, accepted or not.
 		defer accepted.Close()
+		// However the work ends, the retry reads from the store whether the
+		// Move still has something to settle, and ends if it has not.
+		defer state.armMoveRetry(sessionID, operationID, true)
 		outcome, err := func() (core.MoveOutcome, error) {
 			source, err := blocking(ctx, func() (*core.SessionRecord, error) { return store.ReadDurableSessionRecord(sessionID) })
 			if err != nil {
@@ -632,9 +645,6 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 		if err != nil {
 			state.tellLiveParentAboutStoppedSubagents(ctx, sessionID)
 			return nil, err
-		}
-		if outcome.Outcome == "interrupted" && !inPlace {
-			state.armSourceStopRecovery(sessionID, outcome.OperationID, true)
 		}
 		return daemonLifecycleResultMove{value: outcome}, nil
 	})
@@ -869,7 +879,6 @@ func (r *RuntimeState) recoverMoves(ctx context.Context, operations []core.MoveO
 			continue
 		}
 		id := operation.Selection.SessionID
-		inPlace := operation.InPlace
 		key := fmt.Sprintf("recovery:%s", operation.OperationID)
 		var phase lifecyclePhase = lifecyclePhaseExecuting{}
 		if operation.RecoverySession != nil {
@@ -907,18 +916,17 @@ func (r *RuntimeState) recoverMoves(ctx context.Context, operations []core.MoveO
 			outcome, err := runtimeStateWaitLifecycleResult(context.Background(), result)
 			if err != nil {
 				state.pushNoticef(id, "Move recovery failed: %s", errorChainText(err))
-			} else if moved, isMove := outcome.(daemonLifecycleResultMove); isMove {
-				switch {
-				case moved.value.Outcome == "interrupted" && !inPlace:
-					state.armSourceStopRecovery(id, moved.value.OperationID, true)
-				case moved.value.Outcome != "completed" && moved.value.Outcome != "interrupted":
-					if moved.value.Error != nil {
-						state.pushNotice(id, *moved.value.Error)
-					} else {
-						state.pushNoticef(id, "Move recovery needs attention")
-					}
+			} else if moved, isMove := outcome.(daemonLifecycleResultMove); isMove &&
+				moved.value.Outcome != "completed" && moved.value.Outcome != "interrupted" {
+				if moved.value.Error != nil {
+					state.pushNotice(id, *moved.value.Error)
+				} else {
+					state.pushNoticef(id, "Move recovery needs attention")
 				}
 			}
+			// As after the Move itself: a recovery cancelled before it began
+			// ends without an error or an outcome.
+			state.armMoveRetry(id, moveOperationID, true)
 			state.removeCompletedLifecycle(channel)
 		})
 	}
@@ -948,22 +956,22 @@ func runtimeStateFencedInPlaceMoveNeedsRecovery(operation *core.MoveOperation) b
 		(operation.InPlace && operation.Phase == core.MovePhaseDispatchReleased)
 }
 
-func (r *RuntimeState) armSourceStopRecovery(sessionID string, operationID string, replace bool) {
+func (r *RuntimeState) armMoveRetry(sessionID string, operationID string, replace bool) {
 	generation, delay, armed := func() (uint64, time.Duration, bool) {
-		entries := r.sourceStopRecovery.Lock()
-		defer r.sourceStopRecovery.Unlock()
+		entries := r.moveRetries.Lock()
+		defer r.moveRetries.Unlock()
 		entry, present := (*entries)[sessionID]
 		if !replace && !present {
 			return 0, 0, false
 		}
 		if !present {
-			entry = sourceStopRecoveryState{operationID: operationID}
+			entry = moveRetryState{operationID: operationID}
 		}
 		if entry.operationID != operationID {
 			if !replace {
 				return 0, 0, false
 			}
-			entry = sourceStopRecoveryState{operationID: operationID}
+			entry = moveRetryState{operationID: operationID}
 		}
 		if entry.inFlight {
 			return 0, 0, false
@@ -978,38 +986,38 @@ func (r *RuntimeState) armSourceStopRecovery(sessionID string, operationID strin
 	state := r
 	id := sessionID
 	operation := operationID
-	goLogged("Move source stop recovery timer", func() {
+	goLogged("Move retry timer", func() {
 		time.Sleep(delay)
 		if !core.UpgradeGate().WaitAfterDraining(context.Background()) {
 			return
 		}
 		current := func() bool {
-			entries := state.sourceStopRecovery.Lock()
-			defer state.sourceStopRecovery.Unlock()
+			entries := state.moveRetries.Lock()
+			defer state.moveRetries.Unlock()
 			entry, found := (*entries)[id]
 			return found && entry.operationID == operation && entry.generation == generation && !entry.inFlight
 		}()
 		if !current {
 			return
 		}
-		if _, err := state.recoverSourceStop(context.Background(), id, operation, false); err != nil {
-			slog.Debug("Move source stop recovery was not admitted", "session_id", id, "error", errorChainText(err))
+		if _, err := state.retryUnsettledMove(context.Background(), id, operation, false); err != nil {
+			slog.Debug("Move retry was not admitted", "session_id", id, "error", errorChainText(err))
 			func() {
-				entries := state.sourceStopRecovery.Lock()
-				defer state.sourceStopRecovery.Unlock()
+				entries := state.moveRetries.Lock()
+				defer state.moveRetries.Unlock()
 				if entry, found := (*entries)[id]; found && entry.operationID == operation {
 					entry.failures = saturatingIncrement(entry.failures)
 					(*entries)[id] = entry
 				}
 			}()
-			state.armSourceStopRecovery(id, operation, false)
+			state.armMoveRetry(id, operation, false)
 		}
 	})
 }
 
-func (r *RuntimeState) recoverSourceStop(ctx context.Context, sessionID string, operationID string, force bool) (bool, error) {
+func (r *RuntimeState) retryUnsettledMove(ctx context.Context, sessionID string, operationID string, force bool) (bool, error) {
 	newer, err := blocking(ctx, func() (*core.MoveOperation, error) {
-		current, found, err := currentUnsettledSourceStop(sessionID)
+		current, found, err := currentUnsettledMove(sessionID)
 		if err != nil || !found {
 			return nil, err
 		}
@@ -1023,8 +1031,8 @@ func (r *RuntimeState) recoverSourceStop(ctx context.Context, sessionID string, 
 			return false, fmt.Errorf("Move %s is no longer current for session %s", operationID, sessionID)
 		}
 		ownsEntry := func() bool {
-			entries := r.sourceStopRecovery.Lock()
-			defer r.sourceStopRecovery.Unlock()
+			entries := r.moveRetries.Lock()
+			defer r.moveRetries.Unlock()
 			if entry, found := (*entries)[sessionID]; found && entry.operationID == operationID {
 				delete(*entries, sessionID)
 				return true
@@ -1032,31 +1040,31 @@ func (r *RuntimeState) recoverSourceStop(ctx context.Context, sessionID string, 
 			return false
 		}()
 		if ownsEntry {
-			r.armSourceStopRecovery(sessionID, newer.OperationID, true)
+			r.armMoveRetry(sessionID, newer.OperationID, true)
 		}
 		return false, nil
 	}
 	if newer == nil {
-		entries := r.sourceStopRecovery.Lock()
-		defer r.sourceStopRecovery.Unlock()
+		entries := r.moveRetries.Lock()
+		defer r.moveRetries.Unlock()
 		if entry, found := (*entries)[sessionID]; found && entry.operationID == operationID {
 			delete(*entries, sessionID)
 		}
 		return false, nil
 	}
 	claimed, resolved := func() (bool, bool) {
-		entries := r.sourceStopRecovery.Lock()
-		defer r.sourceStopRecovery.Unlock()
+		entries := r.moveRetries.Lock()
+		defer r.moveRetries.Unlock()
 		entry, present := (*entries)[sessionID]
 		if !present {
-			entry = sourceStopRecoveryState{operationID: operationID}
+			entry = moveRetryState{operationID: operationID}
 		}
 		if entry.operationID != operationID {
 			if !force {
 				(*entries)[sessionID] = entry
 				return false, false
 			}
-			entry = sourceStopRecoveryState{operationID: operationID}
+			entry = moveRetryState{operationID: operationID}
 		}
 		if entry.inFlight {
 			(*entries)[sessionID] = entry
@@ -1070,7 +1078,7 @@ func (r *RuntimeState) recoverSourceStop(ctx context.Context, sessionID string, 
 	if !claimed {
 		return resolved, nil
 	}
-	admissionGuard := &sourceStopAdmissionGuard{
+	admissionGuard := &moveRetryAdmissionGuard{
 		state:       r,
 		sessionID:   sessionID,
 		operationID: operationID,
@@ -1078,7 +1086,7 @@ func (r *RuntimeState) recoverSourceStop(ctx context.Context, sessionID string, 
 	}
 	defer admissionGuard.Drop()
 	expected := operationID
-	label := "Move source stop recovery"
+	label := "Move retry"
 	watch, err := r.admitLifecycle(ctx, sessionID, lifecycleKindMove, lifecycleStart{
 		origin:              core.LifecycleOriginAutomatic,
 		resumeWorkspaceID:   nil,
@@ -1092,7 +1100,7 @@ func (r *RuntimeState) recoverSourceStop(ctx context.Context, sessionID string, 
 		id := sessionID
 		outcome, err := state.runMoveControllerWork(ctx, sessionID, control,
 			func(ctx context.Context, loaded controller.Controller, executor *daemonStageReportingExecutor[core.CancellableProcessExecutor], manager *sessionruntime.SessionManagerControl) (core.MoveOutcome, error) {
-				current, found, err := unsettledSourceStop(id, expected)
+				current, found, err := unsettledMove(id, expected)
 				if err != nil {
 					return core.MoveOutcome{}, err
 				}
@@ -1109,24 +1117,24 @@ func (r *RuntimeState) recoverSourceStop(ctx context.Context, sessionID string, 
 	admissionGuard.armed = false
 	if err != nil {
 		func() {
-			entries := r.sourceStopRecovery.Lock()
-			defer r.sourceStopRecovery.Unlock()
+			entries := r.moveRetries.Lock()
+			defer r.moveRetries.Unlock()
 			if entry, found := (*entries)[sessionID]; found && entry.operationID == operationID {
 				entry.inFlight = false
 				entry.failures = saturatingIncrement(entry.failures)
 				(*entries)[sessionID] = entry
 			}
 		}()
-		r.armSourceStopRecovery(sessionID, operationID, false)
+		r.armMoveRetry(sessionID, operationID, false)
 		if force {
-			return false, fmt.Errorf("Move source stop recovery was not admitted: %w", err)
+			return false, fmt.Errorf("Move retry was not admitted: %w", err)
 		}
 		return false, nil
 	}
 	state := r
 	id := sessionID
 	op := operationID
-	goLogged("Move source stop recovery", func() {
+	goLogged("Move retry", func() {
 		channel := watch.Clone()
 		defer channel.Close()
 		defer watch.Close()
@@ -1144,7 +1152,7 @@ func (r *RuntimeState) recoverSourceStop(ctx context.Context, sessionID string, 
 			}
 		}
 		pending, pendingErr := blocking(context.Background(), func() (bool, error) {
-			_, found, err := unsettledSourceStop(id, op)
+			_, found, err := unsettledMove(id, op)
 			return found, err
 		})
 		retry := pending
@@ -1153,8 +1161,8 @@ func (r *RuntimeState) recoverSourceStop(ctx context.Context, sessionID string, 
 			retry = true
 		}
 		stillOwned := func() bool {
-			entries := state.sourceStopRecovery.Lock()
-			defer state.sourceStopRecovery.Unlock()
+			entries := state.moveRetries.Lock()
+			defer state.moveRetries.Unlock()
 			entry, found := (*entries)[id]
 			if !found || entry.operationID != op {
 				return false
@@ -1172,7 +1180,7 @@ func (r *RuntimeState) recoverSourceStop(ctx context.Context, sessionID string, 
 			return
 		}
 		if retry {
-			state.armSourceStopRecovery(id, op, false)
+			state.armMoveRetry(id, op, false)
 		}
 	})
 	return true, nil
@@ -1665,14 +1673,12 @@ func (r *RuntimeState) cancelLifecycleOrDormantMove(ctx context.Context, session
 	if closeRequested {
 		return cancelLifecycleOutcomeNotRunning, nil
 	}
-	if !operation.InPlace {
-		started, err := r.recoverSourceStop(ctx, sessionID, operation.OperationID, true)
-		if err != nil {
-			return 0, err
-		}
-		if started {
-			return cancelLifecycleOutcomeStartedDormantCancel, nil
-		}
+	started, err := r.retryUnsettledMove(ctx, sessionID, operation.OperationID, true)
+	if err != nil {
+		return 0, err
+	}
+	if started {
+		return cancelLifecycleOutcomeStartedDormantCancel, nil
 	}
 	if operation.InPlace && operation.Phase == core.MovePhaseDispatchReleased {
 		r.clearFencedMoveRecovery(sessionID)
@@ -1796,8 +1802,8 @@ func (r *RuntimeState) cancelMoveLifecycle(ctx context.Context, sessionID string
 	if recovery == core.CancelRecoveryStale {
 		return 0, fmt.Errorf("Move %s is no longer current for session %s", *targetOperationID, sessionID)
 	}
-	if !operation.IsResolved() && !operation.InPlace {
-		started, err := r.recoverSourceStop(ctx, sessionID, operation.OperationID, true)
+	if !operation.IsResolved() {
+		started, err := r.retryUnsettledMove(ctx, sessionID, operation.OperationID, true)
 		if err != nil {
 			return 0, err
 		}
