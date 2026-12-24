@@ -1076,7 +1076,11 @@ func TestHarnessPathEndsWithTheEntriesOnlyTheImageDeclares(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			target := map[string]string{"MJ_INSTANCE": "image-path-2321", "HOME": filepath.Join(root, "login")}
+			// A target setting, because the account's own MISE_DATA_DIR would
+			// win over the image's.
+			target := map[string]string{
+				"MJ_INSTANCE": "image-path-2321", "HOME": filepath.Join(root, "login"), "MISE_DATA_DIR": filepath.Dir(projectShims),
+			}
 			if test.target != "" {
 				target["PATH"] = test.target
 			}
@@ -1108,7 +1112,7 @@ func TestHarnessPathEndsWithTheEntriesOnlyTheImageDeclares(t *testing.T) {
 			// empty and relative ones.
 			image := imageShims + ":" + login + "::.:" + imageShims + "/"
 			command := core.NewCommandSpec("/usr/bin/env", append([]string{
-				"HOME=" + filepath.Join(root, "container"), "MISE_DATA_DIR=" + filepath.Dir(projectShims), "PATH=" + image, workerExecutable,
+				"HOME=" + filepath.Join(root, "container"), "PATH=" + image, workerExecutable,
 			}, publishTestLaunch(t, workerRoot, config)...))
 			// The bridge exits at once, so the worker reports it and exits.
 			output, err := core.NewBoundedProcessExecutor(60 * time.Second).Execute(&command)
