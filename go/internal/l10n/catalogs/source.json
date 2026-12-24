@@ -9460,6 +9460,11 @@
         "internal/client/usage_format.go"
       ]
     },
+    "If the agent supports extra directories, you can allow writing to one there: add it to the runtime's writable directories in Settings.": {
+      "in": [
+        "internal/workerlaunch/worker_launch.go"
+      ]
+    },
     "If the worker never becomes idle, the only way forward is to destroy it: %s": {
       "in": [
         "internal/cli/main.go"
@@ -18764,11 +18769,6 @@
     "Title shown in session lists. Defaults to the project and profile": {
       "in": [
         "internal/cli/api_commands.go"
-      ]
-    },
-    "To allow writing to a directory there, add it to the runtime's writable directories in Settings.": {
-      "in": [
-        "internal/workerlaunch/worker_launch.go"
       ]
     },
     "To give a container a directory, attach it to the session.": {

@@ -65,6 +65,11 @@ type profileGrantFile struct {
 	omit func(data []byte) (output []byte, omitted []string, err error)
 }
 
+// profileGrantFiles lists where each harness documents path grants and how it
+// normally writes them. A rule in any other form stays as it is, so that the
+// file always keeps its meaning and its denials; #2294 lists the forms known
+// not to be read. Add one here when the harness documents it as a normal way
+// to allow a path.
 func profileGrantFiles(harness core.HarnessKind, hostOS core.SshHostOs) []profileGrantFile {
 	switch harness {
 	case core.HarnessKindCodex:

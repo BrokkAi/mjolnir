@@ -840,11 +840,16 @@ These stay:
   `"/data/*": "{env:ACCESS}"`, because they may deny access.
 - Settings you pass in `[profiles.<id>.environment]`, such as
   `OPENCODE_CONFIG_CONTENT`. Every runtime gets those as you wrote them.
+- Rules in a form Mjolnir does not recognize, such as a tool name written as a
+  pattern, or rules inside Grok's `[[version_overrides]]`. Mjolnir recognizes
+  the forms in the table, as each harness documents them, and changes nothing
+  else.
 - Everything in a Muse or MiniMax Code profile: neither has a setting known to
   allow a path.
 
 To allow a directory on another machine, use the runtime's
-[`writable_paths`](/targets/#writable-directories).
+[`writable_paths`](/targets/#writable-directories), if the harness supports
+extra directories.
 
 Mjolnir copies the profile when a session starts or resumes, when it moves or
 switches profile, and when a parked sub-agent wakes. Restarting, upgrading or

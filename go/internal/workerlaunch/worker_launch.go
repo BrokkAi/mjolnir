@@ -352,7 +352,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		slog.Info("omitted the profile's path rules, which are written for this machine", "session_id", sessionID, "paths", removed)
 		// An unconstrained session is not limited by path rules.
 		if launch.ExecutionPolicy == core.ExecutionPolicyConfiguredApprovals {
-			remedy := l10n.T("To allow writing to a directory there, add it to the runtime's writable directories in Settings.")
+			remedy := l10n.T("If the agent supports extra directories, you can allow writing to one there: add it to the runtime's writable directories in Settings.")
 			if _, container := backend.ContainerEndpoint(); container {
 				remedy = l10n.T("To give a container a directory, attach it to the session.")
 			}
