@@ -130,9 +130,9 @@ func (s *servedSession) foldAntigravitySegment(accumulated **core.TokenUsage, re
 	usage := core.TokenUsageFromACP(core.HarnessKindAntigravity, *response.Usage)
 	if s.antigravityWholeTurns {
 		if err := AntigravityUsageNormalize(&usage, meta); err != nil {
-			if err := s.emit(core.RuntimeEventWarning{
-				Message: "Antigravity usage could not be reconciled; turn accounting is incomplete: " + err.Error(),
-			}); err != nil {
+			if err := s.emit(core.RuntimeWarningOf(
+				l10n.Msg("Antigravity usage could not be reconciled; turn accounting is incomplete: %s", err.Error()),
+			)); err != nil {
 				return err
 			}
 		}
@@ -256,7 +256,7 @@ func (s *servedSession) reportPreviousPrompt(accumulated **core.TokenUsage, answ
 		if failure := core.SessionFailureFromMeta(answer.value.Meta); failure != nil && failure.IsError() {
 			diagnostic := core.TurnDiagnosticFromSessionFailure(failure)
 			_, message := sessionFailureOutcome(&diagnostic)
-			return s.emit(core.RuntimeEventWarning{Message: message})
+			return s.emit(core.RuntimeWarningOf(message))
 		}
 		return nil
 	}
@@ -264,7 +264,7 @@ func (s *servedSession) reportPreviousPrompt(accumulated **core.TokenUsage, answ
 	diagnostic := core.TurnDiagnosticFromACP(s.spec.Harness, rpc)
 	_, warning := promptErrorOutcome(s.spec.Harness, rpc, &diagnostic, s.lastAgentMessage.text())
 	if warning != nil {
-		return s.emit(core.RuntimeEventWarning{Message: *warning})
+		return s.emit(core.RuntimeWarningOf(*warning))
 	}
 	return nil
 }
@@ -621,23 +621,23 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 
 	directories := sessionDirectoriesNegotiate(spec, agentCapabilities.SessionCapabilities)
 	if directories.Notice != nil {
-		if err := emit(core.RuntimeEventWarning{Message: *directories.Notice}); err != nil {
+		if err := emit(core.RuntimeWarningOf(*directories.Notice)); err != nil {
 			return nil, err
 		}
 	}
 
 	if harness == core.HarnessKindClaude && !backgroundSubagentsSupported {
-		if err := emit(core.RuntimeEventWarning{
-			Message: "This Claude adapter does not advertise backgroundSubagents. Foreground completion requires claude-agent-acp 0.95.0 or later; upgrade the container or worker to let prompts finish while background agents run.",
-		}); err != nil {
+		if err := emit(core.RuntimeWarningOf(
+			l10n.Msg("This Claude adapter does not advertise backgroundSubagents. Foreground completion requires claude-agent-acp 0.95.0 or later; upgrade the container or worker to let prompts finish while background agents run."),
+		)); err != nil {
 			return nil, err
 		}
 	}
 
 	if airHarness && !nativeChildrenSupported {
-		if err := emit(core.RuntimeEventWarning{
-			Message: "This adapter does not advertise native agent sessions; native agent details are unavailable.",
-		}); err != nil {
+		if err := emit(core.RuntimeWarningOf(
+			l10n.Msg("This adapter does not advertise native agent sessions; native agent details are unavailable."),
+		)); err != nil {
 			return nil, err
 		}
 	}
@@ -705,9 +705,9 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 		// the old process until its first turn writes a rollout. The history
 		// evidence proves no turn reached this thread, so there is no history
 		// to recover and no need to ask Codex to load it.
-		if err := emit(core.RuntimeEventWarning{
-			Message: fmt.Sprintf("Codex session %s was never used; continuing in a new empty session", existing),
-		}); err != nil {
+		if err := emit(core.RuntimeWarningOf(
+			l10n.Msg("Codex session %s was never used; continuing in a new empty session", existing),
+		)); err != nil {
 			return nil, err
 		}
 		if nativeChildrenSupported {
@@ -775,9 +775,9 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 					"Mjolnir transcript were kept; read the transcript, export any work, and "+
 					"start a fresh session instead of retrying Resume.: %w", name, existing, reloadErr)
 			}
-			if err := emit(core.RuntimeEventWarning{Message: fmt.Sprintf(
+			if err := emit(core.RuntimeWarningOf(l10n.Msg(
 				"%s has no native session %s and this session never used it; continuing in a new empty session",
-				name, existing)}); err != nil {
+				name, existing))); err != nil {
 				return nil, err
 			}
 			if nativeChildren {
@@ -852,14 +852,14 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 	// analyzer tools, and reviewing without them is the degraded review the
 	// review design refuses.
 	if offeredMCPServers > 0 && !mcpAvailable {
-		remedy := fmt.Sprintf("Managed targets install muse-acp %s; on a container target, suspend and resume the session after updating its image to one with a compatible Muse runtime",
+		remedy := l10n.Msg("Managed targets install muse-acp %s; on a container target, suspend and resume the session after updating its image to one with a compatible Muse runtime",
 			core.MuseACPVersion)
 		if len(spec.ExtraMCPServers) > 0 {
 			return nil, fmt.Errorf("this Muse runtime does not accept MCP servers, so a Muse reviewer here would run without its analyzer tools. %s.", remedy)
 		}
-		if err := emit(core.RuntimeEventWarning{Message: fmt.Sprintf(
+		if err := emit(core.RuntimeWarningOf(l10n.Msg(
 			"This session's Muse runtime does not accept MCP servers, so Mjolnir's session-history and other MCP tools are unavailable in it. %s.",
-			remedy)}); err != nil {
+			remedy))); err != nil {
 			return nil, err
 		}
 	}
@@ -945,9 +945,9 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 			slog.Warn("kept the bridge's value after clear because the reported value could not be restored",
 				"selector", key, "value", value, "error", err.Error())
 			if key == "model" {
-				if err := emit(core.RuntimeEventWarning{Message: fmt.Sprintf(
+				if err := emit(core.RuntimeWarningOf(l10n.Msg(
 					"Could not restore model %s after clear (%s). You can change the model while this worker is running.",
-					sessionConfigDebugString(value), err)}); err != nil {
+					sessionConfigDebugString(value), err.Error()))); err != nil {
 					return nil, err
 				}
 			}
@@ -997,7 +997,7 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 			}
 			message = refusedPolicyWarning(harness, enforcement, refusal, modes, configOptions)
 		}
-		if err := emit(core.RuntimeEventWarning{Message: message}); err != nil {
+		if err := emit(core.RuntimeWarningOf(message)); err != nil {
 			return nil, err
 		}
 	}
@@ -1135,9 +1135,9 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 	// The transcript keeps the evidence that this session changed selector
 	// even after the question below is answered and gone.
 	if len(droppedSelectors) > 0 {
-		if err := emit(core.RuntimeEventWarning{Message: fmt.Sprintf(
+		if err := emit(core.RuntimeWarningOf(l10n.Msg(
 			"%s You can change the selection while this worker is running. %s",
-			droppedSelectorWarning(droppedSelectors, session.configOptions), strings.Join(selectorFailures, "; "))}); err != nil {
+			droppedSelectorWarning(droppedSelectors, session.configOptions), strings.Join(selectorFailures, "; ")))); err != nil {
 			return nil, err
 		}
 		if request := sessionConfigRecoveryRequest(droppedSelectors, session.configOptions); request != nil {
@@ -1457,7 +1457,7 @@ func (s *servedSession) command(request CommandRequest) (restart SessionRestart,
 			return nil, false, s.reject(core.OutcomeReasonCommandFailed, request.RequestID, "restore execution mode: "+err.Error())
 		}
 		if hasWarning {
-			if err := s.emit(core.RuntimeEventWarning{Message: warning}); err != nil {
+			if err := s.emit(core.RuntimeWarningOf(warning)); err != nil {
 				return nil, true, err
 			}
 		}
@@ -1791,7 +1791,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 			pending++
 		}
 		if pending > 0 {
-			err := s.emit(core.RuntimeEventWarning{Message: "Plan implementation stopped because the turn ended."})
+			err := s.emit(core.RuntimeWarningOf(l10n.Msg("Plan implementation stopped because the turn ended.")))
 			if resultErr == nil {
 				resultErr = err
 			}
@@ -1847,7 +1847,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 		approvedPlan = nil
 		stopTimer(&implementationDeadline)
 		if pending > 0 {
-			return s.emit(core.RuntimeEventWarning{Message: "Plan implementation stopped because the turn was cancelled."})
+			return s.emit(core.RuntimeWarningOf(l10n.Msg("Plan implementation stopped because the turn was cancelled.")))
 		}
 		return nil
 	}
@@ -2042,9 +2042,9 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 			}
 			approvedPlan = &plan
 			implementationDeadline = time.NewTimer(cancelAckTimeout)
-			if err := s.emit(core.RuntimeEventWarning{
-				Message: "Plan approved; waiting for Claude to finish planning before restoring the policy mode.",
-			}); err != nil {
+			if err := s.emit(core.RuntimeWarningOf(
+				l10n.Msg("Plan approved; waiting for Claude to finish planning before restoring the policy mode."),
+			)); err != nil {
 				return nil, true, err
 			}
 		case turnPromptAnswered:
@@ -2142,9 +2142,9 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 					modeRestoration = restoration
 					continue
 				}
-				if err := s.emit(core.RuntimeEventWarning{
-					Message: "Plan implementation stopped because Claude did not finish the planning turn successfully.",
-				}); err != nil {
+				if err := s.emit(core.RuntimeWarningOf(
+					l10n.Msg("Plan implementation stopped because Claude did not finish the planning turn successfully."),
+				)); err != nil {
 					return nil, true, err
 				}
 				approvedPlan = nil
@@ -2182,7 +2182,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 			slog.Warn("turn stopped responding; failing the turn", "session_id", string(s.sessionID),
 				"harness", harness.DisplayName(), "verdict", fmt.Sprintf("%#v", stalled))
 			message := turnStallMessage(harness, stalled)
-			if err := s.emit(core.RuntimeEventWarning{Message: message}); err != nil {
+			if err := s.emit(core.RuntimeWarningOf(message)); err != nil {
 				return nil, true, err
 			}
 			// Fail the turn so it leaves Running and `mj wait` returns; leave
@@ -2193,15 +2193,15 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 			return nil, false, s.emit(core.RuntimeEventPromptFinished{
 				RequestID:  requestID,
 				StopReason: turnStalledStopReason,
-				Diagnostic: &core.TurnDiagnostic{Message: message, Code: &code},
+				Diagnostic: &core.TurnDiagnostic{Message: message.English(), Code: &code},
 			})
 		case turnImplementationTimeout:
-			message := "Plan implementation timed out while finishing planning or restoring the policy mode; restarting the harness without submitting the continuation."
-			if err := s.emit(core.RuntimeEventWarning{Message: message}); err != nil {
+			message := l10n.Msg("Plan implementation timed out while finishing planning or restoring the policy mode; restarting the harness without submitting the continuation.")
+			if err := s.emit(core.RuntimeWarningOf(message)); err != nil {
 				return nil, true, err
 			}
 			if err := s.emit(core.RuntimeEventCommandInterrupted{
-				RequestID: requestID, Message: message, Reason: core.OutcomeReasonTimedOut,
+				RequestID: requestID, Message: message.English(), Reason: core.OutcomeReasonTimedOut,
 			}); err != nil {
 				return nil, true, err
 			}
@@ -2236,11 +2236,11 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 				"tools_in_flight", toolsInFlight,
 				"pending_steer", pendingSteerID,
 				"cancel_send", cancelSend)
-			if err := s.emit(core.RuntimeEventWarning{Message: cancelUnackedWarning}); err != nil {
+			if err := s.emit(core.RuntimeWarningOf(l10n.Msg(cancelUnackedWarning))); err != nil {
 				return nil, true, err
 			}
 			if err := s.emit(core.RuntimeEventCommandInterrupted{
-				Reason: core.OutcomeReasonRequestedCancellation, RequestID: requestID, Message: cancelUnackedWarning,
+				Reason: core.OutcomeReasonRequestedCancellation, RequestID: requestID, Message: string(cancelUnackedWarning),
 			}); err != nil {
 				return nil, true, err
 			}
@@ -2452,9 +2452,9 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 			modeRestoration = nil
 			stopTimer(&implementationDeadline)
 			if restoredMode.err != nil {
-				if err := s.emit(core.RuntimeEventWarning{
-					Message: "Plan implementation stopped: could not restore the policy mode: " + restoredMode.err.Error(),
-				}); err != nil {
+				if err := s.emit(core.RuntimeWarningOf(
+					l10n.Msg("Plan implementation stopped: could not restore the policy mode: %s", restoredMode.err.Error()),
+				)); err != nil {
 					return nil, true, err
 				}
 				return nil, false, s.emit(core.RuntimeEventPromptFinished{RequestID: requestID, StopReason: promptErrorStopReason})
@@ -2463,7 +2463,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 			s.configOptions = state.configOptions
 			s.modes = state.modes
 			if state.warning != nil {
-				if err := s.emit(core.RuntimeEventWarning{Message: *state.warning}); err != nil {
+				if err := s.emit(core.RuntimeWarningOf(*state.warning)); err != nil {
 					return nil, true, err
 				}
 			}
@@ -2526,9 +2526,9 @@ func (s *servedSession) promptFinished(requestID string, answer asyncResult[prom
 		if harness == core.HarnessKindClaude && usage != nil {
 			if err := attachProviderDetails(usage, response.Meta); err != nil {
 				usage.Scope = core.UsageScopeUnspecified
-				if err := s.emit(core.RuntimeEventWarning{
-					Message: "Claude per-model usage could not be recorded; turn accounting is incomplete: " + err.Error(),
-				}); err != nil {
+				if err := s.emit(core.RuntimeWarningOf(
+					l10n.Msg("Claude per-model usage could not be recorded; turn accounting is incomplete: %s", err.Error()),
+				)); err != nil {
 					return nil, err
 				}
 			}
@@ -2539,18 +2539,18 @@ func (s *servedSession) promptFinished(requestID string, answer asyncResult[prom
 		}
 		if s.opencodeWholeTurns && usage != nil {
 			if err := OpencodeUsageNormalize(usage, usageMeta); err != nil {
-				if err := s.emit(core.RuntimeEventWarning{
-					Message: "OpenCode usage could not be reconciled; turn accounting is incomplete: " + err.Error(),
-				}); err != nil {
+				if err := s.emit(core.RuntimeWarningOf(
+					l10n.Msg("OpenCode usage could not be reconciled; turn accounting is incomplete: %s", err.Error()),
+				)); err != nil {
 					return nil, err
 				}
 			}
 		}
 		if s.antigravityWholeTurns && usage != nil {
 			if err := AntigravityUsageNormalize(usage, usageMeta); err != nil {
-				if err := s.emit(core.RuntimeEventWarning{
-					Message: "Antigravity usage could not be reconciled; turn accounting is incomplete: " + err.Error(),
-				}); err != nil {
+				if err := s.emit(core.RuntimeWarningOf(
+					l10n.Msg("Antigravity usage could not be reconciled; turn accounting is incomplete: %s", err.Error()),
+				)); err != nil {
 					return nil, err
 				}
 			}
@@ -2559,7 +2559,7 @@ func (s *servedSession) promptFinished(requestID string, answer asyncResult[prom
 			reported, err := s.grokUsage.Complete(s.ctx, response.Meta, usage)
 			if err == nil {
 				usage = reported
-			} else if err := s.emit(core.RuntimeEventWarning{Message: "Grok usage report was not recorded: " + err.Error()}); err != nil {
+			} else if err := s.emit(core.RuntimeWarningOf(l10n.Msg("Grok usage report was not recorded: %s", err.Error()))); err != nil {
 				return nil, err
 			}
 		}
@@ -2575,7 +2575,7 @@ func (s *servedSession) promptFinished(requestID string, answer asyncResult[prom
 			slog.Warn("prompt failed", "harness", harness.DisplayName(), "category", failure.Category, "title", failure.Title)
 			failed := core.TurnDiagnosticFromSessionFailure(failure)
 			reason, message := sessionFailureOutcome(&failed)
-			if err := s.emit(core.RuntimeEventWarning{Message: message}); err != nil {
+			if err := s.emit(core.RuntimeWarningOf(message)); err != nil {
 				return nil, err
 			}
 			diagnostic = &failed
@@ -2595,11 +2595,11 @@ func (s *servedSession) promptFinished(requestID string, answer asyncResult[prom
 			// under its own stop reason, and leave the session serving so the
 			// prompt can be resent by hand.
 			message := promptUnansweredMessage(harness)
-			if err := s.emit(core.RuntimeEventWarning{Message: message}); err != nil {
+			if err := s.emit(core.RuntimeWarningOf(message)); err != nil {
 				return nil, err
 			}
 			code := core.PromptUnansweredStopReason
-			diagnostic = &core.TurnDiagnostic{Message: message, Code: &code}
+			diagnostic = &core.TurnDiagnostic{Message: message.English(), Code: &code}
 			stopReason = core.PromptUnansweredStopReason
 		default:
 			stopReason = stopReasonDebug(stop)
@@ -2614,7 +2614,7 @@ func (s *servedSession) promptFinished(requestID string, answer asyncResult[prom
 		reason, warning := promptErrorOutcome(harness, rpc, &failed, s.lastAgentMessage.text())
 		diagnostic = &failed
 		if warning != nil {
-			if err := s.emit(core.RuntimeEventWarning{Message: *warning}); err != nil {
+			if err := s.emit(core.RuntimeWarningOf(*warning)); err != nil {
 				return nil, err
 			}
 		}

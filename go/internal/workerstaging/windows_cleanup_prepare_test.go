@@ -120,7 +120,7 @@ func TestCancelledPublishedWorkerFinishesDirectorySync(t *testing.T) {
 func TestWindowsPublishedWorkerSurvivesUploadCleanupFailure(t *testing.T) {
 	const isolated = "MJ_TEST_WINDOWS_UPLOAD_CANCEL_LOG"
 	if os.Getenv(isolated) == "" {
-		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	for _, tc := range []struct {
@@ -192,7 +192,7 @@ func TestWindowsPublishedWorkerSurvivesUploadCleanupFailure(t *testing.T) {
 func TestWindowsCleanupPreparationCancelsColdDownload(t *testing.T) {
 	const isolated = "MJ_TEST_CANCEL_COLD_CLEANUP_DOWNLOAD"
 	if os.Getenv(isolated) == "" {
-		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	entered, disconnected := make(chan struct{}), make(chan struct{})
@@ -240,7 +240,7 @@ func TestWindowsCleanupPreparationCancelsColdDownload(t *testing.T) {
 func TestWindowsCleanupPreparationCancelsPinnedCacheLockWait(t *testing.T) {
 	const isolated = "MJ_TEST_CANCEL_PINNED_CACHE_LOCK_WAIT"
 	if os.Getenv(isolated) == "" {
-		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	hold, err := pinnedCacheUseExclusive(core.CurrentDataLayout().PinnedWorkersDir())
@@ -305,7 +305,7 @@ func (e *downloadCancellationExecutor) CancellationRequestedWithoutDeadline() bo
 func TestWorkerBinaryForCancelsColdDownload(t *testing.T) {
 	const isolated = "MJ_TEST_CANCEL_WORKER_SOURCE_DOWNLOAD"
 	if os.Getenv(isolated) == "" {
-		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	entered, disconnected := make(chan struct{}), make(chan struct{})
@@ -348,7 +348,7 @@ func TestWorkerBinaryForCancelsColdDownload(t *testing.T) {
 func TestWindowsCleanupPreparationUsesStartupPin(t *testing.T) {
 	const isolated = "MJ_TEST_WINDOWS_CLEANUP_STARTUP_PIN"
 	if os.Getenv(isolated) == "" {
-		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	data := []byte(core.WorkerBuildStamp())
@@ -400,7 +400,7 @@ func TestWindowsCleanupPreparationUsesStartupPin(t *testing.T) {
 func TestWindowsCleanupPreparationDoesNotReresolveMissingPin(t *testing.T) {
 	const isolated = "MJ_TEST_WINDOWS_CLEANUP_MISSING_PIN"
 	if os.Getenv(isolated) == "" {
-		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	data := []byte(core.WorkerBuildStamp())
@@ -430,7 +430,7 @@ func TestWindowsCleanupPreparationDoesNotReresolveMissingPin(t *testing.T) {
 func TestWindowsCleanupPreparationDoesNotPublishWithoutConfirmedMiss(t *testing.T) {
 	const isolated = "MJ_TEST_WINDOWS_CLEANUP_PREPARATION"
 	if os.Getenv(isolated) == "" {
-		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	source := filepath.Join(t.TempDir(), "hel.exe")
@@ -476,7 +476,7 @@ func TestWindowsCleanupPreparationDoesNotPublishWithoutConfirmedMiss(t *testing.
 func TestWorkerDownloadDistinguishesDeadlineFromCancellation(t *testing.T) {
 	const isolated = "MJ_TEST_WORKER_DOWNLOAD_DEADLINE"
 	if os.Getenv(isolated) == "" {
-		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	entered := make(chan struct{}, 1)

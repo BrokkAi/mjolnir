@@ -19,6 +19,7 @@ import (
 	"github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // Inventory is the adapter's answer to an availability query.
@@ -96,7 +97,7 @@ func refreshAvailability(ctx context.Context, connection *acp.Connection, sessio
 			Reports: inventory.Agents, Complete: inventory.Complete,
 		}}
 	} else {
-		event = core.RuntimeEventWarning{Message: "Subagent availability remains unknown: " + failure.Error()}
+		event = core.RuntimeWarningOf(l10n.Msg("Subagent availability remains unknown: %s", failure.Error()))
 	}
 	return emitRuntimeEvent(ctx, events, event)
 }

@@ -26,7 +26,7 @@ func ownedRecoveryChild(t *testing.T) bool {
 	t.Helper()
 	const marker = "MJ_OWNED_RECOVERY_FIXTURE"
 	if os.Getenv(marker) != t.Name() {
-		targets.NewIsolatedTest(targets.TestName("session_manager::tests", t.Name())).Env(marker, t.Name()).IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("session_manager::tests", t.Name())).Env(marker, t.Name()).IsolatedStore(t.TempDir()).Run(t)
 		return false
 	}
 	return true
