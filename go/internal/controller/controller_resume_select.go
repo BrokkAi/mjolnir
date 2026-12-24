@@ -674,6 +674,11 @@ func validateMirrorRestoreLocationOf(session *core.SessionRecord, config *core.C
 	return validateMirrorGitPreflight(directory, manifest, worktree, destination, retainedOwner, session.TargetTemplateID, executor)
 }
 
+// Failure to contact the recorded source does not disprove the capture.
+type checkpointSourceUnavailable struct{ error }
+
+func (e checkpointSourceUnavailable) Unwrap() error { return e.error }
+
 func validateSnapshotOriginOf(origin snapshotOrigin, prerequisites []string, worktree *core.ManagedWorktree, destination core.ManagedWorktreeTarget, executor core.CommandExecutor) error {
 	if retained, ok := origin.(snapshotOriginRetained); ok {
 		noRemote := fmt.Errorf("this repository has no remote; resume on %s", retained.ownerName)
@@ -689,7 +694,7 @@ func validateSnapshotOriginOf(origin snapshotOrigin, prerequisites []string, wor
 		command := managedGitCommand(core.SshTrafficClassControl, destination, retained.checkout, []string{"rev-parse", "--git-dir"}, "check retained checkout")
 		output, err := executor.Execute(&command)
 		if err != nil {
-			return fmt.Errorf("retained checkout host is unreachable: %w", err)
+			return checkpointSourceUnavailable{fmt.Errorf("retained checkout host is unreachable: %w", err)}
 		}
 		if output.Status != 0 {
 			return fmt.Errorf("this repository has no remote; resume on %s with its retained checkout", retained.ownerName)
@@ -728,10 +733,10 @@ func validateSnapshotOriginOf(origin snapshotOrigin, prerequisites []string, wor
 	).WithPurpose("check local checkpoint source")
 	output, err := executor.Execute(&probe)
 	if err != nil {
-		return fmt.Errorf("checkpoint source host is unreachable; restore access or use --without-checkpoint or destroy: %w", err)
+		return checkpointSourceUnavailable{fmt.Errorf("checkpoint source host is unreachable; restore access or use --without-checkpoint or destroy: %w", err)}
 	}
 	if output.Status != 0 {
-		return fmt.Errorf("checkpoint source %s is unavailable or lacks required Git objects; restore access or use --without-checkpoint or destroy", local.Origin.Path)
+		return checkpointSourceUnavailable{fmt.Errorf("checkpoint source %s is unavailable or lacks required Git objects; restore access or use --without-checkpoint or destroy", local.Origin.Path)}
 	}
 	if len(prerequisites) != 0 {
 		command := managedGitCommand(
@@ -744,17 +749,17 @@ func validateSnapshotOriginOf(origin snapshotOrigin, prerequisites []string, wor
 		command = command.WithSensitiveStdin([]byte(strings.Join(prerequisites, "\n") + "\n"))
 		output, err := executor.Execute(&command)
 		if err != nil {
-			return fmt.Errorf("checkpoint source host is unreachable; restore access or use --without-checkpoint or destroy: %w", err)
+			return checkpointSourceUnavailable{fmt.Errorf("checkpoint source host is unreachable; restore access or use --without-checkpoint or destroy: %w", err)}
 		}
 		if output.Status != 0 {
-			return fmt.Errorf("checkpoint source %s is unavailable or lacks required Git objects; restore access or use --without-checkpoint or destroy", local.Origin.Path)
+			return checkpointSourceUnavailable{fmt.Errorf("checkpoint source %s is unavailable or lacks required Git objects; restore access or use --without-checkpoint or destroy", local.Origin.Path)}
 		}
 		if !utf8.Valid(output.Stdout) {
-			return errors.New("decode git cat-file --batch-check output: invalid UTF-8")
+			return checkpointSourceUnavailable{errors.New("decode git cat-file --batch-check output: invalid UTF-8")}
 		}
 		answers := rustLines(string(output.Stdout))
 		if len(answers) != len(prerequisites) {
-			return fmt.Errorf("git cat-file answered %d of %d checkpoint objects", len(answers), len(prerequisites))
+			return checkpointSourceUnavailable{fmt.Errorf("git cat-file answered %d of %d checkpoint objects", len(answers), len(prerequisites))}
 		}
 		var missing []string
 		for index, answer := range answers {

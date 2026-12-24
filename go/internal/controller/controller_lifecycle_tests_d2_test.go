@@ -394,10 +394,10 @@ func TestWaitForStopRunsShutdownOnlyCommandsAfterCancellationOnNonLocalTarget(t 
 	if polls := targetFake.alivePolls.Load(); polls != 2 {
 		t.Fatalf("alive polls = %d, want 2", polls)
 	}
-	restartRecord, err := attempt.restartReason(targetFake)
+	reason, present, err := attempt.restartReason(targetFake)
 	requireNoError(t, err)
-	if restartRecord == nil || restartRecord.Reason != "suspend was cancelled" || !restartRecord.Cancelled {
-		t.Fatalf("unexpected restart record: %+v", restartRecord)
+	if !present || reason != "suspend was cancelled" {
+		t.Fatalf("restart reason = %q, present = %v; want \"suspend was cancelled\"", reason, present)
 	}
 
 	// Shutdown arriving after the person's cancel interrupts the wait at its
@@ -857,11 +857,15 @@ func TestSuspendStartsStoppedErrorTargetBeforeAcceptance(t *testing.T) {
 	installIsolatedWriter(t)
 	const id = "0123456789abcdef0123456789abcde2"
 	ctl := StoppedPodmanCleanupController(id)
-	ctl.State.Sessions.IndexMut(id).State = core.SessionStateError
 	PersistControllerFixture(&ctl)
 	admission := store.SessionAdmission(id)
-	for _, historyOnly := range []bool{false, true} {
-		t.Run(fmt.Sprintf("historyOnly=%t", historyOnly), func(t *testing.T) {
+	for _, tc := range []struct {
+		state       core.SessionState
+		historyOnly bool
+	}{{core.SessionStateError, false}, {core.SessionStateError, true}, {core.SessionStateParked, true}, {core.SessionStateRunning, true}} {
+		historyOnly := tc.historyOnly
+		t.Run(fmt.Sprintf("%s/historyOnly=%t", tc.state, historyOnly), func(t *testing.T) {
+			ctl.State.Sessions.IndexMut(id).State = tc.state
 			wire := newPodmanContainerWireFake()
 			status := "stopped"
 			probed := false
@@ -884,14 +888,24 @@ func TestSuspendStartsStoppedErrorTargetBeforeAcceptance(t *testing.T) {
 					return core.CommandOutput{}, nil
 				case "probe retained environment directory":
 					probed = true
+					if historyOnly {
+						return core.CommandOutput{Status: 255}, nil
+					}
 					return core.CommandOutput{Stdout: []byte("absent")}, nil
 				}
 				return wire.Execute(cmd)
 			}}
 			_, err := ctl.PreflightOriginDeltaSuspension(t.Context(), &admission, id, &core.SuspendConsent{HistoryOnly: historyOnly}, executor)
 			requireNoError(t, err)
-			requireNoError(t, ctl.RecordOriginDeltaSuspendAcceptance(id, executor))
-			if _, ok := wire.files.get(core.WorkerSuspendAccepted); !ok || !probed {
+			if tc.state == core.SessionStateRunning {
+				// A live worker records its own history-only stop.
+				if probed {
+					t.Fatal("history-only depended on directory probe")
+				}
+				return
+			}
+			requireNoError(t, ctl.RecordOriginDeltaSuspendAcceptance(id, &core.SuspendConsent{HistoryOnly: historyOnly}, executor))
+			if _, ok := wire.files.get(core.WorkerSuspendAccepted); !ok || probed == historyOnly {
 				t.Fatal("missing checkout was not probed and accepted")
 			}
 		})

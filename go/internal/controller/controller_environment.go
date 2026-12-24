@@ -1729,58 +1729,67 @@ func probeResumeEnvironment(ctx context.Context, controller *Controller, session
 	}
 }
 
-// A missing primary does not make it safe to discard sibling checkouts.
+// A missing working directory does not mean the whole checkout is gone.
 type missingWorkingDirectory struct {
-	path       string
-	hasSibling bool
+	path     string
+	survivor bool
 }
 
-func (m *missingWorkingDirectory) siblingRefusal() core.Refusal {
-	return core.RefusalPreconditionf("The working directory %s no longer exists. Restore it or run Suspend with --history-only. This option does not save Git changes in the other repositories.", m.path)
-}
-
-// missingCheckout returns nil unless the agent's directory is proven absent.
-// If a sibling probe fails, the primary is still known to be missing, but
-// automatic history-only capture is unsafe.
-func (c *Controller) missingCheckout(sessionID string, executor core.CommandExecutor) (*missingWorkingDirectory, error) {
-	session := c.State.Sessions.GetShared(sessionID)
-	if session == nil || session.Target == nil {
-		return nil, nil
+func (m *missingWorkingDirectory) refusal() core.Refusal {
+	if m.survivor {
+		return core.RefusalPreconditionf("The working directory %s no longer exists. Restore it or run Suspend with --history-only. This option does not save Git changes still in the workspace.", m.path)
 	}
-	if owns, _ := c.State.OwnsEnvironment(sessionID); !owns {
-		return nil, nil
+	return core.RefusalPreconditionf("The working directory %s no longer exists. Suspend again to save the conversation, or recreate the directory and resume.", m.path)
+}
+
+// missingCheckout changes the normal lifecycle only on proven absence.
+// A repository we cannot inspect may still contain edits.
+func (c *Controller) missingCheckout(sessionID string, executor core.CommandExecutor) *missingWorkingDirectory {
+	session := c.State.Sessions.GetShared(sessionID)
+	if owns, _ := c.State.OwnsEnvironment(sessionID); !owns || session == nil || session.Target == nil {
+		return nil
+	}
+	unknown := func(err error) {
+		slog.Warn("cannot check working directory, continuing normal checkout checks", "session_id", sessionID, "failure", err)
 	}
 	backend, err := targets.BackendLocator(session.Target, session, &c.Config)
 	if err != nil {
-		return nil, err
+		unknown(err)
+		return nil
 	}
 	path, err := resumeCheckoutDirectory(c, sessionID, &backend)
 	if err != nil {
-		return nil, err
+		unknown(err)
+		return nil
 	}
-	if path == "" {
-		return nil, errors.New("missing working directory path")
+	absent := func(path string) bool {
+		present, err := directoryAvailable(&backend, path, executor)
+		if err != nil {
+			unknown(err)
+			return false
+		}
+		return !present
 	}
-	if present, err := directoryAvailable(&backend, path, executor); err != nil || present {
-		return nil, err
+	if path == "" || !absent(path) {
+		return nil
 	}
 	missing := &missingWorkingDirectory{path: path}
-	directories, err := resumeCheckoutDirectories(c, sessionID, &backend)
-	if err != nil {
-		return missing, err
-	}
-	for _, directory := range directories {
-		if directory == path {
-			continue
-		}
-		present, err := directoryAvailable(&backend, directory, executor)
+	var roots []string
+	switch {
+	case session.ManagedWorktree != nil:
+		roots = []string{session.ManagedWorktree.WorktreeRoot}
+	case session.ProjectDirectory == nil:
+		roots, err = resumeCheckoutDirectories(c, sessionID, &backend)
 		if err != nil {
-			return missing, err
+			unknown(err)
+			missing.survivor = true
 		}
-		if present {
-			missing.hasSibling = true
+	}
+	for _, root := range roots {
+		if root != path && !absent(root) {
+			missing.survivor = true
 			break
 		}
 	}
-	return missing, nil
+	return missing
 }

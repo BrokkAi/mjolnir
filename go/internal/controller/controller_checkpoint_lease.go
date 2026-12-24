@@ -238,18 +238,13 @@ func controllerRelayLeaseRelease(self controllerRelayLease) {
 type checkpointExportPolicy int
 
 const (
-	// Save conversation and repository identity without workspace Git state.
-	checkpointExportPolicyHistoryOnly checkpointExportPolicy = iota
-	checkpointExportPolicyMissingCheckout
+	checkpointExportPolicyMissingCheckout checkpointExportPolicy = iota
 	// Explicit suspend of an independent managed clone.
 	checkpointExportPolicyOriginDelta
 	// Explicit suspend of a raw Git checkout.
 	checkpointExportPolicyOriginDeltaRaw
 	// Explicit suspend of a history-cutoff session.
 	checkpointExportPolicyOriginDeltaCutoff
-	// Export session state and repository metadata; the lifecycle intent owns
-	// this handoff separately from the full recovery checkpoint.
-	checkpointExportPolicySessionHandoff
 	// Keep the installed archive when the latched projection holds the same
 	// session content. Relay bookkeeping (the checkpoint commands themselves)
 	// always moves the event frontier, so only content can decide this.

@@ -2120,11 +2120,6 @@ type checkoutPosition struct {
 	branch     *string
 }
 
-// Git failed to read HEAD. Transport and executor failures stay distinct.
-type checkoutHeadUnavailable struct{ error }
-
-func (e checkoutHeadUnavailable) Unwrap() error { return e.error }
-
 func readCheckoutPosition(executor core.CommandExecutor, target core.ManagedWorktreeTarget, directory string, fullBranchRef bool) (checkoutPosition, error) {
 	run := func(args []string, purpose string) (core.CommandOutput, error) {
 		if ssh := targets.ManagedTargetSSH(target); ssh != nil && ssh.Os.IsWindows() {
@@ -2140,9 +2135,6 @@ func readCheckoutPosition(executor core.CommandExecutor, target core.ManagedWork
 	}
 	headCommit, err := commandStdout(headOutput, "resolve checkout head commit")
 	if err != nil {
-		if headOutput.Status == 128 {
-			return checkoutPosition{}, checkoutHeadUnavailable{err}
-		}
 		return checkoutPosition{}, err
 	}
 	branchArgs := []string{"symbolic-ref", "--quiet", "--short", "HEAD"}
@@ -2190,9 +2182,6 @@ func managedWorktreeBaseCommit(worktree *core.ManagedWorktree, executor core.Com
 	reflogOutput, err := executor.Execute(&reflogCommand)
 	if err != nil {
 		return "", err
-	}
-	if reflogOutput.Status == 255 {
-		return commandStdout(reflogOutput, "read the session branch reflog")
 	}
 	if reflogOutput.Status == 0 {
 		text, err := stringFromUTF8(reflogOutput.Stdout)

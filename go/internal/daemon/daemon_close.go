@@ -1088,7 +1088,7 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 		// The accepted origins must survive a crash after the
 		// target records ACCEPTED, so the durable row comes first.
 		recorded := resumableOffWorker(&executor, "record managed clone suspend acceptance", func() error {
-			return loaded.RecordOriginDeltaSuspendAcceptance(sessionID, core.NewShutdownOnly(&executor))
+			return loaded.RecordOriginDeltaSuspendAcceptance(sessionID, &consent, core.NewShutdownOnly(&executor))
 		})
 		if recorded != nil {
 			if !executor.ShutdownInterrupted() {

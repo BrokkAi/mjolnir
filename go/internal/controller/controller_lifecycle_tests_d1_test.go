@@ -550,12 +550,11 @@ func TestSshBareOriginDeltaQuiescenceRoutesAllWireAndProcessOpsThroughTargetLoca
 	_, err = load()
 	requireErrorContains(t, err, "different checkout")
 
-	// A handoff can interrupt the failed command without a person cancelling Suspend.
-	requireNoError(t, attempt.recordRestart(core.OperationCancelled("handoff"), false, fake))
-	restartRecord, err := attempt.restartReason(fake)
+	requireNoError(t, attempt.recordRestart(errors.New("cancelled"), fake))
+	reason, present, err := attempt.restartReason(fake)
 	requireNoError(t, err)
-	if restartRecord == nil || restartRecord.Reason != "handoff" || restartRecord.Cancelled {
-		t.Fatalf("unexpected restart record: %+v", restartRecord)
+	if !present || reason != "cancelled" {
+		t.Fatalf("restart reason = %q, present = %v; want \"cancelled\"", reason, present)
 	}
 	requireNoError(t, attempt.clearAfterRestart(fake))
 
@@ -704,7 +703,6 @@ func TestSshBareOriginDeltaQuiescenceRoutesAllWireAndProcessOpsThroughTargetLoca
 				nil,
 				nil,
 				SourceTargetDispositionDestroy,
-				checkpointExportPolicyOriginDelta,
 				&consent,
 				beforeClose,
 				nil,

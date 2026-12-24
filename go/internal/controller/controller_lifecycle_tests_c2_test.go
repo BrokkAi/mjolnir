@@ -257,7 +257,7 @@ func TestInterruptedStoppedRawAndPlainSuspendsRollBack(t *testing.T) {
 		t.Fatalf("suspend generation = %v", generation)
 	}
 	requireNoError(t, os.Remove(fault))
-	requireNoError(t, attempt.recordRestart(errors.New("stop was cancelled"), true, core.ProcessExecutor{}))
+	requireNoError(t, attempt.recordRestart(errors.New("stop was cancelled"), core.ProcessExecutor{}))
 	_, err = controller.RecoverInterruptedCloseManaged(
 		ctx,
 		&admission,
@@ -705,6 +705,7 @@ func TestFailedMoveKeepLookupRecoversTheAcceptedSuspend(t *testing.T) {
 	moveOperation := SourceRecoveryOperation(&session)
 	controller := lifecycleCController(core.DefaultConfig(), name, session)
 	PersistControllerFixture(&controller)
+	requireNoError(t, store.SaveMoveOperation(&moveOperation))
 	// The worker already stopped. The retained checkout can disappear before
 	// the resumed Move resolves its source keep path.
 	requireNoError(t, os.Rename(clone, filepath.Join(directory, "unavailable-checkout")))
@@ -717,7 +718,6 @@ func TestFailedMoveKeepLookupRecoversTheAcceptedSuspend(t *testing.T) {
 		nil,
 		&moveSourceCapture{operation: &moveOperation},
 		SourceTargetDispositionRetainForInPlaceSwap,
-		checkpointExportPolicyOriginDelta,
 		&core.SuspendConsent{},
 		nil,
 		nil,

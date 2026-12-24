@@ -374,7 +374,7 @@ func TestSuspendMissingCheckoutProbe(t *testing.T) {
 				executed = true
 				return test.output, test.err
 			}}
-			if policy, err := controller.explicitSuspendExportPolicyWithExecutor(session.ID, executor); err == nil || !executed {
+			if policy, err := controller.explicitSuspendExportPolicyWithExecutor(session.ID, executor); err != nil || policy != checkpointExportPolicyOriginDeltaRaw || !executed {
 				t.Fatalf("probe %v, policy %d, error %v", executed, policy, err)
 			}
 		})
@@ -431,7 +431,7 @@ func TestSuspendMissingCheckoutBundle(t *testing.T) {
 			}}
 			_, err := controller.checkOriginDeltaPreflight(session.ID, &core.SuspendConsent{}, nil, nil, executor)
 			switch sibling {
-			case "present":
+			case "present", "unknown":
 				if err == nil || !strings.Contains(err.Error(), "/primary") || !strings.Contains(err.Error(), "--history-only") || !strings.Contains(err.Error(), "Git") {
 					t.Fatalf("expected warning about other repositories: %v", err)
 				}
@@ -442,10 +442,7 @@ func TestSuspendMissingCheckoutBundle(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-			case "unknown":
-				if err == nil || !strings.Contains(err.Error(), "unknown") {
-					t.Fatalf("expected probe failure: %v", err)
-				}
+
 			}
 		})
 	}

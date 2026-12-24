@@ -48,6 +48,9 @@ func TestSuspendMissingCheckoutAndResume(t *testing.T) {
 				path := filepath.Join(root, "attached")
 				git("worktree", "add", "-b", "attached", path)
 				mustWrite(t, filepath.Join(path, "tracked"), []byte("edited\n"), 0644)
+				if kind == "worktree" {
+					return path, suspendAcceptedHook
+				}
 				return path, ""
 			})
 			l.answer("before deletion")
@@ -92,8 +95,12 @@ func TestSuspendMissingCheckoutAndResume(t *testing.T) {
 			} else if err := os.RemoveAll(l.project); err != nil {
 				t.Fatal(err)
 			}
-			l.succeed("suspend", "--session", l.session)
-			l.wait("suspended", "after suspend")
+			if kind == "worktree" {
+				recoverMissingCheckout(t, l, "cancelled")
+			} else {
+				l.succeed("suspend", "--session", l.session)
+				l.wait("suspended", "after suspend")
+			}
 			manifest, stored := mirror()
 			if manifest == nil {
 				t.Fatal("no sealed mirror")
@@ -140,13 +147,31 @@ func TestSuspendMissingCheckoutAndResume(t *testing.T) {
 	}
 }
 
-// Hard-won: #2416: a stale harness restart survived recovery and a second crash after publication.
+// Hard-won: #2416: recovery launched a harness in the deleted checkout on every daemon start.
 func TestRecoverSuspendMissingCheckout(t *testing.T) {
-	const accepted = "origin_delta_after_preflight"
+	t.Parallel()
+	for _, phase := range []string{"accepted", "published", "uninterrupted"} {
+		t.Run(phase, func(t *testing.T) {
+			t.Parallel()
+			l := newLocalSession(t, func(_, project string) (string, string) { return project, suspendAcceptedHook })
+			l.answer("before interruption")
+			if err := os.RemoveAll(l.project); err != nil {
+				t.Fatal(err)
+			}
+			recoverMissingCheckout(t, l, phase)
+			history := string(l.succeed("transcript", "--session", l.session, "--json"))
+			if !strings.Contains(history, "before interruption") || !strings.Contains(history, l.project) {
+				t.Fatalf("missing conversation or notice: %s", history)
+			}
+		})
+	}
+}
+
+const suspendAcceptedHook = "origin_delta_after_preflight"
+
+func recoverMissingCheckout(t *testing.T, l localSession, phase string) {
+	t.Helper()
 	const published = "live_suspend_published_intent"
-	l := newLocalSession(t, func(_, project string) (string, string) { return project, accepted })
-	l.answer("before interruption")
-	// A crash leaves the accepted operation and the worker under the next daemon's ownership.
 	interrupt := func(name string) {
 		t.Helper()
 		marker := filepath.Join(l.root, name+".reached")
@@ -195,40 +220,62 @@ func TestRecoverSuspendMissingCheckout(t *testing.T) {
 		}
 		return launch.Revision
 	}
-	before := revision()
 	l.succeed("suspend", "--session", l.session)
-	interrupt(accepted)
-	if err := os.RemoveAll(l.project); err != nil {
-		t.Fatal(err)
+	interrupt(suspendAcceptedHook)
+	if phase == "published" {
+		*l.hook = published
+		l.succeed("workspaces", "list", "--json")
+		interrupt(published)
+	}
+	*l.hook = ""
+	if phase == "uninterrupted" {
+		l.succeed("workspaces", "list", "--json")
+		l.wait("suspended", "after recovery")
+		return
+	}
+	if phase != "published" {
+		cmd := newCommand(workerExecutable(t), "worker", "stop", "--root", l.workerRoot)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("stop worker: %v: %s", err, out)
+		}
 	}
 	operation, ok, err := core.WorkerSuspendRead[core.AcceptedSuspend](l.workerRoot, core.WorkerSuspendAccepted)
 	if err != nil || !ok {
 		t.Fatalf("acceptance missing: %v", err)
 	}
 	reason := "cannot change to deleted directory"
-	restart := core.SuspendReceipt{Operation: operation.Operation(), Error: &reason}
-	if err := core.WorkerSuspendWrite(l.workerRoot, core.WorkerSuspendRestart, restart); err != nil {
+	if phase == "cancelled" {
+		reason = "suspend was cancelled"
+	}
+	if err := core.WorkerSuspendWrite(l.workerRoot, core.WorkerSuspendRestart, core.SuspendReceipt{Operation: operation.Operation(), Error: &reason}); err != nil {
 		t.Fatal(err)
 	}
-	*l.hook = published
-	l.succeed("workspaces", "list", "--json")
-	interrupt(published)
-	if _, err := os.Stat(filepath.Join(l.workerRoot, core.WorkerSuspendRestart)); !os.IsNotExist(err) {
-		t.Fatalf("restart survived publication: %v", err)
+	before := revision()
+	for range 2 {
+		l.succeed("workspaces", "list", "--json")
+		deadline := time.Now().Add(localSessionWait)
+		for {
+			var view struct {
+				State string
+				Error string
+			}
+			data := l.succeed("sessions", "--session", l.session, "--json")
+			if err := json.Unmarshal(data, &view); err != nil {
+				t.Fatal(err)
+			}
+			if view.State != "suspending" || time.Now().After(deadline) {
+				if view.State != "error" || !strings.Contains(view.Error, l.project) {
+					t.Fatalf("expected error naming missing directory: %s", data)
+				}
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		if after := revision(); after != before {
+			t.Fatalf("launched during rollback: revision %d -> %d", before, after)
+		}
+		l.succeed("daemon", "stop")
 	}
-	launch, err := core.WorkerLaunchConfigRead(filepath.Join(l.workerRoot, core.CurrentWorkerSettingsName(true)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	// A launch advances once for pending and once for accepted.
-	if after := revision(); launch.RunMode != core.WorkerRunModeCheckpointOnly || after != before+2 {
-		t.Fatalf("launch mode %v revision %d -> %d", launch.RunMode, before, after)
-	}
-	// Also exercise an old daemon's generation with a simultaneous restart.
-	if err := core.WorkerSuspendWrite(l.workerRoot, core.WorkerSuspendRestart, restart); err != nil {
-		t.Fatal(err)
-	}
-	*l.hook = ""
-	l.succeed("workspaces", "list", "--json")
-	l.wait("suspended", "after second recovery")
+	l.succeed("suspend", "--session", l.session)
+	l.wait("suspended", "after retry")
 }

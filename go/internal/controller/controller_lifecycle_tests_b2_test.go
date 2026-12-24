@@ -1033,15 +1033,38 @@ func TestFinalSyncFailureRetainsTheStoppedCheckout(t *testing.T) {
 	// Rust drops the suspend after 30 seconds; the deadline ends it here.
 	suspendCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	yielded, probed, prepared := false, false, false
+	executor := &checkpointTestsExecutor{
+		beginResumable: func() error {
+			if yielded {
+				t.Fatal("nested yield")
+			}
+			yielded = true
+			probed = false
+			return nil
+		},
+		endResumable: func(label string) error {
+			if label == "prepare final suspend sync" {
+				prepared = yielded && probed
+			}
+			yielded = false
+			return nil
+		},
+		execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+			if cmd.Purpose == "probe retained environment directory" {
+				probed = true
+			}
+			return core.ProcessExecutor{}.Execute(cmd)
+		},
+	}
 	_, err = controller.suspendSessionControlledWithManager(
 		suspendCtx,
 		&admission,
 		core.LatchRelaySession,
-		core.ProcessExecutor{},
+		executor,
 		&channels.Control,
 		nil,
 		SourceTargetDispositionDestroy,
-		checkpointExportPolicyOriginDelta,
 		&core.SuspendConsent{},
 		nil,
 		nil,
@@ -1056,6 +1079,9 @@ func TestFinalSyncFailureRetainsTheStoppedCheckout(t *testing.T) {
 	}
 	if !strings.Contains(alternateErrorText(err), "connection-only requests must be handled by the live relay transport") {
 		t.Fatalf("%v", alternateErrorText(err))
+	}
+	if !prepared || yielded {
+		t.Fatal("final decision did not yield admission for its probe")
 	}
 	if info, err := os.Stat(checkout); err != nil || !info.IsDir() {
 		t.Fatalf("the stopped checkout was not retained: %v", err)
