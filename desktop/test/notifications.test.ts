@@ -71,6 +71,25 @@ test('replacement invalidates old events while preserving the creation connectio
   assert.equal(second.closed, true);
 });
 
+test('a replacement that the focused app does not show still retires the outdated alert, and only that one', async () => {
+  const { manager, opened, actions } = await setup();
+  const session: NotificationOffer = { ...offer, target: { kind: 'session', sessionId: 's1' }, category: 'ready', decision: undefined };
+  const elsewhere = { ...session, context: { connectionId: 'daemon-b', epoch: 'epoch-b' } };
+  for (const shown of [session, offer, elsewhere]) manager.offer(shown);
+  const [outdated, ...others] = FakeNotification.instances;
+  manager.offer({ ...session, body: 'new' }, false);
+  assert.equal(FakeNotification.instances.length, 3);
+  assert.equal(outdated.closed, true);
+  outdated.emit('click');
+  outdated.emit('action', { actionIndex: 0 });
+  assert.deepEqual([opened, actions], [[], []]);
+  for (const other of others) {
+    assert.equal(other.closed, false);
+    other.emit('click');
+  }
+  assert.equal(opened.length, 2);
+});
+
 test('separates connections and maps only offered actions', async () => {
   const { manager, actions } = await setup('linux');
   manager.offer({ ...offer, context: { connectionId: 'daemon-b', epoch: 'epoch-b' }, decision: { decisionId: 'd1', canReply: true, canDismiss: false } });

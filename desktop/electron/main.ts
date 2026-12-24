@@ -953,16 +953,17 @@ function registerAttentionIpc(): void {
   });
   ipcMain.on('mj:notify', (event, input: unknown) => {
     if (!isPrimary(event) || !validOffer(input)) return;
-    const prefs = desktopPrefs.get();
-    if (window?.isFocused() && (input.foregroundRelevant || !prefs.notifyUnfocusedSessions)) return;
-    const offer = { ...input, silent: !prefs.notificationSound };
+    const visible = () => !window?.isFocused() || (!input.foregroundRelevant && desktopPrefs.get().notifyUnfocusedSessions);
+    const visibleOnArrival = visible();
+    const offer = { ...input, silent: !desktopPrefs.get().notificationSound };
     void notificationsReady?.then(manager => {
       const stillUrgent = currentTrayState?.connected && currentTrayState.urgent.some(item =>
         input.target.kind === 'session'
           ? item.sessionId === input.target.sessionId && item.decisionId === undefined
           : item.decisionId === input.target.decisionId && item.sessionId === input.sessionId);
-      if (manager && stillUrgent && rendererReady && attentionContexts.matches(input.context, connections.selectedId)
-        && (!window?.isFocused() || (!input.foregroundRelevant && desktopPrefs.get().notifyUnfocusedSessions))) manager.offer(offer);
+      if (manager && stillUrgent && rendererReady && attentionContexts.matches(input.context, connections.selectedId)) {
+        manager.offer(offer, visibleOnArrival && visible());
+      }
     }).catch(reportNotificationFailure);
   });
 }

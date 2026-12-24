@@ -96,7 +96,8 @@ export class NotificationManager {
     return new NotificationManager(api, platform, labels, callbacks);
   }
 
-  offer(offer: NotificationOffer): void {
+  /** Replace the alert for this target. One that is not `visible` still retires the outdated alert. */
+  offer(offer: NotificationOffer, visible = true): void {
     if (!this.api.isSupported()) return;
     const context = { ...offer.context };
     const sessionId = offer.sessionId;
@@ -105,6 +106,7 @@ export class NotificationManager {
     // Invalidate before close: some platforms emit close synchronously.
     this.entries.delete(key);
     previous?.native.close();
+    if (!visible) return;
 
     const labels = this.labels();
     const actions: { label: string; intent: NotificationIntent }[] = [];
