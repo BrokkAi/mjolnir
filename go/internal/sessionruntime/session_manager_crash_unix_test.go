@@ -158,10 +158,24 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 	}
 	c := newID()
 	write(c, "SIGQUIT: quit\ngoroutine 1\n")
-	var logs bytes.Buffer
 	old := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	defer slog.SetDefault(old)
+	var log *core.CapturedLog
+	captureLog := func() {
+		log = core.NewCapturedLog()
+		slog.SetDefault(slog.New(log))
+	}
+	// crashes is the crash reports logged since the last captureLog.
+	crashes := func() []string {
+		var lines []string
+		for _, line := range log.At(slog.LevelError) {
+			if strings.Contains(line, "session worker crashed") {
+				lines = append(lines, line)
+			}
+		}
+		return lines
+	}
+	captureLog()
 	target := sessiontypes.RelaySessionTarget{SessionID: core.LeasedRelaySession}
 	connection, err := connectStandaloneInner(ctx, &target, first, nil)
 	if err != nil {
@@ -174,8 +188,8 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 	if err := reportWorkerCrashes(ctx, second, core.LeasedRelaySession); err != nil {
 		t.Fatal(err)
 	}
-	if got := logs.String(); strings.Count(got, "session worker crashed") != 1 || !strings.Contains(got, "level=ERROR") || !strings.Contains(got, "category=signal/SIGQUIT") || !strings.Contains(got, "session_id="+core.LeasedRelaySession) {
-		t.Fatalf("logs: %s", got)
+	if got := crashes(); len(got) != 1 || !strings.Contains(got[0], `category="signal/SIGQUIT"`) || !strings.Contains(got[0], fmt.Sprintf("session_id=%q", core.LeasedRelaySession)) {
+		t.Fatalf("logs: %v", log.Events())
 	}
 
 	// A failed spool write leaves the report for the next attachment.
@@ -370,14 +384,14 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 
 	telemetry.SetStartDecision(telemetry.Decision{Collect: true, Destination: telemetry.DestinationLocal})
 	firstManaged := newID()
-	logs.Reset()
+	captureLog()
 	runManaged(firstManaged, false)
 	events, err = os.ReadDir(local)
 	if err != nil || len(events) != 3 {
 		t.Fatalf("managed crash event missing: %v %v", events, err)
 	}
-	if strings.Count(logs.String(), "session worker crashed") != 1 {
-		t.Fatalf("managed crash logs: %s", logs.String())
+	if len(crashes()) != 1 {
+		t.Fatalf("managed crash logs: %v", log.Events())
 	}
 	cancelledID := newID()
 	runManaged(cancelledID, true)
@@ -400,8 +414,8 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 	if _, err := os.Stat(path(cancelledID)); !os.IsNotExist(err) {
 		t.Fatalf("retry not acknowledged: %v", err)
 	}
-	if strings.Count(logs.String(), "session worker crashed") != 2 {
-		t.Fatalf("retry logs: %s", logs.String())
+	if len(crashes()) != 2 {
+		t.Fatalf("retry logs: %v", log.Events())
 	}
 	events, err = os.ReadDir(local)
 	if err != nil || len(events) != 4 {
@@ -410,7 +424,7 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 	// A newer attachment supersedes a blocked reporter, even if its old
 	// connection dies before the old write returns.
 	func() {
-		logs.Reset()
+		captureLog()
 		firstID, secondID := newID(), newID()
 		create := func(id string) {
 			t.Helper()
@@ -525,14 +539,14 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 		if _, err := os.Stat(path(firstID)); !os.IsNotExist(err) {
 			t.Fatalf("old crash not acknowledged: %v", err)
 		}
-		if count := strings.Count(logs.String(), "session worker crashed"); count != 2 {
-			t.Fatalf("overlapping crash logs: %d %s", count, logs.String())
+		if count := len(crashes()); count != 2 {
+			t.Fatalf("overlapping crash logs: %d %v", count, log.Events())
 		}
 	}()
 	// Hold a committed acknowledgement reply in the existing test proxy.
 	// Cancellation after the worker's rename must not suppress its log line.
 	func() {
-		logs.Reset()
+		captureLog()
 		ackID := newID()
 		header.Launch = ackID
 		data, err := json.Marshal(header)
@@ -609,8 +623,8 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 		if _, err := task.Join(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if count := strings.Count(logs.String(), "session worker crashed"); count != 1 {
-			t.Fatalf("acknowledged crash logged %d times: %s", count, logs.String())
+		if count := len(crashes()); count != 1 {
+			t.Fatalf("acknowledged crash logged %d times: %v", count, log.Events())
 		}
 	}()
 	telemetry.SetStartDecision(telemetry.Decision{})
@@ -651,7 +665,7 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 	if err := os.Mkdir(previousPath, 0700); err != nil {
 		t.Fatal(err)
 	}
-	logs.Reset()
+	captureLog()
 	spy := &deltaSpy{}
 	blocked, err := connectStandaloneInner(ctx, &target, connect(spy), nil)
 	if err != nil {
@@ -669,13 +683,13 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 	if spy.count("crash_reports") < 5 {
 		t.Fatalf("did not page through failures: %v", spy.names())
 	}
-	if strings.Contains(logs.String(), "session worker crashed") {
-		t.Fatalf("logged unacknowledged crashes: %s", logs.String())
+	if len(crashes()) != 0 {
+		t.Fatalf("logged unacknowledged crashes: %v", log.Events())
 	}
 	if err := os.Remove(previousPath); err != nil {
 		t.Fatal(err)
 	}
-	logs.Reset()
+	captureLog()
 	spy = &deltaSpy{}
 	attached, err := connectStandaloneInner(ctx, &target, connect(spy), nil)
 	if err != nil {
@@ -690,10 +704,10 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 	if spy.count("crash_reports") < 5 {
 		t.Fatalf("did not page through crashes: %v", spy.names())
 	}
-	if got := strings.Count(logs.String(), "session worker crashed"); got != total {
+	if got := len(crashes()); got != total {
 		t.Fatalf("logged %d crashes, want %d", got, total)
 	}
-	if got := strings.Count(logs.String(), "category=signal/SIGQUIT"); got != total {
+	if got := strings.Count(strings.Join(crashes(), "\n"), `category="signal/SIGQUIT"`); got != total {
 		t.Fatalf("logged %d signal categories, want %d", got, total)
 	}
 	for i := range total {
@@ -705,14 +719,14 @@ func TestWorkerCrashReportsOnAttach(t *testing.T) {
 			t.Fatalf("crash %s remains: %v", id, err)
 		}
 	}
-	logs.Reset()
+	captureLog()
 	again, err := connectStandaloneInner(ctx, &target, connect(&deltaSpy{}), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	again.Close()
-	if strings.Contains(logs.String(), "session worker crashed") {
-		t.Fatalf("logged crashes again: %s", logs.String())
+	if len(crashes()) != 0 {
+		t.Fatalf("logged crashes again: %v", log.Events())
 	}
 
 }
