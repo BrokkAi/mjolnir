@@ -55,14 +55,16 @@ type containerCapacityReservation struct {
 	leases     int
 	hardMemory bool
 	// Destination capacity host and allocation.
-	hostID     string
+	hostID string
+	// nitro is whether the admitted target runs Nitro sandboxes.
+	nitro      bool
 	allocation core.SessionResourceAllocation
 }
 
 // equal is the derived `PartialEq`.
 func (c *containerCapacityReservation) equal(other *containerCapacityReservation) bool {
 	return c.leases == other.leases && c.hardMemory == other.hardMemory &&
-		c.hostID == other.hostID && reflect.DeepEqual(c.allocation, other.allocation)
+		c.hostID == other.hostID && c.nitro == other.nitro && reflect.DeepEqual(c.allocation, other.allocation)
 }
 
 // Owns one in-memory reservation until the resume or Move that holds it
@@ -581,16 +583,15 @@ func (r *RuntimeState) sampleContainerHost(ctx context.Context, config *core.Con
 
 // Joining and retaining the reservation are one decision with its release.
 // A different launch must not inherit a prior operation's admission.
-func (r *RuntimeState) joinedContainerCapacityLease(sessionID string, input *containerCapacityInput, allocation core.SessionResourceAllocation, hardMemory bool) (containerCapacityLease, bool, error) {
+func (r *RuntimeState) joinedContainerCapacityLease(sessionID string, wanted containerCapacityReservation) (containerCapacityLease, bool, error) {
 	owner := r.owner()
 	defer r.ownerField.Unlock()
 	reservation, found := owner.containerReservations[sessionID]
 	if !found {
 		return containerCapacityLease{}, false, nil
 	}
-	if reservation.hostID != input.hostID ||
-		!reflect.DeepEqual(reservation.allocation, allocation) ||
-		reservation.hardMemory != hardMemory {
+	wanted.leases = reservation.leases
+	if !reservation.equal(&wanted) {
 		return containerCapacityLease{}, false, core.RefusalPreconditionf(
 			"another container launch with different sizing or a different target is already in progress; wait for it to finish and retry",
 		)
@@ -600,17 +601,13 @@ func (r *RuntimeState) joinedContainerCapacityLease(sessionID string, input *con
 	return r.newContainerCapacityLease(sessionID), true, nil
 }
 
-func (r *RuntimeState) installContainerCapacityReservation(sessionID string, input *containerCapacityInput, allocation core.SessionResourceAllocation, hardMemory bool) containerCapacityLease {
+func (r *RuntimeState) installContainerCapacityReservation(sessionID string, reservation containerCapacityReservation) containerCapacityLease {
+	reservation.leases = 1
 	withOwner(r, func(owner *runtimeStateOwner) struct{} {
 		if _, occupied := owner.containerReservations[sessionID]; occupied {
 			panic("serialized launch admission already joined any existing reservation")
 		}
-		owner.containerReservations[sessionID] = containerCapacityReservation{
-			leases:     1,
-			hardMemory: hardMemory,
-			hostID:     input.hostID,
-			allocation: allocation,
-		}
+		owner.containerReservations[sessionID] = reservation
 		return struct{}{}
 	})
 	r.publishRevision()
@@ -751,8 +748,10 @@ func (r *RuntimeState) admitContainerLaunch(ctx context.Context, launch containe
 			guard.release()
 		}
 	}()
+	_, nitro := template.template.(core.TargetTemplateSshNitro)
+	reservation := containerCapacityReservation{hardMemory: hardMemory, hostID: input.hostID, nitro: nitro, allocation: allocation}
 	if sessionID != nil {
-		lease, joined, err := r.joinedContainerCapacityLease(*sessionID, &input, allocation, hardMemory)
+		lease, joined, err := r.joinedContainerCapacityLease(*sessionID, reservation)
 		if err != nil {
 			return containerAdmission{}, err
 		}
@@ -798,7 +797,7 @@ func (r *RuntimeState) admitContainerLaunch(ctx context.Context, launch containe
 		}
 	}
 	if sessionID != nil {
-		lease := r.installContainerCapacityReservation(*sessionID, &input, allocation, hardMemory)
+		lease := r.installContainerCapacityReservation(*sessionID, reservation)
 		return containerAdmission{target: template.template, lease: &lease, warning: warning, allocation: allocation}, nil
 	}
 	// Only a hard limit needs the check and the durable record to be one
@@ -823,47 +822,27 @@ func capacityRefusal(capacity core.HostContainerCapacity, allocation core.Sessio
 // capacityWithReservationsAfter is a host's capacity with the containers that
 // reservations will create and without the sessions about to be replaced.
 //
-// Records and reservations are each charged to their own host. A session with
-// both on this host can have an old and a new container there until the old one
-// is gone, and one replaces the other, so it is charged once at the larger size.
+// Records and reservations are each charged to their own host, so a launch that
+// lands on another host than it was admitted to is charged on both.
 func capacityWithReservationsAfter(input *containerCapacityInput, sessions []*core.SessionRecord, reservations map[string]containerCapacityReservation, replaced map[string]struct{}, retired store.RetiredContainerAllocations) core.HostContainerCapacity {
-	reserved := map[string]core.SessionResourceAllocation{}
+	if len(replaced) != 0 {
+		sessions = slices.DeleteFunc(slices.Clone(sessions), func(session *core.SessionRecord) bool {
+			_, skipped := replaced[session.ID]
+			return skipped
+		})
+	}
+	charges := make([]core.ContainerCharge, 0, len(reservations)+retired.Len())
 	for sessionID, reservation := range reservations {
-		if reservation.hostID == input.hostID {
-			reserved[sessionID] = reservation.allocation
-		}
-	}
-	recorded := make([]*core.SessionRecord, 0, len(sessions))
-	for _, session := range sessions {
-		if _, skipped := replaced[session.ID]; skipped {
-			continue
-		}
-		allocation, both := reserved[session.ID]
-		if !both {
-			recorded = append(recorded, session)
-		} else if core.SessionChargesCapacityHost(session, input.hostID, input.targetIDs) {
-			reserved[session.ID] = largerContainerAllocation(allocation, core.CountedContainerAllocation(session))
-		}
-	}
-	charges := make([]core.ContainerCharge, 0, len(reserved)+retired.Len())
-	for _, allocation := range reserved {
-		charges = append(charges, core.ContainerCharge{HostID: input.hostID, Allocation: allocation})
+		charges = append(charges, core.ContainerCharge{
+			ContainerPlacement: core.ContainerPlacement{HostID: reservation.hostID, Nitro: reservation.nitro},
+			SessionID:          sessionID,
+			Allocation:         reservation.allocation,
+		})
 	}
 	for allocations := range retired.Values() {
 		charges = append(charges, (*allocations)...)
 	}
-	return core.ComputeHostContainerCapacity(input.total, input.memoryIsPool, input.hostID, input.targetIDs, recorded, charges)
-}
-
-// largerContainerAllocation is the most of each resource that either container
-// holds, nil when either size is unknown.
-func largerContainerAllocation(a, b core.SessionResourceAllocation) core.SessionResourceAllocation {
-	left, leftKnown := a.(core.SessionResourceAllocationContainer)
-	right, rightKnown := b.(core.SessionResourceAllocationContainer)
-	if !leftKnown || !rightKnown {
-		return nil
-	}
-	return core.SessionResourceAllocationContainer{Cpus: max(left.Cpus, right.Cpus), MemoryBytes: max(left.MemoryBytes, right.MemoryBytes)}
+	return core.ComputeHostContainerCapacity(input.total, input.memoryIsPool, input.hostID, input.targetIDs, sessions, charges)
 }
 
 // Runtime history is the single publisher of capacity. Record differences
@@ -895,7 +874,7 @@ func (c *containerCapacityProjection) project(state *RuntimeState, configured []
 		switch {
 		case before != nil && owner != nil &&
 			before.TargetTemplateID == owner.TargetTemplateID &&
-			sameContainerCapacityHost(before, owner) &&
+			sameContainerPlacement(before, owner) &&
 			reflect.DeepEqual(core.CountedContainerAllocation(before), core.CountedContainerAllocation(owner)):
 		case owner != nil:
 			c.owners.Insert(id, *owner)
@@ -947,9 +926,9 @@ func (c *containerCapacityProjection) project(state *RuntimeState, configured []
 	return c.publication
 }
 
-func sameContainerCapacityHost(a, b *core.SessionRecord) bool {
-	left, leftKnown := core.SessionContainerCapacityHostID(a)
-	right, rightKnown := core.SessionContainerCapacityHostID(b)
+func sameContainerPlacement(a, b *core.SessionRecord) bool {
+	left, leftKnown := core.SessionContainerPlacement(a)
+	right, rightKnown := core.SessionContainerPlacement(b)
 	return left == right && leftKnown == rightKnown
 }
 
@@ -963,7 +942,7 @@ func snapshotMapEqualBy[V any](a, b core.SnapshotMap[string, V], equal func(x, y
 
 func retiredAllocationsEqual(a, b *[]core.ContainerCharge) bool {
 	return slices.EqualFunc(*a, *b, func(x, y core.ContainerCharge) bool {
-		return x.HostID == y.HostID && reflect.DeepEqual(x.Allocation, y.Allocation)
+		return x.ContainerPlacement == y.ContainerPlacement && reflect.DeepEqual(x.Allocation, y.Allocation)
 	})
 }
 

@@ -364,14 +364,14 @@ func TestReservationsStayOnTheirHostWhileItsTargetsChange(t *testing.T) {
 			t.Errorf("%s: %s", change.name, got)
 		}
 		input := inputFor(config, change.holder)
-		joined, found, err := fixture.state.joinedContainerCapacityLease(source.ID, &input, allocation, false)
+		joined, found, err := fixture.state.joinedContainerCapacityLease(source.ID, containerCapacityReservation{hostID: input.hostID, allocation: allocation})
 		if err != nil || !found {
 			t.Fatalf("%s: joined = %v, err = %v", change.name, found, err)
 		}
 		joined.Drop()
 		if change.holder != "launch" {
 			moved := inputFor(config, "launch")
-			if _, found, err := fixture.state.joinedContainerCapacityLease(source.ID, &moved, allocation, false); err == nil {
+			if _, found, err := fixture.state.joinedContainerCapacityLease(source.ID, containerCapacityReservation{hostID: moved.hostID, allocation: allocation}); err == nil {
 				t.Errorf("%s: a launch on the new host joined the old host's reservation (%v)", change.name, found)
 			}
 		}

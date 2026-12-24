@@ -91,17 +91,17 @@ func TestRetiredContainersAreChargedToTheHostTheyWereCreatedOn(t *testing.T) {
 	want := map[string][]core.ContainerCharge{}
 	state := core.NewStateState()
 	for id, created := range map[string]struct {
-		target core.TargetLocator
-		hostID string
+		target    core.TargetLocator
+		placement core.ContainerPlacement
 	}{
-		"11111111111111111111111111111111": {core.TargetLocatorSshPodman{Host: "a", ContainerID: "one", WorkspaceStorage: storage}, "ssh:a"},
-		"22222222222222222222222222222222": {core.TargetLocatorSshPodman{Host: "b", ContainerID: "two", WorkspaceStorage: storage}, "ssh:b"},
-		"33333333333333333333333333333333": {core.TargetLocatorLocalPodman{ContainerID: "three", WorkspaceStorage: storage}, "local"},
+		"11111111111111111111111111111111": {core.TargetLocatorSshPodman{Host: "a", ContainerID: "one", WorkspaceStorage: storage}, core.ContainerPlacement{HostID: "ssh:a"}},
+		"22222222222222222222222222222222": {core.TargetLocatorSshNitro{Host: "b", ContainerID: "two"}, core.ContainerPlacement{HostID: "ssh:b", Nitro: true}},
+		"33333333333333333333333333333333": {core.TargetLocatorLocalPodman{ContainerID: "three", WorkspaceStorage: storage}, core.ContainerPlacement{HostID: "local"}},
 	} {
 		record := CheckpointTestSession(id)
 		record.Target, record.ResourceAllocation = created.target, size
 		state.Sessions.Insert(id, record)
-		want[id] = []core.ContainerCharge{{HostID: created.hostID, Allocation: size}}
+		want[id] = []core.ContainerCharge{{ContainerPlacement: created.placement, Allocation: size}}
 	}
 	dtOK(t, SaveStateTo(path, &state))
 	connection := dtMust(open(path))

@@ -294,7 +294,7 @@ func retiredRemoveSessionWith(connection *Connection, path string, id string) (b
 }
 
 // retiredContainerAllocations is Rust's ContainerAllocations: each
-// unreclaimed container environment's host, charged at the session's
+// unreclaimed container environment's placement, charged at the session's
 // recorded allocation.
 type retiredContainerAllocations = []core.ContainerCharge
 
@@ -340,8 +340,8 @@ func retiredContainerAllocationsWith(connection Queryer, sessionID string) (*ret
 		if err != nil {
 			return nil, err
 		}
-		if hostID, held := core.ContainerCapacityHostID(target); held && target.OwnsContainer() {
-			containers = append(containers, core.ContainerCharge{HostID: hostID, Allocation: allocation})
+		if placement, held := core.ContainerPlacementOf(target); held && target.OwnsContainer() {
+			containers = append(containers, core.ContainerCharge{ContainerPlacement: placement, Allocation: allocation})
 		}
 	}
 	if err := rows.Err(); err != nil {

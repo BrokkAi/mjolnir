@@ -384,8 +384,19 @@ func TestContainerCapacityCountsOwnersAndProvisioningButNotBorrowedChildren(t *t
 	sessions := []*SessionRecord{&parent, &child, &provisioning}
 	capacity := ComputeHostContainerCapacity(total, false, LocalCapacityHostID, []string{"podman"}, sessions, nil)
 	// A boot-time pool is already net of the host's own needs: the same
-	// commitments leave exactly the reserve more.
-	pool := ComputeHostContainerCapacity(total, true, LocalCapacityHostID, []string{"podman"}, sessions, nil)
+	// commitments, from Nitro sandboxes, leave exactly the reserve more.
+	var sandboxes []*SessionRecord
+	for _, session := range sessions {
+		sandbox := *session
+		settings := TargetRuntimeSettingsFromTemplate(TargetTemplateSshNitro{SSH: SshConnection{Host: "nitro"}})
+		settings.ContainerSettings = session.TargetRuntime.ContainerSettings
+		sandbox.TargetRuntime = &settings
+		if local, created := session.Target.(TargetLocatorLocalPodman); created {
+			sandbox.Target = TargetLocatorSshNitro{Host: "nitro", ContainerID: local.ContainerID, BorrowedFrom: local.BorrowedFrom}
+		}
+		sandboxes = append(sandboxes, &sandbox)
+	}
+	pool := ComputeHostContainerCapacity(total, true, SSHCapacityHostID("nitro"), nil, sandboxes, nil)
 	if pool.Reserved.MemoryBytes != 0 {
 		t.Fatalf("pool reserve = %d", pool.Reserved.MemoryBytes)
 	}
@@ -433,6 +444,79 @@ func TestContainerCapacityCountsOwnersAndProvisioningButNotBorrowedChildren(t *t
 	unknown := ComputeHostContainerCapacity(total, false, LocalCapacityHostID, []string{"podman"}, []*SessionRecord{&defaults}, nil)
 	if unknown.Complete {
 		t.Fatal("an unrecorded applied allocation was counted")
+	}
+}
+
+// A regular container can stay on a host whose targets are all Nitro now. Its
+// RAM is outside the pool that the sandboxes use.
+func TestRegularContainersTakeNoRAMFromANitroPool(t *testing.T) {
+	const gib = 1 << 30
+	hostID := SSHCapacityHostID("shared")
+	podman := TargetLocatorSshPodman{Host: "shared", ContainerID: "regular", WorkspaceStorage: PodmanWorkspaceLocatorContainerLayer{}}
+	record := func(id string, target TargetLocator, allocation SessionResourceAllocation) *SessionRecord {
+		return &SessionRecord{ID: id, State: SessionStateRunning, Target: target, ResourceAllocation: allocation}
+	}
+	size := func(cpus, memory uint64) SessionResourceAllocation {
+		return SessionResourceAllocationContainer{Cpus: cpus, MemoryBytes: memory * gib}
+	}
+	access := TargetRuntimeSettingsFromTemplate(TargetTemplateSshDocker{SSH: SshConnection{Host: "shared"}})
+	provisioning := record("provisioning", nil, size(1, 100))
+	provisioning.State, provisioning.TargetRuntime = SessionStateProvisioning, &access
+	regular := ContainerPlacement{HostID: hostID}
+	sandbox := ContainerPlacement{HostID: hostID, Nitro: true}
+	capacity := ComputeHostContainerCapacity(HostContainerSize{Cpus: 64, MemoryBytes: 32 * gib}, true, hostID, nil,
+		[]*SessionRecord{
+			record("sandbox", TargetLocatorSshNitro{Host: "shared", ContainerID: "sandbox"}, size(2, 8)),
+			record("regular", podman, size(4, 100)),
+			record("unsized", podman, nil),
+			record("moving", podman, size(16, 100)),
+			provisioning,
+		},
+		[]ContainerCharge{
+			// The moving session's sandbox replaces its regular container.
+			{ContainerPlacement: sandbox, SessionID: "moving", Allocation: size(8, 4)},
+			{ContainerPlacement: regular, SessionID: "admitted", Allocation: size(1, 100)},
+			{ContainerPlacement: regular, Allocation: size(1, 100)},
+			{ContainerPlacement: regular, Allocation: nil},
+		})
+	if want := (HostContainerSize{Cpus: 2 + 4 + 16 + 1 + 1 + 1, MemoryBytes: 12 * gib}); capacity.Committed != want || !capacity.Complete {
+		t.Fatalf("committed = %+v (complete %v), want %+v", capacity.Committed, capacity.Complete, want)
+	}
+	if capacity.Refuses(size(2, 20), true) {
+		t.Fatal("a sandbox that fits the pool was refused")
+	}
+	unsized := []ContainerCharge{{ContainerPlacement: sandbox}}
+	if ComputeHostContainerCapacity(capacity.Total, true, hostID, nil, nil, unsized).Complete {
+		t.Fatal("a sandbox of unknown size was not counted against the pool")
+	}
+}
+
+// Hard-won: #2388: a session being provisioned on a bare target counted as a
+// container of unknown size, which left its host no RAM to give.
+func TestProvisioningWithoutAContainerChargesNoHost(t *testing.T) {
+	ssh := SshConnection{Host: "shared"}
+	for _, entry := range []struct {
+		template TargetTemplate
+		charged  bool
+	}{
+		{TargetTemplateLocalBare{}, false},
+		{TargetTemplateSshBare{SSH: ssh}, false},
+		{TargetTemplateAwsEc2{}, false},
+		{TargetTemplateLocalDocker{}, true},
+		{TargetTemplateSshPodman{SSH: ssh}, true},
+	} {
+		for _, state := range []SessionState{SessionStateProvisioning, SessionStateStartupCleanup} {
+			access := TargetRuntimeSettingsFromTemplate(entry.template)
+			session := SessionRecord{ID: "session", State: state, TargetTemplateID: "target", TargetRuntime: &access}
+			charged := false
+			for _, hostID := range []string{LocalCapacityHostID, SSHCapacityHostID("shared")} {
+				capacity := ComputeHostContainerCapacity(HostContainerSize{Cpus: 8, MemoryBytes: 16 << 30}, false, hostID, []string{"target"}, []*SessionRecord{&session}, nil)
+				charged = charged || !capacity.Complete
+			}
+			if charged != entry.charged {
+				t.Errorf("%s %s: charged = %v, want %v", entry.template.KindName(), state, charged, entry.charged)
+			}
+		}
 	}
 }
 
