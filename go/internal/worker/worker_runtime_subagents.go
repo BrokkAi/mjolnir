@@ -1503,6 +1503,10 @@ var subagentsReplyBudget = workermcp.ReplyTimeout - workerReplyMargin
 // queueState is the durable sub-agent queue (serde deny_unknown_fields; its
 // wire form is queueStateWire).
 type queueState struct {
+	// requests are the outstanding requests, and the only record of which
+	// requests are outstanding: a daemon completion for any other ID is
+	// dropped. Every per-request set below describes a request held here and
+	// ends with it, in dropRequest.
 	requests           map[string]core.SubagentToolRequest
 	results            map[string]core.SubagentToolResult
 	completions        map[string]core.SubagentCompletion
@@ -1521,13 +1525,9 @@ type queueState struct {
 	collections subagentsCollections
 	// generation is not serialized.
 	generation uint64
-	// liveWaiters are waiters currently registered in this worker process.
-	// Registration and completion share the queue lock to decide the
-	// fallback race once. Not serialized.
-	liveWaiters map[string]int
 	// claimedRequests are requests the daemon claimed before executing
-	// them. A claimed request is never withdrawn: its outcome may already
-	// have happened.
+	// them. Only a claimed request whose action is free of side effects may
+	// be withdrawn: any other may already have taken effect.
 	claimedRequests map[string]struct{}
 	// answeredWithoutAck are requests already answered to the MCP caller
 	// without an acknowledgement being required. Completion transfers them
@@ -1592,7 +1592,6 @@ func defaultQueueState() queueState {
 		daemonAcknowledged:      map[string]struct{}{},
 		legacyDeliveredToWaiter: map[string]bool{},
 		mutatingAdmissionOpen:   true,
-		liveWaiters:             map[string]int{},
 
 		claimedRequests:            map[string]struct{}{},
 		answeredWithoutAck:         map[string]struct{}{},
@@ -1614,9 +1613,9 @@ func defaultMutatingAdmission() bool { return true }
 //sumtype:decl
 type unavailableReply interface{ isUnavailableReply() }
 
-// unavailableReplyCompleted: the daemon completed the request before the
-// link was declared lost.
-type unavailableReplyCompleted struct{ result *core.SubagentToolResult }
+// unavailableReplyAnswered: the caller has its answer, and the queue already
+// records whatever that answer leaves outstanding.
+type unavailableReplyAnswered struct{ answer subagentAnswer }
 
 // unavailableReplyStillConnected: a daemon poll reconnected before the
 // queue lock was taken; keep waiting.
@@ -1630,28 +1629,14 @@ type unavailableReplyPeerSendInFlight struct{}
 // answer from that fact.
 type unavailableReplyPeerAccepted struct{}
 
+func (unavailableReplyAnswered) isUnavailableReply()         {}
+func (unavailableReplyStillConnected) isUnavailableReply()   {}
 func (unavailableReplyPeerSendInFlight) isUnavailableReply() {}
 func (unavailableReplyPeerAccepted) isUnavailableReply()     {}
 
-// unavailableReplyWithdrawn: no daemon could have executed the request; it
-// was removed from the queue.
-type unavailableReplyWithdrawn struct{ seconds uint64 }
-
-// unavailableReplyOutcomeUnknown: the daemon claimed the request before it
-// stopped; keep it queued.
-type unavailableReplyOutcomeUnknown struct{ seconds uint64 }
-
-func (unavailableReplyCompleted) isUnavailableReply()      {}
-func (unavailableReplyStillConnected) isUnavailableReply() {}
-func (unavailableReplyWithdrawn) isUnavailableReply()      {}
-func (unavailableReplyOutcomeUnknown) isUnavailableReply() {}
-
 // subagentAnswer is what a socket call answers: whether the request stays
 // accepted, the result, and whether the result needs the caller's
-// acknowledgement. For an unknown-outcome decision a nil answer is the
-// StillConnected signal: the daemon resumed collecting while the resubmit
-// was in flight, so the caller must keep waiting instead of reporting a
-// stale outage.
+// acknowledgement.
 type subagentAnswer struct {
 	accepted               bool
 	result                 *core.SubagentToolResult
@@ -1857,8 +1842,8 @@ func subagentsJSONMessage(members jsonvalue.Object) string {
 }
 
 // daemonUnavailableResult is the refusal a caller reads when the daemon is
-// not collecting requests and the request was never claimed, so no side
-// effect can have happened.
+// not collecting requests and this one had no effect: it was never claimed,
+// or its action has none.
 func daemonUnavailableResult(requestID, tool string, seconds uint64) *core.SubagentToolResult {
 	return &core.SubagentToolResult{
 		RequestID:     requestID,
@@ -1870,7 +1855,7 @@ func daemonUnavailableResult(requestID, tool string, seconds uint64) *core.Subag
 			{Key: "tool", Value: tool},
 			{Key: "daemon_disconnected_seconds", Value: seconds},
 			{Key: "will_notify_on_return", Value: true},
-			{Key: "error", Value: fmt.Sprintf("Mjolnir is not collecting this session's requests (for %ds), so %s was not queued or executed. Continue with local work or wait; Mjolnir will notify you via mailbox as soon as the daemon resumes collecting requests so you can retry.", seconds, tool)},
+			{Key: "error", Value: fmt.Sprintf("Mjolnir is not collecting this session's requests (for %ds), so %s returned no result and changed nothing. Continue with local work or wait; Mjolnir will notify you via mailbox as soon as the daemon resumes collecting requests so you can retry.", seconds, tool)},
 		}),
 	}
 }
@@ -1948,6 +1933,20 @@ func daemonUnavailableOutcomeUnknownResult(requestID, tool string, seconds uint6
 	}
 }
 
+// dropRequest ends an outstanding request: it removes the request and every
+// fact that described it. Withdrawal and completion are the only two ways a
+// request ends, and both end it here.
+func (s *queueState) dropRequest(id string) {
+	delete(s.requests, id)
+	delete(s.claimedRequests, id)
+	delete(s.answeredWithoutAck, id)
+	delete(s.peerAcceptedRequests, id)
+	delete(s.peerMailboxRoutedRequests, id)
+	delete(s.peerMailboxEventKeys, id)
+	delete(s.peerDeliveryUnconfirmed, id)
+	delete(s.pendingLocalReviewRequests, id)
+}
+
 // clone is Rust's derive(Clone): every map is copied.
 func (s *queueState) clone() queueState {
 	return queueState{
@@ -1960,7 +1959,6 @@ func (s *queueState) clone() queueState {
 		mutatingAdmissionOpen:   s.mutatingAdmissionOpen,
 		collections:             s.collections,
 		generation:              s.generation,
-		liveWaiters:             subagentsCloneMap(s.liveWaiters),
 
 		claimedRequests:            subagentsCloneMap(s.claimedRequests),
 		answeredWithoutAck:         subagentsCloneMap(s.answeredWithoutAck),
@@ -2678,25 +2676,11 @@ func (e *SubagentEndpoint) confirmParentPredecessors(parentID string, afterEvent
 	}
 }
 
-func (e *SubagentEndpoint) registerWaiter(requestID string) *liveWaiter {
-	e.state.mu.Lock()
-	defer e.state.mu.Unlock()
-	if e.state.state.liveWaiters == nil {
-		e.state.state.liveWaiters = map[string]int{}
-	}
-	e.state.state.liveWaiters[requestID]++
-	return &liveWaiter{cell: e.state, requestID: requestID, active: true}
-}
-
-func (e *SubagentEndpoint) awaitResultRegistered(ctx context.Context, requestID string, deadline time.Time, waiter *liveWaiter) (*core.SubagentToolResult, error) {
-	result, _, err := e.awaitResultOrInterrupt(ctx, requestID, deadline, waiter, nil)
-	return result, err
-}
-
-// awaitResultOrInterrupt is awaitResultRegistered that also returns, with
-// interrupted set, once interrupt is closed: Rust's biased select! of the
-// wait and another future, so a result or expiry that is already there wins.
-func (e *SubagentEndpoint) awaitResultOrInterrupt(ctx context.Context, requestID string, deadline time.Time, waiter *liveWaiter, interrupt <-chan struct{}) (result *core.SubagentToolResult, interrupted bool, err error) {
+// awaitResultOrInterrupt waits for the request's result until deadline. It
+// also returns, with interrupted set, once interrupt is closed: Rust's biased
+// select! of the wait and another future, so a result or expiry that is
+// already there wins.
+func (e *SubagentEndpoint) awaitResultOrInterrupt(ctx context.Context, requestID string, deadline time.Time, interrupt <-chan struct{}) (result *core.SubagentToolResult, interrupted bool, err error) {
 	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
 	for {
@@ -2708,20 +2692,19 @@ func (e *SubagentEndpoint) awaitResultOrInterrupt(ctx context.Context, requestID
 			return nil, false, err
 		}
 		if result != nil {
-			waiter.finish()
 			return result, false, nil
 		}
 		select {
 		case <-notified:
 		case <-timer.C:
-			result, err := waiter.finishAndTakeResult(e)
+			result, err := e.takeResultAtDeadline(requestID)
 			return result, false, err
 		case <-ctx.Done():
 			return nil, false, ctx.Err()
 		case <-interrupt:
 			select {
 			case <-timer.C:
-				result, err := waiter.finishAndTakeResult(e)
+				result, err := e.takeResultAtDeadline(requestID)
 				return result, false, err
 			default:
 			}
@@ -2730,7 +2713,6 @@ func (e *SubagentEndpoint) awaitResultOrInterrupt(ctx context.Context, requestID
 				return nil, false, err
 			}
 			if result != nil {
-				waiter.finish()
 				return result, false, nil
 			}
 			return nil, true, nil
@@ -3224,26 +3206,28 @@ func (e *SubagentEndpoint) requestKnown(requestID string) bool {
 }
 
 // answerUnavailable decides once, under the queue lock, who answers a
-// caller whose daemon stopped collecting requests.
+// caller whose daemon stopped collecting requests, and records that answer in
+// the same hold.
 //
-// A completed request is returned as a normal result. An unclaimed request
-// is withdrawn atomically, because no side effect can have run. A claimed
-// request is answered as outcome-unknown and kept: the daemon may still
-// execute it, so its later completion must be able to retire the caller's
-// receipt without another acknowledgement.
-func (e *SubagentEndpoint) answerUnavailable(requestID, tool string, presence *DaemonPresence) (unavailableReply, error) {
+// A completed request is returned as a normal result. A request that may have
+// had an effect, because the daemon claimed it or a peer may hold it, is
+// answered as outcome-unknown and kept: its later completion retires the
+// caller's receipt without another acknowledgement. Any other request is
+// withdrawn: it never ran, or running it changes nothing. Nothing of it stays
+// behind, and Complete drops a completion that arrives later.
+//
+// ignorePeerSend is set by a caller that owns the request's peer send, or
+// whose answer that send cannot change.
+func (e *SubagentEndpoint) answerUnavailable(requestID, tool string, presence *DaemonPresence, ignorePeerSend bool) (unavailableReply, error) {
 	e.state.mu.Lock()
 	defer e.state.mu.Unlock()
 	state := &e.state.state
-	if _, completed := state.completions[requestID]; completed {
-		result, err := e.readResult(state, requestID)
-		if err != nil {
-			return nil, err
-		}
-		if result == nil {
-			return nil, errors.New("a completed request has a durable reply")
-		}
-		return unavailableReplyCompleted{result: result}, nil
+	result, err := e.readResult(state, requestID)
+	if err != nil {
+		return nil, err
+	}
+	if result != nil {
+		return unavailableReplyAnswered{subagentAnswer{accepted: true, result: result, acknowledgmentRequired: true}}, nil
 	}
 	// The wait that woke this decision ran before this lock. A poll that
 	// started meanwhile owns the queue and has already proven the daemon is
@@ -3256,46 +3240,32 @@ func (e *SubagentEndpoint) answerUnavailable(requestID, tool string, presence *D
 	// An in-flight peer submission may already have reached the target.
 	// Never withdraw beside it; its owner releases this slot before any
 	// withdrawal decision of its own, and the caller waits for that.
-	if _, inFlight := state.peerSendInFlight[requestID]; inFlight {
+	if _, inFlight := state.peerSendInFlight[requestID]; inFlight && !ignorePeerSend {
 		return unavailableReplyPeerSendInFlight{}, nil
 	}
 	// A confirmed acceptance answers the caller even if no completion
-	// arrived. A request that may have been delivered but was never
-	// confirmed is outcome-unknown, never a withdrawal.
+	// arrived.
 	if _, accepted := state.peerAcceptedRequests[requestID]; accepted {
 		return unavailableReplyPeerAccepted{}, nil
 	}
 	seconds := presence.queueUnavailableSeconds()
+	request, queued := state.requests[requestID]
 	_, claimed := state.claimedRequests[requestID]
 	_, answered := state.answeredWithoutAck[requestID]
 	_, deliveryUnconfirmed := state.peerDeliveryUnconfirmed[requestID]
-	if claimed || answered || deliveryUnconfirmed {
-		if !answered {
-			next := state.clone()
-			next.answeredWithoutAck[requestID] = struct{}{}
-			if err := e.persist(&next); err != nil {
-				return nil, err
-			}
-			*state = next
+	if queued && (claimed || answered || deliveryUnconfirmed) && !request.Action.SideEffectFree() {
+		if err := e.recordAnsweredWithoutAck(requestID); err != nil {
+			return nil, err
 		}
-		// Claimed before the daemon stopped: keep it queued, and wake the
-		// agent with outcome-unknown guidance rather than "retry now".
+		// Wake the agent with outcome-unknown guidance rather than "retry
+		// now".
 		presence.armUnknownOutcomeTool(tool)
-		return unavailableReplyOutcomeUnknown{seconds: seconds}, nil
+		return unavailableReplyAnswered{subagentAnswer{accepted: true, result: daemonUnavailableOutcomeUnknownResult(requestID, tool, seconds)}}, nil
 	}
-	next := state.clone()
-	_, removed := next.requests[requestID]
-	delete(next.requests, requestID)
-	removeUnconfirmedSend(&next, requestID)
-	_, removedRoute := next.peerMailboxRoutedRequests[requestID]
-	delete(next.peerMailboxRoutedRequests, requestID)
-	delete(next.peerMailboxEventKeys, requestID)
-	_, removedUnconfirmed := next.peerDeliveryUnconfirmed[requestID]
-	delete(next.peerDeliveryUnconfirmed, requestID)
-	_, removedReview := next.pendingLocalReviewRequests[requestID]
-	delete(next.pendingLocalReviewRequests, requestID)
-	if removed || removedRoute || removedUnconfirmed || removedReview ||
-		!core.ValueEqual(next.unconfirmedSendOrder, state.unconfirmedSendOrder) {
+	if queued {
+		next := state.clone()
+		next.dropRequest(requestID)
+		removeUnconfirmedSend(&next, requestID)
 		if err := e.persist(&next); err != nil {
 			return nil, err
 		}
@@ -3303,78 +3273,25 @@ func (e *SubagentEndpoint) answerUnavailable(requestID, tool string, presence *D
 	}
 	e.completed.SendReplace(struct{}{})
 	presence.armBlockedTool(tool, true, false)
-	return unavailableReplyWithdrawn{seconds: seconds}, nil
+	return unavailableReplyAnswered{subagentAnswer{result: daemonUnavailableResult(requestID, tool, seconds)}}, nil
 }
 
-// answerUnavailableAfterTargetRefusal decides after the target explicitly
-// refused an idempotent resubmit.
-//
-// The caller still holds the peer-send guard, so this must ignore that
-// guard and make one atomic decision: a completion wins; a reconnected
-// daemon resumes waiting; a confirmed acceptance answers; an already
-// claimed/answered or previously uncertain delivery is outcome-unknown;
-// otherwise the target proved it never accepted the event, so the request,
-// its ordering entry, and its committed mailbox route can all be withdrawn
-// together.
-func (e *SubagentEndpoint) answerUnavailableAfterTargetRefusal(requestID, tool string, presence *DaemonPresence) (unavailableReply, error) {
-	e.state.mu.Lock()
-	defer e.state.mu.Unlock()
+// recordAnsweredWithoutAck records that a queued request's caller has been
+// answered and will not acknowledge the reply, so the request's completion
+// transfers the receipt. The caller holds the queue lock.
+func (e *SubagentEndpoint) recordAnsweredWithoutAck(requestID string) error {
 	state := &e.state.state
-	if _, completed := state.completions[requestID]; completed {
-		result, err := e.readResult(state, requestID)
-		if err != nil {
-			return nil, err
-		}
-		if result == nil {
-			return nil, errors.New("a completed request has a durable reply")
-		}
-		return unavailableReplyCompleted{result: result}, nil
+	_, queued := state.requests[requestID]
+	if _, answered := state.answeredWithoutAck[requestID]; !queued || answered {
+		return nil
 	}
-	if !presence.isQueueUnavailableNow() {
-		return unavailableReplyStillConnected{}, nil
-	}
-	if _, accepted := state.peerAcceptedRequests[requestID]; accepted {
-		return unavailableReplyPeerAccepted{}, nil
-	}
-	seconds := presence.queueUnavailableSeconds()
-	_, claimed := state.claimedRequests[requestID]
-	_, answered := state.answeredWithoutAck[requestID]
-	// A retry refusal cannot resolve an earlier lost acknowledgement.
 	next := state.clone()
-	changed := false
-	_, deliveryUnconfirmed := next.peerDeliveryUnconfirmed[requestID]
-	if claimed || answered || deliveryUnconfirmed {
-		if !answered {
-			next.answeredWithoutAck[requestID] = struct{}{}
-			changed = true
-		}
-		if changed {
-			if err := e.persist(&next); err != nil {
-				return nil, err
-			}
-			*state = next
-		}
-		presence.armUnknownOutcomeTool(tool)
-		return unavailableReplyOutcomeUnknown{seconds: seconds}, nil
+	next.answeredWithoutAck[requestID] = struct{}{}
+	if err := e.persist(&next); err != nil {
+		return err
 	}
-	_, removed := next.requests[requestID]
-	delete(next.requests, requestID)
-	removeUnconfirmedSend(&next, requestID)
-	_, removedRoute := next.peerMailboxRoutedRequests[requestID]
-	delete(next.peerMailboxRoutedRequests, requestID)
-	delete(next.peerMailboxEventKeys, requestID)
-	_, removedReview := next.pendingLocalReviewRequests[requestID]
-	delete(next.pendingLocalReviewRequests, requestID)
-	if changed || removed || removedRoute || removedReview ||
-		!core.ValueEqual(next.unconfirmedSendOrder, state.unconfirmedSendOrder) {
-		if err := e.persist(&next); err != nil {
-			return nil, err
-		}
-		*state = next
-	}
-	e.completed.SendReplace(struct{}{})
-	presence.armBlockedTool(tool, true, false)
-	return unavailableReplyWithdrawn{seconds: seconds}, nil
+	*state = next
+	return nil
 }
 
 // preparePeerSend resolves a send_message target to a colocated sibling this
@@ -3398,7 +3315,7 @@ func (e *SubagentEndpoint) preparePeerSend(request *core.SubagentToolRequest) *p
 // runPeerSend tries the colocated accelerator, waiting for any concurrent
 // call that already owns this request instead of submitting or withdrawing
 // beside it.
-func (e *SubagentEndpoint) runPeerSend(ctx context.Context, requestID string, plan *peerSendPlan, mutationGuard *requestMutationGuard, toolName string, deadline time.Time, waiter *liveWaiter) (subagentAnswer, error) {
+func (e *SubagentEndpoint) runPeerSend(ctx context.Context, requestID string, plan *peerSendPlan, mutationGuard *requestMutationGuard, toolName string, deadline time.Time) (subagentAnswer, error) {
 	// The admission is dropped at the points Rust drops it, and with the
 	// call on every other return.
 	releaseMutation := sync.OnceFunc(func() { releaseRequestMutation(mutationGuard) })
@@ -3413,7 +3330,6 @@ func (e *SubagentEndpoint) runPeerSend(ctx context.Context, requestID string, pl
 			}
 			switch {
 			case reclaim.completed != nil:
-				waiter.finish()
 				return subagentAnswer{accepted: true, result: reclaim.completed, acknowledgmentRequired: true}, nil
 			case reclaim.claim == peerSendClaimBusy:
 				released, err := e.waitForPeerSendRelease(ctx, requestID, deadline)
@@ -3421,17 +3337,15 @@ func (e *SubagentEndpoint) runPeerSend(ctx context.Context, requestID string, pl
 					return subagentAnswer{}, err
 				}
 				if !released {
-					return e.finishAtDeadline(waiter)
+					return e.finishAtDeadline(requestID)
 				}
 				continue
 			case reclaim.claim == peerSendClaimAlreadyAccepted:
-				waiter.finish()
 				return subagentAnswer{accepted: true, result: acceleratedSendResult(&plan.send, requestID, nil)}, nil
 			case reclaim.claim == peerSendClaimDaemonClaimed:
 				releaseMutation()
-				return e.waitForDaemonResult(ctx, requestID, toolName, deadline, waiter)
+				return e.waitForDaemonResult(ctx, requestID, toolName, deadline)
 			case reclaim.withdrawn:
-				waiter.finish()
 				seconds := uint64(0)
 				if e.presence != nil {
 					seconds = e.presence.queueUnavailableSeconds()
@@ -3454,11 +3368,11 @@ func (e *SubagentEndpoint) runPeerSend(ctx context.Context, requestID string, pl
 				"request_id", requestID, "error", err.Error())
 			guard.release()
 			releaseMutation()
-			return e.waitForDaemonResult(ctx, requestID, toolName, deadline, waiter)
+			return e.waitForDaemonResult(ctx, requestID, toolName, deadline)
 		}
 		switch outcome := outcome.(type) {
 		case peerSubmitAccepted:
-			return e.finishAcceptedPeerSend(attempt.requestID, attempt.send, attempt.afterEventKeys, outcome.mailboxDelivery, waiter)
+			return e.finishAcceptedPeerSend(attempt.requestID, attempt.send, attempt.afterEventKeys, outcome.mailboxDelivery)
 		case peerSubmitExplicitFallback:
 			if outcome.targetRefused {
 				// A refusal cannot disprove an earlier unconfirmed send.
@@ -3472,7 +3386,7 @@ func (e *SubagentEndpoint) runPeerSend(ctx context.Context, requestID string, pl
 			// fallback.
 			guard.release()
 			releaseMutation()
-			return e.waitForDaemonResult(ctx, requestID, toolName, deadline, waiter)
+			return e.waitForDaemonResult(ctx, requestID, toolName, deadline)
 		default:
 			// The durable route and uncertainty were persisted before the
 			// write, so release the guard now: the daemon must be free to
@@ -3480,15 +3394,15 @@ func (e *SubagentEndpoint) runPeerSend(ctx context.Context, requestID string, pl
 			// while this call passively waits.
 			guard.release()
 			releaseMutation()
-			return e.waitAfterLostPeerAck(ctx, &attempt, toolName, deadline, waiter)
+			return e.waitAfterLostPeerAck(ctx, &attempt, toolName, deadline)
 		}
 	}
 }
 
 // finishAtDeadline answers a wait that reached its deadline from whatever
 // result has landed.
-func (e *SubagentEndpoint) finishAtDeadline(waiter *liveWaiter) (subagentAnswer, error) {
-	result, err := waiter.finishAndTakeResult(e)
+func (e *SubagentEndpoint) finishAtDeadline(requestID string) (subagentAnswer, error) {
+	result, err := e.takeResultAtDeadline(requestID)
 	if err != nil {
 		return subagentAnswer{}, err
 	}
@@ -3503,7 +3417,7 @@ func (e *SubagentEndpoint) finishAtDeadline(waiter *liveWaiter) (subagentAnswer,
 // daemon completion wins; otherwise the caller is answered here and
 // answeredWithoutAck transfers the receipt when the daemon's catch-up
 // eventually completes the queued request.
-func (e *SubagentEndpoint) finishAcceptedPeerSend(requestID string, send *preparedPeerSend, afterEventKeys []string, mailboxDelivery *core.MailboxDeliveryMode, waiter *liveWaiter) (subagentAnswer, error) {
+func (e *SubagentEndpoint) finishAcceptedPeerSend(requestID string, send *preparedPeerSend, afterEventKeys []string, mailboxDelivery *core.MailboxDeliveryMode) (subagentAnswer, error) {
 	e.state.mu.Lock()
 	defer e.state.mu.Unlock()
 	state := &e.state.state
@@ -3527,7 +3441,6 @@ func (e *SubagentEndpoint) finishAcceptedPeerSend(requestID string, send *prepar
 		if result == nil {
 			return subagentAnswer{}, errors.New("a completed request has a durable reply")
 		}
-		liveWaiterRemoveFrom(&waiter.active, requestID, state)
 		return subagentAnswer{accepted: true, result: result, acknowledgmentRequired: true}, nil
 	}
 	if _, answered := next.answeredWithoutAck[requestID]; !answered {
@@ -3551,67 +3464,44 @@ func (e *SubagentEndpoint) finishAcceptedPeerSend(requestID string, send *prepar
 		}
 		*state = next
 	}
-	liveWaiterRemoveFrom(&waiter.active, requestID, state)
 	return subagentAnswer{accepted: true, result: acceleratedSendResult(send, requestID, mailboxDelivery)}, nil
 }
 
-// finishUnknownOutcome answers an accelerated send whose target outcome
-// cannot be confirmed.
-//
-// The request stays queued for the returning daemon and is recorded as
-// answered without an acknowledgement, so its later completion retires the
-// caller's receipt instead of leaking it into the admission bound.
-//
-// A nil answer means the daemon reconnected while the resubmit was in
-// flight. The presence check runs under the queue lock, which serializes it
-// with the daemon's poll: a poll that has just reconnected owns the
-// request, so the caller must keep waiting instead of reporting a stale
-// outage.
-func (e *SubagentEndpoint) finishUnknownOutcome(requestID, toolName string, presence *DaemonPresence, waiter *liveWaiter) (*subagentAnswer, error) {
-	e.state.mu.Lock()
-	defer e.state.mu.Unlock()
-	state := &e.state.state
-	result, err := e.readResult(state, requestID)
+// answerPeerSendUnavailable answers a send that has no more peer attempts to
+// make. It reports false when the daemon reconnected meanwhile: the daemon
+// now owns the request, so the caller must keep waiting instead of reporting
+// a stale outage.
+func (e *SubagentEndpoint) answerPeerSendUnavailable(requestID, toolName string, presence *DaemonPresence) (subagentAnswer, bool, error) {
+	reply, err := e.answerUnavailable(requestID, toolName, presence, true)
 	if err != nil {
-		return nil, err
+		return subagentAnswer{}, false, err
 	}
-	if result != nil {
-		liveWaiterRemoveFrom(&waiter.active, requestID, state)
-		return &subagentAnswer{accepted: true, result: result, acknowledgmentRequired: true}, nil
+	switch reply := reply.(type) {
+	case unavailableReplyAnswered:
+		return reply.answer, true, nil
+	case unavailableReplyPeerAccepted:
+		return e.unavailablePeerAcceptedReply(requestID, toolName, presence), true, nil
+	case unavailableReplyStillConnected, unavailableReplyPeerSendInFlight:
+		return subagentAnswer{}, false, nil
 	}
-	if !presence.isQueueUnavailableNow() {
-		return nil, nil
-	}
-	seconds := presence.queueUnavailableSeconds()
-	if _, answered := state.answeredWithoutAck[requestID]; !answered {
-		next := state.clone()
-		next.answeredWithoutAck[requestID] = struct{}{}
-		if err := e.persist(&next); err != nil {
-			return nil, err
-		}
-		*state = next
-	}
-	liveWaiterRemoveFrom(&waiter.active, requestID, state)
-	presence.armUnknownOutcomeTool(toolName)
-	return &subagentAnswer{accepted: true, result: daemonUnavailableOutcomeUnknownResult(requestID, toolName, seconds)}, nil
+	panic(fmt.Sprintf("unhandled unavailable reply %T", reply))
 }
 
 // waitAfterLostPeerAck waits for the daemon after a lost target ACK.
 //
-// A lost ACK is not a refusal: the target may have accepted the event.
-// Before any withdrawal, the exact same command_id is resubmitted once, so
-// the target's Layer-1 dedup decides. Only an explicit target refusal
-// permits withdrawal; an unreachable target keeps the request and reports
-// an unknown outcome.
-func (e *SubagentEndpoint) waitAfterLostPeerAck(ctx context.Context, attempt *peerSendAttempt, toolName string, deadline time.Time, waiter *liveWaiter) (subagentAnswer, error) {
+// A lost ACK is not a refusal: the target may have accepted the event, so
+// the request is never withdrawn. In an outage the exact same command_id is
+// resubmitted, so the target's Layer-1 dedup can confirm the acceptance;
+// without that confirmation the outcome is reported as unknown.
+func (e *SubagentEndpoint) waitAfterLostPeerAck(ctx context.Context, attempt *peerSendAttempt, toolName string, deadline time.Time) (subagentAnswer, error) {
 	requestID := attempt.requestID
 	presence := e.presence
 	if presence == nil {
-		return e.waitForDaemonResult(ctx, requestID, toolName, deadline, waiter)
+		return e.waitForDaemonResult(ctx, requestID, toolName, deadline)
 	}
 	for {
 		unavailable, stopWaiting := presence.whenUnavailable(ctx, presenceQueue)
-		result, interrupted, err := e.awaitResultOrInterrupt(ctx, requestID, deadline, waiter, unavailable)
+		result, interrupted, err := e.awaitResultOrInterrupt(ctx, requestID, deadline, unavailable)
 		stopWaiting()
 		if err != nil {
 			return subagentAnswer{}, err
@@ -3623,10 +3513,9 @@ func (e *SubagentEndpoint) waitAfterLostPeerAck(ctx context.Context, attempt *pe
 		// admission of its own, which the passive wait did not hold.
 		quiesceGuard, err := e.beginUnavailableMutation()
 		if err != nil {
-			waiter.finish()
 			return subagentAnswer{}, err
 		}
-		answer, done, err := e.recoverLostPeerAck(ctx, attempt, toolName, deadline, waiter, quiesceGuard)
+		answer, done, err := e.recoverLostPeerAck(ctx, attempt, toolName, deadline, quiesceGuard)
 		if err != nil {
 			return subagentAnswer{}, err
 		}
@@ -3640,35 +3529,24 @@ func (e *SubagentEndpoint) waitAfterLostPeerAck(ctx context.Context, attempt *pe
 // went unavailable; done is false when the wait goes on. It owns
 // quiesceGuard: the admission ends with the round, or before the call waits
 // for another caller's peer send.
-func (e *SubagentEndpoint) recoverLostPeerAck(ctx context.Context, attempt *peerSendAttempt, toolName string, deadline time.Time, waiter *liveWaiter, quiesceGuard *requestMutationGuard) (answer subagentAnswer, done bool, err error) {
+func (e *SubagentEndpoint) recoverLostPeerAck(ctx context.Context, attempt *peerSendAttempt, toolName string, deadline time.Time, quiesceGuard *requestMutationGuard) (answer subagentAnswer, done bool, err error) {
 	releaseQuiesce := sync.OnceFunc(func() { releaseRequestMutation(quiesceGuard) })
 	defer releaseQuiesce()
 	requestID := attempt.requestID
 	presence := e.presence
-	action, decided, err := e.lostAckDecision(requestID, presence, waiter)
+	action, completed, err := e.lostAckDecision(requestID, presence)
 	if err != nil {
 		return subagentAnswer{}, false, err
 	}
 	switch action {
-	case lostAckAnswered:
-		return *decided, true, nil
+	case lostAckCompleted:
+		return subagentAnswer{accepted: true, result: completed, acknowledgmentRequired: true}, true, nil
 	case lostAckContinue:
 		return subagentAnswer{}, false, nil
-	case lostAckAccepted:
-		waiter.finish()
-		return e.unavailablePeerAcceptedReply(requestID, toolName, presence), true, nil
 	case lostAckWithdrawn:
-		waiter.finish()
 		return subagentAnswer{result: daemonUnavailableResult(requestID, toolName, presence.queueUnavailableSeconds())}, true, nil
-	case lostAckUnknown:
-		unknown, err := e.finishUnknownOutcome(requestID, toolName, presence, waiter)
-		if err != nil {
-			return subagentAnswer{}, false, err
-		}
-		if unknown != nil {
-			return *unknown, true, nil
-		}
-		return subagentAnswer{}, false, nil
+	case lostAckSettled:
+		return e.answerPeerSendUnavailable(requestID, toolName, presence)
 	case lostAckWaitRelease:
 		releaseQuiesce()
 		released, err := e.waitForPeerSendRelease(ctx, requestID, deadline)
@@ -3676,7 +3554,7 @@ func (e *SubagentEndpoint) recoverLostPeerAck(ctx context.Context, attempt *peer
 			return subagentAnswer{}, false, err
 		}
 		if !released {
-			answer, err := e.finishAtDeadline(waiter)
+			answer, err := e.finishAtDeadline(requestID)
 			return answer, true, err
 		}
 		return subagentAnswer{}, false, nil
@@ -3691,10 +3569,8 @@ func (e *SubagentEndpoint) recoverLostPeerAck(ctx context.Context, attempt *peer
 	}
 	switch {
 	case reclaim.completed != nil:
-		waiter.finish()
 		return subagentAnswer{accepted: true, result: reclaim.completed, acknowledgmentRequired: true}, true, nil
 	case reclaim.withdrawn:
-		waiter.finish()
 		return subagentAnswer{result: daemonUnavailableResult(requestID, toolName, presence.queueUnavailableSeconds())}, true, nil
 	case reclaim.claim == peerSendClaimBusy:
 		releaseQuiesce()
@@ -3703,97 +3579,38 @@ func (e *SubagentEndpoint) recoverLostPeerAck(ctx context.Context, attempt *peer
 			return subagentAnswer{}, false, err
 		}
 		if !released {
-			answer, err := e.finishAtDeadline(waiter)
+			answer, err := e.finishAtDeadline(requestID)
 			return answer, true, err
 		}
 		return subagentAnswer{}, false, nil
 	case reclaim.claim == peerSendClaimDaemonClaimed:
-		unknown, err := e.finishUnknownOutcome(requestID, toolName, presence, waiter)
-		if err != nil {
-			return subagentAnswer{}, false, err
-		}
-		if unknown != nil {
-			return *unknown, true, nil
-		}
-		return subagentAnswer{}, false, nil
+		return e.answerPeerSendUnavailable(requestID, toolName, presence)
 	case reclaim.claim == peerSendClaimAlreadyAccepted:
-		waiter.finish()
 		return e.unavailablePeerAcceptedReply(requestID, toolName, presence), true, nil
 	}
-	resubmitted, resubmitDone, err := e.resubmitAfterLostAck(ctx, attempt, reclaim, toolName, deadline, waiter, releaseQuiesce)
-	if err != nil {
-		return subagentAnswer{}, false, err
-	}
-	return resubmitted, resubmitDone, nil
+	return e.resubmitAfterLostAck(ctx, attempt, reclaim, toolName)
 }
 
 // resubmitAfterLostAck makes the one idempotent resubmit while holding the
 // reclaimed peer-send guard, releasing it on every return. It reports false
 // when the caller should keep waiting.
-func (e *SubagentEndpoint) resubmitAfterLostAck(ctx context.Context, attempt *peerSendAttempt, reclaim peerSendReclaim, toolName string, deadline time.Time, waiter *liveWaiter, releaseQuiesce func()) (subagentAnswer, bool, error) {
-	guard := reclaim.guard
-	defer guard.release()
+func (e *SubagentEndpoint) resubmitAfterLostAck(ctx context.Context, attempt *peerSendAttempt, reclaim peerSendReclaim, toolName string) (subagentAnswer, bool, error) {
+	defer reclaim.guard.release()
 	requestID := attempt.requestID
-	presence := e.presence
-	resubmit := peerSendAttempt{requestID: requestID, send: attempt.send, afterEventKeys: reclaim.afterEventKeys}
-	outcome, err := submitPeerMailboxWithCommit(ctx, &resubmit.send.target, &resubmit.send.event, resubmit.afterEventKeys,
-		func() error { return e.commitPeerMailboxRoute(requestID, resubmit.send.eventKey) })
+	outcome, err := submitPeerMailboxWithCommit(ctx, &attempt.send.target, &attempt.send.event, reclaim.afterEventKeys,
+		func() error { return e.commitPeerMailboxRoute(requestID, attempt.send.eventKey) })
 	if err == nil {
-		switch outcome := outcome.(type) {
-		case peerSubmitAccepted:
-			answer, err := e.finishAcceptedPeerSend(resubmit.requestID, resubmit.send, resubmit.afterEventKeys, outcome.mailboxDelivery, waiter)
+		if accepted, ok := outcome.(peerSubmitAccepted); ok {
+			answer, err := e.finishAcceptedPeerSend(requestID, attempt.send, reclaim.afterEventKeys, accepted.mailboxDelivery)
 			return answer, true, err
-		case peerSubmitExplicitFallback:
-			if outcome.targetRefused {
-				// The explicit refusal proves the target never accepted the
-				// event. Decide atomically while still holding the resubmit
-				// guard, then release it.
-				reply, err := e.answerUnavailableAfterTargetRefusal(requestID, toolName, presence)
-				guard.release()
-				if err != nil {
-					return subagentAnswer{}, true, err
-				}
-				switch reply := reply.(type) {
-				case unavailableReplyStillConnected:
-					releaseQuiesce()
-					answer, err := e.waitForDaemonResult(ctx, requestID, toolName, deadline, waiter)
-					return answer, true, err
-				case unavailableReplyPeerSendInFlight:
-					releaseQuiesce()
-					// The decision runs while this call holds the guard, so
-					// it cannot report our own claim.
-					answer, err := e.waitForDaemonResult(ctx, requestID, toolName, deadline, waiter)
-					return answer, true, err
-				case unavailableReplyCompleted:
-					waiter.finish()
-					return subagentAnswer{accepted: true, result: reply.result, acknowledgmentRequired: true}, true, nil
-				case unavailableReplyPeerAccepted:
-					waiter.finish()
-					return e.unavailablePeerAcceptedReply(requestID, toolName, presence), true, nil
-				case unavailableReplyWithdrawn:
-					waiter.finish()
-					return subagentAnswer{result: daemonUnavailableResult(requestID, toolName, reply.seconds)}, true, nil
-				case unavailableReplyOutcomeUnknown:
-					waiter.finish()
-					return subagentAnswer{accepted: true, result: daemonUnavailableOutcomeUnknownResult(requestID, toolName, reply.seconds)}, true, nil
-				}
-				panic("unreachable unavailable reply")
-			}
-		case peerSubmitLostAck:
 		}
 	}
 	// The target may still hold the first attempt, or may have restarted
-	// after accepting it. Nothing here proves the send did not happen, so it
-	// must never be withdrawn.
-	answer, err := e.finishUnknownOutcome(requestID, toolName, presence, waiter)
-	guard.release()
-	if err != nil {
-		return subagentAnswer{}, true, err
-	}
-	if answer != nil {
-		return *answer, true, nil
-	}
-	return subagentAnswer{}, false, nil
+	// after accepting it. Not even an explicit refusal of the resubmit proves
+	// the send did not happen, and the queue still records it as unconfirmed,
+	// so the decision never withdraws it. Decide while still holding the
+	// slot, so no other call submits meanwhile.
+	return e.answerPeerSendUnavailable(requestID, toolName, e.presence)
 }
 
 // lostAckAction is what the lost-ACK wait does once the queue link went
@@ -3801,10 +3618,11 @@ func (e *SubagentEndpoint) resubmitAfterLostAck(ctx context.Context, attempt *pe
 type lostAckAction int
 
 const (
-	lostAckAnswered lostAckAction = iota
+	lostAckCompleted lostAckAction = iota
 	lostAckContinue
-	lostAckAccepted
-	lostAckUnknown
+	// lostAckSettled: the request's peer acceptance, daemon claim or earlier
+	// answer already decides the reply; no resubmit can change it.
+	lostAckSettled
 	lostAckWithdrawn
 	lostAckWaitRelease
 	lostAckResubmit
@@ -3812,10 +3630,9 @@ const (
 
 // lostAckDecision decides, under one queue-lock hold, what the lost-ACK
 // wait does once the queue link went unavailable: answer a completion, keep
-// waiting, answer a confirmed acceptance, answer an unknown outcome for a
-// claimed or already-answered request, wait for another call's peer send,
-// or resubmit.
-func (e *SubagentEndpoint) lostAckDecision(requestID string, presence *DaemonPresence, waiter *liveWaiter) (lostAckAction, *subagentAnswer, error) {
+// waiting, answer an already settled request, wait for another call's peer
+// send, or resubmit.
+func (e *SubagentEndpoint) lostAckDecision(requestID string, presence *DaemonPresence) (lostAckAction, *core.SubagentToolResult, error) {
 	e.state.mu.Lock()
 	defer e.state.mu.Unlock()
 	state := &e.state.state
@@ -3824,8 +3641,7 @@ func (e *SubagentEndpoint) lostAckDecision(requestID string, presence *DaemonPre
 		return 0, nil, err
 	}
 	if result != nil {
-		liveWaiterRemoveFrom(&waiter.active, requestID, state)
-		return lostAckAnswered, &subagentAnswer{accepted: true, result: result, acknowledgmentRequired: true}, nil
+		return lostAckCompleted, result, nil
 	}
 	if _, queued := state.requests[requestID]; !queued {
 		return lostAckWithdrawn, nil, nil
@@ -3833,13 +3649,11 @@ func (e *SubagentEndpoint) lostAckDecision(requestID string, presence *DaemonPre
 	if !presence.isQueueUnavailableNow() {
 		return lostAckContinue, nil, nil
 	}
-	if _, accepted := state.peerAcceptedRequests[requestID]; accepted {
-		return lostAckAccepted, nil, nil
-	}
+	_, accepted := state.peerAcceptedRequests[requestID]
 	_, claimed := state.claimedRequests[requestID]
 	_, answered := state.answeredWithoutAck[requestID]
-	if claimed || answered {
-		return lostAckUnknown, nil, nil
+	if accepted || claimed || answered {
+		return lostAckSettled, nil, nil
 	}
 	if _, inFlight := state.peerSendInFlight[requestID]; inFlight {
 		return lostAckWaitRelease, nil, nil
@@ -3890,13 +3704,13 @@ func (e *SubagentEndpoint) waitForPeerSendRelease(ctx context.Context, requestID
 	}
 }
 
-// waitForDaemonResult waits for a daemon completion, withdrawing only when
-// the presence state machine says collection stopped and no daemon could
-// have claimed it.
-func (e *SubagentEndpoint) waitForDaemonResult(ctx context.Context, requestID, toolName string, deadline time.Time, waiter *liveWaiter) (subagentAnswer, error) {
+// waitForDaemonResult waits for a daemon completion, or for
+// answerUnavailable to settle the request once the presence state machine
+// says collection stopped.
+func (e *SubagentEndpoint) waitForDaemonResult(ctx context.Context, requestID, toolName string, deadline time.Time) (subagentAnswer, error) {
 	presence := e.presence
 	if presence == nil {
-		result, err := e.awaitResultRegistered(ctx, requestID, deadline, waiter)
+		result, _, err := e.awaitResultOrInterrupt(ctx, requestID, deadline, nil)
 		if err != nil {
 			return subagentAnswer{}, err
 		}
@@ -3904,7 +3718,7 @@ func (e *SubagentEndpoint) waitForDaemonResult(ctx context.Context, requestID, t
 	}
 	for {
 		unavailable, stopWaiting := presence.whenUnavailable(ctx, presenceQueue)
-		result, interrupted, err := e.awaitResultOrInterrupt(ctx, requestID, deadline, waiter, unavailable)
+		result, interrupted, err := e.awaitResultOrInterrupt(ctx, requestID, deadline, unavailable)
 		stopWaiting()
 		if err != nil {
 			return subagentAnswer{}, err
@@ -3914,10 +3728,9 @@ func (e *SubagentEndpoint) waitForDaemonResult(ctx context.Context, requestID, t
 		}
 		quiesceGuard, err := e.beginUnavailableMutation()
 		if err != nil {
-			waiter.finish()
 			return subagentAnswer{}, err
 		}
-		answer, done, err := e.answerDaemonUnavailable(ctx, requestID, toolName, deadline, waiter, presence, quiesceGuard)
+		answer, done, err := e.answerDaemonUnavailable(ctx, requestID, toolName, deadline, presence, quiesceGuard)
 		if err != nil {
 			return subagentAnswer{}, err
 		}
@@ -3931,10 +3744,10 @@ func (e *SubagentEndpoint) waitForDaemonResult(ctx context.Context, requestID, t
 // link went unavailable; done is false when the wait goes on. It owns
 // quiesceGuard: the admission ends with the round, or before the call waits
 // for another caller's peer send.
-func (e *SubagentEndpoint) answerDaemonUnavailable(ctx context.Context, requestID, toolName string, deadline time.Time, waiter *liveWaiter, presence *DaemonPresence, quiesceGuard *requestMutationGuard) (subagentAnswer, bool, error) {
+func (e *SubagentEndpoint) answerDaemonUnavailable(ctx context.Context, requestID, toolName string, deadline time.Time, presence *DaemonPresence, quiesceGuard *requestMutationGuard) (subagentAnswer, bool, error) {
 	releaseQuiesce := sync.OnceFunc(func() { releaseRequestMutation(quiesceGuard) })
 	defer releaseQuiesce()
-	reply, err := e.answerUnavailable(requestID, toolName, presence)
+	reply, err := e.answerUnavailable(requestID, toolName, presence, false)
 	if err != nil {
 		return subagentAnswer{}, false, err
 	}
@@ -3950,81 +3763,78 @@ func (e *SubagentEndpoint) answerDaemonUnavailable(ctx context.Context, requestI
 			return subagentAnswer{}, false, err
 		}
 		if !released {
-			answer, err := e.finishAtDeadline(waiter)
+			answer, err := e.finishAtDeadline(requestID)
 			return answer, true, err
 		}
 		return subagentAnswer{}, false, nil
 	case unavailableReplyPeerAccepted:
-		waiter.finish()
 		return e.unavailablePeerAcceptedReply(requestID, toolName, presence), true, nil
-	case unavailableReplyCompleted:
-		waiter.finish()
-		return subagentAnswer{accepted: true, result: reply.result, acknowledgmentRequired: true}, true, nil
-	case unavailableReplyWithdrawn:
-		waiter.finish()
-		return subagentAnswer{result: daemonUnavailableResult(requestID, toolName, reply.seconds)}, true, nil
-	case unavailableReplyOutcomeUnknown:
-		waiter.finish()
-		return subagentAnswer{accepted: true, result: daemonUnavailableOutcomeUnknownResult(requestID, toolName, reply.seconds)}, true, nil
+	case unavailableReplyAnswered:
+		return reply.answer, true, nil
 	}
-	return subagentAnswer{}, false, nil
+	panic(fmt.Sprintf("unhandled unavailable reply %T", reply))
 }
 
-// Complete records the daemon's result for a request; it reports whether a
-// live waiter in this worker receives it.
+// Complete records the daemon's result for a request it claimed. It reports
+// whether a caller is still waiting for the reply.
+//
+// The queue decides whether anyone is owed the result: one for a request that
+// is no longer outstanding was withdrawn, and its caller already told to
+// retry, so it is dropped. Storing it would hold an admission slot no caller
+// would ever release.
 func (e *SubagentEndpoint) Complete(result core.SubagentToolResult) (bool, error) {
-	return e.completeWith(result, false)
+	e.state.mu.Lock()
+	defer e.state.mu.Unlock()
+	state := &e.state.state
+	if _, ok := state.completions[result.RequestID]; ok {
+		return true, nil
+	}
+	if _, queued := state.requests[result.RequestID]; !queued {
+		slog.Debug("dropping a result for a withdrawn sub-agent request", "request_id", result.RequestID)
+		return false, nil
+	}
+	_, answered := state.answeredWithoutAck[result.RequestID]
+	if err := e.storeResult(state, result); err != nil {
+		return false, err
+	}
+	e.completed.SendReplace(struct{}{})
+	return !answered, nil
 }
 
 // completeLocal completes a request this worker answered without ever
-// queueing it for the daemon (today, a locally settled handback).
-//
-// Such a reply needs no daemon acknowledgement: the daemon never saw the
-// request and must not be asked to retire a receipt for it, or a long outage
-// of local handbacks fills the 512-slot admission bound.
-func (e *SubagentEndpoint) completeLocal(result core.SubagentToolResult) (bool, error) {
-	return e.completeWith(result, true)
-}
-
-func (e *SubagentEndpoint) completeWith(result core.SubagentToolResult, daemonAcknowledged bool) (bool, error) {
-	requestID := result.RequestID
+// queueing it for the daemon: a handback it settled or bounced itself.
+func (e *SubagentEndpoint) completeLocal(result core.SubagentToolResult) error {
 	e.state.mu.Lock()
-	if _, ok := e.state.state.completions[requestID]; ok {
-		e.state.mu.Unlock()
-		return true, nil
+	defer e.state.mu.Unlock()
+	state := &e.state.state
+	if _, ok := state.completions[result.RequestID]; ok {
+		return nil
 	}
-	delivered := e.state.state.liveWaiters[requestID] > 0
-	if err := e.storeResultWith(&e.state.state, result, daemonAcknowledged); err != nil {
-		e.state.mu.Unlock()
-		return false, err
+	if err := e.storeResult(state, result); err != nil {
+		return err
 	}
-	e.state.mu.Unlock()
 	e.completed.SendReplace(struct{}{})
-	return delivered, nil
+	return nil
 }
 
-func (e *SubagentEndpoint) storeResultWith(state *queueState, result core.SubagentToolResult, daemonAcknowledged bool) error {
+func (e *SubagentEndpoint) storeResult(state *queueState, result core.SubagentToolResult) error {
 	requestID := result.RequestID
 	next := state.clone()
-	// A local reply was never admitted, so the daemon never saw it and never
-	// needs to acknowledge it. If it were queued, keep the ordinary receipt
-	// path.
 	_, queued := next.requests[requestID]
-	neverQueued := !queued
-	delete(next.requests, requestID)
-	delete(next.claimedRequests, requestID)
-	delete(next.pendingLocalReviewRequests, requestID)
-	delete(next.peerAcceptedRequests, requestID)
-	delete(next.peerMailboxRoutedRequests, requestID)
-	delete(next.peerMailboxEventKeys, requestID)
-	delete(next.peerDeliveryUnconfirmed, requestID)
+	_, answered := next.answeredWithoutAck[requestID]
+	next.dropRequest(requestID)
+	if !queued {
+		// The daemon never saw a request this worker answered itself, and must
+		// not be asked to retire a receipt for it, or a long outage of local
+		// handbacks fills the 512-slot admission bound.
+		next.daemonAcknowledged[requestID] = struct{}{}
+	}
 	// A caller answered without an acknowledgement (an accelerated send or
 	// an outcome-unknown refusal) never returns to acknowledge the reply.
 	// Transfer that receipt now so the reply retires normally once the
 	// daemon acknowledges its page, instead of leaking into the 512-slot
 	// admission bound.
-	if _, answered := next.answeredWithoutAck[requestID]; answered {
-		delete(next.answeredWithoutAck, requestID)
+	if answered {
 		next.callerAcknowledged[requestID] = struct{}{}
 	}
 	unconfirmed := false
@@ -4038,10 +3848,6 @@ func (e *SubagentEndpoint) storeResultWith(state *queueState, result core.Subage
 		return err
 	}
 	next.completions[requestID] = core.SubagentCompletionFrom(&result)
-	if daemonAcknowledged && neverQueued {
-		// No page will ever carry this completion to the daemon.
-		next.daemonAcknowledged[requestID] = struct{}{}
-	}
 	if err := e.retireReceipts(&next); err != nil {
 		return err
 	}
@@ -4104,17 +3910,8 @@ func (e *SubagentEndpoint) generations() *async.WatchCell[uint64] {
 	return e.generationWatch
 }
 
-// liveWaiter is one waiter registered in queueState.liveWaiters. Rust's Drop
-// is finish; callers defer it.
-type liveWaiter struct {
-	cell      *queueStateCell
-	requestID string
-	active    bool
-}
-
-// finishAndTakeResult ends the waiter and inspects its result under the same
-// lock used by Complete, so timeout and completion have one serialized
-// winner.
+// takeResultAtDeadline inspects a result under the same lock used by
+// Complete, so timeout and completion have one serialized winner.
 //
 // Without a result the caller is answered that the request is still
 // pending, and its call ends: every call has a fresh request ID, so no
@@ -4123,46 +3920,14 @@ type liveWaiter struct {
 // completion transfer the receipt, so the reply retires once the daemon
 // acknowledges it instead of holding a slot of the admission bound forever
 // (#1866).
-func (w *liveWaiter) finishAndTakeResult(endpoint *SubagentEndpoint) (*core.SubagentToolResult, error) {
-	w.cell.mu.Lock()
-	defer w.cell.mu.Unlock()
-	state := &w.cell.state
-	liveWaiterRemoveFrom(&w.active, w.requestID, state)
-	result, err := endpoint.readResult(state, w.requestID)
+func (e *SubagentEndpoint) takeResultAtDeadline(requestID string) (*core.SubagentToolResult, error) {
+	e.state.mu.Lock()
+	defer e.state.mu.Unlock()
+	result, err := e.readResult(&e.state.state, requestID)
 	if err != nil || result != nil {
 		return result, err
 	}
-	_, queued := state.requests[w.requestID]
-	_, answered := state.answeredWithoutAck[w.requestID]
-	if queued && !answered {
-		next := state.clone()
-		next.answeredWithoutAck[w.requestID] = struct{}{}
-		if err := endpoint.persist(&next); err != nil {
-			return nil, err
-		}
-		*state = next
-	}
-	return nil, nil
-}
-
-func (w *liveWaiter) finish() {
-	w.cell.mu.Lock()
-	defer w.cell.mu.Unlock()
-	liveWaiterRemoveFrom(&w.active, w.requestID, &w.cell.state)
-}
-
-func liveWaiterRemoveFrom(active *bool, requestID string, state *queueState) {
-	if !*active {
-		return
-	}
-	if waiters, ok := state.liveWaiters[requestID]; ok {
-		if waiters <= 1 {
-			delete(state.liveWaiters, requestID)
-		} else {
-			state.liveWaiters[requestID] = waiters - 1
-		}
-	}
-	*active = false
+	return nil, e.recordAnsweredWithoutAck(requestID)
 }
 
 // socketReply is the worker's answer on the sub-agent socket (serde
@@ -4385,13 +4150,6 @@ func subagentsExecuteRequest(ctx context.Context, request core.SubagentToolReque
 		}
 	}
 	started := time.Now()
-	// Register before durable enqueue: the daemon can collect and complete a
-	// request as soon as the queue write becomes visible.
-	var waiter *liveWaiter
-	if queuedInput == nil {
-		waiter = endpoint.registerWaiter(requestID)
-		defer waiter.finish()
-	}
 	// The gate makes an in-flight check the only decision for the child's
 	// assignment, so concurrent handbacks wait until that check completes.
 	var releaseGate func()
@@ -4418,7 +4176,7 @@ func subagentsExecuteRequest(ctx context.Context, request core.SubagentToolReque
 			return socketReply{}, err
 		}
 		if outcome.handled != nil {
-			if _, err := endpoint.completeLocal(*outcome.handled); err != nil {
+			if err := endpoint.completeLocal(*outcome.handled); err != nil {
 				return socketReply{}, err
 			}
 			unlockGate()
@@ -4437,7 +4195,7 @@ func subagentsExecuteRequest(ctx context.Context, request core.SubagentToolReque
 			return socketReply{}, err
 		}
 		if bounced != nil {
-			if _, err := endpoint.Complete(*bounced); err != nil {
+			if err := endpoint.completeLocal(*bounced); err != nil {
 				return socketReply{}, err
 			}
 		}
@@ -4481,20 +4239,19 @@ func subagentsExecuteRequest(ctx context.Context, request core.SubagentToolReque
 	case peerPlan != nil && peerPlan.alreadyAccepted:
 		// A target already accepted this request; answer this retry from
 		// that fact without sending the event a second time.
-		waiter.finish()
 		answer = subagentAnswer{accepted: true, result: acceleratedSendResult(&peerPlan.send, requestID, nil)}
 	case peerPlan != nil:
 		// The peer send owns the admission from here.
 		peerGuard := mutationGuard
 		mutationGuard = nil
-		answer, err = endpoint.runPeerSend(ctx, requestID, peerPlan, peerGuard, toolName, started.Add(deadlineBudget), waiter)
+		answer, err = endpoint.runPeerSend(ctx, requestID, peerPlan, peerGuard, toolName, started.Add(deadlineBudget))
 		if err != nil {
 			return socketReply{}, err
 		}
 	default:
 		releaseRequestMutation(mutationGuard)
 		mutationGuard = nil
-		answer, err = endpoint.waitForDaemonResult(ctx, requestID, toolName, started.Add(deadlineBudget), waiter)
+		answer, err = endpoint.waitForDaemonResult(ctx, requestID, toolName, started.Add(deadlineBudget))
 		if err != nil {
 			return socketReply{}, err
 		}
