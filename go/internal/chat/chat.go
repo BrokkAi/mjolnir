@@ -1964,11 +1964,12 @@ func (n Notices) Clear(id NoticeID) bool {
 }
 
 // Expire withdraws the notice id names once it has been showing for display.
-// Returns whether it did.
+// Returns whether it did. A notice that a persistent failure covers is not
+// showing.
 func (n Notices) Expire(id NoticeID, display time.Duration) bool {
 	slot, unlock := n.lock()
 	defer unlock()
-	if !slot.holds(id) || n.Now().Sub(slot.notice.setAt) < display {
+	if !slot.holds(id) || slot.persistentFailure != nil || n.Now().Sub(slot.notice.setAt) < display {
 		return false
 	}
 	slot.write(nil)
@@ -2050,6 +2051,10 @@ func (n Notices) SetPersistentFailure(err *string) {
 		if excess := len(slot.history) - NoticeHistory; excess > 0 {
 			slot.history = slices.Delete(slot.history, 0, excess)
 		}
+	}
+	if slot.persistentFailure != nil && failure == nil && slot.notice != nil {
+		// The covered notice is readable from now on.
+		slot.notice.setAt = n.Now()
 	}
 	slot.persistentFailure = failure
 	slot.generation++

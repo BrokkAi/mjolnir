@@ -656,6 +656,28 @@ func TestAnOperationReachesOnlyItsOwnNotice(t *testing.T) {
 	}
 	requireCurrent(t, notices, "Could not save the layout.")
 
+	// A notice that a persistent failure covers is not showing, so its display
+	// period starts when the failure ends.
+	clock = clock.Add(NoticeMinimumDisplay)
+	hidden := notices.Set(progress)
+	outage := "Could not refresh sessions"
+	notices.SetPersistentFailure(&outage)
+	clock = clock.Add(time.Hour)
+	if notices.Expire(hidden, NoticeMinimumDisplay) {
+		t.Fatal("the notice expired unread")
+	}
+	notices.SetPersistentFailure(nil)
+	if notices.Expire(hidden, NoticeMinimumDisplay) || notices.Dismiss() {
+		t.Fatal("the notice went as soon as it showed")
+	}
+	requireCurrent(t, notices, progress)
+	clock = clock.Add(NoticeMinimumDisplay)
+	// Recovery reported again uncovers nothing, so the period goes on.
+	notices.SetPersistentFailure(nil)
+	if !notices.Expire(hidden, NoticeMinimumDisplay) {
+		t.Fatal("the notice did not expire once it was readable")
+	}
+
 	// A persistent failure covers a notice without taking it from its owner.
 	clock = clock.Add(NoticeMinimumDisplay)
 	covered := notices.Set(progress)
