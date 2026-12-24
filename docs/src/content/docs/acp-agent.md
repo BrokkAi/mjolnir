@@ -158,6 +158,14 @@ process to exit rather than kill it. `SIGTERM`, `SIGINT`, and `SIGHUP` also run
 the policy; `SIGKILL` cannot, and leaves sessions as `keep` would. Under `keep`
 a signal ends the adapter where it stands, as it always has.
 
+To stop waiting for a policy that is stuck, send the same signal again, at least
+one second after the first. The adapter then exits at once with status 1, and
+its error names the sessions that may still be running. A different signal, or
+the same one within that second, does not cut the policy short, because one stop
+can deliver several signals. Ctrl-C in a terminal sends `SIGINT` to your program
+and to the adapter, and your program may then send `SIGTERM`. An adapter
+installed through npm receives that `SIGINT` twice.
+
 `destroy` waits for an interrupted turn to stop before it removes a session. A
 turn that does not stop within a minute is not destroyed, so no work is removed
 while it is still being written.
