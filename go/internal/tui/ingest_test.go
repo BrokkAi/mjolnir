@@ -13,6 +13,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -163,22 +164,76 @@ func TestACompletedRemoteLaunchRestoresTheReadyRowWithoutAnotherRecordChange(t *
 	}
 }
 
-func TestNoticeReplacementDoesNotOverwriteANewerNotice(t *testing.T) {
-	dashboard := NewDashboardState(config(), core.StateState{}, map[string]wiretypes.ProfileQuota{})
-	dashboard.SetNotice("Refreshing profile quotas…")
-	if !dashboard.ReplaceNoticeIf("Refreshing profile quotas…", "Profile quotas refreshed.") {
-		t.Fatal("the matching notice should be replaced")
+// Each operation withdraws the notice it put up when it ends, and nothing else.
+//
+// Hard-won: #2541: an operation that ended removed whatever notice was shown
+func TestTheEndOfAnOperationLeavesOtherNoticesAlone(t *testing.T) {
+	name, email := "Ada", "ada@example.com"
+	identity := client.GitIdentity{Name: &name, Email: &email}
+	const opening = "Opening session…"
+	// A new-session draft on its target page, over an empty bar.
+	newDashboard := func(t *testing.T) *DashboardState {
+		dashboard := wzNewDashboard(standardLocalTargetsConfig(), core.NewStateState())
+		readyOpenNewWizard(dashboard)
+		answerTargetChecks(dashboard, nil)
+		resolveProviderToTargetPage(t, dashboard, core.QuotaProviderAnthropic{}, "claude-1")
+		dashboard.notices.ClearAny()
+		return dashboard
 	}
-	if notice, _ := dashboard.Notice(); notice != "Profile quotas refreshed." {
-		t.Fatalf("notice = %q", notice)
-	}
+	for _, test := range []struct {
+		name  string
+		begin func(t *testing.T, d *DashboardState) (end func())
+		// after is the bar once the operation ended with its notice showing.
+		after string
+	}{
+		{"a conversation opens", func(_ *testing.T, d *DashboardState) func() {
+			d.ReportOpening("session-1", opening)
+			return func() { d.ReportChatAttachmentResult("session-1", nil, true) }
+		}, ""},
+		{"a conversation opens after a failed attempt", func(_ *testing.T, d *DashboardState) func() {
+			d.ReportOpenFailure("session-1", "timed out")
+			return func() { d.ReportChatAttachmentResult("session-1", nil, true) }
+		}, ""},
+		{"an attach is given up", func(_ *testing.T, d *DashboardState) func() {
+			d.ReportOpening("session-1", opening)
+			return func() { d.SyncOpening(func(string) bool { return false }, opening) }
+		}, ""},
+		{"a second conversation is still opening", func(_ *testing.T, d *DashboardState) func() {
+			d.ReportOpening("session-1", opening)
+			d.ReportOpening("session-2", opening)
+			return func() { d.ReportChatAttachmentResult("session-1", nil, true) }
+		}, opening},
+		{"the Git identity is read", func(_ *testing.T, d *DashboardState) func() {
+			d.RequireGitIdentityCheck()
+			d.GateLaunchOnGitIdentity(DashboardActionNone{})
+			d.GateLaunchOnGitIdentity(DashboardActionNone{})
+			return func() { d.ApplyGitIdentityCheck(identity, nil) }
+		}, ""},
+		{"a profile is selected after its wizard closed", func(t *testing.T, d *DashboardState) func() {
+			generation, _ := requestTargetPageCheck(t, d)
+			d.CancelModal()
+			return func() { d.ApplyProviderProfileSelection(generation, "claude-1", nil) }
+		}, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dashboard := newDashboard(t)
+			end := test.begin(t, dashboard)
+			if notice, _ := dashboard.Notice(); notice == "" {
+				t.Fatal("the operation shows no notice")
+			}
+			end()
+			if notice, _ := dashboard.Notice(); notice != test.after {
+				t.Errorf("notice %q after the end, want %q", notice, test.after)
+			}
 
-	dashboard.SetNotice("A later operation failed")
-	if dashboard.ReplaceNoticeIf("Refreshing profile quotas…", "Profile quotas refreshed.") {
-		t.Fatal("a newer notice must not be replaced")
-	}
-	if notice, _ := dashboard.Notice(); notice != "A later operation failed" {
-		t.Fatalf("notice = %q", notice)
+			dashboard = newDashboard(t)
+			end = test.begin(t, dashboard)
+			dashboard.SetNotice("Copied.")
+			end()
+			if notice, _ := dashboard.Notice(); notice != "Copied." {
+				t.Errorf("the end changed another operation's notice to %q", notice)
+			}
+		})
 	}
 }
 
@@ -241,7 +296,7 @@ func TestASharedNoticeIsVisibleThroughEveryCloneOfTheHandle(t *testing.T) {
 		t.Fatalf("shared notice = %q, %v", notice, ok)
 	}
 
-	shared.Clear()
+	shared.ClearAny()
 	if notice, ok := dashboard.Notice(); ok {
 		t.Fatalf("notice = %q, want none", notice)
 	}

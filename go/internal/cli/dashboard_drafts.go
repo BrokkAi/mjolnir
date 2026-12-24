@@ -431,7 +431,7 @@ func (c *dashboardContext) openChatSessionInto(pane tui.PaneId, sessionID string
 	}
 	c.startChatAttach(sessionID)
 	if attachment, ok := c.attachments[sessionID]; ok && attachment.pending() {
-		c.dashboard.SetNotice(c.openingNotice(!c.dashboard.ViewingPriority()))
+		c.dashboard.ReportOpening(sessionID, c.openingNotice(!c.dashboard.ViewingPriority()))
 	}
 }
 
@@ -452,11 +452,14 @@ func (c *dashboardContext) openingNotice(cancellable bool) string {
 	}
 }
 
-// syncOpeningNotice keeps a shown opening notice's Escape offer in step
-// with the main view, which Priority can take over while the attach waits.
+// syncOpeningNotice keeps a shown opening notice in step with the attach it
+// reports and with the main view, which Priority can take over while the
+// attach waits.
 func (c *dashboardContext) syncOpeningNotice() {
-	cancellable := !c.dashboard.ViewingPriority()
-	c.dashboard.ReplaceNoticeIf(c.openingNotice(!cancellable), c.openingNotice(cancellable))
+	c.dashboard.SyncOpening(func(sessionID string) bool {
+		attachment, ok := c.attachments[sessionID]
+		return ok && attachment.pending()
+	}, c.openingNotice(!c.dashboard.ViewingPriority()))
 }
 
 // startChatAttach is one session-keyed background preparation, shared by
