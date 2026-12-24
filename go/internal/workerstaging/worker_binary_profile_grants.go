@@ -132,7 +132,7 @@ func profileGrantFiles(harness core.HarnessKind, hostOS core.SshHostOs) []profil
 			{[]string{"permission", "rules"}, grokRulePath},
 		})}}
 	case core.HarnessKindDsh:
-		return []profileGrantFile{{core.DshSdkProfilePatchPath, omitDshWritableRoots}}
+		return []profileGrantFile{{harness.StagedUserPath(core.DshSdkPatchFile), omitDshWritableRoots}}
 	case core.HarnessKindMuse, core.HarnessKindMuseNative, core.HarnessKindMcode:
 		// No setting of these is known to grant access to a path.
 	}
