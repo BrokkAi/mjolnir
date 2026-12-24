@@ -37,6 +37,17 @@ func (m FetchMode) paged() bool {
 	return m.Sort != nil || m.Offset != nil || m.Limit != nil
 }
 
+// fetchPage is the part of items that mode asks for.
+func fetchPage[T any](mode FetchMode, items []T) []T {
+	if mode.Offset != nil {
+		items = items[min(*mode.Offset, uint64(len(items))):]
+	}
+	if mode.Limit != nil {
+		items = items[:min(*mode.Limit, uint64(len(items)))]
+	}
+	return items
+}
+
 func (m FetchMode) InvalidReason() l10n.Message {
 	if !m.List && m.paged() {
 		return l10n.Msg("sort, offset and limit require list=true")
@@ -727,10 +738,18 @@ func listPath(path string, info fs.FileInfo, mode FetchMode, writer io.Writer) e
 	display := strings.ToValidUTF8(path, "�")
 	listing := wiretypes.SessionListing{Path: display}
 	infos := []fs.FileInfo{info}
-	if info.IsDir() {
+	total := uint64(1)
+	if !info.IsDir() {
+		infos = fetchPage(mode, infos)
+	} else {
 		children, err := os.ReadDir(path)
 		if err != nil {
 			return SessionExportErrorFailed{fmt.Errorf("list %s: %w", display, err)}
+		}
+		total = uint64(len(children))
+		if mode.Sort == nil {
+			// ReadDir's name order is final, so inspect only this page.
+			children = fetchPage(mode, children)
 		}
 		infos = make([]fs.FileInfo, 0, len(children))
 		for _, child := range children {
@@ -748,16 +767,12 @@ func listPath(path string, info fs.FileInfo, mode FetchMode, writer io.Writer) e
 			slices.SortStableFunc(infos, func(a, b fs.FileInfo) int {
 				return b.ModTime().Compare(a.ModTime())
 			})
+			total = uint64(len(infos))
+			infos = fetchPage(mode, infos)
 		}
 	}
 	if mode.paged() {
-		listing.Total = new(uint64(len(infos)))
-		if mode.Offset != nil {
-			infos = infos[min(*mode.Offset, uint64(len(infos))):]
-		}
-		if mode.Limit != nil {
-			infos = infos[:min(*mode.Limit, uint64(len(infos)))]
-		}
+		listing.Total = &total
 	}
 	for _, item := range infos {
 		entryPath, name := path, display
