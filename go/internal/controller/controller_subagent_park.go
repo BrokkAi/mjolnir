@@ -529,7 +529,7 @@ func (c *Controller) harvestStoppedLogin(ctx context.Context, sessionID string, 
 	custody := core.CustodyNotALogin
 	profileState := core.ProfileStateMissing
 	if hasProfile {
-		custody = core.CopiedLoginCustody(profile.Kind, core.LoginSchemeOf(profile.AuthScheme()))
+		custody = core.CopiedLoginCustody(profile.Kind, core.LoginSchemeOf(profile.AuthSchemeForTarget(nil, backend.HostOS())))
 		profileState = core.ProfileStatePresent
 	}
 	_, hostBare := session.Target.(core.TargetLocatorSshHostBare)
@@ -659,7 +659,7 @@ func (c *Controller) harvestStoppedLogin(ctx context.Context, sessionID string, 
 		slog.Debug("no staged native login to pull", "session_id", sessionID, "reason", fmt.Sprintf("%T", decision.Reason))
 		return false, nil
 	case core.HarvestAdopt:
-		return sessionruntime.AdoptCopiedLogin(ctx, &profile, bytes)
+		return sessionruntime.AdoptCopiedLogin(ctx, &profile, backend.HostOS(), bytes)
 	}
 	panic("unclassified harvest decision")
 }
