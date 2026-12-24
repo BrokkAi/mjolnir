@@ -268,13 +268,15 @@ func TestNoViewIsHealthyDuringAStoreOutage(t *testing.T) {
 		}
 		return answer.Ordinal
 	}
-	installContext := func(t *testing.T) {
-		t.Helper()
+	deliverMail := func(event core.MailboxEvent) SubmitReply {
+		reply, response := async.NewOneshot[SubmitReply]()
+		actor.handleCommand(ActorCommandSubmit{QueuedAt: time.Now(), CommandID: store.MailboxCommandID(event.Key), Command: core.RelayCommandDeliverMailboxEvent{Event: event}, Reply: reply})
+		return smMustRecv(t, response, answered, "the mail was answered")
+	}
+	installContext := func() error {
 		reply, response := async.NewOneshot[error]()
 		actor.handleCommand(ActorCommandInstallPromptContext{Text: "context", Reply: reply})
-		if err := smMustRecv(t, response, answered, "the context was answered"); err != nil {
-			t.Fatal(err)
-		}
+		return smMustRecv(t, response, answered, "the context was answered")
 	}
 	requireOutage := func(t *testing.T, after string) {
 		t.Helper()
@@ -310,6 +312,61 @@ func TestNoViewIsHealthyDuringAStoreOutage(t *testing.T) {
 		}
 	}
 
+	// These submissions sync before they send anything, and no tick follows.
+	t.Run("mail", func(t *testing.T) {
+		logged := reports()
+		event := smMailboxEvent(t, "mail-during-outage", "mail")
+		repair := breakSync(t)
+		for range 2 {
+			if answer := deliverMail(event); answer.Failure == nil || !answer.Failure.localStore || answer.Failure.Failure.Unconfirmed {
+				t.Fatalf("answer = %+v, want the store's failure before anything was sent", answer)
+			}
+			requireOutage(t, "mail")
+		}
+		requireReports(t, logged, 1, 0)
+		repair()
+		if answer := deliverMail(event); answer.Failure != nil {
+			t.Fatalf("mail after the outage = %+v", answer.Failure)
+		}
+		requireLive(t, "delivered mail")
+		requireReports(t, logged, 1, 1)
+	})
+	t.Run("context without a connection", func(t *testing.T) {
+		logged := reports()
+		repair := breakSync(t)
+		actor.dropConnection()
+		if err := installContext(); err == nil {
+			t.Fatal("the context was installed without a sync")
+		}
+		if view := views.Borrow(); view.Connected || view.Error == nil || view.Error.Kind != "store_failed" {
+			t.Fatalf("view connected %v error %+v, want the store's failure", view.Connected, view.Error)
+		}
+		repair()
+		if err := installContext(); err != nil {
+			t.Fatal(err)
+		}
+		requireLive(t, "installed context")
+		requireReports(t, logged, 1, 1)
+	})
+	// A submission's check is not a sync, and a complete sync does not read
+	// what it reads. The view stays as current as it was, however often it
+	// fails.
+	t.Run("submission check", func(t *testing.T) {
+		logged := reports()
+		repair := sync.OnceFunc(smBreakTable(t, "subagent_sessions"))
+		defer repair()
+		for range 2 {
+			reply, response := async.NewOneshot[SubmitReply]()
+			actor.handleCommand(ActorCommandSubmit{QueuedAt: time.Now(), CommandID: "unchecked", Command: smPrompt("unchecked"), Reply: reply})
+			if answer := smMustRecv(t, response, answered, "the submission was answered"); answer.Failure == nil || !answer.Failure.localStore {
+				t.Fatalf("answer = %+v, want the store's failure", answer)
+			}
+			requireLive(t, "a failed check")
+			actor.handle(evTick{})
+			requireLive(t, "a tick")
+		}
+		requireReports(t, logged, 0, 0)
+	})
 	t.Run("one outage", func(t *testing.T) {
 		before, logged := requireLive(t, "the first tick"), reports()
 		repair := breakSync(t)
@@ -317,7 +374,9 @@ func TestNoViewIsHealthyDuringAStoreOutage(t *testing.T) {
 		requireOutage(t, "a failed sync")
 		actor.handle(evPolicy{})
 		requireOutage(t, "a policy change")
-		installContext(t)
+		if err := installContext(); err != nil {
+			t.Fatal(err)
+		}
 		requireOutage(t, "installing context")
 		ordinal := submit(t, "during the outage")
 		requireOutage(t, "a submission")
@@ -402,4 +461,37 @@ func TestNoViewIsHealthyDuringAStoreOutage(t *testing.T) {
 		}
 		requireReports(t, logged, 1, 1)
 	})
+}
+
+// A suspend syncs again after it reserves the worker. When the store ends that
+// sync, the suspend gives its connection up, as after any other failure.
+func TestAStoreOutageThatEndsASuspendIsShownAtOnce(t *testing.T) {
+	const child = "MJ_TEST_STORE_OUTAGE_SUSPEND"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestAStoreOutageThatEndsASuspendIsShownAtOnce")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	smRegisterLatchSession(t)
+	current := core.RelayProtocolVersion
+	actor := smStartActor(t, smLatchTarget(t, t.TempDir(), &current))
+	live := func() bool {
+		view := actor.view.Borrow()
+		return view.Connected && view.Error == nil && view.Snapshot != nil
+	}
+	smEventually(t, 30*time.Second, "a live view", live)
+	handle := &ManagedSessionHandle{SessionID: core.LatchRelaySession, Commands: actor.commands, Releases: actor.releases, View: actor.view}
+	admission := smEnterSuspend(t)
+	defer admission.Release()
+	repair := sync.OnceFunc(smRefuseWrites(t, "UPDATE", "materialized_sessions"))
+	defer repair()
+	if _, err := handle.LeaseConnectionForIdleSuspend(t.Context(), admission, "barrier-command"); !store.IsLocalFailure(err) {
+		t.Fatalf("suspend = %v, want the store's failure", err)
+	}
+	if view := actor.view.Borrow(); view.Connected || view.Error == nil || view.Error.Kind != "store_failed" {
+		t.Fatalf("view connected %v error %+v, want the store's failure", view.Connected, view.Error)
+	}
+	repair()
+	smEventually(t, 30*time.Second, "a live view after the repair", live)
 }

@@ -101,6 +101,14 @@ func smOrderingRequest(sessionID, commandID string) (RemoteSessionRequestSubmit,
 	}, response
 }
 
+// smActorSync is the sync of a submission that no actor owns.
+func smActorSync(gate *core.RecoveryGate, target *sessiontypes.RelaySessionTarget, connection **StandaloneSession) actorSync {
+	var repairWaiting *core.RefusalCause
+	return func(ctx context.Context) (*core.ManagedSessionSnapshot, error) {
+		return syncActorConnectionWithRepair(ctx, gate, target, connection, &repairWaiting)
+	}
+}
+
 // smMustRecv waits for a oneshot's value or fails the test.
 func smMustRecv[T any](t *testing.T, receiver *async.OneshotReceiver[T], within time.Duration, what string) T {
 	t.Helper()

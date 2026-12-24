@@ -84,10 +84,9 @@ func TestAFailedStoreReadIsNoAnswerToASubmission(t *testing.T) {
 		t.Helper()
 		updates, _ := CoalescedUpdateChannel()
 		reply, response := async.NewOneshot[SubmitReply]()
-		var repairWaiting *core.RefusalCause
-		DeliverSubmit(ctx, &target, connection, DeferredSubmit{
+		_, _ = DeliverSubmit(ctx, &target, connection, DeferredSubmit{
 			QueuedAt: time.Now(), CommandID: commandID, Command: smPrompt(text), Reply: reply,
-		}, updates, &repairWaiting)
+		}, updates, smActorSync(updates.SessionGate, &target, connection))
 		return PendingRelaySubmit{Response: response}.Wait(t.Context())
 	}
 	accept := func(connection **StandaloneSession, commandID, text string) uint64 {

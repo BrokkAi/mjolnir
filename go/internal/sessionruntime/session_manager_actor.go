@@ -447,8 +447,13 @@ type sessionActor struct {
 	// storeFailures is above zero during an outage of this daemon's own store:
 	// from the first sync that the store ended until a complete one. It counts
 	// the ticks that failed, for their backoff. They say nothing about the
-	// worker, so failures does not count them. syncFailed and syncCompleted
-	// are its only writers.
+	// worker, so failures does not count them. syncFailed, syncCompleted and
+	// tickFailed are its only writers.
+	//
+	// Only a sync that the store ends starts an outage, so every sync of the
+	// connection reports to syncFailed. Any other read of the store, such as a
+	// submission's own check, leaves the view as current as it was: it answers
+	// its caller, and changes nothing here.
 	storeFailures    uint32
 	harnessReadiness HarnessStartupWatch
 	nextCPURead      time.Time
@@ -1284,7 +1289,7 @@ func (a *sessionActor) deliver(submission DeferredSubmit) {
 		a.memoryPending = true
 		scheduleMemorySync(&a.target, a.connection, a.memorySlot, &a.memory, &a.memoryPending)
 	}
-	snapshot, err := DeliverSubmit(a.ctx, &a.target, &a.connection, submission, a.updates, &a.repairWaiting)
+	snapshot, err := DeliverSubmit(a.ctx, &a.target, &a.connection, submission, a.updates, a.syncConnection)
 	switch {
 	case err != nil:
 		a.syncFailed(err)
@@ -1540,7 +1545,7 @@ func (a *sessionActor) recordHarnessFailure(cause string) {
 }
 
 // syncConnection connects the actor's session or syncs it completely, for a
-// command.
+// command. An outage of the store has begun or ended when it returns.
 func (a *sessionActor) syncConnection(ctx context.Context) (*core.ManagedSessionSnapshot, error) {
 	snapshot, err := syncActorConnectionWithRepair(ctx, a.updates.SessionGate, &a.target, &a.connection, &a.repairWaiting)
 	if err != nil {
@@ -2171,7 +2176,7 @@ func (a *sessionActor) handleInstallPromptContext(command ActorCommandInstallPro
 		if err != nil {
 			return err
 		}
-		if _, err := SubmitActorCommand(a.ctx, a.updates.SessionGate, &a.target, &a.connection, commandID, core.RelayCommandInstallPromptContext{Text: command.Text}, &a.repairWaiting); err != nil {
+		if _, err := SubmitActorCommand(a.ctx, a.updates.SessionGate, &a.target, &a.connection, commandID, core.RelayCommandInstallPromptContext{Text: command.Text}, a.syncConnection); err != nil {
 			return err
 		}
 		if a.connection == nil {
@@ -2631,6 +2636,7 @@ func (a *sessionActor) holdIdleSuspend(reply *async.OneshotSender[async.Result[*
 		}
 		snapshot, err := a.connection.Sync(a.ctx)
 		if err != nil {
+			a.syncFailed(err)
 			return false, err
 		}
 		operational := snapshot.Operational.Get()
@@ -2774,8 +2780,8 @@ func (a *sessionActor) shutdown() {
 // DeliverSubmit submits one relay command and catches the projection up to it.
 // It returns the snapshot that leaves, or the failure of the catch-up; both
 // are nil without one. Live and deferred submissions share this path so both
-// report identical results.
-func DeliverSubmit(ctx context.Context, target *sessiontypes.RelaySessionTarget, connection **StandaloneSession, submission DeferredSubmit, updates CoalescedUpdateSender, repairWaiting **core.RefusalCause) (*core.ManagedSessionSnapshot, error) {
+// report identical results. See SubmitActorCommand for sync.
+func DeliverSubmit(ctx context.Context, target *sessiontypes.RelaySessionTarget, connection **StandaloneSession, submission DeferredSubmit, updates CoalescedUpdateSender, sync actorSync) (*core.ManagedSessionSnapshot, error) {
 	id := target.SessionID
 	reply := submission.Reply
 	if policy, ok := updates.ModelPolicies.Borrow()[id]; ok {
@@ -2798,7 +2804,7 @@ func DeliverSubmit(ctx context.Context, target *sessiontypes.RelaySessionTarget,
 	started := time.Now()
 	slog.Debug("submission dispatched", "target", "mj_controller::latency", "session_id", id,
 		"command_id", submission.CommandID, "queue_ms", float64(time.Since(submission.QueuedAt).Microseconds())/1000)
-	ordinal, err := SubmitActorCommand(ctx, updates.SessionGate, target, connection, submission.CommandID, submission.Command, repairWaiting)
+	ordinal, err := SubmitActorCommand(ctx, updates.SessionGate, target, connection, submission.CommandID, submission.Command, sync)
 	slog.Debug("submission answered", "target", "mj_controller::latency", "session_id", id,
 		"command_id", submission.CommandID, "elapsed_ms", float64(time.Since(started).Microseconds())/1000, "accepted", err == nil)
 	var admission mailboxAdmissionDeferred
@@ -2977,7 +2983,14 @@ func submissionFenceForSnapshot(gate *core.RecoveryGate, sessionID string, snaps
 	return core.SubmissionFence(disposition, activeClose, command)
 }
 
-func SubmitActorCommand(ctx context.Context, gate *core.RecoveryGate, target *sessiontypes.RelaySessionTarget, connection **StandaloneSession, commandID string, command core.RelayCommand, repairWaiting **core.RefusalCause) (uint64, error) {
+// actorSync connects a session or syncs its connection completely. The actor's
+// own one, syncConnection, also tells the owner of a store outage the result.
+type actorSync func(ctx context.Context) (*core.ManagedSessionSnapshot, error)
+
+// SubmitActorCommand hands one command to the worker. It runs sync when there
+// is no connection yet, and before it delivers a mailbox event. sync works on
+// the same connection.
+func SubmitActorCommand(ctx context.Context, gate *core.RecoveryGate, target *sessiontypes.RelaySessionTarget, connection **StandaloneSession, commandID string, command core.RelayCommand, sync actorSync) (uint64, error) {
 	var firstError *string
 	for attempt := 1; attempt <= 2; attempt++ {
 		var mailboxKey *string
@@ -3010,7 +3023,7 @@ func SubmitActorCommand(ctx context.Context, gate *core.RecoveryGate, target *se
 				continue
 			}
 			if !beforeConnect && (*connection == nil || mailboxKey != nil) {
-				if _, err := syncActorConnectionWithRepair(ctx, gate, target, connection, repairWaiting); err != nil {
+				if _, err := sync(ctx); err != nil {
 					// Before any send was attempted, a failure to reach the
 					// worker proves the command was not delivered. Callers
 					// may then retry under the same id instead of reporting a
