@@ -17604,6 +17604,21 @@
         "internal/setup/doctor.go"
       ]
     },
+    "The EC2 host for this session was terminated, and there is no recovery copy to resume from. Start a new session to continue the work.": {
+      "in": [
+        "internal/controller/controller_subagent_park.go"
+      ]
+    },
+    "The EC2 host for this session was terminated, so its worker cannot start. Resume the session to continue from its latest recovery copy.": {
+      "in": [
+        "internal/controller/controller_subagent_park.go"
+      ]
+    },
+    "The EC2 host for this sub-agent was terminated, so its worker cannot start. Close the sub-agent and start a new one if you still need it.": {
+      "in": [
+        "internal/controller/controller_subagent_park.go"
+      ]
+    },
     "The EC2 host was interrupted.": {
       "in": [
         "internal/daemon/daemon_ec2_fence.go"
