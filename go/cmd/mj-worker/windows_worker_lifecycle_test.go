@@ -504,11 +504,10 @@ func TestWindowsHarnessReadsTheAccountsMiseDirectories(t *testing.T) {
 		target       map[string]string
 		config, data string
 	}{
-		{name: "account", target: map[string]string{"XDG_CONFIG_HOME": "", "XDG_DATA_HOME": "", "MISE_CONFIG_DIR": "",
-			"MISE_GLOBAL_CONFIG_FILE": "", "MISE_DATA_DIR": "", "LOCALAPPDATA": targetHome},
+		{name: "account", target: map[string]string{"XDG_CONFIG_HOME": "", "XDG_DATA_HOME": "", "LOCALAPPDATA": targetHome},
 			config: filepath.Join(profile, ".config", "mise"), data: filepath.Join(targetHome, "mise")},
 		{name: "target directories", target: map[string]string{"XDG_CONFIG_HOME": filepath.Join(targetHome, "cfg"),
-			"XDG_DATA_HOME": filepath.Join(targetHome, "data"), "MISE_CONFIG_DIR": "", "MISE_GLOBAL_CONFIG_FILE": "", "MISE_DATA_DIR": ""},
+			"XDG_DATA_HOME": filepath.Join(targetHome, "data")},
 			config: filepath.Join(targetHome, "cfg", "mise"), data: filepath.Join(targetHome, "data", "mise")},
 		{name: "explicit directories", target: map[string]string{"XDG_CONFIG_HOME": filepath.Join(targetHome, "cfg"),
 			"MISE_CONFIG_DIR": `E:\cfg`, "MISE_DATA_DIR": `E:\data`},

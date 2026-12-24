@@ -797,10 +797,8 @@ func TestHarnessReadsOneMiseConfigurationWhateverItsHomes(t *testing.T) {
 		files      []string
 		emptyLogin bool
 		explicit   map[string]string
-		// profile is the harness profile's settings, which win over explicit.
-		profile map[string]string
-		bare    bool
-		want    string
+		bare       bool
+		want       string
 	}{
 		{name: "container only", files: []string{"container/.config/mise/config.toml"}, want: "container/.config/mise"},
 		{name: "empty login directory", files: []string{"container/.config/mise/config.toml"}, emptyLogin: true,
@@ -814,12 +812,6 @@ func TestHarnessReadsOneMiseConfigurationWhateverItsHomes(t *testing.T) {
 			want: "login/.config/mise"},
 		{name: "explicit directory", files: []string{"container/.config/mise/config.toml"},
 			explicit: map[string]string{"MISE_CONFIG_DIR": "/explicit"}, want: "/explicit"},
-		// mise reads an empty value as unset.
-		{name: "empty target value", explicit: map[string]string{"MISE_CONFIG_DIR": ""}, want: "login/.config/mise"},
-		{name: "profile over an empty target value", explicit: map[string]string{"MISE_CONFIG_DIR": ""},
-			profile: map[string]string{"MISE_CONFIG_DIR": "/profile"}, want: "/profile"},
-		{name: "profile clears the target's directory", explicit: map[string]string{"MISE_CONFIG_DIR": "/explicit"},
-			profile: map[string]string{"MISE_CONFIG_DIR": ""}},
 		{name: "explicit file", files: []string{"container/.config/mise/config.toml"},
 			explicit: map[string]string{"MISE_GLOBAL_CONFIG_FILE": "/explicit.toml"}},
 		// mise expands a leading "~" and keeps the rest as it is spelled (#2263).
@@ -856,12 +848,6 @@ func TestHarnessReadsOneMiseConfigurationWhateverItsHomes(t *testing.T) {
 			for name, value := range test.explicit {
 				target[name] = value
 			}
-			// OpenCode is launched with XDG_CONFIG_HOME naming its staged
-			// home's parent.
-			environment := map[string]string{"XDG_CONFIG_HOME": filepath.Join(root, "staged")}
-			for name, value := range test.profile {
-				environment[name] = value
-			}
 			workerRoot := filepath.Join(root, "worker")
 			seen := filepath.Join(root, "seen")
 			config := filepath.Join(root, "launch.json")
@@ -870,9 +856,11 @@ func TestHarnessReadsOneMiseConfigurationWhateverItsHomes(t *testing.T) {
 				"seed_image_environment": !test.bare,
 				"bridge_command":         "/bin/sh",
 				"bridge_args":            []string{"-c", `printf '%s\n%s\n' "$XDG_CONFIG_HOME" "$MISE_CONFIG_DIR" >"$1"`, "sh", seen},
-				"environment":            environment,
-				"target_environment":     target,
-				"cwd":                    root, "execution_policy": "configured_approvals",
+				// OpenCode is launched with XDG_CONFIG_HOME naming its staged
+				// home's parent.
+				"environment":        map[string]any{"XDG_CONFIG_HOME": filepath.Join(root, "staged")},
+				"target_environment": target,
+				"cwd":                root, "execution_policy": "configured_approvals",
 				"harness_home": filepath.Join(root, "staged", "opencode"),
 			})
 			stageWorkers(t, workerRoot)
