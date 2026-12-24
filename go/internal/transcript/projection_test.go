@@ -3164,17 +3164,27 @@ func TestARecordedNoticeBecomesASystemLineThatKeepsItsWords(t *testing.T) {
 // their words too, so a warning reads in each reader's language while the
 // English text beside it stays what an older reader and the log show.
 func TestAWarningTheWorkerObservedBecomesASystemLineWordedForEachReader(t *testing.T) {
-	session := core.MaterializedSessionEmpty("warning-words")
-	projectionApplyObservation(t, &session, core.RelayObservationWarning{Message: "disk is nearly full"})
-	var line core.TranscriptBodySystem
-	for _, item := range session.Transcript {
-		if body, ok := item.Body.(core.TranscriptBodySystem); ok {
-			line = body
-		}
-	}
 	french := l10n.For("fr")
-	if line.Text != "warning: disk is nearly full" || line.Words == nil || line.Words.In(french) != french.F("warning: %s", "disk is nearly full") || line.Words.In(french) == line.Text {
-		t.Errorf("the warning line is %+v, want its English text and words that say it in French", line)
+	for _, test := range []struct {
+		warning                 core.RelayObservationWarning
+		wantEnglish, wantFrench string
+	}{
+		{core.RelayObservationWarning{Message: "disk is nearly full"},
+			"warning: disk is nearly full", "avertissement : disk is nearly full"},
+		{core.RelayWarningOf(l10n.Msg("prompt failed: %s", "Internal error")),
+			"warning: prompt failed: Internal error", "avertissement : le prompt a échoué : Internal error"},
+	} {
+		session := core.MaterializedSessionEmpty("warning-words")
+		projectionApplyObservation(t, &session, test.warning)
+		var line core.TranscriptBodySystem
+		for _, item := range session.Transcript {
+			if body, ok := item.Body.(core.TranscriptBodySystem); ok {
+				line = body
+			}
+		}
+		if line.Text != test.wantEnglish || line.Words == nil || line.Words.In(french) != test.wantFrench {
+			t.Errorf("the warning line is %+v, want %q and words that say %q", line, test.wantEnglish, test.wantFrench)
+		}
 	}
 }
 

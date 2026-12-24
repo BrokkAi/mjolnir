@@ -27,6 +27,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // terminalSpawnTestGate stops a client terminal's spawn after its start was
@@ -59,7 +60,7 @@ func takeTerminalSpawnTestGate() *terminalSpawnTestGate {
 // paused clock.
 var cancelAckTimeout = 60 * time.Second
 
-const cancelUnackedWarning = "cancel was not acknowledged within 60s; restarting the harness"
+const cancelUnackedWarning l10n.Text = "cancel was not acknowledged within 60s; restarting the harness"
 
 // rapidBridgeRestartLimit: give up if a freshly opened session dies this
 // many times in a row before it has lived for rapidBridgeWindow. A later
@@ -457,12 +458,12 @@ func (d *bridgeDriver) permission(ctx context.Context, turn *approvalTurn, reque
 	if policy.IsUnconstrained() && planPermission == nil {
 		response := allowPermissionResponse(&request)
 		if response == nil {
-			message := fmt.Sprintf("%s requested tool permission in YOLO mode without offering an allow response (session %s, tool %s).",
-				harness.DisplayName(), sessionID, toolCallID)
-			if emitRuntimeEvent(d.taskCtx, d.events, core.RuntimeEventWarning{Message: message}) != nil {
+			message := l10n.Msg("%s requested tool permission in YOLO mode without offering an allow response (session %s, tool %s).",
+				harness.DisplayName(), string(sessionID), string(toolCallID))
+			if emitRuntimeEvent(d.taskCtx, d.events, core.RuntimeWarningOf(message)) != nil {
 				return nil, relayEventChannelError()
 			}
-			return nil, rpcErrorWithData(rpcCodeInvalidParams, "Invalid params", message)
+			return nil, rpcErrorWithData(rpcCodeInvalidParams, "Invalid params", message.English())
 		}
 		slog.Debug("automatically approved tool permission in YOLO mode", "harness", harness.DisplayName(),
 			"session_id", sessionID, "tool_call_id", toolCallID, "selected_option", permissionOutcomeDebug(response))
@@ -953,11 +954,11 @@ func (d *bridgeDriver) planReview(ctx context.Context, turn *approvalTurn, reque
 			return selection.Value, nil
 		case PlanPermissionAnswerContinueInBypass:
 			if implementation == nil {
-				return schema.RequestPermissionResponse{}, errors.New("Cannot resume the approved plan without an active prompt; select bypassPermissions and submit the implementation instruction.")
+				return schema.RequestPermissionResponse{}, l10n.NewError("Cannot resume the approved plan without an active prompt; select bypassPermissions and submit the implementation instruction.")
 			}
 			completion := make(chan bool, 1)
 			if implementation.send(PlanImplementation{plan: approvedPlan, permissionSent: completion}) != nil {
-				return schema.RequestPermissionResponse{}, errors.New("Plan implementation was cancelled because its prompt is no longer active.")
+				return schema.RequestPermissionResponse{}, l10n.NewError("Plan implementation was cancelled because its prompt is no longer active.")
 			}
 			handoffCompletion = completion
 			return cancelledPermissionResponse(), nil
@@ -965,7 +966,11 @@ func (d *bridgeDriver) planReview(ctx context.Context, turn *approvalTurn, reque
 		panic(fmt.Sprintf("unknown plan permission answer %T", selection))
 	}()
 	if err != nil {
-		if emitRuntimeEvent(d.taskCtx, d.events, core.RuntimeEventWarning{Message: err.Error()}) != nil {
+		warning := core.RuntimeEventWarning{Message: err.Error()}
+		if worded, ok := err.(l10n.Worded); ok {
+			warning = core.RuntimeWarningOf(worded.Words())
+		}
+		if emitRuntimeEvent(d.taskCtx, d.events, warning) != nil {
 			slog.Debug("could not report failed plan implementation", "error", err)
 		}
 		answer = cancelledPermissionResponse()
@@ -1104,9 +1109,9 @@ func (d *bridgeDriver) createTerminal(request schema.CreateTerminalRequest) (any
 			err = fmt.Errorf("could not withdraw failed terminal inventory: %v: %w", cleanup, err)
 		}
 	}
-	if emitRuntimeEvent(d.bridgeCtx, d.events, core.RuntimeEventWarning{
-		Message: "a client terminal failed to start: " + err.Error(),
-	}) != nil {
+	if emitRuntimeEvent(d.bridgeCtx, d.events, core.RuntimeWarningOf(
+		l10n.Msg("a client terminal failed to start: %s", err.Error()),
+	)) != nil {
 		return nil, acpInternalError(fmt.Sprintf("terminal spawn failed: %s; worker event channel closed", err))
 	}
 	return nil, acpInternalError(err.Error())
@@ -1182,7 +1187,7 @@ func (d *bridgeDriver) extRequest(ctx context.Context, method string, params jso
 			return d.grokPlanReview(ctx, turn, child, params)
 		})
 	}
-	if emitRuntimeEvent(d.bridgeCtx, d.events, core.RuntimeEventWarning{Message: unsupportedClientRequestReport(method)}) != nil {
+	if emitRuntimeEvent(d.bridgeCtx, d.events, core.RuntimeWarningOf(unsupportedClientRequestReport(method))) != nil {
 		return nil, relayEventChannelError()
 	}
 	return nil, rpcErrorWithData(rpcCodeMethodNotFound, "Method not found", method)
@@ -1249,7 +1254,7 @@ func (d *bridgeDriver) notify(method string, params json.RawMessage) error {
 			// updates, so this is evidence the agent worked.
 			d.agentOutputCount.mark()
 			if err := d.grokUsage.Observe(string(notification.SessionID), notification.Update); err != nil {
-				warning := core.RuntimeEventWarning{Message: "Grok usage report was not recorded: " + err.Error()}
+				warning := core.RuntimeWarningOf(l10n.Msg("Grok usage report was not recorded: %s", err.Error()))
 				if emitRuntimeEvent(d.bridgeCtx, d.events, warning) != nil {
 					return relayEventChannelError()
 				}
@@ -1907,26 +1912,26 @@ const turnStalledStopReason = "harness_inactive"
 // going silent. It says what happened and what the user can do, because the
 // work may already be finished in the container even though mj never
 // received it.
-func turnStallMessage(harness core.HarnessKind, verdict core.StallVerdict) string {
-	var reason string
+func turnStallMessage(harness core.HarnessKind, verdict core.StallVerdict) l10n.Message {
+	var reason l10n.Message
 	switch verdict := verdict.(type) {
 	case core.StallVerdictSilent:
-		reason = fmt.Sprintf("mj received no activity from the harness for %s while a turn was running and no "+
-			"tool call was open, so it failed the turn", core.DescribeDuration(verdict.SilentMs))
+		reason = l10n.Msg("mj received no activity from the harness for %s while a turn was running and no "+
+			"tool call was open, so it failed the turn", core.DurationWords(verdict.SilentMs))
 	case core.StallVerdictToolCall:
-		reason = fmt.Sprintf("the tool call %s ran for %s, with no activity from the harness for %s, "+
+		reason = l10n.Msg("the tool call %s ran for %s, with no activity from the harness for %s, "+
 			"which is past the limit on a single tool call, so mj failed the turn. Raise or "+
 			"remove that limit with %s (milliseconds, 0 removes it)",
-			verdict.ToolCallID, core.DescribeDuration(verdict.RunningMs), core.DescribeDuration(verdict.SilentMs),
+			verdict.ToolCallID, core.DurationWords(verdict.RunningMs), core.DurationWords(verdict.SilentMs),
 			toolCallStallTimeoutVariable)
 	default:
-		reason = "mj stopped waiting for the harness"
+		reason = l10n.Msg("mj stopped waiting for the harness")
 	}
 	return turnStallTranscriptMessage(harness, reason)
 }
 
-func turnStallTranscriptMessage(harness core.HarnessKind, reason string) string {
-	return fmt.Sprintf("The %s turn stopped responding: %s. The work may already "+
+func turnStallTranscriptMessage(harness core.HarnessKind, reason l10n.Message) l10n.Message {
+	return l10n.Msg("The %s turn stopped responding: %s. The work may already "+
 		"be finished inside the container even though mj did not receive it.\n"+
 		"- Inspect the workspace before discarding it: check `git status` and `git log` for edits "+
 		"or a commit the model made.\n"+
@@ -1949,11 +1954,11 @@ func turnStallTranscriptMessage(harness core.HarnessKind, reason string) string 
 // text and then fails the prompt with the same sentence, which showed it
 // twice (R14-1). The turn's diagnostic still carries the error, and
 // credential sync reads it there when the warning is left out.
-func promptErrorOutcome(harness core.HarnessKind, err *acp.RPCError, diagnostic *core.TurnDiagnostic, lastAgentMessage string) (string, *string) {
+func promptErrorOutcome(harness core.HarnessKind, err *acp.RPCError, diagnostic *core.TurnDiagnostic, lastAgentMessage string) (string, *l10n.Message) {
 	stopReason := failedTurnStopReason(harness, diagnostic)
 	warning := promptFailureWarning(harness, err, diagnostic)
 	if line, ok := readablePromptError(err); ok &&
-		(warning == "prompt failed: "+line || warning == "prompt failed (usage limit reached): "+line) &&
+		(warning.English() == "prompt failed: "+line || warning.English() == "prompt failed (usage limit reached): "+line) &&
 		strings.Contains(singleSpaced(lastAgentMessage), line) {
 		return stopReason, nil
 	}
@@ -1976,11 +1981,11 @@ func failedTurnStopReason(harness core.HarnessKind, diagnostic *core.TurnDiagnos
 // (Claude and Codex do this once Mjolnir asks for `sessionFailure`; issue
 // 1217). The bridge no longer streams the error as agent text, so the
 // warning line is the only place the conversation shows it.
-func sessionFailureOutcome(diagnostic *core.TurnDiagnostic) (string, string) {
+func sessionFailureOutcome(diagnostic *core.TurnDiagnostic) (string, l10n.Message) {
 	if diagnostic.IsUsageLimit() {
-		return core.QuotaStopReason, "prompt failed (usage limit reached): " + singleSpaced(diagnostic.Message)
+		return core.QuotaStopReason, l10n.Msg("prompt failed (usage limit reached): %s", singleSpaced(diagnostic.Message))
 	}
-	return promptErrorStopReason, "prompt failed: " + singleSpaced(diagnostic.Message)
+	return promptErrorStopReason, l10n.Msg("prompt failed: %s", singleSpaced(diagnostic.Message))
 }
 
 // promptFailureWarning is the warning a failed prompt leaves in the
@@ -1992,7 +1997,7 @@ func sessionFailureOutcome(diagnostic *core.TurnDiagnostic) (string, string) {
 // error. When the raw text carries an authentication code and that line does
 // not, the warning keeps the raw text, because credential sync reads the
 // code from this warning.
-func promptFailureWarning(harness core.HarnessKind, err *acp.RPCError, diagnostic *core.TurnDiagnostic) string {
+func promptFailureWarning(harness core.HarnessKind, err *acp.RPCError, diagnostic *core.TurnDiagnostic) l10n.Message {
 	// A usage limit is named as one before anything else: Kimi sends its
 	// weekly limit as ACP `auth_required` with a 403 message (R4-7), and the
 	// credential marker would both mislabel it and ask for a credential sync.
@@ -2001,19 +2006,19 @@ func promptFailureWarning(harness core.HarnessKind, err *acp.RPCError, diagnosti
 		if !ok {
 			line = singleSpaced(err.Message)
 		}
-		return "prompt failed (usage limit reached): " + line
+		return l10n.Msg("prompt failed (usage limit reached): %s", line)
 	}
 	if err.Code == acp.ErrorCodeAuthRequired {
-		return fmt.Sprintf("prompt failed (%s): %s", core.PromptAuthRequiredMarker, acpErrorText(err))
+		return l10n.Msg("prompt failed ("+core.PromptAuthRequiredMarker+"): %s", acpErrorText(err))
 	}
 	raw := acpErrorText(err)
 	// The raw text is kept only for an authentication code the readable line
 	// would drop.
 	if line, ok := readablePromptError(err); ok &&
 		(core.AuthFailureSignature(harness, line) || !core.AuthFailureSignature(harness, raw)) {
-		return "prompt failed: " + line
+		return l10n.Msg("prompt failed: %s", line)
 	}
-	return "prompt failed: " + raw
+	return l10n.Msg("prompt failed: %s", raw)
 }
 
 // readablePromptError is one line for an error whose data says what went
@@ -2138,11 +2143,11 @@ func (m *LastAgentMessage) text() string {
 // does not claim the prompt was dropped: Mjolnir cannot tell a prompt the
 // harness never acted on from one it acted on silently, and resending is the
 // person's decision because the harness may have done the work already.
-func promptUnansweredMessage(harness core.HarnessKind) string {
-	return fmt.Sprintf("%s: %s ended the turn without producing any message, "+
+func promptUnansweredMessage(harness core.HarnessKind) l10n.Message {
+	return l10n.Msg(core.PromptEmptyResponseMarker+": %s ended the turn without producing any message, "+
 		"thought or tool call, so this prompt may never have been acted on. Check the workspace "+
 		"before resending it, in case the work was done without being reported.",
-		core.PromptEmptyResponseMarker, harness.DisplayName())
+		harness.DisplayName())
 }
 
 // promptReturnedWithoutUpdates says whether the harness ended this turn

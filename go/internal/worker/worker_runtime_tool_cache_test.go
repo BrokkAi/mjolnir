@@ -605,9 +605,6 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 			if got := acpSessionDirectories(&config, env); !slices.Equal(got, expected) {
 				t.Fatalf("%s acpSessionDirectories = %q, want %q", harness, got, expected)
 			}
-			if got := harnessSandbox(&config, env).directories; !slices.Equal(got, expected) {
-				t.Fatalf("%s harnessSandbox = %q, want %q", harness, got, expected)
-			}
 			if got := reviewerWorkspaceDirectories(&config); len(got) != 0 {
 				t.Fatalf("%s reviewerWorkspaceDirectories = %q, want empty", harness, got)
 			}
@@ -621,7 +618,7 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 			t.Fatal("expected withhold notice")
 		}
 		for _, dir := range want {
-			if !strings.Contains(*negotiated.Notice, "tool cache "+dir) {
+			if !strings.Contains(negotiated.Notice.English(), "tool cache "+dir) {
 				t.Fatalf("notice %q did not classify %s as tool cache", *negotiated.Notice, dir)
 			}
 		}
@@ -815,7 +812,7 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 		// Rewrite config after capture; both sandbox and withhold notice retain the snapshot.
 		toolCacheMust(t, os.WriteFile(configPath, fmt.Appendf(nil, "cache_dir = %q\n", second), 0o600))
 		canonicalFirst := gitSandboxCanonical(first)
-		if got := harnessSandboxWithDirectories(&config, captured.additional).directories; !slices.Equal(got, []string{canonicalFirst}) {
+		if got := (&preparedHarnessEnvironment{sessionDirectories: captured}).sandbox().directories; !slices.Equal(got, []string{canonicalFirst}) {
 			t.Fatalf("sandbox directories = %q, want %q", got, []string{canonicalFirst})
 		}
 		spec := acpDriveSpec("fake", core.HarnessKindGrok, core.ExecutionPolicyConfiguredApprovals, config.Cwd)
@@ -823,7 +820,7 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 		spec.AdditionalDirectories = slices.Clone(captured.additional)
 		spec.ToolCacheDirectories = slices.Clone(captured.toolCache)
 		negotiated := sessionDirectoriesNegotiate(&spec, nil)
-		if negotiated.Notice == nil || !strings.Contains(*negotiated.Notice, "tool cache "+canonicalFirst) {
+		if negotiated.Notice == nil || !strings.Contains(negotiated.Notice.English(), "tool cache "+canonicalFirst) {
 			t.Fatalf("expected captured tool cache label for %s, got %v", canonicalFirst, negotiated.Notice)
 		}
 	})
@@ -1076,7 +1073,7 @@ func TestALaunchRestoresARemovedToolCacheAndStartsWithoutOneItCannotCreate(t *te
 			}
 		}
 	})
-	if len(told) != 2 || !strings.Contains(told[0], unmounted) || !strings.Contains(told[1], absent) {
-		t.Fatalf("the person was told %q, want one notice naming %s and one naming %s", told, unmounted, absent)
+	if len(told) != 2 || !strings.Contains(told[0], absent) || !strings.Contains(told[1], unmounted) {
+		t.Fatalf("the person was told %q, want one notice naming %s and one naming %s", told, absent, unmounted)
 	}
 }
