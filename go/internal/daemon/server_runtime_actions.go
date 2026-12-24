@@ -99,14 +99,14 @@ func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller,
 	switch action := action.(type) {
 	case server.ControllerActionPushSubscribe:
 		if _, err := store.Blocking(ctx, func() (struct{}, error) {
-			return struct{}{}, store.PushSubscribe(action.Subscription)
+			return struct{}{}, store.PushSubscribe(action.Subscription, action.Language)
 		}); err != nil {
 			return err
 		}
 		return nil
 	case server.ControllerActionPushRenew:
 		if _, err := store.Blocking(ctx, func() (struct{}, error) {
-			return struct{}{}, store.PushRenew(action.OldEndpoint, action.Subscription)
+			return struct{}{}, store.PushRenew(action.OldEndpoint, action.Subscription, action.Language)
 		}); err != nil {
 			return err
 		}

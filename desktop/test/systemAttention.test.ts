@@ -117,6 +117,12 @@ async function desktop() {
     },
     /** The daemon goes away: the last list stays on screen. */
     disconnect() { state.streamStatus = 'reconnecting'; render(); state.streamStatus = 'live'; },
+    /** Sign out, which drops every list, and sign in again. */
+    signInAgain() {
+      Object.assign(state, { auth: 'signed_out', streamStatus: 'idle', cursor: null, decisionCardsCursor: null, sessionsById: {}, decisionCards: [] });
+      render();
+      Object.assign(state, { auth: 'signed_in', streamStatus: 'live' });
+    },
     /** The daemon's next list arrives, and the page has not drawn it yet. */
     arrive(rows: Row[]) { state.sessionsById = Object.fromEntries(rows.map(row => [row.id, row])); },
     /** Press a button on the newest alert for a session or decision. */
@@ -203,6 +209,44 @@ test('news raised while a session reconnects is never swallowed', async () => {
     question('q', 'q1'), session('gone', 'unreachable'), failed('failing', 3), session('condition', 'failed'),
     question('answered', 'q2'), question('fresh', 'q1'),
   ], [decision('new', 'q')]), ['gone', 'condition', 'answered', 'fresh']);
+});
+
+test('items that waited when the app opened stay quiet as their workers reconnect, and news alerts', async () => {
+  const app = await desktop();
+  const ids = ['asked', 'read', 'idle', 'removed'];
+  const away = ids.map(id => session(id, 'unknown'));
+  assert.deepEqual(app.list('b', away, [decision('before', 'asked')]), []);
+  // A session created later is not waiting for its first report, and a stored decision needs no worker.
+  const rows = [...away, session('created', 'unknown')];
+  const cards = [decision('before', 'asked'), decision('new', 'asked')];
+  assert.deepEqual(app.list('b', rows, cards), ['new']);
+  app.disconnect();
+  assert.deepEqual(app.list('c', rows, cards), []);
+  assert.deepEqual(app.urgent(), ['before', 'new']);
+  const reported = [question('asked', 'q1'), update('read', 4), session('idle', 'idle'), question('created', 'q1')];
+  assert.deepEqual(app.list('c', reported, cards), ['created']);
+  assert.deepEqual(app.urgent(), ['before', 'new', 'asked', 'read', 'created']);
+  assert.deepEqual(app.list('c', reported, cards), []);
+  const next = [question('asked', 'q2'), update('read', 5), question('idle', 'q1'), question('created', 'q1'), question('removed', 'q1')];
+  assert.deepEqual(app.list('c', next, cards), ['asked', 'read', 'idle', 'removed']);
+});
+
+test('a failure found while the app waits for a first report always alerts', async () => {
+  const app = await desktop();
+  const ids = ['lost', 'recorded', 'condition'];
+  assert.deepEqual(app.list('b', ids.map(id => session(id, 'unknown'))), []);
+  const failures = [session('lost', 'unreachable'), failed('recorded', 1), session('condition', 'failed')];
+  assert.deepEqual(app.list('b', failures), ids);
+  // The failure was the first report, so an older question alerts after it (#2464).
+  assert.deepEqual(app.list('b', ids.map(id => question(id, 'q1'))), ids);
+});
+
+test('signing in again starts a new baseline', async () => {
+  const app = await desktop();
+  app.list('a', [session('s', 'unknown'), session('t', 'idle')]);
+  app.signInAgain();
+  assert.deepEqual(app.list('a', [session('s', 'idle'), session('t', 'unknown')]), []);
+  assert.deepEqual(app.list('a', [question('s', 'q1'), question('t', 'q1')]), ['s']);
 });
 
 test("a parent's own failure alerts while the sub-agent that asked is still reconnecting", async () => {
