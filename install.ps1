@@ -22,6 +22,55 @@ function Get-MjInstallDirectory {
     else { [IO.Path]::GetFullPath($default) }
 }
 
+function Move-MjFile([string] $from, [string] $to) {
+    [IO.File]::Move($from, $to)
+}
+
+# Windows refuses to move a file that another program holds open, as a virus
+# scanner does with a file just written. Repeat the operation for up to two
+# seconds, as mj's own updater does (core.RetryWhileBusy).
+function Invoke-MjWhileBusy([scriptblock] $operation) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $wait = 1
+    while ($true) {
+        try {
+            & $operation
+            return
+        } catch {
+            # Access denied and sharing violation.
+            $busy = $_.Exception.GetBaseException().HResult -in @(0x80070005, 0x80070020)
+            if (-not $busy -or $clock.Elapsed.TotalSeconds -ge 2) { throw }
+        }
+        Start-Sleep -Milliseconds $wait
+        $wait = [Math]::Min(2 * $wait, 100)
+    }
+}
+
+# Move $source to $target and the file that was there to $aside: Windows does
+# not overwrite a running executable but lets it be renamed. The whole swap is
+# repeated, not a single move, so that $target is in place during the wait.
+function Switch-MjFile([string] $source, [string] $target, [string] $aside) {
+    Invoke-MjWhileBusy {
+        $moved = [IO.File]::Exists($target)
+        if ($moved) { Move-MjFile $target $aside }
+        try {
+            Move-MjFile $source $target
+        } catch {
+            $refused = $_
+            if ($moved) {
+                try {
+                    Invoke-MjWhileBusy { Move-MjFile $aside $target }
+                } catch {
+                    # Text, not the refusal itself, which would have the swap
+                    # repeated while $target is missing.
+                    throw "cannot install ${target}: $refused; its old file is $aside, because it could not be put back: $_"
+                }
+            }
+            throw $refused
+        }
+    }
+}
+
 function Install-MjBinaries($binaries, [string] $installDir) {
     $ReplacedPrefix = '.mj-replaced-'
     $controller = $binaries | Where-Object { $_.Name -eq 'mj.exe' }
@@ -43,20 +92,14 @@ function Install-MjBinaries($binaries, [string] $installDir) {
             $destination = Join-Path $installDir $binary.Name
             $staged = Join-Path $installDir ".mj-install-$($binary.Name)-$nonce"
             Copy-Item -LiteralPath $binary.FullName -Destination $staged
-            if (Test-Path -LiteralPath $destination) {
-                $aside = Join-Path $installDir "$ReplacedPrefix$($binary.Name)-$nonce"
-                Move-Item -LiteralPath $destination -Destination $aside
-                try {
-                    Move-Item -LiteralPath $staged -Destination $destination
-                } catch {
-                    Move-Item -LiteralPath $aside -Destination $destination
-                    Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
-                    throw
-                }
-                Remove-Item -LiteralPath $aside -Force -ErrorAction SilentlyContinue
-            } else {
-                Move-Item -LiteralPath $staged -Destination $destination
+            $aside = Join-Path $installDir "$ReplacedPrefix$($binary.Name)-$nonce"
+            try {
+                Switch-MjFile $staged $destination $aside
+            } catch {
+                Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
+                throw
             }
+            Remove-Item -LiteralPath $aside -Force -ErrorAction SilentlyContinue
         }
 
 }

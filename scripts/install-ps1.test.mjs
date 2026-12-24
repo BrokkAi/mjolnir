@@ -133,3 +133,69 @@ test('the PowerShell installer installs, upgrades a running mj.exe, and refuses 
   assert.ok(!readdirSync(installDir).some(name => name.startsWith('.mj-')));
   assert.ok(existsSync(join(installDir, 'mj.exe')));
 });
+
+// Replace an installation of "old" files with "new" ones through the
+// installer's own function. `hook` is PowerShell that runs first. It can hold
+// files and wrap Move-MjFile, which makes each move.
+function replaceInstallation(t, hook, { missing } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'mj-install-ps1-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = join(dir, 'bin');
+  const release = join(dir, 'new');
+  mkdirSync(bin);
+  mkdirSync(release);
+  for (const name of ['mj.exe', 'mj-voice-worker.exe', 'mj-worker.exe']) {
+    writeFileSync(join(release, name), 'new');
+    if (name !== missing) writeFileSync(join(bin, name), 'old');
+  }
+  const script = join(dir, 'replace.ps1');
+  writeFileSync(script, `
+$ErrorActionPreference = 'Stop'
+. '${join(root, 'install.ps1')}' -FunctionsOnly
+$bin = '${bin}'
+$installedMj = Join-Path $bin 'mj.exe'
+function Open-Unshared([string] $path) { [IO.File]::Open($path, 'Open', 'Read', 'None') }
+${hook}
+Install-MjBinaries (Get-ChildItem -LiteralPath '${release}') $bin
+`);
+  const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script], { encoding: 'utf8', timeout: 60_000 });
+  const files = Object.fromEntries(readdirSync(bin).map(name => [name, readFileSync(join(bin, name), 'utf8')]));
+  return { ...result, files };
+}
+
+const windowsOnly = { skip: process.platform !== 'win32' && 'the installer targets native Windows', timeout: 90_000 };
+const allNew = { 'mj.exe': 'new', 'mj-voice-worker.exe': 'new', 'mj-worker.exe': 'new' };
+
+test('the PowerShell installer waits for a program that briefly holds the installed mj.exe', windowsOnly, t => {
+  // The holder lets go once Windows has refused the first move.
+  const { status, stdout, stderr, files } = replaceInstallation(t, `
+$held = Open-Unshared $installedMj
+function Move-MjFile([string] $from, [string] $to) {
+    try { [IO.File]::Move($from, $to) } catch { Write-Host 'refused'; $held.Dispose(); throw }
+}`);
+  assert.equal(status, 0, stdout + stderr);
+  assert.match(stdout, /refused/);
+  assert.deepEqual(files, allNew);
+});
+
+test('the PowerShell installer keeps the old mj.exe in place while the new one is held', windowsOnly, t => {
+  // The new file is held during the first attempt. Each attempt starts by
+  // moving mj.exe aside, and reports what is there at that point.
+  const { status, stdout, stderr, files } = replaceInstallation(t, `
+$script:attempts = 0
+function Move-MjFile([string] $from, [string] $to) {
+    if ($from -eq $installedMj) {
+        $script:attempts++
+        Write-Host "attempt $script:attempts replaces $([IO.File]::ReadAllText($installedMj))"
+        if ($script:attempts -eq 1) {
+            $script:held = Open-Unshared (Get-ChildItem -LiteralPath $bin -Force | Where-Object { $_.Name.StartsWith('.mj-install-mj.exe-') }).FullName
+        } else {
+            $script:held.Dispose()
+        }
+    }
+    [IO.File]::Move($from, $to)
+}`);
+  assert.equal(status, 0, stdout + stderr);
+  assert.match(stdout, /attempt 1 replaces old\s+attempt 2 replaces old/);
+  assert.deepEqual(files, allNew);
+});
