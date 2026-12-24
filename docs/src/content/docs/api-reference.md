@@ -1537,8 +1537,10 @@ replacement. `DELETE` at the same path cancels a pending request before
 replacement begins. Existing lifecycle status reports progress and cancellation.
 
 `POST /api/v1/sessions/{id}/restart` performs a normal agent restart inside the
-existing container, preserving its filesystem. Container replacement requires the
-separate upgrade operation and its acknowledgment.
+existing container, preserving its filesystem. A suspended session has no running
+agent, so the request returns 400; [resume it](#resume-a-suspended-session)
+instead. Container replacement requires the separate upgrade operation and its
+acknowledgment.
 
 
 ## Additional agent and client routes
