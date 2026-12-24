@@ -2972,8 +2972,8 @@ func initializeLaunchEnvironment(config *core.WorkerLaunchConfig, startupDirecto
 	}
 }
 
-// harnessGitSandboxRoots is the roots whose Git directories the harness's own
-// sandbox profile names.
+// harnessGitSandboxRoots is the roots a launch checks, and whose Git
+// directories the harness's own sandbox profile names.
 func harnessGitSandboxRoots(config *core.WorkerLaunchConfig) gitSandboxRoots {
 	gitRoots := append([]string{config.Cwd}, config.AdditionalDirectories...)
 	return gitSandboxRoots{
@@ -3446,19 +3446,19 @@ func prepareHarnessPrivate(
 // harnessPreparationReads is the parts of a harness preparation a test
 // replaces: it shortens a step's limit, or stalls a lookup.
 type harnessPreparationReads struct {
-	loginTimeout       time.Duration
-	sessionDirectories func(*core.WorkerLaunchConfig, map[string]string) resolvedSessionDirectories
-	gitSandboxTimeout  time.Duration
-	gitSandbox         gitSandboxLookup
+	loginTimeout          time.Duration
+	sessionDirectories    func(*core.WorkerLaunchConfig, map[string]string) resolvedSessionDirectories
+	workspaceCheckTimeout time.Duration
+	workspaceCheck        workspaceCheck
 }
 
 // launchPreparationReads is what every launch prepares with.
 func launchPreparationReads() harnessPreparationReads {
 	return harnessPreparationReads{
-		loginTimeout:       localPreparationStepTimeout,
-		sessionDirectories: resolveSessionDirectories,
-		gitSandboxTimeout:  localPreparationStepTimeout,
-		gitSandbox:         resolveGitSandboxAccess,
+		loginTimeout:          localPreparationStepTimeout,
+		sessionDirectories:    resolveSessionDirectories,
+		workspaceCheckTimeout: localPreparationStepTimeout,
+		workspaceCheck:        checkWorkspace,
 	}
 }
 
@@ -3696,30 +3696,29 @@ func prepareHarnessPrivateWith(
 			return nil, err
 		}
 	}
-	// The harness profile names the session's Git directories. They are looked
-	// up here, before any step writes in the workspace and before a reload
-	// commits, so a file system that does not answer stops the launch while it
-	// holds nothing and a reload leaves the running harness alone.
-	var gitSandbox *gitSandboxAccess
-	if needsGitSandbox(config.Harness, config.ExecutionPolicy) {
-		gitBudget, err := preparationStep(ctx, root, status, "git-sandbox", reads.gitSandboxTimeout)
-		if err != nil {
-			return nil, err
-		}
-		gitSandbox, err = boundedGitSandboxAccess(ctx, &gitBudget, config.Harness, harnessGitSandboxRoots(config), reads.gitSandbox)
-		if err != nil {
-			return nil, err
-		}
-		if len(gitSandbox.incomplete) != 0 {
-			if _, err := boundedBlockingPreparationStep(ctx, &gitBudget, func(stepCtx context.Context) (struct{}, error) {
-				if stepCtx.Err() != nil {
-					return struct{}{}, errors.New("preparation cancelled before creating the missing Git directories")
-				}
-				gitSandbox.createAdminDirs()
-				return struct{}{}, nil
-			}); err != nil {
-				return nil, err
+	// Every launch checks here that its workspace answers, before any step
+	// writes there and before a reload commits. A write that a file system
+	// holds keeps the preparation gate until it returns; this check only
+	// reads, so one that is held stops the launch while it holds nothing, and
+	// a reload leaves the running harness alone. The same reads find the Git
+	// directories a harness sandbox profile names.
+	checkBudget, err := preparationStep(ctx, root, status, "workspace-check", reads.workspaceCheckTimeout)
+	if err != nil {
+		return nil, err
+	}
+	gitSandbox, err := boundedWorkspaceCheck(ctx, &checkBudget, config, reads.workspaceCheck)
+	if err != nil {
+		return nil, err
+	}
+	if gitSandbox != nil && len(gitSandbox.incomplete) != 0 {
+		if _, err := boundedBlockingPreparationStep(ctx, &checkBudget, func(stepCtx context.Context) (struct{}, error) {
+			if stepCtx.Err() != nil {
+				return struct{}{}, errors.New("preparation cancelled before creating the missing Git directories")
 			}
+			gitSandbox.createAdminDirs()
+			return struct{}{}, nil
+		}); err != nil {
+			return nil, err
 		}
 	}
 
@@ -3917,27 +3916,24 @@ func boundedSessionDirectories(
 	return directories, nil
 }
 
-// gitSandboxLookup is resolveGitSandboxAccess, or a test's stand-in for it.
-type gitSandboxLookup func(harness core.HarnessKind, roots gitSandboxRoots, reading func(path string)) *gitSandboxAccess
-
-// boundedGitSandboxAccess looks up a launch's Git directories within the
-// step's budget. Past it the launch fails: the session would still be given
-// the directory, so a profile written without its Git directories would leave
-// their hooks and configuration writable. lookup only reads, so, as in
-// boundedSessionDirectories, one that a stalled file system holds keeps
+// boundedWorkspaceCheck runs check on a launch's workspace within the step's
+// budget. Past it the launch fails: a later step would write there and be held
+// too, and a sandbox profile written without the directory's Git directories
+// would leave their hooks and configuration writable. check only reads, so, as
+// in boundedSessionDirectories, one that a stalled file system holds keeps
 // neither the next reload nor a suspend waiting.
-func boundedGitSandboxAccess(
+func boundedWorkspaceCheck(
 	ctx context.Context,
 	budget *preparationStepBudget,
-	harness core.HarnessKind,
-	roots gitSandboxRoots,
-	lookup gitSandboxLookup,
+	config *core.WorkerLaunchConfig,
+	check workspaceCheck,
 ) (*gitSandboxAccess, error) {
+	harness, policy, roots := config.Harness, config.ExecutionPolicy, harnessGitSandboxRoots(config)
 	var current atomic.Pointer[string]
 	lookupCtx, stop := context.WithDeadline(ctx, budget.deadline)
 	defer stop()
 	access, err := fileReadOffRuntime(lookupCtx, budget.step, func() (*gitSandboxAccess, error) {
-		return lookup(harness, roots, func(path string) { current.Store(&path) }), nil
+		return check(harness, policy, roots, func(path string) { current.Store(&path) }), nil
 	})
 	switch {
 	case ctx.Err() != nil:
@@ -3947,9 +3943,9 @@ func boundedGitSandboxAccess(
 	}
 	path := current.Load()
 	if path == nil || !errors.Is(err, context.DeadlineExceeded) {
-		return nil, fmt.Errorf("look up the session's Git directories: %w", err)
+		return nil, fmt.Errorf("check the session's workspace: %w", err)
 	}
-	return nil, fmt.Errorf("the directory %s, or the Git directory it uses, did not respond, so its Git hooks and configuration cannot be protected: %w. Make sure its file system responds, or use a workspace without that directory, then try again", *path, err)
+	return nil, fmt.Errorf("the directory %s, or the Git directory it uses, did not respond: %w. Make sure its file system responds, or use a workspace without that directory, then try again", *path, err)
 }
 
 // stepHandoff passes what a blocking step produced to the step's caller,
