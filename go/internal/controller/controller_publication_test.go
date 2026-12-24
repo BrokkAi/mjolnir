@@ -84,7 +84,11 @@ func TestPublicationCheckNeverFetchesFromAPromisorRemote(t *testing.T) {
 	saved := store.TestGit(origin, []string{"rev-parse", "HEAD"})
 	store.TestGit(origin, []string{"config", "uploadpack.allowFilter", "true"})
 	store.TestGit(origin, []string{"config", "uploadpack.allowAnySHA1InWant", "true"})
-	store.TestGit(origin, []string{"commit", "--allow-empty", "-m", "fetched tip"})
+	// A gitlink makes Git expect this commit from the remote (a "promised"
+	// object) although the clone never receives it.
+	promised := store.TestGit(origin, []string{"commit-tree", "HEAD^{tree}", "-m", "promised tip"})
+	store.TestGit(origin, []string{"update-index", "--add", "--cacheinfo", "160000," + promised + ",linked"})
+	store.TestGit(origin, []string{"commit", "-m", "fetched tip"})
 	fetched := store.TestGit(origin, []string{"rev-parse", "HEAD"})
 	clone := filepath.Join(t.TempDir(), "clone")
 	// A drive path follows a third slash in a file URL: file:///C:/...
@@ -94,7 +98,7 @@ func TestPublicationCheckNeverFetchesFromAPromisorRemote(t *testing.T) {
 	store.TestGit(clone, []string{"config", "protocol.file.allow", "always"})
 	store.TestGit(origin, []string{"commit", "--allow-empty", "-m", "tip the clone never fetched"})
 	absent := store.TestGit(origin, []string{"rev-parse", "HEAD"})
-	refs := map[string]string{"refs/heads/master": fetched, "refs/heads/new": absent}
+	refs := map[string]string{"refs/heads/master": fetched, "refs/heads/new": absent, "refs/heads/promised": promised}
 	packs := func() int {
 		found, err := filepath.Glob(filepath.Join(clone, ".git/objects/pack/*.pack"))
 		requireNoError(t, err)
@@ -105,6 +109,10 @@ func TestPublicationCheckNeverFetchesFromAPromisorRemote(t *testing.T) {
 		t.Helper()
 		_, err := verifyPublishedRefs(executor, []publicationEvidence{{heads: []string{saved}}}, refs, target, clone)
 		requireNoError(t, err)
+		_, err = verifyPublishedRefs(executor, []publicationEvidence{{heads: []string{saved, promised}}}, map[string]string{"refs/heads/master": fetched}, target, clone)
+		if err == nil {
+			t.Fatal("an absent saved commit was skipped")
+		}
 		if packs() != before {
 			t.Fatal("the publication check downloaded objects")
 		}

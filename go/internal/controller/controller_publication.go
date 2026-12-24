@@ -462,7 +462,9 @@ func verifyPublishedCommits(executor core.CommandExecutor, target core.ManagedWo
 	if ssh := targets.ManagedTargetSSH(target); ssh != nil {
 		executor = workerstaging.ProjectGitExecutor(executor, ssh)
 	}
-	query := storedObjectsGit(target, directory, []string{"cat-file", "--batch-check=%(objectname) %(objecttype)"}, "find available remote tips")
+	// Both options are needed to skip an absent tip on every supported Git.
+	// Never add them to the walk below: it has to fail on an absent commit.
+	query := storedObjectsGit(target, directory, []string{"rev-list", "--no-walk", "--ignore-missing", "--missing=allow-any", "--stdin"}, "find available remote tips")
 	input := strings.Join(slices.Sorted(maps.Keys(heads)), "\n") + "\n"
 	objects, err := executor.ExecuteWithStdin(&query, strings.NewReader(input))
 	if err != nil {
@@ -473,9 +475,8 @@ func verifyPublishedCommits(executor core.CommandExecutor, target core.ManagedWo
 		return err
 	}
 	var tips []string
-	for _, line := range rustLines(lines) {
-		oid, kind, _ := strings.Cut(line, " ")
-		if _, advertised := heads[oid]; advertised && kind == "commit" {
+	for _, oid := range rustLines(lines) {
+		if _, advertised := heads[oid]; advertised {
 			tips = append(tips, oid)
 		}
 	}
