@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -49,7 +50,7 @@ func TestOnlyThePlaceholderAndEndedProcessesLeaveAContainerIdle(t *testing.T) {
 		t.Setenv("PATH", tools+string(os.PathListSeparator)+os.Getenv("PATH"))
 		core.InstallFakeCommand(tools, program, `
 case "$*" in
-  'inspect --format={{.State.Running}} id') echo true ;;
+  'ps --all --no-trunc --filter id=id --format {{.State}}'*) echo running ;;
   'inspect --format={{.HostConfig.Init}} id') printf '%s\n' "$MJ_TEST_INIT" ;;
   '`+engine.arguments+`') echo 'PID STAT COMMAND'; printf '%s\n' "$MJ_TEST_PROCESSES" ;;
   *) echo "unexpected arguments: $*" >&2; exit 64 ;;
@@ -126,10 +127,10 @@ func TestPodmanProbeDistinguishesStoppedContainerAndLivePlaceholder(t *testing.T
 	id := strings.TrimSpace(string(run.Stdout))
 
 	resolvedID, resolvedFound, resolveErr := resolveContainerID(ctx, runtime, name)
-	wasRunning, wasRunningErr := containerIsRunning(ctx, "podman", id)
+	wasRunning, wasRunningErr := containerPhaseOf(ctx, "podman", id)
 	live := probeContainerDaemon(ctx, runtime, id)
 	stopped := stopContainer(ctx, runtime, id)
-	isRunning, isRunningErr := containerIsRunning(ctx, "podman", id)
+	isRunning, isRunningErr := containerPhaseOf(ctx, "podman", id)
 	afterStop := probeContainerDaemon(ctx, runtime, id)
 	cleanup, err := containerEngine(ctx, "podman", []string{"rm", "--force", id})
 	check(t, err)
@@ -143,7 +144,7 @@ func TestPodmanProbeDistinguishesStoppedContainerAndLivePlaceholder(t *testing.T
 		t.Fatalf("resolved = %q, %t", resolvedID, resolvedFound)
 	}
 	check(t, wasRunningErr)
-	if !wasRunning {
+	if wasRunning != containerRunning {
 		t.Fatal("the placeholder must still be running")
 	}
 	if live != (containerDaemonStatus{kind: containerDaemonExited, containerRunning: true}) {
@@ -151,7 +152,7 @@ func TestPodmanProbeDistinguishesStoppedContainerAndLivePlaceholder(t *testing.T
 	}
 	check(t, stopped)
 	check(t, isRunningErr)
-	if isRunning {
+	if isRunning != containerEnded {
 		t.Fatal("the stopped container still runs")
 	}
 	if afterStop != (containerDaemonStatus{kind: containerDaemonExited, containerRunning: false}) {
@@ -225,5 +226,103 @@ func TestAContainerDaemonPublishesNoHostPid(t *testing.T) {
 	}
 	if _, inContainer := metadata.Placement.Container(); !inContainer {
 		t.Fatalf("placement = %+v", metadata.Placement)
+	}
+}
+
+// Podman cannot start a container whose run, start, stop or rm was cut off, and
+// a cut-off run can also take the name without listing a container. Each is
+// replaced. A container that can hold workers is not, and an ordinary failure
+// to create one is reported as it is.
+func TestOnlyAContainerThatTheEngineCannotBringUpIsReplaced(t *testing.T) {
+	const start, remove, create = "start", "rm --force", "run --detach"
+	const refusal = "simulated refusal"
+	for name, engine := range map[string]struct {
+		status string // "" lists no container
+		// refuses is "once" when the engine refuses start and run until rm,
+		// and "always" when nothing helps.
+		refuses string
+		rm      string // how rm answers when there is nothing to remove
+		leaves  string // the status a refused run leaves behind
+		calls   []string
+		failure string
+	}{
+		"running":                {status: "running"},
+		"running, Podman 4.0":    {status: "Up 2 hours ago"},
+		"stopped":                {status: "exited", calls: []string{start}},
+		"stopped, Podman 4.0":    {status: "Exited (0) 2 hours ago", calls: []string{start}},
+		"created, start works":   {status: "created", calls: []string{start}},
+		"conmon still runs":      {status: "created", refuses: "once", calls: []string{start, remove, create}},
+		"start cut off":          {status: "exited", refuses: "once", calls: []string{start, remove, create}},
+		"stop cut off":           {status: "stopping", refuses: "once", calls: []string{remove, create}},
+		"rm cut off":             {status: "removing", refuses: "once", calls: []string{remove, create}},
+		"docker rm failed":       {status: "dead", refuses: "once", calls: []string{remove, create}},
+		"absent":                 {calls: []string{create}},
+		"absent, but name taken": {refuses: "once", calls: []string{create, remove, create}},
+		"run fails": {
+			refuses: "always", rm: "exit 0", calls: []string{create, remove}, failure: refusal,
+		},
+		"run fails, rm reports a missing container": {
+			refuses: "always", rm: "exit 1", calls: []string{create, remove}, failure: refusal,
+		},
+		"run fails and leaves a container": {
+			refuses: "always", leaves: "created", calls: []string{create}, failure: refusal,
+		},
+		"paused":              {status: "paused", refuses: "once", failure: "run `podman unpause mj-daemon-"},
+		"paused, long status": {status: "Up 2 hours ago (Paused)", refuses: "once", failure: "run `podman unpause mj-daemon-"},
+		"unknown to this mj":  {status: "frozen", refuses: "once", failure: "frozen"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("MJ_TEST_ENGINE_ROOT", root)
+			t.Setenv("MJ_TEST_LEAVES", engine.leaves)
+			t.Setenv("MJ_TEST_RM", engine.rm)
+			t.Setenv("MJ_TEST_REFUSAL", refusal)
+			spec := testContainerSpec(nil)
+			t.Setenv("MJ_TEST_NAME", spec.name)
+			for file, content := range map[string]string{"status": engine.status, "refuses": engine.refuses} {
+				check(t, os.WriteFile(filepath.Join(root, file), []byte(content), 0o600))
+			}
+			core.InstallFakeCommand(root, "podman", `
+cd "$MJ_TEST_ENGINE_ROOT" || exit 64
+status=$(cat status)
+case "$1" in
+  ps)
+    [ -n "$status" ] || exit 0
+    case "$*" in
+      *'{{.State}}'*) printf '%s\t%s\n' "$status" "$MJ_TEST_NAME" ;;
+      *) printf 'id\t%s\n' "$MJ_TEST_NAME" ;;
+    esac ;;
+  start|run)
+    echo "$1 $2" >> calls
+    if [ -s refuses ]; then
+      [ "$1" = start ] || printf '%s' "$MJ_TEST_LEAVES" > status
+      echo "$MJ_TEST_REFUSAL" >&2
+      exit 125
+    fi ;;
+  rm)
+    echo "$1 $2" >> calls
+    [ "$(cat refuses)" != always ] || $MJ_TEST_RM
+    : > refuses
+    : > status
+    echo "$3" ;;
+  *) exit 64 ;;
+esac
+`)
+			err := ensureContainerRunning(context.Background(), "podman", spec)
+			if engine.failure == "" {
+				check(t, err)
+			} else if err == nil || !strings.Contains(err.Error(), engine.failure) {
+				t.Fatalf("error = %v, want %q", err, engine.failure)
+			}
+			calls, err := os.ReadFile(filepath.Join(root, "calls"))
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			want := strings.Join(engine.calls, "\n")
+			if got := strings.TrimSpace(strings.ReplaceAll(string(calls), "start id", start)); got != want {
+				t.Fatalf("calls = %q, want %q", got, want)
+			}
+		})
 	}
 }
