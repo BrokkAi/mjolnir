@@ -261,7 +261,9 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 	}
 	discardReady := !standInExists(filepath.Join(root, "resume-discard-before-ready")) || s.resumeDiscarded
 	if !checkpointOnly && !s.configured && !time.Now().Before(readyAt) && discardReady {
-		_, err := relay.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
+		// The harness still offers what a test seeded, or nothing.
+		options := append([]acpschema.SessionConfigOption{}, relay.OperationalState().ConfigOptions...)
+		_, err := relay.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: options})
 		standInMust(err, "record the configured session")
 		s.configured = true
 	}

@@ -266,7 +266,12 @@ func inspectWorkerRoot(executor core.CommandExecutor, locator *core.TargetsTarge
 	}
 	if host, windows := targets.WindowsTargetOf(locator); windows {
 		if host.Local() {
-			return worker.InspectRoot(workerRoot, mode, commandIDs)
+			output, err := worker.InspectRoot(workerRoot, mode, commandIDs)
+			if store.IsLocalFailure(err) {
+				// The journal is the worker's database, not this daemon's store.
+				err = errors.New(err.Error())
+			}
+			return output, err
 		}
 		output, err := ControlWorker{}.RunWindowsStoreOperation(executor, locator, args)
 		if err == nil && output.Status != 0 {
