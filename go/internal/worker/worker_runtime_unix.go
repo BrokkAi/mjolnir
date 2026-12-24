@@ -3688,7 +3688,7 @@ func prepareHarnessPrivateWith(
 			return RelayWriteResult(relay, func(guard *DurableRelay) (struct{}, error) {
 
 				for _, message := range notices {
-					if _, err := guard.RecordObservation(core.RelayObservationWarning{Message: message}); err != nil {
+					if _, err := guard.RecordObservation(core.RelayWarningOf(message)); err != nil {
 						return struct{}{}, err
 					}
 				}

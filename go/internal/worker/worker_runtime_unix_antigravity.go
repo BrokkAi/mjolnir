@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // handleAntigravityStop answers an Antigravity Stop hook, sampling the
@@ -508,11 +509,11 @@ func (m *AntigravityTaskMonitor) recordFailure(relay *RelayCell, cause error) er
 	} else {
 		m.busySince = nil
 	}
-	message := fmt.Sprintf("Antigravity background task tracking is unavailable; worker replacement is blocked: %v", cause)
+	words := l10n.Msg("Antigravity background task tracking is unavailable; worker replacement is blocked: %s", cause.Error())
+	message := words.English()
 	if m.lastWarning == nil || *m.lastWarning != message {
-		warning := message
 		if err := RelayWriteValue(relay, func(guard *DurableRelay) error {
-			_, err := guard.RecordObservation(core.RelayObservationWarning{Message: warning})
+			_, err := guard.RecordObservation(core.RelayWarningOf(words))
 			return err
 		}); err != nil {
 			return err

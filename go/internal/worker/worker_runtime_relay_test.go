@@ -9289,7 +9289,7 @@ func TestPushGateStartupAndEnvironmentFollowHarnessAndPrimaryOwnership(t *testin
 		runtimeRelayMust(t, err)
 		spec := primarySupervisorSpec(&launch)
 		if harness == core.HarnessKindMuse {
-			if want := []string{"Before-push review is not available for Muse Code; this session runs without review."}; !slices.Equal(notices, want) {
+			if want := "Before-push review is not available for Muse Code; this session runs without review."; len(notices) != 1 || notices[0].English() != want {
 				t.Fatalf("notices = %q", notices)
 			}
 			if runtimeRelayExists(filepath.Join(repository, ".git/hooks/pre-push")) {
@@ -9393,10 +9393,10 @@ func TestPushGateStartupReportsARefusedHookInstallOnce(t *testing.T) {
 	}
 	resolvedHooks, err := core.Canonicalize(hooks)
 	runtimeRelayMust(t, err)
-	if !strings.Contains(notices[0], filepath.Join(resolvedHooks, "pre-push.before-mj")) {
+	if !strings.Contains(notices[0].English(), filepath.Join(resolvedHooks, "pre-push.before-mj")) {
 		t.Fatalf("%s", notices[0])
 	}
-	if !strings.Contains(notices[0], "the gate is not installed") {
+	if !strings.Contains(notices[0].English(), "the gate is not installed") {
 		t.Fatalf("%s", notices[0])
 	}
 	if got := string(runtimeRelayReadFile(t, filepath.Join(hooks, "pre-push"))); got != "existing hook" {

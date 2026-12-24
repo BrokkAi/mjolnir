@@ -621,7 +621,7 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 			t.Fatal("expected withhold notice")
 		}
 		for _, dir := range want {
-			if !strings.Contains(*negotiated.Notice, "tool cache "+dir) {
+			if !strings.Contains(negotiated.Notice.English(), "tool cache "+dir) {
 				t.Fatalf("notice %q did not classify %s as tool cache", *negotiated.Notice, dir)
 			}
 		}
@@ -823,7 +823,7 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 		spec.AdditionalDirectories = slices.Clone(captured.additional)
 		spec.ToolCacheDirectories = slices.Clone(captured.toolCache)
 		negotiated := sessionDirectoriesNegotiate(&spec, nil)
-		if negotiated.Notice == nil || !strings.Contains(*negotiated.Notice, "tool cache "+canonicalFirst) {
+		if negotiated.Notice == nil || !strings.Contains(negotiated.Notice.English(), "tool cache "+canonicalFirst) {
 			t.Fatalf("expected captured tool cache label for %s, got %v", canonicalFirst, negotiated.Notice)
 		}
 	})
