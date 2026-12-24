@@ -1,0 +1,123 @@
+=== untracked, accepted, and another file appears ===
+4 untracked items will not be kept
+  scratch.txt
+  evil name.txt
+  vendor/tool (nested repository)
+  stash 01234567 (WIP)
+Keep directory contents to discard (at least 12.0 MB):
+  Loose files in .mj/keep
+Discard all untracked files, nested repositories and stashes across this session (all repositories and linked worktrees), and any keep files this Move does not carry, including unreadable or newly changed files? [y/N] y
+submitted: discard true, abort false
+
+=== untracked, declined ===
+4 untracked items will not be kept
+  scratch.txt
+  evil name.txt
+  vendor/tool (nested repository)
+  stash 01234567 (WIP)
+Keep directory contents to discard (at least 12.0 MB):
+  Loose files in .mj/keep
+Discard all untracked files, nested repositories and stashes across this session (all repositories and linked worktrees), and any keep files this Move does not carry, including unreadable or newly changed files? [y/N] n
+refused: move cancelled before interruption
+
+=== both, accepted ===
+In-progress Git operation (rebase) will be aborted, discarding conflict resolution.
+Abort Git operations in progress across this session? [y/N] y
+4 untracked items will not be kept
+  scratch.txt
+  evil name.txt
+  vendor/tool (nested repository)
+  stash 01234567 (WIP)
+Keep directory contents to discard (at least 12.0 MB):
+  Loose files in .mj/keep
+Discard all untracked files, nested repositories and stashes across this session (all repositories and linked worktrees), and any keep files this Move does not carry, including unreadable or newly changed files? [y/N] y
+submitted: discard true, abort true
+
+=== both, only the operation accepted ===
+In-progress Git operation (rebase) will be aborted, discarding conflict resolution.
+Abort Git operations in progress across this session? [y/N] y
+4 untracked items will not be kept
+  scratch.txt
+  evil name.txt
+  vendor/tool (nested repository)
+  stash 01234567 (WIP)
+Keep directory contents to discard (at least 12.0 MB):
+  Loose files in .mj/keep
+Discard all untracked files, nested repositories and stashes across this session (all repositories and linked worktrees), and any keep files this Move does not carry, including unreadable or newly changed files? [y/N] n
+refused: move cancelled before interruption
+
+=== a rebase starts after the first answer ===
+4 untracked items will not be kept
+  scratch.txt
+  evil name.txt
+  vendor/tool (nested repository)
+  stash 01234567 (WIP)
+Keep directory contents to discard (at least 12.0 MB):
+  Loose files in .mj/keep
+Discard all untracked files, nested repositories and stashes across this session (all repositories and linked worktrees), and any keep files this Move does not carry, including unreadable or newly changed files? [y/N] y
+In-progress Git operation (rebase) will be aborted, discarding conflict resolution.
+Abort Git operations in progress across this session? [y/N] y
+submitted: discard true, abort true
+
+=== a blocker ===
+refused: cannot move until these blockers are resolved:
+  Dirty submodule
+    - vendor/module
+    fix: commit or discard the changes in vendor/module
+
+=== a blocker appears after the answer ===
+4 untracked items will not be kept
+  scratch.txt
+  evil name.txt
+  vendor/tool (nested repository)
+  stash 01234567 (WIP)
+Keep directory contents to discard (at least 12.0 MB):
+  Loose files in .mj/keep
+Discard all untracked files, nested repositories and stashes across this session (all repositories and linked worktrees), and any keep files this Move does not carry, including unreadable or newly changed files? [y/N] y
+refused: cannot move until these blockers are resolved:
+  Dirty submodule
+    - vendor/module
+    fix: commit or discard the changes in vendor/module
+
+=== preparing again fails ===
+4 untracked items will not be kept
+  scratch.txt
+  evil name.txt
+  vendor/tool (nested repository)
+  stash 01234567 (WIP)
+Keep directory contents to discard (at least 12.0 MB):
+  Loose files in .mj/keep
+Discard all untracked files, nested repositories and stashes across this session (all repositories and linked worktrees), and any keep files this Move does not carry, including unreadable or newly changed files? [y/N] y
+failed: the destination is gone
+
+=== the source is lost after the answer ===
+4 untracked items will not be kept
+  scratch.txt
+  evil name.txt
+  vendor/tool (nested repository)
+  stash 01234567 (WIP)
+Keep directory contents to discard (at least 12.0 MB):
+  Loose files in .mj/keep
+Discard all untracked files, nested repositories and stashes across this session (all repositories and linked worktrees), and any keep files this Move does not carry, including unreadable or newly changed files? [y/N] y
+refused: Source host is gone. Resume will restore from the live checkpoint taken at 2026-12-24T00:00:00Z; later work is not included. Run `mj resume --session session-1 --target <target>` with a target other than podman.
+
+=== --discard-untracked ===
+submitted: discard true, abort false
+
+=== --abort-operation ===
+4 untracked items will not be kept
+  scratch.txt
+  evil name.txt
+  vendor/tool (nested repository)
+  stash 01234567 (WIP)
+Keep directory contents to discard (at least 12.0 MB):
+  Loose files in .mj/keep
+Discard all untracked files, nested repositories and stashes across this session (all repositories and linked worktrees), and any keep files this Move does not carry, including unreadable or newly changed files? [y/N] y
+submitted: discard true, abort true
+
+=== raw checkout ===
+submitted: discard false, abort false
+
+=== in place ===
+submitted: discard false, abort false
+

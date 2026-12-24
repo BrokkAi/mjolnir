@@ -145,7 +145,7 @@ func runtimeStateArchiveSelection(controllerArg *controller.Controller, now time
 // sample, so it is clamped to the same totals the lease is checked against
 // even when nothing was published beforehand. Requested and stored sizes are
 // admitted as given.
-func (r *RuntimeState) reserveResumeContainerCapacity(ctx context.Context, request *client.ResumeSessionRequest) (containerCapacityLease, bool, core.SessionResourceAllocation, error) {
+func (r *RuntimeState) reserveResumeContainerCapacity(ctx context.Context, request *client.ResumeSessionRequest) (containerAdmission, error) {
 	launch, err := blocking(ctx, func() (containerLaunch, error) {
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
@@ -167,14 +167,9 @@ func (r *RuntimeState) reserveResumeContainerCapacity(ctx context.Context, reque
 		}, nil
 	})
 	if err != nil {
-		return containerCapacityLease{}, false, nil, err
+		return containerAdmission{}, err
 	}
-	admission, err := r.admitContainerLaunch(ctx, launch)
-	if err != nil {
-		return containerCapacityLease{}, false, nil, err
-	}
-	lease, held := admission.intoLease()
-	return lease, held, admission.allocation, nil
+	return r.admitContainerLaunch(ctx, launch)
 }
 
 func (r *RuntimeState) lossAffectedWorkerIsAttached(ctx context.Context, sessionID string) (bool, error) {
@@ -194,21 +189,53 @@ func (r *RuntimeState) lossAffectedWorkerIsAttached(ctx context.Context, session
 	return false, nil
 }
 
+// Legacy borrowers recorded only their locator. Inherit the environment
+// runtime only while the borrower still has that exact placement.
+func borrowedEc2Runtime(session *core.SessionRecord, env *store.EnvironmentRecord) *core.TargetRuntimeSettings {
+	if env != nil && env.OwnerSessionID != session.ID && env.Placement.Target != nil && env.Placement.Target.SameResource(session.Target) {
+		return env.Placement.Runtime
+	}
+	return nil
+}
+
+func sessionConfirmedTerminatedEc2(session *core.SessionRecord) (bool, error) {
+	runtime, err := controller.EffectiveSessionTargetRuntime(session)
+	if err != nil || runtime == nil {
+		return false, err
+	}
+	ssh, ok := runtime.Connection.(core.TargetConnectionSsh)
+	if !ok {
+		return false, nil
+	}
+	op, ok := core.Ec2OperationOf(ssh.SSH)
+	if !ok {
+		return false, nil
+	}
+	return store.IsEc2OperationTerminated(op)
+}
+
 // Inspect the actor's attachment before probing a target for explicit recovery.
 func (r *RuntimeState) inspectDisconnectedTarget(ctx context.Context, session *core.SessionRecord, control *LifecycleControl) (controller.ConfirmedTargetLoss, bool, error) {
-	handle, err := r.sessionManager.FindSession(ctx, session.ID)
+	terminatedEc2, err := blocking(ctx, func() (bool, error) { return sessionConfirmedTerminatedEc2(session) })
 	if err != nil {
 		return controller.ConfirmedTargetLoss{}, false, err
 	}
-	if handle != nil && handle.CurrentView().Connected {
-		return controller.ConfirmedTargetLoss{}, false, nil
-	}
-	attached, err := r.lossAffectedWorkerIsAttached(ctx, session.ID)
-	if err != nil {
-		return controller.ConfirmedTargetLoss{}, false, err
-	}
-	if attached {
-		return controller.ConfirmedTargetLoss{}, false, nil
+	// A relay can still publish Connected after AWS confirmed termination.
+	if !terminatedEc2 {
+		handle, err := r.sessionManager.FindSession(ctx, session.ID)
+		if err != nil {
+			return controller.ConfirmedTargetLoss{}, false, err
+		}
+		if handle != nil && handle.CurrentView().Connected {
+			return controller.ConfirmedTargetLoss{}, false, nil
+		}
+		attached, err := r.lossAffectedWorkerIsAttached(ctx, session.ID)
+		if err != nil {
+			return controller.ConfirmedTargetLoss{}, false, err
+		}
+		if attached {
+			return controller.ConfirmedTargetLoss{}, false, nil
+		}
 	}
 	id := session.ID
 	var executor core.CancellableProcessExecutor
@@ -592,11 +619,17 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			}
 			attached := false
 			if session != nil && session.State == core.SessionStateRunning {
-				handle, err := state.sessionManager.FindSession(ctx, sessionID)
+				terminatedEc2, err := blocking(ctx, func() (bool, error) { return sessionConfirmedTerminatedEc2(session) })
 				if err != nil {
 					return nil, err
 				}
-				attached = handle != nil && handle.CurrentView().Connected
+				if !terminatedEc2 {
+					handle, err := state.sessionManager.FindSession(ctx, sessionID)
+					if err != nil {
+						return nil, err
+					}
+					attached = handle != nil && handle.CurrentView().Connected
+				}
 			}
 			// Only a mirror-backed conversion needs its retained host classified.
 			stoppedConversion := false
@@ -668,13 +701,11 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 					return nil, err
 				}
 			}
-			capacityReservation, reserved, resolvedAllocation, err := state.reserveResumeContainerCapacity(ctx, &request)
+			capacity, err := state.reserveResumeContainerCapacity(ctx, &request)
 			if err != nil {
 				return nil, err
 			}
-			if reserved {
-				defer capacityReservation.Drop()
-			}
+			defer capacity.Drop()
 			runSuspendTestHook(ctx, &resumeProvisioningTestHook)
 			loaded, err := blocking(ctx, controller.ControllerLoad)
 			if err != nil {
@@ -684,6 +715,9 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 				if _, found := loaded.Config.Targets[request.TargetTemplateID]; !found {
 					return nil, fmt.Errorf("unknown target %s", core.RustDebugString(request.TargetTemplateID))
 				}
+			}
+			if err := capacity.validateDestination(&loaded.Config, request.TargetTemplateID); err != nil {
+				return nil, err
 			}
 			// The held EC2 admission belongs to the config checked before preparation.
 			// Do not provision a different identity if the configuration changed.
@@ -741,7 +775,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 				loss,
 				&executor,
 				accept,
-				resolvedAllocation,
+				capacity.allocation,
 				prep,
 			); err != nil {
 				return nil, err
