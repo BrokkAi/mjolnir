@@ -16,6 +16,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
@@ -134,8 +135,7 @@ type scopedJoinHandle[T any] struct {
 // value it panicked with.
 type scopedResult[T any] struct {
 	value    T
-	panicked bool
-	panic    any
+	panicked *async.TaskPanic
 }
 
 // spawnScoped runs work on its own goroutine (Rust's `Scope::spawn`),
@@ -147,9 +147,7 @@ func spawnScoped[T any](work func() T) scopedJoinHandle[T] {
 		defer func() {
 			// A goroutine's panic would end the process before anyone joins
 			// it; carry it to the joiner, as a thread's join result does.
-			if recovered := recover(); recovered != nil {
-				result = scopedResult[T]{panicked: true, panic: recovered}
-			}
+			result.panicked = async.CapturePanic(recover())
 			done <- result
 		}()
 		result.value = work()
@@ -161,8 +159,8 @@ func spawnScoped[T any](work func() T) scopedJoinHandle[T] {
 // the panics of threads nobody joined.
 func join[T any](handle scopedJoinHandle[T]) T {
 	result := <-handle.done
-	if result.panicked {
-		panic(result.panic)
+	if result.panicked != nil {
+		panic(result.panicked)
 	}
 	return result.value
 }
