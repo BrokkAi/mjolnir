@@ -30,6 +30,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
+
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -37,22 +38,7 @@ import (
 // Hard-won: #1765: interrupt refusals retain submitted suspend consent.
 func TestSuspendInterruptFailureRoutesAndPreservesConsent(t *testing.T) {
 	consent := core.SuspendConsent{
-		DiscardUntracked: core.UntrackedConsent{
-			Kind: core.ConsentShown,
-			Shown: []core.UntrackedItem{{
-				Kind:     core.UntrackedItemStash,
-				Checkout: core.DefaultCheckoutKey(),
-				Commit:   "stash-commit",
-				Message:  "untracked",
-			}},
-		},
-		AbortOperations: core.OperationConsent{
-			Kind: core.ConsentShown,
-			Shown: []core.ShownOperation{{
-				Checkout: core.DefaultCheckoutKey(),
-				Kind:     core.GitOperationKindMerge,
-			}},
-		},
+		DiscardUntracked: true, AbortOperations: true,
 		HistoryOnly: true,
 	}
 	operation := func(consent core.SuspendConsent) *activeLifecycleOperation {
@@ -190,8 +176,8 @@ func TestLifecycleQuitProtectsSubmissionButNotDaemonCompletion(t *testing.T) {
 				return daemonHTTP.StartSessionLifecycle(context.Background(), client.SessionLifecycleRequestSuspend{
 					Interrupt:           false,
 					SessionID:           sessionID,
-					DiscardUntracked:    core.UntrackedConsent{Kind: core.ConsentAny},
-					AbortOperations:     core.OperationConsent{Kind: core.ConsentNone},
+					DiscardUntracked:    true,
+					AbortOperations:     false,
 					WithoutCheckpoint:   false,
 					ConfirmNoCheckpoint: false,
 					HistoryOnly:         false,

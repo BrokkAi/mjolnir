@@ -409,19 +409,14 @@ func wzDebugAllocation(allocation core.SessionResourceAllocation) string {
 func wzDebugConsent(consent core.SuspendConsent) string {
 	return fmt.Sprintf("SuspendConsent { interrupt: %t, discard_untracked: %s, abort_operations: %s, without_checkpoint: %t, confirm_no_checkpoint: %t, history_only: %t }",
 		consent.Interrupt,
-		wzDebugConsentKind(consent.DiscardUntracked.Kind, consent.DiscardUntracked.Shown),
-		wzDebugConsentKind(consent.AbortOperations.Kind, consent.AbortOperations.Shown),
+		wzDebugConsentKind(consent.DiscardUntracked),
+		wzDebugConsentKind(consent.AbortOperations),
 		consent.WithoutCheckpoint, consent.ConfirmNoCheckpoint, consent.HistoryOnly)
 }
 
-func wzDebugConsentKind[T any](kind core.ConsentKind, shown []T) string {
-	switch kind {
-	case core.ConsentAny:
+func wzDebugConsentKind(yes core.DiscardConsent) string {
+	if yes {
 		return "Any"
-	case core.ConsentShown:
-		return fmt.Sprintf("Shown(%+v)", shown)
-	case core.ConsentNone:
-		return "None"
 	}
 	return "None"
 }

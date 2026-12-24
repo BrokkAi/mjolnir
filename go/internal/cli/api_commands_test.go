@@ -2589,10 +2589,8 @@ func TestGoldenSuspendRefusalAndDryRunOutput(t *testing.T) {
 		Untracked: []core.UntrackedPath{{
 			Checkout: core.DefaultCheckoutKey(),
 			Path:     "scratch.txt",
-			Bytes:    512,
-			Identity: core.NewFileIdentity("abc"),
 		}},
-		KeepDirBytes: 2048,
+		KeepDirs: []core.KeepDir{{Title: "This session"}}, KeepDirBytes: 2048,
 		DryRun: &core.DryRunEstimate{
 			GitDeltaBytes:     &delta,
 			SessionStateBytes: &state,
@@ -2601,7 +2599,7 @@ func TestGoldenSuspendRefusalAndDryRunOutput(t *testing.T) {
 	})
 	dryRunRebase := formatSuspendDryRun(&core.SuspendPreflight{
 		SessionID:  "session-2",
-		Operations: []core.ShownOperation{{Checkout: core.DefaultCheckoutKey(), Kind: core.GitOperationKindRebase}},
+		Operations: []core.GitOperation{{Checkout: core.DefaultCheckoutKey(), Kind: core.GitOperationKindRebase}},
 		DryRun: &core.DryRunEstimate{
 			GitDeltaUnavailableReason: stringPointer("Git size estimate unavailable during rebase"),
 			KeepDirBytes:              0,

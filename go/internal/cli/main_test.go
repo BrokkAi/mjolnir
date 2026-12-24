@@ -36,13 +36,12 @@ func TestGoldenMoveDryRunReportsSnapshotBlockers(t *testing.T) {
 			Paths:  []string{"/workspace/outside"},
 			Remedy: "unrepresented worktree /workspace/outside; push or copy out anything wanted, then run `git -C /workspace/clone worktree remove --force /workspace/outside` or move it inside the clone before suspending",
 		}},
-		KeepDirEntries: []core.KeepDirEntry{{
+		KeepDirs: []core.KeepDir{{
 			Checkout: core.DefaultCheckoutKey(),
-			Path:     "legacy.txt",
-			Bytes:    8,
-			Identity: core.NewFileIdentity("abc"),
+			Title:    "This session", Path: "/workspace/.mj/keep/session-1",
 		}},
 	}
+	preflight.DryRun = &core.DryRunEstimate{KeepDirBytes: 8}
 	route := core.RoutePreviewDirectOrDaemonStream
 	output := formatMoveDryRun(&route, nil, &preflight)
 	core.AssertGolden(t, "testdata", "move-dry-run", output)
