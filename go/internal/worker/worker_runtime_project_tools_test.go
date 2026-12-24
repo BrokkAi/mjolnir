@@ -9,11 +9,17 @@ package worker
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
@@ -47,7 +53,7 @@ func TestFailingProjectRecipeRecordsNoticeAndContinuesPreparation(t *testing.T) 
 	}
 	config.Environment["PATH"] = bin
 	config.Environment["MISE_DATA_DIR"] = filepath.Join(root, "mise")
-	_, install, err := prepareProjectTools(context.Background(), root, []string{checkout}, &config, map[string]string{}, status, relay)
+	_, install, err := prepareProjectTools(context.Background(), root, []string{checkout}, &config, map[string]string{}, status, relay, launchPreparationReads())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +134,8 @@ func TestPostinstallHookRunsUnlessTheImageWasBuiltFromThisRecipe(t *testing.T) {
 	}
 	pending := func(baked string) *string {
 		t.Helper()
-		hook, err := pendingPostinstallHook(context.Background(), checkout, baked)
+		hook, err := pendingPostinstallHook(context.Background(), checkout, baked,
+			recipeReader{reads: launchPreparationReads(), reading: func(string) {}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -193,4 +200,267 @@ func TestBuildCacheLaunchersStayAheadOfProjectShims(t *testing.T) {
 	if got := environment["PATH"]; got != "/wrap:/worker/bin:/data/shims:/managed-node/bin:/usr/bin" {
 		t.Fatalf("PATH = %s", got)
 	}
+}
+
+// stuckMiseVariable makes this test binary a mise that does not end when it is
+// killed, as one that a stalled file system holds: a process outside its group
+// keeps its output open. Its value is the directory for both process IDs.
+const stuckMiseVariable = "MJ_TEST_STUCK_MISE"
+
+func init() {
+	directory := os.Getenv(stuckMiseVariable)
+	if directory == "" {
+		return
+	}
+	name := "holder.pid"
+	if os.Getenv(stuckMiseVariable+"_HOLDER") == "" {
+		name = "mise.pid"
+		holder := exec.Command(os.Args[0])
+		holder.Env = append(os.Environ(), stuckMiseVariable+"_HOLDER=1")
+		holder.Stdout, holder.Stderr = os.Stdout, os.Stderr
+		holder.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if err := holder.Start(); err != nil {
+			os.Exit(1)
+		}
+		for !fileExists(filepath.Join(directory, "holder.pid")) {
+			time.Sleep(time.Millisecond)
+		}
+	}
+	path := filepath.Join(directory, name)
+	if os.WriteFile(path+".new", []byte(strconv.Itoa(os.Getpid())), 0o600) != nil || os.Rename(path+".new", path) != nil {
+		os.Exit(1)
+	}
+	time.Sleep(2 * ioTimeout)
+	os.Exit(1)
+}
+
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+// projectToolsStart is a worker start's project tools step for a checkout with
+// a recipe, run by a preparation that holds the gate.
+type projectToolsStart struct {
+	root, checkout, recipe string
+	relay                  *RelayCell
+	config                 core.WorkerLaunchConfig
+	reads                  harnessPreparationReads
+}
+
+// newProjectToolsStart uses a mise that records its arguments and working
+// directory and then runs script.
+func newProjectToolsStart(t *testing.T, script string) *projectToolsStart {
+	t.Helper()
+	root := t.TempDir()
+	start := &projectToolsStart{root: root, checkout: filepath.Join(root, "checkout"), reads: launchPreparationReads()}
+	start.recipe = filepath.Join(start.checkout, "mise.toml")
+	bin := filepath.Join(root, "bin")
+	for _, directory := range []string{start.checkout, bin} {
+		if err := os.MkdirAll(directory, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(start.recipe, []byte("[hooks]\npostinstall = 'true'\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	script = fmt.Sprintf("#!/bin/sh\nprintf '%%s %%s\\n' \"$(pwd)\" \"$*\" >> '%s/mise.calls'\n%s\n", root, script)
+	if err := os.WriteFile(filepath.Join(bin, "mise"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	start.relay = preparationTestRelay(t, root)
+	start.config = launchConfig(root)
+	start.config.Environment = map[string]string{"PATH": bin + ":/usr/bin:/bin", "MISE_DATA_DIR": filepath.Join(root, "mise")}
+	return start
+}
+
+// stuckMise is the script of a mise that outlives its kill.
+func stuckMise(t *testing.T) string {
+	t.Helper()
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fmt.Sprintf("%s=\"${0%%/*}\" exec '%s'", stuckMiseVariable, program)
+}
+
+func (s *projectToolsStart) run(t *testing.T, ctx context.Context) (*projectToolsInstall, error) {
+	t.Helper()
+	writer, refusal := tryAcquirePreparationWriter(s.relay.preparationWriter, "worker startup")
+	if refusal != nil {
+		t.Fatal(refusal.Message)
+	}
+	defer writer.release()
+	var install *projectToolsInstall
+	err := preparationWriterTrack(ctx, writer, func(ctx context.Context) error {
+		var err error
+		_, install, err = prepareProjectTools(ctx, s.root, []string{s.checkout}, &s.config, nil,
+			async.NewWatchCell(preparationSnapshot{}), s.relay, s.reads)
+		return err
+	})
+	return install, err
+}
+
+// checkGateIsFree checks that the worker's stop does not wait for what the
+// preparation left behind.
+func (s *projectToolsStart) checkGateIsFree(t *testing.T) {
+	t.Helper()
+	select {
+	case <-s.relay.preparationWriter.close():
+	case <-time.After(ioTimeout):
+		t.Error("the preparation gate is still held")
+	}
+}
+
+// checkRefused checks that the launch was refused over the recipe, and that no
+// notice says the session continues.
+func (s *projectToolsStart) checkRefused(t *testing.T, install *projectToolsInstall, err error) {
+	t.Helper()
+	if install != nil || err == nil || !strings.Contains(err.Error(), s.recipe) || !strings.Contains(err.Error(), "did not respond") {
+		t.Fatalf("install = %v, error = %v, want a refusal that names %s", install, err, s.recipe)
+	}
+	if fileExists(filepath.Join(s.root, projectToolsLogFile)) {
+		if log, err := os.ReadFile(filepath.Join(s.root, projectToolsLogFile)); err != nil || strings.Contains(string(log), "will continue") {
+			t.Errorf("the refused launch says it continues: %s (%v)", log, err)
+		}
+	}
+}
+
+// checkMiseWasKilled checks that the stuck mise is gone while the process that
+// holds its output still runs, then ends that one.
+func (s *projectToolsStart) checkMiseWasKilled(t *testing.T) {
+	t.Helper()
+	pid := func(name string) int {
+		contents, err := os.ReadFile(filepath.Join(s.root, "bin", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pid, err := strconv.Atoi(string(contents))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pid
+	}
+	holder := pid("holder.pid")
+	defer syscall.Kill(holder, syscall.SIGKILL) //nolint:errcheck // the test's own process
+	if err := syscall.Kill(holder, 0); err != nil {
+		t.Errorf("nothing held mise's output any more: %v", err)
+	}
+	mise := pid("mise.pid")
+	for deadline := time.Now().Add(ioTimeout); !errors.Is(syscall.Kill(mise, 0), syscall.ESRCH); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the abandoned mise still runs")
+		}
+	}
+}
+
+// A checkout that stops answering during a worker start refuses the launch and
+// leaves the preparation gate free while the read is still stuck (#2346).
+func TestAStalledRecipeReadRefusesTheWorkerStart(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name  string
+		stall func(reads *harnessPreparationReads, stalled *stalledRead)
+	}{
+		{"recipe lookup", func(reads *harnessPreparationReads, stalled *stalledRead) {
+			reads.stat = func(path string) (os.FileInfo, error) {
+				defer stalled.ended()
+				stalled.wait(path)
+				return os.Stat(path)
+			}
+		}},
+		{"postinstall hook", func(reads *harnessPreparationReads, stalled *stalledRead) {
+			reads.readFile = func(path string) ([]byte, error) {
+				defer stalled.ended()
+				stalled.wait(path)
+				return os.ReadFile(path)
+			}
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			start := newProjectToolsStart(t, "echo '{}'")
+			stalled := newStalledRead(t, start.recipe)
+			test.stall(&start.reads, stalled)
+			start.reads.workspaceTimeout = 2 * time.Second
+			install, err := start.run(t, context.Background())
+			start.checkRefused(t, install, err)
+			stalled.finish(t, start.relay.preparationWriter)
+		})
+	}
+}
+
+// A mise status command that neither answers nor ends when it is killed holds
+// nothing. If the checkout still answers, the launch goes on as after any failed
+// status command; if it does not, the launch is refused (#2346).
+func TestAStuckMiseStatusCommandHoldsNothing(t *testing.T) {
+	t.Parallel()
+	for _, checkoutStalls := range []bool{false, true} {
+		t.Run(fmt.Sprintf("checkout stalls %t", checkoutStalls), func(t *testing.T) {
+			t.Parallel()
+			start := newProjectToolsStart(t, stuckMise(t))
+			started := filepath.Join(start.root, "bin", "mise.pid")
+			// Long enough for the stuck mise to start.
+			start.reads.workspaceTimeout = 5 * time.Second
+			stalled := newStalledRead(t, start.recipe)
+			start.reads.stat = func(path string) (os.FileInfo, error) {
+				if checkoutStalls && fileExists(started) {
+					defer stalled.ended()
+					stalled.wait(path)
+				}
+				return os.Stat(path)
+			}
+			install, err := start.run(t, context.Background())
+			if checkoutStalls {
+				start.checkRefused(t, install, err)
+				stalled.finish(t, start.relay.preparationWriter)
+			} else {
+				if err != nil || install == nil {
+					t.Fatalf("install = %v, error = %v, want a planned installation", install, err)
+				}
+				missing := install.missing[0]
+				if missing.statusFailure == nil || !strings.Contains(*missing.statusFailure, "exceeded") || !slices.Equal(missing.files, []string{"mise.toml"}) {
+					t.Fatalf("missing = %#v", missing)
+				}
+				start.checkGateIsFree(t)
+			}
+			start.checkMiseWasKilled(t)
+			// The worker must not change to the checkout to start mise: that
+			// blocks every later command it starts.
+			calls, err := os.ReadFile(filepath.Join(start.root, "mise.calls"))
+			if want := fmt.Sprintf("/ --cd=%s install --dry-run\n", start.checkout); err != nil || string(calls) != want {
+				t.Errorf("mise calls = %q (%v), want %q", calls, err, want)
+			}
+		})
+	}
+}
+
+// Cancelling a worker start during a stuck status command ends the preparation
+// at once, frees the gate and kills the command (#2346).
+func TestCancellingAStuckMiseStatusCommandEndsThePreparation(t *testing.T) {
+	t.Parallel()
+	start := newProjectToolsStart(t, stuckMise(t))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		for !fileExists(filepath.Join(start.root, "bin", "mise.pid")) && ctx.Err() == nil {
+			time.Sleep(time.Millisecond)
+		}
+		cancel()
+	}()
+	ended := make(chan error, 1)
+	go func() {
+		_, err := start.run(t, ctx)
+		ended <- err
+	}()
+	select {
+	case err := <-ended:
+		if err == nil || !strings.Contains(err.Error(), "cancel") {
+			t.Errorf("error = %v, want the step's cancellation", err)
+		}
+	case <-time.After(ioTimeout):
+		t.Fatal("the cancelled preparation waits for mise")
+	}
+	start.checkGateIsFree(t)
+	start.checkMiseWasKilled(t)
 }
