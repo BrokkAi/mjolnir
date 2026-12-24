@@ -63,7 +63,13 @@ const toolDetailPendingRevision int64 = activityResponsesRevision + 1
 const mirrorManifestRevision int64 = toolDetailPendingRevision + 1
 const priorityRedesignRevision int64 = mirrorManifestRevision + 1
 const activityDismissedRepliesRevision int64 = priorityRedesignRevision + 1
-const quietTurnUsageRevision int64 = activityDismissedRepliesRevision + 1
+
+// Revisions 218 to 220 stay taken. Builds gave each of them to different
+// changes, first 218 to a column that was withdrawn, so a store that recorded
+// one of them does not show which changes it has.
+const ambiguousRevision int64 = activityDismissedRepliesRevision + 3
+
+const quietTurnUsageRevision int64 = ambiguousRevision + 1
 const unfinishedTurnsRevision int64 = quietTurnUsageRevision + 1
 const parkedSourceRevision int64 = unfinishedTurnsRevision + 1
 const elicitationWordsRevision int64 = parkedSourceRevision + 1
