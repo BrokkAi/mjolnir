@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 const kimiTaskPollInterval = 500 * time.Millisecond
@@ -354,14 +355,15 @@ func (m *KimiTaskMonitor) recordFailure(relay *RelayCell, err error) error {
 	exponent := min(max(m.consecutiveFailures, 1)-1, 4)
 	delay := min(kimiTaskPollInterval*time.Duration(uint32(1)<<exponent), kimiTaskMaxRetryDelay)
 	m.retryAt = time.Now().Add(delay)
-	message := "Kimi background task tracking is unavailable; worker replacement is blocked: " + err.Error()
+	words := l10n.Msg("Kimi background task tracking is unavailable; worker replacement is blocked: %s", err.Error())
+	message := words.English()
 	warn := m.lastWarning == nil || *m.lastWarning != message
 	if err := RelayWriteValue(relay, func(guard *DurableRelay) error {
 		if err := guard.KimiBackgroundTasksUnavailable(); err != nil {
 			return err
 		}
 		if warn {
-			if _, err := guard.RecordObservation(core.RelayObservationWarning{Message: message}); err != nil {
+			if _, err := guard.RecordObservation(core.RelayWarningOf(words)); err != nil {
 				return err
 			}
 		}
@@ -473,8 +475,7 @@ func prepareKimiRuntimeEvent(ctx context.Context, monitor *KimiTaskMonitor, rela
 			return err
 		}
 		if native := monitor.promptDiagnostic(); native != nil {
-			current.Message = "prompt failed: " + native.Message
-			*event = current
+			*event = core.RuntimeWarningOf(l10n.Msg("prompt failed: %s", native.Message))
 		}
 		return nil
 	case core.RuntimeEventPromptFinished:

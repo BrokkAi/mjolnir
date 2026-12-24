@@ -411,9 +411,9 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 			return err
 		}
 	case core.RelayObservationWarning:
-		pushSystemMessage(mutation, event, l10n.Msg("warning: %s", observation.Message))
+		pushSystemMessage(mutation, event, warningLine(observation.Message, observation.Words))
 	case core.RelayObservationSessionFault:
-		pushSystemMessage(mutation, event, l10n.Msg("warning: %s", observation.Message))
+		pushSystemMessage(mutation, event, warningLine(observation.Message, nil))
 	case core.RelayObservationSessionRestarted:
 		setPendingElicitations(mutation, []core.ElicitationRequest{})
 		configuration := cloneSessionConfiguration(current.Configuration)

@@ -2822,9 +2822,9 @@ func (r *DurableRelay) RecordCommandInterrupted(commandID string, reason core.Ou
 		if err != nil {
 			return 0, err
 		}
-		if _, err := r.RecordObservation(core.RelayObservationWarning{
-			Message: "The turn could not be resumed automatically because the session's queue is full. Remove queued input or continue the task manually.",
-		}); err != nil {
+		if _, err := r.RecordObservation(core.RelayWarningOf(
+			l10n.Msg("The turn could not be resumed automatically because the session's queue is full. Remove queued input or continue the task manually."),
+		)); err != nil {
 			return 0, err
 		}
 	}

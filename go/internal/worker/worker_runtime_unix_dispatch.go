@@ -27,6 +27,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // sessionConfiguration is where the harness is in configuring its session.
@@ -2303,7 +2304,7 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 			Message: event.Message,
 		})
 	case core.RuntimeEventWarning:
-		return observe(core.RelayObservationWarning{Message: event.Message})
+		return observe(core.RelayObservationWarning{Message: event.Message, Words: event.Words})
 	case core.RuntimeEventHarnessRestarting:
 		// Close admission before interrupting anything: interruption may
 		// otherwise promote a replacement ahead of SessionRestarted.
@@ -2314,7 +2315,7 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 		if err := relay.retireHarnessProcessState(); err != nil {
 			return err
 		}
-		if err := observe(core.RelayObservationWarning{Message: event.Message}); err != nil {
+		if err := observe(core.RelayObservationWarning{Message: event.Message, Words: event.Words}); err != nil {
 			return err
 		}
 		// Record the prompt before its controls: terminating a cancel
@@ -2394,7 +2395,7 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 			return err
 		}
 		if relay.OperationalState().Execution != core.RelayExecutionStateClosed {
-			if err := observe(core.RelayObservationWarning{Message: "ACP runtime stopped"}); err != nil {
+			if err := observe(core.RelayWarningOf(l10n.Msg("ACP runtime stopped"))); err != nil {
 				return err
 			}
 		}

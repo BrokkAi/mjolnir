@@ -643,13 +643,13 @@ func primarySupervisorSpec(config *core.WorkerLaunchConfig) AcpSupervisorSpec {
 // prepareReviewGate records each repository's session start and, for a
 // gated primary, installs the before-push hook; it returns notices for the
 // user.
-func prepareReviewGate(launch *core.WorkerLaunchConfig) ([]string, error) {
+func prepareReviewGate(launch *core.WorkerLaunchConfig) ([]l10n.Message, error) {
 	if !launch.PreparesReview() {
-		return []string{}, nil
+		return nil, nil
 	}
-	notices := []string{}
+	var notices []l10n.Message
 	if !launch.ReviewTools() {
-		notices = append(notices, fmt.Sprintf("Before-push review is not available for %s; this session runs without review.", launch.Harness.DisplayName()))
+		notices = append(notices, l10n.Msg("Before-push review is not available for %s; this session runs without review.", launch.Harness.DisplayName()))
 		return notices, nil
 	}
 	runner := workerreview.NewBoundedGit(workerreview.WorkspaceStateTimeout)
@@ -666,24 +666,24 @@ func prepareReviewGate(launch *core.WorkerLaunchConfig) ([]string, error) {
 		if !launch.ReviewGate() {
 			continue
 		}
-		var reason *string
+		var reason *l10n.Message
 		installed, err := workerreview.InstallPrePushHook(runner, repository)
 		if err != nil {
-			text := err.Error()
-			reason = &text
+			words := l10n.Msg("%s", err.Error())
+			reason = &words
 		} else {
 			switch installed := installed.(type) {
 			case workerreview.HookInstallRefusedExistingBackup:
-				text := fmt.Sprintf("%s already exists", installed.Path)
-				reason = &text
+				words := l10n.Msg("%s already exists", installed.Path)
+				reason = &words
 			case workerreview.HookInstallRefusedWorkTreeHooksDirectory:
-				text := fmt.Sprintf("%s is inside the work tree and is not ignored", installed.Path)
-				reason = &text
+				words := l10n.Msg("%s is inside the work tree and is not ignored", installed.Path)
+				reason = &words
 			case workerreview.HookInstallInstalled, workerreview.HookInstallRewritten:
 			}
 		}
 		if reason != nil {
-			notices = append(notices, fmt.Sprintf("Before-push review in %s: %s; the gate is not installed.", repository, *reason))
+			notices = append(notices, l10n.Msg("Before-push review in %s: %s; the gate is not installed.", repository, *reason))
 		}
 	}
 	return notices, nil
