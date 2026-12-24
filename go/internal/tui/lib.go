@@ -1344,6 +1344,10 @@ type DashboardPasteTarget struct {
 	session    *string
 	pane       PaneId
 	focus      Focus
+	// takesText is whether a text field of the open dialog could take the
+	// text. Text asked for while a dialog was busy does not land in a field
+	// that takes text again when it arrives.
+	takesText bool
 }
 
 // quotaRenderedSelection is the selected quota row and the first and last

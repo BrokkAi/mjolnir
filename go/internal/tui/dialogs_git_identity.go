@@ -412,7 +412,7 @@ func renderGitIdentityDialog(frame *chat.Frame, area uv.Rectangle, dialog *GitId
 	}
 	form.BeginFrame()
 	title := dismissibleModalTitle(&form.Form, popup, l10n.T("Set up Git identity"), chat.Title(true), !dialog.saving)
-	viewport := renderScrollingModal(frame, form, popup, title, body, fieldsTop+len(fields), focusedRow)
+	viewport := renderScrollingModal(frame, form, popup, chat.Modal().WithTitle(title), body, fieldsTop+len(fields), focusedRow)
 	renderViewportText(frame, viewport, text, 0, textRows)
 	for index, field := range fields {
 		rect := viewport.Row(fieldsTop+index, 1)
