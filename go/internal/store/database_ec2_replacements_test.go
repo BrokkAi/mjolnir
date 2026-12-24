@@ -634,3 +634,47 @@ func TestEc2DelegationFinishSuppressionAndStaleVersionRejection(t *testing.T) {
 	}
 
 }
+
+func TestPendingEc2AutoResume(t *testing.T) {
+	const childEnv = "MJ_EC2_PENDING_RESUME_STORE_TEST"
+	if os.Getenv(childEnv) == "" {
+		targets.NewIsolatedTest(targets.TestName("store", t.Name())).Env(childEnv, "1").IsolatedStore(t.TempDir()).Run()
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	const version = "2026-01-01T00:00:00Z"
+	versions := map[string]string{}
+	for _, phase := range []core.Ec2HostReplacementPhase{core.Ec2ReplacementPhaseResumingSessions, core.Ec2ReplacementPhasePaused, core.Ec2ReplacementPhaseCompleted} {
+		id := string(phase)
+		versions[id] = version
+		r := core.Ec2HostReplacementRecord{
+			TargetName: id, ReplacementID: id, OldOperation: "old", Phase: phase,
+			StartedAt: version, UpdatedAt: version,
+			SessionsToResume: []core.Ec2ResumeCandidate{{SessionID: id, ExpectedUpdatedAt: version}},
+		}
+		if phase == core.Ec2ReplacementPhaseResumingSessions {
+			for _, child := range []string{"failed", "skipped", "stale"} {
+				r.SessionsToResume = append(r.SessionsToResume, core.Ec2ResumeCandidate{SessionID: child, ExpectedUpdatedAt: version})
+				versions[child] = version
+			}
+			versions["stale"] = "2026-01-01T00:00:01Z"
+			r.ResumedSessions = map[string]string{"failed": "failed", "skipped": "skipped"}
+		}
+		if _, ok, err := ClaimEc2HostReplacement(r); err != nil || !ok {
+			t.Fatalf("claim %s: %v %v", phase, ok, err)
+		}
+	}
+	want := map[string]bool{string(core.Ec2ReplacementPhaseResumingSessions): true}
+	for id, v := range versions {
+		if got, err := PendingEc2AutoResume(id, v); err != nil || got != want[id] {
+			t.Errorf("pending %s = %t, %v, want %t", id, got, err, want[id])
+		}
+	}
+	if got, err := PendingEc2AutoResumeSessions(versions); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("pending sessions = %v, %v, want %v", got, err, want)
+	}
+	if got, err := PendingEc2AutoResumeSessions(nil); err != nil || got == nil || len(got) != 0 {
+		t.Errorf("empty lookup = %#v, %v", got, err)
+	}
+}
