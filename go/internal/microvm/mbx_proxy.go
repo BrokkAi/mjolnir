@@ -40,6 +40,9 @@ const (
 	// microvmMbxMaxJSONBytes is the same JSON response limit as
 	// mbx-cache-core's S3 transport.
 	microvmMbxMaxJSONBytes = 16 * 1024 * 1024
+	// microvmMbxReadFailed is what the guest reads for every failure other
+	// than an S3 refusal.
+	microvmMbxReadFailed = "mbx cache read failed; the reason is in the proxy's log on the Nitro host"
 )
 
 // microvmMbxProxyArgs is `microvm mbx-proxy`: serve the read-only cache for
@@ -526,6 +529,11 @@ func (p *microvmMbxProxy) ServeHTTP(w http.ResponseWriter, request *http.Request
 	case err != nil:
 		message := microvmMbxDiagnostic(err)
 		fmt.Fprintf(os.Stderr, "mbx cache read for %s: %s\n", namespace, message)
+		// The guest is untrusted, and other errors can name host paths,
+		// addresses or the instance role.
+		if _, refusal := err.(*microvmMbxS3Error); !refusal {
+			message = microvmMbxReadFailed
+		}
 		microvmMbxPlainText(w, http.StatusBadGateway, message)
 	case response == nil:
 		microvmMbxPlainText(w, http.StatusNotFound, "object absent from S3")

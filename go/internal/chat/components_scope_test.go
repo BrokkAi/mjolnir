@@ -618,3 +618,54 @@ func TestValidationCanRevealAGrowingBlockWithoutChangingFocus(t *testing.T) {
 	form.Handle(formScrollDown(12, 2))
 	requireOffset(t, form.Viewport(area, 20, rowRange(3, 6)), 3)
 }
+
+func TestEnterWaitsForADisabledButtonOnlyUntilFocusMoves(t *testing.T) {
+	const (
+		list uint8 = iota + 1
+		create
+		existing
+		cancel
+	)
+	enter := func(form *Form[uint8]) Interaction[uint8] { return form.Handle(key(tea.KeyEnter)).Action }
+	draw := func(form *Form[uint8], ready bool) {
+		form.BeginFrame()
+		form.Register(list, ControlKindChoiceList{Len: 3}, uv.Rect(0, 0, 10, 3), true)
+		form.Register(create, ControlKindButton{}, uv.Rect(0, 3, 10, 1), ready)
+		form.Register(existing, ControlKindButton{}, uv.Rect(0, 4, 10, 1), true)
+		form.Register(cancel, ControlKindButton{}, uv.Rect(0, 5, 10, 1), true)
+		form.EndFrame(list)
+	}
+	for _, test := range []struct {
+		name string
+		// during is what happens to the form while create is disabled.
+		during func(form *Form[uint8])
+		want   Interaction[uint8]
+	}{
+		{"nothing", func(*Form[uint8]) {}, InteractionActivate[uint8]{ID: create}},
+		{"a clone", func(form *Form[uint8]) { *form = form.Clone() }, InteractionActivate[uint8]{ID: create}},
+		{"focus on the waiting button", func(form *Form[uint8]) { form.Focus(create) }, InteractionActivate[uint8]{ID: create}},
+		{"focus elsewhere", func(form *Form[uint8]) { form.Focus(cancel) }, InteractionActivate[uint8]{ID: cancel}},
+		{"focus where the repair put it", func(form *Form[uint8]) { form.Focus(existing) }, InteractionActivate[uint8]{ID: existing}},
+		{"held Tab", func(form *Form[uint8]) {
+			form.Handle(tea.KeyPressMsg{Code: tea.KeyTab, IsRepeat: true})
+		}, InteractionActivate[uint8]{ID: cancel}},
+		{"wheel over the list", func(form *Form[uint8]) {
+			form.Handle(tea.MouseWheelMsg{X: 1, Y: 1, Button: tea.MouseWheelDown})
+		}, InteractionActivate[uint8]{ID: list}},
+		{"a cleared form", func(form *Form[uint8]) { form.Clear() }, InteractionActivate[uint8]{ID: list}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			form := NewForm[uint8]()
+			draw(&form, true)
+			form.Focus(create)
+			draw(&form, false)
+			requireAction[uint8](t, enter(&form), nil)
+			test.during(&form)
+			if test.want == (InteractionActivate[uint8]{ID: create}) {
+				requireAction[uint8](t, enter(&form), nil)
+			}
+			draw(&form, true)
+			requireAction(t, enter(&form), test.want)
+		})
+	}
+}
