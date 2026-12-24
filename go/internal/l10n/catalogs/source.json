@@ -9127,6 +9127,11 @@
         "internal/wiretypes/review.go"
       ]
     },
+    "Finish or close this dialog first, then open Settings.": {
+      "in": [
+        "internal/tui/dialogs.go"
+      ]
+    },
     "Finished": {
       "in": [
         "internal/tui/notify.go"

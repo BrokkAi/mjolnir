@@ -1986,7 +1986,16 @@ func (d *DashboardState) activateConfirmationButton(confirmation Confirmation, i
 		d.restoreDismissedMode(c.Previous)
 		switch {
 		case (c.Retry != nil && index == 2) || (c.Retry == nil && index == 1):
-			d.BeginSetup()
+			// The failure can come over any screen, which Settings must not
+			// discard: an import's question, a failed save, typed text. The
+			// launch's own failure would keep an ordinary notice off the bar.
+			switch d.mode.(type) {
+			case ModeDashboard, ModeNew, ModeResume:
+				d.BeginSetup()
+			case ModeSetup:
+			default:
+				d.SetFailureNotice(l10n.T("Finish or close this dialog first, then open Settings."))
+			}
 			return DashboardActionNone{}
 		case index == 1:
 			var retry DashboardAction = DashboardActionNone{}
@@ -2330,7 +2339,8 @@ func (d *DashboardState) ShowNormalRestart(sessionID string) {
 
 // showRestartQuestion opens question unless the person has opened something
 // else since they chose the command. Then a notice says that nothing was
-// restarted and which command asks again.
+// restarted and which command asks again. It is a failure's, as what is open
+// can be a failure that has just taken the bar, which drops other notices.
 func (d *DashboardState) showRestartQuestion(sessionID string, question Confirmation) {
 	if d.openLate(func() {
 		dialog := newConfirmDialog(question)
@@ -2344,10 +2354,10 @@ func (d *DashboardState) showRestartQuestion(sessionID string, question Confirma
 	case container.Preview.Settings != nil:
 		// Only the preview holds the new settings: another upgrade question
 		// would be about the stored ones.
-		d.SetNotice(l10n.F("The container settings of %s were not saved: they need the container recreated. Choose Container settings again.", name))
+		d.SetFailureNotice(l10n.F("The container settings of %s were not saved: they need the container recreated. Choose Container settings again.", name))
 	case container.UpgradeOnly:
-		d.SetNotice(l10n.F("The container upgrade of %s needs your confirmation. Choose Upgrade container again.", name))
+		d.SetFailureNotice(l10n.F("The container upgrade of %s needs your confirmation. Choose Upgrade container again.", name))
 	default:
-		d.SetNotice(l10n.F("The restart of %s needs your confirmation. Choose Restart agent again.", name))
+		d.SetFailureNotice(l10n.F("The restart of %s needs your confirmation. Choose Restart agent again.", name))
 	}
 }

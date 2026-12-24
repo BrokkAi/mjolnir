@@ -290,7 +290,6 @@ func TestALateRestartQuestionKeepsWhatIsOpen(t *testing.T) {
 			}
 			dashboard := dashboardWithSession(runningSession())
 			dashboard.ShowLaunchFailure("failed", nil)
-			dashboard.notices.ClearAny()
 			test.ask(dashboard)
 			notice, _ := dashboard.Notice()
 			if !strings.Contains(notice, test.want) {
@@ -305,5 +304,30 @@ func TestALateRestartQuestionKeepsWhatIsOpen(t *testing.T) {
 				t.Errorf("on the dashboard: %T", dashboard.mode)
 			}
 		})
+	}
+}
+
+// Settings on a failed launch does not discard the dialog beneath, which may
+// be the only place that shows a result.
+func TestSettingsOnAFailedLaunchKeepsTheDialogBeneath(t *testing.T) {
+	dashboard := dashboardWithSession(runningSession())
+	dashboard.BeginSetup()
+	dialog := setupDialog(t, dashboard)
+	dialog.saving = true
+	dashboard.ShowLaunchFailure("failed", nil)
+	dashboard.SetupSaved(dialog.generation, core.Config{}, false, errors.New("disk full"))
+	dashboard.HandleKey(key('s'))
+	if setupDialog(t, dashboard) != dialog {
+		t.Error("the Settings that failed to save were replaced")
+	}
+	if screen := strings.Join(drawn(dashboard, 120, 40), "\n"); !strings.Contains(screen, "disk full") {
+		t.Errorf("the failure is not shown:\n%s", screen)
+	}
+
+	dashboard = dashboardWithSession(runningSession())
+	dashboard.ShowLaunchFailure("failed", nil)
+	dashboard.HandleKey(key('s'))
+	if !isMode[ModeSetup](dashboard.mode) {
+		t.Errorf("Settings did not open over the dashboard: %T", dashboard.mode)
 	}
 }

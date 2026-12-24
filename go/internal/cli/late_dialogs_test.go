@@ -60,6 +60,36 @@ func TestTheEndOfAnImportKeepsWhatIsOpen(t *testing.T) {
 	}
 }
 
+// The question of an import survives Settings on a failed launch that came
+// before or after it, and its answer still ends the import.
+func TestSettingsOnAFailedLaunchKeepsTheImportQuestion(t *testing.T) {
+	for _, failureFirst := range []bool{true, false} {
+		c, updates := lateDashboard()
+		if failureFirst {
+			c.dashboard.ShowLaunchFailure("failed", tui.DashboardActionNone{})
+		}
+		updates <- dashboardImportUpdateFinished{taskID: 1, result: dashboardImportTaskResultNeedsBundle{}}
+		c.drainImportTasks()
+		if !failureFirst {
+			c.dashboard.ShowLaunchFailure("failed", tui.DashboardActionNone{})
+		}
+		c.dashboard.HandleKey(tea.KeyPressMsg{Code: 's', Text: "s"})
+		if notice, _ := c.dashboard.Notice(); !strings.Contains(notice, "then open Settings") {
+			t.Errorf("failure first %v: notice %q", failureFirst, notice)
+		}
+		answer := c.dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyEscape})
+		if _, ok := answer.(tui.DashboardActionConfirmImportBundle); !ok {
+			t.Fatalf("failure first %v: the question is gone: %T", failureFirst, answer)
+		}
+		if err := applyDashboardAction(t.Context(), c, answer); err != nil {
+			t.Fatal(err)
+		}
+		if c.pendingImport != nil || c.dashboard.ModalOpen() {
+			t.Errorf("failure first %v: the import did not end", failureFirst)
+		}
+	}
+}
+
 // The Resume wizard of a session just imported opens on the dashboard only.
 func TestAnImportedSessionDoesNotReplaceAnOpenWizard(t *testing.T) {
 	c, _ := lateDashboard()

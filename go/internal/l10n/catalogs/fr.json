@@ -2142,6 +2142,7 @@
     "Find, adopt, or explicitly destroy managed workers missing from state": "Trouver, adopter ou détruire explicitement les workers gérés absents de l'état",
     "Finding your agents…": "Recherche de vos agents…",
     "Findings": "Constats",
+    "Finish or close this dialog first, then open Settings.": "Terminez ou fermez d'abord cette boîte de dialogue, puis ouvrez Paramètres.",
     "Finished": "Terminé",
     "Finished forward recovery for upgraded Move %s on destination.": "La reprise vers l'avant du déplacement %s, mis à niveau, s'est terminée sur la destination.",
     "Finishing dictation… click the microphone again to cancel": "Fin de la dictée… cliquez de nouveau sur le micro pour annuler",
