@@ -64,7 +64,7 @@ func (r *minimaxModelRemain) UnmarshalJSON(data []byte) error {
 // MinimaxUsageQuery asks the M Plan usage endpoint for the windows of the
 // profile's MINIMAX_API_KEY.
 func MinimaxUsageQuery(ctx context.Context, environment map[string]string) ([]wiretypes.QuotaWindow, error) {
-	key, ok := environment["MINIMAX_API_KEY"]
+	key, ok := core.LookupEnvironment(environment, "MINIMAX_API_KEY")
 	if !ok || strings.TrimSpace(key) == "" {
 		return nil, errors.New("MiniMax M Plan quota needs MINIMAX_API_KEY in the profile environment; configure it from secrets.toml or export it and restart the daemon")
 	}
