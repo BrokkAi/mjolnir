@@ -1319,7 +1319,7 @@ func TestARepeatedSignalEndsAStuckQuitAndRestoresTheTerminal(t *testing.T) {
 				return
 			}
 			requireRestoredFlags(t, master, fixture.originalTermios)
-			waitForOutput(t, master, output, leaveScreen, time.Now().Add(ptyTimeout))
+			waitForOutput(t, master, output, leaveScreen+"\x1b[?25h", time.Now().Add(ptyTimeout))
 			// Neither a frame nor the ordinary quit's message follows.
 			text := output.String()
 			left := strings.LastIndex(text, leaveScreen)
