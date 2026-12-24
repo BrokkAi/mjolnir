@@ -228,3 +228,69 @@ func TestAStartupStepThatCannotBeSettledReportsOnceAndSettlesLater(t *testing.T)
 	}
 	startupTestCancelAndJoin(t, state)
 }
+
+// Hard-won: #2261: a sender was told its message was not delivered, and the message was then delivered.
+func TestASenderIsToldOnlyAboutAMessageThatHasEnded(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	logs := startupRetryLogs(t)
+	manager := newTestRemoteManager(t, "session-1")
+	state := durableRuntimeStateWithManager(t, manager)
+	state.startupRetryBackoff = time.Millisecond
+	insertStartingSession(t, state, "")
+	sender := runtimeTestSession("sender-1", core.DefaultWorkspaceID, core.SessionStateRunning)
+	if err := store.SaveSession(&sender); err != nil {
+		t.Fatal(err)
+	}
+	startupRetryExec(t, `CREATE TRIGGER refuse_settlement BEFORE UPDATE OF phase ON startup_steps
+		WHEN NEW.phase='failed' BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`)
+	if err := state.queueStartupSessionMessage(t.Context(), "session-1", queuedSessionMessage{
+		RequestID: "bring-logs", SenderID: "sender-1", SenderTitle: "sender", Text: "bring the logs", CreatedAtMs: 5,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	commandID := core.GeneratedPromptSessionMessageTurn.CommandID("bring-logs")
+	eventExists := func(key string) bool {
+		t.Helper()
+		exists, err := store.MailboxEventExists(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return exists
+	}
+	setState := func(want core.SessionState) {
+		t.Helper()
+		session, found := state.SessionRecord("session-1")
+		if !found {
+			t.Fatal("the starting session is not published")
+		}
+		session.State = want
+		if err := store.SaveSession(&session); err != nil {
+			t.Fatal(err)
+		}
+		startupTestWaitUntil(t, 5*time.Second, "the session state to be published", func() bool {
+			current, known := state.SessionState("session-1")
+			return known && current == want
+		})
+	}
+	setState(core.SessionStateError)
+	startupTestWaitUntil(t, 10*time.Second, "the settlement to be retried past the step's attempts", func() bool {
+		return startupLogLines(logs, "DEBUG", "command_id="+commandID+" ") >= 2*int(startupStepAttempts)
+	})
+	if eventExists("undelivered-" + commandID) {
+		t.Fatal("the sender was told the message was not delivered while it could still be")
+	}
+
+	// The session recovers before the settlement can be saved.
+	setState(core.SessionStateProvisioning)
+	startupRetryExec(t, "DROP TRIGGER refuse_settlement")
+	startupTestPublish(t, manager, "session-1", readyStartupView())
+	startupTestWaitUntil(t, 10*time.Second, "the message to be delivered", func() bool {
+		return eventExists("session-message-bring-logs") && len(startupTestDeliveries(t)) == 0
+	})
+	if eventExists("undelivered-" + commandID) {
+		t.Fatal("the sender was told that a delivered message was not delivered")
+	}
+	startupTestCancelAndJoin(t, state)
+}

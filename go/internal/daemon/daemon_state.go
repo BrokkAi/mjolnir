@@ -1631,8 +1631,9 @@ func (r *RuntimeState) reportUndeliveredSessionMessage(ctx context.Context, targ
 	if err != nil {
 		return err
 	}
+	stored := fmt.Sprintf("the message was not delivered: %s", reason)
 	enqueued, err := blocking(ctx, func() (store.Enqueued, error) {
-		return store.EnqueueTurnMailboxEvent(eventKey, message.SenderID, string(eventJSON), true)
+		return store.FailSessionMessageStep(commandID, stored, eventKey, message.SenderID, string(eventJSON))
 	})
 	if err != nil {
 		return err
@@ -1640,11 +1641,7 @@ func (r *RuntimeState) reportUndeliveredSessionMessage(ctx context.Context, targ
 	if _, gone := enqueued.(store.EnqueuedTargetGone); gone {
 		slog.Warn("could not tell the sender its message was not delivered", "sender", message.SenderID, "target_id", targetID)
 	}
-	stored := fmt.Sprintf("the message was not delivered: %s", reason)
-	_, err = blocking(ctx, func() (struct{}, error) {
-		return struct{}{}, store.FailRetainedStartupStep(commandID, stored)
-	})
-	return err
+	return nil
 }
 
 // Deliver one held peer message. A protocol-36 worker takes the same

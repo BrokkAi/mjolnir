@@ -330,26 +330,30 @@ func SetStartupDeliveryPhase(commandID, phase string, err *string) error {
 	return failure
 }
 
-// FailRetainedStartupStep records that a peer message queued during startup
-// will not be delivered.
+// FailSessionMessageStep ends a peer message queued during startup that will
+// not be delivered, and queues the event that tells its sender. Both commit
+// together, so a sender is never told that about a message that can still be
+// delivered.
 //
 // SetStartupDeliveryPhase deletes a failed ungrouped step that is not a user
 // prompt. This row has to stay: it is the receipt a retry reads, so the same
 // request is not sent again after startup has already failed.
-func FailRetainedStartupStep(commandID, err string) error {
-	_, failure := submitDatabaseWrite("retain failed session message", func(connection *Connection) (struct{}, error) {
-		changed, err := startupRowsAffected(connection.Exec(`UPDATE startup_steps SET phase='failed',error=?2
-                 WHERE command_id=?1
-                   AND phase IN ('pending','delivering','accepted','cancelling','rejecting','failed')`, commandID, err))
+func FailSessionMessageStep(commandID, reason, eventKey, senderID, eventJSON string) (Enqueued, error) {
+	return submitMailboxEvent(senderID, func(tx Queryer) (Enqueued, error) {
+		enqueued, err := EnqueueTurnMailboxEventWith(tx, eventKey, senderID, eventJSON, true)
 		if err != nil {
-			return struct{}{}, err
+			return nil, err
+		}
+		changed, err := startupRowsAffected(tx.Exec(`UPDATE startup_steps SET phase='failed',error=?2
+                 WHERE command_id=?1 AND phase IN ('pending','delivering','rejecting')`, commandID, reason))
+		if err != nil {
+			return nil, err
 		}
 		if changed != 1 {
-			return struct{}{}, errors.New("startup delivery disappeared")
+			return nil, errors.New("startup delivery disappeared")
 		}
-		return struct{}{}, nil
+		return enqueued, nil
 	})
-	return failure
 }
 
 // ClaimStartupDelivery marks a step as delivering, unless it was withdrawn
