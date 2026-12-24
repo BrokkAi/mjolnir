@@ -535,7 +535,7 @@ func TestCancelledLeaseRequestIsSkippedBeforeSync(t *testing.T) {
 	defer writer.Shutdown()
 	smFailIfTheActorStalls(t, "cancelled lease blocked the actor")
 	relayRoot := smRelayRoot(t)
-	actor, _ := smActorWithoutLoop(t, relayRoot)
+	actor, _ := smActorWithoutLoop(t.Context(), t, relayRoot)
 	syncs := func() int {
 		text, err := os.ReadFile(filepath.Join(relayRoot, core.RelayRequestLog))
 		if err != nil {
@@ -704,8 +704,8 @@ func TestReturnedLeasePublishesWhatItLearnedWhileItHeldTheConnection(t *testing.
 
 // smActorWithoutLoop is an actor connected to a live relay in relayRoot. The
 // test is the actor's loop: it calls the handlers itself, so no scheduled
-// sync can come between them.
-func smActorWithoutLoop(t *testing.T, relayRoot string) (*sessionActor, *async.WatchReceiver[client.ManagedSessionView]) {
+// sync can come between them. ctx bounds the actor's relay requests.
+func smActorWithoutLoop(ctx context.Context, t *testing.T, relayRoot string) (*sessionActor, *async.WatchReceiver[client.ManagedSessionView]) {
 	t.Helper()
 	RegisterLeasedRelaySession()
 	target := LeasedRelayTarget(relayRoot)
@@ -714,7 +714,7 @@ func smActorWithoutLoop(t *testing.T, relayRoot string) (*sessionActor, *async.W
 	viewTx, views := async.NewWatch(client.ManagedSessionView{})
 	updates, _ := CoalescedUpdateChannel()
 	_, recovery := async.NewWatch(target.WorkerRecovery)
-	actor := newSessionActor(t.Context(), target, NewActorCommandQueue(commands, target.SessionID), async.NewUnbounded[ReturnedConnection](), retirement, viewTx, updates, recovery)
+	actor := newSessionActor(ctx, target, NewActorCommandQueue(commands, target.SessionID), async.NewUnbounded[ReturnedConnection](), retirement, viewTx, updates, recovery)
 	t.Cleanup(func() {
 		actor.shutdown()
 		WaitForRelayProxiesForTest(t)
@@ -739,7 +739,7 @@ func TestATickPublishesWhatALiveSyncCatchUpApplied(t *testing.T) {
 	defer writer.Shutdown()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	actor, views := smActorWithoutLoop(t, smRelayRoot(t))
+	actor, views := smActorWithoutLoop(ctx, t, smRelayRoot(t))
 
 	ordinal, err := actor.connection.SubmitAccepted(ctx, smNewCommandID(t, "prompt"), smPrompt("hello"))
 	if err != nil {
