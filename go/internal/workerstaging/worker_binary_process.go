@@ -213,16 +213,58 @@ func probeWorkerLiveness(executor core.CommandExecutor, locator *core.TargetsTar
 // worker or the daemon's staged control worker while the caller holds
 // lifecycle ownership for the root.
 func InspectWorkerReceipts(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string, commandIDs []string) (map[string]bool, error) {
-	args := []string{
-		"worker",
-		"inspect-root",
-		"--root",
-		workerRoot,
-		"--mode",
-		"receipt-check",
+	output, err := inspectWorkerRoot(executor, locator, sessionID, workerRoot, "receipt-check", commandIDs)
+	if err != nil {
+		return nil, err
+	}
+	var result struct {
+		HandledCommands map[string]bool `json:"handled_commands"`
+	}
+	if err := core.SerdeDecodeStruct(output, &result, false); err != nil {
+		return nil, fmt.Errorf("parse relay receipt inspection: %w", err)
 	}
 	for _, id := range commandIDs {
+		if _, ok := result.HandledCommands[id]; !ok {
+			return nil, fmt.Errorf("inspection omitted receipt %s", id)
+		}
+	}
+	return result.HandledCommands, nil
+}
+
+// InspectStoppedWorker is the state that a stopped worker's journal holds, nil
+// for a root without one. The caller holds lifecycle ownership for the root.
+func InspectStoppedWorker(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string) (*core.RelayOperationalState, error) {
+	output, err := inspectWorkerRoot(executor, locator, sessionID, workerRoot, "summary", nil)
+	if err != nil {
+		return nil, err
+	}
+	var result struct {
+		Operational *core.RelayOperationalState `json:"operational"`
+	}
+	if err := core.SerdeDecodeStruct(output, &result, false); err != nil {
+		return nil, fmt.Errorf("parse stopped worker inspection: %w", err)
+	}
+	if result.Operational != nil {
+		// No harness of it can be waited for.
+		result.Operational.CheckpointOnly = true
+	}
+	return result.Operational, nil
+}
+
+func inspectWorkerRoot(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot, mode string, commandIDs []string) ([]byte, error) {
+	args := []string{"inspect-root", "--root", workerRoot, "--mode", mode}
+	for _, id := range commandIDs {
 		args = append(args, "--command-id", id)
+	}
+	if host, windows := targets.WindowsTargetOf(locator); windows {
+		if host.Local() {
+			return worker.InspectRoot(workerRoot, mode, commandIDs)
+		}
+		output, err := ControlWorker{}.RunWindowsStoreOperation(executor, locator, args)
+		if err == nil && output.Status != 0 {
+			err = fmt.Errorf("inspect the stopped worker (status %d): %s", output.Status, output.Stderr)
+		}
+		return output.Stdout, err
 	}
 	sessionWorker := core.PosixQuote(core.Text(core.Join(workerRoot, "hel")))
 	controlWorker := core.PosixQuote(targets.ControlWorkerPath(workerRoot))
@@ -234,29 +276,15 @@ func InspectWorkerReceipts(executor core.CommandExecutor, locator *core.TargetsT
 		"else exit 78; fi\nexec \"$worker\" %s",
 		sessionWorker, sessionWorker, build, sessionWorker,
 		controlWorker, controlWorker, build, controlWorker,
-		core.JoinRemoteCommand(args))
+		core.JoinRemoteCommand(append([]string{"worker"}, args...)))
 	command := core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).
-		WithPurpose("inspect worker command receipts")
+		WithPurpose("inspect stopped worker")
 	output, err := RunControlCommand(executor, locator, sessionID, &command)
 	if err != nil {
 		return nil, err
 	}
 	output, err = core.CheckedCommandOutput(&command, output)
-	if err != nil {
-		return nil, err
-	}
-	var result struct {
-		HandledCommands map[string]bool `json:"handled_commands"`
-	}
-	if err := core.SerdeDecodeStruct(output.Stdout, &result, false); err != nil {
-		return nil, fmt.Errorf("parse relay receipt inspection: %w", err)
-	}
-	for _, id := range commandIDs {
-		if _, ok := result.HandledCommands[id]; !ok {
-			return nil, fmt.Errorf("inspection omitted receipt %s", id)
-		}
-	}
-	return result.HandledCommands, nil
+	return output.Stdout, err
 }
 
 // StopWorkerAfterTargetRecovery restores a stopped Podman target before
