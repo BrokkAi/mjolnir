@@ -580,6 +580,13 @@ func TestParkingCodexSubagentPullsRefreshedLoginKeyedByStagedProfile(t *testing.
 			if current, _, err := store.LoadSessionState(core.LatchRelaySession); err != nil || current != child.State {
 				t.Fatalf("state after the interrupted park = %v, %v, want %v", current, err, child.State)
 			}
+			// On an SSH host, shutdown can stop the probe of who owns the staged
+			// home, which then answers that there is nothing to pull.
+			onHost := child
+			onHost.Target = core.TargetLocatorSshHostBare{Host: "host.example", DataRoot: root}
+			if err := controller.harvestParkedLogin(interruptedCtx, core.LatchRelaySession, &onHost, &backend, interrupted); !errors.Is(err, core.ErrOperationCancelled) {
+				t.Fatalf("a pull whose ownership probe was interrupted = %v, want a cancellation", err)
+			}
 		}
 
 		executor := newRacingStop(t)
