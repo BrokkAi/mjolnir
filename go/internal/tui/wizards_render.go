@@ -95,17 +95,14 @@ func targetStepChoices[W WizardDraft](dashboard *DashboardState, wizard W, sizin
 						),
 						chat.Muted(),
 					))
-					// The Host line already says when the RAM left is unknown.
-					if capacity.Complete && size != nil {
-						if message := dashboard.wizardSizeWarning(wizard, size); message != "" {
-							help = append(help, chat.StyledLine(message, warning))
-						}
-					}
 				} else if dashboard.hostLimits(id) == nil {
 					help = append(help, chat.StyledLine(
 						l10n.T("Host totals unavailable; resource limits cannot be checked."),
 						warning,
 					))
+				}
+				if message := dashboard.wizardSizeWarning(wizard, size); message != "" && !rejected {
+					help = append(help, chat.StyledLine(message, warning))
 				}
 			}
 			if core.IsContainerTarget(target) && !rejected && !wizard.ResourceEditor().edited && dashboard.projectMayChangeSize(wizard) {

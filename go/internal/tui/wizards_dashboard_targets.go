@@ -505,8 +505,12 @@ func (d *DashboardState) hostLimits(targetID string) *HostLimits {
 	return nil
 }
 
-// containerLimits is hostLimits as the bound a container size is clamped to.
+// containerLimits is the most a container on targetID's host may have: the
+// totals its RAM budget was worked out from, else hostLimits.
 func (d *DashboardState) containerLimits(targetID string) *core.HostContainerSize {
+	if capacity := d.hostContainerCapacity(targetID); capacity != nil {
+		return &capacity.Total
+	}
 	return (*core.HostContainerSize)(d.hostLimits(targetID))
 }
 
@@ -553,18 +557,11 @@ func (d *DashboardState) validateWizardResources(wizard WizardDraft) {
 	}
 	targetID := wizard.TargetID(d)
 	_, usesRemaining := wizard.RememberContainerSize()
-	capacity := d.hostContainerCapacity(targetID)
 	// Remaining capacity is advisory except where RAM has a hard limit.
 	// Editors still cap values at the physical host totals. Only a new
 	// session is refused here: a resumed or moved session may already be
 	// counted in the projection, and the daemon excludes it when deciding.
-	var limits *HostLimits
-	if capacity != nil {
-		limits = &HostLimits{Cpus: capacity.Total.Cpus, MemoryBytes: capacity.Total.MemoryBytes}
-	} else {
-		limits = d.hostLimits(targetID)
-	}
-	value, err := wizard.ResourceEditor().allocation(limits, usesRemaining)
+	value, err := wizard.ResourceEditor().allocation((*HostLimits)(d.containerLimits(targetID)), usesRemaining)
 	allocation, failure := wizard.SizingMut()
 	if err != nil {
 		*allocation = nil

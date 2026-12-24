@@ -4043,6 +4043,7 @@
     "This editor cannot reach the Mjolnir daemon; the text remains in Prompt history": "Cet éditeur ne peut pas joindre le démon Mjolnir ; le texte reste dans l'historique des prompts",
     "This entry cannot be removed.": "Cette entrée ne peut pas être retirée.",
     "This installs the pinned mbx release (a build cache shared by your sessions) on %s and runs `mbx setup --yes`.": "Cela installe la version épinglée de mbx (un cache de compilation partagé par vos sessions) sur %s et exécute `mbx setup --yes`.",
+    "This launch would be refused: %s": "Ce lancement serait refusé : %s",
     "This list entry does not exist.": "Cette entrée de liste n'existe pas.",
     "This list no longer exists.": "Cette liste n'existe plus.",
     "This machine": "Cette machine",

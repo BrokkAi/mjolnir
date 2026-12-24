@@ -138,28 +138,48 @@ func (d *DashboardState) containerSizeRefusal(targetID string, size core.Session
 	return capacity.RefusalWords(size, reason.Explanation()).In(l10n.Current()), true
 }
 
-// wizardSizeWarning is what the wizard says when size does not fit the RAM
-// left on its host; empty when it fits. Only a new session is told it would
-// be refused: a resumed or moved one may already be counted in what is left.
+// wizardSizeWarning is what the wizard says about a size the daemon would
+// refuse or that does not fit the RAM left on its host, checked in the order
+// the daemon admits a launch; empty when there is nothing to say. A resumed
+// or moved session keeps a size below the minimum, and is never told it would
+// be refused for RAM: it may already be counted in what is left.
 func (d *DashboardState) wizardSizeWarning(wizard WizardDraft, size core.SessionResourceAllocation) string {
+	container, ok := size.(core.SessionResourceAllocationContainer)
+	if !ok {
+		return ""
+	}
 	targetID := wizard.TargetID(d)
-	if _, isNew := wizard.RememberContainerSize(); isNew {
-		if refusal, refused := d.containerSizeRefusal(targetID, size); refused {
-			return refusal
-		}
+	_, isNew := wizard.RememberContainerSize()
+	refusal := ""
+	if isNew || !wizard.ResourceEditor().edited {
+		refusal = belowMinimumSize(container)
 	}
-	if capacity := d.hostContainerCapacity(targetID); capacity != nil {
-		if warning, overcommitted := capacity.DisplayOvercommitWarning(size); overcommitted {
-			return warning
-		}
+	if isNew && refusal == "" {
+		refusal, _ = d.containerSizeRefusal(targetID, size)
 	}
-	return ""
+	if refusal != "" {
+		return l10n.F("This launch would be refused: %s", refusal)
+	}
+	capacity := d.hostContainerCapacity(targetID)
+	if capacity == nil {
+		return ""
+	}
+	if _, hard := core.ContainerMemoryHardLimitReason(d.config.Get().Targets[targetID]); hard {
+		return ""
+	}
+	// The target step's Host line already says when the RAM left is unknown.
+	if !capacity.Complete && wizard.Step() == WizardStepTarget {
+		return ""
+	}
+	warning, _ := capacity.DisplayOvercommitWarning(size)
+	return warning
 }
 
 // defaultSizeNote says where the review's default size comes from; empty for
-// a size chosen for this session.
+// a size chosen for this session, and while the project, which may set its own
+// size, is not known.
 func (d *DashboardState) defaultSizeNote(wizard WizardDraft) string {
-	if wizard.ResourceAllocation() != nil {
+	if _, known := wizard.SizingBundle(d); !known || wizard.ResourceAllocation() != nil {
 		return ""
 	}
 	resolved, ok := d.wizardDefaultSize(wizard)
@@ -235,15 +255,15 @@ func (e *ResourceEditor) allocation(limits *HostLimits, requireNewMinimum bool) 
 	if err != nil || cpus == 0 || !resourceTextIsDigits(cpu) {
 		return nil, errors.New(l10n.T("CPU must be a positive whole number."))
 	}
-	if requireNewMinimum && cpus < core.MinimumContainerCpus {
-		return nil, errors.New(l10n.F("CPU must be at least %d.", core.MinimumContainerCpus))
-	}
 	memoryBytes, ok := parseMemoryGib(strings.TrimSpace(e.memory.String()))
 	if !ok || memoryBytes == 0 {
 		return nil, errors.New(l10n.T("MEM must be a positive number of GiB (up to 30 decimal places)."))
 	}
-	if requireNewMinimum && memoryBytes < core.MinimumContainerMemoryBytes {
-		return nil, errors.New(l10n.T("RAM must be at least 4 GiB."))
+	size := core.SessionResourceAllocationContainer{Cpus: cpus, MemoryBytes: memoryBytes}
+	if requireNewMinimum {
+		if message := belowMinimumSize(size); message != "" {
+			return nil, errors.New(message)
+		}
 	}
 	if limits != nil {
 		if cpus > limits.Cpus {
@@ -253,7 +273,19 @@ func (e *ResourceEditor) allocation(limits *HostLimits, requireNewMinimum bool) 
 			return nil, errors.New(l10n.F("RAM exceeds this host's %s GiB.", hostLimitGibText(limits.MemoryBytes)))
 		}
 	}
-	return core.SessionResourceAllocationContainer{Cpus: cpus, MemoryBytes: memoryBytes}, nil
+	return size, nil
+}
+
+// belowMinimumSize is why size is too small for a new container; empty when
+// it is not.
+func belowMinimumSize(size core.SessionResourceAllocationContainer) string {
+	switch {
+	case size.Cpus < core.MinimumContainerCpus:
+		return l10n.F("CPU must be at least %d.", core.MinimumContainerCpus)
+	case size.MemoryBytes < core.MinimumContainerMemoryBytes:
+		return l10n.T("RAM must be at least 4 GiB.")
+	}
+	return ""
 }
 
 // resourceTextIsDigits is whether every byte of text is an ASCII digit

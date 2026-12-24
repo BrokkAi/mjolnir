@@ -18470,6 +18470,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "This launch would be refused: %s": {
+      "in": [
+        "internal/tui/wizards_resources.go"
+      ]
+    },
     "This list entry does not exist.": {
       "in": [
         "internal/client/settings_edit.go"
