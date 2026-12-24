@@ -215,6 +215,28 @@ func TestDurableRefusalsRestoreImagesOnceWithoutDuplicatingRecalledInput(t *test
 		t.Fatalf("late terminal receipt cannot append the already recovered payload again: %q", got)
 	}
 
+	// The daemon kept this one as a detached draft, so the composer that
+	// queued it only drops its preview.
+	apartComposer := standbyComposer("apart", &config)
+	apartComposer.SetDraft("saved by the daemon")
+	apartComposer.HandleKey(pressKey(tea.KeyEnter))
+	apartPrompt, ok := apartComposer.LatestStartupPrompt()
+	if !ok {
+		t.Fatal("Enter queued no startup prompt")
+	}
+	apartComposer.SetDraft("typed since")
+	dashboard.AdoptStandbyComposer("apart", apartComposer.TakeLiveComposer())
+	pending.insertPending("apart", apartPrompt.CommandID, waitingPrompt(apartPrompt, nil, false, 1))
+	pending.applyOutcomes("apart", map[string]wiretypes.StartupPromptOutcome{
+		apartPrompt.CommandID: wiretypes.StartupPromptOutcomeRefused{Reason: "saved as a detached draft"},
+	}, dashboard, map[string]*chat.ActiveChat{})
+	if got := standbyDraft(t, dashboard, "apart"); got != "typed since" {
+		t.Fatalf("a prompt the daemon saved was restored too: %q", got)
+	}
+	if previews := dashboard.StandbyStartupPrompts("apart"); len(previews) != 0 || !pending.isSettled("apart", apartPrompt.CommandID) {
+		t.Fatalf("a prompt the daemon saved is still waiting: %#v", previews)
+	}
+
 	outcomes := map[string]wiretypes.StartupPromptOutcome{
 		prompt.CommandID: wiretypes.StartupPromptOutcomeRefused{
 			EncodedDraft: payload.EncodeDraft(),

@@ -105,6 +105,9 @@ const startupDeliveryColumns = "session_id,command_id,step_json,phase,group_id,a
 // the whole statement on malformed JSON, so CASE keeps it from reading any.
 const startupStepIsNoReceipt = `CASE WHEN json_valid(step_json) THEN json_type(step_json, '$.Prompt.prompt') IS NOT 'array' ELSE 1 END`
 
+// startupStepIsPrompt is true of a user's prompt, under the same caution.
+const startupStepIsPrompt = `CASE WHEN json_valid(step_json) THEN json_type(step_json, '$.Prompt')='object' ELSE 0 END`
+
 func scanStartupDelivery(scan func(dest ...any) error) (StartupDelivery, error) {
 	var delivery StartupDelivery
 	err := scan(&delivery.SessionID, &delivery.CommandID, &delivery.StepJSON, &delivery.Phase,
@@ -365,7 +368,7 @@ func WithdrawStartupPrompt(sessionID, commandID string) (bool, error) {
 	return submitDatabaseWrite("withdraw startup prompt", func(connection *Connection) (bool, error) {
 		changed, err := startupRowsAffected(connection.Exec(`UPDATE startup_steps SET phase='cancelling',error=NULL
              WHERE session_id=?1 AND command_id=?2 AND group_id IS NULL AND phase='pending'
-             AND json_type(step_json, '$.Prompt')='object'`, sessionID, commandID))
+             AND `+startupStepIsPrompt, sessionID, commandID))
 		return changed == 1, err
 	})
 }
@@ -418,12 +421,18 @@ func refuseStartupPromptWith(conn Queryer, commandID, reason string) (*StartupRe
 		return nil, err
 	}
 	refusal := &StartupRefusal{}
-	merged, input, unmerged := mergeRefusedStartupInput(existing, commandID, stepJSON)
-	if unmerged == nil {
-		if _, err := conn.Exec("UPDATE sessions SET draft_input=?2 WHERE session_id=?1", sessionID, merged); err != nil {
+	draft, input, unmerged := mergeRefusedStartupInput(existing, commandID, stepJSON)
+	if draft != existing {
+		if _, err := conn.Exec("UPDATE sessions SET draft_input=?2 WHERE session_id=?1", sessionID, draft); err != nil {
 			return nil, err
 		}
-	} else {
+	}
+	phase := "failed"
+	if unmerged != nil {
+		// The detached draft now owns the input. The receipt is dismissed, so
+		// the terminal that queued it does not restore a second copy.
+		phase = "dismissed"
+		reason = fmt.Sprintf("%s; it was saved as a detached draft because %s", reason, unmerged)
 		if _, err := insertDetachedDraft(conn, sessionID, "queued prompt", nil, input, nil); err != nil {
 			return nil, err
 		}
@@ -434,7 +443,7 @@ func refuseStartupPromptWith(conn Queryer, commandID, reason string) (*StartupRe
 		}
 		refusal.Notice = &notice
 	}
-	if _, err := conn.Exec("UPDATE startup_steps SET phase='failed',error=?2 WHERE command_id=?1", commandID, reason); err != nil {
+	if _, err := conn.Exec("UPDATE startup_steps SET phase=?2,error=?3 WHERE command_id=?1", commandID, phase, reason); err != nil {
 		return nil, err
 	}
 	if _, err := conn.Exec("DELETE FROM startup_steps WHERE command_id=?1 AND "+startupStepIsNoReceipt, commandID); err != nil {
@@ -448,40 +457,47 @@ func refuseStartupPromptWith(conn Queryer, commandID, reason string) (*StartupRe
 }
 
 // mergeRefusedStartupInput adds a refused step's input to the session's
-// draft. When they cannot be merged it returns why, and the input alone.
-func mergeRefusedStartupInput(existing, commandID, stepJSON string) (merged, input string, unmerged error) {
+// draft, which no longer needs its own record of the step. When they cannot be
+// merged it returns why, the draft without that record, and the input alone.
+func mergeRefusedStartupInput(existing, commandID, stepJSON string) (draft, input string, unmerged error) {
 	if stepJSON == "" {
 		return existing, "", nil
 	}
+	draft, unreadable := core.RemoveStartupReceipt(existing, commandID)
+	if unreadable != nil {
+		draft = existing
+	}
 	step, err := UnmarshalStartupStep([]byte(stepJSON))
 	if err != nil {
-		return "", stepJSON, fmt.Errorf("its saved form could not be read: %w", err)
+		return draft, stepJSON, fmt.Errorf("its saved form could not be read: %w", err)
 	}
 	prompt, ok := step.(StartupStepPrompt)
 	if !ok {
-		return "", stepJSON, errors.New("it is not a prompt")
+		return draft, stepJSON, errors.New("it is not a prompt")
 	}
-	input, err = core.RemoveStartupReceipt(prompt.draft(), commandID)
-	if err != nil {
-		// The composer's form is damaged. The words are also saved plainly, so
-		// lead with those, and keep the damaged form for what else it holds.
-		if prompt.EncodedDraft == nil {
-			return "", prompt.Text, err
+	input = prompt.Text
+	if prompt.EncodedDraft != nil && *prompt.EncodedDraft != "" {
+		input, err = core.RemoveStartupReceipt(*prompt.EncodedDraft, commandID)
+		if err != nil {
+			// The composer's form is damaged. The words are also saved plainly,
+			// so lead with those, and keep the damaged form for what else it holds.
+			return draft, prompt.Text + "\n\n" + *prompt.EncodedDraft, err
 		}
-		return "", prompt.Text + "\n\n" + *prompt.EncodedDraft, err
 	}
 	if input == "" {
-		return existing, "", nil
+		return draft, "", nil
 	}
 	if prompt.InheritedDraft != nil && *prompt.InheritedDraft == existing {
-		existing = ""
+		return input, input, nil
 	}
-	preceding, err := core.RemoveStartupReceipt(existing, commandID)
+	if unreadable != nil {
+		return draft, input, unreadable
+	}
+	merged, err := core.MergeDrafts(draft, input)
 	if err != nil {
-		return "", input, err
+		return draft, input, err
 	}
-	merged, err = core.MergeDrafts(preceding, input)
-	return merged, input, err
+	return merged, input, nil
 }
 
 // startupPromptDraft is a startup prompt's draft: its encoded draft, or its
@@ -491,7 +507,7 @@ func startupPromptDraft(prompt any) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	if draft, ok := fields["encoded_draft"].(string); ok {
+	if draft, ok := fields["encoded_draft"].(string); ok && draft != "" {
 		return draft, true
 	}
 	if text, ok := fields["text"].(string); ok {
@@ -583,7 +599,7 @@ func StartupPromptOutcomes(sessionID string, commandIDs []string) (map[string]wi
 		id, phase, step string
 		err             *string
 	}
-	rows, err := valuesQueryMap(connection, "SELECT command_id,phase,step_json,error FROM startup_steps WHERE session_id=?1 AND command_id IN (SELECT value FROM json_each(?2)) AND group_id IS NULL AND json_type(step_json, '$.Prompt')='object'",
+	rows, err := valuesQueryMap(connection, "SELECT command_id,phase,step_json,error FROM startup_steps WHERE session_id=?1 AND command_id IN (SELECT value FROM json_each(?2)) AND group_id IS NULL AND "+startupStepIsPrompt,
 		[]any{sessionID, string(encodedIDs)}, func(rows *sql.Rows) (outcomeRow, error) {
 			var row outcomeRow
 			err := rows.Scan(&row.id, &row.phase, &row.step, &row.err)
@@ -600,6 +616,11 @@ func StartupPromptOutcomes(sessionID string, commandIDs []string) (map[string]wi
 			outcome = wiretypes.StartupPromptOutcomeAccepted{}
 		case "cancelling", "dismissed":
 			outcome = wiretypes.StartupPromptOutcomeWithdrawn{}
+			if row.err != nil {
+				// Refused, with its input saved as a detached draft. The empty
+				// draft leaves the asking terminal nothing to restore.
+				outcome = wiretypes.StartupPromptOutcomeRefused{Reason: *row.err}
+			}
 		case "failed":
 			step, err := containerSizeDecode([]byte(row.step))
 			if err != nil {
@@ -879,15 +900,6 @@ type StartupStepSessionMessage struct {
 	Text          string  `json:"text"`
 	CreatedAtMs   uint64  `json:"created_at_ms"`
 	WaitedOnGroup *string `json:"waited_on_group"`
-}
-
-// draft is the composer draft a refused prompt goes back as: its encoded
-// draft, or its text for rows from before drafts were encoded.
-func (v StartupStepPrompt) draft() string {
-	if v.EncodedDraft != nil {
-		return *v.EncodedDraft
-	}
-	return v.Text
 }
 
 func (StartupStepInstallHandoff) isStartupStep()  {}

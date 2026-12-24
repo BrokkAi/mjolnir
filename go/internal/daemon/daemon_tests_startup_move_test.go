@@ -650,11 +650,31 @@ func TestStartupImageRefusalRecoversCompleteDraftsAndInvalidMergesStayDurable(t 
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The detached draft owns the prompt from here on. Its receipt says so
+	// however often it is read, also once that draft is gone.
+	checkReceipt := func() {
+		t.Helper()
+		receipt, isRefused := startupTestFirstOutcome(t, "session-1", "recover-invalid").(wiretypes.StartupPromptOutcomeRefused)
+		if !isRefused || receipt.EncodedDraft != "" || !strings.Contains(receipt.Reason, "saved as a detached draft") {
+			t.Fatalf("receipt = %#v, want a refusal without a second copy", receipt)
+		}
+	}
+	checkReceipt()
 	if len(detached) != 1 || detached[0].Text != recovered || detached[0].SessionID == nil || *detached[0].SessionID != "session-1" {
 		t.Fatalf("detached drafts = %+v, want the complete refused draft", detached)
 	}
 	if got := sessionDraftInput(t, state); got != "mjolnir-chat-draft-v1:broken" {
 		t.Fatalf("an invalid merge changed the draft: %q", got)
+	}
+	if _, err := store.DiscardDetachedDrafts(core.DefaultWorkspaceID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PruneSettledStartupDeliveries(); err != nil {
+		t.Fatal(err)
+	}
+	checkReceipt()
+	if again, err := store.EnqueueStartupDeliveries([]store.StartupDelivery{{SessionID: "session-1", CommandID: "recover-invalid", StepJSON: string(stepJSON)}}); err != nil || len(again) != 0 {
+		t.Fatalf("a repeated request queued %+v (%v), want its receipt to answer", again, err)
 	}
 	startupTestCancelAndJoin(t, state)
 	if err := store.DeleteSession("session-1"); err != nil {

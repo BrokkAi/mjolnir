@@ -127,14 +127,24 @@ func TestAStartupStepThatCannotBeSettledReportsOnceAndSettlesLater(t *testing.T)
 	startupTestSeedDraft(t, "session-1", unreadableDraft)
 	blockSettlement := func() {
 		startupRetryExec(t, `CREATE TRIGGER refuse_settlement BEFORE UPDATE OF phase ON startup_steps
-			WHEN NEW.phase='failed' BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`)
+			WHEN NEW.phase IN ('failed','dismissed') BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`)
 	}
-	// Once a refusal is decided, only its settlement is tried again: the
-	// worker must not see the prompt while that cannot be saved.
+	// Once a refusal is decided, this daemon tries only its settlement again,
+	// also after it could not read the queue for a while.
 	waitWhileBlocked := func(commandID string) {
 		t.Helper()
 		startupTestWaitUntil(t, 10*time.Second, "the settlement to be retried past its attempts", func() bool {
 			return startupLogLines(logs, "DEBUG", "command_id="+commandID+" ") >= 2*int(startupStepAttempts)
+		})
+		outages := strings.Count(logs.String(), "read the startup queue")
+		startupRetryExec(t, "ALTER TABLE startup_steps RENAME TO unreadable_steps")
+		startupTestWaitUntil(t, 10*time.Second, "the queue read to fail", func() bool {
+			return strings.Count(logs.String(), "read the startup queue") > outages+int(startupStepAttempts)
+		})
+		startupRetryExec(t, "ALTER TABLE unreadable_steps RENAME TO startup_steps")
+		retried := startupLogLines(logs, "DEBUG", "command_id="+commandID+" ")
+		startupTestWaitUntil(t, 10*time.Second, "the settlement to be retried after the outage", func() bool {
+			return startupLogLines(logs, "DEBUG", "command_id="+commandID+" ") > retried+1
 		})
 		if !manager.noRequestWithin(50 * time.Millisecond) {
 			t.Fatalf("%s reached the worker after it was refused", commandID)

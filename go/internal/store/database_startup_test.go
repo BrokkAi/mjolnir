@@ -224,10 +224,15 @@ func TestRefusedStartupInputEndsItsStepAndIsNeverLost(t *testing.T) {
 	}
 	sevenImages := startupRefusalImageDraft(7)
 	malformed := `{"Prompt":{"text":"cut off`
+	// The session's draft still lists this step and another as queued.
+	queuedBeside := core.ChatDraftPrefix + strings.Replace(strings.TrimPrefix(sevenImages, core.ChatDraftPrefix), "{",
+		`{"pending":[{"id":"command-listed-as-queued","startup_origin":{}},{"id":"other","startup_origin":{}}],`, 1)
 	damagedReceipts := core.ChatDraftPrefix + `{"text":"plain words","images":[],"pending":5}`
 	for _, tc := range []struct{ name, sessionDraft, stepJSON, saved string }{
 		{"merged", "typed since", promptJSON("queued", "queued"), ""},
 		{"too-many-images", sevenImages, promptJSON("seven more", sevenImages), sevenImages},
+		{"listed-as-queued", queuedBeside, promptJSON("seven more", sevenImages), sevenImages},
+		{"empty-encoded-draft", core.ChatDraftPrefix + "broken", promptJSON("plain words", ""), "plain words"},
 		{"unreadable-session-draft", core.ChatDraftPrefix + "broken", promptJSON("queued", "queued"), "queued"},
 		{"unreadable-both", core.ChatDraftPrefix + "broken", promptJSON("plain words", core.ChatDraftPrefix+"also broken"), "plain words\n\n" + core.ChatDraftPrefix + "also broken"},
 		{"damaged-receipts", "typed since", promptJSON("plain words", damagedReceipts), "plain words\n\n" + damagedReceipts},
@@ -243,7 +248,7 @@ func TestRefusedStartupInputEndsItsStepAndIsNeverLost(t *testing.T) {
 			// Losing the last write must leave nothing behind, so that the
 			// same call can be repeated.
 			dtMust(raw.Exec(`CREATE TRIGGER refuse_settlement BEFORE UPDATE OF phase ON startup_steps
-				WHEN NEW.phase='failed' BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`))
+				WHEN NEW.phase IN ('failed','dismissed') BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`))
 			if _, err := RefuseStartupPrompt("command-"+tc.name, "refused"); err == nil {
 				t.Fatal("a refusal that could not be saved reported success")
 			}
@@ -268,6 +273,9 @@ func TestRefusedStartupInputEndsItsStepAndIsNeverLost(t *testing.T) {
 			switch {
 			case tc.saved != "":
 				wantSaved = []string{tc.saved}
+				if tc.name == "listed-as-queued" {
+					wantDraft = dtMust(core.RemoveStartupReceipt(tc.sessionDraft, "command-"+tc.name))
+				}
 			case tc.name == "merged":
 				wantDraft = "typed since\n\nqueued"
 			}

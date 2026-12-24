@@ -13511,6 +13511,11 @@
         "internal/chat/chat_input_state.go"
       ]
     },
+    "Queued prompt not sent. To recover it, open Workspaces and choose Drafts: %s": {
+      "in": [
+        "internal/cli/dashboard_startup_prompts.go"
+      ]
+    },
     "Queued prompt removal failed: %s": {
       "in": [
         "internal/daemon/server_runtime_phone_actions.go"
@@ -18707,6 +18712,11 @@
     "To keep worker choices, select Mjolnir delegation and omit worker model overrides.": {
       "in": [
         "internal/controller/controller_move_session_prepare.go"
+      ]
+    },
+    "To recover it, open Workspaces and choose Drafts.": {
+      "in": [
+        "internal/cli/dashboard_startup_prompts.go"
       ]
     },
     "Toggle transcript rendering": {
