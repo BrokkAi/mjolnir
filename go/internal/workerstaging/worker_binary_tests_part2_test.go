@@ -1009,7 +1009,7 @@ func TestCheckpointWorkerStopRestoresAStoppedPodmanTargetFirst(t *testing.T) {
 		}
 		return core.CommandOutput{Stdout: document}
 	}
-	outputs := []core.CommandOutput{{}, inspection("exited"), {}, inspection("running"), {}, {}}
+	outputs := []core.CommandOutput{{}, inspection("exited"), {}, inspection("running"), {}, {}, {}}
 	var recorder commandRecorder
 	executor := &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 		recorder.record(command)
@@ -1036,6 +1036,7 @@ func TestCheckpointWorkerStopRestoresAStoppedPodmanTargetFirst(t *testing.T) {
 		"inspect Mjolnir session container",
 		"start stopped Mjolnir session container",
 		"inspect Mjolnir session container",
+		"probe running Mjolnir session container",
 		"stop Mjolnir worker daemon",
 	}
 	if !reflect.DeepEqual(purposes, want) {

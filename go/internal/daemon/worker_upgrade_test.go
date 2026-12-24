@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"os"
@@ -317,7 +318,7 @@ func TestAPanickingAttemptBacksOffAndGivesUpItsSession(t *testing.T) {
 		supervised := make(chan struct{})
 		go func() {
 			defer close(supervised)
-			superviseWorkerUpgrades(func(WorkerUpgradeObservation, *core.RecoveryAttempt) (controller.WorkerUpgradeOutcome, error) {
+			superviseWorkerUpgrades(func(WorkerUpgradeObservation, *core.RecoveryAttempt) (controller.WorkerUpgradeOutcome, func(context.Context) bool, error) {
 				attempts++
 				panic("broken attempt")
 			}, gate, observationsRx, resultsTx)
