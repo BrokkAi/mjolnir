@@ -213,7 +213,7 @@ func serveClient(ctx context.Context, stream net.Conn, metadata client.DaemonMet
 		}
 	}()
 	for {
-		request, err := client.ReadFrame[client.RequestEnvelope](stream)
+		request, err := client.ReadFrameLimited[client.RequestEnvelope](stream, client.MaxRequestFrameBytes)
 		if err != nil {
 			if closedPeer(err) {
 				return nil

@@ -1105,3 +1105,59 @@ func TestOnlyAContainerDaemonServesNonLoopbackPeersAndStillRequiresTheToken(t *t
 		})
 	}
 }
+
+// The body of a request is buffered before its token is checked, so a peer
+// without the token must not decide how much memory that takes.
+func TestDaemonRefusesAnOversizedRequestWithoutWaitingForItsBody(t *testing.T) {
+	if !isolatedTestStore(t, "mj_daemon::daemon::serve::tests") {
+		return
+	}
+	state := testRuntimeState(t)
+	listener, metadata := protocolTestListener(t, "right-token")
+	cancellation := newCancellationToken(context.Background())
+	defer cancelToken(cancellation)
+	served := protocolTestServe(listener, metadata, state, cancellation)
+	stream, err := net.DialTimeout("tcp", listener.Addr().String(), 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	if err := stream.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	// The largest request the limit allows is answered.
+	request, err := json.Marshal(client.RequestEnvelope{
+		ProtocolVersion: client.ProtocolVersion,
+		RequestID:       1,
+		Token:           "right-token",
+		Action:          client.DaemonActionPing{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	padding := strings.Repeat(" ", client.MaxRequestFrameBytes-len(request))
+	if err := client.WriteEncodedFrame(stream, append(request, padding...)); err != nil {
+		t.Fatal(err)
+	}
+	response, err := client.ReadFrame[client.ResponseEnvelope](stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, pong := response.Result.Ok.(client.DaemonReplyPong); !pong {
+		t.Fatalf("ping result = %+v, want Pong", response.Result)
+	}
+
+	// One byte more is refused from its length alone: the body never comes.
+	if err := binary.Write(stream, binary.BigEndian, uint32(client.MaxRequestFrameBytes+1)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-served:
+		if err == nil || !strings.Contains(err.Error(), "daemon frame exceeds") {
+			t.Fatalf("serving ended with %v, want the frame limit", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the daemon waited for the body of an oversized request")
+	}
+}
