@@ -15,8 +15,8 @@
 //
 // Rust's std::process::Command and tokio::process::Command are both
 // *exec.Cmd here; an ExitStatus is the finished command's *os.ProcessState.
-// Async helpers take a context.Context whose cancellation kills the
-// command's process group, as dropping the Rust future does.
+// Async helpers take a context.Context whose cancellation ends the command's
+// process group.
 //
 // The platform parts live in subprocess_unix.go, subprocess_linux.go,
 // subprocess_darwin.go, subprocess_unix_other.go, subprocess_exitwatch.go
@@ -119,6 +119,12 @@ func (g *ProcessGroupGuard) Kill() {
 	if g.pid != 0 {
 		killProcessGroup(g.pid)
 	}
+}
+
+// Terminate asks the guarded group to end, so that its processes can clean up,
+// and reports whether it asked. Windows has no such request.
+func (g *ProcessGroupGuard) Terminate() bool {
+	return g.pid != 0 && terminateProcessGroup(g.pid)
 }
 
 // Close is the guard's Drop: it kills the group.
@@ -622,8 +628,11 @@ type DeadlineOutput struct {
 // input is written while stdout and stderr drain, so a child that answers
 // before it has read everything cannot deadlock against a full pipe. Stdin
 // is closed once the input is written (or the child stops reading it) so the
-// child sees EOF. There is no deadline or size limit; cancelling ctx
-// terminates the child's process group.
+// child sees EOF. There is no deadline or size limit. Cancelling ctx asks the
+// child's process group to end, and kills what is left of it once the child has
+// exited or captureStopGrace has passed: SystemGit runs Git here, and a killed
+// Git leaves its lock files behind, which stop the next command that needs them
+// (#2487).
 func CaptureWithInput(ctx context.Context, command *exec.Cmd, input []byte) (ProcessOutput, error) {
 	return captureWithInputStdio(ctx, command, input, nil)
 }
@@ -634,6 +643,11 @@ func CaptureWithInput(ctx context.Context, command *exec.Cmd, input []byte) (Pro
 func CaptureWithInputToFile(ctx context.Context, command *exec.Cmd, input []byte, output *os.File) (ProcessOutput, error) {
 	return captureWithInputStdio(ctx, command, input, output)
 }
+
+// captureStopGrace is how long the child of a stopped capture has to clean up
+// before it is killed. Git removes its lock files within milliseconds; the
+// worker gives a harness bridge's group the same time after SIGTERM.
+const captureStopGrace = 2 * time.Second
 
 // captureWithInputStdio captures stdout when output is nil and sends it to
 // output otherwise; the unused stdout pipe then reads end of file at once.
@@ -722,8 +736,19 @@ func captureWithInputStdio(ctx context.Context, command *exec.Cmd, input []byte,
 	if failure == nil {
 		return ProcessOutput{Status: status, Stdout: stdout.take(), Stderr: stderr.take()}, nil
 	}
-	// Any failure ends the whole capture, as dropping the Rust future does:
-	// the group goes, the input pipe closes, and the child is reaped.
+	// Any failure ends the whole capture. The input stays open while the child
+	// has time to clean up: Git takes its end as the end of a complete request.
+	if !reaped && group.Terminate() {
+		grace := time.NewTimer(captureStopGrace)
+		defer grace.Stop()
+		select {
+		case <-waited:
+			reaped = true
+		case <-grace.C:
+		}
+	}
+	// What is left of the group goes, the input pipe closes, and the child is
+	// reaped.
 	group.Kill()
 	_ = stdinWrite.Close()
 	if !reaped {
