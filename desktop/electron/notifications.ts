@@ -14,7 +14,6 @@ export type NotificationIntent =
 
 export interface NotificationOffer {
   context: AttentionContext;
-  incarnation: string;
   target: DeepLinkTarget;
   category: 'decision' | 'ready' | 'completed';
   title: string;
@@ -27,7 +26,7 @@ export interface NotificationOffer {
 }
 
 export type DesktopNotification = Omit<NotificationOffer, 'silent'> & { foregroundRelevant: boolean };
-export type NotificationAction = { context: AttentionContext; incarnation: string; intent: NotificationIntent };
+export type NotificationAction = { context: AttentionContext; intent: NotificationIntent };
 
 export interface NotificationLabels {
   urgentDecisions: string;
@@ -49,7 +48,7 @@ interface NotificationAPI {
 
 interface NotificationCallbacks {
   onOpen(connectionId: string, target: DeepLinkTarget): void;
-  onAction(context: AttentionContext, incarnation: string, intent: NotificationIntent): void;
+  onAction(context: AttentionContext, intent: NotificationIntent): void;
   onError(error: string): void;
 }
 
@@ -100,7 +99,6 @@ export class NotificationManager {
   offer(offer: NotificationOffer): void {
     if (!this.api.isSupported()) return;
     const context = { ...offer.context };
-    const incarnation = offer.incarnation;
     const sessionId = offer.sessionId;
     const key = notificationKey(context.connectionId, sessionId, offer.decision?.decisionId);
     const previous = this.entries.get(key);
@@ -133,7 +131,7 @@ export class NotificationManager {
     const dispatch = (intent: NotificationIntent) => {
       if (!current() || !actionAvailable) return;
       actionAvailable = false;
-      this.callbacks.onAction(context, incarnation, intent);
+      this.callbacks.onAction(context, intent);
     };
     native.on('click', () => {
       if (current()) this.callbacks.onOpen(entry.connectionId, target);

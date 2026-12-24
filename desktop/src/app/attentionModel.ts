@@ -1,20 +1,53 @@
-import type { FailureIdentity } from '../../../web/src/api/types.ts';
+import type { FailureIdentity, SessionRow } from '../../../web/src/api/types.ts';
 
-/** A missing baseline is the first snapshot, not a set of new alerts. */
-export interface AttentionBaseline {
-  incarnation: string;
-  entries: Map<string, string>;
+/** What an alert was raised for, and the session that asked when that is a sub-agent of the listed one. */
+export interface AttentionEntry {
+  value: string;
+  holder?: string | null;
 }
 
+export type AttentionBaseline = ReadonlyMap<string, AttentionEntry>;
+
+type AttentionRow = Pick<SessionRow, 'attention' | 'notifications_ignored'>;
+
+/**
+ * The listed sessions whose waiting item the daemon cannot confirm or clear
+ * yet. A daemon that just started reports a session as `unknown`, with nothing
+ * waiting, until the session's worker reconnects. A sub-agent's question is
+ * listed on its parent, whose own worker can reconnect first; the parent's own
+ * failure is still news. The daemon pauses its alerts by the same rule
+ * (`store.CardEntries`).
+ */
+export function heldAttention(previous: AttentionBaseline | null, rows: Readonly<Record<string, AttentionRow | undefined>>): Set<string> {
+  const held = new Set<string>();
+  for (const [id, { holder }] of previous ?? []) {
+    const row = rows[id];
+    if (!row || row.notifications_ignored === true) continue;
+    const failed = row.attention === 'failed' || row.attention === 'unreachable';
+    if (row.attention === 'unknown' || (!failed && holder && rows[holder]?.attention === 'unknown')) held.add(id);
+  }
+  return held;
+}
+
+/**
+ * Compare a list with the one before it, which may come from an earlier daemon
+ * process: item identities are stored, so they survive a restart. A missing
+ * baseline is the first list, not a set of new alerts. A held item keeps its
+ * entry and is compared once the daemon can report on it again.
+ */
 export function advanceAttention(
   previous: AttentionBaseline | null,
-  incarnation: string,
-  entries: Map<string, string>,
+  entries: AttentionBaseline,
+  held: ReadonlySet<string> = new Set(),
 ): { baseline: AttentionBaseline; changed: string[] } {
-  const prior = previous?.incarnation === incarnation ? previous.entries : null;
+  const baseline = new Map(entries);
+  for (const id of held) {
+    const entry = previous?.get(id);
+    if (entry) baseline.set(id, entry);
+  }
   return {
-    baseline: { incarnation, entries },
-    changed: prior ? [...entries].filter(([id, value]) => prior.get(id) !== value).map(([id]) => id) : [],
+    baseline,
+    changed: previous ? [...baseline].filter(([id, entry]) => previous.get(id)?.value !== entry.value).map(([id]) => id) : [],
   };
 }
 
