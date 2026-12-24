@@ -70,7 +70,7 @@ func TestFinishedReplacementClosesItsConnectionWhenTheActorHasStopped(t *testing
 	defer cancel()
 	session := store.CheckpointTestSession(core.LatchRelaySession)
 	requireNoError(t, store.SaveSession(&session))
-	target, starts := upgradeConnectionTarget(t, true)
+	target := upgradeConnectionTarget(t, true)
 	manager, handle := startUpgradeSessionActor(ctx, t, target)
 	admission := store.SessionAdmission(session.ID)
 	defer admission.Release()
@@ -79,7 +79,6 @@ func TestFinishedReplacementClosesItsConnectionWhenTheActorHasStopped(t *testing
 	if !reserved {
 		t.Fatal("the idle worker was not reserved")
 	}
-	killStandInRelays(t, starts)
 	requireNoError(t, manager.Shutdown.Shutdown(ctx))
 	replacement, err := sessionruntime.ConnectCommand(ctx, &target.Spec, session.ID)
 	requireNoError(t, err)
@@ -108,7 +107,7 @@ func checkUpgradeConnection(t *testing.T, tc upgradeConnectionCase) {
 	} else {
 		sessionruntime.RegisterLeasedRelaySession()
 	}
-	target, starts := upgradeConnectionTarget(t, tc.reserved)
+	target := upgradeConnectionTarget(t, tc.reserved)
 	name, err := core.ResourceName(id)
 	requireNoError(t, err)
 	saved, err := store.ReadDurableSessionRecord(id)
@@ -174,11 +173,7 @@ func checkUpgradeConnection(t *testing.T, tc upgradeConnectionCase) {
 		return core.CommandOutput{Stdout: output}, err
 	}
 	commit := func() (bool, error) {
-		if !replaced {
-			// Replacing the container ends every process in the old one.
-			killStandInRelays(t, starts)
-			replaced = true
-		}
+		replaced = true
 		return true, nil
 	}
 
@@ -221,10 +216,10 @@ func checkUpgradeConnection(t *testing.T, tc upgradeConnectionCase) {
 	requireRelayProxiesEnded(t)
 }
 
-// upgradeConnectionTarget returns a stand-in relay and the file that lists
-// the process IDs it has started. Only the latch relay grants an idle
-// reservation, and only the leased relay reports a failed harness.
-func upgradeConnectionTarget(t *testing.T, reservable bool) (sessiontypes.RelaySessionTarget, string) {
+// upgradeConnectionTarget returns a stand-in relay. Only the latch relay
+// grants an idle reservation, and only the leased relay reports a failed
+// harness.
+func upgradeConnectionTarget(t *testing.T, reservable bool) sessiontypes.RelaySessionTarget {
 	t.Helper()
 	directory := t.TempDir()
 	var target sessiontypes.RelaySessionTarget
@@ -244,10 +239,8 @@ func upgradeConnectionTarget(t *testing.T, reservable bool) (sessiontypes.RelayS
 		requireNoError(t, os.WriteFile(filepath.Join(root, "report-acp-ready"), nil, 0o666))
 		target = sessionruntime.LeasedRelayTarget(root)
 	}
-	starts := filepath.Join(directory, "starts")
 	target.Spec.Env[core.RelaySessionConfigured] = "1"
-	target.Spec.Env[core.StandInRelayStarts] = starts
-	return target, starts
+	return target
 }
 
 func startUpgradeSessionActor(ctx context.Context, t *testing.T, target sessiontypes.RelaySessionTarget) (*sessionruntime.SessionManagerChannels, *sessionruntime.ManagedSessionHandle) {
@@ -259,20 +252,6 @@ func startUpgradeSessionActor(ctx context.Context, t *testing.T, target sessiont
 	requireNoError(t, err)
 	requireNoError(t, handle.SyncNow(ctx))
 	return manager, handle
-}
-
-func killStandInRelays(t *testing.T, starts string) {
-	t.Helper()
-	started, err := os.ReadFile(starts)
-	requireNoError(t, err)
-	for _, line := range strings.Fields(string(started)) {
-		pid, err := strconv.Atoi(line)
-		requireNoError(t, err)
-		// A stand-in that has already ended is as good as killed.
-		if process, err := os.FindProcess(pid); err == nil {
-			_ = process.Kill()
-		}
-	}
 }
 
 // requireRelayProxiesEnded fails when a connection was left open: its relay
