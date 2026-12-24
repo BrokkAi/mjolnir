@@ -150,6 +150,18 @@ func TestSuspendMissingCheckoutPriorGit(t *testing.T) {
 	repos := []core.SyncRepository{{ID: HostCheckoutRepository, Primary: true}}
 	manager := sessionruntime.SessionManagerControl{SessionGate: core.NewRecoveryGate()}
 	slot := manager.SessionGate.ProjectMemorySyncSlot(id)
+	// Resume would prefer a new conversation-only copy to the older archive.
+	checkArchive := func(t *testing.T) {
+		t.Helper()
+		record := ctl.State.Sessions.IndexMut(id)
+		record.Checkpoint = &core.CheckpointMetadata{ArchivePath: "older.tar"}
+		defer func() { record.Checkpoint = nil }()
+		prior, err := ctl.loadSuspendPriorGit(id, source, repos, core.ProcessExecutor{})
+		if prior != nil || err == nil || !strings.Contains(err.Error(), "--history-only") || !strings.Contains(err.Error(), "earlier checkpoint") || strings.Contains(err.Error(), "source repository") {
+			t.Fatalf("want refusal preserving the older archive, got %v, %v", prior, err)
+		}
+	}
+	t.Run("older archive and no mirror", checkArchive)
 	// An ordinary sync already past its last cancellation point can still
 	// publish. Exercise both an empty inventory and a prior Git generation.
 	for index, name := range []string{"first publish", "next publish"} {
@@ -308,6 +320,7 @@ func TestSuspendMissingCheckoutPriorGit(t *testing.T) {
 		if prior != nil || err != nil {
 			t.Fatalf("retained only: %v, %v", prior, err)
 		}
+		checkArchive(t)
 	})
 }
 

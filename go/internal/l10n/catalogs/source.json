@@ -17545,6 +17545,11 @@
       ],
       "other": "Suspend stopped %d working sub-agents: %s; %s."
     },
+    "Suspend stopped because the working directory %s is available again or could not be checked. Nothing in it was removed. Suspend again.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
     "Suspend the session on this work-complete card.": {
       "in": [
         "internal/tui/actions.go"
@@ -18894,6 +18899,11 @@
       ]
     },
     "The working directory %s no longer exists, so Suspend is saving the conversation without it.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
+    "The working directory %s no longer exists. An earlier checkpoint of this session is still saved and may hold Git changes that Suspend cannot carry forward. Recreate the directory and suspend again. Or run Suspend with --history-only to save the conversation alone. Resume will then not restore those Git changes.": {
       "in": [
         "internal/controller/controller_lifecycle.go"
       ]

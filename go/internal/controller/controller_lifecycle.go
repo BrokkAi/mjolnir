@@ -995,6 +995,16 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 		return nil, c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, attempt, previous, heldRelay, err)
 	}
 	receipt, syncErr := manager.FinalLiveSync(ctx, sessionID, operation, repositories, historyOnly, &selection)
+	// The saved copy has no new Git, and pinning it lets teardown remove the
+	// checkout. Go on only if the checkout is still certainly gone.
+	var changed error
+	if syncErr == nil && missing != nil {
+		if still := c.missingCheckout(sessionID, executor); still == nil {
+			changed = core.RefusalPreconditionf("Suspend stopped because the working directory %s is available again or could not be checked. Nothing in it was removed. Suspend again.", missing.path)
+		} else if still.survivor {
+			changed = still.refusal()
+		}
+	}
 	// The receipt's sync exclusion is released on every path that does not
 	// hand it to the caller, as Rust's drop of the receipt does.
 	keepExclusion := false
@@ -1005,6 +1015,9 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 	}()
 	if err := executor.EndResumableWork("record final suspend sync"); err != nil {
 		return nil, c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, attempt, previous, heldRelay, err)
+	}
+	if changed != nil {
+		return nil, c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, attempt, previous, heldRelay, changed)
 	}
 	var failure error
 	checkpointFailure := true
@@ -4431,12 +4444,26 @@ func (c *Controller) selectSuspendGit(ctx context.Context, manager *sessionrunti
 
 const savedGitRefusal = "suspend_saved_git"
 
-// Only an empty Git inventory permits automatic conversation-only suspension.
+// Automatic conversation-only suspension needs both an empty Git inventory
+// and no older archive: Resume would prefer the new copy over either.
 // The caller excludes live publication through the final sync request.
 func (c *Controller) loadSuspendPriorGit(sessionID, missing string, repos []core.SyncRepository, executor core.CommandExecutor) (*sessionruntime.PriorGit, error) {
 	mirror, err := store.LoadPublishedGeneration(sessionID)
-	if err != nil || mirror == nil {
+	if err != nil {
 		return nil, err
+	}
+	unusable := func(cause error) error {
+		return core.RefusalPreconditionf("The working directory %s no longer exists. An earlier checkpoint of this session is still saved and may hold Git changes that Suspend cannot carry forward. Recreate the directory and suspend again. Or run Suspend with --history-only to save the conversation alone. Resume will then not restore those Git changes.", missing).WithCode(savedGitRefusal).Wrap(cause)
+	}
+	// The archive is not read here, so one without Git is refused too.
+	archived := func() error {
+		if c.State.Sessions.Index(sessionID).Checkpoint == nil {
+			return nil
+		}
+		return unusable(errors.New("an older checkpoint archive exists"))
+	}
+	if mirror == nil {
+		return nil, archived()
 	}
 	refuse := func(cause error) error {
 		return core.RefusalPreconditionf("The working directory %s no longer exists. Your earlier Git changes are still saved, but Suspend cannot carry them forward. Make sure the source repository is available and complete, then suspend again. Or run Suspend with --history-only to replace the saved Git changes with the conversation alone.", missing).WithCode(savedGitRefusal).Wrap(cause)
@@ -4446,7 +4473,7 @@ func (c *Controller) loadSuspendPriorGit(sessionID, missing string, repos []core
 		return nil, refuse(err)
 	}
 	if !holdsCopiedGit(manifest) {
-		return nil, nil
+		return nil, archived()
 	}
 	projection, err := store.LoadMaterializedSession(sessionID)
 	if err != nil {
@@ -4465,7 +4492,7 @@ func (c *Controller) loadSuspendPriorGit(sessionID, missing string, repos []core
 	}
 	prior, err := sessionruntime.InheritableGit(manifest, repos, cutoff)
 	if err != nil {
-		return nil, refuse(err)
+		return nil, unusable(err)
 	}
 	return prior, nil
 }

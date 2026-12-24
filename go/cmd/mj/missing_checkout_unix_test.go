@@ -176,6 +176,82 @@ func TestRecoverSuspendMissingCheckout(t *testing.T) {
 	}
 }
 
+// A checkout restored after Suspend found it missing holds files nothing saved.
+func TestSuspendMissingCheckoutReappears(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"repository", "directory"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			l := newLocalSession(t, nil)
+			l.answer("before removal")
+			l.succeed("daemon", "stop")
+			db := openSQLite(t, filepath.Join(l.data, "mj.sqlite3"))
+			if _, err := db.Exec("DELETE FROM session_mirrors WHERE session_id=?", l.session); err != nil {
+				t.Fatal(err)
+			}
+			// Teardown removes this managed clone after a completed Suspend.
+			checkout := filepath.Join(l.project, ".mj", "clones", l.session)
+			moved := filepath.Join(l.root, "moved")
+			if err := os.Rename(checkout, moved); err != nil {
+				t.Fatal(err)
+			}
+			// The background sync cannot publish without the checkout or
+			// earlier Git, so only Suspend's final sync reaches this hook.
+			const hook = "live_sync_build_before_publish"
+			*l.hook = hook
+			// The daemon refuses while a background sync is still running.
+			suspend := func() {
+				t.Helper()
+				waitUntil(t, time.Now().Add(localSessionWait), 250*time.Millisecond, func() bool {
+					return l.mj("suspend", "--session", l.session).Status.Success()
+				}, "Suspend was never accepted")
+			}
+			suspend()
+			waitUntil(t, time.Now().Add(localSessionWait), 100*time.Millisecond, func() bool {
+				_, err := os.Stat(filepath.Join(l.root, hook+".reached"))
+				return err == nil
+			}, "final sync never reached publication")
+			if kind == "repository" {
+				if err := os.Rename(moved, checkout); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				mustMkdirAll(t, checkout)
+			}
+			edit := filepath.Join(checkout, "restored")
+			mustWrite(t, edit, []byte("unsaved\n"), 0o644)
+			mustWrite(t, filepath.Join(l.root, hook+".continue"), nil, 0o644)
+			var view struct{ State, Error string }
+			waitUntil(t, time.Now().Add(localSessionWait), 100*time.Millisecond, func() bool {
+				if err := json.Unmarshal(l.succeed("sessions", "--session", l.session, "--json"), &view); err != nil {
+					t.Fatal(err)
+				}
+				return view.State != "suspending"
+			}, "Suspend never settled")
+			if view.State != "running" || !strings.Contains(view.Error, "is available again") {
+				t.Fatalf("session after its directory came back: %+v", view)
+			}
+			if data, err := os.ReadFile(edit); err != nil || string(data) != "unsaved\n" {
+				t.Fatalf("lost restored file: %q, %v", data, err)
+			}
+			if kind == "repository" {
+				add := newCommand("git", "add", "restored")
+				add.Dir = checkout
+				if output, err := add.CombinedOutput(); err != nil {
+					t.Fatalf("git add: %v: %s", err, output)
+				}
+				suspend()
+				l.wait("suspended", "after second suspend")
+				patch := filepath.Join(l.root, "edits.patch")
+				l.succeed("export", "--session", l.session, "--kind", "patch", "--out", patch)
+				if data, err := os.ReadFile(patch); err != nil || !strings.Contains(string(data), "unsaved") {
+					t.Fatalf("second suspend did not save the restored file: %q, %v", data, err)
+				}
+			}
+		})
+	}
+}
+
 const suspendAcceptedHook = "origin_delta_after_preflight"
 
 func recoverMissingCheckout(t *testing.T, l localSession, phase string) {
