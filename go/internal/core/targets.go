@@ -5411,16 +5411,23 @@ func WorkerRoot(locator *TargetsTargetLocator, sessionID string) (string, error)
 		if locator.WorkerID != nil {
 			worker = *locator.WorkerID
 		}
-		switch locator.SSH.hostOS() {
-		case SshHostOsPosix:
-			return ".local/share/hel/workers/" + worker, nil
-		case SshHostOsWindows:
-			return JoinForSSH(SshHostOsWindows, WindowsWorkerDataRoot(), `workers\`+worker), nil
-		}
-		panic("unclassified SSH host os " + string(locator.SSH.hostOS()))
+		return SshBareWorkerRoot(locator.SSH.hostOS(), worker), nil
 	default:
 		return "/var/lib/hel/workers/" + sessionID, nil
 	}
+}
+
+// SshBareWorkerRoot is the root of a bare worker on a host running os. The
+// worker's ID alone names it, so it can be found without knowing the
+// session's workspace. The caller has validated the ID.
+func SshBareWorkerRoot(os SshHostOs, workerID string) string {
+	switch os {
+	case SshHostOsPosix:
+		return ".local/share/hel/workers/" + workerID
+	case SshHostOsWindows:
+		return JoinForSSH(SshHostOsWindows, WindowsWorkerDataRoot(), `workers\`+workerID)
+	}
+	panic("unclassified SSH host os " + string(os))
 }
 
 // ContainerExec runs args in a container with stdin attached.

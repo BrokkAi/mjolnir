@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -72,6 +73,64 @@ func TestARuntimeWarningKeepsItsWordsInTheRelayJournal(t *testing.T) {
 	}
 }
 
+// An interruption the ACP runtime emits, the one a harness restart records and
+// the one a restarted worker writes reach the relay journal with their words;
+// one that is only an error's text has none.
+func TestAnInterruptionKeepsItsWordsInTheRelayJournal(t *testing.T) {
+	root := t.TempDir()
+	relay := rtMust(openRelay(t, root, session, "test"))
+	rtMust(relay.RecordObservation(rtSessionConfigured()))
+	start := func(id string) map[string]core.RelayCommand {
+		submitRelay(relay, id, prompt(id))
+		claimed := rtMust(relay.ClaimPendingCommands(true))
+		if len(claimed) != 1 || claimed[0].CommandID != id {
+			t.Fatalf("claimed %#v, want %s", claimed, id)
+		}
+		return map[string]core.RelayCommand{id: claimed[0].Command}
+	}
+	closed := l10n.Msg("prompt interrupted because the session was closed")
+	unconfirmed := l10n.Msg("Steering delivery is unconfirmed: %s", "connection lost")
+	for id, event := range map[string]core.RuntimeEvent{
+		"prompt-closed":      core.RuntimeInterruptionOf("prompt-closed", core.OutcomeReasonRequestedCancellation, closed),
+		"prompt-unconfirmed": core.RuntimeInterruptionOf("prompt-unconfirmed", core.OutcomeReasonRuntimeFailure, unconfirmed),
+		"prompt-plain":       core.RuntimeEventCommandInterrupted{RequestID: "prompt-plain", Reason: core.OutcomeReasonRuntimeFailure, Message: "bridge failed"},
+	} {
+		if err := recordRuntimeEventLocked(relay, start(id), event, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start("prompt-restarted")
+	relay.Shutdown()
+	relay = rtMust(openRelay(t, root, session, "test"))
+
+	french := l10n.For("fr")
+	read := map[string][2]string{}
+	for _, event := range retainedEvents(relay) {
+		if interrupted, ok := event.Observation.(core.RelayObservationCommandInterrupted); ok {
+			line := [2]string{interrupted.Message}
+			if interrupted.Words != nil {
+				line[1] = interrupted.Words.In(french)
+			}
+			read[interrupted.CommandID] = line
+		}
+	}
+	restarted := l10n.Msg("worker restarted while the ACP command was in flight; it was not replayed")
+	want := map[string][2]string{
+		"prompt-closed":      {closed.English(), closed.In(french)},
+		"prompt-unconfirmed": {"Steering delivery is unconfirmed: connection lost", unconfirmed.In(french)},
+		"prompt-plain":       {"bridge failed", ""},
+		"prompt-restarted":   {restarted.English(), restarted.In(french)},
+	}
+	if !maps.Equal(read, want) {
+		t.Errorf("the journal's interruptions read %q, want %q", read, want)
+	}
+	for id, line := range want {
+		if line[0] == line[1] {
+			t.Errorf("%s has no French translation", id)
+		}
+	}
+}
+
 // A line whose text and words do not fit one event together keeps the whole
 // English text and no words; one whose text alone does not fit is shortened
 // as a line without words is.
@@ -89,6 +148,14 @@ func TestAnOversizedLineIsRecordedInEnglishAlone(t *testing.T) {
 		if _, err := relay.RecordObservation(observation); err != nil {
 			t.Fatal(err)
 		}
+	}
+	oversized := l10n.Msg("Steering delivery is unconfirmed: %s", fits)
+	clamped, err := core.ClampObservation(core.RelayObservationCommandInterrupted{
+		CommandID: "prompt-1", Command: core.RelayCommandKindPrompt, Message: oversized.English(), Words: &oversized,
+	}, core.RelayEventByteBudget)
+	if interrupted, ok := clamped.(core.RelayObservationCommandInterrupted); err != nil || !ok ||
+		interrupted.Words != nil || interrupted.Message != oversized.English() {
+		t.Errorf("an oversized interruption was not recorded whole in English alone (%v)", err)
 	}
 	var lines []string
 	for _, event := range retainedEvents(relay) {
