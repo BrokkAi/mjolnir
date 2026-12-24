@@ -803,17 +803,11 @@ type ephemeralKeypair struct {
 }
 
 func generateEphemeralEd25519Keypair() (ephemeralKeypair, error) {
-	dir, err := os.MkdirTemp("", ".tmp")
+	dir, err := core.CreateSecretStaging()
 	if err != nil {
 		return ephemeralKeypair{}, fmt.Errorf("create temp dir for ephemeral ed25519 key: %w", err)
 	}
-	defer func() {
-		if err := os.RemoveAll(dir); err != nil {
-			slog.Warn("failed to remove the temporary directory of an ephemeral ed25519 key",
-				"path", dir,
-				"error", err)
-		}
-	}()
+	defer core.RemoveAllLeftover(dir, core.LeftoverSecret)
 	keyPath := filepath.Join(dir, "id_ed25519")
 	cmd := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", keyPath)
 	output, err := core.RunWithInput(cmd, nil)
