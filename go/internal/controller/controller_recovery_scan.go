@@ -204,13 +204,68 @@ func (c *Controller) finishOrphanScan(scan *core.RecoveryScan, allInstances bool
 		}
 		return strings.Compare(left.TargetTemplateID, right.TargetTemplateID)
 	})
+	// Compact each (session, target) before cross-target EC2 merging so
+	// every listed row (and OtherTargets entry) matches what a named
+	// ScanOrphanWorkersOnTarget rescan selects for that target.
 	scan.Candidates = slices.CompactFunc(scan.Candidates, func(right, left core.RecoveryCandidate) bool {
 		return left.SessionID == right.SessionID && left.TargetTemplateID == right.TargetTemplateID
 	})
+	scan.Candidates = mergeRecoveryEC2(scan.Candidates, c.Config.Targets)
 	if !allInstances {
 		restrictToInstance(scan)
 	}
 	c.settleBareWorkspaces(scan)
+}
+
+// Keep the best observation of each EC2 worker before counting hidden workers.
+// Each profile and login has already run the same scan a named adoption would.
+// Only equally successful scans can offer alternative targets.
+func mergeRecoveryEC2(rows []core.RecoveryCandidate, targets map[string]core.TargetTemplate) []core.RecoveryCandidate {
+	type worker struct{ session, region, instance string }
+	best := make(map[worker]int)
+	drop := make(map[int]bool)
+	for i, row := range rows {
+		locator, ok := row.Locator.(core.TargetLocatorAwsEc2)
+		if !ok {
+			continue
+		}
+		key := worker{row.SessionID, targets[row.TargetTemplateID].(core.TargetTemplateAwsEc2).Region, locator.InstanceID}
+		j, found := best[key]
+		if !found || recoveryEC2Rank(row) < recoveryEC2Rank(rows[j]) {
+			if found {
+				drop[j] = true
+			}
+			best[key] = i
+			continue
+		}
+		drop[i] = true
+		kept := &rows[j]
+		if rank := recoveryEC2Rank(row); rank > 0 && rank == recoveryEC2Rank(*kept) {
+			others := slices.Concat(kept.OtherTargets, []string{row.TargetTemplateID}, row.OtherTargets)
+			slices.Sort(others)
+			kept.OtherTargets = slices.DeleteFunc(slices.Compact(others), func(id string) bool { return id == kept.TargetTemplateID })
+		}
+	}
+	kept := rows[:0]
+	for i, row := range rows {
+		if !drop[i] {
+			kept = append(kept, row)
+		}
+	}
+	return kept
+}
+
+func recoveryEC2Rank(row core.RecoveryCandidate) int {
+	switch {
+	case row.Ownership != nil && row.TargetTemplateID == row.Ownership.TargetTemplateID:
+		return 0
+	case row.Ownership != nil:
+		return 1
+	case row.Locator.(core.TargetLocatorAwsEc2).Address != nil:
+		return 2
+	default:
+		return 3
+	}
 }
 
 // settleBareWorkspaces reports what the scan could not learn about the

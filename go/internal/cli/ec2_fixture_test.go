@@ -1,5 +1,5 @@
 // Fixtures for an isolated AWS HTTP endpoint,
-// Podman, ssh and scp that let the whole of `mj ec2` run against a directory
+// Podman, and ssh that let the whole of `mj ec2` run against a directory
 // instead of AWS, in a child process that carries their environment.
 
 package cli
