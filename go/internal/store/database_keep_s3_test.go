@@ -148,7 +148,7 @@ func TestSessionKeepS3Settlement(t *testing.T) {
 		}},
 		{"superseded", false, func(s *core.SessionRecord) error {
 			op := moveTestOperation(s)
-			if err := AcceptMoveOperation(&op, true); err != nil {
+			if err := AcceptMoveOperation(&op, true, nil); err != nil {
 				return err
 			}
 			op.Phase = core.MovePhaseCancelled
@@ -281,7 +281,7 @@ func TestDecisionDiscardSettlementPaths(t *testing.T) {
 		{"temporary", true, func(s *core.SessionRecord) error { return SaveTemporaryClose(s) }},
 		{"superseded", false, func(s *core.SessionRecord) error {
 			op := moveTestOperation(s)
-			if err := AcceptMoveOperation(&op, true); err != nil {
+			if err := AcceptMoveOperation(&op, true, nil); err != nil {
 				return err
 			}
 			op.Phase = core.MovePhaseCancelled
