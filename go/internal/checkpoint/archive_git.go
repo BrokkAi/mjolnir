@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -77,6 +78,11 @@ type GitCommand struct {
 	// `GIT_INDEX_FILE`, which is the only way to stage a tree without
 	// touching the repository's real index.
 	Env [][2]string
+	// ReadOnly is for a command that changes nothing and takes no lock. With a
+	// Context, SystemGit.Run kills it at once when the Context ends and also
+	// when this process ends, so a caller may stop waiting for it. A command
+	// with Stdin does not get this.
+	ReadOnly bool
 }
 
 // GitOutput is a finished Git command: its exit status (-1 when it has none,
@@ -118,10 +124,13 @@ func (g SystemGit) Run(repository string, command *GitCommand) (GitOutput, error
 	process := prepareGitCommand(repository, command)
 	var output core.ProcessOutput
 	var err error
-	if g.Context != nil {
-		output, err = core.CaptureWithInput(g.Context, process, command.Stdin)
-	} else {
+	switch {
+	case g.Context == nil:
 		output, err = core.RunWithInput(process, command.Stdin)
+	case command.ReadOnly && len(command.Stdin) == 0:
+		output, err = core.CaptureUntilOwnerExits(g.Context, process, math.MaxInt)
+	default:
+		output, err = core.CaptureWithInput(g.Context, process, command.Stdin)
 	}
 	return finishedGit(repository, output, err)
 }
@@ -173,19 +182,6 @@ func HostGitArguments(arguments []string) []string {
 	return append([]string{"-c", HostGitLongPathsConfig}, arguments...)
 }
 
-// refLockWaitConfig is how many milliseconds Git waits for the lock of a
-// reftable ref store, which every write to a repository's shared refs takes,
-// whichever ref or linked worktree it is for. Git's own 100 ms is too short:
-// one `fetch --prune` of 50,000 refs held the lock for 288 ms on a local NVMe
-// disk (Git 2.51), and a session that starts meanwhile can fail (#2495).
-//
-// 10 seconds covers such holders on slower disks too. It still ends well
-// before the 3-minute limit of a launch's preparation step, so that Git's own
-// error is reported when a killed Git left its lock file behind. Git's value
-// for no limit, -1, would wait for such a file forever where the caller passes
-// no Context. Git before 2.47 ignores the setting.
-const refLockWaitConfig = "reftable.lockTimeout=10000"
-
 // hostGitEnvironment is the process environment with what every Git started
 // on this host needs. Git for Windows runs its shell scripts, such as
 // `git submodule`, and hooks through MSYS sh, and quotes an argument for it
@@ -211,7 +207,7 @@ func hostGitEnvironment() []string {
 // directory's file system does not answer, the start cannot be cancelled and
 // the next garbage collection stops the whole process (#2356).
 func prepareGitCommand(repository string, command *GitCommand) *exec.Cmd {
-	arguments := append([]string{"-c", refLockWaitConfig}, command.Arguments...)
+	arguments := append([]string{"-c", core.GitRefLockWaitConfig}, command.Arguments...)
 	if repository != "" {
 		arguments = append([]string{"-C", repository}, arguments...)
 	}
@@ -1662,7 +1658,7 @@ func collectCloneRefs[B repositoryPayloadBody](runner GitCommandRunner, reposito
 	var stashStack []core.SavedStashEntry
 	switch stashPresent.Status {
 	case 0:
-		reflog, err := gitText(runner, repository, []string{"reflog", "show", "--format=%H%x09%gs", "refs/stash"})
+		reflog, err := gitText(runner, repository, []string{"reflog", "show", "--format=%H%x09%gs", "refs/stash", "--"})
 		if err != nil {
 			return cloneRefState[B]{}, err
 		}
@@ -1802,10 +1798,8 @@ func selectGitHistory(runner GitCommandRunner, repository string, mode GitHistor
 // Windows allows no such name.
 func patchCommand(arguments []string, unmergedPaths []string) GitCommand {
 	command := GitCommand{Arguments: slices.Clone(arguments)}
-	if len(unmergedPaths) == 0 {
-		return command
-	}
 	var lines []byte
+	// Without it, Git refuses a revision that is also the name of a file.
 	named := []string{"--"}
 	for _, path := range unmergedPaths {
 		exclusion := ":(exclude,literal)" + path
@@ -1857,74 +1851,133 @@ func collectUnstagedPatch[B repositoryPayloadBody](runner GitCommandRunner, repo
 	return payloads.git(runner, repository, command, "collect unstaged Git patch")
 }
 
-// unstagedTrees writes the index and the working tree of repository as
-// trees, leaving the unmerged paths out of both. The working tree is the
-// index with every path of it that Git reports changed, staged or not,
-// recorded as `git stash create` records it, and then each changed file's
-// blob replaced by its bytes on disk (rawWorktreeTree). The new objects go
-// where env says.
-//
-// The index decides what is tracked. A file `git rm --cached` left on disk is
-// not, so it is not in either tree, and collectUntrackedTar carries it.
+// unstagedTrees is workingTrees with the unmerged paths left out of both
+// trees. A file `git rm --cached` left on disk is in neither, because
+// collectUntrackedTar carries it.
 func unstagedTrees(runner GitCommandRunner, repository string, unmergedPaths []string, env [][2]string) (index string, work string, err error) {
 	temporary, err := privateIndex(runner, repository)
 	if err != nil {
 		return "", "", err
 	}
 	defer temporary.remove()
-	private := func(arguments []string, stdin []byte, action string) ([]byte, error) {
-		return gitSuccess(runner, repository, &GitCommand{
-			Arguments: arguments, Stdin: stdin, Env: append([][2]string{{"GIT_INDEX_FILE", temporary.path}}, env...),
-		}, action)
-	}
 	if len(unmergedPaths) > 0 {
 		var paths []byte
 		for _, path := range unmergedPaths {
 			paths = append(paths, path...)
 			paths = append(paths, 0)
 		}
-		if _, err := private([]string{"update-index", "--force-remove", "-z", "--stdin"}, paths,
-			"leave the unmerged paths out of the index tree"); err != nil {
+		if _, err := gitSuccess(runner, repository, &GitCommand{
+			Arguments: []string{"update-index", "--force-remove", "-z", "--stdin"}, Stdin: paths,
+			Env: append([][2]string{{"GIT_INDEX_FILE", temporary.path}}, env...),
+		}, "leave the unmerged paths out of the index tree"); err != nil {
 			return "", "", err
 		}
+	}
+	trees, err := workingTrees(runner, repository, temporary.path, "HEAD", nil, env)
+	return trees.index, trees.work, err
+}
+
+// treePair is what workingTrees writes.
+type treePair struct {
+	index string
+	work  string
+	// filesChanged is whether a tracked file, not only a submodule, differs
+	// between HEAD and the index or between the index and the disk.
+	filesChanged bool
+}
+
+// workingTrees writes the index at privateIndex, which holds no unmerged path,
+// and the working tree of checkout as trees. It leaves that index file holding
+// the working tree. The new objects go where env says.
+//
+// The working tree is the index with every path Git reports changed recorded
+// as it is on disk, and with the NUL-terminated paths of removed, which the
+// index does not hold. Each changed file's blob is then replaced by its bytes
+// on disk (rawWorktreeTree).
+//
+// Git decides that a tracked file is gone: nothing is at its path, a directory
+// is, or the path leads through a file or a symbolic link, wherever the link
+// leads. Such a path is only removed, and not looked up again. A lookup by
+// `update-index --remove` fails below a link (#2476). `git stash create` has
+// the same failure, and it keeps a file that a directory has replaced (#2477).
+func workingTrees(runner GitCommandRunner, checkout string, privateIndex string, head string, removed []byte, env [][2]string) (treePair, error) {
+	private := func(arguments []string, stdin []byte, action string) ([]byte, error) {
+		return gitSuccess(runner, checkout, &GitCommand{
+			Arguments: arguments, Stdin: stdin, Env: append([][2]string{{"GIT_INDEX_FILE", privateIndex}}, env...),
+		}, action)
 	}
 	output, err := private([]string{"write-tree"}, nil, "write the index tree")
 	if err != nil {
-		return "", "", err
+		return treePair{}, err
 	}
-	if index, err = trimOutput(output, "decode the index tree id"); err != nil {
-		return "", "", err
+	index, err := trimOutput(output, "decode the index tree id")
+	if err != nil {
+		return treePair{}, err
 	}
-	var changed []byte
-	for _, arguments := range [][]string{
-		{"diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=none"},
-		{"diff", "--cached", "--diff-filter=d", "--name-only", "-z", "--no-renames", "--ignore-submodules=none"},
-	} {
-		command := patchCommand(arguments, unmergedPaths)
-		listed, err := gitSuccess(runner, repository, &command, "list the changed tracked files")
-		if err != nil {
-			return "", "", err
+	trees := treePair{index: index, work: index, filesChanged: len(removed) > 0}
+	// Without the setting, Git also lists a file whose time alone changed. Only
+	// the commit of a submodule is recorded. With `none`, Git also runs `status`
+	// in each submodule, and fails if one has lost its Git directory.
+	list := []string{"-c", "diff.autoRefreshIndex=true", "diff", "--raw", "-z", "--no-renames", "--ignore-submodules=dirty"}
+	onDisk, err := private(list, nil, "list the changed tracked files")
+	if err != nil {
+		return treePair{}, err
+	}
+	staged, err := private(append(list, "--cached", head, "--"), nil, "list the staged files")
+	if err != nil {
+		return treePair{}, err
+	}
+	unstagedRecords, err := diffRecords(onDisk)
+	if err != nil {
+		return treePair{}, err
+	}
+	stagedRecords, err := diffRecords(staged)
+	if err != nil {
+		return treePair{}, err
+	}
+	var gone []byte
+	present := slices.Clone(removed)
+	listed := map[string]bool{}
+	for _, record := range unstagedRecords {
+		listed[string(record.path)] = true
+		trees.filesChanged = trees.filesChanged || !record.submodule()
+		if record.status == "D" {
+			gone = append(append(gone, record.path...), 0)
+		} else {
+			present = append(append(present, record.path...), 0)
 		}
-		changed = append(changed, listed...)
 	}
-	if len(changed) == 0 {
-		return index, index, nil
+	for _, record := range stagedRecords {
+		trees.filesChanged = trees.filesChanged || !record.submodule()
+		if record.status != "D" && !listed[string(record.path)] {
+			present = append(append(present, record.path...), 0)
+		}
 	}
-	// core.safecrlf=true refuses to store a file whose line endings do not
-	// survive the conversion. rawWorktreeTree keeps the bytes on disk.
-	// Without --add, Git refuses a path the index does not hold.
-	if _, err := private([]string{"-c", "core.safecrlf=false", "update-index", "-z", "--remove", "--stdin"}, changed,
-		"record the changed tracked files"); err != nil {
-		return "", "", err
+	if len(gone) == 0 && len(present) == 0 {
+		return trees, nil
+	}
+	if len(gone) > 0 {
+		if _, err := private([]string{"update-index", "--force-remove", "-z", "--stdin"}, gone,
+			"record the tracked files that are gone"); err != nil {
+			return treePair{}, err
+		}
+	}
+	if len(present) > 0 {
+		// core.safecrlf=true refuses to store a file whose line endings do not
+		// survive the conversion. rawWorktreeTree keeps the bytes on disk.
+		if _, err := private([]string{"-c", "core.safecrlf=false", "update-index", "--ignore-skip-worktree-entries", "-z", "--add", "--remove", "--stdin"}, present,
+			"record the changed tracked files"); err != nil {
+			return treePair{}, err
+		}
 	}
 	if output, err = private([]string{"write-tree"}, nil, "write the working tree"); err != nil {
-		return "", "", err
+		return treePair{}, err
 	}
-	if work, err = trimOutput(output, "decode the working tree id"); err != nil {
-		return "", "", err
+	if trees.work, err = trimOutput(output, "decode the working tree id"); err != nil {
+		return treePair{}, err
 	}
-	work, err = rawWorktreeTree(runner, repository, env, "HEAD", index, work)
-	return index, work, err
+	trees.work, err = rawWorktreeTree(runner, checkout, env, head, index, trees.work)
+	return trees, err
 }
 
 // collectUntrackedTar carries the files on disk that the index does not hold:
@@ -1950,6 +2003,9 @@ func collectUntrackedTar[B repositoryPayloadBody](
 	}
 	removed, err := removedFiles(runner, repository, untracked)
 	if err != nil {
+		return empty, err
+	}
+	if removed, err = withoutLinksOut(repository, removed); err != nil {
 		return empty, err
 	}
 	if untrackedFiles == UntrackedFilesExclude && len(removed) == 0 {
@@ -2016,17 +2072,25 @@ func removedFiles(runner GitCommandRunner, repository string, listed []byte) ([]
 	}
 	var removed []byte
 	for _, raw := range snapshotNonEmptyFields(output, 0) {
-		if !candidates[string(raw)] {
-			continue
+		if candidates[string(raw)] {
+			removed = append(append(removed, raw...), 0)
 		}
+	}
+	return removed, nil
+}
+
+// withoutLinksOut is removed, from removedFiles, without its symbolic links out
+// of the checkout, which the restore of an untracked file refuses. The capture
+// stops at an untracked one, which the user can ignore. These are already
+// ignored or excluded, so the capture leaves them out, as it does an ignored
+// link once the removal is committed (#2372).
+func withoutLinksOut(repository string, removed []byte) ([]byte, error) {
+	var kept []byte
+	for _, raw := range snapshotNonEmptyFields(removed, 0) {
 		relative, err := core.FromGitBytes(raw)
 		if err != nil {
 			return nil, err
 		}
-		// The restore refuses a link out of the checkout. The capture stops at
-		// an untracked one, which the user can ignore. This one is already
-		// ignored or excluded, so the capture leaves it out, as it does an
-		// ignored link once the removal is committed (#2372).
 		if target, err := os.Readlink(gitJoin(repository, relative)); err == nil {
 			if err := ValidateSymlinkTarget(relative, target); err != nil {
 				slog.Warn("checkpoint leaves out a symbolic link removed from the index",
@@ -2034,10 +2098,9 @@ func removedFiles(runner GitCommandRunner, repository string, listed []byte) ([]
 				continue
 			}
 		}
-		removed = append(removed, raw...)
-		removed = append(removed, 0)
+		kept = append(append(kept, raw...), 0)
 	}
-	return removed, nil
+	return kept, nil
 }
 
 func collectGitContents[B repositoryPayloadBody](
@@ -3505,7 +3568,8 @@ func gitBytesOwned(runner GitCommandRunner, repository string, arguments []strin
 	return gitBytes(runner, repository, arguments, nil, action)
 }
 
-// untrackedPaths lists the untracked files Git reports, in its order.
+// untrackedPaths lists the untracked files Git reports, in its order, and then
+// the repositories that stand where the index holds a file.
 func untrackedPaths(runner GitCommandRunner, checkout string) ([]string, error) {
 	listed, err := gitBytes(runner, checkout, []string{"ls-files", "--others", "--exclude-standard", "-z"}, nil, "list untracked files")
 	if err != nil {
@@ -3519,7 +3583,72 @@ func untrackedPaths(runner GitCommandRunner, checkout string) ([]string, error) 
 		}
 		paths = append(paths, path)
 	}
-	return paths, nil
+	nested, err := repositoriesInPlaceOfFiles(runner, checkout)
+	return append(paths, nested...), err
+}
+
+// repositoriesInPlaceOfFiles lists the repositories that stand where the index
+// holds a file. Git lists any other untracked repository among the untracked
+// files, but says nothing about one of these.
+//
+// `git diff` would write the refreshed index to the checkout. Submodules are
+// ignored because a damaged one must not stop the listing of the other files.
+func repositoriesInPlaceOfFiles(runner GitCommandRunner, checkout string) ([]string, error) {
+	output, err := gitBytes(runner, checkout,
+		[]string{"diff-files", "--raw", "-z", "--no-renames", "--ignore-submodules=all", "--diff-filter=DTU"}, nil,
+		"list the tracked files that are gone")
+	if err != nil {
+		return nil, err
+	}
+	records, err := diffRecords(output)
+	if err != nil || len(records) == 0 {
+		return nil, err
+	}
+	unmerged, err := unmergedEntries(runner, checkout, nil)
+	if err != nil {
+		return nil, err
+	}
+	submodules := map[string]bool{}
+	for _, entry := range unmerged {
+		submodules[entry.Path] = submodules[entry.Path] || entry.Mode == "160000"
+	}
+	var found []string
+	seen := map[string]bool{}
+	for _, record := range records {
+		if record.oldMode == "160000" {
+			continue
+		}
+		path, err := core.FromGitBytes(record.path)
+		if err != nil {
+			return nil, err
+		}
+		if submodules[path] || seen[path] {
+			continue
+		}
+		seen[path] = true
+		directory := gitJoin(checkout, path)
+		metadata, err := worktreeEntry(checkout, path)
+		if errors.Is(err, errThroughJunction) {
+			// Git looks through a junction, so what is behind it counts.
+			metadata, err = os.Lstat(directory)
+			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+				continue
+			}
+		}
+		if err != nil {
+			return nil, fmt.Errorf("look for a repository in place of a tracked file: %w", err)
+		}
+		if metadata == nil {
+			continue
+		}
+		// Git cannot list what is in a directory that cannot be read either, so
+		// it needs the same consent.
+		nested, err := isNestedRepository(directory, metadata)
+		if nested || err != nil {
+			found = append(found, path+"/")
+		}
+	}
+	return found, nil
 }
 
 // HiddenTrackedPaths lists the tracked paths whose index flags
@@ -3884,15 +4013,34 @@ func writeUntrackedTar(
 
 // buildConflictedWorktreeTar archives the working-tree files of unmerged
 // paths to output, and returns the paths that had no file.
-func buildConflictedWorktreeTar(repository string, paths []string, output io.Writer) (missing []string, err error) {
+//
+// A directory that has replaced a conflicted file is not that file. The files
+// in it are untracked and travel with those (#2477). It stays refused where a
+// side of the conflict is a submodule, whose files nothing here carries
+// (#2317), and where it is a repository of its own, which Git does not list
+// among the untracked files.
+func buildConflictedWorktreeTar(repository string, unmerged []core.SavedUnmergedEntry, output io.Writer) (missing []string, err error) {
+	submodules := map[string]bool{}
+	for _, entry := range unmerged {
+		submodules[entry.Path] = submodules[entry.Path] || entry.Mode == "160000"
+	}
 	builder := tar.NewWriter(output)
-	for _, relative := range paths {
+	for _, relative := range uniquePaths(unmerged) {
 		if err := validateWorktreeRelativePath(relative); err != nil {
 			return nil, err
 		}
 		metadata, err := worktreeEntry(repository, relative)
 		if err != nil {
 			return nil, err
+		}
+		if metadata != nil && metadata.IsDir() && !submodules[relative] {
+			nested, err := isNestedRepository(gitJoin(repository, relative), metadata)
+			if err != nil {
+				return nil, err
+			}
+			if !nested {
+				metadata = nil
+			}
 		}
 		if metadata == nil {
 			missing = append(missing, relative)
@@ -4232,6 +4380,10 @@ func removeWorktreeFile(root string, relative string) error {
 	return nil
 }
 
+// errThroughJunction is worktreeEntry's refusal of a path below a Windows
+// junction.
+var errThroughJunction = errors.New("traverses a junction")
+
 // worktreeEntry describes what the checkout at root has at relative, or is nil
 // when it has nothing there. Git finds nothing below a file or a symbolic
 // link, wherever the link leads. No path below one is looked up, because
@@ -4255,7 +4407,7 @@ func worktreeEntry(root string, relative string) (fs.FileInfo, error) {
 			return metadata, nil
 		case metadata.IsDir():
 		case core.ModeIsLink(metadata.Mode()) && metadata.Mode()&fs.ModeSymlink == 0:
-			return nil, fmt.Errorf("path '%s' traverses a junction", relative)
+			return nil, fmt.Errorf("path '%s' %w", relative, errThroughJunction)
 		default:
 			return nil, nil
 		}

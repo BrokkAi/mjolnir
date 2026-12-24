@@ -104,8 +104,41 @@ func SaveMoveOperation(operation *core.MoveOperation) error {
 	return err
 }
 
+// CompleteInPlaceMove records that an in-place Move finished and queues the
+// conversation's line that says so, atomically. The caller has released the
+// destination's queue, or seen a parked session's destination start. A Move
+// that recovery only closes is saved with SaveMoveOperation: its queue and its
+// environment may not be what the line says.
+func CompleteInPlaceMove(operation *core.MoveOperation) error {
+	if !operation.InPlace || operation.Phase != core.MovePhaseCompleted || !operation.QueueAdmissionFinished {
+		return errors.New("in-place Move is not finished")
+	}
+	_, err := submitDatabaseWrite("complete in-place Move", func(connection *Connection) (struct{}, error) {
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return struct{}{}, err
+		}
+		defer tx.Rollback()
+		if err := saveMoveOperationWith(tx, operation); err != nil {
+			return struct{}{}, err
+		}
+		if err := queueSwitchedInPlaceNotice(tx, operation); err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, tx.Commit()
+	})
+	return err
+}
+
+func queueSwitchedInPlaceNotice(tx *Transaction, operation *core.MoveOperation) error {
+	words := operation.SwitchedInPlaceNotice()
+	_, err := insertSessionNoticeAs(tx, operation.NoticeCommandID(), operation.Selection.SessionID, words.English(), &words)
+	return err
+}
+
 // FinishMoveQueueAdmission completes queue admission and releases the source
-// generation atomically.
+// generation atomically. An in-place Move from an earlier release finishes
+// here, so its line for the conversation is queued too.
 func FinishMoveQueueAdmission(operation *core.MoveOperation) error {
 	if !operation.QueueAdmissionFinished {
 		return errors.New("Move queue admission is not finished")
@@ -160,6 +193,11 @@ func finishMoveQueueAdmissionWith(connection *Connection, operation *core.MoveOp
 	defer tx.Rollback()
 	if err := saveMoveOperationWith(tx, operation); err != nil {
 		return err
+	}
+	if operation.InPlace {
+		if err := queueSwitchedInPlaceNotice(tx, operation); err != nil {
+			return err
+		}
 	}
 	if operation.Queue == core.ResumeQueueDispositionDiscard {
 		if err := replaceMaterializedQueue(tx, operation.Selection.SessionID, nil); err != nil {

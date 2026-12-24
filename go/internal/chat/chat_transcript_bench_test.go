@@ -65,18 +65,6 @@ func BenchmarkLongConversationFrame(b *testing.B) {
 				draw(chat, 240)
 			}
 		})
-		b.Run(text.name+"/history splice", func(b *testing.B) {
-			b.ReportAllocs()
-			for b.Loop() {
-				b.StopTimer()
-				chat := ChatStateFromMaterializedTail(session, nil, nil)
-				draw(chat, 240)
-				history := convertedHistory(chat)
-				b.StartTimer()
-				applyChatIoUpdate(chat, history)
-				draw(chat, 240)
-			}
-		})
 		b.Run(text.name+"/resize", func(b *testing.B) {
 			chat := ChatStateFromMaterialized(session, nil, nil)
 			b.ReportAllocs()

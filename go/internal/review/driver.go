@@ -33,7 +33,7 @@ type TurnReviewDriver struct {
 	roles       []core.ReviewerOutcomeSlot
 	sequence    uint64
 	briefWriter *core.RoleState
-	status      string
+	status      l10n.Message
 	// replayRequests is the exact requests the current stage emitted.
 	replayRequests []core.ReviewRequest
 }
@@ -58,7 +58,7 @@ func TurnReviewDriverStart(seed core.TurnReviewSeed, reviewID string, count int)
 		phase:          core.TurnReviewPhaseCapturingDelta{},
 		deltas:         []core.RepoDelta{},
 		roles:          roles,
-		status:         "capturing committed work…",
+		status:         l10n.Msg("capturing committed work…"),
 		replayRequests: append([]core.ReviewRequest(nil), requests...),
 	}
 	return driver, requests
@@ -213,8 +213,8 @@ func sameVerdict(a, b core.ReviewVerdict) bool {
 // Phase is where the review has got to.
 func (d *TurnReviewDriver) Phase() core.TurnReviewPhase { return d.phase }
 
-// Status is the review's one-line status.
-func (d *TurnReviewDriver) Status() string { return d.status }
+// Status is the review's one-line status, for each reader to word.
+func (d *TurnReviewDriver) Status() l10n.Message { return d.status }
 
 // AwaitedCommands is the driver-local keys of unsettled role work, each a
 // (role, command id) pair. The host uses these to decide which roles still
@@ -315,36 +315,36 @@ func (d *TurnReviewDriver) roleStatuses() []core.RoleStatus {
 }
 
 // phaseStatus is the status line the current phase shows.
-func (d *TurnReviewDriver) phaseStatus() string {
+func (d *TurnReviewDriver) phaseStatus() l10n.Message {
 	switch phase := d.phase.(type) {
 	case core.TurnReviewPhaseCapturingDelta:
-		return "capturing committed work…"
+		return l10n.Msg("capturing committed work…")
 	case core.TurnReviewPhaseLaunchingReviewer:
-		return "starting reviewers…"
+		return l10n.Msg("starting reviewers…")
 	case core.TurnReviewPhaseWritingBrief:
-		return "writing a relation brief for the reviewers…"
+		return l10n.Msg("writing a relation brief for the reviewers…")
 	case core.TurnReviewPhaseRunning:
-		return "reviewers are reading the change…"
+		return l10n.Msg("reviewers are reading the change…")
 	case core.TurnReviewPhaseVerdict:
 		return verdictStatus(phase.Verdict)
 	case core.TurnReviewPhaseResolved:
 		if phase.Resolution == core.ResolutionCancelled {
-			return "review cancelled"
+			return l10n.Msg("review cancelled")
 		}
-		return "review complete"
+		return l10n.Msg("review complete")
 	}
 	panic(fmt.Sprintf("unknown turn review phase %T", d.phase))
 }
 
 // verdictStatus is the status line a verdict shows.
-func verdictStatus(verdict core.ReviewVerdict) string {
+func verdictStatus(verdict core.ReviewVerdict) l10n.Message {
 	switch verdict := verdict.(type) {
 	case core.ReviewVerdictClean:
-		return "no material findings"
+		return l10n.Msg("no material findings")
 	case core.ReviewVerdictFindings:
-		return "delivering review verdict"
+		return l10n.Msg("delivering review verdict")
 	case core.ReviewVerdictFailed:
-		return "the review failed: " + verdict.Reason
+		return l10n.Msg("the review failed: %s", verdict.Message())
 	}
 	panic(fmt.Sprintf("unknown review verdict %T", verdict))
 }
@@ -561,6 +561,9 @@ func (d *TurnReviewDriver) roleSettled() []core.ReviewRequest {
 	}
 	sections := []string{}
 	var failures []core.ReviewerFailure
+	// failed is why the group failed when no reviewer has findings: every
+	// failure, in launch order.
+	var failed l10n.Message
 	hasFindings := false
 	for _, slot := range d.roles {
 		switch outcome := slot.Outcome.(type) {
@@ -569,9 +572,20 @@ func (d *TurnReviewDriver) roleSettled() []core.ReviewRequest {
 			hasFindings = true
 			sections = append(sections, outcome.Synthesis)
 		case core.ReviewVerdictFailed:
+			words := outcome.Message()
 			label, detail, ok := strings.Cut(outcome.Reason, ": ")
 			if !ok {
-				label, detail = slot.Role, outcome.Reason
+				name := core.ReviewRoleLabel(slot.Role)
+				if name.IsZero() {
+					name = l10n.Msg("%s", slot.Role)
+				}
+				label, detail = name.English(), outcome.Reason
+				words = l10n.Msg("%s: %s", name, words)
+			}
+			if failed.IsZero() {
+				failed = words
+			} else {
+				failed = l10n.Msg("%s; %s", failed, words)
 			}
 			sections = append(sections, label+"\nReview failed: "+detail)
 			failures = append(failures, core.ReviewerFailure{Label: label, Reason: detail})
@@ -593,11 +607,7 @@ func (d *TurnReviewDriver) roleSettled() []core.ReviewRequest {
 	case len(failures) == 0:
 		verdict = core.ReviewVerdictClean{}
 	default:
-		reasons := make([]string, 0, len(failures))
-		for _, failure := range failures {
-			reasons = append(reasons, failure.Label+": "+failure.Reason)
-		}
-		verdict = core.ReviewVerdictFailed{Reason: strings.Join(reasons, "; ")}
+		verdict = core.ReviewFailureOf(failed)
 	}
 	return d.reachVerdict(verdict)
 }
@@ -664,7 +674,7 @@ func (d *TurnReviewDriver) Cancel() []core.ReviewRequest {
 		requests = append(requests, core.ReviewRequestCloseBriefWriter{})
 	}
 	d.phase = core.TurnReviewPhaseResolved{Resolution: core.ResolutionCancelled}
-	d.status = "review cancelled"
+	d.status = d.phaseStatus()
 	requests = append(requests, core.ReviewRequestClose{})
 	return d.emit(requests)
 }

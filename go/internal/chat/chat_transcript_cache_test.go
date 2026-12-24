@@ -130,12 +130,16 @@ func TestScrollingAndDrawingFollowEveryKindOfChange(t *testing.T) {
 			return entries
 		})},
 		{
-			name: "history arrived",
+			name: "older messages arrived",
 			open: func() *ChatState {
-				return ChatStateFromMaterializedTail(longMaterializedSession(client.TailSeedItems+200), nil, nil)
+				session := longMaterializedSession(client.TailSeedItems + 200)
+				session.Transcript = session.Transcript[200:]
+				return ChatStateFromMaterialized(session, nil, nil)
 			},
 			apply: func(chat *ChatState, _ *drawing) {
-				applyChatIoUpdate(chat, convertedHistory(chat))
+				session := longMaterializedSession(client.TailSeedItems + 200)
+				session.AppliedEventOrdinal++
+				chat.ApplyMaterialized(session, nil, nil)
 				chat.setAnchor(TranscriptAnchorRow{Entry: 100, Row: 0})
 			},
 		},

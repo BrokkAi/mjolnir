@@ -3702,8 +3702,7 @@ func TestGoldenDashboardSessionRender(t *testing.T) {
 	ctx := &chat.ChatSessionContext{Config: config(), Session: *parkState.Sessions.Index(id)}
 	prepared := chat.ActiveChatPrepareWithPersistence(handle, "bundle", ctx, fixture.Control, chat.SessionHeaderIdentity{Target: "podman", Profile: "codex-1", Title: "ACP pretty name"}, "saved draft", chat.NewNotices(), nil)
 	tail := materializedSessionFor(id, numberedConversation(2))
-	prepared.StoredTail = &tail
-	active := prepared.Open()
+	active := prepared.WithStoredTail(&tail).Open()
 	defer active.Close()
 	lines := newRatatuiTestTerminal(120, 30).drawCombined(parked, map[string]*chat.ActiveChat{id: active})
 	renderAppendGoldenState(&output, "parked with an unread reply", 120, 30, lines)

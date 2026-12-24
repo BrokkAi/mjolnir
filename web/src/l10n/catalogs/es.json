@@ -62,6 +62,14 @@
     "recent bundle": {
       "Recent": "Reciente"
     },
+    "review state": {
+      "clean": "sin hallazgos",
+      "done": "terminado",
+      "failed": "fallo",
+      "findings": "hallazgos",
+      "pending": "pendiente",
+      "running": "en curso"
+    },
     "session group": {
       "Needs you": "Te necesitan",
       "Quiet": "Sin actividad",

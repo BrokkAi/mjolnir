@@ -114,9 +114,9 @@ func TestStalledLiveSyncCaptureIsStoppedWhenTheConnectionEnds(t *testing.T) {
 	indexFilePathFile := filepath.Join(temp, "index-file")
 	originalPath := os.Getenv("PATH")
 	// The resolved Git may itself be a wrapper that looks up Git on PATH.
-	// The stall is inside `git stash create`, holding the lock Git takes on
+	// The stall is inside `git update-index`, holding the lock Git takes on
 	// the capture's private index, as a real Git does while writing it.
-	script := fmt.Sprintf("#!/bin/sh\nif [ -e %s ]; then\n case \" $* \" in *\" stash create \"*)\n  echo \"$GIT_INDEX_FILE\" > %s\n  : > \"$GIT_INDEX_FILE.lock\"\n  : > \"$GIT_INDEX_FILE.stash.12345\"\n  : > \"$GIT_INDEX_FILE.stash.12345.lock\"\n  echo $$ > %s\n  sleep 600 &\n  echo $! > %s\n  : > %s\n  wait;;\n esac\nfi\nif [ -e %s ]; then exit 1; fi\nPATH=%s; export PATH\nexec %s \"$@\"\n", quote(stall), quote(indexFilePathFile), quote(pidFile), quote(childFile), quote(ready), quote(fail), quote(originalPath), quote(realGit))
+	script := fmt.Sprintf("#!/bin/sh\nif [ -e %s ]; then\n case \" $* \" in *\" update-index \"*)\n  echo \"$GIT_INDEX_FILE\" > %s\n  : > \"$GIT_INDEX_FILE.lock\"\n  : > \"$GIT_INDEX_FILE.stash.12345\"\n  : > \"$GIT_INDEX_FILE.stash.12345.lock\"\n  echo $$ > %s\n  sleep 600 &\n  echo $! > %s\n  : > %s\n  wait;;\n esac\nfi\nif [ -e %s ]; then exit 1; fi\nPATH=%s; export PATH\nexec %s \"$@\"\n", quote(stall), quote(indexFilePathFile), quote(pidFile), quote(childFile), quote(ready), quote(fail), quote(originalPath), quote(realGit))
 	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0755); err != nil {
 		t.Fatal(err)
 	}

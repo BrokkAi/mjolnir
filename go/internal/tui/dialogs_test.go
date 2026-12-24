@@ -2251,6 +2251,47 @@ func TestGoldenTuiCheckpointOriginDialog(t *testing.T) {
 	terminal.draw(dashboard)
 	appendState(&output, "focus moves to origin actions", terminal, 100, 24)
 
+	// A full commit ID wraps, and the reason a replacement was rejected stays
+	// in view however little of the rest fits.
+	commit := strings.Repeat("0123456789", 4)
+	dashboard.ShowRepositoryOriginDialog(
+		"session-1",
+		"bifrost",
+		commit,
+		"https://github.com/BrokkAi/bifrost.git",
+		"BrokkAi/bifrost-dev",
+		DashboardActionNone{},
+	)
+	rejected := "That origin does not contain checkpoint base " + commit + "."
+	dashboard.ApplyRepositoryOriginFailure("bifrost", rejected)
+	terminal.draw(dashboard)
+	appendState(&output, "rejected origin", terminal, 100, 24)
+
+	dashboard.ApplyRepositoryOriginFailure("bifrost",
+		"could not check configured source \"https://github.com/BrokkAi/bifrost-nope.git\": remote: Repository not found.\n"+
+			"fatal: repository 'https://github.com/BrokkAi/bifrost-nope.git/' not found")
+	terminal = newDialogsTerminal(60, 15)
+	terminal.draw(dashboard)
+	appendState(&output, "two-line Git error on a short terminal", terminal, 60, 15)
+
+	terminal = newDialogsTerminal(60, 12)
+	terminal.draw(dashboard)
+	appendState(&output, "Git error cut off on a shorter terminal", terminal, 60, 12)
+
+	for range 2 {
+		dashboard.HandleMouse(tea.MouseWheelMsg{X: 20, Y: 5, Button: tea.MouseWheelDown})
+	}
+	terminal.draw(dashboard)
+	appendState(&output, "wheel reaches the end of the error", terminal, 60, 12)
+
+	dashboard.HandleKey(key(tea.KeyPgDown))
+	terminal.draw(dashboard)
+	appendState(&output, "Page Down reaches the repository details", terminal, 60, 12)
+
+	dashboard.ApplyRepositoryOriginFailure("bifrost", rejected)
+	terminal.draw(dashboard)
+	appendState(&output, "a new error returns to the top", terminal, 60, 12)
+
 	core.AssertGolden(t, "testdata", "tui-checkpoint-origin-dialog", output.String())
 }
 

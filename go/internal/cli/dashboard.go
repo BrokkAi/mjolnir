@@ -829,6 +829,15 @@ func (c *dashboardContext) parkChatComposer(sessionID string) {
 	}
 }
 
+// dropChat closes a warm chat and forgets it. Go has no destructor, so a chat
+// that is only forgotten keeps its background workers running.
+func (c *dashboardContext) dropChat(sessionID string) {
+	if active, ok := c.chats[sessionID]; ok {
+		active.Close()
+		delete(c.chats, sessionID)
+	}
+}
+
 // retireChatsOutsideTheLayout saves and retires chats when neither the
 // layout nor a form card holds them.
 func (c *dashboardContext) retireChatsOutsideTheLayout() {
@@ -840,7 +849,7 @@ func (c *dashboardContext) retireChatsOutsideTheLayout() {
 		c.parkChatComposer(sessionID)
 		c.saveQuestionDraft(sessionID)
 		c.recordChatDetach(sessionID)
-		delete(c.chats, sessionID)
+		c.dropChat(sessionID)
 	}
 }
 
@@ -1670,10 +1679,10 @@ const daemonRunningAgainDisplay = 8 * time.Second
 
 // expireDaemonRunningAgain takes the reconnect notice down once it has been
 // readable for daemonRunningAgainDisplay. Only that notice expires here: if
-// something else has taken the bar since, it is left alone. Answers whether
-// the bar changed, so the caller can draw the frame that shows the key
-// hints.
-func expireDaemonRunningAgain(notices chat.Notices, since **time.Time, now time.Time) bool {
+// something else has taken the bar since, it is left alone. since is a reading
+// of the bar's own clock. Answers whether the bar changed, so the caller can
+// draw the frame that shows the key hints.
+func expireDaemonRunningAgain(notices chat.Notices, since **time.Time) bool {
 	shownAt := *since
 	if shownAt == nil {
 		return false
@@ -1682,11 +1691,11 @@ func expireDaemonRunningAgain(notices chat.Notices, since **time.Time, now time.
 		*since = nil
 		return false
 	}
-	if now.Sub(*shownAt) < daemonRunningAgainDisplay {
+	if notices.Now().Sub(*shownAt) < daemonRunningAgainDisplay {
 		return false
 	}
 	*since = nil
-	return notices.Dismiss(now)
+	return notices.Dismiss()
 }
 
 func resumeProgressNotice(sessionName, profileID, targetID string) string {

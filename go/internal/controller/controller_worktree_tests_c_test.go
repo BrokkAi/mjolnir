@@ -5,7 +5,9 @@
 package controller
 
 import (
+	"bufio"
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
@@ -840,7 +843,7 @@ func TestManagedWorktreeSSHCommandsPreserveHostilePathBoundaries(t *testing.T) {
 	if got := command.Args[len(command.Args)-2]; got != "builder" {
 		t.Fatalf("destination = %q, want builder", got)
 	}
-	want := `'git' '-C' '/srv/project with '\'' quote' 'worktree' 'prune'`
+	want := `'git' '-C' '/srv/project with '\'' quote' '-c' '` + core.GitRefLockWaitConfig + `' 'worktree' 'prune'`
 	if got := targets.UnwrappedRemoteLine(command.Args[len(command.Args)-1]); got != want {
 		t.Fatalf("remote command = %q, want %q", got, want)
 	}
@@ -938,5 +941,100 @@ func TestRawCheckoutInspectionUsesRecordedAccessAfterTemplateRemoval(t *testing.
 	requireNoError(t, err)
 	if position.headCommit != "recorded-value" {
 		t.Fatalf("head commit = %q, want recorded-value", position.headCommit)
+	}
+}
+
+// refWriteExecutor reports the first command that has every argument of write
+// just before it starts.
+type refWriteExecutor struct {
+	core.ProcessExecutor
+	write    []string
+	starting chan<- struct{}
+}
+
+func (e refWriteExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if !slices.ContainsFunc(e.write, func(argument string) bool { return !slices.Contains(command.Args, argument) }) {
+		select {
+		case e.starting <- struct{}{}:
+		default:
+		}
+	}
+	return e.ProcessExecutor.Execute(command)
+}
+
+// Another process that holds the lock of a reftable repository's refs, which
+// is one lock for all of them, must not fail the commands that prepare a
+// managed worktree in the user's repository (#2529).
+func TestManagedWorktreeCommandsWaitForAnotherProcessToReleaseTheRefLock(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	// Git has the setting since 2.47. An older Git runs the same steps on the
+	// files format, where the other process holds the lock of its own ref only.
+	version, ok := core.ParseGitVersion(store.TestGit(t.TempDir(), []string{"version"}))
+	if ok && slices.Compare(version[:], []uint32{2, 47, 0}) >= 0 {
+		t.Setenv("GIT_DEFAULT_REF_FORMAT", "reftable")
+	}
+	local := core.ManagedWorktreeTargetLocal{}
+	token := "token"
+	for _, row := range []struct {
+		name  string
+		write []string
+		run   func(executor core.CommandExecutor, source string) error
+		ref   string
+	}{
+		{"create the worktree", []string{"worktree", "add"}, func(executor core.CommandExecutor, source string) error {
+			return createManagedWorktree(executor, &core.ManagedWorktree{
+				SourceRepository: source,
+				WorktreeRoot:     filepath.Join(source, ".mj", "worktrees", "new"),
+				Branch:           "mj/new",
+				Target:           local,
+				Kind:             core.ManagedCheckoutKindWorktree,
+			}, nil, primaryCheckoutRequirementAny)
+		}, "refs/heads/mj/new"},
+		{"fetch origin with a GitHub token", []string{"fetch"}, func(executor core.CommandExecutor, source string) error {
+			return refreshSourceOrigin(executor, local, source, "https://github.com/example/project.git", &token)
+		}, "refs/remotes/origin/master"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			source := CommittedRepository(t)
+			origin := filepath.Join(t.TempDir(), "origin.git")
+			store.TestGit(source, []string{"clone", "--quiet", "--bare", source, origin})
+			store.TestGit(source, []string{"remote", "add", "origin", origin})
+
+			// The other process prepares a transaction, which takes the lock,
+			// and holds it until it is told to commit.
+			holder := exec.Command("git", "-C", source, "update-ref", "--stdin")
+			input, err := holder.StdinPipe()
+			requireNoError(t, err)
+			output, err := holder.StdoutPipe()
+			requireNoError(t, err)
+			requireNoError(t, holder.Start())
+			defer func() {
+				_ = input.Close()
+				_ = holder.Wait()
+			}()
+			_, err = io.WriteString(input, "start\ncreate refs/heads/other HEAD\nprepare\n")
+			requireNoError(t, err)
+			answers := bufio.NewReader(output)
+			for _, want := range []string{"start: ok\n", "prepare: ok\n"} {
+				if answer, err := answers.ReadString('\n'); err != nil || answer != want {
+					t.Fatalf("the other process answered %q, %v; want %q", answer, err, want)
+				}
+			}
+
+			starting, result := make(chan struct{}, 1), make(chan error, 1)
+			go func() { result <- row.run(refWriteExecutor{write: row.write, starting: starting}, source) }()
+			select {
+			case <-starting:
+			case err := <-result:
+				t.Fatalf("no ref was written: %v", err)
+			}
+			// Time for Git to start, and well over the 100 ms that it waits by default.
+			time.Sleep(time.Second)
+			_, err = io.WriteString(input, "commit\n")
+			requireNoError(t, err)
+			requireNoError(t, <-result)
+			store.TestGit(source, []string{"rev-parse", "--verify", row.ref})
+		})
 	}
 }
