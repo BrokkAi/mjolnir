@@ -1000,3 +1000,25 @@ func snapshotIndexGitlinks(runner GitCommandRunner, checkout string) ([]Snapshot
 	slices.SortFunc(gitlinks, func(left, right SnapshotGitlink) int { return strings.Compare(left.Path, right.Path) })
 	return gitlinks, nil
 }
+
+// snapshotTreeGitlinks is every gitlink of tree.
+func snapshotTreeGitlinks(runner GitCommandRunner, checkout string, tree string) ([]SnapshotGitlink, error) {
+	output, err := submoduleGit(runner, checkout, []string{"ls-tree", "-r", "-z", tree})
+	if err != nil {
+		return nil, err
+	}
+	gitlinks := []SnapshotGitlink{}
+	for _, entry := range bytes.Split(output, []byte{0}) {
+		link, found := bytes.CutPrefix(entry, []byte("160000 commit "))
+		if !found {
+			continue
+		}
+		commit, name, _ := bytes.Cut(link, []byte("\t"))
+		path, err := core.FromGitBytes(name)
+		if err != nil {
+			return nil, err
+		}
+		gitlinks = append(gitlinks, SnapshotGitlink{Path: path, Commit: string(commit)})
+	}
+	return gitlinks, nil
+}
