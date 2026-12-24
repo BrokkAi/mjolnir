@@ -7,6 +7,7 @@ import (
 	"errors"
 	"math/big"
 	"math/bits"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -54,11 +55,123 @@ func targetResources(dashboard *DashboardState, wizard WizardDraft) ResourcePick
 	if !core.IsContainerTarget(targets[id]) {
 		return nil
 	}
-	picker := ResourcePickerContainer{Editor: wizard.ResourceEditor()}
+	editor := dashboard.shownResourceEditor(wizard)
+	picker := ResourcePickerContainer{Editor: &editor}
 	if remember, ok := wizard.RememberContainerSize(); ok {
 		picker.SaveAsDefault = &remember
 	}
 	return picker
+}
+
+// wizardDefaultSize is the default size the daemon would give this draft now,
+// for display only. The project's own size counts once the project is known.
+// False for a target that takes no container size.
+func (d *DashboardState) wizardDefaultSize(wizard WizardDraft) (core.ResolvedContainerSize, bool) {
+	config := d.config.Get()
+	targetID := wizard.TargetID(d)
+	target, ok := config.Targets[targetID]
+	if !ok {
+		return core.ResolvedContainerSize{}, false
+	}
+	var bundle *core.HostContainerSize
+	if id, known := wizard.SizingBundle(d); known {
+		bundle = config.BundleContainerSize(id)
+	}
+	return core.DefaultContainerSize(target, bundle, d.state.Get().ContainerSizes, d.containerLimits(targetID))
+}
+
+// wizardSize is the size this draft would start with, for display: the one
+// chosen for it, else the default. Nil when there is none, or while the
+// typed size is not valid.
+func (d *DashboardState) wizardSize(wizard WizardDraft) core.SessionResourceAllocation {
+	if allocation := wizard.ResourceAllocation(); allocation != nil || wizard.ResourceEditor().edited {
+		return allocation
+	}
+	if resolved, ok := d.wizardDefaultSize(wizard); ok {
+		return core.SessionResourceAllocationContainer(resolved.Size)
+	}
+	return nil
+}
+
+// shownResourceEditor is the size fields as drawn and as an edit starts from:
+// the draft's own once edited, else the default as it is now. Fields that
+// already read as the default are kept, and with them the cursor.
+func (d *DashboardState) shownResourceEditor(wizard WizardDraft) ResourceEditor {
+	editor := *wizard.ResourceEditor()
+	if editor.edited {
+		return editor
+	}
+	shown := editor
+	shown.reset(d.wizardSize(wizard))
+	if slices.Equal(shown.draftValues(), editor.draftValues()) {
+		return editor
+	}
+	return shown
+}
+
+// projectMayChangeSize is whether the project, still to be chosen, could
+// replace the default size shown.
+func (d *DashboardState) projectMayChangeSize(wizard WizardDraft) bool {
+	if _, known := wizard.SizingBundle(d); known {
+		return false
+	}
+	for _, bundle := range d.config.Get().Bundles {
+		if bundle.DefaultHostContainerSize() != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// containerSizeRefusal is why the daemon would refuse a new container of this
+// size on a host that enforces its RAM budget.
+func (d *DashboardState) containerSizeRefusal(targetID string, size core.SessionResourceAllocation) (string, bool) {
+	capacity := d.hostContainerCapacity(targetID)
+	target, ok := d.config.Get().Targets[targetID]
+	if capacity == nil || !ok {
+		return "", false
+	}
+	reason, hard := core.ContainerMemoryHardLimitReason(target)
+	if !hard || !capacity.Refuses(size, true) {
+		return "", false
+	}
+	return capacity.RefusalWords(size, reason.Explanation()).In(l10n.Current()), true
+}
+
+// newSessionSizeWarning is what the review says when a new session's size
+// does not fit the RAM left on its host; empty when it fits.
+func (d *DashboardState) newSessionSizeWarning(targetID string, size core.SessionResourceAllocation) string {
+	if refusal, refused := d.containerSizeRefusal(targetID, size); refused {
+		return refusal
+	}
+	if capacity := d.hostContainerCapacity(targetID); capacity != nil {
+		if warning, overcommitted := capacity.DisplayOvercommitWarning(size); overcommitted {
+			return warning
+		}
+	}
+	return ""
+}
+
+// defaultSizeNote says where the review's default size comes from; empty for
+// a size chosen for this session.
+func (d *DashboardState) defaultSizeNote(wizard WizardDraft) string {
+	if wizard.ResourceAllocation() != nil {
+		return ""
+	}
+	resolved, ok := d.wizardDefaultSize(wizard)
+	if !ok {
+		return ""
+	}
+	switch resolved.Source {
+	case core.ContainerSizeSourceBundle:
+		return "  " + l10n.T("(the project's default size)")
+	case core.ContainerSizeSourceTarget:
+		return "  " + l10n.T("(the target's default size)")
+	case core.ContainerSizeSourceRemembered:
+		return "  " + l10n.T("(the size saved for this host)")
+	case core.ContainerSizeSourceBaseline:
+	}
+	return "  " + l10n.T("(Mjolnir's default size)")
 }
 
 func declareResourceControls(form *chat.Dialog[WizardControl], resources ResourcePicker) {
@@ -79,6 +192,10 @@ type ResourceEditor struct {
 	targetID *string
 	cpu      chat.TextInput
 	memory   chat.TextInput
+	// edited is whether the fields hold a size chosen for this session.
+	// Until then the wizard has no size of its own: it shows the default and
+	// asks for none, so the daemon resolves it.
+	edited bool
 }
 
 // Equal is Rust's derived PartialEq.
@@ -87,7 +204,7 @@ func (e *ResourceEditor) Equal(other *ResourceEditor) bool {
 		(e.targetID != nil && *e.targetID != *other.targetID) {
 		return false
 	}
-	return e.cpu.Equal(&other.cpu) && e.memory.Equal(&other.memory)
+	return e.edited == other.edited && e.cpu.Equal(&other.cpu) && e.memory.Equal(&other.memory)
 }
 
 func (e *ResourceEditor) draftValues() []string {

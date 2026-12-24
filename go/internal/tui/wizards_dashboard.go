@@ -259,19 +259,19 @@ func (d *DashboardState) applyWizardInteraction(wizard WizardDraft, interaction 
 
 func (d *DashboardState) applyWizardFieldEdit(wizard WizardDraft, id WizardControl, edit chat.FieldEdit) {
 	if id == WizardControlResourceCpu || id == WizardControlResourceMemory {
-		before := wizard.ResourceEditor().draftValues()
-		wizard.FormMut().TrackDraftPart("resources", before)
 		editor := wizard.ResourceEditorMut()
+		*editor = d.shownResourceEditor(wizard)
+		wizard.FormMut().TrackDraftPart("resources", editor.draftValues())
 		input := &editor.memory
 		if id == WizardControlResourceCpu {
 			input = &editor.cpu
 		}
 		if chat.TextFieldApply(input, edit) == chat.EditOutcomeChanged {
+			editor.edited = true
 			d.validateWizardResources(wizard)
 			d.recordEventHandled()
 		}
-		after := wizard.ResourceEditor().draftValues()
-		wizard.FormMut().TrackDraftPart("resources", after)
+		wizard.FormMut().TrackDraftPart("resources", editor.draftValues())
 		return
 	}
 	if wizard.ApplyExtraFieldEdit(d, id, edit) {
