@@ -72,6 +72,12 @@ func TestPodmanTargetRecoveryUsesTheExactLocalOrRemoteContainer(t *testing.T) {
 	if !slices.Equal(local.Inspect.Args, []string{"container", "inspect", name}) {
 		t.Fatalf("%q", local.Inspect.Args)
 	}
+	if local.Probe == nil || local.Probe.Program != "podman" || !slices.Equal(local.Probe.Args, []string{"exec", "-i", name, "true"}) {
+		t.Fatalf("local probe: %+v", local.Probe)
+	}
+	if local.Stop == nil || local.Stop.Program != "podman" || !slices.Equal(local.Stop.Args, []string{"stop", "--time", "0", name}) {
+		t.Fatalf("local stop: %+v", local.Stop)
+	}
 	if !slices.Equal(local.Start.Args, []string{"start", name}) {
 		t.Fatalf("%q", local.Start.Args)
 	}
@@ -94,6 +100,18 @@ func TestPodmanTargetRecoveryUsesTheExactLocalOrRemoteContainer(t *testing.T) {
 		t.Fatal(remote.Inspect.Program)
 	}
 	if got := UnwrappedRemoteLine(lastArg(&remote.Inspect)); got != fmt.Sprintf("'podman' 'container' 'inspect' '%s'", name) {
+		t.Fatal(got)
+	}
+	if remote.Probe == nil || remote.Probe.Program != "ssh" {
+		t.Fatalf("remote probe: %+v", remote.Probe)
+	}
+	if got := UnwrappedRemoteLine(lastArg(remote.Probe)); !strings.Contains(got, fmt.Sprintf("'podman' 'exec' '-i' '%s' 'true'", name)) {
+		t.Fatal(got)
+	}
+	if remote.Stop == nil || remote.Stop.Program != "ssh" {
+		t.Fatalf("remote stop: %+v", remote.Stop)
+	}
+	if got := UnwrappedRemoteLine(lastArg(remote.Stop)); got != fmt.Sprintf("'podman' 'stop' '--time' '0' '%s'", name) {
 		t.Fatal(got)
 	}
 	if got := UnwrappedRemoteLine(lastArg(&remote.Start)); got != fmt.Sprintf("'podman' 'start' '%s'", name) {
@@ -226,6 +244,230 @@ func TestPodmanInspectOrStartFailuresStopRecovery(t *testing.T) {
 	}
 	if len(startFailed.seen) != 3 {
 		t.Fatalf("%d commands", len(startFailed.seen))
+	}
+}
+
+func TestRunningPodmanTargetIsProbedBeforeReturningAlreadyRunning(t *testing.T) {
+	name := mustResourceName(t, testSession)
+	plan, err := TargetRecoveryPlan(localPodmanLocator(name, core.TargetsPodmanWorkspaceLocator{}), testSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	executor := newPodmanPreflightExecutor(
+		podmanOutput(""),
+		podmanInspection("running", testSession, "true"),
+		podmanOutput(""),
+	)
+
+	outcome, err := EnsureRecoveryTargetRunning(executor, plan)
+	if err != nil || outcome != core.TargetRecoveryOutcomeAlreadyRunning {
+		t.Fatalf("%v %v", outcome, err)
+	}
+	if len(executor.seen) != 3 {
+		t.Fatalf("%d commands", len(executor.seen))
+	}
+	for index, purpose := range []string{
+		"check for Mjolnir session container",
+		"inspect Mjolnir session container",
+		"probe running Mjolnir session container",
+	} {
+		if executor.seen[index].Purpose != purpose {
+			t.Fatalf("%d: %s", index, executor.seen[index].Purpose)
+		}
+	}
+}
+
+func TestStaleRunningPodmanTargetIsStoppedAndRestarted(t *testing.T) {
+	name := mustResourceName(t, testSession)
+	locator := localPodmanLocator(name, core.TargetsPodmanWorkspaceLocator{})
+	plan, err := TargetRecoveryPlan(locator, testSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		stderr string
+	}{
+		{
+			name:   "crun dead conmon",
+			stderr: "Error: OCI runtime error: crun: the container `84f944b60b4915baffae59f396d346335349024ae71327efa37ab6d395c540b1` is not running",
+		},
+		{
+			name:   "runc stopped",
+			stderr: "Error: OCI runtime error: runc: cannot exec in a container that has stopped",
+		},
+		{
+			name:   "podman state improper race",
+			stderr: "Error: can only create exec sessions on running containers: container state improper",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			executor := newPodmanPreflightExecutor(
+				podmanOutput(""),
+				podmanInspection("running", testSession, "true"),
+				core.CommandOutput{Status: 255, Stderr: []byte(tc.stderr)},
+				core.CommandOutput{Status: 255, Stderr: []byte("Error: container 84f944b6 conmon exited prematurely, exit code could not be retrieved: conmon process killed")},
+				podmanInspection("exited", testSession, "true"),
+				podmanOutput("container-id\n"),
+				podmanInspection("running", testSession, "true"),
+			)
+
+			outcome, err := EnsureRecoveryTargetRunning(executor, plan)
+			if err != nil || outcome != core.TargetRecoveryOutcomeStarted {
+				t.Fatalf("%v %v", outcome, err)
+			}
+			want := []string{
+				"check for Mjolnir session container",
+				"inspect Mjolnir session container",
+				"probe running Mjolnir session container",
+				"stop stale Mjolnir session container",
+				"inspect Mjolnir session container",
+				"start stopped Mjolnir session container",
+				"inspect Mjolnir session container",
+			}
+			if len(executor.seen) != len(want) {
+				t.Fatalf("got %d commands, want %d", len(executor.seen), len(want))
+			}
+			for i, purpose := range want {
+				if executor.seen[i].Purpose != purpose {
+					t.Fatalf("%d: got %q, want %q", i, executor.seen[i].Purpose, purpose)
+				}
+			}
+		})
+	}
+
+	t.Run("parked state reports stopped without mutating and start reconciles", func(t *testing.T) {
+		parked, err := ParkedContainerOf(locator, testSession)
+		if err != nil || parked == nil {
+			t.Fatalf("%v %v", parked, err)
+		}
+		stateExec := newPodmanPreflightExecutor(
+			podmanOutput(""),
+			podmanInspection("running", testSession, "true"),
+			core.CommandOutput{Status: 255, Stderr: []byte("Error: OCI runtime error: crun: the container `84f944b60b4915baffae59f396d346335349024ae71327efa37ab6d395c540b1` is not running")},
+		)
+		state, err := parked.State(stateExec)
+		if err != nil || state != ContainerStateStopped {
+			t.Fatalf("state=%v err=%v", state, err)
+		}
+		if len(stateExec.seen) != 3 {
+			t.Fatalf("State must be read-only (3 commands), got %d", len(stateExec.seen))
+		}
+
+		startExec := newPodmanPreflightExecutor(
+			podmanOutput(""),
+			podmanInspection("running", testSession, "true"),
+			core.CommandOutput{Status: 255, Stderr: []byte("Error: OCI runtime error: crun: the container `84f944b60b4915baffae59f396d346335349024ae71327efa37ab6d395c540b1` is not running")},
+			core.CommandOutput{Status: 255, Stderr: []byte("Error: container 84f944b6 conmon exited prematurely: conmon process killed")},
+			podmanInspection("stopped", testSession, "true"),
+			podmanOutput("container-id\n"),
+			podmanInspection("running", testSession, "true"),
+		)
+		if err := parked.Start(startExec); err != nil {
+			t.Fatalf("Start failed: %v", err)
+		}
+		if len(startExec.seen) != 7 {
+			t.Fatalf("got %d commands, want 7", len(startExec.seen))
+		}
+	})
+}
+
+func TestRunningPodmanProbeUnrelatedFailureNeverStopsContainer(t *testing.T) {
+	name := mustResourceName(t, testSession)
+	plan, err := TargetRecoveryPlan(localPodmanLocator(name, core.TargetsPodmanWorkspaceLocator{}), testSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stderr := range []string{
+		"ssh: connect to host example.test port 22: Connection refused",
+		"Error: crun: clone: Resource temporarily unavailable",
+		"Error: cannot connect to Podman: podman-machine-default is not running",
+		"Error: container daemon is not running",
+		"Error: no such container",
+	} {
+		executor := newPodmanPreflightExecutor(
+			podmanOutput(""),
+			podmanInspection("running", testSession, "true"),
+			core.CommandOutput{Status: 255, Stderr: []byte(stderr)},
+		)
+		_, err := EnsureRecoveryTargetRunning(executor, plan)
+		if err == nil || !strings.Contains(err.Error(), "probe running container session target") {
+			t.Fatalf("stderr=%q: expected probe error, got %v", stderr, err)
+		}
+		if len(executor.seen) != 3 {
+			t.Fatalf("stderr=%q: must not stop or start after unrelated probe error, ran %d commands", stderr, len(executor.seen))
+		}
+	}
+}
+
+func TestStaleRunningPodmanStopFailureRefusesStart(t *testing.T) {
+	name := mustResourceName(t, testSession)
+	plan, err := TargetRecoveryPlan(localPodmanLocator(name, core.TargetsPodmanWorkspaceLocator{}), testSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name      string
+		stopOut   core.CommandOutput
+		afterStop core.CommandOutput
+		wantErr   string
+	}{
+		{
+			name:      "still running with stop error",
+			stopOut:   core.CommandOutput{Status: 125, Stderr: []byte("stop failed")},
+			afterStop: podmanInspection("running", testSession, "true"),
+			wantErr:   "stop stale running container session target",
+		},
+		{
+			name:      "still running with zero stop exit",
+			stopOut:   podmanOutput(""),
+			afterStop: podmanInspection("running", testSession, "true"),
+			wantErr:   "still reported",
+		},
+		{
+			name:      "transitional stopping state",
+			stopOut:   core.CommandOutput{Status: 125, Stderr: []byte("conmon dead")},
+			afterStop: podmanInspection("stopping", testSession, "true"),
+			wantErr:   "stopping",
+		},
+		{
+			name:      "re-inspect fails after stop",
+			stopOut:   core.CommandOutput{Status: 125, Stderr: []byte("stop failed")},
+			afterStop: core.CommandOutput{Status: 125, Stderr: []byte("inspect failed")},
+			wantErr:   "re-inspect",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			executor := newPodmanPreflightExecutor(
+				podmanOutput(""),
+				podmanInspection("running", testSession, "true"),
+				core.CommandOutput{Status: 255, Stderr: []byte("Error: OCI runtime error: crun: the container `84f944b60b4915baffae59f396d346335349024ae71327efa37ab6d395c540b1` is not running")},
+				tc.stopOut,
+				tc.afterStop,
+			)
+			_, err := EnsureRecoveryTargetRunning(executor, plan)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("got %v, want substring %q", err, tc.wantErr)
+			}
+			if len(executor.seen) != 5 {
+				t.Fatalf("must not run Start when reconcile fails, ran %d commands", len(executor.seen))
+			}
+		})
+	}
+}
+
+func TestDockerTargetRecoveryHasNoPodmanProbeOrStop(t *testing.T) {
+	name := mustResourceName(t, testSession)
+	locator := &core.TargetsTargetLocator{
+		Kind:        core.TargetsTargetLocatorLocalDocker,
+		ContainerID: name,
+	}
+	plan, err := TargetRecoveryPlan(locator, testSession)
+	if err != nil || plan == nil {
+		t.Fatalf("%v %v", plan, err)
+	}
+	if plan.Probe != nil || plan.Stop != nil {
+		t.Fatalf("Docker recovery plan should not set Probe/Stop: %+v", plan)
 	}
 }
 
