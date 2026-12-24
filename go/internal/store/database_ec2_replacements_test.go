@@ -252,7 +252,7 @@ func TestCommitEc2HostFenceGroupAtomicityReplayAndLeaseRecheck(t *testing.T) {
 		id                                                            string
 		state                                                         core.SessionState
 		noCopy, parked, mount, reviewer, borrowed, mirror, autoResume bool
-		mail, startup, closed                                         bool
+		mail, quietMail, startup, closed                              bool
 		want                                                          core.SessionState
 	}{
 		{id: "unmirrored", state: core.SessionStateRunning, noCopy: true, want: core.SessionStateLost},
@@ -262,6 +262,7 @@ func TestCommitEc2HostFenceGroupAtomicityReplayAndLeaseRecheck(t *testing.T) {
 		{id: "parked-borrowed", state: core.SessionStateParked, parked: true, borrowed: true, mirror: true, want: core.SessionStateLost},
 		{id: "parked-subagent-mirrored", state: core.SessionStateParked, parked: true, mirror: true, want: core.SessionStateStopped},
 		{id: "parked-mail", state: core.SessionStateParked, parked: true, mirror: true, mail: true, autoResume: true, want: core.SessionStateError},
+		{id: "parked-quiet-mail", state: core.SessionStateParked, parked: true, mirror: true, quietMail: true, want: core.SessionStateStopped},
 		{id: "parked-startup", state: core.SessionStateParked, parked: true, mirror: true, startup: true, autoResume: true, want: core.SessionStateError},
 		{id: "parked-close", state: core.SessionStateParked, parked: true, mirror: true, closed: true, want: core.SessionStateStopped},
 		{id: "parked-subagent-manual", state: core.SessionStateParked, parked: true, want: core.SessionStateError},
@@ -320,6 +321,12 @@ func TestCommitEc2HostFenceGroupAtomicityReplayAndLeaseRecheck(t *testing.T) {
 		}
 		if tc.mail {
 			mailboxTestEnqueueDefault(t, mailboxTestParentEvent("pending"), member.ID, true)
+		}
+		if tc.quietMail {
+			quiet := mailboxTestParentEvent("quiet")
+			quiet.Wake = false
+			_, err := EnqueueMailboxEvent(quiet.Key, member.ID, mailboxTestEventJSON(t, quiet), false, false)
+			dtOK(t, err)
 		}
 		if tc.startup {
 			dtMust(EnqueueStartupDeliveries([]StartupDelivery{{SessionID: member.ID, CommandID: "start", StepJSON: string(dtMust(json.Marshal(StartupStepPrompt{Text: "continue"})))}}))

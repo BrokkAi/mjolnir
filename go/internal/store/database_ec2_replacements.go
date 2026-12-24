@@ -509,7 +509,7 @@ func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOu
 				if err != nil {
 					return skip, err
 				}
-				pendingMail, err = sessionHasUndeliveredMailboxEventsWith(tx, session.ID)
+				pendingMail, err = sessionHasUndeliveredWakingMailWith(tx, session.ID)
 				if err != nil {
 					return skip, err
 				}
