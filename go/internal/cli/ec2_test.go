@@ -69,20 +69,6 @@ func ec2TestRecords(t *testing.T, root string) []ec2Record {
 	return saved
 }
 
-func TestEc2SaveAttemptPreservesStandbyReceipt(t *testing.T) {
-	root := t.TempDir()
-	job := "replacement:0"
-	old := ec2Record{Operation: strings.Repeat("a", 32), Target: "builder", Region: "region", State: ec2RecordStateCleanedUp, ReplacementJobID: &job}
-	check(t, ec2SaveAttempt(&old, root))
-	next := ec2Record{Operation: strings.Repeat("b", 32), Target: "builder", Region: "region", State: ec2RecordStatePreparing}
-	check(t, ec2SaveAttempt(&next, root))
-	got, err := ec2FindRecord(root, old.Operation)
-	check(t, err)
-	if got == nil || got.State != ec2RecordStateCleanedUp {
-		t.Fatalf("lost standby receipt: %+v", got)
-	}
-}
-
 func TestEc2AutoReplaceRejectsUnsupportedHosts(t *testing.T) {
 	for _, tc := range []struct {
 		spot    bool
@@ -118,7 +104,7 @@ func TestEc2FindRecordSelectsConfiguredOperation(t *testing.T) {
 	}
 }
 
-func TestEc2DestroyRetainsStandbyReceiptUntilReplacementDropsAttempt(t *testing.T) {
+func TestEc2DestroyRemovesInFlightStandby(t *testing.T) {
 	if ec2FixtureChild(t, "") {
 		return
 	}
@@ -137,34 +123,9 @@ func TestEc2DestroyRetainsStandbyReceiptUntilReplacementDropsAttempt(t *testing.
 	}
 	dir, err := record.Directory(root)
 	check(t, err)
-	update := func(completed *string) {
-		t.Helper()
-		_, changed, err := store.UpdateEc2HostReplacementCAS(row.TargetName, row.ReplacementID, row.Phase, func(r *core.Ec2HostReplacementRecord) error {
-			r.CurrentAttemptOperation = nil
-			r.CompletedNewOperation = completed
-			return nil
-		})
-		if err != nil || !changed {
-			t.Fatalf("update: %v %v", changed, err)
-		}
-	}
-	for _, step := range []string{"active", "cleaned"} {
-		if step == "cleaned" {
-			update(&record.Operation)
-		}
-		check(t, ec2TestDestroy(root, record.Operation, false))
-		got := ec2TestLatest(t, root)
-		if got.State != ec2RecordStateCleanedUp || !got.DestroyRequested || !got.InstanceTerminated {
-			t.Fatalf("%s: missing receipt %+v", step, got)
-		}
-		if _, err := os.Stat(filepath.Join(dir, "id_ed25519")); !os.IsNotExist(err) {
-			t.Fatalf("%s: key not removed: %v", step, err)
-		}
-	}
-	update(nil)
 	check(t, ec2TestDestroy(root, record.Operation, false))
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
-		t.Fatalf("unreferenced receipt remains: %v", err)
+		t.Fatalf("destroyed standby remains: %v", err)
 	}
 }
 

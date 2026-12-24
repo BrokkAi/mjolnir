@@ -16,7 +16,7 @@ import (
 )
 
 func TestEc2ReplacementPreprovision(t *testing.T) {
-	for _, mode := range []string{"zero-mirror-handoff", "terminated-pause", "destroyed-pause", "deleted", "deferred-loss", "speculative-failure", "cleaned-receipt", "blocked", "uncertain", "reclaimed", "ready", "quota", "restart", "false", "destroy", "cap", "exhausted", "cleanup-error", "auth", "manual", "shutting"} {
+	for _, mode := range []string{"zero-mirror-handoff", "terminated-pause", "destroyed-pause", "deleted", "deferred-loss", "speculative-failure", "cleanup-before-cas", "blocked", "uncertain", "reclaimed", "ready", "quota", "restart", "false", "destroy", "cap", "exhausted", "cleanup-error", "auth", "manual", "shutting"} {
 		t.Run(mode, func(t *testing.T) { testEc2Preprovision(t, mode) })
 	}
 }
@@ -171,13 +171,10 @@ func testEc2Preprovision(t *testing.T, mode string) {
 			fake.allocated--
 			fake.mu.Unlock()
 		}
-		attempt.State = controller.Ec2RecordStateCleanedUp
-		attempt.InstanceTerminated = true
-
-		if err := attempt.Save(root); err != nil {
+		if err := os.RemoveAll(filepath.Join(root, attempt.Operation)); err != nil {
 			return err
 		}
-		if mode == "cleaned-receipt" && !interrupted.Swap(true) {
+		if mode == "cleanup-before-cas" && !interrupted.Swap(true) {
 			close(blocked)
 			<-ctx.Done()
 			return ctx.Err()
@@ -345,7 +342,7 @@ func testEc2Preprovision(t *testing.T, mode string) {
 		n, flush := checks(), flushes.Load()
 		restart()
 		pollDaemonTest(t, 5*time.Second, "restart", func() bool { return checks() > n && flushes.Load() > flush })
-	case "false", "destroy", "deleted", "cleanup-error", "terminated-pause", "destroyed-pause", "cleaned-receipt":
+	case "false", "destroy", "deleted", "cleanup-error", "terminated-pause", "destroyed-pause", "cleanup-before-cas":
 		if mode == "destroy" || mode == "deleted" {
 			old.DestroyRequested = true
 			old.InstanceTerminated = true
@@ -358,17 +355,18 @@ func testEc2Preprovision(t *testing.T, mode string) {
 			expired.Store(true)
 		}
 		s.wakes.wake("spot", true)
-		if mode == "cleaned-receipt" {
+		if mode == "cleanup-before-cas" {
 			select {
 			case <-blocked:
 			case <-time.After(5 * time.Second):
 				t.Fatal("cleanup did not start")
 			}
 			s.stop()
-			rec, found, err := controller.LoadEc2Record(f.root, *row.CurrentAttemptOperation)
-			if err != nil || !found || rec.State != controller.Ec2RecordStateCleanedUp || load().Phase != core.Ec2ReplacementPhasePreprovisioning {
-				t.Fatalf("missing cleanup receipt %+v %v", rec, err)
+			pending := load()
+			if _, err := os.Stat(filepath.Join(f.root, *row.CurrentAttemptOperation)); !os.IsNotExist(err) || pending.Phase != core.Ec2ReplacementPhasePreprovisioning || pending.CurrentAttemptOperation == nil || *pending.CurrentAttemptOperation != *row.CurrentAttemptOperation {
+				t.Fatalf("expected directory removed before CAS: %+v %v", pending, err)
 			}
+			expired.Store(false)
 			restart()
 		}
 		if cleanupFailure {
@@ -432,7 +430,7 @@ func testEc2Preprovision(t *testing.T, mode string) {
 			_, err := os.Stat(filepath.Join(f.root, *row.CurrentAttemptOperation))
 			return os.IsNotExist(err)
 		})
-		if mode == "destroy" || mode == "deleted" || mode == "cleaned-receipt" {
+		if mode == "destroy" || mode == "deleted" || mode == "cleanup-before-cas" {
 			return
 		}
 		if len(load().ReapTimestamps) != 1 {
@@ -554,6 +552,46 @@ func testEc2Preprovision(t *testing.T, mode string) {
 	}
 }
 
+func TestEc2PreprovisionDropsManuallyDestroyedAttempt(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	row, d, exec := ec2ProvisionFixture(t)
+	old, _, err := controller.LoadEc2Record(d.recordsRoot, row.OldOperation)
+	resumeMust(t, err)
+	id := "i-old"
+	old.InstanceID = &id
+	resumeMust(t, old.Save(d.recordsRoot))
+	exec.responses["describe-instances"] = `{"Reservations":[{"Instances":[{"InstanceId":"i-old","State":{"Name":"running"}}]}]}`
+	op := strings.Repeat("d", 32)
+	_, err = controller.Ec2PrepareInertAttemptLocked(d.recordsRoot, op, row.TargetName, row.Region, row.Account, nil, "job:0", old.LaunchSpec)
+	resumeMust(t, err)
+	row, changed, err := store.UpdateEc2HostReplacementCAS(row.TargetName, row.ReplacementID, row.Phase, func(next *core.Ec2HostReplacementRecord) error {
+		next.Phase = core.Ec2ReplacementPhasePreprovisioning
+		disp := core.Ec2AttemptLaunching
+		next.CurrentAttemptDisposition = &disp
+		next.CurrentAttemptOperation = &op
+		return nil
+	})
+	if err != nil || !changed {
+		t.Fatalf("claim attempt: %v", err)
+	}
+	cloud := controller.NewEc2Cloud(&row.Region, nil, exec)
+	resumeMust(t, controller.Ec2Destroy(t.Context(), d.recordsRoot, d.configPath, op, cloud))
+	d.cloudFactory = func(context.Context, core.Ec2HostReplacementRecord) *controller.Ec2Cloud { return cloud }
+	d.nowFunc = func() time.Time { return time.Date(2026, 1, 1, 0, 0, 1, 0, time.UTC) }
+	svc := newEc2ReplacementServiceWithConfig(testRuntimeState(t), t.Context(), ec2ReplacementServiceConfig{recordsRoot: d.recordsRoot, configPath: d.configPath})
+	defer svc.stop()
+	next, _, err := svc.runEc2ReplacementPreprovisionPhase(t.Context(), row, d)
+	if err != nil || next.Phase != core.Ec2ReplacementPhasePreprovisionAborted || next.CurrentAttemptOperation != nil || next.CurrentAttemptDisposition != nil || next.LastError != nil {
+		t.Fatalf("destroyed standby: %+v %v", next, err)
+	}
+	if _, err := os.Stat(filepath.Join(d.recordsRoot, op)); !os.IsNotExist(err) {
+		t.Fatalf("destroyed standby remains: %v", err)
+	}
+}
+
 func TestEc2PreprovisionAbortRacePreservesConfirmedLoss(t *testing.T) {
 	if !inIsolatedParkedTest(t) {
 		return
@@ -627,9 +665,7 @@ func TestEc2PreprovisionAbortRacePreservesConfirmedLoss(t *testing.T) {
 			fake.allocated--
 			fake.mu.Unlock()
 		}
-		rec.State = controller.Ec2RecordStateCleanedUp
-		rec.InstanceTerminated = true
-		return rec.Save(root)
+		return os.RemoveAll(filepath.Join(root, rec.Operation))
 	}
 	c.provisionLocked = func(ctx context.Context, root string, cloud *controller.Ec2Cloud, _ core.CommandExecutor, opts controller.Ec2ProvisionPlacementOptions) (controller.Ec2Record, error) {
 		rec, ok, err := controller.LoadEc2Record(root, opts.OperationID)
@@ -821,9 +857,7 @@ func TestEc2PreprovisionConfigChangeSettlesConfirmedLoss(t *testing.T) {
 	c.executorFactory = func(context.Context) core.CommandExecutor { return fake }
 	c.cleanupLocked = func(_ context.Context, root, _ string, _ *controller.Ec2Cloud, rec *controller.Ec2Record) error {
 		cleanups.Add(1)
-		rec.State = controller.Ec2RecordStateCleanedUp
-		rec.InstanceTerminated = true
-		return rec.Save(root)
+		return os.RemoveAll(filepath.Join(root, rec.Operation))
 	}
 	s := newEc2ReplacementServiceWithConfig(r, t.Context(), c)
 	defer s.stop()
@@ -965,8 +999,7 @@ func TestEc2PreprovisionLaunchingReadyStandbyReclaimAdvancesPlacement(t *testing
 				return fmt.Errorf("expected standby record untouched before cleanup: %+v", rec)
 			}
 			cleaned.Add(1)
-			rec.State = controller.Ec2RecordStateCleanedUp
-			return rec.Save(root)
+			return os.RemoveAll(filepath.Join(root, rec.Operation))
 		},
 		provisionLocked: func(_ context.Context, root string, _ *controller.Ec2Cloud, _ core.CommandExecutor, opts controller.Ec2ProvisionPlacementOptions) (controller.Ec2Record, error) {
 			if opts.Zone != "us-east-1b" {
@@ -1165,9 +1198,7 @@ func TestEc2PreprovisionDeferredStandbyHandoffReclaimAdvancesPlacement(t *testin
 		executorFactory: func(context.Context) core.CommandExecutor { return fake },
 		cleanupLocked: func(_ context.Context, root, _ string, _ *controller.Ec2Cloud, rec *controller.Ec2Record) error {
 			cleanups.Add(1)
-			rec.State = controller.Ec2RecordStateCleanedUp
-			rec.InstanceTerminated = true
-			return rec.Save(root)
+			return os.RemoveAll(filepath.Join(root, rec.Operation))
 		},
 		provisionLocked: func(ctx context.Context, root string, _ *controller.Ec2Cloud, _ core.CommandExecutor, opts controller.Ec2ProvisionPlacementOptions) (controller.Ec2Record, error) {
 			if opts.OperationID == standbyOp {

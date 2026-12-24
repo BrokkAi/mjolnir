@@ -29,15 +29,6 @@ func RecordEc2HostTermination(record *Ec2Record) error {
 // Ec2CleanupReplacedRecordLocked deletes everything the record owns. The caller owns the
 // target lock. Keys and configuration disappear only after cloud cleanup.
 func Ec2CleanupReplacedRecordLocked(ctx context.Context, root, configPath string, cloud *Ec2Cloud, record *Ec2Record) error {
-	return ec2CleanupLocked(ctx, root, configPath, cloud, record, false)
-}
-
-// Ec2CleanupStandbyLocked keeps a cleanup receipt until the replacement CAS drops the attempt.
-func Ec2CleanupStandbyLocked(ctx context.Context, root, configPath string, cloud *Ec2Cloud, record *Ec2Record) error {
-	return ec2CleanupLocked(ctx, root, configPath, cloud, record, true)
-}
-
-func ec2CleanupLocked(ctx context.Context, root, configPath string, cloud *Ec2Cloud, record *Ec2Record, standby bool) error {
 	cloud = cloud.withContext(ctx)
 	directory, err := record.Directory(root)
 	if err != nil {
@@ -254,7 +245,7 @@ func ec2CleanupLocked(ctx context.Context, root, configPath string, cloud *Ec2Cl
 	if err := ec2RemoveConfiguration(ctx, record, root, configPath); err != nil {
 		return err
 	}
-	return ec2FinishLocalCleanupLocked(root, directory, &progress, standby)
+	return os.RemoveAll(directory)
 }
 
 // Ec2DestroyInactiveLocked disarms a local operation with no cloud cleanup left.
@@ -263,6 +254,12 @@ func Ec2DestroyInactiveLocked(root string, record *Ec2Record) error {
 	if err := record.Save(root); err != nil {
 		return err
 	}
+	return Ec2RemoveInactiveRecordLocked(root, record)
+}
+
+// Ec2RemoveInactiveRecordLocked retires an inactive record after saving any
+// termination evidence. The caller holds the target lock.
+func Ec2RemoveInactiveRecordLocked(root string, record *Ec2Record) error {
 	directory, err := record.Directory(root)
 	if err != nil {
 		return err
@@ -270,43 +267,7 @@ func Ec2DestroyInactiveLocked(root string, record *Ec2Record) error {
 	if err := RecordEc2HostTermination(record); err != nil {
 		return err
 	}
-	return ec2FinishLocalCleanupLocked(root, directory, record, false)
-}
-
-func ec2FinishLocalCleanupLocked(root, directory string, record *Ec2Record, standby bool) error {
-	// Manual destroy can race the handoff between standby cleanup and its CAS.
-	// A replacement job ID alone does not mean the attempt is still owned.
-	if record.DestroyRequested && record.ReplacementJobID != nil && !standby {
-		if _, err := os.Stat(store.DatabasePath()); err == nil {
-			row, err := store.LoadEc2HostReplacement(record.Target)
-			if err != nil {
-				return err
-			}
-			standby = row != nil && row.Phase.IsInFlight() && (aws.ToString(row.CurrentAttemptOperation) == record.Operation || aws.ToString(row.CompletedNewOperation) == record.Operation)
-		} else if !os.IsNotExist(err) {
-			return err
-		}
-	}
-	if standby {
-		if err := Ec2RemoveLocalKeys(directory); err != nil {
-			return err
-		}
-		record.State = Ec2RecordStateCleanedUp
-		return record.Save(root)
-	}
-	if err := os.RemoveAll(directory); err != nil {
-		return l10n.Errorf("remove local EC2 keys %s: %w", directory, err)
-	}
-	return nil
-}
-
-func Ec2RemoveLocalKeys(directory string) error {
-	for _, name := range []string{"id_ed25519", "id_ed25519.pub", "known_hosts", "known_hosts.old"} {
-		if err := os.Remove(filepath.Join(directory, name)); err != nil && !os.IsNotExist(err) {
-			return err
-		}
-	}
-	return nil
+	return os.RemoveAll(directory)
 }
 
 // ec2TerminateRecord terminates an instance the record owns. The confirmed

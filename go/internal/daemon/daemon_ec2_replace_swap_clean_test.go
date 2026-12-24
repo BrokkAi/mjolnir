@@ -527,7 +527,9 @@ func TestEc2LostSessionOnReusedHost(t *testing.T) {
 	if term, ok, err := store.LoadEc2TerminatedOperation(old); err != nil || !ok || term.TargetName != "box" {
 		t.Fatalf("import: %+v %v", term, err)
 	}
-	resumeMust(t, os.Remove(filepath.Join(root, old, "resources.json")))
+	if _, err := os.Stat(filepath.Join(root, old)); !os.IsNotExist(err) {
+		t.Fatalf("imported directory remains: %v", err)
+	}
 	bin := t.TempDir()
 	marker := filepath.Join(bin, "calls")
 	t.Setenv("MJ_EC2_UNEXPECTED_CALLS", marker)

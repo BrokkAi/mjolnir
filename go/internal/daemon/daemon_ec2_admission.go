@@ -202,9 +202,33 @@ func (r *RuntimeState) acquireEc2IdentityGuard(selected, targetID string, record
 	}, nil
 }
 
+// Failed placement history is CleanedUp too, but has no terminated instance.
+// Do not wait on a live provisioning operation during startup.
+func removeImportedEc2Termination(root string, record *controller.Ec2Record) error {
+	if record.State != controller.Ec2RecordStateCleanedUp || !record.InstanceTerminated {
+		return nil
+	}
+	lock, locked, err := controller.Ec2TryLockTarget(root, record.Target)
+	if err != nil || !locked {
+		return err
+	}
+	defer lock.Drop()
+	current, found, err := controller.LoadEc2Record(root, record.Operation)
+	if err != nil || !found || current.Target != record.Target || current.State != controller.Ec2RecordStateCleanedUp || !current.InstanceTerminated {
+		return err
+	}
+	// RecordEc2HostTermination can be a no-op before the store exists.
+	recorded, err := store.IsEc2OperationTerminated(current.Operation)
+	if err != nil || !recorded {
+		return err
+	}
+	return controller.Ec2RemoveInactiveRecordLocked(root, current)
+}
+
 func (r *RuntimeState) hydrateDeadConfiguredEc2Operations(ctx context.Context) error {
 	// Older builds kept termination evidence only in resources.json.
-	records, failures, err := controller.Ec2RecordsTolerant(core.Ec2RecordsDir())
+	root := core.Ec2RecordsDir()
+	records, failures, err := controller.Ec2RecordsTolerant(root)
 	if err != nil {
 		slog.Warn("could not scan EC2 records for terminated hosts", "error", err)
 	}
@@ -222,6 +246,9 @@ func (r *RuntimeState) hydrateDeadConfiguredEc2Operations(ctx context.Context) e
 				continue
 			}
 			return fmt.Errorf("import EC2 termination %s: %w", records[i].Operation, err)
+		}
+		if err := removeImportedEc2Termination(root, &records[i]); err != nil {
+			slog.Warn("could not remove imported EC2 record; startup will retry", "operation", records[i].Operation, "error", err)
 		}
 	}
 

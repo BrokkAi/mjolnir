@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
-	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -164,9 +162,7 @@ func (s *ec2ReplacementService) runEc2ReplacementPreprovisionPhase(ctx context.C
 			return row, false, err
 		}
 		standby := row.CurrentAttemptDisposition != nil && (*row.CurrentAttemptDisposition == core.Ec2AttemptReady || *row.CurrentAttemptDisposition == core.Ec2AttemptDispositionEipDeferred)
-		if exists && (rec.DestroyRequested || rec.State == controller.Ec2RecordStateCleanedUp || (rec.InstanceTerminated && !standby)) {
-			standbyDestroyed = true
-		}
+		standbyDestroyed = !exists || rec.DestroyRequested || rec.State == controller.Ec2RecordStateCleanedUp || (rec.InstanceTerminated && !standby)
 	}
 	cloud := d.cloudFactory(ctx, row)
 	now := d.nowFunc().UTC()
@@ -220,13 +216,9 @@ func (s *ec2ReplacementService) runEc2ReplacementPreprovisionPhase(ctx context.C
 // after monitorSpotLoss has stopped, leaving standby cleanup recoverable until
 // the replacement row drops the attempt.
 func (d ec2ProvisionDeps) commitPreprovisionLocked(ctx context.Context, cloud *controller.Ec2Cloud, row core.Ec2HostReplacementRecord, phase core.Ec2HostReplacementPhase, msg string, dropStandby bool) (core.Ec2HostReplacementRecord, bool, error) {
-	var cleanedDir string
-	cleaned := false
 	cleanupFailed := false
 	if op := ec2ReplacementAttempt(row); op != nil && dropStandby {
-		var err error
-		cleanedDir, err = d.cleanPreprovisionLocked(ctx, cloud, row, *op)
-		if err != nil {
+		if err := d.cleanPreprovisionLocked(ctx, cloud, row, *op); err != nil {
 			if ec2ClaimEIPCancelled(ctx, err) {
 				return row, false, err
 			}
@@ -240,8 +232,6 @@ func (d ec2ProvisionDeps) commitPreprovisionLocked(ctx context.Context, cloud *c
 			if phase != core.Ec2ReplacementPhaseFencing {
 				phase = core.Ec2ReplacementPhasePaused
 			}
-		} else {
-			cleaned = true
 		}
 	}
 	if ctx.Err() != nil {
@@ -254,7 +244,7 @@ func (d ec2ProvisionDeps) commitPreprovisionLocked(ctx context.Context, cloud *c
 			disp := core.Ec2AttemptDispositionPreprovisionPaused
 			next.CurrentAttemptDisposition = &disp
 			next.LastError = &msg
-		} else if cleaned || phase == core.Ec2ReplacementPhasePreprovisionAborted || phase == core.Ec2ReplacementPhaseCancelled {
+		} else if dropStandby {
 			next.CompletedNewOperation = nil
 			next.CurrentAttemptOperation = nil
 			next.CurrentAttemptDisposition = nil
@@ -270,51 +260,33 @@ func (d ec2ProvisionDeps) commitPreprovisionLocked(ctx context.Context, cloud *c
 		}
 		return nil
 	})
-	if changed && cleanedDir != "" {
-		if err := os.RemoveAll(cleanedDir); err != nil {
-			slog.Warn("EC2 standby receipt removal failed", "path", cleanedDir, "error", err)
-		}
-	}
 	if changed && msg != "" && d.notify != nil {
 		d.notify(msg)
 	}
 	return next, changed && next.Phase == core.Ec2ReplacementPhaseFencing, err
 }
 
-// Keep the cleaned record until the replacement CAS drops its reference.
-// On restart a cleaned record is proof that AWS cleanup succeeded.
-func (d ec2ProvisionDeps) cleanPreprovisionLocked(ctx context.Context, cloud *controller.Ec2Cloud, row core.Ec2HostReplacementRecord, op string) (string, error) {
+// Cleanup removes the directory before the CAS. On retry a missing
+// attempt means cleanup already finished, including a manual destroy.
+func (d ec2ProvisionDeps) cleanPreprovisionLocked(ctx context.Context, cloud *controller.Ec2Cloud, row core.Ec2HostReplacementRecord, op string) error {
 	attempt, found, err := controller.LoadEc2Record(d.recordsRoot, op)
-	if err != nil {
-		return "", err
-	}
-	if !found {
-		return "", errors.New("missing EC2 attempt")
-	}
-	dir, err := attempt.Directory(d.recordsRoot)
-	if err != nil {
-		return "", err
+	if err != nil || !found {
+		return err
 	}
 	if attempt.State == controller.Ec2RecordStateCleanedUp {
-		return dir, nil
+		return controller.Ec2RemoveInactiveRecordLocked(d.recordsRoot, attempt)
 	}
 	if attempt.LaunchUncertain || attempt.EipAllocationPending {
-		return "", errors.New("uncertain EC2 attempt")
+		return errors.New("uncertain EC2 attempt")
 	}
 	account, err := cloud.Account(ctx)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if account != row.Account {
-		return "", fmt.Errorf("AWS account %s differs from recorded account %s", account, row.Account)
+		return fmt.Errorf("AWS account %s differs from recorded account %s", account, row.Account)
 	}
-	if d.cleanupLocked == nil {
-		d.cleanupLocked = controller.Ec2CleanupStandbyLocked
-	}
-	if err := d.cleanupLocked(ctx, d.recordsRoot, d.configPath, cloud, attempt); err != nil {
-		return "", err
-	}
-	return dir, nil
+	return d.cleanupAttempt(ctx, cloud, attempt)
 }
 
 // A failed standby cleanup needs operator attention but does not settle the

@@ -32,6 +32,13 @@ type ec2ProvisionDeps struct {
 	notify                   func(string)
 }
 
+func (d ec2ProvisionDeps) cleanupAttempt(ctx context.Context, cloud *controller.Ec2Cloud, rec *controller.Ec2Record) error {
+	if d.cleanupLocked == nil {
+		d.cleanupLocked = controller.Ec2CleanupReplacedRecordLocked
+	}
+	return d.cleanupLocked(ctx, d.recordsRoot, d.configPath, cloud, rec)
+}
+
 func ec2ProvisionCheckOld(d ec2ProvisionDeps, row core.Ec2HostReplacementRecord) (controller.Ec2Record, bool, error) {
 	cfg, err := core.ConfigLoadFrom(d.configPath)
 	if err != nil {
@@ -89,9 +96,6 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 	}
 	if d.provisionLocked == nil {
 		d.provisionLocked = controller.Ec2ProvisionPlacementLocked
-	}
-	if d.cleanupLocked == nil {
-		d.cleanupLocked = controller.Ec2CleanupReplacedRecordLocked
 	}
 	if d.nowFunc == nil {
 		d.nowFunc = time.Now
@@ -299,7 +303,7 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 				cloud := d.cloudFactory(ctx, row)
 				e = account(cloud)
 				if e == nil {
-					e = d.cleanupLocked(ctx, d.recordsRoot, d.configPath, cloud, rec)
+					e = d.cleanupAttempt(ctx, cloud, rec)
 				}
 			}
 			lock.Drop()
@@ -333,6 +337,9 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 		}
 		if !exists {
 			lock.Drop()
+			if pre {
+				return row, true, nil
+			}
 			return pause(op)
 		}
 		old, matches, e := ec2ProvisionCheckOld(d, row)
@@ -365,7 +372,7 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 				cloud := d.cloudFactory(ctx, row)
 				e = account(cloud)
 				if e == nil {
-					e = d.cleanupLocked(ctx, d.recordsRoot, d.configPath, cloud, rec)
+					e = d.cleanupAttempt(ctx, cloud, rec)
 				}
 			}
 			lock.Drop()

@@ -111,6 +111,9 @@ func TestEc2ReplacementAdmissionBlockHydration(t *testing.T) {
 	if err := r.hydrateDeadConfiguredEc2Operations(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := os.Stat(filepath.Dir(path)); !os.IsNotExist(err) {
+		t.Fatalf("legacy operation remains: %v", err)
+	}
 	if dead, err := store.IsEc2OperationTerminated(legacyOp); err != nil || !dead {
 		t.Fatalf("legacy termination import: %v", err)
 	}
@@ -485,6 +488,47 @@ func TestEc2RecordedAdmissionForBorrowedCreateAfterSwap(t *testing.T) {
 	state.markEc2OperationDead(next, "spot", strings.Repeat("b", 32), "confirmed")
 	if _, err := state.acquireSessionCreateEc2AdmissionGuard(&loaded, child.ID); !errors.As(err, &refusal) {
 		t.Fatalf("borrower without recorded identities: %v", err)
+	}
+}
+
+func TestHydrateEc2TerminatedOperations(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	root := core.Ec2RecordsDir()
+	state := testRuntimeState(t)
+	id := "i-terminated"
+	save := func(name, letter string, status controller.Ec2RecordState, terminated bool) string {
+		t.Helper()
+		rec := controller.Ec2Record{Operation: strings.Repeat(letter, 32), Target: name, Region: "region", Account: "123", State: status, InstanceTerminated: terminated}
+		if terminated {
+			rec.InstanceID = &id
+		}
+		resumeMust(t, rec.Save(root))
+		return rec.Operation
+	}
+	active := save("active", "a", controller.Ec2RecordStateActive, true)
+	history := save("history", "b", controller.Ec2RecordStateCleanedUp, false)
+	conflict := save("conflict", "c", controller.Ec2RecordStateCleanedUp, true)
+	busy := save("busy", "d", controller.Ec2RecordStateCleanedUp, true)
+	resumeMust(t, store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: conflict, InstanceID: "i-other"}))
+	lock, err := controller.Ec2LockTargetContext(t.Context(), root, "busy")
+	resumeMust(t, err)
+	defer lock.Drop()
+	resumeMust(t, state.hydrateDeadConfiguredEc2Operations(t.Context()))
+	for _, op := range []string{active, history, conflict, busy} {
+		if _, found, err := controller.LoadEc2Record(root, op); err != nil || !found {
+			t.Fatalf("lost record %s: %v", op, err)
+		}
+	}
+	if proof, found, err := store.LoadEc2TerminatedOperation(busy); err != nil || !found || proof.InstanceID != id {
+		t.Fatalf("busy target import: %+v %v", proof, err)
+	}
+	resumeMust(t, lock.Release())
+	resumeMust(t, state.hydrateDeadConfiguredEc2Operations(t.Context()))
+	if _, err := os.Stat(filepath.Join(root, busy)); !os.IsNotExist(err) {
+		t.Fatalf("unlocked record remains: %v", err)
 	}
 }
 

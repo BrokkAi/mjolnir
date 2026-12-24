@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"sync/atomic"
 	"time"
@@ -221,15 +220,8 @@ func runEc2ReplacementCleanOldHostPhase(ctx context.Context, row core.Ec2HostRep
 		return updated, e
 	}
 	if input.AlreadyCleaned {
-		if err := controller.RecordEc2HostTermination(old); err != nil {
+		if err := controller.Ec2RemoveInactiveRecordLocked(d.recordsRoot, old); err != nil {
 			return row, err
-		}
-		dir, e := old.Directory(d.recordsRoot)
-		if e != nil {
-			return row, e
-		}
-		if e = os.RemoveAll(dir); e != nil {
-			return row, e
 		}
 	}
 	if err := lock.Release(); err != nil {
