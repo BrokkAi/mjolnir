@@ -436,7 +436,7 @@ func (r *RuntimeState) unparkSession(ctx context.Context, sessionID string) (sta
 	case err != nil:
 		return false, err
 	case waking:
-		return r.wakeParkedSession(ctx, sessionID)
+		return r.wakeParkedSession(ctx, sessionID, false)
 	case life == core.ChildLifeAutoSuspended:
 		return true, r.resumeAutoSuspendedChild(ctx, sessionID)
 	}
@@ -463,12 +463,19 @@ func (r *RuntimeState) settleBeforeWake(ctx context.Context, sessionID string) (
 }
 
 // wakeParkedSession starts a parked session or joins its start. It never
-// resumes a suspended one.
-func (r *RuntimeState) wakeParkedSession(ctx context.Context, sessionID string) (started bool, err error) {
-	watch, err := r.startOrJoinLifecycleControlledWork(ctx, sessionID, lifecycleKindUnpark, nil, nil, nil, unparkWork)
+// resumes a suspended one. A wake releases the hold of a finished Move on its
+// source; with keepsMoveHold its admission refuses instead, as a Restart's does.
+func (r *RuntimeState) wakeParkedSession(ctx context.Context, sessionID string, keepsMoveHold bool) (started bool, err error) {
+	admitted, err := r.admitLifecycleMode(ctx, sessionID, lifecycleKindUnpark, lifecycleStart{
+		origin:      core.LifecycleOriginAutomatic,
+		phase:       lifecyclePhaseExecuting{},
+		wakesParked: keepsMoveHold,
+	}, nil, admissionModeReplay, false, unparkWork)
 	if err != nil {
 		return false, err
 	}
+	admitted.destroyAdmission.Release()
+	watch := admitted.result
 	defer watch.Close()
 	if _, err := runtimeStateWaitLifecycleResult(ctx, watch); err != nil {
 		return false, err

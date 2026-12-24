@@ -255,12 +255,9 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 			if _, err := planConfirmedImageUpgrade(&current, "preview", &request.Selection, executor); err != nil {
 				return struct{}{}, err
 			}
-			// The wake would release a failed Move's hold on this container, and
-			// with it the capture that a retry of the Move restores.
-			if err := refuseRestartDuringMove(sessionID); err != nil {
-				return struct{}{}, err
-			}
-			_, err = r.wakeParkedSession(ctx, sessionID)
+			// An ordinary wake would release a failed Move's hold on this
+			// container, and with it the capture that a retry restores.
+			_, err = r.wakeParkedSession(ctx, sessionID, true)
 			return struct{}{}, err
 		}); err != nil {
 			return err

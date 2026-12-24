@@ -149,10 +149,17 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 		}
 		engineStopped()
 	}
+	// The wake queues behind this request, so that a Move can fail while the
+	// upgrade is already on its way to the wake's admission.
+	ahead := &lifecycleIntent{state: state, sessionID: id, ticket: &lifecycleTicket{origin: core.LifecycleOriginAutomatic}}
+	queued := func() int {
+		return withOwner(state, func(owner *runtimeStateOwner) int { return len(owner.lifecycleIntents[id]) })
+	}
 	if mode == "parked-moving" {
-		record, err := store.ReadDurableSessionRecord(id)
-		must(err)
-		saveHeldMove(t, record)
+		withOwner(state, func(owner *runtimeStateOwner) struct{} {
+			owner.lifecycleIntents[id] = append(owner.lifecycleIntents[id], ahead.ticket)
+			return struct{}{}
+		})
 	}
 	if mode == "parked-settings" {
 		selection.Settings = &core.ContainerSettingsChange{}
@@ -170,6 +177,13 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 	go func() {
 		done <- state.UpgradeContainer(ctx, core.ContainerUpgradeRequest{Selection: selection, AcknowledgeWritableLayerLoss: true})
 	}()
+	if mode == "parked-moving" {
+		startupTestWaitUntil(t, daemonTestWait, "the queued wake", func() bool { return queued() == 2 })
+		record, err := store.ReadDurableSessionRecord(id)
+		must(err)
+		saveHeldMove(t, record)
+		ahead.Drop()
+	}
 	const handoff = "a daemon upgrade handoff is waiting"
 	upgrade := core.UpgradeGate()
 	reached := map[string]func(){
