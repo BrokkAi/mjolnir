@@ -3604,6 +3604,7 @@ func TestAStopTheHarnessNeverAnswersEndsTheSelfStartedTurn(t *testing.T) {
 	rtMust(relay.RecordSessionUpdate(agentTextChunk("Summarizing")))
 	submitRelay(relay, "stop-fast", core.RelayCommandCancelTurn{})
 	rtMust(relay.ClaimPendingCommands(true))
+	relay.acpStopID = "stop-fast" // the session accepted it
 	rtNoErr(relay.ClaudeTurnResult(&result))
 	if settled := lastSettled(relay); settled.Autonomous == nil || settled.Autonomous.StopReason != "cancelled" {
 		t.Fatalf("unexpected settlement %#v", settled)
