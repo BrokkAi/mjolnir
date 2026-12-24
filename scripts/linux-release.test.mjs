@@ -12,6 +12,7 @@ function fixture(t) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
+const sha256 = path => createHash('sha256').update(readFileSync(path)).digest('hex');
 function script(path, text) { writeFileSync(path, `#!/bin/bash\n${text}\n`, { mode: 0o755 }); }
 
 // One release, v9.9.9, and an installation to replace. The release lists
@@ -35,9 +36,11 @@ function installer(t, { broken = false, missing = false, corrupt = false, cached
   script(join(bundle, 'mj'), broken ? 'echo "GLIBC_2.39 not found" >&2; exit 1' : 'echo "mj fixture"');
   const asset = 'brokk-mjolnir-v9.9.9-x86_64-unknown-linux-gnu.tar.gz';
   assert.equal(spawnSync('tar', ['czf', join(dir, asset), '-C', bundle, '.']).status, 0);
-  const checksum = createHash('sha256').update(readFileSync(join(dir, asset))).digest('hex');
+  const checksum = sha256(join(dir, asset));
   writeFileSync(join(dir, `${asset}.sha256`), `${corrupt ? "0".repeat(64) : checksum}  ${asset}\n`);
-  writeFileSync(join(cache, 'mj.sha256'), cached ? `${checksum}\n` : 'old-checksum\n');
+  // As the installer records it: the archive, then each file it installed.
+  const record = [checksum, ...[...companions, 'mj'].map(name => sha256(join(bin, name)))];
+  writeFileSync(join(cache, 'mj.sha256'), cached ? `${record.join('\n')}\n` : 'old-checksum\n');
   // Listed first, so each test also shows that the installer takes only the
   // archive named for the platform.
   const goBundle = join(dir, 'go-bundle');
@@ -46,7 +49,7 @@ function installer(t, { broken = false, missing = false, corrupt = false, cached
   for (const name of companions) script(join(goBundle, name), 'echo go-companion');
   const goAsset = 'brokk-mjolnir-go-v9.9.9-linux-amd64.tar.gz';
   assert.equal(spawnSync('tar', ['czf', join(dir, goAsset), '-C', goBundle, '.']).status, 0);
-  const goChecksum = createHash('sha256').update(readFileSync(join(dir, goAsset))).digest('hex');
+  const goChecksum = sha256(join(dir, goAsset));
   writeFileSync(join(dir, `${goAsset}.sha256`), `${goChecksum}  ${goAsset}\n`);
   const assets = [goAsset, `${goAsset}.sha256`, asset, ...(noSidecar ? [] : [`${asset}.sha256`])];
   const url = (tag, name) => ({ browser_download_url: `https://fixture.invalid/download/${tag}/${name}` });
@@ -61,7 +64,7 @@ case "$url" in
   *) exit 2;;
 esac`);
   if (onMove) script(join(tools, 'mv'), `dest="\${@: -1}"\n${onMove}\nPATH=/usr/bin:/bin exec mv "$@"`);
-  const run = () => spawnSync('bash', [join(root, 'install.sh')], { timeout: 30000, encoding: 'utf8', env: { ...process.env, HOME: dir, PROFILE: join(dir, 'profile'), PATH: `${tools}:${bin}:${process.env.PATH}`, MJOLNIR_INSTALL_DIR: bin, ...(pinned ? { MJOLNIR_VERSION: 'v9.9.9' } : {}), PREFIX: '', FIXTURE: dir, ...(implementation ? { MJOLNIR_IMPLEMENTATION: implementation } : {}) } });
+  const run = (env = {}) => spawnSync('bash', [join(root, 'install.sh')], { timeout: 30000, encoding: 'utf8', env: { ...process.env, HOME: dir, PROFILE: join(dir, 'profile'), PATH: `${tools}:${bin}:${process.env.PATH}`, MJOLNIR_INSTALL_DIR: bin, ...(pinned ? { MJOLNIR_VERSION: 'v9.9.9' } : {}), PREFIX: '', FIXTURE: dir, ...(implementation ? { MJOLNIR_IMPLEMENTATION: implementation } : {}), ...env } });
   const result = run();
   return { result, run, tools, dir, bin, cache, old, checksum, companions, asset };
 }
@@ -120,6 +123,8 @@ function installed(f) {
   return Object.fromEntries(readdirSync(f.bin).map(name => [name, statSync(join(f.bin, name)).isDirectory() ? 'directory'
     : /new-companion|mj fixture/.test(readFileSync(join(f.bin, name), 'utf8')) ? 'new' : 'old']));
 }
+// The first line of the installer's record; the rest is about the single files.
+const recordedArchive = f => readFileSync(join(f.cache, 'mj.sha256'), 'utf8').split('\n')[0];
 const every = (f, release) => Object.fromEntries([...f.companions, 'mj'].map(name => [name, release]));
 
 // Hard-won: #2455: an install that failed part way left new workers beside the old mj.
@@ -138,7 +143,7 @@ for (const signal of ['INT', 'TERM', 'HUP']) {
     assert.equal(f.result.status, 0, f.result.stdout + f.result.stderr);
     assert.equal(readFileSync(join(f.dir, 'signals'), 'utf8'), 'sent\n');
     assert.deepEqual(installed(f), every(f, 'new'));
-    assert.equal(readFileSync(join(f.cache, 'mj.sha256'), 'utf8'), `${f.checksum}\n`);
+    assert.equal(recordedArchive(f), f.checksum);
   });
 }
 
@@ -158,7 +163,66 @@ test('installing again repairs an installation that was killed part way', t => {
   // its owner is gone.
   const files = Object.entries(installed(f)).filter(([name]) => !name.startsWith('.mj-install-'));
   assert.deepEqual(Object.fromEntries(files), every(f, 'new'));
-  assert.equal(readFileSync(join(f.cache, 'mj.sha256'), 'utf8'), `${f.checksum}\n`);
+  assert.equal(recordedArchive(f), f.checksum);
+});
+
+// Installing the same release again after `change` altered the installation.
+function reinstall(t, change = () => {}) {
+  const f = installer(t);
+  assert.equal(f.result.status, 0, f.result.stdout + f.result.stderr);
+  rmSync(join(f.dir, 'downloads'));
+  change(f);
+  const again = f.run();
+  assert.equal(again.status, 0, again.stdout + again.stderr);
+  assert.deepEqual(installed(f), every(f, 'new'));
+  return { ...f, again };
+}
+
+test('installing the release that is installed downloads no archive', t => {
+  const f = reinstall(t);
+  assert.match(f.again.stdout, /mj v9\.9\.9 is already installed; skipping download/);
+  assert.doesNotMatch(readFileSync(join(f.dir, 'downloads'), 'utf8'), /\.tar\.gz$/m);
+  const files = [...f.companions, 'mj'].map(name => sha256(join(f.bin, name)));
+  assert.equal(readFileSync(join(f.cache, 'mj.sha256'), 'utf8'), [f.checksum, ...files, ''].join('\n'));
+});
+
+// #2465: after `mj update` the record of the last install made its release look installed.
+test('installing a release again replaces the files of the one mj update installed', t => {
+  reinstall(t, f => { for (const name of [...f.companions, 'mj']) script(join(f.bin, name), 'echo "mj 9.9.10"'); });
+});
+
+// An update replaces `mj` last, so one that was killed leaves the old `mj`
+// beside newer companions.
+test('installing a release again repairs what a killed mj update left', t => {
+  reinstall(t, f => script(join(f.bin, f.companions[0]), 'echo "of v9.9.10"'));
+});
+
+test('installing a release again replaces a companion that is not a regular file', t => {
+  // Reading a named pipe that nothing writes to would never end.
+  reinstall(t, f => {
+    rmSync(join(f.bin, f.companions[0]));
+    assert.equal(spawnSync('mkfifo', [join(f.bin, f.companions[0])]).status, 0);
+  });
+});
+
+test('a file that cannot be hashed does not count as installed', t => {
+  // Without the hashes, the record is that of an earlier installer: the
+  // archive's checksum alone.
+  const f = reinstall(t, f => {
+    writeFileSync(join(f.cache, 'mj.sha256'), `${f.checksum}\n`);
+    script(join(f.tools, 'sha256sum'), '[[ "$(readlink /proc/self/fd/0)" == "$MJOLNIR_INSTALL_DIR"/* ]] && exit 1\nPATH=/usr/bin:/bin exec sha256sum "$@"');
+  });
+  assert.match(readFileSync(join(f.dir, 'downloads'), 'utf8'), /\.tar\.gz$/m);
+});
+
+test('an installation in a directory with a backslash in its name is recognized', t => {
+  const f = installer(t);
+  const bin = join(f.dir, 'back\\slash');
+  // On PATH, so that the installer does not ask on a terminal to add it.
+  const env = { MJOLNIR_INSTALL_DIR: bin, PATH: `${f.tools}:${bin}:${process.env.PATH}` };
+  const first = f.run(env);
+  assert.equal(first.status, 0, first.stdout + first.stderr);
+  assert.match(f.run(env).stdout, /already installed; skipping download/);
 });
 
 test('an installer leaves the files of another one that is still running alone', t => {

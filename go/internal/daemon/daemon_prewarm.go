@@ -60,9 +60,8 @@ func hostLabel(ssh *core.SshTarget) string {
 }
 
 // Delays after the first, second, ... consecutive failure of one host; the
-// last repeats. This only keeps unrelated revisions from re-running a
-// prewarm that keeps failing.
-var retryDelays = [6]time.Duration{30 * time.Second, 60 * time.Second, 120 * time.Second, 240 * time.Second, 480 * time.Second, 900 * time.Second}
+// last repeats. The worker prewarm and the capacity poller share them.
+var hostRetryDelays = [6]time.Duration{30 * time.Second, 60 * time.Second, 120 * time.Second, 240 * time.Second, 480 * time.Second, 900 * time.Second}
 
 // What a finished prewarm answered for: the profile set it offered and the
 // host's launch-upload generation when it began.
@@ -123,7 +122,7 @@ func (l *ledger) finish(plan *hostPlan, failed bool, cancelled bool, now time.Ti
 		if previous, ok := l.backoff[plan.key]; ok && previous.fingerprint == plan.fingerprint && previous.generation == plan.generation {
 			attempts = previous.attempts + 1
 		}
-		delay := retryDelays[min(attempts-1, len(retryDelays)-1)]
+		delay := hostRetryDelays[min(attempts-1, len(hostRetryDelays)-1)]
 		delete(l.covered, plan.key)
 		l.backoff[plan.key] = backoff{
 			fingerprint: plan.fingerprint,

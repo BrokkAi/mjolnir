@@ -2,6 +2,7 @@ package wiretypes
 
 import (
 	"maps"
+	"reflect"
 	"slices"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -146,7 +147,17 @@ func notificationCardEqual(a, b *NotificationCard) bool {
 		sliceEqual(a.Entries, b.Entries, notificationStackEntryEqual) &&
 		notificationDismissalEqual(&a.Dismissal, &b.Dismissal) &&
 		optionalEqual(a.Holder, b.Holder) &&
-		optionalEqual(a.Form, b.Form)
+		cardFormEqual(a.Form, b.Form)
+}
+
+// cardFormEqual compares the words by value: each publication reads them anew.
+func cardFormEqual(a, b *CardForm) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	left, right := *a, *b
+	left.Words, right.Words = nil, nil
+	return left == right && reflect.DeepEqual(a.Words, b.Words)
 }
 
 func notificationStackEntryEqual(a, b *core.NotificationStackEntry) bool {
