@@ -632,7 +632,7 @@ func (m handbackModel) NextState(s hmState, a hmAction) (hmState, bool) {
 			n.noticeReplyPending = true
 			return n, true
 		}
-		switch ReminderStep(hmReportStateFor(s), 0, nil).(type) {
+		switch ReminderStep(hmReportStateFor(s), false).(type) {
 		case ReminderDecisionRemind:
 			if !s.faults.applicable(hbFaultReminder) {
 				panic("scenario unexpectedly sent a reminder")
@@ -698,7 +698,7 @@ func (m handbackModel) NextState(s hmState, a hmAction) (hmState, bool) {
 	case hmActionEnd:
 		n.ended = true
 	case hmActionReminderReply:
-		if _, ok := ReminderSubmissionOf(true, false, false, false, nil).(ReminderSubmissionRecordReminder); !ok {
+		if _, ok := ReminderSubmissionOf(true, false, false, false, false).(ReminderSubmissionRecordReminder); !ok {
 			return hmState{}, false
 		}
 		n.reminderReplyPending = false
@@ -726,7 +726,7 @@ func (m handbackModel) NextState(s hmState, a hmAction) (hmState, bool) {
 		n.faults.fire(hbFaultSettlement)
 		n.daemonObserved = false
 	case hmActionLoseReminderReply:
-		if _, ok := ReminderSubmissionOf(false, false, true, false, nil).(ReminderSubmissionRetry); !ok {
+		if _, ok := ReminderSubmissionOf(false, false, true, false, false).(ReminderSubmissionRetry); !ok {
 			return hmState{}, false
 		}
 		n.reminderReplyPending = false

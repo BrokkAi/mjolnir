@@ -3776,7 +3776,7 @@ func resumeRowLine(row *ResumeRow, layout *RowLayout, now time.Time) chat.Line {
 		marks += unavailableMark()
 	}
 	if operation := row.moveRecovery; operation != nil {
-		if operation.QueueAdmissionStarted && !operation.QueueAdmissionFinished {
+		if operation.QueueAdmissionIncomplete() {
 			marks += "  [" + l10n.T("move queue needs retry") + "]"
 		} else {
 			marks += "  [" + l10n.T("move needs recovery") + "]"

@@ -10,6 +10,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -21,6 +23,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -776,5 +779,128 @@ func TestUnparkHandoffWithOpenGateHasNoNoticeButFailureDoes(t *testing.T) {
 				t.Fatalf("notices = %v, %v", notices, err)
 			}
 		})
+	}
+}
+
+// Hard-won: #2173: shutdown could not stop a park or a startup cleanup, so a restart exited 1 and kept a crash log.
+func TestShutdownInterruptsAStopThatHangsAndLeavesItToTheNextDaemon(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*parkTestTimeout)
+	defer cancel()
+	workspace, err := store.CreateWorkspace("Interrupted stops")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	parent := runtimeTestSession(parkTestParent, workspace.ID, core.SessionStateRunning)
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	const (
+		failedStart = "55555555555555555555555555555555"
+		cleanup     = "66666666666666666666666666666666"
+		idle        = "77777777777777777777777777777777"
+	)
+	// The failed start and the cleanup hang in the worker's stop command. The
+	// idle park hangs before it, in the wait for the worker's idle lease.
+	saved := map[string]core.SessionRecord{}
+	for _, child := range []struct {
+		id    string
+		state core.SessionState
+	}{{failedStart, core.SessionStateError}, {cleanup, core.SessionStateStartupCleanup}, {idle, core.SessionStateRunning}} {
+		workerRoot := filepath.Join(root, child.id)
+		if err := os.MkdirAll(workerRoot, 0o777); err != nil {
+			t.Fatal(err)
+		}
+		core.InstallScriptOnlyFake(workerRoot, "hel", "#!/bin/sh\nif [ \"$2\" = stop ]; then touch "+core.PosixQuote(filepath.Join(root, "stopping-"+child.id))+"; sleep 600; fi\n[ \"$2\" = liveness ] && echo running\nexit 0\n")
+		record := runtimeTestSession(child.id, workspace.ID, child.state)
+		record.Target = core.TargetLocatorLocalBare{WorkerRoot: workerRoot}
+		relation := runtimeTestSubagent(child.id, parkTestParent)
+		if err := store.SaveSubagentSession(&record, &relation); err != nil {
+			t.Fatal(err)
+		}
+		stored, err := store.LoadSessionRecord(child.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		saved[child.id] = *stored
+	}
+	channels, err := sessionruntime.SpawnSessionManager(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(channels.Shutdown.Close)
+	if err := channels.Targets.Send([]sessiontypes.RelaySessionTarget{{SessionID: idle, Spec: core.NewCommandSpec("sleep", []string{"600"})}}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	recovery := channels.Control.SessionGate
+	upgrades := WorkerUpgradeCoordinatorSpawn(channels.Control, recovery)
+	state := runtimeStateNewWithControllerLoader(channels.Control, loaded, recovery, upgrades.Observer(), nil, controller.ControllerLoad)
+
+	parks := make(chan error, 2)
+	go func() {
+		cause := "startup rejected"
+		_, err := state.stopIdleSubagent(ctx, failedStart, &cause, nil)
+		parks <- err
+	}()
+	go func() {
+		_, err := state.ParkSubagent(ctx, idle, 0)
+		parks <- err
+	}()
+	if err := state.startStartupCleanup(ctx, cleanup); err != nil {
+		t.Fatal(err)
+	}
+	waitUntilHung := time.Now().Add(parkTestTimeout)
+	for {
+		_, failedStartErr := os.Stat(filepath.Join(root, "stopping-"+failedStart))
+		_, cleanupErr := os.Stat(filepath.Join(root, "stopping-"+cleanup))
+		_, idleParking := activeLifecycleKind(state, idle)
+		if failedStartErr == nil && cleanupErr == nil && idleParking {
+			break
+		}
+		select {
+		case err := <-parks:
+			t.Fatalf("a park ended before shutdown: %v", err)
+		case <-time.After(10 * time.Millisecond):
+		}
+		if time.Now().After(waitUntilHung) {
+			t.Fatalf("not every stop began: failed start %v, cleanup %v, idle park %v", failedStartErr, cleanupErr, idleParking)
+		}
+	}
+
+	joinCtx, cancelJoin := context.WithTimeout(ctx, shutdownForceExitTimeout)
+	defer cancelJoin()
+	if err := state.cancelAndWaitLifecycles(joinCtx); err != nil {
+		t.Fatalf("shutdown did not end the hung stops: %s", errorChainText(err))
+	}
+	for range 2 {
+		if err := <-parks; err == nil {
+			t.Fatal("an interrupted park reported success")
+		}
+	}
+	// The records say what they said before, so the next daemon does the work.
+	for id, before := range saved {
+		after, err := store.LoadSessionRecord(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(*after, before) {
+			t.Fatalf("shutdown changed session %s:\n got %+v\nwant %+v", id, *after, before)
+		}
+		notices, err := store.LoadSessionNotices(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(notices) != 0 {
+			t.Fatalf("shutdown reported a failure for session %s: %+v", id, notices)
+		}
 	}
 }

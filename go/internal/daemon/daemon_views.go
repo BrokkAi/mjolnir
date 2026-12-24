@@ -229,7 +229,8 @@ func (r *RuntimeState) CancelLifecycleIfActive(ctx context.Context, sessionID st
 }
 
 // Interrupt and join lifecycle owners before closing the session manager
-// and database writer.
+// and database writer. An owner still writes to both, so nothing here gives
+// up on one: the shutdown watchdog is the only bound.
 func (r *RuntimeState) cancelAndWaitLifecycles(ctx context.Context) error {
 	type interrupted struct {
 		sessionID   string
@@ -260,38 +261,20 @@ func (r *RuntimeState) cancelAndWaitLifecycles(ctx context.Context) error {
 		}
 		return pending
 	})
-	joinStarted := time.Now()
-	joinDeadline := joinStarted.Add(time.Second)
-	// Launch cancellation is followed by independent, bounded teardown.
-	// Join that owner before closing the store it must settle.
-	startupCleanupDeadline := joinStarted.Add(controller.FailedStartupCleanupTimeout + time.Second)
+	// The watchdog names only its shutdown step, so these lines name the
+	// operations that step waits for.
 	for _, operation := range pending {
-		deadline := joinDeadline
-		switch operation.kind {
-		case lifecycleKindCreate, lifecycleKindResume, lifecycleKindRestart, lifecycleKindStartupCleanup:
-			deadline = startupCleanupDeadline
-		case lifecycleKindUpgradeContainer:
-			deadline = joinStarted.Add(2 * time.Second)
-		default:
-		}
+		slog.Info("daemon shutdown is joining a lifecycle operation", "session_id", operation.sessionID, "kind", operation.kind.label(), "stage", operation.stage)
+	}
+	for _, operation := range pending {
 		r.interruptOperation(operation.sessionID, operation.operationID)
-		joinCtx, cancelJoin := context.WithDeadline(ctx, deadline)
-		var joinErr error
 		for operation.result.BorrowAndUpdate() == nil {
-			if err := operation.result.Changed(joinCtx); err != nil {
-				joinErr = err
-				break
+			if err := operation.result.Changed(ctx); err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				return fmt.Errorf("lifecycle owner stopped without a result for session %s: %w", operation.sessionID, err)
 			}
-		}
-		cancelJoin()
-		switch {
-		case joinErr == nil:
-		case errors.Is(joinErr, context.DeadlineExceeded):
-			return fmt.Errorf("timed out cancelling lifecycle owner for session %s while %s", operation.sessionID, operation.stage)
-		case errors.Is(joinErr, context.Canceled) && ctx.Err() != nil:
-			return ctx.Err()
-		default:
-			return fmt.Errorf("lifecycle owner stopped without a result for session %s: %w", operation.sessionID, joinErr)
 		}
 	}
 	return nil

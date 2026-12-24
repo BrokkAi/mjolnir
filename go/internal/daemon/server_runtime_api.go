@@ -3019,7 +3019,7 @@ func (a *ApiBackend) resolveListedChild(ctx context.Context, parentID string, re
 // open, all from the live snapshot it just saw: the store's copy can lag
 // it, and deciding from an older turn could skip a prompt the parent
 // needs.
-func (a *ApiBackend) RemindSubagentToHandBack(ctx context.Context, childSessionID string, handbackTool bool, lastTurn *core.MaterializedTurnOutcome, liveness *core.Liveness, inFlight []string, turnImminentUntilMs *int64) (ReportNudge, error) {
+func (a *ApiBackend) RemindSubagentToHandBack(ctx context.Context, childSessionID string, handbackTool bool, lastTurn *core.MaterializedTurnOutcome, liveness *core.Liveness, inFlight []string, turnImminent bool) (ReportNudge, error) {
 	switch core.ReminderAdmissionOf(handbackTool, inFlight) {
 	case core.ReminderAdmissionFollowUpSent:
 		return ReportNudgeFollowUpSent{}, nil
@@ -3038,7 +3038,7 @@ func (a *ApiBackend) RemindSubagentToHandBack(ctx context.Context, childSessionI
 	var commandID string
 	var command core.RelayCommand
 	var followUpKind *core.HoldFollowUpKind
-	switch decision := core.ReminderStep(state, nowMs, turnImminentUntilMs).(type) {
+	switch decision := core.ReminderStep(state, turnImminent).(type) {
 	case core.ReminderDecisionRemind:
 		commandID = core.HandbackReminderCommandID(lastTurn.CompletedOrdinal)
 		command = core.RelayCommandHandbackReminder{
@@ -3078,13 +3078,9 @@ func (a *ApiBackend) RemindSubagentToHandBack(ctx context.Context, childSessionI
 	var refusedErr client.Refused
 	unconfirmed := submitted != nil && errors.As(submitted, &unconfirmedErr)
 	refused := submitted != nil && errors.As(submitted, &refusedErr)
-	var imminent *int64
-	if unconfirmed && followUpKind != nil && *followUpKind == core.HoldFollowUpKindProcessesExited {
-		if recheckAtMs, found := a.liveTurnImminentUntilMs(ctx, childSessionID); found {
-			imminent = &recheckAtMs
-		}
-	}
-	switch outcome := core.ReminderSubmissionOf(submitted == nil, isFollowUp, unconfirmed, refused, imminent).(type) {
+	imminent := unconfirmed && followUpKind != nil && *followUpKind == core.HoldFollowUpKindProcessesExited &&
+		a.liveTurnImminent(ctx, childSessionID)
+	switch core.ReminderSubmissionOf(submitted == nil, isFollowUp, unconfirmed, refused, imminent).(type) {
 	case core.ReminderSubmissionFollowUpSent:
 		return ReportNudgeFollowUpSent{}, nil
 	case core.ReminderSubmissionRecordReminder:
@@ -3100,7 +3096,7 @@ func (a *ApiBackend) RemindSubagentToHandBack(ctx context.Context, childSessionI
 		}
 		return ReportNudgePending{}, nil
 	case core.ReminderSubmissionHold:
-		return ReportNudgeHolding{RecheckAtMs: outcome.RecheckMs}, nil
+		return ReportNudgeHolding{}, nil
 	case core.ReminderSubmissionRetry:
 		return nil, submitted
 	case core.ReminderSubmissionRetryFollowUp:
@@ -3128,16 +3124,16 @@ func (a *ApiBackend) RemindSubagentToHandBack(ctx context.Context, childSessionI
 // The worker's own answer, read now, to whether a harness turn of its own
 // may be about to open. A submitted wake can be refused on that fact
 // before the observation that decided the wake caught up with it.
-func (a *ApiBackend) liveTurnImminentUntilMs(ctx context.Context, childSessionID string) (int64, bool) {
+func (a *ApiBackend) liveTurnImminent(ctx context.Context, childSessionID string) bool {
 	handle, found, err := a.sessionHandleOf(ctx, childSessionID)
 	if err != nil || !found {
-		return 0, false
+		return false
 	}
 	view := handle.View()
 	if view.Snapshot == nil || !view.Connected {
-		return 0, false
+		return false
 	}
-	return sessionruntime.TurnImminentUntilMs(view.Snapshot.Operational.Get(), core.EpochMillis())
+	return view.Snapshot.Operational.Get().TurnImminent
 }
 
 // The processes a handback reminder names, for a child whose worker can
@@ -3345,10 +3341,10 @@ type ReportNudgePending struct{}
 type ReportNudgeFollowUpSent struct{}
 
 // The child waits on processes it started, or on a harness turn of its
-// own that may be about to open. Nothing is reported or stopped before
-// this time, unless the worker publishes a change first.
+// own that may be about to open. Nothing is reported or stopped until the
+// worker publishes a change, or until RecheckAtMs when there is one.
 type ReportNudgeHolding struct {
-	RecheckAtMs int64
+	RecheckAtMs *int64
 }
 
 func (ReportNudgeNotOwed) isReportNudge()      {}

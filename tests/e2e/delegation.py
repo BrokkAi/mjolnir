@@ -318,6 +318,8 @@ def main():
     parser.add_argument("--instance", required=True)
     parser.add_argument("--mailbox-regression-only", action="store_true")
     parser.add_argument("--unanswered-wake-only", action="store_true")
+    parser.add_argument("--interrupted-park-only", action="store_true",
+                        help="restart the daemon while it stops an idle child's worker")
     parser.add_argument("--restart-regression-only", action="store_true")
     parser.add_argument("--missing-child-cwd-only", action="store_true")
     parser.add_argument("--create-restart-only", action="store_true")
@@ -585,7 +587,7 @@ def main():
 
         # Keep the default fixture explicitly OpenAI-backed for its subagents.
         (lab.profile / "config.toml").write_text('model_provider = "openai"\n')
-        if quota_only or args.missing_child_cwd_only or args.unanswered_wake_only:
+        if quota_only or args.missing_child_cwd_only or args.unanswered_wake_only or args.interrupted_park_only:
             (lab.profile / "auth.json").write_text(json.dumps({
                 "auth_mode": "chatgpt",
                 "tokens": {"access_token": "fixture-token"},
@@ -1046,6 +1048,75 @@ def main():
                     return
                 time.sleep(0.05)
             raise RuntimeError(f"mailbox event was not accepted: {session}, {text}")
+
+        # Hard-won: #2173: a restart that interrupted a slow park exited 1 and kept a crash log.
+        if args.interrupted_park_only:
+            for case in ("worker still running", "worker already stopped"):
+                prompt = "Return a short fixture report."
+                child = tool(parent, "spawn", {
+                    "task_name": case.replace(" ", "-"), "task_type": "straightforward",
+                    "instructions": prompt,
+                })["child_session_id"]
+                wait_prompt(child, prompt)
+                # The daemon stops a worker through the `hel` in its root. The
+                # first stop hangs, before or after it has done its work.
+                worker = endpoint(child).with_name("hel")
+                real = worker.with_name("hel.real")
+                stopping = lab.runtime_root / f"stopping-{child}"
+                worker.rename(real)
+                finish_first = f'"{real}" "$@"; ' if case == "worker already stopped" else ""
+                staged = worker.with_name("hel.held")
+                staged.write_text(
+                    "#!/bin/sh\n"
+                    f'if [ "$2" = stop ] && [ ! -e "{stopping}" ]; then {finish_first}touch "{stopping}"; sleep 100; fi\n'
+                    f'exec "{real}" "$@"\n'
+                )
+                staged.chmod(0o700)
+                staged.rename(worker)
+                release(child, prompt)
+                deadline = time.monotonic() + WAIT_SECONDS
+                while not stopping.exists():
+                    assert time.monotonic() < deadline, f"{case}: the park never stopped the worker"
+                    time.sleep(0.02)
+
+                def daemon_pid():
+                    return json.loads((lab.data / "daemon.json").read_text())["pid"]
+
+                def child_state():
+                    with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
+                        return database.execute(
+                            "SELECT state, last_error FROM sessions WHERE session_id=?", (child,)
+                        ).fetchone()
+
+                outgoing = daemon_pid()
+                started = time.monotonic()
+                cli("daemon", "restart")
+                seconds = time.monotonic() - started
+                after_restart = child_state()
+                exits = lab.data / "daemon-exits"
+                records = [path.read_text() for path in exits.iterdir()] if exits.exists() else []
+                assert not records, f"{case}: the outgoing daemon recorded a crash after {seconds:.1f}s: {records}"
+                logs = {path.name: path.read_text(errors="replace") for path in (lab.data / "logs").iterdir()}
+                assert not any("did not shut down cleanly" in text or "previous_pid=" in text
+                               for text in logs.values()), f"{case}: the successor reported a crash"
+                joined = [line for text in logs.values() for line in text.splitlines()
+                          if "joining a lifecycle operation" in line and child in line]
+                assert joined, f"{case}: the restart did not interrupt the park"
+                assert daemon_pid() != outgoing
+                # Nothing is left half parked: the next daemon reconnects the
+                # child, restarts a worker that is gone, and parks it itself.
+                wait_parked(child)
+                assert child_state()[1] is None, child_state()
+                # The parked child still takes work.
+                follow_up = "Report after the interrupted park."
+                tool(parent, "send_message", {"child_session_id": child, "message": follow_up})
+                wait_mailbox_acceptance(child, follow_up)
+                wait_parked(child)
+                with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
+                    notices = database.execute("SELECT * FROM session_notices WHERE session_id=?", (child,)).fetchall()
+                assert not notices, f"{case}: {notices}"
+                print(f"PASS: {case}: restarted in {seconds:.1f}s, child was {after_restart}, then parked", flush=True)
+            return
 
         # Hard-won: #1705: an empty mailbox wake hid the earlier child report.
         if args.unanswered_wake_only:
@@ -2416,14 +2487,14 @@ def main():
         failed = True
         if args.kimi_self_turn_only:
             finalize_lab_trace("failed", str(error))
-        elif quota_only:
+        elif quota_only or args.interrupted_park_only:
             # Teardown deletes the daemon and worker logs that explain a timeout.
             lab.capture_process_tree()
             lab.preserve_runtime()
         raise
     finally:
         try:
-            if args.unanswered_wake_only and cli is not None:
+            if (args.unanswered_wake_only or args.interrupted_park_only) and cli is not None:
                 metadata = lab.data / "daemon.json"
                 pid = json.loads(metadata.read_text())["pid"] if metadata.exists() else None
                 cli("daemon", "stop", check=False)
@@ -2478,7 +2549,7 @@ def main():
                         raise RuntimeError(leak)
             else:
                 lab.cleanup_owned()
-        if quota_only or args.unanswered_wake_only:
+        if quota_only or args.unanswered_wake_only or args.interrupted_park_only:
             assert not (leak := lab.leak_report()), leak
 
 

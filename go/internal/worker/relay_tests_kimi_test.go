@@ -299,7 +299,7 @@ func TestKimiNativeLateOriginOnAHarnessTurnConsumesItsTerminationOnce(t *testing
 	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{unnamed}))
 	rtEqual(t, len(relay.kimiTaskSettlementsPending), 1)
 	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiPromptTurn(1, 1_000, true)}))
-	if relay.ActivityFacts().TaskSettledAtMs == nil {
+	if !relay.ActivityFacts().TurnImminent {
 		t.Fatal("the unmatched termination still owns the gap after the turn settles")
 	}
 }
@@ -408,33 +408,33 @@ func TestKimiTaskTerminationMarksTheNotificationGapUntilItExpiresOrTheTurnOpens(
 	relay := kimiNativeRelay(t, t.TempDir())
 	task := KimiBackgroundTask{TaskID: "bash-gap", Description: "background build", StartedAtMs: 500}
 	rtNoErr(relay.KimiBackgroundTasksChanged([]KimiBackgroundTask{task}, nil))
-	if relay.ActivityFacts().TaskSettledAtMs != nil {
+	if relay.ActivityFacts().TurnImminent {
 		t.Fatal("no task settled yet")
 	}
 	rtNoErr(relay.KimiBackgroundTasksChanged(nil, nil))
-	facts := relay.ActivityFacts()
-	if facts.TaskSettledAtMs == nil {
+	if !relay.ActivityFacts().TurnImminent {
 		t.Fatal("a termination records when it settled")
 	}
-	settled := *facts.TaskSettledAtMs
 	// The notification turn may arrive later than one poll: the gap stays
 	// covered, and it expires deterministically when no turn ever opens.
-	if !core.TurnImminent(&facts, settled+600) {
-		t.Fatal("the notification turn is imminent")
-	}
-	if quiet := core.QuietAt(&facts, settled+600); quiet.Kind != core.QuietNo ||
+	deadline := *relay.kimiTaskWindowDeadlineAtMs
+	open := relay.OperationalState()
+	if quiet := open.Quiet(); quiet.Kind != core.QuietNo ||
 		quiet.NoReason != "background task settled; its notification turn is about to start" {
 		t.Fatalf("quiet %#v", quiet)
 	}
-	if core.TurnImminent(&facts, settled+core.ImminentTurnWindowMs+1) {
+	expired := core.EpochMillis() - 1
+	relay.kimiTaskWindowDeadlineAtMs = &expired
+	if relay.ActivityFacts().TurnImminent {
 		t.Fatal("the gap expires")
 	}
-	if !core.QuietAt(&facts, settled+core.ImminentTurnWindowMs+1).IsYes() {
+	if state := relay.OperationalState(); state.TurnImminent || !state.IsQuiet() {
 		t.Fatal("quiet after the gap")
 	}
+	relay.kimiTaskWindowDeadlineAtMs = &deadline
 
 	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiNotificationTurn(1, 2_000, false)}))
-	if relay.ActivityFacts().TaskSettledAtMs != nil {
+	if relay.ActivityFacts().TurnImminent {
 		t.Fatal("the promised turn opening ends the gap")
 	}
 	if relay.snapshot.HarnessTurn == nil {
@@ -449,11 +449,11 @@ func TestKimiTaskTerminationDuringAPromptWaitsForTheBoundary(t *testing.T) {
 	task := KimiBackgroundTask{TaskID: "bash-boundary", Description: "background build", StartedAtMs: 500}
 	rtNoErr(relay.KimiBackgroundTasksChanged([]KimiBackgroundTask{task}, nil))
 	rtNoErr(relay.KimiBackgroundTasksChanged(nil, nil))
-	if relay.ActivityFacts().TaskSettledAtMs != nil {
+	if relay.ActivityFacts().TurnImminent {
 		t.Fatal("a prompt owns the boundary, so the gap cannot publish yet")
 	}
 	finishPrompt(relay, "work-prompt")
-	if relay.ActivityFacts().TaskSettledAtMs == nil {
+	if !relay.ActivityFacts().TurnImminent {
 		t.Fatal("the prompt boundary applies the deferred settle")
 	}
 }
@@ -635,26 +635,26 @@ func TestKimiNativeMultipleTaskTerminationsKeepTheGapUntilEachTurnAppears(t *tes
 	rtNoErr(relay.KimiBackgroundTasksChanged([]KimiBackgroundTask{kimiBuildTask("bash-a"), kimiBuildTask("bash-b")}, nil))
 	rtNoErr(relay.KimiBackgroundTasksChanged(nil, nil))
 	rtEqual(t, len(relay.kimiTaskSettlementsPending), 2)
-	if relay.ActivityFacts().TaskSettledAtMs == nil {
+	if !relay.ActivityFacts().TurnImminent {
 		t.Fatal("the gap is open")
 	}
 
 	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiNotificationTurn(1, 1_000, false)}))
 	rtEqual(t, len(relay.kimiTaskSettlementsPending), 1)
-	if relay.ActivityFacts().TaskSettledAtMs != nil {
+	if relay.ActivityFacts().TurnImminent {
 		t.Fatal("the open turn covers the gap")
 	}
 
 	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiNotificationTurn(1, 1_000, true)}))
 	rtEqual(t, len(relay.kimiTaskSettlementsPending), 1)
-	if relay.ActivityFacts().TaskSettledAtMs == nil {
+	if !relay.ActivityFacts().TurnImminent {
 		t.Fatal("the unmatched termination keeps the gap covered")
 	}
 
 	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiNotificationTurn(2, 2_000, false)}))
 	rtEqual(t, len(relay.kimiTaskSettlementsPending), 0)
 	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiNotificationTurn(2, 2_000, true)}))
-	if relay.ActivityFacts().TaskSettledAtMs != nil {
+	if relay.ActivityFacts().TurnImminent {
 		t.Fatal("no unmatched termination remains")
 	}
 }
@@ -665,11 +665,11 @@ func TestKimiNativeTerminationDuringATurnSurvivesAnUnrelatedSuccessor(t *testing
 	rtNoErr(relay.KimiBackgroundTasksChanged([]KimiBackgroundTask{kimiBuildTask("bash-held")}, nil))
 	rtNoErr(relay.KimiBackgroundTasksChanged(nil, nil))
 	rtEqual(t, len(relay.kimiTaskSettlementsPending), 1)
-	if relay.ActivityFacts().TaskSettledAtMs != nil {
+	if relay.ActivityFacts().TurnImminent {
 		t.Fatal("the autonomous turn itself covers the termination")
 	}
 	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiNotificationTurn(1, 1_000, true)}))
-	if relay.ActivityFacts().TaskSettledAtMs == nil {
+	if !relay.ActivityFacts().TurnImminent {
 		t.Fatal("the settle opens the gap")
 	}
 
@@ -677,18 +677,18 @@ func TestKimiNativeTerminationDuringATurnSurvivesAnUnrelatedSuccessor(t *testing
 	// consume the pending successor.
 	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiPromptTurn(2, 2_000, false)}))
 	rtEqual(t, len(relay.kimiTaskSettlementsPending), 1)
-	if relay.ActivityFacts().TaskSettledAtMs != nil {
+	if relay.ActivityFacts().TurnImminent {
 		t.Fatal("the open turn covers the gap")
 	}
 	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiPromptTurn(2, 2_000, true)}))
 	rtEqual(t, len(relay.kimiTaskSettlementsPending), 1)
-	if relay.ActivityFacts().TaskSettledAtMs == nil {
+	if !relay.ActivityFacts().TurnImminent {
 		t.Fatal("the gap is still owed after the unrelated turn")
 	}
 
 	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiNotificationTurn(3, 3_000, false)}))
 	rtEqual(t, len(relay.kimiTaskSettlementsPending), 0)
-	if relay.ActivityFacts().TaskSettledAtMs != nil {
+	if relay.ActivityFacts().TurnImminent {
 		t.Fatal("the notification turn answered the gap")
 	}
 }
@@ -747,8 +747,7 @@ func TestAProcessesExitedWakeWaitsOutAnImminentNotificationTurn(t *testing.T) {
 	}
 	rtEqual(t, completion.CommandID, "held-task")
 	relay.noteTaskSettled()
-	facts := relay.ActivityFacts()
-	if !core.TurnImminent(&facts, core.EpochMillis()) {
+	if !relay.ActivityFacts().TurnImminent {
 		t.Fatal("the settle must make a turn imminent for this test")
 	}
 	_, refused, err := relay.submitCommand("hold-wake-probe", followUpFor(completion))
@@ -806,7 +805,7 @@ func TestKimiNativeTerminationAnsweredByTheSameScanDoesNotArmAWindow(t *testing.
 		t.Fatal("the opener in this scan already answered the termination")
 	}
 	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiNotificationTurn(1, 1_000, true)}))
-	if relay.ActivityFacts().TaskSettledAtMs != nil {
+	if relay.ActivityFacts().TurnImminent {
 		t.Fatal("no stale window is armed after the answered turn settles")
 	}
 }
@@ -816,7 +815,7 @@ func TestKimiNativeUnmatchedTerminationExpiresInsteadOfRearming(t *testing.T) {
 	rtNoErr(relay.KimiBackgroundTasksChanged([]KimiBackgroundTask{kimiBuildTask("bash-never-notified")}, nil))
 	rtNoErr(relay.KimiBackgroundTasksChanged(nil, nil))
 	rtEqual(t, len(relay.kimiTaskSettlementsPending), 1)
-	if relay.kimiTaskSettlementsPending[0].deadlineMs == nil || relay.ActivityFacts().TaskSettledAtMs == nil {
+	if relay.kimiTaskSettlementsPending[0].deadlineMs == nil || !relay.ActivityFacts().TurnImminent {
 		t.Fatal("the gap is open with a deadline")
 	}
 
@@ -829,7 +828,7 @@ func TestKimiNativeUnmatchedTerminationExpiresInsteadOfRearming(t *testing.T) {
 	if len(relay.kimiTaskSettlementsPending) != 0 {
 		t.Fatal("the expired settlement is dropped")
 	}
-	if relay.ActivityFacts().TaskSettledAtMs != nil {
+	if relay.ActivityFacts().TurnImminent {
 		t.Fatal("an expired unmatched termination must not re-arm on a later completion")
 	}
 }
@@ -842,13 +841,6 @@ func kimiPendingTaskIDs(relay *DurableRelay) []string {
 		}
 	}
 	return ids
-}
-
-func kimiSettledAt(t *testing.T, facts core.ActivityFacts, want int64) {
-	t.Helper()
-	if facts.TaskSettledAtMs == nil || *facts.TaskSettledAtMs != want {
-		t.Fatalf("task settled at %v, want %d", facts.TaskSettledAtMs, want)
-	}
 }
 
 func TestKimiNativeOpenerDuringAConfigRequestIsReconciledBeforeQueueRelease(t *testing.T) {
@@ -987,7 +979,7 @@ func TestKimiNativeFreshTerminationStartedAndEndedBetweenScansIsCounted(t *testi
 	if got := kimiPendingTaskIDs(relay); !slices.Equal(got, []string{"bash-between-scans"}) {
 		t.Fatalf("pending %v", got)
 	}
-	if relay.ActivityFacts().TaskSettledAtMs == nil {
+	if !relay.ActivityFacts().TurnImminent {
 		t.Fatal("the gap is open")
 	}
 
@@ -1006,24 +998,17 @@ func TestKimiNativeFixedWindowDoesNotResetOnALaterSettle(t *testing.T) {
 		t.Fatal("the gap publishes a fixed deadline")
 	}
 	deadline := *relay.kimiTaskWindowDeadlineAtMs
-	facts := relay.ActivityFacts()
-	// The public settle time is derived from the deadline.
-	kimiSettledAt(t, facts, deadline-core.ImminentTurnWindowMs)
 	// A later turn ending inside the window re-publishes the same deadline;
 	// it must not move the clock to now and extend the guard.
 	relay.refreshKimiTaskWindow()
 	if relay.kimiTaskWindowDeadlineAtMs == nil || *relay.kimiTaskWindowDeadlineAtMs != deadline {
 		t.Fatalf("deadline %v, want %d", relay.kimiTaskWindowDeadlineAtMs, deadline)
 	}
-	kimiSettledAt(t, relay.ActivityFacts(), deadline-core.ImminentTurnWindowMs)
-	if !core.TurnImminent(&facts, deadline) {
+	if !relay.turnImminent(deadline) {
 		t.Fatal("imminent at the deadline")
 	}
-	if core.TurnImminent(&facts, deadline+1) {
+	if relay.turnImminent(deadline + 1) {
 		t.Fatal("expiry is exactly the fixed deadline")
-	}
-	if !core.QuietAt(&facts, deadline+1).IsYes() {
-		t.Fatal("quiet after the deadline")
 	}
 }
 
@@ -1041,7 +1026,6 @@ func TestKimiNativeStaggeredWindowsHoldUntilTheLatestDeadlineAndConsumeByIdentit
 	if relay.kimiTaskWindowDeadlineAtMs == nil || *relay.kimiTaskWindowDeadlineAtMs != late {
 		t.Fatalf("the guard must last while any unmatched task is inside its window: %v", relay.kimiTaskWindowDeadlineAtMs)
 	}
-	kimiSettledAt(t, relay.ActivityFacts(), late-core.ImminentTurnWindowMs)
 
 	// An unrelated turn ending inside the window re-publishes the latest
 	// fixed deadline; it must not reset the clock to now.
@@ -1050,9 +1034,7 @@ func TestKimiNativeStaggeredWindowsHoldUntilTheLatestDeadlineAndConsumeByIdentit
 	if relay.kimiTaskWindowDeadlineAtMs == nil || *relay.kimiTaskWindowDeadlineAtMs != late {
 		t.Fatalf("deadline %v, want %d", relay.kimiTaskWindowDeadlineAtMs, late)
 	}
-	facts := relay.ActivityFacts()
-	kimiSettledAt(t, facts, late-core.ImminentTurnWindowMs)
-	if !core.TurnImminent(&facts, late) || core.TurnImminent(&facts, late+1) {
+	if !relay.turnImminent(late) || relay.turnImminent(late+1) {
 		t.Fatal("the window ends at the late deadline")
 	}
 
@@ -1068,9 +1050,7 @@ func TestKimiNativeStaggeredWindowsHoldUntilTheLatestDeadlineAndConsumeByIdentit
 	if relay.kimiTaskWindowDeadlineAtMs == nil || *relay.kimiTaskWindowDeadlineAtMs != early {
 		t.Fatalf("deadline %v, want %d", relay.kimiTaskWindowDeadlineAtMs, early)
 	}
-	facts = relay.ActivityFacts()
-	kimiSettledAt(t, facts, early-core.ImminentTurnWindowMs)
-	if !core.TurnImminent(&facts, early) || core.TurnImminent(&facts, early+1) {
+	if !relay.turnImminent(early) || relay.turnImminent(early+1) {
 		t.Fatal("the window ends at the early deadline")
 	}
 
@@ -1078,7 +1058,7 @@ func TestKimiNativeStaggeredWindowsHoldUntilTheLatestDeadlineAndConsumeByIdentit
 	earlyTurn.NotificationTaskID = &earlyID
 	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{earlyTurn}))
 	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiNotificationTurn(3, now+2, true)}))
-	if len(relay.kimiTaskSettlementsPending) != 0 || relay.kimiTaskWindowDeadlineAtMs != nil || relay.ActivityFacts().TaskSettledAtMs != nil {
+	if len(relay.kimiTaskSettlementsPending) != 0 || relay.kimiTaskWindowDeadlineAtMs != nil || relay.ActivityFacts().TurnImminent {
 		t.Fatal("every settlement was answered")
 	}
 }

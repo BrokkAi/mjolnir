@@ -167,7 +167,6 @@ type WaitObservation struct {
 	// untargeted settling agree with daemon verdicts rather than falling back
 	// to raw GLiDE ActivityState.
 	DashboardIdle       *core.DashboardIdleState
-	TurnImminentUntilMs *int64
 	BackgroundWork      *ApiBackgroundWork
 	PendingElicitations []core.ElicitationRequest
 	Lifecycle           *ViewerLifecycleCategory

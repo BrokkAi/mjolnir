@@ -635,10 +635,13 @@ func (c *Controller) moveConfirmation(selection *core.MoveSelection, conversion 
 	}
 	useCapturedQueue := false
 	if operation != nil && operation.QueueAdmissionIncomplete() {
-		if !core.MoveSelectionEqual(&operation.Selection, selection) {
-			return false, nil, "", errors.New("queue admission is incomplete on the live destination; retry that move before selecting another destination")
+		generation, err := store.LoadSuspendGeneration(source.ID)
+		if err != nil {
+			return false, nil, "", err
 		}
-		useCapturedQueue = true
+		// Without a capture the queue is the live one: the worker of an
+		// in-place Move kept it behind its dispatch hold.
+		useCapturedQueue = operation.SourceSnapshot != nil || operation.RestoreArtifact() != nil || generation != nil
 	} else if operation != nil && !operation.InPlace && !operation.QueueAdmissionFinished {
 		generation, err := store.LoadSuspendGeneration(source.ID)
 		if err != nil {

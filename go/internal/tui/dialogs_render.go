@@ -123,7 +123,7 @@ func confirmationButtons(confirmation Confirmation) []string {
 		}
 		return []string{l10n.T("Cancel"), l10n.T("Open transcript")}
 	case ConfirmationRecoverMove:
-		if c.Operation.QueueAdmissionStarted && !c.Operation.QueueAdmissionFinished {
+		if c.Operation.QueueAdmissionIncomplete() {
 			return []string{l10n.T("Cancel"), l10n.T("Open transcript"), l10n.T("Retry move")}
 		}
 		if c.Operation.AwaitsWorkerReload() && !c.Operation.QueueAdmissionStarted {
@@ -1731,7 +1731,7 @@ func (dashboard *DashboardState) confirmationBody(confirmation Confirmation, ses
 			lines = append(lines, chat.StyledLine(l10n.F("Error: %s", *operation.Error), warning))
 		}
 		lines = append(lines, chat.RawLine(""))
-		if operation.QueueAdmissionStarted && !operation.QueueAdmissionFinished {
+		if operation.QueueAdmissionIncomplete() {
 			lines = append(lines,
 				chat.RawLine(l10n.T("Some queued work may already have been accepted; only retry on this exact destination.")),
 				chat.RawLine(l10n.T("Resume with previous settings is unavailable until queue admission finishes.")),

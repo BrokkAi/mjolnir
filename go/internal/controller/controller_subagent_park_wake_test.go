@@ -404,6 +404,11 @@ func (w *wakeTarget) EndResumableWork(label string) error {
 // as the child's `hel` and its profile staged under `root`.
 func wakingController(t *testing.T, root string, startupDelayMs uint64) Controller {
 	t.Helper()
+	return wakingControllerWithRelay(t, root, startupDelayMs, true)
+}
+
+func wakingControllerWithRelay(t *testing.T, root string, startupDelayMs uint64, running bool) Controller {
+	t.Helper()
 	registerParkChild(t, root)
 	parent, err := store.ReadDurableSessionRecord(parkParentID)
 	requireNoError(t, err)
@@ -427,7 +432,7 @@ func wakingController(t *testing.T, root string, startupDelayMs uint64) Controll
 	child.NoProjectMemory = true
 	requireNoError(t, store.SaveSession(child))
 	// The child's worker is the stand-in relay, journaling under root.
-	relay := LatchRelayTarget(root, nil, ReleaseSupportSupported, true)
+	relay := LatchRelayTarget(root, nil, ReleaseSupportSupported, running)
 	controller := loadedParkController(t)
 	controller.Config = ResumeCompatibilityConfig()
 	switch currentParkPlacement(t) {
@@ -658,25 +663,8 @@ func runParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
 	ctx := context.Background()
 	installIsolatedWriter(t)
 	root := t.TempDir()
-	controller := wakingController(t, root, 0)
 	// The destination's worker starts idle.
-	switch currentParkPlacement(t) {
-	case parkOnLocalBare:
-		scriptPath := filepath.Join(root, core.LatchRelaySession, "hel.script")
-		script, err := os.ReadFile(scriptPath)
-		requireNoError(t, err)
-		var kept []string
-		for _, line := range strings.Split(strings.TrimSuffix(string(script), "\n"), "\n") {
-			if !strings.Contains(line, core.LatchRelayRunning) {
-				kept = append(kept, line)
-			}
-		}
-		requireNoError(t, os.WriteFile(scriptPath, []byte(strings.Join(kept, "\n")+"\n"), 0o666))
-	case parkInContainer:
-		env := readParkContainerRelay(t)
-		delete(env, core.LatchRelayRunning)
-		writeParkContainerRelay(t, env)
-	}
+	controller := wakingControllerWithRelay(t, root, 0, false)
 	workerRoot := parkWorkerRootOnHost(t, &controller)
 	requireNoError(t, os.MkdirAll(workerRoot, 0o777))
 	seed, err := worker.DurableRelayOpen(root, core.LatchRelaySession, "1.0.0")
@@ -1211,16 +1199,15 @@ func TestFailedParkedMoveLeavesTheChildParkedAndMovable(t *testing.T) {
 
 // Hard-won: #1898: nothing started the stopped container of a parked sub-agent, so neither a Move nor a message could wake it.
 func TestWakeStartsTheStoppedContainerOfAParkedChild(t *testing.T) {
-	if !subagentParkInChild(t) {
+	if !subagentParkInChild(t, parkInContainer) {
 		return
-	}
-	if currentParkPlacement(t) != parkInContainer {
-		t.Skip("a bare target has no container to start")
 	}
 	installIsolatedWriter(t)
 	skipWhenUnported(t, func() {
 		ctx := context.Background()
-		controller := wakingController(t, t.TempDir(), 0)
+		// Each wake reopens the same journal. An idle child has no running
+		// prompt to seed again after the previous worker exits.
+		controller := wakingControllerWithRelay(t, t.TempDir(), 0, false)
 		controller.Config.Profiles["destination"] = controller.Config.Profiles["codex"]
 		channels, err := sessionruntime.SpawnSessionManager(ctx)
 		requireNoError(t, err)

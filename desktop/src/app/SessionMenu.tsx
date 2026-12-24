@@ -148,8 +148,8 @@ function menuGroups(session: SessionRow, from: Opener): MenuItem[][] {
     ],
     [
       session.lifecycle === 'live' && capabilities.open && { id: 'push', label: t('Push branch…'), icon: <Upload size={14} />, run: () => desktop.openModal({ kind: 'push-branch', sessionId: id }) },
-      capabilities.move_session && session.verdict.move_session === 'ready' && session.workspace_id
-        ? { id: 'move', label: t('Move to another target…'), icon: <MoveRight size={14} />, run: () => ui.navigate({ name: 'move', workspaceId: session.workspace_id ?? '', sessionId: id }) }
+      capabilities.move_session && session.workspace_id
+        ? { id: 'move', label: session.verdict.move_retry ? t('Retry move') : t('Move to another target…'), icon: <MoveRight size={14} />, run: () => ui.navigate({ name: 'move', workspaceId: session.workspace_id ?? '', sessionId: id }) }
         : undefined,
       capabilities.rename && { id: 'rename', label: t('Rename…'), icon: <Pencil size={14} />, run: () => modal('rename') },
       capabilities.change_workspace && session.verdict.change_workspace === 'ready' && { id: 'workspace', label: t('Change workspace…'), icon: <FolderInput size={14} />, run: () => modal('change-workspace') },

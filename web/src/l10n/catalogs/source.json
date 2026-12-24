@@ -5713,6 +5713,13 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "Retry move": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx",
+        "web/src/features/conversation/ConversationHeader.tsx",
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
     "Retry project catalog": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"

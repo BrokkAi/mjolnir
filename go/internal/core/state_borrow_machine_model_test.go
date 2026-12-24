@@ -738,7 +738,7 @@ func (m *bmBorrow) facts(world *bmWorld, session int) ActivityFacts {
 func (m *bmBorrow) idle(world *bmWorld, session int) bool {
 	facts := m.facts(world, session)
 	context := NewIdleContext(m.harness, WorkerReplacementOther)
-	return IdleFor(&facts, &context, bmNowMs).IsIdle()
+	return IdleFor(&facts, &context).IsIdle()
 }
 
 func (m *bmBorrow) liveWorkers(store *bmStore) int {
@@ -2334,7 +2334,7 @@ func (m *bmBorrow) Properties() []bmProperty {
 			for index := 0; index < bmN; index++ {
 				facts := m.facts(&s.world, index)
 				context := NewIdleContext(m.harness, WorkerReplacementOther)
-				verdict := IdleFor(&facts, &context, bmNowMs)
+				verdict := IdleFor(&facts, &context)
 				if verdict.IsIdle() != SafeToReplaceFor(&facts, m.harness, WorkerReplacementOther) ||
 					verdict.IsIdle() != (len(ReplacementBlockers(&facts, m.harness, WorkerReplacementOther)) == 0) {
 					return false
