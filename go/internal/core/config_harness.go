@@ -1677,7 +1677,8 @@ func (k HarnessKind) ExecutionEnforcement(policy ExecutionPolicy) (ExecutionEnfo
 }
 
 // DshReadOnlyEnforcement is the policy of a DSH guardian reviewer: `deny` is
-// dsh-acp's read-only preset, which refuses every write and still reads.
+// dsh-acp's read-only preset. In 0.8.4 it refuses every write and still reads
+// any absolute path.
 func DshReadOnlyEnforcement() ExecutionEnforcement {
 	return ExecutionEnforcement{label: "permission-deny", acpSetting: &[2]string{"permission_mode", "deny"}}
 }

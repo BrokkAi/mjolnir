@@ -1030,6 +1030,10 @@ func reviewerEnforcement(spec *LaunchSpec) *core.ExecutionEnforcement {
 
 // openSession opens a reviewer session configured like the reviewed one.
 func (h *ReviewerHost) openSession(ctx context.Context, spec *LaunchSpec) (*ReviewerSession, error) {
+	// The workspace is deliberately not one of AdditionalDirectories. A harness
+	// may load project settings from those or let a session write there, as
+	// dsh-acp 0.8.4 does. DSH needs no such entry to read: with this private
+	// working directory it reads the workspace by absolute path without asking.
 	request := schema.NewSessionRequest{Cwd: h.cwd, MCPServers: []schema.McpServer{}}
 	if spec.Harness == core.HarnessKindClaude {
 		// Outside its working directory Claude asks before each of these
