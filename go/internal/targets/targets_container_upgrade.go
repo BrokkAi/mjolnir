@@ -1139,9 +1139,11 @@ func (r *RetainedContainer) ReleaseImagePin(executor core.CommandExecutor) error
 	return err
 }
 
-// Prepare pulls and pins the target image, and checks it can receive the
-// control state, before anything is stopped.
-func (r *RetainedContainer) Prepare(executor core.CommandExecutor) error {
+// Prepare pulls and pins the target image. Before the replacement is committed
+// it also checks that the image can receive the control state. A committed
+// upgrade passed that check and cannot be cancelled, so a new reason to refuse
+// could only keep the session from coming back.
+func (r *RetainedContainer) Prepare(committed bool, executor core.CommandExecutor) error {
 	host, _, err := hostAndName(&r.Locator)
 	if err != nil {
 		return err
@@ -1157,19 +1159,19 @@ func (r *RetainedContainer) Prepare(executor core.CommandExecutor) error {
 	if _, err := checked(&host, []string{"image", "tag", *r.PreparedImage, r.imagePin()}, executor); err != nil {
 		return err
 	}
-	if r.controlState != nil {
+	if r.controlState != nil && !committed {
 		user := r.user
 		if user == "" {
 			user = "0"
 		}
-		output, err := r.runImageCheck(&host, []string{"--user", user}, nil, controlStateImageCheck, executor)
+		output, err := r.runImageCheck(&host, []string{"--user", user}, controlStateImageCheck, executor)
 		if err != nil {
 			return err
 		}
 		// Only the first line is the check's answer: `mkdir` may print too.
 		answer, _, _ := strings.Cut(preflightLossy(output), "\n")
 		if missing := strings.Fields(answer); len(missing) != 0 {
-			return &MissingImageCommands{Image: r.TargetImage, Commands: missing}
+			return r.MissingInPreparedImage(missing...)
 		}
 	}
 	return nil
@@ -1190,8 +1192,8 @@ mkdir -p /var/lib/hel && test -w /var/lib/hel || { echo "the container's user ca
 type MissingImageCommands struct {
 	Image    string
 	Commands []string
-	// SearchPath is the old container's PATH when the check searched that, and
-	// nil when it searched the image's own.
+	// SearchPath is the PATH that the replacement takes over from the old
+	// container, or nil when the image's own applies.
 	SearchPath *string
 	cause      error
 }
@@ -1208,18 +1210,23 @@ func (m *MissingImageCommands) Error() string {
 }
 
 // runImageCheck runs a shell script in a temporary container of the pinned
-// image. The script must print a line before anything in it can exit 127: an
-// engine exits 127 when the image has no `sh`, and the output tells the two
-// apart. The check searches path, or the image's own PATH when path is nil.
-func (r *RetainedContainer) runImageCheck(host *core.ImageHost, options []string, path *string, script string, executor core.CommandExecutor) ([]byte, error) {
+// image. It searches the PATH that the replacement will have, so it finds the
+// commands that the replacement will find in the image. It does not have the
+// session's mounts, which its running container still uses, so it cannot find
+// a command that exists only on one of them (#2407). The script must print a
+// line before anything in it can exit 127: an engine exits 127 when the image
+// has no `sh`, and the output tells the two apart.
+func (r *RetainedContainer) runImageCheck(host *core.ImageHost, options []string, script string, executor core.CommandExecutor) ([]byte, error) {
 	args := append([]string{"run", "--rm", "--entrypoint", "sh"}, options...)
-	if path != nil {
+	if path := r.retainedPath(); path != nil {
 		args = append(args, "--env", "PATH="+*path)
 	}
 	output, err := checked(host, append(args, *r.PreparedImage, "-c", script), executor)
 	if err != nil {
 		if output.Status == 127 && len(output.Stdout) == 0 {
-			return nil, &MissingImageCommands{Image: r.TargetImage, Commands: []string{"sh"}, SearchPath: path, cause: err}
+			missing := r.MissingInPreparedImage("sh")
+			missing.cause = err
+			return nil, missing
 		}
 		return nil, err
 	}
@@ -1240,9 +1247,7 @@ func (r *RetainedContainer) InspectPreparedImage(executor core.CommandExecutor) 
 }
 
 // RunInPreparedImage runs a shell script in a temporary container of the
-// pinned image, with the replacement's user and PATH. It does not have the
-// session's mounts, which its running container still uses, so it cannot find
-// a command that exists only on one of them (#2407). The script follows
+// pinned image, with the replacement's user. The script follows
 // runImageCheck's rule about its first line.
 func (r *RetainedContainer) RunInPreparedImage(script string, executor core.CommandExecutor) ([]byte, error) {
 	host, _, err := hostAndName(&r.Locator)
@@ -1256,13 +1261,13 @@ func (r *RetainedContainer) RunInPreparedImage(script string, executor core.Comm
 	if r.user != "" {
 		options = append(options, "--user", r.user)
 	}
-	return r.runImageCheck(&host, options, r.retainedPath(), script, executor)
+	return r.runImageCheck(&host, options, script, executor)
 }
 
-// MissingInPreparedImage is the error for a command that a script of
-// RunInPreparedImage did not find.
-func (r *RetainedContainer) MissingInPreparedImage(command string) error {
-	return &MissingImageCommands{Image: r.TargetImage, Commands: []string{command}, SearchPath: r.retainedPath()}
+// MissingInPreparedImage is the error for commands that a check of the pinned
+// image did not find.
+func (r *RetainedContainer) MissingInPreparedImage(commands ...string) *MissingImageCommands {
+	return &MissingImageCommands{Image: r.TargetImage, Commands: commands, SearchPath: r.retainedPath()}
 }
 
 // retainedPath is the PATH that the replacement takes over from the old

@@ -468,13 +468,13 @@ func reloadAcceptedController(loaded *controller.Controller) (controller.Control
 // lacks a command. A failed upgrade keeps the image it checked, so a corrected
 // image needs a new upgrade. That is possible only before the replacement is
 // committed.
-func containerUpgradeGuidance(err error, phase store.SessionRestartPhase) error {
+func containerUpgradeGuidance(err error, committed bool) error {
 	var missing *targets.MissingImageCommands
 	if !errors.As(err, &missing) {
 		return err
 	}
 	commands := strings.Join(missing.Commands, ", ")
-	if phase == store.SessionRestartPhaseRecreatingContainer {
+	if committed {
 		return core.RefusalPreconditionf("In the new image %s, Mjolnir found no working copy of these commands: %s. The replacement has already started, so this upgrade cannot be cancelled, and a retry uses the same image. The session's storage was kept. To end the upgrade, copy the files you need and destroy the session", missing.Image, commands).Wrap(err)
 	}
 	switch {
@@ -490,6 +490,7 @@ func containerUpgradeGuidance(err error, phase store.SessionRestartPhase) error 
 func (r *RuntimeState) upgradeContainerAdmitted(ctx context.Context, sessionAdmission *core.SessionAdmission, loaded *controller.Controller, control LifecycleControl, intent store.SessionRestartIntent, prepared *controller.PreparedWorker) (daemonLifecycleResult, error) {
 	plan := intent.ContainerUpgrade
 	sessionID := intent.SessionID
+	committed := intent.IsCommittedContainerUpgrade()
 	executor := newDaemonStageReportingExecutor(control.executor(), r, sessionID)
 	if err := executor.BeginResumableWork(); err != nil {
 		return nil, err
@@ -504,12 +505,12 @@ func (r *RuntimeState) upgradeContainerAdmitted(ctx context.Context, sessionAdmi
 		if err := func() error {
 			stage := core.NewProvisionStageGuard(&executor, core.ProvisionStage{Kind: core.ProvisionStagePullingImage})
 			defer stage.End()
-			if err := plan.Prepare(&executor); err != nil {
+			if err := plan.Prepare(committed, &executor); err != nil {
 				return err
 			}
 			return store.PrepareContainerUpgrade(sessionID, intent.OperationID, *plan)
 		}(); err != nil {
-			return nil, containerUpgradeGuidance(err, intent.Phase)
+			return nil, containerUpgradeGuidance(err, committed)
 		}
 	}
 	operationID := intent.OperationID
@@ -536,10 +537,10 @@ func (r *RuntimeState) upgradeContainerAdmitted(ctx context.Context, sessionAdmi
 		},
 	}}
 	if err := loaded.UpgradeContainerWorker(ctx, sessionAdmission, sessionID, plan,
-		intent.Phase == store.SessionRestartPhaseRecreatingContainer,
+		committed,
 		&executor, &r.sessionManager,
 		func() (bool, error) { return r.tryCommitContainerUpgrade(sessionID, operationID) }, worker); err != nil {
-		return nil, containerUpgradeGuidance(err, intent.Phase)
+		return nil, containerUpgradeGuidance(err, committed)
 	}
 	if err := loaded.RecordContainerUpgrade(sessionID, plan); err != nil {
 		return nil, err

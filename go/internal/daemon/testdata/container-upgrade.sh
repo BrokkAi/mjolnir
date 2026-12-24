@@ -11,8 +11,9 @@ case "$*" in
 esac
 # Run the script of an image check as an image with only these commands would.
 image_check() {
-    for script; do :; done
-    PATH="$MJ_TEST_REMOTE/image" /bin/sh -c "$(printf '%s' "$script" | sed "s|/opt/mjolnir|$MJ_TEST_REMOTE/image|g")"
+    path=$MJ_TEST_REMOTE/image
+    for script; do case "$script" in PATH=*) path=${script#PATH=} ;; esac; done
+    PATH="$path" /bin/sh -c "$(printf '%s' "$script" | sed "s|/opt/mjolnir|$MJ_TEST_REMOTE/image|g")"
 }
 case "$*" in
     "container ls "*) echo "source-container $MJ_TEST_NAME" ;;
@@ -26,7 +27,7 @@ case "$*" in
     "start "*) rm killed; touch started ;;
     "run --rm "*"uname -sm"*)
         case "$*" in *" --pull=never "*" sha256:target "*) ;; *) exit 1 ;; esac
-        case "$MJ_TEST_MODE" in no-uname|old-path|empty-path|committed-image-without-uname) image_check "$@"; exit ;; esac
+        case "$MJ_TEST_MODE" in no-uname|committed-image-without-uname) image_check "$@"; exit ;; esac
         case "$MJ_TEST_MODE" in architecture) echo Linux aarch64 ;; *) echo Linux x86_64 ;; esac
         case "$MJ_TEST_MODE" in
             release-image|development-image|no-host-worker|missing-worker) echo "$MJ_TEST_BUILD" ;;
@@ -34,7 +35,7 @@ case "$*" in
         esac ;;
     "run --rm "*)
         case "$MJ_TEST_MODE" in
-            no-tools) image_check "$@" ;;
+            no-tools|old-path|empty-path|committed-image-without-tar) image_check "$@" ;;
             no-sh) echo 'Error: crun: executable file `sh` not found in $PATH' >&2; exit 127 ;;
         esac ;;
     "run --detach "*)
