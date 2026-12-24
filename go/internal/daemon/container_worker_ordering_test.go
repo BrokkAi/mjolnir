@@ -190,7 +190,12 @@ func checkContainerWorkerUpload(t *testing.T, mode string) {
 		reference := withOwner(state, func(owner *runtimeStateOwner) string { return owner.lifecycle[id].operationID })
 		completion, err := state.waitSessionLifecycle(ctx, client.LifecycleReceipt{SessionID: id, OperationID: reference})
 		must(err)
-		want := client.LifecycleCompletionLifecycleFailed{Detail: core.ContainerUpgradeFailurePrefix + ": " + guidance + ". Follow this guidance, then retry the action. Reference " + reference + "."}
+		if committed {
+			guidance += "."
+		} else {
+			guidance += ". Follow this guidance, then retry the action."
+		}
+		want := client.LifecycleCompletionLifecycleFailed{Detail: core.ContainerUpgradeFailurePrefix + ": " + guidance + " Reference " + reference + "."}
 		if completion != want {
 			t.Errorf("got %+v, want %+v", completion, want)
 		}

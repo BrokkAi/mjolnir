@@ -35,6 +35,7 @@ type Refusal struct {
 	message string
 	words   l10n.Message
 	code    *string
+	final   bool
 	// source is the error this refusal was attached to as context, the way
 	// anyhow's `.context(refusal)` keeps the underlying failure on the chain.
 	// It is never compared or shown to the caller.
@@ -96,6 +97,15 @@ func (r Refusal) WithCode(code string) Refusal {
 	return r
 }
 
+// Final marks a refusal whose guidance replaces retrying this request.
+func (r Refusal) Final() Refusal {
+	r.final = true
+	return r
+}
+
+// IsFinal reports whether the caller should omit advice to retry.
+func (r Refusal) IsFinal() bool { return r.final }
+
 // Wrap attaches the refusal as context over source: the result reads as the
 // refusal's message and still unwraps to source. This is the Go form of
 // anyhow's `source.context(refusal)`.
@@ -130,11 +140,11 @@ func (r Refusal) MessageIn(l l10n.Localizer) string {
 	return r.words.In(l)
 }
 
-// Equal compares kind, message and code, as Rust's PartialEq does.
+// Equal compares kind, message, finality and code.
 func (r Refusal) Equal(other Refusal) bool {
 	codeA, okA := r.Code()
 	codeB, okB := other.Code()
-	return r.kind == other.kind && r.message == other.message && okA == okB && codeA == codeB
+	return r.kind == other.kind && r.message == other.message && r.final == other.final && okA == okB && codeA == codeB
 }
 
 // listWords folds items into one argument of a message, each next item

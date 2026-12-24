@@ -295,10 +295,6 @@ func SessionEnvironment(sessionID string) (*EnvironmentRecord, error) {
 		return nil, err
 	}
 	defer connection.Close()
-	return sessionEnvironmentWith(connection, sessionID)
-}
-
-func sessionEnvironmentWith(connection Queryer, sessionID string) (*EnvironmentRecord, error) {
 	id, err := environmentOptionalString(connection,
 		"SELECT environment_id FROM environment_bindings WHERE session_id=?1", sessionID)
 	if err != nil {

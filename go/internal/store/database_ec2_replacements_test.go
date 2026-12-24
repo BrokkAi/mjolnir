@@ -252,6 +252,7 @@ func TestCommitEc2HostFenceGroupAtomicityReplayAndLeaseRecheck(t *testing.T) {
 		id                                                            string
 		state                                                         core.SessionState
 		noCopy, parked, mount, reviewer, borrowed, mirror, autoResume bool
+		mail, quietMail, startup, closed                              bool
 		want                                                          core.SessionState
 	}{
 		{id: "unmirrored", state: core.SessionStateRunning, noCopy: true, want: core.SessionStateLost},
@@ -259,7 +260,11 @@ func TestCommitEc2HostFenceGroupAtomicityReplayAndLeaseRecheck(t *testing.T) {
 		{id: "mounted", state: core.SessionStateRunning, mount: true, want: core.SessionStateError},
 		{id: "parked-unmirrored", state: core.SessionStateParked, parked: true, noCopy: true, want: core.SessionStateLost},
 		{id: "parked-borrowed", state: core.SessionStateParked, parked: true, borrowed: true, mirror: true, want: core.SessionStateLost},
-		{id: "parked-subagent-mirrored", state: core.SessionStateParked, parked: true, mirror: true, autoResume: true, want: core.SessionStateError},
+		{id: "parked-subagent-mirrored", state: core.SessionStateParked, parked: true, mirror: true, want: core.SessionStateStopped},
+		{id: "parked-mail", state: core.SessionStateParked, parked: true, mirror: true, mail: true, autoResume: true, want: core.SessionStateError},
+		{id: "parked-quiet-mail", state: core.SessionStateParked, parked: true, mirror: true, quietMail: true, want: core.SessionStateStopped},
+		{id: "parked-startup", state: core.SessionStateParked, parked: true, mirror: true, startup: true, autoResume: true, want: core.SessionStateError},
+		{id: "parked-close", state: core.SessionStateParked, parked: true, mirror: true, closed: true, want: core.SessionStateStopped},
 		{id: "parked-subagent-manual", state: core.SessionStateParked, parked: true, want: core.SessionStateError},
 		{id: "parked-subagent-mounted", state: core.SessionStateParked, parked: true, mount: true, mirror: true, want: core.SessionStateError},
 		{id: "parked-top-level", state: core.SessionStateParked, mirror: true, autoResume: true, want: core.SessionStateError},
@@ -290,6 +295,10 @@ func TestCommitEc2HostFenceGroupAtomicityReplayAndLeaseRecheck(t *testing.T) {
 		}
 		if tc.parked || tc.reviewer {
 			relation := testSubagent(parent.ID, member.ID)
+			if tc.want == core.SessionStateStopped {
+				relation.ResumeWithParent = true
+				relation.ParkedAt = &r.StartedAt
+			}
 			if tc.reviewer {
 				relation.Kind = core.SubagentKindReviewer
 			}
@@ -298,12 +307,29 @@ func TestCommitEc2HostFenceGroupAtomicityReplayAndLeaseRecheck(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, err = submitDatabaseWrite("test parked relation", func(c *Connection) (struct{}, error) {
+				if tc.closed {
+					if _, err := c.Exec("UPDATE sessions SET close_kind='close' WHERE session_id=?", member.ID); err != nil {
+						return struct{}{}, err
+					}
+				}
 				_, err := c.Exec("INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES (?,?,?,?)", member.ID, parent.ID, member.ID, string(data))
 				return struct{}{}, err
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
+		}
+		if tc.mail {
+			mailboxTestEnqueueDefault(t, mailboxTestParentEvent("pending"), member.ID, true)
+		}
+		if tc.quietMail {
+			quiet := mailboxTestParentEvent("quiet")
+			quiet.Wake = false
+			_, err := EnqueueMailboxEvent(quiet.Key, member.ID, mailboxTestEventJSON(t, quiet), false, false)
+			dtOK(t, err)
+		}
+		if tc.startup {
+			dtMust(EnqueueStartupDeliveries([]StartupDelivery{{SessionID: member.ID, CommandID: "start", StepJSON: string(dtMust(json.Marshal(StartupStepPrompt{Text: "continue"})))}}))
 		}
 		e, err := SessionEnvironment(member.ID)
 		if err != nil || e == nil {
@@ -351,6 +377,20 @@ func TestCommitEc2HostFenceGroupAtomicityReplayAndLeaseRecheck(t *testing.T) {
 		})
 		if found != tc.autoResume {
 			t.Fatalf("%s auto-resume = %t, candidates: %#v", tc.id, found, replacement.SessionsToResume)
+		}
+		if tc.want == core.SessionStateStopped {
+			snapshot := dtMust(ActorSubmissionCheck(member.ID, nil))
+			relation := dtMust(LoadSubagent(member.ID))
+			wantKind := core.CloseKindSuspend
+			if tc.closed {
+				wantKind = core.CloseKindClose
+			}
+			if snapshot.CloseKind == nil || *snapshot.CloseKind != wantKind || relation.ResumeWithParent || relation.AutoSuspended == tc.closed || out.Sessions[0].LastError != nil || out.Sessions[0].Target != nil {
+				t.Fatalf("%s fenced snapshot=%+v relation=%+v session=%+v", tc.id, snapshot, relation, out.Sessions[0])
+			}
+			if !tc.closed && (relation.ParkedAt == nil || *relation.ParkedAt != r.StartedAt) {
+				t.Fatalf("lost parked timestamp: %+v", relation)
+			}
 		}
 		if tc.autoResume && !tc.parked {
 			c, err := openReader(DatabasePath())
@@ -819,7 +859,7 @@ func TestPendingEc2AutoResume(t *testing.T) {
 	}
 }
 
-func TestRetireSessionOnTerminatedEc2Host(t *testing.T) {
+func TestRetireGroupOnTerminatedEc2Host(t *testing.T) {
 	const isolated = "MJ_EC2_RETIRE_STORE_TEST"
 	if os.Getenv(isolated) == "" {
 		targets.NewIsolatedTest(targets.TestName("store", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run(t)
@@ -848,29 +888,55 @@ func TestRetireSessionOnTerminatedEc2Host(t *testing.T) {
 	relation := testSubagent(owner.ID, child.ID)
 	dtOK(t, SaveSubagentSession(&child, &relation))
 
-	retire := func(id, version string, want bool) {
+	env := dtMust(SessionEnvironment(owner.ID))
+	group := Ec2HostFenceGroupCommit{IdentityPath: identity, EnvironmentID: env.ID, Workers: dtMust(EnvironmentWorkers(env.ID)), Members: []core.SessionRecord{owner, child}, FailureWords: l10n.Msg("Host terminated")}
+	skip := func() {
 		t.Helper()
-		result, err := RetireSessionOnTerminatedEc2Host(Ec2TerminatedSessionRetire{SessionID: id, ExpectedUpdatedAt: version, FailureWords: l10n.Msg("Host terminated")})
-		dtOK(t, err)
-		if result.Retired != want {
-			t.Fatalf("%s at %s retired=%v, want %v", id, version, result.Retired, want)
+		if out := dtMust(RetireGroupOnTerminatedEc2Host(group)); !out.Skipped {
+			t.Fatalf("premature retirement: %#v", out)
 		}
 	}
-	retire(owner.ID, owner.UpdatedAt, false)
+	skip()
 	dtOK(t, RecordEc2Termination(Ec2TerminatedOperationRecord{Operation: "old"}))
-	retire(owner.ID, "stale", false)
-	retire(owner.ID, owner.UpdatedAt, true)
+	group.Members[1].UpdatedAt = "stale"
+	skip()
+	group.Members = group.Members[:1]
+	skip()
+	group.Members = append(group.Members, child)
+	workers := group.Workers
+	group.Workers = nil
+	skip()
+	group.Workers = workers
+
+	row := core.Ec2HostReplacementRecord{TargetName: "spot", ReplacementID: "replacement", OldOperation: "old", Phase: core.Ec2ReplacementPhasePreprovisioning, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+	_, _, err = ClaimEc2HostReplacement(row)
+	dtOK(t, err)
+	advance := func(phase core.Ec2HostReplacementPhase) {
+		t.Helper()
+		var changed bool
+		row, changed, err = UpdateEc2HostReplacementCAS(row.TargetName, row.ReplacementID, row.Phase, func(r *core.Ec2HostReplacementRecord) error {
+			r.Phase = phase
+			return nil
+		})
+		if err != nil || !changed {
+			t.Fatalf("advance to %s: %v", phase, err)
+		}
+	}
+	for _, phase := range []core.Ec2HostReplacementPhase{core.Ec2ReplacementPhaseFencing, core.Ec2ReplacementPhaseReleasingOldEIP, core.Ec2ReplacementPhaseProvisioning, core.Ec2ReplacementPhaseSwappingTarget, core.Ec2ReplacementPhaseResumingSessions} {
+		skip()
+		advance(phase)
+	}
+	if out := dtMust(RetireGroupOnTerminatedEc2Host(group)); out.Skipped || len(out.Sessions) != 2 {
+		t.Fatalf("group after swap: %#v", out)
+	}
+	if replacement := dtMust(LoadEc2HostReplacement(row.TargetName)); len(replacement.SessionsToResume) != 0 {
+		t.Fatalf("queued late resume: %+v", replacement)
+	}
 	current, err := ReadDurableSessionRecord(owner.ID)
 	dtOK(t, err)
 	if current.State != core.SessionStateError || current.Target != nil {
 		t.Fatalf("retired owner: %#v", current)
 	}
-	env, err := SessionEnvironment(owner.ID)
-	dtOK(t, err)
-	if env == nil || env.Phase != EnvironmentPhaseActive {
-		t.Fatalf("environment with actionable borrower: %#v", env)
-	}
-	retire(child.ID, child.UpdatedAt, true)
 	current, err = ReadDurableSessionRecord(child.ID)
 	dtOK(t, err)
 	if current.State != core.SessionStateLost || current.Target != nil {
@@ -888,5 +954,34 @@ func TestRetireSessionOnTerminatedEc2Host(t *testing.T) {
 	dtOK(t, c.QueryRow("SELECT parked_host_loss_suppressed FROM subagent_sessions WHERE child_session_id=?", child.ID).Scan(&suppressed))
 	if !suppressed {
 		t.Fatal("parked host loss was not suppressed")
+	}
+
+	// Standalone children own their environments. A quiet parked child
+	// remains wakeable even when no replacement can queue a resume.
+	for _, phase := range []core.Ec2HostReplacementPhase{core.Ec2ReplacementPhasePaused, core.Ec2ReplacementPhaseCompleted} {
+		advance(phase)
+		parked := owner
+		parked.ID = string(phase)
+		parked.State = core.SessionStateParked
+		target.BorrowedFrom = nil
+		target.ContainerID = parked.ID
+		parked.Target = target
+		dtOK(t, SaveSession(&parked))
+		dtMust(PublishGeneration(parked.ID, 1, 1, "build", MirrorManifestSHA256([]byte("{}")), false))
+		data := dtMust(json.Marshal(testSubagent(owner.ID, parked.ID)))
+		_, err = submitDatabaseWrite("test standalone child", func(c *Connection) (struct{}, error) {
+			_, err := c.Exec("INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES (?,?,?,?)", parked.ID, owner.ID, parked.ID, string(data))
+			return struct{}{}, err
+		})
+		dtOK(t, err)
+		group.EnvironmentID = dtMust(SessionEnvironment(parked.ID)).ID
+		group.Workers = dtMust(EnvironmentWorkers(group.EnvironmentID))
+		group.Members = []core.SessionRecord{parked}
+		out := dtMust(RetireGroupOnTerminatedEc2Host(group))
+		snapshot := dtMust(ActorSubmissionCheck(parked.ID, nil))
+		rel := dtMust(LoadSubagent(parked.ID))
+		if out.Skipped || len(out.Sessions) != 1 || out.Sessions[0].State != core.SessionStateStopped || out.Sessions[0].LastError != nil || out.Sessions[0].Target != nil || !rel.AutoSuspended || snapshot.CloseKind == nil || *snapshot.CloseKind != core.CloseKindSuspend {
+			t.Fatalf("%s: outcome=%+v snapshot=%+v relation=%+v", phase, out, snapshot, rel)
+		}
 	}
 }

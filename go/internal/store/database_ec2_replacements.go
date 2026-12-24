@@ -393,113 +393,163 @@ func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOu
 		if filepath.Base(identity) != "id_ed25519" || filepath.Base(filepath.Dir(identity)) != replacement.OldOperation {
 			return skip, nil
 		}
-		if len(input.Members) == 0 || input.FailureWords.IsZero() {
-			return skip, errors.New("fencing requires members and failure words")
+		return commitEc2FenceGroup(tx, input, replacement)
+	})
+}
+
+// RetireGroupOnTerminatedEc2Host fences an environment after a foreground
+// operation ends. Until swap finishes the replacement owns the resume queue.
+func RetireGroupOnTerminatedEc2Host(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOutcome, error) {
+	return submitDatabaseWrite("retire group on terminated EC2 host", func(c *Connection) (Ec2HostFenceGroupOutcome, error) {
+		skip := Ec2HostFenceGroupOutcome{Skipped: true}
+		tx, err := c.BeginWith(TransactionImmediate)
+		if err != nil {
+			return skip, err
 		}
-		var environmentOwner string
-		if input.EnvironmentID != "" {
-			env, err := readEnvironment(tx, input.EnvironmentID)
-			if err != nil {
-				return skip, err
-			}
-			if env == nil || env.Phase == EnvironmentPhaseReclaimed {
-				return skip, nil
-			}
-			environmentOwner = env.OwnerSessionID
-			workers, err := readEnvironmentWorkers(tx, input.EnvironmentID)
-			if err != nil {
-				return skip, err
-			}
-			sortWorkers := func(ws []EnvironmentWorker) {
-				slices.SortFunc(ws, func(a, b EnvironmentWorker) int {
-					if n := strings.Compare(a.SessionID, b.SessionID); n != 0 {
-						return n
-					}
-					return strings.Compare(a.leaseID, b.leaseID)
-				})
-			}
-			expected := slices.Clone(input.Workers)
-			sortWorkers(workers)
-			sortWorkers(expected)
-			if !reflect.DeepEqual(workers, expected) {
-				return skip, nil
-			}
-			bindings, err := actionableEc2Bindings(tx, input.EnvironmentID)
-			if err != nil {
-				return skip, err
-			}
-			memberIDs := make([]string, 0, len(input.Members))
-			for _, m := range input.Members {
-				memberIDs = append(memberIDs, m.ID)
-			}
-			slices.Sort(memberIDs)
-			if len(bindings) != len(memberIDs) {
-				return skip, nil
-			}
-			for i, id := range memberIDs {
-				if bindings[i][0] != id {
-					return skip, nil
-				}
-			}
-		} else if len(input.Members) != 1 {
+		defer tx.Rollback()
+		op, ok := core.Ec2IdentityOperation(input.IdentityPath, core.Ec2RecordsDir())
+		if !ok {
 			return skip, nil
 		}
-		current := make([]*core.SessionRecord, 0, len(input.Members))
-		for _, member := range input.Members {
-			session, err := loadSessionWith(tx, member.ID, configuredSessionsRoot())
-			if err != nil {
-				return skip, err
-			}
-			if session == nil || session.Target == nil || session.UpdatedAt != member.UpdatedAt || !ec2RuntimeMatches(session.TargetRuntime, input.IdentityPath) {
+		_, terminated, err := loadEc2TerminatedOperationWith(tx, op)
+		if err != nil || !terminated {
+			return skip, err
+		}
+		var pending bool
+		err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM ec2_host_replacements
+    WHERE old_operation=? AND phase IN ('preprovisioning','fencing','releasing_old_eip','provisioning','swapping_target'))`, op).Scan(&pending)
+		if err != nil || pending {
+			return skip, err
+		}
+		return commitEc2FenceGroup(tx, input, nil)
+	})
+}
+
+func commitEc2FenceGroup(tx *Transaction, input Ec2HostFenceGroupCommit, replacement *core.Ec2HostReplacementRecord) (Ec2HostFenceGroupOutcome, error) {
+	skip := Ec2HostFenceGroupOutcome{Skipped: true}
+	if len(input.Members) == 0 || input.FailureWords.IsZero() {
+		return skip, errors.New("fencing requires members and failure words")
+	}
+	var env *EnvironmentRecord
+	var err error
+	if input.EnvironmentID != "" {
+		env, err = readEnvironment(tx, input.EnvironmentID)
+		if err != nil {
+			return skip, err
+		}
+		if env == nil || env.Phase == EnvironmentPhaseReclaimed {
+			return skip, nil
+		}
+
+		workers, err := readEnvironmentWorkers(tx, input.EnvironmentID)
+		if err != nil {
+			return skip, err
+		}
+		sortWorkers := func(ws []EnvironmentWorker) {
+			slices.SortFunc(ws, func(a, b EnvironmentWorker) int {
+				if n := strings.Compare(a.SessionID, b.SessionID); n != 0 {
+					return n
+				}
+				return strings.Compare(a.leaseID, b.leaseID)
+			})
+		}
+		expected := slices.Clone(input.Workers)
+		sortWorkers(workers)
+		sortWorkers(expected)
+		if !reflect.DeepEqual(workers, expected) {
+			return skip, nil
+		}
+		bindings, err := actionableEc2Bindings(tx, input.EnvironmentID)
+		if err != nil {
+			return skip, err
+		}
+		memberIDs := make([]string, 0, len(input.Members))
+		for _, m := range input.Members {
+			memberIDs = append(memberIDs, m.ID)
+		}
+		slices.Sort(memberIDs)
+		if len(bindings) != len(memberIDs) {
+			return skip, nil
+		}
+		for i, id := range memberIDs {
+			if bindings[i][0] != id {
 				return skip, nil
 			}
-			if !ec2FenceAdmissible(session, environmentOwner) {
+		}
+	} else if len(input.Members) != 1 {
+		return skip, nil
+	}
+	current := make([]*core.SessionRecord, 0, len(input.Members))
+	for _, member := range input.Members {
+		session, err := loadSessionWith(tx, member.ID, configuredSessionsRoot())
+		if err != nil {
+			return skip, err
+		}
+		if session == nil || session.Target == nil || session.UpdatedAt != member.UpdatedAt || !ec2RuntimeMatches(Ec2FenceRuntime(session, env), input.IdentityPath) {
+			return skip, nil
+		}
+		if !ec2FenceAdmissible(session, env) {
+			return skip, nil
+		}
+		if input.EnvironmentID == "" {
+			var bound bool
+			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM environment_bindings WHERE session_id=?)", member.ID).Scan(&bound); err != nil {
+				return skip, err
+			}
+			if bound {
 				return skip, nil
 			}
-			if input.EnvironmentID == "" {
-				var bound bool
-				if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM environment_bindings WHERE session_id=?)", member.ID).Scan(&bound); err != nil {
-					return skip, err
-				}
-				if bound {
-					return skip, nil
-				}
-			}
-			current = append(current, session)
 		}
-		if input.EnvironmentID != "" {
-			if err := reclaimEc2Environment(tx, input.EnvironmentID); err != nil {
-				return skip, err
+		move, err := loadMoveOperationWith(tx, session.ID)
+		if err != nil || (move != nil && !move.IsResolved()) {
+			return skip, err
+		}
+		upgrade, err := containerUpgradeOwnsTargetWith(tx, session.ID)
+		if err != nil || upgrade {
+			return skip, err
+		}
+		// A session restart owns the placement. A worker restart for the
+		// exact dead target is obsolete and is cleared by the member fence.
+		restart, err := loadSessionRestartWith(tx, session.ID)
+		if err != nil || restart != nil {
+			return skip, err
+		}
+		current = append(current, session)
+	}
+	if input.EnvironmentID != "" {
+		if err := reclaimEc2Environment(tx, input.EnvironmentID); err != nil {
+			return skip, err
+		}
+	}
+	var result Ec2HostFenceGroupOutcome
+	for _, session := range current {
+		decision, err := retireEc2FenceMember(tx, session, env, input)
+		if err != nil {
+			return skip, err
+		}
+		if replacement != nil && decision == core.Ec2FenceRetireToErrorAutoResume {
+			found := false
+			for _, candidate := range replacement.SessionsToResume {
+				if candidate.SessionID == session.ID {
+					found = true
+					break
+				}
+			}
+			if !found {
+				replacement.SessionsToResume = append(replacement.SessionsToResume, core.Ec2ResumeCandidate{SessionID: session.ID, ExpectedUpdatedAt: session.UpdatedAt})
 			}
 		}
-		var result Ec2HostFenceGroupOutcome
-		for _, session := range current {
-			decision, err := retireEc2FenceMember(tx, session, session.TargetRuntime, environmentOwner, core.Ec2AutoResumeEligible(session), input.FailureWords, input.MountSkipWords)
-			if err != nil {
-				return skip, err
-			}
-			if decision == core.Ec2FenceRetireToErrorAutoResume {
-				found := false
-				for _, candidate := range replacement.SessionsToResume {
-					if candidate.SessionID == session.ID {
-						found = true
-						break
-					}
-				}
-				if !found {
-					replacement.SessionsToResume = append(replacement.SessionsToResume, core.Ec2ResumeCandidate{SessionID: session.ID, ExpectedUpdatedAt: session.UpdatedAt})
-				}
-			}
-			result.Sessions = append(result.Sessions, *session)
-		}
+		result.Sessions = append(result.Sessions, *session)
+	}
+	if replacement != nil {
 		if err := saveEc2Replacement(tx, *replacement); err != nil {
 			return skip, err
 		}
-		if err := tx.Commit(); err != nil {
-			return skip, err
-		}
-		return result, nil
-	})
+	}
+	if err := tx.Commit(); err != nil {
+		return skip, err
+	}
+	return result, nil
 }
 
 func actionableEc2Bindings(tx *Transaction, environmentID string) ([][]string, error) {
@@ -523,20 +573,20 @@ func reclaimEc2Environment(tx *Transaction, environmentID string) error {
 	return err
 }
 
-func ec2FenceAdmissible(session *core.SessionRecord, environmentOwner string) bool {
+func ec2FenceAdmissible(session *core.SessionRecord, env *EnvironmentRecord) bool {
 	switch session.State {
 	case core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateError, core.SessionStateParked:
 		return true
 	case core.SessionStateStartupCleanup, core.SessionStateProvisioning:
-		return environmentOwner != "" && environmentOwner != session.ID
+		return env != nil && env.OwnerSessionID != session.ID
 	default:
 		return false
 	}
 }
 
-func retireEc2FenceMember(tx *Transaction, session *core.SessionRecord, runtime *core.TargetRuntimeSettings, environmentOwner string, autoResume bool, failureWords, mountSkipWords l10n.Message) (core.Ec2FenceDecision, error) {
+func retireEc2FenceMember(tx *Transaction, session *core.SessionRecord, env *EnvironmentRecord, input Ec2HostFenceGroupCommit) (core.Ec2FenceDecision, error) {
 	oldState := session.State
-	backend, err := core.TargetsTargetLocatorFromRecordedTarget(core.RecordedTarget{Locator: session.Target, Runtime: runtime, SessionID: session.ID})
+	backend, err := core.TargetsTargetLocatorFromRecordedTarget(core.RecordedTarget{Locator: session.Target, Runtime: Ec2FenceRuntime(session, env), SessionID: session.ID})
 	if err != nil {
 		return 0, err
 	}
@@ -546,43 +596,66 @@ func retireEc2FenceMember(tx *Transaction, session *core.SessionRecord, runtime 
 	}
 	isSubagent := relation != nil
 	parkedSubagent := isSubagent && oldState == core.SessionStateParked
-	decision := core.Ec2FenceMemberDecision(core.Ec2FenceMemberInput{HasTarget: true, Reviewer: isSubagent && relation.Kind == core.SubagentKindReviewer, ParkedSubagent: parkedSubagent, Borrowed: core.IsBorrowed(&backend) || (environmentOwner != "" && environmentOwner != session.ID), HasRecoveryCopy: session.HasRecoveryCopy(), AutoResumeEligible: autoResume})
-	previous, err := previousSessionError(tx, session.ID)
-	if err != nil {
-		return 0, err
-	}
-	if decision == core.Ec2FenceRetireToErrorAutoResume || decision == core.Ec2FenceRetireToErrorManualOnly {
-		session.State = core.SessionStateError
-	} else {
-		session.State = core.SessionStateLost
-	}
-	words := failureWords
-	if len(session.AdditionalMounts) > 0 && session.State == core.SessionStateError {
-		if mountSkipWords.IsZero() {
-			return 0, errors.New("fencing mounted session requires mount skip words")
+	var pendingStartup, pendingMail bool
+	if parkedSubagent {
+		pendingStartup, err = hasPendingStartupDeliveryWith(tx, session.ID)
+		if err != nil {
+			return 0, err
 		}
-		words = mountSkipWords
-		if _, err := insertSessionNotice(tx, session.ID, words.English(), &words); err != nil {
+		pendingMail, err = sessionHasUndeliveredWakingMailWith(tx, session.ID)
+		if err != nil {
 			return 0, err
 		}
 	}
-	session.SetLastFailureWords(core.SessionFailureKind(""), words)
+	decision := core.Ec2FenceMemberDecision(core.Ec2FenceMemberInput{
+		HasTarget: true, Reviewer: isSubagent && relation.Kind == core.SubagentKindReviewer,
+		ParkedSubagent: parkedSubagent, HasPendingWake: pendingStartup || pendingMail,
+		Borrowed:        core.IsBorrowed(&backend) || (env != nil && env.OwnerSessionID != session.ID),
+		HasRecoveryCopy: session.HasRecoveryCopy(), AutoResumeEligible: core.Ec2AutoResumeEligible(session),
+	})
 	session.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
-	if _, err := tx.Exec("UPDATE sessions SET state=?, close_kind=NULL, last_error=?, updated_at=? WHERE session_id=?", session.State.AsStr(), session.LastError, session.UpdatedAt, session.ID); err != nil {
-		return 0, err
-	}
-	if decision == core.Ec2FenceRetireToLostParkedSuppressed {
-		if _, err := tx.Exec("UPDATE subagent_sessions SET parked_host_loss_suppressed=1 WHERE child_session_id=?", session.ID); err != nil {
+	if decision == core.Ec2FenceRetireToAutoSuspended {
+		if err := suspendFencedChild(tx, session); err != nil {
+			return 0, err
+		}
+	} else {
+		previous, err := previousSessionError(tx, session.ID)
+		if err != nil {
+			return 0, err
+		}
+		if decision == core.Ec2FenceRetireToErrorAutoResume || decision == core.Ec2FenceRetireToErrorManualOnly {
+			session.State = core.SessionStateError
+		} else {
+			session.State = core.SessionStateLost
+		}
+		words := input.FailureWords
+		if len(session.AdditionalMounts) > 0 && session.State == core.SessionStateError {
+			if input.MountSkipWords.IsZero() {
+				return 0, errors.New("fencing mounted session requires mount skip words")
+			}
+			words = input.MountSkipWords
+			if _, err := insertSessionNotice(tx, session.ID, words.English(), &words); err != nil {
+				return 0, err
+			}
+		}
+		session.SetLastFailureWords(core.SessionFailureKind(""), words)
+
+		if _, err := tx.Exec("UPDATE sessions SET state=?, close_kind=NULL, last_error=?, updated_at=? WHERE session_id=?", session.State.AsStr(), session.LastError, session.UpdatedAt, session.ID); err != nil {
+			return 0, err
+		}
+		if decision == core.Ec2FenceRetireToLostParkedSuppressed {
+			if _, err := tx.Exec("UPDATE subagent_sessions SET parked_host_loss_suppressed=1 WHERE child_session_id=?", session.ID); err != nil {
+				return 0, err
+			}
+		}
+		if err := saveFailureFact(tx, session); err != nil {
+			return 0, err
+		}
+		if err := recordSessionFaultTransition(tx, session, previous); err != nil {
 			return 0, err
 		}
 	}
 	if err := settleRecipientKeep(tx, session.ID); err != nil {
-		return 0, err
-	}
-	if err := saveFailureFact(tx, session); err != nil {
-		return 0, err
-	}
-	if err := recordSessionFaultTransition(tx, session, previous); err != nil {
 		return 0, err
 	}
 	if oldState == core.SessionStateStartupCleanup || oldState == core.SessionStateProvisioning {
@@ -613,96 +686,32 @@ func retireEc2FenceMember(tx *Transaction, session *core.SessionRecord, runtime 
 	return decision, nil
 }
 
-type Ec2TerminatedSessionRetire struct {
-	SessionID, ExpectedUpdatedAt string
-	FailureWords, MountSkipWords l10n.Message
-}
-
-type Ec2TerminatedSessionRetireOutcome struct {
-	Retired bool
-	Session core.SessionRecord
-}
-
-// Ec2FencePlacement also recognizes legacy borrowers that recorded the runtime
+// Ec2FenceRuntime also recognizes legacy borrowers that recorded the runtime
 // only on their environment. A different placement cannot identify this target.
-func Ec2FencePlacement(session *core.SessionRecord, env *EnvironmentRecord) (*core.TargetRuntimeSettings, string) {
-	runtime := session.TargetRuntime
-	if runtime == nil && env != nil && env.OwnerSessionID != session.ID && env.Placement.Target != nil && env.Placement.Target.SameResource(session.Target) {
-		runtime = env.Placement.Runtime
+func Ec2FenceRuntime(session *core.SessionRecord, env *EnvironmentRecord) *core.TargetRuntimeSettings {
+	if session.TargetRuntime == nil && env != nil && env.OwnerSessionID != session.ID && env.Placement.Target != nil && env.Placement.Target.SameResource(session.Target) {
+		return env.Placement.Runtime
 	}
-	if runtime != nil {
-		if ssh, ok := runtime.Connection.(core.TargetConnectionSsh); ok {
-			op, _ := core.Ec2OperationOf(ssh.SSH)
-			return runtime, op
-		}
-	}
-	return nil, ""
+	return session.TargetRuntime
 }
 
-// RetireSessionOnTerminatedEc2Host needs only the durable termination record.
-// A replacement may already have completed, so it cannot queue an auto-resume.
-func RetireSessionOnTerminatedEc2Host(input Ec2TerminatedSessionRetire) (Ec2TerminatedSessionRetireOutcome, error) {
-	return submitDatabaseWrite("retire session on terminated EC2 host", func(c *Connection) (Ec2TerminatedSessionRetireOutcome, error) {
-		var skip Ec2TerminatedSessionRetireOutcome
-		tx, err := c.BeginWith(TransactionImmediate)
-		if err != nil {
-			return skip, err
-		}
-		defer tx.Rollback()
-		session, err := loadSessionWith(tx, input.SessionID, configuredSessionsRoot())
-		if err != nil || session == nil || session.Target == nil || session.UpdatedAt != input.ExpectedUpdatedAt {
-			return skip, err
-		}
-		env, err := sessionEnvironmentWith(tx, session.ID)
-		if err != nil {
-			return skip, err
-		}
-		var owner string
-		if env != nil {
-			owner = env.OwnerSessionID
-		}
-		runtime, op := Ec2FencePlacement(session, env)
-		if op == "" || !ec2FenceAdmissible(session, owner) {
-			return skip, nil
-		}
-		_, terminated, err := loadEc2TerminatedOperationWith(tx, op)
-		if err != nil || !terminated {
-			return skip, err
-		}
-		move, err := loadMoveOperationWith(tx, session.ID)
-		if err != nil || (move != nil && !move.IsResolved()) {
-			return skip, err
-		}
-		upgrade, err := containerUpgradeOwnsTargetWith(tx, session.ID)
-		if err != nil || upgrade {
-			return skip, err
-		}
-		// A session restart owns the placement. A worker restart for this
-		// exact dead target is obsolete and is cleared by the member fence.
-		restart, err := loadSessionRestartWith(tx, session.ID)
-		if err != nil || restart != nil {
-			return skip, err
-		}
-		if input.FailureWords.IsZero() {
-			return skip, errors.New("fencing requires failure words")
-		}
-		if _, err := retireEc2FenceMember(tx, session, runtime, owner, false, input.FailureWords, input.MountSkipWords); err != nil {
-			return skip, err
-		}
-		if env != nil && env.Phase != EnvironmentPhaseReclaimed {
-			bindings, err := actionableEc2Bindings(tx, env.ID)
-			if err != nil {
-				return skip, err
-			}
-			if len(bindings) == 0 {
-				if err := reclaimEc2Environment(tx, env.ID); err != nil {
-					return skip, err
-				}
-			}
-		}
-		if err := tx.Commit(); err != nil {
-			return skip, err
-		}
-		return Ec2TerminatedSessionRetireOutcome{Retired: true, Session: *session}, nil
-	})
+// Keep a parked child wakeable from its mirror unless a permanent close won.
+func suspendFencedChild(tx *Transaction, session *core.SessionRecord) error {
+	kind, err := combineCloseKind(tx, session.ID, core.CloseKindSuspend)
+	if err != nil {
+		return err
+	}
+	session.State = core.SessionStateStopped
+	session.LastError, session.LastFailure = nil, nil
+	if _, err := tx.Exec("UPDATE sessions SET state='stopped', last_error=NULL, updated_at=? WHERE session_id=?", session.UpdatedAt, session.ID); err != nil {
+		return err
+	}
+	if kind == core.CloseKindClose {
+		return clearSubagentResumeWithParent(tx, session.ID)
+	}
+	_, err = tx.Exec(`UPDATE subagent_sessions SET record_json=json_set(
+    json_remove(record_json, '$.resume_with_parent'), '$.auto_suspended', json('true'),
+    '$.parked_at', COALESCE(json_extract(record_json, '$.parked_at'), ?2))
+    WHERE child_session_id=?1`, session.ID, session.UpdatedAt)
+	return err
 }

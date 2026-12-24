@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/review"
@@ -856,7 +857,7 @@ func TestEc2ReplacementFencingParkedOrchestrators(t *testing.T) {
 	parent := runtimeTestSession("parent", core.DefaultWorkspaceID, core.SessionStateRunning)
 	resumeSaveSession(t, &parent)
 	identity := "/ec2/old/id_ed25519"
-	for _, id := range []string{"mirrored", "mounted", "unmirrored"} {
+	for _, id := range []string{"mirrored", "waking", "mounted", "unmirrored"} {
 		child := ec2PodmanTestSession(identity, id, id, core.SessionStateParked, nil)
 		if id == "mounted" {
 			child.AdditionalMounts = []core.AdditionalMount{{Source: "/host", Destination: "/guest", Access: core.MountAccessRw}}
@@ -869,18 +870,31 @@ func TestEc2ReplacementFencingParkedOrchestrators(t *testing.T) {
 			resumeMust(t, err)
 		}
 	}
+	event := core.MailboxEvent{Key: core.ParentMessageEventKey("pending"), Source: parent.ID, Wake: true, Body: core.MailboxEventBodyParentMessage{Text: "continue"}}
+	encoded, err := core.SerdeJSON(event)
+	resumeMust(t, err)
+	_, err = store.EnqueueMailboxEvent(event.Key, "waking", string(encoded), true, true)
+	resumeMust(t, err)
 	state, _, _ := testRuntimeStateLoadingTheStoreWithLiveRecovery(t)
 	summary, err := state.fenceConfirmedDeadEc2Host(t.Context(), row, identity)
 	resumeMust(t, err)
-	if !slices.Equal(summary.AutoResumeCandidates, []string{"mirrored"}) {
+	if !slices.Equal(summary.AutoResumeCandidates, []string{"waking"}) {
 		t.Fatalf("fence summary: %+v", summary)
 	}
 	replacement, err := store.LoadEc2HostReplacement(row.TargetName)
 	resumeMust(t, err)
 	mirrored := resumeDurableRecord(t, "mirrored")
-	if mirrored.State != core.SessionStateError || mirrored.Target != nil || mirrored.PublishedMirrorAtMs == nil ||
-		!slices.Equal(replacement.SessionsToResume, []core.Ec2ResumeCandidate{{SessionID: mirrored.ID, ExpectedUpdatedAt: mirrored.UpdatedAt}}) {
-		t.Fatalf("mirrored child = %+v, replacement = %+v", mirrored, replacement)
+	relation, err := store.LoadSubagent(mirrored.ID)
+	resumeMust(t, err)
+	snapshot, err := store.ActorSubmissionCheck(mirrored.ID, nil)
+	resumeMust(t, err)
+	if mirrored.State != core.SessionStateStopped || mirrored.Target != nil || mirrored.PublishedMirrorAtMs == nil || mirrored.State.HasLiveWorker() ||
+		!core.IsAutoSuspendedChild(mirrored, snapshot.CloseKind, snapshot.AutoSuspended) || relation.ParkedAt == nil || *relation.ParkedAt != mirrored.UpdatedAt || relation.ResumeWithParent {
+		t.Fatalf("mirrored child=%+v relation=%+v snapshot=%+v", mirrored, relation, snapshot)
+	}
+	waking := resumeDurableRecord(t, "waking")
+	if waking.State != core.SessionStateError || waking.Target != nil || !slices.Equal(replacement.SessionsToResume, []core.Ec2ResumeCandidate{{SessionID: waking.ID, ExpectedUpdatedAt: waking.UpdatedAt}}) {
+		t.Fatalf("waking child=%+v replacement=%+v", waking, replacement)
 	}
 	if lost := resumeDurableRecord(t, "unmirrored"); lost.State != core.SessionStateLost || lost.Target != nil {
 		t.Fatalf("unmirrored child = %+v", lost)
@@ -896,8 +910,19 @@ func TestEc2ReplacementFencingParkedOrchestrators(t *testing.T) {
 	}
 	reviewHostReady(t, state)
 	backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, delegationExports{state})
+	observation := backend.observeChildLifecycle(mirrored.ID)
+	if observation.life == nil || *observation.life != core.ChildLifeAutoSuspended {
+		t.Fatalf("child lifecycle=%+v", observation)
+	}
+	var entry jsonvalue.Object
+	markParkedObserved(&entry, observation)
+	progress := core.Progress{LastCompletedOrdinal: new(uint64(1)), ReportView: core.ReportViewAbsent{}}
+	status := core.SubagentStatusForObserved(mirrored, &core.MaterializedSessionSummary{}, nil, nil, false, &progress, observation.isAutoSuspended())
+	if parked, _ := entry.Get("parked"); parked != true || status.State != "completed" {
+		t.Fatalf("parked=%v status=%+v", parked, status)
+	}
 	resumeMust(t, backend.reconcileParentReports(t.Context(), parent.ID))
-	if reports := reportsByChild(t); reports["mirrored"] != 0 || reports["unmirrored"] != 0 || reports["mounted"] != 1 {
+	if reports := reportsByChild(t); reports["mirrored"] != 0 || reports["waking"] != 0 || reports["unmirrored"] != 0 || reports["mounted"] != 1 {
 		t.Fatalf("reports during auto-resume = %v", reports)
 	}
 }
@@ -907,51 +932,92 @@ func TestPostLifecycleRetireAfterContestedSuspend(t *testing.T) {
 		return
 	}
 	installIsolatedWriter(t)
-	ctx, cancel := context.WithTimeout(t.Context(), lifecycleRegistryTestTimeout)
-	defer cancel()
-	identity := filepath.Join(core.Ec2RecordsDir(), "old", "id_ed25519")
-	owner := ec2PodmanTestSession(identity, "owner", "group", core.SessionStateRunning, nil)
-	if err := store.SaveSession(&owner); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.PublishGeneration(owner.ID, 1, 1, "build", store.MirrorManifestSHA256([]byte("{}")), false); err != nil {
-		t.Fatal(err)
-	}
-	state := testRuntimeStateLoadingTheStore(t)
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	watch, err := state.startOrJoinLifecycle(ctx, owner.ID, lifecycleKindSuspend, func(_ context.Context, _ *RuntimeState, _ string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
-		close(entered)
-		select {
-		case <-release:
-			return nil, core.OperationCancelled("suspend cancelled after termination")
-		case <-ctx.Done():
-			return nil, ctx.Err()
+	for _, phase := range []core.Ec2HostReplacementPhase{"", core.Ec2ReplacementPhaseProvisioning, core.Ec2ReplacementPhaseResumingSessions} {
+		name := "manual"
+		if phase != "" {
+			name = string(phase)
 		}
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer watch.Close()
-	select {
-	case <-entered:
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	}
-	// Only the durable termination survives. There is no replacement row.
-	if err := store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: "old"}); err != nil {
-		t.Fatal(err)
-	}
-	close(release)
-	if _, err := runtimeStateWaitLifecycleResult(ctx, watch); err == nil || !strings.Contains(err.Error(), "suspend cancelled after termination") {
-		t.Fatalf("original suspend result: %v", err)
-	}
-	stored, err := store.ReadDurableSessionRecord(owner.ID)
-	if err != nil || stored == nil || stored.State != core.SessionStateError || stored.Target != nil {
-		t.Fatalf("owner at completion: %#v %v", stored, err)
-	}
-	env, err := store.SessionEnvironment(owner.ID)
-	if err != nil || env == nil || env.Phase != store.EnvironmentPhaseReclaimed {
-		t.Fatalf("environment at completion: %#v %v", env, err)
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), lifecycleRegistryTestTimeout)
+			defer cancel()
+			identity := filepath.Join(core.Ec2RecordsDir(), name, "id_ed25519")
+			owner := ec2PodmanTestSession(identity, name+"-owner", name, core.SessionStateRunning, nil)
+			if err := store.SaveSession(&owner); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.PublishGeneration(owner.ID, 1, 1, "build", store.MirrorManifestSHA256([]byte("{}")), false); err != nil {
+				t.Fatal(err)
+			}
+			child := ec2PodmanTestSession(identity, name+"-child", name, core.SessionStateParked, &owner.ID)
+			child.TargetRuntime = nil
+			relation := runtimeTestSubagent(child.ID, owner.ID)
+			resumeMust(t, store.SaveSubagentSession(&child, &relation))
+			state := testRuntimeStateLoadingTheStore(t)
+			entered := make(chan struct{})
+			release := make(chan struct{})
+			watch, err := state.startOrJoinLifecycle(ctx, owner.ID, lifecycleKindSuspend, func(_ context.Context, _ *RuntimeState, _ string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+				close(entered)
+				select {
+				case <-release:
+					return nil, core.OperationCancelled("suspend cancelled after termination")
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer watch.Close()
+			select {
+			case <-entered:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			row := core.Ec2HostReplacementRecord{TargetName: name, ReplacementID: name, OldOperation: name, Phase: phase, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+			if phase != "" {
+				_, _, err := store.ClaimEc2HostReplacement(row)
+				resumeMust(t, err)
+			}
+			if err := store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: name}); err != nil {
+				t.Fatal(err)
+			}
+			close(release)
+			if _, err := runtimeStateWaitLifecycleResult(ctx, watch); err == nil || !strings.Contains(err.Error(), "suspend cancelled after termination") {
+				t.Fatalf("original suspend result: %v", err)
+			}
+			if phase == core.Ec2ReplacementPhaseProvisioning {
+				for _, id := range []string{owner.ID, child.ID} {
+					current, err := store.ReadDurableSessionRecord(id)
+					if err != nil || current == nil || current.Target == nil {
+						t.Fatalf("early retirement: %+v %v", current, err)
+					}
+				}
+				swap, changed, err := store.UpdateEc2HostReplacementCAS(name, name, phase, func(r *core.Ec2HostReplacementRecord) error {
+					r.Phase = core.Ec2ReplacementPhaseSwappingTarget
+					return nil
+				})
+				if err != nil || !changed {
+					t.Fatalf("swap: %v %v", changed, err)
+				}
+				_, err = state.fenceConfirmedDeadEc2Host(ctx, swap, identity)
+				resumeMust(t, err)
+				saved, err := store.LoadEc2HostReplacement(name)
+				if err != nil || len(saved.SessionsToResume) != 1 || saved.SessionsToResume[0].SessionID != owner.ID {
+					t.Fatalf("swap resume: %+v %v", saved, err)
+				}
+			}
+			borrower, err := store.ReadDurableSessionRecord(child.ID)
+			if err != nil || borrower == nil || borrower.State != core.SessionStateLost || borrower.Target != nil {
+				t.Fatalf("borrower: %+v %v", borrower, err)
+			}
+			stored, err := store.ReadDurableSessionRecord(owner.ID)
+			if err != nil || stored == nil || stored.State != core.SessionStateError || stored.Target != nil {
+				t.Fatalf("owner at completion: %#v %v", stored, err)
+			}
+			env, err := store.SessionEnvironment(owner.ID)
+			if err != nil || env == nil || env.Phase != store.EnvironmentPhaseReclaimed {
+				t.Fatalf("environment at completion: %#v %v", env, err)
+			}
+		})
 	}
 }

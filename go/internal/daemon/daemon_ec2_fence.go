@@ -2,9 +2,9 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -41,7 +41,7 @@ func ec2FenceGroups(identity string) ([]ec2FenceGroup, error) {
 	}
 	groups := make(map[string]*ec2FenceGroup)
 	for session := range state.Sessions.Values() {
-		if !ec2FenceMatches(session, identity) {
+		if session.Target == nil || !core.LocatorNeedsConnection(session.Target) || (session.TargetRuntime != nil && !ec2FenceMatches(session, identity)) {
 			continue
 		}
 		env, err := store.SessionEnvironment(session.ID)
@@ -50,6 +50,13 @@ func ec2FenceGroups(identity string) ([]ec2FenceGroup, error) {
 		}
 		if env != nil && env.Phase == store.EnvironmentPhaseReclaimed {
 			continue
+		}
+		if session.TargetRuntime == nil {
+			legacy := *session
+			legacy.TargetRuntime = store.Ec2FenceRuntime(session, env)
+			if !ec2FenceMatches(&legacy, identity) {
+				continue
+			}
 		}
 		key := "orphan:" + session.ID
 		if env != nil {
@@ -222,56 +229,59 @@ func (r *RuntimeState) fenceConfirmedDeadEc2Host(ctx context.Context, row core.E
 			}
 			continue
 		}
-		before := make(map[string]core.SessionRecord, len(group.members))
-		for _, member := range group.members {
-			before[member.ID] = member
-		}
-		// Cancellation uses the fenced IDs directly, before consulting a
-		// possibly newer session snapshot or making any other store reads.
-		for _, member := range outcome.Sessions {
-			if err := r.ReviewHost().Resolve(ctx, member.ID, core.ResolutionCancelled); err != nil {
-				slog.Debug("no cancellable review on fenced session", "session_id", member.ID, "error", err)
-			}
-		}
-		for _, member := range outcome.Sessions {
-			summary.FencedSessions = append(summary.FencedSessions, member.ID)
-			relation, err := store.LoadSubagent(member.ID)
-			if err != nil {
-				return summary, err
-			}
-			if relation != nil && relation.Kind == core.SubagentKindReviewer {
-				summary.DeadReviewers = append(summary.DeadReviewers, member.ID)
-			}
-			old := before[member.ID]
-			// Parked children needing manual recovery must report their error.
-			// The mailbox gates delivery while an automatic resume is pending.
-			if relation != nil && (old.State != core.SessionStateParked || member.State == core.SessionStateError) {
-				r.wakeMailboxChildParent(member.ID)
-			}
-			if member.State == core.SessionStateError && core.Ec2AutoResumeEligible(&old) {
-				summary.AutoResumeCandidates = append(summary.AutoResumeCandidates, member.ID)
-			}
-			children, err := store.ListSubagentIDs(member.ID)
-			if err != nil {
-				return summary, err
-			}
-			if len(children) > 0 {
-				summary.DeadParents = append(summary.DeadParents, member.ID)
-			}
-		}
-		if err := r.ReloadController(ctx); err != nil {
+		if err := r.finishEc2FenceGroup(ctx, group, outcome, &summary); err != nil {
 			return summary, err
 		}
 	}
 	return summary, nil
 }
 
+func (r *RuntimeState) finishEc2FenceGroup(ctx context.Context, group ec2FenceGroup, outcome store.Ec2HostFenceGroupOutcome, summary *ec2HostFenceSummary) error {
+	before := make(map[string]core.SessionRecord, len(group.members))
+	for _, member := range group.members {
+		before[member.ID] = member
+	}
+	// Cancellation uses the fenced IDs directly, before consulting a
+	// possibly newer session snapshot or making any other store reads.
+	for _, member := range outcome.Sessions {
+		if err := r.ReviewHost().Resolve(ctx, member.ID, core.ResolutionCancelled); err != nil {
+			slog.Debug("no cancellable review on fenced session", "session_id", member.ID, "error", err)
+		}
+	}
+	for _, member := range outcome.Sessions {
+		relation, err := store.LoadSubagent(member.ID)
+		if err != nil {
+			return err
+		}
+		old := before[member.ID]
+		// Parked children needing manual recovery must report their error.
+		// The mailbox gates delivery while an automatic resume is pending.
+		if relation != nil && (old.State != core.SessionStateParked || member.State == core.SessionStateError) {
+			r.wakeMailboxChildParent(member.ID)
+		}
+		if summary == nil {
+			continue
+		}
+		summary.FencedSessions = append(summary.FencedSessions, member.ID)
+		if relation != nil && relation.Kind == core.SubagentKindReviewer {
+			summary.DeadReviewers = append(summary.DeadReviewers, member.ID)
+		}
+		if member.State == core.SessionStateError && core.Ec2AutoResumeEligible(&old) {
+			summary.AutoResumeCandidates = append(summary.AutoResumeCandidates, member.ID)
+		}
+		children, err := store.ListSubagentIDs(member.ID)
+		if err != nil {
+			return err
+		}
+		if len(children) > 0 {
+			summary.DeadParents = append(summary.DeadParents, member.ID)
+		}
+	}
+	return r.ReloadController(ctx)
+}
+
 func (r *RuntimeState) fenceEc2Group(ctx context.Context, row core.Ec2HostReplacementRecord, identity string, group ec2FenceGroup) (store.Ec2HostFenceGroupOutcome, bool, error) {
 	var empty store.Ec2HostFenceGroupOutcome
-	memberIDs := make(map[string]struct{}, len(group.members))
-	for _, member := range group.members {
-		memberIDs[member.ID] = struct{}{}
-	}
 	// A foreground owner makes the group contested. Background leases are
 	// retried after releasing every resource acquired for the group.
 	for {
@@ -310,118 +320,124 @@ func (r *RuntimeState) fenceEc2Group(ctx context.Context, row core.Ec2HostReplac
 			}
 			continue
 		}
-		result, busy, skipped, err := func() (store.Ec2HostFenceGroupOutcome, bool, bool, error) {
-			defer release()
-			var permits []*store.WorkerPermit
-			defer func() {
-				for i := len(permits) - 1; i >= 0; i-- {
-					permits[i].Release()
-				}
-			}()
-			var guards []*core.ProjectMemorySyncGuard
-			defer func() {
-				for i := len(guards) - 1; i >= 0; i-- {
-					guards[i].Release()
-				}
-			}()
-			for _, id := range group.ids {
-				permit, err := store.WorkerPermitAcquire(ctx, id, gates[id])
-				if err != nil {
-					return empty, false, false, err
-				}
-				permits = append(permits, permit)
-				guard, ok := r.sessionGate().ProjectMemorySyncSlot(id).TryExclusive()
-				if !ok {
-					return empty, true, false, nil
-				}
-				guards = append(guards, guard)
-			}
-			for _, id := range group.ids {
-				attached, err := r.lossAffectedWorkerIsAttached(ctx, id)
-				if err != nil {
-					return empty, false, false, err
-				}
-				if attached {
-					return empty, false, true, nil
-				}
-				move, err := store.LoadMoveOperation(id)
-				if err != nil {
-					return empty, false, false, err
-				}
-				if move != nil && !move.IsResolved() {
-					return empty, false, true, nil
-				}
-				upgrade, err := store.ContainerUpgradeOwnsTarget(id)
-				if err != nil {
-					return empty, false, false, err
-				}
-				if upgrade {
-					return empty, false, true, nil
-				}
-				restart, err := store.LoadSessionRestart(id)
-				if err != nil {
-					return empty, false, false, err
-				}
-				if restart != nil {
-					return empty, false, true, nil
-				}
-				session, err := store.ReadDurableSessionRecord(id)
-				if err != nil {
-					return empty, false, false, err
-				}
-				// Worker leases outlive closed and deleted borrowers. Keep their
-				// gates through the commit, but only fence current members.
-				if _, member := memberIDs[id]; !member {
-					if session == nil {
-						if id == group.owner {
-							return empty, false, true, nil
-						}
-						continue
-					}
-					if session.Target == nil && store.IsDetachedTerminalEc2FenceState(session.State) {
-						continue
-					}
-					return empty, false, true, nil
-				}
-				if session == nil {
-					return empty, false, true, nil
-				}
-				switch session.State {
-				case core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateError, core.SessionStateParked:
-				case core.SessionStateStartupCleanup, core.SessionStateProvisioning:
-					if group.environment == nil || group.owner == id {
-						return empty, false, true, nil
-					}
-				default:
-					return empty, false, true, nil
-				}
-			}
-			envID := ""
-			if group.environment != nil {
-				envID = group.environment.ID
-			}
-			admission, err := core.UpgradeActivityUnlessDraining("ec2 spot host fencing")
-			if err != nil {
-				return empty, false, false, err
-			}
-			failureWords, mountSkipWords := ec2FenceWords()
-			outcome, err := store.CommitEc2HostFenceGroup(store.Ec2HostFenceGroupCommit{ExpectedPhase: row.Phase, TargetName: row.TargetName, ReplacementID: row.ReplacementID, IdentityPath: identity, EnvironmentID: envID, Workers: group.workers, Members: group.members, FailureWords: failureWords, MountSkipWords: mountSkipWords})
-			admission.Release()
-			if err != nil {
-				return empty, false, false, fmt.Errorf("fence EC2 environment %s: %w", envID, err)
-			}
-			return outcome, false, outcome.Skipped, nil
-		}()
+		result, busy, err := r.fenceReservedEc2Group(ctx, &row, identity, group, gates)
+		release()
 		if err != nil {
 			return empty, false, err
 		}
 		if !busy {
-			return result, skipped, nil
+			return result, result.Skipped, nil
 		}
 		if !sleepUnlessDone(ctx, 100*time.Millisecond) {
 			return empty, false, ctx.Err()
 		}
 	}
+}
+
+// Both entry points take worker permits and memory guards in the same
+// owner-first order. A nil row means the durable termination is authoritative.
+func (r *RuntimeState) fenceReservedEc2Group(ctx context.Context, row *core.Ec2HostReplacementRecord, identity string, group ec2FenceGroup, gates map[string]*core.ForegroundAdmission) (store.Ec2HostFenceGroupOutcome, bool, error) {
+	empty := store.Ec2HostFenceGroupOutcome{Skipped: true}
+	memberIDs := make(map[string]struct{}, len(group.members))
+	for _, member := range group.members {
+		memberIDs[member.ID] = struct{}{}
+	}
+	var permits []*store.WorkerPermit
+	defer func() {
+		for i := len(permits) - 1; i >= 0; i-- {
+			permits[i].Release()
+		}
+	}()
+	var guards []*core.ProjectMemorySyncGuard
+	defer func() {
+		for i := len(guards) - 1; i >= 0; i-- {
+			guards[i].Release()
+		}
+	}()
+	for _, id := range group.ids {
+		permit, err := store.WorkerPermitAcquire(ctx, id, gates[id])
+		if err != nil {
+			return empty, false, err
+		}
+		permits = append(permits, permit)
+		guard, ok := r.sessionGate().ProjectMemorySyncSlot(id).TryExclusive()
+		if !ok {
+			return empty, true, nil
+		}
+		guards = append(guards, guard)
+	}
+	for _, id := range group.ids {
+		if row != nil {
+			attached, err := r.lossAffectedWorkerIsAttached(ctx, id)
+			if err != nil {
+				return empty, false, err
+			}
+			if attached {
+				return empty, false, nil
+			}
+		}
+		// Active member states and durable operations are checked in
+		// the transaction. Historical workers still need their gates.
+		if _, member := memberIDs[id]; member {
+			continue
+		}
+		move, err := store.LoadMoveOperation(id)
+		if err != nil {
+			return empty, false, err
+		}
+		if move != nil && !move.IsResolved() {
+			return empty, false, nil
+		}
+		upgrade, err := store.ContainerUpgradeOwnsTarget(id)
+		if err != nil {
+			return empty, false, err
+		}
+		if upgrade {
+			return empty, false, nil
+		}
+		restart, err := store.LoadSessionRestart(id)
+		if err != nil {
+			return empty, false, err
+		}
+		if restart != nil {
+			return empty, false, nil
+		}
+		session, err := store.ReadDurableSessionRecord(id)
+		if err != nil {
+			return empty, false, err
+		}
+		if session == nil {
+			if id == group.owner {
+				return empty, false, nil
+			}
+			continue
+		}
+		if session.Target != nil || !store.IsDetachedTerminalEc2FenceState(session.State) {
+			return empty, false, nil
+		}
+	}
+	envID := ""
+	if group.environment != nil {
+		envID = group.environment.ID
+	}
+	admission, err := core.UpgradeActivityUnlessDraining("ec2 spot host fencing")
+	if err != nil {
+		return empty, false, err
+	}
+	defer admission.Release()
+	failureWords, mountSkipWords := ec2FenceWords()
+	input := store.Ec2HostFenceGroupCommit{IdentityPath: identity, EnvironmentID: envID, Workers: group.workers, Members: group.members, FailureWords: failureWords, MountSkipWords: mountSkipWords}
+	var outcome store.Ec2HostFenceGroupOutcome
+	if row == nil {
+		outcome, err = store.RetireGroupOnTerminatedEc2Host(input)
+	} else {
+		input.ExpectedPhase, input.TargetName, input.ReplacementID = row.Phase, row.TargetName, row.ReplacementID
+		outcome, err = store.CommitEc2HostFenceGroup(input)
+	}
+	if err != nil {
+		return empty, false, fmt.Errorf("fence EC2 environment %s: %w", envID, err)
+	}
+	return outcome, false, nil
 }
 
 func ec2FenceWords() (l10n.Message, l10n.Message) {
@@ -440,8 +456,16 @@ func (r *RuntimeState) retirePostLifecycleOnTerminatedEc2Host(ctx context.Contex
 			return err
 		}
 	}
-	_, op := store.Ec2FencePlacement(old, env)
-	if op == "" {
+	runtime := store.Ec2FenceRuntime(old, env)
+	if runtime == nil {
+		return nil
+	}
+	ssh, ok := runtime.Connection.(core.TargetConnectionSsh)
+	if !ok {
+		return nil
+	}
+	op, ok := core.Ec2OperationOf(ssh.SSH)
+	if !ok {
 		return nil
 	}
 	terminated, err := store.IsEc2OperationTerminated(op)
@@ -473,37 +497,34 @@ func (r *RuntimeState) retirePostLifecycleOnTerminatedEc2Host(ctx context.Contex
 		}
 		defer hold.Release()
 	}
-	outcome, err := func() (store.Ec2TerminatedSessionRetireOutcome, error) {
-		var skip store.Ec2TerminatedSessionRetireOutcome
-		permit, err := store.WorkerPermitAcquire(ctx, id, hold)
-		if err != nil {
-			return skip, err
-		}
-		defer permit.Release()
-		guard, ok := r.sessionGate().ProjectMemorySyncSlot(id).TryExclusive()
-		if !ok {
-			return skip, nil
-		}
-		defer guard.Release()
-		admission, err := core.UpgradeActivityUnlessDraining("retire session on terminated EC2 host")
-		if err != nil {
-			return skip, err
-		}
-		defer admission.Release()
-		failureWords, mountSkipWords := ec2FenceWords()
-		return store.RetireSessionOnTerminatedEc2Host(store.Ec2TerminatedSessionRetire{
-			SessionID: id, ExpectedUpdatedAt: old.UpdatedAt, FailureWords: failureWords, MountSkipWords: mountSkipWords,
-		})
-	}()
-	if err != nil || !outcome.Retired {
+	identity := *ssh.SSH.IdentityFile
+	groups, err := ec2FenceGroups(identity)
+	if err != nil {
 		return err
 	}
-	if err := r.ReviewHost().Resolve(ctx, id, core.ResolutionCancelled); err != nil {
-		slog.Debug("no cancellable review on fenced session", "session_id", id, "error", err)
+	for _, group := range groups {
+		if !slices.ContainsFunc(group.members, func(member core.SessionRecord) bool {
+			return member.ID == id && member.UpdatedAt == old.UpdatedAt
+		}) {
+			continue
+		}
+		// reserveFenceGroup checks all other lifecycle owners and intents
+		// under the owner lock and only tries their foreground gates.
+		others := slices.DeleteFunc(slices.Clone(group.ids), func(other string) bool { return other == id })
+		reserved, release, ok := r.reserveFenceGroup(others)
+		if !ok {
+			return nil
+		}
+		// The reservation releases only its own gates. The finishing
+		// lifecycle keeps its hold through result publication.
+		gates := maps.Clone(reserved)
+		gates[id] = hold
+		outcome, busy, err := r.fenceReservedEc2Group(ctx, nil, identity, group, gates)
+		release()
+		if err != nil || busy || outcome.Skipped {
+			return err
+		}
+		return r.finishEc2FenceGroup(ctx, group, outcome, nil)
 	}
-	relation, err := store.LoadSubagent(id)
-	if relation != nil && (old.State != core.SessionStateParked || outcome.Session.State == core.SessionStateError) {
-		r.wakeMailboxChildParent(id)
-	}
-	return errors.Join(err, r.ReloadController(ctx))
+	return nil
 }
