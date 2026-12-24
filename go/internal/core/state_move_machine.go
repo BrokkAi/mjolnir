@@ -500,6 +500,9 @@ func MoveMachineStep(operation *MoveOperation, event MoveMachineEvent) {
 	switch event.Kind {
 	case MoveMachineEventKindAccepted:
 		preparation := *event.Preparation
+		// Only the confirmation dialog reads the preflight. It can list every
+		// untracked file, so it is not stored.
+		preparation.SuspendPreflight = nil
 		operation.AcceptedPreparation = &preparation
 		operation.AcknowledgeInterruption = event.AcknowledgeInterruption
 	case MoveMachineEventKindCaptureStarted:
