@@ -980,6 +980,16 @@ func PlacementNoLongerConfigured(locator core.TargetLocator, targetTemplateID st
 	return true
 }
 
+// sshTargetEc2Terminated reports whether ssh reached an EC2 instance that is
+// confirmed terminated. Housekeeping rows keep only this SSH destination, whose
+// own key names the instance's operation. Nothing else proves that a host is
+// gone: one that left the configuration can still be running.
+func sshTargetEc2Terminated(ssh *core.SshTarget) (bool, error) {
+	identity, _ := core.SSHMachineIdentity(ssh)
+	operation, _ := core.Ec2IdentityOperation(identity, core.Ec2RecordsDir())
+	return store.IsEc2OperationTerminated(operation)
+}
+
 func TargetAvailability(controller *Controller, sessionID string, executor core.CommandExecutor) (targets.TargetAvailability, error) {
 	return targetAvailabilityWithStart(controller, sessionID, executor, true)
 }
