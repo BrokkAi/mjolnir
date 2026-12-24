@@ -547,12 +547,12 @@ func (r *ElicitationRequest) FieldIsSecret(field *ElicitationField) bool {
 	return false
 }
 
-// elicitationSubmittedField is one answered field with the title its answer
-// is shown under.
+// elicitationSubmittedField is one answered field with the field whose title
+// its answer is shown under.
 type elicitationSubmittedField struct {
-	field *ElicitationField
-	title string
-	value ElicitationValue
+	field  *ElicitationField
+	titled *ElicitationField
+	value  ElicitationValue
 }
 
 func (r *ElicitationRequest) submittedFields(content map[string]ElicitationValue) []elicitationSubmittedField {
@@ -563,15 +563,15 @@ func (r *ElicitationRequest) submittedFields(content map[string]ElicitationValue
 		if !ok {
 			continue
 		}
-		title := field.Title
+		titled := field
 		if field.CustomAnswerFor != nil {
 			if parent := r.fieldByID(*field.CustomAnswerFor); parent != nil {
 				if _, answered := content[parent.ID]; !answered {
-					title = parent.Title
+					titled = parent
 				}
 			}
 		}
-		submitted = append(submitted, elicitationSubmittedField{field: field, title: title, value: value})
+		submitted = append(submitted, elicitationSubmittedField{field: field, titled: titled, value: value})
 	}
 	return submitted
 }
@@ -628,7 +628,7 @@ func (r *ElicitationRequest) TrustedAnswers(response *ElicitationResponse) []Tru
 			}
 		}
 		answers = append(answers, TrustedUserAnswerField{
-			FieldLabel:     submitted.title,
+			FieldLabel:     submitted.titled.Title,
 			SelectedOption: selectedOption,
 			Value:          value,
 			OptionLabel:    optionLabel,
@@ -640,29 +640,72 @@ func (r *ElicitationRequest) TrustedAnswers(response *ElicitationResponse) []Tru
 // ReplyText is the user's reply for conversation history. Mask secrets
 // here, before the runtime event or durable journal can retain them.
 func (r *ElicitationRequest) ReplyText(response *ElicitationResponse) string {
-	heading := r.Message
-	if r.Title != nil {
-		heading = *r.Title
+	reply, _ := r.reply(response, nil)
+	return reply.English()
+}
+
+// ReplyWords is ReplyText in pieces, for each reader to word; words is the
+// request's own texts in pieces. It is nil when the reply says nothing of
+// ours: a harness's labels and what the person typed read the same to everyone.
+func (r *ElicitationRequest) ReplyWords(response *ElicitationResponse, words *ElicitationWords) *l10n.Message {
+	reply, ours := r.reply(response, words)
+	if !ours {
+		return nil
 	}
-	lines := []string{heading, ""}
+	return &reply
+}
+
+// reply builds the user's reply, and reports whether any of it is a text of
+// ours rather than the harness's or the person's.
+func (r *ElicitationRequest) reply(response *ElicitationResponse, words *ElicitationWords) (reply l10n.Message, ours bool) {
+	if words == nil {
+		words = &ElicitationWords{}
+	}
+	// said is a text as an argument of the reply: its words while they say it
+	// in English, or the text itself.
+	said := func(text string, words *l10n.Message) any {
+		if words == nil || words.IsZero() || words.English() != text {
+			return text
+		}
+		ours = true
+		return *words
+	}
+	own := func(text l10n.Message) l10n.Message {
+		ours = true
+		return text
+	}
+	heading := said(r.Message, words.Message)
+	if r.Title != nil {
+		heading = said(*r.Title, words.Title)
+	}
+	var body any
 	switch response.Action {
 	case ElicitationResponseAccept:
+		var lines []any
 		for _, submitted := range r.submittedFields(response.Content) {
-			text := "[hidden]"
-			if !r.FieldIsSecret(submitted.field) {
-				text = submitted.field.replyValueText(submitted.value)
+			var value any
+			if r.FieldIsSecret(submitted.field) {
+				value = own(l10n.MsgC("question reply", "[hidden]"))
+			} else {
+				value = submitted.field.replyValue(submitted.value, func(option ElicitationOption) any {
+					return said(option.Title, words.Fields[submitted.field.ID].Options[option.Value])
+				})
+				if _, answered := submitted.value.(ElicitationValueBoolean); answered {
+					ours = true
+				}
 			}
-			lines = append(lines, submitted.title+": "+text)
+			lines = append(lines, l10n.Msg("%s: %s", said(submitted.titled.Title, words.Fields[submitted.titled.ID].Title), value))
 		}
-		if len(lines) == 2 {
-			lines = append(lines, "Accepted")
+		if len(lines) == 0 {
+			lines = append(lines, own(l10n.MsgC("question reply", "Accepted")))
 		}
+		body = joinReplyParts(lines, func(left, right any) l10n.Message { return l10n.Msg("%s\n%s", left, right) })
 	case ElicitationResponseDecline:
-		lines = append(lines, "Skipped")
+		body = own(l10n.MsgC("question reply", "Skipped"))
 	case ElicitationResponseCancel:
-		lines = append(lines, "Cancelled")
+		body = own(l10n.MsgC("question reply", "Cancelled"))
 	}
-	return strings.Join(lines, "\n")
+	return l10n.Msg("%s\n\n%s", heading, body), ours
 }
 
 // ValidateFieldValue reports whether one answered value satisfies the
@@ -932,32 +975,53 @@ func (f *ElicitationField) CompanionRole() CompanionRole {
 }
 
 func (f *ElicitationField) replyValueText(value ElicitationValue) string {
-	optionTitle := func(value string) string {
+	return fmt.Sprint(f.replyValue(value, func(option ElicitationOption) any { return option.Title }))
+}
+
+// joinReplyParts is parts joined in order as one argument of a reply. It joins
+// halves, not one part after another: a person can select, and a harness can
+// ask, thousands of things, and a message nested once for each of them is slow
+// to word and too deep for JSON to hold.
+func joinReplyParts(parts []any, join func(left, right any) l10n.Message) any {
+	switch len(parts) {
+	case 0:
+		return ""
+	case 1:
+		return parts[0]
+	}
+	middle := len(parts) / 2
+	return join(joinReplyParts(parts[:middle], join), joinReplyParts(parts[middle:], join))
+}
+
+// replyValue is an answer as an argument of a reply: a string, or a message
+// whose English is that string. label is how an offered option is named.
+func (f *ElicitationField) replyValue(value ElicitationValue, label func(ElicitationOption) any) any {
+	optionLabel := func(value string) any {
 		for _, option := range elicitationSelectOptions(f.Kind) {
 			if option.Value == value {
-				return option.Title
+				return label(option)
 			}
 		}
 		return value
 	}
 	switch value := value.(type) {
 	case ElicitationValueString:
-		return optionTitle(string(value))
+		return optionLabel(string(value))
 	case ElicitationValueStringArray:
-		titles := make([]string, len(value))
+		labels := make([]any, len(value))
 		for i, item := range value {
-			titles[i] = optionTitle(item)
+			labels[i] = optionLabel(item)
 		}
-		return strings.Join(titles, ", ")
+		return joinReplyParts(labels, func(left, right any) l10n.Message { return l10n.Msg("%s, %s", left, right) })
 	case ElicitationValueInteger:
 		return strconv.FormatInt(int64(value), 10)
 	case ElicitationValueNumber:
 		return elicitationFloatText(float64(value))
 	case ElicitationValueBoolean:
 		if value {
-			return "Yes"
+			return l10n.Msg("Yes")
 		}
-		return "No"
+		return l10n.Msg("No")
 	}
 	return ""
 }

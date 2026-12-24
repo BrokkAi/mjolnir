@@ -322,7 +322,7 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 				Position:        event.Ordinal,
 				CreatedAtMs:     event.RecordedAtMs,
 				LastChangedAtMs: event.RecordedAtMs,
-				Body:            core.TranscriptBodyUser{Content: []json.RawMessage{content}},
+				Body:            core.TranscriptBodyUser{Content: []json.RawMessage{content}, Words: observation.Words},
 			}
 			upsert(mutation, item)
 			if item.HasUserText() {

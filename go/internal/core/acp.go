@@ -966,6 +966,8 @@ type RuntimeEventElicitationResolved struct {
 	ElicitationID string  `json:"elicitation_id"`
 	Action        string  `json:"action"`
 	Reply         *string `json:"reply,omitempty"`
+	// Words is Reply in pieces, when it says something of ours.
+	Words *l10n.Message `json:"words,omitempty"`
 	// Answers is the person's submitted values; nil is none, as Rust's
 	// Option.
 	Answers            *[]TrustedUserAnswerField `json:"answers,omitempty"`
