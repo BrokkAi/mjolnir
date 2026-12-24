@@ -234,6 +234,44 @@ test('focused Activity Quick Reply survives historical transition until blur whi
   }
 });
 
+// Hard-won: #2201: a bare URL re-chose its screen on every render, so one frame that cleared attention unmounted a focused reply.
+test('a bare URL keeps the Priority it opened, and its focused Quick Reply, when attention clears', async ({ browser }) => {
+  const initial = followUp({ seq: 40, unread_seq: 40 });
+  server.setSnapshot(snapshot({
+    sessions: [liveSession('s1')],
+    meta: {
+      priority_notifications: priorityNotifications([initial]),
+      priority_activity: priorityActivity([initial], { high_water_seq: 40, unread_count: 1 }),
+    },
+  }));
+  server.handle('GET', '/api/v1/sessions/s1/notification-message', () => ({ json: { session_id: 's1', text: 'Answer body' } }));
+  const { context, page, guards } = await guardedPage(browser, { viewport: PHONE, allowSignedOut401: true });
+  try {
+    await signIn(page, server);
+    const input = page.getByRole('textbox', { name: 'Quick Reply' });
+    await expect(input).toBeVisible();
+    const handle = await input.elementHandle();
+    await input.fill('abcd');
+    await input.evaluate(element => { element.focus(); element.setSelectionRange(1, 3); });
+    // Another client starts work on the session: the item turns historical and nothing waits any more.
+    const historical = followUp({ seq: 40, unread_seq: 40, historical: true, actions: { open_session: true } });
+    server.publishDelta({ metadata: {
+      priority_notifications: priorityNotifications([], { revision: 2 }),
+      priority_activity: priorityActivity([historical], { revision: 2, high_water_seq: 40, unread_count: 1 }),
+    } });
+    await expect(page.getByRole('tab', { name: 'Notifications (0)' })).toBeVisible();
+    expect(await handle.evaluate(node => document.querySelector('input[aria-label="Quick Reply"]') === node)).toBe(true);
+    await expect(input).toBeFocused();
+    expect(await input.evaluate(element => [element.selectionStart, element.selectionEnd])).toEqual([1, 3]);
+    await page.keyboard.type('X');
+    await expect(input).toHaveValue('aXd');
+    await expect(page).toHaveURL(/#priority$/);
+    await guards.assertClean();
+  } finally {
+    await context.close();
+  }
+});
+
 test('clicking Send on a sticky historical Activity editor dispatches the prompt', async ({ browser }) => {
   const initial = followUp({ seq: 40, unread_seq: 40 });
   server.setSnapshot(snapshot({

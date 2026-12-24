@@ -12,7 +12,7 @@ import {
   summaryRow,
   transcript,
 } from '../../test-utils';
-import { attentionSessions, effectiveRoute } from '../selectors';
+import { attentionSessions } from '../selectors';
 import { DETAIL_RETRY_BACKOFF_MS, pruneElicitationSubmissionsForSessions, retainSessionDetail, selectDetailError, selectSessionRow, useSessionStore } from '../useSessionStore';
 import { clearElicitationDraft, loadElicitationDraft, saveElicitationDraft } from '../../features/elicitation/elicitationDrafts';
 import {
@@ -216,11 +216,9 @@ describe('session store: snapshot and stream frames', () => {
     sessions().applySnapshot(snapshot([failed], { sequence: 1 }));
     expect(sessions().attentionCount).toBe(0);
     expect(sessions().hasStartupAttention).toBe(true);
-    expect(effectiveRoute({ name: 'workspace' }, true, sessions().hasStartupAttention, null)).toEqual({ name: 'priority' });
     sessions().applySnapshot(snapshot([{ ...failed, notifications_ignored: true }], { sequence: 2 }));
     expect(sessions().attentionCount).toBe(0);
     expect(sessions().hasStartupAttention).toBe(false);
-    expect(effectiveRoute({ name: 'workspace' }, true, sessions().hasStartupAttention, null)).toEqual({ name: 'workspace' });
   });
 
   it('tracks live versus historical Activity failures for startup attention', () => {
@@ -1979,20 +1977,11 @@ describe('hash routing', () => {
     expect(routeHash({ name: 'conversation', sessionId: 's1', from: 'priority' })).toBe('#priority/s1');
   });
 
-  it('opens notifications by default only when something needs attention and the hash is implicit', () => {
+  it('counts sessions with a notification card as needing attention, and tells an implicit hash apart', () => {
     const attention = attentionSessions([liveRow('s1', { notification_card: { badge: 'needs_input', entries: [], dismissal: null, holder: null, form: null } }), liveRow('s2')]);
     expect(attention.map(row => row.id)).toEqual(['s1']);
     expect(isImplicitRoute('')).toBe(true);
     expect(isImplicitRoute('#workspace/w1')).toBe(false);
-    expect(effectiveRoute({ name: 'workspace' }, true, true)).toEqual({ name: 'priority' });
-    expect(effectiveRoute({ name: 'workspace' }, true, false)).toEqual({ name: 'workspace' });
-    expect(effectiveRoute({ name: 'workspace' }, true, true, 'w1')).toEqual({ name: 'priority' });
-    expect(effectiveRoute({ name: 'workspace' }, true, false, 'w1')).toEqual({ name: 'workspace', workspaceId: 'w1' });
-    expect(effectiveRoute({ name: 'workspace', workspaceId: 'w1' }, true, true, 'w2')).toEqual({ name: 'workspace', workspaceId: 'w1' });
-    expect(effectiveRoute({ name: 'workspace', workspaceId: 'w1' }, false, true)).toEqual({
-      name: 'workspace',
-      workspaceId: 'w1',
-    });
   });
 
   it('navigate updates the store and location.hash, and a hashchange updates the store', async () => {
@@ -2015,7 +2004,7 @@ describe('hash routing', () => {
     useUiStore.getState().navigate({ name: 'workspace' });
     await flush();
     expect(useUiStore.getState().implicitRoute).toBe(false);
-    expect(effectiveRoute(useUiStore.getState().route, useUiStore.getState().implicitRoute, true)).toEqual({ name: 'workspace' });
+    expect(useUiStore.getState().route).toEqual({ name: 'workspace' });
     remove();
   });
 

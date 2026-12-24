@@ -1,6 +1,5 @@
 import { useEffect } from 'react';
 import { useRetainedSessionDetail } from '../../stores/useSessionStore';
-import { effectiveRoute } from '../../stores/selectors';
 import { useTranscriptStore } from '../../stores/useTranscriptStore';
 import { useUiStore } from '../../stores/useUiStore';
 
@@ -13,10 +12,7 @@ import { useUiStore } from '../../stores/useUiStore';
  */
 export function useConversationRoute(): void {
   const route = useUiStore(state => state.route);
-  const implicit = useUiStore(state => state.implicitRoute);
-  const sessionId = effectiveRoute(route, implicit, false).name === 'conversation' && route.name === 'conversation'
-    ? route.sessionId
-    : null;
+  const sessionId = route.name === 'conversation' ? route.sessionId : null;
 
   useRetainedSessionDetail(sessionId, error => console.warn('Could not load session detail', error));
 

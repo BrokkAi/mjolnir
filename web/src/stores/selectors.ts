@@ -77,18 +77,10 @@ export function selectedWorkspaceId(
   )?.id;
 }
 
-/**
- * The route to render. A hash that names no screen opens Priority when something needs attention, else the active workspace.
- */
-export function effectiveRoute(
-  route: Route,
-  implicit: boolean,
-  hasAttention: boolean,
-  rememberedWorkspaceId?: string | null,
-): Route {
-  if (implicit && route.name === 'workspace' && !route.workspaceId) {
-    if (hasAttention) return { name: 'priority' };
-    if (rememberedWorkspaceId) return { name: 'workspace', workspaceId: rememberedWorkspaceId };
-  }
-  return route;
+/** The workspace the person last chose, unless it no longer exists. */
+export function rememberedWorkspaceId(
+  workspaces: readonly ViewerWorkspace[] | undefined,
+  remembered: string | null,
+): string | null {
+  return workspaces?.some(workspace => workspace.id === remembered) ? remembered : null;
 }
