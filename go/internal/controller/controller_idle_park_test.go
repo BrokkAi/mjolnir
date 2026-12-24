@@ -777,7 +777,7 @@ func TestUnparkTerminatedEc2HostWithoutSSH(t *testing.T) {
 		}
 		stored, err := store.ReadDurableSessionRecord(session.ID)
 		requireNoError(t, err)
-		if stored.State != core.SessionStateParked || stored.Target == nil || core.Ec2AutoResumeEligible(stored, false) != tc.mirrored {
+		if stored.State != core.SessionStateParked || stored.Target == nil || core.Ec2AutoResumeEligible(stored) != tc.mirrored {
 			t.Fatalf("session after wake: %#v", stored)
 		}
 		if calls := executor.recordedPurposes(); len(calls) != 0 {

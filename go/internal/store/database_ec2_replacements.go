@@ -503,7 +503,7 @@ func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOu
 			}
 			isSubagent := relation != nil
 			parkedSubagent := isSubagent && oldState == core.SessionStateParked
-			decision := core.Ec2FenceMemberDecision(core.Ec2FenceMemberInput{HasTarget: true, Reviewer: isSubagent && relation.Kind == core.SubagentKindReviewer, ParkedSubagent: parkedSubagent, Borrowed: core.IsBorrowed(&backend) || (environmentOwner != "" && environmentOwner != session.ID), HasRecoveryCopy: session.HasRecoveryCopy(), AutoResumeEligible: core.Ec2AutoResumeEligible(session, isSubagent)})
+			decision := core.Ec2FenceMemberDecision(core.Ec2FenceMemberInput{HasTarget: true, Reviewer: isSubagent && relation.Kind == core.SubagentKindReviewer, ParkedSubagent: parkedSubagent, Borrowed: core.IsBorrowed(&backend) || (environmentOwner != "" && environmentOwner != session.ID), HasRecoveryCopy: session.HasRecoveryCopy(), AutoResumeEligible: core.Ec2AutoResumeEligible(session)})
 			previous, err := previousSessionError(tx, session.ID)
 			if err != nil {
 				return skip, err
@@ -528,7 +528,7 @@ func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOu
 			if _, err := tx.Exec("UPDATE sessions SET state=?, close_kind=NULL, last_error=?, updated_at=? WHERE session_id=?", session.State.AsStr(), session.LastError, session.UpdatedAt, session.ID); err != nil {
 				return skip, err
 			}
-			if parkedSubagent {
+			if decision == core.Ec2FenceRetireToLostParkedSuppressed {
 				if _, err := tx.Exec("UPDATE subagent_sessions SET parked_host_loss_suppressed=1 WHERE child_session_id=?", session.ID); err != nil {
 					return skip, err
 				}

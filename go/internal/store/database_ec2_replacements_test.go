@@ -216,16 +216,20 @@ func TestCommitEc2HostFenceGroupAtomicityReplayAndLeaseRecheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		id                                                    string
-		state                                                 core.SessionState
-		noCopy, parked, mount, reviewer, borrowed, autoResume bool
-		want                                                  core.SessionState
+		id                                                            string
+		state                                                         core.SessionState
+		noCopy, parked, mount, reviewer, borrowed, mirror, autoResume bool
+		want                                                          core.SessionState
 	}{
 		{id: "unmirrored", state: core.SessionStateRunning, noCopy: true, want: core.SessionStateLost},
 		{id: "manual", state: core.SessionStateError, want: core.SessionStateError},
 		{id: "mounted", state: core.SessionStateRunning, mount: true, want: core.SessionStateError},
-		{id: "parked", state: core.SessionStateParked, parked: true, want: core.SessionStateLost},
-		{id: "parked-top-level", state: core.SessionStateParked, autoResume: true, want: core.SessionStateError},
+		{id: "parked-unmirrored", state: core.SessionStateParked, parked: true, noCopy: true, want: core.SessionStateLost},
+		{id: "parked-borrowed", state: core.SessionStateParked, parked: true, borrowed: true, mirror: true, want: core.SessionStateLost},
+		{id: "parked-subagent-mirrored", state: core.SessionStateParked, parked: true, mirror: true, autoResume: true, want: core.SessionStateError},
+		{id: "parked-subagent-manual", state: core.SessionStateParked, parked: true, want: core.SessionStateError},
+		{id: "parked-subagent-mounted", state: core.SessionStateParked, parked: true, mount: true, mirror: true, want: core.SessionStateError},
+		{id: "parked-top-level", state: core.SessionStateParked, mirror: true, autoResume: true, want: core.SessionStateError},
 		{id: "reviewer", state: core.SessionStateRunning, reviewer: true, want: core.SessionStateLost},
 		{id: "borrowed", state: core.SessionStateRunning, borrowed: true, want: core.SessionStateLost},
 	} {
@@ -242,20 +246,14 @@ func TestCommitEc2HostFenceGroupAtomicityReplayAndLeaseRecheck(t *testing.T) {
 		if !tc.mount {
 			member.AdditionalMounts = nil
 		}
-		if tc.noCopy {
+		if tc.noCopy || tc.mirror {
 			member.Checkpoint = nil
 		}
 		if err := SaveSession(&member); err != nil {
 			t.Fatal(err)
 		}
-		if tc.autoResume {
-			_, err := submitDatabaseWrite("test publish parked top-level mirror", func(c *Connection) (struct{}, error) {
-				_, err := c.Exec(`INSERT INTO session_mirrors(session_id,generation,capture_ordinal,published_at,build_dir,manifest_json) VALUES (?,1,1,'2026-08-12T01:00:00Z','build','{}')`, member.ID)
-				return struct{}{}, err
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
+		if tc.mirror {
+			dtMust(PublishGeneration(member.ID, 1, 1, "build", MirrorManifestSHA256([]byte("{}")), false))
 		}
 		if tc.parked || tc.reviewer {
 			relation := testSubagent(parent.ID, member.ID)
@@ -314,17 +312,14 @@ func TestCommitEc2HostFenceGroupAtomicityReplayAndLeaseRecheck(t *testing.T) {
 		if err != nil || out.Skipped || len(out.Sessions) != 1 || out.Sessions[0].State != tc.want {
 			t.Fatalf("%s fence: %#v %v", tc.id, out, err)
 		}
-		if tc.autoResume {
-			replacement, err := LoadEc2HostReplacement("host")
-			if err != nil || replacement == nil {
-				t.Fatalf("load replacement: %#v, %v", replacement, err)
-			}
-			found := slices.ContainsFunc(replacement.SessionsToResume, func(candidate core.Ec2ResumeCandidate) bool {
-				return candidate.SessionID == member.ID && candidate.ExpectedUpdatedAt == out.Sessions[0].UpdatedAt
-			})
-			if !found {
-				t.Fatalf("parked top-level session is not an auto-resume candidate: %#v", replacement.SessionsToResume)
-			}
+		replacement := dtMust(LoadEc2HostReplacement("host"))
+		found := slices.ContainsFunc(replacement.SessionsToResume, func(candidate core.Ec2ResumeCandidate) bool {
+			return candidate.SessionID == member.ID && candidate.ExpectedUpdatedAt == out.Sessions[0].UpdatedAt
+		})
+		if found != tc.autoResume {
+			t.Fatalf("%s auto-resume = %t, candidates: %#v", tc.id, found, replacement.SessionsToResume)
+		}
+		if tc.autoResume && !tc.parked {
 			c, err := openReader(DatabasePath())
 			if err != nil {
 				t.Fatal(err)
@@ -358,8 +353,8 @@ func TestCommitEc2HostFenceGroupAtomicityReplayAndLeaseRecheck(t *testing.T) {
 			var suppressed bool
 			err = c.QueryRow("SELECT parked_host_loss_suppressed FROM subagent_sessions WHERE child_session_id=?", member.ID).Scan(&suppressed)
 			c.Close()
-			if err != nil || !suppressed {
-				t.Fatalf("parked marker: %v %v", suppressed, err)
+			if err != nil || suppressed != (tc.want == core.SessionStateLost) {
+				t.Fatalf("%s parked marker: %v %v", tc.id, suppressed, err)
 			}
 		}
 	}
