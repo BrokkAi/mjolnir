@@ -1419,7 +1419,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		c.startupPrompts.applyOutcomes(update.sessionID, update.outcomes, c.dashboard, c.chats)
 	case dashboardIoUpdateStartupPromptQueued:
 		sessionID, prompt := update.sessionID, update.prompt
-		if c.startupPrompts.isSettled(sessionID, prompt.CommandID) {
+		if c.startupPrompts.isDecided(sessionID, prompt.CommandID) {
 			return
 		}
 		if update.err == nil {

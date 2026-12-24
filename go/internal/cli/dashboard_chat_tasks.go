@@ -192,7 +192,7 @@ func (c *dashboardContext) applyChatOutcome(outcome chat.ChatEventOutcome) {
 		}
 		c.openChildWorkspace(focused.SessionID(), core.SubagentKindReviewer)
 	case chat.ChatEventOutcomeRecallQueuedPrompt:
-		if _, _, known := c.startupPrompts.knownPrompt(outcome.SessionID, outcome.ID); known {
+		if _, known := c.startupPrompts.knownPrompt(outcome.SessionID, outcome.ID); known {
 			if active, ok := c.chats[outcome.SessionID]; ok {
 				prompt := active.RecalledStartupPrompt(outcome.ID, outcome.Text)
 				c.startupPrompts.withdraw(
@@ -201,6 +201,8 @@ func (c *dashboardContext) applyChatOutcome(outcome chat.ChatEventOutcome) {
 						id:   outcome.SessionID,
 					},
 					prompt,
+					c.dashboard,
+					c.chats,
 					c.dashboardIoTx,
 					c.criticalOperations,
 				)

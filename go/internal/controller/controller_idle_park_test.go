@@ -312,7 +312,7 @@ func TestParkedTopLevelInPlaceMove(t *testing.T) {
 	operation.Selection.TargetTemplateID = &template
 	channels := spawnLatchSessionManager(context.Background(), t)
 	admission := store.SessionAdmission(core.LatchRelaySession)
-	err = controller.ExecuteMove(context.Background(), &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{})
+	err = controller.ExecuteMove(context.Background(), &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{}, LifecycleWorker{Prepared: prepareTestWake(t, &controller, context.Background(), executor)})
 	requireNoError(t, err)
 	saved, err := store.LoadMoveOperation(core.LatchRelaySession)
 	requireNoError(t, err)
@@ -352,7 +352,7 @@ func TestParkedTopLevelInPlaceMoveFailureRestoresSource(t *testing.T) {
 	operation.Selection.TargetTemplateID = &template
 	channels := spawnLatchSessionManager(context.Background(), t)
 	admission := store.SessionAdmission(core.LatchRelaySession)
-	err = controller.ExecuteMove(context.Background(), &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{})
+	err = controller.ExecuteMove(context.Background(), &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{}, LifecycleWorker{Prepared: prepareTestWake(t, &controller, context.Background(), executor)})
 	if err == nil || !strings.Contains(err.Error(), "simulated destination harness startup failure") {
 		t.Fatalf("move error = %v", err)
 	}
@@ -497,7 +497,7 @@ func TestParkedTopLevelCrossTargetMoveCaptureFailureRollsBack(t *testing.T) {
 	defer cancel()
 	channels := spawnLatchSessionManager(ctx, t)
 	admission := store.SessionAdmission(core.LatchRelaySession)
-	err = controller.ExecuteMove(ctx, &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{})
+	err = controller.ExecuteMove(ctx, &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{}, LifecycleWorker{})
 	if err == nil || !strings.Contains(err.Error(), "injected parked capture start failure") {
 		t.Fatalf("capture error = %v; purposes=%v", err, executor.recordedPurposes())
 	}
