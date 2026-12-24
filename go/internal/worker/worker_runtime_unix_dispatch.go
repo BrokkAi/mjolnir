@@ -2274,7 +2274,7 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 		return err
 	case core.RuntimeEventCommandInterrupted:
 		delete(inFlight, event.RequestID)
-		_, err := relay.RecordCommandInterrupted(event.RequestID, event.Reason, event.Message)
+		_, err := relay.recordInterruption(event.RequestID, event.Reason, event.Message, event.Words)
 		return err
 	case core.RuntimeEventCancelApplied:
 		delete(inFlight, event.RequestID)
@@ -2334,7 +2334,7 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 					continue
 				}
 			}
-			if _, err := relay.RecordCommandInterrupted(entry.commandID, core.OutcomeReasonWorkerRestarted, event.Message); err != nil {
+			if _, err := relay.recordInterruption(entry.commandID, core.OutcomeReasonWorkerRestarted, event.Message, event.Words); err != nil {
 				return err
 			}
 		}
@@ -2400,8 +2400,8 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 			}
 		}
 		for _, entry := range takeInFlightCommands(inFlight) {
-			if _, err := relay.RecordCommandInterrupted(entry.commandID, core.OutcomeReasonRuntimeStopped,
-				"ACP runtime stopped before the command completed"); err != nil {
+			if _, err := relay.recordWordedInterruption(entry.commandID, core.OutcomeReasonRuntimeStopped,
+				l10n.Msg("ACP runtime stopped before the command completed")); err != nil {
 				return err
 			}
 		}

@@ -21,6 +21,7 @@ import (
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
@@ -809,10 +810,10 @@ func (r *DurableRelay) recoverNonterminalCommands() error {
 		// Applying this interruption records that an in-flight prompt may
 		// have reached ACP before the runtime's use notification was persisted
 		// (see the CommandInterrupted arm of ApplyRelayEvent).
-		if _, err := r.RecordCommandInterrupted(
+		if _, err := r.recordWordedInterruption(
 			commandID,
 			core.OutcomeReasonWorkerRestarted,
-			"worker restarted while the ACP command was in flight; it was not replayed",
+			l10n.Msg("worker restarted while the ACP command was in flight; it was not replayed"),
 		); err != nil {
 			return err
 		}

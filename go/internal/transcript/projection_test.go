@@ -3165,17 +3165,26 @@ func TestARecordedNoticeBecomesASystemLineThatKeepsItsWords(t *testing.T) {
 // English text beside it stays what an older reader and the log show.
 func TestAWarningTheWorkerObservedBecomesASystemLineWordedForEachReader(t *testing.T) {
 	french := l10n.For("fr")
+	restarted := l10n.Msg("worker restarted while the ACP command was in flight; it was not replayed")
+	interrupted := func(message string, words *l10n.Message) core.RelayObservationCommandInterrupted {
+		return core.RelayObservationCommandInterrupted{CommandID: "prompt-1", Command: core.RelayCommandKindPrompt, Message: message, Words: words}
+	}
 	for _, test := range []struct {
-		warning                 core.RelayObservationWarning
+		observed                core.RelayObservation
 		wantEnglish, wantFrench string
 	}{
 		{core.RelayObservationWarning{Message: "disk is nearly full"},
 			"warning: disk is nearly full", "avertissement : disk is nearly full"},
 		{core.RelayWarningOf(l10n.Msg("prompt failed: %s", "Internal error")),
 			"warning: prompt failed: Internal error", "avertissement : le prompt a échoué : Internal error"},
+		{interrupted("bridge failed", nil),
+			"Work interrupted: bridge failed", "Travail interrompu : bridge failed"},
+		{interrupted(restarted.English(), &restarted),
+			"Work interrupted: " + restarted.English(), "Travail interrompu : " + restarted.In(french)},
 	} {
 		session := core.MaterializedSessionEmpty("warning-words")
-		projectionApplyObservation(t, &session, test.warning)
+		projectionStartPromptAndQueueASteer(t, &session)
+		projectionApplyObservation(t, &session, test.observed)
 		var line core.TranscriptBodySystem
 		for _, item := range session.Transcript {
 			if body, ok := item.Body.(core.TranscriptBodySystem); ok {
@@ -3183,7 +3192,7 @@ func TestAWarningTheWorkerObservedBecomesASystemLineWordedForEachReader(t *testi
 			}
 		}
 		if line.Text != test.wantEnglish || line.Words == nil || line.Words.In(french) != test.wantFrench {
-			t.Errorf("the warning line is %+v, want %q and words that say %q", line, test.wantEnglish, test.wantFrench)
+			t.Errorf("the line is %+v, want %q and words that say %q", line, test.wantEnglish, test.wantFrench)
 		}
 	}
 }
