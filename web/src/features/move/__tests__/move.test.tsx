@@ -448,6 +448,56 @@ describe('move session', () => {
       expect(selections[3].consent?.discard_untracked).not.toBe('Any');
     });
 
+    it('takes no answer on a preparation outdated by a background refresh', async () => {
+      const row = liveRow('s1', { ...SESSION, subagents: { mode: 'mjolnir' }, oracle_choice: undefined });
+      const refresh = (configured: boolean) => useSessionStore.getState().applySnapshot(snapshot([row], {
+        meta: { profiles: [viewerProfile('p1')], targets: [viewerTarget('t2', { oracle_configured: configured })], bundles: [] },
+      }));
+      refresh(true);
+      const { selections } = daemon(() => ({ untracked: [file('notes.txt')] }), { active: true });
+      await openPrepared();
+      const interrupt = () => screen.getByLabelText(/^I understand the active turn/);
+      fireEvent.click(interrupt());
+      fireEvent.click(screen.getByLabelText(DISCARD));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Confirm move' })).toBeEnabled());
+
+      act(() => refresh(false));
+      expect(screen.getByText('The destination changed. Prepare the move again.')).toBeVisible();
+      const card = screen.getByRole('heading', { name: 'Preparation' }).closest('fieldset')!;
+      for (const control of card.querySelectorAll('input, button')) expect(control).toBeDisabled();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
+      await waitFor(() => expect(screen.getByLabelText(DISCARD)).toBeEnabled());
+      expect(selections).toHaveLength(3);
+      expect(selections[2].consent).toBeUndefined();
+      expect(screen.getByLabelText(DISCARD)).not.toBeChecked();
+      expect(interrupt()).not.toBeChecked();
+      expect(screen.getByRole('button', { name: 'Confirm move' })).toBeDisabled();
+    });
+
+    it('does not confirm the earlier preparation when changing a skipped keep path fails', async () => {
+      let found: Partial<Preflight> | 'fails' = { keep_dir_entries: [file('cache/big.bin')] };
+      const { selections } = daemon(() => found);
+      await openPrepared();
+      const skip = () => screen.getByRole('checkbox', { name: /^Skip cache\/big\.bin/ });
+      fireEvent.click(skip());
+      await waitFor(() => expect(selections).toHaveLength(2));
+      await waitFor(() => expect(screen.getByLabelText(DISCARD)).toBeEnabled());
+      fireEvent.click(screen.getByLabelText(DISCARD));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Confirm move' })).toBeEnabled());
+
+      found = 'fails';
+      fireEvent.click(skip());
+      expect(await screen.findByText('prepare failed')).toBeVisible();
+      expect(skip()).not.toBeChecked();
+      expect(screen.getByRole('button', { name: 'Confirm move' })).toBeDisabled();
+
+      found = {};
+      fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Confirm move' })).toBeEnabled());
+      expect(selections.at(-1)!.skip_keep_paths).toEqual([]);
+    });
+
     it('keeps a given answer on screen when the source can no longer be listed', async () => {
       let found: Partial<Preflight> | null = {
         untracked: [file('notes.txt')], operations: [{ kind: 'Merge', checkout }],

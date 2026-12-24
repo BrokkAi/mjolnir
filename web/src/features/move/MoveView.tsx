@@ -147,11 +147,10 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const [mounts, setMounts] = useState<AdditionalMount[]>([]);
   const [delegationEdit, setDelegationEdit] = useState<Delegation>();
 
-  const [preview, setPreview] = useState<{ preparation: MovePreparation; key: string } | null>(null);
+  const [preview, setPreview] = useState<{ preparation: MovePreparation; key: string; superseded?: boolean } | null>(null);
   const preparation = preview?.preparation;
   const [preparing, setPreparing] = useState(false);
-  // The person's answer. The daemon binds consent into the preparation, so an answer
-  // prepares again, and Confirm waits for a preparation that carries it.
+  // The person's answer. The daemon binds consent into the preparation, so an answer prepares again.
   const [answer, setAnswer] = useState<SuspendConsent>();
   const [prepareError, setPrepareError] = useState('');
   const [skipKeepPaths, setSkipKeepPaths] = useState<string[]>([]);
@@ -338,8 +337,11 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
 
   const runPrepare = useCallback(
     async (skip: string[], consent?: SuspendConsent) => {
+      if (submitting.current) return;
+      // Until this attempt succeeds, the card shows choices the last preparation does not carry.
+      setPreview(previous => previous && { ...previous, superseded: true });
       setAnswer(consent);
-      if (!detail || submitting.current || delegationError) return;
+      if (!detail || delegationError) return;
       if (!targetId || !profileValid) {
         setPrepareError(t('Choose a destination profile and target.'));
         return;
@@ -359,6 +361,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
       setPrepareError('');
       setMoveError('');
       const expectedChoice = choiceKey;
+      const sameChoice = !reviewStale;
       try {
         await validateAutoSelection(controller, expectedChoice);
         if (controller.signal.aborted || currentChoice.current !== expectedChoice) return;
@@ -370,7 +373,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
         setReviewStale(false);
         setSkipKeepPaths(next.selection.skip_keep_paths ?? skip);
         // Answering another question prepares again; it does not take back this answer.
-        setAcknowledge(acknowledged => acknowledged && next.active);
+        setAcknowledge(acknowledged => sameChoice && acknowledged && next.active);
       } catch (error) {
         if (!controller.signal.aborted && currentChoice.current === expectedChoice) setPrepareError(describe(error));
       } finally {
@@ -380,7 +383,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
         }
       }
     },
-    [detail, targetId, profileValid, delegationError, allocationError, mountsIncomplete, buildSelection, choiceKey, validateAutoSelection],
+    [detail, targetId, profileValid, delegationError, allocationError, mountsIncomplete, buildSelection, choiceKey, reviewStale, validateAutoSelection],
   );
 
   const toggleSkip = useCallback(
@@ -461,13 +464,11 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const lost = suspend && !suspend.raw ? untrackedCount(suspend) : 0;
   const asksDiscard = !sealedRetry && (lost > 0 || discardAgreed);
   const asksAbort = !sealedRetry && (!!suspend?.operations.length || abortAgreed);
-  const prepared = preparation?.selection.consent;
-  const answerPrepared = (prepared?.discard_untracked === 'Any') === discardAgreed &&
-    (prepared?.abort_operations === 'Any') === abortAgreed;
   // An unavailable source is recovered from its saved data, so its checkout blocks nothing.
   const blocked = !!suspend?.blockers.length && !preparation?.source_unavailable;
-  const canConfirm = Boolean(preparation) && profileValid && !reviewStale && !preparing && !moving &&
-    (!preparation?.active || acknowledge) && !blocked && answerPrepared && (!asksDiscard || discardAgreed) && (!asksAbort || abortAgreed);
+  const canConfirm = !!preview && !preview.superseded && profileValid && !reviewStale && !preparing && !moving &&
+    (!preparation?.active || acknowledge) && !blocked &&
+    (!asksDiscard || discardAgreed) && (!asksAbort || abortAgreed);
 
   const compatibleTargets = useMemo(() => {
     const ids = [
@@ -723,7 +724,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
             <p className="text-sm text-warn">{t('The destination changed. Prepare the move again.')}</p>
           )}
           {preparation && (
-            <fieldset disabled={moving} className="flex min-w-0 flex-col gap-3 rounded-xl border border-line bg-surface p-4">
+            <fieldset disabled={moving || reviewStale} className="flex min-w-0 flex-col gap-3 rounded-xl border border-line bg-surface p-4">
               <h2 className="text-sm font-semibold text-fg">{t('Preparation')}</h2>
               {preparation.source_recovery ? (
                 <p className="rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm text-warn">
