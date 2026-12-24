@@ -3,7 +3,6 @@ package accounts
 import (
 	"context"
 	"fmt"
-	"maps"
 	"os"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -31,15 +30,14 @@ func locatedLogin(ctx context.Context, profile *core.HarnessProfile) (harnessins
 	// profile overrides directly on it. Starting the account's interactive
 	// login shell here would repeat potentially expensive startup before
 	// every sign-in without producing a second fact the login path needs.
-	launchEnvironment := loginAmbientEnvironment()
-	maps.Copy(launchEnvironment, environment)
+	launchEnvironment := loginAmbientEnvironment(environment)
 	policy := core.ExecutionPolicyConfiguredApprovals
 	command, args := core.FallbackLaunch(profile.Kind, policy)
 	located, err := harnessinstall.Locate(ctx, core.LocalHarnessRuntime(), profile.Kind, policy, command, args, launchEnvironment)
 	if err != nil {
 		return harnessinstall.Located{}, nil, err
 	}
-	maps.Copy(launchEnvironment, located.Environment)
+	core.ApplyEnvironmentForTarget(launchEnvironment, located.Environment, core.ThisMachineOS())
 	return located, launchEnvironment, nil
 }
 

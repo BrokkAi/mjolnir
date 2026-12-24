@@ -79,38 +79,15 @@ func commandText(command string) (string, error) {
 	return command, nil
 }
 
-// quotaEnvironmentValue is name's value in environment, else this process's.
-// CommandSpec applies its environment in key order; Windows folds aliases,
-// so the last spelling wins there too.
-func quotaEnvironmentValue(environment map[string]string, name string) (string, bool) {
-	var (
-		selected string
-		value    string
-		found    bool
-	)
-	for key, candidate := range environment {
-		matches := key == name
-		if runtime.GOOS == "windows" {
-			matches = strings.EqualFold(key, name)
-		}
-		if matches && (!found || key > selected) {
-			selected, value, found = key, candidate, true
-		}
-	}
-	if found {
-		return value, true
-	}
-	return os.LookupEnv(name)
-}
-
 // hostProgram is the host's own CLI for harness, when it has one: the
 // program a quota check runs without any installation. The one lookup both
 // locate and PrepareManaged use, so a prewarm never installs what a check
 // would not.
 func hostProgram(ctx context.Context, harness core.HarnessKind, environment map[string]string) (string, bool, error) {
 	name := harness.CLIBinaryName()
-	path, pathOK := quotaEnvironmentValue(environment, "PATH")
-	home, homeOK := quotaEnvironmentValue(environment, "GROK_HOME")
+	search := searchEnvironment(environment)
+	path, pathOK := core.LookupEnvironment(search, "PATH")
+	home, homeOK := core.LookupEnvironment(search, "GROK_HOME")
 	selected, found := harnessinstall.FindExecutableOnPath(name, path, pathOK)
 	if !found && harness == core.HarnessKindGrok && homeOK {
 		// The official installer also uses the inherited profile home.
@@ -130,19 +107,10 @@ func hostProgram(ctx context.Context, harness core.HarnessKind, environment map[
 	return command, true, nil
 }
 
-// searchEnvironment is the environment the installer searches and caches
-// under: this process's, overlaid with the profile's.
+// searchEnvironment is the environment a program is searched for, and the
+// installer caches, under: this process's, overlaid with the profile's.
 func searchEnvironment(environment map[string]string) map[string]string {
-	search := map[string]string{}
-	for _, entry := range os.Environ() {
-		if name, value, ok := strings.Cut(entry, "="); ok {
-			search[name] = value
-		}
-	}
-	for name, value := range environment {
-		search[name] = value
-	}
-	return search
+	return core.LayerEnvironmentForTarget(os.Environ(), core.ThisMachineOS(), environment)
 }
 
 // managedInstallation is the pinned managed installation a quota check runs
@@ -206,7 +174,7 @@ func PrepareManaged(ctx context.Context, requests []QuotaRefreshRequest) []Manag
 		if request.Harness == core.HarnessKindAntigravity {
 			candidate = quotaHarnessCandidate{
 				antigravity: true,
-				environment: antigravityRuntimeEnvironment(request.SourceHome, environment),
+				environment: antigravityRuntimeEnvironment(os.Environ(), core.ThisMachineOS(), request.SourceHome, environment),
 			}
 			search = candidate.environment
 		} else {

@@ -2824,12 +2824,12 @@ func configuredCommand(command *CommandSpec) *exec.Cmd {
 		process.Args[0] = *command.arg0
 	}
 	if command.ClearEnv || len(command.Env) > 0 || len(command.EnvRemove) > 0 {
-		process.Env = targetsCommandEnvironment(command)
+		process.Env = command.ChildEnvironment()
 	}
 	// As Rust's Command does, a PATH given to the child is also where its
 	// program is looked up.
-	if path, ok := command.Env["PATH"]; ok && !strings.ContainsAny(command.Program, `/\`) {
-		if resolved, found := targetsLookPathIn(command.Program, path); found {
+	if path, ok := LookupEnvironment(command.Env, "PATH"); ok && !strings.ContainsAny(command.Program, `/\`) {
+		if resolved, found := LookPathIn(command.Program, path); found {
 			process.Path = resolved
 			process.Err = nil
 		}
@@ -2863,59 +2863,15 @@ func withSSHAuthSock(env []string, socket string) []string {
 	return append(replaced, "SSH_AUTH_SOCK="+socket)
 }
 
-// targetsCommandEnvironment is the child's environment: the inherited one
-// unless cleared, with command.Env set and command.EnvRemove removed.
-func targetsCommandEnvironment(command *CommandSpec) []string {
-	sameName := func(left, right string) bool {
-		if runtime.GOOS == "windows" {
-			return strings.EqualFold(left, right)
-		}
-		return left == right
+// ChildEnvironment is the environment list of the process this command starts:
+// this process's unless ClearEnv, with Env set and EnvRemove removed. Call it
+// on what OnThisHost returned.
+func (c *CommandSpec) ChildEnvironment() []string {
+	var inherited []string
+	if !c.ClearEnv {
+		inherited = os.Environ()
 	}
-	overridden := func(name string) bool {
-		for key := range command.Env {
-			if sameName(key, name) {
-				return true
-			}
-		}
-		return slices.ContainsFunc(command.EnvRemove, func(removed string) bool { return sameName(removed, name) })
-	}
-	var environment []string
-	if !command.ClearEnv {
-		for _, entry := range os.Environ() {
-			name, _, _ := strings.Cut(entry, "=")
-			if !overridden(name) {
-				environment = append(environment, entry)
-			}
-		}
-	}
-	names := make([]string, 0, len(command.Env))
-	for name := range command.Env {
-		if !slices.ContainsFunc(command.EnvRemove, func(removed string) bool { return sameName(removed, name) }) {
-			names = append(names, name)
-		}
-	}
-	slices.Sort(names)
-	for _, name := range names {
-		environment = append(environment, name+"="+command.Env[name])
-	}
-	if environment == nil {
-		environment = []string{}
-	}
-	return environment
-}
-
-// targetsLookPathIn finds program on the search path path.
-func targetsLookPathIn(program, path string) (string, bool) {
-	for _, directory := range filepath.SplitList(path) {
-		if directory == "" {
-			directory = "."
-		}
-		if resolved, err := exec.LookPath(filepath.Join(directory, program)); err == nil {
-			return resolved, true
-		}
-	}
-	return "", false
+	return ChildEnvironmentForTarget(inherited, c.Env, c.EnvRemove, ThisMachineOS())
 }
 
 // cancellableCommand is command as the executors start it. cancelled ends what
@@ -5455,16 +5411,23 @@ func WorkerRoot(locator *TargetsTargetLocator, sessionID string) (string, error)
 		if locator.WorkerID != nil {
 			worker = *locator.WorkerID
 		}
-		switch locator.SSH.hostOS() {
-		case SshHostOsPosix:
-			return ".local/share/hel/workers/" + worker, nil
-		case SshHostOsWindows:
-			return JoinForSSH(SshHostOsWindows, WindowsWorkerDataRoot(), `workers\`+worker), nil
-		}
-		panic("unclassified SSH host os " + string(locator.SSH.hostOS()))
+		return SshBareWorkerRoot(locator.SSH.hostOS(), worker), nil
 	default:
 		return "/var/lib/hel/workers/" + sessionID, nil
 	}
+}
+
+// SshBareWorkerRoot is the root of a bare worker on a host running os. The
+// worker's ID alone names it, so it can be found without knowing the
+// session's workspace. The caller has validated the ID.
+func SshBareWorkerRoot(os SshHostOs, workerID string) string {
+	switch os {
+	case SshHostOsPosix:
+		return ".local/share/hel/workers/" + workerID
+	case SshHostOsWindows:
+		return JoinForSSH(SshHostOsWindows, WindowsWorkerDataRoot(), `workers\`+workerID)
+	}
+	panic("unclassified SSH host os " + string(os))
 }
 
 // ContainerExec runs args in a container with stdin attached.
