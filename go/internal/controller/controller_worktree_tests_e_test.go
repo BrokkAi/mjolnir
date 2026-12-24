@@ -329,3 +329,50 @@ func TestAWindowsProjectPreflightOffersOnlyTheDirectCheckout(t *testing.T) {
 		t.Fatal("a Windows session planned a managed checkout")
 	}
 }
+
+// A Windows SSH host has no POSIX shell, so both readings of a checkout must
+// go through the Windows helper; the fake host refuses anything else.
+func TestAWindowsSSHCheckoutIsReadThroughTheWindowsGitHelper(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	const id = "0123456789abcdef0123456789abcdef"
+	session := RawSessionOn("winbox", `C:\Users\dev\repo`)
+	session.State = core.SessionStateRunning
+	workerID := id
+	session.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: `C:\Users\dev\repo`, WorkerID: &workerID}
+	config := ResumeCompatibilityConfig()
+	config.Profiles[session.LastProfile] = core.NewHarnessProfile(session.HarnessKind, "/profile")
+	config.Targets["winbox"] = windowsWinboxConfig().Targets["winbox"]
+	controller := worktreeTestsController(config, session)
+
+	host := newWindowsGitHost()
+	answer := host.execute
+	host.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
+		output, err := answer(command)
+		if err != nil {
+			return output, err
+		}
+		scripts := host.scriptsSnapshot()
+		switch script := scripts[len(scripts)-1]; {
+		case strings.Contains(script, `"rev-parse" "--abbrev-ref"`):
+			output.Stdout = []byte("main\n")
+		case strings.Contains(script, `"status"`):
+			output.Stdout = []byte("## main...origin/main [behind 3]\x00 M a.txt\x00")
+		case strings.Contains(script, `"--numstat"`):
+			output.Stdout = []byte("2\t1\ta.txt\x00")
+		}
+		return output, nil
+	}
+	_, branch, err := controller.SessionWorkingContext(id, host)
+	requireNoError(t, err)
+	if branch != "main" {
+		t.Errorf("branch = %q", branch)
+	}
+	status, err := controller.SessionGitStatus(id, host)
+	requireNoError(t, err)
+	added, removed := status.Totals()
+	if got := status.RowText(); got != "⎇ main ↓3 ±1" || added != 2 || removed != 1 {
+		t.Errorf("row = %q, +%d-%d", got, added, removed)
+	}
+}
