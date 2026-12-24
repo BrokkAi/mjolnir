@@ -721,6 +721,52 @@ func TestAContainerBeingProvisionedIsNotAnOrphan(t *testing.T) {
 	})
 }
 
+// The scan derives a bare SSH worker's workspace from the prefix as configured
+// now. A session created under another prefix, or another spelling of this one,
+// still owns its worker; recovery must not offer to destroy it.
+func TestABareSSHWorkerItsSessionStillNamesIsNotAnOrphan(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	const sessionID = "0123456789abcdef0123456789abcdef"
+	state := core.NewStateState()
+	requireNoError(t, store.SaveState(&state))
+	alice, bob := "alice", "bob"
+	for name, test := range map[string]struct {
+		target   core.TargetLocator
+		user     *string
+		orphaned bool
+	}{
+		"an older spelling of the prefix":    {core.TargetLocatorSshBare{Host: "box.test", Workspace: "./work/" + sessionID}, &alice, false},
+		"a prefix since edited":              {core.TargetLocatorSshBare{Host: "box.test", Workspace: "/srv/" + sessionID}, &alice, false},
+		"the target it had elsewhere":        {core.TargetLocatorSshBare{Host: "other.test", Workspace: "./work/" + sessionID}, &alice, true},
+		"moved to another login of the host": {core.TargetLocatorSshBare{Host: "box.test", Workspace: "/srv/" + sessionID}, &bob, true},
+		"a failed provision or Move":         {nil, &alice, true},
+	} {
+		config := core.DefaultConfig()
+		config.Targets["scanned"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.test", User: &alice}, WorkspacePrefix: "./work"}
+		config.Targets["recorded"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.test", User: test.user}, WorkspacePrefix: "/srv"}
+		record := adoptedSessionRecord(sessionID, "recorded", "codex", core.HarnessKindCodex, "project", core.DefaultWorkspaceID, test.target)
+		record.State = core.SessionStateDisconnected
+		controller := Controller{Config: config, State: core.NewStateState()}
+		controller.State.Sessions.Insert(sessionID, record)
+		// Only alice's login holds the worker.
+		executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			if slices.Contains(command.Args, "alice@box.test") && strings.Contains(command.Args[len(command.Args)-1], "'find'") {
+				return core.CommandOutput{Stdout: []byte(".local/share/hel/workers/" + sessionID + "/ownership.json\n")}, nil
+			}
+			return core.CommandOutput{}, nil
+		}}
+
+		scan := controller.ScanOrphanWorkers(executor, true)
+
+		if orphaned := len(scan.Candidates) != 0; orphaned != test.orphaned || len(scan.Warnings) != 0 {
+			t.Errorf("%s: %+v", name, scan)
+		}
+	}
+}
+
 func recoveryCandidate(sessionID string, instanceID *string) core.RecoveryCandidate {
 	return core.RecoveryCandidate{
 		SessionID:        sessionID,

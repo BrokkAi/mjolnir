@@ -169,6 +169,13 @@ func finishOrphanScan(scan *core.RecoveryScan, allInstances bool) {
 // clear the locator and leave the session in `error`, and such a record
 // has no way of its own to reach the resource it left running.
 //
+// A bare SSH worker is the exception. Its root is named by the session id
+// alone, so one login has one worker per session, and a Move between bare
+// targets of one connection keeps it. The session's record on that connection
+// therefore stands for it whatever the workspace paths say: the scan derives
+// its path from the prefix as configured now, and the record keeps the one the
+// session was created with.
+//
 // While the controller is provisioning or tearing a session down it is
 // writing that locator, so a record in one of those states is taken as
 // representing its resource whatever the locator says at this instant.
@@ -176,6 +183,12 @@ func (c *Controller) stateRepresents(candidate *core.RecoveryCandidate) bool {
 	if record := c.State.Sessions.GetShared(candidate.SessionID); record != nil {
 		_, bare := record.Target.(core.TargetLocatorSshHostBare)
 		if locatorInFlight(record.State) || bare {
+			return true
+		}
+		recorded, recordedBare := record.Target.(core.TargetLocatorSshBare)
+		found, foundBare := candidate.Locator.(core.TargetLocatorSshBare)
+		if recordedBare && foundBare && recorded.Host == found.Host &&
+			bareTargetsShareEnvironment(c.Config.Targets, record.TargetTemplateID, candidate.TargetTemplateID) {
 			return true
 		}
 	}
