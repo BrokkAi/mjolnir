@@ -204,6 +204,9 @@ func applySessionView(state *ChatState, prepared preparedView) bool {
 		case wiretypes.ViewErrorKindUnverifiedEvents:
 			slog.Warn("chat session worker events failed verification", "detail", detail)
 			state.setConnectionNotice(detail)
+		case wiretypes.ViewErrorKindStoreFailed:
+			slog.Warn("chat session is not kept current; the daemon's store fails", "detail", detail)
+			state.setConnectionNotice(l10n.F("Mjolnir cannot use its database: %s", detail))
 		}
 	}
 	return true

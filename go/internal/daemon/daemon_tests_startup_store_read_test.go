@@ -10,6 +10,7 @@ import (
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -60,8 +61,8 @@ func startupStoreQueue(t *testing.T, state *RuntimeState, sessionID, commandID s
 	}
 }
 
-// A real session actor that has no connection reads the store before it
-// connects. While that read fails, no step is refused or uses up its attempts,
+// A real session actor reads the store before each sync and before it submits.
+// While those reads fail, no step is refused or uses up its attempts,
 // and the worker gets the step once the store can be read again.
 func TestAnUnreadableStoreDoesNotRefuseStartupSteps(t *testing.T) {
 	skipLocalBareOnWindows(t)
@@ -122,7 +123,8 @@ func TestAnUnreadableStoreDoesNotRefuseStartupSteps(t *testing.T) {
 				repair()
 			}
 			liveMust(t, handle.SyncNow(t.Context()))
-			repair = startupUnreadable(t, "worker_restart_intents")
+			repairSync, repairSubmit := startupUnreadable(t, "worker_restart_intents"), startupUnreadable(t, "subagent_sessions")
+			repair = func() { repairSync(); repairSubmit() }
 			if err := handle.SyncNow(t.Context()); err == nil || !strings.Contains(errorChainText(err), "worker_restart_intents") {
 				t.Fatalf("sync = %v, want the failed store read", err)
 			}
@@ -353,4 +355,59 @@ func TestAStoppingDaemonDoesNotFinishAnOptionalSetting(t *testing.T) {
 	if phase := startupStorePhase(t, commandID); phase != "delivering" {
 		t.Fatalf("phase = %q, want delivering", phase)
 	}
+}
+
+// A session whose actor cannot use the store never becomes ready, so a step
+// must not wait for it until the readiness deadline, which would use up an
+// attempt and then refuse the step.
+func TestAStoreOutageEndsTheWaitForAReadySession(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	logs := startupRetryLogs(t)
+	manager := newTestRemoteManager(t, "session-1")
+	state := testRuntimeStateWithManager(t, manager)
+	state.startupRetryBackoff = time.Millisecond
+	insertStartingSession(t, state, "")
+	outage := client.ManagedSessionView{Error: &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindStoreFailed, Message: "disk I/O error"}}
+
+	t.Run("configuration", func(t *testing.T) {
+		startupTestPublish(t, manager, "session-1", client.ManagedSessionView{})
+		handle, err := manager.control.Session(t.Context(), "session-1")
+		liveMust(t, err)
+		sessionClient := handle.Client()
+		ended := make(chan error, 1)
+		go func() {
+			_, _, err := configureStartup(t.Context(), &sessionClient, "setting", "model", "model-a", false, false)
+			ended <- err
+		}()
+		// The wait has begun when the outage starts, or starts during it.
+		startupTestPublish(t, manager, "session-1", outage)
+		select {
+		case err := <-ended:
+			if !store.IsLocalFailure(err) {
+				t.Fatalf("configuration = %v, want a failure of the daemon's own store", err)
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatal("the configuration still waits for the session")
+		}
+	})
+	t.Run("queue", func(t *testing.T) {
+		const commandID = "kept-prompt"
+		startupTestPublish(t, manager, "session-1", outage)
+		startupStoreQueue(t, state, "session-1", commandID, store.StartupStepApiPrompt{Text: "kept prompt"})
+		startupTestWaitUntil(t, 30*time.Second, "the step to be tried past its attempts", func() bool {
+			return startupLogLines(logs, "DEBUG", "command_id="+commandID+" ") > int(startupStepAttempts)
+		})
+		if phase := startupStorePhase(t, commandID); phase != "pending" {
+			t.Fatalf("phase = %q, want pending", phase)
+		}
+		startupTestPublish(t, manager, "session-1", readyStartupView())
+		submit := startupTestRecvSubmit(t, manager, 30*time.Second, commandID)
+		if submit.CommandID != commandID {
+			t.Fatalf("submitted %q, want %q", submit.CommandID, commandID)
+		}
+		startupTestAccept(submit.Reply, 7)
+		startupTestWaitUntil(t, 30*time.Second, "the prompt to finish", func() bool { return startupStorePhase(t, commandID) == "done" })
+	})
 }

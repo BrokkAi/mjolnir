@@ -12,6 +12,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 type startupRejected struct {
@@ -142,6 +143,18 @@ func (r *RuntimeState) queueStartupSessionMessage(ctx context.Context, sessionID
 	}{{commandID, step}}, nil, context.Background())
 }
 
+// storeOutage is the store failure that keeps a session's view from becoming
+// current, or nil. A wait for a session to become ready ends with it: the
+// session cannot become ready before the store works, and the startup queue
+// tries a local failure again without using up the step's attempts, which a
+// readiness deadline would.
+func storeOutage(view client.ManagedSessionView) error {
+	if view.Error == nil || view.Error.Kind != wiretypes.ViewErrorKindStoreFailed {
+		return nil
+	}
+	return &store.LocalFailure{Cause: errors.New(view.Error.Detail())}
+}
+
 // configureStartup applies one startup configuration step. delivering says an
 // earlier round already handed commandID to the worker, whose reply may have
 // been lost after it applied the setting.
@@ -152,6 +165,9 @@ func configureStartup(ctx context.Context, handle *client.SessionHandle, command
 		view := viewHandle.View()
 		if view.Connected && view.Snapshot != nil && view.Snapshot.Operational.Get().NativeSessionIsReady() {
 			break
+		}
+		if err := storeOutage(view); err != nil {
+			return 0, false, err
 		}
 		waitCtx, stopWait := context.WithDeadline(ctx, deadline)
 		_, err := viewHandle.Changed(waitCtx)

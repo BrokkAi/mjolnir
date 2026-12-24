@@ -75,6 +75,8 @@ func TestRelayHealthNamesEachWayTheLiveViewCanBeUnusable(t *testing.T) {
 		{wiretypes.ViewError{Kind: wiretypes.ViewErrorKindTargetMissing, Message: "container gone"}, RelayStateTargetMissing},
 		{wiretypes.ViewError{Kind: wiretypes.ViewErrorKindProjectionIntegrity, Message: "digest mismatch"}, RelayStateProjectionIntegrity},
 		{wiretypes.ViewError{Kind: wiretypes.ViewErrorKindUnverifiedEvents, Message: "worker events failed verification: relay event 5236 digest is invalid"}, RelayStateUnverifiedEvents},
+		// The daemon's own store failed; the worker is as connected as before.
+		{wiretypes.ViewError{Kind: wiretypes.ViewErrorKindStoreFailed, Message: "database disk image is malformed"}, RelayStateConnected},
 	} {
 		detail := attempt.err.Detail()
 		// Connected plus an error is what a relay that dropped mid-turn looks

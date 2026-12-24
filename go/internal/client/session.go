@@ -43,6 +43,12 @@ const (
 // present before the daemon has tried to reach the worker.
 func RelayConnectivityOf(connected, hasSnapshot bool, failure *wiretypes.ViewError) RelayConnectivity {
 	switch {
+	case failure != nil && failure.Kind == wiretypes.ViewErrorKindStoreFailed:
+		// The daemon's own store failed, so nothing new is known of the worker.
+		if connected {
+			return RelayConnected
+		}
+		return RelayConnecting
 	case failure != nil:
 		return RelayUnreachable
 	case !hasSnapshot:

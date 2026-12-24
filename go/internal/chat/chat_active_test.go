@@ -685,6 +685,33 @@ func TestATransientErrorBeforeTheFirstSnapshotKeepsTheLoadingRow(t *testing.T) {
 	}
 }
 
+// A failure of the daemon's own store says nothing about the worker, and its
+// notice goes when a sync works again, even one that brings nothing new.
+func TestAStoreFailureIsNotShownAsAnUnreachableWorker(t *testing.T) {
+	for _, connected := range []bool{true, false} {
+		chat := activeTestSnapshotChat()
+		chat.SetHeaderSummary("host", "profile", "session")
+		healthy := managedView(core.MaterializedSessionEmpty("session"))
+		applySessionView(chat, preparedView{view: healthy})
+		failed := healthy
+		failed.Connected = connected
+		failed.Error = &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindStoreFailed, Message: "disk I/O error"}
+		if !applySessionView(chat, preparedView{view: failed}) {
+			t.Fatal("the view keeps the feed open")
+		}
+		if notice, _ := chat.Notice(); notice != "Mjolnir cannot use its database: disk I/O error" {
+			t.Fatalf("connected=%v: notice = %q", connected, notice)
+		}
+		if title := transcriptTitle(chat, 0).String(); strings.Contains(title, "Unreachable") {
+			t.Fatalf("connected=%v: title = %q", connected, title)
+		}
+		applySessionView(chat, preparedView{view: healthy})
+		if notice, shown := chat.Notice(); shown {
+			t.Fatalf("connected=%v: the notice stayed after the store recovered: %q", connected, notice)
+		}
+	}
+}
+
 func TestAStoppedSessionManagerRetiresItsFeedAndSaysSo(t *testing.T) {
 	chat := activeTestSnapshotChat()
 	chat.setTranscriptLoading(true)

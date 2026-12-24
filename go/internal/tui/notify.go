@@ -376,6 +376,32 @@ func (d *DashboardState) ReportSessionReachable(sessionID string) {
 	d.ReplaceNoticeIf(text, l10n.F("Session %s is reachable again.", d.SessionNoticeTitle(sessionID)))
 }
 
+// ReportStoreFailure reports that the daemon cannot use its own store. That is
+// one failure however many sessions it affects, so only the first session to
+// report it shows the notice.
+func (d *DashboardState) ReportStoreFailure(sessionID string, detail string) {
+	if len(d.storeFailureSessions) == 0 {
+		d.storeFailureNotice = l10n.F("Mjolnir cannot use its database: %s", detail)
+		d.SetNotice(d.storeFailureNotice)
+	}
+	d.storeFailureSessions[sessionID] = struct{}{}
+}
+
+// ClearStoreFailure ends a session's part in a store failure. The last session
+// withdraws the notice, if it is still the one showing.
+func (d *DashboardState) ClearStoreFailure(sessionID string) {
+	if _, reported := d.storeFailureSessions[sessionID]; !reported {
+		return
+	}
+	delete(d.storeFailureSessions, sessionID)
+	if len(d.storeFailureSessions) > 0 {
+		return
+	}
+	if notice, ok := d.Notice(); ok && notice == d.storeFailureNotice {
+		d.ClearNotice()
+	}
+}
+
 // ReportOpenFailure reports that a session could not be opened, naming it,
 // so a failure from a restored pane says which of its sessions it was
 // about.

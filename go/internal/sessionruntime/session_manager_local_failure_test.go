@@ -161,6 +161,14 @@ func TestAFailedStoreReadIsNoAnswerToASubmission(t *testing.T) {
 				t.Errorf("the submission did not need %s, only %q", table, met)
 			}
 		}
+		// The catch-up after the acceptance also met a missing table, which
+		// leaves the connection open.
+		if connection == nil {
+			t.Fatal("a failed catch-up dropped the connection")
+		}
+		if err := connection.Detach(t.Context()); err != nil {
+			t.Fatal(err)
+		}
 	})
 
 	t.Run("reconnecting after a send", func(t *testing.T) {

@@ -419,6 +419,8 @@ func RelayStateOf(connected bool, viewError *wiretypes.ViewError) RelayState {
 			return RelayStateProjectionIntegrity
 		case wiretypes.ViewErrorKindUnverifiedEvents:
 			return RelayStateUnverifiedEvents
+		case wiretypes.ViewErrorKindStoreFailed:
+			// Not a state of the relay: the detail says what failed.
 		}
 	}
 	if connected {

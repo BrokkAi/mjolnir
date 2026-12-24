@@ -444,8 +444,11 @@ type sessionActor struct {
 	unreachable             bool
 	unreachableWarned       bool
 	integrityWarned         bool
-	harnessReadiness        HarnessStartupWatch
-	nextCPURead             time.Time
+	// storeFailures counts the ticks in a row that this daemon's own store
+	// ended. They say nothing about the worker, so failures does not count them.
+	storeFailures    uint32
+	harnessReadiness HarnessStartupWatch
+	nextCPURead      time.Time
 	// lastRecoveryProbe is the zero time when no probe ran.
 	lastRecoveryProbe       time.Time
 	recoverAfterParkRefusal bool
@@ -569,6 +572,14 @@ func (a *sessionActor) run() {
 // dropped, and with it its relay proxy and observers.
 func (a *sessionActor) dropConnection() {
 	dropStandalone(&a.connection)
+}
+
+// dropConnectionAfter drops the connection that err leaves in doubt. A failure
+// of the daemon's own store leaves it as good as it was.
+func dropConnectionAfter(err error, connection **StandaloneSession) {
+	if !store.IsLocalFailure(err) {
+		dropStandalone(connection)
+	}
 }
 
 // dropStandalone drops a connection a caller holds by reference.
@@ -805,7 +816,7 @@ func (a *sessionActor) beginPass() bool {
 	// state now calls for, but never past a reconnect backoff.
 	handled := a.handledCommand
 	a.handledCommand = false
-	if handled && (a.connection != nil || a.failures == 0) {
+	if handled && (a.connection != nil || a.failures == 0 && a.storeFailures == 0) {
 		a.schedule.noLaterThan(a.syncDelay())
 	}
 	a.lifecycle.SetRetirementRequested(a.retirement.BorrowAndUpdate())
@@ -1129,7 +1140,8 @@ func (a *sessionActor) handleActivity(activity ConnectionActivity) (stop bool) {
 			trigger := "refs_changed"
 			a.livePending = &trigger
 		}
-		if activity.Guardian || (a.connection != nil && !a.connection.FollowsClosely()) {
+		// While the store fails, its own backoff decides when to sync again.
+		if a.storeFailures == 0 && (activity.Guardian || (a.connection != nil && !a.connection.FollowsClosely())) {
 			a.schedule.noLaterThan(0)
 		}
 	case ConnectionActivityGuardianCompleted:
@@ -1429,6 +1441,7 @@ func (a *sessionActor) syncForTick(ctx context.Context) (tick tickSync) {
 
 func (a *sessionActor) tickSucceeded(tick tickSync) {
 	id := a.target.SessionID
+	a.storeAnswered()
 	if a.unreachable {
 		a.unreachable = false
 		if a.unreachableWarned {
@@ -1503,11 +1516,55 @@ func (a *sessionActor) recordHarnessFailure(cause string) {
 	}
 }
 
+// storeFailed handles a tick that this daemon's own store ended. The worker was
+// not found missing: its connection stays, nothing recovers it, and the view
+// says what failed.
+func (a *sessionActor) storeFailed(err error) {
+	id := a.target.SessionID
+	a.harnessReadiness.LostContact()
+	a.updates.PublishCPU(id, nil)
+	a.storeFailures = saturatingAddU32(a.storeFailures, 1)
+	slog.Debug("session sync could not use the daemon's store", "session_id", id, "consecutive_failures", a.storeFailures, "error", err)
+	if a.storeFailures == storeFailureThreshold {
+		slog.Warn("the daemon's store fails; retrying the session sync until it works", "session_id", id, "worker_connected", a.connection != nil, "error", err)
+	}
+	if a.storeFailures >= storeFailureThreshold {
+		if a.connection != nil {
+			// The sync that works again replaces this view, even when the
+			// worker has nothing new.
+			a.connection.unpublished = true
+		}
+		PublishView(id, client.ManagedSessionView{
+			Snapshot:             a.viewTx.Borrow().Snapshot,
+			Connected:            a.connection != nil,
+			ConnectionGeneration: a.connectionGeneration(),
+			Error:                &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindStoreFailed, Message: err.Error()},
+		}, a.viewTx, a.updates)
+	}
+	a.schedule.after(reconnectDelay(a.reconnectDelayBase(), a.storeFailures))
+}
+
+// storeAnswered ends an outage of the store: a tick got past it.
+func (a *sessionActor) storeAnswered() {
+	if a.storeFailures >= storeFailureThreshold {
+		slog.Info("the daemon's store works again", "session_id", a.target.SessionID)
+	}
+	a.storeFailures = 0
+}
+
 // tickFailed handles a failed tick: the connection is lost, and the actor
 // decides whether to wait, to recover the worker or to retire. It reports
 // whether the actor must stop.
 func (a *sessionActor) tickFailed(err error) (stop bool) {
 	id := a.target.SessionID
+	verification, unverified := RelayEventVerificationFailure(err)
+	// Events that failed verification are the worker's own answer, whatever the
+	// store said to the repair that followed.
+	if store.IsLocalFailure(err) && !unverified {
+		a.storeFailed(err)
+		return false
+	}
+	a.storeAnswered()
 	var superseded *store.ProjectionSupersededError
 	switch {
 	case errors.As(err, &superseded):
@@ -1531,7 +1588,6 @@ func (a *sessionActor) tickFailed(err error) (stop bool) {
 	// connection's own snapshot — durable projection, hello build, last
 	// synced Status — is still here for free. The next tick reconnects
 	// through connectStandaloneInner, which carries a fresh one.
-	verification, unverified := RelayEventVerificationFailure(err)
 	if unverified && a.connection != nil && verification.Snapshot == nil {
 		snapshot := a.connection.Snapshot()
 		verification.Snapshot = &snapshot
@@ -1923,7 +1979,8 @@ func (a *sessionActor) handleSubmit(command ActorCommandSubmit) {
 
 // answeredFailureLevel is the level at which the actor logs a failure that it
 // also returns to its caller. While the daemon's own store fails, every retry
-// fails the same way, so only the caller that owns the retries reports it.
+// fails the same way, so only the caller that owns the retries reports it. The
+// tick owns the retries of a sync that nobody waits for.
 func answeredFailureLevel(err error) slog.Level {
 	if store.IsLocalFailure(err) {
 		return slog.LevelDebug
@@ -1945,7 +2002,7 @@ func (a *sessionActor) handleSyncCommand(command ActorCommandSync) {
 		a.publishConnected(*snapshot)
 	}
 	if err != nil {
-		a.dropConnection()
+		dropConnectionAfter(err, &a.connection)
 		slog.Log(a.ctx, answeredFailureLevel(err), "explicit relay synchronization failed", "session_id", id, "operation", "sync", "error", err)
 	}
 	if !command.Reply.Send(err) {
@@ -2044,7 +2101,7 @@ func (a *sessionActor) relayOperation(operation string, failed string, receiverC
 	case err == nil:
 		a.publishConnected(a.connection.Snapshot())
 	case !IsFinalRejection(err):
-		a.dropConnection()
+		dropConnectionAfter(err, &a.connection)
 	}
 	if client.IsElicitationNotPending(err) {
 		// Expected: another client's answer reached the worker first.
@@ -2150,7 +2207,7 @@ func (a *sessionActor) handleLease(command ActorCommandLease) {
 		return
 	}
 	if _, err := syncActorConnectionWithRepair(a.ctx, a.updates.SessionGate, &a.target, &a.connection, &a.repairWaiting); err != nil {
-		a.dropConnection()
+		dropConnectionAfter(err, &a.connection)
 		slog.Warn("could not sync before leasing the session", "session_id", id, "error", err)
 		if !reply.Send(async.Result[*ManagedSessionLease]{Err: err}) {
 			slog.Debug("lease requester disconnected", "session_id", id)
@@ -2743,9 +2800,9 @@ func DeliverSubmit(ctx context.Context, target *sessiontypes.RelaySessionTarget,
 		return
 	}
 	if err != nil {
-		slog.Warn("projection could not catch up to an accepted command", "session_id", id, "operation", "submit",
+		slog.Log(ctx, answeredFailureLevel(err), "projection could not catch up to an accepted command", "session_id", id, "operation", "submit",
 			"command_id", submission.CommandID, "error", err.Error())
-		dropStandalone(connection)
+		dropConnectionAfter(err, connection)
 		return
 	}
 	PublishView(id, client.ManagedSessionView{
@@ -2834,6 +2891,7 @@ func submissionDropsConnection(err error) bool {
 	var fenced SubmissionFenced
 	var checkFailed SubmissionCheckFailed
 	return !IsFinalRejection(err) &&
+		!store.IsLocalFailure(err) &&
 		!errors.As(err, &deferred) &&
 		!errors.As(err, &fenced) &&
 		!errors.As(err, &checkFailed)

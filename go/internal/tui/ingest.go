@@ -1029,6 +1029,7 @@ func (d *DashboardState) SetState(state core.StateState) {
 	for _, entry := range changed {
 		if entry.record == nil || !entry.record.State.HasLiveWorker() {
 			d.ClearSessionUnreachable(entry.id)
+			d.ClearStoreFailure(entry.id)
 		}
 		d.releaseFinishedConversation(entry.id)
 		if entry.record != nil {

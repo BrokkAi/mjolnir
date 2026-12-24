@@ -46,6 +46,51 @@ func TestMissingTargetPollPreservesTheDaemonNotice(t *testing.T) {
 	requireNotice(t, dashboard, "The daemon found the target missing.")
 }
 
+// One store failure affects every session, so it gets one notice, which goes
+// when the last session recovers or ends.
+func TestAStoreFailureHasOneNoticeUntilEverySessionRecovers(t *testing.T) {
+	const notice = "Mjolnir cannot use its database: disk I/O error"
+	dashboard := populatedDashboard()
+	poll := func(sessionID string, connected bool, failure *wiretypes.ViewError) {
+		applyWorkerPollUpdate(dashboard, sessionruntime.SessionManagerUpdateFromView(sessionID, client.ManagedSessionView{Connected: connected, Error: failure}))
+	}
+	failed := &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindStoreFailed, Message: "disk I/O error"}
+	requireNone := func(when string) {
+		t.Helper()
+		if shown, ok := dashboard.Notice(); ok {
+			t.Fatalf("%s: notice = %q, want none", when, shown)
+		}
+	}
+
+	dashboard.ClearNotice()
+	poll("first", true, failed)
+	poll("second", false, failed)
+	requireNotice(t, dashboard, notice)
+	poll("first", true, nil)
+	requireNotice(t, dashboard, notice)
+	poll("second", true, nil)
+	requireNone("every session recovered")
+
+	// A dismissed notice does not come back during the same outage.
+	poll("first", true, failed)
+	dashboard.ClearNotice()
+	poll("first", true, failed)
+	poll("second", false, failed)
+	requireNone("dismissed")
+
+	// Recovery leaves another notice alone, and the next outage is reported.
+	dashboard.SetNotice("Settings saved.")
+	poll("first", true, nil)
+	poll("second", false, &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindTargetMissing, Message: "container gone"})
+	requireNotice(t, dashboard, "Settings saved.")
+	poll("first", true, failed)
+	requireNotice(t, dashboard, notice)
+
+	// A session that goes away cannot recover, so it must not hold the notice.
+	dashboard.ClearStoreFailure("first")
+	requireNone("the last affected session ended")
+}
+
 // Hard-won: f17e582733: A reconnect could leave the unavailable notice in place; the test checks the notice is replaced when the daemon returns.
 func TestAQuickReconnectReplacesTheDaemonUnavailableNotice(t *testing.T) {
 	dashboard := emptyDashboard()

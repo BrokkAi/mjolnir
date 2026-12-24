@@ -816,6 +816,9 @@ func (r *RuntimeState) waitForReadySession(ctx context.Context, sessionID string
 						return attempt{handle: *handle, gate: gate, ready: true}, nil
 					}
 				}
+				if err := storeOutage(view); err != nil {
+					return attempt{}, err
+				}
 			}
 			return attempt{checkDeadline: true}, nil
 		}()
