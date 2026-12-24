@@ -18978,9 +18978,19 @@
         "internal/tui/wizards_dashboard_new_session.go"
       ]
     },
+    "This session is not running and cannot be resumed, so it has no agent to restart. Remove it with `mj destroy --session %s`.": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
     "This session is parked, and Resume starts it where it is. Use `mj move` to change its profile, target, mounts or size, or change its workspace once it runs.": {
       "in": [
         "internal/daemon/daemon_resume.go"
+      ]
+    },
+    "This session is suspended, so it has no running agent to restart. Resume it with `mj resume --session %s`.": {
+      "in": [
+        "internal/core/state.go"
       ]
     },
     "This session keeps its current configuration.": {
@@ -19026,6 +19036,11 @@
     "This session was %s. Use Destroy to remove its record.": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "This session was lost, so it has no running agent to restart. Resume it with `mj resume --session %s`.": {
+      "in": [
+        "internal/core/state.go"
       ]
     },
     "This session's Muse runtime does not accept MCP servers, so Mjolnir's session-history and other MCP tools are unavailable in it. %s.": {
