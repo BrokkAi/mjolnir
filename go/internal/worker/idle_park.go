@@ -150,11 +150,8 @@ func decidePark(ctx context.Context, relay *RelayCell, envelope core.RelayReques
 		granted.Request = core.RelayRequestReserveIdle{CommandID: request.commandID, Unrequested: true}
 		response := guard.handleWithPreparation(granted, nil, preparation)
 		if ok, isOk := response.Body.(core.RelayResponseBodyOk); isOk {
-			if reservation, isReservation := ok.Payload.(core.RelayResponsePayloadIdleReservation); isReservation {
-				if reservation.Ordinal == nil {
-					return *refuse("the session is not idle")
-				}
-				guard.parkBarrier = request.commandID
+			if reservation, isReservation := ok.Payload.(core.RelayResponsePayloadIdleReservation); isReservation && reservation.Ordinal == nil {
+				return *refuse("the session is not idle")
 			}
 		}
 		return response
@@ -202,20 +199,6 @@ func (r *DurableRelay) parkBlocker(request *parkRequest, preparation core.Harnes
 		return reason
 	}
 	return r.parkIdleTimeBlocker(request.minIdleMs)
-}
-
-// endParkFor takes back a granted park for a tool request that is about to be
-// queued. The queue and the reservation both change on the relay writer, so a
-// request either refuses the park or ends it. A barrier of anything else, such
-// as a checkpoint, a Suspend or a Move, is left alone: only a park is given up
-// for work that starts after it.
-func (r *DurableRelay) endParkFor(action core.SubagentToolAction) error {
-	if r.parkBarrier == "" || action.SideEffectFree() {
-		return nil
-	}
-	_, _, err := r.cancelCheckpointBarrier(r.parkBarrier, core.OutcomeReasonRequestedCancellation,
-		"park cancelled because the agent's tool request was accepted")
-	return err
 }
 
 // parkQuestionBlocker is why the agent may not be asked what it waits for, or

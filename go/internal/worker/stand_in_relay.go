@@ -569,9 +569,6 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 	if checkpointOnly {
 		standInMust(relay.DispatchCheckpointOnly(), "dispatch the checkpoint-only relay")
 	}
-	if park := parkRequestOf(request.Request); park != nil && !park.question {
-		standInParkToolRequest(relay, root, "granted")
-	}
 	claimed, err := relay.ClaimPendingCommands(true)
 	standInMust(err, "claim relay commands")
 	for _, command := range claimed {
@@ -579,7 +576,6 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 		case core.RelayCommandBeginCheckpoint:
 			_, err := relay.RecordCheckpointReady(command.CommandID)
 			standInMust(err, "report the checkpoint barrier ready")
-			standInParkToolRequest(relay, root, "ready")
 		case core.RelayCommandPrompt:
 			if !answerPrompts {
 				continue
@@ -651,24 +647,6 @@ func standInParkAnswer(relay *DurableRelay, request *core.RelayRequestEnvelope, 
 			standInMust(err, "parse the process count")
 			return core.ObservedKnown(core.ProcessFacts{Running: uint32(running)})
 		})
-}
-
-// standInParkToolRequest has the agent's tool request arrive now when the file
-// park-tool-request names this step of a park.
-func standInParkToolRequest(relay *DurableRelay, root, step string) {
-	path := filepath.Join(root, "park-tool-request")
-	wanted, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) || string(wanted) != step {
-		return
-	}
-	standInMust(err, "read when the tool request arrives")
-	standInMust(os.Remove(path), "remove the tool request marker")
-	queue, err := subagentsOpenEndpoint(root, NewRelayCell(relay), nil, false, nil)
-	standInMust(err, "open the tool request queue")
-	_, _, _, _, err = queue.enqueueMarkedAtOriginWith(core.SubagentToolRequest{
-		RequestID: "decision", CreatedAtMs: core.EpochMillis(), Action: core.SubagentToolActionProposeDecision{},
-	}, nil, nil)
-	standInMust(err, "queue the tool request")
 }
 
 // capProtocol is `max_protocol.map(|limit| limit.min(RELAY_PROTOCOL_VERSION))

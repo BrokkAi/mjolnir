@@ -2982,9 +2982,6 @@ func (e *SubagentEndpoint) enqueueMarkedAtOriginInner(relay *DurableRelay, reque
 			} else {
 				request.OriginatingCommandID = nil
 			}
-			if err := relay.endParkFor(request.Action); err != nil {
-				return enqueueInnerOutcome{}, err
-			}
 		}
 		// A review request makes the worker's own review state hold a review
 		// open until the daemon completes or the request is withdrawn.

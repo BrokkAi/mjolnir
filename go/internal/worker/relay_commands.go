@@ -2977,13 +2977,6 @@ func (r *DurableRelay) RecordCheckpointReady(commandID string) (uint64, error) {
 // indefinitely. It returns the ordinal of the event that cancelled the
 // barrier, if one was recorded.
 func (r *DurableRelay) CancelCheckpointBarrierOnDisconnect(commandID string) (uint64, bool, error) {
-	return r.cancelCheckpointBarrier(commandID, core.OutcomeReasonControllerDisconnected,
-		"checkpoint barrier cancelled because its controller disconnected")
-}
-
-// cancelCheckpointBarrier ends a barrier that has not ended yet and lets the
-// commands behind it go on. The caller wakes the dispatcher for them.
-func (r *DurableRelay) cancelCheckpointBarrier(commandID string, reason core.OutcomeReason, message string) (uint64, bool, error) {
 	if r.isQuiesced() {
 		return 0, false, nil
 	}
@@ -2999,11 +2992,12 @@ func (r *DurableRelay) cancelCheckpointBarrier(commandID string, reason core.Out
 	default:
 		return 0, false, nil
 	}
+	reason := core.OutcomeReasonControllerDisconnected
 	ordinal, err := r.appendRelayEvent(&commandID, core.RelayObservationCommandInterrupted{
 		Reason:    &reason,
 		CommandID: commandID,
 		Command:   core.RelayCommandKindBeginCheckpoint,
-		Message:   message,
+		Message:   "checkpoint barrier cancelled because its controller disconnected",
 	})
 	if err != nil {
 		return 0, false, err

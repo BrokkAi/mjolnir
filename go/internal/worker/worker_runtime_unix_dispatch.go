@@ -2970,9 +2970,7 @@ func releaseCheckpointBarriers(relay *RelayCell, dispatchWake *dispatchWakeChann
 				if err != nil {
 					return fmt.Errorf("release disconnected checkpoint barrier %s: %w", commandID, err)
 				}
-				// A park that a tool request ended released what waited behind it
-				// then; this connection's end is what wakes the dispatcher.
-				released = released || ok || commandID == guard.parkBarrier
+				released = released || ok
 			}
 			return nil
 		})
