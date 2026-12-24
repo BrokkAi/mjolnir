@@ -83,6 +83,9 @@ type wakeTarget struct {
 	observing         *async.Notify
 	launch            async.Mutex[worker.LaunchRecord]
 	settings          async.Mutex[[]byte]
+	// launchAtReceiptCheck is the launch record as it was when the journal was
+	// first read for a Move's receipts, and nil if that never happened.
+	launchAtReceiptCheck async.Mutex[*worker.LaunchRecord]
 }
 
 func newWakeTarget(t *testing.T) *wakeTarget {
@@ -319,6 +322,15 @@ func (w *wakeTarget) Execute(command *core.CommandSpec) (core.CommandOutput, err
 	var stdout []byte
 	switch {
 	case command.Purpose == "inspect stopped worker":
+		if strings.Contains(strings.Join(command.Args, " "), "receipt-check") {
+			var launch worker.LaunchRecord
+			w.launch.With(func(record *worker.LaunchRecord) { launch = *record })
+			w.launchAtReceiptCheck.With(func(first **worker.LaunchRecord) {
+				if *first == nil {
+					*first = &launch
+				}
+			})
+		}
 		journal := w.failedBootJournal
 		if journal == nil {
 			panic("called `Option::unwrap()` on a `None` value")

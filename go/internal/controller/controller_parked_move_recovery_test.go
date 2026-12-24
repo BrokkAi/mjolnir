@@ -318,27 +318,6 @@ func TestRecoveredParkedMoveWithAnUnreadableJournalStaysPending(t *testing.T) {
 	})
 }
 
-// lateWorker is a target where the worker of a published launch starts as soon
-// as recovery has read a journal without the Move, takes the Move and exits.
-type lateWorker struct {
-	core.CommandExecutor
-	target *wakeTarget
-	took   *atomic.Bool
-}
-
-func (w lateWorker) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
-	output, err := w.CommandExecutor.Execute(command)
-	if command.Purpose == "inspect worker command receipts" {
-		w.target.launch.With(func(record *worker.LaunchRecord) {
-			if record.State == worker.LaunchPending {
-				record.State = worker.LaunchAccepted
-				w.took.Store(true)
-			}
-		})
-	}
-	return output, err
-}
-
 // A daemon can stop at any point between the wake's commit and the worker's
 // start. Before the launch is published, the root still holds the settings the
 // session parked with, and starting those would run the source under a record
@@ -351,11 +330,18 @@ func TestRecoveredParkedMoveThatNeverLaunchedRunsAgainWithItsOwnSettings(t *test
 		t.Run(stage.name, func(t *testing.T) {
 			eachParkedRole(t, func(t *testing.T, topLevel bool) {
 				move := interruptParkedMove(t, topLevel, stage.stage, failedBootMarkerAbsent)
-				took := new(atomic.Bool)
-				move.executor = lateWorker{CommandExecutor: move.executor, target: move.target, took: took}
+				var published worker.LaunchRecord
+				move.target.launch.With(func(record *worker.LaunchRecord) { published = *record })
 				outcome := move.recoverMove(t)
-				if took.Load() {
-					t.Fatal("a late worker took the Move after recovery decided that none had")
+				var read *worker.LaunchRecord
+				move.target.launchAtReceiptCheck.With(func(first **worker.LaunchRecord) { read = *first })
+				if read == nil {
+					t.Fatalf("recovery did not read the journal for the Move; purposes %v", move.target.recordedPurposes())
+				}
+				// A worker can still accept a pending launch and take the Move
+				// after the journal was read without it.
+				if stage.stage == launchPublished && (read.OperationID != published.OperationID || read.State != worker.LaunchRevoked) {
+					t.Fatalf("recovery read the journal while the launch was %+v, want %s revoked", *read, published.OperationID)
 				}
 				if outcome.Outcome != "completed" {
 					t.Fatalf("outcome = %+v, error %s, purposes %v", outcome, optionalString(outcome.Error), move.target.recordedPurposes())
