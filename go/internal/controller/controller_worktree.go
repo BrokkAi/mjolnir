@@ -194,8 +194,10 @@ func (c *Controller) ValidateProjectDirectory(targetID string, directory string,
 	return err
 }
 
-// Validate an existing host-bare checkout on its actual SSH host; it may
-// be a plain directory, just like the original local-bare checkout.
+// Validate a session's own checkout. Work in it can have left its branch with
+// no commit, which a project for a new session on an SSH host may not have. An
+// existing host-bare checkout is checked on its actual SSH host; it may be a
+// plain directory, just like the original local-bare checkout.
 func (c *Controller) validateExistingProjectDirectory(session *core.SessionRecord, targetID string, directory string, executor core.CommandExecutor) error {
 	if locator, ok := session.Target.(core.TargetLocatorSshHostBare); ok && targetID == session.TargetTemplateID {
 		backend, err := targets.BackendLocator(locator, session, &c.Config)
@@ -215,7 +217,29 @@ func (c *Controller) validateExistingProjectDirectory(session *core.SessionRecor
 		_, err = targets.ExecuteChecked(executor, command)
 		return err
 	}
+	if template, ok := c.Config.Targets[targetID].(core.TargetTemplateSshBare); ok {
+		return validateSSHProject(&template, directory, true, executor)
+	}
 	return c.ValidateProjectDirectory(targetID, directory, executor)
+}
+
+// validateSSHProject checks a repository on an SSH host. unbornAllowed accepts
+// one whose branch has no commit; a damaged HEAD is refused either way.
+func validateSSHProject(template *core.TargetTemplateSshBare, directory string, unbornAllowed bool, executor core.CommandExecutor) error {
+	ssh := core.SshTargetFromSshConnection(&template.SSH)
+	projectGit := workerstaging.NewProjectGit(executor, &ssh)
+	if err := projectGit.Validate(directory); err != nil {
+		var withoutHead core.ProjectWithoutGitHeadError
+		if !unbornAllowed || !errors.As(err, &withoutHead) {
+			return err
+		}
+		// The executor carries the Git commands to the host.
+		if _, positionErr := readCheckoutPosition(projectGit.Executor(), core.ManagedWorktreeTargetLocal{}, directory, true); positionErr != nil {
+			return errors.Join(err, positionErr)
+		}
+	}
+	_, err := core.ResolveLocalRepository(directory, projectGit.Executor())
+	return err
 }
 
 // Verify a bare project, and say whether it is a plain folder. Only a
@@ -238,15 +262,7 @@ func (c *Controller) classifyProjectDirectory(targetID string, directory string,
 		}
 		return resolved.PlainDirectory, nil
 	case core.TargetTemplateSshBare:
-		ssh := core.SshTargetFromSshConnection(&template.SSH)
-		projectGit := workerstaging.NewProjectGit(executor, &ssh)
-		if err := projectGit.Validate(directory); err != nil {
-			return false, err
-		}
-		if _, err := core.ResolveLocalRepository(directory, projectGit.Executor()); err != nil {
-			return false, err
-		}
-		return false, nil
+		return false, validateSSHProject(&template, directory, false, executor)
 	default:
 		return false, errors.New("project directory validation requires a bare target")
 	}
@@ -2138,7 +2154,7 @@ func readCheckoutPosition(executor core.CommandExecutor, target core.ManagedWork
 		}
 	}
 	branchArgs := []string{"symbolic-ref", "--quiet", "--short", "HEAD"}
-	if fullBranchRef {
+	if fullBranchRef || headCommit == "" {
 		branchArgs = []string{"symbolic-ref", "--quiet", "HEAD"}
 	}
 	branchOutput, err := run(branchArgs, "resolve checkout branch")
@@ -2153,6 +2169,15 @@ func readCheckoutPosition(executor core.CommandExecutor, target core.ManagedWork
 			return checkoutPosition{}, fmt.Errorf("checkout branch was not UTF-8: %w", err)
 		}
 		trimmed := strings.TrimSpace(text)
+		if headCommit == "" {
+			name, isBranch := strings.CutPrefix(trimmed, "refs/heads/")
+			if !isBranch {
+				return checkoutPosition{}, fmt.Errorf("the checkout at %s has a HEAD that names %s, which does not exist and is not a branch", directory, trimmed)
+			}
+			if !fullBranchRef {
+				trimmed = name
+			}
+		}
 		branch = &trimmed
 	// A detached head reports no branch rather than failing.
 	case 1, 128:
