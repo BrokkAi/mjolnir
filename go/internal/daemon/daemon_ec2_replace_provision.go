@@ -408,13 +408,11 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 				}
 			}
 			if !running {
-				rec.HostReady = false
-				rec.InstanceTerminated = terminated
-				e = rec.Save(d.recordsRoot)
 				lock.Drop()
-				if e != nil {
-					return row, false, e
-				}
+				// Persist RefusedCleaning in the replacement row before marking the
+				// standby record terminated so a restart between the two writes
+				// always enters cleanup and advances placement rather than treating
+				// a Launching+HostReady attempt as a cancelled non-standby.
 				next, changed, err := cas(func(next *core.Ec2HostReplacementRecord) {
 					cleaning := core.Ec2AttemptRefusedCleaning
 					next.CompletedNewOperation = nil
@@ -423,6 +421,18 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 				})
 				if err != nil || !changed {
 					return next, false, err
+				}
+				if updateLock, lockErr := controller.Ec2LockTargetContext(ctx, d.recordsRoot, row.TargetName); lockErr == nil {
+					if current, ok, loadErr := controller.LoadEc2Record(d.recordsRoot, op); loadErr == nil && ok {
+						current.HostReady = false
+						if terminated {
+							current.InstanceTerminated = true
+						}
+						if saveErr := current.Save(d.recordsRoot); saveErr != nil {
+							slog.Warn("could not update retired EC2 standby record before cleanup", "operation", op, "error", saveErr)
+						}
+					}
+					updateLock.Drop()
 				}
 				row = next
 				continue

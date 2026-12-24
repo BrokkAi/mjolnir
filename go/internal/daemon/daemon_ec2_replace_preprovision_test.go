@@ -870,3 +870,114 @@ func TestEc2PreprovisionConfigChangeSettlesConfirmedLoss(t *testing.T) {
 		t.Fatalf("new operation blocked from claiming target after cancel: claimed=%v err=%v", claimed, err)
 	}
 }
+
+func TestEc2PreprovisionLaunchingReadyStandbyReclaimAdvancesPlacement(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	f := newImdsRound2Fixture(t)
+	oldOp := f.newOp
+	old, found, err := controller.LoadEc2Record(f.root, oldOp)
+	if err != nil || !found {
+		t.Fatal(err)
+	}
+	oldID := "i-old"
+	old.InstanceID = &oldID
+	old.Region = "us-east-1"
+	old.InstanceTerminated = true
+	old.ReplacementTombstone = true
+	old.LaunchSpec.Zones = []string{"us-east-1a", "us-east-1b"}
+	old.LaunchSpec.InstanceTypes = []string{"c7i.large"}
+	if err := old.Save(f.root); err != nil {
+		t.Fatal(err)
+	}
+	standbyOp := "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+	job := "rep-launch-ready:0"
+	attempt, err := controller.Ec2PrepareInertAttemptLocked(f.root, standbyOp, "spot", "us-east-1", old.Account, nil, job, old.LaunchSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	standbyID := "i-new-1"
+	platform := "linux/amd64"
+	attempt.InstanceID = &standbyID
+	attempt.State = controller.Ec2RecordStateActive
+	attempt.LaunchAcknowledged = true
+	attempt.Platform = &platform
+	attempt.HostReady = true
+	if err := attempt.Save(f.root); err != nil {
+		t.Fatal(err)
+	}
+	stamp := time.Now().UTC().Format(time.RFC3339Nano)
+	launching := core.Ec2AttemptLaunching
+	row := core.Ec2HostReplacementRecord{
+		TargetName:                "spot",
+		ReplacementID:             "rep-launch-ready",
+		OldOperation:              oldOp,
+		OldInstanceID:             oldID,
+		Region:                    "us-east-1",
+		Account:                   old.Account,
+		Phase:                     core.Ec2ReplacementPhaseProvisioning,
+		StartedAt:                 stamp,
+		UpdatedAt:                 stamp,
+		CurrentAttemptIndex:       0,
+		CurrentAttemptOperation:   &standbyOp,
+		CurrentAttemptDisposition: &launching,
+		Placements: []core.Ec2PlacementAttempt{
+			{Zone: "us-east-1a", InstanceType: "c7i.large"},
+			{Zone: "us-east-1b", InstanceType: "c7i.large"},
+		},
+	}
+	if _, ok, err := store.ClaimEc2HostReplacement(row); err != nil || !ok {
+		t.Fatalf("claim: %v %v", ok, err)
+	}
+	fake := &ec2FiveEIPExecutor{oldOp: oldOp, running: false, reclaimed: true, allocated: 4}
+	ec2ReplacementAWSFixture(t, fake)
+	r := testRuntimeStateFollowingStore(t)
+	var cleaned, launched atomic.Int32
+	pd := ec2ProvisionDeps{
+		recordsRoot: f.root,
+		configPath:  core.ConfigPath(),
+		cloudFactory: func(ctx context.Context, row core.Ec2HostReplacementRecord) *controller.Ec2Cloud {
+			return controller.NewEc2Cloud(&row.Region, row.AwsProfile, fake)
+		},
+		executorFactory: func(context.Context) core.CommandExecutor { return fake },
+		cleanupLocked: func(_ context.Context, root, _ string, _ *controller.Ec2Cloud, rec *controller.Ec2Record, retain bool) error {
+			// By the time cleanup runs, SQLite must already record RefusedCleaning
+			// so any crash before or during cleanup retries cleanup instead of cancelling.
+			saved, err := store.LoadEc2HostReplacement("spot")
+			if err != nil || saved == nil || saved.CurrentAttemptDisposition == nil || *saved.CurrentAttemptDisposition != core.Ec2AttemptRefusedCleaning {
+				return fmt.Errorf("expected RefusedCleaning persisted before cleanup, got %+v err=%v", saved, err)
+			}
+			if rec.HostReady || !rec.InstanceTerminated {
+				return fmt.Errorf("expected standby record retired before cleanup: %+v", rec)
+			}
+			cleaned.Add(1)
+			rec.State = controller.Ec2RecordStateCleanedUp
+			rec.ReplacementTombstone = retain
+			return rec.Save(root)
+		},
+		provisionLocked: func(_ context.Context, root string, _ *controller.Ec2Cloud, _ core.CommandExecutor, opts controller.Ec2ProvisionPlacementOptions) (controller.Ec2Record, error) {
+			if opts.Zone != "us-east-1b" {
+				return controller.Ec2Record{}, fmt.Errorf("expected second placement us-east-1b, got %s", opts.Zone)
+			}
+			rec, ok, err := controller.LoadEc2Record(root, opts.OperationID)
+			if err != nil || !ok {
+				return controller.Ec2Record{}, fmt.Errorf("missing attempt: %v", err)
+			}
+			id := fmt.Sprintf("i-fresh-%d", launched.Add(1))
+			rec.InstanceID = &id
+			rec.State = controller.Ec2RecordStateActive
+			rec.LaunchAcknowledged = true
+			rec.Platform = &platform
+			rec.HostReady = true
+			return *rec, rec.Save(root)
+		},
+	}
+	next, cont, err := runEc2ReplacementProvisionPhase(t.Context(), r, row, pd)
+	if err != nil || !cont || next.Phase != core.Ec2ReplacementPhaseSwappingTarget {
+		t.Fatalf("expected SwappingTarget after reclaimed Launching+HostReady standby, got phase=%s cont=%v err=%v", next.Phase, cont, err)
+	}
+	if cleaned.Load() != 1 || launched.Load() != 1 || next.CurrentAttemptIndex != 1 {
+		t.Fatalf("unexpected cleanup/launch counts: cleaned=%d launched=%d index=%d", cleaned.Load(), launched.Load(), next.CurrentAttemptIndex)
+	}
+}
