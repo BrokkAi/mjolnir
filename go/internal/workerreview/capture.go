@@ -1446,7 +1446,7 @@ func captureRun(git checkpoint.GitCommandRunner, repository string, arguments []
 	return git.Run(repository, &checkpoint.GitCommand{Arguments: append([]string(nil), arguments...)})
 }
 
-// parseNumstat reads `git diff --numstat -z -M` output: `added\tdeleted\tpath\0`
+// parseNumstat reads `git diff-tree --numstat -z -M` output: `added\tdeleted\tpath\0`
 // per file, or `added\tdeleted\t\0old path\0new path\0` for a rename or copy,
 // with `-` for both counts on a binary file.
 func parseNumstat(output []byte) []core.FileLineChange {

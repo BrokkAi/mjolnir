@@ -1428,8 +1428,8 @@ func EmptyTreeID(runner GitCommandRunner, repository string) (string, error) {
 // DiffBetweenTrees is the unified diff between two captured trees. A nil
 // `base` diffs against the empty tree, which renders the whole capture as
 // additions -- what a review wants the first time it runs in a repository.
-// Submodule changes are shown whatever `diff.ignoreSubmodules` says, so a
-// review cannot miss one.
+// It ignores the user's display settings, some of which hide a change from a
+// review (patchFormat).
 func DiffBetweenTrees(runner GitCommandRunner, repository string, base *string, current string) (string, error) {
 	var from string
 	if base != nil {
@@ -1442,7 +1442,7 @@ func DiffBetweenTrees(runner GitCommandRunner, repository string, base *string, 
 		from = empty
 	}
 	patch, err := gitBytes(runner, repository,
-		[]string{"diff", "--binary", "--no-ext-diff", "--ignore-submodules=none", from, current}, nil,
+		slices.Concat([]string{"diff-tree"}, patchFormat, []string{"-M", from, current}), nil,
 		"diff the captured review trees")
 	if err != nil {
 		return "", err
@@ -1450,14 +1450,14 @@ func DiffBetweenTrees(runner GitCommandRunner, repository string, base *string, 
 	return gitFromUTF8Lossy(patch), nil
 }
 
-// NumstatBetweenTrees is `git diff --numstat -z` between two trees, with
+// NumstatBetweenTrees is `git diff-tree --numstat -z` between two trees, with
 // rename detection: one record per changed file, as Git emits it. A rename's
 // record carries an empty path followed by the old and new paths; a binary
 // file's counts are `-`. DiffBetweenTrees supplies the same comparison as a
 // patch.
 func NumstatBetweenTrees(runner GitCommandRunner, repository string, base string, current string) ([]byte, error) {
 	return gitBytes(runner, repository,
-		[]string{"diff", "--numstat", "-z", "-M", "--no-ext-diff", "--ignore-submodules=none", base, current},
+		[]string{"diff-tree", "--numstat", "-z", "-M", "--no-ext-diff", "--ignore-submodules=none", base, current},
 		nil, "count the captured review trees' changed lines per file")
 }
 
@@ -1783,12 +1783,13 @@ func patchCommand(arguments []string, unmergedPaths []string) GitCommand {
 	return command
 }
 
-// patchFormat is how both patches of a checkpoint are written, for
-// diff-index and diff-tree. `git diff` would follow the user's display
-// settings: diff.noprefix or color.ui=always make a patch `git apply`
-// refuses, and a textconv driver or diff.submodule=log one that restores
-// something else (#2315). The commands used here ignore those settings; the
-// flags cover submodule.<name>.ignore, which they do follow.
+// patchFormat is how both patches of a checkpoint and the patch of a review
+// are written, for diff-index and diff-tree. `git diff` would follow the
+// user's display settings: diff.noprefix or color.ui=always make a patch `git
+// apply` refuses, and a textconv driver or diff.submodule=log one that
+// restores something else (#2315) or hides a change from reviewers (#2342).
+// The commands used here ignore those settings; the flags cover
+// submodule.<name>.ignore, which they do follow.
 var patchFormat = []string{"-p", "--binary", "--no-ext-diff", "--ignore-submodules=none"}
 
 // collectStagedPatch is the patch from HEAD to the index. As in `git diff`,
