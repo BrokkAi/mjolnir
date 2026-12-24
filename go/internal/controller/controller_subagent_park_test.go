@@ -51,10 +51,9 @@ const (
 )
 
 const (
-	parkParentID              = "parent-1"
-	parkContainerTemplateID   = "docker"
-	parkContainerFileSystem   = "park-container"
-	parkContainerRelayProgram = "stand-in-relay.json"
+	parkParentID            = "parent-1"
+	parkContainerTemplateID = "docker"
+	parkContainerFileSystem = "park-container"
 )
 
 // parkPlacements are the placements this host runs.
@@ -66,14 +65,17 @@ func parkPlacements() []parkPlacement {
 }
 
 // subagentParkInChild runs the calling test alone, with a store of its own
-// (Rust: `isolated`), once on each placement this host runs, and reports
-// whether this process is one of those runs.
-func subagentParkInChild(t *testing.T) bool {
+// (Rust: `isolated`), once per requested placement (defaulting to all this host
+// runs), and reports whether this process is one of those runs.
+func subagentParkInChild(t *testing.T, placements ...parkPlacement) bool {
 	t.Helper()
 	if _, ok := os.LookupEnv(subagentParkMarker); ok {
 		return true
 	}
-	for _, placement := range parkPlacements() {
+	if len(placements) == 0 {
+		placements = parkPlacements()
+	}
+	for _, placement := range placements {
 		directory := t.TempDir()
 		worker := filepath.Join(directory, "worker-source")
 		requireNoError(t, os.WriteFile(worker, []byte(core.WorkerBuildStamp()), 0o644))
@@ -445,20 +447,16 @@ func parkCopy(source string, destination string) error {
 // placement, after sessionruntime.StandInProgram's prelude. The controller
 // starts one program in the container itself, the worker proxy of its relay
 // connection: this runs the stand-in relay instead, this test binary run
-// again, as the local bare placement's `hel` does. It reads the relay's
-// environment from parkContainerRelayProgram at every start, so a test can
-// change it between connections, and passes on the relay's protocol lines
-// only, as `grep '^{'` does for `hel`.
+// again, as the local bare placement's `hel` does. It passes on the relay's
+// protocol lines only, as `grep '^{'` does for `hel`.
 const parkContainerRelaySource = `import json, subprocess
 args = sys.argv[1:]
 if len(args) < 6 or args[:2] != ["exec", "-i"] or not args[3].endswith("/hel") or args[4:6] != ["worker", "proxy"]:
     sys.stderr.write("the stand-in container runs only the worker proxy, not %%r\n" %% (args,))
     sys.exit(125)
-with open(%q, "rb") as spec:
-    relay = json.load(spec)
 env = dict(os.environ)
-env.update(relay["env"])
-child = subprocess.Popen([relay["program"], "-test.run", "^" + relay["test"] + "$", "-test.v"], env=env, stdout=subprocess.PIPE)
+env.update(json.loads(%q))
+child = subprocess.Popen([%q, "-test.run", "^" + %q + "$", "-test.v"], env=env, stdout=subprocess.PIPE)
 for line in child.stdout:
     if line.startswith(b"{"):
         sys.stdout.buffer.write(line)
@@ -466,44 +464,18 @@ for line in child.stdout:
 sys.exit(child.wait())
 `
 
-// parkContainerRelay is what the stand-in `docker` starts.
-type parkContainerRelay struct {
-	Program string            `json:"program"`
-	Test    string            `json:"test"`
-	Env     map[string]string `json:"env"`
-}
-
 // installParkContainerRelay puts the stand-in `docker` first on this
 // process's PATH, serving the relay with env.
 func installParkContainerRelay(t *testing.T, env map[string]string) {
 	t.Helper()
 	container := newParkContainer(t)
 	requireNoError(t, os.MkdirAll(container.root, 0o777))
-	writeParkContainerRelay(t, env)
-	bin := t.TempDir()
-	sessionruntime.StandInProgram(bin, "docker",
-		fmt.Sprintf(parkContainerRelaySource, filepath.Join(container.root, parkContainerRelayProgram)))
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-}
-
-// writeParkContainerRelay sets the environment the stand-in `docker` serves
-// the relay with from its next start.
-func writeParkContainerRelay(t *testing.T, env map[string]string) {
-	t.Helper()
 	program, err := os.Executable()
 	requireNoError(t, err)
-	encoded, err := json.Marshal(parkContainerRelay{Program: program, Test: LatchRelayChildTest, Env: env})
+	encoded, err := json.Marshal(env)
 	requireNoError(t, err)
-	requireNoError(t, os.WriteFile(filepath.Join(newParkContainer(t).root, parkContainerRelayProgram), encoded, 0o666))
-}
-
-// readParkContainerRelay is the environment the stand-in `docker` serves the
-// relay with.
-func readParkContainerRelay(t *testing.T) map[string]string {
-	t.Helper()
-	encoded, err := os.ReadFile(filepath.Join(newParkContainer(t).root, parkContainerRelayProgram))
-	requireNoError(t, err)
-	var relay parkContainerRelay
-	requireNoError(t, json.Unmarshal(encoded, &relay))
-	return relay.Env
+	bin := t.TempDir()
+	sessionruntime.StandInProgram(bin, "docker",
+		fmt.Sprintf(parkContainerRelaySource, encoded, program, LatchRelayChildTest))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
