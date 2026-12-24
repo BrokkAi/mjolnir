@@ -214,7 +214,10 @@ pattern = "/etc/**"
     root: *data
     additionalWritableRoots: [/kept]
     example: {id: sandbox-policy, config: {additionalWritableRoots: [/kept]}}
+- id: rows
+  config: [{id: sandbox-policy, config: {additionalWritableRoots: [/kept]}}]
 - id: tools
+  group: true
   config:
     - id: sandbox-policy
       config: {additionalWritableRoots: [/group, ./out]}
@@ -232,7 +235,10 @@ pattern = "/etc/**"
     root: /data
     additionalWritableRoots: [/kept]
     example: {id: sandbox-policy, config: {additionalWritableRoots: [/kept]}}
+- id: rows
+  config: [{id: sandbox-policy, config: {additionalWritableRoots: [/kept]}}]
 - id: tools
+  group: true
   config:
     - id: sandbox-policy
       config: {additionalWritableRoots: [./out]}

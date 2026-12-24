@@ -474,7 +474,8 @@ func omitDshWritableRoots(data []byte) ([]byte, []string, error) {
 	}
 	var omitted []string
 	// The file is a list of plugin entries. An entry can insert more of them,
-	// and a group's settings are a list of its own; other settings are data.
+	// and the settings of one marked as a group are such a list too. The
+	// settings of any other entry are data.
 	var visit func(entries *yaml.Node)
 	visit = func(entries *yaml.Node) {
 		if entries == nil || entries.Kind != yaml.SequenceNode {
@@ -493,7 +494,9 @@ func omitDshWritableRoots(data []byte) ([]byte, []string, error) {
 				})
 			}
 			visit(member(entry, "insert"))
-			visit(config)
+			if group := member(entry, "group"); group != nil && group.Value == "true" {
+				visit(config)
+			}
 		}
 	}
 	for _, entries := range document.Content {
