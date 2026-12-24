@@ -191,7 +191,7 @@ func bootstrapPollKeepsTails(t *testing.T) {
 	// The daemon ends a long poll by itself after 30 seconds, and a tail that
 	// waited for that would look like one that never waited. So the first
 	// poll is held here, pending until its client cancels it.
-	pending, cancelled := make(chan struct{}), make(chan struct{})
+	pending, cancelled := make(chan client.RuntimeChangesRequest, 1), make(chan struct{})
 	scopeRequested, published := make(chan struct{}), make(chan struct{})
 	var polls atomic.Int32
 	gate := http.NewServeMux()
@@ -205,7 +205,11 @@ func bootstrapPollKeepsTails(t *testing.T) {
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		switch polls.Add(1) {
 		case 1:
-			close(pending)
+			var request client.RuntimeChangesRequest
+			if err := json.Unmarshal(body, &request); err != nil {
+				t.Errorf("decode the poll: %v", err)
+			}
+			pending <- request
 			<-r.Context().Done()
 			close(cancelled)
 			return
@@ -234,7 +238,10 @@ func bootstrapPollKeepsTails(t *testing.T) {
 		poll <- polled{projection: projection, err: err}
 	}()
 	select {
-	case <-pending:
+	case request := <-pending:
+		if !request.Wait {
+			t.Fatal("a poll with nothing new must ask the daemon to wait")
+		}
 	case result := <-poll:
 		t.Fatalf("the first poll ended before it reached the daemon: %v", result.err)
 	}
