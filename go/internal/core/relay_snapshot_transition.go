@@ -136,13 +136,12 @@ func (s *RelaySnapshot) ApplyStatefulObservation(stateful StatefulObservation, o
 	case RelayObservationRetryAssessmentResolved:
 		s.ApplyRetryAssessmentResolved(observation.CommandID, observation.AssessmentOrdinal, observation.Retryable, ordinal, recordedAtMs)
 	case RelayObservationCommandRejected:
+		s.finishFailedPromptMessage(observation.CommandID)
 		if err := s.ApplyCommandRejected(observation.CommandID, observation.Command, observation.Message, ordinal); err != nil {
 			return err
 		}
 	case RelayObservationCommandInterrupted:
-		if observation.Command == RelayCommandKindPrompt && !s.QuietParkQuestion() {
-			s.queueMessage()
-		}
+		s.finishFailedPromptMessage(observation.CommandID)
 		if err := s.ApplyCommandInterrupted(observation.CommandID, observation.Command, observation.Message,
 			observation.Reason, observation.ContinuationID, ordinal, recordedAtMs); err != nil {
 			return err
@@ -156,7 +155,11 @@ func (s *RelaySnapshot) ApplyStatefulObservation(stateful StatefulObservation, o
 	case RelayObservationHarnessTurnStarted:
 		s.ApplyHarnessTurnStarted(observation.StartedAtMs, ordinal)
 	case RelayObservationHarnessTurnSettled:
-		s.queueMessage()
+		if turn := observation.Autonomous; turn != nil {
+			s.endTurnMessage(turn.StopReason)
+		} else {
+			s.queueMessage()
+		}
 		s.ApplyHarnessTurnSettled(observation.PromptInFlight, observation.Autonomous, ordinal, recordedAtMs)
 	case RelayObservationSessionRestarted:
 		s.finishMessage()
