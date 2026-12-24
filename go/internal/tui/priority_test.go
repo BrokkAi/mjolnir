@@ -1110,6 +1110,7 @@ func TestPriorityNotificationsDrawsAnInlinePermissionWithoutAnInnerFrame(t *test
 
 func TestDecisionCardAbsorbsReflowedButtonClicks(t *testing.T) {
 	dashboard := dashboardWithSession(runningSession())
+	advance := stopClickClock(dashboard)
 	request := question("session-1")
 	preview := strings.Repeat("preview content ", 18)
 	request.Fields[0].Required = true
@@ -1172,7 +1173,7 @@ func TestDecisionCardAbsorbsReflowedButtonClicks(t *testing.T) {
 		t.Fatal("nearby clicks left the pending card")
 	}
 	noAnswer(t, answers)
-	time.Sleep(chat.DoubleClickInterval + 25*time.Millisecond)
+	advance(chat.DoubleClickInterval + time.Millisecond)
 	route(leftButtonDown, target)
 	route(leftButtonUp, target)
 	if dashboard.ViewingPriority() {
@@ -1242,6 +1243,7 @@ func TestDecisionCardAbsorbsReflowedButtonClicks(t *testing.T) {
 
 func TestNextPageChangeArmsBurstGuardForPriorityControls(t *testing.T) {
 	dashboard := dashboardWithSession(runningSession())
+	advance := stopClickClock(dashboard)
 	request := question("session-1")
 	options := make([]core.ElicitationOption, 3)
 	for i := range options {
@@ -1315,7 +1317,7 @@ func TestNextPageChangeArmsBurstGuardForPriorityControls(t *testing.T) {
 		t.Fatal("quick second click activated the reflowed Go to Session control")
 	}
 	noAnswer(t, answers)
-	time.Sleep(chat.DoubleClickInterval + 25*time.Millisecond)
+	advance(chat.DoubleClickInterval + time.Millisecond)
 	route(leftButtonDown, target)
 	route(leftButtonUp, target)
 	if dashboard.ViewingPriority() {
@@ -1378,7 +1380,7 @@ func TestPriorityBurstReleaseFlowsToCapturedFormControl(t *testing.T) {
 	// must flow to the captured control even though the old click is still
 	// within the burst window, so the control is not left capturing the pointer.
 	outside := uv.Pos(form.Min.X-1, clickAt.Y)
-	if !active.AbsorbsLiveFormBurstClick(outside.X, outside.Y, time.Now()) {
+	if !active.AbsorbsLiveFormBurstClick(outside.X, outside.Y, dashboard.now()) {
 		t.Fatal("fixture release cell is not near the armed burst")
 	}
 	routePriorityBurstMouse(dashboard, chats, &selection, leftButtonUp, outside)
@@ -1393,6 +1395,7 @@ func TestPriorityBurstReleaseFlowsToCapturedFormControl(t *testing.T) {
 
 func TestPriorityBurstPressDecisionPersistsThroughDragAndExpiry(t *testing.T) {
 	dashboard, chats, _, answers, terminal := priorityEdgeOptionForm(t)
+	advance := stopClickClock(dashboard)
 	lines := terminal.drawCombined(dashboard, chats)
 	form := *dashboard.notifications.formArea
 	alpha := point(lines, "Alpha")
@@ -1407,7 +1410,7 @@ func TestPriorityBurstPressDecisionPersistsThroughDragAndExpiry(t *testing.T) {
 		t.Fatal("nearby press was not absorbed")
 	}
 	terminal.drawCombined(dashboard, chats)
-	time.Sleep(chat.DoubleClickInterval + 25*time.Millisecond)
+	advance(chat.DoubleClickInterval + time.Millisecond)
 	if !dashboard.AbsorbsLiveFormBurstClick(chats, mouseAt(tea.MouseMotionMsg{Button: tea.MouseLeft}, cancel)) {
 		t.Fatal("absorbed press did not keep its drag")
 	}
@@ -2542,8 +2545,9 @@ func sidebarPriorityRows(t *testing.T, dashboard *DashboardState, width int) (fi
 
 // The band counts cards and previews the first decision.
 func TestThePrioritySidebarRowSaysWhatIsNewest(t *testing.T) {
-	now := time.Now().UnixMilli()
 	dashboard := priorityDashboard()
+	stopClickClock(dashboard)
+	now := dashboard.now().UnixMilli()
 	cards := []core.DecisionCard{decisionAt("dec_a", "d1", now-4*60*1000), decisionAt("dec_b", "d1", now-9*60*1000)}
 	setDecisionCardsForTest(dashboard, cards)
 	// Everything so far has been seen: the Activity tab was open.
