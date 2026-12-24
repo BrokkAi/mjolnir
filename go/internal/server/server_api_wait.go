@@ -592,10 +592,7 @@ func buildObservation(
 // turn type. Usage travels in the new top-level wait field and the dedicated
 // usage endpoint. The reason of an interruption is worded for the client.
 func apiTurnOutcome(turn core.MaterializedTurnOutcome, localizer l10n.Localizer) core.MaterializedTurnOutcome {
-	if interrupted, ok := turn.Outcome.(core.TurnOutcomeKindInterrupted); ok && turn.Diagnostic == nil && turn.Words != nil {
-		interrupted.Message = turn.Words.In(localizer)
-		turn.Outcome = interrupted
-	}
+	turn = turn.In(localizer)
 	turn.AnsweredThrough = nil
 	turn.Usage = nil
 	turn.Diagnostic = nil

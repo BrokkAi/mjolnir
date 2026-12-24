@@ -9418,6 +9418,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Goal": {
+      "in": [
+        "internal/worker/acp_goal.go"
+      ]
+    },
     "Goal: %s": {
       "in": [
         "internal/worker/relay_commands.go"
@@ -10279,6 +10284,11 @@
     "Keep importing, or cancel the operation?": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Keep paused": {
+      "in": [
+        "internal/worker/acp_goal.go"
       ]
     },
     "Keep queued": {
@@ -14871,6 +14881,11 @@
         "internal/cli/history_commands.go"
       ]
     },
+    "Resume goal": {
+      "in": [
+        "internal/worker/acp_goal.go"
+      ]
+    },
     "Resume needs a profile and a target template.": {
       "in": [
         "internal/tui/wizards_dashboard_begin.go"
@@ -14881,9 +14896,19 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Resume the existing goal with its remaining budget, or keep it paused.": {
+      "in": [
+        "internal/worker/acp_goal.go"
+      ]
+    },
     "Resume the session with `mj resume` using its current profile and target, then retry suspension, or run `mj destroy --session <id>` to discard the session.": {
       "in": [
         "internal/sessiontypes/lib.go"
+      ]
+    },
+    "Resume this goal?": {
+      "in": [
+        "internal/worker/acp_goal.go"
       ]
     },
     "Resume with previous settings is unavailable until queue admission finishes.": {
