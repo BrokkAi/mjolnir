@@ -367,10 +367,10 @@ func gitPaths(runner GitCommandRunner, repository string, names []string) ([][2]
 }
 
 // refuseIndexEntriesBelow fails when the index holds an entry below an
-// unmerged path. A patch leaves out an excluded path together with
-// everything below it, so such an entry would silently fall out of the
-// staged patch. Git's merge backend never leaves one: it moves the file
-// aside instead, as `path~HEAD`.
+// unmerged path. The staged patch would restore the entry's file, and a
+// directory with it, where the operation restores the conflicted file. Git's
+// merge backend never leaves one: it moves the file aside instead, as
+// `path~HEAD`.
 func refuseIndexEntriesBelow(runner GitCommandRunner, repository string, unmerged []string) error {
 	unmergedPaths := make(map[string]struct{}, len(unmerged))
 	for _, path := range unmerged {

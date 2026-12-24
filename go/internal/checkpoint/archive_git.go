@@ -1745,24 +1745,15 @@ func selectGitHistory(runner GitCommandRunner, repository string, mode GitHistor
 	}
 }
 
-// patchCommand leaves the unmerged paths out of a patch. Git describes an
-// unmerged path as "Unmerged path" or as a combined diff, neither of which
-// `git apply` accepts. The operation capture carries those paths, so both
-// patches leave them out and keep everything else, such as the files a merge
-// staged cleanly.
-func patchCommand(arguments []string, unmergedPaths []string) GitCommand {
-	command := GitCommand{Arguments: slices.Clone(arguments)}
-	if len(unmergedPaths) > 0 {
-		command.Arguments = append(command.Arguments, "--")
-	}
-	for _, path := range unmergedPaths {
-		command.Arguments = append(command.Arguments, ":(exclude,literal)"+path)
-	}
-	return command
-}
-
-func collectStagedPatch[B repositoryPayloadBody](runner GitCommandRunner, repository string, unmergedPaths []string, payloads capturePayloads[B]) (B, error) {
-	command := patchCommand([]string{"diff", "--binary", "--cached", "--no-ext-diff"}, unmergedPaths)
+// collectStagedPatch is the patch from HEAD to the index without the unmerged
+// paths, which --diff-filter=u leaves out: Git describes one as "Unmerged
+// path", which `git apply` does not accept. The operation capture carries
+// those paths; the patch keeps everything else, such as the files a merge
+// staged cleanly. Git picks them out itself because their names, passed as
+// arguments, outgrow the 32,767 characters Windows allows a command line
+// (#2308).
+func collectStagedPatch[B repositoryPayloadBody](runner GitCommandRunner, repository string, payloads capturePayloads[B]) (B, error) {
+	command := GitCommand{Arguments: []string{"diff", "--binary", "--cached", "--no-ext-diff", "--diff-filter=u"}}
 	return payloads.git(runner, repository, command, "collect staged Git patch")
 }
 
@@ -1800,9 +1791,11 @@ func unstagedTrees(runner GitCommandRunner, repository string, unmergedPaths []s
 			Arguments: arguments, Stdin: stdin, Env: append([][2]string{{"GIT_INDEX_FILE", temporary.path}}, env...),
 		}, action)
 	}
+	leftOut := make(map[string]struct{}, len(unmergedPaths))
 	if len(unmergedPaths) > 0 {
 		var paths []byte
 		for _, path := range unmergedPaths {
+			leftOut[path] = struct{}{}
 			paths = append(paths, path...)
 			paths = append(paths, 0)
 		}
@@ -1823,12 +1816,19 @@ func unstagedTrees(runner GitCommandRunner, repository string, unmergedPaths []s
 		{"diff", "--name-only", "-z", "--no-renames"},
 		{"diff", "--cached", "--name-only", "-z", "--no-renames"},
 	} {
-		command := patchCommand(arguments, unmergedPaths)
-		listed, err := gitSuccess(runner, repository, &command, "list the changed tracked files")
+		listed, err := gitSuccess(runner, repository, &GitCommand{Arguments: arguments}, "list the changed tracked files")
 		if err != nil {
 			return "", "", err
 		}
-		changed = append(changed, listed...)
+		// The recorded paths decide what to leave out, as they did for the
+		// index tree, even when one has been resolved since. A path left out
+		// of only one of the two trees would make a patch that adds a file
+		// the restored checkout already has.
+		for _, path := range bytes.SplitAfter(listed, []byte{0}) {
+			if _, unmerged := leftOut[string(bytes.TrimSuffix(path, []byte{0}))]; !unmerged {
+				changed = append(changed, path...)
+			}
+		}
 	}
 	if len(changed) == 0 {
 		return index, index, nil
@@ -1894,7 +1894,7 @@ func collectGitContents[B repositoryPayloadBody](
 				history.bundle.bundleCommand(), "create committed delta bundle")
 		}
 	})
-	group.Go(func() { stagedPatch, stagedErr = collectStagedPatch(runner, repository, unmergedPaths, payloads) })
+	group.Go(func() { stagedPatch, stagedErr = collectStagedPatch(runner, repository, payloads) })
 	group.Go(func() {
 		unstagedPatch, unstagedErr = collectUnstagedPatch(runner, repository, unmergedPaths, payloads)
 	})
@@ -2480,7 +2480,7 @@ func collectLinkedWorktreeContent[B repositoryPayloadBody](
 	var stagedPatch, unstagedPatch, untrackedTar B
 	var stagedErr, unstagedErr, untrackedErr error
 	var group sync.WaitGroup
-	group.Go(func() { stagedPatch, stagedErr = collectStagedPatch(runner, directory, unmergedPaths, payloads) })
+	group.Go(func() { stagedPatch, stagedErr = collectStagedPatch(runner, directory, payloads) })
 	group.Go(func() {
 		unstagedPatch, unstagedErr = collectUnstagedPatch(runner, directory, unmergedPaths, payloads)
 	})
