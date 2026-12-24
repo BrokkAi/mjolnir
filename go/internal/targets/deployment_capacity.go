@@ -3,7 +3,6 @@ package targets
 import (
 	"fmt"
 	"iter"
-	"log/slog"
 	"slices"
 	"strings"
 
@@ -167,7 +166,8 @@ func addFleetProbes(host *core.DeploymentCapacityTarget, config *core.Config, st
 func addLocalStoragePaths(host *core.DeploymentCapacityTarget, config *core.Config, state *core.StateState, readLocalStoragePaths func() ([]string, error)) {
 	mbxPaths, err := readLocalStoragePaths()
 	if err != nil {
-		slog.Warn("local mbx configuration could not be read; omitting mbx paths from local disk capacity", "error", err.Error())
+		// The caller reports StorageWarning: only it knows whether this
+		// failure is new.
 		mbxPaths = nil
 		warning := strings.Join(strings.Fields("mbx config: "+err.Error()), " ")
 		host.StorageWarning = &warning

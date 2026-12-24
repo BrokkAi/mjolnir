@@ -1094,7 +1094,8 @@ func TestCreateWithoutAFullSizeRecordsTheDefaultAdmissionResolved(t *testing.T) 
 		return core.DeploymentCapacityUsage{}, false, errors.New("unexpected sample")
 	}
 	collect := unsampled
-	if !state.capacity.Set(capacityFeed{targets: targetsTx.Subscribe(), states: states, refresh: refresh,
+	probes := newCapacityProbeState()
+	if !state.capacity.Set(capacityFeed{targets: targetsTx.Subscribe(), states: states, refresh: refresh, probes: probes,
 		collect: func(ctx context.Context, target core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error) {
 			return collect(ctx, target)
 		},
@@ -1174,6 +1175,11 @@ func TestCreateWithoutAFullSizeRecordsTheDefaultAdmissionResolved(t *testing.T) 
 	statesTx.SendReplace(capacityReadings{"local": reading, "ssh:elsewhere": elsewhere})
 	target.TargetIDs = []string{"podman"}
 	targetsTx.SendReplace(capacityProbeSet{targets: []core.DeploymentCapacityTarget{target, newHost}})
+	// The poller is waiting before it tries this host again. A launch that uses
+	// the older reading still ends the wait.
+	for range 2 {
+		probes.settle(newHost, 0, errors.New("unreachable"))
+	}
 	admission, err := state.admitContainerLaunch(t.Context(), moved)
 	if err != nil {
 		t.Fatal(err)
@@ -1181,6 +1187,9 @@ func TestCreateWithoutAFullSizeRecordsTheDefaultAdmissionResolved(t *testing.T) 
 	admission.Drop()
 	if want := container(2, 16<<30); admission.allocation != want {
 		t.Fatalf("size on the new host = %#v, want %#v", admission.allocation, want)
+	}
+	if !probes.admitRound(newHost.ID) {
+		t.Fatal("a launch on a failing host left its wait in place")
 	}
 	// The host keeps its name but is reached another way, or runs another
 	// runtime. The feed still holds the reading from before, which describes
