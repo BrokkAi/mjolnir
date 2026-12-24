@@ -882,6 +882,7 @@ func resolveSuspendBlockers(ctx context.Context, state *serverState, r *http.Req
 	if err != nil {
 		return nil, err
 	}
+	resolved.Preflight.LocalizeKeepDirs(requestLocalizer(ctx))
 	return JSONResponse(http.StatusOK, resolved), nil
 }
 
@@ -903,6 +904,7 @@ func suspendPreflight(ctx context.Context, state *serverState, r *http.Request) 
 	if err != nil {
 		return nil, err
 	}
+	preflight.LocalizeKeepDirs(requestLocalizer(ctx))
 	return JSONResponse(http.StatusOK, preflight), nil
 }
 
@@ -1011,13 +1013,13 @@ type suspendRequest struct {
 	// AcknowledgeActiveSubagents: older clients send this to suspend a
 	// parent with active sub-agents. A suspend now always stops them, so it is
 	// accepted and ignored.
-	AcknowledgeActiveSubagents bool                  `json:"acknowledge_active_subagents" serde:"default"`
-	DiscardUntracked           core.UntrackedConsent `json:"discard_untracked" serde:"default"`
-	AbortOperations            core.OperationConsent `json:"abort_operations" serde:"default"`
-	WithoutCheckpoint          bool                  `json:"without_checkpoint" serde:"default"`
-	HistoryOnly                bool                  `json:"history_only" serde:"default"`
-	SuspendConsent             *core.SuspendConsent  `json:"suspend_consent" serde:"default"`
-	ConfirmNoCheckpoint        bool                  `json:"confirm_no_checkpoint" serde:"default"`
+	AcknowledgeActiveSubagents bool                 `json:"acknowledge_active_subagents" serde:"default"`
+	DiscardUntracked           core.DiscardConsent  `json:"discard_untracked" serde:"default"`
+	AbortOperations            core.DiscardConsent  `json:"abort_operations" serde:"default"`
+	WithoutCheckpoint          bool                 `json:"without_checkpoint" serde:"default"`
+	HistoryOnly                bool                 `json:"history_only" serde:"default"`
+	SuspendConsent             *core.SuspendConsent `json:"suspend_consent" serde:"default"`
+	ConfirmNoCheckpoint        bool                 `json:"confirm_no_checkpoint" serde:"default"`
 }
 
 // destroy is `POST /api/v1/sessions/{session_id}/destroy`. Extractors:

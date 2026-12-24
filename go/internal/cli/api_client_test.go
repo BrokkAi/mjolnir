@@ -523,7 +523,7 @@ func TestASuspendReadsTheSubAgentWarningAndAnEmptyAnswerAsNone(t *testing.T) {
 		t.Fatalf("warning = %v", warned.Warning)
 	}
 	older, err := client.suspend(t.Context(), "session-1", &core.SuspendConsent{
-		DiscardUntracked: core.UntrackedConsent{Kind: core.ConsentAny},
+		DiscardUntracked: true,
 		Interrupt:        true,
 	})
 	check(t, err)

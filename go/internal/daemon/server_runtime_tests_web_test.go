@@ -28,8 +28,8 @@ func TestWebSuspendRestartResumeAndMoveUseTheLifecycleCancellationControl(t *tes
 		server.ControllerActionSuspend{
 			Interrupt:           false,
 			SessionID:           "suspend-web-session",
-			DiscardUntracked:    core.UntrackedConsent{Kind: core.ConsentAny},
-			AbortOperations:     core.OperationConsent{Kind: core.ConsentNone},
+			DiscardUntracked:    true,
+			AbortOperations:     false,
 			WithoutCheckpoint:   false,
 			ConfirmNoCheckpoint: false,
 			HistoryOnly:         false,
@@ -284,8 +284,8 @@ func TestMoveRecoveryProjectionExposesSafeRetrySettingsOnly(t *testing.T) {
 	operation := moveRecoveryFixture()
 	operation.Selection.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, NoWorkers: true}
 	operation.Selection.SkipKeepPaths = []string{"cache"}
-	operation.Selection.Consent.DiscardUntracked.Kind = core.ConsentAny
-	operation.Selection.Consent.AbortOperations.Kind = core.ConsentAny
+	operation.Selection.Consent.DiscardUntracked = true
+	operation.Selection.Consent.AbortOperations = true
 	operation.InPlace = true
 	operation.InPlaceState.FenceDispatch("store")
 	recovery := sessiontypes.ViewerMoveRecoveryFromOperation(&operation)

@@ -678,14 +678,11 @@ test('suspend and destroy run through their confirmation dialogs', async ({ brow
         {
           checkout: { repository_id: 'r1', checkout_path: '/proj/app' },
           path: 'tmp/output.txt',
-          bytes: 42,
-          identity: 'ident-1',
         },
       ],
       nested_repositories: [],
       untracked_stashes: [],
-      keep_dir_entries: [],
-      keep_dir_bytes: 0,
+      keep_dirs: [],
       operations: [],
       raw: false,
       interrupting: false,
@@ -718,17 +715,7 @@ test('suspend and destroy run through their confirmation dialogs', async ({ brow
     expect(postedActions(server).find(body => body.action === 'suspend')).toEqual({
       action: 'suspend',
       session_id: 's1',
-      discard_untracked: {
-        Shown: [
-          {
-            Path: {
-              checkout: { repository_id: 'r1', checkout_path: '/proj/app' },
-              path: 'tmp/output.txt',
-              identity: 'ident-1',
-            },
-          },
-        ],
-      },
+      discard_untracked: 'Any',
     });
     await expect(suspendDialog).toBeHidden();
 
