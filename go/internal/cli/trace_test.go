@@ -132,3 +132,59 @@ func TestWriteTraceTranslatesNoticeWords(t *testing.T) {
 		t.Fatalf("JSON did not preserve English notice: %s", output.String())
 	}
 }
+
+// A preview of a transcript row is worded for the person who runs `mj trace`, as
+// the notices beside it are; --json is the same in every language.
+func TestWriteTraceWordsTranscriptPreviewsAndKeepsJSONEnglish(t *testing.T) {
+	if rerunInIsolatedChild(t, "MJ_TEST_TRACE_TRANSCRIPT_WORDS") {
+		return
+	}
+	// Alone in this process with the fixtures on, as in the tests above.
+	core.EnableTestFixtures()
+	dir := t.TempDir()
+	path := core.DataLayoutAt(dir).Database()
+	session := store.CheckpointTestSession("trace-session")
+	check(t, store.SaveSessionTo(path, &session))
+	words := l10n.Msg("Review failed: %s", "the reviewer stopped")
+	peer := core.MailboxEvent{Key: "peer-1", Source: "session_message", Body: core.MailboxEventBodySessionMessage{
+		From: core.Sender{Type: core.SenderSession, ID: "peer-id", Title: "Peer"}, Text: "peer text",
+	}}
+	card := core.DecisionCard{DecisionID: "dec_ship", Headline: "Ship it?", Options: []core.DecisionOption{{ID: "ship", Label: "Ship now"}}}
+	decision := core.DecisionResponseMailboxEvent(card, core.DecisionResponseKindOption, "ship", "note text", 900)
+	projection := store.MaterializedSession("trace-session")
+	projection.Transcript = []*core.TranscriptItem{
+		{StableID: "system:1", Position: 1, CreatedAtMs: 1, LastChangedAtMs: 1, Body: core.TranscriptBodySystem{Text: words.English(), Words: &words}},
+		{StableID: core.MessageItemID(peer.Key), Position: 2, CreatedAtMs: 2, LastChangedAtMs: 2, Body: core.TranscriptBodyMessage{Event: &peer}},
+		{StableID: "system:3", Position: 3, CreatedAtMs: 3, LastChangedAtMs: 3, Body: core.TranscriptBodySystem{Text: "Settings"}},
+		{StableID: core.MessageItemID(decision.Key), Position: 4, CreatedAtMs: 4, LastChangedAtMs: 4, Body: core.TranscriptBodyMessage{Event: &decision}},
+	}
+	check(t, store.SaveMaterializedSessionTo(path, &projection))
+	previous := l10n.Active()
+	t.Cleanup(func() { l10n.Configure(string(previous)) })
+	trace := func(language string, asJSON bool) string {
+		l10n.Configure(language)
+		var output bytes.Buffer
+		check(t, writeTrace(&output, dir, "trace-session", asJSON))
+		return output.String()
+	}
+	english := trace("en", true)
+	if !strings.Contains(english, `"text":"Review failed: the reviewer stopped"`) {
+		t.Fatalf("JSON lacks the stored line: %s", english)
+	}
+	for language, want := range map[string][]string{
+		"en":    {"#1 system Review failed: the reviewer stopped", "#2 message Message from Peer peer text", "#3 system Settings", "#4 message Message from the user Decision "},
+		"fr":    {"#1 system Échec de la relecture : the reviewer stopped", "#2 message Message de Peer peer text", "#3 system Settings", "#4 message Message de l'utilisateur Decision "},
+		"es":    {"#1 system Revisión fallida: the reviewer stopped", "#2 message Mensaje de Peer peer text", "#3 system Settings", "#4 message Mensaje del usuario Decision "},
+		"pt-BR": {"#1 system Falha na revisão: the reviewer stopped", "#2 message Mensagem de Peer peer text", "#3 system Settings", "#4 message Mensagem do usuário Decision "},
+	} {
+		text := trace(language, false)
+		for _, preview := range want {
+			if !strings.Contains(text, preview) {
+				t.Errorf("%s: the text output lacks %q: %s", language, preview, text)
+			}
+		}
+		if got := trace(language, true); got != english {
+			t.Errorf("%s: JSON is %s, want the English output %s", language, got, english)
+		}
+	}
+}

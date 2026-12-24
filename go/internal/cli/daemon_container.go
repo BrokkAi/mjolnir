@@ -9,12 +9,12 @@
 // shared with the container. A host directory the user
 // explicitly wants inside a session belongs in `[daemon] mounts`.
 //
-// The container holds a `sleep infinity` placeholder so it can be reused
-// across daemon processes. A daemon replacement starts a new daemon inside
-// the same container; workers started by the daemon are processes in that
-// container, and the data volume outlives both. The host client publishes
-// `daemon.json` itself, because the container cannot write the host data
-// directory.
+// The container holds a `sleep infinity` placeholder under the engine's init,
+// so it can be reused across daemon processes. A daemon replacement starts a
+// new daemon inside the same container; workers started by the daemon are
+// processes in that container, and the data volume outlives both. The host
+// client publishes `daemon.json` itself, because the container cannot write
+// the host data directory.
 //
 // The module's generic names carry a `container` prefix in this flat
 // package (containerEngine, engineExit, stopContainer, ...).
@@ -41,6 +41,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // containerInstanceLabel is the label carrying the instance identity,
@@ -142,11 +143,9 @@ func launchContainerDaemon(ctx context.Context, spec *containerSpec, priorUnpubl
 			priorUnpublished.ContainerID == containerID
 		keep := pendingPrior
 		if !keep {
-			count, running, err := processesIn(ctx, program, containerID)
-			if err != nil {
+			if keep, err = containerHoldsWork(ctx, program, containerID); err != nil {
 				return nil, err
 			}
-			keep = running && count > 1
 		}
 		if keep {
 			slog.Info("kept existing container ports to preserve active workers or a pending daemon launch",
@@ -402,17 +401,25 @@ func listContainers(ctx context.Context, program, filter, format string) (string
 	return string(output.Stdout), nil
 }
 
-func containerIsRunning(ctx context.Context, program, id string) (bool, error) {
-	output, err := containerEngine(ctx, program,
-		[]string{"inspect", "--format={{.State.Running}}", id})
+// inspectContainer is one field of the engine's record of a container.
+func inspectContainer(ctx context.Context, program, id, field string) (string, error) {
+	output, err := containerEngine(ctx, program, []string{"inspect", "--format=" + field, id})
 	if err != nil {
-		return false, l10n.Errorf("inspect container %s: %w", id, err)
+		return "", l10n.Errorf("inspect container %s: %w", id, err)
 	}
 	if !output.Status.Success() {
 		exit, stderr := engineExit(&output)
-		return false, l10n.Errorf("%s could not inspect container %s (%s): %s", program, id, exit, stderr)
+		return "", l10n.Errorf("%s could not inspect container %s (%s): %s", program, id, exit, stderr)
 	}
-	switch state := strings.TrimSpace(core.LossyUTF8(output.Stdout)); state {
+	return strings.TrimSpace(core.LossyUTF8(output.Stdout)), nil
+}
+
+func containerIsRunning(ctx context.Context, program, id string) (bool, error) {
+	state, err := inspectContainer(ctx, program, id, "{{.State.Running}}")
+	if err != nil {
+		return false, err
+	}
+	switch state {
 	case "true":
 		return true, nil
 	case "false":
@@ -423,23 +430,42 @@ func containerIsRunning(ctx context.Context, program, id string) (bool, error) {
 	}
 }
 
-// containerTop lists a field of the container's processes. Docker hands its
-// arguments to ps(1); Podman takes field names.
-func containerTop(ctx context.Context, program, id, field string) (string, error) {
-	args := []string{"top", id}
+// containerCommands is the command line of every live process in the
+// container. A process that has ended but was never reaped is not live; one
+// whose row cannot be read is.
+func containerCommands(ctx context.Context, program, id string) ([]string, error) {
+	// Podman takes field names. Docker hands its arguments to ps(1), and
+	// refuses a listing without the PID column.
+	args := []string{"top", id, "pid", "state", "args"}
 	if program == "docker" {
-		args = append(args, "-o")
+		args = []string{"top", id, "-o", "pid,stat,args"}
 	}
-	args = append(args, field)
 	output, err := containerEngine(ctx, program, args)
 	if err != nil {
-		return "", l10n.Errorf("list processes in container %s: %w", id, err)
+		return nil, l10n.Errorf("list processes in container %s: %w", id, err)
 	}
 	if !output.Status.Success() {
 		exit, stderr := engineExit(&output)
-		return "", l10n.Errorf("%s could not list processes in container %s (%s): %s", program, id, exit, stderr)
+		return nil, l10n.Errorf("%s could not list processes in container %s (%s): %s", program, id, exit, stderr)
 	}
-	return core.LossyUTF8(output.Stdout), nil
+	return liveCommands(core.LossyUTF8(output.Stdout)), nil
+}
+
+// liveCommands reads a listing of PID, state and command line.
+func liveCommands(listing string) []string {
+	lines := rustLines(listing)
+	if len(lines) > 0 {
+		lines = lines[1:]
+	}
+	var commands []string
+	for _, line := range lines {
+		fields := strings.Fields(line)
+		if len(fields) == 0 || len(fields) > 1 && strings.HasPrefix(fields[1], "Z") {
+			continue
+		}
+		commands = append(commands, strings.Join(fields[min(2, len(fields)):], " "))
+	}
+	return commands
 }
 
 func probeContainerDaemon(ctx context.Context, runtime core.DaemonRuntime, containerID string) containerDaemonStatus {
@@ -469,11 +495,11 @@ func probeContainerDaemon(ctx context.Context, runtime core.DaemonRuntime, conta
 		if !running {
 			return containerDaemonStatus{kind: containerDaemonExited, containerRunning: false}, nil
 		}
-		top, err := containerTop(ctx, program, containerID, "args")
+		commands, err := containerCommands(ctx, program, containerID)
 		if err != nil {
 			return containerDaemonStatus{}, err
 		}
-		if topOutputHasDaemonRun(top) {
+		if commandsHaveDaemonRun(commands) {
 			return containerDaemonStatus{kind: containerDaemonRunning}, nil
 		}
 		return containerDaemonStatus{kind: containerDaemonExited, containerRunning: true}, nil
@@ -485,16 +511,12 @@ func probeContainerDaemon(ctx context.Context, runtime core.DaemonRuntime, conta
 	return status
 }
 
-// topOutputHasDaemonRun is whether a `top args` listing shows `mj
-// daemon-run` or its waiter, including through the transient launch shell
-// that execs the image binary in place.
-func topOutputHasDaemonRun(stdout string) bool {
-	lines := rustLines(stdout)
-	if len(lines) > 0 {
-		lines = lines[1:]
-	}
-	for _, line := range lines {
-		argv := strings.Fields(line)
+// commandsHaveDaemonRun is whether one of commands is `mj daemon-run` or its
+// waiter, including through the transient launch shell that execs the image
+// binary in place.
+func commandsHaveDaemonRun(commands []string) bool {
+	for _, command := range commands {
+		argv := strings.Fields(command)
 		if len(argv) == 0 {
 			continue
 		}
@@ -828,14 +850,22 @@ func (s *containerSpec) runCommand() []string {
 		// on its own fixed port.
 		"--publish=127.0.0.1::" + strconv.Itoa(int(containerPort)),
 		"--publish=127.0.0.1::" + strconv.Itoa(int(containerAPIPort)),
+		// The engine creates the volume when it does not exist, and otherwise
+		// uses it as it is.
 		"--volume=" + s.volume + ":" + containerVolumeMount,
 		"--workdir=" + containerVolumeMount,
-		"--entrypoint=sleep",
+		// The engine's init reaps the processes whose parents end first. The
+		// placeholder ignores the signals that init passes on to it, so a stop
+		// uses KILL. None of this is part of the container's name: a container
+		// made without it stays in use until something else replaces it.
+		"--init",
+		"--stop-signal=KILL",
+		"--entrypoint=sh",
 	}
 	for _, mount := range s.mounts {
 		args = append(args, "--volume="+mount+":"+mount)
 	}
-	return append(args, s.image, "infinity")
+	return append(args, s.image, "-c", targets.KeepaliveScript)
 }
 
 // publishedPort is the container engine's published loopback port for the
@@ -968,11 +998,11 @@ func removeIdlePredecessors(ctx context.Context, program string, spec *container
 		if !found {
 			continue
 		}
-		count, running, err := processesIn(ctx, program, id)
+		busy, err := containerHoldsWork(ctx, program, id)
 		if err != nil {
 			return err
 		}
-		if running && count > 1 {
+		if busy {
 			return l10n.Errorf("an earlier daemon container %s still runs workers; finish or destroy those sessions before changing the daemon container", name)
 		}
 		removed, err := changeContainer(ctx, program, []string{"rm", "--force", id}, nil)
@@ -989,31 +1019,29 @@ func removeIdlePredecessors(ctx context.Context, program string, spec *container
 	return nil
 }
 
-// processesIn is how many processes run in a container, or false when it is
-// not running.
-func processesIn(ctx context.Context, program, id string) (int, bool, error) {
+// containerHoldsWork is whether a container runs more than its placeholder.
+// The processes are counted, because a session can run a command that looks
+// like the placeholder.
+func containerHoldsWork(ctx context.Context, program, id string) (bool, error) {
 	running, err := containerIsRunning(ctx, program, id)
+	if err != nil || !running {
+		return false, err
+	}
+	// Podman prints false for a container without an init, Docker `<nil>`.
+	init, err := inspectContainer(ctx, program, id, "{{.HostConfig.Init}}")
 	if err != nil {
-		return 0, false, err
+		return false, err
 	}
-	if !running {
-		return 0, false, nil
-	}
-	top, err := containerTop(ctx, program, id, "pid")
+	commands, err := containerCommands(ctx, program, id)
 	if err != nil {
-		return 0, false, err
+		return false, err
 	}
-	lines := rustLines(top)
-	if len(lines) > 0 {
-		lines = lines[1:]
+	placeholder := 1
+	if init == "true" {
+		// The init and its one child. The container stops when that child ends.
+		placeholder = 2
 	}
-	count := 0
-	for _, line := range lines {
-		if strings.TrimSpace(line) != "" {
-			count++
-		}
-	}
-	return count, true, nil
+	return len(commands) > placeholder, nil
 }
 
 // ensureContainerRunning is Rust's `ensure_running`.
@@ -1040,14 +1068,6 @@ func ensureContainerRunning(ctx context.Context, program string, spec *container
 		}
 		slog.Info("restarted the daemon container", "container", spec.name)
 		return nil
-	}
-	volume, err := changeContainer(ctx, program, []string{"volume", "create", spec.volume}, nil)
-	if err != nil {
-		return err
-	}
-	if !volume.Status.Success() {
-		exit, stderr := engineExit(&volume)
-		return l10n.Errorf("%s could not create data volume %s (%s): %s", program, spec.volume, exit, stderr)
 	}
 	created, err := changeContainer(ctx, program, spec.runCommand(), nil)
 	if err != nil {

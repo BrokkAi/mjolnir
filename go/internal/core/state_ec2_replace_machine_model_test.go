@@ -13,7 +13,7 @@ import (
 type ec2SwapModel struct {
 	Config                                      int
 	Published, Destroyed, Paused, Done, Crashed bool
-	OldDestroyed, SameIP, Tombstone             bool
+	OldDestroyed, SameIP, TerminationRecorded   bool
 }
 
 func (s ec2SwapModel) Clone() ec2SwapModel { return s }
@@ -57,7 +57,7 @@ func (a ec2SwapActor) Moves(s ec2SwapModel) iter.Seq2[string, ec2SwapModel] {
 			if s.Published && !s.Done && !s.OldDestroyed {
 				n := s
 				n.OldDestroyed = true
-				n.Tombstone = true
+				n.TerminationRecorded = true
 				yield("destroy old before cleanup", n)
 			}
 			if s.Published && s.Crashed && s.Config == 1 && !s.Done && !s.Paused {
@@ -95,7 +95,7 @@ func ec2SwapSystem(mutant bool) *modelcheck.System[ec2SwapModel] {
 	}).
 		Reachable("ambiguous_swap_pause", func(s ec2SwapModel) bool { return s.Published && s.Paused }).
 		Reachable("clean_swap", func(s ec2SwapModel) bool { return s.Done && s.Config == 1 }).
-		Reachable("old_destroy_same_ip", func(s ec2SwapModel) bool { return s.OldDestroyed && s.SameIP && s.Tombstone }).
+		Reachable("old_destroy_same_ip", func(s ec2SwapModel) bool { return s.OldDestroyed && s.SameIP && s.TerminationRecorded }).
 		Recoverable("settled", func(s ec2SwapModel) bool { return s.Done || s.Paused }, "DaemonRunner", "ManualCLI").
 		Acyclic("daemon_progress", "DaemonRunner")
 }
@@ -232,19 +232,19 @@ func TestEc2ReplaceMachineLifecycleGuards(t *testing.T) {
 
 func TestEc2ReplaceMachineCleanupAndLineage(t *testing.T) {
 	for _, err := range []error{context.Canceled, ErrOperationCancelled} {
-		if got := Ec2CleanupAndTombstoneDecision(Ec2CleanupInput{OldRecordExists: true, Err: fmt.Errorf("wrapped: %w", err)}); got != Ec2CleanupResumeLater {
+		if got := Ec2CleanupOutcome(Ec2CleanupInput{OldRecordExists: true, Err: fmt.Errorf("wrapped: %w", err)}); got != Ec2CleanupResumeLater {
 			t.Fatalf("cancel: %v", got)
 		}
 	}
-	if got := Ec2CleanupAndTombstoneDecision(Ec2CleanupInput{Err: fmt.Errorf("STS denied")}); got != Ec2CleanupCompleteRemove {
+	if got := Ec2CleanupOutcome(Ec2CleanupInput{Err: fmt.Errorf("STS denied")}); got != Ec2CleanupCompleteRemove {
 		t.Fatalf("missing old record must precede STS: %v", got)
 	}
-	if got := Ec2CleanupAndTombstoneDecision(Ec2CleanupInput{OldRecordExists: true, Err: fmt.Errorf("partial cleanup")}); got != Ec2CleanupCompleteWithWarning {
+	if got := Ec2CleanupOutcome(Ec2CleanupInput{OldRecordExists: true, Err: fmt.Errorf("partial cleanup")}); got != Ec2CleanupCompleteWithWarning {
 		t.Fatalf("cleanup error: %v", got)
 	}
-	for _, i := range []Ec2CleanupInput{{OldRecordExists: true, AWSComplete: true, ActionableReferences: true}, {OldRecordExists: true, AlreadyCleaned: true, PreSwapAdmissions: true}} {
-		if Ec2CleanupAndTombstoneDecision(i) != Ec2CleanupCompleteRetainTombstone {
-			t.Fatal("referenced tombstone removed")
+	for _, i := range []Ec2CleanupInput{{OldRecordExists: true, AWSComplete: true}, {OldRecordExists: true, AlreadyCleaned: true}} {
+		if Ec2CleanupOutcome(i) != Ec2CleanupCompleteRemove {
+			t.Fatal("completed cleanup retained")
 		}
 	}
 	next := "new"
@@ -787,9 +787,9 @@ func TestEc2ReplaceMachineFenceMutants(t *testing.T) {
 }
 
 type ec2CleanupModel struct {
-	Phase                                                                                                                                                                              int
-	Machine, Template                                                                                                                                                                  int
-	Published, Reloaded, DeadBlocked, OldDestroyed, Tombstone, Reference, Reservation, SameIP, AWSFailure, Warning, Lineage, Paused, DestroyedNew, Admission, SSH, Fenced, SpendPaused bool
+	Phase                                                                                                                                                                                        int
+	Machine, Template                                                                                                                                                                            int
+	Published, Reloaded, DeadBlocked, OldDestroyed, TerminationRecorded, Reference, Reservation, SameIP, AWSFailure, Warning, Lineage, Paused, DestroyedNew, Admission, SSH, Fenced, SpendPaused bool
 }
 
 func (s ec2CleanupModel) Clone() ec2CleanupModel { return s }
@@ -836,7 +836,7 @@ func (a ec2CleanupActor) Moves(s ec2CleanupModel) iter.Seq2[string, ec2CleanupMo
 				if s.AWSFailure {
 					err = fmt.Errorf("STS denied")
 				}
-				d := Ec2CleanupAndTombstoneDecision(Ec2CleanupInput{OldRecordExists: true, AlreadyCleaned: s.OldDestroyed, AWSComplete: !s.AWSFailure, ActionableReferences: s.Reference, PreSwapAdmissions: s.Reservation, Err: err})
+				d := Ec2CleanupOutcome(Ec2CleanupInput{OldRecordExists: true, AlreadyCleaned: s.OldDestroyed, AWSComplete: !s.AWSFailure, Err: err})
 				switch d {
 				case Ec2CleanupCompleteWithWarning:
 					s.Warning = true
@@ -847,13 +847,7 @@ func (a ec2CleanupActor) Moves(s ec2CleanupModel) iter.Seq2[string, ec2CleanupMo
 					s.Lineage = claim.Allowed && cap
 					s.Phase = 3
 					yield("complete with warning", s)
-				case Ec2CleanupCompleteRetainTombstone:
-					s.Tombstone = true
-					s.Lineage = true
-					s.Phase = 3
-					yield("complete with tombstone", s)
 				case Ec2CleanupCompleteRemove:
-					s.Tombstone = false
 					s.Lineage = true
 					s.Phase = 3
 					yield("complete cleanup", s)
@@ -877,11 +871,6 @@ func (a ec2CleanupActor) Moves(s ec2CleanupModel) iter.Seq2[string, ec2CleanupMo
 						yield("pause third reap", n)
 					}
 				}
-				if s.Tombstone && !s.Reference && !s.Reservation {
-					s.Tombstone = false
-					s.Phase = 4
-					yield("sweep tombstone", s)
-				}
 			}
 		case "CloudAWS":
 			if s.Published && !s.SameIP {
@@ -898,9 +887,9 @@ func (a ec2CleanupActor) Moves(s ec2CleanupModel) iter.Seq2[string, ec2CleanupMo
 			if s.Published && s.Phase == 1 && !s.OldDestroyed {
 				n := s
 				n.OldDestroyed = true
-				n.Tombstone = true
-				if a.mutant == "drop_tombstone" {
-					n.Tombstone = false
+				n.TerminationRecorded = true
+				if a.mutant == "drop_termination" {
+					n.TerminationRecorded = false
 				}
 				yield("destroy old operation", n)
 			}
@@ -917,7 +906,7 @@ func (a ec2CleanupActor) Moves(s ec2CleanupModel) iter.Seq2[string, ec2CleanupMo
 		case "SessionLifecycle":
 			if s.Published && s.Reference && s.SameIP {
 				n := s
-				if !n.Tombstone {
+				if !n.TerminationRecorded {
 					n.SSH = true
 				}
 				n.Reference = false
@@ -952,7 +941,7 @@ func (a ec2CleanupActor) Moves(s ec2CleanupModel) iter.Seq2[string, ec2CleanupMo
 	}
 }
 func ec2CleanupSystem(mutant string) *modelcheck.System[ec2CleanupModel] {
-	sys := modelcheck.New(ec2CleanupModel{DeadBlocked: true, Tombstone: true, Reference: true, Reservation: true})
+	sys := modelcheck.New(ec2CleanupModel{DeadBlocked: true, TerminationRecorded: true, Reference: true, Reservation: true})
 	for _, n := range []string{"DaemonRunner", "CloudAWS", "ManualCLI", "SessionLifecycle"} {
 		sys.Actor(ec2CleanupActor{name: n, mutant: mutant})
 	}
@@ -975,12 +964,12 @@ func ec2CleanupSystem(mutant string) *modelcheck.System[ec2CleanupModel] {
 			return nil
 		}).
 		Recoverable("settled", func(s ec2CleanupModel) bool {
-			return s.Phase >= 3 && (!s.Tombstone || s.Reference || s.Reservation || s.Paused)
+			return s.Phase >= 3
 		}, "DaemonRunner", "ManualCLI", "SessionLifecycle").
 		Acyclic("daemon_progress", "DaemonRunner").
 		Reachable("spend_cap_after_fencing", func(s ec2CleanupModel) bool { return s.Fenced && s.SpendPaused }).
 		Reachable("post_swap_warning_lineage", func(s ec2CleanupModel) bool { return s.Warning && s.Lineage }).
-		Reachable("same_ip_old_destroy", func(s ec2CleanupModel) bool { return s.SameIP && s.OldDestroyed && s.Tombstone }).
+		Reachable("same_ip_old_destroy", func(s ec2CleanupModel) bool { return s.SameIP && s.OldDestroyed && s.TerminationRecorded }).
 		Reachable("ambiguous_pause", func(s ec2CleanupModel) bool { return s.Published && s.Paused })
 }
 func TestEc2ReplaceMachineCleanupModel(t *testing.T) {
@@ -991,7 +980,7 @@ func TestEc2ReplaceMachineCleanupModel(t *testing.T) {
 	t.Logf("%d states %d edges; %v", r.States, r.Edges, r.Coverage)
 }
 func TestEc2ReplaceMachineCleanupMutants(t *testing.T) {
-	for _, tc := range []struct{ mutant, property string }{{"clean_mismatch", "never_destroy_published_vm"}, {"drop_tombstone", "no_ssh_to_new_vm_for_old_placement"}, {"clear_block_early", "no_new_admission_to_confirmed_dead_op"}, {"ignore_owner", "no_new_admission_to_confirmed_dead_op"}} {
+	for _, tc := range []struct{ mutant, property string }{{"clean_mismatch", "never_destroy_published_vm"}, {"drop_termination", "no_ssh_to_new_vm_for_old_placement"}, {"clear_block_early", "no_new_admission_to_confirmed_dead_op"}, {"ignore_owner", "no_new_admission_to_confirmed_dead_op"}} {
 		t.Run(tc.mutant, func(t *testing.T) {
 			r := ec2CleanupSystem(tc.mutant).Explore(modelcheck.Options{Workers: 1, StopOnProperty: tc.property})
 			if _, ok := r.Violation(tc.property); !ok {

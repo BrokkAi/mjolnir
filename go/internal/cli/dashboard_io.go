@@ -61,6 +61,15 @@ type dashboardIoUpdateGuardianStats struct {
 	err        error
 }
 
+// progressNotice is the footer notice that says an operation runs, zero for
+// none. The update that ends the operation embeds it, and
+// applyDashboardIoUpdate takes the notice down before it looks at the answer.
+// So no answer can leave the notice up: not one that opens a dialog, and not
+// one that is dropped because its wizard has closed.
+type progressNotice struct{ notice chat.NoticeID }
+
+func (p progressNotice) endedNotice() chat.NoticeID { return p.notice }
+
 type dashboardIoUpdateProviderProfileSelection struct {
 	generation uint64
 	profileID  string
@@ -328,6 +337,7 @@ type dashboardIoUpdateStartupPromptWithdrawn struct {
 // upgradePreview is set when the daemon answered with the inner Err,
 // metadata otherwise.
 type dashboardIoUpdateContainerSettings struct {
+	progressNotice
 	sessionID      string
 	metadata       dashboardMetadata
 	upgradePreview *core.ContainerUpgradePreview
@@ -342,6 +352,7 @@ type dashboardIoUpdateProjectDirectory struct {
 }
 
 type dashboardIoUpdateProjectCatalog struct {
+	progressNotice
 	context *string
 	catalog core.ProjectCatalogView
 	err     error
@@ -373,6 +384,7 @@ type dashboardIoUpdateCapacityRefreshRequested struct{ err error }
 // dashboardIoUpdateQuotaProbeRequested is the daemon's answer to a single
 // profile's Refresh: it accepted the probe, or it could not be reached.
 type dashboardIoUpdateQuotaProbeRequested struct {
+	progressNotice
 	profileID string
 	err       error
 }
@@ -576,6 +588,7 @@ type dashboardIoUpdateReadReceipt struct {
 // project without a folder arrives as a dashboardIoUpdateCreatedBundle.
 // requestID here and in the two updates below is the action's.
 type dashboardIoUpdateCreatedProject struct {
+	progressNotice
 	requestID  uint64
 	repository string
 	directory  string
@@ -583,6 +596,7 @@ type dashboardIoUpdateCreatedProject struct {
 }
 
 type dashboardIoUpdateCreatedBundle struct {
+	progressNotice
 	requestID uint64
 	created   createdBundleUpdate
 	err       error
@@ -604,11 +618,13 @@ type dashboardIoUpdateLifecycleReloaded struct {
 }
 
 type dashboardIoUpdateLifecycleCancellation struct {
+	progressNotice
 	sessionID string
 	err       error
 }
 
 type dashboardIoUpdateContainerUpgradePreview struct {
+	progressNotice
 	sessionID   string
 	upgradeOnly bool
 	preview     core.ContainerUpgradePreview
@@ -682,6 +698,7 @@ type dashboardIoUpdatePathCompletions struct {
 }
 
 type dashboardIoUpdateMountValidation struct {
+	progressNotice
 	context  string
 	source   string
 	resolved string
@@ -693,6 +710,7 @@ type dashboardIoUpdateMountValidation struct {
 // `Option<(String, String)>`, the mount source (First) and why it failed
 // (Second); nil when every mount passed.
 type dashboardIoUpdateSessionMountValidation struct {
+	progressNotice
 	generation uint64
 	launch     tui.DashboardAction
 	failure    *wiretypes.DaemonPair[string, string]
@@ -700,6 +718,7 @@ type dashboardIoUpdateSessionMountValidation struct {
 }
 
 type dashboardIoUpdateResumeRepositoryPreflight struct {
+	progressNotice
 	generation            uint64
 	launch                tui.DashboardAction
 	submittedRepositoryID *string
@@ -726,6 +745,7 @@ type dashboardIoUpdateSetupPathResolved struct {
 // ManagedWorktreeOptions, bool), String>` as
 // tui.DashboardState.ApplyResolvedProjectDirectory takes it.
 type dashboardIoUpdateProjectValidation struct {
+	progressNotice
 	context        string
 	directory      string
 	resolved       string
@@ -738,6 +758,7 @@ type dashboardIoUpdateProjectValidation struct {
 // desktop IPC call. The result is delivered here after that work finishes
 // off the loop.
 type dashboardIoUpdateClipboardText struct {
+	progressNotice
 	target tui.DashboardPasteTarget
 	text   string
 	err    error
@@ -875,6 +896,10 @@ type activeLifecycleOperation struct {
 	// began. The completion notice falls back to it when the record is
 	// already gone.
 	noticeName string
+	// notice is the progress the operation's end takes down: its own, or that
+	// of its cancellation. Zero for an operation whose every end sets another
+	// notice.
+	notice chat.NoticeID
 }
 
 type workspaceManagementResult struct {
@@ -1039,6 +1064,8 @@ func (m dashboardMetadata) apply(state *core.StateState) {
 // objects in the runtime feed. They never install the independent snapshots
 // used to perform the mutation.
 type pendingRuntimeUpdate struct {
+	// notice says that the update waits.
+	notice   chat.NoticeID
 	update   dashboardIoUpdate
 	deadline time.Time
 }
@@ -1134,6 +1161,9 @@ func (c *dashboardContext) applyControllerMetadata(metadata dashboardMetadata) {
 // applyDashboardIoUpdate folds one finished background job into dashboard
 // and controller state.
 func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
+	if ended, ok := update.(interface{ endedNotice() chat.NoticeID }); ok {
+		c.dashboard.ClearNotice(ended.endedNotice())
+	}
 	var projectContext *string
 	isProjectUpdate := false
 	switch update := update.(type) {
@@ -1150,8 +1180,8 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 	}
 	if awaitingRuntime(update, &c.controller.Config, &c.controller.State) {
-		c.dashboard.SetNotice(l10n.T("Saved; waiting for the runtime view…"))
 		c.pendingRuntimeUpdates = append(c.pendingRuntimeUpdates, pendingRuntimeUpdate{
+			notice:   c.dashboard.SetNotice(l10n.T("Saved; waiting for the runtime view…")),
 			update:   update,
 			deadline: time.Now().Add(saveAckTimeout),
 		})
@@ -2229,6 +2259,9 @@ func (c *dashboardContext) applyCreateSessionUpdate(update dashboardCreateSessio
 func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 	update, operation := reloaded.reload.update, reloaded.reload.operation
 	sessionID := update.sessionID
+	if operation != nil {
+		c.dashboard.ClearNotice(operation.notice)
+	}
 	if current, ok := c.lifecycleOperations[sessionID]; ok && current.cancelled != update.operation {
 		if update.failure != nil {
 			slog.Warn("superseded lifecycle reload failed", "session_id", sessionID, "error", update.failure.Error())
