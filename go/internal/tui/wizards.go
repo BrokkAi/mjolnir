@@ -156,6 +156,22 @@ type WorktreeDirectoryCheck struct {
 	ReviewTurnsOff bool
 }
 
+// projectRequest is the project creation or removal a new-session draft waits
+// for; the zero value is none. Both rewrite the config, so the form is frozen
+// until the answer, which names the request by id.
+type projectRequest struct {
+	id      uint64
+	removal bool
+}
+
+func (w *NewWizard) creatingProject() bool {
+	return w.projectRequest.id != 0 && !w.projectRequest.removal
+}
+
+func (w *NewWizard) removingProject() bool {
+	return w.projectRequest.id != 0 && w.projectRequest.removal
+}
+
 // NewWizard is the new-session wizard's draft.
 type NewWizard struct {
 	subagents *SubagentDraft
@@ -180,15 +196,12 @@ type NewWizard struct {
 	profileStepSkipped bool
 	mounts             MountWizard
 
-	projectPicker          *ProjectPicker
-	newBundleSelected      int
-	newBundleRepositories  []string
-	newBundleSource        chat.PathInput
-	newRepository          newRepositoryDraft
-	bundleCreationInFlight bool
-	// bundleRemovalInFlight: removing a saved project rewrites the config,
-	// so the project list is frozen until the runtime feed shows it gone.
-	bundleRemovalInFlight bool
+	projectPicker         *ProjectPicker
+	newBundleSelected     int
+	newBundleRepositories []string
+	newBundleSource       chat.PathInput
+	newRepository         newRepositoryDraft
+	projectRequest        projectRequest
 	// bundleRemovalOutcome is the last removal refusal or failure, shown
 	// inside the project picker.
 	bundleRemovalOutcome  *string
@@ -640,8 +653,7 @@ func (w *NewWizard) equal(other *NewWizard) bool {
 		slices.Equal(w.newBundleRepositories, other.newBundleRepositories) &&
 		w.newBundleSource.Equal(&other.newBundleSource) &&
 		w.newRepository.equal(&other.newRepository) &&
-		w.bundleCreationInFlight == other.bundleCreationInFlight &&
-		w.bundleRemovalInFlight == other.bundleRemovalInFlight &&
+		w.projectRequest == other.projectRequest &&
 		wizardOptionalStringsEqual(w.bundleRemovalOutcome, other.bundleRemovalOutcome) &&
 		w.projectDirectory.Equal(&other.projectDirectory) &&
 		wizardOptionalStringsEqual(w.projectDirectoryError, other.projectDirectoryError) &&

@@ -13,33 +13,35 @@ function fixture(t) {
   return dir;
 }
 const sha256 = path => createHash('sha256').update(readFileSync(path)).digest('hex');
+const recordLines = (bin, companions) => [...companions, 'mj'].map(name => `${sha256(join(bin, name))}  ${name}`);
 function script(path, text) { writeFileSync(path, `#!/bin/bash\n${text}\n`, { mode: 0o755 }); }
 
 // One release, v9.9.9, and an installation to replace. The release lists
 // first a copy under the name v3.1.0 carried its Go build in, which releases
 // still carry for that build's updater. `onMove` is Bash that runs in front of
-// every `mv` the installer makes, with the destination in $dest.
-function installer(t, { broken = false, missing = false, corrupt = false, cached = false, cachedBroken = false, noSidecar = false, implementation, pinned = true, onMove } = {}) {
+// every `mv` the installer makes, with the destination in $dest. `companions`
+// is what the archive has beside `mj`: releases differ in that.
+const COMPANIONS = ['mj-voice-worker', 'mj-worker-aarch64-apple-darwin', 'mj-worker-aarch64-unknown-linux-musl', 'mj-worker-x86_64-apple-darwin', 'mj-worker-x86_64-unknown-linux-musl'];
+function installer(t, { broken = false, missing = false, corrupt = false, cached = false, cachedBroken = false, noSidecar = false, companions = COMPANIONS, implementation, pinned = true, onMove } = {}) {
   const dir = fixture(t);
   const bin = join(dir, 'bin');
   const bundle = join(dir, 'bundle');
   const tools = join(dir, 'tools');
   const cache = join(dir, '.cache/mjolnir-installer/checksums');
   for (const path of [bin, bundle, tools, cache]) mkdirSync(path, { recursive: true });
-  const companions = ['mj-voice-worker', 'mj-worker-x86_64-unknown-linux-musl', 'mj-worker-aarch64-unknown-linux-musl'];
   const old = `#!/bin/bash\necho old\nexit ${cachedBroken ? 1 : 0}\n`;
   writeFileSync(join(bin, 'mj'), old, { mode: 0o755 });
   for (const name of companions) {
     script(join(bin, name), 'echo old-companion');
-    if (!missing || name !== companions.at(-1)) script(join(bundle, name), 'echo new-companion');
+    script(join(bundle, name), 'echo new-companion');
   }
-  script(join(bundle, 'mj'), broken ? 'echo "GLIBC_2.39 not found" >&2; exit 1' : 'echo "mj fixture"');
+  if (!missing) script(join(bundle, 'mj'), broken ? 'echo "GLIBC_2.39 not found" >&2; exit 1' : 'echo "mj fixture"');
   const asset = 'brokk-mjolnir-v9.9.9-x86_64-unknown-linux-gnu.tar.gz';
   assert.equal(spawnSync('tar', ['czf', join(dir, asset), '-C', bundle, '.']).status, 0);
   const checksum = sha256(join(dir, asset));
   writeFileSync(join(dir, `${asset}.sha256`), `${corrupt ? "0".repeat(64) : checksum}  ${asset}\n`);
   // As the installer records it: the archive, then each file it installed.
-  const record = [checksum, ...[...companions, 'mj'].map(name => sha256(join(bin, name)))];
+  const record = [checksum, ...recordLines(bin, companions)];
   writeFileSync(join(cache, 'mj.sha256'), cached ? `${record.join('\n')}\n` : 'old-checksum\n');
   // Listed first, so each test also shows that the installer takes only the
   // archive named for the platform.
@@ -139,7 +141,7 @@ test('installer puts the old files back when mj cannot be replaced', t => {
 for (const signal of ['INT', 'TERM', 'HUP']) {
   test(`installer finishes replacing files when SIG${signal} arrives between two of them`, t => {
     // As Ctrl-C does, the signal reaches both the installer and its mv.
-    const f = installer(t, { onMove: `[[ "$dest" == */mj-worker-x86_64-* ]] && { echo sent >>"$FIXTURE/signals"; kill -${signal} $PPID $$; }` });
+    const f = installer(t, { onMove: `[[ "$dest" == */mj-worker-x86_64-unknown-* ]] && { echo sent >>"$FIXTURE/signals"; kill -${signal} $PPID $$; }` });
     assert.equal(f.result.status, 0, f.result.stdout + f.result.stderr);
     assert.equal(readFileSync(join(f.dir, 'signals'), 'utf8'), 'sent\n');
     assert.deepEqual(installed(f), every(f, 'new'));
@@ -149,7 +151,7 @@ for (const signal of ['INT', 'TERM', 'HUP']) {
 
 // Hard-won: #2455: the checksum of the last install made a partial one look complete.
 test('installing again repairs an installation that was killed part way', t => {
-  const f = installer(t, { onMove: '[[ "$dest" == */mj-worker-x86_64-* ]] && { kill -KILL $PPID; exit 1; }' });
+  const f = installer(t, { onMove: '[[ "$dest" == */mj-worker-x86_64-unknown-* ]] && { kill -KILL $PPID; exit 1; }' });
   assert.equal(f.result.signal, 'SIGKILL');
   assert.equal(readFileSync(join(f.bin, 'mj-voice-worker'), 'utf8').includes('new-companion'), true);
   assert.equal(readFileSync(join(f.bin, 'mj'), 'utf8'), f.old);
@@ -182,8 +184,40 @@ test('installing the release that is installed downloads no archive', t => {
   const f = reinstall(t);
   assert.match(f.again.stdout, /mj v9\.9\.9 is already installed; skipping download/);
   assert.doesNotMatch(readFileSync(join(f.dir, 'downloads'), 'utf8'), /\.tar\.gz$/m);
-  const files = [...f.companions, 'mj'].map(name => sha256(join(f.bin, name)));
-  assert.equal(readFileSync(join(f.cache, 'mj.sha256'), 'utf8'), [f.checksum, ...files, ''].join('\n'));
+  assert.equal(readFileSync(join(f.cache, 'mj.sha256'), 'utf8'), [f.checksum, ...recordLines(f.bin, f.companions), ''].join('\n'));
+});
+
+// #2473: v2.13.0 carries no Mac workers, v1.5.0 only the helper, and v0.4.5
+// `mj` alone.
+for (const companions of [COMPANIONS.filter(name => !name.includes('apple')), COMPANIONS.slice(0, 1), []]) {
+  test(`installer takes the ${companions.length} companions that an older archive has, and recognizes them`, t => {
+    const f = installer(t, { companions });
+    assert.equal(f.result.status, 0, f.result.stdout + f.result.stderr);
+    assert.deepEqual(installed(f), every(f, 'new'));
+    assert.match(f.run().stdout, /already installed; skipping download/);
+  });
+}
+
+// #2473: earlier installers left the Mac workers out, and their records name no
+// file: at first the archive's checksum alone, then also one for each file.
+for (const files of [[], [...COMPANIONS.filter(name => !name.includes('apple')), 'mj']]) {
+  test(`an installation of an earlier installer that recorded ${files.length} files is completed`, t => {
+    reinstall(t, f => {
+      writeFileSync(join(f.cache, 'mj.sha256'), [f.checksum, ...files.map(name => sha256(join(f.bin, name))), ''].join('\n'));
+      for (const name of COMPANIONS.filter(name => name.includes('apple'))) rmSync(join(f.bin, name));
+    });
+  });
+}
+
+test('a record that names anything but our programs does not count as installed', t => {
+  // The record is right about the file it names, outside the installation.
+  const f = reinstall(t, f => {
+    script(join(f.dir, 'outside'), 'echo outside');
+    const lines = readFileSync(join(f.cache, 'mj.sha256'), 'utf8').split('\n');
+    lines.splice(1, 0, `${sha256(join(f.dir, 'outside'))}  ../outside`);
+    writeFileSync(join(f.cache, 'mj.sha256'), lines.join('\n'));
+  });
+  assert.match(readFileSync(join(f.dir, 'downloads'), 'utf8'), /\.tar\.gz$/m);
 });
 
 // #2465: after `mj update` the record of the last install made its release look installed.
@@ -227,7 +261,7 @@ test('an installation in a directory with a backslash in its name is recognized'
 
 test('an installer leaves the files of another one that is still running alone', t => {
   // A second installer runs from start to end between two renames of the first.
-  const f = installer(t, { onMove: `[[ "$dest" == */mj-worker-x86_64-* && ! -e "$FIXTURE/overlapped" ]] && { touch "$FIXTURE/overlapped"; bash '${join(root, 'install.sh')}'; echo "second: $?"; }` });
+  const f = installer(t, { onMove: `[[ "$dest" == */mj-worker-x86_64-unknown-* && ! -e "$FIXTURE/overlapped" ]] && { touch "$FIXTURE/overlapped"; bash '${join(root, 'install.sh')}'; echo "second: $?"; }` });
   assert.equal(f.result.status, 0, f.result.stdout + f.result.stderr);
   assert.match(f.result.stdout, /second: 0/);
   assert.equal(f.result.stdout.match(/installer: done/g).length, 2);

@@ -1650,7 +1650,7 @@ action: None
   ╰──────────────────────────────────────────────────────────────────────────╯
 
 
-action: tui.DashboardActionCreateProject{Request:{Repository:acme/fresh Public:true UseExisting:false TargetID: Directory:}}
+action: tui.DashboardActionCreateProject{Request:{Repository:acme/fresh Public:true UseExisting:false TargetID: Directory:} RequestID:1}
 action: None
 === new_tab_creates_a_repository_or_takes_the_existing_one (80x24) ===
 
@@ -1698,7 +1698,7 @@ action: None
   ╰──────────────────────────────────────────────────────╯
 
 
-action: tui.DashboardActionCreateProject{Request:{Repository:acme/fresh Public:true UseExisting:true TargetID: Directory:}}
+action: tui.DashboardActionCreateProject{Request:{Repository:acme/fresh Public:true UseExisting:true TargetID: Directory:} RequestID:2}
 === directory_step_creates_a_repository_in_a_new_folder (80x24) ===
 
 
@@ -1750,7 +1750,7 @@ action: None
   ╰──────────────────────────────────────────────────────────────────────────╯
 
 
-action: tui.DashboardActionCreateProject{Request:{Repository:fresh Public:false UseExisting:false TargetID:local Directory:/work/fresh}}
+action: tui.DashboardActionCreateProject{Request:{Repository:fresh Public:false UseExisting:false TargetID:local Directory:/work/fresh} RequestID:1}
 === directory_step_creates_a_repository_in_a_new_folder (80x24) ===
 
 
@@ -1801,5 +1801,5 @@ action: tui.DashboardActionCreateProject{Request:{Repository:fresh Public:false 
   ╰──────────────────────────────────────────────────────────────────────────╯
 
 
-action: tui.DashboardActionCreateProject{Request:{Repository:fresh Public:false UseExisting:true TargetID:local Directory:/work/fresh}}
+action: tui.DashboardActionCreateProject{Request:{Repository:fresh Public:false UseExisting:true TargetID:local Directory:/work/fresh} RequestID:2}
 action: None
