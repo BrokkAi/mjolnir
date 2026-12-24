@@ -201,9 +201,8 @@ func getSession(ctx context.Context, state *serverState, r *http.Request) (*Resp
 			return nil, ApiFailureFromError(ctx, err)
 		}
 		if turn != nil && turn.LastTurnOutcome != nil {
-			if diagnostic := turn.LastTurnOutcome.Diagnostic; diagnostic != nil {
-				copied := *diagnostic
-				session.LastTurnDiagnostic = &copied
+			if diagnostic := turn.LastTurnOutcome.DiagnosticIn(requestLocalizer(ctx)); diagnostic != nil {
+				session.LastTurnDiagnostic = diagnostic
 			}
 			outcome := apiTurnOutcome(*turn.LastTurnOutcome)
 			session.LastTurnOutcome = &outcome

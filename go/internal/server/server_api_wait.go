@@ -606,6 +606,7 @@ func finishWait(
 	decision sessionruntime.WaitDecision,
 	relay *RelayHealth,
 ) (WaitResponse, error) {
+	localizer := requestLocalizer(ctx)
 	session := ApiSessionFromViewer(viewerSession)
 	session.Assessment = cloneOption(observation.Assessment)
 	activity := observation.Activity
@@ -630,7 +631,7 @@ func finishWait(
 	session.LastTurnOutcome = cloneOption(observation.LastTurnOutcome)
 	session.LastTurnDiagnostic = nil
 	if session.LastTurnOutcome != nil {
-		session.LastTurnDiagnostic = cloneOption(session.LastTurnOutcome.Diagnostic)
+		session.LastTurnDiagnostic = session.LastTurnOutcome.DiagnosticIn(localizer)
 		outcome := apiTurnOutcome(*session.LastTurnOutcome)
 		session.LastTurnOutcome = &outcome
 	}
@@ -670,11 +671,18 @@ func finishWait(
 		}
 		reportSource = &source
 	}
+	// The message is often the diagnostic's, and a client prints it once only
+	// while the two read the same, so both are worded here.
+	message := decision.Message
+	if decision.MessageWords != nil {
+		worded := decision.MessageWords.In(localizer)
+		message = &worded
+	}
 	response := WaitResponse{
 		PendingElicitations:    nil,
 		Outcome:                decision.Outcome,
 		StopReason:             decision.StopReason,
-		Message:                decision.Message,
+		Message:                message,
 		FinalMessage:           handback,
 		ReportSource:           reportSource,
 		TurnID:                 decision.TurnID,
@@ -688,7 +696,7 @@ func finishWait(
 		Session:                session,
 	}
 	if decidedTurn != nil {
-		response.Diagnostic = cloneOption(decidedTurn.Diagnostic)
+		response.Diagnostic = decidedTurn.DiagnosticIn(localizer)
 		response.Usage = cloneOption(decidedTurn.Usage)
 	}
 	if decision.Outcome == sessionruntime.WaitOutcomeInputRequired {
