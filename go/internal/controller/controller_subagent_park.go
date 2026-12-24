@@ -665,8 +665,8 @@ func (c *Controller) PrepareWindowsWake(ctx context.Context, sessionID string, e
 
 // startParkedTarget starts the stopped container a parked sub-agent runs in.
 // The container may belong to a parent, so it is not started for one that is
-// closing, or while an upgrade replaces it. A close waits for this wake, and
-// BeginUnpark refuses an upgrade that commits after this check.
+// closing, or while an upgrade replaces it. A close waits for this wake, and an
+// upgrade does not commit while the wake's lifecycle is running.
 func startParkedTarget(sessionID string, backend *core.TargetsTargetLocator, executor core.CommandExecutor) error {
 	container, err := targets.ParkedContainerOf(backend, sessionID)
 	if err != nil || container == nil {
