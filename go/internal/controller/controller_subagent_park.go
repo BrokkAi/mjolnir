@@ -776,11 +776,30 @@ func (c *Controller) PrepareWindowsWake(ctx context.Context, sessionID string, e
 // container no longer exists.
 var errParkedContainerMissing = errors.New("the session's container no longer exists")
 
+func (c *Controller) parkedTargetConfirmedEc2Terminated(session *core.SessionRecord, backend *core.TargetsTargetLocator) bool {
+	root := core.Ec2RecordsDir()
+	if instance, found := RecordedEc2HostForSession(session, root); found && instance.ConfirmedTerminated {
+		return true
+	}
+	if core.IsBorrowed(backend) {
+		owner := c.State.Sessions.GetShared(*backend.BorrowedFrom)
+		instance, found := RecordedEc2HostForSession(owner, root)
+		return found && instance.ConfirmedTerminated
+	}
+	return false
+}
+
 // startParkedTarget starts the stopped container a parked session runs in. The
 // container may belong to a parent, so it is not started for one that is
 // closing, or while an upgrade replaces it. A close waits for this wake, and an
 // upgrade does not commit while the wake's lifecycle is running.
 func (c *Controller) startParkedTarget(sessionID string, backend *core.TargetsTargetLocator, executor core.CommandExecutor) error {
+	if c.parkedTargetConfirmedEc2Terminated(c.State.Sessions.GetShared(sessionID), backend) {
+		if c.State.Subagents.ContainsKey(sessionID) {
+			return core.RefusalPreconditionf("The EC2 host for this sub-agent was terminated, so its worker cannot start. Close the sub-agent and start a new one if you still need it.")
+		}
+		return core.RefusalPreconditionf("The EC2 host for this session was terminated, so its worker cannot start. Resume the session to continue from its latest recovery copy.")
+	}
 	container, err := targets.ParkedContainerOf(backend, sessionID)
 	if err != nil || container == nil {
 		return err
