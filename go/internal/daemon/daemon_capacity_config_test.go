@@ -12,6 +12,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -166,6 +167,17 @@ func (f *capacityConfigFixture) published(targetID string) string {
 		}
 	}
 	return fmt.Sprintf("%s web=%s move=%s list=%s", host, web, move, tool)
+}
+
+// showsFilesystems is whether targetID's host row lists any filesystem.
+func (f *capacityConfigFixture) showsFilesystems(targetID string) bool {
+	f.t.Helper()
+	projection, err := f.state.runtimePublication()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	row := hostCapacityForTarget(&projection.Metadata, targetID)
+	return row != nil && len(row.Reading.Filesystems) > 0
 }
 
 func (f *capacityConfigFixture) expect(when string, want map[string]string) {
@@ -417,8 +429,12 @@ func TestCapacityReadingsEndWithTheConnectionAndMemoryTheyMeasured(t *testing.T)
 				return config
 			}
 			fixture := newCapacityConfigFixture(t, configured(change.before), map[string]uint64{"ssh:host": 7})
+			targets.RecordSamples([]core.HostStorageSample{targets.TestStorageSample("host", 20<<30, 30<<30)}, 1_000)
 			if shown := fixture.published("changed"); !strings.HasSuffix(shown, "row=7 web=7 move=7 list=7") {
 				t.Fatalf("before the change: %s", shown)
+			}
+			if !fixture.showsFilesystems("changed") {
+				t.Fatal("the host row shows no filesystems before the change")
 			}
 			want := "web=- move=- list=-"
 			if change.kept {
@@ -428,6 +444,9 @@ func TestCapacityReadingsEndWithTheConnectionAndMemoryTheyMeasured(t *testing.T)
 			if shown := fixture.published("changed"); !strings.HasSuffix(shown, "] "+want) {
 				t.Errorf("before the feed caught up: %s, want %s", shown, want)
 			}
+			if fixture.showsFilesystems("changed") != change.kept {
+				t.Errorf("before the feed caught up: filesystems shown = %v, want %v", !change.kept, change.kept)
+			}
 			refreshProbeTargets(fixture.state, fixture.probes, fixture.readings, nil)
 			held, known := fixture.readings.Borrow()["ssh:host"]
 			if _, sampled := held.summary(); known != change.kept || sampled != change.kept {
@@ -435,6 +454,9 @@ func TestCapacityReadingsEndWithTheConnectionAndMemoryTheyMeasured(t *testing.T)
 			}
 			if shown := fixture.published("changed"); !strings.HasSuffix(shown, "] "+want) {
 				t.Errorf("after the feed caught up: %s, want %s", shown, want)
+			}
+			if fixture.showsFilesystems("changed") != change.kept {
+				t.Errorf("after the feed caught up: filesystems shown = %v, want %v", !change.kept, change.kept)
 			}
 		})
 	}
