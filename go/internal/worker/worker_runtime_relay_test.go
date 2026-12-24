@@ -7095,7 +7095,7 @@ func TestTheHarnessSandboxTakesItsDirectoriesFromTheLaunchEnvironment(t *testing
 	config.ExcludedEnvironment = append(config.ExcludedEnvironment, "MJ_TOOL_CACHE_DIR")
 	launchEnvironment := map[string]string{"MJ_NX_HOME_DIR": testHostPath("/cache/nx")}
 
-	if got := harnessSandbox(&config, launchEnvironment).directories; !slices.Equal(got, []string{testHostPath("/cache/nx")}) {
+	if got := acpSessionDirectories(&config, launchEnvironment); !slices.Equal(got, []string{testHostPath("/cache/nx")}) {
 		t.Fatalf("%q", got)
 	}
 }

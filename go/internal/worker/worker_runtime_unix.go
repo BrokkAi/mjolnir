@@ -36,6 +36,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"weak"
@@ -2971,24 +2972,13 @@ func initializeLaunchEnvironment(config *core.WorkerLaunchConfig, startupDirecto
 	}
 }
 
-// harnessSandbox is what the harness's own sandbox profile is built from:
-// the directories the ACP session is given, and the roots whose Git
-// directories it needs.
-//
-// launchEnvironment is the environment the harness launches with, so tool
-// caches come from exactly the variables the ACP launch sees, with
-// ExcludedEnvironment already removed.
-func harnessSandbox(config *core.WorkerLaunchConfig, launchEnvironment map[string]string) gitHarnessSandbox {
-	return harnessSandboxWithDirectories(config, acpSessionDirectories(config, launchEnvironment))
-}
-
-func harnessSandboxWithDirectories(config *core.WorkerLaunchConfig, directories []string) gitHarnessSandbox {
+// harnessGitSandboxRoots is the roots whose Git directories the harness's own
+// sandbox profile names.
+func harnessGitSandboxRoots(config *core.WorkerLaunchConfig) gitSandboxRoots {
 	gitRoots := append([]string{config.Cwd}, config.AdditionalDirectories...)
-	approvedRoots := append(slices.Clone(gitRoots), config.WritableDirectories...)
-	return gitHarnessSandbox{
-		directories:   slices.Clone(directories),
+	return gitSandboxRoots{
 		gitRoots:      gitRoots,
-		approvedRoots: approvedRoots,
+		approvedRoots: append(slices.Clone(gitRoots), config.WritableDirectories...),
 	}
 }
 
@@ -3005,6 +2995,8 @@ func acpSessionDirectories(config *core.WorkerLaunchConfig, environment map[stri
 type preparedHarnessEnvironment struct {
 	launch             *PreparedHarnessLaunch
 	sessionDirectories resolvedSessionDirectories
+	// gitSandbox is nil when the harness profile names no Git directories.
+	gitSandbox *gitSandboxAccess
 	// gitSetup is the launch's Git setup generation, which the holder
 	// publishes once the launch is accepted or removes.
 	gitSetup                     *gitSetup
@@ -3014,6 +3006,13 @@ type preparedHarnessEnvironment struct {
 	boundaryMailboxHookAvailable bool
 	mailboxDeliveryMode          *core.MailboxDeliveryMode
 	projectToolsInstall          *projectToolsInstall
+}
+
+// sandbox is what the harness's own sandbox profile is written from. Its
+// directories are the ones the ACP session is given, so the two cannot
+// disagree.
+func (p *preparedHarnessEnvironment) sandbox() gitHarnessSandbox {
+	return gitHarnessSandbox{directories: slices.Clone(p.sessionDirectories.additional), git: p.gitSandbox}
 }
 
 // profileCapabilities is what a launch's profile configuration registers in
@@ -3035,16 +3034,19 @@ func codexMailboxDeliveryMode(provider *core.CodexProvider) core.MailboxDelivery
 // applyProfileConfiguration runs the profile configurators that write the
 // live harness home (Phase B of a staged reload, after the old bridge is
 // retired), then links the build cache configuration. baseEnvironment is
-// the launch's resolved environment without config's overrides. It returns
-// whether the profile registered Mjolnir's MCP servers, whether the
-// boundary mailbox hook is available, and the mailbox delivery mode.
+// the launch's resolved environment without config's overrides, and sandbox
+// what the preparation looked up for the harness's own sandbox: a reload is
+// already committed here, so the sandbox profile is written without touching
+// the workspace. It returns whether the profile registered Mjolnir's MCP
+// servers, whether the boundary mailbox hook is available, and the mailbox
+// delivery mode.
 func applyProfileConfiguration(
 	ctx context.Context,
 	root string,
 	config *core.WorkerLaunchConfig,
 	capabilities profileCapabilities,
 	baseEnvironment map[string]string,
-	additionalDirectories []string,
+	sandbox gitHarnessSandbox,
 	status *async.WatchCell[preparationSnapshot],
 ) (profileRegistration bool, boundaryMailboxHookAvailable bool, mailboxDeliveryMode *core.MailboxDeliveryMode, err error) {
 	credentialsEndpoint, credentialsErr := credentialEndpoint(config)
@@ -3119,7 +3121,6 @@ func applyProfileConfiguration(
 		environment := maps.Clone(config.Environment)
 		policy := config.ExecutionPolicy
 		subtleSubagents := config.SubtleSubagents
-		sandbox := harnessSandboxWithDirectories(config, additionalDirectories)
 		var codexSandbox *gitHarnessSandbox
 		if runtime.GOOS != "windows" {
 			codexSandbox = &sandbox
@@ -3167,7 +3168,6 @@ func applyProfileConfiguration(
 		subtleSubagents := config.SubtleSubagents
 		extraMCPServers := slices.Clone(config.McpServers)
 		policy := config.ExecutionPolicy
-		sandbox := harnessSandboxWithDirectories(config, additionalDirectories)
 		if managedSubagent {
 			// Marketplace refreshes on every child start fetch from Git or
 			// HTTP sources; the child's staged plugins are copied from the
@@ -3223,7 +3223,7 @@ func applyProfileConfiguration(
 				return claudeProfile{}, err
 			}
 			if runtime.GOOS != "windows" {
-				if err := configureClaudeGitSandbox(root, sessionID, home, policy, &sandbox); err != nil {
+				if err := configureClaudeGitSandbox(root, sessionID, home, policy, sandbox.git); err != nil {
 					return claudeProfile{}, err
 				}
 			}
@@ -3410,7 +3410,7 @@ func prepareHarnessEnvironment(
 		managedSubagent: prepared.managedSubagent,
 		subagentRole:    prepared.subagentRole,
 		reviewTools:     config.ReviewTools(),
-	}, prepared.launch.environment, prepared.sessionDirectories.additional, status)
+	}, prepared.launch.environment, prepared.sandbox(), status)
 	if err != nil {
 		// Rust drops the prepared launch: its leases and Git setup go.
 		prepared.launch.Release()
@@ -3440,12 +3440,29 @@ func prepareHarnessPrivate(
 	status *async.WatchCell[preparationSnapshot],
 	recordLaunchBaseline bool,
 ) (*preparedHarnessEnvironment, error) {
-	return prepareHarnessPrivateWith(ctx, root, config, relay, status, recordLaunchBaseline, localPreparationStepTimeout, resolveSessionDirectories)
+	return prepareHarnessPrivateWith(ctx, root, config, relay, status, recordLaunchBaseline, launchPreparationReads())
 }
 
-// prepareHarnessPrivateWith is prepareHarnessPrivate with the login step's
-// limit and the directory lookup supplied, so a test can shorten the one and
-// stall the other.
+// harnessPreparationReads is the parts of a harness preparation a test
+// replaces: it shortens a step's limit, or stalls a lookup.
+type harnessPreparationReads struct {
+	loginTimeout       time.Duration
+	sessionDirectories func(*core.WorkerLaunchConfig, map[string]string) resolvedSessionDirectories
+	gitSandboxTimeout  time.Duration
+	gitSandbox         gitSandboxLookup
+}
+
+// launchPreparationReads is what every launch prepares with.
+func launchPreparationReads() harnessPreparationReads {
+	return harnessPreparationReads{
+		loginTimeout:       localPreparationStepTimeout,
+		sessionDirectories: resolveSessionDirectories,
+		gitSandboxTimeout:  localPreparationStepTimeout,
+		gitSandbox:         resolveGitSandboxAccess,
+	}
+}
+
+// prepareHarnessPrivateWith is prepareHarnessPrivate with reads supplied.
 func prepareHarnessPrivateWith(
 	ctx context.Context,
 	root string,
@@ -3453,8 +3470,7 @@ func prepareHarnessPrivateWith(
 	relay *RelayCell,
 	status *async.WatchCell[preparationSnapshot],
 	recordLaunchBaseline bool,
-	loginTimeout time.Duration,
-	lookup func(*core.WorkerLaunchConfig, map[string]string) resolvedSessionDirectories,
+	reads harnessPreparationReads,
 ) (_ *preparedHarnessEnvironment, err error) {
 	// setup is the launch's Git setup generation while this function holds
 	// it. Every exit but the successful return, which hands it to the
@@ -3480,7 +3496,7 @@ func prepareHarnessPrivateWith(
 	if role, ok := config.SubagentMCPRole(); ok {
 		subagentRole = &role
 	}
-	loginBudget, err := preparationStep(ctx, root, status, "login-resolve", loginTimeout)
+	loginBudget, err := preparationStep(ctx, root, status, "login-resolve", reads.loginTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -3648,6 +3664,65 @@ func prepareHarnessPrivateWith(
 	// exports.
 	config.Environment = maps.Clone(sessionEnvironment)
 
+	recordNotice := func(notice l10n.Message) error {
+		var err error
+		relay.Write(func(guard *DurableRelay) {
+			// The line carries its words, so each reader sees it in their
+			// language.
+			_, err = guard.RecordObservation(core.RelayObservationNotice{Message: notice.English(), Words: &notice})
+		})
+		return err
+	}
+	writableBudget, err := preparationStep(ctx, root, status, "writable-directories", localPreparationStepTimeout)
+	if err != nil {
+		return nil, err
+	}
+	checkCtx, stopChecking := context.WithDeadline(ctx, writableBudget.deadline)
+	existing, missing, err := existingDirectories(checkCtx, config.WritableDirectories, os.Stat)
+	stopChecking()
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w. Make sure its file system responds, or remove it from the runtime's writable directories in Settings if it is listed there, then start the session again", err)
+	}
+	config.WritableDirectories = existing
+	if len(missing) != 0 {
+		notice := l10n.CountMsg(len(missing),
+			"This writable directory is not available on the session's machine, so the agent was not given it: %s",
+			"These writable directories are not available on the session's machine, so the agent was not given them: %s",
+			strings.Join(missing, ", "))
+		if err := recordNotice(notice); err != nil {
+			return nil, err
+		}
+	}
+	// The harness profile names the session's Git directories. They are looked
+	// up here, before any step writes in the workspace and before a reload
+	// commits, so a file system that does not answer stops the launch while it
+	// holds nothing and a reload leaves the running harness alone.
+	var gitSandbox *gitSandboxAccess
+	if needsGitSandbox(config.Harness, config.ExecutionPolicy) {
+		gitBudget, err := preparationStep(ctx, root, status, "git-sandbox", reads.gitSandboxTimeout)
+		if err != nil {
+			return nil, err
+		}
+		gitSandbox, err = boundedGitSandboxAccess(ctx, &gitBudget, config.Harness, harnessGitSandboxRoots(config), reads.gitSandbox)
+		if err != nil {
+			return nil, err
+		}
+		if len(gitSandbox.incomplete) != 0 {
+			if _, err := boundedBlockingPreparationStep(ctx, &gitBudget, func(stepCtx context.Context) (struct{}, error) {
+				if stepCtx.Err() != nil {
+					return struct{}{}, errors.New("preparation cancelled before creating the missing Git directories")
+				}
+				gitSandbox.createAdminDirs()
+				return struct{}{}, nil
+			}); err != nil {
+				return nil, err
+			}
+		}
+	}
+
 	if recordRawLaunch && recordLaunchBaseline {
 		budget, err := preparationStep(ctx, root, status, "raw-launch-record", localPreparationStepTimeout)
 		if err != nil {
@@ -3756,15 +3831,6 @@ func prepareHarnessPrivateWith(
 		return nil, err
 	}
 	setup, _ = freezeHandoff.take()
-	recordNotice := func(notice l10n.Message) error {
-		var err error
-		relay.Write(func(guard *DurableRelay) {
-			// The line carries its words, so each reader sees it in their
-			// language.
-			_, err = guard.RecordObservation(core.RelayObservationNotice{Message: notice.English(), Words: &notice})
-		})
-		return err
-	}
 	for _, notice := range preparedHarness.notices {
 		if err := recordNotice(notice); err != nil {
 			preparedHarness.Release()
@@ -3792,38 +3858,12 @@ func prepareHarnessPrivateWith(
 		}
 		applyEnvOverrides(preparedHarness.Spec.Environment, preparedHarness.environment)
 	}
-	writableBudget, err := preparationStep(ctx, root, status, "writable-directories", localPreparationStepTimeout)
-	if err != nil {
-		preparedHarness.Release()
-		return nil, err
-	}
-	checkCtx, stopChecking := context.WithDeadline(ctx, writableBudget.deadline)
-	existing, missing, err := existingDirectories(checkCtx, config.WritableDirectories, os.Stat)
-	stopChecking()
-	if err != nil {
-		preparedHarness.Release()
-		if ctx.Err() != nil {
-			return nil, err
-		}
-		return nil, fmt.Errorf("%w. Make sure its file system responds, or remove it from the runtime's writable directories in Settings if it is listed there, then start the session again", err)
-	}
-	config.WritableDirectories = existing
-	if len(missing) != 0 {
-		notice := l10n.CountMsg(len(missing),
-			"This writable directory is not available on the session's machine, so the agent was not given it: %s",
-			"These writable directories are not available on the session's machine, so the agent was not given them: %s",
-			strings.Join(missing, ", "))
-		if err := recordNotice(notice); err != nil {
-			preparedHarness.Release()
-			return nil, err
-		}
-	}
 	dirBudget, err := preparationStep(ctx, root, status, "session-directories", localPreparationStepTimeout)
 	if err != nil {
 		preparedHarness.Release()
 		return nil, err
 	}
-	sessionDirectories, err := boundedSessionDirectories(ctx, &dirBudget, config, preparedHarness.environment, lookup)
+	sessionDirectories, err := boundedSessionDirectories(ctx, &dirBudget, config, preparedHarness.environment, reads.sessionDirectories)
 	if err != nil {
 		preparedHarness.Release()
 		return nil, err
@@ -3833,6 +3873,7 @@ func prepareHarnessPrivateWith(
 	return &preparedHarnessEnvironment{
 		launch:              preparedHarness,
 		sessionDirectories:  sessionDirectories,
+		gitSandbox:          gitSandbox,
 		gitSetup:            accepted,
 		managedSubagent:     managedSubagent,
 		subagentRole:        subagentRole,
@@ -3874,6 +3915,41 @@ func boundedSessionDirectories(
 		return resolveSessionDirectoriesWithHostMbx(config, environment, false), nil
 	}
 	return directories, nil
+}
+
+// gitSandboxLookup is resolveGitSandboxAccess, or a test's stand-in for it.
+type gitSandboxLookup func(harness core.HarnessKind, roots gitSandboxRoots, reading func(path string)) *gitSandboxAccess
+
+// boundedGitSandboxAccess looks up a launch's Git directories within the
+// step's budget. Past it the launch fails: the session would still be given
+// the directory, so a profile written without its Git directories would leave
+// their hooks and configuration writable. lookup only reads, so, as in
+// boundedSessionDirectories, one that a stalled file system holds keeps
+// neither the next reload nor a suspend waiting.
+func boundedGitSandboxAccess(
+	ctx context.Context,
+	budget *preparationStepBudget,
+	harness core.HarnessKind,
+	roots gitSandboxRoots,
+	lookup gitSandboxLookup,
+) (*gitSandboxAccess, error) {
+	var current atomic.Pointer[string]
+	lookupCtx, stop := context.WithDeadline(ctx, budget.deadline)
+	defer stop()
+	access, err := fileReadOffRuntime(lookupCtx, budget.step, func() (*gitSandboxAccess, error) {
+		return lookup(harness, roots, func(path string) { current.Store(&path) }), nil
+	})
+	switch {
+	case ctx.Err() != nil:
+		return nil, fmt.Errorf("worker preparation step %s cancelled", budget.step)
+	case err == nil:
+		return access, nil
+	}
+	path := current.Load()
+	if path == nil || !errors.Is(err, context.DeadlineExceeded) {
+		return nil, fmt.Errorf("look up the session's Git directories: %w", err)
+	}
+	return nil, fmt.Errorf("the directory %s, or the Git directory it uses, did not respond, so its Git hooks and configuration cannot be protected: %w. Make sure its file system responds, or use a workspace without that directory, then try again", *path, err)
 }
 
 // stepHandoff passes what a blocking step produced to the step's caller,
@@ -5826,15 +5902,15 @@ func (g *inPlaceHarnessRestartGuard) Close() {
 // acknowledgement (reloadAck) discards one nobody claimed wherever the
 // reload is dropped.
 type committedReloadAction struct {
-	sharedSubagents       *sharedSubagents
-	root                  string
-	capabilities          profileCapabilities
-	pending               core.PendingInPlaceReload
-	launchConfig          core.WorkerLaunchConfig
-	diskLaunch            core.WorkerLaunchConfig
-	environment           map[string]string
-	additionalDirectories []string
-	supervisorSpec        AcpSupervisorSpec
+	sharedSubagents *sharedSubagents
+	root            string
+	capabilities    profileCapabilities
+	sandbox         gitHarnessSandbox
+	pending         core.PendingInPlaceReload
+	launchConfig    core.WorkerLaunchConfig
+	diskLaunch      core.WorkerLaunchConfig
+	environment     map[string]string
+	supervisorSpec  AcpSupervisorSpec
 
 	mu       sync.Mutex
 	gitSetup *gitSetup
@@ -5979,6 +6055,12 @@ func reloadErrorResponse(relay *RelayCell, operationID, message string) core.Rel
 // preparationStatus is the preparation watch a lazily started sub-agent
 // socket is published through; nil without one (Rust's preparation_tx).
 func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayRequestEnvelope, commands *commandChannel, relay *RelayCell, credentials *sharedCredentials, relayRoot string, shared *sharedSubagents, preparationStatus *async.WatchCell[preparationSnapshot]) core.RelayResponseEnvelope {
+	return restartHarnessInPlaceResponseWith(ctx, envelope, commands, relay, credentials, relayRoot, shared, preparationStatus, launchPreparationReads())
+}
+
+// restartHarnessInPlaceResponseWith is restartHarnessInPlaceResponse with the
+// preparation's reads supplied.
+func restartHarnessInPlaceResponseWith(ctx context.Context, envelope core.RelayRequestEnvelope, commands *commandChannel, relay *RelayCell, credentials *sharedCredentials, relayRoot string, shared *sharedSubagents, preparationStatus *async.WatchCell[preparationSnapshot], reads harnessPreparationReads) core.RelayResponseEnvelope {
 	if runtime.GOOS == "windows" {
 		return core.RelayResponseEnvelope{
 			RequestID:       envelope.RequestID,
@@ -6110,7 +6192,7 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 		err         error
 	}
 	preparation := preparationWriterTrack(ctx, writer, func(prepCtx context.Context) preparedEnvironment {
-		environment, err := prepareHarnessPrivate(prepCtx, relayRoot, &launchConfig, relay, nil, false)
+		environment, err := prepareHarnessPrivateWith(prepCtx, relayRoot, &launchConfig, relay, nil, false, reads)
 		return preparedEnvironment{environment, err}
 	})
 	if preparation.err != nil {
@@ -6153,12 +6235,12 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 			ExpectedStoreID: restartGuard.expectedStoreID,
 			CandidateID:     candidateID,
 		},
-		gitSetup:              environment.gitSetup,
-		launchConfig:          launchConfig,
-		diskLaunch:            diskLaunch,
-		environment:           maps.Clone(prepared.environment),
-		additionalDirectories: slices.Clone(sessionDirectories.additional),
-		supervisorSpec:        prepared.Spec,
+		gitSetup:       environment.gitSetup,
+		launchConfig:   launchConfig,
+		diskLaunch:     diskLaunch,
+		environment:    maps.Clone(prepared.environment),
+		sandbox:        environment.sandbox(),
+		supervisorSpec: prepared.Spec,
 	}
 	// The coordinator edits its own copy of the spec's environment (Rust
 	// clones the spec); the reload below carries the prepared one.
