@@ -99,12 +99,21 @@ func TestEc2ReplacementStartupRecoveryScan(t *testing.T) {
 	config.Machines["attention"] = core.MachineSsh{SSH: core.SshConnection{Host: "example", IdentityFile: &attentionKey}, WorkspacePrefix: ".local/share/mjolnir/workspaces"}
 	staleKey := filepath.Join(root, "22222222222222222222222222222222", "id_ed25519")
 	config.Machines["stale"] = core.MachineSsh{SSH: core.SshConnection{Host: "example", IdentityFile: &staleKey}, WorkspacePrefix: ".local/share/mjolnir/workspaces"}
+	for name, op := range map[string]string{"destroyed": strings.Repeat("5", 32), "missing": strings.Repeat("6", 32)} {
+		key := filepath.Join(root, op, "id_ed25519")
+		config.Machines[core.MachineID(name)] = core.MachineSsh{SSH: core.SshConnection{Host: "example", IdentityFile: &key}, WorkspacePrefix: ".local/share/mjolnir/workspaces"}
+		resumeMust(t, store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: op, TargetName: name, Region: "region"}))
+		if name == "destroyed" {
+			rec := controller.Ec2Record{Operation: op, Target: name, Region: "region", State: controller.Ec2RecordStateActive, DestroyRequested: true}
+			resumeMust(t, rec.Save(root))
+		}
+	}
 	configPath := filepath.Join(t.TempDir(), "config.toml")
 	if err := config.SaveTo(configPath); err != nil {
 		t.Fatal(err)
 	}
 	resumeMust(t, store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: configuredOp, TargetName: "spot", Region: "region"}))
-	for _, rec := range []controller.Ec2Record{{Operation: attemptOp, Target: "other", Region: "region", State: controller.Ec2RecordStateActive}, {Operation: orphanOp, Target: "orphan", Region: "region", State: controller.Ec2RecordStateActive}} {
+	for _, rec := range []controller.Ec2Record{{Operation: configuredOp, Target: "spot", Region: "region", State: controller.Ec2RecordStateActive, AutoReplace: true, Spot: true, LaunchSpec: &controller.Ec2LaunchSpec{Runtime: "podman"}}, {Operation: attemptOp, Target: "other", Region: "region", State: controller.Ec2RecordStateActive}, {Operation: orphanOp, Target: "orphan", Region: "region", State: controller.Ec2RecordStateActive}} {
 		if err := os.MkdirAll(filepath.Join(root, rec.Operation), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -173,16 +182,12 @@ func TestEc2ReplacementStartupRecoveryScan(t *testing.T) {
 	if err := s.runStartupRecovery(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	s.wakes.wg.Wait()
 	got := map[string]bool{}
-	for range 2 {
-		select {
-		case name := <-woken:
-			got[name] = true
-		case <-time.After(time.Second):
-			t.Fatal("missing startup wake")
-		}
+	for len(woken) > 0 {
+		got[<-woken] = true
 	}
-	if !got["spot"] || !got["other"] {
+	if len(got) != 2 || !got["spot"] || !got["other"] {
 		t.Fatalf("wakes: %v", got)
 	}
 	joined := strings.Join(notices, "\n")

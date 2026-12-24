@@ -430,7 +430,26 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 		return err
 	}
 	configured := ec2ConfiguredOperations(cfg, s.cfg.recordsRoot)
-	for op, name := range configured {
+	records, failures, err := controller.Ec2RecordsTolerant(s.cfg.recordsRoot)
+	if err != nil {
+		return err
+	}
+	for _, failure := range failures {
+		slog.Warn("could not scan EC2 record", "operation", failure.Operation, "path", failure.Path, "error", failure.Err)
+	}
+	// Records awaiting cleanup still warrant notices, but only an armed
+	// host can be woken for a new Spot claim.
+	activeRecords := map[string]bool{}
+	for _, rec := range records {
+		if rec.State == controller.Ec2RecordStateCleanedUp {
+			continue
+		}
+		op := rec.Operation
+		activeRecords[op] = !rec.DestroyRequested && rec.State == controller.Ec2RecordStateActive
+		name, ok := configured[op]
+		if !ok || !activeRecords[op] {
+			continue
+		}
 		terminated, e := store.IsEc2OperationTerminated(op)
 		if e != nil {
 			return e
@@ -447,26 +466,13 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 			toWake[name] = struct{}{}
 		}
 	}
-	records, failures, err := controller.Ec2RecordsTolerant(s.cfg.recordsRoot)
-	if err != nil {
-		return err
-	}
-	for _, failure := range failures {
-		slog.Warn("could not scan EC2 record", "operation", failure.Operation, "path", failure.Path, "error", failure.Err)
-	}
-	activeRecords := map[string]struct{}{}
-	for _, rec := range records {
-		if rec.State != controller.Ec2RecordStateCleanedUp {
-			activeRecords[rec.Operation] = struct{}{}
-		}
-	}
 	surfacedOps := map[string]struct{}{}
 	attention, err := store.ListAttentionEc2HostReplacements()
 	if err != nil {
 		return err
 	}
 	for _, row := range attention {
-		if configured[row.OldOperation] == row.TargetName && row.PausedBeforeFencing() {
+		if activeRecords[row.OldOperation] && configured[row.OldOperation] == row.TargetName && row.PausedBeforeFencing() {
 			toWake[row.TargetName] = struct{}{}
 		}
 		if row.LastError == nil || *row.LastError == "" {

@@ -118,6 +118,56 @@ func TestEc2FindRecordSelectsConfiguredOperation(t *testing.T) {
 	}
 }
 
+func TestEc2DestroyRetainsStandbyReceiptUntilReplacementDropsAttempt(t *testing.T) {
+	if ec2FixtureChild(t, "") {
+		return
+	}
+	root := core.Ec2RecordsDir()
+	check(t, ec2Create(ec2TestCreateArgs(), root))
+	record := ec2TestLatest(t, root)
+	job := "job:0"
+	record.ReplacementJobID = &job
+	check(t, record.Save(root))
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	stamp := time.Now().UTC().Format(time.RFC3339Nano)
+	row := core.Ec2HostReplacementRecord{TargetName: record.Target, ReplacementID: "job", OldOperation: strings.Repeat("a", 32), CurrentAttemptOperation: &record.Operation, Phase: core.Ec2ReplacementPhasePreprovisioning, StartedAt: stamp, UpdatedAt: stamp}
+	if _, claimed, err := store.ClaimEc2HostReplacement(row); err != nil || !claimed {
+		t.Fatalf("claim: %v %v", claimed, err)
+	}
+	dir, err := record.Directory(root)
+	check(t, err)
+	update := func(completed *string) {
+		t.Helper()
+		_, changed, err := store.UpdateEc2HostReplacementCAS(row.TargetName, row.ReplacementID, row.Phase, func(r *core.Ec2HostReplacementRecord) error {
+			r.CurrentAttemptOperation = nil
+			r.CompletedNewOperation = completed
+			return nil
+		})
+		if err != nil || !changed {
+			t.Fatalf("update: %v %v", changed, err)
+		}
+	}
+	for _, step := range []string{"active", "cleaned"} {
+		if step == "cleaned" {
+			update(&record.Operation)
+		}
+		check(t, ec2TestDestroy(root, record.Operation, false))
+		got := ec2TestLatest(t, root)
+		if got.State != ec2RecordStateCleanedUp || !got.DestroyRequested || !got.InstanceTerminated {
+			t.Fatalf("%s: missing receipt %+v", step, got)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "id_ed25519")); !os.IsNotExist(err) {
+			t.Fatalf("%s: key not removed: %v", step, err)
+		}
+	}
+	update(nil)
+	check(t, ec2TestDestroy(root, record.Operation, false))
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("unreferenced receipt remains: %v", err)
+	}
+}
+
 func TestEc2DestroyPreservesTerminationProof(t *testing.T) {
 	if ec2FixtureChild(t, "") {
 		return

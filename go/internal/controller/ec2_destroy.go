@@ -254,12 +254,45 @@ func ec2CleanupLocked(ctx context.Context, root, configPath string, cloud *Ec2Cl
 	if err := ec2RemoveConfiguration(ctx, record, root, configPath); err != nil {
 		return err
 	}
+	return ec2FinishLocalCleanupLocked(root, directory, &progress, standby)
+}
+
+// Ec2DestroyInactiveLocked disarms a local operation with no cloud cleanup left.
+func Ec2DestroyInactiveLocked(root string, record *Ec2Record) error {
+	record.DestroyRequested = true
+	if err := record.Save(root); err != nil {
+		return err
+	}
+	directory, err := record.Directory(root)
+	if err != nil {
+		return err
+	}
+	if err := RecordEc2HostTermination(record); err != nil {
+		return err
+	}
+	return ec2FinishLocalCleanupLocked(root, directory, record, false)
+}
+
+func ec2FinishLocalCleanupLocked(root, directory string, record *Ec2Record, standby bool) error {
+	// Manual destroy can race the handoff between standby cleanup and its CAS.
+	// A replacement job ID alone does not mean the attempt is still owned.
+	if record.DestroyRequested && record.ReplacementJobID != nil && !standby {
+		if _, err := os.Stat(store.DatabasePath()); err == nil {
+			row, err := store.LoadEc2HostReplacement(record.Target)
+			if err != nil {
+				return err
+			}
+			standby = row != nil && row.Phase.IsInFlight() && (aws.ToString(row.CurrentAttemptOperation) == record.Operation || aws.ToString(row.CompletedNewOperation) == record.Operation)
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+	}
 	if standby {
 		if err := Ec2RemoveLocalKeys(directory); err != nil {
 			return err
 		}
-		progress.State = Ec2RecordStateCleanedUp
-		return progress.Save(root)
+		record.State = Ec2RecordStateCleanedUp
+		return record.Save(root)
 	}
 	if err := os.RemoveAll(directory); err != nil {
 		return l10n.Errorf("remove local EC2 keys %s: %w", directory, err)
@@ -384,18 +417,7 @@ func Ec2Destroy(ctx context.Context, root, configPath, operation string, cloud *
 		return fmt.Errorf("AWS profile differs from recorded EC2 host")
 	}
 	if current.State != Ec2RecordStateActive {
-		current.DestroyRequested = true
-		if err := current.Save(root); err != nil {
-			return err
-		}
-		directory, err := current.Directory(root)
-		if err != nil {
-			return err
-		}
-		if err := RecordEc2HostTermination(current); err != nil {
-			return err
-		}
-		return os.RemoveAll(directory)
+		return Ec2DestroyInactiveLocked(root, current)
 	}
 	resolved := NewEc2Cloud(&current.Region, current.AwsProfile, cloud.Executor)
 	resolved.loadConfig = cloud.loadConfig

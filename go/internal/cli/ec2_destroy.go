@@ -496,18 +496,7 @@ func ec2DestroyLocatedContext(ctx context.Context, args ec2CommandDestroy, root 
 		if (args.aws.region != nil && *args.aws.region != saved.Region) || (args.aws.awsProfile != nil && !ec2SameProfile(args.aws.awsProfile, saved.AwsProfile)) {
 			return l10n.Errorf("AWS region/profile differs from the saved host; use the recorded region/profile")
 		}
-		saved.DestroyRequested = true
-		if err := saved.Save(root); err != nil {
-			return err
-		}
-		directory, err := saved.Directory(root)
-		if err != nil {
-			return err
-		}
-		if err := controller.RecordEc2HostTermination(saved); err != nil {
-			return err
-		}
-		if err := os.RemoveAll(directory); err != nil {
+		if err := controller.Ec2DestroyInactiveLocked(root, saved); err != nil {
 			return err
 		}
 		fmt.Println(l10n.Fc("EC2 host", "Destroyed %s.", saved.Target))
@@ -536,10 +525,6 @@ func ec2DestroyLocatedContext(ctx context.Context, args ec2CommandDestroy, root 
 		if saved.Account != account {
 			return l10n.Errorf("AWS account %s differs from the host's account %s; select its original credentials", account, saved.Account)
 		}
-		saved.DestroyRequested = true
-		if err := saved.Save(root); err != nil {
-			return err
-		}
 		record = *saved
 	} else {
 		if location.instance == nil {
@@ -565,6 +550,10 @@ func ec2DestroyLocatedContext(ctx context.Context, args ec2CommandDestroy, root 
 		}
 		record.InstanceID = instance.InstanceId
 		record.SpotRequestID = instance.SpotInstanceRequestId
+	}
+	record.DestroyRequested = true
+	if err := record.Save(root); err != nil {
+		return err
 	}
 	if err := ec2CleanupRecordContext(ctx, cloud, &record, root); err != nil {
 		return err

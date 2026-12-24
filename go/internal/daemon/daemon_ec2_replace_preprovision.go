@@ -70,19 +70,25 @@ func ec2PreprovisionStatus(verdict controller.SpotInterruptionVerdict) core.Ec2P
 	}
 }
 
+// Manual destroy records termination too. Only an armed, configured host
+// can supply durable confirmation of a Spot interruption.
+func ec2CheckPreprovisionHost(d ec2ProvisionDeps, row core.Ec2HostReplacementRecord) (old controller.Ec2Record, matches, terminated bool, err error) {
+	old, matches, err = ec2ProvisionCheckOld(d, row)
+	if err == nil && matches {
+		terminated, err = store.IsEc2OperationTerminated(row.OldOperation)
+	}
+	return
+}
+
 func (s *ec2ReplacementService) runEc2ReplacementPreprovisionPhase(ctx context.Context, row core.Ec2HostReplacementRecord, d ec2ProvisionDeps) (core.Ec2HostReplacementRecord, bool, error) {
 	confirmed := ec2PreprovisionFenced(row)
 	parked := row.CurrentAttemptDisposition != nil && (*row.CurrentAttemptDisposition == core.Ec2AttemptDispositionEipDeferred || *row.CurrentAttemptDisposition == core.Ec2AttemptDispositionPreprovisionPaused)
 	if !confirmed && !parked && row.CompletedNewOperation == nil && (row.CurrentAttemptOperation != nil || row.CurrentAttemptIndex < len(row.Placements)) {
-		old, matches, err := ec2ProvisionCheckOld(d, row)
+		old, matches, terminated, err := ec2CheckPreprovisionHost(d, row)
 		if err != nil {
 			return row, false, err
 		}
-		confirmed, err = store.IsEc2OperationTerminated(row.OldOperation)
-		if err != nil {
-			return row, false, err
-		}
-		if matches && !confirmed {
+		if matches && !terminated {
 			// Check AWS once before launching or continuing speculative work so
 			// restart recovery after a zero-mirror fence notices confirmed loss
 			// immediately without starting another placement step.
@@ -146,11 +152,7 @@ func (s *ec2ReplacementService) runEc2ReplacementPreprovisionPhase(ctx context.C
 		return row, false, err
 	}
 	defer lock.Drop()
-	old, matches, err := ec2ProvisionCheckOld(d, row)
-	if err != nil {
-		return row, false, err
-	}
-	terminated, err := store.IsEc2OperationTerminated(row.OldOperation)
+	old, matches, terminated, err := ec2CheckPreprovisionHost(d, row)
 	if err != nil {
 		return row, false, err
 	}
@@ -326,15 +328,11 @@ func (s *ec2ReplacementService) recheckPausedStandby(ctx context.Context, row co
 		return row, false, err
 	}
 	defer lock.Drop()
-	terminated, err := store.IsEc2OperationTerminated(row.OldOperation)
-	if err != nil {
+	old, matches, terminated, err := ec2CheckPreprovisionHost(ec2ProvisionDeps{recordsRoot: d.recordsRoot, configPath: d.configPath}, row)
+	if err != nil || !matches {
 		return row, false, err
 	}
 	if !terminated {
-		old, matches, err := ec2ProvisionCheckOld(ec2ProvisionDeps{recordsRoot: d.recordsRoot, configPath: d.configPath}, row)
-		if err != nil || !matches {
-			return row, false, err
-		}
 		verdict, err := controller.ConfirmSpotInterruption(ctx, &old, d.cloudFactory(ctx, row.Region, row.AwsProfile))
 		if err != nil {
 			return row, false, err

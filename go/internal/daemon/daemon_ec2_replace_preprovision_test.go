@@ -16,7 +16,7 @@ import (
 )
 
 func TestEc2ReplacementPreprovision(t *testing.T) {
-	for _, mode := range []string{"zero-mirror-handoff", "terminated-pause", "deferred-loss", "speculative-failure", "cleaned-receipt", "blocked", "uncertain", "reclaimed", "ready", "quota", "restart", "false", "destroy", "cap", "exhausted", "cleanup-error", "auth", "manual", "shutting"} {
+	for _, mode := range []string{"zero-mirror-handoff", "terminated-pause", "destroyed-pause", "deleted", "deferred-loss", "speculative-failure", "cleaned-receipt", "blocked", "uncertain", "reclaimed", "ready", "quota", "restart", "false", "destroy", "cap", "exhausted", "cleanup-error", "auth", "manual", "shutting"} {
 		t.Run(mode, func(t *testing.T) { testEc2Preprovision(t, mode) })
 	}
 }
@@ -28,7 +28,7 @@ func testEc2Preprovision(t *testing.T, mode string) {
 	oldOp := f.newOp
 	reclaimed := mode == "reclaimed" || mode == "deferred-loss"
 	retry := reclaimed || mode == "speculative-failure"
-	cleanupFailure := mode == "cleanup-error" || mode == "terminated-pause"
+	cleanupFailure := mode == "cleanup-error" || mode == "terminated-pause" || mode == "destroyed-pause"
 	old, found, err := controller.LoadEc2Record(f.root, oldOp)
 	if err != nil || !found {
 		t.Fatal(err)
@@ -345,11 +345,14 @@ func testEc2Preprovision(t *testing.T, mode string) {
 		n, flush := checks(), flushes.Load()
 		restart()
 		pollDaemonTest(t, 5*time.Second, "restart", func() bool { return checks() > n && flushes.Load() > flush })
-	case "false", "destroy", "cleanup-error", "terminated-pause", "cleaned-receipt":
-		if mode == "destroy" {
+	case "false", "destroy", "deleted", "cleanup-error", "terminated-pause", "destroyed-pause", "cleaned-receipt":
+		if mode == "destroy" || mode == "deleted" {
 			old.DestroyRequested = true
-			if err := old.Save(f.root); err != nil {
-				t.Fatal(err)
+			old.InstanceTerminated = true
+			resumeMust(t, old.Save(f.root))
+			resumeMust(t, controller.RecordEc2HostTermination(old))
+			if mode == "deleted" {
+				resumeMust(t, os.RemoveAll(filepath.Join(f.root, oldOp)))
 			}
 		} else {
 			expired.Store(true)
@@ -384,14 +387,28 @@ func testEc2Preprovision(t *testing.T, mode string) {
 			release()
 			n := flushes.Load()
 			pollDaemonTest(t, 3*time.Second, "flush after cleanup failure", func() bool { return flushes.Load() > n })
-			if mode == "terminated-pause" {
+			if mode == "terminated-pause" || mode == "destroyed-pause" {
 				if !paused.PausedBeforeFencing() {
 					t.Fatal("lost fence marker")
 				}
 				s.stop()
 				old.InstanceTerminated = true
 				resumeMust(t, controller.RecordEc2HostTermination(old))
-				resumeMust(t, os.RemoveAll(filepath.Join(f.root, oldOp)))
+				if mode == "destroyed-pause" {
+					old.DestroyRequested = true
+					resumeMust(t, old.Save(f.root))
+					for _, deleted := range []bool{false, true} {
+						if deleted {
+							resumeMust(t, os.RemoveAll(filepath.Join(f.root, oldOp)))
+						}
+						next, _, err := s.recheckPausedStandby(t.Context(), *paused)
+						if err != nil || !next.PausedBeforeFencing() || !load().PausedBeforeFencing() {
+							t.Fatalf("manual destroy (deleted=%v) fenced standby: %+v %v", deleted, next, err)
+						}
+					}
+					return
+				}
+				resumeMust(t, old.Save(f.root))
 				break
 			}
 			fake.mu.Lock()
@@ -415,7 +432,7 @@ func testEc2Preprovision(t *testing.T, mode string) {
 			_, err := os.Stat(filepath.Join(f.root, *row.CurrentAttemptOperation))
 			return os.IsNotExist(err)
 		})
-		if mode == "destroy" || mode == "cleaned-receipt" {
+		if mode == "destroy" || mode == "deleted" || mode == "cleaned-receipt" {
 			return
 		}
 		if len(load().ReapTimestamps) != 1 {
@@ -494,7 +511,7 @@ func testEc2Preprovision(t *testing.T, mode string) {
 		fake.mu.Lock()
 		released := fake.released
 		fake.mu.Unlock()
-		if final.CurrentAttemptDisposition != nil || final.CurrentAttemptOperation == nil || *final.CurrentAttemptOperation != *row.CurrentAttemptOperation || released != (mode != "terminated-pause") || launches.Load() != 1 || steps.Load() != 1 || final.LastError == nil || !strings.Contains(*final.LastError, "mj ec2 destroy "+*row.CurrentAttemptOperation+" --region us-east-1") {
+		if final.CurrentAttemptDisposition != nil || final.CurrentAttemptOperation == nil || *final.CurrentAttemptOperation != *row.CurrentAttemptOperation || !released || launches.Load() != 1 || steps.Load() != 1 || final.LastError == nil || !strings.Contains(*final.LastError, "mj ec2 destroy "+*row.CurrentAttemptOperation+" --region us-east-1") {
 			t.Fatal(final)
 		}
 	} else if mode == "cap" {
@@ -841,7 +858,7 @@ func TestEc2PreprovisionConfigChangeSettlesConfirmedLoss(t *testing.T) {
 	}
 	oldAfter, found, err := controller.LoadEc2Record(f.root, oldOp)
 	if err != nil || !found || !oldAfter.InstanceTerminated {
-		t.Fatalf("old host missing termination termination record after cancel: %+v found=%v err=%v", oldAfter, found, err)
+		t.Fatalf("old host missing termination record after cancel: %+v found=%v err=%v", oldAfter, found, err)
 	}
 	if ec2StoppedBeforeConfirmation(final, oldAfter) {
 		t.Fatal("confirmed cancelled replacement must not look stopped before confirmation")
