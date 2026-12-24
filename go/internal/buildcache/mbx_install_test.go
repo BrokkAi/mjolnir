@@ -522,7 +522,7 @@ func TestVerifiedDownloadCacheSurvivesStagingCleanupAndSupportsOfflineRetry(t *t
 			Env(child, "1").
 			Env("MJ_INSTANCE", "mbx-offline-cache").
 			IsolatedStore(root).
-			Run()
+			Run(t)
 		return
 	}
 	destination := pathJoin(pathJoin(pathJoin(core.CurrentDataLayout().MbxDir(), MbxVersion), "x86_64"), "mbx")

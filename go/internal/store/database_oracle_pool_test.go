@@ -18,7 +18,7 @@ import (
 func TestOraclePoolRoundRetryAndAtomicSettlement(t *testing.T) {
 	const child = "MJ_TEST_ORACLE_POOL_ROUND"
 	if _, ok := os.LookupEnv(child); !ok {
-		targets.NewIsolatedTest(targets.TestName("database::oracle_pool", "TestOraclePoolRoundRetryAndAtomicSettlement")).Env(child, "1").Env("MJ_INSTANCE", "oracle-pool-round").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("database::oracle_pool", "TestOraclePoolRoundRetryAndAtomicSettlement")).Env(child, "1").Env("MJ_INSTANCE", "oracle-pool-round").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	_ = InstallIsolatedTestWriter()

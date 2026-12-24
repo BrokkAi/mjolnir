@@ -21,7 +21,7 @@ import (
 func TestWindowsPreparedCleanupSurvivesStoreCollection(t *testing.T) {
 	const isolated = "MJ_TEST_WINDOWS_PREPARED_CLEANUP_COLLECTION"
 	if os.Getenv(isolated) == "" {
-		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	dir := t.TempDir()

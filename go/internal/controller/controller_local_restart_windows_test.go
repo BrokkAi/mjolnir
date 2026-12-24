@@ -17,7 +17,7 @@ import (
 func TestLocalWindowsRestartReadsUpdatedLaunch(t *testing.T) {
 	const child = "MJ_LOCAL_RESTART_TEST"
 	if os.Getenv(child) == "" {
-		targets.NewIsolatedTest(targets.TestName("controller::tests", t.Name())).IsolatedStore(t.TempDir()).Env(child, "1").Run()
+		targets.NewIsolatedTest(targets.TestName("controller::tests", t.Name())).IsolatedStore(t.TempDir()).Env(child, "1").Run(t)
 		return
 	}
 	writer := store.InstallIsolatedTestWriter()

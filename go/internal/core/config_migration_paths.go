@@ -127,6 +127,11 @@ func RelocateSSHArgs(args []string, oldConfig, newConfig, oldHome, newHome strin
 // PathPush is Rust's PathBuf::push (and Path::join) on this machine.
 func PathPush(base, part string) string { return rustPathPush(base, part) }
 
+// PathPushForSSH is PathPush by the rules of the given operating system.
+func PathPushForSSH(os SshHostOs, base, part string) string {
+	return rustPathPushForOS(base, part, os.IsWindows())
+}
+
 // PathStartsWith is Rust's Path::starts_with: whether base is a component
 // prefix of path.
 func PathStartsWith(path, base string) bool { return pathStartsWith(path, base) }

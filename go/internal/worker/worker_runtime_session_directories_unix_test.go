@@ -132,7 +132,9 @@ func TestCancellingAStalledDirectoryLookupEndsThePreparation(t *testing.T) {
 	ended := make(chan error, 1)
 	go func() {
 		ended <- preparationWriterTrack(ctx, writer, func(ctx context.Context) error {
-			_, err := prepareHarnessPrivateWith(ctx, root, &launch, relay, nil, false, localPreparationStepTimeout, stalled.lookup)
+			_, err := prepareHarnessPrivateWith(ctx, root, &launch, relay, nil, false, harnessPreparationReads{
+				loginTimeout: localPreparationStepTimeout, sessionDirectories: stalled.lookup,
+			})
 			return err
 		})
 	}()

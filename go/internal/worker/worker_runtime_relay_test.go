@@ -2378,16 +2378,16 @@ func TestAnEmptyKimiTurnWithAJournalledLoginFailureReportsTheFailure(t *testing.
 	))
 
 	// What the ACP runtime emits for a prompt that completed with no updates.
-	unanswered := fmt.Sprintf("%s: Kimi Code ended the turn without producing any message, thought or tool call, so this prompt may never have been acted on.", core.PromptEmptyResponseMarker)
+	unanswered := promptUnansweredMessage(core.HarnessKindKimi)
 	code := core.PromptUnansweredStopReason
 	runtimeEvents := []core.RuntimeEvent{
-		core.RuntimeEventWarning{Message: unanswered},
+		core.RuntimeWarningOf(unanswered),
 		core.RuntimeEventPromptFinished{
 			RequestID:  "continue",
 			StopReason: core.PromptUnansweredStopReason,
 			Usage:      nil,
 			Diagnostic: &core.TurnDiagnostic{
-				Message:          unanswered,
+				Message:          unanswered.English(),
 				Code:             &code,
 				HTTPStatus:       nil,
 				ResetAt:          nil,
@@ -2408,6 +2408,11 @@ func TestAnEmptyKimiTurnWithAJournalledLoginFailureReportsTheFailure(t *testing.
 	for _, event := range events {
 		if warning, ok := event.Observation.(core.RelayObservationWarning); ok {
 			warnings = append(warnings, warning.Message)
+			// The words are what a reader is shown, so they replace the
+			// unanswered-prompt sentence with the text.
+			if warning.Words == nil || warning.Words.English() != warning.Message {
+				t.Fatalf("the warning's words are %v, want what its text says: %q", warning.Words, warning.Message)
+			}
 		}
 	}
 	if want := []string{"prompt failed: Stored token for \"kimi-code\" was rejected; re-login required."}; !slices.Equal(warnings, want) {
@@ -7090,7 +7095,7 @@ func TestTheHarnessSandboxTakesItsDirectoriesFromTheLaunchEnvironment(t *testing
 	config.ExcludedEnvironment = append(config.ExcludedEnvironment, "MJ_TOOL_CACHE_DIR")
 	launchEnvironment := map[string]string{"MJ_NX_HOME_DIR": testHostPath("/cache/nx")}
 
-	if got := harnessSandbox(&config, launchEnvironment).directories; !slices.Equal(got, []string{testHostPath("/cache/nx")}) {
+	if got := acpSessionDirectories(&config, launchEnvironment); !slices.Equal(got, []string{testHostPath("/cache/nx")}) {
 		t.Fatalf("%q", got)
 	}
 }
@@ -9289,7 +9294,7 @@ func TestPushGateStartupAndEnvironmentFollowHarnessAndPrimaryOwnership(t *testin
 		runtimeRelayMust(t, err)
 		spec := primarySupervisorSpec(&launch)
 		if harness == core.HarnessKindMuse {
-			if want := []string{"Before-push review is not available for Muse Code; this session runs without review."}; !slices.Equal(notices, want) {
+			if want := "Before-push review is not available for Muse Code; this session runs without review."; len(notices) != 1 || notices[0].English() != want {
 				t.Fatalf("notices = %q", notices)
 			}
 			if runtimeRelayExists(filepath.Join(repository, ".git/hooks/pre-push")) {
@@ -9393,10 +9398,10 @@ func TestPushGateStartupReportsARefusedHookInstallOnce(t *testing.T) {
 	}
 	resolvedHooks, err := core.Canonicalize(hooks)
 	runtimeRelayMust(t, err)
-	if !strings.Contains(notices[0], filepath.Join(resolvedHooks, "pre-push.before-mj")) {
+	if !strings.Contains(notices[0].English(), filepath.Join(resolvedHooks, "pre-push.before-mj")) {
 		t.Fatalf("%s", notices[0])
 	}
-	if !strings.Contains(notices[0], "the gate is not installed") {
+	if !strings.Contains(notices[0].English(), "the gate is not installed") {
 		t.Fatalf("%s", notices[0])
 	}
 	if got := string(runtimeRelayReadFile(t, filepath.Join(hooks, "pre-push"))); got != "existing hook" {

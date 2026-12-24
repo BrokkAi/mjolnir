@@ -19,7 +19,7 @@ import (
 func TestWindowsStaleWorkerPreparationUploadsBeforePermitAndPromotionDoesNot(t *testing.T) {
 	const isolated = "MJ_TEST_WINDOWS_WAKE_STAGE_ORDER"
 	if os.Getenv(isolated) == "" {
-		targets.NewIsolatedTest(targets.TestName("workerstaging::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("workerstaging::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	const id = "0123456789abcdef0123456789abcdef"

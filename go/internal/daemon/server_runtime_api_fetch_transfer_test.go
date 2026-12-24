@@ -124,6 +124,37 @@ func TestPosixFetchSourceToWindowsWorkerKeepsWindowsCollisionsApart(t *testing.T
 	}
 }
 
+// Hard-won: #2053: a fetch from a Windows checkout whose path has `%` was refused.
+func TestWindowsFetchKeepsAPercentPath(t *testing.T) {
+	const session = "0123456789abcdef"
+	const checkout = `C:\work\100% complete`
+	layout := &controller.SessionExportLayout{
+		Backend:       core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "win.test", Os: core.SshHostOsWindows}, Workspace: `.local\share\hel\workspaces\` + session},
+		WorkspaceRoot: checkout, PrimaryRepository: "app",
+		Repositories: []checkpoint.CheckpointRepositorySpec{{ID: "app", RelativeDestination: "."}},
+		ReportRoot:   `C:\Users\dev\reports`,
+	}
+	arguments, err := fetchArguments(layout, checkout+`\%TEMP%\notes.txt`, checkpoint.FetchModeContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	command, err := workerCommandSpec(*layout, session, arguments, "session file fetch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := command.RefuseUnsupportedHost(core.SshHostOsWindows); err != nil {
+		t.Fatal(err)
+	}
+	commands, err := core.FakeWindowsCommandLine(command.Args[len(command.Args)-1], map[string]string{"TEMP": "EXPANDED"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := commands[len(commands)-1]
+	if len(got) < 2 || !slices.Equal(got[2:], arguments) || !slices.Contains(got, checkout+`\%TEMP%\notes.txt`) {
+		t.Fatalf("ran %q, want arguments %q", got, arguments)
+	}
+}
+
 func TestWindowsFetchSourceToPosixWorker(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the destination fixture requires a POSIX filesystem")

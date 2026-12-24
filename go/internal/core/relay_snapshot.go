@@ -3956,6 +3956,18 @@ func (v RelayObservationSessionFault) MarshalJSON() ([]byte, error) {
 
 type RelayObservationWarning struct {
 	Message string `json:"message"`
+	// Words is Message in pieces, for a reader to word in its own language;
+	// nil for a diagnostic that stays English. It needs no relay protocol
+	// gate: a reader decodes observations leniently and checks the digest
+	// over the bytes it read, so one that does not know the field shows
+	// Message.
+	Words *l10n.Message `json:"words,omitempty"`
+}
+
+// RelayWarningOf is the warning words says: its English text, and the words
+// each reader words it from.
+func RelayWarningOf(words l10n.Message) RelayObservationWarning {
+	return RelayObservationWarning{Message: words.English(), Words: &words}
 }
 
 func (RelayObservationWarning) isRelayObservation() {}

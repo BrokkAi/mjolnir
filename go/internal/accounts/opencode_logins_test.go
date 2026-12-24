@@ -33,7 +33,7 @@ func TestMovingToOpencode2KeepsEveryLoginAndRevivesNone(t *testing.T) {
 			Env(child, root).
 			Env("XDG_CONFIG_HOME", filepath.Join(root, "config")).
 			Env("XDG_DATA_HOME", filepath.Join(root, "data")).
-			Run()
+			Run(t)
 		return
 	}
 	home := filepath.Join(root, "config/opencode")
