@@ -1010,12 +1010,12 @@ func (c *Controller) startParkedTarget(sessionID string, backend *core.TargetsTa
 	}
 	if terminated {
 		if c.State.Subagents.ContainsKey(sessionID) {
-			return core.RefusalPreconditionf("The EC2 host for this sub-agent was terminated, so its worker cannot start. Close the sub-agent and start a new one if you still need it.")
+			return core.RefusalPreconditionf("The EC2 host for this sub-agent was terminated, so its worker cannot start. Close the sub-agent and start a new one if you still need it.").Final()
 		}
 		if session == nil || !session.HasRecoveryCopy() {
-			return core.RefusalPreconditionf("The EC2 host for this session was terminated, and there is no recovery copy to resume from. Start a new session to continue the work.")
+			return core.RefusalPreconditionf("The EC2 host for this session was terminated, and there is no recovery copy to resume from. Start a new session to continue the work.").Final()
 		}
-		return core.RefusalPreconditionf("The EC2 host for this session was terminated, so its worker cannot start. Resume the session to continue from its latest recovery copy.")
+		return core.RefusalPreconditionf("The EC2 host for this session was terminated, so its worker cannot start. Resume the session to continue from its latest recovery copy.").Final()
 	}
 	container, err := targets.ParkedContainerOf(backend, sessionID)
 	if err != nil || container == nil {
@@ -1040,9 +1040,9 @@ func (c *Controller) startParkedTarget(sessionID string, backend *core.TargetsTa
 	}
 	if state == targets.ContainerStateMissing {
 		if c.State.Subagents.ContainsKey(sessionID) {
-			return core.RefusalPreconditionf("The container of this sub-agent no longer exists, so its worker cannot start. Close the sub-agent and start a new one if you still need it.").Wrap(errParkedContainerMissing)
+			return core.RefusalPreconditionf("The container of this sub-agent no longer exists, so its worker cannot start. Close the sub-agent and start a new one if you still need it.").Final().Wrap(errParkedContainerMissing)
 		}
-		return core.RefusalPreconditionf("The container of this session no longer exists, so its worker cannot start. Resume the session to continue from its latest recovery copy.").Wrap(errParkedContainerMissing)
+		return core.RefusalPreconditionf("The container of this session no longer exists, so its worker cannot start. Resume the session to continue from its latest recovery copy.").Final().Wrap(errParkedContainerMissing)
 	}
 	if backend.BorrowedFrom != nil {
 		owner, known, err := store.LoadSessionState(*backend.BorrowedFrom)
@@ -1069,7 +1069,7 @@ func recordParkedTargetMissing(session *core.SessionRecord, missing error) error
 	case err != nil:
 		return errors.Join(missing, fmt.Errorf("record that the container is gone: %w", err))
 	case changed && state == core.SessionStateLost:
-		return core.RefusalPreconditionf("The container of this session no longer exists, and there is no recovery copy to resume from. Start a new session to continue the work.").Wrap(errParkedContainerMissing)
+		return core.RefusalPreconditionf("The container of this session no longer exists, and there is no recovery copy to resume from. Start a new session to continue the work.").Final().Wrap(errParkedContainerMissing)
 	}
 	return missing
 }
