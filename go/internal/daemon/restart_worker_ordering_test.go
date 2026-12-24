@@ -107,7 +107,8 @@ esac
 	if unbuildable {
 		dropProfile()
 	}
-	unprepared := unbuildable || mode == "restart-owned"
+	errored := mode == "restart-recovered-error"
+	unprepared := unbuildable || errored || mode == "restart-owned"
 	if mode == "restart-owned" {
 		claim()
 	}
@@ -117,6 +118,13 @@ esac
 	if recovered {
 		intent, err := store.BeginSessionRestart(id, "recovered", new(atomic.Bool), false)
 		must(err)
+		if errored {
+			// The kept target is all Resume has: there is no recovery copy.
+			record, err := store.ReadDurableSessionRecord(id)
+			must(err)
+			record.State, record.Checkpoint, record.PublishedMirrorAtMs = core.SessionStateError, nil, nil
+			must(store.SaveSession(record))
+		}
 		_, err = state.recoverRestarts(ctx, []store.SessionRestartIntent{intent})
 		must(err)
 		result = withOwner(state, func(owner *runtimeStateOwner) lifecycleWatch { return owner.lifecycle[id].result.Clone() })
@@ -190,7 +198,7 @@ esac
 			dropProfile()
 		case "restart-lost", "restart-recovered-lost":
 			record.State = core.SessionStateLost
-			lostMessage = core.RestartRefusal(id, record.State, record.HasRecoveryCopy()).Message()
+			lostMessage = core.RestartRefusal(id, record.State, record.HasResumeSource()).Message()
 			must(store.SaveSession(record))
 		case "restart-taken":
 			claim()
@@ -220,6 +228,11 @@ esac
 	case lost:
 		if err == nil || !strings.Contains(err.Error(), lostMessage) {
 			t.Fatalf("Lost refusal: %v", err)
+		}
+	case errored:
+		refusal, refused := core.RefusalOf(err)
+		if !refused || !strings.Contains(refusal.Message(), "mj resume --session "+id) {
+			t.Fatalf("error refusal: %v", err)
 		}
 	case mode == "restart-owned" || mode == "restart-taken":
 		if err == nil || !strings.Contains(err.Error(), "container upgrade") {
@@ -297,7 +310,7 @@ esac
 	if pending, err := store.LoadWorkerRestart(id); err != nil || pending != nil {
 		t.Fatalf("worker intent left: %+v %v", pending, err)
 	}
-	if mode != "restart-owned" && mode != "restart-taken" && !(lost && recovered) {
+	if mode != "restart-owned" && mode != "restart-taken" && !(recovered && !success) {
 		if pending, err := store.LoadSessionRestart(id); err != nil || pending != nil {
 			t.Fatalf("Restart intent left: %+v %v", pending, err)
 		}

@@ -388,8 +388,8 @@ func TestMoveRecoveryResendsTheLockedSelection(t *testing.T) {
 	operation.InPlace = true
 	operation.InPlaceState.FenceDispatch("store")
 	operation.CaptureContainerSettings(&session)
-	operation.Selection.Consent.DiscardUntracked.Kind = core.ConsentAny
-	operation.Selection.Consent.AbortOperations.Kind = core.ConsentAny
+	operation.Selection.Consent.DiscardUntracked = true
+	operation.Selection.Consent.AbortOperations = true
 	session.AdditionalMounts = nil
 	operation.QueueAdmissionStarted = false
 	operation.Selection.TargetTemplateID = wzPtr("podman")
@@ -1066,8 +1066,8 @@ func TestAnUnknownIndexedProfileLeavesTheRestoreWizardOnItsFirstChoice(t *testin
 	if !ok {
 		t.Fatalf("expected the resume wizard, got %#v", dashboard.mode)
 	}
-	if mode.Profile(dashboard) != 0 || mode.target != 0 {
-		t.Fatalf("profile %d, target %d", mode.Profile(dashboard), mode.target)
+	if mode.Profile(dashboard) != 0 || mode.target != "localhost" {
+		t.Fatalf("profile %d, target %q", mode.Profile(dashboard), mode.target)
 	}
 }
 

@@ -3829,12 +3829,6 @@
         "internal/cli/ec2_create.go"
       ]
     },
-    ".mj/keep/ size: %d byte (not saved on suspend)": {
-      "in": [
-        "internal/tui/dialogs_render.go"
-      ],
-      "other": ".mj/keep/ size: %d bytes (not saved on suspend)"
-    },
     ".mj/keep/: %s, not saved by suspend; copy out anything you need first, for example with `mj fetch`": {
       "in": [
         "internal/cli/api_commands.go"
@@ -6169,11 +6163,6 @@
         "internal/tui/priority_cards.go"
       ]
     },
-    "Confirming discards all untracked files across this session (all repositories, linked worktrees, and files changed since preflight) while saving your Git checkpoint.": {
-      "in": [
-        "internal/tui/dialogs_render.go"
-      ]
-    },
     "Connect another computer over SSH so sessions can run there, bare or in its Podman or Docker.": {
       "in": [
         "internal/tui/actions.go"
@@ -7877,12 +7866,7 @@
         "internal/tui/workspaces.go"
       ]
     },
-    "Discard all untracked and suspend": {
-      "in": [
-        "internal/tui/dialogs_render.go"
-      ]
-    },
-    "Discard all untracked…": {
+    "Discard and suspend": {
       "in": [
         "internal/tui/dialogs_render.go"
       ]
@@ -10270,6 +10254,11 @@
         "internal/tui/wizards_picker.go"
       ]
     },
+    "Keep directory contents to discard (%s):": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Keep editing": {
       "in": [
         "internal/chat/components_dialog_core.go",
@@ -10686,6 +10675,11 @@
     "Looking for usable runtimes on every machine…": {
       "in": [
         "internal/tui/setup_events.go"
+      ]
+    },
+    "Loose files in .mj/keep": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
       ]
     },
     "Lossy: text only; tool calls + reasoning dropped.": {
@@ -13602,6 +13596,7 @@
     },
     "Project %s is no longer configured.": {
       "in": [
+        "internal/tui/availability.go",
         "internal/tui/wizards_dashboard_new_session.go"
       ]
     },
@@ -16796,16 +16791,6 @@
         "internal/tui/dialogs_render.go"
       ]
     },
-    "Some untracked files could not be read to verify their contents.": {
-      "in": [
-        "internal/tui/dialogs_render.go"
-      ]
-    },
-    "Some untracked files could not be read, so their contents cannot be verified before discarding.": {
-      "in": [
-        "internal/tui/dialogs_render.go"
-      ]
-    },
     "Sort: Best match": {
       "in": [
         "internal/tui/resume.go"
@@ -17352,6 +17337,11 @@
       ]
     },
     "Suspend (history only)…": {
+      "in": [
+        "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Suspend deletes the keep directory without saving its contents.": {
       "in": [
         "internal/tui/dialogs_render.go"
       ]
@@ -18973,6 +18963,11 @@
         "internal/controller/controller_resume_session.go"
       ]
     },
+    "This session": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
     "This session already has an operation in progress.": {
       "in": [
         "internal/tui/wizards_dashboard_begin.go"
@@ -18997,6 +18992,11 @@
     "This session failed without a recorded error.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "This session failed, so it has no running agent to restart. Resume it with `mj resume --session %s`.": {
+      "in": [
+        "internal/core/state.go"
       ]
     },
     "This session has no verified recovery copy to resume.": {
@@ -19026,6 +19026,11 @@
     "This session is parked, and Resume starts it where it is. Use `mj move` to change its profile, target, mounts or size, or change its workspace once it runs.": {
       "in": [
         "internal/daemon/daemon_resume.go"
+      ]
+    },
+    "This session is still starting, so it has no agent to restart yet. Wait for it to start, then retry.": {
+      "in": [
+        "internal/core/state.go"
       ]
     },
     "This session is suspended, so it has no running agent to restart. Resume it with `mj resume --session %s`.": {
@@ -26592,7 +26597,7 @@
         "internal/cli/clapparse.go"
       ]
     },
-    "the harness made no session startup progress for %ds; use Restart agent to retry in the existing environment": {
+    "the harness made no session startup progress for %ds": {
       "in": [
         "internal/worker/worker_runtime_unix_dispatch.go"
       ]

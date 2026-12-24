@@ -135,6 +135,14 @@ type SessionRestartIntent struct {
 	ContainerUpgrade *targets.RetainedContainer
 }
 
+// IsCommittedContainerUpgrade reports whether the intent is a container upgrade
+// that has begun to replace the source. From then on only that upgrade can
+// finish or repair the session, so it owns the outcome of the worker it starts.
+// Before that nothing has changed, and the upgrade can still be cancelled.
+func (i *SessionRestartIntent) IsCommittedContainerUpgrade() bool {
+	return i != nil && i.ContainerUpgrade != nil && i.Phase == SessionRestartPhaseRecreatingContainer
+}
+
 // BeginSessionRestart creates one intent, or returns the unfinished intent
 // the session already owns.
 func BeginSessionRestart(sessionID, operationID string, cancelled *atomic.Bool, containerRecreationAcknowledged bool) (SessionRestartIntent, error) {
@@ -399,8 +407,7 @@ func RequestSessionRestartCancel(sessionID, operationID string) error {
 		if err != nil {
 			return struct{}{}, err
 		}
-		if current != nil && current.OperationID == operationID && current.ContainerUpgrade != nil &&
-			current.Phase == SessionRestartPhaseRecreatingContainer {
+		if current.IsCommittedContainerUpgrade() && current.OperationID == operationID {
 			return struct{}{}, errors.New("container replacement already started and cannot be cancelled")
 		}
 		_, err = connection.Exec("UPDATE session_restart_intents SET phase='cancel_requested', updated_at=?3 WHERE session_id=?1 AND operation_id=?2",
@@ -431,7 +438,7 @@ func RecoverCancelledSessionRestart(sessionID, operationID string) error {
 			}
 			if record != nil && record.State == core.SessionStateClosing {
 				record.State = core.SessionStateError
-				message := "Restart was cancelled; the environment was retained. Restart or suspend to continue."
+				message := "Restart was cancelled; the environment was retained. Resume or suspend to continue."
 				record.LastError = &message
 				record.UpdatedAt = sessionRestartNow()
 				if err := updateLifecycleFields(tx, record); err != nil {

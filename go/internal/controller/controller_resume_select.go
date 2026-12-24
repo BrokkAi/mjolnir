@@ -782,8 +782,9 @@ func (c *Controller) ensureMirrorSessionOwnedBy(source restoreSource, sessionID 
 	return ensureMirrorCheckoutOwned(source, checkout)
 }
 
-func moveDestinationNoticeOf(target core.TargetTemplate, operation *core.MoveOperation) (l10n.Message, bool) {
-	source := operation.RecoverySession
+// moveDestinationNotice words the settings a Move of source to target removes.
+// source is the record from before the Move removed them.
+func moveDestinationNotice(target core.TargetTemplate, source *core.SessionRecord) (l10n.Message, bool) {
 	if source == nil {
 		return l10n.Message{}, false
 	}

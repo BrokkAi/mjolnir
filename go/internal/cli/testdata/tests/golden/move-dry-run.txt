@@ -1,5 +1,7 @@
 Route: direct host-to-host (or daemon stream fallback)
-Untracked files: 1, nested repositories: 0, untracked stashes: 0
+Untracked files: 0, nested repositories: 0, untracked stashes: 0
+Keep directory contents to discard (8 B):
+  - This session
 Blockers:
   External worktrees & Git state
     - /workspace/outside

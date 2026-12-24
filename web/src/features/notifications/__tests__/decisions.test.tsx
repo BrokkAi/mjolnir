@@ -136,3 +136,54 @@ it.each(['Steer & resume', 'Ask (keep paused)'])('leaves no toast when sign-out 
   expect(useUiStore.getState().decisionDrafts).toEqual({});
   expect(useUiStore.getState().toasts).toEqual([]);
 });
+
+// The list still names a decision for a moment after the daemon accepts its answer.
+it('keeps an answered decision closed until its card leaves the list', async () => {
+  const dispatch = vi.fn().mockResolvedValue({ accepted: true });
+  useSessionStore.setState({ dispatchAction: dispatch, decisionCards: [card] });
+  render(<DecisionCardItem card={card} row={row} now={10} />);
+  fireEvent.click(screen.getByText(/1\. Alpha/));
+  await act(async () => fireEvent.click(screen.getByText('Confirm selection')));
+  expect(screen.getByText('Confirm selection')).toBeDisabled();
+  expect(screen.getByText('Dismiss')).toBeDisabled();
+  await submitDecision(card, { kind: 'dismiss' });
+  // An update that was already on its way, and another card's removal, do not reopen it.
+  const { applyFrame } = useSessionStore.getState();
+  act(() => { applyFrame({ kind: 'decision_card', card: { ...card, headline: 'Updated' } }); });
+  act(() => { applyFrame({ kind: 'decision_card_removed', decision_id: 'other' }); });
+  expect(screen.getByText('Confirm selection')).toBeDisabled();
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  act(() => { applyFrame({ kind: 'decision_cards_reset' }); applyFrame({ kind: 'decision_cards_synced' }); });
+  expect(useUiStore.getState().decisionDrafts).toEqual({});
+});
+
+it.each(['its card leaves', 'the viewer signs out'])('keeps nothing when %s before the answer is accepted', async event => {
+  let accept!: (result: { accepted: true }) => void;
+  useSessionStore.setState({ decisionCards: [card] });
+  const response = submitDecision(card, { kind: 'dismiss' }, vi.fn(() => new Promise<{ accepted: true }>(resolve => { accept = resolve; })));
+  if (event === 'its card leaves') {
+    useSessionStore.getState().applyFrame({ kind: 'decision_card_removed', decision_id: 'd1' });
+    // The request still owns the decision, so a failure could still be reported.
+    expect(useUiStore.getState().decisionDrafts.d1?.pending).toBeTypeOf('symbol');
+  } else useSessionStore.getState().handleSignedOut();
+  accept({ accepted: true });
+  await response;
+  expect(useUiStore.getState().decisionDrafts).toEqual({});
+});
+
+it('leaves a decision answerable after Ask and after a failed answer', async () => {
+  const dispatch = vi.fn().mockResolvedValueOnce({ accepted: true }).mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ accepted: true });
+  const checkin = { ...card, kind: 'review_checkin' as const };
+  useSessionStore.setState({ dispatchAction: dispatch, decisionCards: [checkin] });
+  render(<DecisionCardItem card={checkin} row={row} now={10} />);
+  const send = async (button: string) => {
+    fireEvent.change(screen.getByLabelText('Quick Reply'), { target: { value: 'Which one?' } });
+    await act(async () => fireEvent.click(screen.getByText(button)));
+  };
+  await send('Ask (keep paused)');
+  await send('Steer & resume');
+  expect(screen.getByRole('alert')).toHaveTextContent('offline');
+  await send('Steer & resume');
+  expect(dispatch).toHaveBeenCalledTimes(3);
+  expect(screen.getByLabelText('Quick Reply')).toBeDisabled();
+});

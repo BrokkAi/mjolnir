@@ -30,13 +30,11 @@ func (d *DashboardState) fixedMoveTargetID(sessionID string) (string, bool) {
 	return "", true
 }
 
-func (d *DashboardState) selectWizardTarget(wizard WizardDraft, index int) DashboardAction {
-	if wizard.Target(d) != index {
+func (d *DashboardState) selectWizardTarget(wizard WizardDraft, id string) DashboardAction {
+	if wizard.TargetID(d) != id {
 		wizard.NoteDraftChange(d, DraftChangeTargetSelected)
-		wizard.SetTarget(d, index)
-		if wizard.PreparesTargetOnSelect(d) {
-			d.prepareWizardTarget(wizard)
-		}
+		wizard.SetTarget(id)
+		d.prepareWizardTarget(wizard)
 	}
 	return d.keep(wizard)
 }
@@ -177,7 +175,7 @@ func (d *DashboardState) TakeWizardReturn() (DashboardAction, bool) {
 // observeMoveChoices updates an active Move and a Move left in Settings.
 func (d *DashboardState) observeMoveChoices() {
 	if mode, ok := d.mode.(ModeResume); ok && mode.moving {
-		d.reselectResumeWizard(d.resumeWizardSelection())
+		d.reconcileResumeWizard()
 	}
 	d.observeMoveWizardReturn()
 }
@@ -262,26 +260,17 @@ func (d *DashboardState) missingProjectDirectories(bundle *core.ProjectBundle) [
 	return missing
 }
 
-// offeredTargetIndices is the indexes into config.Targets (in key order) of
-// the targets the wizards list: every one that is offered
-// (DashboardState.targetOffered). wizard.target keeps indexing the full map;
-// only the rows shown, and the position selected among them, go through this
-// list.
-func (d *DashboardState) offeredTargetIndices() []int {
-	var offered []int
-	for index, id := range slices.Sorted(maps.Keys(d.config.Get().Targets)) {
-		if d.targetOffered(id) {
-			offered = append(offered, index)
-		}
-	}
-	return offered
+// offeredTargets is the targets the wizards list, in order: every one that is
+// offered (DashboardState.targetOffered).
+func (d *DashboardState) offeredTargets() []string {
+	return slices.DeleteFunc(availabilityTargetKeys(d.config.Get()), func(id string) bool { return !d.targetOffered(id) })
 }
 
-// targetRow is the row target (an index into config.Targets) has among the
-// offered targets. A target that is not offered has no row, so the first
-// stands in and Next stays disabled by the target's own rejection.
-func (d *DashboardState) targetRow(target int) int {
-	return max(slices.Index(d.offeredTargetIndices(), target), 0)
+// targetRow is the row target id has among the offered targets. A target that
+// is not offered has no row, so the first stands in and Next stays disabled by
+// the target's own rejection.
+func (d *DashboardState) targetRow(id string) int {
+	return max(slices.Index(d.offeredTargets(), id), 0)
 }
 
 // resumeWizardProfiles is the profiles the resume wizard offers. A record's
@@ -334,7 +323,7 @@ func (d *DashboardState) resumeTargetIncompatibility(sessionID string, targetID 
 	return "", false
 }
 
-// loneTarget is the index of the only target the target step would offer
+// loneTarget is the only target the target step would offer
 // wizard, when that step has nothing else to decide.
 //
 // The step lists every offered target. One counts unless the draft cannot
@@ -344,56 +333,41 @@ func (d *DashboardState) resumeTargetIncompatibility(sessionID string, targetID 
 // or EC2 target is sized on that step, so its step is kept. So is the step
 // of a configuration with a machine no runtime runs on, which the step
 // names.
-func (d *DashboardState) loneTarget(wizard WizardDraft) (int, bool) {
+func (d *DashboardState) loneTarget(wizard WizardDraft) (string, bool) {
 	config := d.config.Get()
 	for range config.MachinesWithoutRuntimes() {
-		return 0, false
+		return "", false
 	}
 	// A wizard reopened after Add machine shows the step the person left it
 	// for. The configuration here may not hold the new machine yet (the save
 	// is acknowledged before the feed delivers it), so its single runtime
 	// would otherwise skip the step that is about to list the machine.
 	if d.reopeningWizard {
-		return 0, false
+		return "", false
 	}
-	ids := slices.Sorted(maps.Keys(config.Targets))
-	found := -1
-	for index, id := range ids {
-		if !d.targetOffered(id) || !wizard.TargetCompatible(d, id) {
-			continue
-		}
-		if found >= 0 {
-			return 0, false
-		}
-		found = index
+	usable := slices.DeleteFunc(d.offeredTargets(), func(id string) bool { return !wizard.TargetCompatible(d, id) })
+	if len(usable) != 1 {
+		return "", false
 	}
-	if found < 0 {
-		return 0, false
+	lone := usable[0]
+	if _, rejected := wizard.TargetRejection(d, lone); rejected || !core.IsBareProjectTarget(config.Targets[lone]) {
+		return "", false
 	}
-	noSize := false
-	switch config.Targets[ids[found]].(type) {
-	case core.TargetTemplateLocalBare, core.TargetTemplateSshBare:
-		noSize = true
-	default:
-	}
-	if _, rejected := wizard.TargetRejection(d, ids[found]); !noSize || rejected {
-		return 0, false
-	}
-	return found, true
+	return lone, true
 }
 
 // skipTargetStep selects the target step's only target when loneTarget finds
 // one, and records whether it did. The caller then advances from the target
 // step, as Next there would; on false it shows the step.
 func (d *DashboardState) skipTargetStep(wizard WizardDraft) bool {
-	index, ok := d.loneTarget(wizard)
+	id, ok := d.loneTarget(wizard)
 	if !ok {
 		wizard.SetTargetStepSkipped(false)
 		return false
 	}
-	if wizard.Target(d) != index {
+	if wizard.TargetID(d) != id {
 		wizard.NoteDraftChange(d, DraftChangeTargetSelected)
-		wizard.SetTarget(d, index)
+		wizard.SetTarget(id)
 	}
 	// A bare target has no size, so this only clears a size left from the
 	// target selected before, and never asks for EC2 sizes.
