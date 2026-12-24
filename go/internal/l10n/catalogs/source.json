@@ -3475,6 +3475,7 @@
         "internal/cli/main.go",
         "internal/client/settings_detection.go",
         "internal/client/settings_machine_check.go",
+        "internal/controller/controller_lifecycle.go",
         "internal/setup/doctor.go",
         "internal/setup/doctor_internal_inference.go",
         "internal/setup/doctor_ssh.go",

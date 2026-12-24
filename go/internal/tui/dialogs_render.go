@@ -1933,10 +1933,18 @@ func renderConfirmation(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	form := &dialog.form
 	form.BeginFrame()
 	if suspend.keep != nil {
-		body = suspend.keep.render(frame, body, form)
+		suspend.keep.hidden = !suspend.keep.fits(body)
+		if suspend.keep.hidden {
+			// Scroll one text, so that no warning is out of reach. The keep
+			// warning goes first: the list that would show it is not there.
+			paragraph = dialogsParagraph(append([]chat.Line{keepWarningLine()}, lines...)).WithWrap(chat.Wrap{Trim: false})
+		} else {
+			body = suspend.keep.render(frame, body, form)
+		}
 	}
 	maxScroll := max(min(paragraph.LineCount(max(body.Dx(), 1)), dialogsMaxU16)-body.Dy(), 0)
 	dialog.maxScroll = maxScroll
+	dialog.pageRows = min(max(body.Dy(), 1), 5)
 	frame.RenderWidget(paragraph.WithScroll(min(dialog.scroll, maxScroll), 0), body)
 	errorStyle := chat.Style{}.Foreground(chat.ThemePalette().Error).Bold()
 	titleLine := dismissibleModalTitle(&form.Form, popup, strings.TrimSpace(title), errorStyle, true)

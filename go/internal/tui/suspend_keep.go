@@ -27,6 +27,8 @@ type keepBrowser struct {
 	levels    []keepLevel // first level selects a root
 	pending   *DashboardActionListKeep
 	cancel    context.CancelFunc
+	// hidden is set by each draw: the terminal is too short for the list.
+	hidden bool
 }
 
 type keepLevel struct {
@@ -193,8 +195,16 @@ func (b *keepBrowser) row(i, width int) chat.Line {
 
 const keepVisibleRows = 8
 
+// The rows of the confirmation, which scrolls on its own, that the list
+// leaves in place.
+const keepConfirmationRows = 4
+
+func keepWarningLine() chat.Line {
+	return chat.StyledLine(l10n.T("Suspend deletes the keep directory without saving its contents."), dialogsWarningStyle())
+}
+
 func keepWarning() chat.Paragraph {
-	return dialogsParagraph([]chat.Line{chat.StyledLine(l10n.T("Suspend deletes the keep directory without saving its contents."), dialogsWarningStyle())}).WithWrap(chat.Wrap{Trim: false})
+	return dialogsParagraph([]chat.Line{keepWarningLine()}).WithWrap(chat.Wrap{Trim: false})
 }
 
 // height is the room render uses when it has all it wants: the warning, the
@@ -204,21 +214,21 @@ func (b *keepBrowser) height(width int) int {
 	return warning.LineCount(max(width, 1)) + 2 + keepVisibleRows
 }
 
-// Reserve the warning and list above the buttons. Leave at least four
-// lines for the independently scrollable confirmation when space permits.
+// fits reports whether area holds the warning, the path, the key hint and one
+// row of the list below the confirmation.
+func (b *keepBrowser) fits(area uv.Rectangle) bool {
+	warning := keepWarning()
+	return area.Dy() >= keepConfirmationRows+warning.LineCount(max(area.Dx(), 1))+3
+}
+
+// render draws the warning and the list above the buttons, in an area they
+// fit, and returns the rest for the confirmation.
 func (b *keepBrowser) render(frame *chat.Frame, area uv.Rectangle, form *chat.Dialog[DialogControl]) uv.Rectangle {
 	warning := keepWarning()
 	h := warning.LineCount(max(area.Dx(), 1))
-	if area.Dy() < h+3 {
-		// The list does not fit. Still say what Suspend deletes.
-		h = min(h, area.Dy())
-		area.Max.Y -= h
-		frame.RenderWidget(warning, uv.Rect(area.Min.X, area.Max.Y, area.Dx(), h))
-		return area
-	}
-	rows := min(keepVisibleRows, max(area.Dy()-h-2-4, 1))
+	rows := min(keepVisibleRows, area.Dy()-h-2-keepConfirmationRows)
 	list := uv.Rect(area.Min.X, area.Max.Y-rows, area.Dx(), rows)
-	area.Max.Y = max(area.Min.Y, list.Min.Y-h-2)
+	area.Max.Y = list.Min.Y - h - 2
 	frame.RenderWidget(warning, uv.Rect(area.Min.X, list.Min.Y-h-2, area.Dx(), h))
 	l := b.current()
 	path := ".mj/keep/"

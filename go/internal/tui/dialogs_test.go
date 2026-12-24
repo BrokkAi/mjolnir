@@ -1058,6 +1058,9 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 			for _, size := range [][2]int{{80, 24}, {100, 36}, {80, 9}} {
 				appendDialogRender(&output, preflight.label, size[0], size[1], drawn(dashboard, size[0], size[1]))
 			}
+			// All of the text must stay in reach when the list is not there.
+			dashboard.HandleKey(key(tea.KeyPgDown))
+			appendDialogRender(&output, preflight.label+", scrolled", 80, 9, drawn(dashboard, 80, 9))
 			continue
 		}
 		if !reflect.DeepEqual(action, DashboardAction(DashboardActionNone{})) {

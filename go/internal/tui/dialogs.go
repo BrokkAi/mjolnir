@@ -617,6 +617,7 @@ const (
 type ConfirmDialog struct {
 	scroll       int
 	maxScroll    int
+	pageRows     int // how far a page key scrolls, measured with maxScroll
 	confirmation Confirmation
 	// sessionName is the name the Sessions list shows for the session the
 	// confirmation is about. The body names the session by it, and falls back
@@ -1809,10 +1810,12 @@ func (d *DashboardState) handleImportBundleEvent(event tea.Msg, confirmation Imp
 
 func (d *DashboardState) handleConfirmationEvent(event tea.Msg, dialog ConfirmDialog) DashboardAction {
 	if c, ok := dialog.confirmation.(ConfirmationSuspendSession); ok && c.keep != nil {
-		b := c.keep
 		// Component dispatch takes the modal out of d.mode. Restore it so
 		// CancelModal can cancel the listing on every dismissal path.
 		d.mode = ModeConfirm{&dialog}
+	}
+	if c, ok := dialog.confirmation.(ConfirmationSuspendSession); ok && c.keep != nil && !c.keep.hidden {
+		b := c.keep
 		dialog.form.Declare(DialogControlKeep, b.control())
 		focused := dialog.form.IsFocused(DialogControlKeep)
 		if press, ok := event.(tea.KeyPressMsg); ok {
@@ -1875,9 +1878,9 @@ func (d *DashboardState) handleConfirmationEvent(event tea.Msg, dialog ConfirmDi
 		if press, ok := event.(tea.KeyPressMsg); ok {
 			switch chat.KeyPressCode(press) {
 			case tea.KeyPgDown:
-				dialog.scroll = min(dialog.scroll+5, dialog.maxScroll)
+				dialog.scroll = min(dialog.scroll+dialog.pageRows, dialog.maxScroll)
 			case tea.KeyPgUp:
-				dialog.scroll = max(dialog.scroll-5, 0)
+				dialog.scroll = max(dialog.scroll-dialog.pageRows, 0)
 			case tea.KeyHome:
 				dialog.scroll = 0
 			default:
