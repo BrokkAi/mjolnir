@@ -851,7 +851,7 @@ func TestAWindowsSessionStagesMjolnirIntegrationsAndItsOwnPaths(t *testing.T) {
 			SSH:             ssh,
 			Permissions:     core.PermissionModeGuardian,
 			WorkspacePrefix: ".local/share/hel/workspaces",
-			WritablePaths:   []string{"~/cache/tool", `D:\data`},
+			WritablePaths:   []string{"~//cache/tool", `D:\data`},
 		}
 		config.Targets["winbox"] = template
 		id := fmt.Sprintf("%02d666666666666666666666666666666", index)

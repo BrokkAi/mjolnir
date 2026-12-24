@@ -306,6 +306,11 @@ func RewriteStagedConfigAndFiles(sourceConfigPath string, outputConfigPath strin
 			return nil, fmt.Errorf("migrated target ID %s already exists", core.RustDebugString(id))
 		}
 		config.Targets[id] = rewriteStagedConfigAndFilesSSHTemplate(entry.target, &sourceSSH)
+		if bare, ok := entry.target.(core.TargetTemplateLocalBare); ok {
+			// They name the source's directories, as its build cache does.
+			bare.WritablePaths = nil
+			config.Targets[entry.id] = bare
+		}
 		if _, taken := byKind[entry.kind]; !taken {
 			byKind[entry.kind] = id
 		}
@@ -429,6 +434,7 @@ func rewriteStagedConfigAndFilesSSHTemplate(target core.TargetTemplate, ssh *cor
 			SSH:             owned,
 			Permissions:     core.PermissionModeGuardian,
 			WorkspacePrefix: core.DefaultWorkspacePrefix,
+			WritablePaths:   target.WritablePaths,
 		}
 	case core.TargetTemplateLocalPodman:
 		return core.TargetTemplateSshPodman{SSH: owned, ContainerTemplate: target.ContainerTemplate}

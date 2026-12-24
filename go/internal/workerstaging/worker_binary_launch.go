@@ -295,33 +295,33 @@ func WorkerLaunchConfigWithCheckout(session *core.SessionRecord, checkout core.C
 	return WorkerLaunchConfigWithCheckoutAndResolver(session, checkout, profile, bundle, backend, workerWorkspace, target, targetEnvironment, config, awsSource, pinnedMemoryKey, nil)
 }
 
-// ConfiguredWritablePaths is the writable_paths setting of the session's
-// target for an agent working under configured approvals. An unconstrained
-// agent needs no grant.
-func ConfiguredWritablePaths(config *core.Config, session *core.SessionRecord, policy core.ExecutionPolicy) []string {
+// ConfiguredWritablePaths is the writable_paths setting that applies to the
+// session at backend when its agent works under configured approvals. An
+// unconstrained agent needs no grant.
+func ConfiguredWritablePaths(config *core.Config, session *core.SessionRecord, backend *core.TargetsTargetLocator, policy core.ExecutionPolicy) []string {
 	if policy != core.ExecutionPolicyConfiguredApprovals {
 		return nil
 	}
-	return core.TargetWritablePaths(config.Targets[session.TargetTemplateID])
+	return core.TargetWritablePaths(config.Targets[session.TargetTemplateID], backend)
 }
 
 // launchWritablePath is a writable_paths entry as the launch file names it.
 // The worker on an SSH machine starts in the login's home and resolves a
-// relative path there; a local worker does not, so this process expands `~/`
-// for it. False for a target that has no such setting.
-func launchWritablePath(backend *core.TargetsTargetLocator, path string) (string, bool, error) {
-	switch backend.Kind {
-	case core.TargetsTargetLocatorLocalBare:
-		expanded, err := core.ExpandLocal(path)
-		return expanded, true, err
-	case core.TargetsTargetLocatorSshBare, core.TargetsTargetLocatorSshHostBare:
-		if rest, home := core.HomeRelativeForSSH(backend.HostOS(), path); home {
-			return rest, true, nil
-		}
-		return path, true, nil
-	default:
-		return "", false, nil
+// relative path there; a local worker does not, so this process does it.
+func launchWritablePath(backend *core.TargetsTargetLocator, entry string) (string, error) {
+	hostOS := backend.HostOS()
+	path, belowHome, ok := core.WritablePathForSSH(hostOS, entry)
+	if !ok {
+		return "", fmt.Errorf("invalid writable path %q", entry)
 	}
+	if !belowHome || backend.Kind != core.TargetsTargetLocatorLocalBare {
+		return path, nil
+	}
+	home, ok := core.UserHome()
+	if !ok {
+		return "", errors.New("Cannot expand ~: the home directory is unavailable.")
+	}
+	return core.JoinForSSH(hostOS, home, path), nil
 }
 
 func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, checkout core.Checkout, profile *core.HarnessProfile, bundle *core.ProjectBundle, backend *core.TargetsTargetLocator, workerWorkspace LaunchWorkspace, target *core.TargetRuntimeSettings, targetEnvironment map[string]string, config *core.Config, awsSource *core.AwsCredentialSource, pinnedMemoryKey *string, resolver *core.CodexProviderResolver) (core.WorkerLaunchConfig, *core.ProjectMemoryLaunchConfig, string, error) {
@@ -367,15 +367,14 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 		}
 	}
 	// Muse takes a single root; PrepareWorkerFilesFor says it goes without.
+	// The worker leaves out one that repeats another directory.
 	if profile.Kind != core.HarnessKindMuse {
-		for _, configured := range ConfiguredWritablePaths(config, session, executionPolicy) {
-			path, applies, err := launchWritablePath(backend, configured)
+		for _, entry := range ConfiguredWritablePaths(config, session, backend, executionPolicy) {
+			path, err := launchWritablePath(backend, entry)
 			if err != nil {
 				return fail(err)
 			}
-			if applies && !contains(additionalDirectories, path) && !contains(writableDirectories, path) {
-				writableDirectories = append(writableDirectories, path)
-			}
+			writableDirectories = append(writableDirectories, path)
 		}
 	}
 	if profile.Kind == core.HarnessKindMuse && len(additionalDirectories) != 0 {

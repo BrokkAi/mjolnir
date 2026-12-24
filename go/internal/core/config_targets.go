@@ -1479,31 +1479,32 @@ func targetTemplateWithoutLaunchOnlySettings(t TargetTemplate) TargetTemplate {
 	return t.withContainer(stripped)
 }
 
-// TargetWritablePaths is a bare target's writable_paths; nil for a target of
-// another kind, which has none.
-func TargetWritablePaths(t TargetTemplate) []string {
-	switch t := t.(type) {
+// TargetWritablePaths is the writable_paths that template gives a session
+// running at backend. They name directories of the template's machine, so a
+// session that is still on another one, because the target was changed since
+// it was placed, gets none.
+func TargetWritablePaths(template TargetTemplate, backend *TargetsTargetLocator) []string {
+	switch template := template.(type) {
 	case TargetTemplateLocalBare:
-		return t.WritablePaths
+		if backend.Kind == TargetsTargetLocatorLocalBare {
+			return template.WritablePaths
+		}
 	case TargetTemplateSshBare:
-		return t.WritablePaths
+		configured := SshTargetFromSshConnection(&template.SSH)
+		if (backend.Kind == TargetsTargetLocatorSshBare || backend.Kind == TargetsTargetLocatorSshHostBare) &&
+			backend.HostOS() == template.HostOS() && SameSshTarget(backend.SSH, &configured) {
+			return template.WritablePaths
+		}
 	default:
-		return nil
 	}
+	return nil
 }
 
-// validateWritablePaths refuses a path that does not name one directory on a
-// machine running os.
 func validateWritablePaths(id string, os SshHostOs, paths []string) error {
 	for _, path := range paths {
-		rest, home := HomeRelativeForSSH(os, path)
-		below := slices.ContainsFunc(ComponentsForSSH(os, rest), func(component string) bool { return component != "." })
-		if home && !below || !home && !IsAbsoluteIncludingUNCForSSH(os, path) {
-			return l10n.NewError("target %s: writable path %s must be absolute on that machine or start with ~/ and name a directory below the home directory",
+		if _, _, ok := WritablePathForSSH(os, path); !ok {
+			return l10n.NewError("target %s: writable path %s must be absolute on that machine, or start with ~/ and name a directory below the home directory, and must not contain ..",
 				debugString(id), debugString(path))
-		}
-		if HasParentDirForSSH(os, path) {
-			return l10n.NewError("target %s: writable path %s must not contain ..", debugString(id), debugString(path))
 		}
 	}
 	return nil

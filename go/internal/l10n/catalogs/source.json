@@ -25568,12 +25568,7 @@
         "internal/core/config_machines.go"
       ]
     },
-    "target %s: writable path %s must be absolute on that machine or start with ~/ and name a directory below the home directory": {
-      "in": [
-        "internal/core/config_targets.go"
-      ]
-    },
-    "target %s: writable path %s must not contain ..": {
+    "target %s: writable path %s must be absolute on that machine, or start with ~/ and name a directory below the home directory, and must not contain ..": {
       "in": [
         "internal/core/config_targets.go"
       ]

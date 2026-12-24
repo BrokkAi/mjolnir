@@ -2167,6 +2167,8 @@ func TestWritablePathsBelongToBareRuntimesAndSurviveSaving(t *testing.T) {
 		{"builder", "bare", "~/", "must be absolute"},
 		{"builder", "bare", "~/./", "must be absolute"},
 		{"builder", "bare", `\data`, "must be absolute"},
+		{"winbox", "bare", `~/C:\data`, "must be absolute"},
+		{"winbox", "bare", `~/cache/D:/data`, "must be absolute"},
 		{"builder", "bare", "~other/data", "must be absolute"},
 		{"builder", "bare", `D:\data`, "must be absolute"},
 		{"builder", "bare", `~\data`, "must be absolute"},
@@ -2178,6 +2180,57 @@ func TestWritablePathsBelongToBareRuntimesAndSurviveSaving(t *testing.T) {
 			ConfigVersion, refused.kind, refused.machine, refused.path, machines))
 		if message := configTestLoadError(t, path); !strings.Contains(message, refused.want) {
 			t.Errorf("%s %s %q: %s", refused.machine, refused.kind, refused.path, message)
+		}
+	}
+}
+
+// A target can be changed while a session placed on its old machine lives on;
+// the new paths name directories of another machine.
+func TestWritablePathsApplyOnlyOnTheirTargetsMachine(t *testing.T) {
+	connection := SshConnection{Host: "builder", User: configTestPtr("dev"), IdentityFile: configTestPtr("/keys/one")}
+	paths := []string{"/srv/data"}
+	placed := func(kind TargetsTargetLocatorKind, change func(*SshConnection)) *TargetsTargetLocator {
+		ssh := connection
+		change(&ssh)
+		target := SshTargetFromSshConnection(&ssh)
+		return &TargetsTargetLocator{Kind: kind, SSH: &target}
+	}
+	same := func(*SshConnection) {}
+	remote := TargetTemplateSshBare{SSH: connection, Permissions: PermissionModeGuardian, WritablePaths: paths}
+	local := TargetTemplateLocalBare{WritablePaths: paths}
+	here := &TargetsTargetLocator{Kind: TargetsTargetLocatorLocalBare}
+	for name, test := range map[string]struct {
+		template TargetTemplate
+		backend  *TargetsTargetLocator
+		applies  bool
+	}{
+		"this machine":           {local, here, true},
+		"the SSH machine":        {remote, placed(TargetsTargetLocatorSshBare, same), true},
+		"its migrated placement": {remote, placed(TargetsTargetLocatorSshHostBare, same), true},
+		"another host":           {remote, placed(TargetsTargetLocatorSshBare, func(ssh *SshConnection) { ssh.Host = "other" }), false},
+		"another login":          {remote, placed(TargetsTargetLocatorSshBare, func(ssh *SshConnection) { ssh.User = configTestPtr("root") }), false},
+		"another route":          {remote, placed(TargetsTargetLocatorSshBare, func(ssh *SshConnection) { ssh.ExtraArgs = []string{"-oHostName=other"} }), false},
+		"another system":         {remote, placed(TargetsTargetLocatorSshBare, func(ssh *SshConnection) { ssh.Os = SshHostOsWindows }), false},
+		"a container there":      {remote, placed(TargetsTargetLocatorSshPodman, same), false},
+		"local, now remote":      {remote, here, false},
+		"remote, now local":      {local, placed(TargetsTargetLocatorSshBare, same), false},
+		"a removed target":       {nil, here, false},
+	} {
+		if got := TargetWritablePaths(test.template, test.backend); (len(got) != 0) != test.applies {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+	// What follows `~/` never becomes an absolute path or another name.
+	for _, entry := range []struct {
+		os           SshHostOs
+		entry, below string
+	}{
+		{SshHostOsPosix, "~//data", "data"},
+		{SshHostOsPosix, `~/./a\b/c:d`, `a\b/c:d`},
+		{SshHostOsWindows, `~\\data\.\x`, "data/x"},
+	} {
+		if got, belowHome, ok := WritablePathForSSH(entry.os, entry.entry); got != entry.below || !belowHome || !ok {
+			t.Errorf("%q reads as %q, %v, %v", entry.entry, got, belowHome, ok)
 		}
 	}
 }

@@ -238,16 +238,27 @@ func TextForSSH(os SshHostOs, path string) string {
 	panic("unclassified SSH host os " + string(os))
 }
 
-// HomeRelativeForSSH is what follows `~/` in a path below the login's home on
-// a target of the given operating system, or false for any other path. A
-// relative path in a worker's launch file names the same place, because the
-// worker starts in that home.
-func HomeRelativeForSSH(os SshHostOs, path string) (string, bool) {
-	rest, ok := strings.CutPrefix(path, "~/")
-	if !ok && os.IsWindows() {
-		rest, ok = strings.CutPrefix(path, `~\`)
+// WritablePathForSSH reads one writable_paths entry for a machine running os;
+// ok is false for one that names no directory there. An absolute path is
+// returned as written. For one that starts with `~/`, belowHome is true and
+// path is relative to the login's home: it is built from its components, so it
+// is never empty and no later reader can take it for an absolute path.
+func WritablePathForSSH(os SshHostOs, entry string) (path string, belowHome, ok bool) {
+	if HasParentDirForSSH(os, entry) {
+		return "", false, false
 	}
-	return rest, ok
+	rest, belowHome := strings.CutPrefix(entry, "~/")
+	if !belowHome && os.IsWindows() {
+		rest, belowHome = strings.CutPrefix(entry, `~\`)
+	}
+	if !belowHome {
+		return entry, false, IsAbsoluteIncludingUNCForSSH(os, entry)
+	}
+	components := slices.DeleteFunc(ComponentsForSSH(os, rest), func(component string) bool { return component == "." })
+	if len(components) == 0 || os.IsWindows() && strings.Contains(rest, ":") {
+		return "", false, false
+	}
+	return strings.Join(components, "/"), true, true
 }
 
 // ComponentsForSSH splits a target path without discarding dot components.

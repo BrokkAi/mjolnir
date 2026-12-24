@@ -364,7 +364,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 			}
 		}
 	}
-	if paths := workerstaging.ConfiguredWritablePaths(config, session, launch.ExecutionPolicy); len(paths) > 0 && profile.Kind == core.HarnessKindMuse {
+	if paths := workerstaging.ConfiguredWritablePaths(config, session, backend, launch.ExecutionPolicy); len(paths) > 0 && profile.Kind == core.HarnessKindMuse {
 		executor.NotifyNotice(l10n.F("Muse works in one directory, so it cannot use the runtime's writable directories: %s", strings.Join(paths, ", ")))
 	}
 	stagedProfile := StagedWorkerProfile{Settings: settings}
