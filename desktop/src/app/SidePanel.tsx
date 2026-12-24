@@ -1,18 +1,17 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { Bot, Eye, FileDiff, Info, LoaderCircle, RotateCw, ShieldAlert, ShieldCheck, X } from 'lucide-react';
 import { DiffWarning, untrackedLabel, useSessionDiff } from '@/features/conversation/SessionDiffSheet';
-import type { NativeAgent, SessionRow } from '@/api/types';
+import type { SessionRow } from '@/api/types';
 import { describeError } from '@/features/conversation/format';
 import { selectSessionRow, serverNow, useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore } from '@/stores/useUiStore';
-import { isIdleAttention } from '@/stores/selectors';
+import { NativeAgentRow, useSessionChildren } from '@/features/conversation/SubagentsSheet';
 import { activeLocale, t, tc, tf, tn } from '@/l10n';
 import { DiffView } from './DiffView';
 import { displayAttention, snippet } from './model';
 import { useDesktop, type PanelMode } from './store';
 import { AttentionGlyph, Button, IconButton, withElements } from './ui';
 import { useViewerSessionsPage } from '@/features/useViewerSessionsPage';
-import { compareSessionCreation } from './sessionOrder';
 
 function Empty({ children }: { children: ReactNode }) {
   return <div className="px-4 py-8 text-center text-muted">{children}</div>;
@@ -133,13 +132,13 @@ function LiveChanges({ session }: { session: SessionRow }) {
   );
 }
 
-function SessionLine({ row, label, active }: { row: SessionRow; label: string; active: boolean }) {
+function SessionLine({ row, label }: { row: SessionRow; label: string }) {
   const open = useDesktop(state => state.open);
   return (
     <button
       type="button"
       onClick={event => open(row.id, event.altKey)}
-      className={`flex w-full items-start gap-2 border-b border-line px-3 py-2 text-left hover:bg-raised ${active ? 'bg-raised' : ''}`}
+      className="flex w-full items-start gap-2 border-b border-line px-3 py-2 text-left hover:bg-raised"
     >
       <span className="mt-0.5"><AttentionGlyph {...displayAttention(row)} /></span>
       <span className="min-w-0 flex-1">
@@ -148,6 +147,16 @@ function SessionLine({ row, label, active }: { row: SessionRow; label: string; a
         <span className="block truncate text-[11px] text-muted">{label} · {row.profile_id} · {row.target_id}</span>
       </span>
     </button>
+  );
+}
+
+function ReviewerList({ reviewers }: { reviewers: SessionRow[] }) {
+  if (!reviewers.length) return null;
+  return (
+    <>
+      <h3 className="border-y border-line bg-surface px-3 py-1 text-[11px] font-semibold uppercase tracking-wide text-muted">{t('Reviewers')}</h3>
+      {reviewers.map(row => <SessionLine key={row.id} row={row} label={t('reviewer')} />)}
+    </>
   );
 }
 
@@ -200,81 +209,37 @@ function Review({ session }: { session: SessionRow }) {
           {trigger && <span className="text-[11px] text-muted">{trigger === 'push' ? t('Automatic review: before every push') : t('Automatic review: off')}</span>}
         </div>
       </div>
-      {reviewers.length > 0 && (
-        <>
-          <h3 className="border-y border-line bg-surface px-3 py-1 text-[11px] font-semibold uppercase tracking-wide text-muted">{t('Reviewers')}</h3>
-          {reviewers.map(row => <SessionLine key={row.id} row={row} label={t('reviewer')} active={false} />)}
-        </>
-      )}
+      <ReviewerList reviewers={reviewers} />
       {page.error && <button type="button" onClick={page.retry} role="alert" className="px-3 text-danger">{page.error}</button>}
       {page.hasMore && <Button onClick={page.loadMore} disabled={page.loading}>{t('Load more')}</Button>}
     </div>
   );
 }
 
-/** A native sub-agent's state, which the agent's harness reports. */
-const NATIVE_STATE: Record<NativeAgent['state'], () => string> = {
-  running: () => tc('sub-agent state', 'running'),
-  completed: () => tc('sub-agent state', 'completed'),
-  failed: () => tc('sub-agent state', 'failed'),
-  cancelled: () => tc('sub-agent state', 'cancelled'),
-  disconnected: () => tc('sub-agent state', 'disconnected'),
-};
-
-const NATIVE_TONE: Record<NativeAgent['state'], string> = {
-  running: 'text-ok',
-  completed: 'text-muted',
-  failed: 'text-danger',
-  cancelled: 'text-muted',
-  disconnected: 'text-warn',
-};
-
 function Agents({ session }: { session: SessionRow }) {
-  const rows = useSessionStore(state => state.sessionsById);
-  const root = useSessionStore(state => (session.subagent_parent_id && selectSessionRow(state, session.subagent_parent_id)) || session);
-  const page = useViewerSessionsPage({ scope: 'children', parent_id: root.id });
-  const children = useMemo(
-    () => {
-      const ids = new Set(root.subagent_session_ids ?? []);
-      return Object.values({ ...Object.fromEntries(page.rows.map(row => [row.id, row])), ...rows })
-        .filter(row => row.subagent_parent_id === root.id && (Boolean(rows[row.id]) || ids.has(row.id)))
-        .sort(compareSessionCreation);
-    },
-    [rows, page.rows, root.id, root.subagent_session_ids],
-  );
-  const reviewerIds = new Set(root.reviewer_session_ids ?? []);
-  const native = root.detail === false ? [] : root.native_subagents ?? [];
-  const nativeAttention = (root.detail === false ? undefined : root.native_subagent_attention) ?? {};
-  // Like the terminal's Sub-agents list, the panel opens without idle
-  // sub-agents. Reviewers and the open session stay listed.
-  const [showIdle, setShowIdle] = useState(false);
-  if (children.length === 0 && native.length === 0 && !page.loading && !page.error && !page.hasMore) return <Empty>{t('This session has not started any sub-agents.')}</Empty>;
-  const shownChildren = showIdle
-    ? children
-    : children.filter(row => reviewerIds.has(row.id) || row.id === session.id || !isIdleAttention(row.attention));
-  const shownNative = showIdle ? native : native.filter(agent => !isIdleAttention(nativeAttention[agent.session_id]));
-  const idleCount = children.length - shownChildren.length + native.length - shownNative.length;
+  const parent = useSessionStore(state => session.subagent_parent_id && selectSessionRow(state, session.subagent_parent_id));
+  const detail = session.detail === false ? undefined : session;
+  const { page, total, loading, shownSubagents, shownNatives, loadedReviewers, idleToggle } = useSessionChildren({
+    sessionId: session.id,
+    subagentSessionIds: session.subagent_session_ids,
+    reviewerSessionIds: session.reviewer_session_ids,
+    nativeAgents: detail?.native_subagents,
+    nativeAttention: detail?.native_subagent_attention,
+  });
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
-      <SessionLine row={root} label={t('parent')} active={root.id === session.id} />
-      <div className="pl-4">
-        {shownChildren.map(row => <SessionLine key={row.id} row={row} label={reviewerIds.has(row.id) ? t('reviewer') : t('sub-agent')} active={row.id === session.id} />)}
-        {shownNative.map(agent => (
-          <div key={agent.stable_id ?? agent.session_id} className="flex items-center gap-2 border-b border-line px-3 py-2">
-            <Bot size={14} className="shrink-0 text-muted" aria-hidden />
-            <span className="min-w-0 flex-1 truncate">{agent.name}</span>
-            <span className={`shrink-0 text-[11px] ${NATIVE_TONE[agent.state]}`}>{NATIVE_STATE[agent.state]?.() ?? agent.state}</span>
-          </div>
-        ))}
-      </div>
-      {showIdle ? (
-        <Button onClick={() => setShowIdle(false)}>{t('Hide idle sub-agents')}</Button>
-      ) : idleCount > 0 ? (
-        <Button onClick={() => setShowIdle(true)}>{tn(idleCount, 'Show %d idle sub-agent', 'Show %d idle sub-agents', idleCount)}</Button>
-      ) : null}
+      {parent && <SessionLine row={parent} label={t('parent')} />}
+      {total === 0 && <Empty>{t('This session has not started any sub-agents.')}</Empty>}
+      {loading && <Empty>{t('Loading…')}</Empty>}
+      {idleToggle}
+      {shownSubagents.map(row => <SessionLine key={row.id} row={row} label={t('sub-agent')} />)}
+      {shownNatives.map(agent => (
+        <NativeAgentRow key={agent.session_id} agent={agent} ownerSessionId={session.id} />
+      ))}
+      <ReviewerList reviewers={loadedReviewers} />
       {page.error && <button type="button" onClick={page.retry} role="alert" className="px-3 text-danger">{page.error}</button>}
       {page.hasMore && <Button onClick={page.loadMore} disabled={page.loading}>{t('Load more')}</Button>}
-      {children.length > 0 && <p className="px-3 py-2 text-[11px] text-muted">{t('Click to open. Alt-click opens beside the current session.')}</p>}
+      {(shownSubagents.length > 0 || loadedReviewers.length > 0 || parent) && <p className="px-3 py-2 text-[11px] text-muted">{t('Click to open. Alt-click opens beside the current session.')}</p>}
     </div>
   );
 }
@@ -348,7 +313,7 @@ export function SidePanel({ sessionId }: { sessionId: string }) {
       ) : mode === 'review' ? (
         <Review session={session} />
       ) : mode === 'agents' ? (
-        <Agents session={session} />
+        <Agents key={session.id} session={session} />
       ) : (
         <InfoTab session={session} />
       )}

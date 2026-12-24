@@ -131,7 +131,7 @@ function NativeHistoryRow({ item, ownerSessionId, nativeChildId }: { item: Nativ
   );
 }
 
-function NativeAgentRow({ agent, ownerSessionId }: { agent: NativeAgent; ownerSessionId: string }) {
+export function NativeAgentRow({ agent, ownerSessionId }: { agent: NativeAgent; ownerSessionId: string }) {
   const [expanded, setExpanded] = useState(false);
   const [items, setItems] = useState<NativeHistoryItem[]>([]);
   const [hasMore, setHasMore] = useState(false);
@@ -239,20 +239,18 @@ function NativeAgentRow({ agent, ownerSessionId }: { agent: NativeAgent; ownerSe
   );
 }
 
-export function SubagentsSheet({
+export function useSessionChildren({
   sessionId,
   subagentSessionIds = [],
   reviewerSessionIds = [],
   nativeAgents = [],
   nativeAttention = {},
-  onClose,
-}: SubagentsSheetProps) {
+}: Omit<SubagentsSheetProps, 'onClose'>) {
   const rows = useSessionStore(state => state.sessionsById);
   // Like the TUI's Sub-agents view, the list opens narrowed to sub-agents
   // that are not idle. Reviewers are not narrowed, as in the TUI.
   const [showIdle, setShowIdle] = useState(false);
   const page = useViewerSessionsPage({ scope: 'children', parent_id: sessionId });
-  const navigating = useRef(false);
   const reviewerSet = new Set(reviewerSessionIds);
   const subagentIds = subagentSessionIds.filter(id => !reviewerSet.has(id));
   const subagentSet = new Set(subagentIds);
@@ -300,6 +298,22 @@ export function SubagentsSheet({
     </button>
   ) : null;
 
+  const loading = page.loading && loadedSubagents.length === 0 && loadedReviewers.length === 0 && (subagentIds.length > 0 || reviewerSessionIds.length > 0);
+  return {
+    page, total, loading, loadedReviewers, shownSubagents, shownNatives, idleToggle,
+    subagentCount: subagentIds.length,
+    reviewerCount: reviewerSessionIds.length,
+    nativeCount: nativeAgents.length,
+  };
+}
+
+export function SubagentsSheet({ onClose, ...props }: SubagentsSheetProps) {
+  const { sessionId } = props;
+  const {
+    page, total, loading, loadedReviewers, shownSubagents, shownNatives, idleToggle,
+    subagentCount, reviewerCount, nativeCount,
+  } = useSessionChildren(props);
+  const navigating = useRef(false);
   const openChild = (childId: string, kind: 'subagent' | 'reviewer') => {
     navigating.current = true;
     useUiStore.getState().navigate({
@@ -322,7 +336,7 @@ export function SubagentsSheet({
     >
       {total === 0 && <p className="py-6 text-center text-sm text-muted">{t('No sub-agents or reviewers.')}</p>}
 
-      {page.loading && loadedSubagents.length === 0 && loadedReviewers.length === 0 && (subagentIds.length > 0 || reviewerSessionIds.length > 0) && (
+      {loading && (
         <p className="py-4 text-center text-sm text-muted" role="status">{t('Loading…')}</p>
       )}
 
@@ -332,7 +346,7 @@ export function SubagentsSheet({
         <section className="mb-4">
           <h3 className="mb-1 flex items-center gap-1.5 text-[11px] uppercase tracking-wide text-muted">
             <Users className="size-3.5" aria-hidden />
-            {tf('Sub-agents (%d)', subagentIds.length)}
+            {tf('Sub-agents (%d)', subagentCount)}
           </h3>
           <ul className="divide-y divide-line/60 overflow-hidden rounded-lg border border-line">
             {shownSubagents.map(row => (
@@ -356,7 +370,7 @@ export function SubagentsSheet({
         <section className="mb-4">
           <h3 className="mb-1 flex items-center gap-1.5 text-[11px] uppercase tracking-wide text-muted">
             <MessagesSquare className="size-3.5" aria-hidden />
-            {tf('Reviewers (%d)', reviewerSessionIds.length)}
+            {tf('Reviewers (%d)', reviewerCount)}
           </h3>
           <ul className="divide-y divide-line/60 overflow-hidden rounded-lg border border-line">
             {loadedReviewers.map(row => (
@@ -381,7 +395,7 @@ export function SubagentsSheet({
       {shownNatives.length > 0 && (
         <section>
           <h3 className="mb-1 text-[11px] uppercase tracking-wide text-muted">
-            {tf('Native sub-agents (%d)', nativeAgents.length)}
+            {tf('Native sub-agents (%d)', nativeCount)}
           </h3>
           <div className="space-y-1.5">
             {shownNatives.map(agent => (
