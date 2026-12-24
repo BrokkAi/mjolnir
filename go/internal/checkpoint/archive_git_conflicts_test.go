@@ -249,3 +249,86 @@ func TestPatchesLeaveOutAConflictWhoseNameDoesNotFitOnALine(t *testing.T) {
 	operationUnrelatedWork(t, lab.source)
 	requirePatchesWithout(t, lab, path)
 }
+
+// statusExcept is what Git reports about every path of a checkout but the
+// named unmerged ones, whose conflicts a restore does not make again.
+func statusExcept(checkout string, unmerged ...string) string {
+	var state strings.Builder
+	for _, line := range strings.Split(string(git(checkout, "status", "--porcelain=v1", "-uall", "-z")), "\x00") {
+		if len(line) > 3 && !slices.Contains(unmerged, line[3:]) {
+			state.WriteString(line + "\n")
+		}
+	}
+	return state.String()
+}
+
+// Hard-won: #2327: a restore refused to put a conflicted file where HEAD holds a directory.
+func TestAConflictedFileReplacesADirectoryOfHead(t *testing.T) {
+	t.Parallel()
+	module := strings.Repeat("a", 40)
+	unmerged := []string{"foo", "gone", "became-dir/bar"}
+	lab := removedLab(t, map[string]string{
+		"foo/bar": "bar\n", "foo/deep/er/baz": "baz\n", "gone/bar": "bar\n", "foobar": "beside\n", "kept/bar": "kept\n",
+		"became-dir": "file\n", "both.txt": "both\n",
+	}, func(checkout string) {
+		// A submodule below the path that the conflicted file takes.
+		git(checkout, "update-index", "--add", "--cacheinfo", "160000,"+module+",foo/module")
+		git(checkout, "commit", "-qm", "module")
+		git(checkout, "rm", "-rqf", "--cached", "foo", "gone", "became-dir")
+		for _, name := range []string{"foo", "gone", "became-dir"} {
+			if err := os.RemoveAll(filepath.Join(checkout, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		conflictPaths(t, checkout, unmerged...)
+		removedTestFile(t, filepath.Join(checkout, "foo"), "<<<<<<<\r\nfoo\n")
+		removedTestFile(t, filepath.Join(checkout, "became-dir/bar"), "<<<<<<<\n")
+		// Edits to other paths, which must stay.
+		archiveWriteFile(t, filepath.Join(checkout, "both.txt"), []byte("staged\r\n"))
+		git(checkout, "add", "both.txt")
+		archiveWriteFile(t, filepath.Join(checkout, "both.txt"), []byte("staged\r\nunstaged\n"))
+		archiveWriteFile(t, filepath.Join(checkout, "kept/bar"), []byte("changed\n"))
+	})
+	restored, _ := conflictRoundTrip(t, lab, strictGit{})
+	for _, relative := range []string{"", "linked"} {
+		from, to := filepath.Join(lab.source, relative), filepath.Join(restored, relative)
+		if got, want := statusExcept(to, unmerged...), statusExcept(from, unmerged...); got != want {
+			t.Errorf("%q: status\n%s\nwant\n%s", relative, got, want)
+		}
+		// gone has no file on either side.
+		for _, name := range append([]string{"foobar", "kept/bar", "both.txt"}, unmerged...) {
+			requireSameFile(t, from, to, name)
+		}
+	}
+}
+
+// Hard-won: #2317: a restore refused the empty directory that the checkout makes for a conflicted submodule.
+func TestAConflictedSubmoduleThatIsNoDirectoryIsRestored(t *testing.T) {
+	t.Parallel()
+	unmerged := []string{"missing", "replaced"}
+	lab := removedLab(t, map[string]string{"plain.txt": "plain\n"}, func(checkout string) {
+		var committed, conflicts []stageEntry
+		for _, path := range unmerged {
+			committed = append(committed, stageEntry{"160000", strings.Repeat("2", 40), 0, path})
+			conflicts = append(conflicts, stageEntry{path: path})
+			for stage := 1; stage <= 3; stage++ {
+				conflicts = append(conflicts, stageEntry{"160000", strings.Repeat(fmt.Sprint(stage), 40), stage, path})
+			}
+		}
+		recordIndexEntries(t, checkout, committed)
+		git(checkout, "commit", "-qm", "submodules")
+		recordIndexEntries(t, checkout, conflicts)
+		archiveWriteFile(t, filepath.Join(checkout, "replaced"), []byte("a file\n"))
+		archiveWriteFile(t, filepath.Join(checkout, "plain.txt"), []byte("changed\n"))
+	})
+	restored, _ := conflictRoundTrip(t, lab, strictGit{})
+	for _, relative := range []string{"", "linked"} {
+		from, to := filepath.Join(lab.source, relative), filepath.Join(restored, relative)
+		if got, want := statusExcept(to, unmerged...), statusExcept(from, unmerged...); got != want {
+			t.Errorf("%q: status\n%s\nwant\n%s", relative, got, want)
+		}
+		for _, path := range append([]string{"plain.txt"}, unmerged...) {
+			requireSameFile(t, from, to, path)
+		}
+	}
+}
