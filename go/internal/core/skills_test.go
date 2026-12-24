@@ -683,7 +683,9 @@ func TestHarnessOwnedSkillsAreLeftOutOfCollection(t *testing.T) {
 			Path:  kind.SyncedSkillDirs()[0] + "/review/SKILL.md",
 			Bytes: []byte("review"),
 		}}
+		// CollectSkills reads a staged home and the others a profile home.
 		writeSkill(t, home, user[0].Path, []byte("review"))
+		writeSkill(t, home, kind.StagedUserPath(user[0].Path), []byte("review"))
 		writeHarnessOwnedSkills(t, kind, home)
 
 		if got := skillsMust(CollectSkills(kind, home)); !skillsEntriesEqual(got.Entries(), user) {
@@ -742,7 +744,7 @@ func TestInstallLeavesHarnessOwnedSkillsInPlace(t *testing.T) {
 		dir := kind.SyncedSkillDirs()[0]
 		review := dir + "/review/SKILL.md"
 		old := dir + "/old/SKILL.md"
-		writeSkill(t, home, old, []byte("old"))
+		writeSkill(t, home, kind.StagedUserPath(old), []byte("old"))
 		writeHarnessOwnedSkills(t, kind, home)
 		owned := harnessOwnedSkills(kind)
 
@@ -767,7 +769,7 @@ func TestInstallLeavesHarnessOwnedSkillsInPlace(t *testing.T) {
 			}
 			return string(data)
 		}
-		if got := readSkill(review); got != "review" {
+		if got := readSkill(kind.StagedUserPath(review)); got != "review" {
 			t.Fatalf("%v: review = %q", kind, got)
 		}
 		for _, path := range kind.HarnessOwnedSkillPaths() {
@@ -775,7 +777,7 @@ func TestInstallLeavesHarnessOwnedSkillsInPlace(t *testing.T) {
 				t.Fatalf("installed a case variant of %s", path)
 			}
 		}
-		if skillsExists(filepath.Join(home, dir, "old")) {
+		if skillsExists(filepath.Join(home, kind.StagedUserPath(dir), "old")) {
 			t.Fatalf("%v: old survived", kind)
 		}
 		for _, file := range owned {
@@ -783,7 +785,7 @@ func TestInstallLeavesHarnessOwnedSkillsInPlace(t *testing.T) {
 				t.Fatalf("%v %s = %q", kind, file.path, got)
 			}
 		}
-		if skillsExists(filepath.Join(home, dir+".hel-incoming")) || skillsExists(filepath.Join(home, dir+".hel-retired")) {
+		if skillsExists(filepath.Join(home, kind.StagedUserPath(dir)+".hel-incoming")) || skillsExists(filepath.Join(home, kind.StagedUserPath(dir)+".hel-retired")) {
 			t.Fatalf("%v: staging trees left behind", kind)
 		}
 		// The session reports what Mjolnir pushed, so the next reconcile
@@ -797,7 +799,7 @@ func TestInstallLeavesHarnessOwnedSkillsInPlace(t *testing.T) {
 		if err := InstallSkills(kind, home, &SkillsArchive{}); err != nil {
 			t.Fatal(err)
 		}
-		if skillsExists(filepath.Join(home, "skills/review")) {
+		if skillsExists(filepath.Join(home, kind.StagedUserPath("skills/review"))) {
 			t.Fatalf("%v: review survived", kind)
 		}
 		for _, file := range owned {

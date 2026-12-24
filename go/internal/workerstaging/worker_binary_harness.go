@@ -166,6 +166,15 @@ type profileConfigurationEntry struct {
 	kind profileEntryKind
 }
 
+// stagedPath is where a staged home holds the entry; path is where the profile
+// home does.
+func (e profileConfigurationEntry) stagedPath(harness core.HarnessKind) string {
+	if e.kind == personalInstructions || e.kind == layeredSkills {
+		return harness.StagedUserPath(e.path)
+	}
+	return e.path
+}
+
 func profileConfigurationEntries(harness core.HarnessKind) []profileConfigurationEntry {
 	// Only the files peculiar to a harness are listed per harness. The
 	// instruction file and the synced skill directories are the same facts
@@ -249,11 +258,13 @@ func profileConfigurationEntries(harness core.HarnessKind) []profileConfiguratio
 	return entries
 }
 
+// ProfileConfigurationPaths is the staged-home-relative paths that staging
+// writes.
 func ProfileConfigurationPaths(harness core.HarnessKind) []string {
 	entries := profileConfigurationEntries(harness)
 	paths := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		paths = append(paths, entry.path)
+		paths = append(paths, entry.stagedPath(harness))
 	}
 	return paths
 }
@@ -268,7 +279,7 @@ func SharedProfilePaths(harness core.HarnessKind) []string {
 	var paths []string
 	for _, entry := range profileConfigurationEntries(harness) {
 		if entry.kind == inheritedDirectory || entry.kind == layeredSkills {
-			paths = append(paths, entry.path)
+			paths = append(paths, entry.stagedPath(harness))
 		}
 	}
 	switch harness {
@@ -358,7 +369,7 @@ func StageProfile(profile *core.HarnessProfile, skillSources core.SkillSources, 
 					return
 				}
 			}
-			failures[index] = CopyProfileEntry(from, pathJoin(destination, name))
+			failures[index] = CopyProfileEntry(from, pathJoin(destination, entry.stagedPath(harness)))
 		})
 	}
 	group.Wait()
@@ -441,7 +452,7 @@ func stageLayeredSkills(harness core.HarnessKind, sources core.SkillSources, des
 			entered[resolved] = struct{}{}
 			for _, child := range layer.Entries {
 				name := child.Name()
-				if err := CopyProfileEntryWithin(pathJoin(layer.Root, name), pathJoin(destination, dir, name), entered); err != nil {
+				if err := CopyProfileEntryWithin(pathJoin(layer.Root, name), pathJoin(destination, harness.StagedUserPath(dir), name), entered); err != nil {
 					return err
 				}
 			}

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Pin check: Mjolnir's DSH home patch disables the pinned DSH's native sub-agent rows.
+"""Pin check: Mjolnir's DSH home patch and staged files work with the pinned DSH.
 
 Mjolnir writes `<dsh-home>/cordis.patch.yml` for every dsh-acp session
-(`configureDshNativeSubagents` in go/internal/worker/worker_runtime_subagents.go)
-with the text of `DshNativeSubagentsPatch` (go/internal/core/harness_runtime.go):
-the `DshNativeSubagentPluginRows` disabled for a session that must not delegate
-natively, or `[]` for one that may. The home patch is DSH's supported
+(`configureDshHomePatch` in go/internal/worker/worker_runtime_subagents.go)
+with the text of `DshSessionHomePatch` (go/internal/core/harness_runtime.go):
+a larger instruction budget, and the `DshNativeSubagentPluginRows` disabled for
+a session that must not delegate natively. The home patch is DSH's supported
 deployment seam and applies after every bundle layer of the `sdk` profile
 dsh-acp boots. This script checks against the pinned dsh-acp and its pinned
 DSH runtime that
@@ -15,11 +15,15 @@ DSH runtime that
   2. with the exact patch text Mjolnir writes, every row ends up
      `disabled: true`, the dump credits the home file with the change, and DSH
      prints no warning about a patch entry that matches no row;
-  3. with `[]` the rows stay enabled;
+  3. without the suppression the rows stay enabled;
   4. over ACP through the real dsh-acp, the suppressed session's first model
      request carries no "root agent" identity text and none of the
      send_message/list_agents/wait_agent/subagent/subagent_fork/workflow
-     tools, while the `[]` session carries the identity and the tools.
+     tools, while the other session carries the identity and the tools;
+  5. an `AGENTS.md` of DshACPInstructionsLimit bytes in `<dsh-home>` reaches
+     the model whole beside an equally long `~/.agents/AGENTS.md`, and so does
+     a skill in `<dsh-home>/skills`, while text beside `<dsh-home>` or in an
+     ACP system prompt does not (`StagedUserPath` and `DeliveredByStaging`).
 
 The row ids and the patch text come from go/internal/core/harness_runtime.go,
 not from a copy here, so an edit there fails this check. No login, quota, or
@@ -96,17 +100,27 @@ def unescape_go_string(literal: str) -> str:
     return literal.replace("\\n", "\n").replace('\\"', '"').replace("\\\\", "\\")
 
 
+def instructions_limit(source: str) -> int:
+    match = re.search(r"^const DshACPInstructionsLimit = (\d+) \* (\d+)$", source, re.M)
+    if not match:
+        raise SystemExit(f"DshACPInstructionsLimit not found in {RUNTIME_GO}")
+    return int(match.group(1)) * int(match.group(2))
+
+
 def mjolnir_patch(source: str, rows: list[str], suppress: bool) -> str:
-    """The text `DshNativeSubagentsPatch` builds, from the same source."""
-    function = re.search(r"\nfunc DshNativeSubagentsPatch\(.*?\n\}\n", source, re.S)
+    """The text `DshSessionHomePatch` builds, from the same source."""
+    factor = re.search(r"^const DshInstructionsBudget = (\d+) \* DshACPInstructionsLimit$", source, re.M)
+    budget = re.search(rf"patch := fmt\.Sprintf\({GO_STRING}, DshInstructionsBudget\)", source)
+    if not factor or not budget or budget.group(1).count("%") != 1:
+        raise SystemExit("the instruction budget in DshSessionHomePatch was not found")
+    patch = unescape_go_string(budget.group(1)).replace(
+        "%d", str(int(factor.group(1)) * instructions_limit(source)))
+    if not suppress:
+        return patch
+    function = re.search(r"\nfunc DshNativeSubagentsPatch\(\).*?\n\}\n", source, re.S)
     if not function:
         raise SystemExit(f"DshNativeSubagentsPatch not found in {RUNTIME_GO}")
     body = function.group(0)
-    if not suppress:
-        match = re.search(r"if !suppressNativeSubagents \{\s*return " + GO_STRING + r"\n", body)
-        if not match:
-            raise SystemExit("the empty-patch return in DshNativeSubagentsPatch was not found")
-        return unescape_go_string(match.group(1))
     # The header is one string literal or several joined with `+`.
     match = re.search(r"patch\.WriteString\((.*?)\)\n", body, re.S)
     if not match or not re.fullmatch(rf"\s*{GO_STRING}(\s*\+\s*{GO_STRING})*\s*", match.group(1)):
@@ -115,7 +129,7 @@ def mjolnir_patch(source: str, rows: list[str], suppress: bool) -> str:
     format_match = re.search(rf"fmt\.Fprintf\(&patch, {GO_STRING}, id\)", body)
     if not format_match or format_match.group(1) != "- id: %s\\n  disabled: true\\n":
         raise SystemExit("the row format in DshNativeSubagentsPatch changed")
-    return header + "".join(f"- id: {row}\n  disabled: true\n" for row in rows)
+    return patch + header + "".join(f"- id: {row}\n  disabled: true\n" for row in rows)
 
 
 def clean_env(**overrides: str) -> dict:
@@ -267,7 +281,8 @@ class FakeMessages:
 class DshAcp:
     """One dsh-acp ACP process against the fake Messages API."""
 
-    def __init__(self, node: str, dsh_acp_bin: Path, scratch: Path, model: FakeMessages, patch: str):
+    def __init__(self, node: str, dsh_acp_bin: Path, scratch: Path, model: FakeMessages, patch: str,
+                 files: dict[str, str]):
         workspace = scratch / "workspace"
         workspace.mkdir()
         data_dir = scratch / "data"
@@ -276,6 +291,10 @@ class DshAcp:
         (dsh_home / "cordis.patch.yml").write_text(patch)
         user_home = scratch / "user-home"
         user_home.mkdir()
+        for name, contents in files.items():
+            path = scratch / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(contents)
         env = clean_env(
             HOME=str(user_home),
             DEEPSEEK_API_KEY="fake-key",
@@ -342,10 +361,11 @@ class DshAcp:
     def stderr(self) -> str:
         return "".join(self.stderr_lines)
 
-    def run_turn(self) -> None:
+    def run_turn(self, **open_params) -> None:
         """Open a session and run one prompt the fake answers with plain text."""
         self.call("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
-        session = self.call("session/new", {"cwd": str(self.workspace), "mcpServers": []})["sessionId"]
+        session = self.call("session/new", {
+            "cwd": str(self.workspace), "mcpServers": [], **open_params})["sessionId"]
         result = self.call("session/prompt", {"sessionId": session, "prompt": [
             {"type": "text", "text": "Say hi."},
         ]})
@@ -384,12 +404,13 @@ def request_text(body: dict) -> str:
     return "\n".join(parts)
 
 
-def run_acp_scenario(node: str, dsh_acp_bin: Path, patch: str) -> tuple[dict, str]:
+def run_acp_scenario(node: str, dsh_acp_bin: Path, patch: str, files: dict[str, str] | None = None,
+                     **open_params) -> tuple[dict, str]:
     with tempfile.TemporaryDirectory(prefix="dsh-native-subagents-") as scratch:
         model = FakeMessages()
-        client = DshAcp(node, dsh_acp_bin, Path(scratch), model, patch)
+        client = DshAcp(node, dsh_acp_bin, Path(scratch), model, patch, files or {})
         try:
-            client.run_turn()
+            client.run_turn(**open_params)
         finally:
             client.close()
     if not model.bodies:
@@ -426,19 +447,19 @@ def main() -> None:
     print(f"dsh-acp {pin} with @deepseek-ai/dsh {dsh_version} ({dsh_js.parent.parent})")
 
     suppress_patch = mjolnir_patch(source, rows, True)
-    empty_patch = mjolnir_patch(source, rows, False)
+    native_patch = mjolnir_patch(source, rows, False)
     with tempfile.TemporaryDirectory(prefix="dsh-native-subagents-") as scratch:
         scratch = Path(scratch)
-        empty_home = scratch / "empty-home"
-        empty_home.mkdir()
-        (empty_home / "cordis.patch.yml").write_text(empty_patch)
-        enabled = run_dump(node, dsh_js, empty_home)
+        native_home = scratch / "native-home"
+        native_home.mkdir()
+        (native_home / "cordis.patch.yml").write_text(native_patch)
+        enabled = run_dump(node, dsh_js, native_home)
     missing = [row for row in rows if row not in enabled]
     assert not missing, f"rows missing from the pinned sdk composition: {missing}"
     print(f"all {len(rows)} DshNativeSubagentPluginRows ids exist in the pinned sdk composition")
     still_enabled = [row for row in rows if enabled[row].disabled]
     assert not still_enabled, f"rows already disabled without suppression: {still_enabled}"
-    print("with `[]`, every native sub-agent row loads enabled")
+    print("without suppression, every native sub-agent row loads enabled")
 
     with tempfile.TemporaryDirectory(prefix="dsh-native-subagents-") as scratch:
         scratch = Path(scratch)
@@ -453,13 +474,13 @@ def main() -> None:
     assert not not_credited, f"rows the dump does not credit to the home patch: {not_credited}"
     print(f"with Mjolnir's patch, every row is disabled: true, credited to {patch_file.name}, with no DSH warning")
 
-    body, _ = run_acp_scenario(node, dsh_acp_bin, empty_patch)
+    body, _ = run_acp_scenario(node, dsh_acp_bin, native_patch)
     text = request_text(body)
     tools = {tool["name"] for tool in body.get("tools", [])}
-    assert ROOT_IDENTITY in text, f"no root-agent identity in the [] request:\n{text[:2000]}"
+    assert ROOT_IDENTITY in text, f"no root-agent identity without suppression:\n{text[:2000]}"
     missing_tools = {"send_message", "list_agents", "subagent"} - tools
-    assert not missing_tools, f"native delegation tools missing with []: {missing_tools}"
-    print("with `[]`, the model request carries the root-agent identity and the native delegation tools")
+    assert not missing_tools, f"native delegation tools missing without suppression: {missing_tools}"
+    print("without suppression, the model request carries the root-agent identity and the native delegation tools")
 
     body, _ = run_acp_scenario(node, dsh_acp_bin, suppress_patch)
     text = request_text(body)
@@ -468,6 +489,31 @@ def main() -> None:
     leaked = tools & NATIVE_TOOL_NAMES
     assert not leaked, f"native delegation tools survived the patch: {sorted(leaked)}"
     print("with Mjolnir's patch, the model request has no root-agent identity and no native delegation tools")
+
+    limit = instructions_limit(source)
+
+    def filled(marker: str) -> str:
+        return f"{marker}-HEAD".ljust(limit - len(f"{marker}-TAIL"), "x") + f"{marker}-TAIL"
+
+    def skill(name: str) -> str:
+        return f"---\nname: {name}\ndescription: {name} description\n---\n"
+
+    body, _ = run_acp_scenario(node, dsh_acp_bin, native_patch, {
+        "data/dsh-home/AGENTS.md": filled("STAGED"),
+        "user-home/.agents/AGENTS.md": filled("SHARED"),
+        "data/dsh-home/skills/staged-skill/SKILL.md": skill("staged-skill"),
+        "data/AGENTS.md": "BESIDE-HOME",
+        "data/skills/unread-skill/SKILL.md": skill("unread-skill"),
+    }, systemPrompt={"mode": "append", "content": [{"type": "text", "text": "ACP-SYSTEM-PROMPT"}]})
+    request = json.dumps(body)
+    for marker in ("STAGED-HEAD", "STAGED-TAIL", "SHARED-HEAD", "SHARED-TAIL", "staged-skill description"):
+        assert marker in request, f"{marker} did not reach the model"
+    for marker in ("BESIDE-HOME", "unread-skill"):
+        assert marker not in request, f"DSH now reads {marker} from dsh-acp's data directory"
+    assert "ACP-SYSTEM-PROMPT" not in request, (
+        "dsh-acp now delivers an ACP system prompt; remove DSH from DeliveredByStaging")
+    print(f"a {limit}-byte AGENTS.md and a skill in dsh-home reach the model whole; "
+          "files beside dsh-home and an ACP system prompt do not")
 
 
 if __name__ == "__main__":

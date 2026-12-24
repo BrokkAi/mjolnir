@@ -294,7 +294,7 @@ func TestDshStartWritesTheHomePatchForAnUnstagedSessionAndFollowsThePolicy(t *te
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := core.DshNativeSubagentsPatch(policy.SuppressesNative()); string(written) != want {
+		if want := core.DshSessionHomePatch(policy.SuppressesNative()); string(written) != want {
 			t.Fatalf("%+v: patch %q, want %q", policy, written, want)
 		}
 	}
