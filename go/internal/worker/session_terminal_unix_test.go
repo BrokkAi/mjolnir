@@ -14,6 +14,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -101,6 +102,12 @@ func TestSessionTerminalIsOneShellWhoseOutputAViewerCanRejoin(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("SHELL", "/bin/sh")
 	t.Setenv("ENV", "")
+	// As the worker does before it serves. A process that a script starts with
+	// `&` begins with SIGINT ignored, and so would every command below it;
+	// catching the signal gives the shell its default action back (#2227).
+	interrupts := make(chan os.Signal, 1)
+	signal.Notify(interrupts, os.Interrupt)
+	defer signal.Stop(interrupts)
 	directory := filepath.Join(home, "it's a dir")
 	if err := os.Mkdir(directory, 0o755); err != nil {
 		t.Fatal(err)
