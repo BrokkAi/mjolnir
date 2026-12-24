@@ -488,9 +488,11 @@ func TestResolveMoveKeepDirMatchesWorkerStartupForSubdirsNestedReposAndPlainDirs
 	sub := filepath.Join(repo, "packages/app")
 	nested := filepath.Join(repo, "vendor/nested")
 	plain := filepath.Join(temp, "plain-dir")
-	for _, directory := range []string{sub, nested, plain} {
+	gone := filepath.Join(temp, "worktree/below")
+	for _, directory := range []string{sub, nested, plain, gone} {
 		requireNoError(t, os.MkdirAll(directory, 0o777))
 	}
+	requireNoError(t, os.WriteFile(filepath.Join(temp, "worktree/.git"), []byte("gitdir: "+filepath.Join(temp, "unmounted")+"\n"), 0o666))
 
 	for _, directory := range []string{repo, nested} {
 		command := exec.Command("git", "init", "-b", "main")
@@ -513,6 +515,7 @@ func TestResolveMoveKeepDirMatchesWorkerStartupForSubdirsNestedReposAndPlainDirs
 		{"repo subdirectory", sub},
 		{"nested repository", nested},
 		{"plain directory", plain},
+		{"worktree whose repository is gone", gone},
 	} {
 		environment := map[string]string{}
 		startupKeep, err := core.InstallSessionKeepDir(fixture.cwd, sessionID, environment)
