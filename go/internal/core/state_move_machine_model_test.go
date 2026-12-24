@@ -1752,8 +1752,8 @@ type inPlaceEvidence struct {
 	releaseReversed             bool
 	retirementLostQueueBoundary bool
 	resumeAttempted             bool
-	resumeCancelledQueue        bool
-	resumeCancelledReload       bool
+	resumeRetiredQueue          bool
+	resumeRetiredReload         bool
 }
 
 type inPlaceState struct {
@@ -2036,12 +2036,12 @@ func (m inPlaceModel) NextState(s inPlaceState, action inPlaceAction) (inPlaceSt
 			n.world.reachable = true
 		}
 	case inPlaceExplicitResume:
-		queueProtected := op.QueueAdmissionStarted
+		queueProtected := op.QueueAdmissionIncomplete()
 		reloadProtected := op.AwaitsWorkerReload()
 		if MayRetireAfterExplicitResume(&op) || m.mutant == inPlaceMutantResumeIgnoresOwnership {
 			MoveMachineStep(&op, MoveMachineEvent{Kind: MoveMachineEventKindExplicitResumeRetired})
-			n.evidence.resumeCancelledQueue = queueProtected && op.Phase == MovePhaseCancelled
-			n.evidence.resumeCancelledReload = reloadProtected && op.Phase == MovePhaseCancelled
+			n.evidence.resumeRetiredQueue = queueProtected && op.IsResolved()
+			n.evidence.resumeRetiredReload = reloadProtected && op.IsResolved()
 			n.store.stage = 6
 		}
 		n.evidence.resumeAttempted = true
@@ -2398,11 +2398,11 @@ func (s inPlaceState) Key() string {
 	b = append(b, "evidence.resumeAttempted="...)
 	b = strconv.AppendBool(b, s.evidence.resumeAttempted)
 	b = append(b, '\n')
-	b = append(b, "evidence.resumeCancelledQueue="...)
-	b = strconv.AppendBool(b, s.evidence.resumeCancelledQueue)
+	b = append(b, "evidence.resumeRetiredQueue="...)
+	b = strconv.AppendBool(b, s.evidence.resumeRetiredQueue)
 	b = append(b, '\n')
-	b = append(b, "evidence.resumeCancelledReload="...)
-	b = strconv.AppendBool(b, s.evidence.resumeCancelledReload)
+	b = append(b, "evidence.resumeRetiredReload="...)
+	b = strconv.AppendBool(b, s.evidence.resumeRetiredReload)
 	b = append(b, '\n')
 	return string(b)
 }
@@ -2458,13 +2458,13 @@ func (m inPlaceModel) system(only ...string) *modelcheck.System[inPlaceState] {
 		return !s.evidence.retirementLostQueueBoundary
 	})
 	add("resume_preserves_admitted_queue", func(s inPlaceState) bool {
-		return !s.evidence.resumeCancelledQueue
+		return !s.evidence.resumeRetiredQueue
 	})
 	add("resume_preserves_fenced_reload", func(s inPlaceState) bool {
-		return !s.evidence.resumeCancelledReload
+		return !s.evidence.resumeRetiredReload
 	})
 	add("resume_preserves_owned_move", func(s inPlaceState) bool {
-		return !s.evidence.resumeCancelledQueue && !s.evidence.resumeCancelledReload
+		return !s.evidence.resumeRetiredQueue && !s.evidence.resumeRetiredReload
 	})
 	add("settled_cancel_not_closing", func(s inPlaceState) bool {
 		return !(s.store.stage == 6 && s.store.cancelled && s.store.closing)
@@ -2975,11 +2975,11 @@ func (s successorState) Key() string {
 	b = append(b, "inplace.evidence.resumeAttempted="...)
 	b = strconv.AppendBool(b, s.inplace.evidence.resumeAttempted)
 	b = append(b, '\n')
-	b = append(b, "inplace.evidence.resumeCancelledQueue="...)
-	b = strconv.AppendBool(b, s.inplace.evidence.resumeCancelledQueue)
+	b = append(b, "inplace.evidence.resumeRetiredQueue="...)
+	b = strconv.AppendBool(b, s.inplace.evidence.resumeRetiredQueue)
 	b = append(b, '\n')
-	b = append(b, "inplace.evidence.resumeCancelledReload="...)
-	b = strconv.AppendBool(b, s.inplace.evidence.resumeCancelledReload)
+	b = append(b, "inplace.evidence.resumeRetiredReload="...)
+	b = strconv.AppendBool(b, s.inplace.evidence.resumeRetiredReload)
 	b = append(b, '\n')
 	b = append(b, "staleCancelSeen="...)
 	b = strconv.AppendBool(b, s.staleCancelSeen)

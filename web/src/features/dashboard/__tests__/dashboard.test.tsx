@@ -307,6 +307,24 @@ describe('Workspaces dashboard', () => {
     expect(screen.getByText('Reviewers')).toBeInTheDocument();
   });
 
+  it.each([true, false])('gates Retry move on the Move capability (%s)', offered => {
+    const row = liveRow('s1');
+    row.capabilities.move_session = offered;
+    row.verdict.move_session = 'move_queue_held';
+    row.verdict.move_queue_held = true;
+    row.verdict.move_retry = true;
+    hydrate([row]);
+    render(<DashboardView workspaceId="w1" />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Actions for Session s1' }));
+    if (!offered) {
+      expect(screen.queryByRole('menuitem', { name: /move/i })).not.toBeInTheDocument();
+      return;
+    }
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Retry move' }));
+    expect(useUiStore.getState().route).toEqual({ name: 'move', workspaceId: 'w1', sessionId: 's1' });
+  });
+
   it('renders only capability-gated quick actions and routes modal and direct actions', async () => {
     const base = liveRow('s1', { title: 'Capability session', workspace_id: 'w1' });
     hydrate([

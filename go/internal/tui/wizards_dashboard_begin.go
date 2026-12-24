@@ -482,7 +482,7 @@ func (d *DashboardState) BeginMoveRecovery(operation core.MoveOperation) {
 	borrowed := d.state.Get().MoveKeepsTarget(session.ID)
 	wizard := d.moveRecoveryReview(&operation)
 	step := WizardStepProfile
-	if operation.MoveDestinationLocked() {
+	if operation.HoldsRetryState() {
 		step = WizardStepReview
 	}
 	mounts := session.AdditionalMounts
@@ -493,7 +493,7 @@ func (d *DashboardState) BeginMoveRecovery(operation core.MoveOperation) {
 	if !borrowed && operation.Selection.ResourceAllocation != nil {
 		allocation = operation.Selection.ResourceAllocation
 	}
-	if operation.MoveDestinationLocked() {
+	if operation.HoldsRetryState() {
 		settings := operation.DestinationContainerSettings()
 		mounts, allocation = settings.AdditionalMounts, settings.ResourceAllocation
 	}

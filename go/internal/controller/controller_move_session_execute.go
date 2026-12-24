@@ -149,8 +149,10 @@ func (c *Controller) executeMoveOwned(ctx context.Context, admission *core.Sessi
 	// `DispatchReleased` already admitted the destination queue, so it
 	// never enters the pre-admission block below. Retrying it must finish
 	// the idempotent hold release instead of falling into the cross-target
-	// source-suspend tail.
-	if operation.InPlace && operation.Phase == core.MovePhaseDispatchReleased {
+	// source-suspend tail. The same holds for a failed one that captured
+	// nothing: its queue is in the worker, not in an archive to replay.
+	if operation.InPlace && (operation.Phase == core.MovePhaseDispatchReleased ||
+		(operation.QueueAdmissionIncomplete() && !operation.CheckpointRetained())) {
 		if !sourceRelay.isHeld() {
 			lease, err := moveSourceRelayLease(ctx, admission, manager, id)
 			if err != nil {

@@ -26,6 +26,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -1038,6 +1039,57 @@ func TestRetryingDispatchReleasedReleasesAndClearsTheQueueHold(t *testing.T) {
 	}
 	if calls := executor.MoveStopCalls(); calls != 0 {
 		t.Fatalf("a retried release must not suspend the source: %d move stop calls", calls)
+	}
+	snapshot := tcRelaySnapshot(t, relayRoot)
+	if snapshot.OperationalState().InPlaceMoveHold != nil {
+		t.Fatal("the relay still holds the dispatch")
+	}
+}
+
+// Hard-won: #2179: an interrupted in-place Move offered a retry that preparation and execution both refused.
+func TestRetryingAnInterruptedInPlaceMoveFinishesItsQueue(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !stagedIsolated(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := context.Background()
+	fixture := TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
+	defer fixture.Drop()
+	relayRoot := worker.SeedSourceRelay(fixture.WorkerRoot)
+	operation := InPlaceOperation(&fixture.Controller, InPlaceDestinationProfile)
+	operation.Phase = core.MovePhaseFailed
+	operation.QueueAdmissionStarted = true
+	operation.Queue = core.ResumeQueueDispositionStart
+	operation.InPlaceState = core.InPlaceMoveState{Kind: core.InPlaceMoveStateSettledOnDestination}
+	worker.SeedInPlaceHold(relayRoot, operation.OperationID, true)
+	requireNoError(t, store.SaveMoveOperation(&operation))
+	session := fixture.Controller.State.Sessions.GetMut(core.LatchRelaySession)
+	session.LastProfile = InPlaceDestinationProfile
+	catalog := profilecatalog.NewProfileCatalog(ctx)
+	for _, state := range []core.SessionState{core.SessionStateError, core.SessionStateRunning} {
+		session.State = state
+		requireNoError(t, store.SaveLifecycleSession(session))
+		elsewhere := operation.Selection
+		elsewhere.ProfileID = ctlStr(InPlaceSourceProfile)
+		if _, err := fixture.Controller.PrepareMoveSessionControlled(ctx, catalog, elsewhere, core.ProcessExecutor{}, nil); err == nil ||
+			!strings.Contains(err.Error(), "must be retried with the selection") {
+			t.Fatalf("%s: another destination: %v", state, err)
+		}
+		prepared, err := fixture.Controller.PrepareMoveSessionControlled(ctx, catalog, operation.Selection, core.ProcessExecutor{}, nil)
+		requireNoError(t, err)
+		if !prepared.InPlace || prepared.OperationID != operation.OperationID ||
+			prepared.LockedQueue == nil || *prepared.LockedQueue != operation.Queue {
+			t.Fatalf("%s: preparation = %+v", state, prepared)
+		}
+	}
+
+	admission := store.SessionAdmission(core.LatchRelaySession)
+	channels := StartSourceRelayManager(ctx, relayRoot)
+	requireNoError(t, fixture.Controller.ExecuteMove(ctx, &admission, &operation, nil, stagedMoveExecutor(), &channels.Control, MoveSourceRelay{}))
+	requireNoError(t, channels.Shutdown.Shutdown(ctx))
+	if settled := tcLoadMove(t); settled.Phase != core.MovePhaseCompleted || settled.QueueAdmissionIncomplete() {
+		t.Fatalf("settled = %+v", settled)
 	}
 	snapshot := tcRelaySnapshot(t, relayRoot)
 	if snapshot.OperationalState().InPlaceMoveHold != nil {

@@ -1478,9 +1478,11 @@ func (o *MoveOperation) FencesInPlaceCredentials() bool {
 }
 
 // RetryRetained reports whether a retry of this Move has something to
-// resume: a checkpoint, or the worker-held reload of an in-place Move.
+// resume: a checkpoint, the worker-held reload of an in-place Move, or the
+// queued work a destination has begun to admit. Every offer of a retry and
+// every check that permits one asks here.
 func (o *MoveOperation) RetryRetained() bool {
-	return o.CheckpointRetained() || o.AwaitsWorkerReload()
+	return o.CheckpointRetained() || o.AwaitsWorkerReload() || o.QueueAdmissionIncomplete()
 }
 
 // QueueAdmissionIncomplete means the destination already owns queued work.
@@ -1489,18 +1491,16 @@ func (o *MoveOperation) QueueAdmissionIncomplete() bool {
 	return o.QueueAdmissionStarted && !o.QueueAdmissionFinished
 }
 
-// HoldsRetryState reports whether the sealed selection of this Move, rather
-// than the request, decides a retry's defaults.
+// HoldsRetryState reports whether a retry must repeat the sealed selection
+// of this Move, which then also supplies the retry's defaults.
 func (o *MoveOperation) HoldsRetryState() bool {
-	return o.HoldsSourceEnvironment() || o.AwaitsWorkerReload()
+	return o.HoldsSourceEnvironment() || o.AwaitsWorkerReload() || o.QueueAdmissionIncomplete()
 }
 
 // OffersRetry reports whether a surface should offer to retry this failed
-// or cancelled Move: it still has its checkpoint, or queued work already
-// began on the destination and only this Move may finish admitting it.
+// or cancelled Move.
 func (o *MoveOperation) OffersRetry() bool {
-	return (o.Phase == MovePhaseFailed || o.Phase == MovePhaseCancelled) &&
-		(o.RetryRetained() || o.QueueAdmissionIncomplete())
+	return (o.Phase == MovePhaseFailed || o.Phase == MovePhaseCancelled) && o.RetryRetained()
 }
 
 // HoldsSourceEnvironment reports whether this unfinished cross-target Move
@@ -1530,7 +1530,7 @@ func (o *MoveOperation) CanRetry(pinned bool) bool {
 
 // RetainsStoppedSession reports whether a stopped session is still owned by a Move.
 func (o *MoveOperation) RetainsStoppedSession(pinned bool) bool {
-	return o.IsActive() || o.QueueAdmissionIncomplete() || o.HoldsSourceEnvironment() || o.AwaitsWorkerReload() || o.CanRetry(pinned)
+	return o.IsActive() || o.HoldsRetryState() || o.CanRetry(pinned)
 }
 
 // AcceptsStoppedDecisionProposal reports whether the Move is executing.

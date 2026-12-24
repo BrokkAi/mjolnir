@@ -1315,6 +1315,7 @@
     "Retained mounts: %s": "Montages conservés : %s",
     "Retry": "Réessayer",
     "Retry check": "Relancer la vérification",
+    "Retry move": "Réessayer le déplacement",
     "Retry project catalog": "Recharger le catalogue de projets",
     "Retry queued prompt": "Réessayer le prompt en file d'attente",
     "Review": "Relecture",

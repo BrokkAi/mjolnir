@@ -440,9 +440,22 @@ func forgetUnsealedMoveArchives(operation *core.MoveOperation, sourceLive bool) 
 // guidance of a finished Move told the person to destroy the session. A row
 // with an archive is older: its source really was sealed, and the record is
 // what keeps forgetUnsealedMoveArchives from releasing that archive.
+//
+// Releases up to 3.15.0 also left queue admission open when a reload failed
+// after the hold was released, which blocked the Resume that repairs the
+// session. Settle those rows as that failure settles now.
 func releaseInPlaceMoveSources(state *core.StateState, operations []core.MoveOperation) error {
 	for i := range operations {
 		operation := &operations[i]
+		if operation.InPlace && operation.Phase == core.MovePhaseFailed && !operation.InPlaceState.IsFenced() &&
+			operation.QueueAdmissionIncomplete() && !operation.CheckpointRetained() {
+			operation.RecoverySession = nil
+			core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindReloadFailedAfterCommit})
+			if err := RecordFinishedMoveRecovery(state, operation); err != nil {
+				return err
+			}
+			continue
+		}
 		if !operation.InPlace || operation.RecoverySession == nil || operation.IsResolved() ||
 			operation.CheckpointRetained() {
 			continue

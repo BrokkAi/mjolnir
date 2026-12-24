@@ -417,3 +417,74 @@ func TestRepairFindsCommittedLegacyMoveDuringCutover(t *testing.T) {
 		stagedCommittedDestinationRepairCase(t, false, true)
 	}
 }
+
+// Hard-won: #2179: a reload that failed after the queue was released left the Move holding the queue, so Resume was refused.
+func TestResumeRepairsAReloadThatFailedAfterTheQueueWasReleased(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if stagedIsolated(t) {
+		stagedReleasedReloadFailureCase(t, false)
+	}
+}
+
+// Rows stored by earlier releases in the same state recover at startup.
+func TestStartupSettlesAStoredReloadFailureThatHeldTheQueue(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if stagedIsolated(t) {
+		stagedReleasedReloadFailureCase(t, true)
+	}
+}
+
+func stagedReleasedReloadFailureCase(t *testing.T, storedByEarlierRelease bool) {
+	t.Helper()
+	installIsolatedWriter(t)
+	fixture := TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
+	defer fixture.Drop()
+	relayRoot := worker.SeedSourceRelay(fixture.WorkerRoot)
+	operation := InPlaceOperation(&fixture.Controller, InPlaceDestinationProfile)
+	// The release reached the daemon's record but not the worker, whose hold
+	// still says that the destination harness started.
+	worker.SeedInPlaceHold(relayRoot, operation.OperationID, true)
+	operation.InPlaceState.FenceDispatch(*tbRelayStoreID(t, relayRoot))
+	operation.InPlaceState.MarkHandoffComplete()
+	core.MoveMachineStep(&operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindDispatchReleaseStarted})
+	requireNoError(t, store.SaveMoveOperation(&operation))
+	requireNoError(t, fixture.Controller.settleInPlaceReloadFailure(&operation, committedReloadFailure{message: "startup failed"}))
+	if storedByEarlierRelease {
+		operation.QueueAdmissionFinished = false
+		requireNoError(t, store.SaveMoveOperation(&operation))
+		requireNoError(t, releaseInPlaceMoveSources(&fixture.Controller.State, []core.MoveOperation{operation}))
+		operation = *tbLoadMove(t)
+	}
+	RestoreMoveQueueHold(&operation)
+	if sessionruntime.MoveHasPendingQueue(core.LatchRelaySession) || operation.CanRetry(false) {
+		t.Fatalf("the Move still owns the queue: %+v", operation)
+	}
+
+	stagedInstallLatchRelayProxy(t, fixture.WorkerRoot, relayRoot)
+	admission := store.SessionAdmission(core.LatchRelaySession)
+	defer admission.Release()
+	ctx := context.Background()
+	owner, err := store.WorkerPermitAcquire(ctx, core.LatchRelaySession, &admission)
+	requireNoError(t, err)
+	defer owner.Release()
+	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerLive{}, false, stagedMoveExecutor(), nil)
+	requireNoError(t, err)
+	if hold := tbRelayHold(t, relayRoot); hold != nil {
+		t.Fatalf("the worker still holds its queue: %+v", hold)
+	}
+	if !stagedSubagentAdmissionOpen(t, relayRoot) {
+		t.Fatal("sub-agent admission is closed")
+	}
+	repaired := tbLoadSession(t)
+	if repaired.State != core.SessionStateRunning || repaired.LastProfile != InPlaceDestinationProfile {
+		t.Fatalf("state = %v, last profile = %q", repaired.State, repaired.LastProfile)
+	}
+	settled := tbLoadMove(t)
+	if !core.MayRetireAfterExplicitResume(settled) {
+		t.Fatalf("Resume cannot retire the Move: %+v", settled)
+	}
+	core.MoveMachineStep(settled, core.MoveMachineEvent{Kind: core.MoveMachineEventKindExplicitResumeRetired})
+	if !settled.IsResolved() {
+		t.Fatalf("the retired Move is unresolved: %+v", settled)
+	}
+}
