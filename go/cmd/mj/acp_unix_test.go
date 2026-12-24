@@ -6,7 +6,6 @@ package main
 
 import (
 	"bufio"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -89,11 +88,13 @@ func TestARepeatedSignalEndsAnAdapterWhoseExitPolicyIsStuck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer lock.Close()
+	// Registered before the adapter's own cleanup, so the lock is let go only
+	// once the adapter is gone and cannot start a daemon with it.
+	t.Cleanup(func() { _ = lock.Close() })
 	if locked, err := core.TryLockFile(lock, false); err != nil || !locked {
 		t.Fatalf("hold the daemon startup lock: %t, %v", locked, err)
 	}
-	command := mjCommand(t, "acp", "--workspace", "editor", "--on-exit", "destroy")
+	command := ownTestDaemons(mjCommand(t, "acp", "--workspace", "editor", "--on-exit", "destroy"))
 	setEnv(command, "MJ_DATA_DIR", data)
 	setEnv(command, "MJ_CONFIG_DIR", filepath.Join(storage, "config"))
 	stdin, err := command.StdinPipe()
@@ -101,43 +102,42 @@ func TestARepeatedSignalEndsAnAdapterWhoseExitPolicyIsStuck(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer stdin.Close()
-	stdout, err := command.StdoutPipe()
+	stdoutLog, stderrLog := filepath.Join(storage, "stdout.log"), filepath.Join(storage, "stderr.log")
+	stdout, err := os.Create(stdoutLog)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Not StderrPipe: spawn reaps the adapter at once, which closes that pipe
-	// and can lose the last line. Reaping waits for this one to be read.
-	stderrPipe, stderrWriter := io.Pipe()
-	command.Stderr = stderrWriter
+	defer stdout.Close()
+	stderr, err := os.Create(stderrLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stderr.Close()
+	command.Stdout, command.Stderr = stdout, stderr
 	adapter := spawn(t, command)
-	// A test that fails stops reading, which must not hold up the reaping.
-	t.Cleanup(func() { _ = stderrPipe.Close() })
-	go func() {
-		<-adapter.done
-		_ = stderrWriter.Close()
-	}()
-	request := func(line string) {
+	written := func(log string) string {
+		t.Helper()
+		text, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(text)
+	}
+	request := func(line, log, answer string) {
 		t.Helper()
 		if _, err := stdin.Write([]byte(line + "\n")); err != nil {
 			t.Fatal(err)
 		}
+		waitUntil(t, time.Now().Add(60*time.Second), 20*time.Millisecond, func() bool {
+			if status := adapter.tryWait(); status != nil {
+				t.Fatalf("the adapter exited before it wrote %q: %v\n%s", answer, status, written(stderrLog))
+			}
+			return strings.Contains(written(log), answer)
+		}, "the adapter did not write %q", answer)
 	}
-	request(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}`)
-	if line, err := bufio.NewReader(stdout).ReadString('\n'); err != nil || !strings.Contains(line, `"id":1`) {
-		t.Fatalf("answer = %q, %v", line, err)
-	}
-	request(`{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/work/project","mcpServers":[]}}`)
-	// The adapter says it is waiting for the lock once it has waited a few
-	// seconds, which is how the creation is known to be stuck on it.
-	stderr := bufio.NewReader(stderrPipe)
-	if line, err := stderr.ReadString('\n'); err != nil || !strings.Contains(line, "waiting for another client") {
-		t.Fatalf("stderr = %q, %v", line, err)
-	}
-	reported := make(chan string, 1)
-	go func() {
-		rest, _ := io.ReadAll(stderr)
-		reported <- string(rest)
-	}()
+	request(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}`, stdoutLog, `"id":1`)
+	// The notice is the evidence that the creation is stuck on the lock.
+	request(`{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/work/project","mcpServers":[]}}`, stderrLog, startLockNotice)
 
 	terminate := func() {
 		t.Helper()
@@ -145,11 +145,14 @@ func TestARepeatedSignalEndsAnAdapterWhoseExitPolicyIsStuck(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// The npm launcher delivers one stop twice, back to back.
 	terminate()
+	terminate()
+	// Longer than the second in which the same signal counts as a duplicate.
 	select {
 	case <-adapter.done:
-		t.Fatalf("one signal must leave the policy its wait: %v\n%s", adapter.wait(), <-reported)
-	case <-time.After(time.Second):
+		t.Fatalf("one stop must leave the policy its wait: %v\n%s", adapter.wait(), written(stderrLog))
+	case <-time.After(1500 * time.Millisecond):
 	}
 	terminate()
 	select {
@@ -157,7 +160,7 @@ func TestARepeatedSignalEndsAnAdapterWhoseExitPolicyIsStuck(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the repeated signal did not end the adapter")
 	}
-	said := <-reported
+	said := written(stderrLog)
 	if status := adapter.wait(); status.ExitCode() != 1 {
 		t.Fatalf("exit = %v, want status 1\n%s", status, said)
 	}

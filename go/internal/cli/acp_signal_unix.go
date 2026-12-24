@@ -11,10 +11,10 @@ import (
 )
 
 // acpTermination names each signal that asks the process to stop, as it
-// arrives. The signals stay claimed until the returned func gives them back
-// their default action, so meanwhile acpServeOn alone decides what each one
-// does.
-func acpTermination() (<-chan string, func()) {
+// arrives. The signals stay claimed for the life of the process, so
+// acpServeOn alone decides what each one does, and a late duplicate cannot
+// kill an adapter that is already leaving.
+func acpTermination() <-chan string {
 	signals := make(chan os.Signal, 3)
 	signal.Notify(signals, syscall.SIGTERM, syscall.SIGHUP, os.Interrupt)
 	named := make(chan string)
@@ -30,7 +30,7 @@ func acpTermination() (<-chan string, func()) {
 			}
 		}
 	}()
-	return named, func() { signal.Stop(signals) }
+	return named
 }
 
 // acpIgnoreBrokenPipe keeps a write to a closed standard output an error the

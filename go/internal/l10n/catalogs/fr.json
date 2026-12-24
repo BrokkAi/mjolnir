@@ -2030,6 +2030,7 @@
     "Existing bundle to run. Without one the consumer's working directory is the project, which is what a local target needs": "Bundle existant à exécuter. Sans bundle, le répertoire de travail du client est le projet, ce dont une cible locale a besoin",
     "Existing configured bundle to associate with the imported session": "Bundle configuré existant à associer à la session importée",
     "Existing directory on the bare target, or a checkout on the controller host for discovering an isolated project": "Répertoire existant sur la cible bare, ou copie de travail sur l'hôte du contrôleur pour découvrir un projet isolé",
+    "Exited before the quit had finished. Changes may not have been saved.": "Fermeture interrompue avant la fin. Des modifications n’ont peut-être pas été enregistrées.",
     "Exited without waiting for: %s. Changes may not have been saved.": "Fermeture sans attendre la fin de : %s. Les modifications n'ont peut-être pas été enregistrées.",
     "Expand or collapse the selected provider pool's next 24 hours.": "Déplier ou replier les 24 prochaines heures du pool du fournisseur sélectionné.",
     "Expand quota pool": "Déplier le pool de quota",

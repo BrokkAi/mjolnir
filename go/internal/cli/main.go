@@ -748,6 +748,9 @@ func runMain(parsed cli, hooks DaemonHooks) error {
 		slog.Info("Mjolnir stopped")
 	}
 	if log != nil {
+		// A forced exit waits for this flush too. The flush is bounded, the
+		// terminal has been restored by now, and the lines being flushed are
+		// the record of what the exit abandoned.
 		log.Close()
 	}
 	var owned *controller.StoreAlreadyOwnedError

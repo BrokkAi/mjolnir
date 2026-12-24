@@ -891,36 +891,40 @@ func TestDestroyingWaitsForTheTurnToStopAndThenForTheSessionToGo(t *testing.T) {
 func TestOnlyARepeatedSignalEndsTheWaitForTheExitPolicy(t *testing.T) {
 	for _, test := range []struct {
 		signals []string
-		forced  bool
+		// repeat is how long the same signal counts as a duplicate: none of
+		// it, so that every repeat is late enough, or longer than the test.
+		repeat time.Duration
+		forced bool
 	}{
 		// Ctrl-C reaches the consumer and the adapter together, and the
 		// consumer then terminates its agent.
 		{signals: []string{"interrupt", "terminate"}},
+		// The npm launcher forwards a signal its child got as well.
+		{signals: []string{"interrupt", "interrupt"}, repeat: time.Hour},
+		{signals: []string{"interrupt", "interrupt", "terminate", "terminate"}, repeat: time.Hour},
 		{signals: []string{"interrupt", "interrupt"}, forced: true},
 		{signals: []string{"terminate", "terminate"}, forced: true},
 		{signals: []string{"interrupt", "terminate", "interrupt"}, forced: true},
 	} {
-		t.Run(strings.Join(test.signals, " then "), func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s within %s", strings.Join(test.signals, " then "), test.repeat), func(t *testing.T) {
 			client, daemon := startAcpFakeDaemon(t, fakeTurn{})
 			// The suspension does not end until the script says so.
 			daemon.script("session-1", lookIdle, lookSuspending)
 			adapter := adapterWith(client, exitPolicySuspend, "session-1")
 			adapter.timing.finish = time.Minute
-			signals := make(chan string)
-			adapter.termination = func() (<-chan string, func()) { return signals, func() {} }
+			adapter.timing.repeat = test.repeat
+			signals := make(chan string, len(test.signals))
+			adapter.termination = func() <-chan string { return signals }
 			consumer := connectAcpConsumer(t, adapter)
 			consumer.initialize()
 
 			signals <- test.signals[0]
 			await(t, "the adapter to ask for the suspension", func() bool { return len(daemon.lifecycleCalls()) == 1 })
 			for _, signal := range test.signals[1:] {
-				select {
-				case signals <- signal:
-				case err := <-consumer.served:
-					t.Fatalf("the adapter left before the %s signal: %v", signal, err)
-				}
+				signals <- signal
 			}
 			if !test.forced {
+				await(t, "the adapter to take every signal", func() bool { return len(signals) == 0 })
 				watched := len(daemon.recorded())
 				await(t, "the adapter to go on watching the suspension", func() bool { return len(daemon.recorded()) >= watched+3 })
 				daemon.script("session-1", lookSuspended)

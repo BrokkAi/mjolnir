@@ -566,9 +566,7 @@ loop:
 			// stays ignored: a stray one must not abandon a save that is
 			// about to finish.
 			if c.shutdownRequestedAt != nil && isInterrupt(event.msg) {
-				if blockers := c.criticalOperations.Blockers(); len(blockers) > 0 {
-					return nil, c.forceQuit(blockers, closeTerminal)
-				}
+				return nil, c.forceQuit(closeTerminal)
 			}
 			// Nothing behind the splash has been seen, so nothing there
 			// should act on input yet.
@@ -999,16 +997,23 @@ func (c *dashboardContext) runActions(ctx context.Context, chatOutcome chat.Chat
 	return nil
 }
 
-// forceQuit ends a quit that is still waiting for blockers. It hands the
-// terminal back and says what was abandoned. It waits for none of the
-// dashboard's background work, and the forcedExit it returns keeps the
-// callers from waiting for it either.
-func (c *dashboardContext) forceQuit(blockers []string, closeTerminal func()) error {
+// forceQuit ends a quit that is still waiting. It hands the terminal back
+// and says what was abandoned. It waits for none of the dashboard's
+// background work, and the forcedExit it returns keeps the callers from
+// waiting for it either.
+func (c *dashboardContext) forceQuit(closeTerminal func()) error {
+	// Between two saves of one draft nothing is in flight, so the quit can be
+	// waiting while no operation is there to name.
+	message := l10n.T("Exited before the quit had finished. Changes may not have been saved.")
+	blockers := c.criticalOperations.Blockers()
+	if len(blockers) > 0 {
+		message = l10n.F("Exited without waiting for: %s. Changes may not have been saved.", strings.Join(blockers, ", "))
+	}
 	c.cancelBackgroundWork()
 	closeTerminal()
 	c.printSaveFailures()
 	slog.Warn("the dashboard was told to exit without waiting for its operations", "operations", blockers)
-	return &forcedExit{message: l10n.F("Exited without waiting for: %s. Changes may not have been saved.", strings.Join(blockers, ", "))}
+	return &forcedExit{message: message}
 }
 
 // printSaveFailures reports the saves that failed on stderr, once the

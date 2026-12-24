@@ -8615,6 +8615,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "Exited before the quit had finished. Changes may not have been saved.": {
+      "in": [
+        "internal/cli/dashboard_run.go"
+      ]
+    },
     "Exited without waiting for: %s. Changes may not have been saved.": {
       "in": [
         "internal/cli/dashboard_run.go"

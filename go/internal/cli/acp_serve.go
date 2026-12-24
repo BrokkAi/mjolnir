@@ -44,10 +44,17 @@ type acpExitTiming struct {
 	// checkpoints the workspace, which on a large checkout over SSH takes
 	// minutes.
 	finish time.Duration
+	// repeat is how long after a signal first arrived the same signal counts
+	// as asked for again. The npm launcher (npm/launcher/mj.js) forwards the
+	// signals it gets to its child, which shares its process group, so one
+	// Ctrl-C reaches this process twice. The two were measured less than a
+	// millisecond apart; a second leaves room for a busy machine and is
+	// still short for a person who wants to stop waiting.
+	repeat time.Duration
 }
 
 func defaultAcpExitTiming() acpExitTiming {
-	return acpExitTiming{poll: time.Second, settle: 60 * time.Second, finish: 300 * time.Second}
+	return acpExitTiming{poll: time.Second, settle: 60 * time.Second, finish: 300 * time.Second, repeat: time.Second}
 }
 
 // acpAdapter is what the adapter needs beyond one request.
@@ -61,9 +68,9 @@ type acpAdapter struct {
 	// so that `initialize` works before the daemon has started.
 	supplied *apiClient
 	timing   acpExitTiming
-	// termination names the signals that ask the process to stop, until its
-	// second result is called (acpTermination; a test supplies its own).
-	termination func() (<-chan string, func())
+	// termination names the signals that ask the process to stop
+	// (acpTermination; a test supplies its own).
+	termination func() <-chan string
 	// process is the context of the adapter's own work: the creations it
 	// tracks and the exit policy. It outlives the consumer.
 	process context.Context
@@ -117,8 +124,8 @@ func newAcpAdapter(process context.Context, args acpArgs, workspace *string, sup
 //
 // Returns when the consumer closes its side of the pipe, the connection
 // fails, or, under a policy other than `keep`, the process is asked to stop;
-// in each case once the exit policy has been applied. A signal that is
-// repeated ends the wait for the policy.
+// in each case once the exit policy has been applied. The same signal sent
+// again ends the wait for the policy.
 func acpServe(ctx context.Context, args acpArgs, workspace *string) error {
 	// The reader of this process is an editor, not a person at a terminal:
 	// every error below travels in the protocol's error message and ends in
@@ -164,13 +171,10 @@ func acpServeOn(ctx context.Context, adapter *acpAdapter, in io.ReadCloser, out 
 	defer stopServing()
 	var signals <-chan string
 	if adapter.args.onExit != exitPolicyKeep {
-		var release func()
-		signals, release = adapter.termination()
-		// Once the policy has been applied, or given up on, a signal has
-		// nothing left to protect.
-		defer release()
+		signals = adapter.termination()
 	}
-	received := map[string]bool{}
+	// received is when each signal first arrived.
+	received := map[string]time.Time{}
 	served := make(chan error, 1)
 	go func() {
 		served <- agent.New(adapter).Serve(serving,
@@ -186,7 +190,7 @@ func acpServeOn(ctx context.Context, adapter *acpAdapter, in io.ReadCloser, out 
 	// stands.
 	case signal := <-signals:
 		slog.Info("stopping on a signal", "signal", signal)
-		received[signal] = true
+		received[signal] = time.Now()
 		stopServing()
 		consumerGone()
 	}
@@ -208,18 +212,23 @@ func acpServeOn(ctx context.Context, adapter *acpAdapter, in io.ReadCloser, out 
 		case <-retiring.Done():
 			waiting = false
 		case signal := <-signals:
-			// Only the same signal again means "stop waiting". One stop can
-			// deliver two different signals: Ctrl-C in a terminal interrupts
-			// the consumer and this process together, and the consumer then
-			// terminates its agent. That stop must still get its policy.
-			if received[signal] {
+			// Only the same signal again, after a pause, means "stop
+			// waiting". One stop can deliver several signals, and it must
+			// still get its policy. Ctrl-C in a terminal interrupts the
+			// consumer and this process together, and the consumer then
+			// terminates its agent. Under the npm launcher the same signal
+			// arrives twice (see acpExitTiming.repeat).
+			first, repeated := received[signal]
+			if repeated && time.Since(first) >= adapter.timing.repeat {
 				if serveErr != nil {
 					slog.Warn("the connection had failed before the adapter was told to exit", "error", serveErr)
 				}
 				return adapter.abandonedPolicy(signal)
 			}
 			slog.Info("still applying the exit policy after a signal", "signal", signal)
-			received[signal] = true
+			if !repeated {
+				received[signal] = time.Now()
+			}
 		}
 	}
 	retired, err := retiring.Join(ctx)
