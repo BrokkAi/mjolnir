@@ -250,7 +250,8 @@ func (r *RuntimeState) reserveContainerCapacityForMove(ctx context.Context, requ
 			hosts := targets.CapacityHosts(&controllerArg.Config, owner.activeRecords())
 			if host, found := capacityHostOf(hosts, source.TargetTemplateID); found && host.Kind == core.DeploymentCapacityKindHost {
 				sourceCommitment = &containerCapacityCommitment{
-					targetIDs:  host.TargetIDs,
+					hostID:     host.ID,
+					targetID:   source.TargetTemplateID,
 					allocation: core.CountedContainerAllocation(source),
 				}
 			}

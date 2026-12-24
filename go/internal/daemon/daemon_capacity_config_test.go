@@ -271,9 +271,95 @@ func TestSameHostMoveChargesItsSourceBeforeTheFeedKnowsTheDestination(t *testing
 	}
 	defer lease.Drop()
 	reservation := fixture.state.containerCapacityReservations()[source.ID]
-	want := []string{"destination", "podman"}
-	if reservation.source == nil || !slices.Equal(reservation.source.targetIDs, want) || !slices.Equal(reservation.targetIDs, want) {
+	if reservation.source == nil || reservation.source.hostID != "ssh:shared" || reservation.source.targetID != "podman" || reservation.hostID != "ssh:shared" {
 		t.Fatalf("reservation = %+v, source = %+v", reservation, reservation.source)
+	}
+}
+
+// A reservation counts on the host it was admitted to until it ends, whichever
+// targets join, leave or move meanwhile (#2367).
+func TestReservationsStayOnTheirHostWhileItsTargetsChange(t *testing.T) {
+	isolateTestStore(t)
+	on := func(hosts map[string]string) core.Config {
+		templates := map[string]core.TargetTemplate{}
+		for id, host := range hosts {
+			templates[id] = sshPodman(core.SshConnection{Host: host})
+		}
+		return capacityConfig(templates)
+	}
+	initial := on(map[string]string{"launch": "a", "leaver": "a", "source": "b"})
+	fixture := newCapacityConfigFixture(t, initial, map[string]uint64{"ssh:a": 64, "ssh:b": 32})
+	source := podmanSource("moving")
+	source.TargetTemplateID = "source"
+	source.ResourceAllocation = container(5, 5<<30)
+	withOwner(fixture.state, func(owner *runtimeStateOwner) struct{} {
+		owner.editSessions(func(sessions *core.SnapshotMap[string, core.SessionRecord]) any {
+			sessions.Insert(source.ID, source)
+			return nil
+		})
+		return struct{}{}
+	})
+	inputFor := func(config core.Config, targetID string) containerCapacityInput {
+		t.Helper()
+		input, ready, err := fixture.state.containerCapacityInput(t.Context(), &config, targetID)
+		if err != nil || !ready {
+			t.Fatalf("input for %s: ready = %v, err = %v", targetID, ready, err)
+		}
+		return input
+	}
+	allocation := container(9, 18<<30)
+	input := inputFor(initial, "launch")
+	lease := fixture.state.reserveMoveCapacityLease(t, source.ID, &input, allocation, &containerCapacityCommitment{
+		hostID: "ssh:b", targetID: "source", allocation: source.ResourceAllocation,
+	})
+	committed := func() string {
+		t.Helper()
+		projection, err := fixture.state.runtimePublication()
+		if err != nil {
+			t.Fatal(err)
+		}
+		published := *projection.Metadata.ContainerCapacities.Get()
+		return fmt.Sprintf("a=%d b=%d", published["ssh:a"].Capacity.Committed.Cpus, published["ssh:b"].Capacity.Committed.Cpus)
+	}
+	if got := committed(); got != "a=9 b=5" {
+		t.Fatalf("before any change: %s", got)
+	}
+	for _, change := range []struct {
+		name  string
+		hosts map[string]string
+		// holder is a target that a second holder of the launch may name.
+		holder string
+	}{
+		{"a target joins each host", map[string]string{"launch": "a", "leaver": "a", "joiner": "a", "source": "b", "other": "b"}, "launch"},
+		{"a target leaves its host", map[string]string{"launch": "a", "source": "b"}, "launch"},
+		{"a target moves between the hosts", map[string]string{"launch": "a", "leaver": "b", "source": "b"}, "launch"},
+		{"the launch's own target moves away", map[string]string{"launch": "b", "leaver": "a", "source": "b"}, "leaver"},
+	} {
+		config := on(change.hosts)
+		fixture.serve(config)
+		if got := committed(); got != "a=9 b=5" {
+			t.Errorf("%s, before the feed caught up: %s", change.name, got)
+		}
+		refreshProbeTargets(fixture.state, fixture.probes, fixture.readings, nil)
+		if got := committed(); got != "a=9 b=5" {
+			t.Errorf("%s: %s", change.name, got)
+		}
+		input := inputFor(config, change.holder)
+		joined, found, err := fixture.state.joinedContainerCapacityLease(source.ID, &input, allocation, false)
+		if err != nil || !found {
+			t.Fatalf("%s: joined = %v, err = %v", change.name, found, err)
+		}
+		joined.Drop()
+		if change.holder != "launch" {
+			moved := inputFor(config, "launch")
+			if _, found, err := fixture.state.joinedContainerCapacityLease(source.ID, &moved, allocation, false); err == nil {
+				t.Errorf("%s: a launch on the new host joined the old host's reservation (%v)", change.name, found)
+			}
+		}
+	}
+	lease.Drop()
+	if got := committed(); got != "a=0 b=5" {
+		t.Errorf("after the reservation ended: %s", got)
 	}
 }
 

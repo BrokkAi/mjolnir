@@ -33,6 +33,9 @@ import (
 )
 
 type containerCapacityInput struct {
+	// hostID is the capacity host, as targets.CapacityHosts names it.
+	hostID string
+	// targetIDs are the targets configured on that host now.
 	targetIDs []string
 	total     core.HostContainerSize
 	// `total.memory_bytes` is a boot-time pool, not host RAM: no reserve.
@@ -41,24 +44,30 @@ type containerCapacityInput struct {
 
 // equal is the derived `PartialEq`.
 func (c *containerCapacityInput) equal(other *containerCapacityInput) bool {
-	return slices.Equal(c.targetIDs, other.targetIDs) && c.total == other.total && c.memoryIsPool == other.memoryIsPool
+	return c.hostID == other.hostID && slices.Equal(c.targetIDs, other.targetIDs) && c.total == other.total && c.memoryIsPool == other.memoryIsPool
 }
 
+// containerCapacityCommitment is the container a Move leaves behind. Like the
+// reservation that carries it, it stays on the host it was decided on while
+// the configuration changes which targets that host has.
 type containerCapacityCommitment struct {
-	targetIDs []string
+	hostID string
+	// targetID is the target the source's record names while it owns the
+	// container.
+	targetID string
 	// allocation is nil when the source's size is unknown (`None`).
 	allocation core.SessionResourceAllocation
 }
 
 func (c *containerCapacityCommitment) equal(other *containerCapacityCommitment) bool {
-	return slices.Equal(c.targetIDs, other.targetIDs) && reflect.DeepEqual(c.allocation, other.allocation)
+	return c.hostID == other.hostID && c.targetID == other.targetID && reflect.DeepEqual(c.allocation, other.allocation)
 }
 
 type containerCapacityReservation struct {
 	leases     int
 	hardMemory bool
-	// Destination deployment target and allocation.
-	targetIDs  []string
+	// Destination capacity host and allocation.
+	hostID     string
 	allocation core.SessionResourceAllocation
 	// The running source a same- or cross-host Move has not retired yet.
 	source *containerCapacityCommitment
@@ -67,7 +76,7 @@ type containerCapacityReservation struct {
 // equal is the derived `PartialEq`.
 func (c *containerCapacityReservation) equal(other *containerCapacityReservation) bool {
 	if c.leases != other.leases || c.hardMemory != other.hardMemory ||
-		!slices.Equal(c.targetIDs, other.targetIDs) || !reflect.DeepEqual(c.allocation, other.allocation) {
+		c.hostID != other.hostID || !reflect.DeepEqual(c.allocation, other.allocation) {
 		return false
 	}
 	if (c.source == nil) != (other.source == nil) {
@@ -557,6 +566,7 @@ func (r *RuntimeState) containerCapacityInput(ctx context.Context, config *core.
 		usage = &sampled
 	}
 	return containerCapacityInput{
+		hostID:       host.ID,
 		targetIDs:    host.TargetIDs,
 		total:        core.HostContainerSize{Cpus: usage.LogicalCores, MemoryBytes: usage.MemoryTotalBytes},
 		memoryIsPool: usage.MemoryPool,
@@ -599,7 +609,7 @@ func (r *RuntimeState) joinedContainerCapacityLease(sessionID string, input *con
 	if !found {
 		return containerCapacityLease{}, false, nil
 	}
-	if !sameTargetGroup(reservation.targetIDs, input.targetIDs) ||
+	if reservation.hostID != input.hostID ||
 		!reflect.DeepEqual(reservation.allocation, allocation) ||
 		reservation.hardMemory != hardMemory {
 		return containerCapacityLease{}, false, core.RefusalPreconditionf(
@@ -620,7 +630,7 @@ func (r *RuntimeState) reserveContainerCapacityWithSource(sessionID string, inpu
 	(*reservations)[sessionID] = containerCapacityReservation{
 		leases:     1,
 		hardMemory: hardMemory,
-		targetIDs:  slices.Clone(input.targetIDs),
+		hostID:     input.hostID,
 		allocation: allocation,
 		source:     source,
 	}
@@ -844,7 +854,7 @@ func capacityWithReservationsAfter(input *containerCapacityInput, sessions []*co
 	// Rust walks a `BTreeMap`: by session id.
 	for _, sessionID := range slices.Sorted(maps.Keys(reservations)) {
 		reservation := reservations[sessionID]
-		if reservationAffectsGroup(&reservation, input.targetIDs) {
+		if reservation.hostID == input.hostID || (reservation.source != nil && reservation.source.hostID == input.hostID) {
 			matching = append(matching, matched{sessionID: sessionID, reservation: reservation})
 			reservedIDs[sessionID] = struct{}{}
 		}
@@ -864,14 +874,14 @@ func capacityWithReservationsAfter(input *containerCapacityInput, sessions []*co
 	for _, entry := range matching {
 		reservation := &entry.reservation
 		// Option<Option<HostContainerSize>>: present when the reservation
-		// charges this group at all, known when its size is.
+		// charges this host at all, known when its size is.
 		var destination, source optionalCommitment
-		if sameTargetGroup(reservation.targetIDs, input.targetIDs) {
+		if reservation.hostID == input.hostID {
 			size, known := containerCommitment(reservation.allocation)
 			destination = optionalCommitment{present: true, known: known, size: size}
 		}
 		if held := reservation.source; held != nil &&
-			sameTargetGroup(held.targetIDs, input.targetIDs) && sourceCommitmentIsLive(entry.sessionID, held, sessions) {
+			held.hostID == input.hostID && sourceCommitmentIsLive(entry.sessionID, held, sessions) {
 			var size core.HostContainerSize
 			known := false
 			if held.allocation != nil {
@@ -921,7 +931,7 @@ func sourceCommitmentIsLive(sessionID string, source *containerCapacityCommitmen
 		if session.ID != sessionID {
 			continue
 		}
-		return slices.Contains(source.targetIDs, session.TargetTemplateID) &&
+		return session.TargetTemplateID == source.targetID &&
 			core.SessionOwnsContainer(session) &&
 			reflect.DeepEqual(core.CountedContainerAllocation(session), source.allocation)
 	}
@@ -943,15 +953,6 @@ func addContainerCommitment(capacity *core.HostContainerCapacity, cpus uint64, m
 	capacity.Remaining.MemoryBytes = satSub(capacity.Remaining.MemoryBytes, memoryBytes)
 }
 
-func reservationAffectsGroup(reservation *containerCapacityReservation, targetIDs []string) bool {
-	return sameTargetGroup(reservation.targetIDs, targetIDs) ||
-		(reservation.source != nil && sameTargetGroup(reservation.source.targetIDs, targetIDs))
-}
-
-func sameTargetGroup(left []string, right []string) bool {
-	return len(left) == len(right) && !slices.ContainsFunc(left, func(targetID string) bool { return !slices.Contains(right, targetID) })
-}
-
 // Runtime history is the single publisher of capacity. Record differences
 // update only live owning containers; unrelated history edits and transcript
 // updates keep the same publication. Admission still checks its serialized
@@ -959,12 +960,9 @@ func sameTargetGroup(left []string, right []string) bool {
 //
 // Rust derives: Default
 type containerCapacityProjection struct {
-	records core.SnapshotMap[string, core.SessionRecord]
-	owners  core.SnapshotMap[string, core.SessionRecord]
-	hosts   []struct {
-		V0 string
-		V1 containerCapacityInput
-	}
+	records      core.SnapshotMap[string, core.SessionRecord]
+	owners       core.SnapshotMap[string, core.SessionRecord]
+	hosts        []containerCapacityInput
 	retired      store.RetiredContainerAllocations
 	reservations map[string]containerCapacityReservation
 	publication  core.SharedSnapshot[map[string]wiretypes.RuntimeContainerCapacity]
@@ -993,10 +991,7 @@ func (c *containerCapacityProjection) project(state *RuntimeState, configured []
 		}
 	}
 	c.records = *records
-	var hosts []struct {
-		V0 string
-		V1 containerCapacityInput
-	}
+	var hosts []containerCapacityInput
 	if feed := state.capacityFeed(); feed != nil {
 		states := feed.states.Borrow()
 		inputs := feed.targets.Borrow()
@@ -1009,35 +1004,25 @@ func (c *containerCapacityProjection) project(state *RuntimeState, configured []
 				continue
 			}
 			usage := reading.latest.Usage
-			hosts = append(hosts, struct {
-				V0 string
-				V1 containerCapacityInput
-			}{
-				V0: target.ID,
-				V1: containerCapacityInput{
-					targetIDs:    slices.Clone(target.TargetIDs),
-					total:        core.HostContainerSize{Cpus: usage.LogicalCores, MemoryBytes: usage.MemoryTotalBytes},
-					memoryIsPool: usage.MemoryPool,
-				},
+			hosts = append(hosts, containerCapacityInput{
+				hostID:       target.ID,
+				targetIDs:    slices.Clone(target.TargetIDs),
+				total:        core.HostContainerSize{Cpus: usage.LogicalCores, MemoryBytes: usage.MemoryTotalBytes},
+				memoryIsPool: usage.MemoryPool,
 			})
 		}
 	}
 	reservations := state.containerCapacityReservations()
 	if changed ||
-		!slices.EqualFunc(c.hosts, hosts, func(a, b struct {
-			V0 string
-			V1 containerCapacityInput
-		}) bool {
-			return a.V0 == b.V0 && a.V1.equal(&b.V1)
-		}) ||
+		!slices.EqualFunc(c.hosts, hosts, func(a, b containerCapacityInput) bool { return a.equal(&b) }) ||
 		!maps.EqualFunc(c.reservations, reservations, func(a, b containerCapacityReservation) bool { return a.equal(&b) }) ||
 		!snapshotMapEqualBy(c.retired, retired, retiredAllocationsEqual) {
 		owners := slices.Collect(c.owners.Values())
 		published := make(map[string]wiretypes.RuntimeContainerCapacity, len(hosts))
 		for _, host := range hosts {
-			published[host.V0] = wiretypes.RuntimeContainerCapacity{
-				TargetIDs: slices.Clone(host.V1.targetIDs),
-				Capacity:  capacityWithReservationsAfter(&host.V1, owners, reservations, nil, retired),
+			published[host.hostID] = wiretypes.RuntimeContainerCapacity{
+				TargetIDs: slices.Clone(host.targetIDs),
+				Capacity:  capacityWithReservationsAfter(&host, owners, reservations, nil, retired),
 			}
 		}
 		c.publication = core.NewSharedSnapshot(published)

@@ -543,12 +543,13 @@ func TestReservationReplacesTheSameSessionsActiveCommitment(t *testing.T) {
 		active.ID: {
 			leases:     1,
 			hardMemory: false,
-			targetIDs:  []string{"podman"},
+			hostID:     "local",
 			allocation: container(4, 8<<30),
 		},
 	}
 	input := containerCapacityInput{
 		memoryIsPool: false,
+		hostID:       "local",
 		targetIDs:    []string{"podman"},
 		total:        core.HostContainerSize{Cpus: 4, MemoryBytes: 8 << 30},
 	}
@@ -569,6 +570,7 @@ func TestSameHostMoveTracksTheSourceUntilItsDurableStop(t *testing.T) {
 	source := podmanSource("moving-session")
 	input := containerCapacityInput{
 		memoryIsPool: false,
+		hostID:       "local",
 		targetIDs:    []string{"podman"},
 		total:        core.HostContainerSize{Cpus: 10, MemoryBytes: 40 << 30},
 	}
@@ -576,10 +578,11 @@ func TestSameHostMoveTracksTheSourceUntilItsDurableStop(t *testing.T) {
 		source.ID: {
 			leases:     1,
 			hardMemory: false,
-			targetIDs:  []string{"podman"},
+			hostID:     "local",
 			allocation: container(2, 4<<30),
 			source: &containerCapacityCommitment{
-				targetIDs:  []string{"podman"},
+				hostID:     "local",
+				targetID:   "podman",
 				allocation: source.ResourceAllocation,
 			},
 		},
@@ -624,10 +627,11 @@ func TestCrossHostMoveChargesEachDeploymentHostOnce(t *testing.T) {
 		source.ID: {
 			leases:     1,
 			hardMemory: false,
-			targetIDs:  []string{"docker"},
+			hostID:     "ssh:docker",
 			allocation: container(4, 8<<30),
 			source: &containerCapacityCommitment{
-				targetIDs:  []string{"podman"},
+				hostID:     "ssh:podman",
+				targetID:   "podman",
 				allocation: source.ResourceAllocation,
 			},
 		},
@@ -635,6 +639,7 @@ func TestCrossHostMoveChargesEachDeploymentHostOnce(t *testing.T) {
 	input := func(targetID string) *containerCapacityInput {
 		return &containerCapacityInput{
 			memoryIsPool: false,
+			hostID:       "ssh:" + targetID,
 			targetIDs:    []string{targetID},
 			total:        core.HostContainerSize{Cpus: 10, MemoryBytes: 40 << 30},
 		}
@@ -663,6 +668,7 @@ func TestSameHostMoveAdmissionDoesNotDoubleCountTheSource(t *testing.T) {
 	source := podmanSource("moving-session")
 	input := containerCapacityInput{
 		memoryIsPool: false,
+		hostID:       "local",
 		targetIDs:    []string{"podman"},
 		total:        core.HostContainerSize{Cpus: 10, MemoryBytes: 40 << 30},
 	}
@@ -682,6 +688,7 @@ func TestJoinedLeaseCannotRemoveTheOwningReservation(t *testing.T) {
 	state := testRuntimeState(t)
 	input := containerCapacityInput{
 		memoryIsPool: false,
+		hostID:       "local",
 		targetIDs:    []string{"podman"},
 		total:        core.HostContainerSize{Cpus: 8, MemoryBytes: 16 << 30},
 	}
@@ -813,6 +820,7 @@ func TestRuntimeCapacityProjectionIncludesTheMoveReservation(t *testing.T) {
 
 		input := containerCapacityInput{
 			memoryIsPool: false,
+			hostID:       "local",
 			targetIDs:    []string{"podman"},
 			total:        core.HostContainerSize{Cpus: 10, MemoryBytes: 40 << 30},
 		}
@@ -820,7 +828,8 @@ func TestRuntimeCapacityProjectionIncludesTheMoveReservation(t *testing.T) {
 		sessions := core.NewStateState()
 		sessions.Sessions.Insert(source.ID, source)
 		lease := state.reserveMoveCapacityLease(t, source.ID, &input, container(9, 18<<30), &containerCapacityCommitment{
-			targetIDs:  []string{"podman"},
+			hostID:     "local",
+			targetID:   "podman",
 			allocation: source.ResourceAllocation,
 		})
 
@@ -906,6 +915,7 @@ func TestRetiredHarnessCapacityTracksOwnedContainersThroughReclamation(t *testin
 		t.Fatal("the capacity feed was already set")
 	}
 	input := containerCapacityInput{
+		hostID:       "local",
 		targetIDs:    []string{"docker", "podman"},
 		total:        core.HostContainerSize{Cpus: 8, MemoryBytes: 16 << 30},
 		memoryIsPool: true,
