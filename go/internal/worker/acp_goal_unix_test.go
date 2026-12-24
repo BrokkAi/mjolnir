@@ -893,7 +893,9 @@ const promptExecutionsScript = `
 import json, os, sys
 plan = json.loads(os.environ['PLAN'])
 successor = os.environ['SUCCESSOR'] == 'true'
-def emit(x): print(json.dumps(x), flush=True)
+def emit(x):
+    try: print(json.dumps(x), flush=True)
+    except BrokenPipeError: os._exit(0) # the test ended the session
 def update(x): emit({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'native','update':x}})
 def execution(status, turn): update({'sessionUpdate':'session_info_update','_meta':{'execution':{'version':1,'status':status,'turnId':turn}}})
 prompt = None
