@@ -69,8 +69,10 @@ type topLevelWakeTarget struct {
 	*wakeTarget
 	started     bool
 	failCapture bool
-	// journal is what the dead worker's journal says.
+	// journal is what the dead worker's journal says, and skew how far its
+	// host's clock is ahead of this one.
 	journal core.RelayOperationalState
+	skew    time.Duration
 }
 
 func (w *topLevelWakeTarget) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
@@ -103,7 +105,7 @@ func (w *topLevelWakeTarget) Execute(command *core.CommandSpec) (core.CommandOut
 	case "inspect stopped worker":
 		if w.failedBootJournal == nil {
 			w.recordPurpose(command.Purpose)
-			data, err := json.Marshal(map[string]any{"operational": w.journal})
+			data, err := json.Marshal(map[string]any{"operational": w.journal, "worker_time_ms": time.Now().Add(w.skew).UnixMilli()})
 			return core.CommandOutput{Stdout: data}, err
 		}
 	}
@@ -151,11 +153,6 @@ func TestUnparkTopLevelStartsRetainedTargetAndPreservesNotice(t *testing.T) {
 			s.NotificationStack.Entries = []core.NotificationStackEntry{{CompletedOrdinal: 1, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}}}
 		}},
 		{"a review", func(s *core.RelayOperationalState) { s.ReviewOpen = true }},
-		// A background job ended long after the last turn.
-		{"idle for the limit", func(s *core.RelayOperationalState) {
-			since := core.EpochMillis() - time.Minute.Milliseconds()
-			s.IdleSinceMs = &since
-		}},
 		{"the nightly build", func(s *core.RelayOperationalState) {
 			s.ParkInquiry = &core.ParkInquiry{State: core.ParkStateWaiting, WaitingFor: "the nightly build"}
 		}},
@@ -167,12 +164,27 @@ func TestUnparkTopLevelStartsRetainedTargetAndPreservesNotice(t *testing.T) {
 			t.Fatalf("dead worker, %s: %v (%s), %v", test.reason, outcome, why, err)
 		}
 	}
-	executor.journal = idle
-	executor.journal.NativeSessionID = &native
-	outcome, why, err := controller.ParkIdleSession(t.Context(), &parkAdmission, session.ID, deadPark, executor, nil)
-	requireNoError(t, err)
-	if outcome != ParkOutcomeParked || slices.Contains(executor.recordedPurposes(), "stop Mjolnir worker daemon") {
-		t.Fatalf("dead park %v (%s), commands %v", outcome, why, executor.recordedPurposes())
+	// A background job ended long after the last turn, at a time that the
+	// worker recorded on its own host's clock.
+	for _, skew := range []time.Duration{0, time.Hour, -time.Hour} {
+		for _, test := range []struct {
+			idleFor time.Duration
+			want    ParkOutcome
+			reason  string
+		}{{40 * time.Minute, ParkOutcomeBusy, "idle for the limit"}, {time.Hour, ParkOutcomeParked, ""}} {
+			// The park before this one was recorded.
+			session := controller.State.Sessions.GetMut(core.LatchRelaySession)
+			session.State, session.NativeSessionID = core.SessionStateRunning, &replaced
+			requireNoError(t, store.SaveSession(session))
+			executor.journal, executor.skew = idle, skew
+			executor.journal.NativeSessionID = &native
+			since := time.Now().Add(skew - test.idleFor).UnixMilli()
+			executor.journal.IdleSinceMs = &since
+			outcome, why, err := controller.ParkIdleSession(t.Context(), &parkAdmission, session.ID, deadPark, executor, nil)
+			if err != nil || outcome != test.want || !strings.Contains(why, test.reason) || slices.Contains(executor.recordedPurposes(), "stop Mjolnir worker daemon") {
+				t.Fatalf("worker's clock ahead by %v, idle for %v: %v (%s), %v, commands %v", skew, test.idleFor, outcome, why, err, executor.recordedPurposes())
+			}
+		}
 	}
 	loaded := loadedParkController(t)
 	controller.State = loaded.State

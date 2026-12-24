@@ -178,6 +178,9 @@ type StandaloneSession struct {
 	unpublished bool
 	// clock is the worker's clock as the last catch-up measured it.
 	clock core.WorkerClock
+	// operationalArrivedAtMs belongs to Operational and is replaced with it. See
+	// core.ManagedSessionSnapshot.OperationalArrivedAtMs.
+	operationalArrivedAtMs *int64
 	// lifetime is the context of what this connection starts (history and
 	// guardian jobs, the queue observer); Close cancels it.
 	lifetime       context.Context
@@ -1327,6 +1330,7 @@ func (s *StandaloneSession) applyCatchUp(ctx context.Context, catchUp RelayCatch
 	if !core.ValueEqual(*s.Operational.Get(), operational) {
 		operational.ShareUnchangedFields(s.Operational.Get())
 		s.Operational = core.NewSharedSnapshot(operational)
+		s.operationalArrivedAtMs = catchUp.StateArrivedAtMs
 	}
 	return nil
 }
@@ -1437,6 +1441,7 @@ func (s *StandaloneSession) Snapshot() core.ManagedSessionSnapshot {
 		Window:                       s.Window,
 		Materialized:                 cloneMaterializedSession(&s.Materialized),
 		Operational:                  s.Operational,
+		OperationalArrivedAtMs:       s.operationalArrivedAtMs,
 		Clock:                        s.clock,
 		LatestCredentialSyncSignal:   s.LatestCredentialSyncSignal,
 		WorkerBuild:                  s.Client.WorkerBuild(),

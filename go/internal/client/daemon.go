@@ -976,6 +976,7 @@ func RuntimeSessionViewFromManaged(sessionID string, view ManagedSessionView) wi
 		result.ProjectionOrdinal = snapshot.Materialized.AppliedEventOrdinal
 		result.ProjectionDigest = snapshot.Materialized.AppliedEventDigest
 		result.Operational = &operational
+		result.OperationalArrivedAtMs = snapshot.OperationalArrivedAtMs
 		result.LatestCredentialSyncSignal = snapshot.LatestCredentialSyncSignal
 	}
 	return result

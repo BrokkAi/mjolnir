@@ -399,7 +399,7 @@ func TestASessionMessageWhileStartingIsReturnedWhenStartupFails(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The notice is committed before the failed phase. Both are the receipt.
+	// The notice and the failed phase are committed together.
 	var notice, storedError string
 	startupPollUntil(t, 10*time.Second, 50*time.Millisecond, "the sender was not told the message was dropped", func() bool {
 		pending, err := store.PendingMailboxEvents(10)

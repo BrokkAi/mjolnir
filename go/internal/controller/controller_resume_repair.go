@@ -342,7 +342,10 @@ func (c *Controller) reconcileInPlaceMoveForRepair(ctx context.Context, sessionI
 	return relay.Sync(ctx)
 }
 
-func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID string, workerState retainedWorker, discardQueue bool, executor core.CommandExecutor, rebindWorkspaceID *string) (core.MaterializedSession, error) {
+func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID string, workerState retainedWorker, discardQueue bool, executor core.CommandExecutor, rebindWorkspaceID *string, prep ResumeWorker) (core.MaterializedSession, error) {
+	if prep.Request != nil {
+		return core.MaterializedSession{}, prep.Request
+	}
 	var swapAdmission *core.UpgradeWork
 	if reserved, ok := workerState.(retainedWorkerReserved); ok {
 		workerState = retainedWorkerInstalled{value: reserved.v1}
@@ -507,7 +510,7 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 				if err := workerstaging.StopWorkerAfterTargetRecovery(ctx, executor, &backend, sessionID, root); err != nil {
 					return core.MaterializedSession{}, err
 				}
-				return c.recoverMissingParentData(ctx, sessionID, discardQueue, executor, rebindWorkspaceID)
+				return c.recoverMissingParentData(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep)
 			}
 		}
 		relay := attached
@@ -524,19 +527,10 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 			if isInstalled {
 				staged = installed.value
 			} else {
-				prepared, err := c.prepareWorkerFilesFor(
-					ctx,
-					sessionID,
-					&backend,
-					root,
-					executor,
-					workerstaging.WorkerFilePreparation{Kind: workerstaging.WorkerFilePreparationRefreshProfile},
-					workerstaging.LaunchHistoryStored{},
-				)
+				staged, err = prep.stage(ctx, c, sessionID, &backend, root, executor, workerstaging.WorkerFilePreparationRefreshProfile, workerstaging.LaunchHistoryStored{})
 				if err != nil {
 					return core.MaterializedSession{}, err
 				}
-				staged = &prepared
 			}
 			state := c.State
 			state.Sessions.GetMut(sessionID).StagedAwsProfile = staged.AwsProfile
@@ -699,7 +693,7 @@ func (c *Controller) persistMissingNativeHistory(sessionID string, message strin
 	return newMissingNativeHistoryError(message), nil
 }
 
-func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID string, discardQueue bool, executor core.CommandExecutor, rebindWorkspaceID *string) (core.MaterializedSession, error) {
+func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID string, discardQueue bool, executor core.CommandExecutor, rebindWorkspaceID *string, prep ResumeWorker) (core.MaterializedSession, error) {
 	record := *c.State.Sessions.Index(sessionID)
 	backend, _, err := c.workerPlacement(ctx, sessionID)
 	if err != nil {
@@ -725,7 +719,7 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 			return core.MaterializedSession{}, err
 		}
 		if available {
-			return c.recoverParentRuntimeFromStore(ctx, sessionID, discardQueue, executor, rebindWorkspaceID)
+			return c.recoverParentRuntimeFromStore(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep)
 		}
 		message := withoutCheckpointMessage(c, &record, &backend)
 		refusal, err := c.persistMissingNativeHistory(sessionID, message)
@@ -744,34 +738,26 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 		}
 	}()
 	var archive verifiedResumeArchive
+	var archivedNativeSessionID string
 	switch source := source.(type) {
 	case restoreSourceLegacyArchive:
 		archive, err = verifyResumeCheckpoint(sessionID, &source.value)
 		if err != nil {
 			return core.MaterializedSession{}, err
 		}
+		archivedNativeSessionID = archive.Manifest.Session.NativeSessionID
 	case restoreSourceMirror:
-		generated, err := c.mirrorRepairArchiveSelected(&record, &source.value, false, &selection)
-		if err != nil {
+		// Building the archive can take long, so it waits until this pass is
+		// the one that repairs. Its identity is known without it.
+		if _, _, err := c.mirrorRepairContents(&record, false, &selection); err != nil {
 			return core.MaterializedSession{}, err
 		}
-		// Owned from here on, whether or not it verifies.
-		transient = &generated
-		archiveCheckpoint := core.CheckpointMetadata{
-			ArchivePath:   generated.Path,
-			Sha256:        generated.Sha256,
-			CreatedAt:     source.value.PublishedAt,
-			EventFrontier: 0,
-		}
-		archive, err = verifyResumeCheckpoint(sessionID, &archiveCheckpoint)
-		if err != nil {
-			return core.MaterializedSession{}, err
-		}
+		archivedNativeSessionID = mirrorArchiveNativeSessionID(&record, selection.MirrorFields)
 	case restoreSourceNone:
 		panic("unreachable: the recovery source was checked above")
 	}
-	if record.NativeSessionID != nil && *record.NativeSessionID != archive.Manifest.Session.NativeSessionID {
-		message := mismatchedCheckpointMessage(c, &record, &backend, archive.Manifest.Session.NativeSessionID)
+	if record.NativeSessionID != nil && *record.NativeSessionID != archivedNativeSessionID {
+		message := mismatchedCheckpointMessage(c, &record, &backend, archivedNativeSessionID)
 		refusal, err := c.persistMissingNativeHistory(sessionID, message)
 		if err != nil {
 			return core.MaterializedSession{}, err
@@ -814,6 +800,15 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 			return core.MaterializedSession{}, errors.New("checkout has no parent")
 		}
 		workspace = parent
+	}
+	if prep.Request != nil {
+		return core.MaterializedSession{}, prep.Request
+	}
+	if mirror, ok := source.(restoreSourceMirror); ok {
+		transient, archive, err = c.openMirrorRepairArchive(&record, &mirror.value, false, &selection)
+		if err != nil {
+			return core.MaterializedSession{}, err
+		}
 	}
 	// Publish the retry input before installing any parent state. The
 	// environment probe recognizes it until a worker is ready again.
@@ -912,7 +907,7 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 	if _, mirror := source.(restoreSourceMirror); mirror {
 		history = &canonical
 	}
-	staged, err := c.prepareWorkerFiles(ctx, sessionID, &backend, root, executor, workerstaging.LaunchHistoryRestored{Snapshot: history})
+	staged, err := prep.stage(ctx, c, sessionID, &backend, root, executor, workerstaging.WorkerFilePreparationInstall, workerstaging.LaunchHistoryRestored{Snapshot: history})
 	if err != nil {
 		return core.MaterializedSession{}, err
 	}
@@ -972,7 +967,7 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 	if err := executor.EndResumableWork("resume recovered parent"); err != nil {
 		return core.MaterializedSession{}, err
 	}
-	return c.repairExistingEnvironment(ctx, sessionID, retainedWorkerInstalled{value: staged}, discardQueue, executor, rebindWorkspaceID)
+	return c.repairExistingEnvironment(ctx, sessionID, retainedWorkerInstalled{value: staged}, discardQueue, executor, rebindWorkspaceID, prep)
 }
 
 func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID string, backend *core.TargetsTargetLocator, root string, discardQueue bool, executor core.CommandExecutor, relay *sessionruntime.StandaloneSession) (bool, error) {
@@ -1344,7 +1339,7 @@ func pathHasParentDir(path string) bool {
 	return slices.Contains(parts, "..")
 }
 
-func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID string, discardQueue bool, executor core.CommandExecutor, selection *restoreSelection, rebindWorkspaceID *string) (core.MaterializedSession, error) {
+func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID string, discardQueue bool, executor core.CommandExecutor, selection *restoreSelection, rebindWorkspaceID *string, prep ResumeWorker) (core.MaterializedSession, error) {
 	current := c.State.Sessions.GetShared(sessionID)
 	if current == nil {
 		return core.MaterializedSession{}, fmt.Errorf("unknown session %s", sessionID)
@@ -1370,38 +1365,32 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 			slog.Warn("could not remove the transient recovery archive", "session_id", sessionID, "error", alternateErrorText(err))
 		}
 	}()
-	var archive *verifiedResumeArchive
-	switch selected := source.(type) {
+	// A mirror's archive can take long to build, so it waits until this pass
+	// is the one that repairs.
+	var archive verifiedResumeArchive
+	plainDirectory := false
+	switch source.(type) {
 	case restoreSourceLegacyArchive:
 		if selection.Archive == nil {
 			return core.MaterializedSession{}, errors.New("selected archive was not verified")
 		}
-		archive = selection.Archive
+		archive = *selection.Archive
+		for _, repository := range archive.Manifest.Repositories {
+			plainDirectory = plainDirectory || repository.Metadata.PlainDirectory
+		}
 	case restoreSourceMirror:
-		generation := selected.value
-		generated, err := c.mirrorRepairArchiveSelected(&record, &generation, true, selection)
+		_, repositories, err := c.mirrorRepairContents(&record, true, selection)
 		if err != nil {
 			return core.MaterializedSession{}, err
 		}
-		transient = &generated
-		checkpointRecord := core.CheckpointMetadata{
-			ArchivePath:   generated.Path,
-			Sha256:        generated.Sha256,
-			CreatedAt:     generation.PublishedAt,
-			EventFrontier: 0,
+		for _, repository := range repositories {
+			plainDirectory = plainDirectory || repository.PlainDirectory
 		}
-		verified, err := verifyResumeCheckpoint(sessionID, &checkpointRecord)
-		if err != nil {
-			return core.MaterializedSession{}, err
-		}
-		archive = &verified
 	default:
 		return core.MaterializedSession{}, errors.New("The parent history was kept but its checkout is missing and no recovery copy holds the files.")
 	}
-	for _, repository := range archive.Manifest.Repositories {
-		if repository.Metadata.PlainDirectory {
-			return core.MaterializedSession{}, errors.New("The missing attached directory was not captured in the recovery copy. Restore that directory and retry Resume; parent history and children were kept.")
-		}
+	if plainDirectory {
+		return core.MaterializedSession{}, errors.New("The missing attached directory was not captured in the recovery copy. Restore that directory and retry Resume; parent history and children were kept.")
 	}
 	var githubToken *string
 	token, found, err := c.githubTokenForRepositoryPreflight(ctx, sessionID)
@@ -1650,7 +1639,14 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 		hasParentDir(recovery.Restore.WorkspaceRoot) {
 		return core.MaterializedSession{}, errors.New("pending checkout recovery identity changed; all files were kept")
 	}
-	if _, mirror := source.(restoreSourceMirror); mirror {
+	if prep.Request != nil {
+		return core.MaterializedSession{}, prep.Request
+	}
+	if mirror, ok := source.(restoreSourceMirror); ok {
+		transient, archive, err = c.openMirrorRepairArchive(&record, &mirror.value, true, selection)
+		if err != nil {
+			return core.MaterializedSession{}, err
+		}
 		// A prior attempt's transient archive is gone. The source ID
 		// above binds this retry; pass this attempt's fresh archive path.
 		recovery.Restore.ArchivePath = restoreArchivePath(
@@ -1760,7 +1756,7 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 	if err := c.prepareSubagentReportDir(sessionID, &backend, executor); err != nil {
 		return core.MaterializedSession{}, err
 	}
-	staged, err := c.prepareWorkerFiles(ctx, sessionID, &backend, root, executor, workerstaging.LaunchHistoryStored{})
+	staged, err := prep.stage(ctx, c, sessionID, &backend, root, executor, workerstaging.WorkerFilePreparationInstall, workerstaging.LaunchHistoryStored{})
 	if err != nil {
 		return core.MaterializedSession{}, err
 	}
@@ -1803,7 +1799,7 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 	case "alive", "starting":
 		return c.restartWorkerAfterCheckoutRecovery(ctx, sessionID, discardQueue, staged, executor, rebindWorkspaceID)
 	case "dead":
-		return c.recoverMissingParentData(ctx, sessionID, discardQueue, executor, rebindWorkspaceID)
+		return c.recoverMissingParentData(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep)
 	default:
 		return core.MaterializedSession{}, errors.New("cannot establish parent worker state after checkout recovery; everything was kept, retry Resume")
 	}
@@ -1907,7 +1903,7 @@ func reportLostWakes(executor core.CommandExecutor, sessionID string, lost []str
 	executor.NotifyNotice(lostWakesNotice(len(lost), "recovered", "only the stopped worker held their prompts"))
 }
 
-func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionID string, discardQueue bool, executor core.CommandExecutor, rebindWorkspaceID *string) (core.MaterializedSession, error) {
+func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionID string, discardQueue bool, executor core.CommandExecutor, rebindWorkspaceID *string, prep ResumeWorker) (core.MaterializedSession, error) {
 	backend, root, err := c.workerPlacement(ctx, sessionID)
 	if err != nil {
 		return core.MaterializedSession{}, err
@@ -1934,10 +1930,13 @@ func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionI
 	if err := executor.BeginResumableWork(); err != nil {
 		return core.MaterializedSession{}, err
 	}
+	if prep.Request != nil {
+		return core.MaterializedSession{}, prep.Request
+	}
 	if err := c.prepareSubagentReportDir(sessionID, &backend, executor); err != nil {
 		return core.MaterializedSession{}, err
 	}
-	staged, err := c.prepareWorkerFiles(ctx, sessionID, &backend, root, executor, workerstaging.LaunchHistoryStored{})
+	staged, err := prep.stage(ctx, c, sessionID, &backend, root, executor, workerstaging.WorkerFilePreparationInstall, workerstaging.LaunchHistoryStored{})
 	if err != nil {
 		return core.MaterializedSession{}, err
 	}
@@ -2029,5 +2028,37 @@ func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionI
 	if err := executor.EndResumableWork("start reconstructed parent runtime"); err != nil {
 		return core.MaterializedSession{}, err
 	}
-	return c.repairExistingEnvironment(ctx, sessionID, retainedWorkerInstalled{value: staged}, discardQueue, executor, rebindWorkspaceID)
+	return c.repairExistingEnvironment(ctx, sessionID, retainedWorkerInstalled{value: staged}, discardQueue, executor, rebindWorkspaceID, prep)
+}
+
+// ResumeWorker requests a pass outside the session or supplies its result.
+// The zero value stages in place for callers that cannot repeat their work.
+type ResumeWorker struct {
+	Prepared *PreparedWorker
+	Request  error
+}
+
+func (r *ResumeWorker) stage(ctx context.Context, c *Controller, id string, backend *core.TargetsTargetLocator, root string, executor core.CommandExecutor, kind workerstaging.WorkerFilePreparationKind, history workerstaging.LaunchHistory) (*workerlaunch.StagedWorkerProfile, error) {
+	files := workerstaging.WorkerFilePreparation{Kind: kind}
+	if p := r.Prepared; p != nil {
+		if err := p.checkPlacement(*backend, "session"); err != nil {
+			return nil, err
+		}
+		owner, err := store.Require(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if err := p.install(owner, executor, &files); err != nil {
+			return nil, err
+		}
+		// Checkout recovery may also need to restore parent data in this pass.
+		installed := *p
+		installed.Candidate = nil
+		r.Prepared = &installed
+	}
+	profile, err := c.prepareWorkerFilesFor(ctx, id, backend, root, executor, files, history)
+	if err != nil {
+		return nil, err
+	}
+	return &profile, nil
 }

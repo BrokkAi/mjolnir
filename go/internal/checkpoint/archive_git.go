@@ -163,8 +163,12 @@ func HostGitArguments(arguments []string) []string {
 // by a native program as a glob, so `[` in a path made a pattern:
 // `git submodule update -- 'sub[0]'` initialized the module at sub0. Its
 // noglob option turns the expansion off.
+//
+// GIT_DIFF_OPTS is cleared because it overrides even an explicit number of
+// context lines, also in the patches `git stash apply` makes for itself, and
+// `git apply` refuses a patch without context.
 func hostGitEnvironment() []string {
-	environment := os.Environ()
+	environment := append(os.Environ(), "GIT_DIFF_OPTS=")
 	if runtime.GOOS != "windows" {
 		return environment
 	}
@@ -1424,8 +1428,8 @@ func EmptyTreeID(runner GitCommandRunner, repository string) (string, error) {
 // DiffBetweenTrees is the unified diff between two captured trees. A nil
 // `base` diffs against the empty tree, which renders the whole capture as
 // additions -- what a review wants the first time it runs in a repository.
-// Submodule changes are shown whatever `diff.ignoreSubmodules` says, so a
-// review cannot miss one.
+// It ignores the user's display settings, some of which hide a change from a
+// review (patchFormat).
 func DiffBetweenTrees(runner GitCommandRunner, repository string, base *string, current string) (string, error) {
 	var from string
 	if base != nil {
@@ -1438,7 +1442,7 @@ func DiffBetweenTrees(runner GitCommandRunner, repository string, base *string, 
 		from = empty
 	}
 	patch, err := gitBytes(runner, repository,
-		[]string{"diff", "--binary", "--no-ext-diff", "--ignore-submodules=none", from, current}, nil,
+		slices.Concat([]string{"diff-tree"}, patchFormat, []string{"-M", from, current}), nil,
 		"diff the captured review trees")
 	if err != nil {
 		return "", err
@@ -1446,14 +1450,14 @@ func DiffBetweenTrees(runner GitCommandRunner, repository string, base *string, 
 	return gitFromUTF8Lossy(patch), nil
 }
 
-// NumstatBetweenTrees is `git diff --numstat -z` between two trees, with
+// NumstatBetweenTrees is `git diff-tree --numstat -z` between two trees, with
 // rename detection: one record per changed file, as Git emits it. A rename's
 // record carries an empty path followed by the old and new paths; a binary
 // file's counts are `-`. DiffBetweenTrees supplies the same comparison as a
 // patch.
 func NumstatBetweenTrees(runner GitCommandRunner, repository string, base string, current string) ([]byte, error) {
 	return gitBytes(runner, repository,
-		[]string{"diff", "--numstat", "-z", "-M", "--no-ext-diff", "--ignore-submodules=none", base, current},
+		[]string{"diff-tree", "--numstat", "-z", "-M", "--no-ext-diff", "--ignore-submodules=none", base, current},
 		nil, "count the captured review trees' changed lines per file")
 }
 
@@ -1779,8 +1783,20 @@ func patchCommand(arguments []string, unmergedPaths []string) GitCommand {
 	return command
 }
 
+// patchFormat is how both patches of a checkpoint and the patch of a review
+// are written, for diff-index and diff-tree. `git diff` would follow the
+// user's display settings: diff.noprefix or color.ui=always make a patch `git
+// apply` refuses, and a textconv driver or diff.submodule=log one that
+// restores something else (#2315) or hides a change from reviewers (#2342).
+// The commands used here ignore those settings; the flags cover
+// submodule.<name>.ignore, which they do follow.
+var patchFormat = []string{"-p", "--binary", "--no-ext-diff", "--ignore-submodules=none"}
+
+// collectStagedPatch is the patch from HEAD to the index. As in `git diff`,
+// a file added with `git add -N` is not in the index yet.
 func collectStagedPatch[B repositoryPayloadBody](runner GitCommandRunner, repository string, unmergedPaths []string, payloads capturePayloads[B]) (B, error) {
-	command := patchCommand([]string{"diff", "--binary", "--cached", "--no-ext-diff"}, unmergedPaths)
+	command := patchCommand(slices.Concat([]string{"diff-index", "--cached"}, patchFormat,
+		[]string{"-M", "--ita-invisible-in-index", "HEAD"}), unmergedPaths)
 	return payloads.git(runner, repository, command, "collect staged Git patch")
 }
 
@@ -1797,7 +1813,7 @@ func collectUnstagedPatch[B repositoryPayloadBody](runner GitCommandRunner, repo
 	if err != nil {
 		return empty, err
 	}
-	command := GitCommand{Arguments: []string{"diff-tree", "-p", "--binary", "--no-renames", index, work}, Env: objects.env}
+	command := GitCommand{Arguments: slices.Concat([]string{"diff-tree"}, patchFormat, []string{"--no-renames", index, work}), Env: objects.env}
 	return payloads.git(runner, repository, command, "collect unstaged Git patch")
 }
 
@@ -1838,8 +1854,8 @@ func unstagedTrees(runner GitCommandRunner, repository string, unmergedPaths []s
 	}
 	var changed []byte
 	for _, arguments := range [][]string{
-		{"diff", "--name-only", "-z", "--no-renames"},
-		{"diff", "--cached", "--name-only", "-z", "--no-renames"},
+		{"diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=none"},
+		{"diff", "--cached", "--name-only", "-z", "--no-renames", "--ignore-submodules=none"},
 	} {
 		command := patchCommand(arguments, unmergedPaths)
 		listed, err := gitSuccess(runner, repository, &command, "list the changed tracked files")
@@ -1851,7 +1867,9 @@ func unstagedTrees(runner GitCommandRunner, repository string, unmergedPaths []s
 	if len(changed) == 0 {
 		return index, index, nil
 	}
-	if _, err := private([]string{"update-index", "-z", "--add", "--remove", "--stdin"}, changed,
+	// core.safecrlf=true refuses to store a file whose line endings do not
+	// survive the conversion. rawWorktreeTree keeps the bytes on disk.
+	if _, err := private([]string{"-c", "core.safecrlf=false", "update-index", "-z", "--add", "--remove", "--stdin"}, changed,
 		"record the changed tracked files"); err != nil {
 		return "", "", err
 	}

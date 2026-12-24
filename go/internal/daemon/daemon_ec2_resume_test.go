@@ -118,7 +118,7 @@ func TestEc2ReplacementResumeOriginRejectsArchiveFallback(t *testing.T) {
 	}
 	try := func() error {
 		return store.WorkerTestScopeAsync(t.Context(), session.ID, func(ctx context.Context) error {
-			_, err := c.ResumeSessionWithConfirmedLoss(ctx, session.ID, session.LastProfile, "local", store.SessionResumeOptions{RequireVerifiedMirror: true}, nil, nil, core.ProcessExecutor{}, func() {}, nil)
+			_, err := c.ResumeSessionWithConfirmedLoss(ctx, session.ID, session.LastProfile, "local", store.SessionResumeOptions{RequireVerifiedMirror: true}, nil, nil, core.ProcessExecutor{}, func() {}, nil, controller.ResumeWorker{})
 			return err
 		})
 	}

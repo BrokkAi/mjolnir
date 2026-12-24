@@ -73,6 +73,7 @@ func TestInspectRootPreservesOldSnapshotRefusesLiveLockAndFence(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, mode := range []string{"receipt-check", "summary", "export-events"} {
+		asked := core.EpochMillis()
 		out := inspectRoot(t, dir, mode)
 		if out.Status != 0 {
 			t.Fatalf("%s", out.Stdout)
@@ -83,6 +84,11 @@ func TestInspectRootPreservesOldSnapshotRefusesLiveLockAndFence(t *testing.T) {
 		}
 		if mode == "receipt-check" && jsonPath(value, "handled_commands", "missing") != false {
 			t.Fatalf("receipt-check: %s", out.Stdout)
+		}
+		// The daemon reads the state's times against the clock that recorded
+		// them.
+		if at, ok := value["worker_time_ms"].(float64); mode == "summary" && (!ok || int64(at) < asked || int64(at) > core.EpochMillis()) {
+			t.Fatalf("summary: %s", out.Stdout)
 		}
 		if mode == "export-events" && !reflect.DeepEqual(value["events"], []any{}) {
 			t.Fatalf("export-events: %s", out.Stdout)

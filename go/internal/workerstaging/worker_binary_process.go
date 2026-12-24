@@ -232,23 +232,31 @@ func InspectWorkerReceipts(executor core.CommandExecutor, locator *core.TargetsT
 }
 
 // InspectStoppedWorker is the state that a stopped worker's journal holds, nil
-// for a root without one. The caller holds lifecycle ownership for the root.
+// for a root without one, with its times on this host's clock
+// (core.RelayOperationalState.OnThisClock). The caller holds lifecycle
+// ownership for the root.
 func InspectStoppedWorker(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string) (*core.RelayOperationalState, error) {
+	sentMs := core.EpochMillis()
 	output, err := inspectWorkerRoot(executor, locator, sessionID, workerRoot, "summary", nil)
 	if err != nil {
 		return nil, err
 	}
+	receivedMs := core.EpochMillis()
 	var result struct {
 		Operational *core.RelayOperationalState `json:"operational"`
+		// Only this daemon's own build answers, so it always sends its time.
+		WorkerTimeMs int64 `json:"worker_time_ms"`
 	}
 	if err := core.SerdeDecodeStruct(output, &result, false); err != nil {
 		return nil, fmt.Errorf("parse stopped worker inspection: %w", err)
 	}
-	if result.Operational != nil {
-		// No harness of it can be waited for.
-		result.Operational.CheckpointOnly = true
+	if result.Operational == nil {
+		return nil, nil
 	}
-	return result.Operational, nil
+	operational := result.Operational.OnThisClock(core.NewWorkerClock(sentMs, result.WorkerTimeMs, receivedMs))
+	// No harness of it can be waited for.
+	operational.CheckpointOnly = true
+	return &operational, nil
 }
 
 func inspectWorkerRoot(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot, mode string, commandIDs []string) ([]byte, error) {
@@ -905,7 +913,8 @@ func WorkerBinaryProbeFailure(executor core.CommandExecutor, locator *core.Targe
 // The probe script prints exactly this document: the worker's own startup
 // and exit records, inserted unchanged, and the live processes for its
 // root. All three facts come from one command, because on a container or
-// SSH target every probe costs a round trip.
+// SSH target every probe costs a round trip. A second document holds the
+// records read again after the processes; parseWorkerProbe applies it.
 type WorkerProbe struct {
 	// Startup is `worker-startup.json`, when the worker wrote one.
 	Startup *WorkerStartupRecord `json:"startup"`
@@ -1301,17 +1310,49 @@ func workerProbeCommand(locator *core.TargetsTargetLocator, workerRoot string, l
 
 func parseWorkerProbe(output *core.CommandOutput) (*WorkerProbe, error) {
 	var probe WorkerProbe
-	if err := json.Unmarshal(output.Stdout, &probe); err != nil {
+	documents := json.NewDecoder(bytes.NewReader(output.Stdout))
+	if err := documents.Decode(&probe); err != nil {
 		return nil, fmt.Errorf("read the worker probe: %s: %w", strings.TrimSpace(lossyText(output.Stdout)), err)
 	}
+	// The second document only updates the first. It can be unreadable, because
+	// another launch may be replacing the records; the first then stands.
+	var last struct {
+		Startup *WorkerStartupRecord `json:"startup"`
+		Exit    *WorkerExitRecord    `json:"exit"`
+	}
+	if documents.Decode(&last) == nil && probe.HolderError == "" && !probe.Alive() {
+		probe.takeLastRecords(last.Startup, last.Exit)
+	}
 	return &probe, nil
+}
+
+// takeLastRecords replaces the records of a launch that had finished when
+// the probe found the root's lock free with the ones read after that, which
+// are final. Only a launch the probe already had a record of had taken the
+// lock before then. Any other may hold it now, even with an exit record,
+// because a worker writes that before it shuts down; calling it dead would
+// race with its restart, so the next probe reports it. Records without a
+// launch ID cannot be told apart and are left alone.
+func (p *WorkerProbe) takeLastRecords(startup *WorkerStartupRecord, exit *WorkerExitRecord) {
+	finished := func(launch string) bool {
+		return launch != "" && (p.Startup != nil && p.Startup.LaunchID == launch || p.Exit != nil && p.Exit.LaunchID == launch)
+	}
+	takeStartup, takeExit := startup != nil && finished(startup.LaunchID), exit != nil && finished(exit.LaunchID)
+	if takeStartup {
+		p.Startup = startup
+	}
+	if takeExit {
+		p.Exit = exit
+	}
 }
 
 // workerProbeScript is the shell half of ProbeWorker and
 // DiagnoseWorkerReadOnly. The records are JSON the worker wrote, so they are
 // inserted as they are; everything else it prints is a number. The live pid
 // is the holder of the worker lock, the same fact the liveness probe
-// reports.
+// reports. A worker can write its last records and exit while the script
+// asks for the holder, so the script then reads them again. That read may
+// fail; it must not fail the probe.
 func workerProbeScriptWithRecords(workerRoot, startupFile, exitFile string) targets.ControlScript {
 	return targets.WorkerDaemonHolderScript(workerRoot).MapScript(func(holder string) string {
 		return "hel_root=" + core.PosixQuote(workerRoot) + "\n" +
@@ -1324,7 +1365,11 @@ func workerProbeScriptWithRecords(workerRoot, startupFile, exitFile string) targ
 			"hel_record \"$hel_root/" + exitFile + "\"\n" +
 			"printf ',\"pids\":['\n" +
 			holder + "\n" +
-			"printf ']}\\n'\n"
+			"printf ']}\\n{\"exit\":'\n" +
+			"hel_record \"$hel_root/" + exitFile + "\" || true\n" +
+			"printf ',\"startup\":'\n" +
+			"hel_record \"$hel_root/" + startupFile + "\" || true\n" +
+			"printf '}\\n'\n"
 	})
 }
 

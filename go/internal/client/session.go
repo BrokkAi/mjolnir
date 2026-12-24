@@ -59,10 +59,14 @@ func (v *ManagedSessionView) Connectivity() RelayConnectivity {
 }
 
 type RelayAttachment struct {
-	State          core.SharedSnapshot[core.RelayOperationalState] `json:"state"`
-	Events         []core.RelayEvent                               `json:"events"`
-	ThroughOrdinal uint64                                          `json:"through_ordinal"`
-	ThroughDigest  string                                          `json:"through_digest"`
+	State core.SharedSnapshot[core.RelayOperationalState] `json:"state"`
+	// StateArrivedAtMs is when State was received, on this host's clock. A state
+	// that is not sent again keeps it. Nil when the worker is too old to send its
+	// time, so that the times in State are on its own clock.
+	StateArrivedAtMs *int64            `json:"-"`
+	Events           []core.RelayEvent `json:"events"`
+	ThroughOrdinal   uint64            `json:"through_ordinal"`
+	ThroughDigest    string            `json:"through_digest"`
 	// Clock places the times in Events on this host's clock.
 	Clock core.WorkerClock `json:"-"`
 }

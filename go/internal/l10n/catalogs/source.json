@@ -7386,6 +7386,11 @@
         "internal/core/config_harness.go"
       ]
     },
+    "DSH profile patch %s must hold one YAML list of plugin entries; fix the profile configuration, or delete the file if it changes nothing": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
     "Daemon": {
       "in": [
         "internal/client/settings_schema.go"
@@ -19066,6 +19071,11 @@
     "This sub-agent left no transcript.": {
       "in": [
         "internal/tui/stopped_subagents.go"
+      ]
+    },
+    "This target cannot attach directories. The session starts without these: %s": {
+      "in": [
+        "internal/tui/wizards_dashboard_new_session.go"
       ]
     },
     "This target kind cannot share a build cache.": {

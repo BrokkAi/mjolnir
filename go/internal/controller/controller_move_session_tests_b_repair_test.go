@@ -10,6 +10,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -78,7 +79,7 @@ func TestRepairSettlesAFailedAfterCommitFencedHold(t *testing.T) {
 	owner, err := store.WorkerPermitAcquire(ctx, core.LatchRelaySession, &admission)
 	requireNoError(t, err)
 	defer owner.Release()
-	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerLive{}, false, stagedMoveExecutor(), nil)
+	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerLive{}, false, stagedMoveExecutor(), nil, ResumeWorker{})
 	// A failed replacement harness is a settled destination failure, not a
 	// ready session: repair must report it and never publish Running.
 	if err == nil {
@@ -175,7 +176,7 @@ func TestCrossHarnessCommitSurvivesWorkerReplacementAndADaemonRestart(t *testing
 	failedExecutor := stagedMoveExecutor()
 	failedExecutor.FailPurpose = ctlStr("start detached Mjolnir worker")
 	fencedExecutor := newFenceFixtureExecutor(t, failedExecutor)
-	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerMissing{}, false, fencedExecutor, nil)
+	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerMissing{}, false, fencedExecutor, nil, ResumeWorker{})
 	if err == nil {
 		t.Fatal("repair with a failing worker start succeeded")
 	}
@@ -292,7 +293,7 @@ func TestRepairReleasesAnOrphanedHoldWithoutAMoveRow(t *testing.T) {
 	owner, err := store.WorkerPermitAcquire(ctx, core.LatchRelaySession, &admission)
 	requireNoError(t, err)
 	defer owner.Release()
-	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerLive{}, false, stagedMoveExecutor(), nil)
+	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerLive{}, false, stagedMoveExecutor(), nil, ResumeWorker{})
 	requireNoError(t, err)
 	operation, err := store.LoadMoveOperation(core.LatchRelaySession)
 	requireNoError(t, err)
@@ -366,7 +367,21 @@ func stagedCommittedDestinationRepairCase(t *testing.T, startedHold bool, interr
 	requireNoError(t, err)
 	defer owner.Release()
 	fencedExecutor := newFenceFixtureExecutor(t, stagedMoveExecutor())
-	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerMissing{}, false, fencedExecutor, nil)
+	record := tbLoadSession(t)
+	resume := func(prep ResumeWorker) error {
+		_, err := fixture.Controller.ResumeSessionWithConfirmedLoss(owner.Scope(ctx), core.LatchRelaySession, record.LastProfile, record.TargetTemplateID, store.SessionResumeOptions{}, nil, nil, fencedExecutor, func() {}, nil, prep)
+		return err
+	}
+	request := errors.New("prepare worker")
+	if err := resume(ResumeWorker{Request: request}); !errors.Is(err, request) {
+		t.Fatalf("first repair pass: %v", err)
+	}
+	if tbLoadSession(t).LastProfile != InPlaceSourceProfile || tbLoadMove(t).InPlaceState.DestinationCommitted() {
+		t.Fatal("settled Move before worker preparation")
+	}
+	backend, _, err := fixture.Controller.workerPlacement(owner.Scope(ctx), core.LatchRelaySession)
+	requireNoError(t, err)
+	err = resume(ResumeWorker{Prepared: &PreparedWorker{Backend: backend}})
 	if err != nil {
 		t.Fatalf("repair: %v; persisted profile: %s", err, tbLoadSession(t).LastProfile)
 	}
@@ -467,7 +482,7 @@ func stagedReleasedReloadFailureCase(t *testing.T, storedByEarlierRelease bool) 
 	owner, err := store.WorkerPermitAcquire(ctx, core.LatchRelaySession, &admission)
 	requireNoError(t, err)
 	defer owner.Release()
-	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerLive{}, false, stagedMoveExecutor(), nil)
+	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerLive{}, false, stagedMoveExecutor(), nil, ResumeWorker{})
 	requireNoError(t, err)
 	if hold := tbRelayHold(t, relayRoot); hold != nil {
 		t.Fatalf("the worker still holds its queue: %+v", hold)

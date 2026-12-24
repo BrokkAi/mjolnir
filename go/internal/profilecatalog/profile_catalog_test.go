@@ -475,13 +475,18 @@ func requestWhileHeld(ctx context.Context, catalog *ProfileCatalog, config *core
 }
 
 const (
-	dshBrokenPatch = "plugins: []\nmodel: @preset/example\n"
-	dshFixedPatch  = "plugins: []\nmodel: \"@preset/example\"\n"
+	dshBrokenPatch = "- id: llm\n  config:\n    model: @preset/example\n"
+	dshFixedPatch  = "- id: llm\n  config:\n    model: \"@preset/example\"\n"
 )
 
 func writeDshPatch(t *testing.T, root, text string) {
 	t.Helper()
-	path := filepath.Join(root, "dsh", core.DshSdkProfilePatchPath)
+	writeDshPatchIn(t, filepath.Join(root, "dsh"), text)
+}
+
+func writeDshPatchIn(t *testing.T, dshHome, text string) {
+	t.Helper()
+	path := filepath.Join(dshHome, core.DshSdkPatchFile)
 	if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
 		t.Fatal(err)
 	}
@@ -493,11 +498,10 @@ func writeDshPatch(t *testing.T, root, text string) {
 // dshPatchProbe is a probe that refuses while the DSH profile's SDK patch
 // holds an unquoted `@preset`, as the profile readiness check does.
 func dshPatchProbe(root string, calls *atomic.Int64) Probe {
-	patch := filepath.Join(root, "dsh", core.DshSdkProfilePatchPath)
 	return func(profile string) ProbeRun {
 		calls.Add(1)
 		return func(context.Context) (core.ProfileConfig, error) {
-			text, err := os.ReadFile(patch)
+			text, err := os.ReadFile(core.DshSdkPatchSource(filepath.Join(root, "dsh")))
 			if err != nil {
 				return core.ProfileConfig{}, err
 			}
@@ -560,7 +564,9 @@ func TestACachedFailureIsServedWithGuidanceUntilTheDshPatchIsFixed(t *testing.T)
 func TestTheHomeWatchReprobesAFailedDshProfileWhenItsPatchIsFixed(t *testing.T) {
 	catalogTest(t, func(t *testing.T, shutdown context.Context) {
 		root := t.TempDir()
-		writeDshPatch(t, root, dshBrokenPatch)
+		// The broken file is where releases through 3.15.0 read it. The one
+		// in DSH's own home counts before it as soon as it exists (#2269).
+		writeDshPatchIn(t, filepath.Join(root, "dsh", core.DshHomeDirectory), dshBrokenPatch)
 		calls := newCalls()
 		config, _ := homesConfig(root, []ProfileCandidate{{ID: "dsh", Kind: core.HarnessKindDsh}})
 		catalog := withProbe(shutdown, dshPatchProbe(root, calls))

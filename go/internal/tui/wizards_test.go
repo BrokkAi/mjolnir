@@ -3285,6 +3285,251 @@ func TestAFailedRestoreReportsTheFailureAndRetriesItOnce(t *testing.T) {
 	}
 }
 
+// openSizedArchiveRestore opens the restore wizard for wiki-1 on its target
+// step, with the CPU field focused.
+func openSizedArchiveRestore(t testing.TB, configuration core.Config) *DashboardState {
+	t.Helper()
+	dashboard := wzNewDashboard(configuration, core.NewStateState())
+	wzAction(t, dashboard.beginArchiveRestore("wiki-1", "Pomegranate work", nil, wzPtr("podman")), DashboardActionNone{})
+	readyKey(dashboard, key(tea.KeyEnter))
+	resumeWizard(dashboard).form.Focus(WizardControlResourceCpu)
+	capturedDrawn(dashboard, 120, 30)
+	return dashboard
+}
+
+// submitRestoreReview goes on from the target step and presses Restore.
+func submitRestoreReview(t testing.TB, dashboard *DashboardState, mounts ...core.AdditionalMount) DashboardAction {
+	t.Helper()
+	readyKey(dashboard, key(tea.KeyEnter))
+	wizard := resumeWizard(dashboard)
+	if wizard.step != WizardStepReview {
+		t.Fatalf("step %v, want Review", wizard.step)
+	}
+	wizard.mounts.mounts = append(wizard.mounts.mounts, mounts...)
+	wizard.form.Focus(WizardControlSubmit)
+	return readyKey(dashboard, key(tea.KeyEnter))
+}
+
+// A restore carries the size typed for it, and none when none was typed, so
+// the daemon still picks the default. It starts a new session, so a size the
+// daemon would refuse for one keeps the wizard on the target step.
+func TestArchiveRestoreCarriesOnlyATypedSize(t *testing.T) {
+	dashboard := openSizedArchiveRestore(t, config())
+	restore, ok := submitRestoreReview(t, dashboard).(DashboardActionRestoreArchivedSession)
+	if !ok || restore.ResourceAllocation != nil || len(restore.AdditionalMounts) != 0 {
+		t.Fatalf("untouched restore %+v, want one without a size or directories", restore)
+	}
+
+	dashboard = openSizedArchiveRestore(t, config())
+	readyKey(dashboard, key(tea.KeyBackspace))
+	readyKey(dashboard, key('1'))
+	wizard := resumeWizard(dashboard)
+	if targetAdvanceEnabled(dashboard, wizard) || wizard.resourceAllocation != nil {
+		t.Fatalf("a restore with 1 CPU can go on: %s", wzDebugAllocation(wizard.resourceAllocation))
+	}
+	readyKey(dashboard, key('2'))
+	restore, ok = submitRestoreReview(t, dashboard).(DashboardActionRestoreArchivedSession)
+	want := core.SessionResourceAllocation(core.SessionResourceAllocationContainer{Cpus: 12, MemoryBytes: 8 * gib})
+	if !ok || !wzEqual(restore.ResourceAllocation, want) {
+		t.Fatalf("restore %+v, want the typed size %s", restore, wzDebugAllocation(want))
+	}
+}
+
+// Attached directories are checked on the chosen target before the restore
+// starts. The archive is held only once it does, so a failed check, a changed
+// draft or Esc leaves it free to restore, and a late answer starts nothing.
+func TestArchiveRestoreChecksAttachedDirectoriesBeforeItStarts(t *testing.T) {
+	configuration := config()
+	configuration.Targets["spare"] = configuration.Targets["podman"]
+	press := func() (*DashboardState, DashboardActionValidateSessionMounts, uint64) {
+		dashboard := openSizedArchiveRestore(t, configuration)
+		check, ok := submitRestoreReview(t, dashboard, cacheMount()).(DashboardActionValidateSessionMounts)
+		if !ok || check.TargetTemplateID != "podman" || !wzEqual(check.Mounts, []core.AdditionalMount{cacheMount()}) {
+			t.Fatalf("check %+v", check)
+		}
+		wzAction(t, readyKey(dashboard, key(tea.KeyEnter)), DashboardActionNone{})
+		wzNotice(t, dashboard, "Restore already started.")
+		if dashboard.archiveRestoreInFlight("wiki-1") {
+			t.Fatal("the archive is held before its restore starts")
+		}
+		return dashboard, check, dashboard.SessionPreflightGeneration()
+	}
+
+	dashboard, check, _ := press()
+	restore, ok := check.Launch.(DashboardActionRestoreArchivedSession)
+	if !ok || !wzEqual(restore.AdditionalMounts, []core.AdditionalMount{cacheMount()}) {
+		t.Fatalf("launch %s", wzDebug(check.Launch))
+	}
+	if !dashboard.StartArchiveRestore(restore) || !dashboard.archiveRestoreInFlight("wiki-1") {
+		t.Fatal("the checked restore did not start")
+	}
+	wzInDashboard(t, dashboard)
+
+	dashboard, _, _ = press()
+	dashboard.ApplySessionMountPreflightFailure("/opt/cache", "source path /opt/cache does not exist or is not a directory")
+	if wizard := resumeWizard(dashboard); wizard.step != WizardStepMounts || wizard.mounts.error == nil {
+		t.Fatalf("step %v, want the directory editor with the failure", wizard.step)
+	}
+	readyKey(dashboard, key(tea.KeyEscape))
+	if dashboard.archiveRestoreInFlight("wiki-1") {
+		t.Fatal("a failed check holds the archive")
+	}
+
+	for name, leave := range map[string]func(*DashboardState){
+		"cancel": func(dashboard *DashboardState) {
+			dashboard.activateWizardControl(resumeWizard(dashboard), WizardControlCancel)
+		},
+		"back": func(dashboard *DashboardState) {
+			dashboard.activateWizardControl(resumeWizard(dashboard), WizardControlBack)
+		},
+		"target removed": func(dashboard *DashboardState) { reloadWithout(dashboard, []string{"podman"}, nil) },
+		"every target removed": func(dashboard *DashboardState) {
+			reloadWithout(dashboard, []string{"podman", "spare"}, nil)
+			wzInDashboard(t, dashboard)
+		},
+		"profile removed": func(dashboard *DashboardState) {
+			reloadWithout(dashboard, nil, []string{resumeWizard(dashboard).destinationProfile()})
+		},
+	} {
+		dashboard, _, generation := press()
+		leave(dashboard)
+		if deliverResumeCheckResult(dashboard, generation, func(*DashboardState) {}) || dashboard.archiveRestoreInFlight("wiki-1") {
+			t.Fatalf("%s: the check still counts", name)
+		}
+	}
+
+	dashboard, _, generation := press()
+	reloadWithout(dashboard, []string{"spare"}, nil)
+	if !deliverResumeCheckResult(dashboard, generation, func(*DashboardState) {}) {
+		t.Fatal("removing a target the restore does not use ended its check")
+	}
+}
+
+// reloadWithout installs the configuration without some targets and profiles,
+// as a daemon's feed frame does.
+func reloadWithout(dashboard *DashboardState, targets, profiles []string) {
+	reloaded := *dashboard.config.Get()
+	reloaded.Targets = maps.Clone(reloaded.Targets)
+	for _, id := range targets {
+		delete(reloaded.Targets, id)
+	}
+	reloaded.Profiles = maps.Clone(reloaded.Profiles)
+	for _, id := range profiles {
+		delete(reloaded.Profiles, id)
+	}
+	dashboard.SetRuntimeConfig(reloaded, core.SharedSnapshot[wiretypes.RuntimeAvailability]{})
+}
+
+// Directories attached before a target that cannot take them was chosen are
+// left out of a new session and of a restore. The review names them, nothing
+// checks them there, and the draft still has them for the first target.
+func TestDirectoriesATargetCannotAttachAreLeftOutAndNamed(t *testing.T) {
+	configuration := config()
+	configuration.Targets["bare"] = core.TargetTemplateLocalBare{}
+	configuration.Targets["nitro"] = core.TargetTemplateSshNitro{SSH: core.SshConnection{Host: "nitro-host"}}
+	const warning = "The session starts without these: /opt/cache"
+	reviewed := func(t *testing.T, dashboard *DashboardState, warned bool) {
+		t.Helper()
+		lines := capturedDrawn(dashboard, 160, 40)
+		// The dialog wraps the sentence between its borders.
+		text := strings.Join(strings.Fields(strings.ReplaceAll(strings.Join(lines, " "), "│", " ")), " ")
+		if strings.Contains(text, warning) != warned {
+			t.Fatalf("warning shown = %t, want %t:\n%s", !warned, warned, strings.Join(lines, "\n"))
+		}
+	}
+	choose := func(dashboard *DashboardState, wizard WizardDraft, target string) {
+		dashboard.selectWizardTarget(wizard, slices.Index(slices.Sorted(maps.Keys(configuration.Targets)), target))
+	}
+	for _, target := range []string{"bare", "nitro"} {
+		t.Run("restore on "+target, func(t *testing.T) {
+			dashboard := openSizedArchiveRestore(t, configuration)
+			readyKey(dashboard, key('2'))
+			wizard := resumeWizard(dashboard)
+			wizard.mounts.mounts = []core.AdditionalMount{cacheMount()}
+			choose(dashboard, wizard, target)
+			wizard.form.Focus(WizardControlTargetList)
+			readyKey(dashboard, key(tea.KeyEnter))
+			reviewed(t, dashboard, true)
+
+			dashboard.activateWizardControl(resumeWizard(dashboard), WizardControlBack)
+			choose(dashboard, resumeWizard(dashboard), "podman")
+			resumeWizard(dashboard).form.Focus(WizardControlTargetList)
+			readyKey(dashboard, key(tea.KeyEnter))
+			reviewed(t, dashboard, false)
+			dashboard.activateWizardControl(resumeWizard(dashboard), WizardControlBack)
+			choose(dashboard, resumeWizard(dashboard), target)
+			resumeWizard(dashboard).form.Focus(WizardControlTargetList)
+
+			restore, ok := submitRestoreReview(t, dashboard).(DashboardActionRestoreArchivedSession)
+			if !ok || restore.TargetTemplateID != target || restore.ResourceAllocation != nil || len(restore.AdditionalMounts) != 0 {
+				t.Fatalf("restore %+v, want one on %s without container settings", restore, target)
+			}
+		})
+	}
+
+	openReview := func(t *testing.T, target string) *DashboardState {
+		dashboard := wzNewDashboard(configuration, core.NewStateState())
+		readyOpenNewWizard(dashboard)
+		wizard := newWizard(dashboard)
+		choose(dashboard, wizard, "podman")
+		wizard.mounts.mounts = []core.AdditionalMount{cacheMount()}
+		wizard.step = WizardStepReview
+		reviewed(t, dashboard, false)
+		check, ok := dashboard.TakePrerequisiteCheck()
+		if mounts, isCheck := check.(DashboardActionValidateSessionMounts); !ok || !isCheck || !wzEqual(mounts.Mounts, []core.AdditionalMount{cacheMount()}) {
+			t.Fatalf("podman check %s", wzDebug(check))
+		}
+		wizard = newWizard(dashboard)
+		choose(dashboard, wizard, target)
+		wizard.projectDirectory = chat.PathInputFromValue("/work/fresh")
+		wizard.step = WizardStepReview
+		return dashboard
+	}
+	t.Run("new session on bare", func(t *testing.T) {
+		dashboard := openReview(t, "bare")
+		check, _ := dashboard.TakePrerequisiteCheck()
+		wzAction(t, check, DashboardActionValidateProjectDirectory{TargetTemplateID: "bare", Directory: "/work/fresh"})
+		dashboard.ApplyResolvedProjectDirectory(dashboard.PathInputContext(), "/work/fresh", "/work/fresh", core.ManagedWorktreeOptions{}, true, nil)
+		reviewed(t, dashboard, true)
+		newWizard(dashboard).form.Focus(WizardControlSubmit)
+		create, ok := readyKey(dashboard, key(tea.KeyEnter)).(DashboardActionCreateSession)
+		if !ok || create.TargetTemplateID != "bare" || len(create.AdditionalMounts) != 0 {
+			t.Fatalf("create %+v, want a bare one without directories", create)
+		}
+	})
+	t.Run("new session on nitro", func(t *testing.T) {
+		dashboard := openReview(t, "nitro")
+		reviewed(t, dashboard, true)
+		action, _ := dashboard.TakePrerequisiteCheck()
+		check, ok := action.(DashboardActionPreflightCreateSession)
+		if !ok {
+			t.Fatalf("check %s, want one that leaves the directories alone", wzDebug(action))
+		}
+		if create, ok := check.Launch.(DashboardActionCreateSession); !ok || len(create.AdditionalMounts) != 0 {
+			t.Fatalf("launch %s, want no directories", wzDebug(check.Launch))
+		}
+	})
+	// A recipe's directories are named too when the wizard would otherwise
+	// create without a review.
+	t.Run("skipped review", func(t *testing.T) {
+		dashboard := wzNewDashboard(singleRawConfig(), core.NewStateState())
+		readyOpenNewWizard(dashboard)
+		wizard := newWizard(dashboard)
+		if !wizard.SkipsReview() {
+			t.Fatal("the fixture's review is not skipped")
+		}
+		wizard.mounts.mounts = []core.AdditionalMount{cacheMount()}
+		typeSource(dashboard, "/work/fresh")
+		activateProjectControl(dashboard, WizardControlNext)
+		dashboard.ApplyResolvedProjectDirectory(dashboard.PathInputContext(), "/work/fresh", "/work/fresh", core.ManagedWorktreeOptions{}, true, nil)
+		if step := newWizard(dashboard).step; step != WizardStepReview {
+			t.Fatalf("step %v, want Review", step)
+		}
+		reviewed(t, dashboard, true)
+		wzContains(t, strings.Join(capturedDrawn(dashboard, 160, 40), "\n"), "New session · 2/2 review")
+	})
+}
+
 func cacheMount() core.AdditionalMount {
 	return core.AdditionalMount{
 		Source:      "/opt/cache",

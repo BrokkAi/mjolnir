@@ -8,10 +8,12 @@ import (
 	"crypto/rand"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -20,6 +22,16 @@ import (
 
 // Hard-won: #1991: uploading a parked worker held foreground admission.
 func TestParkedWorkerUpload(t *testing.T) {
+	checkWorkerUploads(t, []string{"wake", "preempt", "drain"})
+}
+
+// Hard-won: #1991: Resume uploaded a retained worker under foreground admission.
+func TestResumeRepairWorkerUpload(t *testing.T) {
+	checkWorkerUploads(t, []string{"resume", "resume-cancel", "resume-drain", "resume-refused", "resume-live", "resume-missing"})
+}
+
+func checkWorkerUploads(t *testing.T, modes []string) {
+	t.Helper()
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
@@ -33,12 +45,13 @@ func TestParkedWorkerUpload(t *testing.T) {
 	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{
 		{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementPortableLinux}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}},
 	}})
-	for _, mode := range []string{"wake", "preempt", "drain"} {
-		t.Run(mode, func(t *testing.T) { checkParkedUpload(t, mode, data) })
+	for _, mode := range modes {
+		t.Run(mode, func(t *testing.T) { checkWorkerUpload(t, mode, data) })
 	}
 }
 
-func checkParkedUpload(t *testing.T, mode string, data []byte) {
+func checkWorkerUpload(t *testing.T, mode string, data []byte) {
+	resume := strings.HasPrefix(mode, "resume")
 	dir := t.TempDir()
 	path := func(name string) string { return filepath.Join(dir, name) }
 	write := func(name string, data []byte) {
@@ -54,6 +67,7 @@ func checkParkedUpload(t *testing.T, mode string, data []byte) {
 	}
 	write(root+"/hel", []byte("stale"))
 	t.Setenv("MJ_TEST_REMOTE", dir)
+	t.Setenv("MJ_TEST_ID", id)
 	fencedMustNoError(t, "remote platform", os.WriteFile(path("uname"), []byte("#!/bin/sh\necho Linux x86_64\n"), 0700))
 	installWindowsOrderingSSH(t, dir, `#!/bin/sh
 export HOME="$MJ_TEST_REMOTE"
@@ -61,12 +75,15 @@ cd "$HOME" || exit 1
 for command do :; done
 echo "$command" >> log
 case "$command" in
+ *checkout-partial*) if [ -d ".local/share/hel/workers/$MJ_TEST_ID" ]; then echo present >> probes; else echo absent >> probes; fi; exec sh -c "$command";;
+ *proxy*--root*) echo x >> reconnect; exit 1;;
  *mj-upload*) step=upload;;
  *mj-worker-promote*) step=promote;;
  *) exec sh -c "$command";;
 esac
 echo x >> "$step"
 while [ ! -f "$step.release" ]; do sleep .02; done
+if [ -f teardown ]; then echo MJOLNIR-SSH-SESSION-STARTED; exit 1; fi
 if [ "$step" = upload ]; then
  exec sh -c "$command"
 else
@@ -91,6 +108,19 @@ fi
 	runtime := core.TargetRuntimeSettingsFromTemplate(remote)
 	s.TargetRuntime = &runtime
 	s.State = core.SessionStateParked
+	if resume {
+		s.State = core.SessionStateError
+		s.NativeSessionID = nil
+		fencedMustNoError(t, "workspace", os.MkdirAll(path(".local/share/hel/workspaces/"+id+"/project"), 0700))
+		fencedMustNoError(t, "stale executable", os.Chmod(path(root+"/hel"), 0700))
+		if mode == "resume-missing" {
+			fencedMustNoError(t, "remove root", os.RemoveAll(path(root)))
+		} else if mode == "resume-live" {
+			write(root+"/hel", []byte("#!/bin/sh\necho alive\n"))
+		} else {
+			write(root+"/hel", []byte("#!/bin/sh\necho dead\n"))
+		}
+	}
 	s.NoProjectMemory = true
 	fencedSaveSession(t, s)
 	state := testRuntimeStateLoadingTheStore(t)
@@ -114,13 +144,33 @@ fi
 		defer held.Release()
 	}
 	done := make(chan error, 1)
-	go func() { done <- state.UnparkSession(t.Context(), id) }()
+	var acceptance lifecycleAcceptance
+	var result lifecycleWatch
+	if resume {
+		request := client.ResumeSessionRequest{SessionID: id, WorkspaceID: s.WorkspaceID, ProfileID: s.LastProfile, TargetTemplateID: s.TargetTemplateID}
+		if mode == "resume-refused" {
+			request.ProfileID = "changed"
+		}
+		started, err := state.startResumeSession(t.Context(), request, NewLifecycleControl())
+		fencedMustNoError(t, "start resume", err)
+		acceptance = started.acceptance.Clone()
+		result = started.result.Clone()
+		defer result.Close()
+		defer acceptance.Close()
+		go func() { _, err := waitStartedLifecycle(t.Context(), started); done <- err }()
+	} else {
+		go func() { done <- state.UnparkSession(t.Context(), id) }()
+	}
 	read := func(name string) []byte { b, _ := os.ReadFile(path(name)); return b }
 	defer func() {
+		write("teardown", nil)
 		write("upload.release", nil)
 		write("promote.release", nil)
 		pollDaemonTest(t, daemonTestWait, "lifecycle finish", func() bool {
-			return withOwner(state, func(owner *runtimeStateOwner) bool { _, ok := owner.lifecycle[id]; return !ok })
+			return withOwner(state, func(owner *runtimeStateOwner) bool {
+				active, ok := owner.lifecycle[id]
+				return !ok || (resume && !active.isVisible())
+			})
 		})
 	}()
 	wait := func(step string) {
@@ -135,6 +185,21 @@ fi
 			case <-time.After(10 * time.Millisecond):
 			}
 		}
+	}
+	if mode == "resume-live" || mode == "resume-refused" {
+		if mode == "resume-live" {
+			wait("reconnect")
+			fencedMustNoError(t, "cancel live observation", state.CancelLifecycleWithIntent(t.Context(), id))
+		}
+		select {
+		case err := <-done:
+			if err == nil || (mode == "resume-refused" && !strings.Contains(err.Error(), "current profile")) || len(read("upload")) != 0 {
+				t.Fatalf("unexpected repair result %v, uploads %q", err, read("upload"))
+			}
+		case <-time.After(daemonTestWait):
+			t.Fatal("Resume did not finish")
+		}
+		return
 	}
 	if held != nil {
 		pollDaemonTest(t, daemonTestWait, "wake registered", func() bool {
@@ -172,8 +237,63 @@ fi
 	if labels, active := gate.ForegroundReservationLabels(id), core.UpgradeGate().ActiveLabels(); len(labels) != 0 || len(active) != 0 {
 		t.Fatalf("upload held foreground %v, upgrade %v", labels, active)
 	}
+	if resume {
+		workspace := state.workspaceResumeGate(s.WorkspaceID)
+		held := func() bool {
+			if _, ok := workspace.TryLock(); ok {
+				workspace.Unlock()
+				return false
+			}
+			return true
+		}
+		if !held() || acceptance.BorrowAndUpdate() == nil {
+			t.Fatal("missing workspace hold or acceptance")
+		}
+		defer func() {
+			write("promote.release", nil)
+			write("upload.release", nil)
+			pollDaemonTest(t, daemonTestWait, "workspace release", func() bool { return !held() })
+			if changed, _ := acceptance.HasChanged(); changed {
+				t.Error("Resume accepted twice")
+			}
+		}()
+		switch mode {
+		case "resume-cancel":
+			fencedMustNoError(t, "cancel resume", state.CancelLifecycleWithIntent(t.Context(), id))
+			select {
+			case err := <-done:
+				if failure, ok := lifecycleFailureOfResult(*result.Borrow()); err == nil || !ok || !failure.cancellationOnly {
+					t.Errorf("cancel returned %v", err)
+				}
+			case <-time.After(daemonTestWait):
+				t.Fatal("cancel timed out")
+			}
+			record, err := store.ReadDurableSessionRecord(id)
+			fencedMustNoError(t, "read cancelled session", err)
+			if record.State != core.SessionStateError || record.Target == nil || len(read("promote")) != 0 {
+				t.Fatal("cancel changed session or promoted worker")
+			}
+			return
+		case "resume-drain":
+			upgrade := core.UpgradeGate()
+			upgrade.BeginDraining()
+			defer upgrade.ExpireDrainForTest()
+			ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+			defer cancel()
+			fencedMustNoError(t, "wait for interrupted preparation", upgrade.WaitForResumableWaiterForTest(ctx))
+			if !held() {
+				t.Fatal("lost workspace during drain")
+			}
+			fencedMustNoError(t, "clear interrupted upload", os.Remove(path("upload")))
+			upgrade.ExpireDrainForTest()
+			wait("upload")
+		}
+	}
 	write("upload.release", nil)
 	wait("promote")
+	if mode == "resume-missing" && string(read("probes")) != "absent\npresent\n" {
+		t.Fatalf("worker root at the two classification probes: %q", read("probes"))
+	}
 	if len(gate.ForegroundReservationLabels(id)) == 0 {
 		t.Fatal("promotion outside foreground")
 	}
