@@ -1,6 +1,6 @@
 import type { Menu, MenuItemConstructorOptions, Tray } from 'electron';
 import { t, tn } from './l10n.ts';
-import type { TrayTarget } from './attentionContext.ts';
+import { stillOffered, type TrayTarget } from './attentionContext.ts';
 export type { TrayTarget } from './attentionContext.ts';
 export interface TrayState {
   connectionId: string | null;
@@ -101,8 +101,6 @@ export class TrayController {
     const current = () => this.tray !== null && page !== null && this.state.pageIdentity === page &&
       this.state.connected && state.connectionId !== null && this.state.connectionId === state.connectionId &&
       state.connectionId === this.options.getConnectionId();
-    const stillOffered = (target: TrayTarget) => this.state.urgent.some(item =>
-      item.sessionId === target.sessionId && item.decisionId === target.decisionId);
     const { count, working } = state;
     const status = state.connected
       ? tn(count, '%d needs you', '%d need you', count) + ' · ' + tn(working, '%d working', '%d working', working)
@@ -114,7 +112,7 @@ export class TrayController {
       { label: t('Open Priority'), enabled: state.connected, click: () => { if (current()) actions.openPriority(); } },
       ...state.urgent.slice(0, 6).map(target => ({
         label: target.label, enabled: state.connected,
-        click: () => { if (current() && stillOffered(target)) actions.openTarget(target); },
+        click: () => { if (current() && stillOffered(this.state.urgent, target)) actions.openTarget(target); },
       })),
       { type: 'separator' },
       { label: t('Show Mjolnir'), click: actions.show },

@@ -671,7 +671,7 @@ func resolve(
 			return nil, true, err
 		}
 	}
-	if err := emitElicitationResolution(ctx, events, spec.TurnContext, &question.request.ElicitationRequest, response.ActionName(), response, nil); err != nil {
+	if err := emitElicitationResolution(ctx, events, spec.TurnContext, &question.request.ElicitationRequest, question.request.words, response.ActionName(), response, nil); err != nil {
 		return nil, true, err
 	}
 	question.Close()

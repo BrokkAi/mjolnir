@@ -6,9 +6,6 @@ import { visiblePriorityNotificationCount } from './priorityNotifications';
 import type { SessionState } from './useSessionStore';
 import type { Route } from './useUiStore';
 
-/** A session that is itself an agent child of another session. */
-export const isSubagentSession = (row: SessionRow): boolean => Boolean(row.subagent_parent_id);
-
 /**
  * Whether a session reads as idle with nothing unread. The TUI's "not idle"
  * session filter (`SessionStateFilterNotIdle`) keeps everything else, and
@@ -22,24 +19,6 @@ export function isLiveFailureSession(row: SessionRow): boolean {
     row.notifications_ignored !== true &&
     (row.attention === 'failed' || row.attention === 'unreachable') &&
     row.verdict.needs_person === true;
-}
-
-/**
- * Sessions that need the person: a published notification card (a live
- * vanilla elicitation always publishes one), or a failed or unreachable
- * session that needs a person. Sessions the person muted are excluded.
- */
-export function attentionSessions(rows: Iterable<SessionRow>): SessionRow[] {
-  const result: SessionRow[] = [];
-  for (const row of rows) {
-    if (row.notifications_ignored === true) continue;
-    if (row.notification_card) {
-      result.push(row);
-      continue;
-    }
-    if (isLiveFailureSession(row)) result.push(row);
-  }
-  return result;
 }
 
 /** Launch failures from the daemon that have not been dismissed in this client. */

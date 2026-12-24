@@ -129,7 +129,6 @@ export function InlineElicitationCard({
   const publishedMessage =
     row.notification_card?.form?.message ||
     activeRequest?.message ||
-    row.question_message ||
     row.activity ||
     '';
 

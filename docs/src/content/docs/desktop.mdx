@@ -23,14 +23,14 @@ The app does not run agents itself. Sessions live in the daemon and its
 workers, so closing the window stops nothing, and the terminal, the Web UI and
 the desktop app can all be open on the same session.
 
-Mjolnir Desktop keeps a system tray icon (in the menu bar on macOS) with its
-attention count, quick links to Priority and sessions that need you, Show
-Mjolnir, and Quit. On Windows and Linux with a system tray, closing the window
-hides it to the tray and leaves the app running; choose Quit from the tray menu
-or Exit from the File menu to exit. On Linux desktops without a tray host, such
-as stock GNOME, it closes normally. On macOS, closing the window hides it as
-usual, and `⌘Q` or Quit exits. **Show tray icon** and, on Windows and Linux,
-**Minimize to tray** in Settings control this.
+Mjolnir Desktop keeps a system tray icon (in the menu bar on macOS) with the
+number of open Notifications, quick links to Priority and sessions that need
+you, Show Mjolnir, and Quit. On Windows and Linux with a system tray, closing
+the window hides it to the tray and leaves the app running. Choose Quit from
+the tray menu or Exit from the File menu to exit. On Linux desktops without a
+tray host, such as stock GNOME, it closes normally. On macOS, closing the
+window hides it as usual, and `⌘Q` or Quit exits. **Show tray icon** and, on
+Windows and Linux, **Minimize to tray** in Settings control this.
 
 ## Install
 
@@ -296,9 +296,10 @@ as activity for auto-AFK.
 
 ## Notifications
 
-When a session starts needing you or a decision arrives while the window is in
-the background, the app shows a system notification. Clicking it opens the
-session or decision. The status bar's **Activity** button and, on macOS and
+When something new is added to **Notifications** in Priority while the window
+is in the background, the app shows a system notification. Clicking it opens
+the session or decision. Events that appear only in **Activity**, such as
+progress updates and session failures, do not show one. The status bar's **Activity** button and, on macOS and
 supported Linux desktops, the dock badge count Activity events since you last
 viewed Activity. The count is zero while Activity is visible. Sessions set to
 **Ignore notifications** do not produce ordinary notifications or Activity
