@@ -22,14 +22,14 @@ import { useTranscriptStore } from '@/stores/useTranscriptStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { t, tf } from '@/l10n';
 import { DesktopModal } from './DesktopModal';
-import { openSessionResume } from './sessionNavigation';
+import { sessionResumeAction } from './sessionNavigation';
 import { useDesktop, type SessionMenuAnchor } from './store';
 import { Button } from './ui';
 
 type Opener = SessionMenuAnchor['from'];
 
 /** Open a session's menu hanging from a button, right edges aligned. */
-export function openSessionMenuUnder(element: Element, sessionId: string, from: Opener, row?: SessionRow): void {
+function openSessionMenuUnder(element: Element, sessionId: string, from: Opener, row?: SessionRow): void {
   const rect = element.getBoundingClientRect();
   useDesktop.getState().set({ sessionMenu: { sessionId, row, from, x: rect.right, y: rect.bottom + 4, align: 'end' } });
 }
@@ -92,7 +92,7 @@ function menuGroups(session: SessionRow, from: Opener): MenuItem[][] {
   const desktop = useDesktop.getState();
   const ui = useUiStore.getState();
   const capabilities = session.capabilities;
-  const transitioning = Boolean(session.transitioning || session.verdict.transition);
+  const resume = sessionResumeAction(session);
   /** Run an action; `failure` says what went wrong in a sentence that holds the reason. */
   const run = (action: ControllerAction, failure: (reason: string) => string) =>
     void useSessionStore
@@ -118,13 +118,11 @@ function menuGroups(session: SessionRow, from: Opener): MenuItem[][] {
               desktop.set({ panel: 'changes' });
             },
           },
-          session.lifecycle === 'suspended' && capabilities.resume && session.workspace_id
-            ? { id: 'resume', label: t('Resume…'), icon: <Play size={14} />, run: () => openSessionResume(session) }
-            : undefined,
+          resume && { id: 'resume', label: t('Resume…'), icon: <Play size={14} />, run: resume },
         ]
       : [],
     [
-      capabilities.open && !transitioning && { id: 'review', label: t('Start review'), icon: <Eye size={14} />, run: () => run({ action: 'start-review', session_id: id }, reason => tf('Could not start a review: %s', reason)) },
+      capabilities.open && { id: 'review', label: t('Start review'), icon: <Eye size={14} />, run: () => run({ action: 'start-review', session_id: id }, reason => tf('Could not start a review: %s', reason)) },
       // Refresh reloads the conversation on screen, which a row's session may not be.
       !row && {
         id: 'refresh', label: t('Refresh'), icon: <RefreshCw size={14} />,
@@ -138,8 +136,7 @@ function menuGroups(session: SessionRow, from: Opener): MenuItem[][] {
         id: 'show-work-complete', label: t('Show answers and work completions in Notifications'), icon: <Bell size={14} />,
         run: () => run({ action: 'set-session-notifications-ignored', session_id: id, work_complete_only: true, ignored: false }, reason => tf('Could not change notifications: %s', reason)),
       },
-      // A summary row does not say whether the session is ignored, so it offers neither direction.
-      session.detail !== false && {
+      {
         id: 'ignore',
         label: ignored ? t('Stop ignoring notifications') : t('Ignore notifications'),
         icon: ignored ? <Bell size={14} /> : <BellOff size={14} />,
@@ -147,17 +144,17 @@ function menuGroups(session: SessionRow, from: Opener): MenuItem[][] {
       },
     ],
     [
-      session.lifecycle === 'live' && capabilities.open && { id: 'push', label: t('Push branch…'), icon: <Upload size={14} />, run: () => desktop.openModal({ kind: 'push-branch', sessionId: id }) },
+      capabilities.open && { id: 'push', label: t('Push branch…'), icon: <Upload size={14} />, run: () => desktop.openModal({ kind: 'push-branch', sessionId: id }) },
       capabilities.move_session && session.workspace_id
         ? { id: 'move', label: session.verdict.move_retry ? t('Retry move') : t('Move to another target…'), icon: <MoveRight size={14} />, run: () => ui.navigate({ name: 'move', workspaceId: session.workspace_id ?? '', sessionId: id }) }
         : undefined,
       capabilities.rename && { id: 'rename', label: t('Rename…'), icon: <Pencil size={14} />, run: () => modal('rename') },
-      capabilities.change_workspace && session.verdict.change_workspace === 'ready' && { id: 'workspace', label: t('Change workspace…'), icon: <FolderInput size={14} />, run: () => modal('change-workspace') },
-      capabilities.container_settings && session.lifecycle === 'live' && { id: 'container', label: t('Container settings…'), icon: <SlidersHorizontal size={14} />, run: () => modal('container-settings') },
+      capabilities.change_workspace && { id: 'workspace', label: t('Change workspace…'), icon: <FolderInput size={14} />, run: () => modal('change-workspace') },
+      capabilities.container_settings && { id: 'container', label: t('Container settings…'), icon: <SlidersHorizontal size={14} />, run: () => modal('container-settings') },
     ],
     [
-      capabilities.restart && session.verdict.restart === 'ready' && { id: 'restart', label: t('Restart'), icon: <RotateCcw size={14} />, run: () => run({ action: 'restart', session_id: id }, reason => tf('Could not restart: %s', reason)) },
-      capabilities.suspend && session.lifecycle === 'live' && { id: 'suspend', label: t('Suspend…'), icon: <PauseCircle size={14} />, run: () => modal('suspend') },
+      capabilities.restart && { id: 'restart', label: t('Restart'), icon: <RotateCcw size={14} />, run: () => run({ action: 'restart', session_id: id }, reason => tf('Could not restart: %s', reason)) },
+      capabilities.suspend && { id: 'suspend', label: t('Suspend…'), icon: <PauseCircle size={14} />, run: () => modal('suspend') },
       capabilities.destroy && { id: 'destroy', label: t('Destroy…'), icon: <Trash2 size={14} />, danger: true, run: () => modal('destroy') },
     ],
     [{ id: 'copy', label: t('Copy session ID'), icon: <Copy size={14} />, run: () => void copySessionId(id) }],
