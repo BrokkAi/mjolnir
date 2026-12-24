@@ -626,6 +626,31 @@ func TestGoldenQuotaProviderPools(t *testing.T) {
 	})
 	chat.WithSymbols(core.SymbolSetUnicode, func() {
 		dashboard, now := quotaFixture(t)
+		page := "https://accounts.google.com/v3/signin/continue?plt=FAKE"
+		dashboard.focus = FocusQuota
+		if _, hidden := accountVerifiable(dashboard).(AvailabilityHidden); !hidden {
+			t.Fatal("a working profile offers account verification")
+		}
+		for _, id := range []string{"gemini", "gemini2"} {
+			editQuota(dashboard, id, func(quota *wiretypes.ProfileQuota) {
+				quota.Windows, quota.Error, quota.AccountVerificationURL = nil, text("account verification required"), &page
+			})
+		}
+		dashboard.setSelectionFor(FocusQuota, quotasRowIndex(t, dashboard, func(row QuotaRow) bool {
+			header, ok := row.(QuotaRowProviderText)
+			return ok && header.Provider == core.QuotaProvider(core.QuotaProviderGoogle{})
+		}))
+		dashboard.handleDashboardKey(enter)
+		dashboard.setSelectionFor(FocusQuota, quotasRowIndex(t, dashboard, func(row QuotaRow) bool {
+			return row == QuotaRow(QuotaRowProfile{ID: "gemini"})
+		}))
+		captureQuotas(&output, "accounts waiting for verification", dashboard, now, 60, 34)
+		if action := dashboard.handleDashboardKey(key('v')); action != (DashboardActionVerifyAccount{URL: page}) {
+			t.Fatalf("v returned %#v", action)
+		}
+	})
+	chat.WithSymbols(core.SymbolSetUnicode, func() {
+		dashboard, now := quotaFixture(t)
 		reports := maps.Clone(dashboard.quotas)
 		claude7 := reports["claude7"]
 		claude7.Windows = slices.Clone(claude7.Windows)

@@ -279,6 +279,18 @@ type RateLimited struct {
 
 func (*RateLimited) Error() string { return "rate limited" }
 
+// AccountVerificationRequired is a provider's refusal to serve an account
+// until its owner verifies it at URL. Carried, as
+// *AccountVerificationRequired, as the error of a failed probe so the refresh
+// can report the page. Its text leaves the page out: the page names the
+// account and changes between checks, so it belongs in neither the log nor
+// the comparison that logs a failure once.
+type AccountVerificationRequired struct {
+	URL string
+}
+
+func (*AccountVerificationRequired) Error() string { return "account verification required" }
+
 // RateLimitHold is the hold for a 429: what the provider asked for, kept
 // between one minute and six hours so a bad header can neither spin the
 // poller nor park a profile for days.
@@ -386,6 +398,15 @@ func (p *QuotaReportPublication) EffectiveReport(profileID string) *wiretypes.Pr
 		report.Error = &message
 	}
 	return &report
+}
+
+// VerificationRefusal is why no new work may use the profile while its
+// provider wants the account verified.
+func (p *QuotaReportPublication) VerificationRefusal(profileID string) (string, bool) {
+	if p.Report == nil || p.Report.AccountVerificationURL == nil {
+		return "", false
+	}
+	return fmt.Sprintf("the provider requires account verification; run `mj quota --profile %s` for the link", profileID), true
 }
 
 type QuotaReportMap = map[string]QuotaReportPublication
@@ -1032,6 +1053,10 @@ func refreshProfileWithCacheRoot(ctx context.Context, logger *slog.Logger, reque
 			schedule = &refusedSchedule{until: until, nextCheck: nextCheck}
 		}
 		report = failureReport(profileID, harness, err.Error(), refreshedAtEpochSeconds, schedule)
+		var verification *AccountVerificationRequired
+		if errors.As(err, &verification) {
+			report.AccountVerificationURL = &verification.URL
+		}
 	}
 	// Only refresh attempts reach this point, not reports adopted from the
 	// daemon's reset cache. A reader can still reuse its recent provider

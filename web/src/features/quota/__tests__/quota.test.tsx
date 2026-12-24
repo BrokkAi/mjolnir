@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ViewerProfile } from '../../../api/types';
 import { useSessionStore } from '../../../stores/useSessionStore';
@@ -102,6 +102,31 @@ describe('QuotaView', () => {
     expect(screen.getByText('Missing')).toBeInTheDocument();
     expect(screen.getByText('Stale')).toBeInTheDocument();
     expect(screen.getByText('Last check failed')).toBeInTheDocument();
+  });
+
+  it('removes the verification link when the next quota check reports an ordinary failure', () => {
+    const url = 'https://accounts.google.com/verify?flow=example';
+    const failed = { stale: false, refreshed_at_epoch_seconds: NOW_SECONDS, has_error: true };
+    useSessionStore.setState({
+      meta: metadata({ profiles: [profile({
+        quota: { ...failed, summary: 'verification required', account_verification_url: url },
+      })] }),
+    });
+    render(<QuotaView />);
+
+    const link = screen.getByRole('link', { name: 'Verify account' });
+    expect(link).toHaveAttribute('href', url);
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(screen.queryByText('No quota windows reported.')).not.toBeInTheDocument();
+
+    act(() => {
+      useSessionStore.setState({
+        meta: metadata({ profiles: [profile({ quota: { ...failed, summary: 'Check failed' } })] }),
+      });
+    });
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
+    expect(screen.getByText('No quota windows reported.')).toBeInTheDocument();
   });
 
   it('shows Mjolnir internal work alongside the profile quota', async () => {

@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -71,6 +72,10 @@ func applyChatToggle(dashboard *tui.DashboardState, activeChat *chat.ActiveChat,
 // the short form the rest of the dashboard uses.
 func copiedSessionIDNotice(sessionID string) string {
 	return l10n.F("Copied session ID %s", core.ShortID(sessionID))
+}
+
+func copiedVerificationLinkNotice() string {
+	return l10n.T("Copied the verification link. Open it in a browser signed in to that account, then refresh quotas.")
 }
 
 // actionDaemonRequest runs request against the daemon client connect
@@ -197,6 +202,13 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		if err := c.copyText(action.SessionID, copiedSessionIDNotice(action.SessionID)); err != nil {
 			return err
 		}
+	case tui.DashboardActionVerifyAccount:
+		// The browser belongs on the computer the person sits at.
+		if runningOverSSH(os.LookupEnv) {
+			return c.copyText(action.URL, copiedVerificationLinkNotice())
+		}
+		c.dashboard.SetNotice(l10n.T("Opening the verification page in the browser. Refresh quotas when you have verified the account."))
+		spawnOpenVerification(action.URL, c.dashboardIoTx)
 	case tui.DashboardActionToggleTranscriptRendering:
 		dashboard, visible := c.dashboardAndVisibleChat()
 		applyChatToggle(dashboard, visible, chatToggleTranscriptRendering)
