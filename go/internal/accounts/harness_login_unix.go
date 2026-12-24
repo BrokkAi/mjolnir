@@ -139,9 +139,7 @@ func (p *loginPlan) arguments(profile *core.HarnessProfile, arguments []string, 
 		arguments = []string{"login", "--device-auth"}
 	}
 	if profile.Kind == core.HarnessKindGrok {
-		full := loginAmbientEnvironment()
-		maps.Copy(full, environment)
-		if !hasDesktopSession(full) && !slices.ContainsFunc(arguments, func(arg string) bool {
+		if !hasDesktopSession(loginAmbientEnvironment(environment)) && !slices.ContainsFunc(arguments, func(arg string) bool {
 			return arg == "--device-auth" || arg == "--device-code"
 		}) {
 			arguments = append(arguments, "--device-auth")
