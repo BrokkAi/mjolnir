@@ -1729,6 +1729,7 @@
       "other": "y %d más"
     },
     "archived": "archivada",
+    "at least %s": "al menos %s",
     "base": "base",
     "binary": "binario",
     "code": "código",
@@ -1764,6 +1765,7 @@
     "signed in": "sesión iniciada",
     "signed out": "sesión cerrada",
     "since %s": "desde %s",
+    "size unknown": "tamaño desconocido",
     "slack · ~%d%% unused": "holgura · ~%d %% sin usar",
     "started %s": "iniciada %s",
     "stash %s (%s)": "stash %s (%s)",

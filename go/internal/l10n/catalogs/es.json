@@ -4601,6 +4601,7 @@
       "one": "archivada · %d mensaje",
       "other": "archivada · %d mensajes"
     },
+    "at least %s": "al menos %s",
     "at most 32 attached directories are allowed": "se permiten como máximo 32 directorios adjuntos",
     "at most three --reviewer values are allowed": "se permiten como máximo tres valores de --reviewer",
     "attached directories are unsupported for bare targets": "los directorios adjuntos no se admiten en los destinos bare",
@@ -5549,6 +5550,7 @@
     "signed in": "sesión iniciada",
     "signed out": "sesión cerrada",
     "since is after until": "since es posterior a until",
+    "size unknown": "tamaño desconocido",
     "sizing failed": "falló el dimensionamiento",
     "skip": "omitir",
     "skipped": "omitida",

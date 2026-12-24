@@ -44,6 +44,12 @@ func TestGoldenMoveDryRunReportsSnapshotBlockers(t *testing.T) {
 	preflight.DryRun = &core.DryRunEstimate{KeepDirBytes: 8}
 	route := core.RoutePreviewDirectOrDaemonStream
 	output := formatMoveDryRun(&route, nil, &preflight)
+	preflight.Blockers = nil
+	preflight.DryRun.KeepDirBytes = 12_000_008
+	preflight.KeepSizeGaps = core.KeepSizeGaps{KeepDirBytesIncomplete: true, IncompleteSkipKeepPaths: []string{"build", "sealed"}}
+	output += "\n=== part of the keep directory unreadable ===\n" + formatMoveDryRun(&route, []core.SkipKeepSize{
+		{Path: "build", Bytes: 12_000_000}, {Path: "open", Bytes: 8}, {Path: "sealed"},
+	}, &preflight)
 	core.AssertGolden(t, "testdata", "move-dry-run", output)
 }
 

@@ -7854,6 +7854,11 @@
         "web/src/features/resume/WikiPanel.tsx"
       ]
     },
+    "at least %s": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
     "base": {
       "in": [
         "web/src/features/conversation/SessionDiffSheet.tsx"
@@ -8032,6 +8037,11 @@
     "since %s": {
       "in": [
         "desktop/src/app/SidePanel.tsx"
+      ]
+    },
+    "size unknown": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
       ]
     },
     "slack · ~%d%% unused": {

@@ -370,6 +370,11 @@ describe('move session', () => {
       ['nested repository', { nested_repositories: [file('vendor/lib')] }, 'vendor/lib (nested repository)'],
       ['stash', { untracked_stashes: [{ checkout, commit: '0123456789ab', message: 'WIP' }] }, 'stash 01234567 (WIP)'],
       ['keep directory', { keep_dirs: [keepDir], keep_dir_bytes: 2048 }, 'Review the parser'],
+      ['partly unreadable keep directory', { keep_dirs: [keepDir], keep_dir_bytes: 2048, keep_dir_bytes_incomplete: true },
+        'Keep directory contents to discard (at least 2.0 KiB):'],
+      ['wholly unreadable keep directory', { keep_dirs: [keepDir], keep_dir_bytes_incomplete: true },
+        'Keep directory contents to discard (size unknown):'],
+      ['partly unreadable skipped path', { keep_dirs: [keepDir], incomplete_skip_keep_paths: ['cache/big.bin'] }, '(at least 2.0 KiB)'],
       ['file in a linked worktree', { untracked: [{ checkout: { ...checkout, checkout_path: 'wt/x' }, path: 'notes.txt' }] }, 'wt/x/notes.txt'],
     ])('asks once before discarding a %s and sends the answer', async (_kind, found, shown) => {
       const { selections, moves } = daemon(() => found);

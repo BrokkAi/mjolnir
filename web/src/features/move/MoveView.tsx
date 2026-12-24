@@ -36,6 +36,12 @@ import { displayGiB, displayGiBLimit } from '../gib';
 /** Props the shell passes. Keep this shape when replacing the placeholder. */
 export type MoveViewProps = { workspaceId: string; sessionId: string };
 
+/** An incomplete size leaves out files that could not be read. */
+function keepSizeLabel(bytes: number, incomplete = false): string {
+  if (!incomplete) return formatBytes(bytes);
+  return bytes === 0 ? t('size unknown') : tf('at least %s', formatBytes(bytes));
+}
+
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -885,7 +891,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                           <UntrackedLists preflight={suspend} />
                           {suspend.keep_dirs.length > 0 && (
                             <div className="text-xs text-warn">
-                              <p>{tf('Keep directory contents to discard (%s):', formatBytes(suspend.keep_dir_bytes ?? 0))}</p>
+                              <p>{tf('Keep directory contents to discard (%s):', keepSizeLabel(suspend.keep_dir_bytes ?? 0, suspend.keep_dir_bytes_incomplete))}</p>
                               <ul className="ml-4 list-disc break-all">
                                 {suspend.keep_dirs.map(dir => <li key={dir.path}>{dir.title}</li>)}
                               </ul>
@@ -930,7 +936,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                         onChange={event => toggleSkip(path, event.target.checked)}
                       />
                       {t('Skip')} <span className="font-mono text-xs">{path}</span>
-                      <span className="text-xs text-muted">({formatBytes(bytes)})</span>
+                      <span className="text-xs text-muted">({keepSizeLabel(bytes, suspend?.incomplete_skip_keep_paths?.includes(path))})</span>
                     </label>
                   ))}
                   <div className="flex flex-wrap items-center gap-2">
