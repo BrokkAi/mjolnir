@@ -295,20 +295,21 @@ func (c *Controller) CleanupRetainedMoveSource(ctx context.Context, sessionID st
 				return false, nil
 			}
 			if loss == nil {
-				instance, found := RecordedEc2HostForSession(source, core.Ec2RecordsDir())
-				if !found {
-					return false, nil
+				term, terminated, err := placementEc2Terminated(source.TargetRuntime)
+				if err != nil {
+					return false, err
 				}
-				gone := instance.ConfirmedTerminated
-				if !gone {
-					var err error
-					gone, err = ec2InstanceGone(ctx, &instance, executor)
-					if err != nil {
+				candidate := &ConfirmedTargetLoss{target: source.Target, machineID: environment.Placement.MachineID, targetTemplateID: source.TargetTemplateID, ec2Operation: term.Operation}
+				if !terminated {
+					instance, found := RecordedEc2HostForSession(source, core.Ec2RecordsDir())
+					if !found {
+						return false, nil
+					}
+					gone, err := ec2InstanceGone(ctx, &instance, executor)
+					if err != nil || !gone {
 						return false, err
 					}
-				}
-				if !gone {
-					return false, nil
+					candidate.recordEc2Loss(source, &instance)
 				}
 				placement := environment.Placement
 				placementSession := &core.SessionRecord{TargetRuntime: placement.Runtime}
@@ -318,7 +319,7 @@ func (c *Controller) CleanupRetainedMoveSource(ctx context.Context, sessionID st
 					source.MachineID != nil && !optionalMachineIDEqual(placement.MachineID, source.MachineID) || placement.TargetTemplateID != source.TargetTemplateID {
 					return false, errors.New("retained source no longer matches its environment placement")
 				}
-				loss = &ConfirmedTargetLoss{target: source.Target, machineID: placement.MachineID, targetTemplateID: source.TargetTemplateID, ec2: &instance}
+				loss = candidate
 			}
 			return true, nil
 		}
