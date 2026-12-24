@@ -2515,8 +2515,11 @@ func TestAGracefulStopWaitsForADestroyInFlight(t *testing.T) {
 	if loaded.Sessions.ContainsKey(parentID) {
 		t.Fatal("the destroyed parent kept its record")
 	}
-	if _, err := os.Stat(reports); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("parent destroy removes its children's reports and empty root: %v", err)
+	if _, err := os.Stat(filepath.Join(reports, childID)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("parent destroy removes its children's reports: %v", err)
+	}
+	if _, err := os.Stat(reports); err != nil {
+		t.Fatalf("parent destroy keeps the shared report root: %v", err)
 	}
 }
 
