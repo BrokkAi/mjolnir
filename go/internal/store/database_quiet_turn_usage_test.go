@@ -212,11 +212,13 @@ func TestStoresThatRecordedARenumberedRevisionGetEveryMigration(t *testing.T) {
 	}{
 		"218 as the withdrawn oracle digest": {218, dropUnfinishedTurnsSQL + "DROP TABLE session_quiet_turn_usage;" + dropParkedSource +
 			"ALTER TABLE subagent_sessions ADD COLUMN oracle_instructions_digest TEXT;"},
-		"218 as quiet turns":      {218, dropUnfinishedTurnsSQL + dropParkedSource},
-		"218 as parked source":    {218, dropUnfinishedTurnsSQL + "DROP TABLE session_quiet_turn_usage;"},
-		"219 as parked source":    {219, dropUnfinishedTurnsSQL},
-		"219 as unfinished turns": {219, dropParkedSource},
-		"220 as parked source":    {220, ""},
+		"218 as quiet turns":                       {218, dropUnfinishedTurnsSQL + dropParkedSource},
+		"218 as parked source":                     {218, dropUnfinishedTurnsSQL + "DROP TABLE session_quiet_turn_usage;"},
+		"219 as parked source":                     {219, dropUnfinishedTurnsSQL},
+		"219 as parked source without quiet turns": {219, dropUnfinishedTurnsSQL + "DROP TABLE session_quiet_turn_usage;"},
+		"219 as unfinished turns":                  {219, dropParkedSource},
+		"220 as parked source":                     {220, ""},
+		"220 as parked source without the others":  {220, dropUnfinishedTurnsSQL + "DROP TABLE session_quiet_turn_usage;"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			connection := schemaTestWriter(t, dtDatabase(t, "renumbered.sqlite"))
@@ -225,7 +227,8 @@ func TestStoresThatRecordedARenumberedRevisionGetEveryMigration(t *testing.T) {
                     LEFT JOIN pragma_table_info(m.name) c WHERE COALESCE(c.name, '')<>'oracle_instructions_digest' ORDER BY 1`)
 			}
 			fresh := shape()
-			schemaTestExec(t, connection, was.undo+fmt.Sprintf("DELETE FROM schema_migrations WHERE version>%[1]d; PRAGMA user_version=%[1]d;", was.revision))
+			schemaTestExec(t, connection, was.undo+fmt.Sprintf(`DELETE FROM schema_migrations WHERE version>=%[1]d;
+                INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, ''); PRAGMA user_version=%[1]d;`, was.revision))
 
 			schemaTestMust(t, migrateSchema(connection, nil))
 			if state := schemaTestState(t, connection); state.revision != schemaVersion {

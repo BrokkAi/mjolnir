@@ -64,12 +64,12 @@ const mirrorManifestRevision int64 = toolDetailPendingRevision + 1
 const priorityRedesignRevision int64 = mirrorManifestRevision + 1
 const activityDismissedRepliesRevision int64 = priorityRedesignRevision + 1
 
-// Revision 218 added subagent_sessions.oracle_instructions_digest, and stores
-// recorded it before the change was withdrawn. Its number stays taken: a store
-// that recorded it skips whatever else is given that number.
-const withdrawnOracleDigestRevision int64 = activityDismissedRepliesRevision + 1
+// Revisions 218 to 220 stay taken. Builds gave each of them to different
+// changes, first 218 to a column that was withdrawn, so a store that recorded
+// one of them does not show which changes it has.
+const ambiguousRevision int64 = activityDismissedRepliesRevision + 3
 
-const quietTurnUsageRevision int64 = withdrawnOracleDigestRevision + 1
+const quietTurnUsageRevision int64 = ambiguousRevision + 1
 const unfinishedTurnsRevision int64 = quietTurnUsageRevision + 1
 const parkedSourceRevision int64 = unfinishedTurnsRevision + 1
 const schemaVersion int64 = parkedSourceRevision

@@ -6573,15 +6573,15 @@ PRAGMA user_version=%[1]d;`, mirrorManifestRevision)); err != nil {
 		}
 	}
 
-	// Compatible: it changes nothing. The migrations below were numbered one
-	// lower for a day, so a store may already hold any of them. Each one can
+	// Compatible: it changes nothing. A store may already hold any of the three
+	// migrations below from a build that numbered them 218 to 220. Each one can
 	// run again.
-	if version < withdrawnOracleDigestRevision {
+	for revision := max(version, activityDismissedRepliesRevision) + 1; revision <= ambiguousRevision; revision++ {
 		if _, err := connection.Exec(fmt.Sprintf(`BEGIN IMMEDIATE;
              INSERT INTO schema_migrations(version, applied_at)
                  VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
              PRAGMA user_version=%[1]d;
-             COMMIT;`, withdrawnOracleDigestRevision)); err != nil {
+             COMMIT;`, revision)); err != nil {
 			return err
 		}
 	}
