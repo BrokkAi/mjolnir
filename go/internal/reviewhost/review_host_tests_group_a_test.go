@@ -1086,7 +1086,7 @@ func TestParallelFindingsKeepLaunchOrderWhenChildrenFinishOutOfOrder(t *testing.
 }
 
 // reviewChainTranscript runs five reviews of one recurring finding, with the
-// override and review refusals at the third and fifth round and a restart in
+// override, review and baseline refusals at the third and fifth round and a restart in
 // between, and returns what each round showed.
 func reviewChainTranscript(t *testing.T) string {
 	t.Helper()
@@ -1119,6 +1119,18 @@ func reviewChainTranscript(t *testing.T) string {
 			answerOverrideCapture(t, manager, []core.RepoDelta{pushDelta("/workspace/app", "new")})
 			refusal = gaRefusal(t, "review refusal", gaAwaitError(t, started))
 			gaAppendLine(&output, "Review refusal: ", refusal)
+			moved := make(chan error, 1)
+			go func() {
+				_, err := host.SetPushBase(t.Context(), session, "abc1234", nil)
+				moved <- err
+			}()
+			_, action, reply := manager.nextReviewer(func(_ *string, action client.ReviewerAction) bool {
+				_, ok := action.(client.ReviewerActionResolveRepositories)
+				return ok
+			})
+			gaReplyAccepted(t, reply, answerFor(action))
+			refusal = gaRefusal(t, "baseline refusal", gaAwaitError(t, moved))
+			gaAppendLine(&output, "Baseline refusal: ", refusal)
 			if round == 3 {
 				gaShutdown(t, host)
 				host = SpawnIn(manager.control, armed(), environment)
