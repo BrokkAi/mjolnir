@@ -1701,7 +1701,11 @@ func (s *StandaloneSession) applyEventChunk(ctx context.Context, events []core.R
 	var healthObservations []profileHealthObservation
 	for index := range events {
 		event := &events[index]
-		if event.Ordinal <= priorOrdinal || event.RecordedAtMs < historyFloorMs {
+		if event.Ordinal <= priorOrdinal {
+			continue
+		}
+		recordedAtMs := s.Client.LocalTime(event.RecordedAtMs)
+		if recordedAtMs < historyFloorMs {
 			continue
 		}
 		completed, isCompleted := event.Observation.(core.RelayObservationCommandCompleted)
@@ -1723,8 +1727,8 @@ func (s *StandaloneSession) applyEventChunk(ctx context.Context, events []core.R
 				continue
 			}
 			recordedAt := now
-			if event.RecordedAtMs >= 0 {
-				if recorded := time.UnixMilli(event.RecordedAtMs); recorded.Before(now) {
+			if recordedAtMs >= 0 {
+				if recorded := time.UnixMilli(recordedAtMs); recorded.Before(now) {
 					recordedAt = recorded
 				}
 			}
@@ -1734,11 +1738,11 @@ func (s *StandaloneSession) applyEventChunk(ctx context.Context, events []core.R
 				health:     accounts.TurnHealthFailed{Fault: fault, Diagnostic: *prompt.Diagnostic},
 			})
 		case core.TurnResultKindCompleted:
-			if event.RecordedAtMs >= 0 {
+			if recordedAtMs >= 0 {
 				healthObservations = append(healthObservations, profileHealthObservation{
 					commandID:  completed.CommandID,
 					observedAt: now,
-					health:     accounts.TurnHealthSucceeded{CompletedAt: time.UnixMilli(event.RecordedAtMs)},
+					health:     accounts.TurnHealthSucceeded{CompletedAt: time.UnixMilli(recordedAtMs)},
 				})
 			}
 		case core.TurnResultKindInputRequired, core.TurnResultKindCancelled,

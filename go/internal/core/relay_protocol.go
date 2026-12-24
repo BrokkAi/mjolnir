@@ -4282,6 +4282,10 @@ type RelayResponsePayloadAttached struct {
 	// RelayStateDigest of State, for a controller that negotiated protocol 57
 	// to name in its next attach.
 	StateDigest *string `json:"state_digest,omitempty"`
+	// WorkerTimeMs is the worker's clock when it answered. The controller
+	// converts the worker's times in this answer to its own clock with it. It
+	// is outside State, so it does not change the digest. Older workers omit it.
+	WorkerTimeMs *int64 `json:"worker_time_ms,omitempty"`
 }
 
 func (RelayResponsePayloadAttached) isRelayResponsePayload() {}
@@ -4320,6 +4324,8 @@ type RelayResponsePayloadAttachedWithKnownState struct {
 	Events         []RelayEvent `json:"events"`
 	ThroughOrdinal uint64       `json:"through_ordinal"`
 	ThroughDigest  string       `json:"through_digest"`
+	// WorkerTimeMs is as in RelayResponsePayloadAttached.
+	WorkerTimeMs *int64 `json:"worker_time_ms,omitempty"`
 }
 
 func (RelayResponsePayloadAttachedWithKnownState) isRelayResponsePayload() {}

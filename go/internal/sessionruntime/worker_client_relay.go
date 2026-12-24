@@ -338,7 +338,41 @@ func (c *RelayClient) receivedState(state core.RelayOperationalState) core.Relay
 	protocol := c.protocolVersion
 	state.RelayProtocolVersion = &protocol
 	state.TurnImminent = turnImminentOf(&state, core.EpochMillis())
+	// Every surface subtracts these from this host's time to say how long the
+	// harness has been silent.
+	if at := state.LastACPActivityAtMs; at != nil {
+		local := c.LocalTime(*at)
+		state.LastACPActivityAtMs = &local
+	}
+	state.Activity = c.localActivity(state.Activity)
 	return state
+}
+
+func (c *RelayClient) localActivity(activity core.ActivityState) core.ActivityState {
+	if at := activity.LastActivityAtMs; at != nil {
+		local := c.LocalTime(*at)
+		activity.LastActivityAtMs = &local
+	}
+	if activity.LastKnown != nil {
+		known := c.localActivity(*activity.LastKnown)
+		activity.LastKnown = &known
+	}
+	return activity
+}
+
+// LocalTime is a time the worker recorded, on this host's clock.
+func (c *RelayClient) LocalTime(workerMs int64) int64 {
+	return core.SaturatingAddInt64(workerMs, c.clockOffsetMs)
+}
+
+// observeWorkerTime takes the difference between the two clocks from an attach
+// answer. The time the answer took to arrive counts as part of it, so a
+// converted time is late by that much and never in the future.
+func (c *RelayClient) observeWorkerTime(workerMs *int64) {
+	c.clockOffsetMs = 0
+	if workerMs != nil {
+		c.clockOffsetMs = core.SaturatingSubInt64(core.EpochMillis(), *workerMs)
+	}
 }
 
 // turnImminentOf is the worker's own TurnImminent, or the answer for an older
@@ -380,6 +414,7 @@ func (c *RelayClient) decodeAttachment(request core.RelayRequest, response core.
 	)
 	switch response := response.(type) {
 	case core.RelayResponsePayloadAttached:
+		c.observeWorkerTime(response.WorkerTimeMs)
 		state = core.NewSharedSnapshot(c.receivedState(response.State))
 		if response.StateDigest != nil {
 			c.knownState = &knownRelayState{Digest: *response.StateDigest, State: state}
@@ -391,6 +426,7 @@ func (c *RelayClient) decodeAttachment(request core.RelayRequest, response core.
 		if c.knownState == nil || attach.KnownStateDigest == nil || c.knownState.Digest != *attach.KnownStateDigest {
 			return client.RelayAttachment{}, errors.New("relay answered with a state this connection does not hold")
 		}
+		c.observeWorkerTime(response.WorkerTimeMs)
 		state = c.knownState.State
 		// An older worker resends nothing when the window it opened ends.
 		if imminent := turnImminentOf(state.Get(), core.EpochMillis()); imminent != state.Get().TurnImminent {
