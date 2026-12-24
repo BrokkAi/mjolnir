@@ -5,7 +5,6 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -190,38 +189,39 @@ func bootstrapPollKeepsTails(t *testing.T) {
 	}}
 	// The daemon ends a long poll by itself after 30 seconds, and a tail that
 	// waited for that would look like one that never waited. So the first
-	// poll is held here, pending until its client cancels it.
-	pending, cancelled := make(chan client.RuntimeChangesRequest, 1), make(chan struct{})
-	scopeRequested, published := make(chan struct{}), make(chan struct{})
-	var polls atomic.Int32
+	// poll is held here until its client cancels it, and later ones until the
+	// alert is published. The test's end or time limit also ends each hold,
+	// because the server's cleanup waits for its handlers.
+	pending := make(chan client.RuntimeChangesRequest, 1)
+	cancelled, published := make(chan struct{}), make(chan struct{})
+	var firstHeld atomic.Bool
 	gate := http.NewServeMux()
 	gate.Handle("/", daemon)
 	gate.HandleFunc("/api/v1/runtime/changes", func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			t.Errorf("read the poll: %v", err)
-			return
-		}
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		switch polls.Add(1) {
-		case 1:
+		if firstHeld.CompareAndSwap(false, true) {
+			// The server notices a client that leaves only after the whole
+			// body is read.
+			body, err := io.ReadAll(r.Body)
 			var request client.RuntimeChangesRequest
-			if err := json.Unmarshal(body, &request); err != nil {
-				t.Errorf("decode the poll: %v", err)
+			if err := errors.Join(err, json.Unmarshal(body, &request)); err != nil {
+				t.Errorf("read the first poll: %v", err)
 			}
 			pending <- request
-			<-r.Context().Done()
-			close(cancelled)
-			return
-		case 2:
-			close(scopeRequested)
 			select {
-			case <-published:
 			case <-r.Context().Done():
-				return
+				if ctx.Err() == nil {
+					close(cancelled)
+				}
+			case <-ctx.Done():
 			}
+			return
 		}
-		daemon.ServeHTTP(w, r)
+		select {
+		case <-published:
+			daemon.ServeHTTP(w, r)
+		case <-r.Context().Done():
+		case <-ctx.Done():
+		}
 	})
 	gateServer := httptest.NewServer(gate)
 	t.Cleanup(gateServer.Close)
@@ -239,11 +239,14 @@ func bootstrapPollKeepsTails(t *testing.T) {
 	}()
 	select {
 	case request := <-pending:
-		if !request.Wait {
-			t.Fatal("a poll with nothing new must ask the daemon to wait")
+		// The daemon answers any other request at once.
+		if !request.Wait || request.Cursor == nil || !request.Cursor.Equal(bootstrapFrame.Cursor) || len(request.SubagentParents) != 0 {
+			t.Fatalf("a poll with nothing new must ask the daemon to wait at the held cursor: %+v", request)
 		}
 	case result := <-poll:
 		t.Fatalf("the first poll ended before it reached the daemon: %v", result.err)
+	case <-ctx.Done():
+		t.Fatal("the first poll never reached the daemon")
 	}
 	// Nothing else uses the replica now, so its lock is free at once or held
 	// by the pending poll.
@@ -257,12 +260,9 @@ func bootstrapPollKeepsTails(t *testing.T) {
 	}
 	scopes.SendReplace(map[string]struct{}{"parent": {}})
 	select {
-	case <-scopeRequested:
-	case result := <-poll:
-		t.Fatalf("the poll ended before it requested the changed scope: %v", result.err)
-	}
-	select {
 	case <-cancelled:
+	case result := <-poll:
+		t.Fatalf("the poll ended instead of following the changed scope: %v", result.err)
 	case <-ctx.Done():
 		t.Fatal("the poll of the old scope was not cancelled")
 	}
@@ -285,7 +285,12 @@ func bootstrapPollKeepsTails(t *testing.T) {
 		t.Fatal(err)
 	}
 	close(published)
-	result := <-poll
+	var result polled
+	select {
+	case result = <-poll:
+	case <-ctx.Done():
+		t.Fatal("the poll did not finish after its scope changed")
+	}
 	if result.err != nil {
 		t.Fatal(result.err)
 	}
@@ -577,13 +582,20 @@ func TestAnExpiredTailCursorDuringCardCatchUpDoesNotDropPendingAlerts(t *testing
 	case <-streaming:
 	case result := <-poll:
 		t.Fatalf("the poll ended before it requested the first snapshot's cards: %v", result.err)
+	case <-ctx.Done():
+		t.Fatal("the first snapshot's cards were never requested")
 	}
 	// While its cards are read, a tail finds the cursor expired.
 	if _, err := testRuntimeSource(t).loadTail(ctx, replica, "session"); err == nil {
 		t.Fatal("an expired cursor must fail the tail")
 	}
 	releaseCards()
-	result := <-poll
+	var result polled
+	select {
+	case result = <-poll:
+	case <-ctx.Done():
+		t.Fatal("the poll did not finish")
+	}
 	if result.err != nil {
 		t.Fatal(result.err)
 	}
