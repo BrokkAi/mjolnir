@@ -900,29 +900,12 @@ func spawnDictation(preferredProfile string, updates *async.Unbounded[VoiceUpdat
 
 func dictationHandoff(ctx context.Context, preferredProfile string, updates *async.Unbounded[VoiceUpdate], cancel *async.Unbounded[VoiceCommand]) (string, error) {
 	type recorded struct {
-		path string
-		err  error
+		audio []byte
+		err   error
 	}
 	recording, err := core.SpawnBlocking(func() recorded {
-		file, err := os.CreateTemp("", ".tmp")
-		if err != nil {
-			return recorded{err: err}
-		}
-		path := file.Name()
-		if err := file.Close(); err != nil {
-			_ = os.Remove(path)
-			return recorded{err: err}
-		}
-		_, err = RunDictation(path, func(string) {}, func(float32) {}, func(status string) {
-			if err := updates.Send(VoiceUpdateStatus{Status: status}); err != nil {
-				slog.Debug("voice status receiver closed", "error", err)
-			}
-		}, cancel)
-		if err != nil {
-			_ = os.Remove(path)
-			return recorded{err: err}
-		}
-		return recorded{path: path}
+		audio, err := recordDictation(updates, cancel)
+		return recorded{audio: audio, err: err}
 	}).Join(ctx)
 	if err != nil {
 		return "", err
@@ -930,8 +913,6 @@ func dictationHandoff(ctx context.Context, preferredProfile string, updates *asy
 	if recording.err != nil {
 		return "", recording.err
 	}
-	// The recording is a temporary file, removed once it is transcribed.
-	defer core.RemoveLeftover(recording.path, core.LeftoverScratch)
 	transcribeCtx, stopTranscribe := context.WithCancel(ctx)
 	defer stopTranscribe()
 	cancelled := make(chan struct{})
@@ -952,7 +933,7 @@ func dictationHandoff(ctx context.Context, preferredProfile string, updates *asy
 	}
 	transcribed := make(chan transcription, 1)
 	go func() {
-		text, err := transcribeRecording(transcribeCtx, preferredProfile, recording.path)
+		text, err := transcribeRecording(transcribeCtx, preferredProfile, recording.audio)
 		transcribed <- transcription{text: text, err: err}
 	}()
 	// Cancellation wins a tie, as Rust's biased select does.
@@ -972,18 +953,38 @@ func dictationHandoff(ctx context.Context, preferredProfile string, updates *asy
 	}
 }
 
+// recordDictation runs the voice helper and returns the WAV file it recorded.
+// Only the helper needs the recording as a file, so the file is removed before
+// anything waits for the daemon: a client killed during that wait leaves no
+// recording behind.
+func recordDictation(updates *async.Unbounded[VoiceUpdate], cancel *async.Unbounded[VoiceCommand]) ([]byte, error) {
+	file, err := os.CreateTemp("", ".tmp")
+	if err != nil {
+		return nil, err
+	}
+	path := file.Name()
+	defer core.RemoveLeftover(path, core.LeftoverSecret)
+	if err := file.Close(); err != nil {
+		return nil, err
+	}
+	if _, err := RunDictation(path, func(string) {}, func(float32) {}, func(status string) {
+		if err := updates.Send(VoiceUpdateStatus{Status: status}); err != nil {
+			slog.Debug("voice status receiver closed", "error", err)
+		}
+	}, cancel); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(path)
+}
+
 // transcribeRecording uploads a finished recording to the daemon and waits
 // for its transcription.
-func transcribeRecording(ctx context.Context, preferredProfile, path string) (string, error) {
+func transcribeRecording(ctx context.Context, preferredProfile string, audio []byte) (string, error) {
 	daemon, err := client.ConnectExisting(ctx)
 	if err != nil {
 		return "", err
 	}
 	defer daemon.Close()
-	audio, err := os.ReadFile(path)
-	if err != nil {
-		return "", err
-	}
 	api, err := daemon.HTTP(ctx)
 	if err != nil {
 		return "", err
