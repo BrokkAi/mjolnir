@@ -4,9 +4,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerbin"
 )
 
 // TestMain gives this package's top-level test process its own data and
@@ -14,12 +16,15 @@ import (
 // cannot write into the instance a developer's shell inherits. Isolated
 // children already have the fixture paths their parent gave them.
 func TestMain(m *testing.M) {
-	// Fixtures use this test binary as MJ_WORKER_BINARY when they only need
-	// a stamped worker for preflight. On Windows, cleanup control runs the
-	// staged hel.exe directly; a worker that never started answers stop with
-	// success instead of letting the test binary run its whole suite.
-	if len(os.Args) >= 3 && os.Args[1] == "worker" && os.Args[2] == "stop" {
-		os.Exit(0)
+	// Fixtures use this test binary as MJ_WORKER_BINARY, so it runs worker
+	// commands as the worker does and never runs its whole suite for one. On
+	// Windows, cleanup control runs the staged hel.exe directly; a worker that
+	// never started answers stop with success.
+	if len(os.Args) >= 2 && os.Args[1] == "worker" {
+		if runtime.GOOS == "windows" && len(os.Args) >= 3 && os.Args[2] == "stop" {
+			os.Exit(0)
+		}
+		os.Exit(workerbin.Main())
 	}
 	if os.Getenv(targets.IsolatedTestChildEnv) != "" {
 		os.Exit(m.Run())

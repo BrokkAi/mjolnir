@@ -464,7 +464,7 @@ func TestAStoppedCodexExecutionKeepsItsApprovalsCancelledPastItsPrompt(t *testin
 		rtNoErr(p.s.sendCancel(stopped))
 		frames.expectCancel()
 		live, unlock := p.d.spec.GoalRecovery.Lock()
-		p.d.pending.endStopped(&live.State, true) // the prompt answered
+		p.d.pending.endStopped(live, true) // the prompt answered
 		unlock()
 		p.d.pending.approvalTurn().end() // the next prompt started
 		frames.expectReply(p.request(), `"cancelled"`)
@@ -494,6 +494,26 @@ func TestAStoppedCodexExecutionKeepsItsApprovalsCancelledPastItsPrompt(t *testin
 		rtNoErr(p.s.sendCancel(stopped))
 		frames.expectCancel()
 		frames.expectReply(early, `"cancelled"`)
+		next = p.request()
+		p.approve()
+		frames.expectReply(next, kind.approved)
+
+		// Stopped before Codex says which execution the prompt started.
+		recovery := func(change func(*core.GoalRecoveryContext)) {
+			live, unlock := p.d.spec.GoalRecovery.Lock()
+			defer unlock()
+			change(live)
+		}
+		recovery((*core.GoalRecoveryContext).PromptSent)
+		stopped, err = p.s.stopTurn(turnStop{})
+		rtNoErr(err)
+		rtNoErr(p.s.sendCancel(&stoppedTurn{turn: stopped.turn}))
+		frames.expectCancel()
+		execution("running", "fourth")
+		frames.expectReply(p.request(), `"cancelled"`)
+		recovery(func(live *core.GoalRecoveryContext) { p.d.pending.endStopped(live, true) })
+		frames.expectReply(p.request(), `"cancelled"`)
+		execution("idle", "fourth")
 		next = p.request()
 		p.approve()
 		frames.expectReply(next, kind.approved)
@@ -620,39 +640,42 @@ func TestAnInterruptIsRefusedOnceTheHarnessAnsweredTheTurnsLastPrompt(t *testing
 // The stall watchdog gives a prompt up and keeps the session. Its answer can
 // still come, or never. Neither may count for a later prompt.
 func TestAPromptGivenUpUnansweredIsForgotten(t *testing.T) {
-	stdin, output := io.Pipe()
-	p := startApprovalPeer(t, approvalKinds()[2], output, nil)
-	frames := readApprovalFrames(t, stdin)
-	requests, received := async.NewMpsc[CommandRequest](4)
-	p.s.requests, p.s.opened, p.s.mcodeStaleTurnRestarted = received, NewShared[*OpenedSession](nil), new(bool)
-	finished := make(chan error, 1)
-	start := func() (id int) {
-		go func() {
-			_, _, err := p.s.prompt("turn", []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: "work"}}})
-			finished <- err
-		}()
-		for line := ""; !strings.Contains(line, `"session/prompt"`); {
-			line = frames.next()
-			var frame struct{ ID int }
-			rtNoErr(json.Unmarshal([]byte(line), &frame))
-			id = frame.ID
+	// On virtual time the watchdog cannot fire before the prompt is written.
+	synctest.Test(t, func(t *testing.T) {
+		stdin, output := io.Pipe()
+		p := startApprovalPeer(t, approvalKinds()[2], output, nil)
+		frames := readApprovalFrames(t, stdin)
+		requests, received := async.NewMpsc[CommandRequest](4)
+		p.s.requests, p.s.opened, p.s.mcodeStaleTurnRestarted = received, NewShared[*OpenedSession](nil), new(bool)
+		finished := make(chan error, 1)
+		start := func() (id int) {
+			go func() {
+				_, _, err := p.s.prompt("turn", []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: "work"}}})
+				finished <- err
+			}()
+			for line := ""; !strings.Contains(line, `"session/prompt"`); {
+				line = frames.next()
+				var frame struct{ ID int }
+				rtNoErr(json.Unmarshal([]byte(line), &frame))
+				id = frame.ID
+			}
+			return id
 		}
-		return id
-	}
-	silence := time.Millisecond
-	p.d.spec.StallPolicy = &core.StallPolicy{Silence: &silence}
-	late := start()
-	rtNoErr(awaitApproval(t, "the watchdog did not give the prompt up", finished))
-	rtEqual(t, len(p.s.boundary.watching), 0)
+		silence := time.Millisecond
+		p.d.spec.StallPolicy = &core.StallPolicy{Silence: &silence}
+		late := start()
+		rtNoErr(awaitApproval(t, "the watchdog did not give the prompt up", finished))
+		rtEqual(t, len(p.s.boundary.watching), 0)
 
-	p.d.spec.StallPolicy = nil
-	open := start()
-	p.send(map[string]any{"id": late, "result": map[string]any{"stopReason": "end_turn"}})
-	p.send(map[string]any{"method": "_nothing"}) // the reader is done with the answer
-	rtNoErr(requests.Send(t.Context(), CommandRequestCancelTurnFor{RequestID: "stop", ActivePromptID: "turn"}))
-	for line := ""; !strings.Contains(line, `"session/cancel"`); {
-		line = frames.next()
-	}
-	p.send(map[string]any{"id": open, "result": map[string]any{"stopReason": "cancelled"}})
-	rtNoErr(awaitApproval(t, "the stopped turn did not finish", finished))
+		p.d.spec.StallPolicy = nil
+		open := start()
+		p.send(map[string]any{"id": late, "result": map[string]any{"stopReason": "end_turn"}})
+		p.send(map[string]any{"method": "_nothing"}) // the reader is done with the answer
+		rtNoErr(requests.Send(t.Context(), CommandRequestCancelTurnFor{RequestID: "stop", ActivePromptID: "turn"}))
+		for line := ""; !strings.Contains(line, `"session/cancel"`); {
+			line = frames.next()
+		}
+		p.send(map[string]any{"id": open, "result": map[string]any{"stopReason": "cancelled"}})
+		rtNoErr(awaitApproval(t, "the stopped turn did not finish", finished))
+	})
 }

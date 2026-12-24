@@ -406,14 +406,24 @@ func TestHarnessFailuresPersistLegacyExpiryAndWorkerReports(t *testing.T) {
 	})
 	requireNoError(t, err)
 	for _, workerDeadline := range []bool{false, true} {
-		harnessFailureReachesTheStore(t, workerDeadline)
+		harnessFailureReachesTheStore(t, core.SessionStateRunning, workerDeadline)
+	}
+	// #2255: an interrupted resume or an unfinished adoption leaves a live
+	// worker under a Disconnected record. Its report settles the record; the
+	// actor's clock for old workers does not.
+	for _, workerDeadline := range []bool{true, false} {
+		harnessFailureReachesTheStore(t, core.SessionStateDisconnected, workerDeadline)
 	}
 }
 
-func harnessFailureReachesTheStore(t *testing.T, workerDeadline bool) {
+func harnessFailureReachesTheStore(t *testing.T, state core.SessionState, workerDeadline bool) {
 	t.Helper()
 	ctx := context.Background()
 	sessionruntime.RegisterLeasedRelaySession()
+	seeded, err := store.ReadDurableSessionRecord(core.LeasedRelaySession)
+	requireNoError(t, err)
+	seeded.State = state
+	requireNoError(t, store.SaveSession(seeded))
 	relayRoot := sessionruntime.RelayRootForTest(t)
 	if workerDeadline {
 		failureBytes, err := core.SerdeJSON(core.HarnessPreparationFailed{
@@ -440,19 +450,17 @@ func harnessFailureReachesTheStore(t *testing.T, workerDeadline bool) {
 	var attemptNumber atomic.Int64
 	release := make(chan struct{}, 1)
 	requestLog := filepath.Join(relayRoot, core.RelayRequestLog)
+	countSyncs := func() (int, error) {
+		log, err := os.ReadFile(requestLog)
+		return strings.Count("\n"+string(log), "\nattach\n"), err
+	}
 	if !updates.HarnessFailure.Set(func(ctx context.Context, id string, failure sessionruntime.HarnessStartupFailure) (bool, error) {
 		attempt := int(attemptNumber.Add(1) - 1)
-		log, err := os.ReadFile(requestLog)
+		syncs, err := countSyncs()
 		if err != nil {
 			// Rust unwraps; t.Fatal is not allowed off the test goroutine.
 			t.Errorf("read the relay request log: %v", err)
 			return false, err
-		}
-		syncs := 0
-		for _, line := range strings.Split(string(log), "\n") {
-			if line == "attach" {
-				syncs++
-			}
 		}
 		attempts <- attemptRecord{attempt, syncs}
 		switch attempt {
@@ -473,7 +481,7 @@ func harnessFailureReachesTheStore(t *testing.T, workerDeadline bool) {
 		if err != nil {
 			return false, err
 		}
-		applied, err := controller.FailUnreadySession(id, failure.CauseText(), failure.ObservedUpdatedAt)
+		applied, err := controller.FailUnreadySession(id, failure.CauseText(), failure.ObservedState, failure.ObservedUpdatedAt)
 		if err != nil {
 			return false, fmt.Errorf("apply test readiness failure: %w", err)
 		}
@@ -493,12 +501,33 @@ func harnessFailureReachesTheStore(t *testing.T, workerDeadline bool) {
 		defer close(actorDone)
 		sessionruntime.RunSessionActor(actorContext, actorTarget, commandsRx, releases, retirementRx, viewTx, updates, recoveryRx)
 	}()
-	_, err := views.WaitFor(ctx, func(view client.ManagedSessionView) bool { return view.Connected && view.Snapshot != nil })
+	_, err = views.WaitFor(ctx, func(view client.ManagedSessionView) bool { return view.Connected && view.Snapshot != nil })
 	requireNoError(t, err)
 	if !workerDeadline {
 		// Rust advances tokio's paused clock past the legacy startup allowance.
 		restore := sessionruntime.AdvanceActorClockForTest(sessionruntime.HarnessReadinessTimeout + time.Second)
 		defer restore()
+	}
+	if state == core.SessionStateDisconnected && !workerDeadline {
+		// The clock has run out, so each of these later syncs finds the
+		// startup deadline passed.
+		before, err := countSyncs()
+		requireNoError(t, err)
+		for syncs := before; syncs < before+4; {
+			select {
+			case attempt := <-attempts:
+				t.Fatalf("the actor clock tried to settle a Disconnected record: %+v", attempt)
+			case <-time.After(10 * time.Millisecond):
+			}
+			syncs, err = countSyncs()
+			requireNoError(t, err)
+		}
+		record, err := store.LoadSessionRecord(core.LeasedRelaySession)
+		requireNoError(t, err)
+		if record == nil || record.State != core.SessionStateDisconnected {
+			t.Fatalf("session = %#v, want disconnected", record)
+		}
+		return
 	}
 	previousSyncs := 0
 	for expected := range 3 {
@@ -521,8 +550,8 @@ func harnessFailureReachesTheStore(t *testing.T, workerDeadline bool) {
 	}
 	record, err := store.LoadSessionRecord(core.LeasedRelaySession)
 	requireNoError(t, err)
-	if record == nil || record.State != core.SessionStateRunning {
-		t.Fatalf("session = %#v, want running", record)
+	if record == nil || record.State != state {
+		t.Fatalf("session = %#v, want %s", record, state)
 	}
 	release <- struct{}{}
 	syncErr, err := response.Recv(ctx)
@@ -557,5 +586,65 @@ func harnessFailureReachesTheStore(t *testing.T, workerDeadline bool) {
 	case extra := <-attempts:
 		t.Fatalf("only the accepted write completes this wait, got attempt %d", extra.attempt)
 	default:
+	}
+}
+
+// A resume repair replaces a worker whose harness failed, so observing that
+// failure must not fail the session: that would also settle its mail.
+func TestObservingAFailedHarnessLeavesTheRecordToTheCaller(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	const child = "MJ_TEST_OBSERVED_HARNESS_FAILURE_CHILD"
+	if _, inChild := os.LookupEnv(child); !inChild {
+		runInIsolatedSessionRuntimeChild(t, child)
+		return
+	}
+	installIsolatedWriter(t)
+	sessionruntime.RegisterLeasedRelaySession()
+	for _, observed := range []core.SessionState{core.SessionStateDisconnected, core.SessionStateRunning} {
+		t.Run(string(observed), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			relayRoot := filepath.Join(sessionruntime.RelayRootForTest(t), core.LeasedRelaySession)
+			requireNoError(t, os.Mkdir(relayRoot, 0o777))
+			failed, err := core.SerdeJSON(core.HarnessPreparationFailed{Step: "prepare", Error: "broken harness", AtMs: 1})
+			requireNoError(t, err)
+			requireNoError(t, os.WriteFile(filepath.Join(relayRoot, "preparation.json"), failed, 0o666))
+			before, err := store.ReadDurableSessionRecord(core.LeasedRelaySession)
+			requireNoError(t, err)
+			before.State = observed
+			before.Target = core.TargetLocatorLocalBare{WorkerRoot: relayRoot}
+			requireNoError(t, store.SaveSession(before))
+			before, err = store.ReadDurableSessionRecord(core.LeasedRelaySession)
+			requireNoError(t, err)
+			controller, err := ControllerLoad()
+			requireNoError(t, err)
+			target := sessionruntime.LeasedRelayTarget(relayRoot)
+			backend := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: relayRoot}
+			owner, err := store.WorkerTestPermit(ctx, core.LeasedRelaySession, "test failed harness observation")
+			requireNoError(t, err)
+			if owner == nil {
+				t.Fatal("the test gate refused a worker permit")
+			}
+			defer owner.Release()
+			connection, err := controller.observeStartedWorker(owner.Scope(ctx), core.LeasedRelaySession, core.ProcessExecutor{}, installedWorkerRestart{
+				Backend:    &backend,
+				WorkerRoot: relayRoot,
+				Reconnect:  &target.Spec,
+				Prepared:   true,
+				Messages:   &restartForCheckpoint,
+			})
+			if err == nil {
+				connection.Close()
+			}
+			var failure sessiontypes.HarnessPreparationFailure
+			if !errors.As(err, &failure) {
+				t.Fatalf("observing a failed harness returned %v", err)
+			}
+			after, err := store.ReadDurableSessionRecord(core.LeasedRelaySession)
+			requireNoError(t, err)
+			if after.State != observed || after.LastError != nil || after.UpdatedAt != before.UpdatedAt {
+				t.Fatalf("the observation changed the record: %v %v", after.State, after.LastError)
+			}
+		})
 	}
 }

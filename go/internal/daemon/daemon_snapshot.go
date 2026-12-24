@@ -335,21 +335,19 @@ func (r *RuntimeState) reportMissingTargetRetry(sessionID string, errorArg error
 	}
 }
 
-// Capture durable/lifecycle ownership for reported harness failures.
-// Current workers decide expiry; only old protocols use the actor clock.
-func (r *RuntimeState) harnessFailureRecord(id string) (string, bool) {
-	return withOwner2(r, func(owner *runtimeStateOwner) (string, bool) {
+// harnessFailureCurrent is whether a reported harness failure still describes
+// the session: no lifecycle or close owns it, and its record is the one the
+// actor observed. The store decides which states the failure may settle.
+func (r *RuntimeState) harnessFailureCurrent(id string, failure sessionruntime.HarnessStartupFailure) bool {
+	return withOwner(r, func(owner *runtimeStateOwner) bool {
 		if active, ok := owner.lifecycle[id]; ok && active.isRunning() {
-			return "", false
+			return false
 		}
 		if _, closing := owner.inProgressCloseKind(id); closing {
-			return "", false
+			return false
 		}
 		record := owner.controller().State.Sessions.GetShared(id)
-		if record == nil || record.State != core.SessionStateRunning {
-			return "", false
-		}
-		return record.UpdatedAt, true
+		return record != nil && record.State == failure.ObservedState && record.UpdatedAt == failure.ObservedUpdatedAt
 	})
 }
 
@@ -364,20 +362,29 @@ func (r *RuntimeState) failUnreadySession(ctx context.Context, sessionID string,
 		return false, err
 	}
 	defer activity.Release()
-	if recorded, ok := r.harnessFailureRecord(sessionID); !ok || recorded != failure.ObservedUpdatedAt {
-		return false, nil
-	}
 	cause := failure.CauseText()
-	observedUpdatedAt := failure.ObservedUpdatedAt
 	config := withOwner(r, func(owner *runtimeStateOwner) core.SharedSnapshot[core.Config] { return owner.configSnapshot })
-	slog.Warn("runtime snapshot failed", "session_id", sessionID, "detail", cause)
 	applied, err := blocking(ctx, func() (*string, error) {
+		// A lifecycle publishes itself before it asks the gate for the
+		// session. Taking the session first means the check below sees that
+		// lifecycle, or the lifecycle waits until this write is done. The work
+		// owns the admission, because it outlives a cancelled caller.
+		admission, refusal := r.sessionGate().TryStart(sessionID, core.BackgroundWorkRelayRecovery)
+		if refusal != nil {
+			slog.Debug("harness failure record deferred", "session_id", sessionID, "holders", refusal.Holders)
+			return nil, nil
+		}
+		defer admission.Release()
+		if !r.harnessFailureCurrent(sessionID, failure) {
+			return nil, nil
+		}
+		slog.Warn("runtime snapshot failed", "session_id", sessionID, "detail", cause)
 		state, err := store.LoadState()
 		if err != nil {
 			return nil, err
 		}
 		loaded := controller.Controller{Config: *config.Get(), State: state}
-		failed, err := loaded.FailUnreadySession(sessionID, cause, observedUpdatedAt)
+		failed, err := loaded.FailUnreadySession(sessionID, cause, failure.ObservedState, failure.ObservedUpdatedAt)
 		if err != nil {
 			return nil, err
 		}
