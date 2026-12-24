@@ -12,6 +12,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
@@ -759,6 +761,72 @@ func TestStopReasonsMapToOutcomesAndUnknownOnesStayVisible(t *testing.T) {
 // `mj wait` as an error carrying both the name and the explanation, the same
 // way a stalled turn does.
 // Hard-won: a1d7b484: a harness that answered nothing was reported as a finished turn.
+// Why a turn ended is worded for each caller of the wait and of the session
+// query. The message and the diagnostic stay one text, because `mj wait`
+// prints the second only when it says something new.
+func TestWhyATurnEndedIsWordedForTheCaller(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stalled := l10n.Msg("mj stopped waiting for the harness")
+		restarted := l10n.Msg("worker restarted while the ACP command was in flight; it was not replayed")
+		diagnosed := completed(5, "TurnStalled")
+		diagnosed.Diagnostic, diagnosed.Words = &core.TurnDiagnostic{Message: stalled.English()}, &stalled
+		provider := completed(5, "Error")
+		provider.Diagnostic = &core.TurnDiagnostic{Message: "Internal error"}
+		interrupted := completed(5, "")
+		interrupted.Outcome, interrupted.Words = core.TurnOutcomeKindInterrupted{Message: restarted.English()}, &restarted
+		for _, test := range []struct {
+			turn core.MaterializedTurnOutcome
+			want l10n.Message
+		}{{diagnosed, stalled}, {provider, l10n.Msg("%s", "Internal error")}, {interrupted, restarted}} {
+			backend := &FakeBackend{
+				turnStates: []*TurnState{{Execution: core.MaterializedExecutionStateIdle{}, LastTurnOutcome: &test.turn}},
+				summary:    &core.TurnSummary{TurnNumber: 1},
+			}
+			app, _ := apiApp(t, backend, nil)
+			for _, language := range []l10n.Language{l10n.English, "fr"} {
+				headers := map[string]string{"Authorization": apiBearer["Authorization"], "Accept-Language": string(language)}
+				want := test.want.In(l10n.For(language))
+				response := postJSON(app, waitPath, headers, `{"turn_id":5}`)
+				if response.Code != http.StatusOK {
+					t.Fatalf("status = %d: %s", response.Code, response.Body.String())
+				}
+				wait := jsonBody(t, response)
+				if wait["message"] != want {
+					t.Errorf("%s: the wait says %v, want %q", language, wait["message"], want)
+				}
+				// The reason is in the diagnostic, or in the outcome of a turn
+				// that has none.
+				var wantDiagnostic, wantOutcome any
+				if test.turn.Diagnostic != nil {
+					wantDiagnostic = want
+				} else {
+					wantOutcome = want
+				}
+				session := jsonBody(t, getWith(app, "/api/v1/sessions/session-1", headers))
+				for where, diagnostic := range map[string]any{
+					"wait":            wait["diagnostic"],
+					"wait's session":  waitBodyMember(wait["session"], "last_turn_diagnostic"),
+					"session's query": session["last_turn_diagnostic"],
+				} {
+					var got any
+					if fields, ok := diagnostic.(map[string]any); ok {
+						got = fields["message"]
+					}
+					if got != wantDiagnostic {
+						t.Errorf("%s: the %s has the diagnostic %v, want %v", language, where, got, wantDiagnostic)
+					}
+				}
+				for where, answered := range map[string]any{"wait's session": wait["session"], "session's query": session} {
+					outcome := waitBodyMember(waitBodyMember(answered, "last_turn_outcome"), "outcome")
+					if got := waitBodyMember(outcome, "message"); got != wantOutcome {
+						t.Errorf("%s: the %s has the outcome %v, want the message %v", language, where, outcome, wantOutcome)
+					}
+				}
+			}
+		}
+	})
+}
+
 func TestAnUnansweredTurnReachesWaitAsANamedError(t *testing.T) {
 	outcome := completed(7, "prompt_unanswered")
 	outcome.Diagnostic = &core.TurnDiagnostic{
@@ -1593,5 +1661,53 @@ func TestALaunchFailureForAnotherSessionIsNotThisSessionS(t *testing.T) {
 	observation = buildObservation(&snapshot, firstSession(&snapshot), nil, nil, nil)
 	if !observation.LaunchFailed {
 		t.Fatal("this session's own failed launch is not reported")
+	}
+}
+
+// A question Mjolnir asks itself is worded for the client that reads it, on
+// every surface that carries it, and its words are not in the answer.
+func TestAPendingQuestionIsWordedForTheCaller(t *testing.T) {
+	message := l10n.Msg("Review failed: %s", "the reviewer stopped")
+	question := inputRequest(t)
+	question.Message, question.Words = message.English(), &core.ElicitationWords{Message: &message}
+	var asking ViewerSession
+	app, _ := apiApp(t, &FakeBackend{}, func(snapshot *ViewerSnapshot) {
+		firstSession(snapshot).PendingElicitations = []core.ElicitationRequest{question}
+		asking = *firstSession(snapshot)
+	})
+	const session = "/api/v1/sessions/session-1"
+	for _, language := range []l10n.Language{l10n.English, "fr"} {
+		headers := map[string]string{"Authorization": apiBearer["Authorization"], "Accept-Language": string(language)}
+		want := message.In(l10n.For(language))
+		decoded := func(text string) (value any) {
+			t.Helper()
+			if err := json.Unmarshal([]byte(text), &value); err != nil {
+				t.Fatalf("%q is not JSON: %v", text, err)
+			}
+			return value
+		}
+		get := func(path string) any { return decoded(getWith(app, path, headers).Body.String()) }
+		wait := jsonBody(t, postJSON(app, session+"/wait", headers, `{"return_on_input":true}`))
+		row, err := WireRowOf(&asking, l10n.For(language))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pending, _ := row.Row.Get("pending_elicitations")
+		for where, requests := range map[string]any{
+			"session query":   waitBodyMember(get(session), "pending_elicitations"),
+			"question list":   get(session + "/elicitations"),
+			"wait":            wait["pending_elicitations"],
+			"wait's session":  waitBodyMember(wait["session"], "pending_elicitations"),
+			"web session row": decoded(mustMarshal(t, pending)),
+		} {
+			listed, _ := requests.([]any)
+			if len(listed) != 1 || waitBodyMember(listed[0], "message") != want {
+				t.Errorf("%s: the %s has the questions %v, want %q", language, where, requests, want)
+				continue
+			}
+			if _, has := listed[0].(map[string]any)["words"]; has {
+				t.Errorf("%s: the %s carries the question's words: %v", language, where, listed[0])
+			}
+		}
 	}
 }

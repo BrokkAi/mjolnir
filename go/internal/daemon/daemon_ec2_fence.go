@@ -131,11 +131,79 @@ func ec2FenceGroups(identity string) ([]ec2FenceGroup, error) {
 	return out, nil
 }
 
+func isDeadEc2HostDoomedLifecycle(kind lifecycleKind, borrowed bool) bool {
+	switch kind {
+	case lifecycleKindUnpark, lifecycleKindPark, lifecycleKindRestart:
+		return true
+	case lifecycleKindCreate, lifecycleKindStartupCleanup:
+		return borrowed
+	default:
+		return false
+	}
+}
+
+func (r *RuntimeState) cancelDeadEc2HostLifecycles(ctx context.Context, identity string, groups []ec2FenceGroup) (bool, error) {
+	pending := withOwner(r, func(owner *runtimeStateOwner) []lifecycleWatch {
+		var pending []lifecycleWatch
+		// A queued operation may need this lifecycle to finish before it
+		// can run. The fence itself still respects every queue and close.
+		for _, group := range groups {
+			for _, id := range group.ids {
+				active := owner.lifecycle[id]
+				if active == nil || !active.isRunning() || active.restartIntent != nil || active.control.isCommitted() || !isDeadEc2HostDoomedLifecycle(active.kind, id != group.owner) {
+					continue
+				}
+				// A move or resume may have replaced the placement since the
+				// store snapshot. Check it alongside the active lifecycle.
+				current := owner.controller().State.Sessions.GetShared(id)
+				if current == nil || current.Target == nil {
+					continue
+				}
+				if id != group.owner && current.TargetRuntime == nil {
+					// Legacy borrowers only recorded the runtime on their owner.
+					current = owner.controller().State.Sessions.GetShared(group.owner)
+				}
+				if current == nil || !ec2FenceMatches(current, identity) {
+					continue
+				}
+				active.requestCancel(id, "EC2 Spot host was terminated")
+				pending = append(pending, active.result.Clone())
+			}
+		}
+		return pending
+	})
+	for _, watch := range pending {
+		defer watch.Close()
+	}
+	for _, watch := range pending {
+		_, _ = runtimeStateWaitLifecycleResult(ctx, watch)
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		r.removeCompletedLifecycle(watch)
+	}
+	return len(pending) > 0, nil
+}
+
 func (r *RuntimeState) fenceConfirmedDeadEc2Host(ctx context.Context, row core.Ec2HostReplacementRecord, oldIdentityPath string) (ec2HostFenceSummary, error) {
 	var summary ec2HostFenceSummary
 	groups, err := ec2FenceGroups(oldIdentityPath)
 	if err != nil {
 		return summary, err
+	}
+	// Cancelling a borrowed create can start a second lifecycle for startup cleanup.
+	for range 2 {
+		drained, err := r.cancelDeadEc2HostLifecycles(ctx, oldIdentityPath, groups)
+		if err != nil {
+			return summary, err
+		}
+		if !drained {
+			break
+		}
+		groups, err = ec2FenceGroups(oldIdentityPath)
+		if err != nil {
+			return summary, err
+		}
 	}
 	for _, group := range groups {
 		outcome, skipped, err := r.fenceEc2Group(ctx, row, oldIdentityPath, group)
@@ -173,11 +241,13 @@ func (r *RuntimeState) fenceConfirmedDeadEc2Host(ctx context.Context, row core.E
 			if relation != nil && relation.Kind == core.SubagentKindReviewer {
 				summary.DeadReviewers = append(summary.DeadReviewers, member.ID)
 			}
-			if relation != nil && before[member.ID].State != core.SessionStateParked {
+			old := before[member.ID]
+			// Parked children needing manual recovery must report their error.
+			// The mailbox gates delivery while an automatic resume is pending.
+			if relation != nil && (old.State != core.SessionStateParked || member.State == core.SessionStateError) {
 				r.wakeMailboxChildParent(member.ID)
 			}
-			old := before[member.ID]
-			if member.State == core.SessionStateError && core.Ec2AutoResumeEligible(&old, relation != nil) {
+			if member.State == core.SessionStateError && core.Ec2AutoResumeEligible(&old) {
 				summary.AutoResumeCandidates = append(summary.AutoResumeCandidates, member.ID)
 			}
 			children, err := store.ListSubagentIDs(member.ID)
@@ -197,6 +267,10 @@ func (r *RuntimeState) fenceConfirmedDeadEc2Host(ctx context.Context, row core.E
 
 func (r *RuntimeState) fenceEc2Group(ctx context.Context, row core.Ec2HostReplacementRecord, identity string, group ec2FenceGroup) (store.Ec2HostFenceGroupOutcome, bool, error) {
 	var empty store.Ec2HostFenceGroupOutcome
+	memberIDs := make(map[string]struct{}, len(group.members))
+	for _, member := range group.members {
+		memberIDs[member.ID] = struct{}{}
+	}
 	// A foreground owner makes the group contested. Background leases are
 	// retried after releasing every resource acquired for the group.
 	for {
@@ -294,11 +368,29 @@ func (r *RuntimeState) fenceEc2Group(ctx context.Context, row core.Ec2HostReplac
 				if err != nil {
 					return empty, false, false, err
 				}
+				// Worker leases outlive closed and deleted borrowers. Keep their
+				// gates through the commit, but only fence current members.
+				if _, member := memberIDs[id]; !member {
+					if session == nil {
+						if id == group.owner {
+							return empty, false, true, nil
+						}
+						continue
+					}
+					if session.Target == nil && store.IsDetachedTerminalEc2FenceState(session.State) {
+						continue
+					}
+					return empty, false, true, nil
+				}
 				if session == nil {
 					return empty, false, true, nil
 				}
 				switch session.State {
 				case core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateError, core.SessionStateParked:
+				case core.SessionStateStartupCleanup, core.SessionStateProvisioning:
+					if group.environment == nil || group.owner == id {
+						return empty, false, true, nil
+					}
 				default:
 					return empty, false, true, nil
 				}

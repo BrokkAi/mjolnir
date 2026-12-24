@@ -1019,10 +1019,7 @@ func TestAHeldChildIsWokenOnceAndGivenUpOnOnlyAfterItsDeadline(t *testing.T) {
 		// again from the same state, as a restarted loop would.
 		for range 2 {
 			done, sent := held.settle(livenessOfWork(20, 2), &turn)
-			holding, isHeld := done.(childCompletionHeld)
-			if !isHeld || holding.recheckAtMs == nil || *holding.recheckAtMs != now+core.HoldGiveUpMs {
-				t.Fatalf("completion = %s %+v, want Held at %d", completionKind(done), done, now+core.HoldGiveUpMs)
-			}
+			requireCompletion[childCompletionHeld](t, done, nil)
 			if len(sent) != 0 {
 				t.Fatalf("sent %v", sent)
 			}
@@ -1070,13 +1067,25 @@ func TestAHeldChildIsWokenOnceAndGivenUpOnOnlyAfterItsDeadline(t *testing.T) {
 			t.Fatalf("sent %v, want the reminder for turn 30", ids)
 		}
 
-		// Past the deadline with processes still running: one give-up prompt
-		// naming them.
+		// A worker whose clock is far behind says the wait is not over, so the
+		// child stays held although its turn looks long past on this host.
 		stale := now - core.HoldGiveUpMs - 1_000
 		reminder = core.HandbackReminderCommandID(30)
 		turn = turnAt(t, reminder, 40, stale, oneRunningProcess())
 		held.childEnded(&turn)
-		done, sent = held.settle(livenessOfWork(40, 1), &turn)
+		liveness := livenessOfWork(40, 1)
+		waitedOut := false
+		liveness.WaitedOut = &waitedOut
+		done, sent = held.settle(liveness, &turn)
+		requireCompletion[childCompletionHeld](t, done, nil)
+		if len(sent) != 0 {
+			t.Fatalf("sent %+v", sent)
+		}
+
+		// The worker says the wait is over with processes still running: one
+		// give-up prompt naming them.
+		waitedOut = true
+		done, sent = held.settle(liveness, &turn)
 		requireCompletion[childCompletionFollowUpSent](t, done, nil)
 		if len(sent) != 1 {
 			t.Fatalf("exactly one give-up prompt: %+v", sent)
@@ -1148,10 +1157,7 @@ func TestAHeldChildWaitsOutAnImminentHarnessTurnBeforeItsWake(t *testing.T) {
 		// The processes exited, but the worker says a settlement it answers
 		// with a turn of its own is still recent. No prompt may race that turn.
 		done, sent := held.settleImminent(livenessOfWork(20, 0), &turn, true)
-		holding, isHeld := done.(childCompletionHeld)
-		if !isHeld || holding.recheckAtMs != nil {
-			t.Fatalf("the hold must wait for the worker's next word, not a time: %s %+v", completionKind(done), done)
-		}
+		requireCompletion[childCompletionHeld](t, done, nil)
 		if len(sent) != 0 {
 			t.Fatalf("no prompt may race the notification turn: %+v", sent)
 		}
@@ -1197,8 +1203,7 @@ func TestAStaleObservationWakeWaitsForTheWorkersOwnTurnWindow(t *testing.T) {
 		held.childEndedWithTurn(&turn, nil, false, true)
 
 		done, sent, err := held.settleFailing(livenessOfWork(20, 0), &turn, false, []client.SubmitFailure{submitFailure(true, false)})
-		holding, isHeld := done.(childCompletionHeld)
-		if err != nil || !isHeld || holding.recheckAtMs != nil {
+		if _, isHeld := done.(childCompletionHeld); err != nil || !isHeld {
 			t.Fatalf("a stale observation must defer to the worker's turn window: %s %+v, %v", completionKind(done), done, err)
 		}
 		if len(sent) != 1 {

@@ -72,7 +72,7 @@ type phoneActionDone struct {
 // way Rust's does when a future it polls panics.
 type forwarded[T any] struct {
 	value    T
-	panicked any
+	panicked *async.TaskPanic
 }
 
 // unwrap is the value, or the panic the goroutine ended in.
@@ -89,9 +89,7 @@ func forward[T any](work func() T) <-chan forwarded[T] {
 	go func() {
 		var outcome forwarded[T]
 		defer func() {
-			if recovered := recover(); recovered != nil {
-				outcome = forwarded[T]{panicked: recovered}
-			}
+			outcome.panicked = async.CapturePanic(recover())
 			delivered <- outcome
 		}()
 		outcome.value = work()

@@ -6573,6 +6573,67 @@ PRAGMA user_version=%[1]d;`, mirrorManifestRevision)); err != nil {
 		}
 	}
 
+	// Compatible: it changes nothing. A store may already hold any of the three
+	// migrations below from a build that numbered them 218 to 220. Each one can
+	// run again.
+	for revision := max(version, activityDismissedRepliesRevision) + 1; revision <= ambiguousRevision; revision++ {
+		if _, err := connection.Exec(fmt.Sprintf(`BEGIN IMMEDIATE;
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+             PRAGMA user_version=%[1]d;
+             COMMIT;`, revision)); err != nil {
+			return err
+		}
+	}
+
+	// Compatible: a new table beside session_turn_usage, which keeps its rows
+	// and its meaning. An older build ignores the table; it only counts each
+	// quiet turn as a started turn without a completion report, because it
+	// sees the turn's selection. Like every accounting row, these outlive the
+	// session: nothing deletes the session_contexts row they reference.
+	if version < quietTurnUsageRevision {
+		if _, err := connection.Exec(fmt.Sprintf(`BEGIN IMMEDIATE;
+             CREATE TABLE IF NOT EXISTS session_quiet_turn_usage (
+                 session_id TEXT NOT NULL REFERENCES session_contexts(session_id),
+                 command_id TEXT NOT NULL,
+                 completed_ordinal INTEGER NOT NULL,
+                 body TEXT NOT NULL,
+                 PRIMARY KEY(session_id, command_id)
+             ) STRICT;
+             CREATE INDEX IF NOT EXISTS session_quiet_turn_usage_completed_time
+                 ON session_quiet_turn_usage(json_extract(body, '$.completed_at_ms'), session_id);
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+             PRAGMA user_version=%[1]d;
+             COMMIT;`, quietTurnUsageRevision)); err != nil {
+			return err
+		}
+	}
+
+	if version < unfinishedTurnsRevision {
+		if err := migrateUnfinishedTurns(connection); err != nil {
+			return err
+		}
+	}
+
+	// Compatible: older daemons leave the column NULL, which recovery reads as
+	// a wake that recorded no source, and they ignore a value they find.
+	if version < parkedSourceRevision {
+		if err := migrateParkedSource(connection); err != nil {
+			return err
+		}
+	}
+
+	// Compatible: a nullable column. An older daemon never reads it, and when
+	// it changes the questions beside it the words stay behind: words count
+	// only while they say the question's text in English. O(1): no existing
+	// row is touched.
+	if version < elicitationWordsRevision {
+		if err := migrateElicitationWords(connection); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err

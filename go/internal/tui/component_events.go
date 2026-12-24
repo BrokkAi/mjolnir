@@ -54,9 +54,6 @@ func (d *DashboardState) RoutePriorityPreviewGesture(event tea.Msg, selection *c
 			key := priorityPreviewKey{card: card.key}
 			if card.preview != nil {
 				key = *card.preview
-				if state.previews[key] == nil {
-					return false, nil
-				}
 			} else if d.PriorityTab() != PriorityTabActivity {
 				return false, nil
 			}

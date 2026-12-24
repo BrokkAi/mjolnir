@@ -1638,6 +1638,11 @@ func elLabelCell(t *testing.T, dialog *elicitationDialog, label string) (int, in
 	return 0, 0
 }
 
+// handleMouse handles a mouse event whose time does not matter to the test.
+func (d *elicitationDialog) handleMouse(mouse tea.MouseMsg) *core.ElicitationResponse {
+	return d.handleMouseAt(mouse, time.Now())
+}
+
 // elClickCellAt presses and releases the left button on one screen cell, as
 // a real click does, whatever is drawn there.
 func elClickCellAt(dialog *elicitationDialog, column, row int, now time.Time) *core.ElicitationResponse {

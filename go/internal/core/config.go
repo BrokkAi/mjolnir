@@ -36,6 +36,7 @@ import (
 	"io/fs"
 	"iter"
 	"log/slog"
+	"maps"
 	"math"
 	"net/netip"
 	"os"
@@ -2157,7 +2158,7 @@ func newlyUnknownTargetKeys(id, kind string, table map[string]any) []string {
 		}
 		switch kind {
 		case "bare":
-			return key == "permissions"
+			return key == "permissions" || key == "writable_paths"
 		case "podman", "docker", "apple-container", "nitro":
 			for _, setting := range containerTemplateKeys {
 				if key == setting {
@@ -2196,6 +2197,9 @@ func interpretTarget(id string, value any, version uint32) (interpretedTarget, e
 	}
 	if _, ok := table["permissions"]; ok && kind != "bare" && kind != "ssh-bare" {
 		return nil, l10n.NewError("target %s sets `permissions`, which only applies to a bare runtime", debugString(id))
+	}
+	if _, ok := table["writable_paths"]; ok && kind != "bare" {
+		return nil, l10n.NewError("target %s sets `writable_paths`, which only applies to a bare runtime; attach the directory to the session's container instead", debugString(id))
 	}
 	// The message must stand alone: a failure here becomes a plain string
 	// inside the TOML or JSON deserializer's own error, which keeps no source
@@ -3194,8 +3198,15 @@ func configUpdateToLocked[T any](path string, edit func(*Config) (T, error)) (Co
 	if err != nil {
 		return Config{}, zero, err
 	}
+	// An edit may change these maps in place.
+	previous := config
+	previous.Machines = maps.Clone(config.Machines)
+	previous.Targets = maps.Clone(config.Targets)
 	value, err := edit(&config)
 	if err != nil {
+		return Config{}, zero, err
+	}
+	if err := config.ValidateEditFrom(previous); err != nil {
 		return Config{}, zero, err
 	}
 	stripProjectCredentials(config.Bundles)
@@ -3231,6 +3242,10 @@ func ConfigSaveReviewTo(path string, review ReviewConfig) (Config, error) {
 // marker this config loaded with *and* a fresh look at the file, since a
 // newer build may have written it since. Overwriting would silently drop
 // settings this build cannot represent.
+//
+// It writes a whole configuration, such as the one a migration carries over,
+// so there is nothing to compare it with and ValidateEditFrom does not run. A
+// change to a configuration in use goes through ConfigUpdate.
 func (c Config) SaveTo(path string) error {
 	lock, err := configLockAcquire(path)
 	if err != nil {

@@ -293,16 +293,17 @@ func restoreMbxLauncher(root string, home *string, environment map[string]string
 		// spelling with a trailing slash is the same directory; joining
 		// refuses an entry holding the separator, as join_paths does.
 		entries := []string{bin}
-		for _, entry := range filepath.SplitList(environment["PATH"]) {
+		inherited, _ := core.LookupEnvironment(environment, "PATH")
+		for _, entry := range filepath.SplitList(inherited) {
 			if !workerRuntimePathEqual(entry, bin) {
 				entries = append(entries, entry)
 			}
 		}
-		path, err := toolCacheJoinPaths(entries)
+		path, err := core.JoinPathListForTarget(entries, core.ThisMachineOS())
 		if err != nil {
 			return err
 		}
-		environment["PATH"] = path
+		core.SetEnvironmentForTarget(environment, "PATH", path, core.ThisMachineOS())
 	}
 	return nil
 }
@@ -588,9 +589,8 @@ func reviewerWorkspaceDirectories(config *core.WorkerLaunchConfig) []string {
 }
 
 // acpAdditionalDirectories is the directories one ACP session may write, as
-// the bridge receives them: the launch's workspace roots, a borrowed child's
-// preserved owner roots (WritableDirectories, absent for Muse, which takes a
-// single root), and the project-memory replica.
+// the bridge receives them: the launch's workspace roots, its
+// WritableDirectories (absent for Muse, which takes a single root), and the project-memory replica.
 func acpAdditionalDirectories(config *core.WorkerLaunchConfig) []string {
 	directories := slices.Clone(config.AdditionalDirectories)
 	if config.Harness != core.HarnessKindMuse {
@@ -606,6 +606,30 @@ func acpAdditionalDirectories(config *core.WorkerLaunchConfig) []string {
 		directories = append(directories, config.ProjectMemory.Root)
 	}
 	return directories
+}
+
+// existingDirectories splits paths into the directories this machine has and
+// the paths it does not. An adapter can refuse a whole session over one
+// additional directory that does not exist (#1939). It fails, naming the
+// path, when one does not answer before ctx ends. The check only reads, so one
+// that is still waiting is left behind and holds up neither the next
+// preparation nor the worker's exit.
+func existingDirectories(ctx context.Context, paths []string, stat func(string) (os.FileInfo, error)) (existing, missing []string, err error) {
+	for _, path := range paths {
+		found, err := fileReadOffRuntime(ctx, "directory check", func() (bool, error) {
+			info, err := stat(path)
+			return err == nil && info.IsDir(), nil
+		})
+		if err != nil {
+			return nil, nil, fmt.Errorf("the writable directory %s did not respond: %w", path, err)
+		}
+		if found {
+			existing = append(existing, path)
+		} else {
+			missing = append(missing, path)
+		}
+	}
+	return existing, missing, nil
 }
 
 func resolveRelativeWorkerRoot(root string, base string) string {

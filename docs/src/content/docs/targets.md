@@ -260,7 +260,11 @@ The wizard validates an existing Git directory on the remote host. The same
 machine persists across sessions. Mjolnir-created clones and worker/profile staging
 areas are lifecycle-managed; a linked worktree you selected yourself remains
 yours. `workspace_prefix` controls a separate per-session lifecycle/cleanup
-path, not the selected project or its linked-worktree location.
+path, not the selected project or its linked-worktree location. It names a
+directory below the login's home, such as `~/workspaces`, or an absolute path
+below the root, such as `/srv/workspaces` (`C:\workspaces` on a Windows
+machine). When you add a machine, or change its prefix or operating system,
+Mjolnir refuses to save a prefix that no session could use.
 
 The host does not need a preinstalled harness bridge. Workers install and reuse
 the exact harness version pinned by Mjolnir in the remote user's cache; a
@@ -276,6 +280,45 @@ harness executable from the remote `PATH`.
 machine's SSH connection fields include `identity_file` and `extra_args`. See
 [SSH and SSH Podman](/ssh/) for host prerequisites, connection checks, and
 workspace cleanup.
+
+### Writable directories
+
+An agent that asks for approvals may write its project and Mjolnir's build
+caches. `writable_paths` adds directories of the machine a bare runtime runs
+on, such as a tool's cache or a data disk:
+
+```toml
+[targets.builder]
+kind = "bare"
+machine = "builder"
+writable_paths = ["~/.cache/my-tool", "/srv/data"]
+```
+
+Each entry is a full path in that machine's own form, or starts with `~/` for
+the login's home directory there. In the dashboard it is **Writable
+directories** under Settings → Runtimes. A change applies when a session next
+starts or resumes.
+
+The setting is the same for every profile and harness that uses the runtime:
+
+- A directory that does not exist on the machine is left out, and the session
+  says so.
+- If a directory's file system does not respond, such as a network mount that
+  is down, the session does not start. The error names the directory. Restore
+  the file system, or remove the directory from the setting.
+- Grok Build, Copilot and the npm version of Muse take a single directory, so
+  they cannot use the setting. Mjolnir says so.
+- A runtime with `permissions = "yolo"` does not limit writes, so it ignores
+  the setting.
+- Agents treat these directories as extra workspaces and may load instructions
+  or skills found there. List caches and data, not code you do not trust.
+
+A container sees only the directories you attach to it, so container runtimes
+do not take `writable_paths`. [Attach the directory](/containers/) instead.
+
+A profile can also allow paths in the harness's own settings. Those name
+directories on this machine, so only `bare` runtimes on `local` use them. See
+[Paths in a profile](/profiles/#paths-in-a-profile).
 
 ## Container targets
 
@@ -440,13 +483,13 @@ To see how much CPU, memory, and disk each host has left before you launch,
 run `mj hosts` (see the [CLI reference](/cli-reference/)); the Targets pane
 shows the same figures.
 
-Container target `cpus` and `memory` values are backend fallbacks for launch
-requests that do not supply a per-session allocation. The terminal wizard does
-not seed from them: it starts with the remembered size for that physical host
-or a baseline of 4 CPUs and 8 GiB. Checking **Save as default sizing** on a new
+A container session with no size of its own gets the default: the project's
+configured `cpus` and `memory`, else the target's, else the size remembered for
+that physical host, else 4 CPUs and 8 GiB, never more than the host has. The
+terminal wizard shows this default until you type a size. Checking **Save as default sizing** on a new
 session makes that session's choice the remembered size for the host. The
-minimum accepted size is 2 CPUs and 4 GiB. The per-session choice overrides the
-fallback. Later **Container settings** edits the same allocation in whole CPUs and GiB.
+minimum accepted size is 2 CPUs and 4 GiB. A size you type overrides the
+default. Later **Container settings** edits the same allocation in whole CPUs and GiB.
 It takes effect when that session's container is next created. Host capacity counts
 the running container's applied size until recreation.
 

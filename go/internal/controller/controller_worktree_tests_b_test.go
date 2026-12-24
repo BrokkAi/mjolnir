@@ -490,6 +490,70 @@ func TestAConversionPreviewRefusesADirtySubmoduleButNotAnUnregisteredGitlink(t *
 	}
 }
 
+func TestAConversionPreviewCountsFilesGitConfigurationHides(t *testing.T) {
+	checkout, _, remote := CheckoutWithNetworkRemote(t)
+	store.TestGit(checkout, []string{"config", "status.showUntrackedFiles", "no"})
+	requireNoError(t, os.WriteFile(filepath.Join(checkout, "new.txt"), []byte("unsaved\n"), 0o666))
+	session := RawSessionOn("local-bare", checkout)
+	conversion, err := planRawToWorkspace(&session, core.ProcessExecutor{})
+	requireNoError(t, err)
+
+	preview, err := rawConversionPreview(&session, &conversion, &FixtureRemoteExecutor{remote: remote})
+	requireNoError(t, err)
+
+	if preview.UntrackedFiles != 1 || preview.UntrackedBytes != uint64(len("unsaved\n")) {
+		t.Fatalf("untracked files = %d with %d bytes, want 1 with 8", preview.UntrackedFiles, preview.UntrackedBytes)
+	}
+}
+
+// Cleanup deletes a managed worktree that counts as clean. A repository can
+// commit an ignore setting for its submodule, and the submodule reads the
+// user's settings and its own; none of them may hide unsaved files (#2392).
+func TestAManagedWorktreeWithHiddenSubmoduleWorkIsDirty(t *testing.T) {
+	repository := CommittedRepository(t)
+	submodule := CommittedRepository(t)
+	store.TestGit(repository, []string{"-c", "protocol.file.allow=always", "submodule", "add", submodule, "sub"})
+	store.TestGit(repository, []string{"config", "-f", ".gitmodules", "submodule.sub.ignore", "all"})
+	store.TestGit(repository, []string{"add", ".gitmodules"})
+	store.TestGit(repository, []string{"commit", "-m", "add an ignored submodule"})
+	worktree := core.ManagedWorktree{
+		Kind:                   core.ManagedCheckoutKindWorktree,
+		SourceProjectDirectory: repository,
+		SourceRepository:       repository,
+		WorktreeRoot:           filepath.Join(repository, ".mj/worktrees/hidden"),
+		Branch:                 "mj/hidden",
+		Target:                 core.ManagedWorktreeTargetLocal{},
+	}
+	requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, &worktree, nil, primaryCheckoutRequirementClean))
+	store.TestGit(worktree.WorktreeRoot, []string{"-c", "protocol.file.allow=always", "submodule", "update", "--init"})
+	checked := filepath.Join(worktree.WorktreeRoot, "sub")
+	dirty := func() bool {
+		t.Helper()
+		dirty, err := managedWorktreeCheckoutIsDirty(core.ProcessExecutor{}, &worktree)
+		requireNoError(t, err)
+		return dirty
+	}
+	if dirty() {
+		t.Fatal("a clean worktree counts as dirty")
+	}
+
+	requireNoError(t, os.WriteFile(filepath.Join(checked, "new.txt"), []byte("unsaved\n"), 0o666))
+	if !dirty() {
+		t.Fatal("the ignore setting in .gitmodules hid the file")
+	}
+	store.TestGit(checked, []string{"config", "status.showUntrackedFiles", "no"})
+	if !dirty() {
+		t.Fatal("the submodule's own setting hid the file")
+	}
+	store.TestGit(checked, []string{"config", "--unset", "status.showUntrackedFiles"})
+	global := filepath.Join(t.TempDir(), "gitconfig")
+	requireNoError(t, os.WriteFile(global, []byte("[status]\n\tshowUntrackedFiles = no\n"), 0o666))
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	if !dirty() {
+		t.Fatal("the user's setting hid the file")
+	}
+}
+
 func TestARawCheckoutOnAnSSHHostCannotConvert(t *testing.T) {
 	config := ResumeCompatibilityConfig()
 

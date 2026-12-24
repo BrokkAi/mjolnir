@@ -292,7 +292,7 @@ func TestTerminalLineSanitizesControlsAndPreservesErrorDetails(t *testing.T) {
 // or an earlier build wrote: the words come back with the line, and a row
 // written before the field existed reads as plain English text.
 func TestASystemLineKeepsItsWordsThroughStoredJSON(t *testing.T) {
-	words := l10n.CountMsg(2, "%d command", "%d commands", 2)
+	words := l10n.Msg("warning: %s", l10n.CountMsg(2, "%d command", "%d commands", 2))
 	stored, err := json.Marshal(TranscriptItem{StableID: "system:1", Position: 1, Body: TranscriptBodySystem{Text: words.English(), Words: &words}})
 	if err != nil {
 		t.Fatal(err)
@@ -302,11 +302,11 @@ func TestASystemLineKeepsItsWordsThroughStoredJSON(t *testing.T) {
 		t.Fatalf("%s: %v", stored, err)
 	}
 	system, ok := read.Body.(TranscriptBodySystem)
-	if !ok || system.Text != "2 commands" || system.Words == nil || system.Words.English() != system.Text {
+	if !ok || system.Text != "warning: 2 commands" || system.Words == nil || system.Words.English() != system.Text {
 		t.Fatalf("%s read back as %+v", stored, read.Body)
 	}
 	french := l10n.For("fr")
-	if got, want := system.Words.In(french), french.Count(2, "%d command", "%d commands", 2); got != want || got == system.Text {
+	if got, want := system.Words.In(french), french.F("warning: %s", french.Count(2, "%d command", "%d commands", 2)); got != want || got == system.Text {
 		t.Errorf("worded in French the line is %q, want %q", got, want)
 	}
 	var old TranscriptItem

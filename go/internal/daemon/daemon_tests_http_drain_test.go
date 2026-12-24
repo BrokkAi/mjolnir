@@ -379,7 +379,12 @@ func TestTerminalSetupAndViewerRoundTripAndOnlyWritesRefuseDuringDrain(t *testin
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), httpDrainBound)
 	defer cancel()
-	if err := core.DefaultConfig().Save(); err != nil {
+	// A file from an older build may hold a prefix no session can use; the
+	// saves below that leave it alone go through (#2303).
+	oldMachine := core.MachineSsh{SSH: core.SshConnection{Host: "old.test"}, WorkspacePrefix: "./"}
+	config := core.DefaultConfig()
+	config.Machines["old"] = oldMachine
+	if err := config.Save(); err != nil {
 		t.Fatal(err)
 	}
 	state := testRuntimeStateLoadingTheStore(t)
@@ -456,6 +461,25 @@ func TestTerminalSetupAndViewerRoundTripAndOnlyWritesRefuseDuringDrain(t *testin
 		t.Fatalf("refusal = %d %q, want 400 %q", refused.Status, refused.Message, want)
 	}
 	l10n.Configure("")
+
+	if err := terminal.SaveSpinnerStyle(ctx, updated.Spinner); err != nil {
+		t.Fatal(err)
+	}
+	unusable := updated
+	unusable.Machines = maps.Clone(updated.Machines)
+	oldMachine.WorkspacePrefix = "//"
+	unusable.Machines["old"] = oldMachine
+	unusableJSON, err := core.SerdeJSON(unusable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, refusedErr = terminal.SaveSetup(ctx, string(updatedJSON), string(unusableJSON), nil)
+	if refusedErr == nil {
+		t.Fatal("a workspace_prefix no session can use was saved")
+	}
+	if refused := httpDrainAsAPIError(t, refusedErr); refused.Status != http.StatusBadRequest || !strings.Contains(refused.Message, `machine "old": workspace_prefix "//"`) {
+		t.Fatalf("refusal = %d %q", refused.Status, refused.Message)
+	}
 
 	gate := core.UpgradeGate()
 	gate.BeginDraining()

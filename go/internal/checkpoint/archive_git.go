@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -86,14 +87,21 @@ type GitOutput struct {
 	Stderr []byte
 }
 
-// NonInteractiveGitEnv is environment that keeps a Git child from waiting on
-// a person. No command run through SystemGit has an operator watching its
-// terminal - a checkpoint export shares the controller's - so a credential
-// prompt or a promisor lazy fetch would hold the command open until its
-// caller's deadline. Both have to fail fast instead.
-var NonInteractiveGitEnv = [2][2]string{
+// RunnerGitEnv is the environment every GitCommandRunner gives its Git
+// commands.
+//
+// No command has an operator watching its terminal - a checkpoint export
+// shares the controller's - so a credential prompt or a promisor lazy fetch
+// would hold the command open until its caller's deadline. Both have to fail
+// fast instead.
+//
+// GIT_DIFF_OPTS is cleared because it overrides even an explicit number of
+// context lines, also in the patches `git stash apply` makes for itself, and
+// `git apply` refuses a patch without context.
+var RunnerGitEnv = [...][2]string{
 	{"GIT_TERMINAL_PROMPT", "0"},
 	{"GIT_NO_LAZY_FETCH", "1"},
+	{"GIT_DIFF_OPTS", ""},
 }
 
 // SystemGit runs the host's `git` executable.
@@ -115,10 +123,7 @@ func (g SystemGit) Run(repository string, command *GitCommand) (GitOutput, error
 	} else {
 		output, err = core.RunWithInput(process, command.Stdin)
 	}
-	if err != nil {
-		return GitOutput{}, fmt.Errorf("run git in %s: %w", repository, err)
-	}
-	return GitOutput{Status: output.Status.ExitCode(), Stdout: output.Stdout, Stderr: output.Stderr}, nil
+	return finishedGit(repository, output, err)
 }
 
 // RunToFile runs Git with its stdout written directly to output. The caller
@@ -132,10 +137,24 @@ func (g SystemGit) RunToFile(repository string, command *GitCommand, output *os.
 	} else {
 		result, err = core.RunWithInputToFile(process, command.Stdin, output)
 	}
+	return finishedGit(repository, result, err)
+}
+
+// finishedGit is a command's result. A repository that Git could not enter is
+// an error, not a status: callers read a nonzero status as an answer about the
+// repository, such as "it has no origin".
+func finishedGit(repository string, output core.ProcessOutput, err error) (GitOutput, error) {
 	if err != nil {
 		return GitOutput{}, fmt.Errorf("run git in %s: %w", repository, err)
 	}
-	return GitOutput{Status: result.Status.ExitCode(), Stdout: result.Stdout, Stderr: result.Stderr}, nil
+	result := GitOutput{Status: output.Status.ExitCode(), Stdout: output.Stdout, Stderr: output.Stderr}
+	// Git's own message decides, because looking at the directory from here
+	// could wait for its file system. 128 is the status of every fatal error.
+	// Git translates the "fatal: " before this message but not the message.
+	if result.Status == 128 && bytes.Contains(result.Stderr, []byte("cannot change to '"+repository+"'")) {
+		return GitOutput{}, gitFailure("run git in "+repository, &result)
+	}
+	return result, nil
 }
 
 // HostGitLongPathsConfig is also used by the self-contained review hook.
@@ -171,12 +190,23 @@ func hostGitEnvironment() []string {
 	return append(environment, "MSYS="+strings.TrimSpace(os.Getenv("MSYS")+" noglob"))
 }
 
+// prepareGitCommand is command run in repository; an empty repository is this
+// process's own directory.
+//
+// Git changes to the repository itself. On Linux a child that changes to
+// exec.Cmd.Dir does so before it starts its program, while the thread that
+// started it waits in a call the Go runtime cannot interrupt. If the
+// directory's file system does not answer, the start cannot be cancelled and
+// the next garbage collection stops the whole process (#2356).
 func prepareGitCommand(repository string, command *GitCommand) *exec.Cmd {
-	process := exec.Command("git", HostGitArguments(command.Arguments)...)
-	process.Dir = repository
+	arguments := command.Arguments
+	if repository != "" {
+		arguments = append([]string{"-C", repository}, arguments...)
+	}
+	process := exec.Command("git", HostGitArguments(arguments)...)
 	// Later entries win in os/exec, as later `Command::env` calls do in Rust.
 	process.Env = hostGitEnvironment()
-	for _, pair := range NonInteractiveGitEnv {
+	for _, pair := range RunnerGitEnv {
 		process.Env = append(process.Env, pair[0]+"="+pair[1])
 	}
 	for _, pair := range command.Env {
@@ -266,6 +296,8 @@ type GitSnapshotProgressUntrackedFile struct {
 
 func (GitSnapshotProgressUntrackedFile) isGitSnapshotProgress() {}
 
+// UntrackedFiles is whether a capture carries the untracked files. A file that
+// HEAD holds and only the index lost is carried either way (removedFiles).
 type UntrackedFiles int
 
 const (
@@ -430,7 +462,7 @@ func collectGitSnapshotInto[B repositoryPayloadBody](
 	snapshot, captured := func() (RepositorySnapshotOf[B], error) {
 		var history gitHistorySelection
 		if cloneState != nil {
-			history = cloneState.history.clone()
+			history = cloneState.history
 		} else {
 			selected, err := selectGitHistory(runner, repository, spec.History, identity.headCommit)
 			if err != nil {
@@ -1424,8 +1456,8 @@ func EmptyTreeID(runner GitCommandRunner, repository string) (string, error) {
 // DiffBetweenTrees is the unified diff between two captured trees. A nil
 // `base` diffs against the empty tree, which renders the whole capture as
 // additions -- what a review wants the first time it runs in a repository.
-// Submodule changes are shown whatever `diff.ignoreSubmodules` says, so a
-// review cannot miss one.
+// It ignores the user's display settings, some of which hide a change from a
+// review (patchFormat).
 func DiffBetweenTrees(runner GitCommandRunner, repository string, base *string, current string) (string, error) {
 	var from string
 	if base != nil {
@@ -1438,7 +1470,7 @@ func DiffBetweenTrees(runner GitCommandRunner, repository string, base *string, 
 		from = empty
 	}
 	patch, err := gitBytes(runner, repository,
-		[]string{"diff", "--binary", "--no-ext-diff", "--ignore-submodules=none", from, current}, nil,
+		slices.Concat([]string{"diff-tree"}, patchFormat, []string{"-M", from, current}), nil,
 		"diff the captured review trees")
 	if err != nil {
 		return "", err
@@ -1446,29 +1478,77 @@ func DiffBetweenTrees(runner GitCommandRunner, repository string, base *string, 
 	return gitFromUTF8Lossy(patch), nil
 }
 
-// NumstatBetweenTrees is `git diff --numstat -z` between two trees, with
+// NumstatBetweenTrees is `git diff-tree --numstat -z` between two trees, with
 // rename detection: one record per changed file, as Git emits it. A rename's
 // record carries an empty path followed by the old and new paths; a binary
 // file's counts are `-`. DiffBetweenTrees supplies the same comparison as a
 // patch.
 func NumstatBetweenTrees(runner GitCommandRunner, repository string, base string, current string) ([]byte, error) {
 	return gitBytes(runner, repository,
-		[]string{"diff", "--numstat", "-z", "-M", "--no-ext-diff", "--ignore-submodules=none", base, current},
+		[]string{"diff-tree", "--numstat", "-z", "-M", "--no-ext-diff", "--ignore-submodules=none", base, current},
 		nil, "count the captured review trees' changed lines per file")
 }
 
 type gitHistorySelection struct {
 	// baseCommit is informational only; an empty string for session deltas.
 	baseCommit string
-	// bundleArguments are the arguments for the bundle command, or nil when
-	// nothing has to be sent.
-	bundleArguments []string
+	// bundle is what the committed bundle holds. Without tips, nothing has
+	// to be sent.
+	bundle gitRevisions
 }
 
-// clone copies the selection so the copy's arguments can be changed alone
-// (Rust: #[derive(Clone)]).
-func (s gitHistorySelection) clone() gitHistorySelection {
-	return gitHistorySelection{baseCommit: s.baseCommit, bundleArguments: slices.Clone(s.bundleArguments)}
+// gitRevisions are the commits and objects reachable from tips and from no
+// exclusion. A checkout can have thousands of refs, so Git reads the names
+// from standard input: as arguments they outgrow the 32,767 characters
+// Windows allows a command line (#2296).
+type gitRevisions struct {
+	// tips are `HEAD` and full ref names. A bundle lists them by these names.
+	tips []string
+	// branchesAndTags adds every local branch and tag to the tips.
+	branchesAndTags bool
+	// exclusions are commits.
+	exclusions []string
+	// beyondOrigin also excludes what origin's remote-tracking refs reach.
+	beyondOrigin bool
+}
+
+// command is the Git command `verb` over the revisions.
+func (r gitRevisions) command(verb ...string) GitCommand {
+	arguments := append(slices.Clone(verb), "--stdin")
+	if r.branchesAndTags {
+		arguments = append(arguments, "--branches", "--tags")
+	}
+	if r.beyondOrigin {
+		arguments = append(arguments, "--not", "--remotes=origin")
+	}
+	return GitCommand{Arguments: arguments, Stdin: revisionInput(r.tips, r.exclusions)}
+}
+
+func (r gitRevisions) bundleCommand() GitCommand {
+	return r.command("bundle", "create", "-")
+}
+
+// count is how many commits the revisions hold. Git counts 0 for an empty
+// list of tips, which would read as "no commits to save", so that is an
+// error here.
+func (r gitRevisions) count(runner GitCommandRunner, repository string, action string) (uint64, error) {
+	if len(r.tips) == 0 {
+		return 0, fmt.Errorf("%s: no revisions to count", action)
+	}
+	command := r.command("rev-list", "--count")
+	counted, err := gitSuccess(runner, repository, &command, action)
+	if err != nil {
+		return 0, err
+	}
+	text, err := gitDecodeUTF8(counted)
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", action, err)
+	}
+	count, err := gitParseUint(strings.TrimSpace(text), 64)
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", action, err)
+	}
+	return count, nil
 }
 
 func collectReviewRefs(runner GitCommandRunner, repository string) (map[string]string, error) {
@@ -1498,16 +1578,7 @@ func includeReviewHistory(history *gitHistorySelection, refs map[string]string) 
 	if len(refs) == 0 {
 		return
 	}
-	if history.bundleArguments == nil {
-		history.bundleArguments = []string{"bundle", "create", "-"}
-	}
-	// Before --not: these are positive tips even for SessionDelta bundles.
-	names := make([]string, 0, len(refs))
-	for name := range refs {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	history.bundleArguments = slices.Insert(slices.Clip(history.bundleArguments), 3, names...)
+	history.bundle.tips = append(gitSortedKeys(refs), history.bundle.tips...)
 }
 
 type cloneRefState[B repositoryPayloadBody] struct {
@@ -1530,7 +1601,7 @@ func collectCloneRefs[B repositoryPayloadBody](runner GitCommandRunner, reposito
 	}
 	listRefs := []string{
 		"for-each-ref",
-		"--format=%(refname) %(objectname)",
+		"--format=%(refname) %(objectname) %(objecttype)",
 		"refs/heads",
 		"refs/tags",
 		"refs/notes",
@@ -1548,10 +1619,17 @@ func collectCloneRefs[B repositoryPayloadBody](runner GitCommandRunner, reposito
 		return cloneRefState[B]{}, err
 	}
 	var savedRefs map[string]string
+	// A bundle must hold an annotated tag, or a tag of a tree or blob, even
+	// when it holds no commit beyond the base.
+	nonCommitTip := operation != nil && operation.carriesTags()
 	for _, line := range gitLines(lines) {
-		name, oid, found := strings.Cut(line, " ")
+		name, object, found := strings.Cut(line, " ")
 		if !found {
 			return cloneRefState[B]{}, errors.New("malformed saved Git ref")
+		}
+		oid, kind, found := strings.Cut(object, " ")
+		if !found || kind == "" {
+			return cloneRefState[B]{}, fmt.Errorf("saved Git ref %s has no object type", name)
 		}
 		if oid == "" {
 			return cloneRefState[B]{}, fmt.Errorf("saved Git ref %s has no object", name)
@@ -1563,6 +1641,7 @@ func collectCloneRefs[B repositoryPayloadBody](runner GitCommandRunner, reposito
 			savedRefs = map[string]string{}
 		}
 		savedRefs[name] = oid
+		nonCommitTip = nonCommitTip || kind != "commit"
 	}
 	stashPresent, err := runGit(runner, repository, []string{"show-ref", "--verify", "--quiet", "refs/stash"}, nil)
 	if err != nil {
@@ -1610,34 +1689,14 @@ func collectCloneRefs[B repositoryPayloadBody](runner GitCommandRunner, reposito
 		tips := []string{"HEAD"}
 		tips = append(tips, refNames...)
 		tips = append(tips, temporaryRefs...)
-		countArguments := append([]string{"rev-list", "--count"}, tips...)
-		countArguments = append(countArguments, "^"+base)
-		counted, err := gitBytesOwned(runner, repository, countArguments, "count clone-owned commits")
+		revisions := gitRevisions{tips: tips, exclusions: []string{base}}
+		count, err := revisions.count(runner, repository, "count clone-owned commits")
 		if err != nil {
 			return gitHistorySelection{}, err
 		}
-		countText, err := gitDecodeUTF8(counted)
-		if err != nil {
-			return gitHistorySelection{}, err
-		}
-		count, err := gitParseUint(strings.TrimSpace(countText), 64)
-		if err != nil {
-			return gitHistorySelection{}, fmt.Errorf("count clone-owned commits: %w", err)
-		}
-		kinds := make([]string, 0, len(refNames))
-		for _, name := range refNames {
-			kind, err := gitText(runner, repository, []string{"cat-file", "-t", savedRefs[name]})
-			if err != nil {
-				return gitHistorySelection{}, err
-			}
-			kinds = append(kinds, kind)
-		}
-		nonCommitTip := slices.ContainsFunc(kinds, func(kind string) bool { return kind != "commit" }) ||
-			(operation != nil && operation.carriesTags())
 		selection := gitHistorySelection{baseCommit: base}
 		if count > 0 || nonCommitTip {
-			selection.bundleArguments = append([]string{"bundle", "create", "-"}, tips...)
-			selection.bundleArguments = append(selection.bundleArguments, "^"+base)
+			selection.bundle = revisions
 		}
 		return selection, nil
 	}()
@@ -1684,19 +1743,15 @@ func selectGitHistory(runner GitCommandRunner, repository string, mode GitHistor
 		if !hasOrigin {
 			return gitHistorySelection{}, errors.New("repository has no origin refs to delta against")
 		}
-		counted, err := gitText(runner, repository, []string{"rev-list", "--count", "HEAD", "--not", "--remotes=origin"})
+		revisions := gitRevisions{tips: []string{"HEAD"}, beyondOrigin: true}
+		count, err := revisions.count(runner, repository, "count committed delta")
 		if err != nil {
 			return gitHistorySelection{}, err
 		}
-		count, err := gitParseUint(counted, 64)
-		if err != nil {
-			return gitHistorySelection{}, fmt.Errorf("parse committed delta count: %w", err)
+		if count == 0 {
+			return gitHistorySelection{}, nil
 		}
-		var arguments []string
-		if count > 0 {
-			arguments = []string{"bundle", "create", "-", "HEAD", "--not", "--remotes=origin"}
-		}
-		return gitHistorySelection{bundleArguments: arguments}, nil
+		return gitHistorySelection{bundle: revisions}, nil
 	case GitHistoryModeDeltaFrom:
 		baseCommit, err := mergeBase(runner, repository, string(mode))
 		if err != nil {
@@ -1705,19 +1760,16 @@ func selectGitHistory(runner GitCommandRunner, repository string, mode GitHistor
 		if baseCommit == nil {
 			return gitHistorySelection{}, fmt.Errorf("delta base %s is unresolvable", string(mode))
 		}
-		counted, err := gitText(runner, repository, []string{"rev-list", "--count", *baseCommit + "..HEAD"})
+		revisions := gitRevisions{tips: []string{"HEAD"}, exclusions: []string{*baseCommit}}
+		count, err := revisions.count(runner, repository, "count committed delta")
 		if err != nil {
 			return gitHistorySelection{}, err
 		}
-		count, err := gitParseUint(counted, 64)
-		if err != nil {
-			return gitHistorySelection{}, fmt.Errorf("parse committed delta count: %w", err)
-		}
-		var arguments []string
+		selection := gitHistorySelection{baseCommit: *baseCommit}
 		if count > 0 {
-			arguments = []string{"bundle", "create", "-", "HEAD", "^" + *baseCommit}
+			selection.bundle = revisions
 		}
-		return gitHistorySelection{baseCommit: *baseCommit, bundleArguments: arguments}, nil
+		return selection, nil
 	case GitHistoryModeNoBundle:
 		return gitHistorySelection{baseCommit: headCommit}, nil
 	default:
@@ -1730,19 +1782,49 @@ func selectGitHistory(runner GitCommandRunner, repository string, mode GitHistor
 // `git apply` accepts. The operation capture carries those paths, so both
 // patches leave them out and keep everything else, such as the files a merge
 // staged cleanly.
+//
+// Git reads the paths from standard input: as arguments, the names of a few
+// hundred outgrow the 32,767 characters Windows allows a command line
+// (#2308). It reads one path from each line and drops a carriage return at
+// the line's end, so a name it would change that way stays an argument.
+// Windows allows no such name.
 func patchCommand(arguments []string, unmergedPaths []string) GitCommand {
 	command := GitCommand{Arguments: slices.Clone(arguments)}
-	if len(unmergedPaths) > 0 {
-		command.Arguments = append(command.Arguments, "--")
+	if len(unmergedPaths) == 0 {
+		return command
 	}
+	var lines []byte
+	named := []string{"--"}
 	for _, path := range unmergedPaths {
-		command.Arguments = append(command.Arguments, ":(exclude,literal)"+path)
+		exclusion := ":(exclude,literal)" + path
+		if strings.Contains(path, "\n") || strings.HasSuffix(path, "\r") {
+			named = append(named, exclusion)
+		} else {
+			lines = append(lines, exclusion+"\n"...)
+		}
 	}
+	if len(lines) > 0 {
+		command.Arguments = append(command.Arguments, "--stdin")
+		command.Stdin = append([]byte("--\n"), lines...)
+	}
+	command.Arguments = append(command.Arguments, named...)
 	return command
 }
 
+// patchFormat is how both patches of a checkpoint and the patch of a review
+// are written, for diff-index and diff-tree. `git diff` would follow the
+// user's display settings: diff.noprefix or color.ui=always make a patch `git
+// apply` refuses, and a textconv driver or diff.submodule=log one that
+// restores something else (#2315) or hides a change from reviewers (#2342).
+// The commands used here ignore those settings; the flags cover
+// submodule.<name>.ignore, which they do follow.
+var patchFormat = []string{"-p", "--binary", "--no-ext-diff", "--ignore-submodules=none"}
+
+// collectStagedPatch is the patch from HEAD to the index. As in `git diff`,
+// a file added with `git add -N` is not in the index yet.
 func collectStagedPatch[B repositoryPayloadBody](runner GitCommandRunner, repository string, unmergedPaths []string, payloads capturePayloads[B]) (B, error) {
-	command := patchCommand([]string{"diff", "--binary", "--cached", "--no-ext-diff"}, unmergedPaths)
+	command := patchCommand(slices.Concat([]string{"diff-index", "--cached"}, patchFormat,
+		[]string{"-M", "--ita-invisible-in-index", "HEAD"}), unmergedPaths)
 	return payloads.git(runner, repository, command, "collect staged Git patch")
 }
 
@@ -1759,16 +1841,19 @@ func collectUnstagedPatch[B repositoryPayloadBody](runner GitCommandRunner, repo
 	if err != nil {
 		return empty, err
 	}
-	command := GitCommand{Arguments: []string{"diff-tree", "-p", "--binary", "--no-renames", index, work}, Env: objects.env}
+	command := GitCommand{Arguments: slices.Concat([]string{"diff-tree"}, patchFormat, []string{"--no-renames", index, work}), Env: objects.env}
 	return payloads.git(runner, repository, command, "collect unstaged Git patch")
 }
 
 // unstagedTrees writes the index and the working tree of repository as
 // trees, leaving the unmerged paths out of both. The working tree is the
-// index with every path Git reports changed, staged or not, recorded as
-// `git stash create` records it, and then each changed file's blob replaced
-// by its bytes on disk (rawWorktreeTree). The new objects go where env
-// says.
+// index with every path of it that Git reports changed, staged or not,
+// recorded as `git stash create` records it, and then each changed file's
+// blob replaced by its bytes on disk (rawWorktreeTree). The new objects go
+// where env says.
+//
+// The index decides what is tracked. A file `git rm --cached` left on disk is
+// not, so it is not in either tree, and collectUntrackedTar carries it.
 func unstagedTrees(runner GitCommandRunner, repository string, unmergedPaths []string, env [][2]string) (index string, work string, err error) {
 	temporary, err := privateIndex(runner, repository)
 	if err != nil {
@@ -1800,8 +1885,8 @@ func unstagedTrees(runner GitCommandRunner, repository string, unmergedPaths []s
 	}
 	var changed []byte
 	for _, arguments := range [][]string{
-		{"diff", "--name-only", "-z", "--no-renames"},
-		{"diff", "--cached", "--name-only", "-z", "--no-renames"},
+		{"diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=none"},
+		{"diff", "--cached", "--diff-filter=d", "--name-only", "-z", "--no-renames", "--ignore-submodules=none"},
 	} {
 		command := patchCommand(arguments, unmergedPaths)
 		listed, err := gitSuccess(runner, repository, &command, "list the changed tracked files")
@@ -1813,7 +1898,10 @@ func unstagedTrees(runner GitCommandRunner, repository string, unmergedPaths []s
 	if len(changed) == 0 {
 		return index, index, nil
 	}
-	if _, err := private([]string{"update-index", "-z", "--add", "--remove", "--stdin"}, changed,
+	// core.safecrlf=true refuses to store a file whose line endings do not
+	// survive the conversion. rawWorktreeTree keeps the bytes on disk.
+	// Without --add, Git refuses a path the index does not hold.
+	if _, err := private([]string{"-c", "core.safecrlf=false", "update-index", "-z", "--remove", "--stdin"}, changed,
 		"record the changed tracked files"); err != nil {
 		return "", "", err
 	}
@@ -1827,6 +1915,9 @@ func unstagedTrees(runner GitCommandRunner, repository string, unmergedPaths []s
 	return index, work, err
 }
 
+// collectUntrackedTar carries the files on disk that the index does not hold:
+// the untracked files Git does not ignore, unless untrackedFiles excludes
+// them, and the files removedFiles lists.
 func collectUntrackedTar[B repositoryPayloadBody](
 	runner GitCommandRunner,
 	repository string,
@@ -1836,17 +1927,105 @@ func collectUntrackedTar[B repositoryPayloadBody](
 	payloads capturePayloads[B],
 ) (B, error) {
 	var empty B
-	if untrackedFiles == UntrackedFilesExclude {
-		return empty, nil
+	var untracked []byte
+	if untrackedFiles != UntrackedFilesExclude {
+		listed, err := gitBytes(runner, repository,
+			[]string{"ls-files", "--others", "--exclude-standard", "-z"}, nil, "list nonignored untracked files")
+		if err != nil {
+			return empty, err
+		}
+		untracked = listed
 	}
-	untracked, err := gitBytes(runner, repository,
-		[]string{"ls-files", "--others", "--exclude-standard", "-z"}, nil, "list nonignored untracked files")
+	removed, err := removedFiles(runner, repository, untracked)
 	if err != nil {
 		return empty, err
 	}
+	if untrackedFiles == UntrackedFilesExclude && len(removed) == 0 {
+		return empty, nil
+	}
+	untracked = append(untracked, removed...)
 	return payloads.write(func(output io.Writer) error {
 		return writeUntrackedTar(repository, untracked, linkedWorktrees, progress, output)
 	})
+}
+
+// windowsCommandLineLimit is the length of the longest command line
+// CreateProcess accepts, including its closing NUL.
+const windowsCommandLineLimit = 32767
+
+// removedFiles lists the files on disk that HEAD holds and the index does
+// not, NUL-terminated and without those already in listed. `git rm --cached`
+// leaves such a file. Until that removal is committed the file is part of the
+// change in progress and HEAD holds only its old contents, so it is kept even
+// when it is ignored or untracked files are excluded.
+func removedFiles(runner GitCommandRunner, repository string, listed []byte) ([]byte, error) {
+	output, err := gitBytes(runner, repository,
+		[]string{"diff", "--cached", "--diff-filter=D", "--name-only", "-z", "--no-renames", "--ignore-submodules=none"}, nil,
+		"list the files removed from the index")
+	if err != nil {
+		return nil, err
+	}
+	candidates := map[string]bool{}
+	for _, raw := range snapshotNonEmptyFields(output, 0) {
+		candidates[string(raw)] = true
+	}
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	for _, raw := range snapshotNonEmptyFields(listed, 0) {
+		delete(candidates, string(raw))
+	}
+	// Most removed files are gone from disk, and the files of a directory that
+	// took a path were never tracked. Git decides about the rest: a path can
+	// also lead through a link or into another repository.
+	maps.DeleteFunc(candidates, func(raw string, _ bool) bool {
+		relative, err := core.FromGitBytes([]byte(raw))
+		if err != nil {
+			// The name is not one a file on this system can have.
+			return true
+		}
+		metadata, err := os.Lstat(gitJoin(repository, relative))
+		return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || err == nil && metadata.IsDir()
+	})
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	// Git takes the paths only as arguments. When they may not fit on a
+	// command line it lists every untracked file instead; the result is the
+	// same. Quoting can double an argument, so they may take half the limit.
+	arguments := []string{"--literal-pathspecs", "ls-files", "--others", "-z", "--"}
+	paths := slices.Sorted(maps.Keys(candidates))
+	if len(strings.Join(slices.Concat(arguments, paths), "   ")) < windowsCommandLineLimit/2 {
+		arguments = append(arguments, paths...)
+	}
+	output, err = gitBytes(runner, repository, arguments, nil, "find the removed files left on disk")
+	if err != nil {
+		return nil, err
+	}
+	var removed []byte
+	for _, raw := range snapshotNonEmptyFields(output, 0) {
+		if !candidates[string(raw)] {
+			continue
+		}
+		relative, err := core.FromGitBytes(raw)
+		if err != nil {
+			return nil, err
+		}
+		// The restore refuses a link out of the checkout. The capture stops at
+		// an untracked one, which the user can ignore. This one is already
+		// ignored or excluded, so the capture leaves it out, as it does an
+		// ignored link once the removal is committed (#2372).
+		if target, err := os.Readlink(gitJoin(repository, relative)); err == nil {
+			if err := ValidateSymlinkTarget(relative, target); err != nil {
+				slog.Warn("checkpoint leaves out a symbolic link removed from the index",
+					"repository", repository, "path", relative, "link_target", target, "error", err)
+				continue
+			}
+		}
+		removed = append(removed, raw...)
+		removed = append(removed, 0)
+	}
+	return removed, nil
 }
 
 func collectGitContents[B repositoryPayloadBody](
@@ -1869,9 +2048,9 @@ func collectGitContents[B repositoryPayloadBody](
 	var bundleErr, stagedErr, unstagedErr, untrackedErr error
 	var group sync.WaitGroup
 	group.Go(func() {
-		if history.bundleArguments != nil {
+		if len(history.bundle.tips) > 0 {
 			committedBundle, bundleErr = payloads.git(runner, repository,
-				GitCommand{Arguments: slices.Clone(history.bundleArguments)}, "create committed delta bundle")
+				history.bundle.bundleCommand(), "create committed delta bundle")
 		}
 	})
 	group.Go(func() { stagedPatch, stagedErr = collectStagedPatch(runner, repository, unmergedPaths, payloads) })
@@ -2386,43 +2565,31 @@ func includeWorktreeHistory[B repositoryPayloadBody](
 	if len(worktrees) == 0 {
 		return nil
 	}
-	var exclusions []string
+	revisions := gitRevisions{tips: tips}
 	switch mode.(type) {
 	case GitHistoryModeSessionDelta:
-		exclusions = []string{"--not", "--remotes=origin"}
+		revisions.beyondOrigin = true
 	case GitHistoryModeCloneFrom, GitHistoryModeDeltaFrom:
-		exclusions = []string{"^" + history.baseCommit}
+		revisions.exclusions = []string{history.baseCommit}
 	case GitHistoryModeNoBundle:
 		// Origin serves all committed history.
 		return nil
 	default:
 		return fmt.Errorf("unknown Git history mode %T", mode)
 	}
-	if history.bundleArguments != nil {
-		// Before any exclusion: these are positive tips.
-		history.bundleArguments = slices.Insert(slices.Clip(history.bundleArguments), 3, tips...)
+	if len(history.bundle.tips) > 0 {
+		history.bundle.tips = slices.Concat(tips, history.bundle.tips)
 		return nil
 	}
-	countArguments := append([]string{"rev-list", "--count"}, tips...)
-	countArguments = append(countArguments, exclusions...)
-	counted, err := gitBytesOwned(runner, repository, countArguments, "count linked worktree commits")
+	count, err := revisions.count(runner, repository, "count linked worktree commits")
 	if err != nil {
 		return err
-	}
-	countText, err := gitDecodeUTF8(counted)
-	if err != nil {
-		return err
-	}
-	count, err := gitParseUint(strings.TrimSpace(countText), 64)
-	if err != nil {
-		return fmt.Errorf("count linked worktree commits: %w", err)
 	}
 	carriesTags := slices.ContainsFunc(worktrees, func(worktree preparedWorktree[B]) bool {
 		return worktree.operation != nil && worktree.operation.carriesTags()
 	})
 	if count > 0 || carriesTags {
-		arguments := append([]string{"bundle", "create", "-"}, tips...)
-		history.bundleArguments = append(arguments, exclusions...)
+		history.bundle = revisions
 	}
 	return nil
 }
@@ -2823,7 +2990,7 @@ func restoreGitSnapshotForSessionWithOptions(
 		return nil, err
 	}
 	if operation != nil {
-		notice, err := operationRestore(repository, operation, payloads)
+		notice, err := operationRestore(runner, repository, operation, payloads)
 		if err != nil {
 			return nil, err
 		}
@@ -3132,7 +3299,7 @@ func restoreLinkedWorktreeState(
 	switch operation, payloads := metadata.GitOperation, worktree.OperationPayloads; {
 	case operation == nil && payloads == nil:
 	case operation != nil && payloads != nil:
-		notice, err := operationRestore(directory, operation, payloads)
+		notice, err := operationRestore(runner, directory, operation, payloads)
 		if err != nil {
 			return nil, err
 		}
@@ -3760,14 +3927,10 @@ func appendWorktreeEntry(builder *tar.Writer, repository string, relative string
 				return err
 			}
 		}
-		linkName, err := gitTarLinkName(target)
-		if err != nil {
-			return err
-		}
 		return builder.WriteHeader(&tar.Header{
 			Typeflag: tar.TypeSymlink,
 			Name:     gitTarName(relative),
-			Linkname: linkName,
+			Linkname: filepath.ToSlash(target),
 			Mode:     0o777,
 			ModTime:  time.Unix(0, 0),
 			Format:   tar.FormatGNU,
@@ -3817,42 +3980,6 @@ func gitTarName(relative string) string {
 		texts[index] = filepath.ToSlash(component.text)
 	}
 	return strings.Join(texts, "/")
-}
-
-// gitTarLinkNameBytes is the size of a tar header's link name field.
-// Rust's `Header::set_link_name` fills only this field, with no GNU long
-// link entry, so a longer target cannot be archived.
-const gitTarLinkNameBytes = 100
-
-// gitTarLinkName is a symbolic link's target as the tar crate's
-// `Header::set_link_name` writes it: its components joined by `/`, a root
-// kept as `/`, and a trailing `/` kept, failing as Rust does when the
-// result does not fit the header's link name field.
-func gitTarLinkName(target string) (string, error) {
-	var name strings.Builder
-	emitted, needsSlash := false, false
-	for _, component := range archivePathComponents(target) {
-		text := filepath.ToSlash(component.text)
-		if needsSlash {
-			name.WriteByte('/')
-		}
-		name.WriteString(text)
-		needsSlash = text != "/"
-		emitted = true
-	}
-	if !emitted {
-		return "", errors.New("paths in archives must have at least one component when setting link name for ")
-	}
-	if target != "" && os.IsPathSeparator(target[len(target)-1]) {
-		name.WriteByte('/')
-	}
-	if strings.IndexByte(name.String(), 0) >= 0 {
-		return "", errors.New("provided value contains a nul byte when setting link name for ")
-	}
-	if name.Len() > gitTarLinkNameBytes {
-		return "", errors.New("provided value is too long when setting link name for ")
-	}
-	return name.String(), nil
 }
 
 // gitTarFileInfo leaves a tar header's user and group names empty, as the
@@ -3970,8 +4097,23 @@ func restoreWorktreeTar(repository string, data []byte, kind worktreeTar) error 
 		}
 		switch kind {
 		case worktreeTarUntracked:
-			if _, err := os.Stat(destination); err == nil {
-				return fmt.Errorf("refusing to overwrite restored untracked path '%s'", destination)
+			if metadata, err := os.Lstat(destination); err == nil {
+				// Before #2348 a checkpoint also carried a file that
+				// `git rm --cached` left on disk in its unstaged patch.
+				same, err := holdsTarEntry(destination, metadata, header, archive)
+				if err != nil {
+					return err
+				}
+				if !same {
+					return fmt.Errorf("refusing to overwrite restored untracked path '%s'", destination)
+				}
+				// The tar holds the mode the file had on disk.
+				if header.Typeflag != tar.TypeSymlink && runtime.GOOS != "windows" {
+					if err := os.Chmod(destination, fs.FileMode(header.Mode&0o777)); err != nil {
+						return err
+					}
+				}
+				continue
 			}
 		case worktreeTarConflicted:
 			// The checkout wrote the path's committed version, which the
@@ -4012,9 +4154,55 @@ func restoreWorktreeTar(repository string, data []byte, kind worktreeTar) error 
 	}
 }
 
-// removeWorktreeFile removes the file or symbolic link at `path`, if there
-// is one. A directory there is an error: the restored tree disagrees with
-// the archived one.
+// holdsTarEntry reports whether the file or symbolic link at path, described
+// by metadata, is what header and contents would restore: a link to the same
+// target, or a regular file of the same bytes. Its mode may differ, because
+// only the tar holds the mode the file had on disk: with core.filemode=false
+// Git recorded an executable file as an ordinary one.
+func holdsTarEntry(path string, metadata fs.FileInfo, header *tar.Header, contents io.Reader) (bool, error) {
+	if header.Typeflag == tar.TypeSymlink {
+		if !core.ModeIsLink(metadata.Mode()) {
+			return false, nil
+		}
+		target, err := os.Readlink(path)
+		if err != nil {
+			return false, fmt.Errorf("read symlink %s: %w", path, err)
+		}
+		// A target's spelling matters: `file/` does not resolve when `file` is a
+		// regular file. An older capture wrote `a//b` to the tar as `a/b`, so its
+		// two copies of such a link differ and are refused.
+		return filepath.ToSlash(target) == header.Linkname, nil
+	}
+	if !metadata.Mode().IsRegular() || metadata.Size() != header.Size {
+		return false, nil
+	}
+	file, err := openUntrackedFile(path)
+	if err != nil {
+		return false, err
+	}
+	defer file.Close() //nolint:errcheck // read-only handle
+	// The file can be large, so neither copy is read into memory whole.
+	existing, archived := make([]byte, 64*1024), make([]byte, 64*1024)
+	for unread := header.Size; unread > 0; {
+		count := min(unread, int64(len(existing)))
+		if _, err := io.ReadFull(file, existing[:count]); err != nil {
+			return false, fmt.Errorf("read %s: %w", path, err)
+		}
+		if _, err := io.ReadFull(contents, archived[:count]); err != nil {
+			return false, fmt.Errorf("read the archived %s: %w", path, err)
+		}
+		if !bytes.Equal(existing[:count], archived[:count]) {
+			return false, nil
+		}
+		unread -= count
+	}
+	return true, nil
+}
+
+// removeWorktreeFile removes the file, symbolic link or empty directory at
+// `path`, if there is one. The checkout makes an empty directory for each
+// submodule. A directory that holds anything is an error: the restored tree
+// disagrees with the archived one.
 func removeWorktreeFile(path string) error {
 	metadata, err := os.Lstat(path)
 	switch {
@@ -4022,10 +4210,11 @@ func removeWorktreeFile(path string) error {
 		return nil
 	case err != nil:
 		return fmt.Errorf("inspect %s: %w", path, err)
-	case metadata.IsDir():
-		return fmt.Errorf("refusing to replace directory '%s' with a conflicted file", path)
 	}
 	if err := os.Remove(path); err != nil {
+		if metadata.IsDir() {
+			return fmt.Errorf("refusing to replace directory '%s' with a conflicted file: %w", path, err)
+		}
 		return fmt.Errorf("remove %s: %w", path, err)
 	}
 	return nil
@@ -4317,7 +4506,7 @@ func SessionBundleBytes(runner GitCommandRunner, repository string, base *string
 	if exportErr != nil {
 		return nil, exportErr
 	}
-	var exclusion []string
+	var revisions gitRevisions
 	var noneMessage string
 	switch {
 	case recorded != nil:
@@ -4325,7 +4514,7 @@ func SessionBundleBytes(runner GitCommandRunner, repository string, base *string
 		if exportErr != nil {
 			return nil, exportErr
 		}
-		exclusion = []string{"^" + resolved}
+		revisions.exclusions = []string{resolved}
 		noneMessage = "no commits beyond the session base; use `mj export --kind patch` for uncommitted edits"
 	case fallbackOrigin:
 		hasOrigin, err := HasOriginRefs(runner, topLevel)
@@ -4336,7 +4525,7 @@ func SessionBundleBytes(runner GitCommandRunner, repository string, base *string
 			return nil, SessionExportErrorRefused(
 				"no session base is recorded and the checkout has no origin refs to bundle against; use `mj export --kind patch` for uncommitted edits")
 		}
-		exclusion = []string{"--not", "--remotes=origin"}
+		revisions.beyondOrigin = true
 		noneMessage = "no commits beyond origin; use `mj export --kind patch` for uncommitted edits"
 	default:
 		return nil, SessionExportErrorRefused("no session base recorded")
@@ -4370,30 +4559,22 @@ func SessionBundleBytes(runner GitCommandRunner, repository string, base *string
 			return failed(gitFailure("read the checked-out branch", &branch))
 		}
 	}
-	selection := func(verb ...string) []string {
-		if ownRefs == nil {
-			return slices.Concat(verb, []string{"HEAD", "--branches", "--tags"}, exclusion)
-		}
+	revisions.tips = []string{"HEAD"}
+	if ownRefs == nil {
+		revisions.branchesAndTags = true
+	} else {
 		// A BTreeSet in Rust: each ref once, in byte order.
-		refs := slices.Compact(slices.Sorted(slices.Values(ownRefs)))
-		return slices.Concat(verb, []string{"HEAD"}, refs, exclusion)
+		revisions.tips = append(revisions.tips, slices.Compact(slices.Sorted(slices.Values(ownRefs)))...)
 	}
-	counted, err := gitBytesOwned(runner, topLevel, selection("rev-list", "--count"), "count commits beyond the session base")
+	count, err := revisions.count(runner, topLevel, "count commits beyond the session base")
 	if err != nil {
 		return failed(err)
-	}
-	countText, err := gitDecodeUTF8(counted)
-	if err != nil {
-		return failed(fmt.Errorf("decode the commit count: %w", err))
-	}
-	count, err := gitParseUint(strings.TrimSpace(countText), 64)
-	if err != nil {
-		return failed(fmt.Errorf("parse the commit count: %w", err))
 	}
 	if count == 0 {
 		return nil, SessionExportErrorRefused(noneMessage)
 	}
-	bundle, err := gitBytesOwned(runner, topLevel, selection("bundle", "create", "-"), "create the session bundle")
+	command := revisions.bundleCommand()
+	bundle, err := gitSuccess(runner, topLevel, &command, "create the session bundle")
 	if err != nil {
 		return failed(err)
 	}
@@ -4490,17 +4671,18 @@ func sessionPatch(runner GitCommandRunner, repository string, base string, paths
 	return core.LossyUTF8(patch), nil
 }
 
+// sessionPatchBytes is the patch from base to the working tree. diff-index
+// ignores the settings that make `git diff` write a patch `git apply` refuses
+// (patchFormat), and never writes the user's index. Edits inside a submodule
+// are left out: a patch cannot carry them, and Git would only add "-dirty" to
+// the submodule's commit.
 func sessionPatchBytes(runner GitCommandRunner, repository string, base string, paths []string) ([]byte, error) {
-	arguments := slices.Clone(sessionDiffConfig[:])
+	var arguments []string
 	if paths != nil {
 		arguments = append(arguments, "--literal-pathspecs")
 	}
-	arguments = append(arguments, "diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=dirty", base, "--")
-	if paths != nil {
-		arguments = append(arguments, paths...)
-	} else {
-		arguments = append(arguments, ":/")
-	}
+	arguments = append(arguments, "diff-index", "-p", "--binary", "--no-ext-diff", "--ignore-submodules=dirty", "-M", base, "--")
+	arguments = append(arguments, paths...)
 	return gitBytesOwned(runner, repository, arguments, "diff tracked session paths")
 }
 

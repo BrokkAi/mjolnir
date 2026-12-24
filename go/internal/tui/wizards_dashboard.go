@@ -168,7 +168,7 @@ func (d *DashboardState) handleWizardEvent(event tea.Msg, wizard WizardDraft) Da
 		fresh.IsRepeat = false
 		formEvent = fresh
 	}
-	result := wizard.Form().Handle(formEvent)
+	result := wizard.Form().HandleAt(formEvent, d.now())
 	d.lastEventConsumed = result.Consumed
 	action, rest, consumed := routePathCompletion(d, wizard, result.Action)
 	if consumed {
@@ -259,19 +259,24 @@ func (d *DashboardState) applyWizardInteraction(wizard WizardDraft, interaction 
 
 func (d *DashboardState) applyWizardFieldEdit(wizard WizardDraft, id WizardControl, edit chat.FieldEdit) {
 	if id == WizardControlResourceCpu || id == WizardControlResourceMemory {
-		before := wizard.ResourceEditor().draftValues()
-		wizard.FormMut().TrackDraftPart("resources", before)
 		editor := wizard.ResourceEditorMut()
+		*editor = d.shownResourceEditor(wizard)
+		before, chosen := editor.draftValues(), chosenSizeText(wizard)
 		input := &editor.memory
 		if id == WizardControlResourceCpu {
 			input = &editor.cpu
 		}
 		if chat.TextFieldApply(input, edit) == chat.EditOutcomeChanged {
+			// Moving the cursor also counts as a change. Only new text chooses
+			// a size and is a draft to lose; a default shown is neither.
+			if !slices.Equal(before, editor.draftValues()) {
+				editor.edited = true
+				wizard.FormMut().TrackDraftPart("resources", chosen)
+				wizard.FormMut().TrackDraftPart("resources", chosenSizeText(wizard))
+			}
 			d.validateWizardResources(wizard)
 			d.recordEventHandled()
 		}
-		after := wizard.ResourceEditor().draftValues()
-		wizard.FormMut().TrackDraftPart("resources", after)
 		return
 	}
 	if wizard.ApplyExtraFieldEdit(d, id, edit) {
@@ -464,8 +469,10 @@ func (d *DashboardState) activateWizardReview(id WizardControl, wizard WizardDra
 	canAttach := core.OffersAttachedDirectories(targets[wizard.TargetID(d)])
 	switch id {
 	case WizardControlReviewAttachments:
-		wizard.NoteDraftChange(d, DraftChangeAttachmentOpened)
-		editSelectedMount(wizard)
+		if canAttach {
+			wizard.NoteDraftChange(d, DraftChangeAttachmentOpened)
+			editSelectedMount(wizard)
+		}
 	case WizardControlCancel:
 		d.CancelModal()
 		return DashboardActionNone{}
@@ -534,12 +541,7 @@ func (d *DashboardState) activateWizardMount(id WizardControl, wizard WizardDraf
 		d.CancelModal()
 		return DashboardActionNone{}
 	case WizardControlBack:
-		mounts := wizard.MountsMut()
-		mounts.source.Clear()
-		mounts.destination.Clear()
-		mounts.error = nil
-		mounts.source.DismissCompletion()
-		wizard.FormMut().ForgetDraftPart("attachment editor")
+		closeMountEditor(wizard)
 		wizard.SetStep(WizardStepReview)
 		wizard.FormMut().Focus(WizardControlAdd)
 		return wizard.ReenterReview(d)

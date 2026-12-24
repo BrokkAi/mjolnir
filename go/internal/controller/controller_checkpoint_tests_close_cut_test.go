@@ -306,8 +306,10 @@ func TestAQueuedContainerUpgradeYieldsHandoffAndCancelsWithoutInterruptingWork(t
 		intent, err := store.BeginContainerUpgrade(core.LatchRelaySession, "upgrade-test", engine.cancel, plan, nil)
 		requireNoError(t, err)
 		admission := store.SessionAdmission(core.LatchRelaySession)
+		backend, _, err := controller.workerPlacement(ctx, core.LatchRelaySession)
+		requireNoError(t, err)
 		err = controller.UpgradeContainerWorker(ctx, &admission, core.LatchRelaySession, &plan, false, engine, &channels.Control,
-			func() (bool, error) { panic("a busy worker cannot commit container replacement") })
+			func() (bool, error) { panic("a busy worker cannot commit container replacement") }, LifecycleWorker{Prepared: &PreparedWorker{Backend: backend, ImageWorker: true}, Request: errors.New("unexpected worker preparation")})
 		if err == nil || !strings.Contains(err.Error(), "cancelled") {
 			t.Fatalf("the upgrade did not report cancellation: %v", err)
 		}

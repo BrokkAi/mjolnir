@@ -1250,7 +1250,9 @@ incompatible API versions, and missing tokens have separate diagnostics.
 `turns`, `next_after_seq`, `latest_seq`, `totals`, and `coverage`. Resume with
 `next_after_seq`. Each turn includes command identity, completion sequence,
 outcome, and optional `usage`. Wait responses also include that turn's usage
-when reported. Records persist after suspension and daemon restart. History starts
+when reported. The list and the totals include the question that Mjolnir asks an
+agent before it parks an idle session; its command ID starts with
+`park-question-`. Records persist after suspension and daemon restart. History starts
 with events projected by this version; older usage is not backfilled.
 
 Usage scope is `turn`, `last_request`, or `unspecified`. The managed Claude
@@ -1535,8 +1537,10 @@ replacement. `DELETE` at the same path cancels a pending request before
 replacement begins. Existing lifecycle status reports progress and cancellation.
 
 `POST /api/v1/sessions/{id}/restart` performs a normal agent restart inside the
-existing container, preserving its filesystem. Container replacement requires the
-separate upgrade operation and its acknowledgment.
+existing container, preserving its filesystem. A suspended session has no running
+agent, so the request returns 400; [resume it](#resume-a-suspended-session)
+instead. Container replacement requires the separate upgrade operation and its
+acknowledgment.
 
 
 ## Additional agent and client routes

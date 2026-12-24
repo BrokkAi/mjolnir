@@ -1,0 +1,557 @@
+//go:build !windows
+
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
+)
+
+// Hard-won: #1991: uploading a parked worker held foreground admission.
+// Hard-won: #2340: Restart of a parked session waited for a worker it does not have.
+func TestParkedWorkerUpload(t *testing.T) {
+	checkWorkerUploads(t, []string{"wake", "preempt", "drain", "restart", "restart-drain"})
+}
+
+// Hard-won: #1991: Resume uploaded a retained worker under foreground admission.
+func TestResumeRepairWorkerUpload(t *testing.T) {
+	checkWorkerUploads(t, []string{"resume", "resume-cancel", "resume-drain", "resume-refused", "resume-live", "resume-missing"})
+}
+
+// Hard-won: #1991: a parked Move held the session while uploading its worker.
+// Hard-won: #2371: the runtime of a finished case held the upgrade gate and retried the Move of a later case.
+func TestParkedMoveWorkerUpload(t *testing.T) {
+	checkWorkerUploads(t, []string{"move", "move-recovered", "move-drain", "move-recovered-drain", "move-cancel", "move-cancel-bad-config", "move-failed", "move-unchanged", "move-stale", "move-retried", "move-closed"})
+}
+
+// Each case runs in a process and store of its own. The background work of a
+// finished case outlives its runtime: in a shared process it held the upgrade
+// gate during a later case's upload and ran that case's Move itself.
+func checkWorkerUploads(t *testing.T, modes []string) {
+	for _, mode := range modes {
+		t.Run(mode, func(t *testing.T) {
+			if isolatedTestStore(t, daemonTestsModule) {
+				checkWorkerUpload(t, mode, pinUploadedWorker(t))
+			}
+		})
+	}
+}
+
+func pinUploadedWorker(t *testing.T) []byte {
+	t.Helper()
+	// The SSH transport compresses stdin. Keep the upload larger than a pipe.
+	data := make([]byte, 128<<10)
+	_, err := rand.Read(data)
+	fencedMustNoError(t, "worker fixture", err)
+	data = append(data, core.WorkerBuildStamp()...)
+	source := filepath.Join(t.TempDir(), "source")
+	fencedMustNoError(t, "write worker", os.WriteFile(source, data, 0600))
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{
+		{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementPortableLinux}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}},
+	}})
+	return data
+}
+
+func checkWorkerUpload(t *testing.T, mode string, data []byte) {
+	move := strings.HasPrefix(mode, "move")
+	resume := strings.HasPrefix(mode, "resume")
+	dir := t.TempDir()
+	path := func(name string) string { return filepath.Join(dir, name) }
+	write := func(name string, data []byte) {
+		t.Helper()
+		if err := os.WriteFile(path(name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const id = core.LatchRelaySession
+	root := ".local/share/hel/workers/" + id
+	if err := os.MkdirAll(path(root), 0700); err != nil {
+		t.Fatal(err)
+	}
+	write(root+"/hel", []byte("stale"))
+	t.Setenv("MJ_TEST_REMOTE", dir)
+	t.Setenv("MJ_TEST_ID", id)
+	t.Setenv("MJ_TEST_OWNER_PID", strconv.Itoa(os.Getpid()))
+	fencedMustNoError(t, "remote platform", os.WriteFile(path("uname"), []byte("#!/bin/sh\necho Linux x86_64\n"), 0700))
+	installWindowsOrderingSSH(t, dir, `#!/bin/sh
+export HOME="$MJ_TEST_REMOTE"
+cd "$HOME" || exit 1
+for command do :; done
+echo "$command" >> log
+case "$command" in
+ *checkout-partial*) if [ -d ".local/share/hel/workers/$MJ_TEST_ID" ]; then echo present >> probes; else echo absent >> probes; fi; exec sh -c "$command";;
+ *proxy*--root*) echo x >> reconnect; exit 1;;
+ *mj-upload*) step=upload;;
+ *mj-worker-promote*) step=promote;;
+ *) exec sh -c "$command";;
+esac
+echo x >> "$step"
+# A held step also ends once its directory or the test process is gone.
+while [ ! -f "$step.release" ]; do
+ [ -d "$HOME" ] && kill -0 "$MJ_TEST_OWNER_PID" 2>/dev/null || exit 1
+ sleep .02
+done
+if [ -f teardown ]; then echo MJOLNIR-SSH-SESSION-STARTED; exit 1; fi
+if [ "$step" = upload ]; then
+ exec sh -c "$command"
+elif [ -f stand-in ]; then
+ sh -c "$command" || exit 1
+ cp stand-in ".local/share/hel/workers/$MJ_TEST_ID/hel"
+else
+ # End the lifecycle here, before it attempts to boot the fixture.
+ echo MJOLNIR-SSH-SESSION-STARTED
+ exit 1
+fi
+`)
+	if move {
+		fencedMustNoError(t, "reset Move fixture", store.DeleteMoveOperation(id))
+	}
+	ctl := fencedRecordedSource(t)
+	ctl.Config.Bundles["project"] = store.LocalBundle(dir)
+	for _, key := range []string{controller.InPlaceSourceProfile, controller.InPlaceDestinationProfile} {
+		home := path(key)
+		fencedMustNoError(t, "profile", os.MkdirAll(home, 0700))
+		ctl.Config.Profiles[key] = core.NewHarnessProfile(core.HarnessKindCodex, home)
+	}
+	remote := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "posix.test"}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
+	ctl.Config.Targets["remote"] = remote
+	fencedMustNoError(t, "config", ctl.Config.Save())
+	s := ctl.State.Sessions.GetMut(id)
+	s.TargetTemplateID = "remote"
+	s.HarnessKind = core.HarnessKindCodex
+	s.ProjectDirectory = &dir
+	s.Target = core.TargetLocatorSshBare{Host: "posix.test", Workspace: ".local/share/hel/workspaces/" + id}
+	runtime := core.TargetRuntimeSettingsFromTemplate(remote)
+	s.TargetRuntime = &runtime
+	s.State = core.SessionStateParked
+	if resume {
+		s.State = core.SessionStateError
+		s.NativeSessionID = nil
+		fencedMustNoError(t, "workspace", os.MkdirAll(path(".local/share/hel/workspaces/"+id+"/project"), 0700))
+		fencedMustNoError(t, "stale executable", os.Chmod(path(root+"/hel"), 0700))
+		if mode == "resume-missing" {
+			fencedMustNoError(t, "remove root", os.RemoveAll(path(root)))
+		} else if mode == "resume-live" {
+			write(root+"/hel", []byte("#!/bin/sh\necho alive\n"))
+		} else {
+			write(root+"/hel", []byte("#!/bin/sh\necho dead\n"))
+		}
+	}
+	s.NoProjectMemory = true
+	fencedSaveSession(t, s)
+	state := testRuntimeStateLoadingTheStore(t)
+	gate := state.sessionGate()
+	hold := func() *core.ForegroundAdmission {
+		ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+		defer cancel()
+		admission, err := gate.EnterForeground(ctx, id, "test", core.LifecycleOriginPerson, new(atomic.Bool), core.ProcessExecutor{})
+		fencedMustNoError(t, "hold foreground", err)
+		return admission
+	}
+	if mode == "wake" {
+		// A review shares the session with a wake, so it must not delay one.
+		review, err := gate.ReserveWhenIdle(t.Context(), id)
+		fencedMustNoError(t, "hold review", err)
+		defer review.Release()
+	}
+	var held *core.ForegroundAdmission
+	if mode == "preempt" {
+		held = hold()
+		defer held.Release()
+	}
+	done := make(chan error, 1)
+	var acceptance lifecycleAcceptance
+	var result lifecycleWatch
+	startMove := func() startedLifecycle {
+		t.Helper()
+		dest := controller.InPlaceDestinationProfile
+		if mode == "move-unchanged" {
+			dest = s.LastProfile
+		}
+		prep, err := state.PrepareMoveSession(t.Context(), core.MoveSelection{SessionID: id, ProfileID: &dest})
+		fencedMustNoError(t, "prepare Move", err)
+		if mode == "move-stale" {
+			prep.Fingerprint = "stale"
+		}
+		started, err := state.startMoveSession(t.Context(), core.MoveSessionRequest{Preparation: prep, AcknowledgeInterruption: true}, NewLifecycleControl())
+		fencedMustNoError(t, "start Move", err)
+		return started
+	}
+	if strings.HasPrefix(mode, "move-recovered") {
+		op := controller.InPlaceOperation(&ctl, controller.InPlaceDestinationProfile)
+		fencedSaveMove(t, &op)
+		_, err := state.recoverMoves(t.Context(), []core.MoveOperation{op}, nil, nil)
+		fencedMustNoError(t, "recover Move", err)
+	} else if move || resume {
+		var started startedLifecycle
+		if move {
+			state.profileCatalog.Set(profilecatalog.NewProfileCatalog(t.Context()))
+			started = startMove()
+		} else {
+			request := client.ResumeSessionRequest{SessionID: id, WorkspaceID: s.WorkspaceID, ProfileID: s.LastProfile, TargetTemplateID: s.TargetTemplateID}
+			if mode == "resume-refused" {
+				request.ProfileID = "changed"
+			}
+			var err error
+			started, err = state.startResumeSession(t.Context(), request, NewLifecycleControl())
+			fencedMustNoError(t, "start resume", err)
+		}
+		acceptance = started.acceptance.Clone()
+		result = started.result.Clone()
+		defer result.Close()
+		defer acceptance.Close()
+		go func() { _, err := waitStartedLifecycle(t.Context(), started); done <- err }()
+	} else if strings.HasPrefix(mode, "restart") {
+		started, err := state.startRestartSession(t.Context(), id, false, nil)
+		fencedMustNoError(t, "start restart", err)
+		acceptance = started.acceptance.Clone()
+		defer acceptance.Close()
+		go func() { _, err := started.accepted(t.Context()); done <- err }()
+	} else {
+		go func() { done <- state.UnparkSession(t.Context(), id) }()
+	}
+	read := func(name string) []byte { b, _ := os.ReadFile(path(name)); return b }
+	defer func() {
+		write("teardown", nil)
+		write("upload.release", nil)
+		write("promote.release", nil)
+		pollDaemonTest(t, daemonTestWait, "lifecycle finish", func() bool {
+			return withOwner(state, func(owner *runtimeStateOwner) bool {
+				active, ok := owner.lifecycle[id]
+				return !ok || !active.isVisible()
+			})
+		})
+	}()
+	wait := func(step string) {
+		t.Helper()
+		deadline := time.After(8 * time.Second)
+		for len(read(step)) == 0 {
+			select {
+			case err := <-done:
+				t.Fatalf("ended before %s: %v, %s", step, err, read("log"))
+			case <-deadline:
+				t.Fatalf("waiting for %s: %s", step, read("log"))
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}
+	moveResult := func(want string) {
+		t.Helper()
+		select {
+		case err := <-done:
+			if mode == "move-stale" {
+				if err == nil || !strings.Contains(err.Error(), "prepare and confirm Move again") {
+					t.Fatalf("stale Move: %v", err)
+				}
+				return
+			}
+			fencedMustNoError(t, "Move result", err)
+			outcome, ok := result.Borrow().Value.(daemonLifecycleResultMove)
+			if !ok || outcome.value.Outcome != want {
+				t.Fatalf("Move result = %+v, want %s", result.Borrow(), want)
+			}
+		case <-time.After(daemonTestWait):
+			t.Fatal("Move did not finish")
+		}
+	}
+	noRetry := func() {
+		t.Helper()
+		pollDaemonTest(t, daemonTestWait, "end of the Move's retries", func() bool {
+			entries := state.moveRetries.Lock()
+			defer state.moveRetries.Unlock()
+			_, found := (*entries)[id]
+			return !found
+		})
+	}
+	if mode == "move-stale" || mode == "move-unchanged" {
+		moveResult("unchanged")
+		if len(read("upload")) != 0 || len(read("promote")) != 0 || strings.Contains(string(read("log")), "start") {
+			t.Fatalf("unexpected target work: %s", read("log"))
+		}
+		return
+	}
+	if mode == "resume-live" || mode == "resume-refused" {
+		if mode == "resume-live" {
+			wait("reconnect")
+			fencedMustNoError(t, "cancel live observation", state.CancelLifecycleWithIntent(t.Context(), id))
+		}
+		select {
+		case err := <-done:
+			if err == nil || (mode == "resume-refused" && !strings.Contains(err.Error(), "current profile")) || len(read("upload")) != 0 {
+				t.Fatalf("unexpected repair result %v, uploads %q", err, read("upload"))
+			}
+		case <-time.After(daemonTestWait):
+			t.Fatal("Resume did not finish")
+		}
+		return
+	}
+	if held != nil {
+		pollDaemonTest(t, daemonTestWait, "wake registered", func() bool {
+			return withOwner(state, func(owner *runtimeStateOwner) bool { _, ok := owner.lifecycle[id]; return ok })
+		})
+		if len(read("upload")) != 0 {
+			t.Fatal("uploaded while foreground held")
+		}
+		held.Release()
+		wait("upload")
+		next := hold()
+		defer next.Release()
+		if string(read("upload")) != "x\n" {
+			t.Fatal("retried while foreground held")
+		}
+		fencedMustNoError(t, "clear interrupted upload", os.Remove(path("upload")))
+		next.Release()
+	}
+	if mode == "drain" || mode == "restart-drain" {
+		// A handoff stops the upload, and the wake says that is why it ended.
+		wait("upload")
+		if acceptance != nil && acceptance.Borrow() != nil {
+			t.Fatal("a restart was accepted before its start was durable")
+		}
+		core.UpgradeGate().BeginDraining()
+		defer core.UpgradeGate().ExpireDrainForTest()
+		select {
+		case err := <-done:
+			if !isUpgradeHandoffRefusal(err) {
+				t.Fatalf("the drained wake ended with %v", err)
+			}
+		case <-time.After(daemonTestWait):
+			t.Fatal("the drained wake did not end")
+		}
+		return
+	}
+	wait("upload")
+	if labels := gate.ForegroundReservationLabels(id); len(labels) != 0 {
+		t.Fatalf("upload held foreground %v", labels)
+	}
+	waitForUploadWithoutHandoffAdmission(t)
+	if move {
+		op := fencedMustLoadMove(t)
+		if acceptance != nil {
+			defer func() {
+				if changed, _ := acceptance.HasChanged(); changed {
+					t.Error("Move accepted twice")
+				}
+			}()
+		}
+		if (acceptance != nil && acceptance.BorrowAndUpdate() == nil) || op.Phase != core.MovePhaseCapturing || !op.IsActive() {
+			t.Fatalf("Move not accepted in Capturing: %s", op.Phase)
+		}
+		switch mode {
+		case "move-recovered":
+			// The Move goes on without reading the settings again.
+			fencedMustNoError(t, "break config", os.WriteFile(core.ConfigPath(), []byte("not = [toml"), 0600))
+		case "move":
+			// The Move keeps the settings it was accepted with.
+			edited, err := core.ConfigLoad()
+			fencedMustNoError(t, "load config", err)
+			delete(edited.Profiles, controller.InPlaceDestinationProfile)
+			fencedMustNoError(t, "edit config", edited.Save())
+		case "move-drain", "move-recovered-drain":
+			upgrade := core.UpgradeGate()
+			upgrade.BeginDraining()
+			defer upgrade.ExpireDrainForTest()
+			ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+			defer cancel()
+			fencedMustNoError(t, "interrupted preparation", upgrade.WaitForResumableWaiterForTest(ctx))
+			fencedMustNoError(t, "clear interrupted upload", os.Remove(path("upload")))
+			upgrade.ExpireDrainForTest()
+			wait("upload")
+			if fencedMustLoadMove(t).OperationID != op.OperationID {
+				t.Fatal("Move replaced during drain")
+			}
+		case "move-retried":
+			// This worker does not start, and does not say so until the test
+			// lets it answer. The Move then owns a start it cannot settle.
+			receipts, err := json.Marshal(map[string]any{"handled_commands": map[string]bool{
+				"parked-move:" + op.OperationID: false, "parked-move-started:" + op.OperationID: false,
+			}})
+			fencedMustNoError(t, "encode the receipts", err)
+			fencedMustNoError(t, "write the stand-in", os.WriteFile(path("stand-in"), fmt.Appendf(nil, `#!/bin/sh
+[ -f "$MJ_TEST_REMOTE/answer" ] || exit 1
+case " $* " in
+*" build-id "*) echo '%s' ;;
+*" liveness "*) echo dead ;;
+*" inspect-root "*) echo '%s' ;;
+*) exit 1 ;;
+esac
+`, core.WorkerBuildID(), receipts), 0700))
+			write("upload.release", nil)
+			write("promote.release", nil)
+			moveResult("interrupted")
+			record, err := store.ReadDurableSessionRecord(id)
+			fencedMustNoError(t, "started session", err)
+			if _, found, err := unsettledMove(id, op.OperationID); err != nil || !found || record.State != core.SessionStateRunning {
+				t.Fatalf("the Move does not own a pending start: %v, session %s", err, record.State)
+			}
+			fencedMustNoError(t, "hold the next upload", os.Remove(path("upload.release")))
+			fencedMustNoError(t, "clear the first upload", os.Remove(path("upload")))
+			// Without the target's shared copy, the next attempt uploads again.
+			fencedMustNoError(t, "remove the shared worker", os.RemoveAll(path(".local/share/hel/workers/worker-binaries")))
+			write("answer", nil)
+			// The retry returns the session to its source, then asks for a
+			// worker like the first attempt.
+			done = make(chan error)
+			wait("upload")
+			waitForUploadWithoutHandoffAdmission(t)
+			if labels := gate.ForegroundReservationLabels(id); len(labels) != 0 {
+				t.Fatalf("the retry's upload held foreground %v", labels)
+			}
+			fencedMustNoError(t, "cancel the retry", state.TerminalCancelMove(t.Context(), id, &op.OperationID))
+			pollDaemonTest(t, daemonTestWait, "the cancelled retry", func() bool { return !fencedMustLoadMove(t).IsActive() })
+			noRetry()
+			record, err = store.ReadDurableSessionRecord(id)
+			fencedMustNoError(t, "source", err)
+			saved := fencedMustLoadMove(t)
+			if saved.Phase != core.MovePhaseCancelled || saved.OperationID != op.OperationID || record.State != core.SessionStateParked || record.LastProfile != s.LastProfile || string(read("promote")) != "x\n" {
+				t.Fatalf("Move phase %s, session %s profile %s, promotions %q", saved.Phase, record.State, record.LastProfile, read("promote"))
+			}
+			return
+		case "move-cancel", "move-cancel-bad-config", "move-closed", "move-failed":
+			switch mode {
+			case "move-cancel-bad-config":
+				fencedMustNoError(t, "break config", os.WriteFile(core.ConfigPath(), []byte("not = [toml"), 0600))
+				fencedMustNoError(t, "cancel Move", state.TerminalCancelMove(t.Context(), id, &op.OperationID))
+				select {
+				case err := <-done:
+					// The daemon's own reload may still report the bad file.
+					t.Logf("Move result: %v", err)
+				case <-time.After(daemonTestWait):
+					t.Fatal("Move did not finish")
+				}
+			case "move-cancel":
+				fencedMustNoError(t, "cancel Move", state.TerminalCancelMove(t.Context(), id, &op.OperationID))
+				moveResult("cancelled")
+			case "move-closed":
+				if !core.UpgradeGate().TryClose() {
+					t.Fatal("could not close handoff gate")
+				}
+				moveResult("interrupted")
+			case "move-failed":
+				write("teardown", nil)
+				write("upload.release", nil)
+				moveResult("failed")
+			}
+			record, err := store.ReadDurableSessionRecord(id)
+			fencedMustNoError(t, "source", err)
+			saved := fencedMustLoadMove(t)
+			if len(read("promote")) != 0 || record.State != core.SessionStateParked || record.LastProfile != s.LastProfile || saved.OperationID != op.OperationID || saved.IsActive() != (mode == "move-closed") {
+				t.Fatalf("Move phase %s, session %s profile %s", saved.Phase, record.State, record.LastProfile)
+			}
+			if mode != "move-closed" {
+				noRetry()
+			}
+			if strings.HasPrefix(mode, "move-cancel") && saved.Phase != core.MovePhaseCancelled {
+				t.Fatalf("phase = %s", saved.Phase)
+			}
+			if mode == "move-cancel" {
+				retry := startMove()
+				accepted := retry.acceptance.Clone()
+				defer accepted.Close()
+				write("teardown", nil)
+				write("upload.release", nil)
+				if _, err := waitStartedLifecycle(t.Context(), retry); err != nil || accepted.Borrow() == nil || fencedMustLoadMove(t).OperationID == saved.OperationID {
+					t.Fatalf("new Move not accepted: %v", err)
+				}
+			}
+			return
+		}
+	}
+	if resume {
+		workspace := state.workspaceResumeGate(s.WorkspaceID)
+		held := func() bool {
+			if _, ok := workspace.TryLock(); ok {
+				workspace.Unlock()
+				return false
+			}
+			return true
+		}
+		if !held() || acceptance.BorrowAndUpdate() == nil {
+			t.Fatal("missing workspace hold or acceptance")
+		}
+		defer func() {
+			write("promote.release", nil)
+			write("upload.release", nil)
+			pollDaemonTest(t, daemonTestWait, "workspace release", func() bool { return !held() })
+			if changed, _ := acceptance.HasChanged(); changed {
+				t.Error("Resume accepted twice")
+			}
+		}()
+		switch mode {
+		case "resume-cancel":
+			fencedMustNoError(t, "cancel resume", state.CancelLifecycleWithIntent(t.Context(), id))
+			select {
+			case err := <-done:
+				if failure, ok := lifecycleFailureOfResult(*result.Borrow()); err == nil || !ok || !failure.cancellationOnly {
+					t.Errorf("cancel returned %v", err)
+				}
+			case <-time.After(daemonTestWait):
+				t.Fatal("cancel timed out")
+			}
+			record, err := store.ReadDurableSessionRecord(id)
+			fencedMustNoError(t, "read cancelled session", err)
+			if record.State != core.SessionStateError || record.Target == nil || len(read("promote")) != 0 {
+				t.Fatal("cancel changed session or promoted worker")
+			}
+			return
+		case "resume-drain":
+			upgrade := core.UpgradeGate()
+			upgrade.BeginDraining()
+			defer upgrade.ExpireDrainForTest()
+			ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+			defer cancel()
+			fencedMustNoError(t, "wait for interrupted preparation", upgrade.WaitForResumableWaiterForTest(ctx))
+			if !held() {
+				t.Fatal("lost workspace during drain")
+			}
+			fencedMustNoError(t, "clear interrupted upload", os.Remove(path("upload")))
+			upgrade.ExpireDrainForTest()
+			wait("upload")
+		}
+	}
+	write("upload.release", nil)
+	wait("promote")
+	if mode == "resume-missing" && string(read("probes")) != "absent\npresent\n" {
+		t.Fatalf("worker root at the two classification probes: %q", read("probes"))
+	}
+	if len(gate.ForegroundReservationLabels(id)) == 0 {
+		t.Fatal("promotion outside foreground")
+	}
+	pins, err := filepath.Glob(path(root + "/hel.prepared-*"))
+	fencedMustNoError(t, "list prepared workers", err)
+	if len(pins) != 1 {
+		t.Fatalf("worker pins: %v", pins)
+	}
+	uploaded, err := os.ReadFile(pins[0])
+	fencedMustNoError(t, "read prepared worker", err)
+	if !bytes.Equal(uploaded, data) || string(read("upload")) != "x\n" || string(read("promote")) != "x\n" {
+		t.Fatal("expected one intact upload and one promotion")
+	}
+}
+
+// waitForUploadWithoutHandoffAdmission needs an upload that the fixture is
+// blocking: an admission the upload held could then never end, while a short
+// database read by another task does.
+func waitForUploadWithoutHandoffAdmission(t *testing.T) {
+	t.Helper()
+	startupTestWaitUntil(t, daemonTestWait, "the blocked upload to hold no handoff admission", func() bool {
+		return len(core.UpgradeGate().ActiveLabels()) == 0
+	})
+}

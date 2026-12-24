@@ -34,7 +34,7 @@ The Activity feed is the daemon's stored, ordered list of things a person should
 - [x] (2026-12-23) Milestone 3 reviewed and on master as ab2b4d9283. One finding declined: the wake path could not start a top-level session yet, which was unreachable until Milestone 4.
 - [x] (2026-12-23) Milestone 4 reviewed and on master as 10499aac8f: parking, waking, the setting and the sweep that asks and parks; still off by default. Findings declined: `mj prompt` gives a start 60 seconds, as for every start; the startup queue checks images with the started agent; a queue that a handoff refuses was said to stop, but it tries again by itself.
 - [x] (2026-12-23) Milestone 4b reviewed and on master as fb447820b1: the question to the agent and the `park` tool, relay protocol 130. The session lists show what an idle session waits for since 4336222853 (issue #2243). Findings declined: a reply that is on screen when the question runs can hide the reason in the desktop app until it is dismissed.
-- [x] (2026-12-23) Milestone 5 reviewed and on master as cd866fd551: Settings row, documentation and parking on by default after 50 minutes; the dashboard and the web viewer came before as a93b78756e. The measurement script `tests/e2e/park_answers.py` is a change of its own and was still in review when this was written.
+- [x] (2026-12-23) Milestone 5 reviewed and on master as cd866fd551: Settings row, documentation and parking on by default after 50 minutes; the dashboard and the web viewer came before as a93b78756e. The script that measured the agents' answers is not part of the repository (see the Decision Log).
 - [x] (2026-12-23) Milestone 6 reviewed and on master as 65ea9a474f: a session past the limit that has no worker, or whose worker is due for an automatic upgrade, is parked instead of started. Six review rounds; the owner chose at the check-ins to read the dead worker's journal and to check its idle time. On Windows the first upgrade still starts idle Claude sessions (issue #2259).
 - [x] (2026-12-23) Milestone 7: end-to-end proof in an isolated instance with real Claude and Codex sessions, including the dashboard, the web viewer, an imitated reboot and an upgrade; repeated on the code of Milestone 6. Claude passed 34 of 34 checks. Codex passed 34 of 34 on the version before the last and 32 of 34 on the last: one session was started after the imitated reboot, as intended, because its worker had written two events that the daemon, stopped one second after the turn, had not read.
 
@@ -94,10 +94,10 @@ The Activity feed is the daemon's stored, ordered list of things a person should
   Evidence: the same walk-through; proportional memory from `/proc/<pid>/smaps_rollup`.
 
 - Observation: Claude Code's own timer (`CronCreate`) is invisible to Mjolnir. Only the question protects it. Claude named the timer in 7 of 7 sessions. Codex set its timer with mj-util, which the worker counts, so it was never asked.
-  Evidence: `park_answers.py`, situation `timer`.
+  Evidence: the measurement with real agents, sessions that had set a timer.
 
 - Observation: no session was parked wrongly in 18 measured ones (13 Claude, 5 Codex; one session each for most situations), and none was kept wrongly. A question to Claude cost about 32,000 cached and 200 to 400 new input tokens, or about 100,000 to 140,000 cached and 700 to 1,400 new ones when it answered with the tool. Codex used 2,000 to 7,000 new and 16,000 to 21,000 cached ones.
-  Evidence: `park_answers.py` for Claude and Codex on 2026-12-23.
+  Evidence: the measurement with real agents on 2026-12-23.
 
 - Observation: Codex keeps its turn open while a native sub-agent works, so such a session is never idle. The script reports that situation as not measured.
   Evidence: the session stayed in its first turn for the ten minutes the script waits.
@@ -170,7 +170,7 @@ The Activity feed is the daemon's stored, ordered list of things a person should
 
 - Decision: an image for a parked session is not checked on the direct path; the agent answers for itself. Rationale: nothing knows what a stopped agent accepts, a check after the start was wrong in two review rounds, and all eight recorded agent programs accept images. The startup queue keeps its older check, which asks the agent that was started and gives a refused prompt back to the draft. Date/Author: 2026-12-23, owner chose this at the check-in after review round 3; the queue's check is Claude's.
 
-- Decision: `park_answers.py` scores only an agent's first answer. Rationale: an earlier version also watched what the session did for a while after the answer, and two review rounds found cases that this counted wrongly. What follows from an answer is covered by the Go tests and by the walk-through of Milestone 7. Date/Author: 2026-12-23, Claude.
+- Decision: the script that measured the agents' answers is left out of the repository. Rationale: it was a tool started by hand, it had served its purpose, and three review rounds in a row found cases that it counted wrongly. The results are in Surprises & Discoveries. Its last run, on 2026-12-23 with four Claude and three Codex sessions, had no wrong answer. Whoever measures again, for example for a new Claude Code version, should check in each session that the agent did what the test asked, and count only sessions that were asked. Date/Author: 2026-12-23, owner.
 
 
 ## Outcomes & Retrospective

@@ -391,6 +391,68 @@ func TestAnUnparkThatHangsAfterItsInputEndsReleasesAdmissionAndCanRetry(t *testi
 	stalledUnparkReleasesAdmission(t, true)
 }
 
+// parkedChildStallRuntime is a runtime with one parked child, for a stall test
+// in a bubble.
+func parkedChildStallRuntime(t *testing.T) (*RuntimeState, *core.RecoveryGate, *WorkerUpgradeCoordinator) {
+	t.Helper()
+	// Refresh this isolated process's drain notification inside the bubble.
+	// Otherwise the preparation watcher waits on a real-time channel and
+	// the clock cannot advance while the digest command drains its pipes.
+	core.UpgradeGate().ExpireDrainForTest()
+	installIsolatedWriter(t)
+	workspace, err := store.CreateWorkspace("Parked child stall")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	parent := runtimeTestSession(parkTestParent, workspace.ID, core.SessionStateRunning)
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	parkedChild(t, root, parkTestChild, parkTestParent, workspace.ID)
+	return bubbleStoreRuntime(t)
+}
+
+// Preparing the worker runs before the Unpark holds the session, and its
+// upload can hang like any other stream.
+func TestAnUnparkThatStallsWhilePreparingEnds(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		state, recovery, upgrades := parkedChildStallRuntime(t)
+		// Another operation keeps the Unpark in its preparation.
+		held, err := state.sessionGate().EnterForeground(ctx, parkTestChild, "test", core.LifecycleOriginPerson, new(atomic.Bool), core.ProcessExecutor{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer held.Release()
+		result, err := state.startOrJoinLifecycle(ctx, parkTestChild, lifecycleKindUnpark,
+			func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
+				return nil, errors.New("the stalled Unpark was admitted")
+			})
+		if err != nil {
+			t.Fatal(err)
+		}
+		operationID := withOwner(state, func(owner *runtimeStateOwner) string { return owner.lifecycle[parkTestChild].operationID })
+		stream, ok := state.allocateLifecycleStreamID(parkTestChild, operationID)
+		if !ok {
+			t.Fatal("the stream was not allocated")
+		}
+		state.recordLifecycleCommandActivity(parkTestChild, operationID, stream, "upload worker", core.CommandActivity{Kind: core.CommandActivityStdinStarted})
+		_, err = runtimeStateWaitLifecycleResult(ctx, result)
+		if err == nil || !strings.Contains(errorChainText(err), "upload worker made no progress for 10 minutes") {
+			t.Fatalf("the stalled preparation ended with %v", err)
+		}
+		recovery.Close()
+		if err := upgrades.Shutdown(ctx); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 // stalledUnparkReleasesAdmission stalls an Unpark's stream, after its input
 // ended when inputEnds, and checks the stall cancels it, releases its
 // admission and lets the child take a new Unpark.
@@ -400,19 +462,8 @@ func stalledUnparkReleasesAdmission(t *testing.T, inputEnds bool) {
 		return
 	}
 	synctest.Test(t, func(t *testing.T) {
-		installIsolatedWriter(t)
 		ctx := t.Context()
-		workspace, err := store.CreateWorkspace("Parked child stall")
-		if err != nil {
-			t.Fatal(err)
-		}
-		root := t.TempDir()
-		parent := runtimeTestSession(parkTestParent, workspace.ID, core.SessionStateRunning)
-		if err := store.SaveSession(&parent); err != nil {
-			t.Fatal(err)
-		}
-		parkedChild(t, root, parkTestChild, parkTestParent, workspace.ID)
-		state, recovery, upgrades := bubbleStoreRuntime(t)
+		state, recovery, upgrades := parkedChildStallRuntime(t)
 		child := parkTestChild
 
 		admitted := make(chan struct{})
@@ -750,6 +801,10 @@ func TestUnparkHandoffWithOpenGateHasNoNoticeButFailureDoes(t *testing.T) {
 	}
 	parkedChild(t, t.TempDir(), parkTestChild, parkTestParent, workspace.ID)
 	state := testRuntimeStateLoadingTheStore(t)
+	logs := &lifecycleLogBuffer{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
 	for _, spec := range []struct {
 		name    string
 		result  error
@@ -777,6 +832,10 @@ func TestUnparkHandoffWithOpenGateHasNoNoticeButFailureDoes(t *testing.T) {
 			notices, err := store.LoadSessionNotices(parkTestChild)
 			if err != nil || len(notices) != spec.notices {
 				t.Fatalf("notices = %v, %v", notices, err)
+			}
+			// The log tells a wake from a Restart, which people read as one (#2417).
+			if spec.name == "failure" && !strings.Contains(logs.String(), `level=ERROR msg="lifecycle operation failed" session_id=`+parkTestChild+" kind=wake") {
+				t.Fatalf("the failed wake was not logged as one:\n%s", logs.String())
 			}
 		})
 	}
@@ -913,6 +972,198 @@ func TestShutdownInterruptsAStopThatHangsAndLeavesItToTheNextDaemon(t *testing.T
 		}
 		if len(notices) != 0 {
 			t.Fatalf("shutdown reported a failure for session %s: %+v", id, notices)
+		}
+	}
+}
+
+// A failed start's cleanup has no deadline, so a handoff must not wait for it.
+// Each command it runs leaves a log line, so a slow one can be found.
+func TestAHandoffDoesNotWaitForAHungStartupCleanup(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	previous := slog.Default()
+	logs := &lifecycleLogBuffer{}
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	installIsolatedWriter(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*parkTestTimeout)
+	defer cancel()
+	config := core.DefaultConfig()
+	config.Targets["local"] = core.TargetTemplateLocalBare{}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("Hung cleanup")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	const id = "66666666666666666666666666666666"
+	workerRoot, stopping := filepath.Join(root, id), filepath.Join(root, "stopping")
+	if err := os.MkdirAll(workerRoot, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	core.InstallScriptOnlyFake(workerRoot, "hel", "#!/bin/sh\nif [ \"$2\" = stop ]; then touch "+core.PosixQuote(stopping)+"; sleep 600; fi\nexit 0\n")
+	record := runtimeTestSession(id, workspace.ID, core.SessionStateStartupCleanup)
+	record.Target = core.TargetLocatorLocalBare{WorkerRoot: workerRoot}
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	if err := state.startStartupCleanup(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	pollDaemonTest(t, parkTestTimeout, "the cleanup to hang in the worker's stop", func() bool {
+		_, err := os.Stat(stopping)
+		return err == nil
+	})
+	if !core.UpgradeGate().TryClose() {
+		t.Fatalf("the handoff waits for %v", core.UpgradeActiveLabels())
+	}
+	joinCtx, cancelJoin := context.WithTimeout(ctx, shutdownForceExitTimeout)
+	defer cancelJoin()
+	if err := state.cancelAndWaitLifecycles(joinCtx); err != nil {
+		t.Fatalf("shutdown did not end the hung cleanup: %s", errorChainText(err))
+	}
+	after, err := store.LoadSessionRecord(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.State != core.SessionStateStartupCleanup || after.Target == nil {
+		t.Fatalf("state = %q, target = %v; want the cleanup left to the next daemon", after.State, after.Target)
+	}
+	logged := false
+	for _, line := range strings.Split(logs.String(), "\n") {
+		logged = logged || strings.Contains(line, "command stage finished") && strings.Contains(line, "session_id="+id) && strings.Contains(line, "succeeded=false")
+	}
+	if !logged {
+		t.Fatalf("the stopped command left no log line:\n%s", logs.String())
+	}
+}
+
+// Hard-won: #2236: shutdown could not stop the rollback of a failed create, so a slow one ran into the forced exit.
+func TestShutdownInterruptsTheRollbackOfACreateAndTheNextDaemonFinishesIt(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*parkTestTimeout)
+	defer cancel()
+	// The create fails because its profile is missing. Its target is still
+	// configured, so the rollback stops the worker before removing its root.
+	config := core.DefaultConfig()
+	config.Targets["local"] = core.TargetTemplateLocalBare{}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("Interrupted rollbacks")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	const (
+		failed    = "88888888888888888888888888888888"
+		cancelled = "99999999999999999999999999999999"
+	)
+	installWorker := func(id, stop string) {
+		core.InstallScriptOnlyFake(filepath.Join(root, id), "hel", "#!/bin/sh\nif [ \"$2\" = stop ]; then "+stop+"; fi\nexit 0\n")
+	}
+	stopping := func(id string) string { return filepath.Join(root, "stopping-"+id) }
+	for _, id := range []string{failed, cancelled} {
+		workerRoot := filepath.Join(root, id)
+		if err := os.MkdirAll(workerRoot, 0o777); err != nil {
+			t.Fatal(err)
+		}
+		installWorker(id, "touch "+core.PosixQuote(stopping(id))+"; sleep 600")
+		record := runtimeTestSession(id, workspace.ID, core.SessionStateProvisioning)
+		record.Target = core.TargetLocatorLocalBare{WorkerRoot: workerRoot}
+		if err := store.SaveSession(&record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	channels, err := sessionruntime.SpawnSessionManager(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(channels.Shutdown.Close)
+	newDaemon := func() *RuntimeState {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			t.Fatal(err)
+		}
+		recovery := channels.Control.SessionGate
+		upgrades := WorkerUpgradeCoordinatorSpawn(channels.Control, recovery)
+		return runtimeStateNewWithControllerLoader(channels.Control, loaded, recovery, upgrades.Observer(), nil, controller.ControllerLoad)
+	}
+	state := newDaemon()
+	for _, id := range []string{failed, cancelled} {
+		result, err := state.startOrJoinLifecycle(ctx, id, lifecycleKindCreate,
+			func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+				if sessionID == cancelled && !control.RequestCancel("person cancelled the create") {
+					return nil, errors.New("the cancel was refused")
+				}
+				return state.runAdmittedCreate(ctx, sessionID, control.Cancelled, control, createInputs{}, false, time.Now())
+			})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer result.Close()
+	}
+	pollDaemonTest(t, parkTestTimeout, "both rollbacks to hang in the worker's stop", func() bool {
+		_, failedErr := os.Stat(stopping(failed))
+		_, cancelledErr := os.Stat(stopping(cancelled))
+		return failedErr == nil && cancelledErr == nil
+	})
+
+	joinCtx, cancelJoin := context.WithTimeout(ctx, shutdownForceExitTimeout)
+	defer cancelJoin()
+	if err := state.cancelAndWaitLifecycles(joinCtx); err != nil {
+		t.Fatalf("shutdown did not end the hung rollbacks: %s", errorChainText(err))
+	}
+	intents, err := store.LoadSessionCreateIntents()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(intents) != 0 {
+		t.Fatalf("the next daemon would build a session whose create had ended: %+v", intents)
+	}
+	causes := map[string]string{}
+	for _, id := range []string{failed, cancelled} {
+		record, err := store.LoadSessionRecord(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if record.State != core.SessionStateStartupCleanup || record.Target == nil {
+			t.Fatalf("session %s: state = %q, target = %v; want cleanup left to the next daemon", id, record.State, record.Target)
+		}
+		if record.LastError == nil || strings.Contains(*record.LastError, "startup cleanup failed") {
+			t.Fatalf("session %s: last error = %v, want only why the create ended", id, record.LastError)
+		}
+		causes[id] = *record.LastError
+		installWorker(id, "exit 0")
+	}
+
+	newDaemon().resumeStartupCleanups(ctx, ctx, true)
+	for id, cause := range causes {
+		pollDaemonTest(t, parkTestTimeout, "the next daemon to finish the rollback", func() bool {
+			record, err := store.LoadSessionRecord(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return record.State == core.SessionStateError
+		})
+		record, err := store.LoadSessionRecord(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if record.Target != nil || record.LastError == nil || *record.LastError != cause {
+			t.Fatalf("session %s: target = %v, last error = %v; want no target and %q", id, record.Target, record.LastError, cause)
+		}
+		if _, err := os.Stat(filepath.Join(root, id)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("session %s: the worker root is still there: %v", id, err)
 		}
 	}
 }

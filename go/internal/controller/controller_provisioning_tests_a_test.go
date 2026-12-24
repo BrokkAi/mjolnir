@@ -232,6 +232,34 @@ func TestMacContainerAttachmentsAgreeInMountEditorAndLaunchPlan(t *testing.T) {
 	}
 }
 
+// A directory attached for a container target does not hold up a launch on a
+// Nitro target, whose host may not have it: nothing there reads it, and the
+// launch reports leaving it out.
+func TestNitroAcceptsAttachedDirectoriesItLeavesOut(t *testing.T) {
+	config := sshDockerRegistrationConfig()
+	docker, ok := config.Targets["docker"].(core.TargetTemplateSshDocker)
+	if !ok {
+		t.Fatalf("the docker target is %T", config.Targets["docker"])
+	}
+	config.Targets["nitro"] = core.TargetTemplateSshNitro{SSH: docker.SSH, ContainerTemplate: docker.ContainerTemplate}
+	controller := &Controller{Config: config, State: core.NewStateState()}
+	executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		return core.CommandOutput{}, fmt.Errorf("unexpected command %s", command.Program)
+	}}
+	reason, found, err := controller.ValidateMountSource("nitro", "/opt/cache", executor)
+	if err != nil || found {
+		t.Fatalf("reason %q (%t), error %v", reason, found, err)
+	}
+
+	target, err := backendTarget(config.Targets["nitro"], nil, containerOverrides{})
+	requireNoError(t, err)
+	mounts := []core.AdditionalMount{{Source: "/opt/cache", Destination: "/mnt/cache", Access: core.MountAccessRo}}
+	notices := dropNitroHostDirectories(&target, &mounts)
+	if len(mounts) != 0 || len(notices) != 1 || !strings.Contains(notices[0], "/opt/cache") {
+		t.Fatalf("mounts %v, notices %q", mounts, notices)
+	}
+}
+
 func TestASourceThatCannotOverlayIsMountedReadOnlyAndReported(t *testing.T) {
 	skipWhereLocalPodmanSourcesAreNotProbed(t)
 	executor := probeExecutorAnswering("nfs")
@@ -555,7 +583,7 @@ func TestFailedStartupCleanupRetainsCapacityAndResumesWithoutRelaunching(t *test
 	controller, childID := startupCleanupFixture(t, false)
 	stop := provRecordingExecutorFailing("stop Mjolnir worker daemon")
 	err := store.WorkerTestScope(context.Background(), childID, func(ctx context.Context) error {
-		return controller.finishFailedStartupControlled(ctx, childID, stop, true)
+		return controller.CleanupFailedStartupControlled(ctx, childID, stop)
 	})
 	if err == nil {
 		t.Fatal("a failed stop finished the startup")
@@ -619,9 +647,7 @@ func TestBorrowedRetryCleanupRetiresAttemptOneRestartIntent(t *testing.T) {
 		return
 	}
 	installIsolatedWriter(t)
-	controller, childID := startupCleanupFixtureOn(t, false, func(id string) core.TargetLocator {
-		return core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(core.CurrentDataLayout().Root(), id)}
-	}, core.LatchRelaySession)
+	controller, childID := subagentStartupFixture(t, core.SessionStateProvisioning, false, localBareFixtureTarget, core.LatchRelaySession)
 	target := controller.State.Sessions.Index(childID).Target
 	var mu sync.Mutex
 	var purposes []string
@@ -678,7 +704,7 @@ func TestBorrowedRetryCleanupRetiresAttemptOneRestartIntent(t *testing.T) {
 		if len(recorded()) != 0 {
 			t.Fatalf("the refused launch ran commands first: %q", recorded())
 		}
-		if err := controller.finishFailedStartupControlled(ctx, childID, executor, true); err != nil {
+		if err := controller.resetInterruptedCreate(ctx, childID, false, executor); err != nil {
 			return err
 		}
 		intent, err := store.LoadWorkerRestart(childID)
@@ -741,6 +767,58 @@ func TestBorrowedRetryCleanupRetiresAttemptOneRestartIntent(t *testing.T) {
 	requireNoError(t, err)
 }
 
+// The cleanup between a child's two start attempts can fail or be stopped by
+// daemon shutdown. The create must stay unfinished then, or the next daemon
+// archives a child whose second attempt never ran.
+func TestAStoppedCleanupBetweenStartAttemptsLeavesTheCreateUnfinished(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !checkpointTestsInChild(t, "MJ_TEST_STOPPED_RETRY_CLEANUP", func(test *targets.IsolatedTest, root string) {
+		test.IsolatedStore(root)
+	}) {
+		return
+	}
+	installIsolatedWriter(t)
+	controller, childID := subagentStartupFixture(t, core.SessionStateProvisioning, false, localBareFixtureTarget)
+	intents, err := store.LoadSessionCreateIntents()
+	requireNoError(t, err)
+	if len(intents) != 1 || intents[0].SessionID != childID {
+		t.Fatalf("intents = %+v, want the child's", intents)
+	}
+	unfinished := func(when string) {
+		t.Helper()
+		record, err := store.LoadSessionRecord(childID)
+		requireNoError(t, err)
+		if record.State != core.SessionStateProvisioning || record.Archived {
+			t.Fatalf("%s: state = %q, archived = %v", when, record.State, record.Archived)
+		}
+		after, err := store.LoadSessionCreateIntents()
+		requireNoError(t, err)
+		if !slices.Equal(after, intents) {
+			t.Fatalf("%s: intents = %+v, want %+v", when, after, intents)
+		}
+	}
+	reset := func(executor core.CommandExecutor) error {
+		return store.WorkerTestScope(context.Background(), childID, func(ctx context.Context) error {
+			return controller.resetInterruptedCreate(ctx, childID, false, executor)
+		})
+	}
+	observed := 0
+	stopped := &ctlTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+		observed++
+		unfinished("during the cleanup")
+		return core.CommandOutput{}, core.OperationCancelled("operation cancelled")
+	}}
+	if err := reset(stopped); err == nil {
+		t.Fatal("a stopped cleanup reset the create")
+	}
+	if observed == 0 {
+		t.Fatal("the cleanup ran no command")
+	}
+	unfinished("after the stopped cleanup")
+	requireNoError(t, reset(provRecordingExecutorSucceeding()))
+	unfinished("after the finished cleanup")
+}
+
 func TestBorrowedRetryCleanupStopsAndRemovesRoots(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	if !checkpointTestsInChild(t, "MJ_TEST_BORROWED_RETRY_ROOTS_REMOVAL", func(test *targets.IsolatedTest, root string) {
@@ -749,7 +827,7 @@ func TestBorrowedRetryCleanupStopsAndRemovesRoots(t *testing.T) {
 		return
 	}
 	installIsolatedWriter(t)
-	controller, childID := startupCleanupFixture(t, false)
+	controller, childID := subagentStartupFixture(t, core.SessionStateProvisioning, false, localBareFixtureTarget)
 	var mu sync.Mutex
 	var purposes []string
 	var commands []string
@@ -785,7 +863,7 @@ func TestBorrowedRetryCleanupStopsAndRemovesRoots(t *testing.T) {
 		}
 	}
 	requireNoError(t, store.WorkerTestScope(context.Background(), childID, func(ctx context.Context) error {
-		return controller.finishFailedStartupControlled(ctx, childID, executor, true)
+		return controller.resetInterruptedCreate(ctx, childID, false, executor)
 	}))
 	assertStopThenRemove("retry cleanup")
 	// Terminal cleanup still reclaims the roots (#1602).
@@ -802,18 +880,21 @@ func TestBorrowedRetryCleanupStopsAndRemovesRoots(t *testing.T) {
 	assertStopThenRemove("terminal cleanup")
 }
 
-// cancelledLaunch is an executor whose launch was cancelled: every command
-// fails and cancellation is requested.
+// cancelledLaunch is an executor whose launch a person cancelled: only
+// commands that stop for daemon shutdown alone still run.
 func cancelledLaunch() *ctlTestExecutor {
 	return &ctlTestExecutor{
-		execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+		execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			if command.IsShutdownOnly() {
+				return core.CommandOutput{}, nil
+			}
 			return core.CommandOutput{}, errors.New("operation cancelled")
 		},
 		cancelled: func() bool { return true },
 	}
 }
 
-func TestACancelledChildLaunchStillStopsWithAnIndependentExecutor(t *testing.T) {
+func TestACancelledChildLaunchStillStopsItsWorker(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	if !checkpointTestsInChild(t, "MJ_TEST_CANCELLED_CHILD_CLEANUP", func(test *targets.IsolatedTest, root string) {
 		test.Env("MJ_WORKER_BINARY", core.TestWorkerExecutable()).IsolatedStore(root)
@@ -855,7 +936,7 @@ func TestACancelledChildLaunchStillStopsWithAnIndependentExecutor(t *testing.T) 
 	requireNoError(t, err)
 	failed := reloaded.State.Sessions.Index(childID)
 	if failed.State != core.SessionStateError {
-		t.Fatalf("cleanup used a fresh executor despite launch cancellation: %+v", *failed)
+		t.Fatalf("the launch cancellation stopped the cleanup: %+v", *failed)
 	}
 	if !failed.Archived {
 		t.Fatalf("the child is not archived: %+v", *failed)
@@ -912,15 +993,24 @@ func TestFailedOwnedChildStartupRetiresItsEnvironmentAndKeepsTheRelation(t *test
 
 func startupCleanupFixture(t *testing.T, ownsEnvironment bool) (*Controller, string) {
 	t.Helper()
-	return startupCleanupFixtureOn(t, ownsEnvironment, func(id string) core.TargetLocator {
-		return core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(core.CurrentDataLayout().Root(), id)}
-	})
+	return startupCleanupFixtureOn(t, ownsEnvironment, localBareFixtureTarget)
+}
+
+func localBareFixtureTarget(id string) core.TargetLocator {
+	return core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(core.CurrentDataLayout().Root(), id)}
 }
 
 // A parent and its failed child, each placed by `target`. A local bare
 // worker root is a POSIX path a Windows controller cannot record, so a test
 // that must run there places the sessions in a container.
 func startupCleanupFixtureOn(t *testing.T, ownsEnvironment bool, target func(id string) core.TargetLocator, childIDs ...string) (*Controller, string) {
+	t.Helper()
+	return subagentStartupFixture(t, core.SessionStateStartupCleanup, ownsEnvironment, target, childIDs...)
+}
+
+// A parent and its child, registered in `childState`: `Provisioning` gives the
+// child the create intent of an unfinished start.
+func subagentStartupFixture(t *testing.T, childState core.SessionState, ownsEnvironment bool, target func(id string) core.TargetLocator, childIDs ...string) (*Controller, string) {
 	t.Helper()
 	config := sshDockerRegistrationConfig()
 	config.Targets["podman"] = core.TargetTemplateLocalBare{}
@@ -936,8 +1026,10 @@ func startupCleanupFixtureOn(t *testing.T, ownsEnvironment bool, target func(id 
 		childID = childIDs[0]
 	}
 	child := store.CheckpointTestSession(childID)
-	child.State = core.SessionStateStartupCleanup
-	child.LastError = ctlStr("fixture launch failed")
+	child.State = childState
+	if childState == core.SessionStateStartupCleanup {
+		child.LastError = ctlStr("fixture launch failed")
+	}
 	child.ProjectDirectory = &root
 	child.Target = target(childID)
 	requireNoError(t, store.RegisterSubagentWithStartup(

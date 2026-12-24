@@ -52,6 +52,10 @@ func MaterializedSessionFromLiveBaseline(baseline *core.LiveSessionBaseline) (co
 	projection.LastActivityAtMs = &now
 	projection.Execution = core.MaterializedExecutionStateIdle{}
 	projection.PendingElicitations = slices.Clone(baseline.Questions)
+	for i := range projection.PendingElicitations {
+		request := &projection.PendingElicitations[i]
+		request.Words = baseline.QuestionWords[request.ID]
+	}
 	for i := range baseline.Queue {
 		queued := &baseline.Queue[i]
 		if core.IsParkQuestion(queued.CommandID) {

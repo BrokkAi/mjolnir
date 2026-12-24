@@ -130,9 +130,9 @@ export function relativeAge(ms: number, now: number): string {
  * One line that says what the session is doing or waiting for. A question
  * comes first; a session doing something shows the same activity label the web
  * viewer's cards use, as does a parked one; a quiet one shows the last line it
- * said.
+ * said. `now` is on the daemon's clock.
  */
-export function snippet(row: SessionRow, now = Date.now()): string {
+export function snippet(row: SessionRow, now: number): string {
   if (row.question_message) return row.question_message;
   const message = row.notification_card?.entries.at(-1)?.message;
   if (message && typeof message === 'object') return message.found;

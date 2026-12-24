@@ -651,6 +651,7 @@ describe('move session', () => {
     expect(prepared[0].profile_id).toBe('p1');
   });
 
+  // Hard-won: #2267: Prepare was enabled before the account was checked again.
   it('keeps the provider choice through an unknown lookup failure', async () => {
     const targets = [viewerTarget('t1'), viewerTarget('t2')];
     const rowWithProfile = (key: string) => snapshot([SESSION], { meta: {
@@ -658,6 +659,7 @@ describe('move session', () => {
     } });
     useSessionStore.getState().applySnapshot(rowWithProfile('one'));
     let lookups = 0;
+    let finishCheck: (response: Response) => void = () => {};
     const requests: Array<Record<string, unknown>> = [];
     mockFetch({
       '/api/v1/profiles/providers': () => ++lookups === 2
@@ -665,7 +667,8 @@ describe('move session', () => {
         : jsonResponse({ providers: { p1: 'Anthropic' } }),
       '/api/v1/profiles/select': (_url, init) => {
         requests.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
-        return jsonResponse('p1');
+        return requests.length === 1
+          ? jsonResponse('p1') : new Promise<Response>(resolve => { finishCheck = resolve; });
       },
     });
     render(<MoveView workspaceId="w1" sessionId="s1" />);
@@ -676,9 +679,32 @@ describe('move session', () => {
     expect(screen.queryByText('The selected provider is no longer available.')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Prepare move' })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(requests).toHaveLength(2));
+    expect(requests[1]).toMatchObject({ profile_id: 'p1', move_session_id: 's1' });
+    expect(screen.getByRole('button', { name: 'Prepare move' })).toBeDisabled();
+    await act(async () => finishCheck(jsonResponse('p1')));
     await screen.findByRole('button', { name: 'Auto (Anthropic) → p1' });
     expect(screen.getByRole('button', { name: 'Prepare move' })).toBeEnabled();
-    expect(requests[1]).toMatchObject({ profile_id: 'p1', move_session_id: 's1' });
+  });
+
+  it('checks the account again when the target changes and changes back', async () => {
+    const pending: Array<(response: Response) => void> = [];
+    let selections = 0;
+    mockFetch({
+      '/api/v1/profiles/select': () => ++selections === 1
+        ? jsonResponse('p1') : new Promise<Response>(resolve => { pending.push(resolve); }),
+    });
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Auto (Anthropic)' }));
+    await screen.findByRole('button', { name: 'Auto (Anthropic) → p1' });
+    fireEvent.change(screen.getByLabelText('Target'), { target: { value: 't1' } });
+    await waitFor(() => expect(pending).toHaveLength(1));
+    fireEvent.change(screen.getByLabelText('Target'), { target: { value: 't2' } });
+    await waitFor(() => expect(pending).toHaveLength(2));
+    expect(screen.getByRole('button', { name: 'Prepare move' })).toBeDisabled();
+    await act(async () => pending[1](jsonResponse('p1')));
+    await screen.findByRole('button', { name: 'Auto (Anthropic) → p1' });
+    expect(screen.getByRole('button', { name: 'Prepare move' })).toBeEnabled();
   });
 
   it('pins the resolved account across an unrelated profile catalog change', async () => {
@@ -905,6 +931,136 @@ describe('move session', () => {
     expect((screen.getByLabelText('Memory (GiB)') as HTMLInputElement).value).toBe('4.5');
   });
 
+  it('keeps memory below the new-container minimum when only the CPU is typed', async () => {
+    const prepareBodies: MoveSelection[] = [];
+    mockFetch({
+      '/api/v1/moves/prepare': (_url, init) => {
+        prepareBodies.push(JSON.parse(String(init?.body)) as MoveSelection);
+        return jsonResponse(preparation([]));
+      },
+    });
+    const small = liveRow('s1', {
+      ...SESSION,
+      resource_allocation: { kind: 'container', cpus: 2, memory_bytes: 3 * GIB },
+    });
+    useSessionStore.getState().applySnapshot(snapshot([small], { meta: {
+      profiles: [viewerProfile('p1')],
+      targets: ['t1', 't2'].map(id => viewerTarget(id, { container_host_limits: { cpus: 8, memory_bytes: 16 * GIB } })),
+      bundles: [],
+    } }));
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    const cpu = screen.getByLabelText('CPU cores');
+    const memory = screen.getByLabelText('Memory (GiB)');
+    const prepare = screen.getByRole('button', { name: 'Prepare move' });
+
+    fireEvent.change(cpu, { target: { value: '0' } });
+    expect(screen.getByRole('alert')).toHaveTextContent('CPU must be a whole number of at least 1.');
+    fireEvent.change(cpu, { target: { value: '3' } });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    fireEvent.change(memory, { target: { value: '17' } });
+    expect(screen.getByRole('alert')).toHaveTextContent('Memory exceeds the 16 GiB on this host.');
+    fireEvent.change(memory, { target: { value: '3' } });
+
+    fireEvent.click(prepare);
+    await waitFor(() => expect(prepareBodies).toHaveLength(1));
+    expect(prepareBodies[0].resource_allocation).toEqual({ kind: 'container', cpus: 3, memory_bytes: 3 * GIB });
+  });
+
+  // Hard-won: #2375: the saved directories went into a Move to a bare target, which the daemon refuses.
+  it.each([false, true])('sends no container settings to a bare target and names what the session loses (after a failed Move: %s)', async failed => {
+    const prepareBodies: MoveSelection[] = [];
+    mockFetch({
+      '/api/v1/moves/prepare': (_url, init) => {
+        prepareBodies.push(JSON.parse(String(init?.body)) as MoveSelection);
+        return jsonResponse(preparation([]));
+      },
+    });
+    const accepted: MoveSelection = { ...baseSelection(), target_template_id: 'bare', additional_mounts: [], resource_allocation: null, clear_resource_allocation: true };
+    const row = liveRow('s1', {
+      ...SESSION,
+      compatible_resume_targets: ['t2', 'bare'],
+      move_recovery: !failed ? undefined : {
+        operation_id: 'op', phase: 'failed', queue: 'discard',
+        source_profile_id: 'p1', source_target_template_id: 't1', destination_profile_id: 'p1', destination_target_template_id: 'bare',
+        source_additional_mounts: [], destination_additional_mounts: [], clear_resource_allocation: true,
+        source_resource_allocation: null, destination_resource_allocation: null,
+        checkpoint_retained: false, environment_retained: false, destination_ready: false,
+        queue_admission_started: false, queue_admission_finished: false,
+        destination_locked: false, selection: accepted,
+      },
+    });
+    useSessionStore.getState().applySnapshot(snapshot([row], { meta: {
+      profiles: [viewerProfile('p1')],
+      targets: [viewerTarget('t1'), viewerTarget('t2'), viewerTarget('bare', { kind: 'local-bare', resource_allocation_kind: 'fixed', requires_project_directory: true })],
+      bundles: [],
+    } }));
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    const target = screen.getByLabelText('Target');
+    const prepare = screen.getByRole('button', { name: 'Prepare move' });
+    const loss = 'A bare target cannot attach directories. The session loses its saved directories: /host/x.';
+    if (failed) {
+      expect(target).toHaveValue('bare');
+      expect(screen.getByText(loss)).toBeInTheDocument();
+      fireEvent.change(target, { target: { value: 't2' } });
+    }
+    expect(screen.queryByText(loss)).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Mount source 1')).toHaveValue('/host/x');
+
+    // The warning names what is saved, not what was typed for a container.
+    fireEvent.change(screen.getByLabelText('CPU cores'), { target: { value: '3' } });
+    fireEvent.change(screen.getByLabelText('Mount source 1'), { target: { value: '/host/typed' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add mount' }));
+    expect(prepare).toBeDisabled();
+    fireEvent.change(target, { target: { value: 'bare' } });
+    expect(screen.getByText(loss)).toBeInTheDocument();
+    expect(screen.queryByLabelText('Mount source 1')).not.toBeInTheDocument();
+    expect(prepare).toBeEnabled();
+    fireEvent.click(prepare);
+    await waitFor(() => expect(prepareBodies).toHaveLength(1));
+    expect(prepareBodies[0]).toMatchObject({
+      target_template_id: 'bare', additional_mounts: null, resource_allocation: null, clear_resource_allocation: true,
+    });
+
+    // The typed directories wait for a container. An emptied list removes the saved ones.
+    fireEvent.change(target, { target: { value: 't2' } });
+    expect(screen.getByLabelText('Mount source 1')).toHaveValue('/host/typed');
+    fireEvent.click(screen.getByRole('button', { name: 'Remove mount 2' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove mount 1' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Prepare move' }));
+    await waitFor(() => expect(prepareBodies).toHaveLength(2));
+    expect(prepareBodies[1]).toMatchObject({ target_template_id: 't2', additional_mounts: [] });
+  });
+
+  it('leaves the size of a session without one to the daemon until one is typed', async () => {
+    const prepareBodies: MoveSelection[] = [];
+    mockFetch({
+      '/api/v1/moves/prepare': (_url, init) => {
+        prepareBodies.push(JSON.parse(String(init?.body)) as MoveSelection);
+        return jsonResponse(preparation([]));
+      },
+    });
+    const unsized = liveRow('s1', { ...SESSION, bundle_id: 'b1', resource_allocation: undefined, compatible_resume_targets: ['t1', 't2'] });
+    useSessionStore.getState().applySnapshot(snapshot([unsized], { meta: {
+      profiles: [viewerProfile('p1')],
+      targets: [viewerTarget('t1'), viewerTarget('t2')],
+      bundles: [{ id: 'b1', primary_repository: 'app', repositories: [], default_container_size: { cpus: 6, memory_bytes: 12 * GIB } }],
+    } }));
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    // On its own target it may keep its container, whose size is unknown.
+    expect(screen.getByLabelText('CPU cores')).toHaveValue(null);
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
+    await waitFor(() => expect(prepareBodies).toHaveLength(1));
+    expect(prepareBodies[0]).toMatchObject({ target_template_id: 't1', clear_resource_allocation: false, resource_allocation: null });
+
+    fireEvent.change(screen.getByLabelText('Target'), { target: { value: 't2' } });
+    expect(screen.getByLabelText('CPU cores')).toHaveValue(6);
+    expect(screen.getByText("This is the project's default size.")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('CPU cores'), { target: { value: '5' } });
+    fireEvent.click(await screen.findByRole('button', { name: /Prepare/ }));
+    await waitFor(() => expect(prepareBodies).toHaveLength(2));
+    expect(prepareBodies[1].resource_allocation).toEqual({ kind: 'container', cpus: 5, memory_bytes: 12 * GIB });
+  });
+
   it('clears a failed detail load once a later refresh of the stopped session succeeds', async () => {
     let calls = 0;
     mockFetch({
@@ -982,7 +1138,8 @@ describe('move session', () => {
       target_template_id: 't2',
       clear_resource_allocation: false,
       additional_mounts: [{ source: '/host/x', destination: '/work/x', read_only: true }],
-      resource_allocation: { kind: 'container', cpus: 2, memory_bytes: 8 * GIB },
+      // The size was not edited, so the session's own is left to the daemon.
+      resource_allocation: null,
     });
 
     expect(screen.getByText('Direct push to the destination')).toBeInTheDocument();

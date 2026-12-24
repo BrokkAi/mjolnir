@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -390,7 +391,7 @@ func TestHarnessFailureSettlementHoldsHandoffAdmissionAndRespectsTheRevision(t *
 	settling := func() bool {
 		return slices.ContainsFunc(core.UpgradeBlockers(), func(blocker core.Blocker) bool { return blocker.Label == "harness failure record" })
 	}
-	failure := sessionruntime.HarnessStartupFailure{Cause: "prepare: broken harness", ObservedUpdatedAt: session.UpdatedAt}
+	failure := sessionruntime.HarnessStartupFailure{Cause: "prepare: broken harness", ObservedState: session.State, ObservedUpdatedAt: session.UpdatedAt}
 
 	// The daemon's records can trail the store: the durable revision decides.
 	observe("older revision")
@@ -406,7 +407,7 @@ func TestHarnessFailureSettlementHoldsHandoffAdmissionAndRespectsTheRevision(t *
 
 	// Hold SQLite's real writer lock so settlement cannot finish. This
 	// exercises durable write ownership rather than a fake persistence call.
-	database, err := sql.Open("sqlite", store.DatabasePath())
+	database, err := sql.Open("sqlite", store.DatabasePath()+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -466,6 +467,199 @@ func TestHarnessFailureSettlementHoldsHandoffAdmissionAndRespectsTheRevision(t *
 	}
 	if settling() {
 		t.Fatal("settlement kept its daemon admission after it finished")
+	}
+}
+
+// #2255: a failure observed under a Disconnected record settles it, unless a
+// lifecycle or an unfinished create owns the record. A daemon restart can
+// leave a create with nothing but its durable intent.
+func TestHarnessFailureSettlesADisconnectedRecordOnlyWithoutAnotherOwner(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	ctx := t.Context()
+	state := testRuntimeState(t)
+	setLifecycle := func(id string, active *activeLifecycle) {
+		withOwner(state, func(owner *runtimeStateOwner) struct{} {
+			if active == nil {
+				delete(owner.lifecycle, id)
+			} else {
+				owner.lifecycle[id] = active
+			}
+			return struct{}{}
+		})
+	}
+	settle := func(session core.SessionRecord) (bool, core.SessionRecord) {
+		t.Helper()
+		applied, err := state.failUnreadySession(ctx, session.ID, sessionruntime.HarnessStartupFailure{
+			Cause: "prepare: broken harness", ObservedState: session.State, ObservedUpdatedAt: session.UpdatedAt,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		durable, err := store.ReadDurableSessionRecord(session.ID)
+		if err != nil || durable == nil {
+			t.Fatalf("durable record: %v %v", durable, err)
+		}
+		return applied, *durable
+	}
+	noticed := func(id string) bool {
+		notices := state.notices.Lock()
+		defer state.notices.Unlock()
+		return slices.ContainsFunc(*notices, func(notice surfaceNotice) bool {
+			return notice.notice.SessionID == id && strings.Contains(notice.notice.Text, "broken harness")
+		})
+	}
+	add := func(session core.SessionRecord) {
+		withOwner(state, func(owner *runtimeStateOwner) struct{} {
+			owner.controllerField.State.Sessions.Insert(session.ID, session)
+			return struct{}{}
+		})
+	}
+
+	creating := upgradeTestSession(core.SessionStateDisconnected)
+	creating.ID = "session-creating"
+	if err := store.SaveNewSession(&creating, nil, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	add(creating)
+	if applied, durable := settle(creating); applied || durable.State != core.SessionStateDisconnected || noticed(creating.ID) {
+		t.Fatalf("an unfinished create was settled: applied=%v state=%v", applied, durable.State)
+	}
+	if pending, err := store.HasSessionCreateIntent(creating.ID); err != nil || !pending {
+		t.Fatalf("the create lost its intent: pending=%v err=%v", pending, err)
+	}
+
+	resumed := upgradeTestSession(core.SessionStateDisconnected)
+	if err := store.SaveSession(&resumed); err != nil {
+		t.Fatal(err)
+	}
+	add(resumed)
+	setLifecycle(resumed.ID, lifecycleControlOperation(lifecycleKindResume, NewLifecycleControl()))
+	if applied, durable := settle(resumed); applied || durable.State != core.SessionStateDisconnected || noticed(resumed.ID) {
+		t.Fatalf("a running resume was settled: applied=%v state=%v", applied, durable.State)
+	}
+	setLifecycle(resumed.ID, nil)
+	applied, durable := settle(resumed)
+	if !applied || durable.State != core.SessionStateError || durable.LastError == nil || !strings.Contains(*durable.LastError, "broken harness") {
+		t.Fatalf("settlement = %v, record = %v %v", applied, durable.State, durable.LastError)
+	}
+	if !noticed(resumed.ID) {
+		t.Fatal("the applied failure was not announced")
+	}
+}
+
+// Settling a failure and a lifecycle never overlap: a lifecycle that holds the
+// session refuses the failure, and one that arrives during the write waits for
+// it, even when the actor that asked for the write has gone.
+func TestHarnessFailureSettlementAndALifecycleExcludeEachOther(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	ctx := t.Context()
+	state := testRuntimeState(t)
+	gate := state.sessionGate()
+	session := upgradeTestSession(core.SessionStateDisconnected)
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		owner.controllerField.State.Sessions.Insert(session.ID, session)
+		return struct{}{}
+	})
+	failure := sessionruntime.HarnessStartupFailure{Cause: "prepare: broken harness", ObservedState: session.State, ObservedUpdatedAt: session.UpdatedAt}
+	durableState := func() (core.SessionState, error) {
+		durable, err := store.ReadDurableSessionRecord(session.ID)
+		if err != nil {
+			return "", err
+		}
+		return durable.State, nil
+	}
+	resume := func() (*core.ForegroundAdmission, error) {
+		return gate.EnterForeground(ctx, session.ID, "resume", core.LifecycleOriginPerson, new(atomic.Bool), &core.ProcessExecutor{})
+	}
+
+	held, err := resume()
+	if err != nil {
+		t.Fatal(err)
+	}
+	applied, err := state.failUnreadySession(ctx, session.ID, failure)
+	if err != nil || applied {
+		t.Fatalf("a failure settled a session a lifecycle held: applied=%v err=%v", applied, err)
+	}
+	if current, err := durableState(); err != nil || current != core.SessionStateDisconnected {
+		t.Fatalf("record under a held session = %v %v", current, err)
+	}
+	held.Release()
+
+	// Hold SQLite's writer lock so the settlement stops at its write.
+	database, err := sql.Open("sqlite", store.DatabasePath()+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	lock, err := database.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if _, err := lock.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	actor, retire := context.WithCancel(ctx)
+	defer retire()
+	settled := make(chan error, 1)
+	go func() {
+		_, err := state.failUnreadySession(actor, session.ID, failure)
+		settled <- err
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for gate.BackgroundRefusal(session.ID, core.BackgroundWorkRelayRecovery) == nil {
+		if time.Now().After(deadline) {
+			t.Fatal("the settlement never took the session")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	type admission struct {
+		state core.SessionState
+		err   error
+	}
+	admitted := make(chan admission, 1)
+	go func() {
+		held, err := resume()
+		if err != nil {
+			admitted <- admission{err: err}
+			return
+		}
+		defer held.Release()
+		current, err := durableState()
+		admitted <- admission{current, err}
+	}()
+	for len(gate.ForegroundReservationLabels(session.ID)) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the lifecycle never asked for the session")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	retire()
+	if err := <-settled; !errors.Is(err, context.Canceled) {
+		t.Fatalf("the retired actor's settlement returned %v", err)
+	}
+	select {
+	case early := <-admitted:
+		t.Fatalf("a lifecycle took the session during the failure's write: %+v", early)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if _, err := lock.ExecContext(ctx, "COMMIT"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case result := <-admitted:
+		if result.err != nil || result.state != core.SessionStateError {
+			t.Fatalf("the waiting lifecycle found %+v", result)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the lifecycle was not admitted after the write")
 	}
 }
 

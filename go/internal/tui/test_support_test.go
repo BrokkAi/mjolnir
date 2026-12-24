@@ -649,7 +649,7 @@ func publishFixtureVerdicts(dashboard *DashboardState) {
 			return otherwise
 		}
 		verdict.Stop = offerIf(active, wiretypes.SessionOfferHidden)
-		verdict.Restart = wiretypes.SessionOfferReady
+		verdict.Restart = offerIf(record.State.AdmitsRestart(), wiretypes.SessionOfferHidden)
 		verdict.MoveSession = offerIf(active, wiretypes.SessionOfferHidden)
 		verdict.ChangeWorkspace = offerIf(len(dashboard.workspaceIDs()) > 1, wiretypes.SessionOfferNoOtherWorkspace)
 		target, configured := config.Targets[record.TargetTemplateID]
@@ -1058,4 +1058,12 @@ func serveFormCard(dashboard *DashboardState, owner string, holder *string, requ
 	})
 	dashboard.SetNotificationCards(&cards)
 	projectTestPriority(dashboard)
+}
+
+// stopClickClock stops the dashboard's clock and returns what moves it on, so a
+// test decides how far apart two clicks are, however slow its host is.
+func stopClickClock(dashboard *DashboardState) func(time.Duration) {
+	clock := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	dashboard.nowFunc = func() time.Time { return clock }
+	return func(elapsed time.Duration) { clock = clock.Add(elapsed) }
 }

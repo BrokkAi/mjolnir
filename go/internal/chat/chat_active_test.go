@@ -878,12 +878,12 @@ func TestDetachingAChatKeepsAReviewerDraftWaitingForItsLateStream(t *testing.T) 
 		}))
 	}
 	drawElicitation(chat)
-	chat.HandleElicitationEvent(tea.PasteMsg{Content: "kept reviewer answer"})
+	chat.HandleElicitationEvent(tea.PasteMsg{Content: "kept reviewer answer"}, time.Now())
 	draft := chat.elicitationDraft()
 	if draft == nil {
 		t.Fatal("the reviewer form has a draft")
 	}
-	chat.HandleElicitationEvent(key(tea.KeyEnter))
+	chat.HandleElicitationEvent(key(tea.KeyEnter), time.Now())
 	if chat.reviewerElicitationOpen() {
 		t.Fatal("the accepted answer closes the form")
 	}
@@ -955,7 +955,7 @@ func TestDetachingAChatKeepsAReviewerDraftWaitingForItsLateStream(t *testing.T) 
 		t.Fatal("the failed answer released its result owner")
 	}
 	// Hard-won: f69edee: a standby composer consumed a reviewer failure without its review projection.
-	chat.HandleElicitationEvent(key(tea.KeyEnter))
+	chat.HandleElicitationEvent(key(tea.KeyEnter), time.Now())
 	takeReviewerAnswerResult(t, chat)
 	var config core.Config
 	activeUnmarshal(t, `{"version":0}`, &config)
@@ -2127,19 +2127,14 @@ func longSession() core.MaterializedSession {
 func TestTheConvertedHistoryCompletesAChatOpenedOnItsTail(t *testing.T) {
 	session := longSession()
 	chat := ChatStateFromMaterializedTail(&session, nil, nil)
-	pending := chat.unconvertedPrefix
-	if pending <= 0 {
+	if len(chat.pendingHistory) == 0 {
 		t.Fatal("a long session opens on its tail")
 	}
-	prefix := client.MaterializedPrefixEntries(session.Transcript[:pending], session.AppliedEventOrdinal)
 
-	rebuild := applyChatIoUpdate(chat, ChatIoUpdateTranscriptPrefix{Attempt: 1, Entries: prefix, Diffstats: nil})
+	applyChatIoUpdate(chat, convertedHistory(chat))
 
-	if rebuild != (PrefixRebuildNotNeeded{}) {
-		t.Fatalf("rebuild = %#v", rebuild)
-	}
-	if chat.unconvertedPrefix != 0 {
-		t.Fatalf("unconverted prefix %d", chat.unconvertedPrefix)
+	if len(chat.pendingHistory) != 0 {
+		t.Fatalf("%d items still pending", len(chat.pendingHistory))
 	}
 	if len(chat.entries) != len(session.Transcript) {
 		t.Fatalf("%d entries", len(chat.entries))
@@ -2152,46 +2147,6 @@ func TestTheConvertedHistoryCompletesAChatOpenedOnItsTail(t *testing.T) {
 	}
 }
 
-func TestHistoryThatNoLongerFitsTheTailIsRebuiltAndThenGivesUpWithANotice(t *testing.T) {
-	session := longSession()
-	chat := ChatStateFromMaterializedTail(&session, nil, nil)
-	pending := chat.unconvertedPrefix
-	// History from a transcript compaction rewrote: it overlaps the tail.
-	stale := client.MaterializedPrefixEntries(session.Transcript[len(session.Transcript)-pending:], session.AppliedEventOrdinal)
-
-	rebuild := applyChatIoUpdate(chat, ChatIoUpdateTranscriptPrefix{Attempt: 1, Entries: slices.Clone(stale)})
-
-	if rebuild != (PrefixRebuildNeeded{Attempt: 2}) {
-		t.Fatalf("rebuild = %#v", rebuild)
-	}
-	if chat.unconvertedPrefix != pending {
-		t.Fatalf("unconverted prefix %d", chat.unconvertedPrefix)
-	}
-	if notice, ok := chat.Notice(); ok {
-		t.Fatalf("notice = %q", notice)
-	}
-
-	// A saved reading position in the unloaded prefix must stop waiting when
-	// conversion gives up, so the reported recent history is readable.
-	var saved TranscriptPosition
-	activeUnmarshal(t, `{"Row": {"entry": 0, "row": 0}}`, &saved)
-	chat.RestoreTranscriptPosition(saved)
-	exhausted := applyChatIoUpdate(chat, ChatIoUpdateTranscriptPrefix{Attempt: maxPrefixConversionAttempts, Entries: stale})
-
-	if exhausted != (PrefixRebuildNotNeeded{}) {
-		t.Fatalf("rebuild = %#v", exhausted)
-	}
-	if chat.unconvertedPrefix != pending {
-		t.Fatalf("unconverted prefix %d", chat.unconvertedPrefix)
-	}
-	if chat.anchor != (TranscriptAnchorBottom{}) {
-		t.Fatalf("anchor = %#v", chat.anchor)
-	}
-	if notice, ok := chat.Notice(); !ok || !strings.Contains(notice, "Earlier messages") {
-		t.Fatalf("giving up on the history has to be reported: %q", notice)
-	}
-}
-
 func TestAFailedHistoryConversionIsReportedInsteadOfDropped(t *testing.T) {
 	session := longSession()
 	chat := ChatStateFromMaterializedTail(&session, nil, nil)
@@ -2199,11 +2154,8 @@ func TestAFailedHistoryConversionIsReportedInsteadOfDropped(t *testing.T) {
 	activeUnmarshal(t, `{"Row": {"entry": 0, "row": 0}}`, &saved)
 	chat.RestoreTranscriptPosition(saved)
 
-	rebuild := applyChatIoUpdate(chat, ChatIoUpdateTranscriptPrefix{Attempt: 1, Err: errors.New("worker panicked")})
+	applyChatIoUpdate(chat, ChatIoUpdateTranscriptHistory{Err: errors.New("worker panicked")})
 
-	if rebuild != (PrefixRebuildNotNeeded{}) {
-		t.Fatalf("rebuild = %#v", rebuild)
-	}
 	if chat.anchor != (TranscriptAnchorBottom{}) {
 		t.Fatalf("anchor = %#v", chat.anchor)
 	}
@@ -2846,9 +2798,9 @@ func TestGoldenActiveChatRender(t *testing.T) {
 	chat.transcriptLoading = true
 	appendActiveGoldenState(&output, "transcript still loading", activeGoldenBuffer(chat, 100, 24), nil)
 	chat.transcriptLoading = false
-	chat.unconvertedPrefix = 1
+	chat.pendingHistory = []*core.TranscriptItem{fixtureUserItem(1)}
 	appendActiveGoldenState(&output, "history prefix not converted", activeGoldenBuffer(chat, 100, 24), nil)
-	chat.unconvertedPrefix = 0
+	chat.pendingHistory = nil
 	chat.entries = append(chat.entries, core.ChatEntryPlain(1, core.ChatRoleUser, "Hello"))
 	appendActiveGoldenState(&output, "conversation has history", activeGoldenBuffer(chat, 100, 24), nil)
 	chat.entries = nil
@@ -4312,7 +4264,7 @@ func TestToolCallDetailClickLoadsRetriesAndRendersTheSameAsInlineDetail(t *testi
 	if !ok {
 		t.Fatal("the full tool row has a final diff")
 	}
-	inline.applyDiffstats("tool:1", 120, diffstats, nil)
+	inline.applyDiffstats(full.Transcript[0], diffstats, nil)
 	clickToolDetail(t, inline, 1)
 	if inlineRows := drawnTranscript(inline, 90, 24); !slices.Equal(rendered, inlineRows) {
 		t.Fatalf("%q != %q", rendered, inlineRows)

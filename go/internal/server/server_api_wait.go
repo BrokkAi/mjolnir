@@ -16,6 +16,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
@@ -286,14 +287,7 @@ func waitForTurn(ctx context.Context, state *serverState, sessionID string, requ
 				// lifecycle switches its profile.
 				observation.Resuming = observation.Resuming ||
 					(viewerSession.Operation != nil && viewerSession.Operation.Kind == ViewerOperationKindStop)
-				for _, end := range []*time.Time{
-					reminderGraceEnd(&observation, &childReport.Report, now),
-					holdGiveUpEnd(&observation, now),
-				} {
-					if end != nil && (reportDeadline == nil || end.Before(*reportDeadline)) {
-						reportDeadline = end
-					}
-				}
+				reportDeadline = reminderGraceEnd(&observation, &childReport.Report, now)
 			}
 			if decision := sessionruntime.ResolveWait(&observation, &request); decision != nil {
 				response, err := finishWait(ctx, backend, sessionID, viewerSession, observation, *decision, relay)
@@ -363,7 +357,7 @@ func waitForTurn(ctx context.Context, state *serverState, sessionID string, requ
 				failure = err
 			} else {
 				answered = true
-				result = timeoutResponse(session, &observation, &request, timeout, relay)
+				result = timeoutResponse(requestLocalizer(ctx), session, &observation, &request, timeout, relay)
 			}
 		// A wait is a read. When an upgrade handoff ends it, the answer
 		// tells the client to ask the next daemon, which waits on.
@@ -431,22 +425,7 @@ func reminderGraceEnd(observation *sessionruntime.WaitObservation, report *core.
 	return &end
 }
 
-// holdGiveUpEnd is when a held child's wait on its own processes ends.
-// Nothing is republished at that moment, so the wait wakes itself, one
-// millisecond past it.
-func holdGiveUpEnd(observation *sessionruntime.WaitObservation, nowMs int64) *time.Time {
-	if observation.HoldGiveUpAtMs == nil {
-		return nil
-	}
-	remaining := core.SaturatingSubInt64(*observation.HoldGiveUpAtMs, nowMs)
-	if remaining < 0 {
-		return nil
-	}
-	end := time.Now().Add(time.Duration(remaining+1) * time.Millisecond)
-	return &end
-}
-
-func timeoutResponse(session *ViewerSession, observation *sessionruntime.WaitObservation, request *sessionruntime.WaitRequest, timeout uint64, relay *RelayHealth) WaitResponse {
+func timeoutResponse(localizer l10n.Localizer, session *ViewerSession, observation *sessionruntime.WaitObservation, request *sessionruntime.WaitRequest, timeout uint64, relay *RelayHealth) WaitResponse {
 	// A caller that times out has to decide what to do next, and the one
 	// fact that bears on it is whether the harness is still saying
 	// anything. Mjolnir will not end the turn for silence on its own, so
@@ -464,7 +443,7 @@ func timeoutResponse(session *ViewerSession, observation *sessionruntime.WaitObs
 	}
 	return WaitResponse{
 		Diagnostic:             nil,
-		PendingElicitations:    slices.Clone(session.PendingElicitations),
+		PendingElicitations:    slices.Clone(core.ElicitationsIn(session.PendingElicitations, localizer)),
 		Usage:                  nil,
 		Outcome:                sessionruntime.WaitOutcomeTimeout,
 		StopReason:             nil,
@@ -482,7 +461,7 @@ func timeoutResponse(session *ViewerSession, observation *sessionruntime.WaitObs
 		RetryAssessmentPending: observation.RetryAssessmentPending,
 		QuotaRecovery:          cloneOption(observation.QuotaRecovery),
 		Relay:                  cloneOption(relay),
-		Session:                ApiSessionFromViewer(session),
+		Session:                ApiSessionFromViewer(session, localizer),
 	}
 }
 
@@ -611,8 +590,12 @@ func buildObservation(
 
 // apiTurnOutcome: older v1 clients reject unknown fields inside this shared
 // turn type. Usage travels in the new top-level wait field and the dedicated
-// usage endpoint.
-func apiTurnOutcome(turn core.MaterializedTurnOutcome) core.MaterializedTurnOutcome {
+// usage endpoint. The reason of an interruption is worded for the client.
+func apiTurnOutcome(turn core.MaterializedTurnOutcome, localizer l10n.Localizer) core.MaterializedTurnOutcome {
+	if interrupted, ok := turn.Outcome.(core.TurnOutcomeKindInterrupted); ok && turn.Diagnostic == nil && turn.Words != nil {
+		interrupted.Message = turn.Words.In(localizer)
+		turn.Outcome = interrupted
+	}
 	turn.AnsweredThrough = nil
 	turn.Usage = nil
 	turn.Diagnostic = nil
@@ -628,7 +611,8 @@ func finishWait(
 	decision sessionruntime.WaitDecision,
 	relay *RelayHealth,
 ) (WaitResponse, error) {
-	session := ApiSessionFromViewer(viewerSession)
+	localizer := requestLocalizer(ctx)
+	session := ApiSessionFromViewer(viewerSession, localizer)
 	session.Assessment = cloneOption(observation.Assessment)
 	activity := observation.Activity
 	session.ActivityState = &activity
@@ -652,8 +636,8 @@ func finishWait(
 	session.LastTurnOutcome = cloneOption(observation.LastTurnOutcome)
 	session.LastTurnDiagnostic = nil
 	if session.LastTurnOutcome != nil {
-		session.LastTurnDiagnostic = cloneOption(session.LastTurnOutcome.Diagnostic)
-		outcome := apiTurnOutcome(*session.LastTurnOutcome)
+		session.LastTurnDiagnostic = session.LastTurnOutcome.DiagnosticIn(localizer)
+		outcome := apiTurnOutcome(*session.LastTurnOutcome, localizer)
 		session.LastTurnOutcome = &outcome
 	}
 	// The published view is a step behind the live actor the decision was
@@ -692,11 +676,18 @@ func finishWait(
 		}
 		reportSource = &source
 	}
+	// The message is often the diagnostic's, and a client prints it once only
+	// while the two read the same, so both are worded here.
+	message := decision.Message
+	if decision.MessageWords != nil {
+		worded := decision.MessageWords.In(localizer)
+		message = &worded
+	}
 	response := WaitResponse{
 		PendingElicitations:    nil,
 		Outcome:                decision.Outcome,
 		StopReason:             decision.StopReason,
-		Message:                decision.Message,
+		Message:                message,
 		FinalMessage:           handback,
 		ReportSource:           reportSource,
 		TurnID:                 decision.TurnID,
@@ -710,11 +701,11 @@ func finishWait(
 		Session:                session,
 	}
 	if decidedTurn != nil {
-		response.Diagnostic = cloneOption(decidedTurn.Diagnostic)
+		response.Diagnostic = decidedTurn.DiagnosticIn(localizer)
 		response.Usage = cloneOption(decidedTurn.Usage)
 	}
 	if decision.Outcome == sessionruntime.WaitOutcomeInputRequired {
-		response.PendingElicitations = slices.Clone(observation.PendingElicitations)
+		response.PendingElicitations = slices.Clone(core.ElicitationsIn(observation.PendingElicitations, localizer))
 		if response.PendingElicitations == nil {
 			response.PendingElicitations = []core.ElicitationRequest{}
 		}

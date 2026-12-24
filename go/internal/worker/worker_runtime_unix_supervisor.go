@@ -77,12 +77,24 @@ func stopFailedCoordinator(abort context.CancelFunc, peer *core.JoinHandle[coord
 }
 
 // awaitCoordinatorAfterACP tells the coordinator the ACP runtime has exited,
-// so it records the events that are left, and returns how it ended.
-func awaitCoordinatorAfterACP(peer *core.JoinHandle[coordinatorResult], acpExited *cancellationToken) (*core.SuspendRequest, error) {
+// so it records the events that are left, and returns how it ended. When
+// stopping closes first, the coordinator is aborted, because it may be waiting
+// for a harness home that does not answer.
+func awaitCoordinatorAfterACP(relay *RelayCell, abort context.CancelFunc, peer *core.JoinHandle[coordinatorResult], acpExited *cancellationToken, stopping <-chan struct{}) (*core.SuspendRequest, error) {
 	acpExited.cancel()
+	select {
+	case <-peer.Done():
+	case <-stopping:
+		relay.quiesceShutdown.closeAndWait(context.Background())
+		abort()
+	}
 	result, joinErr := peer.Join(context.Background())
 	if joinErr != nil {
 		return nil, fmt.Errorf("relay event task stopped: %w", joinErr)
+	}
+	if errors.Is(result.err, context.Canceled) {
+		// Only the abort above ends it like this. It did not fail.
+		return relay.quiesceShutdown.acceptedRequest(), nil
 	}
 	return result.accepted, result.err
 }

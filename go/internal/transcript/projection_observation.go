@@ -280,6 +280,7 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 		pushSystemMessage(mutation, event, l10n.Msg("permission auto-approved: %s (%s)", observation.OptionName, observation.OptionID))
 	case core.RelayObservationElicitationRequested:
 		request := observation.Request
+		request.Words = observation.Words
 		pending := slices.DeleteFunc(slices.Clone(current.PendingElicitations), func(existing core.ElicitationRequest) bool {
 			return existing.ID == request.ID
 		})
@@ -359,6 +360,7 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 			commandID:      observation.CommandID,
 			command:        observation.Command,
 			message:        observation.Message,
+			words:          observation.Words,
 			reason:         observation.Reason,
 			continuationID: observation.ContinuationID,
 		}, mutation)
@@ -411,9 +413,9 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 			return err
 		}
 	case core.RelayObservationWarning:
-		pushSystemMessage(mutation, event, l10n.Msg("warning: %s", observation.Message))
+		pushSystemMessage(mutation, event, warningLine(observation.Message, observation.Words))
 	case core.RelayObservationSessionFault:
-		pushSystemMessage(mutation, event, l10n.Msg("warning: %s", observation.Message))
+		pushSystemMessage(mutation, event, warningLine(observation.Message, nil))
 	case core.RelayObservationSessionRestarted:
 		setPendingElicitations(mutation, []core.ElicitationRequest{})
 		configuration := cloneSessionConfiguration(current.Configuration)
@@ -855,7 +857,12 @@ func projectCommandCompleted(
 ) error {
 	commandID := observation.CommandID
 	if prompt, ok := observation.Outcome.(core.RelayCommandOutcomePrompt); ok && prompt.Quiet {
-		endParkQuestion(index, event, commandID, mutation)
+		endParkQuestion(index, event, commandID, core.MaterializedTurnOutcome{
+			Diagnostic: cloneDiagnostic(prompt.Diagnostic),
+			Words:      prompt.DiagnosticWords,
+			Usage:      cloneUsage(prompt.Usage),
+			Outcome:    core.TurnOutcomeKindCompleted{StopReason: prompt.StopReason},
+		}, mutation)
 		return nil
 	}
 	mutation.CompletedCommands = append(mutation.CompletedCommands, core.MaterializedCompletedCommand{CommandID: commandID, TerminalOrdinal: event.Ordinal})
@@ -912,6 +919,7 @@ func projectCommandCompleted(
 		}
 		turnOutcome := &core.MaterializedTurnOutcome{
 			Diagnostic:       cloneDiagnostic(outcome.Diagnostic),
+			Words:            outcome.DiagnosticWords,
 			Usage:            cloneUsage(outcome.Usage),
 			CommandID:        commandID,
 			CompletedOrdinal: event.Ordinal,
@@ -993,11 +1001,20 @@ type commandFailure struct {
 	commandID string
 	command   core.RelayCommandKind
 	message   string
-	reason    *core.OutcomeReason
+	// words is message in pieces; nil when it was recorded without them.
+	words  *l10n.Message
+	reason *core.OutcomeReason
 	// rejected distinguishes CommandRejected from CommandInterrupted.
 	rejected bool
 	// continuationID is the interrupted prompt's recovery command, if any.
 	continuationID *string
+}
+
+func (f *commandFailure) outcome() core.TurnOutcomeKind {
+	if f.rejected {
+		return core.TurnOutcomeKindRejected{Reason: f.reason, Message: f.message}
+	}
+	return core.TurnOutcomeKindInterrupted{Reason: f.reason, Message: f.message}
 }
 
 func projectCommandFailure(
@@ -1009,7 +1026,7 @@ func projectCommandFailure(
 ) {
 	commandID := failure.commandID
 	if core.IsParkQuestion(commandID) && !parkQuestionWorks(current, commandID) {
-		endParkQuestion(index, event, commandID, mutation)
+		endParkQuestion(index, event, commandID, core.MaterializedTurnOutcome{Outcome: failure.outcome(), Words: failure.words}, mutation)
 		return
 	}
 	mutation.CompletedCommands = append(mutation.CompletedCommands, core.MaterializedCompletedCommand{CommandID: commandID, TerminalOrdinal: event.Ordinal})
@@ -1099,15 +1116,12 @@ func projectCommandFailure(
 			AcceptedOrdinal:  acceptedOrdinal,
 			CompletedOrdinal: event.Ordinal,
 			CompletedAtMs:    event.RecordedAtMs,
+			Outcome:          failure.outcome(),
+			Words:            failure.words,
 		}
 		if active != nil {
 			start := active.TurnStartPosition
 			outcome.TurnStartPosition = &start
-		}
-		if failure.rejected {
-			outcome.Outcome = core.TurnOutcomeKindRejected{Reason: failure.reason, Message: message}
-		} else {
-			outcome.Outcome = core.TurnOutcomeKindInterrupted{Reason: failure.reason, Message: message}
 		}
 		mutation.LastTurnOutcome = outcome
 		if active != nil {
@@ -1122,23 +1136,29 @@ func projectCommandFailure(
 		if existing := index.get(userShellItemID(commandID)); existing != nil {
 			item := cloneTranscriptItem(existing)
 			if body, ok := item.Body.(core.TranscriptBodySystem); ok {
-				item.Body = userShellInterrupted(body, message)
+				item.Body = userShellInterrupted(body, message, failure.words)
 			}
 			item.LastChangedAtMs = max(item.LastChangedAtMs, event.RecordedAtMs)
 			upsert(mutation, item)
 		}
 	case promptWasStarted && !failure.rejected:
-		words := l10n.Msg("Work interrupted: %s", message)
+		words := l10n.Msg("Work interrupted: %s", sentenceArg(message, failure.words))
 		pushSystemWithWords(mutation, event,
 			fmt.Sprintf("%s%d", core.WorkInterruptedItemPrefix, event.Ordinal),
 			words.English(), &words)
 	case command == core.RelayCommandKindCancelTurn && message == core.InterruptTurnChanged:
 		pushSystemMessage(mutation, event, l10n.Msg(core.InterruptTurnChanged))
+	case command == core.RelayCommandKindCancelTurn && message == core.InterruptPromptTurnChanged:
+		pushSystemMessage(mutation, event, l10n.Msg(core.InterruptPromptTurnChanged))
 	case !controllerCoordination(command) || (failure.reason != nil && !failure.reason.ExpectedCancellation()):
 		// The command id is internal. The relay event keeps it for
 		// diagnosis, and the log line below ties it to the notice.
 		slog.Info("relay command did not complete", "command_id", commandID, "command", command, "message", message)
-		pushSystem(mutation, event, message)
+		if failure.words != nil {
+			pushSystemMessage(mutation, event, *failure.words)
+		} else {
+			pushSystem(mutation, event, message)
+		}
 	}
 	// Expected coordination cleanup stays in the journal and API. Typed
 	// control failures remain visible to the person.
@@ -1465,11 +1485,11 @@ func userShellWithStatus(body core.TranscriptBodySystem, status l10n.Message, en
 	return body
 }
 
-func userShellInterrupted(body core.TranscriptBodySystem, message string) core.TranscriptBodySystem {
+func userShellInterrupted(body core.TranscriptBodySystem, message string, words *l10n.Message) core.TranscriptBodySystem {
 	if body.Words != nil && !body.Words.IsZero() {
 		return userShellLine(body.Words.
 			WithArg(userShellStatusArg, l10n.MsgC("shell command", "interrupted")).
-			WithArg(userShellErrorArg, l10n.Msg("\nerror: %s", message)))
+			WithArg(userShellErrorArg, l10n.Msg("\nerror: %s", sentenceArg(message, words))))
 	}
 	body = userShellWithStatus(body, l10n.Message{}, "interrupted")
 	body.Text = fmt.Sprintf("%s\nerror: %s", body.Text, message)

@@ -642,7 +642,7 @@ func recordWorkerLastWords() {
 		return
 	}
 	reason := "panic: " + core.PanicMessage(recovered)
-	core.DiagnosticStderr("%s", reason)
+	core.DiagnosticStderr("panic: %s", core.PanicReport(recovered))
 	if lastWordsRoot != "" {
 		root := lastWordsRoot
 		lastWordsGate.RecordOnceNonblocking(func() { writeWorkerExitRecord(root, reason) })
@@ -659,6 +659,8 @@ func recordWorkerLastWords() {
 func bootstrapLoginEnvironment(ctx context.Context, parsed *cli, owner *worker.WorkerRootOwner) error {
 	if runtime.GOOS == "windows" {
 		// Windows workers have no login shell to take the environment from.
+		// The commands that start a harness read the account's environment
+		// themselves (initializeWindowsEnvironment).
 		return nil
 	}
 	if parsed.loginEnvironmentReady {
@@ -686,6 +688,46 @@ func bootstrapLoginEnvironment(ctx context.Context, parsed *cli, owner *worker.W
 		return nil
 	}
 	return bootstrapLoginEnvironmentReexec(ctx, args.command, needsLogin, owner)
+}
+
+// applyLaunchSettings puts what launch says about its target onto the
+// account's environment.
+func applyLaunchSettings(environment harnessinstall.LoginEnvironmentEnvironment, launch *core.WorkerLaunchConfig, containerHome string) {
+	harnessinstall.ApplyTargetSettings(core.ThisMachineOS(), environment, launch.TargetEnvironment, containerHome)
+	if launch.NoGithubCredentials {
+		core.RemoveGithubAuthenticationEnvironment(environment)
+	}
+}
+
+// removePrivateSettings removes the settings the worker consumes from its
+// launch config. They never enter the environment its subprocesses inherit.
+func removePrivateSettings(environment harnessinstall.LoginEnvironmentEnvironment) {
+	for _, name := range append([]string{core.WorkerTelemetryCapture, core.WorkerTelemetryConsent, core.SessionGitConfigIncludePath},
+		core.JevPrivateEnvironment...) {
+		core.RemoveEnvironmentForTarget(environment, name, core.ThisMachineOS())
+	}
+}
+
+// initializeWindowsEnvironment gives a Windows worker the environment a Unix
+// worker gets from its login re-exec: the account's, with launch's settings.
+// Without the settings, what a target says about XDG_CONFIG_HOME and
+// XDG_DATA_HOME is lost under a harness's staged home (#2253). It does
+// nothing on other systems, nor for a checkpoint-only worker, which starts no
+// harness.
+func initializeWindowsEnvironment(ctx context.Context, launch *core.WorkerLaunchConfig) error {
+	if runtime.GOOS != "windows" || launch.RunMode == core.WorkerRunModeCheckpointOnly {
+		return nil
+	}
+	environment, err := harnessinstall.Discover(ctx)
+	if err == nil {
+		applyLaunchSettings(environment, launch, "")
+		removePrivateSettings(environment)
+		err = harnessinstall.Initialize(environment)
+	}
+	if err != nil {
+		return fmt.Errorf("initialize worker environment: %w", err)
+	}
+	return nil
 }
 
 // envVars is std::env::vars(): the process environment as name and value.
@@ -981,8 +1023,9 @@ func runWorker(parsed *cli, exitRoot string, owner *worker.WorkerRootOwner) erro
 		worker.RecordStartupStep(exitRoot, core.WorkerStartupStepLoginEnvironment)
 	}
 	ctx := context.Background()
-	if _, discovery := parsed.command.(commandWorker).command.(workerCommandDiscoverConfig); discovery {
-		// The daemon holds the probe's input open and sends nothing on it, so
+	switch parsed.command.(commandWorker).command.(type) {
+	case workerCommandDiscoverConfig, workerCommandPrepareHarness:
+		// The daemon holds this command's input open and sends it nothing, so
 		// its end means the daemon is gone. The login re-exec keeps the input,
 		// and the re-executed process watches it again.
 		var stop context.CancelFunc
@@ -991,6 +1034,7 @@ func runWorker(parsed *cli, exitRoot string, owner *worker.WorkerRootOwner) erro
 		// Installer locks, downloads and commands watch the preparation's
 		// token, not the context.
 		ctx = core.WithPreparationCancellation(ctx, ctx)
+	default:
 	}
 	if err := bootstrapLoginEnvironment(ctx, parsed, owner); err != nil {
 		return fmt.Errorf("initialize worker environment: %w", err)
@@ -1025,10 +1069,16 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		}
 		capture, consent := worker.ConsumeWorkerTelemetry(&launch)
 		owner.PrepareCrashOutput(capture, consent)
+		if err := initializeWindowsEnvironment(ctx, &launch); err != nil {
+			return err
+		}
 		return worker.RunDaemonOwned(ctx, owner, launch)
 	case workerCommandPrepareHarness:
 		launch, err := core.WorkerLaunchConfigRead(command.config)
 		if err != nil {
+			return err
+		}
+		if err := initializeWindowsEnvironment(ctx, &launch); err != nil {
 			return err
 		}
 		return worker.PrepareManagedHarness(ctx, launch)

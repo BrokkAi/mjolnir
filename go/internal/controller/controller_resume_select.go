@@ -151,46 +151,69 @@ func ensureMirrorCheckoutOwnedBy(source restoreSource, checkout core.Checkout) e
 	return nil
 }
 
-func destinationSettingsOf(target core.TargetTemplate, inheritedSize core.SessionResourceAllocation, inheritedMounts []core.AdditionalMount, requestedSize core.SessionResourceAllocation, requestedMounts *[]core.AdditionalMount) (core.SessionResourceAllocation, []core.AdditionalMount, *l10n.Message) {
+// droppedSettings is what a session has saved for a container and a bare
+// destination cannot use.
+type droppedSettings struct {
+	size bool
+	// mounts are the host paths of the attached directories.
+	mounts []string
+}
+
+func (d droppedSettings) any() bool { return d.size || len(d.mounts) > 0 }
+
+// moveNotice says that the session lost the settings: a Move removes them.
+// Each case is one whole sentence, so a translation can word it.
+func (d droppedSettings) moveNotice() (l10n.Message, bool) {
+	sources := strings.Join(d.mounts, ", ")
+	switch {
+	case d.size && len(d.mounts) > 0:
+		return l10n.Msg("This session's container size and attached directories %s don't apply on a bare target and were dropped.", sources), true
+	case d.size:
+		return l10n.Msg("This session's container size doesn't apply on a bare target and was dropped."), true
+	case len(d.mounts) > 0:
+		return l10n.Msg("This session's attached directories %s don't apply on a bare target and were dropped.", sources), true
+	}
+	return l10n.Message{}, false
+}
+
+// resumeNotice says that the session runs without the settings: a Resume
+// leaves them saved on the session.
+func (d droppedSettings) resumeNotice() (l10n.Message, bool) {
+	sources := strings.Join(d.mounts, ", ")
+	switch {
+	case d.size && len(d.mounts) > 0:
+		return l10n.Msg("This session started without its container size and attached directories %s, which don't apply on a bare target. They stay saved for a later resume in a container.", sources), true
+	case d.size:
+		return l10n.Msg("This session started without its container size, which doesn't apply on a bare target. It stays saved for a later resume in a container."), true
+	case len(d.mounts) > 0:
+		return l10n.Msg("This session started without its attached directories %s, which don't apply on a bare target. They stay saved for a later resume in a container.", sources), true
+	}
+	return l10n.Message{}, false
+}
+
+func destinationSettingsOf(target core.TargetTemplate, inheritedSize core.SessionResourceAllocation, inheritedMounts []core.AdditionalMount, requestedSize core.SessionResourceAllocation, requestedMounts *[]core.AdditionalMount) (core.SessionResourceAllocation, []core.AdditionalMount, droppedSettings) {
 	bare := core.IsBareProjectTarget(target)
 	_, inheritedContainer := inheritedSize.(core.SessionResourceAllocationContainer)
-	dropSize := bare && requestedSize == nil && inheritedContainer
-	dropMounts := bare && requestedMounts == nil && len(inheritedMounts) > 0
-	var sources string
-	if dropMounts {
-		paths := make([]string, len(inheritedMounts))
-		for index, mount := range inheritedMounts {
-			paths[index] = mount.Source
+	dropped := droppedSettings{size: bare && requestedSize == nil && inheritedContainer}
+	if bare && requestedMounts == nil {
+		for _, mount := range inheritedMounts {
+			dropped.mounts = append(dropped.mounts, mount.Source)
 		}
-		sources = strings.Join(paths, ", ")
-	}
-	// One whole sentence for each thing dropped, so a translation can word it.
-	var notice *l10n.Message
-	switch {
-	case dropSize && dropMounts:
-		words := l10n.Msg("This session's container size and attached directories %s don't apply on a bare target and were dropped.", sources)
-		notice = &words
-	case dropSize:
-		words := l10n.Msg("This session's container size don't apply on a bare target and were dropped.")
-		notice = &words
-	case dropMounts:
-		words := l10n.Msg("This session's attached directories %s don't apply on a bare target and were dropped.", sources)
-		notice = &words
 	}
 	size := requestedSize
-	if size == nil && !dropSize {
+	if size == nil && !dropped.size {
 		size = inheritedSize
 	}
 	var mounts []core.AdditionalMount
 	switch {
 	case requestedMounts != nil:
 		mounts = *requestedMounts
-	case dropMounts:
+	case len(dropped.mounts) > 0:
 		mounts = []core.AdditionalMount{}
 	default:
 		mounts = inheritedMounts
 	}
-	return size, mounts, notice
+	return size, mounts, dropped
 }
 
 type verifiedMirror struct {
@@ -764,11 +787,8 @@ func moveDestinationNoticeOf(target core.TargetTemplate, operation *core.MoveOpe
 	if source == nil {
 		return l10n.Message{}, false
 	}
-	_, _, notice := destinationSettings(target, source.ResourceAllocation, slices.Clone(source.AdditionalMounts), nil, nil)
-	if notice == nil {
-		return l10n.Message{}, false
-	}
-	return *notice, true
+	_, _, dropped := destinationSettings(target, source.ResourceAllocation, slices.Clone(source.AdditionalMounts), nil, nil)
+	return dropped.moveNotice()
 }
 
 func (r *resumePhaseTimer) logCompleted() {

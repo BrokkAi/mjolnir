@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 const kimiTaskPollInterval = 500 * time.Millisecond
@@ -245,26 +246,26 @@ func (m *KimiTaskMonitor) refresh(ctx context.Context, relay *RelayCell, force b
 		snapshot KimiTaskSnapshot
 		err      error
 	}
-	scanned, joinErr := core.SpawnBlocking(func() scan {
+	scanned, stopped := fileReadOffRuntime(ctx, "Kimi task scan", func() (scan, error) {
 		sessionDir, err := ResolveSessionDir(home, nativeSessionID)
 		if err != nil {
 			// Resolving or reading the journal can fail transiently. Return
 			// the follower so its cursor survives the failure; the next
 			// successful scan still sees the records written while access
 			// was broken.
-			return scan{follower: follower, err: err}
+			return scan{follower: follower, err: err}, nil
 		}
 		wirePath := kimiMainWirePath(sessionDir)
 		if follower == nil || follower.WirePath() != wirePath {
 			opened, err := KimiWireFollowerOpen(wirePath, leftOpen)
 			if err != nil {
-				return scan{follower: follower, err: err}
+				return scan{follower: follower, err: err}, nil
 			}
 			follower = opened
 		}
 		refreshed, err := follower.Refresh()
 		if err != nil {
-			return scan{follower: follower, err: err}
+			return scan{follower: follower, err: err}, nil
 		}
 		var snapshot KimiTaskSnapshot
 		switch refreshed := refreshed.(type) {
@@ -272,16 +273,19 @@ func (m *KimiTaskMonitor) refresh(ctx context.Context, relay *RelayCell, force b
 			snapshot = refreshed.Value
 		default:
 			if snapshot, err = follower.Rescan(); err != nil {
-				return scan{follower: follower, err: err}
+				return scan{follower: follower, err: err}, nil
 			}
 		}
-		return scan{follower: follower, snapshot: snapshot}
-	}).Join(ctx)
+		return scan{follower: follower, snapshot: snapshot}, nil
+	})
 	switch {
-	case joinErr != nil:
-		// The blocking task panicked and its owned follower is gone.
+	case ctx.Err() != nil:
+		// The coordinator is ending: an abandoned scan did not fail.
+		return ctx.Err()
+	case stopped != nil:
+		// The scan panicked and its owned follower is gone.
 		m.follower = nil
-		return m.recordFailure(relay, fmt.Errorf("Kimi background task scan stopped: %s", joinErr))
+		return m.recordFailure(relay, fmt.Errorf("Kimi background task scan stopped: %s", stopped))
 	case scanned.err != nil:
 		// A transient resolve/read failure keeps the last good cursor, so a
 		// turn that ends, or opens and ends, while access is broken is still
@@ -346,7 +350,7 @@ func (m *KimiTaskMonitor) refresh(ctx context.Context, relay *RelayCell, force b
 // background task tracking is unavailable.
 //
 // The caller decides whether the follower survives the failure: a transient
-// journal error keeps it, a lost blocking task cannot.
+// journal error keeps it, a scan that panicked cannot.
 func (m *KimiTaskMonitor) recordFailure(relay *RelayCell, err error) error {
 	if m.consecutiveFailures < math.MaxUint32 {
 		m.consecutiveFailures++
@@ -354,14 +358,15 @@ func (m *KimiTaskMonitor) recordFailure(relay *RelayCell, err error) error {
 	exponent := min(max(m.consecutiveFailures, 1)-1, 4)
 	delay := min(kimiTaskPollInterval*time.Duration(uint32(1)<<exponent), kimiTaskMaxRetryDelay)
 	m.retryAt = time.Now().Add(delay)
-	message := "Kimi background task tracking is unavailable; worker replacement is blocked: " + err.Error()
+	words := l10n.Msg("Kimi background task tracking is unavailable; worker replacement is blocked: %s", err.Error())
+	message := words.English()
 	warn := m.lastWarning == nil || *m.lastWarning != message
 	if err := RelayWriteValue(relay, func(guard *DurableRelay) error {
 		if err := guard.KimiBackgroundTasksUnavailable(); err != nil {
 			return err
 		}
 		if warn {
-			if _, err := guard.RecordObservation(core.RelayObservationWarning{Message: message}); err != nil {
+			if _, err := guard.RecordObservation(core.RelayWarningOf(words)); err != nil {
 				return err
 			}
 		}
@@ -473,8 +478,7 @@ func prepareKimiRuntimeEvent(ctx context.Context, monitor *KimiTaskMonitor, rela
 			return err
 		}
 		if native := monitor.promptDiagnostic(); native != nil {
-			current.Message = "prompt failed: " + native.Message
-			*event = current
+			*event = core.RuntimeWarningOf(l10n.Msg("prompt failed: %s", native.Message))
 		}
 		return nil
 	case core.RuntimeEventPromptFinished:

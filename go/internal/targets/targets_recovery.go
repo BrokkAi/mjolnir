@@ -337,7 +337,7 @@ func ParkedContainerOf(locator *core.TargetsTargetLocator, sessionID string) (*P
 		return nil, nil
 	}
 	owner := sessionID
-	if core.IsBorrowed(locator) {
+	if locator.BorrowedFrom != nil {
 		owner = *locator.BorrowedFrom
 	}
 	return &ParkedContainer{endpoint: endpoint, plan: containerRecoveryPlan(locator, owner)}, nil

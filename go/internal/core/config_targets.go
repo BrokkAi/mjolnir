@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"math"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -1228,7 +1229,9 @@ func defaultNamedMachinePrefix() string { return LegacyWorkspacePrefix }
 
 // validateWorkspacePrefix rejects a remote workspace directory that would
 // escape the login home or name the home itself. Shared by SSH machines and
-// the targets that resolve from them so both report the same rule.
+// the targets that resolve from them so both report the same rule. It is the
+// rule for loading a file, looser than the one for creating a session;
+// Config.ValidateEditFrom holds a changed prefix to that one.
 func validateWorkspacePrefix(workspacePrefix string, format l10n.Text, args ...any) error {
 	unsafe := workspacePrefix == ""
 	for _, component := range pathComponents(workspacePrefix) {
@@ -1275,8 +1278,8 @@ type TargetTemplate interface {
 	// matter when a session is launched.
 	//
 	// Build cache settings are captured at provisioning. RAM admission
-	// policy is consulted for future launches. Both may be edited while a
-	// session is running.
+	// policy and writable paths are consulted for future launches. All may be
+	// edited while a session is running.
 	WithoutLaunchOnlySettings() TargetTemplate
 	ExecutionPolicy() ExecutionPolicy
 	// PermissionMode is the approval behavior of a target that runs the
@@ -1303,7 +1306,12 @@ type TargetTemplate interface {
 	MarshalJSON() ([]byte, error)
 }
 
-type TargetTemplateLocalBare struct{}
+type TargetTemplateLocalBare struct {
+	// WritablePaths is directories of the machine that an agent working
+	// under configured approvals may write beside its project: absolute, or
+	// starting with `~/` for the login's home there.
+	WritablePaths []string
+}
 
 type TargetTemplateLocalPodman struct {
 	ContainerTemplate ContainerTemplate
@@ -1332,6 +1340,8 @@ type TargetTemplateSshBare struct {
 	SSH             SshConnection
 	Permissions     PermissionMode
 	WorkspacePrefix string
+	// WritablePaths is described on TargetTemplateLocalBare.
+	WritablePaths []string
 }
 
 type TargetTemplateSshPodman struct {
@@ -1453,6 +1463,15 @@ func targetTemplateKindName(t TargetTemplate) string {
 }
 
 func targetTemplateWithoutLaunchOnlySettings(t TargetTemplate) TargetTemplate {
+	switch bare := t.(type) {
+	case TargetTemplateLocalBare:
+		bare.WritablePaths = nil
+		return bare
+	case TargetTemplateSshBare:
+		bare.WritablePaths = nil
+		return bare
+	default:
+	}
 	container := t.Container()
 	if container == nil {
 		return t
@@ -1461,6 +1480,37 @@ func targetTemplateWithoutLaunchOnlySettings(t TargetTemplate) TargetTemplate {
 	stripped.BuildCache = nil
 	stripped.MemoryHardLimit = nil
 	return t.withContainer(stripped)
+}
+
+// TargetWritablePaths is the writable_paths that template gives a session
+// running at backend. They name directories of the template's machine, so a
+// session that is still on another one, because the target was changed since
+// it was placed, gets none.
+func TargetWritablePaths(template TargetTemplate, backend *TargetsTargetLocator) []string {
+	switch template := template.(type) {
+	case TargetTemplateLocalBare:
+		if backend.Kind == TargetsTargetLocatorLocalBare {
+			return template.WritablePaths
+		}
+	case TargetTemplateSshBare:
+		configured := SshTargetFromSshConnection(&template.SSH)
+		if (backend.Kind == TargetsTargetLocatorSshBare || backend.Kind == TargetsTargetLocatorSshHostBare) &&
+			backend.HostOS() == template.HostOS() && SameSshTarget(backend.SSH, &configured) {
+			return template.WritablePaths
+		}
+	default:
+	}
+	return nil
+}
+
+func validateWritablePaths(id string, os SshHostOs, paths []string) error {
+	for _, path := range paths {
+		if _, _, ok := WritablePathForSSH(os, path); !ok {
+			return l10n.NewError("target %s: writable path %s must be absolute on that machine, or start with ~/ and name a directory below the home directory, and must not contain ..",
+				debugString(id), debugString(path))
+		}
+	}
+	return nil
 }
 
 func targetTemplateExecutionPolicy(t TargetTemplate) ExecutionPolicy {
@@ -1533,7 +1583,7 @@ func targetTemplateValidate(t TargetTemplate, id string) error {
 	}
 	switch t := t.(type) {
 	case TargetTemplateLocalBare:
-		return nil
+		return validateWritablePaths(id, t.HostOS(), t.WritablePaths)
 	case TargetTemplateLocalPodman:
 		if err := t.ContainerTemplate.validate(id); err != nil {
 			return err
@@ -1559,6 +1609,9 @@ func targetTemplateValidate(t TargetTemplate, id string) error {
 		return nil
 	case TargetTemplateSshBare:
 		if err := t.SSH.validate(id); err != nil {
+			return err
+		}
+		if err := validateWritablePaths(id, t.HostOS(), t.WritablePaths); err != nil {
 			return err
 		}
 		return validateWorkspacePrefix(t.WorkspacePrefix, "target template %s has an unsafe workspace prefix", debugString(id))
@@ -1617,6 +1670,7 @@ func marshalTargetTemplateJSON(t TargetTemplate) ([]byte, error) {
 	object.field("kind", t.KindName())
 	switch t := t.(type) {
 	case TargetTemplateLocalBare:
+		object.fieldUnless(len(t.WritablePaths) == 0, "writable_paths", t.WritablePaths)
 	case TargetTemplateLocalPodman:
 		object.flatten(t.ContainerTemplate)
 	case TargetTemplateLocalDocker:
@@ -1636,6 +1690,7 @@ func marshalTargetTemplateJSON(t TargetTemplate) ([]byte, error) {
 		object.flatten(t.SSH)
 		object.field("permissions", t.Permissions)
 		object.field("workspace_prefix", t.WorkspacePrefix)
+		object.fieldUnless(len(t.WritablePaths) == 0, "writable_paths", t.WritablePaths)
 	case TargetTemplateSshPodman:
 		object.flatten(t.SSH)
 		object.flatten(t.ContainerTemplate)
@@ -1668,6 +1723,13 @@ func UnmarshalTargetTemplateJSON(data []byte) (TargetTemplate, error) {
 		err := json.Unmarshal(data, &value)
 		return value, err
 	}
+	writablePaths := func() ([]string, error) {
+		var value struct {
+			WritablePaths []string `json:"writable_paths"`
+		}
+		err := json.Unmarshal(data, &value)
+		return value.WritablePaths, err
+	}
 	sshContainer := func() (SshConnection, ContainerTemplate, error) {
 		connection, err := ssh()
 		if err != nil {
@@ -1678,7 +1740,8 @@ func UnmarshalTargetTemplateJSON(data []byte) (TargetTemplate, error) {
 	}
 	switch kind {
 	case "local-bare":
-		return TargetTemplateLocalBare{}, nil
+		paths, err := writablePaths()
+		return TargetTemplateLocalBare{WritablePaths: paths}, err
 	case "local-podman":
 		value, err := container()
 		return TargetTemplateLocalPodman{ContainerTemplate: value}, err
@@ -1717,7 +1780,8 @@ func UnmarshalTargetTemplateJSON(data []byte) (TargetTemplate, error) {
 				return nil, err
 			}
 		}
-		return value, nil
+		value.WritablePaths, err = writablePaths()
+		return value, err
 	case "ssh-podman":
 		connection, value, err := sshContainer()
 		return TargetTemplateSshPodman{SSH: connection, ContainerTemplate: value}, err
@@ -1846,6 +1910,33 @@ func OffersAttachedDirectories(template TargetTemplate) bool {
 	_, ok := MountHistoryHost(template)
 	_, nitro := template.(TargetTemplateSshNitro)
 	return ok && !nitro
+}
+
+// RequestedContainerSettings is the size and directories a Resume or Move of an
+// existing session names for target. A bare target takes neither and the daemon
+// refuses a request that names them, so there it names none: the daemon then
+// starts without the session's saved ones and says so in the conversation.
+func RequestedContainerSettings(target TargetTemplate, size SessionResourceAllocation, mounts []AdditionalMount) (SessionResourceAllocation, *[]AdditionalMount) {
+	if target != nil && IsBareProjectTarget(target) {
+		return nil, nil
+	}
+	requested := append([]AdditionalMount{}, mounts...)
+	return size, &requested
+}
+
+// SameTargetMachine reports whether two definitions of a target start sessions
+// in the same kind of environment on the same machine, so what was chosen or
+// checked under one still holds under the other. Other settings, such as the
+// image, may differ.
+func SameTargetMachine(left, right TargetTemplate) bool {
+	if reflect.TypeOf(left) != reflect.TypeOf(right) {
+		return false
+	}
+	from, to := targetTemplateSSHConnection(left), targetTemplateSSHConnection(right)
+	if from == nil || to == nil {
+		return from == to
+	}
+	return from.Os == to.Os && SameSshConnection(*from, *to)
 }
 
 // ProjectHistoryHost is the host key whose project-directory history belongs

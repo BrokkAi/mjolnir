@@ -2126,7 +2126,7 @@ func TestReserveResumeContainerCapacityClampsToTheAdmissionSample(t *testing.T) 
 	resumeSaveSession(t, &session)
 	state := testRuntimeStateFollowingStore(t)
 
-	if limits := state.containerHostLimits("podman"); limits != nil {
+	if limits := state.containerHostLimits(&config, "podman"); limits != nil {
 		t.Fatalf("published limits = %+v, want none before the feed is set", limits)
 	}
 	target := core.DeploymentCapacityTarget{
@@ -3239,5 +3239,41 @@ func TestLastChildDeletionKeepsParentLostThroughHostRemoval(t *testing.T) {
 	resumeMust(t, err)
 	if ids := tombstoneSessionIDs(&loaded); len(ids) != 0 || !loaded.State.Sessions.ContainsKey(parent.ID) {
 		t.Fatalf("unexpected startup cleanup after host name reuse: %v", ids)
+	}
+}
+
+func TestDiscardLostSessionRetainsTargetlessParkedChildWithMirror(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	parent := runtimeTestSession("parent", core.DefaultWorkspaceID, core.SessionStateRunning)
+	resumeSaveSession(t, &parent)
+	for _, id := range []string{"mirrored", "disposable"} {
+		child := runtimeTestSession(id, parent.WorkspaceID, core.SessionStateLost)
+		relation := runtimeTestSubagent(id, parent.ID)
+		relation.Orchestrator = true
+		resumeRegisterSubagent(t, &child, relation, true)
+	}
+	_, err := store.PublishGeneration("mirrored", 1, 1, "build", store.MirrorManifestSHA256([]byte("{}")), false)
+	resumeMust(t, err)
+	// Recreate the marker written by older Spot fencing even for a mirrored child.
+	db, err := store.OpenConnectionReadWrite(store.DatabasePath())
+	resumeMust(t, err)
+	_, err = db.Exec("UPDATE subagent_sessions SET parked_host_loss_suppressed=1")
+	resumeMust(t, db.Close())
+	resumeMust(t, err)
+	loaded, err := controller.ControllerLoad()
+	resumeMust(t, err)
+	if ids := tombstoneSessionIDs(&loaded); !slices.Equal(ids, []string{"disposable"}) {
+		t.Fatalf("tombstones = %v", ids)
+	}
+	state, _ := resumeStoreRuntimeWithManager(t)
+	state.discardLostSession(t.Context(), "mirrored")
+	state.discardLostSession(t.Context(), "disposable")
+	if saved := resumeDurableRecord(t, "mirrored"); saved == nil || saved.Target != nil || saved.State != core.SessionStateLost || saved.PublishedMirrorAtMs == nil {
+		t.Fatalf("lost child or mirror removed: %+v", saved)
+	}
+	if saved := resumeDurableRecord(t, "disposable"); saved != nil {
+		t.Fatalf("unrecoverable child retained: %+v, notices = %v", saved, resumeNoticeTexts(state))
 	}
 }

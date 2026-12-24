@@ -337,6 +337,7 @@ func TestInstalledAntigravityUsageReadsEverySubscriptionPoolWithoutATurn(t *test
 	if !ok {
 		t.Fatal("set a copied credential home")
 	}
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
 	cache := t.TempDir()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
@@ -374,4 +375,16 @@ func int64PtrEqual(left, right *int64) bool {
 		return left == right
 	}
 	return *left == *right
+}
+
+// The quota CLI is searched for on a Windows profile's PATH, not on the
+// daemon's, whichever way each spells the name.
+func TestAWindowsProfilePathReplacesTheDaemonsForAntigravity(t *testing.T) {
+	environment := antigravityRuntimeEnvironment([]string{`Path=C:\daemon`}, core.SshHostOsWindows, `C:\home\.gemini`,
+		map[string]string{"PATH": `C:\profile`, "agy_cli_disable_auto_update": "false"})
+	for name, want := range map[string]string{"PATH": `C:\profile`, "AGY_CLI_DISABLE_AUTO_UPDATE": "true"} {
+		if got, _ := core.LookupEnvironmentForTarget(environment, name, core.SshHostOsWindows); got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
 }

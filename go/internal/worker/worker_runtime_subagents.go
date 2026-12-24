@@ -299,23 +299,35 @@ func subagentsArrayEntry(object *jsonvalue.Object, key string, invalid string) (
 	return array, nil
 }
 
-// configureDshNativeSubagents: DSH composes every profile over a home-level
-// `cordis.patch.yml`, the supported deployment seam for removing plugins. A
-// session whose delegation policy suppresses native sub-agents gets DSH's
-// native-delegation rows disabled there, so DSH never presents itself as the
-// root agent above Mjolnir's tree. A native session gets an empty patch, so
-// a retained home cannot keep an earlier launch's suppression.
+// configureDshHomePatch: DSH composes every profile over a home-level
+// `cordis.patch.yml`, the supported deployment seam for configuring and
+// removing plugins. Every session gets an instruction budget there that holds
+// the staged AGENTS.md whole, beside what the person's own staged patch sets
+// for the same plugin. A session whose delegation policy suppresses
+// native sub-agents also gets DSH's native-delegation rows disabled, so DSH
+// never presents itself as the root agent above Mjolnir's tree.
 //
 // The worker writes this on every harness start, because an upgrade or
 // recovery replaces the launch configuration without restaging the profile.
 // A home that is not the session's private staged profile may be the
 // person's own and is left alone.
-func configureDshNativeSubagents(root string, sessionID string, home string, suppressNative bool) error {
+func configureDshHomePatch(root string, sessionID string, home string, suppressNative bool) error {
 	if !privateStagedHome(root, sessionID, home) {
 		return nil
 	}
 	path := filepath.Join(home, core.DshHomeDirectory, core.DshHomePatchFile)
-	patch := core.DshNativeSubagentsPatch(suppressNative)
+	// DSH itself reports a patch of the person's that it cannot read.
+	kind, sdkPatch, err := core.ReadRegularFile(filepath.Join(home, core.HarnessKindDsh.StagedUserPath(core.DshSdkPatchFile)))
+	if err == nil && kind == core.RegularFileNotRegular {
+		err = errors.New("not a regular file")
+	}
+	if err != nil {
+		slog.Warn("could not read the DSH profile patch, so its instruction settings do not apply", "session_id", sessionID, "error", err)
+	}
+	patch, err := core.DshSessionHomePatch(sdkPatch, suppressNative)
+	if err != nil {
+		slog.Warn("some instruction settings of the DSH profile patch do not apply to this session", "session_id", sessionID, "error", err)
+	}
 	if err := core.AtomicWrite(path, []byte(patch)); err != nil {
 		return fmt.Errorf("write DSH home patch %s: %w", path, err)
 	}
@@ -1498,9 +1510,12 @@ type queueState struct {
 	// requests are outstanding: a daemon completion for any other ID is
 	// dropped. Every per-request set below describes a request held here and
 	// ends with it, in dropRequest.
-	requests           map[string]core.SubagentToolRequest
-	results            map[string]core.SubagentToolResult
-	completions        map[string]core.SubagentCompletion
+	requests    map[string]core.SubagentToolRequest
+	results     map[string]core.SubagentToolResult
+	completions map[string]core.SubagentCompletion
+	// callerAcknowledged are completions whose caller is gone (see
+	// callerLeft). The name is the stored one: callers used to send an
+	// acknowledgement.
 	callerAcknowledged map[string]struct{}
 	daemonAcknowledged map[string]struct{}
 	// legacyDeliveredToWaiter decodes queue files from older workers without
@@ -1520,14 +1535,13 @@ type queueState struct {
 	// them. Only a claimed request whose action is free of side effects may
 	// be withdrawn: any other may already have taken effect.
 	claimedRequests map[string]struct{}
-	// answeredWithoutAck are requests whose caller will not acknowledge the
-	// reply, because its call ended or it was answered without one (see
-	// callerLeft). Completion transfers them to callerAcknowledged.
+	// answeredWithoutAck are requests whose caller no longer waits for the
+	// reply (see callerLeft). Completion moves them to callerAcknowledged.
 	answeredWithoutAck map[string]struct{}
 	// peerAcceptedRequests are requests a colocated target worker explicitly
 	// accepted. This is distinct from answeredWithoutAck: an outcome-unknown
-	// send is also answered without an acknowledgement, but no target
-	// accepted it, so a retry must not claim status "accepted" for it.
+	// send is also answered before it completes, but no target accepted
+	// it, so a retry must not claim status "accepted" for it.
 	peerAcceptedRequests map[string]struct{}
 	// peerMailboxRoutedRequests are requests committed to the mailbox route
 	// because a colocated target proved Hello protocol 101. Persisted before
@@ -1626,12 +1640,10 @@ func (unavailableReplyPeerSendInFlight) isUnavailableReply() {}
 func (unavailableReplyPeerAccepted) isUnavailableReply()     {}
 
 // subagentAnswer is what a socket call answers: whether the request stays
-// accepted, the result, and whether the result needs the caller's
-// acknowledgement.
+// accepted, and the result.
 type subagentAnswer struct {
-	accepted               bool
-	result                 *core.SubagentToolResult
-	acknowledgmentRequired bool
+	accepted bool
+	result   *core.SubagentToolResult
 }
 
 // peerSendPlan is one accelerated send, decided and durably recorded with
@@ -1938,8 +1950,8 @@ func (s *queueState) dropRequest(id string) {
 	delete(s.pendingLocalReviewRequests, id)
 }
 
-// callerLeft records that no caller will acknowledge the reply to id, so that
-// only the daemon still holds its admission slot. An outstanding request stays
+// callerLeft records that no caller waits for the reply to id, so that only
+// the daemon still holds its admission slot. An outstanding request stays
 // outstanding, and its completion transfers the receipt.
 //
 // The mark needs no queue write of its own: the next write saves it, and
@@ -3224,9 +3236,8 @@ func (e *SubagentEndpoint) requestKnown(requestID string) bool {
 //
 // A completed request is returned as a normal result. A request that may have
 // had an effect, because the daemon claimed it or a peer may hold it, is
-// answered as outcome-unknown and kept: its later completion retires the
-// caller's receipt without another acknowledgement. Any other request is
-// withdrawn: it never ran, or running it changes nothing. Nothing of it stays
+// answered as outcome-unknown and kept for its later completion. Any other
+// request is withdrawn: it never ran, or running it changes nothing. Nothing of it stays
 // behind, and Complete drops a completion that arrives later.
 //
 // ignorePeerSend is set by a caller that owns the request's peer send, or
@@ -3240,7 +3251,7 @@ func (e *SubagentEndpoint) answerUnavailable(requestID, tool string, presence *D
 		return nil, err
 	}
 	if result != nil {
-		return unavailableReplyAnswered{subagentAnswer{accepted: true, result: result, acknowledgmentRequired: true}}, nil
+		return unavailableReplyAnswered{subagentAnswer{accepted: true, result: result}}, nil
 	}
 	// The wait that woke this decision ran before this lock. A poll that
 	// started meanwhile owns the queue and has already proven the daemon is
@@ -3330,7 +3341,7 @@ func (e *SubagentEndpoint) runPeerSend(ctx context.Context, requestID string, pl
 			}
 			switch {
 			case reclaim.completed != nil:
-				return subagentAnswer{accepted: true, result: reclaim.completed, acknowledgmentRequired: true}, nil
+				return subagentAnswer{accepted: true, result: reclaim.completed}, nil
 			case reclaim.claim == peerSendClaimBusy:
 				released, err := e.waitForPeerSendRelease(ctx, requestID, deadline)
 				if err != nil {
@@ -3406,7 +3417,7 @@ func (e *SubagentEndpoint) finishAtDeadline(requestID string) (subagentAnswer, e
 	if err != nil {
 		return subagentAnswer{}, err
 	}
-	return subagentAnswer{accepted: true, result: result, acknowledgmentRequired: result != nil}, nil
+	return subagentAnswer{accepted: true, result: result}, nil
 }
 
 // finishAcceptedPeerSend decides who answers the caller after the target
@@ -3441,7 +3452,7 @@ func (e *SubagentEndpoint) finishAcceptedPeerSend(requestID string, send *prepar
 		if result == nil {
 			return subagentAnswer{}, errors.New("a completed request has a durable reply")
 		}
-		return subagentAnswer{accepted: true, result: result, acknowledgmentRequired: true}, nil
+		return subagentAnswer{accepted: true, result: result}, nil
 	}
 	if _, answered := next.answeredWithoutAck[requestID]; !answered {
 		next.answeredWithoutAck[requestID] = struct{}{}
@@ -3507,7 +3518,7 @@ func (e *SubagentEndpoint) waitAfterLostPeerAck(ctx context.Context, attempt *pe
 			return subagentAnswer{}, err
 		}
 		if !interrupted {
-			return subagentAnswer{accepted: true, result: result, acknowledgmentRequired: result != nil}, nil
+			return subagentAnswer{accepted: true, result: result}, nil
 		}
 		// The queue link went unavailable: recover the outage under an
 		// admission of its own, which the passive wait did not hold.
@@ -3540,7 +3551,7 @@ func (e *SubagentEndpoint) recoverLostPeerAck(ctx context.Context, attempt *peer
 	}
 	switch action {
 	case lostAckCompleted:
-		return subagentAnswer{accepted: true, result: completed, acknowledgmentRequired: true}, true, nil
+		return subagentAnswer{accepted: true, result: completed}, true, nil
 	case lostAckContinue:
 		return subagentAnswer{}, false, nil
 	case lostAckWithdrawn:
@@ -3569,7 +3580,7 @@ func (e *SubagentEndpoint) recoverLostPeerAck(ctx context.Context, attempt *peer
 	}
 	switch {
 	case reclaim.completed != nil:
-		return subagentAnswer{accepted: true, result: reclaim.completed, acknowledgmentRequired: true}, true, nil
+		return subagentAnswer{accepted: true, result: reclaim.completed}, true, nil
 	case reclaim.withdrawn:
 		return subagentAnswer{result: daemonUnavailableResult(requestID, toolName, presence.queueUnavailableSeconds())}, true, nil
 	case reclaim.claim == peerSendClaimBusy:
@@ -3714,7 +3725,7 @@ func (e *SubagentEndpoint) waitForDaemonResult(ctx context.Context, requestID, t
 		if err != nil {
 			return subagentAnswer{}, err
 		}
-		return subagentAnswer{accepted: true, result: result, acknowledgmentRequired: result != nil}, nil
+		return subagentAnswer{accepted: true, result: result}, nil
 	}
 	for {
 		unavailable, stopWaiting := presence.whenUnavailable(ctx, presenceQueue)
@@ -3724,7 +3735,7 @@ func (e *SubagentEndpoint) waitForDaemonResult(ctx context.Context, requestID, t
 			return subagentAnswer{}, err
 		}
 		if !interrupted {
-			return subagentAnswer{accepted: true, result: result, acknowledgmentRequired: result != nil}, nil
+			return subagentAnswer{accepted: true, result: result}, nil
 		}
 		quiesceGuard, err := e.beginUnavailableMutation()
 		if err != nil {
@@ -3829,11 +3840,8 @@ func (e *SubagentEndpoint) storeResult(state *queueState, result core.SubagentTo
 		// handbacks fills the 512-slot admission bound.
 		next.daemonAcknowledged[requestID] = struct{}{}
 	}
-	// A caller answered without an acknowledgement (an accelerated send or
-	// an outcome-unknown refusal) never returns to acknowledge the reply.
-	// Transfer that receipt now so the reply retires normally once the
-	// daemon acknowledges its page, instead of leaking into the 512-slot
-	// admission bound.
+	// The caller is already gone, so the reply retires once the daemon
+	// acknowledges its page.
 	if answered {
 		next.callerAcknowledged[requestID] = struct{}{}
 	}
@@ -3880,8 +3888,7 @@ func (e *SubagentEndpoint) persist(state *queueState) error {
 
 // generations changes after every write to the queue.
 // execute runs one tool action as a request of this worker's own and
-// returns its result, through the same queue, answer and acknowledgement a
-// socket caller gets.
+// returns its result, through the same queue and answer a socket caller gets.
 func (e *SubagentEndpoint) execute(ctx context.Context, action core.SubagentToolAction) (*core.SubagentToolResult, error) {
 	requestID, err := core.NewSessionID()
 	if err != nil {
@@ -3894,11 +3901,6 @@ func (e *SubagentEndpoint) execute(ctx context.Context, action core.SubagentTool
 	}, e)
 	if err != nil {
 		return nil, err
-	}
-	if reply.AcknowledgmentRequired {
-		if err := e.acknowledgeReplies([]string{requestID}, true); err != nil {
-			slog.Warn("could not acknowledge utility reply; its body remains durable", "error", err)
-		}
 	}
 	if reply.Result == nil {
 		return nil, errors.New("subscription request did not complete")
@@ -3930,9 +3932,8 @@ func (e *SubagentEndpoint) takeResultAtDeadline(requestID string) (*core.Subagen
 // socketReply is the worker's answer on the sub-agent socket (serde
 // deny_unknown_fields).
 type socketReply struct {
-	Accepted               bool                     `json:"accepted"`
-	AcknowledgmentRequired bool                     `json:"acknowledgment_required"`
-	Result                 *core.SubagentToolResult `json:"result,omitempty"`
+	Accepted bool                     `json:"accepted"`
+	Result   *core.SubagentToolResult `json:"result,omitempty"`
 	// Daemon is set only when Result is absent.
 	Daemon *workermcp.DaemonContact `json:"daemon,omitempty"`
 }
@@ -4071,20 +4072,9 @@ func subagentsServeOne(ctx context.Context, stream net.Conn, endpoint *SubagentE
 	if err := stream.SetReadDeadline(time.Time{}); err != nil {
 		return err
 	}
-	// The socket request is serde's untagged enum: an acknowledgement, or a
-	// tool request.
-	var acknowledge struct {
-		AcknowledgeResult *string `json:"acknowledge_result"`
-	}
-	if json.Unmarshal([]byte(line), &acknowledge) == nil && acknowledge.AcknowledgeResult != nil {
-		if err := endpoint.acknowledgeReplies([]string{*acknowledge.AcknowledgeResult}, true); err != nil {
-			return err
-		}
-		return subagentsWriteReply(ctx, stream, socketReply{Accepted: true})
-	}
 	var request core.SubagentToolRequest
 	if err := json.Unmarshal([]byte(line), &request); err != nil {
-		return fmt.Errorf("parse sub-agent request: data did not match any variant of untagged enum SocketRequest: %w", err)
+		return fmt.Errorf("parse sub-agent request: %w", err)
 	}
 	reply, err := subagentsExecuteRequest(ctx, request, endpoint)
 	if err != nil {
@@ -4098,9 +4088,9 @@ func subagentsServeOne(ctx context.Context, stream net.Conn, endpoint *SubagentE
 // the worker's own utility service for gh_subscribe.
 //
 // A caller is gone once the call that serves it has ended, however it ended
-// and whether or not the answer reaches the caller: every call has a request
-// ID of its own, so no later call acknowledges the reply. The acknowledgement
-// a caller does send only lets the reply's body be deleted sooner.
+// and whether or not the answer reaches the caller. The reply's body stays
+// until the daemon has acknowledged it too, so a repeat of the request ID
+// before then gets the same answer.
 func subagentsExecuteRequest(ctx context.Context, request core.SubagentToolRequest, endpoint *SubagentEndpoint) (socketReply, error) {
 	defer endpoint.callerLeft(request.RequestID)
 	// Enqueue and direct peer delivery share one admission with the cut.
@@ -4183,11 +4173,7 @@ func subagentsExecuteRequest(ctx context.Context, request core.SubagentToolReque
 				return socketReply{}, err
 			}
 			unlockGate()
-			return socketReply{
-				Accepted:               true,
-				AcknowledgmentRequired: true,
-				Result:                 outcome.handled,
-			}, nil
+			return socketReply{Accepted: true, Result: outcome.handled}, nil
 		}
 		handbackChecked = outcome.checked
 	}
@@ -4212,11 +4198,7 @@ func subagentsExecuteRequest(ctx context.Context, request core.SubagentToolReque
 	peerSend := endpoint.preparePeerSend(&request)
 	if peerSend == nil && !endpoint.requestKnown(requestID) && endpoint.presence != nil {
 		if seconds, unavailable := endpoint.presence.checkOrArmQueueUnavailable(toolName); unavailable {
-			return socketReply{
-				Accepted:               false,
-				AcknowledgmentRequired: false,
-				Result:                 daemonUnavailableResult(requestID, toolName, seconds),
-			}, nil
+			return socketReply{Result: daemonUnavailableResult(requestID, toolName, seconds)}, nil
 		}
 	}
 	capturedOrigin := request.OriginatingCommandID
@@ -4236,7 +4218,7 @@ func subagentsExecuteRequest(ctx context.Context, request core.SubagentToolReque
 	var answer subagentAnswer
 	switch {
 	case queued != nil:
-		answer = subagentAnswer{accepted: true, result: queued, acknowledgmentRequired: true}
+		answer = subagentAnswer{accepted: true, result: queued}
 	case queuedInput != nil:
 		answer = subagentAnswer{accepted: true, result: queuedInput}
 	case peerPlan != nil && peerPlan.alreadyAccepted:
@@ -4259,21 +4241,15 @@ func subagentsExecuteRequest(ctx context.Context, request core.SubagentToolReque
 			return socketReply{}, err
 		}
 	}
-	accepted, result, acknowledgmentRequired := answer.accepted, answer.result, answer.acknowledgmentRequired
 	// Without a result, say whether the daemon has picked the request up: a
 	// daemon that is restarting or stalled otherwise looks the same as a slow
 	// action, and the model should act differently on the two.
 	var daemon *workermcp.DaemonContact
-	if result == nil {
+	if answer.result == nil {
 		contact := endpoint.daemonContact(mark)
 		daemon = &contact
 	}
-	return socketReply{
-		Accepted:               accepted,
-		AcknowledgmentRequired: acknowledgmentRequired,
-		Result:                 result,
-		Daemon:                 daemon,
-	}, nil
+	return socketReply{Accepted: answer.accepted, Result: answer.result, Daemon: daemon}, nil
 }
 
 func subagentsWriteReply(ctx context.Context, write net.Conn, reply socketReply) error {

@@ -38,6 +38,15 @@ func recordChildAccounting(connection Queryer, child *core.SubagentRecord, categ
 	return nil
 }
 
+// tokenUsageRows is every turn that used tokens: the session's own turns and
+// the quiet ones, which session_turn_usage leaves out because it is also the
+// list of the session's turns. Whatever counts usage reads this; whatever asks
+// about turns reads session_turn_usage. An ordered query selects
+// completed_ordinal, so that SQLite reads session_turn_usage in index order and
+// sorts only the session's few quiet turns.
+const tokenUsageRows = `(SELECT session_id, command_id, completed_ordinal, body FROM session_turn_usage
+    UNION ALL SELECT session_id, command_id, completed_ordinal, body FROM session_quiet_turn_usage)`
+
 func recordTurnSelectionAt(connection Queryer, session, command string, configuration *core.SessionConfiguration, startedAtMs *int64) error {
 	surface := core.AcpSessionSurfaceFromConfiguration(configuration.Values)
 	// A reviewer's launch settings are the authority for its turn. Its
@@ -301,12 +310,17 @@ func loadSessionUsageFrom(path, sessionID string, afterSeq uint64, limit int, co
 		return nil, err
 	}
 	var latestSeq uint64
-	if err := tx.QueryRow("SELECT COALESCE(MAX(completed_ordinal), 0) FROM session_turn_usage WHERE session_id=?1",
+	if err := tx.QueryRow("SELECT COALESCE(MAX(completed_ordinal), 0) FROM "+tokenUsageRows+" WHERE session_id=?1",
 		sessionID).Scan(&latestSeq); err != nil {
 		return nil, err
 	}
-	bodies, err := committedStrings(tx, "SELECT body FROM session_turn_usage WHERE session_id=?1 AND completed_ordinal > ?2 ORDER BY completed_ordinal LIMIT ?3",
-		sessionID, afterSeq, int64(min(max(limit, 1), 1000)))
+	bodies, err := valuesQueryMap(tx, "SELECT completed_ordinal, body FROM "+tokenUsageRows+" WHERE session_id=?1 AND completed_ordinal > ?2 ORDER BY completed_ordinal LIMIT ?3",
+		[]any{sessionID, afterSeq, int64(min(max(limit, 1), 1000))}, func(rows *sql.Rows) (string, error) {
+			var ordinal uint64
+			var body string
+			err := rows.Scan(&ordinal, &body)
+			return body, err
+		})
 	if err != nil {
 		return nil, err
 	}
@@ -645,17 +659,18 @@ func sessionSummary(connection Queryer, session string, contexts ...UsagePricing
 	summary := core.UsageSummary{Totals: map[string]core.UsageCounterTotal{}, Valuation: newValuation()}
 	var groups usageGroups
 	err := func() error {
-		rows, err := connection.Query(`SELECT u.body, s.model, s.effort, s.profile, s.model_identity, s.harness_kind FROM session_turn_usage u
+		rows, err := connection.Query(`SELECT u.completed_ordinal, u.body, s.model, s.effort, s.profile, s.model_identity, s.harness_kind FROM `+tokenUsageRows+` u
         LEFT JOIN session_turn_selections s USING(session_id, command_id) WHERE u.session_id=?1 ORDER BY u.completed_ordinal`, session)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
+			var ordinal uint64
 			var body string
 			var identity, profile, harness *string
 			var selection core.UsageSelection
-			if err := rows.Scan(&body, &selection.Model, &selection.Effort, &profile, &identity, &harness); err != nil {
+			if err := rows.Scan(&ordinal, &body, &selection.Model, &selection.Effort, &profile, &identity, &harness); err != nil {
 				return err
 			}
 			turn, err := deserializeTurnOutcome(body)
@@ -689,68 +704,10 @@ func sessionSummary(connection Queryer, session string, contexts ...UsagePricing
 		return core.UsageSummary{}, err
 	}
 
-	legacy := map[string]struct{}{}
-	err = func() error {
-		rows, err := connection.Query(`SELECT command_id, started_at_ms FROM session_turn_selections s
-        WHERE session_id=?1 AND NOT EXISTS(SELECT 1 FROM session_turn_usage u WHERE u.session_id=s.session_id AND u.command_id=s.command_id)`, session)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var command string
-			var startedAtMs *int64
-			if err := rows.Scan(&command, &startedAtMs); err != nil {
-				return err
-			}
-			if startedAtMs != nil {
-				summary.Coverage.UnfinishedTurns++
-			} else {
-				legacy[command] = struct{}{}
-			}
-		}
-		return rows.Err()
-	}()
-	if err != nil {
+	if err := connection.QueryRow("SELECT count(*) FROM "+unfinishedTurnsSQL+" WHERE session_id=?1",
+		session).Scan(&summary.Coverage.UnfinishedTurns); err != nil {
 		return core.UsageSummary{}, err
 	}
-	if len(legacy) != 0 {
-		var active *string
-		err := connection.QueryRow("SELECT COALESCE(json_extract(active_turn_json, '$.steered_into'), json_extract(active_turn_json, '$.command_id')) FROM materialized_sessions WHERE session_id=?1",
-			session).Scan(&active)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return core.UsageSummary{}, err
-		}
-		if active != nil {
-			if _, ok := legacy[*active]; ok {
-				delete(legacy, *active)
-				summary.Coverage.UnfinishedTurns++
-			}
-		}
-	}
-	if len(legacy) != 0 {
-		err := func() error {
-			rows, err := connection.Query(`SELECT json_extract(body, '$.data.turn.command_id') FROM api_events
-            WHERE session_id=?1 AND json_extract(body, '$.type')='turn_started'
-              AND json_extract(body, '$.data.turn.steered_into') IS NOT NULL`, session)
-			if err != nil {
-				return err
-			}
-			defer rows.Close()
-			for rows.Next() {
-				var command string
-				if err := rows.Scan(&command); err != nil {
-					return err
-				}
-				delete(legacy, command)
-			}
-			return rows.Err()
-		}()
-		if err != nil {
-			return core.UsageSummary{}, err
-		}
-	}
-	summary.Coverage.UnfinishedTurns += uint64(len(legacy))
 	summary.Valuation.CostSources.IncompleteReportTurns = summary.Coverage.RecordedTurns - summary.Coverage.FullTurnReports
 	summary.ByModel = groups.modelTotals()
 	cost, err := environmentOptionalString(connection, "SELECT body FROM session_provider_cost WHERE session_id=?1", session)
@@ -1189,7 +1146,7 @@ nextSession:
 			continue
 		}
 
-		bodies, err := environmentTextRows(connection, 1, "SELECT body FROM session_turn_usage WHERE session_id = ?1", sessionID)
+		bodies, err := environmentTextRows(connection, 1, "SELECT body FROM "+tokenUsageRows+" WHERE session_id = ?1", sessionID)
 		if err != nil {
 			return nil, err
 		}
@@ -1347,7 +1304,7 @@ func recentPlacementsSince(connection Queryer, sinceEpochSeconds int64) ([]Recen
 }
 
 // HourlyRoleDemandBucket is one hour of completed-turn demand for one role on
-// one profile and model, aggregated from `session_turn_usage` for weekly
+// one profile and model, aggregated from tokenUsageRows for weekly
 // cross-role reserve planning.
 type HourlyRoleDemandBucket struct {
 	HourStartMs int64
@@ -1375,12 +1332,13 @@ type HourlyRoleDemandBucket struct {
 }
 
 // hourlyRoleDemandSQL matches the expression indexed by
-// `session_turn_usage_completed_time` (migration 125) exactly so the time
-// window reads as an index range scan.
+// `session_turn_usage_completed_time` (migration 125) and
+// `session_quiet_turn_usage_completed_time` exactly so the time window reads
+// as an index range scan.
 const hourlyRoleDemandSQL = `SELECT u.session_id, u.body, s.model, s.model_identity, s.effort, s.harness_kind,
             COALESCE(s.profile, sess.last_profile), COALESCE(s.category, a.category),
             a.kind, a.child_session_id IS NOT NULL
-    FROM session_turn_usage u
+    FROM ` + tokenUsageRows + ` u
     LEFT JOIN session_turn_selections s USING(session_id, command_id)
     LEFT JOIN subagent_accounting a ON a.child_session_id=u.session_id
     LEFT JOIN sessions sess ON sess.session_id=u.session_id
@@ -1657,7 +1615,7 @@ func categoryBurnObservations(connection Queryer, minSamples, maxPerCategory int
 			var turns []turnRow
 			err := func() error {
 				rows, err := connection.Query(`SELECT u.body, sts.model, sts.model_identity
-         FROM session_turn_usage u
+         FROM `+tokenUsageRows+` u
          LEFT JOIN session_turn_selections sts
            ON sts.session_id = u.session_id AND sts.command_id = u.command_id
          WHERE u.session_id = ?1`, sessionID)

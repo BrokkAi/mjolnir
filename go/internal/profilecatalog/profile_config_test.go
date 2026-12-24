@@ -246,6 +246,7 @@ func TestLiveAntigravityProfileDiscoveryReadsBaseModelsAndEfforts(t *testing.T) 
 	if !ok {
 		t.Fatal("set copied Google login home")
 	}
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
 	profile := core.NewHarnessProfile(core.HarnessKindAntigravity, home)
 	choices, err := probeProfile("antigravity-discovery-test", &profile, map[string]string{}, nil, new(atomic.Bool))
 	if err != nil {
@@ -303,6 +304,7 @@ func TestLiveMuseProfileDiscoveryReadsStagedLoginAndCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
 	profile := core.NewHarnessProfile(core.HarnessKindMuse, home)
 	profile.LegacySubagents = nil
 	choices, err := probeProfile("muse-discovery-1284-test", &profile, map[string]string{}, nil, new(atomic.Bool))
@@ -372,6 +374,7 @@ func TestLiveOpencodeProfileDiscoveryOffersLoginsFromItsDatabase(t *testing.T) {
 		[]byte(`{"deepseek":{"type":"api","key":"sk-mjolnir-live-legacy"}}`), 0o666); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
 	for _, home := range []string{stored, legacy} {
 		profile := core.NewHarnessProfile(core.HarnessKindOpenCode, home)
 		profile.LegacySubagents = nil
@@ -412,7 +415,7 @@ func TestUnsavedProfileDiscoveryReadsTheOwnedCacheWithoutSavingSettings(t *testi
 			Env(child, "1").
 			Env("MJ_INSTANCE", "unsaved-profile-discovery-test").
 			IsolatedStore(root).
-			Run()
+			Run(t)
 		return
 	}
 	writer := store.InstallIsolatedTestWriter()
@@ -669,7 +672,7 @@ func TestRuntimeShutdownCancelsAProbesBlockingJobEvenIfItsSupervisorIsDropped(t 
 		targets.NewIsolatedTest(targets.TestName(
 			"mj_profile_catalog::profile_config::tests",
 			"TestRuntimeShutdownCancelsAProbesBlockingJobEvenIfItsSupervisorIsDropped",
-		)).Env(marker, "1").Run()
+		)).Env(marker, "1").Run(t)
 		return
 	}
 	started := make(chan struct{})
@@ -978,7 +981,7 @@ func TestMuseWorkerObservationsAreCachedLikeOtherHarnesses(t *testing.T) {
 			Env(child, "1").
 			Env("MJ_INSTANCE", "muse-observations-cached-test").
 			IsolatedStore(root).
-			Run()
+			Run(t)
 		return
 	}
 	writer := store.InstallIsolatedTestWriter()
@@ -1158,7 +1161,7 @@ func TestDiscoveryFailureSummariesNeverCarryRawBridgeStderr(t *testing.T) {
 
 func TestDirectDiscoveryReportsReturnedAndCachedProbeFailuresOnce(t *testing.T) {
 	log := core.NewCapturedLog()
-	if !targets.GlobalLogInIsolatedChild("profile_config::tests", "TestDirectDiscoveryReportsReturnedAndCachedProbeFailuresOnce", t.TempDir(), log) {
+	if !targets.GlobalLogInIsolatedChild(t, "profile_config::tests", "TestDirectDiscoveryReportsReturnedAndCachedProbeFailuresOnce", t.TempDir(), log) {
 		return
 	}
 	failure := func() error {

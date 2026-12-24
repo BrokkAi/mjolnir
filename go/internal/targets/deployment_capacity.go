@@ -2,9 +2,9 @@ package targets
 
 import (
 	"fmt"
+	"iter"
 	"log/slog"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -31,22 +31,22 @@ func sessionStoragePaths(state *core.StateState, targetID string) []string {
 	return paths
 }
 
-// DeploymentCapacityTargets assembles host and fleet probes from the configured targets.
-// readLocalStoragePaths supplies the local mbx paths and must not be nil.
-func DeploymentCapacityTargets(config *core.Config, state *core.StateState, readLocalStoragePaths func() ([]string, error)) []core.DeploymentCapacityTarget {
-	var localIDs []string
-	// Per host: its target ids, and per SSH connection the paths to measure.
-	// The flag marks a connection on which every target is a Nitro
-	// sandbox, whose memory total is the engine's pool. A host shared
-	// with other runtimes keeps its physical memory as the total, because
-	// their sessions draw on all of it.
-	sshHosts := map[string]*deploymentCapacityTargetsHostProbes{}
-	targetList := []core.DeploymentCapacityTarget{}
+// CapacityHosts groups the configured targets by the host or AWS fleet they
+// deploy to. It is the one owner of which capacity entry a target belongs to:
+// the poller, the published capacity and launch admission each group the
+// configuration they are working from with it. It does no I/O, and the
+// entries have no probes or storage paths yet.
+//
+// activeRecords are the live sessions. They decide only whether a disabled
+// target still draws on its host's memory.
+func CapacityHosts(config *core.Config, activeRecords iter.Seq[*core.SessionRecord]) []core.DeploymentCapacityTarget {
+	hosts := map[string]*core.DeploymentCapacityTarget{}
 	for _, targetID := range sortedKeys(config.Targets) {
 		template := config.Targets[targetID]
-		switch template := template.(type) {
+		host := core.DeploymentCapacityTarget{Kind: core.DeploymentCapacityKindHost}
+		switch template.(type) {
 		case core.TargetTemplateLocalBare, core.TargetTemplateLocalPodman, core.TargetTemplateLocalDocker, core.TargetTemplateAppleContainer:
-			localIDs = append(localIDs, targetID)
+			host.ID, host.Host, host.Local = "local", "local", true
 		case core.TargetTemplateSshBare, core.TargetTemplateSshPodman, core.TargetTemplateSshDocker,
 			core.TargetTemplateSshAppleContainer, core.TargetTemplateSshNitro:
 			ssh := TemplateSSH(template)
@@ -55,175 +55,159 @@ func DeploymentCapacityTargets(config *core.Config, state *core.StateState, read
 			if ssh.Os.IsWindows() {
 				continue
 			}
-			entry := sshHosts[ssh.Host]
-			if entry == nil {
-				entry = &deploymentCapacityTargetsHostProbes{}
-				sshHosts[ssh.Host] = entry
-			}
-			entry.targetIDs = append(entry.targetIDs, targetID)
-			connection := core.SshTargetFromSshConnection(&ssh)
-			_, nitro := template.(core.TargetTemplateSshNitro)
-			position := slices.IndexFunc(entry.connections, func(known *hostConnection) bool {
-				return SSHTargetsEqual(known.ssh, connection)
-			})
-			if position < 0 {
-				entry.connections = append(entry.connections, &hostConnection{ssh: connection, nitro: true})
-				position = len(entry.connections) - 1
-			}
-			// A disabled target with no live session draws on no
-			// memory. `mj ec2 create` registers a Nitro host with a
-			// disabled bare sibling, which must not turn the pool
-			// back into physical memory less the host reserve.
-			_, disabled := config.DisabledTargets[targetID]
-			drawsMemory := !disabled
-			if !drawsMemory {
-				for _, session := range state.Sessions.All() {
-					if session.TargetTemplateID == targetID && session.State.IsActive() {
-						drawsMemory = true
-						break
-					}
-				}
-			}
-			if drawsMemory {
-				entry.connections[position].nitro = entry.connections[position].nitro && nitro
-			}
-			pushUnique(&entry.connections[position].paths, sshStoragePaths(template))
-			// Each live session's own directories: a project or
-			// clone can sit on a filesystem of its own.
-			entry.connections[position].sessions = append(entry.connections[position].sessions, sessionStoragePaths(state, targetID)...)
+			host.ID, host.Host = "ssh:"+ssh.Host, ssh.Host
 		case core.TargetTemplateAwsEc2:
-			probes := []core.CommandSpec{}
-			var probeError *string
-			for _, session := range state.Sessions.All() {
-				if session.TargetTemplateID != targetID || !session.State.IsActive() || session.Target == nil {
-					continue
+			host.ID, host.Host, host.Kind = "aws:"+targetID, targetID, core.DeploymentCapacityKindAwsFleet
+		case nil:
+			continue
+		}
+		entry := hosts[host.ID]
+		if entry == nil {
+			if host.Kind == core.DeploymentCapacityKindHost {
+				host.StableIdentity = &core.HostCapacityIdentity{
+					Connections:        []core.HostCapacityConnection{},
+					LocalTemplatePaths: []string{},
 				}
-				locator, err := BackendLocator(session.Target, session, config)
-				var command core.CommandSpec
-				if err == nil {
-					command, err = AWSAllocatedCapacityCommand(&locator, session.ID)
-				}
-				if err != nil {
-					message := err.Error()
-					probeError = &message
-					continue
-				}
-				probes = append(probes, command)
 			}
-			targetList = append(targetList, core.DeploymentCapacityTarget{
-				StableIdentity:    nil,
-				ID:                "aws:" + targetID,
-				Host:              targetID,
-				TargetIDs:         []string{targetID},
-				Kind:              core.DeploymentCapacityKindAwsFleet,
-				Local:             false,
-				Probes:            probes,
-				LocalStoragePaths: []string{},
-				StorageWarning:    nil,
-				ProbeError:        probeError,
-			})
+			entry = &host
+			hosts[host.ID] = entry
+		}
+		entry.TargetIDs = append(entry.TargetIDs, targetID)
+		if template.SSHConnection() == nil {
+			continue
+		}
+		connection := &entry.StableIdentity.Connections[connectionIndex(entry.StableIdentity, template)]
+		// The flag marks a connection on which every target is a Nitro
+		// sandbox, whose memory total is the engine's pool. A host shared
+		// with other runtimes keeps its physical memory as the total,
+		// because their sessions draw on all of it.
+		//
+		// A disabled target with no live session draws on no memory.
+		// `mj ec2 create` registers a Nitro host with a disabled bare
+		// sibling, which must not turn the pool back into physical memory
+		// less the host reserve.
+		if _, nitro := template.(core.TargetTemplateSshNitro); !nitro && connection.Nitro {
+			_, disabled := config.DisabledTargets[targetID]
+			connection.Nitro = disabled && !hasActiveSession(activeRecords, targetID)
 		}
 	}
-	if len(localIDs) != 0 {
-		// CPU and memory come from sysinfo; storage is measured over the
-		// paths by `targets::measure_local_storage`.
-		paths := []string{}
-		var storageWarning *string
-		mbxPaths, err := readLocalStoragePaths()
+	grouped := make([]core.DeploymentCapacityTarget, 0, len(hosts))
+	for _, id := range sortedKeys(hosts) {
+		grouped = append(grouped, *hosts[id])
+	}
+	return grouped
+}
+
+// connectionIndex is the position in identity of template's SSH connection,
+// which it adds when the host has none for it yet.
+func connectionIndex(identity *core.HostCapacityIdentity, template core.TargetTemplate) int {
+	ssh := TemplateSSH(template)
+	connection := core.SshTargetFromSshConnection(&ssh)
+	position := slices.IndexFunc(identity.Connections, func(known core.HostCapacityConnection) bool {
+		return SSHTargetsEqual(known.SSH, connection)
+	})
+	if position < 0 {
+		position = len(identity.Connections)
+		identity.Connections = append(identity.Connections, core.HostCapacityConnection{SSH: connection, Nitro: true})
+	}
+	return position
+}
+
+func hasActiveSession(activeRecords iter.Seq[*core.SessionRecord], targetID string) bool {
+	for session := range activeRecords {
+		if session.TargetTemplateID == targetID && session.State.IsActive() {
+			return true
+		}
+	}
+	return false
+}
+
+// DeploymentCapacityTargets adds the probes and storage paths to CapacityHosts.
+// readLocalStoragePaths supplies the local mbx paths and must not be nil.
+func DeploymentCapacityTargets(config *core.Config, state *core.StateState, readLocalStoragePaths func() ([]string, error)) []core.DeploymentCapacityTarget {
+	hosts := CapacityHosts(config, state.Sessions.Values())
+	for index := range hosts {
+		host := &hosts[index]
+		host.Probes, host.LocalStoragePaths = []core.CommandSpec{}, []string{}
+		switch {
+		case host.Kind == core.DeploymentCapacityKindAwsFleet:
+			addFleetProbes(host, config, state)
+		case host.Local:
+			addLocalStoragePaths(host, config, state, readLocalStoragePaths)
+		default:
+			addSSHHostProbes(host, config, state)
+		}
+	}
+	return hosts
+}
+
+// addFleetProbes gives an AWS fleet one probe per live instance.
+func addFleetProbes(host *core.DeploymentCapacityTarget, config *core.Config, state *core.StateState) {
+	for _, session := range state.Sessions.All() {
+		if !slices.Contains(host.TargetIDs, session.TargetTemplateID) || !session.State.IsActive() || session.Target == nil {
+			continue
+		}
+		locator, err := BackendLocator(session.Target, session, config)
+		var command core.CommandSpec
+		if err == nil {
+			command, err = AWSAllocatedCapacityCommand(&locator, session.ID)
+		}
 		if err != nil {
-			slog.Warn("local mbx configuration could not be read; omitting mbx paths from local disk capacity", "error", err.Error())
-			mbxPaths = nil
-			warning := strings.Join(strings.Fields("mbx config: "+err.Error()), " ")
-			storageWarning = &warning
+			message := err.Error()
+			host.ProbeError = &message
+			continue
 		}
-		sessionPaths := []string{}
-		for _, targetID := range localIDs {
-			if template, ok := config.Targets[targetID]; ok {
-				pushUnique(&paths, localStoragePaths(template, mbxPaths))
-			}
-			sessionPaths = append(sessionPaths, sessionStoragePaths(state, targetID)...)
-		}
-		paths = sortedDedup(paths)
-		localTemplatePaths := slices.Clone(paths)
-		pushUnique(&paths, sessionPaths)
-		paths = sortedDedup(paths)
-		targetList = append(targetList, core.DeploymentCapacityTarget{
-			StableIdentity: &core.HostCapacityIdentity{
-				Connections:        []core.HostCapacityConnection{},
-				LocalTemplatePaths: localTemplatePaths,
-			},
-			ID:                "local",
-			Host:              "local",
-			TargetIDs:         localIDs,
-			Kind:              core.DeploymentCapacityKindHost,
-			Local:             true,
-			Probes:            []core.CommandSpec{},
-			LocalStoragePaths: paths,
-			StorageWarning:    storageWarning,
-			ProbeError:        nil,
-		})
+		host.Probes = append(host.Probes, command)
 	}
-	for _, host := range sortedKeys(sshHosts) {
-		entry := sshHosts[host]
-		for _, connection := range entry.connections {
-			connection.paths = sortedDedup(connection.paths)
-		}
-		identity := core.HostCapacityIdentity{
-			Connections:        []core.HostCapacityConnection{},
-			LocalTemplatePaths: []string{},
-		}
-		probes := []core.CommandSpec{}
-		for _, connection := range entry.connections {
-			identity.Connections = append(identity.Connections, core.HostCapacityConnection{
-				SSH:   connection.ssh,
-				Nitro: connection.nitro,
-				Paths: slices.Clone(connection.paths),
-			})
-			paths := slices.Clone(connection.paths)
-			pushUnique(&paths, connection.sessions)
-			paths = sortedDedup(paths)
-			ssh := connection.ssh
-			if connection.nitro {
-				probes = append(probes, SSHNitroHostCapacityCommand(&ssh, paths))
-			} else {
-				probes = append(probes, SSHHostCapacityCommand(&ssh, paths))
-			}
-		}
-		targetList = append(targetList, core.DeploymentCapacityTarget{
-			StableIdentity:    &identity,
-			ID:                "ssh:" + host,
-			Host:              host,
-			TargetIDs:         entry.targetIDs,
-			Kind:              core.DeploymentCapacityKindHost,
-			Local:             false,
-			Probes:            probes,
-			LocalStoragePaths: []string{},
-			StorageWarning:    nil,
-			ProbeError:        nil,
-		})
-	}
-	sort.SliceStable(targetList, func(left, right int) bool { return targetList[left].ID < targetList[right].ID })
-	return targetList
 }
 
-// Nested in `deployment_capacity_targets` in Rust: one host's target ids and
-// its SSH connections (the Rust tuple `(Vec<String>, Vec<(SshTarget,
-// Vec<String>, bool, Vec<String>)>)`, named here).
-//
-// Declaration changed from the generated tuple-of-anonymous-structs.
-type deploymentCapacityTargetsHostProbes struct {
-	targetIDs   []string
-	connections []*hostConnection
+// addLocalStoragePaths names the paths to measure on this machine. CPU and
+// memory come from sysinfo; storage is measured over the paths by
+// MeasureLocalStorage.
+func addLocalStoragePaths(host *core.DeploymentCapacityTarget, config *core.Config, state *core.StateState, readLocalStoragePaths func() ([]string, error)) {
+	mbxPaths, err := readLocalStoragePaths()
+	if err != nil {
+		slog.Warn("local mbx configuration could not be read; omitting mbx paths from local disk capacity", "error", err.Error())
+		mbxPaths = nil
+		warning := strings.Join(strings.Fields("mbx config: "+err.Error()), " ")
+		host.StorageWarning = &warning
+	}
+	paths, sessionPaths := []string{}, []string{}
+	for _, targetID := range host.TargetIDs {
+		pushUnique(&paths, localStoragePaths(config.Targets[targetID], mbxPaths))
+		sessionPaths = append(sessionPaths, sessionStoragePaths(state, targetID)...)
+	}
+	paths = sortedDedup(paths)
+	host.StableIdentity.LocalTemplatePaths = slices.Clone(paths)
+	pushUnique(&paths, sessionPaths)
+	host.LocalStoragePaths = sortedDedup(paths)
 }
 
-// hostConnection is one SSH connection of a host: the paths to measure, the
-// flag that says every target on it is a Nitro sandbox, and the live
-// sessions' own directories.
-type hostConnection struct {
-	ssh      core.SshTarget
-	paths    []string
-	nitro    bool
-	sessions []string
+// addSSHHostProbes gives an SSH host one probe per connection, each measuring
+// the paths of the targets that use that connection.
+func addSSHHostProbes(host *core.DeploymentCapacityTarget, config *core.Config, state *core.StateState) {
+	connections := host.StableIdentity.Connections
+	sessionPaths := make([][]string, len(connections))
+	for _, targetID := range host.TargetIDs {
+		template := config.Targets[targetID]
+		index := connectionIndex(host.StableIdentity, template)
+		pushUnique(&connections[index].Paths, sshStoragePaths(template))
+		// Each live session's own directories: a project or clone can sit
+		// on a filesystem of its own.
+		sessionPaths[index] = append(sessionPaths[index], sessionStoragePaths(state, targetID)...)
+	}
+	for index := range connections {
+		connection := &connections[index]
+		connection.Paths = sortedDedup(connection.Paths)
+		paths := slices.Clone(connection.Paths)
+		pushUnique(&paths, sessionPaths[index])
+		paths = sortedDedup(paths)
+		if connection.Nitro {
+			host.Probes = append(host.Probes, SSHNitroHostCapacityCommand(&connection.SSH, paths))
+		} else {
+			host.Probes = append(host.Probes, SSHHostCapacityCommand(&connection.SSH, paths))
+		}
+	}
 }
 
 // TemplateSSH is the SSH connection of an SSH target template.
@@ -271,7 +255,11 @@ func sshStoragePaths(template core.TargetTemplate) []string {
 	case core.TargetTemplateSshBare:
 		paths = append(paths, core.RemoteWorkersDirectory)
 		paths = append(paths, core.RemoteProfilesDirectory)
-		paths = append(paths, template.WorkspacePrefix)
+		// A prefix that names no directory gets no session, so there is
+		// nothing to measure.
+		if prefix, ok := core.WorkspacePrefixForSSH(template.SSH.Os, template.WorkspacePrefix); ok {
+			paths = append(paths, prefix)
+		}
 	case core.TargetTemplateSshPodman:
 		paths = append(paths, core.ContainerStoragePodman.Path())
 	case core.TargetTemplateSshDocker:

@@ -173,11 +173,13 @@ func TestDeliveringTheNoteClearsOnlyTheSubAgentsItNamed(t *testing.T) {
 func TestASubagentPromptOrdinalIsKeptForChildrenAndOnlyMovesForward(t *testing.T) {
 	path := dtDatabase(t, "state.sqlite3")
 	parent, child := subagentPair(t, path)
-	dtOK(t, recordSubagentPromptTo(path, child.ID, 20))
-	dtOK(t, recordSubagentPromptTo(path, child.ID, 45))
-	dtOK(t, recordSubagentPromptTo(path, child.ID, 30))
+	connection := dtMust(open(path))
+	defer connection.Close()
+	dtOK(t, recordSubagentPromptWith(connection, child.ID, 20))
+	dtOK(t, recordSubagentPromptWith(connection, child.ID, 45))
+	dtOK(t, recordSubagentPromptWith(connection, child.ID, 30))
 	dtEqual(t, dtMust(loadSubagentReportFrom(path, child.ID)).AwaitedOrdinal, dtPtr(uint64(45)))
-	dtOK(t, recordSubagentPromptTo(path, parent.ID, 7))
+	dtOK(t, recordSubagentPromptWith(connection, parent.ID, 7))
 	dtEqual(t, dtMust(loadSubagentReportFrom(path, parent.ID)), core.SubagentReport{},
 		"a session that is not a child records nothing")
 }
@@ -199,7 +201,7 @@ func TestTheParkedStateMigrationKeepsEverySessionAndRefusesOlderBuilds(t *testin
 		)).
 			Env(child, "1").
 			IsolatedStore(root).
-			Run()
+			Run(t)
 		return
 	}
 	database := dtDatabase(t, "parked-migration.sqlite3")
@@ -448,7 +450,7 @@ func TestCommittedProfilePreferencesTrackInsertOverwriteRenameRollbackAndDelete(
 		)).
 			Env(child, "1").
 			IsolatedStore(directory).
-			Run()
+			Run(t)
 		return
 	}
 
@@ -1294,7 +1296,7 @@ func TestSuspendSettlementRollsBackTranscriptDeletesAndTemporaryClosePreservesTh
 		)).
 			Env(child, "1").
 			IsolatedStore(directory).
-			Run()
+			Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()
@@ -2282,7 +2284,7 @@ func TestReportMailFollowsTheCurrentFinishNotAnOlderCorrection(t *testing.T) {
 		)).
 			Env(childEnv, "1").
 			IsolatedStore(root).
-			Run()
+			Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()
@@ -2397,7 +2399,7 @@ func TestAStaleReconciliationNeverReinsertsAFinishAlreadyAdvisedByItsCorrection(
 		)).
 			Env(childEnv, "1").
 			IsolatedStore(root).
-			Run()
+			Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()
@@ -2622,7 +2624,7 @@ func TestSupersededProtocolAndToolSpillLeaveReplacementStateIntact(t *testing.T)
 			"TestSupersededProtocolAndToolSpillLeaveReplacementStateIntact")).
 			Env(child, "1").
 			IsolatedStore(t.TempDir()).
-			Run()
+			Run(t)
 		return
 	}
 	_ = InstallIsolatedTestWriter()
@@ -2655,7 +2657,7 @@ func TestRecordPermanentChildCloseIntentPreservesLiveStatesAndParks(t *testing.T
 			"TestRecordPermanentChildCloseIntentPreservesLiveStatesAndParks")).
 			Env(child, "1").
 			IsolatedStore(t.TempDir()).
-			Run()
+			Run(t)
 		return
 	}
 	_ = InstallIsolatedTestWriter()
@@ -2717,7 +2719,7 @@ func TestPermanentCloseLeavesParkedTopLevelBorrowerParked(t *testing.T) {
 			"TestPermanentCloseLeavesParkedTopLevelBorrowerParked")).
 			Env(child, "1").
 			IsolatedStore(t.TempDir()).
-			Run()
+			Run(t)
 		return
 	}
 	_ = InstallIsolatedTestWriter()

@@ -6,17 +6,19 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"math"
+	"os"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 	"golang.org/x/sys/unix"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
@@ -30,20 +32,20 @@ const terminalBackgroundAnswerTimeout = 2 * time.Second
 // primary device attributes (DA1).
 const terminalBackgroundQuery = "\x1b]11;?\x1b\\\x1b[c"
 
-// askTerminalBackground writes the query to the console's output and reads
+// askTerminalBackground writes the query to the terminal's output and reads
 // the replies from the descriptor the input reader uses, which is standard
 // input in the dashboard. The bytes are not logged: keys typed while mj
 // starts arrive here too.
-func askTerminalBackground(console uv.Console) (*chat.Rgb, error) {
-	input, err := consoleInput(console)
+func askTerminalBackground(ctx context.Context, terminal *terminalGuard) (*chat.Rgb, error) {
+	input, err := consoleInput(terminal.console)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := io.WriteString(console.Writer(), terminalBackgroundQuery); err != nil { //l10n:ignore control sequence the terminal answers, not text
+	if err := terminal.write(terminalBackgroundQuery); err != nil {
 		return nil, err
 	}
 	asked := time.Now()
-	replies, err := readTerminalReplies(input, asked.Add(terminalBackgroundAnswerTimeout))
+	replies, err := readTerminalReplies(ctx, terminal.interrupt, input, asked.Add(terminalBackgroundAnswerTimeout))
 	if err != nil {
 		return nil, err
 	}
@@ -77,7 +79,31 @@ func consoleInput(console uv.Console) (int, error) {
 // already here are read whatever the time, so a process that was held up
 // after it asked, on a machine that is paging for instance, still finds the
 // answer the terminal gave in time.
-func readTerminalReplies(input int, deadline time.Time) ([]byte, error) {
+//
+// The end of ctx is a deadline that has passed: it ends the wait at once, and
+// a reply that is already here is still taken from the shell that would read
+// it next.
+//
+// In raw mode a typed Ctrl-C is the byte ETX, which calls interrupt unless it
+// is nil. No reply may contain ETX, so one is a key wherever it arrives, even
+// after an ESC, as it is to a terminal that is not in raw mode. A terminal
+// whose Kitty keyboard protocol is already on sends a sequence instead, which
+// calls interrupt too.
+func readTerminalReplies(ctx context.Context, interrupt func(), input int, deadline time.Time) ([]byte, error) {
+	// Closing cancel, the write end of a pipe, wakes the poll below when ctx
+	// ends. The close may run twice, here and in the callback, which os.File
+	// allows: the second one does not reach the descriptor.
+	cancelled, cancel, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	defer cancelled.Close() //nolint:errcheck // nothing was written to it
+	defer cancel.Close()    //nolint:errcheck // nothing was written to it
+	defer context.AfterFunc(ctx, func() { _ = cancel.Close() })()
+	poll := []unix.PollFd{
+		{Fd: int32(input), Events: unix.POLLIN},
+		{Fd: int32(cancelled.Fd()), Events: unix.POLLIN},
+	}
 	replies := []byte{}
 	for {
 		if _, done := attributesReplyEnd(replies); done {
@@ -90,13 +116,18 @@ func readTerminalReplies(input int, deadline time.Time) ([]byte, error) {
 		if wait > math.MaxInt32 {
 			wait = math.MaxInt32
 		}
-		poll := []unix.PollFd{{Fd: int32(input), Events: unix.POLLIN}}
 		ready, err := unix.Poll(poll, int(wait))
 		if err != nil {
 			if errors.Is(err, unix.EINTR) {
 				continue
 			}
 			return nil, err
+		}
+		if poll[1].Revents != 0 {
+			deadline = time.Now()
+			// poll ignores a negative descriptor.
+			poll[1].Fd, poll[1].Revents = -1, 0
+			continue
 		}
 		if ready == 0 {
 			if remaining == 0 {
@@ -107,8 +138,15 @@ func readTerminalReplies(input int, deadline time.Time) ([]byte, error) {
 		var buffer [1]byte
 		read, err := unix.Read(input, buffer[:])
 		switch {
+		case err == nil && read == 1 && buffer[0] == ansi.ETX:
+			if interrupt != nil {
+				interrupt()
+			}
 		case err == nil && read == 1:
 			replies = append(replies, buffer[0])
+			if interrupt != nil && endsWithInterruptKey(replies) {
+				interrupt()
+			}
 		case err == nil:
 			return replies, nil
 		case errors.Is(err, unix.EINTR):
@@ -123,6 +161,23 @@ func readTerminalReplies(input int, deadline time.Time) ([]byte, error) {
 			return nil, err
 		}
 	}
+}
+
+// endsWithInterruptKey is whether replies end with Ctrl-C as the Kitty keyboard
+// protocol reports it. mj turns that protocol on only after its questions, but
+// an earlier program may have left it on.
+func endsWithInterruptKey(replies []byte) bool {
+	if len(replies) == 0 || replies[len(replies)-1] != 'u' {
+		return false
+	}
+	start := bytes.LastIndexByte(replies, ansi.ESC)
+	if start < 0 {
+		return false
+	}
+	var decoder uv.EventDecoder
+	length, event := decoder.Decode(replies[start:])
+	msg, ok := translateTerminalEvent(event)
+	return ok && length == len(replies)-start && isInterrupt(msg)
 }
 
 // attributesReplyEnd is where a DA1 reply (`ESC [ ? <digits and ;> c`) ends

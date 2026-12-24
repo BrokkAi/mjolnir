@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"math"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
@@ -1178,6 +1179,44 @@ func (r *RetainedContainer) Prepare(executor core.CommandExecutor) error {
 	return nil
 }
 
+// InspectPreparedImage reads the pinned image of a Nitro replacement.
+func (r *RetainedContainer) InspectPreparedImage(executor core.CommandExecutor) ([]byte, error) {
+	host, _, err := hostAndName(&r.Locator)
+	if err != nil {
+		return nil, err
+	}
+	if r.PreparedImage == nil {
+		return nil, errors.New("container image has not been prepared")
+	}
+	out, err := checked(&host, []string{"image", "inspect", trimSha256Prefixes(*r.PreparedImage)}, executor)
+	return out.Stdout, err
+}
+
+// RunInPreparedImage runs a shell script in a temporary container of the
+// pinned image, with the replacement's user and PATH. It does not have the
+// session's mounts, which its running container still uses, so it cannot find
+// a command that exists only on one of them (#2407).
+func (r *RetainedContainer) RunInPreparedImage(script string, executor core.CommandExecutor) ([]byte, error) {
+	host, _, err := hostAndName(&r.Locator)
+	if err != nil {
+		return nil, err
+	}
+	if r.PreparedImage == nil {
+		return nil, errors.New("container image has not been prepared")
+	}
+	args := []string{"run", "--rm", "--pull=never", "--entrypoint", "sh"}
+	if r.user != "" {
+		args = append(args, "--user", r.user)
+	}
+	for _, assignment := range r.environment {
+		if strings.HasPrefix(assignment, "PATH=") {
+			args = append(args, "--env", assignment)
+		}
+	}
+	out, err := checked(&host, append(args, *r.PreparedImage, "-c", script), executor)
+	return out.Stdout, err
+}
+
 // pullTargetImage downloads the target image and records its immutable
 // identity, holding the image's pull gate for the download (Rust holds the
 // guard for the rest of the `if` block in Prepare).
@@ -1322,31 +1361,24 @@ func (r *RetainedContainer) Replace(sessionID string, instance string, executor 
 		input = append(input, assignment...)
 		input = append(input, '\n')
 	}
-	var environmentFile *os.File
-	// dropEnvironment removes the private environment file, as dropping
-	// Rust's NamedTempFile does. Repeating it is safe.
-	dropEnvironment := func() {
-		if environmentFile != nil {
-			_ = environmentFile.Close()
-			_ = os.Remove(environmentFile.Name())
-		}
-	}
-	defer dropEnvironment()
+	environmentPath := "/dev/stdin"
+	environmentOnStdin := true
+	// dropEnvironment removes the private environment file. Repeating it is
+	// safe.
+	dropEnvironment := func() {}
 	switch host.Kind {
 	case core.ImageHostSshPodman, core.ImageHostSshDocker:
 	default:
-		file, err := os.CreateTemp("", ".tmp")
+		staging, err := core.CreateSecretStaging()
 		if err != nil {
 			return fmt.Errorf("create private container environment file: %w", err)
 		}
-		environmentFile = file
-		if _, err := file.Write(input); err != nil {
+		dropEnvironment = func() { core.RemoveAllLeftover(staging, core.LeftoverSecret) }
+		defer dropEnvironment()
+		environmentPath, environmentOnStdin = filepath.Join(staging, "environment"), false
+		if err := os.WriteFile(environmentPath, input, 0o600); err != nil {
 			return fmt.Errorf("write private container environment: %w", err)
 		}
-	}
-	environmentPath := "/dev/stdin"
-	if environmentFile != nil {
-		environmentPath = environmentFile.Name()
 	}
 	args = append(args, "--env-file", environmentPath)
 	if r.networkMode != "" {
@@ -1393,7 +1425,7 @@ func (r *RetainedContainer) Replace(sessionID string, instance string, executor 
 	args = append(args, "--entrypoint", "sh", image, "-c", keepaliveScript)
 	args = append([]string{host.Engine()}, args...)
 	command := host.Command(args, "start replacement on retained storage")
-	if environmentFile == nil {
+	if environmentOnStdin {
 		command = command.WithSensitiveStdin(input)
 	}
 	result, err := executor.Execute(&command)
@@ -1401,7 +1433,6 @@ func (r *RetainedContainer) Replace(sessionID string, instance string, executor 
 		return err
 	}
 	dropEnvironment()
-	environmentFile = nil
 	if result.Status != 0 {
 		detail := preflightLossy(result.Stderr)
 		failure := fmt.Errorf("replacement start failed; source and all storage retained: %s%s",

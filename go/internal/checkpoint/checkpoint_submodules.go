@@ -114,7 +114,13 @@ func inspectCheckout(runner GitCommandRunner, checkout string, prefix string, in
 		if !checkpointExists(core.Join(submodule, ".git")) {
 			continue
 		}
-		status, err := submoduleGit(runner, submodule, []string{"status", "--porcelain"})
+		// The user's configuration, or an ignore setting in .gitmodules, must
+		// not hide a file the snapshot leaves behind. Git runs another status in
+		// a nested repository, which gets only the -c settings.
+		status, err := submoduleGit(runner, submodule, []string{
+			"-c", "status.showUntrackedFiles=normal", "-c", "diff.ignoreSubmodules=none",
+			"status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none",
+		})
 		if err != nil {
 			return err
 		}
@@ -950,6 +956,7 @@ func snapshotIndexGitlinks(runner GitCommandRunner, checkout string) ([]Snapshot
 		return nil, err
 	}
 	gitlinks := []SnapshotGitlink{}
+	conflicted := false
 	for _, entry := range bytes.Split(output.Stdout, []byte{0}) {
 		if !bytes.HasPrefix(entry, []byte("160000 ")) {
 			continue
@@ -963,7 +970,11 @@ func snapshotIndexGitlinks(runner GitCommandRunner, checkout string) ([]Snapshot
 			return nil, err
 		}
 		fields := strings.Fields(header)
-		if len(fields) > 2 && fields[2] == "0" {
+		if len(fields) > 2 && fields[2] != "0" {
+			conflicted = true
+			continue
+		}
+		if len(fields) > 2 {
 			path, err := core.FromGitBytes(entry[tab+1:])
 			if err != nil {
 				return nil, err
@@ -973,6 +984,41 @@ func snapshotIndexGitlinks(runner GitCommandRunner, checkout string) ([]Snapshot
 			}
 			gitlinks = append(gitlinks, SnapshotGitlink{Path: path, Commit: fields[1]})
 		}
+	}
+	if !conflicted {
+		return gitlinks, nil
+	}
+	conflicts, err := conflictEntries(runner, checkout, nil)
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range conflicts {
+		if entry.Mode == "160000" {
+			gitlinks = append(gitlinks, SnapshotGitlink{Path: entry.Path, Commit: entry.Object})
+		}
+	}
+	slices.SortFunc(gitlinks, func(left, right SnapshotGitlink) int { return strings.Compare(left.Path, right.Path) })
+	return gitlinks, nil
+}
+
+// snapshotTreeGitlinks is every gitlink of tree.
+func snapshotTreeGitlinks(runner GitCommandRunner, checkout string, tree string) ([]SnapshotGitlink, error) {
+	output, err := submoduleGit(runner, checkout, []string{"ls-tree", "-r", "-z", tree})
+	if err != nil {
+		return nil, err
+	}
+	gitlinks := []SnapshotGitlink{}
+	for _, entry := range bytes.Split(output, []byte{0}) {
+		link, found := bytes.CutPrefix(entry, []byte("160000 commit "))
+		if !found {
+			continue
+		}
+		commit, name, _ := bytes.Cut(link, []byte("\t"))
+		path, err := core.FromGitBytes(name)
+		if err != nil {
+			return nil, err
+		}
+		gitlinks = append(gitlinks, SnapshotGitlink{Path: path, Commit: string(commit)})
 	}
 	return gitlinks, nil
 }

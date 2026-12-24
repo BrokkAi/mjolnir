@@ -44,7 +44,32 @@ func prepareFileGit(command *GitCommand) *GitCommand {
 	return &prepared
 }
 
+// refusedRevisionInput is whether Git before 2.42 refuses the command: its
+// `rev-list --stdin` and `bundle create --stdin` take no option lines. A
+// blank line or `--` ends the revisions.
+func refusedRevisionInput(command *GitCommand) bool {
+	readsRevisions := slices.Contains(command.Arguments, "rev-list") || slices.Contains(command.Arguments, "bundle")
+	if !readsRevisions || !slices.Contains(command.Arguments, "--stdin") {
+		return false
+	}
+	for line := range strings.Lines(string(command.Stdin)) {
+		line = strings.TrimSuffix(line, "\n")
+		if line == "" || line == "--" {
+			return false
+		}
+		if strings.HasPrefix(line, "-") {
+			return true
+		}
+	}
+	return false
+}
+
+// Run fails as the oldest supported Git does, whichever Git runs the tests
+// (#2256).
 func (fileGit) Run(path string, command *GitCommand) (GitOutput, error) {
+	if refusedRevisionInput(command) {
+		return GitOutput{Status: 128, Stderr: []byte("fatal: options not supported in --stdin mode\n")}, nil
+	}
 	return SystemGit{}.Run(path, prepareFileGit(command))
 }
 
@@ -249,6 +274,316 @@ func TestLiveCaptureRebasePreservesOperation(t *testing.T) {
 	snapMust(RestoreWorkspaceSnapshot(fileGit{}, snap, restored))
 	if got := snapMust(readHead(fileGit{}, restored)); got != snap.Metadata.Head {
 		t.Fatalf("restored head %+v != %+v", got, snap.Metadata.Head)
+	}
+}
+
+// pickConflict commits ours and theirs side by side on top of HEAD and applies
+// theirs with `cherry-pick -n`, which stops in a conflict and leaves no
+// operation in progress.
+func pickConflict(t *testing.T, checkout string, theirs, ours func()) {
+	t.Helper()
+	base := snapGit(checkout, "rev-parse", "HEAD")
+	snapGit(checkout, "checkout", "--detach")
+	theirs()
+	snapGit(checkout, "commit", "-am", "theirs")
+	picked := snapGit(checkout, "rev-parse", "HEAD")
+	snapGit(checkout, "checkout", "--detach", base)
+	ours()
+	snapGit(checkout, "commit", "-am", "ours")
+	expectConflict(t, checkout, "cherry-pick", "-n", picked)
+}
+
+// expectConflict runs a Git command that stops in a conflict with no
+// operation in progress.
+func expectConflict(t *testing.T, checkout string, arguments ...string) {
+	t.Helper()
+	if output := snapMust(runGit(fileGit{}, checkout, arguments, nil)); output.Status == 0 {
+		t.Fatalf("git %q did not conflict", arguments)
+	}
+	if kind, found, err := operation(fileGit{}, checkout); err != nil || found {
+		t.Fatalf("operation in progress: %v, %v", kind, err)
+	}
+	if snapGit(checkout, "ls-files", "--unmerged") == "" {
+		t.Fatalf("git %q left no conflict", arguments)
+	}
+}
+
+// Git refuses to stash an unmerged index, so these checkouts could not be
+// captured, and a final sync kept a session from being suspended (#2393). The
+// restored checkout has the files as they were on disk, as ordinary edits.
+func TestCaptureKeepsConflictsWithNoOperationInProgress(t *testing.T) {
+	t.Parallel()
+	type conflict struct {
+		// make leaves checkout in conflict.
+		make func(t *testing.T, checkout string, write func(name, content string))
+		// status is the restored checkout's, and files are the paths whose
+		// bytes on disk must survive.
+		status string
+		files  []string
+		notice string
+	}
+	conflicts := map[string]conflict{
+		"stash pop": {
+			make: func(t *testing.T, checkout string, write func(name, content string)) {
+				write("file", "stashed\n")
+				snapGit(checkout, "stash", "push")
+				write("file", "head\n")
+				snapGit(checkout, "commit", "-am", "head")
+				write("staged", "staged\n")
+				snapGit(checkout, "add", "staged")
+				expectConflict(t, checkout, "stash", "pop")
+				write("other", "unstaged\r\nmixed\n")
+			},
+			status: " M file\n M other\nM  staged",
+			files:  []string{"file", "other", "staged"},
+			notice: "file",
+		},
+		"modified by them and deleted by us": {
+			make: func(t *testing.T, checkout string, write func(name, content string)) {
+				pickConflict(t, checkout, func() { write("file", "theirs\n") }, func() { snapGit(checkout, "rm", "file") })
+				write("file", "theirs\r\nedited\n")
+			},
+			status: "AM file",
+			files:  []string{"file"},
+			notice: "file",
+		},
+		"file on disk is ours": {
+			make: func(t *testing.T, checkout string, write func(name, content string)) {
+				pickConflict(t, checkout, func() { write("binary", "theirs\x00") }, func() { write("binary", "ours\x00") })
+			},
+			status: "",
+			files:  []string{"binary"},
+			notice: "binary",
+		},
+		// The old name is deleted on both sides, and a file is there again.
+		"renamed on both sides": {
+			make: func(t *testing.T, checkout string, write func(name, content string)) {
+				pickConflict(t, checkout,
+					func() { snapGit(checkout, "mv", "file", "theirs name") }, func() { snapGit(checkout, "mv", "file", "ours name") })
+				write("file", "written again\n")
+			},
+			status: "AM file\nA  \"theirs name\"",
+			files:  []string{"file", "theirs name"},
+			notice: "file (and 2 more)",
+		},
+	}
+	for name, conflict := range conflicts {
+		for _, mode := range []string{"live", "live linked worktree with autocrlf", "stopped"} {
+			t.Run(name+"/"+mode, func(t *testing.T) {
+				t.Parallel()
+				r := newSnapRepo(t)
+				linked := mode == "live linked worktree with autocrlf"
+				for file, content := range map[string]string{"other": "other\n", "staged": "base\n", "binary": "base\x00"} {
+					snapMustDo(os.WriteFile(filepath.Join(r.checkout, file), []byte(content), 0o644))
+				}
+				snapGit(r.checkout, "add", ".")
+				snapGit(r.checkout, "commit", "-m", "files")
+				snapGit(r.checkout, "push", "origin", "main")
+				tree := ""
+				if linked {
+					snapGit(r.checkout, "config", "core.autocrlf", "true")
+					tree = "linked"
+					snapGit(r.checkout, "worktree", "add", "--detach", filepath.Join(r.checkout, tree))
+				}
+				checkout := filepath.Join(r.checkout, tree)
+				conflict.make(t, checkout, func(name, content string) {
+					snapMustDo(os.WriteFile(filepath.Join(checkout, name), []byte(content), 0o644))
+				})
+				indexPath := snapMust(gitPath(fileGit{}, checkout, "index"))
+				index := snapMust(os.ReadFile(indexPath))
+
+				var snapshot WorkspaceSnapshot
+				if mode == "stopped" {
+					snapshot = r.capture(CheckoutOwnershipManaged())
+				} else {
+					snapshot = snapMust(CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, r.checkout, filepath.Join(r.temp, "live"),
+						nil, nil, nil, false, true))
+				}
+
+				if !bytes.Equal(index, snapMust(os.ReadFile(indexPath))) {
+					t.Fatal("capture rewrote the index")
+				}
+				uncommitted, skipped := snapshot.Metadata.HasUncommittedState, snapshot.Metadata.WorkingStateSkipped
+				if linked {
+					uncommitted, skipped = snapshot.Metadata.Worktrees[0].HasUncommittedState, snapshot.Metadata.Worktrees[0].WorkingStateSkipped
+				}
+				if !uncommitted || skipped {
+					t.Fatalf("uncommitted %v, skipped %v", uncommitted, skipped)
+				}
+				notice := "conflicted: " + conflict.notice
+				if linked {
+					notice = "conflicted: " + gitJoin(tree, conflict.notice)
+				}
+				if !slices.ContainsFunc(snapshot.Metadata.Notices, func(text string) bool { return strings.HasSuffix(text, notice) }) {
+					t.Fatalf("no notice ends with %q: %q", notice, snapshot.Metadata.Notices)
+				}
+				restored := r.provision("restored")
+				if linked {
+					snapGit(restored, "config", "core.autocrlf", "true")
+				}
+				if notices := snapMust(RestoreWorkspaceSnapshot(fileGit{}, snapshot, restored)); len(notices) != 0 {
+					t.Fatalf("%q", notices)
+				}
+				restored = filepath.Join(restored, tree)
+				if got := snapGit(restored, "status", "--porcelain", "--untracked-files=no"); got != conflict.status {
+					t.Fatalf("restored status:\n%s\nwant:\n%s", got, conflict.status)
+				}
+				for _, file := range conflict.files {
+					want := snapMust(os.ReadFile(filepath.Join(checkout, file)))
+					if got := snapMust(os.ReadFile(filepath.Join(restored, file))); !bytes.Equal(got, want) {
+						t.Fatalf("restored %s is %q, want %q", file, got, want)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestLiveCaptureKeepsAConflictedSubmodule(t *testing.T) {
+	t.Parallel()
+	for name, deleted := range map[string]bool{"moved on both sides": false, "deleted by us and moved by them": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newSnapRepo(t)
+			module := newSnapRepo(t)
+			directory := addSubmodule(r, module)
+			// Neither commit contains the other, so Git cannot choose one.
+			base := snapGit(directory, "rev-parse", "HEAD")
+			commit := func(name string) string {
+				snapGit(directory, "checkout", "--detach", base)
+				snapGit(directory, "commit", "--allow-empty", "-m", name)
+				snapGit(directory, "push", "origin", "HEAD:refs/heads/"+name)
+				return snapGit(directory, "rev-parse", "HEAD")
+			}
+			theirs, want := commit("theirs"), commit("ours")
+			move := func(commit string) func() {
+				return func() { snapGit(directory, "checkout", "--detach", commit) }
+			}
+			// Deleting the submodule also deletes its registration, so a
+			// restore keeps its commit but cannot check it out.
+			ours, status := move(want), ""
+			if deleted {
+				ours, want, status = func() {
+					snapGit(directory, "checkout", "--detach", base)
+					snapGit(r.checkout, "rm", "sub")
+				}, theirs, "AD sub"
+			}
+			pickConflict(t, r.checkout, move(theirs), ours)
+
+			snapshot := snapMust(CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, r.checkout, filepath.Join(r.temp, "live"),
+				nil, nil, nil, false, true))
+
+			if !snapshot.Metadata.HasUncommittedState {
+				t.Fatal("a conflicted submodule counts as clean")
+			}
+			restored := r.provision("restored")
+			if notices := snapMust(RestoreWorkspaceSnapshot(fileGit{}, snapshot, restored)); len(notices) != 0 {
+				t.Fatalf("%q", notices)
+			}
+			if got := snapGit(restored, "status", "--porcelain"); got != status {
+				t.Fatalf("restored status %q, want %q", got, status)
+			}
+			if got := snapGit(restored, "rev-parse", ":sub"); got != want {
+				t.Fatalf("restored gitlink %s, want %s", got, want)
+			}
+			if !deleted {
+				if got := snapGit(filepath.Join(restored, "sub"), "rev-parse", "HEAD"); got != want {
+					t.Fatalf("restored submodule at %s, want %s", got, want)
+				}
+			}
+		})
+	}
+}
+
+// Hard-won: #2403: restoring a live copy of a raw checkout staged the deletion of every submodule.
+func TestLiveCaptureRestoresTheSubmodulesOfTheIndex(t *testing.T) {
+	t.Parallel()
+	edit := func(checkout string) {
+		snapMustDo(os.WriteFile(filepath.Join(checkout, "file"), []byte("edited\n"), 0o644))
+	}
+	for name, change := range map[string]struct {
+		make func(checkout, next string)
+		// ignored is whether .gitmodules tells Git to ignore the submodule.
+		ignored bool
+		// lost is whether a 3.15.0 capture left no trace of the change.
+		lost bool
+	}{
+		"unchanged":         {make: func(string, string) {}},
+		"file edited":       {make: func(checkout, _ string) { edit(checkout) }},
+		"submodule deleted": {make: func(checkout, _ string) { snapGit(checkout, "rm", "sub") }},
+		"only the gitlink deleted": {lost: true, make: func(checkout, _ string) {
+			snapGit(checkout, "rm", "--cached", "sub")
+		}},
+		"only the gitlink moved": {lost: true, make: func(checkout, next string) {
+			snapGit(checkout, "update-index", "--cacheinfo", "160000,"+next+",sub")
+		}},
+		// Git leaves an ignored submodule's change out of a stash it applies.
+		"ignored gitlink deleted and edit staged": {ignored: true, make: func(checkout, _ string) {
+			snapGit(checkout, "rm", "--cached", "sub")
+			edit(checkout)
+			snapGit(checkout, "add", "file")
+		}},
+	} {
+		for mode, capture := range map[string]struct{ managed, cutoff, old bool }{
+			"raw":                   {},
+			"raw, saved by 3.15.0":  {old: true},
+			"raw with a cutoff":     {cutoff: true},
+			"managed":               {managed: true},
+			"managed with a cutoff": {managed: true, cutoff: true},
+		} {
+			t.Run(name+"/"+mode, func(t *testing.T) {
+				t.Parallel()
+				// Windows limits the length of a Git directory's path.
+				r := newSnapRepoIn(core.ShortTempDir(t), "sha1")
+				module := newSnapRepoIn(core.ShortTempDir(t), "sha1")
+				addSubmodule(r, module)
+				if change.ignored {
+					snapGit(r.checkout, "config", "-f", ".gitmodules", "submodule.sub.ignore", "all")
+					snapGit(r.checkout, "commit", "-am", "ignore the submodule")
+					snapGit(r.checkout, "push", "origin", "main")
+				}
+				snapGit(module.checkout, "commit", "--allow-empty", "-m", "next")
+				next := snapGit(module.checkout, "rev-parse", "HEAD")
+				snapGit(r.checkout, "worktree", "add", "--detach", "linked")
+				trees := []string{".", "linked"}
+				index := func(checkout string) string { return snapGit(checkout, "ls-files", "--stage") }
+				want := map[string]string{}
+				for _, tree := range trees {
+					checkout := filepath.Join(r.checkout, tree)
+					want[tree] = index(checkout)
+					change.make(checkout, next)
+					if !capture.old || !change.lost {
+						want[tree] = index(checkout)
+					}
+				}
+				var cutoff *[]string
+				if capture.cutoff {
+					cutoff = &[]string{snapGit(r.checkout, "rev-parse", "HEAD")}
+				}
+				snapshot := snapMust(CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, r.checkout, filepath.Join(r.temp, "live"),
+					nil, nil, cutoff, false, capture.managed))
+				if capture.old {
+					metadata := &snapshot.Metadata
+					metadata.IndexGitlinks, metadata.HasUncommittedState = nil, metadata.WorkingState != nil
+					for number := range metadata.Worktrees {
+						tree := &metadata.Worktrees[number]
+						tree.IndexGitlinks, tree.HasUncommittedState = nil, tree.WorkingState != nil
+					}
+				}
+				saved := snapMust(json.Marshal(snapshot.Metadata))
+				snapshot.Metadata = WorkspaceSnapshotMetadata{}
+				snapMustDo(json.Unmarshal(saved, &snapshot.Metadata))
+
+				restored := r.provision("restored")
+				snapMust(RestoreWorkspaceSnapshot(fileGit{}, snapshot, restored))
+
+				for _, tree := range trees {
+					if got := index(filepath.Join(restored, tree)); got != want[tree] {
+						t.Errorf("the restored index of %s:\n%s\nwant:\n%s", tree, got, want[tree])
+					}
+				}
+			})
+		}
 	}
 }
 
@@ -607,7 +942,8 @@ func TestWorkingStateKeepsAnUnstagedEditThatLooksRacilyClean(t *testing.T) {
 		t.Fatalf("git diff --name-only = %q, want %q", got, "file")
 	}
 
-	state := snapMust(workingState(fileGit{}, checkout, false))
+	state, _, err := workingState(fileGit{}, checkout, false)
+	snapMustDo(err)
 	if state == nil {
 		t.Fatal("working state is absent")
 	}
@@ -646,6 +982,8 @@ func forEachSeed(t *testing.T, first, last uint64, body func(t *testing.T, seed 
 // repository. Some packaged Git 2.43 builds answer "Cannot save the current
 // status"; `git stash create` works there, but it cannot represent an
 // untracked stash, so the property matrix runs those seeds as SHA-1 instead.
+// Git 2.39 cannot build the fixture: it clones an empty SHA-256 repository as
+// SHA-1.
 var gitSupportsSHA256Stash = sync.OnceValue(func() bool {
 	directory, err := os.MkdirTemp("", "sha256-stash-probe")
 	if err != nil {
@@ -656,6 +994,10 @@ var gitSupportsSHA256Stash = sync.OnceValue(func() bool {
 	checkout := filepath.Join(directory, "source")
 	snapGit(directory, "init", "--bare", "--initial-branch=main", "--object-format=sha256", origin)
 	snapGit(directory, "clone", origin, checkout)
+	if snapGit(checkout, "rev-parse", "--show-object-format") != "sha256" {
+		fmt.Fprintln(os.Stderr, "this git cannot clone an empty SHA-256 repository; running those seeds as SHA-1")
+		return false
+	}
 	snapMustDo(os.WriteFile(filepath.Join(checkout, "file"), []byte("first\nsecond\nthird\n"), 0o644))
 	snapGit(checkout, "add", "file")
 	snapGit(checkout, "commit", "-m", "base")

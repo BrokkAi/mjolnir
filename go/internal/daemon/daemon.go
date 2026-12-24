@@ -138,6 +138,15 @@ func (l *LifecycleControl) cancelState() (accepted bool, forFailure bool, shutdo
 	}
 }
 
+// cancelledForShutdown is whether daemon shutdown, rather than a person or a
+// failure, is what cancelled the operation. Only then does the next daemon
+// start the operation again. [`Self::StoppedForShutdown`] is also true when
+// shutdown merely stopped the cleanup of an operation that had already ended.
+func (l *LifecycleControl) cancelledForShutdown() bool {
+	_, _, shutdown := l.cancelState()
+	return shutdown
+}
+
 func (l *LifecycleControl) cancelForShutdown() bool {
 	return l.cancelAs(lifecycleCancelledForShutdown, "server shutdown")
 }
@@ -326,7 +335,7 @@ type RuntimeState struct {
 	// Automatic recovery attempts for fenced in-place Moves, keyed by
 	// session. See `maybe_recover_fenced_in_place_move`.
 	fencedMoveRecovery async.Mutex[map[string]fencedMoveRecoveryState]
-	sourceStopRecovery async.Mutex[map[string]sourceStopRecoveryState]
+	moveRetries        async.Mutex[map[string]moveRetryState]
 	loginTerminals     async.Mutex[map[string]loginInput]
 	// sessionTerminals is the input connections of the session terminals
 	// viewers are attached to (daemon_session_terminal.go).
@@ -575,6 +584,16 @@ func (l lifecycleKind) label() string {
 	panic("unreachable lifecycle kind")
 }
 
+// logLabel names this operation in the log. A person reads a wake as a
+// restart, but the log must not: a failed wake once sent the search for a panic
+// into Restart's code (#2417).
+func (l lifecycleKind) logLabel() string {
+	if l == lifecycleKindUnpark {
+		return "wake"
+	}
+	return l.label()
+}
+
 // Whether a lifecycle has exclusive ownership of the worker target, so the
 // session manager must stop polling it. A graceful close needs the manager's
 // relay lease through checkpointing and sealing; once the durable state says
@@ -759,6 +778,8 @@ type activeLifecycle struct {
 	moveGuard         *sessionruntime.MoveMutationGuard
 	result            lifecycleWatch
 	acceptance        lifecycleAcceptance
+	// wakeAccepted confirms an Unpark once its start is durable (acceptWake).
+	wakeAccepted *async.WatchSender[*async.Result[struct{}]]
 }
 
 //sumtype:decl
@@ -857,7 +878,7 @@ func (a *activeLifecycle) requestCancel(sessionID string, cause string) bool {
 func (a *activeLifecycle) requestCancelWith(sessionID, cause string, cancel func(*LifecycleControl) bool) bool {
 	accepted := a.cancelWith(cancel)
 	if accepted {
-		slog.Info("lifecycle cancellation accepted", "session_id", sessionID, "kind", a.kind.label(), "reference", a.operationID, "cause", cause)
+		slog.Info("lifecycle cancellation accepted", "session_id", sessionID, "kind", a.kind.logLabel(), "reference", a.operationID, "cause", cause)
 	}
 	return accepted
 }
@@ -891,9 +912,9 @@ func (a *activeLifecycle) isCancellable() bool {
 // cancel, and a person's cancel is accepted, only when this holds.
 //
 // Besides the operation's own control, a failed startup's cleanup keeps
-// a person from cancelling whatever operation runs it: create, resume and
-// unpark move their record to `StartupCleanup` in code that does not hold
-// the control, and that cleanup ignores cancellation anyway.
+// a person from cancelling the create that runs it: the create moves its
+// record to `StartupCleanup` in code that does not hold the control, and that
+// cleanup ignores a person's cancellation anyway.
 func (a *activeLifecycle) cancellableByPerson(durable *core.SessionState) bool {
 	return a.personMayCancelKind(durable) && a.isCancellable()
 }
@@ -915,8 +936,8 @@ func (a *activeLifecycle) cancelledRestartReleasesIntent() bool {
 // stopped. A committed one is interrupted, because the
 // next daemon finishes it from its record, except a committed create,
 // which is a moment from `Running` and finishes. An uncommitted create
-// is stopped without rolling back (see `stopped_for_shutdown`): its
-// create intent makes the next daemon finish it.
+// is stopped without rolling back (see [`LifecycleControl.cancelledForShutdown`]):
+// its create intent makes the next daemon finish it.
 func (a *activeLifecycle) interruptForShutdown() bool {
 	if _, retiring := a.phase.(lifecyclePhaseRetiringContainer); a.kind == lifecycleKindUpgradeContainer && retiring {
 		a.control.interrupt()
@@ -928,9 +949,9 @@ func (a *activeLifecycle) interruptForShutdown() bool {
 	// A person's cancel already won, so the operation is rolling back,
 	// whichever phase the canceller left it in (a phone action cancels
 	// the control without changing the phase). Shutdown still stops that
-	// cleanup's commands; the commit decision stays lost. A create's
-	// rollback runs to completion regardless.
-	if a.kind != lifecycleKindCreate && a.control.cancelAccepted() && a.isRunning() {
+	// cleanup's commands; the commit decision stays lost, so a cancelled
+	// create is never built again: its record asks only for cleanup.
+	if a.control.cancelAccepted() && a.isRunning() {
 		a.control.interruptCancelledCleanup()
 		return true
 	}
@@ -976,11 +997,12 @@ func (daemonLifecycleResultPark) isDaemonLifecycleResult()            {}
 // text is what lets a reason written for the caller survive the crossing; a
 // failure rebuilt from a string alone would arrive as an internal fault.
 type lifecycleFailure struct {
-	cancellationOnly bool
-	retryScheduled   bool
-	detail           string
-	refusal          *core.Refusal
-	reason           *sessiontypes.LifecycleFailureReason
+	cancellationOnly           bool
+	retryScheduled             bool
+	replacementResumeHandedOff bool
+	detail                     string
+	refusal                    *core.Refusal
+	reason                     *sessiontypes.LifecycleFailureReason
 }
 
 // One lifecycle operation's outcome, and the channel every waiter reads it
@@ -1043,7 +1065,12 @@ func lifecycleFailureOf(errorArg error) lifecycleFailure {
 		refusal := core.RefusalPrecondition(*message)
 		relayRefusal = &refusal
 	}
-	failure := lifecycleFailure{detail: strings.Join(core.ErrorChain(errorArg), ": "), cancellationOnly: lifecycleCancellationOnly(errorArg), retryScheduled: errors.Is(errorArg, core.ErrRetryScheduled)}
+	failure := lifecycleFailure{
+		detail:                     strings.Join(core.ErrorChain(errorArg), ": "),
+		cancellationOnly:           lifecycleCancellationOnly(errorArg),
+		retryScheduled:             errors.Is(errorArg, core.ErrRetryScheduled),
+		replacementResumeHandedOff: errors.Is(errorArg, controller.ErrReplacementResumeHandedOff),
+	}
 	if refusal, ok := core.RefusalOf(errorArg); ok {
 		failure.refusal = &refusal
 	} else {
@@ -1065,6 +1092,9 @@ func lifecycleFailureInternal(detail string) lifecycleFailure {
 
 // Rebuild the error a waiter sees, with the refusal still attached.
 func (l *lifecycleFailure) intoError() error {
+	if l.replacementResumeHandedOff {
+		return controller.ErrReplacementResumeHandedOff
+	}
 	var rebuilt error
 	if l.refusal != nil {
 		rebuilt = &errorContext{message: l.detail, cause: *l.refusal}

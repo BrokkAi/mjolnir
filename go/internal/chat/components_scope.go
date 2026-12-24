@@ -1157,6 +1157,11 @@ func (f *formCore) activeLeaves() []focusLeaf {
 //
 //go:noinline
 func (f *formCore) EndFrame(initial any) {
+	// Enter waits for a disabled button to be enabled, which a button that
+	// left the form never is.
+	if f.blockedActivation != nil && f.activeControl(*f.blockedActivation) == nil {
+		f.blockedActivation = nil
+	}
 	previousFocus := f.focusedKey()
 	if candidate := optionalKey(f.pendingFocus); candidate != nil || previousFocus != nil {
 		if candidate == nil {

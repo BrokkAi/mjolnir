@@ -107,7 +107,7 @@ func TestColocatedSendMessageAcceleratesToOwnChildWithNoDaemon(t *testing.T) {
 	endpoint.presence = unavailablePresence(pair.parentRoot)
 
 	reply := peerCall(t, endpoint, peerSendRequest("request-1", peerTestChildID, "keep going"))
-	if reply["accepted"] != true || reply["acknowledgment_required"] != false {
+	if reply["accepted"] != true {
 		t.Fatalf("%v", reply)
 	}
 	payload := subagentsRefusalPayload(t, reply)
@@ -189,7 +189,7 @@ func TestFastDaemonCompletionWinsOverTheAccelerator(t *testing.T) {
 
 	reply := subagentsReadReply(t, client, nil)
 	subagentsJoin(t, served)
-	if reply["accepted"] != true || reply["acknowledgment_required"] != true ||
+	if reply["accepted"] != true ||
 		subagentsGet(reply, "result", "request_id") != "request-3" || subagentsGet(reply, "result", "message") != "done" {
 		t.Fatalf("%v", reply)
 	}
@@ -219,9 +219,6 @@ func TestLostPeerAckResubmitsTheSameCommandWithoutDoubleDelivery(t *testing.T) {
 	if payload := subagentsRefusalPayload(t, reply); payload["status"] != "accepted" {
 		t.Fatalf("%v", payload)
 	}
-	if reply["acknowledgment_required"] != false {
-		t.Fatalf("%v", reply)
-	}
 	first := peer.nextAttempt(t)
 	second := peer.nextAttempt(t)
 	if first.commandID != second.commandID {
@@ -247,7 +244,7 @@ func TestUnconfirmableLostPeerAckReportsUnknownWithoutWithdrawing(t *testing.T) 
 	endpoint.presence = unavailablePresence(pair.parentRoot)
 
 	reply := peerCall(t, endpoint, peerSendRequest("request-5", peerTestChildID, "keep going"))
-	if reply["accepted"] != true || reply["acknowledgment_required"] != false {
+	if reply["accepted"] != true {
 		t.Fatalf("%v", reply)
 	}
 	payload := subagentsRefusalPayload(t, reply)
@@ -370,7 +367,7 @@ func TestPeerOrderWaitsForPredecessorsAndPrunesThem(t *testing.T) {
 		subagentsMust(t, err)
 		reply := subagentsReadReply(t, client, nil)
 		subagentsJoin(t, served)
-		if reply["acknowledgment_required"] != true {
+		if subagentsGet(reply, "result", "message") != "done" {
 			t.Fatalf("%v", reply)
 		}
 	}
@@ -405,7 +402,7 @@ func TestPeerOrderWaitsForPredecessorsAndPrunesThem(t *testing.T) {
 	subagentsMust(t, err)
 	reply := subagentsReadReply(t, client, nil)
 	subagentsJoin(t, served)
-	if reply["acknowledgment_required"] != true {
+	if subagentsGet(reply, "result", "message") != "done" {
 		t.Fatalf("%v", reply)
 	}
 
@@ -419,9 +416,6 @@ func TestPeerOrderWaitsForPredecessorsAndPrunesThem(t *testing.T) {
 	}
 	reply = subagentsReadReply(t, client, nil)
 	subagentsJoin(t, served)
-	if reply["acknowledgment_required"] != false {
-		t.Fatalf("%v", reply)
-	}
 	if payload := subagentsRefusalPayload(t, reply); payload["status"] != "accepted" {
 		t.Fatalf("%v", payload)
 	}
@@ -464,7 +458,7 @@ func TestTwentyQueuedDaemonSendsDoNotLockOutTheAccelerator(t *testing.T) {
 		subagentsMust(t, err)
 		reply := subagentsReadReply(t, client, nil)
 		subagentsJoin(t, served)
-		if reply["acknowledgment_required"] != true {
+		if subagentsRefusalPayload(t, reply)["status"] != "queued" {
 			t.Fatalf("%v", reply)
 		}
 	}
@@ -540,9 +534,6 @@ func TestConcurrentIdenticalSendSubmitsOnceAndNeverWithdraws(t *testing.T) {
 	second := subagentsReadReply(t, secondClient, nil)
 	subagentsJoin(t, secondServed)
 
-	if first["acknowledgment_required"] != false || second["acknowledgment_required"] != false {
-		t.Fatalf("%v %v", first, second)
-	}
 	if subagentsRefusalPayload(t, first)["status"] != "accepted" || subagentsRefusalPayload(t, second)["status"] != "accepted" {
 		t.Fatalf("%v %v", first, second)
 	}
@@ -574,9 +565,6 @@ func TestRetriedAcceleratedSendReturnsTheSameAnswerWithoutResending(t *testing.T
 
 	retried := peerCall(t, endpoint, request)
 	if payload := subagentsRefusalPayload(t, retried); payload["status"] != "accepted" {
-		t.Fatalf("%v", retried)
-	}
-	if retried["acknowledgment_required"] != false {
 		t.Fatalf("%v", retried)
 	}
 	peer.noAttempt(t)
@@ -617,9 +605,6 @@ func TestRetriedOutcomeUnknownSendClaimsAcceptanceOnlyWhenTargetConfirms(t *test
 		if payload := subagentsRefusalPayload(t, retried); payload["status"] != "daemon_unavailable_outcome_unknown" {
 			t.Fatalf("a retry of an unknown outcome must not claim acceptance: %v", payload)
 		}
-		if retried["acknowledgment_required"] != false {
-			t.Fatalf("%v", retried)
-		}
 		peer.noAttempt(t)
 		peerQueueState(endpoint, func(state *queueState) {
 			if _, queued := state.requests["unknown-retry"]; len(state.peerAcceptedRequests) != 0 ||
@@ -656,9 +641,6 @@ func TestRetriedOutcomeUnknownSendClaimsAcceptanceOnlyWhenTargetConfirms(t *test
 		retried := peerCall(t, endpoint, request)
 		if payload := subagentsRefusalPayload(t, retried); payload["status"] != "accepted" {
 			t.Fatalf("%v", payload)
-		}
-		if retried["acknowledgment_required"] != false {
-			t.Fatalf("%v", retried)
 		}
 		if attempt := peer.nextAttempt(t); attempt.eventKey != "subagent-message-recovered-retry" {
 			t.Fatal(attempt.eventKey)
@@ -1070,7 +1052,7 @@ func TestDaemonCatchUpCompletesAnAcceleratedSendWithoutAReceiptLeak(t *testing.T
 			t.Fatalf("%+v", state)
 		}
 	})
-	subagentsMust(t, endpoint.acknowledgeReplies([]string{"request-8"}, false))
+	subagentsMust(t, endpoint.acknowledgeReplies([]string{"request-8"}))
 	if _, err := os.Stat(endpoint.resultPath("request-8")); err == nil {
 		t.Fatal("the receipt retires once the daemon acknowledges its page")
 	}

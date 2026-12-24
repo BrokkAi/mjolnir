@@ -192,7 +192,7 @@ func TestAContainerTargetWithoutAnImageUsesTheDefaultAndNamesUnknownKeys(t *test
 	if got := newlyUnknownTargetKeys("r4-unknown-keys", "podman", table); len(got) != 0 {
 		t.Fatalf("each unknown key is reported once: %v", got)
 	}
-	bare := map[string]any{"kind": "bare", "machine": "box", "permissions": "guardian"}
+	bare := map[string]any{"kind": "bare", "machine": "box", "permissions": "guardian", "writable_paths": []any{}}
 	if got := newlyUnknownTargetKeys("r4-bare", "bare", bare); len(got) != 0 {
 		t.Fatalf("bare unknown keys %v", got)
 	}
@@ -608,12 +608,18 @@ func TestADshProfileTakesItsKeyFromDshBeforeTheEnvironmentAndSecrets(t *testing.
 
 // dsh-acp aborts on a malformed SDK profile patch and only its stderr says
 // why; the profile is refused up front with the file, line and YAML error.
+// The same goes for one that is not a list of entries. DSH's own home comes
+// first, then the place releases through 3.15.0 read.
 // Hard-won: #1801: an unquoted `model: @preset/...` crashed DSH discovery with no actionable error
+// Hard-won: #2269: the patch in DSH's own home was neither checked nor staged
 func TestADshProfileWithAnInvalidSdkPatchIsRefusedNamingTheFile(t *testing.T) {
 	home := t.TempDir()
-	patch := filepath.Join(home, DshSdkProfilePatchPath)
-	if err := os.MkdirAll(filepath.Dir(patch), 0o755); err != nil {
-		t.Fatalf("create the SDK profile directory: %v", err)
+	patch := filepath.Join(home, "profiles/sdk/cordis.patch.yml")
+	earlier := filepath.Join(home, "dsh-home/profiles/sdk/cordis.patch.yml")
+	for _, path := range []string{patch, earlier} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatalf("create the SDK profile directory: %v", err)
+		}
 	}
 	text := fmt.Sprintf("version = %d\n\n[profiles.dsh]\nkind = \"dsh\"\nhome = %s\n\n"+
 		"[profiles.dsh.environment]\nDEEPSEEK_API_KEY = \"sk-test\"\n", ConfigVersion, debugString(home))
@@ -623,8 +629,16 @@ func TestADshProfileWithAnInvalidSdkPatchIsRefusedNamingTheFile(t *testing.T) {
 		t.Fatalf("no patch is fine: %v", err)
 	}
 
-	configTestWrite(t, patch, "plugins: []\nmodel: @preset/example\n")
+	const invalid = "- id: llm\n  config: {model: @preset/example}\n"
+	configTestWrite(t, earlier, invalid)
 	err := profile.EnsureReady("dsh")
+	if err == nil {
+		t.Fatal("invalid YAML was accepted in the earlier place")
+	}
+	configTestContains(t, err.Error(), earlier)
+
+	configTestWrite(t, patch, invalid)
+	err = profile.EnsureReady("dsh")
 	if err == nil {
 		t.Fatal("invalid YAML was accepted")
 	}
@@ -646,7 +660,7 @@ func TestADshProfileWithAnInvalidSdkPatchIsRefusedNamingTheFile(t *testing.T) {
 	if err == nil {
 		t.Fatal("a directory was accepted")
 	}
-	configTestContains(t, err.Error(), "not a regular file")
+	configTestContains(t, err.Error(), patch+" is not a regular file")
 	if err := os.Remove(patch); err != nil {
 		t.Fatal(err)
 	}
@@ -656,13 +670,44 @@ func TestADshProfileWithAnInvalidSdkPatchIsRefusedNamingTheFile(t *testing.T) {
 		if err == nil {
 			t.Fatal("a FIFO was accepted")
 		}
-		configTestContains(t, err.Error(), "not a regular file")
+		configTestContains(t, err.Error(), patch+" is not a regular file")
 		if err := os.Remove(patch); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	configTestWrite(t, patch, "plugins: []\nmodel: \"@preset/example\"\n")
+	for _, text := range []string{"", "# nothing\n", "plugins: []\n", "- text\n", "[]\n---\n[]\n"} {
+		configTestWrite(t, patch, text)
+		err = profile.EnsureReady("dsh")
+		if err == nil {
+			t.Fatalf("%q was accepted, which DSH refuses", text)
+		}
+		configTestContains(t, err.Error(), patch+" must hold one YAML list")
+	}
+
+	// DSH generates an empty list, which does not hide the earlier place,
+	// however long the comments above it are.
+	generated := "# Your patch layer for this dsh profile\n[]\n"
+	for _, text := range []string{strings.Repeat("# mine\n", 16*1024) + "[]\n", generated} {
+		configTestWrite(t, patch, text)
+		if err = profile.EnsureReady("dsh"); err == nil {
+			t.Fatalf("an empty list in %d bytes hid the invalid file in the earlier place", len(text))
+		}
+		configTestContains(t, err.Error(), earlier)
+	}
+	if err := os.Rename(earlier, earlier+".old"); err != nil {
+		t.Fatal(err)
+	}
+	configTestWrite(t, patch, generated)
+	if err := profile.EnsureReady("dsh"); err != nil {
+		t.Fatalf("the file DSH generates: %v", err)
+	}
+	if err := os.Rename(earlier+".old", earlier); err != nil {
+		t.Fatal(err)
+	}
+
+	// The invalid file in the earlier place no longer counts.
+	configTestWrite(t, patch, "- id: llm\n  config: {model: \"@preset/example\"}\n")
 	if err := profile.EnsureReady("dsh"); err != nil {
 		t.Fatalf("quoted model is valid: %v", err)
 	}
@@ -2149,6 +2194,99 @@ func TestRawSSHPermissionsAreRequiredAndPodmanRejectsThem(t *testing.T) {
 
 	configTestWrite(t, path, "version = 1\n[targets.builder]\nkind = \"ssh-podman\"\nhost = \"builder\"\npermissions = \"guardian\"\nimage = \"example.invalid/agent:latest\"\n")
 	configTestContains(t, configTestLoadError(t, path), "only applies to a bare runtime")
+}
+
+func TestWritablePathsBelongToBareRuntimesAndSurviveSaving(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	config := configTestSampleConfig()
+	prefix := defaultNamedMachinePrefix()
+	config.Targets = map[string]TargetTemplate{
+		"builder": TargetTemplateSshBare{SSH: SshConnection{Host: "builder"}, Permissions: PermissionModeGuardian,
+			WorkspacePrefix: prefix, WritablePaths: []string{"/srv/data", "~/.cache/tool"}},
+		"winbox": TargetTemplateSshBare{SSH: SshConnection{Host: "winbox", Os: SshHostOsWindows}, Permissions: PermissionModeGuardian,
+			WorkspacePrefix: prefix, WritablePaths: []string{`D:\data`, `\\server\share`, `~\cache`}},
+		"localhost": TargetTemplateLocalBare{WritablePaths: []string{"~/.cache/tool"}},
+	}
+	configTestSave(t, config, path)
+	loaded := configTestLoad(t, path)
+	if !reflect.DeepEqual(loaded.Targets, config.Targets) {
+		t.Fatalf("targets changed across a save:\n%#v\n%#v", loaded.Targets, config.Targets)
+	}
+
+	const machines = "\n[machines.builder]\nkind = \"ssh\"\nhost = \"builder\"\n[machines.winbox]\nkind = \"ssh\"\nhost = \"winbox\"\nos = \"windows\"\n"
+	for _, refused := range []struct{ machine, kind, path, want string }{
+		{"builder", "podman", "/srv/data", "only applies to a bare runtime"},
+		{"builder", "bare", "srv/data", "must be absolute"},
+		{"builder", "bare", "~", "must be absolute"},
+		{"builder", "bare", "~/", "must be absolute"},
+		{"builder", "bare", "~/./", "must be absolute"},
+		{"builder", "bare", `\data`, "must be absolute"},
+		{"winbox", "bare", `~/C:\data`, "must be absolute"},
+		{"winbox", "bare", `~/cache/D:/data`, "must be absolute"},
+		{"builder", "bare", "~other/data", "must be absolute"},
+		{"builder", "bare", `D:\data`, "must be absolute"},
+		{"builder", "bare", `~\data`, "must be absolute"},
+		{"builder", "bare", "~/../other", "must not contain .."},
+		{"winbox", "bare", "/srv/data", "must be absolute"},
+		{"winbox", "bare", `D:\data\..\other`, "must not contain .."},
+	} {
+		configTestWrite(t, path, fmt.Sprintf("version = %d\n[targets.box]\nkind = %q\nmachine = %q\nwritable_paths = [%q]\n%s",
+			ConfigVersion, refused.kind, refused.machine, refused.path, machines))
+		if message := configTestLoadError(t, path); !strings.Contains(message, refused.want) {
+			t.Errorf("%s %s %q: %s", refused.machine, refused.kind, refused.path, message)
+		}
+	}
+}
+
+// A target can be changed while a session placed on its old machine lives on;
+// the new paths name directories of another machine.
+func TestWritablePathsApplyOnlyOnTheirTargetsMachine(t *testing.T) {
+	connection := SshConnection{Host: "builder", User: configTestPtr("dev"), IdentityFile: configTestPtr("/keys/one")}
+	paths := []string{"/srv/data"}
+	placed := func(kind TargetsTargetLocatorKind, change func(*SshConnection)) *TargetsTargetLocator {
+		ssh := connection
+		change(&ssh)
+		target := SshTargetFromSshConnection(&ssh)
+		return &TargetsTargetLocator{Kind: kind, SSH: &target}
+	}
+	same := func(*SshConnection) {}
+	remote := TargetTemplateSshBare{SSH: connection, Permissions: PermissionModeGuardian, WritablePaths: paths}
+	local := TargetTemplateLocalBare{WritablePaths: paths}
+	here := &TargetsTargetLocator{Kind: TargetsTargetLocatorLocalBare}
+	for name, test := range map[string]struct {
+		template TargetTemplate
+		backend  *TargetsTargetLocator
+		applies  bool
+	}{
+		"this machine":           {local, here, true},
+		"the SSH machine":        {remote, placed(TargetsTargetLocatorSshBare, same), true},
+		"its migrated placement": {remote, placed(TargetsTargetLocatorSshHostBare, same), true},
+		"another host":           {remote, placed(TargetsTargetLocatorSshBare, func(ssh *SshConnection) { ssh.Host = "other" }), false},
+		"another login":          {remote, placed(TargetsTargetLocatorSshBare, func(ssh *SshConnection) { ssh.User = configTestPtr("root") }), false},
+		"another route":          {remote, placed(TargetsTargetLocatorSshBare, func(ssh *SshConnection) { ssh.ExtraArgs = []string{"-oHostName=other"} }), false},
+		"another system":         {remote, placed(TargetsTargetLocatorSshBare, func(ssh *SshConnection) { ssh.Os = SshHostOsWindows }), false},
+		"a container there":      {remote, placed(TargetsTargetLocatorSshPodman, same), false},
+		"local, now remote":      {remote, here, false},
+		"remote, now local":      {local, placed(TargetsTargetLocatorSshBare, same), false},
+		"a removed target":       {nil, here, false},
+	} {
+		if got := TargetWritablePaths(test.template, test.backend); (len(got) != 0) != test.applies {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+	// What follows `~/` never becomes an absolute path or another name.
+	for _, entry := range []struct {
+		os           SshHostOs
+		entry, below string
+	}{
+		{SshHostOsPosix, "~//data", "data"},
+		{SshHostOsPosix, `~/./a\b/c:d`, `a\b/c:d`},
+		{SshHostOsWindows, `~\\data\.\x`, "data/x"},
+	} {
+		if got, belowHome, ok := WritablePathForSSH(entry.os, entry.entry); got != entry.below || !belowHome || !ok {
+			t.Errorf("%q reads as %q, %v, %v", entry.entry, got, belowHome, ok)
+		}
+	}
 }
 
 func TestMissingConfigUsesCleanV1Defaults(t *testing.T) {

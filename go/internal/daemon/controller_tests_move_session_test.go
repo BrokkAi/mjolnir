@@ -31,6 +31,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -432,7 +433,7 @@ func TestMoveOutcomePublishesSafeRecoveryAndClearsItAfterASuccessfulRetry(t *tes
 	if first == nil {
 		t.Fatal("the snapshot has no sessions")
 	}
-	public := server.ApiSessionFromViewer(first)
+	public := server.ApiSessionFromViewer(first, l10n.Localizer{})
 	if !public.HasError {
 		t.Fatal("the public session has no error")
 	}
@@ -535,7 +536,7 @@ func TestRetryingAnInterruptedInPlaceMoveResumesTheSameOperation(t *testing.T) {
 	preparation, err := state.PrepareMoveSession(ctx, selection)
 	moveSessionMust(t, err)
 	firstID := preparation.OperationID
-	outcome, err := ctl.MoveSessionManagedControlledWithAdmission(ctx, &admission, catalog, attempt(preparation), nil, executor, &channels.Control, func() {})
+	outcome, err := ctl.MoveSessionManagedControlledWithAdmission(ctx, &admission, catalog, attempt(preparation), nil, executor, &channels.Control, func() {}, controller.LifecycleWorker{})
 	moveSessionMust(t, err)
 	moveSessionMust(t, channels.Shutdown.Shutdown(ctx))
 	if outcome.Outcome != "interrupted" {
@@ -575,7 +576,7 @@ func TestRetryingAnInterruptedInPlaceMoveResumesTheSameOperation(t *testing.T) {
 	if preparation.OperationID != firstID {
 		t.Fatalf("operation id = %q, want %q", preparation.OperationID, firstID)
 	}
-	outcome, err = ctl.MoveSessionManagedControlledWithAdmission(ctx, &admission, catalog, attempt(preparation), nil, executor, &channels.Control, func() {})
+	outcome, err = ctl.MoveSessionManagedControlledWithAdmission(ctx, &admission, catalog, attempt(preparation), nil, executor, &channels.Control, func() {}, controller.LifecycleWorker{})
 	moveSessionMust(t, err)
 	moveSessionMust(t, channels.Shutdown.Shutdown(ctx))
 	if outcome.Outcome != "completed" {
@@ -642,7 +643,7 @@ func TestRecoverySettlesAStartedReloadOnAWorkerOlderThanStagedReload(t *testing.
 	executor := moveSessionRecordingExecutor()
 	admission := store.SessionAdmission(core.LatchRelaySession)
 	channels := controller.StartSourceRelayManager(ctx, relayRoot)
-	outcome, err := fixture.Controller.RecoverMoveManagedControlled(ctx, &admission, operation, executor, &channels.Control)
+	outcome, err := fixture.Controller.RecoverMoveManagedControlled(ctx, &admission, operation, executor, &channels.Control, controller.LifecycleWorker{})
 	moveSessionMust(t, err)
 	moveSessionMust(t, channels.Shutdown.Shutdown(ctx))
 	if outcome.Outcome != "completed" {
@@ -760,7 +761,7 @@ func TestInPlaceMoveKeepsDispatchHoldWhenCleanupRestartStateDisagrees(t *testing
 
 	channels := controller.StartSourceRelayManager(ctx, sourceRelay)
 	admission := store.SessionAdmission(core.LatchRelaySession)
-	executeErr := fixture.Controller.ExecuteMove(ctx, &admission, &operation, nil, moveSessionRecordingExecutor(), &channels.Control, controller.MoveSourceRelay{})
+	executeErr := fixture.Controller.ExecuteMove(ctx, &admission, &operation, nil, moveSessionRecordingExecutor(), &channels.Control, controller.MoveSourceRelay{}, controller.LifecycleWorker{})
 	if text := moveSessionRequireError(t, executeErr, "execute the Move"); !strings.Contains(text, "quota Move has no saved continuation action") {
 		t.Fatalf("%s", text)
 	}
@@ -834,7 +835,7 @@ func TestInPlaceMoveRecoveryAtDispatchReleasedOnlyReleases(t *testing.T) {
 		moveSessionMust(t, store.SaveMoveOperation(&operation))
 		stored := moveSessionLoadMove(t)
 		admission := store.SessionAdmission(core.LatchRelaySession)
-		outcome, err := fixture.Controller.RecoverMoveManagedControlled(ctx, &admission, stored, moveSessionRecordingExecutor(), &channels.Control)
+		outcome, err := fixture.Controller.RecoverMoveManagedControlled(ctx, &admission, stored, moveSessionRecordingExecutor(), &channels.Control, controller.LifecycleWorker{})
 		moveSessionMust(t, err)
 		if outcome.Outcome != "completed" {
 			t.Fatalf("outcome = %+v, want completed", outcome)
@@ -888,7 +889,7 @@ func TestInPlaceMoveChecksActiveWorkBeforeStagingAndCancelsWhenAcknowledged(t *t
 
 	channels := controller.StartSourceRelayManager(ctx, sourceRelay)
 	admission := store.SessionAdmission(core.LatchRelaySession)
-	executeErr := fixture.Controller.ExecuteMove(ctx, &admission, &operation, nil, moveSessionRecordingExecutor(), &channels.Control, controller.MoveSourceRelay{})
+	executeErr := fixture.Controller.ExecuteMove(ctx, &admission, &operation, nil, moveSessionRecordingExecutor(), &channels.Control, controller.MoveSourceRelay{}, controller.LifecycleWorker{})
 	if text := moveSessionRequireError(t, executeErr, "execute the Move"); !strings.Contains(text, "active work started after preparation") {
 		t.Fatalf("%s", text)
 	}
@@ -907,7 +908,7 @@ func TestInPlaceMoveChecksActiveWorkBeforeStagingAndCancelsWhenAcknowledged(t *t
 	// Confirming interruption cancels the active turn before staging
 	// destination.
 	operation.AcknowledgeInterruption = true
-	moveSessionMust(t, fixture.Controller.ExecuteMove(ctx, &admission, &operation, nil, moveSessionRecordingExecutor(), &channels.Control, controller.MoveSourceRelay{}))
+	moveSessionMust(t, fixture.Controller.ExecuteMove(ctx, &admission, &operation, nil, moveSessionRecordingExecutor(), &channels.Control, controller.MoveSourceRelay{}, controller.LifecycleWorker{}))
 	moveSessionMust(t, channels.Shutdown.Shutdown(ctx))
 	if operation.Phase != core.MovePhaseCompleted {
 		t.Fatalf("phase = %v, want completed", operation.Phase)
@@ -947,7 +948,7 @@ func TestInPlaceMovePreservesSourceProfileFilesWhenWorkerRefusesRestart(t *testi
 
 	channels := controller.StartSourceRelayManager(ctx, sourceRelay)
 	admission := store.SessionAdmission(core.LatchRelaySession)
-	executeErr := fixture.Controller.ExecuteMove(ctx, &admission, &operation, nil, moveSessionRecordingExecutor(), &channels.Control, controller.MoveSourceRelay{})
+	executeErr := fixture.Controller.ExecuteMove(ctx, &admission, &operation, nil, moveSessionRecordingExecutor(), &channels.Control, controller.MoveSourceRelay{}, controller.LifecycleWorker{})
 	if text := moveSessionRequireError(t, executeErr, "execute the Move"); !strings.Contains(text, "cannot restart harness in place") {
 		t.Fatalf("%s", text)
 	}
@@ -977,7 +978,7 @@ func TestInPlaceMovePreservesSourceProfileFilesWhenWorkerRefusesRestart(t *testi
 		t.Fatal("store_id")
 	}
 	operation.InPlaceState.FenceDispatch(*liveStoreID)
-	retryErr := fixture.Controller.ExecuteMove(ctx, &admission, &operation, nil, moveSessionRecordingExecutor(), &channels.Control, controller.MoveSourceRelay{})
+	retryErr := fixture.Controller.ExecuteMove(ctx, &admission, &operation, nil, moveSessionRecordingExecutor(), &channels.Control, controller.MoveSourceRelay{}, controller.LifecycleWorker{})
 	if text := moveSessionRequireError(t, retryErr, "retry the Move"); !strings.Contains(text, "cannot restart harness in place") {
 		t.Fatalf("%s", text)
 	}
@@ -990,7 +991,7 @@ func TestInPlaceMovePreservesSourceProfileFilesWhenWorkerRefusesRestart(t *testi
 
 	// Clearing the refusal lets a retry succeed cleanly.
 	moveSessionMust(t, os.Remove(rejectMarker))
-	moveSessionMust(t, fixture.Controller.ExecuteMove(ctx, &admission, &operation, nil, moveSessionRecordingExecutor(), &channels.Control, controller.MoveSourceRelay{}))
+	moveSessionMust(t, fixture.Controller.ExecuteMove(ctx, &admission, &operation, nil, moveSessionRecordingExecutor(), &channels.Control, controller.MoveSourceRelay{}, controller.LifecycleWorker{}))
 	moveSessionMust(t, channels.Shutdown.Shutdown(ctx))
 	if operation.Phase != core.MovePhaseCompleted {
 		t.Fatalf("phase = %v, want completed", operation.Phase)
@@ -1048,7 +1049,7 @@ func TestInPlaceMovePreservesFresherCodexLoginWhenDestinationIsPromoted(t *testi
 
 	channels := controller.StartSourceRelayManager(ctx, sourceRelay)
 	admission := store.SessionAdmission(core.LatchRelaySession)
-	moveSessionMust(t, fixture.Controller.ExecuteMove(ctx, &admission, &operation, nil, moveSessionRecordingExecutor(), &channels.Control, controller.MoveSourceRelay{}))
+	moveSessionMust(t, fixture.Controller.ExecuteMove(ctx, &admission, &operation, nil, moveSessionRecordingExecutor(), &channels.Control, controller.MoveSourceRelay{}, controller.LifecycleWorker{}))
 	moveSessionMust(t, channels.Shutdown.Shutdown(ctx))
 	if operation.Phase != core.MovePhaseCompleted {
 		t.Fatalf("phase = %v, want completed", operation.Phase)
@@ -1177,6 +1178,20 @@ func TestQuotaMovePreservesIdleActiveGoalAtBothAdmissionGates(t *testing.T) {
 		moveSessionMust(t, channels.Shutdown.Shutdown(ctx))
 		return
 	}
+	// Accepting a Move on a bare target removes what the session keeps for a
+	// later container. Nobody is asked before an automatic switch, so it does
+	// not run.
+	if race == "idle" {
+		original := *ctl.State.Sessions.Index(core.LatchRelaySession)
+		saved := original
+		saved.AdditionalMounts = []core.AdditionalMount{{Source: "/saved", Destination: "/saved", Access: core.MountAccessRo}}
+		moveSessionMust(t, store.SaveSession(&saved))
+		_, err := state.prepareQuotaMove(ctx, core.LatchRelaySession, controller.InPlaceDestinationProfile, &quota)
+		if text := moveSessionRequireError(t, err, "prepare the quota Move"); !strings.HasSuffix(text, "Cannot switch profiles automatically: the Move would remove the session's saved container settings") {
+			t.Fatal(text)
+		}
+		moveSessionMust(t, store.SaveSession(&original))
+	}
 	moveSessionMust(t, requestErr)
 	if request.Preparation.Active {
 		t.Fatal("the quota Move preparation is active")
@@ -1226,7 +1241,7 @@ func TestQuotaMovePreservesIdleActiveGoalAtBothAdmissionGates(t *testing.T) {
 			if admitted.Swap(true) {
 				t.Errorf("the Move was accepted twice")
 			}
-		})
+		}, controller.LifecycleWorker{})
 	if race == "idle" && !admitted.Load() {
 		t.Fatal("the idle Move was never accepted")
 	}
@@ -1557,7 +1572,7 @@ func TestInPlaceMoveDrainsTheQueueOfANativeSource(t *testing.T) { //nolint:tpara
 	foreground.Release()
 	moving := make(chan error, 1)
 	go func() {
-		moving <- ctl.ExecuteMove(ctx, &admission, &operation, nil, executor, &channels.Control, controller.MoveSourceRelay{})
+		moving <- ctl.ExecuteMove(ctx, &admission, &operation, nil, executor, &channels.Control, controller.MoveSourceRelay{}, controller.LifecycleWorker{})
 	}()
 	awaitNotice := func(finished string) {
 		t.Helper()
@@ -1703,7 +1718,7 @@ func TestInPlaceMoveDrainsTheQueueOfANativeSource(t *testing.T) { //nolint:tpara
 		delivery.Release()
 		restored := moveSessionLoadMove(t)
 		recoveryAdmission := store.SessionAdmission(core.LatchRelaySession)
-		outcome, err := ctl.RecoverMoveManagedControlled(ctx, &recoveryAdmission, restored, moveSessionRecordingExecutor(), &channels.Control)
+		outcome, err := ctl.RecoverMoveManagedControlled(ctx, &recoveryAdmission, restored, moveSessionRecordingExecutor(), &channels.Control, controller.LifecycleWorker{})
 		moveSessionMust(t, err)
 		if outcome.Outcome != "completed" {
 			t.Fatalf("outcome = %+v, want completed", outcome)

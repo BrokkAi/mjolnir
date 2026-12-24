@@ -237,6 +237,43 @@ func TestAdoptionConnectionPublicationDoesNotResurrectAStoppedWorker(t *testing.
 	}
 }
 
+// The session actor settles a worker's harness failure while an adoption of
+// that worker may still be attaching. The adoption's late writes must leave
+// the settled record as it is.
+func TestLateAdoptionWritesPreserveASettledHarnessFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "adoption-settled.sqlite3")
+	expected := session("adoption-owner", "project")
+	expected.State = core.SessionStateDisconnected
+	expected.NativeSessionID = nil
+	expected.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/workers/" + expected.ID)}
+	if err := SaveSessionTo(path, &expected); err != nil {
+		t.Fatal(err)
+	}
+	failed := expected
+	cause := "harness preparation failed"
+	failed.State = core.SessionStateError
+	failed.LastError = &cause
+	if err := SaveSessionTo(path, &failed); err != nil {
+		t.Fatal(err)
+	}
+	connection, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	settled := loadedSession(loadSessionWith(connection, expected.ID, configuredSessionsRoot()))
+	native := "late-native"
+	if _, err := publishAdoptionConnectedWith(connection, &expected, &native, "2030-01-01T00:00:00Z"); err == nil {
+		t.Fatal("a late adoption publication revived a failed session")
+	}
+	if _, err := recordAdoptionFailureIfCurrentTo(path, &expected, "orphan adoption failed", "2030-01-01T00:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+	if current := loadedSession(loadSessionWith(connection, expected.ID, configuredSessionsRoot())); !reflect.DeepEqual(current, settled) {
+		t.Fatalf("session = %#v, want %#v", current, settled)
+	}
+}
+
 func TestSessionMirrorLossWritersPreserveCheckpoints(t *testing.T) {
 	for _, kind := range []string{"none", "mirror", "legacy"} {
 		path := filepath.Join(t.TempDir(), "store.sqlite")
@@ -631,5 +668,39 @@ func TestMarkRemovedHostSessionMissingIfCurrent(t *testing.T) {
 	entries := dtMust(PendingMailboxEvents(10))
 	if len(entries) != 1 || !strings.Contains(entries[0].EventJSON, "the oracle stopped") {
 		t.Fatalf("outstanding oracle question after retirement: %+v", entries)
+	}
+}
+
+func TestLostSessionBlocksDiscardWithRecoveryCopy(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_LOST_COPY", "lost-copy", t.Name()) {
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	for _, tc := range []struct {
+		id         string
+		state      core.SessionState
+		mirror     bool
+		checkpoint bool
+		want       bool
+	}{
+		{id: "mirror", state: core.SessionStateLost, mirror: true, want: true},
+		{id: "checkpoint", state: core.SessionStateLost, checkpoint: true, want: true},
+		{id: "neither", state: core.SessionStateLost, want: false},
+		{id: "destroyed-mirror", state: core.SessionStateDestroyedWithDataLoss, mirror: true, want: false},
+	} {
+		child := session(tc.id, "project")
+		child.State = tc.state
+		child.Target = nil
+		if !tc.checkpoint {
+			child.Checkpoint = nil
+		}
+		dtOK(t, SaveSession(&child))
+		if tc.mirror {
+			dtMust(PublishGeneration(tc.id, 1, 1, "build", MirrorManifestSHA256([]byte("{}")), false))
+		}
+		if keep := dtMust(LostSessionBlocksDiscard(tc.id)); keep != tc.want {
+			t.Fatalf("%s blocks discard = %t, want %t", tc.id, keep, tc.want)
+		}
 	}
 }

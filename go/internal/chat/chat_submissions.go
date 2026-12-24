@@ -135,8 +135,9 @@ func (o *StartupRetryOrigin) UnmarshalJSON(data []byte) error {
 type pendingStatus struct {
 	kind pendingStatusKind
 	// detail is the error that left delivery unconfirmed
-	// (pendingUnconfirmed, possibly empty) or that failed image preparation
-	// (pendingImagesFailed). It comes from elsewhere and is shown as it is.
+	// (pendingUnconfirmed, possibly empty), that failed image preparation
+	// (pendingImagesFailed), or that kept the prompt from being sent
+	// (pendingNotSent). It comes from elsewhere and is shown as it is.
 	detail string
 }
 
@@ -147,17 +148,20 @@ const (
 	pendingChangingMode
 	pendingSendingAnswer
 	pendingQueued
-	// The kinds below are unconfirmed: the relay never confirmed delivery.
+	// The kinds below are receipts. The relay never confirmed delivery of the
+	// first three; a prompt that was not sent is known not to have gone out.
 	pendingUnconfirmed
 	pendingCheckingQueuedPrompt
 	pendingImagesFailed
+	pendingNotSent
 )
 
-// unconfirmed is whether delivery was never confirmed, which makes the row
-// an inline receipt that may be sent again.
-func (s pendingStatus) unconfirmed() bool {
+// isReceipt is whether the row records a submission that has not gone through
+// as far as this view knows, which makes it an inline receipt that may be sent
+// again.
+func (s pendingStatus) isReceipt() bool {
 	switch s.kind {
-	case pendingUnconfirmed, pendingCheckingQueuedPrompt, pendingImagesFailed:
+	case pendingUnconfirmed, pendingCheckingQueuedPrompt, pendingImagesFailed, pendingNotSent:
 		return true
 	case pendingSending, pendingChangingMode, pendingSendingAnswer, pendingQueued:
 		return false
@@ -185,6 +189,8 @@ func (s pendingStatus) text() string {
 		return l10n.T("Delivery unconfirmed: checking queued prompt")
 	case pendingImagesFailed:
 		return l10n.F("Delivery unconfirmed: image preparation failed: %s", s.detail)
+	case pendingNotSent:
+		return l10n.F("Prompt was not sent: %s", s.detail)
 	}
 	panic(fmt.Sprintf("unclassified pendingStatusKind %d", s.kind))
 }
@@ -196,6 +202,7 @@ const (
 	storedUnconfirmedPrefix    = storedUnconfirmed + ": "
 	storedCheckingQueuedPrompt = storedUnconfirmedPrefix + "checking queued prompt"
 	storedImagesFailedPrefix   = storedUnconfirmedPrefix + "image preparation failed: "
+	storedNotSentPrefix        = "Not sent: "
 	storedSending              = "Sending…"
 	storedChangingMode         = "Changing mode…"
 	storedSendingAnswer        = "Sending answer…"
@@ -222,6 +229,8 @@ func (s pendingStatus) stored() string {
 		return storedCheckingQueuedPrompt
 	case pendingImagesFailed:
 		return storedImagesFailedPrefix + s.detail
+	case pendingNotSent:
+		return storedNotSentPrefix + s.detail
 	}
 	panic(fmt.Sprintf("unclassified pendingStatusKind %d", s.kind))
 }
@@ -247,6 +256,9 @@ func storedPendingStatus(text string) pendingStatus {
 	}
 	if detail, ok := strings.CutPrefix(text, storedUnconfirmedPrefix); ok {
 		return pendingStatus{kind: pendingUnconfirmed, detail: detail}
+	}
+	if detail, ok := strings.CutPrefix(text, storedNotSentPrefix); ok {
+		return pendingStatus{kind: pendingNotSent, detail: detail}
 	}
 	return pendingStatus{kind: pendingUnconfirmed}
 }
@@ -277,7 +289,7 @@ func isInlineSubmissionEntry(entry *core.ChatEntry) bool {
 }
 
 func (p *PendingSubmission) isInline() bool {
-	return p.finished && !p.represented && p.status.unconfirmed()
+	return p.finished && !p.represented && p.status.isReceipt()
 }
 
 func (p *PendingSubmission) canResend() bool {
@@ -301,32 +313,74 @@ type StartupRetryPrompt struct {
 }
 
 // RetainStartupReceipt preserves exact startup identity across bounded
-// shutdown without making it resendable.
+// shutdown without making it resendable. A receipt an earlier terminal saved
+// for the prompt stays as it is.
 func (s *ChatState) RetainStartupReceipt(prompt StartupPrompt, inheritedDraft *string) {
 	if slices.ContainsFunc(s.pendingSubmissions, func(pending PendingSubmission) bool {
 		return pending.id == prompt.CommandID
 	}) {
+		s.dropQueuedPreview(prompt.CommandID)
 		return
 	}
-	latestSeq := s.latestSeq
-	s.pendingSubmissions = append(s.pendingSubmissions, PendingSubmission{
-		represented: slices.ContainsFunc(s.queuedPrompts, func(queued QueuedPrompt) bool {
-			return queued.id == prompt.CommandID
-		}),
-		id:       prompt.CommandID,
-		kind:     SubmissionKindPrompt,
-		payload:  prompt.Payload,
-		status:   pendingStatus{kind: pendingCheckingQueuedPrompt},
-		finished: true,
-		startupOrigin: &StartupRetryOrigin{
-			inheritedDraft:      inheritedDraft,
-			moveOperationID:     prompt.MoveOperationID,
-			dismissPriorityItem: prompt.DismissPriorityItem,
-		},
-		recordedAtMs:   core.EpochMillis(),
-		submittedAfter: &latestSeq,
+	s.retainReceipt(prompt.CommandID, prompt.Payload, pendingStatus{kind: pendingCheckingQueuedPrompt}, &StartupRetryOrigin{
+		inheritedDraft:      inheritedDraft,
+		moveOperationID:     prompt.MoveOperationID,
+		dismissPriorityItem: prompt.DismissPriorityItem,
 	})
+}
+
+// RetainUnsentPrompt keeps a prompt that was never sent, and why, as a receipt
+// that only the user can send. It replaces a startup receipt, which would
+// queue the prompt again.
+func (s *ChatState) RetainUnsentPrompt(prompt StartupPrompt, reason string) {
+	s.retainReceipt(prompt.CommandID, prompt.Payload, pendingStatus{kind: pendingNotSent, detail: reason}, nil)
+}
+
+// retainReceipt makes a prompt's receipt the one record of it here: its queued
+// preview goes, and a submission already pending under the ID keeps its place
+// in the conversation. Only the session's own view can say that the session
+// shows the prompt; a preview is this composer's and says nothing about that.
+func (s *ChatState) retainReceipt(id string, payload PromptPayload, status pendingStatus, origin *StartupRetryOrigin) {
+	s.dropQueuedPreview(id)
+	index := slices.IndexFunc(s.pendingSubmissions, func(pending PendingSubmission) bool {
+		return pending.id == id
+	})
+	if index < 0 {
+		latestSeq := s.latestSeq
+		index = len(s.pendingSubmissions)
+		s.pendingSubmissions = append(s.pendingSubmissions, PendingSubmission{
+			id:             id,
+			kind:           SubmissionKindPrompt,
+			recordedAtMs:   core.EpochMillis(),
+			submittedAfter: &latestSeq,
+		})
+	}
+	receipt := &s.pendingSubmissions[index]
+	receipt.payload = payload
+	receipt.status = status
+	receipt.startupOrigin = origin
+	receipt.finished = true
+	receipt.startedAt = nil
 	s.syncInlineSubmissions()
+}
+
+// refusePrompt hands back a prompt that was not sent, and reports whether the
+// draft now holds it. A prompt whose attachments do not fit there stays as a
+// receipt that the user can send again. One the session already shows was sent
+// after all, so nothing is handed back.
+func (s *ChatState) refusePrompt(id string, payload PromptPayload, reason string) bool {
+	if slices.ContainsFunc(s.pendingSubmissions, func(pending PendingSubmission) bool {
+		return pending.id == id && pending.represented
+	}) {
+		s.finishSubmission(id, false)
+		return false
+	}
+	if err := restoreUnsentPrompt(s, payload); err != nil {
+		s.retainReceipt(id, payload, pendingStatus{kind: pendingNotSent, detail: reason}, nil)
+		return false
+	}
+	s.finishSubmission(id, false)
+	return true
 }
 
 func (s *ChatState) StartupRetryPrompts() []StartupRetryPrompt {
@@ -361,7 +415,7 @@ func (s *ChatState) restoreSubmissions(pending []PendingSubmission) {
 	for index := range s.pendingSubmissions {
 		pending := &s.pendingSubmissions[index]
 		pending.finished = true
-		if !pending.status.unconfirmed() {
+		if !pending.status.isReceipt() {
 			pending.status = pendingStatus{kind: pendingUnconfirmed}
 		}
 		// Older saved receipts have no frontier. Choose their anchor once on

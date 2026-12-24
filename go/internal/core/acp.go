@@ -954,6 +954,8 @@ type RuntimeEventClaudeTurnResult struct {
 
 type RuntimeEventElicitationRequested struct {
 	Request ElicitationRequest `json:"request"`
+	// Words is the request's texts in pieces, when Mjolnir asks it itself.
+	Words *ElicitationWords `json:"words,omitempty"`
 }
 
 type RuntimeEventGuardianReviewed struct {
@@ -972,9 +974,12 @@ type RuntimeEventElicitationResolved struct {
 
 type RuntimeEventPromptFinished struct {
 	Diagnostic *TurnDiagnostic `json:"diagnostic,omitempty"`
-	RequestID  string          `json:"request_id,omitempty"`
-	StopReason string          `json:"stop_reason"`
-	Usage      *TokenUsage     `json:"usage,omitempty"`
+	// DiagnosticWords is the diagnostic's message in pieces, when it is a
+	// sentence of ours and not the provider's.
+	DiagnosticWords *l10n.Message `json:"diagnostic_words,omitempty"`
+	RequestID       string        `json:"request_id,omitempty"`
+	StopReason      string        `json:"stop_reason"`
+	Usage           *TokenUsage   `json:"usage,omitempty"`
 }
 
 type RuntimeEventNotice struct {
@@ -988,6 +993,15 @@ type RuntimeEventSessionFault struct {
 
 type RuntimeEventWarning struct {
 	Message string `json:"message"`
+	// Words is Message in pieces, for a reader to word in its own language;
+	// nil for a diagnostic that stays English.
+	Words *l10n.Message `json:"words,omitempty"`
+}
+
+// RuntimeWarningOf is the warning words says: its English text, and the words
+// each reader words it from.
+func RuntimeWarningOf(words l10n.Message) RuntimeEventWarning {
+	return RuntimeEventWarning{Message: words.English(), Words: &words}
 }
 
 // RuntimeEventTerminalStarted is a terminal's ordered fallback card, queued
@@ -1063,6 +1077,15 @@ type RuntimeEventCommandInterrupted struct {
 	Reason    OutcomeReason `json:"reason"`
 	RequestID string        `json:"request_id"`
 	Message   string        `json:"message"`
+	// Words is Message in pieces, for a reader to word in its own language;
+	// nil for one that is only an error's text.
+	Words *l10n.Message `json:"words,omitempty"`
+}
+
+// RuntimeInterruptionOf is the interruption words says: its English text, and
+// the words each reader words it from.
+func RuntimeInterruptionOf(requestID string, reason OutcomeReason, words l10n.Message) RuntimeEventCommandInterrupted {
+	return RuntimeEventCommandInterrupted{RequestID: requestID, Reason: reason, Message: words.English(), Words: &words}
 }
 
 type RuntimeEventCancelApplied struct {
@@ -1100,6 +1123,8 @@ type RuntimeEventCloseApplied struct {
 // value only the worker sets and reads.
 type RuntimeEventHarnessRestarting struct {
 	Message string `json:"message"`
+	// Words is Message in pieces, as RuntimeEventWarning keeps it.
+	Words *l10n.Message `json:"words,omitempty"`
 	// Reload is the worker-local transition, acknowledged before the
 	// replacement spawns; never serialized (serde skip).
 	Reload any `json:"-"`

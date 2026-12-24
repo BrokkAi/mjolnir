@@ -15,19 +15,19 @@
 package cli
 
 import (
+	"context"
 	"log/slog"
-
-	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 )
 
 // queryTerminalBackground is the terminal's background, or nil when it does
-// not report one. Call in raw mode, before anything else reads the
+// not report one before ctx ends. Call in raw mode, before anything else reads the
 // terminal's input. Bytes that arrive ahead of the replies, such as keys
-// typed while mj starts, are consumed with them.
-func queryTerminalBackground(console uv.Console) *chat.Rgb {
-	background, err := askTerminalBackground(console)
+// typed while mj starts, are consumed with them; a Ctrl-C among them calls
+// terminal.interrupt.
+func queryTerminalBackground(ctx context.Context, terminal *terminalGuard) *chat.Rgb {
+	background, err := askTerminalBackground(ctx, terminal)
 	if err != nil {
 		slog.Warn("could not ask the terminal for its background color", "error", err)
 		return nil

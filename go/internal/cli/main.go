@@ -748,6 +748,9 @@ func runMain(parsed cli, hooks DaemonHooks) error {
 		slog.Info("Mjolnir stopped")
 	}
 	if log != nil {
+		// A forced exit waits for this flush too. The flush is bounded, the
+		// terminal has been restored by now, and the lines being flushed are
+		// the record of what the exit abandoned.
 		log.Close()
 	}
 	var owned *controller.StoreAlreadyOwnedError
@@ -807,7 +810,10 @@ func run(parsed cli, logFile *string, hooks DaemonHooks) error {
 		default:
 		}
 	}
+	var forced *forcedExit
 	switch {
+	case errors.As(result, &forced):
+		// What still runs is what the person refused to wait for.
 	case daemon:
 		shutdownDaemonRuntime(runtime)
 	case finishedDashboard:
@@ -1042,7 +1048,7 @@ func suspendAllSessions(ctx context.Context, discardUntracked bool) (int, error)
 // Go has no process-wide panic hook; runLoggingPanics calls this for the
 // command's own goroutine before the panic goes on.
 func logPanic(recovered any) {
-	client.PanicLog("Mjolnir panicked: " + core.PanicMessage(recovered))
+	client.PanicLog("Mjolnir panicked: " + core.PanicReport(recovered))
 }
 
 // processKindOf classifies a command for log retention: the persistent
@@ -2273,6 +2279,9 @@ func runWorkspaceDashboard(ctx context.Context, requestedWorkspace *string, open
 	var screen *dashboardScreen
 	if interactive && !noSplash && resume == nil && splashWanted() {
 		screen, err = enterDashboardScreen()
+		if errors.Is(err, errTerminalEntryInterrupted) {
+			return dashboardExitInterrupted{}, nil
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -2356,12 +2365,21 @@ func runWorkspaceDashboard(ctx context.Context, requestedWorkspace *string, open
 		if screen == nil {
 			screen, runErr = enterDashboardScreen()
 		}
-		if runErr == nil {
+		if errors.Is(runErr, errTerminalEntryInterrupted) {
+			// The attachment still has to be given back below.
+			result, runErr = dashboardExitInterrupted{}, nil
+		} else if runErr == nil {
 			result, runErr = runDashboardForWorkspace(ctx, *started.loaded, screen, openWorkspaceManager, startGo, attachment.Presence, attachment.DaemonBuild, resume, updateNotice, hooks)
 		}
 	} else {
 		printNoninteractiveWelcome()
 		result = dashboardExitNormal{}
+	}
+	var forced *forcedExit
+	if errors.As(runErr, &forced) {
+		// Detaching waits for the daemon, which may be what the quit was
+		// stuck on. The daemon drops the attachment once its lease ends.
+		return nil, runErr
 	}
 	dashboardDropFinishedAt := time.Now()
 	// The detach below must run even when the caller's context has ended.

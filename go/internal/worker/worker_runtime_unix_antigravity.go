@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // handleAntigravityStop answers an Antigravity Stop hook, sampling the
@@ -45,31 +46,21 @@ func handleAntigravityStop(ctx context.Context, relay *RelayCell, envelope core.
 		})
 		if matches {
 			homePath, id := *home, *stop.ConversationID
-			type sample struct {
-				digest *[32]byte
-				err    error
-			}
 			// Antigravity waits for the hook before publishing its deferred
 			// Idle transition. Read the committed row now, even if the
-			// monitor missed it.
-			sampled, joinErr := core.SpawnBlocking(func() sample {
-				digest, err := ReadSummaryRowDigest(homePath, id)
-				return sample{digest: digest, err: err}
-			}).Join(ctx)
+			// monitor missed it. The read owns its connection, so an abort
+			// can leave it behind.
+			digest, err := fileReadOffRuntime(ctx, "Antigravity Stop baseline", func() (*[32]byte, error) {
+				return ReadSummaryRowDigest(homePath, id)
+			})
 			switch {
 			case ctx.Err() != nil:
-				// Join picks at random when the sample has finished and the
-				// connection was aborted at the same time. Rust's dropped
-				// future runs nothing after the await it was dropped at, so
-				// an abort wins whatever the sample returned.
+				// The read may have finished as the connection was aborted;
+				// an abort wins whatever it returned.
 				return core.RelayResponseEnvelope{}, ctx.Err()
-			case joinErr != nil:
-				slog.Warn("could not read Antigravity Stop baseline",
-					"error", fmt.Sprintf("sample Antigravity Stop baseline: %s", joinErr))
-			case sampled.err != nil:
-				slog.Warn("could not read Antigravity Stop baseline", "error", sampled.err)
+			case err != nil:
+				slog.Warn("could not read Antigravity Stop baseline", "error", err)
 			default:
-				digest := sampled.digest
 				baseline = &digest
 			}
 		}
@@ -165,8 +156,13 @@ type inFlightAntigravityScan struct {
 }
 
 // AntigravityTaskMonitor follows the native task state of the Antigravity
-// conversation the harness opened. Its scans run on blocking goroutines
-// and never stall the coordinator that owns it; close joins them.
+// conversation the harness opened. Its scans run on goroutines of their own
+// and never stall the coordinator that owns it.
+//
+// A follower's database connections have one owner at a time: the monitor
+// between scans, the scan while it runs, and after a detach the goroutine
+// that closes them. Nothing can end a read that the file system does not
+// answer, so only the goroutine in that read may close them.
 type AntigravityTaskMonitor struct {
 	// home is the Antigravity home, or why it cannot be located.
 	home               kimiHome
@@ -174,10 +170,11 @@ type AntigravityTaskMonitor struct {
 	follower           *AntigravityStateFollower
 	inFlight           *inFlightAntigravityScan
 	pendingIdleWaiters []chan *uint64
-	// abandoned are scans a detach left running, as Rust aborts the task
-	// and drops its follower. Each is joined and its follower closed once
-	// it finishes; close waits for them.
-	abandoned           []*core.JoinHandle[antigravityScan]
+	// closing counts the goroutines that own what a detach gave up and close
+	// its connections. A file system that does not answer holds only them.
+	closing sync.WaitGroup
+	// killWait is how long close waits for closing.
+	killWait            time.Duration
 	nextErrorRetryAt    *time.Time
 	busySince           *time.Time
 	lastSuccessAt       *time.Time
@@ -191,20 +188,23 @@ type AntigravityTaskMonitor struct {
 }
 
 func newAntigravityTaskMonitor(home kimiHome) *AntigravityTaskMonitor {
-	return &AntigravityTaskMonitor{home: home, retryDelay: antigravityTaskPollInterval, busyWarnAfter: antigravityBusyWarnAfter}
+	return &AntigravityTaskMonitor{home: home, retryDelay: antigravityTaskPollInterval, busyWarnAfter: antigravityBusyWarnAfter, killWait: workerStopKillWait}
 }
 
 func (m *AntigravityTaskMonitor) detach() {
 	m.failIdleWaiters()
 	if scan := m.inFlight; scan != nil {
 		m.inFlight = nil
-		m.abandoned = append(m.abandoned, scan.task)
+		m.closing.Go(func() {
+			if result, err := scan.task.Join(context.Background()); err == nil {
+				result.follower.Close()
+			}
+		})
 	}
-	m.reapAbandoned()
 	m.nativeSessionID = nil
-	if m.follower != nil {
-		m.follower.Close()
+	if follower := m.follower; follower != nil {
 		m.follower = nil
+		m.closing.Go(follower.Close)
 	}
 	m.nextErrorRetryAt = nil
 	m.busySince = nil
@@ -214,53 +214,23 @@ func (m *AntigravityTaskMonitor) detach() {
 	m.lastWarning = nil
 }
 
-// reapAbandoned closes the followers of abandoned scans that have finished.
-func (m *AntigravityTaskMonitor) reapAbandoned() {
-	m.abandoned = reapAntigravityScans(m.abandoned)
-}
-
-// release detaches the monitor without waiting for its scans and hands over
-// the ones still running (Rust's Drop aborts the scan and does not wait). The
-// caller owns them from then on and joins them.
-func (m *AntigravityTaskMonitor) release() []*core.JoinHandle[antigravityScan] {
-	m.detach()
-	abandoned := m.abandoned
-	m.abandoned = nil
-	return abandoned
-}
-
-// close detaches the monitor and joins every scan it started (Rust's Drop,
-// where the runtime joins the blocking tasks).
+// close detaches the monitor and waits until its connections are closed, but
+// at most killWait: a scan or a close that the kernel holds in a file system
+// that does not answer ends only when the file system does. It only reads, so
+// it is left behind and must not hold up the worker's exit.
 func (m *AntigravityTaskMonitor) close() {
-	joinAntigravityScans(m.release())
-}
-
-// reapAntigravityScans closes the followers of the scans that have
-// finished and keeps the ones still running.
-func reapAntigravityScans(tasks []*core.JoinHandle[antigravityScan]) []*core.JoinHandle[antigravityScan] {
-	kept := tasks[:0]
-	for _, task := range tasks {
-		select {
-		case <-task.Done():
-			closeAntigravityScan(task)
-		default:
-			kept = append(kept, task)
-		}
-	}
-	clear(tasks[len(kept):])
-	return kept
-}
-
-// joinAntigravityScans waits for every scan and closes its follower.
-func joinAntigravityScans(tasks []*core.JoinHandle[antigravityScan]) {
-	for _, task := range tasks {
-		closeAntigravityScan(task)
-	}
-}
-
-func closeAntigravityScan(task *core.JoinHandle[antigravityScan]) {
-	if scan, err := task.Join(context.Background()); err == nil && scan.follower != nil {
-		scan.follower.Close()
+	m.detach()
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		m.closing.Wait()
+	}()
+	timer := time.NewTimer(m.killWait)
+	defer timer.Stop()
+	select {
+	case <-closed:
+	case <-timer.C:
+		slog.Warn("an Antigravity task scan is still running; it is left behind", "waited", m.killWait)
 	}
 }
 
@@ -304,9 +274,6 @@ func (m *AntigravityTaskMonitor) refresh(ctx context.Context, relay *RelayCell, 
 // flight, not before an error's backoff ends, and only every
 // antigravityTaskIdlePollInterval while the task state is settled idle.
 func (m *AntigravityTaskMonitor) startPeriodicPoll(relay *RelayCell) error {
-	// Every poll tick also closes the followers of abandoned scans that have
-	// finished, so they hold their connections at most one tick.
-	m.reapAbandoned()
 	if m.inFlight != nil {
 		return nil
 	}
@@ -371,7 +338,6 @@ func (m *AntigravityTaskMonitor) startScan(relay *RelayCell, force bool, attempt
 	if m.inFlight != nil {
 		panic("an Antigravity scan is already in flight")
 	}
-	m.reapAbandoned()
 	if m.nativeSessionID == nil {
 		answerAntigravityWaiters(waiters, nil)
 		return nil
@@ -388,9 +354,10 @@ func (m *AntigravityTaskMonitor) startScan(relay *RelayCell, force bool, attempt
 		}
 		follower = NewAntigravityStateFollower(m.home.path, *m.nativeSessionID)
 	}
-	task := core.SpawnBlocking(func() antigravityScan {
-		// A panic loses the follower to SpawnBlocking's recovery, so close
-		// its connections first, as Rust's unwinding drops it.
+	// Not SpawnBlocking: the worker's exit waits for that without a limit.
+	task := core.Spawn(func() antigravityScan {
+		// A panic loses the follower to Spawn's recovery, so close its
+		// connections first, as Rust's unwinding drops it.
 		returned := false
 		defer func() {
 			if !returned {
@@ -508,11 +475,11 @@ func (m *AntigravityTaskMonitor) recordFailure(relay *RelayCell, cause error) er
 	} else {
 		m.busySince = nil
 	}
-	message := fmt.Sprintf("Antigravity background task tracking is unavailable; worker replacement is blocked: %v", cause)
+	words := l10n.Msg("Antigravity background task tracking is unavailable; worker replacement is blocked: %s", cause.Error())
+	message := words.English()
 	if m.lastWarning == nil || *m.lastWarning != message {
-		warning := message
 		if err := RelayWriteValue(relay, func(guard *DurableRelay) error {
-			_, err := guard.RecordObservation(core.RelayObservationWarning{Message: warning})
+			_, err := guard.RecordObservation(core.RelayWarningOf(words))
 			return err
 		}); err != nil {
 			return err

@@ -78,7 +78,10 @@ func (c *Controller) ReconnectLegacyRestart(ctx context.Context, sessionID strin
 // workspace/cache mounts; no checkpoint or worker-root reset is involved.
 //
 // Session ownership is an explicit capability.
-func (c *Controller) UpgradeContainerWorker(ctx context.Context, admission *core.SessionAdmission, sessionID string, plan *targets.RetainedContainer, recovering bool, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, commit func() (bool, error)) error {
+func (c *Controller) UpgradeContainerWorker(ctx context.Context, admission *core.SessionAdmission, sessionID string, plan *targets.RetainedContainer, recovering bool, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, commit func() (bool, error), worker LifecycleWorker) error {
+	if worker.Prepared != nil && worker.Prepared.Err != nil {
+		return worker.Prepared.Err
+	}
 	record := c.State.Sessions.GetShared(sessionID)
 	if record == nil {
 		return errors.New("session missing")
@@ -90,6 +93,11 @@ func (c *Controller) UpgradeContainerWorker(ctx context.Context, admission *core
 	backend, err := targets.BackendLocator(target, record, &c.Config)
 	if err != nil {
 		return err
+	}
+	if worker.Prepared != nil {
+		if err := worker.Prepared.checkPlacement(backend, "container"); err != nil {
+			return err
+		}
 	}
 	root, err := core.WorkerRoot(&backend, sessionID)
 	if err != nil {
@@ -107,7 +115,7 @@ func (c *Controller) UpgradeContainerWorker(ctx context.Context, admission *core
 		if executor.CancellationRequested() {
 			return core.OperationCancelled("pending container upgrade cancelled; environment retained")
 		}
-		attempt, err := c.upgradeContainerWorkerAttempt(ctx, admission, record, target, &backend, root, &reconnect, plan, recovering, executor, manager, commit)
+		attempt, err := c.upgradeContainerWorkerAttempt(ctx, admission, record, target, &backend, root, &reconnect, plan, recovering, executor, manager, commit, worker)
 		if err != nil {
 			return err
 		}
@@ -126,7 +134,7 @@ func (c *Controller) UpgradeContainerWorker(ctx context.Context, admission *core
 // One pass of the retry loop in [`Controller::upgrade_container_worker`]: the
 // worker permit, the idle reservation and the replacement. Nested in
 // `upgrade_container_worker` in Rust (the `owner.scope(async { .. })` block).
-func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admission *core.SessionAdmission, record *core.SessionRecord, target core.TargetLocator, backend *core.TargetsTargetLocator, root string, reconnect *core.CommandSpec, plan *targets.RetainedContainer, recovering bool, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, commit func() (bool, error)) (bool, error) {
+func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admission *core.SessionAdmission, record *core.SessionRecord, target core.TargetLocator, backend *core.TargetsTargetLocator, root string, reconnect *core.CommandSpec, plan *targets.RetainedContainer, recovering bool, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, commit func() (bool, error), worker LifecycleWorker) (bool, error) {
 	sessionID := record.ID
 	owner, err := store.WorkerPermitAcquire(ctx, sessionID, admission)
 	if err != nil {
@@ -154,6 +162,11 @@ func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admissio
 			if _, err := targets.EnsureRecoveryTargetRunning(executor, recovery); err != nil {
 				return false, err
 			}
+		}
+		// Prepare while the source can still run, also when a previous daemon
+		// committed the upgrade and stopped. Staging needs a running container.
+		if worker.Prepared == nil {
+			return false, worker.Request
 		}
 		liveness, err := workerstaging.ProbeWorkerLiveness(executor, backend, sessionID, root)
 		if err != nil {
@@ -264,7 +277,7 @@ func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admissio
 		}
 	}
 	if dead {
-		if err := c.startReplacementWorker(ctx, owner, target, backend, root, executor); err != nil {
+		if err := c.startReplacementWorker(ctx, owner, target, backend, root, executor, worker); err != nil {
 			return false, err
 		}
 	}
@@ -298,24 +311,32 @@ func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admissio
 // The `if dead { .. }` block of the replacement attempt. Only positive death
 // permits another start. Never overwrite a journal a replacement already
 // advanced. Nested in `upgrade_container_worker` in Rust.
-func (c *Controller) startReplacementWorker(ctx context.Context, owner *store.WorkerPermit, target core.TargetLocator, backend *core.TargetsTargetLocator, root string, executor core.CommandExecutor) error {
+func (c *Controller) startReplacementWorker(ctx context.Context, owner *store.WorkerPermit, target core.TargetLocator, backend *core.TargetsTargetLocator, root string, executor core.CommandExecutor, worker LifecycleWorker) error {
 	sessionID := owner.SessionID()
-	if err := workerstaging.FenceDeadWorker(ctx, owner, executor, backend, root); err != nil {
+	if worker.Prepared == nil {
+		return worker.Request
+	}
+	staging := worker.Prepared.Candidate
+	if worker.Prepared.ImageWorker {
+		build, carried, err := workerstaging.ImageWorkerBuild(backend, executor)
+		if err != nil {
+			return err
+		}
+		if !carried || build != core.WorkerBuildID() {
+			return worker.Request
+		}
+		staging, err = workerstaging.StageWorkerBinaryForUpgrade(executor, backend, sessionID, workerstaging.WorkerInstallImage{})
+		if err != nil {
+			return err
+		}
+		defer staging.Close()
+	}
+	if err := workerstaging.FenceDeadWorkerUsingCandidate(ctx, owner, executor, backend, root, staging); err != nil {
 		return err
 	}
 	if err := owner.SettleDeadRestart(ctx, target); err != nil {
 		return err
 	}
-	worker, err := workerstaging.WorkerInstallForTarget(backend, executor)
-	if err != nil {
-		return err
-	}
-	staging, err := workerstaging.StageWorkerBinaryForUpgrade(executor, backend, sessionID, worker)
-	if err != nil {
-		return err
-	}
-	// The private staging is discarded when the start has finished or failed.
-	defer staging.Close()
 	launch, err := c.currentWorkerLaunchConfig(sessionID, backend)
 	if err != nil {
 		return err
@@ -323,8 +344,10 @@ func (c *Controller) startReplacementWorker(ctx context.Context, owner *store.Wo
 	if err := executor.EndResumableWork("start container worker"); err != nil {
 		return err
 	}
-	if err := workerstaging.InstallStagedWorkerBinary(owner, staging.Name(), executor, backend, sessionID); err != nil {
-		return err
+	if staging != nil {
+		if err := staging.InstallWithExecutor(owner, executor); err != nil {
+			return err
+		}
 	}
 	if err := c.prepareLaunchConfig(ctx, sessionID, backend, &launch, executor); err != nil {
 		return err
@@ -547,18 +570,18 @@ func (c *Controller) recoverRemovedContainerWithMode(ctx context.Context, sessio
 		if err != nil {
 			return err
 		}
-		_, err = c.recoverMissingCheckout(ctx, sessionID, discardQueue, executor, &selection, rebindWorkspaceID)
+		_, err = c.recoverMissingCheckout(ctx, sessionID, discardQueue, executor, &selection, rebindWorkspaceID, LifecycleWorker{})
 		return err
 	case resumeEnvironmentWorkerMissing:
 		if record.NativeSessionID == nil {
-			_, err := c.repairExistingEnvironment(ctx, sessionID, retainedWorkerMissing{}, discardQueue, executor, rebindWorkspaceID)
+			_, err := c.repairExistingEnvironment(ctx, sessionID, retainedWorkerMissing{}, discardQueue, executor, rebindWorkspaceID, LifecycleWorker{})
 			return err
 		}
 	case resumeEnvironmentUnknown:
 		return fmt.Errorf("replacement storage was kept; retry Resume when its components are reachable: %w", environment.value)
 	default:
 	}
-	_, err = c.recoverMissingParentData(ctx, sessionID, discardQueue, executor, rebindWorkspaceID)
+	_, err = c.recoverMissingParentData(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, LifecycleWorker{})
 	return err
 }
 

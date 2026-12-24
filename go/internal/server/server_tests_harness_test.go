@@ -210,7 +210,7 @@ func inIsolatedStore(t *testing.T, test string) bool {
 	targets.NewIsolatedTest(targets.TestName("server::tests", test)).
 		Env(isolatedStoreChild, "1").
 		IsolatedStore(t.TempDir()).
-		Run()
+		Run(t)
 	return false
 }
 

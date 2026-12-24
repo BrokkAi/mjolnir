@@ -283,7 +283,7 @@ func storedProjectionTail(ctx context.Context, state *serverState, r *http.Reque
 	if err != nil {
 		return nil, err
 	}
-	return JSONResponse(http.StatusOK, session), nil
+	return JSONResponse(http.StatusOK, session.QuestionsIn(requestLocalizer(ctx))), nil
 }
 
 // storedTranscriptItem: HeaderMap, Path<(String, String)>.
@@ -376,7 +376,7 @@ func sessionTail(ctx context.Context, state *serverState, r *http.Request) (*Res
 	if err != nil {
 		return nil, err
 	}
-	return JSONResponse(http.StatusOK, reply), nil
+	return JSONResponse(http.StatusOK, reply.In(requestLocalizer(ctx))), nil
 }
 
 // resumeCandidates: HeaderMap.

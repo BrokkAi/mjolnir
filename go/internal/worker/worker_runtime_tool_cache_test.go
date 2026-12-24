@@ -605,9 +605,6 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 			if got := acpSessionDirectories(&config, env); !slices.Equal(got, expected) {
 				t.Fatalf("%s acpSessionDirectories = %q, want %q", harness, got, expected)
 			}
-			if got := harnessSandbox(&config, env).directories; !slices.Equal(got, expected) {
-				t.Fatalf("%s harnessSandbox = %q, want %q", harness, got, expected)
-			}
 			if got := reviewerWorkspaceDirectories(&config); len(got) != 0 {
 				t.Fatalf("%s reviewerWorkspaceDirectories = %q, want empty", harness, got)
 			}
@@ -621,7 +618,7 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 			t.Fatal("expected withhold notice")
 		}
 		for _, dir := range want {
-			if !strings.Contains(*negotiated.Notice, "tool cache "+dir) {
+			if !strings.Contains(negotiated.Notice.English(), "tool cache "+dir) {
 				t.Fatalf("notice %q did not classify %s as tool cache", *negotiated.Notice, dir)
 			}
 		}
@@ -815,7 +812,7 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 		// Rewrite config after capture; both sandbox and withhold notice retain the snapshot.
 		toolCacheMust(t, os.WriteFile(configPath, fmt.Appendf(nil, "cache_dir = %q\n", second), 0o600))
 		canonicalFirst := gitSandboxCanonical(first)
-		if got := harnessSandboxWithDirectories(&config, captured.additional).directories; !slices.Equal(got, []string{canonicalFirst}) {
+		if got := (&preparedHarnessEnvironment{sessionDirectories: captured}).sandbox().directories; !slices.Equal(got, []string{canonicalFirst}) {
 			t.Fatalf("sandbox directories = %q, want %q", got, []string{canonicalFirst})
 		}
 		spec := acpDriveSpec("fake", core.HarnessKindGrok, core.ExecutionPolicyConfiguredApprovals, config.Cwd)
@@ -823,7 +820,7 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 		spec.AdditionalDirectories = slices.Clone(captured.additional)
 		spec.ToolCacheDirectories = slices.Clone(captured.toolCache)
 		negotiated := sessionDirectoriesNegotiate(&spec, nil)
-		if negotiated.Notice == nil || !strings.Contains(*negotiated.Notice, "tool cache "+canonicalFirst) {
+		if negotiated.Notice == nil || !strings.Contains(negotiated.Notice.English(), "tool cache "+canonicalFirst) {
 			t.Fatalf("expected captured tool cache label for %s, got %v", canonicalFirst, negotiated.Notice)
 		}
 	})
@@ -1006,7 +1003,8 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 // A relaunch after a shared cache directory was removed creates it again; one
 // that cannot be created (here a symlink to a volume that is not mounted)
 // leaves the launch entirely, so a strict ACP adapter is not offered a missing
-// directory, and the person is told.
+// directory, and the person is told. So does a writable path of the target that
+// the machine does not have; one relative to the login's home is resolved.
 func TestALaunchRestoresARemovedToolCacheAndStartsWithoutOneItCannotCreate(t *testing.T) {
 	skipOnWindows(t, windowsLacksToolCaches)
 	root := t.TempDir()
@@ -1030,6 +1028,11 @@ func TestALaunchRestoresARemovedToolCacheAndStartsWithoutOneItCannotCreate(t *te
 		"MJ_NX_HOME_DIR":        unmounted,
 	}
 	launch.TargetEnvironment = map[string]string{"PATH": "/usr/bin:/bin"}
+	writable, absent := filepath.Join(root, "data", "models"), filepath.Join(root, "data", "absent")
+	if err := os.MkdirAll(writable, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	launch.WritableDirectories = []string{"data/models", absent}
 	durable, err := openRelay(t, root, launch.SessionID, "1.0.0")
 	if err != nil {
 		t.Fatal(err)
@@ -1051,6 +1054,9 @@ func TestALaunchRestoresARemovedToolCacheAndStartsWithoutOneItCannotCreate(t *te
 	if additional := startup.sessionDirectories.additional; !slices.Contains(additional, removed) || slices.Contains(additional, unmounted) {
 		t.Fatalf("the session is offered %q, want the restored cache and not the unmounted one", additional)
 	}
+	if additional := startup.sessionDirectories.additional; !slices.Contains(additional, writable) || slices.Contains(additional, absent) {
+		t.Fatalf("the session is offered %q, want %s and not %s", additional, writable, absent)
+	}
 	for name, environment := range map[string]map[string]string{"harness": startup.launch.Spec.Environment, "launch": startup.launch.environment} {
 		if _, ok := environment["MJ_NX_HOME_DIR"]; ok {
 			t.Errorf("the %s environment still names the unmounted cache", name)
@@ -1067,7 +1073,7 @@ func TestALaunchRestoresARemovedToolCacheAndStartsWithoutOneItCannotCreate(t *te
 			}
 		}
 	})
-	if len(told) != 1 || !strings.Contains(told[0], unmounted) {
-		t.Fatalf("the person was told %q, want one notice naming %s", told, unmounted)
+	if len(told) != 2 || !strings.Contains(told[0], absent) || !strings.Contains(told[1], unmounted) {
+		t.Fatalf("the person was told %q, want one notice naming %s and one naming %s", told, absent, unmounted)
 	}
 }

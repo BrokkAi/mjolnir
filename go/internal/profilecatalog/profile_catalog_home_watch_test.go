@@ -68,16 +68,16 @@ func TestHomeWatchDigestTracksContentNotMetadata(t *testing.T) {
 
 func TestHomeWatchTellsMissingUnreadableAndRegularInputsApart(t *testing.T) {
 	home := t.TempDir()
-	patch := filepath.Join(home, core.DshSdkProfilePatchPath)
+	patch := filepath.Join(home, core.DshSdkPatchFile)
 	if err := os.MkdirAll(filepath.Dir(patch), 0o777); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(patch, []byte("plugins: []\n"), 0o666); err != nil {
+	if err := os.WriteFile(patch, []byte("[]\n"), 0o666); err != nil {
 		t.Fatal(err)
 	}
 	setModified(t, patch, time.Now().Add(-2*recentEditWindow))
 	kind := core.HarnessKindDsh
-	index := slices.Index(kind.CatalogInputPaths(), core.DshSdkProfilePatchPath)
+	index := slices.Index(kind.CatalogInputPaths(), core.DshSdkPatchFile)
 	if index < 0 {
 		t.Fatal("DSH does not watch its SDK patch")
 	}

@@ -21,6 +21,7 @@ import (
 	"github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // goalNextResume numbers native goal resumes, from 1 (Rust NEXT_RESUME).
@@ -527,9 +528,9 @@ func goalRecover(
 		return nil, err
 	}
 	if !recovery.State.Synchronized() {
-		if err := emitRuntimeEvent(ctx, events, core.RuntimeEventWarning{
-			Message: "The adapter did not synchronize goal execution state; goal recovery and worker replacement are deferred",
-		}); err != nil {
+		if err := emitRuntimeEvent(ctx, events, core.RuntimeWarningOf(l10n.Msg(
+			"The adapter did not synchronize goal execution state; goal recovery and worker replacement are deferred",
+		))); err != nil {
 			return nil, err
 		}
 		return nil, nil
@@ -590,7 +591,7 @@ func goalRecover(
 				Default: &preselected,
 			},
 		}},
-	})
+	}, nil)
 	if err := emitRuntimeEvent(ctx, events, core.RuntimeEventElicitationRequested{Request: request.ElicitationRequest}); err != nil {
 		request.Close()
 		return nil, err

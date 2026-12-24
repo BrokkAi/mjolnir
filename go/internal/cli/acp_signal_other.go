@@ -10,14 +10,18 @@ import (
 	"os/signal"
 )
 
-// acpTermination answers, once, when the process is asked to stop.
+// acpTermination names each signal that asks the process to stop, as it
+// arrives. The signals stay claimed for the life of the process, so
+// acpServeOn alone decides what each one does, and a late duplicate cannot
+// kill an adapter that is already leaving.
 func acpTermination() <-chan string {
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt)
-	named := make(chan string, 1)
+	named := make(chan string)
 	go func() {
-		<-signals
-		named <- "interrupt"
+		for range signals {
+			named <- "interrupt"
+		}
 	}()
 	return named
 }

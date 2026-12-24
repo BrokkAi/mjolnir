@@ -176,6 +176,11 @@ type StandaloneSession struct {
 	// published. Any caller can sync, and most do not publish, so a sync that
 	// finds nothing new does not mean watchers have seen the last one.
 	unpublished bool
+	// clock is the worker's clock as the last catch-up measured it.
+	clock core.WorkerClock
+	// operationalArrivedAtMs belongs to Operational and is replaced with it. See
+	// core.ManagedSessionSnapshot.OperationalArrivedAtMs.
+	operationalArrivedAtMs *int64
 	// lifetime is the context of what this connection starts (history and
 	// guardian jobs, the queue observer); Close cancels it.
 	lifetime       context.Context
@@ -796,24 +801,12 @@ func (s *StandaloneSession) StopObserving(ctx context.Context) {
 // FollowsClosely is whether the actor should follow this worker at the fast
 // cadence.
 //
-// True while the worker owns work whose events stream in, while it classifies
-// a turn that just ended (`mj prompt` returns on that verdict and automatic
-// continuation acts on it, and it lands a moment after the turn goes quiet),
-// or while a history search this connection runs still has a result to
-// deliver on its next sync. A classification that is still pending well after
-// its turn ended is left to the slow sweep, so no worker state can hold the
-// fast cadence forever.
+// True while the worker owns work whose events stream in, or while a history
+// search or guardian review this connection runs still has a result to deliver
+// on its next sync. A worker's verdict on the turn that just ended changes its
+// state, so it arrives with the change wait like any other quiet change.
 func (s *StandaloneSession) FollowsClosely() bool {
-	const freshClassificationMs = 60_000
-	now := core.EpochMillis()
-	if len(s.historyActive) != 0 || len(s.guardianActive) != 0 || s.Operational.Get().HasWorkInFlight() {
-		return true
-	}
-	assessment := s.Operational.Get().Assessment
-	return assessment != nil &&
-		assessment.Current() &&
-		assessment.NeedsClassification(now) &&
-		now-assessment.CompletedAtMs < freshClassificationMs
+	return len(s.historyActive) != 0 || len(s.guardianActive) != 0 || s.Operational.Get().HasWorkInFlight()
 }
 
 func (s *StandaloneSession) SyncInPlace(ctx context.Context) (bool, error) {
@@ -881,7 +874,7 @@ func (s *StandaloneSession) syncReads(ctx context.Context, actor *GuardianReadAc
 		if err != nil {
 			return syncReadsResult{}, err
 		}
-		replies := map[string]async.Result[core.RelayResponsePayload]{}
+		replies := map[string]RelayReply{}
 		for index, method := range methods {
 			replies[method] = answers[index]
 		}
@@ -926,7 +919,7 @@ func (s *StandaloneSession) syncReads(ctx context.Context, actor *GuardianReadAc
 			if attachReply.Err != nil {
 				return RelayCatchUp{}, attachReply.Err
 			}
-			first, err := s.Client.decodeAttachment(attach, attachReply.Value)
+			first, err := s.Client.decodeAttachment(attach, attachReply)
 			if err != nil {
 				return RelayCatchUp{}, err
 			}
@@ -1306,6 +1299,7 @@ func (s *StandaloneSession) applyCatchUp(ctx context.Context, catchUp RelayCatch
 	if cursor != catchUp.Frontier {
 		return errors.New("controller projection did not reach the captured relay frontier")
 	}
+	s.clock = catchUp.FirstPage.Clock
 	state := catchUp.State.Get()
 	if cursor.Ordinal > 0 &&
 		(state.AcknowledgedThrough != cursor.Ordinal ||
@@ -1332,11 +1326,29 @@ func (s *StandaloneSession) applyCatchUp(ctx context.Context, catchUp RelayCatch
 		operational.AcknowledgedThrough = cursor.Ordinal
 		operational.AcknowledgedDigest = cursor.Digest
 	}
+	operational.WorkLiveness = workLivenessOf(operational.WorkLiveness, s.Materialized.LastTurnOutcome, core.EpochMillis())
 	if !core.ValueEqual(*s.Operational.Get(), operational) {
 		operational.ShareUnchangedFields(s.Operational.Get())
 		s.Operational = core.NewSharedSnapshot(operational)
+		s.operationalArrivedAtMs = catchUp.StateArrivedAtMs
 	}
 	return nil
+}
+
+// workLivenessOf is the worker's own WorkLiveness, or the answer for an older
+// worker that does not say whether the wait has lasted long enough. The end of
+// that worker's turn is from its clock and is compared with this host's, so
+// clock skew moves the end of the wait; the comparison goes away with the
+// older worker. It runs on every sync, because such a worker sends nothing when
+// the wait ends.
+func workLivenessOf(liveness *core.WorkLiveness, turn *core.MaterializedTurnOutcome, nowMs int64) *core.WorkLiveness {
+	if liveness == nil || liveness.WaitedOut != nil || turn == nil || turn.CompletedOrdinal != liveness.CompletedOrdinal ||
+		core.SaturatingSubInt64(nowMs, turn.CompletedAtMs) < core.HoldGiveUpMs {
+		return liveness
+	}
+	waitedOut, waited := *liveness, true
+	waitedOut.WaitedOut = &waited
+	return &waitedOut
 }
 
 func (s *StandaloneSession) RepairProjection(ctx context.Context) error {
@@ -1429,6 +1441,8 @@ func (s *StandaloneSession) Snapshot() core.ManagedSessionSnapshot {
 		Window:                       s.Window,
 		Materialized:                 cloneMaterializedSession(&s.Materialized),
 		Operational:                  s.Operational,
+		OperationalArrivedAtMs:       s.operationalArrivedAtMs,
+		Clock:                        s.clock,
 		LatestCredentialSyncSignal:   s.LatestCredentialSyncSignal,
 		WorkerBuild:                  s.Client.WorkerBuild(),
 		SubagentRequests:             s.SubagentRequests,
@@ -1625,7 +1639,7 @@ func (s *StandaloneSession) ApplyEventPage(ctx context.Context, page RelayEventP
 			return core.RelayCursor{}, errPollingStopped
 		}
 		chunk := events[start:min(start+projectionTransactionEventBudget, len(events))]
-		if err := s.applyEventChunk(ctx, chunk, now, historyFloorMs); err != nil {
+		if err := s.applyEventChunk(ctx, chunk, page.Clock, now, historyFloorMs); err != nil {
 			return core.RelayCursor{}, err
 		}
 	}
@@ -1691,12 +1705,20 @@ type profileHealthObservation struct {
 
 // applyEventChunk applies one bounded chunk of a relay page: the profile
 // health observations first, then one durable projection page.
-func (s *StandaloneSession) applyEventChunk(ctx context.Context, events []core.RelayEvent, now time.Time, historyFloorMs int64) error {
+//
+// The marks are shared with sessions on other hosts, and a success clears only
+// a mark set before it. So a failure counts as late as it can have happened and
+// a success as early: an answer that was slow can leave a mark until the next
+// success, but cannot clear the mark of a later failure.
+func (s *StandaloneSession) applyEventChunk(ctx context.Context, events []core.RelayEvent, clock core.WorkerClock, now time.Time, historyFloorMs int64) error {
 	priorOrdinal := s.Materialized.AppliedEventOrdinal
 	var healthObservations []profileHealthObservation
 	for index := range events {
 		event := &events[index]
-		if event.Ordinal <= priorOrdinal || event.RecordedAtMs < historyFloorMs {
+		if event.Ordinal <= priorOrdinal {
+			continue
+		}
+		if clock.Latest(event.RecordedAtMs) < historyFloorMs {
 			continue
 		}
 		completed, isCompleted := event.Observation.(core.RelayObservationCommandCompleted)
@@ -1718,8 +1740,8 @@ func (s *StandaloneSession) applyEventChunk(ctx context.Context, events []core.R
 				continue
 			}
 			recordedAt := now
-			if event.RecordedAtMs >= 0 {
-				if recorded := time.UnixMilli(event.RecordedAtMs); recorded.Before(now) {
+			if latestMs := clock.Latest(event.RecordedAtMs); latestMs >= 0 {
+				if recorded := time.UnixMilli(latestMs); recorded.Before(now) {
 					recordedAt = recorded
 				}
 			}
@@ -1729,11 +1751,11 @@ func (s *StandaloneSession) applyEventChunk(ctx context.Context, events []core.R
 				health:     accounts.TurnHealthFailed{Fault: fault, Diagnostic: *prompt.Diagnostic},
 			})
 		case core.TurnResultKindCompleted:
-			if event.RecordedAtMs >= 0 {
+			if earliestMs := clock.Earliest(event.RecordedAtMs); earliestMs >= 0 {
 				healthObservations = append(healthObservations, profileHealthObservation{
 					commandID:  completed.CommandID,
 					observedAt: now,
-					health:     accounts.TurnHealthSucceeded{CompletedAt: time.UnixMilli(event.RecordedAtMs)},
+					health:     accounts.TurnHealthSucceeded{CompletedAt: time.UnixMilli(earliestMs)},
 				})
 			}
 		case core.TurnResultKindInputRequired, core.TurnResultKindCancelled,

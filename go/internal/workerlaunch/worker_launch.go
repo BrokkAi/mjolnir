@@ -239,7 +239,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		operationID := preparation.OperationID
 		launch.AcceptedReloadOperationID = &operationID
 	}
-	staging, err := os.MkdirTemp("", ".tmp")
+	staging, err := core.CreateSecretStaging()
 	if err != nil {
 		return fail(fmt.Errorf("create worker staging directory: %w", rustIOError(err)))
 	}
@@ -319,6 +319,9 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		}
 		peer.ReportDir = report.ReportDir
 	}
+	if bare, ok := target.(core.TargetLocatorSshBare); ok && bare.WorkerID == nil {
+		peer.Workspace = &bare.Workspace
+	}
 	peerBody, err := core.SerdeJSON(peer)
 	if err != nil {
 		return fail(err)
@@ -344,16 +347,33 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 	if err != nil {
 		return fail(err)
 	}
-	_, windowsTarget := targets.WindowsTargetOf(backend)
-	if windowsTarget && profile.Kind == core.HarnessKindCodex {
-		removed, err := workerstaging.FilterWindowsCodexFilesystemGrants(profileStage)
-		if err != nil {
-			return fail(err)
+	removed, err := workerstaging.OmitProfilePathGrants(profile.Kind, profileStage, backend)
+	if err != nil {
+		return fail(err)
+	}
+	if len(removed) > 0 {
+		slog.Info("omitted the profile's path rules, which are written for this machine", "session_id", sessionID, "paths", removed)
+		// An unconstrained session is not limited by path rules.
+		if launch.ExecutionPolicy == core.ExecutionPolicyConfiguredApprovals {
+			remedy := l10n.T("If the agent supports extra directories, you can allow writing to one there: add it to the runtime's writable directories in Settings.")
+			if _, container := backend.ContainerEndpoint(); container {
+				remedy = l10n.T("To give a container a directory, attach it to the session.")
+			}
+			executor.NotifyNotice(l10n.Count(len(removed),
+				"%d path rule in the %s profile was left out, because it is written for this machine and does not apply to this session's runtime: %s. %s",
+				"%d path rules in the %s profile were left out, because they are written for this machine and do not apply to this session's runtime: %s. %s",
+				len(removed), profile.Kind.DisplayName(), strings.Join(removed, ", "), remedy))
 		}
-		if len(removed) > 0 {
-			slog.Info("omitted Linux filesystem grants from Windows Codex session", "session_id", sessionID, "paths", removed)
-			executor.NotifyNotice(l10n.F("Codex on Windows: omitted %d Linux filesystem grants (full list: daemon log): %s", len(removed), strings.Join(removed, ", ")))
-		}
+	}
+	trusted, err := workerstaging.OmitProfileFolderTrust(profile.Kind, profileStage, backend)
+	if err != nil {
+		return fail(err)
+	}
+	if trusted > 0 {
+		slog.Info("omitted the profile's folder trust, which is given to folders of this machine", "session_id", sessionID, "entries", trusted)
+	}
+	if paths := workerstaging.ConfiguredWritablePaths(config, session, backend, launch.ExecutionPolicy); len(paths) > 0 && profile.Kind == core.HarnessKindMuse {
+		executor.NotifyNotice(l10n.F("Muse works in one directory, so it cannot use the runtime's writable directories: %s", strings.Join(paths, ", ")))
 	}
 	stagedProfile := StagedWorkerProfile{Settings: settings}
 	if awsSource != nil {

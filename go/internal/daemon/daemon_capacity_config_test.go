@@ -1,0 +1,548 @@
+package daemon
+
+import (
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
+)
+
+// capacityConfigFixture is a runtime whose capacity feed the test publishes by
+// hand, so it can hold the moment when the feed has not caught up with a new
+// configuration.
+type capacityConfigFixture struct {
+	t        *testing.T
+	state    *RuntimeState
+	probes   *async.WatchSender[capacityProbeSet]
+	readings *async.WatchSender[capacityReadings]
+}
+
+func sshPodman(connection core.SshConnection) core.TargetTemplate {
+	return core.TargetTemplateSshPodman{SSH: connection, ContainerTemplate: core.ContainerTemplate{Image: "unused-test-image"}}
+}
+
+func capacityConfig(templates map[string]core.TargetTemplate) core.Config {
+	config := core.DefaultConfig()
+	config.Targets = templates
+	return config
+}
+
+// newCapacityConfigFixture is a runtime that serves config, with a feed that
+// has caught up with it and a reading of cores[id] cores and GiB per host.
+func newCapacityConfigFixture(t *testing.T, config core.Config, cores map[string]uint64) *capacityConfigFixture {
+	t.Helper()
+	parent := apiParentRecord("parent", "codex")
+	policy := *parent.Subagents
+	policy.Orchestrators = true
+	parent.Subagents = &policy
+	records := core.NewStateState()
+	records.Sessions.Insert(parent.ID, parent)
+	records.EnvironmentOwners.Insert(parent.ID, parent.ID)
+	state := testRuntimeStateWith(t, controller.Controller{Config: config, State: records})
+	probes, _ := async.NewWatch(capacityProbeSet{})
+	readings, states := async.NewWatch(capacityReadings{})
+	refresh, _ := async.NewWatch(uint64(0))
+	if !state.capacity.Set(capacityFeed{targets: probes.Subscribe(), states: states, refresh: refresh}) {
+		t.Fatal("the capacity feed was already set")
+	}
+	fixture := &capacityConfigFixture{t: t, state: state, probes: probes, readings: readings}
+	refreshProbeTargets(state, probes, readings, nil)
+	taken := capacityReadings{}
+	for _, target := range probes.Borrow().targets {
+		if count, sampled := cores[target.ID]; sampled {
+			taken[target.ID] = capacityReadingOf(target, count)
+		}
+	}
+	readings.SendReplace(taken)
+	return fixture
+}
+
+// capacityReadingOf is a sample of target with count cores and GiB of memory.
+func capacityReadingOf(target core.DeploymentCapacityTarget, count uint64) capacityReading {
+	reading := defaultCapacityReading()
+	reading.source = target.StableIdentity
+	reading.apply(target.Kind, async.Result[*core.DeploymentCapacityUsage]{
+		Value: &core.DeploymentCapacityUsage{CPUPercent: ptrTo(uint8(1)), LogicalCores: count, MemoryTotalBytes: count << 30},
+	}, 1_000, 0)
+	return reading
+}
+
+// serve installs config the way a reload does. The feed still has the
+// definitions of the configuration before it.
+func (f *capacityConfigFixture) serve(config core.Config) {
+	withOwner(f.state, func(owner *runtimeStateOwner) struct{} {
+		owner.installConfig(config)
+		return struct{}{}
+	})
+	f.state.publishRevision()
+}
+
+// published is every surface's answer for targetID: the host row that lists it
+// with the row's cores, then the cores the web snapshot, Move preparation and
+// list_targets show, "-" for unknown and "missing" for a target not offered.
+func (f *capacityConfigFixture) published(targetID string) string {
+	f.t.Helper()
+	projection, err := f.state.runtimePublication()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	host := "none"
+	if row := hostCapacityForTarget(&projection.Metadata, targetID); row != nil {
+		host = row.Reading.ID + "[" + strings.Join(row.Reading.TargetIDs, " ") + "]"
+		if row.Reading.HasReading {
+			host += fmt.Sprintf(" row=%d", row.Reading.LogicalCores)
+		}
+	}
+	served, err := f.state.HostCapacity(f.t.Context())
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	var hosts []core.HostCapacityRow
+	for _, row := range *projection.Metadata.HostCapacities.Get() {
+		hosts = append(hosts, row.Reading)
+	}
+	if !reflect.DeepEqual(served, hosts) {
+		f.t.Errorf("mj hosts shows %+v, the publication %+v", served, hosts)
+	}
+	limit := func(size *core.HostContainerSize) string {
+		if size == nil {
+			return "-"
+		}
+		return fmt.Sprint(size.Cpus)
+	}
+
+	// The web snapshot. Request validation reads these same two fields.
+	views, err := f.state.browserViews(nil)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	web := "missing"
+	for _, target := range views.Current.Targets {
+		if target.ID == targetID {
+			web = limit(target.ContainerHostLimits)
+			if (target.ContainerCapacity == nil) != (target.ContainerHostLimits == nil) {
+				f.t.Errorf("%s: the web limits and headroom disagree", targetID)
+			}
+		}
+	}
+
+	config := *projection.Metadata.Config.Get()
+	move := limit(f.state.containerHostLimits(&config, targetID))
+
+	listing, err := listTargets(&projection, "parent", 1_000)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	encoded, err := json.Marshal(listing)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	var listed struct {
+		Targets []struct {
+			ID   string `json:"target_id"`
+			Host struct {
+				Cpus *uint64 `json:"total_cpus"`
+			} `json:"host"`
+		} `json:"targets"`
+	}
+	if err := json.Unmarshal(encoded, &listed); err != nil {
+		f.t.Fatal(err)
+	}
+	tool := "missing"
+	for _, target := range listed.Targets {
+		if target.ID == targetID {
+			tool = "-"
+			if target.Host.Cpus != nil {
+				tool = fmt.Sprint(*target.Host.Cpus)
+			}
+		}
+	}
+	return fmt.Sprintf("%s web=%s move=%s list=%s", host, web, move, tool)
+}
+
+// showsFilesystems is whether targetID's host row lists any filesystem.
+func (f *capacityConfigFixture) showsFilesystems(targetID string) bool {
+	f.t.Helper()
+	projection, err := f.state.runtimePublication()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	row := hostCapacityForTarget(&projection.Metadata, targetID)
+	return row != nil && len(row.Reading.Filesystems) > 0
+}
+
+func (f *capacityConfigFixture) expect(when string, want map[string]string) {
+	f.t.Helper()
+	for _, targetID := range sortedKeysOf(want) {
+		if got := f.published(targetID); got != want[targetID] {
+			f.t.Errorf("%s: %s\n got %s\nwant %s", when, targetID, got, want[targetID])
+		}
+	}
+}
+
+func sortedKeysOf(entries map[string]string) []string {
+	keys := make([]string, 0, len(entries))
+	for key := range entries {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+// Every surface reads capacity by target ID, so the published rows must group
+// targets as the configuration published beside them does, before the feed has
+// caught up with it.
+func TestPublishedCapacityFollowsTheConfigurationPublishedWithIt(t *testing.T) {
+	isolateTestStore(t)
+	windows := core.SshConnection{Host: "win", Os: core.SshHostOsWindows}
+	templates := func(mover core.TargetTemplate) map[string]core.TargetTemplate {
+		return map[string]core.TargetTemplate{
+			"mover":   mover,
+			"sibling": sshPodman(core.SshConnection{Host: "old"}),
+			"native":  sshPodman(core.SshConnection{Host: "new"}),
+			"fleet":   core.TargetTemplateAwsEc2{},
+			"windows": core.TargetTemplateSshBare{SSH: windows},
+		}
+	}
+	fixture := newCapacityConfigFixture(t,
+		capacityConfig(templates(sshPodman(core.SshConnection{Host: "old"}))),
+		map[string]uint64{"ssh:old": 64, "ssh:new": 8, "aws:fleet": 5})
+	unmoved := map[string]string{
+		"fleet":   "aws:fleet[fleet] row=5 web=missing move=- list=missing",
+		"windows": "none web=- move=- list=-",
+	}
+	fixture.expect("before the move", map[string]string{
+		"mover":   "ssh:old[mover sibling] row=64 web=64 move=64 list=64",
+		"sibling": "ssh:old[mover sibling] row=64 web=64 move=64 list=64",
+		"native":  "ssh:new[native] row=8 web=8 move=8 list=8",
+	})
+	fixture.expect("before the move", unmoved)
+
+	fixture.serve(capacityConfig(templates(sshPodman(core.SshConnection{Host: "new"}))))
+	fixture.expect("moved to a known host", map[string]string{
+		"mover":   "ssh:new[mover native] row=8 web=8 move=8 list=8",
+		"sibling": "ssh:old[sibling] row=64 web=64 move=64 list=64",
+		"native":  "ssh:new[mover native] row=8 web=8 move=8 list=8",
+	})
+	fixture.expect("moved to a known host", unmoved)
+
+	fixture.serve(capacityConfig(templates(sshPodman(core.SshConnection{Host: "unread"}))))
+	fixture.expect("moved to a host with no reading", map[string]string{
+		"mover":   "ssh:unread[mover] web=- move=- list=-",
+		"sibling": "ssh:old[sibling] row=64 web=64 move=64 list=64",
+	})
+	refreshProbeTargets(fixture.state, fixture.probes, fixture.readings, nil)
+	fixture.expect("after the feed caught up", map[string]string{
+		"mover":   "ssh:unread[mover] web=- move=- list=-",
+		"sibling": "ssh:old[sibling] row=64 web=64 move=64 list=64",
+	})
+	fixture.expect("after the feed caught up", unmoved)
+}
+
+// The Move's source and its destination admission must name one host group, or
+// a same-host Move loses the source's commitment while both containers exist.
+func TestSameHostMoveChargesItsSourceBeforeTheFeedKnowsTheDestination(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	before := capacityConfig(map[string]core.TargetTemplate{"podman": sshPodman(core.SshConnection{Host: "shared"})})
+	fixture := newCapacityConfigFixture(t, before, map[string]uint64{"ssh:shared": 64})
+	followActiveTestStore(t, fixture.state)
+
+	after := capacityConfig(map[string]core.TargetTemplate{
+		"podman":      sshPodman(core.SshConnection{Host: "shared"}),
+		"destination": sshPodman(core.SshConnection{Host: "shared"}),
+	})
+	if err := after.Save(); err != nil {
+		t.Fatal(err)
+	}
+	fixture.serve(after)
+	source := podmanSource("moving")
+	withOwner(fixture.state, func(owner *runtimeStateOwner) struct{} {
+		owner.editSessions(func(sessions *core.SnapshotMap[string, core.SessionRecord]) any {
+			sessions.Insert(source.ID, source)
+			return nil
+		})
+		return struct{}{}
+	})
+	lease, held, err := fixture.state.reserveContainerCapacityForMove(t.Context(), &core.MoveSessionRequest{
+		Preparation: core.MovePreparation{Selection: core.MoveSelection{SessionID: source.ID, TargetTemplateID: ptrTo("destination")}},
+	})
+	if err != nil || !held {
+		t.Fatalf("held = %v, err = %v", held, err)
+	}
+	defer lease.Drop()
+	reservation := fixture.state.containerCapacityReservations()[source.ID]
+	if reservation.source == nil || reservation.source.hostID != "ssh:shared" || reservation.source.targetID != "podman" || reservation.hostID != "ssh:shared" {
+		t.Fatalf("reservation = %+v, source = %+v", reservation, reservation.source)
+	}
+}
+
+// A reservation counts on the host it was admitted to until it ends, whichever
+// targets join, leave or move meanwhile (#2367).
+func TestReservationsStayOnTheirHostWhileItsTargetsChange(t *testing.T) {
+	isolateTestStore(t)
+	on := func(hosts map[string]string) core.Config {
+		templates := map[string]core.TargetTemplate{}
+		for id, host := range hosts {
+			templates[id] = sshPodman(core.SshConnection{Host: host})
+		}
+		return capacityConfig(templates)
+	}
+	initial := on(map[string]string{"launch": "a", "leaver": "a", "source": "b"})
+	fixture := newCapacityConfigFixture(t, initial, map[string]uint64{"ssh:a": 64, "ssh:b": 32})
+	source := podmanSource("moving")
+	source.TargetTemplateID = "source"
+	source.ResourceAllocation = container(5, 5<<30)
+	withOwner(fixture.state, func(owner *runtimeStateOwner) struct{} {
+		owner.editSessions(func(sessions *core.SnapshotMap[string, core.SessionRecord]) any {
+			sessions.Insert(source.ID, source)
+			return nil
+		})
+		return struct{}{}
+	})
+	inputFor := func(config core.Config, targetID string) containerCapacityInput {
+		t.Helper()
+		input, ready, err := fixture.state.containerCapacityInput(t.Context(), &config, targetID)
+		if err != nil || !ready {
+			t.Fatalf("input for %s: ready = %v, err = %v", targetID, ready, err)
+		}
+		return input
+	}
+	allocation := container(9, 18<<30)
+	input := inputFor(initial, "launch")
+	lease := fixture.state.reserveMoveCapacityLease(t, source.ID, &input, allocation, &containerCapacityCommitment{
+		hostID: "ssh:b", targetID: "source", allocation: source.ResourceAllocation,
+	})
+	committed := func() string {
+		t.Helper()
+		projection, err := fixture.state.runtimePublication()
+		if err != nil {
+			t.Fatal(err)
+		}
+		published := *projection.Metadata.ContainerCapacities.Get()
+		return fmt.Sprintf("a=%d b=%d", published["ssh:a"].Capacity.Committed.Cpus, published["ssh:b"].Capacity.Committed.Cpus)
+	}
+	if got := committed(); got != "a=9 b=5" {
+		t.Fatalf("before any change: %s", got)
+	}
+	for _, change := range []struct {
+		name  string
+		hosts map[string]string
+		// holder is a target that a second holder of the launch may name.
+		holder string
+	}{
+		{"a target joins each host", map[string]string{"launch": "a", "leaver": "a", "joiner": "a", "source": "b", "other": "b"}, "launch"},
+		{"a target leaves its host", map[string]string{"launch": "a", "source": "b"}, "launch"},
+		{"a target moves between the hosts", map[string]string{"launch": "a", "leaver": "b", "source": "b"}, "launch"},
+		{"the launch's own target moves away", map[string]string{"launch": "b", "leaver": "a", "source": "b"}, "leaver"},
+	} {
+		config := on(change.hosts)
+		fixture.serve(config)
+		if got := committed(); got != "a=9 b=5" {
+			t.Errorf("%s, before the feed caught up: %s", change.name, got)
+		}
+		refreshProbeTargets(fixture.state, fixture.probes, fixture.readings, nil)
+		if got := committed(); got != "a=9 b=5" {
+			t.Errorf("%s: %s", change.name, got)
+		}
+		input := inputFor(config, change.holder)
+		joined, found, err := fixture.state.joinedContainerCapacityLease(source.ID, &input, allocation, false)
+		if err != nil || !found {
+			t.Fatalf("%s: joined = %v, err = %v", change.name, found, err)
+		}
+		joined.Drop()
+		if change.holder != "launch" {
+			moved := inputFor(config, "launch")
+			if _, found, err := fixture.state.joinedContainerCapacityLease(source.ID, &moved, allocation, false); err == nil {
+				t.Errorf("%s: a launch on the new host joined the old host's reservation (%v)", change.name, found)
+			}
+		}
+	}
+	lease.Drop()
+	if got := committed(); got != "a=0 b=5" {
+		t.Errorf("after the reservation ended: %s", got)
+	}
+}
+
+// A host keeps its capacity ID when its SSH routing or runtime changes. Its
+// reading then describes another machine or another kind of memory, so no
+// surface may show it, before the feed catches up or after. A change that
+// leaves both alone keeps the reading and its history.
+func TestCapacityReadingsEndWithTheConnectionAndMemoryTheyMeasured(t *testing.T) {
+	image := core.ContainerTemplate{Image: "unused-test-image"}
+	cache := image
+	cache.BuildCache = &core.TargetBuildCache{Directory: ptrTo("/mnt/cache")}
+	at := func(user string, arguments ...string) core.SshConnection {
+		connection := core.SshConnection{Host: "host", ExtraArgs: arguments}
+		if user != "" {
+			connection.User = &user
+		}
+		return connection
+	}
+	bare := core.TargetTemplateSshBare{SSH: at("")}
+	podman := core.TargetTemplateSshPodman{SSH: at(""), ContainerTemplate: image}
+	nitro := core.TargetTemplateSshNitro{SSH: at(""), ContainerTemplate: image}
+	type layout struct {
+		targets  map[string]core.TargetTemplate
+		disabled []string
+	}
+	only := func(template core.TargetTemplate) layout {
+		return layout{targets: map[string]core.TargetTemplate{"changed": template}}
+	}
+	beside := func(template, sibling core.TargetTemplate, disabled ...string) layout {
+		return layout{targets: map[string]core.TargetTemplate{"changed": template, "sibling": sibling}, disabled: disabled}
+	}
+	for _, change := range []struct {
+		name          string
+		before, after layout
+		kept          bool
+	}{
+		{"port", only(podman), only(sshPodman(at("", "-p", "2222"))), false},
+		{"user", only(podman), only(sshPodman(at("other"))), false},
+		{"port beside an unchanged sibling", beside(podman, podman), beside(sshPodman(at("", "-p", "2222")), podman), false},
+		{"podman to nitro", only(podman), only(nitro), false},
+		{"nitro to podman", only(nitro), only(podman), false},
+		{"podman to nitro beside a bare sibling", beside(podman, bare), beside(nitro, bare), true},
+		{"bare sibling of nitro enabled", beside(nitro, bare, "sibling"), beside(nitro, bare), false},
+		{"podman to docker", only(podman), only(core.TargetTemplateSshDocker{SSH: at(""), ContainerTemplate: image}), true},
+		{"build cache path", only(podman), only(core.TargetTemplateSshPodman{SSH: at(""), ContainerTemplate: cache}), true},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			isolateTestStore(t)
+			configured := func(layout layout) core.Config {
+				config := capacityConfig(layout.targets)
+				config.DisabledTargets = map[string]struct{}{}
+				for _, id := range layout.disabled {
+					config.DisabledTargets[id] = struct{}{}
+				}
+				return config
+			}
+			fixture := newCapacityConfigFixture(t, configured(change.before), map[string]uint64{"ssh:host": 7})
+			targets.RecordSamples([]core.HostStorageSample{targets.TestStorageSample("host", 20<<30, 30<<30)}, 1_000)
+			if shown := fixture.published("changed"); !strings.HasSuffix(shown, "row=7 web=7 move=7 list=7") {
+				t.Fatalf("before the change: %s", shown)
+			}
+			if !fixture.showsFilesystems("changed") {
+				t.Fatal("the host row shows no filesystems before the change")
+			}
+			want := "web=- move=- list=-"
+			if change.kept {
+				want = "row=7 web=7 move=7 list=7"
+			}
+			fixture.serve(configured(change.after))
+			if shown := fixture.published("changed"); !strings.HasSuffix(shown, "] "+want) {
+				t.Errorf("before the feed caught up: %s, want %s", shown, want)
+			}
+			if fixture.showsFilesystems("changed") != change.kept {
+				t.Errorf("before the feed caught up: filesystems shown = %v, want %v", !change.kept, change.kept)
+			}
+			refreshProbeTargets(fixture.state, fixture.probes, fixture.readings, nil)
+			held, known := fixture.readings.Borrow()["ssh:host"]
+			if _, sampled := held.summary(); known != change.kept || sampled != change.kept {
+				t.Errorf("the feed keeps the reading: %v, its history: %v, want %v", known, sampled, change.kept)
+			}
+			if shown := fixture.published("changed"); !strings.HasSuffix(shown, "] "+want) {
+				t.Errorf("after the feed caught up: %s, want %s", shown, want)
+			}
+			if fixture.showsFilesystems("changed") != change.kept {
+				t.Errorf("after the feed caught up: filesystems shown = %v, want %v", !change.kept, change.kept)
+			}
+		})
+	}
+}
+
+// Reloads, captures, feed refreshes and samples run on different goroutines.
+// Whatever their order, one publication's rows group targets as its
+// configuration does and hold only samples of the connection it names.
+func TestConcurrentReloadsNeverPublishAnotherConfigurationsCapacity(t *testing.T) {
+	isolateTestStore(t)
+	configs := []core.Config{}
+	for _, connection := range []core.SshConnection{
+		{Host: "a", ExtraArgs: []string{"-p", "1"}},
+		{Host: "b", ExtraArgs: []string{"-p", "2"}},
+		{Host: "a", ExtraArgs: []string{"-p", "3"}},
+	} {
+		configs = append(configs, capacityConfig(map[string]core.TargetTemplate{"mover": sshPodman(connection)}))
+	}
+	// Each connection reaches a machine with as many cores as its port.
+	coresAt := func(arguments []string) uint64 { return uint64(arguments[1][0] - '0') }
+	fixture := newCapacityConfigFixture(t, configs[0], nil)
+	readings := 0
+	check := func(projection wiretypes.RuntimeProjection) error {
+		connection := projection.Metadata.Config.Get().Targets["mover"].SSHConnection()
+		row := hostCapacityForTarget(&projection.Metadata, "mover")
+		if row == nil || row.Reading.ID != "ssh:"+connection.Host {
+			return fmt.Errorf("mover is on %s, published row %+v", connection.Host, row)
+		}
+		want := coresAt(connection.ExtraArgs)
+		if row.Reading.HasReading {
+			readings++
+			if row.Reading.LogicalCores != want {
+				return fmt.Errorf("the host has %d cores, published %d", want, row.Reading.LogicalCores)
+			}
+		}
+		for id, capacity := range *projection.Metadata.ContainerCapacities.Get() {
+			if id != row.Reading.ID || !slices.Contains(capacity.TargetIDs, "mover") || capacity.Capacity.Total.Cpus != want {
+				return fmt.Errorf("mover is on %s with %d cores, published headroom %s %+v", connection.Host, want, id, capacity)
+			}
+		}
+		return nil
+	}
+	// The feed samples what it lists after each refresh, on one goroutine as
+	// the capacity service does.
+	feedOnce := func() {
+		refreshProbeTargets(fixture.state, fixture.probes, fixture.readings, nil)
+		taken := capacityReadings{}
+		for _, target := range fixture.probes.Borrow().targets {
+			taken[target.ID] = capacityReadingOf(target, coresAt(target.StableIdentity.Connections[0].SSH.SSHArgs))
+		}
+		fixture.readings.SendReplace(taken)
+	}
+	const rounds = 300
+	var running sync.WaitGroup
+	running.Go(func() {
+		for round := range rounds {
+			fixture.serve(configs[round%len(configs)])
+		}
+	})
+	running.Go(func() {
+		for range rounds {
+			feedOnce()
+		}
+	})
+	running.Go(func() {
+		for range rounds {
+			projection, err := fixture.state.runtimePublication()
+			if err == nil {
+				err = check(projection)
+			}
+			if err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	})
+	running.Wait()
+	feedOnce()
+	projection, err := fixture.state.runtimePublication()
+	if err == nil {
+		err = check(projection)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if readings == 0 {
+		t.Fatal("no publication held a reading")
+	}
+}

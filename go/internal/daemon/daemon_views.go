@@ -112,7 +112,8 @@ func (r *RuntimeState) requestLifecycleCancel(sessionID string, expectedKind *li
 			durablePtr = &durable
 		}
 		active, ok := owner.lifecycle[sessionID]
-		if !ok {
+		// A finished operation is kept only to answer for its outcome.
+		if !ok || !active.isVisible() {
 			return nil, nil
 		}
 		if expectedKind != nil && *expectedKind != active.kind {
@@ -264,7 +265,7 @@ func (r *RuntimeState) cancelAndWaitLifecycles(ctx context.Context) error {
 	// The watchdog names only its shutdown step, so these lines name the
 	// operations that step waits for.
 	for _, operation := range pending {
-		slog.Info("daemon shutdown is joining a lifecycle operation", "session_id", operation.sessionID, "kind", operation.kind.label(), "stage", operation.stage)
+		slog.Info("daemon shutdown is joining a lifecycle operation", "session_id", operation.sessionID, "kind", operation.kind.logLabel(), "stage", operation.stage)
 	}
 	for _, operation := range pending {
 		r.interruptOperation(operation.sessionID, operation.operationID)

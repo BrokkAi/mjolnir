@@ -10,6 +10,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"image/color"
@@ -18,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -58,8 +60,10 @@ type fakeTerminal struct {
 	mu       sync.Mutex
 	output   bytes.Buffer
 	answered int
-	screen   *vt.Emulator
-	events   []string
+	// unanswered is a query this terminal ignores, if any.
+	unanswered string
+	screen     *vt.Emulator
+	events     []string
 }
 
 func newFakeTerminal(t *testing.T, columns, rows int, speaksKeyboard bool) *fakeTerminal {
@@ -121,14 +125,14 @@ func (f *fakeTerminal) serve() {
 				switch {
 				case background >= 0 && (keyboard < 0 || background < keyboard):
 					f.answered += background + len(fakeBackgroundQuery)
-					answers = append(answers, fakeBackgroundAnswer)
+					answers = append(answers, f.unlessIgnored(fakeBackgroundQuery, fakeBackgroundAnswer))
 					continue
 				case keyboard >= 0:
 					f.answered += keyboard + len(fakeKeyboardQuery)
 					if f.speaksKeyboard {
-						answers = append(answers, fakeKeyboardAnswer)
+						answers = append(answers, f.unlessIgnored(fakeKeyboardQuery, fakeKeyboardAnswer))
 					} else {
-						answers = append(answers, fakeDevicesAnswer)
+						answers = append(answers, f.unlessIgnored(fakeKeyboardQuery, fakeDevicesAnswer))
 					}
 					continue
 				}
@@ -136,6 +140,9 @@ func (f *fakeTerminal) serve() {
 			}
 			f.mu.Unlock()
 			for _, answer := range answers {
+				if answer == "" {
+					continue
+				}
 				if _, err := f.pty.Master().WriteString(answer); err != nil {
 					return
 				}
@@ -145,6 +152,15 @@ func (f *fakeTerminal) serve() {
 			return
 		}
 	}
+}
+
+// unlessIgnored is answer, or nothing when query is the one this terminal
+// ignores. The caller holds mu.
+func (f *fakeTerminal) unlessIgnored(query, answer string) string {
+	if query == f.unanswered {
+		return ""
+	}
+	return answer
 }
 
 // written is everything the program has written so far.
@@ -206,13 +222,21 @@ func (f *fakeTerminal) state() string {
 	return fmt.Sprintf("%+v", *state)
 }
 
+// askFakeBackground asks for the background each time.
+func askFakeBackground(ctx context.Context, guard *terminalGuard) {
+	queryTerminalBackground(ctx, guard)
+}
+
+// askNothing leaves the background question out.
+func askNothing(context.Context, *terminalGuard) {}
+
 // enterGuard takes the terminal as the dashboard does, asking for the
 // background each time (the process-wide answer would skip the question after
 // the first test).
 func (f *fakeTerminal) enterGuard() *terminalGuard {
 	f.t.Helper()
-	guard, err := enterTerminalGuard(f.console, func(console uv.Console) { queryTerminalBackground(console) })
-	if err != nil {
+	guard := &terminalGuard{console: f.console}
+	if err := guard.enter(context.Background(), askFakeBackground); err != nil {
 		f.t.Fatalf("enter the terminal: %v", err)
 	}
 	f.t.Cleanup(guard.close)
@@ -305,7 +329,8 @@ func TestAFailedEntryRestoresRawModeAndReleasesTheNotices(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = writeEnd.Close() })
 	console := uv.NewConsole(terminal.pty.Slave(), writeEnd, []string{"TERM=xterm-256color"})
-	if guard, err := enterTerminalGuard(console, func(uv.Console) {}); err == nil {
+	guard := &terminalGuard{console: console}
+	if err := guard.enter(context.Background(), askNothing); err == nil {
 		guard.close()
 		t.Fatal("entering a terminal that cannot be written to succeeded")
 	}
@@ -500,6 +525,41 @@ func TestEscapesReachTheLoopAsCrosstermReportsThem(t *testing.T) {
 	}
 }
 
+// Hard-won: #2332: Ctrl+Shift+C, which copies in many terminals, counted as Ctrl-C and ended a quit that was still saving.
+func TestOnlyCtrlCAloneIsAnInterrupt(t *testing.T) {
+	terminal := newFakeTerminal(t, 80, 24, true)
+	events, err := terminal.enterGuard().startInput()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The Kitty protocol sends one more than the sum of Shift 1, Alt 2,
+	// Ctrl 4, Super 8, Caps Lock 64 and Num Lock 128.
+	for _, key := range []struct {
+		sent      string
+		interrupt bool
+	}{
+		{"\x03", true},
+		{"\x1b[99;5u", true},
+		{"\x1b[99;69u", true},
+		{"\x1b[99;133u", true},
+		{"\x1b[99;197u", true},
+		{"\x1b[99;6u", false},
+		{"\x1b[99;70u", false},
+		{"\x1b[99;7u", false},
+		{"\x1b\x03", false},
+		{"\x1b[99;13u", false},
+	} {
+		terminal.typed(key.sent)
+		event := nextEvent(t, events)
+		if event.err != nil {
+			t.Fatal(event.err)
+		}
+		if got := isInterrupt(event.msg); got != key.interrupt {
+			t.Errorf("%q arrived as %v; interrupt = %t, want %t", key.sent, event.msg, got, key.interrupt)
+		}
+	}
+}
+
 // chunkedInput is a terminal whose reads return these chunks, one per read.
 type chunkedInput []string
 
@@ -574,6 +634,389 @@ func TestTheGuardIsGivenBackWhileTheLoopIsNotReading(t *testing.T) {
 	if got := terminal.state(); got != cooked {
 		t.Fatalf("the terminal is not back in its own modes:\n got %s\nwant %s", got, cooked)
 	}
+}
+
+// busyLoop draws frames that differ in every cell, one after another, until
+// stopping is set.
+type busyLoop struct {
+	frames   atomic.Int64
+	stopping atomic.Bool
+	stopped  chan struct{}
+}
+
+func startBusyLoop(t *testing.T, guard *terminalGuard) *busyLoop {
+	loop := &busyLoop{stopped: make(chan struct{})}
+	go func() {
+		defer close(loop.stopped)
+		for !loop.stopping.Load() {
+			letter := string(rune('a' + loop.frames.Load()%26))
+			if err := guard.draw(func(frame *chat.Frame) {
+				bounds := frame.Buffer().Bounds()
+				for y := range bounds.Dy() {
+					for x := range bounds.Dx() {
+						frame.Buffer().SetCell(x, y, uv.NewCell(ansi.WcWidth, letter))
+					}
+				}
+			}); err != nil {
+				t.Errorf("draw: %v", err)
+				return
+			}
+			loop.frames.Add(1)
+		}
+	}()
+	return loop
+}
+
+// waitFrames waits until the loop has drawn count more frames.
+func (l *busyLoop) waitFrames(t *testing.T, count int64) {
+	t.Helper()
+	want := l.frames.Load() + count
+	for deadline := time.Now().Add(10 * time.Second); l.frames.Load() < want; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the loop drew %d frames, want %d", l.frames.Load(), want)
+		}
+	}
+}
+
+// waitStopped waits until the loop has ended.
+func (l *busyLoop) waitStopped(t *testing.T) {
+	t.Helper()
+	select {
+	case <-l.stopped:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the loop did not stop")
+	}
+}
+
+// enterGuardForExit is enterGuard for a test that ends the guard with
+// closeForExit, which leaves it locked.
+func (f *fakeTerminal) enterGuardForExit() *terminalGuard {
+	f.t.Helper()
+	guard := &terminalGuard{console: f.console}
+	if err := guard.enter(context.Background(), askNothing); err != nil {
+		f.t.Fatalf("enter the terminal: %v", err)
+	}
+	return guard
+}
+
+// A forced exit restores the terminal while the loop is still drawing.
+func TestNothingIsDrawnAfterAForcedExitRestoresTheTerminal(t *testing.T) {
+	terminal := newFakeTerminal(t, 80, 24, false)
+	cooked := terminal.state()
+	guard := terminal.enterGuardForExit()
+	loop := startBusyLoop(t, guard)
+	loop.waitFrames(t, 20)
+	guard.closeForExit()
+	if got := terminal.state(); got != cooked {
+		t.Errorf("the terminal is not back in its own modes:\n got %s\nwant %s", got, cooked)
+	}
+	// The process would end here. In the test the loop has to end instead, so
+	// give it the lock: it still may not draw.
+	guard.mu.Unlock()
+	loop.waitFrames(t, 20)
+	loop.stopping.Store(true)
+	loop.waitStopped(t)
+	const left = wantLeaveModes + "\x1b[?25h"
+	written := terminal.waitWritten("the restored modes", func(w string) bool { return strings.Contains(w, left) })
+	if !strings.HasSuffix(written, endSynchronizedUpdate+left) {
+		t.Fatalf("the restore was not the last thing written, after a whole frame: %q", written[max(0, len(written)-200):])
+	}
+}
+
+// A second signal can force the exit while the terminal is only partly taken:
+// here in raw mode with a question unanswered. The exit undoes that much, and
+// the entry it interrupted takes nothing more.
+func TestAForcedExitWhileTheTerminalIsBeingTakenUndoesOnlyWhatWasTaken(t *testing.T) {
+	for _, test := range []struct{ name, unanswered, written string }{
+		{"background", fakeBackgroundQuery, fakeBackgroundQuery},
+		{"keyboard", fakeKeyboardQuery, fakeBackgroundQuery + fakeKeyboardQuery},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			terminal := newFakeTerminal(t, 80, 24, true)
+			terminal.mu.Lock()
+			terminal.unanswered = test.unanswered
+			terminal.mu.Unlock()
+			cooked := terminal.state()
+			guard := &terminalGuard{console: terminal.console}
+			termination, terminate := context.WithCancel(context.Background())
+			defer terminate()
+			entered := make(chan error, 1)
+			go func() { entered <- guard.enter(termination, askFakeBackground) }()
+			terminal.waitWritten("the question", func(w string) bool { return strings.HasSuffix(w, test.unanswered) })
+			if terminal.state() == cooked {
+				t.Fatal("the terminal is not in raw mode")
+			}
+			guard.closeForExit()
+			if got := terminal.state(); got != cooked {
+				t.Errorf("the terminal is not back in its own modes:\n got %s\nwant %s", got, cooked)
+			}
+			// The process would end here. In the test the entry goes on, so
+			// give it the lock.
+			terminate()
+			guard.mu.Unlock()
+			select {
+			case err := <-entered:
+				if !errors.Is(err, errTerminalEntryInterrupted) {
+					t.Errorf("the entry ended with %v", err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the entry did not end")
+			}
+			if got := terminal.state(); got != cooked {
+				t.Errorf("the entry changed the restored modes:\n got %s\nwant %s", got, cooked)
+			}
+			if written := terminal.written(); written != test.written {
+				t.Errorf("the terminal was sent %q, want %q", written, test.written)
+			}
+			claimTerminalNotices().Close()
+		})
+	}
+}
+
+// Ctrl-C ends the entry wherever it lands among the bytes of the terminal's
+// answers, and queued repeats of it end nothing more.
+func TestCtrlCTypedDuringTheQuestionsEndsTheEntry(t *testing.T) {
+	for _, test := range []struct{ name, unanswered, typed string }{
+		{"alone at the background question", fakeBackgroundQuery, "\x03"},
+		{"alone at the keyboard question", fakeKeyboardQuery, "\x03"},
+		{"inside a color reply", fakeBackgroundQuery, "\x1b]11;rgb:ff\x03"},
+		{"inside a device attributes reply", fakeBackgroundQuery, "\x1b[?1;\x03"},
+		{"before a whole answer", fakeBackgroundQuery, "\x03" + fakeBackgroundAnswer},
+		// The keyboard question reads what the background question left.
+		{"after a whole answer", fakeBackgroundQuery, fakeBackgroundAnswer + "\x03"},
+		{"after Escape", fakeBackgroundQuery, "\x1b\x03"},
+		{"twice", fakeBackgroundQuery, "\x03\x03"},
+		// An earlier program may have left the Kitty protocol on.
+		{"Kitty at the background question", fakeBackgroundQuery, "\x1b[99;5u"},
+		{"Kitty at the keyboard question", fakeKeyboardQuery, "\x1b[99;5u"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			terminal := newFakeTerminal(t, 80, 24, true)
+			terminal.mu.Lock()
+			terminal.unanswered = test.unanswered
+			terminal.mu.Unlock()
+			cooked := terminal.state()
+			termination, interrupt := context.WithCancel(context.Background())
+			defer interrupt()
+			guard := &terminalGuard{console: terminal.console, interrupt: interrupt}
+			entered := make(chan error, 1)
+			go func() {
+				_, err := guard.enterAndStartInput(termination, askFakeBackground)
+				entered <- err
+			}()
+			terminal.waitWritten("the question", func(w string) bool { return strings.HasSuffix(w, test.unanswered) })
+			terminal.typed(test.typed)
+			select {
+			case err := <-entered:
+				if !errors.Is(err, errTerminalEntryInterrupted) {
+					guard.close()
+					t.Fatalf("the entry ended with %v", err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the entry did not end")
+			}
+			if got := terminal.state(); got != cooked {
+				t.Errorf("the terminal is not back in its own modes:\n got %s\nwant %s", got, cooked)
+			}
+			if written := terminal.written(); strings.Contains(written, enterAlternateScreen) {
+				t.Errorf("the interrupted entry took the screen: %q", written)
+			}
+			claimTerminalNotices().Close()
+		})
+	}
+}
+
+// Other keys that the Kitty protocol reports with Ctrl and C, or with the same
+// final byte, do not end the entry.
+func TestKeysLikeCtrlCDuringTheQuestionsDoNotEndTheEntry(t *testing.T) {
+	for _, test := range []struct{ name, typed string }{
+		{"Ctrl+Shift+C", "\x1b[99;6u"},
+		{"the release of Ctrl-C", "\x1b[99;5:3u"},
+		{"a letter u", "u"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			terminal := newFakeTerminal(t, 80, 24, true)
+			terminal.mu.Lock()
+			terminal.unanswered = fakeBackgroundQuery
+			terminal.mu.Unlock()
+			interrupted := false
+			guard := &terminalGuard{console: terminal.console, interrupt: func() { interrupted = true }}
+			t.Cleanup(guard.close)
+			entered := make(chan error, 1)
+			go func() { entered <- guard.enter(context.Background(), askFakeBackground) }()
+			terminal.waitWritten("the question", func(w string) bool { return strings.HasSuffix(w, fakeBackgroundQuery) })
+			// The answer follows the key, so the question ends without a wait.
+			terminal.typed(test.typed + fakeBackgroundAnswer)
+			select {
+			case err := <-entered:
+				if err != nil {
+					t.Fatalf("the entry ended with %v", err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the entry did not end")
+			}
+			if interrupted {
+				t.Fatalf("%q counted as Ctrl-C", test.typed)
+			}
+		})
+	}
+}
+
+// stuckConsole is a console whose terminal accepts no output from the first
+// write that holds stuckAt until released.
+type stuckConsole struct {
+	uv.Console
+	stuckAt  string
+	once     sync.Once
+	stuck    chan struct{}
+	released chan struct{}
+}
+
+func (c *stuckConsole) Writer() io.Writer { return c }
+
+func (c *stuckConsole) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte(c.stuckAt)) {
+		c.once.Do(func() {
+			close(c.stuck)
+			<-c.released
+		})
+	}
+	return c.Console.Writer().Write(p)
+}
+
+// The first signal must end the entry even when it is blocked in a write, and
+// the entry must take nothing more once the write ends.
+func TestASignalEndsAnEntryWhoseWriteIsBlocked(t *testing.T) {
+	const questions = fakeBackgroundQuery + fakeKeyboardQuery
+	for _, test := range []struct{ name, stuckAt, written string }{
+		{"background", fakeBackgroundQuery, fakeBackgroundQuery},
+		{"keyboard", fakeKeyboardQuery, questions},
+		// The modes were on their way, so they are undone.
+		{"screen", enterAlternateScreen, questions + "\x1b[>1u" + wantEnterModes + "\x1b[<1u" + wantLeaveModes + "\x1b[?25h"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			terminal := newFakeTerminal(t, 80, 24, true)
+			// An answer that comes after the exit would be echoed.
+			terminal.mu.Lock()
+			terminal.unanswered = test.stuckAt
+			terminal.mu.Unlock()
+			cooked := terminal.state()
+			console := &stuckConsole{Console: terminal.console, stuckAt: test.stuckAt, stuck: make(chan struct{}), released: make(chan struct{})}
+			release := sync.OnceFunc(func() { close(console.released) })
+			defer release()
+			guard := &terminalGuard{console: console}
+			termination, terminate := context.WithCancel(context.Background())
+			defer terminate()
+			returned := make(chan error, 1)
+			go func() {
+				_, err := guard.enterAndStartInput(termination, askFakeBackground)
+				returned <- err
+			}()
+			select {
+			case <-console.stuck:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the entry never reached the write")
+			}
+			terminate()
+			select {
+			case err := <-returned:
+				if !errors.Is(err, errTerminalEntryInterrupted) {
+					t.Fatalf("the entry ended with %v", err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the signal did not end the entry")
+			}
+			if got := terminal.state(); got != cooked {
+				t.Errorf("the terminal is not back in its own modes:\n got %s\nwant %s", got, cooked)
+			}
+			// The write ends while the process is still on its way out.
+			release()
+			for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+				guard.mu.Lock()
+				closed := guard.closed
+				guard.mu.Unlock()
+				if closed {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("the entry never ended")
+				}
+			}
+			if written := terminal.waitWritten("the blocked write", func(w string) bool { return len(w) >= len(test.written) }); written != test.written {
+				t.Errorf("the terminal was sent %q, want %q", written, test.written)
+			}
+			if got := terminal.state(); got != cooked {
+				t.Errorf("the entry changed the restored modes:\n got %s\nwant %s", got, cooked)
+			}
+			claimTerminalNotices().Close()
+		})
+	}
+}
+
+// A hangup turns raw mode off without waiting for the entry, so it can come
+// at any point of it. Raw mode must not outlast it, or come back.
+func TestAHangupAtAnyPointOfTheEntryLeavesRawModeOff(t *testing.T) {
+	terminal := newFakeTerminal(t, 80, 24, true)
+	cooked := terminal.state()
+	for round := range 200 {
+		guard := &terminalGuard{console: uv.NewConsole(terminal.pty.Slave(), terminal.pty.Slave(), []string{"TERM=xterm-256color"})}
+		entered := make(chan error, 1)
+		go func() { entered <- guard.enter(context.Background(), askNothing) }()
+		time.Sleep(time.Duration(round%20) * 5 * time.Microsecond)
+		guard.leaveRawModeForHangup()
+		if got := terminal.state(); got != cooked {
+			t.Fatalf("round %d: the hangup left the terminal in raw mode:\n got %s\nwant %s", round, got, cooked)
+		}
+		if err := <-entered; err != nil && !errors.Is(err, errTerminalEntryInterrupted) {
+			t.Fatalf("round %d: the entry ended with %v", round, err)
+		}
+		if got := terminal.state(); got != cooked {
+			t.Fatalf("round %d: raw mode came back after the hangup:\n got %s\nwant %s", round, got, cooked)
+		}
+		guard.close()
+	}
+}
+
+// A terminal that takes no output blocks the loop inside a write. The exit
+// must not wait for that, and must still turn raw mode off.
+func TestAForcedExitDoesNotWaitForATerminalThatTakesNoOutput(t *testing.T) {
+	terminal := newFakeTerminal(t, 80, 24, false)
+	cooked := terminal.state()
+	guard := terminal.enterGuardForExit()
+	// The terminal cannot record what it reads, so it stops reading.
+	terminal.mu.Lock()
+	resume := sync.OnceFunc(terminal.mu.Unlock)
+	defer resume()
+	loop := startBusyLoop(t, guard)
+	deadline := time.Now().Add(20 * time.Second)
+	for drawn, since := int64(0), time.Now(); time.Since(since) < 300*time.Millisecond; time.Sleep(time.Millisecond) {
+		if now := loop.frames.Load(); now != drawn || now == 0 {
+			drawn, since = now, time.Now()
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the terminal never stopped taking output")
+		}
+	}
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		guard.closeForExit()
+	}()
+	select {
+	case <-returned:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the forced exit waited for the terminal")
+	}
+	if got := terminal.state(); got != cooked {
+		t.Errorf("the terminal is not back in its own modes:\n got %s\nwant %s", got, cooked)
+	}
+	// The process would end here. In the test the terminal goes on, which
+	// ends the blocked draw and lets the restore finish. The loop must not
+	// draw again, because the restore keeps the lock.
+	loop.stopping.Store(true)
+	resume()
+	loop.waitStopped(t)
+	terminal.waitWritten("the restored modes", func(w string) bool { return strings.HasSuffix(w, wantLeaveModes+"\x1b[?25h") })
 }
 
 // cellsMatch reports where the emulator's screen differs from frame: the

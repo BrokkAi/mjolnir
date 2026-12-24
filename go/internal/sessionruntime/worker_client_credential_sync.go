@@ -1307,10 +1307,9 @@ func reconcileProfileObserved(ctx context.Context, access *SessionAccess, passTa
 	for passNumber := 0; passNumber < 2; passNumber++ {
 		pulled := false
 		type finishedTarget struct {
-			target    *core.CredentialSyncTarget
-			result    targetResult
-			panicked  any
-			didPanick bool
+			target   *core.CredentialSyncTarget
+			result   targetResult
+			panicked *async.TaskPanic
 		}
 		finished := make(chan finishedTarget, len(targets))
 		for index := range targets {
@@ -1319,9 +1318,7 @@ func reconcileProfileObserved(ctx context.Context, access *SessionAccess, passTa
 			go func() {
 				done := finishedTarget{target: target}
 				defer func() {
-					if recovered := recover(); recovered != nil {
-						done.panicked, done.didPanick = recovered, true
-					}
+					done.panicked = async.CapturePanic(recover())
 					finished <- done
 				}()
 				done.result = reconcileTarget(ctx, pass, target, passNumber, reported)
@@ -1329,7 +1326,7 @@ func reconcileProfileObserved(ctx context.Context, access *SessionAccess, passTa
 		}
 		for range targets {
 			done := <-finished
-			if done.didPanick {
+			if done.panicked != nil {
 				// A panicked target ends the whole pass, as it ends Rust's
 				// task: the pass's owner reports it.
 				panic(done.panicked)
@@ -3073,7 +3070,7 @@ func observeReads(ctx context.Context, relay *RelayClient, reads []core.RelayReq
 	}
 	observed := make(map[string]*async.Result[core.RelayResponsePayload], len(reads))
 	for index, request := range reads {
-		observed[core.RelayRequestMethodName(request)] = &replies[index]
+		observed[core.RelayRequestMethodName(request)] = &replies[index].Result
 	}
 	return observed, nil
 }

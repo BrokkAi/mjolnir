@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // legacyTurns is one stored turn for every legacy outcome shape, with and
@@ -267,6 +268,46 @@ func TestProjectedTurnSummariesMatchFullResults(t *testing.T) {
 	for _, turn := range turns {
 		if got := turn.Result(); !reflect.DeepEqual(got, want[turn.CommandID]) {
 			t.Errorf("%s result = %#v, want %#v", turn.CommandID, got, want[turn.CommandID])
+		}
+	}
+}
+
+// A turn's words are kept beside raw_outcome, whose readers refuse a field
+// they do not know, and count only while they say the stored message.
+func TestAStoredTurnKeepsItsWordsOnlyWhileTheySayItsMessage(t *testing.T) {
+	stalled := l10n.Msg("prompt failed: %s", l10n.Msg("mj stopped waiting for the harness"))
+	restarted := l10n.Msg("worker restarted while the ACP command was in flight; it was not replayed")
+	diagnosed := core.MaterializedTurnOutcome{CommandID: "stalled", Outcome: core.TurnOutcomeKindCompleted{StopReason: "TurnStalled"},
+		Diagnostic: &core.TurnDiagnostic{Message: stalled.English()}, Words: &stalled}
+	interrupted := core.MaterializedTurnOutcome{CommandID: "restarted",
+		Outcome: core.TurnOutcomeKindInterrupted{Message: restarted.English()}, Words: &restarted}
+	for _, turn := range []core.MaterializedTurnOutcome{diagnosed, interrupted} {
+		body, err := serializeTurnOutcome(&turn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		read, err := deserializeTurnOutcome(body)
+		if err != nil || !reflect.DeepEqual(read, turn) {
+			t.Errorf("read back %+v (%v), want %+v", read, err, turn)
+		}
+		var stored map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(body), &stored); err != nil {
+			t.Fatal(err)
+		}
+		wordless := turn
+		wordless.Words = nil
+		if plain, err := json.Marshal(wordless); err != nil || string(plain) != string(stored["raw_outcome"]) {
+			t.Errorf("raw_outcome is %s, want %s (%v)", stored["raw_outcome"], plain, err)
+		}
+		changed, err := json.Marshal(l10n.Msg("another sentence"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, words := range map[string]string{"other words": string(changed), "unreadable words": `7`} {
+			body := strings.Replace(body, string(stored["words"]), words, 1)
+			if read, err := deserializeTurnOutcome(body); err != nil || !reflect.DeepEqual(read, wordless) {
+				t.Errorf("with %s the turn reads %+v (%v), want it without words", name, read, err)
+			}
 		}
 	}
 }

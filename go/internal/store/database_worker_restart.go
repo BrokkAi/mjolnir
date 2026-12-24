@@ -10,6 +10,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -21,6 +22,62 @@ type WorkerRestartIntent struct {
 	OperationID  string
 	Target       core.TargetLocator
 	DesiredBuild string
+	// HasParkedSource: the boot is the wake of a Move, and the intent holds the
+	// settings the session parked with. Only a loaded intent sets it.
+	HasParkedSource bool
+}
+
+// parkedSource is the settings of a session that the wake of a Move changes.
+// The wake stores the ones the session parked with in its boot intent, so
+// that any daemon can return a failed Move to its source.
+type parkedSource struct {
+	LastProfile      string               `json:"last_profile"`
+	HarnessKind      core.HarnessKind     `json:"harness_kind"`
+	TargetTemplateID string               `json:"target_template_id"`
+	NativeSessionID  *string              `json:"native_session_id"`
+	Subagents        *core.SubagentPolicy `json:"subagents"`
+	OracleChoice     *core.SubagentChoice `json:"oracle_choice"`
+}
+
+func parkedSourceOf(record *core.SessionRecord) parkedSource {
+	return parkedSource{
+		LastProfile:      record.LastProfile,
+		HarnessKind:      record.HarnessKind,
+		TargetTemplateID: record.TargetTemplateID,
+		NativeSessionID:  record.NativeSessionID,
+		Subagents:        record.Subagents,
+		OracleChoice:     record.OracleChoice,
+	}
+}
+
+// renameParkedSourceSQL renames a configured ID, ?1 to ?2, in the settings
+// that a Move in progress may still restore.
+func renameParkedSourceSQL(member string) string {
+	return fmt.Sprintf(`UPDATE worker_restart_intents
+         SET parked_source_json = json_set(parked_source_json, '$.%[1]s', ?2)
+         WHERE json_extract(parked_source_json, '$.%[1]s') = ?1`, member)
+}
+
+func migrateParkedSource(c *Connection) error {
+	tx, err := c.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	present, err := tableHasColumn(tx, "worker_restart_intents", "parked_source_json")
+	if err != nil {
+		return err
+	}
+	if !present {
+		if _, err := tx.Exec("ALTER TABLE worker_restart_intents ADD COLUMN parked_source_json TEXT"); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(fmt.Sprintf(`INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, parkedSourceRevision)); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func BeginWorkerRestart(ctx context.Context, sessionID string, intent *WorkerRestartIntent) error {
@@ -30,7 +87,8 @@ func BeginWorkerRestart(ctx context.Context, sessionID string, intent *WorkerRes
 // BeginSessionUnpark makes the wake and its boot owner visible together.
 // Recovery must never see a still-parked session whose worker has already
 // accepted launch. destination is the session as the wake moves it, when
-// the wake changes its profile or harness.
+// the wake changes its profile or harness. The settings it replaces are kept
+// in the intent until the boot settles.
 // A refresh supplies a non-nil stagedAwsProfile, including one pointing at
 // nil to clear the pin. An unchanged staged profile supplies nil.
 func BeginSessionUnpark(ctx context.Context, sessionID string, intent *WorkerRestartIntent, destination *core.SessionRecord, stagedAwsProfile **string) error {
@@ -77,9 +135,17 @@ func beginWorkerRestartFor(ctx context.Context, sessionID string, intent *Worker
 		if err != nil {
 			return struct{}{}, err
 		}
-		result, err := tx.Exec(`INSERT INTO worker_restart_intents(session_id,operation_id,target_json,desired_build,phase,staged_aws_profile)
-             VALUES (?1,?2,?3,?4,'prepared',?5) ON CONFLICT(session_id) DO NOTHING`,
-			sessionID, intent.OperationID, string(target), intent.DesiredBuild, staged)
+		var source any
+		if destination != nil {
+			encoded, err := databaseMarshalJSON(parkedSourceOf(record))
+			if err != nil {
+				return struct{}{}, err
+			}
+			source = string(encoded)
+		}
+		result, err := tx.Exec(`INSERT INTO worker_restart_intents(session_id,operation_id,target_json,desired_build,phase,staged_aws_profile,parked_source_json)
+             VALUES (?1,?2,?3,?4,'prepared',?5,?6) ON CONFLICT(session_id) DO NOTHING`,
+			sessionID, intent.OperationID, string(target), intent.DesiredBuild, staged, source)
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -110,7 +176,7 @@ func beginWorkerRestartFor(ctx context.Context, sessionID string, intent *Worker
 			}
 		}
 		if destination != nil {
-			if err := updateUnparkDestination(tx, destination); err != nil {
+			if err := updateMovedSettings(tx, sessionID, parkedSourceOf(destination)); err != nil {
 				return struct{}{}, err
 			}
 		}
@@ -119,20 +185,35 @@ func beginWorkerRestartFor(ctx context.Context, sessionID string, intent *Worker
 	return err
 }
 
-func updateUnparkDestination(tx Queryer, record *core.SessionRecord) error {
-	subagents, err := optionalJSONColumn(record.Subagents)
+func updateMovedSettings(tx Queryer, sessionID string, settings parkedSource) error {
+	subagents, err := optionalJSONColumn(settings.Subagents)
 	if err != nil {
 		return err
 	}
-	oracleChoice, err := optionalJSONColumn(record.OracleChoice)
+	oracleChoice, err := optionalJSONColumn(settings.OracleChoice)
 	if err != nil {
 		return err
 	}
 	_, err = tx.Exec(`UPDATE sessions SET last_profile=?2, harness_kind=?3, target_template_id=?4,
          native_session_id=?5, subagents=?6, oracle_choice=?7 WHERE session_id=?1`,
-		record.ID, record.LastProfile, record.HarnessKind.ID(), record.TargetTemplateID,
-		record.NativeSessionID, subagents, oracleChoice)
+		sessionID, settings.LastProfile, settings.HarnessKind.ID(), settings.TargetTemplateID,
+		settings.NativeSessionID, subagents, oracleChoice)
 	return err
+}
+
+// restoreParkedSource returns the session to the settings its boot intent
+// kept. A wake that moved nothing kept none.
+func restoreParkedSource(tx Queryer, sessionID, operationID string) error {
+	var encoded *string
+	if err := tx.QueryRow("SELECT parked_source_json FROM worker_restart_intents WHERE session_id=?1 AND operation_id=?2",
+		sessionID, operationID).Scan(&encoded); err != nil || encoded == nil {
+		return err
+	}
+	var source parkedSource
+	if err := json.Unmarshal([]byte(*encoded), &source); err != nil {
+		return fmt.Errorf("decode the settings session %s parked with: %w", sessionID, err)
+	}
+	return updateMovedSettings(tx, sessionID, source)
 }
 
 // WorkerRestartPhase is the worker replacement machine's phase: Rust
@@ -207,8 +288,8 @@ func LoadWorkerRestart(sessionID string) (*WorkerRestartIntent, error) {
 func loadWorkerRestartWith(conn Queryer, sessionID string) (*WorkerRestartIntent, error) {
 	var intent WorkerRestartIntent
 	var target string
-	found, err := valuesOptional(conn.QueryRow("SELECT operation_id,target_json,desired_build FROM worker_restart_intents WHERE session_id=?1", sessionID).
-		Scan(&intent.OperationID, &target, &intent.DesiredBuild))
+	found, err := valuesOptional(conn.QueryRow("SELECT operation_id,target_json,desired_build,parked_source_json IS NOT NULL FROM worker_restart_intents WHERE session_id=?1", sessionID).
+		Scan(&intent.OperationID, &target, &intent.DesiredBuild, &intent.HasParkedSource))
 	if err != nil || !found {
 		return nil, err
 	}
@@ -217,6 +298,39 @@ func loadWorkerRestartWith(conn Queryer, sessionID string) (*WorkerRestartIntent
 		return nil, err
 	}
 	return &intent, nil
+}
+
+// ParkedMoveOwnsBoot reports whether Move recovery owns the session's pending
+// boot: the active Move woke a parked session, and the boot intent holds the
+// settings to return to. Until Move recovery settles that boot, nothing else
+// may retire or replace the intent, start the worker or fail the session;
+// each of those would lose the settings (#2280). An intent whose Move is over
+// has no such owner. Hold the session's worker permit, or read inside the
+// transaction that acts on the answer.
+func ParkedMoveOwnsBoot(sessionID string) (bool, error) {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return false, err
+	}
+	defer connection.Close()
+	return parkedMoveOwnsBootWith(connection, sessionID)
+}
+
+func parkedMoveOwnsBootWith(conn Queryer, sessionID string) (bool, error) {
+	intent, err := loadWorkerRestartWith(conn, sessionID)
+	if err != nil || intent == nil || !intent.HasParkedSource {
+		return false, err
+	}
+	operation, err := loadMoveOperationWith(conn, sessionID)
+	if err != nil || operation == nil {
+		return false, err
+	}
+	var state string
+	found, err := valuesOptional(conn.QueryRow("SELECT state FROM sessions WHERE session_id=?1", sessionID).Scan(&state))
+	if err != nil || !found {
+		return false, err
+	}
+	return operation.StartsParkedSession(storedSessionState(state)), nil
 }
 
 // RecordWorkerRestartBuild binds the installed image to the current intent.
@@ -352,22 +466,15 @@ func (SessionUnparkFailureRetryable) isSessionUnparkFailure()                   
 func (SessionUnparkFailureWorkingDirectoryUnavailable) isSessionUnparkFailure() {}
 
 // FailSessionUnpark settles a failed wake and its boot intent in one
-// transaction.
+// transaction. operationID names the intent, which an earlier daemon may have
+// written. Only a sub-agent ends in Error, for its parent to replace, when its
+// working directory is gone. A top-level session goes back to Parked, so its
+// queued input stays. A session that goes back to Parked gets back the
+// settings that the wake of a Move replaced.
 func FailSessionUnpark(ctx context.Context, sessionID, operationID string, failure SessionUnparkFailure) error {
-	return FailSessionUnparkWithRollback(ctx, sessionID, operationID, failure, nil)
-}
-
-// FailSessionUnparkWithRollback also restores the session's settings from
-// rollback when the failed wake leaves the session parked. Only a sub-agent
-// ends in Error, for its parent to replace, when its working directory is
-// gone. A top-level session goes back to Parked, so its queued input stays.
-func FailSessionUnparkWithRollback(ctx context.Context, sessionID, operationID string, failure SessionUnparkFailure, rollback *core.SessionRecord) error {
-	owner, err := Require(ctx, sessionID)
+	_, err := Require(ctx, sessionID)
 	if err != nil {
 		return err
-	}
-	if !owner.OwnsBoot(operationID) {
-		return errors.New("unpark ownership changed")
 	}
 	failsSubagent := false
 	var detail string
@@ -424,8 +531,8 @@ func FailSessionUnparkWithRollback(ctx context.Context, sessionID, operationID s
 				return struct{}{}, err
 			}
 		}
-		if state == core.SessionStateParked && rollback != nil {
-			if err := updateUnparkDestination(tx, rollback); err != nil {
+		if state == core.SessionStateParked {
+			if err := restoreParkedSource(tx, sessionID, operationID); err != nil {
 				return struct{}{}, err
 			}
 		}

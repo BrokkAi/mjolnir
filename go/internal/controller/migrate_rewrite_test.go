@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -150,7 +151,10 @@ func TestStagedConfigRewritesProfileHomesAndEc2PathsWithNativeDaemon(t *testing.
 		WorkspacePrefix:  ".local/share/mjolnir/workspaces",
 		TargetBuildCache: nil,
 	}
+	// A migration carries over a prefix no new session can use (#2303).
+	config.Machines[machineID("old-prefix")] = core.MachineSsh{SSH: core.SshConnection{Host: "old-host"}, WorkspacePrefix: "./"}
 	personalSSH.Host = "target-host"
+	config.Targets["localhost"] = core.TargetTemplateLocalBare{WritablePaths: []string{"~/cache"}}
 	config.Targets["personal-ssh-target"] = core.TargetTemplateSshBare{
 		SSH:             ownedSSHConnection(personalSSH),
 		Permissions:     core.PermissionModeGuardian,
@@ -264,6 +268,9 @@ func TestStagedConfigRewritesProfileHomesAndEc2PathsWithNativeDaemon(t *testing.
 	if ssh.SSH.ExtraArgs[0] != wantArg {
 		t.Fatalf("personal-ssh argument = %q, want %q", ssh.SSH.ExtraArgs[0], wantArg)
 	}
+	if old, ok := reloaded.Machines["old-prefix"].(core.MachineSsh); !ok || old.WorkspacePrefix != "./" {
+		t.Fatalf("old-prefix = %+v", reloaded.Machines["old-prefix"])
+	}
 	target, ok := reloaded.Targets["personal-ssh-target"].(core.TargetTemplateSshBare)
 	if !ok {
 		t.Fatal("SSH target expected")
@@ -295,6 +302,13 @@ func TestStagedConfigRewritesProfileHomesAndEc2PathsWithNativeDaemon(t *testing.
 		if local, isLocal := local.(core.MachineLocal); !isLocal || local.TargetBuildCache != nil {
 			t.Fatalf("local machine = %+v, want no build cache", local)
 		}
+	}
+	// Paths on the source stay with the source, not with the new host.
+	if moved, ok := reloaded.Targets["source-bare"].(core.TargetTemplateSshBare); !ok || !slices.Equal(moved.WritablePaths, []string{"~/cache"}) {
+		t.Fatalf("source runtime = %+v", reloaded.Targets["source-bare"])
+	}
+	if local, ok := reloaded.Targets["localhost"].(core.TargetTemplateLocalBare); !ok || len(local.WritablePaths) != 0 {
+		t.Fatalf("local runtime = %+v", reloaded.Targets["localhost"])
 	}
 	if source.TargetBuildCache == nil || source.TargetBuildCache.Directory == nil || *source.TargetBuildCache.Directory != "/cache/source" {
 		t.Fatalf("source build cache = %+v", source.TargetBuildCache)

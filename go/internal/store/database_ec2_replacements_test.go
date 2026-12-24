@@ -61,7 +61,7 @@ func TestMigration197AddsEc2HostReplacementsCompatible(t *testing.T) {
 func TestEc2HostReplacementClaimLineageAndCAS(t *testing.T) {
 	const child = "MJ_EC2_REPLACEMENT_STORE_TEST"
 	if os.Getenv(child) == "" {
-		targets.NewIsolatedTest(targets.TestName("store", "TestEc2HostReplacementClaimLineageAndCAS")).Env(child, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("store", "TestEc2HostReplacementClaimLineageAndCAS")).Env(child, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()
@@ -166,7 +166,7 @@ func TestEc2HostReplacementClaimLineageAndCAS(t *testing.T) {
 func TestCommitEc2HostFenceGroupAtomicityReplayAndLeaseRecheck(t *testing.T) {
 	const child = "MJ_EC2_FENCE_STORE_TEST"
 	if os.Getenv(child) == "" {
-		targets.NewIsolatedTest(targets.TestName("store", "TestCommitEc2HostFenceGroupAtomicityReplayAndLeaseRecheck")).Env(child, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("store", "TestCommitEc2HostFenceGroupAtomicityReplayAndLeaseRecheck")).Env(child, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()
@@ -208,6 +208,21 @@ func TestCommitEc2HostFenceGroupAtomicityReplayAndLeaseRecheck(t *testing.T) {
 		t.Fatalf("lease mismatch: %#v %v", skipped, err)
 	}
 	input.Workers = workers
+	stale := input
+	stale.ExpectedPhase = core.Ec2ReplacementPhaseSwappingTarget
+	if result, err := CommitEc2HostFenceGroup(stale); err != nil || !result.Skipped {
+		t.Fatalf("premature swap fence: %#v %v", result, err)
+	}
+	late := r
+	late.TargetName = "resuming"
+	late.Phase = core.Ec2ReplacementPhaseResumingSessions
+	if _, ok, err := ClaimEc2HostReplacement(late); err != nil || !ok {
+		t.Fatalf("claim resuming replacement: %v %v", ok, err)
+	}
+	stale.TargetName, stale.ExpectedPhase = late.TargetName, late.Phase
+	if result, err := CommitEc2HostFenceGroup(stale); err != nil || !result.Skipped {
+		t.Fatalf("fence during resume: %#v %v", result, err)
+	}
 	result, err := CommitEc2HostFenceGroup(input)
 	if err != nil || result.Skipped || len(result.Sessions) != 1 {
 		t.Fatalf("fence: %#v %v", result, err)
@@ -234,16 +249,20 @@ func TestCommitEc2HostFenceGroupAtomicityReplayAndLeaseRecheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		id                                                    string
-		state                                                 core.SessionState
-		noCopy, parked, mount, reviewer, borrowed, autoResume bool
-		want                                                  core.SessionState
+		id                                                            string
+		state                                                         core.SessionState
+		noCopy, parked, mount, reviewer, borrowed, mirror, autoResume bool
+		want                                                          core.SessionState
 	}{
 		{id: "unmirrored", state: core.SessionStateRunning, noCopy: true, want: core.SessionStateLost},
 		{id: "manual", state: core.SessionStateError, want: core.SessionStateError},
 		{id: "mounted", state: core.SessionStateRunning, mount: true, want: core.SessionStateError},
-		{id: "parked", state: core.SessionStateParked, parked: true, want: core.SessionStateLost},
-		{id: "parked-top-level", state: core.SessionStateParked, autoResume: true, want: core.SessionStateError},
+		{id: "parked-unmirrored", state: core.SessionStateParked, parked: true, noCopy: true, want: core.SessionStateLost},
+		{id: "parked-borrowed", state: core.SessionStateParked, parked: true, borrowed: true, mirror: true, want: core.SessionStateLost},
+		{id: "parked-subagent-mirrored", state: core.SessionStateParked, parked: true, mirror: true, autoResume: true, want: core.SessionStateError},
+		{id: "parked-subagent-manual", state: core.SessionStateParked, parked: true, want: core.SessionStateError},
+		{id: "parked-subagent-mounted", state: core.SessionStateParked, parked: true, mount: true, mirror: true, want: core.SessionStateError},
+		{id: "parked-top-level", state: core.SessionStateParked, mirror: true, autoResume: true, want: core.SessionStateError},
 		{id: "reviewer", state: core.SessionStateRunning, reviewer: true, want: core.SessionStateLost},
 		{id: "borrowed", state: core.SessionStateRunning, borrowed: true, want: core.SessionStateLost},
 	} {
@@ -260,20 +279,14 @@ func TestCommitEc2HostFenceGroupAtomicityReplayAndLeaseRecheck(t *testing.T) {
 		if !tc.mount {
 			member.AdditionalMounts = nil
 		}
-		if tc.noCopy {
+		if tc.noCopy || tc.mirror {
 			member.Checkpoint = nil
 		}
 		if err := SaveSession(&member); err != nil {
 			t.Fatal(err)
 		}
-		if tc.autoResume {
-			_, err := submitDatabaseWrite("test publish parked top-level mirror", func(c *Connection) (struct{}, error) {
-				_, err := c.Exec(`INSERT INTO session_mirrors(session_id,generation,capture_ordinal,published_at,build_dir,manifest_json) VALUES (?,1,1,'2026-08-12T01:00:00Z','build','{}')`, member.ID)
-				return struct{}{}, err
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
+		if tc.mirror {
+			dtMust(PublishGeneration(member.ID, 1, 1, "build", MirrorManifestSHA256([]byte("{}")), false))
 		}
 		if tc.parked || tc.reviewer {
 			relation := testSubagent(parent.ID, member.ID)
@@ -332,17 +345,14 @@ func TestCommitEc2HostFenceGroupAtomicityReplayAndLeaseRecheck(t *testing.T) {
 		if err != nil || out.Skipped || len(out.Sessions) != 1 || out.Sessions[0].State != tc.want {
 			t.Fatalf("%s fence: %#v %v", tc.id, out, err)
 		}
-		if tc.autoResume {
-			replacement, err := LoadEc2HostReplacement("host")
-			if err != nil || replacement == nil {
-				t.Fatalf("load replacement: %#v, %v", replacement, err)
-			}
-			found := slices.ContainsFunc(replacement.SessionsToResume, func(candidate core.Ec2ResumeCandidate) bool {
-				return candidate.SessionID == member.ID && candidate.ExpectedUpdatedAt == out.Sessions[0].UpdatedAt
-			})
-			if !found {
-				t.Fatalf("parked top-level session is not an auto-resume candidate: %#v", replacement.SessionsToResume)
-			}
+		replacement := dtMust(LoadEc2HostReplacement("host"))
+		found := slices.ContainsFunc(replacement.SessionsToResume, func(candidate core.Ec2ResumeCandidate) bool {
+			return candidate.SessionID == member.ID && candidate.ExpectedUpdatedAt == out.Sessions[0].UpdatedAt
+		})
+		if found != tc.autoResume {
+			t.Fatalf("%s auto-resume = %t, candidates: %#v", tc.id, found, replacement.SessionsToResume)
+		}
+		if tc.autoResume && !tc.parked {
 			c, err := openReader(DatabasePath())
 			if err != nil {
 				t.Fatal(err)
@@ -376,8 +386,8 @@ func TestCommitEc2HostFenceGroupAtomicityReplayAndLeaseRecheck(t *testing.T) {
 			var suppressed bool
 			err = c.QueryRow("SELECT parked_host_loss_suppressed FROM subagent_sessions WHERE child_session_id=?", member.ID).Scan(&suppressed)
 			c.Close()
-			if err != nil || !suppressed {
-				t.Fatalf("parked marker: %v %v", suppressed, err)
+			if err != nil || suppressed != (tc.want == core.SessionStateLost) {
+				t.Fatalf("%s parked marker: %v %v", tc.id, suppressed, err)
 			}
 		}
 	}
@@ -430,7 +440,7 @@ func TestCommitEc2HostFenceGroupAtomicityReplayAndLeaseRecheck(t *testing.T) {
 func TestHasActionableReferencesToEc2Identity(t *testing.T) {
 	const child = "MJ_EC2_REFERENCES_STORE_TEST"
 	if os.Getenv(child) == "" {
-		targets.NewIsolatedTest(targets.TestName("store", "TestHasActionableReferencesToEc2Identity")).Env(child, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("store", "TestHasActionableReferencesToEc2Identity")).Env(child, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()
@@ -495,7 +505,7 @@ func TestHasActionableReferencesToEc2Identity(t *testing.T) {
 func TestEc2DelegationFinishSuppressionAndStaleVersionRejection(t *testing.T) {
 	const childEnv = "MJ_EC2_FINISH_STORE_TEST"
 	if os.Getenv(childEnv) == "" {
-		targets.NewIsolatedTest(targets.TestName("store", "TestEc2DelegationFinishSuppressionAndStaleVersionRejection")).Env(childEnv, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("store", "TestEc2DelegationFinishSuppressionAndStaleVersionRejection")).Env(childEnv, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()
@@ -666,4 +676,145 @@ func TestEc2DelegationFinishSuppressionAndStaleVersionRejection(t *testing.T) {
 		}
 	}
 
+}
+
+func TestCommitEc2HostFenceGroupBorrowedStartupAndDetachedBindings(t *testing.T) {
+	const isolated = "MJ_EC2_BORROWER_STORE_TEST"
+	if os.Getenv(isolated) == "" {
+		targets.NewIsolatedTest(targets.TestName("store", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run(t)
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	identity := "/ec2/old/id_ed25519"
+	for _, tc := range []struct {
+		name         string
+		child, owner core.SessionState
+	}{
+		{"closed", core.SessionStateStopped, core.SessionStateRunning},
+		{"cleanup", core.SessionStateStartupCleanup, core.SessionStateRunning},
+		{"creating", core.SessionStateProvisioning, core.SessionStateRunning},
+		{"owner-cleanup", core.SessionStateProvisioning, core.SessionStateStartupCleanup},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := core.Ec2HostReplacementRecord{TargetName: tc.name, ReplacementID: tc.name, OldOperation: "old", Phase: core.Ec2ReplacementPhaseFencing, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+			_, _, err := ClaimEc2HostReplacement(row)
+			dtOK(t, err)
+			owner := session(tc.name, "project")
+			owner.State = core.SessionStateRunning
+			owner.AdditionalMounts = nil
+			target := core.TargetLocatorSshPodman{Host: "host", ContainerID: tc.name, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+			runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+			runtime.Kind = core.LocatorKindName(target)
+			runtime.Connection = core.TargetConnectionSsh{SSH: core.SshConnection{Host: "host", IdentityFile: &identity}}
+			owner.Target, owner.TargetRuntime = target, &runtime
+			dtOK(t, SaveSession(&owner))
+			_, err = PublishGeneration(owner.ID, 1, 1, "build", MirrorManifestSHA256([]byte("{}")), false)
+			dtOK(t, err)
+			child := session(tc.name+"-child", "project")
+			child.State = core.SessionStateProvisioning
+			target.BorrowedFrom = &owner.ID
+			child.Target, child.TargetRuntime = target, &runtime
+			relation := testSubagent(owner.ID, child.ID)
+			dtOK(t, SaveSubagentSession(&child, &relation))
+			if tc.child != child.State {
+				child.State = tc.child
+				if tc.child == core.SessionStateStopped {
+					child.Target = nil
+				}
+				dtOK(t, SaveLifecycleSession(&child))
+			}
+			if tc.owner != owner.State {
+				owner.State = tc.owner
+				dtOK(t, SaveLifecycleSession(&owner))
+			}
+			env, err := SessionEnvironment(owner.ID)
+			dtOK(t, err)
+			bound, err := SessionEnvironment(child.ID)
+			dtOK(t, err)
+			if bound == nil || bound.ID != env.ID {
+				t.Fatal("child not bound to owner")
+			}
+			workers, err := EnvironmentWorkers(env.ID)
+			dtOK(t, err)
+			members := []core.SessionRecord{owner}
+			if child.Target != nil {
+				members = append(members, child)
+			}
+			if exists, err := HasSessionCreateIntent(child.ID); err != nil || (tc.child == core.SessionStateProvisioning && !exists) {
+				t.Fatalf("initial create intent %v: %v", exists, err)
+			}
+			result, err := CommitEc2HostFenceGroup(Ec2HostFenceGroupCommit{TargetName: tc.name, ReplacementID: tc.name, IdentityPath: identity, EnvironmentID: env.ID, Members: members, Workers: workers, FailureWords: l10n.Msg("Host terminated")})
+			dtOK(t, err)
+			if result.Skipped != (tc.owner == core.SessionStateStartupCleanup) {
+				t.Fatalf("fence: %#v", result)
+			}
+			if result.Skipped {
+				return
+			}
+			replacement, err := LoadEc2HostReplacement(tc.name)
+			dtOK(t, err)
+			if len(replacement.SessionsToResume) != 1 || replacement.SessionsToResume[0].SessionID != owner.ID {
+				t.Fatalf("resume: %#v", replacement)
+			}
+			want := core.SessionStateLost
+			if child.Target == nil {
+				want = core.SessionStateStopped
+			}
+			for id, state := range map[string]core.SessionState{owner.ID: core.SessionStateError, child.ID: want} {
+				current, err := ReadDurableSessionRecord(id)
+				dtOK(t, err)
+				if current.State != state || current.Target != nil {
+					t.Fatalf("%s: %#v", id, current)
+				}
+			}
+			if exists, err := HasSessionCreateIntent(child.ID); err != nil || exists {
+				t.Fatalf("remaining intent %v: %v", exists, err)
+			}
+		})
+	}
+}
+
+func TestPendingEc2AutoResume(t *testing.T) {
+	const childEnv = "MJ_EC2_PENDING_RESUME_STORE_TEST"
+	if os.Getenv(childEnv) == "" {
+		targets.NewIsolatedTest(targets.TestName("store", t.Name())).Env(childEnv, "1").IsolatedStore(t.TempDir()).Run(t)
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	const version = "2026-01-01T00:00:00Z"
+	versions := map[string]string{}
+	for _, phase := range []core.Ec2HostReplacementPhase{core.Ec2ReplacementPhaseResumingSessions, core.Ec2ReplacementPhasePaused, core.Ec2ReplacementPhaseCompleted} {
+		id := string(phase)
+		versions[id] = version
+		r := core.Ec2HostReplacementRecord{
+			TargetName: id, ReplacementID: id, OldOperation: "old", Phase: phase,
+			StartedAt: version, UpdatedAt: version,
+			SessionsToResume: []core.Ec2ResumeCandidate{{SessionID: id, ExpectedUpdatedAt: version}},
+		}
+		if phase == core.Ec2ReplacementPhaseResumingSessions {
+			for _, child := range []string{"failed", "skipped", "stale"} {
+				r.SessionsToResume = append(r.SessionsToResume, core.Ec2ResumeCandidate{SessionID: child, ExpectedUpdatedAt: version})
+				versions[child] = version
+			}
+			versions["stale"] = "2026-01-01T00:00:01Z"
+			r.ResumedSessions = map[string]string{"failed": "failed", "skipped": "skipped"}
+		}
+		if _, ok, err := ClaimEc2HostReplacement(r); err != nil || !ok {
+			t.Fatalf("claim %s: %v %v", phase, ok, err)
+		}
+	}
+	want := map[string]bool{string(core.Ec2ReplacementPhaseResumingSessions): true}
+	for id, v := range versions {
+		if got, err := PendingEc2AutoResume(id, v); err != nil || got != want[id] {
+			t.Errorf("pending %s = %t, %v, want %t", id, got, err, want[id])
+		}
+	}
+	if got, err := PendingEc2AutoResumeSessions(versions); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("pending sessions = %v, %v, want %v", got, err, want)
+	}
+	if got, err := PendingEc2AutoResumeSessions(nil); err != nil || got == nil || len(got) != 0 {
+		t.Errorf("empty lookup = %#v, %v", got, err)
+	}
 }

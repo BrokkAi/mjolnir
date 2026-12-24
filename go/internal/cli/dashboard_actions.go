@@ -649,16 +649,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 	case tui.DashboardActionLoadArchivedHits:
 		spawnWikiHits(action.WikiID, action.Query, action.UserOnly, c.dashboardIoTx)
 	case tui.DashboardActionRestoreArchivedSession:
-		c.dashboard.SetNotice(l10n.T("Restoring the archived session…"))
-		spawnDashboardRestoreSession(client.WikiRestoreRequest{
-			WikiID:             action.WikiID,
-			WorkspaceID:        action.WorkspaceID,
-			ProfileID:          action.ProfileID,
-			TargetTemplateID:   action.TargetTemplateID,
-			ProjectDirectory:   nil,
-			AdditionalMounts:   []core.AdditionalMount{},
-			ResourceAllocation: nil,
-		}, action, c.dashboardIoTx, c.lifecycleUpdatesTx, c.criticalOperations)
+		startArchiveRestore(c, action)
 	case tui.DashboardActionImportSession:
 		if _, ok := c.dashboard.ActiveWorkspaceID(); !ok {
 			c.dashboard.SetNotice(l10n.T("Select a workspace before importing a session."))
@@ -725,6 +716,8 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		c.startupPrompts.withdraw(
 			namedSession{name: sessionNoticeName(&c.controller.State, action.SessionID), id: action.SessionID},
 			action.Prompt,
+			c.dashboard,
+			c.chats,
 			c.dashboardIoTx,
 			c.criticalOperations,
 		)
@@ -983,13 +976,14 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		if operation.RecoverySession != nil {
 			workspaceID = operation.RecoverySession.WorkspaceID
 		}
+		size, mounts := core.RequestedContainerSettings(c.controller.Config.Targets[operation.SourceTargetTemplateID], operation.SourceResourceAllocation, operation.SourceAdditionalMounts)
 		startSessionLaunch(c, tui.DashboardActionResumeSession{
 			WorkspaceID:        workspaceID,
 			SessionID:          operation.Selection.SessionID,
 			ProfileID:          operation.SourceProfileID,
 			TargetTemplateID:   operation.SourceTargetTemplateID,
-			AdditionalMounts:   operation.SourceAdditionalMounts,
-			ResourceAllocation: operation.SourceResourceAllocation,
+			AdditionalMounts:   mounts,
+			ResourceAllocation: size,
 			DiscardQueue:       true,
 		})
 	case tui.DashboardActionPromptSession:
@@ -1412,6 +1406,23 @@ func failCreateSessionPreflight(c *dashboardContext, failure string) {
 	c.dashboard.SetFailureNotice(failure)
 }
 
+func startArchiveRestore(c *dashboardContext, action tui.DashboardActionRestoreArchivedSession) {
+	c.dashboard.SetNotice(l10n.T("Restoring the archived session…"))
+	spawnDashboardRestoreSession(archiveRestoreRequest(action), action, c.dashboardIoTx, c.lifecycleUpdatesTx, c.criticalOperations)
+}
+
+func archiveRestoreRequest(action tui.DashboardActionRestoreArchivedSession) client.WikiRestoreRequest {
+	return client.WikiRestoreRequest{
+		WikiID:             action.WikiID,
+		WorkspaceID:        action.WorkspaceID,
+		ProfileID:          action.ProfileID,
+		TargetTemplateID:   action.TargetTemplateID,
+		ProjectDirectory:   nil,
+		AdditionalMounts:   action.AdditionalMounts,
+		ResourceAllocation: action.ResourceAllocation,
+	}
+}
+
 func startSessionLaunch(c *dashboardContext, action tui.DashboardAction) {
 	startSessionLaunchWithRepositoryPreflight(c, action, nil)
 }
@@ -1450,13 +1461,12 @@ func startSessionLaunchWithRepositoryPreflight(c *dashboardContext, action tui.D
 		// request began, even if another tab is selected later.
 		request := c.beginLifecycleOperation(launch.SessionID, tui.SessionOperationKindResuming)
 		c.dashboard.SetResumeDestination(launch.SessionID, launch.ProfileID, launch.TargetTemplateID)
-		additionalMounts := launch.AdditionalMounts
 		resume := client.ResumeSessionRequest{
 			SessionID:           launch.SessionID,
 			WorkspaceID:         launch.WorkspaceID,
 			ProfileID:           launch.ProfileID,
 			TargetTemplateID:    launch.TargetTemplateID,
-			AdditionalMounts:    &additionalMounts,
+			AdditionalMounts:    launch.AdditionalMounts,
 			ResourceAllocation:  launch.ResourceAllocation,
 			DiscardQueue:        launch.DiscardQueue,
 			RepositoryPreflight: repositoryPreflight,
@@ -1568,14 +1578,15 @@ func spawnDaemonRestart(c *dashboardContext) {
 // Startup owns that decision: it compares where the daemon runs with the
 // configuration and hands off to a daemon launched in the right place, so
 // workers keep running. This only asks it now rather than at the next
-// start.
+// start, so quitting cancels it: the next start finishes the move.
 func spawnDaemonPlacement(c *dashboardContext) {
 	updates := c.dashboardIoTx
-	guard := c.criticalOperations.Begin(l10n.T("moving the Mjolnir daemon"))
+	cancelled := new(atomic.Bool)
+	guard := c.criticalOperations.BeginCancellable(l10n.T("moving the Mjolnir daemon"), cancelled)
 	c.dashboard.SetNotice(l10n.T("Moving the Mjolnir daemon where Settings say..."))
 	core.Spawn(func() struct{} {
 		update := dashboardIoUpdateDaemonRestarted{sentence: l10n.T("The Mjolnir daemon runs where Settings say.")}
-		daemonClient, err := ConnectOrStart(context.Background())
+		daemonClient, err := runCancellable(context.Background(), cancelled, ConnectOrStart)
 		if err != nil {
 			update = dashboardIoUpdateDaemonRestarted{err: l10n.Errorf("Could not move the Mjolnir daemon: %w", err)}
 		} else {

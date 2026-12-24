@@ -409,7 +409,7 @@ func TestCriticalOperationsHoldShutdownUntilTheirGuardsDrop(t *testing.T) {
 		t.Fatalf("blockers = %d, want 2", got)
 	}
 	notice := shutdownWaitNotice(tracker.Blockers())
-	if notice == nil || *notice != "Waiting for 2 operations to complete before exiting" {
+	if notice == nil || *notice != "Ctrl-C exits now; these may not be saved. Waiting for 2 operations" {
 		t.Fatalf("notice = %v", notice)
 	}
 	if _, ok := changed.PollNow(); !ok {
@@ -418,7 +418,7 @@ func TestCriticalOperationsHoldShutdownUntilTheirGuardsDrop(t *testing.T) {
 
 	first.Release()
 	notice = shutdownWaitNotice(tracker.Blockers())
-	if notice == nil || *notice != "Waiting for stopping session 89abcdef to complete before exiting" {
+	if notice == nil || *notice != "Ctrl-C exits now; this may not be saved. Waiting for stopping session 89abcdef" {
 		t.Fatalf("notice = %v", notice)
 	}
 	second.Release()

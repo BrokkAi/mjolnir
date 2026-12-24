@@ -1527,7 +1527,7 @@ func awaitSessionRecord(ctx context.Context, state *serverState, sessionID strin
 		// across it would block every other reader.
 		snapshot := snapshotRx.Borrow()
 		if session, found := snapshot.Sessions.Get(sessionID); found {
-			return ApiSessionFromViewer(session), nil
+			return ApiSessionFromViewer(session, requestLocalizer(ctx)), nil
 		}
 		select {
 		case <-snapshotRx.ChangedReady():
@@ -1544,7 +1544,7 @@ func awaitSessionRecord(ctx context.Context, state *serverState, sessionID strin
 			if err != nil {
 				return ApiSession{}, ApiFailureFromError(ctx, err)
 			}
-			return ApiSessionFromViewer(record), nil
+			return ApiSessionFromViewer(record, requestLocalizer(ctx)), nil
 		case <-state.shutdown.Done():
 			return ApiSession{}, apiFailureShutdown(state)
 		case <-ctx.Done():
@@ -1585,7 +1585,7 @@ func listSubagents(ctx context.Context, state *serverState, r *http.Request) (*R
 		subagents = append(subagents, SubagentView{
 			ParentSessionID: parentSessionID,
 			TaskName:        record.TaskName,
-			Session:         ApiSessionFromViewer(session),
+			Session:         ApiSessionFromViewer(session, requestLocalizer(ctx)),
 		})
 	}
 	return JSONResponse(http.StatusOK, SubagentListResponse{Subagents: subagents}), nil

@@ -3131,6 +3131,7 @@ func TestEnterOnACpuReportSubagentOpensItsParentViewAndConversation(t *testing.T
 
 func TestDoubleClickOnACpuReportSubagentOpensItsParentView(t *testing.T) {
 	dashboard, parent := dashboardWithSubagents([]string{"kid-a"})
+	advance := stopClickClock(dashboard)
 	dashboard.DispatchCommand(CommandIdSessionCpuReport)
 	first := drawn(dashboard, 120, 35)
 	childRow := point(first, "kid-a")
@@ -3140,6 +3141,7 @@ func TestDoubleClickOnACpuReportSubagentOpensItsParentView(t *testing.T) {
 		t.Fatalf("selected %v", dialog.selectedSessionID)
 	}
 	drawn(dashboard, 120, 35)
+	advance(chat.DoubleClickInterval)
 
 	renderRequireAction(t, clickCPUReport(dashboard, childRow), DashboardActionOpen{SessionID: "kid-a"})
 	renderRequireSubagentParent(t, dashboard, parent)
@@ -4542,6 +4544,37 @@ func TestSessionClockAndBandUseDaemonIdleVerdict(t *testing.T) {
 	}
 	if got := sessionBandColor(AttentionLevelIdle, session.State, v.SubtreeIdle); got != chat.ThemePalette().SessionActivity {
 		t.Fatalf("busy band = %v", got)
+	}
+}
+
+// A stored turn keeps the worker's clock. The row counts from the live report
+// beside it, which is on this host's.
+func TestRowClocksAgreeWhateverTheWorkersClock(t *testing.T) {
+	const now = 1_700_000_000
+	for _, skew := range []uint64{0, 3_600, ^uint64(3_600) + 1} {
+		session := runningSession()
+		d := dashboardWithSession(session)
+		started, step, last := int64(now-600)*1_000, int64(now-300)*1_000, int64(now-120)*1_000
+		stored, stepStarted := uint64(now-600)+skew, uint64(step)
+		live := core.RelayOperationalState{
+			Execution:              core.RelayExecutionStateRunning,
+			ActivePrompt:           &core.ActiveRelayPrompt{CommandID: "prompt", StartedAtMs: started},
+			CurrentStepStartedAtMs: &step,
+			LastACPActivityAtMs:    &last,
+		}
+		detail := &SessionDetail{currentTurnStartedAt: &stored, currentStepStartedAtMs: &stepStarted, activity: client.SessionActivityOf(&live)}
+		(*d.sessionDetails.Mut())[session.ID] = detail
+		v := d.verdict(session.ID)
+		v.Working = true
+		row := func(detailed bool) string {
+			return sessionActivityLine("  ", &session, detail, nil, false, AttentionLevelWorking, nil, 0, nil, now, "", nil, nil, 80, detailed, v, true, false).String()
+		}
+		if line := row(true); !strings.Contains(line, "T 10m00s S 5m00s Q 2m00s") {
+			t.Errorf("skew %d: detailed row = %q", int64(skew), line)
+		}
+		if line := row(false); !strings.Contains(line, "Working 10m00s") {
+			t.Errorf("skew %d: compact row = %q", int64(skew), line)
+		}
 	}
 }
 

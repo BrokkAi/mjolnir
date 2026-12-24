@@ -156,14 +156,20 @@ func (o *collectedOperation[B]) carryObjects(runner GitCommandRunner, repository
 	if err != nil {
 		return err
 	}
-	arguments := []string{"commit-tree", tree, "-m", "Mjolnir checkpoint: objects of an unfinished Git operation"}
-	for _, commit := range o.commits {
-		arguments = append(arguments, "-p", commit)
+	// The commit goes through standard input: a long rebase names more
+	// commits than fit as `git commit-tree` arguments on Windows (#2296).
+	// The fixed identity needs none configured in the clone, and keeps the
+	// wrapper the same for the same operation.
+	var commit strings.Builder
+	fmt.Fprintf(&commit, "tree %s\n", tree)
+	for _, parent := range o.commits {
+		fmt.Fprintf(&commit, "parent %s\n", parent)
 	}
-	// A clone need not have an identity configured, and a fixed one keeps
-	// the wrapper the same for the same operation.
-	wrapperOutput, err := gitSuccess(runner, repository, &GitCommand{Arguments: arguments, Env: syntheticGitCommitIdentity()},
-		"record the Git operation's commits")
+	const identity = "Mjolnir <mjolnir@localhost> 0 +0000"
+	fmt.Fprintf(&commit, "author %s\ncommitter %s\n\n", identity, identity)
+	commit.WriteString("Mjolnir checkpoint: objects of an unfinished Git operation\n")
+	wrapperOutput, err := gitBytes(runner, repository, []string{"hash-object", "-t", "commit", "-w", "--stdin"},
+		[]byte(commit.String()), "record the Git operation's commits")
 	if err != nil {
 		return err
 	}
@@ -190,13 +196,12 @@ func uniquePaths(entries []core.SavedUnmergedEntry) []string {
 	return paths
 }
 
-// operationCollect reads the operation `repository` is in the middle of, or
-// nil when it has no unmerged entries and no operation in progress. nil
-// leaves the snapshot exactly as it was before operations were captured.
-// (Rust: operation::collect.)
-func operationCollect[B repositoryPayloadBody](runner GitCommandRunner, repository string, payloads capturePayloads[B]) (*collectedOperation[B], error) {
-	listed, err := gitBytes(runner, repository, []string{"ls-files", "--unmerged", "-z"}, nil,
-		"inspect clone merge conflicts")
+// unmergedEntries lists the unmerged entries of repository's index, or of the
+// index env names, by path and then stage.
+func unmergedEntries(runner GitCommandRunner, repository string, env [][2]string) ([]core.SavedUnmergedEntry, error) {
+	listed, err := gitSuccess(runner, repository, &GitCommand{
+		Arguments: []string{"ls-files", "--unmerged", "-z"}, Env: env,
+	}, "inspect merge conflicts")
 	if err != nil {
 		return nil, err
 	}
@@ -240,6 +245,18 @@ func operationCollect[B repositoryPayloadBody](runner GitCommandRunner, reposito
 			Object: parts[1],
 		})
 	}
+	return unmerged, nil
+}
+
+// operationCollect reads the operation `repository` is in the middle of, or
+// nil when it has no unmerged entries and no operation in progress. nil
+// leaves the snapshot exactly as it was before operations were captured.
+// (Rust: operation::collect.)
+func operationCollect[B repositoryPayloadBody](runner GitCommandRunner, repository string, payloads capturePayloads[B]) (*collectedOperation[B], error) {
+	unmerged, err := unmergedEntries(runner, repository, nil)
+	if err != nil {
+		return nil, err
+	}
 	names := slices.Concat(stateFiles[:], stateDirectories[:])
 	locations, err := gitPaths(runner, repository, names)
 	if err != nil {
@@ -261,8 +278,17 @@ func operationCollect[B repositoryPayloadBody](runner GitCommandRunner, reposito
 	}
 
 	paths := uniquePaths(unmerged)
-	if err := refuseIndexEntriesBelow(runner, repository, paths); err != nil {
+	// A patch leaves out an excluded path together with everything below it, so
+	// an entry there would silently fall out of the staged patch, and a restore
+	// removes what HEAD holds there. Git's merge backend never leaves one: it
+	// moves the file aside instead, as `path~HEAD`.
+	below, err := indexEntriesBelow(runner, repository, paths)
+	if err != nil {
 		return nil, err
+	}
+	if len(below) > 0 {
+		return nil, fmt.Errorf("cannot checkpoint unmerged path '%s': the index also holds '%s' below it",
+			below[0].ancestor, below[0].path)
 	}
 	var missingWorktreePaths []string
 	conflictedWorktreeTar, err := payloads.write(func(output io.Writer) error {
@@ -360,27 +386,31 @@ func gitPaths(runner GitCommandRunner, repository string, names []string) ([][2]
 	return located, nil
 }
 
-// refuseIndexEntriesBelow fails when the index holds an entry below an
-// unmerged path. A patch leaves out an excluded path together with
-// everything below it, so such an entry would silently fall out of the
-// staged patch. Git's merge backend never leaves one: it moves the file
-// aside instead, as `path~HEAD`.
-func refuseIndexEntriesBelow(runner GitCommandRunner, repository string, unmerged []string) error {
+// indexEntryBelow is an index entry at path, below the unmerged path ancestor.
+type indexEntryBelow struct {
+	ancestor string
+	path     string
+}
+
+// indexEntriesBelow lists the index entries below an unmerged path, in index
+// order.
+func indexEntriesBelow(runner GitCommandRunner, repository string, unmerged []string) ([]indexEntryBelow, error) {
 	unmergedPaths := make(map[string]struct{}, len(unmerged))
 	for _, path := range unmerged {
 		unmergedPaths[gitComponentKey(path)] = struct{}{}
 	}
 	listed, err := gitBytes(runner, repository, []string{"ls-files", "-z"}, nil, "list the clone's index")
 	if err != nil {
-		return err
+		return nil, err
 	}
+	var below []indexEntryBelow
 	for _, raw := range bytes.Split(listed, []byte{0}) {
 		if len(raw) == 0 {
 			continue
 		}
 		path, err := core.FromGitBytes(raw)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		// Path::ancestors after the path itself, nearest first. Git names
 		// index paths with `/`, so an ancestor is a `/`-joined prefix.
@@ -392,12 +422,40 @@ func refuseIndexEntriesBelow(runner GitCommandRunner, repository string, unmerge
 		for length := len(texts) - 1; length >= 1; length-- {
 			ancestor := strings.Join(texts[:length], "/")
 			if _, found := unmergedPaths[ancestor]; found {
-				return fmt.Errorf("cannot checkpoint unmerged path '%s': the index also holds '%s' below it",
-					ancestor, path)
+				below = append(below, indexEntryBelow{ancestor: ancestor, path: path})
+				break
 			}
 		}
 	}
-	return nil
+	return below, nil
+}
+
+// removeEntriesBelow removes the restored files and index entries below an
+// unmerged path. A capture refuses a checkout whose index holds one, so HEAD
+// holds these and the index did not. The staged patch says nothing about them,
+// because its exclusion of the unmerged path covers them too (#2327).
+func removeEntriesBelow(runner GitCommandRunner, repository string, unmerged []string) error {
+	below, err := indexEntriesBelow(runner, repository, unmerged)
+	if err != nil || len(below) == 0 {
+		return err
+	}
+	paths := make([]string, len(below))
+	for index, entry := range below {
+		paths[index] = entry.path
+	}
+	current, err := gitText(runner, repository, []string{"write-tree"})
+	if err != nil {
+		return err
+	}
+	without, err := TreeWithoutPaths(runner, repository, current, paths)
+	if err != nil {
+		return err
+	}
+	// Every other path is the same in both trees, so its staged and unstaged
+	// edits stay. Git refuses to remove a file that is not as it checked it out.
+	_, err = gitBytes(runner, repository, []string{"read-tree", "-m", "-u", "--no-recurse-submodules", current, without}, nil,
+		"remove what HEAD holds below the conflicted paths")
+	return err
 }
 
 // stateEntry is one Git-directory entry of an operation's state.
@@ -733,6 +791,7 @@ func todoCommit(line []byte) (string, bool) {
 // describing what was dropped and which conflicted working files were
 // preserved. (Rust: operation::restore.)
 func operationRestore(
+	runner GitCommandRunner,
 	repository string,
 	operation *core.SavedGitOperation,
 	payloads *GitOperationPayloads,
@@ -756,6 +815,9 @@ func operationRestore(
 			return "", fmt.Errorf("conflicted-file tar holds '%s', which is not unmerged", header.Name)
 		}
 		preserved[header.Name] = struct{}{}
+	}
+	if err := removeEntriesBelow(runner, repository, paths); err != nil {
+		return "", err
 	}
 	if err := restoreWorktreeTar(repository, payloads.ConflictedWorktreeTar, worktreeTarConflicted); err != nil {
 		return "", err

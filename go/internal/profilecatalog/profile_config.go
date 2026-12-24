@@ -24,7 +24,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -703,7 +702,7 @@ func probeProfile(profileID string, profile *core.HarnessProfile, environment ma
 	if err := profile.EnsureReady(profileID); err != nil {
 		return core.ProfileConfig{}, err
 	}
-	root, err := os.MkdirTemp("", ".tmp")
+	root, err := core.CreateSecretStaging()
 	if err != nil {
 		return core.ProfileConfig{}, fmt.Errorf("create private profile discovery directory: %w", err)
 	}
@@ -712,11 +711,6 @@ func probeProfile(profileID string, profile *core.HarnessProfile, environment ma
 	defer core.RemoveAllLeftover(root, core.LeftoverSecret)
 	// The staged home and the probe spec carry the profile's logins and
 	// environment.
-	if runtime.GOOS != "windows" {
-		if err := os.Chmod(root, 0o700); err != nil {
-			return core.ProfileConfig{}, err
-		}
-	}
 	// Muse and OpenCode read `$XDG_CONFIG_HOME/<id>`, so their staged home
 	// must carry that leaf name or the harness never sees the staged login.
 	home := profile.Kind.HomeFromEnvironment(filepath.Join(root, "profile"))
@@ -743,7 +737,7 @@ func probeProfile(profileID string, profile *core.HarnessProfile, environment ma
 		environment = map[string]string{}
 	}
 	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
-		environment[name] = temporary
+		core.SetEnvironmentForTarget(environment, name, temporary, core.ThisMachineOS())
 	}
 	excludedEnvironment := profile.ExcludeHarnessEnvironment(environment)
 	spec := core.ProfileProbeSpec{

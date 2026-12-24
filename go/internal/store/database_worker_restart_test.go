@@ -4,7 +4,9 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -17,7 +19,7 @@ func TestWorkerRestartBuildRequiresCurrentIntent(t *testing.T) {
 	const child = "MJ_TEST_RESTART_BUILD"
 	if _, ok := os.LookupEnv(child); !ok {
 		targets.NewIsolatedTest(targets.TestName("mj_store::database::worker_restart::tests", "TestWorkerRestartBuildRequiresCurrentIntent")).
-			Env(child, "1").IsolatedStore(t.TempDir()).Run()
+			Env(child, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()
@@ -79,7 +81,7 @@ func TestWorkerRestartAndSessionRestartGateOnlySameEnvironmentPeers(t *testing.T
 		)).
 			Env(child, "1").
 			IsolatedStore(root).
-			Run()
+			Run(t)
 		return
 	}
 
@@ -245,7 +247,7 @@ func TestWorkerRestartUnavailableDirectorySettlesOnlyUnrecoverableMail(t *testin
 		)).
 			Env(child, "1").
 			IsolatedStore(t.TempDir()).
-			Run()
+			Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()
@@ -338,7 +340,7 @@ func TestSessionUnparkAndItsRollbackAreAtomicForEitherRole(t *testing.T) {
 		)).
 			Env(childEnv, "1").
 			IsolatedStore(t.TempDir()).
-			Run()
+			Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()
@@ -358,6 +360,17 @@ func TestSessionUnparkAndItsRollbackAreAtomicForEitherRole(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			record := session(name, "project")
 			record.State = core.SessionStateParked
+			thread, effort := "source-thread", "high"
+			record.LastProfile, record.TargetTemplateID = "source-"+name, "source-target-"+name
+			record.NativeSessionID = &thread
+			record.OracleChoice = &core.SubagentChoice{Model: "source-oracle", Effort: &effort}
+			moved := record
+			moved.LastProfile, moved.HarnessKind, moved.TargetTemplateID = "destination", core.HarnessKindClaude, "destination-target"
+			moved.NativeSessionID, moved.OracleChoice = nil, nil
+			moved.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyNone}
+			if record.HarnessKind == moved.HarnessKind || reflect.DeepEqual(record.Subagents, moved.Subagents) {
+				t.Fatal("the fixture must change every setting a Move changes")
+			}
 			if subagent {
 				relation := testSubagent(parent.ID, record.ID)
 				relation.AutoSuspended = true
@@ -379,27 +392,30 @@ func TestSessionUnparkAndItsRollbackAreAtomicForEitherRole(t *testing.T) {
 			}
 			intent := WorkerRestartIntent{OperationID: permit.OperationID(), Target: record.Target, DesiredBuild: "fixture"}
 			ctx := permit.ScopeBlocking(context.Background())
-			requireState := func(want core.SessionState, wantIntent bool) {
+			requireState := func(want core.SessionState, settings *core.SessionRecord, wantIntent bool) {
 				t.Helper()
 				stored, err := LoadSessionRecord(record.ID)
 				if err != nil || stored == nil || stored.State != want {
 					t.Fatalf("session: %#v, %v, want %s", stored, err, want)
 				}
-				if restart, err := LoadWorkerRestart(record.ID); err != nil || (restart != nil) != wantIntent {
+				if got, want := parkedSourceOf(stored), parkedSourceOf(settings); !reflect.DeepEqual(got, want) {
+					t.Fatalf("settings: %+v, want %+v", got, want)
+				}
+				if restart, err := LoadWorkerRestart(record.ID); err != nil || (restart != nil) != wantIntent || (wantIntent && !restart.HasParkedSource) {
 					t.Fatalf("restart intent: %#v, %v, want one %v", restart, err, wantIntent)
 				}
 			}
 			// The state and the boot intent change together or not at all.
 			mailboxTestExec(t, connection, "CREATE TRIGGER fail_wake BEFORE UPDATE OF state ON sessions BEGIN SELECT RAISE(ABORT,'injected'); END")
-			if err := BeginSessionUnpark(ctx, record.ID, &intent, nil, nil); err == nil {
+			if err := BeginSessionUnpark(ctx, record.ID, &intent, &moved, nil); err == nil {
 				t.Fatal("a failed state change woke the session")
 			}
-			requireState(core.SessionStateParked, false)
+			requireState(core.SessionStateParked, &record, false)
 			mailboxTestExec(t, connection, "DROP TRIGGER fail_wake")
-			if err := BeginSessionUnpark(ctx, record.ID, &intent, nil, nil); err != nil {
+			if err := BeginSessionUnpark(ctx, record.ID, &intent, &moved, nil); err != nil {
 				t.Fatal(err)
 			}
-			requireState(core.SessionStateRunning, true)
+			requireState(core.SessionStateRunning, &moved, true)
 			stored, err := LoadSessionRecord(record.ID)
 			if err != nil || stored == nil || stored.State != core.SessionStateRunning || stored.UpdatedAt == record.UpdatedAt {
 				t.Fatalf("woken session: %#v, %v", stored, err)
@@ -419,6 +435,15 @@ func TestSessionUnparkAndItsRollbackAreAtomicForEitherRole(t *testing.T) {
 			if _, err := EnqueueMailboxEvent(event.Key, record.ID, mailboxTestEventJSON(t, event), true, true); err != nil {
 				t.Fatal(err)
 			}
+			// The settings to go back to follow a rename made meanwhile.
+			renamed := record
+			renamed.LastProfile, renamed.TargetTemplateID = "renamed-"+name, "renamed-target-"+name
+			if _, err := RenameProfileReferences(record.LastProfile, renamed.LastProfile); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := RenameTargetReferences(record.TargetTemplateID, renamed.TargetTemplateID); err != nil {
+				t.Fatal(err)
+			}
 			var failure SessionUnparkFailure = SessionUnparkFailureRetryable{Detail: "worker did not start"}
 			if !subagent {
 				// Only a child ends in Error over this; its parent replaces it.
@@ -428,7 +453,7 @@ func TestSessionUnparkAndItsRollbackAreAtomicForEitherRole(t *testing.T) {
 			if err := FailSessionUnpark(ctx, record.ID, intent.OperationID, failure); err == nil {
 				t.Fatal("a wake settled without retiring its boot intent")
 			}
-			requireState(core.SessionStateRunning, true)
+			requireState(core.SessionStateRunning, &moved, true)
 			mailboxTestExec(t, connection, "DROP TRIGGER fail_settle")
 			if err := FailSessionUnpark(ctx, record.ID, intent.OperationID, failure); err != nil {
 				t.Fatal(err)
@@ -437,10 +462,7 @@ func TestSessionUnparkAndItsRollbackAreAtomicForEitherRole(t *testing.T) {
 			if err != nil || stored == nil || stored.State != core.SessionStateParked || stored.Archived || stored.LastError == nil || !strings.Contains(*stored.LastError, "worker did not start") {
 				t.Fatalf("rolled back session: %#v, %v", stored, err)
 			}
-			restart, err := LoadWorkerRestart(record.ID)
-			if err != nil || restart != nil {
-				t.Fatalf("restart intent survived rollback: %#v, %v", restart, err)
-			}
+			requireState(core.SessionStateParked, &renamed, false)
 			delivery, _, err := MailboxDeliveryStateAndUncertainty(record.ID, event.Key)
 			if err != nil || delivery != (MailboxDeliveryStatePending{}) {
 				t.Fatalf("wake mail was settled: %#v, %v", delivery, err)
@@ -455,11 +477,155 @@ func TestSessionUnparkAndItsRollbackAreAtomicForEitherRole(t *testing.T) {
 	}
 }
 
+// The reports a session actor makes about a worker that is connected or dead
+// race with the recovery of the Move that started it. They leave the start
+// alone while that Move is active, and settle it once the Move is over.
+//
+// Hard-won: #2280: a failed worker preparation retired the start of a parked Move with its source.
+func TestParkedMoveStartIgnoresActorReportsWhileTheMoveIsActive(t *testing.T) {
+	const childEnv = "MJ_TEST_PARKED_MOVE_START_OWNER"
+	if _, ok := os.LookupEnv(childEnv); !ok {
+		targets.NewIsolatedTest(targets.TestName(
+			"mj_store::database::worker_restart::tests",
+			"TestParkedMoveStartIgnoresActorReportsWhileTheMoveIsActive",
+		)).
+			Env(childEnv, "1").
+			IsolatedStore(t.TempDir()).
+			Run(t)
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	thread := "native"
+	ready := core.RelayOperationalState{NativeSessionID: &thread}
+	failed := core.RelayOperationalState{HarnessPreparation: core.HarnessPreparationFailed{Step: "login", Error: "refused"}}
+	for _, report := range []struct {
+		name string
+		make func(owner *WorkerPermit, record *core.SessionRecord) error
+	}{
+		{"ready", func(owner *WorkerPermit, record *core.SessionRecord) error {
+			return ObserveWorkerRestartOutcome(owner, record.Target, &core.ManagedSessionSnapshot{Operational: core.NewSharedSnapshot(ready)})
+		}},
+		{"preparation-failed", func(owner *WorkerPermit, record *core.SessionRecord) error {
+			return ObserveWorkerRestartOutcome(owner, record.Target, &core.ManagedSessionSnapshot{Operational: core.NewSharedSnapshot(failed)})
+		}},
+		{"startup-failed", func(_ *WorkerPermit, record *core.SessionRecord) error {
+			_, err := FailUnreadySession(record.ID, "worker failed", record.State, record.UpdatedAt)
+			return err
+		}},
+	} {
+		t.Run(report.name, func(t *testing.T) {
+			record := session(report.name, "project")
+			record.State = core.SessionStateParked
+			if err := SaveSession(&record); err != nil {
+				t.Fatal(err)
+			}
+			operation := core.MoveOperation{
+				OperationID: "move-" + record.ID,
+				Selection:   core.MoveSelection{SessionID: record.ID},
+				Phase:       core.MovePhaseDestinationStarting,
+				InPlace:     true,
+				Queue:       core.ResumeQueueDispositionStart,
+			}
+			if err := SaveMoveOperation(&operation); err != nil {
+				t.Fatal(err)
+			}
+			owner, err := WorkerTestPermit(context.Background(), record.ID, "wake the session")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer owner.Release()
+			ctx := owner.ScopeBlocking(context.Background())
+			destination := record
+			destination.LastProfile = "destination"
+			intent := WorkerRestartIntent{OperationID: owner.OperationID(), Target: record.Target}
+			if err := BeginSessionUnpark(ctx, record.ID, &intent, &destination, nil); err != nil {
+				t.Fatal(err)
+			}
+			woken, err := LoadSessionRecord(record.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			started, err := LoadWorkerRestart(record.ID)
+			if err != nil || started == nil || !started.HasParkedSource {
+				t.Fatalf("start = %+v, %v", started, err)
+			}
+
+			if err := report.make(owner, woken); err != nil {
+				t.Fatal(err)
+			}
+			after, err := LoadWorkerRestart(record.ID)
+			if err != nil || !reflect.DeepEqual(after, started) {
+				t.Fatalf("start = %+v, %v, want %+v", after, err, started)
+			}
+			if stored, err := LoadSessionRecord(record.ID); err != nil || stored.State != core.SessionStateRunning {
+				t.Fatalf("session = %+v, %v", stored, err)
+			}
+
+			operation.Phase = core.MovePhaseFailed
+			if err := SaveMoveOperation(&operation); err != nil {
+				t.Fatal(err)
+			}
+			if err := report.make(owner, woken); err != nil {
+				t.Fatal(err)
+			}
+			after, err = LoadWorkerRestart(record.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stored, err := LoadSessionRecord(record.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after != nil && stored.State != core.SessionStateError {
+				t.Fatalf("a start without a Move kept its owner: %+v on a %s session", after, stored.State)
+			}
+		})
+	}
+}
+
+// A Move that a daemon of the previous revision left mid-boot has no stored
+// source, so the upgraded store must say so and settling must keep its settings.
+func TestParkedSourceMigrationKeepsAnInFlightWakeWithoutASource(t *testing.T) {
+	const child = "MJ_TEST_PARKED_SOURCE_MIGRATION"
+	if _, ok := os.LookupEnv(child); !ok {
+		targets.NewIsolatedTest(targets.TestName("mj_store::database::worker_restart::tests", "TestParkedSourceMigrationKeepsAnInFlightWakeWithoutASource")).
+			Env(child, "1").IsolatedStore(t.TempDir()).Run(t)
+		return
+	}
+	record := session("in-flight", "project")
+	record.State = core.SessionStateParked
+	schemaTestMust(t, SaveSessionTo(DatabasePath(), &record))
+	previous := schemaTestOpen(t, DatabasePath())
+	schemaTestExec(t, previous, "ALTER TABLE worker_restart_intents DROP COLUMN parked_source_json")
+	schemaTestExec(t, previous, fmt.Sprintf("DELETE FROM schema_migrations WHERE version>%[1]d; PRAGMA user_version=%[1]d;", parkedSourceRevision-1))
+	target, err := core.SerdeJSON(record.Target)
+	schemaTestMust(t, err)
+	schemaTestExec(t, previous, "UPDATE sessions SET state='running', last_profile='destination' WHERE session_id=?1", record.ID)
+	schemaTestExec(t, previous, "INSERT INTO worker_restart_intents(session_id,operation_id,target_json,desired_build,phase) VALUES (?1,'earlier-boot',?2,'','awaiting_readiness')", record.ID, string(target))
+	schemaTestMust(t, previous.Close())
+
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	intent, err := LoadWorkerRestart(record.ID)
+	if err != nil || intent == nil || intent.OperationID != "earlier-boot" || intent.HasParkedSource {
+		t.Fatalf("in-flight wake after the upgrade: %+v, %v", intent, err)
+	}
+	permit, err := WorkerTestPermit(context.Background(), record.ID, "recover an earlier wake")
+	schemaTestMust(t, err)
+	defer permit.Release()
+	schemaTestMust(t, FailSessionUnpark(permit.ScopeBlocking(context.Background()), record.ID, "earlier-boot", SessionUnparkFailureRetryable{Detail: "worker exited"}))
+	stored, err := LoadSessionRecord(record.ID)
+	if err != nil || stored == nil || stored.State != core.SessionStateParked || stored.LastProfile != "destination" {
+		t.Fatalf("settled session: %+v, %v", stored, err)
+	}
+}
+
 func TestParkedTopLevelSessionCommitsWithItsNativeSession(t *testing.T) {
 	const child = "MJ_TEST_PARK_TOP_LEVEL"
 	if _, ok := os.LookupEnv(child); !ok {
 		targets.NewIsolatedTest(targets.TestName("mj_store::database::worker_restart::tests", "TestParkedTopLevelSessionCommitsWithItsNativeSession")).
-			Env(child, "1").IsolatedStore(t.TempDir()).Run()
+			Env(child, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()

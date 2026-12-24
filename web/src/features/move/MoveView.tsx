@@ -20,13 +20,18 @@ import { DelegationCheckboxes, delegation, delegationPolicy, type Delegation } f
 import { MountsEditor } from '../new-session/MountsEditor';
 import { ProfilePicker, useProfilePicker } from '../profile-picker/ProfilePicker';
 import { RawConversionPreview, formatBytes } from '../resume/RawConversionPreview';
-import { GIB, displayGiB, formatGiB, parseGiB } from '../gib';
+import {
+  containerSizeOf,
+  defaultContainerSize,
+  defaultSizeNote,
+  readSizeEdit,
+  sizeFields,
+  type SizeEdit,
+} from '../containerSize';
+import { displayGiB, displayGiBLimit } from '../gib';
 
 /** Props the shell passes. Keep this shape when replacing the placeholder. */
 export type MoveViewProps = { workspaceId: string; sessionId: string };
-
-const MIN_CPUS = 2;
-const MIN_MEMORY = 4 * GIB;
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -135,8 +140,8 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const profileValid = retained ? !!profileId : picker.actionReady;
   const autoProvider = retained ? undefined : picker.autoProvider;
   const [clearAllocation, setClearAllocation] = useState(false);
-  const [cpuText, setCpuText] = useState('');
-  const [memoryText, setMemoryText] = useState('');
+  // A size typed for this Move; without one the daemon keeps the session's size or resolves a default.
+  const [sizeEdit, setSizeEdit] = useState<SizeEdit>();
   const [mounts, setMounts] = useState<AdditionalMount[]>([]);
   const [delegationEdit, setDelegationEdit] = useState<Delegation>();
 
@@ -178,7 +183,10 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     setTargetId(compatible.includes(target) ? target : (compatible[0] ?? detail.target_id));
     const profile = retry?.destination_profile_id || detail.profile_id;
     picker.chooseProfile(profiles.some(item => item.id === profile) ? profile : (profiles[0]?.id ?? ''));
-    setMounts((retry?.destination_additional_mounts ?? detail.additional_mounts ?? []).map(normalizeMountAccess));
+    // A Move to a bare target records no directories, which is not a choice to remove the saved ones.
+    const retryTarget = meta.targets.find(item => item.id === retry?.destination_target_template_id);
+    const chosenMounts = retryTarget?.requires_project_directory ? undefined : retry?.destination_additional_mounts;
+    setMounts((chosenMounts ?? detail.additional_mounts ?? []).map(normalizeMountAccess));
     setDelegationEdit(undefined);
     setQueueChoice(retry?.queue === 'start' ? 'start' : 'discard');
   }, [detail, meta, profiles, destinationKey]);
@@ -214,63 +222,42 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   currentChoice.current = choiceKey;
   const reviewStale = invalidated || (!!preview && preview.key !== choiceKey);
   const destinationKind = destinationTarget?.resource_allocation_kind ?? 'fixed';
+  // Only a bare target requires a project directory. It cannot attach others, so edits wait for another target.
+  const bareDestination = !!destinationTarget?.requires_project_directory;
 
   useEffect(() => {
     if (!targetId || !meta || allocationTarget.current === targetId) return;
     allocationTarget.current = targetId;
-    const target = meta.targets.find(item => item.id === targetId);
-    if (target?.resource_allocation_kind !== 'container') {
-      setClearAllocation(true);
-      setCpuText('');
-      setMemoryText('');
-      return;
-    }
-    const retained = retry?.destination_target_template_id === targetId ? retry : undefined;
-    setClearAllocation(retained?.clear_resource_allocation ?? false);
-    const size = retained ? retained.destination_resource_allocation : detail?.resource_allocation;
-    const current = size?.kind === 'container' ? size : null;
-    const fallback = target.default_resource_allocation;
-    const remembered = target.remembered_container_size;
-    const cpus =
-      current?.cpus ?? remembered?.cpus ?? (fallback?.kind === 'container' ? fallback.cpus : MIN_CPUS);
-    const memory =
-      current?.memory_bytes ??
-      remembered?.memory_bytes ??
-      (fallback?.kind === 'container' ? fallback.memory_bytes : MIN_MEMORY);
-    setCpuText(String(cpus));
-    setMemoryText(formatGiB(memory));
-  }, [targetId, meta, detail, retry]);
+    const previous = retry?.destination_target_template_id === targetId ? retry : undefined;
+    setClearAllocation(previous?.clear_resource_allocation ?? false);
+    const size = containerSizeOf(previous?.destination_resource_allocation);
+    setSizeEdit(size && sizeFields(targetId, size));
+  }, [targetId, meta, retry]);
 
   useEffect(() => () => prepareController.current?.abort(), []);
 
-  const allocation = useMemo<SessionResourceAllocation | null>(() => {
-    if (destinationKind !== 'container' || clearAllocation) return null;
-    const cpus = Number(cpuText);
-    const memory = parseGiB(memoryText);
-    if (!Number.isInteger(cpus) || cpus < 1 || memory === null) return null;
-    return { kind: 'container', cpus, memory_bytes: memory };
-  }, [destinationKind, clearAllocation, cpuText, memoryText]);
+  const typedSize = useMemo(
+    () => (sizeEdit?.targetId === targetId && destinationKind === 'container' && !clearAllocation
+      ? readSizeEdit(sizeEdit, destinationTarget, 'any')
+      : undefined),
+    [sizeEdit, targetId, destinationKind, clearAllocation, destinationTarget],
+  );
+  const allocationError = retained ? '' : (typedSize?.error ?? '');
+  const ownSize = containerSizeOf(detail?.resource_allocation);
+  // On its own target a session of unknown size may keep its container, so no default is shown for it.
+  const defaultSize = ownSize || targetId === detail?.target_id
+    ? undefined
+    : defaultContainerSize(
+        destinationTarget,
+        meta?.bundles.find(bundle => bundle.id === detail?.bundle_id)?.default_container_size,
+      );
+  const shownSize = sizeEdit?.targetId === targetId ? sizeEdit : sizeFields(targetId, ownSize ?? defaultSize?.size);
+  const editSize = (change: Partial<SizeEdit>) => {
+    setSizeEdit({ ...shownSize, ...change });
+    invalidate();
+  };
 
-  const allocationError = useMemo(() => {
-    if (retained || destinationKind !== 'container' || clearAllocation) return '';
-    const cpus = Number(cpuText);
-    if (!Number.isInteger(cpus) || cpus < MIN_CPUS) {
-      return tf('CPU must be a whole number of at least %d.', MIN_CPUS);
-    }
-    const memory = parseGiB(memoryText);
-    if (memory === null) return t('Memory must be a positive number of GiB.');
-    if (memory < MIN_MEMORY) return tf('Memory must be at least %s GiB.', displayGiB(MIN_MEMORY));
-    const limit = destinationTarget?.container_capacity?.total ?? destinationTarget?.container_host_limits;
-    if (limit && cpus > limit.cpus) {
-      return tn(limit.cpus, 'CPU exceeds the %d CPU on this host.', 'CPU exceeds the %d CPUs on this host.', limit.cpus);
-    }
-    if (limit && memory > limit.memory_bytes) {
-      return tf('Memory exceeds the %s GiB on this host.', displayGiB(limit.memory_bytes));
-    }
-    return '';
-  }, [destinationKind, clearAllocation, cpuText, memoryText, destinationTarget, retained]);
-
-  const mountsIncomplete = !retained && mounts.some(mount => !mount.source.trim() || !mount.destination.trim());
+  const mountsIncomplete = !retained && !bareDestination && mounts.some(mount => !mount.source.trim() || !mount.destination.trim());
 
   const invalidate = useCallback(() => {
     prepareController.current?.abort();
@@ -318,8 +305,9 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
         target_template_id: targetId || null,
         ...(subagents ? { subagents } : {}),
         clear_resource_allocation: destinationKind !== 'container' || clearAllocation,
-        additional_mounts: mounts.length ? mounts.map(serializeAdditionalMount) : null,
-        resource_allocation: allocation,
+        // Null keeps the session's saved directories, so an emptied list is sent as one.
+        additional_mounts: bareDestination ? null : mounts.map(serializeAdditionalMount),
+        resource_allocation: typedSize?.size ? { kind: 'container', ...typedSize.size } : null,
         skip_keep_paths: skip,
       };
     },
@@ -328,9 +316,10 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
       profileId,
       targetId,
       destinationKind,
+      bareDestination,
       clearAllocation,
       mounts,
-      allocation,
+      typedSize,
       subagents,
       retained,
     ],
@@ -583,13 +572,10 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                           <span>{t('CPU cores')}</span>
                           <input
                             type="number"
-                            min={MIN_CPUS}
+                            min={1}
                             step={1}
-                            value={cpuText}
-                            onChange={event => {
-                              setCpuText(event.target.value);
-                              invalidate();
-                            }}
+                            value={shownSize.cpu}
+                            onChange={event => editSize({ cpu: event.target.value })}
                             className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
                           />
                         </label>
@@ -597,17 +583,17 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                           <span>{t('Memory (GiB)')}</span>
                           <input
                             type="number"
-                            min={4}
+                            min={0}
                             step="any"
-                            value={memoryText}
-                            onChange={event => {
-                              setMemoryText(event.target.value);
-                              invalidate();
-                            }}
+                            value={shownSize.memory}
+                            onChange={event => editSize({ memory: event.target.value })}
                             className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
                           />
                         </label>
                       </div>
+                      {defaultSize && shownSize !== sizeEdit && (
+                        <p className="text-xs text-muted">{defaultSizeNote(defaultSize.source)}</p>
+                      )}
                       {destinationTarget?.container_capacity?.complete && (
                         <p className="text-xs text-muted">
                           {tf(
@@ -617,14 +603,14 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                               '%d CPU and %s GiB RAM',
                               '%d CPUs and %s GiB RAM',
                               destinationTarget.container_capacity.total.cpus,
-                              displayGiB(destinationTarget.container_capacity.total.memory_bytes),
+                              displayGiBLimit(destinationTarget.container_capacity.total.memory_bytes),
                             ),
                             tn(
                               destinationTarget.container_capacity.remaining.cpus,
                               '%d CPU and %s GiB RAM',
                               '%d CPUs and %s GiB RAM',
                               destinationTarget.container_capacity.remaining.cpus,
-                              displayGiB(destinationTarget.container_capacity.remaining.memory_bytes),
+                              displayGiBLimit(destinationTarget.container_capacity.remaining.memory_bytes),
                             ),
                           )}
                         </p>
@@ -643,18 +629,27 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                 </p>
               )}
 
-              <details className="border-t border-line pt-3" open>
-                <summary className="cursor-pointer text-xs font-semibold text-fg">{t('Attached directories')}</summary>
-                <div className="mt-2">
-                  <MountsEditor
-                    mounts={mounts}
-                    onChange={next => {
-                      setMounts(next);
-                      invalidate();
-                    }}
-                  />
-                </div>
-              </details>
+              {!bareDestination ? (
+                <details className="border-t border-line pt-3" open>
+                  <summary className="cursor-pointer text-xs font-semibold text-fg">{t('Attached directories')}</summary>
+                  <div className="mt-2">
+                    <MountsEditor
+                      mounts={mounts}
+                      onChange={next => {
+                        setMounts(next);
+                        invalidate();
+                      }}
+                    />
+                  </div>
+                </details>
+              ) : !!detail.additional_mounts?.length && (
+                <p className="rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm text-warn">
+                  {tf(
+                    'A bare target cannot attach directories. The session loses its saved directories: %s.',
+                    detail.additional_mounts.map(mount => mount.source).join(', '),
+                  )}
+                </p>
+              )}
             </>}
 
             {showDelegation && (
@@ -728,9 +723,11 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                 </dd>
                 <dt className="text-muted">{t('Resource sizing')}</dt>
                 <dd className="text-fg">
-                  {preparation.selection.clear_resource_allocation
-                    ? t('Destination defaults')
-                    : t('Source sizing retained')}
+                  {preparation.selection.resource_allocation
+                    ? allocationSummary(preparation.selection.resource_allocation)
+                    : preparation.selection.clear_resource_allocation
+                      ? t('Destination defaults')
+                      : t('Source sizing retained')}
                 </dd>
               </dl>
 

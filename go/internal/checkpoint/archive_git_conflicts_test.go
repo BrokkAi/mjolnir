@@ -1,0 +1,334 @@
+package checkpoint
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+// stageEntry is one index entry; an empty object removes the path.
+type stageEntry struct {
+	mode   string
+	object string
+	stage  int
+	path   string
+}
+
+func recordIndexEntries(t testing.TB, repository string, entries []stageEntry) {
+	t.Helper()
+	var input strings.Builder
+	for _, entry := range entries {
+		if entry.object == "" {
+			fmt.Fprintf(&input, "0 %s\t%s\x00", strings.Repeat("0", 40), entry.path)
+			continue
+		}
+		fmt.Fprintf(&input, "%s %s %d\t%s\x00", entry.mode, entry.object, entry.stage, entry.path)
+	}
+	gitWithInput(t, repository, input.String(), "update-index", "-z", "--index-info")
+}
+
+// conflictPaths leaves each path unmerged with all three stages.
+func conflictPaths(t testing.TB, repository string, paths ...string) {
+	t.Helper()
+	object := gitWithInput(t, repository, "stage\n", "hash-object", "-w", "--stdin")
+	var entries []stageEntry
+	for _, path := range paths {
+		entries = append(entries, stageEntry{path: path})
+		for stage := 1; stage <= 3; stage++ {
+			entries = append(entries, stageEntry{"100644", object, stage, path})
+		}
+	}
+	recordIndexEntries(t, repository, entries)
+}
+
+// conflictRoundTrip captures the lab's source through runner into a real
+// archive and restores that into a fresh clone.
+func conflictRoundTrip(t testing.TB, lab *operationLab, runner GitCommandRunner) (string, RepositorySnapshot) {
+	t.Helper()
+	snapshot, err := CollectGitSnapshot(runner, lab.source, &GitCollectionSpec{
+		ID: "repo", RelativeDestination: "repo", History: GitHistoryModeCloneFrom(lab.base),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(lab.directory, "checkpoint.hel.zip")
+	archiveInput := input()
+	archiveInput.Bundle.PrimaryRepository = "repo"
+	archiveInput.Repositories = []RepositorySnapshot{snapshot}
+	if _, err := WriteArchiveAtomic(archive, &archiveInput); err != nil {
+		t.Fatal(err)
+	}
+	restored, _ := operationRestoreArchive(t, lab, archive, "restored")
+	return restored, snapshot
+}
+
+// requireSameFile compares a path that is a regular file or missing.
+func requireSameFile(t testing.TB, from string, to string, path string) {
+	t.Helper()
+	want, wantErr := os.ReadFile(filepath.Join(from, path))
+	got, gotErr := os.ReadFile(filepath.Join(to, path))
+	if wantErr != nil && !errors.Is(wantErr, fs.ErrNotExist) {
+		t.Fatal(wantErr)
+	}
+	if !bytes.Equal(got, want) || errors.Is(gotErr, fs.ErrNotExist) != (wantErr != nil) {
+		t.Fatalf("%s = %q (%v), want %q (%v)", path, got, gotErr, want, wantErr)
+	}
+}
+
+func TestMoreConflictsThanFitOnACommandLineAreCapturedAndRestored(t *testing.T) {
+	t.Parallel()
+	lab := newOperationLab(t)
+	linked := filepath.Join(lab.source, "linked")
+	git(lab.source, "worktree", "add", "-q", "--detach", linked)
+	// Their names also outgrow a 64 KiB pipe buffer.
+	paths := make([]string, 800)
+	for index := range paths {
+		paths[index] = fmt.Sprintf("many/%04d-%s", index, strings.Repeat("p", 70))
+	}
+	for _, checkout := range []string{lab.source, linked} {
+		if err := os.MkdirAll(filepath.Join(checkout, "many"), 0o777); err != nil {
+			t.Fatal(err)
+		}
+		for index, path := range paths {
+			if index%5 != 0 {
+				archiveWriteFile(t, filepath.Join(checkout, path), []byte(fmt.Sprintf("<<<<<<< %s %d\n", filepath.Base(checkout), index)))
+			}
+		}
+		conflictPaths(t, checkout, paths...)
+		operationUnrelatedWork(t, checkout)
+	}
+
+	restored, snapshot := conflictRoundTrip(t, lab, strictGit{})
+	if len(snapshot.LinkedWorktrees) != 1 {
+		t.Fatalf("captured %d linked worktrees", len(snapshot.LinkedWorktrees))
+	}
+	for _, operation := range []*core.SavedGitOperation{
+		snapshot.Metadata.GitOperation, snapshot.LinkedWorktrees[0].Metadata.GitOperation,
+	} {
+		if operation == nil || len(operation.Unmerged) != 3*len(paths) {
+			t.Fatalf("captured operation %+v", operation)
+		}
+	}
+	for _, relative := range []string{"", "linked"} {
+		from, to := filepath.Join(lab.source, relative), filepath.Join(restored, relative)
+		if staged := gitLine(to, "diff", "--cached", "--name-only"); staged != "c.txt" {
+			t.Fatalf("staged paths %q", staged)
+		}
+		for _, path := range slices.Concat([]string{"c.txt", "d.txt", "notes/untracked.txt"}, paths) {
+			requireSameFile(t, from, to, path)
+		}
+	}
+}
+
+// requirePatchesWithout checks that a capture's patches are the ones Git
+// makes when its arguments name the paths to leave out.
+func requirePatchesWithout(t testing.TB, lab *operationLab, paths ...string) {
+	t.Helper()
+	excluded := []string{"--"}
+	for _, path := range paths {
+		excluded = append(excluded, ":(exclude,literal)"+path)
+	}
+	staged := git(lab.source, append([]string{"-c", "diff.renames=true", "diff", "--binary", "--cached"}, excluded...)...)
+	unstaged := git(lab.source, append([]string{"diff", "--binary", "--no-renames"}, excluded...)...)
+	if len(staged) == 0 || len(unstaged) == 0 {
+		t.Fatalf("nothing to compare: staged %q, unstaged %q", staged, unstaged)
+	}
+	snapshot := operationCapture(t, lab.source, lab.base)
+	if !bytes.Equal(snapshot.StagedPatch, staged) {
+		t.Fatalf("staged patch:\n%s\nwant:\n%s", snapshot.StagedPatch, staged)
+	}
+	if !bytes.Equal(snapshot.UnstagedPatch, unstaged) {
+		t.Fatalf("unstaged patch:\n%s\nwant:\n%s", snapshot.UnstagedPatch, unstaged)
+	}
+}
+
+func TestPatchesLeaveOutEveryKindOfConflict(t *testing.T) {
+	t.Parallel()
+	lab := newOperationLab(t)
+	// requirePatchesWithout compares raw-worktree capture output against plain
+	// `git diff`; clone without CRLF conversion so a staged rename on Git for
+	// Windows (core.autocrlf=true) does not carry a CRLF-only unstaged diff.
+	source := filepath.Join(lab.directory, "source-lf")
+	git(lab.directory, "-c", "core.autocrlf=false", "clone", "-q", "-c", "core.autocrlf=false", lab.origin, source)
+	git(source, "config", "user.name", "Hel Test")
+	git(source, "config", "user.email", "hel@example.test")
+	lab.source = source
+	object := func(contents string) string {
+		return gitWithInput(t, lab.source, contents, "hash-object", "-w", "--stdin")
+	}
+	commit := gitLine(lab.source, "rev-parse", "HEAD")
+	kinds := map[string]func(side int) (string, string){
+		"text": func(side int) (string, string) {
+			return "100644", object(fmt.Sprintf("%sside %d\n", operationABase, side))
+		},
+		"mode": func(side int) (string, string) {
+			return []string{"100644", "100755", "100644"}[side-1], object(operationABase)
+		},
+		"symlink":  func(side int) (string, string) { return "120000", object(fmt.Sprintf("target%d", side)) },
+		"binary":   func(side int) (string, string) { return "100644", object(fmt.Sprintf("\x00\x01\xff%d", side)) },
+		"gitlink":  func(int) (string, string) { return "160000", commit },
+		"type":     func(side int) (string, string) { return []string{"100644", "120000", "100644"}[side-1], object("x") },
+		" żółć 日本": func(side int) (string, string) { return "100644", object(fmt.Sprintf("%d\n", side)) },
+	}
+	if runtime.GOOS != "windows" {
+		// Git for Windows refuses these characters in a path. Git changes a
+		// name with a line feed or a last carriage return when it reads it
+		// from a line.
+		for _, name := range []string{"[x]*?\\\"", "line\nfeed", "return\r", "return\rinside", "space "} {
+			kinds[name] = kinds["text"]
+		}
+	}
+	codes := map[string][]int{"DD": {1}, "AU": {2}, "UA": {3}, "UD": {1, 2}, "DU": {1, 3}, "AA": {2, 3}, "UU": {1, 2, 3}}
+	var committed, conflicts []stageEntry
+	var paths []string
+	for _, code := range gitSortedKeys(codes) {
+		for _, kind := range gitSortedKeys(kinds) {
+			for _, inHead := range []bool{true, false} {
+				path := fmt.Sprintf("%s-%v-%s", code, inHead, kind)
+				paths = append(paths, path)
+				if inHead {
+					mode, id := kinds[kind](2)
+					committed = append(committed, stageEntry{mode, id, 0, path})
+				}
+				conflicts = append(conflicts, stageEntry{path: path})
+				for _, stage := range codes[code] {
+					mode, id := kinds[kind](stage)
+					conflicts = append(conflicts, stageEntry{mode, id, stage, path})
+				}
+			}
+		}
+	}
+	recordIndexEntries(t, lab.source, committed)
+	if err := os.Mkdir(filepath.Join(lab.source, "foo"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	archiveWriteFile(t, filepath.Join(lab.source, "foo", "bar"), []byte("bar\n"))
+	operationStepOK(t, lab.source, "add", "foo/bar")
+	operationStepOK(t, lab.source, "commit", "-qm", "ours")
+	for index, path := range paths {
+		if index%3 != 0 {
+			archiveWriteFile(t, filepath.Join(lab.source, path), []byte("<<<<<<<\n"))
+		}
+	}
+	recordIndexEntries(t, lab.source, conflicts)
+	// A conflicted file where HEAD has a directory.
+	operationStepOK(t, lab.source, "rm", "-rq", "foo")
+	conflictPaths(t, lab.source, "foo")
+	paths = append(paths, "foo")
+	operationStepOK(t, lab.source, "mv", "b.txt", "renamed.txt")
+	operationStepOK(t, lab.source, "rm", "-q", "e.txt")
+	// With diff.renames=copies, Git could take a conflicted path for the
+	// source of this file.
+	archiveWriteFile(t, filepath.Join(lab.source, "copy.txt"), []byte(operationABase+"side 2\ncopied\n"))
+	operationStepOK(t, lab.source, "add", "copy.txt")
+	operationUnrelatedWork(t, lab.source)
+	for _, renames := range []string{"true", "copies"} {
+		operationStepOK(t, lab.source, "config", "diff.renames", renames)
+		requirePatchesWithout(t, lab, paths...)
+	}
+}
+
+func TestPatchesLeaveOutAConflictWhoseNameDoesNotFitOnALine(t *testing.T) {
+	t.Parallel()
+	lab := newOperationLab(t)
+	path := "line\nfeed"
+	if runtime.GOOS == "windows" {
+		// Every name Windows allows fits.
+		path = "one line"
+	}
+	conflictPaths(t, lab.source, path)
+	operationUnrelatedWork(t, lab.source)
+	requirePatchesWithout(t, lab, path)
+}
+
+// statusExcept is what Git reports about every path of a checkout but the
+// named unmerged ones, whose conflicts a restore does not make again.
+func statusExcept(checkout string, unmerged ...string) string {
+	var state strings.Builder
+	for _, line := range strings.Split(string(git(checkout, "status", "--porcelain=v1", "-uall", "-z")), "\x00") {
+		if len(line) > 3 && !slices.Contains(unmerged, line[3:]) {
+			state.WriteString(line + "\n")
+		}
+	}
+	return state.String()
+}
+
+// Hard-won: #2327: a restore refused to put a conflicted file where HEAD holds a directory.
+func TestAConflictedFileReplacesADirectoryOfHead(t *testing.T) {
+	t.Parallel()
+	module := strings.Repeat("a", 40)
+	unmerged := []string{"foo", "gone", "became-dir/bar"}
+	lab := removedLab(t, map[string]string{
+		"foo/bar": "bar\n", "foo/deep/er/baz": "baz\n", "gone/bar": "bar\n", "foobar": "beside\n", "kept/bar": "kept\n",
+		"became-dir": "file\n", "both.txt": "both\n",
+	}, func(checkout string) {
+		// A submodule below the path that the conflicted file takes.
+		git(checkout, "update-index", "--add", "--cacheinfo", "160000,"+module+",foo/module")
+		git(checkout, "commit", "-qm", "module")
+		git(checkout, "rm", "-rqf", "--cached", "foo", "gone", "became-dir")
+		for _, name := range []string{"foo", "gone", "became-dir"} {
+			if err := os.RemoveAll(filepath.Join(checkout, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		conflictPaths(t, checkout, unmerged...)
+		removedTestFile(t, filepath.Join(checkout, "foo"), "<<<<<<<\r\nfoo\n")
+		removedTestFile(t, filepath.Join(checkout, "became-dir/bar"), "<<<<<<<\n")
+		// Edits to other paths, which must stay.
+		archiveWriteFile(t, filepath.Join(checkout, "both.txt"), []byte("staged\r\n"))
+		git(checkout, "add", "both.txt")
+		archiveWriteFile(t, filepath.Join(checkout, "both.txt"), []byte("staged\r\nunstaged\n"))
+		archiveWriteFile(t, filepath.Join(checkout, "kept/bar"), []byte("changed\n"))
+	})
+	restored, _ := conflictRoundTrip(t, lab, strictGit{})
+	for _, relative := range []string{"", "linked"} {
+		from, to := filepath.Join(lab.source, relative), filepath.Join(restored, relative)
+		if got, want := statusExcept(to, unmerged...), statusExcept(from, unmerged...); got != want {
+			t.Errorf("%q: status\n%s\nwant\n%s", relative, got, want)
+		}
+		// gone has no file on either side.
+		for _, name := range append([]string{"foobar", "kept/bar", "both.txt"}, unmerged...) {
+			requireSameFile(t, from, to, name)
+		}
+	}
+}
+
+// Hard-won: #2317: a restore refused the empty directory that the checkout makes for a conflicted submodule.
+func TestAConflictedSubmoduleThatIsNoDirectoryIsRestored(t *testing.T) {
+	t.Parallel()
+	unmerged := []string{"missing", "replaced"}
+	lab := removedLab(t, map[string]string{"plain.txt": "plain\n"}, func(checkout string) {
+		var committed, conflicts []stageEntry
+		for _, path := range unmerged {
+			committed = append(committed, stageEntry{"160000", strings.Repeat("2", 40), 0, path})
+			conflicts = append(conflicts, stageEntry{path: path})
+			for stage := 1; stage <= 3; stage++ {
+				conflicts = append(conflicts, stageEntry{"160000", strings.Repeat(fmt.Sprint(stage), 40), stage, path})
+			}
+		}
+		recordIndexEntries(t, checkout, committed)
+		git(checkout, "commit", "-qm", "submodules")
+		recordIndexEntries(t, checkout, conflicts)
+		archiveWriteFile(t, filepath.Join(checkout, "replaced"), []byte("a file\n"))
+		archiveWriteFile(t, filepath.Join(checkout, "plain.txt"), []byte("changed\n"))
+	})
+	restored, _ := conflictRoundTrip(t, lab, strictGit{})
+	for _, relative := range []string{"", "linked"} {
+		from, to := filepath.Join(lab.source, relative), filepath.Join(restored, relative)
+		if got, want := statusExcept(to, unmerged...), statusExcept(from, unmerged...); got != want {
+			t.Errorf("%q: status\n%s\nwant\n%s", relative, got, want)
+		}
+		for _, path := range append([]string{"plain.txt"}, unmerged...) {
+			requireSameFile(t, from, to, path)
+		}
+	}
+}

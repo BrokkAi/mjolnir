@@ -246,7 +246,7 @@ while IFS= read -r request; do :; done
 func globalLogInIsolatedChild(t *testing.T, test string) *core.CapturedLog {
 	t.Helper()
 	log := core.NewCapturedLog()
-	if !targets.GlobalLogInIsolatedChild("worker_client::tests", test, t.TempDir(), log) {
+	if !targets.GlobalLogInIsolatedChild(t, "worker_client::tests", test, t.TempDir(), log) {
 		return nil
 	}
 	return log
@@ -552,7 +552,7 @@ func TestAMissingWorkerSocketRetriesOnTheSameShard(t *testing.T) {
 		targets.NewIsolatedTest(targets.TestName("worker_client::tests", "TestAMissingWorkerSocketRetriesOnTheSameShard")).
 			Env(child, "1").
 			IsolatedStore(t.TempDir()).
-			Run()
+			Run(t)
 		return
 	}
 	sockets, err := os.MkdirTemp("/tmp", "mj-sockets-")
@@ -5400,7 +5400,7 @@ func runIsolatedChild(t *testing.T, test string, environment map[string]string) 
 	for name, value := range environment {
 		isolated.Env(name, value)
 	}
-	output := isolated.Run()
+	output := isolated.Run(t)
 	if strings.Contains(string(output.Stdout), "--- SKIP") {
 		t.Skipf("the child skipped: %s", output.Stdout)
 	}
@@ -6779,6 +6779,89 @@ func TestPipelineObservationKeepsItsDeadlineBeforeALongAttachSlot(t *testing.T) 
 	})
 }
 
+// The worker's times are placed between the write of the pipeline and the
+// arrival of the attach reply itself. A slow reply after it must not make a
+// failure or the harness's last activity look more recent.
+func TestALaterReplyDoesNotDelayAnAttachsArrival(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const before, after = 3 * time.Second, 10 * time.Second
+		controller, workerEnd := net.Pipe()
+		client := duplexRelayClient(controller, SessionID)
+		client.requestTimeout = time.Minute
+		peer := make(chan error, 1)
+		go func() {
+			defer workerEnd.Close()
+			peer <- func() error {
+				input := bufio.NewReader(workerEnd)
+				for range 4 {
+					request, err := readRequestFrame(input)
+					if err != nil {
+						return err
+					}
+					var payload core.RelayResponsePayload
+					switch request.Request.(type) {
+					case core.RelayRequestHistoryRequests:
+						time.Sleep(before)
+						payload = core.RelayResponsePayloadHistoryRequests{Requests: []core.HistoryRequest{}}
+					case core.RelayRequestAttach:
+						workerMs := core.EpochMillis()
+						snapshot := core.NewRelaySnapshot(SessionID)
+						state := snapshot.OperationalState()
+						state.LastACPActivityAtMs = &workerMs
+						payload = core.RelayResponsePayloadAttached{State: state, ThroughDigest: state.LatestDigest, WorkerTimeMs: &workerMs}
+					case core.RelayRequestCpuUsage:
+						time.Sleep(after)
+						payload = core.RelayResponsePayloadCpuUsage{}
+					default:
+						return fmt.Errorf("unexpected request: %s", core.RelayRequestMethodName(request.Request))
+					}
+					if err := writeResponseFrame(workerEnd, core.RelayResponseEnvelope{
+						RequestID: request.RequestID, ProtocolVersion: request.ProtocolVersion,
+						Body: core.RelayResponseBodyOk{Payload: payload},
+					}); err != nil {
+						return err
+					}
+				}
+				return nil
+			}()
+		}()
+		sent := core.EpochMillis()
+		attach := client.attachRequest(0, core.RelayEventGenesisDigest)
+		replies, err := client.CallMany(t.Context(), []core.RelayRequest{core.RelayRequestHistoryRequests{}, attach, core.RelayRequestCpuUsage{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if waited := core.EpochMillis() - sent; waited != (before + after).Milliseconds() {
+			t.Fatalf("the pipeline took %d ms", waited)
+		}
+		attachment, err := client.decodeAttachment(attach, replies[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		answered := sent + before.Milliseconds()
+		if at := *attachment.State.Get().LastACPActivityAtMs; at != answered {
+			t.Fatalf("the last activity moved by %d ms", at-answered)
+		}
+		if earliest, latest := attachment.Clock.Earliest(answered), attachment.Clock.Latest(answered); earliest != sent || latest != answered {
+			t.Fatalf("the attach was placed between %d and %d ms after the write, want 0 and %d", earliest-sent, latest-sent, before.Milliseconds())
+		}
+
+		// An attach on its own is measured the same way.
+		sent = core.EpochMillis()
+		attachment, err = client.Attach(t.Context(), 0, core.RelayEventGenesisDigest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if earliest, latest := attachment.Clock.Earliest(sent), attachment.Clock.Latest(sent); earliest != sent || latest != sent {
+			t.Fatalf("a lone attach was placed between %d and %d ms after the write", earliest-sent, latest-sent)
+		}
+		client.Close()
+		if err := <-peer; err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 func TestReadinessLongPollKeepsTheWorkerHoldInItsDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		controller, workerEnd := net.Pipe()
@@ -6873,7 +6956,7 @@ func TestBulkTransfersPreserveControlConnectionOwnership(t *testing.T) {
 		targets.NewIsolatedTest(targets.TestName("worker_client::tests", "TestBulkTransfersPreserveControlConnectionOwnership")).
 			Env(child, "1").
 			IsolatedStore(t.TempDir()).
-			Run()
+			Run(t)
 		return
 	}
 	ctx := context.Background()

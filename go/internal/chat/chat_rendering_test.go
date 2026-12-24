@@ -4,12 +4,15 @@ package chat
 
 import (
 	"fmt"
+	"math/rand/v2"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -80,6 +83,96 @@ func TestGraphemeWrapperNeverSplitsJoinedOrCombiningCharacters(t *testing.T) {
 		}
 		if !found {
 			t.Errorf("no row holds %q whole: %q", cluster, rendered)
+		}
+	}
+}
+
+// Plain characters skip the grapheme library, so they must be split exactly as
+// the library splits them, whatever stands beside them or in the next span,
+// and rows counted without wrapping must be the rows wrapping makes.
+func TestPlainTextIsSplitAsTheGraphemeLibraryDoesAndCountedAsItWraps(t *testing.T) {
+	atoms := []string{
+		"a", " ", "~", "1", "#", "\t", "\r\n", "\r", "\n", "\x1b", "\x7f",
+		"\u0301",           // combining acute accent
+		"\u200d", "\ufe0f", // zero width joiner, emoji variation selector
+		"\ufe0f\u20e3", // makes a digit a keycap
+		"\u0600",       // a mark that joins the character after it
+		"é", "я", "—", "→", "│", "界", "あ", "ー", "。", "Ａ", "ｶﾞ", "\u3000",
+		"가", "\u1100", "\u11a8", // a Hangul syllable, and jamo that join one
+		"👩\u200d💻", "🇫🇷", "\xff",
+	}
+	check := func(spans ...string) {
+		t.Helper()
+		line := Line{}
+		var want []string
+		for _, text := range spans {
+			line.Spans = append(line.Spans, Span{Content: text})
+			width := 0
+			for rest := text; rest != ""; {
+				cluster, libraryWidth := ansi.FirstGraphemeCluster(rest, ansi.GraphemeWidth)
+				if size, _ := plainCluster(cluster); size > 0 && (size != len(cluster) || displayWidth(cluster) != libraryWidth) {
+					t.Fatalf("%q is %d wide, the library has %d", cluster, displayWidth(cluster), libraryWidth)
+				}
+				want = append(want, cluster)
+				width += displayWidth(cluster)
+				rest = rest[len(cluster):]
+			}
+			if got := displayWidth(text); got != width {
+				t.Fatalf("%q is %d wide, its clusters are %d", text, got, width)
+			}
+		}
+		buffer := newStyledBuffer(&line)
+		var got []string
+		for next := range buffer.graphemes() {
+			cluster := buffer.text[next.start:next.end]
+			got = append(got, cluster)
+			if int(next.width) != displayWidth(cluster) || next.whitespace != (strings.TrimSpace(cluster) == "") {
+				t.Fatalf("%q in %q: width %d, whitespace %v", cluster, spans, next.width, next.whitespace)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("%q split into %q, the library has %q", spans, got, want)
+		}
+	}
+	checkCount := func(text string, width, indent int) {
+		t.Helper()
+		if got, want := plainRowCount(text, width, indent), len(WrapStyledLine(LineFrom(RawSpan(text)), width, indent)); got != want {
+			t.Fatalf("%q at width %d, indent %d: counted %d rows, wrapped into %d", text, width, indent, got, want)
+		}
+	}
+	for character := rune(utf8.RuneSelf); character <= utf8.MaxRune; character++ {
+		if plainRuneWidth(character) == 0 {
+			continue
+		}
+		text := string(character)
+		check(text + text + "a" + text)
+	}
+	random := rand.New(rand.NewPCG(1, 2))
+	for range 10_000 {
+		var text strings.Builder
+		for range random.IntN(60) {
+			// Mostly letters, so words of every length meet the row's end.
+			atom := "w"
+			switch random.IntN(4) {
+			case 0:
+				atom = " "
+			case 1:
+				atom = atoms[random.IntN(len(atoms))]
+			}
+			text.WriteString(atom)
+		}
+		checkCount(text.String(), 1+random.IntN(30), random.IntN(5))
+	}
+	for _, first := range atoms {
+		for _, second := range atoms {
+			for _, third := range atoms {
+				check(first + second + third)
+				for _, width := range []int{1, 2, 3, 5} {
+					checkCount(first+second+third, width, 1)
+				}
+				check(first, second+third)
+				check(first+second, third)
+			}
 		}
 	}
 }

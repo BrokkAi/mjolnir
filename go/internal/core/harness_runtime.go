@@ -13,14 +13,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"go.yaml.in/yaml/v4"
 )
 
 const (
@@ -151,14 +156,132 @@ func RemoveEnvironmentForTarget(environment map[string]string, name string, targ
 	}
 }
 
-// ApplyEnvironmentForTarget applies each overriding layer's winning spelling.
+// ApplyEnvironmentForTarget lays overrides over environment, replacing every
+// spelling of each name. The spellings are applied in order, so when overrides
+// itself holds several of one name the last one wins, as LookupEnvironment
+// reads it.
 func ApplyEnvironmentForTarget(environment, overrides map[string]string, target SshHostOs) {
-	for name := range overrides {
-		winner, value, _ := LookupEnvironmentKeyForTarget(overrides, name, target)
-		if winner == name {
+	for _, name := range slices.Sorted(maps.Keys(overrides)) {
+		SetEnvironmentForTarget(environment, name, overrides[name], target)
+	}
+}
+
+// LayerEnvironmentForTarget is the process environment ambient, a list such as
+// os.Environ returns, with layers applied over it in order. A repeated name in
+// ambient takes its last entry, as starting a process does. The result holds
+// one spelling of each name.
+func LayerEnvironmentForTarget(ambient []string, target SshHostOs, layers ...map[string]string) map[string]string {
+	environment := make(map[string]string, len(ambient))
+	for _, entry := range ambient {
+		if name, value, ok := cutEnvironmentEntry(entry); ok {
 			SetEnvironmentForTarget(environment, name, value, target)
 		}
 	}
+	for _, layer := range layers {
+		ApplyEnvironmentForTarget(environment, layer, target)
+	}
+	return environment
+}
+
+// ChildEnvironmentForTarget is a child's environment list: the entries of
+// inherited that are neither set nor removed, then set in name order. A name
+// that is both set and removed is removed. The list is never nil, so an empty
+// one makes exec.Cmd inherit nothing.
+func ChildEnvironmentForTarget(inherited []string, set map[string]string, remove []string, target SshHostOs) []string {
+	layer := make(map[string]string, len(set))
+	ApplyEnvironmentForTarget(layer, set, target)
+	removed := make(map[string]string, len(remove))
+	for _, name := range remove {
+		RemoveEnvironmentForTarget(layer, name, target)
+		removed[name] = ""
+	}
+	list := make([]string, 0, len(inherited)+len(layer))
+	for _, entry := range inherited {
+		name, _, _ := cutEnvironmentEntry(entry)
+		_, isSet := LookupEnvironmentForTarget(layer, name, target)
+		_, isRemoved := LookupEnvironmentForTarget(removed, name, target)
+		if !isSet && !isRemoved {
+			list = append(list, entry)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(layer)) {
+		list = append(list, name+"="+layer[name])
+	}
+	return list
+}
+
+// cutEnvironmentEntry splits an environment list's entry. A name may start
+// with "=", as Windows' drive directories do ("=C:=C:\work"), so the separator
+// is the first "=" after the first character. An entry without one is all name.
+func cutEnvironmentEntry(entry string) (name, value string, ok bool) {
+	start := min(1, len(entry))
+	name, value, ok = strings.Cut(entry[start:], "=")
+	return entry[:start] + name, value, ok
+}
+
+// SplitPathListForTarget is the entries of a PATH-like list, the empty ones
+// included; an empty list is one empty entry. On Windows a double quote starts
+// or ends a run that may hold semicolons, and is itself dropped, as
+// filepath.SplitList reads it.
+func SplitPathListForTarget(path string, target SshHostOs) []string {
+	if !target.IsWindows() {
+		return strings.Split(path, ":")
+	}
+	var entries []string
+	var current strings.Builder
+	quoted := false
+	for _, character := range []byte(path) {
+		switch {
+		case character == '"':
+			quoted = !quoted
+		case character == ';' && !quoted:
+			entries = append(entries, current.String())
+			current.Reset()
+		default:
+			current.WriteByte(character)
+		}
+	}
+	return append(entries, current.String())
+}
+
+// JoinPathListForTarget is the list SplitPathListForTarget reads back as
+// entries. Windows quotes an entry that holds a semicolon, and only that one:
+// some Windows searches take the quotes as part of the directory's name. An
+// entry no list can hold is refused.
+func JoinPathListForTarget(entries []string, target SshHostOs) (string, error) {
+	if !target.IsWindows() {
+		for _, entry := range entries {
+			if strings.Contains(entry, ":") {
+				return "", errors.New("path segment contains separator `:`")
+			}
+		}
+		return strings.Join(entries, ":"), nil
+	}
+	quoted := make([]string, len(entries))
+	for index, entry := range entries {
+		if strings.Contains(entry, `"`) {
+			return "", errors.New("path segment contains quote")
+		}
+		if strings.Contains(entry, ";") {
+			entry = `"` + entry + `"`
+		}
+		quoted[index] = entry
+	}
+	return strings.Join(quoted, ";"), nil
+}
+
+// LookPathIn is the program a bare name runs as when path is the PATH to
+// search, on this machine. An empty entry is the current directory.
+func LookPathIn(program, path string) (string, bool) {
+	for _, directory := range filepath.SplitList(path) {
+		if directory == "" {
+			directory = "."
+		}
+		if resolved, err := exec.LookPath(filepath.Join(directory, program)); err == nil {
+			return resolved, true
+		}
+	}
+	return "", false
 }
 
 // ManagedHarnessCacheRoot resolves the shared managed-harness cache root from
@@ -410,9 +533,17 @@ func OpencodeACPScript() string {
 	)
 }
 
-// DshACPInstructionsLimit is the most bytes dsh-acp reads from one
-// instruction file.
+// DshACPInstructionsLimit is the most bytes DSH reads from one instruction
+// file (`maxSourceBytes` of its agent-instructions plugin). DSH drops a longer
+// file without reporting it.
 const DshACPInstructionsLimit = 1024 * 1024
+
+// DshInstructionsBudget is the most instruction text DSH may show the model
+// from a session's home and `~/.agents` together. DSH's default is 64 KiB;
+// past it DSH drops the session's own file first, or cuts off its end, where
+// Mjolnir's notes are. Two files of DshACPInstructionsLimit fit, with room for
+// the text DSH writes around them.
+const DshInstructionsBudget = 3 * DshACPInstructionsLimit
 
 // UndeliverableDshInstructions is why dsh-acp cannot load an instruction
 // file. The controller refuses a session for any of these before it launches
@@ -493,10 +624,71 @@ func FindUndeliverableDshInstructions(path string) (UndeliverableDshInstructions
 // directory.
 const DshHomeDirectory = "dsh-home"
 
-// DshSdkProfilePatchPath is the profile-home-relative path of DSH's SDK
-// composition patch, the file Mjolnir stages into sessions and discovery
-// reads.
-const DshSdkProfilePatchPath = "dsh-home/profiles/sdk/cordis.patch.yml"
+// DshSdkPatchFile is the person's patch of DSH's `sdk` profile, which dsh-acp
+// runs, relative to a DSH home. StagedUserPath is where a session's staged
+// home holds it, and DshSdkPatchSource which file of a profile home it is.
+const DshSdkPatchFile = "profiles/sdk/cordis.patch.yml"
+
+// dshSdkPatchSources are the places a profile home may hold that patch. A
+// profile home is DSH's own home, so the first is where DSH keeps it. Releases
+// through 3.15.0 read only the second, so profiles made for them keep it there
+// (#2269).
+var dshSdkPatchSources = [2]string{DshSdkPatchFile, DshHomeDirectory + "/" + DshSdkPatchFile}
+
+// DshSdkPatchSource is the SDK patch of the profile in home. DSH's own place
+// counts first, also when the file there is invalid or cannot be read, so that
+// this is reported rather than passed over. The other place counts only when
+// DSH's own holds no file or an empty list: DSH generates a file with an empty
+// list when it first runs the `sdk` profile.
+func DshSdkPatchSource(home string) string {
+	own, earlier := filepath.Join(home, dshSdkPatchSources[0]), filepath.Join(home, dshSdkPatchSources[1])
+	if _, err := os.Stat(earlier); errors.Is(err, fs.ErrNotExist) {
+		return own
+	}
+	kind, text, err := ReadRegularFile(own)
+	if err != nil || kind == RegularFileNotRegular {
+		return own
+	}
+	if kind == RegularFileBytes {
+		if entries, err := dshPatchEntries(text); err != nil || len(entries) > 0 {
+			return own
+		}
+	}
+	return earlier
+}
+
+var errDshPatchNotAList = errors.New("not one YAML list of mappings")
+
+// dshPatchEntries are the entries of a DSH patch file. A file that is YAML but
+// not one list of mappings, which DSH refuses, is errDshPatchNotAList.
+func dshPatchEntries(text []byte) ([]*yaml.Node, error) {
+	var documents []*yaml.Node
+	decoder := yaml.NewDecoder(bytes.NewReader(text))
+	for {
+		var document yaml.Node
+		err := decoder.Decode(&document)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		documents = append(documents, document.Content...)
+	}
+	if len(documents) != 1 || documents[0].Kind != yaml.SequenceNode {
+		return nil, errDshPatchNotAList
+	}
+	entries := documents[0].Content
+	for _, entry := range entries {
+		if entry.Kind == yaml.AliasNode {
+			entry = entry.Alias
+		}
+		if entry.Kind != yaml.MappingNode {
+			return nil, errDshPatchNotAList
+		}
+	}
+	return entries, nil
+}
 
 // McodeConfigFile is mcode's configuration in its data directory.
 const McodeConfigFile = "config.yaml"
@@ -543,16 +735,112 @@ var DshNativeSubagentPluginRows = []string{
 	"tool-workflow",
 }
 
-// DshNativeSubagentsPatch is the DSH home patch for one launch.
-// suppressNativeSubagents comes from the session's effective delegation
-// policy (SubagentPolicy.SuppressesNative), so this file applies exactly the
-// decision the harness-neutral launchers make. A native session gets an
-// empty patch rather than no file, so a retained home cannot keep an older
-// launch's suppression.
-func DshNativeSubagentsPatch(suppressNativeSubagents bool) string {
-	if !suppressNativeSubagents {
-		return "[]\n"
+// DshSessionHomePatch is the DSH home patch for one launch: the
+// `agent-instructions` row, and DshNativeSubagentsPatch when
+// suppressNativeSubagents. suppressNativeSubagents comes from the session's
+// effective delegation policy (SubagentPolicy.SuppressesNative), so this file
+// applies exactly the decision the harness-neutral launchers make.
+//
+// The row is on and has DshInstructionsBudget, because it is what shows the
+// model the staged AGENTS.md. DSH replaces a row's whole config with that of a
+// later patch, so the row also repeats what sdkPatch, the session's staged
+// DshSdkPatchFile, sets there. The patch is always complete; the error names
+// what it leaves out of sdkPatch.
+func DshSessionHomePatch(sdkPatch []byte, suppressNativeSubagents bool) (string, error) {
+	patch := fmt.Sprintf("- id: agent-instructions\n  disabled: false\n  config:\n    maxBytes: %d\n", DshInstructionsBudget)
+	settings, err := dshInstructionSettings(sdkPatch)
+	patch += settings
+	if suppressNativeSubagents {
+		patch += DshNativeSubagentsPatch()
 	}
+	return patch, err
+}
+
+// dshInstructionSettings is the part of the `agent-instructions` config in
+// sdkPatch that a session keeps, as lines of a YAML mapping.
+//
+// DSH does not load the plugin at all when one setting is invalid, and the
+// model then gets no instructions. So only the known lists of names are kept,
+// and only when each name is plain text. The size limits are Mjolnir's: with a
+// lower one DSH would leave out or cut off the staged AGENTS.md.
+func dshInstructionSettings(sdkPatch []byte) (string, error) {
+	var entries []yaml.Node
+	if err := yaml.Unmarshal(sdkPatch, &entries); err != nil {
+		return "", err
+	}
+	written := func(node *yaml.Node) *yaml.Node {
+		if node.Kind == yaml.AliasNode {
+			return node.Alias
+		}
+		return node
+	}
+	var config, disabled *yaml.Node
+	for index := range entries {
+		var entry struct {
+			ID       string    `yaml:"id"`
+			Name     string    `yaml:"name"`
+			Insert   yaml.Node `yaml:"insert"`
+			Config   yaml.Node `yaml:"config"`
+			Disabled yaml.Node `yaml:"disabled"`
+		}
+		// DSH skips an entry that names another plugin than the row's.
+		if entries[index].Decode(&entry) != nil || entry.ID != "agent-instructions" || !entry.Insert.IsZero() ||
+			entry.Name != "" && entry.Name != "@deepseek-ai/dsh-agent-instructions" {
+			continue
+		}
+		if !entry.Config.IsZero() {
+			config = written(&entry.Config)
+		}
+		if !entry.Disabled.IsZero() {
+			disabled = written(&entry.Disabled)
+		}
+	}
+	var omitted []error
+	if disabled != nil && disabled.Value != "false" && disabled.ShortTag() != "!!null" {
+		omitted = append(omitted, errors.New("agent-instructions stays on: it delivers the session's instructions"))
+	}
+	if config == nil {
+		return "", errors.Join(omitted...)
+	}
+	if config.Kind != yaml.MappingNode {
+		return "", errors.Join(append(omitted, errors.New("the config of agent-instructions is not a mapping"))...)
+	}
+	var settings strings.Builder
+	for index := 0; index+1 < len(config.Content); index += 2 {
+		key, value := written(config.Content[index]).Value, written(config.Content[index+1])
+		switch key {
+		case "maxBytes", "maxSourceBytes":
+			continue
+		case "projectRootMarkers", "instructionFileCandidates", "localInstructionFileCandidates":
+		default:
+			omitted = append(omitted, fmt.Errorf("agent-instructions setting %q is not one Mjolnir knows", key))
+			continue
+		}
+		names := make([]string, 0, len(value.Content))
+		plain := value.Kind == yaml.SequenceNode
+		for _, item := range value.Content {
+			item = written(item)
+			// A `!!js` value, which DSH computes, has a tag of its own.
+			plain = plain && item.Kind == yaml.ScalarNode && item.ShortTag() == "!!str"
+			names = append(names, item.Value)
+		}
+		if !plain {
+			omitted = append(omitted, fmt.Errorf("agent-instructions setting %s is not a list of plain names", key))
+			continue
+		}
+		// JSON is YAML too, and quotes every name.
+		list, err := json.Marshal(names)
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(&settings, "    %s: %s\n", key, list)
+	}
+	return settings.String(), errors.Join(omitted...)
+}
+
+// DshNativeSubagentsPatch is the part of a DSH home patch that removes native
+// sub-agents.
+func DshNativeSubagentsPatch() string {
 	var patch strings.Builder
 	patch.WriteString("# Mjolnir suppresses DSH's own delegation plugins for this session.\n" +
 		"# The ids are the pinned DSH base bundle's native-delegation rows.\n")

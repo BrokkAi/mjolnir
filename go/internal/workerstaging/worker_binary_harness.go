@@ -7,12 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
-	"slices"
-	"strings"
 	"sync"
-
-	"github.com/BurntSushi/toml"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -166,6 +161,12 @@ type profileConfigurationEntry struct {
 	kind profileEntryKind
 }
 
+// stagedPath is where a staged home holds the entry; path is where the profile
+// home does.
+func (e profileConfigurationEntry) stagedPath(harness core.HarnessKind) string {
+	return harness.StagedUserPath(e.path)
+}
+
 func profileConfigurationEntries(harness core.HarnessKind) []profileConfigurationEntry {
 	// Only the files peculiar to a harness are listed per harness. The
 	// instruction file and the synced skill directories are the same facts
@@ -227,7 +228,7 @@ func profileConfigurationEntries(harness core.HarnessKind) []profileConfiguratio
 	case core.HarnessKindDsh:
 		// Stage only the SDK composition patch, never sessions or credentials.
 		// Mjolnir owns the separate home-level patch for subagent policy.
-		entries = []profileConfigurationEntry{{core.DshSdkProfilePatchPath, profileOnly}}
+		entries = []profileConfigurationEntry{{core.DshSdkPatchFile, profileOnly}}
 	case core.HarnessKindMcode:
 	case core.HarnessKindVibe:
 		entries = []profileConfigurationEntry{{"config.toml", profileOnly}}
@@ -249,11 +250,13 @@ func profileConfigurationEntries(harness core.HarnessKind) []profileConfiguratio
 	return entries
 }
 
+// ProfileConfigurationPaths is the staged-home-relative paths that staging
+// writes.
 func ProfileConfigurationPaths(harness core.HarnessKind) []string {
 	entries := profileConfigurationEntries(harness)
 	paths := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		paths = append(paths, entry.path)
+		paths = append(paths, entry.stagedPath(harness))
 	}
 	return paths
 }
@@ -268,7 +271,7 @@ func SharedProfilePaths(harness core.HarnessKind) []string {
 	var paths []string
 	for _, entry := range profileConfigurationEntries(harness) {
 		if entry.kind == inheritedDirectory || entry.kind == layeredSkills {
-			paths = append(paths, entry.path)
+			paths = append(paths, entry.stagedPath(harness))
 		}
 	}
 	switch harness {
@@ -279,47 +282,6 @@ func SharedProfilePaths(harness core.HarnessKind) []string {
 	default:
 	}
 	return paths
-}
-
-// FilterWindowsCodexFilesystemGrants edits only the session's staged copy.
-// POSIX-absolute grants cannot name files on a Windows worker.
-func FilterWindowsCodexFilesystemGrants(home string) ([]string, error) {
-	path := filepath.Join(home, "config.toml")
-	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var config map[string]any
-	if _, err := toml.Decode(string(data), &config); err != nil {
-		return nil, fmt.Errorf("parse staged Codex config: %w", err)
-	}
-	permissions, _ := config["permissions"].(map[string]any)
-	var removed []string
-	for _, profile := range permissions {
-		table, _ := profile.(map[string]any)
-		filesystem, _ := table["filesystem"].(map[string]any)
-		for key := range filesystem {
-			if strings.HasPrefix(key, "/") && !strings.HasPrefix(key, "//") {
-				removed = append(removed, key)
-				delete(filesystem, key)
-			}
-		}
-	}
-	if len(removed) == 0 {
-		return nil, nil
-	}
-	slices.Sort(removed)
-	var output bytes.Buffer
-	if err := toml.NewEncoder(&output).Encode(config); err != nil {
-		return nil, fmt.Errorf("encode staged Codex config: %w", err)
-	}
-	if err := core.AtomicWrite(path, output.Bytes()); err != nil {
-		return nil, fmt.Errorf("write staged Codex config: %w", err)
-	}
-	return removed, nil
 }
 
 // StageProfile stages the selected profile with user instructions and skills.
@@ -341,6 +303,9 @@ func StageProfile(profile *core.HarnessProfile, skillSources core.SkillSources, 
 		group.Go(func() {
 			name := entry.path
 			from := pathJoin(source, name)
+			if name == core.DshSdkPatchFile {
+				from = core.DshSdkPatchSource(source)
+			}
 			if entry.kind == profileOnly {
 				if _, err := os.Stat(from); err != nil {
 					return
@@ -358,7 +323,7 @@ func StageProfile(profile *core.HarnessProfile, skillSources core.SkillSources, 
 					return
 				}
 			}
-			failures[index] = CopyProfileEntry(from, pathJoin(destination, name))
+			failures[index] = CopyProfileEntry(from, pathJoin(destination, entry.stagedPath(harness)))
 		})
 	}
 	group.Wait()
@@ -441,7 +406,7 @@ func stageLayeredSkills(harness core.HarnessKind, sources core.SkillSources, des
 			entered[resolved] = struct{}{}
 			for _, child := range layer.Entries {
 				name := child.Name()
-				if err := CopyProfileEntryWithin(pathJoin(layer.Root, name), pathJoin(destination, dir, name), entered); err != nil {
+				if err := CopyProfileEntryWithin(pathJoin(layer.Root, name), pathJoin(destination, harness.StagedUserPath(dir), name), entered); err != nil {
 					return err
 				}
 			}

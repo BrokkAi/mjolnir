@@ -625,7 +625,7 @@ func (w *stagedLinkedWorktree) UnmarshalJSON(data []byte) error {
 // of bundling full history.
 //
 // This is the one network call in an export. It cannot stop on a prompt:
-// SystemGit runs every child with NonInteractiveGitEnv.
+// SystemGit runs every child with RunnerGitEnv.
 //
 // Public because the same rule applies wherever a session delta is bundled,
 // including the raw-checkout conversion in the controller.

@@ -1,9 +1,7 @@
-// Port of the two child-close tests of mj-daemon/src/daemon/tests.rs (dmn-t,
-// slice D8) that run a real built worker:
-// `dead_child_close_recovers_journal_without_recreating_its_cwd` (13679) and
-// `fenced_dead_worker_in_place_move_close` (13864). Rust marks both
-// `#[ignore = "requires a matching built mj-worker via MJ_WORKER_BINARY"]`;
-// the Go tests skip the same way, as TestStuckCancelledInPlaceMove does.
+//go:build unix
+
+// Child-close tests that run the test binary as a real worker (see TestMain).
+// Their sessions are POSIX local bare sessions (#1291).
 
 package daemon
 
@@ -27,19 +25,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
-// childCloseWorkerBinary is the matching built worker the test needs, taken
-// from MJ_WORKER_BINARY. The test is skipped without one, as the Rust test is
-// `#[ignore]`d.
-func childCloseWorkerBinary(t *testing.T) string {
-	t.Helper()
-	workerBinary := os.Getenv("MJ_WORKER_BINARY")
-	if workerBinary == "" {
-		t.Skip("requires a matching built mj-worker via MJ_WORKER_BINARY")
-	}
-	parkedMust(t, core.VerifyWorkerBuild(workerBinary))
-	return workerBinary
-}
-
 // childCloseReconnectTarget is the relay target `reconnect_plan` gives for the
 // bare worker root of a session.
 func childCloseReconnectTarget(t *testing.T, childRoot string) sessiontypes.RelaySessionTarget {
@@ -59,11 +44,8 @@ func childCloseReconnectTarget(t *testing.T, childRoot string) sessiontypes.Rela
 }
 
 // Hard-won: #1444: a dead child's deleted cwd blocked close while its final journal remained recoverable.
-//
-// Rust marks this test `#[ignore = "requires a matching built mj-worker via
-// MJ_WORKER_BINARY"]`.
 func TestDeadChildCloseRecoversJournalWithoutRecreatingItsCwd(t *testing.T) {
-	workerBinary := childCloseWorkerBinary(t)
+	workerBinary := core.TestWorkerExecutable()
 	const child = "MJ_TEST_DEAD_CHILD_CLOSE"
 	if _, isChild := os.LookupEnv(child); !isChild {
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
@@ -179,11 +161,8 @@ func TestDeadChildCloseRecoversJournalWithoutRecreatingItsCwd(t *testing.T) {
 }
 
 // A cancelled fenced Move must reopen the dead child relay only when Close runs.
-//
-// Rust marks this test `#[ignore = "requires a matching built mj-worker via
-// MJ_WORKER_BINARY"]`.
 func TestFencedDeadWorkerInPlaceMoveClose(t *testing.T) {
-	workerBinary := childCloseWorkerBinary(t)
+	workerBinary := core.TestWorkerExecutable()
 	const child = "MJ_TEST_FENCED_DEAD_CHILD_CLOSE"
 	scenario, isChild := os.LookupEnv(child)
 	if !isChild {
@@ -264,7 +243,8 @@ func TestFencedDeadWorkerInPlaceMoveClose(t *testing.T) {
 	admission := store.SessionAdmission(core.LatchRelaySession)
 	executor := core.ProcessExecutor{}
 	parkedMust(t, controller.SeedDeadWorkerMoveHold(ctx, &loaded, &admission, &operation, executor))
-	launchPath := filepath.Join(childRoot, "launch.json")
+	launchPath, err := core.CurrentLocalWorkerSettingsPath(childRoot)
+	parkedMust(t, err)
 	if startedDestination {
 		worker.SeedInPlaceHold(childRoot, operation.OperationID, true)
 		launch, err := core.WorkerLaunchConfigRead(launchPath)
@@ -309,7 +289,7 @@ func TestFencedDeadWorkerInPlaceMoveClose(t *testing.T) {
 	_, err = channels.Control.WaitForSession(ctx, core.LatchRelaySession, 10*time.Second)
 	parkedMust(t, err)
 	admission = store.SessionAdmission(core.LatchRelaySession)
-	_, err = loaded.RecoverMoveManagedControlled(ctx, &admission, operation, executor, &channels.Control)
+	_, err = loaded.RecoverMoveManagedControlled(ctx, &admission, operation, executor, &channels.Control, controller.LifecycleWorker{})
 	parkedMust(t, err)
 	pending := movesLoadMove(t, core.LatchRelaySession)
 	if pending.IsResolved() {

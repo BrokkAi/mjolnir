@@ -203,6 +203,39 @@ func UpdateEc2HostReplacementCAS(targetName, replacementID string, expectedPhase
 	return result.record, result.changed, err
 }
 
+// PendingEc2AutoResume checks the exact session version fenced for replacement.
+func PendingEc2AutoResume(sessionID, version string) (bool, error) {
+	c, err := openReader(DatabasePath())
+	if err != nil {
+		return false, err
+	}
+	defer c.Close()
+	return pendingEc2AutoResume(c, sessionID, version)
+}
+
+// PendingEc2AutoResumeSessions returns only pending IDs from one replacement snapshot.
+func PendingEc2AutoResumeSessions(versions map[string]string) (map[string]bool, error) {
+	pending := map[string]bool{}
+	if len(versions) == 0 {
+		return pending, nil
+	}
+	q, done, err := openReadSnapshot(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	for id, version := range versions {
+		found, err := pendingEc2AutoResume(q, id, version)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			pending[id] = true
+		}
+	}
+	return pending, nil
+}
+
 func pendingEc2AutoResume(q Queryer, sessionID, version string) (bool, error) {
 	var found bool
 	err := q.QueryRow(`SELECT EXISTS(SELECT 1 FROM ec2_host_replacements r, json_each(r.sessions_to_resume_json) c
@@ -323,6 +356,17 @@ type Ec2HostFenceGroupOutcome struct {
 	Sessions []core.SessionRecord
 }
 
+// IsDetachedTerminalEc2FenceState matches the environment_bindings exclusion
+// in CommitEc2HostFenceGroup. Both ignore these sessions only without a target.
+func IsDetachedTerminalEc2FenceState(state core.SessionState) bool {
+	switch state {
+	case core.SessionStateStopped, core.SessionStateLost, core.SessionStateDestroyedWithDataLoss, core.SessionStateError:
+		return true
+	default:
+		return false
+	}
+}
+
 func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOutcome, error) {
 	return submitDatabaseWrite("fence EC2 host environment", func(c *Connection) (Ec2HostFenceGroupOutcome, error) {
 		skip := Ec2HostFenceGroupOutcome{Skipped: true}
@@ -335,11 +379,14 @@ func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOu
 		if err != nil {
 			return skip, err
 		}
-		phase := input.ExpectedPhase
-		if phase == "" {
-			phase = core.Ec2ReplacementPhaseFencing
+		expectedPhase := input.ExpectedPhase
+		if expectedPhase == "" {
+			expectedPhase = core.Ec2ReplacementPhaseFencing
 		}
-		if (phase != core.Ec2ReplacementPhaseFencing && phase != core.Ec2ReplacementPhasePreprovisioning) || !core.Ec2CASAllowed(replacement, input.TargetName, input.ReplacementID, phase) {
+		if expectedPhase != core.Ec2ReplacementPhasePreprovisioning && expectedPhase != core.Ec2ReplacementPhaseFencing && expectedPhase != core.Ec2ReplacementPhaseSwappingTarget {
+			return skip, nil
+		}
+		if !core.Ec2CASAllowed(replacement, input.TargetName, input.ReplacementID, expectedPhase) {
 			return skip, nil
 		}
 		identity := filepath.Clean(input.IdentityPath)
@@ -377,7 +424,16 @@ func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOu
 			if !reflect.DeepEqual(workers, expected) {
 				return skip, nil
 			}
-			bindings, err := environmentTextRows(tx, 1, "SELECT session_id FROM environment_bindings WHERE environment_id=? ORDER BY session_id", input.EnvironmentID)
+			bindings, err := environmentTextRows(tx, 1, `
+			    SELECT b.session_id
+			    FROM environment_bindings b
+			    JOIN sessions s ON s.session_id = b.session_id
+			    WHERE b.environment_id = ?
+			      AND (
+			        EXISTS (SELECT 1 FROM session_targets t WHERE t.session_id = b.session_id)
+			        OR s.state NOT IN ('stopped', 'lost', 'destroyed-with-data-loss', 'error')
+			      )
+			    ORDER BY b.session_id`, input.EnvironmentID)
 			if err != nil {
 				return skip, err
 			}
@@ -408,6 +464,10 @@ func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOu
 			}
 			switch session.State {
 			case core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateError, core.SessionStateParked:
+			case core.SessionStateStartupCleanup, core.SessionStateProvisioning:
+				if environmentOwner == "" || environmentOwner == session.ID {
+					return skip, nil
+				}
 			default:
 				return skip, nil
 			}
@@ -443,7 +503,7 @@ func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOu
 			}
 			isSubagent := relation != nil
 			parkedSubagent := isSubagent && oldState == core.SessionStateParked
-			decision := core.Ec2FenceMemberDecision(core.Ec2FenceMemberInput{HasTarget: true, Reviewer: isSubagent && relation.Kind == core.SubagentKindReviewer, ParkedSubagent: parkedSubagent, Borrowed: core.IsBorrowed(&backend) || (environmentOwner != "" && environmentOwner != session.ID), HasRecoveryCopy: session.HasRecoveryCopy(), AutoResumeEligible: core.Ec2AutoResumeEligible(session, isSubagent)})
+			decision := core.Ec2FenceMemberDecision(core.Ec2FenceMemberInput{HasTarget: true, Reviewer: isSubagent && relation.Kind == core.SubagentKindReviewer, ParkedSubagent: parkedSubagent, Borrowed: core.IsBorrowed(&backend) || (environmentOwner != "" && environmentOwner != session.ID), HasRecoveryCopy: session.HasRecoveryCopy(), AutoResumeEligible: core.Ec2AutoResumeEligible(session)})
 			previous, err := previousSessionError(tx, session.ID)
 			if err != nil {
 				return skip, err
@@ -468,7 +528,7 @@ func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOu
 			if _, err := tx.Exec("UPDATE sessions SET state=?, close_kind=NULL, last_error=?, updated_at=? WHERE session_id=?", session.State.AsStr(), session.LastError, session.UpdatedAt, session.ID); err != nil {
 				return skip, err
 			}
-			if parkedSubagent {
+			if decision == core.Ec2FenceRetireToLostParkedSuppressed {
 				if _, err := tx.Exec("UPDATE subagent_sessions SET parked_host_loss_suppressed=1 WHERE child_session_id=?", session.ID); err != nil {
 					return skip, err
 				}
@@ -481,6 +541,11 @@ func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOu
 			}
 			if err := recordSessionFaultTransition(tx, session, previous); err != nil {
 				return skip, err
+			}
+			if oldState == core.SessionStateStartupCleanup || oldState == core.SessionStateProvisioning {
+				if _, err := tx.Exec("DELETE FROM session_create_intents WHERE session_id=?", session.ID); err != nil {
+					return skip, err
+				}
 			}
 			var restartTarget sql.NullString
 			err = tx.QueryRow("SELECT target_json FROM worker_restart_intents WHERE session_id=?", session.ID).Scan(&restartTarget)

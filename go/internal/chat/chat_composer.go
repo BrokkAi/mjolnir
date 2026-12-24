@@ -327,44 +327,75 @@ type ComposerMoveOrigin struct {
 }
 
 // RestoreStartupPrompt recovers refused content without resetting newer
-// pending image jobs.
+// pending image jobs. It fails, and changes nothing, when the attachments do
+// not fit in the draft.
 func (c *ChatState) RestoreStartupPrompt(prompt StartupPrompt) error {
-	merged, err := core.MergeDrafts(c.Draft(), prompt.Payload.EncodeDraft())
-	if err != nil {
+	if err := c.returnToDraft(prompt.Payload, draftPlaceAfter); err != nil {
 		return err
 	}
-	payload, err := PromptPayloadDecodeDraft(merged)
-	if err != nil {
-		return err
-	}
-	wasEmpty := c.input == ""
-	c.input = payload.Text
-	c.inputImages = payload.Images
-	c.inputFiles = payload.Files
-	c.advanceFileNumber()
-	if wasEmpty {
-		c.inputCursor = len(c.input)
-	}
-	nextNumber := uint64(1)
-	for _, image := range c.inputImages {
-		nextNumber = max(nextNumber, saturatingAddOne(image.Number))
-	}
-	c.nextImageNumber = max(c.nextImageNumber, nextNumber)
-	c.inputGeneration++
-	c.composerRuntime.submitWhenReady = nil
-	c.queuedPrompts = slices.DeleteFunc(c.queuedPrompts, func(queued QueuedPrompt) bool {
-		return queued.id == prompt.CommandID
-	})
+	c.dropQueuedPreview(prompt.CommandID)
 	c.settleStartupReceipt(prompt.CommandID)
+	return nil
+}
+
+// draftPlace is where returned input goes when the composer holds a draft.
+type draftPlace uint8
+
+const (
+	// draftPlaceBefore puts it ahead of the draft, with the cursor between.
+	draftPlaceBefore draftPlace = iota
+	// draftPlaceAfter puts it behind the draft, whose cursor stays.
+	draftPlaceAfter
+)
+
+// returnToDraft is the one way input that was not sent goes back beside the
+// draft. It fails, and changes nothing, when their attachments together exceed
+// what one prompt can hold: a saved draft over the limit cannot be read again.
+func (c *ChatState) returnToDraft(payload PromptPayload, place draftPlace) error {
+	if payload.Text == "" {
+		return nil
+	}
+	if err := c.attachmentsFit(&payload); err != nil {
+		return err
+	}
+	if place == draftPlaceBefore || c.input == "" {
+		if c.input != "" {
+			payload.Text += "\n\n"
+		}
+		c.replaceInputRange(ByteRange{Start: 0, End: 0}, &payload)
+		return nil
+	}
+	cursor := c.inputCursor
+	separator := PromptPayloadText("\n\n")
+	c.replaceInputRange(ByteRange{Start: len(c.input), End: len(c.input)}, &separator)
+	c.replaceInputRange(ByteRange{Start: len(c.input), End: len(c.input)}, &payload)
+	c.inputCursor = cursor
 	c.updateAutocomplete()
 	return nil
 }
 
-func (c *ChatState) SettleStartupPreview(commandID string) {
-	c.settleStartupReceipt(commandID)
+// attachmentsFit is why the draft cannot also hold the payload's attachments,
+// or nil when it can.
+func (c *ChatState) attachmentsFit(payload *PromptPayload) error {
+	if len(payload.Images) > 0 && len(c.inputImages)+len(payload.Images) > core.MaxImages {
+		return l10n.Errorf("A prompt can contain at most %d images", core.MaxImages)
+	}
+	if len(payload.Files) > 0 && len(c.inputFiles)+len(payload.Files) > core.MaxFiles {
+		return l10n.Errorf("A prompt can contain at most %d files", core.MaxFiles)
+	}
+	return nil
+}
+
+// dropQueuedPreview removes a prompt's row from the queue shown here.
+func (c *ChatState) dropQueuedPreview(commandID string) {
 	c.queuedPrompts = slices.DeleteFunc(c.queuedPrompts, func(queued QueuedPrompt) bool {
 		return queued.id == commandID
 	})
+}
+
+func (c *ChatState) SettleStartupPreview(commandID string) {
+	c.settleStartupReceipt(commandID)
+	c.dropQueuedPreview(commandID)
 	delete(c.pendingQueueRemovals, commandID)
 	delete(c.pendingQueueImages, commandID)
 	delete(c.pendingQueueFiles, commandID)

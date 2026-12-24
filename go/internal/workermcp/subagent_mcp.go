@@ -992,8 +992,7 @@ type subagentExchange struct {
 	err      error
 }
 
-// subagentExchangeRequest is one request to the worker and, when the worker asks
-// for it, the acknowledgment of its durable reply.
+// subagentExchangeRequest is one request to the worker.
 func subagentExchangeRequest(socket string, request *core.SubagentToolRequest, timeout time.Duration) (result subagentExchange) {
 	raw, err := SocketRequest[json.RawMessage](socket, request, "sub-agent", timeout)
 	if err != nil {
@@ -1009,28 +1008,7 @@ func subagentExchangeRequest(socket string, request *core.SubagentToolRequest, t
 		return result
 	}
 	result.reply, result.answered = reply, true
-	if required, _ := subagentMCPGet(reply, "acknowledgment_required"); required == true {
-		acknowledged, err := SocketRequest[json.RawMessage](socket,
-			subagentObject("acknowledge_result", request.RequestID),
-			"sub-agent reply acknowledgment", 2*time.Second)
-		switch {
-		case err != nil:
-			slog.Warn("could not acknowledge sub-agent reply; its body remains durable", "error", err)
-		case acknowledged == nil || !subagentMCPAccepted(*acknowledged):
-			slog.Warn("sub-agent reply acknowledgment was not confirmed; its body remains durable")
-		}
-	}
 	return result
-}
-
-// subagentMCPAccepted is whether a worker answer says accepted: true.
-func subagentMCPAccepted(raw json.RawMessage) bool {
-	reply, err := jsonvalue.Parse(raw)
-	if err != nil {
-		return false
-	}
-	accepted, _ := subagentMCPGet(reply, "accepted")
-	return accepted == true
 }
 
 // spawnTwoTaskTypes is how spawn opens when the parent chooses between two
@@ -1114,7 +1092,7 @@ func roleToolDefinitions(role core.SubagentMcpRole, options ParentTools) []jsonv
 		case "list_agents":
 			definition = readOnly(tool(
 				"list_agents",
-				"List this parent's Mjolnir child sessions and status, including resolved effort, pending_messages, and recent message_deliveries (older delivered and acknowledged entries are omitted and counted; mailbox or turn routing; a failed delivery does not change the child's state). By default, closed (stopped) children are omitted and counted in `omitted`; pass include_stopped true to list them, or a `state` filter (for example state [\"stopped\"]), a child_session_id, or a spawn_request_id to select a specific closed child. `target` filters by the entry's target id, and `limit` keeps only the most recently started matching children. `child_session_id` and `spawn_request_id` each look up one child on their own, including a stopped one the default listing omits; neither can be combined with `state`, `target`, `limit`, `include_stopped` or each other. A child whose last turn failed with promptable true can be resumed with send_message. A finished child has parked true when its worker was stopped (stopping its harness and child processes; a detached process may keep running). facts.finish lists worker-observed running processes and working tree at turn end (Mjolnir's observation, not the child's claim).",
+				"List this parent's Mjolnir child sessions and status, including resolved effort, pending_messages, and recent message_deliveries (older delivered and acknowledged entries are omitted and counted; mailbox or turn routing; a failed delivery does not change the child's state). By default, closed (stopped) children are omitted and counted in `omitted`; pass include_stopped true to list them, or a `state` filter (for example state [\"stopped\"]), a child_session_id, or a spawn_request_id to select a specific closed child. `target` filters by the entry's target id, and `limit` keeps only the most recently started matching children. `child_session_id` and `spawn_request_id` each look up one child on their own, including a stopped one the default listing omits; neither can be combined with `state`, `target`, `limit`, `include_stopped` or each other. Wait for an error child with auto_resume_pending: true instead of closing it because it is queued for automatic resume on a replacement EC2 Spot host. A child whose last turn failed with promptable true can be resumed with send_message. A finished child has parked true when its worker was stopped (stopping its harness and child processes; a detached process may keep running). facts.finish lists worker-observed running processes and working tree at turn end (Mjolnir's observation, not the child's claim).",
 				subagentObject(
 					"type", "object",
 					"properties", subagentObject(

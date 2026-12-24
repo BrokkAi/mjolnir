@@ -113,9 +113,9 @@ func init() {
 func runSpawnDetachedIntermediate() {
 	report := os.NewFile(spawnDetachedReportFD, "detached spawn report")
 	spec := os.NewFile(spawnDetachedSpecFD, "detached spawn spec")
-	fail := func(errno syscall.Errno, message string) {
+	fail := func(err error) {
 		// The parent reads a missing report as a failed spawn.
-		_, _ = fmt.Fprintf(report, "error %d %s", int(errno), message)
+		reportSpawnFailure(report, err)
 		os.Exit(0)
 	}
 	encoded, err := io.ReadAll(spec)
@@ -125,7 +125,7 @@ func runSpawnDetachedIntermediate() {
 		err = json.Unmarshal(encoded, &target)
 	}
 	if err != nil {
-		fail(syscall.EINVAL, "read the detached spawn request: "+err.Error())
+		fail(fmt.Errorf("read the detached spawn request: %w", err))
 	}
 	// The long-lived process keeps nothing of its launcher beyond its stdio.
 	// A descriptor the launcher held without close-on-exec would otherwise
@@ -141,11 +141,7 @@ func runSpawnDetachedIntermediate() {
 		Sys: &syscall.SysProcAttr{Setsid: true},
 	})
 	if err != nil {
-		var errno syscall.Errno
-		if !errors.As(err, &errno) {
-			errno = syscall.EINVAL
-		}
-		fail(errno, err.Error())
+		fail(err)
 	}
 	_, _ = fmt.Fprintf(report, "pid %d", process.Pid)
 	os.Exit(0)
@@ -222,27 +218,17 @@ func spawnDetachedPlatform(command *exec.Cmd) (uint32, error) {
 	if writeErr != nil && !isBrokenPipe(writeErr) {
 		return 0, fmt.Errorf("spawn detached child process: %w", writeErr)
 	}
-	kind, rest, _ := strings.Cut(string(reported), " ")
-	switch kind {
-	case "pid":
-		pid, err := strconv.ParseUint(rest, 10, 32)
+	if id, started := strings.CutPrefix(string(reported), "pid "); started {
+		pid, err := strconv.ParseUint(id, 10, 32)
 		if err != nil {
 			return 0, fmt.Errorf("read detached child pid from the spawn intermediate: %w", err)
 		}
 		return uint32(pid), nil
-	case "error":
-		number, message, _ := strings.Cut(rest, " ")
-		errno, err := strconv.Atoi(number)
-		if err != nil {
-			return 0, fmt.Errorf("read detached child pid from the spawn intermediate: %w", err)
-		}
-		return 0, fmt.Errorf("spawn detached child process: %w",
-			&spawnDetachedError{message: message, errno: syscall.Errno(errno)})
 	}
-	return 0, fmt.Errorf("read detached child pid from the spawn intermediate: unexpected report %q", reported)
+	return 0, fmt.Errorf("spawn detached child process: %w", spawnReportError(string(reported)))
 }
 
-// spawnDetachedError is the grandchild's exec failure, with its OS error so
+// spawnDetachedError is another process's exec failure, with its OS error so
 // callers can tell "not found" from other failures.
 type spawnDetachedError struct {
 	message string

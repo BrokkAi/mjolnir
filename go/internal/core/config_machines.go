@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 
@@ -303,6 +304,66 @@ func validateMachines(machines map[MachineID]Machine) error {
 	return nil
 }
 
+// ValidateEditFrom refuses an edit that turned previous into c when it gives
+// an SSH machine a workspace_prefix no session can use, by the rule that
+// creates sessions. Validate cannot apply that rule, because it also runs on
+// load: a file that holds such a prefix must keep loading, and saving any
+// other setting must keep working. So a machine whose prefix and operating
+// system the edit left alone passes.
+func (c Config) ValidateEditFrom(previous Config) error {
+	before, after := storedSSHMachines(previous), storedSSHMachines(c)
+	for _, id := range sortedKeys(after) {
+		now := after[id]
+		os, prefix := now.SSH.Os, now.WorkspacePrefix
+		if _, ok := WorkspacePrefixForSSH(os, prefix); ok {
+			continue
+		}
+		was, existed := before[id]
+		if !existed {
+			was, existed = renamedSSHMachine(now.SSH, before, after)
+		}
+		if existed && was.SSH.Os == os && was.WorkspacePrefix == prefix {
+			continue
+		}
+		if os.IsWindows() {
+			return l10n.NewError(`machine %s: workspace_prefix %s must name a directory below the login's home, such as ~/workspaces, or below the root of a drive, such as C:\workspaces, without ..`,
+				debugString(string(id)), debugString(prefix))
+		}
+		return l10n.NewError("machine %s: workspace_prefix %s must name a directory below the login's home, such as ~/workspaces, or an absolute path below the root, such as /srv/workspaces, without ..",
+			debugString(string(id)), debugString(prefix))
+	}
+	return nil
+}
+
+// storedSSHMachines is every SSH machine a save of config would store,
+// including one that only a runtime brings.
+func storedSSHMachines(config Config) map[MachineID]MachineSsh {
+	machines := make(map[MachineID]Machine, len(config.Machines))
+	maps.Copy(machines, config.Machines)
+	for _, id := range sortedKeys(config.Targets) {
+		StoredTargetOf(id, config.Targets[id], machines)
+	}
+	ssh := map[MachineID]MachineSsh{}
+	for id, machine := range machines {
+		if machine, ok := machine.(MachineSsh); ok {
+			ssh[id] = machine
+		}
+	}
+	return ssh
+}
+
+// renamedSSHMachine is the machine of before that reached ssh under an id
+// after no longer has. While that id is still there, the machine is a copy of
+// it, not the same machine renamed.
+func renamedSSHMachine(ssh SshConnection, before, after map[MachineID]MachineSsh) (MachineSsh, bool) {
+	for _, id := range sortedKeys(before) {
+		if _, kept := after[id]; !kept && SSHConnectionEqual(before[id].SSH, ssh) {
+			return before[id], true
+		}
+	}
+	return MachineSsh{}, false
+}
+
 // StoredTarget is one runtime as the configuration file stores it: a kind,
 // the machine it runs on, and the settings that belong to the runtime rather
 // than the host (tag = "kind", kebab-case). Fields of this type are read with
@@ -322,6 +383,8 @@ type StoredTargetBare struct {
 	// Permissions is only meaningful on an SSH machine; a bare runtime on
 	// this machine always uses the configured approvals.
 	Permissions *PermissionMode
+	// WritablePaths is described on TargetTemplateLocalBare.
+	WritablePaths []string
 }
 
 type StoredTargetPodman struct {
@@ -408,6 +471,7 @@ func marshalStoredTargetJSON(s StoredTarget) ([]byte, error) {
 	switch s := s.(type) {
 	case StoredTargetBare:
 		object.fieldUnless(s.Permissions == nil, "permissions", s.Permissions)
+		object.fieldUnless(len(s.WritablePaths) == 0, "writable_paths", s.WritablePaths)
 	default:
 		object.flatten(*s.container())
 	}
@@ -446,6 +510,11 @@ func UnmarshalStoredTargetJSON(data []byte) (StoredTarget, error) {
 				return nil, err
 			}
 			value.Permissions = &mode
+		}
+		if raw, ok := fields["writable_paths"]; ok {
+			if err := json.Unmarshal(raw, &value.WritablePaths); err != nil {
+				return nil, err
+			}
 		}
 		return value, nil
 	case "podman":
@@ -504,16 +573,22 @@ func ResolveTarget(id string, target StoredTarget, machines map[MachineID]Machin
 			if target.Permissions != nil {
 				return nil, l10n.NewError("target %s sets permissions, which only applies to a bare runtime on an SSH machine", debugString(id))
 			}
-			return TargetTemplateLocalBare{}, nil
+			return TargetTemplateLocalBare{WritablePaths: slices.Clone(target.WritablePaths)}, nil
 		case MachineSsh:
 			permissions := PermissionModeGuardian
 			if target.Permissions != nil {
 				permissions = *target.Permissions
 			}
-			return TargetTemplateSshBare{SSH: machine.SSH, Permissions: permissions, WorkspacePrefix: machine.WorkspacePrefix}, nil
+			return TargetTemplateSshBare{
+				SSH: machine.SSH, Permissions: permissions, WorkspacePrefix: machine.WorkspacePrefix,
+				WritablePaths: slices.Clone(target.WritablePaths),
+			}, nil
 		case MachineAwsEc2:
 			if target.Permissions != nil {
 				return nil, l10n.NewError("target %s sets permissions, which only applies to a bare runtime on an SSH machine", debugString(id))
+			}
+			if len(target.WritablePaths) != 0 {
+				return nil, l10n.NewError("target %s sets writable_paths, which does not apply to an EC2 machine", debugString(id))
 			}
 			return TargetTemplateAwsEc2{
 				AWSProfile:            cloneStringPointer(machine.AWSProfile),
@@ -677,7 +752,7 @@ func StoredTargetOf(id string, target TargetTemplate, machines map[MachineID]Mac
 	}
 	switch target := target.(type) {
 	case TargetTemplateLocalBare:
-		return StoredTargetBare{MachineID: LocalMachineID}
+		return StoredTargetBare{MachineID: LocalMachineID, WritablePaths: slices.Clone(target.WritablePaths)}
 	case TargetTemplateLocalPodman:
 		return StoredTargetPodman{
 			MachineID:         localMachineFor(machines, target.ContainerTemplate.BuildCache, id),
@@ -697,8 +772,9 @@ func StoredTargetOf(id string, target TargetTemplate, machines map[MachineID]Mac
 		prefix := target.WorkspacePrefix
 		permissions := target.Permissions
 		return StoredTargetBare{
-			MachineID:   sshMachineID(machines, target.SSH, &prefix, nil, id),
-			Permissions: &permissions,
+			MachineID:     sshMachineID(machines, target.SSH, &prefix, nil, id),
+			Permissions:   &permissions,
+			WritablePaths: slices.Clone(target.WritablePaths),
 		}
 	case TargetTemplateSshPodman:
 		return StoredTargetPodman{

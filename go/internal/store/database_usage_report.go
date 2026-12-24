@@ -17,27 +17,21 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// reportTurnsSQL matches the expressions indexed by migration 125. Read the
-// selected time window once, regardless of how many historical descendants
-// its roots retain.
+// reportTurnsSQL matches the expressions indexed by migration 125 and, for
+// quiet turns, by quietTurnUsageRevision. Read the selected time window once,
+// regardless of how many historical descendants its roots retain.
 const reportTurnsSQL = `SELECT u.session_id, u.body, s.model, s.effort, s.profile,
             COALESCE(s.category, a.category), a.kind, s.model_identity, s.harness_kind
-    FROM session_turn_usage u
+    FROM ` + tokenUsageRows + ` u
     LEFT JOIN session_turn_selections s USING(session_id, command_id)
     LEFT JOIN subagent_accounting a ON a.child_session_id=u.session_id
     WHERE json_extract(u.body, '$.completed_at_ms') >= ?1
     AND json_extract(u.body, '$.completed_at_ms') <= ?2`
 
-const reportActiveSQL = `SELECT m.session_id, s.profile FROM materialized_sessions m
-    LEFT JOIN session_turn_selections s ON s.session_id=m.session_id
-        AND s.command_id=COALESCE(json_extract(m.active_turn_json, '$.steered_into'),
-                                  json_extract(m.active_turn_json, '$.command_id'))
-    WHERE m.active_turn_json IS NOT NULL
-    AND COALESCE(s.started_at_ms,
-        CASE WHEN json_extract(m.active_turn_json, '$.steered_into') IS NOT NULL
-                  AND m.running_started_at_ms IS NOT NULL
-             THEN MIN(m.running_started_at_ms, json_extract(m.active_turn_json, '$.started_at_ms'))
-        END, json_extract(m.active_turn_json, '$.started_at_ms')) <= ?1`
+// reportUnfinishedSQL is the unfinished turns that started by the end of the
+// window. The reader drops those that cannot have used anything in it.
+const reportUnfinishedSQL = `SELECT session_id, profile, running, started_at_ms FROM ` + unfinishedTurnsSQL + `
+    WHERE started_at_ms <= ?1`
 
 // LoadSessionUsageReport reads the report. models is each profile's newest
 // advertised model list, used to price model aliases.
@@ -376,6 +370,11 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 	if err != nil {
 		return core.SessionUsageReport{}, err
 	}
+	selected := func(atMs int64) bool {
+		return slices.ContainsFunc(intervals, func(interval [2]int64) bool {
+			return interval[0] <= atMs && atMs <= interval[1]
+		})
+	}
 	for _, row := range turnRows {
 		index, ok := owners[row.member]
 		if !ok {
@@ -386,13 +385,7 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 		if err != nil {
 			return core.SessionUsageReport{}, err
 		}
-		inRows := false
-		for _, interval := range intervals {
-			if interval[0] <= turn.CompletedAtMs && turn.CompletedAtMs <= interval[1] {
-				inRows = true
-				break
-			}
-		}
+		inRows := selected(turn.CompletedAtMs)
 		if inRows && row.turnProfile != nil {
 			profiles[*row.turnProfile] = struct{}{}
 		}
@@ -524,24 +517,30 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 			profileRoleGroup(row.turnProfile, *role).recordUnreportedTurn(model)
 		}
 	}
-	// A turn already running at the start of the window can still consume
-	// in it.
-	type runningTurn struct {
-		member  string
-		profile *string
+	type unfinishedTurn struct {
+		member      string
+		profile     *string
+		running     bool
+		startedAtMs int64
 	}
-	running, err := valuesQueryMap(tx, reportActiveSQL, []any{untilMs}, func(rows *sql.Rows) (runningTurn, error) {
-		var turn runningTurn
-		err := rows.Scan(&turn.member, &turn.profile)
+	unfinished, err := valuesQueryMap(tx, reportUnfinishedSQL, []any{untilMs}, func(rows *sql.Rows) (unfinishedTurn, error) {
+		var turn unfinishedTurn
+		err := rows.Scan(&turn.member, &turn.profile, &turn.running, &turn.startedAtMs)
 		return turn, err
 	})
 	if err != nil {
 		return core.SessionUsageReport{}, err
 	}
 	if len(intervals) == 0 {
-		running = nil
+		unfinished = nil
 	}
-	for _, turn := range running {
+	for _, turn := range unfinished {
+		// A turn that still runs can use tokens in any window after its start.
+		// Nothing records when a lost turn stopped, so it counts only where it
+		// started; otherwise it would make every later window partial.
+		if !turn.running && !selected(turn.startedAtMs) {
+			continue
+		}
 		if index, ok := owners[turn.member]; ok {
 			if turn.profile != nil {
 				profiles[*turn.profile] = struct{}{}

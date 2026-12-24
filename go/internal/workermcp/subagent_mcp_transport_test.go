@@ -207,7 +207,7 @@ func TestSpawnOrchestratorDispatchesTheNewWireAction(t *testing.T) {
 	}
 }
 
-func TestWorkerReplyAcknowledgmentFollowsTheCompleteLargeReply(t *testing.T) {
+func TestALargeWorkerReplyArrivesWhole(t *testing.T) {
 	socket := subagentSocket(t)
 	listener := subagentListen(t, socket)
 	report := strings.Repeat("large report λ", 10_000)
@@ -218,6 +218,7 @@ func TestWorkerReplyAcknowledgmentFollowsTheCompleteLargeReply(t *testing.T) {
 			if err != nil {
 				return err
 			}
+			defer conn.Close()
 			line, err := bufio.NewReader(conn).ReadBytes('\n')
 			if err != nil {
 				return err
@@ -230,37 +231,15 @@ func TestWorkerReplyAcknowledgmentFollowsTheCompleteLargeReply(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if err := subagentWriteLine(conn, subagentObject(
+			return subagentWriteLine(conn, subagentObject(
 				"accepted", true,
-				"acknowledgment_required", true,
 				"result", subagentObject(
 					"request_id", subagentValue(request, "request_id"),
 					"completed_at_ms", 2,
 					"is_error", false,
 					"message", string(message),
 				),
-			)); err != nil {
-				return err
-			}
-			_ = conn.Close()
-			conn, err = listener.Accept()
-			if err != nil {
-				return err
-			}
-			defer conn.Close()
-			line, err = bufio.NewReader(conn).ReadBytes('\n')
-			if err != nil {
-				return err
-			}
-			acknowledgment, err := subagentParseLine(line)
-			if err != nil {
-				return err
-			}
-			if !jsonvalue.Equal(subagentValue(acknowledgment, "acknowledge_result"), subagentValue(request, "request_id")) {
-				return fmt.Errorf("acknowledged %v", acknowledgment)
-			}
-			_, err = conn.Write([]byte(`{"accepted":true}` + "\n"))
-			return err
+			))
 		}()
 	}()
 	reply, isError, err := subagentCallWithBudget(socket, nil, core.SubagentMcpRoleParent,
@@ -362,7 +341,7 @@ func workerReplyWithMessage(t *testing.T, accepted bool, payload string) string 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return fmt.Sprintf(`{"accepted":%t,"acknowledgment_required":false,"result":{"is_error":true,"message":%s}}`, accepted, message)
+	return fmt.Sprintf(`{"accepted":%t,"result":{"is_error":true,"message":%s}}`, accepted, message)
 }
 
 // The worker answers a refused daemon-only call with the structured

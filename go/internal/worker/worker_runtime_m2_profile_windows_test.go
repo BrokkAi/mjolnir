@@ -38,7 +38,7 @@ func TestWindowsClaudeProfileExcludesGlobalInstructionsWithoutCacheLink(t *testi
 	config := launchConfig(profile)
 	config.SessionID, config.Harness = "session", core.HarnessKindClaude
 	config.Environment = map[string]string{core.HarnessKindClaude.HomeEnv(): profile, "HOME": otherHome, "XDG_CONFIG_HOME": xdg, "MJ_MBX_CONFIG_DIR": machine}
-	_, _, _, err := applyProfileConfiguration(context.Background(), root, &config, profileCapabilities{}, map[string]string{"USERPROFILE": user}, nil, nil)
+	_, _, _, err := applyProfileConfiguration(context.Background(), root, &config, profileCapabilities{}, map[string]string{"USERPROFILE": user}, gitHarnessSandbox{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

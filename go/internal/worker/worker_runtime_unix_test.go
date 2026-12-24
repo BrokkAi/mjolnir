@@ -184,6 +184,55 @@ func TestHistoryRoundTripsLargeRepliesWithoutDelegationOrDurableEvents(t *testin
 	}
 }
 
+// A worker start whose working directory does not answer ends with an error
+// that says so and leaves the stuck read behind. It is not the permanent
+// failure of a directory that is gone, which would stop later starts (#2314).
+func TestAStalledWorkingDirectoryEndsTheWorkerStart(t *testing.T) {
+	for _, ends := range []string{"timeout", "cancellation"} {
+		t.Run(ends, func(t *testing.T) {
+			root := t.TempDir()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			timeout := 50 * time.Millisecond
+			if ends == "cancellation" {
+				timeout = localPreparationStepTimeout
+			}
+			entered, unstall := make(chan struct{}), make(chan struct{})
+			defer close(unstall)
+			ended := make(chan error, 1)
+			go func() {
+				ended <- checkWorkingDirectory(ctx, root, "/stalled", timeout, func(string) (os.FileInfo, error) {
+					close(entered)
+					<-unstall
+					return nil, os.ErrNotExist
+				})
+			}()
+			<-entered
+			if ends == "cancellation" {
+				cancel()
+			}
+			var err error
+			select {
+			case err = <-ended:
+			case <-time.After(ioTimeout):
+				t.Fatal("the worker start waits for the stalled directory")
+			}
+			var permanent core.WorkerHarnessStartupFailure
+			if err == nil || errors.As(err, &permanent) || !strings.Contains(err.Error(), "/stalled") {
+				t.Fatalf("error = %#v, want an ordinary error that names the directory", err)
+			}
+			record, readErr := os.ReadFile(filepath.Join(root, startupEvidenceFile()))
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			// A worker that was told to stop did not fail to start.
+			if recorded := strings.Contains(string(record), "did not respond within"); recorded != (ends == "timeout") {
+				t.Fatalf("startup record = %s", record)
+			}
+		})
+	}
+}
+
 func preparationTestRelay(t *testing.T, root string) *RelayCell {
 	t.Helper()
 	durable, err := openRelay(t, root, "preparation-test", "1.0.0")
@@ -260,7 +309,8 @@ func preparationPrompt(text string) []acpschema.ContentBlock {
 // An upgrade or recovery replaces the launch configuration without
 // restaging the profile, so the worker's own harness start must write the DSH
 // home patch for a session that has none, and must rewrite it when the
-// effective policy changes.
+// effective policy changes. DSH replaces a plugin's whole config with that of
+// the home patch, so the patch also carries the settings of the person's own.
 func TestDshStartWritesTheHomePatchForAnUnstagedSessionAndFollowsThePolicy(t *testing.T) {
 	skipOnWindows(t, windowsLacksNativeDsh)
 	root := t.TempDir()
@@ -269,6 +319,10 @@ func TestDshStartWritesTheHomePatchForAnUnstagedSessionAndFollowsThePolicy(t *te
 		t.Fatal(err)
 	}
 	patch := filepath.Join(home, "dsh-home", "cordis.patch.yml")
+	personal := []byte("- id: agent-instructions\n  config: {maxBytes: 1, projectRootMarkers: [.hg]}\n")
+	if err := core.AtomicWrite(filepath.Join(home, "dsh-home/profiles/sdk/cordis.patch.yml"), personal); err != nil {
+		t.Fatal(err)
+	}
 	config := launchConfig(home)
 	config.Harness = core.HarnessKindDsh
 	config.Environment = map[string]string{core.HarnessKindDsh.HomeEnv(): home}
@@ -276,7 +330,7 @@ func TestDshStartWritesTheHomePatchForAnUnstagedSessionAndFollowsThePolicy(t *te
 		t.Helper()
 		if _, _, _, err := applyProfileConfiguration(context.Background(), root, config,
 			profileCapabilities{managedSubagent: false, reviewTools: false, subagentRole: nil},
-			map[string]string{}, nil, nil); err != nil {
+			map[string]string{}, gitHarnessSandbox{}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -294,7 +348,11 @@ func TestDshStartWritesTheHomePatchForAnUnstagedSessionAndFollowsThePolicy(t *te
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := core.DshNativeSubagentsPatch(policy.SuppressesNative()); string(written) != want {
+		want, err := core.DshSessionHomePatch(personal, policy.SuppressesNative())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(written) != want || !strings.Contains(want, "    projectRootMarkers: [\".hg\"]\n") {
 			t.Fatalf("%+v: patch %q, want %q", policy, written, want)
 		}
 	}
@@ -733,6 +791,31 @@ func TestPanickingPreparationEndsWithATypedStartupFailure(t *testing.T) {
 	}
 	if _, preparing := status.Borrow().state.(core.HarnessPreparationPreparing); !preparing {
 		t.Fatalf("%#v", status.Borrow().state)
+	}
+}
+
+// A step whose budget is spent before its work starts still runs the operation,
+// which may own something to clean up, but with a context that has already
+// ended. The work therefore cannot begin late and hold the preparation gate
+// after the step was reported as timed out (#2314).
+func TestABlockingPreparationStepStartsNoWorkAfterItsDeadline(t *testing.T) {
+	budget := preparationStepBudget{step: "session-keep", timeout: time.Second, deadline: time.Now().Add(-time.Second)}
+	type seen struct {
+		deadline time.Time
+		err      error
+	}
+	ran := make(chan seen, 1)
+	_, err := boundedBlockingPreparationStep(context.Background(), &budget, func(stepCtx context.Context) (struct{}, error) {
+		deadline, _ := stepCtx.Deadline()
+		ran <- seen{deadline: deadline, err: stepCtx.Err()}
+		return struct{}{}, errors.New("cancelled before the work")
+	})
+	if err == nil || err.Error() != budget.deadlineError().Error() {
+		t.Errorf("error = %v, want %v", err, budget.deadlineError())
+	}
+	got := <-ran
+	if !got.deadline.Equal(budget.deadline) || !errors.Is(got.err, context.DeadlineExceeded) {
+		t.Errorf("the operation saw deadline %v and %v, want %v and an ended context", got.deadline, got.err, budget.deadline)
 	}
 }
 
@@ -1674,6 +1757,42 @@ func TestRestartRefusesWhileATimedOutPreparationWriterIsLive(t *testing.T) {
 		t.Run(step.name, func(t *testing.T) {
 			exerciseTimedOutPreparationWriterRefusal(t, step.run)
 		})
+	}
+}
+
+// A failed in-place reload leaves the worker running, so a check stuck on a
+// file system that does not answer must hold up neither the next reload nor a
+// suspend, which joins the preparation gate.
+func TestAWritableDirectoryThatDoesNotRespondReleasesThePreparation(t *testing.T) {
+	gate := &preparationGate{}
+	writer, refusal := tryAcquirePreparationWriter(gate, "in-place harness restart move-a")
+	if refusal != nil {
+		t.Fatal(refusal.Message)
+	}
+	answer := make(chan struct{})
+	defer close(answer)
+	err := preparationWriterTrack(context.Background(), writer, func(prepCtx context.Context) error {
+		checkCtx, cancel := context.WithTimeout(prepCtx, 50*time.Millisecond)
+		defer cancel()
+		_, _, err := existingDirectories(checkCtx, []string{"/stalled"}, func(string) (os.FileInfo, error) {
+			<-answer
+			return nil, os.ErrNotExist
+		})
+		return err
+	})
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "/stalled") {
+		t.Fatalf("error = %v", err)
+	}
+	writer.release()
+	next, refusal := tryAcquirePreparationWriter(gate, "in-place harness restart move-b")
+	if refusal != nil {
+		t.Fatal(refusal.Message)
+	}
+	next.release()
+	select {
+	case <-gate.close():
+	case <-time.After(ioTimeout):
+		t.Fatal("a suspend waits for the stuck check")
 	}
 }
 

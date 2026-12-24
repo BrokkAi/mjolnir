@@ -678,65 +678,127 @@ func TestStagingReproducesTheSkillsTreeTheSyncWillPush(t *testing.T) {
 	}
 }
 
-func TestWindowsCodexStagingOmitsOnlyPosixFilesystemGrants(t *testing.T) {
-	home := t.TempDir()
-	config := `model = "example"
+// codexPathGrantConfig holds every place a Codex config can name a path.
+const codexPathGrantConfig = `# the person's own comment
+model = "example"
 default_permissions = "team"
 [permissions.personal]
 extends = ":workspace"
 [permissions.personal.filesystem]
-"/home/user/cache" = "write"
-"/mnt/data" = "read"
+glob_scan_max_depth = 3
 ":workspace_roots" = "write"
+":tmpdir" = { "scratch" = "write" }
+"/home/user/cache" = "write"
 "~/cache" = "write"
 "relative/path" = "read"
 "C:\\cache" = "write"
 "//server/share" = "read"
-[permissions.team]
-extends = ":workspace"
+"/etc/secret" = "deny"
+"/home/user/.ssh" = "none"
+"~/.aws" = "deny"
+"D:\\secret" = "deny"
+"/srv/mixed" = { "public" = "read", "*.key" = "deny" }
+"/srv/open" = { "." = "write" }
+[permissions.personal.workspace_roots]
+"/home/user/other" = true
+"/home/user/off" = false
+[permissions.personal.network.unix_sockets]
+"/run/docker.sock" = "allow"
+"/run/other.sock" = "deny"
 [permissions.team.filesystem]
 "/srv/team" = "read"
-"D:\\team" = "write"
+[features.network_proxy.unix_sockets]
+"/run/proxy.sock" = "allow"
+[sandbox_workspace_write]
+network_access = true
+writable_roots = ["/mnt/data"]
 [other]
 value = "preserved"
 `
-	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(config), 0600); err != nil {
-		t.Fatal(err)
+
+// A path in a profile names a place on the machine the profile belongs to, so
+// a session anywhere else must not be given access to whatever its own machine
+// has there. A denial stays where the target can express it.
+func TestCodexPathGrantsStayOnTheProfilesOwnMachine(t *testing.T) {
+	ssh := func(os core.SshHostOs) *core.SshTarget {
+		target := core.SshTargetFromSshConnection(&core.SshConnection{Host: "host.test", Os: os})
+		return &target
 	}
-	removed, err := FilterWindowsCodexFilesystemGrants(home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(removed, []string{"/home/user/cache", "/mnt/data", "/srv/team"}) {
-		t.Fatalf("removed %q", removed)
-	}
-	data, err := os.ReadFile(filepath.Join(home, "config.toml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var result map[string]any
-	if _, err := toml.Decode(string(data), &result); err != nil {
-		t.Fatal(err)
-	}
-	if result["model"] != "example" || result["other"].(map[string]any)["value"] != "preserved" {
-		t.Fatalf("unrelated settings changed: %v", result)
-	}
-	fs := result["permissions"].(map[string]any)["personal"].(map[string]any)["filesystem"].(map[string]any)
-	for _, key := range []string{":workspace_roots", "~/cache", "relative/path", `C:\cache`, "//server/share"} {
-		if _, ok := fs[key]; !ok {
-			t.Errorf("missing %q", key)
-		}
-	}
-	team := result["permissions"].(map[string]any)["team"].(map[string]any)["filesystem"].(map[string]any)
-	if result["default_permissions"] != "team" || team[`D:\team`] != "write" {
-		t.Fatalf("team settings changed: %v", result)
-	}
-	for _, table := range []map[string]any{fs, team} {
-		for _, key := range removed {
-			if _, ok := table[key]; ok {
-				t.Errorf("kept %q", key)
+	const granted = "//server/share /home/user/cache /home/user/other /mnt/data /run/docker.sock /run/proxy.sock /srv/mixed /srv/open /srv/team C:\\cache relative/path ~/cache"
+	posix := strings.Fields(strings.Replace(granted, "C:\\cache", "C:\\cache D:\\secret", 1))
+	windows := strings.Fields(strings.NewReplacer("/home/user/cache", "/etc/secret /home/user/.ssh /home/user/cache /home/user/off",
+		"/run/proxy.sock", "/run/other.sock /run/proxy.sock").Replace(granted))
+	for name, test := range map[string]struct {
+		backend core.TargetsTargetLocator
+		omitted []string
+	}{
+		"local bare":           {core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare}, nil},
+		"local Podman":         {core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalPodman}, posix},
+		"local Docker":         {core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalDocker}, posix},
+		"Apple container":      {core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorAppleContainer}, posix},
+		"SSH bare":             {core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: ssh(core.SshHostOsPosix)}, posix},
+		"SSH host bare":        {core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshHostBare, SSH: ssh(core.SshHostOsPosix)}, posix},
+		"SSH Podman":           {core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshPodman, SSH: ssh(core.SshHostOsPosix)}, posix},
+		"EC2":                  {core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorAwsEc2}, posix},
+		"SSH bare, on Windows": {core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: ssh(core.SshHostOsWindows)}, windows},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			path := filepath.Join(home, "config.toml")
+			writeFixture(t, path, []byte(codexPathGrantConfig))
+			omitted, err := OmitProfilePathGrants(core.HarnessKindCodex, home, &test.backend)
+			if err != nil {
+				t.Fatal(err)
 			}
-		}
+			if !slices.Equal(omitted, test.omitted) {
+				t.Fatalf("omitted %q, want %q", omitted, test.omitted)
+			}
+			staged := readFixture(t, path)
+			if len(omitted) == 0 {
+				if staged != codexPathGrantConfig {
+					t.Fatalf("the config changed though nothing was omitted:\n%s", staged)
+				}
+				return
+			}
+			var got, want map[string]any
+			if _, err := toml.Decode(staged, &got); err != nil {
+				t.Fatal(err)
+			}
+			denied := `"/etc/secret" = "deny"
+"/home/user/.ssh" = "none"
+"/srv/mixed" = { "*.key" = "deny" }
+`
+			roots, sockets := `"/home/user/off" = false`, `"/run/other.sock" = "deny"`
+			if test.backend.HostOS().IsWindows() {
+				denied, roots, sockets = `"D:\\secret" = "deny"`, "", ""
+			}
+			if _, err := toml.Decode(fmt.Sprintf(`model = "example"
+default_permissions = "team"
+[permissions.personal]
+extends = ":workspace"
+[permissions.personal.filesystem]
+glob_scan_max_depth = 3
+":workspace_roots" = "write"
+":tmpdir" = { "scratch" = "write" }
+"~/.aws" = "deny"
+%s
+[permissions.personal.workspace_roots]
+%s
+[permissions.personal.network.unix_sockets]
+%s
+[permissions.team.filesystem]
+[features.network_proxy.unix_sockets]
+[sandbox_workspace_write]
+network_access = true
+[other]
+value = "preserved"
+`, denied, roots, sockets), &want); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("staged config = %v\nwant %v", got, want)
+			}
+		})
 	}
 }
 

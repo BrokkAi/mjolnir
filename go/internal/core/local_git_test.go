@@ -453,7 +453,7 @@ func TestGitStatusNamesFilesAsTheyAreOnDiskForRealGitOutput(t *testing.T) {
 		write("quo\"te.txt", "q\n")
 	}
 	write("tracked 日本.txt", "x\ny\n")
-	status := ParseGitStatus(path, "main", nil, readTestGit(t, path, NumstatArgs[:]...), readTestGit(t, path, StatusArgs[:]...))
+	status := ParseGitStatus(path, readTestGit(t, path, StatusArgs[:]...), readTestGit(t, path, NumstatArgs[:]...))
 	var files [][2]string
 	for _, file := range status.Changed {
 		files = append(files, [2]string{file.Path, file.Kind()})
@@ -487,13 +487,10 @@ func TestGitStatusNamesFilesAsTheyAreOnDiskForRealGitOutput(t *testing.T) {
 }
 
 func TestGitStatusParsingJoinsPorcelainNamesWithNumstatCounts(t *testing.T) {
-	aheadBehind := "2\t1\n"
 	status := ParseGitStatus(
 		"/work",
-		"feature/x\n",
-		&aheadBehind,
+		"## feature/x...origin/x [ahead 1, behind 2]\x00 M src/main.rs\x00?? notes.md\x00R  new.rs\x00old.rs\x00A  logo.png\x00",
 		"12\t3\tsrc/main.rs\x00-\t-\tlogo.png\x00\t5\t\x00old.rs\x00new.rs\x00",
-		" M src/main.rs\x00?? notes.md\x00R  new.rs\x00old.rs\x00A  logo.png\x00",
 	)
 	if status.Branch != "feature/x" {
 		t.Fatalf("branch = %q", status.Branch)
@@ -524,11 +521,11 @@ func TestGitStatusParsingJoinsPorcelainNamesWithNumstatCounts(t *testing.T) {
 		t.Fatalf("row = %q", got)
 	}
 
-	clean := ParseGitStatus("/work", "main", nil, "", "")
+	clean := ParseGitStatus("/work", "## main\x00", "")
 	if got := clean.RowText(); got != "⎇ main" {
 		t.Fatalf("clean row = %q", got)
 	}
-	none := ParseGitStatus("/work", "not a git checkout", nil, "", "")
+	none := SessionGitStatus{Checkout: "/work", Branch: "not a git checkout"}
 	if got := none.RowText(); got != "" {
 		t.Fatalf("no repository row = %q", got)
 	}
@@ -570,4 +567,43 @@ func TestAWindowsGitPathIsKeptAsGitPrintedIt(t *testing.T) {
 	if _, err := ResolveGitPath("relative", "C:/work/repo/.git"); err == nil {
 		t.Fatal("accepted a relative directory")
 	}
+}
+
+// The branch header comes from the target's own git, whatever its version, so
+// real git writes every form the parser reads.
+func TestGitStatusReadsTheBranchHeaderRealGitWrites(t *testing.T) {
+	path := initializedTestRepository(t)
+	commit := func(message string) {
+		runTestGit(t, path, "-c", "user.name=Status Test", "-c", "user.email=status@example.test", "commit", "-q", "--allow-empty", "-m", message)
+	}
+	expect := func(state, row string, counted bool) {
+		t.Helper()
+		status := ParseGitStatus(path, readTestGit(t, path, StatusArgs[:]...), "")
+		if got := status.RowText(); got != row || (status.Ahead != nil) != counted || (status.Behind != nil) != counted {
+			t.Errorf("%s: row = %q, ahead/behind = %v/%v", state, got, status.Ahead, status.Behind)
+		}
+	}
+	upstream := func(args ...string) {
+		runTestGit(t, path, append([]string{"update-ref"}, args...)...)
+	}
+	expect("no commit", "⎇ main", false)
+	commit("one")
+	expect("no upstream", "⎇ main", false)
+	runTestGit(t, path, "config", "remote.origin.url", "https://example.test/x.git")
+	runTestGit(t, path, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+	runTestGit(t, path, "config", "branch.main.remote", "origin")
+	runTestGit(t, path, "config", "branch.main.merge", "refs/heads/main")
+	expect("upstream gone", "⎇ main", false)
+	upstream("refs/remotes/origin/main", "HEAD")
+	expect("up to date", "⎇ main", true)
+	commit("two")
+	expect("ahead", "⎇ main ↑1", true)
+	upstream("refs/remotes/origin/main", "HEAD")
+	runTestGit(t, path, "reset", "-q", "--hard", "HEAD~1")
+	expect("behind", "⎇ main ↓1", true)
+	commit("three")
+	commit("four")
+	expect("diverged", "⎇ main ↑2 ↓1", true)
+	runTestGit(t, path, "checkout", "-q", "--detach")
+	expect("detached", "⎇ detached HEAD", false)
 }
