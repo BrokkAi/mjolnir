@@ -968,12 +968,15 @@ func TestConfirmedSuspendKeepsVerifiedPartialArchive(t *testing.T) {
 func TestFinalSyncFailureRetainsTheStoppedCheckout(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	const child = "MJ_FINAL_SUSPEND_FAILURE_CHILD"
-	if _, inChild := os.LookupEnv(child); !inChild {
-		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(lifecycleTestsModule, t.Name())).
-			Env(child, "1").
-			Env("MJ_INSTANCE", "final-suspend-failure").
-			Env(core.LatchRelayMaxProtocol, strconv.FormatUint(uint64(core.RelayManagedWorktreeSyncProtocol), 10)).
-			IsolatedStore(t.TempDir()))
+	mode, inChild := os.LookupEnv(child)
+	if !inChild {
+		for _, mode := range []string{"normal", "history"} {
+			runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(lifecycleTestsModule, t.Name())).
+				Env(child, mode).
+				Env("MJ_INSTANCE", "final-suspend-failure").
+				Env(core.LatchRelayMaxProtocol, strconv.FormatUint(uint64(core.RelayManagedWorktreeSyncProtocol), 10)).
+				IsolatedStore(t.TempDir()))
+		}
 		return
 	}
 	installIsolatedWriter(t)
@@ -1026,6 +1029,7 @@ func TestFinalSyncFailureRetainsTheStoppedCheckout(t *testing.T) {
 	// Rust drops the suspend after 30 seconds; the deadline ends it here.
 	suspendCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	historyOnly := mode == "history"
 	yielded, probed, prepared := false, false, false
 	executor := &checkpointTestsExecutor{
 		beginResumable: func() error {
@@ -1038,7 +1042,7 @@ func TestFinalSyncFailureRetainsTheStoppedCheckout(t *testing.T) {
 		},
 		endResumable: func(label string) error {
 			if label == "prepare final suspend sync" {
-				prepared = yielded && probed
+				prepared = yielded && probed != historyOnly
 			}
 			yielded = false
 			return nil
@@ -1058,7 +1062,7 @@ func TestFinalSyncFailureRetainsTheStoppedCheckout(t *testing.T) {
 		&channels.Control,
 		nil,
 		SourceTargetDispositionDestroy,
-		&core.SuspendConsent{},
+		&core.SuspendConsent{HistoryOnly: historyOnly},
 		nil,
 		nil,
 		nil,
@@ -1074,7 +1078,7 @@ func TestFinalSyncFailureRetainsTheStoppedCheckout(t *testing.T) {
 		t.Fatalf("%v", alternateErrorText(err))
 	}
 	if !prepared || yielded {
-		t.Fatal("final decision did not yield admission for its probe")
+		t.Fatalf("unexpected probe or admission state for %s", mode)
 	}
 	if info, err := os.Stat(checkout); err != nil || !info.IsDir() {
 		t.Fatalf("the stopped checkout was not retained: %v", err)

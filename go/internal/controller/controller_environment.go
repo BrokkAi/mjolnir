@@ -1811,7 +1811,7 @@ func (m *missingWorkingDirectory) refusal() core.Refusal {
 	if m.survivor {
 		return core.RefusalPreconditionf("The working directory %s no longer exists. Restore it or run Suspend with --history-only. This option does not save Git changes still in the workspace.", m.path)
 	}
-	return core.RefusalPreconditionf("The working directory %s no longer exists. Suspend again to save the conversation, or recreate the directory and resume.", m.path)
+	return core.RefusalPreconditionf("The working directory %s no longer exists. Recreate the directory and resume, or suspend again to save the conversation. If Suspend cannot keep the earlier Git changes, --history-only replaces them with the conversation alone.", m.path)
 }
 
 // missingCheckout changes the normal lifecycle only on proven absence.

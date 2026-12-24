@@ -55,10 +55,6 @@ func TestCancelSuspendMissingCheckout(t *testing.T) {
 					requireNoError(t, err)
 					requireNoError(t, store.RecordSuspendGeneration(id, 1, true))
 				}
-				if source == "recorded" {
-					// A failed rollback must not erase the cancellation before handoff.
-					requireNoError(t, attempt.recordRestart(errors.New("rollback interrupted"), executor))
-				}
 			default:
 				cancelled.Store(true)
 			}
@@ -107,9 +103,9 @@ func TestCancelSuspendMissingCheckout(t *testing.T) {
 				retry, err := originDeltaSuspendLoad(&ctl, id, executor)
 				requireNoError(t, err)
 				requireNoError(t, retry.accept(executor, false, true))
-				restart, present, err := retry.restartAndReceipt(executor, true)
+				_, present, err := retry.receipt(executor)
 				requireNoError(t, err)
-				if retry.operation == attempt.operation || restart != nil || present != nil {
+				if retry.operation == attempt.operation || retry.restart != nil || present {
 					t.Fatal("retry reused the failed stop")
 				}
 			}
@@ -134,6 +130,7 @@ func TestSuspendMissingCheckoutPriorGit(t *testing.T) {
 	requireNoError(t, os.MkdirAll(mirror, 0700))
 	snapshot, err := checkpoint.CaptureLiveWorkspaceSnapshot(checkpoint.SystemGit{}, source, filepath.Join(mirror, "pack"), &source, nil)
 	requireNoError(t, err)
+	snapshot.Metadata.Prerequisites = []string{store.TestGit(source, []string{"rev-parse", "HEAD"})}
 	metadata, err := core.SerdeJSON(snapshot.Metadata)
 	requireNoError(t, err)
 	fields, file := lifecycleBFieldsFile(t)
@@ -150,8 +147,90 @@ func TestSuspendMissingCheckoutPriorGit(t *testing.T) {
 	manifest := checkpoint.Manifest{Files: files, PrimaryRepository: ctlStr(HostCheckoutRepository), RepositoriesCovered: []string{HostCheckoutRepository}, Git: core.GitCaptureCaptured{}, GitOrdinal: &ordinal, GitOrdinals: map[string]uint64{}, RetainedCheckouts: map[string]string{}, GitNotices: []string{}, Trigger: "test"}
 	empty := core.MaterializedSessionEmpty(id)
 	requireNoError(t, store.SaveMaterializedSession(&empty))
-	publishTestGeneration(t, id, 1, "one", mustMarshalManifest(t, &manifest))
 	repos := []core.SyncRepository{{ID: HostCheckoutRepository, Primary: true}}
+	manager := sessionruntime.SessionManagerControl{SessionGate: core.NewRecoveryGate()}
+	slot := manager.SessionGate.ProjectMemorySyncSlot(id)
+	// An ordinary sync already past its last cancellation point can still
+	// publish. Exercise both an empty inventory and a prior Git generation.
+	for index, name := range []string{"first publish", "next publish"} {
+		t.Run(name, func(t *testing.T) {
+			guard, turn, ok := slot.StartTurn()
+			if !ok {
+				t.Fatal("ordinary sync could not start")
+			}
+			defer guard.Release()
+			done := make(chan struct{})
+			var choice sessionruntime.FinalSyncSelection
+			var selectErr error
+			go func() {
+				defer close(done)
+				choice, selectErr = ctl.selectSuspendGit(t.Context(), &manager, id, source, repos, core.ProcessExecutor{})
+			}()
+			select {
+			case <-turn.Done():
+			case <-done:
+				t.Errorf("selected Git while a publish was still pending: %v", selectErr)
+			}
+			next := manifest
+			if index > 0 {
+				next.GitCaptureTimes = &map[string]string{HostCheckoutRepository: "2026-01-01T00:00:00Z"}
+			}
+			publishTestGeneration(t, id, int64(index+1), name, mustMarshalManifest(t, &next))
+			guard.Release()
+			<-done
+			defer choice.Exclusion.Release()
+			requireNoError(t, selectErr)
+			if choice.Prior == nil || choice.Prior.Oldest.IsZero() != (index == 0) {
+				t.Fatal("did not select the completed publication")
+			}
+			if extra, _, ok := slot.StartTurn(); ok {
+				extra.Release()
+				t.Fatal("ordinary sync started before final sync was queued")
+			}
+		})
+	}
+	t.Run("cancel waiting for publication", func(t *testing.T) {
+		guard, turn, ok := slot.StartTurn()
+		if !ok {
+			t.Fatal("could not start ordinary sync")
+		}
+		defer guard.Release()
+		var cancel atomic.Bool
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		go func() {
+			select {
+			case <-turn.Done():
+				cancel.Store(true)
+			case <-ctx.Done():
+			}
+		}()
+		choice, err := ctl.selectSuspendGit(ctx, &manager, id, source, repos, core.NewCancellableProcessExecutor(&cancel))
+		defer choice.Exclusion.Release()
+		if !errors.Is(err, core.ErrOperationCancelled) {
+			t.Fatalf("expected cancellation while waiting, got %v", err)
+		}
+	})
+	checkRefusal := func(t *testing.T, executor core.CommandExecutor) error {
+		t.Helper()
+		prior, err := ctl.loadSuspendPriorGit(id, source, repos, executor)
+		if prior != nil || err == nil || !strings.Contains(err.Error(), "--history-only") {
+			t.Fatalf("want refusal preserving saved Git, got %v, %v", prior, err)
+		}
+		cause := err
+		record, err := store.LoadPublishedGeneration(id)
+		requireNoError(t, err)
+		if record == nil || record.Generation != 2 {
+			t.Fatalf("replaced published generation: %v", record)
+		}
+
+		for _, f := range manifest.Files {
+			if _, err := os.Stat(filepath.Join(mirror, f.Storage)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return cause
+	}
 	t.Run("transport", func(t *testing.T) {
 		executor := &checkpointTestsExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
 			if cmd.Purpose != "check local checkpoint source" {
@@ -159,10 +238,7 @@ func TestSuspendMissingCheckoutPriorGit(t *testing.T) {
 			}
 			return core.CommandOutput{Status: 255}, nil
 		}}
-		_, cause := ctl.loadSuspendPriorGit(id, source, repos, executor)
-		if cause == nil {
-			t.Fatal("transport failure discarded earlier Git")
-		}
+		cause := checkRefusal(t, executor)
 		attempt, err := originDeltaSuspendLoad(&ctl, id, core.ProcessExecutor{})
 		requireNoError(t, err)
 		requireNoError(t, attempt.accept(core.ProcessExecutor{}, false, true))
@@ -174,15 +250,15 @@ func TestSuspendMissingCheckoutPriorGit(t *testing.T) {
 			t.Fatal("transport failure completed Suspend")
 		}
 		record := lifecycleCRequireDurableState(t, id, core.SessionStateError, err.Error())
-		if record.LastCheckpointError == nil || !strings.Contains(*record.LastCheckpointError, cause.Error()) {
+		if record.LastCheckpointError == nil || !strings.Contains(*record.LastCheckpointError, "checkpoint source") {
 			t.Fatalf("lost source error: %v", err)
 		}
 		// Suspending again would fail the same way while the source is gone.
-		if record.LastError == nil || !strings.Contains(*record.LastError, source) || !strings.Contains(*record.LastError, "--history-only") {
+		if record.LastError == nil || !strings.Contains(*record.LastError, source) || !strings.Contains(*record.LastError, "--history-only") || !strings.Contains(*record.LastError, "still saved") {
 			t.Fatalf("no way to finish: %v", record.LastError)
 		}
 	})
-	t.Run("no base or reflog", func(t *testing.T) {
+	t.Run("source repaired without a base or reflog", func(t *testing.T) {
 		live, err := ctl.LiveSyncRepositories(id, core.ProcessExecutor{})
 		requireNoError(t, err)
 		prior, err := ctl.loadSuspendPriorGit(id, source, live, core.ProcessExecutor{})
@@ -191,10 +267,48 @@ func TestSuspendMissingCheckoutPriorGit(t *testing.T) {
 			t.Fatal("lost prior capture")
 		}
 	})
-	requireNoError(t, os.Remove(filepath.Join(mirror, "metadata.json")))
-	if prior, err := ctl.loadSuspendPriorGit(id, source, repos, core.ProcessExecutor{}); prior != nil || err != nil {
-		t.Fatalf("damaged capture: %v, %v", prior, err)
-	}
+	t.Run("missing object", func(t *testing.T) {
+		cause := checkRefusal(t, &checkpointTestsExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+			if cmd.Purpose == "check local checkpoint objects" {
+				return core.CommandOutput{Stdout: []byte(snapshot.Metadata.Prerequisites[0] + " missing\n")}, nil
+			}
+			return core.ProcessExecutor{}.Execute(cmd)
+		}})
+		if !strings.Contains(alternateErrorText(cause), "missing required Git objects") {
+			t.Fatal(cause)
+		}
+	})
+	t.Run("damaged", func(t *testing.T) {
+		path := filepath.Join(mirror, "metadata.json")
+		requireNoError(t, os.WriteFile(path, []byte("bad"), 0600))
+		if cause := checkRefusal(t, core.ProcessExecutor{}); !strings.Contains(alternateErrorText(cause), "verify published mirror files") {
+			t.Fatal(cause)
+		}
+		requireNoError(t, os.WriteFile(path, metadata, 0600))
+	})
+	t.Run("unreadable manifest", func(t *testing.T) {
+		path := filepath.Join(mirror, "next publish", "manifest.json")
+		data, err := os.ReadFile(path)
+		requireNoError(t, err)
+		requireNoError(t, os.WriteFile(path, []byte("{}"), 0600))
+		if cause := checkRefusal(t, core.ProcessExecutor{}); !strings.Contains(alternateErrorText(cause), "mirror manifest SHA-256 mismatch") {
+			t.Fatal(cause)
+		}
+		requireNoError(t, os.WriteFile(path, data, 0600))
+	})
+	t.Run("retained only", func(t *testing.T) {
+		manifest.Files = []checkpoint.ManifestFile{file}
+		manifest.RetainedCheckouts[HostCheckoutRepository] = source
+		manifest.GitOrdinal = nil
+		publishTestGeneration(t, id, 3, "three", mustMarshalManifest(t, &manifest))
+		prior, err := ctl.loadSuspendPriorGit(id, source, repos, &checkpointTestsExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+			t.Fatalf("checked retained source: %s", cmd.Purpose)
+			return core.CommandOutput{}, nil
+		}})
+		if prior != nil || err != nil {
+			t.Fatalf("retained only: %v, %v", prior, err)
+		}
+	})
 }
 
 func TestSuspendMissingCheckoutRollbackHandoff(t *testing.T) {

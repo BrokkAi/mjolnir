@@ -42,7 +42,7 @@ func TestSuspendMissingCheckoutAndResume(t *testing.T) {
 				git("clone", "--bare", ".", origin)
 				git("remote", "add", "origin", origin)
 				git("fetch", "origin")
-				if kind == "worktree" {
+				if kind != "filesystem" {
 					git("remote", "set-url", "origin", "git://127.0.0.1:1/origin.git")
 				}
 				path := filepath.Join(root, "attached")
@@ -81,22 +81,21 @@ func TestSuspendMissingCheckoutAndResume(t *testing.T) {
 			}
 			var pack string
 			if kind != "plain" {
-				deadline := time.Now().Add(localSessionWait)
-				for pack == "" {
-					_, pack = mirror()
-					if time.Now().After(deadline) {
-						t.Fatal("tracked edit was never captured")
-					}
-					if pack == "" {
-						time.Sleep(200 * time.Millisecond)
-					}
-				}
+				waitUntil(t, time.Now().Add(localSessionWait), 100*time.Millisecond, func() bool { _, pack = mirror(); return pack != "" }, "tracked edit was never captured")
 				git("worktree", "remove", "--force", l.project)
 			} else if err := os.RemoveAll(l.project); err != nil {
 				t.Fatal(err)
 			}
 			if kind == "worktree" {
 				recoverMissingCheckout(t, l, "cancelled")
+			} else if kind == "filesystem" {
+				checkFailedSuspend(t, l, true)
+				if _, saved := mirror(); saved != pack {
+					t.Fatal("refusal discarded the saved Git pack")
+				}
+				l.succeed("suspend", "--session", l.session, "--history-only")
+				l.wait("suspended", "after explicit history-only retry")
+				pack = ""
 			} else {
 				l.succeed("suspend", "--session", l.session)
 				l.wait("suspended", "after suspend")
@@ -105,21 +104,30 @@ func TestSuspendMissingCheckoutAndResume(t *testing.T) {
 			if manifest == nil {
 				t.Fatal("no sealed mirror")
 			}
-			// A filesystem origin cannot pass the final portability check.
-			if kind == "filesystem" {
-				pack = ""
-			}
 			if manifest.HistoryOnly != (kind == "filesystem") || stored != pack {
 				t.Fatalf("sealed history only=%v pack=%q, want pack=%q", manifest.HistoryOnly, stored, pack)
+			}
+			checkGuidance := func(text string) {
+				t.Helper()
+				for _, kindArg := range []string{"patch", "bundle"} {
+					cmd := "mj export --session " + l.session + " --kind " + kindArg
+					if strings.Contains(text, cmd) != (kind == "worktree") {
+						t.Fatalf("unexpected export advice: %s", text)
+					}
+				}
 			}
 			checkTranscript := func() {
 				t.Helper()
 				history := string(l.succeed("transcript", "--session", l.session, "--json"))
+				checkGuidance(history)
+				if kind == "filesystem" && strings.Contains(history, "no longer exists") {
+					t.Fatal("explicit history-only added a missing-directory notice")
+				}
 				notice := "is saving the conversation without it."
 				if kind == "worktree" {
 					notice = "is saving the conversation and the Git changes captured at"
 				}
-				if !strings.Contains(history, "before deletion") || !strings.Contains(history, notice) {
+				if !strings.Contains(history, "before deletion") || kind != "filesystem" && !strings.Contains(history, notice) {
 					t.Fatalf("missing history or notice: %s", history)
 				}
 			}
@@ -131,6 +139,7 @@ func TestSuspendMissingCheckoutAndResume(t *testing.T) {
 			if refused.Status.Success() || !strings.Contains(string(refused.Stderr), filepath.Base(l.project)) || !strings.Contains(string(refused.Stderr), "git worktree add") {
 				t.Fatalf("resume: %s %s", refused.Stdout, refused.Stderr)
 			}
+			checkGuidance(string(refused.Stderr))
 			l.wait("suspended", "after refused resume")
 			if kind == "worktree" {
 				git("worktree", "add", l.project, "attached")
@@ -206,20 +215,6 @@ func recoverMissingCheckout(t *testing.T, l localSession, phase string) {
 			time.Sleep(50 * time.Millisecond)
 		}
 	}
-	revision := func() int {
-		t.Helper()
-		var launch struct {
-			Revision int `json:"revision"`
-		}
-		data, err := os.ReadFile(filepath.Join(l.workerRoot, core.WorkerLaunchStateFile))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := json.Unmarshal(data, &launch); err != nil {
-			t.Fatal(err)
-		}
-		return launch.Revision
-	}
 	l.succeed("suspend", "--session", l.session)
 	interrupt(suspendAcceptedHook)
 	if phase == "published" {
@@ -250,7 +245,33 @@ func recoverMissingCheckout(t *testing.T, l localSession, phase string) {
 	if err := core.WorkerSuspendWrite(l.workerRoot, core.WorkerSuspendRestart, core.SuspendReceipt{Operation: operation.Operation(), Error: &reason}); err != nil {
 		t.Fatal(err)
 	}
+	checkFailedSuspend(t, l, false)
+	l.succeed("suspend", "--session", l.session)
+	l.wait("suspended", "after retry")
+}
+
+func checkFailedSuspend(t *testing.T, l localSession, filesystem bool) {
+	t.Helper()
+	revision := func() int {
+		t.Helper()
+		var launch struct {
+			Revision int `json:"revision"`
+		}
+		data, err := os.ReadFile(filepath.Join(l.workerRoot, core.WorkerLaunchStateFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(data, &launch); err != nil {
+			t.Fatal(err)
+		}
+		return launch.Revision
+	}
 	before := revision()
+	if filesystem {
+		l.succeed("suspend", "--session", l.session)
+		// One checkpoint-only launch writes pending and accepted revisions.
+		before += 2
+	}
 	for range 2 {
 		l.succeed("workspaces", "list", "--json")
 		deadline := time.Now().Add(localSessionWait)
@@ -264,18 +285,22 @@ func recoverMissingCheckout(t *testing.T, l localSession, phase string) {
 				t.Fatal(err)
 			}
 			if view.State != "suspending" || time.Now().After(deadline) {
-				if view.State != "error" || !strings.Contains(view.Error, l.project) {
+				if view.State != "error" || !strings.Contains(view.Error, l.project) || filesystem && !strings.Contains(view.Error, "--history-only") {
 					t.Fatalf("expected error naming missing directory: %s", data)
 				}
 				break
 			}
 			time.Sleep(100 * time.Millisecond)
 		}
+		if filesystem {
+			launch, err := core.WorkerLaunchConfigRead(filepath.Join(l.workerRoot, core.FencedWorkerSettingsFile))
+			if err != nil || launch.RunMode != core.WorkerRunModeCheckpointOnly {
+				t.Fatalf("expected checkpoint-only launch, got %v (%v)", launch.RunMode, err)
+			}
+		}
 		if after := revision(); after != before {
 			t.Fatalf("launched during rollback: revision %d -> %d", before, after)
 		}
 		l.succeed("daemon", "stop")
 	}
-	l.succeed("suspend", "--session", l.session)
-	l.wait("suspended", "after retry")
 }

@@ -394,10 +394,8 @@ func TestWaitForStopRunsShutdownOnlyCommandsAfterCancellationOnNonLocalTarget(t 
 	if polls := targetFake.alivePolls.Load(); polls != 2 {
 		t.Fatalf("alive polls = %d, want 2", polls)
 	}
-	reason, present, err := attempt.restartReason(targetFake)
-	requireNoError(t, err)
-	if !present || reason != "suspend was cancelled" {
-		t.Fatalf("restart reason = %q, present = %v; want \"suspend was cancelled\"", reason, present)
+	if attempt.restart == nil || *attempt.restart != "suspend was cancelled" {
+		t.Fatal("lost restart reason")
 	}
 
 	// Shutdown arriving after the person's cancel interrupts the wait at its

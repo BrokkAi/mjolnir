@@ -301,26 +301,15 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 		return false, false, err
 	}
 
-	// The restart reason this stop was given, if any.
-	readReason := func(attempt *originDeltaSuspend, reader core.CommandExecutor) (*string, error) {
-		reason, present, err := attempt.restartReason(reader)
-		if err != nil || !present {
-			return nil, err
+	recordCancellation := func(attempt *originDeltaSuspend) error {
+		if !owningSuspend || !userCancelled() {
+			return nil
 		}
-		return &reason, nil
-	}
-	restartReason := func(attempt *originDeltaSuspend) (*string, error) {
-		switch {
-		case !userCancelled():
-			return readReason(attempt, executor)
-		case owningSuspend:
-			reason, err := controllerRecordSuspendCancellation(attempt, cleanup)
-			if err != nil {
-				return nil, err
-			}
-			return &reason, nil
+		text := "suspend was cancelled"
+		if attempt.alreadyQuiescent() {
+			text = "operation cancelled before parked capture"
 		}
-		return readReason(attempt, cleanup)
+		return attempt.recordRestart(errors.New(text), cleanup)
 	}
 	liveWorkerMode := func(attempt *originDeltaSuspend) (core.WorkerRunMode, bool, error) {
 		if userCancelled() {
@@ -328,7 +317,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 		}
 		return attempt.liveWorkerMode(executor)
 	}
-	var restart *string
+
 	if attempt := originDelta; attempt != nil {
 		if core.TestHooksEnabled() {
 			if err := core.ReachTestHook("origin_delta_after_preflight"); err != nil {
@@ -342,13 +331,11 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 				return false, false, err
 			}
 		} else {
-			var err error
-			restart, err = restartReason(attempt)
-			if err != nil {
+			if err := recordCancellation(attempt); err != nil {
 				return false, false, err
 			}
-			if !owningSuspend && restart != nil {
-				reason := *restart
+			if !owningSuspend && attempt.restart != nil {
+				reason := *attempt.restart
 				dropHeldRelay(heldRelay)
 				return false, false, c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, manager, attempt, previous, errors.New(reason))
 			}
@@ -378,7 +365,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 			applyCloseCheckpointFailure(record, previous, children, now(), harnessFailure)
 			return c.persistFailedCheckpointStateOrRestore(sessionID, previous, children)
 		}
-		if !attempt.requestRecorded() && restart == nil {
+		if !attempt.requestRecorded() && attempt.restart == nil {
 			if manageBorrowers && !checkedStop {
 				if err := stopBorrowers(); err != nil {
 					return false, false, err
@@ -627,9 +614,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 				if !owningSuspend || !userCancelled() {
 					return false, false, liveStop
 				}
-				var err error
-				restart, err = restartReason(attempt)
-				if err != nil {
+				if err := recordCancellation(attempt); err != nil {
 					return false, false, err
 				}
 				// A failed observation may leave the original worker
@@ -639,53 +624,24 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 				}
 			}
 		}
-		// An owning cancelled Suspend records its restart instead of
-		// reading it; anything else reads restart and receipt together.
-		var receipt *core.SuspendReceipt
-		if restart == nil && owningSuspend && userCancelled() {
-			var err error
-			restart, err = restartReason(attempt)
-			if err != nil {
-				return false, false, err
-			}
-			_, receipt, err = attempt.restartAndReceipt(cleanup, false)
-			if err != nil {
-				return false, false, err
-			}
-		} else {
-			wantRestart := restart == nil
-			var read *string
-			var err error
-			if userCancelled() {
-				read, receipt, err = attempt.restartAndReceipt(cleanup, wantRestart)
-			} else {
-				read, receipt, err = attempt.restartAndReceipt(executor, wantRestart)
-			}
-			if err != nil {
-				return false, false, err
-			}
-			if wantRestart {
-				restart = read
-			}
+		if err := recordCancellation(attempt); err != nil {
+			return false, false, err
 		}
-		var refusal error
-		if receipt != nil && receipt.Error != nil {
-			refusal = core.RefusalPrecondition(*receipt.Error)
+		reader := executor
+		if userCancelled() {
+			reader = cleanup
 		}
-		// An owning Suspend always records its verified archive before
-		// submitting Close. An older archive is possible, so when one is
-		// present only the relay can decide whether rollback is safe.
+		receipt, present, err := attempt.receipt(reader)
+		if err != nil {
+			return false, false, err
+		}
+		// If the previous archive might already have been sealed, only the
+		// relay can decide whether a recorded rollback is still safe.
 		var rollback error
-		if !owningSuspend || previous.Checkpoint == nil {
-			if restart != nil {
-				reason := *restart
-				restart = nil
-				rollback = errors.New(reason)
-			} else {
-				rollback = refusal
-			}
-		} else {
-			rollback = refusal
+		if attempt.restart != nil && (!owningSuspend || previous.Checkpoint == nil) {
+			rollback = errors.New(*attempt.restart)
+		} else if present && receipt.Error != nil {
+			rollback = core.RefusalPrecondition(*receipt.Error)
 		}
 		if rollback != nil {
 			dropHeldRelay(heldRelay)
@@ -693,7 +649,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 		}
 
 		observeOriginal := false
-		if restart != nil && !attempt.requestRecorded() && !attempt.alreadyQuiescent() {
+		if attempt.restart != nil && !attempt.requestRecorded() && !attempt.alreadyQuiescent() {
 			mode, present, err := liveWorkerMode(attempt)
 			if err != nil {
 				return false, false, err
@@ -738,7 +694,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 					return false, false, c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, manager, attempt, previous, startErr)
 				case owningSuspend:
 					if userCancelled() {
-						if _, err := restartReason(attempt); err != nil {
+						if err := recordCancellation(attempt); err != nil {
 							return false, false, err
 						}
 					}
@@ -752,12 +708,8 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 
 	if attempt := originDelta; owningSuspend && attempt != nil && *heldRelay != nil {
 		snapshot, snapshotErr := controllerRelayLeaseSyncSnapshot(ctx, heldRelay)
-		if restart == nil && userCancelled() {
-			var err error
-			restart, err = restartReason(attempt)
-			if err != nil {
-				return false, false, err
-			}
+		if err := recordCancellation(attempt); err != nil {
+			return false, false, err
 		}
 		if snapshotErr != nil {
 			return false, false, snapshotErr
@@ -777,8 +729,8 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 			}
 			return deferred, true, nil
 		}
-		if restart != nil {
-			reason := *restart
+		if attempt.restart != nil {
+			reason := *attempt.restart
 			dropHeldRelay(heldRelay)
 			return false, false, c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, manager, attempt, previous, errors.New(reason))
 		}
@@ -887,16 +839,24 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 	if attempt == nil {
 		return nil, errors.New("final suspend sync requires quiescence")
 	}
+	if manager == nil {
+		err := errors.New("final suspend sync requires a session manager")
+		return nil, withLifecycleFailureReason(
+			c.rollbackFinalCapture(ctx, admission, sessionID, executor, nil, attempt, previous, heldRelay, err),
+			sessiontypes.LifecycleFailureReasonCheckpoint,
+		)
+	}
 	// Select the capture only after writers have drained. The target,
 	// local mirror and any recorded source can all block.
 	var missing *missingWorkingDirectory
-	var prior *sessionruntime.PriorGit
+	var selection sessionruntime.FinalSyncSelection
+	defer func() { selection.Exclusion.Release() }()
 	err = suspendResumableWork(executor, "prepare final suspend sync", func() error {
-		if owningSuspend {
-			missing = c.missingCheckout(sessionID, executor)
-		}
 		if historyOnly {
 			return nil
+		}
+		if owningSuspend {
+			missing = c.missingCheckout(sessionID, executor)
 		}
 		var policy checkpointExportPolicy
 		if missing != nil {
@@ -921,15 +881,12 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 		}
 		repositories = &live
 		if missing != nil {
-			prior, err = c.loadSuspendPriorGit(sessionID, missing.path, live, executor)
-			if err != nil {
-				return err
-			}
-			if prior == nil {
+			selection, err = c.selectSuspendGit(ctx, manager, sessionID, missing.path, live, executor)
+			if err == nil && selection.Prior == nil {
 				historyOnly = true
 				live = nil
 			}
-			return nil
+			return err
 		}
 		var specs []core.WorkerPreflightRepo
 		legacy := len(acceptedOrigins) == 0
@@ -963,13 +920,6 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 	})
 	if err != nil {
 		return nil, c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, attempt, previous, heldRelay, err)
-	}
-	if manager == nil {
-		err := errors.New("final suspend sync requires a session manager")
-		return nil, withLifecycleFailureReason(
-			c.rollbackFinalCapture(ctx, admission, sessionID, executor, nil, attempt, previous, heldRelay, err),
-			sessiontypes.LifecycleFailureReasonCheckpoint,
-		)
 	}
 	// A standalone capture relay was not registered with the actor and
 	// therefore cannot serve its final sync.
@@ -1019,11 +969,14 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 	if missing != nil {
 		path := missing.path
 		words := l10n.Msg("The working directory %s no longer exists, so Suspend is saving the conversation without it.", path)
-		if prior != nil {
+		if prior := selection.Prior; prior != nil {
 			if prior.Oldest.IsZero() {
 				words = l10n.Msg("The working directory %s no longer exists, so Suspend is saving the conversation and the Git changes from an earlier checkpoint.", path)
 			} else {
 				words = l10n.Msg("The working directory %s no longer exists, so Suspend is saving the conversation and the Git changes captured at %s.", path, core.FormatChronoRFC3339(prior.Oldest))
+			}
+			if attempt.attached {
+				words = l10n.Msg("%s %s", words, attachedGitGuidance(sessionID))
 			}
 		}
 		if err := suspendResumableWork(executor, "record missing checkout notice", func() error {
@@ -1041,7 +994,7 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 	if err := executor.BeginResumableWork(); err != nil {
 		return nil, c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, attempt, previous, heldRelay, err)
 	}
-	receipt, syncErr := manager.FinalLiveSync(ctx, sessionID, operation, repositories, historyOnly, prior)
+	receipt, syncErr := manager.FinalLiveSync(ctx, sessionID, operation, repositories, historyOnly, &selection)
 	// The receipt's sync exclusion is released on every path that does not
 	// hand it to the caller, as Rust's drop of the receipt does.
 	keepExclusion := false
@@ -1732,7 +1685,7 @@ func (c *Controller) RecordOriginDeltaSuspendAcceptance(sessionID string, consen
 		if !consent.HistoryOnly && c.missingCheckout(sessionID, executor) == nil {
 			return nil
 		}
-	} else if !parked {
+	} else if !parked && !consent.HistoryOnly {
 		policy, err := c.explicitSuspendExportPolicyWithExecutor(sessionID, executor)
 		if err != nil {
 			return err
@@ -1867,24 +1820,6 @@ func (c *Controller) ensureSuspendTargetRunning(ctx context.Context, admission *
 		return core.RefusalPreconditionf("The retained suspend target is missing. Resume the session to recover its runtime.")
 	}
 	return nil
-}
-
-func controllerRecordSuspendCancellation(attempt *originDeltaSuspend, executor core.CommandExecutor) (string, error) {
-	reason, present, err := attempt.restartReason(executor)
-	if err != nil {
-		return "", err
-	}
-	if present {
-		return reason, nil
-	}
-	text := "suspend was cancelled"
-	if attempt.alreadyQuiescent() {
-		text = "operation cancelled before parked capture"
-	}
-	if err := attempt.recordRestart(errors.New(text), executor); err != nil {
-		return "", err
-	}
-	return text, nil
 }
 
 // Return whether the session's target worker is confirmed dead.
@@ -2389,8 +2324,9 @@ func (c *Controller) restartAfterRefusedOriginDelta(ctx context.Context, admissi
 		}
 		if missing != nil && !reattachOnly {
 			refusal := errorArg
-			// Suspending again cannot help until the saved Git can be checked.
-			if source := (checkpointSourceUnavailable{}); !errors.As(errorArg, &source) {
+			reason, _ := core.RefusalOf(errorArg)
+			code, _ := reason.Code()
+			if code != savedGitRefusal {
 				refusal = missing.refusal().Wrap(errorArg)
 			}
 			if err := c.settleQuiescentSession(ctx, sessionID, executor, cleanup, refusal, core.SessionStateError); err != nil {
@@ -2626,11 +2562,8 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 			if err != nil {
 				return false, err
 			}
-			reason, present, err := attempt.restartReason(executor)
-			if err != nil {
-				return false, err
-			}
-			if present {
+			if attempt.restart != nil {
+				reason := *attempt.restart
 				previous := *c.State.Sessions.Index(sessionID)
 				restarted := c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, manager, &attempt, &previous, errors.New(reason))
 				if c.State.Sessions.Index(sessionID).State == core.SessionStateClosing {
@@ -3301,12 +3234,12 @@ func (c *Controller) recoverMoveFinalCapture(ctx context.Context, admission *cor
 	if err != nil {
 		return err
 	}
-	restart, receipt, err := attempt.restartAndReceipt(executor, true)
+	receipt, present, err := attempt.receipt(executor)
 	if err != nil {
 		return err
 	}
-	rollbackReason := restart
-	if rollbackReason == nil && receipt != nil {
+	rollbackReason := attempt.restart
+	if rollbackReason == nil && present {
 		rollbackReason = receipt.Error
 	}
 	if recovery := core.SourceCutMachineRecoveryOf(rollbackReason); recovery.Rollback {
@@ -3317,7 +3250,7 @@ func (c *Controller) recoverMoveFinalCapture(ctx context.Context, admission *cor
 		return err
 	}
 	parked := attempt.alreadyQuiescent()
-	clean := !parked && receipt != nil && receipt.Error == nil
+	clean := !parked && present && receipt.Error == nil
 	if !core.SourceCutMachineRecoveryQuiescence(parked, clean) {
 		return errors.New("Move source quiescence cannot be verified; retaining the source")
 	}
@@ -4479,30 +4412,58 @@ func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor
 	return nil
 }
 
-// Only inherit a generation that could itself finish this Suspend. A
-// damaged or nonportable capture must not block saving the conversation.
-// One that cannot be checked now may hold the only copy of the user's edits,
-// so only the user can choose to leave it out.
+// Drain any publish already in progress before deciding whether it is safe
+// to replace the mirror. The caller releases the slot or sends it to the actor.
+func (c *Controller) selectSuspendGit(ctx context.Context, manager *sessionruntime.SessionManagerControl, sessionID, missing string, repos []core.SyncRepository, executor core.CommandExecutor) (sessionruntime.FinalSyncSelection, error) {
+	wait, finish := core.CommandExecutorCancellationContext(ctx, executor, "wait for live sync")
+	guard, err := manager.HoldLiveSync(wait, sessionID)
+	finish(&err)
+	selection := sessionruntime.FinalSyncSelection{Exclusion: guard}
+	if err == nil {
+		selection.Prior, err = c.loadSuspendPriorGit(sessionID, missing, repos, executor)
+	}
+	return selection, err
+}
+
+const savedGitRefusal = "suspend_saved_git"
+
+// Only an empty Git inventory permits automatic conversation-only suspension.
+// The caller excludes live publication through the final sync request.
 func (c *Controller) loadSuspendPriorGit(sessionID, missing string, repos []core.SyncRepository, executor core.CommandExecutor) (*sessionruntime.PriorGit, error) {
 	mirror, err := store.LoadPublishedGeneration(sessionID)
 	if err != nil || mirror == nil {
 		return nil, err
 	}
+	refuse := func(cause error) error {
+		return core.RefusalPreconditionf("The working directory %s no longer exists. Your earlier Git changes are still saved, but Suspend cannot carry them forward. Make sure the source repository is available and complete, then suspend again. Or run Suspend with --history-only to replace the saved Git changes with the conversation alone.", missing).WithCode(savedGitRefusal).Wrap(cause)
+	}
+	manifest, digest, err := readPublishedManifest(mirror)
+	if err != nil {
+		return nil, refuse(err)
+	}
+	if !holdsCopiedGit(manifest) {
+		return nil, nil
+	}
 	projection, err := store.LoadMaterializedSession(sessionID)
 	if err != nil {
 		return nil, err
 	}
-	manifest, err := verifiedSuspendManifest(sessionID, c.State.Sessions.Index(sessionID), &c.Config, mirror, false, executor, projection)
+	cutoff, err := sessionruntime.SyncCheckpointTime(sessionID)
 	if err != nil {
-		var source checkpointSourceUnavailable
-		var path *fs.PathError
-		if errors.As(err, &source) || errors.As(err, &path) && !errors.Is(err, fs.ErrNotExist) {
-			return nil, checkpointSourceUnavailable{core.RefusalPreconditionf("The working directory %s no longer exists, and the Git changes saved from it cannot be checked. Restore access to its source repository and suspend again, or run Suspend with --history-only to save the conversation without Git changes.", missing).Wrap(err)}
-		}
-		slog.Warn("cannot reuse Git capture, saving conversation only", "session_id", sessionID, "failure", err)
-		return nil, nil
+		return nil, err
 	}
-	return sessionruntime.LoadPriorGit(mirror, manifest, repos)
+	verified, err := verifyMirrorContents(mirror, restoreScopeFullRestore, *manifest, digest)
+	if err != nil {
+		return nil, refuse(err)
+	}
+	if err := validateSuspendManifest(sessionID, c.State.Sessions.Index(sessionID), &c.Config, verified, false, executor, projection); err != nil {
+		return nil, refuse(err)
+	}
+	prior, err := sessionruntime.InheritableGit(manifest, repos, cutoff)
+	if err != nil {
+		return nil, refuse(err)
+	}
+	return prior, nil
 }
 
 func verifyPublishedSuspendMirror(sessionID string, record *core.SessionRecord, config *core.Config, mirror *store.SessionMirrorRecord, historyOnly bool, executor core.CommandExecutor) error {
@@ -4510,37 +4471,33 @@ func verifyPublishedSuspendMirror(sessionID string, record *core.SessionRecord, 
 	if err != nil {
 		return err
 	}
-	_, err = verifiedSuspendManifest(sessionID, record, config, mirror, historyOnly, executor, projection)
-	return err
-}
-
-func verifiedSuspendManifest(sessionID string, record *core.SessionRecord, config *core.Config, mirror *store.SessionMirrorRecord, historyOnly bool, executor core.CommandExecutor, projection *core.MaterializedSession) (*checkpoint.Manifest, error) {
 	verified, err := verifyPublishedMirror(mirror, restoreScopeFullRestore)
 	if err != nil {
-		return nil, err
+		return err
 	}
+	return validateSuspendManifest(sessionID, record, config, verified, historyOnly, executor, projection)
+}
+
+func validateSuspendManifest(sessionID string, record *core.SessionRecord, config *core.Config, verified *verifiedMirror, historyOnly bool, executor core.CommandExecutor, projection *core.MaterializedSession) error {
 	manifest := verified.Manifest()
 	if manifest.HistoryOnly != historyOnly {
-		return nil, errors.New("mirror history-only intent does not match suspend")
+		return errors.New("mirror history-only intent does not match suspend")
 	}
 	if historyOnly {
-		containsGit := slices.ContainsFunc(manifest.Files, func(file checkpoint.ManifestFile) bool {
-			return strings.HasPrefix(file.Path, "git/")
-		})
 		if len(manifest.RepositoriesCovered) != 0 ||
 			len(manifest.GitOrdinals) != 0 ||
 			len(manifest.RetainedCheckouts) != 0 ||
 			manifest.GitOrdinal != nil ||
-			containsGit {
-			return nil, errors.New("history-only mirror contains Git")
+			holdsCopiedGit(manifest) {
+			return errors.New("history-only mirror contains Git")
 		}
 	}
 	directory := core.CurrentDataLayout().SessionMirrorBuildDir(sessionID, "")
 	if projection == nil {
-		return nil, errors.New("mirror session projection is missing")
+		return errors.New("mirror session projection is missing")
 	}
 	if projection.AppliedEventOrdinal < verified.fields.Ordinal {
-		return nil, errors.New("mirror projection does not cover worker fields")
+		return errors.New("mirror projection does not cover worker fields")
 	}
 	worktree := record.ManagedWorktree
 	var destination core.ManagedWorktreeTarget
@@ -4575,17 +4532,17 @@ func verifiedSuspendManifest(sessionID string, record *core.SessionRecord, confi
 		record.TargetTemplateID,
 		executor,
 	); err != nil {
-		return nil, err
+		return err
 	}
 	if !historyOnly {
 		missing := mirrorMissingRepositories(record, config, manifest)
 		if len(missing) != 0 {
 			// Name them: the repository and its capture are what an
 			// operator has to look at (#1873).
-			return nil, fmt.Errorf("mirror is missing repositories: %s", strings.Join(missing, ", "))
+			return fmt.Errorf("mirror is missing repositories: %s", strings.Join(missing, ", "))
 		}
 	}
-	return manifest, nil
+	return nil
 }
 
 //sumtype:decl

@@ -738,7 +738,11 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		if projectDirectory, found := checkout.ProjectDirectory(); found {
 			if err := c.validateExistingProjectDirectory(&previous, targetID, projectDirectory, executor); err != nil {
 				if c.resumeDirectoryMissing(&previous, targetID, targetTemplate, projectDirectory, executor) {
-					return none, core.RefusalPreconditionf("The working directory %s no longer exists. Recreate it there (for a Git worktree, run `git worktree add`), then resume again.", projectDirectory)
+					words := l10n.Msg("The working directory %s no longer exists. Recreate it there (for a Git worktree, run `git worktree add`), then resume again.", projectDirectory)
+					if selection.Mirror != nil && holdsCopiedGit(selection.Mirror.Manifest()) {
+						words = l10n.Msg("%s %s", words, attachedGitGuidance(sessionID))
+					}
+					return none, core.RefusalPreconditionMsg(words)
 				}
 				return none, fmt.Errorf("raw project is unavailable for resume: %w", err)
 			}
@@ -2025,4 +2029,9 @@ func (c *Controller) resumeDirectoryMissing(previous *core.SessionRecord, target
 	}
 	present, err := directoryAvailable(&backend, path, executor)
 	return err == nil && !present
+}
+
+// An attached Resume uses the files already in the directory.
+func attachedGitGuidance(sessionID string) l10n.Message {
+	return l10n.Msg("Resume does not restore these Git changes. Before resuming, export uncommitted edits with `mj export --session %s --kind patch --out edits.patch` and unpushed commits with `mj export --session %s --kind bundle --out edits.bundle`.", sessionID, sessionID)
 }

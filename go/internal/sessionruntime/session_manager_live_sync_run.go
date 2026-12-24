@@ -252,18 +252,11 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 			}
 		}
 	}
-	checkpointTime, err := syncCheckpointTime(sessionID)
+	checkpointTime, err := SyncCheckpointTime(sessionID)
 	if err != nil {
 		return nil, err
 	}
 	if isFinal && inputs.prior != nil {
-		prior, err := inheritableGit(record, published, repositories, checkpointTime)
-		if err != nil {
-			return nil, err
-		}
-		if prior == nil || prior.generation != inputs.prior.generation {
-			return nil, errors.New("previous Git capture changed before final sync")
-		}
 		for _, capture := range git {
 			if _, ok := capture.Capture.(core.GitCaptureFailed); !ok {
 				return nil, errors.New("working directory reappeared during final sync")
@@ -481,7 +474,8 @@ func processReadBytes() uint64 {
 	return 0
 }
 
-func syncCheckpointTime(sessionID string) (*time.Time, error) {
+// SyncCheckpointTime is the cutoff for inheriting previously captured Git.
+func SyncCheckpointTime(sessionID string) (*time.Time, error) {
 	checkpointMetadata, err := store.LoadSessionCheckpoint(sessionID)
 	if err != nil {
 		return nil, err

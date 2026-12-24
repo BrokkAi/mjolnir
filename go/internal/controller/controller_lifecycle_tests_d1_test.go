@@ -550,11 +550,23 @@ func TestSshBareOriginDeltaQuiescenceRoutesAllWireAndProcessOpsThroughTargetLoca
 	_, err = load()
 	requireErrorContains(t, err, "different checkout")
 
-	requireNoError(t, attempt.recordRestart(errors.New("cancelled"), fake))
-	reason, present, err := attempt.restartReason(fake)
+	fake.files.put(core.WorkerSuspendAccepted, lifecycleDSerdeJSON(attempt.captureScope()))
+	fake.files.put(core.WorkerSuspendRestart, lifecycleDSerdeJSON(core.SuspendReceipt{Operation: "other", Error: ctlStr("stale")}))
+	attempt, err = load()
 	requireNoError(t, err)
-	if !present || reason != "cancelled" {
-		t.Fatalf("restart reason = %q, present = %v; want \"cancelled\"", reason, present)
+	before := len(fake.recordedCommands())
+	requireNoError(t, attempt.recordRestart(errors.New("cancelled"), fake))
+	requireNoError(t, attempt.recordRestart(errors.New("retry"), fake))
+	if n := len(fake.recordedCommands()) - before; n != 1 {
+		t.Fatalf("rollback issued %d commands, want just the first write", n)
+	}
+	attempt, err = load()
+	requireNoError(t, err)
+	requireNoError(t, attempt.recordRestart(errors.New("takeover"), fake))
+	attempt, err = load()
+	requireNoError(t, err)
+	if attempt.restart == nil || *attempt.restart != "cancelled" {
+		t.Fatal("lost restart reason")
 	}
 	requireNoError(t, attempt.clearAfterRestart(fake))
 
@@ -683,7 +695,7 @@ func TestSshBareOriginDeltaQuiescenceRoutesAllWireAndProcessOpsThroughTargetLoca
 		command       string
 		loseStopReply bool
 	}{
-		{false, "read suspend acceptance and request", false},
+		{false, "read suspend acceptance, request and restart", false},
 		{true, readRequest, true},
 		{true, "wait for suspend worker exit", false},
 		{false, "probe Mjolnir worker daemon liveness", false},
@@ -774,7 +786,7 @@ func TestSshBareOriginDeltaQuiescenceRoutesAllWireAndProcessOpsThroughTargetLoca
 			if want := lifecycleDSerdeJSON(request); !slices.Equal(recorded, want) {
 				t.Fatalf("recorded request = %s, want %s", recorded, want)
 			}
-		} else if !(command == "read suspend acceptance and request" && !step.loseStopReply) {
+		} else if !(command == "read suspend acceptance, request and restart" && !step.loseStopReply) {
 			t.Fatalf("the recorded stop disappeared during %s", command)
 		}
 	}

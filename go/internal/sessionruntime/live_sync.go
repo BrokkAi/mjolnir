@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -1039,39 +1038,34 @@ func materializeSqlitePages(ctx context.Context, sessionDir string, buildName st
 	return f, nil
 }
 
-// PriorGit identifies the published generation whose Git files a final
-// sync may inherit. Older generations do not always record capture times.
-type PriorGit struct {
-	generation int64
-	Oldest     time.Time
-}
+// PriorGit records the oldest Git capture in a complete set. Legacy captures have no timestamp.
+type PriorGit struct{ Oldest time.Time }
 
-// LoadPriorGit requires coverage of every repository by a portable capture.
-func LoadPriorGit(record *store.SessionMirrorRecord, manifest *checkpoint.Manifest, repos []core.SyncRepository) (*PriorGit, error) {
-	cutoff, err := syncCheckpointTime(record.SessionID)
-	if err != nil {
-		return nil, err
+// InheritableGit requires every repository and every copied Git file to carry forward.
+func InheritableGit(published *checkpoint.Manifest, repos []core.SyncRepository, cutoff *time.Time) (*PriorGit, error) {
+	if len(published.RetainedCheckouts) != 0 {
+		return nil, errors.New("previous capture depends on retained checkouts")
 	}
-	prior, err := inheritableGit(record, manifest, repos, cutoff)
-	if err != nil {
-		slog.Warn("cannot reuse Git capture, saving conversation only", "session_id", record.SessionID, "failure", err)
-		return nil, nil
-	}
-	return prior, nil
-}
-
-func inheritableGit(record *store.SessionMirrorRecord, published *checkpoint.Manifest, repos []core.SyncRepository, cutoff *time.Time) (*PriorGit, error) {
-	if published == nil || len(repos) == 0 || len(published.RetainedCheckouts) != 0 {
-		return nil, nil
-	}
-	prior := &PriorGit{generation: record.Generation}
+	prior := &PriorGit{}
+	inherited := make(map[*checkpoint.ManifestFile]bool)
 	for i, repo := range repos {
 		capture, err := priorGitCapture(published, repo.ID, repo.Primary, cutoff)
-		if err != nil || capture == nil {
+		if err != nil {
 			return nil, err
+		}
+		if capture == nil {
+			return nil, fmt.Errorf("no eligible Git capture for %s", repo.ID)
+		}
+		for _, file := range capture.files {
+			inherited[file] = true
 		}
 		if i == 0 || capture.when.Before(prior.Oldest) {
 			prior.Oldest = capture.when
+		}
+	}
+	for i, file := range published.Files {
+		if strings.HasPrefix(file.Path, "git/") && !inherited[&published.Files[i]] {
+			return nil, fmt.Errorf("cannot inherit previous Git file %s", file.Path)
 		}
 	}
 	return prior, nil

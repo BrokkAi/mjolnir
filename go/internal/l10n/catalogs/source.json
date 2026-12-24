@@ -2431,6 +2431,8 @@
     },
     "%s %s": {
       "in": [
+        "internal/controller/controller_lifecycle.go",
+        "internal/controller/controller_resume_session.go",
         "internal/core/subagent.go",
         "internal/daemon/daemon_views.go",
         "internal/profilecatalog/profile_catalog.go",
@@ -15019,6 +15021,11 @@
         "internal/tui/wizards_dashboard_resume.go"
       ]
     },
+    "Resume does not restore these Git changes. Before resuming, export uncommitted edits with `mj export --session %s --kind patch --out edits.patch` and unpushed commits with `mj export --session %s --kind bundle --out edits.bundle`.": {
+      "in": [
+        "internal/controller/controller_resume_session.go"
+      ]
+    },
     "Resume from a previous next_cursor": {
       "in": [
         "internal/cli/history_commands.go"
@@ -18857,11 +18864,6 @@
         "internal/chat/chat_input_state.go"
       ]
     },
-    "The working directory %s no longer exists, and the Git changes saved from it cannot be checked. Restore access to its source repository and suspend again, or run Suspend with --history-only to save the conversation without Git changes.": {
-      "in": [
-        "internal/controller/controller_lifecycle.go"
-      ]
-    },
     "The working directory %s no longer exists, so Suspend is saving the conversation and the Git changes captured at %s.": {
       "in": [
         "internal/controller/controller_lifecycle.go"
@@ -18882,12 +18884,17 @@
         "internal/controller/controller_resume_session.go"
       ]
     },
+    "The working directory %s no longer exists. Recreate the directory and resume, or suspend again to save the conversation. If Suspend cannot keep the earlier Git changes, --history-only replaces them with the conversation alone.": {
+      "in": [
+        "internal/controller/controller_environment.go"
+      ]
+    },
     "The working directory %s no longer exists. Restore it or run Suspend with --history-only. This option does not save Git changes still in the workspace.": {
       "in": [
         "internal/controller/controller_environment.go"
       ]
     },
-    "The working directory %s no longer exists. Suspend again to save the conversation, or recreate the directory and resume.": {
+    "The working directory %s no longer exists. Your earlier Git changes are still saved, but Suspend cannot carry them forward. Make sure the source repository is available and complete, then suspend again. Or run Suspend with --history-only to replace the saved Git changes with the conversation alone.": {
       "in": [
         "internal/controller/controller_lifecycle.go"
       ]

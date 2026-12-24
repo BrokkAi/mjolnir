@@ -1860,6 +1860,9 @@ func (a *sessionActor) handleCommand(command ActorCommand) (stop bool) {
 			historyOnly:  command.HistoryOnly,
 			reply:        command.Reply,
 		})
+		// Only this actor starts ordinary publication. Until this queue is
+		// empty it schedules the first final request, even across reconnects.
+		command.selection.Release()
 	case ActorCommandSubmit:
 		a.handleSubmit(command)
 	case ActorCommandSync:
