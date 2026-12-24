@@ -457,9 +457,10 @@ func ratatuiSetStyle(buf *uv.Buffer, area uv.Rectangle, style Style) {
 	if style == (Style{}) {
 		return
 	}
+	patch := style.cellPatch()
 	for y := area.Min.Y; y < area.Max.Y; y++ {
 		for x := area.Min.X; x < area.Max.X; x++ {
-			style.ApplyTo(&buf.CellAt(x, y).Style)
+			patch.apply(&buf.CellAt(x, y).Style)
 		}
 	}
 }

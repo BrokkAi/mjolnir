@@ -5,11 +5,13 @@ package chat
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -80,6 +82,66 @@ func TestGraphemeWrapperNeverSplitsJoinedOrCombiningCharacters(t *testing.T) {
 		}
 		if !found {
 			t.Errorf("no row holds %q whole: %q", cluster, rendered)
+		}
+	}
+}
+
+// Printable ASCII skips the grapheme library, so it must be split exactly as
+// the library splits it, whatever stands beside it or in the next span.
+func TestASCIINextToOtherTextIsSplitAsTheGraphemeLibraryDoes(t *testing.T) {
+	atoms := []string{
+		"a", " ", "~", "1", "#", "\t", "\r\n", "\r", "\n", "\x1b", "\x7f",
+		"\u0301",           // combining acute accent
+		"\u200d", "\ufe0f", // zero width joiner, emoji variation selector
+		"\ufe0f\u20e3", // makes a digit a keycap
+		"\u0600",       // a mark that joins the character after it
+		"é", "界", "ｶﾞ", "👩\u200d💻", "🇫🇷", "\xff",
+	}
+	check := func(spans ...string) {
+		t.Helper()
+		line := Line{}
+		var want []string
+		for _, text := range spans {
+			line.Spans = append(line.Spans, Span{Content: text})
+			width := 0
+			for rest := text; rest != ""; {
+				cluster, libraryWidth := ansi.FirstGraphemeCluster(rest, ansi.GraphemeWidth)
+				if len(cluster) == 1 && cluster[0] >= ' ' && cluster[0] <= '~' && displayWidth(cluster) != libraryWidth {
+					t.Fatalf("%q is %d wide, the library has %d", cluster, displayWidth(cluster), libraryWidth)
+				}
+				want = append(want, cluster)
+				width += displayWidth(cluster)
+				rest = rest[len(cluster):]
+			}
+			if got := displayWidth(text); got != width {
+				t.Fatalf("%q is %d wide, its clusters are %d", text, got, width)
+			}
+		}
+		buffer := newStyledBuffer(&line)
+		var got []string
+		for next := range buffer.graphemes() {
+			cluster := buffer.text[next.start:next.end]
+			got = append(got, cluster)
+			if int(next.width) != displayWidth(cluster) || next.whitespace != (strings.TrimSpace(cluster) == "") {
+				t.Fatalf("%q in %q: width %d, whitespace %v", cluster, spans, next.width, next.whitespace)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("%q split into %q, the library has %q", spans, got, want)
+		}
+		for _, width := range []int{1, 2, 3, 5} {
+			if got, want := styledRowCount(line, width, 1), len(WrapStyledLine(line, width, 1)); got != want {
+				t.Fatalf("%q at width %d: counted %d rows, wrapped into %d", spans, width, got, want)
+			}
+		}
+	}
+	for _, first := range atoms {
+		for _, second := range atoms {
+			for _, third := range atoms {
+				check(first + second + third)
+				check(first, second+third)
+				check(first+second, third)
+			}
 		}
 	}
 }

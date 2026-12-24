@@ -63,11 +63,6 @@ const (
 	ParkOutcomeNotRunning = core.ParkOutcomeNotRunning
 )
 
-// FailedStartupCleanupTimeout bounds each cleanup command (stop a worker,
-// then remove its roots), not the cleanup as a whole. The 30s value is
-// unmeasured; see #1921.
-const FailedStartupCleanupTimeout time.Duration = 30 * time.Second
-
 // Say plainly that a sub-agent could not start because its target ran out of
 // process slots, when `error` shows that, with the container's pid counts
 // when they can be read; return any other error unchanged.
