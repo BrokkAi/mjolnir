@@ -400,6 +400,9 @@ type microvmMbxProxy struct {
 	remote MicrovmMbxRemote
 	cache  string
 	budget uint64
+	// log is the proxy's log on the host. Requests and the trim write to it
+	// concurrently.
+	log io.Writer
 
 	trimMu       sync.Mutex
 	trimProgress microvmMbxTrimProgress
@@ -528,7 +531,7 @@ func (p *microvmMbxProxy) ServeHTTP(w http.ResponseWriter, request *http.Request
 	switch {
 	case err != nil:
 		message := microvmMbxDiagnostic(err)
-		fmt.Fprintf(os.Stderr, "mbx cache read for %s: %s\n", namespace, message)
+		p.logf("mbx cache read for %s: %s", namespace, message)
 		// The guest is untrusted, and other errors can name host paths,
 		// addresses or the instance role.
 		if _, refusal := err.(*microvmMbxS3Error); !refusal {
@@ -598,7 +601,13 @@ func microvmNewMbxProxy(remote MicrovmMbxRemote, cache string) *microvmMbxProxy 
 	} else {
 		budget = microvmMbxCacheBudget(cache)
 	}
-	return &microvmMbxProxy{remote: remote, cache: cache, budget: budget}
+	return &microvmMbxProxy{remote: remote, cache: cache, budget: budget, log: os.Stderr}
+}
+
+// logf writes a line to the proxy's log. A failed write has nowhere else to be
+// reported.
+func (p *microvmMbxProxy) logf(format string, args ...any) {
+	_, _ = fmt.Fprintf(p.log, format+"\n", args...)
 }
 
 func (p *microvmMbxProxy) recordPublish(size uint64) {
@@ -620,7 +629,7 @@ func (p *microvmMbxProxy) recordPublish(size uint64) {
 		budget := p.budget
 		for {
 			if _, err := microvmMbxTrim(p.cache, &budget); err != nil {
-				fmt.Fprintf(os.Stderr, "trim the mbx host cache: %s\n", err)
+				p.logf("trim the mbx host cache: %s", err)
 			}
 			p.trimMu.Lock()
 			if progress.published <= threshold {
@@ -675,7 +684,7 @@ func (p *microvmMbxProxy) publish(staged *microvmMbxStaged, entry string, size u
 	case errors.Is(err, syscall.EEXIST):
 		return staged.intoFile(), nil
 	case errors.Is(err, syscall.ENOSPC):
-		fmt.Fprintln(os.Stderr, "mbx host cache is full; serving the object without caching it")
+		p.logf("mbx host cache is full; serving the object without caching it")
 		return staged.intoFile(), nil
 	}
 	staged.discard()
@@ -749,7 +758,7 @@ func (p *microvmMbxProxy) read(namespace string, kind microvmMbxKind, digest mic
 			}
 			now := unix.NsecToTimespec(time.Now().UnixNano())
 			if err := unix.UtimesNanoAt(unix.AT_FDCWD, entry, []unix.Timespec{now, {Nsec: unix.UTIME_OMIT}}, 0); err != nil {
-				fmt.Fprintf(os.Stderr, "update mbx cache access time for %s: %s\n", entry, microvmIOError(err))
+				p.logf("update mbx cache access time for %s: %s", entry, microvmIOError(err))
 			}
 			return &microvmMbxResponse{contentType: kind.mediaType(), file: file, size: uint64(info.Size())}, nil
 		case !errors.Is(err, os.ErrNotExist):
@@ -774,7 +783,7 @@ func (p *microvmMbxProxy) read(namespace string, kind microvmMbxKind, digest mic
 				return nil, err
 			}
 		case errors.Is(err, syscall.ENOSPC):
-			fmt.Fprintln(os.Stderr, "mbx host cache is full; serving the blob without caching it")
+			p.logf("mbx host cache is full; serving the blob without caching it")
 			// The partially consumed response cannot be rewound. The unit's
 			// private temp directory is writable and may be on a different
 			// filesystem from the cache.
@@ -823,7 +832,7 @@ func (p *microvmMbxProxy) read(namespace string, kind microvmMbxKind, digest mic
 		if !errors.Is(err, syscall.ENOSPC) {
 			return nil, err
 		}
-		fmt.Fprintln(os.Stderr, "mbx host cache is full; serving the action result without caching it")
+		p.logf("mbx host cache is full; serving the action result without caching it")
 	}
 	return &microvmMbxResponse{contentType: kind.mediaType(), body: body}, nil
 }

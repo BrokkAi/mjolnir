@@ -190,10 +190,10 @@ func GitRootForPath(path string) (string, bool, error) {
 		return "", false, fmt.Errorf("start git in %s: %w", probe, err)
 	}
 	if !output.Status.Success() {
-		stderr := strings.ToValidUTF8(string(output.Stderr), "�")
-		if strings.Contains(stderr, "not a git repository") {
+		if core.ReadGitRepositoryAbsence(output.Status.ExitCode(), output.Stderr) != core.GitRepositoryNotAbsent {
 			return "", false, nil
 		}
+		stderr := strings.ToValidUTF8(string(output.Stderr), "�")
 		return "", false, fmt.Errorf("inspect Git repository in %s: %s", probe, strings.TrimSpace(stderr))
 	}
 	if !utf8.Valid(output.Stdout) {

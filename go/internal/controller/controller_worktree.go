@@ -636,7 +636,7 @@ func archiveHasSessionCheckout(executor core.CommandExecutor, worktree *core.Man
 		return false, err
 	}
 	if output.Status != 0 {
-		if output.Status == 128 && strings.HasPrefix(lossyText(output.Stderr), "fatal: not a git repository") {
+		if core.ReadGitRepositoryAbsence(output.Status, output.Stderr) != core.GitRepositoryNotAbsent {
 			return false, nil
 		}
 		return false, fmt.Errorf("verify archive checkout root failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
@@ -1084,7 +1084,7 @@ func resolveGitRoot(target core.ManagedWorktreeTarget, directory string, executo
 		return "", false, err
 	}
 	if output.Status != 0 {
-		if output.Status == 128 && strings.HasPrefix(lossyText(output.Stderr), "fatal: not a git repository") {
+		if core.ReadGitRepositoryAbsence(output.Status, output.Stderr) != core.GitRepositoryNotAbsent {
 			return "", false, nil
 		}
 		return "", false, fmt.Errorf("resolve project Git root failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))

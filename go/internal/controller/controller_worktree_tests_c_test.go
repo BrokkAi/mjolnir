@@ -873,6 +873,12 @@ func TestArchiveRecognizesOnlyTheSessionWorktreeAndBranch(t *testing.T) {
 	if has {
 		t.Fatal("a detached worktree is recognized as the session checkout")
 	}
+	requireNoError(t, os.Rename(filepath.Join(path, ".git"), filepath.Join(path, "moved")))
+	has, err = archiveHasSessionCheckout(core.ProcessExecutor{}, worktree)
+	requireNoError(t, err)
+	if has {
+		t.Fatal("a worktree whose repository is gone is recognized as the session checkout")
+	}
 }
 
 func TestArchivingDeletesABranchAnotherBranchContains(t *testing.T) {
