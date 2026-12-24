@@ -7,6 +7,7 @@ package core
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -369,9 +370,10 @@ type AdvancedConfig struct {
 	IdleParkAfterMinutes *uint32 `json:"idle_park_after_minutes,omitempty" toml:"idle_park_after_minutes,omitempty"`
 }
 
-// defaultIdleParkAfterMinutes: off until it has been measured how reliably
-// agents say that they are done.
-const defaultIdleParkAfterMinutes uint32 = 0
+// defaultIdleParkAfterMinutes is less than the hour that Claude keeps a
+// conversation's prompt cache, so that the question to the agent still reads
+// from it.
+const defaultIdleParkAfterMinutes uint32 = 50
 
 // IdleParkLimit is how long a top-level session stays unused before it may be
 // parked, or false when sessions are not parked for that.
@@ -380,7 +382,8 @@ func (a AdvancedConfig) IdleParkLimit() (time.Duration, bool) {
 	if a.IdleParkAfterMinutes != nil {
 		minutes = *a.IdleParkAfterMinutes
 	}
-	return time.Duration(minutes) * time.Minute, minutes != 0
+	// The setting can hold more minutes than a Duration, which ends at 292 years.
+	return min(time.Duration(minutes), math.MaxInt64/time.Minute) * time.Minute, minutes != 0
 }
 
 // DefaultAdvancedConfig is AdvancedConfig's Default.

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -151,6 +152,7 @@ func TestStagedConfigRewritesProfileHomesAndEc2PathsWithNativeDaemon(t *testing.
 		TargetBuildCache: nil,
 	}
 	personalSSH.Host = "target-host"
+	config.Targets["localhost"] = core.TargetTemplateLocalBare{WritablePaths: []string{"~/cache"}}
 	config.Targets["personal-ssh-target"] = core.TargetTemplateSshBare{
 		SSH:             ownedSSHConnection(personalSSH),
 		Permissions:     core.PermissionModeGuardian,
@@ -295,6 +297,13 @@ func TestStagedConfigRewritesProfileHomesAndEc2PathsWithNativeDaemon(t *testing.
 		if local, isLocal := local.(core.MachineLocal); !isLocal || local.TargetBuildCache != nil {
 			t.Fatalf("local machine = %+v, want no build cache", local)
 		}
+	}
+	// Paths on the source stay with the source, not with the new host.
+	if moved, ok := reloaded.Targets["source-bare"].(core.TargetTemplateSshBare); !ok || !slices.Equal(moved.WritablePaths, []string{"~/cache"}) {
+		t.Fatalf("source runtime = %+v", reloaded.Targets["source-bare"])
+	}
+	if local, ok := reloaded.Targets["localhost"].(core.TargetTemplateLocalBare); !ok || len(local.WritablePaths) != 0 {
+		t.Fatalf("local runtime = %+v", reloaded.Targets["localhost"])
 	}
 	if source.TargetBuildCache == nil || source.TargetBuildCache.Directory == nil || *source.TargetBuildCache.Directory != "/cache/source" {
 		t.Fatalf("source build cache = %+v", source.TargetBuildCache)

@@ -277,6 +277,45 @@ machine's SSH connection fields include `identity_file` and `extra_args`. See
 [SSH and SSH Podman](/ssh/) for host prerequisites, connection checks, and
 workspace cleanup.
 
+### Writable directories
+
+An agent that asks for approvals may write its project and Mjolnir's build
+caches. `writable_paths` adds directories of the machine a bare runtime runs
+on, such as a tool's cache or a data disk:
+
+```toml
+[targets.builder]
+kind = "bare"
+machine = "builder"
+writable_paths = ["~/.cache/my-tool", "/srv/data"]
+```
+
+Each entry is a full path in that machine's own form, or starts with `~/` for
+the login's home directory there. In the dashboard it is **Writable
+directories** under Settings → Runtimes. A change applies when a session next
+starts or resumes.
+
+The setting is the same for every profile and harness that uses the runtime:
+
+- A directory that does not exist on the machine is left out, and the session
+  says so.
+- If a directory's file system does not respond, such as a network mount that
+  is down, the session does not start. The error names the directory. Restore
+  the file system, or remove the directory from the setting.
+- Grok Build and the npm version of Muse take a single directory, so they
+  cannot use the setting. Mjolnir says so.
+- A runtime with `permissions = "yolo"` does not limit writes, so it ignores
+  the setting.
+- Agents treat these directories as extra workspaces and may load instructions
+  or skills found there. List caches and data, not code you do not trust.
+
+A container sees only the directories you attach to it, so container runtimes
+do not take `writable_paths`. [Attach the directory](/containers/) instead.
+
+A Codex profile can also allow paths in its `config.toml`. Those name
+directories on this machine, so only `bare` runtimes on `local` use them. See
+[Paths in a Codex profile](/profiles/#paths-in-a-codex-profile).
+
 ## Container targets
 
 All container targets use an image and accept optional `pull_policy`,

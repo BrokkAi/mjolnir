@@ -27,15 +27,7 @@ func TestRecoveredChildCreateQueuesNewMessagesBeforeAttachment(t *testing.T) {
 	if !isolatedTestStore(t, apiTestsModule) {
 		return
 	}
-	storeParentAndChild(t, "child-1")
-	child, err := store.LoadSessionRecord("child-1")
-	if err != nil || child == nil {
-		t.Fatalf("child = %#v, %v", child, err)
-	}
-	child.State = core.SessionStateProvisioning
-	if err := store.SaveStartupCleanupOutcome(child, false); err != nil {
-		t.Fatal(err)
-	}
+	storeParentAndChildIn(t, "child-1", core.SessionStateProvisioning)
 	first, err := sessionruntime.SpawnSessionManager(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -123,7 +115,7 @@ func TestStartupRetryPreservesParentMessageAndLaunchRegistration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	storeParentAndChild(t, "child-1")
+	storeParentAndChildIn(t, "child-1", core.SessionStateProvisioning)
 	if err := held.Publish(); err != nil {
 		t.Fatal(err)
 	}
@@ -131,12 +123,6 @@ func TestStartupRetryPreservesParentMessageAndLaunchRegistration(t *testing.T) {
 	child, err := store.LoadSessionRecord("child-1")
 	if err != nil || child == nil {
 		t.Fatalf("child = %#v, %v", child, err)
-	}
-	child.State = core.SessionStateStartupCleanup
-	failure := "pre-socket worker failure"
-	child.LastError = &failure
-	if err := store.SaveLifecycleSession(child); err != nil {
-		t.Fatal(err)
 	}
 	check := func() {
 		t.Helper()
@@ -149,9 +135,7 @@ func TestStartupRetryPreservesParentMessageAndLaunchRegistration(t *testing.T) {
 		}
 	}
 	check()
-	child.State = core.SessionStateProvisioning
-	child.LastError = nil
-	if err := store.SaveStartupCleanupOutcome(child, false); err != nil {
+	if err := store.ResetSessionForCreateRetry(child); err != nil {
 		t.Fatal(err)
 	}
 	check()

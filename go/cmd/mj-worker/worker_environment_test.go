@@ -814,6 +814,11 @@ func TestHarnessReadsOneMiseConfigurationWhateverItsHomes(t *testing.T) {
 			explicit: map[string]string{"MISE_CONFIG_DIR": "/explicit"}, want: "/explicit"},
 		{name: "explicit file", files: []string{"container/.config/mise/config.toml"},
 			explicit: map[string]string{"MISE_GLOBAL_CONFIG_FILE": "/explicit.toml"}},
+		// mise expands a leading "~" and keeps the rest as it is spelled (#2263).
+		{name: "login config home beside ~", files: []string{"shared/mise/config.toml", "container/.config/mise/config.toml"},
+			explicit: map[string]string{"XDG_CONFIG_HOME": "~/../shared"}, want: "login/../shared/mise"},
+		{name: "empty login config home under ~", files: []string{"container/.config/mise/config.toml"},
+			explicit: map[string]string{"XDG_CONFIG_HOME": "~/cfg"}, want: "container/.config/mise"},
 		{name: "launcher home of a bare target", files: []string{"container/.config/mise/config.toml"}, bare: true,
 			want: "login/.config/mise"},
 	} {
@@ -877,7 +882,7 @@ func TestHarnessReadsOneMiseConfigurationWhateverItsHomes(t *testing.T) {
 			}
 			want := test.want
 			if want != "" && !filepath.IsAbs(want) {
-				want = filepath.Join(root, want)
+				want = root + "/" + want
 			}
 			if expected := filepath.Join(root, "staged") + "\n" + want + "\n"; string(got) != expected {
 				t.Fatalf("harness environment %q, want %q", got, expected)
