@@ -144,7 +144,8 @@ function menuGroups(session: SessionRow, from: Opener): MenuItem[][] {
       },
     ],
     [
-      capabilities.open && { id: 'push', label: t('Push branch…'), icon: <Upload size={14} />, run: () => desktop.openModal({ kind: 'push-branch', sessionId: id }) },
+      // Open means the conversation can be read, which a suspended session allows; a push needs a live one.
+      session.lifecycle === 'live' && capabilities.open && { id: 'push', label: t('Push branch…'), icon: <Upload size={14} />, run: () => desktop.openModal({ kind: 'push-branch', sessionId: id }) },
       capabilities.move_session && session.workspace_id
         ? { id: 'move', label: session.verdict.move_retry ? t('Retry move') : t('Move to another target…'), icon: <MoveRight size={14} />, run: () => ui.navigate({ name: 'move', workspaceId: session.workspace_id ?? '', sessionId: id }) }
         : undefined,
