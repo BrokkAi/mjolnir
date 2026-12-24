@@ -93,6 +93,9 @@ const (
 	WizardControlOracle
 	WizardControlCreateManagedWorktree
 	WizardControlDiscardQueue
+	// The Move review's two questions about what the Move loses.
+	WizardControlDiscardUntracked
+	WizardControlAbortOperations
 	WizardControlCancel
 	WizardControlBack
 	WizardControlNext
@@ -958,8 +961,8 @@ const (
 )
 
 // PreparationIssue is why a Move preparation is not ready: a failure, which
-// the review shows after "Move preparation failed:", or a recovery hint,
-// which it shows alone.
+// the review shows after "Move preparation failed:", a recovery hint, which it
+// shows alone, or the source's blockers, which it lists.
 //
 //sumtype:decl
 type PreparationIssue interface {
@@ -974,6 +977,18 @@ type PreparationIssueFailed string
 // PreparationIssueRecoveryHint is what a person can do about a Move that
 // cannot be prepared.
 type PreparationIssueRecoveryHint string
+
+// PreparationIssueBlocked is a source the daemon would refuse to capture.
+type PreparationIssueBlocked struct{ preflight *core.SuspendPreflight }
+
+func (i PreparationIssueBlocked) Text() string {
+	titles := make([]string, 0, len(i.preflight.Blockers))
+	for index := range i.preflight.Blockers {
+		titles = append(titles, i.preflight.Blockers[index].DisplayTitle())
+	}
+	return strings.Join(titles, ", ")
+}
+func (PreparationIssueBlocked) isPreparationIssue() {}
 
 func (i PreparationIssueFailed) Text() string            { return string(i) }
 func (i PreparationIssueRecoveryHint) Text() string      { return string(i) }
@@ -1007,6 +1022,7 @@ type ResumeWizard struct {
 	// preparationError is a failed preparation, which remains visible in the
 	// review modal so retry is an explicit, single action.
 	preparationError PreparationIssue
+	consent          moveConsent
 	preflightError   *string
 	step             WizardStep
 
@@ -1050,6 +1066,7 @@ func (w *ResumeWizard) equal(other *ResumeWizard) bool {
 		w.pathCheck == other.pathCheck &&
 		wizardOptionalStringsEqual(w.preflightError, other.preflightError) &&
 		w.preparationError == other.preparationError &&
+		reflect.DeepEqual(w.consent, other.consent) &&
 		w.step == other.step &&
 		profilePickersEqual(w.picker, other.picker) &&
 		w.target == other.target &&
