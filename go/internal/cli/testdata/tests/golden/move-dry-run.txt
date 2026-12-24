@@ -26,4 +26,4 @@ Untracked files: 0, nested repositories: 0, untracked stashes: 0
 Blockers:
   .mj/keep files that cannot be copied
     - /workspace/.mj/keep/session-1/sealed
-    fix: make each path readable for the session's user, or leave it out of the Move with `mj move --skip <path>` (Skip path on the web Move page), where <path> is relative to /workspace/.mj/keep/session-1
+    fix: let the session's user read each file, and list and search each directory, or leave it out of the Move with `mj move --skip <path>` (Skip path on the web Move page), where <path> is relative to /workspace/.mj/keep/session-1

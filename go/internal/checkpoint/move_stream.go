@@ -476,6 +476,13 @@ func copyExactWithHash(reader io.Reader, writer io.Writer, expected uint64, hash
 // `.mj/keep`, or `.mj/keep/<session-id>` is refused before reading or
 // creating directories.
 func ensureNoSymlinkedKeepAncestors(keepDir string) error {
+	_, err := checkKeepAncestors(keepDir)
+	return err
+}
+
+// checkKeepAncestors is ensureNoSymlinkedKeepAncestors, and also returns the
+// path that has to change.
+func checkKeepAncestors(keepDir string) (string, error) {
 	var toCheck []string
 	if parent, ok := checkpointParent(keepDir); ok && parent != "" {
 		if name, ok := checkpointFileName(parent); ok && name == "keep" {
@@ -494,17 +501,22 @@ func ensureNoSymlinkedKeepAncestors(keepDir string) error {
 		switch {
 		case err == nil:
 			if checkpointIsSymlink(metadata) {
-				return fmt.Errorf("refusing symlink in keep path or ancestor: %s", path)
+				return path, fmt.Errorf("refusing symlink in keep path or ancestor: %s", path)
 			}
 			if !metadata.IsDir() {
-				return fmt.Errorf("keep path or ancestor is not a directory: %s", path)
+				return path, fmt.Errorf("keep path or ancestor is not a directory: %s", path)
 			}
 		case errors.Is(err, fs.ErrNotExist):
 		default:
-			return fmt.Errorf("lstat keep path %s: %w", path, err)
+			failing := path
+			// The directory that holds path cannot be searched.
+			if parent, ok := checkpointParent(path); ok && parent != "" && errors.Is(err, fs.ErrPermission) {
+				failing = parent
+			}
+			return failing, fmt.Errorf("lstat keep path %s: %w", path, err)
 		}
 	}
-	return nil
+	return "", nil
 }
 
 // countingWriter counts the bytes written through it.
@@ -569,6 +581,10 @@ func walkCarriedKeep(keep core.MoveKeep, relative string, refuse func(relative s
 		}
 		metadata, err := os.Lstat(entryPath)
 		switch {
+		case errors.Is(err, fs.ErrPermission):
+			// The directory cannot be searched, so nothing else in it can be
+			// copied either.
+			return refuse(relative, fmt.Errorf("lstat %s: %w", entryPath, err))
 		case err != nil:
 			err = refuse(entryRelative, fmt.Errorf("lstat %s: %w", entryPath, err))
 		case checkpointIsSymlink(metadata):

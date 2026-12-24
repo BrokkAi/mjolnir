@@ -210,35 +210,38 @@ func (k *KeepInventory) scanDirectory(root, relative string, moved, dryRun bool,
 // Move must not start.
 func moveKeepBlockers(keep core.MoveKeep) []core.SuspendBlocker {
 	exclude := "leave it out of the Move with `mj move --skip <path>` (Skip path on the web Move page), where <path> is relative to " + keep.Directory()
+	// An exclusion names something inside the session's directory, so it cannot
+	// help with that directory or the ones above it.
+	root := core.SuspendBlocker{
+		Kind:   core.SuspendBlockerUncopyableKeepFiles,
+		Remedy: "this must be a real directory that the session's user can list and search; fix its permissions, or replace the link or file with a directory",
+	}
 	unreadable := core.SuspendBlocker{
 		Kind:   core.SuspendBlockerUncopyableKeepFiles,
-		Remedy: "make each path readable for the session's user, or " + exclude,
+		Remedy: "let the session's user read each file, and list and search each directory, or " + exclude,
 	}
 	unsupported := core.SuspendBlocker{
 		Kind:   core.SuspendBlockerUncopyableKeepFiles,
 		Remedy: "a Move copies only regular files and directories; remove each link or special file, or " + exclude,
 	}
 	refuse := func(relative string, err error) error {
-		path := keep.Directory()
-		if relative != "" {
-			path = gitJoin(path, relative)
-		}
 		_, failedRead := errors.AsType[*fs.PathError](err)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			// The agent is still running, so an entry can disappear.
+		case relative == "":
+			root.Paths = append(root.Paths, keep.Directory())
 		case failedRead:
-			unreadable.Paths = append(unreadable.Paths, path)
+			unreadable.Paths = append(unreadable.Paths, gitJoin(keep.Directory(), relative))
 		default:
-			unsupported.Paths = append(unsupported.Paths, path)
+			unsupported.Paths = append(unsupported.Paths, gitJoin(keep.Directory(), relative))
 		}
 		return nil
 	}
-	err := ensureNoSymlinkedKeepAncestors(keep.Directory())
-	if err != nil {
-		_ = refuse("", err)
+	if path, err := checkKeepAncestors(keep.Directory()); err != nil {
+		root.Paths = append(root.Paths, path)
 	} else {
 		_ = walkCarriedKeep(keep, "", refuse, func(string, fs.FileInfo, *os.File) error { return nil })
 	}
-	return slices.DeleteFunc([]core.SuspendBlocker{unreadable, unsupported}, func(b core.SuspendBlocker) bool { return len(b.Paths) == 0 })
+	return slices.DeleteFunc([]core.SuspendBlocker{root, unreadable, unsupported}, func(b core.SuspendBlocker) bool { return len(b.Paths) == 0 })
 }

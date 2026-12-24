@@ -317,16 +317,22 @@ func testMoveKeepSizesWithUnreadableFiles(t *testing.T) {
 // Hard-won: #2525: the preview did not name a path that ended the copy after
 // the source had stopped. Root reads and lists everything whatever the mode
 // bits say, so the cases that set modes need an ordinary user. The link and
-// pipe cases run for every user.
+// pipe cases run for every user. An exclusion cannot help with the session's
+// directory or the ones above it, so the advice for those must not offer one.
 func TestMovePreviewNamesEveryKeepPathTheCopyRefuses(t *testing.T) {
 	t.Parallel()
+	archive := filepath.Join(t.TempDir(), "archive")
+	snapMustDo(os.WriteFile(archive, nil, 0o600))
 	for _, tc := range []struct {
 		name string
 		// modes change the fixture's permissions.
 		modes   map[string]os.FileMode
 		special bool
-		skip    []string
-		want    []string
+		// replaced puts a link or a file where a directory belongs.
+		replaced map[string]string
+		skip     []string
+		// want is relative to the session's keep directory.
+		want []string
 	}{
 		{name: "nothing in the way"},
 		{name: "unreadable directory", modes: map[string]os.FileMode{"parent": 0}, want: []string{"parent"}},
@@ -334,7 +340,14 @@ func TestMovePreviewNamesEveryKeepPathTheCopyRefuses(t *testing.T) {
 		{name: "exclusion inside a directory that cannot be listed", modes: map[string]os.FileMode{"parent": 0o111}, skip: []string{"parent/cache"}, want: []string{"parent"}},
 		{name: "unreadable file", modes: map[string]os.FileMode{"parent/note": 0}, want: []string{"parent/note"}},
 		{name: "unreadable file, excluded", modes: map[string]os.FileMode{"parent/note": 0}, skip: []string{"parent/note"}},
-		{name: "unreadable keep directory", modes: map[string]os.FileMode{"": 0}, want: []string{""}},
+		{name: "directory that cannot be searched", modes: map[string]os.FileMode{"parent": 0o444}, want: []string{"parent"}},
+		{name: "unreadable session directory", modes: map[string]os.FileMode{".": 0}, want: []string{"."}},
+		{name: "session directory that cannot be searched", modes: map[string]os.FileMode{".": 0o444}, want: []string{"."}},
+		{name: "keep directory that cannot be searched", modes: map[string]os.FileMode{"..": 0}, want: []string{".."}},
+		{name: ".mj that cannot be searched", modes: map[string]os.FileMode{"../..": 0}, want: []string{"../.."}},
+		{name: "session directory is a link", replaced: map[string]string{".": "link"}, want: []string{"."}},
+		{name: "keep directory is a link", replaced: map[string]string{"..": "link"}, want: []string{".."}},
+		{name: ".mj is a file", replaced: map[string]string{"../..": "file"}, want: []string{"../.."}},
 		{name: "link and pipe", special: true, want: []string{"parent/link", "pipe"}},
 		{name: "link and pipe, excluded", special: true, skip: []string{"parent/link", "pipe"}},
 		{name: "every kind", modes: map[string]os.FileMode{"parent/cache": 0, "parent/note": 0}, special: true, want: []string{"parent/cache", "parent/note", "parent/link", "pipe"}},
@@ -351,6 +364,15 @@ func TestMovePreviewNamesEveryKeepPathTheCopyRefuses(t *testing.T) {
 				snapMustDo(os.Symlink("note", filepath.Join(keep, "parent", "link")))
 				snapMustDo(syscall.Mkfifo(filepath.Join(keep, "pipe"), 0o600))
 			}
+			for path, kind := range tc.replaced {
+				path = filepath.Join(keep, path)
+				snapMustDo(os.Rename(path, path+"-moved"))
+				if kind == "link" {
+					snapMustDo(os.Symlink(path+"-moved", path))
+				} else {
+					snapMustDo(os.WriteFile(path, nil, 0o600))
+				}
+			}
 			for path, mode := range tc.modes {
 				path = filepath.Join(keep, path)
 				snapMustDo(os.Chmod(path, mode))
@@ -360,17 +382,19 @@ func TestMovePreviewNamesEveryKeepPathTheCopyRefuses(t *testing.T) {
 			preview := snapMust(SuspendPreflight(&core.WorkerSuspendPreflightSpec{SessionID: "session", MoveKeep: &spec}, fileGit{}))
 			var named []string
 			for _, blocker := range preview.Blockers {
-				if blocker.Kind != core.SuspendBlockerUncopyableKeepFiles || !strings.Contains(blocker.Remedy, "--skip") {
-					t.Fatalf("%+v", blocker)
-				}
 				for _, path := range blocker.Paths {
-					named = append(named, strings.TrimPrefix(strings.TrimPrefix(path, keep), "/"))
+					relative := snapMust(filepath.Rel(keep, path))
+					named = append(named, relative)
+					inside := !strings.HasPrefix(relative, ".")
+					if blocker.Kind != core.SuspendBlockerUncopyableKeepFiles || strings.Contains(strings.ToLower(blocker.Remedy), "skip") != inside {
+						t.Fatalf("%+v", blocker)
+					}
 				}
 			}
 			if !slices.Equal(named, tc.want) {
 				t.Fatalf("named %q, want %q", named, tc.want)
 			}
-			if _, err := buildKeepTar(*snapMust(spec.OnSource()), io.Discard); (err != nil) != (len(named) > 0) {
+			if _, err := WriteMoveStream(io.Discard, archive, &keep, tc.skip); (err != nil) != (len(named) > 0) {
 				t.Fatalf("the preview named %q, but the copy returned %v", named, err)
 			}
 		})

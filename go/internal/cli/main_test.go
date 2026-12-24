@@ -55,7 +55,7 @@ func TestGoldenMoveDryRunReportsSnapshotBlockers(t *testing.T) {
 		Blockers: []core.SuspendBlocker{{
 			Kind:   core.SuspendBlockerUncopyableKeepFiles,
 			Paths:  []string{"/workspace/.mj/keep/session-1/sealed"},
-			Remedy: "make each path readable for the session's user, or leave it out of the Move with `mj move --skip <path>` (Skip path on the web Move page), where <path> is relative to /workspace/.mj/keep/session-1",
+			Remedy: "let the session's user read each file, and list and search each directory, or leave it out of the Move with `mj move --skip <path>` (Skip path on the web Move page), where <path> is relative to /workspace/.mj/keep/session-1",
 		}},
 	})
 	core.AssertGolden(t, "testdata", "move-dry-run", output)
