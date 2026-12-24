@@ -339,6 +339,12 @@ Resources created before current ownership markers may also need `--profile`
 and `--bundle`. Adoption reconnects to the existing worker and its newer
 on-target journal; resuming only from an archive may be older.
 
+Some workers do not record where their files are. `scan` and `adopt` then warn
+that Mjolnir assumes a place from the target's current settings. If those
+settings have changed since the session was created, put the old ones back
+before you adopt the worker. Otherwise, closing the session later leaves its
+real workspace behind.
+
 Destroy an untracked resource only after confirming it is the right one and
 that no newer work needs recovery:
 

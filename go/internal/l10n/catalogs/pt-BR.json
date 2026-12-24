@@ -5169,6 +5169,7 @@
       "other": "nota: %d workers criados por outras instâncias ou por instâncias desconhecidas não foram listados; passe --all-instances para incluí-los"
     },
     "note: %s": "nota: %s",
+    "note: if a target's settings have changed, put the old ones back before you adopt the worker, or adopt it through the target it was created on": "observação: se as configurações de um destino mudaram, restaure as antigas antes de adotar o worker ou adote-o pelo destino em que ele foi criado",
     "nothing needs you": "nada precisa de você",
     "nothing to recover": "nada para recuperar",
     "nothing to recover for this instance": "nada para recuperar para esta instância",
@@ -5878,6 +5879,8 @@
     "week 0%": "semana 0%",
     "withdrawing a prompt for session %s": "retirada de um prompt da sessão %s",
     "work completion acknowledgement": "confirmação de conclusão do trabalho",
+    "worker %s recorded no usable workspace. Mjolnir assumes %s, from the current workspace_prefix of target %s. If that setting has changed since the session was created, closing the adopted session leaves its real workspace behind.": "o worker %s não registrou nenhum espaço de trabalho utilizável. O Mjolnir supõe %s, com base no workspace_prefix atual do destino %s. Se essa configuração mudou desde a criação da sessão, fechar a sessão adotada deixará para trás o espaço de trabalho real.",
+    "worker %s was created on target %s. Mjolnir assumes the current workspace_storage of target %s. If the worker uses other storage, closing the adopted session leaves its real workspace behind.": "o worker %s foi criado no destino %s. O Mjolnir supõe o workspace_storage atual do destino %s. Se o worker usar outro armazenamento, fechar a sessão adotada deixará para trás o espaço de trabalho real.",
     "worker adopted; reattaching interrupted; check this instance's session state": "worker adotado; a reconexão foi interrompida; verifique o estado das sessões desta instância",
     "worker relay is %s": "o relay do worker está %s",
     "worker restarted while the ACP command was in flight; it was not replayed": "o worker reiniciou enquanto o comando do ACP estava em andamento; ele não foi executado novamente",

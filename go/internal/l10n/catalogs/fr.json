@@ -5169,6 +5169,7 @@
       "other": "remarque : %d workers créés par d'autres instances ou par des instances inconnues n'ont pas été listés ; passez --all-instances pour les inclure"
     },
     "note: %s": "note : %s",
+    "note: if a target's settings have changed, put the old ones back before you adopt the worker, or adopt it through the target it was created on": "remarque : si les réglages d'une cible ont changé, rétablissez les anciens avant d'adopter le worker, ou adoptez-le par la cible sur laquelle il a été créé",
     "nothing needs you": "rien ne demande votre attention",
     "nothing to recover": "rien à récupérer",
     "nothing to recover for this instance": "rien à récupérer pour cette instance",
@@ -5878,6 +5879,8 @@
     "week 0%": "semaine 0 %",
     "withdrawing a prompt for session %s": "retrait d'un prompt pour la session %s",
     "work completion acknowledgement": "acquittement de fin de travail",
+    "worker %s recorded no usable workspace. Mjolnir assumes %s, from the current workspace_prefix of target %s. If that setting has changed since the session was created, closing the adopted session leaves its real workspace behind.": "le worker %s n'a enregistré aucun espace de travail utilisable. Mjolnir suppose %s, d'après le workspace_prefix actuel de la cible %s. Si ce réglage a changé depuis la création de la session, la fermeture de la session adoptée laissera son véritable espace de travail en place.",
+    "worker %s was created on target %s. Mjolnir assumes the current workspace_storage of target %s. If the worker uses other storage, closing the adopted session leaves its real workspace behind.": "le worker %s a été créé sur la cible %s. Mjolnir suppose le workspace_storage actuel de la cible %s. Si le worker utilise un autre stockage, la fermeture de la session adoptée laissera son véritable espace de travail en place.",
     "worker adopted; reattaching interrupted; check this instance's session state": "worker adopté ; le rattachement a été interrompu ; vérifiez l'état des sessions de cette instance",
     "worker relay is %s": "le relay du worker est %s",
     "worker restarted while the ACP command was in flight; it was not replayed": "le worker a redémarré pendant l'exécution de la commande ACP ; elle n'a pas été rejouée",

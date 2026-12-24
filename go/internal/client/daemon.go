@@ -1396,7 +1396,8 @@ type RecoveryAdoptionProgressWaiting struct {
 }
 
 type RecoveryAdoptionProgressInstalled struct {
-	SessionID string
+	SessionID      string
+	WorkspaceGuess *core.WorkspaceGuess
 }
 
 func (RecoveryAdoptionProgressWaiting) isRecoveryAdoptionProgress()   {}

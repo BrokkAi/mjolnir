@@ -854,22 +854,25 @@ func TestABareSSHOrphanIsRecoveredAtTheWorkspaceItsWorkerRecords(t *testing.T) {
 		// foreign is the workspace of a worker that only a scan of all
 		// instances lists.
 		foreign string
+		// guessed is whether the listed workspace comes from the prefix.
+		guessed bool
 	}{
 		"a prefix since changed":                {prefix: "/srv", instance: mine, recorded: "/old/" + sessionID, want: "/old/" + sessionID},
 		"an older reading of the prefix":        {prefix: "~//srv", instance: mine, recorded: "/srv/" + sessionID, want: "/srv/" + sessionID},
 		"a target since renamed":                {prefix: "/srv", instance: mine, markedTarget: "old-name", recorded: "/old/" + sessionID, hidden: 1, foreign: "/old/" + sessionID},
 		"a backslash in a POSIX name":           {prefix: "/srv", instance: mine, recorded: `\srv/` + sessionID, want: `\srv/` + sessionID},
-		"a marker from an older build":          {prefix: "/srv", instance: mine, want: "/srv/" + sessionID},
-		"metadata from an older build":          {prefix: "/srv", instance: mine, recorded: "-", want: "/srv/" + sessionID},
+		"a marker from an older build":          {prefix: "/srv", instance: mine, want: "/srv/" + sessionID, guessed: true},
+		"a recorded path like the derived one":  {prefix: "/srv", instance: mine, recorded: "/srv/" + sessionID, want: "/srv/" + sessionID},
+		"metadata from an older build":          {prefix: "/srv", instance: mine, recorded: "-", want: "/srv/" + sessionID, guessed: true},
 		"a refused prefix and a recorded path":  {prefix: "./", instance: mine, recorded: "/old/" + sessionID, want: "/old/" + sessionID},
 		"a refused prefix and an older marker":  {prefix: "./", instance: mine, warnings: []string{`target box: workspace_prefix "./" must name`}},
 		"a refused prefix and a tracked worker": {prefix: "./", instance: mine, tracked: true},
 		"a refused prefix elsewhere":            {prefix: "./", instance: "another", hidden: 1},
-		"another session's directory": {prefix: "/srv", instance: mine, recorded: "/old/ffffffffffffffffffffffffffffffff", want: "/srv/" + sessionID,
+		"another session's directory": {prefix: "/srv", instance: mine, recorded: "/old/ffffffffffffffffffffffffffffffff", want: "/srv/" + sessionID, guessed: true,
 			warnings: []string{`records the unsafe workspace "/old/ffffffffffffffffffffffffffffffff"`}},
-		"a parent component": {prefix: "/srv", instance: mine, recorded: "/old/../" + sessionID, want: "/srv/" + sessionID,
+		"a parent component": {prefix: "/srv", instance: mine, recorded: "/old/../" + sessionID, want: "/srv/" + sessionID, guessed: true,
 			warnings: []string{"records the unsafe workspace"}},
-		"a separator of another system": {prefix: "/srv", instance: mine, recorded: `/old\` + sessionID, want: "/srv/" + sessionID,
+		"a separator of another system": {prefix: "/srv", instance: mine, recorded: `/old\` + sessionID, want: "/srv/" + sessionID, guessed: true,
 			warnings: []string{"records the unsafe workspace"}},
 	} {
 		template := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.test"}, WorkspacePrefix: test.prefix}
@@ -896,6 +899,9 @@ func TestABareSSHOrphanIsRecoveredAtTheWorkspaceItsWorkerRecords(t *testing.T) {
 			got += candidate.Locator.(core.TargetLocatorSshBare).Workspace
 			if candidate.Ownership == nil || candidate.Ownership.ProfileID != "codex" || candidate.Ownership.BundleID != "project" {
 				t.Errorf("%s: adoption would need the profile and project: %+v", name, candidate)
+			}
+			if guess := candidate.WorkspaceGuess; (guess != nil) != test.guessed || guess != nil && guess.PrefixPath != test.want {
+				t.Errorf("%s: the guess is %+v", name, guess)
 			}
 		}
 		if test.foreign != "" {

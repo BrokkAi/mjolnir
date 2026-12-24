@@ -386,10 +386,10 @@ func TestAdoptionDispatchesSplitNdjsonProgressBeforeTheFinalResult(t *testing.T)
 		default:
 			return fmt.Errorf("unexpected progress %#v", event)
 		}
-		if _, err := request.conn.Write([]byte("{\"event\":\"installed\",\"session_id\":\"orphan\"}\n")); err != nil {
+		if _, err := request.conn.Write([]byte("{\"event\":\"installed\",\"session_id\":\"orphan\",\"workspace_guess\":{\"prefix_path\":\"/srv/orphan\"}}\n")); err != nil {
 			return err
 		}
-		if event, ok := (<-progress).(RecoveryAdoptionProgressInstalled); !ok || event.SessionID != "orphan" {
+		if event, ok := (<-progress).(RecoveryAdoptionProgressInstalled); !ok || event.SessionID != "orphan" || event.WorkspaceGuess == nil || event.WorkspaceGuess.PrefixPath != "/srv/orphan" {
 			return fmt.Errorf("unexpected progress %#v", event)
 		}
 		_, err = request.conn.Write([]byte("{\"event\":\"done\"}\n"))

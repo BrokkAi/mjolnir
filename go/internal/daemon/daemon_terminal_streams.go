@@ -362,7 +362,7 @@ func (r *RuntimeState) streamAdoption(ctx context.Context, request client.Recove
 			if event.err == nil {
 				refreshRuntimeController(ctx, r)
 				sendAdoptionResult(ctx, output, cancellation.token,
-					client.AdoptionEventInstalled{SessionID: request.SessionID},
+					client.AdoptionEventInstalled{SessionID: request.SessionID, WorkspaceGuess: event.publication.WorkspaceGuess},
 					&event.publication.Admission, event.publication.Acknowledged)
 			}
 		case err := <-waitingChannel:
