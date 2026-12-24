@@ -650,6 +650,13 @@ func dashboardAtProjectPicker(t testing.TB) *DashboardState {
 	return dashboard
 }
 
+// awaitedProject is the project request the new-session wizard waits for, on
+// screen or under a dialog.
+func awaitedProject(dashboard *DashboardState) (id uint64) {
+	dashboard.underConfirmations(func() { id = newWizard(dashboard).projectRequest.id })
+	return id
+}
+
 func projectWizard(dashboard *DashboardState) *NewWizard {
 	mode, ok := dashboard.mode.(ModeNew)
 	if !ok {
@@ -887,19 +894,19 @@ func TestASavedProjectWithAMissingDirectoryIsMarkedUnavailable(t *testing.T) {
 	}
 
 	// An unavailable local path does not disable removing the saved project.
-	wzAction(t, clickProjectText(t, dashboard, terminal, "Remove"), DashboardActionRemoveBundle{BundleID: "missingpath"})
-	dashboard.FailBundleRemoval("simulated persistence error")
+	wzAction(t, clickProjectText(t, dashboard, terminal, "Remove"), DashboardActionRemoveBundle{BundleID: "missingpath", RequestID: awaitedProject(dashboard)})
+	dashboard.FailBundleRemoval(awaitedProject(dashboard), "simulated persistence error")
 	failure := strings.Join(drawProjectPicker(dashboard, terminal), "\n")
 	if !strings.Contains(failure, "Could not remove project: simulated persistence error") {
 		t.Fatalf("the async failure must be shown inside the picker:\n%s", failure)
 	}
 
-	wzAction(t, clickProjectText(t, dashboard, terminal, "Remove"), DashboardActionRemoveBundle{BundleID: "missingpath"})
+	wzAction(t, clickProjectText(t, dashboard, terminal, "Remove"), DashboardActionRemoveBundle{BundleID: "missingpath", RequestID: awaitedProject(dashboard)})
 	retry := strings.Join(drawProjectPicker(dashboard, terminal), "\n")
 	wzContains(t, retry, "Removing project…")
 	wzNotContains(t, retry, "simulated persistence error")
 
-	dashboard.ApplyRemovedBundle(wzConfigWithoutBundle(dashboard.config.Get(), "missingpath"), "missingpath")
+	dashboard.ApplyRemovedBundle(awaitedProject(dashboard), wzConfigWithoutBundle(dashboard.config.Get(), "missingpath"), "missingpath")
 	success := strings.Join(drawProjectPicker(dashboard, terminal), "\n")
 	wzNotContains(t, success, "missingpath ·")
 	wzNotContains(t, success, "/definitely/not/here/missingpath")
@@ -1007,13 +1014,13 @@ func TestRemovingASavedProjectRefusesOneASessionUsesAndKeepsAValidSelection(t *t
 	}
 	wzContains(t, notice, "\"hel\" is used by a session")
 	wzContains(t, notice, "ACP pretty name")
-	if projectWizard(dashboard).bundleRemovalInFlight {
+	if projectWizard(dashboard).removingProject() {
 		t.Fatal("a refused removal is not in flight")
 	}
 
 	selectSavedProject(dashboard, "bifrost2")
-	wzAction(t, activateProjectControl(dashboard, WizardControlRemoveBundle), DashboardActionRemoveBundle{BundleID: "bifrost2"})
-	if !projectWizard(dashboard).bundleRemovalInFlight {
+	wzAction(t, activateProjectControl(dashboard, WizardControlRemoveBundle), DashboardActionRemoveBundle{BundleID: "bifrost2", RequestID: awaitedProject(dashboard)})
+	if !projectWizard(dashboard).removingProject() {
 		t.Fatal("the removal is in flight")
 	}
 	// The list is frozen until the config write is confirmed.
@@ -1021,9 +1028,9 @@ func TestRemovingASavedProjectRefusesOneASessionUsesAndKeepsAValidSelection(t *t
 		wzAction(t, readyKey(dashboard, key(code)), DashboardActionNone{})
 	}
 
-	dashboard.ApplyRemovedBundle(wzConfigWithoutBundle(dashboard.config.Get(), "bifrost2"), "bifrost2")
+	dashboard.ApplyRemovedBundle(awaitedProject(dashboard), wzConfigWithoutBundle(dashboard.config.Get(), "bifrost2"), "bifrost2")
 	wizard := projectWizard(dashboard)
-	if wizard.bundleRemovalInFlight {
+	if wizard.removingProject() {
 		t.Fatal("the confirmed removal is no longer in flight")
 	}
 	if wizard.step != WizardStepBundle {
@@ -1041,8 +1048,8 @@ func projectPickerURLEnterCreatesOneRepositoryAndAdvancesToReview(t *testing.T) 
 	dashboard := dashboardAtProjectPicker(t)
 	activateProjectControl(dashboard, WizardControlProjectUrl)
 	typeSource(dashboard, "owner/only")
-	wzAction(t, readyKey(dashboard, key(tea.KeyEnter)), DashboardActionCreateBundle{Sources: []string{"owner/only"}})
-	if !projectWizard(dashboard).bundleCreationInFlight {
+	wzAction(t, readyKey(dashboard, key(tea.KeyEnter)), DashboardActionCreateBundle{Sources: []string{"owner/only"}, RequestID: awaitedProject(dashboard)})
+	if !projectWizard(dashboard).creatingProject() {
 		t.Fatal("the creation is in flight")
 	}
 	for _, code := range []rune{tea.KeyEnter, tea.KeyEscape, tea.KeyBackspace} {
@@ -1053,13 +1060,13 @@ func projectPickerURLEnterCreatesOneRepositoryAndAdvancesToReview(t *testing.T) 
 	}
 	created := config()
 	id := slices.Sorted(maps.Keys(created.Bundles))[0]
-	dashboard.ApplyCreatedBundle(created, id)
+	dashboard.ApplyCreatedBundle(awaitedProject(dashboard), created, id)
 	capturedDrawn(dashboard, 100, 30)
 	wizard := projectWizard(dashboard)
 	if wizard.step != WizardStepReview {
 		t.Fatalf("step %v, want Review", wizard.step)
 	}
-	if wizard.bundleCreationInFlight {
+	if wizard.creatingProject() {
 		t.Fatal("the creation finished")
 	}
 	if selected := nthBundleKey(dashboard.config.Get(), dashboard.launchRecency, wizard.bundle); selected != id {
@@ -1071,9 +1078,11 @@ func TestProjectPickerCreationFailurePreservesSourceForRetry(t *testing.T) {
 	dashboard := dashboardAtProjectPicker(t)
 	activateProjectControl(dashboard, WizardControlProjectUrl)
 	typeSource(dashboard, "owner/only")
-	expected := DashboardActionCreateBundle{Sources: []string{"owner/only"}}
-	wzAction(t, readyKey(dashboard, key(tea.KeyEnter)), expected)
-	dashboard.FailBundleCreation("repository not found")
+	expected := func() DashboardAction {
+		return DashboardActionCreateBundle{Sources: []string{"owner/only"}, RequestID: awaitedProject(dashboard)}
+	}
+	wzAction(t, readyKey(dashboard, key(tea.KeyEnter)), expected())
+	dashboard.FailBundleCreation(awaitedProject(dashboard), "repository not found")
 	wizard := projectWizard(dashboard)
 	if wizard.step != WizardStepNewBundle {
 		t.Fatalf("step %v, want NewBundle", wizard.step)
@@ -1081,7 +1090,7 @@ func TestProjectPickerCreationFailurePreservesSourceForRetry(t *testing.T) {
 	if wizard.projectPicker.tab != ProjectTabUrl {
 		t.Fatalf("tab %v, want Url", wizard.projectPicker.tab)
 	}
-	if wizard.bundleCreationInFlight {
+	if wizard.creatingProject() {
 		t.Fatal("the failed creation is not in flight")
 	}
 	if source := wizard.newBundleSource.String(); source != "owner/only" {
@@ -1092,7 +1101,7 @@ func TestProjectPickerCreationFailurePreservesSourceForRetry(t *testing.T) {
 		t.Fatal("the failure is noticed")
 	}
 	wzContains(t, notice, "repository not found")
-	wzAction(t, readyKey(dashboard, key(tea.KeyEnter)), expected)
+	wzAction(t, readyKey(dashboard, key(tea.KeyEnter)), expected())
 }
 
 func TestProjectPickerCreationRetryResubmitsSelectedRepositoryWithoutRediscovery(t *testing.T) {
@@ -1100,21 +1109,23 @@ func TestProjectPickerCreationRetryResubmitsSelectedRepositoryWithoutRediscovery
 	activateProjectControl(dashboard, WizardControlProjectGithub)
 	context, _ := takeProjectRequest(t, dashboard)
 	dashboard.ApplyProjectDiscovery(context, discoveredProjects([]core.ProjectEntry{discoveredRepository("owner/app")}), nil)
-	expected := DashboardActionCreateBundle{Sources: []string{"owner/app"}}
-	wzAction(t, activateProjectControl(dashboard, WizardControlProjectResults), expected)
-	dashboard.FailBundleCreation("Could not save the selected project")
+	expected := func() DashboardAction {
+		return DashboardActionCreateBundle{Sources: []string{"owner/app"}, RequestID: awaitedProject(dashboard)}
+	}
+	wzAction(t, activateProjectControl(dashboard, WizardControlProjectResults), expected())
+	dashboard.FailBundleCreation(awaitedProject(dashboard), "Could not save the selected project")
 	wizard := projectWizard(dashboard)
 	if wizard.projectPicker.error != nil {
 		t.Fatalf("picker error %q", *wizard.projectPicker.error)
 	}
-	if wizard.bundleCreationInFlight {
+	if wizard.creatingProject() {
 		t.Fatal("the failed creation is not in flight")
 	}
 	terminal := newWizardsTerminal(80, 24)
 	text := strings.Join(drawProjectPicker(dashboard, terminal), "\n")
 	wzContains(t, text, "Could not save the selected project")
-	wzAction(t, clickProjectText(t, dashboard, terminal, "Retry"), expected)
-	if !projectWizard(dashboard).bundleCreationInFlight {
+	wzAction(t, clickProjectText(t, dashboard, terminal, "Retry"), expected())
+	if !projectWizard(dashboard).creatingProject() {
 		t.Fatal("Retry submits the creation again")
 	}
 	if next := dashboard.TakeProjectDiscovery(); next != nil {
@@ -1155,7 +1166,7 @@ func TestProjectPickerTurningMultipleOffKeepsChosenMemberAndRejectsPendingResult
 	if picker := projectWizard(dashboard).projectPicker; picker.error != nil {
 		t.Fatalf("obsolete failure recorded: %q", *picker.error)
 	}
-	wzAction(t, readyKey(dashboard, key(tea.KeyEnter)), DashboardActionCreateBundle{Sources: []string{"owner/keep"}})
+	wzAction(t, readyKey(dashboard, key(tea.KeyEnter)), DashboardActionCreateBundle{Sources: []string{"owner/keep"}, RequestID: awaitedProject(dashboard)})
 }
 
 func projectPickerMultipleSourcesWaitForSubmitAndRemoveSelected(t *testing.T) {
@@ -1181,7 +1192,7 @@ func projectPickerMultipleSourcesWaitForSubmitAndRemoveSelected(t *testing.T) {
 	readyKey(dashboard, key(tea.KeyDelete))
 	wzRepositories(t, dashboard, "owner/main", "owner/shared")
 	capturedDrawn(dashboard, 100, 30)
-	wzAction(t, activateProjectControl(dashboard, WizardControlNext), DashboardActionCreateBundle{Sources: []string{"owner/main", "owner/shared"}})
+	wzAction(t, activateProjectControl(dashboard, WizardControlNext), DashboardActionCreateBundle{Sources: []string{"owner/main", "owner/shared"}, RequestID: awaitedProject(dashboard)})
 	wzAction(t, readyKey(dashboard, key(tea.KeyEnter)), DashboardActionNone{})
 	captureDetail("selection", "keyboard-selected owner/app is submitted")
 }
@@ -1221,7 +1232,7 @@ func TestProjectPickerRecentDeduplicatesLaunchDirectoryAndUsesOnlyLocalHistory(t
 	wzContains(t, text, "/work/older")
 	wzNotContains(t, text, "/remote/other")
 	readyKey(dashboard, key(tea.KeyDown))
-	wzAction(t, readyKey(dashboard, key(tea.KeyEnter)), DashboardActionCreateBundle{Sources: []string{"/work/older"}})
+	wzAction(t, readyKey(dashboard, key(tea.KeyEnter)), DashboardActionCreateBundle{Sources: []string{"/work/older"}, RequestID: awaitedProject(dashboard)})
 }
 
 func projectPickerGithubSearchChoosesTheKeyboardSelectedResult(t *testing.T) {
@@ -1248,7 +1259,7 @@ func projectPickerGithubSearchChoosesTheKeyboardSelectedResult(t *testing.T) {
 	wzNotContains(t, text, "owner/stale")
 	focusProjectControl(dashboard, WizardControlProjectResults)
 	readyKey(dashboard, key(tea.KeyDown))
-	wzAction(t, readyKey(dashboard, key(tea.KeyEnter)), DashboardActionCreateBundle{Sources: []string{"owner/app"}})
+	wzAction(t, readyKey(dashboard, key(tea.KeyEnter)), DashboardActionCreateBundle{Sources: []string{"owner/app"}, RequestID: awaitedProject(dashboard)})
 }
 
 // wzGithubRequest fails t unless request is a GitHub search for query.
@@ -1279,11 +1290,11 @@ func TestProjectPickerGithubNextSearchesChangedQueryBeforeSelection(t *testing.T
 	fresh, request := takeProjectRequest(t, dashboard)
 	wzGithubRequest(t, request, "BrokkAi/attest")
 	dashboard.ApplyProjectDiscovery(fresh, discoveredProjects([]core.ProjectEntry{discoveredRepository("BrokkAi/attest")}), nil)
-	if projectWizard(dashboard).bundleCreationInFlight {
+	if projectWizard(dashboard).creatingProject() {
 		t.Fatal("results alone must not create the project")
 	}
 	capturedDrawn(dashboard, 100, 30)
-	wzAction(t, activateProjectControl(dashboard, WizardControlNext), DashboardActionCreateBundle{Sources: []string{"BrokkAi/attest"}})
+	wzAction(t, activateProjectControl(dashboard, WizardControlNext), DashboardActionCreateBundle{Sources: []string{"BrokkAi/attest"}, RequestID: awaitedProject(dashboard)})
 }
 
 func TestProjectPickerGithubResultDoesNotOverwriteQueryOrStealEditFocus(t *testing.T) {
@@ -1324,7 +1335,7 @@ func projectPickerMultipleDiscoverySelectionTogglesMembersAndCanChangePrimary(t 
 	readyKey(dashboard, key(tea.KeyEnter))
 	activateProjectControl(dashboard, WizardControlProjectMakePrimary)
 	capturedDrawn(dashboard, 100, 30)
-	wzAction(t, activateProjectControl(dashboard, WizardControlNext), DashboardActionCreateBundle{Sources: []string{"owner/shared", "owner/app"}})
+	wzAction(t, activateProjectControl(dashboard, WizardControlNext), DashboardActionCreateBundle{Sources: []string{"owner/shared", "owner/app"}, RequestID: awaitedProject(dashboard)})
 }
 
 func TestProjectPickerRejectsLateSuccessAndFailureAfterSwitchingTabs(t *testing.T) {
@@ -1419,7 +1430,7 @@ func TestProjectPickerRetryPreservesQueryAndMultipleRepositorySelection(t *testi
 	dashboard.ApplyProjectDiscovery(retry, discoveredProjects([]core.ProjectEntry{discoveredRepository("owner/shared")}), nil)
 	wzAction(t, activateProjectControl(dashboard, WizardControlProjectResults), DashboardActionNone{})
 	wzRepositories(t, dashboard, "owner/main", "owner/shared")
-	wzAction(t, activateProjectControl(dashboard, WizardControlNext), DashboardActionCreateBundle{Sources: []string{"owner/main", "owner/shared"}})
+	wzAction(t, activateProjectControl(dashboard, WizardControlNext), DashboardActionCreateBundle{Sources: []string{"owner/main", "owner/shared"}, RequestID: awaitedProject(dashboard)})
 }
 
 func projectPickerMouseTabsAndSingleRepositoryChoiceWorkOnSmallTerminals(t *testing.T) {
@@ -1440,7 +1451,7 @@ func projectPickerMouseTabsAndSingleRepositoryChoiceWorkOnSmallTerminals(t *test
 		wzNotContains(t, text, "Add repository")
 		wzAction(t, clickProjectText(t, dashboard, terminal, "owner/visible"), DashboardActionNone{})
 		wzFocusIs(t, &projectWizard(dashboard).form, WizardControlProjectResults)
-		wzAction(t, readyKey(dashboard, key(tea.KeyEnter)), DashboardActionCreateBundle{Sources: []string{"owner/visible"}})
+		wzAction(t, readyKey(dashboard, key(tea.KeyEnter)), DashboardActionCreateBundle{Sources: []string{"owner/visible"}, RequestID: awaitedProject(dashboard)})
 	}
 }
 
@@ -1448,7 +1459,7 @@ func projectPickerURLOrPathSubmitsALocalRepositoryPath(t *testing.T) {
 	dashboard := dashboardAtProjectPicker(t)
 	activateProjectControl(dashboard, WizardControlProjectUrl)
 	typeSource(dashboard, "/work/visible")
-	wzAction(t, readyKey(dashboard, key(tea.KeyEnter)), DashboardActionCreateBundle{Sources: []string{"/work/visible"}})
+	wzAction(t, readyKey(dashboard, key(tea.KeyEnter)), DashboardActionCreateBundle{Sources: []string{"/work/visible"}, RequestID: awaitedProject(dashboard)})
 }
 
 func projectPickerResultsRemainVisibleWithMultipleSelectedRepositories(t *testing.T) {
@@ -1478,7 +1489,7 @@ func projectPickerResultsRemainVisibleWithMultipleSelectedRepositories(t *testin
 		wzContains(t, text, "Use 3 repositories")
 		wzAction(t, readyKey(dashboard, key(tea.KeyEnter)), DashboardActionNone{})
 		wzAction(t, activateProjectControl(dashboard, WizardControlNext), DashboardActionCreateBundle{
-			Sources: []string{"owner/app", "owner/shared", "owner/docs", "owner/next"},
+			Sources: []string{"owner/app", "owner/shared", "owner/docs", "owner/next"}, RequestID: awaitedProject(dashboard),
 		})
 	}
 }
@@ -3695,7 +3706,8 @@ func TestARedefinedTargetReturnsTheWizardToItsTargetStep(t *testing.T) {
 	for _, step := range []WizardStep{WizardStepNewBundle, WizardStepProjectDirectory} {
 		dashboard := attachedWizards(t, configuration(containerTarget("alpha", "image")))["new session"]
 		wizard := newWizard(dashboard)
-		wizard.step, wizard.bundleCreationInFlight = step, true
+		wizard.step = step
+		dashboard.askProject(wizard, false)
 		reloaded := configuration(containerTarget("beta", "image"))
 		reload(dashboard, reloaded.Targets["podman"])
 		readyKey(dashboard, key(tea.KeyEnter))
@@ -3703,9 +3715,9 @@ func TestARedefinedTargetReturnsTheWizardToItsTargetStep(t *testing.T) {
 			t.Fatalf("before the project's answer: step %v, locked %t", wizard.step, wizard.InputLocked())
 		}
 		if step == WizardStepNewBundle {
-			dashboard.ApplyCreatedBundle(reloaded, "hel")
+			dashboard.ApplyCreatedBundle(awaitedProject(dashboard), reloaded, "hel")
 		} else {
-			dashboard.ApplyCreatedProjectDirectory("/work/new")
+			dashboard.ApplyCreatedProjectDirectory(awaitedProject(dashboard), "me/fresh", "/work/new")
 		}
 		if wizard := newWizard(dashboard); wizard.step != WizardStepTarget || wizard.InputLocked() {
 			t.Fatalf("after a project from step %v: step %v, locked %t", step, wizard.step, wizard.InputLocked())
@@ -3721,6 +3733,260 @@ func TestARedefinedTargetReturnsTheWizardToItsTargetStep(t *testing.T) {
 			if dashboard.openWizard().Step() != step || dashboard.SessionPreflightGeneration() != generation {
 				t.Fatalf("%s/%s: a new image interrupted the wizard", stage, name)
 			}
+		}
+	}
+}
+
+// coverWizard puts two dialogs over what is on screen, as failures elsewhere
+// do. uncoverWizard draws and closes them.
+func coverWizard(dashboard *DashboardState) {
+	dashboard.ShowLaunchFailure("failed", DashboardActionNone{})
+	dashboard.ShowImportFailure("failed")
+}
+
+func uncoverWizard(dashboard *DashboardState) {
+	for range 2 {
+		capturedDrawn(dashboard, 120, 30)
+		dashboard.HandleKey(key(tea.KeyEsc))
+	}
+}
+
+// interruptions are what must not cost a path check its answer: a reload that
+// changes a setting but not the machine, and dialogs over the wizard.
+func interruptions(reload func(*DashboardState)) map[string]func(dashboard *DashboardState, answer func()) {
+	return map[string]func(*DashboardState, func()){
+		"reload": func(dashboard *DashboardState, answer func()) {
+			reload(dashboard)
+			answer()
+		},
+		"dialogs": func(dashboard *DashboardState, answer func()) {
+			coverWizard(dashboard)
+			answer()
+			uncoverWizard(dashboard)
+		},
+		"reload under dialogs": func(dashboard *DashboardState, answer func()) {
+			coverWizard(dashboard)
+			reload(dashboard)
+			answer()
+			uncoverWizard(dashboard)
+		},
+	}
+}
+
+// A new image or a dialog must not leave the directory editor waiting for good.
+func TestAPathCheckOutlivesInterruptions(t *testing.T) {
+	configuration := func(image string) core.Config {
+		configuration := config()
+		configuration.Targets["podman"] = containerTarget("alpha", image)
+		return configuration
+	}
+	reload := func(dashboard *DashboardState) {
+		dashboard.SetRuntimeConfig(configuration("newer"), core.SharedSnapshot[wiretypes.RuntimeAvailability]{})
+	}
+	for change, interrupt := range interruptions(reload) {
+		for name, dashboard := range attachedWizards(t, configuration("image")) {
+			t.Run("directory editor/"+change+"/"+name, func(t *testing.T) {
+				dashboard.activateWizardControl(dashboard.openWizard(), WizardControlAdd)
+				wizard := dashboard.openWizard()
+				wizard.MountsMut().source = chat.PathInputFromValue("/opt/other")
+				wizard.MountsMut().destination = chat.PathInputFromValue("/mnt/other")
+				if action := dashboard.activateWizardControl(wizard, WizardControlAdd); !isValidateMountSource(action) {
+					t.Fatalf("path check %s", wzDebug(action))
+				}
+				context := dashboard.PathInputContext()
+				interrupt(dashboard, func() {
+					// The dashboard cancels a check whose context has changed.
+					if dashboard.PathInputContext() != context {
+						t.Error("the check would be cancelled")
+					}
+					action := dashboard.ApplyResolvedMountSource(context, "/opt/other", "/opt/other", nil, nil)
+					if _, prepares := action.(DashboardActionMoveSession); prepares != (name == "move") {
+						t.Errorf("action %s", wzDebug(action))
+					}
+				})
+				wizard = dashboard.openWizard()
+				if wizard.Step() != WizardStepReview || wizard.Form().SubmissionPending() || len(wizard.Mounts().mounts) != 2 {
+					t.Fatalf("step %v, pending %t, directories %v", wizard.Step(), wizard.Form().SubmissionPending(), wizard.Mounts().mounts)
+				}
+			})
+		}
+	}
+
+	bare := func(paths ...string) core.Config {
+		configuration := config()
+		configuration.Targets = map[string]core.TargetTemplate{
+			"box":   core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "alpha"}, WritablePaths: paths},
+			"spare": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "gamma"}},
+		}
+		return configuration
+	}
+	reload = func(dashboard *DashboardState) {
+		dashboard.SetRuntimeConfig(bare("/extra"), core.SharedSnapshot[wiretypes.RuntimeAvailability]{})
+	}
+	for change, interrupt := range interruptions(reload) {
+		for _, step := range []WizardStep{WizardStepProjectDirectory, WizardStepReview} {
+			t.Run(fmt.Sprintf("project directory/%s/step %v", change, step), func(t *testing.T) {
+				dashboard := wzNewDashboard(bare(), core.NewStateState())
+				readyOpenNewWizard(dashboard)
+				wizard := newWizard(dashboard)
+				wizard.target, wizard.step, wizard.projectDirectory = "box", step, chat.PathInputFromValue("/work/p")
+				if step == WizardStepReview {
+					dashboard.TakePrerequisiteCheck()
+				} else {
+					dashboard.validateNewProject(wizard)
+				}
+				if !wizard.remotePreflightInFlight && !wizard.form.SubmissionPending() {
+					t.Fatal("no check started")
+				}
+				context := dashboard.PathInputContext()
+				interrupt(dashboard, func() {
+					dashboard.ApplyResolvedProjectDirectory(context, "/work/p", "/work/p", core.ManagedWorktreeOptions{}, false, nil)
+				})
+				wizard = newWizard(dashboard)
+				if _, checked := wizard.selectedWorktreeOptions(); !checked || wizard.step != WizardStepReview ||
+					wizard.form.SubmissionPending() || wizard.remotePreflightInFlight {
+					t.Fatalf("checked %t, step %v, pending %t, in flight %t", checked, wizard.step, wizard.form.SubmissionPending(), wizard.remotePreflightInFlight)
+				}
+			})
+		}
+	}
+}
+
+// Editing a path and typing it back asks for the same check again. The first
+// one was cancelled by the edit, and its answer must not end the second.
+func TestACancelledPathCheckDoesNotAnswerTheNext(t *testing.T) {
+	cancelled := errors.New("machine request cancelled")
+	configuration := config()
+	configuration.Targets["podman"] = containerTarget("alpha", "image")
+	for name, dashboard := range attachedWizards(t, configuration) {
+		t.Run("directory editor/"+name, func(t *testing.T) {
+			dashboard.activateWizardControl(dashboard.openWizard(), WizardControlAdd)
+			wizard := dashboard.openWizard()
+			wizard.MountsMut().source = chat.PathInputFromValue("/opt/other")
+			wizard.MountsMut().destination = chat.PathInputFromValue("/mnt/other")
+			ask := func() string {
+				t.Helper()
+				if action := dashboard.activateWizardControl(dashboard.openWizard(), WizardControlAdd); !isValidateMountSource(action) {
+					t.Fatalf("path check %s", wzDebug(action))
+				}
+				return dashboard.PathInputContext()
+			}
+			first := ask()
+			dashboard.openWizard().Form().Focus(WizardControlMountSource)
+			readyKey(dashboard, key('x'))
+			readyKey(dashboard, key(tea.KeyBackspace))
+			second := ask()
+			dashboard.ApplyResolvedMountSource(first, "/opt/other", "", nil, cancelled)
+			if wizard := dashboard.openWizard(); !wizard.Form().SubmissionPending() || wizard.Mounts().error != nil {
+				t.Fatalf("pending %t, error %v", wizard.Form().SubmissionPending(), wizard.Mounts().error)
+			}
+			dashboard.ApplyResolvedMountSource(second, "/opt/other", "/opt/other", nil, nil)
+			if mounts := dashboard.openWizard().Mounts().mounts; len(mounts) != 2 {
+				t.Fatalf("directories %v", mounts)
+			}
+		})
+	}
+	t.Run("project directory", func(t *testing.T) {
+		dashboard := wzNewDashboard(singleRawConfig(), core.NewStateState())
+		readyOpenNewWizard(dashboard)
+		typeSource(dashboard, "/work/p")
+		ask := func() string {
+			t.Helper()
+			action := activateProjectControl(dashboard, WizardControlNext)
+			wzAction(t, action, DashboardActionValidateProjectDirectory{TargetTemplateID: "local", Directory: "/work/p"})
+			return dashboard.PathInputContext()
+		}
+		first := ask()
+		focusProjectControl(dashboard, WizardControlProjectDirectory)
+		readyKey(dashboard, key('x'))
+		readyKey(dashboard, key(tea.KeyBackspace))
+		second := ask()
+		dashboard.ApplyResolvedProjectDirectory(first, "/work/p", "", core.ManagedWorktreeOptions{}, false, cancelled)
+		if wizard := newWizard(dashboard); !wizard.form.SubmissionPending() || wizard.projectDirectoryError != nil {
+			t.Fatalf("pending %t, error %v", wizard.form.SubmissionPending(), wizard.projectDirectoryError)
+		}
+		dashboard.ApplyResolvedProjectDirectory(second, "/work/p", "/work/p", core.ManagedWorktreeOptions{}, false, nil)
+		if step := newWizard(dashboard).step; step == WizardStepProjectDirectory {
+			t.Fatal("the second answer did not move the wizard on")
+		}
+	})
+}
+
+// Starting a path check makes the answer to an earlier completion stale, so
+// the field must be able to ask for that completion again.
+func TestAPathCheckLetsItsFieldAskForCompletionAgain(t *testing.T) {
+	again := func(t *testing.T, dashboard *DashboardState, submit func() DashboardAction, fail func(context string)) {
+		t.Helper()
+		if _, ok := readyKey(dashboard, wizardsCtrlSpace()).(DashboardActionCompletePath); !ok {
+			t.Fatal("no completion")
+		}
+		if action := submit(); wizardActionIsNone(action) {
+			t.Fatal("no path check")
+		}
+		fail(dashboard.PathInputContext())
+		if action, ok := readyKey(dashboard, wizardsCtrlSpace()).(DashboardActionCompletePath); !ok {
+			t.Fatalf("no completion after the check, got %#v", action)
+		}
+	}
+	unreachable := errors.New("host unreachable")
+	configuration := config()
+	configuration.Targets["podman"] = containerTarget("alpha", "image")
+	for name, dashboard := range attachedWizards(t, configuration) {
+		t.Run("directory editor/"+name, func(t *testing.T) {
+			dashboard.activateWizardControl(dashboard.openWizard(), WizardControlAdd)
+			wizard := dashboard.openWizard()
+			wizard.MountsMut().source = chat.PathInputFromValue("/opt/other")
+			wizard.MountsMut().destination = chat.PathInputFromValue("/mnt/other")
+			wizard.Form().Focus(WizardControlMountSource)
+			again(t, dashboard, func() DashboardAction {
+				return dashboard.activateWizardControl(dashboard.openWizard(), WizardControlAdd)
+			}, func(context string) {
+				dashboard.ApplyResolvedMountSource(context, "/opt/other", "", nil, unreachable)
+				dashboard.openWizard().Form().Focus(WizardControlMountSource)
+			})
+		})
+	}
+	t.Run("project directory", func(t *testing.T) {
+		dashboard := wzNewDashboard(singleRawConfig(), core.NewStateState())
+		readyOpenNewWizard(dashboard)
+		typeSource(dashboard, "/work/p")
+		again(t, dashboard, func() DashboardAction {
+			return readyKey(dashboard, key(tea.KeyEnter))
+		}, func(context string) {
+			dashboard.ApplyResolvedProjectDirectory(context, "/work/p", "", core.ManagedWorktreeOptions{}, false, unreachable)
+			focusProjectControl(dashboard, WizardControlProjectDirectory)
+		})
+	})
+	t.Run("container settings", func(t *testing.T) {
+		dashboard := dialogsOpenContainerEditor(t)
+		editor := containerEditor(t, dashboard)
+		editor.source.SetValue("~/old")
+		editor.form.Focus(ContainerEditFocusSource)
+		again(t, dashboard, func() DashboardAction {
+			return dashboard.HandleKey(key(tea.KeyEnter))
+		}, func(context string) {
+			dashboard.ContainerPathResolved(context, "", unreachable)
+		})
+	})
+}
+
+// A path check answered under a dialog can start a Move's preparation there,
+// so the preparation's own answer must reach the covered review too.
+func TestAMovePreparationReachesACoveredReview(t *testing.T) {
+	for _, failed := range []bool{false, true} {
+		dashboard := dashboardWithSession(runningSession())
+		requestID := openMoveReview(t, dashboard)
+		coverWizard(dashboard)
+		applied := false
+		if failed {
+			applied = dashboard.SetMovePreparationFailed("session-1", requestID, "destination is unavailable")
+		} else {
+			applied = dashboard.ApplyMovePreparation(requestID, movePreparation())
+		}
+		uncoverWizard(dashboard)
+		wizard := resumeWizard(dashboard)
+		if !applied || wizard.preparing || (wizard.preparationError != nil) != failed || (wizard.preparation != nil) == failed {
+			t.Fatalf("failed %t: applied %t, preparing %t, preparation %v, error %v", failed, applied, wizard.preparing, wizard.preparation, wizard.preparationError)
 		}
 	}
 }
@@ -3952,15 +4218,16 @@ func TestAWizardWaitingForItsProjectPassesNoStep(t *testing.T) {
 		dashboard := wzNewDashboard(configuration, core.NewStateState())
 		readyOpenNewWizard(dashboard)
 		wizard := newWizard(dashboard)
-		wizard.target, wizard.step, wizard.bundleCreationInFlight = "podman", step, true
+		wizard.target, wizard.step = "podman", step
+		dashboard.askProject(wizard, false)
 		reloaded := configuration
 		reloaded.Targets = map[string]core.TargetTemplate{"podman": core.TargetTemplateLocalBare{}}
 		dashboard.SetRuntimeConfig(reloaded, core.SharedSnapshot[wiretypes.RuntimeAvailability]{})
 		dashboard.TakePrerequisiteCheck()
 		if step == WizardStepNewBundle {
-			dashboard.ApplyCreatedBundle(reloaded, "hel")
+			dashboard.ApplyCreatedBundle(awaitedProject(dashboard), reloaded, "hel")
 		} else {
-			dashboard.ApplyCreatedProjectDirectory("/old/folder")
+			dashboard.ApplyCreatedProjectDirectory(awaitedProject(dashboard), "me/fresh", "/old/folder")
 		}
 		if wizard := newWizard(dashboard); wizard.step != WizardStepTarget || wizard.projectDirectory.Value() == "/old/folder" {
 			t.Fatalf("from step %v: step %v with folder %q", step, wizard.step, wizard.projectDirectory.Value())
@@ -4028,11 +4295,11 @@ func TestAReloadKeepsTheProjectBeingCreated(t *testing.T) {
 					t.Fatal("the reload released the wizard before the answer")
 				}
 				if kind == "folder" {
-					dashboard.ApplyCreatedProjectDirectory("/work/created")
+					dashboard.ApplyCreatedProjectDirectory(awaitedProject(dashboard), "me/fresh", "/work/created")
 				} else {
 					reloaded.Bundles = maps.Clone(reloaded.Bundles)
 					reloaded.Bundles["zeta"] = reloaded.Bundles["hel"]
-					dashboard.ApplyCreatedBundle(reloaded, "zeta")
+					dashboard.ApplyCreatedBundle(awaitedProject(dashboard), reloaded, "zeta")
 				}
 
 				wizard = newWizard(dashboard)
@@ -4065,6 +4332,335 @@ func TestAReloadKeepsTheProjectBeingCreated(t *testing.T) {
 			})
 		}
 	}
+}
+
+// An answer about a project must unlock its wizard under a dialog, and must not
+// be taken by a wizard opened after the one that asked.
+func TestAProjectAnswerReachesOnlyTheWizardThatAsked(t *testing.T) {
+	create := func(t *testing.T, dashboard *DashboardState, folder string) {
+		wizard := newWizard(dashboard)
+		wizard.target, wizard.step = "chosen", WizardStepProjectDirectory
+		wizard.projectDirectory = chat.PathInputFromValue(folder)
+		wizard.newRepository.enabled = true
+		if action, ok := dashboard.submitNewRepository(wizard, false).(DashboardActionCreateProject); !ok || action.RequestID != awaitedProject(dashboard) {
+			t.Fatalf("no creation: %s", wzDebug(action))
+		}
+	}
+	remove := func(t *testing.T, dashboard *DashboardState, _ string) {
+		wizard := newWizard(dashboard)
+		wizard.step = WizardStepBundle
+		wizard.bundle = len(dashboard.config.Get().Bundles) - 1
+		if action, ok := dashboard.beginBundleRemoval(wizard).(DashboardActionRemoveBundle); !ok || action.RequestID != awaitedProject(dashboard) {
+			t.Fatalf("no removal: %s", wzDebug(action))
+		}
+	}
+	for name, test := range map[string]struct {
+		ask    func(t *testing.T, dashboard *DashboardState, folder string)
+		answer func(dashboard *DashboardState, id uint64)
+		// took says whether the wizard has the answer.
+		took func(wizard *NewWizard) bool
+	}{
+		"created project": {create, func(dashboard *DashboardState, id uint64) {
+			dashboard.ApplyCreatedBundle(id, *dashboard.config.Get(), "hel")
+		}, func(wizard *NewWizard) bool { return wizard.step == WizardStepReview }},
+		"created folder": {create, func(dashboard *DashboardState, id uint64) {
+			dashboard.ApplyCreatedProjectDirectory(id, "me/created", "/work/created")
+		}, func(wizard *NewWizard) bool { return wizard.projectDirectory.Value() == "/work/created" }},
+		"failed project": {create, func(dashboard *DashboardState, id uint64) {
+			dashboard.FailBundleCreation(id, "no")
+		}, func(wizard *NewWizard) bool { return wizard.projectPicker.creationError != nil }},
+		"failed folder": {create, func(dashboard *DashboardState, id uint64) {
+			dashboard.FailProjectCreation(id, "no", true)
+		}, func(wizard *NewWizard) bool {
+			return wizard.offersExisting() && wizard.projectDirectoryError != nil
+		}},
+		"removed project": {remove, func(dashboard *DashboardState, id uint64) {
+			ids := bundleIDsByRecentCreation(dashboard.config.Get(), nil)
+			last := ids[len(ids)-1]
+			dashboard.ApplyRemovedBundle(id, wzConfigWithoutBundle(dashboard.config.Get(), last), last)
+		}, func(wizard *NewWizard) bool { return wizard.bundle == 0 && wizard.bundleRemovalOutcome == nil }},
+		"failed removal": {remove, func(dashboard *DashboardState, id uint64) {
+			dashboard.FailBundleRemoval(id, "no")
+		}, func(wizard *NewWizard) bool { return wizard.bundleRemovalOutcome != nil }},
+	} {
+		open := func(t *testing.T) *DashboardState {
+			configuration := twoProjectConfig()
+			configuration.Bundles["zeta"] = configuration.Bundles["hel"]
+			configuration.Targets = map[string]core.TargetTemplate{
+				"chosen": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "alpha"}},
+				"spare":  core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "gamma"}},
+			}
+			dashboard := wzNewDashboard(configuration, core.NewStateState())
+			readyOpenNewWizard(dashboard)
+			return dashboard
+		}
+		t.Run(name+"/under dialogs", func(t *testing.T) {
+			dashboard := open(t)
+			if name == "removed project" {
+				dashboard.config.Set(wzConfigWithoutBundle(dashboard.config.Get(), "bifrost2"))
+			}
+			test.ask(t, dashboard, "/work/asked")
+			coverWizard(dashboard)
+			test.answer(dashboard, awaitedProject(dashboard))
+			uncoverWizard(dashboard)
+			if wizard := newWizard(dashboard); wizard.InputLocked() || !test.took(wizard) {
+				t.Fatalf("locked %t, took the answer %t", wizard.InputLocked(), test.took(wizard))
+			}
+		})
+		t.Run(name+"/after another wizard opened", func(t *testing.T) {
+			dashboard := open(t)
+			test.ask(t, dashboard, "/work/first")
+			first := awaitedProject(dashboard)
+			configuration := *dashboard.config.Get()
+			empty := configuration
+			empty.Targets = map[string]core.TargetTemplate{}
+			dashboard.SetRuntimeConfig(empty, core.SharedSnapshot[wiretypes.RuntimeAvailability]{})
+			if _, open := dashboard.mode.(ModeNew); open {
+				t.Fatal("the first wizard is still open")
+			}
+			dashboard.SetRuntimeConfig(configuration, core.SharedSnapshot[wiretypes.RuntimeAvailability]{})
+			readyOpenNewWizard(dashboard)
+			test.ask(t, dashboard, "/work/second")
+			asked := newWizard(dashboard)
+			step, folder := asked.step, asked.projectDirectory.Value()
+			test.answer(dashboard, first)
+			wizard := newWizard(dashboard)
+			if !wizard.InputLocked() || wizard.step != step || wizard.projectDirectory.Value() != folder || test.took(wizard) {
+				t.Fatalf("the first answer changed the second wizard: locked %t, step %v, folder %q", wizard.InputLocked(), wizard.step, wizard.projectDirectory.Value())
+			}
+			test.answer(dashboard, awaitedProject(dashboard))
+			if wizard := newWizard(dashboard); wizard.InputLocked() {
+				t.Fatal("the second answer did not unlock its wizard")
+			}
+		})
+	}
+}
+
+// Another target or folder must not withdraw the offer of a repository that was
+// already created, or the next creation could make a second one.
+func TestACreatedRepositoryIsStillOfferedForAnotherDestination(t *testing.T) {
+	for name, test := range map[string]struct {
+		typed, cloned string
+		// offers is the repository the offer asks for; renamed is the same
+		// after the folder changes, empty when that withdraws the offer.
+		offers, renamed string
+	}{
+		"created, name from the folder":  {cloned: "me/fresh", offers: "me/fresh", renamed: "me/fresh"},
+		"created, typed name":            {typed: "acme/tool", cloned: "acme/tool", offers: "acme/tool", renamed: "acme/tool"},
+		"no clone, name from the folder": {offers: "fresh"},
+		"no clone, typed name":           {typed: "acme/tool", offers: "acme/tool", renamed: "acme/tool"},
+	} {
+		open := func(t *testing.T) *DashboardState {
+			on := func(host string) core.TargetTemplate {
+				return core.TargetTemplateSshBare{SSH: core.SshConnection{Host: host}}
+			}
+			configuration := config()
+			clear(configuration.Bundles)
+			configuration.Targets = map[string]core.TargetTemplate{"chosen": on("alpha"), "podman": containerTarget("", "image"), "spare": on("gamma")}
+			dashboard := wzNewDashboard(configuration, core.NewStateState())
+			readyOpenNewWizard(dashboard)
+			wizard := newWizard(dashboard)
+			wizard.target, wizard.step = "chosen", WizardStepProjectDirectory
+			wizard.projectDirectory = chat.PathInputFromValue("/work/fresh")
+			wizard.newRepository.enabled = true
+			wizard.newRepository.name = chat.PathInputFromValue(test.typed)
+			if action, ok := dashboard.submitNewRepository(wizard, false).(DashboardActionCreateProject); !ok {
+				t.Fatalf("no creation: %s", wzDebug(action))
+			}
+			reloaded := configuration
+			reloaded.Targets = maps.Clone(configuration.Targets)
+			reloaded.Targets["chosen"] = on("beta")
+			dashboard.SetRuntimeConfig(reloaded, core.SharedSnapshot[wiretypes.RuntimeAvailability]{})
+			if test.cloned != "" {
+				dashboard.ApplyCreatedProjectDirectory(awaitedProject(dashboard), test.cloned, "/work/fresh")
+			} else {
+				dashboard.FailProjectCreation(awaitedProject(dashboard), "it is on GitHub, but it could not be cloned", true)
+			}
+			return dashboard
+		}
+		choose := func(t *testing.T, dashboard *DashboardState, target string, want WizardStep) {
+			t.Helper()
+			for range 3 {
+				if newWizard(dashboard).step == WizardStepTarget {
+					dashboard.selectWizardTarget(newWizard(dashboard), slices.Index(slices.Sorted(maps.Keys(dashboard.config.Get().Targets)), target))
+				}
+				if newWizard(dashboard).step == want {
+					return
+				}
+				readyKey(dashboard, key(tea.KeyEnter))
+			}
+			t.Fatalf("step %v on %s, want %v", newWizard(dashboard).step, target, want)
+		}
+		offered := func(dashboard *DashboardState) bool {
+			return strings.Contains(strings.Join(capturedDrawn(dashboard, 100, 40), "\n"), "Use the existing repository")
+		}
+		use := func(t *testing.T, dashboard *DashboardState, want core.CreateProjectRequest) {
+			t.Helper()
+			if !offered(dashboard) {
+				t.Fatal("the repository is not offered")
+			}
+			want.UseExisting = true
+			action := activateProjectControl(dashboard, WizardControlNewRepositoryUseExisting)
+			wzAction(t, action, DashboardActionCreateProject{Request: want, RequestID: awaitedProject(dashboard)})
+		}
+		t.Run(name+"/target", func(t *testing.T) {
+			dashboard := open(t)
+			choose(t, dashboard, "spare", WizardStepProjectDirectory)
+			use(t, dashboard, core.CreateProjectRequest{Repository: test.offers, TargetID: "spare", Directory: "/work/fresh"})
+		})
+		t.Run(name+"/target and folder", func(t *testing.T) {
+			dashboard := open(t)
+			choose(t, dashboard, "spare", WizardStepProjectDirectory)
+			focusProjectControl(dashboard, WizardControlProjectDirectory)
+			typeSource(dashboard, "er")
+			if test.renamed == "" {
+				if offered(dashboard) {
+					t.Fatal("the offer outlived the folder that named it")
+				}
+				return
+			}
+			use(t, dashboard, core.CreateProjectRequest{Repository: test.renamed, TargetID: "spare", Directory: "/work/fresher"})
+		})
+		t.Run(name+"/name", func(t *testing.T) {
+			dashboard := open(t)
+			choose(t, dashboard, "chosen", WizardStepProjectDirectory)
+			focusProjectControl(dashboard, WizardControlNewRepositoryName)
+			typeSource(dashboard, "x")
+			if offered(dashboard) {
+				t.Fatal("the offer outlived its name")
+			}
+		})
+		// A container clones the repository itself, so there is no folder to
+		// name it.
+		t.Run(name+"/container", func(t *testing.T) {
+			dashboard := open(t)
+			choose(t, dashboard, "podman", WizardStepNewBundle)
+			activateProjectControl(dashboard, WizardControlProjectNew)
+			if test.renamed == "" {
+				if offered(dashboard) {
+					t.Fatal("an unnamed repository is offered")
+				}
+				return
+			}
+			use(t, dashboard, core.CreateProjectRequest{Repository: test.renamed})
+		})
+	}
+}
+
+// The offer to use a repository is for the one GitHub reported. Whatever changes
+// the draft, it must not turn into an offer of another repository.
+func TestTheOfferedRepositoryIsTheOneGithubReported(t *testing.T) {
+	const reported = "it is on GitHub, but it could not be cloned"
+	open := func(t *testing.T) *DashboardState {
+		t.Helper()
+		configuration := config()
+		clear(configuration.Bundles)
+		configuration.Targets = map[string]core.TargetTemplate{
+			"local":  core.TargetTemplateLocalBare{},
+			"podman": containerTarget("", "image"),
+			"remote": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "alpha"}},
+		}
+		dashboard := wzNewDashboard(configuration, core.NewStateState())
+		readyOpenNewWizard(dashboard)
+		return dashboard
+	}
+	refuse := func(t *testing.T, dashboard *DashboardState) {
+		t.Helper()
+		if action, ok := dashboard.submitNewRepository(newWizard(dashboard), false).(DashboardActionCreateProject); !ok {
+			t.Fatalf("no creation: %s", wzDebug(action))
+		}
+		dashboard.FailProjectCreation(awaitedProject(dashboard), reported, true)
+	}
+	// inFolder has the repository refused for a folder on the remote target.
+	inFolder := func(t *testing.T, name string) *DashboardState {
+		t.Helper()
+		dashboard := open(t)
+		wizard := newWizard(dashboard)
+		wizard.target, wizard.step = "remote", WizardStepProjectDirectory
+		wizard.projectDirectory = chat.PathInputFromValue("/work/fresh")
+		wizard.newRepository.enabled = true
+		wizard.newRepository.name = chat.PathInputFromValue(name)
+		refuse(t, dashboard)
+		return dashboard
+	}
+	choose := func(dashboard *DashboardState, target string) {
+		wizard := newWizard(dashboard)
+		wizard.step = WizardStepTarget
+		dashboard.selectWizardTarget(wizard, slices.Index(slices.Sorted(maps.Keys(dashboard.config.Get().Targets)), target))
+		dashboard.advanceNewWizardStep(newWizard(dashboard))
+	}
+	offered := func(dashboard *DashboardState) bool {
+		return strings.Contains(strings.Join(capturedDrawn(dashboard, 100, 40), "\n"), "Use the existing repository")
+	}
+	use := func(t *testing.T, dashboard *DashboardState, want core.CreateProjectRequest) {
+		t.Helper()
+		if !offered(dashboard) {
+			t.Fatal("the repository is not offered")
+		}
+		want.UseExisting = true
+		action := activateProjectControl(dashboard, WizardControlNewRepositoryUseExisting)
+		wzAction(t, action, DashboardActionCreateProject{Request: want, RequestID: awaitedProject(dashboard)})
+	}
+
+	// `mj go` puts its own folder in the draft when the target is chosen.
+	t.Run("mj go replaces the folder", func(t *testing.T) {
+		for name, offer := range map[string]string{"": "", "acme/tool": "acme/tool"} {
+			dashboard := inFolder(t, name)
+			dashboard.goMode = &GoMode{Directory: "/work/launched"}
+			choose(dashboard, "local")
+			if offer == "" {
+				if offered(dashboard) {
+					t.Fatal("the offer outlived the folder that named it")
+				}
+				continue
+			}
+			use(t, dashboard, core.CreateProjectRequest{Repository: offer, TargetID: "local", Directory: "/work/launched"})
+		}
+	})
+	t.Run("a completion changes the folder", func(t *testing.T) {
+		dashboard := inFolder(t, "")
+		focusProjectControl(dashboard, WizardControlProjectDirectory)
+		if _, ok := readyKey(dashboard, wizardsCtrlSpace()).(DashboardActionCompletePath); !ok {
+			t.Fatal("no completion")
+		}
+		dashboard.ApplyPathCompletions(dashboard.PathInputContext(), "/work/fresh", core.PathCompletion{Insert: wzPtr("/work/fresher/")})
+		if offered(dashboard) {
+			t.Fatal("the offer outlived the folder that named it")
+		}
+	})
+	t.Run("from a container to a folder", func(t *testing.T) {
+		dashboard := open(t)
+		choose(dashboard, "podman")
+		newWizard(dashboard).openProjects(dashboard)
+		dashboard.keep(newWizard(dashboard))
+		activateProjectControl(dashboard, WizardControlProjectNew)
+		newWizard(dashboard).newRepository.name = chat.PathInputFromValue("acme/tool")
+		refuse(t, dashboard)
+		choose(dashboard, "remote")
+		newWizard(dashboard).projectDirectory = chat.PathInputFromValue("/work/fresh")
+		focusProjectControl(dashboard, WizardControlNewRepository)
+		readyKey(dashboard, key(tea.KeySpace))
+		use(t, dashboard, core.CreateProjectRequest{Repository: "acme/tool", TargetID: "remote", Directory: "/work/fresh"})
+	})
+	// A folder that cannot be used sends no request, so it says nothing new
+	// about the repository.
+	t.Run("the folder is refused", func(t *testing.T) {
+		dashboard := inFolder(t, "acme/tool")
+		newWizard(dashboard).projectDirectory = chat.PathInputFromValue("work")
+		if action := activateProjectControl(dashboard, WizardControlNewRepositoryUseExisting); !wizardActionIsNone(action) {
+			t.Fatalf("asked for %s", wzDebug(action))
+		}
+		newWizard(dashboard).projectDirectory = chat.PathInputFromValue("/work/fresh")
+		use(t, dashboard, core.CreateProjectRequest{Repository: "acme/tool", TargetID: "remote", Directory: "/work/fresh"})
+	})
+	// The machine can refuse the folder too. The repository is still there.
+	t.Run("the machine refuses the folder", func(t *testing.T) {
+		dashboard := inFolder(t, "")
+		want := core.CreateProjectRequest{Repository: "fresh", TargetID: "remote", Directory: "/work/fresh"}
+		use(t, dashboard, want)
+		dashboard.FailProjectCreation(awaitedProject(dashboard), "/work/fresh is not empty", false)
+		use(t, dashboard, want)
+	})
 }
 
 func cacheMount() core.AdditionalMount {
@@ -7165,15 +7761,17 @@ func newTabCreatesARepositoryOrTakesTheExistingOne(t *testing.T) {
 	readyKey(dashboard, key(tea.KeySpace))
 	capturedDrawn(dashboard, 80, 24)
 	create := core.CreateProjectRequest{Repository: "acme/fresh", Public: true}
-	wzAction(t, activateProjectControl(dashboard, WizardControlNext), DashboardActionCreateProject{Request: create})
+	wzAction(t, activateProjectControl(dashboard, WizardControlNext), DashboardActionCreateProject{Request: create, RequestID: awaitedProject(dashboard)})
 	wzAction(t, readyKey(dashboard, key(tea.KeyEnter)), DashboardActionNone{})
-	dashboard.FailProjectCreation("acme/fresh already exists on GitHub.", true)
+	// The frame drawn during the request must not leave Enter on Create project.
+	drawn(dashboard, 80, 24)
+	dashboard.FailProjectCreation(awaitedProject(dashboard), "acme/fresh already exists on GitHub.", true)
 	capturedDrawn(dashboard, 80, 24)
 	capturedDrawn(dashboard, 60, 20)
 	create.UseExisting = true
-	wzAction(t, readyKey(dashboard, key(tea.KeyEnter)), DashboardActionCreateProject{Request: create})
+	wzAction(t, readyKey(dashboard, key(tea.KeyEnter)), DashboardActionCreateProject{Request: create, RequestID: awaitedProject(dashboard)})
 	created := config()
-	dashboard.ApplyCreatedBundle(created, slices.Sorted(maps.Keys(created.Bundles))[0])
+	dashboard.ApplyCreatedBundle(awaitedProject(dashboard), created, slices.Sorted(maps.Keys(created.Bundles))[0])
 	if step := projectWizard(dashboard).step; step != WizardStepReview {
 		t.Fatalf("step %v, want Review", step)
 	}
@@ -7193,21 +7791,21 @@ func directoryStepCreatesARepositoryInANewFolder(t *testing.T) {
 	capturedDrawn(dashboard, 80, 24)
 	target, directory := wizard.target, "/work/fresh"
 	create := core.CreateProjectRequest{Repository: "fresh", TargetID: target, Directory: directory}
-	wzAction(t, activateProjectControl(dashboard, WizardControlNext), DashboardActionCreateProject{Request: create})
+	wzAction(t, activateProjectControl(dashboard, WizardControlNext), DashboardActionCreateProject{Request: create, RequestID: awaitedProject(dashboard)})
 	capturedDrawn(dashboard, 80, 24)
-	dashboard.FailProjectCreation("me/fresh is on GitHub, but it could not be cloned into /work/fresh: no route to host", true)
+	dashboard.FailProjectCreation(awaitedProject(dashboard), "me/fresh is on GitHub, but it could not be cloned into /work/fresh: no route to host", true)
 	capturedDrawn(dashboard, 80, 24)
 	create.UseExisting = true
-	wzAction(t, readyKey(dashboard, key(tea.KeyEnter)), DashboardActionCreateProject{Request: create})
-	dashboard.FailProjectCreation("fresh already exists on GitHub.", true)
+	wzAction(t, readyKey(dashboard, key(tea.KeyEnter)), DashboardActionCreateProject{Request: create, RequestID: awaitedProject(dashboard)})
+	dashboard.FailProjectCreation(awaitedProject(dashboard), "fresh already exists on GitHub.", true)
 	focusProjectControl(dashboard, WizardControlProjectDirectory)
 	typeSource(dashboard, "er")
-	if newWizard(dashboard).newRepository.exists {
+	if newWizard(dashboard).offersExisting() {
 		t.Fatal("the offer to use fresh outlived its folder")
 	}
 	newWizard(dashboard).projectDirectory.SetValue(directory)
-	newWizard(dashboard).bundleCreationInFlight = true
-	dashboard.ApplyCreatedProjectDirectory(directory)
+	dashboard.askProject(newWizard(dashboard), false)
+	dashboard.ApplyCreatedProjectDirectory(awaitedProject(dashboard), "me/fresh", directory)
 	// The new folder goes through the same check as any other.
 	check, _ := dashboard.TakePrerequisiteCheck()
 	wzAction(t, check, DashboardActionValidateProjectDirectory{TargetTemplateID: target, Directory: directory})
@@ -7230,13 +7828,14 @@ func TestCreatingARepositoryDropsAnEarlierFolderCheck(t *testing.T) {
 
 	newWizard(dashboard).newRepository.enabled = true
 	wzAction(t, dashboard.submitNewRepository(newWizard(dashboard), false), DashboardActionCreateProject{
-		Request: core.CreateProjectRequest{Repository: "fresh", TargetID: target, Directory: directory},
+		RequestID: awaitedProject(dashboard),
+		Request:   core.CreateProjectRequest{Repository: "fresh", TargetID: target, Directory: directory},
 	})
 	dashboard.ApplyResolvedProjectDirectory(pending, directory, directory, core.ManagedWorktreeOptions{}, true, nil)
 	if step := newWizard(dashboard).step; step != WizardStepProjectDirectory {
 		t.Fatalf("the earlier check moved the draft to step %v", step)
 	}
-	dashboard.ApplyCreatedProjectDirectory(directory)
+	dashboard.ApplyCreatedProjectDirectory(awaitedProject(dashboard), "me/fresh", directory)
 	if wizard := newWizard(dashboard); wizard.InputLocked() || wizard.selectedReviewTurnsOff() {
 		t.Fatalf("locked %v, review off %v", wizard.InputLocked(), wizard.selectedReviewTurnsOff())
 	}

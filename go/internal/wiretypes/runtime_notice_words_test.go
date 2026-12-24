@@ -1,6 +1,7 @@
 package wiretypes
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -79,10 +80,10 @@ func TestFramesWordTheirQuestionsForEachClientWithoutChangingTheSharedFrame(t *t
 	}
 }
 
-// The questions on cards and in both Priority views are worded for each client,
+// The questions on cards, in both Priority views and in alerts are worded for each client,
 // and the shared ones stay as they were. Words that do not say the message, and
 // a message without words, leave it alone.
-func TestFramesWordTheirCardsAndPriorityForEachClientWithoutChangingTheSharedFrame(t *testing.T) {
+func TestFramesWordTheirCardsPriorityAndAlertsForEachClientWithoutChangingTheSharedFrame(t *testing.T) {
 	message, stale := l10n.Msg("Settings"), l10n.Msg("Resume this goal?")
 	forms := []struct {
 		message string
@@ -97,7 +98,12 @@ func TestFramesWordTheirCardsAndPriorityForEachClientWithoutChangingTheSharedFra
 	}
 	cards.Insert("no question", NotificationCard{})
 	items = append(items, core.PriorityItem{ID: "no question"})
-	metadata := RuntimeMetadata{NotificationCards: &cards}
+	long := l10n.Msg("Review failed: %s", strings.Repeat("because ", 40))
+	alerts := []AlertEvent{
+		{Sequence: 1, Text: message.English(), Words: &message}, {Sequence: 2, Text: "Asked by the agent"},
+		{Sequence: 3, Text: AlertLine(long.English()), Words: &long},
+	}
+	metadata := RuntimeMetadata{NotificationCards: &cards, AlertEvents: alerts}
 	notifications, activity := &core.PriorityNotifications{Items: items}, &core.PriorityActivity{Items: items}
 	snapshot := RuntimeFrame{Kind: RuntimeFrameSnapshot, Projection: &RuntimeProjection{Metadata: metadata, PriorityNotifications: notifications, PriorityActivity: activity}}
 	delta := RuntimeFrame{Kind: RuntimeFrameDelta, Changes: &RuntimeDelta{Metadata: &metadata, PriorityNotifications: notifications, PriorityActivity: activity}}
@@ -110,6 +116,13 @@ func TestFramesWordTheirCardsAndPriorityForEachClientWithoutChangingTheSharedFra
 			t.Fatalf("%s: the catalog says %q", test.language, want)
 		}
 		projection, changes := snapshot.In(in).Projection, delta.In(in).Changes
+		for where, shown := range map[string][]AlertEvent{"snapshot": projection.Metadata.AlertEvents, "delta": changes.Metadata.AlertEvents} {
+			for i, want := range []string{test.want, "Asked by the agent", AlertLine(long.In(in))} {
+				if shown[i].Text != want {
+					t.Errorf("%s: the %s's alert reads %q, want %q", test.language, where, shown[i].Text, want)
+				}
+			}
+		}
 		for where, shown := range map[string][]core.PriorityItem{
 			"snapshot's notifications": projection.PriorityNotifications.Items, "snapshot's activity": projection.PriorityActivity.Items,
 			"delta's notifications": changes.PriorityNotifications.Items, "delta's activity": changes.PriorityActivity.Items,

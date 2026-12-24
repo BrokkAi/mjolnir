@@ -6649,14 +6649,11 @@ PRAGMA user_version=%[1]d;`, mirrorManifestRevision)); err != nil {
 		}
 	}
 
-	// Compatible: reserve the withdrawn path-consent revision. Session-wide
-	// consent uses the existing "None" and "Any" values.
-	if version < pathConsentRevision {
-		if _, err := connection.Exec(fmt.Sprintf(`BEGIN IMMEDIATE;
-             INSERT INTO schema_migrations(version, applied_at)
-                 VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
-             PRAGMA user_version=%[1]d;
-             COMMIT;`, pathConsentRevision)); err != nil {
+	// Compatible: two nullable columns. An older daemon never reads them. A
+	// device it enrolls has no language and an alert it writes has no words,
+	// and both then read in English. O(1): no existing row is touched.
+	if version < notificationWordsRevision {
+		if err := migrateNotificationWords(connection); err != nil {
 			return err
 		}
 	}

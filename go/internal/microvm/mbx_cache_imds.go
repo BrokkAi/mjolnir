@@ -5,6 +5,7 @@ package microvm
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials/ec2rolecreds"
 	"github.com/aws/aws-sdk-go-v2/feature/ec2/imds"
@@ -26,7 +28,28 @@ const microvmIMDSDefaultEndpoint = "http://169.254.169.254"
 const microvmIMDSRequestTimeout = time.Second
 const microvmIMDSHopLimitHint = "the metadata service accepted the connection but never answered. From a container, the instance's metadata hop limit may be 1. Raising HttpPutResponseHopLimit to 2 with `aws ec2 modify-instance-metadata-options` fixes that for every container on the instance, so first consider whether they should all be able to use its role"
 
-var errMicrovmIMDSNoRole = errors.New("the instance has no IAM role attached")
+var errMicrovmIMDSNoRole error = &microvmIMDSError{text: "the instance has no IAM role attached"}
+
+// microvmIMDSError is a metadata service failure. Its text never quotes the
+// request or the answer, which name the role and can hold its credentials. The
+// cause is there for the SDK, which decides from it whether to retry.
+type microvmIMDSError struct {
+	text string
+	err  error
+}
+
+func (e *microvmIMDSError) Error() string { return e.text }
+func (e *microvmIMDSError) Unwrap() error { return e.err }
+
+// microvmIMDSFailure says what could not be read and why.
+func microvmIMDSFailure(what string, err error) error {
+	reason := core.HTTPSendReason(err)
+	var response *smithyhttp.ResponseError
+	if errors.As(err, &response) {
+		reason = fmt.Sprintf("the metadata service answered HTTP %d", response.HTTPStatusCode())
+	}
+	return &microvmIMDSError{fmt.Sprintf("could not read %s: %s", what, reason), err}
+}
 
 type microvmInstanceRoleCredentials struct {
 	client *imds.Client
@@ -45,24 +68,29 @@ func (p roleProvider) Retrieve(ctx context.Context) (aws.Credentials, error) {
 		}
 		var api smithy.APIError
 		if errors.As(err, &api) {
-			return aws.Credentials{}, errors.New("the metadata service refused the instance role credentials request")
+			return aws.Credentials{}, &microvmIMDSError{text: "the metadata service refused the instance role credentials request"}
 		}
 		var invalidTime *time.ParseError
 		if errors.As(err, &invalidTime) {
-			return aws.Credentials{}, errors.New("the instance role's credentials document has an invalid expiration")
+			return aws.Credentials{}, &microvmIMDSError{text: "the instance role's credentials document has an invalid expiration"}
+		}
+		var syntax *json.SyntaxError
+		var mistyped *json.UnmarshalTypeError
+		if errors.As(err, &syntax) || errors.As(err, &mistyped) {
+			return aws.Credentials{}, &microvmIMDSError{text: "the instance role's credentials document is not valid JSON of the expected form"}
 		}
 		var timeout interface{ Timeout() bool }
 		var operation *net.OpError
 		if errors.As(err, &timeout) && timeout.Timeout() && !(errors.As(err, &operation) && operation.Op == "dial") {
-			return aws.Credentials{}, fmt.Errorf("%s: %w", microvmIMDSHopLimitHint, err)
+			return aws.Credentials{}, &microvmIMDSError{microvmIMDSHopLimitHint, err}
 		}
-		return aws.Credentials{}, err
+		return aws.Credentials{}, microvmIMDSFailure("the instance role's credentials", err)
 	}
 	if !creds.HasKeys() || creds.Expires.IsZero() {
-		return aws.Credentials{}, errors.New("the instance role's credentials document is missing fields")
+		return aws.Credentials{}, &microvmIMDSError{text: "the instance role's credentials document is missing fields"}
 	}
 	if !creds.Expires.After(time.Now()) {
-		return aws.Credentials{}, errors.New("the instance role's credentials have expired")
+		return aws.Credentials{}, &microvmIMDSError{text: "the instance role's credentials have expired"}
 	}
 	return creds, nil
 }
@@ -113,10 +141,13 @@ func microvmInstanceRoleCredentialsFromEnv() (*microvmInstanceRoleCredentials, e
 	}
 	return microvmNewInstanceRoleCredentials(parsed), nil
 }
+
+// microvmParseAbsoluteURL does not return url.Parse's error, because that
+// quotes the text, which can hold a password.
 func microvmParseAbsoluteURL(text string) (*url.URL, error) {
 	parsed, err := url.Parse(text)
 	if err != nil {
-		return nil, err
+		return nil, errors.New("not a valid URL")
 	}
 	if parsed.Scheme == "" {
 		return nil, errors.New("relative URL without a base")
@@ -132,12 +163,12 @@ func microvmParseAbsoluteURL(text string) (*url.URL, error) {
 func (p *microvmInstanceRoleCredentials) region() (string, error) {
 	result, err := p.client.GetMetadata(context.Background(), &imds.GetMetadataInput{Path: "placement/region"})
 	if err != nil {
-		return "", fmt.Errorf("could not read the instance's region: %w", err)
+		return "", microvmIMDSFailure("the instance's region", err)
 	}
 	defer result.Content.Close()
 	body, err := io.ReadAll(result.Content)
 	if err != nil {
-		return "", err
+		return "", microvmIMDSFailure("the instance's region", err)
 	}
 	region := strings.TrimSpace(string(body))
 	if region == "" {

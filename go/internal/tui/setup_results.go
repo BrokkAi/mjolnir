@@ -206,6 +206,10 @@ func (d *DashboardState) ArchiveSpacePreviewed(generation uint64, olderThanDays 
 // SetupPathResolved applies a target path's expanded home directory
 // (resolved, or err).
 func (d *DashboardState) SetupPathResolved(generation uint64, draft any, path []string, value string, resolved string, err error) {
+	d.underConfirmations(func() { d.setupPathResolved(generation, draft, path, value, resolved, err) })
+}
+
+func (d *DashboardState) setupPathResolved(generation uint64, draft any, path []string, value string, resolved string, err error) {
 	dialog := setupDialogMut(d.mode)
 	if dialog == nil || dialog.generation != generation {
 		return

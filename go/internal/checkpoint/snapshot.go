@@ -1803,11 +1803,11 @@ func conflictEntries(runner GitCommandRunner, checkout string, env [][2]string) 
 			unmerged = unmerged[1:]
 		}
 		if chosen.Stage != 2 {
-			exists, err := entryExists(gitJoin(checkout, path))
+			entry, err := worktreeEntry(checkout, path)
 			if err != nil {
 				return nil, err
 			}
-			if !exists {
+			if entry == nil {
 				chosen.Mode = "0"
 			}
 		}

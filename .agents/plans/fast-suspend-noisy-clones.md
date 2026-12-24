@@ -88,7 +88,7 @@ A yes covers the whole session: untracked files, nested repositories, untracked 
 
 The preflight reports `keep_dirs` in place of the file list: one entry for each immediate child of `.mj/keep` that contains at least one file or link, with the checkout, the absolute path on the target, and a display title. The child named after the session is the session's own directory; the others belong to sub-agents and carry the sub-agent's title. If loose files sit directly in `.mj/keep`, that directory gets an entry too. Finding out whether a directory holds anything stops at the first file. Untracked paths, nested repositories, stashes and unfinished operations come from the main checkout and from every linked worktree in it, and are shown with the worktree's path. A Move leaves out what it carries to the destination. The total size is computed only for a dry run and for paths the user chose to skip in a Move, from file metadata alone.
 
-The stored words are `"None"` and `"Any"`, which every released build reads, so no older build is locked out. A list stored by an older build (`{"Shown":[...]}`) reads as yes when it names anything. Revision 226 belonged to a withdrawn version of this milestone and only records its number.
+The stored words are `"None"` and `"Any"`, which every released build reads, so no older build is locked out. A list stored by an older build (`{"Shown":[...]}`) reads as yes when it names anything. This milestone needs no schema revision.
 
 
 ### Milestone 3: browse the keep directory
