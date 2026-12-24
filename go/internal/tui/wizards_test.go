@@ -5767,21 +5767,19 @@ func TestReplacingATargetOnReloadDropsItsTypedSize(t *testing.T) {
 					}
 					var size core.SessionResourceAllocation
 					var mounts []core.AdditionalMount
-					switch wizard := wizard.(type) {
-					case *NewWizard:
-						launch := dashboard.createSessionActionWithoutClosing(wizard).(DashboardActionCreateSession)
+					switch kind {
+					case "new":
+						launch := dashboard.createSessionActionWithoutClosing(newWizard(dashboard)).(DashboardActionCreateSession)
 						size, mounts = launch.ResourceAllocation, launch.AdditionalMounts
-					case *ResumeWizard:
-						if kind == "restore" {
-							action := dashboard.preflightResumeSessionAction(wizard)
-							if check, ok := action.(DashboardActionValidateSessionMounts); ok {
-								action = check.Launch
-							}
-							launch := action.(DashboardActionRestoreArchivedSession)
-							size, mounts = launch.ResourceAllocation, launch.AdditionalMounts
-							break
+					case "restore":
+						action := dashboard.preflightResumeSessionAction(resumeWizard(dashboard))
+						if check, ok := action.(DashboardActionValidateSessionMounts); ok {
+							action = check.Launch
 						}
-						selection := wizard.moveSelection(dashboard)
+						launch := action.(DashboardActionRestoreArchivedSession)
+						size, mounts = launch.ResourceAllocation, launch.AdditionalMounts
+					default:
+						selection := resumeWizard(dashboard).moveSelection(dashboard)
 						size = selection.ResourceAllocation
 						if selection.AdditionalMounts != nil {
 							mounts = *selection.AdditionalMounts
