@@ -1,43 +1,28 @@
-import type { ActivityState, FailureIdentity, SessionRow } from '../../../web/src/api/types.ts';
+import type { FailureIdentity, SessionRow } from '../../../web/src/api/types.ts';
 
 /** What an alert was raised for. */
 export interface AttentionEntry {
   /** The session's own failure or newest update; null when only a question waits. */
   own: string | null;
-  /** The question shown, and the session that asked it: the listed one or a sub-agent of it. */
-  question?: { value: string; holder: string | null };
+  /** The question shown, which the session or a sub-agent of it asked. */
+  question?: string;
 }
 
 export type AttentionBaseline = ReadonlyMap<string, AttentionEntry>;
 
-type AttentionRow = Pick<SessionRow, 'attention' | 'notifications_ignored'> & { activity_state?: ActivityState };
-
-/** Whether the daemon has not heard from this session's worker, as after a daemon restart. */
-function workerAway(row: AttentionRow | undefined): boolean {
-  // A sub-agent's question can set `attention` while the listed session's own worker is still away.
-  return row?.attention === 'unknown' || row?.activity_state?.state === 'unknown';
-}
-
 /**
- * The list to compare and show, given the one before it. Each part of an entry
- * comes from one worker: the session's own, or the one that asked the question.
- * While that worker is away the daemon lists nothing for the part, so the part
- * is kept. What the daemon does list always replaces it.
+ * The list to compare and show, given the one before it. After a daemon restart
+ * a session is `unknown`, with nothing listed, until its worker reconnects, so
+ * it keeps its entry. Whatever the daemon lists for any other session is final.
  */
 export function withHeldAttention(
   previous: AttentionBaseline | null,
   current: AttentionBaseline,
-  rows: Readonly<Record<string, AttentionRow | undefined>>,
+  rows: Readonly<Record<string, Pick<SessionRow, 'attention' | 'notifications_ignored'> | undefined>>,
 ): AttentionBaseline {
   const entries = new Map(current);
-  for (const [id, before] of previous ?? []) {
-    const row = rows[id];
-    if (!row || row.notifications_ignored === true || row.attention === 'failed' || row.attention === 'unreachable') continue;
-    const now = current.get(id);
-    const own = now?.own ?? (workerAway(row) ? before.own : null);
-    const question = now?.question ??
-      (before.question && workerAway(rows[before.question.holder ?? id]) ? before.question : undefined);
-    if (own !== null || question) entries.set(id, { own, question });
+  for (const [id, entry] of previous ?? []) {
+    if (rows[id]?.attention === 'unknown' && rows[id].notifications_ignored !== true) entries.set(id, entry);
   }
   return entries;
 }
@@ -53,7 +38,7 @@ export function changedAttention(previous: AttentionBaseline | null, entries: At
   return [...entries].filter(([id, entry]) => {
     const before = previous.get(id);
     return !before || (entry.own !== null && entry.own !== before.own) ||
-      (entry.question !== undefined && entry.question.value !== before.question?.value);
+      (entry.question !== undefined && entry.question !== before.question);
   }).map(([id]) => id);
 }
 

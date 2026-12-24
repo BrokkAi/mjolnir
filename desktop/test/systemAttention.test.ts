@@ -53,6 +53,12 @@ const question = (id: string, request: string, holder = id) => session(id, 'need
 const update = (id: string, ordinal: number) => session(id, 'important', {
   notification_card: { badge: 'important', entries: [{ completed_ordinal: ordinal }], dismissal: null, holder: null, form: null },
 });
+/** A session with an update of its own and a question its sub-agent asked. */
+const asked = (id: string, ordinal: number) => {
+  const row = question(id, 'q1', 'child');
+  row.notification_card.entries = [{ completed_ordinal: ordinal }];
+  return row;
+};
 const failed = (id: string, generation: number) => session(id, 'failed', {
   notification_dismissal: { failure: { generation, state: 'error', last_error: 'stopped' } },
 });
@@ -144,16 +150,37 @@ test('items still waiting do not alert again, or lose their alert, while workers
   assert.deepEqual(app.list('b', [question('s', 'q2'), update('u', 5), session('lost', 'unreachable')]), ['s', 'lost']);
 });
 
-test("a sub-agent's question does not alert again when its parent reconnects first", async () => {
+test("a sub-agent's question stays quiet across a restart, by either of its names, and another sub-agent's alerts", async () => {
   const app = await desktop();
-  app.list('a', [session('parent', 'working'), session('child', 'working')]);
-  assert.deepEqual(app.list('a', [question('parent', 'q1', 'child'), session('child', 'needs_input', { notifications_ignored: true })]), ['parent']);
+  const child = session('child', 'needs_input', { notifications_ignored: true });
+  app.list('a', [session('parent', 'working'), child]);
+  assert.deepEqual(app.list('a', [question('parent', 'q1', 'child'), child]), ['parent']);
   assert.deepEqual(app.list('b', [session('parent', 'unknown'), session('child', 'unknown')]), []);
-  assert.deepEqual(app.list('b', [session('parent', 'working'), session('child', 'unknown')]), []);
   assert.deepEqual(app.urgent(), ['parent']);
   // The daemon names a reviewer's question through its parent until the reviewer reconnects.
-  assert.deepEqual(app.list('b', [question('parent', 'review.child.q1', 'child'), session('child', 'needs_input', { notifications_ignored: true })]), []);
-  assert.deepEqual(app.list('b', [question('parent', 'q2', 'child'), session('child', 'needs_input', { notifications_ignored: true })]), ['parent']);
+  assert.deepEqual(app.list('b', [question('parent', 'review.child.q1', 'child'), child]), []);
+  assert.deepEqual(app.list('b', [question('parent', 'q1', 'child'), child]), []);
+  // Request IDs are unique only within the session that asked.
+  assert.deepEqual(app.list('b', [question('parent', 'q1', 'other')]), ['parent']);
+  assert.deepEqual(app.list('b', [question('parent', 'review.third.q1', 'third')]), ['parent']);
+});
+
+test("a reconnected parent keeps no alert for a sub-agent's question the daemon does not list", async () => {
+  const app = await desktop();
+  const child = session('child', 'needs_input', { notifications_ignored: true });
+  app.list('a', [session('parent', 'working'), child]);
+  assert.deepEqual(app.list('a', [question('parent', 'q1', 'child'), child]), ['parent']);
+  app.list('b', [session('parent', 'unknown'), session('child', 'unknown')]);
+  const away = { notifications_ignored: true, activity_state: { state: 'unknown', last_known: { state: 'idle' } } };
+  for (const attention of ['unknown', 'unreachable']) {
+    assert.deepEqual(app.list('b', [session('parent', 'working'), session('child', attention, away)]), []);
+    assert.deepEqual(app.urgent(), []);
+  }
+  await app.press('parent', { kind: 'mute' });
+  assert.deepEqual(app.sent, []);
+  assert.equal(app.errors.length, 1);
+  // The alert closed, so the question raises it again (#2464).
+  assert.deepEqual(app.list('b', [question('parent', 'q1', 'child'), child]), ['parent']);
 });
 
 test('news raised while a session reconnects is never swallowed', async () => {
@@ -183,54 +210,27 @@ test("a parent's own failure alerts while the sub-agent that asked is still reco
   assert.deepEqual(app.list('b', [failed('parent', 1), session('child', 'unknown')]), ['parent']);
 });
 
-test("a parent's own news alerts at once while the sub-agent that asked is still reconnecting, and its older items stay quiet", async () => {
+test("a parent's own news alerts at once while the sub-agent that asked is still reconnecting", async () => {
   const app = await desktop();
-  const asked = (id: string, ordinal: number) => {
-    const row = question(id, 'q1', 'child');
-    row.notification_card.entries = [{ completed_ordinal: ordinal }];
-    return row;
-  };
-  const away = session('child', 'unknown');
   const child = session('child', 'needs_input', { notifications_ignored: true });
   const ids = ['news', 'asks', 'same'];
   app.list('a', [...ids.map(id => session(id, 'working')), child]);
   assert.deepEqual(app.list('a', [...ids.map(id => asked(id, 4)), child]), ids);
-  app.list('b', [...ids.map(id => session(id, 'unknown')), away]);
-  const reconnected = [update('news', 5), question('asks', 'own'), update('same', 4), away];
+  app.list('b', [...ids, 'child'].map(id => session(id, 'unknown')));
+  const reconnected = [update('news', 5), question('asks', 'own'), update('same', 4), session('child', 'unknown')];
   assert.deepEqual(app.list('b', reconnected), ['news', 'asks']);
   assert.deepEqual(app.list('b', reconnected), []);
   assert.deepEqual(app.urgent(), ids);
-  // Every alert left open offers Mute, though only the sub-agent's question keeps this one.
-  app.list('b', [...reconnected.filter(row => row.id !== 'same'), session('same', 'working')]);
-  assert.deepEqual(app.urgent(), ids);
-  await app.press('same', { kind: 'mute' });
-  assert.deepEqual(app.errors, []);
-  assert.deepEqual(app.sent, [{ action: 'set-session-notifications-ignored', session_id: 'same', ignored: true }]);
-  assert.deepEqual(app.list('b', [asked('news', 5), question('asks', 'own'), question('same', 'q1', 'child'), child]), []);
 });
 
-test('a sub-agent that reconnects before its parent does not repeat the older update, and a newer one alerts', async () => {
+test('an item that clears does not make the one that stays alert again', async () => {
   const app = await desktop();
-  const away = { activity_state: { state: 'unknown', last_known: { state: 'idle' } } };
-  const both = (id: string, holder: string, ordinal: number) => {
-    const row = question(id, 'q1', holder);
-    row.notification_card.entries = [{ completed_ordinal: ordinal }];
-    return row;
-  };
-  const muted = session('muted', 'needs_input', { notifications_ignored: true });
-  const child = question('child', 'q2');
-  const ids = ['p', 'newer', 'plain', 'child'];
-  app.list('a', [...ids.map(id => session(id, 'working')), muted]);
-  assert.deepEqual(app.list('a', [both('p', 'muted', 4), both('newer', 'muted', 4), update('plain', 4), child, muted]), ids);
-  app.list('b', [...ids, 'muted'].map(id => session(id, 'unknown')));
-  assert.deepEqual(app.list('b', [
-    { ...question('p', 'q1', 'muted'), ...away }, { ...question('newer', 'q1', 'muted'), ...away },
-    session('plain', 'needs_input', away), child, muted,
-  ]), []);
-  assert.deepEqual(app.urgent().sort(), [...ids].sort());
-  assert.deepEqual(app.list('b', [both('p', 'muted', 4), both('newer', 'muted', 5), update('plain', 4), child, muted]), ['newer']);
-  // Answering the question leaves the update that already alerted.
-  assert.deepEqual(app.list('b', [update('p', 4), update('newer', 5), update('plain', 4), session('child', 'working'), muted]), []);
+  const child = session('child', 'needs_input', { notifications_ignored: true });
+  app.list('a', [session('answered', 'working'), session('read', 'working'), child]);
+  assert.deepEqual(app.list('a', [asked('answered', 4), asked('read', 4), child]), ['answered', 'read']);
+  app.list('b', ['answered', 'read', 'child'].map(id => session(id, 'unknown')));
+  assert.deepEqual(app.list('b', [update('answered', 4), question('read', 'q1', 'child'), child]), []);
+  assert.deepEqual(app.list('b', [update('answered', 5), question('read', 'q2', 'child'), child]), ['answered', 'read']);
 });
 
 test('Mute is refused once its item has cleared, even before the page draws the new list', async () => {

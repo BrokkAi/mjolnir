@@ -35,11 +35,8 @@ function openAttention(previous: AttentionBaseline | null, rows: Record<string, 
     ];
     return [row.id, {
       own: own.some(part => part !== null) ? JSON.stringify(own) : null,
-      question: form ? {
-        // A reviewer's question is named through its parent while its own worker is away.
-        value: JSON.stringify([parseReviewerQuestionId(form.request_id)?.inner ?? form.request_id, form.raised_at_ms]),
-        holder: card.holder,
-      } : undefined,
+      // A reviewer's question is named through its parent while its own worker is away.
+      question: form ? JSON.stringify([card.holder ?? row.id, parseReviewerQuestionId(form.request_id)?.inner ?? form.request_id, form.raised_at_ms]) : undefined,
     }];
   }));
   return withHeldAttention(previous, current, rows);
