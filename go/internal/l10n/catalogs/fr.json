@@ -594,6 +594,10 @@
       "one": "%d activée",
       "other": "%d activées"
     },
+    "%d path rule in the Codex profile was left out, because it is written for this machine and does not apply to this session's runtime: %s. %s": {
+      "one": "%d règle de chemin du profil Codex a été omise, car elle est écrite pour cette machine et ne s'applique pas à l'environnement d'exécution de cette session : %s. %s",
+      "other": "%d règles de chemin du profil Codex ont été omises, car elles sont écrites pour cette machine et ne s'appliquent pas à l'environnement d'exécution de cette session : %s. %s"
+    },
     "%d queued": {
       "one": "%d en file",
       "other": "%d en file"
@@ -3856,10 +3860,6 @@
     "The AWS credential chain could not be verified.": "Impossible de vérifier la chaîne d’identifiants AWS.",
     "The AWS credential chain is available; model access is checked by the harness.": "La chaîne d'identifiants AWS est disponible ; l'accès aux modèles est vérifié par le harness.",
     "The Apple container check exited with status %d: %s": "La vérification du conteneur Apple s'est terminée avec le statut %d : %s",
-    "The Codex profile allows %d path on this machine, which does not apply to this session's runtime. %s Left out: %s": {
-      "one": "Le profil Codex autorise %d chemin de cette machine, qui ne s'applique pas à l'environnement d'exécution de cette session. %s Omis : %s",
-      "other": "Le profil Codex autorise %d chemins de cette machine, qui ne s'appliquent pas à l'environnement d'exécution de cette session. %s Omis : %s"
-    },
     "The EC2 host was interrupted.": "L'hôte EC2 a été interrompu.",
     "The EC2 host was interrupted. Automatic resume was skipped because host bind mounts do not carry over to a new EC2 VM. For manual Podman Resume, provide replacement mounts or clear the mounts.": "L'hôte EC2 a été interrompu. La reprise automatique a été ignorée car les montages de l'hôte ne sont pas transférés vers une nouvelle VM EC2. Pour reprendre manuellement avec Podman, indiquez des montages de remplacement ou effacez les montages.",
     "The EC2 instance will be created and checked after you confirm Move.": "L'instance EC2 sera créée et vérifiée après votre confirmation du déplacement.",
@@ -4099,7 +4099,7 @@
     "Timed out saving %s after %d seconds; the latest choice may not have been saved": "Délai dépassé pour l'enregistrement (%s) après %d secondes ; le dernier choix n'a peut-être pas été enregistré",
     "Title displayed in Mjolnir's dashboard": "Titre affiché dans le tableau de bord de Mjolnir",
     "Title shown in session lists. Defaults to the project and profile": "Titre affiché dans les listes de sessions. Par défaut, le projet et le profil",
-    "To allow a path there, add it to the runtime's writable directories in Settings.": "Pour y autoriser un chemin, ajoutez-le aux répertoires accessibles en écriture de l'environnement d'exécution dans les Paramètres.",
+    "To allow writing to a directory there, add it to the runtime's writable directories in Settings.": "Pour y autoriser l'écriture dans un répertoire, ajoutez-le aux répertoires accessibles en écriture de l'environnement d'exécution dans les Paramètres.",
     "To give a container a directory, attach it to the session.": "Pour donner un répertoire à un conteneur, attachez-le à la session.",
     "To keep worker choices, select Mjolnir delegation and omit worker model overrides.": "Pour conserver les modèles des agents de travail, sélectionnez la délégation Mjolnir sans préciser de nouveaux modèles pour ces agents.",
     "Toggle transcript rendering": "Basculer le rendu de la transcription",

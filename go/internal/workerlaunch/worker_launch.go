@@ -350,17 +350,17 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 			return fail(err)
 		}
 		if len(removed) > 0 {
-			slog.Info("omitted the profile's path grants, which name this machine's directories", "session_id", sessionID, "paths", removed)
-			// An unconstrained session is not limited by grants.
+			slog.Info("omitted the profile's path rules, which are written for this machine", "session_id", sessionID, "paths", removed)
+			// An unconstrained session is not limited by path rules.
 			if launch.ExecutionPolicy == core.ExecutionPolicyConfiguredApprovals {
-				remedy := l10n.T("To allow a path there, add it to the runtime's writable directories in Settings.")
+				remedy := l10n.T("To allow writing to a directory there, add it to the runtime's writable directories in Settings.")
 				if _, container := backend.ContainerEndpoint(); container {
 					remedy = l10n.T("To give a container a directory, attach it to the session.")
 				}
 				executor.NotifyNotice(l10n.Count(len(removed),
-					"The Codex profile allows %d path on this machine, which does not apply to this session's runtime. %s Left out: %s",
-					"The Codex profile allows %d paths on this machine, which do not apply to this session's runtime. %s Left out: %s",
-					len(removed), remedy, strings.Join(removed, ", ")))
+					"%d path rule in the Codex profile was left out, because it is written for this machine and does not apply to this session's runtime: %s. %s",
+					"%d path rules in the Codex profile were left out, because they are written for this machine and do not apply to this session's runtime: %s. %s",
+					len(removed), strings.Join(removed, ", "), remedy))
 			}
 		}
 	}

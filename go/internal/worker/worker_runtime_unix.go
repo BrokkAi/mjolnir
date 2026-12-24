@@ -3800,13 +3800,14 @@ func prepareHarnessPrivateWithLoginTimeout(
 		return checkedDirectories{existing, missing}, nil
 	})
 	if err != nil {
+		preparedHarness.Release()
 		if ctx.Err() != nil {
-			preparedHarness.Release()
 			return nil, err
 		}
-		// A file system that does not answer would hang the harness too.
-		slog.Warn("could not check the writable directories in time; continuing without them", "session_id", config.SessionID, "error", err)
-		writable = checkedDirectories{missing: slices.Clone(config.WritableDirectories)}
+		// Going on would leave the stuck check in the running worker, where it
+		// blocks an in-place restart and a suspend.
+		return nil, fmt.Errorf("could not check the session's writable directories (%s): %w. Make sure their file systems respond, or remove the one that does not from the runtime's writable directories in Settings, then start the session again",
+			strings.Join(config.WritableDirectories, ", "), err)
 	}
 	config.WritableDirectories = writable.existing
 	if len(writable.missing) != 0 {

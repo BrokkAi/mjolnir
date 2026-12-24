@@ -281,13 +281,14 @@ func SharedProfilePaths(harness core.HarnessKind) []string {
 }
 
 // OmitCodexPathGrants removes from a session's staged Codex config the grants
-// that name this machine's paths, and returns them.
+// that name this machine's paths, and returns the paths of every rule left out.
 //
 // A profile's path grants describe the machine it belongs to, so only a
 // session on this machine itself keeps them: on any other target the same
 // path is absent or names something else. The target's own setting is
 // writable_paths. A denial only takes access away, so it stays wherever the
-// target can express its path (Codex refuses a config it cannot).
+// target can express its path (Codex refuses a config it cannot), and is
+// otherwise among the paths returned.
 func OmitCodexPathGrants(home string, backend *core.TargetsTargetLocator) ([]string, error) {
 	if backend.Kind == core.TargetsTargetLocatorLocalBare {
 		return nil, nil

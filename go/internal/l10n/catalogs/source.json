@@ -1954,6 +1954,12 @@
       ],
       "other": "%d on"
     },
+    "%d path rule in the Codex profile was left out, because it is written for this machine and does not apply to this session's runtime: %s. %s": {
+      "in": [
+        "internal/workerlaunch/worker_launch.go"
+      ],
+      "other": "%d path rules in the Codex profile were left out, because they are written for this machine and do not apply to this session's runtime: %s. %s"
+    },
     "%d queued": {
       "in": [
         "internal/chat/chat_active_render.go"
@@ -17538,12 +17544,6 @@
         "internal/setup/doctor.go"
       ]
     },
-    "The Codex profile allows %d path on this machine, which does not apply to this session's runtime. %s Left out: %s": {
-      "in": [
-        "internal/workerlaunch/worker_launch.go"
-      ],
-      "other": "The Codex profile allows %d paths on this machine, which do not apply to this session's runtime. %s Left out: %s"
-    },
     "The EC2 host was interrupted.": {
       "in": [
         "internal/daemon/daemon_ec2_fence.go"
@@ -18715,7 +18715,7 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "To allow a path there, add it to the runtime's writable directories in Settings.": {
+    "To allow writing to a directory there, add it to the runtime's writable directories in Settings.": {
       "in": [
         "internal/workerlaunch/worker_launch.go"
       ]
