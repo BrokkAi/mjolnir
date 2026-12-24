@@ -115,8 +115,10 @@ func inspectCheckout(runner GitCommandRunner, checkout string, prefix string, in
 			continue
 		}
 		// The user's configuration, or an ignore setting in .gitmodules, must
-		// not hide a file the snapshot leaves behind.
+		// not hide a file the snapshot leaves behind. Git runs another status in
+		// a nested repository, which gets only the -c settings.
 		status, err := submoduleGit(runner, submodule, []string{
+			"-c", "status.showUntrackedFiles=normal", "-c", "diff.ignoreSubmodules=none",
 			"status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none",
 		})
 		if err != nil {

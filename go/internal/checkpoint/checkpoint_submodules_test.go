@@ -14,14 +14,14 @@ import (
 	"testing"
 )
 
-// scriptedGitKey is the directory a command runs in and its first argument.
+// scriptedGitKey is the directory a command runs in and its subcommand.
 type scriptedGitKey struct {
 	directory string
 	command   string
 }
 
 // scriptedGit answers each Git command from a script keyed by the directory
-// it runs in and its first argument, and records where each command ran.
+// it runs in and its subcommand, and records where each command ran.
 type scriptedGit struct {
 	answers map[scriptedGitKey]GitOutput
 	mu      sync.Mutex
@@ -56,7 +56,11 @@ func (g *scriptedGit) directories() []string {
 }
 
 func (g *scriptedGit) Run(repository string, command *GitCommand) (GitOutput, error) {
-	key := scriptedGitKey{checkpointNormalize(repository), command.Arguments[0]}
+	arguments := command.Arguments
+	for arguments[0] == "-c" {
+		arguments = arguments[2:]
+	}
+	key := scriptedGitKey{checkpointNormalize(repository), arguments[0]}
 	g.mu.Lock()
 	g.ran = append(g.ran, key)
 	g.mu.Unlock()
@@ -228,11 +232,13 @@ func TestARealCheckoutRefusesADirtySubmoduleButNotAnUnregisteredGitlink(t *testi
 func TestSubmoduleWorkHiddenByGitConfigurationIsStillDirty(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
-		setting [2]string
-		file    string
+		directory string
+		setting   [2]string
+		file      string
 	}{
-		"untracked file":              {[2]string{"status.showUntrackedFiles", "no"}, "new.txt"},
-		"file in a nested repository": {[2]string{"diff.ignoreSubmodules", "all"}, "nested/new.txt"},
+		"untracked file":                 {"", [2]string{"status.showUntrackedFiles", "no"}, "new.txt"},
+		"file in a nested repository":    {"", [2]string{"diff.ignoreSubmodules", "all"}, "nested/new.txt"},
+		"file a nested repository hides": {"nested", [2]string{"status.showUntrackedFiles", "no"}, "nested/new.txt"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -255,7 +261,7 @@ func TestSubmoduleWorkHiddenByGitConfigurationIsStillDirty(t *testing.T) {
 			git(sub, "-c", "user.name=Hel Test", "-c", "user.email=hel@example.test", "commit", "-q", "-m", "nested")
 			git(top, "add", ".")
 			git(top, "commit", "-q", "-m", "submodule")
-			git(sub, "config", test.setting[0], test.setting[1])
+			git(filepath.Join(sub, test.directory), "config", test.setting[0], test.setting[1])
 
 			inspection := checkpointMust(InspectSubmodules(SystemGit{}, top))(t)
 			if len(inspection.Dirty) != 0 {
