@@ -2248,10 +2248,11 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 		}
 		delete(inFlight, event.RequestID)
 		return complete(event.RequestID, core.RelayCommandOutcomePrompt{
-			StopReason: event.StopReason,
-			Usage:      event.Usage,
-			Diagnostic: event.Diagnostic,
-			WorkFacts:  workFacts,
+			StopReason:      event.StopReason,
+			Usage:           event.Usage,
+			Diagnostic:      event.Diagnostic,
+			DiagnosticWords: event.DiagnosticWords,
+			WorkFacts:       workFacts,
 		})
 	case core.RuntimeEventConfigApplied:
 		if event.RequestID == "" {

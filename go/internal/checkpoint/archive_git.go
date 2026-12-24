@@ -2990,7 +2990,7 @@ func restoreGitSnapshotForSessionWithOptions(
 		return nil, err
 	}
 	if operation != nil {
-		notice, err := operationRestore(repository, operation, payloads)
+		notice, err := operationRestore(runner, repository, operation, payloads)
 		if err != nil {
 			return nil, err
 		}
@@ -3299,7 +3299,7 @@ func restoreLinkedWorktreeState(
 	switch operation, payloads := metadata.GitOperation, worktree.OperationPayloads; {
 	case operation == nil && payloads == nil:
 	case operation != nil && payloads != nil:
-		notice, err := operationRestore(directory, operation, payloads)
+		notice, err := operationRestore(runner, directory, operation, payloads)
 		if err != nil {
 			return nil, err
 		}
@@ -4199,9 +4199,10 @@ func holdsTarEntry(path string, metadata fs.FileInfo, header *tar.Header, conten
 	return true, nil
 }
 
-// removeWorktreeFile removes the file or symbolic link at `path`, if there
-// is one. A directory there is an error: the restored tree disagrees with
-// the archived one.
+// removeWorktreeFile removes the file, symbolic link or empty directory at
+// `path`, if there is one. The checkout makes an empty directory for each
+// submodule. A directory that holds anything is an error: the restored tree
+// disagrees with the archived one.
 func removeWorktreeFile(path string) error {
 	metadata, err := os.Lstat(path)
 	switch {
@@ -4209,10 +4210,11 @@ func removeWorktreeFile(path string) error {
 		return nil
 	case err != nil:
 		return fmt.Errorf("inspect %s: %w", path, err)
-	case metadata.IsDir():
-		return fmt.Errorf("refusing to replace directory '%s' with a conflicted file", path)
 	}
 	if err := os.Remove(path); err != nil {
+		if metadata.IsDir() {
+			return fmt.Errorf("refusing to replace directory '%s' with a conflicted file: %w", path, err)
+		}
 		return fmt.Errorf("remove %s: %w", path, err)
 	}
 	return nil
