@@ -2280,12 +2280,8 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 	case core.RuntimeEventMailboxSteerApplied:
 		_, err := relay.AckMailboxSteer(event.LeaseID, event.ActivePromptID)
 		return err
-	case core.RuntimeEventMailboxSteerReturned:
-		return relay.ReleaseMailboxSteer(event.LeaseID, "")
-	case core.RuntimeEventMailboxSteerRejected:
+	case core.RuntimeEventMailboxSteerReleased:
 		return relay.ReleaseMailboxSteer(event.LeaseID, event.ActivePromptID)
-	case core.RuntimeEventMailboxSteerUnconfirmed:
-		return relay.RecordUnconfirmedMailboxSteer(event.LeaseID, event.ActivePromptID, event.Message)
 	case core.RuntimeEventSteeringUnconfirmed:
 		return observe(core.RelayObservationSteeringUnconfirmed{CommandID: event.RequestID, Message: event.Message})
 	case core.RuntimeEventSteerApplied:
@@ -2456,9 +2452,6 @@ func interruptInFlight(relay *RelayCell, inFlight map[string]core.RelayCommand) 
 }
 
 func interruptInFlightLocked(relay *DurableRelay, inFlight map[string]core.RelayCommand, words l10n.Message) error {
-	if err := relay.RecordUnconfirmedMailboxSteer("", "", words.English()); err != nil {
-		return err
-	}
 	if _, err := relay.RecordObservation(core.RelayObservationSessionFault{
 		Reason:  core.OutcomeReasonRuntimeUnavailable,
 		Message: words.English(),

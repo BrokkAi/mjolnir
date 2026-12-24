@@ -3796,9 +3796,8 @@ func (v *RelayObservationCommandQueued) UnmarshalJSON(data []byte) error {
 }
 
 type RelayObservationCommandStarted struct {
-	CommandID       string  `json:"command_id"`
-	StartedAtMs     int64   `json:"started_at_ms"`
-	AcceptedOrdinal *uint64 `json:"accepted_ordinal,omitempty"`
+	CommandID   string `json:"command_id"`
+	StartedAtMs int64  `json:"started_at_ms"`
 }
 
 func (RelayObservationCommandStarted) isRelayObservation() {}
@@ -4078,10 +4077,6 @@ type RelayObservationMailboxEventsDelivered struct {
 	LeaseID *string `json:"lease_id,omitempty"`
 	// A steer prompt delivered by the same acknowledged hook lease.
 	Steering *MailboxHookSteering `json:"steering,omitempty"`
-	// Unconfirmed is true when a direct ACP mailbox steer lost its
-	// acknowledgement; events are retired without automatic replay.
-	Unconfirmed bool    `json:"unconfirmed,omitempty"`
-	Message     *string `json:"message,omitempty"`
 }
 
 func (RelayObservationMailboxEventsDelivered) isRelayObservation() {}

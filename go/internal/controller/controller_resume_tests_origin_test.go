@@ -353,7 +353,7 @@ func TestDirectMovePersistedHoldReachesDeferredRestoreSeed(t *testing.T) {
 	steering := core.CanonicalUncertainSteering{
 		CommandID:      "steer",
 		ActivePromptID: "active",
-		QueuedPromptID: "prompt-held",
+		QueuedPromptID: "mailbox-wake-held",
 		Message:        ctlStr("delivery uncertain"),
 	}
 	snapshot := core.MoveSourceSnapshot{
@@ -361,7 +361,7 @@ func TestDirectMovePersistedHoldReachesDeferredRestoreSeed(t *testing.T) {
 		Sha256:      "digest",
 		Manifest:    nil,
 		QueuedPrompts: []core.CanonicalQueuedPrompt{{
-			CommandID:  "prompt-held",
+			CommandID:  "mailbox-wake-held",
 			Content:    []json.RawMessage{json.RawMessage(`{"text":"held","type":"text"}`)},
 			QueuedAtMs: 1,
 		}},

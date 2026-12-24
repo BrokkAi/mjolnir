@@ -1954,7 +1954,7 @@ func TestMailboxDeliveryStateSurvivesCheckpointProjectionReplacement(t *testing.
 	var restoredArchive core.CanonicalSessionSnapshot
 	dtOK(t, json.Unmarshal(archiveBytes, &restoredArchive))
 	restored := dtMust(transcript.MaterializedSessionFromCanonical("session-1", &restoredArchive))
-	dtEqual(t, len(restored.QueuedPrompts), 0)
+	dtEqual(t, restored.QueuedPrompts[0].CommandID, wake)
 	dtOK(t, SaveMaterializedSessionTo(path, &restored))
 	connection := dtOpen(t, path)
 	deliveries := dtMust(LoadProjectedMailboxDeliveries(connection, "session-1"))
@@ -2818,78 +2818,5 @@ func TestChildProjectionSummariesAndMailboxMetadata(t *testing.T) {
 		if d.EventKey == "parent" && (d.CreatedAtMs == nil || *d.CreatedAtMs != ^uint64(0)) {
 			t.Fatalf("large timestamp: %#v", d)
 		}
-	}
-}
-
-func TestUnconfirmedSteeringDeliveryProjectsUnknownAndCommandStatusQueries(t *testing.T) {
-	path := dtDatabase(t, "store.sqlite3")
-	record := session("session-1", "project-1")
-	dtOK(t, SaveSessionTo(path, &record))
-
-	event := core.MailboxEvent{
-		Key:         "steer-lost-ack",
-		Source:      "parent",
-		Wake:        true,
-		CreatedAtMs: 1,
-		Body:        core.MailboxEventBodyParentMessage{Text: "check"},
-	}
-	connection := dtOpen(t, path)
-	dtExec(t, connection, "INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,created_at,accepted_at,accepted_ordinal) VALUES (?1,?2,?3,1,'now','now',1)",
-		event.Key, record.ID, string(dtMust(json.Marshal(event))))
-	connection.Close()
-
-	accept := core.MaterializedSessionMutation{
-		AcceptedCommands: []core.MaterializedAcceptedCommand{
-			{CommandID: "mailbox-wake-pending1", AcceptedOrdinal: 1, CommandDigest: "d1"},
-			{CommandID: "mailbox-wake-done1111", AcceptedOrdinal: 1, CommandDigest: "d2"},
-		},
-		MailboxDeliveries: []core.MaterializedMailboxDeliveryEvent{
-			core.MaterializedMailboxDeliveryEventAccepted{EventKey: event.Key, FromParent: true, Ordinal: 1},
-		},
-	}
-	dtMust(applyProjectionEventTest(path, record.ID, 1, core.RelayEventGenesisDigest, EventDigest(1), &accept))
-
-	unconfirmed := core.MaterializedSessionMutation{
-		CompletedCommands: []core.MaterializedCompletedCommand{
-			{CommandID: "mailbox-wake-done1111", TerminalOrdinal: 2},
-		},
-		LastTurnOutcome: &core.MaterializedTurnOutcome{
-			CommandID:        "mailbox-wake-done1111",
-			CompletedOrdinal: 2,
-			CompletedAtMs:    2,
-			Outcome:          core.TurnOutcomeKindCompleted{StopReason: "end_turn"},
-		},
-		MailboxDeliveries: []core.MaterializedMailboxDeliveryEvent{
-			core.MaterializedMailboxDeliveryEventUnconfirmed{
-				EventKeys: []string{event.Key},
-				Path:      core.ProjectedMailboxPathSteering,
-				Ordinal:   2,
-			},
-		},
-	}
-	dtMust(applyProjectionEventTest(path, record.ID, 2, EventDigest(1), EventDigest(2), &unconfirmed))
-
-	connection = dtOpen(t, path)
-	deliveries := dtMust(LoadProjectedMailboxDeliveries(connection, record.ID))
-	dtEqual(t, len(deliveries), 1)
-	dtEqual(t, deliveries[0].EventKey, event.Key)
-	dtEqual(t, deliveries[0].Status, core.ProjectedMailboxStatusUnknown)
-	dtEqual(t, deliveries[0].DeliveryPath, dtPtr(core.ProjectedMailboxPathSteering))
-	// Clear must not overwrite an unconfirmed steering delivery as discarded.
-	dtOK(t, clearMailboxWith(connection, record.ID, 3))
-	afterClear := dtMust(LoadProjectedMailboxDeliveries(connection, record.ID))
-	dtEqual(t, afterClear[0].Status, core.ProjectedMailboxStatusUnknown)
-	connection.Close()
-
-	terminal := dtMust(TerminalOrDiscardedCommandIDsFrom(path, record.ID))
-	if _, ok := terminal["mailbox-wake-done1111"]; !ok {
-		t.Fatalf("expected mailbox-wake-done1111 in terminal set: %#v", terminal)
-	}
-	if _, ok := terminal["mailbox-wake-pending1"]; ok {
-		t.Fatalf("did not expect mailbox-wake-pending1 in terminal set: %#v", terminal)
-	}
-	completed := dtMust(CompletedTurnCommandIDsFrom(path, record.ID))
-	if _, ok := completed["mailbox-wake-done1111"]; !ok {
-		t.Fatalf("expected mailbox-wake-done1111 in completed turns: %#v", completed)
 	}
 }

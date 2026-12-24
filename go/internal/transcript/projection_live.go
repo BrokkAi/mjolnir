@@ -58,8 +58,8 @@ func MaterializedSessionFromLiveBaseline(baseline *core.LiveSessionBaseline) (co
 	}
 	for i := range baseline.Queue {
 		queued := &baseline.Queue[i]
-		if core.IsParkQuestion(queued.CommandID) || core.CarriesMailboxWake(queued.CommandID) {
-			continue // Match projectCommandQueued.
+		if core.IsParkQuestion(queued.CommandID) {
+			continue // Shown when it starts, as projectCommandQueued says.
 		}
 		var kind core.QueuedCommandKind = core.QueuedCommandKindPrompt{}
 		if config, ok := queued.Command.(core.RelayCommandSetConfig); ok {

@@ -206,7 +206,7 @@ func (s *RelaySnapshot) ApplyStatefulObservation(stateful StatefulObservation, o
 		}
 	case RelayObservationMailboxEventsDelivered:
 		if err := s.ApplyMailboxEventsDelivered(observation.EventKeys, observation.Path, observation.PromptCommandID,
-			observation.HookEvent, observation.Events, observation.LeaseID, observation.Steering, observation.Unconfirmed, ordinal, observation.FinishedKeyPins); err != nil {
+			observation.HookEvent, observation.Events, observation.LeaseID, observation.Steering, ordinal, observation.FinishedKeyPins); err != nil {
 			return err
 		}
 	case RelayObservationFinishedKeysRetired:

@@ -163,14 +163,6 @@ func (r *DurableRelay) prepareRelayEvent(commandID *string, observation core.Rel
 	case core.RelayObservationCommandQueued:
 		value.FinishedKeyPins = pins
 		observation = value
-	case core.RelayObservationCommandStarted:
-		if core.CarriesMailboxWake(value.CommandID) {
-			if handled, ok := r.snapshot.HandledCommands[value.CommandID]; ok && handled.AcceptedOrdinal > 0 {
-				accepted := handled.AcceptedOrdinal
-				value.AcceptedOrdinal = &accepted
-				observation = value
-			}
-		}
 	case core.RelayObservationCommandCompleted:
 		if prompt, ok := value.Outcome.(core.RelayCommandOutcomePrompt); ok && commandID != nil &&
 			core.IsParkQuestion(*commandID) && r.snapshot.QuietParkQuestion() {

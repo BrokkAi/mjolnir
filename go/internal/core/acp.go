@@ -1116,27 +1116,12 @@ type RuntimeEventMailboxSteerApplied struct {
 	ActivePromptID string `json:"active_prompt_id"`
 }
 
-// RuntimeEventMailboxSteerReturned: the bridge had no running turn for a
-// leased mid-turn mailbox steer and returned the events to pending.
-type RuntimeEventMailboxSteerReturned struct {
-	LeaseID string `json:"lease_id"`
-}
-
-// RuntimeEventMailboxSteerRejected: the bridge refused a leased mid-turn
-// mailbox steer on ActivePromptID; the events stay pending for later delivery.
-type RuntimeEventMailboxSteerRejected struct {
+// RuntimeEventMailboxSteerReleased: a leased mid-turn mailbox steer was not
+// confirmed (no running turn, refusal, timeout, or RPC error); the events stay
+// pending for later delivery and retries on ActivePromptID are suppressed.
+type RuntimeEventMailboxSteerReleased struct {
 	LeaseID        string `json:"lease_id"`
-	ActivePromptID string `json:"active_prompt_id"`
-}
-
-// RuntimeEventMailboxSteerUnconfirmed: the bridge lost or failed to
-// acknowledge a leased mid-turn mailbox steer (for example on a turn-end
-// timeout, unexpected RPC error, or bridge restart); the events are recorded
-// as unconfirmed and are not automatically replayed.
-type RuntimeEventMailboxSteerUnconfirmed struct {
-	LeaseID        string `json:"lease_id"`
-	ActivePromptID string `json:"active_prompt_id"`
-	Message        string `json:"message"`
+	ActivePromptID string `json:"active_prompt_id,omitempty"`
 }
 
 type RuntimeEventCloseApplied struct {
@@ -1200,9 +1185,7 @@ func (RuntimeEventSteeringUnconfirmed) isRuntimeEvent()           {}
 func (RuntimeEventSteerApplied) isRuntimeEvent()                  {}
 func (RuntimeEventSteerReturned) isRuntimeEvent()                 {}
 func (RuntimeEventMailboxSteerApplied) isRuntimeEvent()           {}
-func (RuntimeEventMailboxSteerReturned) isRuntimeEvent()          {}
-func (RuntimeEventMailboxSteerRejected) isRuntimeEvent()          {}
-func (RuntimeEventMailboxSteerUnconfirmed) isRuntimeEvent()       {}
+func (RuntimeEventMailboxSteerReleased) isRuntimeEvent()          {}
 func (RuntimeEventCloseApplied) isRuntimeEvent()                  {}
 func (RuntimeEventHarnessRestarting) isRuntimeEvent()             {}
 func (RuntimeEventStopped) isRuntimeEvent()                       {}
@@ -1420,19 +1403,9 @@ func (v RuntimeEventMailboxSteerApplied) MarshalJSON() ([]byte, error) {
 	return agentTaggedJSON("type", "mailbox_steer_applied", body(v))
 }
 
-func (v RuntimeEventMailboxSteerReturned) MarshalJSON() ([]byte, error) {
-	type body RuntimeEventMailboxSteerReturned
-	return agentTaggedJSON("type", "mailbox_steer_returned", body(v))
-}
-
-func (v RuntimeEventMailboxSteerRejected) MarshalJSON() ([]byte, error) {
-	type body RuntimeEventMailboxSteerRejected
-	return agentTaggedJSON("type", "mailbox_steer_rejected", body(v))
-}
-
-func (v RuntimeEventMailboxSteerUnconfirmed) MarshalJSON() ([]byte, error) {
-	type body RuntimeEventMailboxSteerUnconfirmed
-	return agentTaggedJSON("type", "mailbox_steer_unconfirmed", body(v))
+func (v RuntimeEventMailboxSteerReleased) MarshalJSON() ([]byte, error) {
+	type body RuntimeEventMailboxSteerReleased
+	return agentTaggedJSON("type", "mailbox_steer_released", body(v))
 }
 
 func (v RuntimeEventCloseApplied) MarshalJSON() ([]byte, error) {
@@ -1528,12 +1501,8 @@ func UnmarshalRuntimeEvent(data []byte) (RuntimeEvent, error) {
 		return agentDecodeInto[RuntimeEventSteerReturned, RuntimeEvent](data)
 	case "mailbox_steer_applied":
 		return agentDecodeInto[RuntimeEventMailboxSteerApplied, RuntimeEvent](data)
-	case "mailbox_steer_returned":
-		return agentDecodeInto[RuntimeEventMailboxSteerReturned, RuntimeEvent](data)
-	case "mailbox_steer_rejected":
-		return agentDecodeInto[RuntimeEventMailboxSteerRejected, RuntimeEvent](data)
-	case "mailbox_steer_unconfirmed":
-		return agentDecodeInto[RuntimeEventMailboxSteerUnconfirmed, RuntimeEvent](data)
+	case "mailbox_steer_released":
+		return agentDecodeInto[RuntimeEventMailboxSteerReleased, RuntimeEvent](data)
 	case "close_applied":
 		return agentDecodeInto[RuntimeEventCloseApplied, RuntimeEvent](data)
 	case "harness_restarting":

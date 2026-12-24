@@ -2357,12 +2357,6 @@ func jsonValueDebug(value any) string {
 	return fmt.Sprint(value)
 }
 
-const mailboxSteerTurnEnded = "Steering delivery unconfirmed after the turn ended; mailbox messages were not replayed."
-
-func (p *PendingSteer) unconfirmedMailbox(message string) core.RuntimeEventMailboxSteerUnconfirmed {
-	return core.RuntimeEventMailboxSteerUnconfirmed{LeaseID: p.mailboxLeaseID, ActivePromptID: p.mailboxActivePromptID, Message: message}
-}
-
 // settleSteer reports a steering request's outcome: the bridge's answer, or
 // the error it failed with.
 func settleSteer(ctx context.Context, events *RuntimeEventSender, pending PendingSteer, outcome asyncResult[any]) error {
@@ -2370,20 +2364,27 @@ func settleSteer(ctx context.Context, events *RuntimeEventSender, pending Pendin
 	if outcome.err == nil {
 		status, _ = jsonGetString(outcome.value, "outcome")
 	}
+	if pending.isMailbox() {
+		if status != nil && *status == "injected" {
+			return emitRuntimeEvent(ctx, events, core.RuntimeEventMailboxSteerApplied{
+				LeaseID: pending.mailboxLeaseID, ActivePromptID: pending.mailboxActivePromptID,
+			})
+		}
+		if status == nil || *status != "promptRequired" {
+			slog.Warn("ACP mailbox steering was not confirmed, leaving mail pending for the next turn", "response", steerOutcomeDebug(outcome))
+		}
+		return emitRuntimeEvent(ctx, events, core.RuntimeEventMailboxSteerReleased{
+			LeaseID: pending.mailboxLeaseID, ActivePromptID: pending.mailboxActivePromptID,
+		})
+	}
 	switch {
 	case status != nil && *status == "injected":
-		if pending.isMailbox() {
-			return emitRuntimeEvent(ctx, events, core.RuntimeEventMailboxSteerApplied{LeaseID: pending.mailboxLeaseID, ActivePromptID: pending.mailboxActivePromptID})
-		}
 		return emitRuntimeEvent(ctx, events, core.RuntimeEventSteerApplied{
 			RequestID: pending.requestID, QueuedCommandID: pending.queuedCommandID,
 		})
 	// Sent with `idleBehavior: "promptRequired"`: the turn ended before the
 	// bridge could inject, so the prompt stays queued for the next one.
 	case status != nil && *status == "promptRequired":
-		if pending.isMailbox() {
-			return emitRuntimeEvent(ctx, events, core.RuntimeEventMailboxSteerReturned{LeaseID: pending.mailboxLeaseID})
-		}
 		return emitRuntimeEvent(ctx, events, core.RuntimeEventSteerReturned{
 			RequestID: pending.requestID, QueuedCommandID: pending.queuedCommandID,
 		})
@@ -2397,15 +2398,6 @@ func settleSteer(ctx context.Context, events *RuntimeEventSender, pending Pendin
 		}
 	} else if status == nil || *status != "failed" {
 		unexpected = true
-	}
-	if pending.isMailbox() {
-		if unexpected {
-			message := fmt.Sprintf("Unexpected steering response; mailbox delivery is unconfirmed and will not be replayed: %s", steerOutcomeDebug(outcome))
-			slog.Warn(message, "lease_id", pending.mailboxLeaseID)
-			return emitRuntimeEvent(ctx, events, pending.unconfirmedMailbox(message))
-		}
-		slog.Warn("ACP mailbox steering failed, leaving mail pending for the next turn", "response", steerOutcomeDebug(outcome))
-		return emitRuntimeEvent(ctx, events, core.RuntimeEventMailboxSteerRejected{LeaseID: pending.mailboxLeaseID, ActivePromptID: pending.mailboxActivePromptID})
 	}
 	if unexpected {
 		return emitRuntimeEvent(ctx, events, core.RuntimeInterruptionOf(pending.requestID, core.OutcomeReasonRuntimeFailure,
@@ -2447,7 +2439,9 @@ func settleSteerAtTurnEnd(ctx context.Context, events *RuntimeEventSender, pendi
 	case <-timer.C:
 		pending.drop()
 		if pending.isMailbox() {
-			return emitRuntimeEvent(ctx, events, pending.unconfirmedMailbox(mailboxSteerTurnEnded))
+			return emitRuntimeEvent(ctx, events, core.RuntimeEventMailboxSteerReleased{
+				LeaseID: pending.mailboxLeaseID, ActivePromptID: pending.mailboxActivePromptID,
+			})
 		}
 		return emitRuntimeEvent(ctx, events, core.RuntimeInterruptionOf(pending.requestID, core.OutcomeReasonRuntimeFailure,
 			l10n.Msg("Steering delivery unconfirmed after the turn ended; queued input is held for review")))

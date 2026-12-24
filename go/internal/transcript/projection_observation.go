@@ -587,21 +587,11 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 			if observation.Path == core.MailboxDeliveryPathSteering || observation.Steering != nil {
 				path = core.ProjectedMailboxPathSteering
 			}
-			keys := append([]string{}, observation.EventKeys...)
-			if observation.Unconfirmed {
-				mutation.MailboxDeliveries = append(mutation.MailboxDeliveries, core.MaterializedMailboxDeliveryEventUnconfirmed{
-					EventKeys: keys, Path: path, Ordinal: event.Ordinal,
-				})
-				text := "Mailbox steering delivery was not confirmed; messages were not replayed."
-				if observation.Message != nil && strings.TrimSpace(*observation.Message) != "" {
-					text = *observation.Message
-				}
-				pushSystem(mutation, event, text)
-			} else {
-				mutation.MailboxDeliveries = append(mutation.MailboxDeliveries, core.MaterializedMailboxDeliveryEventExplicitlyAcknowledged{
-					EventKeys: keys, Path: path, Ordinal: event.Ordinal,
-				})
-			}
+			mutation.MailboxDeliveries = append(mutation.MailboxDeliveries, core.MaterializedMailboxDeliveryEventExplicitlyAcknowledged{
+				EventKeys: append([]string{}, observation.EventKeys...),
+				Path:      path,
+				Ordinal:   event.Ordinal,
+			})
 		case core.MailboxDeliveryPathWake:
 		}
 		deliveredMessages(index, event, observation.Events, mutation)
@@ -690,6 +680,9 @@ func projectCommandQueued(
 		return nil
 	default:
 	}
+	// Every command that carries a prompt starts a user turn, so the
+	// transcript shows what the harness was told. Mjolnir's own prompts (a
+	// handback reminder, a quota resume) included.
 	if _, prompt := core.RelayCommandPromptBlocks(observation.Command); prompt {
 		if continued, ok := observation.Command.(core.RelayCommandContinueAuthorizedWork); ok {
 			pushSystemMessage(mutation, event, l10n.Msg("Continuing requested work automatically · %d of 3", continued.Attempt))
@@ -709,15 +702,11 @@ func projectCommandQueued(
 			deliveredMessages(index, event, wake.Events, mutation)
 			deliveredExternalEvents(index, event, wake.Events, mutation)
 		}
-		// Restored wakes arrive as plain prompts under their original IDs.
-		if core.CarriesMailboxWake(commandID) {
-			return nil
-		}
 		content, err := QueuedCommandContent(commandID, observation.Command)
 		if err != nil {
 			return err
 		}
-		if current.SessionTitle == nil {
+		if current.SessionTitle == nil && !core.CarriesMailboxWake(commandID) {
 			title, ok := current.ResolvedTitle()
 			if !ok {
 				title, ok = core.ProvisionalSessionTitle(core.MaterializedContentText(content))
@@ -804,11 +793,9 @@ func projectCommandStarted(
 	queueIndex := slices.IndexFunc(current.QueuedPrompts, func(queued core.MaterializedQueuedPrompt) bool {
 		return queued.CommandID == commandID
 	})
-	var entry core.MaterializedQueuedPrompt
-	startsTurn := core.CarriesMailboxWake(commandID)
 	if queueIndex >= 0 {
 		queue := slices.Clone(current.QueuedPrompts)
-		entry = queue[queueIndex]
+		entry := queue[queueIndex]
 		queue = slices.Delete(queue, queueIndex, queueIndex+1)
 		entry.Content = slices.Clone(entry.Content)
 		slash := false
@@ -824,47 +811,43 @@ func projectCommandStarted(
 			}
 			entry.Content = []any{note}
 		}
+		entryAcceptedOrdinal := entry.AcceptedOrdinal
 		setQueue(mutation, queue)
-		// Configuration changes apply between turns.
-		startsTurn = queuedIsPrompt(&entry)
-	}
-	if startsTurn {
-		closeStreams(index, mutation, event.RecordedAtMs)
-		item := core.TranscriptItem{
-			Position:        event.Ordinal,
-			CreatedAtMs:     startedAtMs,
-			LastChangedAtMs: startedAtMs,
-		}
-		if len(entry.Content) == 0 {
-			item.StableID = core.HarnessTurnItemPrefix + commandID
-			item.Body = core.TranscriptBodySystem{Text: core.HarnessTurnText}
-		} else {
-			content, err := queuedContentRaw(entry.Content)
-			if err != nil {
-				return err
+		// A configuration change applies between turns: it never becomes a
+		// transcript turn and never starts the turn clock.
+		if queuedIsPrompt(&entry) {
+			closeStreams(index, mutation, event.RecordedAtMs)
+			item := core.TranscriptItem{
+				Position:        event.Ordinal,
+				CreatedAtMs:     startedAtMs,
+				LastChangedAtMs: startedAtMs,
 			}
-			item.StableID = "user:" + commandID
-			item.Body = core.TranscriptBodyUser{Content: content}
+			if len(entry.Content) == 0 {
+				item.StableID = core.HarnessTurnItemPrefix + commandID
+				item.Body = core.TranscriptBodySystem{Text: core.HarnessTurnText}
+			} else {
+				content, err := queuedContentRaw(entry.Content)
+				if err != nil {
+					return err
+				}
+				item.StableID = "user:" + commandID
+				item.Body = core.TranscriptBodyUser{Content: content}
+			}
+			upsert(mutation, item)
+			// The message was sent when it was queued; starting its turn
+			// later is not a new message.
+			if item.HasUserText() {
+				recordMessageTextAtMs(mutation, entry.QueuedAtMs)
+			}
+			setExecution(mutation, core.MaterializedExecutionStateRunning{StartedAtMs: startedAtMs})
+			turn := &core.MaterializedTurn{
+				CommandID:         commandID,
+				AcceptedOrdinal:   entryAcceptedOrdinal,
+				TurnStartPosition: event.Ordinal,
+				StartedAtMs:       startedAtMs,
+			}
+			mutation.ActiveTurn = &turn
 		}
-		upsert(mutation, item)
-		// The message was sent when it was queued; starting its turn
-		// later is not a new message.
-		if item.HasUserText() {
-			recordMessageTextAtMs(mutation, entry.QueuedAtMs)
-		}
-		setExecution(mutation, core.MaterializedExecutionStateRunning{StartedAtMs: startedAtMs})
-		acceptedOrdinal := entry.AcceptedOrdinal
-		if acceptedOrdinal == nil && core.CarriesMailboxWake(commandID) && observation.AcceptedOrdinal != nil {
-			ordinal := *observation.AcceptedOrdinal
-			acceptedOrdinal = &ordinal
-		}
-		turn := &core.MaterializedTurn{
-			CommandID:         commandID,
-			AcceptedOrdinal:   acceptedOrdinal,
-			TurnStartPosition: event.Ordinal,
-			StartedAtMs:       startedAtMs,
-		}
-		mutation.ActiveTurn = &turn
 	}
 	if existing := index.get(userShellItemID(commandID)); existing != nil {
 		item := cloneTranscriptItem(existing)
@@ -1090,7 +1073,9 @@ func projectCommandFailure(
 	if acceptedOrdinal == nil && queuedEntry != nil {
 		acceptedOrdinal = queuedEntry.AcceptedOrdinal
 	}
-	if recoveryID := failure.continuationID; !failure.rejected && recoveryID != nil && !core.CarriesMailboxWake(*recoveryID) {
+	if recoveryID := failure.continuationID; !failure.rejected && recoveryID != nil {
+		// Mailbox turns already have their own message rows. Reusing their
+		// payload must not publish or acknowledge those again.
 		var content []any
 		if user := index.get("user:" + commandID); user != nil {
 			if body, ok := user.Body.(core.TranscriptBodyUser); ok {

@@ -391,8 +391,10 @@ type bufferedSessionChunk struct {
 	firstBufferedAt time.Time
 }
 
-// activeMailboxSteer leases pending events until ACP confirms delivery.
-// Explicit refusals leave the events pending. Uncertain sends retire their keys.
+// activeMailboxSteer is the process-local lease for direct ACP mailbox
+// steering. Like activeHookLease, it is never journaled: only an explicit
+// "injected" acknowledgement consumes the events, while refusal, timeout,
+// turn end, or restart leaves them pending for the next turn.
 type activeMailboxSteer struct {
 	leaseID        string
 	activePromptID string

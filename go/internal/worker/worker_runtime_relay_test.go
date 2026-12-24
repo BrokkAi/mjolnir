@@ -4778,7 +4778,7 @@ func TestCheckpointWakeRecordsAlreadyQueuedRuntimeEventsFirst(t *testing.T) {
 	runtimeRelayJoinOk(t, coordinator, "relay coordinator")
 }
 
-func TestHarnessRestartRetiresUnconfirmedMailboxSteerBeforeRecovery(t *testing.T) {
+func TestHarnessRestartLeavesUnacknowledgedMailboxSteerPending(t *testing.T) {
 	durable := runtimeRelayOpen(t, t.TempDir(), "1.0.0")
 	durable.SetSteeringDeliveryMode(core.HarnessKindDsh, false)
 	durable.SetSteeringSupported(rtBool(true))
@@ -4795,24 +4795,23 @@ func TestHarnessRestartRetiresUnconfirmedMailboxSteerBeforeRecovery(t *testing.T
 	relay := newTestRelayCell(t, durable)
 	runtimeRelayRecord(t, relay, inFlight, core.RuntimeEventHarnessRestarting{Message: "bridge exited"})
 	events := runtimeRelayLockedEvents(t, relay)
-	if !slices.ContainsFunc(events, func(e core.RelayEvent) bool {
-		delivery, ok := e.Observation.(core.RelayObservationMailboxEventsDelivered)
-		return ok && delivery.Path == core.MailboxDeliveryPathSteering && delivery.Unconfirmed &&
-			delivery.Message != nil && slices.Equal(delivery.EventKeys, []string{mail.Key})
+	if slices.ContainsFunc(events, func(e core.RelayEvent) bool {
+		_, ok := e.Observation.(core.RelayObservationMailboxEventsDelivered)
+		return ok
 	}) {
-		t.Fatal("restart did not journal the uncertain send")
+		t.Fatal("restart journaled delivery for an unacknowledged mailbox steer")
 	}
 	runtimeRelayRecord(t, relay, inFlight, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 	relay.Write(func(guard *DurableRelay) {
-		rtEqual(t, len(guard.snapshot.PendingMailboxEvents), 0)
-		if _, ok := guard.snapshot.DeliveredMailboxEventKeys[mail.Key]; !ok {
-			t.Fatal("missing mailbox deduplication key after restart")
+		rtEqual(t, guard.snapshot.PendingMailboxEvents, []core.MailboxEvent{mail})
+		if _, ok := guard.snapshot.DeliveredMailboxEventKeys[mail.Key]; ok {
+			t.Fatal("unacknowledged mailbox steer consumed deduplication key")
 		}
 		claimed := rtMust(guard.ClaimPendingCommands(true))
 		rtEqual(t, len(claimed), 1)
 		rtEqual(t, claimed[0].CommandID, core.RestartContinuationID("turn-active-1"))
-		if claimed[0].HiddenPromptContext != nil || rtMust(guard.ClaimPendingMailboxSteer(true)) != nil {
-			t.Fatal("recovery replayed the uncertain mailbox send")
+		if claimed[0].HiddenPromptContext == nil || *claimed[0].HiddenPromptContext != core.RenderMailboxEvents([]core.MailboxEvent{mail}) {
+			t.Fatalf("restarted turn did not pick up pending mail: %#v", claimed[0].HiddenPromptContext)
 		}
 	})
 }
@@ -4842,7 +4841,9 @@ func TestMailboxSteerDispatchUsesOnePermitAndNoDurableCommand(t *testing.T) {
 	relay.Write(func(guard *DurableRelay) {
 		runtimeRelayTestsSubmit(t, guard, "user-prompt-1", runtimeRelayTestsPrompt("change direction"))
 		controls := guard.turnControls()
-		if controls.Interrupt == nil || controls.Primary != nil || controls.Status != core.TurnControlStatusPending {
+		if controls.Interrupt == nil || controls.Primary == nil ||
+			controls.Primary.Kind != core.TurnControlKindInterrupt ||
+			controls.Status != core.TurnControlStatusReady {
 			t.Fatalf("controls during mailbox steering %#v", controls)
 		}
 		rtRefused(t, guard, "steer-user-1", core.RelayCommandSteer{ActivePromptID: "turn-active-1", QueuedPromptID: "user-prompt-1"})

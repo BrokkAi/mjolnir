@@ -141,6 +141,9 @@ func (s *ChatState) applyEvent(event *core.SequencedEvent) {
 		s.applyAdapter(event.Seq, event.RecordedAtMs, worker.Payload)
 	case core.WorkerEventQueuedPromptAdded:
 		s.RequestSessionHistory()
+		if !core.IsUserVisibleQueuedPrompt(worker.Prompt.ID) {
+			return
+		}
 		if _, removing := s.pendingQueueRemovals[worker.Prompt.ID]; !removing {
 			s.queuedPrompts = append(s.queuedPrompts, QueuedPrompt{
 				id:                     worker.Prompt.ID,
@@ -167,8 +170,10 @@ func (s *ChatState) applyEvent(event *core.SequencedEvent) {
 		s.phase = core.WorkerPhaseRunning
 		s.promptInFlight = true
 		s.startTurnClock(event.RecordedAtMs)
-		s.entries.Append(
-			core.ChatEntryPlain(event.Seq, core.ChatRoleUser, worker.Prompt.Text).WithRecordedAt(event.RecordedAtMs))
+		if core.IsUserVisibleQueuedPrompt(worker.Prompt.ID) {
+			s.entries.Append(
+				core.ChatEntryPlain(event.Seq, core.ChatRoleUser, worker.Prompt.Text).WithRecordedAt(event.RecordedAtMs))
+		}
 	case core.WorkerEventQueuedPromptsCleared:
 		s.queuedPrompts = s.queuedPrompts[:0]
 		clear(s.pendingQueueRemovals)

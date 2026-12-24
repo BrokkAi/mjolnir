@@ -1372,39 +1372,40 @@ func TestDshMailboxSteersPendingEventsWithoutQueueing(t *testing.T) {
 	}
 }
 
-func TestUnconfirmedMailboxSteerRetiresKeysWithoutPromptContextOrReplay(t *testing.T) {
-	relay := rtMust(openRelayForHarness(t, t.TempDir(), session, "test", core.HarnessKindCodex, nil))
-	setVerdictHarness(t, relay, core.HarnessKindCodex)
-	relay.SetMailboxDeliveryMode(core.MailboxDeliveryModeToolBoundary)
-	relay.SetSteeringSupported(rtBool(true))
-	relay.SetAutomaticSteering(true)
-	relay.setAcpReady(true)
-	queuePrompt(t, relay, "prompt-first", "work")
-	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
-	mail := mailboxFixtureEvent("parent-first", true)
-	submitRelay(relay, "deliver-first", core.RelayCommandDeliverMailboxEvent{Event: mail})
-	steer := rtMust(relay.ClaimPendingMailboxSteer(true))
-	if steer == nil {
-		t.Fatal("missing parent steer")
-	}
-	rtNoErr(relay.RecordUnconfirmedMailboxSteer(steer.LeaseID, steer.ActivePromptID, ""))
-	rtEqual(t, len(relay.snapshot.PendingMailboxEvents), 0)
-	if _, ok := relay.snapshot.DeliveredMailboxEventKeys[mail.Key]; !ok {
-		t.Fatal("unconfirmed mail is still eligible for replay")
-	}
-	rtEqual(t, len(relay.snapshot.SteeredPromptContexts), 0)
-	rtEqual(t, len(relay.snapshot.DelegatedParentInstructions), 0)
-	rtEqual(t, rtMust(relay.AckMailboxSteer(steer.LeaseID, steer.ActivePromptID)), false)
-	submitRelay(relay, "retry-first", core.RelayCommandDeliverMailboxEvent{Event: mail})
+func TestUnacknowledgedMailboxSteerReturnsOnRestartLikeHookLease(t *testing.T) {
+	temp := t.TempDir()
+	first := mailboxFixtureEvent("parent-first", true)
 	second := mailboxFixtureEvent("parent-second", true)
-	submitRelay(relay, "deliver-second", core.RelayCommandDeliverMailboxEvent{Event: second})
-	if rtMust(relay.ClaimPendingMailboxSteer(true)) != nil {
-		t.Fatal("retried steering on the same turn")
+	var ordinalBeforeClaim uint64
+	{
+		relay := rtMust(openRelayForHarness(t, temp, session, "test", core.HarnessKindCodex, nil))
+		setVerdictHarness(t, relay, core.HarnessKindCodex)
+		relay.SetMailboxDeliveryMode(core.MailboxDeliveryModeToolBoundary)
+		relay.SetSteeringSupported(rtBool(true))
+		relay.SetAutomaticSteering(true)
+		relay.setAcpReady(true)
+		queuePrompt(t, relay, "prompt-first", "work")
+		rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+		submitRelay(relay, "deliver-first", core.RelayCommandDeliverMailboxEvent{Event: first})
+		ordinalBeforeClaim = relay.LatestOrdinal()
+		if rtMust(relay.ClaimPendingMailboxSteer(true)) == nil {
+			t.Fatal("missing parent steer")
+		}
+		rtEqual(t, relay.LatestOrdinal(), ordinalBeforeClaim)
+		submitRelay(relay, "deliver-second", core.RelayCommandDeliverMailboxEvent{Event: second})
+		relay.Shutdown()
 	}
-	finishPrompt(relay, "prompt-first")
-	claimed := rtMust(relay.ClaimPendingCommands(true))
-	rtEqual(t, len(claimed), 1)
-	rtEqual(t, claimed[0].Command, core.RelayCommandMailboxWake{Events: []core.MailboxEvent{second}})
+
+	rtNoErr(os.Remove(filepath.Join(temp, core.RelayStateFile)))
+	replayed := rtMust(openRelayForHarness(t, temp, session, "test", core.HarnessKindCodex, nil))
+	defer replayed.Shutdown()
+	rtEqual(t, replayed.snapshot.PendingMailboxEvents, []core.MailboxEvent{first, second})
+	if replayed.activeMailboxSteer != nil {
+		t.Fatal("in-memory steer lease survived restart")
+	}
+	if _, delivered := replayed.snapshot.DeliveredMailboxEventKeys[first.Key]; delivered {
+		t.Fatal("unacknowledged steer consumed event key")
+	}
 }
 
 func TestClaudeAutomaticSteerIsDeliveredAndCompletedByPostToolBatch(t *testing.T) {
@@ -7158,17 +7159,6 @@ func TestQueueEditsPreserveRestartedMailboxWake(t *testing.T) {
 	event := mailboxFixtureEvent("wake", true)
 	submitRelay(relay, "deliver-wake-1", core.RelayCommandDeliverMailboxEvent{Event: event})
 	wake := rtMust(relay.ClaimPendingCommands(true))[0]
-	checkStart := func(commandID string) {
-		t.Helper()
-		for _, event := range retainedEvents(relay) {
-			if started, ok := event.Observation.(core.RelayObservationCommandStarted); ok && started.CommandID == commandID {
-				rtEqual(t, started.AcceptedOrdinal, &wake.AcceptedOrdinal)
-				return
-			}
-		}
-		t.Fatalf("missing start for %s", commandID)
-	}
-	checkStart(wake.CommandID)
 	submitRelay(relay, "user-prompt-1", prompt("later"))
 	relay.Shutdown()
 	relay = rtMust(openRelay(t, temp, session, "test"))
@@ -7188,8 +7178,48 @@ func TestQueueEditsPreserveRestartedMailboxWake(t *testing.T) {
 	claimed := rtMust(relay.ClaimPendingCommands(true))
 	rtEqual(t, len(claimed), 1)
 	rtEqual(t, claimed[0].CommandID, recovery)
-	checkStart(recovery)
 	rtEqual(t, claimed[0].Command, core.RelayCommandMailboxWake{Events: []core.MailboxEvent{event}})
+}
+
+func TestWakeHeadTurnControlsAndLegacyHeldWakeRemoval(t *testing.T) {
+	temp := t.TempDir()
+	relay := rtMust(openRelay(t, temp, session, "test"))
+	relay.SetSteeringDeliveryMode(core.HarnessKindDsh, false)
+	relay.SetSteeringSupported(rtBool(true))
+	relay.SetAutomaticSteering(true)
+	relay.setAcpReady(true)
+	submitRelay(relay, "active-turn-1", prompt("work"))
+	rtMust(relay.ClaimPendingCommands(true))
+	wakeID := "mailbox-wake-legacy01"
+	submitRelay(relay, wakeID, prompt("restored wake body"))
+
+	controls := relay.turnControls()
+	if controls.Status != core.TurnControlStatusReady || controls.Primary == nil || controls.Primary.Kind != core.TurnControlKindInterrupt {
+		t.Fatalf("controls with wake head = %#v, want ready interrupt-only primary", controls)
+	}
+	if _, _, ok := relay.automaticSteerTarget(); ok {
+		t.Fatal("wake head must not become an automatic user steer target")
+	}
+
+	// Normal wakes cannot be removed, but a legacy unconfirmed hold can.
+	_, refusal, err := relay.submitCommand("remove-wake-normal", core.RelayCommandRemoveQueuedPrompt{QueuedCommandID: wakeID})
+	rtNoErr(err)
+	if refusal == nil || refusal.Message != "cannot remove a mailbox wake" {
+		t.Fatalf("normal wake removal refusal = %#v", refusal)
+	}
+	relay.snapshot.Steering = &core.SteeringOperation{
+		CommandID:      "steer-legacy-1",
+		ActivePromptID: "active-turn-1",
+		QueuedPromptID: wakeID,
+		Status:         core.SteeringStatusUnconfirmed,
+	}
+	rtMust(relay.RecordCommandCompleted("active-turn-1", core.RelayCommandOutcomePrompt{StopReason: "end_turn"}))
+	_, refusal, err = relay.submitCommand("remove-wake-held", core.RelayCommandRemoveQueuedPrompt{QueuedCommandID: wakeID})
+	rtNoErr(err)
+	if refusal != nil {
+		t.Fatalf("legacy held wake removal was refused: %#v", refusal)
+	}
+	rtEqual(t, len(relay.snapshot.QueuedPrompts), 0)
 }
 
 func TestInterruptQueuedRecoveryFollowsOnlyTheSamePromotedPrompt(t *testing.T) {

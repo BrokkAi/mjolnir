@@ -1485,7 +1485,7 @@ func (s *servedSession) command(request CommandRequest) (restart SessionRestart,
 		}
 		return nil, false, s.reportCancel(request.RequestID, err)
 	case CommandRequestSteerMailbox:
-		return nil, false, s.emit(core.RuntimeEventMailboxSteerReturned{LeaseID: request.LeaseID})
+		return nil, false, s.emit(core.RuntimeEventMailboxSteerReleased{LeaseID: request.LeaseID, ActivePromptID: request.ActivePromptID})
 	case CommandRequestSteer:
 		return nil, false, s.reject(core.OutcomeReasonAdmissionRejected, request.RequestID, "The requested turn is no longer running")
 	case CommandRequestCancel:
@@ -1805,19 +1805,6 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 			pendingSteer.drop()
 		}
 	}()
-	// A terminal event retires the relay's active prompt. Settle any sent
-	// mailbox request first, including when an interruption skips the normal
-	// wait for the steering response.
-	emitTurnEnd := func(event core.RuntimeEvent) error {
-		if pending := pendingSteer; pending != nil && pending.isMailbox() {
-			pendingSteer = nil
-			pending.drop()
-			if err := s.emit(pending.unconfirmedMailbox(mailboxSteerTurnEnded)); err != nil {
-				return err
-			}
-		}
-		return s.emit(event)
-	}
 	// accumulatedUsage is the usage of the prompt segments an Antigravity
 	// turn has finished so far.
 	var accumulatedUsage *core.TokenUsage
@@ -2172,7 +2159,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 			if restartingHarness {
 				spec.OperatorAway.restartAfterPrompt(requestID)
 			}
-			if err := emitTurnEnd(finished); err != nil {
+			if err := s.emit(finished); err != nil {
 				return nil, true, err
 			}
 			if restartingHarness {
@@ -2196,7 +2183,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 			// The reason travels with the outcome, not only in the
 			// transcript, so `mj wait` and the session summary can say why.
 			code := turnStalledStopReason
-			return nil, false, emitTurnEnd(core.RuntimeEventPromptFinished{
+			return nil, false, s.emit(core.RuntimeEventPromptFinished{
 				RequestID:       requestID,
 				StopReason:      turnStalledStopReason,
 				Diagnostic:      &core.TurnDiagnostic{Message: message.English(), Code: &code},
@@ -2207,7 +2194,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 			if err := s.emit(core.RuntimeWarningOf(message)); err != nil {
 				return nil, true, err
 			}
-			if err := emitTurnEnd(core.RuntimeInterruptionOf(requestID, core.OutcomeReasonTimedOut, message)); err != nil {
+			if err := s.emit(core.RuntimeInterruptionOf(requestID, core.OutcomeReasonTimedOut, message)); err != nil {
 				return nil, true, err
 			}
 			return SessionRestartResume{Value: string(s.sessionID)}, true, nil
@@ -2245,7 +2232,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 			if err := s.emit(core.RuntimeWarningOf(message)); err != nil {
 				return nil, true, err
 			}
-			if err := emitTurnEnd(core.RuntimeInterruptionOf(requestID, core.OutcomeReasonRequestedCancellation, message)); err != nil {
+			if err := s.emit(core.RuntimeInterruptionOf(requestID, core.OutcomeReasonRequestedCancellation, message)); err != nil {
 				return nil, true, err
 			}
 			return SessionRestartResume{Value: string(s.sessionID)}, true, nil
@@ -2311,7 +2298,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 			if !commandOpen {
 				cancellation := connection.Notify(context.WithoutCancel(ctx), "session/cancel",
 					schema.CancelNotification{SessionID: s.sessionID})
-				if err := emitTurnEnd(core.RuntimeInterruptionOf(requestID, core.OutcomeReasonRuntimeStopped,
+				if err := s.emit(core.RuntimeInterruptionOf(requestID, core.OutcomeReasonRuntimeStopped,
 					l10n.Msg("ACP command channel closed while the prompt was running"))); err != nil {
 					return nil, true, err
 				}
@@ -2344,7 +2331,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 			case CommandRequestSteerMailbox:
 				if command.ActivePromptID != requestID || !promptRunning || cancelDeadline != nil || pendingSteer != nil ||
 					completedSteerResponse != nil || unsettledPromotedSteer != nil || !s.steeringSupported || s.usePromptSteering {
-					if err := s.emit(core.RuntimeEventMailboxSteerReturned{LeaseID: command.LeaseID}); err != nil {
+					if err := s.emit(core.RuntimeEventMailboxSteerReleased{LeaseID: command.LeaseID, ActivePromptID: command.ActivePromptID}); err != nil {
 						return nil, true, err
 					}
 					continue
@@ -2377,7 +2364,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 					if err := s.reportCancel(command.RequestID, s.cancelTurn(turnStop{})); err != nil {
 						return nil, true, err
 					}
-					return nil, false, emitTurnEnd(core.RuntimeEventPromptFinished{RequestID: requestID, StopReason: "Cancelled"})
+					return nil, false, s.emit(core.RuntimeEventPromptFinished{RequestID: requestID, StopReason: "Cancelled"})
 				}
 				outcome, err := cancelRunningPrompt(turnStop{})
 				if err != nil {
@@ -2393,7 +2380,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 						return nil, true, err
 					}
 				}
-				if err := emitTurnEnd(core.RuntimeInterruptionOf(requestID, core.OutcomeReasonRequestedCancellation,
+				if err := s.emit(core.RuntimeInterruptionOf(requestID, core.OutcomeReasonRequestedCancellation,
 					l10n.Msg("prompt interrupted because the session was closed"))); err != nil {
 					return nil, true, err
 				}
@@ -2470,7 +2457,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 				)); err != nil {
 					return nil, true, err
 				}
-				return nil, false, emitTurnEnd(core.RuntimeEventPromptFinished{RequestID: requestID, StopReason: promptErrorStopReason})
+				return nil, false, s.emit(core.RuntimeEventPromptFinished{RequestID: requestID, StopReason: promptErrorStopReason})
 			}
 			state := restoredMode.value
 			s.configOptions = state.configOptions

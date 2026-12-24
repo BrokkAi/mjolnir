@@ -2009,11 +2009,11 @@ func TestMailboxSteeringReportsOnlyLeaseOutcomes(t *testing.T) {
 		want    core.RuntimeEvent
 	}{
 		{"injected", core.RuntimeEventMailboxSteerApplied{LeaseID: "lease", ActivePromptID: "prompt"}},
-		{"promptRequired", core.RuntimeEventMailboxSteerReturned{LeaseID: "lease"}},
-		{"failed", core.RuntimeEventMailboxSteerRejected{LeaseID: "lease", ActivePromptID: "prompt"}},
-		{"invalidParams", core.RuntimeEventMailboxSteerRejected{LeaseID: "lease", ActivePromptID: "prompt"}},
-		{"internalError", core.RuntimeEventMailboxSteerUnconfirmed{LeaseID: "lease", ActivePromptID: "prompt"}},
-		{"unknown", core.RuntimeEventMailboxSteerUnconfirmed{LeaseID: "lease", ActivePromptID: "prompt"}},
+		{"promptRequired", core.RuntimeEventMailboxSteerReleased{LeaseID: "lease", ActivePromptID: "prompt"}},
+		{"failed", core.RuntimeEventMailboxSteerReleased{LeaseID: "lease", ActivePromptID: "prompt"}},
+		{"invalidParams", core.RuntimeEventMailboxSteerReleased{LeaseID: "lease", ActivePromptID: "prompt"}},
+		{"internalError", core.RuntimeEventMailboxSteerReleased{LeaseID: "lease", ActivePromptID: "prompt"}},
+		{"unknown", core.RuntimeEventMailboxSteerReleased{LeaseID: "lease", ActivePromptID: "prompt"}},
 	} {
 		t.Run(tc.outcome, func(t *testing.T) {
 			client, stream := acpTestsDuplex(64 * 1024)
@@ -2043,14 +2043,7 @@ func TestMailboxSteeringReportsOnlyLeaseOutcomes(t *testing.T) {
 			settled := false
 			waitForRuntimeEvent(t, events.rx, func(e core.RuntimeEvent) bool {
 				switch e.(type) {
-				case core.RuntimeEventMailboxSteerApplied, core.RuntimeEventMailboxSteerReturned, core.RuntimeEventMailboxSteerRejected, core.RuntimeEventMailboxSteerUnconfirmed:
-					if uncertain, ok := e.(core.RuntimeEventMailboxSteerUnconfirmed); ok {
-						if !strings.Contains(uncertain.Message, "will not be replayed") {
-							t.Fatalf("missing uncertainty diagnostic: %q", uncertain.Message)
-						}
-						uncertain.Message = ""
-						e = uncertain
-					}
+				case core.RuntimeEventMailboxSteerApplied, core.RuntimeEventMailboxSteerReleased:
 					if settled || e != tc.want {
 						t.Fatalf("unexpected mailbox response %#v", e)
 					}
@@ -2072,7 +2065,7 @@ func TestMailboxSteeringReportsOnlyLeaseOutcomes(t *testing.T) {
 	}
 }
 
-func TestMailboxSteerTimeoutAtTurnEndDropsRequestAndReportsUncertainty(t *testing.T) {
+func TestMailboxSteerTimeoutAtTurnEndDropsRequestAndReleasesLease(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		events := newRuntimeEventQueue(1)
 		dropped := false
@@ -2089,8 +2082,8 @@ func TestMailboxSteerTimeoutAtTurnEndDropsRequestAndReportsUncertainty(t *testin
 			t.Fatal("timed out mailbox request is still active")
 		}
 		event, _, _ := events.rx.TryRecv()
-		uncertain, ok := event.(core.RuntimeEventMailboxSteerUnconfirmed)
-		if !ok || uncertain.LeaseID != "lease" || uncertain.ActivePromptID != "prompt" || uncertain.Message == "" {
+		released, ok := event.(core.RuntimeEventMailboxSteerReleased)
+		if !ok || released.LeaseID != "lease" || released.ActivePromptID != "prompt" {
 			t.Fatalf("unexpected timeout event %#v", event)
 		}
 	})

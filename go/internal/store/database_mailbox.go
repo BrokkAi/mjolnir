@@ -215,7 +215,6 @@ func SessionHasTurnToCome(sessionID string) (bool, error) {
                      COALESCE((SELECT applied_event_ordinal FROM materialized_sessions WHERE session_id=?1), 0)
                  ELSE d.carrier_command_id IS NULL AND d.explicitly_acknowledged=0
                      AND d.discarded_reason IS NULL AND d.pin_id IS NULL
-                     AND NOT (d.delivery_path='steering' AND d.claimed_ordinal IS NOT NULL)
              END)`, sessionID).Scan(&coming)
 	return coming, err
 }
@@ -400,7 +399,7 @@ func clearMailboxWith(conn Queryer, sessionID string, ordinal uint64) error {
 		key                   string
 		carrier, acknowledged bool
 	}
-	projection, err := valuesQueryMap(conn, "SELECT event_key, carrier_command_id IS NOT NULL, explicitly_acknowledged FROM mailbox_delivery_state WHERE session_id=?1 AND discarded_reason IS NULL AND NOT (delivery_path='steering' AND claimed_ordinal IS NOT NULL)",
+	projection, err := valuesQueryMap(conn, "SELECT event_key, carrier_command_id IS NOT NULL, explicitly_acknowledged FROM mailbox_delivery_state WHERE session_id=?1 AND discarded_reason IS NULL",
 		[]any{sessionID}, func(rows *sql.Rows) (projectionRow, error) {
 			var row projectionRow
 			err := rows.Scan(&row.key, &row.carrier, &row.acknowledged)

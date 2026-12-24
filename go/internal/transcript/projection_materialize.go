@@ -619,17 +619,22 @@ func MaterializedTranscriptItemFromCanonical(item *core.CanonicalTranscriptItem)
 func MaterializedQueuedPromptsFromCanonical(queuedPrompts []core.CanonicalQueuedPrompt) []core.MaterializedQueuedPrompt {
 	var prompts []core.MaterializedQueuedPrompt
 	for _, prompt := range queuedPrompts {
-		if core.CarriesMailboxWake(prompt.CommandID) {
-			continue
-		}
 		var kind core.QueuedCommandKind = core.QueuedCommandKindPrompt{}
 		if prompt.Kind.Kind == core.CanonicalQueuedCommandKindSetConfig {
 			kind = core.QueuedCommandKindSetConfig{Key: prompt.Kind.Key, Value: prompt.Kind.Value}
 		}
+		// As in QueuedCommandContent, the projection keeps no payload for a
+		// mailbox wake; the archive carries it only for the worker's queue.
+		// A restored wake shows and starts as a live one does, and the next
+		// checkpoint reads it from the worker again.
+		content := []any{}
+		if !core.CarriesMailboxWake(prompt.CommandID) {
+			content = queuedContentValues(prompt.Content)
+		}
 		prompts = append(prompts, core.MaterializedQueuedPrompt{
 			CommandID:  prompt.CommandID,
 			Kind:       kind,
-			Content:    queuedContentValues(prompt.Content),
+			Content:    content,
 			QueuedAtMs: prompt.QueuedAtMs,
 		})
 	}
