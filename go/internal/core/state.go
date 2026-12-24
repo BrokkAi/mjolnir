@@ -516,6 +516,24 @@ type MaterializedTurnOutcome struct {
 	// WorkFacts is what the child's worker observed when this turn ended
 	// (see RelayCommandOutcome::Prompt).
 	WorkFacts *WorkFacts `json:"work_facts,omitempty"`
+	// Words is the message of Result in pieces, for each reader to word in
+	// its own language; nil when it is not a sentence of ours. It stays out of
+	// this type's JSON because older readers refuse a field they do not know;
+	// the store keeps it beside the turn.
+	Words *l10n.Message `json:"-"`
+}
+
+// DiagnosticIn is the turn's diagnostic with its message in the localizer's
+// language; nil for a turn without one.
+func (o *MaterializedTurnOutcome) DiagnosticIn(localizer l10n.Localizer) *TurnDiagnostic {
+	if o.Diagnostic == nil {
+		return nil
+	}
+	worded := *o.Diagnostic
+	if o.Words != nil {
+		worded.Message = o.Words.In(localizer)
+	}
+	return &worded
 }
 
 func (o *MaterializedTurnOutcome) UnmarshalJSON(data []byte) error {
@@ -1794,6 +1812,20 @@ func targetLocatorOwnsContainer(l TargetLocator) bool {
 	case TargetLocatorSshNitro:
 		return v.BorrowedFrom == nil
 	case TargetLocatorLocalBare, TargetLocatorSshBare, TargetLocatorSshHostBare, TargetLocatorAwsEc2:
+		return false
+	}
+	panic(fmt.Sprintf("unclassified target locator %T", l))
+}
+
+// targetLocatorIsBare is whether a session runs on a machine directly. It is
+// false while no placement is recorded.
+func targetLocatorIsBare(l TargetLocator) bool {
+	switch l.(type) {
+	case TargetLocatorLocalBare, TargetLocatorSshBare, TargetLocatorSshHostBare:
+		return true
+	case nil, TargetLocatorLocalPodman, TargetLocatorLocalDocker, TargetLocatorAppleContainer,
+		TargetLocatorSshPodman, TargetLocatorSshDocker, TargetLocatorSshAppleContainer,
+		TargetLocatorSshNitro, TargetLocatorAwsEc2:
 		return false
 	}
 	panic(fmt.Sprintf("unclassified target locator %T", l))
@@ -3337,9 +3369,11 @@ func SessionOwnsContainer(session *SessionRecord) bool {
 	return session.State == SessionStateProvisioning || session.State == SessionStateStartupCleanup
 }
 
-// AppliedContainerSettings is the creation settings from the applied
-// snapshot, or the legacy request when no snapshot was recorded. A present
-// snapshot is authoritative even when its size is unknown.
+// AppliedContainerSettings is what a session's environment runs with now: the
+// creation settings from the applied snapshot, or the legacy request when no
+// snapshot was recorded. A present snapshot is authoritative even when its size
+// is unknown. A bare environment has neither a size nor attached directories;
+// the ones on the record are saved for a later container.
 type AppliedContainerSettings struct {
 	ResourceAllocation SessionResourceAllocation
 	AdditionalMounts   []AdditionalMount
@@ -3348,6 +3382,9 @@ type AppliedContainerSettings struct {
 // AppliedContainerSettingsOf is state.rs applied_container_settings (renamed:
 // the function and its result type share a name).
 func AppliedContainerSettingsOf(session *SessionRecord) AppliedContainerSettings {
+	if targetLocatorIsBare(session.Target) {
+		return AppliedContainerSettings{}
+	}
 	if session.TargetRuntime != nil && session.TargetRuntime.ContainerSettings != nil {
 		applied := session.TargetRuntime.ContainerSettings
 		return AppliedContainerSettings{applied.ResourceAllocation, applied.AdditionalMounts}

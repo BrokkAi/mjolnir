@@ -88,45 +88,36 @@ func (s *teSourceStop) handoff() {
 	}
 }
 
-// teDrainingChild is the process of the `late_disconnect` mode that stands
-// for a worker still draining after the suspend request.
-type teDrainingChild struct {
-	t    *testing.T
-	done chan struct{}
-	err  error
+// teDrainExecutor lets the draining worker finish once recovery reports that it
+// is waiting for it, so a recovery that does not wait returns before it is done.
+type teDrainExecutor struct {
+	teProcessBase
+	t       *testing.T
+	release string
 }
 
-// Rust: `Child::try_wait` is some.
-func (c *teDrainingChild) exited() bool {
-	select {
-	case <-c.done:
-		return true
-	default:
-		return false
+func (e teDrainExecutor) NotifyNotice(string) {
+	if err := os.WriteFile(e.release, []byte("release"), 0o666); err != nil {
+		e.t.Error(err)
 	}
 }
 
-// Rust: `Child::wait().unwrap()`. An exit status is not an error here.
-func (c *teDrainingChild) wait() {
-	c.t.Helper()
-	<-c.done
-	var exit *exec.ExitError
-	if c.err != nil && !errors.As(c.err, &exit) {
-		c.t.Fatal(c.err)
-	}
-}
-
-func (s *teSourceStop) startDrainingWorker() *teDrainingChild {
+// startDrainingWorker starts the process that stands for a worker still
+// draining after the suspend request. It writes drained as its last act.
+// Nothing reaps it before the test ends: recovery counts a zombie as exited.
+// It also ends when its directory or the test process is gone, so a killed test
+// leaves nothing running.
+func (s *teSourceStop) startDrainingWorker(drained string) core.CommandExecutor {
 	t, root := s.t, s.root
+	release := filepath.Join(root, "test-drain-release")
 	command := exec.Command("sh", "-c",
-		"n=0; while [ ! -e \"$1\" ] && [ \"$n\" -lt 200 ]; do n=$((n+1)); sleep 0.05; done",
-		"sh", filepath.Join(root, "test-drain-release"))
+		"n=0; while [ ! -e \"$1\" ] && [ -d \"$3\" ] && kill -0 \"$4\" 2>/dev/null && [ \"$n\" -lt 200 ]; do n=$((n+1)); sleep 0.05; done; sleep 0.3; : > \"$2\"",
+		"sh", release, drained, root, strconv.Itoa(os.Getpid()))
 	requireNoError(t, core.SpawnChild(command))
-	child := &teDrainingChild{t: t, done: make(chan struct{})}
-	go func() {
-		child.err = command.Wait()
-		close(child.done)
-	}()
+	t.Cleanup(func() {
+		_ = command.Process.Kill()
+		_ = command.Wait()
+	})
 	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", command.Process.Pid))
 	requireNoError(t, err)
 	text := string(stat)
@@ -144,23 +135,8 @@ func (s *teSourceStop) startDrainingWorker() *teDrainingChild {
 		Pid:   uint32(command.Process.Pid),
 		Start: start,
 	}))
-	go func() {
-		request := filepath.Join(root, core.WorkerSuspendRequest)
-		deadline := time.Now().Add(10 * time.Second)
-		for !teExists(request) {
-			if time.Now().After(deadline) {
-				t.Error("the suspend request never appeared")
-				return
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		time.Sleep(300 * time.Millisecond)
-		if err := os.WriteFile(filepath.Join(root, "test-drain-release"), []byte("release"), 0o666); err != nil {
-			t.Error(err)
-		}
-	}()
 	requireNoError(t, os.WriteFile(filepath.Join(root, "test-arm-disconnect"), []byte("armed"), 0o666))
-	return child
+	return &teDrainExecutor{t: t, release: release}
 }
 
 // The `retry_stale` mode: a retained source that stops before the capture is

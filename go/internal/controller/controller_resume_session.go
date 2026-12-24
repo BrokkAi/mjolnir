@@ -801,7 +801,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	if inheritedSize == nil {
 		inheritedSize = DefaultContainerAllocation(&c.State, targetTemplate, c.Config.BundleContainerSize(previous.BundleID), nil)
 	}
-	destinationResourceAllocation, destinationMounts, destinationNotice := destinationSettings(
+	destinationResourceAllocation, destinationMounts, dropped := destinationSettings(
 		targetTemplate, inheritedSize, previous.AdditionalMounts, resourceAllocation, additionalMounts,
 	)
 	if profile.Kind == core.HarnessKindMuse && len(destinationMounts) != 0 {
@@ -818,15 +818,15 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		return none, err
 	}
 	historyMounts := slices.Clone(destinationMounts)
-	// Move applies its resolved settings before restore; the retained
-	// source records the settings the shared destination decision dropped.
+	// A Resume leaves the settings saved. A Move has already removed them, and
+	// its retained source records what they were.
+	settingsNotice, settingsDropped := dropped.resumeNotice()
+	if moveOperation != nil {
+		settingsNotice, settingsDropped = moveDestinationNotice(targetTemplate, moveOperation)
+	}
 	var resumeNotices []l10n.Message
-	if destinationNotice != nil {
-		resumeNotices = append(resumeNotices, *destinationNotice)
-	} else if moveOperation != nil {
-		if notice, ok := moveDestinationNotice(targetTemplate, moveOperation); ok {
-			resumeNotices = append(resumeNotices, notice)
-		}
+	if settingsDropped {
+		resumeNotices = append(resumeNotices, settingsNotice)
 	}
 	if generation, isMirror := selectedSource.(restoreSourceMirror); transientArchive != nil && isMirror {
 		if notice, ok := mirrorRestoreNotice(&generation.value); ok {

@@ -2182,9 +2182,10 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 			// transcript, so `mj wait` and the session summary can say why.
 			code := turnStalledStopReason
 			return nil, false, s.emit(core.RuntimeEventPromptFinished{
-				RequestID:  requestID,
-				StopReason: turnStalledStopReason,
-				Diagnostic: &core.TurnDiagnostic{Message: message.English(), Code: &code},
+				RequestID:       requestID,
+				StopReason:      turnStalledStopReason,
+				Diagnostic:      &core.TurnDiagnostic{Message: message.English(), Code: &code},
+				DiagnosticWords: &message,
 			})
 		case turnImplementationTimeout:
 			message := l10n.Msg("Plan implementation timed out while finishing planning or restoring the policy mode; restarting the harness without submitting the continuation.")
@@ -2496,6 +2497,7 @@ func (s *servedSession) promptFinished(requestID string, answer asyncResult[prom
 	harness := spec.Harness
 	var usage *core.TokenUsage
 	var diagnostic *core.TurnDiagnostic
+	var diagnosticWords *l10n.Message
 	var stopReason string
 	if answer.err == nil {
 		response := answer.value
@@ -2581,7 +2583,7 @@ func (s *servedSession) promptFinished(requestID string, answer asyncResult[prom
 				return nil, err
 			}
 			code := core.PromptUnansweredStopReason
-			diagnostic = &core.TurnDiagnostic{Message: message.English(), Code: &code}
+			diagnostic, diagnosticWords = &core.TurnDiagnostic{Message: message.English(), Code: &code}, &message
 			stopReason = core.PromptUnansweredStopReason
 		default:
 			stopReason = stopReasonDebug(stop)
@@ -2608,10 +2610,11 @@ func (s *servedSession) promptFinished(requestID string, answer asyncResult[prom
 		diagnostic.LoginFingerprint = loginFingerprint
 	}
 	return core.RuntimeEventPromptFinished{
-		RequestID:  requestID,
-		StopReason: stopReason,
-		Usage:      usage,
-		Diagnostic: diagnostic,
+		RequestID:       requestID,
+		StopReason:      stopReason,
+		Usage:           usage,
+		Diagnostic:      diagnostic,
+		DiagnosticWords: diagnosticWords,
 	}, nil
 }
 
