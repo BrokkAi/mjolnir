@@ -1215,9 +1215,9 @@ func acquireUpdateLock(ctx context.Context, path string) (*core.FileLock, error)
 	// Never writable by everyone, as install.sh creates it.
 	file, refused := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o664)
 	if refused == nil && runtime.GOOS != "windows" {
+		// This update can use the file either way.
 		if err := makeUpdateLockReadable(file); err != nil {
-			_ = file.Close()
-			return nil, fmt.Errorf("make update lock %s readable: %w", path, err)
+			slog.Warn("other users may be unable to open the update lock file; continuing", "path", path, "error", err)
 		}
 	}
 	if errors.Is(refused, fs.ErrExist) {
@@ -1228,7 +1228,7 @@ func acquireUpdateLock(ctx context.Context, path string) (*core.FileLock, error)
 		// Another user can have created the file (#2516). It is only locked, so
 		// reading is enough. Opening a named pipe to read can wait forever.
 		if info, err := os.Stat(path); err == nil {
-			refused = fmt.Errorf("%w. If no install or update is running, the owner of the directory can delete this file.", refused)
+			refused = fmt.Errorf("%w. If no install or update is running, the owner of the directory can delete this file", refused)
 			if info.Mode().IsRegular() {
 				if readable, err := os.Open(path); err == nil {
 					file = readable
@@ -1255,7 +1255,7 @@ func acquireUpdateLock(ctx context.Context, path string) (*core.FileLock, error)
 // there can be a link to any file of this user, such as a credential.
 func makeUpdateLockReadable(created *os.File) error {
 	info, err := created.Stat()
-	if err != nil {
+	if err != nil || info.Mode().Perm()&0o444 == 0o444 {
 		return err
 	}
 	return created.Chmod(info.Mode().Perm() | 0o444)
