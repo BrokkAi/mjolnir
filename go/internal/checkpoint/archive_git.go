@@ -1908,8 +1908,10 @@ func workingTrees(runner GitCommandRunner, checkout string, privateIndex string,
 		return treePair{}, err
 	}
 	trees := treePair{index: index, work: index, filesChanged: len(removed) > 0}
-	// Without the setting, Git also lists a file whose time alone changed.
-	list := []string{"-c", "diff.autoRefreshIndex=true", "diff", "--raw", "-z", "--no-renames", "--ignore-submodules=none"}
+	// Without the setting, Git also lists a file whose time alone changed. Only
+	// the commit of a submodule is recorded. With `none`, Git also runs `status`
+	// in each submodule, and fails if one has lost its Git directory.
+	list := []string{"-c", "diff.autoRefreshIndex=true", "diff", "--raw", "-z", "--no-renames", "--ignore-submodules=dirty"}
 	onDisk, err := private(list, nil, "list the changed tracked files")
 	if err != nil {
 		return treePair{}, err
@@ -3559,7 +3561,8 @@ func gitBytesOwned(runner GitCommandRunner, repository string, arguments []strin
 	return gitBytes(runner, repository, arguments, nil, action)
 }
 
-// untrackedPaths lists the untracked files Git reports, in its order.
+// untrackedPaths lists the untracked files Git reports, in its order, and then
+// the repositories that stand where the index holds a file.
 func untrackedPaths(runner GitCommandRunner, checkout string) ([]string, error) {
 	listed, err := gitBytes(runner, checkout, []string{"ls-files", "--others", "--exclude-standard", "-z"}, nil, "list untracked files")
 	if err != nil {
@@ -3580,9 +3583,12 @@ func untrackedPaths(runner GitCommandRunner, checkout string) ([]string, error) 
 // repositoriesInPlaceOfFiles lists the repositories that stand where the index
 // holds a file. Git lists any other untracked repository among the untracked
 // files, but says nothing about one of these.
+//
+// `git diff` would write the refreshed index to the checkout. Submodules are
+// ignored because a damaged one must not stop the listing of the other files.
 func repositoriesInPlaceOfFiles(runner GitCommandRunner, checkout string) ([]string, error) {
 	output, err := gitBytes(runner, checkout,
-		[]string{"diff", "--raw", "-z", "--no-renames", "--ignore-submodules=none", "--diff-filter=DTU"}, nil,
+		[]string{"diff-files", "--raw", "-z", "--no-renames", "--ignore-submodules=all", "--diff-filter=DTU"}, nil,
 		"list the tracked files that are gone")
 	if err != nil {
 		return nil, err

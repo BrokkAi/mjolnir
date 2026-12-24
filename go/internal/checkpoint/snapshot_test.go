@@ -349,17 +349,68 @@ func TestARepositoryThatReplacesATrackedFileNeedsConsent(t *testing.T) {
 		"tracked":    func(*testing.T, string) {},
 		"conflicted": func(t *testing.T, checkout string) { conflictPaths(t, checkout, "file") },
 	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			r := newSnapRepo(t)
-			prepare(t, r.checkout)
-			replaceWithDirectory(r.checkout, "file")
-			snapGit(filepath.Join(r.checkout, "file"), "init")
-			inventory := snapMust(WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged()))
-			if len(inventory.Untracked) != 1 || inventory.Untracked[0].Path != "file/" {
-				t.Fatalf("untracked %+v", inventory.Untracked)
-			}
-		})
+		// Git reports the file as deleted if the repository has no commit, and
+		// as changed to a submodule if it has one.
+		for _, commit := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/commit=%v", name, commit), func(t *testing.T) {
+				t.Parallel()
+				r := newSnapRepo(t)
+				touched := filepath.Join(r.checkout, "touched")
+				snapMustDo(os.WriteFile(touched, []byte("touched\n"), 0o644))
+				snapGit(r.checkout, "add", "touched")
+				snapGit(r.checkout, "commit", "-m", "touched")
+				prepare(t, r.checkout)
+				replaceWithDirectory(r.checkout, "file")
+				nested := filepath.Join(r.checkout, "file")
+				snapGit(nested, "init")
+				if commit {
+					snapGit(nested, "add", "nested")
+					snapGit(nested, "commit", "-m", "nested")
+				}
+				snapMustDo(os.Chtimes(touched, time.Unix(1, 0), time.Unix(1, 0)))
+				index := snapMust(os.ReadFile(filepath.Join(r.checkout, ".git/index")))
+				inventory := snapMust(WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged()))
+				if len(inventory.Untracked) != 1 || inventory.Untracked[0].Path != "file/" {
+					t.Fatalf("untracked %+v", inventory.Untracked)
+				}
+				if !bytes.Equal(index, snapMust(os.ReadFile(filepath.Join(r.checkout, ".git/index")))) {
+					t.Fatal("the inventory rewrote the index")
+				}
+			})
+		}
+	}
+}
+
+// A capture records the commit of a submodule, so it does not need a submodule
+// whose Git directory is missing or damaged.
+func TestLiveCaptureOfARawCheckoutWithADamagedSubmodule(t *testing.T) {
+	t.Parallel()
+	for name, gitfile := range map[string]string{"missing": "gitdir: missing\n", "damaged": "nonsense\n"} {
+		for content, status := range map[string]string{"first\nsecond\nthird\n": "", "edited\n": " M file"} {
+			t.Run(fmt.Sprintf("%s/edited=%v", name, status != ""), func(t *testing.T) {
+				t.Parallel()
+				r := newSnapRepo(t)
+				directory := addSubmodule(r, newSnapRepo(t))
+				want := snapGit(r.checkout, "rev-parse", ":sub")
+				snapMustDo(os.WriteFile(filepath.Join(directory, ".git"), []byte(gitfile), 0o644))
+				snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte(content), 0o644))
+
+				snapshot := snapMust(CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, r.checkout, filepath.Join(r.temp, "live"),
+					nil, nil, nil, false, false))
+
+				restored := r.provision("restored")
+				snapMust(RestoreWorkspaceSnapshot(fileGit{}, snapshot, restored))
+				if got := snapGit(restored, "status", "--porcelain"); got != status {
+					t.Fatalf("restored status %q, want %q", got, status)
+				}
+				if got := snapGit(restored, "rev-parse", ":sub"); got != want {
+					t.Fatalf("restored gitlink %s, want %s", got, want)
+				}
+				if got := string(snapMust(os.ReadFile(filepath.Join(restored, "file")))); got != content {
+					t.Fatalf("restored file %q, want %q", got, content)
+				}
+			})
+		}
 	}
 }
 
