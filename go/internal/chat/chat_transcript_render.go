@@ -566,7 +566,7 @@ func estimatedEntryRows(entry *core.ChatEntry, width int, mode client.Transcript
 	// only Markdown formatting is left out of the count.
 	contentWidth := max(width-roleGutterWidth, 1)
 	wrapped := func(logical logicalLine) int {
-		return len(WrapStyledLine(logical.line, contentWidth, logical.continuationIndent))
+		return styledRowCount(logical.line, contentWidth, logical.continuationIndent)
 	}
 	body := 0
 	if entry.Role == core.ChatRolePlan {
