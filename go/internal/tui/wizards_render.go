@@ -363,7 +363,7 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 		title := l10n.F(" New session · %s review ", stepCounter(4, 4, targetHidden, wizard))
 		bundleID := ""
 		if !rawProject {
-			bundleID = nthBundleKey(config, dashboard.launchRecency, wizard.bundle)
+			bundleID = wizard.bundle
 		}
 		options, hasOptions := wizard.selectedWorktreeOptions()
 		// Isolated targets always provide the workspace, so the choice only
@@ -456,10 +456,8 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 	case WizardStepBundle:
 		title = l10n.F(" New session · %s choose a project ", stepCounter(3, 4, targetHidden, wizard))
 		ids := bundleIDsByRecentCreation(config, dashboard.launchRecency)
-		if wizard.bundle >= 0 && wizard.bundle < len(ids) {
-			id := ids[wizard.bundle]
-			bundle := config.Bundles[id]
-			stepHelp = bundleDetails(id, &bundle, dashboard.missingProjectDirectories(&bundle))
+		if bundle, ok := config.Bundles[wizard.bundle]; ok {
+			stepHelp = bundleDetails(wizard.bundle, &bundle, dashboard.missingProjectDirectories(&bundle))
 		}
 		for _, id := range ids {
 			bundle := config.Bundles[id]
@@ -478,7 +476,7 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 				pickerCellStyled(summary, chat.Muted()),
 			}))
 		}
-		selected = wizard.bundle
+		selected = wizard.bundleRow(dashboard)
 		control = WizardControlBundleList
 	case WizardStepTarget:
 		var rows []PickerChoice

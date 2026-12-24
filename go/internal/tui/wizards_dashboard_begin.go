@@ -149,15 +149,15 @@ func (d *DashboardState) beginNewWizard() DashboardAction {
 	config := d.config.Get()
 	recent := d.recentLaunchChoice()
 	profile := d.defaultNewProfileChoice()
-	bundle := 0
-	if recent != nil {
-		if index := slices.Index(bundleIDsByRecentCreation(config, d.launchRecency), recent.BundleID); index >= 0 {
-			bundle = index
-		}
-	}
+	bundle := ""
 	wantedTarget := "localhost"
 	if recent != nil {
+		// recentLaunchChoice names only configured projects.
+		bundle = recent.BundleID
 		wantedTarget = recent.TargetTemplateID
+	}
+	if ids := bundleIDsByRecentCreation(config, d.launchRecency); recent == nil && len(ids) > 0 {
+		bundle = ids[0]
 	}
 	target := nthKey(config.Targets, d.offeredTargetIndexOrFirst(wantedTarget))
 	profileID := profile.ID

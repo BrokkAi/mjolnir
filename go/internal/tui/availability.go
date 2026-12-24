@@ -371,7 +371,7 @@ func (d *DashboardState) reselectResumeWizard(selected *wiretypes.DaemonPair[*st
 		default:
 			mode.target = 0
 		}
-		if returned, moved := returnToChangedStep(&mode.step, profileGone, target < 0); moved {
+		if returned, moved := returnToChangedStep(&mode.step, profileGone, target < 0, false); moved {
 			gone = &returned
 		}
 	} else {
@@ -391,10 +391,11 @@ func (d *DashboardState) reselectResumeWizard(selected *wiretypes.DaemonPair[*st
 // exist. The draft holds its profile and target by id, so a reload cannot
 // move them onto another row; this checks each against the new
 // configuration and availability, reseats one that is gone on the first that
-// is offered, and returns to the step where the change must be seen.
+// is offered, and returns to the step where the change must be seen. projects
+// is the project list the draft was showing before the reload.
 // Provider selections still in flight are invalidated here and asked again
 // by TakePrerequisiteCheck only if the draft still asks the same question.
-func (d *DashboardState) reconcileNewWizard() {
+func (d *DashboardState) reconcileNewWizard(projects []string) {
 	mode, ok := d.mode.(ModeNew)
 	if !ok {
 		return
@@ -403,6 +404,7 @@ func (d *DashboardState) reconcileNewWizard() {
 	pending := wizard.profileSelectionRequest != nil
 	targetID := wizard.target
 	chosen := wizard.profile
+	projectID := wizard.bundle
 	var resolved *newWizardResolvedProfile
 	if wizard.resolvedProfile != nil {
 		copied := *wizard.resolvedProfile
@@ -495,7 +497,8 @@ func (d *DashboardState) reconcileNewWizard() {
 	if targetGone {
 		wizard.target = firstTarget
 	}
-	changed := profileGone || resolvedStale || targetGone
+	projectGone := d.reseatMissingProject(wizard, projects)
+	changed := profileGone || resolvedStale || targetGone || projectGone
 	if changed {
 		// A new-session draft in Launching has only skipped its review:
 		// creation is submitted by closing the wizard, so no launch has been
@@ -509,17 +512,36 @@ func (d *DashboardState) reconcileNewWizard() {
 		wizard.remotePreflightInFlight = false
 		wizard.remotePreflightError = nil
 	}
-	gone, moved := returnToChangedStep(&wizard.step, profileGone || resolvedStale, targetGone)
+	gone, moved := returnToChangedStep(&wizard.step, profileGone || resolvedStale, targetGone, projectGone)
 	if changed {
 		d.invalidateSessionPreflight()
 	}
-	if moved {
+	if moved && gone == WizardStepBundle {
+		d.SetFailureNotice(l10n.F("Project %s is no longer configured.", projectID))
+	} else if moved {
 		id := ""
 		if chosenID != nil {
 			id = *chosenID
 		}
 		d.reportWizardChoiceGone(gone, id, targetID)
 	}
+}
+
+// reseatMissingProject moves a draft off a project the configuration no longer
+// has, to the one now on the same row of the list. It reports whether the
+// launch would have used the missing project: a bare target runs in a
+// directory instead.
+func (d *DashboardState) reseatMissingProject(wizard *NewWizard, projects []string) bool {
+	config := d.config.Get()
+	gone := wizard.bundle
+	if _, ok := config.Bundles[gone]; ok {
+		return false
+	}
+	wizard.bundle = ""
+	if ids := bundleIDsByRecentCreation(config, d.launchRecency); len(ids) > 0 {
+		wizard.bundle = ids[min(max(slices.Index(projects, gone), 0), len(ids)-1)]
+	}
+	return gone != "" && !core.IsBareProjectTarget(config.Targets[wizard.target])
 }
 
 // wizardChoices is what an open wizard shows before a new configuration is
@@ -532,6 +554,8 @@ type wizardChoices struct {
 	// nil when no wizard is open or the target is not configured.
 	targetID string
 	target   core.TargetTemplate
+	// projects is the project list, in the order shown.
+	projects []string
 }
 
 func (d *DashboardState) openWizardChoices() (choices wizardChoices) {
@@ -546,6 +570,7 @@ func (d *DashboardState) openWizardChoices() (choices wizardChoices) {
 			step:     wizard.Step(),
 			targetID: targetID,
 			target:   d.config.Get().Targets[targetID],
+			projects: bundleIDsByRecentCreation(d.config.Get(), d.launchRecency),
 		}
 	})
 	return choices
@@ -662,7 +687,7 @@ func (d *DashboardState) reportWizardChoiceGone(step WizardStep, profileID strin
 // returnToChangedStep sends a wizard past the step of a choice that just
 // disappeared back to that step. It returns the step it returned to, if it
 // moved. A launch already submitted is left to its own preflight.
-func returnToChangedStep(step *WizardStep, profileGone bool, targetGone bool) (WizardStep, bool) {
+func returnToChangedStep(step *WizardStep, profileGone, targetGone, projectGone bool) (WizardStep, bool) {
 	if *step == WizardStepLaunching {
 		return *step, false
 	}
@@ -673,6 +698,10 @@ func returnToChangedStep(step *WizardStep, profileGone bool, targetGone bool) (W
 	if targetGone && *step != WizardStepProfile && *step != WizardStepTarget {
 		*step = WizardStepTarget
 		return WizardStepTarget, true
+	}
+	if projectGone && (*step == WizardStepReview || *step == WizardStepMounts) {
+		*step = WizardStepBundle
+		return WizardStepBundle, true
 	}
 	return *step, false
 }

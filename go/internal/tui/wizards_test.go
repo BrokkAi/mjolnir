@@ -816,12 +816,11 @@ func dashboardAtSavedProjects(t testing.TB, state core.StateState) *DashboardSta
 }
 
 func selectSavedProject(dashboard *DashboardState, bundleID string) {
-	index := slices.Index(bundleIDsByRecentCreation(dashboard.config.Get(), dashboard.launchRecency), bundleID)
-	if index < 0 {
+	if _, ok := dashboard.config.Get().Bundles[bundleID]; !ok {
 		panic(fmt.Sprintf("no saved project %q", bundleID))
 	}
 	wizard := projectWizard(dashboard)
-	wizard.bundle = index
+	wizard.bundle = bundleID
 	wizard.form.Focus(WizardControlBundleList)
 }
 
@@ -946,7 +945,7 @@ func TestRefusalToRemoveUnavailableProjectIsVisibleInsidePicker(t *testing.T) {
 
 	focusProjectControl(dashboard, WizardControlBundleList)
 	wzAction(t, readyKey(dashboard, key(tea.KeyDown)), DashboardActionNone{})
-	if selected := nthBundleKey(dashboard.config.Get(), dashboard.launchRecency, projectWizard(dashboard).bundle); selected == "missingpath" {
+	if selected := projectWizard(dashboard).bundle; selected == "missingpath" {
 		t.Fatal("Down must leave the refused project")
 	}
 	changedSelection := strings.Join(drawProjectPicker(dashboard, terminal), "\n")
@@ -1041,7 +1040,7 @@ func TestRemovingASavedProjectRefusesOneASessionUsesAndKeepsAValidSelection(t *t
 	if wizard.step != WizardStepBundle {
 		t.Fatalf("step %v, want Bundle", wizard.step)
 	}
-	if selected := nthBundleKey(dashboard.config.Get(), dashboard.launchRecency, wizard.bundle); selected != "hel" {
+	if selected := wizard.bundle; selected != "hel" {
 		t.Fatalf("selection %q, want hel", selected)
 	}
 	if notice, ok := dashboard.Notice(); !ok || notice != "Removed project bifrost2." {
@@ -1074,7 +1073,7 @@ func projectPickerURLEnterCreatesOneRepositoryAndAdvancesToReview(t *testing.T) 
 	if wizard.creatingProject() {
 		t.Fatal("the creation finished")
 	}
-	if selected := nthBundleKey(dashboard.config.Get(), dashboard.launchRecency, wizard.bundle); selected != id {
+	if selected := wizard.bundle; selected != id {
 		t.Fatalf("selection %q, want %q", selected, id)
 	}
 }
@@ -4312,7 +4311,7 @@ func TestAReloadKeepsTheProjectBeingCreated(t *testing.T) {
 					t.Fatalf("step %v, want %v; locked %t", wizard.step, want.step, wizard.InputLocked())
 				}
 				if kind == "saved project" {
-					if id := nthBundleKey(dashboard.config.Get(), dashboard.launchRecency, wizard.bundle); id != "zeta" {
+					if id := wizard.bundle; id != "zeta" {
 						t.Fatalf("project %q is selected, want the created one", id)
 					}
 					return
@@ -4354,7 +4353,7 @@ func TestAProjectAnswerReachesOnlyTheWizardThatAsked(t *testing.T) {
 	remove := func(t *testing.T, dashboard *DashboardState, _ string) {
 		wizard := newWizard(dashboard)
 		wizard.step = WizardStepBundle
-		wizard.bundle = len(dashboard.config.Get().Bundles) - 1
+		wizard.bundle = "zeta"
 		if action, ok := dashboard.beginBundleRemoval(wizard).(DashboardActionRemoveBundle); !ok || action.RequestID != awaitedProject(dashboard) {
 			t.Fatalf("no removal: %s", wzDebug(action))
 		}
@@ -4380,10 +4379,8 @@ func TestAProjectAnswerReachesOnlyTheWizardThatAsked(t *testing.T) {
 			return wizard.offersExisting() && wizard.projectDirectoryError != nil
 		}},
 		"removed project": {remove, func(dashboard *DashboardState, id uint64) {
-			ids := bundleIDsByRecentCreation(dashboard.config.Get(), nil)
-			last := ids[len(ids)-1]
-			dashboard.ApplyRemovedBundle(id, wzConfigWithoutBundle(dashboard.config.Get(), last), last)
-		}, func(wizard *NewWizard) bool { return wizard.bundle == 0 && wizard.bundleRemovalOutcome == nil }},
+			dashboard.ApplyRemovedBundle(id, wzConfigWithoutBundle(dashboard.config.Get(), "zeta"), "zeta")
+		}, func(wizard *NewWizard) bool { return wizard.bundle == "hel" && !wizard.removingProject() }},
 		"failed removal": {remove, func(dashboard *DashboardState, id uint64) {
 			dashboard.FailBundleRemoval(id, "no")
 		}, func(wizard *NewWizard) bool { return wizard.bundleRemovalOutcome != nil }},
@@ -4401,9 +4398,6 @@ func TestAProjectAnswerReachesOnlyTheWizardThatAsked(t *testing.T) {
 		}
 		t.Run(name+"/under dialogs", func(t *testing.T) {
 			dashboard := open(t)
-			if name == "removed project" {
-				dashboard.config.Set(wzConfigWithoutBundle(dashboard.config.Get(), "bifrost2"))
-			}
 			test.ask(t, dashboard, "/work/asked")
 			coverWizard(dashboard)
 			test.answer(dashboard, awaitedProject(dashboard))
@@ -4439,6 +4433,150 @@ func TestAProjectAnswerReachesOnlyTheWizardThatAsked(t *testing.T) {
 			}
 		})
 	}
+}
+
+// openProjectReview goes through New session to the review of project bundleID
+// on a container target.
+func openProjectReview(t *testing.T, configuration core.Config, bundleID string) *DashboardState {
+	t.Helper()
+	dashboard := wzNewDashboard(configuration, core.NewStateState())
+	readyOpenNewWizard(dashboard)
+	readyKey(dashboard, key(tea.KeyEnter))
+	readyKey(dashboard, key(tea.KeyEnter))
+	capturedDrawn(dashboard, 120, 40)
+	if step := newWizard(dashboard).step; step != WizardStepBundle {
+		t.Fatalf("step %v, want Bundle", step)
+	}
+	for range len(configuration.Bundles) {
+		if newWizard(dashboard).bundle == bundleID {
+			break
+		}
+		readyKey(dashboard, key(tea.KeyDown))
+	}
+	readyKey(dashboard, key(tea.KeyEnter))
+	screen := strings.Join(capturedDrawn(dashboard, 120, 40), "\n")
+	if wizard := newWizard(dashboard); wizard.step != WizardStepReview || !strings.Contains(screen, bundleID) {
+		t.Fatalf("step %v, want the review of %s:\n%s", wizard.step, bundleID, screen)
+	}
+	return dashboard
+}
+
+// The project list changes under an open wizard: other clients add, remove and
+// launch projects. The draft must launch the project that was chosen, or say
+// that it is gone and ask again.
+func TestNewSessionKeepsItsProjectWhenTheProjectListChanges(t *testing.T) {
+	three := twoProjectConfig()
+	three.Bundles["zeta"] = three.Bundles["hel"]
+	without := func(ids ...string) func(*DashboardState) {
+		return func(dashboard *DashboardState) {
+			changed := *dashboard.config.Get()
+			for _, id := range ids {
+				changed = wzConfigWithoutBundle(&changed, id)
+			}
+			dashboard.SetConfig(changed)
+		}
+	}
+	for name, test := range map[string]struct {
+		configuration core.Config
+		chosen        string
+		change        func(*DashboardState)
+		// selected is the project selected afterwards. When it is not the
+		// chosen one, the wizard is back on the project step with a notice.
+		selected string
+	}{
+		"another project added": {config(), "hel", func(dashboard *DashboardState) {
+			dashboard.SetConfig(twoProjectConfig())
+		}, "hel"},
+		"another project launched": {three, "bifrost2", func(dashboard *DashboardState) {
+			dashboard.SetLaunchRecency([]wiretypes.LaunchRecency{{BundleID: "zeta", NewestCreatedAt: "2026-08-09T00:00:00Z"}})
+		}, "bifrost2"},
+		"another project removed": {three, "hel", without("bifrost2"), "hel"},
+		"first project removed":   {three, "bifrost2", without("bifrost2"), "hel"},
+		"middle project removed":  {three, "hel", without("hel"), "zeta"},
+		"last project removed":    {three, "zeta", without("zeta"), "hel"},
+		"every project removed":   {three, "hel", without("bifrost2", "hel", "zeta"), ""},
+		// The answer to a removal asked by a wizard that has since closed.
+		"removal answered late": {three, "zeta", func(dashboard *DashboardState) {
+			dashboard.ApplyRemovedBundle(999, wzConfigWithoutBundle(dashboard.config.Get(), "zeta"), "zeta")
+		}, "hel"},
+	} {
+		for _, from := range []WizardStep{WizardStepReview, WizardStepMounts} {
+			for _, covered := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/step %d/covered %t", name, from, covered), func(t *testing.T) {
+					dashboard := openProjectReview(t, test.configuration, test.chosen)
+					check, ok := dashboard.TakePrerequisiteCheck()
+					if launch, isCheck := check.(DashboardActionPreflightCreateSession); !ok || !isCheck || launch.Launch.(DashboardActionCreateSession).BundleID != test.chosen {
+						t.Fatalf("check %s", wzDebug(check))
+					}
+					generation := dashboard.SessionPreflightGeneration()
+					if from == WizardStepMounts {
+						dashboard.activateWizardControl(newWizard(dashboard), WizardControlAdd)
+						if step := newWizard(dashboard).step; step != from {
+							t.Fatalf("step %v, want the directory editor", step)
+						}
+					}
+					if covered {
+						coverWizard(dashboard)
+					}
+					test.change(dashboard)
+					capturedDrawn(dashboard, 120, 40)
+					if covered {
+						uncoverWizard(dashboard)
+					}
+
+					screen := strings.Join(capturedDrawn(dashboard, 120, 40), "\n")
+					wizard := newWizard(dashboard)
+					if wizard.bundle != test.selected {
+						t.Fatalf("project %q is selected, want %q", wizard.bundle, test.selected)
+					}
+					if test.selected == test.chosen {
+						if wizard.step != from {
+							t.Fatalf("step %v, want %v", wizard.step, from)
+						}
+						if launch := dashboard.createSessionActionWithoutClosing(wizard).(DashboardActionCreateSession); launch.BundleID != test.chosen {
+							t.Fatalf("Create launches %q, want %q", launch.BundleID, test.chosen)
+						}
+						return
+					}
+					if wizard.step != WizardStepBundle || dashboard.SessionPreflightGeneration() == generation || wizard.remotePreflightInFlight {
+						t.Fatalf("step %v, want the project step without the old check", wizard.step)
+					}
+					if name != "removal answered late" {
+						notice, _ := dashboard.Notice()
+						wzContains(t, notice, fmt.Sprintf("Project %s is no longer configured.", test.chosen))
+					}
+					if test.selected == "" {
+						if focused, _ := wizard.form.Focused(); focused != WizardControlAdd {
+							t.Fatalf("focus %v, want Add", focused)
+						}
+						return
+					}
+					wzContains(t, screen, test.selected+" · ")
+					readyKey(dashboard, key(tea.KeyEnter))
+					if launch := dashboard.createSessionActionWithoutClosing(newWizard(dashboard)).(DashboardActionCreateSession); launch.BundleID != test.selected {
+						t.Fatalf("Create launches %q, want %q", launch.BundleID, test.selected)
+					}
+				})
+			}
+		}
+	}
+}
+
+// A session on a bare target runs in a directory, so losing the saved project it
+// never used must not send its wizard back.
+func TestABareSessionReviewIgnoresARemovedProject(t *testing.T) {
+	configuration := twoProjectConfig()
+	configuration.Targets = map[string]core.TargetTemplate{"local": core.TargetTemplateLocalBare{}}
+	dashboard := wzNewDashboard(configuration, core.NewStateState())
+	readyOpenNewWizard(dashboard)
+	wizard := newWizard(dashboard)
+	wizard.step, wizard.projectDirectory = WizardStepReview, chat.PathInputFromValue("/work/p")
+	chosen := wizard.bundle
+	dashboard.SetConfig(wzConfigWithoutBundle(dashboard.config.Get(), chosen))
+	if notice, ok := dashboard.Notice(); wizard.step != WizardStepReview || ok || wizard.bundle == chosen {
+		t.Fatalf("step %v, project %q, notice %q", wizard.step, wizard.bundle, notice)
+	}
+	capturedDrawn(dashboard, 120, 40)
 }
 
 // Another target or folder must not withdraw the offer of a repository that was
@@ -6037,7 +6175,7 @@ func newSessionPrefersInteractiveChoicesOverNewerUnattendedSessions(t *testing.T
 	if wizard.target != "docker" {
 		t.Fatalf("target %q, want docker", wizard.target)
 	}
-	if bundle := nthBundleKey(dashboard.config.Get(), dashboard.launchRecency, wizard.bundle); bundle != "interactive-project" {
+	if bundle := wizard.bundle; bundle != "interactive-project" {
 		t.Fatalf("project %q, want interactive-project", bundle)
 	}
 	capturedDrawn(dashboard, 140, 40)

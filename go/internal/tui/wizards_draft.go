@@ -304,7 +304,7 @@ func (w *NewWizard) SizingBundle(dashboard *DashboardState) (string, bool) {
 	if w.step != WizardStepReview || core.IsBareProjectTarget(config.Targets[w.target]) {
 		return "", false
 	}
-	return nthBundleKey(config, dashboard.launchRecency, w.bundle), true
+	return w.bundle, true
 }
 
 func (w *NewWizard) StartsNewSession() bool { return true }
@@ -533,10 +533,11 @@ func (w *NewWizard) ApplyExtraInteraction(dashboard *DashboardState, interaction
 	case chat.InteractionSelect[WizardControl]:
 		switch interaction.ID {
 		case WizardControlBundleList:
-			if w.bundle != interaction.Index {
+			ids := bundleIDsByRecentCreation(dashboard.config.Get(), dashboard.launchRecency)
+			if interaction.Index >= 0 && interaction.Index < len(ids) && w.bundle != ids[interaction.Index] {
 				w.NoteDraftChange(dashboard, DraftChangeBundleSelected)
+				w.bundle = ids[interaction.Index]
 			}
-			w.bundle = interaction.Index
 		case WizardControlProjectResults:
 			w.projectPicker.selected = interaction.Index
 		case WizardControlNewBundleRepositories:
@@ -765,7 +766,7 @@ func (w *NewWizard) DeclareExtraStep(dashboard *DashboardState, form *chat.Dialo
 	case WizardStepBundle:
 		form.DeclareWithEnabled(
 			WizardControlBundleList,
-			chat.ControlKindChoiceList{Len: len(bundles), Selected: w.bundle},
+			chat.ControlKindChoiceList{Len: len(bundles), Selected: w.bundleRow(dashboard)},
 			len(bundles) > 0,
 		)
 		form.DeclareWithEnabled(WizardControlAdd, chat.ControlKindButton{}, true)

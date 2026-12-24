@@ -939,14 +939,19 @@ func (d *DashboardState) reconcileWizardConfig(before wizardChoices) {
 	d.observeMoveWizardReturn()
 	d.underConfirmations(func() {
 		d.reselectResumeWizard(before.resume)
-		d.reconcileNewWizard()
+		d.reconcileNewWizard(before.projects)
 		d.returnToRedefinedTarget(before)
 		// The step left behind may have been editing a directory or waiting for a
 		// path check, whose answer no longer applies.
 		if wizard := d.openWizard(); wizard != nil && wizard.Step() != before.step {
 			closeMountEditor(wizard)
 			wizard.FormMut().SetSubmissionPending(false)
-			wizard.FormMut().Focus(stepInitial(wizard.Step()))
+			initial := stepInitial(wizard.Step())
+			if wizard.Step() == WizardStepBundle && len(d.config.Get().Bundles) == 0 {
+				// The list has nothing to choose.
+				initial = WizardControlAdd
+			}
+			wizard.FormMut().Focus(initial)
 		}
 	})
 }
