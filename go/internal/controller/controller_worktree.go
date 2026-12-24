@@ -1746,9 +1746,11 @@ func rawConversionPreviewWithCheckout(session *core.SessionRecord, conversion *r
 	if err != nil {
 		return core.RawConversionPreview{}, err
 	}
-	unpushedCommits, err := unpushedCommitCount(executor, checkoutPath)
-	if err != nil {
-		return core.RawConversionPreview{}, err
+	var unpushedCommits uint64
+	if position.headCommit != "" {
+		if unpushedCommits, err = unpushedCommitCount(executor, checkoutPath); err != nil {
+			return core.RawConversionPreview{}, err
+		}
 	}
 	dirty, err := worktreeDirtyFileCounts(executor, checkoutPath)
 	if err != nil {
@@ -2109,7 +2111,8 @@ func untrackedBytes(executor core.CommandExecutor, checkoutPath string) (uint64,
 	return total, nil
 }
 
-// Where a checkout stands: its head commit and, unless detached, its branch.
+// Where a checkout stands: its head commit and, unless detached, its branch. A
+// branch with no commits yet has an empty head commit.
 type checkoutPosition struct {
 	headCommit string
 	branch     *string
@@ -2124,13 +2127,15 @@ func readCheckoutPosition(executor core.CommandExecutor, target core.ManagedWork
 		command := managedGitCommand(core.SshTrafficClassControl, target, directory, args, purpose)
 		return executor.Execute(&command)
 	}
-	headOutput, err := run([]string{"rev-parse", "HEAD"}, "resolve checkout head commit")
+	headOutput, err := run([]string{"rev-parse", "--verify", "--quiet", "HEAD"}, "resolve checkout head commit")
 	if err != nil {
 		return checkoutPosition{}, err
 	}
-	headCommit, err := commandStdout(headOutput, "resolve checkout head commit")
-	if err != nil {
-		return checkoutPosition{}, err
+	var headCommit string
+	if headOutput.Status != 1 {
+		if headCommit, err = commandStdout(headOutput, "resolve checkout head commit"); err != nil {
+			return checkoutPosition{}, err
+		}
 	}
 	branchArgs := []string{"symbolic-ref", "--quiet", "--short", "HEAD"}
 	if fullBranchRef {
@@ -2151,6 +2156,9 @@ func readCheckoutPosition(executor core.CommandExecutor, target core.ManagedWork
 		branch = &trimmed
 	// A detached head reports no branch rather than failing.
 	case 1, 128:
+		if headCommit == "" {
+			return checkoutPosition{}, fmt.Errorf("the checkout at %s has a damaged HEAD: %s", directory, strings.TrimSpace(lossyText(branchOutput.Stderr)))
+		}
 	default:
 		return checkoutPosition{}, fmt.Errorf("resolve checkout branch failed with status %d: %s", branchOutput.Status, strings.TrimSpace(lossyText(branchOutput.Stderr)))
 	}
@@ -2241,7 +2249,7 @@ func rawCheckoutDivergenceNotice(directory string, recorded *core.RepositoryMeta
 	if recorded == nil {
 		return l10n.Message{}, false
 	}
-	if recorded.HeadCommit == "" ||
+	if recorded.HeadCommit == "" || live.headCommit == "" ||
 		(recorded.HeadCommit == live.headCommit && optionalStringsEqual(recorded.Branch, live.branch)) {
 		return l10n.Message{}, false
 	}

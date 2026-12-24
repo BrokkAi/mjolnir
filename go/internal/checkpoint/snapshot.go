@@ -1394,26 +1394,67 @@ func readHead(runner GitCommandRunner, checkout string) (SnapshotHead, error) {
 	if err != nil {
 		return SnapshotHead{}, err
 	}
-	switch symbolic.Status {
-	case 0:
-		name, err := gitDecodeUTF8(symbolic.Stdout)
-		if err != nil {
-			return SnapshotHead{}, err
-		}
-		name = strings.TrimSuffix(name, "\n")
-		commit, err := gitText(runner, checkout, []string{"rev-parse", "HEAD"})
-		if err != nil {
-			return SnapshotHead{}, err
-		}
-		return SnapshotHead{Kind: core.SnapshotHeadBranch, Name: name, Commit: commit}, nil
-	case 1:
-		commit, err := gitText(runner, checkout, []string{"rev-parse", "HEAD"})
-		if err != nil {
-			return SnapshotHead{}, err
-		}
+	if symbolic.Status > 1 {
+		return SnapshotHead{}, gitFailure("read symbolic HEAD", &symbolic)
+	}
+	commit, err := headOID(runner, checkout)
+	if err != nil {
+		return SnapshotHead{}, err
+	}
+	if symbolic.Status == 1 {
 		return SnapshotHead{Kind: core.SnapshotHeadDetached, Commit: commit}, nil
 	}
-	return SnapshotHead{}, gitFailure("read symbolic HEAD", &symbolic)
+	name, err := gitDecodeUTF8(symbolic.Stdout)
+	if err != nil {
+		return SnapshotHead{}, err
+	}
+	return SnapshotHead{Kind: core.SnapshotHeadBranch, Name: strings.TrimSuffix(name, "\n"), Commit: commit}, nil
+}
+
+// headOID is the commit HEAD names, or "" when HEAD is unborn: it names a
+// branch that has no commit, as after `git init` or `git switch --orphan`.
+func headOID(runner GitCommandRunner, checkout string) (string, error) {
+	output, err := runGit(runner, checkout, []string{"rev-parse", "--verify", "--quiet", "HEAD"}, nil)
+	if err != nil {
+		return "", err
+	}
+	switch output.Status {
+	case 0:
+		return trimOutput(output.Stdout, "decode the HEAD commit id")
+	case 1:
+		// Git answers the same for a branch whose ref is damaged, but refuses
+		// to name that branch.
+		_, err := gitText(runner, checkout, []string{"symbolic-ref", "HEAD"})
+		return "", err
+	}
+	return "", gitFailure("read HEAD", &output)
+}
+
+// HeadCommit is the commit HEAD names, or emptyCommit when HEAD is unborn, for
+// a command that needs one. An inspection asks headOID instead, because
+// emptyCommit writes to the repository.
+func HeadCommit(runner GitCommandRunner, checkout string) (string, error) {
+	if head, err := headOID(runner, checkout); err != nil || head != "" {
+		return head, err
+	}
+	return emptyCommit(runner, checkout)
+}
+
+// emptyCommit writes a commit with no files and no parent, the same one every
+// time. A working state needs a parent and a checkout needs a commit; this one
+// serves both when HEAD is unborn. A snapshot never records it as the HEAD.
+func emptyCommit(runner GitCommandRunner, checkout string) (string, error) {
+	tree, err := gitText(runner, checkout, []string{"mktree"})
+	if err != nil {
+		return "", err
+	}
+	output, err := gitSuccess(runner, checkout, &GitCommand{
+		Arguments: []string{"commit-tree", tree, "-m", "empty"}, Env: syntheticGitCommitIdentity(),
+	}, "write an empty commit")
+	if err != nil {
+		return "", err
+	}
+	return trimOutput(output, "decode the empty commit id")
 }
 
 // operation reports the Git operation in progress in checkout, if any.
@@ -1745,7 +1786,7 @@ func workingState(runner GitCommandRunner, checkout string, skipped bool) (*stri
 	if err != nil {
 		return nil, nil, err
 	}
-	head, err := gitText(runner, checkout, []string{"rev-parse", "--verify", "HEAD^{commit}"})
+	head, err := HeadCommit(runner, checkout)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -2329,7 +2370,7 @@ func pinWorkspaceCutScoped(runner GitCommandRunner, checkout string, scope workt
 		if head.Kind != core.SnapshotHeadDetached {
 			if value, ok := refs[head.Name]; ok {
 				head.Commit = value
-			} else {
+			} else if head.Commit != "" {
 				head = SnapshotHead{Kind: core.SnapshotHeadDetached, Commit: head.Commit}
 			}
 		}
@@ -2963,13 +3004,17 @@ func revisionInput(tips []string, exclusions []string) []byte {
 	return input.Bytes()
 }
 
+// savedTips are tips in order, each once, without the one an unborn HEAD lacks.
+func savedTips(tips []string) []string {
+	tips = slices.Compact(slices.Sorted(slices.Values(tips)))
+	return slices.DeleteFunc(tips, func(tip string) bool { return tip == "" })
+}
+
 // writeSnapshotPack packs tips not reachable from exclusions into a new
 // temporary file beside base. It returns the pack's path, or "" for an empty
 // pack; the caller removes a returned pack it does not keep.
 func writeSnapshotPack(runner GitCommandRunner, checkout string, tips []string, exclusions []string, base string) (string, error) {
-	tips = slices.Clone(tips)
-	slices.Sort(tips)
-	tips = slices.Compact(tips)
+	tips = savedTips(tips)
 	exclusions = slices.Clone(exclusions)
 	slices.Sort(exclusions)
 	exclusions = slices.Compact(exclusions)
@@ -3138,8 +3183,7 @@ func estimateDeltaWithSource(inner GitCommandRunner, checkout string, ownership 
 		}
 		committed = append(committed, tracked.Commit)
 	}
-	slices.Sort(committed)
-	committed = slices.Compact(committed)
+	committed = savedTips(committed)
 	temp, err := os.MkdirTemp("", ".tmp")
 	if err != nil {
 		return DeltaEstimate{}, fmt.Errorf("create Git delta estimate directory: %w", err)
@@ -4308,7 +4352,13 @@ func headForWorkingState(runner GitCommandRunner, checkout string, head Snapshot
 		if err != nil {
 			return SnapshotHead{}, err
 		}
-		if parent != head.Commit {
+		named := head.Commit
+		if named == "" {
+			if named, err = emptyCommit(runner, checkout); err != nil {
+				return SnapshotHead{}, err
+			}
+		}
+		if parent != named {
 			return SnapshotHead{Kind: core.SnapshotHeadDetached, Commit: parent}, nil
 		}
 	}
@@ -4316,6 +4366,10 @@ func headForWorkingState(runner GitCommandRunner, checkout string, head Snapshot
 }
 
 func packPrerequisites(runner GitCommandRunner, checkout string, tips []string, exclusions []string) ([]string, error) {
+	tips = savedTips(tips)
+	if len(tips) == 0 {
+		return []string{}, nil
+	}
 	omitted := map[string]bool{}
 	for _, tip := range tips {
 		omitted[tip] = true
@@ -4370,11 +4424,14 @@ func keepRelative(repository RepositoryInput) (string, bool, error) {
 	return relative, true, nil
 }
 
-func trackedKeepPaths(runner GitCommandRunner, checkout string, key CheckoutKey, keep string, state *string) ([]Scoped[string], error) {
+func trackedKeepPaths(runner GitCommandRunner, checkout string, key CheckoutKey, keep string, committed bool) ([]Scoped[string], error) {
 	var listed []byte
 	var err error
-	if state != nil {
-		listed, err = gitBytes(runner, checkout, []string{"ls-tree", "-r", "-z", "--name-only", *state + "^{tree}"}, nil, "inspect keep files in working state")
+	if committed {
+		if head, err := headOID(runner, checkout); err != nil || head == "" {
+			return nil, err
+		}
+		listed, err = gitBytes(runner, checkout, []string{"ls-tree", "-r", "-z", "--name-only", "HEAD^{tree}"}, nil, "inspect committed keep files")
 	} else {
 		listed, err = gitBytes(runner, checkout, []string{"ls-files", "-z"}, nil, "inspect tracked keep files")
 	}
@@ -4443,12 +4500,11 @@ func repositoryInventory(runner GitCommandRunner, repository RepositoryInput, pr
 			inventory.KeepDir = repository.KeepDir
 			// Keep contents require one separate consent per checkout.
 			stripKeepPathsFromUntracked(&inventory, keep)
-			head := "HEAD"
-			tracked, err := trackedKeepPaths(runner, repository.Checkout, inventory.Checkout, keep, nil)
+			tracked, err := trackedKeepPaths(runner, repository.Checkout, inventory.Checkout, keep, false)
 			if err != nil {
 				return WorkspaceInventory{}, err
 			}
-			committed, err := trackedKeepPaths(runner, repository.Checkout, inventory.Checkout, keep, &head)
+			committed, err := trackedKeepPaths(runner, repository.Checkout, inventory.Checkout, keep, true)
 			if err != nil {
 				return WorkspaceInventory{}, err
 			}
@@ -4458,11 +4514,11 @@ func repositoryInventory(runner GitCommandRunner, repository RepositoryInput, pr
 				directory := nested.Inventory.sourceDirectory
 				nested.Inventory.KeepDir = repository.KeepDir
 				stripKeepPathsFromUntracked(&nested.Inventory, keep)
-				tracked, err := trackedKeepPaths(runner, directory, nested.Inventory.Checkout, keep, nil)
+				tracked, err := trackedKeepPaths(runner, directory, nested.Inventory.Checkout, keep, false)
 				if err != nil {
 					return WorkspaceInventory{}, err
 				}
-				committed, err := trackedKeepPaths(runner, directory, nested.Inventory.Checkout, keep, &head)
+				committed, err := trackedKeepPaths(runner, directory, nested.Inventory.Checkout, keep, true)
 				if err != nil {
 					return WorkspaceInventory{}, err
 				}
@@ -5339,22 +5395,50 @@ func requireObject(runner GitCommandRunner, destination string, name string, oid
 	return nil
 }
 
+// checkoutHead checks out a saved HEAD, which has no commit when it was unborn.
 func checkoutHead(runner GitCommandRunner, destination string, head SnapshotHead) error {
+	if head.Kind != core.SnapshotHeadDetached && !strings.HasPrefix(head.Name, "refs/heads/") {
+		return errors.New("saved HEAD is not a branch")
+	}
+	if head.Kind != core.SnapshotHeadDetached && head.Commit == "" {
+		return checkoutUnbornHead(runner, destination, head.Name)
+	}
 	oid := head.Commit
 	if err := requireObject(runner, destination, "HEAD", oid); err != nil {
 		return err
 	}
+	place := []string{"update-ref", "--no-deref", "HEAD", oid}
 	if head.Kind != core.SnapshotHeadDetached {
-		if !strings.HasPrefix(head.Name, "refs/heads/") {
-			return errors.New("saved HEAD is not a branch")
-		}
-		if _, err := gitText(runner, destination, []string{"symbolic-ref", "HEAD", head.Name}); err != nil {
-			return err
-		}
-	} else if _, err := gitText(runner, destination, []string{"update-ref", "--no-deref", "HEAD", oid}); err != nil {
+		place = []string{"symbolic-ref", "HEAD", head.Name}
+	}
+	if _, err := gitText(runner, destination, place); err != nil {
 		return err
 	}
 	_, err := gitText(runner, destination, []string{"reset", "--hard", "--no-recurse-submodules", oid})
+	return err
+}
+
+// checkoutUnbornHead empties the index and the working tree and leaves HEAD
+// naming branch, which then has no commit.
+func checkoutUnbornHead(runner GitCommandRunner, destination string, branch string) error {
+	empty, err := emptyCommit(runner, destination)
+	if err != nil {
+		return err
+	}
+	if err := checkoutHead(runner, destination, SnapshotHead{Kind: core.SnapshotHeadDetached, Commit: empty}); err != nil {
+		return err
+	}
+	// The clone being restored into can have the branch from origin.
+	existing, err := runGit(runner, destination, []string{"show-ref", "--verify", "--quiet", branch}, nil)
+	if err != nil {
+		return err
+	}
+	if existing.Status == 0 {
+		if _, err := gitText(runner, destination, []string{"update-ref", "--no-deref", "-d", branch}); err != nil {
+			return err
+		}
+	}
+	_, err = gitText(runner, destination, []string{"symbolic-ref", "HEAD", branch})
 	return err
 }
 
@@ -5694,7 +5778,14 @@ func RestoreWorkspaceSnapshotAt(runner GitCommandRunner, snapshot WorkspaceSnaps
 			return nil, err
 		}
 		path := gitJoin(destination, tree.RelativePath)
-		output, err := runner.Run(destination, &GitCommand{Arguments: []string{"worktree", "add", "--detach", "--", path, tree.Head.Commit}})
+		start := tree.Head.Commit
+		if start == "" {
+			var err error
+			if start, err = emptyCommit(runner, destination); err != nil {
+				return nil, err
+			}
+		}
+		output, err := runner.Run(destination, &GitCommand{Arguments: []string{"worktree", "add", "--detach", "--", path, start}})
 		if err != nil {
 			return nil, err
 		}
