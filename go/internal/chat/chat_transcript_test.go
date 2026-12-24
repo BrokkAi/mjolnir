@@ -201,11 +201,11 @@ func TestBackgroundConversionReusesUnchangedEntriesAndRefreshesChangedText(t *te
 		previous,
 		map[string][]string{},
 	)
-	if reused.entries[0].Revision != previous[0].Revision {
-		t.Fatalf("revision %d, want %d", reused.entries[0].Revision, previous[0].Revision)
+	if reused.entries.At(0).Revision != previous.At(0).Revision {
+		t.Fatalf("revision %d, want %d", reused.entries.At(0).Revision, previous.At(0).Revision)
 	}
-	if reused.entries[1].Text != "edited" {
-		t.Fatalf("text %q", reused.entries[1].Text)
+	if reused.entries.At(1).Text != "edited" {
+		t.Fatalf("text %q", reused.entries.At(1).Text)
 	}
 	if got, want := reused.BrowserTail(100), TranscriptSnapshotFromMaterialized(&session).BrowserTail(100); !slices.Equal(got, want) {
 		t.Fatalf("browser tail %#v, want %#v", got, want)
@@ -219,13 +219,13 @@ func TestBackgroundConversionRefreshesAddedAndRemovedDiffstats(t *testing.T) {
 	empty := map[string][]string{}
 	stats := map[string][]string{"tool:1": {"src/file-1.rs +3 -1"}}
 	original := TranscriptSnapshotFromMaterialized(&session)
-	added := TranscriptSnapshotFromMaterializedReusing(&session, stats, original.entries, empty)
-	if !slices.Equal(added.entries[0].ToolDiffstats, stats["tool:1"]) {
-		t.Fatalf("diffstats %#v", added.entries[0].ToolDiffstats)
+	added := TranscriptSnapshotFromMaterializedReusing(&session, stats, original.ConvertedEntries(), empty)
+	if !slices.Equal(added.entries.At(0).ToolDiffstats, stats["tool:1"]) {
+		t.Fatalf("diffstats %#v", added.entries.At(0).ToolDiffstats)
 	}
-	removed := TranscriptSnapshotFromMaterializedReusing(&session, empty, added.entries, stats)
-	if !slices.Equal(removed.entries[0].ToolDiffstats, original.entries[0].ToolDiffstats) {
-		t.Fatalf("diffstats %#v, want %#v", removed.entries[0].ToolDiffstats, original.entries[0].ToolDiffstats)
+	removed := TranscriptSnapshotFromMaterializedReusing(&session, empty, added.ConvertedEntries(), stats)
+	if !slices.Equal(removed.entries.At(0).ToolDiffstats, original.entries.At(0).ToolDiffstats) {
+		t.Fatalf("diffstats %#v, want %#v", removed.entries.At(0).ToolDiffstats, original.entries.At(0).ToolDiffstats)
 	}
 }
 
@@ -233,20 +233,20 @@ func TestAdjacentSessionRestartMarkersKeepOnlyTheLatestPresentation(t *testing.T
 	chat := newTranscriptChat()
 	secondRestart := sessionRestart(2)
 	secondRestart.RecordedAtMs = transcriptPtr(int64(2_000))
-	chat.entries = []core.ChatEntry{
+	chat.entries = client.NewEntryList([]core.ChatEntry{
 		sessionRestart(1),
 		secondRestart,
 		core.ChatEntryPlain(3, core.ChatRoleUser, "continue"),
 		sessionRestart(4),
 		sessionRestart(5),
-	}
+	})
 	chat.latestSeq = 5
 
 	rich := transcriptText(chat, 80)
 	if count := countContaining(rich, core.SessionRestartText); count != 2 {
 		t.Fatalf("one marker survives each adjacent run: %#v", rich)
 	}
-	if len(chat.entries) != 5 {
+	if chat.entries.Len() != 5 {
 		t.Fatal("presentation collapse does not rewrite the projected transcript")
 	}
 	chat.renderMode = client.TranscriptRenderModeRaw
@@ -258,7 +258,7 @@ func TestAdjacentSessionRestartMarkersKeepOnlyTheLatestPresentation(t *testing.T
 	rawOnly := core.ChatEntryPlain(10, core.ChatRoleSystem, "captured terminal output")
 	rawOnly.RawOnly = true
 	rawChat := newTranscriptChat()
-	rawChat.entries = []core.ChatEntry{sessionRestart(8), rawOnly, sessionRestart(12)}
+	rawChat.entries = client.NewEntryList([]core.ChatEntry{sessionRestart(8), rawOnly, sessionRestart(12)})
 	rawChat.renderMode = client.TranscriptRenderModeRaw
 	rawWithVisibleDetail := transcriptText(rawChat, 80)
 	if count := countContaining(rawWithVisibleDetail, core.SessionRestartText); count != 2 {
@@ -298,10 +298,10 @@ func TestAdjacentSessionRestartMarkersKeepOnlyTheLatestPresentation(t *testing.T
 
 func TestBrowserRestartCollapseResetsWhenADeliveredMarkerIsReplaced(t *testing.T) {
 	chat := newTranscriptChat()
-	chat.entries = []core.ChatEntry{
+	chat.entries = client.NewEntryList([]core.ChatEntry{
 		core.ChatEntryPlain(1, core.ChatRoleUser, "before restart"),
 		sessionRestart(2),
-	}
+	})
 	chat.latestSeq = 2
 	opened := chat.TranscriptSnapshot().BrowserTranscript(nil)
 	if ids := entryIDs(opened.Entries); !slices.Equal(ids, []uint64{1, 2}) {
@@ -311,7 +311,7 @@ func TestBrowserRestartCollapseResetsWhenADeliveredMarkerIsReplaced(t *testing.T
 		t.Fatalf("window start %d", opened.WindowStartSeq)
 	}
 
-	chat.entries = append(chat.entries, sessionRestart(3))
+	chat.entries.Append(sessionRestart(3))
 	chat.latestSeq = 3
 	delta := chat.TranscriptSnapshot().BrowserTranscript(transcriptPtr(uint64(2)))
 	if !delta.Reset {
@@ -579,9 +579,9 @@ func thought(seq uint64, text string) core.ChatEntry {
 // its index so scroll assertions can name the row they expect to see.
 func numberedChat(count int) *ChatState {
 	chat := newTranscriptChat()
-	chat.entries = make([]core.ChatEntry, 0, count)
+	chat.entries = client.NewEntryList(nil)
 	for index := range count {
-		chat.entries = append(chat.entries, core.ChatEntryPlain(uint64(index), core.ChatRoleUser, fmt.Sprintf("message %d", index)))
+		chat.entries.Append(core.ChatEntryPlain(uint64(index), core.ChatRoleUser, fmt.Sprintf("message %d", index)))
 	}
 	return chat
 }
@@ -755,14 +755,14 @@ func TestOpeningALongSessionConvertsOnlyTheTail(t *testing.T) {
 
 	chat := ChatStateFromMaterializedTail(session, nil, nil)
 
-	if len(chat.entries) != TailSeedItems {
-		t.Fatalf("entries %d", len(chat.entries))
+	if chat.entries.Len() != TailSeedItems {
+		t.Fatalf("entries %d", chat.entries.Len())
 	}
 	if len(chat.pendingHistory) != 400 {
 		t.Fatalf("unconverted prefix %d", len(chat.pendingHistory))
 	}
 	eager := client.MaterializedChatEntries(session)
-	if !chatEntriesEqual(t, chat.entries, eager[400:]) {
+	if !chatEntriesEqual(t, chat.entries.Range(0, chat.entries.Len()), eager[400:]) {
 		t.Fatal("the tail matches the eager conversion")
 	}
 	shortSession := longMaterializedSession(uint64(TailSeedItems))
@@ -770,7 +770,7 @@ func TestOpeningALongSessionConvertsOnlyTheTail(t *testing.T) {
 	if len(shortChat.pendingHistory) != 0 {
 		t.Fatalf("unconverted prefix %d", len(shortChat.pendingHistory))
 	}
-	if !chatEntriesEqual(t, shortChat.entries, client.MaterializedChatEntries(shortSession)) {
+	if !chatEntriesEqual(t, shortChat.entries.Range(0, shortChat.entries.Len()), client.MaterializedChatEntries(shortSession)) {
 		t.Fatal("the threshold keeps shorter conversations fully available")
 	}
 }
@@ -796,7 +796,7 @@ func TestPermissionMarksFollowOpenRequestsAcrossPrefixSpliceAndRenderCache(t *te
 	}
 	marks := func(chat *ChatState) []string {
 		var marked []string
-		for _, entry := range chat.entries {
+		for _, entry := range chat.entries.All() {
 			if entry.AwaitingApproval && entry.ToolCallID != nil {
 				marked = append(marked, *entry.ToolCallID)
 			}
@@ -832,7 +832,10 @@ func TestPermissionMarksFollowOpenRequestsAcrossPrefixSpliceAndRenderCache(t *te
 		if !slices.ContainsFunc(chat.renderCache.entries, func(entry *CachedEntry) bool { return entry != nil }) {
 			t.Fatal("the row cache is warm")
 		}
-		client.ApplyEntryListRules(chat.entries, []core.ElicitationRequest{permission("6")})
+		chat.entries.Update(func(entries []core.ChatEntry) []core.ChatEntry {
+			client.ApplyEntryListRules(entries, []core.ElicitationRequest{permission("6")})
+			return entries
+		})
 		opened := drawnTranscript(chat, 100, 24)
 		if !shows(opened, client.ToolAwaitingApproval) {
 			t.Fatalf("%#v", opened)
@@ -840,7 +843,10 @@ func TestPermissionMarksFollowOpenRequestsAcrossPrefixSpliceAndRenderCache(t *te
 		if chat.renderCache.collapse[0] != (client.EntryCollapse{Kind: client.EntryCollapseNone}) {
 			t.Fatalf("collapse %#v", chat.renderCache.collapse[0])
 		}
-		client.ApplyEntryListRules(chat.entries, nil)
+		chat.entries.Update(func(entries []core.ChatEntry) []core.ChatEntry {
+			client.ApplyEntryListRules(entries, nil)
+			return entries
+		})
 		if got := drawnTranscript(chat, 100, 24); !slices.Equal(got, closed) {
 			t.Fatalf("got %#v, want %#v", got, closed)
 		}
@@ -861,15 +867,15 @@ func TestAnUpdateWhileThePrefixIsPendingKeepsTheTailAndStillSplices(t *testing.T
 	if len(chat.pendingHistory) != pending {
 		t.Fatalf("unconverted prefix %d, want %d", len(chat.pendingHistory), pending)
 	}
-	if len(chat.entries) != len(session.Transcript)-pending {
-		t.Fatalf("entries %d", len(chat.entries))
+	if chat.entries.Len() != len(session.Transcript)-pending {
+		t.Fatalf("entries %d", chat.entries.Len())
 	}
-	assertStrings(t, entryTexts(chat.entries), entryTexts(client.MaterializedChatEntries(session)[pending:])...)
+	assertStrings(t, entryTexts(chat.entries.Range(0, chat.entries.Len())), entryTexts(client.MaterializedChatEntries(session)[pending:])...)
 
 	applyChatIoUpdate(chat, prefix)
-	assertStrings(t, entryTexts(chat.entries), entryTexts(client.MaterializedChatEntries(session))...)
-	for index := 1; index < len(chat.entries); index++ {
-		if chat.entries[index-1].StartSeq >= chat.entries[index].StartSeq {
+	assertStrings(t, entryTexts(chat.entries.Range(0, chat.entries.Len())), entryTexts(client.MaterializedChatEntries(session))...)
+	for index := 1; index < chat.entries.Len(); index++ {
+		if chat.entries.At(index-1).StartSeq >= chat.entries.At(index).StartSeq {
 			t.Fatalf("entries %d and %d are out of order", index-1, index)
 		}
 	}
@@ -932,7 +938,7 @@ func browserTailLabel(entry *client.BrowserTranscriptEntry) string {
 
 func TestResetInteractionPreservesProjectedTranscriptAndRenderCache(t *testing.T) {
 	chat := newTranscriptChat()
-	chat.entries = append(chat.entries, core.ChatEntryPlain(1, core.ChatRoleAgent, "cached response"))
+	chat.entries.Append(core.ChatEntryPlain(1, core.ChatRoleAgent, "cached response"))
 	_ = transcriptText(chat, 80)
 	chat.setInput("draft")
 	chat.promptHistory = append(chat.promptHistory, "previous")
@@ -943,8 +949,8 @@ func TestResetInteractionPreservesProjectedTranscriptAndRenderCache(t *testing.T
 
 	chat.resetInteraction()
 
-	if len(chat.entries) != 1 {
-		t.Fatalf("entries %d", len(chat.entries))
+	if chat.entries.Len() != 1 {
+		t.Fatalf("entries %d", chat.entries.Len())
 	}
 	if chat.renderCache.entries[0] == nil {
 		t.Fatal("the cached rows survive")
@@ -1057,10 +1063,10 @@ func TestUserAndAgentHeadersShowTheLocalDateAndTimeOfTheFirstEvent(t *testing.T)
 	if !slices.Contains(lines, "● Agent · "+expected) {
 		t.Fatalf("%#v", lines)
 	}
-	if chat.entries[1].Text != "done" {
-		t.Fatalf("text %q", chat.entries[1].Text)
+	if chat.entries.At(1).Text != "done" {
+		t.Fatalf("text %q", chat.entries.At(1).Text)
 	}
-	if at := chat.entries[1].RecordedAtMs; at == nil || *at != 0 {
+	if at := chat.entries.At(1).RecordedAtMs; at == nil || *at != 0 {
 		t.Fatalf("recorded at %v", at)
 	}
 }
@@ -1077,13 +1083,13 @@ func TestLiveAcpDiffsRenderPathsWithoutCountingLinesOnTheEventLoop(t *testing.T)
 		`{"sessionUpdate":"tool_call_update","toolCallId":"edit-lib","status":"completed","content":[{"type":"diff","path":"/workspace/src/lib.rs","oldText":"alpha\n","newText":"gamma\n"}]}`,
 	))
 
-	assertStrings(t, chat.entries[0].ToolDiffstats, "/workspace/src/lib.rs")
+	assertStrings(t, chat.entries.At(0).ToolDiffstats, "/workspace/src/lib.rs")
 	assertStrings(t, transcriptText(chat, 80), "✓ Tool · done", "│ Edit", "│ /workspace/src/lib.rs", "")
 }
 
 func TestCompletedToolRunCollapsesToSingleSummaryCell(t *testing.T) {
 	chat := newTranscriptChat()
-	chat.entries = append(chat.entries,
+	chat.entries.Append(
 		completedTool(1, "grep -rn alpha src"),
 		completedTool(2, "grep -rn beta src"),
 		completedTool(3, "cat notes.md"),
@@ -1111,7 +1117,7 @@ func findClickTarget(t *testing.T, chat *ChatState, startSeq uint64, why string)
 
 func TestClickingACollapsedMemberExpandsOnlyThatCallAndSplitsTheRun(t *testing.T) {
 	chat := newTranscriptChat()
-	chat.entries = append(chat.entries,
+	chat.entries.Append(
 		completedTool(1, "first command"),
 		completedTool(2, "second command"),
 		completedTool(3, "third command"),
@@ -1186,9 +1192,9 @@ func TestPartiallyScrolledRepeatedToolNamesExpandTheVisibleCall(t *testing.T) {
 		tool := completedTool(seq, fmt.Sprintf("provider title %d", seq))
 		tool.ToolSummary = transcriptPtr("repeat-command")
 		tool.ToolContent = []string{fmt.Sprintf("details for call %d", seq)}
-		chat.entries = append(chat.entries, tool)
+		chat.entries.Append(tool)
 	}
-	chat.entries = append(chat.entries, core.ChatEntryPlain(5, core.ChatRoleAgent, strings.Repeat("later response\n", 30)))
+	chat.entries.Append(core.ChatEntryPlain(5, core.ChatRoleAgent, strings.Repeat("later response\n", 30)))
 	drawnTranscript(chat, 24, 16)
 	// The first tool's summary row is above the viewport; the second and
 	// third rows have identical text, including their trailing comma.
@@ -1215,7 +1221,7 @@ func TestPartiallyScrolledRepeatedToolNamesExpandTheVisibleCall(t *testing.T) {
 
 func TestKimiShellToolRunCollapsesToCommandNames(t *testing.T) {
 	chat := newTranscriptChat()
-	chat.entries = append(chat.entries,
+	chat.entries.Append(
 		completedExecuteTool(1, "Running: rg -n project_memory src"),
 		completedExecuteTool(2, "Running: cargo test --lib"),
 		completedExecuteTool(3, "Starting background: npm run preview"),
@@ -1237,7 +1243,7 @@ func TestKimiShellToolRunCollapsesToCommandNames(t *testing.T) {
 // Hard-won: 585c3402: leading command punctuation made a collapsed command title render incorrectly.
 func TestACollapsedToolLabelStartsAtTheCommandName(t *testing.T) {
 	chat := newTranscriptChat()
-	chat.entries = append(chat.entries,
+	chat.entries.Append(
 		completedExecuteTool(1, "Running: sed -n 1,10p notes.md"),
 		completedExecuteTool(2, "./build.sh --release"),
 		completedExecuteTool(3, "Running: ls -la"),
@@ -1256,7 +1262,7 @@ func TestACollapsedToolLabelStartsAtTheCommandName(t *testing.T) {
 
 func TestInterleavedToolsAndThoughtsRenderLatestThinkingThenToolCdl(t *testing.T) {
 	chat := newTranscriptChat()
-	chat.entries = append(chat.entries,
+	chat.entries.Append(
 		completedTool(1, "sed -n 1,260p .agents/PLANS.md"),
 		thought(2, "Planning coverage analysis with cargo llvm-cov"),
 		completedTool(3, "cargo llvm-cov nextest --help"),
@@ -1282,7 +1288,7 @@ func TestInterleavedToolsAndThoughtsRenderLatestThinkingThenToolCdl(t *testing.T
 
 func TestThoughtOnlyStreakKeepsOnlyTheMostRecentBlock(t *testing.T) {
 	chat := newTranscriptChat()
-	chat.entries = append(chat.entries,
+	chat.entries.Append(
 		thought(1, "first approach"),
 		thought(2, "second approach"),
 		thought(3, "final approach"),
@@ -1304,7 +1310,7 @@ func TestVisibleNonmembersBreakToolThoughtStreaks(t *testing.T) {
 
 	for _, separator := range separators {
 		chat := newTranscriptChat()
-		chat.entries = append(chat.entries,
+		chat.entries.Append(
 			thought(1, "thought before boundary"),
 			completedTool(2, "grep -rn alpha src"),
 			separator,
@@ -1332,7 +1338,7 @@ func TestVisibleNonmembersBreakToolThoughtStreaks(t *testing.T) {
 
 func TestTrailingToolSummaryDoesNotChangeWhenALaterThoughtAppears(t *testing.T) {
 	chat := newTranscriptChat()
-	chat.entries = append(chat.entries,
+	chat.entries.Append(
 		completedTool(1, "grep -rn alpha src"),
 		thought(2, "checking the first result"),
 		completedTool(3, "cat notes.md"),
@@ -1347,7 +1353,7 @@ func TestTrailingToolSummaryDoesNotChangeWhenALaterThoughtAppears(t *testing.T) 
 		"",
 	)
 
-	chat.entries = append(chat.entries, thought(4, "checking the combined result"))
+	chat.entries.Append(thought(4, "checking the combined result"))
 
 	assertStrings(t, transcriptText(chat, 80),
 		"○ Thinking",
@@ -1361,7 +1367,7 @@ func TestTrailingToolSummaryDoesNotChangeWhenALaterThoughtAppears(t *testing.T) 
 
 func TestUpdatingTheLatestCollapsedThoughtInvalidatesTheSummaryCache(t *testing.T) {
 	chat := newTranscriptChat()
-	chat.entries = append(chat.entries,
+	chat.entries.Append(
 		completedTool(1, "grep -rn alpha src"),
 		thought(2, "old thought"),
 		completedTool(3, "cat notes.md"),
@@ -1371,8 +1377,8 @@ func TestUpdatingTheLatestCollapsedThoughtInvalidatesTheSummaryCache(t *testing.
 		t.Fatalf("%#v", rendered)
 	}
 
-	chat.entries[3].Text = "revised latest thought"
-	chat.entries[3].Touch(5)
+	editEntry(chat, 3, func(entry *core.ChatEntry) { entry.Text = "revised latest thought" })
+	editEntry(chat, 3, func(entry *core.ChatEntry) { entry.Touch(5) })
 
 	rendered := transcriptText(chat, 80)
 	if !slices.Contains(rendered, "│ revised latest thought") {
@@ -1385,7 +1391,7 @@ func TestUpdatingTheLatestCollapsedThoughtInvalidatesTheSummaryCache(t *testing.
 
 func TestCompletedToolRunCollapsesFullyOnceANewRequestStarts(t *testing.T) {
 	chat := newTranscriptChat()
-	chat.entries = append(chat.entries,
+	chat.entries.Append(
 		completedTool(1, "grep -rn alpha src"),
 		completedTool(2, "grep -rn beta src"),
 		completedTool(3, "cat notes.md"),
@@ -1404,7 +1410,7 @@ func TestCompletedToolRunCollapsesFullyOnceANewRequestStarts(t *testing.T) {
 
 func TestNewestCompletedToolJoinsItsPredecessorImmediately(t *testing.T) {
 	chat := newTranscriptChat()
-	chat.entries = append(chat.entries,
+	chat.entries.Append(
 		completedTool(1, "grep -rn alpha src"),
 		completedTool(2, "cat notes.md"),
 	)
@@ -1414,7 +1420,7 @@ func TestNewestCompletedToolJoinsItsPredecessorImmediately(t *testing.T) {
 
 func TestALaterCompletedToolCollapsesTheEarlierRunEntirely(t *testing.T) {
 	chat := newTranscriptChat()
-	chat.entries = append(chat.entries,
+	chat.entries.Append(
 		completedTool(1, "grep -rn alpha src"),
 		completedTool(2, "grep -rn beta src"),
 		completedTool(3, "cat notes.md"),
@@ -1437,7 +1443,7 @@ func TestALaterCompletedToolCollapsesTheEarlierRunEntirely(t *testing.T) {
 
 func TestAgentMessageBetweenCompletedToolsPreventsCollapsing(t *testing.T) {
 	chat := newTranscriptChat()
-	chat.entries = append(chat.entries,
+	chat.entries.Append(
 		completedTool(1, "grep -rn alpha src"),
 		core.ChatEntryPlain(2, core.ChatRoleAgent, "found it"),
 		completedTool(3, "cat notes.md"),
@@ -1458,7 +1464,7 @@ func TestAgentMessageBetweenCompletedToolsPreventsCollapsing(t *testing.T) {
 
 func TestFailedToolRendersAloneAndBreaksTheCollapsedRun(t *testing.T) {
 	chat := newTranscriptChat()
-	chat.entries = append(chat.entries,
+	chat.entries.Append(
 		completedTool(1, "grep -rn alpha src"),
 		completedTool(2, "grep -rn beta src"),
 		core.ChatEntryTool(3, "cat missing.md", nil, core.ToolStatusFailed),
@@ -1478,7 +1484,7 @@ func TestFailedToolRendersAloneAndBreaksTheCollapsedRun(t *testing.T) {
 		"",
 	)
 
-	chat.entries = append(chat.entries, core.ChatEntryPlain(6, core.ChatRoleUser, "now ship it"))
+	chat.entries.Append(core.ChatEntryPlain(6, core.ChatRoleUser, "now ship it"))
 
 	assertStrings(t, transcriptText(chat, 80),
 		"✓ Tool · done",
@@ -1499,7 +1505,7 @@ func TestFailedToolRendersAloneAndBreaksTheCollapsedRun(t *testing.T) {
 func TestRawModeRendersEveryCompletedToolInFull(t *testing.T) {
 	chat := newTranscriptChat()
 	chat.renderMode = client.TranscriptRenderModeRaw
-	chat.entries = append(chat.entries,
+	chat.entries.Append(
 		completedTool(1, "grep -rn alpha src"),
 		completedTool(2, "grep -rn beta src"),
 		completedTool(3, "cat notes.md"),
@@ -1521,7 +1527,7 @@ func TestRawModeRendersEveryCompletedToolInFull(t *testing.T) {
 func TestRawModePreservesInterleavedToolsAndThoughtsInSourceOrder(t *testing.T) {
 	chat := newTranscriptChat()
 	chat.renderMode = client.TranscriptRenderModeRaw
-	chat.entries = append(chat.entries,
+	chat.entries.Append(
 		completedTool(1, "grep -rn alpha src"),
 		thought(2, "first thought"),
 		completedTool(3, "cat notes.md"),
@@ -1546,7 +1552,7 @@ func TestRawModePreservesInterleavedToolsAndThoughtsInSourceOrder(t *testing.T) 
 
 func TestARunningToolBreaksTheEarlierGroupThenJoinsWhenCompleted(t *testing.T) {
 	chat := newTranscriptChat()
-	chat.entries = append(chat.entries,
+	chat.entries.Append(
 		completedTool(1, "grep -rn alpha src"),
 		completedTool(2, "grep -rn beta src"),
 		core.ChatEntryTool(3, "cat notes.md", nil, core.ToolStatusRunning),
@@ -1561,8 +1567,8 @@ func TestARunningToolBreaksTheEarlierGroupThenJoinsWhenCompleted(t *testing.T) {
 		"",
 	)
 
-	chat.entries[2].Touch(4)
-	chat.entries[2].ToolStatus = transcriptPtr(core.ToolStatusCompleted)
+	editEntry(chat, 2, func(entry *core.ChatEntry) { entry.Touch(4) })
+	editEntry(chat, 2, func(entry *core.ChatEntry) { entry.ToolStatus = transcriptPtr(core.ToolStatusCompleted) })
 
 	// Once completed, the third summary joins the same run immediately.
 	assertStrings(t, transcriptText(chat, 80),
@@ -1603,7 +1609,7 @@ func TestExactDiffstatsAreAvailableOnlyAfterTheToolFinishes(t *testing.T) {
 func TestTranscriptBlocksKeepRoleHeadersAndWrappedBodyIndented(t *testing.T) {
 	entry := core.ChatEntryPlain(1, core.ChatRoleUser, "alpha beta gamma")
 	chat := newTranscriptChat()
-	chat.entries = append(chat.entries, entry)
+	chat.entries.Append(entry)
 	text := transcriptText(chat, 12)
 
 	assertStrings(t, text, "❯ You", "│ alpha beta", "│ gamma", "")
@@ -1668,7 +1674,7 @@ func TestAgentPreviewHeadMatchesTheFirstRowsOfTheWholeMessage(t *testing.T) {
 			for _, maximum := range []int{1, 2, 3} {
 				entry := core.ChatEntryPlain(0, core.ChatRoleAgent, source)
 				var whole []Line
-				for _, line := range entryBodyRows(&entry, width+roleGutterWidth, client.TranscriptRenderModeRich) {
+				for _, line := range entryBodyRowsInner(&entry, width+roleGutterWidth, client.TranscriptRenderModeRich, false, nil, 0) {
 					if !lineIsEmpty(line) {
 						whole = append(whole, withoutRoleGutter(line))
 					}
@@ -1706,7 +1712,7 @@ func TestAgentPreviewHeadRemovesPunctuationBeforeItsEllipsis(t *testing.T) {
 
 func TestChangingThemeRecolorsCachedConversationWithoutChangingText(t *testing.T) {
 	chat := newTranscriptChat()
-	chat.entries = append(chat.entries,
+	chat.entries.Append(
 		core.ChatEntryPlain(1, core.ChatRoleUser, "inspect the renderer"),
 		core.ChatEntryPlain(2, core.ChatRoleAgent, "**Done.** Use `cargo test`."),
 	)
@@ -1742,7 +1748,7 @@ func TestChangingThemeRecolorsCachedConversationWithoutChangingText(t *testing.T
 
 func TestTranscriptSnapshotTailCountsOnlyNonemptyRows(t *testing.T) {
 	chat := newTranscriptChat()
-	chat.entries = append(chat.entries, core.ChatEntryPlain(
+	chat.entries.Append(core.ChatEntryPlain(
 		1,
 		core.ChatRoleAgent,
 		"one\n\ntwo\n\nthree\n\nfour\n\nfive",
@@ -1768,7 +1774,7 @@ func TestBrowserTranscriptPreservesRowsIsUtf8SafeAndSupportsDeltas(t *testing.T)
 	for line := range 1_005 {
 		lines = append(lines, fmt.Sprintf("line %d", line))
 	}
-	chat.entries = append(chat.entries,
+	chat.entries.Append(
 		core.ChatEntryPlain(1, core.ChatRoleAgent, strings.Join(lines, "\n")),
 		core.ChatEntryPlain(2, core.ChatRoleThought, strings.Repeat("🦀", client.BrowserLineBytes)),
 	)
@@ -1817,7 +1823,7 @@ func TestBrowserTranscriptPreservesRowsIsUtf8SafeAndSupportsDeltas(t *testing.T)
 
 func TestBrowserTranscriptExcludesEntriesBeforeProviderCompaction(t *testing.T) {
 	chat := newTranscriptChat()
-	chat.entries = append(chat.entries,
+	chat.entries.Append(
 		core.ChatEntryPlain(1, core.ChatRoleUser, "old"),
 		core.ChatEntryPlain(3, core.ChatRoleAgent, "current"),
 	)
@@ -1938,13 +1944,13 @@ func TestAGrowingAgentMessageIsTheOnlyEntryItsDeltaCarries(t *testing.T) {
 // Hard-won: bf09b3d6: a resumed pane stayed on its opening reveal after a new reply arrived.
 func TestNewContentAfterTheOpeningRevealFollowsTheTail(t *testing.T) {
 	chat := newTranscriptChat()
-	chat.entries = append(chat.entries, core.ChatEntryPlain(
+	chat.entries.Append(core.ChatEntryPlain(
 		1,
 		core.ChatRoleAgent,
 		"response advertised on the dashboard",
 	))
 	for index := range uint64(8) {
-		chat.entries = append(chat.entries, core.ChatEntryPlain(
+		chat.entries.Append(core.ChatEntryPlain(
 			index+2,
 			core.ChatRoleSystem,
 			fmt.Sprintf("terminal failure %d\n%s", index, strings.Repeat("output\n", 12)),
@@ -1955,7 +1961,7 @@ func TestNewContentAfterTheOpeningRevealFollowsTheTail(t *testing.T) {
 		t.Fatalf("the reveal opens mid-history: %#v", opened)
 	}
 
-	chat.entries = append(chat.entries, core.ChatEntryPlain(
+	chat.entries.Append(core.ChatEntryPlain(
 		20,
 		core.ChatRoleAgent,
 		"the reply after resume",
@@ -1977,7 +1983,7 @@ func TestNewContentAfterTheOpeningRevealFollowsTheTail(t *testing.T) {
 // Hard-won: 24c88abc: a reopened pane treated its saved opening reveal as a user scroll.
 func TestAViewReopenedFromTheOpeningRevealFollowsNewRows(t *testing.T) {
 	chat := newTranscriptChat()
-	chat.entries = append(chat.entries,
+	chat.entries.Append(
 		core.ChatEntryPlain(1, core.ChatRoleAgent, "earlier reply"),
 		core.ChatEntryPlain(2, core.ChatRoleUser, "detach probe\n"+strings.Repeat("wrapped line\n", 30)),
 	)
@@ -1988,15 +1994,15 @@ func TestAViewReopenedFromTheOpeningRevealFollowsNewRows(t *testing.T) {
 	position := chat.TranscriptPosition()
 
 	unchanged := newTranscriptChat()
-	unchanged.entries = slices.Clone(chat.entries)
+	unchanged.entries = client.NewEntryList(chat.entries.Range(0, chat.entries.Len()))
 	unchanged.RestoreTranscriptPosition(position)
 	if got := drawnTranscript(unchanged, 31, 12); !slices.Equal(got, opened) {
 		t.Fatalf("got %#v, want %#v", got, opened)
 	}
 
 	reopened := newTranscriptChat()
-	reopened.entries = slices.Clone(chat.entries)
-	reopened.entries = append(reopened.entries, core.ChatEntryPlain(3, core.ChatRoleAgent, "reply to the probe"))
+	reopened.entries = client.NewEntryList(chat.entries.Range(0, chat.entries.Len()))
+	reopened.entries.Append(core.ChatEntryPlain(3, core.ChatRoleAgent, "reply to the probe"))
 	reopened.RestoreTranscriptPosition(position)
 	rows := drawnTranscript(reopened, 31, 12)
 
@@ -2007,7 +2013,7 @@ func TestAViewReopenedFromTheOpeningRevealFollowsNewRows(t *testing.T) {
 	// A deliberate reader scroll survives the same save and restore path.
 	chat = newTranscriptChat()
 	for index := range uint64(40) {
-		chat.entries = append(chat.entries, core.ChatEntryPlain(index+1, core.ChatRoleUser, fmt.Sprintf("line %d", index)))
+		chat.entries.Append(core.ChatEntryPlain(index+1, core.ChatRoleUser, fmt.Sprintf("line %d", index)))
 	}
 	drawnTranscript(chat, 60, 24)
 	chat.HandleKey(key(tea.KeyPgUp))
@@ -2015,8 +2021,8 @@ func TestAViewReopenedFromTheOpeningRevealFollowsNewRows(t *testing.T) {
 	position = chat.TranscriptPosition()
 
 	reopened = newTranscriptChat()
-	reopened.entries = slices.Clone(chat.entries)
-	reopened.entries = append(reopened.entries, core.ChatEntryPlain(100, core.ChatRoleAgent, "late reply"))
+	reopened.entries = client.NewEntryList(chat.entries.Range(0, chat.entries.Len()))
+	reopened.entries.Append(core.ChatEntryPlain(100, core.ChatRoleAgent, "late reply"))
 	reopened.RestoreTranscriptPosition(position)
 	rows = drawnTranscript(reopened, 60, 24)
 
@@ -2040,7 +2046,7 @@ func TestAReopenedTailDoesNotRepeatTheOpeningReveal(t *testing.T) {
 	for line := 1; line <= 60; line++ {
 		fmt.Fprintf(&reply, "reply line %d\n", line)
 	}
-	chat.entries = append(chat.entries, core.ChatEntryPlain(1, core.ChatRoleAgent, reply.String()))
+	chat.entries.Append(core.ChatEntryPlain(1, core.ChatRoleAgent, reply.String()))
 	drawnTranscript(chat, 60, 24)
 	chat.HandleKey(ctrlKey(tea.KeyEnd))
 	expected := drawnTranscript(chat, 60, 24)
@@ -2048,7 +2054,7 @@ func TestAReopenedTailDoesNotRepeatTheOpeningReveal(t *testing.T) {
 	for range 3 {
 		position := chat.TranscriptPosition()
 		reopened := newTranscriptChat()
-		reopened.entries = slices.Clone(chat.entries)
+		reopened.entries = client.NewEntryList(chat.entries.Range(0, chat.entries.Len()))
 		reopened.RestoreTranscriptPosition(position)
 		if got := drawnTranscript(reopened, 60, 24); !slices.Equal(got, expected) {
 			t.Fatalf("got %#v, want %#v", got, expected)
@@ -2167,12 +2173,12 @@ func TestAReopenedScrollSurvivesTailFirstHistoryLoadingInEitherOrder(t *testing.
 
 func TestMouseWheelReachesTheTailAcrossALargeCollapsedToolRun(t *testing.T) {
 	chat := newTranscriptChat()
-	chat.entries = append(chat.entries, core.ChatEntryPlain(1, core.ChatRoleUser, "before tools"))
+	chat.entries.Append(core.ChatEntryPlain(1, core.ChatRoleUser, "before tools"))
 	for seq := uint64(2); seq < 102; seq++ {
-		chat.entries = append(chat.entries, completedTool(seq, fmt.Sprintf("command %d", seq)))
+		chat.entries.Append(completedTool(seq, fmt.Sprintf("command %d", seq)))
 	}
 	for index := range uint64(20) {
-		chat.entries = append(chat.entries, core.ChatEntryPlain(102+index, core.ChatRoleUser, fmt.Sprintf("tail message %d", index)))
+		chat.entries.Append(core.ChatEntryPlain(102+index, core.ChatRoleUser, fmt.Sprintf("tail message %d", index)))
 	}
 	wheel := func(button tea.MouseButton) tea.MouseMsg {
 		return mouseIn(tea.MouseWheelMsg{Button: button}, uv.Rect(0, 10, 60, 1))
@@ -2237,13 +2243,13 @@ func TestScrolledHistoryStaysPutWhileNewMessagesStreamIn(t *testing.T) {
 	}
 
 	for index := 40; index < 50; index++ {
-		chat.entries = append(chat.entries, core.ChatEntryPlain(
+		chat.entries.Append(core.ChatEntryPlain(
 			uint64(index),
 			core.ChatRoleUser,
 			fmt.Sprintf("message %d", index),
 		))
 	}
-	chat.entries = append(chat.entries, core.ChatEntryPlain(100, core.ChatRoleAgent, "late reply"))
+	chat.entries.Append(core.ChatEntryPlain(100, core.ChatRoleAgent, "late reply"))
 	after := drawnTranscript(chat, 60, 24)
 
 	if !slices.Equal(visibleMessages(before), visibleMessages(after)) {
@@ -2273,11 +2279,11 @@ func TestAdjacentThoughtMessagesCoalesceWithoutAnExtraSeparator(t *testing.T) {
 		))
 	}
 
-	if len(chat.entries) != 1 {
-		t.Fatalf("entries %d", len(chat.entries))
+	if chat.entries.Len() != 1 {
+		t.Fatalf("entries %d", chat.entries.Len())
 	}
-	if chat.entries[0].Text != "first thought\nsecond thought" {
-		t.Fatalf("text %q", chat.entries[0].Text)
+	if chat.entries.At(0).Text != "first thought\nsecond thought" {
+		t.Fatalf("text %q", chat.entries.At(0).Text)
 	}
 	rendered := transcriptText(chat, 80)
 	if countContaining(rendered, "Thinking") != 1 {

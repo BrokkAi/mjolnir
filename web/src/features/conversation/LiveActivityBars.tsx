@@ -31,6 +31,57 @@ function SectionHeading({ icon, children }: { icon: ReactNode; children: ReactNo
   );
 }
 
+export function TurnReview({ review, openReviewer }: {
+  review: NonNullable<ViewerSession['turn_review']>;
+  openReviewer: (id: string) => void;
+}) {
+  const [beforeVerdict, afterVerdict = ''] = review.verdict
+    ? tf('%s: %s', review.verdict.kind || t('verdict'), VERDICT_MARK).split(VERDICT_MARK)
+    : [];
+
+  return (
+    <section className="flex flex-wrap items-center gap-x-2 gap-y-1 py-1.5 text-[11.5px]">
+      <SectionHeading icon={<ListOrdered className="size-3.5" aria-hidden />}>{tc('turn review', 'Review')}</SectionHeading>
+      <span className="rounded-full border border-line bg-raised px-1.5 py-0.5 text-[10.5px] text-fg">
+        {review.status}
+      </span>
+      {review.verdict && (
+        <span className={review.verdict.kind === 'failed' ? 'text-danger' : 'text-fg'} title={review.verdict.text}>
+          {beforeVerdict}
+          <span className="whitespace-pre-wrap break-words text-muted">{review.verdict.text}</span>
+          {afterVerdict}
+        </span>
+      )}
+      {review.roles?.map((role, index) => {
+        const label = tf('%s: %s', role.label, role.state);
+        return role.child_session_id ? (
+          <button
+            key={`${role.label}:${index}`}
+            type="button"
+            onClick={() => openReviewer(role.child_session_id as string)}
+            className="rounded-full border border-line px-1.5 py-0.5 text-[10.5px] text-accent hover:bg-raised"
+          >
+            {label}
+          </button>
+        ) : (
+          <span key={`${role.label}:${index}`} className="text-[10.5px] text-muted">
+            {label}
+          </span>
+        );
+      })}
+      {review.child_session_id && (
+        <button
+          type="button"
+          onClick={() => openReviewer(review.child_session_id as string)}
+          className="rounded-full border border-accent/40 bg-accent/10 px-2 py-0.5 text-[10.5px] text-accent hover:bg-accent/20"
+        >
+          {t('Open review conversation')}
+        </button>
+      )}
+    </section>
+  );
+}
+
 export function LiveActivityBars({ session }: LiveActivityBarsProps) {
   const [pending, setPending] = useState<Record<string, true>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -71,54 +122,11 @@ export function LiveActivityBars({ session }: LiveActivityBarsProps) {
   };
 
   if (shells.length === 0 && tasks.length === 0 && queued.length === 0 && !review) return null;
-  const [beforeVerdict, afterVerdict = ''] = review?.verdict
-    ? tf('%s: %s', review.verdict.kind || t('verdict'), VERDICT_MARK).split(VERDICT_MARK)
-    : [];
 
   return (
     <div className="max-h-live-activity shrink-0 overflow-y-auto overscroll-contain border-b border-line bg-surface" data-testid="live-activity-bars">
       <div className="mx-auto w-full max-w-3xl divide-y divide-line/60 px-3">
-        {review && (
-          <section className="flex flex-wrap items-center gap-x-2 gap-y-1 py-1.5 text-[11.5px]">
-            <SectionHeading icon={<ListOrdered className="size-3.5" aria-hidden />}>{tc('turn review', 'Review')}</SectionHeading>
-            <span className="rounded-full border border-line bg-raised px-1.5 py-0.5 text-[10.5px] text-fg">
-              {review.status}
-            </span>
-            {review.verdict && (
-              <span className={review.verdict.kind === 'failed' ? 'text-danger' : 'text-fg'} title={review.verdict.text}>
-                {beforeVerdict}
-                <span className="text-muted">{review.verdict.text}</span>
-                {afterVerdict}
-              </span>
-            )}
-            {review.roles?.map((role, index) => {
-              const label = tf('%s: %s', role.label, role.state);
-              return role.child_session_id ? (
-                <button
-                  key={`${role.label}:${index}`}
-                  type="button"
-                  onClick={() => openReviewer(role.child_session_id as string)}
-                  className="rounded-full border border-line px-1.5 py-0.5 text-[10.5px] text-accent hover:bg-raised"
-                >
-                  {label}
-                </button>
-              ) : (
-                <span key={`${role.label}:${index}`} className="text-[10.5px] text-muted">
-                  {label}
-                </span>
-              );
-            })}
-            {review.child_session_id && (
-              <button
-                type="button"
-                onClick={() => openReviewer(review.child_session_id as string)}
-                className="rounded-full border border-accent/40 bg-accent/10 px-2 py-0.5 text-[10.5px] text-accent hover:bg-accent/20"
-              >
-                {t('Open review conversation')}
-              </button>
-            )}
-          </section>
-        )}
+        {review && <TurnReview review={review} openReviewer={openReviewer} />}
 
         {queued.length > 0 && (
           <section className="py-1.5">

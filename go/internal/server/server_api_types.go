@@ -1158,7 +1158,10 @@ type FileQuery struct {
 	// absolute.
 	Path string `json:"path"`
 	// List answers a JSON listing of the path instead of its content.
-	List bool `json:"list" serde:"default"`
+	List   bool    `json:"list" serde:"default"`
+	Sort   *string `json:"sort"`
+	Offset *uint64 `json:"offset"`
+	Limit  *uint64 `json:"limit"`
 }
 
 // FinishedReviewQuery selects the finished review `GET

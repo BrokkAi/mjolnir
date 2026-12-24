@@ -474,8 +474,7 @@ type workerCommandFetch struct {
 	roots []string
 	// temp also allows this machine's temporary directory.
 	temp bool
-	// list lists the path instead of reading it.
-	list bool
+	mode checkpoint.FetchMode
 }
 
 // workerCommandReadLines writes one bounded text slice of a file to
@@ -1434,9 +1433,8 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		}
 		return writeStdout(data)
 	case workerCommandFetch:
-		mode := checkpoint.FetchModeContent
-		if command.list {
-			mode = checkpoint.FetchModeListing
+		if reason := command.mode.InvalidReason(); !reason.IsZero() {
+			return fmt.Errorf("fetch: %s", reason.English())
 		}
 		// The session temporary directory is part of the caller's `--temp`
 		// permission. An older worker never wrote this file; `--temp` then
@@ -1451,7 +1449,7 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		if err != nil {
 			return err
 		}
-		fetched, err := checkpoint.FetchSessionPath(command.path, roots, command.temp, mode, spool)
+		fetched, err := checkpoint.FetchSessionPath(command.path, roots, command.temp, command.mode, spool)
 		if err != nil {
 			return exportError(err)
 		}

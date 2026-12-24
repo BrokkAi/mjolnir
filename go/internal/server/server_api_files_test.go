@@ -733,9 +733,9 @@ func TestTheFileRouteServesFilesAndZippedDirectoriesWithThePathTheyResolvedTo(t 
 		t.Fatalf("an empty path: status = %d, want 400", got)
 	}
 	wantPaths := []fakeFilePath{
-		{Path: "README.md", Mode: checkpoint.FetchModeContent},
-		{Path: "../lib/README.md", Mode: checkpoint.FetchModeContent},
-		{Path: "/workspace/.mj-agents/c1/report.md", Mode: checkpoint.FetchModeContent},
+		{Path: "README.md", Mode: checkpoint.FetchMode{}},
+		{Path: "../lib/README.md", Mode: checkpoint.FetchMode{}},
+		{Path: "/workspace/.mj-agents/c1/report.md", Mode: checkpoint.FetchMode{}},
 	}
 	if got := backend.filePaths.All(); !reflect.DeepEqual(got, wantPaths) {
 		t.Fatalf("an empty path is not sent to the backend: %+v", got)
@@ -747,7 +747,7 @@ func TestTheFileRouteServesFilesAndZippedDirectoriesWithThePathTheyResolvedTo(t 
 	if got := response.Header().Get("Content-Type"); got != "application/json" {
 		t.Fatalf("content type = %q", got)
 	}
-	if got, want := backend.filePaths.All(), []fakeFilePath{{Path: "/tmp/probes", Mode: checkpoint.FetchModeListing}}; !reflect.DeepEqual(got, want) {
+	if got, want := backend.filePaths.All(), []fakeFilePath{{Path: "/tmp/probes", Mode: checkpoint.FetchMode{List: true}}}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("paths = %+v", got)
 	}
 
