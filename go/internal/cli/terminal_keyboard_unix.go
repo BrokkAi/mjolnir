@@ -42,7 +42,7 @@ func askKeyboardEnhancement(ctx context.Context, terminal *terminalGuard) (bool,
 	if err := terminal.write(terminalKeyboardQuery); err != nil {
 		return false, err
 	}
-	replies, err := readTerminalReplies(ctx, input, time.Now().Add(terminalKeyboardAnswerTimeout))
+	replies, err := readTerminalReplies(ctx, terminal.interrupt, input, time.Now().Add(terminalKeyboardAnswerTimeout))
 	if err != nil {
 		return false, err
 	}

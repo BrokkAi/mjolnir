@@ -1372,13 +1372,15 @@ func (d *dashboardPty) waitForQuestion(t *testing.T, question string) {
 }
 
 // Hard-won: #2338: a termination signal while the dashboard waited for the terminal's answers left the shell in raw mode.
+// Hard-won: #2354: a Ctrl-C typed during that wait was discarded, and the dashboard opened.
 func TestASignalWhileTheDashboardTakesTheTerminalRestoresIt(t *testing.T) {
 	const background, keyboard = backgroundQuery, deviceAttributesQuery
 	for _, test := range []struct {
 		name       string
 		unanswered string
-		signal     syscall.Signal
-		args       []string
+		// signal is sent to mj, or Ctrl-C is typed when it is zero.
+		signal syscall.Signal
+		args   []string
 	}{
 		{"background, SIGTERM", background, syscall.SIGTERM, nil},
 		{"background, SIGINT", background, syscall.SIGINT, nil},
@@ -1389,6 +1391,9 @@ func TestASignalWhileTheDashboardTakesTheTerminalRestoresIt(t *testing.T) {
 		// Without the splash the terminal is taken once the daemon runs and
 		// this client is attached to it.
 		{"no splash, SIGTERM", background, syscall.SIGTERM, []string{"--no-splash"}},
+		{"background, Ctrl-C", background, 0, nil},
+		{"keyboard, Ctrl-C", keyboard, 0, nil},
+		{"no splash, Ctrl-C", background, 0, []string{"--no-splash"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			storage, command := dashboardPtyCommand(t, true, false, false, nil, nil, setupDone, test.args)
@@ -1405,10 +1410,14 @@ func TestASignalWhileTheDashboardTakesTheTerminalRestoresIt(t *testing.T) {
 				fixture.waitForQuestion(t, keyboard)
 			}
 			before := output.String()
-			if err := syscall.Kill(int(fixture.child.id()), test.signal); err != nil {
+			if test.signal == 0 {
+				if _, err := master.WriteString("\x03"); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := syscall.Kill(int(fixture.child.id()), test.signal); err != nil {
 				t.Fatal(err)
 			}
-			status := waitForExit(t, fixture.child.child, master, output, test.signal.String())
+			status := waitForExit(t, fixture.child.child, master, output, test.name)
 			drain(t, master, output)
 			after := strings.TrimPrefix(output.String(), before)
 			requireRestoredFlags(t, master, fixture.originalTermios)
