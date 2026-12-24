@@ -3788,6 +3788,37 @@ func prepareHarnessPrivateWithLoginTimeout(
 		}
 		applyEnvOverrides(preparedHarness.Spec.Environment, preparedHarness.environment)
 	}
+	writableBudget, err := preparationStep(ctx, root, status, "writable-directories", localPreparationStepTimeout)
+	if err != nil {
+		preparedHarness.Release()
+		return nil, err
+	}
+	type checkedDirectories struct{ existing, missing []string }
+	requested := slices.Clone(config.WritableDirectories)
+	writable, err := boundedBlockingPreparationStep(ctx, &writableBudget, func(context.Context) (checkedDirectories, error) {
+		existing, missing := existingDirectories(requested)
+		return checkedDirectories{existing, missing}, nil
+	})
+	if err != nil {
+		if ctx.Err() != nil {
+			preparedHarness.Release()
+			return nil, err
+		}
+		// A file system that does not answer would hang the harness too.
+		slog.Warn("could not check the writable directories in time; continuing without them", "session_id", config.SessionID, "error", err)
+		writable = checkedDirectories{missing: slices.Clone(config.WritableDirectories)}
+	}
+	config.WritableDirectories = writable.existing
+	if len(writable.missing) != 0 {
+		notice := l10n.CountMsg(len(writable.missing),
+			"This writable directory is not available on the session's machine, so the agent was not given it: %s",
+			"These writable directories are not available on the session's machine, so the agent was not given them: %s",
+			strings.Join(writable.missing, ", "))
+		if err := recordNotice(notice); err != nil {
+			preparedHarness.Release()
+			return nil, err
+		}
+	}
 	dirBudget, err := preparationStep(ctx, root, status, "session-directories", localPreparationStepTimeout)
 	if err != nil {
 		preparedHarness.Release()
@@ -3801,21 +3832,12 @@ func prepareHarnessPrivateWithLoginTimeout(
 		dirConfig.ProjectMemory = &memory
 	}
 	dirEnvironment := maps.Clone(preparedHarness.environment)
-	type launchDirectories struct {
-		session           resolvedSessionDirectories
-		writable, missing []string
-	}
-	resolved, err := boundedBlockingPreparationStep(ctx, &dirBudget, func(stepCtx context.Context) (launchDirectories, error) {
+	sessionDirectories, err := boundedBlockingPreparationStep(ctx, &dirBudget, func(stepCtx context.Context) (resolvedSessionDirectories, error) {
 		if stepCtx.Err() != nil {
-			return launchDirectories{}, errors.New("preparation cancelled before resolving session directories")
+			return resolvedSessionDirectories{}, errors.New("preparation cancelled before resolving session directories")
 		}
-		var directories launchDirectories
-		directories.writable, directories.missing = existingDirectories(dirConfig.WritableDirectories)
-		dirConfig.WritableDirectories = directories.writable
-		directories.session = resolveSessionDirectories(&dirConfig, dirEnvironment)
-		return directories, nil
+		return resolveSessionDirectories(&dirConfig, dirEnvironment), nil
 	})
-	sessionDirectories := resolved.session
 	if err != nil {
 		if ctx.Err() != nil {
 			preparedHarness.Release()
@@ -3823,18 +3845,6 @@ func prepareHarnessPrivateWithLoginTimeout(
 		}
 		slog.Warn("could not resolve host mbx storage directories in time; continuing without extra mbx sandbox roots", "error", err)
 		sessionDirectories = resolveSessionDirectoriesWithHostMbx(config, preparedHarness.environment, false)
-	} else {
-		config.WritableDirectories = resolved.writable
-	}
-	if len(resolved.missing) != 0 {
-		notice := l10n.CountMsg(len(resolved.missing),
-			"This writable directory does not exist on the session's machine, so the agent was not given it: %s",
-			"These writable directories do not exist on the session's machine, so the agent was not given them: %s",
-			strings.Join(resolved.missing, ", "))
-		if err := recordNotice(notice); err != nil {
-			preparedHarness.Release()
-			return nil, err
-		}
 	}
 	accepted := setup
 	setup = nil

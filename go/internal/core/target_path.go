@@ -206,11 +206,12 @@ func HasParentDirForSSH(os SshHostOs, path string) bool {
 
 // IsAbsoluteForSSH is IsAbsolute for a target of the given operating system.
 // On Windows it accepts drive-absolute paths only; project admission and
-// cross-platform fetch rely on this restriction.
+// cross-platform fetch rely on this restriction. On POSIX `\` is an ordinary
+// character, also when this controller is Windows.
 func IsAbsoluteForSSH(os SshHostOs, path string) bool {
 	switch os {
 	case SshHostOsPosix:
-		return IsAbsolute(path)
+		return strings.HasPrefix(path, "/")
 	case SshHostOsWindows:
 		return IsWindowsAbsolute(path)
 	}

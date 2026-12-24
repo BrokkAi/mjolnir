@@ -4092,9 +4092,9 @@
     "This workspace has no detached drafts.": "Este espacio de trabajo no tiene borradores desconectados.",
     "This workspace no longer exists. Close this dialog or refresh the workspace list.": "Este espacio de trabajo ya no existe. Cierra este diálogo o actualiza la lista de espacios de trabajo.",
     "This workspace still has open sessions:\n%s\nSuspend or close them first, then delete the workspace.": "Este espacio de trabajo todavía tiene sesiones abiertas:\n%s\nPrimero suspéndelas o ciérralas y luego elimina el espacio de trabajo.",
-    "This writable directory does not exist on the session's machine, so the agent was not given it: %s": {
-      "one": "Este directorio con escritura no existe en la máquina de la sesión, así que no se le dio al agente: %s",
-      "other": "Estos directorios con escritura no existen en la máquina de la sesión, así que no se le dieron al agente: %s"
+    "This writable directory is not available on the session's machine, so the agent was not given it: %s": {
+      "one": "Este directorio con escritura no está disponible en la máquina de la sesión, así que no se le dio al agente: %s",
+      "other": "Estos directorios con escritura no están disponibles en la máquina de la sesión, así que no se le dieron al agente: %s"
     },
     "Timed out saving %s after %d seconds; the latest choice may not have been saved": "Se agotó el tiempo al guardar (%s) tras %d segundos; es posible que la última elección no se haya guardado",
     "Title displayed in Mjolnir's dashboard": "Título que se muestra en el tablero de Mjolnir",

@@ -1497,11 +1497,12 @@ func TargetWritablePaths(t TargetTemplate) []string {
 func validateWritablePaths(id string, os SshHostOs, paths []string) error {
 	for _, path := range paths {
 		rest, home := HomeRelativeForSSH(os, path)
-		if home && len(ComponentsForSSH(os, rest)) == 0 || !home && !IsAbsoluteIncludingUNCForSSH(os, path) {
+		below := slices.ContainsFunc(ComponentsForSSH(os, rest), func(component string) bool { return component != "." })
+		if home && !below || !home && !IsAbsoluteIncludingUNCForSSH(os, path) {
 			return l10n.NewError("target %s: writable path %s must be absolute on that machine or start with ~/ and name a directory below the home directory",
 				debugString(id), debugString(path))
 		}
-		if slices.Contains(ComponentsForSSH(os, path), "..") {
+		if HasParentDirForSSH(os, path) {
 			return l10n.NewError("target %s: writable path %s must not contain ..", debugString(id), debugString(path))
 		}
 	}

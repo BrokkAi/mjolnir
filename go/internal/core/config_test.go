@@ -2165,6 +2165,8 @@ func TestWritablePathsBelongToBareRuntimesAndSurviveSaving(t *testing.T) {
 		{"builder", "bare", "srv/data", "must be absolute"},
 		{"builder", "bare", "~", "must be absolute"},
 		{"builder", "bare", "~/", "must be absolute"},
+		{"builder", "bare", "~/./", "must be absolute"},
+		{"builder", "bare", `\data`, "must be absolute"},
 		{"builder", "bare", "~other/data", "must be absolute"},
 		{"builder", "bare", `D:\data`, "must be absolute"},
 		{"builder", "bare", `~\data`, "must be absolute"},
