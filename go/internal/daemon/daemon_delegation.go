@@ -691,8 +691,8 @@ func (l *delegationLoop) runJob(ctx context.Context, parent string, work job, de
 		var peerEventKey *string
 		peerEvidence := core.PeerEvidenceFor(peerAccepted, nil)
 		// Claim at the single pending-to-executing
-		// transition, before any side effect (including a
-		// non-durable ListAgents). A withdrawn request is
+		// transition, before executing anything, a read
+		// included. A withdrawn request is
 		// retired without executing; a claim that failed
 		// in transport stays retryable.
 		claim, err := l.backend.claimSubagentRequests(ctx, parent, []string{request.RequestID})

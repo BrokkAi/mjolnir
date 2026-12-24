@@ -1143,7 +1143,7 @@ func (a *ApiBackend) profileCatalog() *profilecatalog.ProfileCatalog {
 // Durably claim a dispatched sub-agent request before any side effect.
 //
 // Claiming at the dispatcher's single pending-to-executing transition
-// covers non-durable tools such as `list_agents` too. A worker that has
+// covers actions without side effects, which leave no row, too. A worker that has
 // already withdrawn the request is reported as not claimed, and the
 // caller retires it without executing anything.
 func (a *ApiBackend) claimSubagentRequests(ctx context.Context, parent string, requestIDs []string) (client.SubagentRequestClaim, error) {
@@ -1173,8 +1173,17 @@ func (a *ApiBackend) executeSubagentToolDurableWithPeer(ctx context.Context, par
 	if err != nil {
 		return delegationResult{}, err
 	}
-	if _, isListAgents := request.Action.(core.SubagentToolActionListAgents); loaded.prepared == nil && isListAgents {
+	// An action without side effects has no effect to record: a daemon that
+	// stops midway leaves nothing behind, and the request either runs again
+	// or was withdrawn by its worker. Each run resolves a session prefix for
+	// itself, since the caller saw nothing of an earlier one. A request an
+	// older daemon recorded settles its row below.
+	if loaded.prepared == nil && request.Action.SideEffectFree() {
 		result := a.executeSubagentToolPrepared(ctx, parent, request, nil, nil, peerAccepted, peerEventKey)
+		// The cancellation of this daemon is not the request's answer.
+		if err := ctx.Err(); err != nil {
+			return delegationResult{}, err
+		}
 		return delegationResult{result: result, persisted: false}, nil
 	}
 	var prepared store.PreparedDelegation
@@ -1296,8 +1305,6 @@ func (a *ApiBackend) canonicalizeSubagentTarget(ctx context.Context, parentSessi
 		requestedID = action.ChildSessionID
 	case core.SubagentToolActionFetch:
 		requestedID = action.SessionID
-	case core.SubagentToolActionReadRemote:
-		requestedID = action.SessionID
 	default:
 		return nil
 	}
@@ -1331,10 +1338,7 @@ func (a *ApiBackend) canonicalizeSubagentTarget(ctx context.Context, parentSessi
 	case core.SubagentToolActionFetch:
 		action.SessionID = resolved
 		request.Action = action
-	case core.SubagentToolActionReadRemote:
-		action.SessionID = resolved
-		request.Action = action
-	case core.SubagentToolActionListProfiles, core.SubagentToolActionSubscribeGithub, core.SubagentToolActionRequestReview,
+	case core.SubagentToolActionReadRemote, core.SubagentToolActionListProfiles, core.SubagentToolActionSubscribeGithub, core.SubagentToolActionRequestReview,
 		core.SubagentToolActionUnsubscribeGithub, core.SubagentToolActionListGithubSubscriptions,
 		core.SubagentToolActionAskOracle, core.SubagentToolActionOverrideReview, core.SubagentToolActionSetReviewBaseline,
 		core.SubagentToolActionSpawn, core.SubagentToolActionSpawnOrchestrator, core.SubagentToolActionListAgents,
