@@ -33,6 +33,7 @@ func ownedRecoveryChild(t *testing.T) bool {
 }
 
 type ownedRecoveryFixture struct {
+	offer    DeadWorkerPark
 	t        *testing.T
 	plan     sessiontypes.WorkerRecoveryPlan
 	record   worker.LaunchRecord
@@ -103,13 +104,13 @@ func (f *ownedRecoveryFixture) run(restart bool) (WorkerRecoveryOutcome, error) 
 	if gate == nil {
 		gate = core.NewRecoveryGate()
 	}
-	return recoverWorkerForSession(context.Background(), gate, f.plan, restart, &id, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+	return recoverWithPark(context.Background(), gate, f.plan, restart, &id, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
 		var underlying core.CommandExecutor = executor
 		if f.wrap != nil {
 			underlying = f.wrap(executor)
 		}
 		return &ownedRecoveryExecutor{CommandExecutor: underlying, f: f}
-	})
+	}, f.offer)
 }
 func (f *ownedRecoveryFixture) expect(restart bool, want WorkerRecoveryOutcomeKind) {
 	f.t.Helper()

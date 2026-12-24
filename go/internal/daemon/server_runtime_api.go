@@ -849,7 +849,8 @@ func (q *quotaWait) wait(ctx context.Context) error {
 }
 
 // Partition `ids` into eligible profiles and those unavailable because
-// their login was refused or their required native login file is missing.
+// their login was refused, their required native login file is missing, or
+// the provider refuses the account until its owner verifies it.
 //
 // Runs filesystem checks on a blocking thread pool so the Tokio reactor
 // never blocks on disk I/O.
@@ -879,12 +880,26 @@ func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, ids []struct {
 	eligible := make([]profileKind, 0, len(ids))
 	var unavailable []profileReason
 	var toCheck []pendingCheck
+	unverified := map[string]string{}
+	func() {
+		reports := a.quotaReports.Lock()
+		defer a.quotaReports.Unlock()
+		for id, publication := range *reports {
+			if reason, found := publication.VerificationRefusal(id); found {
+				unverified[id] = reason
+			}
+		}
+	}()
 	func() {
 		rejected := a.rejectedLogins.Lock()
 		defer a.rejectedLogins.Unlock()
 		for _, id := range ids {
 			profileID, harness := id.V0, id.V1
 			if reason, found := rejected.Refusal(profileID); found {
+				unavailable = append(unavailable, profileReason{profileID, reason})
+				continue
+			}
+			if reason, found := unverified[profileID]; found {
 				unavailable = append(unavailable, profileReason{profileID, reason})
 				continue
 			}
@@ -924,6 +939,38 @@ func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, ids []struct {
 		}
 	}
 	return eligible, unavailable, nil
+}
+
+// addCandidate adds a profile whose choices are known to candidates. The
+// publication that supplies its quota also decides whether it is offered, so
+// a check that finished during discovery cannot leave the two disagreeing.
+func addCandidate(candidates *accounts.SubagentCandidates, reports accounts.QuotaReportMap, health *accounts.ProfileHealth, config *core.Config, profileID string, harness core.HarnessKind, choices core.ProfileConfig) {
+	candidate := accounts.SubagentCandidate{
+		ProfileID: profileID,
+		Harness:   harness,
+		Choices:   choices,
+		Unhealthy: map[string]accounts.Unhealthy{},
+	}
+	var publication *accounts.QuotaReportPublication
+	if held, ok := reports[profileID]; ok {
+		if reason, refused := held.VerificationRefusal(profileID); refused {
+			candidates.Unavailable = append(candidates.Unavailable, [2]string{profileID, reason})
+			return
+		}
+		publication = &held
+		candidate.CacheIdentity = &held.CacheIdentity
+	}
+	candidate.Quota = accounts.CandidateQuotaFromPublication(publication, harness, int64(core.EpochSeconds()))
+	now := time.Now()
+	for _, model := range choices.Models {
+		if mark := health.Unhealthy(profileID, model.Value, now); mark != nil {
+			candidate.Unhealthy[model.Value] = *mark
+		}
+	}
+	if profile, ok := config.EnabledProfile(profileID); ok {
+		candidate.MayConsumeCredits = profile.LoadBalancingMayConsumeCredits
+	}
+	candidates.Offered = append(candidates.Offered, candidate)
 }
 
 func (a *ApiBackend) discoverProfileCandidates(ctx context.Context, ids []struct {
@@ -967,8 +1014,6 @@ func (a *ApiBackend) discoverProfileCandidates(ctx context.Context, ids []struct
 	health := accounts.ProfileHealthShared()
 	health.Lock()
 	defer health.Unlock()
-	now := time.Now()
-	nowSeconds := int64(core.EpochSeconds())
 	for index, entry := range eligible {
 		profileID, harness := entry.V0, entry.V1
 		discovery := discoveries[index]
@@ -982,35 +1027,7 @@ func (a *ApiBackend) discoverProfileCandidates(ctx context.Context, ids []struct
 			continue
 		}
 		choices := discovery.choices[len(discovery.choices)-1]
-		var publication *accounts.QuotaReportPublication
-		if held, ok := (*reports)[profileID]; ok {
-			publication = &held
-		}
-		quota := accounts.CandidateQuotaFromPublication(publication, harness, nowSeconds)
-		unhealthy := map[string]accounts.Unhealthy{}
-		for _, model := range choices.Models {
-			if mark := health.Health.Unhealthy(profileID, model.Value, now); mark != nil {
-				unhealthy[model.Value] = *mark
-			}
-		}
-		mayConsumeCredits := false
-		if profile, ok := config.EnabledProfile(profileID); ok {
-			mayConsumeCredits = profile.LoadBalancingMayConsumeCredits
-		}
-		var cacheIdentity *string
-		if publication != nil {
-			identity := publication.CacheIdentity
-			cacheIdentity = &identity
-		}
-		candidates.Offered = append(candidates.Offered, accounts.SubagentCandidate{
-			ProfileID:         profileID,
-			Harness:           harness,
-			Choices:           choices,
-			Quota:             quota,
-			MayConsumeCredits: mayConsumeCredits,
-			Unhealthy:         unhealthy,
-			CacheIdentity:     cacheIdentity,
-		})
+		addCandidate(&candidates, *reports, &health.Health, &config, profileID, harness, choices)
 	}
 	if len(candidates.Offered) == 0 && len(candidates.Unavailable) != 0 {
 		reasons := make([]struct {
@@ -5644,17 +5661,6 @@ func (a *ApiBackend) WaitRevision(sessionID string) (*uint64, error) {
 	return &revision, nil
 }
 
-// BundleContainerSize reads the bundle's configured size from live
-// config, loaded fresh so a consolidation that just installed it (alias
-// sizing transferred to the canonical bundle) is already reflected.
-func (a *ApiBackend) BundleContainerSize(ctx context.Context, bundleID string) (*core.HostContainerSize, error) {
-	loaded, err := blockingTask(ctx, "configuration load task failed", core.ConfigLoad)
-	if err != nil {
-		return nil, err
-	}
-	return loaded.BundleContainerSize(bundleID), nil
-}
-
 // Rust: `SubagentBackend::validate_github_bundle`.
 func (a *ApiBackend) ValidateGithubBundle(ctx context.Context, bundleID string) error {
 	// Rust names only a failed task "configuration load task failed"; the
@@ -6019,8 +6025,6 @@ func (a *ApiBackend) ReviewerReadyCandidates(ctx context.Context, model string, 
 	health := accounts.ProfileHealthShared()
 	health.Lock()
 	defer health.Unlock()
-	now := time.Now()
-	nowSeconds := int64(core.EpochSeconds())
 	ready := accounts.SubagentCandidates{Unavailable: unavailableReasonPairs(unavailable)}
 	for _, entry := range ids {
 		profileID, harness := entry.V0, entry.V1
@@ -6032,31 +6036,7 @@ func (a *ApiBackend) ReviewerReadyCandidates(ctx context.Context, model string, 
 		if !found || capabilities.Choices.Kind != core.CapabilityStateReady {
 			continue
 		}
-		choices := capabilities.Choices.Value
-		unhealthy := map[string]accounts.Unhealthy{}
-		for _, offered := range choices.Models {
-			if mark := health.Health.Unhealthy(profileID, offered.Value, now); mark != nil {
-				unhealthy[offered.Value] = *mark
-			}
-		}
-		var publication *accounts.QuotaReportPublication
-		if held, ok := (*reports)[profileID]; ok {
-			publication = &held
-		}
-		var cacheIdentity *string
-		if publication != nil {
-			identity := publication.CacheIdentity
-			cacheIdentity = &identity
-		}
-		ready.Offered = append(ready.Offered, accounts.SubagentCandidate{
-			ProfileID:         profileID,
-			Harness:           harness,
-			Choices:           choices,
-			Quota:             accounts.CandidateQuotaFromPublication(publication, harness, nowSeconds),
-			MayConsumeCredits: profile.LoadBalancingMayConsumeCredits,
-			Unhealthy:         unhealthy,
-			CacheIdentity:     cacheIdentity,
-		})
+		addCandidate(&ready, *reports, &health.Health, &config, profileID, harness, capabilities.Choices.Value)
 	}
 	return ready, nil
 }

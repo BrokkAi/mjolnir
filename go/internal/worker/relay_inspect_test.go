@@ -85,6 +85,7 @@ func TestInspectRecoversWalTailWithoutChangingRoot(t *testing.T) {
 	before := inspectFileMetadata(root)
 	value := inspectTestValue(t, root, "summary", nil)
 	rtEqual(t, value["native_session_id"], "from-wal")
+	rtEqual(t, value["operational"].(map[string]any)["native_session_id"], "from-wal")
 	if after := inspectFileMetadata(root); !reflect.DeepEqual(after, before) {
 		t.Fatalf("files changed: %v became %v", before, after)
 	}

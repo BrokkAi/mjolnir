@@ -57,8 +57,9 @@ func projectToolsTakeRoots(environment map[string]string) (*[]string, error) {
 // has a recipe. Image-provided values win so prebuilt installs remain
 // reusable.
 func projectToolsApplyEnvironment(environment map[string]string, roots []string, mise *string) error {
-	data, ok := environment["MISE_DATA_DIR"]
-	if !ok {
+	// mise reads an empty value as unset.
+	data := environment["MISE_DATA_DIR"]
+	if data == "" {
 		data = "/var/lib/hel/mise"
 		environment["MISE_DATA_DIR"] = data
 	}

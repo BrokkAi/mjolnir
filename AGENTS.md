@@ -32,7 +32,7 @@ when planned work will soon remove the defect's cause; record and reproduce it
 for the real fix instead, unless waiting causes wrong answers, data loss, or
 growing operational harm. Fix legitimate P2 bugs when the design is sound; never override real bugs to save a round. A design-fragility check-in follows three consecutive complete findings
 rounds and then every two complete findings rounds after a check-in
-(rounds 3, 5, 7, … on a fresh chain). At each pause, `request_review` and `override_review` pause until the user approves how to proceed, or the parent approves after an orchestrator calls `handback`, even when a redesign is already needed. One option worth weighing is pushing a clean subset first while the tricky pieces keep iterating.
+(rounds 3, 5, 7, … on a fresh chain). At each pause, `request_review`, `override_review`, and `set_baseline` pause until the user approves how to proceed, or the parent approves after an orchestrator calls `handback`, even when a redesign is already needed. One option worth weighing is pushing a clean subset first while the tricky pieces keep iterating.
 
 Prefer spawned children for bounded slices; create a helper session only when
 work fans out to multiple children or needs a target or bundle a child cannot
@@ -469,7 +469,10 @@ in the commit body.
   and still matches a grant to the owning server rather than the call title.
   It also checks that a new or loaded session still offers those servers' tools
   under their own names, which agy does for the servers listed in
-  `_meta.antigravity.eagerMcpServers`.
+  `_meta.antigravity.eagerMcpServers`. Also run
+  `python3 tests/e2e/antigravity_account_verification.py` on Linux to check
+  that `agy -p /usage --output-format json` still puts the Google verification
+  URL on the last line of `error`, as `antigravityVerificationURL` expects.
 - Muse: update `go/internal/harnessinstall/assets/muse/runtime.json`, which the
   managed installer uses to verify the native binary.
 - Copilot CLI: update `CopilotVersion` and

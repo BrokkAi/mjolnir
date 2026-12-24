@@ -37,6 +37,7 @@ func (e *resumePresentEngine) Execute(c *core.CommandSpec) (core.CommandOutput, 
 		out.Status = e.status
 	case "inspect Mjolnir session container":
 		out.Stdout = []byte(`[{"Config":{"Labels":{"dev.mj.managed":"true","dev.mj.session":"0123456789abcdef0123456789abcdef"}},"State":{"Status":"running"}}]`)
+	case "probe running Mjolnir session container":
 	case "probe Mjolnir worker daemon liveness":
 		out.Stdout = []byte("dead\n")
 	case "probe retained environment directory":

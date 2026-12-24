@@ -110,6 +110,11 @@ command it runs gets the choice as `MISE_CONFIG_DIR`. To choose another
 configuration, set `MISE_CONFIG_DIR` or `MISE_GLOBAL_CONFIG_FILE` in the image or
 the target's environment.
 
+If `MISE_DATA_DIR` is unset, tools a session finds or installs with mise live in
+`/var/lib/hel/mise` when a repository has a recipe, and otherwise in the login
+account's own mise directory, normally `~/.local/share/mise`. This is the same
+for every harness.
+
 Mjolnir starts its own Node-based bridges with the Node it resolved for them,
 not whichever `node` comes first on `PATH`, so a project that pins an older
 Node does not affect the harness.

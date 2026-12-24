@@ -814,6 +814,11 @@ func TestHarnessReadsOneMiseConfigurationWhateverItsHomes(t *testing.T) {
 			explicit: map[string]string{"MISE_CONFIG_DIR": "/explicit"}, want: "/explicit"},
 		{name: "explicit file", files: []string{"container/.config/mise/config.toml"},
 			explicit: map[string]string{"MISE_GLOBAL_CONFIG_FILE": "/explicit.toml"}},
+		// mise expands a leading "~" and keeps the rest as it is spelled (#2263).
+		{name: "login config home beside ~", files: []string{"shared/mise/config.toml", "container/.config/mise/config.toml"},
+			explicit: map[string]string{"XDG_CONFIG_HOME": "~/../shared"}, want: "login/../shared/mise"},
+		{name: "empty login config home under ~", files: []string{"container/.config/mise/config.toml"},
+			explicit: map[string]string{"XDG_CONFIG_HOME": "~/cfg"}, want: "container/.config/mise"},
 		{name: "launcher home of a bare target", files: []string{"container/.config/mise/config.toml"}, bare: true,
 			want: "login/.config/mise"},
 	} {
@@ -877,9 +882,106 @@ func TestHarnessReadsOneMiseConfigurationWhateverItsHomes(t *testing.T) {
 			}
 			want := test.want
 			if want != "" && !filepath.IsAbs(want) {
-				want = filepath.Join(root, want)
+				want = root + "/" + want
 			}
 			if expected := filepath.Join(root, "staged") + "\n" + want + "\n"; string(got) != expected {
+				t.Fatalf("harness environment %q, want %q", got, expected)
+			}
+		})
+	}
+}
+
+// Hard-won: #2225: a staged XDG_DATA_HOME hid the account's mise tools from OpenCode and Muse sessions.
+func TestHarnessKeepsTheAccountsMiseToolsUnlessTheCheckoutHasARecipe(t *testing.T) {
+	const projectTools = "/var/lib/hel/mise"
+	empty, baked := "", "/opt/mise"
+	for _, test := range []struct {
+		name   string
+		bare   bool
+		recipe bool
+		// image is the container image's MISE_DATA_DIR; nil leaves it unset.
+		image    *string
+		loginXDG string
+		want     string
+	}{
+		{name: "bare target", bare: true, want: "login/.local/share/mise"},
+		{name: "login data home", bare: true, loginXDG: "/data", want: "/data/mise"},
+		// mise expands "~" itself, in either variable, so the path must
+		// reach it uncleaned.
+		{name: "login data home beside ~", bare: true, loginXDG: "~/../shared", want: "~/../shared/mise"},
+		{name: "container without a recipe", want: "login/.local/share/mise"},
+		{name: "container with a recipe", recipe: true, want: projectTools},
+		{name: "empty value with a recipe", recipe: true, image: &empty, want: projectTools},
+		{name: "image value", image: &baked, want: baked},
+		{name: "image value with a recipe", recipe: true, image: &baked, want: baked},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			home := filepath.Join(root, "staged", "opencode")
+			checkout, bin := filepath.Join(root, "checkout"), filepath.Join(root, "bin")
+			workerRoot := filepath.Join(root, "worker")
+			for _, directory := range []string{filepath.Join(root, "login"), home, checkout, bin, workerRoot} {
+				if err := os.MkdirAll(directory, 0o777); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// This mise reports nothing missing, so no installation starts.
+			if err := os.WriteFile(filepath.Join(bin, "mise"), []byte("#!/bin/sh\necho '{}'\n"), 0o777); err != nil {
+				t.Fatal(err)
+			}
+			if test.recipe {
+				if err := os.WriteFile(filepath.Join(checkout, "mise.toml"), []byte("[tools]\nnode = \"24\"\n"), 0o666); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// The target settings stand in for the account's login shell.
+			target := map[string]string{
+				"MJ_INSTANCE": "mise-data-2225", "HOME": filepath.Join(root, "login"), "PATH": bin + ":/usr/bin:/bin",
+			}
+			if test.loginXDG != "" {
+				target["XDG_DATA_HOME"] = test.loginXDG
+			}
+			environment := map[string]any{
+				"XDG_CONFIG_HOME": filepath.Join(root, "staged"), "XDG_DATA_HOME": filepath.Join(home, ".data"),
+			}
+			if !test.bare {
+				roots, err := json.Marshal([]string{checkout})
+				if err != nil {
+					t.Fatal(err)
+				}
+				environment[core.SessionProjectToolsRoots] = string(roots)
+			}
+			seen := filepath.Join(root, "seen")
+			config := filepath.Join(root, "launch.json")
+			writeJSON(t, config, map[string]any{
+				"session_id": stopTestSession, "harness": "open-code",
+				"seed_image_environment": !test.bare,
+				"bridge_command":         "/bin/sh",
+				"bridge_args":            []string{"-c", `printf '%s\n%s\n' "$XDG_DATA_HOME" "$MISE_DATA_DIR" >"$1"`, "sh", seen},
+				"environment":            environment,
+				"target_environment":     target,
+				"cwd":                    checkout, "execution_policy": "configured_approvals",
+				"harness_home": home,
+			})
+			stageWorkers(t, workerRoot)
+			// Unset what this test's own shell may export.
+			arguments := []string{"-u", "XDG_DATA_HOME", "-u", "MISE_DATA_DIR", "HOME=" + filepath.Join(root, "container")}
+			if test.image != nil {
+				arguments = append(arguments, "MISE_DATA_DIR="+*test.image)
+			}
+			arguments = append(append(arguments, workerExecutable), publishTestLaunch(t, workerRoot, config)...)
+			command := core.NewCommandSpec("/usr/bin/env", arguments)
+			// The bridge exits at once, so the worker reports it and exits.
+			output, err := core.NewBoundedProcessExecutor(60 * time.Second).Execute(&command)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := os.ReadFile(seen)
+			if err != nil {
+				t.Fatalf("the harness never started: %v: %s", err, output.Stderr)
+			}
+			want := strings.Replace(test.want, "login/", filepath.Join(root, "login")+"/", 1)
+			if expected := filepath.Join(home, ".data") + "\n" + want + "\n"; string(got) != expected {
 				t.Fatalf("harness environment %q, want %q", got, expected)
 			}
 		})

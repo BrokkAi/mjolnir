@@ -4854,6 +4854,11 @@
         "desktop/src/app/Chrome.tsx"
       ]
     },
+    "Open this link in a browser where you’re signed in to this Google account, then select Refresh.": {
+      "in": [
+        "web/src/features/quota/QuotaView.tsx"
+      ]
+    },
     "Open usage": {
       "in": [
         "desktop/src/app/Chrome.tsx"
@@ -7645,6 +7650,11 @@
     "Use the existing repository": {
       "in": [
         "web/src/features/new-session/NewRepositoryForm.tsx"
+      ]
+    },
+    "Verify account": {
+      "in": [
+        "web/src/features/quota/QuotaView.tsx"
       ]
     },
     "Version %s is ready to install. Restart Mjolnir, or choose Install and Restart when you quit.": {

@@ -119,23 +119,6 @@ type targetContainerSizing struct {
 	capacity   *core.HostContainerCapacity
 	def        core.HostContainerSize
 	source     core.ContainerSizeSource
-	// The tiers def was resolved from, kept so a launch admission can
-	// re-resolve the same default against its own capacity sample instead
-	// of the published reading this snapshot used.
-	bundle        *core.HostContainerSize
-	targetDefault *core.HostContainerSize
-	rememberedRaw *core.HostContainerSize
-}
-
-// resolveWithLimits re-resolves this sizing's default against the given
-// host totals (nil for no clamp), through the one resolver.
-func (sizing targetContainerSizing) resolveWithLimits(limits *core.HostContainerSize) core.ResolvedContainerSize {
-	return core.ResolveDefaultContainerSize(core.ContainerSizeDefaults{
-		Bundle:     sizing.bundle,
-		Target:     sizing.targetDefault,
-		Remembered: sizing.rememberedRaw,
-		Limits:     limits,
-	})
 }
 
 // snapshotTargetContainerSizing resolves a target's default container size
@@ -143,17 +126,6 @@ func (sizing targetContainerSizing) resolveWithLimits(limits *core.HostContainer
 // target's configured size, the host's remembered size and the host's
 // latest totals, through the one resolver.
 func snapshotTargetContainerSizing(template core.TargetTemplate, metadata *wiretypes.RuntimeMetadata, host *wiretypes.RuntimeHostCapacity, bundle *core.HostContainerSize) (targetContainerSizing, bool) {
-	container := template.Container()
-	if container == nil {
-		return targetContainerSizing{}, false
-	}
-	var remembered *core.HostContainerSize
-	if sizeHost, found := core.ContainerSizeHost(template); found {
-		if size := metadata.ContainerSizes.GetShared(sizeHost); size != nil {
-			value := *size
-			remembered = &value
-		}
-	}
 	var capacity *core.HostContainerCapacity
 	if host != nil {
 		if found, ok := (*metadata.ContainerCapacities.Get())[host.Reading.ID]; ok {
@@ -166,17 +138,15 @@ func snapshotTargetContainerSizing(template core.TargetTemplate, metadata *wiret
 		total := capacity.Total
 		limits = &total
 	}
-	sizing := targetContainerSizing{
-		capacity:      capacity,
-		bundle:        bundle,
-		targetDefault: container.DefaultHostContainerSize(),
-		rememberedRaw: remembered,
+	resolved, ok := core.DefaultContainerSize(template, bundle, metadata.ContainerSizes, limits)
+	if !ok {
+		return targetContainerSizing{}, false
 	}
-	resolved := sizing.resolveWithLimits(limits)
-	sizing.def = resolved.Size
-	sizing.source = resolved.Source
+	sizing := targetContainerSizing{capacity: capacity, def: resolved.Size, source: resolved.Source}
 	if resolved.Source == core.ContainerSizeSourceRemembered {
-		sizing.remembered = remembered
+		if sizeHost, found := core.ContainerSizeHost(template); found {
+			sizing.remembered = metadata.ContainerSizes.GetShared(sizeHost)
+		}
 	}
 	return sizing, true
 }
@@ -517,6 +487,7 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 			RefreshedAtEpochSeconds:      quota.RefreshedAtEpochSeconds,
 			RateLimitedUntilEpochSeconds: quota.RateLimitedUntilEpochSeconds,
 			HasError:                     quota.Error != nil,
+			AccountVerificationURL:       quota.AccountVerificationURL,
 			AccountIdentityHash:          accounts.QuotaAccountIdentity(profileConfig, &quota),
 		}
 		if next, ok := quota.NextCheckAt(); ok {

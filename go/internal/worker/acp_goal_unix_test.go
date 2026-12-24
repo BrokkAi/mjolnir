@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"weak"
@@ -845,12 +846,18 @@ func TestCodexInterruptChecksLiveExecutionAfterPermissionWrite(t *testing.T) {
 				})
 				rtEqual(t, len(claimed), 1)
 				request := acpCommand(&claimed[0]).(CommandRequestCancelUnpromptedTurn)
-				withdrawn, finish := pending.beginReview().settleAllow(t.Context())
+				turn := pending.approvalTurn()
+				rtEqual(t, turn.commit(t.Context()), true)
+				finish := sync.OnceFunc(turn.finishWrite)
 				t.Cleanup(finish)
-				rtEqual(t, withdrawn, false)
 				releases := relay.Releases()
 				started := make(chan bool, 1)
-				go func() { started <- s.beginUnpromptedCancel(request) }()
+				go func() {
+					stopped, _ := s.stopTurn(turnStop{commandID: request.RequestID, current: func(relay *DurableRelay, live *core.GoalState) bool {
+						return s.ownsUnprompted(relay, live, request.Target)
+					}})
+					started <- stopped != nil
+				}()
 				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 				defer cancel()
 				rtNoErr(releases.Changed(ctx))
@@ -868,11 +875,7 @@ func TestCodexInterruptChecksLiveExecutionAfterPermissionWrite(t *testing.T) {
 					t.Fatal("stop did not resume after the permission write")
 				}
 				if next != "same" {
-					ticket := pending.beginReview()
-					if ticket == nil {
-						t.Fatal("a stale stop withdrew permissions")
-					}
-					ticket.Close()
+					rtEqual(t, turn.stopped, false)
 				}
 			})
 		}
