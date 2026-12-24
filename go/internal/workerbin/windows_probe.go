@@ -33,7 +33,7 @@ func runWindowsProbe(command workerCommandWindowsProbe) error {
 		return writeStdout(out)
 	}
 	if command.mode == "ownership" {
-		data, err := os.ReadFile(filepath.Join(command.root, "ownership.json"))
+		data, err := core.WorkerRecoveryRecords(command.root)
 		if err != nil {
 			return err
 		}

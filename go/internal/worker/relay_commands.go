@@ -1678,8 +1678,8 @@ func (r *DurableRelay) finishRelayLocalCommand(commandID string) error {
 	if r.isQueuedRecoveryCancel(commandID) {
 		target := *r.snapshot.CancellingPromptID
 		if r.snapshot.HandledCommands[target].TerminalOrdinal == nil {
-			if _, err := r.RecordCommandInterrupted(target, core.OutcomeReasonRequestedCancellation,
-				"User cancelled queued restart recovery"); err != nil {
+			if _, err := r.recordWordedInterruption(target, core.OutcomeReasonRequestedCancellation,
+				l10n.Msg("User cancelled queued restart recovery")); err != nil {
 				return err
 			}
 		}
@@ -2766,9 +2766,21 @@ func (r *DurableRelay) RecordCommandRejected(commandID string, reason core.Outco
 	return ordinal, nil
 }
 
+// RecordCommandInterrupted records an interruption whose message stays as it
+// is for every reader, such as an error's text.
 func (r *DurableRelay) RecordCommandInterrupted(commandID string, reason core.OutcomeReason, message string) (uint64, error) {
+	return r.recordInterruption(commandID, reason, message, nil)
+}
+
+// recordWordedInterruption records an interruption that words says, which each
+// reader words in its own language.
+func (r *DurableRelay) recordWordedInterruption(commandID string, reason core.OutcomeReason, words l10n.Message) (uint64, error) {
+	return r.recordInterruption(commandID, reason, words.English(), &words)
+}
+
+func (r *DurableRelay) recordInterruption(commandID string, reason core.OutcomeReason, message string, words *l10n.Message) (uint64, error) {
 	machine := core.DispatchMachineBorrowed(&r.snapshot)
-	interrupted, ok := dispatchLastEffect(core.DispatchStep(&machine, core.DispatchEventInterrupt{CommandID: commandID, Reason: reason, Message: message})).(core.DispatchEffectInterrupted)
+	interrupted, ok := dispatchLastEffect(core.DispatchStep(&machine, core.DispatchEventInterrupt{CommandID: commandID, Reason: reason, Message: message, Words: words})).(core.DispatchEffectInterrupted)
 	if !ok {
 		panic("interruption must return a decision")
 	}
