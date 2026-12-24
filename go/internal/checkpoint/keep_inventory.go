@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,91 +30,123 @@ func NewKeepInventory(move *core.MoveKeep) KeepInventory {
 	return k
 }
 
-// keepPresent decides whether an entry that failed to open or stat is scratch
-// to discard. A running agent can delete one during the scan. One that cannot
-// be read is still there, so it needs consent but must not block a suspend.
-func keepPresent(err error) (bool, error) {
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return false, nil
-	case errors.Is(err, fs.ErrPermission):
-		return true, nil
+// A disappearing entry needs no consent. Any other read failure might
+// hide scratch, so ask for consent without blocking the operation.
+func unreadableKeep(err error) bool {
+	if errors.Is(err, fs.ErrNotExist) {
+		return false
 	}
-	return false, err
+	slog.Debug("treating unreadable keep path as present", "error", err)
+	return true
 }
 
-func (k *KeepInventory) Scan(checkout CheckoutKey, root string, dryRun bool) error {
-	absolute, err := filepath.Abs(root)
-	if err != nil {
-		return err
-	}
-	children, err := os.ReadDir(root)
-	if err != nil {
-		present, err := keepPresent(err)
-		if present {
-			k.Dirs = append(k.Dirs, core.KeepDir{Checkout: checkout, Path: absolute})
+func (k *KeepInventory) Scan(checkout CheckoutKey, root string, dryRun bool) {
+	absolute := root
+	if !filepath.IsAbs(root) {
+		path, err := core.AbsolutePath(root)
+		if err != nil {
+			slog.Debug("cannot resolve keep directory", "error", err)
+		} else {
+			absolute = path
 		}
-		return err
 	}
-	loose := false
-	for _, child := range children {
-		path := filepath.Join(absolute, child.Name())
-		if !child.IsDir() {
-			if !loose {
-				k.Dirs = append(k.Dirs, core.KeepDir{Checkout: checkout, Path: absolute})
-				loose = true
+	loose := core.KeepDir{Checkout: checkout, Path: absolute}
+	// Split without cleaning: a symlink followed by .. can lead to a
+	// different checkout. Lstat both components without a trailing slash.
+	parent, _ := filepath.Split(absolute)
+	if parent != "" {
+		info, err := os.Lstat(parent[:len(parent)-1])
+		if err != nil {
+			if unreadableKeep(err) {
+				k.Dirs = append(k.Dirs, loose)
 			}
-			if dryRun {
-				info, err := child.Info()
-				if err != nil {
-					if _, err := keepPresent(err); err != nil {
-						return err
-					}
-					continue
-				}
-				k.Bytes = core.SaturatingAddUint64(k.Bytes, uint64(info.Size()))
+			return
+		}
+		if !info.IsDir() {
+			return
+		}
+	}
+	info, err := os.Lstat(absolute)
+	if err != nil {
+		if unreadableKeep(err) {
+			k.Dirs = append(k.Dirs, loose)
+		}
+		return
+	}
+	if !info.IsDir() {
+		k.Dirs = append(k.Dirs, loose)
+		if dryRun {
+			k.Bytes = core.SaturatingAddUint64(k.Bytes, uint64(info.Size()))
+		}
+		return
+	}
+	children, err := os.ReadDir(absolute)
+	if err != nil {
+		if unreadableKeep(err) {
+			k.Dirs = append(k.Dirs, loose)
+		}
+		return
+	}
+	reportedLoose := false
+	for _, child := range children {
+		if !child.IsDir() {
+			if reportedLoose && !dryRun {
+				continue
+			}
+			if keepFile(child, dryRun, &k.Bytes) && !reportedLoose {
+				k.Dirs = append(k.Dirs, loose)
+				reportedLoose = true
 			}
 			continue
 		}
+		path := gitJoin(absolute, child.Name())
 		var found bool
 		if k.move != nil && k.move.Carries(root, child.Name()) {
-			found, err = k.scanSkipped(path, dryRun)
+			found = k.scanSkipped(path, dryRun)
 		} else {
-			found, err = scanKeepTree(path, dryRun, &k.Bytes)
-		}
-		if err != nil {
-			return err
+			found = scanKeepTree(path, dryRun, &k.Bytes)
 		}
 		if found {
-			k.Dirs = append(k.Dirs, core.KeepDir{Checkout: checkout, Path: path})
+			k.Dirs = append(k.Dirs, core.KeepDir{Checkout: checkout, Path: path, SessionID: child.Name()})
 		}
 	}
-	return nil
+}
+
+func keepFile(child fs.DirEntry, dryRun bool, total *uint64) bool {
+	if dryRun {
+		info, err := child.Info()
+		if err != nil {
+			return unreadableKeep(err)
+		}
+		*total = core.SaturatingAddUint64(*total, uint64(info.Size()))
+	}
+	return true
 }
 
 // Visit only exclusions in the directory being transferred. Never follow a
 // symlink on the way to an exclusion. Nested exclusions get their own size,
 // but count only once toward the total.
-func (k *KeepInventory) scanSkipped(root string, dryRun bool) (bool, error) {
+func (k *KeepInventory) scanSkipped(root string, dryRun bool) bool {
 	found := false
 	var parent string
 	for i, skip := range k.Skipped {
 		path := root
 		var info fs.FileInfo
-		for _, part := range strings.Split(filepath.ToSlash(skip.Path), "/") {
+		for part := range strings.SplitSeq(filepath.ToSlash(skip.Path), "/") {
 			if info != nil && !info.IsDir() {
 				info = nil
 				break
 			}
-			path = filepath.Join(path, part)
+			path = gitJoin(path, part)
 			var err error
 			info, err = os.Lstat(path)
 			if err != nil {
-				present, err := keepPresent(err)
-				if err != nil {
-					return false, err
+				if unreadableKeep(err) {
+					if !dryRun {
+						return true
+					}
+					found = true
 				}
-				found = found || present
 				info = nil
 				break
 			}
@@ -123,18 +156,14 @@ func (k *KeepInventory) scanSkipped(root string, dryRun bool) (bool, error) {
 		}
 		var size uint64
 		if info.IsDir() {
-			present, err := scanKeepTree(path, dryRun, &size)
-			if err != nil {
-				return false, err
-			}
-			if !present {
+			if !scanKeepTree(path, dryRun, &size) {
 				continue
 			}
 		} else {
 			size = uint64(info.Size())
 		}
 		if !dryRun {
-			return true, nil
+			return true
 		}
 		found = true
 		k.Skipped[i].Bytes = core.SaturatingAddUint64(k.Skipped[i].Bytes, size)
@@ -143,64 +172,49 @@ func (k *KeepInventory) scanSkipped(root string, dryRun bool) (bool, error) {
 			k.Bytes = core.SaturatingAddUint64(k.Bytes, size)
 		}
 	}
-	return found, nil
+	return found
 }
 
-// scanKeepTree looks for a file anywhere below root and, for a dry run, adds up
-// the sizes. It closes each directory before it enters the next, so the depth
-// of the tree doesn't matter.
-func scanKeepTree(root string, dryRun bool, total *uint64) (bool, error) {
+// Close each directory before entering the next, regardless of tree depth.
+func scanKeepTree(root string, dryRun bool, total *uint64) bool {
 	found := false
 	pending := []string{root}
 	for len(pending) > 0 && (dryRun || !found) {
 		last := len(pending) - 1
 		directory := pending[last]
 		pending = pending[:last]
-		present, err := scanKeepDirectory(directory, dryRun, total, &pending)
-		if err != nil {
-			return false, err
+		if scanKeepDirectory(directory, dryRun, total, &pending) {
+			found = true
 		}
-		found = found || present
 	}
-	return found, nil
+	return found
 }
 
-// scanKeepDirectory reads in batches so finding a file doesn't require sorting
-// or even listing the rest of a large directory. Only a dry run needs file
-// metadata.
-func scanKeepDirectory(path string, dryRun bool, total *uint64, pending *[]string) (bool, error) {
+// Read in batches so finding a file doesn't require listing the entire directory.
+func scanKeepDirectory(path string, dryRun bool, total *uint64, pending *[]string) bool {
 	dir, err := os.Open(path)
 	if err != nil {
-		return keepPresent(err)
+		return unreadableKeep(err)
 	}
 	defer dir.Close() //nolint:errcheck // read-only directory
 	found := false
 	for {
 		children, err := dir.ReadDir(128)
-		if err == io.EOF {
-			return found, nil
-		}
-		if err != nil {
-			present, err := keepPresent(err)
-			return found || present, err
-		}
 		for _, child := range children {
 			if child.IsDir() {
-				*pending = append(*pending, filepath.Join(path, child.Name()))
-				continue
-			}
-			found = true
-			if !dryRun {
-				return true, nil
-			}
-			info, err := child.Info()
-			if err != nil {
-				if _, err := keepPresent(err); err != nil {
-					return false, err
+				*pending = append(*pending, gitJoin(path, child.Name()))
+			} else if keepFile(child, dryRun, total) {
+				if !dryRun {
+					return true
 				}
-				continue
+				found = true
 			}
-			*total = core.SaturatingAddUint64(*total, uint64(info.Size()))
+		}
+		if err == io.EOF {
+			return found
+		}
+		if err != nil {
+			return unreadableKeep(err) || found
 		}
 	}
 }

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LoaderCircle } from 'lucide-react';
 import { ApiError, prepareMove, selectProviderProfile } from '../../api/client';
 import {
+  checkoutLabel,
   isSummaryRow,
   normalizeMountAccess,
   serializeAdditionalMount,
@@ -820,7 +821,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                   )}
                   {suspend.operations.map((operation, index) => (
                     <p key={`${operation.kind}:${index}`} className="text-sm text-warn">
-                      {tf('In-flight %s in %s.', operation.kind, operation.checkout.repository_id)}
+                      {tf('In-flight %s in %s.', operation.kind, checkoutLabel(operation.checkout, operation.checkout.repository_id))}
                     </p>
                   ))}
                   {suspend.blockers.map(blocker => (

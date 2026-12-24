@@ -3494,7 +3494,7 @@ func formatSuspendDryRun(preflight *core.SuspendPreflight) string {
 	if len(preflight.Operations) > 0 {
 		line(l10n.T("in-progress operations (would be aborted):"))
 		for _, operation := range preflight.Operations {
-			fmt.Fprintf(&out, "  - %s (%s)\n", operation.Kind, operation.Checkout.RepositoryID)
+			fmt.Fprintf(&out, "  - %s (%s)\n", operation.DisplayName(), operation.Checkout.RepositoryID)
 		}
 	}
 	if untracked := preflight.UntrackedDisplayPaths(); len(untracked) > 0 {

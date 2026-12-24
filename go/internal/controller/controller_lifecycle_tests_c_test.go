@@ -401,8 +401,7 @@ func TestMoveKeepPreflightAndCaptureShareSourceSelection(t *testing.T) {
 	requireNoError(t, err)
 	sourceKeepDirectory, err := controller.moveSourceKeepDir(source, &backend, core.ProcessExecutor{})
 	requireNoError(t, err)
-	keep, err := core.NewMoveKeep(sourceKeepDirectory, []string{"./excluded"})
-	requireNoError(t, err)
+	keep := core.MoveKeepSpec{Directory: sourceKeepDirectory, Skipped: []string{"./excluded"}}
 	captureInput, err := checkpoint.ManagedCloneSnapshotInput(
 		HostCheckoutRepository,
 		repo,
@@ -449,6 +448,14 @@ func TestMoveKeepPreflightAndCaptureShareSourceSelection(t *testing.T) {
 	}
 	lifecycleCGit(repo, "worktree", "unlock", outside)
 	lifecycleCGit(repo, "worktree", "remove", outside)
+
+	// The preview can fail to load. The final source-side check still has
+	// to reject an invalid exclusion before accepting the stop.
+	invalid := core.MoveKeepSpec{Directory: sourceKeepDirectory, Skipped: []string{"../outside"}}
+	_, err = controller.checkOriginDeltaPreflight(name, &core.SuspendConsent{DiscardUntracked: core.UntrackedConsent{Kind: core.ConsentAny}}, &invalid, nil, core.ProcessExecutor{})
+	if err == nil || !strings.Contains(err.Error(), "../outside") {
+		t.Fatalf("invalid Move exclusion: %v", err)
+	}
 
 	preflight, skips, err := controller.checkpointPreflight(
 		name,

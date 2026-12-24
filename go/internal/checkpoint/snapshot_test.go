@@ -3576,7 +3576,7 @@ func TestKeepDirConsentCoversNewAndChangedFiles(t *testing.T) {
 	snapMustDo(os.WriteFile(path, []byte("first"), 0o644))
 	before := snapMust(os.Stat(path))
 	keep := NewKeepInventory(nil)
-	snapMustDo(keep.Scan(core.DefaultCheckoutKey(), directory, false))
+	keep.Scan(core.DefaultCheckoutKey(), directory, false)
 	preflight := core.SuspendPreflight{KeepDirs: keep.Dirs}
 	consent := preflight.ShownUntrackedConsent()
 	snapMustDo(os.WriteFile(path, []byte("other"), 0o644))
@@ -3698,4 +3698,62 @@ func TestLiveCaptureAcceptedOriginHandlesOfflineRepointAndUnfetchedTips(t *testi
 	if got := snapGit(restored, "rev-parse", "HEAD"); got != head {
 		t.Fatalf("restored HEAD %s, want %s", got, head)
 	}
+}
+
+// Hard-won: #2478: preflight omitted untracked files in linked worktrees.
+func TestSuspendPreflightLinkedWorktreeConsent(t *testing.T) {
+	t.Parallel()
+	root := newSnapRepo(t)
+	const linked = ".claude/worktrees/x"
+	tree := filepath.Join(root.checkout, linked)
+	snapGit(root.checkout, "worktree", "add", "--detach", tree)
+	snapMustDo(os.WriteFile(filepath.Join(tree, "notes.txt"), []byte("scratch"), 0o600))
+	spec := core.WorkerSuspendPreflightSpec{SessionID: "s", Repositories: []core.WorkerPreflightRepo{{ID: "workspace", Path: root.checkout}}}
+	result := snapMust(SuspendPreflight(&spec, fileGit{}))
+	if len(result.Untracked) != 1 || filepath.ToSlash(result.Untracked[0].Checkout.CheckoutPath) != linked || result.Untracked[0].Path != "notes.txt" {
+		t.Fatalf("linked inventory: %+v", result)
+	}
+	preflight := core.SuspendPreflight{Untracked: result.Untracked}
+	capture := func(consent CaptureConsent) error {
+		_, err := CaptureWorkspaceSnapshot(fileGit{}, root.checkout, CheckoutOwnershipManaged(), filepath.Join(root.temp, "snapshot"), consent, nil)
+		return err
+	}
+	if _, ok := refusedAs[SnapshotRefusedUntracked](capture(CaptureConsent{})); !ok {
+		t.Fatal("accepted without linked worktree consent")
+	}
+	shown := preflight.ShownConsent()
+	snapMustDo(capture(shown.CaptureConsent()))
+}
+
+func TestKeepDirScanDistinguishesFilesAndLinks(t *testing.T) {
+	t.Parallel()
+	checkout := core.DefaultCheckoutKey()
+	base := t.TempDir()
+	parent := filepath.Join(base, ".mj")
+	root := filepath.Join(parent, "keep")
+	check := func(want bool) {
+		t.Helper()
+		for _, dry := range []bool{false, true} {
+			keep := NewKeepInventory(nil)
+			keep.Scan(checkout, root, dry)
+			if want && (len(keep.Dirs) != 1 || keep.Dirs[0].Path != root || keep.Dirs[0].SessionID != "") || !want && len(keep.Dirs) != 0 {
+				t.Fatalf("dry=%v, want loose=%v, got %+v", dry, want, keep.Dirs)
+			}
+		}
+	}
+	snapMustDo(os.WriteFile(parent, []byte("file"), 0o600))
+	check(false)
+	snapMustDo(os.Remove(parent))
+	snapMustDo(os.Mkdir(parent, 0o700))
+	snapMustDo(os.WriteFile(root, []byte("loose"), 0o600))
+	check(true)
+	snapMustDo(os.Remove(root))
+	outside := t.TempDir()
+	snapMustDo(core.InstallDirectoryLink(outside, root))
+	check(true)
+	snapMustDo(os.Remove(root))
+	snapMustDo(os.Remove(parent))
+	snapMustDo(os.WriteFile(filepath.Join(outside, "keep"), []byte("outside"), 0o600))
+	snapMustDo(core.InstallDirectoryLink(outside, parent))
+	check(false)
 }

@@ -50,7 +50,7 @@ func (k *CheckoutKey) UnmarshalJSON(data []byte) error {
 }
 
 func (k CheckoutKey) equal(other CheckoutKey) bool {
-	return k.RepositoryID == other.RepositoryID && comparePaths(k.CheckoutPath, other.CheckoutPath) == 0
+	return k.RepositoryID == other.RepositoryID && gitPathKey(k.CheckoutPath) == gitPathKey(other.CheckoutPath)
 }
 
 // UntrackedItemKind names an UntrackedItem variant; the values are the wire
@@ -146,10 +146,39 @@ func (i *UntrackedItem) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// Use the same component equality as comparePaths, including for checkout paths.
+// Git uses slash-separated paths even when the daemon runs on Windows.
+// A backslash can be part of a name. Never resolve ".." across a symlink.
+func gitPathKey(path string) string {
+	var key strings.Builder
+	for part := range strings.SplitSeq(path, "/") {
+		if part == "" || part == "." {
+			continue
+		}
+		if key.Len() > 0 {
+			key.WriteByte('/')
+		}
+		key.WriteString(part)
+	}
+	return key.String()
+}
+
+// DisplayPath qualifies a Git path with the linked worktree.
+func (k CheckoutKey) DisplayPath(path string) string {
+	return JoinForSSH(SshHostOsPosix, k.CheckoutPath, path)
+}
+
+// DisplayLabel identifies a worktree without making a stash or operation
+// look like a file.
+func (k CheckoutKey) DisplayLabel(label string) string {
+	if k.CheckoutPath == "" {
+		return label
+	}
+	return k.CheckoutPath + ": " + label
+}
+
 func (i UntrackedItem) key() UntrackedItem {
-	i.Checkout.CheckoutPath = HostPathKey(i.Checkout.CheckoutPath)
-	i.Path = HostPathKey(i.Path)
+	i.Checkout.CheckoutPath = gitPathKey(i.Checkout.CheckoutPath)
+	i.Path = gitPathKey(i.Path)
 	return i
 }
 
@@ -314,6 +343,8 @@ type GitOperation struct {
 	Kind     GitOperationKind `json:"kind"`
 }
 
+func (o GitOperation) DisplayName() string { return o.Checkout.DisplayLabel(o.Kind.String()) }
+
 func (o *GitOperation) UnmarshalJSON(data []byte) error {
 	type plain GitOperation
 	if err := agentRequireFields(data, "checkout", "kind"); err != nil {
@@ -373,7 +404,7 @@ type CaptureConsent struct {
 	// MoveKeep: older workers ignore this field and keep requiring consent
 	// for these files. They cannot silently discard them because of the new
 	// exemption.
-	MoveKeep *MoveKeep `json:"move_keep,omitempty"`
+	MoveKeep *MoveKeepSpec `json:"move_keep,omitempty"`
 }
 
 // SuspendConsent is the consent persisted on `sessions.closing_consent`
@@ -453,6 +484,7 @@ func (s *SuspendUntrackedStash) UnmarshalJSON(data []byte) error {
 // KeepDir describes a nonempty directory on the target. The controller
 // supplies its title from the session records.
 type KeepDir struct {
+	SessionID    string        `json:"session_id,omitempty"`
 	Checkout     CheckoutKey   `json:"checkout"`
 	Path         string        `json:"path"`
 	Title        string        `json:"title"`
@@ -693,7 +725,7 @@ type WorkerSuspendPreflightSpec struct {
 	SessionID    string                `json:"session_id"`
 	Repositories []WorkerPreflightRepo `json:"repositories"`
 	DryRun       bool                  `json:"dry_run"`
-	MoveKeep     *MoveKeep             `json:"move_keep,omitempty"`
+	MoveKeep     *MoveKeepSpec         `json:"move_keep,omitempty"`
 }
 
 func (s WorkerSuspendPreflightSpec) MarshalJSON() ([]byte, error) {
@@ -887,13 +919,13 @@ func suspendShortCommit(commit string) string {
 func (p *SuspendPreflight) UntrackedDisplayPaths() []string {
 	paths := make([]string, 0, p.UntrackedCount())
 	for _, entry := range p.Untracked {
-		paths = append(paths, entry.Path)
+		paths = append(paths, entry.Checkout.DisplayPath(entry.Path))
 	}
 	for _, entry := range p.NestedRepositories {
-		paths = append(paths, entry.Path+" (nested repository)")
+		paths = append(paths, entry.Checkout.DisplayPath(entry.Path)+" (nested repository)")
 	}
 	for _, entry := range p.UntrackedStashes {
-		paths = append(paths, fmt.Sprintf("stash %s (%s)", suspendShortCommit(entry.Commit), entry.Message))
+		paths = append(paths, entry.Checkout.DisplayLabel(fmt.Sprintf("stash %s (%s)", suspendShortCommit(entry.Commit), entry.Message)))
 	}
 	return paths
 }
@@ -906,11 +938,11 @@ func FormatDroppedUntracked(items []UntrackedItem) string {
 	for _, item := range items[:min(len(items), 5)] {
 		switch item.Kind {
 		case UntrackedItemPath, UntrackedItemNestedRepository:
-			sample = append(sample, debugString(item.Path))
+			sample = append(sample, debugString(item.Checkout.DisplayPath(item.Path)))
 		case UntrackedItemKeepDir:
 			sample = append(sample, debugString(".mj/keep/"))
 		case UntrackedItemStash:
-			sample = append(sample, "stash "+suspendShortCommit(item.Commit))
+			sample = append(sample, item.Checkout.DisplayLabel("stash "+suspendShortCommit(item.Commit)))
 		}
 	}
 	return fmt.Sprintf("%d (%s)", len(items), strings.Join(sample, ", "))

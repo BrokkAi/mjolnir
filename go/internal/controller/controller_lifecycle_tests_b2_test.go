@@ -30,7 +30,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
-	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
 // Answers every command as a present target, except the platform probe,
@@ -445,7 +444,7 @@ func (preflightHereExecutor) ExecuteWithStdin(_ *core.CommandSpec, stdin io.Read
 	if err := json.NewDecoder(stdin).Decode(&spec); err != nil {
 		return core.CommandOutput{}, err
 	}
-	result, err := worker.RunSuspendPreflight(&spec, checkpoint.SystemGit{})
+	result, err := checkpoint.SuspendPreflight(&spec, checkpoint.SystemGit{})
 	if err != nil {
 		return core.CommandOutput{}, err
 	}

@@ -112,12 +112,20 @@ func TestSuspendConsentLargeInventoryPreservesComponentEquality(t *testing.T) {
 		current[i] = UntrackedItem{Kind: UntrackedItemPath, Checkout: CheckoutKey{"repo", "work/tree"}, Path: "dir/" + strconv.Itoa(i)}
 	}
 	current[0].Path = "dir/other/../0"
+	current[1].Path = `dir\1`
+	current[2].Checkout.CheckoutPath = `work\tree`
 	consent := UntrackedConsent{Kind: ConsentShown, Shown: items}
 	start := time.Now()
 	missing := consent.Uncovered(current)
 	t.Logf("checked %d paths in %s", len(current), time.Since(start))
-	if len(missing) != 1 || missing[0] != current[0] {
+	if !reflect.DeepEqual(missing, current[:3]) {
 		t.Fatalf("unexpected uncovered paths: %d", len(missing))
+	}
+	op := ShownOperation{Kind: GitOperationKindMerge, Checkout: items[2].Checkout}
+	operations := OperationConsent{Kind: ConsentShown, Shown: []ShownOperation{op}}
+	op.Checkout = current[2].Checkout
+	if operations.Covers(&op) {
+		t.Fatal("backslash in a Git worktree name matched a slash")
 	}
 }
 
@@ -138,5 +146,25 @@ func TestEveryInterruptSuspendRefusalNamesTheFlagInEveryLanguage(t *testing.T) {
 				t.Errorf("%s: %q does not name %s", language, text, InterruptRefusalHint)
 			}
 		}
+	}
+}
+
+func TestMoveKeepExclusionsReachTheSourceUnchanged(t *testing.T) {
+	spec := WorkerSuspendPreflightSpec{SessionID: "s", MoveKeep: &MoveKeepSpec{Directory: "/repo/.mj/keep/s", Skipped: []string{"build/cache", "./a//b"}}}
+	encoded, err := json.Marshal(spec)
+	const want = `{"session_id":"s","repositories":[],"dry_run":false,"move_keep":{"directory":"/repo/.mj/keep/s","skipped":["build/cache","./a//b"]}}`
+	if err != nil || string(encoded) != want {
+		t.Fatalf("preflight %s, error %v", encoded, err)
+	}
+	var decoded WorkerSuspendPreflightSpec
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(decoded.MoveKeep, spec.MoveKeep) {
+		t.Fatalf("changed paths: %+v", decoded.MoveKeep)
+	}
+	capture, err := json.Marshal(CaptureConsent{MoveKeep: decoded.MoveKeep})
+	if err != nil || !strings.Contains(string(capture), `"move_keep":{"directory":"/repo/.mj/keep/s","skipped":["build/cache","./a//b"]}`) {
+		t.Fatalf("capture %s, error %v", capture, err)
 	}
 }

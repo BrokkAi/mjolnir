@@ -1454,6 +1454,15 @@ export interface CheckoutKey {
   checkout_path: string;
 }
 
+/** Git paths use slashes regardless of the viewer's platform. */
+export function checkoutPath({ checkout, path }: UntrackedPath): string {
+  return checkout.checkout_path ? `${checkout.checkout_path}/${path}` : path;
+}
+
+export function checkoutLabel(checkout: CheckoutKey, label: string): string {
+  return checkout.checkout_path ? `${checkout.checkout_path}: ${label}` : label;
+}
+
 /** Default externally tagged: PascalCase variant names. */
 export type UntrackedItem =
   | { Path: { checkout: CheckoutKey; path: string } }
@@ -1493,6 +1502,7 @@ export interface SuspendUntrackedStash {
 }
 
 export interface KeepDir {
+  session_id?: string;
   checkout: CheckoutKey;
   path: string;
   title: string;

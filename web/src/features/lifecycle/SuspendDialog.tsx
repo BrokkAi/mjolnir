@@ -1,6 +1,7 @@
 import { AlertTriangle, CheckCircle2, LoaderCircle, RefreshCw } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { suspendPreflight } from '../../api/client';
+import { checkoutLabel, checkoutPath } from '../../api/types';
 import type {
   ControllerAction,
   ExistingCheckpointSummary,
@@ -313,7 +314,7 @@ export function SuspendDialog({
                   <div>
                     <p className="text-xs font-medium text-fg">{t('Files')}</p>
                     {pathList(
-                      preflight.untracked.map(entry => entry.path),
+                      preflight.untracked.map(checkoutPath),
                       tc('file list', 'None'),
                     )}
                   </div>
@@ -322,7 +323,7 @@ export function SuspendDialog({
                   <div>
                     <p className="text-xs font-medium text-fg">{t('Nested repositories')}</p>
                     {pathList(
-                      preflight.nested_repositories.map(entry => tf('%s (nested repository)', entry.path)),
+                      preflight.nested_repositories.map(entry => tf('%s (nested repository)', checkoutPath(entry))),
                       tc('file list', 'None'),
                     )}
                   </div>
@@ -332,7 +333,7 @@ export function SuspendDialog({
                     <p className="text-xs font-medium text-fg">{t('Untracked stashes')}</p>
                     {pathList(
                       preflight.untracked_stashes.map(entry =>
-                        tf('stash %s (%s)', entry.commit.slice(0, 8), entry.message),
+                        checkoutLabel(entry.checkout, tf('stash %s (%s)', entry.commit.slice(0, 8), entry.message)),
                       ),
                       tc('file list', 'None'),
                     )}
@@ -361,7 +362,7 @@ export function SuspendDialog({
                 <p className="text-xs text-fg">
                   {tf(
                     '%s: conflict resolution is discarded.',
-                    operations.map(operation => operation.kind).join(', '),
+                    operations.map(operation => checkoutLabel(operation.checkout, operation.kind)).join(', '),
                   )}
                 </p>
                 <label className="flex items-start gap-2 rounded-lg bg-danger/5 p-2 text-xs text-fg">

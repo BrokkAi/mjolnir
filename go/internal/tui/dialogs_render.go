@@ -1830,7 +1830,7 @@ func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width
 		if len(preflight.Operations) > 0 {
 			kinds := make([]string, 0, len(preflight.Operations))
 			for _, operation := range preflight.Operations {
-				kinds = append(kinds, operation.Kind.String())
+				kinds = append(kinds, operation.DisplayName())
 			}
 			lines = append(lines, chat.StyledLine(
 				l10n.F("In-progress Git operation (%s) will be aborted, discarding conflict resolution.", strings.Join(kinds, ", ")),

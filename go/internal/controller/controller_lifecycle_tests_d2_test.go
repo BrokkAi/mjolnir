@@ -496,7 +496,7 @@ func (f *remotePreflightStageFake) ExecuteWithStdin(command *core.CommandSpec, i
 			// A Windows target's paths, read by a daemon on any system.
 			KeepDirs: []core.KeepDir{
 				{Checkout: core.DefaultCheckoutKey(), Path: `C:\repo\.mj\keep`},
-				{Checkout: core.DefaultCheckoutKey(), Path: `C:\repo\.mj\keep\` + spec.SessionID},
+				{Checkout: core.DefaultCheckoutKey(), SessionID: spec.SessionID, Path: `C:\repo\.mj\keep\` + spec.SessionID},
 			},
 		}
 		for _, repo := range spec.Repositories {

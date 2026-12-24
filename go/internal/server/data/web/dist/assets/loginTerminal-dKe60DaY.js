@@ -1,4 +1,4 @@
-import{D as Xr,E as jr,A as Qt,L as Gr,F as os}from"./client-Dkd_ycb_.js";import"./react-CYB-yf_v.js";/**
+import{F as Xr,G as jr,A as Qt,L as Gr,H as os}from"./client-Ual1SJKh.js";import"./react-CYB-yf_v.js";/**
  * Copyright (c) 2014-2024 The xterm.js authors. All rights reserved.
  * @license MIT
  *

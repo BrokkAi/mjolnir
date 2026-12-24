@@ -248,14 +248,17 @@ func TestUnreadableKeepDirectoryNeedsConsentButDoesNotBlock(t *testing.T) {
 	}
 	for _, mode := range []os.FileMode{0o000, 0o444} {
 		keepDir := t.TempDir()
-		locked := filepath.Join(keepDir, "session", "locked")
+		locked := filepath.Join(keepDir, "session")
+		if mode == 0o444 {
+			locked = filepath.Join(locked, "locked")
+		}
 		snapMustDo(os.MkdirAll(filepath.Join(locked, "nested"), 0o755))
 		snapMustDo(os.Chmod(locked, mode))
 		t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
 		checkout := core.DefaultCheckoutKey()
 		for _, dryRun := range []bool{false, true} {
 			keep := NewKeepInventory(nil)
-			snapMustDo(keep.Scan(checkout, keepDir, dryRun))
+			keep.Scan(checkout, keepDir, dryRun)
 			if len(keep.Dirs) != 1 || filepath.Base(keep.Dirs[0].Path) != "session" {
 				t.Fatalf("mode %o, dry run %v: %+v", mode, dryRun, keep.Dirs)
 			}
@@ -362,5 +365,23 @@ func TestRestoreAnchorsALegacyRelativeOriginAtTheFinalCheckout(t *testing.T) {
 	}
 	if got := snapGit(staging, "rev-parse", "HEAD"); got != snapshot.Metadata.Head.Commit {
 		t.Fatalf("%q != %q", got, snapshot.Metadata.Head.Commit)
+	}
+}
+
+// Resolving ".." before following a symlink inspects a different checkout.
+func TestKeepDirScanPreservesParentAfterLink(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	target := filepath.Join(base, "target")
+	snapMustDo(os.MkdirAll(filepath.Join(target, "child"), 0o755))
+	snapMustDo(os.Symlink(filepath.Join(target, "child"), filepath.Join(base, "link")))
+	actual := filepath.Join(target, ".mj/keep/session")
+	snapMustDo(os.MkdirAll(actual, 0o755))
+	snapMustDo(os.WriteFile(filepath.Join(actual, "scratch"), []byte("data"), 0o600))
+	root := base + "/link/../.mj/keep"
+	keep := NewKeepInventory(nil)
+	keep.Scan(core.DefaultCheckoutKey(), root, true)
+	if len(keep.Dirs) != 1 || keep.Dirs[0].Path != root+"/session" || keep.Bytes != 4 {
+		t.Fatalf("wrong checkout: %+v", keep)
 	}
 }

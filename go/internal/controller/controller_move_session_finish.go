@@ -47,19 +47,19 @@ func moveFinishLivenessAnswer(output core.CommandOutput) string {
 	return strings.TrimSpace(core.LossyUTF8(output.Stdout))
 }
 
-func (c *Controller) moveKeepSelection(source *core.SessionRecord, selection *core.MoveSelection, executor core.CommandExecutor) (core.MoveKeep, error) {
+func (c *Controller) moveKeepSelection(source *core.SessionRecord, selection *core.MoveSelection, executor core.CommandExecutor) (core.MoveKeepSpec, error) {
 	if source.Target == nil {
-		return core.MoveKeep{}, errors.New("Move source target is missing")
+		return core.MoveKeepSpec{}, errors.New("Move source target is missing")
 	}
 	backend, err := targets.BackendLocator(source.Target, source, &c.Config)
 	if err != nil {
-		return core.MoveKeep{}, err
+		return core.MoveKeepSpec{}, err
 	}
 	directory, err := c.moveSourceKeepDir(source, &backend, executor)
 	if err != nil {
-		return core.MoveKeep{}, err
+		return core.MoveKeepSpec{}, err
 	}
-	return core.NewMoveKeep(directory, selection.SkipKeepPaths)
+	return core.MoveKeepSpec{Directory: directory, Skipped: selection.SkipKeepPaths}, nil
 }
 
 // FinishMoveResult has no context, so a prepared-destination cleanup it runs
