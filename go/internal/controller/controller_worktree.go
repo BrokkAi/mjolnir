@@ -2017,14 +2017,28 @@ func splitNonEmptyNUL(data []byte) [][]byte {
 	return records
 }
 
-// Count what `git status` reports, one entry per path. A rename's second
-// record names the original path, so it is consumed rather than counted.
+// statusHidingNothing is a `git status` that reports work which the user's
+// configuration, or an ignore setting the checkout has for a submodule, would
+// hide. Git runs another status inside each submodule. That one does not get
+// the options, but it does get the -c settings, which override its own
+// configuration. Only an ignore setting that a submodule has for a submodule
+// of its own still applies (#2410).
+func statusHidingNothing(untracked string, options ...string) []string {
+	return append([]string{
+		"-c", "status.showUntrackedFiles=" + untracked, "-c", "diff.ignoreSubmodules=none",
+		"status", "--porcelain=v1", "--untracked-files=" + untracked, "--ignore-submodules=none",
+	}, options...)
+}
+
+// Count what `git status` reports, one entry per path, whatever the user's
+// configuration hides. A rename's second record names the original path, so it
+// is consumed rather than counted.
 func worktreeDirtyFileCounts(executor core.CommandExecutor, checkoutPath string) (dirtyFileCounts, error) {
 	command := managedGitCommand(
 		core.SshTrafficClassControl,
 		core.ManagedWorktreeTargetLocal{},
 		checkoutPath,
-		[]string{"status", "--porcelain=v1", "-z"},
+		statusHidingNothing("normal", "-z"),
 		"read checkout status",
 	)
 	output, err := executor.Execute(&command)
@@ -2609,7 +2623,7 @@ func managedWorktreeCheckoutIsDirty(executor core.CommandExecutor, worktree *cor
 		executor,
 		worktree.Target,
 		worktree.WorktreeRoot,
-		[]string{"status", "--porcelain=v1", "--untracked-files=all"},
+		statusHidingNothing("all"),
 		"inspect managed worktree changes",
 	)
 	if err != nil {
