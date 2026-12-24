@@ -3176,11 +3176,11 @@ func (c *Controller) failInterruptedLifecycleWith(sessionID string, cause string
 // failed: a lifecycle operation that started after the observation owns
 // the session, and its own outcome must not be overwritten by this one.
 // Returns whether anything changed.
-func (c *Controller) FailUnreadySession(sessionID string, cause string, observedUpdatedAt string) (bool, error) {
+func (c *Controller) FailUnreadySession(sessionID string, cause string, observedState core.SessionState, observedUpdatedAt string) (bool, error) {
 	if record := c.State.Sessions.GetShared(sessionID); record != nil {
 		cause = launchFailureText(&c.Config, record.LastProfile, cause, "use Restart agent in the existing session")
 	}
-	record, err := store.FailUnreadySession(sessionID, cause, core.SessionStateRunning, observedUpdatedAt)
+	record, err := store.FailUnreadySession(sessionID, cause, observedState, observedUpdatedAt)
 	if err != nil {
 		return false, fmt.Errorf("persist a session whose harness never became usable: %w", err)
 	}
@@ -3189,18 +3189,6 @@ func (c *Controller) FailUnreadySession(sessionID string, cause string, observed
 	}
 	c.State.Sessions.Insert(sessionID, *record)
 	return true, nil
-}
-
-// Persist a worker-reported harness failure from an async lifecycle
-// method that only has a shared controller reference. The revision check
-// still belongs to the controller loaded from the current store.
-func (c *Controller) persistHarnessPreparationFailure(ctx context.Context, sessionID string, cause string, observedUpdatedAt string) error {
-	loaded, err := ControllerLoad()
-	if err != nil {
-		return err
-	}
-	_, err = loaded.FailUnreadySession(sessionID, cause, observedUpdatedAt)
-	return err
 }
 
 // Publish a safe lifecycle failure even if a previous internal error exists.

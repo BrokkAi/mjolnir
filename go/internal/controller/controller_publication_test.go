@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -115,6 +116,74 @@ func TestPublicationCheckNeverFetchesFromAPromisorRemote(t *testing.T) {
 		}
 		if packs() != before {
 			t.Fatal("the publication check downloaded objects")
+		}
+	}
+	check(core.ProcessExecutor{}, core.ManagedWorktreeTargetLocal{})
+	if runtime.GOOS != "windows" {
+		check(sshHostExecutor{}, core.ManagedWorktreeTargetSsh{Destination: "host.test"})
+	}
+}
+
+// strictRevListExecutor fails the test on an input line that `rev-list
+// --stdin` refuses before Git 2.42 (#2256), whichever Git runs the test.
+type strictRevListExecutor struct {
+	core.CommandExecutor
+	t *testing.T
+}
+
+func (e strictRevListExecutor) ExecuteWithStdin(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	data, err := io.ReadAll(input)
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
+	for line := range strings.Lines(string(data)) {
+		if strings.HasPrefix(line, "-") {
+			e.t.Errorf("Git before 2.42 refuses the input line %q", line)
+		}
+	}
+	return e.CommandExecutor.ExecuteWithStdin(command, strings.NewReader(string(data)))
+}
+
+// #2262: one argument per branch tip overflowed the 128 KiB that Linux allows
+// for an SSH command line and the 32,767 characters of a Windows one.
+func TestPublicationCheckWithThousandsOfBranches(t *testing.T) {
+	source := CommittedRepository(t)
+	saved := store.TestGit(source, []string{"rev-parse", "HEAD"})
+	var stream strings.Builder
+	const branches = 4000
+	for i := range branches {
+		fmt.Fprintf(&stream, "commit refs/heads/b%d\ncommitter t <t@example.test> %d +0000\ndata 0\nfrom %s\n\n", i, 1700000000+i, saved)
+	}
+	imported := core.NewCommandSpec("git", []string{"-C", source, "fast-import", "--quiet"})
+	output, err := core.ProcessExecutor{}.ExecuteWithStdin(&imported, strings.NewReader(stream.String()))
+	requireNoError(t, err)
+	if output.Status != 0 {
+		t.Fatalf("fast-import: %s", output.Stderr)
+	}
+	refs := map[string]string{}
+	for _, line := range rustLines(store.TestGit(source, []string{"for-each-ref", "--format=%(objectname) %(refname)", "refs/heads/b*"})) {
+		oid, name, _ := strings.Cut(line, " ")
+		refs[name] = oid
+	}
+	if len(refs) != branches {
+		t.Fatalf("%d branches", len(refs))
+	}
+	store.TestGit(source, []string{"commit", "--allow-empty", "-m", "never pushed"})
+	unpublished := store.TestGit(source, []string{"rev-parse", "HEAD"})
+	check := func(executor core.CommandExecutor, target core.ManagedWorktreeTarget) {
+		t.Helper()
+		verify := func(heads ...string) error {
+			_, err := verifyPublishedRefs(strictRevListExecutor{executor, t}, []publicationEvidence{{heads: heads}}, refs, target, source)
+			return err
+		}
+		if err := verify(saved); err != nil {
+			t.Errorf("published: %.200s", err.Error())
+		}
+		if err := verify(saved, unpublished); err == nil || !strings.Contains(err.Error(), "not confirmed on the remote") {
+			t.Errorf("unpublished: %.200v", err)
+		}
+		if err := verify(saved, strings.Repeat("b", len(saved))); err == nil || !strings.Contains(err.Error(), "status 128") {
+			t.Errorf("absent: %.200v", err)
 		}
 	}
 	check(core.ProcessExecutor{}, core.ManagedWorktreeTargetLocal{})

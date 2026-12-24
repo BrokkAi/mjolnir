@@ -1,5 +1,5 @@
 action: None
-action: MoveSession { subagents: Some(None), oracle_choice: None, consent: SuspendConsent { interrupt: false, discard_untracked: None, abort_operations: None, without_checkpoint: false, confirm_no_checkpoint: false, history_only: false }, skip_keep_paths: [], session_id: "session-1", profile_id: "codex-1", target_template_id: "podman", additional_mounts: [], resource_allocation: Some(Container { cpus: 4, memory_bytes: 8589934592 }), clear_resource_allocation: false, preparation_request_id: Some(1), queue: Some(Discard) }
+action: MoveSession { subagents: Some(None), oracle_choice: None, consent: SuspendConsent { interrupt: false, discard_untracked: None, abort_operations: None, without_checkpoint: false, confirm_no_checkpoint: false, history_only: false }, skip_keep_paths: [], session_id: "session-1", profile_id: "codex-1", target_template_id: "podman", additional_mounts: [], resource_allocation: None, clear_resource_allocation: false, preparation_request_id: Some(1), queue: Some(Discard) }
 === move_recovery_review_shows_checkpoint_time (140x40) ===
 ╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
 │ default                                  ≡ ││                                                                                            │
@@ -14,7 +14,7 @@ action: MoveSession { subagents: Some(None), oracle_choice: None, consent: Suspe
 │  Idle  podman  codex-1    │ Profile: codex-1                                                                 │                           │
 │  │ No messages yet        │ Project: hel                                                                     │                           │
 │  │                        │ Target: podman (local Podman)                                                    │                           │
-│                           │ Compute: 4 CPU / 8.0G                                                            │                           │
+│                           │ Compute: 4 CPU / 8.0G  (Mjolnir's default size)                                  │                           │
 │                           │                                                                                  │                           │
 │                           │ Source host is gone. Resume will restore from the live checkpoint taken at       │                           │
 │                           │ 2026-12-04T12:00:00Z; later work is not included. Run `mj resume --session       │                           │
@@ -202,7 +202,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │hel ─────────────────────  ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
 │› ■ ACP pretty name        │                                                                                  │                           │
 │  Stopped  podman  codex-  │   TARGET  KIND          CPU     MEM (GiB)     STATUS                             │                           │
-│  │ No messages yet        │   podman  local Podman  —       —                                                │                           │
+│  │ No messages yet        │   podman  local Podman  4       8                                                │                           │
 │  │                        │ ☐ Save as default sizing                                                         │                           │
 │                           │ Host totals unavailable; resource limits cannot be checked.                      │                           │
 │                           │                                                                                  │                           │
@@ -368,7 +368,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │  Stopped  podman  codex-  │ Profile: codex-1                                                                 │                           │
 │  │ No messages yet        │ Project: hel                                                                     │                           │
 │  │                        │ Target: podman (local Podman)                                                    │                           │
-│                           │ Compute: fixed/default resources                                                 │                           │
+│                           │ Compute: 4 CPU / 8.0G  (Mjolnir's default size)                                  │                           │
 │                           │                                                                                  │                           │
 │                           │ Attached directories: 0                                                          │                           │
 │                           │                                                                                  │                           │
@@ -506,7 +506,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   ╭ × New session · 2/4 target ──────────────────────────╮
   │                                                      │
   │   TARGET  KIND        CPU     MEM (GiB)     STATUS   │
-  │   podman  local Pod…  —       —                      │
+  │   podman  local Pod…  4       8                      │
   │ ☐ Save as default sizing                             │
   │ Host totals unavailable; resource limits cannot be   │
   │ checked.                                             │
@@ -600,7 +600,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │ Profile: codex-1                                     │
   │ Project: hel                                         │
   │ Target: podman (local Podman)                        │
-  │ Compute: fixed/default resources                     │
+  │ Compute: 4 CPU / 8.0G  (Mjolnir's default size)      │
   │                                                      │
   │ Attached directories: 0                              │
   │                                                      │
@@ -1736,7 +1736,7 @@ selection: podman (the next visible row; docker is hidden)
 │                           │                                                                                  │                           │
 │  Priority — nothing need  │   TARGET  KIND          CPU     MEM (GiB)     STATUS                             │                           │
 │                           │   bare    localhost     —       —                                                │                           │
-│No sessions yet            │   podman  local Podman  —       —                                                │                           │
+│No sessions yet            │   podman  local Podman  4       8                                                │                           │
 │Create new work or open a  │ ☐ Save as default sizing                                                         │                           │
 │                           │ Host totals unavailable; resource limits cannot be checked.                      │                           │
 │                           │                                                                                  │                           │
