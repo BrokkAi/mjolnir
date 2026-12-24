@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -123,127 +123,6 @@ func TestFailedNodePreflightRetainsErrorBeforeProvisioning(t *testing.T) {
 	}
 }
 
-func TestFailedNewWorkerStartRetainsSessionOnlyAfterTargetCleanup(t *testing.T) {
-	sessionID := "0123456789abcdef0123456789abcdef"
-	template, err := core.UnmarshalTargetTemplateJSON([]byte(
-		`{"kind":"ssh-bare","host":"builder","user":"original","permissions":"yolo","workspace_prefix":"workspaces"}`))
-	requireNoError(t, err)
-	targetRuntime := core.TargetRuntimeSettingsFromTemplate(template)
-	session := core.SessionRecord{
-		PublishedMirrorAtMs:       nil,
-		LifecycleGenerationPinned: false,
-		OracleChoice:              nil,
-
-		NotificationsIgnored:  false,
-		Project:               nil,
-		TargetRuntime:         &targetRuntime,
-		MachineID:             nil,
-		LaunchBase:            nil,
-		LaunchBranch:          nil,
-		Checkout:              nil,
-		Publication:           nil,
-		BuildCache:            nil,
-		ContainerWorkspace:    nil,
-		Subagents:             nil,
-		CreateManagedWorktree: nil,
-		WorkspaceID:           core.DefaultWorkspaceID,
-		Archived:              false,
-		ID:                    sessionID,
-		Title:                 "new session",
-		HarnessKind:           core.HarnessKindKimi,
-		LastProfile:           "kimi",
-		StagedAwsProfile:      nil,
-		BundleID:              "raw-project",
-		ProjectDirectory:      ctlStr("/srv/project"),
-		ManagedWorktree:       nil,
-		Review:                nil,
-		NoProjectMemory:       false,
-		NoGithubEvents:        false,
-		NoGithubCredentials:   false,
-		TargetTemplateID:      "remote",
-		AdditionalMounts:      []core.AdditionalMount{},
-		State:                 core.SessionStateDisconnected,
-		Target: core.TargetLocatorSshBare{
-			Host:      "builder",
-			Workspace: ".local/share/hel/workspaces/" + sessionID,
-			WorkerID:  nil,
-		},
-		NativeSessionID:           nil,
-		ACPSessionTitle:           nil,
-		SessionTitleOverride:      nil,
-		CreatedAt:                 "2026-08-12T00:00:00Z",
-		UpdatedAt:                 "2026-08-12T00:00:00Z",
-		ViewedThroughEventOrdinal: 0,
-		DraftInput:                "",
-		LastError:                 nil,
-		DismissedFailure:          nil,
-		FailureGeneration:         0,
-		LastCheckpointError:       nil,
-		Checkpoint:                nil,
-	}
-	runtimeSettings := session.TargetRuntime
-	cleaned := core.NewStateState()
-	cleaned.Sessions.Insert(sessionID, session)
-
-	original := "create ACP session: Authentication required\nACP bridge stderr:\ninitialize ACP bridge: invalid_grant"
-	recorded := "worker bootstrap failed: " + original
-	home := t.TempDir()
-	config := core.DefaultConfig()
-	config.Profiles["kimi"] = core.NewHarnessProfile(core.HarnessKindKimi, home)
-	failureText := launchFailureText(&config, "kimi", original, "retry the launch")
-	failure := applyFailedNewSessionRollback(&cleaned, sessionID, failureText, nil)
-
-	retained := cleaned.Sessions.Index(sessionID)
-	if retained.State != core.SessionStateError {
-		t.Fatalf("state = %v, want Error", retained.State)
-	}
-	if retained.Target != nil {
-		t.Fatalf("target = %v, want none", retained.Target)
-	}
-	if retained.LastError == nil || *retained.LastError != recorded {
-		t.Fatalf("last error = %v, want %q", retained.LastError, recorded)
-	}
-	if !strings.Contains(failure.Error(), "failed session retained") {
-		t.Fatalf("failure = %q", failure.Error())
-	}
-
-	session.State = core.SessionStateDisconnected
-	cleanupFailed := core.NewStateState()
-	cleanupFailed.Sessions.Insert(sessionID, session)
-	authError := "create ACP session (" + core.PromptAuthRequiredMarker + "): Authentication required"
-	failureText = launchFailureText(&config, "kimi", authError, "retry the launch")
-	failure = applyFailedNewSessionRollback(&cleanupFailed, sessionID, failureText, ctlStr("ssh unavailable"))
-	retained = cleanupFailed.Sessions.GetShared(sessionID)
-	if retained == nil {
-		t.Fatal("called unwrap on None: the session is gone")
-	}
-	if retained.State != core.SessionStateStartupCleanup {
-		t.Fatalf("state = %v, want StartupCleanup", retained.State)
-	}
-	if retained.Target == nil {
-		t.Fatal("the target was dropped although its cleanup failed")
-	}
-	// `runtimeSettings` shares its pointer with the record, as Rust's Arc
-	// does, so the settings are also compared with ones built apart from it.
-	if !reflect.DeepEqual(retained.TargetRuntime, runtimeSettings) {
-		t.Fatalf("target runtime = %+v, want %+v", retained.TargetRuntime, runtimeSettings)
-	}
-	rebuilt := core.TargetRuntimeSettingsFromTemplate(template)
-	if retained.TargetRuntime == nil || !reflect.DeepEqual(*retained.TargetRuntime, rebuilt) {
-		t.Fatalf("target runtime = %+v, want %+v", retained.TargetRuntime, rebuilt)
-	}
-	if !strings.Contains(failure.Error(), "cleanup") {
-		t.Fatalf("failure = %q", failure.Error())
-	}
-	if !strings.Contains(failure.Error(), "mj login --profile kimi") {
-		t.Fatalf("failure = %q", failure.Error())
-	}
-	want := "worker bootstrap failed: " + failure.Error()
-	if retained.LastError == nil || *retained.LastError != want {
-		t.Fatalf("last error = %v, want %q", retained.LastError, want)
-	}
-}
-
 // R2-2: `mj daemon restart` while a new session was starting left it
 // disconnected for good. The stopping daemon cancels the launch, and the
 // rollback removes the worker and its files before it records the failure.
@@ -293,13 +172,7 @@ func TestAFailedLaunchIsRecordedBeforeItsTargetIsRemoved(t *testing.T) {
 	ctx := context.Background()
 	cleanup := &durableStateAtCleanup{sessionID: sessionID}
 	requireNoError(t, store.WorkerTestScope(ctx, sessionID, func(ctx context.Context) error {
-		_, err := controller.rollbackFailedNewSessionWith(
-			ctx,
-			sessionID,
-			errors.New("operation cancelled while connecting to the worker relay"),
-			cleanup,
-		)
-		return err
+		return controller.failStartup(ctx, sessionID, errors.New("operation cancelled while connecting to the worker relay"), cleanup)
 	}))
 
 	seen := cleanup.observed()
@@ -348,15 +221,12 @@ func TestAFailedLaunchIsRecordedBeforeItsTargetIsRemoved(t *testing.T) {
 		BaseCommit:             nil,
 	}
 	requireNoError(t, controller.persistSessionState(sessionID))
-	requireNoError(t, store.WorkerTestScope(ctx, sessionID, func(ctx context.Context) error {
-		_, err := controller.rollbackFailedNewSessionWith(
-			ctx,
-			sessionID,
-			errors.New("launch failed"),
-			refused,
-		)
-		return err
-	}))
+	err = store.WorkerTestScope(ctx, sessionID, func(ctx context.Context) error {
+		return controller.failStartup(ctx, sessionID, sessiontypes.HarnessPreparationFailure{Step: "login", ErrorText: "initialize ACP bridge (" + core.PromptAuthRequiredMarker + "): login required"}, refused)
+	})
+	if !errors.Is(err, core.ErrRetryScheduled) {
+		t.Fatalf("failed teardown = %v, want one the daemon retries", err)
+	}
 	if got := stops.Load(); got != 1 {
 		t.Fatalf("stop commands = %d, want 1: failed stop must prevent checkout cleanup", got)
 	}
@@ -365,8 +235,17 @@ func TestAFailedLaunchIsRecordedBeforeItsTargetIsRemoved(t *testing.T) {
 	if state := reloaded.State.Sessions.Index(sessionID).State; state != core.SessionStateStartupCleanup {
 		t.Fatalf("reloaded state = %v, want StartupCleanup", state)
 	}
-	if reloaded.State.Sessions.Index(sessionID).ManagedWorktree == nil {
+	pending := reloaded.State.Sessions.Index(sessionID)
+	if pending.ManagedWorktree == nil {
 		t.Fatal("the managed worktree was dropped although the stop failed")
+	}
+	if pending.Target == nil {
+		t.Fatal("the target was dropped although the stop failed")
+	}
+	for _, want := range []string{"worker bootstrap failed: ", "mj login --profile codex", "; startup cleanup failed: "} {
+		if pending.LastError == nil || !strings.Contains(*pending.LastError, want) {
+			t.Fatalf("last error = %v, want it to contain %q", pending.LastError, want)
+		}
 	}
 }
 

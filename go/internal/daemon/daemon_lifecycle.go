@@ -1184,8 +1184,12 @@ func (t *lifecycleTask) run() {
 		})
 	}
 	switch kind {
-	case lifecycleKindSuspend, lifecycleKindRestart, lifecycleKindUpgradeContainer, lifecycleKindCreate, lifecycleKindCleanup, lifecycleKindArchiveStopped:
+	case lifecycleKindSuspend, lifecycleKindRestart, lifecycleKindUpgradeContainer, lifecycleKindCleanup, lifecycleKindArchiveStopped:
 		handedOff = stoppedForShutdown()
+	case lifecycleKindCreate:
+		// A create a person cancelled ends here, even when shutdown stopped
+		// its cleanup.
+		handedOff = t.operationControl.cancelledForShutdown()
 	case lifecycleKindPark, lifecycleKindStartupCleanup:
 		// One that finished anyway left nothing for the replacement.
 		handedOff = result.Err != nil && stoppedForShutdown()

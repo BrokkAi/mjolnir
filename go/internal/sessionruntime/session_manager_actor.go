@@ -210,11 +210,11 @@ func TerminalForReconnect(state core.SessionState) bool {
 // SessionHasEnded is whether a session's durable state means it has really
 // ended, as opposed to passing through a state on the way to running again.
 //
-// This is TerminalForReconnect without `StartupCleanup`: provisioning enters
-// that state before retrying a worker start that failed before it published
-// its socket, and the retry can end in `Running`. The relay actor may stop on
-// `StartupCleanup` (nothing answers on the socket meanwhile), but whoever
-// waits on the session's outcome must not treat it as ended.
+// This is TerminalForReconnect without `StartupCleanup`: the daemon is still
+// removing a failed start then, and a person can launch the session again from
+// that state. The relay actor may stop on `StartupCleanup` (nothing answers on
+// the socket meanwhile), but whoever waits on the session's outcome must not
+// treat it as ended.
 func SessionHasEnded(state core.SessionState) bool {
 	return state != core.SessionStateStartupCleanup && TerminalForReconnect(state)
 }
