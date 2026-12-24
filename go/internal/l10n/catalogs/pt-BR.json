@@ -1109,6 +1109,7 @@
       "one": "... e mais %d",
       "other": "... e mais %d"
     },
+    ".mj/keep files that cannot be copied": "Arquivos .mj/keep que não podem ser copiados",
     ".mj/keep/: %s, not saved by suspend; copy out anything you need first, for example with `mj fetch`": ".mj/keep/: %s, não é salvo pela suspensão; copie antes o que precisar, por exemplo com `mj fetch`",
     "/%s is not a Mjolnir or agent command; it was not sent": "/%s não é um comando do Mjolnir nem do agente; não foi enviado",
     "/clear requires an idle session with no queued work": "/clear exige uma sessão ociosa sem trabalho na fila",
