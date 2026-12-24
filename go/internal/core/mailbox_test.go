@@ -749,16 +749,33 @@ func TestMailboxDeliveryPathSteeringRecordsContextAndInstructions(t *testing.T) 
 func TestClearQueuedPromptsAcceptsPreservingMailboxWakeAndLegacyAll(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
+		heldWake    bool
 		removed     []string
 		wantLeftIDs []string
 	}{
 		{name: "preserves_wake", removed: []string{"user-1"}, wantLeftIDs: []string{"mailbox-wake-1"}},
 		{name: "legacy_clears_all", removed: []string{"mailbox-wake-1", "user-1"}, wantLeftIDs: nil},
+		{name: "mixed_clears_held_wake_preserves_normal_wake", heldWake: true, removed: []string{"mailbox-wake-held", "user-1"}, wantLeftIDs: []string{"mailbox-wake-1"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			snapshot := NewRelaySnapshot("clear-" + tc.name)
+			if tc.heldWake {
+				heldEvent := MailboxEvent{Key: "w-held", Source: "parent", Wake: true, CreatedAtMs: 0, Body: MailboxEventBodyParentMessage{Text: "held"}}
+				snapshot.PendingMailboxEvents = append(snapshot.PendingMailboxEvents, heldEvent)
+				applyTestObservation(t, &snapshot, RelayObservationCommandQueued{
+					CommandID:   "mailbox-wake-held",
+					Command:     RelayCommandMailboxWake{Events: []MailboxEvent{heldEvent}},
+					CreatedAtMs: 0,
+				})
+				snapshot.Steering = &SteeringOperation{
+					CommandID:      "steer-legacy-1",
+					ActivePromptID: "active-ended-1",
+					QueuedPromptID: "mailbox-wake-held",
+					Status:         SteeringStatusUnconfirmed,
+				}
+			}
 			wakeEvent := MailboxEvent{Key: "w1", Source: "parent", Wake: true, CreatedAtMs: 1, Body: MailboxEventBodyParentMessage{Text: "hi"}}
-			snapshot.PendingMailboxEvents = []MailboxEvent{wakeEvent}
+			snapshot.PendingMailboxEvents = append(snapshot.PendingMailboxEvents, wakeEvent)
 			applyTestObservation(t, &snapshot, RelayObservationCommandQueued{
 				CommandID:   "mailbox-wake-1",
 				Command:     RelayCommandMailboxWake{Events: []MailboxEvent{wakeEvent}},
@@ -787,6 +804,9 @@ func TestClearQueuedPromptsAcceptsPreservingMailboxWakeAndLegacyAll(t *testing.T
 			}
 			if !slices.Equal(gotLeft, tc.wantLeftIDs) {
 				t.Fatalf("remaining queued = %v, want %v", gotLeft, tc.wantLeftIDs)
+			}
+			if tc.heldWake && snapshot.Steering != nil && snapshot.Steering.HoldsQueue() {
+				t.Fatalf("expected legacy hold to clear after removing held wake: %#v", snapshot.Steering)
 			}
 		})
 	}

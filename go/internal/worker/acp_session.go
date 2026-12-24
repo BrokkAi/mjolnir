@@ -2238,7 +2238,19 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 			return SessionRestartResume{Value: string(s.sessionID)}, true, nil
 		case turnSteeringTimeout:
 			stopTimer(&steeringDeadline)
-			if pendingSteer == nil || pendingSteer.isMailbox() {
+			if pendingSteer == nil {
+				continue
+			}
+			if pendingSteer.isMailbox() {
+				pending := *pendingSteer
+				pendingSteer = nil
+				pending.drop()
+				slog.Warn("ACP mailbox steering timed out after 30s, leaving mail pending for the next turn", "lease_id", pending.mailboxLeaseID)
+				if err := s.emit(core.RuntimeEventMailboxSteerReleased{
+					LeaseID: pending.mailboxLeaseID, ActivePromptID: pending.mailboxActivePromptID,
+				}); err != nil {
+					return nil, true, err
+				}
 				continue
 			}
 			if err := s.emit(core.RuntimeEventSteeringUnconfirmed{
@@ -2340,6 +2352,8 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 				steer.mailboxLeaseID = command.LeaseID
 				steer.mailboxActivePromptID = requestID
 				pendingSteer = &steer
+				stopTimer(&steeringDeadline)
+				steeringDeadline = time.NewTimer(30 * time.Second)
 			case CommandRequestSteer:
 				if command.ActivePromptID != requestID || !promptRunning || cancelDeadline != nil || pendingSteer != nil ||
 					completedSteerResponse != nil || unsettledPromotedSteer != nil || !s.steeringSupported {

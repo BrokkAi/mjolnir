@@ -180,6 +180,20 @@ func (s *RelaySnapshot) FinalizeSteeringAndCancelling() {
 	}
 }
 
+// RemovableQueuedPrompt reports whether commandID may be removed by a user
+// queue edit: ordinary queued commands plus a legacy unconfirmed steering hold
+// on a mailbox wake, while protecting normal mailbox wakes.
+func (s *RelaySnapshot) RemovableQueuedPrompt(commandID string) bool {
+	if !CarriesMailboxWake(commandID) {
+		return true
+	}
+	if s.Steering == nil {
+		return false
+	}
+	held, ok := s.Steering.UncertainHeldPrompt()
+	return ok && held == commandID
+}
+
 func terminalizeRemovedPrompts(snapshot *RelaySnapshot, removedCommandIDs []string, terminalOrdinal uint64) error {
 	var retained []acpschema.ContentBlock
 	var frozenContexts []string
@@ -1087,14 +1101,14 @@ func (s *RelaySnapshot) ApplyCommandCompleted(commandID string, observedKind *Re
 			return incompatible()
 		}
 		all := make([]string, 0, len(snapshot.QueuedPrompts))
-		nonWake := make([]string, 0, len(snapshot.QueuedPrompts))
+		removable := make([]string, 0, len(snapshot.QueuedPrompts))
 		for _, queued := range snapshot.QueuedPrompts {
 			all = append(all, queued.CommandID)
-			if !CarriesMailboxWake(queued.CommandID) {
-				nonWake = append(nonWake, queued.CommandID)
+			if snapshot.RemovableQueuedPrompt(queued.CommandID) {
+				removable = append(removable, queued.CommandID)
 			}
 		}
-		if !slices.Equal(nonWake, changed.RemovedCommandIds) && !slices.Equal(all, changed.RemovedCommandIds) {
+		if !slices.Equal(removable, changed.RemovedCommandIds) && !slices.Equal(all, changed.RemovedCommandIds) {
 			return errors.New("cleared queue outcome does not match the durable queue")
 		}
 		if err := terminalizeRemovedPrompts(snapshot, changed.RemovedCommandIds, ordinal); err != nil {

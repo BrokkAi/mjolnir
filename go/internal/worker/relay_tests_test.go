@@ -1351,6 +1351,11 @@ func TestDshMailboxSteersPendingEventsWithoutQueueing(t *testing.T) {
 				rtEqual(t, next.Prompt, []schema.ContentBlock{relayTextBlock(core.RenderMailboxEvents(batch[1:]))})
 				return
 			}
+			// A stale release for another lease must not clear this lease or block the prompt.
+			rtNoErr(relay.ReleaseMailboxSteer("stale-lease-id", steer.ActivePromptID))
+			if relay.activeMailboxSteer == nil || relay.activeMailboxSteer.leaseID != steer.LeaseID {
+				t.Fatal("stale release mutated active mailbox steer lease")
+			}
 			blocked := ""
 			if outcome == "rejected" {
 				blocked = steer.ActivePromptID
@@ -7220,6 +7225,41 @@ func TestWakeHeadTurnControlsAndLegacyHeldWakeRemoval(t *testing.T) {
 		t.Fatalf("legacy held wake removal was refused: %#v", refusal)
 	}
 	rtEqual(t, len(relay.snapshot.QueuedPrompts), 0)
+
+	// ClearQueuedPrompts on a mixed [held wake, normal wake, user] queue drops
+	// the legacy held wake and user prompt, resolves the hold, preserves the
+	// unrelated wake, and lets that wake promote.
+	temp2 := t.TempDir()
+	relay2 := rtMust(openRelay(t, temp2, session, "test"))
+	relay2.SetSteeringDeliveryMode(core.HarnessKindDsh, false)
+	relay2.SetSteeringSupported(rtBool(true))
+	relay2.setAcpReady(true)
+	submitRelay(relay2, "active-turn-2", prompt("work"))
+	rtMust(relay2.ClaimPendingCommands(true))
+	heldWakeID := "mailbox-wake-legacy02"
+	normalWakeID := "mailbox-wake-normal02"
+	submitRelay(relay2, heldWakeID, prompt("held wake body"))
+	submitRelay(relay2, normalWakeID, prompt("normal wake body"))
+	submitRelay(relay2, "user-prompt-2", prompt("follow up"))
+	relay2.snapshot.Steering = &core.SteeringOperation{
+		CommandID:      "steer-legacy-2",
+		ActivePromptID: "active-turn-2",
+		QueuedPromptID: heldWakeID,
+		Status:         core.SteeringStatusUnconfirmed,
+	}
+	rtMust(relay2.RecordCommandCompleted("active-turn-2", core.RelayCommandOutcomePrompt{StopReason: "end_turn"}))
+	submitRelay(relay2, "clear-mixed-queue", core.RelayCommandClearQueuedPrompts{})
+	if relay2.snapshot.Steering != nil && relay2.snapshot.Steering.HoldsQueue() {
+		t.Fatalf("clear did not resolve legacy held wake: %#v", relay2.snapshot.Steering)
+	}
+	for _, removedID := range []string{heldWakeID, "user-prompt-2"} {
+		if handled := relay2.snapshot.HandledCommands[removedID]; handled.TerminalOrdinal == nil {
+			t.Fatalf("expected %s to be removed by clear", removedID)
+		}
+	}
+	claimed := rtMust(relay2.ClaimPendingCommands(true))
+	rtEqual(t, len(claimed), 1)
+	rtEqual(t, claimed[0].CommandID, normalWakeID)
 }
 
 func TestInterruptQueuedRecoveryFollowsOnlyTheSamePromotedPrompt(t *testing.T) {

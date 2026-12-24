@@ -1367,7 +1367,7 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 	if remove, ok := command.(core.RelayCommandRemoveQueuedPrompt); ok {
 		// Protect normal wakes from user queue removal, while still allowing
 		// explicit discard of a legacy unconfirmed steering hold.
-		if core.CarriesMailboxWake(remove.QueuedCommandID) && r.uncertainHeldPrompt() != remove.QueuedCommandID {
+		if !r.snapshot.RemovableQueuedPrompt(remove.QueuedCommandID) {
 			return invalidRequest("cannot remove a mailbox wake")
 		}
 		if !slices.ContainsFunc(r.snapshot.QueuedPrompts, func(queued core.QueuedRelayPrompt) bool {
@@ -1751,7 +1751,7 @@ func (r *DurableRelay) finishRelayLocalCommand(commandID string) error {
 		}
 	case core.RelayCommandClearQueuedPrompts:
 		for _, queued := range r.snapshot.QueuedPrompts {
-			if core.CarriesMailboxWake(queued.CommandID) {
+			if !r.snapshot.RemovableQueuedPrompt(queued.CommandID) {
 				continue
 			}
 			removedCommandIDs = append(removedCommandIDs, queued.CommandID)
@@ -2177,20 +2177,16 @@ func (r *DurableRelay) AckMailboxSteer(leaseID, activePromptID string) (bool, er
 }
 
 // ReleaseMailboxSteer leaves mail pending and suppresses retries on the
-// current active prompt (whether returned because the turn is ending or
-// rejected by the bridge) until the turn ends.
-func (r *DurableRelay) ReleaseMailboxSteer(leaseID, blockedPromptID string) error {
-	var leasePromptID string
-	if r.activeMailboxSteer != nil && (leaseID == "" || r.activeMailboxSteer.leaseID == leaseID) {
-		leasePromptID = r.activeMailboxSteer.activePromptID
-		r.activeMailboxSteer = nil
+// lease's active prompt until that turn ends. Stale lease IDs are ignored
+// without mutating state.
+func (r *DurableRelay) ReleaseMailboxSteer(leaseID, _ string) error {
+	lease := r.activeMailboxSteer
+	if lease == nil || (leaseID != "" && lease.leaseID != leaseID) {
+		return nil
 	}
-	block := blockedPromptID
-	if block == "" {
-		block = leasePromptID
-	}
-	if block != "" && r.snapshot.ActivePrompt != nil && r.snapshot.ActivePrompt.CommandID == block {
-		r.mailboxSteerBlockedPromptID = block
+	r.activeMailboxSteer = nil
+	if r.snapshot.ActivePrompt != nil && r.snapshot.ActivePrompt.CommandID == lease.activePromptID {
+		r.mailboxSteerBlockedPromptID = lease.activePromptID
 	}
 	_, _, err := r.promoteNextQueuedCommand()
 	return err
