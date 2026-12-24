@@ -708,9 +708,9 @@ type pendingParkedMove struct {
 	unreadable string
 }
 
-// newPendingParkedMove records the Move. tookEffect is what the journal says
-// about it once it can be read.
-func newPendingParkedMove(t *testing.T, tookEffect bool) *pendingParkedMove {
+// newPendingParkedMove records the Move. The journal, once it can be read, does
+// not show it.
+func newPendingParkedMove(t *testing.T) *pendingParkedMove {
 	t.Helper()
 	id := core.LatchRelaySession
 	move := &pendingParkedMove{}
@@ -742,8 +742,8 @@ func newPendingParkedMove(t *testing.T, tookEffect bool) *pendingParkedMove {
 	move.unreadable = filepath.Join(move.root, "journal-unreadable")
 	fencedMustNoError(t, "make the journal unreadable", os.WriteFile(move.unreadable, nil, 0o600))
 	receipts, err := json.Marshal(map[string]any{"handled_commands": map[string]bool{
-		"parked-move:" + move.operation.OperationID:         tookEffect,
-		"parked-move-started:" + move.operation.OperationID: tookEffect,
+		"parked-move:" + move.operation.OperationID:         false,
+		"parked-move-started:" + move.operation.OperationID: false,
 	}})
 	fencedMustNoError(t, "encode the receipts", err)
 	// The worker answers for the root, and never starts.
@@ -846,7 +846,7 @@ func TestUnsettledParkedMoveReturnsToItsSourceWithoutDaemonRestart(t *testing.T)
 	}
 	installFencedWriter(t)
 	id := core.LatchRelaySession
-	move := newPendingParkedMove(t, false)
+	move := newPendingParkedMove(t)
 	state := moveTestRuntime(t, move.loaded, move.manager)
 	cancel := func() cancelLifecycleOutcome {
 		t.Helper()
@@ -922,55 +922,6 @@ func TestUnsettledParkedMoveReturnsToItsSourceWithoutDaemonRestart(t *testing.T)
 	}
 	move.await(t, "the live daemon did not settle the start", func(record *core.SessionRecord, current *core.MoveOperation) bool {
 		return record.State == core.SessionStateParked && record.LastProfile == move.source.LastProfile && current.Phase == core.MovePhaseCancelled
-	})
-}
-
-// Once the journal shows the Move, the destination owns the session and its
-// worker starts as an ordinary one, without a source to return to. The session
-// actor can then bring that worker up, but only Move recovery completes the Move.
-func TestParkedMoveThatTookEffectCompletesAfterItsRelaunchFails(t *testing.T) {
-	if _, isChild := parkedMoveRetryIsolated(t, "took-effect"); !isChild {
-		return
-	}
-	installFencedWriter(t)
-	id := core.LatchRelaySession
-	move := newPendingParkedMove(t, true)
-	move.makeJournalReadable(t)
-	state := moveTestRuntime(t, move.loaded, move.manager)
-	move.recover(t, state)
-	move.awaitPending(t)
-	if owned, err := store.ParkedMoveOwnsBoot(id); err != nil || owned {
-		t.Fatalf("the start still holds the source: %v, %v, after: %s", owned, err, *fencedMustLoadMove(t).Error)
-	}
-
-	// The session actor restarts the worker and sees it ready, which settles
-	// the start. It takes the same admission as a retry of the Move.
-	deadline := time.Now().Add(20 * time.Second)
-	for {
-		attempt, refusal := state.sessionGate().TryStart(id, core.BackgroundWorkRelayRecovery)
-		if refusal == nil {
-			owner, err := store.WorkerPermitAcquire(t.Context(), id, attempt)
-			fencedMustNoError(t, "own the worker", err)
-			pending, err := store.LoadWorkerRestart(id)
-			fencedMustNoError(t, "read the start", err)
-			if pending == nil {
-				t.Fatal("the failed relaunch left no start to settle")
-			}
-			fencedMustNoError(t, "settle the start", store.FinishWorkerRestart(owner.ScopeBlocking(t.Context()), id, pending.OperationID))
-			owner.Release()
-			attempt.Release()
-			break
-		}
-		if !time.Now().Before(deadline) {
-			t.Fatalf("the retry kept the session: %v", refusal.Holders)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	move.await(t, "the live daemon did not complete the Move", func(record *core.SessionRecord, current *core.MoveOperation) bool {
-		if record.State != core.SessionStateRunning || record.LastProfile != "destination" {
-			t.Fatalf("the session went back: %s on %s", record.State, record.LastProfile)
-		}
-		return current.Phase == core.MovePhaseCompleted
 	})
 }
 

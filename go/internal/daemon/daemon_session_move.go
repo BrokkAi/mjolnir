@@ -70,10 +70,9 @@ func unsettledMove(id string, operationID string) (core.MoveOperation, bool, err
 }
 
 // currentUnsettledMove is the session's Move when this daemon must run its
-// recovery again: the stop of its source, or the start of a parked session's
-// worker, has not settled. Only the stored Move decides that. How an attempt
-// ended does not, and neither does the worker's boot, which the session actor
-// can settle once the destination owns the session.
+// recovery again: the stop of its source has not settled, or it owns the start
+// of a parked session's worker, which nothing else in this daemon settles. The
+// store decides that, not how an attempt ended.
 func currentUnsettledMove(id string) (core.MoveOperation, bool, error) {
 	operation, err := store.LoadMoveOperation(id)
 	if err != nil {
@@ -96,9 +95,6 @@ func currentUnsettledMove(id string) (core.MoveOperation, bool, error) {
 	if closeRequested {
 		return core.MoveOperation{}, false, nil
 	}
-	if operation.StartsParkedSession(session.State) {
-		return *operation, true, nil
-	}
 	suspendGeneration, err := store.LoadSuspendGeneration(id)
 	if err != nil {
 		return core.MoveOperation{}, false, err
@@ -114,7 +110,11 @@ func currentUnsettledMove(id string) (core.MoveOperation, bool, error) {
 	) {
 		return *operation, true, nil
 	}
-	return core.MoveOperation{}, false, nil
+	ownsBoot, err := store.ParkedMoveOwnsBoot(id)
+	if err != nil || !ownsBoot {
+		return core.MoveOperation{}, false, err
+	}
+	return *operation, true, nil
 }
 
 // What a daemon-side lifecycle cancel did.
