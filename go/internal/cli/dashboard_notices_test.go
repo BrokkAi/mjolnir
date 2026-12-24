@@ -188,6 +188,9 @@ func noticeOperations(t *testing.T) *dashboardContext {
 // for the wizard that asked. A newer notice stays, also when it reads the same
 // because a second operation of the kind set it.
 func TestAnEndedOperationTakesDownOnlyItsOwnProgress(t *testing.T) {
+	if rerunInIsolatedChild(t, "MJ_TEST_ENDED_OPERATION_CHILD") {
+		return
+	}
 	launch := tui.DashboardActionCreateSession{WorkspaceID: core.DefaultWorkspaceID, TargetTemplateID: "podman", BundleID: "hel"}
 	refused := errors.New("refused")
 	wizard := func(d *tui.DashboardState) { d.BeginGo(tui.GoMode{}, true, nil) }
@@ -357,6 +360,9 @@ func TestAnEndedOperationTakesDownOnlyItsOwnProgress(t *testing.T) {
 // does that of its cancellation, which lasts until the suspension ends. The
 // daemon's answer to the cancellation only says that it was asked.
 func TestARefusedSuspensionTakesItsProgressDown(t *testing.T) {
+	if rerunInIsolatedChild(t, "MJ_TEST_REFUSED_SUSPENSION_CHILD") {
+		return
+	}
 	for _, test := range []struct {
 		name            string
 		cancel          bool

@@ -355,6 +355,9 @@ func TestARepairIsReportedAfterItsWizardIsGone(t *testing.T) {
 // Hard-won: #2541: the end of a repair removed another operation's notice, and
 // a repair whose wizard had closed left its progress on screen
 func TestARepairOfGitTrackingChangesOnlyItsOwnNotice(t *testing.T) {
+	if rerunInIsolatedChild(t, "MJ_TEST_REPAIR_NOTICE_CHILD") {
+		return
+	}
 	file := filepath.Join(t.TempDir(), "file")
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -431,6 +434,9 @@ func TestARepairOfGitTrackingChangesOnlyItsOwnNotice(t *testing.T) {
 // Hard-won: #2442: a passing check closed the dialog over the wizard, and
 // launched after Settings had replaced the wizard
 func TestACheckedArchiveRestoreStarts(t *testing.T) {
+	if rerunInIsolatedChild(t, "MJ_TEST_CHECKED_RESTORE_CHILD") {
+		return
+	}
 	file := filepath.Join(t.TempDir(), "file")
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		t.Fatal(err)
