@@ -5,11 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -453,6 +457,126 @@ func TestKeepS3SDKRejectsEmptyControlResponses(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+// keepS3TestBody replaces EOF with the error from fail, and counts closes.
+type keepS3TestBody struct {
+	io.Reader
+	fail   func() error
+	closed *int
+}
+
+func (b keepS3TestBody) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	if err == io.EOF && b.fail != nil {
+		err = b.fail()
+	}
+	return n, err
+}
+
+func (b keepS3TestBody) Close() error { *b.closed++; return nil }
+
+// Hard-won: #2422: a failed read of a result was reported as an invalid document, so the SDK did not retry it.
+func TestKeepS3SDKKeepsResultReadErrors(t *testing.T) {
+	reset := &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}
+	for _, prefix := range []string{"", "<Delete", "<DeleteResult>"} {
+		for _, tc := range []struct {
+			name               string
+			cause              error
+			failures, attempts int
+			want               error
+		}{
+			{"reset once", reset, 1, 2, nil},
+			{"reset always", reset, 3, 3, syscall.ECONNRESET},
+			{"truncated", io.ErrUnexpectedEOF, 3, 1, io.ErrUnexpectedEOF},
+			{"cancelled", net.ErrClosed, 3, 1, context.Canceled},
+		} {
+			t.Run(fmt.Sprintf("%s after %q", tc.name, prefix), func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				closed := make([]int, 3)
+				attempts := 0
+				c := testS3Client("http://s3.test")
+				c.config.HTTPClient = &http.Client{Transport: ec2FixtureTransport(func(r *http.Request) (*http.Response, error) {
+					body := keepS3TestBody{Reader: strings.NewReader("<DeleteResult/>"), closed: &closed[attempts]}
+					if attempts < tc.failures {
+						body.Reader = strings.NewReader(prefix)
+						body.fail = func() error {
+							if errors.Is(tc.want, context.Canceled) {
+								cancel()
+							}
+							return tc.cause
+						}
+					}
+					attempts++
+					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: body, ContentLength: -1, Request: r}, nil
+				})}
+				err := c.DeleteObjects(ctx, "bucket", []string{"key"})
+				if !errors.Is(err, tc.want) || errors.Is(err, errInvalidS3Result) || attempts != tc.attempts {
+					t.Fatalf("%d attempts, error %v", attempts, err)
+				}
+				for i := range attempts {
+					if closed[i] == 0 {
+						t.Errorf("response body %d was not closed", i+1)
+					}
+				}
+			})
+		}
+	}
+}
+
+// keepS3GatedRequestBody holds the transport's last look at the request body
+// until the caller reads the response. By then smithy has closed the body.
+type keepS3GatedRequestBody struct {
+	io.ReadCloser
+	reading <-chan struct{}
+}
+
+func (b keepS3GatedRequestBody) WriteTo(w io.Writer) (int64, error) {
+	<-b.reading
+	return io.Copy(w, b.ReadCloser)
+}
+
+type keepS3SignalBody struct {
+	io.ReadCloser
+	signal func()
+}
+
+func (b keepS3SignalBody) Read(p []byte) (int, error) {
+	b.signal()
+	return b.ReadCloser.Read(p)
+}
+
+// Hard-won: #2422: an answer that began before net/http finished with the request body closed its own connection (smithy-go before v1.31.2).
+func TestKeepS3SDKEarlyResponseKeepsItsConnection(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.(http.Flusher).Flush()
+		_, _ = io.WriteString(w, "<DeleteResult/>")
+	}))
+	defer srv.Close()
+	wrote := make(chan error, 3)
+	c := testS3Client(srv.URL)
+	c.config.HTTPClient = &http.Client{Transport: ec2FixtureTransport(func(r *http.Request) (*http.Response, error) {
+		reading := make(chan struct{})
+		signal := sync.OnceFunc(func() { close(reading) })
+		r = r.WithContext(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{
+			WroteRequest: func(info httptrace.WroteRequestInfo) { wrote <- info.Err },
+		}))
+		r.Body = keepS3GatedRequestBody{r.Body, reading}
+		resp, err := http.DefaultTransport.RoundTrip(r)
+		if err != nil {
+			signal()
+			return nil, err
+		}
+		resp.Body = keepS3SignalBody{resp.Body, signal}
+		return resp, nil
+	})}
+	if err := c.DeleteObjects(t.Context(), "bucket", []string{"key"}); err != nil {
+		t.Error(err)
+	}
+	if err := <-wrote; err != nil {
+		t.Errorf("the transport failed a request that the server answered: %v", err)
 	}
 }
 

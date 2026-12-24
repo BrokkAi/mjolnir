@@ -642,7 +642,7 @@ func recordWorkerLastWords() {
 		return
 	}
 	reason := "panic: " + core.PanicMessage(recovered)
-	core.DiagnosticStderr("%s", reason)
+	core.DiagnosticStderr("panic: %s", core.PanicReport(recovered))
 	if lastWordsRoot != "" {
 		root := lastWordsRoot
 		lastWordsGate.RecordOnceNonblocking(func() { writeWorkerExitRecord(root, reason) })
