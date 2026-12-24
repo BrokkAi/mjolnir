@@ -2387,6 +2387,21 @@ func (e *SubagentEndpoint) hasPendingLocalReviewRequests() bool {
 	return len(e.state.state.pendingLocalReviewRequests) != 0
 }
 
+// unfinishedEffects counts the accepted requests that the daemon has not
+// completed, without those that change nothing. A completion follows the
+// daemon's commit, so whatever is not counted here is in its store.
+func (e *SubagentEndpoint) unfinishedEffects() int {
+	e.state.mu.Lock()
+	defer e.state.mu.Unlock()
+	count := 0
+	for _, request := range e.state.state.requests {
+		if !request.Action.SideEffectFree() {
+			count++
+		}
+	}
+	return count
+}
+
 // effectiveReviewOpen is whether this worker's relay or its own unfinished
 // review requests hold a review open. Only then may a local handback or
 // finish settle.
@@ -3962,6 +3977,9 @@ func subagentsOpenEndpoint(root string, relay *RelayCell, subagentKind *core.Sub
 	endpoint.relay = relay
 	endpoint.subagentKind = subagentKind
 	endpoint.handbackTool = handbackTool
+	if err := relay.TryWrite(func(owner *DurableRelay) { owner.unfinishedToolRequests = endpoint.unfinishedEffects }); err != nil {
+		return nil, err
+	}
 	return endpoint, nil
 }
 
