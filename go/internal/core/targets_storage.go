@@ -35,6 +35,10 @@ import (
 //
 // The errno names count only as words of their own: `/work/enospc-repro` in
 // an unrelated error is a path, not a full disk.
+//
+// It reads English. A command whose failed writes must be recognised sets
+// LC_ALL=C on its target, where the shell and `cat` otherwise answer in the
+// host's language.
 func ReportsNoSpace(text string) bool {
 	lower := ASCIILowercase(text)
 	if strings.Contains(lower, "no space left on device") ||

@@ -2,6 +2,7 @@ package controller
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -22,6 +23,16 @@ func TestUploadOntoAFullRemoteDiskRecordsOnlyThatFileSystem(t *testing.T) {
 	core.InstallScriptOnlyFake(bin, "ssh", `for last; do :; done
 cd "$HOME" && exec sh -c "$last"
 `)
+	// The host's `cat` answers in the host's language unless told otherwise.
+	cat, err := exec.LookPath("cat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	core.InstallScriptOnlyFake(bin, "cat", `[ "$LC_ALL" != C ] || exec `+core.PosixQuote(cat)+`
+echo 'cat: Schreibfehler: Auf dem Gerät ist kein Speicherplatz mehr verfügbar' >&2
+exit 1
+`)
+	t.Setenv("LC_ALL", "POSIX")
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	core.SetSSHConnectionSharingForTest(&core.SshSharingForTest{Kind: core.SshSharingForTestDisabled})
 	t.Cleanup(func() { core.SetSSHConnectionSharingForTest(nil) })

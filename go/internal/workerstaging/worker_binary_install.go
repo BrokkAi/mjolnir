@@ -1467,7 +1467,7 @@ func RemoveReloadCandidate(executor core.CommandExecutor, locator *core.TargetsT
 // supervised stdin path as profiles.
 func UploadWorkerFile(executor core.CommandExecutor, ssh *core.SshTarget, source string, destination string, purpose string) error {
 	command := core.SSHCommand(core.SshTrafficClassBulk, ssh, []string{
-		"sh", "-c", "umask 077; exec cat > \"$1\"", "mj-upload", destination,
+		"sh", "-c", "export LC_ALL=C; umask 077; exec cat > \"$1\"", "mj-upload", destination,
 	}).WithPurpose(purpose).WithWritesPath(destination)
 	input, err := os.Open(source)
 	if err != nil {
