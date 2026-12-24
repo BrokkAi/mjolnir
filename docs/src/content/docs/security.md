@@ -394,6 +394,9 @@ Symbolic links inside an allowlisted profile entry are followed: the session
 receives the contents of the file or directory a link points to, even when the
 target is outside the harness home. Check where your profile's links point
 before you use it with a target. A link whose target is missing is skipped.
+On any runtime other than a `bare` one on this machine, the copy also leaves
+out [paths and folder trust](/profiles/#paths-in-a-profile) that the profile
+holds for this machine.
 Files outside the allowlist—such as general shell state, unrelated cloud
 credentials, and arbitrary caches—do not enter the session merely because they
 live beneath your home directory.
