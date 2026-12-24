@@ -3,7 +3,7 @@ import { isSummaryRow, type SessionRow } from '../../api/types';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { OverlaySheet } from './OverlaySheet';
 import { formatBytes, formatNumber } from './format';
-import { t, tc, tf } from '../../l10n';
+import { activeLocale, t, tc, tf } from '../../l10n';
 
 /**
  * Read-only facts about the session: where it runs, what it consumes, and
@@ -26,6 +26,14 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 }
 
 export function SessionInfoSheet({ session, onClose }: SessionInfoSheetProps) {
+  return (
+    <OverlaySheet title={t('Session info')} subtitle={session.title || session.id} onClose={onClose} testId="session-info-sheet">
+      <SessionInfoBody session={session} />
+    </OverlaySheet>
+  );
+}
+
+export function SessionInfoBody({ session }: Pick<SessionInfoSheetProps, 'session'>) {
   const meta = useSessionStore(state => state.meta);
   const full = isSummaryRow(session) ? null : session;
   const profile = meta?.profiles.find(item => item.id === session.profile_id);
@@ -60,11 +68,11 @@ export function SessionInfoSheet({ session, onClose }: SessionInfoSheetProps) {
   }
 
   return (
-    <OverlaySheet title={t('Session info')} subtitle={session.title || session.id} onClose={onClose} testId="session-info-sheet">
+    <>
       <dl className="divide-y divide-line/60">
         <Row label={t('Session')}>{session.id}</Row>
         <Row label={t('Lifecycle')}>
-          {session.lifecycle}
+          {session.lifecycle}{session.state !== session.lifecycle && ` · ${session.state}`}
           {session.transitioning && <span className="ml-1 text-warn">{t('(transitioning)')}</span>}
           {session.chat_phase !== 'idle' && <span className="ml-1 text-muted">{tf('· chat %s', session.chat_phase)}</span>}
         </Row>
@@ -97,9 +105,9 @@ export function SessionInfoSheet({ session, onClose }: SessionInfoSheetProps) {
         )}
         {full?.publication_state && <Row label={t('Publication')}>{full.publication_state}</Row>}
         {full?.managed_checkout_kind && <Row label={t('Checkout')}>{full.managed_checkout_kind}</Row>}
-        <Row label={t('Checkpoint')}>{full?.has_checkpoint ? tc('checkpoint', 'Present') : tc('checkpoint', 'None')}</Row>
-        <Row label={t('Created')}>{session.created_at}</Row>
-        <Row label={t('Updated')}>{session.updated_at}</Row>
+        <Row label={t('Checkpoint')}>{!full ? '—' : full.has_checkpoint ? tc('checkpoint', 'Present') : tc('checkpoint', 'None')}</Row>
+        <Row label={t('Created')}>{new Date(session.created_at).toLocaleString(activeLocale())}</Row>
+        <Row label={t('Updated')}>{new Date(session.updated_at).toLocaleString(activeLocale())}</Row>
       </dl>
 
       {full && full.additional_mounts && full.additional_mounts.length > 0 && (
@@ -141,6 +149,6 @@ export function SessionInfoSheet({ session, onClose }: SessionInfoSheetProps) {
           ))}
         </section>
       )}
-    </OverlaySheet>
+    </>
   );
 }

@@ -1,0 +1,484 @@
+package chat
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	uv "github.com/charmbracelet/ultraviolet"
+
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+)
+
+// drawing is what the dashboard decides for each draw. The theme and symbols
+// are in force only while it draws, never while it handles input.
+type drawing struct {
+	width   int
+	theme   core.UiTheme
+	symbols core.SymbolSet
+}
+
+// screen draws the whole conversation view.
+func (d drawing) screen(chat *ChatState) *uv.Buffer {
+	buffer := uv.NewBuffer(d.width, 32)
+	WithTheme(d.theme, func() {
+		WithSymbols(d.symbols, func() { renderFullFrame(NewFrame(buffer), chat, false) })
+	})
+	return buffer
+}
+
+// draw returns the transcript's rows, with each cell's text and style.
+func (d drawing) draw(chat *ChatState) []string {
+	buffer := d.screen(chat)
+	geometry, ok := chat.transcriptScrollbar.pointer.Geometry()
+	if !ok {
+		panic("no scrollbar was drawn")
+	}
+	var rows []string
+	for y := 1; y < geometry.Track.Max.Y; y++ {
+		var row strings.Builder
+		for x := range d.width {
+			if cell := buffer.CellAt(x, y); cell != nil {
+				fmt.Fprintf(&row, "%s%v", cell.Content, cell.Style)
+			}
+		}
+		rows = append(rows, row.String())
+	}
+	return rows
+}
+
+// Cached rows must follow every kind of change, whether a scroll or a draw
+// comes first after it, without the change having to say what it made stale
+// (#2364).
+func TestScrollingAndDrawingFollowEveryKindOfChange(t *testing.T) {
+	zone, language := time.Local, l10n.Active()
+	t.Cleanup(func() {
+		time.Local = zone
+		l10n.Configure(string(language))
+	})
+
+	now := time.Now().UnixMilli()
+	message := func(position uint64, id string, lines int) core.ChatEntry {
+		entry := core.ChatEntryPlain(position, core.ChatRoleAgent, strings.Repeat(id+"\n", lines)).WithRecordedAt(&now)
+		entry.StableID = &id
+		return entry
+	}
+	edited := fixtureItem(27, "tool-27", core.TranscriptBodyTool{})
+	tool := func(position uint64, title string) core.ChatEntry {
+		entry := completedTool(position, title).WithRecordedAt(&now)
+		entry.ToolCallID = &title
+		entry.ToolContent = []string{"output of " + title}
+		return entry
+	}
+	delivered := core.ChatEntryReceivedMessage(28, &core.MailboxEvent{
+		Key: "review", Source: "session_message", CreatedAtMs: 50,
+		Body: core.MailboxEventBodySessionMessage{
+			From: core.Sender{Type: core.SenderSession, ID: "reviewer", Title: "Review agent"},
+			Text: "This report has one item.\nIt goes on here.\nAnd here.",
+		},
+	}).WithRecordedAt(&now)
+	disclosure := TranscriptDisclosureIdMessage{MessageID: *delivered.MessageID}
+	conversation := func() *ChatState {
+		chat := newTranscriptChat()
+		for index := range uint64(25) {
+			chat.entries.Append(message(index+1, fmt.Sprintf("message-%d", index), 3))
+		}
+		first := tool(27, "tool-27")
+		first.Source = core.TranscriptSource{Item: edited}
+		chat.entries.Append(first, tool(28, "tool-28"), delivered, message(29, "one", 1), message(29, "two, with more words than forty columns can hold", 3))
+		return chat
+	}
+	const last = 29
+	update := func(change func([]core.ChatEntry) []core.ChatEntry) func(*ChatState, *drawing) {
+		return func(chat *ChatState, _ *drawing) { chat.entries.Update(change) }
+	}
+	openTool := func(chat *ChatState, _ *drawing) { chat.expandedToolCalls = map[uint64]struct{}{27: {}} }
+	openMessage := func(chat *ChatState, _ *drawing) {
+		chat.expandedDisclosures = map[TranscriptDisclosureId]struct{}{disclosure: {}}
+	}
+
+	for _, change := range []struct {
+		name string
+		// open is the view before the change; nil is conversation.
+		open func() *ChatState
+		// before is applied before the view first draws.
+		before func(*ChatState, *drawing)
+		apply  func(*ChatState, *drawing)
+	}{
+		{name: "entry edited", apply: update(func(entries []core.ChatEntry) []core.ChatEntry {
+			entries[last].Text += strings.Repeat("more\n", 5)
+			return entries
+		})},
+		{name: "tool updated by an event", apply: func(chat *ChatState, _ *drawing) {
+			chat.applySessionUpdate(99, []byte(`{"sessionUpdate":"tool_call_update","toolCallId":"tool-28","status":"failed","content":[{"type":"content","content":{"type":"text","text":"a\nb\nc"}}]}`))
+		}},
+		{name: "diff summary arrived", before: openTool, apply: func(chat *ChatState, _ *drawing) {
+			chat.applyDiffstats(edited, []string{"src/lib.rs  +40 −2", "src/main.rs  +1 −1"}, nil)
+		}},
+		{name: "help appended", apply: func(chat *ChatState, _ *drawing) { chat.showHelp() }},
+		{name: "entry removed", apply: update(func(entries []core.ChatEntry) []core.ChatEntry {
+			return slices.Delete(entries, last-1, last)
+		})},
+		{name: "entries swapped that share a position and revision", apply: update(func(entries []core.ChatEntry) []core.ChatEntry {
+			entries[last-1], entries[last] = entries[last], entries[last-1]
+			return entries
+		})},
+		{
+			name: "history arrived",
+			open: func() *ChatState {
+				return ChatStateFromMaterializedTail(longMaterializedSession(client.TailSeedItems+200), nil, nil)
+			},
+			apply: func(chat *ChatState, _ *drawing) {
+				applyChatIoUpdate(chat, convertedHistory(chat))
+				chat.setAnchor(TranscriptAnchorRow{Entry: 100, Row: 0})
+			},
+		},
+		{
+			// Both lists are as long as each other and changed as often.
+			name: "list replaced",
+			open: func() *ChatState {
+				chat := conversation()
+				chat.entries = client.NewEntryList(chat.entries.Range(0, chat.entries.Len()))
+				return chat
+			},
+			apply: func(chat *ChatState, _ *drawing) {
+				entries := chat.entries.Range(0, chat.entries.Len())
+				entries[last].Text = "other\n"
+				chat.entries = client.NewEntryList(entries)
+			},
+		},
+		{name: "raw mode", apply: func(chat *ChatState, _ *drawing) { chat.ToggleRenderMode() }},
+		{name: "tool display", apply: func(chat *ChatState, _ *drawing) {
+			chat.SetToolDisplay(ToolDisplay{Layout: core.ToolOutputInline, OutputLines: 5})
+		}},
+		{name: "tool opened", apply: openTool},
+		{name: "tool closed", before: openTool, apply: func(chat *ChatState, _ *drawing) { clear(chat.expandedToolCalls) }},
+		{name: "message opened", apply: openMessage},
+		{name: "message closed", before: openMessage, apply: func(chat *ChatState, _ *drawing) { clear(chat.expandedDisclosures) }},
+		// The two zones are 26 hours apart, so their dates always differ.
+		{name: "local day", apply: func(*ChatState, *drawing) { time.Local = time.FixedZone("west", -12*3600) }},
+		{name: "language", apply: func(*ChatState, *drawing) { l10n.Configure("es") }},
+		{name: "width", apply: func(_ *ChatState, next *drawing) { next.width = 40 }},
+		{name: "theme", apply: func(_ *ChatState, next *drawing) { next.theme = core.UiThemeDarcula }},
+		{name: "symbols", apply: func(_ *ChatState, next *drawing) { next.symbols = core.SymbolSetUnicode }},
+	} {
+		for _, scrollFirst := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/scroll first %v", change.name, scrollFirst), func(t *testing.T) {
+				time.Local = time.FixedZone("east", 14*3600)
+				l10n.Configure("en")
+				next := drawing{width: 60, theme: core.UiThemeLight, symbols: core.SymbolSetAscii}
+				open := change.open
+				if open == nil {
+					open = conversation
+				}
+				chat := open()
+				if change.before != nil {
+					change.before(chat, &next)
+				}
+				chat.setAnchor(TranscriptAnchorBottom{})
+				before := next.draw(chat)
+				for index := range chat.entries.Len() {
+					chat.entryRows(index)
+				}
+				previous := next
+				change.apply(chat, &next)
+
+				// A view that never drew has no rows to get wrong.
+				freshView := func(anchor TranscriptAnchor) *ChatState {
+					fresh := newTranscriptChat()
+					fresh.entries = client.NewEntryList(chat.entries.Range(0, chat.entries.Len()))
+					fresh.renderMode, fresh.toolDisplay = chat.renderMode, chat.toolDisplay
+					fresh.expandedToolCalls, fresh.expandedDisclosures = chat.expandedToolCalls, chat.expandedDisclosures
+					fresh.setAnchor(anchor)
+					return fresh
+				}
+				if scrollFirst {
+					// Until the next draw, a scroll moves over the rows as the
+					// last one laid them out.
+					fresh := freshView(chat.anchor)
+					previous.draw(fresh)
+					for range 4 {
+						chat.scrollHistoryUp(3)
+						fresh.scrollHistoryUp(3)
+					}
+					if chat.anchor != fresh.anchor {
+						t.Fatalf("scrolled to %#v, a fresh view to %#v", chat.anchor, fresh.anchor)
+					}
+				}
+				got, want := next.draw(chat), next.draw(freshView(chat.anchor))
+				if !slices.Equal(got, want) {
+					t.Fatalf("drew\n%s\na fresh view draws\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+				}
+				if slices.Equal(got, before) {
+					t.Fatal("the change is not on screen, so this proves nothing")
+				}
+			})
+		}
+	}
+}
+
+// Input is handled outside the theme and symbols a draw is made with. It must
+// not drop the rows the draw left, or every scroll step would draw the
+// conversation again.
+func TestScrollingBetweenDrawsKeepsTheDrawnRows(t *testing.T) {
+	chat := numberedChat(200)
+	surface := drawing{width: 60, theme: core.UiThemeLight, symbols: core.SymbolSetAscii}
+	surface.draw(chat)
+	chat.scrollHistoryUp(20)
+	surface.draw(chat)
+	drawn := chat.renderCache.rowsVersion
+	for range 3 {
+		chat.scrollHistoryDown(5)
+		surface.draw(chat)
+		chat.scrollHistoryUp(5)
+		surface.draw(chat)
+	}
+	if chat.renderCache.rowsVersion != drawn {
+		t.Fatal("scrolling over rows already drawn drew rows again")
+	}
+}
+
+// The scrollbar measures its scale again only when rows were drawn or dropped,
+// so a row drawn for the first time must replace its estimate on the scale.
+func TestTheScrollbarScaleFollowsRowsDrawnWhileScrolling(t *testing.T) {
+	chat := newTranscriptChat()
+	// The estimate counts the address, which is not drawn.
+	link := "[label](https://example.com/" + strings.Repeat("path/", 40) + ")"
+	for index := range uint64(60) {
+		chat.entries.Append(core.ChatEntryPlain(index+1, core.ChatRoleAgent, link))
+	}
+	drawnTranscript(chat, 60, 24)
+	estimated := slices.Clone(chat.transcriptScrollbar.estimates)
+	chat.scrollHistoryUp(60)
+	drawnTranscript(chat, 60, 24)
+	corrected := 0
+	for index, cached := range chat.renderCache.entries {
+		if cached == nil {
+			continue
+		}
+		if got := chat.transcriptScrollbar.estimates[index].rows; got != len(cached.lines) {
+			t.Fatalf("entry %d takes %d rows, the scrollbar's scale has %d", index, len(cached.lines), got)
+		}
+		if estimated[index].rows != len(cached.lines) {
+			corrected++
+		}
+	}
+	if corrected == 0 {
+		t.Fatal("no estimate was wrong, so this proves nothing")
+	}
+}
+
+// A collapsed run keeps where its tools are with its rows. Every frame must
+// place them over the text it draws, without working them out again.
+func TestACollapsedRunsClickTargetsFollowItsRows(t *testing.T) {
+	summaries := map[uint64]string{}
+	chat := newTranscriptChat()
+	chat.entries.Append(core.ChatEntryPlain(1, core.ChatRoleThought, "Look around first.\nThen decide."))
+	for position := uint64(2); position < 120; position++ {
+		// Repeated and wide text must still open the call it belongs to.
+		summaries[position] = fmt.Sprintf("grep 検索 %d", position%3)
+		chat.entries.Append(completedTool(position, summaries[position]))
+	}
+	chat.entries.Append(core.ChatEntryPlain(120, core.ChatRoleAgent, strings.Repeat("done\n", 20)))
+	chat.setAnchor(TranscriptAnchorRow{Entry: 0, Row: 0})
+	view := drawing{width: 60, theme: core.UiThemeLight, symbols: core.SymbolSetAscii}
+
+	for _, step := range []struct {
+		name  string
+		apply func()
+	}{
+		{"first draw", func() {}},
+		{"scrolled into the run", func() { chat.setAnchor(TranscriptAnchorRow{Entry: 0, Row: 9}) }},
+		{"narrower", func() { view.width = 33 }},
+		{"scrolled past its end", func() { chat.scrollHistoryDown(25) }},
+		{"wider", func() { view.width = 90; chat.setAnchor(TranscriptAnchorRow{Entry: 0, Row: 2}) }},
+		{"theme changed", func() { view.theme = core.UiThemeDarcula }},
+		{"a call opened", func() { chat.expandedToolCalls[60] = struct{}{} }},
+		{"scrolled to the second half", func() { chat.setAnchor(TranscriptAnchorRow{Entry: 60, Row: 3}) }},
+		{"the call closed", func() {
+			delete(chat.expandedToolCalls, 60)
+			chat.setAnchor(TranscriptAnchorRow{Entry: 0, Row: 5})
+		}},
+	} {
+		step.apply()
+		view.draw(chat)
+		fresh := newTranscriptChat()
+		fresh.entries = client.NewEntryList(chat.entries.Range(0, chat.entries.Len()))
+		fresh.expandedToolCalls = chat.expandedToolCalls
+		fresh.setAnchor(chat.anchor)
+		view.draw(fresh)
+		if !slices.Equal(chat.transcriptClickTargets, fresh.transcriptClickTargets) {
+			t.Fatalf("%s: targets\n%v\na fresh view has\n%v", step.name, chat.transcriptClickTargets, fresh.transcriptClickTargets)
+		}
+
+		screen := view.screen(chat)
+		inner := chat.transcriptLinkFrame.inner
+		found, previous := 0, uint64(0)
+		for _, target := range chat.transcriptClickTargets {
+			if target.StartSeq == 60 && len(chat.expandedToolCalls) > 0 {
+				continue
+			}
+			found++
+			if target.StartSeq < previous {
+				t.Fatalf("%s: call %d is drawn after call %d", step.name, target.StartSeq, previous)
+			}
+			previous = target.StartSeq
+			if !target.Rect.In(inner) {
+				t.Fatalf("%s: target %v leaves the transcript %v", step.name, target, inner)
+			}
+			var text strings.Builder
+			for x := target.Rect.Min.X; x < target.Rect.Max.X; x++ {
+				text.WriteString(screen.CellAt(x, target.Rect.Min.Y).Content)
+			}
+			if text.Len() == 0 || !strings.Contains(summaries[target.StartSeq], text.String()) {
+				t.Fatalf("%s: %v covers %q, not %q", step.name, target, text.String(), summaries[target.StartSeq])
+			}
+		}
+		if found == 0 {
+			t.Fatalf("%s: no tool of the run is on screen, so this proves nothing", step.name)
+		}
+	}
+
+	frame := chat.transcriptLinkFrame
+	if allocations := testing.AllocsPerRun(10, func() {
+		chat.rebuildTranscriptClickTargets(frame.inner, frame.top, frame.visibleRows)
+	}); allocations != 0 {
+		t.Fatalf("an unchanged frame allocated %v times to place the targets it already had", allocations)
+	}
+}
+
+// Only the entries, the mode, the tool layout and the opened tools decide the
+// grouping, so nothing else may group a whole conversation again.
+func TestChangingOnlyHowRowsLookKeepsTheGrouping(t *testing.T) {
+	zone, language := time.Local, l10n.Active()
+	t.Cleanup(func() {
+		time.Local = zone
+		l10n.Configure(string(language))
+	})
+	time.Local = time.FixedZone("east", 14*3600)
+	l10n.Configure("en")
+	chat := newTranscriptChat()
+	chat.entries.Append(completedTool(1, "one"), completedTool(2, "two"), completedTool(3, "three"))
+	view := drawing{width: 60, theme: core.UiThemeLight, symbols: core.SymbolSetAscii}
+	view.draw(chat)
+
+	for _, change := range []struct {
+		name    string
+		regroup bool
+		apply   func()
+	}{
+		{"width", false, func() { view.width = 40 }},
+		{"theme", false, func() { view.theme = core.UiThemeDarcula }},
+		{"symbols", false, func() { view.symbols = core.SymbolSetUnicode }},
+		{"language", false, func() { l10n.Configure("es") }},
+		{"local day", false, func() { time.Local = time.FixedZone("west", -12*3600) }},
+		{"lines of output", false, func() { chat.toolDisplay.OutputLines++ }},
+		{"message opened", false, func() {
+			chat.expandedDisclosures = map[TranscriptDisclosureId]struct{}{TranscriptDisclosureIdMessage{MessageID: "m"}: {}}
+		}},
+		{"rows dropped", false, func() { chat.invalidateRenderCache() }},
+		{"tool opened", true, func() { chat.expandedToolCalls[2] = struct{}{} }},
+		{"tool closed", true, func() { delete(chat.expandedToolCalls, 2) }},
+		{"tool layout", true, func() { chat.toolDisplay.Layout = core.ToolOutputInline }},
+		{"mode", true, func() { chat.ToggleRenderMode() }},
+		{"entries", true, func() { chat.entries.Append(completedTool(4, "four")) }},
+	} {
+		grouping, rows := &chat.renderCache.collapse[0], chat.renderCache.rowsVersion
+		change.apply()
+		view.draw(chat)
+		if chat.renderCache.rowsVersion == rows {
+			t.Fatalf("%s: the rows were not drawn again, so this proves nothing", change.name)
+		}
+		if regrouped := &chat.renderCache.collapse[0] != grouping; regrouped != change.regroup {
+			t.Fatalf("%s: grouped again %v, want %v", change.name, regrouped, change.regroup)
+		}
+		want := chat.entries.Collapse(chat.renderMode, chat.toolDisplay.Layout, chat.expandedToolCalls)
+		if !slices.Equal(chat.renderCache.collapse, want) {
+			t.Fatalf("%s: grouping %v, want %v", change.name, chat.renderCache.collapse, want)
+		}
+	}
+}
+
+// Rows and tools are matched in one pass, so a tool wrapped over several rows,
+// or a row Markdown changed, must not cost the tools after it their targets.
+func TestACollapsedRunsWrappedAndUnmatchedRowsKeepLaterTargets(t *testing.T) {
+	chat := newTranscriptChat()
+	for index, summary := range []string{
+		"first",
+		"a command that wraps over several rows of a narrow pane",
+		"",
+		"**changed by Markdown**",
+		"first",
+		"last",
+	} {
+		chat.entries.Append(completedTool(uint64(index+1), summary))
+	}
+	view := drawing{width: 28, theme: core.UiThemeLight, symbols: core.SymbolSetAscii}
+	screen := view.screen(chat)
+	var got []string
+	for _, target := range chat.transcriptClickTargets {
+		var text strings.Builder
+		for x := target.Rect.Min.X; x < target.Rect.Max.X; x++ {
+			text.WriteString(screen.CellAt(x, target.Rect.Min.Y).Content)
+		}
+		got = append(got, fmt.Sprintf("%d: %s", target.StartSeq, text.String()))
+	}
+	assertStrings(t, got,
+		"1: first",
+		"2: a command that",
+		"2: wraps over several",
+		"2: rows of a narrow pane",
+		"5: first",
+		"6: last",
+	)
+}
+
+// Finding a run's tools costs as much as the run is long, so only a view that
+// can be clicked may do it, and only once for the rows it drew.
+func TestOnlyAClickableViewFindsTheToolsOfACollapsedRun(t *testing.T) {
+	run := func(summary string) *client.EntryList {
+		list := client.NewEntryList(nil)
+		for index := range uint64(200) {
+			list.Append(completedTool(index+1, summary))
+		}
+		return list
+	}
+
+	preview := &TranscriptSnapshot{entries: run("a command")}
+	preview.RichTailScrolled(40, 10, 0, newTranscriptChat().toolDisplay)
+	if cached := preview.renderCache.entries[0]; cached == nil || cached.toolsKnown {
+		t.Fatalf("a preview drew its run as %+v, want rows without tools", cached)
+	}
+
+	chat := newTranscriptChat()
+	chat.entries = run("a command")
+	chat.entries.Append(core.ChatEntryPlain(201, core.ChatRoleAgent, strings.Repeat("done\n", 60)))
+	view := drawing{width: 40, theme: core.UiThemeLight, symbols: core.SymbolSetAscii}
+	view.draw(chat)
+	chat.scrollHistoryUp(70)
+	if cached := chat.renderCache.entries[0]; cached == nil || cached.toolsKnown {
+		t.Fatalf("scrolling drew the run as %+v, want rows without tools", cached)
+	}
+	view.draw(chat)
+	if len(chat.transcriptClickTargets) == 0 {
+		t.Fatal("the run on screen cannot be clicked")
+	}
+
+	// Markdown removes the marks, so no row of this run is found.
+	chat.entries = run("**a** `b`")
+	chat.setAnchor(TranscriptAnchorBottom{})
+	view.draw(chat)
+	if len(chat.transcriptClickTargets) != 0 {
+		t.Fatalf("found %v, so this proves nothing", chat.transcriptClickTargets)
+	}
+	frame := chat.transcriptLinkFrame
+	if allocations := testing.AllocsPerRun(10, func() {
+		chat.rebuildTranscriptClickTargets(frame.inner, frame.top, frame.visibleRows)
+	}); allocations != 0 {
+		t.Fatalf("an unchanged frame searched the run again: %v allocations", allocations)
+	}
+}

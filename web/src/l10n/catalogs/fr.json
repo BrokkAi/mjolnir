@@ -7,9 +7,7 @@
     },
     "checkpoint": {
       "None": "Aucun",
-      "Present": "Présent",
-      "none": "aucun",
-      "present": "présent"
+      "Present": "Présent"
     },
     "container size": {
       "None": "Aucune"
@@ -245,10 +243,6 @@
     "%d review": {
       "one": "%d relecture",
       "other": "%d relectures"
-    },
-    "%d review has run on this session.": {
-      "one": "%d relecture a été effectuée sur cette session.",
-      "other": "%d relectures ont été effectuées sur cette session."
     },
     "%d review · Local %d%% · Stage 2 %d%% · %s": {
       "one": "%d relecture · Local %d %% · Étape 2 %d %% · %s",
@@ -643,6 +637,7 @@
     "Could not download the Mjolnir installer (HTTP %d from %s).": "Impossible de télécharger le programme d'installation de Mjolnir (HTTP %d depuis %s).",
     "Could not download the Mjolnir installer: %s": "Impossible de télécharger le programme d'installation de Mjolnir : %s",
     "Could not end AFK: %s": "Impossible de mettre fin à l'absence : %s",
+    "Could not end the shell: %s": "Impossible de fermer le shell : %s",
     "Could not go AFK: %s": "Impossible de s'absenter : %s",
     "Could not initialize desktop notifications: %s": "Impossible d’initialiser les notifications de bureau : %s",
     "Could not install the Mjolnir update: %s": "Impossible d'installer la mise à jour de Mjolnir : %s",
@@ -1082,7 +1077,6 @@
     "No quota windows reported.": "Aucune fenêtre de quota signalée.",
     "No recovery copy is saved; only the session history can be resumed.": "Aucune copie de récupération n'est enregistrée ; seul l'historique de la session pourra être repris.",
     "No results": "Aucun résultat",
-    "No review has run on this session.": "Aucune relecture n'a été effectuée sur cette session.",
     "No reviewers yet": "Aucun relecteur pour l'instant",
     "No session matches “%s”.": "Aucune session ne correspond à « %s ».",
     "No sessions are waiting for you.": "Aucune session ne vous attend.",
@@ -1276,7 +1270,6 @@
     "Repair tracking and recheck": "Réparer le suivi et vérifier à nouveau",
     "Replace additional mounts": "Remplacer les montages supplémentaires",
     "Reply": "Répondre",
-    "Repository": "Dépôt",
     "Repository source": "Source du dépôt",
     "Requires a project directory.": "Nécessite un répertoire de projet.",
     "Reserved CPUs": "CPU réservés",
@@ -1320,7 +1313,6 @@
     "Review check-in · Round %d": "Point d'étape de relecture · cycle %d",
     "Review mode": "Mode de relecture",
     "Review on push": "Relecture au push",
-    "Review: %s": "Relecture : %s",
     "Reviewer": "Relecteur",
     "Reviewers": "Relecteurs",
     "Reviewers (%d)": "Relecteurs (%d)",
@@ -1447,7 +1439,6 @@
     "Starting Mjolnir…": "Démarrage de Mjolnir…",
     "Starting a shell…": "Démarrage d'un shell…",
     "Starting dictation…": "Démarrage de la dictée…",
-    "State": "État",
     "Status: %s": "Statut : %s",
     "Steer": "Réorienter",
     "Steer & resume": "Guider et reprendre",

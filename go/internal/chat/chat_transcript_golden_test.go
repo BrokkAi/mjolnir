@@ -124,13 +124,13 @@ func TestGoldenTranscriptNavigation(t *testing.T) {
 		[]string{fmt.Sprintf("input cursor: %d", chat.inputCursor)})
 
 	chat = newTranscriptChat()
-	chat.entries = append(chat.entries, core.ChatEntryPlain(
+	chat.entries.Append(core.ChatEntryPlain(
 		1,
 		core.ChatRoleAgent,
 		"response advertised on the dashboard",
 	))
 	for index := range uint64(8) {
-		chat.entries = append(chat.entries, core.ChatEntryPlain(
+		chat.entries.Append(core.ChatEntryPlain(
 			index+2,
 			core.ChatRoleSystem,
 			fmt.Sprintf("terminal failure %d\n%s", index, strings.Repeat("output\n", 12)),
@@ -144,7 +144,7 @@ func TestGoldenTranscriptNavigation(t *testing.T) {
 
 	saved := chat.TranscriptPosition()
 	reopened := newTranscriptChat()
-	reopened.entries = slices.Clone(chat.entries)
+	reopened.entries = client.NewEntryList(chat.entries.Range(0, chat.entries.Len()))
 	reopened.RestoreTranscriptPosition(saved)
 	rows = BufferLines(goldenChatBuffer(reopened, 60, 24))
 	appendTranscriptGoldenState(&output, "reopened transcript tail", 60, 24, rows, nil)
@@ -515,7 +515,7 @@ func TestGoldenRichTranscriptToolPresentation(t *testing.T) {
 	approval := core.ChatEntryTool(5, "approval command", nil, core.ToolStatusPending)
 	approval.ToolContent = []string{"approval detail"}
 	approval.AwaitingApproval = true
-	chat.entries = append(chat.entries, completed, pending, running, failed, approval)
+	chat.entries.Append(completed, pending, running, failed, approval)
 	buffer := goldenChatBuffer(chat, 80, 24)
 	var styleDetails []string
 	for _, entry := range []*core.ChatEntry{&completed, &pending, &running, &failed, &approval} {
@@ -526,7 +526,7 @@ func TestGoldenRichTranscriptToolPresentation(t *testing.T) {
 	chat = newTranscriptChat()
 	running = core.ChatEntryTool(1, "running command", nil, core.ToolStatusRunning)
 	running.ToolContent = []string{"running command --with every argument"}
-	chat.entries = append(chat.entries,
+	chat.entries.Append(
 		running,
 		completedTool(2, "completed command"),
 		core.ChatEntryTool(3, "failed command", nil, core.ToolStatusFailed),
@@ -557,7 +557,7 @@ func TestGoldenRichTranscriptToolPresentation(t *testing.T) {
 		[]string{"expanded tools: " + debugSet(expandedToolSet(chat))})
 
 	chat = newTranscriptChat()
-	chat.entries = append(chat.entries,
+	chat.entries.Append(
 		thought(1, "thinking about tools"),
 		completedTool(2, "first-command"),
 		completedTool(3, "second-command"),
@@ -634,12 +634,12 @@ func TestGoldenRichTranscriptToolPresentation(t *testing.T) {
 	// An expanded call shows its local start time; pin it so the golden reads
 	// the same in every timezone.
 	started := time.Date(2026, time.October, 9, 15, 0, 0, 0, time.Local).UnixMilli()
-	for index := range chat.entries {
-		chat.entries[index].RecordedAtMs = transcriptPtr(started)
+	for index := range chat.entries.All() {
+		editEntry(chat, index, func(entry *core.ChatEntry) { entry.RecordedAtMs = transcriptPtr(started) })
 	}
 	session := transcript.MaterializedSessionFromEntries(
 		"message-session",
-		chat.entries,
+		chat.entries.Range(0, chat.entries.Len()),
 		3,
 		core.WorkerPhaseIdle,
 		core.SessionConfiguration{},
@@ -786,7 +786,7 @@ func TestGoldenRichTranscriptToolPresentation(t *testing.T) {
 
 	snapshotSession := transcript.MaterializedSessionFromEntries(
 		"raw-output-failure",
-		restored.entries,
+		restored.entries.Range(0, restored.entries.Len()),
 		3,
 		core.WorkerPhaseIdle,
 		core.SessionConfiguration{},
@@ -819,8 +819,8 @@ func TestGoldenRichTranscriptToolPresentation(t *testing.T) {
 	} {
 		update := step.fields + `,"sessionUpdate":"tool_call_update","toolCallId":"peer-request"}`
 		chat.applySessionUpdateAt(step.seq, transcriptPtr(started), json.RawMessage(update))
-		if (chat.entries[0].ToolError != nil) != (step.expectedError != "") {
-			t.Fatalf("seq %d: tool error %v", step.seq, chat.entries[0].ToolError)
+		if (chat.entries.At(0).ToolError != nil) != (step.expectedError != "") {
+			t.Fatalf("seq %d: tool error %v", step.seq, chat.entries.At(0).ToolError)
 		}
 		rendered := strings.Join(BufferLines(goldenChatBuffer(chat, 80, 24)), "\n")
 		if !strings.Contains(rendered, "peer-session") || !strings.Contains(rendered, "Check parser") {
@@ -870,7 +870,7 @@ func TestGoldenRichTranscriptToolPresentation(t *testing.T) {
 		tool := completedTool(group.start+1, group.name+" provider title")
 		tool.ToolSummary = transcriptPtr(group.name + "-command")
 		tool.ToolContent = []string{group.name + " tool details"}
-		chat.entries = append(chat.entries,
+		chat.entries.Append(
 			thought(group.start, group.name+" thought with enough words to wrap across several rows"),
 			tool,
 			completedTool(group.start+2, group.name+"-companion"),
@@ -891,7 +891,7 @@ func TestGoldenRichTranscriptToolPresentation(t *testing.T) {
 	}
 
 	chat = newTranscriptChat()
-	chat.entries = append(chat.entries,
+	chat.entries.Append(
 		completedTool(1, "first command with a long argument"),
 		completedTool(2, "second command with a long argument"),
 		completedTool(3, "third command with a long argument"),
@@ -923,7 +923,7 @@ func TestGoldenRichTranscriptToolPresentation(t *testing.T) {
 		BufferLines(goldenChatBuffer(chat, 80, 24)), nil)
 
 	chat = newTranscriptChat()
-	chat.entries = append(chat.entries, core.ChatEntryPlain(1, core.ChatRoleAgent, "**bold**"))
+	chat.entries.Append(core.ChatEntryPlain(1, core.ChatRoleAgent, "**bold**"))
 	chat.renderMode = client.TranscriptRenderModeRaw
 	appendTranscriptGoldenState(&output, "raw markdown markers", 30, 24,
 		BufferLines(goldenChatBuffer(chat, 30, 24)), nil)
@@ -965,7 +965,7 @@ func TestGoldenRichTranscriptToolPresentation(t *testing.T) {
 	sleeping.ToolContent = []string{"waiting"}
 	chat = newTranscriptChat()
 	chat.SetToolDisplay(ToolDisplay{Layout: core.ToolOutputInline, OutputLines: 5})
-	chat.entries = append(chat.entries,
+	chat.entries.Append(
 		thought(1, "first thought"),
 		tests,
 		thought(3, "second thought"),
@@ -984,7 +984,7 @@ func TestGoldenRichTranscriptToolPresentation(t *testing.T) {
 	} {
 		entry := kindTool(approval.id, approval.title, approval.kind, core.ToolStatusPending)
 		entry.AwaitingApproval = true
-		chat.entries = append(chat.entries, entry)
+		chat.entries.Append(entry)
 	}
 	rows = BufferLines(goldenChatBuffer(chat, 80, 36))
 	appendTranscriptGoldenState(&output, "inline tool calls", 80, 36, rows, nil)
@@ -1012,7 +1012,7 @@ func TestGoldenRichTranscriptToolPresentation(t *testing.T) {
 		t.Fatal("the delivery golden has its mailbox batch")
 	}
 	mailbox := newTranscriptChat()
-	mailbox.entries = append(mailbox.entries, core.ChatEntryPlain(2, core.ChatRoleSystem, fmt.Sprintf(
+	mailbox.entries.Append(core.ChatEntryPlain(2, core.ChatRoleSystem, fmt.Sprintf(
 		"Mailbox events:\n%s\n  - Child task Check parser finished: failed\n    支持 Unicode and <script>literal text</script>.\n    - A report bullet stays in this event.",
 		batch,
 	)))
@@ -1070,8 +1070,8 @@ func TestGoldenRichTranscriptToolPresentation(t *testing.T) {
 		t.Fatalf("copied %q", copiedReport)
 	}
 	output.WriteString("copied report: " + debugString(copiedReport) + "\n\n")
-	mailbox.entries[0].Text += "\n  - Your PR #4625 was merged."
-	mailbox.entries[0].Revision++
+	editEntry(mailbox, 0, func(entry *core.ChatEntry) { entry.Text += "\n  - Your PR #4625 was merged." })
+	editEntry(mailbox, 0, func(entry *core.ChatEntry) { entry.Revision++ })
 	rows = BufferLines(goldenChatBuffer(mailbox, 44, 36))
 	appendTranscriptGoldenState(&output, "mailbox update retains the open event", 44, 36, rows, nil)
 	firstChild := findMailboxTarget(TranscriptDisclosureIdEvent{StartSeq: 2, Index: 10})
@@ -1117,7 +1117,7 @@ func TestGoldenRichTranscriptToolPresentation(t *testing.T) {
 		t.Fatal(err)
 	}
 	overrides := newTranscriptChat()
-	overrides.entries = append(overrides.entries, core.ChatEntryPlain(3, core.ChatRoleSystem, string(notice)))
+	overrides.entries.Append(core.ChatEntryPlain(3, core.ChatRoleSystem, string(notice)))
 	rows = BufferLines(goldenChatBuffer(overrides, 68, 24))
 	appendTranscriptGoldenState(&output, "review override shows only declined findings", 68, 24, rows, nil)
 	clickRenderedText(t, overrides, rows, "Unicode")
@@ -1126,7 +1126,7 @@ func TestGoldenRichTranscriptToolPresentation(t *testing.T) {
 	}
 	appendTranscriptGoldenState(&output, "clicking the second finding opens the complete override notice", 68, 48,
 		BufferLines(goldenChatBuffer(overrides, 68, 48)), nil)
-	overrides.entries[0].Revision++
+	editEntry(overrides, 0, func(entry *core.ChatEntry) { entry.Revision++ })
 	rows = BufferLines(goldenChatBuffer(overrides, 44, 52))
 	appendTranscriptGoldenState(&output, "override stays expanded across update and narrow resize", 44, 52, rows, nil)
 	clickRenderedText(t, overrides, rows, "intentional.")
@@ -1144,7 +1144,7 @@ func TestGoldenRichTranscriptToolPresentation(t *testing.T) {
 
 	deliveryTime := time.Date(2026, time.October, 9, 15, 0, 0, 0, time.Local).UnixMilli()
 	incoming := newTranscriptChat()
-	incoming.entries = append(incoming.entries,
+	incoming.entries.Append(
 		core.ChatEntryPlain(1, core.ChatRoleAgent, "I am checking the report.").WithRecordedAt(&deliveryTime),
 	)
 	for _, message := range []struct {
@@ -1175,13 +1175,13 @@ func TestGoldenRichTranscriptToolPresentation(t *testing.T) {
 				Text: message.text,
 			},
 		}
-		incoming.entries = append(incoming.entries, core.ChatEntryReceivedMessage(2, &event).WithRecordedAt(&deliveryTime))
+		incoming.entries.Append(core.ChatEntryReceivedMessage(2, &event).WithRecordedAt(&deliveryTime))
 	}
-	incoming.entries = append(incoming.entries,
+	incoming.entries.Append(
 		core.ChatEntryPlain(3, core.ChatRoleAgent, "I will address that item.").WithRecordedAt(&deliveryTime),
 	)
 	incoming.latestSeq = 3
-	narrowReceipt, _, narrowOk := renderDisclosureEntry(&incoming.entries[1], 16, map[TranscriptDisclosureId]struct{}{})
+	narrowReceipt, _, narrowOk := renderDisclosureEntry(transcriptPtr(incoming.entries.At(1)), 16, map[TranscriptDisclosureId]struct{}{})
 	if !narrowOk {
 		t.Fatal("the narrow receipt is not a disclosure")
 	}
@@ -1194,7 +1194,7 @@ func TestGoldenRichTranscriptToolPresentation(t *testing.T) {
 	}
 	assertIncomingOpen := func(entry int) {
 		t.Helper()
-		id := TranscriptDisclosureIdMessage{MessageID: *incoming.entries[entry].MessageID}
+		id := TranscriptDisclosureIdMessage{MessageID: *incoming.entries.At(entry).MessageID}
 		if _, ok := incoming.expandedDisclosures[id]; !ok || len(incoming.expandedDisclosures) != 1 {
 			t.Fatalf("open messages %#v, want %#v", incoming.expandedDisclosures, id)
 		}
@@ -1206,7 +1206,7 @@ func TestGoldenRichTranscriptToolPresentation(t *testing.T) {
 	rows = BufferLines(goldenChatBuffer(incoming, 44, 36))
 	appendTranscriptGoldenState(&output, "header text opens only one message in a shared delivery", 44, 36, rows, nil)
 	clickRenderedText(t, incoming, rows, "Message from Build agent")
-	incoming.entries[1].Revision++
+	editEntry(incoming, 1, func(entry *core.ChatEntry) { entry.Revision++ })
 	rows = BufferLines(goldenChatBuffer(incoming, 32, 36))
 	appendTranscriptGoldenState(&output, "both incoming messages stay open after update and resize", 32, 36, rows, nil)
 	clickRenderedText(t, incoming, rows, "terminal.")
@@ -1229,7 +1229,7 @@ func TestGoldenRichTranscriptToolPresentation(t *testing.T) {
 	encoded := string(encodedPosition)
 	materialized := transcript.MaterializedSessionFromEntries(
 		"incoming-session",
-		incoming.entries,
+		incoming.entries.Range(0, incoming.entries.Len()),
 		3,
 		core.WorkerPhaseIdle,
 		core.SessionConfiguration{},
@@ -1270,14 +1270,14 @@ func TestGoldenRichTranscriptToolPresentation(t *testing.T) {
 func TestCopyingWrappedRowsRejoinsTheLinesWrappingSplit(t *testing.T) {
 	url := "https://github.com/organizations/BrokkAi/settings/apps/mergecopbot/permissions"
 	chat := newTranscriptChat()
-	chat.entries = append(chat.entries, core.ChatEntryPlain(
+	chat.entries.Append(core.ChatEntryPlain(
 		1,
 		core.ChatRoleAgent,
 		fmt.Sprintf("1. Open %s. You can also get there through BrokkAi settings.\n\nThen save.", url),
 	))
 	drawnTranscript(chat, 40, 24)
 	width := chat.renderCache.width
-	rows := renderTranscriptEntry(&chat.entries[0], width, client.TranscriptRenderModeRich)
+	rows := renderTranscriptEntry(transcriptPtr(chat.entries.At(0)), width, client.TranscriptRenderModeRich)
 	if len(rows) <= 5 {
 		t.Fatal("the fixture must wrap")
 	}

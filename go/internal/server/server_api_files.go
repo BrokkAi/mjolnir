@@ -631,9 +631,9 @@ func readFile(ctx context.Context, state *serverState, r *http.Request) (*Respon
 	if path == "" {
 		return nil, ApiFailureBadRequestf("path must name a file or directory on the session's target")
 	}
-	mode := checkpoint.FetchModeContent
-	if query.List {
-		mode = checkpoint.FetchModeListing
+	mode := checkpoint.FetchMode{List: query.List, Sort: query.Sort, Offset: query.Offset, Limit: query.Limit}
+	if reason := mode.InvalidReason(); !reason.IsZero() {
+		return nil, NewApiFailureMsg(http.StatusBadRequest, reason)
 	}
 	// A manual restart also interrupts a repeatable read. Tell the client it
 	// may reconnect even when this is not an automatic upgrade.

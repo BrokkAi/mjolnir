@@ -16,6 +16,8 @@ import (
 )
 
 type imdsFixtureExecutor struct {
+	detail string
+	action string
 	core.ProcessExecutor
 	ctx       context.Context
 	calls     chan string
@@ -34,7 +36,15 @@ func (e *imdsFixtureExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput
 	}
 	select {
 	case status := <-e.responses:
-		return core.CommandOutput{Status: status, Stdout: []byte(`{"action":"terminate"}`), Stderr: []byte("fixture transport failure")}, nil
+		action := e.action
+		if action == "" {
+			action = "terminate"
+		}
+		detail := e.detail
+		if detail == "" {
+			detail = fmt.Sprintf(`{"action":%q}`, action)
+		}
+		return core.CommandOutput{Status: status, Stdout: []byte(detail), Stderr: []byte("fixture transport failure")}, nil
 	case <-e.ctx.Done():
 		return core.CommandOutput{}, e.ctx.Err()
 	}
@@ -163,6 +173,14 @@ func TestEc2ImdsWatcherFlushWakeAndSwap(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("missing notice")
 	}
+	select {
+	case hint := <-wakes:
+		if !hint || !s.hasPreprovisionNotice(op1) {
+			t.Fatal("terminate did not pre-provision")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing notice wake")
+	}
 	r.NotifySessionUnreachable("session")
 	select {
 	case hint := <-wakes:
@@ -186,8 +204,7 @@ func TestEc2ImdsWatcherFlushWakeAndSwap(t *testing.T) {
 		<-wakes
 	}
 	s.ensureImdsWatcher("spot", op1)
-	receiveCall()
-	responses <- 0
+	// Resume the flush loop directly even when SSH no longer responds.
 	select {
 	case hint := <-wakes:
 		if !hint {
@@ -1111,4 +1128,93 @@ func TestEc2ReplacementImdsMonitorsDifferentlyNamedRuntime(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestEc2ImdsOtherActionsOnlyFlush(t *testing.T) {
+	for _, action := range []string{"stop", "hibernate"} {
+		t.Run(action, func(t *testing.T) {
+			if !inIsolatedParkedTest(t) {
+				return
+			}
+			f := newImdsRound2Fixture(t)
+			if err := store.SaveSession(&f.session); err != nil {
+				t.Fatal(err)
+			}
+			c := f.config()
+			c.imdsExecutorFactory = func(ctx context.Context) core.CommandExecutor {
+				return &imdsFixtureExecutor{ctx: ctx, calls: f.calls, responses: f.responses, action: action}
+			}
+			var flushed atomic.Bool
+			c.triggerLiveSync = func(context.Context, string, string) bool { flushed.Store(true); return true }
+			s := newEc2ReplacementServiceWithConfig(f.runtime, t.Context(), c)
+			defer s.stop()
+			s.ensureImdsWatcher("spot", f.newOp)
+			f.waitProbe(t)
+			f.responses <- 0
+			pollDaemonTest(t, 3*time.Second, "flush", flushed.Load)
+			if s.hasPreprovisionNotice(f.newOp) {
+				t.Fatalf("pre-provisioned on %s", action)
+			}
+		})
+	}
+}
+
+func TestEc2ImdsExpiredNoticeDoesNotRelaunch(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	f := newImdsRound2Fixture(t)
+	if err := store.SaveSession(&f.session); err != nil {
+		t.Fatal(err)
+	}
+	c := f.config()
+	notices := []string{
+		`{"action":"terminate","time":"2026-01-01T00:00:00Z"}`,
+		`{"time":"2026-01-01T00:00:00Z", "action":"terminate"}`,
+		`{"action":"terminate","time":"2026-01-01T01:00:00Z"}`,
+	}
+	var index atomic.Int32
+	c.imdsExecutorFactory = func(ctx context.Context) core.CommandExecutor {
+		return &imdsFixtureExecutor{ctx: ctx, calls: f.calls, responses: f.responses, detail: notices[index.Add(1)-1]}
+	}
+	var flushes atomic.Int32
+	c.triggerLiveSync = func(context.Context, string, string) bool { flushes.Add(1); return true }
+	s := newEc2ReplacementServiceWithConfig(f.runtime, t.Context(), c)
+	s.wakes.stop()
+	wakes := make(chan struct{}, 3)
+	s.wakes = newEc2ReplacementWakes(s.ctx, time.Hour, func(context.Context, string, bool) { wakes <- struct{}{} })
+	defer s.stop()
+	s.ensureImdsWatcher("spot", f.newOp)
+	expectWake := func() {
+		t.Helper()
+		select {
+		case <-wakes:
+		case <-time.After(3 * time.Second):
+			t.Fatal("no pre-provision wake")
+		}
+		if !s.hasPreprovisionNotice(f.newOp) {
+			t.Fatal("missing terminate notice")
+		}
+	}
+	f.waitProbe(t)
+	f.responses <- 0
+	expectWake()
+	s.finishPreprovisionNotice("spot", f.newOp, core.Ec2ReplacementPhasePreprovisionAborted)
+	flushesBefore := flushes.Load()
+	f.waitProbe(t)
+	f.responses <- 0
+	select {
+	case <-wakes:
+	case <-time.After(3 * time.Second):
+		t.Fatal("aborted notice stopped confirmation wake")
+	}
+	if s.hasPreprovisionNotice(f.newOp) {
+		t.Fatal("replayed expired notice as speculative pre-provision")
+	}
+	f.waitProbe(t)
+	if flushes.Load() <= flushesBefore {
+		t.Fatal("aborted notice stopped flushing recovery mirrors")
+	}
+	f.responses <- 0
+	expectWake()
 }

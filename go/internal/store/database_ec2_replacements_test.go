@@ -84,6 +84,39 @@ func TestEc2HostReplacementClaimLineageAndCAS(t *testing.T) {
 	}
 	r.ReplacementID = "r2"
 	r.OldOperation = next
+	r.Phase = core.Ec2ReplacementPhasePreprovisioning
+	deferred := core.Ec2AttemptDispositionEipDeferred
+	r.CurrentAttemptDisposition = &deferred
+	r.SessionsToResume = []core.Ec2ResumeCandidate{{SessionID: "s", ExpectedUpdatedAt: "v"}}
+	if _, ok, err := ClaimEc2HostReplacement(r); err != nil || !ok {
+		t.Fatal(err)
+	}
+	for _, phase := range []core.Ec2HostReplacementPhase{core.Ec2ReplacementPhasePreprovisioning, core.Ec2ReplacementPhasePreprovisionAborted} {
+		if phase.IsTerminal() {
+			if _, ok, err := UpdateEc2HostReplacementCAS("host", "r2", core.Ec2ReplacementPhasePreprovisioning, func(v *core.Ec2HostReplacementRecord) error { v.Phase = phase; return nil }); err != nil || !ok {
+				t.Fatal(err)
+			}
+		}
+		rows, err := ListInFlightEc2HostReplacements()
+		if err != nil || (phase.IsInFlight() && (len(rows) != 1 || *rows[0].CurrentAttemptDisposition != deferred)) || phase.IsTerminal() && len(rows) != 0 {
+			t.Fatalf("in flight: %+v %v", rows, err)
+		}
+		if attention, err := ListAttentionEc2HostReplacements(); err != nil || len(attention) != 0 {
+			t.Fatalf("attention: %+v %v", attention, err)
+		}
+		q, done, err := openReadSnapshot(DatabasePath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		pending, err := pendingEc2AutoResume(q, "s", "v")
+		done()
+		if pending != (phase == core.Ec2ReplacementPhasePreprovisioning) || err != nil {
+			t.Fatalf("pending: %v %v", pending, err)
+		}
+	}
+	r.Phase = core.Ec2ReplacementPhaseFencing
+	r.CurrentAttemptDisposition = nil
+	r.SessionsToResume = nil
 	got, ok, err := ClaimEc2HostReplacement(r)
 	if err != nil || !ok || len(got.ReapTimestamps) != 1 {
 		t.Fatalf("lineage: %#v %v %v", got, ok, err)

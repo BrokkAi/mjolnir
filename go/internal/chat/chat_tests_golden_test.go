@@ -1001,7 +1001,7 @@ func TestGoldenChatTranscriptRendering(t *testing.T) {
 	goldenState(&output, "pending tool call title", chat, goldenWidth, goldenHeight, nil, noDetails)
 	chat.applySessionUpdate(2, json.RawMessage(`{"sessionUpdate":"tool_call_update", "toolCallId":"grep-config", "status":"completed", "content":[{"type":"content", "content":{"type":"text", "text":"noise"}}]}`))
 	goldenState(&output, "completed tool call keeps title and suppresses update noise", chat, goldenWidth, goldenHeight, nil, func(chat *ChatState) []string {
-		return []string{"entry text: " + rustDebugString(chat.entries[0].Text)}
+		return []string{"entry text: " + rustDebugString(chat.entries.At(0).Text)}
 	})
 
 	chat = newTestChat()
@@ -1016,8 +1016,8 @@ func TestGoldenChatTranscriptRendering(t *testing.T) {
 		chat.applySessionUpdate(plan.seq, update)
 		goldenState(&output, "plan entry "+plan.status, chat, goldenWidth, goldenHeight, nil, func(chat *ChatState) []string {
 			return []string{
-				fmt.Sprintf("plan entries: %d", len(chat.entries[0].Plan)),
-				fmt.Sprintf("completed: %t", chat.entries[0].Plan[0].Status == core.PlanStatusCompleted),
+				fmt.Sprintf("plan entries: %d", len(chat.entries.At(0).Plan)),
+				fmt.Sprintf("completed: %t", chat.entries.At(0).Plan[0].Status == core.PlanStatusCompleted),
 			}
 		})
 	}

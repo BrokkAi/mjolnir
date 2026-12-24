@@ -390,7 +390,7 @@ func tryTransferSameSSHHost(ctx context.Context, parent string, session string, 
 		if !sshTargetsEqual(sourceSSH, destinationSSH) {
 			return async.Result[sameHostTransfer]{}, nil
 		}
-		fetch, err := fetchArguments(&source, path, checkpoint.FetchModeContent)
+		fetch, err := fetchArguments(&source, path, checkpoint.FetchMode{})
 		if err != nil {
 			return async.Result[sameHostTransfer]{Err: exportErrorOf(err)}, nil
 		}

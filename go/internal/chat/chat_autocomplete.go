@@ -440,7 +440,7 @@ func (c *ChatState) showHelp() {
 		lines = append(lines, fmt.Sprintf("/%s%s — %s [%s]",
 			command.name, commandHint(command.inputHint), command.description, commandSourceLabel(command.source)))
 	}
-	c.entries = append(c.entries, core.ChatEntryPlain(c.latestSeq, core.ChatRoleSystem, l10n.F(
+	c.entries.Append(core.ChatEntryPlain(c.latestSeq, core.ChatRoleSystem, l10n.F(
 		"Clipboard: %s paste text/image (Ctrl-Alt-V if intercepted by your terminal) · Backspace/Delete remove image markers\n\nAvailable commands:\n!<command> — run a Bash command in this session [mj]\n%s",
 		PasteShortcut, strings.Join(lines, "\n"))))
 }

@@ -2,8 +2,10 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -11,46 +13,69 @@ import (
 type Ec2HostReplacementPhase string
 
 const (
-	Ec2ReplacementPhaseFencing          Ec2HostReplacementPhase = "fencing"
-	Ec2ReplacementPhaseReleasingOldEIP  Ec2HostReplacementPhase = "releasing_old_eip"
-	Ec2ReplacementPhaseProvisioning     Ec2HostReplacementPhase = "provisioning"
-	Ec2ReplacementPhaseSwappingTarget   Ec2HostReplacementPhase = "swapping_target"
-	Ec2ReplacementPhaseResumingSessions Ec2HostReplacementPhase = "resuming_sessions"
-	Ec2ReplacementPhaseCleaningOldHost  Ec2HostReplacementPhase = "cleaning_old_host"
-	Ec2ReplacementPhaseCompleted        Ec2HostReplacementPhase = "completed"
-	Ec2ReplacementPhaseFailed           Ec2HostReplacementPhase = "failed"
-	Ec2ReplacementPhasePaused           Ec2HostReplacementPhase = "paused"
-	Ec2ReplacementPhaseCancelled        Ec2HostReplacementPhase = "cancelled"
+	Ec2ReplacementPhasePreprovisioning     Ec2HostReplacementPhase = "preprovisioning"
+	Ec2ReplacementPhasePreprovisionAborted Ec2HostReplacementPhase = "preprovision_aborted"
+	Ec2ReplacementPhaseFencing             Ec2HostReplacementPhase = "fencing"
+	Ec2ReplacementPhaseReleasingOldEIP     Ec2HostReplacementPhase = "releasing_old_eip"
+	Ec2ReplacementPhaseProvisioning        Ec2HostReplacementPhase = "provisioning"
+	Ec2ReplacementPhaseSwappingTarget      Ec2HostReplacementPhase = "swapping_target"
+	Ec2ReplacementPhaseResumingSessions    Ec2HostReplacementPhase = "resuming_sessions"
+	Ec2ReplacementPhaseCleaningOldHost     Ec2HostReplacementPhase = "cleaning_old_host"
+	Ec2ReplacementPhaseCompleted           Ec2HostReplacementPhase = "completed"
+	Ec2ReplacementPhaseFailed              Ec2HostReplacementPhase = "failed"
+	Ec2ReplacementPhasePaused              Ec2HostReplacementPhase = "paused"
+	Ec2ReplacementPhaseCancelled           Ec2HostReplacementPhase = "cancelled"
 )
 
 func (p Ec2HostReplacementPhase) IsTerminal() bool {
-	return p == Ec2ReplacementPhaseCompleted || p == Ec2ReplacementPhaseFailed || p == Ec2ReplacementPhasePaused || p == Ec2ReplacementPhaseCancelled
+	return p == Ec2ReplacementPhasePreprovisionAborted || p == Ec2ReplacementPhaseCompleted || p == Ec2ReplacementPhaseFailed || p == Ec2ReplacementPhasePaused || p == Ec2ReplacementPhaseCancelled
 }
 func (p Ec2HostReplacementPhase) IsInFlight() bool {
 	switch p {
-	case Ec2ReplacementPhaseFencing, Ec2ReplacementPhaseReleasingOldEIP, Ec2ReplacementPhaseProvisioning, Ec2ReplacementPhaseSwappingTarget, Ec2ReplacementPhaseResumingSessions, Ec2ReplacementPhaseCleaningOldHost:
+	case Ec2ReplacementPhasePreprovisioning, Ec2ReplacementPhaseFencing, Ec2ReplacementPhaseReleasingOldEIP, Ec2ReplacementPhaseProvisioning, Ec2ReplacementPhaseSwappingTarget, Ec2ReplacementPhaseResumingSessions, Ec2ReplacementPhaseCleaningOldHost:
 		return true
-	case Ec2ReplacementPhaseCompleted, Ec2ReplacementPhaseFailed, Ec2ReplacementPhasePaused, Ec2ReplacementPhaseCancelled:
+	case Ec2ReplacementPhasePreprovisionAborted, Ec2ReplacementPhaseCompleted, Ec2ReplacementPhaseFailed, Ec2ReplacementPhasePaused, Ec2ReplacementPhaseCancelled:
 		return false
 	}
 	return false
 }
 func (p Ec2HostReplacementPhase) IsValid() bool { return p.IsInFlight() || p.IsTerminal() }
 
+func Ec2ReplacementAllowsImdsWatcher(p Ec2HostReplacementPhase) bool {
+	return p == Ec2ReplacementPhasePreprovisioning || p == Ec2ReplacementPhasePreprovisionAborted
+}
+func Ec2ReplacementBlocksAdmission(p Ec2HostReplacementPhase) bool {
+	return p != Ec2ReplacementPhaseCompleted && !Ec2ReplacementAllowsImdsWatcher(p)
+}
+
+func ParseEc2SpotInstanceAction(body []byte) (action, timeRFC3339 string, ok bool) {
+	var doc struct{ Action, Time string }
+	if json.Unmarshal(body, &doc) != nil {
+		return "", "", false
+	}
+	action = strings.TrimSpace(doc.Action)
+	return action, doc.Time, action != ""
+}
+func Ec2SpotActionTriggersPreprovision(action string) bool {
+	return strings.EqualFold(strings.TrimSpace(action), "terminate")
+}
+
 // Ec2AttemptDisposition records the durable state of a placement attempt.
 type Ec2AttemptDisposition string
 
 const (
-	Ec2AttemptPreparing       Ec2AttemptDisposition = "preparing"
-	Ec2AttemptLaunching       Ec2AttemptDisposition = "launching"
-	Ec2AttemptRefusedCleaning Ec2AttemptDisposition = "refused_cleaning"
-	Ec2AttemptFailedCleaning  Ec2AttemptDisposition = "failed_cleaning"
-	Ec2AttemptReady           Ec2AttemptDisposition = "ready"
+	Ec2AttemptDispositionPreprovisionPaused Ec2AttemptDisposition = "preprovision_paused"
+	Ec2AttemptDispositionEipDeferred        Ec2AttemptDisposition = "eip_deferred"
+	Ec2AttemptPreparing                     Ec2AttemptDisposition = "preparing"
+	Ec2AttemptLaunching                     Ec2AttemptDisposition = "launching"
+	Ec2AttemptRefusedCleaning               Ec2AttemptDisposition = "refused_cleaning"
+	Ec2AttemptFailedCleaning                Ec2AttemptDisposition = "failed_cleaning"
+	Ec2AttemptReady                         Ec2AttemptDisposition = "ready"
 )
 
 func (d Ec2AttemptDisposition) IsValid() bool {
 	switch d {
-	case Ec2AttemptPreparing, Ec2AttemptLaunching, Ec2AttemptRefusedCleaning, Ec2AttemptFailedCleaning, Ec2AttemptReady:
+	case Ec2AttemptDispositionPreprovisionPaused, Ec2AttemptDispositionEipDeferred, Ec2AttemptPreparing, Ec2AttemptLaunching, Ec2AttemptRefusedCleaning, Ec2AttemptFailedCleaning, Ec2AttemptReady:
 		return true
 	}
 	return false
@@ -84,6 +109,20 @@ type Ec2HostReplacementRecord struct {
 	LastError                                                               *string
 }
 
+// PausedBeforeFencing is durable across a crash between saving the old
+// host tombstone and committing the transition to fencing.
+func (r *Ec2HostReplacementRecord) PausedBeforeFencing() bool {
+	return r.Phase == Ec2ReplacementPhasePaused && r.CurrentAttemptDisposition != nil && *r.CurrentAttemptDisposition == Ec2AttemptDispositionPreprovisionPaused
+}
+
+// PauseAfterFencing keeps the cleanup operation and message for the owner.
+func (r *Ec2HostReplacementRecord) PauseAfterFencing() {
+	r.Phase = Ec2ReplacementPhasePaused
+	if r.PausedBeforeFencing() {
+		r.CurrentAttemptDisposition = nil
+	}
+}
+
 // Ec2ClaimDecision describes whether a replacement can claim a target.
 type Ec2ClaimDecision struct {
 	Allowed                                bool
@@ -95,6 +134,10 @@ type Ec2ClaimDecision struct {
 func Ec2ClaimLineageDecision(prev *Ec2HostReplacementRecord, oldOp, newReplacementID, nowRFC3339 string) Ec2ClaimDecision {
 	d := Ec2ClaimDecision{Allowed: true, ReplacementID: newReplacementID, OldOperation: oldOp, StartedAt: nowRFC3339}
 	if prev != nil {
+		if prev.OldOperation == oldOp && prev.Phase == Ec2ReplacementPhasePreprovisionAborted {
+			d.ReapTimestamps = append([]string(nil), prev.ReapTimestamps...)
+			return d
+		}
 		if prev.OldOperation == oldOp {
 			d.Allowed = false
 			return d
@@ -111,8 +154,8 @@ func Ec2ClaimLineageDecision(prev *Ec2HostReplacementRecord, oldOp, newReplaceme
 }
 func ec2ReapTime(s string) (time.Time, error) { return time.Parse(time.RFC3339Nano, s) }
 
-// Ec2SpendCapDecision prunes the reap window and decides whether another reap is allowed.
-func Ec2SpendCapDecision(ts []string, nowRFC3339 string) (bool, []string) {
+// Ec2SpendCapPeek checks the reap window without charging an unconfirmed interruption.
+func Ec2SpendCapPeek(ts []string, nowRFC3339 string) (bool, []string) {
 	now, err := ec2ReapTime(nowRFC3339)
 	if err != nil {
 		return true, append([]string(nil), ts...)
@@ -127,10 +170,51 @@ func Ec2SpendCapDecision(ts []string, nowRFC3339 string) (bool, []string) {
 			recent = append(recent, s)
 		}
 	}
-	if len(recent) >= 2 {
+	return len(recent) >= 2, recent
+}
+func Ec2SpendCapDecision(ts []string, nowRFC3339 string) (bool, []string) {
+	exceeded, recent := Ec2SpendCapPeek(ts, nowRFC3339)
+	if exceeded {
 		return true, recent
 	}
 	return false, append(recent, nowRFC3339)
+}
+
+type Ec2PreprovisionStatus int
+
+const (
+	Ec2PreprovisionRejected Ec2PreprovisionStatus = iota
+	Ec2PreprovisionAuthFailed
+	Ec2PreprovisionConfirmed
+	Ec2PreprovisionShuttingDown
+	Ec2PreprovisionLive
+)
+
+type Ec2PreprovisionEffect int
+
+const (
+	Ec2PreprovisionWait Ec2PreprovisionEffect = iota
+	Ec2PreprovisionFence
+	Ec2PreprovisionAbort
+	Ec2PreprovisionCancel
+)
+
+// Only a still-live host can time out. A shutting-down host needs a definitive verdict.
+// An authentication failure aborts the speculative attempt without blocking a
+// later replacement once credentials are repaired and the daemon restarts.
+func Ec2PreprovisionConfirmDecision(status Ec2PreprovisionStatus, expired bool) Ec2PreprovisionEffect {
+	switch {
+	case status == Ec2PreprovisionRejected:
+		return Ec2PreprovisionCancel
+	case status == Ec2PreprovisionAuthFailed:
+		return Ec2PreprovisionAbort
+	case status == Ec2PreprovisionConfirmed:
+		return Ec2PreprovisionFence
+	case status == Ec2PreprovisionLive && expired:
+		return Ec2PreprovisionAbort
+	default:
+		return Ec2PreprovisionWait
+	}
 }
 
 // Ec2ProvisionEffect identifies the next placement action.
@@ -156,6 +240,7 @@ const (
 
 // Ec2ProvisionStepInput contains the locked snapshot used for a placement decision.
 type Ec2ProvisionStepInput struct {
+	Preprovisioning                                                                     bool
 	ReplacementID                                                                       string
 	CurrentAttemptIndex, PlacementCount                                                 int
 	CurrentAttemptOperation                                                             *string
@@ -186,6 +271,12 @@ func Ec2ProvisionStepDecision(i Ec2ProvisionStepInput) Ec2ProvisionDecision {
 		d.Effect = Ec2ProvisionWait
 		return d
 	}
+	if i.Disposition != nil && *i.Disposition == Ec2AttemptDispositionPreprovisionPaused {
+		if i.Preprovisioning {
+			d.Effect = Ec2ProvisionWait
+		}
+		return d
+	}
 	if i.AuthFailed || i.AccountMismatch {
 		return d
 	}
@@ -199,6 +290,9 @@ func Ec2ProvisionStepDecision(i Ec2ProvisionStepInput) Ec2ProvisionDecision {
 		}
 		if i.CurrentAttemptIndex >= i.PlacementCount {
 			d.Effect = Ec2ProvisionFail
+			if i.Preprovisioning {
+				d.Effect = Ec2ProvisionWait
+			}
 			return d
 		}
 		if i.OrphanPreparing && (!i.OrphanInert || i.OrphanJobID != d.ReplacementJobID) {
@@ -219,22 +313,17 @@ func Ec2ProvisionStepDecision(i Ec2ProvisionStepInput) Ec2ProvisionDecision {
 		return d
 	}
 	switch *i.Disposition {
-	case Ec2AttemptRefusedCleaning:
-		if i.CleanupSettled {
+	case Ec2AttemptRefusedCleaning, Ec2AttemptFailedCleaning:
+		if i.CleanupSettled && *i.Disposition == Ec2AttemptFailedCleaning {
+			d.Effect = Ec2ProvisionFail
+		} else if i.CleanupSettled {
 			d.Effect = Ec2ProvisionAdvancePlacement
 			d.NextAttemptIndex++
 		} else {
 			d.Effect = Ec2ProvisionCleanAttempt
 		}
 		return d
-	case Ec2AttemptFailedCleaning:
-		if i.CleanupSettled {
-			d.Effect = Ec2ProvisionFail
-		} else {
-			d.Effect = Ec2ProvisionCleanAttempt
-		}
-		return d
-	case Ec2AttemptPreparing, Ec2AttemptLaunching, Ec2AttemptReady:
+	case Ec2AttemptDispositionEipDeferred, Ec2AttemptPreparing, Ec2AttemptLaunching, Ec2AttemptReady:
 		if !i.AttemptExists {
 			return d
 		}
@@ -272,10 +361,20 @@ func Ec2ProvisionStepDecision(i Ec2ProvisionStepInput) Ec2ProvisionDecision {
 		d.Effect = Ec2ProvisionRecoverEIP
 		return d
 	}
+	if *i.Disposition == Ec2AttemptDispositionEipDeferred {
+		if i.InstanceID == "" {
+			return d
+		}
+		if i.Preprovisioning {
+			d.Effect = Ec2ProvisionWait
+			return d
+		}
+	}
 	if i.AmbiguousFailure {
 		return d
 	}
-	if i.PlacementRefused && i.InstanceID == "" {
+	// Commit the cleanup outcome before the phase can change during recovery.
+	if i.PlacementRefused && i.InstanceID == "" || i.Preprovisioning && i.DeterministicFailure {
 		d.Effect = Ec2ProvisionMarkRefusedCleaning
 		return d
 	}

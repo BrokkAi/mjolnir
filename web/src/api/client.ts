@@ -54,6 +54,7 @@ import type {
   SettingsEditResponse,
   SettingsPageResponse,
   SubagentOptions,
+  SessionListing,
   SuspendPreflight,
   SuspendPreflightQuery,
   ToolCallDetailResponse,
@@ -259,9 +260,10 @@ export function rawFetch(path: string, request: ApiRequest = {}): Promise<Respon
   return send(path, request, async response => response);
 }
 
-async function failure(response: Response): Promise<ApiError> {
+/** `unexplained` is the message for a refusal that carries no reason from the daemon. */
+async function failure(response: Response, unexplained?: string): Promise<ApiError> {
   const text = await response.text().catch(() => '');
-  let message = response.statusText || `HTTP ${response.status}`;
+  let message = unexplained ?? (response.statusText || `HTTP ${response.status}`);
   let code: string | undefined;
   if (text) {
     try {
@@ -269,7 +271,7 @@ async function failure(response: Response): Promise<ApiError> {
       if (typeof body.error === 'string' && body.error) message = body.error;
       if (typeof body.code === 'string') code = body.code;
     } catch {
-      message = text.slice(0, 500);
+      message = unexplained ?? text.slice(0, 500);
     }
   }
   return new ApiError(message, response.status, code);
@@ -331,6 +333,19 @@ export async function logout(): Promise<void> {
 
 export const getSnapshot = (signal?: AbortSignal) =>
   apiFetch<ViewerSnapshotWire>('/api/v1/snapshot', { signal });
+
+export const listSessionFiles = (
+  id: string,
+  path: string,
+  sort: 'newest' | undefined,
+  offset: number,
+  limit: number,
+  signal?: AbortSignal,
+) =>
+  apiFetch<SessionListing>(`/api/v1/sessions/${seg(id)}/files`, {
+    query: { path, list: true, sort, offset, limit },
+    signal,
+  });
 
 export const getSessionRow = (id: string, signal?: AbortSignal) =>
   apiFetch<SessionRowResponse>(`/api/v1/sessions/${seg(id)}/row`, { signal });
@@ -681,6 +696,43 @@ export const createManagedProfile = (
     signal,
   });
 
+const sessionTerminal = (id: string) => `/api/v1/viewer/sessions/${seg(id)}/terminal`;
+
+export async function attachSessionTerminal(
+  id: string,
+  attach: { cols: number; rows: number; terminal_id?: string; after?: number },
+  signal: AbortSignal,
+) {
+  const response = await rawFetch(sessionTerminal(id), { json: attach, signal });
+  // A daemon from before terminals has no such route. A missing session is a 404 with a reason.
+  if (!response.ok) throw await failure(response, response.status === 404
+    ? t('This daemon does not serve terminals. Update Mjolnir on its machine.') : undefined);
+  const terminalId = response.headers.get('x-mjolnir-terminal-id');
+  if (!terminalId || !response.body) {
+    void response.body?.cancel().catch(() => {});
+    throw new ApiError(`HTTP ${response.status}`, response.status);
+  }
+  return { terminalId, stream: response.body };
+}
+
+type TerminalInput = { Bytes: number[] } | { Resize: { cols: number; rows: number } };
+
+export function sendSessionTerminalInput(
+  id: string, terminalId: string, input: TerminalInput, signal: AbortSignal, attemptState: ApiAttemptState,
+  identity?: { attachment: string; sequence: number },
+): Promise<Response> {
+  return rawFetch(`${sessionTerminal(id)}/${seg(terminalId)}/input`, {
+    json: input, signal, retrySignal: signal, attemptState,
+    headers: identity && {
+      'x-mjolnir-terminal-attachment': identity.attachment,
+      'x-mjolnir-terminal-input-sequence': String(identity.sequence),
+    },
+  });
+}
+
+export const endSessionTerminal = (id: string, terminalId: string) =>
+  apiFetch<void>(`${sessionTerminal(id)}/${seg(terminalId)}`, { method: 'DELETE' });
+
 export const LOGIN_TERMINAL_ID_HEADER = 'x-mjolnir-terminal-id';
 
 /** Open the daemon-owned interactive sign-in terminal for a saved profile. */
@@ -702,7 +754,7 @@ export async function openProfileLoginTerminal(
 /** Send keyboard bytes or a resize to an open login terminal. */
 export async function sendProfileLoginInput(
   terminalId: string,
-  input: { Bytes: number[] } | { Resize: { cols: number; rows: number } },
+  input: TerminalInput,
   signal?: AbortSignal,
 ): Promise<void> {
   const response = await rawFetch(`/api/v1/settings/profiles/login-terminal/${seg(terminalId)}/input`, {

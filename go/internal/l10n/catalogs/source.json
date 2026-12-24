@@ -6845,16 +6845,6 @@
         "internal/daemon/daemon_ec2_replace_imds.go"
       ]
     },
-    "Could not queue the prompt for session %s: %s": {
-      "in": [
-        "internal/cli/dashboard_io.go"
-      ]
-    },
-    "Could not queue the prompt for session %s: %s; restoring the draft failed: %s": {
-      "in": [
-        "internal/cli/dashboard_io.go"
-      ]
-    },
     "Could not read checkpoint archive sizes: %s. Use Refresh to retry.": {
       "in": [
         "internal/cli/dashboard_io.go"
@@ -6990,7 +6980,7 @@
         "internal/cli/dashboard_startup_prompts.go"
       ]
     },
-    "Could not restore the queued prompt yet; it remains saved: %s": {
+    "Could not restore the queued prompt for session %s yet; it remains saved: %s": {
       "in": [
         "internal/cli/dashboard_startup_prompts.go"
       ]
@@ -13831,6 +13821,11 @@
         "internal/controller/controller_resume_repair.go"
       ]
     },
+    "Queued prompt for session %s returned to the draft: %s": {
+      "in": [
+        "internal/cli/dashboard_startup_prompts.go"
+      ]
+    },
     "Queued prompt has unsupported attachments and cannot be edited": {
       "in": [
         "internal/chat/chat_input_state.go"
@@ -13849,11 +13844,6 @@
     "Queued prompt removal failed: see daemon log reference %s": {
       "in": [
         "internal/daemon/server_runtime_phone_actions.go"
-      ]
-    },
-    "Queued prompt returned to the draft: %s": {
-      "in": [
-        "internal/cli/dashboard_startup_prompts.go"
       ]
     },
     "Queued prompt was not removed: %s": {
@@ -18431,11 +18421,6 @@
     "The prompt was not admitted before closing this view.": {
       "in": [
         "internal/cli/dashboard_startup_prompts.go"
-      ]
-    },
-    "The prompt was not queued: %s; the recalled draft is kept.": {
-      "in": [
-        "internal/cli/dashboard_io.go"
       ]
     },
     "The provider of profile %s could not be determined (%s), so this session uses profile %s.": {
@@ -25829,6 +25814,16 @@
     "some similar values exist: %s": {
       "in": [
         "internal/cli/clapstyle.go"
+      ]
+    },
+    "sort must be newest": {
+      "in": [
+        "internal/checkpoint/archive_fetch.go"
+      ]
+    },
+    "sort, offset and limit require list=true": {
+      "in": [
+        "internal/checkpoint/archive_fetch.go"
       ]
     },
     "spool fetched payload: %w": {
