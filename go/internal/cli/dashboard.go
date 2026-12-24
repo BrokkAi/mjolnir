@@ -829,6 +829,15 @@ func (c *dashboardContext) parkChatComposer(sessionID string) {
 	}
 }
 
+// dropChat closes a warm chat and forgets it. Go has no destructor, so a chat
+// that is only forgotten keeps its background workers running.
+func (c *dashboardContext) dropChat(sessionID string) {
+	if active, ok := c.chats[sessionID]; ok {
+		active.Close()
+		delete(c.chats, sessionID)
+	}
+}
+
 // retireChatsOutsideTheLayout saves and retires chats when neither the
 // layout nor a form card holds them.
 func (c *dashboardContext) retireChatsOutsideTheLayout() {
@@ -840,7 +849,7 @@ func (c *dashboardContext) retireChatsOutsideTheLayout() {
 		c.parkChatComposer(sessionID)
 		c.saveQuestionDraft(sessionID)
 		c.recordChatDetach(sessionID)
-		delete(c.chats, sessionID)
+		c.dropChat(sessionID)
 	}
 }
 

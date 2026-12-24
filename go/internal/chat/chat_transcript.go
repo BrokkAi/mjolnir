@@ -1199,8 +1199,8 @@ func (s *ChatState) queueVisibleRawToolDetails(top AnchorRow, visibleRows int) {
 	}
 }
 
-// TranscriptPosition is where the reader is, independent of the tail-first
-// loading window.
+// TranscriptPosition is where the reader is, independent of which entries are
+// loaded.
 func (s *ChatState) TranscriptPosition() TranscriptPosition {
 	switch anchor := s.anchor.(type) {
 	case TranscriptAnchorRestoring:
@@ -1251,10 +1251,8 @@ func (s *ChatState) resolveTranscriptPosition() {
 	case SavedTranscriptAnchorBottom:
 		anchor = TranscriptAnchorBottom{}
 	case SavedTranscriptAnchorRow:
-		if position.Entry >= len(s.pendingHistory) {
-			if entry := position.Entry - len(s.pendingHistory); entry < s.entries.Len() {
-				anchor = TranscriptAnchorRow{Entry: entry, Row: position.Row}
-			}
+		if position.Entry < s.entries.Len() {
+			anchor = TranscriptAnchorRow{Entry: position.Entry, Row: position.Row}
 		}
 	case SavedTranscriptAnchorEntry:
 		row := position.Row
@@ -1264,7 +1262,7 @@ func (s *ChatState) resolveTranscriptPosition() {
 			}
 			return entry.StartSeq == position.StartSeq
 		})
-		if index < 0 && !s.awaitsHistory(position) {
+		if index < 0 && !s.transcriptLoading {
 			// The saved entry left the conversation. Go to the start of the
 			// next one that remains.
 			row = 0
@@ -1284,7 +1282,7 @@ func (s *ChatState) resolveTranscriptPosition() {
 	}
 	if anchor != nil {
 		s.anchor = anchor
-	} else if !s.awaitsHistory(position) {
+	} else if !s.transcriptLoading {
 		s.anchor = TranscriptAnchorBottom{}
 	}
 }
@@ -1304,29 +1302,6 @@ func (a SavedTranscriptAnchor) isBefore(startSeq uint64, stableID string) bool {
 	}
 	return a.StartSeq != 0 &&
 		(a.StartSeq < startSeq || a.StartSeq == startSeq && a.StableID < stableID)
-}
-
-// awaitsHistory is whether a saved position may resolve to an entry that is
-// not loaded yet.
-func (s *ChatState) awaitsHistory(position SavedTranscriptAnchor) bool {
-	return s.transcriptLoading || s.pendingHistoryHolds(position)
-}
-
-// pendingHistoryHolds is whether the pending history has the saved entry or,
-// if that is gone, the next one that remains.
-func (s *ChatState) pendingHistoryHolds(position SavedTranscriptAnchor) bool {
-	if position.Kind == SavedTranscriptAnchorRow {
-		return position.Entry < len(s.pendingHistory)
-	}
-	return slices.ContainsFunc(s.pendingHistory, func(item *core.TranscriptItem) bool {
-		if position.isBefore(item.Position, item.StableID) {
-			return true
-		}
-		if position.HasStableID {
-			return item.StableID == position.StableID
-		}
-		return item.Position == position.StartSeq
-	})
 }
 
 func (s *ChatState) cancelTranscriptPositionRestore() {
@@ -1594,32 +1569,6 @@ func (s *ChatState) invalidateRenderCache() {
 	s.renderCacheGeneration++
 }
 
-// spliceTranscriptHistory puts the history converted off the event loop in
-// front of the entries this view opened with. If the pending history changed
-// during the first conversion, nothing happens: the caller converts again,
-// reusing the entries whose items did not change. The second conversion is
-// always used, so a history that keeps changing still arrives. What changed
-// during it is converted here, as any update of a loaded entry is.
-func (s *ChatState) spliceTranscriptHistory(converted ChatIoUpdateTranscriptHistory) {
-	if len(s.pendingHistory) == 0 || !converted.Again && !slices.Equal(converted.Items, s.pendingHistory) {
-		return
-	}
-	history := client.TranscriptEntriesReusing(s.pendingHistory, s.latestSeq, converted.Entries)
-	s.pendingHistory = nil
-	s.entries.Update(func(loaded []core.ChatEntry) []core.ChatEntry {
-		entries := append(history, loaded...)
-		client.ApplyEntryListRules(entries, s.pendingElicitations)
-		return entries
-	})
-	if row, ok := s.anchor.(TranscriptAnchorRow); ok {
-		s.anchor = TranscriptAnchorRow{Entry: transcriptSaturatingAdd(row.Entry, len(history)), Row: row.Row}
-	}
-	s.queueToolDiffstats()
-	if s.hasInlineSubmissions() {
-		s.syncInlineSubmissions()
-	}
-}
-
 // restsOnOpeningReveal is whether the view still rests where the opening
 // reveal put it, which the reader did not choose: no scroll has moved it
 // since.
@@ -1666,7 +1615,7 @@ func (s *ChatState) viewport(width int, height int) TranscriptViewport {
 			s.revealedAnchor = nil
 		}
 	}
-	if s.revealLatestAgentOnDraw && len(s.pendingHistory) == 0 && anchorIsBottom(s.anchor) {
+	if s.revealLatestAgentOnDraw && anchorIsBottom(s.anchor) {
 		s.revealLatestAgentOnDraw = false
 		tail := s.tailViewport(height)
 		latestAgent := -1

@@ -208,6 +208,5 @@ func ObviousNoInteractiveLogin(profile *core.HarnessProfile) bool {
 	if profile.Kind != core.HarnessKindClaude {
 		return false
 	}
-	value, ok := profile.Environment.Get("CLAUDE_CODE_USE_BEDROCK")
-	return ok && (value == "1" || value == "true" || value == "TRUE")
+	return core.ClaudeEnvironmentFlag(profile.Environment.Resolved(core.ThisMachineOS()), "CLAUDE_CODE_USE_BEDROCK")
 }

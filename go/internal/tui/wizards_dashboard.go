@@ -550,9 +550,7 @@ func (d *DashboardState) validateWizardMount(wizard WizardDraft, targetTemplateI
 		return d.keep(wizard)
 	}
 	source := wizard.Mounts().source.String()
-	wizard.FormMut().SetSubmissionPending(true)
-	d.startPathCheck(&wizard.MountsMut().source)
-	d.mode = wizard.IntoMode()
+	d.startWizardPathCheck(wizard, &wizard.MountsMut().source)
 	return DashboardActionValidateMountSource{
 		TargetTemplateID: targetTemplateID,
 		Source:           source,
