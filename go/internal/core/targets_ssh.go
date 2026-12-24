@@ -157,17 +157,10 @@ func SSHCommandOwned(class SshTrafficClass, ssh *SshTarget, remoteArgs []string)
 // while `scp` expands `~`.
 const RemoteUploadStaging = ".cache/mjolnir/uploads"
 
-// SCPUpload uploads a local file or directory to the SSH host.
-func SCPUpload(ssh *SshTarget, source string, remote string, recursive bool) CommandSpec {
-	args := scpArgs(ssh)
-	if recursive {
-		args = append(args, "-r")
-	}
-	args = append(args, OpenSSHLocalPath(source), scpRemote(ssh.Destination, remote))
-	return scpCommand(ssh, args)
-}
-
-// SCPDownload downloads a remote file from the SSH host.
+// SCPDownload downloads a remote file from the SSH host. There is no scp
+// upload: scp uses SFTP, which reports a full remote disk only as `Failure`,
+// as it does many other errors. Uploads stream to a remote `cat`, whose error
+// gives the cause.
 func SCPDownload(ssh *SshTarget, remote string, local string) CommandSpec {
 	args := scpArgs(ssh)
 	args = append(args, scpRemote(ssh.Destination, remote), OpenSSHLocalPath(local))

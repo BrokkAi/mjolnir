@@ -1618,14 +1618,15 @@ func moveSession(ctx context.Context, args moveArgs) error {
 	if args.abortOperation {
 		selection.Consent.AbortOperations = true
 	}
-	preparation, err := func() (core.MovePreparation, error) {
+	prepare := func(consent core.SuspendConsent) (core.MovePreparation, error) {
+		selection.Consent = consent
 		api, err := daemon.HTTP(ctx)
 		if err != nil {
 			return core.MovePreparation{}, err
 		}
 		return api.PrepareMoveSession(ctx, selection)
-	}()
-	if err != nil {
+	}
+	prepareFailed := func(err error) error {
 		if args.json {
 			outcome := moveFailure(&args, err.Error())
 			if printErr := printMoveJSON(&outcome); printErr != nil {
@@ -1633,6 +1634,10 @@ func moveSession(ctx context.Context, args moveArgs) error {
 			}
 		}
 		return l10n.Errorf("prepare move: %w", withClearResourcesHint(err, sizedByFlags))
+	}
+	preparation, err := prepare(selection.Consent)
+	if err != nil {
+		return prepareFailed(err)
 	}
 	if hint, ok := preparation.RecoveryHint(); ok {
 		if args.json {
@@ -1687,12 +1692,27 @@ func moveSession(ctx context.Context, args moveArgs) error {
 		fmt.Fprintln(os.Stderr, l10n.T("Container settings replacement pending; accepted work will finish first."))
 		return nil
 	}
-	if !args.json && preparation.DestinationChecks == core.DestinationChecksAfterProvisioning {
-		fmt.Fprintln(os.Stderr, core.EC2MovePreparationNotice)
+	if !args.yes {
+		settled, refusal, err := consentToMove(preparation, prepare, func(question string) (bool, error) {
+			fmt.Fprint(os.Stderr, question)
+			return readMoveAnswer(ctx)
+		})
+		if err != nil {
+			return prepareFailed(err)
+		}
+		preparation = settled
+		if refusal != nil {
+			if args.json {
+				outcome := moveErrorOutcome(&preparation, refusal.Error())
+				if printErr := printMoveJSON(&outcome); printErr != nil {
+					return printErr
+				}
+			}
+			return refusal
+		}
 	}
-	if !args.json && len(preparation.SkipKeepSizes) > 0 {
-		fmt.Fprintln(os.Stderr, l10n.T("Skipped .mj/keep/ paths (deleted when managed source is retired; kept on raw checkout):"))
-		fmt.Fprint(os.Stderr, formatSkipKeepSizes(preparation.SkipKeepSizes, preparation.SuspendPreflight))
+	if !args.json {
+		fmt.Fprint(os.Stderr, formatMoveNotices(&preparation))
 	}
 	pending := len(preparation.QueuedCommands)
 	var queue *core.ResumeQueueDisposition
@@ -2151,6 +2171,11 @@ func queuedContentText(content []any) string {
 func confirmMovePrompt(ctx context.Context) (bool, error) {
 	// The letters in brackets are the keys the answer is read from.
 	fmt.Fprint(os.Stderr, l10n.T("Continue? [y/N] "))
+	return readMoveAnswer(ctx)
+}
+
+// readMoveAnswer reads the answer to a `[y/N]` question. No answer is no.
+func readMoveAnswer(ctx context.Context) (bool, error) {
 	// Rust's "move confirmation prompt task failed" names only a failed
 	// task; the read's own error passes through as it is.
 	line, err := readPromptLine(ctx)
@@ -2160,12 +2185,46 @@ func confirmMovePrompt(ctx context.Context) (bool, error) {
 	return strings.EqualFold(strings.TrimSpace(line), "y"), nil
 }
 
+// formatMoveNotices is what `mj move` says about a prepared Move without
+// asking anything.
+func formatMoveNotices(preparation *core.MovePreparation) string {
+	var out strings.Builder
+	if preparation.DestinationChecks == core.DestinationChecksAfterProvisioning {
+		fmt.Fprintln(&out, core.EC2MovePreparationNotice)
+	}
+	if found := preparation.SuspendPreflight; found != nil {
+		if notice, ok := found.DisplayOperationsLeftBehind(); ok {
+			out.WriteString(notice + "\n")
+		}
+	}
+	if len(preparation.SkipKeepSizes) > 0 {
+		out.WriteString(l10n.T("Skipped .mj/keep/ paths (deleted when managed source is retired; kept on raw checkout):") + "\n")
+		out.WriteString(formatSkipKeepSizes(preparation.SkipKeepSizes, preparation.SuspendPreflight))
+	}
+	return out.String()
+}
+
 // formatSkipKeepSizes is one line for each keep path a Move leaves out.
 func formatSkipKeepSizes(sizes []core.SkipKeepSize, preflight *core.SuspendPreflight) string {
 	var out strings.Builder
 	for _, skipped := range sizes {
 		incomplete := preflight != nil && slices.Contains(preflight.IncompleteSkipKeepPaths, skipped.Path)
 		fmt.Fprintf(&out, "  %s (%s)\n", skipped.Path, core.KeepSizeLabel(skipped.Bytes, incomplete, core.FormatBytes, core.FormatBytesDown))
+	}
+	return out.String()
+}
+
+// formatMoveBlockers lists what the daemon would refuse to capture, and how
+// to fix it.
+func formatMoveBlockers(blockers []core.SuspendBlocker) string {
+	var out strings.Builder
+	for index := range blockers {
+		blocker := &blockers[index]
+		fmt.Fprintf(&out, "  %s\n", blocker.DisplayTitle())
+		for _, path := range blocker.Paths {
+			fmt.Fprintf(&out, "    - %s\n", core.SanitizeTerminalLine(path))
+		}
+		out.WriteString(l10n.F("    fix: %s", core.SanitizeTerminalText(blocker.Remedy)) + "\n")
 	}
 	return out.String()
 }
@@ -2192,13 +2251,7 @@ func formatMoveDryRun(route *core.RoutePreview, skipKeepSizes []core.SkipKeepSiz
 		}
 		if preflight.HasBlockers() {
 			out.WriteString(l10n.T("Blockers:") + "\n")
-			for _, blocker := range preflight.Blockers {
-				fmt.Fprintf(&out, "  %s\n", blocker.Title())
-				for _, path := range blocker.Paths {
-					fmt.Fprintf(&out, "    - %s\n", path)
-				}
-				out.WriteString(l10n.F("    fix: %s", blocker.Remedy) + "\n")
-			}
+			out.WriteString(formatMoveBlockers(preflight.Blockers))
 		}
 	}
 	return out.String()
@@ -3173,7 +3226,10 @@ func runRecover(ctx context.Context, args recoverArgs) error {
 				mu.Unlock()
 				fmt.Fprintln(os.Stderr, l10n.F("adopted worker %s; reattaching", event.SessionID))
 				if event.GuessedWorkspace != "" {
-					warnGuessedWorkspace(event.SessionID, command.target, event.GuessedWorkspace)
+					// The guess is the adoption's own: on a retry the setting can
+					// have changed since.
+					fmt.Fprintln(os.Stderr, l10n.F("warning: %s", l10n.F("worker %s recorded no usable workspace. Mjolnir assumed %s, from the workspace_prefix that target %s had when the worker was adopted. If the session was created with another prefix, closing it leaves its real workspace behind.",
+						event.SessionID, core.SanitizeTerminalText(event.GuessedWorkspace), command.target)))
 				}
 			}
 		})
@@ -3213,8 +3269,7 @@ func chosenTargetNote(candidate *core.RecoveryCandidate) string {
 		candidate.SessionID, core.SanitizeTerminalText(candidate.Ownership.TargetTemplateID), candidate.TargetTemplateID, others)
 }
 
-// warnGuessedWorkspace says that recovery assumed a worker's workspace, for
-// scan and adopt alike.
+// warnGuessedWorkspace says that a scan assumed a worker's workspace.
 func warnGuessedWorkspace(sessionID, targetID, workspace string) {
 	fmt.Fprintln(os.Stderr, l10n.F("warning: %s", l10n.F("worker %s recorded no usable workspace. Mjolnir assumes %s, from the current workspace_prefix of target %s. If that setting has changed since the session was created, closing the adopted session leaves its real workspace behind.",
 		sessionID, core.SanitizeTerminalText(workspace), targetID)))

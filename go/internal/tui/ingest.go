@@ -520,6 +520,9 @@ func PreparedMaterializedSessionDetailFromAssessedMaterialized(session core.Mate
 			continue
 		}
 		text := core.MaterializedContentText(user.Content)
+		if words := core.TranscriptBodyWords(user); words != nil {
+			text = words.In(l10n.Current())
+		}
 		if strings.TrimSpace(text) != "" {
 			lastUser = &indexedText{index: index, text: text}
 			break
@@ -1825,20 +1828,29 @@ func (d *DashboardState) ShareNotices(notices chat.Notices) {
 	d.notices = notices
 }
 
-func (d *DashboardState) SetNotice(notice string) {
-	d.notices.Set(notice)
+// SetNotice puts notice on the shared bar. An operation that clears or replaces
+// its notice later keeps the id; zero means a fresh failure kept the bar.
+func (d *DashboardState) SetNotice(notice string) chat.NoticeID {
+	return d.notices.Set(notice)
 }
 
 func (d *DashboardState) SetFailureNotice(notice string) {
 	d.notices.SetFailure(notice)
 }
 
-func (d *DashboardState) ReplaceNoticeIf(expected string, replacement string) bool {
-	return d.notices.ReplaceIf(expected, replacement)
+// ReplaceNotice changes the text of the notice id names, if it still shows.
+func (d *DashboardState) ReplaceNotice(id chat.NoticeID, replacement string) bool {
+	return d.notices.Replace(id, replacement)
 }
 
-func (d *DashboardState) ClearNotice() {
-	d.notices.Clear()
+// ClearNotice withdraws the notice id names, if it still shows.
+func (d *DashboardState) ClearNotice(id chat.NoticeID) bool {
+	return d.notices.Clear(id)
+}
+
+// ShownNotice is the notice on the bar with its id; see [chat.Notices.Shown].
+func (d *DashboardState) ShownNotice() (chat.NoticeID, string) {
+	return d.notices.Shown()
 }
 
 // Notice is the current shared notice, if any.

@@ -1409,6 +1409,16 @@ func (o *MoveOperation) DestinationContainerSettings() ContainerSettings {
 // relay records it once however often it is submitted.
 func (o *MoveOperation) NoticeCommandID() string { return o.OperationID + "-notice" }
 
+// SettingsNoticeCommandID identifies the conversation's line about the
+// container settings this Move removed.
+func (o *MoveOperation) SettingsNoticeCommandID() string {
+	return MoveSettingsNoticeCommandID(o.OperationID)
+}
+
+// MoveSettingsNoticeCommandID is SettingsNoticeCommandID for a Move that is
+// known by its ID alone.
+func MoveSettingsNoticeCommandID(operationID string) string { return operationID + "-settings-notice" }
+
 // SwitchedInPlaceNotice words the conversation's line about a finished
 // in-place Move. Each combination is a whole sentence, so a translation can
 // reorder it.

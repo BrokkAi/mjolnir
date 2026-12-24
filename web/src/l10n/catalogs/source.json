@@ -188,6 +188,38 @@
         ]
       }
     },
+    "review state": {
+      "clean": {
+        "in": [
+          "web/src/features/conversation/LiveActivityBars.tsx"
+        ]
+      },
+      "done": {
+        "in": [
+          "web/src/features/conversation/LiveActivityBars.tsx"
+        ]
+      },
+      "failed": {
+        "in": [
+          "web/src/features/conversation/LiveActivityBars.tsx"
+        ]
+      },
+      "findings": {
+        "in": [
+          "web/src/features/conversation/LiveActivityBars.tsx"
+        ]
+      },
+      "pending": {
+        "in": [
+          "web/src/features/conversation/LiveActivityBars.tsx"
+        ]
+      },
+      "running": {
+        "in": [
+          "web/src/features/conversation/LiveActivityBars.tsx"
+        ]
+      }
+    },
     "session group": {
       "Needs you": {
         "in": [
@@ -3485,6 +3517,11 @@
     "In-flight %s in %s.": {
       "in": [
         "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "In-progress Git operation (%s) stays in the raw checkout. Uncommitted changes to tracked files there do not travel with the session.": {
+      "in": [
+        "web/src/features/lifecycle/UntrackedLists.tsx"
       ]
     },
     "In-progress Git operations will be aborted": {

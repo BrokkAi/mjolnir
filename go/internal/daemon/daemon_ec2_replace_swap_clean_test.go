@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -350,10 +351,14 @@ func TestEc2ReplacementUpgradeHandoffDuringCleanAndLock(t *testing.T) {
 	}
 
 	started := make(chan struct{})
+	var startOnce sync.Once
 	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
 		_, _ = io.Copy(io.Discard, req.Body)
-		close(started)
-		<-req.Context().Done()
+		startOnce.Do(func() { close(started) })
+		select {
+		case <-req.Context().Done():
+		case <-t.Context().Done():
+		}
 	}))
 	ec2ReplacementAWSEndpoint(t, server)
 	doneCleanup := make(chan error, 1)

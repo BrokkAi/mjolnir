@@ -1463,8 +1463,15 @@ func TestASignalEndsAStartWhoseTerminalAcceptsNoOutput(t *testing.T) {
 				t.Fatal(err)
 			}
 			time.Sleep(300 * time.Millisecond)
-			for _, signal := range signals {
-				if err := syscall.Kill(int(fixture.child.id()), signal); err != nil {
+			for sent, signal := range signals {
+				err := syscall.Kill(int(fixture.child.id()), signal)
+				// macOS takes the write without blocking, so the first signal
+				// may already have ended the start. It reports a process that
+				// ended as missing before it is reaped.
+				if sent > 0 && errors.Is(err, syscall.ESRCH) {
+					break
+				}
+				if err != nil {
 					t.Fatal(err)
 				}
 				time.Sleep(200 * time.Millisecond)

@@ -6,7 +6,8 @@ package core
 
 import (
 	"crypto/sha256"
-	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 )
@@ -42,10 +43,10 @@ type legacyFlaggedObservationSessionOpened struct {
 	NativeContinuityLost bool   `json:"native_continuity_lost"`
 }
 
-// MarshalJSON writes the adjacently tagged session_opened form.
-func (o legacyFlaggedObservationSessionOpened) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the adjacently tagged session_opened form.
+func (o legacyFlaggedObservationSessionOpened) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain legacyFlaggedObservationSessionOpened
-	return relayAdjacentJSON("type", "data", "session_opened", plain(o))
+	return relayWriteAdjacent(enc, "type", "data", "session_opened", plain(o))
 }
 
 // legacyMailboxCommand is the protocol-33 shape of a mailbox command: one of
@@ -55,14 +56,14 @@ type legacyMailboxCommand struct {
 	mailboxWake         []legacyMailboxEvent
 }
 
-// MarshalJSON writes the adjacently tagged legacy command.
-func (c legacyMailboxCommand) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the adjacently tagged legacy command.
+func (c legacyMailboxCommand) MarshalJSONTo(enc *jsontext.Encoder) error {
 	if c.deliverMailboxEvent != nil {
-		return relayAdjacentJSON("type", "data", "deliver_mailbox_event", struct {
+		return relayWriteAdjacent(enc, "type", "data", "deliver_mailbox_event", struct {
 			Event legacyMailboxEvent `json:"event"`
 		}{*c.deliverMailboxEvent})
 	}
-	return relayAdjacentJSON("type", "data", "mailbox_wake", struct {
+	return relayWriteAdjacent(enc, "type", "data", "mailbox_wake", struct {
 		Events []legacyMailboxEvent `json:"events"`
 	}{c.mailboxWake})
 }
@@ -72,7 +73,7 @@ func (c legacyMailboxCommand) MarshalJSON() ([]byte, error) {
 //
 //sumtype:decl
 type legacyMailboxObservation interface {
-	json.Marshaler
+	jsonv2.MarshalerTo
 	isLegacyMailboxObservation()
 }
 
@@ -99,22 +100,22 @@ func (legacyMailboxObservationCommandQueued) isLegacyMailboxObservation()       
 func (legacyMailboxObservationMailboxHookLeaseCreated) isLegacyMailboxObservation() {}
 func (legacyMailboxObservationMailboxEventsDelivered) isLegacyMailboxObservation()  {}
 
-// MarshalJSON writes the adjacently tagged command_queued form.
-func (o legacyMailboxObservationCommandQueued) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the adjacently tagged command_queued form.
+func (o legacyMailboxObservationCommandQueued) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain legacyMailboxObservationCommandQueued
-	return relayAdjacentJSON("type", "data", "command_queued", plain(o))
+	return relayWriteAdjacent(enc, "type", "data", "command_queued", plain(o))
 }
 
-// MarshalJSON writes the adjacently tagged mailbox_hook_lease_created form.
-func (o legacyMailboxObservationMailboxHookLeaseCreated) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the adjacently tagged mailbox_hook_lease_created form.
+func (o legacyMailboxObservationMailboxHookLeaseCreated) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain legacyMailboxObservationMailboxHookLeaseCreated
-	return relayAdjacentJSON("type", "data", "mailbox_hook_lease_created", plain(o))
+	return relayWriteAdjacent(enc, "type", "data", "mailbox_hook_lease_created", plain(o))
 }
 
-// MarshalJSON writes the adjacently tagged mailbox_events_delivered form.
-func (o legacyMailboxObservationMailboxEventsDelivered) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the adjacently tagged mailbox_events_delivered form.
+func (o legacyMailboxObservationMailboxEventsDelivered) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain legacyMailboxObservationMailboxEventsDelivered
-	return relayAdjacentJSON("type", "data", "mailbox_events_delivered", plain(o))
+	return relayWriteAdjacent(enc, "type", "data", "mailbox_events_delivered", plain(o))
 }
 
 type legacyMailboxHookLease struct {
@@ -204,7 +205,7 @@ func RelayEventDigest(event *RelayEvent) (string, error) {
 	return relayEventDigestOver(event, event.Observation)
 }
 
-func relayEventDigestOver(event *RelayEvent, observation json.Marshaler) (string, error) {
+func relayEventDigestOver(event *RelayEvent, observation any) (string, error) {
 	switch event.Format {
 	case RelayEventFormatV1:
 		if err := ValidateRelayDigest(event.PreviousDigest, "previous event digest"); err != nil {

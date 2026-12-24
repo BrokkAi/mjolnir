@@ -193,8 +193,8 @@ func nowEpochSeconds() uint64 {
 // InstallNoSpaceObserver makes this process the owner that executors report
 // full disks to.
 func InstallNoSpaceObserver() {
-	core.SetNoSpaceObserver(func(host, detail string) {
-		ObserveNoSpace(host, detail)
+	core.SetNoSpaceObserver(func(host string, path *string, detail string) {
+		ObserveNoSpaceAt(host, path, detail, nowEpochSeconds())
 	})
 }
 

@@ -559,7 +559,7 @@ func (c *ChatState) markPromptSubmitted(prompt string) {
 	c.phase = core.WorkerPhaseRunning
 	c.promptInFlight = true
 	c.goalPromptActive = promptInvokesCommand(prompt, "goal")
-	c.feedback.Clear()
+	c.feedback.ClearAny()
 	// Local echo: start the clock now so the header moves with the send.
 	// The next materialized update replaces this with the recorded start.
 	started := core.EpochSeconds()
@@ -646,7 +646,7 @@ func (c *ChatState) SetNotice(notice string) {
 
 func (c *ChatState) clearNotice() {
 	if _, ok := c.feedback.Current(); ok {
-		c.feedback.Clear()
+		c.feedback.ClearAny()
 	}
 }
 

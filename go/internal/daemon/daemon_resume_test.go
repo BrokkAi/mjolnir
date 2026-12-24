@@ -2076,18 +2076,19 @@ func TestReserveResumeContainerCapacityResolvesTheSizelessDefaultOnce(t *testing
 	container := func(cpus, memoryGiB uint64) core.SessionResourceAllocation {
 		return core.SessionResourceAllocationContainer{Cpus: cpus, MemoryBytes: memoryGiB << 30}
 	}
-	_, _, allocation, err := state.reserveResumeContainerCapacity(ctx, &client.ResumeSessionRequest{
+	capacity, err := state.reserveResumeContainerCapacity(ctx, &client.ResumeSessionRequest{
 		SessionID:        session.ID,
 		WorkspaceID:      workspace.ID,
 		ProfileID:        session.LastProfile,
 		TargetTemplateID: "podman",
 	})
 	resumeMust(t, err)
-	if !reflect.DeepEqual(allocation, container(20, 40)) {
-		t.Fatalf("reserved allocation = %#v, want the bundle default %#v", allocation, container(20, 40))
+	capacity.Drop()
+	if !reflect.DeepEqual(capacity.allocation, container(20, 40)) {
+		t.Fatalf("reserved allocation = %#v, want the bundle default %#v", capacity.allocation, container(20, 40))
 	}
 
-	_, _, allocation, err = state.reserveResumeContainerCapacity(ctx, &client.ResumeSessionRequest{
+	capacity, err = state.reserveResumeContainerCapacity(ctx, &client.ResumeSessionRequest{
 		SessionID:          session.ID,
 		WorkspaceID:        workspace.ID,
 		ProfileID:          session.LastProfile,
@@ -2095,8 +2096,9 @@ func TestReserveResumeContainerCapacityResolvesTheSizelessDefaultOnce(t *testing
 		ResourceAllocation: container(3, 9),
 	})
 	resumeMust(t, err)
-	if !reflect.DeepEqual(allocation, container(3, 9)) {
-		t.Fatalf("requested allocation = %#v, want %#v", allocation, container(3, 9))
+	capacity.Drop()
+	if !reflect.DeepEqual(capacity.allocation, container(3, 9)) {
+		t.Fatalf("requested allocation = %#v, want %#v", capacity.allocation, container(3, 9))
 	}
 }
 
@@ -2158,18 +2160,19 @@ func TestReserveResumeContainerCapacityClampsToTheAdmissionSample(t *testing.T) 
 		t.Fatal("the capacity feed was already set")
 	}
 
-	_, held, allocation, err := state.reserveResumeContainerCapacity(ctx, &client.ResumeSessionRequest{
+	capacity, err := state.reserveResumeContainerCapacity(ctx, &client.ResumeSessionRequest{
 		SessionID:        session.ID,
 		WorkspaceID:      workspace.ID,
 		ProfileID:        session.LastProfile,
 		TargetTemplateID: "podman",
 	})
 	resumeMust(t, err)
+	defer capacity.Drop()
 	want := core.SessionResourceAllocation(core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 40 << 30})
-	if !reflect.DeepEqual(allocation, want) {
-		t.Fatalf("reserved allocation = %#v, want %#v (bundle default clamped to the admission sample)", allocation, want)
+	if !reflect.DeepEqual(capacity.allocation, want) {
+		t.Fatalf("reserved allocation = %#v, want %#v (bundle default clamped to the admission sample)", capacity.allocation, want)
 	}
-	if !held {
+	if capacity.lease == nil {
 		t.Fatal("the reservation was not held")
 	}
 }
@@ -2228,20 +2231,20 @@ func TestReserveResumeContainerCapacityRefusesBelowMinimumSample(t *testing.T) {
 		t.Fatal("the capacity feed was already set")
 	}
 
-	_, held, allocation, err := state.reserveResumeContainerCapacity(ctx, &client.ResumeSessionRequest{
+	capacity, err := state.reserveResumeContainerCapacity(ctx, &client.ResumeSessionRequest{
 		SessionID:        session.ID,
 		WorkspaceID:      workspace.ID,
 		ProfileID:        session.LastProfile,
 		TargetTemplateID: "podman",
 	})
 	if err == nil {
-		t.Fatalf("reserved allocation = %#v, want the below-minimum refusal", allocation)
+		t.Fatalf("reserved allocation = %#v, want the below-minimum refusal", capacity.allocation)
 	}
 	if !strings.Contains(errorChainText(err), "at least 2 CPUs") {
 		t.Fatalf("refusal = %v, want the launch-minimum refusal", err)
 	}
-	if held || allocation != nil {
-		t.Fatalf("held=%v allocation=%#v, want no reservation", held, allocation)
+	if capacity.lease != nil || capacity.allocation != nil {
+		t.Fatalf("held=%v allocation=%#v, want no reservation", capacity.lease != nil, capacity.allocation)
 	}
 }
 
@@ -3285,5 +3288,66 @@ func TestDiscardLostSessionRetainsTargetlessParkedChildWithMirror(t *testing.T) 
 	}
 	if saved := resumeDurableRecord(t, "disposable"); saved != nil {
 		t.Fatalf("unrecoverable child retained: %+v, notices = %v", saved, resumeNoticeTexts(state))
+	}
+}
+
+func TestEc2TerminatedResumeDespiteConnectedWorkers(t *testing.T) {
+	if !resumeInIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	identity := filepath.Join(core.Ec2RecordsDir(), "old", "id_ed25519")
+	owner := ec2PodmanTestSession(identity, "11111111111111111111111111111111", "box", core.SessionStateRunning, nil)
+	resumeSaveSession(t, &owner)
+	child := ec2PodmanTestSession(identity, "22222222222222222222222222222222", "box", core.SessionStateRunning, &owner.ID)
+	resumeRegisterSubagent(t, &child, runtimeTestSubagent(child.ID, owner.ID), false)
+	state, manager := resumeStoreRuntimeWithManager(t, owner.ID, child.ID)
+	connect := func(id string) {
+		resumeMust(t, manager.publisher.Publish(t.Context(), id, client.ManagedSessionView{Connected: true}))
+		resumeWaitConnected(t, manager, id)
+	}
+	connect(child.ID)
+	attached, err := state.lossAffectedWorkerIsAttached(t.Context(), owner.ID)
+	resumeMust(t, err)
+	if !attached {
+		t.Fatal("child must share owner placement")
+	}
+	resumeMust(t, store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: "old"}))
+	for _, self := range []bool{false, true} {
+		if self {
+			connect(owner.ID)
+		}
+		_, found, err := state.inspectDisconnectedTarget(t.Context(), &owner, nil)
+		if err != nil || !found {
+			t.Fatalf("self connected %v: loss %v, %v", self, found, err)
+		}
+	}
+	err = state.ResumeSession(t.Context(), resumeRequest(owner.ID, core.DefaultWorkspaceID, "missing-profile", "missing-target"))
+	if err == nil || !strings.Contains(err.Error(), "no recovery copy") || resumeDurableRecord(t, owner.ID).State != core.SessionStateLost {
+		t.Fatalf("expected conversion to Lost before resume: %v", err)
+	}
+
+	// A legacy borrower with TargetRuntime == nil must inherit the terminated
+	// EC2 operation across both attachment bypass and loss classification/commit.
+	legacyOwner := ec2PodmanTestSession(identity, "33333333333333333333333333333333", "box", core.SessionStateRunning, nil)
+	resumeSaveSession(t, &legacyOwner)
+	legacyChild := ec2PodmanTestSession(identity, "44444444444444444444444444444444", "box", core.SessionStateRunning, &legacyOwner.ID)
+	legacyChild.TargetRuntime = nil
+	borrowed := legacyChild.Target.(core.TargetLocatorSshPodman)
+	borrowed.BorrowedFrom = &legacyOwner.ID
+	legacyChild.Target = borrowed
+	resumeRegisterSubagent(t, &legacyChild, runtimeTestSubagent(legacyChild.ID, legacyOwner.ID), false)
+	legacyState, legacyManager := resumeStoreRuntimeWithManager(t, legacyChild.ID)
+	resumeMust(t, legacyManager.publisher.Publish(t.Context(), legacyChild.ID, client.ManagedSessionView{Connected: true}))
+	resumeWaitConnected(t, legacyManager, legacyChild.ID)
+	loss, found, err := legacyState.inspectDisconnectedTarget(t.Context(), &legacyChild, nil)
+	if err != nil || !found {
+		t.Fatalf("legacy nil-runtime borrower loss = (%v, %v), want confirmed loss", found, err)
+	}
+	if _, err := controller.CommitConfirmedTargetLoss(&legacyChild, &loss); err != nil {
+		t.Fatalf("CommitConfirmedTargetLoss for legacy borrower: %v", err)
+	}
+	if got := resumeDurableRecord(t, legacyChild.ID); got == nil || got.State != core.SessionStateLost {
+		t.Fatalf("legacy borrower after commit: %+v", got)
 	}
 }

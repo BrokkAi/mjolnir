@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -662,10 +663,12 @@ func TestFinishedReviewApiReturnsReviewerOutputAfterTheChildIsGone(t *testing.T)
 		if err := json.Unmarshal(getWith(app, "/api/v1/sessions/session-1/reviews", headers).Body.Bytes(), &response); err != nil {
 			t.Fatalf("%s: a client cannot read the review: %v", language, err)
 		}
+		label := l10n.Msg("Reviewer %d", 1)
+		turnsRequireJSON(t, worded, mustMarshal(t, label.In(l10n.For(language))), "review", "roles", 0, "label")
 		// So does the verdict of a reviewer that failed, down to the state its
 		// session or turn ended in.
 		for index, failure := range failures[language] {
-			turnsRequireJSON(t, worded, `{"verdict":"failed","reason":`+string(mustMarshal(t, failure))+`}`, "review", "roles", index+1, "verdict")
+			turnsRequireJSON(t, worded, `{"verdict":"failed","reason":`+(mustMarshal(t, failure))+`}`, "review", "roles", index+1, "verdict")
 		}
 	}
 	// A verdict stored without its words, or whose words no longer say its
@@ -955,5 +958,136 @@ func TestSuspendHistoryOnlyAcceptsBothHttpShapesAndRefusesConflictingModes(t *te
 		`{"without_checkpoint":true,"suspend_consent":{"history_only":true}}`)
 	if response.Code != http.StatusConflict {
 		t.Fatalf("status = %d, want 409: %s", response.Code, response.Body.String())
+	}
+}
+
+// A person's surfaces word what Mjolnir wrote itself for the request: earlier
+// history and the review in progress. The transcript's text is what agents
+// read, so it is English in every language, and what a harness or a person
+// wrote is never changed.
+func TestHistoryAndALiveReviewFollowTheRequestAndTheTranscriptTextStaysEnglish(t *testing.T) {
+	line := l10n.Msg("Review failed: %s", "worker disconnected")
+	reply := l10n.Msg("%s\n\n%s", l10n.Msg("Settings"), l10n.MsgC("question reply", "Skipped"))
+	content, err := json.Marshal(map[string]string{"type": "text", "text": reply.English()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := []*core.TranscriptItem{
+		{StableID: "system:1", Position: 1, Body: core.TranscriptBodySystem{Text: line.English(), Words: &line}},
+		{StableID: core.ElicitationReplyItemPrefix + "2", Position: 2, Body: core.TranscriptBodyUser{Content: []json.RawMessage{content}, Words: &reply}},
+		{StableID: "system:3", Position: 3, Body: core.TranscriptBodySystem{Text: "Settings"}},
+		turnsAgentItem("agent:4", 4, 4, "Skipped"),
+	}
+	english := []string{"Review failed: worker disconnected", "Settings\n\nSkipped", "Settings", "Skipped"}
+	reason := core.ReviewFailureOf(l10n.Msg("%s: %s", l10n.Msg("Reviewer %d", 1), l10n.Msg("the reviewer returned an empty report")))
+	words, status := reason.Message(), l10n.Msg("%s · %s", "codex-1", l10n.Msg("the review failed: %s", reason.Message()))
+	live := ViewerTurnReviewFromRuntime(&wiretypes.RuntimeReviewView{
+		SessionID: "session-1", Phase: core.TurnReviewPhaseVerdict{Verdict: reason},
+		Status: status.English(), StatusWords: &status,
+		Roles:   []core.RoleStatus{{Role: "reviewer-1", Label: "Reviewer 1", State: core.RoleStateFailed}},
+		Verdict: &wiretypes.VerdictView{Kind: wiretypes.VerdictKindFailed, Text: reason.Reason, Words: &words},
+	})
+	backend := &FakeBackend{
+		history:    &core.TranscriptHistoryPage{Items: items, Frontier: 4},
+		transcript: &core.TranscriptPage{Items: items, LatestSeq: 4, Execution: core.MaterializedExecutionStateIdle{}},
+	}
+	app, _ := apiApp(t, backend, func(snapshot *ViewerSnapshot) {
+		session, _ := snapshot.Sessions.Get("session-1")
+		reviewed := *session
+		reviewed.TurnReview = &live
+		snapshot.Sessions.Push(reviewed)
+	})
+	for _, test := range []struct {
+		language              string
+		history               []string
+		status, role, verdict string
+	}{
+		{"", english, "codex-1 · the review failed: Reviewer 1: the reviewer returned an empty report", "Reviewer 1", "Reviewer 1: the reviewer returned an empty report"},
+		{"fr", []string{"Échec de la relecture : worker disconnected", "Paramètres\n\nIgnoré", "Settings", "Skipped"},
+			"codex-1 · la relecture a échoué : Relecteur 1 : le relecteur a rendu un rapport vide", "Relecteur 1", "Relecteur 1 : le relecteur a rendu un rapport vide"},
+		{"pt-BR", []string{"Falha na revisão: worker disconnected", "Configurações\n\nPulado", "Settings", "Skipped"},
+			"codex-1 · a revisão falhou: Revisor 1: o revisor entregou um relatório vazio", "Revisor 1", "Revisor 1: o revisor entregou um relatório vazio"},
+	} {
+		get := func(path string) any {
+			t.Helper()
+			headers := map[string]string{"Authorization": apiBearer["Authorization"]}
+			if test.language != "" {
+				headers["Accept-Language"] = test.language
+			}
+			response := getWith(app, "/api/v1/sessions/session-1/"+path, headers)
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s: status = %d: %s", path, response.Code, response.Body.String())
+			}
+			return mustParse(t, response.Body.String())
+		}
+		history, transcript, review := get("history"), get("transcript"), get("review")
+		for i := range items {
+			turnsRequireJSON(t, history, mustMarshal(t, test.history[i]), "items", i, "text")
+			turnsRequireJSON(t, transcript, mustMarshal(t, english[i]), "items", i, "text")
+		}
+		turnsRequireJSON(t, review, mustMarshal(t, test.status), "review", "status")
+		turnsRequireJSON(t, review, mustMarshal(t, test.role), "review", "roles", 0, "label")
+		turnsRequireJSON(t, review, `"failed"`, "review", "roles", 0, "state")
+		turnsRequireJSON(t, review, mustMarshal(t, test.verdict), "review", "verdict", "text")
+	}
+}
+
+// The labels of the messages Mjolnir delivered and of the prompts it sent follow
+// the request in earlier history, which a person reads. The transcript, which
+// agents read, is the same answer in every language, and a role is an identifier
+// on both.
+func TestHistoryLabelsFollowTheRequestAndTheTranscriptStaysEnglish(t *testing.T) {
+	card := core.DecisionCard{DecisionID: "dec_ship", Headline: "Ship it?", Options: []core.DecisionOption{{ID: "ship", Label: "Ship now"}}}
+	decision := core.DecisionResponseMailboxEvent(card, core.DecisionResponseKindOption, "ship", "note text", 900)
+	peer := core.MailboxEvent{Key: "peer-1", Source: "session_message", Body: core.MailboxEventBodySessionMessage{
+		From: core.Sender{Type: core.SenderSession, ID: "peer-id", Title: "Peer"}, Text: "peer text",
+	}}
+	prompt := core.TranscriptBodyUser{Content: []json.RawMessage{json.RawMessage(`{"type":"text","text":"prompt text"}`)}}
+	note := core.TranscriptBodyUser{Content: []json.RawMessage{json.RawMessage(`{"type":"text","text":"[HARNESS NOTE: note text]"}`)}}
+	items := []*core.TranscriptItem{
+		{StableID: core.MessageItemID(decision.Key), Position: 1, Body: core.TranscriptBodyMessage{Event: &decision}},
+		{StableID: core.MessageItemID(peer.Key), Position: 2, Body: core.TranscriptBodyMessage{Event: &peer}},
+		{StableID: "user:" + core.GeneratedPromptQuotaRetry.CommandID(7), Position: 3, Body: prompt},
+		{StableID: "user:" + core.GeneratedPromptServerRetry.CommandID(8), Position: 4, Body: prompt},
+		{StableID: "user:web-prompt-1", Position: 5, Body: prompt},
+		{StableID: "user:note-1", Position: 6, Body: note},
+	}
+	app, _ := apiApp(t, &FakeBackend{
+		history:    &core.TranscriptHistoryPage{Items: items, Frontier: 6},
+		transcript: &core.TranscriptPage{Items: items, LatestSeq: 6, Execution: core.MaterializedExecutionStateIdle{}},
+	}, nil)
+	get := func(path, language string) string {
+		t.Helper()
+		headers := map[string]string{"Authorization": apiBearer["Authorization"], "Accept-Language": language}
+		response := getWith(app, "/api/v1/sessions/session-1/"+path, headers)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d: %s", path, response.Code, response.Body.String())
+		}
+		return response.Body.String()
+	}
+	english := get("transcript", "en")
+	for i, want := range []struct{ role, text string }{
+		{"message", "Message from the user\n\nDecision "}, {"message", "Message from Peer\n\npeer text"},
+		{"user", "prompt text"}, {"user", "prompt text"}, {"user", "prompt text"}, {"user", "[HARNESS NOTE: note text]"},
+	} {
+		item := turnsValueAt(mustParse(t, english), "items", i)
+		if text, _ := turnsValueAt(item, "text").(string); turnsValueAt(item, "role") != want.role || !strings.HasPrefix(text, want.text) {
+			t.Errorf("transcript item %d is %v, want role %q and text %q", i, item, want.role, want.text)
+		}
+	}
+	for language, want := range map[string][]string{
+		"en":    {"You · Decision", "Message from Peer", "Automatic · quota recovery", "Automatic · server retry", "You", "Mjolnir"},
+		"fr":    {"Vous · Décision", "Message de Peer", "Automatique · récupération de quota", "Automatique · nouvelle tentative du serveur", "Vous", "Mjolnir"},
+		"es":    {"Tú · Decisión", "Mensaje de Peer", "Automático · recuperación de cuota", "Automático · reintento del servidor", "Tú", "Mjolnir"},
+		"pt-BR": {"Você · Decisão", "Mensagem de Peer", "Automático · recuperação de cota", "Automático · nova tentativa do servidor", "Você", "Mjolnir"},
+	} {
+		if got := get("transcript", language); got != english {
+			t.Errorf("%s: the transcript is %s, want the English answer %s", language, got, english)
+		}
+		history := mustParse(t, get("history", language))
+		for i, role := range []string{"user", "message", "user", "user", "user", "user"} {
+			turnsRequireJSON(t, history, mustMarshal(t, role), "items", i, "role")
+			turnsRequireJSON(t, history, mustMarshal(t, want[i]), "items", i, "label")
+		}
 	}
 }

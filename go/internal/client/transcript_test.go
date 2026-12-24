@@ -280,7 +280,7 @@ func TestGoldenDeliveredMessageBrowserHistory(t *testing.T) {
 		t.Fatal("a batch has independent publication cursors")
 	}
 	page := core.TranscriptHistoryPage{Items: slices.Clone(session.Transcript), Frontier: session.AppliedEventOrdinal}
-	history := HistoryEntries(&page)
+	history := HistoryEntries(&page, l10n.Localizer{})
 	combined := jsonvalue.Object{
 		{Key: "live", Value: json.RawMessage(transcriptEncode(t, browser))},
 		{Key: "earlier", Value: json.RawMessage(transcriptEncode(t, history))},
@@ -682,7 +682,7 @@ func TestDecisionResponseReceiptAcrossSurfaces(t *testing.T) {
 	if entry.IncomingMessage == nil || !entry.IncomingMessage.IsDecisionResponse() {
 		t.Fatalf("incoming message %#v", entry.IncomingMessage)
 	}
-	if label := UserLabel(&entry); label != "You · Decision" {
+	if label := UserLabel(&entry).English(); label != "You · Decision" {
 		t.Fatalf("user label %q", label)
 	}
 	if !EntryMatchesTranscriptItem(&entry, decisionItem) {
@@ -763,7 +763,7 @@ func TestDecisionResponseReceiptAcrossSurfaces(t *testing.T) {
 
 	// Web history: the same receipt, as a user row with the decision label.
 	page := core.TranscriptHistoryPage{Items: []*core.TranscriptItem{decisionItem, peerItem}, Frontier: 4}
-	history := HistoryEntries(&page)
+	history := HistoryEntries(&page, l10n.Localizer{})
 	if len(history) != 2 {
 		t.Fatalf("history %#v", history)
 	}

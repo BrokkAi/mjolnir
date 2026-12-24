@@ -2824,8 +2824,12 @@ func printTranscript(ctx context.Context, api *apiClient, args transcriptArgs, r
 	}
 	for _, item := range page.Items {
 		fmt.Printf("[%d] %s\n", item.Seq, item.Role)
-		if strings.TrimSpace(item.Text) != "" {
-			fmt.Println(core.SanitizeTerminalText(strings.TrimRight(item.Text, rustWhitespace)))
+		text := item.Text
+		if words := core.TranscriptBodyWords(item.Body); words != nil {
+			text = words.In(l10n.Current())
+		}
+		if strings.TrimSpace(text) != "" {
+			fmt.Println(core.SanitizeTerminalText(strings.TrimRight(text, rustWhitespace)))
 		}
 		fmt.Println()
 	}
@@ -3507,11 +3511,14 @@ func formatSuspendDryRun(preflight *core.SuspendPreflight) string {
 			line(l10n.F("    fix: %s", blocker.Remedy))
 		}
 	}
-	if len(preflight.Operations) > 0 {
+	if operations := preflight.OperationsToAbort(); len(operations) > 0 {
 		line(l10n.T("in-progress operations (would be aborted):"))
-		for _, operation := range preflight.Operations {
+		for _, operation := range operations {
 			fmt.Fprintf(&out, "  - %s (%s)\n", operation.DisplayName(), operation.Checkout.RepositoryID)
 		}
+	}
+	if notice, ok := preflight.DisplayOperationsLeftBehind(); ok {
+		line(notice)
 	}
 	if untracked := preflight.UntrackedDisplayPaths(); len(untracked) > 0 {
 		heading := l10n.T("would be lost (ignored files are never kept):")
@@ -3927,15 +3934,35 @@ func reviewLines(review *server.ViewerTurnReview) []string {
 	}
 	lines := []string{l10n.F("review: %s", review.Status)}
 	for _, role := range review.Roles {
-		lines = append(lines, fmt.Sprintf("  %s: %s", role.Label, role.State))
+		lines = append(lines, fmt.Sprintf("  %s: %s", role.Label, reviewStateWord(role.State)))
 	}
 	if verdict := review.Verdict; verdict != nil {
-		lines = append(lines, l10n.F("verdict: %s", verdict.Kind))
+		lines = append(lines, l10n.F("verdict: %s", reviewStateWord(verdict.Kind)))
 		if verdict.Text != "" {
 			lines = append(lines, "", verdict.Text)
 		}
 	}
 	return lines
+}
+
+// reviewStateWord names a reviewer's state or a verdict's kind, which the API
+// sends as a fixed English word.
+func reviewStateWord(state string) string {
+	switch state {
+	case "pending":
+		return l10n.Tc("review state", "pending")
+	case "running":
+		return l10n.Tc("review state", "running")
+	case "done":
+		return l10n.Tc("review state", "done")
+	case "clean":
+		return l10n.Tc("review state", "clean")
+	case "findings":
+		return l10n.Tc("review state", "findings")
+	case "failed":
+		return l10n.Tc("review state", "failed")
+	}
+	return state
 }
 
 // finishedReviewLines is a finished review as plain lines, including each

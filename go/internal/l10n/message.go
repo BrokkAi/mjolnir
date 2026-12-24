@@ -126,6 +126,27 @@ func (m Message) WithArg(index int, value any) Message {
 	return changed
 }
 
+// WithQuotes is m with quote applied to every text it quotes, at any depth: the
+// words of a harness, a provider or an error, never the sentences around them,
+// so a long quote is cut without cutting a translation.
+func (m Message) WithQuotes(quote func(string) string) Message {
+	quoted := m
+	quoted.args = append([]any(nil), m.args...)
+	for i, argument := range quoted.args {
+		if words, ok := nestedMessage(argument); ok {
+			quoted.args[i] = words.WithQuotes(quote)
+			continue
+		}
+		switch value := argument.(type) {
+		case string:
+			quoted.args[i] = quote(value)
+		case error:
+			quoted.args[i] = quote(value.Error())
+		}
+	}
+	return quoted
+}
+
 // StringArg returns the string argument at index, when present.
 func (m Message) StringArg(index int) (string, bool) {
 	if index < 0 || index >= len(m.args) {

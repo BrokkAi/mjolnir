@@ -431,10 +431,11 @@ const (
 	Ec2FenceRetireToLostNotifyParent
 	Ec2FenceRetireToLostParkedSuppressed
 	Ec2FenceRetireToLostReviewer
+	Ec2FenceRetireToAutoSuspended
 )
 
 // Ec2FenceMemberInput contains the admitted group and member facts.
-type Ec2FenceMemberInput struct{ Contested, BusyLease, Reclaimed, HasTarget, Reviewer, ParkedSubagent, Borrowed, HasRecoveryCopy, AutoResumeEligible bool }
+type Ec2FenceMemberInput struct{ Contested, BusyLease, Reclaimed, HasTarget, Reviewer, ParkedSubagent, HasPendingWake, Borrowed, HasRecoveryCopy, AutoResumeEligible bool }
 
 // Ec2AutoResumeEligible is whether a session, as it was before its EC2 host
 // was fenced, may resume automatically once fencing establishes that it
@@ -466,6 +467,9 @@ func Ec2FenceMemberDecision(i Ec2FenceMemberInput) Ec2FenceDecision {
 		return Ec2FenceRetireToLostNotifyParent
 	}
 	if i.AutoResumeEligible {
+		if i.ParkedSubagent && !i.HasPendingWake {
+			return Ec2FenceRetireToAutoSuspended
+		}
 		return Ec2FenceRetireToErrorAutoResume
 	}
 	return Ec2FenceRetireToErrorManualOnly

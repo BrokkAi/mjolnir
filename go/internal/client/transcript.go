@@ -173,7 +173,9 @@ type HistoryEntry struct {
 	RecordedAtMs      *int64  `json:"recorded_at_ms,omitempty"`
 }
 
-func HistoryEntries(page *core.TranscriptHistoryPage) []HistoryEntry {
+// HistoryEntries is a page of stored history for a reader of l's language: what
+// Mjolnir wrote itself is worded in it.
+func HistoryEntries(page *core.TranscriptHistoryPage, l l10n.Localizer) []HistoryEntry {
 	entries := make([]HistoryEntry, 0, len(page.Items))
 	for _, item := range page.Items {
 		entry := HistoryEntry{
@@ -185,7 +187,7 @@ func HistoryEntries(page *core.TranscriptHistoryPage) []HistoryEntry {
 		if message, ok := item.Body.(core.TranscriptBodyMessage); ok && message.Event.IsDecisionResponse() {
 			entry.Role = "user"
 			entry.Text = core.SanitizeTerminalText(core.FormatDecisionResponseTranscriptText(message.Event))
-			label := "You · Decision"
+			label := decisionResponseLabel.In(l)
 			entry.Label = &label
 			recordedAt := item.CreatedAtMs
 			entry.RecordedAtMs = &recordedAt
@@ -195,12 +197,21 @@ func HistoryEntries(page *core.TranscriptHistoryPage) []HistoryEntry {
 				panic("message entry metadata")
 			}
 			entry.Text = core.SanitizeTerminalText(text)
-			label := message.Event.MessageLabel()
+			label := message.Event.MessageLabel().In(l)
 			entry.Label = &label
 			recordedAt := item.CreatedAtMs
 			entry.RecordedAtMs = &recordedAt
 		} else {
-			entry.Text = transcript.TranscriptItemText(item)
+			entry.Text = transcript.TranscriptItemTextIn(item, l)
+			if _, ok := item.Body.(core.TranscriptBodyUser); ok {
+				// Mjolnir sends some prompts itself: the label says who sent
+				// this one, as the live conversation does.
+				label := userItemLabel(item).In(l)
+				if EntryRole(item) == core.ChatRoleSystem {
+					label = "Mjolnir"
+				}
+				entry.Label = &label
+			}
 		}
 		entries = append(entries, entry)
 	}
@@ -605,33 +616,12 @@ func toolRawOnly(call *acp.ToolCall, outputs []core.TerminalOutputRecord) bool {
 	return true
 }
 
-// SystemLineText is a system line as this process's reader reads it: the
-// words it was recorded with, in the process's language, or the English text
-// it was stored with when it has none (a line recorded before the words were
-// kept, or by a worker that does not keep them).
-func SystemLineText(body *core.TranscriptBodySystem) string {
-	if body.Words == nil || body.Words.IsZero() {
-		return body.Text
-	}
-	return body.Words.In(l10n.Current())
-}
-
-// userReplyWords is the words of the user's reply to a question, or nil for any
-// other user row and for words that do not say in English what the row does.
-func userReplyWords(body *core.TranscriptBodyUser) *l10n.Message {
-	if body.Words == nil ||
-		core.SanitizeTerminalText(body.Words.English()) != core.MaterializedContentText(body.Content) {
-		return nil
-	}
-	return body.Words
-}
-
 func MaterializedChatEntryWithOutputs(item *core.TranscriptItem, outputs *core.TerminalOutputs[core.TerminalOutputRecord], frontier uint64, exactDiffstats *[]string) core.ChatEntry {
 	var entry core.ChatEntry
 	switch body := item.Body.(type) {
 	case core.TranscriptBodyUser:
 		text := core.MaterializedContentText(body.Content)
-		if words := userReplyWords(&body); words != nil {
+		if words := core.TranscriptBodyWords(body); words != nil {
 			text = words.In(l10n.Current())
 		}
 		entry = core.ChatEntryPlain(item.Position, EntryRole(item), text)
@@ -735,7 +725,11 @@ func MaterializedChatEntryWithOutputs(item *core.TranscriptItem, outputs *core.T
 	case core.TranscriptBodyPlanProposal:
 		entry = core.ChatEntryPlain(item.Position, core.ChatRolePlanProposal, body.Plan)
 	case core.TranscriptBodySystem:
-		entry = core.ChatEntryPlain(item.Position, core.ChatRoleSystem, SystemLineText(&body))
+		text := body.Text
+		if words := core.TranscriptBodyWords(body); words != nil {
+			text = words.In(l10n.Current())
+		}
+		entry = core.ChatEntryPlain(item.Position, core.ChatRoleSystem, text)
 	}
 	entry.Seq = ItemUpdateOrdinal(item, frontier)
 	recordedAt := item.CreatedAtMs
@@ -791,20 +785,30 @@ func ToolDetailPatches(call *core.OpaqueToolCall) []core.DiffPatch {
 	return patches
 }
 
-func UserLabel(entry *core.ChatEntry) string {
+// decisionResponseLabel is the label of the user's answer to a Decision Card.
+var decisionResponseLabel = l10n.MsgC("transcript role", "You · Decision")
+
+// UserLabel is the label of a user's row, for each surface to word for its
+// reader.
+func UserLabel(entry *core.ChatEntry) l10n.Message {
 	if entry.IncomingMessage != nil && entry.IncomingMessage.IsDecisionResponse() {
-		return "You · Decision"
+		return decisionResponseLabel
 	}
-	item := entry.Source.Item
+	return userItemLabel(entry.Source.Item)
+}
+
+// userItemLabel is the label of a stored user row, which can be a retry
+// Mjolnir sent. An entry not stored yet has no item: the person just sent it.
+func userItemLabel(item *core.TranscriptItem) l10n.Message {
 	if item != nil && strings.HasPrefix(item.StableID, "user:quota-retry-") {
-		return "Automatic · quota recovery"
+		return l10n.MsgC("transcript role", "Automatic · quota recovery")
 	}
 	if item != nil {
 		if commandID, ok := strings.CutPrefix(item.StableID, "user:"); ok && core.IsCapacityRetryCommand(commandID) {
-			return "Automatic · server retry"
+			return l10n.MsgC("transcript role", "Automatic · server retry")
 		}
 	}
-	return "You"
+	return l10n.MsgC("transcript role", "You")
 }
 
 func BrowserEntry(entry *core.ChatEntry) BrowserTranscriptEntry {
@@ -821,26 +825,30 @@ func toolDisplaySource(entry *core.ChatEntry) string {
 func browserEntryWithDisplay(entry *core.ChatEntry, display BrowserToolDisplay, previewFor func(*core.ChatEntry) *BrowserToolPreview) BrowserTranscriptEntry {
 	display = display.normalized()
 	var role, label string
+	var labelWords l10n.Message
 	switch entry.Role {
 	case core.ChatRoleUser:
-		role, label = "user", UserLabel(entry)
+		role, labelWords = "user", UserLabel(entry)
 	case core.ChatRoleMessage:
 		if entry.IncomingMessage == nil {
 			panic("message entry metadata")
 		}
-		role, label = "message", entry.IncomingMessage.MessageLabel()
+		role, labelWords = "message", entry.IncomingMessage.MessageLabel()
 	case core.ChatRoleAgent:
-		role, label = "agent", "Agent"
+		role, labelWords = "agent", l10n.MsgC("transcript role", "Agent")
 	case core.ChatRoleThought:
-		role, label = "thought", "Thinking"
+		role, labelWords = "thought", l10n.MsgC("transcript role", "Thinking")
 	case core.ChatRoleTool:
 		role, label = "tool", "Tool · "+ToolStateName(entry)
 	case core.ChatRolePlan:
-		role, label = "plan", "Plan"
+		role, labelWords = "plan", l10n.MsgC("transcript role", "Plan")
 	case core.ChatRolePlanProposal:
-		role, label = "plan-proposal", "Proposed plan"
+		role, labelWords = "plan-proposal", l10n.MsgC("transcript role", "Proposed plan")
 	default:
 		role, label = "system", "Mjolnir"
+	}
+	if !labelWords.IsZero() {
+		label = labelWords.English()
 	}
 	var source []string
 	switch entry.Role {
@@ -920,15 +928,7 @@ func browserEntryWithDisplay(entry *core.ChatEntry, display BrowserToolDisplay, 
 	}
 	var words *l10n.Message
 	if item := entry.Source.Item; item != nil {
-		switch body := item.Body.(type) {
-		case core.TranscriptBodySystem:
-			if body.Words != nil && !body.Words.IsZero() {
-				words = body.Words
-			}
-		case core.TranscriptBodyUser:
-			words = userReplyWords(&body)
-		default:
-		}
+		words = core.TranscriptBodyWords(item.Body)
 	}
 	var toolTitle string
 	var toolPreview *BrowserToolPreview
@@ -943,6 +943,7 @@ func browserEntryWithDisplay(entry *core.ChatEntry, display BrowserToolDisplay, 
 	}
 	return BrowserTranscriptEntry{
 		Words:             words,
+		LabelWords:        labelWords,
 		Disclosures:       disclosures,
 		CommandID:         commandID,
 		StableID:          stableID,

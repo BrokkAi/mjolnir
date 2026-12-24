@@ -121,6 +121,18 @@ type ViewerTurnReview struct {
 	Roles []ViewerReviewRole `json:"roles,omitempty" serde:"default"`
 	// Verdict is present once the review has reached a verdict.
 	Verdict *ViewerReviewVerdict `json:"verdict,omitempty" serde:"default"`
+	// Source is the review this was made from, which In words for each client.
+	// Never sent.
+	Source *wiretypes.RuntimeReviewView `json:"-"`
+}
+
+// In is the review as a client that reads l's language is shown it.
+func (r ViewerTurnReview) In(l l10n.Localizer) ViewerTurnReview {
+	if r.Source == nil {
+		return r
+	}
+	worded := r.Source.In(l)
+	return ViewerTurnReviewFromRuntime(&worded)
 }
 
 // ViewerReviewRole is one reviewing agent of a ViewerTurnReview. Rust:
@@ -1066,6 +1078,7 @@ func ViewerTurnReviewFromRuntime(review *wiretypes.RuntimeReviewView) ViewerTurn
 	result := ViewerTurnReview{
 		ChildSessionID: cloneStringPointer(review.ChildSessionID),
 		Status:         review.Status,
+		Source:         review,
 	}
 	for _, role := range review.Roles {
 		result.Roles = append(result.Roles, ViewerReviewRole{

@@ -223,6 +223,14 @@ func (d *Dialog[K]) ConfirmationOpen() bool {
 	return d.core.confirmationOpen()
 }
 
+// WithholdsInput reports whether event is a key or a paste for a focused
+// control that the terminal is too short to show. The owner must drop it: it
+// would change something the user cannot see. Tab and Escape are never
+// withheld, and neither is anything before the first frame.
+func (d *Dialog[K]) WithholdsInput(event tea.Msg) bool {
+	return d.core.withholdsInput(&d.Form.core, event)
+}
+
 // RequestDismissal passes both explicit Cancel actions and Escape through
 // the draft protection.
 func (d *Dialog[K]) RequestDismissal(action Interaction[K]) EventResult[Interaction[K]] {

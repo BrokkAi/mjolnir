@@ -229,7 +229,7 @@ func TestUnavailableImportExplainsWhyAndCopiesItsIDWithoutClosing(t *testing.T) 
 				mode.form.Focus(ResumeFocusSessions)
 			}
 			dashboard.HandleKey(key(tea.KeyDown))
-			dashboard.ClearNotice()
+			dashboard.notices.ClearAny()
 			ready := strings.Join(drawn(dashboard, width, 34), "\n")
 			if strings.Contains(ready, "Copy session ID") || strings.Contains(ready, "Cannot import") {
 				t.Fatal(ready)
