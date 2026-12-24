@@ -538,15 +538,19 @@ func requireWorkerSource(ctx context.Context, state *serverState, action Control
 }
 
 // restartRefusal is why a session without the Restart capability cannot take
-// one, or a container upgrade, which restarts the agent too. The verdict hides Restart only for a state that does not admit it; a
-// session changing state, or one whose environment a Move keeps, is not told
-// to resume.
+// one, or a container upgrade, which restarts the agent too. The verdict hides
+// Restart only for a state that does not admit it. A session changing state, or
+// one whose environment a Move keeps, is not told to resume; one that is
+// starting or resuming is told to wait for that.
 func restartRefusal(session *ViewerSession) *apiError {
+	state := core.SessionState(session.State)
+	transition := session.Verdict.Transition
+	starting := state == core.SessionStateProvisioning && transition != nil &&
+		(*transition == core.SessionTransitionKindStarting || *transition == core.SessionTransitionKindResuming)
 	retained := session.MoveRecovery != nil && session.MoveRecovery.EnvironmentRetained
-	if session.Verdict.Restart != wiretypes.SessionOfferHidden || session.Transitioning || retained {
+	if session.Verdict.Restart != wiretypes.SessionOfferHidden || (session.Transitioning && !starting) || retained {
 		return apiErrorBadRequestf("this session cannot be restarted now")
 	}
-	state := core.SessionState(session.State)
 	if session.State == "suspended" {
 		state = core.SessionStateStopped
 	}

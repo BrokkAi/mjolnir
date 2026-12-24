@@ -93,10 +93,20 @@ func TestTerminalSessionActionsValidateAgainstTheirPublishedCapabilities(t *test
 			t.Fatalf("%s of a failed session = %d %q, want 400 naming Resume", name, refusal.status, refusal.message)
 		}
 	}
-	suspended.State, suspended.RetainedTarget = "provisioning", false
-	refusal = validationRefusal(t, validateAction(restart, &snapshot))
-	if refusal.status != http.StatusBadRequest || !strings.Contains(refusal.message, "still starting") {
-		t.Fatalf("restart of a starting session = %d %q, want 400 asking to wait", refusal.status, refusal.message)
+	// A session that is starting or resuming is told to wait. While a Move or a
+	// teardown owns it, waiting for it to start would be wrong.
+	suspended.State, suspended.RetainedTarget, suspended.Transitioning = "provisioning", false, true
+	for transition, wait := range map[core.SessionTransitionKind]bool{
+		core.SessionTransitionKindStarting: true, core.SessionTransitionKindResuming: true,
+		core.SessionTransitionKindMoving: false, core.SessionTransitionKindStopping: false,
+	} {
+		suspended.Verdict.Transition = &transition
+		for name, action := range map[string]ControllerAction{"restart": restart, "container upgrade": upgrade} {
+			refusal = validationRefusal(t, validateAction(action, &snapshot))
+			if refusal.status != http.StatusBadRequest || strings.Contains(refusal.message, "Wait for it to start") != wait {
+				t.Fatalf("%s while %s = %d %q, want 400, told to wait: %v", name, transition, refusal.status, refusal.message, wait)
+			}
+		}
 	}
 	*suspended = before
 	refusal = validationRefusal(t, validateAction(interruptAll, &snapshot))
