@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -519,5 +520,223 @@ func TestDestroyingAParkedTopLevelSessionDoesNotStartItsWorker(t *testing.T) {
 	}
 	if parkedFileExists(filepath.Join(root, "started")) {
 		t.Fatal("destroying the session started its worker")
+	}
+}
+
+// decideWorkComplete stores that a session's completion at ordinal was judged.
+func decideWorkComplete(t *testing.T, id string, state store.WorkCompleteState, ordinal uint64) {
+	t.Helper()
+	if _, err := store.ReconcileWorkComplete(func(map[string]store.WorkCompleteRow, map[string]store.WorkCompleteSessionFact) ([]store.WorkCompleteMutation, error) {
+		return []store.WorkCompleteMutation{{SessionID: id, Row: store.WorkCompleteRow{SessionID: id, State: state, EpisodeID: "finished", CompletedOrdinal: ordinal}}}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// feedCompletion lets the Activity feed take in a session's completion as an
+// unread alert.
+func feedCompletion(t *testing.T, state *RuntimeState, id string, ordinal uint64) {
+	t.Helper()
+	rows, err := store.LoadActivityState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.initActivity(rows); err != nil {
+		t.Fatal(err)
+	}
+	live, err := state.runtimePublication()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	cards.Insert(id, wiretypes.NotificationCard{Entries: []core.NotificationStackEntry{{CompletedOrdinal: ordinal, Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "unread"}}}})
+	live.Metadata.NotificationCards = &cards
+	if _, err := state.updateActivity(&live, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDeadWorkerParkRechecksPendingWorkAndInput(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	configureTopLevel(t, core.HarnessKindCodex)
+	const id = "session-1"
+	record := saveTopLevel(t, id, core.SessionStateRunning)
+	root := filepath.Join(t.TempDir(), id)
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// The dead worker's journal ends where the stored projection does.
+	journal := (&core.RelaySnapshot{Execution: core.RelayExecutionStateIdle, LatestOrdinal: 9, LatestDigest: strings.Repeat("1", 64),
+		NotificationStack: core.NotificationStack{Revision: 8, Entries: []core.NotificationStackEntry{{CompletedOrdinal: 7, Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "unread"}}}}}).OperationalState()
+	summary, err := json.Marshal(map[string]any{"operational": journal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	core.InstallFakeWorker(root, "hel", "cat <<'EOF'\n"+string(summary)+"\nEOF\n")
+	record.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
+	native := "native-conversation"
+	record.NativeSessionID = &native
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	projection := core.MaterializedSessionEmpty(id)
+	projection.AppliedEventOrdinal = 9
+	projection.AppliedEventDigest = strings.Repeat("1", 64)
+	projection.LastTurnOutcome = &core.MaterializedTurnOutcome{CommandID: "first", CompletedOrdinal: 7, CompletedAtMs: core.EpochMillis() - int64(2*time.Hour/time.Millisecond), Outcome: core.TurnOutcomeKindCompleted{StopReason: "end_turn"}}
+	save := func() {
+		t.Helper()
+		if err := store.SaveMaterializedSession(&projection); err != nil {
+			t.Fatal(err)
+		}
+	}
+	limit := func(minutes uint32) {
+		t.Helper()
+		if _, _, err := core.ConfigUpdate(func(c *core.Config) (struct{}, error) {
+			c.Advanced.IdleParkAfterMinutes = &minutes
+			return struct{}{}, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	offer := func() func(context.Context) bool {
+		return state.offerDeadWorkerPark(t.Context(), id, record.Target, core.ProcessExecutor{})
+	}
+	save()
+	limit(0)
+	if offer() != nil {
+		t.Fatal("parking offered with the limit off")
+	}
+	limit(50)
+	// The daemon stored the completion but ended before it judged it.
+	for _, work := range []struct {
+		state   store.WorkCompleteState
+		ordinal uint64
+	}{{store.WorkCompleteStateDismissed, 6}, {store.WorkCompleteStateArmed, 7}} {
+		decideWorkComplete(t, id, work.state, work.ordinal)
+		if offer() != nil {
+			t.Fatalf("offered a park that would lose the finished work: %+v", work)
+		}
+	}
+	decideWorkComplete(t, id, store.WorkCompleteStateOpen, 7)
+	park := offer()
+	if park == nil {
+		t.Fatal("old normal completion did not offer a park")
+	}
+	// It ended before its feed took in the worker's notice.
+	if !park(t.Context()) {
+		t.Fatal("parked and lost the unread alert")
+	}
+	feedCompletion(t, state, id, 7)
+	release := state.HoldSessionInput(id)
+	if !park(t.Context()) {
+		t.Fatal("parked while input was being routed")
+	}
+	// The upgrade supervisor also hands off to the registered park. An
+	// input held through the handoff sends it back to normal replacement.
+	config, err := core.ConfigLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	upgradeRefusesPark := func() (refused bool) {
+		t.Helper()
+		attempt, refusal := state.sessionGate().TryStart(id, core.BackgroundWorkWorkerPreparation)
+		if refusal != nil {
+			t.Fatal(refusal)
+		}
+		observation := WorkerUpgradeObservation{runtime: state, Session: record, Config: core.NewSharedSnapshot(config), WorkerBuild: buildOf("old"), Quiet: true}
+		done := runWorkerUpgradeAttempt(attemptWorkerUpgrade(state.sessionManager), observation, attempt)
+		done.admission.Release()
+		if _, deferred := done.result.Outcome.Value.(controller.WorkerUpgradeOutcomeDeferred); !deferred || done.result.Outcome.Err != nil {
+			t.Fatalf("upgrade did not hand off: %+v", done)
+		}
+		return done.parkRefused
+	}
+	if !upgradeRefusesPark() {
+		t.Fatal("upgrade parks a session whose input is being routed")
+	}
+	release()
+	// A daemon that just started copies every session's project memory.
+	memory, free := state.sessionGate().ProjectMemorySyncSlot(id).TryExclusive()
+	if !free {
+		t.Fatal("the session is busy already")
+	}
+	if upgradeRefusesPark() {
+		t.Fatal("a session that is busy for a moment is upgraded instead of offered again")
+	}
+	memory.Release()
+	projection.QueuedPrompts = []core.MaterializedQueuedPrompt{{CommandID: "next", Content: []any{}, QueuedAtMs: core.EpochMillis()}}
+	save()
+	if offer() != nil || !park(t.Context()) {
+		t.Fatal("missed a prompt queued after the first check")
+	}
+	projection.QueuedPrompts = nil
+	projection.ActiveTurn = &core.MaterializedTurn{CommandID: "next"}
+	save()
+	if offer() != nil {
+		t.Fatal("parked with a newer unfinished turn")
+	}
+	projection.ActiveTurn = nil
+	save()
+	// The worker accepted a message that starts a turn, and died before that.
+	const message = "accepted-message"
+	event, err := json.Marshal(core.MailboxEvent{Key: message, Source: "mjolnir", Wake: true, CreatedAtMs: 1, Body: core.MailboxEventBodyPlainText{Text: "continue"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.EnqueueTurnMailboxEvent(message, id, string(event), true); err != nil {
+		t.Fatal(err)
+	}
+	if begun, err := store.BeginMailboxAttempt(message, "deliver", "attempt"); err != nil || !begun {
+		t.Fatalf("attempt = %v, %v", begun, err)
+	}
+	if err := store.MarkMailboxEventAcceptedForAttempt(message, "deliver", 9, "attempt"); err != nil {
+		t.Fatal(err)
+	}
+	deliver := func(delivery core.MaterializedMailboxDeliveryEvent) {
+		t.Helper()
+		from, digest, _, err := store.MaterializedEventFrontier(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		generation, err := store.ReadProjectionGeneration(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.ApplyProjectionEvent(id, generation, from+1, digest, strings.Repeat("2", 64), &core.MaterializedSessionMutation{MailboxDeliveries: []core.MaterializedMailboxDeliveryEvent{delivery}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deliver(core.MaterializedMailboxDeliveryEventAccepted{EventKey: message, Ordinal: 9})
+	if offer() != nil {
+		t.Fatal("offered a park that would leave an accepted message waiting")
+	}
+	deliver(core.MaterializedMailboxDeliveryEventClaimedByCommand{EventKeys: []string{message}, CarrierCommandID: "wake", Path: core.ProjectedMailboxPathWake, Ordinal: 9})
+	save()
+	if offer() == nil {
+		t.Fatal("a delivered message still forbids the park")
+	}
+	if why, err := state.parkIdleSession(t.Context(), id, controller.IdlePark{Mode: controller.IdleParkDeadWorker}, record.Target); why != "" || err != nil {
+		t.Fatalf("dead worker park: %s %v", why, err)
+	}
+	stored, err := store.LoadActivityState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	unread := false
+	for _, row := range stored.Rows {
+		if row.SessionID == id && row.Completion != nil && row.Completion.CompletedOrdinal == 7 && row.State == store.ActivityRetained && row.Seq > stored.ReadThroughSeq {
+			unread = true
+		}
+	}
+	if !unread {
+		t.Fatalf("missing unread alert: %+v", stored.Rows)
+	}
+	parked, err := store.ReadDurableSessionRecord(id)
+	if err != nil || parked.State != core.SessionStateParked || parked.NativeSessionID == nil || *parked.NativeSessionID != native {
+		t.Fatalf("stored record %+v, %v", parked, err)
 	}
 }

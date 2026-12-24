@@ -643,6 +643,13 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 		return struct{}{}
 	})
 	syncRuntime := weak.Make(state)
+	managerControl.DeadWorkerPark.Set(func(ctx context.Context, id string, target core.TargetLocator, executor core.CommandExecutor) func(context.Context) bool {
+		runtime := syncRuntime.Value()
+		if runtime == nil {
+			return nil
+		}
+		return runtime.offerDeadWorkerPark(ctx, id, target, executor)
+	})
 	managerControl.InstallSyncRepositoryProvider(func(id string, repositories *[]core.SyncRepository) (sessionruntime.SyncInputs, error) {
 		runtime := syncRuntime.Value()
 		if runtime == nil {
