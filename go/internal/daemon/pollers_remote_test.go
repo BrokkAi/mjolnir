@@ -9,15 +9,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
@@ -147,21 +152,11 @@ func TestBootstrapPollKeepsTailsAvailableAndCancelsTheOldFamilyScope(t *testing.
 
 func bootstrapPollKeepsTails(t *testing.T) {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	metadata := client.DaemonMetadata{
-		ProtocolVersion: client.ProtocolVersion,
-		Pid:             uint32(os.Getpid()),
-		Address:         netip.MustParseAddrPort(listener.Addr().String()),
-		Token:           "bootstrap-scope",
-		StartedAt:       "2026-11-04T00:00:00Z",
-		BuildVersion:    "test",
-		InstanceID:      "bootstrap-scope",
-		Placement:       client.DaemonPlacement{Kind: client.DaemonPlacementKindHost},
-	}
-	writeDaemonMetadata(t, metadata)
+	// Every check below waits for an event, so a slow machine only makes the
+	// test slower. This limit only ends a wait whose event never comes, before
+	// the default 10 minutes of go test kill the parent and strand this child.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
 	store.InstallIsolatedTestWriter()
 	state := testRuntimeState(t)
 	initial := wiretypes.RuntimeProjection{}
@@ -169,14 +164,13 @@ func bootstrapPollKeepsTails(t *testing.T) {
 	if _, err := store.ReconcileNotifications(&initial); err != nil {
 		t.Fatal(err)
 	}
-	bootstrapFrame, err := state.runtimeChangesForSubagentParents(t.Context(), nil, false, map[string]struct{}{})
+	bootstrapFrame, err := state.runtimeChangesForSubagentParents(ctx, nil, false, map[string]struct{}{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if bootstrapFrame.Kind != wiretypes.RuntimeFrameSnapshot || bootstrapFrame.Projection == nil {
 		t.Fatal("expected runtime bootstrap")
 	}
-	identity, shutdown, httpServer := tailAPI(t, metadata, state)
 	held := wiretypes.RuntimeBootstrap{
 		Cursor:     bootstrapFrame.Cursor,
 		Projection: *bootstrapFrame.Projection,
@@ -185,39 +179,53 @@ func bootstrapPollKeepsTails(t *testing.T) {
 	held.DecisionCardsSynced = true
 	replica := async.NewMutex(held)
 	scopes := async.NewWatchCell(map[string]struct{}{})
-	accepted := make(chan struct{}, 1)
-	scopeRequested := make(chan struct{}, 1)
-	releaseScope := make(chan struct{}, 1)
-	served := make(chan struct{})
-	go func() {
-		defer close(served)
-		// Long poll, transcript tail, changed scope, then its next poll.
-		for index := range 4 {
-			stream, err := listener.Accept()
-			if err != nil {
-				t.Error(err)
-				return
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := startTestDashboardHTTPAPIOn(t, state, listener)
+	daemon := &httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) {
+		r.SetURL(&url.URL{Scheme: "http", Host: listener.Addr().String()})
+	}}
+	// The daemon ends a long poll by itself after 30 seconds, and a tail that
+	// waited for that would look like one that never waited. So the first
+	// poll is held here until its client cancels it, and later ones until the
+	// alert is published. The test's end or time limit also ends each hold,
+	// because the server's cleanup waits for its handlers.
+	pending := make(chan client.RuntimeChangesRequest, 1)
+	cancelled, published := make(chan struct{}), make(chan struct{})
+	var firstHeld atomic.Bool
+	gate := http.NewServeMux()
+	gate.Handle("/", daemon)
+	gate.HandleFunc("/api/v1/runtime/changes", func(w http.ResponseWriter, r *http.Request) {
+		if firstHeld.CompareAndSwap(false, true) {
+			// The server notices a client that leaves only after the whole
+			// body is read.
+			body, err := io.ReadAll(r.Body)
+			var request client.RuntimeChangesRequest
+			if err := errors.Join(err, json.Unmarshal(body, &request)); err != nil {
+				t.Errorf("read the first poll: %v", err)
 			}
-			request, err := client.ReadFrame[client.RequestEnvelope](stream)
-			if err != nil {
-				t.Error(err)
-				stream.Close()
-				return
-			}
-			if index == 2 {
-				scopeRequested <- struct{}{}
-				<-releaseScope
-			}
-			if err := client.WriteFrame(stream, answerIdentity(t, identity, request)); err != nil {
-				t.Error(err)
-			}
-			stream.Close()
+			pending <- request
 			select {
-			case accepted <- struct{}{}:
-			default:
+			case <-r.Context().Done():
+				if ctx.Err() == nil {
+					close(cancelled)
+				}
+			case <-ctx.Done():
 			}
+			return
 		}
-	}()
+		select {
+		case <-published:
+			daemon.ServeHTTP(w, r)
+		case <-r.Context().Done():
+		case <-ctx.Done():
+		}
+	})
+	gateServer := httptest.NewServer(gate)
+	t.Cleanup(gateServer.Close)
+	publishFakeDaemon(t, gateServer.Listener.Addr(), testHTTPAPIToken)
 	revision := replica.Lock().Projection.Revision
 	replica.Unlock()
 	type polled struct {
@@ -226,25 +234,37 @@ func bootstrapPollKeepsTails(t *testing.T) {
 	}
 	poll := make(chan polled, 1)
 	go func() {
-		projection, err := new(runtimeSource).poll(t.Context(), replica, revision, scopes)
+		projection, err := new(runtimeSource).poll(ctx, replica, revision, scopes)
 		poll <- polled{projection: projection, err: err}
 	}()
 	select {
-	case <-accepted:
-	case <-time.After(2 * time.Second):
+	case request := <-pending:
+		// The daemon answers any other request at once.
+		if !request.Wait || request.Cursor == nil || !request.Cursor.Equal(bootstrapFrame.Cursor) || len(request.SubagentParents) != 0 {
+			t.Fatalf("a poll with nothing new must ask the daemon to wait at the held cursor: %+v", request)
+		}
+	case result := <-poll:
+		t.Fatalf("the first poll ended before it reached the daemon: %v", result.err)
+	case <-ctx.Done():
 		t.Fatal("the first poll never reached the daemon")
 	}
-	tailCtx, cancelTail := context.WithTimeout(t.Context(), 2*time.Second)
-	tail, err := testRuntimeSource(t).loadTail(tailCtx, replica, "session")
-	cancelTail()
+	// Nothing else uses the replica now, so its lock is free at once or held
+	// by the pending poll.
+	if _, free := replica.TryLock(); !free {
+		t.Fatal("pending poll must not hold the replica lock")
+	}
+	replica.Unlock()
+	tail, err := testRuntimeSource(t).loadTail(ctx, replica, "session")
 	if err != nil || tail != nil {
-		t.Fatalf("pending poll must not hold the replica lock: %v %v", tail, err)
+		t.Fatalf("a tail while a poll is pending: %v %v", tail, err)
 	}
 	scopes.SendReplace(map[string]struct{}{"parent": {}})
 	select {
-	case <-scopeRequested:
-	case <-time.After(2 * time.Second):
-		t.Fatal("the changed scope was not requested")
+	case <-cancelled:
+	case result := <-poll:
+		t.Fatalf("the poll ended instead of following the changed scope: %v", result.err)
+	case <-ctx.Done():
+		t.Fatal("the poll of the old scope was not cancelled")
 	}
 	publication := wiretypes.RuntimeProjection{}
 	cards := core.SnapshotMap[string, wiretypes.NotificationCard]{}
@@ -264,11 +284,11 @@ func bootstrapPollKeepsTails(t *testing.T) {
 	if _, err := store.ReconcileNotifications(&publication); err != nil {
 		t.Fatal(err)
 	}
-	releaseScope <- struct{}{}
+	close(published)
 	var result polled
 	select {
 	case result = <-poll:
-	case <-time.After(2 * time.Second):
+	case <-ctx.Done():
 		t.Fatal("the poll did not finish after its scope changed")
 	}
 	if result.err != nil {
@@ -284,20 +304,50 @@ func bootstrapPollKeepsTails(t *testing.T) {
 		t.Fatalf("the delivered batch is moved out before cloning subsequent projections: %d", got)
 	}
 	replica.Unlock()
-	nextCtx, cancelNext := context.WithTimeout(t.Context(), 2*time.Second)
-	defer cancelNext()
-	next, err := new(runtimeSource).poll(nextCtx, replica, 0, scopes)
+	next, err := new(runtimeSource).poll(ctx, replica, 0, scopes)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(next.Metadata.AlertEvents) != 0 {
 		t.Fatalf("alert events = %v", next.Metadata.AlertEvents)
 	}
-	<-served
-	shutdown()
-	if err := <-httpServer; err != nil {
+	api.Shutdown()
+	if err := <-api.stopped; err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A tail reads the daemon's history while another client's long poll waits, so
+// the wait must not own the history.
+func TestAWaitingRuntimePollLeavesTheRuntimeHistoryFree(t *testing.T) {
+	if isolateRuntimeFeedTest(t, remoteTestModule) {
+		return
+	}
+	synctest.Test(t, func(t *testing.T) {
+		state, _, _ := bubbleStoreRuntime(t)
+		cursor := feedMustChanges(t, state, nil, false).Cursor
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		answered := make(chan error, 1)
+		go func() {
+			_, err := feedRuntimeChanges(ctx, state, &cursor, true)
+			answered <- err
+		}()
+		synctest.Wait()
+		select {
+		case err := <-answered:
+			t.Fatalf("the long poll did not wait: %v", err)
+		default:
+		}
+		if _, free := state.feed.TryLock(); !free {
+			t.Fatal("a waiting poll holds the runtime history")
+		}
+		state.feed.Unlock()
+		cancel()
+		if err := <-answered; !errors.Is(err, context.Canceled) {
+			t.Fatalf("the cancelled poll ended with %v", err)
+		}
+	})
 }
 
 // A replica that took a snapshot, or whose cursor the daemon dropped, reads
@@ -508,6 +558,11 @@ func TestAnExpiredTailCursorDuringCardCatchUpDoesNotDropPendingAlerts(t *testing
 		_ = json.NewEncoder(w).Encode(wiretypes.SessionTailReply{Kind: wiretypes.SessionTailReplyResetRequired})
 	})
 	serveFakeDaemon(t, api)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	// The server's cleanup waits for the held stream, so every exit frees it.
+	releaseCards := sync.OnceFunc(func() { close(release) })
+	defer releaseCards()
 
 	// The consumer has been handed alerts through 8 and holds no cursor.
 	held := wiretypes.RuntimeReplica{}
@@ -520,23 +575,25 @@ func TestAnExpiredTailCursorDuringCardCatchUpDoesNotDropPendingAlerts(t *testing
 	}
 	poll := make(chan polled, 1)
 	go func() {
-		projection, err := new(runtimeSource).poll(t.Context(), replica, 0, scopes)
+		projection, err := new(runtimeSource).poll(ctx, replica, 0, scopes)
 		poll <- polled{projection, err}
 	}()
 	select {
 	case <-streaming:
-	case <-time.After(5 * time.Second):
+	case result := <-poll:
+		t.Fatalf("the poll ended before it requested the first snapshot's cards: %v", result.err)
+	case <-ctx.Done():
 		t.Fatal("the first snapshot's cards were never requested")
 	}
 	// While its cards are read, a tail finds the cursor expired.
-	if _, err := testRuntimeSource(t).loadTail(t.Context(), replica, "session"); err == nil {
+	if _, err := testRuntimeSource(t).loadTail(ctx, replica, "session"); err == nil {
 		t.Fatal("an expired cursor must fail the tail")
 	}
-	close(release)
+	releaseCards()
 	var result polled
 	select {
 	case result = <-poll:
-	case <-time.After(5 * time.Second):
+	case <-ctx.Done():
 		t.Fatal("the poll did not finish")
 	}
 	if result.err != nil {
@@ -1108,77 +1165,79 @@ func TestADaemonRefusalIsARejectionAndALostExchangeIsUnconfirmed(t *testing.T) {
 // authoritative. Only a parked root retains its handle without a view.
 // Hard-won: 8b3a7286: a failed Move left the session unopenable until relay retry timed out
 func TestRemoteHandleSurvivesParkAndWakeUntilTheSessionLosesItsActor(t *testing.T) {
-	channels, err := sessionruntime.SpawnRemoteSessionManager(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(channels.Shutdown.Close)
-	wait := time.Second
-	var projection wiretypes.RuntimeProjection
-	sessions := &projection.Sessions
-	var handles remoteSessionMirror
-	mirror := func() {
-		t.Helper()
-		if err := handles.update(t.Context(), channels.Targets, channels.Publisher, &projection); err != nil {
+	synctest.Test(t, func(t *testing.T) {
+		channels, err := sessionruntime.SpawnRemoteSessionManager(t.Context())
+		if err != nil {
 			t.Fatal(err)
 		}
-	}
-	sessions.Insert("session-1", runtimeFeedView("session-1", 1, "digest-1"))
-	mirror()
-	handle, err := channels.Control.WaitForSession(t.Context(), "session-1", wait)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer handle.View.Close()
-	if v := handle.View.Borrow(); v.Connectivity() != client.RelayConnecting {
-		t.Fatalf("expected a connecting handle before the transcript arrives, got %+v", v)
-	}
-	if err := channels.Publisher.Publish(t.Context(), "session-1", readyStartupView()); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), wait)
-	defer cancel()
-	if err := handle.View.Changed(ctx); err != nil || handle.View.Borrow().Snapshot == nil {
-		t.Fatalf("connecting handle did not receive the transcript: %v", err)
-	}
-	sessions.Remove("session-1")
-	record := core.SessionRecord{ID: "session-1", State: core.SessionStateParked}
-	projection.Records.Insert(record.ID, record)
-	mirror()
-	if err := handle.View.Changed(ctx); err != nil || handle.View.Borrow().Snapshot != nil {
-		t.Fatalf("park kept worker controls or closed handle: %v", err)
-	}
-	projection.Metadata.WakingSessions = wiretypes.SortedStringSet{record.ID: {}}
-	record.State = core.SessionStateRunning
-	projection.Records.Insert(record.ID, record)
-	mirror()
-	projection.Metadata.WakingSessions = nil
-	mirror()
-	sessions.Insert(record.ID, runtimeFeedView(record.ID, 2, "digest-2"))
-	mirror()
-	if err := channels.Publisher.Publish(ctx, record.ID, readyStartupView()); err != nil {
-		t.Fatal(err)
-	}
-	if err := handle.View.Changed(ctx); err != nil || handle.View.Borrow().Snapshot == nil {
-		t.Fatalf("original handle lost across wake: %v", err)
-	}
-	// Still Running, but no wake is under way.
-	sessions.Remove(record.ID)
-	mirror()
-	deadline := time.Now().Add(wait)
-	for {
-		if _, err := channels.Control.Session(t.Context(), "session-1"); err != nil {
-			break
+		t.Cleanup(channels.Shutdown.Close)
+		wait := time.Second
+		var projection wiretypes.RuntimeProjection
+		sessions := &projection.Sessions
+		var handles remoteSessionMirror
+		mirror := func() {
+			t.Helper()
+			if err := handles.update(t.Context(), channels.Targets, channels.Publisher, &projection); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("a session the daemon stopped publishing kept its handle")
+		sessions.Insert("session-1", runtimeFeedView("session-1", 1, "digest-1"))
+		mirror()
+		handle, err := channels.Control.WaitForSession(t.Context(), "session-1", wait)
+		if err != nil {
+			t.Fatal(err)
 		}
-		time.Sleep(time.Millisecond)
-	}
+		defer handle.View.Close()
+		if v := handle.View.Borrow(); v.Connectivity() != client.RelayConnecting {
+			t.Fatalf("expected a connecting handle before the transcript arrives, got %+v", v)
+		}
+		if err := channels.Publisher.Publish(t.Context(), "session-1", readyStartupView()); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), wait)
+		defer cancel()
+		if err := handle.View.Changed(ctx); err != nil || handle.View.Borrow().Snapshot == nil {
+			t.Fatalf("connecting handle did not receive the transcript: %v", err)
+		}
+		sessions.Remove("session-1")
+		record := core.SessionRecord{ID: "session-1", State: core.SessionStateParked}
+		projection.Records.Insert(record.ID, record)
+		mirror()
+		if err := handle.View.Changed(ctx); err != nil || handle.View.Borrow().Snapshot != nil {
+			t.Fatalf("park kept worker controls or closed handle: %v", err)
+		}
+		projection.Metadata.WakingSessions = wiretypes.SortedStringSet{record.ID: {}}
+		record.State = core.SessionStateRunning
+		projection.Records.Insert(record.ID, record)
+		mirror()
+		projection.Metadata.WakingSessions = nil
+		mirror()
+		sessions.Insert(record.ID, runtimeFeedView(record.ID, 2, "digest-2"))
+		mirror()
+		if err := channels.Publisher.Publish(ctx, record.ID, readyStartupView()); err != nil {
+			t.Fatal(err)
+		}
+		if err := handle.View.Changed(ctx); err != nil || handle.View.Borrow().Snapshot == nil {
+			t.Fatalf("original handle lost across wake: %v", err)
+		}
+		// Still Running, but no wake is under way.
+		sessions.Remove(record.ID)
+		mirror()
+		deadline := time.Now().Add(wait)
+		for {
+			if _, err := channels.Control.Session(t.Context(), "session-1"); err != nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("a session the daemon stopped publishing kept its handle")
+			}
+			time.Sleep(time.Millisecond)
+		}
 
-	sessions.Insert("session-1", runtimeFeedView("session-1", 1, "digest-1"))
-	mirror()
-	if _, err := channels.Control.WaitForSession(t.Context(), "session-1", wait); err != nil {
-		t.Fatal(err)
-	}
+		sessions.Insert("session-1", runtimeFeedView("session-1", 1, "digest-1"))
+		mirror()
+		if _, err := channels.Control.WaitForSession(t.Context(), "session-1", wait); err != nil {
+			t.Fatal(err)
+		}
+	})
 }

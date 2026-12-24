@@ -893,9 +893,9 @@ func (d *DashboardState) SetConfig(config core.Config) {
 		d.observeMoveChoices()
 		return
 	}
-	selected := d.resumeWizardSelection()
+	before := d.openWizardChoices()
 	d.installConfig(config)
-	d.reconcileWizardConfig(selected)
+	d.reconcileWizardConfig(before)
 }
 
 // installConfig updates configuration; callers reconcile after installing the
@@ -934,10 +934,22 @@ func (d *DashboardState) installConfig(config core.Config) {
 	d.clampSelections()
 }
 
-func (d *DashboardState) reconcileWizardConfig(selected *wiretypes.DaemonPair[*string, string]) {
-	d.reselectResumeWizard(selected)
+// reconcileWizardConfig fits an open wizard to the configuration just
+// installed; before is what the wizard showed under the old one.
+func (d *DashboardState) reconcileWizardConfig(before wizardChoices) {
 	d.observeMoveWizardReturn()
-	d.reconcileNewWizard()
+	d.underConfirmations(func() {
+		d.reselectResumeWizard(before.resume)
+		d.reconcileNewWizard()
+		d.returnToRedefinedTarget(before)
+		// The step left behind may have been editing a directory or waiting for a
+		// path check, whose answer no longer applies.
+		if wizard := d.openWizard(); wizard != nil && wizard.Step() != before.step {
+			closeMountEditor(wizard)
+			wizard.FormMut().SetSubmissionPending(false)
+			wizard.FormMut().Focus(stepInitial(wizard.Step()))
+		}
+	})
 }
 
 // ingestChangedRecord is one session record set_state reconciles: its id

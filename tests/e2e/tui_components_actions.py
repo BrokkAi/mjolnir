@@ -70,6 +70,13 @@ def _wait_session_row(tmux, title: str) -> tuple[int, int]:
     raise ScenarioFailure(f"could not locate session row {title!r} in Sessions pane:\n{last_screen}")
 
 
+def select_fixture_session(tmux, seed):
+    # After a restart the Priority view may be selected instead of a session.
+    title = f"live-components-{seed}"
+    tmux.mouse_click(*_wait_session_row(tmux, title))
+    tmux.wait_until(lambda: title in tmux.capture().splitlines()[0], "fixture conversation selected")
+
+
 def click(tmux, label):
     from tui_components_tmux import locate_text
     tmux.wait_for(label)
@@ -83,6 +90,25 @@ def click(tmux, label):
 
 def absent(tmux, marker):
     tmux.wait_until(lambda: marker not in tmux.capture(), f"{marker!r} dialog dismissed")
+
+
+def open_current(tmux, open_dialog, close, shown, description):
+    """Open a dialog that shows what the daemon has already saved.
+
+    A dialog keeps the values the dashboard knew when it opened, and the
+    dashboard hears of a change after the daemon saves it. Reopen the dialog
+    until it shows the saved values.
+    """
+    deadline = time.monotonic() + 30 * TIMEOUT_SCALE
+    while True:
+        open_dialog()
+        try:
+            tmux.wait_until(shown, description, timeout=2)
+            return
+        except ScenarioFailure:
+            if time.monotonic() >= deadline:
+                raise
+        close()
 
 
 def command(tmux, query, dialog):
@@ -107,7 +133,7 @@ def palette_viewport(tmux, evidence):
 
     # The palette lists a "Recent" group first, then every command in its
     # group: about 85 rows, so a roomy terminal has to be tall.
-    tmux.resize(140, 100)
+    tmux.resize_dashboard(140, 100)
     # Palette groups follow the focused pane; use Sessions for this viewport probe.
     click(tmux, "Sessions")
     tmux.send_prefix(":")
@@ -148,7 +174,7 @@ def palette_viewport(tmux, evidence):
     # Settings has no Cancel button; Escape closes it (through the dirty guard).
     tmux.send_key("Escape")
     absent(tmux, "× Settings")
-    tmux.resize(140, 40)
+    tmux.resize_dashboard(140, 40)
 
 
 def open_review_settings(tmux):
@@ -178,7 +204,15 @@ def save_review_settings(lab, tmux, evidence):
         "Add a reviewer and click Save",
         "settings close and review runs before push",
     )
-    open_review_settings(tmux)
+
+    def close():
+        click(tmux, "  Cancel  ")
+        absent(tmux, "× Settings")
+
+    open_current(
+        tmux, lambda: open_review_settings(tmux), close,
+        lambda: "Remove" in tmux.capture(), "review settings list the saved reviewer",
+    )
     for _ in lab.snapshot()["review_config"]["reviewers"]:
         click(tmux, "Remove")
     click(tmux, "Save Settings")
@@ -186,15 +220,30 @@ def save_review_settings(lab, tmux, evidence):
     lab.wait_snapshot(lambda value: value["review_config"] == original, "original review settings restored")
 
 
-def save_target_id(lab, tmux, evidence):
+def open_target_actions(tmux, target):
     from tui_components_tmux import locate_text
-    for old, new in [("localhost", "localhost-probe"), ("localhost-probe", "localhost")]:
-        x, y = locate_text(tmux.capture(), old, last=True)
-        tmux.mouse_click(x, y)
+    # A host row groups runtimes. Select the fixture runtime in the dialog.
+    row = f"{target:<24} local bare"
+
+    def open_dialog():
+        tmux.mouse_click(*locate_text(tmux.capture(), "localhost", last=True))
         tmux.send_key("Enter")
         tmux.wait_for("Target actions")
+
+    def close():
+        tmux.send_key("Escape")
+        absent(tmux, "Target actions")
+
+    open_current(tmux, open_dialog, close, lambda: row in tmux.capture(), f"Target actions lists {target}")
+    click(tmux, row)
+
+
+def save_target_id(lab, tmux, evidence):
+    for old, new in [("rename-probe", "renamed-probe"), ("renamed-probe", "rename-probe")]:
+        open_target_actions(tmux, old)
         click(tmux, "  Rename  ")
         tmux.wait_for("Rename target ID")
+        tmux.wait_for(f"Current target ID: {old}")
         tmux.send_key("C-u")
         tmux.send_key("Enter")
         tmux.wait_for("Configuration ID cannot be empty")
@@ -203,7 +252,10 @@ def save_target_id(lab, tmux, evidence):
         click(tmux, "  Save  ")
         absent(tmux, "Rename target ID")
         absent(tmux, "Target actions")
-        tmux.wait_until(lambda: new in tomllib.loads((lab.config / "config.toml").read_text())["targets"], "target ID persisted")
+        def persisted():
+            targets = tomllib.loads((lab.config / "config.toml").read_text())["targets"]
+            return old not in targets and new in targets
+        tmux.wait_until(persisted, "target ID persisted")
         tmux.wait_for(new)
         record(tmux, evidence, "target-id-save-" + new, "empty validation; type ID; Save", "Save closes the ID editor and its parent; config contains the new ID")
 
@@ -269,11 +321,17 @@ def save_container_settings(lab, tmux, evidence):
             allocation(json.loads(row[0])) for row in rows if row[0]
         )
     tmux.wait_until(persisted, "container settings persisted")
-    command(tmux, "container settings", "Edit container")
-    tmux.wait_until(editor_shows, f"reopened container editor shows {cpus} CPUs and {memory_gib} GiB")
+
+    def close():
+        click(tmux, "  Cancel  ")
+        absent(tmux, "Edit container")
+
+    open_current(
+        tmux, lambda: command(tmux, "container settings", "Edit container"), close,
+        editor_shows, f"reopened container editor shows {cpus} CPUs and {memory_gib} GiB",
+    )
     record(tmux, evidence, "container-save-reopen", f"Save {cpus} CPUs / {memory_gib} GiB; reopen settings", "Save closes the editor and reopening loads the stored settings")
-    click(tmux, "  Cancel  ")
-    absent(tmux, "Edit container")
+    close()
 
 
 def stop_and_resume(lab, tmux, evidence, session_id, dialogs_only=False):
@@ -301,12 +359,13 @@ def stop_and_resume(lab, tmux, evidence, session_id, dialogs_only=False):
 
     deadline = time.monotonic() + 30 * TIMEOUT_SCALE
     confirm_labels = ("Interrupt & suspend", "Continue anyway", "  Suspend  ")
+    def suspended(snapshot):
+        row = lab.session(snapshot, session_id)
+        return row is not None and row["state"] == "suspended"
+
     confirmed = False
     while time.monotonic() < deadline:
-        if any(
-            row["id"] == session_id and row["state"] == "suspended"
-            for row in lab.snapshot()["sessions"]
-        ):
+        if suspended(lab.snapshot()):
             if not confirmed:
                 raise ScenarioFailure("session suspended before any confirmation button was clicked")
             break
@@ -333,7 +392,7 @@ def stop_and_resume(lab, tmux, evidence, session_id, dialogs_only=False):
         return all(marker not in screen for marker in (*confirm_labels, "Suspend session?"))
 
     tmux.wait_until(suspend_dismissed, "suspend confirmation dismissed")
-    lab.wait_snapshot(lambda value: any(row["id"] == session_id and row["state"] == "suspended" for row in value["sessions"]), "session suspended with recovery copy")
+    lab.wait_snapshot(suspended, "session suspended with recovery copy")
     record(tmux, evidence, "stop-command-dismissed", "Close palette; reopen, Enter on Suspend session, confirm", "Closing the palette retains the session; running the command and confirming suspends it")
     from tui_review_discovery import exercise_offline_cancel
     if not dialogs_only:
@@ -347,24 +406,29 @@ def stop_and_resume(lab, tmux, evidence, session_id, dialogs_only=False):
     tmux.wait_for("Suspended sessions · newest first")
     # The arrow left the focus on the tab strip, so use the button.
     click(tmux, "  Resume  ")
-    tmux.wait_for("Resume · 1/3 profile")
+    tmux.wait_for_any(("Resume · 1/3 profile", "Resume · 1/2 profile"), "resume profile")
     tmux.send_key("Enter")
-    tmux.wait_for("Resume · 2/3 new target")
-    record(tmux, evidence, "resume-target-before-next", "advance Profile", "target selector and Next visible")
-    click(tmux, "  Next  ")
-    tmux.wait_for("Resume · 3/3 review")
-    record(tmux, evidence, "resume-first-review", "click Next", "review visible before Back")
+    target = "Resume · 2/3 new target"
+    previous = "Resume · 1/2 profile"
+    review = "Resume · 2/2 review"
+    if target in tmux.wait_for_any((target, review), "resume target or review"):
+        previous = target
+        review = "Resume · 3/3 review"
+        record(tmux, evidence, "resume-target-before-next", "advance Profile", "target selector and Next visible")
+        click(tmux, "  Next  ")
+        tmux.wait_for(review)
+    record(tmux, evidence, "resume-first-review", "advance to review", "review visible before Back")
     click(tmux, "  Back  ")
-    tmux.wait_for("Resume · 2/3 new target")
-    record(tmux, evidence, "resume-target-before-next", "advance Profile", "target selector and Next visible")
+    tmux.wait_for(previous)
+    record(tmux, evidence, "resume-back", "click Back", previous)
     click(tmux, "  Next  ")
-    tmux.wait_for("Resume · 3/3 review")
+    tmux.wait_for(review)
     # Next and Resume share the same button origin; dashboard_input suppresses a
     # second click at the same cell within DOUBLE_CLICK_INTERVAL (500 ms) of a
     # modal layer transition so a double-click on Next cannot accidentally submit.
     time.sleep(0.55)
     click(tmux, "  Resume  ")
-    absent(tmux, "Resume · 3/3 review")
+    absent(tmux, review)
     lab.wait_snapshot(lambda value: any(row["id"] == session_id and row["state"] == "running" for row in value["sessions"]), "same session resumed")
     record(tmux, evidence, "resume-submit-dismissed", "Back, Next, Resume", "final Resume closes its wizard and the same session runs again")
 
@@ -401,12 +465,17 @@ def create_through_dialog(lab, tmux, evidence):
     before = {row["id"] for row in lab.snapshot().get("sessions", [])}
     tmux.send_key("C-b")
     tmux.send_key("c")
-    tmux.wait_for("New session · 1/4 profile")
+    tmux.wait_for_any(("New session · 1/4 profile", "New session · 1/3 profile"), "new session profile")
     tmux.send_key("Home")
     tmux.send_key("Enter")
-    tmux.wait_for("New session · 2/4 target")
-    click(tmux, "  Next  ")
-    tmux.wait_for("New session · 3/4 local project")
+    target = "New session · 2/4 target"
+    project = "New session · 2/3 local project"
+    review = "New session · 3/3 review"
+    if target in tmux.wait_for_any((target, project), "target or local project"):
+        click(tmux, "  Next  ")
+        project = "New session · 3/4 local project"
+        review = "New session · 4/4 review"
+        tmux.wait_for(project)
     # Clear the launch-directory default before checking empty-input validation.
     tmux.send_key("C-u")
     tmux.send_key("Enter")
@@ -419,24 +488,22 @@ def create_through_dialog(lab, tmux, evidence):
     tmux.send_raw("\x1b[200~" + str(lab.project) + "\x1b[201~")
     tmux.wait_for(str(lab.project))
     click(tmux, "  Next  ")
-    tmux.wait_for("New session · 4/4 review")
+    tmux.wait_for(review)
     click(tmux, "  Back  ")
-    tmux.wait_for("New session · 3/4 local project")
+    tmux.wait_for(project)
     tmux.wait_for(str(lab.project))
     click(tmux, "  Next  ")
-    tmux.wait_for("New session · 4/4 review")
+    tmux.wait_for(review)
     tmux.wait_for("Sub-agents")
-    tmux.wait_for("Set up Mjolnir sub-agents")
-    click(tmux, "Native")
-    tmux.wait_for(" Values ")
-    tmux.wait_for("Mjolnir")
-    record(tmux, evidence, "create-delegation-disabled", "open Sub-agents", "Native and unavailable Mjolnir are shown with setup guidance")
-    tmux.send_key("Escape")
-    absent(tmux, " Values ")
+    tmux.wait_for("Set up workers in Settings → Sub-agents.")
+    click(tmux, "☐ Workers")
+    for grant in ("Workers", "Orchestrators", "Oracle"):
+        tmux.wait_for("☐ " + grant)
+    record(tmux, evidence, "create-delegation-disabled", "click Workers", "unconfigured grants stay unchecked with setup guidance")
     click(tmux, "  Create  ")
     lab.wait_snapshot(lambda value: any(row["id"] not in before for row in value.get("sessions", [])), "Create creates a durable session")
     record(tmux, evidence, "new-create-effect", "click Create on final review", "a new durable session exists")
-    absent(tmux, "New session · 4/4 review")
+    absent(tmux, review)
     time.sleep(0.2)
     added = [row for row in lab.snapshot().get("sessions", []) if row["id"] not in before]
     if len(added) != 1:
