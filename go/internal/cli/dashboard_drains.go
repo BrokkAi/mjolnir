@@ -129,7 +129,7 @@ func (c *dashboardContext) drainFeeds() bool {
 		if !ok {
 			break
 		}
-		c.notices.SetPersistentFailure(health.Error())
+		c.dashboard.SetFeedFailure(health.Error())
 	}
 	c.drainWorkerUpdates()
 	c.drainRuntimeReviews()

@@ -376,29 +376,43 @@ func (d *DashboardState) ReportSessionReachable(sessionID string) {
 	d.ReplaceNoticeIf(text, l10n.F("Session %s is reachable again.", d.SessionNoticeTitle(sessionID)))
 }
 
-// ReportStoreFailure reports that the daemon cannot use its own store. That is
-// one failure however many sessions it affects, so only the first session to
-// report it shows the notice.
-func (d *DashboardState) ReportStoreFailure(sessionID string, detail string) {
-	if len(d.storeFailureSessions) == 0 {
-		d.storeFailureNotice = l10n.F("Mjolnir cannot use its database: %s", detail)
-		d.SetNotice(d.storeFailureNotice)
-	}
-	d.storeFailureSessions[sessionID] = struct{}{}
+// SetFeedFailure records what keeps this dashboard from following the daemon,
+// or nil once it follows it again.
+func (d *DashboardState) SetFeedFailure(failure *string) {
+	d.feedFailure = failure
+	d.showContinuingFailure()
 }
 
-// ClearStoreFailure ends a session's part in a store failure. The last session
-// withdraws the notice, if it is still the one showing.
+// ReportStoreFailure records that the daemon cannot keep a session current
+// because its own store fails.
+func (d *DashboardState) ReportStoreFailure(sessionID string, detail string) {
+	if len(d.storeFailureSessions) == 0 {
+		d.storeFailure = l10n.F("Mjolnir cannot use its database: %s", detail)
+	}
+	d.storeFailureSessions[sessionID] = struct{}{}
+	d.showContinuingFailure()
+}
+
+// ClearStoreFailure ends a session's part in a failure of the daemon's store.
 func (d *DashboardState) ClearStoreFailure(sessionID string) {
 	if _, reported := d.storeFailureSessions[sessionID]; !reported {
 		return
 	}
 	delete(d.storeFailureSessions, sessionID)
-	if len(d.storeFailureSessions) > 0 {
-		return
-	}
-	if notice, ok := d.Notice(); ok && notice == d.storeFailureNotice {
-		d.ClearNotice()
+	d.showContinuingFailure()
+}
+
+// showContinuingFailure is the one place that decides which continuing failure
+// the notices show, until it ends. A feed failure comes first: while the
+// dashboard cannot follow the daemon, what it knows of the store is old.
+func (d *DashboardState) showContinuingFailure() {
+	switch {
+	case d.feedFailure != nil:
+		d.notices.SetPersistentFailure(d.feedFailure)
+	case len(d.storeFailureSessions) > 0:
+		d.notices.SetPersistentFailure(&d.storeFailure)
+	default:
+		d.notices.SetPersistentFailure(nil)
 	}
 }
 

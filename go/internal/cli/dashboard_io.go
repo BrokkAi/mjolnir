@@ -2338,7 +2338,6 @@ func (c *dashboardContext) applyWorkerDiagnosis(sessionID string, episodeID uint
 		c.workerDiagnoses.Observe(sessionID, true, nil)
 		c.workerDiagnoses.Finish(sessionID, episodeID)
 		c.dashboard.ClearSessionUnreachable(sessionID)
-		c.dashboard.ClearStoreFailure(sessionID)
 		if err != nil {
 			slog.Warn("retired worker diagnosis task failed", "error", err, "session_id", sessionID)
 		}

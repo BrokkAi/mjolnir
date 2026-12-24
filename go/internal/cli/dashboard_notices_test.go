@@ -9,12 +9,15 @@
 package cli
 
 import (
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -46,48 +49,99 @@ func TestMissingTargetPollPreservesTheDaemonNotice(t *testing.T) {
 	requireNotice(t, dashboard, "The daemon found the target missing.")
 }
 
-// One store failure affects every session, so it gets one notice, which goes
-// when the last session recovers or ends.
-func TestAStoreFailureHasOneNoticeUntilEverySessionRecovers(t *testing.T) {
-	const notice = "Mjolnir cannot use its database: disk I/O error"
-	dashboard := populatedDashboard()
-	poll := func(sessionID string, connected bool, failure *wiretypes.ViewError) {
-		applyWorkerPollUpdate(dashboard, sessionruntime.SessionManagerUpdateFromView(sessionID, client.ManagedSessionView{Connected: connected, Error: failure}))
+// The feed of this dashboard and the daemon's own store fail and recover
+// independently, and share one place in the notices. The store's failure is one
+// notice for all sessions, which goes when the last one recovers or ends.
+func TestAStoreFailureIsShownUntilEverySessionRecovers(t *testing.T) {
+	const (
+		storeNotice = "Mjolnir cannot use its database: disk I/O error"
+		feedNotice  = "Could not refresh sessions: connection refused"
+	)
+	var state core.StateState
+	dashboard := populatedDashboardWith(func(populated *core.StateState) {
+		for _, id := range []string{"session-1", "session-2"} {
+			record := *populated.Sessions.GetShared(id)
+			record.Target = core.TargetLocatorLocalBare{WorkerRoot: "/workers/" + id}
+			populated.Sessions.Insert(id, record)
+		}
+		state = core.DeepClone(*populated)
+	})
+	c := idleDrainContext(dashboard)
+	c.controller.State = state
+	views := async.NewUnbounded[sessionruntime.SessionManagerUpdate]()
+	health := async.NewUnbounded[daemonfeed.RuntimeFeedHealth]()
+	c.worker = daemonfeed.NewFeed(daemonfeed.NewUnboundedSource(views))
+	c.runtimeHealth = daemonfeed.NewFeed(daemonfeed.NewUnboundedSource(health))
+	view := func(sessionID string, connected bool, failure *wiretypes.ViewError) {
+		t.Helper()
+		if err := views.Send(sessionruntime.SessionManagerUpdateFromView(sessionID, client.ManagedSessionView{Connected: connected, Error: failure})); err != nil {
+			t.Fatal(err)
+		}
+		c.drainFeeds()
 	}
-	failed := &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindStoreFailed, Message: "disk I/O error"}
+	feed := func(failure *string) {
+		t.Helper()
+		if err := health.Send(daemonfeed.RuntimeFeedHealth{RefreshError: failure}); err != nil {
+			t.Fatal(err)
+		}
+		c.drainFeeds()
+	}
 	requireNone := func(when string) {
 		t.Helper()
 		if shown, ok := dashboard.Notice(); ok {
 			t.Fatalf("%s: notice = %q, want none", when, shown)
 		}
 	}
+	failed := &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindStoreFailed, Message: "disk I/O error"}
+	refused := feedNotice
 
-	dashboard.ClearNotice()
-	poll("first", true, failed)
-	poll("second", false, failed)
-	requireNotice(t, dashboard, notice)
-	poll("first", true, nil)
-	requireNotice(t, dashboard, notice)
-	poll("second", true, nil)
+	view("session-1", true, failed)
+	view("session-2", false, failed)
+	requireNotice(t, dashboard, storeNotice)
+	view("session-1", true, nil)
+	requireNotice(t, dashboard, storeNotice)
+	view("session-2", true, nil)
 	requireNone("every session recovered")
 
-	// A dismissed notice does not come back during the same outage.
-	poll("first", true, failed)
+	// Another failure's protected notice does not hide the outage, and is
+	// still there after it.
+	dashboard.SetFailureNotice("Could not save the layout.")
+	view("session-1", true, failed)
+	requireNotice(t, dashboard, storeNotice)
+	view("session-1", true, nil)
+	requireNotice(t, dashboard, "Could not save the layout.")
 	dashboard.ClearNotice()
-	poll("first", true, failed)
-	poll("second", false, failed)
-	requireNone("dismissed")
 
-	// Recovery leaves another notice alone, and the next outage is reported.
-	dashboard.SetNotice("Settings saved.")
-	poll("first", true, nil)
-	poll("second", false, &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindTargetMissing, Message: "container gone"})
-	requireNotice(t, dashboard, "Settings saved.")
-	poll("first", true, failed)
-	requireNotice(t, dashboard, notice)
+	// The feed recovers first.
+	view("session-1", true, failed)
+	feed(&refused)
+	requireNotice(t, dashboard, feedNotice)
+	feed(nil)
+	requireNotice(t, dashboard, storeNotice)
+	// The store recovers first.
+	feed(&refused)
+	view("session-1", true, nil)
+	requireNotice(t, dashboard, feedNotice)
+	feed(nil)
+	requireNone("the feed and the store recovered")
 
-	// A session that goes away cannot recover, so it must not hold the notice.
-	dashboard.ClearStoreFailure("first")
+	// SQLite and the operating system word the detail.
+	view("session-1", true, &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindStoreFailed, Message: "disk I/O error\n\x1b[31mat page 7\r"})
+	if shown, ok := dashboard.Notice(); !ok || !strings.HasPrefix(shown, storeNotice) || strings.ContainsAny(shown, "\n\r\x1b") {
+		t.Fatalf("notice = %q (present %v), want one clean line", shown, ok)
+	}
+	view("session-1", true, nil)
+	requireNone("a failure with control characters ended")
+
+	// A session that ends cannot recover, so it must not hold the notice.
+	view("session-1", true, failed)
+	view("session-2", true, failed)
+	view("session-2", false, &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindTargetMissing, Message: "container gone"})
+	requireNotice(t, dashboard, storeNotice)
+	record := *state.Sessions.GetShared("session-1")
+	record.State = core.SessionStateStopped
+	state.Sessions.Insert("session-1", record)
+	dashboard.SetState(state)
 	requireNone("the last affected session ended")
 }
 

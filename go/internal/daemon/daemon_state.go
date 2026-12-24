@@ -805,6 +805,9 @@ func (r *RuntimeState) waitForReadySession(ctx context.Context, sessionID string
 				if view.Error != nil && view.Error.Kind == wiretypes.ViewErrorKindTargetMissing {
 					return attempt{}, fmt.Errorf("session %s lost its target: %s", sessionID, view.Error.Detail())
 				}
+				if err := storeOutage(view); err != nil {
+					return attempt{}, err
+				}
 				if view.Connected && view.Snapshot != nil && view.Snapshot.Operational.Get().NativeSessionIsReady() {
 					operational := view.Snapshot.Operational.Get()
 					submit, err := r.startupCanSubmit(sessionID, moveOrigin, operational)
@@ -815,9 +818,6 @@ func (r *RuntimeState) waitForReadySession(ctx context.Context, sessionID string
 						held = false
 						return attempt{handle: *handle, gate: gate, ready: true}, nil
 					}
-				}
-				if err := storeOutage(view); err != nil {
-					return attempt{}, err
 				}
 			}
 			return attempt{checkDeadline: true}, nil

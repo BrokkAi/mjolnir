@@ -816,8 +816,8 @@ func (a *sessionActor) beginPass() bool {
 	// state now calls for, but never past a reconnect backoff.
 	handled := a.handledCommand
 	a.handledCommand = false
-	if handled && (a.connection != nil || a.failures == 0 && a.storeFailures == 0) {
-		a.schedule.noLaterThan(a.syncDelay())
+	if handled && (a.connection != nil || a.failures == 0) {
+		a.syncWithin(a.syncDelay())
 	}
 	a.lifecycle.SetRetirementRequested(a.retirement.BorrowAndUpdate())
 	return a.lifecycle.ShouldStop()
@@ -1120,7 +1120,7 @@ func (a *sessionActor) catchUpForLiveSync(request ProjectionRequest) error {
 	}
 	// The tick publishes what this catch-up applies; an idle session's next one
 	// can be seconds away.
-	a.schedule.noLaterThan(0)
+	a.syncWithin(0)
 	if _, err := a.connection.SyncInPlace(ctx); err != nil {
 		if errors.Is(err, errPollingStopped) {
 			return errSyncCancelled
@@ -1140,9 +1140,8 @@ func (a *sessionActor) handleActivity(activity ConnectionActivity) (stop bool) {
 			trigger := "refs_changed"
 			a.livePending = &trigger
 		}
-		// While the store fails, its own backoff decides when to sync again.
-		if a.storeFailures == 0 && (activity.Guardian || (a.connection != nil && !a.connection.FollowsClosely())) {
-			a.schedule.noLaterThan(0)
+		if activity.Guardian || (a.connection != nil && !a.connection.FollowsClosely()) {
+			a.syncWithin(0)
 		}
 	case ConnectionActivityGuardianCompleted:
 		var delivered error
@@ -1155,7 +1154,7 @@ func (a *sessionActor) handleActivity(activity ConnectionActivity) (stop bool) {
 		if delivered != nil {
 			slog.Debug("guardian response delivery lost its relay", "session_id", a.target.SessionID, "error", delivered)
 			a.dropConnection()
-			a.schedule.noLaterThan(0)
+			a.syncWithin(0)
 		}
 	}
 	return false
@@ -1542,6 +1541,14 @@ func (a *sessionActor) storeFailed(err error) {
 		}, a.viewTx, a.updates)
 	}
 	a.schedule.after(reconnectDelay(a.reconnectDelayBase(), a.storeFailures))
+}
+
+// syncWithin brings the next sync forward to at most delay from now. While the
+// store fails, its own backoff decides when to sync again.
+func (a *sessionActor) syncWithin(delay time.Duration) {
+	if a.storeFailures == 0 {
+		a.schedule.noLaterThan(delay)
+	}
 }
 
 // storeAnswered ends an outage of the store: a tick got past it.

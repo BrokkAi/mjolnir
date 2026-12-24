@@ -144,10 +144,11 @@ func (r *RuntimeState) queueStartupSessionMessage(ctx context.Context, sessionID
 }
 
 // storeOutage is the store failure that keeps a session's view from becoming
-// current, or nil. A wait for a session to become ready ends with it: the
-// session cannot become ready before the store works, and the startup queue
-// tries a local failure again without using up the step's attempts, which a
-// readiness deadline would.
+// current, or nil. A wait for a session to become ready asks this first,
+// because the view keeps the snapshot from before the failure: a step judged on
+// that could be refused for something the worker can do by now. The startup
+// queue tries a local failure again without using up the step's attempts, which
+// a readiness deadline would.
 func storeOutage(view client.ManagedSessionView) error {
 	if view.Error == nil || view.Error.Kind != wiretypes.ViewErrorKindStoreFailed {
 		return nil
@@ -163,11 +164,11 @@ func configureStartup(ctx context.Context, handle *client.SessionHandle, command
 	deadline := time.Now().Add(core.NativeSessionStartupTimeout)
 	for {
 		view := viewHandle.View()
-		if view.Connected && view.Snapshot != nil && view.Snapshot.Operational.Get().NativeSessionIsReady() {
-			break
-		}
 		if err := storeOutage(view); err != nil {
 			return 0, false, err
+		}
+		if view.Connected && view.Snapshot != nil && view.Snapshot.Operational.Get().NativeSessionIsReady() {
+			break
 		}
 		waitCtx, stopWait := context.WithDeadline(ctx, deadline)
 		_, err := viewHandle.Changed(waitCtx)

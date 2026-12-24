@@ -359,7 +359,8 @@ func TestAStoppingDaemonDoesNotFinishAnOptionalSetting(t *testing.T) {
 
 // A session whose actor cannot use the store never becomes ready, so a step
 // must not wait for it until the readiness deadline, which would use up an
-// attempt and then refuse the step.
+// attempt and then refuse the step. An actor that was attached keeps its last
+// snapshot, and nothing may be decided on that either.
 func TestAStoreOutageEndsTheWaitForAReadySession(t *testing.T) {
 	if !startupPromptTestStore(t) {
 		return
@@ -369,19 +370,22 @@ func TestAStoreOutageEndsTheWaitForAReadySession(t *testing.T) {
 	state := testRuntimeStateWithManager(t, manager)
 	state.startupRetryBackoff = time.Millisecond
 	insertStartingSession(t, state, "")
-	outage := client.ManagedSessionView{Error: &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindStoreFailed, Message: "disk I/O error"}}
+	detached := client.ManagedSessionView{Error: &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindStoreFailed, Message: "disk I/O error"}}
+	attached := readyStartupView()
+	attached.Error = detached.Error
 
-	t.Run("configuration", func(t *testing.T) {
+	configuration := func(t *testing.T, outage client.ManagedSessionView, optional bool) {
+		t.Helper()
 		startupTestPublish(t, manager, "session-1", client.ManagedSessionView{})
 		handle, err := manager.control.Session(t.Context(), "session-1")
 		liveMust(t, err)
 		sessionClient := handle.Client()
 		ended := make(chan error, 1)
 		go func() {
-			_, _, err := configureStartup(t.Context(), &sessionClient, "setting", "model", "model-a", false, false)
+			_, _, err := configureStartup(t.Context(), &sessionClient, "setting", "model", "model-a", optional, false)
 			ended <- err
 		}()
-		// The wait has begun when the outage starts, or starts during it.
+		// The wait begins before the outage or during it.
 		startupTestPublish(t, manager, "session-1", outage)
 		select {
 		case err := <-ended:
@@ -391,10 +395,14 @@ func TestAStoreOutageEndsTheWaitForAReadySession(t *testing.T) {
 		case <-time.After(30 * time.Second):
 			t.Fatal("the configuration still waits for the session")
 		}
-	})
+	}
+	t.Run("configuration while detached", func(t *testing.T) { configuration(t, detached, false) })
+	// The kept snapshot does not offer the setting.
+	t.Run("required configuration", func(t *testing.T) { configuration(t, attached, false) })
+	t.Run("optional configuration", func(t *testing.T) { configuration(t, attached, true) })
 	t.Run("queue", func(t *testing.T) {
 		const commandID = "kept-prompt"
-		startupTestPublish(t, manager, "session-1", outage)
+		startupTestPublish(t, manager, "session-1", attached)
 		startupStoreQueue(t, state, "session-1", commandID, store.StartupStepApiPrompt{Text: "kept prompt"})
 		startupTestWaitUntil(t, 30*time.Second, "the step to be tried past its attempts", func() bool {
 			return startupLogLines(logs, "DEBUG", "command_id="+commandID+" ") > int(startupStepAttempts)

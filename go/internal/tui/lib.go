@@ -1740,11 +1740,13 @@ type DashboardState struct {
 	// each session, so the notice can be withdrawn once the worker answers
 	// again.
 	unreachableNotices map[string]string
-	// storeFailureSessions are the sessions that the daemon cannot keep
-	// current because its own store fails, and storeFailureNotice is the one
-	// notice shown for all of them, until the last of them recovers.
+	// feedFailure is what keeps this dashboard from following the daemon, and
+	// storeFailureSessions are the sessions that the daemon cannot keep current
+	// because its own store fails; storeFailure is the one text for all of them.
+	// showContinuingFailure decides which of the two is shown.
+	feedFailure                   *string
 	storeFailureSessions          map[string]struct{}
-	storeFailureNotice            string
+	storeFailure                  string
 	modalClickTransition          *modalClickTransition
 	suppressModalRelease          bool
 	spinnerSavePending            bool

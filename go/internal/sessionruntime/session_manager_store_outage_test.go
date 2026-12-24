@@ -165,6 +165,33 @@ func TestAStoreOutageIsNotAnUnreachableWorker(t *testing.T) {
 			t.Error("the worker was reconnected")
 		}
 	})
+	// The prompt above keeps the worker at work, so without an outage every
+	// command brings the next sync to within 150 ms.
+	t.Run("commands during the backoff", func(t *testing.T) {
+		actor := smStartActorWithReconnect(t, target, time.Hour)
+		waitFor(t, actor, "live view", live)
+		const failure = "session sync could not use the daemon's store"
+		failures := logs.count("DEBUG", failure)
+		repair := sync.OnceFunc(smBreakTable(t, "worker_restart_intents"))
+		defer repair()
+		for end := time.Now().Add(15 * time.Second); logs.count("DEBUG", failure) == failures; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal("no sync failed")
+			}
+		}
+		for end := time.Now().Add(time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+			reply, answer := async.NewOneshot[error]()
+			if err := actor.commands.Send(t.Context(), ActorCommandSync{Reply: reply}); err != nil {
+				t.Fatal(err)
+			}
+			if err, _ := answer.Recv(t.Context()); !store.IsLocalFailure(err) {
+				t.Fatalf("sync = %v, want the store's failure", err)
+			}
+		}
+		if n := logs.count("DEBUG", failure) - failures; n != 1 {
+			t.Errorf("the actor synced %d times by itself, want 1 until the backoff ends", n)
+		}
+	})
 	t.Run("not attached yet", func(t *testing.T) {
 		repair := sync.OnceFunc(smBreakTable(t, "worker_restart_intents"))
 		defer repair()
