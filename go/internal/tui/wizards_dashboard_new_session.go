@@ -711,7 +711,8 @@ func (d *DashboardState) ApplyCreatedBundle(config core.Config, bundleID string)
 		return DashboardActionNone{}
 	}
 	wizard := mode.NewWizard
-	if !wizard.finishProjectCreation() {
+	answered, onStep := wizard.finishProjectCreation()
+	if !answered {
 		return DashboardActionNone{}
 	}
 	index := slices.Index(bundleIDsByRecentCreation(d.config.Get(), d.launchRecency), bundleID)
@@ -721,8 +722,11 @@ func (d *DashboardState) ApplyCreatedBundle(config core.Config, bundleID string)
 		return DashboardActionNone{}
 	}
 	d.invalidateNewRemotePreflight(wizard)
+	// A saved project belongs to no profile or target.
 	wizard.bundle = index
-	wizard.step = WizardStepReview
+	if onStep {
+		wizard.step = WizardStepReview
+	}
 	d.notices.Set(l10n.F("Selected project %s.", bundleID))
 	d.mode = ModeNew{wizard}
 	return DashboardActionNone{}
@@ -782,9 +786,11 @@ func (d *DashboardState) FailBundleRemoval(reason string) {
 // create failed. The draft remains untouched so the user can correct and
 // retry it.
 func (d *DashboardState) FailBundleCreation(reason string) {
-	if mode, ok := d.mode.(ModeNew); ok && mode.finishProjectCreation() {
-		message := reason
-		mode.projectPicker.creationError = &message
+	if mode, ok := d.mode.(ModeNew); ok {
+		if _, onStep := mode.finishProjectCreation(); onStep {
+			message := reason
+			mode.projectPicker.creationError = &message
+		}
 	}
 	d.notices.Set(l10n.F("Could not use project: %s", reason))
 }

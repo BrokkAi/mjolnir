@@ -800,15 +800,16 @@ func (w *NewWizard) InputLocked() bool {
 }
 
 // finishProjectCreation unlocks the form once its project creation is
-// answered, and reports whether the answer still applies to the draft. The
-// lock keeps the wizard on the step that asked, unless a config reload sent it
-// back to choose its profile or target again.
-func (w *NewWizard) finishProjectCreation() bool {
+// answered. answered is false when the draft waits for none. onStep says
+// whether the wizard is still on the step that asked, so the answer can move
+// it on: the lock keeps it there unless a config reload sent it back to choose
+// its profile or target again. What was created is the draft's either way.
+func (w *NewWizard) finishProjectCreation() (answered, onStep bool) {
 	if !w.bundleCreationInFlight {
-		return false
+		return false, false
 	}
 	w.bundleCreationInFlight = false
-	return w.step != WizardStepProfile && w.step != WizardStepTarget
+	return true, w.step != WizardStepProfile && w.step != WizardStepTarget
 }
 
 // HandleStepEvent: the bundle creator and the project directory are all

@@ -3970,6 +3970,101 @@ func TestAWizardWaitingForItsProjectPassesNoStep(t *testing.T) {
 	}
 }
 
+// A reload can send the wizard back while its project is being created. The
+// project exists all the same, so the draft keeps what still fits: a saved
+// project always does, a folder only on the machine it was cloned on. Going on
+// must not create the repository a second time.
+func TestAReloadKeepsTheProjectBeingCreated(t *testing.T) {
+	for _, kind := range []string{"saved project", "folder"} {
+		on := func(host string) core.TargetTemplate {
+			if kind == "folder" {
+				return core.TargetTemplateSshBare{SSH: core.SshConnection{Host: host}}
+			}
+			return containerTarget(host, "image")
+		}
+		for change, want := range map[string]struct {
+			step  WizardStep
+			moved bool
+		}{
+			"unchanged":        {step: WizardStepReview},
+			"profile gone":     {step: WizardStepProfile},
+			"target replaced":  {step: WizardStepTarget, moved: true},
+			"target redefined": {step: WizardStepTarget, moved: true},
+		} {
+			t.Run(kind+"/"+change, func(t *testing.T) {
+				configuration := config()
+				configuration.Targets = map[string]core.TargetTemplate{"chosen": on("alpha"), "spare": on("gamma")}
+				dashboard := wzNewDashboard(configuration, core.NewStateState())
+				readyOpenNewWizard(dashboard)
+				wizard := newWizard(dashboard)
+				wizard.target = "chosen"
+				if kind == "folder" {
+					wizard.step = WizardStepProjectDirectory
+					wizard.projectDirectory = chat.PathInputFromValue("/work/asked")
+					wizard.newRepository.enabled = true
+				} else {
+					wizard.step = WizardStepNewBundle
+					wizard.newRepository.name = chat.PathInputFromValue("acme/fresh")
+				}
+				if action, ok := dashboard.submitNewRepository(wizard, false).(DashboardActionCreateProject); !ok {
+					t.Fatalf("no creation: %s", wzDebug(action))
+				}
+
+				reloaded := configuration
+				reloaded.Targets = maps.Clone(configuration.Targets)
+				switch change {
+				case "profile gone":
+					reloaded.Profiles = maps.Clone(configuration.Profiles)
+					delete(reloaded.Profiles, wizard.profile.ID)
+				case "target replaced":
+					delete(reloaded.Targets, "chosen")
+				case "target redefined":
+					reloaded.Targets["chosen"] = on("beta")
+				}
+				dashboard.SetRuntimeConfig(reloaded, core.SharedSnapshot[wiretypes.RuntimeAvailability]{})
+				if !newWizard(dashboard).InputLocked() {
+					t.Fatal("the reload released the wizard before the answer")
+				}
+				if kind == "folder" {
+					dashboard.ApplyCreatedProjectDirectory("/work/created")
+				} else {
+					reloaded.Bundles = maps.Clone(reloaded.Bundles)
+					reloaded.Bundles["zeta"] = reloaded.Bundles["hel"]
+					dashboard.ApplyCreatedBundle(reloaded, "zeta")
+				}
+
+				wizard = newWizard(dashboard)
+				if wizard.InputLocked() || wizard.step != want.step {
+					t.Fatalf("step %v, want %v; locked %t", wizard.step, want.step, wizard.InputLocked())
+				}
+				if kind == "saved project" {
+					if id := nthBundleKey(dashboard.config.Get(), dashboard.launchRecency, wizard.bundle); id != "zeta" {
+						t.Fatalf("project %q is selected, want the created one", id)
+					}
+					return
+				}
+				if want.step == WizardStepReview {
+					return
+				}
+				for range 3 {
+					if newWizard(dashboard).step == WizardStepProjectDirectory {
+						break
+					}
+					readyKey(dashboard, key(tea.KeyEnter))
+				}
+				screen := strings.Join(capturedDrawn(dashboard, 100, 40), "\n")
+				if want.moved {
+					wzContains(t, screen, "Use the existing repository")
+					wzNotContains(t, screen, "/work/created")
+					return
+				}
+				action := activateProjectControl(dashboard, WizardControlNext)
+				wzAction(t, action, DashboardActionValidateProjectDirectory{TargetTemplateID: "chosen", Directory: "/work/created"})
+			})
+		}
+	}
+}
+
 func cacheMount() core.AdditionalMount {
 	return core.AdditionalMount{
 		Source:      "/opt/cache",
