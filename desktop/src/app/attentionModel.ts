@@ -1,9 +1,11 @@
 import type { FailureIdentity, SessionRow } from '../../../web/src/api/types.ts';
 
-/** What an alert was raised for, and the session that asked when that is a sub-agent of the listed one. */
+/** What an alert was raised for. */
 export interface AttentionEntry {
-  value: string;
-  holder?: string | null;
+  /** The session's own failure or newest update; null when only a question waits. */
+  own: string | null;
+  /** The question shown, and the session that asked it: the listed one or a sub-agent of it. */
+  question?: { value: string; holder: string | null };
 }
 
 export type AttentionBaseline = ReadonlyMap<string, AttentionEntry>;
@@ -11,44 +13,46 @@ export type AttentionBaseline = ReadonlyMap<string, AttentionEntry>;
 type AttentionRow = Pick<SessionRow, 'attention' | 'notifications_ignored'>;
 
 /**
- * The listed sessions whose waiting item the daemon cannot confirm or clear
- * yet. A daemon that just started reports a session as `unknown`, with nothing
- * waiting, until the session's worker reconnects. A sub-agent's question is
- * listed on its parent, whose own worker can reconnect first; the parent's own
- * failure is still news. The daemon pauses its alerts by the same rule
- * (`store.CardEntries`).
+ * The list to compare and show, given the one before it. A daemon that just
+ * started reports a session as `unknown`, with nothing waiting, until the
+ * session's worker reconnects, so that session keeps its entry. A sub-agent's
+ * question is listed on its parent, whose own worker can reconnect first: the
+ * parent keeps only that question, and whatever it reports itself is news. The
+ * daemon pauses its alerts by the same rule (`store.CardEntries`).
  */
-export function heldAttention(previous: AttentionBaseline | null, rows: Readonly<Record<string, AttentionRow | undefined>>): Set<string> {
-  const held = new Set<string>();
-  for (const [id, { holder }] of previous ?? []) {
+export function withHeldAttention(
+  previous: AttentionBaseline | null,
+  current: AttentionBaseline,
+  rows: Readonly<Record<string, AttentionRow | undefined>>,
+): AttentionBaseline {
+  const entries = new Map(current);
+  for (const [id, entry] of previous ?? []) {
     const row = rows[id];
     if (!row || row.notifications_ignored === true) continue;
+    if (row.attention === 'unknown') {
+      entries.set(id, entry);
+      continue;
+    }
     const failed = row.attention === 'failed' || row.attention === 'unreachable';
-    if (row.attention === 'unknown' || (!failed && holder && rows[holder]?.attention === 'unknown')) held.add(id);
+    const now = current.get(id);
+    if (!failed && !now?.question && entry.question?.holder && rows[entry.question.holder]?.attention === 'unknown') {
+      entries.set(id, { own: now?.own ?? null, question: entry.question });
+    }
   }
-  return held;
+  return entries;
 }
 
 /**
- * Compare a list with the one before it, which may come from an earlier daemon
- * process: item identities are stored, so they survive a restart. A missing
- * baseline is the first list, not a set of new alerts. A held item keeps its
- * entry and is compared once the daemon can report on it again.
+ * The entries that differ from the list before, which may come from an earlier
+ * daemon process: item identities are stored, so they survive a restart. A
+ * missing baseline is the first list, not a set of new alerts.
  */
-export function advanceAttention(
-  previous: AttentionBaseline | null,
-  entries: AttentionBaseline,
-  held: ReadonlySet<string> = new Set(),
-): { baseline: AttentionBaseline; changed: string[] } {
-  const baseline = new Map(entries);
-  for (const id of held) {
-    const entry = previous?.get(id);
-    if (entry) baseline.set(id, entry);
-  }
-  return {
-    baseline,
-    changed: previous ? [...baseline].filter(([id, entry]) => previous.get(id)?.value !== entry.value).map(([id]) => id) : [],
-  };
+export function changedAttention(previous: AttentionBaseline | null, entries: AttentionBaseline): string[] {
+  if (!previous) return [];
+  return [...entries].filter(([id, entry]) => {
+    const before = previous.get(id);
+    return !before || before.own !== entry.own || before.question?.value !== entry.question?.value;
+  }).map(([id]) => id);
 }
 
 export interface DecisionOfferControls {

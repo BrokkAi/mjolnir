@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { advanceAttention, decisionAttentionIdentity, decisionOfferControls, failureIsCurrent, muteDisposition } from '../src/app/attentionModel.ts';
+import { changedAttention, decisionAttentionIdentity, decisionOfferControls, failureIsCurrent, muteDisposition } from '../src/app/attentionModel.ts';
 
 test('an alert can only dismiss the same recorded failure', () => {
   const offered = { generation: 2, state: 'error', last_error: 'closed' };
@@ -19,16 +19,13 @@ test('mute acts only on alerts that remain visible', () => {
 test('a decision whose controls change updates its alert once and review check-ins never offer Dismiss', () => {
   const card = { kind: 'decision', options: [{ id: 'a' }] };
   assert.deepEqual(decisionOfferControls(card), { canReply: true, canDismiss: true });
-  const first = advanceAttention(null, new Map([['d1', { value: decisionAttentionIdentity(card) }]]));
-  assert.deepEqual(first.changed, []);
-  const unchanged = advanceAttention(first.baseline, new Map([['d1', { value: decisionAttentionIdentity(card) }]]));
-  assert.deepEqual(unchanged.changed, []);
+  const list = (shown: typeof card) => new Map([['d1', { own: decisionAttentionIdentity(shown) }]]);
+  assert.deepEqual(changedAttention(null, list(card)), []);
+  assert.deepEqual(changedAttention(list(card), list(card)), []);
   const recommended = { ...card, options: [{ id: 'a', recommended: true }] };
   assert.deepEqual(decisionOfferControls(recommended), { recommendedOptionId: 'a', canReply: true, canDismiss: true });
-  const changed = advanceAttention(unchanged.baseline, new Map([['d1', { value: decisionAttentionIdentity(recommended) }]]));
-  assert.deepEqual(changed.changed, ['d1']);
-  const again = advanceAttention(changed.baseline, new Map([['d1', { value: decisionAttentionIdentity(recommended) }]]));
-  assert.deepEqual(again.changed, []);
+  assert.deepEqual(changedAttention(list(card), list(recommended)), ['d1']);
+  assert.deepEqual(changedAttention(list(recommended), list(recommended)), []);
   const checkin = { kind: 'review_checkin', options: [{ id: 'b', recommended: true }] };
   assert.deepEqual(decisionOfferControls(checkin), { recommendedOptionId: 'b', canReply: true, canDismiss: false });
 });

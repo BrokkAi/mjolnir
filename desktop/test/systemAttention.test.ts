@@ -179,6 +179,26 @@ test("a parent's own failure alerts while the sub-agent that asked is still reco
   assert.deepEqual(app.list('b', [failed('parent', 1), session('child', 'unknown')]), ['parent']);
 });
 
+test("a parent's own news alerts at once while the sub-agent that asked is still reconnecting, and its older items stay quiet", async () => {
+  const app = await desktop();
+  const asked = (id: string, ordinal: number) => {
+    const row = question(id, 'q1', 'child');
+    row.notification_card.entries = [{ completed_ordinal: ordinal }];
+    return row;
+  };
+  const away = session('child', 'unknown');
+  const child = session('child', 'needs_input', { notifications_ignored: true });
+  const ids = ['news', 'asks', 'same'];
+  app.list('a', [...ids.map(id => session(id, 'working')), child]);
+  assert.deepEqual(app.list('a', [...ids.map(id => asked(id, 4)), child]), ids);
+  app.list('b', [...ids.map(id => session(id, 'unknown')), away]);
+  const reconnected = [update('news', 5), question('asks', 'own'), update('same', 4), away];
+  assert.deepEqual(app.list('b', reconnected), ['news', 'asks']);
+  assert.deepEqual(app.list('b', reconnected), []);
+  assert.deepEqual(app.urgent(), ids);
+  assert.deepEqual(app.list('b', [asked('news', 5), question('asks', 'own'), asked('same', 4), child]), []);
+});
+
 test('buttons of an alert raised before a restart act on the item that still waits, once', async () => {
   const app = await desktop();
   app.list('a', [session('d', 'idle'), session('f', 'idle'), session('m', 'idle')]);

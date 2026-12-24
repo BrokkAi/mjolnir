@@ -9,7 +9,7 @@ import { useSessionStore } from '@/stores/useSessionStore';
 import { parseReviewerQuestionId, useUiStore } from '@/stores/useUiStore';
 import type { SessionRow } from '@/api/types';
 import { badgeImage } from './badge';
-import { advanceAttention, decisionAttentionIdentity, decisionOfferControls, heldAttention, muteDisposition, failureIsCurrent, type AttentionBaseline, type AttentionEntry } from './attentionModel';
+import { changedAttention, decisionAttentionIdentity, decisionOfferControls, muteDisposition, failureIsCurrent, withHeldAttention, type AttentionBaseline, type AttentionEntry } from './attentionModel';
 import { countsDecisionCard, isSuspending } from './model';
 import { bridge, type AttentionContext, type NotificationAction } from './bridge';
 import { openPriority } from './sessionNavigation';
@@ -23,20 +23,25 @@ function foregroundRelevant(sessionId: string): boolean {
   );
 }
 
-/** What a session's alert is about; the session alerts again when it changes. */
-function sessionAttentionEntry(row: SessionRow): AttentionEntry {
-  const card = row.notification_card;
-  const request = card?.form?.request_id;
-  return {
-    holder: card?.holder,
-    value: JSON.stringify([
+/** What each waiting session's alert is about; the session alerts again when it changes. */
+function sessionEntries(waiting: readonly SessionRow[]): Map<string, AttentionEntry> {
+  return new Map(waiting.map(row => {
+    const card = row.notification_card;
+    const form = card?.form;
+    const own = [
       // A live failure, such as a lost worker, has no recorded identity.
-      failureDismissalTarget(row) ?? (card ? null : row.attention), card?.dismissal,
-      // A reviewer's question is named through its parent while its own worker is away.
-      parseReviewerQuestionId(request)?.inner ?? request, card?.form?.raised_at_ms,
-      card?.entries.at(-1)?.completed_ordinal,
-    ]),
-  };
+      failureDismissalTarget(row) ?? (card ? null : row.attention),
+      card?.dismissal ?? null, card?.entries.at(-1)?.completed_ordinal ?? null,
+    ];
+    return [row.id, {
+      own: own.some(part => part !== null) ? JSON.stringify(own) : null,
+      question: form ? {
+        // A reviewer's question is named through its parent while its own worker is away.
+        value: JSON.stringify([parseReviewerQuestionId(form.request_id)?.inner ?? form.request_id, form.raised_at_ms]),
+        holder: card.holder,
+      } : undefined,
+    }];
+  }));
 }
 
 export async function performAction(event: NotificationAction, context: AttentionContext): Promise<void> {
@@ -119,8 +124,7 @@ export function useSystemAttention(): void {
     if (!bridge || !context) return;
     const waiting = attentionSessions(Object.values(rows));
     // Main closes the alert of a session that is not listed here.
-    const held = heldAttention(seenSessions.current, rows);
-    for (const row of waiting) held.delete(row.id);
+    const listed = withHeldAttention(seenSessions.current, sessionEntries(waiting), rows);
     const decisions = cards.filter(card => countsDecisionCard(card, rows[card.session_id]));
     const connected = auth === 'signed_in' && stream === 'live';
     const activeCount = connected ? count : 0;
@@ -131,7 +135,7 @@ export function useSystemAttention(): void {
       working: connected ? Object.values(rows).filter(row => row.verdict.working && !isSuspending(row)).length : 0,
       urgent: connected ? [
         ...decisions.map(card => ({ sessionId: card.session_id, decisionId: card.decision_id, label: card.headline })),
-        ...[...waiting, ...[...held].map(id => rows[id])].map(row => ({ sessionId: row.id, label: row.title || row.id })),
+        ...[...listed.keys()].map(id => rows[id]).map(row => ({ sessionId: row.id, label: row.title || row.id })),
       ] : [],
       away: connected && away,
     };
@@ -151,11 +155,8 @@ export function useSystemAttention(): void {
     if (auth === 'signed_out') { seenSessions.current = null; return; }
     if (auth !== 'signed_in' || stream !== 'live' || !cursor) return;
     const waiting = attentionSessions(Object.values(rows));
-    const next = advanceAttention(
-      seenSessions.current, new Map(waiting.map(row => [row.id, sessionAttentionEntry(row)])),
-      heldAttention(seenSessions.current, rows),
-    );
-    const changed = new Set(next.changed);
+    const next = withHeldAttention(seenSessions.current, sessionEntries(waiting), rows);
+    const changed = new Set(changedAttention(seenSessions.current, next));
     for (const row of waiting) {
       const dismissal = failureDismissalTarget(row);
       if (!changed.has(row.id)) continue;
@@ -172,7 +173,7 @@ export function useSystemAttention(): void {
         failure: dismissal?.failure,
       });
     }
-    seenSessions.current = next.baseline;
+    seenSessions.current = next;
   }, [context, auth, stream, cursor, rows]);
   useEffect(() => {
     if (!bridge || !context) return;
@@ -180,11 +181,8 @@ export function useSystemAttention(): void {
     if (auth !== 'signed_in' || stream !== 'live' || !cursor || !cardsCursor ||
         cursor.incarnation !== cardsCursor.incarnation || cursor.sequence !== cardsCursor.sequence) return;
     const decisions = cards.filter(card => countsDecisionCard(card, rows[card.session_id]));
-    const next = advanceAttention(
-      seenDecisions.current,
-      new Map(decisions.map(card => [card.decision_id, { value: decisionAttentionIdentity(card) }])),
-    );
-    const changed = new Set(next.changed);
+    const next = new Map(decisions.map(card => [card.decision_id, { own: decisionAttentionIdentity(card) }]));
+    const changed = new Set(changedAttention(seenDecisions.current, next));
     for (const card of decisions) {
       if (!changed.has(card.decision_id)) continue;
       bridge.notify({
@@ -196,7 +194,7 @@ export function useSystemAttention(): void {
         decision: { decisionId: card.decision_id, ...decisionOfferControls(card) },
       });
     }
-    seenDecisions.current = next.baseline;
+    seenDecisions.current = next;
   }, [context, auth, stream, cursor, cardsCursor, rows, cards]);
   useEffect(() => {
     if (!bridge || !context) return;
