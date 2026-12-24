@@ -235,7 +235,7 @@ func (d *DashboardState) HandleMouse(mouse tea.MouseMsg) DashboardAction {
 	if d.awayDialog() != nil {
 		return d.handleAwayEvent(mouse)
 	}
-	now := time.Now()
+	now := d.now()
 	at := mouse.Mouse()
 	if inputMouseLeftDown(mouse) {
 		transition := d.modalClickTransition
@@ -556,7 +556,7 @@ func (d *DashboardState) handleMouseInner(mouse tea.MouseMsg) DashboardAction {
 }
 
 // handleRowClick selects the clicked row and, if it's the second click on
-// the same row within doubleClickInterval, performs the same action Enter
+// the same row within chat.DoubleClickInterval, performs the same action Enter
 // would.
 func (d *DashboardState) handleRowClick(focus Focus, index int) DashboardAction {
 	// Clicking a row selects it wherever the dial has left the pane.
@@ -570,10 +570,10 @@ func (d *DashboardState) handleRowClick(focus Focus, index int) DashboardAction 
 	} else {
 		d.setSelectionFor(focus, index)
 	}
-	now := time.Now()
+	now := d.now()
 	last := d.lastRowClick
 	isDoubleClick := last != nil && last.focus == focus && last.index == index &&
-		max(now.Sub(last.at), 0) <= doubleClickInterval
+		max(now.Sub(last.at), 0) <= chat.DoubleClickInterval
 	if isDoubleClick {
 		d.lastRowClick = nil
 		return d.openSelectedSession()
@@ -599,10 +599,10 @@ func (d *DashboardState) showPriorityFromBand() {
 
 func (d *DashboardState) handlePriorityRowClick() DashboardAction {
 	d.showPriorityFromBand()
-	now := time.Now()
+	now := d.now()
 	last := d.lastRowClick
 	if last != nil && last.focus == FocusSessions && last.index == priorityRowClickIndex &&
-		max(now.Sub(last.at), 0) <= doubleClickInterval {
+		max(now.Sub(last.at), 0) <= chat.DoubleClickInterval {
 		d.lastRowClick = nil
 		return d.openSelectedSession()
 	}

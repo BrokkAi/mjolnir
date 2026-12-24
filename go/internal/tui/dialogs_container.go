@@ -566,7 +566,7 @@ func (d *DashboardState) handleContainerEditEvent(event tea.Msg, editor Containe
 			}
 		}
 	}
-	result := editor.form.Handle(event)
+	result := editor.form.HandleAt(event, d.now())
 	d.lastEventConsumed = result.Consumed
 	changedStructure := false
 	action, routed, consumed := routePathCompletion(d, &editor, result.Action)
