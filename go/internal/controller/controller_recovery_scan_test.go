@@ -721,6 +721,65 @@ func TestAContainerBeingProvisionedIsNotAnOrphan(t *testing.T) {
 	})
 }
 
+// The scan derives a bare SSH worker's workspace from the prefix as configured
+// now. A session created under another prefix, or another spelling of this one,
+// still owns its worker; recovery must not offer to destroy it.
+func TestABareSSHWorkerItsSessionStillNamesIsNotAnOrphan(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	const sessionID = "0123456789abcdef0123456789abcdef"
+	state := core.NewStateState()
+	requireNoError(t, store.SaveState(&state))
+	alice, bob := "alice", "bob"
+	bare := func(host string, user *string, prefix string) core.TargetTemplate {
+		return core.TargetTemplateSshBare{SSH: core.SshConnection{Host: host, User: user}, WorkspacePrefix: prefix}
+	}
+	at := func(host, workspace string) core.TargetLocator {
+		return core.TargetLocatorSshBare{Host: host, Workspace: workspace + sessionID}
+	}
+	for name, test := range map[string]struct {
+		target core.TargetLocator
+		// The session's target when it was placed, and as configured now.
+		placed, now core.TargetTemplate
+		orphaned    bool
+	}{
+		"an older spelling of the prefix":    {at("box.test", "./work/"), bare("box.test", &alice, "./work"), bare("box.test", &alice, "./work"), false},
+		"a prefix since edited":              {at("box.test", "/old/"), bare("box.test", &alice, "/old"), bare("box.test", &alice, "/srv"), false},
+		"a target since removed":             {at("box.test", "./work/"), bare("box.test", &alice, "./work"), nil, false},
+		"a target since repointed":           {at("box.test", "./work/"), bare("box.test", &alice, "./work"), bare("other.test", &alice, "./work"), false},
+		"placed on another host":             {at("other.test", "./work/"), bare("other.test", &alice, "./work"), bare("box.test", &alice, "./work"), true},
+		"moved to another login of the host": {at("box.test", "/srv/"), bare("box.test", &bob, "/srv"), bare("box.test", &alice, "/srv/new"), true},
+		"a failed provision or Move":         {nil, bare("box.test", &alice, "./work"), bare("box.test", &alice, "./work"), true},
+	} {
+		config := core.DefaultConfig()
+		config.Targets["scanned"] = bare("box.test", &alice, "./work")
+		if test.now != nil {
+			config.Targets["recorded"] = test.now
+		}
+		record := adoptedSessionRecord(sessionID, "recorded", "codex", core.HarnessKindCodex, "project", core.DefaultWorkspaceID, test.target)
+		record.State = core.SessionStateDisconnected
+		settings := core.TargetRuntimeSettingsFromTemplate(test.placed)
+		record.TargetRuntime = &settings
+		controller := Controller{Config: config, State: core.NewStateState()}
+		controller.State.Sessions.Insert(sessionID, record)
+		// Only alice's login holds the worker.
+		executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			if slices.Contains(command.Args, "alice@box.test") && strings.Contains(command.Args[len(command.Args)-1], "'find'") {
+				return core.CommandOutput{Stdout: []byte(".local/share/hel/workers/" + sessionID + "/ownership.json\n")}, nil
+			}
+			return core.CommandOutput{}, nil
+		}}
+
+		scan := controller.ScanOrphanWorkers(executor, true)
+
+		if orphaned := len(scan.Candidates) != 0; orphaned != test.orphaned || len(scan.Warnings) != 0 {
+			t.Errorf("%s: %+v", name, scan)
+		}
+	}
+}
+
 func recoveryCandidate(sessionID string, instanceID *string) core.RecoveryCandidate {
 	return core.RecoveryCandidate{
 		SessionID:        sessionID,
