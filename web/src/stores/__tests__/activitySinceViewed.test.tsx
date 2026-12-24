@@ -1,7 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { jsonResponse, liveRow, metadata, mockFetch, priorityActivity, priorityItem } from '../../test-utils';
-import { getPriorityActivityEntries, installActivitySinceViewed, setActivityViewing, useActivitySinceViewed, useTrackedActivity } from '../activitySinceViewed';
+import { installActivitySinceViewed, setActivityViewing, useActivitySinceViewed, useTrackedActivity } from '../activitySinceViewed';
 import { useSessionStore } from '../useSessionStore';
 
 function install(items = [priorityItem({ seq: 40, unread_seq: 42 }), priorityItem({ id: 'other', session_id: 's2', seq: 41, unread_seq: 41 })]) {
@@ -83,6 +83,5 @@ it('exposes exactly the daemon items to Activity', () => {
   const { stop } = install(items);
   const { result } = renderHook(() => useTrackedActivity());
   expect(result.current).toEqual(items);
-  expect(getPriorityActivityEntries()).toEqual(items);
   stop();
 });

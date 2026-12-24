@@ -613,6 +613,14 @@ type dashboardIoUpdateContainerUpgradePreview struct {
 	err         error
 }
 
+type dashboardIoUpdateKeepListing struct {
+	request *tui.DashboardActionListKeep
+	page    wiretypes.SessionListing
+	err     error
+}
+
+func (dashboardIoUpdateKeepListing) isDashboardIoUpdate() {}
+
 type dashboardIoUpdateSuspendPreflight struct {
 	sessionID string
 	requestID uint64
@@ -1841,10 +1849,12 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		} else {
 			c.dashboard.SetFailureNotice(l10n.F("Could not send cleanup request: %s", update.err.Error()))
 		}
+	case dashboardIoUpdateKeepListing:
+		c.dashboard.ApplyKeepListing(update.request, update.page, update.err)
 	case dashboardIoUpdateSuspendBlockersResolved:
 		if update.err == nil {
 			c.dashboard.SetNotice(update.result.Summary())
-			c.dashboard.ApplySuspendPreflight(update.requestID, update.result.Preflight)
+			c.applySuspendPreflight(update.requestID, update.result.Preflight)
 		} else {
 			c.dashboard.DismissSuspendPreflight(update.sessionID, update.requestID)
 			c.dashboard.SetFailureNotice(l10n.F("Could not fix safe blockers: %s", update.err.Error()))
@@ -1859,9 +1869,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			}
 			return
 		}
-		if suspend, ok := c.dashboard.ApplySuspendPreflight(update.requestID, update.preflight).(tui.DashboardActionSuspend); ok {
-			startSuspension(c, suspend.SessionID, suspend.Consent)
-		}
+		c.applySuspendPreflight(update.requestID, update.preflight)
 	case dashboardIoUpdateContainerUpgradeQueued:
 		if update.err == nil {
 			c.dashboard.SetNotice(l10n.T("Container upgrade pending; waiting for accepted work. Cancel through the session operation."))
@@ -2449,4 +2457,14 @@ func lifecycleNoticeName(state *core.StateState, sessionID string, takenAtStart 
 		return tui.FitSessionName(*takenAtStart, tui.NoticeNameCells)
 	}
 	return sessionNoticeName(state, sessionID)
+}
+
+func (c *dashboardContext) applySuspendPreflight(id uint64, p core.SuspendPreflight) {
+	switch a := c.dashboard.ApplySuspendPreflight(id, p).(type) {
+	case tui.DashboardActionSuspend:
+		startSuspension(c, a.SessionID, a.Consent)
+	case *tui.DashboardActionListKeep:
+		spawnKeepListing(c, a)
+	default:
+	}
 }

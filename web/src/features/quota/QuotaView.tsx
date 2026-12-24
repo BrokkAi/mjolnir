@@ -21,7 +21,7 @@ import type {
 import { useServerNow, useSessionStore } from '../../stores/useSessionStore';
 import { activeLocale, t, tc, tf, tn } from '../../l10n';
 import { internalPurposeLabels } from '../usage/usageMath';
-import { quotaRemainingPercent } from './quotaReading';
+import { quotaBarTone, quotaRemainingPercent } from './quotaReading';
 
 /** Props the shell passes. Keep this shape when replacing the placeholder. */
 export type QuotaViewProps = Record<string, never>;
@@ -82,7 +82,7 @@ function AvailabilityBadge({ verdict }: { verdict: AvailabilityVerdict }) {
 
 function QuotaWindow({ window, nowMs }: { window: ViewerQuotaWindow; nowMs: number }) {
   const remaining = quotaRemainingPercent(window);
-  const tone = remaining === undefined ? 'bg-muted' : remaining <= 10 ? 'bg-danger' : remaining <= 25 ? 'bg-warn' : 'bg-accent';
+  const tone = quotaBarTone(remaining);
   const resetSeconds =
     window.resets_at_epoch_seconds !== undefined
       ? window.resets_at_epoch_seconds - nowMs / 1000

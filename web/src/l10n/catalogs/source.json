@@ -480,7 +480,6 @@
     },
     "%d file changed. Pick one above to read its diff.": {
       "in": [
-        "desktop/src/app/SidePanel.tsx",
         "web/src/features/conversation/SessionDiffSheet.tsx"
       ],
       "other": "%d files changed. Pick one above to read its diff."
@@ -1280,7 +1279,7 @@
     },
     "Answer": {
       "in": [
-        "web/src/features/notifications/FollowUpCard.tsx"
+        "web/src/features/notifications/notificationsLogic.ts"
       ]
     },
     "Answer sent.": {
@@ -1299,12 +1298,22 @@
         "web/src/features/elicitation/ElicitationCard.tsx"
       ]
     },
+    "Answers": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Anyone who scans this can run your sessions. Do not share a screenshot of it.": {
       "in": [
         "desktop/src/app/PhoneDialog.tsx"
       ]
     },
     "Anywhere": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "App %s": {
       "in": [
         "desktop/src/app/Chrome.tsx"
       ]
@@ -2529,6 +2538,11 @@
         "desktop/src/app/Pages.tsx"
       ]
     },
+    "Daemon %s": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
     "Decision": {
       "in": [
         "web/src/features/notifications/DecisionCardItem.tsx",
@@ -2774,7 +2788,6 @@
     },
     "Dismiss failure": {
       "in": [
-        "desktop/electron/main.ts",
         "desktop/src/app/SessionMenu.tsx",
         "web/src/features/conversation/ConversationHeader.tsx",
         "web/src/features/dashboard/SessionCard.tsx"
@@ -3874,6 +3887,7 @@
         "web/src/features/conversation/SessionDiffSheet.tsx",
         "web/src/features/conversation/SubagentsSheet.tsx",
         "web/src/features/dashboard/DashboardView.tsx",
+        "web/src/features/lifecycle/SuspendDialog.tsx",
         "web/src/features/resume/SuspendedSessions.tsx",
         "web/src/features/usage/UsageView.tsx"
       ]
@@ -4238,7 +4252,6 @@
     "Needs input": {
       "in": [
         "web/src/features/dashboard/SessionCard.tsx",
-        "web/src/features/notifications/FollowUpCard.tsx",
         "web/src/features/notifications/notificationsLogic.ts"
       ]
     },
@@ -5665,6 +5678,7 @@
         "web/src/features/conversation/SubagentsSheet.tsx",
         "web/src/features/dashboard/DashboardView.tsx",
         "web/src/features/lifecycle/SessionActionModal.tsx",
+        "web/src/features/lifecycle/SuspendDialog.tsx",
         "web/src/features/move/MoveView.tsx",
         "web/src/features/new-session/NewSessionView.tsx",
         "web/src/features/notifications/InlineElicitationCard.tsx",
@@ -6606,7 +6620,6 @@
     },
     "Suspending": {
       "in": [
-        "desktop/src/app/Conversation.tsx",
         "desktop/src/app/model.ts",
         "web/src/features/conversation/ConversationHeader.tsx",
         "web/src/features/dashboard/SessionCard.tsx"
@@ -6894,16 +6907,6 @@
         "web/src/stores/useSessionStore.ts"
       ]
     },
-    "The session failed.": {
-      "in": [
-        "desktop/src/app/systemAttention.ts"
-      ]
-    },
-    "The session needs you.": {
-      "in": [
-        "desktop/src/app/systemAttention.ts"
-      ]
-    },
     "The session reported an error.": {
       "in": [
         "web/src/features/conversation/SessionInfoSheet.tsx"
@@ -7007,6 +7010,11 @@
     "This daemon is too old to show its phone sign-in here. Update Mjolnir on its machine, or run `mj daemon status` there for the address and code.": {
       "in": [
         "desktop/src/app/PhoneDialog.tsx"
+      ]
+    },
+    "This directory is empty.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
     "This host has %s GiB of RAM left; choose less.": {
@@ -7521,8 +7529,8 @@
     },
     "Update": {
       "in": [
-        "web/src/features/notifications/FollowUpCard.tsx",
-        "web/src/features/notifications/NotificationsView.tsx"
+        "web/src/features/notifications/NotificationsView.tsx",
+        "web/src/features/notifications/notificationsLogic.ts"
       ]
     },
     "Update Mjolnir": {
@@ -7709,7 +7717,7 @@
     },
     "Work complete": {
       "in": [
-        "web/src/features/notifications/FollowUpCard.tsx"
+        "web/src/features/notifications/notificationsLogic.ts"
       ]
     },
     "Worker models": {
@@ -7845,6 +7853,11 @@
     "archived": {
       "in": [
         "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "at least %s": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
       ]
     },
     "base": {
@@ -8027,6 +8040,11 @@
         "desktop/src/app/SidePanel.tsx"
       ]
     },
+    "size unknown": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
     "slack · ~%d%% unused": {
       "in": [
         "web/src/features/usage/usageMath.ts"
@@ -8158,6 +8176,12 @@
         "web/src/features/conversation/ToolCard.tsx"
       ],
       "other": "… +%d lines"
+    },
+    "… and %d more": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ],
+      "other": "… and %d more"
     },
     "‹ Previous": {
       "in": [

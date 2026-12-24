@@ -7,7 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strings"
+	"slices"
 	"syscall"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -18,7 +18,11 @@ type KeepInventory struct {
 	Dirs    []core.KeepDir
 	Bytes   uint64
 	Skipped []core.SkipKeepSize
-	move    *core.MoveKeep
+	// Incomplete means Bytes is a minimum, because something could not be
+	// read. IncompleteSkips names the paths in Skipped with the same problem.
+	Incomplete      bool
+	IncompleteSkips []string
+	move            *core.MoveKeep
 }
 
 func NewKeepInventory(move *core.MoveKeep) KeepInventory {
@@ -32,12 +36,25 @@ func NewKeepInventory(move *core.MoveKeep) KeepInventory {
 }
 
 // A disappearing entry needs no consent. Any other read failure might
-// hide scratch, so ask for consent without blocking the operation.
-func unreadableKeep(err error) bool {
+// hide scratch, so ask for consent without blocking the operation, and mark
+// the sizes that leave it out. entry is relative to the directory the Move
+// carries when moved is set; otherwise it can hold no excluded path.
+func (k *KeepInventory) unreadable(err error, entry string, moved bool) bool {
 	if errors.Is(err, fs.ErrNotExist) {
 		return false
 	}
 	slog.Debug("treating unreadable keep path as present", "error", err)
+	k.Incomplete = true
+	if !moved {
+		return true
+	}
+	for _, skip := range k.Skipped {
+		// An unreadable parent can hide the excluded path itself.
+		affected := core.PathStartsWith(entry, skip.Path) || core.PathStartsWith(skip.Path, entry)
+		if affected && !slices.Contains(k.IncompleteSkips, skip.Path) {
+			k.IncompleteSkips = append(k.IncompleteSkips, skip.Path)
+		}
+	}
 	return true
 }
 
@@ -52,10 +69,11 @@ func (k *KeepInventory) Scan(checkout CheckoutKey, root string, dryRun bool) {
 		}
 	}
 	loose := core.KeepDir{Checkout: checkout, Path: absolute}
+	holdsMoved := k.move != nil && core.PathStartsWith(k.move.Directory(), root)
 	info, err := os.Lstat(absolute)
 	if err != nil {
 		// With a regular file named .mj there is no keep directory.
-		if !errors.Is(err, syscall.ENOTDIR) && unreadableKeep(err) {
+		if !errors.Is(err, syscall.ENOTDIR) && k.unreadable(err, "", holdsMoved) {
 			k.Dirs = append(k.Dirs, loose)
 		}
 		return
@@ -69,7 +87,7 @@ func (k *KeepInventory) Scan(checkout CheckoutKey, root string, dryRun bool) {
 	}
 	children, err := os.ReadDir(absolute)
 	if err != nil {
-		if unreadableKeep(err) {
+		if k.unreadable(err, "", holdsMoved) {
 			k.Dirs = append(k.Dirs, loose)
 		}
 		return
@@ -80,97 +98,49 @@ func (k *KeepInventory) Scan(checkout CheckoutKey, root string, dryRun bool) {
 			if reportedLoose && !dryRun {
 				continue
 			}
-			if keepFile(child, dryRun, &k.Bytes) && !reportedLoose {
+			size, present := k.keepFile(child, child.Name(), false, dryRun)
+			k.Bytes = core.SaturatingAddUint64(k.Bytes, size)
+			if present && !reportedLoose {
 				k.Dirs = append(k.Dirs, loose)
 				reportedLoose = true
 			}
 			continue
 		}
 		path := gitJoin(absolute, child.Name())
-		var found bool
-		if k.move != nil && k.move.Carries(root, child.Name()) {
-			found = k.scanSkipped(path, dryRun)
-		} else {
-			found = scanKeepTree(path, dryRun, &k.Bytes)
-		}
-		if found {
+		moved := k.move != nil && k.move.Carries(root, child.Name())
+		if k.scanSession(path, moved, dryRun) {
 			k.Dirs = append(k.Dirs, core.KeepDir{Checkout: checkout, Path: path, SessionID: child.Name()})
 		}
 	}
 }
 
-func keepFile(child fs.DirEntry, dryRun bool, total *uint64) bool {
-	if dryRun {
-		info, err := child.Info()
-		if err != nil {
-			return unreadableKeep(err)
-		}
-		*total = core.SaturatingAddUint64(*total, uint64(info.Size()))
+// keepFile returns the size of child, measured only for a dry run, and
+// whether there is something to discard.
+func (k *KeepInventory) keepFile(child fs.DirEntry, entry string, moved, dryRun bool) (uint64, bool) {
+	if !dryRun {
+		return 0, true
 	}
-	return true
+	info, err := child.Info()
+	if err != nil {
+		return 0, k.unreadable(err, entry, moved)
+	}
+	return uint64(info.Size()), true
 }
 
-// Visit only exclusions in the directory being transferred. Never follow a
-// symlink on the way to an exclusion. Nested exclusions get their own size,
-// but count only once toward the total.
-func (k *KeepInventory) scanSkipped(root string, dryRun bool) bool {
-	found := false
-	var parent string
-	for i, skip := range k.Skipped {
-		path := root
-		var info fs.FileInfo
-		for part := range strings.SplitSeq(filepath.ToSlash(skip.Path), "/") {
-			if info != nil && !info.IsDir() {
-				info = nil
-				break
-			}
-			path = gitJoin(path, part)
-			var err error
-			info, err = os.Lstat(path)
-			if err != nil {
-				if unreadableKeep(err) {
-					if !dryRun {
-						return true
-					}
-					found = true
-				}
-				info = nil
-				break
-			}
-		}
-		if info == nil {
-			continue
-		}
-		var size uint64
-		if info.IsDir() {
-			if !scanKeepTree(path, dryRun, &size) {
-				continue
-			}
-		} else {
-			size = uint64(info.Size())
-		}
-		if !dryRun {
-			return true
-		}
-		found = true
-		k.Skipped[i].Bytes = core.SaturatingAddUint64(k.Skipped[i].Bytes, size)
-		if parent == "" || !core.PathStartsWith(skip.Path, parent) {
-			parent = skip.Path
-			k.Bytes = core.SaturatingAddUint64(k.Bytes, size)
-		}
-	}
-	return found
-}
-
+// scanSession reports whether anything under root would be discarded. When a
+// Move carries root, only what its exclusions leave out is discarded.
 // Close each directory before entering the next, regardless of tree depth.
-func scanKeepTree(root string, dryRun bool, total *uint64) bool {
+func (k *KeepInventory) scanSession(root string, moved, dryRun bool) bool {
+	if moved && !k.move.SkipsBelow("") {
+		return false
+	}
 	found := false
-	pending := []string{root}
+	pending := []string{""}
 	for len(pending) > 0 && (dryRun || !found) {
 		last := len(pending) - 1
-		directory := pending[last]
+		relative := pending[last]
 		pending = pending[:last]
-		if scanKeepDirectory(directory, dryRun, total, &pending) {
+		if k.scanDirectory(root, relative, moved, dryRun, &pending) {
 			found = true
 		}
 	}
@@ -178,31 +148,59 @@ func scanKeepTree(root string, dryRun bool, total *uint64) bool {
 }
 
 // Read in batches so finding a file doesn't require listing the entire directory.
-func scanKeepDirectory(path string, dryRun bool, total *uint64, pending *[]string) bool {
+func (k *KeepInventory) scanDirectory(root, relative string, moved, dryRun bool, pending *[]string) bool {
+	path := root
+	if relative != "" {
+		path = gitJoin(root, relative)
+	}
 	// A running agent can put a pipe or link here after the parent was listed.
 	dir, err := openUntrackedFile(path)
 	if err != nil {
-		return unreadableKeep(err)
+		return k.unreadable(err, relative, moved)
 	}
 	defer dir.Close() //nolint:errcheck // read-only directory
 	found := false
 	for {
 		children, err := dir.ReadDir(128)
 		for _, child := range children {
+			entry := gitJoin(relative, child.Name())
+			// Test the listed name, as buildKeepTar does. Opening the typed
+			// path would ignore case on macOS and Windows and find entries
+			// that the tar carries.
+			if moved && !k.move.Skips(entry) {
+				if child.IsDir() && k.move.SkipsBelow(entry) {
+					*pending = append(*pending, entry)
+				}
+				continue
+			}
 			if child.IsDir() {
-				*pending = append(*pending, gitJoin(path, child.Name()))
-			} else if keepFile(child, dryRun, total) {
+				*pending = append(*pending, entry)
+				continue
+			}
+			size, present := k.keepFile(child, entry, moved, dryRun)
+			if present {
 				if !dryRun {
 					return true
 				}
 				found = true
+			}
+			k.Bytes = core.SaturatingAddUint64(k.Bytes, size)
+			if !moved {
+				continue
+			}
+			// Nested exclusions each show their own size, but a file counts
+			// only once toward the total.
+			for i := range k.Skipped {
+				if skip := &k.Skipped[i]; core.PathStartsWith(entry, skip.Path) {
+					skip.Bytes = core.SaturatingAddUint64(skip.Bytes, size)
+				}
 			}
 		}
 		if err == io.EOF {
 			return found
 		}
 		if err != nil {
-			return unreadableKeep(err) || found
+			return k.unreadable(err, relative, moved) || found
 		}
 	}
 }

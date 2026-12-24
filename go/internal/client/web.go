@@ -116,12 +116,15 @@ func (e BrowserTranscriptEntry) WordedIn(l l10n.Localizer) BrowserTranscriptEntr
 	if e.Words == nil || e.Words.IsZero() {
 		return e
 	}
-	source := rustLines(e.Words.In(l))
+	// Words can quote the harness or the person, as the text beside them does.
+	source := rustLines(core.SanitizeTerminalText(e.Words.In(l)))
 	e.Lines = make([]string, len(source))
 	for i, line := range source {
 		e.Lines[i] = TruncateBrowserLine(line)
 	}
-	e.Disclosures = TranscriptDisclosures(core.ChatRoleSystem, source)
+	if e.Role == "system" {
+		e.Disclosures = TranscriptDisclosures(core.ChatRoleSystem, source)
+	}
 	return e
 }
 

@@ -560,7 +560,7 @@ func TestFinishedReviewApiReturnsReviewerOutputAfterTheChildIsGone(t *testing.T)
 		UserMessages: []core.UserMessage{},
 		Declined:     []core.ReviewOverride{},
 		Brief:        nil,
-	}, "api-review", 1)
+	}, "api-review", 3)
 	baseCommit, headCommit, baselineTree := "basecommit", "headcommit", "before"
 	driver.DeltaCaptured([]core.RepoDelta{{
 		Root:         "/workspace/app",
@@ -572,6 +572,11 @@ func TestFinishedReviewApiReturnsReviewerOutputAfterTheChildIsGone(t *testing.T)
 	}})
 	command := driver.Snapshot().Roles[0].CommandID
 	driver.RoleTurnCompleted(command, child.ID, "The parser drops queued input.")
+	endedInError, endedTurn := "review-child-2", "review-child-3"
+	driver.RoleFailed("reviewer-2", &endedInError,
+		l10n.Msg("the reviewer's session ended (%s): %s", core.SessionStateError.EndWords(), "the harness exited"))
+	driver.RoleFailed("reviewer-3", &endedTurn,
+		l10n.Msg("the reviewer's turn ended (%s) without a handback", core.TurnOutcomeWords(core.TurnOutcomeKindCompleted{StopReason: "end_turn"})))
 	activeReview, model, effort := "api-review", "gpt-6-terra", "xhigh"
 	state := core.TurnReviewState{
 		OpenReviews: []core.OpenReview{{
@@ -582,7 +587,7 @@ func TestFinishedReviewApiReturnsReviewerOutputAfterTheChildIsGone(t *testing.T)
 					Profile:        "codex",
 					Main:           core.ReviewModelSettings{Model: &model, Effort: &effort, FastMode: false},
 					Autoconfigured: false,
-				}},
+				}, {Profile: "claude"}, {Profile: "claude"}},
 				Registrations: []core.ReviewerRegistration{{
 					Role:           "reviewer-1",
 					RequestKey:     "review-key",
@@ -634,6 +639,20 @@ func TestFinishedReviewApiReturnsReviewerOutputAfterTheChildIsGone(t *testing.T)
 	turnsRequireJSON(t, body, `"findings"`, "review", "roles", 0, "verdict", "verdict")
 	// The reviewer's turn says why it ended in the caller's language, and its
 	// words are not in the answer: an older client refuses them inside a turn.
+	failures := map[l10n.Language][]string{
+		l10n.English: {
+			"Reviewer 2 (session review-child-2): the reviewer's session ended (error): the harness exited",
+			"Reviewer 3 (session review-child-3): the reviewer's turn ended (completed, end of turn) without a handback",
+		},
+		"fr": {
+			"Relecteur 2 (session review-child-2) : la session du relecteur s'est terminée (erreur) : the harness exited",
+			"Relecteur 3 (session review-child-3) : le tour du relecteur s'est terminé (terminé, fin du tour) sans compte rendu",
+		},
+		"es": {
+			"Revisor 2 (sesión review-child-2): la sesión del revisor terminó (error): the harness exited",
+			"Revisor 3 (sesión review-child-3): el turno del revisor terminó (completado, fin del turno) sin informe de devolución",
+		},
+	}
 	for _, language := range []l10n.Language{l10n.English, "fr", "es"} {
 		headers := map[string]string{"Authorization": apiBearer["Authorization"], "Accept-Language": string(language)}
 		worded := mustParse(t, getWith(app, "/api/v1/sessions/session-1/reviews", headers).Body.String())
@@ -643,6 +662,26 @@ func TestFinishedReviewApiReturnsReviewerOutputAfterTheChildIsGone(t *testing.T)
 		if err := json.Unmarshal(getWith(app, "/api/v1/sessions/session-1/reviews", headers).Body.Bytes(), &response); err != nil {
 			t.Fatalf("%s: a client cannot read the review: %v", language, err)
 		}
+		// So does the verdict of a reviewer that failed, down to the state its
+		// session or turn ended in.
+		for index, failure := range failures[language] {
+			turnsRequireJSON(t, worded, `{"verdict":"failed","reason":`+string(mustMarshal(t, failure))+`}`, "review", "roles", index+1, "verdict")
+		}
+	}
+	// A verdict stored without its words, or whose words no longer say its
+	// reason, reads as it was stored.
+	for _, stored := range []string{
+		`{"verdict":"failed","reason":"stored reason"}`,
+		`{"verdict":"failed","reason":"stored reason","words":{"format":"the reviewer returned an empty report"}}`,
+	} {
+		connection, err := store.OpenConnection(database)
+		must(err)
+		_, err = connection.Exec("UPDATE review_reports SET verdict = ?1 WHERE role = 'reviewer-2'", stored)
+		must(err)
+		must(connection.Close())
+		headers := map[string]string{"Authorization": apiBearer["Authorization"], "Accept-Language": "fr"}
+		body := mustParse(t, getWith(app, "/api/v1/sessions/session-1/reviews", headers).Body.String())
+		turnsRequireJSON(t, body, `{"verdict":"failed","reason":"stored reason"}`, "review", "roles", 1, "verdict")
 	}
 
 	response = turnsGet(app, "/api/v1/sessions/session-1/reviews?review=missing")

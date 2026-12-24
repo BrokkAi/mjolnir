@@ -48,6 +48,20 @@ func FormatBytes(bytes uint64) string {
 	return fmt.Sprintf("%d B", bytes)
 }
 
+// FormatBytesDown is FormatBytes for a size that is a minimum: it never shows
+// more than bytes. Each modulus is one step of the last digit shown.
+func FormatBytesDown(bytes uint64) string {
+	switch {
+	case bytes >= 1_000_000_000:
+		bytes -= bytes % 10_000_000
+	case bytes >= 1_000_000:
+		bytes -= bytes % 100_000
+	case bytes >= 1_000:
+		bytes -= bytes % 100
+	}
+	return FormatBytes(bytes)
+}
+
 // RetainedMoveSource is a stopped source retained because the user excluded
 // files from a legacy Move.
 type RetainedMoveSource struct {

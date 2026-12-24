@@ -15,7 +15,7 @@ export type AppUpdateState =
 
 export const IDLE_APP_UPDATE: AppUpdateState = { phase: 'idle' };
 
-export interface AppUpdateOptions {
+interface AppUpdateOptions {
   /** Install the downloaded update and open the app again. */
   install: () => void;
   /** The state the window draws changed. */

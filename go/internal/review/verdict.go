@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // NoFindings is the exact trimmed reply that signals a clean review.
@@ -21,12 +22,15 @@ const NoFindings = "No findings."
 func ReviewOutputVerdict(text string) core.ReviewVerdict {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
-		return core.ReviewVerdictFailed{Reason: "the reviewer returned an empty report"}
+		return core.ReviewFailureOf(l10n.Msg("the reviewer returned an empty report"))
 	}
 	if equalIgnoreASCIICase(trimmed, NoFindings) {
 		return core.ReviewVerdictClean{}
 	}
 	if reason, blocked := extractBlockedReason(trimmed); blocked {
+		if reason == "" {
+			return core.ReviewFailureOf(l10n.Msg("the reviewer reported the review was blocked"))
+		}
 		return core.ReviewVerdictFailed{Reason: BoundTail(reason, SynthesisLimit, "review failure")}
 	}
 	return core.ReviewVerdictFindings{
@@ -35,6 +39,8 @@ func ReviewOutputVerdict(text string) core.ReviewVerdict {
 	}
 }
 
+// extractBlockedReason is whether text says the review was blocked, and the
+// reviewer's own reason, empty when it gave none.
 func extractBlockedReason(text string) (string, bool) {
 	first, rest, _ := strings.Cut(text, "\n")
 	label, detail, ok := strings.Cut(strings.TrimLeft(first, "#> \t"), ":")
@@ -56,11 +62,7 @@ func extractBlockedReason(text string) (string, bool) {
 			detail = strings.TrimSuffix(detail, open)
 		}
 	}
-	reason := strings.TrimSpace(strings.TrimSpace(detail) + "\n" + strings.TrimSpace(rest))
-	if reason == "" {
-		reason = "the reviewer reported the review was blocked"
-	}
-	return reason, true
+	return strings.TrimSpace(strings.TrimSpace(detail) + "\n" + strings.TrimSpace(rest)), true
 }
 
 // equalIgnoreASCIICase is Rust's str::eq_ignore_ascii_case: only ASCII

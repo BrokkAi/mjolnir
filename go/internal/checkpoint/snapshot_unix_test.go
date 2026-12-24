@@ -249,9 +249,65 @@ func TestUnreadableKeepDirectoryNeedsConsentButDoesNotBlock(t *testing.T) {
 			if len(keep.Dirs) != 1 || filepath.Base(keep.Dirs[0].Path) != "session" {
 				t.Fatalf("mode %o, dry run %v: %+v", mode, dryRun, keep.Dirs)
 			}
+			if !keep.Incomplete {
+				t.Fatalf("mode %o, dry run %v: the size was reported as exact", mode, dryRun)
+			}
 		}
 		if _, ok := refusedAs[SnapshotRefusedUntracked](CheckKeepDirConsent(checkout, keepDir, false, nil)); !ok {
 			t.Fatal("accepted without consent")
+		}
+		// A Move without exclusions discards nothing, so it reads nothing here.
+		move := snapMust((&core.MoveKeepSpec{Directory: filepath.Join(keepDir, "session")}).OnSource())
+		snapMustDo(CheckKeepDirConsent(checkout, keepDir, false, move))
+	}
+	testMoveKeepSizesWithUnreadableFiles(t)
+}
+
+func testMoveKeepSizesWithUnreadableFiles(t *testing.T) {
+	root := filepath.Join(t.TempDir(), ".mj", "keep")
+	session := filepath.Join(root, "session")
+	for _, file := range []string{"build/a", "build/locked/b", "sealed/c", "parent/cache/d", "open/e", "carried/f"} {
+		path := filepath.Join(session, file)
+		snapMustDo(os.MkdirAll(filepath.Dir(path), 0o755))
+		snapMustDo(os.WriteFile(path, []byte("x"), 0o600))
+	}
+	lock := func(path string, mode os.FileMode) {
+		snapMustDo(os.Chmod(path, mode))
+		t.Cleanup(func() { _ = os.Chmod(path, 0o755) })
+	}
+	scan := func(skipped ...string) KeepInventory {
+		keep := NewKeepInventory(snapMust((&core.MoveKeepSpec{Directory: session, Skipped: skipped}).OnSource()))
+		keep.Scan(core.DefaultCheckoutKey(), root, true)
+		return keep
+	}
+	lock(filepath.Join(session, "build/locked"), 0)
+	lock(filepath.Join(session, "sealed"), 0)
+	lock(filepath.Join(session, "parent"), 0o111)
+	lock(filepath.Join(session, "carried"), 0)
+
+	keep := scan("build", "sealed", "parent/cache", "open")
+	slices.Sort(keep.IncompleteSkips)
+	if want := []string{"build", "parent/cache", "sealed"}; !keep.Incomplete || keep.Bytes != 2 || !slices.Equal(keep.IncompleteSkips, want) {
+		t.Fatalf("%+v", keep)
+	}
+	// What the Move carries is not part of the size.
+	for _, skipped := range [][]string{{"open"}, nil} {
+		if keep := scan(skipped...); keep.Incomplete || len(keep.IncompleteSkips) != 0 {
+			t.Fatalf("skipping %v: %+v", skipped, keep)
+		}
+	}
+	// Another session's directory is discarded, but holds no excluded path.
+	other := filepath.Join(root, "other")
+	snapMustDo(os.Mkdir(other, 0o755))
+	lock(other, 0)
+	if keep := scan("open"); !keep.Incomplete || len(keep.IncompleteSkips) != 0 {
+		t.Fatalf("%+v", keep)
+	}
+	// Nothing below an unreadable session or keep directory was measured.
+	for _, path := range []string{session, root} {
+		lock(path, 0)
+		if keep := scan("build", "open"); !slices.Equal(keep.IncompleteSkips, []string{"build", "open"}) {
+			t.Fatalf("%+v", keep)
 		}
 	}
 }
@@ -263,8 +319,8 @@ func TestKeepScanDoesNotWaitOnAPipeThatReplacedADirectory(t *testing.T) {
 	snapMustDo(syscall.Mkfifo(pipe, 0o600))
 	found := make(chan bool, 1)
 	go func() {
-		var total uint64
-		found <- scanKeepTree(pipe, false, &total)
+		keep := NewKeepInventory(nil)
+		found <- keep.scanSession(pipe, false, false)
 	}()
 	select {
 	case present := <-found:

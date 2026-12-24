@@ -285,13 +285,17 @@ func TestConversationEndpointWordsRecordedLinesInTheLanguageOfTheRequest(t *test
 	recorded := conversationEntry(5, 5, "system", "Mjolnir", "Settings", "!", "notice")
 	words := l10n.Msg("Settings")
 	recorded.Words = &words
+	answered := conversationEntry(6, 5, "user", "You", "Skipped", "❯", "user")
+	reply := l10n.MsgC("question reply", "Skipped")
+	answered.Words = &reply
 	transcript := client.WebBrowserTranscript{
 		LatestSeq:       5,
 		PresentationKey: "key-1",
 		WindowStartSeq:  5,
 		Entries: []*client.BrowserTranscriptEntry{
 			recorded,
-			conversationEntry(6, 5, "system", "Mjolnir", "Settings", "!", "notice"),
+			answered,
+			conversationEntry(7, 5, "system", "Mjolnir", "Settings", "!", "notice"),
 		},
 	}
 	app := newViewerApp(t, map[string]client.WebBrowserTranscript{"session-1": transcript}, nil, nil)
@@ -311,12 +315,12 @@ func TestConversationEndpointWordsRecordedLinesInTheLanguageOfTheRequest(t *test
 		}
 		return got
 	}
-	if got := lines(""); !reflect.DeepEqual(got, []string{"Settings", "Settings"}) {
+	if got := lines(""); !reflect.DeepEqual(got, []string{"Settings", "Skipped", "Settings"}) {
 		t.Errorf("without a language the lines are %q, want English", got)
 	}
 	// The line recorded with its words is French; the one recorded before the
 	// words were kept stays as it was written.
-	if got := lines("fr"); !reflect.DeepEqual(got, []string{"Paramètres", "Settings"}) {
+	if got := lines("fr"); !reflect.DeepEqual(got, []string{"Paramètres", "Ignoré", "Settings"}) {
 		t.Errorf("for a French reader the lines are %q", got)
 	}
 	if recorded.Lines[0] != "Settings" {

@@ -1,5 +1,9 @@
 import type { ViewerProfile, ViewerQuotaWindow } from '../../api/types';
 
+export function quotaBarTone(remaining: number | undefined): string {
+  return remaining === undefined ? 'bg-muted' : remaining <= 10 ? 'bg-danger' : remaining <= 25 ? 'bg-warn' : 'bg-accent';
+}
+
 function clampPercent(value: number): number {
   return Math.min(100, Math.max(0, value));
 }

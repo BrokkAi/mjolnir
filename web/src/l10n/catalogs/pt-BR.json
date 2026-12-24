@@ -452,8 +452,10 @@
     "Answer sent.": "Resposta enviada.",
     "Answer the highlighted field before continuing.": "Responda ao campo destacado antes de continuar.",
     "Answer the highlighted fields before submitting.": "Responda aos campos destacados antes de enviar.",
+    "Answers": "Respostas",
     "Anyone who scans this can run your sessions. Do not share a screenshot of it.": "Qualquer pessoa que escanear isto pode executar suas sessões. Não compartilhe uma captura de tela.",
     "Anywhere": "Em qualquer lugar",
+    "App %s": "Aplicativo %s",
     "Appearance and account": "Aparência e conta",
     "Apply queued": "Aplicar a fila",
     "Archived session": "Sessão arquivada",
@@ -694,6 +696,7 @@
     "Cut": "Recortar",
     "Cycle recent sessions in reverse": "Percorrer sessões recentes na ordem inversa",
     "Daemon": "Daemon",
+    "Daemon %s": "Daemon %s",
     "Decision": "Decisão",
     "Decisions": "Decisões",
     "Decline": "Recusar",
@@ -1544,8 +1547,6 @@
     "The selected provider is no longer available.": "O provedor selecionado não está mais disponível.",
     "The server reports that this replacement is not currently available.": "O servidor informa que esta substituição não está disponível no momento.",
     "The server returned an invalid session detail row": "O servidor retornou uma linha de detalhes da sessão inválida",
-    "The session failed.": "A sessão falhou.",
-    "The session needs you.": "A sessão precisa de você.",
     "The session reported an error.": "A sessão relatou um erro.",
     "The shell exited with status %d.": "O shell terminou com o status %d.",
     "The shell exited.": "O shell terminou.",
@@ -1566,6 +1567,7 @@
     "This daemon does not serve terminals. Update Mjolnir on its machine.": "Este daemon não oferece terminais. Atualize o Mjolnir na máquina dele.",
     "This daemon is too old for dictation. Update Mjolnir on its machine.": "Este daemon é antigo demais para o ditado. Atualize o Mjolnir na máquina dele.",
     "This daemon is too old to show its phone sign-in here. Update Mjolnir on its machine, or run `mj daemon status` there for the address and code.": "Este daemon é antigo demais para mostrar aqui o login pelo celular. Atualize o Mjolnir na máquina dele ou execute `mj daemon status` lá para ver o endereço e o código.",
+    "This directory is empty.": "Este diretório está vazio.",
     "This host has %s GiB of RAM left; choose less.": "Este host tem %s GiB de RAM restantes; escolha menos.",
     "This host sets the Git author per repository directory. Sessions use each repository's configured identity, so a global value saved here is only a fallback.": "Este host define o autor do Git por diretório de repositório. As sessões usam a identidade configurada de cada repositório, então um valor global salvo aqui é só uma alternativa.",
     "This index was written by an older daemon. Run Sync to rebuild it.": "Este índice foi gravado por um daemon mais antigo. Sincronize para reconstruí-lo.",
@@ -1728,6 +1730,7 @@
       "other": "e mais %d"
     },
     "archived": "arquivada",
+    "at least %s": "pelo menos %s",
     "base": "base",
     "binary": "binário",
     "code": "código",
@@ -1763,6 +1766,7 @@
     "signed in": "conectado",
     "signed out": "desconectado",
     "since %s": "desde %s",
+    "size unknown": "tamanho desconhecido",
     "slack · ~%d%% unused": "folga · ~%d%% sem uso",
     "started %s": "iniciada %s",
     "stash %s (%s)": "stash %s (%s)",
@@ -1796,6 +1800,10 @@
     "… +%d line": {
       "one": "… +%d linha",
       "other": "… +%d linhas"
+    },
+    "… and %d more": {
+      "one": "… e mais %d",
+      "other": "… e mais %d"
     },
     "‹ Previous": "‹ Anterior",
     "● working": "● trabalhando"

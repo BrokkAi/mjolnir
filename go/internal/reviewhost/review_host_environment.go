@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -196,7 +197,7 @@ type ReviewerChildRelation struct {
 // moment.
 type ChildStanding struct {
 	// Ended is why its session can no longer run, or nil while it still can.
-	Ended *string
+	Ended *l10n.Message
 	// Handback is the report it handed back, whether or not the review has
 	// taken it yet.
 	Handback *core.SubagentHandback

@@ -1,13 +1,13 @@
 import { execFile } from 'node:child_process';
 
 /** Bounds the close-time answer when the session bus hangs. */
-export const LINUX_TRAY_PROBE_TIMEOUT_MS = 1000;
+const LINUX_TRAY_PROBE_TIMEOUT_MS = 1000;
 
 const WATCHERS = ['org.kde.StatusNotifierWatcher', 'org.freedesktop.StatusNotifierWatcher'] as const;
 const HOST_REGISTERED = 'IsStatusNotifierHostRegistered';
 
 export type LinuxTrayProbeResult = { stdout: string } | { missing: true } | { failed: true };
-export type LinuxTrayProbeRunner = (command: string, args: string[]) => Promise<LinuxTrayProbeResult>;
+type LinuxTrayProbeRunner = (command: string, args: string[]) => Promise<LinuxTrayProbeResult>;
 
 const runCommand: LinuxTrayProbeRunner = (command, args) => new Promise(resolve => {
   execFile(command, args, { encoding: 'utf8', timeout: LINUX_TRAY_PROBE_TIMEOUT_MS, windowsHide: true }, (error, stdout) => {

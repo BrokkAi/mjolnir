@@ -115,6 +115,16 @@ func (s *TargetRuntimeSettings) isLocalBare() bool {
 	return s.Kind == TargetTemplateLocalBare{}.KindName()
 }
 
+// runsContainer is whether these settings place a session in a container on a
+// shared host, not on a machine directly or on an EC2 instance of its own.
+func (s *TargetRuntimeSettings) runsContainer() bool {
+	switch s.Kind {
+	case TargetTemplateLocalBare{}.KindName(), TargetTemplateSshBare{}.KindName(), TargetTemplateAwsEc2{}.KindName():
+		return false
+	}
+	return true
+}
+
 // ContainerSettings: desired settings and the applied creation snapshot
 // share one representation.
 type ContainerSettings struct {
