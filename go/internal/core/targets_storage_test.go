@@ -55,6 +55,7 @@ func TestANoSpaceFailureNamesThePathItCouldNotWrite(t *testing.T) {
 	}{
 		{"scp: write remote \".local/share/hel/workers/abc/hel.prepared-upgrade-stage-1.next\": No space left on device",
 			".local/share/hel/workers/abc/hel.prepared-upgrade-stage-1.next", true},
+		{"scp: write local \"/home/u/my transfers/a.zip\": No space left on device", "/home/u/my transfers/a.zip", true},
 		{"cp: error writing '/home/u/Projects/x/y': No space left on device", "/home/u/Projects/x/y", true},
 		{"Error: write /var/lib/hel/workers/x/hel: no space left on device", "/var/lib/hel/workers/x/hel", true},
 		{"Error response from daemon: ENOSPC: no space left on device, write", "", false},
