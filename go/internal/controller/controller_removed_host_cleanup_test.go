@@ -283,22 +283,29 @@ func TestSnapshotCacheSweepForgetsOnlyTerminatedHosts(t *testing.T) {
 	}
 	terminateEc2Operation(t, "gone")
 
-	// A refused deletion is not reported as done.
+	never := func() bool { return false }
+	minute := func(minutes int) time.Time { return start.Add(time.Duration(minutes) * time.Minute) }
+	// A refused deletion keeps its row, backs off and is reported once.
 	allowWrites := refuseWrites(t, "DELETE ON host_snapshot_cache")
-	SweepExpiredHostSnapshotCache(hosts.executor(), start, func() bool { return false })
+	for minutes := range 4 {
+		if swept := SweepExpiredHostSnapshotCache(hosts.executor(), minute(minutes), never); swept.Count != 0 {
+			t.Fatalf("a refused deletion counted %d copies", swept.Count)
+		}
+	}
 	allowWrites()
-	if rows, reports := leftoverRows(t, "gone.test"), logs.count("forgot snapshot cache copies"); rows != 2 || reports != 0 {
-		t.Fatalf("refused deletions left %d rows and %d reports, want 2 and 0", rows, reports)
+	if rows, warnings := leftoverRows(t, "gone.test"), logs.count("level=WARN", "gone.test"); rows != 2 || warnings != 2 {
+		t.Fatalf("refused deletions left %d rows and %d warnings, want 2 and one for each row", rows, warnings)
 	}
 	// A stop between rows leaves the rest for the next sweep.
-	SweepExpiredHostSnapshotCache(hosts.executor(), start, func() bool { return leftoverRows(t, "gone.test") == 1 })
-	if rows, reports := leftoverRows(t, "gone.test"), logs.count("forgot snapshot cache copies", "rows=1"); rows != 1 || reports != 1 {
-		t.Fatalf("a stopped sweep left %d rows and %d reports of one, want 1 and 1", rows, reports)
+	swept := SweepExpiredHostSnapshotCache(hosts.executor(), minute(60), func() bool { return leftoverRows(t, "gone.test") == 1 })
+	if rows := leftoverRows(t, "gone.test"); rows != 1 || swept.Count != 1 {
+		t.Fatalf("a stopped sweep left %d rows and counted %d, want 1 and 1", rows, swept.Count)
 	}
-	SweepExpiredHostSnapshotCache(hosts.executor(), start, func() bool { return false })
-	for host, want := range map[string][2]int{"live-ec2.test": {1, 2}, "gone.test": {0, 0}} {
-		if got := [2]int{hosts.count(host), leftoverRows(t, host)}; got != want {
-			t.Errorf("%s: calls and rows = %v, want %v", host, got, want)
-		}
+	SweepExpiredHostSnapshotCache(hosts.executor(), minute(120), never)
+	if calls, rows := hosts.count("gone.test"), leftoverRows(t, "gone.test"); calls != 0 || rows != 0 {
+		t.Errorf("the terminated host was sent %d commands and has %d rows, want none", calls, rows)
+	}
+	if calls, rows := hosts.count("live-ec2.test"), leftoverRows(t, "live-ec2.test"); calls == 0 || rows != 2 {
+		t.Errorf("the live host was sent %d commands and has %d rows, want some and 2", calls, rows)
 	}
 }

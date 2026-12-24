@@ -308,27 +308,12 @@ func sweepHostSnapshotGroup(hostKey string, entries []store.HostSnapshotCacheEnt
 			"error", alternateErrorText(err))
 		return swept
 	}
+	terminated := false
 	if ssh, ok := host.(hostCacheTargetSsh); ok {
-		terminated, err := sshTargetEc2Terminated(&ssh.value)
+		terminated, err = sshTargetEc2Terminated(&ssh.value)
 		if err != nil {
-			slog.Warn("could not check whether a snapshot cache host is terminated; treating it as running", "host", ssh.value.Destination, "error", err)
-		}
-		if terminated {
-			forgotten := 0
-			for _, entry := range entries {
-				if stop() {
-					break
-				}
-				deleted, err := store.DeleteHostSnapshotCacheEntry(entry.ID)
-				if err != nil {
-					slog.Warn("could not delete the host_snapshot_cache row of a terminated EC2 host", "row_id", entry.ID, "error", alternateErrorText(err))
-				}
-				if deleted {
-					forgotten++
-				}
-			}
-			if forgotten > 0 {
-				slog.Info("forgot snapshot cache copies on a terminated EC2 host", "host", ssh.value.Destination, "rows", forgotten)
+			if recordHostSweepFailure(hostKey, now, alternateErrorText(err)) {
+				slog.Warn("could not check whether a snapshot cache host is terminated; keeping its rows for retry", "host", hostKey, "error", alternateErrorText(err))
 			}
 			return swept
 		}
@@ -344,17 +329,25 @@ func sweepHostSnapshotGroup(hostKey string, entries []store.HostSnapshotCacheEnt
 		if hostIsBackedOff(pathKey, now) {
 			continue
 		}
-		bytes, err := removeHostCacheFile(host, entry.Path, executor)
+		var bytes uint64
+		// The copies on a terminated EC2 host ended with it.
+		if !terminated {
+			bytes, err = removeHostCacheFile(host, entry.Path, executor)
+		}
 		if err == nil {
-			clearHostSweepBackoff(pathKey)
 			clearHostSweepBackoff(hostKey)
-			if _, deleteErr := store.DeleteHostSnapshotCacheEntry(entry.ID); deleteErr != nil {
-				slog.Warn("could not delete expired host_snapshot_cache row after removing file",
-					"row_id", entry.ID,
-					"error", alternateErrorText(deleteErr))
+			deleted, deleteErr := store.DeleteHostSnapshotCacheEntry(entry.ID)
+			if deleteErr != nil {
+				if recordHostSweepFailure(pathKey, now, alternateErrorText(deleteErr)) {
+					slog.Warn("could not delete expired host_snapshot_cache row; keeping it for retry", "row_id", entry.ID, "host", entry.Host, "error", alternateErrorText(deleteErr))
+				}
 			} else {
-				swept.Count++
-				swept.Bytes = saturatingAdd(swept.Bytes, bytes)
+				clearHostSweepBackoff(pathKey)
+				// Another pass may have removed the row, and counted it, first.
+				if deleted {
+					swept.Count++
+					swept.Bytes = saturatingAdd(swept.Bytes, bytes)
+				}
 			}
 			continue
 		}
