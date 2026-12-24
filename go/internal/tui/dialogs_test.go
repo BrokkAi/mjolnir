@@ -1042,7 +1042,9 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 		dashboard.mode = ModeConfirm{&dialog}
 		action := dashboard.ApplySuspendPreflight(requestID, preflight.preflight)
 		if len(preflight.preflight.KeepDirs) > 0 {
-			request := action.(*DashboardActionListKeep)
+			appendDialogRender(&output, preflight.label, 80, 24, drawn(dashboard, 80, 24))
+			dashboard.HandleKey(key(tea.KeyTab))
+			request := dashboard.HandleKey(key(tea.KeyEnter)).(*DashboardActionListKeep)
 			total := uint64(164)
 			entries := make([]wiretypes.ListedEntry, 30)
 			for i := range entries {
@@ -1052,15 +1054,16 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 			entries[28].Name = "ログ\n2026-12-23-long-build-report.log"
 			dashboard.ApplyKeepListing(request, wiretypes.SessionListing{Entries: entries, Total: &total}, nil)
 			drawn(dashboard, 80, 24)
-			dashboard.HandleKey(key(tea.KeyTab))
 			dashboard.HandleKey(key(tea.KeyEnd))
 			// Also a terminal with room to spare, and one too short for the list.
 			for _, size := range [][2]int{{80, 24}, {100, 36}, {80, 9}} {
-				appendDialogRender(&output, preflight.label, size[0], size[1], drawn(dashboard, size[0], size[1]))
+				appendDialogRender(&output, preflight.label+", one open", size[0], size[1], drawn(dashboard, size[0], size[1]))
 			}
 			// All of the text must stay in reach when the list is not there.
-			dashboard.HandleKey(key(tea.KeyPgDown))
-			appendDialogRender(&output, preflight.label+", scrolled", 80, 9, drawn(dashboard, 80, 9))
+			for page := range 5 {
+				dashboard.HandleKey(key(tea.KeyPgDown))
+				appendDialogRender(&output, fmt.Sprintf("%s, page %d", preflight.label, page+2), 80, 9, drawn(dashboard, 80, 9))
+			}
 			continue
 		}
 		if !reflect.DeepEqual(action, DashboardAction(DashboardActionNone{})) {

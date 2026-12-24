@@ -2,6 +2,8 @@ package tui
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"time"
 
 	uv "github.com/charmbracelet/ultraviolet"
@@ -42,13 +44,13 @@ type keepLevel struct {
 
 func (b *keepBrowser) current() *keepLevel { return &b.levels[len(b.levels)-1] }
 
+// start opens the only directory at once. With several it stays on their
+// names, because Suspend deletes them all.
 func (b *keepBrowser) start() DashboardAction {
-	b.levels = []keepLevel{{}}
-	for i, dir := range b.roots {
-		if len(b.roots) == 1 || dir.SessionID == b.sessionID {
-			b.current().selected = i
-			return b.open()
-		}
+	own := slices.IndexFunc(b.roots, func(dir core.KeepDir) bool { return dir.SessionID == b.sessionID })
+	b.levels = []keepLevel{{selected: max(own, 0)}}
+	if len(b.roots) == 1 {
+		return b.open()
 	}
 	return DashboardActionNone{}
 }
@@ -199,6 +201,23 @@ const keepVisibleRows = 8
 // leaves in place.
 const keepConfirmationRows = 4
 
+// heading names the list of directories and says how many it holds, because
+// only some of them may be in view.
+func (b *keepBrowser) heading() string {
+	return fmt.Sprintf(".mj/keep/ (%d)", len(b.roots))
+}
+
+// text is question with the warning before it and the directories after it,
+// for a terminal too short for the list.
+func (b *keepBrowser) text(question []chat.Line) []chat.Line {
+	lines := append([]chat.Line{keepWarningLine()}, question...)
+	lines = append(lines, chat.RawLine(b.heading()))
+	for _, dir := range b.roots {
+		lines = append(lines, chat.RawLine("  "+core.SanitizeTerminalLine(dir.Title)))
+	}
+	return lines
+}
+
 func keepWarningLine() chat.Line {
 	return chat.StyledLine(l10n.T("Suspend deletes the keep directory without saving its contents."), dialogsWarningStyle())
 }
@@ -231,7 +250,7 @@ func (b *keepBrowser) render(frame *chat.Frame, area uv.Rectangle, form *chat.Di
 	area.Max.Y = list.Min.Y - h - 2
 	frame.RenderWidget(warning, uv.Rect(area.Min.X, list.Min.Y-h-2, area.Dx(), h))
 	l := b.current()
-	path := ".mj/keep/"
+	path := b.heading()
 	if len(b.levels) > 1 {
 		path = core.SanitizeTerminalLine(l.title) + "/"
 	}

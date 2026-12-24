@@ -1935,9 +1935,8 @@ func renderConfirmation(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	if suspend.keep != nil {
 		suspend.keep.hidden = !suspend.keep.fits(body)
 		if suspend.keep.hidden {
-			// Scroll one text, so that no warning is out of reach. The keep
-			// warning goes first: the list that would show it is not there.
-			paragraph = dialogsParagraph(append([]chat.Line{keepWarningLine()}, lines...)).WithWrap(chat.Wrap{Trim: false})
+			// Scroll one text, so that no warning is out of reach.
+			paragraph = dialogsParagraph(suspend.keep.text(lines)).WithWrap(chat.Wrap{Trim: false})
 		} else {
 			body = suspend.keep.render(frame, body, form)
 		}

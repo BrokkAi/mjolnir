@@ -70,6 +70,32 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │          │c Cancel  ·  d Discard and suspend                     │           │
 │hel ────  │Suspend deletes the keep directory without saving its  │           │
 │› · ACP   │contents.                                              │  ─────────╯
+│  Idle    │.mj/keep/ (2)                                          │  ─────────╮
+│  │ No m  │Tab browse · Enter open · ← up                         │           │
+│  │       │This session                                           │  Enter on │
+╰────────  │Review changes                                         │  ─────────╯
+╭ Targets  │                                                       │  ── ▁   ▄ ╮
+│  Host /  │                                                       │   machine │
+╰────────  │                                                       │  ─────────╯
+╭ Profile  │                                                       │  ── ▁   ▄ ╮
+│ANTHROPI  │                                                       │           │
+│ + refre  │                                                       │           │
+│OPENAI    │  Cancel     Discard and suspend                       │           │
+│ + 2 ref  ╰───────────────────────────────────────────────────────╯           │
+╰────────                                                             ─────────╯
+Enter ope                                                             ? palette
+
+=== suspend dialog with keep directories, one open (80x24) ===
+╭ Workspa                                                             ─────────╮
+│ default                                                                      │
+╰────────  ╭ × Suspend session? ───────────────────────────────────╮           │
+╭ Session  │Session: session-1                                     │           │
+│ Create   │Save a recovery copy and release the environment.      │  conversat│
+│          │You can resume this session later.                     │           │
+│  Priori  │                                                       │           │
+│          │c Cancel  ·  d Discard and suspend                     │           │
+│hel ────  │Suspend deletes the keep directory without saving its  │           │
+│› · ACP   │contents.                                              │  ─────────╯
 │  Idle    │This session/                                          │  ─────────╮
 │  │ No m  │Tab browse · Enter open · ← up                         │           │
 │  │       │report-23.log                    2026-12-23     12.3 KB│  Enter on │
@@ -85,7 +111,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────                                                             ─────────╯
 Enter ope                                                             ? palette
 
-=== suspend dialog with keep directories (100x36) ===
+=== suspend dialog with keep directories, one open (100x36) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
 │ default                            ≡ ││                                                          │
 ╰──────────────────────────────────────╯│                                                          │
@@ -123,7 +149,7 @@ Enter ope                                                             ? palette
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
 
-=== suspend dialog with keep directories (80x9) ===
+=== suspend dialog with keep directories, one open (80x9) ===
 
 
            ╭ × Suspend session? ───────────────────────────────────╮
@@ -134,12 +160,56 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 
 
 
-=== suspend dialog with keep directories, scrolled (80x9) ===
+=== suspend dialog with keep directories, page 2 (80x9) ===
 
 
            ╭ × Suspend session? ───────────────────────────────────╮
            │Session: session-1                                     │
            │Save a recovery copy and release the environment.      │
+           │  Cancel     Discard and suspend                       │
+           ╰───────────────────────────────────────────────────────╯
+
+
+
+=== suspend dialog with keep directories, page 3 (80x9) ===
+
+
+           ╭ × Suspend session? ───────────────────────────────────╮
+           │You can resume this session later.                     │
+           │                                                       │
+           │  Cancel     Discard and suspend                       │
+           ╰───────────────────────────────────────────────────────╯
+
+
+
+=== suspend dialog with keep directories, page 4 (80x9) ===
+
+
+           ╭ × Suspend session? ───────────────────────────────────╮
+           │c Cancel  ·  d Discard and suspend                     │
+           │                                                       │
+           │  Cancel     Discard and suspend                       │
+           ╰───────────────────────────────────────────────────────╯
+
+
+
+=== suspend dialog with keep directories, page 5 (80x9) ===
+
+
+           ╭ × Suspend session? ───────────────────────────────────╮
+           │.mj/keep/ (2)                                          │
+           │  This session                                         │
+           │  Cancel     Discard and suspend                       │
+           ╰───────────────────────────────────────────────────────╯
+
+
+
+=== suspend dialog with keep directories, page 6 (80x9) ===
+
+
+           ╭ × Suspend session? ───────────────────────────────────╮
+           │  This session                                         │
+           │  Review changes                                       │
            │  Cancel     Discard and suspend                       │
            ╰───────────────────────────────────────────────────────╯
 
