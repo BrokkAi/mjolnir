@@ -591,6 +591,19 @@ func hiddenNestedSubmoduleWorkIsNotClean(t *testing.T, target core.ManagedWorktr
 	expect(false, "no submodule checked out")
 	store.TestGit(worktree.WorktreeRoot, []string{"-c", "protocol.file.allow=always", "submodule", "update", "--init"})
 	expect(false, "nested submodule not checked out")
+	outerCheckout := filepath.Dir(checked)
+	store.TestGit(outerCheckout, []string{"sparse-checkout", "set", "--no-cone", "/nested/"})
+	if _, err := os.Lstat(checked); !os.IsNotExist(err) {
+		t.Fatalf("the sparse checkout kept the nested submodule's directory: %v", err)
+	}
+	expect(false, "nested submodule left out by a sparse checkout")
+	// Git reports nothing about a file someone puts there.
+	requireNoError(t, os.Mkdir(checked, 0o777))
+	requireNoError(t, os.WriteFile(filepath.Join(checked, "new.txt"), []byte("unsaved\n"), 0o666))
+	expect(true, "a file where a sparse checkout left the nested submodule out")
+	requireNoError(t, os.Remove(filepath.Join(checked, "new.txt")))
+	expect(false, "that file removed")
+	store.TestGit(outerCheckout, []string{"sparse-checkout", "disable"})
 	requireNoError(t, os.WriteFile(filepath.Join(checked, "new.txt"), []byte("unsaved\n"), 0o666))
 	expect(true, "a file where the nested submodule is not checked out")
 	requireNoError(t, os.Remove(filepath.Join(checked, "new.txt")))
