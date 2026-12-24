@@ -76,6 +76,34 @@ func (q *objectQuarantine) close() {
 	_ = os.RemoveAll(q.directory)
 }
 
+// diffRecord is one record of a `--raw -z --no-renames` diff.
+type diffRecord struct {
+	oldMode, newMode string
+	oldOID, newOID   string
+	status           string
+	// path is the path as Git emitted it, which need not be UTF-8.
+	path []byte
+}
+
+// submodule is whether every side of the record that exists is a gitlink.
+func (r diffRecord) submodule() bool {
+	return (r.oldMode == "160000" || r.oldMode == "000000") && (r.newMode == "160000" || r.newMode == "000000")
+}
+
+func diffRecords(output []byte) ([]diffRecord, error) {
+	var records []diffRecord
+	fields := bytes.Split(output, []byte{0})
+	for position := 0; position+1 < len(fields); position += 2 {
+		// :<old mode> <new mode> <old id> <new id> <status>, then the path.
+		meta := strings.Fields(strings.TrimPrefix(string(fields[position]), ":"))
+		if len(meta) != 5 {
+			return nil, fmt.Errorf("malformed git diff record %q", fields[position])
+		}
+		records = append(records, diffRecord{meta[0], meta[1], meta[2], meta[3], meta[4], fields[position+1]})
+	}
+	return records, nil
+}
+
 // rawWorktreeEntries lists the regular files work holds differently from
 // index or from head: the tracked files Git reports as changed, staged or
 // not. A staged file whose working copy matches HEAD again is found only by
@@ -93,14 +121,12 @@ func rawWorktreeEntries(runner GitCommandRunner, checkout string, env [][2]strin
 		if err != nil {
 			return nil, err
 		}
-		fields := bytes.Split(output, []byte{0})
-		for position := 0; position+1 < len(fields); position += 2 {
-			// :<old mode> <new mode> <old id> <new id> <status>, then the path.
-			meta := strings.Fields(strings.TrimPrefix(string(fields[position]), ":"))
-			if len(meta) != 5 {
-				return nil, fmt.Errorf("malformed git diff-tree record %q", fields[position])
-			}
-			entry := rawWorktreeEntry{mode: meta[1], oid: meta[3], indexMode: meta[0], indexOID: meta[2], path: fields[position+1]}
+		records, err := diffRecords(output)
+		if err != nil {
+			return nil, err
+		}
+		for _, record := range records {
+			entry := rawWorktreeEntry{mode: record.newMode, oid: record.newOID, indexMode: record.oldMode, indexOID: record.oldOID, path: record.path}
 			if entry.mode != "100644" && entry.mode != "100755" || seen[string(entry.path)] {
 				continue
 			}

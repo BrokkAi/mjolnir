@@ -3506,7 +3506,62 @@ func untrackedPaths(runner GitCommandRunner, checkout string) ([]string, error) 
 		}
 		paths = append(paths, path)
 	}
-	return paths, nil
+	nested, err := repositoriesInPlaceOfFiles(runner, checkout)
+	return append(paths, nested...), err
+}
+
+// repositoriesInPlaceOfFiles lists the repositories that stand where the index
+// holds a file. Git lists any other untracked repository among the untracked
+// files, but says nothing about one of these.
+func repositoriesInPlaceOfFiles(runner GitCommandRunner, checkout string) ([]string, error) {
+	output, err := gitBytes(runner, checkout,
+		[]string{"diff", "--raw", "-z", "--no-renames", "--ignore-submodules=none", "--diff-filter=DTU"}, nil,
+		"list the tracked files that are gone")
+	if err != nil {
+		return nil, err
+	}
+	records, err := diffRecords(output)
+	if err != nil || len(records) == 0 {
+		return nil, err
+	}
+	unmerged, err := unmergedEntries(runner, checkout, nil)
+	if err != nil {
+		return nil, err
+	}
+	submodules := map[string]bool{}
+	for _, entry := range unmerged {
+		submodules[entry.Path] = submodules[entry.Path] || entry.Mode == "160000"
+	}
+	var found []string
+	seen := map[string]bool{}
+	for _, record := range records {
+		if record.oldMode == "160000" {
+			continue
+		}
+		path, err := core.FromGitBytes(record.path)
+		if err != nil {
+			return nil, err
+		}
+		if submodules[path] || seen[path] {
+			continue
+		}
+		seen[path] = true
+		directory := gitJoin(checkout, path)
+		metadata, err := os.Lstat(directory)
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("inspect %s: %w", directory, err)
+		}
+		// Git cannot list what is in a directory that cannot be read either, so
+		// it needs the same consent.
+		nested, err := isNestedRepository(directory, metadata)
+		if nested || err != nil {
+			found = append(found, path+"/")
+		}
+	}
+	return found, nil
 }
 
 // HiddenTrackedPaths lists the tracked paths whose index flags

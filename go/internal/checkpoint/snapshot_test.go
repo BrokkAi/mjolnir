@@ -308,6 +308,35 @@ func expectConflict(t *testing.T, checkout string, arguments ...string) {
 	}
 }
 
+// replaceWithDirectory puts a directory with a new file where path was a file.
+func replaceWithDirectory(checkout string, path string) {
+	snapMustDo(os.RemoveAll(filepath.Join(checkout, path)))
+	snapMustDo(os.Mkdir(filepath.Join(checkout, path), 0o777))
+	snapMustDo(os.WriteFile(filepath.Join(checkout, path, "nested"), []byte("nested\n"), 0o644))
+}
+
+// Git lists an untracked repository, but not one that stands where the index
+// holds a file, so a suspend would have discarded it without asking.
+func TestARepositoryThatReplacesATrackedFileNeedsConsent(t *testing.T) {
+	t.Parallel()
+	for name, prepare := range map[string]func(t *testing.T, checkout string){
+		"tracked":    func(*testing.T, string) {},
+		"conflicted": func(t *testing.T, checkout string) { conflictPaths(t, checkout, "file") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newSnapRepo(t)
+			prepare(t, r.checkout)
+			replaceWithDirectory(r.checkout, "file")
+			snapGit(filepath.Join(r.checkout, "file"), "init")
+			inventory := snapMust(WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged()))
+			if len(inventory.Untracked) != 1 || inventory.Untracked[0].Path != "file/" {
+				t.Fatalf("untracked %+v", inventory.Untracked)
+			}
+		})
+	}
+}
+
 // Git refuses to stash an unmerged index, so these checkouts could not be
 // captured, and a final sync kept a session from being suspended (#2393). The
 // restored checkout has the files as they were on disk, as ordinary edits.
