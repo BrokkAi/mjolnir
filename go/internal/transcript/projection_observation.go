@@ -587,6 +587,9 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 			if observation.Path == core.MailboxDeliveryPathSteering || observation.Steering != nil {
 				path = core.ProjectedMailboxPathSteering
 			}
+			if observation.Path == core.MailboxDeliveryPathSteering {
+				closeStreams(index, mutation, event.RecordedAtMs)
+			}
 			mutation.MailboxDeliveries = append(mutation.MailboxDeliveries, core.MaterializedMailboxDeliveryEventExplicitlyAcknowledged{
 				EventKeys: append([]string{}, observation.EventKeys...),
 				Path:      path,

@@ -1733,15 +1733,20 @@ func TestDirectMailboxSteeringKeepsTurnAndQueue(t *testing.T) {
 	}}, 5))
 	projectionApplyObservation(t, &session, projectionStarted("mailbox-wake-first", 10))
 	projectionApplyObservation(t, &session, projectionQueued("next", projectionPrompt("later"), 20))
+	projectionApplyObservation(t, &session, core.RelayObservationSessionUpdate{Update: schema.SessionUpdate{
+		Kind:              schema.SessionUpdateKindAgentMessageChunk,
+		AgentMessageChunk: &schema.ContentChunk{Content: textBlock("before mail")},
+	}})
 	before := projectionClone(&session)
 	events := []core.MailboxEvent{
 		projectionMailboxEvent("parent:1", "parent", true, 30, core.MailboxEventBodyParentMessage{Text: "Check the review."}),
 		projectionMailboxEvent("api:1", "api", true, 31, core.MailboxEventBodyPlainText{Text: "An update."}),
 	}
 	keys := []string{events[0].Key, events[1].Key}
-	event := projectionEvent(t, &session, core.RelayObservationMailboxEventsDelivered{
+	steerObs := core.RelayObservationMailboxEventsDelivered{
 		Path: core.MailboxDeliveryPathSteering, EventKeys: keys, Events: events,
-	})
+	}
+	event := projectionEvent(t, &session, steerObs)
 	mutation := projectionApply(t, &session, event)
 	want := core.MaterializedMailboxDeliveryEventExplicitlyAcknowledged{
 		EventKeys: keys, Path: core.ProjectedMailboxPathSteering, Ordinal: event.Ordinal,
@@ -1756,6 +1761,50 @@ func TestDirectMailboxSteeringKeepsTurnAndQueue(t *testing.T) {
 		if projectionFindItem(&session, id) == nil {
 			t.Fatalf("missing %s in %#v", id, session.Transcript)
 		}
+	}
+	for _, item := range session.Transcript {
+		if body, ok := item.Body.(core.TranscriptBodyAgent); ok && body.Streaming {
+			t.Fatalf("agent stream remained open after direct mailbox steering: %#v", item)
+		}
+	}
+	projectionApplyObservation(t, &session, core.RelayObservationSessionUpdate{Update: schema.SessionUpdate{
+		Kind:              schema.SessionUpdateKindAgentMessageChunk,
+		AgentMessageChunk: &schema.ContentChunk{Content: textBlock("after mail")},
+	}})
+	var agentItems []*core.TranscriptItem
+	for _, item := range session.Transcript {
+		if _, ok := item.Body.(core.TranscriptBodyAgent); ok {
+			agentItems = append(agentItems, item)
+		}
+	}
+	mailItem := projectionFindItem(&session, core.MessageItemID(keys[0]))
+	if len(agentItems) != 2 || agentItems[0].Position >= mailItem.Position || agentItems[1].Position <= mailItem.Position {
+		t.Fatalf("expected agent streams before and after mailbox row %d, got %#v", mailItem.Position, agentItems)
+	}
+	// Also verify an open thought stream closes at direct mailbox steering.
+	thoughtSession := core.MaterializedSessionEmpty("thought-session")
+	projectionApplyObservation(t, &thoughtSession, core.RelayObservationSessionUpdate{Update: schema.SessionUpdate{
+		Kind:              schema.SessionUpdateKindAgentThoughtChunk,
+		AgentThoughtChunk: &schema.ContentChunk{Content: textBlock("thinking before")},
+	}})
+	projectionApplyObservation(t, &thoughtSession, steerObs)
+	for _, item := range thoughtSession.Transcript {
+		if body, ok := item.Body.(core.TranscriptBodyThought); ok && body.Streaming {
+			t.Fatalf("thought stream remained open after direct mailbox steering: %#v", item)
+		}
+	}
+	var turnCtx TurnContext
+	turnCtx.ObserveRelay(core.RelayObservationSessionUpdate{Update: schema.SessionUpdate{
+		Kind:              schema.SessionUpdateKindAgentMessageChunk,
+		AgentMessageChunk: &schema.ContentChunk{Content: textBlock("before mail")},
+	}}, nil)
+	turnCtx.ObserveRelay(steerObs, nil)
+	turnCtx.ObserveRelay(core.RelayObservationSessionUpdate{Update: schema.SessionUpdate{
+		Kind:              schema.SessionUpdateKindAgentMessageChunk,
+		AgentMessageChunk: &schema.ContentChunk{Content: textBlock("after mail")},
+	}}, nil)
+	if got := turnCtx.state.assistantTextTail; got != "after mail" {
+		t.Fatalf("turn context did not split assistant stream at mailbox steer: tail = %q", got)
 	}
 	assertNoMailboxUserRows(t, &session)
 }

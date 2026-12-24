@@ -251,6 +251,10 @@ func (c *TurnContext) ObserveRelay(observation core.RelayObservation, prompt *st
 		default:
 		}
 	case core.RelayObservationMailboxEventsDelivered:
+		if o.Path == core.MailboxDeliveryPathSteering {
+			c.completeMessage()
+			return
+		}
 		delivery = o.Steering != nil
 	// ACP completion may precede native execution's actual end.
 	// Deliveries, autonomous starts and these durable bridge/native
