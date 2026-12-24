@@ -1005,14 +1005,18 @@ func (c *Controller) RestartSessionWorker(ctx context.Context, admission *core.S
 	return err
 }
 
-// finishPendingBoot waits until a worker that an earlier restart left booting
-// serves its relay, and settles that restart. The worker may still be
-// replaying its journal, so a new restart must not stop it before then. The
-// wait can take minutes, so it holds no daemon admission. A worker that is
-// dead, or dies while booting, is left for the restart that replaces it.
-func (c *Controller) finishPendingBoot(ctx context.Context, sessionID string, executor core.CommandExecutor, backend *core.TargetsTargetLocator, workerRoot string, reconnect *core.CommandSpec) error {
+// settlePendingCheckpointBoot waits for a worker that an earlier restart left
+// booting, and settles that restart if the worker runs without its harness. The
+// worker may still be replaying its journal, so a new restart must not stop it
+// before then. The wait can take minutes, so it holds no daemon admission. The
+// restart of a worker that is dead, or that runs its harness, stays pending.
+func (c *Controller) settlePendingCheckpointBoot(ctx context.Context, sessionID string, executor core.CommandExecutor, backend *core.TargetsTargetLocator, workerRoot string, reconnect *core.CommandSpec) error {
 	pending, err := store.LoadWorkerRestart(sessionID)
 	if err != nil || pending == nil {
+		return err
+	}
+	owner, err := store.Require(ctx, sessionID)
+	if err != nil {
 		return err
 	}
 	if session := c.State.Sessions.GetShared(sessionID); session == nil || !reflect.DeepEqual(session.Target, pending.Target) {
@@ -1021,31 +1025,39 @@ func (c *Controller) finishPendingBoot(ctx context.Context, sessionID string, ex
 	if err := executor.BeginResumableWork(); err != nil {
 		return err
 	}
-	served, waitErr := func() (bool, error) {
+	booted, waitErr := func() (*core.ManagedSessionSnapshot, error) {
 		dead := func() (bool, error) {
 			output, err := workerstaging.ProbeWorkerLiveness(executor, backend, sessionID, workerRoot)
 			return workerLivenessIsDead(output), err
 		}
 		if gone, err := dead(); err != nil || gone {
-			return false, err
+			return nil, err
 		}
-		client, connectErr := sessionruntime.ConnectStartedWorkerStatus(ctx, reconnect, sessionID, executor, backend, workerRoot)
+		connection, connectErr := sessionruntime.ConnectStartedWorkerWithTimeout(ctx, reconnect, sessionID, executor, backend, workerRoot, workerRestartTimeout)
 		if connectErr == nil {
-			client.Close()
-			return true, nil
+			defer connection.Close()
+			snapshot := connection.Snapshot()
+			return &snapshot, nil
 		}
 		if gone, err := dead(); err == nil && gone {
-			return false, nil
+			return nil, nil
 		}
-		return false, fmt.Errorf("wait for the worker that is still booting: %w", connectErr)
+		return nil, fmt.Errorf("wait for the worker that is still booting: %w", connectErr)
 	}()
 	if err := executor.EndResumableWork("settle the pending worker boot"); err != nil {
 		return err
 	}
-	if waitErr != nil || !served {
+	if waitErr != nil || booted == nil {
 		return waitErr
 	}
-	return store.FinishWorkerRestart(ctx, sessionID, pending.OperationID)
+	if operational := booted.Operational.Get(); operational == nil || !operational.CheckpointOnly {
+		return nil
+	}
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil {
+		return nil
+	}
+	return store.ObserveWorkerRestartOutcome(owner, session.Target, booted)
 }
 
 // Stop the worker, install the binary this controller would provision,

@@ -40,7 +40,7 @@ func (c *Controller) prepareMoveSourceCheckpoint(ctx context.Context, admission 
 				snapshot, held = synced, ok
 			} else {
 				// A source worker that is still booting is not unavailable.
-				if err := c.finishPendingBoot(ctx, sessionID, executor, &backend, workerRoot, &reconnect); err != nil {
+				if err := c.settlePendingCheckpointBoot(ctx, sessionID, executor, &backend, workerRoot, &reconnect); err != nil {
 					return struct{}{}, err
 				}
 				lease, err := moveSourceRelayLease(ctx, admission, manager, sessionID)
