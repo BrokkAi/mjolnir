@@ -281,10 +281,18 @@ func TestArchiveRestoreRequestCarriesTheWizardsSizeAndDirectories(t *testing.T) 
 		t.Fatal(err)
 	}
 	send := func(action tui.DashboardActionRestoreArchivedSession) client.WikiRestoreBody {
-		if _, err := api.WikiRestore(t.Context(), archiveRestoreRequest(action)); err == nil {
+		t.Helper()
+		_, err := api.WikiRestore(t.Context(), archiveRestoreRequest(action))
+		if err == nil {
 			t.Fatal("the test server refuses every restore")
 		}
-		return <-bodies
+		select {
+		case body := <-bodies:
+			return body
+		default:
+			t.Fatalf("no restore request reached the server: %v", err)
+			return client.WikiRestoreBody{}
+		}
 	}
 	action := tui.DashboardActionRestoreArchivedSession{WikiID: "wiki-1", ProfileID: "codex-1", TargetTemplateID: "podman"}
 	if body := send(action); body.ResourceAllocation != nil || len(body.AdditionalMounts) != 0 {
