@@ -21,6 +21,7 @@ package reviewhost
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"os"
@@ -621,6 +622,11 @@ func TestPushRecordingPermanentRefusalDeliversFailureWithoutRetrying(t *testing.
 	}
 	if rendered := core.RenderMailboxEvent(&mailbox[0]); !strings.Contains(rendered, "approval recording failed") {
 		t.Fatalf("the delivered failure reads %q", rendered)
+	}
+	// An agent reads the reason in English; the pieces a person's reader words it
+	// from stay out of its message.
+	if delivered, err := json.Marshal(mailbox[0]); err != nil || strings.Contains(string(delivered), `"words"`) {
+		t.Fatalf("the agent's message carries words: %s (%v)", delivered, err)
 	}
 	groupDShutdown(t, host)
 }

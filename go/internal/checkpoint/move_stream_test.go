@@ -517,6 +517,9 @@ func TestRejectsSymlinkedKeepAncestorsOnExportAndReceive(t *testing.T) {
 	}
 }
 
+// An exclusion matches only the exact name in the directory. On macOS and
+// Windows the scan used to open a wrong-case one and count files that the tar
+// carries (#2483).
 func TestMoveKeepScanAccountsForEverythingOmittedFromTar(t *testing.T) {
 	t.Parallel()
 	root := filepath.Join(t.TempDir(), ".mj", "keep")
@@ -527,14 +530,22 @@ func TestMoveKeepScanAccountsForEverythingOmittedFromTar(t *testing.T) {
 		snapMustDo(os.MkdirAll(filepath.Dir(path), 0o755))
 		snapMustDo(os.WriteFile(path, []byte("x"), 0o600))
 	}
-	raw := []string{"build/cache/sub", "./a//b", "build/cache", "missing"}
+	raw := []string{"build/cache/sub", "./a//b", "build/cache", "missing", "Build/carried", "OTHER"}
+	want := map[string]uint64{"build/cache": 2, "build/cache/sub": 1, "missing": 0, "a/b": 1, "Build/carried": 0, "OTHER": 0}
+	total := uint64(3)
+	// Where both spellings can exist, only the one the exclusion names is left out.
+	if other := filepath.Join(dir, "OTHER"); !checkpointExists(other) {
+		snapMustDo(os.WriteFile(other, []byte("x"), 0o600))
+		files = append(files, "OTHER")
+		want["OTHER"] = 1
+		total++
+	}
 	spec := core.MoveKeepSpec{Directory: dir, Skipped: raw}
 	scan := NewKeepInventory(snapMust(spec.OnSource()))
 	scan.Scan(core.DefaultCheckoutKey(), root, true)
-	if len(scan.Dirs) != 1 || scan.Dirs[0].SessionID != "session" || scan.Bytes != 3 {
+	if len(scan.Dirs) != 1 || scan.Dirs[0].SessionID != "session" || scan.Bytes != total {
 		t.Fatalf("scan %+v", scan)
 	}
-	want := map[string]uint64{"build/cache": 2, "build/cache/sub": 1, "missing": 0, "a/b": 1}
 	for _, skip := range scan.Skipped {
 		path := filepath.ToSlash(skip.Path)
 		if size, ok := want[path]; !ok || size != skip.Bytes {

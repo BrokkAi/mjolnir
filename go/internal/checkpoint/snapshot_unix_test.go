@@ -253,6 +253,9 @@ func TestUnreadableKeepDirectoryNeedsConsentButDoesNotBlock(t *testing.T) {
 		if _, ok := refusedAs[SnapshotRefusedUntracked](CheckKeepDirConsent(checkout, keepDir, false, nil)); !ok {
 			t.Fatal("accepted without consent")
 		}
+		// A Move without exclusions discards nothing, so it reads nothing here.
+		move := snapMust((&core.MoveKeepSpec{Directory: filepath.Join(keepDir, "session")}).OnSource())
+		snapMustDo(CheckKeepDirConsent(checkout, keepDir, false, move))
 	}
 }
 
@@ -263,8 +266,8 @@ func TestKeepScanDoesNotWaitOnAPipeThatReplacedADirectory(t *testing.T) {
 	snapMustDo(syscall.Mkfifo(pipe, 0o600))
 	found := make(chan bool, 1)
 	go func() {
-		var total uint64
-		found <- scanKeepTree(pipe, false, &total)
+		keep := NewKeepInventory(nil)
+		found <- keep.scanSession(pipe, false, false)
 	}()
 	select {
 	case present := <-found:

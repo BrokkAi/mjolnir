@@ -11,13 +11,14 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 func roleSyncTestOwner() *async.Mutex[runtimeStateOwner] {
 	return async.NewMutex(newRuntimeStateOwner(
 		controller.Controller{Config: core.DefaultConfig(), State: core.NewStateState()},
-		func(string, string) {},
+		func(string, l10n.Message) {},
 	))
 }
 

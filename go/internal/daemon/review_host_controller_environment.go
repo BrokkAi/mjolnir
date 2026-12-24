@@ -15,6 +15,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/reviewhost"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
@@ -183,19 +184,19 @@ func (c *ControllerEnvironment) ReviewerChildren() ([]reviewhost.ReviewerChildRe
 
 // Rust: `ReviewEnvironment::reviewer_child_standing`.
 func (c *ControllerEnvironment) ReviewerChildStanding(child string) (reviewhost.ChildStanding, error) {
-	var ended *string
+	var ended *l10n.Message
 	record, err := store.LoadSessionRecord(child)
 	if err != nil {
 		return reviewhost.ChildStanding{}, alternateError(err)
 	}
 	switch {
 	case record == nil:
-		removed := "removed"
+		removed := l10n.MsgC("session end", "removed")
 		ended = &removed
 	case sessionruntime.SessionHasEnded(record.State):
-		reason := record.State.AsStr()
+		reason := record.State.EndWords()
 		if record.LastError != nil {
-			reason = fmt.Sprintf("%s: %s", record.State.AsStr(), *record.LastError)
+			reason = l10n.Msg("%s: %s", reason, *record.LastError)
 		}
 		ended = &reason
 	}

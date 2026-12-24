@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strings"
 	"syscall"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -87,13 +86,8 @@ func (k *KeepInventory) Scan(checkout CheckoutKey, root string, dryRun bool) {
 			continue
 		}
 		path := gitJoin(absolute, child.Name())
-		var found bool
-		if k.move != nil && k.move.Carries(root, child.Name()) {
-			found = k.scanSkipped(path, dryRun)
-		} else {
-			found = scanKeepTree(path, dryRun, &k.Bytes)
-		}
-		if found {
+		moved := k.move != nil && k.move.Carries(root, child.Name())
+		if k.scanSession(path, moved, dryRun) {
 			k.Dirs = append(k.Dirs, core.KeepDir{Checkout: checkout, Path: path, SessionID: child.Name()})
 		}
 	}
@@ -110,67 +104,20 @@ func keepFile(child fs.DirEntry, dryRun bool, total *uint64) bool {
 	return true
 }
 
-// Visit only exclusions in the directory being transferred. Never follow a
-// symlink on the way to an exclusion. Nested exclusions get their own size,
-// but count only once toward the total.
-func (k *KeepInventory) scanSkipped(root string, dryRun bool) bool {
-	found := false
-	var parent string
-	for i, skip := range k.Skipped {
-		path := root
-		var info fs.FileInfo
-		for part := range strings.SplitSeq(filepath.ToSlash(skip.Path), "/") {
-			if info != nil && !info.IsDir() {
-				info = nil
-				break
-			}
-			path = gitJoin(path, part)
-			var err error
-			info, err = os.Lstat(path)
-			if err != nil {
-				if unreadableKeep(err) {
-					if !dryRun {
-						return true
-					}
-					found = true
-				}
-				info = nil
-				break
-			}
-		}
-		if info == nil {
-			continue
-		}
-		var size uint64
-		if info.IsDir() {
-			if !scanKeepTree(path, dryRun, &size) {
-				continue
-			}
-		} else {
-			size = uint64(info.Size())
-		}
-		if !dryRun {
-			return true
-		}
-		found = true
-		k.Skipped[i].Bytes = core.SaturatingAddUint64(k.Skipped[i].Bytes, size)
-		if parent == "" || !core.PathStartsWith(skip.Path, parent) {
-			parent = skip.Path
-			k.Bytes = core.SaturatingAddUint64(k.Bytes, size)
-		}
-	}
-	return found
-}
-
+// scanSession reports whether anything under root would be discarded. When a
+// Move carries root, only what its exclusions leave out is discarded.
 // Close each directory before entering the next, regardless of tree depth.
-func scanKeepTree(root string, dryRun bool, total *uint64) bool {
+func (k *KeepInventory) scanSession(root string, moved, dryRun bool) bool {
+	if moved && !k.move.SkipsBelow("") {
+		return false
+	}
 	found := false
-	pending := []string{root}
+	pending := []string{""}
 	for len(pending) > 0 && (dryRun || !found) {
 		last := len(pending) - 1
-		directory := pending[last]
+		relative := pending[last]
 		pending = pending[:last]
-		if scanKeepDirectory(directory, dryRun, total, &pending) {
+		if k.scanDirectory(root, relative, moved, dryRun, &pending) {
 			found = true
 		}
 	}
@@ -178,7 +125,11 @@ func scanKeepTree(root string, dryRun bool, total *uint64) bool {
 }
 
 // Read in batches so finding a file doesn't require listing the entire directory.
-func scanKeepDirectory(path string, dryRun bool, total *uint64, pending *[]string) bool {
+func (k *KeepInventory) scanDirectory(root, relative string, moved, dryRun bool, pending *[]string) bool {
+	path := root
+	if relative != "" {
+		path = gitJoin(root, relative)
+	}
 	// A running agent can put a pipe or link here after the parent was listed.
 	dir, err := openUntrackedFile(path)
 	if err != nil {
@@ -189,13 +140,37 @@ func scanKeepDirectory(path string, dryRun bool, total *uint64, pending *[]strin
 	for {
 		children, err := dir.ReadDir(128)
 		for _, child := range children {
+			entry := gitJoin(relative, child.Name())
+			// Test the listed name, as buildKeepTar does. Opening the typed
+			// path would ignore case on macOS and Windows and find entries
+			// that the tar carries.
+			if moved && !k.move.Skips(entry) {
+				if child.IsDir() && k.move.SkipsBelow(entry) {
+					*pending = append(*pending, entry)
+				}
+				continue
+			}
 			if child.IsDir() {
-				*pending = append(*pending, gitJoin(path, child.Name()))
-			} else if keepFile(child, dryRun, total) {
+				*pending = append(*pending, entry)
+				continue
+			}
+			var size uint64
+			if keepFile(child, dryRun, &size) {
 				if !dryRun {
 					return true
 				}
 				found = true
+			}
+			k.Bytes = core.SaturatingAddUint64(k.Bytes, size)
+			if !moved {
+				continue
+			}
+			// Nested exclusions each show their own size, but a file counts
+			// only once toward the total.
+			for i := range k.Skipped {
+				if skip := &k.Skipped[i]; core.PathStartsWith(entry, skip.Path) {
+					skip.Bytes = core.SaturatingAddUint64(skip.Bytes, size)
+				}
 			}
 		}
 		if err == io.EOF {

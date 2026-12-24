@@ -15,6 +15,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -318,30 +319,30 @@ type roleSyncRequest struct {
 }
 
 // Receives a reviewer child's session id and why its session ended.
-type reviewerEnded = func(string, string)
+type reviewerEnded = func(child string, reason l10n.Message)
 
 // Why a reviewer child's session just ended, when this change is the one
 // that ended it: it left a live state for a terminal one, or its record was
 // removed (a destroy). Any other change, and any other session, is `None`.
-func reviewerChildEnd(before *core.StateState, id string, after *core.SessionRecord) (string, bool) {
+func reviewerChildEnd(before *core.StateState, id string, after *core.SessionRecord) (l10n.Message, bool) {
 	prior := before.Sessions.GetShared(id)
 	if prior == nil {
-		return "", false
+		return l10n.Message{}, false
 	}
 	relation := before.Subagents.GetShared(id)
 	if relation == nil || relation.Kind != core.SubagentKindReviewer || sessionruntime.SessionHasEnded(prior.State) {
-		return "", false
+		return l10n.Message{}, false
 	}
 	if after == nil {
-		return "the reviewer's session was destroyed", true
+		return l10n.Msg("the reviewer's session was destroyed"), true
 	}
 	if sessionruntime.SessionHasEnded(after.State) {
 		if after.LastError != nil {
-			return fmt.Sprintf("the reviewer's session ended (%s): %s", after.State.AsStr(), *after.LastError), true
+			return l10n.Msg("the reviewer's session ended (%s): %s", after.State.EndWords(), *after.LastError), true
 		}
-		return fmt.Sprintf("the reviewer's session ended (%s)", after.State.AsStr()), true
+		return l10n.Msg("the reviewer's session ended (%s)", after.State.EndWords()), true
 	}
-	return "", false
+	return l10n.Message{}, false
 }
 
 //sumtype:decl

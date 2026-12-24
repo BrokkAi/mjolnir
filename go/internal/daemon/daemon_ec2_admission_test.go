@@ -12,6 +12,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -22,7 +23,7 @@ func TestEc2ReplacementAdmissionBlockSerializedWithClaim(t *testing.T) {
 	cfg := core.DefaultConfig()
 	cfg.Targets["primary"] = core.TargetTemplateSshBare{SSH: core.SshConnection{IdentityFile: &old}}
 	cfg.Targets["alternate"] = core.TargetTemplateSshPodman{SSH: core.SshConnection{IdentityFile: &old}}
-	r := &RuntimeState{ownerField: async.NewMutex(newRuntimeStateOwner(controller.Controller{Config: cfg, State: core.NewStateState()}, func(string, string) {}))}
+	r := &RuntimeState{ownerField: async.NewMutex(newRuntimeStateOwner(controller.Controller{Config: cfg, State: core.NewStateState()}, func(string, l10n.Message) {}))}
 	release, err := r.acquireEc2AdmissionGuard(&cfg, "primary")
 	if err != nil || !r.hasPreSwapAdmissionsForEc2Identity(old) {
 		t.Fatalf("admission: %v", err)
@@ -107,7 +108,7 @@ func TestEc2ReplacementAdmissionBlockHydration(t *testing.T) {
 	if err := record.Save(core.Ec2RecordsDir()); err != nil {
 		t.Fatal(err)
 	}
-	r := &RuntimeState{ownerField: async.NewMutex(newRuntimeStateOwner(controller.Controller{Config: cfg, State: core.NewStateState()}, func(string, string) {}))}
+	r := &RuntimeState{ownerField: async.NewMutex(newRuntimeStateOwner(controller.Controller{Config: cfg, State: core.NewStateState()}, func(string, l10n.Message) {}))}
 	if err := r.hydrateDeadConfiguredEc2Operations(t.Context()); err != nil {
 		t.Fatal(err)
 	}
