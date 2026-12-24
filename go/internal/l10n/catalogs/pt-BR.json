@@ -2225,6 +2225,7 @@
     "Harness profile %s login": "Login do perfil de harness %s",
     "Harness profiles": "Perfis de harness",
     "Harness reasoning effort to select before the first prompt": "Esforço de raciocínio do harness a selecionar antes do primeiro prompt",
+    "Has a reply for you": "Tem uma resposta para você",
     "Hidden tracked edits": "Edições rastreadas ocultas",
     "Hide answers and work completions for this session in Notifications.": "Ocultar as respostas e os avisos de trabalho concluído desta sessão em Notificações.",
     "History ID of a session to continue, whoever ran it: a Mjolnir session is resumed or restored, another tool's session is imported and then resumed": "ID de histórico de uma sessão a continuar, não importa quem a executou: uma sessão do Mjolnir é retomada ou restaurada; a sessão de outra ferramenta é importada e depois retomada",
@@ -2655,6 +2656,7 @@
       "other": "São necessárias pelo menos %d colunas."
     },
     "Needs config repair": "Configuração a reparar",
+    "Needs your input": "Precisa da sua resposta",
     "Network clone plan (local commits and dirty files excluded):": "Plano de clonagem pela rede (commits locais e arquivos modificados excluídos):",
     "Network clone plan:": "Plano de clonagem pela rede:",
     "Never": "Nunca",
@@ -2773,6 +2775,7 @@
     "Nothing to cancel": "Nada a cancelar",
     "Notification dismissed.": "Notificação dispensada.",
     "Notifications": "Notificações",
+    "Notifications are enabled on this device": "As notificações estão ativadas neste dispositivo",
     "Notify through": "Notificar por",
     "OPERATION": "OPERAÇÃO",
     "Off": "Desligado",

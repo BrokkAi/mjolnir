@@ -9558,6 +9558,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "Has a reply for you": {
+      "in": [
+        "internal/store/web_push.go"
+      ]
+    },
     "Hidden tracked edits": {
       "in": [
         "internal/core/suspend_consent.go"
@@ -11660,6 +11665,11 @@
         "internal/tui/render_sessions.go"
       ]
     },
+    "Needs your input": {
+      "in": [
+        "internal/store/web_push.go"
+      ]
+    },
     "Network clone plan (local commits and dirty files excluded):": {
       "in": [
         "internal/tui/wizards_render.go"
@@ -12256,6 +12266,11 @@
       "in": [
         "internal/client/settings_schema.go",
         "internal/tui/priority.go"
+      ]
+    },
+    "Notifications are enabled on this device": {
+      "in": [
+        "internal/store/database_web_push.go"
       ]
     },
     "Notify through": {
