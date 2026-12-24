@@ -21094,6 +21094,7 @@
     },
     "container resource allocation exceeds this host's reported CPU or memory limit": {
       "in": [
+        "internal/daemon/daemon_capacity.go",
         "internal/server/server_validation.go"
       ]
     },
@@ -25492,6 +25493,7 @@
     },
     "target \"%s\" is not a container target; `cpus` and `memory_bytes` size container sessions only": {
       "in": [
+        "internal/daemon/daemon_capacity.go",
         "internal/server/server_api_sessions.go"
       ]
     },

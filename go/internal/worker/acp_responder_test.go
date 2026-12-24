@@ -105,7 +105,7 @@ func guardianHandler(d *bridgeDriver, returned chan struct{}) acp.Handler {
 		if err := json.Unmarshal(params, &request); err != nil {
 			return nil, err
 		}
-		answer, _, _, _, err := d.guardianReview(ctx, &request, map[string]any{"command": "make deploy"})
+		answer, _, _, _, err := d.guardianReview(ctx, d.pending.approvalTurn(), &request, map[string]any{"command": "make deploy"})
 		return answer, err
 	}
 }
@@ -151,7 +151,7 @@ func TestAGuardianAllowIsRecordedOnlyWhenItsAnswerIsWritten(t *testing.T) {
 				if err := json.Unmarshal(params, &request); err != nil {
 					return nil, err
 				}
-				answer, _, _, _, err := d.guardianReview(ctx, &request, map[string]any{"command": "make deploy"})
+				answer, _, _, _, err := d.guardianReview(ctx, d.pending.approvalTurn(), &request, map[string]any{"command": "make deploy"})
 				return answer, err
 			}
 			serveRequest(t, handler, responderOutput{refuse: scenario.refuse}, "session/request_permission", guardianReservationRequest())
@@ -211,7 +211,7 @@ func TestPlanHandoffReportsWhetherTheAnswerWasWritten(t *testing.T) {
 				pending:            &pending,
 				enforcement:        sessionEnforcement(&spec),
 				planSlot:           slot,
-				permissionIDPrefix: toolPermissionIDPrefix + "responder-",
+				permissionIDPrefix: core.ToolPermissionIDPrefix + "responder-",
 				nativeAgents:       NewShared(NativeAgentRouter{}),
 			}
 			handler := func(ctx context.Context, _ string, params json.RawMessage) (any, error) {
@@ -227,7 +227,7 @@ func TestPlanHandoffReportsWhetherTheAnswerWasWritten(t *testing.T) {
 				if err != nil {
 					return nil, err
 				}
-				return d.planReview(ctx, &request, *plan, value)
+				return d.planReview(ctx, d.pending.approvalTurn(), &request, *plan, value)
 			}
 			params := planPermission(t, "The approved plan", []string{"exit-plan-auto", "reject"})
 			serveRequest(t, handler, responderOutput{refuse: scenario.refuse}, "session/request_permission", params)
@@ -243,7 +243,7 @@ func TestPlanHandoffReportsWhetherTheAnswerWasWritten(t *testing.T) {
 					t.Fatal("the plan review was not offered")
 				}
 			}
-			if err := resolvePendingElicitation(&pending, form.ID, planImplement()); err != nil {
+			if err := pending.resolve(form.ID, planImplement()); err != nil {
 				t.Fatal(err)
 			}
 			select {
@@ -268,8 +268,8 @@ func TestPlanHandoffReportsWhetherTheAnswerWasWritten(t *testing.T) {
 }
 
 // A guardian answer waits for a harness that stopped reading, and while it
-// waits a cancel, a withdrawal and a presence change must still go through:
-// the write is never made under the lock that withdraws turns. When the
+// waits a stop decision and a presence change must still go through: the
+// write is never made under the lock that stops turns. When the
 // harness gives up, the review is not recorded and its slot goes back.
 func TestAGuardianAnswerStalledOnTheHarnessDoesNotHoldTheWithdrawalLock(t *testing.T) {
 	endpoint := &GuardianEndpoint{}
@@ -285,20 +285,19 @@ func TestAGuardianAnswerStalledOnTheHarnessDoesNotHoldTheWithdrawalLock(t *testi
 	case <-time.After(10 * time.Second):
 		t.Fatal("the guardian's answer was never written")
 	}
-	operations := make(chan string, 3)
+	operations := make(chan string, 2)
 	go func() {
-		d.pending.beginWithdrawal()
-		operations <- "beginWithdrawal"
-		d.pending.withdrawToolPermissions()
-		operations <- "withdrawToolPermissions"
+		if _, _, written, _ := d.pending.tryStop("", nil); written != nil {
+			operations <- "stop"
+		}
 		spec.OperatorAway.set(core.OperatorPresence{Revision: 1})
 		operations <- "set"
 	}()
-	for range 3 {
+	for range 2 {
 		select {
 		case <-operations:
 		case <-time.After(10 * time.Second):
-			t.Fatal("a withdrawal waits on the guardian's stalled answer")
+			t.Fatal("a stop decision or presence change waits on the guardian's stalled answer")
 		}
 	}
 	select {
@@ -320,16 +319,15 @@ func TestAGuardianAnswerStalledOnTheHarnessDoesNotHoldTheWithdrawalLock(t *testi
 	}
 }
 
-// turnWithdrawn is whether the bridge's turn has been withdrawn.
-func turnWithdrawn(d *bridgeDriver) bool {
-	state := d.pending.bridge.owner.lockState()
-	defer d.pending.bridge.owner.mu.Unlock()
-	_, withdrawn := state.withdrawnTurns[d.pending.bridge.id]
-	return withdrawn
+// cancelTestTurn stops whatever d's bridge runs, as Suspend does.
+func cancelTestTurn(d *bridgeDriver, connection *acp.Connection, terminals *TerminalRegistry) error {
+	s := servedSession{ctx: context.Background(), spec: d.spec, connection: connection, sessionID: "session",
+		pending: d.pending, terminals: terminals}
+	return s.cancelTurn(turnStop{})
 }
 
 // A turn's `session/cancel` follows a verdict that settled before the turn
-// was withdrawn: the verdict is stopped between its settlement and its write,
+// was stopped: the verdict is stopped between its settlement and its write,
 // the cancel starts, and only once the verdict is written may the cancel be.
 func TestACancelWaitsForAnApprovedGuardianAnswerBeforeSendingSessionCancel(t *testing.T) {
 	endpoint := &GuardianEndpoint{}
@@ -361,16 +359,8 @@ func TestACancelWaitsForAnApprovedGuardianAnswerBeforeSendingSessionCancel(t *te
 	}
 	cancelled := make(chan error, 1)
 	go func() {
-		cancelled <- cancelPromptTurn(context.Background(), connection, "session", terminals, d.pending)
+		cancelled <- cancelTestTurn(d, connection, terminals)
 	}()
-	// The turn is withdrawn at once, without waiting for the verdict's write
-	// (beginPromptCancel runs on the relay writer).
-	for deadline := time.Now().Add(10 * time.Second); !turnWithdrawn(d); {
-		if time.Now().After(deadline) {
-			t.Fatal("the withdrawal waits on the guardian's verdict")
-		}
-		time.Sleep(time.Millisecond)
-	}
 	select {
 	case err := <-cancelled:
 		t.Fatalf("the cancel finished before the settled verdict was written: %v", err)
@@ -424,7 +414,7 @@ func TestClosingTheConnectionEndsAStalledGuardianAnswerAndTheCancelWaitingOnIt(t
 	}
 	cancelled := make(chan error, 1)
 	go func() {
-		cancelled <- cancelPromptTurn(context.Background(), connection, "session", terminals, d.pending)
+		cancelled <- cancelTestTurn(d, connection, terminals)
 	}()
 	select {
 	case err := <-cancelled:
@@ -495,7 +485,7 @@ func TestAGuardianVerdictIsRecordedBeforeTheCancelReturnsAndSparesTheNextRequest
 	}
 	cancelled := make(chan error, 1)
 	go func() {
-		cancelled <- cancelPromptTurn(context.Background(), connection, "session", terminals, d.pending)
+		cancelled <- cancelTestTurn(d, connection, terminals)
 	}()
 	select {
 	case err := <-cancelled:

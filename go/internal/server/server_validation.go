@@ -908,6 +908,14 @@ func validateNewAction(action ControllerActionNew, snapshot *ViewerSnapshot) err
 	var allocation core.SessionResourceAllocation
 	if action.ResourceAllocation != nil {
 		allocation = *action.ResourceAllocation
+	} else if override := action.ContainerSizeOverride; override != (core.ContainerSizeOverride{}) {
+		// The daemon fills the field the caller left out. The smallest size
+		// the request can mean is checked here: if that is refused, so is
+		// whatever the daemon would resolve.
+		allocation = core.SessionResourceAllocationContainer(override.Apply(core.HostContainerSize{
+			Cpus:        core.MinimumContainerCpus,
+			MemoryBytes: core.MinimumContainerMemoryBytes,
+		}))
 	}
 	if err := targets.ValidateResourceAllocation(target.ResourceAllocationKind, allocation); err != nil {
 		return apiErrorBadRequest(err.Error())

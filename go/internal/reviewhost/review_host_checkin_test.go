@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -231,36 +232,88 @@ func TestReviewChainDeliveryDefersSupervisorCheckin(t *testing.T) {
 	gaShutdown(t, host)
 }
 
-func TestAnswerAfterBaselineClearsGate(t *testing.T) {
-	session := testSessionID("answer-after-baseline")
+// Hard-won: #1943: set_baseline cleared a paused check-in nobody had answered.
+func TestBaselineWaitsForCheckinAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		protocol uint32
+	}{
+		{"current worker", core.RelayProtocolVersion},
+		{"worker that cannot name the repository", core.RelayConcurrentReviewProtocol - 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			session := testSessionID("baseline-waits-for-checkin")
+			manager := newFakeManager(t, session)
+			environment := newFakeEnvironment()
+			pendingPushFindings(environment)
+			state := environment.storedState()
+			for _, id := range []string{"one", "two", "three"} {
+				state.RecordFindingsRound([]string{"/workspace/app"}, id)
+			}
+			card := "dec_three"
+			chain := state.ReviewChains["/workspace/app"]
+			chain.CheckinDecisionID = &card
+			state.ReviewChains["/workspace/app"] = chain
+			environment.setState(state)
+			environment.cards[card] = core.DecisionCard{DecisionID: card, SessionID: session, Status: core.DecisionCardStatusOpen}
+			before := environment.storedState()
+			host := SpawnIn(manager.control, pushConfig(), environment)
+			publishRelayProtocol(t, manager, session, tc.protocol)
+
+			request := groupCSetBase(t, host, session, "abc1234", nil)
+			if ConcurrentReviews(tc.protocol) {
+				_, action, reply := manager.nextReviewer(func(_ *string, action client.ReviewerAction) bool {
+					_, ok := action.(client.ReviewerActionResolveRepositories)
+					return ok
+				})
+				groupCMustSend(t, reply, answerFor(action))
+			}
+			if refusal := groupCRefused(t, awaitPush(t, request)); !strings.Contains(refusal, "Review paused for /workspace/app") || !strings.Contains(refusal, card) {
+				t.Fatalf("the refusal names the paused repository and its card: %s", refusal)
+			}
+			if extra := manager.tryNext(50 * time.Millisecond); extra != nil {
+				t.Fatalf("a refused base move reached the worker: %T", extra)
+			}
+			if after := environment.storedState(); !reflect.DeepEqual(after, before) {
+				t.Fatalf("a refused base move changed the stored state: %+v, want %+v", after, before)
+			}
+
+			if _, err := host.RespondReviewCheckin(testContext(t), store.RespondDecisionInput{SessionID: session, DecisionID: card, Kind: core.DecisionResponseKindOption, OptionID: "continue"}, "/workspace/app", 3); err != nil {
+				t.Fatal(err)
+			}
+			request = groupCSetBase(t, host, session, "abc1234", nil)
+			_, _, reply := manager.nextReviewer(func(_ *string, action client.ReviewerAction) bool {
+				_, ok := action.(client.ReviewerActionSetReviewBase)
+				return ok
+			})
+			groupCMustSend(t, reply, accepted(client.ReviewerOutcomeReviewBaseSet{Changed: true, Root: "/workspace/app", Commit: "abc1234", Tree: "tree"}))
+			groupCAccepted(t, awaitPush(t, request))
+			if chain := environment.storedState().ReviewChains["/workspace/app"]; chain.Round != 0 || chain.CheckinDecisionID != nil || chain.CheckinTarget != nil {
+				t.Fatalf("baseline did not reset chain: %+v", chain)
+			}
+			gaShutdown(t, host)
+		})
+	}
+}
+
+// A landed commit, or a base move under an older daemon, can restart a chain
+// while its card is still open.
+func TestAnswerAfterChainResetLeavesTheNewChainAlone(t *testing.T) {
+	session := testSessionID("answer-after-reset")
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
-	pendingPushFindings(environment)
-	state := environment.storedState()
+	var state core.TurnReviewState
 	for _, id := range []string{"one", "two", "three"} {
 		state.RecordFindingsRound([]string{"/workspace/app"}, id)
 	}
-	card := "dec_three"
-	chain := state.ReviewChains["/workspace/app"]
-	chain.CheckinDecisionID = &card
-	state.ReviewChains["/workspace/app"] = chain
+	state.ResetReviewRounds("/workspace/app")
 	environment.setState(state)
 	host := SpawnIn(manager.control, pushConfig(), environment)
-	request := groupCSetBase(t, host, session, "abc1234", nil)
-	_, _, reply := manager.nextReviewer(func(_ *string, action client.ReviewerAction) bool {
-		_, ok := action.(client.ReviewerActionSetReviewBase)
-		return ok
-	})
-	groupCMustSend(t, reply, accepted(client.ReviewerOutcomeReviewBaseSet{Changed: true, Root: "/workspace/app", Commit: "abc1234", Tree: "tree"}))
-	groupCAccepted(t, awaitPush(t, request))
-	if chain := environment.storedState().ReviewChains["/workspace/app"]; chain.Round != 0 || chain.CheckinDecisionID != nil || chain.CheckinTarget != nil {
-		t.Fatalf("baseline did not reset chain: %+v", chain)
-	}
-	if _, err := host.RespondReviewCheckin(testContext(t), store.RespondDecisionInput{SessionID: session, DecisionID: card, Kind: core.DecisionResponseKindOption, OptionID: "continue"}, "/workspace/app", 3); err != nil {
+	if _, err := host.RespondReviewCheckin(testContext(t), store.RespondDecisionInput{SessionID: session, DecisionID: "dec_three", Kind: core.DecisionResponseKindOption, OptionID: "continue"}, "/workspace/app", 3); err != nil {
 		t.Fatal(err)
 	}
-	if chain := environment.storedState().ReviewChains["/workspace/app"]; chain.Round != 0 || chain.IsArmed() {
-		t.Fatalf("answer rearmed chain: %+v", chain)
+	if chain := environment.storedState().ReviewChains["/workspace/app"]; chain.Round != 0 || chain.CheckedInRound != 0 || chain.IsArmed() {
+		t.Fatalf("the late answer changed the new chain: %+v", chain)
 	}
 	gaShutdown(t, host)
 }
