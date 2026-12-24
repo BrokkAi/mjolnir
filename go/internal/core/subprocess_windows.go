@@ -77,11 +77,13 @@ func spawnOwnedChild(command *exec.Cmd) (*childJob, error) {
 // command does that here: Windows closes it when this process ends. A process
 // that is killed after it created the command and before it assigned the job
 // leaves the command behind, suspended, with none of its code run (#2349).
-func CaptureUntilOwnerExits(ctx context.Context, command *exec.Cmd) (ProcessOutput, error) {
+//
+// Once stdout or stderr passes maxBytes, the job is closed and the call fails.
+func CaptureUntilOwnerExits(ctx context.Context, command *exec.Cmd, maxBytes int) (ProcessOutput, error) {
 	// A descendant can hold the output pipes for as long as it runs. Closing
 	// the job then ends it.
 	command.WaitDelay = ioDrainTimeout
-	return Capture(ctx, command)
+	return captureLimited(ctx, command, maxBytes)
 }
 
 // killAndReap kills a started command and waits for it.

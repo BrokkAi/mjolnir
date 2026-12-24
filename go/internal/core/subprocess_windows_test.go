@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -114,7 +115,7 @@ func TestAGuardedCommandDoesNotWaitForADescendantThatKeepsTheOutput(t *testing.T
 	command.Env = append(os.Environ(), role+"=1")
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	output, err := CaptureUntilOwnerExits(ctx, command)
+	output, err := CaptureUntilOwnerExits(ctx, command, math.MaxInt)
 	if err != nil {
 		t.Fatalf("the capture waited for the descendant: %v", err)
 	}

@@ -26,6 +26,7 @@ package core
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -479,7 +480,7 @@ func readBounded(pipe *os.File, output *boundedOutput, max int) error {
 			over := len(output.bytes) > max
 			output.mu.Unlock()
 			if over {
-				return fmt.Errorf("subprocess output exceeds %d bytes", max)
+				return outputLimitError(max)
 			}
 		}
 		if errors.Is(err, io.EOF) {
@@ -543,6 +544,30 @@ func (p *outputPipes) readBoth(stdout, stderr *boundedOutput, max int) <-chan er
 	return done
 }
 
+func outputLimitError(max int) error {
+	return fmt.Errorf("subprocess output exceeds %d bytes", max)
+}
+
+// limitedOutput collects one output stream of a command. Once the stream
+// passes max bytes it keeps err and calls stop, which must end the command.
+// The fields may be read once the command has been waited for.
+type limitedOutput struct {
+	// Not embedded: its ReadFrom would bypass Write.
+	buffer bytes.Buffer
+	max    int
+	stop   func()
+	err    error
+}
+
+func (o *limitedOutput) Write(chunk []byte) (int, error) {
+	if len(chunk) > o.max-o.buffer.Len() {
+		o.err = outputLimitError(o.max)
+		o.stop()
+		return 0, o.err
+	}
+	return o.buffer.Write(chunk)
+}
+
 // ContextCancelledWhen is a context that ends with parent, or once cancelled
 // reports true, which it is asked every 25 ms until stop is called. It takes
 // a cancellation flag to work that wants a context.
@@ -587,7 +612,16 @@ func ContextUntilInputCloses(parent context.Context, input io.Reader) (context.C
 // or size limit. Cancelling ctx kills its process group; output pipes drain
 // concurrently.
 func Capture(ctx context.Context, command *exec.Cmd) (ProcessOutput, error) {
-	var stdout, stderr bytes.Buffer
+	return captureLimited(ctx, command, math.MaxInt)
+}
+
+// captureLimited is Capture that kills the process group and fails once stdout
+// or stderr passes maxBytes.
+func captureLimited(ctx context.Context, command *exec.Cmd, maxBytes int) (ProcessOutput, error) {
+	running, stop := context.WithCancel(ctx)
+	defer stop()
+	stdout := limitedOutput{max: maxBytes, stop: stop}
+	stderr := limitedOutput{max: maxBytes, stop: stop}
 	command.Stdin = nil
 	command.Stdout, command.Stderr = &stdout, &stderr
 	prepareOwnedGroup(command)
@@ -602,18 +636,18 @@ func Capture(ctx context.Context, command *exec.Cmd) (ProcessOutput, error) {
 	go func() { waited <- waitForExit(command) }()
 	select {
 	case outcome := <-waited:
-		if outcome.err != nil {
-			return ProcessOutput{}, fmt.Errorf("capture subprocess output: %w", outcome.err)
+		if err := cmp.Or(stdout.err, stderr.err, outcome.err); err != nil {
+			return ProcessOutput{}, fmt.Errorf("capture subprocess output: %w", err)
 		}
-		return ProcessOutput{Status: outcome.state, Stdout: stdout.Bytes(), Stderr: stderr.Bytes()}, nil
-	case <-ctx.Done():
+		return ProcessOutput{Status: outcome.state, Stdout: stdout.buffer.Bytes(), Stderr: stderr.buffer.Bytes()}, nil
+	case <-running.Done():
 		// On Windows the job, not the group, holds what the command started,
 		// and a descendant that keeps an output pipe open would hold the wait.
 		group.Kill()
 		job.close()
 		_ = command.Process.Kill()
 		<-waited
-		return ProcessOutput{}, ctx.Err()
+		return ProcessOutput{}, cmp.Or(ctx.Err(), stdout.err, stderr.err)
 	}
 }
 

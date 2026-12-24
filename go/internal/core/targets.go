@@ -20,6 +20,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -3323,7 +3324,7 @@ func (e CancellableProcessExecutor) captureProcess(process *exec.Cmd, command *C
 		}
 		ctx, stop := ContextCancelledWhen(context.Background(), e.IsCancelled)
 		defer stop()
-		captured, err := CaptureUntilOwnerExits(ctx, process)
+		captured, err := CaptureUntilOwnerExits(ctx, process, math.MaxInt)
 		if err != nil {
 			if ctx.Err() != nil {
 				return CommandOutput{}, e.cancellationError(command.Purpose)
