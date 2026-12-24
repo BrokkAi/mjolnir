@@ -95,7 +95,9 @@ func TestWorkerExecutable() string {
 	}
 	// Keep the stamp's bytes in the executable: only a test that calls this
 	// links it.
-	testWorkerStampSink = testWorkerBuildStamp
+	testWorkerStampOnce.Do(func() {
+		testWorkerStampSink = testWorkerBuildStamp
+	})
 	path, err := os.Executable()
 	if err != nil {
 		panic(fmt.Sprintf("locate the running test executable: %v", err))
@@ -103,9 +105,12 @@ func TestWorkerExecutable() string {
 	return path
 }
 
-// testWorkerStampSink holds the test stamp so the linker keeps it, as Rust's
-// black_box does.
-var testWorkerStampSink string //nolint:unused // written so the linker keeps the stamp
+var (
+	testWorkerStampOnce sync.Once
+	// testWorkerStampSink holds the test stamp so the linker keeps it, as Rust's
+	// black_box does.
+	testWorkerStampSink string //nolint:unused // written so the linker keeps the stamp
+)
 
 func installed() BuildIdentity {
 	installedIdentity.mu.Lock()
