@@ -1817,6 +1817,20 @@ func targetLocatorOwnsContainer(l TargetLocator) bool {
 	panic(fmt.Sprintf("unclassified target locator %T", l))
 }
 
+// targetLocatorIsBare is whether a session runs on a machine directly. It is
+// false while no placement is recorded.
+func targetLocatorIsBare(l TargetLocator) bool {
+	switch l.(type) {
+	case TargetLocatorLocalBare, TargetLocatorSshBare, TargetLocatorSshHostBare:
+		return true
+	case nil, TargetLocatorLocalPodman, TargetLocatorLocalDocker, TargetLocatorAppleContainer,
+		TargetLocatorSshPodman, TargetLocatorSshDocker, TargetLocatorSshAppleContainer,
+		TargetLocatorSshNitro, TargetLocatorAwsEc2:
+		return false
+	}
+	panic(fmt.Sprintf("unclassified target locator %T", l))
+}
+
 func targetLocatorSkillsScope(l TargetLocator) SkillsScope {
 	if _, ok := l.(TargetLocatorLocalBare); ok {
 		return SkillsScopeLocalhost
@@ -3355,9 +3369,11 @@ func SessionOwnsContainer(session *SessionRecord) bool {
 	return session.State == SessionStateProvisioning || session.State == SessionStateStartupCleanup
 }
 
-// AppliedContainerSettings is the creation settings from the applied
-// snapshot, or the legacy request when no snapshot was recorded. A present
-// snapshot is authoritative even when its size is unknown.
+// AppliedContainerSettings is what a session's environment runs with now: the
+// creation settings from the applied snapshot, or the legacy request when no
+// snapshot was recorded. A present snapshot is authoritative even when its size
+// is unknown. A bare environment has neither a size nor attached directories;
+// the ones on the record are saved for a later container.
 type AppliedContainerSettings struct {
 	ResourceAllocation SessionResourceAllocation
 	AdditionalMounts   []AdditionalMount
@@ -3366,6 +3382,9 @@ type AppliedContainerSettings struct {
 // AppliedContainerSettingsOf is state.rs applied_container_settings (renamed:
 // the function and its result type share a name).
 func AppliedContainerSettingsOf(session *SessionRecord) AppliedContainerSettings {
+	if targetLocatorIsBare(session.Target) {
+		return AppliedContainerSettings{}
+	}
 	if session.TargetRuntime != nil && session.TargetRuntime.ContainerSettings != nil {
 		applied := session.TargetRuntime.ContainerSettings
 		return AppliedContainerSettings{applied.ResourceAllocation, applied.AdditionalMounts}
