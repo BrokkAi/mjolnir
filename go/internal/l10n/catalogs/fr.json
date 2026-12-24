@@ -337,10 +337,14 @@
     },
     "transcript role": {
       "Agent": "Agent",
+      "Automatic · quota recovery": "Automatique · récupération de quota",
+      "Automatic · server retry": "Automatique · nouvelle tentative du serveur",
       "Plan": "Plan",
       "Proposed plan": "Plan proposé",
       "Thinking": "Réflexion",
-      "Tool": "Outil"
+      "Tool": "Outil",
+      "You": "Vous",
+      "You · Decision": "Vous · Décision"
     },
     "transfer route": {
       "daemon stream": "flux via le daemon",

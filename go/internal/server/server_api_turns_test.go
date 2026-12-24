@@ -1031,3 +1031,55 @@ func TestHistoryAndALiveReviewFollowTheRequestAndTheTranscriptTextStaysEnglish(t
 		turnsRequireJSON(t, review, mustMarshal(t, test.verdict), "review", "verdict", "text")
 	}
 }
+
+// The labels of the messages Mjolnir delivered follow the request in earlier
+// history, which a person reads. The transcript, which agents read, is the same
+// answer in every language, and a role is an identifier on both.
+func TestHistoryLabelsFollowTheRequestAndTheTranscriptStaysEnglish(t *testing.T) {
+	card := core.DecisionCard{DecisionID: "dec_ship", Headline: "Ship it?", Options: []core.DecisionOption{{ID: "ship", Label: "Ship now"}}}
+	decision := core.DecisionResponseMailboxEvent(card, core.DecisionResponseKindOption, "ship", "note text", 900)
+	peer := core.MailboxEvent{Key: "peer-1", Source: "session_message", Body: core.MailboxEventBodySessionMessage{
+		From: core.Sender{Type: core.SenderSession, ID: "peer-id", Title: "Peer"}, Text: "peer text",
+	}}
+	items := []*core.TranscriptItem{
+		{StableID: core.MessageItemID(decision.Key), Position: 1, Body: core.TranscriptBodyMessage{Event: &decision}},
+		{StableID: core.MessageItemID(peer.Key), Position: 2, Body: core.TranscriptBodyMessage{Event: &peer}},
+	}
+	app, _ := apiApp(t, &FakeBackend{
+		history:    &core.TranscriptHistoryPage{Items: items, Frontier: 2},
+		transcript: &core.TranscriptPage{Items: items, LatestSeq: 2, Execution: core.MaterializedExecutionStateIdle{}},
+	}, nil)
+	get := func(path, language string) string {
+		t.Helper()
+		headers := map[string]string{"Authorization": apiBearer["Authorization"], "Accept-Language": language}
+		response := getWith(app, "/api/v1/sessions/session-1/"+path, headers)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d: %s", path, response.Code, response.Body.String())
+		}
+		return response.Body.String()
+	}
+	english := get("transcript", "en")
+	for i, want := range []struct{ role, text string }{
+		{"message", "Message from the user\n\nDecision "}, {"message", "Message from Peer\n\npeer text"},
+	} {
+		item := turnsValueAt(mustParse(t, english), "items", i)
+		if text, _ := turnsValueAt(item, "text").(string); turnsValueAt(item, "role") != want.role || !strings.HasPrefix(text, want.text) {
+			t.Errorf("transcript item %d is %v, want role %q and text %q", i, item, want.role, want.text)
+		}
+	}
+	for language, want := range map[string][2]string{
+		"en":    {"You · Decision", "Message from Peer"},
+		"fr":    {"Vous · Décision", "Message de Peer"},
+		"es":    {"Tú · Decisión", "Mensaje de Peer"},
+		"pt-BR": {"Você · Decisão", "Mensagem de Peer"},
+	} {
+		if got := get("transcript", language); got != english {
+			t.Errorf("%s: the transcript is %s, want the English answer %s", language, got, english)
+		}
+		history := mustParse(t, get("history", language))
+		for i, role := range []string{"user", "message"} {
+			turnsRequireJSON(t, history, mustMarshal(t, role), "items", i, "role")
+			turnsRequireJSON(t, history, mustMarshal(t, want[i]), "items", i, "label")
+		}
+	}
+}
