@@ -340,6 +340,9 @@ func saveMoveOperationWith(connection Queryer, operation *core.MoveOperation) er
 	if err := recordPreparedMoveEnvironment(connection, operation); err != nil {
 		return err
 	}
+	if err := queueSwitchedInPlaceNotice(connection, operation); err != nil {
+		return err
+	}
 	encoded, err := databaseMarshalJSON(operation)
 	if err != nil {
 		return err
@@ -356,6 +359,25 @@ func saveMoveOperationWith(connection Queryer, operation *core.MoveOperation) er
 		return err
 	}
 	return refuseFailedMoveStartupPromptsWith(connection, operation.Selection.SessionID)
+}
+
+// queueSwitchedInPlaceNotice queues the conversation's line about an in-place
+// Move in the transaction that first records the switch as settled. Every path
+// that settles one saves it here, and a settled switch never rolls back.
+func queueSwitchedInPlaceNotice(connection Queryer, operation *core.MoveOperation) error {
+	if !operation.SwitchedInPlace() {
+		return nil
+	}
+	prior, err := loadMoveOperationWith(connection, operation.Selection.SessionID)
+	if err != nil {
+		return err
+	}
+	if prior != nil && prior.OperationID == operation.OperationID && prior.SwitchedInPlace() {
+		return nil
+	}
+	words := operation.SwitchedInPlaceNotice()
+	_, err = insertSessionNoticeAs(connection, operation.NoticeCommandID(), operation.Selection.SessionID, words.English(), &words)
+	return err
 }
 
 func LoadMoveOperation(sessionID string) (*core.MoveOperation, error) {

@@ -15,6 +15,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -607,14 +608,18 @@ func TestRetryingAnInterruptedInPlaceMoveResumesTheSameOperation(t *testing.T) {
 // A session on a bare target can keep container settings saved for a later
 // container. Accepting an in-place Move removes them, and nothing else records
 // what they were, so the conversation says it once however the Move ends: on
-// its own, by a retry, or under the next daemon.
-func TestInPlaceMoveOnABareTargetSaysOnceWhichContainerSettingsItDropped(t *testing.T) { //nolint:tparallel // the defers run only in the serial child; the parent runs parallel subtests
+// its own, by a retry, or under the next daemon. It also says once that the
+// session switched, and only when it did.
+func TestInPlaceMoveSaysOnceThatItSwitchedAndWhichContainerSettingsItDropped(t *testing.T) { //nolint:tparallel // the defers run only in the serial child; the parent runs parallel subtests
 	skipLocalBareOnWindows(t)
 	const marker = "MJ_IN_PLACE_DROPPED_SETTINGS_CHILD"
 	if _, isChild := os.LookupEnv(marker); !isChild {
 		t.Parallel()
 		testName := t.Name()
 		cases := [][2]string{{"both", "unchanged"}, {"both", "other bare target"}}
+		for _, flow := range []string{"queue started", "other policy", "refused", "released", "quota", "quota retried"} {
+			cases = append(cases, [2]string{"none", flow})
+		}
 		for _, saved := range []string{"none", "size", "directories", "both"} {
 			for _, flow := range []string{"completed", "retried", "recovered"} {
 				cases = append(cases, [2]string{saved, flow})
@@ -661,28 +666,77 @@ func TestInPlaceMoveOnABareTargetSaysOnceWhichContainerSettingsItDropped(t *test
 	}[saved]
 
 	relayRoot := worker.SeedSourceRelay(fixture.WorkerRoot)
+	quota := strings.HasPrefix(flow, "quota")
+	if quota {
+		native := filepath.Join(fixture.WorkerRoot, "profile/projects/fixture/native-session.jsonl")
+		moveSessionMust(t, os.MkdirAll(filepath.Dir(native), 0o777))
+		moveSessionMust(t, os.WriteFile(native, []byte("{\"type\":\"assistant\"}\n"), 0o666))
+		relay := moveSessionOpenRelay(t, relayRoot)
+		moveSessionSeedQuotaAssessment(t, relay, "quota-user-turn")
+		relay.Shutdown()
+	}
 	channels := controller.StartSourceRelayManager(ctx, relayRoot)
 	runtime := func() *RuntimeState {
 		return moveTestRuntime(t, controller.Controller{Config: core.DeepClone(ctl.Config), State: ctl.State}, channels.Control)
 	}
 	profile := controller.InPlaceDestinationProfile
 	selection := core.MoveSelection{SessionID: record.ID, ProfileID: &profile, SkipKeepPaths: []string{}}
-	outcome, operationID := "completed", ""
+	outcome, operationID, destinationTarget := "completed", "", record.TargetTemplateID
+	queueWords := "Queued work was discarded; ready and idle. The interrupted prompt was not replayed."
+	var queue *core.ResumeQueueDisposition
+	// quotaMove is the automatic switch the daemon starts for a quota stop.
+	quotaMove := func(state *RuntimeState) (core.MoveOutcome, error) {
+		handle, err := channels.Control.WaitForSession(ctx, record.ID, 5*time.Second)
+		moveSessionMust(t, err)
+		moveSessionMust(t, handle.SyncNow(ctx))
+		request, err := state.prepareQuotaMove(ctx, record.ID, profile, &core.QuotaRecovery{
+			UserCommandID: "quota-user-turn", CompletedCommandID: "quota-user-turn", ProfileID: controller.InPlaceSourceProfile,
+		})
+		moveSessionMust(t, err)
+		return state.startQuotaMove(ctx, request, "the source reached its limit", core.QuotaMoveContinuationPrompt, nil)
+	}
 	switch flow {
 	case "unchanged":
 		outcome, profile = "unchanged", controller.InPlaceSourceProfile
 	case "other bare target":
-		other := "other-bare"
-		selection.TargetTemplateID = &other
-	case "retried", "recovered":
+		destinationTarget = "other-bare"
+		selection.TargetTemplateID = &destinationTarget
+	case "queue started":
+		start := core.ResumeQueueDispositionStart
+		queue, queueWords = &start, "Queued work was accepted. The interrupted prompt was not replayed."
+	case "other policy":
+		profile = controller.InPlaceSourceProfile
+		selection.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyNone}
+	case "refused":
+		// The worker refuses the reload, so the session stays on its source.
+		outcome = "failed"
+		moveSessionMust(t, os.WriteFile(filepath.Join(relayRoot, "reject-in-place-restart"), []byte("busy"), 0o666))
+	case "released":
+		// The daemon ended between recording the switch and hearing that the
+		// worker released its queue.
+		operation := controller.InPlaceOperation(ctl, profile)
+		operationID = operation.OperationID
+		worker.SeedInPlaceHold(relayRoot, operationID, true)
+		operation.InPlaceState.MarkHandoffComplete()
+		operation.InPlaceState.FenceDispatch(moveSessionStoreID(t, relayRoot))
+		core.MoveMachineStep(&operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindDispatchReleaseStarted})
+		moveSessionMust(t, store.SaveMoveOperation(&operation))
+	case "retried", "recovered", "quota retried":
 		// The daemon that accepted the Move ends before the worker's answer
 		// reaches it, and so before it delivers a notice.
 		moveSessionMust(t, os.WriteFile(filepath.Join(relayRoot, "lose-in-place-restart-reply"), []byte("test"), 0o666))
-		preparation, err := runtime().PrepareMoveSession(ctx, selection)
-		moveSessionMust(t, err)
-		admission := store.SessionAdmission(record.ID)
-		interrupted, err := ctl.MoveSessionManagedControlledWithAdmission(ctx, &admission, profilecatalog.NewProfileCatalog(ctx),
-			core.MoveSessionRequest{Preparation: preparation}, nil, moveSessionRecordingExecutor(), &channels.Control, func() {}, controller.LifecycleWorker{})
+		var interrupted core.MoveOutcome
+		var err error
+		if quota {
+			interrupted, err = quotaMove(runtime())
+		} else {
+			var preparation core.MovePreparation
+			preparation, err = runtime().PrepareMoveSession(ctx, selection)
+			moveSessionMust(t, err)
+			admission := store.SessionAdmission(record.ID)
+			interrupted, err = ctl.MoveSessionManagedControlledWithAdmission(ctx, &admission, profilecatalog.NewProfileCatalog(ctx),
+				core.MoveSessionRequest{Preparation: preparation}, nil, moveSessionRecordingExecutor(), &channels.Control, func() {}, controller.LifecycleWorker{})
+		}
 		moveSessionMust(t, err)
 		if interrupted.Outcome != "interrupted" {
 			t.Fatalf("outcome = %+v, want interrupted", interrupted)
@@ -695,7 +749,8 @@ func TestInPlaceMoveOnABareTargetSaysOnceWhichContainerSettingsItDropped(t *test
 	}
 
 	state := runtime()
-	if flow == "recovered" {
+	switch flow {
+	case "recovered", "released":
 		_, err := state.recoverMoves(ctx, []core.MoveOperation{moveSessionLoadMove(t)}, nil, nil)
 		moveSessionMust(t, err)
 		for deadline := time.Now().Add(20 * time.Second); moveSessionLoadMove(t).Phase != core.MovePhaseCompleted; {
@@ -704,10 +759,17 @@ func TestInPlaceMoveOnABareTargetSaysOnceWhichContainerSettingsItDropped(t *test
 			}
 			time.Sleep(20 * time.Millisecond)
 		}
-	} else {
-		preparation, err := state.PrepareMoveSession(ctx, selection)
-		moveSessionMust(t, err)
-		moved, err := state.MoveSession(ctx, core.MoveSessionRequest{Preparation: preparation})
+	default:
+		var moved core.MoveOutcome
+		var err error
+		if flow == "quota" {
+			moved, err = quotaMove(state)
+		} else {
+			var preparation core.MovePreparation
+			preparation, err = state.PrepareMoveSession(ctx, selection)
+			moveSessionMust(t, err)
+			moved, err = state.MoveSession(ctx, core.MoveSessionRequest{Preparation: preparation, Queue: queue})
+		}
 		moveSessionMust(t, err)
 		if moved.Outcome != outcome {
 			t.Fatalf("outcome = %+v, want %s", moved, outcome)
@@ -723,30 +785,42 @@ func TestInPlaceMoveOnABareTargetSaysOnceWhichContainerSettingsItDropped(t *test
 
 	handle, err := channels.Control.WaitForSession(ctx, record.ID, 5*time.Second)
 	moveSessionMust(t, err)
-	// lines are the conversation's lines about the settings, by command, and
-	// words is the last of them as it is translated.
-	var words *l10n.Message
+	// lines are the conversation's lines about the Move, by command, and words
+	// are the same lines as they are translated.
+	words := map[string]l10n.Message{}
 	lines := func() map[string]string {
 		moveSessionMust(t, handle.SyncNow(ctx))
 		projection, err := store.LoadMaterializedSession(record.ID)
 		moveSessionMust(t, err)
 		found := map[string]string{}
 		for _, item := range projection.Transcript {
-			if body, ok := item.Body.(core.TranscriptBodySystem); ok && strings.Contains(body.Text, "dropped") {
-				if body.Words == nil || body.Words.English() != body.Text {
-					t.Fatalf("the line cannot be translated: %+v", body)
-				}
-				words, found[item.StableID] = body.Words, body.Text
+			body, ok := item.Body.(core.TranscriptBodySystem)
+			if !ok || (!strings.Contains(body.Text, "dropped") && !strings.Contains(body.Text, "Switched from")) {
+				continue
 			}
+			if body.Words == nil || body.Words.English() != body.Text {
+				t.Fatalf("the line cannot be translated: %+v", body)
+			}
+			command := strings.TrimPrefix(item.StableID, "system:notice:")
+			words[command], found[command] = *body.Words, body.Text
 		}
 		return found
 	}
-	command := operationID + "-settings-notice"
 	expected := map[string]string{}
 	if want != "" {
-		expected["system:notice:"+command] = want
+		expected[operationID+"-settings-notice"] = want
 	}
-	// The Move's own end delivers the line; nothing else asks for it here.
+	switched := operationID + "-notice"
+	switch flow {
+	case "unchanged", "refused":
+	case "quota":
+		expected[switched] = fmt.Sprintf("Switched from %s to %s in place because the source reached its limit; the workspace and environment were kept. Continuing the interrupted work. Queued work was accepted.",
+			controller.InPlaceSourceProfile, profile)
+	default:
+		expected[switched] = fmt.Sprintf("Switched from %s / %s to %s / %s in place; the workspace and environment were kept. %s",
+			controller.InPlaceSourceProfile, record.TargetTemplateID, profile, destinationTarget, queueWords)
+	}
+	// The Move's own end delivers the lines; nothing else asks for them here.
 	queued := func() []store.SessionNotice {
 		notices, err := store.LoadSessionNotices(record.ID)
 		moveSessionMust(t, err)
@@ -761,11 +835,20 @@ func TestInPlaceMoveOnABareTargetSaysOnceWhichContainerSettingsItDropped(t *test
 	if got := lines(); !reflect.DeepEqual(got, expected) {
 		t.Fatalf("the conversation says %q, want %q", got, expected)
 	}
-	if want != "" {
-		// A daemon that ends between recording the line and forgetting the
+	if _, ok := expected[switched]; ok {
+		settled := moveSessionLoadMove(t)
+		moveSessionMust(t, store.SaveMoveOperation(&settled))
+		if again := queued(); len(again) != 0 {
+			t.Fatalf("saving the settled Move queued its line again: %+v", again)
+		}
+	}
+	if len(expected) != 0 {
+		// A daemon that ends between recording a line and forgetting its
 		// notice delivers it again.
-		_, err := handle.Submit(ctx, command, core.RecordNoticeOf(*words))
-		moveSessionMust(t, err)
+		for command := range expected {
+			_, err := handle.Submit(ctx, command, core.RecordNoticeOf(words[command]))
+			moveSessionMust(t, err)
+		}
 		if got := lines(); !reflect.DeepEqual(got, expected) {
 			t.Fatalf("after a second delivery the conversation says %q, want %q", got, expected)
 		}
