@@ -18,12 +18,6 @@ export function useTrackedActivity(): PriorityItem[] | null {
   return useActivityState(state => state.entries);
 }
 
-/** Current retained Activity in server order. */
-export function getPriorityActivityEntries(): readonly PriorityItem[] {
-  const tracked = useActivityState.getState().entries;
-  return tracked ?? useSessionStore.getState().meta?.priority_activity?.items ?? [];
-}
-
 /** Called by the displayed Activity view, including when it unmounts. */
 export function setActivityViewing(value: boolean, activity?: PriorityActivity): void {
   rendered = activity;

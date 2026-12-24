@@ -3160,6 +3160,50 @@ func TestARecordedNoticeBecomesASystemLineThatKeepsItsWords(t *testing.T) {
 	}
 }
 
+// The reply to a question keeps the words the worker recorded, through an
+// archive too. What agents and the guardian read of it stays English. Every
+// other user row has none: the session's worker packs its archive, and an older
+// one refuses a field it does not know there.
+func TestAnAnsweredQuestionBecomesAUserRowThatKeepsItsWords(t *testing.T) {
+	session := core.MaterializedSessionEmpty("reply-words")
+	words := l10n.Msg("%s\n\n%s", l10n.Msg("Settings"), l10n.MsgC("question reply", "Skipped"))
+	reply := words.English()
+	projectionApplyObservation(t, &session, core.RelayObservationElicitationResolved{ElicitationID: "q-1", Action: "decline", Reply: &reply, Words: &words})
+	projectionApplyObservation(t, &session, core.RelayObservationElicitationResolved{ElicitationID: "q-2", Action: "decline", Reply: &reply})
+	if len(session.Transcript) != 2 {
+		t.Fatalf("the transcript holds %d rows, want 2", len(session.Transcript))
+	}
+	for index, item := range session.Transcript {
+		canonical := canonicalItemShared(item)
+		restored := MaterializedTranscriptItemFromCanonical(&canonical)
+		for _, row := range []*core.TranscriptItem{item, &restored} {
+			body, ok := row.Body.(core.TranscriptBodyUser)
+			if !ok || TranscriptItemText(row) != "Settings\n\nSkipped" {
+				t.Fatalf("row %d reads %q, want the English reply of the user", index, TranscriptItemText(row))
+			}
+			if index == 1 {
+				if body.Words != nil {
+					t.Errorf("a reply recorded without words holds %+v", body.Words)
+				}
+				continue
+			}
+			if body.Words == nil || body.Words.In(l10n.For("fr")) != "Paramètres\n\nIgnoré" {
+				t.Errorf("the reply holds the words %+v", body.Words)
+			}
+		}
+	}
+	session.Transcript = append(session.Transcript, &core.TranscriptItem{StableID: "agent:1", Position: 9, Body: core.TranscriptBodyAgent{
+		Chunks: []json.RawMessage{json.RawMessage(`{"content":{"type":"text","text":"Skipping it."}}`)},
+	}})
+	evidence, err := Evidence(&session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if said := projectionJSONText(t, evidence); strings.Count(said, "Skipped") != 2 || strings.Contains(said, "question reply") {
+		t.Errorf("the authorization evidence is %s, want the English reply alone", said)
+	}
+}
+
 // The lines the projection writes itself from what the worker observed carry
 // their words too, so a warning reads in each reader's language while the
 // English text beside it stays what an older reader and the log show.

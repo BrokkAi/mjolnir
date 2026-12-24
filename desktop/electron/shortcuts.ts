@@ -1,5 +1,5 @@
 export const SHORTCUT_ACCELERATORS = { priority: 'CommandOrControl+Shift+Alt+P', dictate: 'CommandOrControl+Shift+Alt+M' } as const;
-export type ShortcutCommand = keyof typeof SHORTCUT_ACCELERATORS;
+type ShortcutCommand = keyof typeof SHORTCUT_ACCELERATORS;
 export type ShortcutStatus = Record<ShortcutCommand, 'registered' | 'unavailable' | 'disabled'>;
 
 type ShortcutAPI = Pick<typeof import('electron').globalShortcut, 'register' | 'unregister' | 'isRegistered'>;

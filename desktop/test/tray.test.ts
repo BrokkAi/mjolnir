@@ -23,7 +23,7 @@ function makeTray(platform: NodeJS.Platform = 'win32') {
   });
   const state = (patch: Partial<TrayState> = {}): TrayState => ({
     connectionId: 'a', pageIdentity: 'a-1', connected: true, count: 1, working: 3,
-    urgent: [{ sessionId: 's', decisionId: 'd', label: 'urgent' }], away: false, minimizeToTray: false,
+    urgent: [{ itemId: 'decision:d', sessionId: 's', targetSessionId: 's', decisionId: 'd', label: 'urgent' }], away: false, minimizeToTray: false,
     ...patch,
   });
   const choose = (item: MenuItemConstructorOptions, clicked: object = {}) =>
@@ -68,17 +68,17 @@ test('tray clicks survive a new report for the same page but reject removed targ
   controller.setState(state({
     count: 2,
     urgent: [
-      { sessionId: 's', decisionId: 'd', label: 'urgent' },
-      { sessionId: 't', decisionId: 'e', label: 'second' },
+      { itemId: 'decision:d', sessionId: 's', targetSessionId: 's', decisionId: 'd', label: 'urgent' },
+      { itemId: 'decision:e', sessionId: 't', targetSessionId: 't', decisionId: 'e', label: 'second' },
     ],
   }));
   choose(openPriority);
   choose(quickJump);
   assert.equal(priorityCount(), 1);
-  assert.deepEqual(opened, [{ sessionId: 's', decisionId: 'd', label: 'urgent' }]);
+  assert.deepEqual(opened, [{ itemId: 'decision:d', sessionId: 's', targetSessionId: 's', decisionId: 'd', label: 'urgent' }]);
 
   // A removed target is refused.
-  controller.setState(state({ urgent: [{ sessionId: 't', decisionId: 'e', label: 'second' }] }));
+  controller.setState(state({ urgent: [{ itemId: 'decision:e', sessionId: 't', targetSessionId: 't', decisionId: 'e', label: 'second' }] }));
   choose(quickJump);
   assert.equal(opened.length, 1);
 
@@ -86,7 +86,7 @@ test('tray clicks survive a new report for the same page but reject removed targ
   setConnection('b');
   controller.clearState();
   setConnection('a');
-  controller.setState(state({ pageIdentity: 'a-2', urgent: [{ sessionId: 's', decisionId: 'd', label: 'urgent' }] }));
+  controller.setState(state({ pageIdentity: 'a-2', urgent: [{ itemId: 'decision:d', sessionId: 's', targetSessionId: 's', decisionId: 'd', label: 'urgent' }] }));
   choose(openPriority);
   choose(quickJump);
   assert.equal(priorityCount(), 1);
