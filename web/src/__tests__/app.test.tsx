@@ -6,7 +6,7 @@ import { useActivitySinceViewed, useTrackedActivity } from '../stores/activitySi
 import { useSessionStore } from '../stores/useSessionStore';
 import { useTranscriptStore } from '../stores/useTranscriptStore';
 import { useUiStore } from '../stores/useUiStore';
-import { FakeEventSource, flush, jsonResponse, liveRow, loadScreens, mockFetch, priorityActivity, priorityItem, priorityNotifications, snapshot, transcript } from '../test-utils';
+import { cursor, entry, FakeEventSource, flush, jsonResponse, liveRow, loadScreens, mockFetch, priorityActivity, priorityItem, priorityNotifications, snapshot, transcript } from '../test-utils';
 
 beforeAll(loadScreens, 60_000);
 
@@ -80,6 +80,35 @@ describe('App shell', () => {
     act(() => useSessionStore.setState({ auth: 'signed_in', sessionsById: { s1: first }, meta: snapshot([], { meta: { priority_activity: priorityActivity([firstItem]) } }) }));
     expect(result.current).toBe(1);
     await act(async () => { await configureLanguage('en'); });
+  });
+
+  it('shows the open conversation in the language the daemon switches to, and keeps the draft', async () => {
+    const languageOf = (init?: RequestInit) => new Headers(init?.headers).get('accept-language');
+    mockFetch({
+      '/api/v1/snapshot': () => jsonResponse(snapshot([liveRow('s1')], { meta: { language: 'en' } })),
+      '/api/v1/conversations/s1': (_url, init) => jsonResponse(transcript({
+        entries: [entry(3, { role: 'system', label: 'system', lines: [`worded in ${languageOf(init)}`] })],
+      })),
+      '/api/v1/conversations/s1/read': () => new Response(null, { status: 204 }),
+    });
+    location.hash = '#conversation/s1';
+    useUiStore.setState({ route: { name: 'conversation', sessionId: 's1' }, implicitRoute: false });
+    render(<App />);
+    try {
+      expect(await screen.findByText('worded in en')).toBeInTheDocument();
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'half a thought' } });
+
+      act(() => FakeEventSource.last.emit('runtime', {
+        kind: 'delta', from: cursor(1), cursor: cursor(2), sessions: [], interned: {},
+        metadata: { revision: 2, server_time_ms: 2, generated_at: 't2', language: 'fr' },
+      }));
+      expect(await screen.findByText('worded in fr')).toBeInTheDocument();
+      expect(screen.queryByText('worded in en')).not.toBeInTheDocument();
+      expect(screen.getByRole('textbox')).toHaveValue('half a thought');
+    } finally {
+      act(() => useUiStore.getState().navigate({ name: 'workspace' }));
+      await act(async () => { await configureLanguage('en'); });
+    }
   });
 
   describe('the first screen of a bare URL', () => {

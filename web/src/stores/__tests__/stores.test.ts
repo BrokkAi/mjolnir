@@ -13,6 +13,7 @@ import {
   transcript,
 } from '../../test-utils';
 import { visiblePriorityNotificationCount } from '../priorityNotifications';
+import { configureLanguage } from '../../l10n';
 import { hasStartupAttention } from '../selectors';
 import { DETAIL_RETRY_BACKOFF_MS, pruneElicitationSubmissionsForSessions, retainSessionDetail, selectDetailError, selectSessionRow, useSessionStore } from '../useSessionStore';
 import { clearElicitationDraft, loadElicitationDraft, saveElicitationDraft } from '../../features/elicitation/elicitationDrafts';
@@ -2094,5 +2095,93 @@ describe('applyTranscriptResponse keeps the server row order', () => {
     );
     expect(reset.historyEpoch).toBe(1);
     expect(reset.loadingOlder).toBe(false);
+  });
+});
+
+describe('transcript cache: a change of language', () => {
+  const languageOf = (init?: RequestInit) => new Headers(init?.headers).get('accept-language') ?? '';
+  /** Every answer names the language it was asked for in, as the daemon words a row's label. */
+  const live = (language: string, id: number) => transcript({ latest_seq: id, entries: [entry(id, { stable_id: `m${id}`, label: language })] });
+  const page = (language: string, position: number) => ({
+    items: [{ stable_id: `old:${position}`, position, role: 'agent', label: language, text: 'earlier' }],
+    before: { position, stable_id: `old:${position}` },
+    frontier: 9,
+  });
+  const labels = (id: string) => {
+    const cached = transcripts().entries[id];
+    return [...cached.olderItems.map(item => item.label), ...cached.orderedIds.map(key => cached.entriesById[key].label)];
+  };
+  let stop: () => void;
+
+  beforeEach(async () => {
+    await configureLanguage('en');
+    stop = startTranscriptSync();
+  });
+
+  afterEach(async () => {
+    stop();
+    await configureLanguage('en');
+  });
+
+  it('drops every cached conversation and reads the open and watched ones again, keeping unanswered prompts', async () => {
+    const stopped = liveRow('split', { state: 'stopped', capabilities: { ...liveRow('split').capabilities, open: false, read_history: true } });
+    sessions().applySnapshot(snapshot([liveRow('other'), liveRow('main'), stopped], { sequence: 1 }));
+    const net = mockFetch({
+      '/api/v1/conversations/other': (_url, init) => jsonResponse(live(languageOf(init), 9)),
+      '/api/v1/conversations/main': (_url, init) => jsonResponse(live(languageOf(init), 9)),
+      '/api/v1/sessions/main/history': (_url, init) => jsonResponse(page(languageOf(init), 5)),
+      '/api/v1/sessions/split/history': (_url, init) => jsonResponse(page(languageOf(init), 5)),
+    });
+    await transcripts().openConversation('other');
+    await transcripts().openConversation('main');
+    await transcripts().loadEarlierHistory('main');
+    await transcripts().watchConversation('split');
+    transcripts().addOptimisticPrompt('main', 'cmd-1', 'not answered yet');
+    expect([labels('other'), labels('main'), labels('split')]).toEqual([['en'], ['en', 'en'], ['en']]);
+    const before = net.calls.length;
+
+    await configureLanguage('fr');
+    await flush();
+
+    expect(transcripts()).toMatchObject({ activeId: 'main', watchedIds: ['split'] });
+    // The whole window is asked for: an increment would leave the rows already loaded in English.
+    expect(net.urls().slice(before)).toEqual(['/api/v1/conversations/main', '/api/v1/sessions/split/history']);
+    expect([labels('main'), labels('split')]).toEqual([['fr'], ['fr']]);
+    expect(transcripts().entries.main.pendingLocalPrompts.map(prompt => prompt.text)).toEqual(['not answered yet']);
+    // A conversation nobody is looking at is read when it is opened, though its version has not moved.
+    await transcripts().openConversation('other');
+    expect(labels('other')).toEqual(['fr']);
+    await transcripts().loadEarlierHistory('main');
+    expect(labels('main')).toEqual(['fr', 'fr']);
+  });
+
+  it.each(['before', 'after'] as const)('discards answers asked for in the previous language that arrive %s the new ones', async order => {
+    sessions().applySnapshot(snapshot([liveRow('main')], { sequence: 1 }));
+    const held: { language: string; path: string; answer: (response: Response) => void }[] = [];
+    const hold = (path: string) => (_url: string, init?: RequestInit) =>
+      new Promise<Response>(answer => held.push({ language: languageOf(init), path, answer }));
+    const conversation = hold('live');
+    let holding = false;
+    mockFetch({
+      '/api/v1/conversations/main': (url, init) => holding ? conversation(url, init) : jsonResponse(live(languageOf(init), 9)),
+      '/api/v1/sessions/main/history': hold('history'),
+    });
+    await transcripts().openConversation('main');
+    holding = true;
+    // An increment and an earlier page are both on their way when the language changes.
+    void transcripts().syncConversation('main', { force: true });
+    void transcripts().loadEarlierHistory('main');
+    await configureLanguage('fr');
+    await flush();
+    const release = async (language: string) => {
+      for (const request of held.filter(one => one.language === language)) {
+        request.answer(jsonResponse(request.path === 'live' ? live(language, language === 'en' ? 12 : 9) : page(language, 5)));
+      }
+      await flush();
+    };
+    for (const language of order === 'before' ? ['en', 'fr'] : ['fr', 'en']) await release(language);
+    expect(labels('main')).toEqual(['fr']);
+    expect(transcripts().entries.main).toMatchObject({ latestSeq: 9, loading: false, loadingOlder: false, hasMoreHistory: true, historyCursor: null });
+    expect(held.map(({ language, path }) => `${language} ${path}`)).toEqual(['en live', 'en history', 'fr live']);
   });
 });
