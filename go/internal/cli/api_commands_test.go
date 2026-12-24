@@ -2613,7 +2613,7 @@ func TestGoldenSuspendRefusalAndDryRunOutput(t *testing.T) {
 		})
 	}
 	output := fmt.Sprintf("=== untracked refusal ===\n%s\n\n=== dry run ===\n%s\n=== dry run during rebase ===\n%s", refusal, dryRunClean, dryRunRebase)
-	output += "\n=== dry run with part of the keep directory unreadable ===\n" + unreadableKeep(12<<20)
+	output += "\n=== dry run with part of the keep directory unreadable ===\n" + unreadableKeep(12<<20+99_999) + unreadableKeep(1<<20-1) + unreadableKeep(1024)
 	output += "\n=== dry run with all of the keep directory unreadable ===\n" + unreadableKeep(0)
 	core.AssertGolden(t, "testdata", "api-suspend-consent", output)
 }

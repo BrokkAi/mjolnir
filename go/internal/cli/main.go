@@ -2165,7 +2165,7 @@ func formatSkipKeepSizes(sizes []core.SkipKeepSize, preflight *core.SuspendPrefl
 	var out strings.Builder
 	for _, skipped := range sizes {
 		incomplete := preflight != nil && slices.Contains(preflight.IncompleteSkipKeepPaths, skipped.Path)
-		fmt.Fprintf(&out, "  %s (%s)\n", skipped.Path, keepSizeLabel(skipped.Bytes, incomplete, core.FormatBytes))
+		fmt.Fprintf(&out, "  %s (%s)\n", skipped.Path, keepSizeLabel(skipped.Bytes, incomplete, core.FormatBytes, core.FormatBytesDown))
 	}
 	return out.String()
 }
@@ -2185,7 +2185,7 @@ func formatMoveDryRun(route *core.RoutePreview, skipKeepSizes []core.SkipKeepSiz
 			len(preflight.Untracked), len(preflight.NestedRepositories), len(preflight.UntrackedStashes)) + "\n")
 		if len(preflight.KeepDirs) > 0 && preflight.DryRun != nil {
 			out.WriteString(l10n.F("Keep directory contents to discard (%s):",
-				keepSizeLabel(preflight.DryRun.KeepDirBytes, preflight.KeepDirBytesIncomplete, core.FormatBytes)) + "\n")
+				keepSizeLabel(preflight.DryRun.KeepDirBytes, preflight.KeepDirBytesIncomplete, core.FormatBytes, core.FormatBytesDown)) + "\n")
 			for _, dir := range preflight.KeepDirs {
 				fmt.Fprintf(&out, "  - %s\n", dir.Title)
 			}

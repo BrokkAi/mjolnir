@@ -1,7 +1,8 @@
 import type { RawConversionPreview as RawConversionPreviewData } from '../../api/types';
 import { activeLocale, t, tf, tn } from '../../l10n';
 
-export function formatBytes(bytes: number | undefined): string {
+/** Rounds to the nearest shown digit, or down when the size is a minimum. */
+export function formatBytes(bytes: number | undefined, down = false): string {
   const value = Number(bytes ?? 0);
   if (!Number.isFinite(value) || value < 0) return '0 B';
   const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
@@ -12,6 +13,7 @@ export function formatBytes(bytes: number | undefined): string {
     unit += 1;
   }
   const digits = scaled < 10 && unit > 0 ? 1 : 0;
+  if (down) scaled = Math.floor(scaled * 10 ** digits) / 10 ** digits;
   const number = (digits ? scaled : Math.round(scaled)).toLocaleString(activeLocale(), {
     minimumFractionDigits: digits,
     maximumFractionDigits: digits,

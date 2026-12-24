@@ -39,7 +39,7 @@ export type MoveViewProps = { workspaceId: string; sessionId: string };
 /** An incomplete size leaves out files that could not be read. */
 function keepSizeLabel(bytes: number, incomplete = false): string {
   if (!incomplete) return formatBytes(bytes);
-  return bytes === 0 ? t('size unknown') : tf('at least %s', formatBytes(bytes));
+  return bytes === 0 ? t('size unknown') : tf('at least %s', formatBytes(bytes, true));
 }
 
 function describe(error: unknown): string {
