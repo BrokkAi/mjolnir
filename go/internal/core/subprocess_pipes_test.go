@@ -153,6 +153,31 @@ sys.exit(23)
 	}
 }
 
+// A guarded command that floods its output is stopped at the limit, whether it
+// goes on, waits or fails. Output up to the limit is kept whole.
+func TestAGuardedCommandIsStoppedWhenItsOutputPassesTheLimit(t *testing.T) {
+	const limit = 128 * 1024
+	capture := func(script string) (ProcessOutput, error) {
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		return CaptureUntilOwnerExits(ctx, exec.Command(subprocessShell(t), "-c", script), limit)
+	}
+	for _, script := range []string{
+		"trap '' PIPE; while :; do head -c 65536 /dev/zero; done",
+		"trap '' PIPE; while :; do head -c 65536 /dev/zero >&2; done",
+		"head -c 131073 /dev/zero; sleep 300",
+		"head -c 131073 /dev/zero; exit 3",
+	} {
+		if _, err := capture(script); err == nil || !strings.Contains(err.Error(), "output exceeds 131072 bytes") {
+			t.Errorf("%s: error = %v", script, err)
+		}
+	}
+	output, err := capture("head -c 131072 /dev/zero; head -c 131072 /dev/zero >&2")
+	if err != nil || len(output.Stdout) != limit || len(output.Stderr) != limit {
+		t.Fatalf("read %d and %d bytes: %v", len(output.Stdout), len(output.Stderr), err)
+	}
+}
+
 func TestBoundedCaptureDrainsLargePipesAndStopsOnOverflowOrTimeout(t *testing.T) {
 	output, err := RunBounded(context.Background(),
 		exec.Command(subprocessShell(t), "-c", "head -c 131072 /dev/zero; head -c 131072 /dev/zero >&2"), 200_000, 10*time.Second)
