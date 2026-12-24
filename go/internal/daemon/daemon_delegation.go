@@ -1187,7 +1187,7 @@ func settleChild(ctx context.Context, state *RuntimeState, backend *ApiBackend, 
 			err = state.ReviewHost().ReviewerFinished(ctx, relation.ParentSessionID, childID, answer)
 		} else {
 			err = state.ReviewHost().ReviewerEndedWithoutHandback(ctx, relation.ParentSessionID, childID,
-				l10n.Msg("the reviewer's turn ended (%s) without a handback", outcome.Outcome))
+				l10n.Msg("the reviewer's turn ended (%s) without a handback", core.TurnOutcomeWords(outcome.Outcome)))
 		}
 		if err != nil {
 			return nil, err

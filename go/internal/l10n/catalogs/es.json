@@ -224,6 +224,14 @@
     "runtime choice": {
       "Apple container": "Contenedor de Apple"
     },
+    "session end": {
+      "destroyed-with-data-loss": "destruida con pérdida de datos",
+      "error": "error",
+      "lost": "perdida",
+      "parked": "en reposo",
+      "removed": "eliminada",
+      "stopped": "detenida"
+    },
     "session filter": {
       "blocked": "bloqueadas",
       "done": "terminadas",
@@ -325,6 +333,14 @@
       "direct pull": "pull directo",
       "direct push": "push directo",
       "same-host pipe": "pipe en el mismo host"
+    },
+    "turn outcome": {
+      "completed, end of turn": "completado, fin del turno",
+      "completed, waiting for input": "completado, a la espera de respuesta",
+      "failed: %s": "falló: %s",
+      "failed: quota limit reached": "falló: límite de cuota alcanzado",
+      "failed: unknown failure": "falló: causa desconocida",
+      "interrupted": "interrumpido"
     },
     "usage filter": {
       "All": "Todos"

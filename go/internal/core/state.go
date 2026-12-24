@@ -407,29 +407,31 @@ func unmarshalTurnOutcomeKind(data []byte) (TurnOutcomeKind, error) {
 }
 
 // turnOutcomeKindString is the Display impl of TurnOutcomeKind.
-func turnOutcomeKindString(kind TurnOutcomeKind) string {
+func turnOutcomeKindString(kind TurnOutcomeKind) string { return TurnOutcomeWords(kind).English() }
+
+// TurnOutcomeWords is how a turn ended, for each reader to word. A stop reason
+// and a failure's text stay as they were reported.
+func TurnOutcomeWords(kind TurnOutcomeKind) l10n.Message {
 	result := kind.Result()
 	switch result.Kind {
 	case TurnResultKindCompleted:
-		return "completed, end of turn"
+		return l10n.MsgC("turn outcome", "completed, end of turn")
 	case TurnResultKindInputRequired:
-		return "completed, waiting for input"
+		return l10n.MsgC("turn outcome", "completed, waiting for input")
 	case TurnResultKindCancelled, TurnResultKindInterrupted:
-		return "interrupted"
+		return l10n.MsgC("turn outcome", "interrupted")
 	case TurnResultKindFailed, TurnResultKindRejected:
 		if result.Kind == TurnResultKindFailed && result.Reason != nil && *result.Reason == OutcomeReasonQuotaLimit {
-			return "failed: quota limit reached"
+			return l10n.MsgC("turn outcome", "failed: quota limit reached")
 		}
-		message := "unknown failure"
-		if result.Message != nil {
-			message = *result.Message
+		if result.Message == nil {
+			return l10n.MsgC("turn outcome", "failed: unknown failure")
 		}
 		if result.StopReason != nil {
-			return "failed: " + stopReasonWords(message)
+			return l10n.MsgC("turn outcome", "failed: %s", stopReasonWords(*result.Message))
 		}
-		first, _, _ := strings.Cut(message, "\n")
-		first = strings.TrimSuffix(first, "\r")
-		return "failed: " + strings.TrimSpace(first)
+		first, _, _ := strings.Cut(*result.Message, "\n")
+		return l10n.MsgC("turn outcome", "failed: %s", strings.TrimSpace(first))
 	}
 	panic(fmt.Sprintf("unclassified turn result kind %q", string(result.Kind)))
 }
@@ -1355,6 +1357,26 @@ func (s SessionState) DisplayLabel() string {
 		return l10n.T("DestroyedWithDataLoss")
 	}
 	return string(s)
+}
+
+// EndWords is the state a session ended in, for a sentence each reader words.
+// Its English is the wire spelling.
+func (s SessionState) EndWords() l10n.Message {
+	switch s {
+	case SessionStateStopped:
+		return l10n.MsgC("session end", "stopped")
+	case SessionStateParked:
+		return l10n.MsgC("session end", "parked")
+	case SessionStateLost:
+		return l10n.MsgC("session end", "lost")
+	case SessionStateError:
+		return l10n.MsgC("session end", "error")
+	case SessionStateDestroyedWithDataLoss:
+		return l10n.MsgC("session end", "destroyed-with-data-loss")
+	default:
+		// A session does not end in any other state.
+		return l10n.Msg("%s", s.AsStr())
+	}
 }
 
 // SessionStateFromStored reads a stored spelling. Rows written before the

@@ -629,7 +629,7 @@ func TestARestoredReviewerWhoseSessionAlreadyEndedFailsItsRole(t *testing.T) {
 	session := testSessionID("restored-start")
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
-	environment.setStanding("busy-child-1", ChildStanding{Ended: strPtr("stopped")})
+	environment.setStanding("busy-child-1", ChildStanding{Ended: endedAs(core.SessionStateStopped)})
 	host, children := restoreBusyGroupWithRetry(t, manager, environment, 2, 50*time.Millisecond, "busy-child-1")
 
 	realDefect := "real defect"
@@ -658,7 +658,7 @@ func TestARestoredReviewerWhoseStandingCannotBeReadWaitsAndReadsAgain(t *testing
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
 	environment.failNextStandingRead("busy-child-1", "database is locked")
-	environment.setStanding("busy-child-1", ChildStanding{Ended: strPtr("stopped")})
+	environment.setStanding("busy-child-1", ChildStanding{Ended: endedAs(core.SessionStateStopped)})
 	host, children := restoreBusyGroupWithRetry(t, manager, environment, 2, 50*time.Millisecond, "busy-child-1")
 
 	// The unread child is neither started nor failed while the read fails.
@@ -698,7 +698,7 @@ func TestAnEndedReviewerWhoseStandingCannotBeReadIsReadAgainBeforeItSettles(t *t
 	host, children := restoreBusyGroupWithRetry(t, manager, environment, 2, 50*time.Millisecond)
 	environment.failNextStandingRead(children[0], "database is locked")
 	environment.setStanding(children[0], ChildStanding{
-		Ended:    strPtr("stopped"),
+		Ended:    endedAs(core.SessionStateStopped),
 		Handback: storedHandback(t, environment, "reviewer-1", "real defect"),
 	})
 
@@ -769,7 +769,7 @@ func TestAReviewerThatEndedBehindAFailingSaveIsSettledFromItsStanding(t *testing
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
 	host, children := restoreBusyGroupWithRetry(t, manager, environment, 2, 50*time.Millisecond)
-	environment.setStanding(children[1], ChildStanding{Ended: strPtr("stopped")})
+	environment.setStanding(children[1], ChildStanding{Ended: endedAs(core.SessionStateStopped)})
 
 	// Reviewer 1's outcome is saving, and both it and the next save fail.
 	gate := environment.blockSaves()
@@ -823,7 +823,7 @@ func TestAnEndedReviewersHandbackForAnotherCommandIsNotItsAnswer(t *testing.T) {
 	host, children := restoreBusyGroupWithRetry(t, manager, environment, 2, 50*time.Millisecond)
 	stale := storedHandback(t, environment, "reviewer-1", "an earlier task's report")
 	stale.CommandID = "another-command"
-	environment.setStanding(children[0], ChildStanding{Ended: strPtr("stopped"), Handback: stale})
+	environment.setStanding(children[0], ChildStanding{Ended: endedAs(core.SessionStateStopped), Handback: stale})
 
 	host.ChildEnded(children[0], l10n.Msg("the reviewer's session ended (stopped)"))
 	other := "other"
@@ -937,7 +937,7 @@ func TestAReviewerThatEndsWithAnUndeliveredHandbackResolvesWithIt(t *testing.T) 
 		t.Fatalf("the handback answers its recovered turn with %v, want real defect", answer)
 	}
 	handback.CommandID = recovered
-	environment.setStanding(children[0], ChildStanding{Ended: strPtr("stopped"), Handback: handback})
+	environment.setStanding(children[0], ChildStanding{Ended: endedAs(core.SessionStateStopped), Handback: handback})
 
 	host.ChildEnded(children[0], l10n.Msg("the reviewer's session ended (stopped)"))
 	noFindings := "No findings."
@@ -963,7 +963,7 @@ func TestARestoredReviewerCanHandBackItsPreloadedPrompt(t *testing.T) {
 	startupKey := core.SubagentKindReviewer.StartupRequestKey("key-" + children[0])
 	group := core.GeneratedPromptSubagentSpawnID(startupKey)
 	handback.CommandID = store.StartupStepID(group, "prompt")
-	environment.setStanding(children[0], ChildStanding{Ended: strPtr("stopped"), Handback: handback})
+	environment.setStanding(children[0], ChildStanding{Ended: endedAs(core.SessionStateStopped), Handback: handback})
 	host.ChildEnded(children[0], l10n.Msg("the reviewer's session ended (stopped)"))
 	noFindings := "No findings."
 	finishChild(t, host, environment, session, children[1], &noFindings)

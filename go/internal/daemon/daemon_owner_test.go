@@ -94,6 +94,10 @@ func TestAReviewerChildPassingThroughStartupCleanupHasNotEnded(t *testing.T) {
 	if reason, ok := step(core.SessionStateStartupCleanup, core.SessionStateError); !ok || !strings.Contains(reason.English(), "ended") {
 		t.Fatalf("StartupCleanup to Error = %q, %v; want an ended reason", reason, ok)
 	}
+	reason, _ := step(core.SessionStateRunning, core.SessionStateError)
+	if french := reason.In(l10n.For("fr")); !strings.Contains(french, "(erreur)") {
+		t.Errorf("a French reader sees %q, want the state in French too", french)
+	}
 	if _, ok := step(core.SessionStateRunning, core.SessionStateStopped); !ok {
 		t.Fatal("Running to Stopped did not end the reviewer")
 	}

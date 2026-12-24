@@ -384,7 +384,7 @@ func TestABriefWriterThatEndsWithARecordedStartupHandbackKeepsItsBrief(t *testin
 	host := SpawnIn(manager.control, armedWithWriter(), environment)
 	writer := openAReviewToItsFirstPoll(t, manager, host, environment)
 	handback := storedHandback(t, environment, "brief-writer", "## Paths\n- `a.rs:1` calls `b.rs:2`")
-	environment.setStanding(writer, ChildStanding{Ended: strPtr("stopped"), Handback: handback})
+	environment.setStanding(writer, ChildStanding{Ended: endedAs(core.SessionStateStopped), Handback: handback})
 	host.ChildEnded(writer, l10n.Msg("%s", "writer ended after recording its brief"))
 	reviewer := waitForNthChild(t, environment, 2)
 	prompt := environment.childList()[1].prompt
@@ -472,7 +472,7 @@ func restartWhileTheWriterEnded(t *testing.T, name string, handback *string, out
 			},
 		},
 	}}})
-	standing := ChildStanding{Ended: strPtr("stopped")}
+	standing := ChildStanding{Ended: endedAs(core.SessionStateStopped)}
 	if handback != nil {
 		standing.Handback = storedHandback(t, environment, "brief-writer", *handback)
 	}

@@ -333,9 +333,9 @@ func reviewerChildEnd(before *core.StateState, id string, after *core.SessionRec
 	}
 	if sessionruntime.SessionHasEnded(after.State) {
 		if after.LastError != nil {
-			return l10n.Msg("the reviewer's session ended (%s): %s", after.State.AsStr(), *after.LastError), true
+			return l10n.Msg("the reviewer's session ended (%s): %s", after.State.EndWords(), *after.LastError), true
 		}
-		return l10n.Msg("the reviewer's session ended (%s)", after.State.AsStr()), true
+		return l10n.Msg("the reviewer's session ended (%s)", after.State.EndWords()), true
 	}
 	return l10n.Message{}, false
 }
