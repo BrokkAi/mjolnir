@@ -52,6 +52,9 @@ func (c *Controller) ReconnectLegacyRestart(ctx context.Context, sessionID strin
 		if err != nil {
 			return false, err
 		}
+		// This call only observes the worker; the session actor makes its own
+		// connection.
+		defer connection.Close()
 		if connection.OperationalState().Execution == core.RelayExecutionStateClosed {
 			if err := executor.EndResumableWork("restore sealed legacy Restart"); err != nil {
 				return false, err
@@ -288,6 +291,14 @@ func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admissio
 	if err != nil {
 		return false, err
 	}
+	// The replacement connection is closed on every exit that has not handed
+	// it to the lease. A recovered upgrade has no lease to hand it to.
+	handedOn := false
+	defer func() {
+		if !handedOn {
+			connection.Close()
+		}
+	}()
 	if _, err := sessionruntime.WaitForNativeSession(ctx, connection, executor, record.HarnessKind); err != nil {
 		return false, err
 	}
@@ -303,6 +314,7 @@ func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admissio
 	if lease != nil {
 		replacing := lease
 		lease = nil
+		handedOn = true
 		replacing.finishReplacement(*connection)
 	}
 	return true, nil
