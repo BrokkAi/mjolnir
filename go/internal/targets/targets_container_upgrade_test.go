@@ -191,6 +191,7 @@ func inspectFixture(locator *core.TargetsTargetLocator, securityOpt []string) (R
 		"/workspace/session-fixture",
 		"/var/lib/hel/workers/session-fixture",
 		map[string]struct{}{},
+		false,
 		retainedInspectionExecutor(retainedInspection(securityOpt)),
 	)
 }
@@ -235,6 +236,7 @@ func TestRetainedGpuOverridesRequireALabelAndOnlyAllowGpuDevices(t *testing.T) {
 				"/workspace/session-fixture",
 				"/var/lib/hel/workers/session-fixture",
 				map[string]struct{}{},
+				false,
 				retainedInspectionExecutor(string(encoded)),
 			)
 		}
@@ -339,6 +341,41 @@ func TestRetainedPodmanContainerMayCarryTheManagedSecurityOption(t *testing.T) {
 	}
 }
 
+// Nothing runs in a stopped container, so its tools are unknown rather than
+// missing. A parked session's upgrade checks them after it has woken.
+func TestOnlyAParkedSessionsStoppedContainerDefersTheTarCheck(t *testing.T) {
+	var inspection []map[string]any
+	if err := json.Unmarshal([]byte(retainedInspection([]string{})), &inspection); err != nil {
+		t.Fatal(err)
+	}
+	inspection[0]["Mounts"].([]any)[0].(map[string]any)["Destination"] = "/workspace"
+	for _, test := range []struct{ running, parked, checks bool }{
+		{running: false, parked: true, checks: false},
+		{running: true, parked: true, checks: true},
+		{running: false, parked: false, checks: true},
+	} {
+		inspection[0]["State"] = map[string]any{"Running": test.running}
+		encoded, err := json.Marshal(inspection)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fixture := retainedInspectionExecutor(string(encoded))
+		checked := false
+		executor := &testExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			if command.Purpose == "verify control-state transfer support" {
+				checked = true
+				return core.CommandOutput{Status: 125}, nil
+			}
+			return fixture.Execute(command)
+		}}
+		_, err = InspectRetainedContainer(localPodmanLocator("container-name", core.TargetsPodmanWorkspaceLocator{}), "session-fixture", "example/image:new", "operation-fixture",
+			"/workspace/session-fixture", "/var/lib/hel/workers/session-fixture", map[string]struct{}{}, test.parked, executor)
+		if checked != test.checks || (err != nil) != test.checks {
+			t.Errorf("%+v: checked %v, error %v", test, checked, err)
+		}
+	}
+}
+
 func TestUpgradeShedsEnvironmentTheSessionNowDeliversFromASecretReference(t *testing.T) {
 	locator := localPodmanLocator("container-name", core.TargetsPodmanWorkspaceLocator{})
 	var inspection []map[string]any
@@ -358,6 +395,7 @@ func TestUpgradeShedsEnvironmentTheSessionNowDeliversFromASecretReference(t *tes
 		"/workspace/session-fixture",
 		"/var/lib/hel/workers/session-fixture",
 		map[string]struct{}{"API_KEY": {}},
+		false,
 		retainedInspectionExecutor(string(encoded)),
 	)
 	if err != nil {
@@ -606,7 +644,7 @@ func TestReplacementRecoveryReattachesTheSameStorageWithoutACheckpoint(t *testin
 	}) {
 		t.Fatalf("%q", source.HostConfig.CapAdd)
 	}
-	_, err = InspectRetainedContainer(locator, session, "ghcr.io/brokkai/mjolnir/session-base:2.52.0", "unsupported", workspace, root, map[string]struct{}{}, core.ProcessExecutor{})
+	_, err = InspectRetainedContainer(locator, session, "ghcr.io/brokkai/mjolnir/session-base:2.52.0", "unsupported", workspace, root, map[string]struct{}{}, false, core.ProcessExecutor{})
 	if err == nil || !strings.Contains(err.Error(), "oversized environment") {
 		t.Fatalf("%v", err)
 	}
@@ -643,7 +681,7 @@ func TestReplacementRecoveryReattachesTheSameStorageWithoutACheckpoint(t *testin
 	script := fmt.Sprintf("set -eu; mkdir -p '%s/uncheckpointed-cache' '%s'; printf workspace >'%s/uncheckpointed-cache/marker'; printf cache >/cache/marker; printf journal >'%s/journal-marker'; printf manual >/manual-layer-marker",
 		workspace, root, workspace, root)
 	mustChecked(t, &host, "exec", name, "sh", "-c", script)
-	plan, err := InspectRetainedContainer(locator, session, "ghcr.io/brokkai/mjolnir/session-base:2.52.0", "test-operation", workspace, root, map[string]struct{}{}, core.ProcessExecutor{})
+	plan, err := InspectRetainedContainer(locator, session, "ghcr.io/brokkai/mjolnir/session-base:2.52.0", "test-operation", workspace, root, map[string]struct{}{}, false, core.ProcessExecutor{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -685,7 +723,7 @@ func TestReplacementRecoveryReattachesTheSameStorageWithoutACheckpoint(t *testin
 	if !reflect.DeepEqual(upgraded.HostConfig.CapAdd, source.HostConfig.CapAdd) {
 		t.Fatalf("%q %q", upgraded.HostConfig.CapAdd, source.HostConfig.CapAdd)
 	}
-	replacement, err := InspectRetainedContainer(locator, session, plan.TargetImage, "observation", workspace, root, map[string]struct{}{}, core.ProcessExecutor{})
+	replacement, err := InspectRetainedContainer(locator, session, plan.TargetImage, "observation", workspace, root, map[string]struct{}{}, false, core.ProcessExecutor{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -708,7 +746,7 @@ func TestReplacementRecoveryReattachesTheSameStorageWithoutACheckpoint(t *testin
 		t.Fatalf("%v %v", record, err)
 	}
 	// A layout we cannot preserve must fail before any container mutation.
-	if _, err := InspectRetainedContainer(locator, session, plan.TargetImage, "unsupported", "/layer-only-workspace", root, map[string]struct{}{}, core.ProcessExecutor{}); err == nil {
+	if _, err := InspectRetainedContainer(locator, session, plan.TargetImage, "unsupported", "/layer-only-workspace", root, map[string]struct{}{}, false, core.ProcessExecutor{}); err == nil {
 		t.Fatal("a layer-only workspace was accepted")
 	}
 	if record := mustInspect(t, &host, plan.Name); record.ID != replacement.SourceID {
@@ -963,7 +1001,7 @@ func TestNitroReplacementSwapsTheRootOfTheStoppedVMAndResumesAfterEachFailure(t 
 	for _, failing := range []string{"", "stop", "container replace-root apply", "start"} {
 		engine := newFakeNitroEngine(t, session)
 		plan, err := InspectRetainedContainer(locator, session, "example/image:new", "op1",
-			"/workspace/session-fixture", "/var/lib/hel/workers/session-fixture", map[string]struct{}{}, engine)
+			"/workspace/session-fixture", "/var/lib/hel/workers/session-fixture", map[string]struct{}{}, false, engine)
 		if err != nil {
 			t.Fatal(err)
 		}

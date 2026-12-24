@@ -217,6 +217,25 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 			return nil
 		}
 		existing = &loaded.intent
+	} else {
+		if request.Selection.Settings == nil && !request.Selection.Available {
+			return errors.New("this container already uses the selected image")
+		}
+		// The upgrade reserves a live worker, and a parked session has none. Wake
+		// it before the intent exists, so a failed wake leaves none behind. The
+		// hold keeps the session from parking until the upgrade is accepted. A
+		// session that housekeeping suspended is not woken; admission refuses it.
+		release := r.HoldSessionInput(sessionID)
+		defer release()
+		r.waitForPark(ctx, sessionID)
+		if withOwner(r, func(owner *runtimeStateOwner) bool {
+			_, _, waking := owner.unparkable(sessionID)
+			return waking
+		}) {
+			if err := r.UnparkSession(ctx, sessionID); err != nil {
+				return err
+			}
+		}
 	}
 	var phase lifecyclePhase = lifecyclePhaseExecuting{}
 	if existing != nil && existing.Phase == store.SessionRestartPhaseRecreatingContainer {
@@ -294,9 +313,6 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 				}
 				if preview := plan.Preview(sessionID); !containerUpgradePreviewsEqual(&preview, &request.Selection) {
 					return store.SessionRestartIntent{}, errors.New("container or image selection changed since confirmation; refresh the upgrade preview")
-				}
-				if !request.Selection.Available {
-					return store.SessionRestartIntent{}, errors.New("this container already uses the selected image")
 				}
 				return store.BeginContainerUpgrade(sessionID, operationID, cancelled, plan, nil)
 			})

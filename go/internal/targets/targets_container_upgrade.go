@@ -519,7 +519,11 @@ func storageUnavailable(format l10n.Text, args ...any) core.Refusal {
 // delivers through launch.json from a secret reference. A container created
 // before that may still carry a copy in its environment; the replacement
 // sheds it rather than preserving a stale secret in the engine's metadata.
-func InspectRetainedContainer(locator *core.TargetsTargetLocator, sessionID string, targetImage string, operationID string, workspace string, workerRoot string, referencedEnvironment map[string]struct{}, executor core.CommandExecutor) (RetainedContainer, error) {
+//
+// parked says that the session's worker is parked. Its container may be
+// stopped, and nothing can run there until the upgrade wakes the session and
+// plans again, so that plan checks the container's tools.
+func InspectRetainedContainer(locator *core.TargetsTargetLocator, sessionID string, targetImage string, operationID string, workspace string, workerRoot string, referencedEnvironment map[string]struct{}, parked bool, executor core.CommandExecutor) (RetainedContainer, error) {
 	host, name, err := hostAndName(locator)
 	if err != nil {
 		return RetainedContainer{}, err
@@ -751,7 +755,7 @@ func InspectRetainedContainer(locator *core.TargetsTargetLocator, sessionID stri
 			Excludes:         excludes,
 		}
 	}
-	if control != nil {
+	if control != nil && (record.State.Running || !parked) {
 		probe := core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", "tar --help 2>&1"}).
 			WithPurpose("verify control-state transfer support")
 		output, err := executor.Execute(&probe)
