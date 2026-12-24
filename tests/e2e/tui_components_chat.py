@@ -10,8 +10,8 @@ COMPOSER_BORDER = "╭  mic"
 # The setting menus are drawn above the composer with the setting as title.
 MODEL_MENU = "╭ model"
 EFFORT_MENU = "╭ effort"
-# The question form's single action button, which also sends the last answer.
-ANSWER_BUTTON = "Answer & Next"
+# The button on the last question and its unanswered-question confirmation.
+ANSWER_BUTTON = "Confirm"
 
 
 def run_chat_controls(lab, tmux, evidence, session_id):
@@ -126,17 +126,20 @@ def run_chat_controls(lab, tmux, evidence, session_id):
     tmux.mouse_drag_outside(x, y)
     time.sleep(0.15)
     tmux.wait_for("Component form")
-    record("chat-elicitation-outside-release", "Answer & Next down; drag outside; release", "question remains open")
+    record("chat-elicitation-outside-release", "Confirm down; drag outside; release", "question remains open")
     # A real click leaves one question unanswered, which asks before sending.
     click_text(ANSWER_BUTTON)
     tmux.wait_for("unanswered question")
+    # The same button moves to a new page. A double click cannot submit it.
+    time.sleep(0.55)
     click_text(ANSWER_BUTTON)
     tmux.wait_for("component form response:")
-    record("chat-elicitation-submit", "SGR click Answer & Next twice", "question response received by ACP")
+    record("chat-elicitation-submit", "SGR click Confirm twice", "question response received by ACP")
 
     status, _ = lab.request("POST", "/api/v1/actions", {"action": "prompt", "session_id": session_id, "text": "live component plan"})
     if status != 202:
         raise ScenarioFailure(f"plan prompt returned {status}")
-    click_text("Keep planning")
-    click_text(ANSWER_BUTTON)
+    # Keep planning starts selected. Clicking a selected choice clears it.
+    tmux.wait_for("›  3  Keep planning")
+    click_text("Confirm option 3")
     tmux.wait_for("component plan response:")

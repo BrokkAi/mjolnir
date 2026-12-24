@@ -46,6 +46,6 @@ func (*backgroundInstall) stop(context.Context) {}
 func (*backgroundInstall) Release() {}
 
 // prepareProjectTools reports that no project tools environment was applied.
-func prepareProjectTools(context.Context, string, []string, *core.WorkerLaunchConfig, map[string]string, *async.WatchCell[preparationSnapshot], *RelayCell) (bool, *projectToolsInstall, error) {
+func prepareProjectTools(context.Context, string, []string, *core.WorkerLaunchConfig, map[string]string, *async.WatchCell[preparationSnapshot], *RelayCell, harnessPreparationReads) (bool, *projectToolsInstall, error) {
 	return false, nil, nil
 }
