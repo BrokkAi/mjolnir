@@ -278,6 +278,8 @@ func TestSavedDraftsRecordPendingStatusesInEnglish(t *testing.T) {
 		`"represented":false,"finished":true,"recorded_at_ms":2,"submitted_after":0},` +
 		`{"id":"lost","kind":"Prompt","payload":{"text":"third","images":[]},"status":"Delivery unconfirmed: channel closed",` +
 		`"represented":false,"finished":true,"recorded_at_ms":3},` +
+		`{"id":"unsent","kind":"Prompt","payload":{"text":"fourth","images":[]},"status":"Not sent: the move ended",` +
+		`"represented":false,"finished":true,"recorded_at_ms":3,"submitted_after":0},` +
 		`{"id":"sending","kind":"Shell","payload":{"text":"pwd","images":[]},"status":"Sending…",` +
 		`"represented":false,"finished":false,"recorded_at_ms":4,"submitted_after":0}]}`
 	chat := newSubmissionChat()
@@ -287,6 +289,7 @@ func TestSavedDraftsRecordPendingStatusesInEnglish(t *testing.T) {
 		"Envoi non confirmé : vérification du prompt en file d'attente",
 		"Envoi non confirmé : échec de la préparation des images : install refused",
 		"Envoi non confirmé : channel closed",
+		"Le prompt n'a pas été envoyé : the move ended",
 	} {
 		if !strings.Contains(screen, shown) {
 			t.Fatalf("the restored rows lack %q:\n%s", shown, screen)
@@ -297,13 +300,14 @@ func TestSavedDraftsRecordPendingStatusesInEnglish(t *testing.T) {
 		`"status":"Delivery unconfirmed: checking queued prompt"`,
 		`"status":"Delivery unconfirmed: image preparation failed: install refused"`,
 		`"status":"Delivery unconfirmed: channel closed"`,
+		`"status":"Not sent: the move ended"`,
 		`"status":"Delivery unconfirmed"`,
 	} {
 		if !strings.Contains(saved, stored) {
 			t.Fatalf("the saved draft lacks %s:\n%s", stored, saved)
 		}
 	}
-	if strings.Contains(saved, "Envoi") {
+	if strings.Contains(saved, "Envoi") || strings.Contains(saved, "envoyé") {
 		t.Fatalf("the saved draft holds shown text:\n%s", saved)
 	}
 }
@@ -509,5 +513,134 @@ func TestStartupRetryReceiptPreservesDismissPriorityItem(t *testing.T) {
 	}
 	if strings.Contains(string(ordinary), `"dismiss_priority_item"`) {
 		t.Fatalf("ordinary retry gained a dismissal field: %s", ordinary)
+	}
+}
+
+// promptWithImages is a prompt whose text holds count images.
+func promptWithImages(t *testing.T, text string, count int) PromptPayload {
+	t.Helper()
+	composer := newSubmissionChat()
+	composer.setInput(text)
+	picture := PromptPayloadWithImage("", submissionsTestImage(t))
+	for range count {
+		composer.replaceInputRange(ByteRange{Start: len(composer.input), End: len(composer.input)}, &picture)
+	}
+	return composer.draftPayload()
+}
+
+// A refused prompt used to join the draft whatever it held. A draft over the
+// limit cannot be read again, so reopening the session lost every attachment.
+func TestARefusedPromptThatDoesNotFitTheDraftStaysAsAReceipt(t *testing.T) {
+	refused := promptWithImages(t, "refused ", 6)
+	operation := chatRemoteOperationPrompt{CommandID: "original", Text: refused.Text, Images: refused.Images}
+	result := chatRemoteResultPrompt{CommandID: "original", Text: refused.Text, Images: refused.Images, Err: errors.New("not now")}
+	for name, refuse := range map[string]func(chat *ChatState, draft PromptPayload){
+		"first send": func(chat *ChatState, draft PromptPayload) {
+			sender, _ := newChatRemoteOperationQueue(4)
+			queueChatRemoteOperation(sender, operation, chat)
+			chat.setInputPayload(draft)
+			applyChatRemoteResult(chat, result)
+		},
+		"resend": func(chat *ChatState, draft PromptPayload) {
+			sender, _ := newChatRemoteOperationQueue(4)
+			queueChatRemoteOperation(sender, operation, chat)
+			chat.unconfirmSubmission("original", "connection reset")
+			chat.setInputPayload(draft)
+			queueChatRemoteOperation(sender, chat.resendSubmission("original"), chat)
+			applyChatRemoteResult(chat, result)
+		},
+		"full command queue": func(chat *ChatState, draft PromptPayload) {
+			sender, _ := newChatRemoteOperationQueue(1)
+			queueChatRemoteOperation(sender, chatRemoteOperationSync{}, chat)
+			chat.setInputPayload(draft)
+			queueChatRemoteOperation(sender, operation, chat)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			draft := promptWithImages(t, "typed since ", 6)
+			chat := newSubmissionChat()
+			refuse(chat, draft)
+			reopened := newSubmissionChat()
+			reopened.restoreDraft(chat.encodedDraft())
+			for when, view := range map[string]*ChatState{"refused": chat, "reopened": reopened} {
+				if kept := view.draftPayload(); !reflect.DeepEqual(kept, draft) {
+					t.Fatalf("%s: the draft holds %d images and reads %q", when, len(kept.Images), kept.Text)
+				}
+				if screen := submissionScreen(view); !strings.Contains(screen, "Prompt was not sent: ") {
+					t.Fatalf("%s: no receipt:\n%s", when, screen)
+				}
+				again, ok := view.resendSubmission("original").(chatRemoteOperationPrompt)
+				if !ok || again.Text != refused.Text || len(again.Images) != len(refused.Images) {
+					t.Fatalf("%s: resend = %#v", when, again)
+				}
+			}
+
+			fits := newSubmissionChat()
+			refuse(fits, promptWithImages(t, "typed since ", core.MaxImages-6))
+			if len(fits.inputImages) != core.MaxImages || len(fits.pendingSubmissions) != 0 {
+				t.Fatalf("a prompt that fits left %d images and %d receipts", len(fits.inputImages), len(fits.pendingSubmissions))
+			}
+		})
+	}
+}
+
+// A queued preview is this composer's own row. It used to mark the receipt as
+// shown by the session, and the next pass over the receipts dropped it.
+func TestAStartupReceiptIsDroppedOnlyWhenTheSessionShowsItsPrompt(t *testing.T) {
+	waiting := StartupPrompt{CommandID: "waiting", Payload: PromptPayloadText("hello")}
+	kept := func(t *testing.T, chat *ChatState) {
+		t.Helper()
+		if retries := chat.StartupRetryPrompts(); len(retries) != 1 || retries[0].Prompt.CommandID != "waiting" {
+			t.Fatalf("receipts = %#v", retries)
+		}
+	}
+	chat := newSubmissionChat()
+	chat.queuedPrompts = []QueuedPrompt{{id: "waiting", text: "hello", kind: core.QueuedCommandKindPrompt{}}}
+	chat.RetainStartupReceipt(waiting, nil)
+	if queued := chat.QueuedPromptTexts(); len(queued) != 0 {
+		t.Fatalf("the prompt is listed twice: %q", queued)
+	}
+	chat.RetainUnsentPrompt(StartupPrompt{CommandID: "held", Payload: PromptPayloadText("held")}, "the move ended")
+	kept(t, chat)
+	empty := core.MaterializedSessionEmpty("test")
+	chat.ApplyMaterialized(&empty, nil, nil)
+	kept(t, chat)
+	chat.ApplyMaterialized(submissionQueued("waiting"), nil, nil)
+	if retries := chat.StartupRetryPrompts(); len(retries) != 0 {
+		t.Fatalf("the session shows the prompt, but its receipt stayed: %#v", retries)
+	}
+}
+
+// A startup receipt queues its prompt again when the session is next opened,
+// so one for a prompt known not to be sent must not outlive that decision.
+func TestAnUnsentReceiptReplacesTheStartupReceipt(t *testing.T) {
+	chat := newSubmissionChat()
+	prompt := StartupPrompt{CommandID: "refused", Payload: PromptPayloadText("hello")}
+	chat.RetainStartupReceipt(prompt, nil)
+	chat.RetainUnsentPrompt(prompt, "the move ended")
+	reopened := newSubmissionChat()
+	reopened.restoreDraft(chat.encodedDraft())
+	if retries := reopened.StartupRetryPrompts(); len(retries) != 0 {
+		t.Fatalf("opening the session queues the prompt again: %#v", retries)
+	}
+	if id, ok := reopened.recoverableSubmissionID(); !ok || id != "refused" || len(reopened.pendingSubmissions) != 1 {
+		t.Fatalf("recoverable = %q, %v of %d", id, ok, len(reopened.pendingSubmissions))
+	}
+}
+
+// Killed text can be yanked more than once, which put more images in the
+// draft than a saved draft may hold.
+func TestYankKeepsTheDraftWithinTheImageLimit(t *testing.T) {
+	chat := newSubmissionChat()
+	chat.setInputPayload(promptWithImages(t, "", 6))
+	chat.killRange(ByteRange{Start: 0, End: len(chat.input)})
+	chat.yank()
+	once := chat.draftPayload()
+	chat.yank()
+	if twice := chat.draftPayload(); len(once.Images) != 6 || !reflect.DeepEqual(twice, once) {
+		t.Fatalf("yanked %d images, then the draft held %d", len(once.Images), len(twice.Images))
+	}
+	if notice, ok := chat.Notice(); !ok || !strings.Contains(notice, "at most 10 images") {
+		t.Fatalf("notice = %q", notice)
 	}
 }
