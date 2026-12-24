@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -222,5 +223,35 @@ func TestWorkerBuildDigestStopsOnCancellation(t *testing.T) {
 	_, err := VerifiedWorkerBuildDigestCancelled(path, func() bool { checks++; return checks == 2 })
 	if !errors.Is(err, ErrOperationCancelled) || checks != 2 {
 		t.Fatalf("digest cancellation after %d checks: %v", checks, err)
+	}
+}
+
+// Hard-won: #2326: parallel subtests calling TestWorkerExecutable raced on
+// testWorkerStampSink under -race.
+func TestWorkerExecutableIsSafeForConcurrentCallsAndKeepsStamp(t *testing.T) {
+	const callers = 8
+	start := make(chan struct{})
+	paths := make([]string, callers)
+	var wg sync.WaitGroup
+	for i := range callers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			paths[idx] = TestWorkerExecutable()
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	for i, path := range paths {
+		if path == "" {
+			t.Fatalf("caller %d returned empty executable path", i)
+		}
+		if path != paths[0] {
+			t.Fatalf("caller %d returned %q, want %q", i, path, paths[0])
+		}
+	}
+	if err := VerifyWorkerBuild(paths[0]); err != nil {
+		t.Fatalf("test executable stamp verification failed: %v", err)
 	}
 }
