@@ -271,6 +271,7 @@ func targetDefaults(kind string) any {
 	}
 	if kind == "bare" {
 		fields.Set("permissions", nil)
+		fields.Set("writable_paths", []any{})
 	} else {
 		fields.Set("keep_s3", nil)
 		fields.Set("keep_bucket", nil)
@@ -530,6 +531,7 @@ var settingsLabels = map[string]l10n.Text{
 	"extra_args":                         "SSH arguments",
 	"ssh_args":                           "SSH arguments",
 	"permissions":                        "Agent permissions",
+	"writable_paths":                     "Writable directories",
 	"workspace_prefix":                   "Workspace directory for bare runtimes",
 	"aws_profile":                        "AWS account profile",
 	"region":                             "AWS region",
@@ -1416,6 +1418,8 @@ func (s SettingsText) SpecificHelp(path []string) (string, bool) {
 		return s.loc.T("The daemon container's image. Blank uses this build's daemon image."), true
 	case last == "mounts" && first == "daemon":
 		return s.loc.T("Directories the daemon container sees, beside your home, Mjolnir's data and settings, and /tmp. Add local projects kept elsewhere."), true
+	case last == "writable_paths":
+		return s.loc.T("Directories on the runtime's machine that agents may write beside the project when they ask for approvals: a full path, or one starting with ~/. Runtimes that allow all actions do not need this. Applies when a session starts or resumes."), true
 	case last == "jev":
 		return s.loc.T("Sends turn text to a classifier; quota recovery needs it. Off stops both; sessions follow on resume or restart."), true
 	case last == "fastino_key" && first == "jev":

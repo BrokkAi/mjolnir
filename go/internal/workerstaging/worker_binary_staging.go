@@ -196,7 +196,7 @@ func ConfigureClaudeMailboxHook(profileStage, workerRoot string, targetOS core.S
 // Reserve the same directory and honor the same target scope as
 // core.SessionSkills, so later sync preserves this tree.
 func StageManagedSkills(kind core.HarnessKind, profileStage string, scope core.SkillsScope) error {
-	directory := pathJoin(profileStage, core.MjSkillDirectory(kind))
+	directory := pathJoin(profileStage, kind.StagedUserPath(core.MjSkillDirectory(kind)))
 	if err := core.RemoveDirAllChecked(directory); err != nil {
 		return fmt.Errorf("remove staged mj skill %s: %w", directory, rustIOError(err))
 	}
@@ -204,7 +204,7 @@ func StageManagedSkills(kind core.HarnessKind, profileStage string, scope core.S
 		return nil
 	}
 	for _, entry := range core.ManagedSkills(kind) {
-		path := pathJoin(profileStage, entry.Path)
+		path := pathJoin(profileStage, kind.StagedUserPath(entry.Path))
 		if parent, ok := pathParent(path); ok {
 			if err := os.MkdirAll(parent, 0o777); err != nil {
 				return fmt.Errorf("create staged skills directory %s: %w", parent, rustIOError(err))

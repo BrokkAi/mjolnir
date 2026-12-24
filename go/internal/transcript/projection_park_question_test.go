@@ -1,6 +1,7 @@
 package transcript
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -39,7 +40,8 @@ func parkQuestionExecution(t *testing.T, status string) core.RelayObservationSes
 // parkQuestionApply applies an event as the worker journals it: a command's
 // events carry its ID, and so does what happens in the turn of the question
 // that during names.
-func parkQuestionApply(t *testing.T, session *core.MaterializedSession, observation core.RelayObservation, during ...string) {
+// It returns the quiet turn that the event ended.
+func parkQuestionApply(t *testing.T, session *core.MaterializedSession, observation core.RelayObservation, during ...string) *core.MaterializedTurnOutcome {
 	t.Helper()
 	event := projectionEvent(t, session, observation)
 	for _, question := range during {
@@ -59,7 +61,7 @@ func parkQuestionApply(t *testing.T, session *core.MaterializedSession, observat
 	default:
 	}
 	projectionRedigest(t, &event)
-	projectionApply(t, session, event)
+	return projectionApply(t, session, event).QuietTurn
 }
 
 func parkQuestionQuiet(observation core.RelayObservation) core.RelayObservation {
@@ -103,25 +105,51 @@ func TestAParkQuestionThatOnlyAnswersOrFailsLeavesTheSessionAsItWas(t *testing.T
 	rejected := func(question string) core.RelayObservation {
 		return core.RelayObservationCommandRejected{CommandID: question, Command: core.RelayCommandKindPrompt, Message: "rate limited"}
 	}
-	for name, end := range map[string]func(string) core.RelayObservation{
-		"answered": func(question string) core.RelayObservation {
-			return core.RelayObservationCommandCompleted{CommandID: question, Outcome: core.RelayCommandOutcomePrompt{StopReason: "end_turn", Quiet: true}}
-		},
-		"interrupted": interrupted,
-		"rejected":    rejected,
+	usage := &core.TokenUsage{Scope: core.UsageScopeTurn, TotalTokens: 37, InputTokens: 30, OutputTokens: 7}
+	ended := func(stopReason string) func(string) core.RelayObservation {
+		return func(question string) core.RelayObservation {
+			return core.RelayObservationCommandCompleted{CommandID: question, Outcome: core.RelayCommandOutcomePrompt{StopReason: stopReason, Usage: usage, Quiet: true}}
+		}
+	}
+	for name, test := range map[string]struct {
+		end     func(string) core.RelayObservation
+		usage   *core.TokenUsage
+		outcome core.TurnOutcomeKind
+	}{
+		"answered":    {ended("end_turn"), usage, core.TurnOutcomeKindCompleted{StopReason: "end_turn"}},
+		"cancelled":   {ended("cancelled"), usage, core.TurnOutcomeKindCompleted{StopReason: "cancelled"}},
+		"interrupted": {interrupted, nil, core.TurnOutcomeKindInterrupted{Message: "worker restarted"}},
+		"rejected":    {rejected, nil, core.TurnOutcomeKindRejected{Message: "rate limited"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			before, session, question := parkQuestionTestSession(t)
 			if session.ActiveTurn != nil {
 				t.Fatalf("a question that only answers opened the turn %#v", session.ActiveTurn)
 			}
-			parkQuestionApply(t, &session, end(question))
+			quiet := parkQuestionApply(t, &session, test.end(question))
+			start := before.AppliedEventOrdinal + 2
+			want := &core.MaterializedTurnOutcome{
+				CommandID: question, Usage: test.usage, Outcome: test.outcome,
+				TurnStartPosition: &start, CompletedOrdinal: session.AppliedEventOrdinal, CompletedAtMs: int64(session.AppliedEventOrdinal) * 100,
+			}
+			if !reflect.DeepEqual(quiet, want) {
+				t.Fatalf("the usage record is %+v, want %+v", quiet, want)
+			}
 			// Codex may end its own turn after the prompt's.
 			parkQuestionApply(t, &session, core.RelayObservationHarnessTurnSettled{}, question)
 			parkQuestionApply(t, &session, parkQuestionQuiet(parkQuestionExecution(t, "idle")), question)
 			parkQuestionAssertUnnoticed(t, name, &before, &session)
 		})
 	}
+
+	t.Run("never started", func(t *testing.T) {
+		session := core.MaterializedSessionEmpty("parked")
+		question := core.ParkQuestionCommandID(1)
+		parkQuestionApply(t, &session, projectionQueued(question, core.RelayCommandParkQuestion{}, parkQuestionTestTime))
+		if quiet := parkQuestionApply(t, &session, rejected(question)); quiet != nil {
+			t.Fatalf("a question that never ran left the usage record %+v", quiet)
+		}
+	})
 
 	// The turn that does more is an ordinary one that began with the question:
 	// its reply is unread, it moves the session in the list, and the person
@@ -147,7 +175,9 @@ func TestAParkQuestionThatOnlyAnswersOrFailsLeavesTheSessionAsItWas(t *testing.T
 			if session.LastMessageAtMs == nil || *session.LastMessageAtMs <= *before.LastMessageAtMs {
 				t.Fatal("the working turn's reply is not the session's latest message")
 			}
-			parkQuestionApply(t, &session, end(question))
+			if quiet := parkQuestionApply(t, &session, end(question)); quiet != nil {
+				t.Fatalf("the working turn is recorded a second time as %+v", quiet)
+			}
 			outcome := session.LastTurnOutcome
 			if session.ActiveTurn != nil || outcome == nil || outcome.CommandID != question || outcome.TurnStartPosition == nil ||
 				*outcome.TurnStartPosition != before.AppliedEventOrdinal+2 {
