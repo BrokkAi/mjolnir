@@ -61,6 +61,10 @@ type lifecycleStart struct {
 	holdsThroughDrain bool
 	// Durable failure settlement must wait behind a person's queued action.
 	queueAutomatic bool
+	// The work of a request that becomes a wake when the session is parked,
+	// and joins a wake that is running. The admission decides which, under the
+	// owner lock, so that no park or wake can come between.
+	whenParked lifecycleWork
 }
 
 // automatic and holdingThroughDrain take Rust's `self` by value: they return
@@ -444,6 +448,22 @@ func (r *RuntimeState) admitLifecycleModeInner(ctx context.Context, sessionID st
 				active := owner.lifecycle[sessionID]
 				if !first || owner.inputRouting[sessionID] > 0 || (active != nil && active.isRunning()) {
 					return admissionStep{}, &idleAutoSuspendDeferred{}
+				}
+			}
+			if start.whenParked != nil {
+				active := owner.lifecycle[sessionID]
+				running := active != nil && active.isRunning()
+				joins := running && active.kind == lifecycleKindUnpark && active.isJoinable()
+				durable, known := durableSessionState(owner.controller(), sessionID)
+				starts := !running && first && known && durable == core.SessionStateParked
+				if joins || starts {
+					// Automatic, as every wake is: a person's close cancels it.
+					started, err := r.admitLifecycleLocked(owner, sessionID, lifecycleKindUnpark, lifecycleStart{
+						origin:  core.LifecycleOriginAutomatic,
+						control: start.control,
+						phase:   lifecyclePhaseExecuting{},
+					}, lifecycleAdmissionOptions{mode: admissionModeReplay}, start.whenParked)
+					return admissionStep{admitted: true, started: started}, err
 				}
 			}
 			childClose := kind == lifecycleKindSuspend && owner.controller().State.Subagents.ContainsKey(sessionID)
