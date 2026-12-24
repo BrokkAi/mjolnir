@@ -24,9 +24,9 @@ export function rank(attention: SessionAttention): number {
 }
 
 /** Each session's open decisions in the daemon's Notifications list, newest first. */
-export function decisionsBySession(items: readonly PriorityItem[] | undefined): Map<string, string[]> {
+export function decisionsBySession(items: readonly PriorityItem[]): Map<string, string[]> {
   const decisions = new Map<string, string[]>();
-  for (const item of items ?? []) {
+  for (const item of items) {
     if (item.kind !== 'decision' || !item.decision_id) continue;
     const ids = decisions.get(item.session_id);
     if (ids) ids.push(item.decision_id);

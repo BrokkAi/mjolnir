@@ -1,6 +1,20 @@
 import { randomUUID } from 'node:crypto';
 
-export type TrayTarget = { sessionId: string; decisionId?: string; label: string };
+/** An item of the daemon's Notifications list. */
+export interface NotificationItem {
+  itemId: string;
+  /** The group in Priority, used for the title and Mute. */
+  sessionId: string;
+  /** The session where the person answers. */
+  targetSessionId: string;
+}
+
+export type TrayTarget = NotificationItem & { decisionId?: string; label: string };
+
+export function stillOffered(waiting: readonly TrayTarget[], target: NotificationItem): boolean {
+  return waiting.some(item => item.itemId === target.itemId && item.sessionId === target.sessionId);
+}
+
 export interface SystemAttention extends AttentionContext {
   connected: boolean;
   count: number;

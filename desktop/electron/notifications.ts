@@ -1,27 +1,28 @@
 import { randomBytes } from 'node:crypto';
 import type { Notification as NativeNotification, NotificationConstructorOptions } from 'electron';
 import type { DeepLinkTarget } from './deeplink.ts';
-import type { AttentionContext, TrayTarget } from './attentionContext.ts';
+import type { AttentionContext, NotificationItem, TrayTarget } from './attentionContext.ts';
 export type { AttentionContext } from './attentionContext.ts';
 
-export type NotificationIntent =
-  | { kind: 'accept'; sessionId: string; decisionId: string; optionId: string }
-  | { kind: 'reply'; sessionId: string; decisionId: string; text: string }
-  | { kind: 'dismiss-decision'; sessionId: string; decisionId: string }
-  | { kind: 'mute'; sessionId: string };
+export type NotificationIntent = Pick<NotificationItem, 'itemId' | 'sessionId'> & (
+  | { kind: 'accept'; optionId: string }
+  | { kind: 'reply'; text: string }
+  | { kind: 'dismiss-decision' }
+  | { kind: 'mute' }
+);
 
-export interface NotificationOffer {
+export function notificationTarget(targetSessionId: string, decisionId?: string): DeepLinkTarget {
+  return decisionId ? { kind: 'priority', tab: 'notifications', decisionId } : { kind: 'session', sessionId: targetSessionId };
+}
+
+export interface NotificationOffer extends NotificationItem {
   context: AttentionContext;
   incarnation: string;
-  target: DeepLinkTarget;
   category: 'decision' | 'ready' | 'answer' | 'completed';
   title: string;
   body: string;
   silent: boolean;
-  sessionId: string;
-  /** The session whose notifications Mute turns off; a sub-agent's question is muted on its parent. */
-  muteSessionId?: string;
-  decision?: { decisionId: string; recommendedOptionId?: string; canReply: boolean; canDismiss?: boolean };
+  decision?: { decisionId: string; recommendedOptionId?: string; canDismiss: boolean };
 }
 
 export type DesktopNotification = Omit<NotificationOffer, 'silent'> & { foregroundRelevant: boolean };
@@ -53,13 +54,14 @@ interface NotificationCallbacks {
 
 interface Entry {
   connectionId: string;
+  sessionId: string;
   native: NativeNotification;
 }
 
 const ID_PREFIX = 'mj2-';
 
-function notificationKey(connectionId: string, sessionId: string, decisionId?: string): string {
-  return JSON.stringify([connectionId, sessionId, decisionId]);
+function notificationKey(connectionId: string, itemId: string): string {
+  return JSON.stringify([connectionId, itemId]);
 }
 
 // Windows toast tags are short; each offer needs a new native identity so an
@@ -99,8 +101,8 @@ export class NotificationManager {
     if (!this.api.isSupported()) return;
     const context = { ...offer.context };
     const incarnation = offer.incarnation;
-    const sessionId = offer.sessionId;
-    const key = notificationKey(context.connectionId, sessionId, offer.decision?.decisionId);
+    const item = { itemId: offer.itemId, sessionId: offer.sessionId };
+    const key = notificationKey(context.connectionId, offer.itemId);
     const previous = this.entries.get(key);
     // Invalidate before close: some platforms emit close synchronously.
     this.entries.delete(key);
@@ -108,11 +110,11 @@ export class NotificationManager {
 
     const labels = this.labels();
     const actions: { label: string; intent: NotificationIntent }[] = [];
-    const decision = offer.decision ? { ...offer.decision } : undefined;
-    if (sessionId && decision?.recommendedOptionId) actions.push({ label: labels.acceptRecommendation, intent: { kind: 'accept', sessionId, decisionId: decision.decisionId, optionId: decision.recommendedOptionId } });
-    if (sessionId && decision?.canDismiss) actions.push({ label: labels.dismiss, intent: { kind: 'dismiss-decision', sessionId, decisionId: decision.decisionId } });
-    if (offer.muteSessionId) actions.push({ label: labels.muteSession, intent: { kind: 'mute', sessionId: offer.muteSessionId } });
-    const hasReply = Boolean(sessionId && decision?.canReply && (this.platform === 'darwin' || this.platform === 'win32'));
+    const decision = offer.decision;
+    if (decision?.recommendedOptionId) actions.push({ label: labels.acceptRecommendation, intent: { kind: 'accept', ...item, optionId: decision.recommendedOptionId } });
+    if (decision?.canDismiss) actions.push({ label: labels.dismiss, intent: { kind: 'dismiss-decision', ...item } });
+    if (!decision) actions.push({ label: labels.muteSession, intent: { kind: 'mute', ...item } });
+    const hasReply = Boolean(decision && (this.platform === 'darwin' || this.platform === 'win32'));
     // macOS ignores all but the first action when inline reply is present.
     const visibleActions = this.platform === 'darwin' && hasReply ? actions.slice(0, 1) : actions;
     const groupTitle = {
@@ -124,10 +126,10 @@ export class NotificationManager {
       actions: visibleActions.map(action => ({ type: 'button', text: action.label })),
       hasReply, replyPlaceholder: hasReply ? labels.reply : undefined,
     });
-    const entry: Entry = { connectionId: context.connectionId, native };
+    const entry: Entry = { connectionId: context.connectionId, sessionId: item.sessionId, native };
     this.entries.set(key, entry);
     const current = () => this.entries.get(key) === entry;
-    const target = { ...offer.target };
+    const target = notificationTarget(offer.targetSessionId, decision?.decisionId);
     let actionAvailable = true;
     const dispatch = (intent: NotificationIntent) => {
       if (!current() || !actionAvailable) return;
@@ -142,8 +144,8 @@ export class NotificationManager {
       if (intent) dispatch(intent);
     });
     native.on('reply', details => {
-      if (hasReply && decision && details.reply.trim()) {
-        dispatch({ kind: 'reply', sessionId, decisionId: decision.decisionId, text: details.reply });
+      if (hasReply && details.reply.trim()) {
+        dispatch({ kind: 'reply', ...item, text: details.reply });
       }
     });
     // A timed-out Windows toast remains actionable in Action Center.
@@ -162,9 +164,9 @@ export class NotificationManager {
   // a live snapshot for their daemon, keeping other daemons' clicks intact.
   retain(connectionId: string, waiting: readonly TrayTarget[]): void {
     if (!this.entries.size) return;
-    const live = new Set(waiting.map(item => notificationKey(connectionId, item.sessionId, item.decisionId)));
+    const live = new Map(waiting.map(item => [notificationKey(connectionId, item.itemId), item.sessionId]));
     for (const [key, entry] of this.entries) {
-      if (entry.connectionId !== connectionId || live.has(key)) continue;
+      if (entry.connectionId !== connectionId || live.get(key) === entry.sessionId) continue;
       this.entries.delete(key);
       entry.native.close();
     }

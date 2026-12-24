@@ -1309,7 +1309,7 @@
     },
     "Answer": {
       "in": [
-        "web/src/features/notifications/FollowUpCard.tsx"
+        "web/src/features/notifications/notificationsLogic.ts"
       ]
     },
     "Answer sent.": {
@@ -4270,7 +4270,6 @@
     "Needs input": {
       "in": [
         "web/src/features/dashboard/SessionCard.tsx",
-        "web/src/features/notifications/FollowUpCard.tsx",
         "web/src/features/notifications/notificationsLogic.ts"
       ]
     },
@@ -4302,11 +4301,6 @@
     "New Session": {
       "in": [
         "desktop/electron/main.ts"
-      ]
-    },
-    "New answer": {
-      "in": [
-        "desktop/src/app/systemAttention.ts"
       ]
     },
     "New session": {
@@ -6960,11 +6954,6 @@
         "web/src/stores/useSessionStore.ts"
       ]
     },
-    "The session needs you.": {
-      "in": [
-        "desktop/src/app/systemAttention.ts"
-      ]
-    },
     "The session reported an error.": {
       "in": [
         "web/src/features/conversation/SessionInfoSheet.tsx"
@@ -7582,8 +7571,8 @@
     },
     "Update": {
       "in": [
-        "web/src/features/notifications/FollowUpCard.tsx",
-        "web/src/features/notifications/NotificationsView.tsx"
+        "web/src/features/notifications/NotificationsView.tsx",
+        "web/src/features/notifications/notificationsLogic.ts"
       ]
     },
     "Update Mjolnir": {
@@ -7771,8 +7760,7 @@
     },
     "Work complete": {
       "in": [
-        "desktop/src/app/systemAttention.ts",
-        "web/src/features/notifications/FollowUpCard.tsx"
+        "web/src/features/notifications/notificationsLogic.ts"
       ]
     },
     "Worker models": {

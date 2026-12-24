@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useReducer } from 'react';
 import { ChevronDown, ChevronRight, Columns2, Plus, Search } from 'lucide-react';
 import type { SessionRow, SnapshotMetadata } from '@/api/types';
-import { selectSessionRow, serverNow, useSessionStore } from '@/stores/useSessionStore';
+import { selectSessionRow, serverNow, useSessionStore, visiblePriorityNotificationItems } from '@/stores/useSessionStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { t, tc, tf, tn } from '@/l10n';
 import { shortcutKeys } from './Chrome';
@@ -315,7 +315,8 @@ export function Sidebar() {
   const { set, setCollapsed } = useDesktop.getState();
   const now = useNow(30_000);
   const serverMatched = useMemo(() => new Set(suspended.rows.map(row => row.id)), [suspended.rows]);
-  const decisions = useMemo(() => decisionsBySession(meta?.priority_notifications?.items), [meta?.priority_notifications?.items]);
+  const pending = useSessionStore(state => state.pendingPriorityActions);
+  const decisions = useMemo(() => decisionsBySession(visiblePriorityNotificationItems(meta?.priority_notifications, pending)), [meta?.priority_notifications, pending]);
   const tree = useMemo(() => buildTree({ ...Object.fromEntries(suspended.rows.map(row => [row.id, row])), ...rows }), [rows, suspended.rows]);
   const groups = useMemo(
     () => {
