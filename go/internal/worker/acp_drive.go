@@ -5,6 +5,7 @@ package worker
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1079,18 +1080,18 @@ func (d *bridgeDriver) createTerminal(ctx context.Context, request schema.Create
 			}
 		}
 		spawnedID, err := d.terminals.createWithID(ctx, terminalID, spawn)
-		if err != nil {
-			return "", err
-		}
-		if owner != nil {
-			RelayWriteValue(owner, func(relay *DurableRelay) struct{} {
+		// A command whose start was cancelled may have run for a moment. The
+		// bridge does not wait for a cancelled start when it ends, so the relay
+		// may be closed by now; then no checkpoint can use the cut.
+		if owner != nil && (err == nil || ctx.Err() != nil) {
+			_, _ = RelayTryWriteValue(owner, func(relay *DurableRelay) struct{} {
 				if err := relay.spoilCheckpointCut(); err != nil {
 					slog.Warn("could not invalidate checkpoint cut after starting terminal", "error", err)
 				}
 				return struct{}{}
 			})
 		}
-		return spawnedID, nil
+		return spawnedID, err
 	}()
 	if err == nil {
 		return schema.CreateTerminalResponse{TerminalID: schema.TerminalId(spawned)}, nil
@@ -1102,10 +1103,10 @@ func (d *bridgeDriver) createTerminal(ctx context.Context, request schema.Create
 		emitRuntimeEvent(d.bridgeCtx, d.events, core.RuntimeEventTerminalStartFailed{TerminalID: terminalID}) == nil
 	if registered && !failureQueued && owner != nil {
 		cleanupID := terminalID
-		cleanup := RelayWriteValue(owner, func(relay *DurableRelay) error {
+		cleanup, closed := RelayTryWriteValue(owner, func(relay *DurableRelay) error {
 			return relay.AgentTerminalClosed(cleanupID)
 		})
-		if cleanup != nil {
+		if cleanup = cmp.Or(closed, cleanup); cleanup != nil {
 			err = fmt.Errorf("could not withdraw failed terminal inventory: %v: %w", cleanup, err)
 		}
 	}

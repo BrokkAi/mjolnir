@@ -11,6 +11,7 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -384,70 +385,138 @@ func TestUtilMcpShutdownJoinsPersistentMonitorProcessGroups(t *testing.T) {
 	}
 }
 
-// A monitor whose command started, but which Shutdown cannot find in the list
-// of monitors yet, ends with the service all the same.
-func TestUtilMcpShutdownEndsAMonitorThatIsNotListedYet(t *testing.T) {
-	root := t.TempDir()
-	relay := utilMCPTestRelay(t, root)
-	t.Cleanup(relay.Close)
-	guard := utilMCPTestService(t, root, relay, newDispatchWakeChannel())
-	defer guard.Shutdown()
-	gate := &utilMCPMonitorGate{reached: make(chan struct{}), release: make(chan struct{})}
-	guard.service.monitorBeforeSpawnMu.Lock()
-	guard.service.monitorBeforeSpawn = gate
-	guard.service.monitorBeforeSpawnMu.Unlock()
-	returned := make(chan struct{})
-	go func() {
-		defer close(returned)
-		if _, err := utilMCPMonitorStart(guard.service.ctx, guard.service, jsonvalue.Object{
-			{Key: "description", Value: "late"},
-			{Key: "command", Value: "echo $$ > new.pid; mv new.pid leader.pid; exec tail -f /dev/null"},
-			{Key: "persistent", Value: true},
-		}); err != nil {
-			t.Errorf("start the monitor: %v", err)
-		}
-	}()
-	<-gate.reached
-	// The start needs the relay between its command and the list.
-	held, letGo := make(chan struct{}), make(chan struct{})
-	go relay.Write(func(*DurableRelay) { close(held); <-letGo })
-	<-held
-	gate.release <- struct{}{}
-	group := 0
-	for deadline := time.Now().Add(10 * time.Second); group == 0; time.Sleep(5 * time.Millisecond) {
-		if text, err := os.ReadFile(filepath.Join(root, "leader.pid")); err == nil {
-			if group, err = strconv.Atoi(strings.TrimSpace(string(text))); err != nil {
-				t.Fatal(err)
+// The relay offers to stop a monitor before its command starts. Whatever ends
+// the monitor from then on also ends its start, its command and its entries,
+// and a checkpoint does not take the state from before for current.
+func TestUtilMcpMonitorEndedWhileItStartsIsGone(t *testing.T) {
+	for name, test := range map[string]struct {
+		end     string
+		running bool
+	}{
+		"stopped before its command runs":           {end: "monitor_stop"},
+		"its caller leaves before its command runs": {end: "caller"},
+		"Shutdown before its command runs":          {end: "Shutdown"},
+		"its caller leaves as its command runs":     {end: "caller", running: true},
+		"Shutdown as its command runs":              {end: "Shutdown", running: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			relay := utilMCPTestRelay(t, root)
+			t.Cleanup(relay.Close)
+			guard := utilMCPTestService(t, root, relay, newDispatchWakeChannel())
+			defer guard.Shutdown()
+			service := guard.service
+			gate := &utilMCPMonitorGate{reached: make(chan struct{}), release: make(chan struct{})}
+			service.monitorBeforeSpawnMu.Lock()
+			service.monitorBeforeSpawn = gate
+			service.monitorBeforeSpawnMu.Unlock()
+			caller, leave := context.WithCancel(service.ctx)
+			defer leave()
+			started := make(chan error, 1)
+			go func() {
+				_, err := utilMCPMonitorStart(caller, service, jsonvalue.Object{
+					{Key: "description", Value: "ended"},
+					{Key: "command", Value: "echo $$ > new.pid; mv new.pid leader.pid; exec tail -f /dev/null"},
+					{Key: "persistent", Value: true},
+				})
+				started <- err
+			}()
+			<-gate.reached
+			cut := RelayWriteValue(relay, func(state *DurableRelay) core.RelayCursor { return readyCheckpoint(state, "barrier-1") })
+			proceed := func() { gate.release <- struct{}{} }
+			group := 0
+			if test.running {
+				// The start needs the relay once its command runs.
+				held, letGo := make(chan struct{}), make(chan struct{})
+				go relay.Write(func(*DurableRelay) { close(held); <-letGo })
+				<-held
+				proceed()
+				proceed = func() { close(letGo) }
+				for deadline := time.Now().Add(10 * time.Second); group == 0; time.Sleep(5 * time.Millisecond) {
+					if text, err := os.ReadFile(filepath.Join(root, "leader.pid")); err == nil {
+						if group, err = strconv.Atoi(strings.TrimSpace(string(text))); err != nil {
+							t.Fatal(err)
+						}
+					} else if time.Now().After(deadline) {
+						close(letGo)
+						t.Fatal("the monitor's command never started")
+					}
+				}
 			}
-		} else if time.Now().After(deadline) {
-			t.Fatal("the monitor's command never started")
-		}
-	}
-	stopped := make(chan struct{})
-	go func() {
-		guard.Shutdown()
-		close(stopped)
-	}()
-	<-guard.service.ctx.Done()
-	select {
-	case <-stopped:
-		t.Error("Shutdown returned while a monitor was still starting")
-	case <-time.After(200 * time.Millisecond):
-	}
-	close(letGo)
-	for name, done := range map[string]chan struct{}{"Shutdown": stopped, "the start": returned} {
-		select {
-		case <-done:
-		case <-time.After(10 * time.Second):
-			t.Fatalf("%s did not return", name)
-		}
-	}
-	if err := syscall.Kill(-group, 0); err != syscall.ESRCH {
-		_ = syscall.Kill(-group, syscall.SIGKILL)
-		t.Errorf("the monitor's process group %d outlived Shutdown: %v", group, err)
-	}
-	if left := RelayWriteValue(relay, func(state *DurableRelay) int { return len(state.activeMonitors) }); left != 0 {
-		t.Errorf("the relay still lists %d monitors", left)
+			ended := make(chan error, 1)
+			switch test.end {
+			case "monitor_stop":
+				cancelled := make(chan struct{})
+				id := ""
+				service.monitorsMu.Lock()
+				for listed, monitor := range service.monitors {
+					id = listed
+					cancel := monitor.cancel
+					monitor.cancel = func() { cancel(); close(cancelled) }
+				}
+				service.monitorsMu.Unlock()
+				go func() {
+					_, err := utilMCPMonitorStop(context.Background(), service, id)
+					ended <- err
+				}()
+				select {
+				case <-cancelled:
+				case err := <-ended:
+					t.Errorf("monitor_stop answered before the start had ended: %v", err)
+					ended <- err
+				}
+			case "caller":
+				leave()
+				ended <- nil
+			case "Shutdown":
+				go func() {
+					guard.Shutdown()
+					ended <- nil
+				}()
+				select {
+				case err := <-ended:
+					t.Error("Shutdown returned while a monitor was still starting")
+					ended <- err
+				case <-time.After(200 * time.Millisecond):
+				}
+			}
+			proceed()
+			select {
+			case err := <-started:
+				if !errors.Is(err, context.Canceled) {
+					t.Errorf("the start answered %v", err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the start did not return")
+			}
+			select {
+			case err := <-ended:
+				if err != nil {
+					t.Errorf("%s: %v", test.end, err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatalf("%s did not return", test.end)
+			}
+			if test.running {
+				if err := syscall.Kill(-group, 0); err != syscall.ESRCH {
+					_ = syscall.Kill(-group, syscall.SIGKILL)
+					t.Errorf("the monitor's process group %d is still there: %v", group, err)
+				}
+			} else if _, err := os.Stat(filepath.Join(root, "leader.pid")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the monitor's command ran: %v", err)
+			}
+			service.monitorsMu.Lock()
+			listed := len(service.monitors)
+			service.monitorsMu.Unlock()
+			registered, spoiled := 0, false
+			relay.Write(func(state *DurableRelay) {
+				registered = len(state.activeMonitors)
+				_, spoiled = state.closeCutRefusal("barrier-1", &cut)
+			})
+			if listed != 0 || registered != 0 || !spoiled {
+				t.Errorf("%d monitors listed, %d registered, checkpoint cut spoiled: %t", listed, registered, spoiled)
+			}
+		})
 	}
 }
 

@@ -39,6 +39,11 @@ pwd -P; cat; printf '%s\n' "$0" "$@"; ls /dev/fd/ | wc -l; ulimit -n; trap; env 
 			c.Env = []string{"A=" + big, "B=" + big}
 			return c
 		},
+		"has a NUL in its env": func() *exec.Cmd {
+			c := exec.Command("/usr/bin/env")
+			c.Env = []string{"A=1", "B=\x002"}
+			return c
+		},
 		"configures Go": func() *exec.Cmd {
 			c := exec.Command("/bin/sh", "-c", "env")
 			c.Env = []string{"GODEBUG=inittrace=1"}

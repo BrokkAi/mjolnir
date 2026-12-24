@@ -89,9 +89,9 @@ func (j userShellJob) Close() { j.job.Close() }
 // startUserShell starts command inside a job object of its own, with its
 // output on pipes. The shell starts suspended and joins the job before it
 // runs, so nothing it starts escapes the job.
-func startUserShell(_ context.Context, command *exec.Cmd) (stdout, stderr *os.File, tree userShellTree, err error) {
+func startUserShell(ctx context.Context, command *exec.Cmd) (stdout, stderr *os.File, tree userShellTree, err error) {
 	var job *core.OwnedJob
-	stdout, stderr, err = startWithOutputPipesUsing(command, func(command *exec.Cmd) error {
+	stdout, stderr, err = startWithOutputPipesUsing(ctx, command, func(command *exec.Cmd) error {
 		started, err := core.SpawnChildInJob(command)
 		job = started
 		return err

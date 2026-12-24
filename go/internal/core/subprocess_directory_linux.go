@@ -47,7 +47,11 @@ func SpawnChildInDirectory(ctx context.Context, command *exec.Cmd) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if command.Dir == "" || command.Err != nil {
+	// Start refuses a variable with a NUL before it starts anything, and
+	// Environ would leave that variable out.
+	refused := command.Err != nil ||
+		slices.ContainsFunc(command.Env, func(variable string) bool { return strings.Contains(variable, "\x00") })
+	if command.Dir == "" || refused {
 		return SpawnChild(command)
 	}
 	reportRead, reportWrite, err := os.Pipe()

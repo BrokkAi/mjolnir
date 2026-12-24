@@ -165,39 +165,8 @@ func utilMCPMonitorStart(starting context.Context, s *utilMCPService, arguments 
 		s.monitorsMu.Unlock()
 		return nil, errors.New("checkpoint barrier is active")
 	}
-	// Shutdown waits for this start from here on, and ends it.
-	s.supervisors.Add(1)
-	// Starting can wait for the checkout's file system, and the other monitors
-	// must not wait with it.
-	s.monitorsMu.Unlock()
-	// abandon undoes the registration on every failed start, so the relay
-	// never lists a monitor that has no supervisor to stop it.
-	abandon := func() {
-		s.relay.Write(func(relay *DurableRelay) { relay.unregisterMonitor(taskID) })
-		s.supervisors.Done()
-	}
-	s.monitorBeforeSpawnMu.Lock()
-	gate := s.monitorBeforeSpawn
-	s.monitorBeforeSpawn = nil
-	s.monitorBeforeSpawnMu.Unlock()
-	if gate != nil {
-		close(gate.reached)
-		if _, open := <-gate.release; !open {
-			abandon()
-			return nil, errors.New("monitor test gate closed")
-		}
-	}
-	stdout, stderr, group, err := startUserShell(starting, child)
-	if err != nil {
-		abandon()
-		return nil, err
-	}
-	s.relay.Write(func(relay *DurableRelay) {
-		if err := relay.spoilCheckpointCut(); err != nil {
-			slog.Warn("could not invalidate checkpoint cut after starting monitor", "error", err)
-		}
-	})
-	// Shutdown ends s.ctx, and so also a monitor that is not in s.monitors yet.
+	// The relay offers to stop the monitor from here on, so what stops it is
+	// there from here on too. Shutdown ends s.ctx, and then waits for it.
 	ctx, cancel := context.WithCancel(s.ctx)
 	events := &atomic.Uint64{}
 	done := make(chan struct{})
@@ -209,11 +178,58 @@ func utilMCPMonitorStart(starting context.Context, s *utilMCPService, arguments 
 		{Key: "timeout_ms", Value: timeout},
 		{Key: "persistent", Value: timeout == 0},
 	}
-	s.monitorsMu.Lock()
 	s.monitors[taskID] = &utilMCPMonitor{cancel: cancel, view: view.Clone(), events: events, done: done}
+	s.supervisors.Add(1)
+	// Starting can wait for the checkout's file system, and the other monitors
+	// must not wait with it.
 	s.monitorsMu.Unlock()
+	// retire is the end of every registered monitor, started or not.
+	retire := func() {
+		s.relay.Write(func(relay *DurableRelay) { relay.unregisterMonitor(taskID) })
+		s.monitorsMu.Lock()
+		delete(s.monitors, taskID)
+		s.monitorsMu.Unlock()
+		cancel()
+		close(done)
+		s.supervisors.Done()
+	}
+	s.monitorBeforeSpawnMu.Lock()
+	gate := s.monitorBeforeSpawn
+	s.monitorBeforeSpawn = nil
+	s.monitorBeforeSpawnMu.Unlock()
+	if gate != nil {
+		close(gate.reached)
+		if _, open := <-gate.release; !open {
+			retire()
+			return nil, errors.New("monitor test gate closed")
+		}
+	}
+	// Until the monitor has started, its caller can end it as well.
+	keepFromCaller := context.AfterFunc(starting, cancel)
+	if starting.Err() != nil {
+		// AfterFunc does not wait for cancel, and nothing may start now.
+		cancel()
+	}
+	stdout, stderr, group, err := startUserShell(ctx, child)
+	// A command whose start was cancelled may have run for a moment.
+	if err == nil || ctx.Err() != nil {
+		s.relay.Write(func(relay *DurableRelay) {
+			if err := relay.spoilCheckpointCut(); err != nil {
+				slog.Warn("could not invalidate checkpoint cut after starting monitor", "error", err)
+			}
+		})
+	}
+	abandoned := !keepFromCaller() || ctx.Err() != nil
+	if err != nil {
+		retire()
+		return nil, err
+	}
+	if abandoned {
+		// The supervisor below kills the command and reaps it.
+		cancel()
+	}
 	go func() {
-		defer s.supervisors.Done()
+		defer retire()
 		// closeReads ends both pipe readers, as dropping Rust's read
 		// futures does.
 		var closeOnce sync.Once
@@ -491,12 +507,11 @@ func utilMCPMonitorStart(starting context.Context, s *utilMCPService, arguments 
 				}
 			}
 		}
-		s.relay.Write(func(relay *DurableRelay) { relay.unregisterMonitor(taskID) })
-		s.monitorsMu.Lock()
-		delete(s.monitors, taskID)
-		s.monitorsMu.Unlock()
-		close(done)
 	}()
+	if abandoned {
+		<-done
+		return nil, context.Canceled
+	}
 	return view, nil
 }
 

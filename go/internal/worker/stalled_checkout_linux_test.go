@@ -3,10 +3,12 @@ package worker
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -154,6 +156,18 @@ func TestACommandStuckEnteringTheCheckoutHoldsUpNothingElse(t *testing.T) {
 		})
 		return err
 	})
+	// Both can be stopped, and stopping one ends its start.
+	service.service.monitorsMu.Lock()
+	stuckMonitors := slices.Collect(maps.Keys(service.service.monitors))
+	service.service.monitorsMu.Unlock()
+	if len(stuckMonitors) != 2 {
+		t.Fatalf("%d stuck monitors are listed, not 2", len(stuckMonitors))
+	}
+	stopping, giveUp := context.WithTimeout(t.Context(), 10*time.Second)
+	defer giveUp()
+	if _, err := utilMCPMonitorStop(stopping, service.service, stuckMonitors[0]); err != nil {
+		t.Errorf("stop a stuck monitor: %v", err)
+	}
 	// The client of a monitor call gives up, and never learns the monitor's ID.
 	listed := func() int {
 		return RelayWriteValue(relay, func(state *DurableRelay) int { return len(state.activeMonitors) })
