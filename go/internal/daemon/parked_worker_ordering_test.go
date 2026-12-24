@@ -315,6 +315,12 @@ fi
 			t.Fatalf("Move not accepted in Capturing: %s", op.Phase)
 		}
 		switch mode {
+		case "move", "move-recovered":
+			// The Move keeps the settings it was accepted with.
+			edited, err := core.ConfigLoad()
+			fencedMustNoError(t, "load config", err)
+			delete(edited.Profiles, controller.InPlaceDestinationProfile)
+			fencedMustNoError(t, "edit config", edited.Save())
 		case "move-drain", "move-recovered-drain":
 			upgrade := core.UpgradeGate()
 			upgrade.BeginDraining()

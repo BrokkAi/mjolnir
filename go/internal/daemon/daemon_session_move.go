@@ -530,7 +530,9 @@ func (r *RuntimeState) moveWorker(loaded *controller.Controller, id string, cont
 	return controller.LifecycleWorker{Request: &lifecyclePreparation{mustSettle: true, prepare: func(ctx context.Context, cancelled *atomic.Bool) (*controller.PreparedWorker, error) {
 		return prepareWindowsBeforeAdmission(ctx, control.shutdown, cancelled, 0, false, func(ctx context.Context, inner core.CancellableProcessExecutor) (*controller.PreparedWorker, error) {
 			executor := newDaemonStageReportingExecutor(inner, r, id)
-			return loaded.PrepareWake(ctx, id, &executor), nil
+			prepared := loaded.PrepareWake(ctx, id, &executor)
+			prepared.Config = &loaded.Config
+			return prepared, nil
 		})
 	}}}
 }
@@ -560,6 +562,10 @@ func (r *RuntimeState) recoverPreparedMove(ctx context.Context, id, operationID 
 		}
 		if operation == nil || operation.OperationID != operationID {
 			return core.MoveOutcome{}, errors.New("Move changed during worker preparation")
+		}
+		// A profile edited during the upload must not change what was accepted.
+		if prepared.Config != nil {
+			loaded.Config = *prepared.Config
 		}
 		outcome, err := loaded.RecoverMoveManagedControlled(ctx, admission, *operation, executor, manager, controller.LifecycleWorker{Prepared: prepared})
 		if err == nil && source != nil && outcome.Outcome == "completed" {
