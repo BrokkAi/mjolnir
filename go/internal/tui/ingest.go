@@ -248,9 +248,9 @@ type MaterializedProjectionCache struct {
 	// logical identity and revision so unrelated transcript updates never
 	// repeat their diff.
 	toolDiffstats map[toolDiffstatKey][]string
-	// convertedEntries are shared (Rust's Arc<Vec<ChatEntry>>) and never
-	// mutated.
-	convertedEntries   []core.ChatEntry
+	// convertedEntries is shared with the session's transcript snapshot and
+	// never changes.
+	convertedEntries   *client.EntryList
 	convertedDiffstats map[string][]string
 	// agentTexts is the text of each agent message in convertedEntries by its
 	// stable ID, so finding one does not scan the transcript. The first entry
@@ -259,10 +259,9 @@ type MaterializedProjectionCache struct {
 }
 
 // agentTextsByID is MaterializedProjectionCache.agentTexts for entries.
-func agentTextsByID(entries []core.ChatEntry) map[string]string {
+func agentTextsByID(entries *client.EntryList) map[string]string {
 	var texts map[string]string
-	for index := range entries {
-		entry := &entries[index]
+	for _, entry := range entries.All() {
 		if entry.Role != core.ChatRoleAgent || entry.Source.Item == nil {
 			continue
 		}
