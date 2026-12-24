@@ -1954,11 +1954,11 @@
       ],
       "other": "%d on"
     },
-    "%d path rule in the Codex profile was left out, because it is written for this machine and does not apply to this session's runtime: %s. %s": {
+    "%d path rule in the %s profile was left out, because it is written for this machine and does not apply to this session's runtime: %s. %s": {
       "in": [
         "internal/workerlaunch/worker_launch.go"
       ],
-      "other": "%d path rules in the Codex profile were left out, because they are written for this machine and do not apply to this session's runtime: %s. %s"
+      "other": "%d path rules in the %s profile were left out, because they are written for this machine and do not apply to this session's runtime: %s. %s"
     },
     "%d queued": {
       "in": [
@@ -9636,6 +9636,11 @@
     "Idle": {
       "in": [
         "internal/client/usage_format.go"
+      ]
+    },
+    "If the agent supports extra directories, you can allow writing to one there: add it to the runtime's writable directories in Settings.": {
+      "in": [
+        "internal/workerlaunch/worker_launch.go"
       ]
     },
     "If the worker never becomes idle, the only way forward is to destroy it: %s": {
@@ -19093,11 +19098,6 @@
     "Title shown in session lists. Defaults to the project and profile": {
       "in": [
         "internal/cli/api_commands.go"
-      ]
-    },
-    "To allow writing to a directory there, add it to the runtime's writable directories in Settings.": {
-      "in": [
-        "internal/workerlaunch/worker_launch.go"
       ]
     },
     "To give a container a directory, attach it to the session.": {

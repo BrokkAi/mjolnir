@@ -594,9 +594,9 @@
       "one": "%d activada",
       "other": "%d activadas"
     },
-    "%d path rule in the Codex profile was left out, because it is written for this machine and does not apply to this session's runtime: %s. %s": {
-      "one": "Se omitió %d regla de rutas del perfil de Codex, porque está escrita para esta máquina y no se aplica al entorno de ejecución de esta sesión: %s. %s",
-      "other": "Se omitieron %d reglas de rutas del perfil de Codex, porque están escritas para esta máquina y no se aplican al entorno de ejecución de esta sesión: %s. %s"
+    "%d path rule in the %s profile was left out, because it is written for this machine and does not apply to this session's runtime: %s. %s": {
+      "one": "Se omitió %d regla de rutas del perfil de %s, porque está escrita para esta máquina y no se aplica al entorno de ejecución de esta sesión: %s. %s",
+      "other": "Se omitieron %d reglas de rutas del perfil de %s, porque están escritas para esta máquina y no se aplican al entorno de ejecución de esta sesión: %s. %s"
     },
     "%d queued": {
       "one": "%d en cola",
@@ -2244,6 +2244,7 @@
     "INSTANCE": "INSTANCIA",
     "Id of the input request to answer, as `mj elicitations` lists it": "ID de la solicitud de entrada a la que responder, tal como la lista `mj elicitations`",
     "Idle": "Inactiva",
+    "If the agent supports extra directories, you can allow writing to one there: add it to the runtime's writable directories in Settings.": "Si el agente admite directorios adicionales, puedes permitir la escritura en uno allí: añádelo a los directorios con escritura del entorno de ejecución en Configuración.",
     "If the worker never becomes idle, the only way forward is to destroy it: %s": "Si el worker nunca queda inactivo, la única salida es destruirlo: %s",
     "Ignore": "Ignorar",
     "Ignore and Suspend omits untracked nested Git repositories from the recovery copy.": "Ignorar y suspender omite de la copia de recuperación los repositorios de Git anidados sin seguimiento.",
@@ -4176,7 +4177,6 @@
     "Timed out saving %s after %d seconds; the latest choice may not have been saved": "Se agotó el tiempo al guardar (%s) tras %d segundos; es posible que la última elección no se haya guardado",
     "Title displayed in Mjolnir's dashboard": "Título que se muestra en el tablero de Mjolnir",
     "Title shown in session lists. Defaults to the project and profile": "Título que se muestra en las listas de sesiones. Si se omite, usa el proyecto y el perfil",
-    "To allow writing to a directory there, add it to the runtime's writable directories in Settings.": "Para permitir la escritura en un directorio allí, añádelo a los directorios con escritura del entorno de ejecución en Configuración.",
     "To give a container a directory, attach it to the session.": "Para dar un directorio a un contenedor, adjúntalo a la sesión.",
     "To keep worker choices, select Mjolnir delegation and omit worker model overrides.": "Para conservar los modelos de los agentes de trabajo, selecciona la delegación de Mjolnir y omite las sustituciones de modelos para esos agentes.",
     "To recover it, open Workspaces and choose Drafts.": "Para recuperarla, abre Espacios de trabajo y elige Borradores.",

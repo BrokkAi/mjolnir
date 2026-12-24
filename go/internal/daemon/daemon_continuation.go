@@ -247,7 +247,12 @@ type endedTurn struct {
 	Key              string
 	StartPosition    *uint64
 	CompletedOrdinal uint64
-	CompletedAtMs    int64
+	// CompletedAtMs is the earliest this host's time can have been when the
+	// turn ended. A provider's "resets 4am" is read against it: a later time
+	// could pass 4am while the worker's answer was on its way, and mean the
+	// next day. A retry waits a minute past the reset, which covers a duration
+	// counted from slightly too early.
+	CompletedAtMs int64
 	// How a prompted turn ended; a self-started turn has no outcome.
 	Outcome    core.TurnOutcomeKind
 	Diagnostic *core.TurnDiagnostic
@@ -271,7 +276,7 @@ func continuationEndedTurn(s *core.ManagedSessionSnapshot) (endedTurn, bool) {
 			Key:              turn.ID,
 			StartPosition:    &start,
 			CompletedOrdinal: turn.SettledOrdinal,
-			CompletedAtMs:    turn.SettledAtMs,
+			CompletedAtMs:    s.Clock.Earliest(turn.SettledAtMs),
 		}, true
 	}
 	if t := s.Materialized.LastTurnOutcome; t != nil {
@@ -279,7 +284,7 @@ func continuationEndedTurn(s *core.ManagedSessionSnapshot) (endedTurn, bool) {
 			Key:              t.CommandID,
 			StartPosition:    t.TurnStartPosition,
 			CompletedOrdinal: t.CompletedOrdinal,
-			CompletedAtMs:    t.CompletedAtMs,
+			CompletedAtMs:    s.Clock.Earliest(t.CompletedAtMs),
 			Outcome:          t.Outcome,
 			Diagnostic:       t.Diagnostic,
 		}, true
