@@ -1313,8 +1313,8 @@ func (d *DashboardState) ReportChatAttachmentResult(session string, errorText *s
 	if conversationOpening {
 		if errorText != nil {
 			d.ReportOpenFailure(session, *errorText)
-		} else {
-			d.ClearNotice()
+		} else if d.openReport.session == session {
+			d.withdrawOpenReport()
 		}
 	}
 }

@@ -680,7 +680,7 @@ func TestARefusedPromptThatDoesNotFitWaitsForTheComposerToChange(t *testing.T) {
 		dashboard.SeedStandbyPrompt("session", withImages(core.MaxImages))
 		notice := func() string {
 			text, _ := dashboard.Notice()
-			dashboard.ClearNotice()
+			emptyBar(dashboard)
 			return text
 		}
 		pending := &startupPrompts{}
@@ -938,7 +938,7 @@ func TestARefusedPromptThatDoesNotFitWaitsForTheComposerToChange(t *testing.T) {
 			c.applyDashboardIoUpdate(dashboardIoUpdateStartupPromptQueued{
 				sessionID: sessionID, prompt: prompt("fits", nil), err: errors.New("no room"), definitelyUnaccepted: true,
 			})
-			dashboard.ClearNotice()
+			emptyBar(dashboard)
 			dashboard.SeedStandbyPrompt(sessionID, withImages(1))
 			if !c.drainFeeds() || standbyDraft(t, dashboard, sessionID) != withImages(2) {
 				t.Fatalf("the prompt did not return once it fits: %q", standbyDraft(t, dashboard, sessionID))

@@ -592,11 +592,12 @@ func TestSubmittingAPromptClearsAStaleQueueNotice(t *testing.T) {
 
 func TestNoticesCanonicalizeAllWritesAndExpectations(t *testing.T) {
 	notices := NewNotices()
-	notices.Set(" first\n\t\x1b[31mred\x1b[0m\rline ")
+	first := notices.Set(" first\n\t\x1b[31mred\x1b[0m\rline ")
 	requireCurrent(t, notices, "first red line")
-	if !notices.ReplaceIf(" first\nred\rline ", "next\tvalue") {
-		t.Fatal("a canonicalized expectation did not replace the notice")
+	if !notices.Replace(first, "next\tvalue") {
+		t.Fatal("the notice was not replaced")
 	}
+	requireCurrent(t, notices, "next value")
 	notices.SetFailure("failure\n\x1b[31mbad\x1b[0m")
 	requireCurrent(t, notices, "failure bad")
 	persistent := "persistent\r\nerror\tend"
@@ -615,24 +616,55 @@ func TestNoticesCanonicalizeAllWritesAndExpectations(t *testing.T) {
 	}
 }
 
-func TestNoticesSetReplaceIfAndClear(t *testing.T) {
-	notices := NewNotices()
+// Hard-won: #2541: notices were told apart by their text, so an operation that
+// ended took down another's notice, or one of its own kind that still ran.
+func TestAnOperationReachesOnlyItsOwnNotice(t *testing.T) {
+	clock := time.Now()
+	notices := NewNoticesWithClock(func() time.Time { return clock })
+	const progress = "Repairing Git tracking…"
+
+	first := notices.Set(progress)
+	second := notices.Set(progress)
+	clock = clock.Add(time.Hour)
+	if notices.Replace(first, "done") || notices.Clear(first) || notices.Expire(first, 0) {
+		t.Fatal("the first operation reached the second's notice")
+	}
+	requireCurrent(t, notices, progress)
+
+	// The notice stays its owner's through a replacement, which starts a new
+	// display period. Repeating the text it already shows does not, so a caller
+	// may say it on every frame.
+	if !notices.Replace(second, "done") {
+		t.Fatal("the second operation lost its notice")
+	}
+	clock = clock.Add(NoticeMinimumDisplay - 1)
+	if !notices.Replace(second, "done") || notices.Expire(second, NoticeMinimumDisplay) {
+		t.Fatal("the notice expired early")
+	}
+	clock = clock.Add(1)
+	if !notices.Expire(second, NoticeMinimumDisplay) {
+		t.Fatal("the repeated text restarted the display period")
+	}
 	requireNoCurrent(t, notices)
 
-	notices.Set("first notice")
-	requireCurrent(t, notices, "first notice")
-
-	if notices.ReplaceIf("wrong expectation", "replaced") {
-		t.Fatal("a mismatched expectation replaced the notice")
+	// A notice that a fresh failure kept off the bar has no owner, and its
+	// operation cannot reach the failure.
+	notices.SetFailure("Could not save the layout.")
+	refused := notices.Set(progress)
+	if refused != 0 || notices.Replace(refused, "done") || notices.Clear(refused) || notices.Expire(refused, 0) {
+		t.Fatal("a dropped notice reached the failure that kept the bar")
 	}
-	requireCurrent(t, notices, "first notice")
+	requireCurrent(t, notices, "Could not save the layout.")
 
-	if !notices.ReplaceIf("first notice", "second notice") {
-		t.Fatal("a matching expectation did not replace the notice")
+	// A persistent failure covers a notice without taking it from its owner.
+	clock = clock.Add(NoticeMinimumDisplay)
+	covered := notices.Set(progress)
+	persistent := "Could not refresh sessions"
+	notices.SetPersistentFailure(&persistent)
+	if shown, _ := notices.Shown(); shown != 0 || !notices.Clear(covered) {
+		t.Fatal("the covered notice is not its owner's")
 	}
-	requireCurrent(t, notices, "second notice")
-
-	notices.Clear()
+	notices.SetPersistentFailure(nil)
 	requireNoCurrent(t, notices)
 }
 
@@ -664,7 +696,7 @@ func TestClonedNoticesShareOneSlot(t *testing.T) {
 	notices.Set("set through the original")
 	requireCurrent(t, clone, "set through the original")
 
-	clone.Clear()
+	clone.ClearAny()
 	requireNoCurrent(t, notices)
 }
 
@@ -706,12 +738,12 @@ func TestNoticeGenerationChangesOnlyWhenDisplayedTextChanges(t *testing.T) {
 
 	// Repeating the same report updates its age without changing the
 	// visible footer.
-	notices.Set("Import failed")
+	failed := notices.Set("Import failed")
 	if notices.Generation() != drawn {
 		t.Fatal("a repeated notice changed the generation")
 	}
 
-	if !notices.ReplaceIf("Import failed", "Import failed: no space left") {
+	if !notices.Replace(failed, "Import failed: no space left") {
 		t.Fatal("the notice was not replaced")
 	}
 	if notices.Generation() == drawn {
@@ -719,14 +751,14 @@ func TestNoticeGenerationChangesOnlyWhenDisplayedTextChanges(t *testing.T) {
 	}
 	drawn = notices.Generation()
 
-	notices.Clear()
+	notices.ClearAny()
 	if notices.Generation() == drawn {
 		t.Fatal("clearing kept the generation")
 	}
 
 	// Clearing an empty bar changes nothing on screen.
 	drawn = notices.Generation()
-	notices.Clear()
+	notices.ClearAny()
 	if notices.Generation() != drawn {
 		t.Fatal("clearing an empty bar changed the generation")
 	}
@@ -1478,7 +1510,7 @@ func TestContinuingFeedFailureSurvivesDismissalAndClearsOnlyOnRecovery(t *testin
 	}
 
 	notices.SetPersistentFailure(stringPtr("Could not refresh sessions"))
-	notices.Clear()
+	notices.ClearAny()
 	if current, ok := notices.Current(); !ok || !strings.Contains(current, "Could not refresh sessions") {
 		t.Fatalf("current after clear = %q (%t)", current, ok)
 	}

@@ -1946,10 +1946,11 @@ func dashboardCreateRequest(create tui.DashboardActionCreateSession) client.Crea
 // it exists, then follows the launch, so this stays separate from
 // spawnLifecycleOperation. Only the registration holds dashboard exit: once
 // the daemon has the record, the launch is the daemon's. goSave is nil when
-// no fast-start setup is saved.
+// no fast-start setup is saved. notice is the launch's progress notice.
 func spawnDashboardCreateSession(
 	action tui.DashboardAction,
 	goSave *goRecipeSave,
+	notice chat.NoticeID,
 	updates *async.Unbounded[dashboardIoUpdate],
 	lifecycleUpdates *async.Unbounded[dashboardLifecycleUpdate],
 	tracker client.CriticalOperationTracker,
@@ -1984,6 +1985,7 @@ func spawnDashboardCreateSession(
 				}
 				if len(repairs) != 0 {
 					if err := updates.Send(dashboardIoUpdateCreateSession{update: dashboardCreateSessionUpdateRemoteRepair{
+						notice:   notice,
 						bundleID: create.BundleID,
 						repairs:  repairs,
 						retry:    action,
