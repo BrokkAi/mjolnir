@@ -314,6 +314,10 @@ test('buttons of an alert raised before a restart act on the item that still wai
     { action: 'dismiss-notification', session_id: 'f', target: { failure: { generation: 3, state: 'error', last_error: 'stopped' } } },
     { action: 'set-session-notifications-ignored', session_id: 'm', ignored: true },
   ]);
+  // The daemon took the answer, but its list still names the decision.
+  await app.press('open', { kind: 'dismiss-decision', decisionId: 'open' });
+  assert.equal(app.sent.length, 5);
+  assert.deepEqual(app.errors, ['This notification is no longer current.']);
 });
 
 test('buttons of an alert raised before a restart refuse an item that was answered or changed', async () => {

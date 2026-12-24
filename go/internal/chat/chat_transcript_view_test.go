@@ -1329,15 +1329,20 @@ func TestUpdatesWhileOlderHistoryLoadsKeepTheViewAndTheHistory(t *testing.T) {
 		name    string
 		session string
 		updates [][]*core.TranscriptItem
-		// gone is whether the message at the top of the view was removed.
+		// gone is whether nothing at or below the top of the view remains.
 		gone bool
+		// next is the message at the top of the view after each update, if
+		// the one the reader was at is removed and later ones remain.
+		next []string
 	}{
 		{name: "a new message drops the oldest", updates: [][]*core.TranscriptItem{after(1, 1)}},
 		{name: "three new messages drop one each", updates: [][]*core.TranscriptItem{after(1, 1), after(2, 2), after(3, 3)}},
 		{name: "every pending item goes", updates: [][]*core.TranscriptItem{after(256, 256)}},
 		{name: "an older item returns", updates: [][]*core.TranscriptItem{append([]*core.TranscriptItem{reply(0, 0, "older")}, opened...)}},
 		{name: "the item before the view goes", updates: [][]*core.TranscriptItem{without(256, 256)}},
-		{name: "the top message goes", updates: [][]*core.TranscriptItem{without(257, 257)}, gone: true},
+		{name: "the top message goes", updates: [][]*core.TranscriptItem{without(257, 257)}, next: []string{"item 0258"}},
+		{name: "the top messages go one by one", updates: [][]*core.TranscriptItem{without(257, 257), without(257, 258), without(257, 259)}, next: []string{"item 0258", "item 0259", "item 0260"}},
+		{name: "many messages go at once", updates: [][]*core.TranscriptItem{after(300, 300)}, next: []string{"item 0301"}},
 		{name: "the newest messages go", updates: [][]*core.TranscriptItem{opened[:300]}},
 		{name: "every loaded message goes", updates: [][]*core.TranscriptItem{opened[:256]}, gone: true},
 		{name: "a rewrite of the same length", updates: [][]*core.TranscriptItem{rewritten}, gone: true},
@@ -1348,6 +1353,7 @@ func TestUpdatesWhileOlderHistoryLoadsKeepTheViewAndTheHistory(t *testing.T) {
 		// The same revision, so only the content differs.
 		{name: "a finished edit changes", updates: [][]*core.TranscriptItem{replacing(tool(100, "completed", "b\nc\n"))}},
 		{name: "another session", session: "other", updates: [][]*core.TranscriptItem{rewritten}, gone: true},
+		{name: "another session at the same positions", session: "other", updates: [][]*core.TranscriptItem{opened}, gone: true},
 	} {
 		t.Run(step.name, func(t *testing.T) {
 			session := core.MaterializedSessionEmpty("history")
@@ -1368,6 +1374,7 @@ func TestUpdatesWhileOlderHistoryLoadsKeepTheViewAndTheHistory(t *testing.T) {
 			geometry := transcriptScrollbarGeometry(t, chat)
 			scrollbarMouse(chat, tea.MouseClickMsg{}, geometry.Thumb.Min.X, geometry.Thumb.Min.Y)
 
+			top := opened[256].StableID
 			check := func(when string) {
 				t.Helper()
 				if rows := drawnTranscript(chat, 60, 24); shows(rows, "Loading") {
@@ -1380,14 +1387,17 @@ func TestUpdatesWhileOlderHistoryLoadsKeepTheViewAndTheHistory(t *testing.T) {
 					return
 				}
 				anchor, ok := chat.anchor.(TranscriptAnchorRow)
-				if !ok || *chat.entries.At(anchor.Entry).StableID != opened[256].StableID {
-					t.Fatalf("%s: anchor %#v", when, chat.anchor)
+				if !ok || anchor.Row != 0 || *chat.entries.At(anchor.Entry).StableID != top {
+					t.Fatalf("%s: anchor %#v, want %s", when, chat.anchor, top)
 				}
 				if got := transcriptScrollbarGeometry(t, chat); got != geometry || !chat.TranscriptScrollbarDragging() {
 					t.Fatalf("%s: thumb %+v, was %+v, dragging %v", when, got, geometry, chat.TranscriptScrollbarDragging())
 				}
 			}
-			for _, items := range step.updates {
+			for index, items := range step.updates {
+				if step.next != nil {
+					top = step.next[index]
+				}
 				if step.session != "" {
 					session.SessionID = step.session
 				}
@@ -1412,6 +1422,105 @@ func TestUpdatesWhileOlderHistoryLoadsKeepTheViewAndTheHistory(t *testing.T) {
 				t.Fatalf("notice %q", notice)
 			}
 		})
+	}
+}
+
+// A saved position outlives the view it came from, so its message can be gone
+// before the reopened view starts, or while that view waits for older history.
+func TestAReopenedViewWhoseMessageIsGoneShowsTheNextOne(t *testing.T) {
+	session := longMaterializedSession(2 * uint64(TailSeedItems))
+	without := func(count int) *core.MaterializedSession {
+		updated := cloneMaterializedSession(session)
+		updated.Transcript = updated.Transcript[count:]
+		updated.AppliedEventOrdinal += uint64(count)
+		return updated
+	}
+	chat := ChatStateFromMaterialized(session, nil, nil)
+	chat.setAnchor(TranscriptAnchorRow{Entry: 1, Row: 3})
+	saved := chat.TranscriptPosition()
+
+	for _, step := range []struct {
+		name            string
+		opened, updated int
+	}{
+		{name: "gone before it opens", opened: 5, updated: 5},
+		{name: "gone while it waits", opened: 0, updated: 5},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			reopened := ChatStateFromMaterializedTail(without(step.opened), nil, nil)
+			reopened.RestoreTranscriptPosition(saved)
+			if rows := drawnTranscript(reopened, 60, 24); !shows(rows, "Loading") {
+				t.Fatalf("%#v", rows)
+			}
+			reopened.ApplyMaterialized(without(step.updated), nil, nil)
+			applyChatIoUpdate(reopened, convertedHistory(reopened))
+			drawnTranscript(reopened, 60, 24)
+			if want := (TranscriptAnchorRow{Entry: 0, Row: 0}); reopened.anchor != TranscriptAnchor(want) {
+				t.Fatalf("anchor %#v, want %#v", reopened.anchor, want)
+			}
+		})
+	}
+}
+
+// The reader did not choose the revealed reply, so losing it must not leave the
+// view parked on the message after it.
+func TestAViewWhoseRevealedReplyIsGoneFollowsNewRows(t *testing.T) {
+	session := core.MaterializedSessionEmpty("reveal")
+	session.Transcript = []*core.TranscriptItem{agentMessageItem("agent:1", 1, "opening reply")}
+	for position := uint64(2); position <= 60; position++ {
+		session.Transcript = append(session.Transcript, fixtureSystemItem(position))
+	}
+	session.AppliedEventOrdinal = 60
+	chat := ChatStateFromMaterialized(&session, nil, nil)
+	if rows := drawnTranscript(chat, 60, 24); !shows(rows, "opening reply") {
+		t.Fatalf("%#v", rows)
+	}
+	saved := chat.TranscriptPosition()
+	for newest := uint64(60); newest <= 61; newest++ {
+		updated := cloneMaterializedSession(&session)
+		updated.Transcript = updated.Transcript[1:]
+		if newest > 60 {
+			updated.Transcript = append(updated.Transcript, fixtureSystemItem(newest))
+		}
+		updated.AppliedEventOrdinal = 61
+		live := ChatStateFromMaterialized(&session, nil, nil)
+		drawnTranscript(live, 60, 24)
+		live.ApplyMaterialized(updated, nil, nil)
+		reopened := ChatStateFromMaterialized(updated, nil, nil)
+		reopened.RestoreTranscriptPosition(saved)
+		for _, view := range []*ChatState{live, reopened} {
+			rows := drawnTranscript(view, 60, 24)
+			if !shows(rows, fmt.Sprintf("notice %d", newest)) || !anchorIsBottom(view.anchor) {
+				t.Fatalf("newest %d: anchor %#v: %#v", newest, view.anchor, rows)
+			}
+		}
+	}
+}
+
+// Messages from one delivery share a position, so only their IDs say which one
+// comes next.
+func TestARemovedMessageLeadsToTheNextOneOfItsDelivery(t *testing.T) {
+	session := core.MaterializedSessionEmpty("delivery")
+	for _, key := range []string{"a", "b", "c"} {
+		session.Transcript = append(session.Transcript, fixtureItem(1, core.MessageItemID(key), core.TranscriptBodyMessage{
+			Event: &core.MailboxEvent{Key: key, Body: core.MailboxEventBodyParentMessage{Text: key}},
+		}))
+	}
+	for position := uint64(2); position <= 60; position++ {
+		session.Transcript = append(session.Transcript, fixtureSystemItem(position))
+	}
+	session.AppliedEventOrdinal = 60
+	for top := range 3 {
+		chat := ChatStateFromMaterialized(&session, nil, nil)
+		chat.setAnchor(TranscriptAnchorRow{Entry: top, Row: 1})
+		updated := cloneMaterializedSession(&session)
+		updated.Transcript = slices.Delete(updated.Transcript, top, top+1)
+		updated.AppliedEventOrdinal++
+		chat.ApplyMaterialized(updated, nil, nil)
+		drawnTranscript(chat, 60, 24)
+		if want := (TranscriptAnchorRow{Entry: top, Row: 0}); chat.anchor != TranscriptAnchor(want) {
+			t.Fatalf("removed %s: anchor %#v, want %#v", session.Transcript[top].StableID, chat.anchor, want)
+		}
 	}
 }
 

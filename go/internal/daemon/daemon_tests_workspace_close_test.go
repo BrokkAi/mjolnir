@@ -7,7 +7,6 @@ package daemon
 import (
 	"context"
 	"os"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -138,22 +137,7 @@ func TestWorkspaceCloseRetainsHistoryDiscardsDraftsAndRefusesResumeRaces(t *test
 func waitForGoroutineBlockedOnMutex(t *testing.T, function string) {
 	t.Helper()
 	pollDaemonTest(t, 10*time.Second, "a goroutine blocked on a mutex in "+function, func() bool {
-		buffer := make([]byte, 1<<20)
-		for {
-			written := runtime.Stack(buffer, true)
-			if written < len(buffer) {
-				buffer = buffer[:written]
-				break
-			}
-			buffer = make([]byte, 2*len(buffer))
-		}
-		for _, goroutine := range strings.Split(string(buffer), "\n\n") {
-			header, _, _ := strings.Cut(goroutine, "\n")
-			if strings.Contains(header, "sync.Mutex.Lock") && strings.Contains(goroutine, function) {
-				return true
-			}
-		}
-		return false
+		return goroutineBlockedOnMutex(function)
 	})
 }
 
