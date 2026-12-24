@@ -182,7 +182,7 @@ func TestEc2AddressEmptyHTTPInventory(t *testing.T) {
 				root, cfg = ec2CleanupTestPaths(t)
 			}
 			id := "eipalloc-1"
-			rec := &Ec2Record{Operation: strings.Repeat("a", 32), Target: "box", Region: "us-east-1", State: Ec2RecordStateActive, ReplacementTombstone: tc.cleanup}
+			rec := &Ec2Record{Operation: strings.Repeat("a", 32), Target: "box", Region: "us-east-1", State: Ec2RecordStateActive}
 			if tc.cleanup {
 				rec.EipAllocationID = &id
 			}
@@ -221,19 +221,19 @@ func TestEc2AddressEmptyHTTPInventory(t *testing.T) {
 			})
 			var err error
 			if tc.cleanup {
-				err = Ec2CleanupReplacedRecordLocked(context.Background(), root, cfg, cloud, rec, true)
+				err = Ec2CleanupReplacedRecordLocked(context.Background(), root, cfg, cloud, rec)
 			} else {
 				_, _, err = Ec2AllocateAddressLocked(cloud, rec, root)
 			}
 			saved, found, loadErr := LoadEc2Record(root, rec.Operation)
-			if loadErr != nil || !found {
+			if loadErr != nil || found != (!tc.cleanup || tc.invalid != "") {
 				t.Fatalf("record found=%v err=%v", found, loadErr)
 			}
 			if tc.invalid != "" {
 				if err == nil || slices.Contains(calls, "AllocateAddress") || slices.Contains(calls, "ReleaseAddress") || (tc.cleanup && (saved.State != Ec2RecordStateActive || saved.EipAllocationID == nil || *saved.EipAllocationID != id)) {
 					t.Fatalf("invalid inventory accepted: err=%v calls=%v record=%+v", err, calls, saved)
 				}
-			} else if err != nil || (tc.cleanup && saved.State != Ec2RecordStateCleanedUp) || (!tc.cleanup && !slices.Contains(calls, "AllocateAddress")) {
+			} else if err != nil || (!tc.cleanup && !slices.Contains(calls, "AllocateAddress")) {
 				t.Fatalf("valid empty inventory: err=%v calls=%v record=%+v", err, calls, saved)
 			}
 		})

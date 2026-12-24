@@ -12,9 +12,13 @@
 // trigger (open, a stream delta, a transition ending) asks it, and at most one
 // request per session is in flight; triggers that arrive meanwhile coalesce
 // into one follow-up.
+//
+// The daemon words part of every row in the language of the request, so the
+// whole cache is in one language: a change of language starts it over.
 
 import { create } from 'zustand';
 import { ApiError, getConversation, getHistory } from '../api/client';
+import { onLanguageChange } from '../l10n';
 import type {
   BrowserTranscript,
   BrowserTranscriptEntry,
@@ -276,6 +280,8 @@ interface TranscriptState {
   /** Drop optimistic prompts the session now lists in its queue: the queue shows them, not the transcript. */
   retireQueuedPrompts: (id: string, queuedIds: readonly string[]) => void;
   invalidateSession: (id: string) => void;
+  /** Drop what the daemon sent for every conversation and read the open ones again. */
+  reloadAll: () => void;
   clearAll: () => void;
 }
 
@@ -602,6 +608,17 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
       else if (get().watchedIds.includes(id)) void get().watchConversation(id);
     },
 
+    reloadAll: () => {
+      const { entries } = get();
+      for (const id of new Set([...Object.keys(entries), ...inflight.keys()])) resetRequests(id);
+      set({
+        entries: Object.fromEntries(
+          Object.entries(entries).map(([id, { pendingLocalPrompts }]) => [id, { ...emptyTranscript(id), pendingLocalPrompts }]),
+        ),
+      });
+      for (const id of openConversationIds(get())) void get().syncConversation(id);
+    },
+
     clearAll: () => {
       for (const id of new Set([...get().order, ...inflight.keys()])) resetRequests(id);
       // Watch registrations belong to the panes that made them, which drop them
@@ -622,6 +639,7 @@ function openConversationIds(state: Pick<TranscriptState, 'activeId' | 'watchedI
  * when the server's sequence moved past the cache, a transition ended, or
  * cached stored history became stale. A stream that comes back, or a browser
  * that comes back online, retries a conversation whose earlier fetch failed.
+ * A change of language reads every open conversation again.
  * Returns the unsubscribe function.
  */
 export function startTranscriptSync(): () => void {
@@ -700,8 +718,10 @@ export function startTranscriptSync(): () => void {
     if (state.streamStatus === 'live' && previous.streamStatus !== 'live') catchUp();
   });
   window.addEventListener('online', catchUp);
+  const offLanguage = onLanguageChange(() => useTranscriptStore.getState().reloadAll());
   return () => {
     unsubscribe();
+    offLanguage();
     window.removeEventListener('online', catchUp);
   };
 }

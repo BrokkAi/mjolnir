@@ -2088,7 +2088,7 @@ func worktreeDirtyFileCounts(executor core.CommandExecutor, checkoutPath string)
 	return counts, nil
 }
 
-// How much untracked content the conversion archive has to carry. `git status`
+// How much untracked content the conversion leaves behind. `git status`
 // collapses an untracked directory into one entry, so the bytes come from the
 // file list instead.
 func untrackedBytes(executor core.CommandExecutor, checkoutPath string) (uint64, error) {
