@@ -1020,6 +1020,7 @@ func DescribeMailboxEvent(event *MailboxEvent) MailboxEventDescription {
 					if n >= 5 {
 						options += " At round 5 or later on this review chain: do not recommend \"fix these findings and run another round\" as the default unless the remaining diff is small and bounded—lead with splitting a clean subset, deleting or simplifying the recurring mechanism, or (for genuinely unrelated or shared limitations) overriding with a tracking issue."
 					}
+					cardFields := "put the current open problem and its root cause in `summary` (skipping what earlier rounds already fixed, commit SHAs, file:line lists, test results, and pause boilerplate), concrete options with trade-offs in `options`, and your pick in `recommendation`; omit `evidence` unless a brief table or measurement directly informs the choice"
 					switch *evidence.Checkin {
 					case ReviewCheckinTargetUser:
 						if len(evidence.CheckinDecisionIDs) != 0 {
@@ -1032,12 +1033,12 @@ func DescribeMailboxEvent(event *MailboxEvent) MailboxEventDescription {
 							for _, root := range roots {
 								cards = append(cards, fmt.Sprintf("%s: %s", root, evidence.CheckinDecisionIDs[root]))
 							}
-							footer = fmt.Sprintf("%s the user answers the check-in card. Freeze edits to the paused roots. %s Enrich each existing card using `append_decision_context` with the current open problem, its root cause, and your recommendation (skipping what earlier rounds already fixed): %s. Continue independent work on other worktrees, subagents, or disjoint tasks while waiting.", prefix, options, strings.Join(cards, "; "))
+							footer = fmt.Sprintf("%s the user answers the check-in card. Freeze edits to the paused roots. %s Check each existing card (%s): if the current open problem, root cause, options, or recommendation changed, call `withdraw_decision` and propose a fresh check-in card with `propose_decision` (`review_checkin: true`, and `review_root` if multiple roots are paused): %s. Otherwise use `append_decision_context` only for concise late evidence or Q&A. Continue independent work on other worktrees, subagents, or disjoint tasks while waiting.", prefix, options, strings.Join(cards, "; "), cardFields)
 							break
 						}
 						footer = fmt.Sprintf("%s the user replies. Do not patch further or start a redesign on your own. Diagnose the underlying cause across rounds. %s Report the current open problem, its root cause (skipping what earlier rounds already fixed), concrete options with trade-offs, and your recommendation to the user (even if you judge a design rethink is required), ask for approval on how to proceed, and end your turn with that report (an answer to a question tool does not resume reviews).", prefix, options)
 					case ReviewCheckinTargetCard:
-						footer = fmt.Sprintf("%s the user answers a review check-in card. Freeze edits to the paused root and diagnose the underlying cause across rounds. %s Call `propose_decision` with `review_checkin: true` (and `review_root` if multiple roots are paused): put the current open problem and its root cause in `summary` (skipping what earlier rounds already fixed, commit SHAs, file:line lists, test results, and pause boilerplate), concrete options with trade-offs in `options`, and your pick in `recommendation`; omit `evidence` unless a brief table or measurement directly informs the choice. Continue independent work on other worktrees, subagents, or disjoint tasks while waiting.", prefix, options)
+						footer = fmt.Sprintf("%s the user answers a review check-in card. Freeze edits to the paused root and diagnose the underlying cause across rounds. %s Call `propose_decision` with `review_checkin: true` (and `review_root` if multiple roots are paused): %s. Continue independent work on other worktrees, subagents, or disjoint tasks while waiting.", prefix, options, cardFields)
 					case ReviewCheckinTargetParent:
 						footer = fmt.Sprintf("%s your parent replies. Do not patch further or start a redesign on your own. Wait for or close any running workers. %s Summarize the current open problem, its root cause (skipping what earlier rounds already fixed), concrete options with trade-offs, and your recommendation (even if you judge a design rethink is required), and call `handback` to check in with your parent agent for approval.", prefix, options)
 					}

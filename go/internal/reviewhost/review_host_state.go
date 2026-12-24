@@ -398,7 +398,7 @@ func (s *HostState) CheckinRefusal(sessionID string, roots []string) error {
 	}
 	var clauses []string
 	if len(cards) > 0 {
-		clauses = append(clauses, fmt.Sprintf("Review paused for %s; freeze edits to paused roots and wait for the user to answer the open card; use `append_decision_context` for late evidence, or `withdraw_decision` and `propose_decision` with `review_checkin: true` if options must change. Continue independent work while waiting.", strings.Join(cards, ", ")))
+		clauses = append(clauses, fmt.Sprintf("Review paused for %s; freeze edits to paused roots and wait for the user to answer the open card; use `append_decision_context` only for concise late evidence or Q&A, or `withdraw_decision` and `propose_decision` with `review_checkin: true` if the problem, root cause, options, or recommendation changed. Continue independent work while waiting.", strings.Join(cards, ", ")))
 	}
 	if len(parent) > 0 {
 		clauses = append(clauses, fmt.Sprintf("Review paused for %s; wait for or close running workers, summarize the current open problem, its root cause, concrete options and your recommendation, and call `handback` to check in with your parent for approval.", strings.Join(parent, ", ")))
