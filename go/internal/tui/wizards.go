@@ -1001,7 +1001,12 @@ type ResumeWizard struct {
 	// out.
 	targetStepSkipped  bool
 	profileStepSkipped bool
-	mounts             MountWizard
+	// choiceReplaced says a reload removed or redefined a profile or target
+	// this draft had chosen. The replacement was not the person's choice, so
+	// the review is shown before the launch even when both selector steps are
+	// skipped.
+	choiceReplaced bool
+	mounts         MountWizard
 
 	resourceAllocation core.SessionResourceAllocation
 	sizingError        *string
@@ -1028,6 +1033,7 @@ func (w *ResumeWizard) equal(other *ResumeWizard) bool {
 		w.target == other.target &&
 		w.profileStepSkipped == other.profileStepSkipped &&
 		w.targetStepSkipped == other.targetStepSkipped &&
+		w.choiceReplaced == other.choiceReplaced &&
 		w.mounts.equal(&other.mounts) &&
 		w.resourceAllocation == other.resourceAllocation &&
 		wizardOptionalStringsEqual(w.sizingError, other.sizingError) &&
@@ -1099,6 +1105,18 @@ func openMountEditor(wizard WizardDraft) {
 	form := wizard.FormMut()
 	form.ForgetDraftPart("attachment editor")
 	form.Focus(WizardControlMountSource)
+}
+
+// closeMountEditor drops the entry under edit. The caller moves the wizard off
+// [WizardStepMounts].
+func closeMountEditor(wizard WizardDraft) {
+	mounts := wizard.MountsMut()
+	mounts.source.Clear()
+	mounts.destination.Clear()
+	mounts.error = nil
+	mounts.source.DismissCompletion()
+	mounts.accessCombo.Dismiss(WizardControlMountAccess)
+	wizard.FormMut().ForgetDraftPart("attachment editor")
 }
 
 // validateMountEntry is why the entry under edit cannot be attached, or
