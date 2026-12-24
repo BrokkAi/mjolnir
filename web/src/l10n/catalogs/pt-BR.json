@@ -1566,6 +1566,7 @@
     "This daemon does not serve terminals. Update Mjolnir on its machine.": "Este daemon não oferece terminais. Atualize o Mjolnir na máquina dele.",
     "This daemon is too old for dictation. Update Mjolnir on its machine.": "Este daemon é antigo demais para o ditado. Atualize o Mjolnir na máquina dele.",
     "This daemon is too old to show its phone sign-in here. Update Mjolnir on its machine, or run `mj daemon status` there for the address and code.": "Este daemon é antigo demais para mostrar aqui o login pelo celular. Atualize o Mjolnir na máquina dele ou execute `mj daemon status` lá para ver o endereço e o código.",
+    "This directory is empty.": "Este diretório está vazio.",
     "This host has %s GiB of RAM left; choose less.": "Este host tem %s GiB de RAM restantes; escolha menos.",
     "This host sets the Git author per repository directory. Sessions use each repository's configured identity, so a global value saved here is only a fallback.": "Este host define o autor do Git por diretório de repositório. As sessões usam a identidade configurada de cada repositório, então um valor global salvo aqui é só uma alternativa.",
     "This index was written by an older daemon. Run Sync to rebuild it.": "Este índice foi gravado por um daemon mais antigo. Sincronize para reconstruí-lo.",
@@ -1796,6 +1797,10 @@
     "… +%d line": {
       "one": "… +%d linha",
       "other": "… +%d linhas"
+    },
+    "… and %d more": {
+      "one": "… e mais %d",
+      "other": "… e mais %d"
     },
     "‹ Previous": "‹ Anterior",
     "● working": "● trabalhando"
