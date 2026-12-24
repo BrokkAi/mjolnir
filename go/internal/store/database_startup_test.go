@@ -56,7 +56,7 @@ func TestSettledStepsLeaveTheTableOnceNothingWillReadThem(t *testing.T) {
 		)).
 			Env(child, "1").
 			IsolatedStore(root).
-			Run()
+			Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()
@@ -209,7 +209,7 @@ func TestRefusedStartupInputEndsItsStepAndIsNeverLost(t *testing.T) {
 		)).
 			Env(child, "1").
 			IsolatedStore(root).
-			Run()
+			Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()
@@ -319,7 +319,7 @@ func TestAFailedMoveReturnsItsPromptsOnceBesideUnreadableSteps(t *testing.T) {
 		)).
 			Env(child, "1").
 			IsolatedStore(root).
-			Run()
+			Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()
@@ -358,7 +358,7 @@ func TestMalformedSettledStepsDoNotStopStartupPruning(t *testing.T) {
 		)).
 			Env(child, "1").
 			IsolatedStore(root).
-			Run()
+			Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()

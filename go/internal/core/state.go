@@ -901,6 +901,37 @@ func (s *MaterializedSession) Validate() error {
 	return nil
 }
 
+// WorkerClock places the times in one answer of a worker on this host's clock.
+// The worker read its clock after this host made the request and before the
+// answer arrived, so each time is known only to within that exchange. Nothing
+// is carried from one answer to the next. The zero value, for a worker too old
+// to send its time, leaves every time as it is.
+type WorkerClock struct {
+	// earliest and latest are the bounds of this host's clock minus the
+	// worker's.
+	earliest, latest int64
+}
+
+// NewWorkerClock is the clock of a worker that read workerMs between sentMs
+// and receivedMs. A sentMs that is too early or a receivedMs that is too late
+// makes the bounds wider, never wrong.
+func NewWorkerClock(sentMs, workerMs, receivedMs int64) WorkerClock {
+	return WorkerClock{
+		earliest: SaturatingSubInt64(sentMs, workerMs),
+		latest:   SaturatingSubInt64(receivedMs, workerMs),
+	}
+}
+
+// Earliest is the earliest this host's time can have been at workerMs.
+func (c WorkerClock) Earliest(workerMs int64) int64 {
+	return SaturatingAddInt64(workerMs, c.earliest)
+}
+
+// Latest is the latest this host's time can have been at workerMs.
+func (c WorkerClock) Latest(workerMs int64) int64 {
+	return SaturatingAddInt64(workerMs, c.latest)
+}
+
 // ManagedSessionSnapshot is a materialized session paired with the live
 // worker's relay state. The session manager hands this to every reader that
 // needs both the durable projection and the connection's operational status.
@@ -910,6 +941,11 @@ type ManagedSessionSnapshot struct {
 	// live there. See ProjectionWindow.
 	Window      ProjectionWindow
 	Operational SharedSnapshot[RelayOperationalState]
+	// Clock places the times the worker recorded in Materialized on this
+	// host's clock. It is the clock of the attach answer the snapshot was
+	// caught up with, and it is not stored: every connection measures it
+	// again. A new measurement alone does not make a new view.
+	Clock WorkerClock
 	// LatestCredentialSyncSignal is the newest relay event observed by this
 	// live actor that asks for immediate credential reconciliation. This is
 	// intentionally ephemeral: it avoids retaining raw replay pages or

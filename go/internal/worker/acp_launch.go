@@ -25,6 +25,7 @@ import (
 	"github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 	"github.com/BrokkAi/mjolnir/go/internal/workermcp"
 )
@@ -1097,7 +1098,7 @@ type SessionDirectories struct {
 	Accepted []string
 	// Notice is set when directories were withheld: what the person should
 	// know.
-	Notice *string
+	Notice *l10n.Message
 }
 
 func sessionDirectoriesNegotiate(spec *LaunchSpec, capabilities *schema.SessionCapabilities) SessionDirectories {
@@ -1112,19 +1113,25 @@ func sessionDirectoriesNegotiate(spec *LaunchSpec, capabilities *schema.SessionC
 		}
 		toolCache = toolCacheWritableDirectories(spec.Environment, existingWritable, false)
 	}
-	described := make([]string, 0, len(spec.AdditionalDirectories))
-	for _, directory := range spec.AdditionalDirectories {
-		kind := "workspace directory"
+	var described l10n.Message
+	for index, directory := range spec.AdditionalDirectories {
+		var words l10n.Message
 		switch {
 		case spec.ProjectMemory != nil && samePath(spec.ProjectMemory.Root, directory):
-			kind = "project memory"
+			words = l10n.Msg("project memory %s", directory)
 		case slices.ContainsFunc(toolCache, func(cache string) bool { return samePath(cache, directory) }):
-			kind = "tool cache"
+			words = l10n.Msg("tool cache %s", directory)
+		default:
+			words = l10n.Msg("workspace directory %s", directory)
 		}
-		described = append(described, kind+" "+directory)
+		if index == 0 {
+			described = words
+		} else {
+			described = l10n.Msg("%s; %s", described, words)
+		}
 	}
-	notice := fmt.Sprintf("%s does not accept additional directories over ACP and limits a session to its working directory, so this session starts without them: %s. The agent may not be able to read or write these directories.",
-		spec.Harness.DisplayName(), strings.Join(described, "; "))
+	notice := l10n.Msg("%s does not accept additional directories over ACP and limits a session to its working directory, so this session starts without them: %s. The agent may not be able to read or write these directories.",
+		spec.Harness.DisplayName(), described)
 	return SessionDirectories{Accepted: []string{}, Notice: &notice}
 }
 

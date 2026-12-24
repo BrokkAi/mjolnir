@@ -12,6 +12,7 @@ import (
 	"github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // InstructionRole is core's standing session role, which the worker's acp
@@ -33,8 +34,8 @@ func compose(ctx context.Context, spec *LaunchSpec, mcpAvailable bool, events *R
 		})
 		if err != nil {
 			index, indexFailed = err.Error(), true
-			if err := emitRuntimeEvent(ctx, events, core.RuntimeEventWarning{Message: fmt.Sprintf(
-				"Project memory index %s unavailable: %s", filepath.Join(memory.Root, core.MemoryIndex), index)}); err != nil {
+			if err := emitRuntimeEvent(ctx, events, core.RuntimeWarningOf(l10n.Msg(
+				"Project memory index %s unavailable: %s", filepath.Join(memory.Root, core.MemoryIndex), index))); err != nil {
 				return "", err
 			}
 		} else if contents != nil {
@@ -78,16 +79,16 @@ func deliver(ctx context.Context, spec *LaunchSpec, capabilities *schema.AgentCa
 		jsonPath(capabilities.Meta, "antigravity", "systemPrompt", "append") == true {
 		return SystemPromptAppendAntigravity{Value: text}, nil
 	}
-	version := "(unknown version)"
+	version := l10n.Msg("(unknown version)")
 	if adapterVersion != nil {
-		version = *adapterVersion
+		version = l10n.Msg("%s", *adapterVersion)
 	}
-	message := fmt.Sprintf("%s adapter %s does not advertise a persistent instruction channel. Mjolnir's standing instructions and project memory could not be delivered. Updating the adapter fixes this.",
+	message := l10n.Msg("%s adapter %s does not advertise a persistent instruction channel. Mjolnir's standing instructions and project memory could not be delivered. Updating the adapter fixes this.",
 		spec.Harness.DisplayName(), version)
 	return nil, unsupportedChannel(ctx, spec, events, message)
 }
 
-func unsupportedChannel(ctx context.Context, spec *LaunchSpec, events *RuntimeEventSender, message string) error {
+func unsupportedChannel(ctx context.Context, spec *LaunchSpec, events *RuntimeEventSender, message l10n.Message) error {
 	if spec.InstructionRole != nil {
 		switch *spec.InstructionRole {
 		case core.InstructionRoleBriefWriter:
@@ -97,5 +98,5 @@ func unsupportedChannel(ctx context.Context, spec *LaunchSpec, events *RuntimeEv
 		default:
 		}
 	}
-	return emitRuntimeEvent(ctx, events, core.RuntimeEventWarning{Message: message})
+	return emitRuntimeEvent(ctx, events, core.RuntimeWarningOf(message))
 }

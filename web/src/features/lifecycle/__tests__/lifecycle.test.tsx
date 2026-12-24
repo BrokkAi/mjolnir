@@ -333,6 +333,74 @@ describe('Session lifecycle dialogs', () => {
     }]));
   });
 
+  it('limits a container to the total of the host budget, shown so that it is accepted when typed', async () => {
+    const actions: ControllerAction[] = [];
+    mockFetch({
+      '/api/v1/actions': (_url, init) => {
+        actions.push(JSON.parse(String(init?.body)) as ControllerAction);
+        return new Response('', { status: 202 });
+      },
+    });
+    const none = { cpus: 0, memory_bytes: 0 };
+    const publish = (overrides: Partial<ViewerTarget>) => act(() => useSessionStore.setState({
+      meta: metadata({ targets: [{ ...target, ...overrides }] }),
+    }));
+    // Rounded to a whole number this host would have 32 GiB.
+    const total = { cpus: 6, memory_bytes: Math.ceil(31.9 * GiB) };
+    publish({ container_capacity: { total, reserved: none, committed: none, remaining: total, complete: true } });
+    render(<SessionActionModal />);
+    openModal('container-settings');
+    expect(await screen.findByText('Host limit: 6 CPUs and 31.9 GiB RAM per container.')).toBeInTheDocument();
+
+    const save = (cpus: string, memory: string) => {
+      fireEvent.change(screen.getByLabelText('CPUs'), { target: { value: cpus } });
+      fireEvent.change(screen.getByLabelText('Memory (GiB)'), { target: { value: memory } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save container settings' }));
+    };
+    save('6', '32');
+    expect(screen.getByRole('alert')).toHaveTextContent('Memory exceeds the 31.9 GiB on this host.');
+    save('7', '31.9');
+    expect(screen.getByRole('alert')).toHaveTextContent('CPU exceeds the 6 CPUs on this host.');
+
+    // An older daemon reports the totals alone.
+    publish({});
+    expect(screen.getByText('Host limit: 8 CPUs and 16 GiB RAM per container.')).toBeInTheDocument();
+    save('6', '31.9');
+    expect(screen.getByRole('alert')).toHaveTextContent('Memory exceeds the 16 GiB on this host.');
+    expect(actions).toHaveLength(0);
+
+    publish({ container_capacity: { total, reserved: none, committed: none, remaining: total, complete: true } });
+    save('6', '31.9');
+    await waitFor(() => expect(actions).toHaveLength(1));
+    expect(actions[0]).toMatchObject({
+      resource_allocation: { kind: 'container', cpus: 6, memory_bytes: Math.round(31.9 * GiB) },
+    });
+  });
+
+  it('keeps a recorded size below the minimum, but refuses a change that stays below it', async () => {
+    const actions: ControllerAction[] = [];
+    mockFetch({
+      '/api/v1/actions': (_url, init) => {
+        actions.push(JSON.parse(String(init?.body)) as ControllerAction);
+        return new Response('', { status: 202 });
+      },
+    });
+    const recorded = { kind: 'container' as const, cpus: 2, memory_bytes: 3 * GiB };
+    useSessionStore.setState({ sessionsById: { s1: session({ resource_allocation: recorded }) } });
+    render(<SessionActionModal />);
+    openModal('container-settings');
+    fireEvent.change(await screen.findByLabelText('CPUs'), { target: { value: '3' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save container settings' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Memory must be at least 4 GiB.');
+    expect(actions).toHaveLength(0);
+
+    fireEvent.change(screen.getByLabelText('CPUs'), { target: { value: '2' } });
+    fireEvent.change(screen.getByLabelText('Mount 1 source'), { target: { value: '/other' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save container settings' }));
+    await waitFor(() => expect(actions).toHaveLength(1));
+    expect(actions[0]).toMatchObject({ resource_allocation: recorded });
+  });
+
   it('serializes mounts, previews a container upgrade, then confirms writable-layer loss', async () => {
     const actions: ControllerAction[] = [];
     mockFetch({

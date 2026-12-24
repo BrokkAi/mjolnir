@@ -23,10 +23,10 @@ func (t *IsolatedTest) IncludeIgnored() *IsolatedTest {
 	return t.Env(IncludeIgnoredEnv, "1")
 }
 
-// Output runs the child and returns its output. It panics when the child
-// ran no test (see requireRan) and otherwise leaves the verdict to the
-// caller.
-func (t *IsolatedTest) Output() core.ProcessOutput {
+// Output runs the child and returns its output. It fails when the child could
+// not be run or ran no test (see requireRan) and otherwise leaves the verdict
+// to the caller.
+func (t *IsolatedTest) Output() (core.ProcessOutput, error) {
 	defer t.removeConfigDir()
 	if t.storeRoot != "" {
 		// A test's temporary directory cannot be removed while the child's
@@ -35,7 +35,11 @@ func (t *IsolatedTest) Output() core.ProcessOutput {
 		// root the permissions never bite, so a local run hides the problem.
 		defer MakeTreeWritable(t.storeRoot)
 	}
-	return t.requireRan(t.outputUnix())
+	output, err := t.outputUnix()
+	if err != nil {
+		return output, err
+	}
+	return t.requireRan(output)
 }
 
 // MakeTreeWritable gives the owner write permission on every directory and
@@ -59,18 +63,20 @@ func MakeTreeWritable(root string) {
 	})
 }
 
-func (t *IsolatedTest) outputUnix() core.ProcessOutput {
+func (t *IsolatedTest) outputUnix() (core.ProcessOutput, error) {
 	command := t.command
 	command.Env = t.environment()
 	command.Stdin = nil
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: 0}
 	stdoutRead, stdoutWrite, err := os.Pipe()
 	if err != nil {
-		panic(fmt.Sprintf("run isolated %s: %v", t.name, err))
+		return core.ProcessOutput{}, fmt.Errorf("run isolated %s: %w", t.name, err)
 	}
 	stderrRead, stderrWrite, err := os.Pipe()
 	if err != nil {
-		panic(fmt.Sprintf("run isolated %s: %v", t.name, err))
+		_ = stdoutRead.Close()
+		_ = stdoutWrite.Close()
+		return core.ProcessOutput{}, fmt.Errorf("run isolated %s: %w", t.name, err)
 	}
 	command.Stdout = stdoutWrite
 	command.Stderr = stderrWrite
@@ -80,7 +86,7 @@ func (t *IsolatedTest) outputUnix() core.ProcessOutput {
 	if err != nil {
 		_ = stdoutRead.Close()
 		_ = stderrRead.Close()
-		panic(fmt.Sprintf("run isolated %s: %v", t.name, err))
+		return core.ProcessOutput{}, fmt.Errorf("run isolated %s: %w", t.name, err)
 	}
 	guard := newIsolatedProcessGroupGuard(command.Process.Pid)
 	defer guard.close()
@@ -107,17 +113,17 @@ func (t *IsolatedTest) outputUnix() core.ProcessOutput {
 	waitErr := command.Wait()
 	var exited *exec.ExitError
 	if waitErr != nil && !errors.As(waitErr, &exited) {
-		panic(fmt.Sprintf("wait for isolated %s: %v", t.name, waitErr))
+		return core.ProcessOutput{}, fmt.Errorf("wait for isolated %s: %w", t.name, waitErr)
 	}
 	stdout := <-stdoutReader
 	if stdout.err != nil {
-		panic(fmt.Sprintf("read isolated %s stdout: %v", t.name, stdout.err))
+		return core.ProcessOutput{}, fmt.Errorf("read isolated %s stdout: %w", t.name, stdout.err)
 	}
 	stderr := <-stderrReader
 	if stderr.err != nil {
-		panic(fmt.Sprintf("read isolated %s stderr: %v", t.name, stderr.err))
+		return core.ProcessOutput{}, fmt.Errorf("read isolated %s stderr: %w", t.name, stderr.err)
 	}
-	return core.ProcessOutput{Status: command.ProcessState, Stdout: stdout.bytes, Stderr: stderr.bytes}
+	return core.ProcessOutput{Status: command.ProcessState, Stdout: stdout.bytes, Stderr: stderr.bytes}, nil
 }
 
 type isolatedProcessGroupGuard struct {

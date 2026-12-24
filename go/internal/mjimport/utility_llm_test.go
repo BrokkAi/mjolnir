@@ -130,7 +130,7 @@ func TestGuardianSelectionClassifiesQuotaAndDiscoveryWithoutExposingDetails(t *t
 		targets.NewIsolatedTest(targets.TestName("utility_llm::tests", "TestGuardianSelectionClassifiesQuotaAndDiscoveryWithoutExposingDetails")).
 			Env(child, "1").
 			IsolatedStore(t.TempDir()).
-			Run()
+			Run(t)
 		return
 	}
 

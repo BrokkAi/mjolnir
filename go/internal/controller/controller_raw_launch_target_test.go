@@ -14,7 +14,7 @@ import (
 func TestWindowsRawLaunchCleanupUsesPublishedWorker(t *testing.T) {
 	const isolated = "MJ_TEST_WINDOWS_RAW_CLEANUP"
 	if os.Getenv(isolated) == "" {
-		targets.NewIsolatedTest(targets.TestName("controller::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("controller::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	digest := strings.Repeat("b", 64)
@@ -58,7 +58,7 @@ func TestWindowsRawLaunchCleanupUsesPublishedWorker(t *testing.T) {
 func TestRawLaunchCleanupUsesRecordedHostAfterTemplateChanges(t *testing.T) {
 	const isolated = "MJ_TEST_RAW_CLEANUP_RECORDED_HOST"
 	if os.Getenv(isolated) == "" {
-		targets.NewIsolatedTest(targets.TestName("controller::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("controller::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	installIsolatedWriter(t)

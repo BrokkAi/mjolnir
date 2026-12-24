@@ -521,7 +521,6 @@
     },
     "CPU must be a whole number of at least %d.": "El número de CPU debe ser un entero de al menos %d.",
     "CPUs": "CPU",
-    "CPUs must be a positive whole number.": "El número de CPU debe ser un entero positivo.",
     "Cached": "En caché",
     "Calls": "Llamadas",
     "Cancel": "Cancelar",
@@ -869,9 +868,9 @@
     "Host capacity is not available; the daemon still enforces its provisioning limits.": "La capacidad del host no está disponible; el daemon sigue aplicando sus límites de aprovisionamiento.",
     "Host checkout retained": "Copia de trabajo del host conservada",
     "Host directory": "Directorio del host",
-    "Host limit: %d CPU and %s RAM per container.": {
-      "one": "Límite del host: %d CPU y %s de RAM por contenedor.",
-      "other": "Límite del host: %d CPU y %s de RAM por contenedor."
+    "Host limit: %d CPU and %s GiB RAM per container.": {
+      "one": "Límite del host: %d CPU y %s GiB de RAM por contenedor.",
+      "other": "Límite del host: %d CPU y %s GiB de RAM por contenedor."
     },
     "Host: %s · left: %s.": "Host: %s · restante: %s.",
     "Host: %s. RAM left is unavailable until the capacity probe answers.": "Host: %s. La RAM restante no está disponible hasta que responda la sonda de capacidad.",
@@ -1622,11 +1621,6 @@
     "This session is transitioning…": "Esta sesión está cambiando de estado…",
     "This session needs a person.": "Esta sesión necesita a una persona.",
     "This session no longer exists.": "Esta sesión ya no existe.",
-    "This target allows at most %d CPU per container.": {
-      "one": "Este destino permite como máximo %d CPU por contenedor.",
-      "other": "Este destino permite como máximo %d CPU por contenedor."
-    },
-    "This target allows at most %s RAM per container.": "Este destino permite como máximo %s de RAM por contenedor.",
     "This target does not use container sizing; the session's allocation is cleared.": "Este destino no usa dimensionamiento de contenedor; se borra la asignación de la sesión.",
     "This target reports %s allocation rather than container sizing. Changing these fields may be refused by the server.": "Este destino informa una asignación %s en lugar de un dimensionamiento de contenedor. El servidor puede rechazar los cambios en estos campos.",
     "This target runs directly in a directory on its host.": "Este destino se ejecuta directamente en un directorio de su host.",

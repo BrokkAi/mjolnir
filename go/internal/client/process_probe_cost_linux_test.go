@@ -84,7 +84,7 @@ func TestRepeatedLivenessProbesStartNoThreadsAndStayCheap(t *testing.T) {
 	if _, isChild := os.LookupEnv(probeCostChild); !isChild {
 		targets.NewIsolatedTest(targets.TestName("process_probe_cost", t.Name())).
 			Env(probeCostChild, "1").
-			Run()
+			Run(t)
 		return
 	}
 	pid := uint32(os.Getpid())

@@ -391,6 +391,68 @@ func TestAnUnparkThatHangsAfterItsInputEndsReleasesAdmissionAndCanRetry(t *testi
 	stalledUnparkReleasesAdmission(t, true)
 }
 
+// parkedChildStallRuntime is a runtime with one parked child, for a stall test
+// in a bubble.
+func parkedChildStallRuntime(t *testing.T) (*RuntimeState, *core.RecoveryGate, *WorkerUpgradeCoordinator) {
+	t.Helper()
+	// Refresh this isolated process's drain notification inside the bubble.
+	// Otherwise the preparation watcher waits on a real-time channel and
+	// the clock cannot advance while the digest command drains its pipes.
+	core.UpgradeGate().ExpireDrainForTest()
+	installIsolatedWriter(t)
+	workspace, err := store.CreateWorkspace("Parked child stall")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	parent := runtimeTestSession(parkTestParent, workspace.ID, core.SessionStateRunning)
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	parkedChild(t, root, parkTestChild, parkTestParent, workspace.ID)
+	return bubbleStoreRuntime(t)
+}
+
+// Preparing the worker runs before the Unpark holds the session, and its
+// upload can hang like any other stream.
+func TestAnUnparkThatStallsWhilePreparingEnds(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		state, recovery, upgrades := parkedChildStallRuntime(t)
+		// Another operation keeps the Unpark in its preparation.
+		held, err := state.sessionGate().EnterForeground(ctx, parkTestChild, "test", core.LifecycleOriginPerson, new(atomic.Bool), core.ProcessExecutor{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer held.Release()
+		result, err := state.startOrJoinLifecycle(ctx, parkTestChild, lifecycleKindUnpark,
+			func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
+				return nil, errors.New("the stalled Unpark was admitted")
+			})
+		if err != nil {
+			t.Fatal(err)
+		}
+		operationID := withOwner(state, func(owner *runtimeStateOwner) string { return owner.lifecycle[parkTestChild].operationID })
+		stream, ok := state.allocateLifecycleStreamID(parkTestChild, operationID)
+		if !ok {
+			t.Fatal("the stream was not allocated")
+		}
+		state.recordLifecycleCommandActivity(parkTestChild, operationID, stream, "upload worker", core.CommandActivity{Kind: core.CommandActivityStdinStarted})
+		_, err = runtimeStateWaitLifecycleResult(ctx, result)
+		if err == nil || !strings.Contains(errorChainText(err), "upload worker made no progress for 10 minutes") {
+			t.Fatalf("the stalled preparation ended with %v", err)
+		}
+		recovery.Close()
+		if err := upgrades.Shutdown(ctx); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 // stalledUnparkReleasesAdmission stalls an Unpark's stream, after its input
 // ended when inputEnds, and checks the stall cancels it, releases its
 // admission and lets the child take a new Unpark.
@@ -400,19 +462,8 @@ func stalledUnparkReleasesAdmission(t *testing.T, inputEnds bool) {
 		return
 	}
 	synctest.Test(t, func(t *testing.T) {
-		installIsolatedWriter(t)
 		ctx := t.Context()
-		workspace, err := store.CreateWorkspace("Parked child stall")
-		if err != nil {
-			t.Fatal(err)
-		}
-		root := t.TempDir()
-		parent := runtimeTestSession(parkTestParent, workspace.ID, core.SessionStateRunning)
-		if err := store.SaveSession(&parent); err != nil {
-			t.Fatal(err)
-		}
-		parkedChild(t, root, parkTestChild, parkTestParent, workspace.ID)
-		state, recovery, upgrades := bubbleStoreRuntime(t)
+		state, recovery, upgrades := parkedChildStallRuntime(t)
 		child := parkTestChild
 
 		admitted := make(chan struct{})

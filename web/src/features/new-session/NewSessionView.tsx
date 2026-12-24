@@ -50,12 +50,13 @@ import {
   MIN_MEMORY_GIB,
   defaultContainerSize,
   defaultSizeNote,
+  hostTotals,
   newContainerRefusal,
   readSizeEdit,
   sizeFields,
   type SizeEdit,
 } from '../containerSize';
-import { displayGiB } from '../gib';
+import { displayGiBLimit } from '../gib';
 
 /** Props the shell passes. Keep this shape when replacing the placeholder. */
 export type NewSessionViewProps = { workspaceId: string };
@@ -922,7 +923,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   const managedWorktree = preflight?.managed_worktree;
   const pendingRepairs = preflight?.remote_repairs ?? [];
   const capacity = viewerTarget?.container_capacity;
-  const limits = capacity?.total ?? viewerTarget?.container_host_limits;
+  const limits = hostTotals(viewerTarget);
   const projectStatus = projects?.status;
 
   return (
@@ -1033,14 +1034,14 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                         '%d CPU and %s GiB RAM',
                         '%d CPUs and %s GiB RAM',
                         capacity.total.cpus,
-                        displayGiB(capacity.total.memory_bytes),
+                        displayGiBLimit(capacity.total.memory_bytes),
                       ),
                       tn(
                         capacity.remaining.cpus,
                         '%d CPU and %s GiB RAM',
                         '%d CPUs and %s GiB RAM',
                         capacity.remaining.cpus,
-                        displayGiB(capacity.remaining.memory_bytes),
+                        displayGiBLimit(capacity.remaining.memory_bytes),
                       ),
                     )
                   : limits
@@ -1051,7 +1052,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                           '%d CPU and %s GiB RAM',
                           '%d CPUs and %s GiB RAM',
                           limits.cpus,
-                          displayGiB(limits.memory_bytes),
+                          displayGiBLimit(limits.memory_bytes),
                         ),
                       )
                     : t('Host capacity is not available; the daemon still enforces its provisioning limits.')}
@@ -1063,7 +1064,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                 <p className="text-xs text-warn">
                   {tf(
                     'This asks for more RAM than the %s GiB left on the host; it can still start.',
-                    displayGiB(capacity.remaining.memory_bytes),
+                    displayGiBLimit(capacity.remaining.memory_bytes),
                   )}
                 </p>
               )}

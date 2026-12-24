@@ -16,6 +16,7 @@ import (
 	"mvdan.cc/sh/v3/syntax"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // PlanImplementationSlot holds the current command's plan implementation
@@ -130,7 +131,7 @@ type RestoredPlanMode struct {
 	plan          string
 	// warning is set when Claude refused the policy mode and Plan was left
 	// for its default mode instead.
-	warning *string
+	warning *l10n.Message
 }
 
 func currentSessionMode(configOptions []schema.SessionConfigOption, modes *schema.SessionModeState) *string {

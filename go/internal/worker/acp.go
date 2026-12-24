@@ -40,6 +40,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
@@ -1059,7 +1060,7 @@ type BridgeRestartNotice interface {
 }
 
 type BridgeRestartNoticePlanned struct {
-	Value string
+	Value l10n.Message
 }
 
 type BridgeRestartNoticeUnexpected struct{}
@@ -1142,18 +1143,18 @@ func runInner(ctx context.Context, spec LaunchSpec, requests *async.MpscReceiver
 		replaceUnusedCodexThread := shouldReplaceUnusedCodexThread(&spec)
 		if notice := restartNotice; notice != nil {
 			restartNotice = nil
-			var message string
+			var message l10n.Message
 			switch notice := notice.(type) {
 			case BridgeRestartNoticePlanned:
 				message = notice.Value
 			case BridgeRestartNoticeUnexpected:
 				if replaceUnusedCodexThread {
-					message = "The agent stopped before its first prompt; restarting with a new empty thread."
+					message = l10n.Msg("The agent stopped before its first prompt; restarting with a new empty thread.")
 				} else {
-					message = acpBridgeLostWarning
+					message = l10n.Msg(acpBridgeLostWarning)
 				}
 			}
-			restarting := core.RuntimeEventHarnessRestarting{Message: message}
+			restarting := core.RuntimeEventHarnessRestarting{Message: message.English(), Words: &message}
 			var notification error
 			if transition := pendingReloadTransition; transition != nil {
 				pendingReloadTransition = nil
@@ -1847,7 +1848,7 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests *async.MpscReceiv
 		return &BridgeRestart{
 			clearContext:      &restart,
 			nativeSessionUsed: used,
-			notice:            BridgeRestartNoticePlanned{Value: "Clearing context"},
+			notice:            BridgeRestartNoticePlanned{Value: l10n.Msg("Clearing context")},
 		}, nil
 	case SessionRestartReloadLaunchConfig:
 		var age time.Duration
@@ -1873,10 +1874,11 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests *async.MpscReceiv
 			},
 			nativeSessionUsed: used,
 			sessionAge:        age,
-			notice:            BridgeRestartNoticePlanned{Value: "Restarting harness under updated launch configuration"},
+			notice:            BridgeRestartNoticePlanned{Value: l10n.Msg("Restarting harness under updated launch configuration")},
 		}, nil
 	case SessionRestartResume, SessionRestartReloadLogins:
-		var nativeSessionID, message string
+		var nativeSessionID string
+		var message l10n.Text
 		switch restart := restart.(type) {
 		case SessionRestartResume:
 			nativeSessionID, message = restart.Value, acpBridgeRestartWarning
@@ -1893,7 +1895,7 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests *async.MpscReceiv
 			resumeSession:     &nativeSessionID,
 			nativeSessionUsed: used,
 			sessionAge:        age,
-			notice:            BridgeRestartNoticePlanned{Value: message},
+			notice:            BridgeRestartNoticePlanned{Value: l10n.Msg(message)},
 		}, nil
 	}
 	panic(fmt.Sprintf("unknown session restart %T", restart))
@@ -1912,9 +1914,9 @@ const adapterChatterPrefix = "Unexpected case: "
 // precedes a useful ACP error.
 const kimiNullResponseChatter = "Got response to unknown request null"
 
-func unsupportedClientRequestReport(method string) string {
-	return fmt.Sprintf("The agent sent the client request %s, which Hel does not implement. "+
-		"Hel answered with a method-not-found error rather than leaving the agent waiting.", method)
+func unsupportedClientRequestReport(method string) l10n.Message {
+	return l10n.Msg("The agent sent the client request %s, which Mjolnir does not implement. "+
+		"Mjolnir answered with a method-not-found error rather than leaving the agent waiting.", method)
 }
 
 // actionableStderrTail is the part of a bridge stderr tail worth attaching to
@@ -2155,11 +2157,11 @@ func readStderrTail(stderr io.Reader) (string, error) {
 	return strings.TrimSpace(fromUTF8Lossy(tail)), nil
 }
 
-const acpBridgeLostWarning = "ACP bridge exited; reloading the native session"
+const acpBridgeLostWarning l10n.Text = "ACP bridge exited; reloading the native session"
 
-const acpBridgeRestartWarning = "ACP bridge restarting; reloading the native session"
+const acpBridgeRestartWarning l10n.Text = "ACP bridge restarting; reloading the native session"
 
-const opencodeLoginsReloadMessage = "The profile's OpenCode logins changed; reloading the session to use them"
+const opencodeLoginsReloadMessage l10n.Text = "The profile's OpenCode logins changed; reloading the session to use them"
 
 // ResolveKimiSessionDir is kimi_tasks::resolve_session_dir, which acp.rs
 // re-exports under this name.

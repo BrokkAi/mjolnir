@@ -20,8 +20,10 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -41,12 +43,21 @@ const codexSandboxProfile = "mjolnir_workspace"
 // an earlier launch added.
 const claudeGrantsFile = "mj-sandbox-git-grants.json"
 
-// gitHarnessSandbox is what a harness sandbox profile is built from (Rust's
-// HarnessSandbox).
+// gitHarnessSandbox is what a harness sandbox profile is written from (Rust's
+// HarnessSandbox). Everything in it was read before the step that writes the
+// profile.
 type gitHarnessSandbox struct {
 	// directories is every directory the ACP session may write, tool caches
 	// included.
 	directories []string
+	// git is nil for a launch that looked no Git directories up. A profile
+	// that needs them then fails, because without them it would leave hooks
+	// and configuration writable.
+	git *gitSandboxAccess
+}
+
+// gitSandboxRoots is where a launch's Git directories are looked up.
+type gitSandboxRoots struct {
 	// gitRoots is the session's working directory and workspace roots; the
 	// Git directories enclosing them are the ones granted. A borrowed
 	// child's preserved owner roots are not here: a child in one of its
@@ -57,6 +68,91 @@ type gitHarnessSandbox struct {
 	// included. Git directories inside them need no proof of ownership.
 	approvedRoots []string
 }
+
+// gitSandboxAccess is what one harness's profile says about the session's Git
+// directories, worked out in full so that writing the profile touches nothing
+// in the workspace.
+type gitSandboxAccess struct {
+	// codex is the Codex profile entries, path to `write` or `read`.
+	codex map[string]string
+	// claude is the entries Mjolnir wants in Claude's settings.
+	claude claudeGrants
+	// incomplete is the common directories that lack `hooks` or `modules`.
+	incomplete []string
+}
+
+// createAdminDirs creates the missing `hooks` and `modules`. The profiles list
+// both, and the harness's sandbox would materialize a missing one as an empty
+// file. It writes in the workspace, so it runs in the preparation, before a
+// reload commits. Which common directories the harness can write follows from
+// settings a reload has not installed by then, so it covers them all.
+func (a *gitSandboxAccess) createAdminDirs() {
+	for _, commonDir := range a.incomplete {
+		ensureGitAdminDirs(commonDir, gitSandboxAdminDirs...)
+	}
+}
+
+// errGitSandboxNotResolved is a launch that reached the step writing its
+// profile without the Git directories the profile protects.
+var errGitSandboxNotResolved = errors.New("the session's Git directories were not looked up before its sandbox profile was written")
+
+// needsGitSandbox is whether a launch's harness profile names the session's
+// Git directories.
+func needsGitSandbox(harness core.HarnessKind, policy core.ExecutionPolicy) bool {
+	return runtime.GOOS != "windows" && policy == core.ExecutionPolicyConfiguredApprovals &&
+		(harness == core.HarnessKindCodex || harness == core.HarnessKindClaude)
+}
+
+// resolveGitSandboxAccess looks up what harness's profile says about the Git
+// directories of roots. It only reads, and it does all the reading in the
+// workspace that the profile needs. reading is told each path before the
+// lookup touches it.
+func resolveGitSandboxAccess(harness core.HarnessKind, roots gitSandboxRoots, reading func(path string)) *gitSandboxAccess {
+	resolved := &gitSandboxAccess{}
+	targets := resolveGitSandboxTargets(roots.gitRoots, roots.approvedRoots, reading)
+	access := newGitAccess(targets, reading)
+	commonDirs := access.commonDirs()
+	if harness == core.HarnessKindCodex {
+		resolved.codex = access.codex()
+	} else {
+		for _, target := range targets {
+			if target.isWorktree {
+				resolved.claude.allowWrite = claudeGrantsInsert(resolved.claude.allowWrite, target.commonDir)
+			}
+		}
+		// Owner roots kept for a borrowed child are additional directories
+		// to Claude whether or not it works in them. Their hooks and
+		// configuration need the protection a working directory has,
+		// though nothing more is granted.
+		var preserved []gitSandboxTarget
+		for _, target := range resolveGitSandboxTargets(roots.approvedRoots, roots.approvedRoots, reading) {
+			if !slices.Contains(commonDirs, target.commonDir) {
+				preserved = append(preserved, target)
+			}
+		}
+		preservedAccess := newGitAccess(preserved, reading)
+		for _, path := range slices.Concat(access.claudeDenials(true), preservedAccess.claudeDenials(false)) {
+			resolved.claude.denyWrite = claudeGrantsInsert(resolved.claude.denyWrite, path)
+		}
+		for _, commonDir := range preservedAccess.commonDirs() {
+			commonDirs = gitSandboxSetInsert(commonDirs, commonDir)
+		}
+	}
+	for _, commonDir := range commonDirs {
+		reading(commonDir)
+		for _, name := range gitSandboxAdminDirs {
+			if _, err := os.Lstat(filepath.Join(commonDir, name)); err != nil {
+				resolved.incomplete = append(resolved.incomplete, commonDir)
+				break
+			}
+		}
+	}
+	return resolved
+}
+
+// gitSandboxAdminDirs are the directories of a common directory that the
+// profiles keep read-only.
+var gitSandboxAdminDirs = []string{"hooks", "modules"}
 
 // gitSandboxTarget is the Git directories of one working tree.
 type gitSandboxTarget struct {
@@ -91,6 +187,8 @@ func siblingWorktrees(commonDir string, own []string) []string {
 // gitAccess is the Git directories a session's working trees share, split
 // by what the session may do to them.
 type gitAccess struct {
+	// reading is told each Git directory before it is read.
+	reading func(path string)
 	targets []gitSandboxTarget
 	// own is the session's own administrative directories.
 	own []string
@@ -99,8 +197,8 @@ type gitAccess struct {
 	clones []string
 }
 
-func newGitAccess(targets []gitSandboxTarget) gitAccess {
-	access := gitAccess{targets: targets}
+func newGitAccess(targets []gitSandboxTarget, reading func(path string)) gitAccess {
+	access := gitAccess{reading: reading, targets: targets}
 	for _, target := range targets {
 		access.own = gitSandboxSetInsert(access.own, target.gitDir)
 		if !target.isWorktree {
@@ -196,6 +294,7 @@ func (g *gitAccess) codex() map[string]string {
 	}
 	var read []string
 	for _, commonDir := range g.commonDirs() {
+		g.reading(commonDir)
 		// The common directory's `config.worktree` configures the primary
 		// working tree.
 		// `modules` holds initialized submodules' hooks and configuration;
@@ -211,6 +310,7 @@ func (g *gitAccess) codex() map[string]string {
 		}
 	}
 	for _, target := range g.targets {
+		g.reading(target.gitDir)
 		read = append(read, ownGitDirReadOnly(target)...)
 	}
 	for _, path := range read {
@@ -272,6 +372,7 @@ func (g *gitAccess) denyModules(modules string, deny *[]string) {
 func (g *gitAccess) claudeDenials(granted bool) []string {
 	var deny []string
 	for _, commonDir := range g.commonDirs() {
+		g.reading(commonDir)
 		for _, path := range adminConfigReadOnly(commonDir) {
 			deny = gitSandboxSetInsert(deny, path)
 		}
@@ -287,6 +388,7 @@ func (g *gitAccess) claudeDenials(granted bool) []string {
 		}
 	}
 	for _, target := range g.targets {
+		g.reading(target.gitDir)
 		for _, path := range ownGitDirReadOnly(target) {
 			deny = gitSandboxSetInsert(deny, path)
 		}
@@ -345,13 +447,16 @@ func gitSandboxAncestors(path string) []string {
 // administrative directory its own repository made for this working tree
 // (`<common>/worktrees/<name>`, whose `gitdir` file points back at the
 // `.git` file that names it).
-func resolveGitSandboxTargets(roots, approvedRoots []string) []gitSandboxTarget {
-	approved := gitSandboxCanonicalAll(approvedRoots)
+//
+// reading is told each root before the lookup touches it.
+func resolveGitSandboxTargets(roots, approvedRoots []string, reading func(path string)) []gitSandboxTarget {
+	approved := gitSandboxCanonicalAll(approvedRoots, reading)
 	var targets []gitSandboxTarget
 	for _, root := range roots {
 		if !filepath.IsAbs(root) {
 			continue
 		}
+		reading(root)
 		if info, err := os.Stat(root); err != nil || !info.IsDir() {
 			continue
 		}
@@ -425,9 +530,10 @@ func isCommonDirectory(directory string) bool {
 		gitSandboxIsDir(filepath.Join(directory, "refs"))
 }
 
-func gitSandboxCanonicalAll(roots []string) []string {
+func gitSandboxCanonicalAll(roots []string, reading func(path string)) []string {
 	canonical := make([]string, len(roots))
 	for index, root := range roots {
+		reading(root)
 		canonical[index] = gitSandboxCanonical(root)
 	}
 	return canonical
@@ -595,6 +701,9 @@ func configureCodexPermissions(config map[string]any, path string, policy core.E
 		return changed()
 	}
 
+	if sandbox.git == nil {
+		return false, errGitSandboxNotResolved
+	}
 	grants := map[string]string{}
 	var inherited []string
 	if table, ok := config["sandbox_workspace_write"].(map[string]any); ok {
@@ -606,16 +715,12 @@ func configureCodexPermissions(config map[string]any, path string, policy core.E
 			}
 		}
 	}
-	targets := resolveGitSandboxTargets(sandbox.gitRoots, sandbox.approvedRoots)
 	for _, directory := range slices.Concat(sandbox.directories, inherited) {
 		if filepath.IsAbs(directory) {
 			grants[directory] = "write"
 		}
 	}
-	access := newGitAccess(targets)
-	for path, entry := range access.codex() {
-		grants[path] = entry
-	}
+	maps.Copy(grants, sandbox.git.codex)
 	// Codex's `workspace-write` sandbox has no network unless the person
 	// asked for it; keeping their explicit `network_access = false` is theirs.
 	network := true
@@ -639,11 +744,6 @@ func configureCodexPermissions(config map[string]any, path string, policy core.E
 		return false, fmt.Errorf("permissions in %s must be a table", path)
 	}
 	permissions[codexSandboxProfile] = profile
-	// Git directories the profile mounts read-only that are missing would be
-	// materialized by the sandbox as empty files, so create them first.
-	for _, commonDir := range access.commonDirs() {
-		ensureGitAdminDirs(commonDir, "hooks", "modules")
-	}
 	return changed()
 }
 
@@ -820,7 +920,7 @@ func (g *claudeGrants) UnmarshalJSON(data []byte) error {
 // settings, written before them, so a reload removes what no longer applies
 // and never an entry the person wrote. Other execution policies remove
 // everything an earlier launch added.
-func configureClaudeGitSandbox(root, sessionID, home string, policy core.ExecutionPolicy, sandbox *gitHarnessSandbox) error {
+func configureClaudeGitSandbox(root, sessionID, home string, policy core.ExecutionPolicy, git *gitSandboxAccess) error {
 	settingsPath := filepath.Join(home, "settings.json")
 	grantsPath := filepath.Join(home, claudeGrantsFile)
 	if !(privateStagedHome(root, sessionID, home) && regularFileOrAbsent(settingsPath) && regularFileOrAbsent(grantsPath)) {
@@ -839,42 +939,11 @@ func configureClaudeGitSandbox(root, sessionID, home string, policy core.Executi
 		return fmt.Errorf("read %s: %w", grantsPath, err)
 	}
 	var desired claudeGrants
-	var commonDirs []string
 	if policy == core.ExecutionPolicyConfiguredApprovals {
-		targets := resolveGitSandboxTargets(sandbox.gitRoots, sandbox.approvedRoots)
-		for _, target := range targets {
-			if target.isWorktree {
-				desired.allowWrite = claudeGrantsInsert(desired.allowWrite, target.commonDir)
-			}
+		if git == nil {
+			return errGitSandboxNotResolved
 		}
-		access := newGitAccess(targets)
-		for _, commonDir := range access.commonDirs() {
-			commonDirs = gitSandboxSetInsert(commonDirs, commonDir)
-		}
-		for _, path := range access.claudeDenials(true) {
-			desired.denyWrite = claudeGrantsInsert(desired.denyWrite, path)
-		}
-		// Owner roots kept for a borrowed child are additional directories
-		// to Claude whether or not it works in them. Their hooks and
-		// configuration need the protection a working directory has,
-		// though nothing more is granted.
-		var covered []string
-		for _, target := range targets {
-			covered = append(covered, target.commonDir)
-		}
-		var preserved []gitSandboxTarget
-		for _, target := range resolveGitSandboxTargets(sandbox.approvedRoots, sandbox.approvedRoots) {
-			if !slices.Contains(covered, target.commonDir) {
-				preserved = append(preserved, target)
-			}
-		}
-		preservedAccess := newGitAccess(preserved)
-		for _, commonDir := range preservedAccess.commonDirs() {
-			commonDirs = gitSandboxSetInsert(commonDirs, commonDir)
-		}
-		for _, path := range preservedAccess.claudeDenials(false) {
-			desired.denyWrite = claudeGrantsInsert(desired.denyWrite, path)
-		}
+		desired = git.claude
 	}
 	if previous.isEmpty() && desired.isEmpty() {
 		return nil
@@ -915,53 +984,7 @@ func configureClaudeGitSandbox(root, sessionID, home string, policy core.Executi
 			return fmt.Errorf("write staged Claude settings %s: %w", settingsPath, err)
 		}
 	}
-	if len(commonDirs) > 0 {
-		// Missing `hooks` and `modules` would be materialized by Claude's
-		// sandbox as empty files in each directory it can write, so create
-		// them first. Include merged settings allowWrite so user-authored
-		// grants enclosing a subdirectory session's `.git` are covered.
-		writable := append(gitSandboxCanonicalAll(sandbox.approvedRoots), claudeAllowWrite(settings)...)
-		for _, commonDir := range commonDirs {
-			if gitSandboxInside(writable, commonDir) {
-				ensureGitAdminDirs(commonDir, "hooks", "modules")
-			}
-		}
-	}
 	return writeClaudeGrants(grantsPath, &owned)
-}
-
-func claudeAllowWrite(settings jsonvalue.Object) []string {
-	sandboxValue, ok := settings.Get("sandbox")
-	if !ok {
-		return nil
-	}
-	sandbox, ok := sandboxValue.(jsonvalue.Object)
-	if !ok {
-		return nil
-	}
-	filesystemValue, ok := sandbox.Get("filesystem")
-	if !ok {
-		return nil
-	}
-	filesystem, ok := filesystemValue.(jsonvalue.Object)
-	if !ok {
-		return nil
-	}
-	entriesValue, ok := filesystem.Get("allowWrite")
-	if !ok {
-		return nil
-	}
-	entries, ok := entriesValue.([]any)
-	if !ok {
-		return nil
-	}
-	var roots []string
-	for _, entry := range entries {
-		if text, ok := entry.(string); ok && filepath.IsAbs(text) {
-			roots = append(roots, gitSandboxCanonical(text))
-		}
-	}
-	return roots
 }
 
 func writeClaudeGrants(path string, grants *claudeGrants) error {
