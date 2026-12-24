@@ -66,6 +66,7 @@ async function desktop() {
   const errors: string[] = [];
   const sent: Row[] = [];
   let urgent: string[] = [];
+  let act: (event: Row) => void = () => {};
   const state: Row = {
     auth: 'signed_in', streamStatus: 'live', cursor: null, decisionCardsCursor: null, sessionsById: {}, decisionCards: [],
     dispatchAction: async (action: Row) => { sent.push(action); },
@@ -78,13 +79,13 @@ async function desktop() {
       setSystemAttention: (report: Row) => { if (report.connected) urgent = report.urgent.map((item: Row) => item.decisionId ?? item.sessionId); },
       notify: (offer: Row) => alerts.push(offer),
       notificationActionError: (_context: unknown, text: string) => errors.push(text),
-      onNotificationAction: () => () => {}, onOpenSession: () => () => {}, onOpenPriority: () => () => {},
+      onNotificationAction: (listener: (event: Row) => void) => { act = listener; return () => {}; }, onOpenSession: () => () => {}, onOpenPriority: () => () => {},
       takePendingTarget: async () => null,
     },
   };
   (globalThis as Row).attentionTest = page;
   const code = `${(await bundle).outputFiles[0].text}\n//${instances++}`;
-  const { useSystemAttention, performAction } = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
+  const { useSystemAttention } = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
   const render = () => {
     do {
       Object.assign(page.hooks, { next: 0, dirty: false, effects: [] });
@@ -108,10 +109,13 @@ async function desktop() {
     },
     /** The daemon goes away: the last list stays on screen. */
     disconnect() { state.streamStatus = 'reconnecting'; render(); state.streamStatus = 'live'; },
+    /** The daemon's next list arrives, and the page has not drawn it yet. */
+    arrive(rows: Row[]) { state.sessionsById = Object.fromEntries(rows.map(row => [row.id, row])); },
     /** Press a button on the newest alert for a session or decision. */
     async press(id: string, intent: Row) {
       const alert = alerts.findLast(item => (item.decision?.decisionId ?? item.sessionId) === id)!;
-      await performAction({ ...alert, intent: { sessionId: alert.sessionId, ...intent } }, context);
+      act({ ...alert, intent: { sessionId: alert.sessionId, ...intent } });
+      await new Promise(setImmediate);
     },
   };
 }
@@ -196,7 +200,47 @@ test("a parent's own news alerts at once while the sub-agent that asked is still
   assert.deepEqual(app.list('b', reconnected), ['news', 'asks']);
   assert.deepEqual(app.list('b', reconnected), []);
   assert.deepEqual(app.urgent(), ids);
-  assert.deepEqual(app.list('b', [asked('news', 5), question('asks', 'own'), asked('same', 4), child]), []);
+  // Every alert left open offers Mute, though only the sub-agent's question keeps this one.
+  app.list('b', [...reconnected.filter(row => row.id !== 'same'), session('same', 'working')]);
+  assert.deepEqual(app.urgent(), ids);
+  await app.press('same', { kind: 'mute' });
+  assert.deepEqual(app.errors, []);
+  assert.deepEqual(app.sent, [{ action: 'set-session-notifications-ignored', session_id: 'same', ignored: true }]);
+  assert.deepEqual(app.list('b', [asked('news', 5), question('asks', 'own'), question('same', 'q1', 'child'), child]), []);
+});
+
+test('a sub-agent that reconnects before its parent does not repeat the older update, and a newer one alerts', async () => {
+  const app = await desktop();
+  const away = { activity_state: { state: 'unknown', last_known: { state: 'idle' } } };
+  const both = (id: string, holder: string, ordinal: number) => {
+    const row = question(id, 'q1', holder);
+    row.notification_card.entries = [{ completed_ordinal: ordinal }];
+    return row;
+  };
+  const muted = session('muted', 'needs_input', { notifications_ignored: true });
+  const child = question('child', 'q2');
+  const ids = ['p', 'newer', 'plain', 'child'];
+  app.list('a', [...ids.map(id => session(id, 'working')), muted]);
+  assert.deepEqual(app.list('a', [both('p', 'muted', 4), both('newer', 'muted', 4), update('plain', 4), child, muted]), ids);
+  app.list('b', [...ids, 'muted'].map(id => session(id, 'unknown')));
+  assert.deepEqual(app.list('b', [
+    { ...question('p', 'q1', 'muted'), ...away }, { ...question('newer', 'q1', 'muted'), ...away },
+    session('plain', 'needs_input', away), child, muted,
+  ]), []);
+  assert.deepEqual(app.urgent().sort(), [...ids].sort());
+  assert.deepEqual(app.list('b', [both('p', 'muted', 4), both('newer', 'muted', 5), update('plain', 4), child, muted]), ['newer']);
+  // Answering the question leaves the update that already alerted.
+  assert.deepEqual(app.list('b', [update('p', 4), update('newer', 5), update('plain', 4), session('child', 'working'), muted]), []);
+});
+
+test('Mute is refused once its item has cleared, even before the page draws the new list', async () => {
+  const app = await desktop();
+  app.list('a', [session('s', 'idle')]);
+  assert.deepEqual(app.list('a', [question('s', 'q1')]), ['s']);
+  app.arrive([session('s', 'idle')]);
+  await app.press('s', { kind: 'mute' });
+  assert.deepEqual(app.sent, []);
+  assert.equal(app.errors.length, 1);
 });
 
 test('buttons of an alert raised before a restart act on the item that still waits, once', async () => {

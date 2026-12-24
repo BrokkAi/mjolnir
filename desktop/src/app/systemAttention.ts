@@ -23,9 +23,9 @@ function foregroundRelevant(sessionId: string): boolean {
   );
 }
 
-/** What each waiting session's alert is about; the session alerts again when it changes. */
-function sessionEntries(waiting: readonly SessionRow[]): Map<string, AttentionEntry> {
-  return new Map(waiting.map(row => {
+/** The sessions whose alerts are open, given those before, and what each alert is about. */
+function openAttention(previous: AttentionBaseline | null, rows: Record<string, SessionRow>): AttentionBaseline {
+  const current = new Map(attentionSessions(Object.values(rows)).map((row): [string, AttentionEntry] => {
     const card = row.notification_card;
     const form = card?.form;
     const own = [
@@ -42,9 +42,11 @@ function sessionEntries(waiting: readonly SessionRow[]): Map<string, AttentionEn
       } : undefined,
     }];
   }));
+  return withHeldAttention(previous, current, rows);
 }
 
-export async function performAction(event: NotificationAction, context: AttentionContext): Promise<void> {
+/** `previous` is the list the hook below last compared. */
+export async function performAction(event: NotificationAction, context: AttentionContext, previous: AttentionBaseline | null): Promise<void> {
   const state = useSessionStore.getState();
   const { intent } = event;
   const stale = (): void => {
@@ -61,8 +63,7 @@ export async function performAction(event: NotificationAction, context: Attentio
   const options = { headers, retryOnUpgrade: false };
   try {
     if (intent.kind === 'mute') {
-      const disposition = muteDisposition(row.notifications_ignored === true,
-        attentionSessions([row]).length > 0 || row.attention === 'unknown');
+      const disposition = muteDisposition(row.notifications_ignored === true, openAttention(previous, state.sessionsById).has(row.id));
       if (disposition === 'done') return;
       if (disposition === 'stale') return stale();
       await state.dispatchAction({ action: 'set-session-notifications-ignored', session_id: row.id, ignored: true }, options);
@@ -122,9 +123,8 @@ export function useSystemAttention(): void {
   }, []);
   useEffect(() => {
     if (!bridge || !context) return;
-    const waiting = attentionSessions(Object.values(rows));
     // Main closes the alert of a session that is not listed here.
-    const listed = withHeldAttention(seenSessions.current, sessionEntries(waiting), rows);
+    const listed = openAttention(seenSessions.current, rows);
     const decisions = cards.filter(card => countsDecisionCard(card, rows[card.session_id]));
     const connected = auth === 'signed_in' && stream === 'live';
     const activeCount = connected ? count : 0;
@@ -154,10 +154,9 @@ export function useSystemAttention(): void {
     if (!bridge || !context) return;
     if (auth === 'signed_out') { seenSessions.current = null; return; }
     if (auth !== 'signed_in' || stream !== 'live' || !cursor) return;
-    const waiting = attentionSessions(Object.values(rows));
-    const next = withHeldAttention(seenSessions.current, sessionEntries(waiting), rows);
+    const next = openAttention(seenSessions.current, rows);
     const changed = new Set(changedAttention(seenSessions.current, next));
-    for (const row of waiting) {
+    for (const row of attentionSessions(Object.values(rows))) {
       const dismissal = failureDismissalTarget(row);
       if (!changed.has(row.id)) continue;
       bridge.notify({
@@ -198,7 +197,7 @@ export function useSystemAttention(): void {
   }, [context, auth, stream, cursor, cardsCursor, rows, cards]);
   useEffect(() => {
     if (!bridge || !context) return;
-    return bridge.onNotificationAction(event => { void performAction(event, context); });
+    return bridge.onNotificationAction(event => { void performAction(event, context, seenSessions.current); });
   }, [context]);
   // Opening links also works before an attention context is available.
   useEffect(() => {

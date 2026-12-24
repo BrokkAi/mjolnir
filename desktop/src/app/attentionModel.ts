@@ -1,4 +1,4 @@
-import type { FailureIdentity, SessionRow } from '../../../web/src/api/types.ts';
+import type { ActivityState, FailureIdentity, SessionRow } from '../../../web/src/api/types.ts';
 
 /** What an alert was raised for. */
 export interface AttentionEntry {
@@ -10,15 +10,19 @@ export interface AttentionEntry {
 
 export type AttentionBaseline = ReadonlyMap<string, AttentionEntry>;
 
-type AttentionRow = Pick<SessionRow, 'attention' | 'notifications_ignored'>;
+type AttentionRow = Pick<SessionRow, 'attention' | 'notifications_ignored'> & { activity_state?: ActivityState };
+
+/** Whether the daemon has not heard from this session's worker, as after a daemon restart. */
+function workerAway(row: AttentionRow | undefined): boolean {
+  // A sub-agent's question can set `attention` while the listed session's own worker is still away.
+  return row?.attention === 'unknown' || row?.activity_state?.state === 'unknown';
+}
 
 /**
- * The list to compare and show, given the one before it. A daemon that just
- * started reports a session as `unknown`, with nothing waiting, until the
- * session's worker reconnects, so that session keeps its entry. A sub-agent's
- * question is listed on its parent, whose own worker can reconnect first: the
- * parent keeps only that question, and whatever it reports itself is news. The
- * daemon pauses its alerts by the same rule (`store.CardEntries`).
+ * The list to compare and show, given the one before it. Each part of an entry
+ * comes from one worker: the session's own, or the one that asked the question.
+ * While that worker is away the daemon lists nothing for the part, so the part
+ * is kept. What the daemon does list always replaces it.
  */
 export function withHeldAttention(
   previous: AttentionBaseline | null,
@@ -26,32 +30,30 @@ export function withHeldAttention(
   rows: Readonly<Record<string, AttentionRow | undefined>>,
 ): AttentionBaseline {
   const entries = new Map(current);
-  for (const [id, entry] of previous ?? []) {
+  for (const [id, before] of previous ?? []) {
     const row = rows[id];
-    if (!row || row.notifications_ignored === true) continue;
-    if (row.attention === 'unknown') {
-      entries.set(id, entry);
-      continue;
-    }
-    const failed = row.attention === 'failed' || row.attention === 'unreachable';
+    if (!row || row.notifications_ignored === true || row.attention === 'failed' || row.attention === 'unreachable') continue;
     const now = current.get(id);
-    if (!failed && !now?.question && entry.question?.holder && rows[entry.question.holder]?.attention === 'unknown') {
-      entries.set(id, { own: now?.own ?? null, question: entry.question });
-    }
+    const own = now?.own ?? (workerAway(row) ? before.own : null);
+    const question = now?.question ??
+      (before.question && workerAway(rows[before.question.holder ?? id]) ? before.question : undefined);
+    if (own !== null || question) entries.set(id, { own, question });
   }
   return entries;
 }
 
 /**
- * The entries that differ from the list before, which may come from an earlier
- * daemon process: item identities are stored, so they survive a restart. A
- * missing baseline is the first list, not a set of new alerts.
+ * The entries with something new since the list before, which may come from an
+ * earlier daemon process: item identities are stored, so they survive a restart.
+ * An item that cleared is not news about the others. A missing baseline is the
+ * first list, not a set of new alerts.
  */
 export function changedAttention(previous: AttentionBaseline | null, entries: AttentionBaseline): string[] {
   if (!previous) return [];
   return [...entries].filter(([id, entry]) => {
     const before = previous.get(id);
-    return !before || before.own !== entry.own || before.question?.value !== entry.question?.value;
+    return !before || (entry.own !== null && entry.own !== before.own) ||
+      (entry.question !== undefined && entry.question.value !== before.question?.value);
   }).map(([id]) => id);
 }
 
