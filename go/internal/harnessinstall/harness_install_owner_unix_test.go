@@ -17,14 +17,15 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// installOwnerVariable makes this test binary the installing process that the
+// installOwnerVariable makes this test binary the owning process that the
 // test kills. Its value is the test's directory.
 const installOwnerVariable = "MJ_TEST_INSTALL_OWNER"
 
 // A crash releases the install lock while npm or a version probe runs. None of
 // them may go on: the next installer deletes the staging directory that npm
-// writes to. The programs here and their children ignore the polite signals.
-func TestNothingAnInstallationStartedOutlivesAKilledInstaller(t *testing.T) {
+// writes to. Nor may the speech engine, whose result nobody would read. The
+// programs here and their children ignore the polite signals.
+func TestNoInstallCommandOrSpeechEngineOutlivesItsKilledOwner(t *testing.T) {
 	commands := map[string]func(root string) error{
 		"npm": func(root string) error {
 			node := &ManagedNodeRuntime{Node: filepath.Join(root, "program"), Npm: filepath.Join(root, "program")}
@@ -39,6 +40,10 @@ func TestNothingAnInstallationStartedOutlivesAKilledInstaller(t *testing.T) {
 		},
 		"agy probe": func(root string) error {
 			_, err := antigravityMatchesPin(context.Background(), filepath.Join(root, "program"), installOwnerEnvironment(root))
+			return err
+		},
+		"speech engine": func(root string) error {
+			_, err := SpeechRuntime{Program: filepath.Join(root, "program")}.Transcribe(context.Background(), "recording.wav")
 			return err
 		},
 	}
@@ -74,7 +79,7 @@ echo "$PPID $$" > "%s.new"
 mv "%s.new" "%s"
 wait
 `, busy, started, started, started))
-			owner := exec.Command(self, "-test.run=^TestNothingAnInstallationStartedOutlivesAKilledInstaller$")
+			owner := exec.Command(self, "-test.run=^TestNoInstallCommandOrSpeechEngineOutlivesItsKilledOwner$")
 			owner.Env = append(os.Environ(), installOwnerVariable+"="+root)
 			if err := owner.Start(); err != nil {
 				t.Fatal(err)
@@ -120,6 +125,62 @@ wait
 				if strings.HasPrefix(entry.Name(), ".install-") {
 					t.Errorf("%s is still there", entry.Name())
 				}
+			}
+		})
+	}
+}
+
+// A cancelled transcription, and an engine that floods its output, leave
+// nothing of the engine's process group running once Transcribe returns.
+func TestTheSpeechEngineStopsWhenCancelledOrFlooding(t *testing.T) {
+	for name, busy := range map[string]string{
+		"cancelled": "wait",
+		"flooding":  "while :; do head -c 65536 /dev/zero; done",
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			started := filepath.Join(root, "started")
+			engine := SpeechRuntime{Program: filepath.Join(root, "engine")}
+			harnessTestExecutable(t, engine.Program, fmt.Sprintf(`#!/bin/sh
+trap '' TERM HUP INT PIPE
+sleep 300 &
+echo $$ > "%s.new"
+mv "%s.new" "%s"
+%s
+`, started, started, started, busy))
+			ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+			defer cancel()
+			ended := make(chan error, 1)
+			go func() {
+				_, err := engine.Transcribe(ctx, "recording.wav")
+				ended <- err
+			}()
+			var program int
+			waitForInstall(t, "the engine never started", func() bool {
+				report, err := os.ReadFile(started)
+				if err != nil {
+					return false
+				}
+				_, err = fmt.Sscan(string(report), &program)
+				return err == nil
+			})
+			t.Cleanup(func() { _ = syscall.Kill(-program, syscall.SIGKILL) })
+			if name == "cancelled" {
+				cancel()
+			}
+			select {
+			case err := <-ended:
+				if name == "cancelled" && !errors.Is(err, context.Canceled) {
+					t.Errorf("error = %v", err)
+				}
+				if name == "flooding" && (err == nil || !strings.Contains(err.Error(), fmt.Sprintf("output exceeds %d bytes", speechOutputBytes))) {
+					t.Errorf("error = %v", err)
+				}
+			case <-time.After(30 * time.Second):
+				t.Fatal("the transcription did not end")
+			}
+			if err := syscall.Kill(-program, 0); !errors.Is(err, syscall.ESRCH) {
+				t.Errorf("the engine's process group is still there: %v", err)
 			}
 		})
 	}
