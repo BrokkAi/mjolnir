@@ -1,5 +1,5 @@
 // Port of the fixture builder of mj-cli/src/ec2.rs's `tests` module: the fake
-// host (ssh, scp, Podman, cloud-init and the AWS HTTP endpoint)
+// host (ssh, Podman, cloud-init and the AWS HTTP endpoint)
 // and the child process that runs a test against it.
 
 package cli
@@ -29,17 +29,6 @@ func ec2ScriptLines(lines ...string) string {
 
 // The shell fakes find the fixture directory in MJ_EC2_FIXTURE_SHELL_DIR,
 // spelled as their shell spells it (ec2FixtureOutput says why).
-
-// ec2SCPFixture copies the uploaded file into the fake host's home: a
-// relative destination is under that home, and an absolute one is the
-// fake host's own path for it.
-var ec2SCPFixture = ec2ScriptLines(
-	`source= remote=`,
-	`for argument do source=$remote; remote=$argument; done`,
-	`remote=${remote#*:}`,
-	`case $remote in /*) destination=$remote ;; *) destination=$MJ_EC2_FIXTURE_SHELL_DIR/remote-home/$remote ;; esac`,
-	`mkdir -p -- "${destination%/*}" && cat -- "$source" > "$destination"`,
-)
 
 // ec2SSHFixture runs the remote command of an ssh invocation on this
 // computer, in the fake host's home.
@@ -241,7 +230,6 @@ func ec2FixtureOutput(t *testing.T, expectedWarning string) *core.ProcessOutput 
 	t.Cleanup(server.Close)
 	endpoint := server.URL
 	ec2InstallPythonFake(t, bin, "podman", ec2PodmanFixture)
-	core.InstallScriptOnlyFake(bin, "scp", ec2SCPFixture)
 	core.InstallScriptOnlyFake(bin, "ssh", ec2SSHFixture)
 	core.InstallScriptOnlyFake(bin, "cloud-init", ec2ScriptLines(`printf 'status: done\n'`))
 	paths := []string{bin}

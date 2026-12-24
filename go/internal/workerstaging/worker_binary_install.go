@@ -1461,17 +1461,17 @@ func RemoveReloadCandidate(executor core.CommandExecutor, locator *core.TargetsT
 	return err
 }
 
-// UploadWorkerFile streams a file into private staging, where the caller
-// owns partial-file cleanup. OpenSSH's scp reads its input itself, outside
-// the lifecycle's byte accounting. Carry the bytes on the same supervised
-// stdin path as profiles.
+// UploadWorkerFile streams a file to destination on the host, readable only by
+// its user. The caller owns partial-file cleanup. OpenSSH's scp reads its input
+// itself, outside the lifecycle's byte accounting. Carry the bytes on the same
+// supervised stdin path as profiles.
 func UploadWorkerFile(executor core.CommandExecutor, ssh *core.SshTarget, source string, destination string, purpose string) error {
 	command := core.SSHCommand(core.SshTrafficClassBulk, ssh, []string{
-		"sh", "-c", "umask 077; exec cat > \"$1\"", "mj-upload", destination,
-	}).WithPurpose(purpose)
+		"sh", "-c", "export LC_ALL=C; umask 077; exec cat > \"$1\"", "mj-upload", destination,
+	}).WithPurpose(purpose).WithWritesPath(destination)
 	input, err := os.Open(source)
 	if err != nil {
-		return fmt.Errorf("open worker upload %s: %w", source, rustIOError(err))
+		return fmt.Errorf("open upload %s: %w", source, rustIOError(err))
 	}
 	defer input.Close() //nolint:errcheck // read-only handle
 	output, err := executor.ExecuteWithStdin(&command, input)

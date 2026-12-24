@@ -818,15 +818,13 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		return none, err
 	}
 	historyMounts := slices.Clone(destinationMounts)
-	// A Resume leaves the settings saved. A Move has already removed them, and
-	// its retained source records what they were.
-	settingsNotice, settingsDropped := dropped.resumeNotice()
-	if moveOperation != nil {
-		settingsNotice, settingsDropped = moveDestinationNotice(targetTemplate, moveOperation.RecoverySession)
-	}
+	// A Resume leaves the settings saved and says so. A Move removes them when
+	// its destination takes over, and commitMoveDestinationOwns queues the line.
 	var resumeNotices []l10n.Message
-	if settingsDropped {
-		resumeNotices = append(resumeNotices, settingsNotice)
+	if moveOperation == nil {
+		if notice, ok := dropped.resumeNotice(); ok {
+			resumeNotices = append(resumeNotices, notice)
+		}
 	}
 	if generation, isMirror := selectedSource.(restoreSourceMirror); transientArchive != nil && isMirror {
 		if notice, ok := mirrorRestoreNotice(&generation.value); ok {
