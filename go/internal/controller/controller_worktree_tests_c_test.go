@@ -61,7 +61,7 @@ func wtcRequirePath(t *testing.T, got string, want string, what string) {
 // apply_failed_resume_rollback of resume.rs.
 func wtcApplyFailedResumeRollback(current *core.SessionRecord, previous *core.SessionRecord, originalError string, cleanupError *string) error {
 	currentOwnsManagedCheckout := current.RecordCheckout().ManagedWorktree() != nil
-	return applyFailedResumeRollbackWithOwnership(current, previous, currentOwnsManagedCheckout, originalError, cleanupError)
+	return applyFailedResumeRollbackWithOwnership(current, previous, currentOwnsManagedCheckout, originalError, cleanupError, false)
 }
 
 // wtcStateWith is `State { sessions: [(id, session)], ..default }`.
@@ -663,7 +663,6 @@ func TestCancelledNewSessionCleanupRemovesManagedWorktreeAndBranch(t *testing.T)
 		t.Fatal("the executor does not report its cancellation")
 	}
 
-	// The lifecycle owner supplies a fresh cleanup budget after cancellation.
 	// An exhausted cleanup budget must not be reset inside checkout removal.
 	expired := core.CancellableProcessExecutorWithTimeout(0)
 	err := store.WorkerTestScope(context.Background(), sessionID, func(ctx context.Context) error {
@@ -675,10 +674,8 @@ func TestCancelledNewSessionCleanupRemovesManagedWorktreeAndBranch(t *testing.T)
 	if !wtcExists(worktree.WorktreeRoot) {
 		t.Fatal("the worktree was removed with an exhausted budget")
 	}
-	cleanupExecutor := FailedLaunchCleanupExecutor()
-
 	err = store.WorkerTestScope(context.Background(), sessionID, func(ctx context.Context) error {
-		return controller.cleanupNewSessionWorktreeAfterFailure(ctx, sessionID, cleanupExecutor)
+		return controller.cleanupNewSessionWorktreeAfterFailure(ctx, sessionID, core.ProcessExecutor{})
 	})
 	requireNoError(t, err)
 

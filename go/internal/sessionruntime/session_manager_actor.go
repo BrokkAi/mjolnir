@@ -210,11 +210,11 @@ func TerminalForReconnect(state core.SessionState) bool {
 // SessionHasEnded is whether a session's durable state means it has really
 // ended, as opposed to passing through a state on the way to running again.
 //
-// This is TerminalForReconnect without `StartupCleanup`: provisioning enters
-// that state before retrying a worker start that failed before it published
-// its socket, and the retry can end in `Running`. The relay actor may stop on
-// `StartupCleanup` (nothing answers on the socket meanwhile), but whoever
-// waits on the session's outcome must not treat it as ended.
+// This is TerminalForReconnect without `StartupCleanup`: the daemon is still
+// removing a failed start then, and a person can launch the session again from
+// that state. The relay actor may stop on `StartupCleanup` (nothing answers on
+// the socket meanwhile), but whoever waits on the session's outcome must not
+// treat it as ended.
 func SessionHasEnded(state core.SessionState) bool {
 	return state != core.SessionStateStartupCleanup && TerminalForReconnect(state)
 }
@@ -440,12 +440,13 @@ type sessionActor struct {
 	harnessReadiness        HarnessStartupWatch
 	nextCPURead             time.Time
 	// lastRecoveryProbe is the zero time when no probe ran.
-	lastRecoveryProbe time.Time
-	lifecycle         ActorLifecycle
-	deferredSubmits   []DeferredSubmit
-	nextLeaseID       uint64
-	crashReports      *crashReportOwner
-	reviewerTasks     *async.JoinSet[struct{}]
+	lastRecoveryProbe       time.Time
+	recoverAfterParkRefusal bool
+	lifecycle               ActorLifecycle
+	deferredSubmits         []DeferredSubmit
+	nextLeaseID             uint64
+	crashReports            *crashReportOwner
+	reviewerTasks           *async.JoinSet[struct{}]
 	// reviewerConnections and reviewerTails are keyed by role.
 	reviewerConnections map[reviewerKey]*cachedRelayClient
 	reviewerTails       map[reviewerKey]*async.OneshotReceiver[struct{}]
@@ -1431,6 +1432,7 @@ func (a *sessionActor) tickSucceeded(tick tickSync) {
 		}
 	}
 	a.integrityWarned = false
+	a.recoverAfterParkRefusal = false
 	a.failures = 0
 	a.recoveryWaiting = nil
 	// A repair deferred by an owning lifecycle retries when that owner
@@ -1694,7 +1696,11 @@ func (a *sessionActor) recoverWorker(cause error) {
 	// Subscribe before deciding, so a release between refusal and the next
 	// event-loop iteration cannot be lost.
 	_, _ = a.ownerChanges.WaitFor(a.ctx, func([]string) bool { return true })
-	outcome, err := RecoverWorkerForSession(a.ctx, a.updates.SessionGate, plan, restartUnresponsive, &id)
+	var offer DeadWorkerPark
+	if !a.recoverAfterParkRefusal && a.updates.DeadWorkerPark != nil {
+		offer, _ = a.updates.DeadWorkerPark.Get()
+	}
+	outcome, err := RecoverWorkerForSession(a.ctx, a.updates.SessionGate, plan, restartUnresponsive, &id, offer)
 	if err != nil {
 		slog.Debug("automatic relay worker recovery failed safely", "session_id", id, "error", err.Error())
 		a.publishFailure(viewUnreachable(fmt.Sprintf("%v; could not confirm the relay worker was dead, so it was not restarted: %v", cause, err)))
@@ -1702,7 +1708,14 @@ func (a *sessionActor) recoverWorker(cause error) {
 		return
 	}
 	switch outcome.Kind {
+	case WorkerRecoveryOutcomeKindOfferPark:
+		// No recovery admission or worker permit remains. A refusal gives the
+		// next recovery its normal restart path even if the stored facts persist.
+		a.recoverAfterParkRefusal = outcome.park(a.ctx)
+		a.lastRecoveryProbe = time.Time{}
+		a.schedule.after(a.reconnectDelayBase())
 	case WorkerRecoveryOutcomeKindRestartedDead, WorkerRecoveryOutcomeKindRestartedUnresponsive:
+		a.recoverAfterParkRefusal = false
 		a.failures = 0
 		recovery := "confirmed the relay worker was dead and restarted it"
 		if outcome.Kind == WorkerRecoveryOutcomeKindRestartedUnresponsive {

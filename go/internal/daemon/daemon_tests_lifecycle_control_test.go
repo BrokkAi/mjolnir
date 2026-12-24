@@ -184,7 +184,7 @@ func TestOnlyAShutdownCancelReportsThatTheDaemonStopped(t *testing.T) {
 	if !control.Cancelled.Load() {
 		t.Fatal("the shutdown stop of a create did not set the cancel flag")
 	}
-	if !control.StoppedForShutdown() {
+	if !control.StoppedForShutdown() || !control.cancelledForShutdown() {
 		t.Fatal("a shutdown stop is not reported as the daemon stopping")
 	}
 
@@ -193,14 +193,22 @@ func TestOnlyAShutdownCancelReportsThatTheDaemonStopped(t *testing.T) {
 	if !cancelled.requestCancel("test-session", "person cancellation") {
 		t.Fatal("the person's cancel was refused")
 	}
-	if cancelled.interruptForShutdown() {
-		t.Fatal("shutdown stopped the rollback of a cancelled create")
-	}
 	if !control.Cancelled.Load() {
 		t.Fatal("the cancel flag is not set after the person's cancel")
 	}
 	if control.StoppedForShutdown() {
 		t.Fatal("a person's cancel is blamed on the daemon stopping")
+	}
+	// Shutdown stops the cleanup, but the create stays cancelled: the next
+	// daemon must not build a session the person gave up on.
+	if !cancelled.interruptForShutdown() {
+		t.Fatal("shutdown did not stop the cleanup of a cancelled create")
+	}
+	if !control.StoppedForShutdown() {
+		t.Fatal("the interrupted cleanup is not reported as the daemon stopping")
+	}
+	if control.cancelledForShutdown() {
+		t.Fatal("shutdown took over the person's cancel of a create")
 	}
 
 	// A committed create is not stopped by shutdown, so its commands never

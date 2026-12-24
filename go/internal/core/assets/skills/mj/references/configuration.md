@@ -142,8 +142,20 @@ session_order = "project"
 | `tool_output` | `"grouped"` or `"inline"` | `"grouped"` | Fold completed calls together or show calls inline. |
 | `tool_output_lines` | integer | `5` | Inline output rows including the omission marker; zero hides output. |
 | `auto_afk_minutes` | integer | `0` | Minutes without operator input before AFK; zero disables it. |
+| `idle_park_after_minutes` | integer | unset | Minutes without activity after which Mjolnir asks a top-level session's agent whether it waits for anything and, if not, parks the session: it stops the session's processes to free memory, and the session starts again when it receives input. Unset means 50. Zero turns this off. |
 | `symbols` | `"unicode"` or `"ascii"` | unset | Which glyphs the dashboard draws status marks, borders, chart bars, and separators with. Unset follows the terminal: ASCII when `TERM` is `linux` or the locale (`LC_ALL`, `LC_CTYPE`, `LANG`) names no UTF-8 encoding, Unicode otherwise. |
 | `implementation` | `"rust"` or `"go"` | unset | Left over from v3.1.0, which offered the Go build beside the Rust one; leave it unset. Mjolnir is released as the Go build only, and the move from a Rust install is one way: the Go build upgrades the store and the Rust build cannot open it afterwards. `"go"` changes nothing, and `"rust"` is ignored with a notice that says so. Settings shows the field only when the file already sets it, so it can be cleared. |
+
+Parking keeps the session's container or checkout and its place in the list. It
+does not save a recovery copy, unlike Suspend. A session is not parked while a
+program its agent started, a terminal, a review or a sub-agent in its
+environment is running, while a wakeup is scheduled through Mjolnir's tools, or
+while a question waits for an answer. The agent answers with the `park` tool:
+`waiting_for` keeps the session running until it is asked again; no answer lets
+it be parked. When the user tells the agent to park its session, it calls `park`
+without `waiting_for`, which works even with `idle_park_after_minutes = 0`. A
+timer inside the harness that the agent does not mention is lost. See
+[Parked sessions](/sessions/#parked-sessions).
 
 The terminal Settings screen edits these settings under **Advanced**. Detailed
 clocks do not change how sessions run: the normal `Running` status continues

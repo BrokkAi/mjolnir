@@ -2888,8 +2888,7 @@ func submoduleSelectionHasDelta(runner GitCommandRunner, checkout string, tips [
 	if len(missing) > 0 {
 		return true, exclusions.stale, nil
 	}
-	revisions := strings.Join(tips, "\n") + "\n--not\n" + strings.Join(exclusions.objects, "\n") + "\n"
-	objects, err := gitBytes(runner, checkout, []string{"rev-list", "--objects", "--no-object-names", "--stdin"}, []byte(revisions), "inspect submodule delta")
+	objects, err := gitBytes(runner, checkout, []string{"rev-list", "--objects", "--no-object-names", "--stdin"}, revisionInput(tips, exclusions.objects), "inspect submodule delta")
 	if err != nil {
 		return false, false, err
 	}
@@ -3048,6 +3047,21 @@ func worktreeHeads(cut PinnedWorkspaceCut) []SnapshotHead {
 	return heads
 }
 
+// revisionInput is the standard input that makes `git rev-list --stdin` and
+// `git pack-objects --revs` walk from tips and stop at exclusions. Both are
+// full object names. Each exclusion is written `^<oid>` because rev-list
+// refuses a `--not` line before Git 2.42.
+func revisionInput(tips []string, exclusions []string) []byte {
+	var input bytes.Buffer
+	for _, oid := range tips {
+		input.WriteString(oid + "\n")
+	}
+	for _, oid := range exclusions {
+		input.WriteString("^" + oid + "\n")
+	}
+	return input.Bytes()
+}
+
 // writeSnapshotPack packs tips not reachable from exclusions into a new
 // temporary file beside base. It returns the pack's path, or "" for an empty
 // pack; the caller removes a returned pack it does not keep.
@@ -3058,13 +3072,6 @@ func writeSnapshotPack(runner GitCommandRunner, checkout string, tips []string, 
 	exclusions = slices.Clone(exclusions)
 	slices.Sort(exclusions)
 	exclusions = slices.Compact(exclusions)
-	var revisions strings.Builder
-	revisions.WriteString(strings.Join(tips, "\n"))
-	revisions.WriteString("\n--not\n")
-	for _, oid := range exclusions {
-		revisions.WriteString(oid)
-		revisions.WriteByte('\n')
-	}
 	base, err := core.AbsolutePath(base)
 	if err != nil {
 		return "", err
@@ -3099,7 +3106,7 @@ func writeSnapshotPack(runner GitCommandRunner, checkout string, tips []string, 
 	// splitting.
 	output, err := runToFile(runner, checkout, &GitCommand{
 		Arguments: []string{"-c", "pack.packSizeLimit=0", "pack-objects", "--revs", "--stdout", "--quiet"},
-		Stdin:     []byte(revisions.String()),
+		Stdin:     revisionInput(tips, exclusions),
 	}, published)
 	if err != nil {
 		return "", err
@@ -4388,8 +4395,7 @@ func packPrerequisites(runner GitCommandRunner, checkout string, tips []string, 
 	for _, tip := range tips {
 		omitted[tip] = true
 	}
-	input := strings.Join(tips, "\n") + "\n--not\n" + strings.Join(exclusions, "\n") + "\n"
-	output, err := gitBytes(runner, checkout, []string{"rev-list", "--objects", "--no-object-names", "--boundary", "--stdin"}, []byte(input), "record pack prerequisites")
+	output, err := gitBytes(runner, checkout, []string{"rev-list", "--objects", "--no-object-names", "--boundary", "--stdin"}, revisionInput(tips, exclusions), "record pack prerequisites")
 	if err != nil {
 		return nil, err
 	}

@@ -408,7 +408,7 @@ func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core
 		if err != nil {
 			return err
 		}
-		rollbackErr, err := c.RollbackFailedResume(ctx, id, &previous, sourceEnvironment, false, cause, executor)
+		rollbackErr, err := c.RollbackFailedResume(ctx, id, &previous, sourceEnvironment, false, cause, false)
 		if err != nil {
 			return err
 		}

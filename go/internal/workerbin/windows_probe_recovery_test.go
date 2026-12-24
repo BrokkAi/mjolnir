@@ -55,3 +55,25 @@ func TestWindowsProbeListsRecoveryMarkersAndReadsOwnership(t *testing.T) {
 		t.Fatalf("ownership = %q", ownership)
 	}
 }
+
+func TestSavedClaudeScheduleSurvivesUnreadableContents(t *testing.T) {
+	root := t.TempDir()
+	probe := workerCommandWindowsProbe{root: root, mode: "claude-jobs"}
+	if result, err := captureWindowsProbe(t, probe); err != nil || result != "absent\n" {
+		t.Fatalf("no schedule: %q, %v", result, err)
+	}
+	path := filepath.Join(root, ".claude", "scheduled_tasks.json")
+	if err := os.Mkdir(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := captureWindowsProbe(t, probe); err != nil || result != "present\n" {
+		t.Fatalf("incomplete schedule: %q, %v", result, err)
+	}
+	probe.root = filepath.Join(root, "missing")
+	if result, err := captureWindowsProbe(t, probe); err == nil {
+		t.Fatalf("missing workspace reported %q", result)
+	}
+}

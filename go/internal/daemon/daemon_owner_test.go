@@ -74,9 +74,8 @@ func ownerTestStateWithReviewer(child core.SessionState) core.StateState {
 	return state
 }
 
-// Provisioning enters `StartupCleanup` before retrying a worker start
-// that failed before publishing its socket, so the reviewer's session has
-// not ended while it is there.
+// A failed start's session passes through `StartupCleanup`, so the reviewer's
+// session has not ended while it is there.
 // Hard-won: pre-push review of 2ac022d85/4aaf9274c: a reviewer whose worker start was being retried was reported ended
 func TestAReviewerChildPassingThroughStartupCleanupHasNotEnded(t *testing.T) {
 	step := func(from, to core.SessionState) (string, bool) {

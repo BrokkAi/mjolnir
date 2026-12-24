@@ -65,15 +65,8 @@ const (
 
 // FailedStartupCleanupTimeout bounds each cleanup command (stop a worker,
 // then remove its roots), not the cleanup as a whole. The 30s value is
-// unmeasured — it predates this use, from stopping a failed unpark's
-// worker; see #1921.
+// unmeasured; see #1921.
 const FailedStartupCleanupTimeout time.Duration = 30 * time.Second
-
-// An executor for stopping what a failed unpark started. The unpark's own
-// executor may be the reason it failed, cancelled by a close of the child.
-func FailedLaunchCleanupExecutor() core.BoundedProcessExecutor {
-	return core.NewBoundedProcessExecutor(FailedStartupCleanupTimeout)
-}
 
 // Say plainly that a sub-agent could not start because its target ran out of
 // process slots, when `error` shows that, with the container's pid counts
@@ -147,12 +140,27 @@ func (c *Controller) FailSubagentStartWorker(ctx context.Context, admission *cor
 	return outcome, err
 }
 
+// IdleParkMode determines what must be reserved before recording a park.
+type IdleParkMode uint8
+
+const (
+	IdleParkAfterInquiry IdleParkMode = iota
+	IdleParkDeadWorker
+	IdleParkInsteadOfUpgrade
+)
+
 // IdlePark is how a top-level session is parked.
 type IdlePark struct {
-	Terms core.IdleParkTerms
+	Mode IdleParkMode
+	// Recheck applies the daemon's stored replacement rule under the permit.
+	Recheck func() (string, error)
+	Terms   core.IdleParkTerms
 	// Settle returns once the daemon has stored what the session's view up to
 	// ordinal shows. Nothing reads the worker after it is stopped.
 	Settle func(ctx context.Context, sessionID string, ordinal uint64) error
+	// TookIn is whether the daemon has stored every unread notice of a dead
+	// worker. Only a restart of the worker shows a missing one to a person.
+	TookIn func(sessionID string, notices *core.NotificationStack) bool
 }
 
 // ParkIdleSession stops the worker of a top-level session that nobody uses,
@@ -187,12 +195,13 @@ func (c *Controller) IdleParkRefusal(session *core.SessionRecord) (string, error
 	if pending != nil {
 		return "a startup prompt is not delivered yet", nil
 	}
-	mail, err := store.SessionHasUndeliveredWakingMail(session.ID)
+	// A parked session does not start for input that its worker had accepted.
+	coming, err := store.SessionHasTurnToCome(session.ID)
 	if err != nil {
 		return "", err
 	}
-	if mail {
-		return "a message for it is not delivered yet", nil
+	if coming {
+		return "a turn or a message that starts one is pending", nil
 	}
 	return "", nil
 }
@@ -269,25 +278,73 @@ func (c *Controller) stopIdleWorker(ctx context.Context, admission *core.Session
 			return ParkOutcomeNotRunning, errors.New("a running session has its record")
 		}
 		var terms *core.IdleParkTerms
+		backend, workerRoot, err := c.workerPlacement(ctx, sessionID)
+		if err != nil {
+			return ParkOutcomeNotRunning, err
+		}
+		replacement := core.WorkerReplacementIdlePark
+		limit, _ := c.Config.Advanced.IdleParkLimit()
 		if request.idle != nil {
-			terms = &request.idle.Terms
-			refused, err = c.IdleParkRefusal(session)
+			switch request.idle.Mode {
+			case IdleParkAfterInquiry:
+				terms = &request.idle.Terms
+				refused, err = c.IdleParkRefusal(session)
+			case IdleParkInsteadOfUpgrade:
+				// Recheck the stored facts after the reservation sync.
+				replacement = core.WorkerReplacementAutomaticUpgrade
+			case IdleParkDeadWorker:
+				refused, err = request.idle.Recheck()
+			}
 			if err != nil {
 				return ParkOutcomeNotRunning, err
 			}
 			if refused != "" {
 				return ParkOutcomeBusy, nil
 			}
-		}
-		backend, workerRoot, err := c.workerPlacement(ctx, sessionID)
-		if err != nil {
-			return ParkOutcomeNotRunning, err
+			if request.idle.Mode == IdleParkDeadWorker {
+				probe, err := workerstaging.ProbeWorkerLiveness(executor, &backend, sessionID, workerRoot)
+				if err != nil {
+					return ParkOutcomeNotRunning, err
+				}
+				if !workerProvedDead(probe) {
+					refused = "worker death is no longer confirmed"
+					return ParkOutcomeBusy, nil
+				}
+				read, digest, _, err := store.MaterializedEventFrontier(sessionID)
+				if err != nil {
+					return ParkOutcomeNotRunning, err
+				}
+				stopped, err := workerstaging.InspectStoppedWorker(executor, &backend, sessionID, workerRoot)
+				switch {
+				case err != nil:
+					refused = fmt.Sprintf("the dead worker's journal cannot be read: %v", err)
+				case stopped == nil || stopped.LatestOrdinal != read || stopped.LatestDigest != digest:
+					// A prompt it accepted or a turn it ran. Only a restart
+					// shows that to a person.
+					refused = "the dead worker's journal does not end with the last event that was read"
+				case !request.idle.TookIn(sessionID, &stopped.NotificationStack):
+					refused = "a notice of the dead worker is not in the Activity feed"
+				default:
+					refused = stopped.UnaskedParkBlocker(session.HarnessKind, limit)
+				}
+				if refused != "" {
+					return ParkOutcomeBusy, nil
+				}
+				if err := workerstaging.FenceDeadWorker(ctx, owner, executor, &backend, workerRoot); err != nil {
+					return ParkOutcomeNotRunning, err
+				}
+				if err := owner.SettleDeadRestart(ctx, session.Target); err != nil {
+					return ParkOutcomeNotRunning, err
+				}
+				// Recovery is running on this actor. It cannot wait for its own retirement.
+				return c.recordPark(ctx, session, &backend, executor, request, stopped.NativeSessionID)
+			}
 		}
 		handle, err := manager.WaitForSession(ctx, sessionID, parkActorTimeout)
 		if err != nil {
 			return ParkOutcomeNotRunning, err
 		}
-		lease, busy, err := idleWorkspaceLeaseAcquireWithTerms(ctx, admission, handle, session.HarnessKind, core.WorkerReplacementIdlePark, terms)
+		lease, busy, err := idleWorkspaceLeaseAcquireWithTerms(ctx, admission, handle, session.HarnessKind, replacement, terms)
 		if err != nil {
 			return ParkOutcomeNotRunning, err
 		}
@@ -335,6 +392,21 @@ func (c *Controller) stopIdleWorker(ctx context.Context, admission *core.Session
 			return outcome, nil
 		}
 		if request.idle != nil {
+			if request.idle.Mode == IdleParkInsteadOfUpgrade {
+				if WorkerRunsInstalledBuild(snapshot.WorkerBuild, core.WorkerBuildID()) {
+					refused = "worker already current"
+					return ParkOutcomeBusy, nil
+				}
+				if refused = snapshot.Operational.Get().UnaskedParkBlocker(session.HarnessKind, limit); refused != "" {
+					return ParkOutcomeBusy, nil
+				}
+				// The reservation's sync stored every event up to the snapshot,
+				// so a turn that ended since the first check is seen here.
+				refused, err = request.idle.Recheck()
+				if err != nil || refused != "" {
+					return ParkOutcomeBusy, err
+				}
+			}
 			lease.lease.Publish(snapshot)
 			if err := request.idle.Settle(ctx, sessionID, snapshot.Materialized.AppliedEventOrdinal); err != nil {
 				return ParkOutcomeNotRunning, fmt.Errorf("store what the session's worker published: %w", err)
@@ -344,44 +416,8 @@ func (c *Controller) stopIdleWorker(ctx context.Context, admission *core.Session
 		if err := workerstaging.StopWorkerAfterTargetRecovery(ctx, executor, &backend, sessionID, workerRoot); err != nil {
 			return ParkOutcomeNotRunning, fmt.Errorf("stop the idle session's worker: %w", err)
 		}
-		if err := c.harvestParkedLogin(ctx, sessionID, session, &backend, executor); err != nil {
-			return ParkOutcomeNotRunning, err
-		}
-		record := *session
-		record.State = core.SessionStateParked
-		record.LastError = nil
-		if failure != nil {
-			record.State = core.SessionStateError
-			cause := *failure
-			record.LastError = &cause
-		}
-		record.UpdatedAt = now()
-		// Park is a lifecycle handoff, so the row takes the identity the
-		// worker's journal owned at it. A `/clear` starts a conversation
-		// the row does not carry, and the parked Move sites read the row.
-		// The lifecycle save deliberately does not own this column, so it
-		// is adopted through the store's own narrow writer.
-		// A top-level park saves both in one transaction.
-		if operational.NativeSessionID != nil {
-			nativeSessionID := *operational.NativeSessionID
-			if request.idle == nil {
-				if err := store.AdoptNativeSessionID(sessionID, nativeSessionID); err != nil {
-					return ParkOutcomeNotRunning, fmt.Errorf("record the stopped sub-agent's native session: %w", err)
-				}
-			}
-			record.NativeSessionID = &nativeSessionID
-		}
-		var saveErr error
-		switch {
-		case request.idle != nil:
-			saveErr = store.SaveParkedTopLevelSession(&record)
-		case failure == nil:
-			saveErr = store.SaveParkedSubagentSession(&record, record.UpdatedAt)
-		default:
-			saveErr = store.SaveLifecycleSession(&record)
-		}
-		if err := saveErr; err != nil {
-			return ParkOutcomeNotRunning, fmt.Errorf("record the stopped session: %w", err)
+		if result, err := c.recordPark(ctx, session, &backend, executor, request, operational.NativeSessionID); err != nil {
+			return result, err
 		}
 		if !waitForManagerToDrop(ctx, manager, sessionID) && ctx.Err() == nil {
 			slog.Warn("the session manager still held the stopped session; releasing it anyway", "session_id", sessionID)
@@ -389,6 +425,50 @@ func (c *Controller) stopIdleWorker(ctx context.Context, admission *core.Session
 		return ParkOutcomeParked, nil
 	})
 	return outcome, refused, err
+}
+
+func (c *Controller) recordPark(ctx context.Context, session *core.SessionRecord, backend *core.TargetsTargetLocator, executor core.CommandExecutor, request parkRequest, nativeID *string) (ParkOutcome, error) {
+	sessionID, failure := session.ID, request.failure
+	if err := c.harvestParkedLogin(ctx, sessionID, session, backend, executor); err != nil {
+		return ParkOutcomeNotRunning, err
+	}
+	record := *session
+	record.State = core.SessionStateParked
+	record.LastError = nil
+	if failure != nil {
+		record.State = core.SessionStateError
+		cause := *failure
+		record.LastError = &cause
+	}
+	record.UpdatedAt = now()
+	// Park is a lifecycle handoff, so the row takes the identity the
+	// worker's journal owned at it. A `/clear` starts a conversation
+	// the row does not carry, and the parked Move sites read the row.
+	// The lifecycle save deliberately does not own this column, so it
+	// is adopted through the store's own narrow writer.
+	// A top-level park saves both in one transaction.
+	if nativeID != nil {
+		nativeSessionID := *nativeID
+		if request.idle == nil {
+			if err := store.AdoptNativeSessionID(sessionID, nativeSessionID); err != nil {
+				return ParkOutcomeNotRunning, fmt.Errorf("record the stopped sub-agent's native session: %w", err)
+			}
+		}
+		record.NativeSessionID = &nativeSessionID
+	}
+	var saveErr error
+	switch {
+	case request.idle != nil:
+		saveErr = store.SaveParkedTopLevelSession(&record)
+	case failure == nil:
+		saveErr = store.SaveParkedSubagentSession(&record, record.UpdatedAt)
+	default:
+		saveErr = store.SaveLifecycleSession(&record)
+	}
+	if err := saveErr; err != nil {
+		return ParkOutcomeNotRunning, fmt.Errorf("record the stopped session: %w", err)
+	}
+	return ParkOutcomeParked, nil
 }
 
 // The probe proved the worker dead: it ran, and said so.

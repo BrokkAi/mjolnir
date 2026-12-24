@@ -302,9 +302,9 @@ func saveTerminalDraftIn(conn *Connection, sessionID, source string, ownerPid ui
 		return err
 	}
 	defer transaction.Rollback()
-	var canonicalWorkspace string
-	if err := transaction.QueryRow("SELECT workspace_id FROM session_contexts WHERE session_id = ?1", sessionID).Scan(&canonicalWorkspace); err != nil {
-		return fmt.Errorf("find managed session %s: %w", core.RustDebugString(sessionID), err)
+	canonicalWorkspace, err := sessionWorkspaceWith(transaction, sessionID)
+	if err != nil {
+		return err
 	}
 	var existingID string
 	var storedRevision int64
@@ -339,17 +339,10 @@ func saveTerminalDraftIn(conn *Connection, sessionID, source string, ownerPid ui
 		}
 		targetDraftID = existingID
 	} else {
-		id, err := core.NewWorkspaceID()
+		targetDraftID, err = insertDetachedDraft(transaction, sessionID, source, &ownerPid, draft.Text, &revision)
 		if err != nil {
 			return err
 		}
-		if _, err := transaction.Exec(`INSERT INTO detached_drafts(
-                 draft_id, workspace_id, session_id, source, owner_pid, saved_at, text, revision
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)`,
-			id, canonicalWorkspace, sessionID, source, int64(ownerPid), savedAt, draft.Text, revision); err != nil {
-			return err
-		}
-		targetDraftID = id
 	}
 	// Match the source snapshot so a newer edit stays visible. Keep its
 	// revision watermark even when the matching source is retired.
@@ -372,6 +365,33 @@ func saveTerminalDraftIn(conn *Connection, sessionID, source string, ownerPid ui
 		}
 	}
 	return transaction.Commit()
+}
+
+func sessionWorkspaceWith(conn Queryer, sessionID string) (string, error) {
+	var workspaceID string
+	if err := conn.QueryRow("SELECT workspace_id FROM session_contexts WHERE session_id = ?1", sessionID).Scan(&workspaceID); err != nil {
+		return "", fmt.Errorf("find managed session %s: %w", core.RustDebugString(sessionID), err)
+	}
+	return workspaceID, nil
+}
+
+// insertDetachedDraft saves a new recoverable draft in the session's
+// workspace and returns its id. A draft no terminal owns has neither an owner
+// nor a revision.
+func insertDetachedDraft(conn Queryer, sessionID, source string, ownerPid *uint32, text string, revision *int64) (string, error) {
+	workspaceID, err := sessionWorkspaceWith(conn, sessionID)
+	if err != nil {
+		return "", err
+	}
+	id, err := core.NewWorkspaceID()
+	if err != nil {
+		return "", err
+	}
+	_, err = conn.Exec(`INSERT INTO detached_drafts(
+             draft_id, workspace_id, session_id, source, owner_pid, saved_at, text, revision
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)`,
+		id, workspaceID, sessionID, source, ownerPid, workspacesNow(), text, revision)
+	return id, err
 }
 
 func ListDetachedDrafts(workspaceID string) ([]core.DetachedDraft, error) {

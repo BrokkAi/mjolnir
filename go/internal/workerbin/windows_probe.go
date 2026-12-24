@@ -39,6 +39,16 @@ func runWindowsProbe(command workerCommandWindowsProbe) error {
 		}
 		return writeStdout(data)
 	}
+	if command.mode == "claude-jobs" {
+		saved, err := worker.HasSavedClaudeJobs(command.root)
+		if err != nil {
+			return err
+		}
+		if saved {
+			return writeStdout([]byte("present\n"))
+		}
+		return writeStdout([]byte("absent\n"))
+	}
 	if command.mode == "directory" {
 		info, err := os.Stat(command.root)
 		if errors.Is(err, fs.ErrNotExist) {
