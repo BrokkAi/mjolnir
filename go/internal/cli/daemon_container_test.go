@@ -71,7 +71,7 @@ func TestPodmanProbeDistinguishesStoppedContainerAndLivePlaceholder(t *testing.T
 	runtime := core.DaemonRuntimePodman
 	image := "docker.io/library/alpine:3"
 	run, err := containerEngine(ctx, "podman",
-		[]string{"run", "--detach", "--name", name, image, "sleep", "3600"}, containerPullTimeout)
+		[]string{"run", "--detach", "--name", name, image, "sleep", "3600"})
 	check(t, err)
 	if !run.Status.Success() {
 		exit, stderr := engineExit(&run)
@@ -85,7 +85,7 @@ func TestPodmanProbeDistinguishesStoppedContainerAndLivePlaceholder(t *testing.T
 	stopped := stopContainer(ctx, runtime, id)
 	isRunning, isRunningErr := containerIsRunning(ctx, "podman", id)
 	afterStop := probeContainerDaemon(ctx, runtime, id)
-	cleanup, err := containerEngine(ctx, "podman", []string{"rm", "--force", id}, containerQueryTimeout)
+	cleanup, err := containerEngine(ctx, "podman", []string{"rm", "--force", id})
 	check(t, err)
 	if !cleanup.Status.Success() {
 		exit, stderr := engineExit(&cleanup)

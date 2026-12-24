@@ -39,10 +39,10 @@ export function useProfilePicker(
   const [retry, setRetry] = useState(0);
   const [autoProvider, setAutoProvider] = useState<QuotaProvider | null>(null);
   const [invalidated, setInvalidated] = useState<{ sessionId: string; choice: string } | null>(null);
-  const [resolution, setResolution] = useState<{ id: string; target: string; revision?: string; sessionId?: string } | null>(null);
+  const [resolution, setResolution] = useState<{ id: string; target: string; revision?: string; sessionId?: string; confirmed: boolean } | null>(null);
   const resolutionRef = useRef(resolution);
   resolutionRef.current = resolution;
-  const resolvedTarget = resolution && resolution.revision === catalogRevision && resolution.sessionId === moveSessionId
+  const resolvedTarget = resolution?.confirmed && resolution.revision === catalogRevision && resolution.sessionId === moveSessionId
     ? resolution.target : null;
   const [error, setError] = useState('');
   const [expanded, setExpanded] = useState<string[]>([]);
@@ -89,7 +89,6 @@ export function useProfilePicker(
   };
   const targetChanging = () => {
     generation.current += 1;
-    if (!moveSessionId) setResolution(null);
   };
 
   const providersCurrent = loaded && providerRevision === catalogRevision;
@@ -114,6 +113,11 @@ export function useProfilePicker(
     JSON.stringify(group.provider) === JSON.stringify(autoProvider),
   )?.[1];
   const providerAvailable = Boolean(selectedGroup);
+  // A confirmation ends when anything it covered changes, even if the old value
+  // returns: the selection effect then checks the account again.
+  if (resolution?.confirmed && (!providerAvailable || resolvedTarget !== targetId)) {
+    setResolution({ ...resolution, confirmed: false });
+  }
   const accountAvailable = selectedGroup?.profiles.some(profile => profile.id === profileId) ?? false;
   const profileOffered = profiles.some(profile => profile.id === profileId);
   const choice = JSON.stringify(autoProvider ? ['provider', autoProvider] : ['profile', profileId]);
@@ -140,7 +144,6 @@ export function useProfilePicker(
     if (!autoProvider || !providerAvailable || choiceInvalid) return;
     const controller = new AbortController();
     const request = ++generation.current;
-    if (!moveSessionId) setResolution(null);
     setError('');
     const previous = resolutionRef.current;
     const pinnedId = moveSessionId && previous?.sessionId === moveSessionId &&
@@ -153,7 +156,7 @@ export function useProfilePicker(
         if (!controller.signal.aborted && generation.current === request) {
           if (pinnedId && id !== pinnedId) throw new Error(t('The selected account is no longer available.'));
           setProfileId(id);
-          setResolution({ id, target: targetId, revision: catalogRevision, sessionId: moveSessionId });
+          setResolution({ id, target: targetId, revision: catalogRevision, sessionId: moveSessionId, confirmed: true });
         }
       })
       .catch(failure => {
