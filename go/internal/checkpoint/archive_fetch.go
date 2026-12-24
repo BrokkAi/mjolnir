@@ -21,19 +21,31 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"lukechampine.com/blake3"
 )
 
 // FetchMode is what a caller asked of a path.
-type FetchMode int
+type FetchMode struct {
+	List          bool
+	Sort          *string
+	Offset, Limit *uint64
+}
 
-const (
-	// FetchModeContent: a file's bytes, or a zip archive of a directory.
-	FetchModeContent FetchMode = iota
-	// FetchModeListing: a SessionListing as JSON: a directory's entries, or
-	// the file itself.
-	FetchModeListing
-)
+func (m FetchMode) paged() bool {
+	return m.Sort != nil || m.Offset != nil || m.Limit != nil
+}
+
+func (m FetchMode) InvalidReason() l10n.Message {
+	if !m.List && m.paged() {
+		return l10n.Msg("sort, offset and limit require list=true")
+	}
+	if m.Sort != nil && *m.Sort != "newest" {
+		return l10n.Msg("sort must be newest")
+	}
+	return l10n.Message{}
+}
 
 // FetchedKind is what a fetch returned.
 type FetchedKind string
@@ -59,71 +71,6 @@ func (k *FetchedKind) UnmarshalJSON(data []byte) error {
 		return nil
 	}
 	return fmt.Errorf("unknown variant `%s`, expected one of `file`, `directory`, `listing`", text)
-}
-
-// SessionListing is the entries at a path on a session's target.
-type SessionListing struct {
-	// Path is the path on the target after symlinks were resolved.
-	Path string `json:"path"`
-	// Entries are a directory's entries in name order, or the one file the
-	// path names.
-	Entries []ListedEntry `json:"entries"`
-}
-
-// MarshalJSON writes nil Entries as [], as serde writes an empty Vec.
-func (l SessionListing) MarshalJSON() ([]byte, error) {
-	type plain SessionListing
-	value := plain(l)
-	if value.Entries == nil {
-		value.Entries = []ListedEntry{}
-	}
-	return fetchMarshal(value)
-}
-
-func (l *SessionListing) UnmarshalJSON(data []byte) error {
-	type plain SessionListing
-	return fetchDecodeRequired(data, (*plain)(l), "path", "entries")
-}
-
-type ListedEntry struct {
-	Name string     `json:"name"`
-	Kind ListedKind `json:"kind"`
-	// Size is the entry's own size in bytes; a symlink's is the length of
-	// its target.
-	Size uint64 `json:"size"`
-	// Modified is the last modification, as RFC 3339 in UTC, when the target
-	// records one.
-	Modified *string `json:"modified"`
-	// Target is where a symlink points. Links are listed, never followed.
-	Target *string `json:"target,omitempty"`
-}
-
-func (e *ListedEntry) UnmarshalJSON(data []byte) error {
-	type plain ListedEntry
-	return fetchDecodeRequired(data, (*plain)(e), "name", "kind", "size")
-}
-
-type ListedKind string
-
-const (
-	ListedKindFile      ListedKind = "file"
-	ListedKindDirectory ListedKind = "directory"
-	ListedKindSymlink   ListedKind = "symlink"
-	// ListedKindOther: a socket, FIFO or device.
-	ListedKindOther ListedKind = "other"
-)
-
-func (k *ListedKind) UnmarshalJSON(data []byte) error {
-	var text string
-	if err := json.Unmarshal(data, &text); err != nil {
-		return err
-	}
-	switch ListedKind(text) {
-	case ListedKindFile, ListedKindDirectory, ListedKindSymlink, ListedKindOther:
-		*k = ListedKind(text)
-		return nil
-	}
-	return fmt.Errorf("unknown variant `%s`, expected one of `file`, `directory`, `symlink`, `other`", text)
 }
 
 // FetchedPath is one path read from a session's target by FetchSessionPath.
@@ -486,8 +433,8 @@ func fetchSessionPath(path string, roots []string, temp bool, mode FetchMode, pa
 	}
 	var kind FetchedKind
 	switch {
-	case mode == FetchModeListing:
-		if err := listPath(resolved, info, payload); err != nil {
+	case mode.List:
+		if err := listPath(resolved, info, mode, payload); err != nil {
 			return nil, err
 		}
 		kind = FetchedKindListing
@@ -776,40 +723,61 @@ func completeRunes(content []byte) int {
 }
 
 // listPath writes a SessionListing of path as JSON.
-func listPath(path string, info fs.FileInfo, writer io.Writer) error {
+func listPath(path string, info fs.FileInfo, mode FetchMode, writer io.Writer) error {
 	display := strings.ToValidUTF8(path, "�")
-	var entries []ListedEntry
+	listing := wiretypes.SessionListing{Path: display}
+	infos := []fs.FileInfo{info}
 	if info.IsDir() {
 		children, err := os.ReadDir(path)
 		if err != nil {
 			return SessionExportErrorFailed{fmt.Errorf("list %s: %w", display, err)}
 		}
-		// os.ReadDir sorts by name, byte for byte, as Rust sorts OsStrings.
+		infos = make([]fs.FileInfo, 0, len(children))
 		for _, child := range children {
-			childPath := filepath.Join(path, child.Name())
-			childInfo, err := os.Lstat(childPath)
-			if err != nil {
-				return SessionExportErrorFailed{fmt.Errorf("inspect %s: %w", childPath, err)}
+			childInfo, err := child.Info()
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
 			}
-			entry, err := listedEntry(childPath, strings.ToValidUTF8(child.Name(), "�"), childInfo)
 			if err != nil {
-				return SessionExportErrorFailed{err}
+				return SessionExportErrorFailed{fmt.Errorf("inspect %s: %w", filepath.Join(path, child.Name()), err)}
 			}
-			entries = append(entries, entry)
+			infos = append(infos, childInfo)
 		}
-	} else {
-		name := display
-		if components := archivePathComponents(path); len(components) > 0 &&
+		if mode.Sort != nil {
+			// Preserve ReadDir's name order on ties. The wire timestamps lose subseconds.
+			slices.SortStableFunc(infos, func(a, b fs.FileInfo) int {
+				return b.ModTime().Compare(a.ModTime())
+			})
+		}
+	}
+	if mode.paged() {
+		listing.Total = new(uint64(len(infos)))
+		if mode.Offset != nil {
+			infos = infos[min(*mode.Offset, uint64(len(infos))):]
+		}
+		if mode.Limit != nil {
+			infos = infos[:min(*mode.Limit, uint64(len(infos)))]
+		}
+	}
+	for _, item := range infos {
+		entryPath, name := path, display
+		if info.IsDir() {
+			entryPath = filepath.Join(path, item.Name())
+			name = strings.ToValidUTF8(item.Name(), "�")
+		} else if components := archivePathComponents(path); len(components) > 0 &&
 			components[len(components)-1].kind == archiveComponentNormal {
 			name = strings.ToValidUTF8(components[len(components)-1].text, "�")
 		}
-		entry, err := listedEntry(path, name, info)
+		entry, err := listedEntry(entryPath, name, item)
+		if errors.Is(err, fs.ErrNotExist) { // A symlink vanished before Readlink.
+			continue
+		}
 		if err != nil {
 			return SessionExportErrorFailed{err}
 		}
-		entries = []ListedEntry{entry}
+		listing.Entries = append(listing.Entries, entry)
 	}
-	encoded, err := fetchMarshal(SessionListing{Path: display, Entries: entries})
+	encoded, err := fetchMarshal(listing)
 	if err == nil {
 		_, err = writer.Write(encoded)
 	}
@@ -819,25 +787,25 @@ func listPath(path string, info fs.FileInfo, writer io.Writer) error {
 	return nil
 }
 
-func listedEntry(path, name string, info fs.FileInfo) (ListedEntry, error) {
-	entry := ListedEntry{Name: name, Size: uint64(info.Size())}
+func listedEntry(path, name string, info fs.FileInfo) (wiretypes.ListedEntry, error) {
+	entry := wiretypes.ListedEntry{Name: name, Size: uint64(info.Size())}
 	switch mode := info.Mode(); {
 	case mode&fs.ModeSymlink != 0:
 		target, err := os.Readlink(path)
 		if err != nil {
-			return ListedEntry{}, fmt.Errorf("read link %s: %w", path, err)
+			return wiretypes.ListedEntry{}, fmt.Errorf("read link %s: %w", path, err)
 		}
 		// Unix's lstat gives a link's size as its target's length; Windows
 		// gives 0, so the size is taken from the target itself.
 		entry.Size = uint64(len(target))
 		target = strings.ToValidUTF8(target, "�")
-		entry.Kind, entry.Target = ListedKindSymlink, &target
+		entry.Kind, entry.Target = wiretypes.ListedKindSymlink, &target
 	case mode.IsDir():
-		entry.Kind = ListedKindDirectory
+		entry.Kind = wiretypes.ListedKindDirectory
 	case mode.IsRegular():
-		entry.Kind = ListedKindFile
+		entry.Kind = wiretypes.ListedKindFile
 	default:
-		entry.Kind = ListedKindOther
+		entry.Kind = wiretypes.ListedKindOther
 	}
 	// RFC 3339 in UTC to the second, as chrono's
 	// to_rfc3339_opts(SecondsFormat::Secs, true) writes it.

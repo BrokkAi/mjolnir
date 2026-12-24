@@ -1508,6 +1508,20 @@ export interface DryRunEstimate {
   transfer_route?: string;
 }
 
+export interface ListedEntry {
+  name: string;
+  kind: 'file' | 'directory' | 'symlink' | 'other';
+  size: number;
+  modified: string | null;
+  target?: string;
+}
+
+export interface SessionListing {
+  path: string;
+  entries: ListedEntry[];
+  total?: number;
+}
+
 export interface SuspendPreflight {
   session_id: string;
   untracked: UntrackedPath[];
