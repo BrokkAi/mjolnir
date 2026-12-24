@@ -1672,7 +1672,7 @@ func (s *ChatState) activeTerminalFallback() (core.ChatEntry, bool) {
 	var unclaimed []*core.ActiveAgentTerminal
 	for index := range s.activeAgentTerminals {
 		terminal := &s.activeAgentTerminals[index]
-		if claimedAtMs, claimed := s.claimedAgentTerminals[terminal.TerminalID]; !claimed || claimedAtMs < terminal.StartedAtMs {
+		if _, claimed := s.claimedAgentTerminals[terminal.TerminalID]; !claimed {
 			unclaimed = append(unclaimed, terminal)
 		}
 	}
