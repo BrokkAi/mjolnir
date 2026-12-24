@@ -198,6 +198,26 @@ func (s *RelaySnapshot) finishMessage() {
 	}
 }
 
+// endTurnMessage rates the turn's last message. Trailing text may still
+// continue it, except after a cancellation: the transcript marks where the
+// turn stopped, and later text must not join the message above that marker.
+func (s *RelaySnapshot) endTurnMessage(stopReason string) {
+	if ClassifyPromptCompletion(stopReason) == PromptCompletionCancelled {
+		s.finishMessage()
+	} else {
+		s.queueMessage()
+	}
+}
+
+// finishFailedPromptMessage closes the message of a running prompt that was
+// interrupted or rejected, which the transcript marks like a cancellation.
+// The failure of a prompt still in the queue leaves the running reply open.
+func (s *RelaySnapshot) finishFailedPromptMessage(commandID string) {
+	if s.ActivePrompt != nil && s.ActivePrompt.CommandID == commandID && !s.QuietParkQuestion() {
+		s.finishMessage()
+	}
+}
+
 // Keep the person's own words alongside their original question. Form
 // labels and permission decisions do not become questions. This context
 // belongs only to subsequent ratings, never to authorization or control.

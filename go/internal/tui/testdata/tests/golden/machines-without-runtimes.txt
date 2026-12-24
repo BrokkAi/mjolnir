@@ -151,7 +151,7 @@ Enter open · / searc                                                           
 │                     │ hosts under Machines.                                                                        │                     │
 │  Priority — nothin  │                                                                                              │                     │
 │                     │   podman                          13 settings  ›                         Add                 │                     │
-│hel ───────────────  │   builder                         4 settings  ›                          Detect runtimes     │                     │
+│hel ───────────────  │   builder                         5 settings  ›                          Detect runtimes     │                     │
 │› ■ ACP pretty name  │   builder-docker                  13 settings  ›                         Machines            │                     │
 │  Stopped  podman    │                                                                          Detection results   │                     │
 │  │ No messages yet  │                                                                                              │                     │
@@ -223,7 +223,7 @@ Enter open · / searc                                                           
 │                     │ hosts under Machines.                                                                        │                     │
 │  Priority — nothin  │                                                                                              │                     │
 │                     │   podman                          13 settings  ›                         Add                 │                     │
-│hel ───────────────  │   builder                         4 settings  ›                          Detect runtimes     │                     │
+│hel ───────────────  │   builder                         5 settings  ›                          Detect runtimes     │                     │
 │› ■ ACP pretty name  │   builder-docker                  13 settings  ›                         Machines            │                     │
 │  Stopped  podman    │                                                                          Detection results   │                     │
 │  │ No messages yet  │                                                                                              │                     │

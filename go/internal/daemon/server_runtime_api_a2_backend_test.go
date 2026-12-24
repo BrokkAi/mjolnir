@@ -44,11 +44,19 @@ func apiParentRecord(id string, profile string) core.SessionRecord {
 // `childID`, so the sub-agent tools accept the child as the parent's.
 func storeParentAndChild(t *testing.T, childID string) {
 	t.Helper()
+	storeParentAndChildIn(t, childID, core.SessionStateRunning)
+}
+
+// A child registered in `Provisioning` has the create intent of an unfinished
+// start.
+func storeParentAndChildIn(t *testing.T, childID string, state core.SessionState) {
+	t.Helper()
 	parent := apiParentRecord("parent-1", "parent")
 	if err := store.SaveSession(&parent); err != nil {
 		t.Fatal(err)
 	}
 	child := apiParentRecord(childID, "helper")
+	child.State = state
 	relation := core.SubagentRecord{
 		Kind:             core.SubagentKindWorker,
 		ChildSessionID:   childID,

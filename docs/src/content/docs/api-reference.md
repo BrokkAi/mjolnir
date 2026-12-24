@@ -1250,7 +1250,9 @@ incompatible API versions, and missing tokens have separate diagnostics.
 `turns`, `next_after_seq`, `latest_seq`, `totals`, and `coverage`. Resume with
 `next_after_seq`. Each turn includes command identity, completion sequence,
 outcome, and optional `usage`. Wait responses also include that turn's usage
-when reported. Records persist after suspension and daemon restart. History starts
+when reported. The list and the totals include the question that Mjolnir asks an
+agent before it parks an idle session; its command ID starts with
+`park-question-`. Records persist after suspension and daemon restart. History starts
 with events projected by this version; older usage is not backfilled.
 
 Usage scope is `turn`, `last_request`, or `unspecified`. The managed Claude

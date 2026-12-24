@@ -322,6 +322,8 @@ type StoredTargetBare struct {
 	// Permissions is only meaningful on an SSH machine; a bare runtime on
 	// this machine always uses the configured approvals.
 	Permissions *PermissionMode
+	// WritablePaths is described on TargetTemplateLocalBare.
+	WritablePaths []string
 }
 
 type StoredTargetPodman struct {
@@ -408,6 +410,7 @@ func marshalStoredTargetJSON(s StoredTarget) ([]byte, error) {
 	switch s := s.(type) {
 	case StoredTargetBare:
 		object.fieldUnless(s.Permissions == nil, "permissions", s.Permissions)
+		object.fieldUnless(len(s.WritablePaths) == 0, "writable_paths", s.WritablePaths)
 	default:
 		object.flatten(*s.container())
 	}
@@ -446,6 +449,11 @@ func UnmarshalStoredTargetJSON(data []byte) (StoredTarget, error) {
 				return nil, err
 			}
 			value.Permissions = &mode
+		}
+		if raw, ok := fields["writable_paths"]; ok {
+			if err := json.Unmarshal(raw, &value.WritablePaths); err != nil {
+				return nil, err
+			}
 		}
 		return value, nil
 	case "podman":
@@ -504,16 +512,22 @@ func ResolveTarget(id string, target StoredTarget, machines map[MachineID]Machin
 			if target.Permissions != nil {
 				return nil, l10n.NewError("target %s sets permissions, which only applies to a bare runtime on an SSH machine", debugString(id))
 			}
-			return TargetTemplateLocalBare{}, nil
+			return TargetTemplateLocalBare{WritablePaths: slices.Clone(target.WritablePaths)}, nil
 		case MachineSsh:
 			permissions := PermissionModeGuardian
 			if target.Permissions != nil {
 				permissions = *target.Permissions
 			}
-			return TargetTemplateSshBare{SSH: machine.SSH, Permissions: permissions, WorkspacePrefix: machine.WorkspacePrefix}, nil
+			return TargetTemplateSshBare{
+				SSH: machine.SSH, Permissions: permissions, WorkspacePrefix: machine.WorkspacePrefix,
+				WritablePaths: slices.Clone(target.WritablePaths),
+			}, nil
 		case MachineAwsEc2:
 			if target.Permissions != nil {
 				return nil, l10n.NewError("target %s sets permissions, which only applies to a bare runtime on an SSH machine", debugString(id))
+			}
+			if len(target.WritablePaths) != 0 {
+				return nil, l10n.NewError("target %s sets writable_paths, which does not apply to an EC2 machine", debugString(id))
 			}
 			return TargetTemplateAwsEc2{
 				AWSProfile:            cloneStringPointer(machine.AWSProfile),
@@ -677,7 +691,7 @@ func StoredTargetOf(id string, target TargetTemplate, machines map[MachineID]Mac
 	}
 	switch target := target.(type) {
 	case TargetTemplateLocalBare:
-		return StoredTargetBare{MachineID: LocalMachineID}
+		return StoredTargetBare{MachineID: LocalMachineID, WritablePaths: slices.Clone(target.WritablePaths)}
 	case TargetTemplateLocalPodman:
 		return StoredTargetPodman{
 			MachineID:         localMachineFor(machines, target.ContainerTemplate.BuildCache, id),
@@ -697,8 +711,9 @@ func StoredTargetOf(id string, target TargetTemplate, machines map[MachineID]Mac
 		prefix := target.WorkspacePrefix
 		permissions := target.Permissions
 		return StoredTargetBare{
-			MachineID:   sshMachineID(machines, target.SSH, &prefix, nil, id),
-			Permissions: &permissions,
+			MachineID:     sshMachineID(machines, target.SSH, &prefix, nil, id),
+			Permissions:   &permissions,
+			WritablePaths: slices.Clone(target.WritablePaths),
 		}
 	case TargetTemplateSshPodman:
 		return StoredTargetPodman{
