@@ -3475,7 +3475,8 @@ type harnessPreparationReads struct {
 	sessionDirectories func(*core.WorkerLaunchConfig, map[string]string) resolvedSessionDirectories
 	// workspaceTimeout limits each step that reads the workspace.
 	workspaceTimeout time.Duration
-	statDirectory    func(string) (os.FileInfo, error)
+	stat             func(string) (os.FileInfo, error)
+	readFile         func(string) ([]byte, error)
 	gitSandbox       gitSandboxLookup
 	sessionKeep      sessionKeepLookup
 }
@@ -3486,7 +3487,8 @@ func launchPreparationReads() harnessPreparationReads {
 		loginTimeout:       localPreparationStepTimeout,
 		sessionDirectories: resolveSessionDirectories,
 		workspaceTimeout:   localPreparationStepTimeout,
-		statDirectory:      os.Stat,
+		stat:               os.Stat,
+		readFile:           os.ReadFile,
 		gitSandbox:         resolveGitSandboxAccess,
 		sessionKeep:        core.PlanSessionKeepDir,
 	}
@@ -3708,12 +3710,12 @@ func prepareHarnessPrivateWith(
 		return nil, err
 	}
 	checkCtx, stopChecking := context.WithDeadline(ctx, writableBudget.deadline)
-	existing, missing, err := existingDirectories(checkCtx, config.WritableDirectories, reads.statDirectory)
+	existing, missing, err := existingDirectories(checkCtx, config.WritableDirectories, reads.stat)
 	if err == nil && !needsGitSandbox(config.Harness, config.ExecutionPolicy) {
 		// Later steps also read the additional directories. A missing one is no
 		// failure; one that does not answer stops the launch here. The
 		// git-sandbox step reads them itself.
-		_, _, err = existingDirectories(checkCtx, config.AdditionalDirectories, reads.statDirectory)
+		_, _, err = existingDirectories(checkCtx, config.AdditionalDirectories, reads.stat)
 	}
 	stopChecking()
 	if err != nil {
@@ -3819,7 +3821,7 @@ func prepareHarnessPrivateWith(
 	projectToolsApplied := false
 	var projectToolsPlanned *projectToolsInstall
 	if projectToolsRoots != nil {
-		projectToolsApplied, projectToolsPlanned, err = prepareProjectTools(ctx, root, *projectToolsRoots, config, baseEnvironment, status, relay)
+		projectToolsApplied, projectToolsPlanned, err = prepareProjectTools(ctx, root, *projectToolsRoots, config, baseEnvironment, status, relay, reads)
 		if err != nil {
 			return nil, err
 		}

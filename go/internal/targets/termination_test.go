@@ -50,6 +50,46 @@ func TestSuppressedInterruptDoesNotAdvanceShutdown(t *testing.T) {
 	}
 }
 
+// A typed Ctrl-C counts as the first request and never as a repeated one,
+// however many are read and whatever signal came first. A force would end the
+// test process.
+func TestATypedInterruptNeverCountsAsARepeatedSignal(t *testing.T) {
+	interruptSuppressionTestLock.Lock()
+	defer interruptSuppressionTestLock.Unlock()
+	interruptTogether := func(coordinator *Coordinator) {
+		start := make(chan struct{})
+		var running sync.WaitGroup
+		for range 8 {
+			running.Go(func() {
+				<-start
+				coordinator.Interrupt()
+			})
+		}
+		close(start)
+		running.Wait()
+		if coordinator.Token().Err() == nil {
+			t.Fatal("the interrupts did not cancel the coordinator")
+		}
+	}
+	for range 200 {
+		typed := terminationTestCoordinator()
+		interruptTogether(typed)
+		if seen := typed.signalsSeen.Load(); seen != 1 {
+			t.Fatalf("typed interrupts counted as %d signals, want 1", seen)
+		}
+		if action := nextSignalAction(typed.signalsSeen); action != signalActionForce {
+			t.Fatalf("a signal after a typed interrupt = %v, want Force", action)
+		}
+
+		first := terminationTestCoordinator()
+		first.receivedSignal(signalTerminate)
+		interruptTogether(first)
+		if seen := first.signalsSeen.Load(); seen != 1 {
+			t.Fatalf("typed interrupts after a signal counted as %d signals, want 1", seen)
+		}
+	}
+}
+
 func TestCoordinatorCancellationFansOutToLateSubscribers(t *testing.T) {
 	interruptSuppressionTestLock.Lock()
 	coordinator := terminationTestCoordinator()
