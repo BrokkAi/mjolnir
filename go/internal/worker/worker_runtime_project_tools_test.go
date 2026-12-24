@@ -53,7 +53,11 @@ func TestFailingProjectRecipeRecordsNoticeAndContinuesPreparation(t *testing.T) 
 	}
 	config.Environment["PATH"] = bin
 	config.Environment["MISE_DATA_DIR"] = filepath.Join(root, "mise")
-	_, install, err := prepareProjectTools(context.Background(), root, []string{checkout}, &config, map[string]string{}, status, relay, launchPreparationReads())
+	// A recipe that cannot be read is left for mise to report. Only one that
+	// does not answer refuses the launch.
+	reads := launchPreparationReads()
+	reads.readFile = func(string) ([]byte, error) { return nil, os.ErrPermission }
+	_, install, err := prepareProjectTools(context.Background(), root, []string{checkout}, &config, map[string]string{}, status, relay, reads)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,8 +138,16 @@ func TestPostinstallHookRunsUnlessTheImageWasBuiltFromThisRecipe(t *testing.T) {
 	}
 	pending := func(baked string) *string {
 		t.Helper()
-		hook, err := pendingPostinstallHook(context.Background(), checkout, baked,
-			recipeReader{reads: launchPreparationReads(), reading: func(string) {}})
+		recipes := recipeReader{reads: launchPreparationReads(), reading: func(string) {}}
+		files, err := recipes.files(context.Background(), checkout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		image, err := recipes.files(context.Background(), baked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hook, err := pendingPostinstallHook(checkout, files, image)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -243,9 +255,11 @@ func fileExists(path string) bool {
 // a recipe, run by a preparation that holds the gate.
 type projectToolsStart struct {
 	root, checkout, recipe string
-	relay                  *RelayCell
-	config                 core.WorkerLaunchConfig
-	reads                  harnessPreparationReads
+	// others are further checkouts, asked after the first.
+	others []string
+	relay  *RelayCell
+	config core.WorkerLaunchConfig
+	reads  harnessPreparationReads
 }
 
 // newProjectToolsStart uses a mise that records its arguments and working
@@ -294,7 +308,7 @@ func (s *projectToolsStart) run(t *testing.T, ctx context.Context) (*projectTool
 	var install *projectToolsInstall
 	err := preparationWriterTrack(ctx, writer, func(ctx context.Context) error {
 		var err error
-		_, install, err = prepareProjectTools(ctx, s.root, []string{s.checkout}, &s.config, nil,
+		_, install, err = prepareProjectTools(ctx, s.root, append([]string{s.checkout}, s.others...), &s.config, nil,
 			async.NewWatchCell(preparationSnapshot{}), s.relay, s.reads)
 		return err
 	})
@@ -382,7 +396,8 @@ func TestAStalledRecipeReadRefusesTheWorkerStart(t *testing.T) {
 			start := newProjectToolsStart(t, "echo '{}'")
 			stalled := newStalledRead(t, start.recipe)
 			test.stall(&start.reads, stalled)
-			start.reads.workspaceTimeout = 2 * time.Second
+			// Long enough for the status commands before the hook, under load.
+			start.reads.workspaceTimeout = 10 * time.Second
 			install, err := start.run(t, context.Background())
 			start.checkRefused(t, install, err)
 			stalled.finish(t, start.relay.preparationWriter)
@@ -392,31 +407,39 @@ func TestAStalledRecipeReadRefusesTheWorkerStart(t *testing.T) {
 
 // A mise status command that neither answers nor ends when it is killed holds
 // nothing. If the checkout still answers, the launch goes on as after any failed
-// status command; if it does not, the launch is refused (#2346).
+// status command, and another checkout's answer still counts. If it does not,
+// the launch is refused, even when its cache still answers a stat (#2346).
 func TestAStuckMiseStatusCommandHoldsNothing(t *testing.T) {
 	t.Parallel()
 	for _, checkoutStalls := range []bool{false, true} {
 		t.Run(fmt.Sprintf("checkout stalls %t", checkoutStalls), func(t *testing.T) {
 			t.Parallel()
-			start := newProjectToolsStart(t, stuckMise(t))
-			started := filepath.Join(start.root, "bin", "mise.pid")
+			start := newProjectToolsStart(t, "case \"$1\" in */other) echo '{}'; exit;; esac\n"+stuckMise(t))
+			other := filepath.Join(start.root, "other")
+			if err := os.Mkdir(other, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(other, "mise.toml"), []byte("[tools]\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			start.others = []string{other}
 			// Long enough for the stuck mise to start.
-			start.reads.workspaceTimeout = 5 * time.Second
+			start.reads.workspaceTimeout = 10 * time.Second
 			stalled := newStalledRead(t, start.recipe)
-			start.reads.stat = func(path string) (os.FileInfo, error) {
-				if checkoutStalls && fileExists(started) {
+			if checkoutStalls {
+				start.reads.readFile = func(path string) ([]byte, error) {
 					defer stalled.ended()
 					stalled.wait(path)
+					return os.ReadFile(path)
 				}
-				return os.Stat(path)
 			}
 			install, err := start.run(t, context.Background())
 			if checkoutStalls {
 				start.checkRefused(t, install, err)
 				stalled.finish(t, start.relay.preparationWriter)
 			} else {
-				if err != nil || install == nil {
-					t.Fatalf("install = %v, error = %v, want a planned installation", install, err)
+				if err != nil || install == nil || len(install.missing) != 1 || install.missing[0].root != start.checkout {
+					t.Fatalf("install = %v, error = %v, want an installation for the first checkout only", install, err)
 				}
 				missing := install.missing[0]
 				if missing.statusFailure == nil || !strings.Contains(*missing.statusFailure, "exceeded") || !slices.Equal(missing.files, []string{"mise.toml"}) {
@@ -428,7 +451,7 @@ func TestAStuckMiseStatusCommandHoldsNothing(t *testing.T) {
 			// The worker must not change to the checkout to start mise: that
 			// blocks every later command it starts.
 			calls, err := os.ReadFile(filepath.Join(start.root, "mise.calls"))
-			if want := fmt.Sprintf("/ --cd=%s install --dry-run\n", start.checkout); err != nil || string(calls) != want {
+			if want := fmt.Sprintf("/ --cd=%s install --dry-run\n", start.checkout); err != nil || !strings.Contains("\n"+string(calls), "\n"+want) {
 				t.Errorf("mise calls = %q (%v), want %q", calls, err, want)
 			}
 		})
