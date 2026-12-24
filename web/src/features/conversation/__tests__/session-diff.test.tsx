@@ -90,6 +90,7 @@ it('describes the patch on screen when the branch was rebased after the list was
   });
   render(<SessionDiffSheet sessionId="a" onClose={() => {}} />);
   const file = await screen.findByRole('button', { name: /one/ });
+  expect(screen.getByText('1 file changed. Pick one above to read its diff.')).toBeInTheDocument();
   expect(screen.getByText('head1')).toBeInTheDocument();
   expect(screen.queryByText(/does not descend/)).toBeNull();
 

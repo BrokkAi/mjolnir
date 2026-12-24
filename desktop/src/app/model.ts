@@ -10,10 +10,10 @@ import { compareSessionCreation } from '../../../web/src/features/conversation/s
 const RANK: Record<SessionAttention, number> = {
   needs_input: 0,
   failed: 1,
+  unreachable: 1,
   important: 2,
   unread: 3,
   working: 4,
-  unreachable: 5,
   idle: 6,
   unknown: 6,
   inactive: 7,
@@ -37,9 +37,7 @@ export function decisionsBySession(items: readonly PriorityItem[]): Map<string, 
 
 /** A suspend in progress is not agent work, even while the daemon reports its transition as working. */
 export function isSuspending(row: SessionRow): boolean {
-  return row.lifecycle === 'suspending' ||
-    row.operation?.kind === 'suspend' ||
-    row.verdict?.transition === 'suspending';
+  return row.verdict.transition === 'suspending';
 }
 
 export function effectiveAttention(row: SessionRow): SessionAttention {
@@ -116,16 +114,7 @@ export function relativeAge(ms: number, now: number): string {
   return tf('%dd', Math.round(seconds / 86400));
 }
 
-/**
- * One line that says what the session is doing or waiting for. A question
- * comes first; a session doing something shows the same activity label the web
- * viewer's cards use, as does a parked one; a quiet one shows the last line it
- * said. `now` is on the daemon's clock.
- */
 export function snippet(row: SessionRow, now: number): string {
-  if (row.question_message) return row.question_message;
-  const message = row.notification_card?.entries.at(-1)?.message;
-  if (message && typeof message === 'object') return message.found;
   const label = sessionActivityLabel(row, now);
   if (row.verdict.waiting_for) return label;
   const quiet = row.lifecycle === 'live' && !isParkedRoot(row) && !row.operation && !row.verdict.transition && !row.verdict.working && row.chat_phase !== 'running';
@@ -143,13 +132,4 @@ export function projectOf(row: SessionRow): string {
 
 export function targetKind(meta: SnapshotMetadata | null, targetId: string): string {
   return meta?.targets.find(target => target.id === targetId)?.kind ?? '';
-}
-
-export function profileHarness(meta: SnapshotMetadata | null, profileId: string): string {
-  return meta?.profiles.find(profile => profile.id === profileId)?.harness_kind ?? '';
-}
-
-export function configValue(row: SessionRow, key: string): string | undefined {
-  if (row.detail === false) return undefined;
-  return row.config_options?.find(option => option.key === key)?.current ?? undefined;
 }

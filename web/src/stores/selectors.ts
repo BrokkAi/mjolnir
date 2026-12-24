@@ -6,9 +6,6 @@ import { visiblePriorityNotificationCount } from './priorityNotifications';
 import type { SessionState } from './useSessionStore';
 import type { Route } from './useUiStore';
 
-/** A session that is itself an agent child of another session. */
-export const isSubagentSession = (row: SessionRow): boolean => Boolean(row.subagent_parent_id);
-
 /**
  * Whether a session reads as idle with nothing unread. The TUI's "not idle"
  * session filter (`SessionStateFilterNotIdle`) keeps everything else, and

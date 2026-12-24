@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { BarChart3, Bell, CircleHelp, Columns2, Download, Gauge, LoaderCircle, Monitor, Moon, PanelLeft, PanelRight, Search, Server, Settings, Smartphone, SquareTerminal, Sun } from 'lucide-react';
 import type { SessionRow } from '@/api/types';
-import { quotaBars } from '@/features/quota/quotaReading';
+import { quotaBars, quotaBarTone } from '@/features/quota/quotaReading';
 import { useViewerSessionsPage } from '@/features/useViewerSessionsPage';
 import { DesktopModal } from './DesktopModal';
 import { useDecisionInbox } from './useDecisionInbox';
@@ -201,7 +201,8 @@ export function StatusBar() {
         <span className={`size-1.5 rounded-full ${live ? 'bg-ok' : 'animate-pulse bg-warn'}`} aria-hidden />
         {active ? connectionName(active) : t('Daemon')}
         <span className="opacity-70">
-          {live ? (meta?.server_version ? 'mj ' + meta.server_version.split('+')[0] : t('connected')) : status === 'upgrading' ? t('upgrading…') : t('reconnecting…')}
+          {bridge && <>{tf('App %s', bridge.appVersion)} · </>}
+          {live ? (meta?.server_version ? tf('Daemon %s', meta.server_version) : t('connected')) : status === 'upgrading' ? t('upgrading…') : t('reconnecting…')}
         </span>
       </button>
       <span className="flex items-center gap-1.5">
@@ -243,7 +244,7 @@ export function StatusBar() {
             >
               {bar.label}
               <span className="h-1.5 w-12 overflow-hidden rounded-full bg-line">
-                <span className={`block h-full ${bar.remaining < 20 ? 'bg-danger' : bar.remaining < 40 ? 'bg-warn' : 'bg-ok'}`} style={{ width: Math.min(100, bar.remaining) + '%' }} />
+                <span className={`block h-full ${quotaBarTone(bar.remaining)}`} style={{ width: Math.min(100, bar.remaining) + '%' }} />
               </span>
               {Math.round(bar.remaining)}%
             </button>

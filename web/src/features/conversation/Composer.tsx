@@ -29,6 +29,7 @@ import { isParkedRoot } from '../../api/types';
 import type {
   FileAttachmentRef,
   UploadedAttachment,
+  ViewerConfigChoice,
   ViewerConfigOption,
   ViewerOperationKind,
   ViewerPromptImage,
@@ -160,6 +161,16 @@ function useCoarsePointer(): boolean {
       return false;
     }
   }, []);
+}
+
+function choiceLabel(choice: ViewerConfigChoice): string {
+  return choice.name || String(choice.value);
+}
+
+export function configSelection(option: ViewerConfigOption) {
+  const value = option.current == null ? '' : String(option.current);
+  const choice = option.choices.find(choice => String(choice.value) === value);
+  return { value, matchesChoice: Boolean(choice), label: choice ? choiceLabel(choice) : value };
 }
 
 export interface ComposerProps {
@@ -804,7 +815,7 @@ export function Composer({ session, onFollowBottom, offerDictation = false, onSe
                               chosen ? 'bg-accent/10 text-accent' : 'text-fg hover:bg-raised'
                             } disabled:opacity-100`}
                           >
-                            <span className="min-w-0 flex-1 truncate">{choice.name || String(choice.value)}</span>
+                            <span className="min-w-0 flex-1 truncate">{choiceLabel(choice)}</span>
                             {configPending === option.key && (
                               <LoaderCircle className="size-3.5 animate-spin" aria-hidden />
                             )}
@@ -990,8 +1001,7 @@ export function Composer({ session, onFollowBottom, offerDictation = false, onSe
           )}
           {[modelOption, effortOption].map((option, index) => {
             if (!option) return null;
-            const currentValue = option.current == null ? '' : String(option.current);
-            const matchesChoice = option.choices.some(choice => String(choice.value) === currentValue);
+            const { value: currentValue, matchesChoice } = configSelection(option);
             return (
               <select
                 key={option.key}
@@ -1002,7 +1012,7 @@ export function Composer({ session, onFollowBottom, offerDictation = false, onSe
                 className="min-h-7 max-w-44 truncate rounded-full border border-line bg-raised px-2.5 text-[11px] font-medium text-fg"
               >
                 {!matchesChoice && <option value={currentValue} disabled>{currentValue || `${option.label}…`}</option>}
-                {option.choices.map(choice => <option key={String(choice.value)} value={String(choice.value)}>{choice.name || String(choice.value)}</option>)}
+                {option.choices.map(choice => <option key={String(choice.value)} value={String(choice.value)}>{choiceLabel(choice)}</option>)}
               </select>
             );
           })}

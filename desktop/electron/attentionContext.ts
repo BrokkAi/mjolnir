@@ -17,7 +17,8 @@ export function stillOffered(waiting: readonly TrayTarget[], target: Notificatio
 
 export interface SystemAttention extends AttentionContext {
   connected: boolean;
-  count: number;
+  notificationCount: number;
+  badgeCount: number;
   working: number;
   image: string | null;
   urgent: TrayTarget[];

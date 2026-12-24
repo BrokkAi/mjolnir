@@ -5,7 +5,8 @@ import { followUpLabel, priorityTargetSessionId } from '@/features/notifications
 import { useOperatorAway } from '@/features/notifications/operatorPresence';
 import { t, tf } from '@/l10n';
 import { useActivitySinceViewed } from '@/stores/activitySinceViewed';
-import { useSessionStore, visiblePriorityNotificationItems } from '@/stores/useSessionStore';
+import { visiblePriorityNotificationCount, visiblePriorityNotificationItems } from '@/stores/priorityNotifications';
+import { useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { badgeImage } from './badge';
 import { advanceAttention, type AttentionBaseline } from './attentionModel';
@@ -80,7 +81,7 @@ export function useSystemAttention(): void {
   const byId = useMemo(() => new Map(cards.map(card => [card.decision_id, card])), [cards]);
   const auth = useSessionStore(state => state.auth);
   const stream = useSessionStore(state => state.streamStatus);
-  const count = useActivitySinceViewed();
+  const activityCount = useActivitySinceViewed();
   const { away } = useOperatorAway();
   const lastReport = useRef<string | null>(null);
   const seen = useRef<AttentionBaseline | null>(null);
@@ -96,11 +97,12 @@ export function useSystemAttention(): void {
   useEffect(() => {
     if (!bridge || !context) return;
     const connected = auth === 'signed_in' && stream === 'live';
-    const activeCount = connected ? count : 0;
+    const badgeCount = connected ? activityCount : 0;
     const report = {
       ...context,
       connected,
-      count: activeCount,
+      notificationCount: connected ? visiblePriorityNotificationCount(notifications, pending) : 0,
+      badgeCount,
       working: connected ? Object.values(rows).filter(row => row.verdict.working && !isSuspending(row)).length : 0,
       urgent: connected ? visiblePriorityNotificationItems(notifications, pending).flatMap(item => {
         const sessionId = item.session_id;
@@ -118,9 +120,9 @@ export function useSystemAttention(): void {
     lastReport.current = key;
     bridge.setSystemAttention({
       ...report,
-      image: bridge.platform === 'win32' ? badgeImage(activeCount) : null,
+      image: bridge.platform === 'win32' ? badgeImage(badgeCount) : null,
     });
-  }, [context, rows, notifications, pending, byId, count, auth, stream, away]);
+  }, [context, rows, notifications, pending, byId, activityCount, auth, stream, away]);
   // A disconnected stream may catch up: retain its baseline until it is live
   // again, but never compare snapshots from different daemon incarnations.
   useEffect(() => {

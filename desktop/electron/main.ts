@@ -821,7 +821,7 @@ function validOffer(value: unknown): value is DesktopNotification {
     && (decision.recommendedOptionId === undefined || typeof decision.recommendedOptionId === 'string');
 }
 
-let currentTrayState: Omit<SystemAttention, 'image'> | null = null;
+let currentTrayState: Omit<SystemAttention, 'image' | 'badgeCount'> | null = null;
 
 function reportSystemError(message: string): void {
   if (rendererReady) send('mj:notice', { kind: 'error', text: message });
@@ -860,7 +860,7 @@ function applyDesktopPrefs(): void {
       connectionId: currentTrayState.connectionId,
       pageIdentity: currentTrayState.epoch,
       connected: currentTrayState.connected,
-      count: currentTrayState.count,
+      count: currentTrayState.notificationCount,
       working: currentTrayState.working,
       urgent: currentTrayState.urgent,
       away: currentTrayState.away,
@@ -929,13 +929,15 @@ function registerAttentionIpc(): void {
   ipcMain.on('mj:system-attention', (event, input: unknown) => {
     if (!isPrimary(event) || !isRecord(input) || !validContext(input) || !Array.isArray(input.urgent)
       || typeof input.connected !== 'boolean' || typeof input.away !== 'boolean' || !Number.isSafeInteger(input.working) || (input.working as number) < 0) return;
-    const badge = parseBadgePayload(input.count, input.image);
+    const { notificationCount } = input;
+    if (typeof notificationCount !== 'number' || !Number.isSafeInteger(notificationCount) || notificationCount < 0) return;
+    const badge = parseBadgePayload(input.badgeCount, input.image);
     if (!badge || !input.urgent.every(item => isRecord(item) && validNotificationItem(item) &&
       typeof item.label === 'string' && (item.decisionId === undefined || validLinkId(item.decisionId)))) return;
     currentTrayState = { connectionId: input.connectionId as string, epoch: input.epoch as string, connected: input.connected,
-      count: input.connected ? badge.count : 0, working: input.connected ? input.working as number : 0,
+      notificationCount: input.connected ? notificationCount : 0, working: input.connected ? input.working as number : 0,
       urgent: input.connected ? input.urgent as TrayTarget[] : [], away: input.connected && input.away };
-    if (process.platform !== 'win32') app.setBadgeCount(currentTrayState.count);
+    if (process.platform !== 'win32') app.setBadgeCount(input.connected ? badge.count : 0);
     if (currentTrayState.connected) notifications?.retain(currentTrayState.connectionId, currentTrayState.urgent);
     if (process.platform === 'win32' && window && !window.isDestroyed()) window.setOverlayIcon(input.connected && badge.image && badge.count ? nativeImage.createFromBuffer(badge.image) : null, input.connected && badge.count ? String(badge.count) : '');
     applyDesktopPrefs();

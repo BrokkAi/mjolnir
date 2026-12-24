@@ -5,7 +5,7 @@ import type { SessionDiff } from '../../api/types';
 import { UnifiedDiffView } from './UnifiedDiffView';
 import { OverlaySheet } from './OverlaySheet';
 import { describeError } from './format';
-import { t, tf } from '../../l10n';
+import { t, tf, tn } from '../../l10n';
 
 /**
  * The session's working-tree diff, filtered by file. The tracked file list is
@@ -85,6 +85,10 @@ export function DiffWarning({ diff }: { diff: SessionDiff }) {
   );
 }
 
+export function pickFileLabel(count: number): string {
+  return tn(count, '%d file changed. Pick one above to read its diff.', '%d files changed. Pick one above to read its diff.', count);
+}
+
 export function untrackedLabel(diff: SessionDiff) {
   const count = diff.untracked_files?.length ?? 0;
   return diff.untracked_total && diff.untracked_total > count
@@ -93,7 +97,7 @@ export function untrackedLabel(diff: SessionDiff) {
 }
 
 export function SessionDiffSheet({ sessionId, onClose }: SessionDiffSheetProps) {
-  const { index: diff, shown, loading, error, selectedPath, setSelectedPath, refresh } = useSessionDiff(sessionId);
+  const { index: diff, shown, hasPatchRequest, loading, error, selectedPath, setSelectedPath, refresh } = useSessionDiff(sessionId);
   const tracked = diff?.tracked_files ?? [];
   const untracked = diff?.untracked_files ?? [];
   const described = shown ?? diff;
@@ -224,7 +228,9 @@ export function SessionDiffSheet({ sessionId, onClose }: SessionDiffSheetProps) 
               <UnifiedDiffView text={shown.diff} />
             ) : loading ? t('Loading diff…') : error ? null : (
               <p className="rounded-md border border-line bg-surface px-3 py-2 text-[13px] text-muted">
-                {selectedPath ? t('No tracked changes for this file.') : t('No tracked changes.')}
+                {!hasPatchRequest && tracked.length > 0
+                  ? pickFileLabel(tracked.length)
+                  : selectedPath ? t('No tracked changes for this file.') : t('No tracked changes.')}
               </p>
             )}
           </section>

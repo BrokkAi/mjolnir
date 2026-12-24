@@ -479,7 +479,7 @@
     },
     "%d file changed. Pick one above to read its diff.": {
       "in": [
-        "desktop/src/app/SidePanel.tsx"
+        "web/src/features/conversation/SessionDiffSheet.tsx"
       ],
       "other": "%d files changed. Pick one above to read its diff."
     },
@@ -1323,6 +1323,11 @@
       ]
     },
     "Anywhere": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "App %s": {
       "in": [
         "desktop/src/app/Chrome.tsx"
       ]
@@ -2545,6 +2550,11 @@
         "desktop/src/app/Chrome.tsx",
         "desktop/src/app/Conversation.tsx",
         "desktop/src/app/Pages.tsx"
+      ]
+    },
+    "Daemon %s": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
       ]
     },
     "Decision": {
@@ -6622,7 +6632,6 @@
     },
     "Suspending": {
       "in": [
-        "desktop/src/app/Conversation.tsx",
         "desktop/src/app/model.ts",
         "web/src/features/conversation/ConversationHeader.tsx",
         "web/src/features/dashboard/SessionCard.tsx"

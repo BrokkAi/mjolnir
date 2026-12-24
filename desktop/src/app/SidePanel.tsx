@@ -1,6 +1,6 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { Bot, Eye, FileDiff, Info, LoaderCircle, RotateCw, X } from 'lucide-react';
-import { DiffWarning, untrackedLabel, useSessionDiff } from '@/features/conversation/SessionDiffSheet';
+import { DiffWarning, pickFileLabel, untrackedLabel, useSessionDiff } from '@/features/conversation/SessionDiffSheet';
 import type { SessionRow } from '@/api/types';
 import { describeError } from '@/features/conversation/format';
 import { refreshSessionDetail, selectDetailError, selectSessionRow, serverNow, useSessionStore } from '@/stores/useSessionStore';
@@ -116,7 +116,7 @@ function LiveChanges({ session }: { session: SessionRow }) {
             {!hasPatchRequest ? (
               <Empty>
                 {tooMany
-                  ? tn(tracked.length, '%d file changed. Pick one above to read its diff.', '%d files changed. Pick one above to read its diff.', tracked.length)
+                  ? pickFileLabel(tracked.length)
                   : t('Only untracked or binary files changed; there is no diff to show.')}
               </Empty>
             ) : !shown ? (

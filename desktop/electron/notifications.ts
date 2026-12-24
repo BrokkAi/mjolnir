@@ -28,7 +28,7 @@ export interface NotificationOffer extends NotificationItem {
 export type DesktopNotification = Omit<NotificationOffer, 'silent'> & { foregroundRelevant: boolean };
 export type NotificationAction = { context: AttentionContext; incarnation: string; intent: NotificationIntent };
 
-export interface NotificationLabels {
+interface NotificationLabels {
   urgentDecisions: string;
   readyForInput: string;
   answers: string;

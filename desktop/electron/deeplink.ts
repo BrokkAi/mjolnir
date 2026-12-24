@@ -1,12 +1,17 @@
+export interface PriorityTarget {
+  tab: 'activity' | 'notifications' | null;
+  decisionId: string | null;
+}
+
 export type DeepLinkTarget =
   | { kind: 'session'; sessionId: string }
-  | { kind: 'priority'; tab: 'activity' | 'notifications' | null; decisionId: string | null };
+  | ({ kind: 'priority' } & PriorityTarget);
 
 export function validLinkId(id: unknown): id is string {
   return typeof id === 'string' && /^[A-Za-z0-9_-]+$/.test(id);
 }
 
-function priorityTarget(tab: 'activity' | 'notifications' | null = null, decisionId: string | null = null): DeepLinkTarget {
+function priorityTarget(tab: PriorityTarget['tab'] = null, decisionId: string | null = null): DeepLinkTarget {
   return { kind: 'priority', tab, decisionId };
 }
 
