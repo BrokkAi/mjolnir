@@ -27369,7 +27369,8 @@
     },
     "transcript projection failed: %s": {
       "in": [
-        "internal/chat/chat_active.go"
+        "internal/chat/chat_active.go",
+        "internal/chat/chat_active_io.go"
       ]
     },
     "transfer route: %s": {

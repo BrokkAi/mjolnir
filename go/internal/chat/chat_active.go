@@ -188,35 +188,7 @@ func applySessionView(state *ChatState, prepared preparedView) bool {
 	if state.activityConnection == client.RelayConnected {
 		state.connectionFeedback = nil
 	}
-	if view.Snapshot != nil {
-		state.setTranscriptLoading(false)
-	}
-	if view.Snapshot == nil {
-		state.setPromptImagesSupported(state.parked)
-	}
-	if snapshot := view.Snapshot; snapshot != nil {
-		operational := snapshot.Operational.Get()
-		state.clearContextSupported = operational.ClearContext
-		state.setPromptImagesSupported(operational.AcceptsPromptImages())
-		goal := operational.Goal
-		state.applyPrepared(
-			&snapshot.Materialized,
-			prepared.entries,
-			operational.ConfigOptions,
-			operational.AvailableCommands,
-			&goal,
-		)
-		state.SetSessionModes(cloneSessionModes(operational.Modes))
-		state.setActiveUserShells(operational.ActiveUserShells)
-		state.setActiveAgentTerminals(operational.ActiveAgentTerminals, &snapshot.Materialized)
-		state.setCurrentStepStart(operational.CurrentStepStartedAtMs)
-		state.syncTurnControl(operational)
-		state.setPromptInFlight(operational.ActivePrompt != nil)
-		if !optionalBoolEqual(state.steeringSupported, operational.SteeringSupported) {
-			state.steeringSupported = cloneBool(operational.SteeringSupported)
-		}
-		state.setSessionActivity(client.SessionActivityOf(operational))
-	}
+	applySessionSnapshot(state, view.Snapshot, prepared.entries)
 	if view.Error != nil {
 		detail := view.Error.Detail()
 		switch view.Error.Kind {
@@ -235,6 +207,37 @@ func applySessionView(state *ChatState, prepared preparedView) bool {
 		}
 	}
 	return true
+}
+
+// applySessionSnapshot applies what a view says about the session itself: its
+// transcript, queue and settings. It leaves the state of the connection alone.
+func applySessionSnapshot(state *ChatState, snapshot *core.ManagedSessionSnapshot, entries []core.ChatEntry) {
+	if snapshot == nil {
+		state.setPromptImagesSupported(state.parked)
+		return
+	}
+	state.setTranscriptLoading(false)
+	operational := snapshot.Operational.Get()
+	state.clearContextSupported = operational.ClearContext
+	state.setPromptImagesSupported(operational.AcceptsPromptImages())
+	goal := operational.Goal
+	state.applyPrepared(
+		&snapshot.Materialized,
+		entries,
+		operational.ConfigOptions,
+		operational.AvailableCommands,
+		&goal,
+	)
+	state.SetSessionModes(cloneSessionModes(operational.Modes))
+	state.setActiveUserShells(operational.ActiveUserShells)
+	state.setActiveAgentTerminals(operational.ActiveAgentTerminals, &snapshot.Materialized)
+	state.setCurrentStepStart(operational.CurrentStepStartedAtMs)
+	state.syncTurnControl(operational)
+	state.setPromptInFlight(operational.ActivePrompt != nil)
+	if !optionalBoolEqual(state.steeringSupported, operational.SteeringSupported) {
+		state.steeringSupported = cloneBool(operational.SteeringSupported)
+	}
+	state.setSessionActivity(client.SessionActivityOf(operational))
 }
 
 // cloneSessionModes is Option<SessionModeState>::clone: the chat keeps its
@@ -587,13 +590,13 @@ func (c *ActiveChat) AdoptLiveComposer(composer LiveComposer) {
 	c.reconcileAdoptedComposer()
 }
 
-// reconcileAdoptedComposer applies the shown view again. It restores the
-// authoritative queue and uses the same submission reconciliation as every
+// reconcileAdoptedComposer applies the shown session content again. It restores
+// the authoritative queue and uses the same submission reconciliation as every
 // feed update. The transcript is already on screen, so nothing is converted;
-// a newer view comes from the feed, in order.
+// a newer view comes from the feed, in order. Only the feed says how the
+// connection is: the shown view can be older than a reconnect.
 func (c *ActiveChat) reconcileAdoptedComposer() {
-	// This is no news from the feed, so it says nothing about its state.
-	applySessionView(c.ChatState, preparedView{view: c.applied})
+	applySessionSnapshot(c.ChatState, c.applied.Snapshot, nil)
 	c.surfaceReviewerElicitations()
 }
 

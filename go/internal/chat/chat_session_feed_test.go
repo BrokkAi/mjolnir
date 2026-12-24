@@ -16,6 +16,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func feedTestChat(t *testing.T, session *core.MaterializedSession) (client.ReplacementSessionTestFixture, *ActiveChat) {
@@ -295,5 +296,37 @@ func TestAdoptingAComposerDoesNotReopenAClosedFeed(t *testing.T) {
 	active.AdoptLiveComposer(*active.TakeLiveComposer())
 	if active.SessionFeedOpen() {
 		t.Fatal("the closed feed counts as open")
+	}
+}
+
+// After a reconnect the last shown view is still the old actor's until the new
+// feed delivers. A composer handed back in between must not repeat what that
+// view said about the connection.
+func TestAComposerAdoptedAfterAReconnectLeavesTheConnectionAlone(t *testing.T) {
+	session := longMaterializedSession(20)
+	session.QueuedPrompts = []core.MaterializedQueuedPrompt{{
+		CommandID: "queued", Content: []any{map[string]any{"type": "text", "text": "later"}},
+	}}
+	fixture, active := feedTestChat(t, session)
+	lost := managedView(*session)
+	lost.Error = &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindUnreachable, Message: "old actor"}
+	for _, shown := range []client.ManagedSessionView{managedView(*session), lost} {
+		active.applySessionView(preparedView{view: shown})
+		active.applySessionView(preparedView{err: errors.New("session manager stopped")})
+		handle, err := fixture.Control.Session(context.Background(), session.SessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		active.finishSessionReconnect(handle, nil)
+		connection := active.activityConnection
+		active.AdoptLiveComposer(*active.TakeLiveComposer())
+		if active.activityConnection != connection || active.connectionFeedback != nil {
+			t.Fatalf("connection %v, was %v; notice %v", active.activityConnection, connection, active.connectionFeedback)
+		}
+		if len(active.queuedPrompts) != 1 {
+			t.Fatalf("queue %v", active.queuedPrompts)
+		}
+		// The new feed's first view says how the connection is.
+		activePumpUntil(t, active, 5*time.Second, func() bool { return active.activityConnection == client.RelayConnected }, "the new feed delivered nothing")
 	}
 }
