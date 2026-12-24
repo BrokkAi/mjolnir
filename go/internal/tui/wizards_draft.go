@@ -860,7 +860,7 @@ func (w *ResumeWizard) Return(dashboard *DashboardState) wizardReturn {
 func (w *ResumeWizard) ProfileStepSkipped() bool           { return w.profileStepSkipped }
 func (w *ResumeWizard) SetProfileStepSkipped(skipped bool) { w.profileStepSkipped = skipped }
 func (w *ResumeWizard) destinationLocked() bool {
-	return w.retry != nil && w.retry.MoveDestinationLocked()
+	return w.retry != nil && w.retry.HoldsRetryState()
 }
 
 func (w *ResumeWizard) HasBack() bool {

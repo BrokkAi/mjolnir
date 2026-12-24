@@ -62,7 +62,8 @@ func finalizeSessionBridge(launch *LaunchSpec) error {
 		// including when a reload changes the available servers.
 		home, _ := core.LookupEnvironment(environment, launch.Harness.HomeEnv())
 		sessionID, _ := core.LookupEnvironment(environment, "MJ_SESSION_ID")
-		if privateStagedHome(root, sessionID, home) {
+		launch.KimiRulesStaged = privateStagedHome(root, sessionID, home)
+		if launch.KimiRulesStaged {
 			if err := configureKimiMCPRules(home, launch); err != nil {
 				return err
 			}

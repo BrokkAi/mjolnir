@@ -177,6 +177,7 @@ export interface WorkCompleteNotice {
 }
 
 export interface SessionVerdict {
+  waiting_for?: string;
   subtree_idle?: boolean;
   /** A sub-agent or native agent under this session is disconnected. */
   descendants_disconnected?: boolean;
@@ -199,6 +200,8 @@ export interface SessionVerdict {
   stop: SessionOffer;
   restart: SessionOffer;
   move_session: SessionOffer;
+  /** The offered Move retries an interrupted operation. */
+  move_retry?: boolean;
   change_workspace: SessionOffer;
   container_settings: SessionOffer;
   resume: SessionOffer;
@@ -434,6 +437,7 @@ export type RelayCommand =
       type: 'hold_follow_up';
       data: { completed_command_id: string; completed_ordinal: number; kind: string; running: string[] };
     }
+  | { type: 'park_question'; data: { min_idle_ms: number } }
   | { type: 'deliver_mailbox_event'; data: { event: JsonObject } }
   | { type: 'mailbox_wake'; data: { events: JsonObject[] } }
   | {

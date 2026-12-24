@@ -199,6 +199,9 @@ func terminalizeRemovedPrompts(snapshot *RelaySnapshot, removedCommandIDs []stri
 		}) {
 			return fmt.Errorf("removed command %s is not in the ledger", commandID)
 		}
+		if IsParkQuestion(commandID) {
+			snapshot.parkQuestionEnded(false, terminalOrdinal)
+		}
 		// A removed entry never starts, so nothing else will release the
 		// mailbox context it holds (a restart continuation inherits one).
 		delete(snapshot.MailboxPromptContexts, commandID)
@@ -272,6 +275,17 @@ func (s *RelaySnapshot) ApplyCheckpointReady(commandID string, through, ordinal 
 func (s *RelaySnapshot) ApplyHarnessTurnStarted(startedAtMs int64, ordinal uint64) {
 	snapshot := s
 
+	turn := &StoredHarnessTurn{
+		Autonomous:   snapshot.ActivePrompt == nil,
+		StartedAtMs:  startedAtMs,
+		FirstOrdinal: ordinal,
+	}
+	if snapshot.QuietParkQuestion() {
+		turn.ParkQuestion = snapshot.ActivePrompt.CommandID
+		snapshot.HarnessTurn = turn
+		s.FinalizeSteeringAndCancelling()
+		return
+	}
 	// The agent moved on by itself, so a pending resume is moot. The new turn
 	// gets its own check when it ends, which schedules again if the quota
 	// still blocks it.
@@ -282,14 +296,11 @@ func (s *RelaySnapshot) ApplyHarnessTurnStarted(startedAtMs int64, ordinal uint6
 	// with no prompt in flight is a turn of the harness's own.
 	snapshot.ActivityTurnStartedAtMs = &startedAtMs
 	if snapshot.ActivePrompt == nil {
+		snapshot.beginParkWait(ordinal)
 		snapshot.supersedePendingInput()
 		snapshot.finishMessage()
 	}
-	snapshot.HarnessTurn = &StoredHarnessTurn{
-		Autonomous:   snapshot.ActivePrompt == nil,
-		StartedAtMs:  startedAtMs,
-		FirstOrdinal: ordinal,
-	}
+	snapshot.HarnessTurn = turn
 	snapshot.LastHarnessTurnStartedOrdinal = &ordinal
 	if snapshot.Execution == RelayExecutionStateIdle {
 		snapshot.resetLastReplyItem()
@@ -475,7 +486,7 @@ func (s *RelaySnapshot) ApplyCommandStarted(commandID string, startedAtMs int64,
 		}
 	}
 	switch dispatch.Command.(type) {
-	case RelayCommandPrompt, RelayCommandHandbackReminder, RelayCommandHoldFollowUp, RelayCommandMailboxWake,
+	case RelayCommandPrompt, RelayCommandHandbackReminder, RelayCommandHoldFollowUp, RelayCommandParkQuestion, RelayCommandMailboxWake,
 		RelayCommandContinueAuthorizedWork, RelayCommandResumeAfterQuota:
 		index := queuedIndex(snapshot, commandID)
 		if index < 0 {
@@ -484,14 +495,15 @@ func (s *RelaySnapshot) ApplyCommandStarted(commandID string, startedAtMs int64,
 		queued := snapshot.QueuedPrompts[index]
 		snapshot.QueuedPrompts = slices.Delete(snapshot.QueuedPrompts, index, index+1)
 		snapshot.Execution = RelayExecutionStateRunning
-		snapshot.resetLastReplyItem()
-		// New input supersedes the finished turn the liveness describes once
-		// it runs, not while it is only queued: a queued prompt that is
-		// dropped leaves the child held.
-		snapshot.WorkLiveness = nil
-		snapshot.ActivityTurnStartedAtMs = &startedAtMs
-		snapshot.supersedePendingInput()
-		snapshot.finishMessage()
+		if IsParkQuestion(commandID) {
+			// The session's latest turn stays what it was. Only the message
+			// stream ends, so that no later text can join the last reply.
+			snapshot.parkQuestionAsked()
+			snapshot.finishMessage()
+		} else {
+			snapshot.beginParkWait(ordinal)
+			snapshot.beginTurnEffects(startedAtMs)
+		}
 		snapshot.ActivePrompt = &ActiveRelayPrompt{
 			CommandID:   queued.CommandID,
 			CreatedAtMs: queued.CreatedAtMs,
@@ -533,6 +545,19 @@ func (s *RelaySnapshot) ApplyCommandStarted(commandID string, startedAtMs int64,
 	return nil
 }
 
+// beginTurnEffects puts the finished turn's facts aside for the turn that began
+// at startedAtMs.
+func (s *RelaySnapshot) beginTurnEffects(startedAtMs int64) {
+	s.resetLastReplyItem()
+	// New input supersedes the finished turn the liveness describes once it
+	// runs, not while it is only queued: a queued prompt that is dropped
+	// leaves the child held.
+	s.WorkLiveness = nil
+	s.ActivityTurnStartedAtMs = &startedAtMs
+	s.supersedePendingInput()
+	s.finishMessage()
+}
+
 // promptText joins a prompt's text blocks with newlines.
 func promptText(prompt []acpschema.ContentBlock) string {
 	var texts []string
@@ -551,7 +576,10 @@ func (s *RelaySnapshot) ApplyCommandQueued(commandID string, command RelayComman
 		return err
 	}
 	_, isPrompt := RelayCommandPromptBlocks(command)
-	if isPrompt {
+	_, parkQuestion := command.(RelayCommandParkQuestion)
+	if parkQuestion {
+		snapshot.parkQuestionAsked()
+	} else if isPrompt {
 		snapshot.LatestPromptAcceptedOrdinal = &ordinal
 	}
 	switch command := command.(type) {
@@ -843,7 +871,9 @@ func (s *RelaySnapshot) ApplyCommandQueued(commandID string, command RelayComman
 	}
 
 	s.FinalizeSteeringAndCancelling()
-	s.applyCommandQueuedAssessment(commandID, command)
+	if !parkQuestion {
+		s.applyCommandQueuedAssessment(commandID, command)
+	}
 	if _, err := s.CompactTerminalCommands(); err != nil {
 		return err
 	}
@@ -904,7 +934,10 @@ func (s *RelaySnapshot) ApplyCommandCompleted(commandID string, observedKind *Re
 	}) {
 		return fmt.Errorf("completed command %s is not in the ledger", commandID)
 	}
-	if prompt, ok := outcome.(RelayCommandOutcomePrompt); ok {
+	quiet := false
+	if prompt, ok := outcome.(RelayCommandOutcomePrompt); ok && prompt.Quiet {
+		quiet = true
+	} else if ok {
 		snapshot.WorkLiveness = WorkLivenessFromTurnFacts(ordinal, prompt.WorkFacts)
 		// Always KeepCurrent; see TurnCompletion for why the field is still
 		// written.
@@ -923,7 +956,13 @@ func (s *RelaySnapshot) ApplyCommandCompleted(commandID string, observedKind *Re
 			snapshot.CapacityRetry = nil
 		}
 	}
-	if _, carriesPrompt := RelayCommandPromptBlocks(command); retainsPromptInput(outcome) && carriesPrompt {
+	// The park question speaks of the moment it is asked, so its text is not
+	// kept for a turn after the quota returns.
+	_, parkQuestion := command.(RelayCommandParkQuestion)
+	if prompt, ok := outcome.(RelayCommandOutcomePrompt); ok && parkQuestion {
+		snapshot.parkQuestionEnded(parkQuestionAnswered(prompt), ordinal)
+	}
+	if _, carriesPrompt := RelayCommandPromptBlocks(command); retainsPromptInput(outcome) && carriesPrompt && !parkQuestion {
 		input := snapshot.QuotaPromptContexts[commandID]
 		delete(snapshot.QuotaPromptContexts, commandID)
 		var hidden []string
@@ -991,7 +1030,7 @@ func (s *RelaySnapshot) ApplyCommandCompleted(commandID string, observedKind *Re
 			relayKindDebug(RelayCommandKindOf(command)), relayOutcomeDebug(outcome))
 	}
 	switch command := command.(type) {
-	case RelayCommandPrompt, RelayCommandHandbackReminder, RelayCommandHoldFollowUp, RelayCommandMailboxWake,
+	case RelayCommandPrompt, RelayCommandHandbackReminder, RelayCommandHoldFollowUp, RelayCommandParkQuestion, RelayCommandMailboxWake,
 		RelayCommandContinueAuthorizedWork, RelayCommandResumeAfterQuota:
 		if _, ok := outcome.(RelayCommandOutcomePrompt); !ok {
 			return incompatible()
@@ -1219,6 +1258,9 @@ func (s *RelaySnapshot) ApplyCommandCompleted(commandID string, observedKind *Re
 	case RelayCommandOutcomeSteered:
 		s.applyDeliveredCommandContext(outcome.QueuedCommandID, false, ordinal)
 	case RelayCommandOutcomePrompt:
+		if quiet {
+			break
+		}
 		s.queueMessage()
 		s.applyPromptCompletionAssessment(commandID, outcome.StopReason, outcome.Diagnostic, ordinal, recordedAtMs)
 	case RelayCommandOutcomeContextCleared:
@@ -1298,7 +1340,7 @@ func applySteered(snapshot *RelaySnapshot, commandID string, control RelayComman
 		RelayCommandInstallPromptContext, RelayCommandSeedAssessmentContext, RelayCommandDismissQuestion,
 		RelayCommandClearNotifications, RelayCommandNotificationsRead, RelayCommandClearContext,
 		RelayCommandPrompt, RelayCommandSetSubagentWait, RelayCommandHandbackReminder,
-		RelayCommandHoldFollowUp, RelayCommandDeliverMailboxEvent, RelayCommandMailboxWake,
+		RelayCommandHoldFollowUp, RelayCommandParkQuestion, RelayCommandDeliverMailboxEvent, RelayCommandMailboxWake,
 		RelayCommandContinueAuthorizedWork, RelayCommandSetQuotaRecovery, RelayCommandResumeAfterQuota,
 		RelayCommandRunUserShell, RelayCommandCancelUserShell, RelayCommandRemoveQueuedPrompt,
 		RelayCommandClearQueuedPrompts, RelayCommandSetConfig, RelayCommandRestoreExecutionMode,
@@ -1396,6 +1438,9 @@ func (s *RelaySnapshot) applyCommandTerminated(commandID string, observedCommand
 		return fmt.Errorf("terminated unknown relay command %s", commandID)
 	}
 	command := dispatch.Command
+	if IsParkQuestion(commandID) {
+		snapshot.parkQuestionEnded(false, ordinal)
+	}
 	// A prompt in flight when the worker restarted may have reached the
 	// harness before its use was recorded. The interruption itself records
 	// that evidence, so no separate snapshot write can be lost to a crash or

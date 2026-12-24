@@ -10,14 +10,15 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// parkRequest asks relay for a park reservation with scan as the look at the
+// requestPark asks relay for a park reservation with scan as the look at the
 // worker's processes, and returns the granted ordinal or the refusal.
-func parkRequest(t *testing.T, relay *RelayCell, commandID string, minIdle time.Duration, scan func(*WorkObserver) core.Observed[core.ProcessFacts]) (*uint64, string) {
+func requestPark(t *testing.T, relay *RelayCell, commandID string, minIdle time.Duration, scan func(*WorkObserver) core.Observed[core.ProcessFacts]) (*uint64, string) {
 	t.Helper()
 	observer := workFactsTestObserver("park", 4_000_000)
-	response := reserveIdleForPark(context.Background(), relay, relayRequest(commandID, core.RelayRequestReserveIdle{
+	envelope := relayRequest(commandID, core.RelayRequestReserveIdle{
 		CommandID: commandID, Park: &core.IdleParkTerms{MinIdleMs: uint64(minIdle.Milliseconds())},
-	}), nil, &observer, nil, scan)
+	})
+	response := decidePark(context.Background(), relay, envelope, *parkRequestOf(envelope.Request), nil, &observer, nil, scan)
 	return parkAnswer(t, relay, commandID, response)
 }
 
@@ -49,7 +50,7 @@ func parkHasBarrier(relay *RelayCell) bool {
 func TestAParkIsRefusedWhenTheProcessTableCannotBeRead(t *testing.T) {
 	relay := NewRelayCell(readySuspendRelay(t, t.TempDir()))
 	defer relay.Close()
-	ordinal, refused := parkRequest(t, relay, "unreadable", 0, func(observer *WorkObserver) core.Observed[core.ProcessFacts] {
+	ordinal, refused := requestPark(t, relay, "unreadable", 0, func(observer *WorkObserver) core.Observed[core.ProcessFacts] {
 		return scanProcessesFrom(observer, func(string) (ProcessTable, error) {
 			return ProcessTable{}, errors.New("no process table")
 		})
@@ -66,9 +67,10 @@ func TestAParkLeavesNoBarrierWhenItsConnectionEndsDuringTheScan(t *testing.T) {
 	connection, end := context.WithCancel(context.Background())
 	defer end()
 	observer := workFactsTestObserver("park", 4_000_000)
-	response := reserveIdleForPark(connection, relay, relayRequest("abandoned", core.RelayRequestReserveIdle{
+	envelope := relayRequest("abandoned", core.RelayRequestReserveIdle{
 		CommandID: "abandoned-command", Park: &core.IdleParkTerms{},
-	}), nil, &observer, nil, func(*WorkObserver) core.Observed[core.ProcessFacts] {
+	})
+	response := decidePark(connection, relay, envelope, *parkRequestOf(envelope.Request), nil, &observer, nil, func(*WorkObserver) core.Observed[core.ProcessFacts] {
 		end()
 		return parkNoProcesses(nil)
 	})
@@ -122,7 +124,7 @@ func TestAParkIsRefusedWhenWorkBeginsWhileProcessesAreListed(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			relay := NewRelayCell(readySuspendRelay(t, t.TempDir()))
 			defer relay.Close()
-			ordinal, refused := parkRequest(t, relay, "raced-command", 0, func(*WorkObserver) core.Observed[core.ProcessFacts] {
+			ordinal, refused := requestPark(t, relay, "raced-command", 0, func(*WorkObserver) core.Observed[core.ProcessFacts] {
 				listed := parkNoProcesses(nil)
 				done := make(chan struct{})
 				go func() {
@@ -141,7 +143,7 @@ func TestAParkIsRefusedWhenWorkBeginsWhileProcessesAreListed(t *testing.T) {
 	// were refused for the work.
 	relay := NewRelayCell(readySuspendRelay(t, t.TempDir()))
 	defer relay.Close()
-	if ordinal, refused := parkRequest(t, relay, "quiet-command", 0, parkNoProcesses); ordinal == nil {
+	if ordinal, refused := requestPark(t, relay, "quiet-command", 0, parkNoProcesses); ordinal == nil {
 		t.Fatalf("an idle session was refused: %s", refused)
 	}
 }
@@ -161,11 +163,11 @@ func TestAParkMeasuresIdleTimeFromTheWorkersStart(t *testing.T) {
 		})
 	}
 	clock(0, 5*time.Hour)
-	if ordinal, refused := parkRequest(t, relay, "just-started", 4*time.Hour, parkNoProcesses); ordinal != nil || !strings.Contains(refused, "idle for") {
+	if ordinal, refused := requestPark(t, relay, "just-started", 4*time.Hour, parkNoProcesses); ordinal != nil || !strings.Contains(refused, "idle for") {
 		t.Fatalf("ordinal %v, refused %q", ordinal, refused)
 	}
 	clock(5*time.Hour, 0)
-	if ordinal, refused := parkRequest(t, relay, "just-idle-command", 4*time.Hour, parkNoProcesses); ordinal != nil || !strings.Contains(refused, "idle for") {
+	if ordinal, refused := requestPark(t, relay, "just-idle-command", 4*time.Hour, parkNoProcesses); ordinal != nil || !strings.Contains(refused, "idle for") {
 		t.Fatalf("ordinal %v, refused %q", ordinal, refused)
 	}
 	// The journal and its idle clock do not show when such work ends.
@@ -187,12 +189,12 @@ func TestAParkMeasuresIdleTimeFromTheWorkersStart(t *testing.T) {
 	} {
 		clock(5*time.Hour, 5*time.Hour)
 		work()
-		if ordinal, refused := parkRequest(t, relay, name, 4*time.Hour, parkNoProcesses); ordinal != nil || !strings.Contains(refused, "idle for") {
+		if ordinal, refused := requestPark(t, relay, name, 4*time.Hour, parkNoProcesses); ordinal != nil || !strings.Contains(refused, "idle for") {
 			t.Fatalf("%s: ordinal %v, refused %q", name, ordinal, refused)
 		}
 	}
 	clock(5*time.Hour, 5*time.Hour)
-	if ordinal, refused := parkRequest(t, relay, "long-idle", 4*time.Hour, parkNoProcesses); ordinal == nil {
+	if ordinal, refused := requestPark(t, relay, "long-idle", 4*time.Hour, parkNoProcesses); ordinal == nil {
 		t.Fatal(refused)
 	}
 }
@@ -202,11 +204,11 @@ func TestAParkMeasuresIdleTimeFromTheWorkersStart(t *testing.T) {
 func TestARepeatedParkReservationIsRefused(t *testing.T) {
 	relay := NewRelayCell(readySuspendRelay(t, t.TempDir()))
 	defer relay.Close()
-	if ordinal, refused := parkRequest(t, relay, "park-command", 0, parkNoProcesses); ordinal == nil {
+	if ordinal, refused := requestPark(t, relay, "park-command", 0, parkNoProcesses); ordinal == nil {
 		t.Fatal(refused)
 	}
 	relay.Write(func(owner *DurableRelay) { rtMust2(owner.CancelCheckpointBarrierOnDisconnect("park-command")) })
-	if again, _ := parkRequest(t, relay, "park-command", 0, parkNoProcesses); again != nil || parkHasBarrier(relay) {
+	if again, _ := requestPark(t, relay, "park-command", 0, parkNoProcesses); again != nil || parkHasBarrier(relay) {
 		t.Fatal("granted a reservation that was released")
 	}
 }

@@ -159,7 +159,13 @@ func TestSessionVerdictsReconcileLifecycleMoveAndWorkspaceOffers(t *testing.T) {
 	failedLaunch.State = core.SessionStateStartupCleanup
 	launchError := "launch cleanup failed"
 	failedLaunch.LastError = &launchError
-	for _, record := range []core.SessionRecord{checkpoint, failed, moving, failedLaunch} {
+	// Interrupted Moves: stopped with a checkpoint to retry from, and one a
+	// running operation already owns.
+	stopped := phoneSession("stopped", 0)
+	stopped.State = core.SessionStateStopped
+	retrying := phoneSession("retrying", 0)
+	retrying.State = core.SessionStateDestroying
+	for _, record := range []core.SessionRecord{checkpoint, failed, moving, failedLaunch, stopped, retrying} {
 		insertSessionFixture(&controllerArg, record, nil)
 	}
 	held := moveRecoveryFixtureS2()
@@ -168,6 +174,14 @@ func TestSessionVerdictsReconcileLifecycleMoveAndWorkspaceOffers(t *testing.T) {
 	held.QueueAdmissionStarted = true
 	runtimeArg := wiretypes.RuntimeProjection{Records: controllerArg.State.Sessions}
 	runtimeArg.Moves.Insert("moving", held)
+	retained := moveRecoveryFixtureS2()
+	retained.Selection.SessionID = "stopped"
+	retained.Phase = core.MovePhaseFailed
+	retained.Checkpoint = &core.CheckpointMetadata{ArchivePath: "sessions/stopped.hel.zip"}
+	runtimeArg.Moves.Insert("stopped", retained)
+	owned := held
+	owned.Selection.SessionID = "retrying"
+	runtimeArg.Moves.Insert("retrying", owned)
 	live := runtimeTestOperational("moving")
 	live.HarnessTurn = &core.HarnessTurn{StartedAtMs: 10}
 	view := client.RuntimeSessionViewFromManaged("moving", client.ManagedSessionView{})
@@ -226,11 +240,17 @@ func TestSessionVerdictsReconcileLifecycleMoveAndWorkspaceOffers(t *testing.T) {
 	for name, capability := range map[string]bool{
 		"interrupt_turn":   movingRow.Capabilities.InterruptTurn,
 		"interrupt_all":    movingRow.Capabilities.InterruptAll,
-		"move_session":     movingRow.Capabilities.MoveSession,
 		"change_workspace": movingRow.Capabilities.ChangeWorkspace,
 	} {
 		if capability {
 			t.Fatalf("moving: capability %s is on", name)
+		}
+	}
+	for id, retry := range map[string]bool{"moving": true, "stopped": true, "retrying": false} {
+		found := row(id)
+		if found.Verdict.MoveSession.Offered() || found.Verdict.MoveRetry != retry || found.Capabilities.MoveSession != retry {
+			t.Fatalf("%s: new Move = %v, retry = %v, capability = %v; want only a retry: %v",
+				id, found.Verdict.MoveSession, found.Verdict.MoveRetry, found.Capabilities.MoveSession, retry)
 		}
 	}
 	checkpointRow := row("checkpoint")

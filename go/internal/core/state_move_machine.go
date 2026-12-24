@@ -281,11 +281,13 @@ func ClassifyOrphanedInPlaceMoveHold(hold *InPlaceMoveHold, currentMove *MoveOpe
 		return OrphanedInPlaceMoveHoldAction{Kind: OrphanedInPlaceMoveHoldOwnedByActiveMove}
 	}
 	// A settled record names the destination; a missing fence alone does not
-	// prove that a started reload's destination has been recorded.
+	// prove that a started reload's destination has been recorded. Starting
+	// to release the hold does: the destination is recorded before that.
 	settled := owner != nil && (owner.Phase == MovePhaseCompleted ||
 		(!owner.IsActive() &&
 			!owner.InPlaceState.IsFenced() &&
-			hold.ReloadPhase != nil && hold.ReloadPhase.Phase == InPlaceReloadPhaseFailedAfterCommit))
+			(owner.QueueAdmissionStarted ||
+				(hold.ReloadPhase != nil && hold.ReloadPhase.Phase == InPlaceReloadPhaseFailedAfterCommit))))
 	if settled || (!hold.HarnessRestarted && hold.ReloadPhase == nil) {
 		action := OrphanedInPlaceMoveHoldAction{Kind: OrphanedInPlaceMoveHoldRelease, OperationID: hold.OperationID}
 		if !settled {
@@ -549,15 +551,25 @@ func MoveMachineStep(operation *MoveOperation, event MoveMachineEvent) {
 		}
 		operation.QueueAdmissionFinished = true
 	case MoveMachineEventKindExplicitResumeRetired:
-		operation.Phase = MovePhaseCancelled
+		if operation.QueueAdmissionStarted {
+			operation.Phase = MovePhaseCompleted
+			operation.Error = nil
+		} else {
+			operation.Phase = MovePhaseCancelled
+			message := "Recovered through an explicit Resume operation"
+			operation.Error = &message
+		}
 		operation.QueueAdmissionFinished = true
-		message := "Recovered through an explicit Resume operation"
-		operation.Error = &message
 	case MoveMachineEventKindReloadCommitted:
 		operation.InPlaceState.MarkDestinationCommitted()
 	case MoveMachineEventKindReloadFailedAfterCommit:
 		operation.InPlaceState.AbortFence()
 		operation.Phase = MovePhaseFailed
+		// The destination is committed and its worker owns the queue, so the
+		// session recovers through Resume or Restart, not a retried Move.
+		if operation.QueueAdmissionStarted {
+			operation.QueueAdmissionFinished = true
+		}
 	case MoveMachineEventKindHandoffInstalled:
 		operation.InPlaceState.MarkHandoffComplete()
 	case MoveMachineEventKindDispatchReleaseStarted:
@@ -598,9 +610,11 @@ func MayRetireDeadInPlace(operation *MoveOperation) bool {
 }
 
 // MayRetireAfterExplicitResume: explicit Resume must not retire an admitted
-// queue or a fenced worker reload.
+// queue or a fenced worker reload. An in-place Move whose reload failed after
+// its queue was released has neither left.
 func MayRetireAfterExplicitResume(operation *MoveOperation) bool {
-	return !operation.QueueAdmissionStarted &&
+	releasedInPlace := operation.InPlace && !operation.IsActive() && operation.QueueAdmissionFinished
+	return (!operation.QueueAdmissionStarted || releasedInPlace) &&
 		!operation.AwaitsWorkerReload() &&
 		!operation.IsResolved()
 }
@@ -821,14 +835,9 @@ func MoveSelectionEqual(a, b *MoveSelection) bool {
 	return leftErr == nil && rightErr == nil && bytes.Equal(left, right)
 }
 
-// MoveDestinationLocked reports whether the dialogs must resend the accepted selection.
-func (o *MoveOperation) MoveDestinationLocked() bool {
-	return o.HoldsRetryState() || o.QueueAdmissionIncomplete()
-}
-
 // MoveDelegationLocked reports when a retry must keep the accepted grants.
 func (o *MoveOperation) MoveDelegationLocked() bool {
-	return o.MoveDestinationLocked() && !FailedMoveHasOnlyItsSource(o)
+	return o.HoldsRetryState() && !FailedMoveHasOnlyItsSource(o)
 }
 
 func MatchesMoveRetrySelection(operation *MoveOperation, requested *MoveSelection) bool {

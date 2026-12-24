@@ -436,6 +436,8 @@ type DurableRelay struct {
 	// firstBridgeBeganMs is when this worker process began to start its first
 	// bridge; 0 before that.
 	firstBridgeBeganMs int64
+	// ownChildren are the processes this worker runs for Mjolnir itself.
+	ownChildren *ObserverChildren
 	// sessionSetup: a bridge has connected and its session is not open yet:
 	// the load or new-session request and the model and mode applied after
 	// it. Output in this window answers no prompt (R8-4). Never recovered
@@ -459,6 +461,16 @@ type DurableRelay struct {
 	// is hosted. It asks the registry, which never waits for this owner
 	// while it answers.
 	sessionTerminalJobs func() int
+	// parkToolBlocker is why this launch's agent cannot answer the park
+	// question by itself, "" when it can. Nil while no agent is connected.
+	parkToolBlocker *string
+	// parkQuestionGranted is the park question the writer has just found
+	// askable, set only while that decision submits it.
+	parkQuestionGranted string
+	// parkAnswerCalls are the tool calls that only answer the park question
+	// parkAnswerCallsOf names.
+	parkAnswerCalls   core.ParkToolCalls
+	parkAnswerCallsOf string
 	// scheduledWakes is the pending wakeups and cron jobs of the utility
 	// service. They live only in this process, so a replacement nobody asked
 	// for must not end it while one is pending.
@@ -1389,6 +1401,7 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 		relayVersion:                  relayVersion,
 		workerBuild:                   &workerBuild,
 		harnessLaunch:                 new(atomic.Pointer[harnessLaunchRecord]),
+		ownChildren:                   &ObserverChildren{},
 		checkpointOnly:                checkpointOnly,
 		idleFloorMs:                   core.EpochMillis(),
 		pendingParkedMove:             pendingParkedMove,
@@ -1430,6 +1443,7 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 	relay.turnContext.SetPriorGuardianReviews(relay.snapshot.PriorGuardianReviewsClone())
 	// Live-only work cannot be reconstructed on reopen. Nor can replay prove
 	// an idle transition that was not yet saved with the snapshot.
+	relay.snapshot.ReopenParked()
 	idle := relay.activityIsIdle()
 	if relay.snapshot.ActivityWasIdle == nil || *relay.snapshot.ActivityWasIdle != idle {
 		relay.snapshot.IdleSinceMs = nil
@@ -1844,6 +1858,7 @@ func (r *DurableRelay) ClearAcpReadiness() {
 	r.setAcpReady(false)
 	r.steeringSupported = nil
 	r.automaticSteering = false
+	r.parkToolBlocker = nil
 }
 
 // SetSteeringSupported publishes the current harness's steering support

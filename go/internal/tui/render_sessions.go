@@ -766,6 +766,8 @@ func sessionActivityLine(
 				// Something is wrong under an idle session, and nothing is
 				// running to say otherwise: say so in place of the idle clock.
 				status = l10n.T("Sub-agent disconnected")
+			case verdict.WaitingFor != "":
+				status = l10n.F("Waiting for: %s", verdict.WaitingFor)
 			default:
 				status = facts.clock(detailedActivityClocks)
 			}

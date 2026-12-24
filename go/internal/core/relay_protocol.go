@@ -2932,8 +2932,9 @@ type RelayRequestReserveIdle struct {
 	Park *IdleParkTerms `json:"park,omitempty"`
 }
 
-// IdleParkTerms is what a session must meet, beyond being idle, for its
-// worker to be parked.
+// IdleParkTerms is what an idle session must meet before it is parked without
+// a word from its agent: before the agent is asked, and before a session that
+// never had a turn is parked.
 type IdleParkTerms struct {
 	// MinIdleMs is how long the session must have been idle, measured by the
 	// worker from the later of its own start and the end of its last work.

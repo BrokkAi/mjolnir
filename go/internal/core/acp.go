@@ -848,6 +848,10 @@ type RuntimeEventConnected struct {
 	Capabilities      *schema.AgentCapabilities `json:"capabilities,omitempty"`
 	AgentInfo         *schema.Implementation    `json:"agent_info,omitempty"`
 	SteeringSupported *bool                     `json:"steering_supported,omitempty"`
+	// ParkToolBlocker is why the agent of this launch cannot call the park
+	// tool, or not without a person's approval; "" when it can. Only the
+	// worker that opened the session reads it.
+	ParkToolBlocker *string `json:"-"`
 }
 
 type RuntimeEventContextClearing struct {

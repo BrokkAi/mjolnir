@@ -464,7 +464,7 @@ func semanticQuestion(runtimeArg *wiretypes.RuntimeProjection, id string) (core.
 	if tail == nil {
 		return core.InferredQuestion{}, false
 	}
-	activity := live.ActivityState()
+	activity := live.WithoutParkQuestion().ActivityState()
 	if !activity.IsIdle() {
 		return core.InferredQuestion{}, false
 	}
@@ -851,7 +851,7 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 				question, raised = semanticQuestion(runtimeArg, id)
 				raised = raised && question.CompletedOrdinal > runtimeArg.ActivityCutoffs[id]
 			}
-			activity := live.ActivityState()
+			activity := live.WithoutParkQuestion().ActivityState()
 			legacyImportant := false
 			if !raised && !live.SupportsNotificationStack() && activity.IsIdle() && live.Assessment != nil {
 				if tail := runtimeArg.Transcripts.GetShared(id); tail != nil &&

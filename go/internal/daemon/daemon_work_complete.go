@@ -109,7 +109,8 @@ func commandExplainsResumption(commandID string) bool {
 	case core.GeneratedPromptSubagentSpawn,
 		core.GeneratedPromptSubagentInput,
 		core.GeneratedPromptSessionMessageTurn,
-		core.GeneratedPromptReviewForward:
+		core.GeneratedPromptReviewForward,
+		core.GeneratedPromptParkQuestion:
 		return true
 	default:
 		return false

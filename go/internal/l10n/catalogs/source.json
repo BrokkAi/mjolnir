@@ -19372,6 +19372,11 @@
         "internal/core/notification_message.go"
       ]
     },
+    "Waiting for: %s": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ]
+    },
     "Waking…": {
       "in": [
         "internal/chat/chat_transcript_render.go",

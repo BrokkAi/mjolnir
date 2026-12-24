@@ -159,8 +159,19 @@ func (r *DurableRelay) prepareRelayEvent(commandID *string, observation core.Rel
 	case core.RelayObservationCommandQueued:
 		value.FinishedKeyPins = pins
 		observation = value
+	case core.RelayObservationCommandCompleted:
+		if prompt, ok := value.Outcome.(core.RelayCommandOutcomePrompt); ok && commandID != nil &&
+			core.IsParkQuestion(*commandID) && r.snapshot.QuietParkQuestion() {
+			prompt.Quiet = true
+			value.Outcome = prompt
+			observation = value
+		}
 	case core.RelayObservationSessionUpdate:
-		if r.verdictClient != nil && !r.jevDisabled && r.classifiesTurns() {
+		if r.snapshot.QuietParkQuestion() {
+			value = r.annotateParkQuestion(value)
+			observation = value
+		}
+		if !value.Quiet && r.verdictClient != nil && !r.jevDisabled && r.classifiesTurns() {
 			value.RatingItem = r.snapshot.MessageRatingItem(&value.Update, ordinal)
 			observation = value
 		}
@@ -186,6 +197,13 @@ func (r *DurableRelay) prepareRelayEvent(commandID *string, observation core.Rel
 	if commandID != nil {
 		id := *commandID
 		event.CommandID = &id
+	} else if question := r.snapshot.ParkQuestionTurn(); question != "" {
+		// Whatever happens in the question's turn is the question's, so a
+		// reader need not work out which turn an event belongs to. A notice
+		// is a line for the person, and is keyed by its own command.
+		if _, notice := observation.(core.RelayObservationNotice); !notice {
+			event.CommandID = &question
+		}
 	}
 	digest, err := core.RelayEventDigest(&event)
 	if err != nil {
@@ -753,7 +771,10 @@ func (r *DurableRelay) recoverNonterminalCommands() error {
 	// worker must never reach the next harness session.
 	interrupted := r.acceptedCommandIDs(func(_ string, dispatch core.RelayDispatchRecord) bool {
 		_, retired := dispatch.Command.(core.RelayCommandCancel)
-		return dispatch.State == core.RelayDispatchStateInFlight || (retired && !relayDispatchSettled(dispatch.State))
+		// Nor is a park question sent late: the session is no longer in the
+		// state it was asked in. The agent is asked again after another wait.
+		_, question := dispatch.Command.(core.RelayCommandParkQuestion)
+		return dispatch.State == core.RelayDispatchStateInFlight || ((retired || question) && !relayDispatchSettled(dispatch.State))
 	})
 	restoredClose := false
 	for _, commandID := range interrupted {
