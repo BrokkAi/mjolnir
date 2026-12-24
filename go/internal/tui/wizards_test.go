@@ -8079,6 +8079,8 @@ func newTabCreatesARepositoryOrTakesTheExistingOne(t *testing.T) {
 	create := core.CreateProjectRequest{Repository: "acme/fresh", Public: true}
 	wzAction(t, activateProjectControl(dashboard, WizardControlNext), DashboardActionCreateProject{Request: create, RequestID: awaitedProject(dashboard)})
 	wzAction(t, readyKey(dashboard, key(tea.KeyEnter)), DashboardActionNone{})
+	// The frame drawn during the request must not leave Enter on Create project.
+	drawn(dashboard, 80, 24)
 	dashboard.FailProjectCreation(awaitedProject(dashboard), "acme/fresh already exists on GitHub.", true)
 	capturedDrawn(dashboard, 80, 24)
 	capturedDrawn(dashboard, 60, 20)

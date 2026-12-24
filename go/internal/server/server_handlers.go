@@ -936,6 +936,14 @@ func action(ctx context.Context, state *serverState, r *http.Request) (*Response
 		}
 		decoded = created
 	}
+	if subscribed, ok := decoded.(ControllerActionPushSubscribe); ok {
+		subscribed.Language = requestLocalizer(ctx).Language()
+		decoded = subscribed
+	}
+	if renewed, ok := decoded.(ControllerActionPushRenew); ok {
+		renewed.Language = requestLocalizer(ctx).Language()
+		decoded = renewed
+	}
 	// A reservation not committed to a session is released.
 	committed := false
 	if autoPrimarySelection != nil {

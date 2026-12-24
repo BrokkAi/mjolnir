@@ -412,6 +412,91 @@ func TestAReviewRequestWithReviewOffRecordsTheTreeAndChoosesNoReviewer(t *testin
 	groupCShutdown(t, host)
 }
 
+// reviewOffWithReviewers is a session that chose Off while `[review]` names a
+// reviewer.
+func reviewOffWithReviewers(string) core.ReviewConfig {
+	return core.ReviewConfig{Reviewers: []core.SubagentChoice{{Model: "test-reviewer"}}}.ForSession(core.SessionReviewOff{})
+}
+
+// groupCStart is a person's `host.start(&session)` in the background.
+func groupCStart(t *testing.T, host TurnReviewHost, session string) <-chan pushOutcome {
+	t.Helper()
+	done := make(chan pushOutcome, 1)
+	go func() { done <- pushOutcome{err: host.Start(t.Context(), session)} }()
+	return done
+}
+
+// A person who starts a review while review before push is off gets one, and
+// its trees may be pushed only because a reviewer approved them (#2454).
+func TestAPersonsReviewWithReviewOffRunsTheConfiguredReviewers(t *testing.T) {
+	session := testSessionID("startoffruns")
+	manager := newFakeManager(t, session)
+	environment := newFakeEnvironment()
+	host := fastReviewHost(manager.control, reviewOffWithReviewers, environment)
+	publishRunning(t, manager)
+	request := groupCStart(t, host, session)
+	_, reply := groupCNextCapture(manager)
+	groupCMustSend(t, reply, deltaReply([]string{"/workspace/app"}, "newtree"))
+	groupCAccepted(t, awaitPush(t, request))
+	child := waitForChild(t, environment, host, session)
+	if next := manager.tryNext(20 * time.Millisecond); next != nil {
+		t.Fatalf("nothing is recorded before the verdict, got %T", next)
+	}
+	if recorded := settleReview(t, manager, host, environment, session, child, "No findings."); !slices.Equal(recorded, []string{"/workspace/app"}) {
+		t.Fatalf("the clean verdict records /workspace/app, got %v", recorded)
+	}
+	groupCShutdown(t, host)
+}
+
+// Without reviewers a person's review is refused with the reason, and the
+// trees nobody reviewed are not recorded as allowed to push (#2454).
+func TestAPersonsReviewWithoutReviewersIsRefusedAndRecordsNothing(t *testing.T) {
+	session := testSessionID("startoffnone")
+	manager := newFakeManager(t, session)
+	environment := newFakeEnvironment()
+	environment.refuseNextResolve("No reviewers are configured")
+	host := fastReviewHost(manager.control, func(string) core.ReviewConfig { return core.ReviewConfig{} }, environment)
+	publishRunning(t, manager)
+	request := groupCStart(t, host, session)
+	_, reply := groupCNextCapture(manager)
+	groupCMustSend(t, reply, deltaReply([]string{"/workspace/app"}, "newtree"))
+	if next := manager.tryNext(50 * time.Millisecond); next != nil {
+		t.Fatalf("a refused review records nothing, got %T", next)
+	}
+	if refusal := groupCRefused(t, awaitPush(t, request)); refusal != "No reviewers are configured" {
+		t.Fatalf("the refusal names the missing reviewers, got %q", refusal)
+	}
+	groupCShutdown(t, host)
+}
+
+// A person's review whose capture went stale is captured again and still runs
+// while review before push is off (#2454).
+func TestAPersonsReviewWithReviewOffIsCapturedAgainAfterABaseMoves(t *testing.T) {
+	session := testSessionID("startoffstale")
+	manager := newFakeManager(t, session)
+	environment := newFakeEnvironment()
+	host := fastReviewHost(manager.control, reviewOffWithReviewers, environment)
+	publishRunning(t, manager)
+	stale := groupCStart(t, host, session)
+	_, staleReply := groupCNextCapture(manager)
+	first := groupCStart(t, host, session)
+	_, firstReply := groupCNextCapture(manager)
+	groupCMustSend(t, firstReply, deltaReply([]string{"/workspace/app"}, "tree-1"))
+	groupCAccepted(t, awaitPush(t, first))
+	child := childrenByRoot(t, environment, 1)["/workspace/app"]
+	settleReview(t, manager, host, environment, session, child, "No findings.")
+	waitForViews(t, host, session, 1) // only the stale request's placeholder
+	groupCMustSend(t, staleReply, deltaReply([]string{"/workspace/app"}, "tree-old"))
+	_, again := groupCNextCapture(manager)
+	groupCMustSend(t, again, deltaReply([]string{"/workspace/app"}, "tree-new"))
+	groupCAccepted(t, awaitPush(t, stale))
+	childrenByRoot(t, environment, 1)
+	if deltas := environment.storedState().OpenReviews[0].ActiveGroup.Driver.Deltas; len(deltas) != 1 || deltas[0].CurrentTree != "tree-new" {
+		t.Fatalf("deltas = %+v, want the capture taken again at tree-new", deltas)
+	}
+	groupCShutdown(t, host)
+}
+
 // Hard-won: 5dde3143c: child registration refusal was acknowledged as a started review.
 func TestReviewStartsReportChildRegistrationRefusalToTheirCallers(t *testing.T) {
 	for _, push := range []bool{false, true} {
