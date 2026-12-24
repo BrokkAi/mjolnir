@@ -263,8 +263,8 @@ func TestKeepScanDoesNotWaitOnAPipeThatReplacedADirectory(t *testing.T) {
 	snapMustDo(syscall.Mkfifo(pipe, 0o600))
 	found := make(chan bool, 1)
 	go func() {
-		var total uint64
-		found <- scanKeepTree(pipe, false, &total)
+		keep := NewKeepInventory(nil)
+		found <- keep.scanSession(pipe, false, false)
 	}()
 	select {
 	case present := <-found:
