@@ -142,39 +142,39 @@ func (r *RuntimeState) acquireEc2IdentityGuard(selected, targetID string, record
 		}
 		return decision{allowed: admitLocked(o)}
 	})
-	if !result.allowed {
-		if result.recheck == nil {
-			return nil, &ec2AdmissionError{target: targetID}
-		}
-		info := result.recheck
-		record, found, err := controller.LoadEc2Record(core.Ec2RecordsDir(), info.OldOperation)
+	if !result.allowed && result.recheck == nil {
+		return nil, &ec2AdmissionError{target: targetID}
+	}
+	if selected != "" {
+		// A confirmed operation stays dead even if its unreadable record was removed.
+		op, _ := core.Ec2IdentityOperation(selected, core.Ec2RecordsDir())
+		terminated, err := store.IsEc2OperationTerminated(op)
 		if err != nil {
-			return nil, &ec2AdmissionError{target: targetID, message: fmt.Sprintf("EC2 host %s record %s could not be read: %v", targetID, info.OldOperation, err)}
+			return nil, err
 		}
-		if !found {
-			return nil, &ec2AdmissionError{target: targetID, message: fmt.Sprintf("EC2 host %s record %s is missing; restore the record before using this target", targetID, info.OldOperation)}
+		if info := result.recheck; info != nil && !terminated {
+			record, found, err := controller.LoadEc2Record(core.Ec2RecordsDir(), info.OldOperation)
+			if err != nil {
+				return nil, &ec2AdmissionError{target: targetID, message: fmt.Sprintf("EC2 host %s record %s could not be read: %v", targetID, info.OldOperation, err)}
+			}
+			if !found {
+				return nil, &ec2AdmissionError{target: targetID, message: fmt.Sprintf("EC2 host %s record %s is missing; restore the record before using this target", targetID, info.OldOperation)}
+			}
+			if record.InstanceTerminated {
+				if err := controller.RecordEc2HostTermination(record); err != nil {
+					return nil, err
+				}
+				terminated = true
+			}
 		}
-		if record.InstanceTerminated {
-			r.markEc2OperationDead(selected, info.TargetName, info.OldOperation, "confirmed terminated")
-			if record.ReplacementTombstone {
+		if terminated {
+			if info := result.recheck; info != nil {
+				r.markEc2OperationDead(selected, info.TargetName, info.OldOperation, "confirmed terminated")
 				if svc := r.ec2Replacement.Load(); svc != nil {
 					svc.wakes.wake(info.TargetName, false)
 				}
 			}
 			return nil, &ec2AdmissionError{target: targetID}
-		}
-	}
-	if selected != "" {
-		// Check SQLite for both configured and recorded EC2 operations so a
-		// manual destroy whose config removal failed still blocks admission.
-		if op, ok := core.Ec2IdentityOperation(selected, core.Ec2RecordsDir()); ok {
-			terminated, err := store.IsEc2OperationTerminated(op)
-			if err != nil {
-				return nil, err
-			}
-			if terminated {
-				return nil, &ec2AdmissionError{target: targetID}
-			}
 		}
 		allowed := withOwner(r, func(o *runtimeStateOwner) bool {
 			if current, ok := o.deadConfiguredEc2Operations[selected]; result.recheck != nil && ok && current.Unreadable {
@@ -243,10 +243,6 @@ func (r *RuntimeState) hydrateDeadConfiguredEc2Operations(ctx context.Context) e
 		if err != nil {
 			return err
 		}
-		record, found, err := controller.LoadEc2Record(core.Ec2RecordsDir(), operation)
-		if row != nil && row.OldOperation == operation && (ec2PreprovisionFenced(*row) || core.Ec2ReplacementBlocksAdmission(row.Phase) && !ec2StoppedBeforeConfirmation(row, record)) {
-			r.markEc2OperationDead(identity, string(name), operation, "replacement in progress")
-		}
 		terminated, termErr := store.IsEc2OperationTerminated(operation)
 		if termErr != nil {
 			return termErr
@@ -255,28 +251,29 @@ func (r *RuntimeState) hydrateDeadConfiguredEc2Operations(ctx context.Context) e
 			r.markEc2OperationDead(identity, string(name), operation, "confirmed terminated")
 			continue
 		}
+		record, _, err := controller.LoadEc2Record(core.Ec2RecordsDir(), operation)
+		if row != nil && row.OldOperation == operation && (ec2PreprovisionFenced(*row) || core.Ec2ReplacementBlocksAdmission(row.Phase) && !ec2StoppedBeforeConfirmation(row, record)) {
+			r.markEc2OperationDead(identity, string(name), operation, "replacement in progress")
+		}
 		if err != nil {
 			slog.Warn("could not read EC2 host record during startup hydration; blocking target", "target_id", string(name), "operation", operation, "error", err)
 			r.pushNotice("", l10n.F("EC2 host %s record %s could not be read: %s", string(name), operation, err.Error()))
 			r.markEc2OperationUnreadable(identity, string(name), operation, "unreadable EC2 record")
 			continue
 		}
-		if found && record.InstanceTerminated && record.ReplacementTombstone {
-			r.markEc2OperationDead(identity, string(name), operation, "confirmed terminated")
-		}
 	}
 	return nil
 }
 
 // Pauses and cancellations can now occur on either side of confirmation.
-// The old record is tombstoned before fencing, so a live record resolves this
+// Termination is recorded before fencing, so a live record resolves this
 // ambiguity without changing the persisted format of existing replacements.
 func ec2StoppedBeforeConfirmation(row *core.Ec2HostReplacementRecord, rec *controller.Ec2Record) bool {
 	return (row.PausedBeforeFencing() || row.Phase == core.Ec2ReplacementPhaseCancelled) && ec2ImdsRecordEligible(rec)
 }
 
 // A fence transaction can commit before the provisioning lock is available
-// to tombstone the old record. Resume candidates only come from that transaction.
+// to record the termination. Resume candidates only come from that transaction.
 func ec2PreprovisionFenced(row core.Ec2HostReplacementRecord) bool {
 	return row.Phase == core.Ec2ReplacementPhasePreprovisioning && len(row.SessionsToResume) > 0
 }

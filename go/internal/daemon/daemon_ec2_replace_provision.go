@@ -26,7 +26,7 @@ type ec2ProvisionDeps struct {
 	cloudFactory             func(context.Context, core.Ec2HostReplacementRecord) *controller.Ec2Cloud
 	executorFactory          func(context.Context) core.CommandExecutor
 	provisionLocked          func(context.Context, string, *controller.Ec2Cloud, core.CommandExecutor, controller.Ec2ProvisionPlacementOptions) (controller.Ec2Record, error)
-	cleanupLocked            func(context.Context, string, string, *controller.Ec2Cloud, *controller.Ec2Record, bool) error
+	cleanupLocked            func(context.Context, string, string, *controller.Ec2Cloud, *controller.Ec2Record) error
 	newID                    func() (string, error)
 	nowFunc                  func() time.Time
 	notify                   func(string)
@@ -49,7 +49,7 @@ func ec2ProvisionCheckOld(d ec2ProvisionDeps, row core.Ec2HostReplacementRecord)
 }
 
 func ec2ProvisionRemoveInert(root string, rec *controller.Ec2Record) (bool, error) {
-	if rec.State != controller.Ec2RecordStatePreparing || rec.InstanceID != nil || rec.SpotRequestID != nil || rec.LaunchUncertain || rec.LaunchAcknowledged || rec.EipAllocationPending || rec.EipAllocationID != nil || rec.PublicIP != nil || rec.Platform != nil || rec.LocalNVMe || len(rec.Attempts) != 0 || rec.HostReady || rec.InstanceTerminated || rec.InstanceMissing || rec.SpotRequestResolved || rec.ReplacementTombstone {
+	if rec.State != controller.Ec2RecordStatePreparing || rec.InstanceID != nil || rec.SpotRequestID != nil || rec.LaunchUncertain || rec.LaunchAcknowledged || rec.EipAllocationPending || rec.EipAllocationID != nil || rec.PublicIP != nil || rec.Platform != nil || rec.LocalNVMe || len(rec.Attempts) != 0 || rec.HostReady || rec.InstanceTerminated || rec.InstanceMissing || rec.SpotRequestResolved {
 		return false, nil
 	}
 	dir, err := rec.Directory(root)
@@ -299,7 +299,7 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 				cloud := d.cloudFactory(ctx, row)
 				e = account(cloud)
 				if e == nil {
-					e = d.cleanupLocked(ctx, d.recordsRoot, d.configPath, cloud, rec, false)
+					e = d.cleanupLocked(ctx, d.recordsRoot, d.configPath, cloud, rec)
 				}
 			}
 			lock.Drop()
@@ -365,7 +365,7 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 				cloud := d.cloudFactory(ctx, row)
 				e = account(cloud)
 				if e == nil {
-					e = d.cleanupLocked(ctx, d.recordsRoot, d.configPath, cloud, rec, false)
+					e = d.cleanupLocked(ctx, d.recordsRoot, d.configPath, cloud, rec)
 				}
 			}
 			lock.Drop()

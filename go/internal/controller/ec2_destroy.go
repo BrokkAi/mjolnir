@@ -28,14 +28,17 @@ func RecordEc2HostTermination(record *Ec2Record) error {
 
 // Ec2CleanupReplacedRecordLocked deletes everything the record owns. The caller owns the
 // target lock. Keys and configuration disappear only after cloud cleanup.
-func Ec2CleanupReplacedRecordLocked(ctx context.Context, root, configPath string, cloud *Ec2Cloud, record *Ec2Record, retainTombstone bool) error {
+func Ec2CleanupReplacedRecordLocked(ctx context.Context, root, configPath string, cloud *Ec2Cloud, record *Ec2Record) error {
+	return ec2CleanupLocked(ctx, root, configPath, cloud, record, false)
+}
+
+// Ec2CleanupStandbyLocked keeps a cleanup receipt until the replacement CAS drops the attempt.
+func Ec2CleanupStandbyLocked(ctx context.Context, root, configPath string, cloud *Ec2Cloud, record *Ec2Record) error {
+	return ec2CleanupLocked(ctx, root, configPath, cloud, record, true)
+}
+
+func ec2CleanupLocked(ctx context.Context, root, configPath string, cloud *Ec2Cloud, record *Ec2Record, standby bool) error {
 	cloud = cloud.withContext(ctx)
-	if retainTombstone && !record.ReplacementTombstone {
-		record.ReplacementTombstone = true
-		if err := record.Save(root); err != nil {
-			return err
-		}
-	}
 	directory, err := record.Directory(root)
 	if err != nil {
 		return err
@@ -147,12 +150,17 @@ func Ec2CleanupReplacedRecordLocked(ctx context.Context, root, configPath string
 			return err
 		}
 		if len(listed) == 0 {
-			// EC2's instance inventory is eventually consistent, so a launch
-			// this build acknowledged can be absent for a short time. Older
-			// records and discovered hosts never had that window: their launch
-			// predates this check, so an empty result means EC2 has forgotten
-			// a terminated VM and cleanup may finish.
-			if (record.LaunchAcknowledged || record.InstanceMissing) && !record.InstanceTerminated {
+			// A recent launch can be absent from inventory briefly. Spot
+			// confirmation commits to SQLite before saving resources.json.
+			uncertain := (record.LaunchAcknowledged || record.InstanceMissing) && !record.InstanceTerminated
+			if uncertain {
+				terminated, err := store.IsEc2OperationTerminated(record.Operation)
+				if err != nil {
+					return err
+				}
+				uncertain = !terminated
+			}
+			if uncertain {
 				if !record.InstanceMissing {
 					progress.InstanceMissing = true
 					if err := progress.Save(root); err != nil {
@@ -161,8 +169,9 @@ func Ec2CleanupReplacedRecordLocked(ctx context.Context, root, configPath string
 				}
 				return l10n.Errorf("saved instance %s is not visible in EC2; a recent launch can be absent from inventory briefly. Retry destroy later, or check AWS and use --forget-uncertain to delete only the local record and keys", id)
 			}
-			if !progress.InstanceTerminated {
+			if !record.InstanceTerminated {
 				progress.InstanceTerminated = true
+				progress.InstanceMissing = false
 				if err := progress.Save(root); err != nil {
 					return err
 				}
@@ -245,17 +254,15 @@ func Ec2CleanupReplacedRecordLocked(ctx context.Context, root, configPath string
 	if err := ec2RemoveConfiguration(ctx, record, root, configPath); err != nil {
 		return err
 	}
-	if record.ReplacementTombstone {
+	if standby {
 		if err := Ec2RemoveLocalKeys(directory); err != nil {
 			return err
 		}
 		progress.State = Ec2RecordStateCleanedUp
 		return progress.Save(root)
 	}
-	if _, err := os.Stat(directory); err == nil {
-		if err := os.RemoveAll(directory); err != nil {
-			return l10n.Errorf("remove local EC2 keys %s: %w", directory, err)
-		}
+	if err := os.RemoveAll(directory); err != nil {
+		return l10n.Errorf("remove local EC2 keys %s: %w", directory, err)
 	}
 	return nil
 }
@@ -388,9 +395,6 @@ func Ec2Destroy(ctx context.Context, root, configPath, operation string, cloud *
 		if err := RecordEc2HostTermination(current); err != nil {
 			return err
 		}
-		if current.ReplacementTombstone {
-			return Ec2RemoveLocalKeys(directory)
-		}
 		return os.RemoveAll(directory)
 	}
 	resolved := NewEc2Cloud(&current.Region, current.AwsProfile, cloud.Executor)
@@ -407,5 +411,5 @@ func Ec2Destroy(ctx context.Context, root, configPath, operation string, cloud *
 	if err := current.Save(root); err != nil {
 		return err
 	}
-	return Ec2CleanupReplacedRecordLocked(ctx, root, configPath, cloud, current, current.ReplacementTombstone)
+	return Ec2CleanupReplacedRecordLocked(ctx, root, configPath, cloud, current)
 }

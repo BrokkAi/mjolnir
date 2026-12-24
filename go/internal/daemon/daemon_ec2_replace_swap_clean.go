@@ -165,7 +165,7 @@ func runEc2ReplacementSwapPhase(ctx context.Context, r *RuntimeState, row core.E
 	return updated, changed, err
 }
 
-func runEc2ReplacementCleanOldHostPhase(ctx context.Context, r *RuntimeState, row core.Ec2HostReplacementRecord, d ec2SwapCleanDeps) (core.Ec2HostReplacementRecord, error) {
+func runEc2ReplacementCleanOldHostPhase(ctx context.Context, row core.Ec2HostReplacementRecord, d ec2SwapCleanDeps) (core.Ec2HostReplacementRecord, error) {
 	lockCtx, cancel := ec2DrainContext(ctx)
 	defer cancel()
 	lock, err := controller.Ec2LockTargetContext(lockCtx, d.recordsRoot, row.TargetName)
@@ -180,17 +180,8 @@ func runEc2ReplacementCleanOldHostPhase(ctx context.Context, r *RuntimeState, ro
 	if err != nil {
 		return row, err
 	}
-	identity := filepath.Join(d.recordsRoot, row.OldOperation, "id_ed25519")
-	input := core.Ec2CleanupInput{OldRecordExists: exists}
-	if exists {
-		input.AlreadyCleaned = old.State == controller.Ec2RecordStateCleanedUp
-		input.ActionableReferences, err = store.HasActionableReferencesToEc2Identity(identity)
-		if err != nil {
-			return row, err
-		}
-		input.PreSwapAdmissions = r.hasPreSwapAdmissionsForEc2Identity(identity)
-	}
-	decision := core.Ec2CleanupAndTombstoneDecision(input)
+	input := core.Ec2CleanupInput{OldRecordExists: exists, AlreadyCleaned: exists && old.State == controller.Ec2RecordStateCleanedUp}
+	decision := core.Ec2CleanupOutcome(input)
 	if decision == core.Ec2CleanupContinue {
 		var cloud *controller.Ec2Cloud
 		if d.cloudFactory != nil {
@@ -208,11 +199,11 @@ func runEc2ReplacementCleanOldHostPhase(ctx context.Context, r *RuntimeState, ro
 			err = fmt.Errorf("AWS account %s differs from recorded account %s", account, row.Account)
 		}
 		if err == nil {
-			err = controller.Ec2CleanupReplacedRecordLocked(lockCtx, d.recordsRoot, d.configPath, cloud, old, input.ActionableReferences || input.PreSwapAdmissions)
+			err = controller.Ec2CleanupReplacedRecordLocked(lockCtx, d.recordsRoot, d.configPath, cloud, old)
 		}
 		input.Err = err
 		input.AWSComplete = err == nil
-		decision = core.Ec2CleanupAndTombstoneDecision(input)
+		decision = core.Ec2CleanupOutcome(input)
 	}
 	if decision == core.Ec2CleanupResumeLater || lockCtx.Err() != nil {
 		return row, nil
@@ -229,7 +220,10 @@ func runEc2ReplacementCleanOldHostPhase(ctx context.Context, r *RuntimeState, ro
 		}
 		return updated, e
 	}
-	if decision == core.Ec2CleanupCompleteRemove && exists {
+	if input.AlreadyCleaned {
+		if err := controller.RecordEc2HostTermination(old); err != nil {
+			return row, err
+		}
 		dir, e := old.Directory(d.recordsRoot)
 		if e != nil {
 			return row, e
@@ -258,77 +252,5 @@ func runEc2ReplacementCleanOldHostPhase(ctx context.Context, r *RuntimeState, ro
 		}
 		d.notice(l10n.F("Replaced Spot host %s (%s -> %s) and resumed %d of %d sessions.", row.TargetName, row.OldInstanceID, newID, resumed, len(row.SessionsToResume)))
 	}
-	if err == nil {
-		if sweepErr := sweepUnreferencedEc2ReplacementTombstones(r, d.recordsRoot); sweepErr != nil {
-			slog.Warn("EC2 replacement tombstone sweep failed", "target_id", row.TargetName, "error", sweepErr)
-		}
-	}
 	return updated, err
-}
-
-func sweepUnreferencedEc2ReplacementTombstones(r *RuntimeState, recordsRoot string) error {
-	records, failures, err := controller.Ec2RecordsTolerant(recordsRoot)
-	if err != nil {
-		return err
-	}
-	for _, failure := range failures {
-		slog.Warn("could not scan EC2 record", "operation", failure.Operation, "path", failure.Path, "error", failure.Err)
-	}
-	var errs []error
-	for _, rec := range records {
-		if rec.State != controller.Ec2RecordStateCleanedUp || !rec.ReplacementTombstone {
-			continue
-		}
-		err := func() error {
-			if err := os.MkdirAll(filepath.Join(recordsRoot, "locks"), 0o777); err != nil {
-				return err
-			}
-			if err := core.ValidateID("EC2 target", rec.Target); err != nil {
-				return err
-			}
-			lock, ok, err := core.TryAcquireFileLock(filepath.Join(recordsRoot, "locks", rec.Target+".lock"))
-			if err != nil {
-				return err
-			}
-			if !ok {
-				return nil
-			}
-			defer lock.Drop()
-			current, found, err := controller.LoadEc2Record(recordsRoot, rec.Operation)
-			if err != nil || !found {
-				return err
-			}
-			if current.State != controller.Ec2RecordStateCleanedUp || !current.ReplacementTombstone {
-				return nil
-			}
-			// The replacement writer drops this reference only after AWS
-			// cleanup succeeds. A handoff can leave the tombstone as its receipt.
-			row, err := store.LoadEc2HostReplacement(current.Target)
-			if err != nil {
-				return err
-			}
-			if row != nil && row.Phase.IsInFlight() {
-				if op := ec2ReplacementAttempt(*row); op != nil && *op == current.Operation {
-					return nil
-				}
-			}
-			dir, err := current.Directory(recordsRoot)
-			if err != nil {
-				return err
-			}
-			identity := filepath.Join(dir, "id_ed25519")
-			refs, err := store.HasActionableReferencesToEc2Identity(identity)
-			if err != nil {
-				return err
-			}
-			if refs || r.hasPreSwapAdmissionsForEc2Identity(identity) {
-				return nil
-			}
-			return os.RemoveAll(dir)
-		}()
-		if err != nil {
-			errs = append(errs, fmt.Errorf("EC2 tombstone operation %s target %s: %w", rec.Operation, rec.Target, err))
-		}
-	}
-	return errors.Join(errs...)
 }

@@ -89,7 +89,6 @@ func TestEc2ReplacementStartupRecoveryScan(t *testing.T) {
 	configuredOp := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	attemptOp := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	orphanOp := "cccccccccccccccccccccccccccccccc"
-	cleanOp := "dddddddddddddddddddddddddddddddd"
 	oldOp := "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
 	identity := filepath.Join(root, configuredOp, "id_ed25519")
 	ssh := core.SshConnection{Host: "example", IdentityFile: &identity}
@@ -104,7 +103,8 @@ func TestEc2ReplacementStartupRecoveryScan(t *testing.T) {
 	if err := config.SaveTo(configPath); err != nil {
 		t.Fatal(err)
 	}
-	for _, rec := range []controller.Ec2Record{{Operation: configuredOp, Target: "spot", Region: "region", State: controller.Ec2RecordStateActive, Spot: true, AutoReplace: true, InstanceTerminated: true, ReplacementTombstone: true, LaunchSpec: &controller.Ec2LaunchSpec{Runtime: "podman"}}, {Operation: attemptOp, Target: "other", Region: "region", State: controller.Ec2RecordStateActive}, {Operation: orphanOp, Target: "orphan", Region: "region", State: controller.Ec2RecordStateActive}, {Operation: cleanOp, Target: "clean", Region: "region", State: controller.Ec2RecordStateCleanedUp, ReplacementTombstone: true}} {
+	resumeMust(t, store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: configuredOp, TargetName: "spot", Region: "region"}))
+	for _, rec := range []controller.Ec2Record{{Operation: attemptOp, Target: "other", Region: "region", State: controller.Ec2RecordStateActive}, {Operation: orphanOp, Target: "orphan", Region: "region", State: controller.Ec2RecordStateActive}} {
 		if err := os.MkdirAll(filepath.Join(root, rec.Operation), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -184,9 +184,6 @@ func TestEc2ReplacementStartupRecoveryScan(t *testing.T) {
 	}
 	if !got["spot"] || !got["other"] {
 		t.Fatalf("wakes: %v", got)
-	}
-	if _, err := os.Stat(filepath.Join(root, cleanOp)); !os.IsNotExist(err) {
-		t.Fatalf("tombstone still present: %v", err)
 	}
 	joined := strings.Join(notices, "\n")
 	if len(notices) != 3 || !strings.Contains(joined, warning) || strings.Contains(joined, "mj ec2 destroy "+completedOld) || !strings.Contains(joined, "mj ec2 destroy "+orphanOp+" --region region") || !strings.Contains(joined, "visible attention") || strings.Contains(joined, "stale attention") {
@@ -528,9 +525,7 @@ func testEc2ReplacementEndToEnd(t *testing.T, failSwap bool, claimMode string) {
 			env, _ := store.SessionEnvironment(id)
 			t.Logf("session %s: %+v env=%+v", id, session, env)
 		}
-		refs, _ := store.HasActionableReferencesToEc2Identity(key)
-		entries, _ := os.ReadDir(filepath.Join(root, oldOp))
-		t.Fatalf("old dir: %v refs=%v entries=%v row=%+v", err, refs, entries, row)
+		t.Fatalf("old dir: %v row=%+v", err, row)
 	}
 	select {
 	case <-prestage:

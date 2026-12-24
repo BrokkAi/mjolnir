@@ -214,19 +214,27 @@ func TestEc2ReplacementManualDestroyLineageAndSwapGuard(t *testing.T) {
 		})
 	}
 
-	for _, tc := range []struct {
+	for i, tc := range []struct {
 		name           string
 		fail, reserved bool
-	}{{"cleanup auth failure", true, false}, {"cleanup reserved tombstone", false, true}, {"cleanup removes tombstone", false, false}} {
+	}{{"cleanup auth failure", true, false}, {"cleanup with reservation", false, true}, {"cleanup without reservation", false, false}} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := core.Ec2RecordsDir()
-			oldOp := strings.Repeat("c", 32)
+			oldOp := fmt.Sprintf("%032x", i+1)
 			newOp := strings.Repeat("d", 32)
 			dir := filepath.Join(root, oldOp)
 			identity := filepath.Join(dir, "id_ed25519")
 			t.Cleanup(func() { _ = os.RemoveAll(dir) })
 			target := strings.ReplaceAll(tc.name, " ", "-")
-			old := controller.Ec2Record{Operation: oldOp, Target: target, Region: "us-east-1", Account: "123", State: controller.Ec2RecordStateActive, ReplacementTombstone: true, InstanceTerminated: true}
+			old := controller.Ec2Record{Operation: oldOp, Target: target, Region: "us-east-1", Account: "123", State: controller.Ec2RecordStateActive, InstanceTerminated: true}
+			if !tc.fail && !tc.reserved {
+				// Simulate a crash after the termination commit but before the record save.
+				id := "i-gone"
+				old.InstanceID = &id
+				old.LaunchAcknowledged = true
+				resumeMust(t, controller.RecordEc2HostTermination(&old))
+				old.InstanceTerminated = false
+			}
 			if err := old.Save(root); err != nil {
 				t.Fatal(err)
 			}
@@ -248,21 +256,23 @@ func TestEc2ReplacementManualDestroyLineageAndSwapGuard(t *testing.T) {
 			}
 			row = updated
 			if tc.reserved {
-				withOwner(r, func(o *runtimeStateOwner) struct{} {
-					if o.preSwapAdmissions == nil {
-						o.preSwapAdmissions = map[string]int{}
-					}
-					o.preSwapAdmissions[identity]++
-					return struct{}{}
-				})
-				t.Cleanup(func() {
-					withOwner(r, func(o *runtimeStateOwner) struct{} { delete(o.preSwapAdmissions, identity); return struct{}{} })
-				})
+				session := runtimeTestSession("old-session", core.DefaultWorkspaceID, core.SessionStateStopped)
+				session.TargetTemplateID = target
+				session.Target = core.TargetLocatorSshBare{Host: "old", Workspace: "work/" + session.ID}
+				settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "old", IdentityFile: &identity}, WorkspacePrefix: "work", Permissions: core.PermissionModeGuardian})
+				session.TargetRuntime = &settings
+				resumeSaveSession(t, &session)
+				move := retainedStartupTestMove(&session)
+				move.SourceTarget = session.Target
+				resumeMust(t, store.SaveMoveOperation(&move))
+				release, err := r.acquireRecordedEc2AdmissionGuard(identity, target)
+				resumeMust(t, err)
+				t.Cleanup(release)
 			}
 			var notice string
 			ec2ReplacementAWSFixture(t, swapCleanupExecutor{fail: tc.fail})
 			deps := ec2SwapCleanDeps{recordsRoot: root, configPath: config, executorFactory: func(context.Context) core.CommandExecutor { return swapCleanupExecutor{fail: tc.fail} }, notify: func(s string) { notice = s }}
-			got, err := runEc2ReplacementCleanOldHostPhase(t.Context(), r, row, deps)
+			got, err := runEc2ReplacementCleanOldHostPhase(t.Context(), row, deps)
 			if err != nil || got.Phase != core.Ec2ReplacementPhaseCompleted {
 				t.Fatalf("cleanup %+v %v", got, err)
 			}
@@ -288,33 +298,17 @@ func TestEc2ReplacementManualDestroyLineageAndSwapGuard(t *testing.T) {
 			if !strings.Contains(notice, "Replaced Spot host") {
 				t.Fatalf("summary %q", notice)
 			}
-			if !tc.reserved {
-				if found {
-					t.Fatalf("old directory retained %+v", rec)
-				}
-				if _, err := os.Stat(dir); !os.IsNotExist(err) {
-					t.Fatalf("old directory still exists: %v", err)
-				}
-				return
+			if found {
+				t.Fatalf("old directory retained %+v", rec)
 			}
-			if !found || rec.State != controller.Ec2RecordStateCleanedUp || !rec.ReplacementTombstone {
-				t.Fatalf("retained record %+v", rec)
+			if _, err := os.Stat(dir); !os.IsNotExist(err) {
+				t.Fatalf("old directory still exists: %v", err)
 			}
-			if _, err := os.Stat(identity); !os.IsNotExist(err) {
-				t.Fatalf("key survived: %v", err)
+			if dead, err := store.IsEc2OperationTerminated(oldOp); err != nil || !dead {
+				t.Fatalf("missing termination proof: %v", err)
 			}
-			if err := sweepUnreferencedEc2ReplacementTombstones(r, root); err != nil {
-				t.Fatal(err)
-			}
-			if _, found, err := controller.LoadEc2Record(root, oldOp); err != nil || !found {
-				t.Fatalf("reserved record disappeared %v %v", found, err)
-			}
-			withOwner(r, func(o *runtimeStateOwner) struct{} { delete(o.preSwapAdmissions, identity); return struct{}{} })
-			if err := sweepUnreferencedEc2ReplacementTombstones(r, root); err != nil {
-				t.Fatal(err)
-			}
-			if _, found, err := controller.LoadEc2Record(root, oldOp); err != nil || found {
-				t.Fatalf("record not swept %v %v", found, err)
+			if _, err := r.acquireRecordedEc2AdmissionGuard(identity, target); err == nil {
+				t.Fatal("admitted terminated operation")
 			}
 		})
 	}
@@ -326,7 +320,7 @@ func TestEc2ReplacementManualDestroyLineageAndSwapGuard(t *testing.T) {
 		if _, ok, err := store.ClaimEc2HostReplacement(row); err != nil || !ok {
 			t.Fatalf("claim %v %v", ok, err)
 		}
-		got, err := runEc2ReplacementCleanOldHostPhase(t.Context(), r, row, ec2SwapCleanDeps{recordsRoot: root, cloudFactory: func(context.Context, core.Ec2HostReplacementRecord) *controller.Ec2Cloud {
+		got, err := runEc2ReplacementCleanOldHostPhase(t.Context(), row, ec2SwapCleanDeps{recordsRoot: root, cloudFactory: func(context.Context, core.Ec2HostReplacementRecord) *controller.Ec2Cloud {
 			t.Fatal("cloud called for missing old record")
 			return nil
 		}})
@@ -364,7 +358,7 @@ func TestEc2ReplacementUpgradeHandoffDuringCleanAndLock(t *testing.T) {
 	ec2ReplacementAWSEndpoint(t, server)
 	doneCleanup := make(chan error, 1)
 	go func() {
-		got, err := runEc2ReplacementCleanOldHostPhase(context.Background(), r, row, ec2SwapCleanDeps{recordsRoot: root})
+		got, err := runEc2ReplacementCleanOldHostPhase(context.Background(), row, ec2SwapCleanDeps{recordsRoot: root})
 		if err == nil && got.Phase != core.Ec2ReplacementPhaseCleaningOldHost {
 			err = fmt.Errorf("unexpected phase %s", got.Phase)
 		}
@@ -489,67 +483,6 @@ func TestEc2ReplacementUpgradeHandoffDuringConfigLock(t *testing.T) {
 	}
 }
 
-func TestEc2ReplacementSwapAndCleanupContinuesPastUnrelatedTombstoneFailure(t *testing.T) {
-	if !inIsolatedParkedTest(t) {
-		return
-	}
-	installIsolatedWriter(t)
-	r := testRuntimeState(t)
-	root := t.TempDir()
-	config := filepath.Join(t.TempDir(), "config.toml")
-	if err := os.WriteFile(config, []byte("version = 1\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	oldOp, newOp, badOp, goodOp := strings.Repeat("a", 32), strings.Repeat("b", 32), strings.Repeat("c", 32), strings.Repeat("d", 32)
-	old := controller.Ec2Record{Operation: oldOp, Target: "box", Region: "region", Account: "123", State: controller.Ec2RecordStateActive, ReplacementTombstone: true, InstanceTerminated: true}
-	if err := old.Save(root); err != nil {
-		t.Fatal(err)
-	}
-	bad := controller.Ec2Record{Operation: badOp, Target: "../bad", State: controller.Ec2RecordStateCleanedUp, ReplacementTombstone: true}
-	if err := bad.Save(root); err != nil {
-		t.Fatal(err)
-	}
-	good := controller.Ec2Record{Operation: goodOp, Target: "healthy", State: controller.Ec2RecordStateCleanedUp, ReplacementTombstone: true}
-	if err := good.Save(root); err != nil {
-		t.Fatal(err)
-	}
-	row := core.Ec2HostReplacementRecord{TargetName: "box", ReplacementID: "rep", OldOperation: oldOp, CompletedNewOperation: &newOp, Phase: core.Ec2ReplacementPhaseCleaningOldHost, Account: "123", Region: "region", StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
-	if _, ok, err := store.ClaimEc2HostReplacement(row); err != nil || !ok {
-		t.Fatalf("claim: %v", err)
-	}
-	notice := ""
-	ec2ReplacementAWSFixture(t, swapCleanupExecutor{})
-	d := ec2SwapCleanDeps{recordsRoot: root, configPath: config, executorFactory: func(context.Context) core.CommandExecutor { return swapCleanupExecutor{} }, notify: func(msg string) { notice = msg }}
-	got, err := runEc2ReplacementCleanOldHostPhase(t.Context(), r, row, d)
-	if err != nil || got.Phase != core.Ec2ReplacementPhaseCompleted || !strings.Contains(notice, "Replaced Spot host") {
-		t.Fatalf("row %+v notice %q error %v", got, notice, err)
-	}
-	for _, op := range []string{oldOp, goodOp} {
-		if _, err := os.Stat(filepath.Join(root, op)); !os.IsNotExist(err) {
-			t.Fatalf("operation %s still exists: %v", op, err)
-		}
-	}
-	next := row
-	next.OldOperation = newOp
-	next.CompletedNewOperation = nil
-	next.ReplacementID = "next"
-	next.Phase = core.Ec2ReplacementPhaseFencing
-	if _, ok, err := store.ClaimEc2HostReplacement(next); err != nil || !ok {
-		t.Fatalf("next claim %v %v", ok, err)
-	}
-	another := controller.Ec2Record{Operation: strings.Repeat("e", 32), Target: "healthy2", State: controller.Ec2RecordStateCleanedUp, ReplacementTombstone: true}
-	if err := another.Save(root); err != nil {
-		t.Fatal(err)
-	}
-	err = sweepUnreferencedEc2ReplacementTombstones(r, root)
-	if err == nil || !strings.Contains(err.Error(), badOp) || !strings.Contains(err.Error(), bad.Target) {
-		t.Fatalf("sweep error %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(root, another.Operation)); !os.IsNotExist(err) {
-		t.Fatalf("healthy sibling remains: %v", err)
-	}
-}
-
 func TestEc2LostSessionOnReusedHost(t *testing.T) {
 	if !inIsolatedParkedTest(t) {
 		return
@@ -564,7 +497,7 @@ func TestEc2LostSessionOnReusedHost(t *testing.T) {
 	cfg.Machines[machine] = core.MachineSsh{SSH: ssh, WorkspacePrefix: "work"}
 	cfg.Targets["box"] = core.TargetTemplateSshBare{SSH: ssh, WorkspacePrefix: "work", Permissions: core.PermissionModeGuardian}
 	resumeMust(t, cfg.Save())
-	record := controller.Ec2Record{Operation: old, Target: "box", Region: "region", Account: "123", State: controller.Ec2RecordStateCleanedUp, InstanceTerminated: true, ReplacementTombstone: true}
+	record := controller.Ec2Record{Operation: old, Target: "box", Region: "region", Account: "123", State: controller.Ec2RecordStateCleanedUp, InstanceTerminated: true}
 	resumeMust(t, record.Save(root))
 	bad := filepath.Join(root, strings.Repeat("d", 32))
 	resumeMust(t, os.MkdirAll(bad, 0700))

@@ -16,7 +16,7 @@ import (
 )
 
 func TestEc2ReplacementPreprovision(t *testing.T) {
-	for _, mode := range []string{"zero-mirror-handoff", "tombstoned-pause", "deferred-loss", "speculative-failure", "cleaned-receipt", "blocked", "uncertain", "reclaimed", "ready", "quota", "restart", "false", "destroy", "cap", "exhausted", "cleanup-error", "auth", "manual", "shutting"} {
+	for _, mode := range []string{"zero-mirror-handoff", "terminated-pause", "deferred-loss", "speculative-failure", "cleaned-receipt", "blocked", "uncertain", "reclaimed", "ready", "quota", "restart", "false", "destroy", "cap", "exhausted", "cleanup-error", "auth", "manual", "shutting"} {
 		t.Run(mode, func(t *testing.T) { testEc2Preprovision(t, mode) })
 	}
 }
@@ -28,7 +28,7 @@ func testEc2Preprovision(t *testing.T, mode string) {
 	oldOp := f.newOp
 	reclaimed := mode == "reclaimed" || mode == "deferred-loss"
 	retry := reclaimed || mode == "speculative-failure"
-	cleanupFailure := mode == "cleanup-error" || mode == "tombstoned-pause"
+	cleanupFailure := mode == "cleanup-error" || mode == "terminated-pause"
 	old, found, err := controller.LoadEc2Record(f.root, oldOp)
 	if err != nil || !found {
 		t.Fatal(err)
@@ -156,7 +156,7 @@ func testEc2Preprovision(t *testing.T, mode string) {
 		return *attempt, attempt.Save(root)
 	}
 	var interrupted atomic.Bool
-	c.cleanupLocked = func(ctx context.Context, root, _ string, _ *controller.Ec2Cloud, attempt *controller.Ec2Record, retain bool) error {
+	c.cleanupLocked = func(ctx context.Context, root, _ string, _ *controller.Ec2Cloud, attempt *controller.Ec2Record) error {
 		if mode == "speculative-failure" && !interrupted.Swap(true) {
 			close(blocked)
 			<-ctx.Done()
@@ -173,7 +173,7 @@ func testEc2Preprovision(t *testing.T, mode string) {
 		}
 		attempt.State = controller.Ec2RecordStateCleanedUp
 		attempt.InstanceTerminated = true
-		attempt.ReplacementTombstone = retain
+
 		if err := attempt.Save(root); err != nil {
 			return err
 		}
@@ -248,7 +248,7 @@ func testEc2Preprovision(t *testing.T, mode string) {
 	}
 	release()
 	old, found, err = controller.LoadEc2Record(f.root, oldOp)
-	if err != nil || !found || old.InstanceTerminated || old.ReplacementTombstone {
+	if err != nil || !found || old.InstanceTerminated {
 		t.Fatalf("old host %+v %v", old, err)
 	}
 	fake.mu.Lock()
@@ -310,8 +310,8 @@ func testEc2Preprovision(t *testing.T, mode string) {
 				t.Fatal("unconfirmed loss was not cancelled")
 			}
 			old, _, err := controller.LoadEc2Record(f.root, oldOp)
-			if err != nil || old.InstanceTerminated || old.ReplacementTombstone {
-				t.Fatalf("incorrect tombstone %+v %v", old, err)
+			if err != nil || old.InstanceTerminated {
+				t.Fatalf("incorrect termination record %+v %v", old, err)
 			}
 			return
 		}
@@ -321,8 +321,8 @@ func testEc2Preprovision(t *testing.T, mode string) {
 				t.Fatal("auth failure was not aborted and suppressed")
 			}
 			old, _, err := controller.LoadEc2Record(f.root, oldOp)
-			if err != nil || old.InstanceTerminated || old.ReplacementTombstone {
-				t.Fatalf("incorrect tombstone %+v %v", old, err)
+			if err != nil || old.InstanceTerminated {
+				t.Fatalf("incorrect termination record %+v %v", old, err)
 			}
 			s.stop()
 			fake.mu.Lock()
@@ -345,7 +345,7 @@ func testEc2Preprovision(t *testing.T, mode string) {
 		n, flush := checks(), flushes.Load()
 		restart()
 		pollDaemonTest(t, 5*time.Second, "restart", func() bool { return checks() > n && flushes.Load() > flush })
-	case "false", "destroy", "cleanup-error", "tombstoned-pause", "cleaned-receipt":
+	case "false", "destroy", "cleanup-error", "terminated-pause", "cleaned-receipt":
 		if mode == "destroy" {
 			old.DestroyRequested = true
 			if err := old.Save(f.root); err != nil {
@@ -363,7 +363,7 @@ func testEc2Preprovision(t *testing.T, mode string) {
 			}
 			s.stop()
 			rec, found, err := controller.LoadEc2Record(f.root, *row.CurrentAttemptOperation)
-			if err != nil || !found || rec.State != controller.Ec2RecordStateCleanedUp || !rec.ReplacementTombstone || load().Phase != core.Ec2ReplacementPhasePreprovisioning {
+			if err != nil || !found || rec.State != controller.Ec2RecordStateCleanedUp || load().Phase != core.Ec2ReplacementPhasePreprovisioning {
 				t.Fatalf("missing cleanup receipt %+v %v", rec, err)
 			}
 			restart()
@@ -384,16 +384,14 @@ func testEc2Preprovision(t *testing.T, mode string) {
 			release()
 			n := flushes.Load()
 			pollDaemonTest(t, 3*time.Second, "flush after cleanup failure", func() bool { return flushes.Load() > n })
-			if mode == "tombstoned-pause" {
+			if mode == "terminated-pause" {
 				if !paused.PausedBeforeFencing() {
 					t.Fatal("lost fence marker")
 				}
 				s.stop()
 				old.InstanceTerminated = true
-				old.ReplacementTombstone = true
-				if err := old.Save(f.root); err != nil {
-					t.Fatal(err)
-				}
+				resumeMust(t, controller.RecordEc2HostTermination(old))
+				resumeMust(t, os.RemoveAll(filepath.Join(f.root, oldOp)))
 				break
 			}
 			fake.mu.Lock()
@@ -429,7 +427,7 @@ func testEc2Preprovision(t *testing.T, mode string) {
 	fake.verdict = ""
 	fake.reclaimed = reclaimed
 	fake.mu.Unlock()
-	if mode == "tombstoned-pause" {
+	if mode == "terminated-pause" {
 		fake.mu.Lock()
 		fake.verdict = "manual" // A second AWS check would now refuse recovery.
 		fake.mu.Unlock()
@@ -496,7 +494,7 @@ func testEc2Preprovision(t *testing.T, mode string) {
 		fake.mu.Lock()
 		released := fake.released
 		fake.mu.Unlock()
-		if final.CurrentAttemptDisposition != nil || final.CurrentAttemptOperation == nil || *final.CurrentAttemptOperation != *row.CurrentAttemptOperation || !released || launches.Load() != 1 || steps.Load() != 1 || final.LastError == nil || !strings.Contains(*final.LastError, "mj ec2 destroy "+*row.CurrentAttemptOperation+" --region us-east-1") {
+		if final.CurrentAttemptDisposition != nil || final.CurrentAttemptOperation == nil || *final.CurrentAttemptOperation != *row.CurrentAttemptOperation || released != (mode != "terminated-pause") || launches.Load() != 1 || steps.Load() != 1 || final.LastError == nil || !strings.Contains(*final.LastError, "mj ec2 destroy "+*row.CurrentAttemptOperation+" --region us-east-1") {
 			t.Fatal(final)
 		}
 	} else if mode == "cap" {
@@ -605,7 +603,7 @@ func TestEc2PreprovisionAbortRacePreservesConfirmedLoss(t *testing.T) {
 		return "resumed", nil
 	}
 	c.notify = func(msg string) { t.Log(msg) }
-	c.cleanupLocked = func(_ context.Context, root, _ string, _ *controller.Ec2Cloud, rec *controller.Ec2Record, retain bool) error {
+	c.cleanupLocked = func(_ context.Context, root, _ string, _ *controller.Ec2Cloud, rec *controller.Ec2Record) error {
 		cleanups.Add(1)
 		if rec.EipAllocationID != nil {
 			fake.mu.Lock()
@@ -614,7 +612,6 @@ func TestEc2PreprovisionAbortRacePreservesConfirmedLoss(t *testing.T) {
 		}
 		rec.State = controller.Ec2RecordStateCleanedUp
 		rec.InstanceTerminated = true
-		rec.ReplacementTombstone = retain
 		return rec.Save(root)
 	}
 	c.provisionLocked = func(ctx context.Context, root string, cloud *controller.Ec2Cloud, _ core.CommandExecutor, opts controller.Ec2ProvisionPlacementOptions) (controller.Ec2Record, error) {
@@ -805,11 +802,10 @@ func TestEc2PreprovisionConfigChangeSettlesConfirmedLoss(t *testing.T) {
 	c := f.config()
 	c.nowFunc = func() time.Time { return start }
 	c.executorFactory = func(context.Context) core.CommandExecutor { return fake }
-	c.cleanupLocked = func(_ context.Context, root, _ string, _ *controller.Ec2Cloud, rec *controller.Ec2Record, retain bool) error {
+	c.cleanupLocked = func(_ context.Context, root, _ string, _ *controller.Ec2Cloud, rec *controller.Ec2Record) error {
 		cleanups.Add(1)
 		rec.State = controller.Ec2RecordStateCleanedUp
 		rec.InstanceTerminated = true
-		rec.ReplacementTombstone = retain
 		return rec.Save(root)
 	}
 	s := newEc2ReplacementServiceWithConfig(r, t.Context(), c)
@@ -831,7 +827,7 @@ func TestEc2PreprovisionConfigChangeSettlesConfirmedLoss(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(f.root, standbyOp)); !os.IsNotExist(err) {
 		t.Fatalf("cleaned standby dir remained: %v", err)
 	}
-	// Fencing must finish every remaining session and write the old tombstone
+	// Fencing must finish every remaining session and write the old termination record
 	// before ReleasingOldEIP settles the config change to Cancelled.
 	fenced2, err := store.ReadDurableSessionRecord("session-2")
 	if err != nil || fenced2 == nil || fenced2.State != core.SessionStateError || fenced2.Target != nil {
@@ -840,9 +836,12 @@ func TestEc2PreprovisionConfigChangeSettlesConfirmedLoss(t *testing.T) {
 	if len(final.SessionsToResume) != 2 {
 		t.Fatalf("expected both fenced sessions in SessionsToResume, got %+v", final.SessionsToResume)
 	}
+	if dead, err := store.IsEc2OperationTerminated(oldOp); err != nil || !dead {
+		t.Fatalf("missing termination proof: %v", err)
+	}
 	oldAfter, found, err := controller.LoadEc2Record(f.root, oldOp)
-	if err != nil || !found || !oldAfter.InstanceTerminated || !oldAfter.ReplacementTombstone {
-		t.Fatalf("old host missing termination tombstone after cancel: %+v found=%v err=%v", oldAfter, found, err)
+	if err != nil || !found || !oldAfter.InstanceTerminated {
+		t.Fatalf("old host missing termination termination record after cancel: %+v found=%v err=%v", oldAfter, found, err)
 	}
 	if ec2StoppedBeforeConfirmation(final, oldAfter) {
 		t.Fatal("confirmed cancelled replacement must not look stopped before confirmation")
@@ -882,7 +881,7 @@ func TestEc2PreprovisionLaunchingReadyStandbyReclaimAdvancesPlacement(t *testing
 	old.InstanceID = &oldID
 	old.Region = "us-east-1"
 	old.InstanceTerminated = true
-	old.ReplacementTombstone = true
+	resumeMust(t, controller.RecordEc2HostTermination(old))
 	old.LaunchSpec.Zones = []string{"us-east-1a", "us-east-1b"}
 	old.LaunchSpec.InstanceTypes = []string{"c7i.large"}
 	if err := old.Save(f.root); err != nil {
@@ -938,7 +937,7 @@ func TestEc2PreprovisionLaunchingReadyStandbyReclaimAdvancesPlacement(t *testing
 			return controller.NewEc2Cloud(&row.Region, row.AwsProfile, fake)
 		},
 		executorFactory: func(context.Context) core.CommandExecutor { return fake },
-		cleanupLocked: func(_ context.Context, root, _ string, _ *controller.Ec2Cloud, rec *controller.Ec2Record, retain bool) error {
+		cleanupLocked: func(_ context.Context, root, _ string, _ *controller.Ec2Cloud, rec *controller.Ec2Record) error {
 			// By the time cleanup runs, SQLite must already record RefusedCleaning
 			// so any crash before or during cleanup retries cleanup instead of cancelling.
 			saved, err := store.LoadEc2HostReplacement("spot")
@@ -950,7 +949,6 @@ func TestEc2PreprovisionLaunchingReadyStandbyReclaimAdvancesPlacement(t *testing
 			}
 			cleaned.Add(1)
 			rec.State = controller.Ec2RecordStateCleanedUp
-			rec.ReplacementTombstone = retain
 			return rec.Save(root)
 		},
 		provisionLocked: func(_ context.Context, root string, _ *controller.Ec2Cloud, _ core.CommandExecutor, opts controller.Ec2ProvisionPlacementOptions) (controller.Ec2Record, error) {
@@ -993,7 +991,7 @@ func TestEc2PreprovisionStandbyAccountMismatchPausesUntouched(t *testing.T) {
 	old.InstanceID = &oldID
 	old.Region = "us-east-1"
 	old.InstanceTerminated = true
-	old.ReplacementTombstone = true
+	resumeMust(t, controller.RecordEc2HostTermination(old))
 	old.LaunchSpec.Zones = []string{"us-east-1a", "us-east-1b"}
 	old.LaunchSpec.InstanceTypes = []string{"c7i.large"}
 	if err := old.Save(f.root); err != nil {
@@ -1051,7 +1049,7 @@ func TestEc2PreprovisionStandbyAccountMismatchPausesUntouched(t *testing.T) {
 			return controller.NewEc2Cloud(&row.Region, row.AwsProfile, fake)
 		},
 		executorFactory: func(context.Context) core.CommandExecutor { return fake },
-		cleanupLocked: func(context.Context, string, string, *controller.Ec2Cloud, *controller.Ec2Record, bool) error {
+		cleanupLocked: func(context.Context, string, string, *controller.Ec2Cloud, *controller.Ec2Record) error {
 			cleanups.Add(1)
 			return nil
 		},
@@ -1093,7 +1091,7 @@ func TestEc2PreprovisionDeferredStandbyHandoffReclaimAdvancesPlacement(t *testin
 	old.InstanceID = &oldID
 	old.Region = "us-east-1"
 	old.InstanceTerminated = true
-	old.ReplacementTombstone = true
+	resumeMust(t, controller.RecordEc2HostTermination(old))
 	old.LaunchSpec.Zones = []string{"us-east-1a", "us-east-1b"}
 	old.LaunchSpec.InstanceTypes = []string{"c7i.large"}
 	if err := old.Save(f.root); err != nil {
@@ -1148,11 +1146,10 @@ func TestEc2PreprovisionDeferredStandbyHandoffReclaimAdvancesPlacement(t *testin
 			return controller.NewEc2Cloud(&row.Region, row.AwsProfile, fake)
 		},
 		executorFactory: func(context.Context) core.CommandExecutor { return fake },
-		cleanupLocked: func(_ context.Context, root, _ string, _ *controller.Ec2Cloud, rec *controller.Ec2Record, retain bool) error {
+		cleanupLocked: func(_ context.Context, root, _ string, _ *controller.Ec2Cloud, rec *controller.Ec2Record) error {
 			cleanups.Add(1)
 			rec.State = controller.Ec2RecordStateCleanedUp
 			rec.InstanceTerminated = true
-			rec.ReplacementTombstone = retain
 			return rec.Save(root)
 		},
 		provisionLocked: func(ctx context.Context, root string, _ *controller.Ec2Cloud, _ core.CommandExecutor, opts controller.Ec2ProvisionPlacementOptions) (controller.Ec2Record, error) {

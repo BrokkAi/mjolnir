@@ -29,7 +29,6 @@ type Ec2Record struct {
 	InstanceID           *string        `json:"instance_id"`
 	Spot                 bool           `json:"spot,omitempty"`
 	DestroyRequested     bool           `json:"destroy_requested,omitempty"`
-	ReplacementTombstone bool           `json:"replacement_tombstone,omitempty"`
 	ReplacementJobID     *string        `json:"replacement_job_id,omitempty"`
 	AutoReplace          bool           `json:"auto_replace,omitempty"`
 	EipAllocationPending bool           `json:"eip_allocation_pending,omitempty"`
@@ -160,7 +159,6 @@ func (r *Ec2Record) UnmarshalJSON(data []byte) error {
 		ec2DecodeMember(members, "instance_id", &record.InstanceID, false, true),
 		ec2DecodeMember(members, "spot", &record.Spot, false, false),
 		ec2DecodeMember(members, "destroy_requested", &record.DestroyRequested, false, false),
-		ec2DecodeMember(members, "replacement_tombstone", &record.ReplacementTombstone, false, false),
 		ec2DecodeMember(members, "replacement_job_id", &record.ReplacementJobID, false, true),
 		ec2DecodeMember(members, "auto_replace", &record.AutoReplace, false, false),
 		ec2DecodeMember(members, "eip_allocation_pending", &record.EipAllocationPending, false, false),
@@ -398,7 +396,11 @@ func Ec2SaveAttempt(record *Ec2Record, root string) error {
 	}
 	for index := range saved {
 		old := &saved[index]
-		if old.Target == record.Target && old.Operation != record.Operation && old.State == Ec2RecordStateCleanedUp && !old.ReplacementTombstone {
+		// Replacement attempts keep a cleanup receipt until the replacement CAS.
+		if old.Target == record.Target && old.Operation != record.Operation && old.State == Ec2RecordStateCleanedUp && old.ReplacementJobID == nil {
+			if err := RecordEc2HostTermination(old); err != nil {
+				return err
+			}
 			oldDirectory, err := old.Directory(root)
 			if err != nil {
 				return err

@@ -64,7 +64,7 @@ func Ec2SweepUnlinkedInertAttemptsLocked(root, targetName, jobID string, linkedO
 		slog.Warn("could not scan EC2 record", "operation", failure.Operation, "path", failure.Path, "error", failure.Err)
 	}
 	for _, record := range records {
-		if record.Target != targetName || record.ReplacementJobID == nil || *record.ReplacementJobID != jobID || linkedOperation != nil && record.Operation == *linkedOperation || record.State != Ec2RecordStatePreparing || record.InstanceID != nil || record.SpotRequestID != nil || record.LaunchUncertain || record.LaunchAcknowledged || record.EipAllocationPending || record.EipAllocationID != nil || record.PublicIP != nil || record.Platform != nil || record.LocalNVMe || len(record.Attempts) != 0 || record.HostReady || record.DestroyRequested || record.InstanceTerminated || record.InstanceMissing || record.SpotRequestResolved || record.ReplacementTombstone {
+		if record.Target != targetName || record.ReplacementJobID == nil || *record.ReplacementJobID != jobID || linkedOperation != nil && record.Operation == *linkedOperation || record.State != Ec2RecordStatePreparing || record.InstanceID != nil || record.SpotRequestID != nil || record.LaunchUncertain || record.LaunchAcknowledged || record.EipAllocationPending || record.EipAllocationID != nil || record.PublicIP != nil || record.Platform != nil || record.LocalNVMe || len(record.Attempts) != 0 || record.HostReady || record.DestroyRequested || record.InstanceTerminated || record.InstanceMissing || record.SpotRequestResolved {
 			continue
 		}
 		dir, err := record.Directory(root)

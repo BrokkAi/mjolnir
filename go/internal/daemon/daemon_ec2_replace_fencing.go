@@ -16,7 +16,6 @@ func recordSpotHostTerminatedLocked(record *controller.Ec2Record, root string) e
 	if err := controller.RecordEc2HostTermination(record); err != nil {
 		return err
 	}
-	record.ReplacementTombstone = true
 	return record.Save(root)
 }
 
@@ -36,9 +35,14 @@ func runEc2ReplacementFencingPhase(ctx context.Context, r *RuntimeState, row cor
 		}
 		return row, false, err
 	}
-	record, found, err := controller.LoadEc2Record(deps.recordsRoot, row.OldOperation)
-	if err == nil && found && (!record.InstanceTerminated || !record.ReplacementTombstone) {
-		err = recordSpotHostTerminatedLocked(record, deps.recordsRoot)
+	terminated, err := store.IsEc2OperationTerminated(row.OldOperation)
+	if err == nil && !terminated {
+		var record *controller.Ec2Record
+		var found bool
+		record, found, err = controller.LoadEc2Record(deps.recordsRoot, row.OldOperation)
+		if err == nil && found {
+			err = recordSpotHostTerminatedLocked(record, deps.recordsRoot)
+		}
 	}
 	lock.Drop()
 	if err != nil {

@@ -490,9 +490,6 @@ func ec2DestroyLocatedContext(ctx context.Context, args ec2CommandDestroy, root 
 		if err != nil {
 			return err
 		}
-		if saved.ReplacementTombstone {
-			return ec2RemoveLocalKeys(directory)
-		}
 		return os.RemoveAll(directory)
 	}
 	if saved != nil && saved.State != ec2RecordStateActive {
@@ -510,14 +507,8 @@ func ec2DestroyLocatedContext(ctx context.Context, args ec2CommandDestroy, root 
 		if err := controller.RecordEc2HostTermination(saved); err != nil {
 			return err
 		}
-		if saved.ReplacementTombstone {
-			if err := ec2RemoveLocalKeys(directory); err != nil {
-				return err
-			}
-		} else {
-			if err := os.RemoveAll(directory); err != nil {
-				return err
-			}
+		if err := os.RemoveAll(directory); err != nil {
+			return err
 		}
 		fmt.Println(l10n.Fc("EC2 host", "Destroyed %s.", saved.Target))
 		return nil
@@ -620,10 +611,8 @@ func ec2EnsureInstanceNotRunning(record *ec2Record, args ec2AwsArgs) error {
 }
 
 func ec2CleanupRecordContext(ctx context.Context, cloud *controller.Ec2Cloud, record *ec2Record, root string) error {
-	return controller.Ec2CleanupReplacedRecordLocked(ctx, root, core.ConfigPath(), cloud, record, record.ReplacementTombstone)
+	return controller.Ec2CleanupReplacedRecordLocked(ctx, root, core.ConfigPath(), cloud, record)
 }
-
-var ec2RemoveLocalKeys = controller.Ec2RemoveLocalKeys
 
 // ec2Tune re-applies the tuning the bootstrap installs to a host that
 // already exists: the kernel limits land from the same script, over SSH,
