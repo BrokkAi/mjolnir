@@ -6597,6 +6597,12 @@ PRAGMA user_version=%[1]d;`, mirrorManifestRevision)); err != nil {
 		}
 	}
 
+	if version < unfinishedTurnsRevision {
+		if err := migrateUnfinishedTurns(connection); err != nil {
+			return err
+		}
+	}
+
 	// Compatible: older daemons leave the column NULL, which recovery reads as
 	// a wake that recorded no source, and they ignore a value they find.
 	if version < parkedSourceRevision {
