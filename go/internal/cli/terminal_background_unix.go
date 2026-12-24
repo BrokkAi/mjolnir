@@ -45,7 +45,7 @@ func askTerminalBackground(ctx context.Context, terminal *terminalGuard) (*chat.
 		return nil, err
 	}
 	asked := time.Now()
-	replies, err := readTerminalReplies(ctx, terminal.interrupt, input, asked.Add(terminalBackgroundAnswerTimeout))
+	replies, err := readTerminalReplies(ctx, terminal, input, asked.Add(terminalBackgroundAnswerTimeout))
 	if err != nil {
 		return nil, err
 	}
@@ -84,12 +84,13 @@ func consoleInput(console uv.Console) (int, error) {
 // a reply that is already here is still taken from the shell that would read
 // it next.
 //
-// In raw mode a typed Ctrl-C is the byte ETX, which calls interrupt unless it
-// is nil. No reply may contain ETX, so one is a key wherever it arrives, even
-// after an ESC, as it is to a terminal that is not in raw mode. A terminal
-// whose Kitty keyboard protocol is already on sends a sequence instead, which
-// calls interrupt too.
-func readTerminalReplies(ctx context.Context, interrupt func(), input int, deadline time.Time) ([]byte, error) {
+// In raw mode a typed Ctrl-C is the byte ETX, which calls terminal.interrupt
+// unless it is nil. No reply may contain ETX, so one is a key wherever it
+// arrives, even after an ESC, as it is to a terminal that is not in raw mode.
+// A terminal whose Kitty keyboard protocol is already on sends a sequence
+// instead, which calls interrupt too.
+func readTerminalReplies(ctx context.Context, terminal *terminalGuard, input int, deadline time.Time) ([]byte, error) {
+	interrupt := terminal.interrupt
 	// Closing cancel, the write end of a pipe, wakes the poll below when ctx
 	// ends. The close may run twice, here and in the callback, which os.File
 	// allows: the second one does not reach the descriptor.
@@ -136,7 +137,7 @@ func readTerminalReplies(ctx context.Context, interrupt func(), input int, deadl
 			continue
 		}
 		var buffer [1]byte
-		read, err := unix.Read(input, buffer[:])
+		read, err := terminal.readRaw(func() (int, error) { return unix.Read(input, buffer[:]) })
 		switch {
 		case err == nil && read == 1 && buffer[0] == ansi.ETX:
 			if interrupt != nil {
