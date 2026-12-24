@@ -67,25 +67,29 @@ type Coordinator struct {
 	// beforeForcedExit runs before a repeated signal ends the process. It is
 	// set before the listener starts and never changes.
 	beforeForcedExit func()
+	// beforeHangupExit runs before a hangup ends the process. It is set as
+	// beforeForcedExit is.
+	beforeHangupExit func()
 }
 
 // CoordinatorInstall handles this process's termination signals.
-// beforeForcedExit, which may be nil, runs on the signal listener just before
-// a repeated signal ends the process, while the rest of the process still
-// runs, so it must not wait for work that may never end. A hangup does not run
-// it.
-func CoordinatorInstall(beforeForcedExit func()) *Coordinator {
-	return coordinatorInstallMode(false, beforeForcedExit)
+// beforeForcedExit runs just before a repeated signal ends the process, and
+// beforeHangupExit just before a hangup does; either may be nil. They run on
+// the signal listener while the rest of the process still runs, so they must
+// not wait for work that may never end. The terminal is usually gone at a
+// hangup, so beforeHangupExit must not write to it.
+func CoordinatorInstall(beforeForcedExit, beforeHangupExit func()) *Coordinator {
+	return coordinatorInstallMode(false, beforeForcedExit, beforeHangupExit)
 }
 
 // CoordinatorInstallLogin: login owns preparation groups and must unwind on
 // hangup, including repeated signals. The dashboard retains its immediate
 // hangup behavior.
 func CoordinatorInstallLogin() *Coordinator {
-	return coordinatorInstallMode(true, nil)
+	return coordinatorInstallMode(true, nil, nil)
 }
 
-func coordinatorInstallMode(login bool, beforeForcedExit func()) *Coordinator {
+func coordinatorInstallMode(login bool, beforeForcedExit, beforeHangupExit func()) *Coordinator {
 	token, cancel := context.WithCancel(context.Background())
 	coordinator := &Coordinator{
 		token:            token,
@@ -93,6 +97,7 @@ func coordinatorInstallMode(login bool, beforeForcedExit func()) *Coordinator {
 		signalsSeen:      &atomic.Uint32{},
 		login:            login,
 		beforeForcedExit: beforeForcedExit,
+		beforeHangupExit: beforeHangupExit,
 	}
 	// installPlatformSignals is install_unix_signals on Unix and the
 	// Windows listener (with the login close handler) on Windows.
@@ -138,9 +143,13 @@ func (c *Coordinator) receivedSignal(signal terminationSignal) {
 	// SIGHUP means the controlling terminal is gone. A graceful cancel cannot
 	// work then: the UI may never observe the token on the dead tty and the
 	// process survives as a headless CPU spinner. Exit immediately; detached
-	// workers are unaffected and child proxies exit on EOF. There is no
-	// terminal left to restore either, so beforeForcedExit does not run.
+	// workers are unaffected and child proxies exit on EOF. A hangup sent
+	// by hand may leave the terminal open, which is what beforeHangupExit is
+	// for.
 	if signal == signalHangup {
+		if c.beforeHangupExit != nil {
+			c.beforeHangupExit()
+		}
 		os.Exit(exitCode(signal))
 	}
 	switch nextSignalAction(c.signalsSeen) {

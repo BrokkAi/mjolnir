@@ -37,6 +37,8 @@ import (
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/term"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
@@ -1213,22 +1215,35 @@ type dashboardScreen struct {
 	splash *splashPlayback
 }
 
-// enterDashboardScreen takes the terminal and starts reading its input
-// (DashboardScreen::enter).
+// enterDashboardScreen takes this process's terminal and starts reading its
+// input (DashboardScreen::enter). A termination signal that arrives before the
+// terminal is taken is errTerminalEntryInterrupted.
+//
+// Signals are handled before the terminal is taken, so none can end the
+// process with the terminal half taken. From then on mj has to be the
+// terminal's foreground job for a signal to end it (#2339).
 func enterDashboardScreen() (*dashboardScreen, error) {
-	terminal, err := terminalGuardEnter()
-	if err != nil {
-		return nil, err
+	// A process that sets a terminal's modes from the background is stopped,
+	// and handling a signal cannot end it there. So a start in the background
+	// (mj &) stops here, setting the modes that are already set, while signals
+	// still end the process by their default action. If the modes cannot be
+	// read or set, taking the terminal below reports it.
+	if modes, err := term.GetState(os.Stdin.Fd()); err == nil {
+		_ = term.Restore(os.Stdin.Fd(), modes)
 	}
-	events, err := terminal.startInput()
+	terminal := &terminalGuard{console: uv.NewConsole(os.Stdin, os.Stdout, os.Environ())}
+	termination := targets.CoordinatorInstall(terminal.closeForExit, terminal.leaveRawModeForHangup).Token()
+	// The first entry asks the terminal for its background.
+	events, err := terminal.enterAndStartInput(termination, func(ctx context.Context, terminal *terminalGuard) {
+		chat.TerminalBackgroundOrProbe(func() *chat.Rgb { return queryTerminalBackground(ctx, terminal) })
+	})
 	if err != nil {
-		terminal.close()
 		return nil, err
 	}
 	return &dashboardScreen{
 		terminal:    terminal,
 		events:      events,
-		termination: targets.CoordinatorInstall(terminal.closeForExit).Token(),
+		termination: termination,
 	}, nil
 }
 
