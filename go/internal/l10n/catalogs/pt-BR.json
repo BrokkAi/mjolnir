@@ -1167,6 +1167,7 @@
     "AWS returned no instance type": "A AWS não retornou nenhum tipo de instância",
     "AWS target template %s contains an empty optional value": "o modelo de destino da AWS %s contém um valor opcional vazio",
     "AWS target template %s requires region, launch_template, and ssh_user": "o modelo de destino da AWS %s exige region, launch_template e ssh_user",
+    "Abort Git operations in progress across this session? [y/N] ": "Abortar as operações do Git em andamento em toda esta sessão? [y/N] ",
     "Abort any in-progress Git operation (merge, rebase, cherry-pick, revert, am, bisect)": "Abortar qualquer operação do Git em andamento (merge, rebase, cherry-pick, revert, am, bisect)",
     "Abort any in-progress Git operation before moving": "Abortar qualquer operação do Git em andamento antes da movimentação",
     "Absolute project directory on the remote machine:": "Diretório absoluto do projeto na máquina remota:",
@@ -1922,6 +1923,7 @@
       "other": "Descartar %d rascunhos salvos e qualquer texto não enviado da caixa de mensagem."
     },
     "Discard all": "Descartar tudo",
+    "Discard all untracked files, nested repositories and stashes across this session (all repositories and linked worktrees), and any keep files this Move does not carry, including unreadable or newly changed files? [y/N] ": "Descartar todos os arquivos não rastreados, repositórios aninhados e stashes desta sessão (todos os repositórios e árvores de trabalho vinculadas), e os arquivos de conservação que esta movimentação não levar, incluindo arquivos ilegíveis ou alterados recentemente? [y/N] ",
     "Discard and suspend": "Descartar e suspender",
     "Discard settings": "Descartar as configurações",
     "Discard unsaved changes?": "Descartar as alterações não salvas?",
@@ -4683,6 +4685,7 @@
     "cancelled pending container upgrade": "upgrade do contêiner pendente cancelado",
     "cancelling the turn on %s": "cancelando o turno em %s",
     "cannot infer region from --zone": "não é possível inferir a região a partir de --zone",
+    "cannot move until these blockers are resolved:\n%s": "não é possível mover até que estes bloqueios sejam resolvidos:\n%s",
     "cannot parse float from empty string": "não é possível ler um número decimal de uma string vazia",
     "cannot parse integer from empty string": "não é possível interpretar um inteiro a partir de uma string vazia",
     "cannot preserve storage of an auto-remove container": "não é possível preservar o armazenamento de um contêiner de remoção automática",

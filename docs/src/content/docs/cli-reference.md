@@ -292,6 +292,12 @@ as `--cleanup <operation-id>` and confirm with `--yes`; `--cleanup` without
 `--yes` is refused.
 
 An interactive invocation prepares the destination and asks for confirmation.
+Before that, it lists what the move would lose and asks about untracked files
+and about in-progress Git operations separately, unless you passed the flag for
+them. If something blocks the move, such as a submodule with uncommitted
+changes, it lists the blockers with their fixes and stops. Neither happens with
+`--yes`: pass `--discard-untracked` or `--abort-operation` yourself.
+
 `--yes` confirms the interruption for unattended use, but it does not choose
 what to do with queued work. If commands are pending, unattended use must pass
 `--queue discard` or `--queue start`; discard is the default only in an
