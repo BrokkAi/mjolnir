@@ -1307,7 +1307,8 @@ func TestARepeatedSignalEndsAStuckQuitAndRestoresTheTerminal(t *testing.T) {
 	}{
 		{syscall.SIGTERM, syscall.SIGTERM},
 		{syscall.SIGINT, syscall.SIGINT},
-		// A hangup says the terminal is gone, so nothing is written to it.
+		// A hangup says the terminal is gone, so nothing is written to it. If
+		// it is still there, raw mode is off all the same.
 		{syscall.SIGTERM, syscall.SIGHUP},
 	} {
 		t.Run(fmt.Sprintf("%s then %s", test.first, test.second), func(t *testing.T) {
@@ -1329,6 +1330,7 @@ func TestARepeatedSignalEndsAStuckQuitAndRestoresTheTerminal(t *testing.T) {
 			if want := 128 + int(test.second); status.ExitCode() != want {
 				t.Fatalf("PTY child exit: %s, want status %d", status, want)
 			}
+			requireRestoredFlags(t, master, fixture.originalTermios)
 			if test.second == syscall.SIGHUP {
 				drain(t, master, output)
 				if text := output.String(); strings.Contains(text, leaveScreen) {
@@ -1336,7 +1338,6 @@ func TestARepeatedSignalEndsAStuckQuitAndRestoresTheTerminal(t *testing.T) {
 				}
 				return
 			}
-			requireRestoredFlags(t, master, fixture.originalTermios)
 			waitForOutput(t, master, output, leaveScreen+"\x1b[?25h", time.Now().Add(ptyTimeout))
 			// Neither a frame nor the ordinary quit's message follows.
 			text := output.String()
@@ -1408,6 +1409,7 @@ func TestASignalWhileTheDashboardTakesTheTerminalRestoresIt(t *testing.T) {
 			took := time.Since(signalled)
 			drain(t, master, output)
 			after := strings.TrimPrefix(output.String(), before)
+			requireRestoredFlags(t, master, fixture.originalTermios)
 			if test.signal == syscall.SIGHUP {
 				if want := 128 + int(syscall.SIGHUP); status.ExitCode() != want {
 					t.Fatalf("PTY child exit: %s, want status %d", status, want)
@@ -1420,7 +1422,6 @@ func TestASignalWhileTheDashboardTakesTheTerminalRestoresIt(t *testing.T) {
 			if !status.Success() {
 				t.Fatalf("PTY child exit: %s", status)
 			}
-			requireRestoredFlags(t, master, fixture.originalTermios)
 			// The alternate screen was not entered, so it is not left either.
 			if strings.Contains(output.String(), "\x1b[?1049") {
 				t.Fatalf("the interrupted start touched the alternate screen: %q", output.raw)
@@ -1429,6 +1430,45 @@ func TestASignalWhileTheDashboardTakesTheTerminalRestoresIt(t *testing.T) {
 			// the splash the exit also detaches from the daemon.
 			if test.args == nil && took > 1500*time.Millisecond {
 				t.Fatalf("%s took %s to end the start", test.signal, took)
+			}
+		})
+	}
+}
+
+// A closed terminal hangs up on the dashboard and takes no more modes or
+// output. The dashboard must end then, not wait for either.
+func TestTheDashboardEndsWhenItsTerminalCloses(t *testing.T) {
+	for _, running := range []bool{false, true} {
+		t.Run(fmt.Sprintf("running=%t", running), func(t *testing.T) {
+			storage, command := dashboardPtyCommand(t, true, false, false, nil, nil, setupDone, nil)
+			var fixture *dashboardPty
+			if running {
+				fixture = startDashboardPty(t, storage, command)
+				waitForReady(t, fixture.child.child, fixture.master, fixture.output, readyMarker)
+			} else {
+				fixture = openDashboardPty(t, storage, command)
+				for deadline := time.Now().Add(startupTimeout); !strings.Contains(fixture.output.String(), backgroundQuery); time.Sleep(time.Millisecond) {
+					drain(t, fixture.master, fixture.output)
+					if time.Now().After(deadline) {
+						t.Fatalf("mj never asked for the background: %q", fixture.output.raw)
+					}
+				}
+			}
+			t.Cleanup(fixture.child.kill)
+			fixture.reader.close(fixture.master)
+			if err := fixture.pty.Close(); err != nil {
+				t.Fatal(err)
+			}
+			fixture.pty = nil
+			select {
+			case <-fixture.child.done:
+			case <-time.After(ptyTimeout):
+				t.Fatal("mj outlived its terminal")
+			}
+			// Exiting for the signal races with exiting for the failed
+			// terminal, so either status is right, but not a success.
+			if status := fixture.child.tryWait(); status.Success() {
+				t.Fatalf("PTY child exit: %s", status)
 			}
 		})
 	}

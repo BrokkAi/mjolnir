@@ -773,6 +773,30 @@ func TestAForcedExitWhileTheTerminalIsBeingTakenUndoesOnlyWhatWasTaken(t *testin
 	}
 }
 
+// A hangup turns raw mode off without waiting for the entry, so it can come
+// at any point of it. Raw mode must not outlast it, or come back.
+func TestAHangupAtAnyPointOfTheEntryLeavesRawModeOff(t *testing.T) {
+	terminal := newFakeTerminal(t, 80, 24, true)
+	cooked := terminal.state()
+	for round := range 200 {
+		guard := &terminalGuard{console: uv.NewConsole(terminal.pty.Slave(), terminal.pty.Slave(), []string{"TERM=xterm-256color"})}
+		entered := make(chan error, 1)
+		go func() { entered <- guard.enter(context.Background(), askNothing) }()
+		time.Sleep(time.Duration(round%20) * 5 * time.Microsecond)
+		guard.leaveRawModeForHangup()
+		if got := terminal.state(); got != cooked {
+			t.Fatalf("round %d: the hangup left the terminal in raw mode:\n got %s\nwant %s", round, got, cooked)
+		}
+		if err := <-entered; err != nil && !errors.Is(err, errTerminalEntryInterrupted) {
+			t.Fatalf("round %d: the entry ended with %v", round, err)
+		}
+		if got := terminal.state(); got != cooked {
+			t.Fatalf("round %d: raw mode came back after the hangup:\n got %s\nwant %s", round, got, cooked)
+		}
+		guard.close()
+	}
+}
+
 // A terminal that takes no output blocks the loop inside a write. The exit
 // must not wait for that, and must still turn raw mode off.
 func TestAForcedExitDoesNotWaitForATerminalThatTakesNoOutput(t *testing.T) {

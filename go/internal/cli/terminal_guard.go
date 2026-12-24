@@ -26,7 +26,6 @@ import (
 	"os/signal"
 	"runtime"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -81,7 +80,7 @@ const terminalInputStopWait = 500 * time.Millisecond
 const terminalExitWait = 2 * terminalInputStopWait
 
 // terminalGuard owns the terminal while a dashboard runs. The dashboard's
-// loop calls it, except for closeForExit.
+// loop calls it, except for closeForExit and leaveRawModeForHangup.
 //
 // A guard with only its console has not touched the terminal. enter takes the
 // terminal one step at a time and records each step, so the guard can be
@@ -109,12 +108,13 @@ type terminalGuard struct {
 	title *string
 	// closed is whether the terminal has been given back.
 	closed bool
-	// rawMode is whether raw mode was turned on. It is atomic because a
-	// forced exit that stopped waiting for mu reads it.
-	rawMode atomic.Bool
-	// rawModeLeft keeps the two that may turn raw mode off, the restore and a
-	// forced exit that stopped waiting for it, from doing so at once.
-	rawModeLeft sync.Once
+	// rawMu is held while raw mode is turned on or off, and never for a write
+	// to the terminal. So a hangup, or a forced exit that stopped waiting for
+	// mu, can turn raw mode off whatever holds mu.
+	rawMu sync.Mutex
+	// rawModeLeft is whether raw mode was turned off for good. rawMu guards
+	// it.
+	rawModeLeft bool
 
 	// renderer diffs screen onto the terminal. Its output waits in pending
 	// until draw wraps it in a synchronized update and writes it at once.
@@ -154,11 +154,7 @@ func (g *terminalGuard) enter(termination context.Context, askBackground func(co
 	}
 	if err := g.take(func() error {
 		g.noticeOwnership = claimTerminalNotices()
-		if _, err := g.console.MakeRaw(); err != nil {
-			return l10n.Errorf("enable terminal raw mode: %w", err)
-		}
-		g.rawMode.Store(true)
-		return nil
+		return g.enterRawMode()
 	}); err != nil {
 		return err
 	}
@@ -395,7 +391,9 @@ func (g *terminalGuard) closeForExit() {
 	select {
 	case <-restored:
 	case <-time.After(terminalExitWait):
-		g.leaveRawMode()
+		if err := g.leaveRawMode(); err != nil {
+			slog.Warn("could not disable terminal raw mode", "error", err)
+		}
 		slog.Warn("the terminal accepted no output, so the forced exit only turned its raw mode off")
 	}
 }
@@ -427,7 +425,9 @@ func (g *terminalGuard) restoreLocked() {
 				slog.Warn("could not restore terminal screen and input modes", "error", err)
 			}
 		}
-		g.leaveRawMode()
+		if err := g.leaveRawMode(); err != nil {
+			slog.Warn("could not disable terminal raw mode", "error", err)
+		}
 		if g.screenTaken {
 			if err := g.writeLocked(ansi.ShowCursor); err != nil {
 				slog.Warn("could not show terminal cursor", "error", err)
@@ -440,17 +440,39 @@ func (g *terminalGuard) restoreLocked() {
 	g.closed = true
 }
 
+// leaveRawModeForHangup turns raw mode off for a process that a hangup is
+// about to end. A terminal that is still open, because the hangup was sent by
+// hand, gets its own modes back; one that is gone refuses. Nothing is written
+// to either.
+func (g *terminalGuard) leaveRawModeForHangup() {
+	if err := g.leaveRawMode(); err != nil {
+		slog.Debug("the terminal is gone, so its raw mode was not turned off", "error", err)
+	}
+}
+
+// enterRawMode turns raw mode on, unless it was turned off for good.
+func (g *terminalGuard) enterRawMode() error {
+	g.rawMu.Lock()
+	defer g.rawMu.Unlock()
+	if g.rawModeLeft {
+		return errTerminalEntryInterrupted
+	}
+	if _, err := g.console.MakeRaw(); err != nil {
+		return l10n.Errorf("enable terminal raw mode: %w", err)
+	}
+	return nil
+}
+
 // leaveRawMode puts the terminal's own input and output modes back, if raw
-// mode was turned on.
-func (g *terminalGuard) leaveRawMode() {
-	g.rawModeLeft.Do(func() {
-		if !g.rawMode.Load() {
-			return
-		}
-		if err := g.console.Restore(); err != nil {
-			slog.Warn("could not disable terminal raw mode", "error", err)
-		}
-	})
+// mode was turned on, and keeps it from being turned on again.
+func (g *terminalGuard) leaveRawMode() error {
+	g.rawMu.Lock()
+	defer g.rawMu.Unlock()
+	if g.rawModeLeft {
+		return nil
+	}
+	g.rawModeLeft = true
+	return g.console.Restore()
 }
 
 // terminalInput is what reads and decodes the terminal's input.

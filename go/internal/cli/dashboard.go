@@ -1222,7 +1222,7 @@ type dashboardScreen struct {
 // process with the terminal half taken.
 func enterDashboardScreen() (*dashboardScreen, error) {
 	terminal := &terminalGuard{console: uv.NewConsole(os.Stdin, os.Stdout, os.Environ())}
-	termination := targets.CoordinatorInstall(terminal.closeForExit).Token()
+	termination := targets.CoordinatorInstall(terminal.closeForExit, terminal.leaveRawModeForHangup).Token()
 	// The first entry asks the terminal for its background.
 	if err := terminal.enter(termination, func(ctx context.Context, terminal *terminalGuard) {
 		chat.TerminalBackgroundOrProbe(func() *chat.Rgb { return queryTerminalBackground(ctx, terminal) })
