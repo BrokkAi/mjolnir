@@ -5,11 +5,16 @@ package core
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
 func TestMemoryWirePreservesLegacyBytesAndRejectsCorruptCompression(t *testing.T) {
@@ -72,7 +77,7 @@ func TestARelayResponseDecodesInAnyFieldOrder(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		members, err := relayOrderedObject(written)
+		members, _, err := serdejson.Members(written)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -80,8 +85,9 @@ func TestARelayResponseDecodesInAnyFieldOrder(t *testing.T) {
 		reversed.WriteString(`{"added_later":{"x":1}`)
 		for _, member := range slices.Backward(members) {
 			reversed.WriteByte(',')
-			relayWriteKey(&reversed, member.key)
-			reversed.Write(member.value)
+			reversed.Write(member.Literal)
+			reversed.WriteByte(':')
+			reversed.Write(member.Value)
 		}
 		reversed.WriteByte('}')
 		text := reversed.String()
@@ -1446,5 +1452,240 @@ func TestIdleParkMembersAreAbsentUnlessTheReservationIsForParking(t *testing.T) 
 		RelayRequestSupportedAt(parked, 129) || !RelayRequestSupportedAt(parked, 130) ||
 		!RelayRequestSupportedAt(RelayRequestReserveIdle{CommandID: "c"}, 128) {
 		t.Fatal("park protocol boundary")
+	}
+}
+
+// Each level a value nests in used to encode or decode its bytes again, so a
+// large frame cost 10 passes to write and 18 to 26 to read. A pass that
+// repeats the work also copies the bytes, so the bytes allocated show it.
+//
+// Hard-won: #2564: large relay frames were scanned once or more per nesting level
+func TestALargeRelayFrameIsCopiedAFixedNumberOfTimes(t *testing.T) {
+	chunk := strings.Repeat("QUJD", 1<<20)
+	request := RelayRequestEnvelope{RequestID: "r", ProtocolVersion: RelayProtocolVersion, Request: RelayRequestProjectMemoryTransfer{
+		Action: ProjectMemoryTransferActionAppendUpload{Chunk: chunk},
+	}}
+	response := RelayResponseEnvelope{RequestID: "r", ProtocolVersion: RelayProtocolVersion, Body: RelayResponseBodyOk{
+		Payload: RelayResponsePayloadProjectMemoryTransfer{Result: ProjectMemoryTransferResultSnapshotPage{Chunk: chunk}},
+	}}
+	requestFrame, responseFrame := encodedFrame(t, request), encodedFrame(t, response)
+	for _, step := range []struct {
+		name   string
+		copies uint64
+		run    func() error
+	}{
+		// The encoder's buffer grows by doubling, then its bytes are cloned.
+		{"encode a request", 5, func() error { _, err := SerdeJSON(request); return err }},
+		{"encode a response", 5, func() error { _, err := SerdeJSON(response); return err }},
+		{"decode a request", 1, func() error {
+			if decoded := DecodeRelayRequest(requestFrame); !reflect.DeepEqual(decoded, DecodedRelayRequestKnown{Envelope: &request}) {
+				return fmt.Errorf("decoded as %T", decoded)
+			}
+			return nil
+		}},
+		{"decode a response", 1, func() error {
+			var decoded RelayResponseEnvelope
+			return json.Unmarshal(responseFrame, &decoded)
+		}},
+	} {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		if err := step.run(); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		runtime.ReadMemStats(&after)
+		allocated := after.TotalAlloc - before.TotalAlloc
+		if limit := step.copies*uint64(len(chunk)) + 1<<20; allocated > limit {
+			t.Errorf("%s allocated %d bytes for a %d byte chunk, want at most %d", step.name, allocated, len(chunk), limit)
+		}
+		t.Logf("%s: %.2f copies", step.name, float64(allocated)/float64(len(chunk)))
+	}
+}
+
+func encodedFrame(t *testing.T, envelope any) []byte {
+	t.Helper()
+	encoded, err := SerdeJSON(envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encoded
+}
+
+// The decoders under a checked frame only split it, so an exported one has to
+// refuse malformed JSON itself, wherever in the document it is.
+func TestExportedRelayDecodersRefuseMalformedJSON(t *testing.T) {
+	for name, decode := range map[string]func([]byte) error{
+		"RelayCommand":                func(data []byte) error { _, err := UnmarshalRelayCommandJSON(data); return err },
+		"HarnessPreparation":          func(data []byte) error { _, err := UnmarshalHarnessPreparationJSON(data); return err },
+		"RelayObservation":            func(data []byte) error { _, err := UnmarshalRelayObservationJSON(data); return err },
+		"RelayCommandOutcome":         func(data []byte) error { _, err := UnmarshalRelayCommandOutcomeJSON(data); return err },
+		"WorkerEvent":                 func(data []byte) error { _, err := UnmarshalWorkerEventJSON(data); return err },
+		"KnownFileState":              func(data []byte) error { _, err := UnmarshalKnownFileStateJSON(data); return err },
+		"GitCapture":                  func(data []byte) error { _, err := UnmarshalGitCaptureJSON(data); return err },
+		"SyncFileDelta":               func(data []byte) error { _, err := UnmarshalSyncFileDeltaJSON(data); return err },
+		"ProjectMemoryWireTree":       func(data []byte) error { _, err := UnmarshalProjectMemoryWireTreeJSON(data); return err },
+		"ProjectMemoryTransferAction": func(data []byte) error { _, err := UnmarshalProjectMemoryTransferActionJSON(data); return err },
+		"ProjectMemoryUploadKind":     func(data []byte) error { _, err := UnmarshalProjectMemoryUploadKindJSON(data); return err },
+		"ProjectMemoryTransferResult": func(data []byte) error { _, err := UnmarshalProjectMemoryTransferResultJSON(data); return err },
+		"RelayRequest":                func(data []byte) error { _, err := UnmarshalRelayRequestJSON(data); return err },
+		"ReviewerRequest":             func(data []byte) error { _, err := UnmarshalReviewerRequestJSON(data); return err },
+		"RelayResponseBody":           func(data []byte) error { _, err := UnmarshalRelayResponseBodyJSON(data); return err },
+		"RelayResponsePayload":        func(data []byte) error { _, err := UnmarshalRelayResponsePayloadJSON(data); return err },
+		"RelayErrorDetail":            func(data []byte) error { _, err := UnmarshalRelayErrorDetailJSON(data); return err },
+		"SuspendBusyReason":           func(data []byte) error { _, err := UnmarshalSuspendBusyReasonJSON(data); return err },
+		"TurnInterruptTarget":         func(data []byte) error { _, err := UnmarshalTurnInterruptTargetJSON(data); return err },
+	} {
+		for _, malformed := range []string{
+			``, `{`, `{"type":"x"} y`, `{"type":"x","other":{]}`, `{"type":"x","data":{"a":01}}`, "{\"type\":\"x\",\"data\":\"\x01\"}",
+		} {
+			var syntax *json.SyntaxError
+			if err := decode([]byte(malformed)); !errors.As(err, &syntax) {
+				t.Errorf("%s of %q: %v, want a syntax error", name, malformed, err)
+			}
+		}
+	}
+}
+
+// An event keeps the bytes its observation was read from. They must be its
+// own: shared, they would keep a whole frame in memory and change with it.
+func TestADecodedRelayEventDoesNotShareTheFrame(t *testing.T) {
+	frame := encodedFrame(t, RelayEvent{Format: 2, Ordinal: 1, Observation: RelayObservationWarning{Message: "kept"}})
+	var event RelayEvent
+	if err := json.Unmarshal(frame, &event); err != nil {
+		t.Fatal(err)
+	}
+	want := string(event.observationJSON)
+	clear(frame)
+	if got := string(event.observationJSON); got != want || !strings.Contains(got, "kept") {
+		t.Fatalf("the event's bytes changed with the frame: %q, want %q", got, want)
+	}
+}
+
+// Requests with a form for older peers are rewritten only for those peers: a
+// member is sent from the protocol that added it, and a peer that takes every
+// member is written the request itself, not a separate encoding of it.
+func TestRequestsAreRewrittenOnlyForPeersThatNeedIt(t *testing.T) {
+	sync := RelayRequestPrepareSync{
+		Repositories: []SyncRepository{{
+			ID: "r", Checkout: "/r", Managed: true, Borrowed: true, AcceptedOrigin: AcceptedOrigin{Kind: AcceptedOriginKindNoOrigin},
+		}},
+		ReportDirectories: &[]string{"/reports"},
+	}
+	terminal := RelayRequestSessionTerminal{Operation: RelaySessionTerminalWrite, TerminalID: "t", InputAttachment: "viewer", InputSequence: 7}
+	for _, step := range []struct {
+		request RelayRequest
+		added   map[string]uint32
+	}{
+		{sync, map[string]uint32{
+			"report_directories": RelaySyncReportDirectoriesProtocol, "accepted_origin": RelaySyncReportDirectoriesProtocol,
+			"managed": RelayManagedWorktreeSyncProtocol, "borrowed": RelaySyncRepositoryBorrowedProtocol, "checkout": 0,
+		}},
+		{terminal, map[string]uint32{
+			"input_attachment": RelaySessionTerminalInputProtocol, "input_sequence": RelaySessionTerminalInputProtocol, "terminal_id": 0,
+		}},
+	} {
+		newest := slices.Max(slices.Collect(maps.Values(step.added)))
+		for version := RelayLegacyMailboxProtocol; version <= RelayProtocolVersion; version++ {
+			envelope := RelayRequestEnvelope{RequestID: "r", ProtocolVersion: version, Request: step.request}
+			frame := string(encodedFrame(t, envelope))
+			for member, since := range step.added {
+				if sent := strings.Contains(frame, `"`+member+`":`); sent != (version >= since) {
+					t.Errorf("protocol %d, %q sent: %v: %s", version, member, sent, frame)
+				}
+			}
+			forPeer, err := envelope.requestForPeer()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, rewritten := forPeer.(json.RawMessage); rewritten != (version < newest) {
+				t.Errorf("protocol %d, %T encoded separately: %v", version, step.request, rewritten)
+			}
+		}
+	}
+}
+
+// encoding/json matches a member name that differs only in case and keeps the
+// last of repeated members. It also decodes a json.RawMessage into the bytes
+// the field already has, which here are the frame's own.
+func TestRawMembersFollowEncodingJSONAndLeaveTheFrameAlone(t *testing.T) {
+	type target struct {
+		ID   int             `json:"id"`
+		Body json.RawMessage `json:"body_rest"`
+	}
+	names := []string{"body_rest", "BODY_REST", "Body_Rest", "body_re\u017ft", "bodyrest", "body-rest"}
+	for _, first := range names {
+		for _, second := range names {
+			for _, values := range [][2]string{{`"long value"`, `1`}, {`1`, `"long value"`}, {`{"a":1}`, `null`}} {
+				frame := fmt.Sprintf(`{%q:%s,"ID":1,%q:%s,"id":2}`, first, values[0], second, values[1])
+				var want, got target
+				if err := json.Unmarshal([]byte(frame), &want); err != nil {
+					t.Fatal(err)
+				}
+				data := []byte(frame)
+				if err := relayUnmarshalRaw(data, &got); err != nil {
+					t.Fatal(err)
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("%s decoded as %d %s, want %d %s", frame, got.ID, got.Body, want.ID, want.Body)
+				}
+				_ = append(got.Body, "overwrites what follows"...)
+				if string(data) != frame {
+					t.Errorf("decoding changed the frame %s to %s", frame, data)
+				}
+			}
+		}
+	}
+}
+
+// A pointer to a variant is a variant too, and is written as the value is: in
+// the older form for an older peer, and flattened into a response.
+func TestEnvelopesWritePointersAsTheirValues(t *testing.T) {
+	sync := RelayRequestPrepareSync{
+		Repositories:      []SyncRepository{{ID: "r", Checkout: "/r", Managed: true, Borrowed: true}},
+		ReportDirectories: &[]string{"/reports"},
+	}
+	terminal := RelayRequestSessionTerminal{Operation: RelaySessionTerminalWrite, InputAttachment: "viewer", InputSequence: 7}
+	ok := RelayResponseBodyOk{Payload: RelayResponsePayloadProjectMemoryTransfer{Result: ProjectMemoryTransferResultSnapshotPage{Chunk: "c"}}}
+	failure := RelayResponseBodyError{Error: RelayProtocolError{Code: "internal", Message: "m"}}
+	for _, version := range []uint32{RelayLegacyMailboxProtocol, RelaySyncReportDirectoriesProtocol, RelaySyncRepositoryBorrowedProtocol, RelayProtocolVersion} {
+		for _, pair := range [][2]RelayRequest{{sync, &sync}, {terminal, &terminal}} {
+			value := encodedFrame(t, RelayRequestEnvelope{RequestID: "r", ProtocolVersion: version, Request: pair[0]})
+			pointer := encodedFrame(t, RelayRequestEnvelope{RequestID: "r", ProtocolVersion: version, Request: pair[1]})
+			if !bytes.Equal(pointer, value) {
+				t.Errorf("protocol %d: a pointer is written %s, its value %s", version, pointer, value)
+			}
+		}
+		for _, missing := range []RelayRequest{nil, (*RelayRequestPrepareSync)(nil), (*RelayRequestSessionTerminal)(nil)} {
+			frame := encodedFrame(t, RelayRequestEnvelope{RequestID: "r", ProtocolVersion: version, Request: missing})
+			if !bytes.HasSuffix(frame, []byte(`"request":null}`)) {
+				t.Errorf("protocol %d: %T is written %s", version, missing, frame)
+			}
+		}
+	}
+	for _, pair := range [][2]RelayResponseBody{{ok, &ok}, {failure, &failure}} {
+		value, pointer := encodedFrame(t, RelayResponseEnvelope{Body: pair[0]}), encodedFrame(t, RelayResponseEnvelope{Body: pair[1]})
+		if !bytes.Equal(pointer, value) {
+			t.Errorf("a pointer is written %s, its value %s", pointer, value)
+		}
+	}
+	for _, missing := range []RelayResponseBody{nil, (*RelayResponseBodyOk)(nil), (*RelayResponseBodyError)(nil)} {
+		if _, err := SerdeJSON(RelayResponseEnvelope{Body: missing}); err == nil || !strings.Contains(err.Error(), "relay response body is not an object") {
+			t.Errorf("%T: %v", missing, err)
+		}
+	}
+}
+
+// The depth limit counts from the frame, not from the member that is deep, so
+// what this accepts is what encoding/json accepts.
+func TestARequestFrameIsRefusedOneLevelPastTheDepthLimit(t *testing.T) {
+	const limit = 10000 // encoding/json's maximum nesting depth
+	for _, depth := range []int{limit, limit + 1} {
+		arrays := depth - 2 // inside the frame and its request
+		frame := []byte(`{"request_id":"r","protocol_version":123,"request":{"method":"nope","params":` +
+			strings.Repeat("[", arrays) + strings.Repeat("]", arrays) + `}}`)
+		_, unknown := DecodeRelayRequest(frame).(DecodedRelayRequestUnknown)
+		if unknown != (depth <= limit) || unknown != json.Valid(frame) {
+			t.Errorf("%d levels: read as a request: %v, valid JSON: %v", depth, unknown, json.Valid(frame))
+		}
 	}
 }
