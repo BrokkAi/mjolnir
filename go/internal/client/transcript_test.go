@@ -575,15 +575,12 @@ func TestParkedOutputPreservesEntryReuseAcrossPrefixAndTail(t *testing.T) {
 	session.AppliedEventOrdinal = 301
 	previous := MaterializedChatEntries(&session)
 	pointer := unsafe.StringData(previous[1].Text)
-	reused := MaterializedChatEntriesReusing(&session, 0, previous)
+	reused := MaterializedChatEntriesReusing(&session, previous)
 	if unsafe.StringData(reused[1].Text) != pointer {
 		t.Fatal("an unchanged entry was rebuilt")
 	}
-	split := len(session.Transcript) - TailSeedItems
-	entries := TranscriptEntriesReusing(session.Transcript[:split], 301, nil)
-	entries = append(entries, MaterializedChatEntriesReusing(&session, split, nil)...)
 	count := 0
-	for _, entry := range entries {
+	for _, entry := range reused {
 		count += strings.Count(entry.Text, "unique parked output")
 		for _, content := range entry.ToolContent {
 			count += strings.Count(content, "unique parked output")
@@ -607,7 +604,7 @@ func TestAdvancingTranscriptWindowPreservesComputedToolDiffstats(t *testing.T) {
 	session.Transcript = session.Transcript[1:]
 	session.Transcript = append(session.Transcript, transcriptItem(4, core.TranscriptBodyUser{Content: transcriptUserContent("continue")}))
 	session.AppliedEventOrdinal = 4
-	reused := MaterializedChatEntriesReusing(&session, 0, previous)
+	reused := MaterializedChatEntriesReusing(&session, previous)
 	if !slices.Equal(reused[0].ToolDiffstats, diffstats["item-2"]) {
 		t.Fatalf("diffstats %v", reused[0].ToolDiffstats)
 	}

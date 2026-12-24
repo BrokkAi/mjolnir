@@ -56,9 +56,8 @@ func storedTranscriptTail(ctx context.Context, sessionID string, items int) (*co
 // tail of its stored transcript, off the event loop.
 //
 // The projection is durable the moment the resume completes, so nothing has
-// to travel back through the daemon reply to show it. The view keeps only
-// the last chat.TailSeedItems entries, so the seed reads exactly that many
-// rather than the whole history. The poller delivers the complete projection
+// to travel back through the daemon reply to show it. The seed reads only the
+// last chat.TailSeedItems entries, not the whole history. The poller delivers the complete projection
 // a moment later; this exists so the conversation is not blank until it
 // does.
 func (c *dashboardContext) requestTranscriptTailSeed(sessionID string) {
