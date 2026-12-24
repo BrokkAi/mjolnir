@@ -1,10 +1,9 @@
 // Shared setup of the ports of mj-cli/tests: Cargo builds the `mj`
 // executable for integration tests and names it in CARGO_BIN_EXE_mj; here
-// the first test that needs it builds it once, with the identity
-// go/scripts/build.sh gives a build, the mjtesthooks tag (Rust's `test-hooks`
-// feature) and a development-build marker beside it, so it refuses the
-// default instance as every test build does. TestMain removes it when the
-// tests end.
+// TestMain builds it once, with the identity go/scripts/build.sh gives a
+// build, the mjtesthooks tag (Rust's `test-hooks` feature) and a
+// development-build marker beside it, so it refuses the default instance as
+// every test build does. TestMain removes it when the tests end.
 //
 // These tests run the real `mj` binary against isolated stores: a client that
 // starts a real daemon, the daemon itself, and fixtures that stand in for an
@@ -13,13 +12,13 @@
 package main
 
 import (
+	"flag"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -50,18 +49,20 @@ func (b *mjBuild) workerBuildID() string { return core.PackageVersion + "+" + b.
 // publishes before the commit time and executable time.
 func (b *mjBuild) buildID() string { return core.PackageVersion + "+" + b.revision }
 
-var (
-	builtMJ   mjBuild
-	builtOnce sync.Once
-	builtErr  error
-)
+// builtMJ is the build TestMain made; its executable is empty in a process
+// that needs none (needsMJ).
+var builtMJ mjBuild
+
+// rerunVariable marks a process that rerunTest started.
+const rerunVariable = "MJ_TEST_RERUN"
 
 // receiverSupervisor runs the supervisor role where there is one.
 var receiverSupervisor func() int
 
 // TestMain opts the test process into the shared fixtures
-// (mj_core::enable_test_fixtures_on_startup!) and removes the executable the
-// tests built.
+// (mj_core::enable_test_fixtures_on_startup!), builds the executable the
+// tests run and removes it. The build comes before any test starts, so no
+// test's deadline can include it.
 func TestMain(m *testing.M) {
 	// Installed as a harness's program, this binary is the stand-in harness
 	// a session's worker starts (stand_in_harness_test.go); it runs no test.
@@ -74,20 +75,36 @@ func TestMain(m *testing.M) {
 		os.Exit(receiverSupervisor())
 	}
 	core.EnableTestFixtures()
-	code := m.Run()
+	flag.Parse()
+	code := 1
+	var err error
+	if needsMJ() {
+		err = buildMJ(&builtMJ)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+	} else {
+		code = m.Run()
+	}
 	if builtMJ.directory != "" {
 		_ = os.RemoveAll(builtMJ.directory)
 	}
 	os.Exit(code)
 }
 
-// mjExecutable builds ./cmd/mj on first use and returns it. A test process
-// that re-runs itself as a fixture never calls it.
+// needsMJ is whether this process runs tests that may start `mj`. One that
+// only lists the tests does not, nor does a fixture that rerunTest started:
+// its parent waits for it with a deadline, which must not include a build.
+func needsMJ() bool {
+	list := flag.Lookup("test.list")
+	return os.Getenv(rerunVariable) == "" && (list == nil || list.Value.String() == "")
+}
+
+// mjExecutable is the `mj` that TestMain built.
 func mjExecutable(t testing.TB) *mjBuild {
 	t.Helper()
-	builtOnce.Do(func() { builtErr = buildMJ(&builtMJ) })
-	if builtErr != nil {
-		t.Fatal(builtErr)
+	if builtMJ.executable == "" {
+		t.Fatal("this process has no mj build: TestMain builds none for a test that rerunTest started")
 	}
 	return &builtMJ
 }
