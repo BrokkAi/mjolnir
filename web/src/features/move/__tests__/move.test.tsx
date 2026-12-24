@@ -334,7 +334,7 @@ describe('move session', () => {
     const ABORT = /^I understand that Git operations in progress/;
 
     // Answers like the daemon: the preparation repeats the selection it was asked for.
-    function daemon(found: () => Partial<Preflight>, change: Partial<MovePreparation> = {}) {
+    function daemon(found: () => Partial<Preflight> | null | 'fails', change: Partial<MovePreparation> = {}) {
       const selections: MoveSelection[] = [];
       const moves: { request: { preparation: MovePreparation; acknowledge_interruption: boolean } }[] = [];
       mockFetch({
@@ -342,9 +342,11 @@ describe('move session', () => {
           const selection = JSON.parse(String(init?.body)) as MoveSelection;
           selections.push(selection);
           const base = preparation([]);
+          const listed = found();
+          if (listed === 'fails') return jsonResponse({ error: 'prepare failed' }, { status: 500 });
           return jsonResponse({
             ...base, active: false, ...change, selection, fingerprint: `fingerprint-${selections.length}`,
-            suspend_preflight: { ...base.suspend_preflight!, ...found() },
+            suspend_preflight: listed && { ...base.suspend_preflight!, ...listed },
           });
         },
         '/api/v1/actions': (_url, init) => {
@@ -425,6 +427,47 @@ describe('move session', () => {
       expect(await screen.findByRole('button', { name: 'Confirm move' })).toBeEnabled();
       expect(selections.at(-1)!.consent).toBeUndefined();
       expect(screen.queryByLabelText(DISCARD)).toBeNull();
+    });
+
+    it('stays unconfirmable when preparing without a withdrawn answer fails', async () => {
+      let found: Partial<Preflight> | 'fails' = { untracked: [file('notes.txt')] };
+      const { selections } = daemon(() => found);
+      await openPrepared();
+      fireEvent.click(screen.getByLabelText(DISCARD));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Confirm move' })).toBeEnabled());
+      found = 'fails';
+      fireEvent.click(screen.getByLabelText(DISCARD));
+      await waitFor(() => expect(screen.getByLabelText(DISCARD)).toBeEnabled());
+      expect(selections).toHaveLength(3);
+      expect(screen.getByLabelText(DISCARD)).not.toBeChecked();
+      expect(screen.getByRole('button', { name: 'Confirm move' })).toBeDisabled();
+      // The source is clean by the next attempt, which must not bring the answer back.
+      found = {};
+      fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Confirm move' })).toBeEnabled());
+      expect(selections[3].consent?.discard_untracked).not.toBe('Any');
+    });
+
+    it('keeps a given answer on screen when the source can no longer be listed', async () => {
+      let found: Partial<Preflight> | null = {
+        untracked: [file('notes.txt')], operations: [{ kind: 'Merge', checkout }],
+      };
+      const { selections } = daemon(() => found);
+      await openPrepared();
+      fireEvent.click(screen.getByLabelText(DISCARD));
+      await waitFor(() => expect(screen.getByLabelText(ABORT)).toBeEnabled());
+      fireEvent.click(screen.getByLabelText(ABORT));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Confirm move' })).toBeEnabled());
+      found = null;
+      fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
+      await waitFor(() => expect(screen.queryByText('Suspend preflight')).toBeNull());
+      await waitFor(() => expect(screen.getByLabelText(DISCARD)).toBeEnabled());
+      expect(screen.getByLabelText(DISCARD)).toBeChecked();
+      expect(screen.getByLabelText(ABORT)).toBeChecked();
+      fireEvent.click(screen.getByLabelText(DISCARD));
+      await waitFor(() => expect(screen.queryByLabelText(DISCARD)).toBeNull());
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Confirm move' })).toBeEnabled());
+      expect(selections.at(-1)!.consent).toEqual({ discard_untracked: 'None', abort_operations: 'Any' });
     });
 
     it('cannot be confirmed while the preflight lists a blocker', async () => {

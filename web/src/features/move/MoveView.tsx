@@ -150,9 +150,9 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const [preview, setPreview] = useState<{ preparation: MovePreparation; key: string } | null>(null);
   const preparation = preview?.preparation;
   const [preparing, setPreparing] = useState(false);
-  // The daemon binds consent into the preparation, so an answer prepares again.
-  // Until that finishes this holds it; then the preparation does.
-  const [pendingConsent, setPendingConsent] = useState<SuspendConsent>();
+  // The person's answer. The daemon binds consent into the preparation, so an answer
+  // prepares again, and Confirm waits for a preparation that carries it.
+  const [answer, setAnswer] = useState<SuspendConsent>();
   const [prepareError, setPrepareError] = useState('');
   const [skipKeepPaths, setSkipKeepPaths] = useState<string[]>([]);
   const [skipInput, setSkipInput] = useState('');
@@ -172,7 +172,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     initialized.current = '';
     allocationTarget.current = '';
     setPreview(null);
-    setPendingConsent(undefined);
+    setAnswer(undefined);
     setPrepareError('');
     setMoveError('');
     setReviewStale(false);
@@ -227,7 +227,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const currentChoice = useRef(choiceKey);
   currentChoice.current = choiceKey;
   const reviewStale = invalidated || (!!preview && preview.key !== choiceKey);
-  const consent = pendingConsent ?? (reviewStale ? undefined : preparation?.selection.consent);
+  const consent = reviewStale ? undefined : answer;
   const destinationKind = destinationTarget?.resource_allocation_kind ?? 'fixed';
   // Only a bare target requires a project directory. It cannot attach others, so edits wait for another target.
   const bareDestination = !!destinationTarget?.requires_project_directory;
@@ -268,13 +268,13 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
 
   const invalidate = useCallback(() => {
     prepareController.current?.abort();
+    setAnswer(undefined);
     if (submitting.current) {
       setReviewStale(true);
       return;
     }
     setReviewStale(false);
     setPreview(null);
-    setPendingConsent(undefined);
     setPrepareError('');
     setSkipKeepPaths([]);
     setAcknowledge(false);
@@ -338,6 +338,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
 
   const runPrepare = useCallback(
     async (skip: string[], consent?: SuspendConsent) => {
+      setAnswer(consent);
       if (!detail || submitting.current || delegationError) return;
       if (!targetId || !profileValid) {
         setPrepareError(t('Choose a destination profile and target.'));
@@ -355,7 +356,6 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
       const controller = new AbortController();
       prepareController.current = controller;
       setPreparing(true);
-      setPendingConsent(consent);
       setPrepareError('');
       setMoveError('');
       const expectedChoice = choiceKey;
@@ -365,6 +365,8 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
         const next = await prepareMove(buildSelection(skip, consent), controller.signal);
         if (controller.signal.aborted || currentChoice.current !== expectedChoice) return;
         setPreview({ preparation: next, key: expectedChoice });
+        // A retry starts from the consent its Move was accepted with.
+        setAnswer(next.selection.consent);
         setReviewStale(false);
         setSkipKeepPaths(next.selection.skip_keep_paths ?? skip);
         // Answering another question prepares again; it does not take back this answer.
@@ -375,7 +377,6 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
         if (prepareController.current === controller) {
           prepareController.current = null;
           setPreparing(false);
-          setPendingConsent(undefined);
         }
       }
     },
@@ -457,12 +458,16 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const discardAgreed = consent?.discard_untracked === 'Any';
   const abortAgreed = consent?.abort_operations === 'Any';
   // An answer that will be sent stays on screen, even once nothing is listed, so it can be withdrawn.
-  const asksDiscard = !!suspend && !sealedRetry && !suspend.raw && (untrackedCount(suspend) > 0 || discardAgreed);
-  const asksAbort = !!suspend && !sealedRetry && (suspend.operations.length > 0 || abortAgreed);
+  const lost = suspend && !suspend.raw ? untrackedCount(suspend) : 0;
+  const asksDiscard = !sealedRetry && (lost > 0 || discardAgreed);
+  const asksAbort = !sealedRetry && (!!suspend?.operations.length || abortAgreed);
+  const prepared = preparation?.selection.consent;
+  const answerPrepared = (prepared?.discard_untracked === 'Any') === discardAgreed &&
+    (prepared?.abort_operations === 'Any') === abortAgreed;
   // An unavailable source is recovered from its saved data, so its checkout blocks nothing.
   const blocked = !!suspend?.blockers.length && !preparation?.source_unavailable;
   const canConfirm = Boolean(preparation) && profileValid && !reviewStale && !preparing && !moving &&
-    (!preparation?.active || acknowledge) && !blocked && (!asksDiscard || discardAgreed) && (!asksAbort || abortAgreed);
+    (!preparation?.active || acknowledge) && !blocked && answerPrepared && (!asksDiscard || discardAgreed) && (!asksAbort || abortAgreed);
 
   const compatibleTargets = useMemo(() => {
     const ids = [
@@ -846,6 +851,21 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                       {tf('In-flight %s in %s.', operation.kind, operation.checkout.repository_id)}
                     </p>
                   ))}
+                  {suspend.blockers.map(blocker => (
+                    <p key={`${blocker.kind}:${blocker.paths.join(',')}`} className="text-sm text-danger">
+                      {blocker.kind}: {blocker.paths.join(', ')} — {blocker.remedy}
+                    </p>
+                  ))}
+                  {suspend.existing_checkpoint && (
+                    <p className="text-xs text-muted">
+                      {checkpointSummary(suspend.existing_checkpoint)}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {(asksAbort || asksDiscard) && (
+                <div className="flex flex-col gap-2 rounded-lg border border-line bg-raised p-3">
                   {asksAbort && (
                     <label className="flex items-start gap-2 text-sm text-fg">
                       <input
@@ -862,17 +882,14 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                   )}
                   {asksDiscard && (
                     <div className="flex flex-col gap-1.5">
-                      {untrackedCount(suspend) > 0 && (
-                        <p className="text-sm text-danger">
-                          {tn(
-                            untrackedCount(suspend),
-                            '%d untracked item will not be kept',
-                            '%d untracked items will not be kept',
-                            untrackedCount(suspend),
-                          )}
-                        </p>
+                      {suspend && lost > 0 && (
+                        <>
+                          <p className="text-sm text-danger">
+                            {tn(lost, '%d untracked item will not be kept', '%d untracked items will not be kept', lost)}
+                          </p>
+                          <UntrackedLists preflight={suspend} />
+                        </>
                       )}
-                      <UntrackedLists preflight={suspend} />
                       <label className="flex items-start gap-2 text-sm text-fg">
                         <input
                           type="checkbox"
@@ -884,20 +901,10 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                           className="mt-0.5"
                         />
                         {t(
-                          'I understand all untracked files, nested repositories, stashes and keep files across this session (all repositories and linked worktrees), including unreadable or newly changed files, will be discarded.',
+                          'I understand all untracked files, nested repositories and stashes across this session (all repositories and linked worktrees), and any keep files this Move does not carry, including unreadable or newly changed files, will be discarded.',
                         )}
                       </label>
                     </div>
-                  )}
-                  {suspend.blockers.map(blocker => (
-                    <p key={`${blocker.kind}:${blocker.paths.join(',')}`} className="text-sm text-danger">
-                      {blocker.kind}: {blocker.paths.join(', ')} — {blocker.remedy}
-                    </p>
-                  ))}
-                  {suspend.existing_checkpoint && (
-                    <p className="text-xs text-muted">
-                      {checkpointSummary(suspend.existing_checkpoint)}
-                    </p>
                   )}
                 </div>
               )}

@@ -3395,10 +3395,14 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "I understand all untracked files, nested repositories and stashes across this session (all repositories and linked worktrees), and any keep files this Move does not carry, including unreadable or newly changed files, will be discarded.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
     "I understand all untracked files, nested repositories, stashes and keep files across this session (all repositories and linked worktrees), including unreadable or newly changed files, will be discarded.": {
       "in": [
-        "web/src/features/lifecycle/SuspendDialog.tsx",
-        "web/src/features/move/MoveView.tsx"
+        "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
     "I understand that Git operations in progress across this session will be aborted.": {
