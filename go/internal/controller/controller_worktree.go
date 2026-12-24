@@ -4259,6 +4259,10 @@ func containingRefIsNotASession(reference string) bool {
 // Remove a managed worktree's checkout, and its branch only when the caller
 // asks for that. The branch can hold work the user still wants, so deleting
 // it is always an explicit decision; see [`BranchDisposition`].
+//
+// `.mj` and its `clones` and `worktrees` directories stay even when empty:
+// other sessions, workers and Mjolnir instances share them, and one can be
+// about to create a checkout there.
 func cleanupManagedWorktree(authority *checkoutRemoval, executor core.CommandExecutor, worktree *core.ManagedWorktree, branch BranchDisposition) error {
 	if err := authority.Covers(worktree); err != nil {
 		return err
@@ -4270,16 +4274,7 @@ func cleanupManagedWorktree(authority *checkoutRemoval, executor core.CommandExe
 	if !present {
 		return nil
 	}
-	if worktree.Kind == core.ManagedCheckoutKindClone {
-		return removeEmptyManagedWorktreeDirectories(executor, worktree)
-	}
-	if branch == BranchDispositionKeep {
-		return removeEmptyManagedWorktreeDirectories(executor, worktree)
-	}
-	if err := cleanupManagedWorktreeBranch(executor, worktree, branch); err != nil {
-		return err
-	}
-	return removeEmptyManagedWorktreeDirectories(executor, worktree)
+	return cleanupManagedWorktreeBranch(executor, worktree, branch)
 }
 
 // Retained branch metadata is independent of a reclaimed checkout path.
@@ -4335,14 +4330,4 @@ func cleanupManagedWorktreeBranch(executor core.CommandExecutor, worktree *core.
 		}
 	}
 	return nil
-}
-
-func removeEmptyManagedWorktreeDirectories(executor core.CommandExecutor, worktree *core.ManagedWorktree) error {
-	hel := core.Join(worktree.SourceRepository, ".mj")
-	kind := "worktrees"
-	if worktree.Kind == core.ManagedCheckoutKindClone {
-		kind = "clones"
-	}
-	worktrees := core.Join(hel, kind)
-	return targets.RemoveEmptyDirectoriesOnManagedTarget(executor, worktree.Target, worktrees, hel)
 }

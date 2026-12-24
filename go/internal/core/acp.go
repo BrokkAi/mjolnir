@@ -1111,6 +1111,21 @@ type RuntimeEventSteerReturned struct {
 	QueuedCommandID string `json:"queued_command_id"`
 }
 
+// RuntimeEventMailboxSteerApplied: mid-turn mailbox events leased for direct
+// ACP steering were injected into ActivePromptID.
+type RuntimeEventMailboxSteerApplied struct {
+	LeaseID        string `json:"lease_id"`
+	ActivePromptID string `json:"active_prompt_id"`
+}
+
+// RuntimeEventMailboxSteerReleased: a leased mid-turn mailbox steer was not
+// confirmed (no running turn, refusal, timeout, or RPC error); the events stay
+// pending for later delivery and retries on ActivePromptID are suppressed.
+type RuntimeEventMailboxSteerReleased struct {
+	LeaseID        string `json:"lease_id"`
+	ActivePromptID string `json:"active_prompt_id,omitempty"`
+}
+
 type RuntimeEventCloseApplied struct {
 	RequestID string `json:"request_id"`
 }
@@ -1171,6 +1186,8 @@ func (RuntimeEventCancelApplied) isRuntimeEvent()                 {}
 func (RuntimeEventSteeringUnconfirmed) isRuntimeEvent()           {}
 func (RuntimeEventSteerApplied) isRuntimeEvent()                  {}
 func (RuntimeEventSteerReturned) isRuntimeEvent()                 {}
+func (RuntimeEventMailboxSteerApplied) isRuntimeEvent()           {}
+func (RuntimeEventMailboxSteerReleased) isRuntimeEvent()          {}
 func (RuntimeEventCloseApplied) isRuntimeEvent()                  {}
 func (RuntimeEventHarnessRestarting) isRuntimeEvent()             {}
 func (RuntimeEventStopped) isRuntimeEvent()                       {}
@@ -1383,6 +1400,16 @@ func (v RuntimeEventSteerReturned) MarshalJSON() ([]byte, error) {
 	return agentTaggedJSON("type", "steer_returned", body(v))
 }
 
+func (v RuntimeEventMailboxSteerApplied) MarshalJSON() ([]byte, error) {
+	type body RuntimeEventMailboxSteerApplied
+	return agentTaggedJSON("type", "mailbox_steer_applied", body(v))
+}
+
+func (v RuntimeEventMailboxSteerReleased) MarshalJSON() ([]byte, error) {
+	type body RuntimeEventMailboxSteerReleased
+	return agentTaggedJSON("type", "mailbox_steer_released", body(v))
+}
+
 func (v RuntimeEventCloseApplied) MarshalJSON() ([]byte, error) {
 	type body RuntimeEventCloseApplied
 	return agentTaggedJSON("type", "close_applied", body(v))
@@ -1474,6 +1501,10 @@ func UnmarshalRuntimeEvent(data []byte) (RuntimeEvent, error) {
 		return agentDecodeInto[RuntimeEventSteerApplied, RuntimeEvent](data)
 	case "steer_returned":
 		return agentDecodeInto[RuntimeEventSteerReturned, RuntimeEvent](data)
+	case "mailbox_steer_applied":
+		return agentDecodeInto[RuntimeEventMailboxSteerApplied, RuntimeEvent](data)
+	case "mailbox_steer_released":
+		return agentDecodeInto[RuntimeEventMailboxSteerReleased, RuntimeEvent](data)
 	case "close_applied":
 		return agentDecodeInto[RuntimeEventCloseApplied, RuntimeEvent](data)
 	case "harness_restarting":

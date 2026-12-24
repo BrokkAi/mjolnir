@@ -339,6 +339,17 @@ Resources created before current ownership markers may also need `--profile`
 and `--bundle`. Adoption reconnects to the existing worker and its newer
 on-target journal; resuming only from an archive may be older.
 
+A worker is listed under the target that created it. If that target was renamed
+or removed, or the worker does not say which one it was, `scan` lists the worker
+under the first target that reaches it and names the others. Adopt it with the
+`--target` whose settings match the ones it was created with.
+
+Some workers on a bare SSH target do not record where their workspace is.
+`scan` and `adopt` then warn that Mjolnir assumes a path from the target's
+current `workspace_prefix`. If that setting has changed since the session was
+created, put the old value back before you adopt the worker. Otherwise, closing
+the session later leaves its real workspace behind.
+
 Destroy an untracked resource only after confirming it is the right one and
 that no newer work needs recovery:
 
