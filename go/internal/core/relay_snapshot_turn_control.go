@@ -138,6 +138,11 @@ func turnInterruptTargetVariant[T any]() func(json.RawMessage) (TurnInterruptTar
 // UnmarshalTurnInterruptTargetJSON decodes the serde-tagged form of
 // TurnInterruptTarget.
 func UnmarshalTurnInterruptTargetJSON(data []byte) (TurnInterruptTarget, error) {
+	return relayChecked(data, unmarshalTurnInterruptTargetJSON)
+}
+
+// unmarshalTurnInterruptTargetJSON is UnmarshalTurnInterruptTargetJSON for data known to be valid JSON.
+func unmarshalTurnInterruptTargetJSON(data []byte) (TurnInterruptTarget, error) {
 	name, err := relaySplitInternal(data, "kind")
 	if err != nil {
 		return nil, fmt.Errorf("decode TurnInterruptTarget: %w", err)
@@ -161,10 +166,10 @@ func (a *TurnControlAction) UnmarshalJSON(data []byte) error {
 		*plain
 		Command json.RawMessage `json:"command"`
 	}{plain: (*plain)(a)}
-	if err := json.Unmarshal(data, &aux); err != nil {
+	if err := relayUnmarshalRaw(data, &aux); err != nil {
 		return err
 	}
-	command, err := UnmarshalRelayCommandJSON(aux.Command)
+	command, err := unmarshalRelayCommandJSON(aux.Command)
 	if err != nil {
 		return err
 	}
@@ -189,12 +194,12 @@ func (c *TurnControls) UnmarshalJSON(data []byte) error {
 		*plain
 		Interrupt json.RawMessage `json:"interrupt"`
 	}{plain: (*plain)(c)}
-	if err := json.Unmarshal(data, &aux); err != nil {
+	if err := relayUnmarshalRaw(data, &aux); err != nil {
 		return err
 	}
 	c.Interrupt = nil
 	if len(aux.Interrupt) > 0 && string(aux.Interrupt) != "null" {
-		command, err := UnmarshalRelayCommandJSON(aux.Interrupt)
+		command, err := unmarshalRelayCommandJSON(aux.Interrupt)
 		if err != nil {
 			return err
 		}
