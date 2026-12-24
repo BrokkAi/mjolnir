@@ -3530,6 +3530,261 @@ func TestDirectoriesATargetCannotAttachAreLeftOutAndNamed(t *testing.T) {
 	})
 }
 
+// containerTarget is a Podman target on host, or on this machine for "".
+func containerTarget(host, image string) core.TargetTemplate {
+	container := core.ContainerTemplate{Image: image}
+	if host == "" {
+		return core.TargetTemplateLocalPodman{ContainerTemplate: container}
+	}
+	return core.TargetTemplateSshPodman{SSH: core.SshConnection{Host: host}, ContainerTemplate: container}
+}
+
+// attachedWizards opens each session wizard on its review, on target "podman"
+// of configuration with one directory attached.
+func attachedWizards(t testing.TB, configuration core.Config) map[string]*DashboardState {
+	t.Helper()
+	opened := map[string]*DashboardState{}
+
+	dashboard := wzNewDashboard(configuration, core.NewStateState())
+	readyOpenNewWizard(dashboard)
+	wizard := newWizard(dashboard)
+	wizard.target = "podman"
+	wizard.mounts.mounts = []core.AdditionalMount{cacheMount()}
+	wizard.step = WizardStepReview
+	opened["new session"] = dashboard
+
+	dashboard = openSizedArchiveRestore(t, configuration)
+	readyKey(dashboard, key(tea.KeyEnter))
+	resumeWizard(dashboard).mounts.mounts = []core.AdditionalMount{cacheMount()}
+	opened["restore"] = dashboard
+
+	stopped, running := stoppedSession(), runningSession()
+	for name, session := range map[string]*core.SessionRecord{"resume": &stopped, "move": &running} {
+		session.TargetTemplateID = "podman"
+		session.AdditionalMounts = []core.AdditionalMount{cacheMount()}
+		dashboard = dashboardWithSession(*session)
+		dashboard.SetConfig(configuration)
+		if name == "resume" {
+			openResumeWizard(dashboard)
+		} else {
+			dashboard.FocusSessions()
+			wzAction(t, dashboard.beginMove(), DashboardActionNone{})
+		}
+		readyKey(dashboard, key(tea.KeyEnter))
+		if resumeWizard(dashboard).step == WizardStepTarget {
+			readyKey(dashboard, key(tea.KeyEnter))
+		}
+		opened[name] = dashboard
+	}
+	for name, dashboard := range opened {
+		wizard := dashboard.openWizard()
+		if wizard.Step() != WizardStepReview || wizard.TargetID(dashboard) != "podman" || len(wizard.Mounts().mounts) != 1 {
+			t.Fatalf("%s: step %v on %s with %v", name, wizard.Step(), wizard.TargetID(dashboard), wizard.Mounts().mounts)
+		}
+	}
+	return opened
+}
+
+// A reload can give the chosen target another kind or another machine under
+// the same id. The directories and checks of an open wizard were for the old
+// one, and a bare target has no directory editor to draw.
+func TestARedefinedTargetReturnsTheWizardToItsTargetStep(t *testing.T) {
+	configuration := func(podman core.TargetTemplate) core.Config {
+		configuration := config()
+		configuration.Targets["podman"] = podman
+		configuration.Targets["spare"] = containerTarget("", "image")
+		return configuration
+	}
+	reload := func(dashboard *DashboardState, podman core.TargetTemplate) {
+		dashboard.SetRuntimeConfig(configuration(podman), core.SharedSnapshot[wiretypes.RuntimeAvailability]{})
+	}
+	stages := map[string]func(*testing.T, *DashboardState){
+		"review": func(*testing.T, *DashboardState) {},
+		"check running": func(t *testing.T, dashboard *DashboardState) {
+			if mode, resume := dashboard.mode.(ModeResume); resume {
+				if !mode.moving {
+					mode.form.Focus(WizardControlSubmit)
+					readyKey(dashboard, key(tea.KeyEnter))
+				}
+				return
+			}
+			if check, _ := dashboard.TakePrerequisiteCheck(); !isValidateSessionMounts(check) {
+				t.Fatalf("check %s", wzDebug(check))
+			}
+		},
+		"editor open": func(_ *testing.T, dashboard *DashboardState) {
+			dashboard.activateWizardControl(dashboard.openWizard(), WizardControlReviewAttachments)
+		},
+		"editor waiting for its path": func(t *testing.T, dashboard *DashboardState) {
+			dashboard.activateWizardControl(dashboard.openWizard(), WizardControlAdd)
+			wizard := dashboard.openWizard()
+			wizard.MountsMut().source = chat.PathInputFromValue("/opt/other")
+			wizard.MountsMut().destination = chat.PathInputFromValue("/mnt/other")
+			if action := dashboard.activateWizardControl(wizard, WizardControlAdd); !isValidateMountSource(action) {
+				t.Fatalf("path check %s", wzDebug(action))
+			}
+		},
+	}
+	for change, templates := range map[string][2]core.TargetTemplate{
+		"container to bare": {containerTarget("", "image"), core.TargetTemplateLocalBare{}},
+		"another host":      {containerTarget("alpha", "image"), containerTarget("beta", "image")},
+	} {
+		for stage, enter := range stages {
+			for name, dashboard := range attachedWizards(t, configuration(templates[0])) {
+				t.Run(change+"/"+stage+"/"+name, func(t *testing.T) {
+					enter(t, dashboard)
+					capturedDrawn(dashboard, 120, 30)
+					generation, context := dashboard.SessionPreflightGeneration(), dashboard.PathInputContext()
+					reload(dashboard, templates[1])
+					capturedDrawn(dashboard, 120, 30)
+
+					wizard := dashboard.openWizard()
+					if wizard.Step() != WizardStepTarget || wizard.TargetID(dashboard) != "podman" {
+						t.Fatalf("step %v on %s, want the target step on podman", wizard.Step(), wizard.TargetID(dashboard))
+					}
+					if focused, _ := wizard.Form().Focused(); focused != WizardControlTargetList {
+						t.Fatalf("focus %v, want the target list", focused)
+					}
+					if wizard.Form().SubmissionPending() || !wizard.Mounts().source.IsEmpty() || !wzEqual(wizard.Mounts().mounts, []core.AdditionalMount{cacheMount()}) {
+						t.Fatalf("pending %t, editor %q, directories %v", wizard.Form().SubmissionPending(), wizard.Mounts().source.Value(), wizard.Mounts().mounts)
+					}
+					if notice, _ := dashboard.Notice(); !strings.Contains(notice, "The configuration of podman changed.") {
+						t.Fatalf("notice %q", notice)
+					}
+					if stage == "check running" && name != "move" && generation == dashboard.SessionPreflightGeneration() {
+						t.Fatal("the check of the old target still counts")
+					}
+					dashboard.ApplyResolvedMountSource(context, "/opt/other", "/opt/other", nil, nil)
+					if step := dashboard.openWizard().Step(); step != WizardStepTarget {
+						t.Fatalf("a late path answer moved the wizard to step %v", step)
+					}
+					if change == "another host" {
+						readyKey(dashboard, key(tea.KeyEnter))
+						if step := dashboard.openWizard().Step(); step == WizardStepTarget {
+							t.Fatal("Enter does not continue from the target step")
+						}
+					}
+				})
+			}
+		}
+	}
+
+	// A project being created was for the old target too. Its answer neither
+	// moves the wizard on nor keeps it locked.
+	for _, step := range []WizardStep{WizardStepNewBundle, WizardStepProjectDirectory} {
+		dashboard := attachedWizards(t, configuration(containerTarget("alpha", "image")))["new session"]
+		wizard := newWizard(dashboard)
+		wizard.step, wizard.bundleCreationInFlight = step, true
+		reloaded := configuration(containerTarget("beta", "image"))
+		reload(dashboard, reloaded.Targets["podman"])
+		if step == WizardStepNewBundle {
+			dashboard.ApplyCreatedBundle(reloaded, "hel")
+		} else {
+			dashboard.ApplyCreatedProjectDirectory("/work/new")
+		}
+		if wizard := newWizard(dashboard); wizard.step != WizardStepTarget || wizard.InputLocked() {
+			t.Fatalf("after a project from step %v: step %v, locked %t", step, wizard.step, wizard.InputLocked())
+		}
+	}
+
+	// Nothing the wizard holds depends on the image.
+	for stage, enter := range stages {
+		for name, dashboard := range attachedWizards(t, configuration(containerTarget("alpha", "image"))) {
+			enter(t, dashboard)
+			step, generation := dashboard.openWizard().Step(), dashboard.SessionPreflightGeneration()
+			reload(dashboard, containerTarget("alpha", "newer"))
+			if dashboard.openWizard().Step() != step || dashboard.SessionPreflightGeneration() != generation {
+				t.Fatalf("%s/%s: a new image interrupted the wizard", stage, name)
+			}
+		}
+	}
+}
+
+// The only target left can be bare, which the wizard passes without asking.
+// The restore still waits for its review.
+func TestARestoreIsReviewedAgainWhenItsOnlyTargetBecomesBare(t *testing.T) {
+	configuration := config()
+	configuration.Profiles = map[string]core.HarnessProfile{"codex-1": configuration.Profiles["codex-1"]}
+	dashboard := openSizedArchiveRestore(t, configuration)
+	wizard := resumeWizard(dashboard)
+	wizard.profileStepSkipped = true
+	readyKey(dashboard, key(tea.KeyEnter))
+	reloaded := configuration
+	reloaded.Targets = map[string]core.TargetTemplate{"podman": core.TargetTemplateLocalBare{}}
+	dashboard.SetRuntimeConfig(reloaded, core.SharedSnapshot[wiretypes.RuntimeAvailability]{})
+	for range 3 {
+		if action, ok := dashboard.TakePrerequisiteCheck(); ok && restores(action, "wiki-1") {
+			t.Fatal("the restore started by itself")
+		}
+	}
+	if step := resumeWizard(dashboard).step; step != WizardStepReview {
+		t.Fatalf("step %v, want Review", step)
+	}
+}
+
+// A container session with attached directories can go to a bare target, which
+// takes none. Resume and Move leave them out and say which, instead of sending
+// what the daemon refuses.
+func TestResumeAndMoveOntoABareTargetLeaveDirectoriesOut(t *testing.T) {
+	configuration := config()
+	configuration.Targets["bare"] = core.TargetTemplateLocalBare{}
+	local := "/work/hel"
+	bundle := configuration.Bundles["hel"]
+	bundle.Repositories = slices.Clone(bundle.Repositories)
+	bundle.Repositories[0].Github, bundle.Repositories[0].Local = nil, &local
+	configuration.Bundles["hel"] = bundle
+	opened := attachedWizards(t, configuration)
+	for _, name := range []string{"resume", "move"} {
+		t.Run(name, func(t *testing.T) {
+			dashboard := opened[name]
+			choose := func(target string) DashboardAction {
+				t.Helper()
+				dashboard.activateWizardControl(resumeWizard(dashboard), WizardControlBack)
+				readyKey(dashboard, key(tea.KeyUp))
+				dashboard.selectWizardTarget(resumeWizard(dashboard), slices.Index(slices.Sorted(maps.Keys(configuration.Targets)), target))
+				resumeWizard(dashboard).form.Focus(WizardControlTargetList)
+				action := readyKey(dashboard, key(tea.KeyEnter))
+				if step := resumeWizard(dashboard).step; step != WizardStepReview {
+					t.Fatalf("step %v on %s, want Review", step, target)
+				}
+				return action
+			}
+			warned := func() bool {
+				text := strings.Join(strings.Fields(strings.ReplaceAll(strings.Join(capturedDrawn(dashboard, 160, 40), " "), "│", " ")), " ")
+				return strings.Contains(text, "The session starts without these: /opt/cache")
+			}
+			sent := func(action DashboardAction) []core.AdditionalMount {
+				t.Helper()
+				if name == "move" {
+					move, ok := action.(DashboardActionMoveSession)
+					if !ok || move.AdditionalMounts == nil {
+						t.Fatalf("move %s", wzDebug(action))
+					}
+					return *move.AdditionalMounts
+				}
+				resumeWizard(dashboard).form.Focus(WizardControlSubmit)
+				action = readyKey(dashboard, key(tea.KeyEnter))
+				return resumeLaunch(t, action).(DashboardActionResumeSession).AdditionalMounts
+			}
+
+			prepare := choose("bare")
+			if !warned() {
+				t.Fatal("the review does not name the directory left out")
+			}
+			if mounts := sent(prepare); len(mounts) != 0 {
+				t.Fatalf("sent %v to a bare target", mounts)
+			}
+			prepare = choose("podman")
+			if warned() {
+				t.Fatal("the review still warns on a container target")
+			}
+			if mounts := sent(prepare); !wzEqual(mounts, []core.AdditionalMount{cacheMount()}) {
+				t.Fatalf("sent %v to a container target", mounts)
+			}
+		})
+	}
+}
+
 func cacheMount() core.AdditionalMount {
 	return core.AdditionalMount{
 		Source:      "/opt/cache",
@@ -7333,7 +7588,7 @@ func TestNewSessionLikeWaitsForTheGitIdentityCheck(t *testing.T) {
 func TestBorrowedSubagentMoveKeepsTargetAndSkipsTargetEdits(t *testing.T) {
 	for _, orchestrator := range []bool{false, true} {
 		session := runningSession()
-		session.TargetTemplateID = "localhost"
+		session.TargetTemplateID = "podman"
 		session.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Orchestrators: false}
 		session.AdditionalMounts = []core.AdditionalMount{{
 			Source:      "/shared",
@@ -7370,14 +7625,14 @@ func TestBorrowedSubagentMoveKeepsTargetAndSkipsTargetEdits(t *testing.T) {
 		dashboard.SetState(state)
 		dashboard.FocusSessions()
 		wzAction(t, dashboard.beginMove(), DashboardActionNone{})
-		if target := nthKey(dashboard.config.Get().Targets, resumeWizard(dashboard).target); target != "localhost" {
+		if target := nthKey(dashboard.config.Get().Targets, resumeWizard(dashboard).target); target != "podman" {
 			t.Fatalf("orchestrator %v: target %q", orchestrator, target)
 		}
 		move, ok := dashboard.HandleKey(key(tea.KeyEnter)).(DashboardActionMoveSession)
 		if !ok {
 			t.Fatal("subagent Move prepares directly from Profile")
 		}
-		if *move.TargetTemplateID != "localhost" {
+		if *move.TargetTemplateID != "podman" {
 			t.Fatalf("target %q", *move.TargetTemplateID)
 		}
 		if move.ExpectedProvider != nil {

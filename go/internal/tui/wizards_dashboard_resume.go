@@ -191,7 +191,8 @@ func (w *ResumeWizard) moveSelection(d *DashboardState) core.MoveSelection {
 		return selection
 	}
 	profile, target := w.destinationProfile(), w.TargetID(d)
-	mounts := append([]core.AdditionalMount{}, w.mounts.mounts...)
+	sent, _ := d.launchMounts(w)
+	mounts := append([]core.AdditionalMount{}, sent...)
 	selection := core.MoveSelection{
 		SessionID:          w.sessionID,
 		ProfileID:          &profile,

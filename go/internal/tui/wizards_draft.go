@@ -192,12 +192,12 @@ func draftSkipsReview(wizard WizardDraft) bool {
 	return wizard.ProfileStepSkipped() && wizard.TargetStepSkipped() && !draftNeedsReview(wizard)
 }
 
-// draftNeedsReview keeps the review of a new session that has attached
-// directories, from a `mj go` recipe, when the other steps are skipped. The
-// target step is skipped only for a target that cannot attach directories, and
-// the review names the ones left out.
+// draftNeedsReview keeps the review of a draft that has attached directories,
+// from a `mj go` recipe or the session being resumed, when the other steps are
+// skipped. The target step is skipped only for a target that cannot attach
+// directories, and the review names the ones left out.
 func draftNeedsReview(wizard WizardDraft) bool {
-	return wizard.StartsNewSession() && len(wizard.Mounts().mounts) != 0
+	return len(wizard.Mounts().mounts) != 0
 }
 
 // draftHasBack is WizardDraft's default has_back.
@@ -892,6 +892,13 @@ func (w *ResumeWizard) ProfileStepSkipped() bool           { return w.profileSte
 func (w *ResumeWizard) SetProfileStepSkipped(skipped bool) { w.profileStepSkipped = skipped }
 func (w *ResumeWizard) destinationLocked() bool {
 	return w.retry != nil && w.retry.HoldsRetryState()
+}
+
+// launchSubmitted reports whether the launch was handed over: the wizard waits
+// on it and its choices no longer change. The directory editor waits for its
+// own check, which is not a launch.
+func (w *ResumeWizard) launchSubmitted() bool {
+	return w.step == WizardStepLaunching || (w.moving && w.step != WizardStepMounts && w.form.SubmissionPending())
 }
 
 func (w *ResumeWizard) HasBack() bool {

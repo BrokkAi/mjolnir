@@ -446,14 +446,18 @@ func (d *DashboardState) TakePrerequisiteCheck() (DashboardAction, bool) {
 
 // launchMounts is the draft's attached directories that its launch sends, and
 // the ones it leaves out. The draft keeps its directories when another target
-// is chosen, so going back to the first one finds them again. A new session
-// on a target that cannot attach directories leaves them all out, and the
-// review names them. A resume or move sends what it has: the daemon settles
-// those against the session's own record.
+// is chosen, so going back to the first one finds them again.
+//
+// A bare target takes none, and the daemon refuses a launch that names any, so
+// every wizard leaves them all out there and the review names them. A Nitro
+// sandbox takes none either, but an existing session keeps its directories on
+// its record for a later Move, so Resume and Move still send them: the daemon
+// starts the sandbox without them and says so.
 func (d *DashboardState) launchMounts(wizard WizardDraft) (sent, leftOut []core.AdditionalMount) {
 	mounts := slices.Clone(wizard.Mounts().mounts)
 	target := d.config.Get().Targets[wizard.TargetID(d)]
-	if wizard.StartsNewSession() && target != nil && !core.OffersAttachedDirectories(target) {
+	if target != nil && !core.OffersAttachedDirectories(target) &&
+		(wizard.StartsNewSession() || core.IsBareProjectTarget(target)) {
 		return nil, mounts
 	}
 	return mounts, nil

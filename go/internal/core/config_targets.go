@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"math"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -1907,6 +1908,21 @@ func OffersAttachedDirectories(template TargetTemplate) bool {
 	_, ok := MountHistoryHost(template)
 	_, nitro := template.(TargetTemplateSshNitro)
 	return ok && !nitro
+}
+
+// SameTargetMachine reports whether two definitions of a target start sessions
+// in the same kind of environment on the same machine, so what was chosen or
+// checked under one still holds under the other. Other settings, such as the
+// image, may differ.
+func SameTargetMachine(left, right TargetTemplate) bool {
+	if reflect.TypeOf(left) != reflect.TypeOf(right) {
+		return false
+	}
+	from, to := targetTemplateSSHConnection(left), targetTemplateSSHConnection(right)
+	if from == nil || to == nil {
+		return from == to
+	}
+	return from.Os == to.Os && SameSshConnection(*from, *to)
 }
 
 // ProjectHistoryHost is the host key whose project-directory history belongs

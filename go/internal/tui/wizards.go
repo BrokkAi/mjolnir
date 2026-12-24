@@ -1101,6 +1101,18 @@ func openMountEditor(wizard WizardDraft) {
 	form.Focus(WizardControlMountSource)
 }
 
+// closeMountEditor drops the entry under edit. The caller moves the wizard off
+// [WizardStepMounts].
+func closeMountEditor(wizard WizardDraft) {
+	mounts := wizard.MountsMut()
+	mounts.source.Clear()
+	mounts.destination.Clear()
+	mounts.error = nil
+	mounts.source.DismissCompletion()
+	mounts.accessCombo.Dismiss(WizardControlMountAccess)
+	wizard.FormMut().ForgetDraftPart("attachment editor")
+}
+
 // validateMountEntry is why the entry under edit cannot be attached, or
 // false when it can.
 func validateMountEntry(mounts *MountWizard) (string, bool) {

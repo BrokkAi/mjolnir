@@ -3969,6 +3969,7 @@
     "The build tool cache %s could not be created again (%s), so this session runs without it.": "Não foi possível recriar o cache das ferramentas de compilação %s (%s), então esta sessão funciona sem ele.",
     "The cache directory reported by the machine's native mbx installation. Configure its location on that machine.": "O diretório de cache informado pela instalação nativa do mbx da máquina. Configure o local dele nessa máquina.",
     "The cancel key to cancel %s": "Tecla de cancelamento para cancelar: %s",
+    "The configuration of %s changed. Check your choices before you continue.": "A configuração de %s mudou. Confira suas escolhas antes de continuar.",
     "The configured source does not contain checkpoint base %s.": "A fonte configurada não contém a base do ponto de controle %s.",
     "The connection works, but it could not be saved: %s": "A conexão funciona, mas não foi possível salvá-la: %s",
     "The container already uses the selected image.": "O contêiner já usa a imagem selecionada.",

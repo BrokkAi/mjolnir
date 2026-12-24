@@ -195,6 +195,54 @@ func TestBareDestinationExplicitSizingStillRefuses(t *testing.T) {
 	}
 }
 
+// The Move wizard and the daemon have to agree on what a bare target takes: an
+// empty directory list, where one that names the session's own is refused.
+func TestMoveOntoABareTargetTakesAnEmptyDirectoryList(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !taInChild(t, "MJ_BARE_NO_MOUNTS_CHILD", core.TestWorkerExecutable()) {
+		return
+	}
+	installIsolatedWriter(t)
+	dir := t.TempDir()
+	store.TestGit(dir, []string{"init", "-q"})
+	store.TestGit(dir, []string{"-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "--allow-empty", "-m", "initial"})
+	config := core.DefaultConfig()
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, dir)
+	config.Targets["bare"] = core.TargetTemplateLocalBare{}
+	config.Targets["podman"] = core.TargetTemplateLocalPodman{
+		ContainerTemplate: containerTarget("ghcr.io/example/dev:latest", core.ImagePullPolicyAuto),
+	}
+	config.Bundles["project"] = store.LocalBundle(dir)
+	session := store.CheckpointTestSession("bare-no-mounts")
+	session.State = core.SessionStateRunning
+	session.LastProfile = "codex"
+	session.TargetTemplateID = "podman"
+	session.AdditionalMounts = []core.AdditionalMount{{Source: dir, Destination: "/attached", Access: core.MountAccessRo}}
+	requireNoError(t, store.SaveSession(&session))
+	controller := Controller{Config: config, State: core.NewStateState()}
+	controller.State.EnvironmentOwners.Insert(session.ID, session.ID)
+	controller.State.Sessions.Insert(session.ID, session)
+	catalog := profilecatalog.NewProfileCatalogWithProbe(profilecatalog.CountingProbe(new(atomic.Int64)))
+	bare := "bare"
+	prepare := func(mounts *[]core.AdditionalMount) error {
+		selection := core.MoveSelection{
+			SessionID:               session.ID,
+			TargetTemplateID:        &bare,
+			ClearResourceAllocation: true,
+			AdditionalMounts:        mounts,
+			SkipKeepPaths:           []string{},
+		}
+		_, err := controller.PrepareMoveSessionControlled(context.Background(), catalog, selection, core.ProcessExecutor{}, nil)
+		return err
+	}
+	if err := prepare(&session.AdditionalMounts); err == nil || !strings.Contains(alternateErrorText(err), "attached resources are unsupported") {
+		t.Fatalf("a list with a directory: %v", err)
+	}
+	if err := prepare(&[]core.AdditionalMount{}); err != nil {
+		t.Fatalf("an empty list: %s", alternateErrorText(err))
+	}
+}
+
 // A cross-target Move that clears its size takes the destination's
 // default, clamped to the destination host's published totals (the
 // limits the daemon passes in). When those totals are below the launch

@@ -85,10 +85,10 @@ func (d *DashboardState) SetRuntimeConfig(config core.Config, availability core.
 		d.observeMoveChoices()
 		return
 	}
-	selected := d.resumeWizardSelection()
+	before := d.openWizardChoices()
 	d.availability.snapshot = availability
 	d.installConfig(config)
-	d.reconcileWizardConfig(selected)
+	d.reconcileWizardConfig(before)
 	d.reportAwaitedMachines()
 }
 
@@ -282,7 +282,7 @@ func (d *DashboardState) reselectResumeWizard(selected *wiretypes.DaemonPair[*st
 	for _, profile := range d.resumeWizardProfiles(mode.ResumeWizard) {
 		profiles = append(profiles, profile.ID)
 	}
-	launching := mode.step == WizardStepLaunching || (mode.moving && mode.form.SubmissionPending())
+	launching := mode.launchSubmitted()
 	targetKeys := availabilityTargetKeys(d.config.Get())
 	firstTarget := slices.IndexFunc(targetKeys, d.targetOffered)
 	sourceTarget, lockedTarget := "", false
@@ -505,6 +505,83 @@ func (d *DashboardState) reconcileNewWizard() {
 		}
 		d.reportWizardChoiceGone(gone, id, targetID)
 	}
+}
+
+// wizardChoices is what an open wizard shows before a new configuration is
+// installed, for reconcileWizardConfig to compare with.
+type wizardChoices struct {
+	// resume is the resume wizard's selection; see resumeWizardSelection.
+	resume *wiretypes.DaemonPair[*string, string]
+	step   WizardStep
+	// targetID and target are the chosen target and its definition, which is
+	// nil when no wizard is open or the target is not configured.
+	targetID string
+	target   core.TargetTemplate
+}
+
+func (d *DashboardState) openWizardChoices() wizardChoices {
+	wizard := d.openWizard()
+	if wizard == nil {
+		return wizardChoices{}
+	}
+	targetID := wizard.TargetID(d)
+	return wizardChoices{
+		resume:   d.resumeWizardSelection(),
+		step:     wizard.Step(),
+		targetID: targetID,
+		target:   d.config.Get().Targets[targetID],
+	}
+}
+
+// openWizard is the session wizard on screen, nil for none.
+func (d *DashboardState) openWizard() WizardDraft {
+	switch mode := d.mode.(type) {
+	case ModeNew:
+		return mode.NewWizard
+	case ModeResume:
+		return mode.ResumeWizard
+	default:
+		return nil
+	}
+}
+
+// returnToRedefinedTarget sends an open wizard back to its target step when
+// the target it still has now runs another kind of environment or another
+// machine. Its size, directories and running checks were for the old one, so
+// this is a new choice of target under the same id. A launch already submitted
+// is left to its own preflight, and a Move retry keeps its fixed destination.
+func (d *DashboardState) returnToRedefinedTarget(before wizardChoices) {
+	wizard := d.openWizard()
+	if wizard == nil || before.target == nil || wizard.TargetID(d) != before.targetID {
+		return
+	}
+	now := d.config.Get().Targets[before.targetID]
+	if now == nil || core.SameTargetMachine(before.target, now) {
+		return
+	}
+	step := WizardStepTarget
+	if mode, ok := d.mode.(ModeNew); ok {
+		mode.worktreeOptions = nil
+	}
+	if mode, ok := d.mode.(ModeResume); ok {
+		if mode.launchSubmitted() || mode.destinationLocked() {
+			return
+		}
+		if _, fixed := d.fixedMoveTargetID(mode.sessionID); mode.moving && fixed {
+			step = WizardStepProfile
+		}
+		// A lone bare target passes the target step by itself. With the
+		// profile step skipped too, that would launch without the review.
+		mode.profileStepSkipped = false
+	}
+	d.prepareWizardTarget(wizard)
+	if wizard.Step() == WizardStepProfile {
+		return
+	}
+	wizard.NoteDraftChange(d, DraftChangeTargetSelected)
+	wizard.SetTargetStepSkipped(false)
+	wizard.SetStep(step)
+	d.SetFailureNotice(l10n.F("The configuration of %s changed. Check your choices before you continue.", before.targetID))
 }
 
 // closeWizardWithoutChoices closes a wizard whose configuration left
