@@ -43,6 +43,9 @@ type ContainerEditor struct {
 	mountIndex         int
 	suggestionIndex    int
 	error              *string
+	// pathCheck is the path check the editor waits for, nil for none. The
+	// form's pending submission follows it.
+	pathCheck *containerPathCheck
 	// editingMount is the listed attachment the editor fields are editing,
 	// when they were loaded from one. Adding then replaces that entry
 	// instead of appending.
@@ -60,6 +63,45 @@ func (e *ContainerEditor) Clone() ContainerEditor {
 	clone.suggestions = append([]string(nil), e.suggestions...)
 	clone.form = e.form.Clone()
 	return clone
+}
+
+// containerPathCheck identifies a path check by its PathInputContext, and
+// holds the directory fields it was asked for.
+type containerPathCheck struct {
+	context   string
+	directory string
+}
+
+// directoryDraft is the text of the directory fields and the listed
+// attachment they replace, for comparing with itself.
+func (e *ContainerEditor) directoryDraft() string {
+	replaces := "none"
+	if e.editingMount != nil {
+		replaces = strconv.Itoa(*e.editingMount)
+	}
+	return fmt.Sprintf("%q:%q:%v:%s", e.source.Value(), e.destination.Value(), e.access, replaces)
+}
+
+// waitForPath makes the editor wait for check, or for none.
+func (e *ContainerEditor) waitForPath(check *containerPathCheck) {
+	e.pathCheck = check
+	e.form.SetSubmissionPending(check != nil)
+}
+
+// settlePathCheck runs after anything that can change the draft. The editor
+// keeps waiting for its path check while the directory it asked about is
+// unchanged, and stops once it differs. The form ends its pending submission
+// on any edit, but the size does not concern the check.
+func (e *ContainerEditor) settlePathCheck() {
+	if e.pathCheck == nil {
+		return
+	}
+	if e.pathCheck.directory == e.directoryDraft() {
+		e.waitForPath(e.pathCheck)
+		return
+	}
+	e.waitForPath(nil)
+	e.prepare()
 }
 
 // ContainerEditFocus is a control of the container editor.
@@ -243,8 +285,12 @@ func (e *ContainerEditor) rows() []containerRow {
 		containerRowText{chat.RawLine(l10n.T("Build cache"))},
 		containerRowText{chat.StyledLine(buildCache, muted)},
 	)
-	if e.error != nil {
-		rows = append(rows, containerRowText{chat.StyledLine(*e.error, chat.Style{}.Foreground(chat.ThemePalette().Warning))})
+	warning := chat.Style{}.Foreground(chat.ThemePalette().Warning)
+	switch {
+	case e.pathCheck != nil:
+		rows = append(rows, containerRowText{chat.StyledLine(l10n.T("Resolving attached directory…"), warning)})
+	case e.error != nil:
+		rows = append(rows, containerRowText{chat.StyledLine(*e.error, warning)})
 	}
 	return rows
 }
@@ -527,16 +573,29 @@ func (d *DashboardState) beginContainerEdit() {
 
 // ContainerPathResolved takes the host's resolution of the attached
 // directory typed for context: the resolved path, or the error that stopped
-// it.
+// it. Only the check the editor waits for counts. When the session's target
+// meanwhile names another machine or is gone, the answer cannot be used, and
+// the editor says so.
 func (d *DashboardState) ContainerPathResolved(context string, path string, err error) {
-	if d.PathInputContext() != context {
-		return
-	}
+	d.underConfirmations(func() { d.containerPathResolved(context, path, err) })
+}
+
+func (d *DashboardState) containerPathResolved(context string, path string, err error) {
 	mode, ok := d.mode.(ModeEditContainer)
 	if !ok {
 		return
 	}
 	editor := mode.ContainerEditor
+	if editor.pathCheck == nil || editor.pathCheck.context != context {
+		return
+	}
+	editor.waitForPath(nil)
+	if d.PathInputContext() != context {
+		reason := d.containerTargetChanged(editor.sessionID)
+		editor.error = &reason
+		editor.prepare()
+		return
+	}
 	if err != nil {
 		message := err.Error()
 		editor.error = &message
@@ -551,7 +610,29 @@ func (d *DashboardState) ContainerPathResolved(context string, path string, err 
 	editor.prepare()
 }
 
+// containerTargetChanged says why a path check for a session's container
+// cannot be used any more.
+func (d *DashboardState) containerTargetChanged(sessionID string) string {
+	session := d.state.Get().Sessions.GetShared(sessionID)
+	if session == nil {
+		return l10n.T("This session is no longer available.")
+	}
+	if _, configured := d.config.Get().Targets[session.TargetTemplateID]; !configured {
+		return l10n.F("%s is no longer available.", session.TargetTemplateID)
+	}
+	return l10n.F("The configuration of %s changed. Check your choices before you continue.", session.TargetTemplateID)
+}
+
+// handleContainerEditEvent handles event and settles the path check after it.
 func (d *DashboardState) handleContainerEditEvent(event tea.Msg, editor ContainerEditor) DashboardAction {
+	action := d.applyContainerEditEvent(event, editor)
+	if mode, ok := d.mode.(ModeEditContainer); ok {
+		mode.settlePathCheck()
+	}
+	return action
+}
+
+func (d *DashboardState) applyContainerEditEvent(event tea.Msg, editor ContainerEditor) DashboardAction {
 	// Removing a directory is a domain operation on the focused list.
 	if !editor.form.ConfirmationOpen() {
 		if press, ok := event.(tea.KeyPressMsg); ok && !press.IsRepeat {
@@ -642,13 +723,22 @@ func (d *DashboardState) handleContainerEditEvent(event tea.Msg, editor Containe
 				return DashboardActionNone{}
 			}
 			if needsHome {
-				action := DashboardActionResolveContainerPath{
-					SessionID: editor.sessionID,
-					Source:    editor.source.String(),
+				session := d.state.Get().Sessions.GetShared(editor.sessionID)
+				if session == nil {
+					reason := d.containerTargetChanged(editor.sessionID)
+					editor.error = &reason
+					d.mode = ModeEditContainer{&editor}
+					return DashboardActionNone{}
 				}
-				message := l10n.T("Resolving attached directory…")
-				editor.error = &message
+				action := DashboardActionResolveContainerPath{
+					TargetTemplateID: session.TargetTemplateID,
+					Source:           editor.source.String(),
+				}
+				editor.error = nil
+				d.startPathCheck(&editor.source)
 				d.mode = ModeEditContainer{&editor}
+				editor.waitForPath(&containerPathCheck{context: d.PathInputContext(), directory: editor.directoryDraft()})
+				editor.prepare()
 				return action
 			}
 			editor.error = editor.addMount()

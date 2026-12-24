@@ -18,10 +18,11 @@ The installer selects the release for the current Linux or macOS architecture, v
 - `mj`, the terminal controller and CLI
 - `mj-voice-worker`, used for local dictation
 - static x86_64 and ARM64 Linux session workers for remote and container targets
+- x86_64 and ARM64 macOS session workers for remote Macs (not in the Windows archive)
 - on macOS, a native `mj-worker` for local bare sessions (the native Windows archive carries `mj-worker.exe`)
 
 On Linux, `mj` and `mj-voice-worker` load the system's glibc through the
-standard GNU loader; only the session workers are static binaries. Alpine and
+standard GNU loader; only the Linux session workers are static binaries. Alpine and
 other musl distributions are not controller release targets.
 
 Install Git 2.39.5 or later on the controller. Mjolnir uses Git on the host

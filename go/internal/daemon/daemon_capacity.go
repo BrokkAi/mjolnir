@@ -2,9 +2,10 @@
 
 // The daemon's one capacity poller.
 //
-// Each configured host is probed once per [`crate::pollers::CAPACITY_POLL_INTERVAL`]
-// with one command that samples CPU, memory and the free space on the
-// filesystems Mjolnir writes to. The free space goes to
+// Each configured host is probed once per CapacityPollInterval, and less often
+// while it does not answer (capacityProbeState). One command samples CPU,
+// memory and the free space on the filesystems Mjolnir writes to. The free
+// space goes to
 // [`mj_controller::target_storage`], which decides whether a host is full; the whole
 // reading goes to the terminal dashboard and web viewer. A host that does
 // not answer holds only its own probe slot, for at most the probe timeout.
@@ -422,10 +423,10 @@ type capacityFeed struct {
 	// and never a map being written.
 	states  *async.WatchReceiver[capacityReadings]
 	refresh *async.WatchSender[uint64]
-	// probes holds a target whose probe task panicked, shared by the periodic
-	// poller and on-demand sampling from launch admission.
+	// probes decides from earlier probes whether a target is probed again,
+	// shared by the periodic poller and launch admission.
 	probes *capacityProbeState
-	// collect takes one on-demand reading: sampleCapacityTarget, except in
+	// collect takes one on-demand reading: probes.sampleTarget, except in
 	// tests.
 	collect func(context.Context, core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error)
 }
@@ -558,6 +559,9 @@ func (r *RuntimeState) containerCapacityInput(ctx context.Context, config *core.
 	if !found {
 		return containerCapacityInput{}, false, nil
 	}
+	// Even when an older reading serves this launch, the host is wanted now:
+	// the poller stops waiting to try it again.
+	r.capacityFeed().probes.restartWait(host.ID)
 	if usage == nil {
 		sampled, err := r.sampleContainerHost(ctx, config, targetID)
 		if err != nil {
@@ -1085,7 +1089,7 @@ func spawnCapacityService(state *RuntimeState, cancellation context.Context) *co
 		states:  statesRx,
 		refresh: refresh,
 		probes:  probes,
-		collect: sampleCapacityTarget,
+		collect: probes.sampleTarget,
 	}
 	if !state.capacity.Set(feed) {
 		slog.Error("the daemon capacity service was started twice")
@@ -1113,6 +1117,7 @@ func spawnCapacityService(state *RuntimeState, cancellation context.Context) *co
 			}
 			if !optionalStringEqual(currentWarning, storageWarning) {
 				if currentWarning != nil {
+					slog.Warn("local mbx configuration could not be read; omitting mbx paths from local disk capacity", "error", *currentWarning)
 					state.pushNotice("", *currentWarning)
 				}
 				storageWarning = currentWarning

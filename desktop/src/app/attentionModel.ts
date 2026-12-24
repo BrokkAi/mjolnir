@@ -21,6 +21,18 @@ export function withHeldAttention(
 }
 
 /**
+ * The sessions the first list could not describe, because their workers had not
+ * reconnected, and that no list has described since. `previous` is null for that
+ * first list. A session that appears later never joins, so its first item alerts.
+ */
+export function awaitingFirstReport(
+  previous: ReadonlySet<string> | null,
+  rows: Readonly<Record<string, Pick<SessionRow, 'attention'> | undefined>>,
+): ReadonlySet<string> {
+  return new Set([...previous ?? Object.keys(rows)].filter(id => rows[id]?.attention === 'unknown'));
+}
+
+/**
  * The entries that differ from the list before, which may come from an earlier
  * daemon process: item identities are stored, so they survive a restart. A
  * missing baseline is the first list, not a set of new alerts.

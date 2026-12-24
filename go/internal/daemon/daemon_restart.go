@@ -19,11 +19,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
-// restartWorkspaceHold is a read hold on a workspace's resume gate, given up
-// exactly once. Rust moves the guard into the lifecycle's work, so it ends
-// when the work does or when the work is dropped unrun; Go cannot see a
-// dropped closure, so the hold also ends once the lifecycle publishes its
-// result (see [`RuntimeState.startRestartSession`]).
+// restartWorkspaceHold keeps the workspace open across all preparation passes.
+// For Restart the task watching the lifecycle result owns the admitted hold.
 type restartWorkspaceHold struct {
 	gate *async.RwLock[struct{}]
 	once sync.Once
@@ -78,13 +75,9 @@ func (r *RuntimeState) startRestartSession(ctx context.Context, sessionID string
 	accepted, acceptance := async.NewWatch[*async.Result[struct{}]](nil)
 	start := lifecycleStartRequest(key, &workspaceID, control)
 	start.wakesParked = true
-	operation, err := r.admitPreparedLifecycle(ctx, sessionID, lifecycleKindRestart,
-		start,
-		acceptance,
-		func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission) (daemonLifecycleResult, error) {
-			// The acceptance sender ends with the work, accepted or not.
-			defer accepted.Close()
-			defer hold.release()
+	operation, err := r.admitLifecycleMode(ctx, sessionID, lifecycleKindRestart,
+		start, acceptance, admissionModeFreshRequest, false,
+		func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission, prepared *controller.PreparedWorker) (daemonLifecycleResult, error) {
 			loaded, err := blocking(ctx, controller.ControllerLoad)
 			if err != nil {
 				return nil, err
@@ -92,15 +85,10 @@ func (r *RuntimeState) startRestartSession(ctx context.Context, sessionID string
 			if err := refuseRestartDuringMove(sessionID); err != nil {
 				return nil, err
 			}
-			// Decided under this lifecycle's admission, so a suspend that
-			// finished while the request waited is seen here.
-			if session := loaded.State.Sessions.GetShared(sessionID); session != nil && !session.State.AdmitsRestart() {
-				return nil, core.RestartRefusal(sessionID, session.State, session.HasRecoveryCopy())
-			}
 			executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
 			if err := loaded.RestartSessionWorker(ctx, &sessionAdmission, sessionID, &executor, &state.sessionManager, true, func() {
 				accepted.SendReplace(&async.Result[struct{}]{})
-			}); err != nil {
+			}, state.restartWorker(&loaded, sessionID, control, prepared)); err != nil {
 				return nil, err
 			}
 			if err := state.ReloadController(ctx); err != nil {
@@ -112,10 +100,8 @@ func (r *RuntimeState) startRestartSession(ctx context.Context, sessionID string
 		hold.release()
 		return startedLifecycle{}, err
 	}
-	// The work gives the hold up when it ends. A request that joined an
-	// identical Restart already running, that became or joined a wake, or whose
-	// task ended before it ran the work, never runs it; the hold then ends with
-	// the lifecycle's result.
+	// This task alone releases the hold and closes acceptance, including
+	// when a joined Restart or a parked wake never runs this request's work.
 	result := operation.result.Clone()
 	goLogged("restart workspace admission", func() {
 		defer result.Close()
@@ -123,11 +109,20 @@ func (r *RuntimeState) startRestartSession(ctx context.Context, sessionID string
 			slog.Debug("the Restart holding a workspace admission ended with a failure", "session_id", sessionID, "error", errorChainText(err))
 		}
 		hold.release()
-		// The acceptance sender ends with the lifecycle even when the work
-		// was dropped unrun, as Rust drops the sender with the closure.
 		accepted.Close()
 	})
 	return operation, nil
+}
+
+// Every pass can ask again if a settings edit invalidates the prepared launch.
+func (r *RuntimeState) restartWorker(loaded *controller.Controller, id string, control LifecycleControl, prepared *controller.PreparedWorker) controller.LifecycleWorker {
+	prepare := func(ctx context.Context, cancelled *atomic.Bool) (*controller.PreparedWorker, error) {
+		return prepareWindowsBeforeAdmission(ctx, control.shutdown, cancelled, 0, false, func(ctx context.Context, inner core.CancellableProcessExecutor) (*controller.PreparedWorker, error) {
+			executor := newDaemonStageReportingExecutor(inner, r, id)
+			return loaded.PrepareRestartWorker(ctx, id, &executor), nil
+		})
+	}
+	return controller.LifecycleWorker{Prepared: prepared, Request: &lifecyclePreparation{prepare: prepare}}
 }
 
 // refuseRestartDuringMove refuses while an unfinished Move holds the session's
@@ -193,7 +188,7 @@ func (r *RuntimeState) recoverRestarts(ctx context.Context, intents []store.Sess
 		if intent.ContainerUpgrade != nil && intent.Phase == store.SessionRestartPhaseRecreatingContainer {
 			phase = lifecyclePhaseRetiringContainer{}
 		}
-		result, err := r.admitLifecycle(ctx, sessionID, kind, lifecycleStart{
+		started, err := r.admitLifecycleMode(ctx, sessionID, kind, lifecycleStart{
 			origin:              core.LifecycleOriginAutomatic,
 			resumeWorkspaceID:   nil,
 			requestKey:          &key,
@@ -202,14 +197,16 @@ func (r *RuntimeState) recoverRestarts(ctx context.Context, intents []store.Sess
 			moveOperationID:     nil,
 			deferrableAdmission: nil,
 			holdsThroughDrain:   false,
-		}, func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission) (daemonLifecycleResult, error) {
+		}, nil, admissionModeReplay, false, func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission, prepared *controller.PreparedWorker) (daemonLifecycleResult, error) {
 			// A recovered intent keeps the rules it was started with,
 			// including an automatic one's refusal to interrupt work.
-			return state.restartAdmitted(ctx, &sessionAdmission, sessionID, control, intent)
+			return state.restartAdmittedInner(ctx, &sessionAdmission, sessionID, control, intent, prepared)
 		})
 		if err != nil {
 			return nil, err
 		}
+		started.destroyAdmission.Release()
+		result := started.result
 		owned[sessionID] = struct{}{}
 		state := r
 		channel := result.Clone()
@@ -230,10 +227,10 @@ func (r *RuntimeState) recoverRestarts(ctx context.Context, intents []store.Sess
 }
 
 func (r *RuntimeState) restartAdmitted(ctx context.Context, sessionAdmission *core.SessionAdmission, sessionID string, control LifecycleControl, intent store.SessionRestartIntent) (daemonLifecycleResult, error) {
-	return r.restartAdmittedInner(ctx, sessionAdmission, sessionID, control, intent)
+	return r.restartAdmittedInner(ctx, sessionAdmission, sessionID, control, intent, nil)
 }
 
-func (r *RuntimeState) restartAdmittedInner(ctx context.Context, sessionAdmission *core.SessionAdmission, sessionID string, control LifecycleControl, intent store.SessionRestartIntent) (daemonLifecycleResult, error) {
+func (r *RuntimeState) restartAdmittedInner(ctx context.Context, sessionAdmission *core.SessionAdmission, sessionID string, control LifecycleControl, intent store.SessionRestartIntent, prepared *controller.PreparedWorker) (daemonLifecycleResult, error) {
 	cancelled := control.Cancelled
 	moveOperation, err := store.LoadMoveOperation(sessionID)
 	if err != nil {
@@ -265,7 +262,9 @@ func (r *RuntimeState) restartAdmittedInner(ctx context.Context, sessionAdmissio
 		return nil, reload.err
 	}
 	loaded := reload.controller
-	slog.Info("starting daemon-owned Restart", "session_id", sessionID, "operation_id", intent.OperationID, "phase", intent.Phase)
+	if prepared == nil {
+		slog.Info("starting daemon-owned Restart", "session_id", sessionID, "operation_id", intent.OperationID, "phase", intent.Phase)
+	}
 
 	if intent.ContainerUpgrade != nil {
 		return r.upgradeContainerAdmitted(ctx, sessionAdmission, &loaded, control, intent, nil)
@@ -333,7 +332,7 @@ func (r *RuntimeState) restartAdmittedInner(ctx context.Context, sessionAdmissio
 				return nil, err
 			}
 		}
-		if err := loaded.RestartSessionWorker(ctx, sessionAdmission, sessionID, &executor, &r.sessionManager, !intent.Automatic, func() {}); err != nil {
+		if err := loaded.RestartSessionWorker(ctx, sessionAdmission, sessionID, &executor, &r.sessionManager, !intent.Automatic, func() {}, r.restartWorker(&loaded, sessionID, control, prepared)); err != nil {
 			return nil, err
 		}
 		if err := r.releaseRestartIntent(ctx, sessionID, intent.OperationID); err != nil {
