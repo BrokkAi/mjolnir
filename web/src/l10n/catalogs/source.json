@@ -2266,6 +2266,11 @@
         "desktop/src/app/Away.tsx"
       ]
     },
+    "Could not end the shell: %s": {
+      "in": [
+        "desktop/src/terminal/main.ts"
+      ]
+    },
     "Could not go AFK: %s": {
       "in": [
         "desktop/src/app/App.tsx",
@@ -7046,7 +7051,7 @@
     },
     "This daemon does not serve terminals. Update Mjolnir on its machine.": {
       "in": [
-        "desktop/src/terminal/main.ts"
+        "web/src/api/client.ts"
       ]
     },
     "This daemon is too old for dictation. Update Mjolnir on its machine.": {

@@ -269,13 +269,12 @@ function handleProtocol(request: Request): Promise<Response> {
     const lock = screenLock;
     const epoch = request.headers.get('x-mj-desktop-action');
     const presence = request.method === 'PUT' && url.pathname === '/api/v1/operator/away';
-    const kind = presence || lockId !== null ? 'presence' : epoch !== null ? 'notification' : 'ordinary';
     const lockCurrent = lockId === null ? undefined : () =>
       lock !== null && screenLock === lock && lock.id === lockId && lock.current() && desktopPrefs.get().afkOnLock;
     const additional = actionScope(attentionContexts, epoch, presence, lockCurrent);
     return forward(request, connections, daemonFetch, {
       current: documentScope(attentionContexts, documentActive, additional),
-      kind,
+      notification: epoch !== null && !presence && lockId === null,
     });
   }
   return serveRenderer(url.pathname);

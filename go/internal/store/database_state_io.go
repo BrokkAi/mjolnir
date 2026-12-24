@@ -788,7 +788,7 @@ func writeMaterializedSessionWithMirrorCut(tx *Transaction, materialized *core.M
 	if err != nil {
 		return err
 	}
-	pendingElicitations, err := databaseMarshalJSON(nonNilSlice(materialized.PendingElicitations))
+	pendingElicitations, pendingElicitationWords, err := pendingElicitationColumns(materialized.PendingElicitations)
 	if err != nil {
 		return err
 	}
@@ -814,8 +814,8 @@ func writeMaterializedSessionWithMirrorCut(tx *Transaction, materialized *core.M
              session_id, applied_event_ordinal, applied_event_digest, execution_state,
              running_started_at_ms, session_title, configuration_json, last_activity_at_ms,
              pending_elicitations_json, active_turn_json, last_turn_outcome_json, last_command_result_json,
-             input_required_event_frontier, last_agent_text_at_ms
-         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?13,?2,?14)
+             input_required_event_frontier, last_agent_text_at_ms, pending_elicitation_words
+         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?13,?2,?14,?15)
          ON CONFLICT(session_id) DO UPDATE SET
              projection_generation = materialized_sessions.projection_generation + ?12,
              input_required_event_frontier = max(materialized_sessions.input_required_event_frontier,
@@ -829,6 +829,7 @@ func writeMaterializedSessionWithMirrorCut(tx *Transaction, materialized *core.M
              last_activity_at_ms = excluded.last_activity_at_ms,
              last_agent_text_at_ms = CASE WHEN excluded.last_agent_text_at_ms IS NULL THEN materialized_sessions.last_agent_text_at_ms WHEN materialized_sessions.last_agent_text_at_ms IS NULL OR materialized_sessions.last_agent_text_at_ms < excluded.last_agent_text_at_ms THEN excluded.last_agent_text_at_ms ELSE materialized_sessions.last_agent_text_at_ms END,
              pending_elicitations_json = excluded.pending_elicitations_json,
+             pending_elicitation_words = excluded.pending_elicitation_words,
              active_turn_json = excluded.active_turn_json,
              last_turn_outcome_json = excluded.last_turn_outcome_json,
              last_command_result_json = excluded.last_command_result_json`,
@@ -840,12 +841,13 @@ func writeMaterializedSessionWithMirrorCut(tx *Transaction, materialized *core.M
 		materialized.SessionTitle,
 		string(configuration),
 		materialized.LastActivityAtMs,
-		string(pendingElicitations),
+		pendingElicitations,
 		activeTurn,
 		lastTurnOutcome,
 		advanceGeneration,
 		lastCommandResult,
 		materialized.LastMessageAtMs,
+		pendingElicitationWords,
 	); err != nil {
 		return err
 	}

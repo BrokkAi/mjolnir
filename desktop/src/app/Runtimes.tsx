@@ -7,7 +7,7 @@ import { t } from '@/l10n';
 import { useActiveConnection } from './connectionsStore';
 import { bridge } from './bridge';
 import { useDesktop } from './store';
-import { TargetIcon, withElements } from './ui';
+import { withElements } from './ui';
 
 interface Machine {
   id: string;
@@ -15,11 +15,7 @@ interface Machine {
   targets: ViewerTarget[];
 }
 
-/**
- * The runtimes a session can be started on, by machine. A runtime Mjolnir
- * supplies by default whose engine this host does not have is left out, as
- * New session leaves it out: the person never asked for it.
- */
+/** Group runtimes by machine. Hide missing engines only for default targets. */
 function machinesOf(targets: ViewerTarget[]): Machine[] {
   const machines = new Map<string, Machine>();
   for (const target of targets) {
@@ -88,10 +84,7 @@ export function WhereSessionsRun() {
           )}
           {machines.map(machine => (
             <div key={machine.id}>
-              <h3 className="flex items-center gap-1.5 py-0.5 text-[11px] font-medium text-muted">
-                <TargetIcon kind={machine.id === 'local' ? 'local' : 'ssh'} size={11} />
-                {machine.label}
-              </h3>
+              <h3 className="py-0.5 text-[11px] font-medium text-muted">{machine.label}</h3>
               <ul>
                 {machine.targets.map(target => (
                   <li key={target.id}>

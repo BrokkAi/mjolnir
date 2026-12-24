@@ -30,6 +30,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/klauspost/compress/zstd"
 )
@@ -3241,12 +3242,12 @@ func archiveParallel(count int, work func(index int) error) []error {
 	var next atomic.Int64
 	var group sync.WaitGroup
 	var panicOnce sync.Once
-	var panicked any
+	var panicked *async.TaskPanic
 	for range min(runtime.GOMAXPROCS(0), count) {
 		group.Go(func() {
 			defer func() {
-				if value := recover(); value != nil {
-					panicOnce.Do(func() { panicked = value })
+				if captured := async.CapturePanic(recover()); captured != nil {
+					panicOnce.Do(func() { panicked = captured })
 				}
 			}()
 			for {
