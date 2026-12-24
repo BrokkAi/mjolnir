@@ -133,7 +133,7 @@ func backend(worker *store.EnvironmentWorker, config *core.Config) (core.Targets
 
 func workerSharesPlacement(placement *store.EnvironmentPlacement, worker *store.EnvironmentWorker) bool {
 	ownerOp, workerOp := placementEc2Operation(placement.Runtime), placementEc2Operation(worker.Runtime)
-	if ownerOp != "" && workerOp != "" {
+	if ownerOp != "" || workerOp != "" {
 		return ownerOp == workerOp
 	}
 	if placement.Target != nil && placement.Target.SameResource(worker.Target) {
@@ -1492,7 +1492,8 @@ func recordedPlacementLoss(session *core.SessionRecord, config *core.Config, exe
 	if session.MachineID != nil {
 		machine = config.Machines[*session.MachineID]
 	}
-	evidence := &ConfirmedTargetLoss{target: session.Target, machineID: session.MachineID, targetTemplateID: session.TargetTemplateID, machine: machine, template: config.Targets[session.TargetTemplateID]}
+	template := config.Targets[session.TargetTemplateID]
+	evidence := &ConfirmedTargetLoss{target: session.Target, machineID: session.MachineID, targetTemplateID: session.TargetTemplateID, machine: machine, template: template}
 	term, terminated, err := placementEc2Terminated(session.TargetRuntime)
 	if err != nil {
 		return nil, err
@@ -1502,7 +1503,20 @@ func recordedPlacementLoss(session *core.SessionRecord, config *core.Config, exe
 		return evidence, nil
 	}
 	configured, ssh := machine.(core.MachineSsh)
-	if !ssh || configured.SSH.IdentityFile != nil && core.HostPathEqual(identity, *configured.SSH.IdentityFile) {
+	if !ssh {
+		if !core.IsEc2ManagedIdentityPath(identity, core.Ec2RecordsDir()) || template == nil {
+			return nil, nil
+		}
+		templateSSH := template.SSHConnection()
+		if templateSSH == nil || (templateSSH.IdentityFile != nil && core.HostPathEqual(identity, *templateSSH.IdentityFile)) {
+			return nil, nil
+		}
+		if _, found := RecordedEc2HostForSession(session, core.Ec2RecordsDir()); !found {
+			return nil, fmt.Errorf("recorded SSH identity differs from configured host and its EC2 record cannot prove termination; run mj destroy --session %s to remove a stuck session", session.ID)
+		}
+		return nil, nil
+	}
+	if configured.SSH.IdentityFile != nil && core.HostPathEqual(identity, *configured.SSH.IdentityFile) {
 		return nil, nil
 	}
 	instance, found := RecordedEc2HostForSession(session, core.Ec2RecordsDir())

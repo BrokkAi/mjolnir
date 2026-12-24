@@ -9,6 +9,10 @@ import (
 	"time"
 )
 
+// ErrEc2TerminationConflict reports conflicting instance metadata for an
+// already recorded terminated EC2 operation.
+var ErrEc2TerminationConflict = errors.New("conflicting EC2 instance, region or account for terminated operation")
+
 // Ec2TerminatedOperationRecord survives removal of the provisioning directory.
 type Ec2TerminatedOperationRecord struct {
 	Operation, InstanceID, Region, Account, TargetName, RecordedAt string
@@ -63,7 +67,7 @@ func recordEc2TerminationWith(c *Connection, record Ec2TerminatedOperationRecord
 	} else {
 		conflicts := func(a, b string) bool { return a != "" && b != "" && a != b }
 		if conflicts(old.InstanceID, record.InstanceID) || conflicts(old.Region, record.Region) || conflicts(old.Account, record.Account) {
-			return fmt.Errorf("conflicting EC2 instance, region or account for terminated operation %s", record.Operation)
+			return fmt.Errorf("%w %s", ErrEc2TerminationConflict, record.Operation)
 		}
 		enriched := old
 		enriched.InstanceID = cmp.Or(old.InstanceID, record.InstanceID)

@@ -979,6 +979,29 @@ func TestRecordedPlacementLossRotatedIdentity(t *testing.T) {
 	if loss != nil || err == nil {
 		t.Fatalf("managed key rotation: %v %v", loss, err)
 	}
+
+	// Template-backed legacy EC2 session: missing record triggers guidance,
+	// while a live record preserves template SSH key rotation.
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	templateOp := strings.Repeat("a", 32)
+	templateOld := filepath.Join(core.Ec2RecordsDir(), templateOp, "id_ed25519")
+	templateSession := boxSession(t)
+	templateSession.MachineID = nil
+	templateSession.TargetTemplateID = "spot-template"
+	templateSession.TargetRuntime = &core.TargetRuntimeSettings{Connection: core.TargetConnectionSsh{SSH: core.SshConnection{Host: "box.example.test", IdentityFile: &templateOld}}}
+	templateConfig := core.DefaultConfig()
+	templateConfig.Targets["spot-template"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.example.test", IdentityFile: &newKey}}
+	loss, err = recordedPlacementLoss(&templateSession, &templateConfig, newControlledExecutor(nil, false))
+	if loss != nil || err == nil || !strings.Contains(err.Error(), "mj destroy --session") {
+		t.Fatalf("template-backed missing EC2 record: loss=%v err=%v", loss, err)
+	}
+	instanceID := "i-live"
+	rec := Ec2Record{Operation: templateOp, Target: "spot-template", Region: "us-east-1", InstanceID: &instanceID, State: Ec2RecordStateActive}
+	requireNoError(t, rec.Save(core.Ec2RecordsDir()))
+	loss, err = recordedPlacementLoss(&templateSession, &templateConfig, newControlledExecutor(nil, false))
+	if loss != nil || err != nil {
+		t.Fatalf("template-backed live key rotation: loss=%v err=%v", loss, err)
+	}
 }
 
 func TestRecordedEc2MixedWorkerReclamation(t *testing.T) {
@@ -1030,5 +1053,39 @@ func TestRecordedEc2MixedWorkerReclamation(t *testing.T) {
 	}))
 	if calls := executor.recorded(); !slices.Equal(calls, []string{"kill retired Mjolnir worker daemon"}) {
 		t.Fatalf("unexpected calls: %v", calls)
+	}
+}
+
+func TestWorkerSharesPlacementDoesNotMatchNonEc2WorkerByMachineID(t *testing.T) {
+	box := core.MachineID("box")
+	oldKey := filepath.Join(core.Ec2RecordsDir(), strings.Repeat("a", 32), "id_ed25519")
+	manualKey := filepath.Join(t.TempDir(), "id_manual")
+	ec2Placement := &store.EnvironmentPlacement{
+		Target:           core.TargetLocatorSshBare{Host: "box.example.test", Workspace: "/ws/owner"},
+		TargetTemplateID: "box",
+		MachineID:        &box,
+		Runtime:          &core.TargetRuntimeSettings{Connection: core.TargetConnectionSsh{SSH: core.SshConnection{Host: "box.example.test", IdentityFile: &oldKey}}},
+	}
+	manualWorker := &store.EnvironmentWorker{
+		SessionID:        strings.Repeat("2", 32),
+		Target:           core.TargetLocatorSshBare{Host: "box.example.test", Workspace: "/ws/worker"},
+		TargetTemplateID: "box",
+		MachineID:        &box,
+		Runtime:          &core.TargetRuntimeSettings{Connection: core.TargetConnectionSsh{SSH: core.SshConnection{Host: "box.example.test", IdentityFile: &manualKey}}},
+	}
+	if workerSharesPlacement(ec2Placement, manualWorker) {
+		t.Fatal("EC2 placement matched non-EC2 worker by machine name")
+	}
+	sameOpWorker := *manualWorker
+	sameOpWorker.Runtime = ec2Placement.Runtime
+	if !workerSharesPlacement(ec2Placement, &sameOpWorker) {
+		t.Fatal("EC2 placement did not match same-operation worker")
+	}
+	manualPlacement := *ec2Placement
+	manualPlacement.Runtime = manualWorker.Runtime
+	ec2Worker := *manualWorker
+	ec2Worker.Runtime = ec2Placement.Runtime
+	if workerSharesPlacement(&manualPlacement, &ec2Worker) {
+		t.Fatal("non-EC2 placement matched EC2 worker by machine name")
 	}
 }
