@@ -72,16 +72,36 @@ type containerPathCheck struct {
 	directory string
 }
 
-// directoryDraft is the text of the directory fields, for comparing with
-// itself.
+// directoryDraft is the text of the directory fields and the listed
+// attachment they replace, for comparing with itself.
 func (e *ContainerEditor) directoryDraft() string {
-	return fmt.Sprintf("%q:%q:%v", e.source.Value(), e.destination.Value(), e.access)
+	replaces := "none"
+	if e.editingMount != nil {
+		replaces = strconv.Itoa(*e.editingMount)
+	}
+	return fmt.Sprintf("%q:%q:%v:%s", e.source.Value(), e.destination.Value(), e.access, replaces)
 }
 
 // waitForPath makes the editor wait for check, or for none.
 func (e *ContainerEditor) waitForPath(check *containerPathCheck) {
 	e.pathCheck = check
 	e.form.SetSubmissionPending(check != nil)
+}
+
+// settlePathCheck runs after anything that can change the draft. The editor
+// keeps waiting for its path check while the directory it asked about is
+// unchanged, and stops once it differs. The form ends its pending submission
+// on any edit, but the size does not concern the check.
+func (e *ContainerEditor) settlePathCheck() {
+	if e.pathCheck == nil {
+		return
+	}
+	if e.pathCheck.directory == e.directoryDraft() {
+		e.waitForPath(e.pathCheck)
+		return
+	}
+	e.waitForPath(nil)
+	e.prepare()
 }
 
 // ContainerEditFocus is a control of the container editor.
@@ -603,18 +623,11 @@ func (d *DashboardState) containerTargetChanged(sessionID string) string {
 	return l10n.F("The configuration of %s changed. Check your choices before you continue.", session.TargetTemplateID)
 }
 
-// handleContainerEditEvent handles event and keeps the editor waiting for its
-// path check unless the event changed the directory fields. The form ends its
-// pending submission on any edit, but the size does not concern the check.
+// handleContainerEditEvent handles event and settles the path check after it.
 func (d *DashboardState) handleContainerEditEvent(event tea.Msg, editor ContainerEditor) DashboardAction {
 	action := d.applyContainerEditEvent(event, editor)
-	if mode, ok := d.mode.(ModeEditContainer); ok && mode.pathCheck != nil {
-		if mode.pathCheck.directory == mode.directoryDraft() {
-			mode.waitForPath(mode.pathCheck)
-		} else {
-			mode.waitForPath(nil)
-			mode.prepare()
-		}
+	if mode, ok := d.mode.(ModeEditContainer); ok {
+		mode.settlePathCheck()
 	}
 	return action
 }
@@ -710,12 +723,19 @@ func (d *DashboardState) applyContainerEditEvent(event tea.Msg, editor Container
 				return DashboardActionNone{}
 			}
 			if needsHome {
+				session := d.state.Get().Sessions.GetShared(editor.sessionID)
+				if session == nil {
+					reason := d.containerTargetChanged(editor.sessionID)
+					editor.error = &reason
+					d.mode = ModeEditContainer{&editor}
+					return DashboardActionNone{}
+				}
 				action := DashboardActionResolveContainerPath{
-					SessionID: editor.sessionID,
-					Source:    editor.source.String(),
+					TargetTemplateID: session.TargetTemplateID,
+					Source:           editor.source.String(),
 				}
 				editor.error = nil
-				d.pathChecks++
+				d.startPathCheck(&editor.source)
 				d.mode = ModeEditContainer{&editor}
 				editor.waitForPath(&containerPathCheck{context: d.PathInputContext(), directory: editor.directoryDraft()})
 				editor.prepare()

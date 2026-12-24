@@ -16128,11 +16128,6 @@
         "internal/tui/dialogs.go"
       ]
     },
-    "Session no longer exists": {
-      "in": [
-        "internal/cli/dashboard_actions.go"
-      ]
-    },
     "Session not found": {
       "in": [
         "internal/server/server_handlers.go"

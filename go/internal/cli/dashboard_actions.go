@@ -342,11 +342,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		spawnAvailabilityCheck(c.dashboardIoTx)
 	case tui.DashboardActionResolveContainerPath:
 		inputContext := c.dashboard.PathInputContext()
-		session, ok := c.controller.State.Sessions.Get(action.SessionID)
-		if !ok {
-			return l10n.Errorf("Session no longer exists")
-		}
-		targetID, source := session.TargetTemplateID, action.Source
+		targetID, source := action.TargetTemplateID, action.Source
 		cancelled, _ := spawnCancellableIOWithToken(c.criticalOperations, l10n.T("resolving attached directory"), c.dashboardIoTx,
 			func(cancelled *atomic.Bool) (string, error) {
 				return machineRequest(cancelled, func(ctx context.Context, api *client.HttpDaemonClient) (string, error) {

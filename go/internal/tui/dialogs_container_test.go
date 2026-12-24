@@ -156,6 +156,68 @@ func TestContainerPathCheckEndsWhateverHappensToItsTarget(t *testing.T) {
 	}
 }
 
+// The editor waits only for a check of the directory it still holds, and an
+// answer to an earlier one attaches nothing.
+func TestContainerPathCheckEndsWhenItsDirectoryChanges(t *testing.T) {
+	for name, change := range map[string]func(*DashboardState){
+		"completion": func(dashboard *DashboardState) {
+			if _, ok := dashboard.HandleKey(setupCtrlSpace()).(DashboardActionCompletePath); !ok {
+				t.Fatal("no completion")
+			}
+			insert := "~/older/"
+			dashboard.ApplyPathCompletions(dashboard.PathInputContext(), "~/old", core.PathCompletion{Insert: &insert})
+		},
+		"edited entry removed": func(dashboard *DashboardState) {
+			containerEditor(t, dashboard).form.Focus(ContainerEditFocusMounts)
+			dashboard.HandleKey(key('d'))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dashboard := dialogsOpenContainerEditor(t)
+			editor := containerEditor(t, dashboard)
+			editor.mounts = []core.AdditionalMount{cacheMount()}
+			editor.editSelectedMount()
+			editor.source.SetValue("~/old")
+			editor.prepare()
+			if _, ok := dashboard.HandleKey(key(tea.KeyEnter)).(DashboardActionResolveContainerPath); !ok {
+				t.Fatal("no path check")
+			}
+			context := dashboard.PathInputContext()
+			change(dashboard)
+			editor = containerEditor(t, dashboard)
+			if editor.pathCheck != nil || editor.form.SubmissionPending() {
+				t.Fatal("still waiting for a check of another directory")
+			}
+			before := slices.Clone(editor.mounts)
+			dashboard.ContainerPathResolved(context, "/remote/old", nil)
+			dashboard.ContainerPathResolved(context, "", errors.New("machine request cancelled"))
+			if editor = containerEditor(t, dashboard); !slices.Equal(editor.mounts, before) || editor.error != nil {
+				t.Fatalf("directories %v, want %v; error %v", editor.mounts, before, editor.error)
+			}
+		})
+	}
+}
+
+// Another client can delete the session while its editor is open. No check
+// can answer then, so the editor must not wait for one.
+func TestContainerPathCheckIsNotAskedForAMissingSession(t *testing.T) {
+	dashboard := dialogsOpenContainerEditor(t)
+	editor := containerEditor(t, dashboard)
+	editor.source.SetValue("~/old")
+	editor.form.Focus(ContainerEditFocusSource)
+	dashboard.SetState(core.NewStateState())
+	if action := dashboard.HandleKey(key(tea.KeyEnter)); !wizardActionIsNone(action) {
+		t.Fatalf("asked for %#v", action)
+	}
+	lines := dialogsContainerDraw(dashboard, 100, 40)
+	if containerEditor(t, dashboard).form.SubmissionPending() || !dialogsContainsLine(lines, "This session is no longer available.") {
+		t.Fatalf("the missing session is not reported:\n%s", strings.Join(lines, "\n"))
+	}
+	if source := containerEditor(t, dashboard).source.Value(); source != "~/old" {
+		t.Fatalf("source %q", source)
+	}
+}
+
 func TestSaveClickRequiresReleaseInsideAndFocusesOnFirstPress(t *testing.T) {
 	dashboard := dialogsOpenContainerEditor(t)
 	dashboard.HandleKey(key('4'))

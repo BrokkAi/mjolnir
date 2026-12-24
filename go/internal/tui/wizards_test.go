@@ -3917,6 +3917,64 @@ func TestACancelledPathCheckDoesNotAnswerTheNext(t *testing.T) {
 	})
 }
 
+// Starting a path check makes the answer to an earlier completion stale, so
+// the field must be able to ask for that completion again.
+func TestAPathCheckLetsItsFieldAskForCompletionAgain(t *testing.T) {
+	again := func(t *testing.T, dashboard *DashboardState, submit func() DashboardAction, fail func(context string)) {
+		t.Helper()
+		if _, ok := readyKey(dashboard, wizardsCtrlSpace()).(DashboardActionCompletePath); !ok {
+			t.Fatal("no completion")
+		}
+		if action := submit(); wizardActionIsNone(action) {
+			t.Fatal("no path check")
+		}
+		fail(dashboard.PathInputContext())
+		if action, ok := readyKey(dashboard, wizardsCtrlSpace()).(DashboardActionCompletePath); !ok {
+			t.Fatalf("no completion after the check, got %#v", action)
+		}
+	}
+	unreachable := errors.New("host unreachable")
+	configuration := config()
+	configuration.Targets["podman"] = containerTarget("alpha", "image")
+	for name, dashboard := range attachedWizards(t, configuration) {
+		t.Run("directory editor/"+name, func(t *testing.T) {
+			dashboard.activateWizardControl(dashboard.openWizard(), WizardControlAdd)
+			wizard := dashboard.openWizard()
+			wizard.MountsMut().source = chat.PathInputFromValue("/opt/other")
+			wizard.MountsMut().destination = chat.PathInputFromValue("/mnt/other")
+			wizard.Form().Focus(WizardControlMountSource)
+			again(t, dashboard, func() DashboardAction {
+				return dashboard.activateWizardControl(dashboard.openWizard(), WizardControlAdd)
+			}, func(context string) {
+				dashboard.ApplyResolvedMountSource(context, "/opt/other", "", nil, unreachable)
+				dashboard.openWizard().Form().Focus(WizardControlMountSource)
+			})
+		})
+	}
+	t.Run("project directory", func(t *testing.T) {
+		dashboard := wzNewDashboard(singleRawConfig(), core.NewStateState())
+		readyOpenNewWizard(dashboard)
+		typeSource(dashboard, "/work/p")
+		again(t, dashboard, func() DashboardAction {
+			return readyKey(dashboard, key(tea.KeyEnter))
+		}, func(context string) {
+			dashboard.ApplyResolvedProjectDirectory(context, "/work/p", "", core.ManagedWorktreeOptions{}, false, unreachable)
+			focusProjectControl(dashboard, WizardControlProjectDirectory)
+		})
+	})
+	t.Run("container settings", func(t *testing.T) {
+		dashboard := dialogsOpenContainerEditor(t)
+		editor := containerEditor(t, dashboard)
+		editor.source.SetValue("~/old")
+		editor.form.Focus(ContainerEditFocusSource)
+		again(t, dashboard, func() DashboardAction {
+			return dashboard.HandleKey(key(tea.KeyEnter))
+		}, func(context string) {
+			dashboard.ContainerPathResolved(context, "", unreachable)
+		})
+	})
+}
+
 // A path check answered under a dialog can start a Move's preparation there,
 // so the preparation's own answer must reach the covered review too.
 func TestAMovePreparationReachesACoveredReview(t *testing.T) {

@@ -142,6 +142,7 @@ func (d *DashboardState) applyPathCompletions(context string, prefix string, com
 	case ModeEditContainer:
 		if applyFocusedCompletion(screen.ContainerEditor, d, prefix, completion) {
 			screen.prepare()
+			screen.settlePathCheck()
 		}
 	case ModeSetup:
 		if applyFocusedCompletion(screen.SetupDialog, d, prefix, completion) {
@@ -312,6 +313,14 @@ func (d *DashboardState) applyResolvedMountSource(context string, source string,
 		return DashboardActionNone{}
 	}
 	return d.ApplyMountSourceValidation(value, forced, nil)
+}
+
+// startPathCheck numbers a new check of the path in input, which makes every
+// earlier path answer stale. The field forgets the completion it waits for,
+// whose answer is now stale too, so it can ask for that completion again.
+func (d *DashboardState) startPathCheck(input *chat.PathInput) {
+	d.pathChecks++
+	input.DismissCompletion()
 }
 
 // PathInputContext identifies the draft a background path operation is

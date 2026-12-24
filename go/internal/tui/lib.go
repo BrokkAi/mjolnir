@@ -450,8 +450,8 @@ type DashboardActionValidateSessionMounts struct {
 }
 
 type DashboardActionResolveContainerPath struct {
-	SessionID string
-	Source    string
+	TargetTemplateID string
+	Source           string
 }
 
 type DashboardActionResolveSetupPath struct {
