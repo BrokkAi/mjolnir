@@ -4109,7 +4109,7 @@ func restoreWorktreeTar(repository string, data []byte, kind worktreeTar) error 
 				if !same {
 					return fmt.Errorf("refusing to overwrite restored untracked path '%s'", destination)
 				}
-				// The patch records only whether a file is executable.
+				// The tar holds the mode the file had on disk.
 				if header.Typeflag != tar.TypeSymlink && runtime.GOOS != "windows" {
 					if err := os.Chmod(destination, fs.FileMode(header.Mode&0o777)); err != nil {
 						return err
@@ -4157,9 +4157,10 @@ func restoreWorktreeTar(repository string, data []byte, kind worktreeTar) error 
 }
 
 // holdsTarEntry reports whether the file or symbolic link at path, described
-// by metadata, is what header and contents would restore: the same link, or
-// the same bytes with the same executable bit, which is all of a mode that
-// Git records.
+// by metadata, is what header and contents would restore: a link to the same
+// target, or a regular file of the same bytes. Its mode may differ, because
+// only the tar holds the mode the file had on disk: with core.filemode=false
+// Git recorded an executable file as an ordinary one.
 func holdsTarEntry(path string, metadata fs.FileInfo, header *tar.Header, contents io.Reader) (bool, error) {
 	if header.Typeflag == tar.TypeSymlink {
 		if !core.ModeIsLink(metadata.Mode()) {
@@ -4172,8 +4173,7 @@ func holdsTarEntry(path string, metadata fs.FileInfo, header *tar.Header, conten
 		name, err := gitTarLinkName(target)
 		return name == header.Linkname, err
 	}
-	if !metadata.Mode().IsRegular() || metadata.Size() != header.Size ||
-		runtime.GOOS != "windows" && metadata.Mode()&0o100 != fs.FileMode(header.Mode)&0o100 {
+	if !metadata.Mode().IsRegular() || metadata.Size() != header.Size {
 		return false, nil
 	}
 	existing, err := os.ReadFile(path)
