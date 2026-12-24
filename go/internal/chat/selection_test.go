@@ -444,3 +444,12 @@ func TestExtractRowsEmitsWideGraphemesExactlyOnce(t *testing.T) {
 		t.Fatalf("tail = %q", text)
 	}
 }
+
+// Equal text in other columns must not keep the rows a selection copies from.
+func TestCopySignatureChangesWithAlignment(t *testing.T) {
+	left := NewSelectableLine(RawLine("abc"), 8)
+	right := NewSelectableLine(RawLine("abc").RightAligned(), 8)
+	if left.CopySignature() == right.CopySignature() {
+		t.Fatal("left- and right-aligned rows have the same signature")
+	}
+}

@@ -120,6 +120,7 @@ func (t *SelectableText) CopySignature() uint64 {
 	for index, row := range t.rows {
 		// The joins texts are two shared strings, so their address is enough.
 		maphash.WriteComparable(&hash, t.copies[index])
+		maphash.WriteComparable(&hash, row.Alignment)
 		// Each span apart: a character never joins text from two spans, so
 		// moving the boundary between them can move the columns.
 		maphash.WriteComparable(&hash, len(row.Spans))
