@@ -25,6 +25,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -383,8 +384,8 @@ func TestABriefWriterThatEndsWithARecordedStartupHandbackKeepsItsBrief(t *testin
 	host := SpawnIn(manager.control, armedWithWriter(), environment)
 	writer := openAReviewToItsFirstPoll(t, manager, host, environment)
 	handback := storedHandback(t, environment, "brief-writer", "## Paths\n- `a.rs:1` calls `b.rs:2`")
-	environment.setStanding(writer, ChildStanding{Ended: strPtr("stopped"), Handback: handback})
-	host.ChildEnded(writer, "writer ended after recording its brief")
+	environment.setStanding(writer, ChildStanding{Ended: endedAs(core.SessionStateStopped), Handback: handback})
+	host.ChildEnded(writer, l10n.Msg("%s", "writer ended after recording its brief"))
 	reviewer := waitForNthChild(t, environment, 2)
 	prompt := environment.childList()[1].prompt
 	if !strings.Contains(prompt, "`a.rs:1` calls `b.rs:2`") {
@@ -401,7 +402,7 @@ func TestABriefWriterThatEndsWithoutAHandbackLeavesTheReviewToRunWithoutABrief(t
 	host := SpawnIn(manager.control, armedWithWriter(), environment)
 	writer := openAReviewToItsFirstPoll(t, manager, host, environment)
 	reason := "error: Cannot start the relation brief writer: Muse adapter 0.0.0 does not advertise a persistent instruction channel"
-	host.ChildEnded(writer, reason)
+	host.ChildEnded(writer, l10n.Msg("%s", reason))
 	notice := nextNotice(t, manager)
 	if !strings.HasPrefix(notice, "Review started without a relation brief:") {
 		t.Fatalf("the notice does not say the review started without a brief: %s", notice)
@@ -471,7 +472,7 @@ func restartWhileTheWriterEnded(t *testing.T, name string, handback *string, out
 			},
 		},
 	}}})
-	standing := ChildStanding{Ended: strPtr("stopped")}
+	standing := ChildStanding{Ended: endedAs(core.SessionStateStopped)}
 	if handback != nil {
 		standing.Handback = storedHandback(t, environment, "brief-writer", *handback)
 	}

@@ -19,7 +19,7 @@ After this change the time Suspend takes no longer depends on how much disposabl
 - [x] (2026-12-24) Milestone 1: rename the clone aside and delete it in the background.
 - [x] (2026-12-24) Milestone 2: one yes covers everything untracked in the session.
 - [x] (2026-12-24) Milestone 3, listing route: newest first, one page at a time.
-- [ ] Milestone 3, dialogs: browsable keep listing in the terminal, web viewer and desktop app.
+- [x] (2026-12-24) Milestone 3, dialogs: browsable keep listing in the terminal, web viewer and desktop app.
 
 
 ## Surprises & Discoveries
@@ -53,7 +53,15 @@ After this change the time Suspend takes no longer depends on how much disposabl
 ## Outcomes & Retrospective
 
 
-Not finished yet.
+Suspend no longer takes longer when a clone holds more disposable files. On a local Linux disk, with 200,000 files in `.mj/keep`, a 1 GB file and a sparse 2 GB file, the suspend dialog had its data in 0.4 s, the session was stopped after 2.1 s, and the background delete finished at 3.9 s. Neither large file was opened. With 700,000 ignored files the session was stopped after 1.8 s, and a Resume was running before the delete finished. In a Podman session that still had an older worker, the preflight took 1.2 s the first time and 0.7 s after that.
+
+The dialogs in the terminal, web viewer and desktop app list the keep directory newest first, 30 entries and then 100 at a time, and open subdirectories in place. The desktop app shares the web dialog, so it needed no code of its own.
+
+Suspend also asks about untracked files in linked worktrees now (#2478). It used to delete them without a question.
+
+What remains: SSH clones are still deleted in the foreground (#2452), a Move exclusion typed in the wrong case is still moved on a file system that ignores case (#2483), and a dry run reports too small a size when part of the keep directory cannot be read (#2494). Nothing here has run on a real Windows or macOS machine outside CI.
+
+Lesson: the user said early on that it does not matter whether a file changes after they agree to discard it. That was applied to file contents but not to the list of names, so a check nobody wanted stayed in, and five review rounds went into reading and matching names correctly. When a user rejects one form of a check, ask whether the reason also rejects its other forms. The other recurring cause was the daemon interpreting paths that belong to another machine; running the one check where the files are removed it.
 
 
 ## Context and Orientation
@@ -96,7 +104,7 @@ The stored words are `"None"` and `"Any"`, which every released build reads, so 
 
 `GET /api/v1/sessions/{id}/files?path=...&list=true` already lists one directory on any kind of target by running `worker fetch` there. Add optional `sort=newest`, `offset` and `limit`, and a `total` in the response. Sorting and slicing happen on the target, so a directory with a million entries sends one page. Without the new parameters the response is unchanged. An older worker rejects the new flags with exit status 2, and the daemon already answers that by staging the current worker binary and retrying. Add a client method for the terminal in `go/internal/client` and for the web in `web/src/api/client.ts`.
 
-Both dialogs show each keep directory from the preflight. The session's own directory opens at once; sub-agent directories start closed. A listing shows directories and files newest first with name, modified date and, for files, size. It starts with 30 entries, and an "... and N more" row loads 100 more each time it is activated. In the terminal the listing is a focusable list inside the suspend dialog: Enter opens a directory or loads more, Left or Backspace goes up, a line shows the current path, and mouse clicks work. In the web viewer it is an expandable tree with its own "N more" row at each level. The desktop app imports the same React component, so it needs no change of its own. Requests run in the background, a late answer for a closed dialog or an older request is dropped, and a failed listing shows the error with a retry but does not block Suspend.
+Both dialogs show each keep directory from the preflight. On the web the session's own directory opens at once and sub-agent directories start closed. The terminal shows one level at a time, so with several directories it starts at their names, with the session's own selected. A listing shows directories and files newest first with name, modified date and, for files, size. It starts with 30 entries, and an "... and N more" row loads 100 more each time it is activated. In the terminal the listing is a focusable list inside the suspend dialog: Enter opens a directory or loads more, Left or Backspace goes up, a line shows the current path, and mouse clicks work. In the web viewer it is an expandable tree with its own "N more" row at each level. The desktop app imports the same React component, so it needs no change of its own. Requests run in the background, a late answer for a closed dialog or an older request is dropped, and a failed listing shows the error with a retry but does not block Suspend.
 
 
 ## Concrete Steps

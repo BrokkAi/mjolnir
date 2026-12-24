@@ -134,6 +134,14 @@ func (k *MoveKeep) Skips(relative string) bool {
 	return false
 }
 
+// SkipsBelow reports whether an exclusion names something inside relative, so
+// a search for excluded entries can leave every other directory unread.
+func (k *MoveKeep) SkipsBelow(relative string) bool {
+	return slices.ContainsFunc(k.skipped, func(skip string) bool {
+		return pathStartsWith(skip, relative)
+	})
+}
+
 // MoveKeepSpec carries the user's exact exclusions to the source, where
 // paths must be interpreted with the same rules as the keep tar writer.
 type MoveKeepSpec struct {
