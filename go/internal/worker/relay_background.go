@@ -1235,6 +1235,8 @@ func (r *DurableRelay) retireHarnessProcessState() error {
 // forgetHarnessProcesses: a restart or a close ends the harness process that
 // owned whatever it had left running, so nothing it reported is still alive.
 func (r *DurableRelay) forgetHarnessProcesses() {
+	r.activeMailboxSteer = nil
+	r.mailboxSteerBlockedPromptID = ""
 	r.forgetAntigravityState()
 	r.pendingNativeResumes = nil
 	clear(r.airTasks)

@@ -11156,6 +11156,11 @@
         "internal/controller/controller_resume_session.go"
       ]
     },
+    "Mjolnir could not tell which target created worker %s. It is listed under %s, the first target that reaches it. Other targets that reach it: %s. Use --target to adopt it through one of those.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Mjolnir daemon %d is using an older development build; restarting it.": {
       "in": [
         "internal/cli/daemon.go"
@@ -24203,7 +24208,13 @@
     },
     "note: %s": {
       "in": [
-        "internal/cli/api_commands.go"
+        "internal/cli/api_commands.go",
+        "internal/cli/main.go"
+      ]
+    },
+    "note: if a target's workspace_prefix has changed, put the old value back before you adopt the worker": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "nothing needs you": {
@@ -27866,6 +27877,16 @@
     "work completion acknowledgement": {
       "in": [
         "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "worker %s recorded no usable workspace. Mjolnir assumes %s, from the current workspace_prefix of target %s. If that setting has changed since the session was created, closing the adopted session leaves its real workspace behind.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "worker %s was created on target %s, but it is listed under %s, the first target that reaches it. Other targets that reach it: %s. Use --target to adopt it through one of those.": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "worker adopted; reattaching interrupted; check this instance's session state": {
