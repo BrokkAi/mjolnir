@@ -2,6 +2,8 @@
 // views ask these functions instead of recomputing from rows.
 
 import type { SessionAttention, SessionRow, ViewerLaunchFailure, ViewerWorkspace } from '../api/types';
+import { visiblePriorityNotificationCount } from './priorityNotifications';
+import type { SessionState } from './useSessionStore';
 import type { Route } from './useUiStore';
 
 /** A session that is itself an agent child of another session. */
@@ -26,8 +28,6 @@ export function isLiveFailureSession(row: SessionRow): boolean {
  * Sessions that need the person: a published notification card (a live
  * vanilla elicitation always publishes one), or a failed or unreachable
  * session that needs a person. Sessions the person muted are excluded.
- * This is what decides the default screen; the Priority view owns the
- * richer ordering.
  */
 export function attentionSessions(rows: Iterable<SessionRow>): SessionRow[] {
   const result: SessionRow[] = [];
@@ -49,6 +49,24 @@ export function visibleLaunchFailures(
 ): ViewerLaunchFailure[] {
   if (!failures?.length) return [];
   return dismissed ? failures.filter(failure => !dismissed[failure.id]) : [...failures];
+}
+
+/** The visible launch failures Priority shows: muting a session keeps its failures out of Priority, not out of Workspaces. */
+export function priorityLaunchFailures(
+  { meta, dismissedLaunchFailureIds, sessionsById }: Pick<SessionState, 'meta' | 'dismissedLaunchFailureIds' | 'sessionsById'>,
+): ViewerLaunchFailure[] {
+  return visibleLaunchFailures(meta?.launch_failures, dismissedLaunchFailureIds)
+    .filter(failure => !(failure.session_id && sessionsById[failure.session_id]?.notifications_ignored));
+}
+
+/** Whether Priority has something for the person, which makes it the first screen of a launch that names none. */
+export function hasStartupAttention(
+  state: Pick<SessionState, 'meta' | 'dismissedLaunchFailureIds' | 'sessionsById' | 'pendingPriorityActions'>,
+): boolean {
+  return visiblePriorityNotificationCount(state.meta?.priority_notifications, state.pendingPriorityActions) > 0 ||
+    priorityLaunchFailures(state).length > 0 ||
+    state.meta?.priority_activity?.items.some(item => item.kind === 'failure' && !item.historical) === true ||
+    Object.values(state.sessionsById).some(isLiveFailureSession);
 }
 
 /**

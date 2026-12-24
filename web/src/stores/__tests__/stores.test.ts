@@ -12,7 +12,8 @@ import {
   summaryRow,
   transcript,
 } from '../../test-utils';
-import { attentionSessions } from '../selectors';
+import { visiblePriorityNotificationCount } from '../priorityNotifications';
+import { attentionSessions, hasStartupAttention } from '../selectors';
 import { DETAIL_RETRY_BACKOFF_MS, pruneElicitationSubmissionsForSessions, retainSessionDetail, selectDetailError, selectSessionRow, useSessionStore } from '../useSessionStore';
 import { clearElicitationDraft, loadElicitationDraft, saveElicitationDraft } from '../../features/elicitation/elicitationDrafts';
 import {
@@ -27,6 +28,8 @@ import { installUiListeners, isImplicitRoute, parseRoute, routeHash, useUiStore,
 
 const v = (latest_seq: number, presentation_key = 'k') => ({ latest_seq, presentation_key });
 const sessions = () => useSessionStore.getState();
+/** Notifications the person still sees waiting: the daemon's, less those being dismissed here. */
+const waitingCount = () => visiblePriorityNotificationCount(sessions().meta?.priority_notifications, sessions().pendingPriorityActions);
 const transcripts = () => useTranscriptStore.getState();
 
 function delta(
@@ -73,14 +76,13 @@ afterEach(() => {
 });
 
 describe('session store: snapshot and stream frames', () => {
-  it('preserves maps on metadata-only deltas and maintains the attention count', () => {
+  it('preserves maps on metadata-only deltas', () => {
     sessions().applySnapshot(snapshot([liveRow('s1')], { sequence: 1 }));
     const before = sessions();
     sessions().applyFrame(delta(1, 2));
     expect(sessions().sessionsById).toBe(before.sessionsById);
     expect(sessions().details).toBe(before.details);
     expect(sessions().conversationVersions).toBe(before.conversationVersions);
-    expect(sessions().attentionCount).toBe((sessions().meta?.priority_notifications?.count ?? 0) + (sessions().meta?.launch_failures?.length ?? 0));
   });
 
   it('hydrates absent rows separately and removes them on live entry', async () => {
@@ -201,24 +203,15 @@ describe('session store: snapshot and stream frames', () => {
     expect(sessions().details['missing']).toBeUndefined();
   });
 
-  it('uses the daemon Decisions count through metadata and row changes', () => {
-    sessions().applySnapshot(snapshot([liveRow('s1')], { sequence: 1, meta: { priority_notifications: { incarnation: 'inc', revision: 1, items: [], count: 2, waiting_session_ids: [] } } }));
-    expect(sessions().attentionCount).toBe(2);
-    sessions().applyFrame(delta(1, 2, { metadata: { revision: 2, server_time_ms: 2, generated_at: 't', priority_notifications: { incarnation: 'inc', revision: 2, items: [], count: 3, waiting_session_ids: [] } } }));
-    expect(sessions().attentionCount).toBe(3);
-    sessions().applyFrame(delta(2, 3, { sessions: [['s2', liveRow('s2')]] }));
-    expect(sessions().attentionCount).toBe(3);
-  });
-
   it('opens Priority at startup for a failure without inflating the Decisions badge', () => {
     const base = liveRow('failed', { attention: 'failed' });
     const failed = { ...base, verdict: { ...base.verdict, needs_person: true } };
     sessions().applySnapshot(snapshot([failed], { sequence: 1 }));
-    expect(sessions().attentionCount).toBe(0);
-    expect(sessions().hasStartupAttention).toBe(true);
+    expect(waitingCount()).toBe(0);
+    expect(hasStartupAttention(sessions())).toBe(true);
     sessions().applySnapshot(snapshot([{ ...failed, notifications_ignored: true }], { sequence: 2 }));
-    expect(sessions().attentionCount).toBe(0);
-    expect(sessions().hasStartupAttention).toBe(false);
+    expect(waitingCount()).toBe(0);
+    expect(hasStartupAttention(sessions())).toBe(false);
   });
 
   it('tracks live versus historical Activity failures for startup attention', () => {
@@ -226,14 +219,14 @@ describe('session store: snapshot and stream frames', () => {
     const activity = { incarnation: 'inc', revision: 1, read_through_seq: 0, high_water_seq: 1, unread_count: 1, items: [item] };
     sessions().applySnapshot(snapshot([liveRow('s1')], { sequence: 1 }));
     sessions().applyFrame(delta(1, 2, { metadata: { revision: 2, server_time_ms: 2, generated_at: 't', priority_activity: activity } }));
-    expect(sessions().attentionCount).toBe(0);
-    expect(sessions().hasStartupAttention).toBe(true);
+    expect(waitingCount()).toBe(0);
+    expect(hasStartupAttention(sessions())).toBe(true);
     sessions().applyFrame(delta(2, 3, { metadata: {
       revision: 3, server_time_ms: 3, generated_at: 't',
       priority_activity: { ...activity, revision: 2, items: [{ ...item, historical: true }] },
     } }));
-    expect(sessions().attentionCount).toBe(0);
-    expect(sessions().hasStartupAttention).toBe(false);
+    expect(waitingCount()).toBe(0);
+    expect(hasStartupAttention(sessions())).toBe(false);
   });
 
   it('preserves skipped FIFO order across session removal and snapshot omission', () => {
@@ -284,7 +277,7 @@ describe('session store: snapshot and stream frames', () => {
     try {
       await sessions().priorityAction(item, 'dismiss');
       expect(sessions().pendingPriorityActions['reply:s1:r1|dismiss']?.status).toBe('settled');
-      expect(sessions().attentionCount).toBe(0);
+      expect(waitingCount()).toBe(0);
       sessions().applyFrame(delta(1, 2, { metadata: { revision: 2, server_time_ms: 2, generated_at: 't', priority_notifications: { ...decisions, revision: 2, items: [], count: 0 } } }));
       expect(sessions().pendingPriorityActions['reply:s1:r1|dismiss']).toBeDefined();
       sessions().applyFrame(delta(2, 3, { metadata: { revision: 3, server_time_ms: 3, generated_at: 't', priority_activity: { ...activity, revision: 2 } } }));
@@ -313,7 +306,7 @@ describe('session store: snapshot and stream frames', () => {
         priority_activity: { ...activity, revision: 2, items: [withoutEpisode] },
       } }));
       expect(sessions().pendingPriorityActions['reply:s1:r1|dismiss']?.status).toBe('in_flight');
-      expect(sessions().attentionCount).toBe(0);
+      expect(waitingCount()).toBe(0);
       resolve({ accepted: true, priority_action: { incarnation: 'inc', notifications_revision: 2, activity_revision: 2 } });
       await pending;
       expect(sessions().pendingPriorityActions).toEqual({});
@@ -331,7 +324,7 @@ describe('session store: snapshot and stream frames', () => {
     try {
       await expect(sessions().priorityAction(item, 'dismiss')).rejects.toThrow('failed');
       expect(sessions().pendingPriorityActions).toEqual({});
-      expect(sessions().attentionCount).toBe(1);
+      expect(waitingCount()).toBe(1);
     } finally {
       useSessionStore.setState({ dispatchAction: original });
     }
@@ -363,7 +356,7 @@ describe('session store: snapshot and stream frames', () => {
         a.reject(new Error('old daemon failed'));
         await expect(first).resolves.toBeNull();
         expect(sessions().pendingPriorityActions['reply:s1:r1|dismiss']?.status).toBe('in_flight');
-        expect(sessions().attentionCount).toBe(0);
+        expect(waitingCount()).toBe(0);
       }
       b.resolve({ accepted: true, priority_action: { incarnation: 'two', notifications_revision: 2, activity_revision: 2 } });
       await expect(second).resolves.toEqual({ incarnation: 'two', notifications_revision: 2, activity_revision: 2 });
@@ -374,7 +367,7 @@ describe('session store: snapshot and stream frames', () => {
       expect(sessions().pendingPriorityActions['reply:s1:r1|dismiss']).toMatchObject({
         incarnation: 'two', status: 'settled', notifications_revision: 2, activity_revision: 2,
       });
-      expect(sessions().attentionCount).toBe(0);
+      expect(waitingCount()).toBe(0);
     } finally {
       useSessionStore.setState({ dispatchAction: original });
     }
@@ -401,7 +394,7 @@ describe('session store: snapshot and stream frames', () => {
       expect(sessions().pendingPriorityActions['reply:s1:r1|dismiss']?.status).toBe('in_flight');
       b.resolve({ accepted: true, priority_action: { incarnation: 'inc', notifications_revision: 2, activity_revision: 2 } });
       await expect(second).resolves.toEqual({ incarnation: 'inc', notifications_revision: 2, activity_revision: 2 });
-      expect(sessions().attentionCount).toBe(0);
+      expect(waitingCount()).toBe(0);
     } finally {
       useSessionStore.setState({ dispatchAction: original });
     }

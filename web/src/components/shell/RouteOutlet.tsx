@@ -3,7 +3,7 @@ import { AlertTriangle, LoaderCircle } from 'lucide-react';
 import { isChunkLoadError, reloadOnceForStaleChunk } from '../../chunkReload';
 import { t } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
-import { rememberedWorkspaceId } from '../../stores/selectors';
+import { hasStartupAttention, rememberedWorkspaceId } from '../../stores/selectors';
 import { routeHash, syncRouteFromLocation, useUiStore } from '../../stores/useUiStore';
 
 // One chunk per screen. Each feature folder default-exports its view and its
@@ -87,11 +87,11 @@ function chooseFirstScreen(): void {
   // still be queued. The screen it names wins.
   syncRouteFromLocation();
   if (!useUiStore.getState().implicitRoute) return;
-  const { hasStartupAttention, meta } = useSessionStore.getState();
+  const session = useSessionStore.getState();
   const { navigate, selectedWorkspaceId } = useUiStore.getState();
-  const workspaceId = rememberedWorkspaceId(meta?.workspaces, selectedWorkspaceId);
+  const workspaceId = rememberedWorkspaceId(session.meta?.workspaces, selectedWorkspaceId);
   navigate(
-    hasStartupAttention ? { name: 'priority' } : { name: 'workspace', ...(workspaceId ? { workspaceId } : {}) },
+    hasStartupAttention(session) ? { name: 'priority' } : { name: 'workspace', ...(workspaceId ? { workspaceId } : {}) },
     { replace: true },
   );
 }

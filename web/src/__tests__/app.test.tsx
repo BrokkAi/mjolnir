@@ -141,6 +141,17 @@ describe('App shell', () => {
       expect(screen.getByRole('tablist', { name: 'Priority views' })).toBeInTheDocument();
     });
 
+    // Hard-won: #2202: a muted session's launch failure opened Priority, which does not list it.
+    it.each([[true, 'Workspaces'], [false, 'Priority']] as const)('opens where the only launch failure is listed (session muted: %s)', async (muted, name) => {
+      mockFetch({ '/api/v1/snapshot': () => jsonResponse(snapshot(
+        [liveRow('s1', { notifications_ignored: muted })],
+        { meta: { launch_failures: [{ id: 'launch-1', workspace_id: 'w1', session_id: 's1', error: 'No such image' }] } },
+      )) });
+      render(<App />);
+      await heading(name);
+      expect(screen.getByText('No such image')).toBeInTheDocument();
+    });
+
     it('yields to a screen the hash names before its hashchange event has fired', async () => {
       mockFetch({ '/api/v1/snapshot': () => new Response('', { status: 401 }) });
       render(<App />);

@@ -234,6 +234,23 @@ test('focused Activity Quick Reply survives historical transition until blur whi
   }
 });
 
+// Hard-won: #2202: a muted session's launch failure opened Priority, which does not list it.
+test('a bare URL opens Workspaces when the only launch failure belongs to a muted session', async ({ browser }) => {
+  server.setSnapshot(snapshot({
+    sessions: [liveSession('s1', { notifications_ignored: true })],
+    meta: { launch_failures: [{ id: 'launch-1', workspace_id: 'w1', session_id: 's1', error: 'No such image' }] },
+  }));
+  const { context, page, guards } = await guardedPage(browser, { viewport: PHONE, allowSignedOut401: true });
+  try {
+    await signIn(page, server);
+    await expect(page.getByRole('region', { name: 'Launch failures' })).toContainText('No such image');
+    await expect(page.getByRole('heading', { name: 'Workspaces' }).first()).toBeVisible();
+    await guards.assertClean();
+  } finally {
+    await context.close();
+  }
+});
+
 // Hard-won: #2201: a bare URL re-chose its screen on every render, so one frame that cleared attention unmounted a focused reply.
 test('a bare URL keeps the Priority it opened, and its focused Quick Reply, when attention clears', async ({ browser }) => {
   const initial = followUp({ seq: 40, unread_seq: 40 });
