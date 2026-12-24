@@ -670,3 +670,171 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │                                                      │
   │   Cancel     Back     Add directory                  │
   ╰──────────────────────────────────────────────────────╯
+
+
+
+=== confirmation: more text than fits (60x15) ===
+
+     I                                               5).
+        ╭ × Restart agent ────────────────────────╮
+        │Session: session-1                       │
+        │                                         │
+        │Current image: localhost/agent:1         │
+        │(sha256:1111)                            │
+        │Target image: localhost/agent:2          │
+        │(sha256:2222)                            │
+        │  Cancel                                 │
+        │  Restart agent                          │
+        │  Upgrade container and restart…         │
+        ╰ PgUp/PgDn scroll ───────────────────────╯
+
+
+
+=== confirmation: page 2 (60x15) ===
+
+     I                                               5).
+        ╭ × Restart agent ────────────────────────╮
+        │(sha256:2222)                            │
+        │Restart agent keeps the current container│
+        │and its filesystem; it interrupts any    │
+        │running turn.                            │
+        │Container upgrade reattaches the existing│
+        │workspace and build cache mounts.        │
+        │  Cancel                                 │
+        │  Restart agent                          │
+        │  Upgrade container and restart…         │
+        ╰ PgUp/PgDn scroll ───────────────────────╯
+
+
+
+=== confirmation: page 3 (60x15) ===
+
+     I                                               5).
+        ╭ × Restart agent ────────────────────────╮
+        │workspace and build cache mounts.        │
+        │Writable-layer state, including manually │
+        │installed packages, may be lost.         │
+        │A checkpoint does not preserve the whole │
+        │environment.                             │
+        │Upgrades wait for accepted work; pending │
+        │  Cancel                                 │
+        │  Restart agent                          │
+        │  Upgrade container and restart…         │
+        ╰ PgUp/PgDn scroll ───────────────────────╯
+
+
+
+=== confirmation: page 4 (60x15) ===
+
+     I                                               5).
+        ╭ × Restart agent ────────────────────────╮
+        │environment.                             │
+        │Upgrades wait for accepted work; pending │
+        │upgrades can be cancelled.               │
+        │                                         │
+        │c Cancel  ·  r Restart agent  ·  u       │
+        │Upgrade container and restart…           │
+        │  Cancel                                 │
+        │  Restart agent                          │
+        │  Upgrade container and restart…         │
+        ╰ PgUp/PgDn scroll ───────────────────────╯
+
+
+
+=== confirmation: the wheel (60x15) ===
+
+     I                                               5).
+        ╭ × Restart agent ────────────────────────╮
+        │A checkpoint does not preserve the whole │
+        │environment.                             │
+        │Upgrades wait for accepted work; pending │
+        │upgrades can be cancelled.               │
+        │                                         │
+        │c Cancel  ·  r Restart agent  ·  u       │
+        │  Cancel                                 │
+        │  Restart agent                          │
+        │  Upgrade container and restart…         │
+        ╰ PgUp/PgDn scroll ───────────────────────╯
+
+
+
+=== confirmation: the buttons leave a row of text (60x8) ===
+
+     I                                               ).
+        ╭ × Restart agent ────────────────────────╮
+        │Session: session-1                       │
+        │  Cancel     Restart agent     Upgrade co│
+        ╰ PgUp/PgDn scroll ───────────────────────╯
+
+
+
+=== confirmation: the row of buttons follows the focus (60x8) ===
+
+     I                                               ).
+        ╭ × Restart agent ────────────────────────╮
+        │Session: session-1                       │
+        │  Rest   Upgrade container and restart…  │
+        ╰ PgUp/PgDn scroll ───────────────────────╯
+
+
+
+=== web: more text than fits (60x12) ===
+
+
+  ╭ × Web viewer ────────────────────────────────────────╮
+  │Port 37650 is already in use.                         │
+  │Address: 127.0.0.1:37650                              │
+  │                                                      │
+  │  Use another port     Retry                          │
+  │  Stop server…     Next process                       │
+  │  Inspect port                                        │
+  ╰ PgUp/PgDn scroll ────────────────────────────────────╯
+
+
+
+=== web: page 2 (60x12) ===
+
+
+  ╭ × Web viewer ────────────────────────────────────────╮
+  │Use another port to get connected now. The new port   │
+  │lasts until the daemon restarts.                      │
+  │Inspect the port to see which process is using it.    │
+  │  Use another port     Retry                          │
+  │  Stop server…     Next process                       │
+  │  Inspect port                                        │
+  ╰ PgUp/PgDn scroll ────────────────────────────────────╯
+
+
+
+=== web: page 3 (60x12) ===
+
+
+  ╭ × Web viewer ────────────────────────────────────────╮
+  │                                                      │
+  │Process 1 of 2: nginx (PID 41)                        │
+  │/usr/sbin/nginx                                       │
+  │  Use another port     Retry                          │
+  │  Stop server…     Next process                       │
+  │  Inspect port                                        │
+  ╰ PgUp/PgDn scroll ────────────────────────────────────╯
+
+
+
+=== web: the buttons leave a row of text (60x8) ===
+
+
+  ╭ × Web viewer ────────────────────────────────────────╮
+  │Port 37650 is already in use.                         │
+  │  Use another port     Retry     Stop server…     Next│
+  ╰ PgUp/PgDn scroll ────────────────────────────────────╯
+
+
+
+=== rename: the field on a short terminal (60x9) ===
+
+     Incre                                        y 9).
+            ╭ × Rename session ────────────────╮
+            │                                  │
+            │ACP pretty name                   │
+            │  Cancel     Save                 │
+            ╰ PgUp/PgDn scroll ────────────────╯

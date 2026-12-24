@@ -38,7 +38,7 @@ it('clears rolled-off selections and anchors before a shift selection', async ()
   vi.mocked(getUsageReport).mockResolvedValue({ ...report, hours: advancedHours } as never);
   fireEvent.click(screen.getByRole('button', { name: /Refresh/ }));
   await waitFor(() => expect(vi.mocked(getUsageReport).mock.calls.at(-1)?.[0]?.hour_starts_ms).toBeUndefined());
-  expect(screen.getByText(/Last 24h/)).toBeInTheDocument();
+  expect(await screen.findByText(/Last 24h/)).toBeInTheDocument();
   fireEvent.pointerUp(screen.getAllByRole('button', { name: /^Hour / })[2], { shiftKey: true });
   await waitFor(() => expect(vi.mocked(getUsageReport).mock.calls.at(-1)?.[0]?.hour_starts_ms).toEqual([advancedHours[2].start_ms]));
 });
@@ -107,9 +107,11 @@ it('clears the last hour by toggle, pointer and keyboard click, and toggles role
   for (const deselect of [() => fireEvent.pointerUp(bar, { ctrlKey: true }), () => { fireEvent.pointerDown(bar); fireEvent.pointerUp(bar); }, () => fireEvent.click(bar, { detail: 0 })]) {
     fireEvent.pointerUp(bar);
     await waitFor(() => expect(vi.mocked(getUsageReport).mock.calls.at(-1)?.[0]?.hour_starts_ms).toEqual([hours[1].start_ms]));
+    // Draw the selection first, or the old "Last 24h" would satisfy the wait below.
+    await screen.findByText(/1 selected hour/);
     deselect();
     await waitFor(() => expect(vi.mocked(getUsageReport).mock.calls.at(-1)?.[0]?.hour_starts_ms).toBeUndefined());
-    expect(screen.getByText(/Last 24h/)).toBeInTheDocument();
+    expect(await screen.findByText(/Last 24h/)).toBeInTheDocument();
     expect(screen.queryByText('Show all 24h')).not.toBeInTheDocument();
   }
   const role = screen.getByRole('button', { name: /Changed/ });

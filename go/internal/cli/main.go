@@ -1618,14 +1618,15 @@ func moveSession(ctx context.Context, args moveArgs) error {
 	if args.abortOperation {
 		selection.Consent.AbortOperations = true
 	}
-	preparation, err := func() (core.MovePreparation, error) {
+	prepare := func(consent core.SuspendConsent) (core.MovePreparation, error) {
+		selection.Consent = consent
 		api, err := daemon.HTTP(ctx)
 		if err != nil {
 			return core.MovePreparation{}, err
 		}
 		return api.PrepareMoveSession(ctx, selection)
-	}()
-	if err != nil {
+	}
+	prepareFailed := func(err error) error {
 		if args.json {
 			outcome := moveFailure(&args, err.Error())
 			if printErr := printMoveJSON(&outcome); printErr != nil {
@@ -1633,6 +1634,10 @@ func moveSession(ctx context.Context, args moveArgs) error {
 			}
 		}
 		return l10n.Errorf("prepare move: %w", withClearResourcesHint(err, sizedByFlags))
+	}
+	preparation, err := prepare(selection.Consent)
+	if err != nil {
+		return prepareFailed(err)
 	}
 	if hint, ok := preparation.RecoveryHint(); ok {
 		if args.json {
@@ -1686,6 +1691,25 @@ func moveSession(ctx context.Context, args moveArgs) error {
 		}
 		fmt.Fprintln(os.Stderr, l10n.T("Container settings replacement pending; accepted work will finish first."))
 		return nil
+	}
+	if !args.yes {
+		settled, refusal, err := consentToMove(preparation, prepare, func(question string) (bool, error) {
+			fmt.Fprint(os.Stderr, question)
+			return readMoveAnswer(ctx)
+		})
+		if err != nil {
+			return prepareFailed(err)
+		}
+		preparation = settled
+		if refusal != nil {
+			if args.json {
+				outcome := moveErrorOutcome(&preparation, refusal.Error())
+				if printErr := printMoveJSON(&outcome); printErr != nil {
+					return printErr
+				}
+			}
+			return refusal
+		}
 	}
 	if !args.json && preparation.DestinationChecks == core.DestinationChecksAfterProvisioning {
 		fmt.Fprintln(os.Stderr, core.EC2MovePreparationNotice)
@@ -2151,6 +2175,11 @@ func queuedContentText(content []any) string {
 func confirmMovePrompt(ctx context.Context) (bool, error) {
 	// The letters in brackets are the keys the answer is read from.
 	fmt.Fprint(os.Stderr, l10n.T("Continue? [y/N] "))
+	return readMoveAnswer(ctx)
+}
+
+// readMoveAnswer reads the answer to a `[y/N]` question. No answer is no.
+func readMoveAnswer(ctx context.Context) (bool, error) {
 	// Rust's "move confirmation prompt task failed" names only a failed
 	// task; the read's own error passes through as it is.
 	line, err := readPromptLine(ctx)
@@ -2166,6 +2195,21 @@ func formatSkipKeepSizes(sizes []core.SkipKeepSize, preflight *core.SuspendPrefl
 	for _, skipped := range sizes {
 		incomplete := preflight != nil && slices.Contains(preflight.IncompleteSkipKeepPaths, skipped.Path)
 		fmt.Fprintf(&out, "  %s (%s)\n", skipped.Path, core.KeepSizeLabel(skipped.Bytes, incomplete, core.FormatBytes, core.FormatBytesDown))
+	}
+	return out.String()
+}
+
+// formatMoveBlockers lists what the daemon would refuse to capture, and how
+// to fix it.
+func formatMoveBlockers(blockers []core.SuspendBlocker) string {
+	var out strings.Builder
+	for index := range blockers {
+		blocker := &blockers[index]
+		fmt.Fprintf(&out, "  %s\n", blocker.DisplayTitle())
+		for _, path := range blocker.Paths {
+			fmt.Fprintf(&out, "    - %s\n", core.SanitizeTerminalLine(path))
+		}
+		out.WriteString(l10n.F("    fix: %s", core.SanitizeTerminalText(blocker.Remedy)) + "\n")
 	}
 	return out.String()
 }
@@ -2192,13 +2236,7 @@ func formatMoveDryRun(route *core.RoutePreview, skipKeepSizes []core.SkipKeepSiz
 		}
 		if preflight.HasBlockers() {
 			out.WriteString(l10n.T("Blockers:") + "\n")
-			for _, blocker := range preflight.Blockers {
-				fmt.Fprintf(&out, "  %s\n", blocker.Title())
-				for _, path := range blocker.Paths {
-					fmt.Fprintf(&out, "    - %s\n", path)
-				}
-				out.WriteString(l10n.F("    fix: %s", blocker.Remedy) + "\n")
-			}
+			out.WriteString(formatMoveBlockers(preflight.Blockers))
 		}
 	}
 	return out.String()

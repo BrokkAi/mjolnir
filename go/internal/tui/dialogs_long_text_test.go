@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -242,7 +243,235 @@ func TestGoldenTuiDialogLongText(t *testing.T) {
 	wizard.HandleKey(key(tea.KeyDown))
 	state("wizard: Down brings back the field and its completions", wizard, 60, 14)
 
+	confirm := func(confirmation Confirmation) *DashboardState {
+		dashboard := dashboardWithSession(runningSession())
+		dialog := newConfirmDialog(confirmation)
+		dashboard.mode = ModeConfirm{&dialog}
+		return dashboard
+	}
+	upgrade := confirm(containerUpgradeConfirmation())
+	state("confirmation: more text than fits", upgrade, 60, 15)
+	for page := range 3 {
+		upgrade.HandleKey(key(tea.KeyPgDown))
+		state(fmt.Sprintf("confirmation: page %d", page+2), upgrade, 60, 15)
+	}
+	upgrade.HandleMouse(tea.MouseWheelMsg{X: 20, Y: 5, Button: tea.MouseWheelUp})
+	state("confirmation: the wheel", upgrade, 60, 15)
+	upgrade = confirm(containerUpgradeConfirmation())
+	state("confirmation: the buttons leave a row of text", upgrade, 60, 8)
+	upgrade.HandleKey(key(tea.KeyRight))
+	upgrade.HandleKey(key(tea.KeyRight))
+	state("confirmation: the row of buttons follows the focus", upgrade, 60, 8)
+
+	webListeners := func() *DashboardState {
+		dashboard := failedWebDashboard()
+		dashboard.ApplyWebListeners([]client.WebListenerProcess{
+			{Pid: 41, Name: "nginx", Executable: "/usr/sbin/nginx", StopDisabledReason: optionalText("It belongs to another user.")},
+			{Pid: 42, Name: "caddy", Executable: "/usr/bin/caddy"},
+		}, nil)
+		return dashboard
+	}
+	web := webListeners()
+	state("web: more text than fits", web, 60, 12)
+	for page := range 2 {
+		web.HandleKey(key(tea.KeyPgDown))
+		state(fmt.Sprintf("web: page %d", page+2), web, 60, 12)
+	}
+	state("web: the buttons leave a row of text", webListeners(), 60, 8)
+
+	rename := dashboardWithSession(runningSession())
+	rename.FocusSessions()
+	rename.DispatchCommand(CommandIdRenameSession)
+	state("rename: the field on a short terminal", rename, 60, 9)
+
 	core.AssertGolden(t, "testdata", "tui-dialog-long-text", strings.TrimRight(output.String(), "\n"))
+}
+
+func containerUpgradeConfirmation() ConfirmationRestartContainer {
+	target := "sha256:2222"
+	return ConfirmationRestartContainer{SessionID: "session-1", Preview: core.ContainerUpgradePreview{
+		SessionID: "session-1", CurrentImage: "localhost/agent:1", CurrentImageID: "sha256:1111",
+		TargetImage: "localhost/agent:2", TargetImageID: &target, Available: true,
+	}}
+}
+
+// Hard-won: #2565: a dialog with no room for a row of its body changed fields
+// and lists that it did not show.
+func TestDialogsIgnoreInputForAControlTheTerminalCannotShow(t *testing.T) {
+	dashboard := dashboardWithContainerSession()
+	dashboard.beginContainerEdit()
+	editor := func() *ContainerEditor { return containerEditor(t, dashboard) }
+	want := func(when, source string, mounts int) {
+		t.Helper()
+		if got := editor(); got.source.Value() != source || len(got.mounts) != mounts {
+			t.Fatalf("%s: source %q with %d mounts, want %q with %d", when, got.source.Value(), len(got.mounts), source, mounts)
+		}
+	}
+	editor().form.Focus(ContainerEditFocusSource)
+	dashboard.HandleKey(key('a'))
+	want("before the first frame", "a", 1)
+	// No row for the body, no room inside the border, and no dialog at all.
+	for _, size := range [][2]int{{60, 8}, {60, 6}, {50, 12}} {
+		editor().form.Focus(ContainerEditFocusSource)
+		drawn(dashboard, size[0], size[1])
+		dashboard.HandleKey(key('b'))
+		dashboard.HandlePaste("b")
+		dashboard.HandleKey(key(tea.KeyEnter))
+		editor().form.Focus(ContainerEditFocusMounts)
+		drawn(dashboard, size[0], size[1])
+		dashboard.HandleKey(key('d'))
+		want(fmt.Sprintf("at %dx%d", size[0], size[1]), "a", 1)
+	}
+	editor().form.Focus(ContainerEditFocusSource)
+	drawn(dashboard, 60, 12)
+	dashboard.HandleKey(key('c'))
+	want("with room for the field", "ac", 1)
+	drawn(dashboard, 60, 8)
+	dashboard.simpleMode, dashboard.keybinds = true, core.SimpleKeybinds()
+	keybindsRequireRoute(t, dashboard.RouteBoundKey(dialogsControlKey('q')), KeyRouteCommand{ID: CommandIdQuitDetach})
+	if !dashboard.CommandAllowedNow(CommandIdQuitDetach) {
+		t.Fatal("Ctrl-Q does not detach")
+	}
+	dashboard.HandleKey(dialogsControlKey('c'))
+	if !editor().form.ConfirmationOpen() {
+		t.Fatal("Ctrl-C did not ask about the changes")
+	}
+	drawn(dashboard, 60, 8)
+	dashboard.HandleKey(key(tea.KeyEscape))
+	if editor().form.ConfirmationOpen() {
+		t.Fatal("Escape did not return to the editor")
+	}
+	drawn(dashboard, 60, 8)
+	dashboard.HandleKey(key(tea.KeyTab))
+	if editor().form.IsFocused(ContainerEditFocusSource) {
+		t.Fatal("Tab did not leave the field")
+	}
+	dashboard.HandleKey(key(tea.KeyEscape))
+	if !editor().form.ConfirmationOpen() {
+		t.Fatal("Escape did not ask about the changes")
+	}
+	drawn(dashboard, 60, 8)
+	dashboard.HandleKey(key(tea.KeyRight))
+	dashboard.HandleKey(key(tea.KeyEnter))
+	if !isDashboardMode(dashboard) {
+		t.Fatalf("the prompt over the dialog did not take its keys: %T", dashboard.mode)
+	}
+}
+
+// Hard-won: #2565: text pasted while the identity was being saved landed in
+// the field once the save had failed.
+func TestClipboardTextAskedForWhileADialogIsBusyIsDropped(t *testing.T) {
+	dashboard := dashboardWithSession(runningSession())
+	dashboard.RequireGitIdentityCheck()
+	dashboard.DispatchCommand(CommandIdNewSessionWizard)
+	name := "Ada Lovelace"
+	dashboard.ApplyGitIdentityCheck(client.GitIdentity{Name: &name}, nil)
+	dashboard.HandleKey(key('a'))
+	dashboard.HandleKey(key(tea.KeyEnter))
+	paste := func() DashboardPasteTarget {
+		dashboard.HandleKey(dialogsControlKey('v'))
+		return dashboard.PasteTarget()
+	}
+	busy := paste()
+	dashboard.ApplyGitIdentitySave(client.GitIdentity{}, errors.New("disk is full"))
+	if dashboard.ApplyClipboardText(&busy, "late") {
+		t.Error("the text asked for during the save was applied")
+	}
+	ready := paste()
+	if !dashboard.ApplyClipboardText(&ready, "da@example.com") {
+		t.Error("the text asked for after the save was dropped")
+	}
+	if email := dashboard.mode.(ModeGitIdentity).email.Value(); email != "ada@example.com" {
+		t.Errorf("email %q", email)
+	}
+}
+
+func TestHomeReturnsAConfirmationToItsFirstRow(t *testing.T) {
+	dashboard := dashboardWithSession(runningSession())
+	dialog := newConfirmDialog(ConfirmationLaunchFailed{Error: strings.Repeat("a line of the failure\n", 60)})
+	dashboard.mode = ModeConfirm{&dialog}
+	top := drawn(dashboard, 80, 24)
+	// Several bodies down, so scrolling up by one body would not be enough.
+	for range 8 {
+		dashboard.HandleKey(key(tea.KeyPgDown))
+		drawn(dashboard, 80, 24)
+	}
+	if reflect.DeepEqual(drawn(dashboard, 80, 24), top) {
+		t.Fatal("Page Down did not scroll the failure")
+	}
+	dashboard.HandleKey(key(tea.KeyHome))
+	if got := drawn(dashboard, 80, 24); !reflect.DeepEqual(got, top) {
+		t.Errorf("Home did not return to the first row:\n%s", strings.Join(got, "\n"))
+	}
+}
+
+func TestPageKeysMoveTheFocusedKeepListBesideTextThatScrolls(t *testing.T) {
+	dashboard := dashboardWithSession(runningSession())
+	dashboard.FocusSessions()
+	id := suspendPreflightRequest(t, dashboard.DispatchCommand(CommandIdSuspendSession), "session-1")
+	var dirs []core.KeepDir
+	for index := range 40 {
+		name := fmt.Sprintf("dir-%d", index)
+		dirs = append(dirs, core.KeepDir{SessionID: name, Title: name, Path: "/keep/" + name})
+	}
+	dashboard.ApplySuspendPreflight(id, core.SuspendPreflight{SessionID: "session-1", KeepDirs: dirs})
+	screen := strings.Join(drawn(dashboard, 60, 24), "\n")
+	browser := func() *keepBrowser {
+		return dashboard.mode.(ModeConfirm).confirmation.(ConfirmationSuspendSession).keep
+	}
+	if browser().hidden || !strings.Contains(screen, "PgUp/PgDn scroll") {
+		t.Fatalf("the list is not beside text that scrolls:\n%s", screen)
+	}
+	text := func() string {
+		before, _, _ := strings.Cut(strings.Join(drawn(dashboard, 60, 24), "\n"), "Suspend deletes")
+		return before
+	}
+	dashboard.HandleKey(key(tea.KeyTab))
+	top := text()
+	dashboard.HandleKey(key(tea.KeyPgDown))
+	if browser().current().selected == 0 || text() != top {
+		t.Fatalf("Page Down on the list selected row %d and drew:\n%s", browser().current().selected, text())
+	}
+	dashboard.HandleKey(key(tea.KeyPgUp))
+	if selected := browser().current().selected; selected != 0 {
+		t.Fatalf("Page Up on the list selected row %d", selected)
+	}
+	dashboard.HandleKey(key(tea.KeyTab))
+	dashboard.HandleKey(key(tea.KeyPgDown))
+	if browser().current().selected != 0 || text() == top {
+		t.Fatalf("Page Down on a button did not scroll the text:\n%s", text())
+	}
+}
+
+// Hard-won: #2565: four confirmations ran the lines of an error together, as
+// in "access deniedfatal: could not fetch".
+func TestConfirmationsKeepTheLinesOfAnError(t *testing.T) {
+	failure := "access denied\nfatal: could not fetch"
+	for _, confirmation := range []Confirmation{
+		ConfirmationConfigurationRepair{SessionID: "session-1", Error: failure},
+		ConfirmationSuspendInterrupt{SessionID: "session-1", Error: failure},
+		ConfirmationCloseFailed{SessionID: "session-1", Error: failure},
+		ConfirmationRecoverFailed{SessionID: "session-1", Error: &failure},
+	} {
+		dashboard := dashboardWithSession(runningSession())
+		dialog := newConfirmDialog(confirmation)
+		dashboard.mode = ModeConfirm{&dialog}
+		terminal := newDialogsTerminal(100, 40)
+		terminal.draw(dashboard)
+		lines := bufferLines(terminal.buffer)
+		first, second := point(lines, "access denied"), point(lines, "fatal: could not fetch")
+		if second.Y != first.Y+1 {
+			t.Errorf("%T: the lines of the error are in rows %d and %d", confirmation, first.Y, second.Y)
+		}
+		if _, plain := confirmation.(ConfirmationConfigurationRepair); plain {
+			continue
+		}
+		for _, at := range []uv.Position{first, second} {
+			if got, want := chat.CellStyle(terminal.buffer.CellAt(at.X, at.Y)).Fg, chat.ThemePalette().Warning; got != want {
+				t.Errorf("%T: row %d is drawn in %v, want %v", confirmation, at.Y, got, want)
+			}
+		}
+	}
 }
 
 // The text goldens do not record colors, which a modal's background resets in
@@ -304,4 +533,28 @@ func TestScrollingDialogsKeepTheColorsOfTheirText(t *testing.T) {
 	origin := dashboardWithSession(stoppedSession())
 	origin.ShowRepositoryOriginDialog("session-1", "repo", "b41dc78", "/work/archived", "/work/configured", DashboardActionNone{})
 	shows(origin, "Type or paste into Source", palette.Muted)
+
+	upgrade := dashboardWithSession(runningSession())
+	dialog := newConfirmDialog(containerUpgradeConfirmation())
+	upgrade.mode = ModeConfirm{&dialog}
+	shows(upgrade, "Writable-layer state", palette.Warning)
+	shows(upgrade, "╭ × ", palette.Error)
+	keep, _ := suspendWithKeep(t)
+	shows(keep, "Suspend deletes the keep directory", palette.Warning)
+
+	web := failedWebDashboard()
+	shows(web, "Port 37650 is already in use.", palette.Warning)
+
+	manager := workspaceManagerLoading(1, nil)
+	manager.busy, manager.loading = nil, false
+	workspaces := dashboardWithSession(runningSession())
+	workspaces.mode = ModeWorkspaceManager{&manager}
+	shows(workspaces, "Enter opens the selected workspace", palette.Muted)
+	manager.error = optionalText(failure)
+	shows(workspaces, failure, palette.Error)
+
+	menu := dashboardWithSession(runningSession())
+	menu.FocusSessions()
+	menu.DispatchCommand(CommandIdSessionActions)
+	shows(menu, "Sub-agents", palette.Muted)
 }

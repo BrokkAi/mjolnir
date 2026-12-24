@@ -1906,9 +1906,9 @@ func targetLocatorOwnsContainer(l TargetLocator) bool {
 	panic(fmt.Sprintf("unclassified target locator %T", l))
 }
 
-// targetLocatorIsBare is whether a session runs on a machine directly. It is
+// TargetLocatorIsBare is whether a session runs on a machine directly. It is
 // false while no placement is recorded.
-func targetLocatorIsBare(l TargetLocator) bool {
+func TargetLocatorIsBare(l TargetLocator) bool {
 	switch l.(type) {
 	case TargetLocatorLocalBare, TargetLocatorSshBare, TargetLocatorSshHostBare:
 		return true
@@ -3490,7 +3490,7 @@ type AppliedContainerSettings struct {
 // AppliedContainerSettingsOf is state.rs applied_container_settings (renamed:
 // the function and its result type share a name).
 func AppliedContainerSettingsOf(session *SessionRecord) AppliedContainerSettings {
-	if targetLocatorIsBare(session.Target) {
+	if TargetLocatorIsBare(session.Target) {
 		return AppliedContainerSettings{}
 	}
 	if session.TargetRuntime != nil && session.TargetRuntime.ContainerSettings != nil {
