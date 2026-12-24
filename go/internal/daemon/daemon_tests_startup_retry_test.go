@@ -4,11 +4,13 @@ import (
 	"database/sql"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	schema "github.com/BrokkAi/acp-go/schema"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -225,6 +227,327 @@ func TestAStartupStepThatCannotBeSettledReportsOnceAndSettlesLater(t *testing.T)
 	}
 	if !explained {
 		t.Fatalf("nobody was told where the prompt went: %q", noticeTexts(state))
+	}
+	startupTestCancelAndJoin(t, state)
+}
+
+// Hard-won: #2261: a sender was told its message was not delivered, and the message was then delivered.
+func TestASenderIsToldOnlyAboutAMessageThatHasEnded(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	logs := startupRetryLogs(t)
+	manager := newTestRemoteManager(t, "session-1")
+	state := durableRuntimeStateWithManager(t, manager)
+	state.startupRetryBackoff = time.Millisecond
+	insertStartingSession(t, state, "")
+	sender := runtimeTestSession("sender-1", core.DefaultWorkspaceID, core.SessionStateRunning)
+	if err := store.SaveSession(&sender); err != nil {
+		t.Fatal(err)
+	}
+	startupRetryExec(t, `CREATE TRIGGER refuse_settlement BEFORE UPDATE OF phase ON startup_steps
+		WHEN NEW.phase='failed' BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`)
+	if err := state.queueStartupSessionMessage(t.Context(), "session-1", queuedSessionMessage{
+		RequestID: "bring-logs", SenderID: "sender-1", SenderTitle: "sender", Text: "bring the logs", CreatedAtMs: 5,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	commandID := core.GeneratedPromptSessionMessageTurn.CommandID("bring-logs")
+	eventExists := func(key string) bool {
+		t.Helper()
+		exists, err := store.MailboxEventExists(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return exists
+	}
+	setState := func(want core.SessionState) {
+		t.Helper()
+		session, found := state.SessionRecord("session-1")
+		if !found {
+			t.Fatal("the starting session is not published")
+		}
+		session.State = want
+		if err := store.SaveSession(&session); err != nil {
+			t.Fatal(err)
+		}
+		startupTestWaitUntil(t, 5*time.Second, "the session state to be published", func() bool {
+			current, known := state.SessionState("session-1")
+			return known && current == want
+		})
+	}
+	setState(core.SessionStateError)
+	startupTestWaitUntil(t, 10*time.Second, "the settlement to be retried past the step's attempts", func() bool {
+		return startupLogLines(logs, "DEBUG", "command_id="+commandID+" ") >= 2*int(startupStepAttempts)
+	})
+	if eventExists("undelivered-" + commandID) {
+		t.Fatal("the sender was told the message was not delivered while it could still be")
+	}
+
+	// The session recovers before the settlement can be saved.
+	setState(core.SessionStateProvisioning)
+	startupRetryExec(t, "DROP TRIGGER refuse_settlement")
+	startupTestPublish(t, manager, "session-1", readyStartupView())
+	startupTestWaitUntil(t, 10*time.Second, "the message to be delivered", func() bool {
+		return eventExists("session-message-bring-logs") && len(startupTestDeliveries(t)) == 0
+	})
+	if eventExists("undelivered-" + commandID) {
+		t.Fatal("the sender was told that a delivered message was not delivered")
+	}
+	startupTestCancelAndJoin(t, state)
+}
+
+// Hard-won: #2261: failed store writes used up a step's attempts, so a prompt the worker had accepted was reported as failed.
+func TestOnlyFailedDeliveriesUseUpAStartupStep(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	logs := startupRetryLogs(t)
+	manager := newTestRemoteManager(t, "session-1")
+	state := testRuntimeStateWithManager(t, manager)
+	state.startupRetryBackoff = time.Millisecond
+	insertStartingSession(t, state, "")
+	startupTestPublish(t, manager, "session-1", readyStartupView())
+	refusePhase := func(phase string) string {
+		return `CREATE TRIGGER refuse_write BEFORE UPDATE OF phase ON startup_steps
+			WHEN NEW.phase='` + phase + `' BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`
+	}
+	const allowWrites = "DROP TRIGGER refuse_write"
+	// outage runs block and returns what ends it, at the latest with the test.
+	outage := func(t *testing.T, block, allow string) func() {
+		t.Helper()
+		startupRetryExec(t, block)
+		end := sync.OnceFunc(func() { startupRetryExec(t, allow) })
+		t.Cleanup(end)
+		return end
+	}
+	queuePrompt := func(t *testing.T, name string) {
+		t.Helper()
+		if err := state.queueStartupStepsWithIDs(t.Context(), "session-1", []struct {
+			V0 string
+			V1 store.StartupStep
+		}{{name, store.StartupStepApiPrompt{Text: name}}}, &name, startupCancellation(t)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	phaseOf := func(t *testing.T, commandID string) string {
+		t.Helper()
+		step, err := store.LoadStartupDelivery(commandID)
+		if err != nil || step == nil {
+			t.Fatalf("step %s = %+v, %v", commandID, step, err)
+		}
+		return step.Phase
+	}
+	outlastAttempts := func(t *testing.T, commandID string) {
+		t.Helper()
+		startupTestWaitUntil(t, 10*time.Second, "the failed write to be retried past the step's attempts", func() bool {
+			return startupLogLines(logs, "DEBUG", "command_id="+commandID+" ") >= 2*int(startupStepAttempts)
+		})
+	}
+	for _, tc := range []struct{ name, block, allow string }{
+		{"the acceptance", refusePhase("accepted"), allowWrites},
+		{"the child's awaited turn", "ALTER TABLE subagent_handbacks RENAME TO unwritable_handbacks",
+			"ALTER TABLE unwritable_handbacks RENAME TO subagent_handbacks"},
+		{"the final phase", refusePhase("done"), allowWrites},
+	} {
+		t.Run("cannot save "+tc.name, func(t *testing.T) {
+			commandID := "accepted-" + strings.Fields(tc.name)[1]
+			end := outage(t, tc.block, tc.allow)
+			queuePrompt(t, commandID)
+			startupTestAccept(startupTestRecvSubmit(t, manager, 10*time.Second, commandID).Reply, 7)
+			outlastAttempts(t, commandID)
+			if !manager.noRequestWithin(50 * time.Millisecond) {
+				t.Fatal("the worker was asked again for a step it had accepted")
+			}
+			end()
+			startupTestWaitUntil(t, 5*time.Second, "the accepted step to finish", func() bool { return phaseOf(t, commandID) == "done" })
+		})
+	}
+	t.Run("cannot clear the sent draft", func(t *testing.T) {
+		const sent, commandID = "typed before attaching", "accepted-draft"
+		startupTestSeedDraft(t, "session-1", sent)
+		draft := sent
+		// Both writes fail, as they do while the store is unavailable.
+		endAcceptance := outage(t, refusePhase("accepted"), allowWrites)
+		endClear := outage(t, `CREATE TRIGGER refuse_clear BEFORE UPDATE OF draft_input ON sessions
+			WHEN NEW.draft_input='' BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`, "DROP TRIGGER refuse_clear")
+		if err := state.queueStartupStepsWithIDs(t.Context(), "session-1", []struct {
+			V0 string
+			V1 store.StartupStep
+		}{{commandID, store.StartupStepPrompt{Text: sent, InheritedDraft: &draft}}}, nil, startupCancellation(t)); err != nil {
+			t.Fatal(err)
+		}
+		startupTestAccept(startupTestRecvSubmit(t, manager, 10*time.Second, commandID).Reply, 9)
+		outlastAttempts(t, commandID)
+		// The acceptance alone does not end the step while the draft remains.
+		endAcceptance()
+		retried := startupLogLines(logs, "DEBUG", "command_id="+commandID+" ")
+		startupTestWaitUntil(t, 10*time.Second, "the clear to be retried", func() bool {
+			return len(startupTestDeliveries(t)) == 0 || startupLogLines(logs, "DEBUG", "command_id="+commandID+" ") > retried+1
+		})
+		endClear()
+		startupTestWaitUntil(t, 5*time.Second, "the accepted step to finish", func() bool { return len(startupTestDeliveries(t)) == 0 })
+		waitForSessionDraftToMatchStore(t, state, "session-1")
+		if got := sessionDraftInput(t, state); got != "" {
+			t.Fatalf("the sent prompt is still in the draft: %q", got)
+		}
+		if !manager.noRequestWithin(50 * time.Millisecond) {
+			t.Fatal("the worker was asked again for a step it had accepted")
+		}
+	})
+	t.Run("cannot save the claim", func(t *testing.T) {
+		end := outage(t, refusePhase("delivering"), allowWrites)
+		queuePrompt(t, "unclaimed")
+		outlastAttempts(t, "unclaimed")
+		end()
+		startupTestAccept(startupTestRecvSubmit(t, manager, 10*time.Second, "the prompt after the outage").Reply, 8)
+		startupTestWaitUntil(t, 5*time.Second, "the claimed step to finish", func() bool { return phaseOf(t, "unclaimed") == "done" })
+	})
+	t.Run("cannot save a peer message", func(t *testing.T) {
+		end := outage(t, `CREATE TRIGGER refuse_write BEFORE INSERT ON mailbox_outbox
+			WHEN NEW.target_session_id='session-1' BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`, allowWrites)
+		if err := state.queueStartupSessionMessage(t.Context(), "session-1", queuedSessionMessage{
+			RequestID: "note", SenderID: "sender-1", SenderTitle: "sender", Text: "a note", CreatedAtMs: 5,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		commandID := core.GeneratedPromptSessionMessageTurn.CommandID("note")
+		outlastAttempts(t, commandID)
+		end()
+		startupTestWaitUntil(t, 5*time.Second, "the message to be delivered", func() bool {
+			exists, err := store.MailboxEventExists("session-message-note")
+			return err == nil && exists && len(startupTestDeliveries(t)) == 0
+		})
+	})
+	t.Run("cannot reach the worker", func(t *testing.T) {
+		// Failed claims before the first delivery leave it all its attempts.
+		end := outage(t, refusePhase("delivering"), allowWrites)
+		queuePrompt(t, "unreachable")
+		outlastAttempts(t, "unreachable")
+		end()
+		for range startupStepAttempts {
+			startupTestRecvSubmit(t, manager, 10*time.Second, "another delivery").Reply.Send(replyFailed(client.SubmitFailureFrom("the worker could not be reached")))
+		}
+		startupTestWaitUntil(t, 5*time.Second, "the undeliverable step to end", func() bool { return phaseOf(t, "unreachable") == "failed" })
+		if !manager.noRequestWithin(50 * time.Millisecond) {
+			t.Fatal("the worker was asked again after the last attempt")
+		}
+	})
+	startupTestCancelAndJoin(t, state)
+}
+
+// What follows from an accepted step is saved with the acceptance: a failed
+// save leaves neither behind, and a step that is accepted has nothing left to
+// apply to what came after it.
+func TestAcceptingAStartupStepSavesItsEffectsWithIt(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	logs := startupRetryLogs(t)
+	manager := newTestRemoteManager(t, "session-1", "child-1")
+	state := durableRuntimeStateWithManager(t, manager)
+	state.startupRetryBackoff = time.Millisecond
+	insertStartingSession(t, state, "")
+	child := runtimeTestSession("child-1", core.DefaultWorkspaceID, core.SessionStateProvisioning)
+	relation := runtimeTestSubagent("child-1", "session-1")
+	if err := store.RegisterSubagentWithStartup(&child, &relation, nil, nil, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	startupTestWaitUntil(t, 5*time.Second, "the child to be published", func() bool {
+		_, known := state.SessionState("child-1")
+		return known
+	})
+	startupTestPublish(t, manager, "session-1", readyStartupView())
+	startupTestPublish(t, manager, "child-1", readyStartupView())
+	const refuseAcceptance = `CREATE TRIGGER refuse_acceptance AFTER UPDATE OF phase ON startup_steps
+		WHEN NEW.phase='accepted' BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`
+	const refuseDone = `CREATE TRIGGER refuse_done BEFORE UPDATE OF phase ON startup_steps
+		WHEN NEW.phase='done' BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`
+	queue := func(sessionID, commandID string, step store.StartupStep, group *string) {
+		t.Helper()
+		if err := state.queueStartupStepsWithIDs(t.Context(), sessionID, []struct {
+			V0 string
+			V1 store.StartupStep
+		}{{commandID, step}}, group, startupCancellation(t)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	outlastAttempts := func(commandID string) {
+		t.Helper()
+		retried := startupLogLines(logs, "DEBUG", "command_id="+commandID+" ")
+		startupTestWaitUntil(t, 10*time.Second, "the failed write to be retried", func() bool {
+			return startupLogLines(logs, "DEBUG", "command_id="+commandID+" ") >= retried+2*int(startupStepAttempts)
+		})
+	}
+	phaseOf := func(commandID string) string {
+		t.Helper()
+		step, err := store.LoadStartupDelivery(commandID)
+		if err != nil || step == nil {
+			t.Fatalf("step %s = %+v, %v", commandID, step, err)
+		}
+		return step.Phase
+	}
+	awaited := func() *uint64 {
+		t.Helper()
+		report, err := store.LoadSubagentReport("child-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return report.AwaitedOrdinal
+	}
+	savedDraft := func() string {
+		t.Helper()
+		record, err := store.ReadDurableSessionRecord("session-1")
+		if err != nil || record == nil {
+			t.Fatalf("session-1 = %+v, %v", record, err)
+		}
+		return record.DraftInput
+	}
+
+	const sent = "typed before attaching"
+	draft, group := sent, "a later prompt"
+	startupTestSeedDraft(t, "session-1", sent)
+	startupRetryExec(t, refuseAcceptance)
+	queue("session-1", "prompt", store.StartupStepPrompt{Text: sent, InheritedDraft: &draft}, nil)
+	startupTestAccept(startupTestRecvSubmit(t, manager, 10*time.Second, "the prompt").Reply, 9)
+	outlastAttempts("prompt")
+	if got := savedDraft(); got != sent {
+		t.Fatalf("the draft was changed to %q by an acceptance that was not saved", got)
+	}
+	queue("child-1", "child-prompt", store.StartupStepApiPrompt{Text: "go on"}, &group)
+	startupTestAccept(startupTestRecvSubmit(t, manager, 10*time.Second, "the child's prompt").Reply, 7)
+	outlastAttempts("child-prompt")
+	if got := awaited(); got != nil {
+		t.Fatalf("the parent waits for turn %d of an acceptance that was not saved", *got)
+	}
+
+	startupRetryExec(t, refuseDone)
+	startupRetryExec(t, "DROP TRIGGER refuse_acceptance")
+	startupTestWaitUntil(t, 5*time.Second, "both acceptances to be saved", func() bool {
+		return phaseOf("prompt") == "accepted" && phaseOf("child-prompt") == "accepted"
+	})
+	if got := savedDraft(); got != "" {
+		t.Fatalf("the sent prompt is still in the draft: %q", got)
+	}
+	if got := awaited(); got == nil || *got != 7 {
+		t.Fatalf("awaited turn = %v, want 7", got)
+	}
+
+	// The same text is typed again before the step is finished.
+	startupTestSeedDraft(t, "session-1", sent)
+	outlastAttempts("prompt")
+	startupTestCancelAndJoin(t, state)
+	if err := state.restoreStartupDeliveries(t.Context(), startupCancellation(t)); err != nil {
+		t.Fatal(err)
+	}
+	outlastAttempts("prompt")
+	startupRetryExec(t, "DROP TRIGGER refuse_done")
+	startupTestWaitUntil(t, 5*time.Second, "the accepted steps to finish", func() bool { return len(startupTestDeliveries(t)) == 0 })
+	if got := savedDraft(); got != sent {
+		t.Fatalf("the new draft was replaced by %q", got)
+	}
+	if !manager.noRequestWithin(50 * time.Millisecond) {
+		t.Fatal("the worker was asked again for a step it had accepted")
 	}
 	startupTestCancelAndJoin(t, state)
 }

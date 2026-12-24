@@ -206,4 +206,10 @@ type RelayClient struct {
 type knownRelayState struct {
 	Digest string
 	State  core.SharedSnapshot[core.RelayOperationalState]
+	// Received is State before its times were placed on this host's clock, and
+	// Clock is what placed them there.
+	Received core.RelayOperationalState
+	Clock    core.WorkerClock
+	// ArrivedAtMs is client.RelayAttachment.StateArrivedAtMs of State.
+	ArrivedAtMs *int64
 }

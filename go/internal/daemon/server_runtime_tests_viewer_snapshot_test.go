@@ -402,6 +402,68 @@ func TestPhoneSnapshotProjectsActivityAndCapabilityGatedCommandsWithProvenance(t
 	}
 }
 
+// The label measures a worker's times from when its state arrived, whatever the
+// worker's clock says and whatever was stored. A worker too old to send its time
+// has every time on its own clock, and the label measures from the newest.
+func TestTheWebActivityLabelIgnoresTheWorkersClock(t *testing.T) {
+	const arrived, day = int64(1_700_000_000_000), int64(86_400_000)
+	for _, skew := range []int64{0, 3_600_000, -3_600_000} {
+		for _, older := range []bool{false, true} {
+			// at is a live time some seconds before the state arrived.
+			at := func(ago int64) *int64 {
+				ms := arrived - ago*1_000
+				if older {
+					ms += skew
+				}
+				return &ms
+			}
+			idle, running := core.RelayExecutionStateIdle, core.RelayExecutionStateRunning
+			for _, c := range []struct {
+				want string
+				live core.RelayOperationalState
+				// storedAhead is how far the stored last activity is ahead of
+				// the worker's clock.
+				storedAhead int64
+			}{
+				{"Turn 10m00s  Step 5m00s", core.RelayOperationalState{Execution: running, LastACPActivityAtMs: at(0),
+					ActivePrompt: &core.ActiveRelayPrompt{CommandID: "prompt", StartedAtMs: *at(600)}, CurrentStepStartedAtMs: at(300)}, 0},
+				// The shell began after the harness was last heard from.
+				{"BG 2m00s", core.RelayOperationalState{Execution: idle, LastACPActivityAtMs: at(180),
+					ActiveUserShells: []core.ActiveUserShell{{CommandID: "shell", StartedAtMs: at(120)}}}, 0},
+				{"BG 2m00s", core.RelayOperationalState{Execution: idle, LastACPActivityAtMs: at(180),
+					ActiveUserShells: []core.ActiveUserShell{{CommandID: "shell", StartedAtMs: at(120)}}}, day},
+				{"Provider unavailable · retrying in 1m00s", core.RelayOperationalState{Execution: idle,
+					CapacityRetry: &core.CapacityRetry{Attempt: 1, RetryAtMs: *at(-60)}}, 0},
+				// The background work began after the last stored event.
+				{"Provider unavailable · retrying in 0m30s", core.RelayOperationalState{Execution: idle,
+					BackgroundCommands: []core.BackgroundCommand{{ID: "task", StartedAtMs: *at(0)}},
+					CapacityRetry:      &core.CapacityRetry{Attempt: 1, RetryAtMs: *at(-30)}}, -30_000},
+			} {
+				if older && c.storedAhead > 0 {
+					continue
+				}
+				c.live.SessionID = "session-1"
+				controllerArg := controllerWithProfiles("codex")
+				record := phoneSessionS1("session-1", 0)
+				record.State = core.SessionStateRunning
+				insertSessionFixtureS1(&controllerArg, record, nil)
+				stored := arrived + skew + c.storedAhead
+				views := viewerTestViews()
+				views.sessions = fixtureRuntimeSessionsS1(
+					map[string]core.SharedSnapshot[core.RelayOperationalState]{"session-1": core.NewSharedSnapshot(c.live)},
+					map[string]wiretypes.RuntimeMaterializedSession{"session-1": {LastActivityAtMs: &stored, Execution: core.MaterializedExecutionStateIdle{}}})
+				if !older {
+					views.sessions.GetMut("session-1").OperationalArrivedAtMs = at(0)
+				}
+				row := firstViewerRow(t, viewerSnapshot(&controllerArg, nil, map[string]wiretypes.ProfileQuota{}, &views, 1))
+				if row.Activity != c.want {
+					t.Errorf("skew %d ms, older worker %v, stored %d ms ahead: activity = %q, want %q", skew, older, c.storedAhead, row.Activity, c.want)
+				}
+			}
+		}
+	}
+}
+
 // Hard-won: #1209: losing contact with an idle worker left the cached session looking ready.
 func TestDisconnectedWorkerNeverProjectsCachedIdleAsReady(t *testing.T) {
 	const id = "session-1"

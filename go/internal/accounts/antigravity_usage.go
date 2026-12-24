@@ -26,23 +26,15 @@ import (
 )
 
 // antigravityRuntimeEnvironment is the environment the quota CLI is
-// resolved and run under: the daemon's, then the profile's, with the
+// resolved and run under: the daemon's (ambient), then the profile's, with the
 // Antigravity home settings applied. The prewarm resolves the managed
-// runtime from this same environment.
-func antigravityRuntimeEnvironment(home string, environment map[string]string) map[string]string {
+// runtime from this same environment. host is the system the daemon runs on.
+func antigravityRuntimeEnvironment(ambient []string, host core.SshHostOs, home string, environment map[string]string) map[string]string {
 	// Resolve the runtime from the daemon's environment before HOME is
 	// replaced for the disposable login. Profile overrides retain their
 	// usual precedence.
-	inherited := map[string]string{}
-	for _, entry := range os.Environ() {
-		if name, value, ok := strings.Cut(entry, "="); ok {
-			inherited[name] = value
-		}
-	}
-	for name, value := range environment {
-		inherited[name] = value
-	}
-	core.HarnessKindAntigravity.ConfigureHomeEnvironment(home, inherited)
+	inherited := core.LayerEnvironmentForTarget(ambient, host, environment)
+	core.HarnessKindAntigravity.ConfigureHomeEnvironmentForTarget(home, host, inherited)
 	return inherited
 }
 
@@ -63,7 +55,8 @@ func antigravityManagedRuntime(ctx context.Context, environment map[string]strin
 // the profile's login and returns its quota windows.
 func AntigravityUsageQuery(ctx context.Context, home string, environment map[string]string) ([]wiretypes.QuotaWindow, error) {
 	// Only the managed runtime, which is Unix's, adds to the environment.
-	runEnvironment := antigravityRuntimeEnvironment(home, environment)
+	host := core.ThisMachineOS()
+	runEnvironment := antigravityRuntimeEnvironment(os.Environ(), host, home, environment)
 	var program string
 	if runtime.GOOS != "windows" {
 		located, err := antigravityManagedRuntime(ctx, runEnvironment)
@@ -73,9 +66,7 @@ func AntigravityUsageQuery(ctx context.Context, home string, environment map[str
 		// Retain Located until capture completes: its lease protects the
 		// running CLI.
 		defer located.Release()
-		for name, value := range located.Environment {
-			runEnvironment[name] = value
-		}
+		core.ApplyEnvironmentForTarget(runEnvironment, located.Environment, host)
 		if located.CLIEntrypoint == nil {
 			return nil, errors.New("Antigravity quota CLI was not resolved")
 		}
@@ -113,25 +104,19 @@ func AntigravityUsageQuery(ctx context.Context, home string, environment map[str
 	// --gemini-dir belongs to `agy acp`, not the top-level print command. A
 	// temporary HOME selects the copied account on every supported host.
 	command := exec.Command(program, "-p", "/usage", "--output-format", "json")
-	command.Env = os.Environ()
-	for name, value := range runEnvironment {
-		command.Env = append(command.Env, name+"="+value)
-	}
-	command.Env = append(command.Env,
-		"HOME="+staged,
-		"USERPROFILE="+staged,
-		"XDG_CONFIG_HOME="+filepath.Join(staged, "config"),
-		"XDG_CACHE_HOME="+filepath.Join(staged, "cache"),
-		"XDG_DATA_HOME="+filepath.Join(staged, "data"),
-	)
+	core.ApplyEnvironmentForTarget(runEnvironment, map[string]string{
+		"HOME":            staged,
+		"USERPROFILE":     staged,
+		"XDG_CONFIG_HOME": filepath.Join(staged, "config"),
+		"XDG_CACHE_HOME":  filepath.Join(staged, "cache"),
+		"XDG_DATA_HOME":   filepath.Join(staged, "data"),
+	}, host)
+	command.Env = loginEnvironmentList(runEnvironment)
 	command.Dir = staged
-	if runtime.GOOS != "windows" {
-		// agy can outlive a daemon that is killed (#2272). Its name shows the
-		// next daemon that the staged home is still in use. On Windows it ends
-		// with the daemon's job object.
-		command.Args[0] = filepath.Join(staged, "agy")
-	}
-	output, err := core.Capture(ctx, command)
+	// agy does not notice that the daemon died (#2272). Its updater runs in a
+	// session of its own, which this would not end; ConfigureHomeEnvironment
+	// has turned the updater off.
+	output, err := core.CaptureUntilOwnerExits(ctx, command)
 	if err != nil {
 		return nil, fmt.Errorf("run agy /usage: %w", err)
 	}

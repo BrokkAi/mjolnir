@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func TestCapabilityAwareSaveRefusesOrphansButAllowsSelectionRemovalOrAnotherProvider(t *testing.T) {
@@ -154,5 +155,80 @@ func TestSaveBundleDefaultSizeWritesBothFieldsOrNeither(t *testing.T) {
 	}
 	if bundle := loadBundle(); bundle.CPUs == nil || *bundle.CPUs != "8" || bundle.Memory == nil || *bundle.Memory != "16g" {
 		t.Fatalf("saved bundle size %v/%v, want 8/16g", bundle.CPUs, bundle.Memory)
+	}
+}
+
+// A workspace_prefix the edit changes is held to the rule that creates
+// sessions (#2303), judged on the configuration the save would write: here the
+// draft alone is fine, but another client has made the machine a Windows one.
+// `mj ui settings` refuses the same prefix before it reaches a draft.
+func TestSettingsRefuseAWorkspacePrefixNoSessionCanUse(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	withMachine := func(os core.SshHostOs, prefix string) core.Config {
+		config := core.DefaultConfig()
+		machine := core.MachineSsh{SSH: core.SshConnection{Host: "box.test", Os: os}, WorkspacePrefix: prefix}
+		config.Machines = map[core.MachineID]core.Machine{"box": machine}
+		config.Targets = map[string]core.TargetTemplate{"box": core.TargetTemplateSshBare{
+			SSH: machine.SSH, Permissions: core.PermissionModeGuardian, WorkspacePrefix: prefix,
+		}}
+		return config
+	}
+	encode := func(config core.Config) string {
+		t.Helper()
+		encoded, err := json.Marshal(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(encoded)
+	}
+	read := func() string {
+		t.Helper()
+		text, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(text)
+	}
+	original := withMachine(core.SshHostOsPosix, "~/work")
+	for _, tc := range []struct {
+		name     string
+		inFile   core.Config
+		draft    core.Config
+		examples string
+	}{
+		{"changed in this draft", original, withMachine(core.SshHostOsPosix, "./"), "/srv/workspaces"},
+		{"wrong for what another client saved", withMachine(core.SshHostOsWindows, "~/work"), withMachine(core.SshHostOsPosix, "/srv/work"), `C:\workspaces`},
+	} {
+		if err := tc.inFile.SaveTo(path); err != nil {
+			t.Fatal(err)
+		}
+		before := read()
+		_, err := SaveAt(path, encode(original), encode(tc.draft), &core.StateState{})
+		if _, refused := err.(core.Refusal); !refused || !strings.Contains(err.Error(), tc.examples) {
+			t.Fatalf("%s: %#v, want a refusal naming %s", tc.name, err, tc.examples)
+		}
+		if read() != before {
+			t.Fatalf("%s: a refused save wrote the file", tc.name)
+		}
+	}
+
+	_, draft := DraftOpen(&original)
+	opened := settingsClone(draft)
+	stage := func(prefix string) error {
+		value, err := json.Marshal(prefix)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = StageAll(&draft, []wiretypes.SettingEdit{{Path: []string{"machines", "box", "workspace_prefix"}, Value: value}})
+		return err
+	}
+	if err := stage("./"); err == nil || !strings.Contains(err.Error(), "/srv/workspaces") {
+		t.Fatalf("staged: %v", err)
+	}
+	if !wiretypes.SettingsEqual(draft, opened) {
+		t.Fatal("a refused edit changed the draft")
+	}
+	if err := stage("/srv/work"); err != nil {
+		t.Fatal(err)
 	}
 }

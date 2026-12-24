@@ -158,7 +158,13 @@ func (m *interruptedParkedMove) recoverMove(t *testing.T) core.MoveOutcome {
 	channels, err := sessionruntime.SpawnSessionManager(ctx)
 	requireNoError(t, err)
 	admission := store.SessionAdmission(core.LatchRelaySession)
-	outcome, err := m.controller.RecoverMoveManagedControlled(ctx, &admission, m.operation, m.executor, &channels.Control)
+	request := errors.New("prepare worker")
+	outcome, err := m.controller.RecoverMoveManagedControlled(ctx, &admission, m.operation, m.executor, &channels.Control, LifecycleWorker{Request: request})
+	if errors.Is(err, request) {
+		op, loadErr := store.LoadMoveOperation(core.LatchRelaySession)
+		requireNoError(t, loadErr)
+		outcome, err = m.controller.RecoverMoveManagedControlled(ctx, &admission, *op, m.executor, &channels.Control, LifecycleWorker{Prepared: prepareTestWake(t, &m.controller, ctx, m.executor)})
+	}
 	requireNoError(t, err)
 	requireNoError(t, channels.Shutdown.Shutdown(ctx))
 	return outcome

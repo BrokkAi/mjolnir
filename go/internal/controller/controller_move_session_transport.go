@@ -453,43 +453,19 @@ func NewProcessStreamPipe(executor core.CommandExecutor) ProcessStreamPipe {
 func buildStdCommand(spec *core.CommandSpec, cancelled func() bool) *exec.Cmd {
 	spec = spec.OnThisHost()
 	program := spec.Program
-	if path, ok := spec.Env["PATH"]; ok && !strings.ContainsAny(program, `/\`) {
-		for _, directory := range filepath.SplitList(path) {
-			if directory == "" {
-				directory = "."
-			}
-			if resolved, err := exec.LookPath(filepath.Join(directory, program)); err == nil {
-				program = resolved
-				break
-			}
+	if path, ok := core.LookupEnvironment(spec.Env, "PATH"); ok && !strings.ContainsAny(program, `/\`) {
+		if resolved, found := core.LookPathIn(program, path); found {
+			program = resolved
 		}
 	}
 	cmd := exec.Command(program, spec.Args...)
 	if spec.ClearEnv || len(spec.EnvRemove) > 0 || len(spec.Env) > 0 {
-		overridden := func(name string) bool {
-			if _, set := spec.Env[name]; set {
-				return true
-			}
-			return slices.Contains(spec.EnvRemove, name)
-		}
-		environment := []string{}
-		if !spec.ClearEnv {
-			for _, entry := range os.Environ() {
-				name, _, _ := strings.Cut(entry, "=")
-				if !overridden(name) {
-					environment = append(environment, entry)
-				}
-			}
-		}
-		names := make([]string, 0, len(spec.Env))
-		for name := range spec.Env {
-			names = append(names, name)
-		}
-		slices.Sort(names)
-		for _, name := range names {
-			environment = append(environment, name+"="+spec.Env[name])
-		}
-		cmd.Env = environment
+		child := *spec
+		child.EnvRemove = slices.DeleteFunc(slices.Clone(spec.EnvRemove), func(name string) bool {
+			_, set := core.LookupEnvironment(spec.Env, name)
+			return set
+		})
+		cmd.Env = child.ChildEnvironment()
 	}
 	if spec.Cwd != nil {
 		cmd.Dir = *spec.Cwd

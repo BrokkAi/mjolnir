@@ -1001,11 +1001,12 @@ func recordParkedTargetMissing(session *core.SessionRecord, missing error) error
 }
 
 // UnparkSession starts the worker of any parked session. moveDestination is
-// the session as an in-place Move changes it.
+// the session as an in-place Move changes it. onLaunched, unless nil, is called
+// once the start is durable: from then on the next daemon finishes it.
 func (c *Controller) UnparkSession(ctx context.Context, admission *core.SessionAdmission, sessionID string, moveDestination *struct {
 	V0 *core.SessionRecord
 	V1 core.ParkedMoveLaunch
-}, executor core.CommandExecutor, preparedWake *PreparedWorker) error {
+}, onLaunched func(), executor core.CommandExecutor, preparedWake *PreparedWorker) error {
 	if session := c.State.Sessions.GetShared(sessionID); session != nil && session.State == core.SessionStateParked && preparedWake == nil {
 		return errors.New("parked worker was not prepared")
 	}
@@ -1142,6 +1143,9 @@ func (c *Controller) UnparkSession(ctx context.Context, admission *core.SessionA
 		stagedAws := staged.AwsProfile
 		if err := owner.BeginUnpark(ctx, target, destination, &stagedAws); err != nil {
 			return struct{}{}, err
+		}
+		if onLaunched != nil {
+			onLaunched()
 		}
 		settings, err := workerstaging.EncodeWorkerLaunchSettings(&launch)
 		if err != nil {

@@ -312,7 +312,13 @@ func TargetsTargetLocatorFromRecordedTarget(stored RecordedTarget) (TargetsTarge
 		if err != nil {
 			return TargetsTargetLocator{}, err
 		}
-		return TargetsTargetLocator{Kind: TargetsTargetLocatorSshBare, SSH: target, Workspace: pathText(locator.Workspace), WorkerID: cloned(locator.WorkerID)}, nil
+		// On a POSIX host `\` is part of a file name, so the recorded path is
+		// used as it is whatever this controller's separators are.
+		workspace := locator.Workspace
+		if target.Os.IsWindows() {
+			workspace = pathText(workspace)
+		}
+		return TargetsTargetLocator{Kind: TargetsTargetLocatorSshBare, SSH: target, Workspace: workspace, WorkerID: cloned(locator.WorkerID)}, nil
 	case TargetLocatorSshPodman:
 		target, err := ssh(locator.Host)
 		if err != nil {

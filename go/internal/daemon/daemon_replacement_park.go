@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"reflect"
@@ -9,6 +10,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // replacementParkRefusal decides from the daemon's last committed view. That a
@@ -78,6 +80,15 @@ func (r *RuntimeState) replacementParkRefusal(ctx context.Context, c *controller
 // again.
 func (r *RuntimeState) offerReplacementPark(ctx context.Context, c *controller.Controller, id string, target core.TargetLocator, mode controller.IdleParkMode, executor core.CommandExecutor) (park func(context.Context) (refused bool)) {
 	why, err := r.replacementParkRefusal(ctx, c, id, target, executor)
+	if mode == controller.IdleParkInsteadOfUpgrade && errors.Is(err, targets.ErrWindowsHelperUnavailable) {
+		// The upgrade is what puts a new build's helper on a Windows host, and
+		// this check comes before it (#2259). Only an upgrade's preparation may
+		// upload here: recovery offers its park while it holds the worker's
+		// permit. The upload takes time, so every fact is checked again.
+		if err = c.PrepareWindowsHelper(ctx, id, executor); err == nil {
+			why, err = r.replacementParkRefusal(ctx, c, id, target, executor)
+		}
+	}
 	if err != nil || why != "" {
 		slog.Debug("keeping automatic worker start", "session_id", id, "reason", why, "error", err)
 		return nil

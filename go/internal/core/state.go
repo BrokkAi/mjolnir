@@ -933,11 +933,12 @@ func (c WorkerClock) Latest(workerMs int64) int64 {
 }
 
 // OnThisClock is the state with the times that are judged against this host's
-// clock placed on it: when the harness was last heard from, and since when the
-// session is idle. Each is the latest it can have been, so a silence or an idle
-// time reads short by at most the time the answer took, never long. It is
-// applied once, where a worker's state arrives; a state that is not sent again
-// keeps its times.
+// clock placed on it: when the harness was last heard from, since when the
+// session is idle, when the turn, the step and the background work began, and
+// when a provider retry is due. Each is the latest it can have been, so an age
+// reads short, and the wait for a retry long, by at most the time the answer
+// took. It is applied once, where a worker's state arrives; a state that is not
+// sent again keeps its times.
 func (s RelayOperationalState) OnThisClock(clock WorkerClock) RelayOperationalState {
 	latest := func(at *int64) *int64 {
 		if at == nil {
@@ -948,6 +949,7 @@ func (s RelayOperationalState) OnThisClock(clock WorkerClock) RelayOperationalSt
 	}
 	var converted func(ActivityState) ActivityState
 	converted = func(activity ActivityState) ActivityState {
+		activity.StartedAtMs = latest(activity.StartedAtMs)
 		activity.LastActivityAtMs = latest(activity.LastActivityAtMs)
 		if activity.LastKnown != nil {
 			known := converted(*activity.LastKnown)
@@ -958,6 +960,42 @@ func (s RelayOperationalState) OnThisClock(clock WorkerClock) RelayOperationalSt
 	s.LastACPActivityAtMs = latest(s.LastACPActivityAtMs)
 	s.IdleSinceMs = latest(s.IdleSinceMs)
 	s.Activity = converted(s.Activity)
+
+	// The receiver shares what its pointers and slices hold, so each is copied.
+	if s.ActivePrompt != nil {
+		prompt := *s.ActivePrompt
+		prompt.StartedAtMs = clock.Latest(prompt.StartedAtMs)
+		s.ActivePrompt = &prompt
+	}
+	if s.HarnessTurn != nil {
+		turn := *s.HarnessTurn
+		turn.StartedAtMs = clock.Latest(turn.StartedAtMs)
+		s.HarnessTurn = &turn
+	}
+	if s.CapacityRetry != nil {
+		retry := *s.CapacityRetry
+		retry.RetryAtMs = clock.Latest(retry.RetryAtMs)
+		s.CapacityRetry = &retry
+	}
+	s.ActivityTurnStartedAtMs = latest(s.ActivityTurnStartedAtMs)
+	s.CurrentStepStartedAtMs = latest(s.CurrentStepStartedAtMs)
+	s.ForegroundToolStartedAtMs = latest(s.ForegroundToolStartedAtMs)
+	s.ToolsInFlight = slices.Clone(s.ToolsInFlight)
+	for i := range s.ToolsInFlight {
+		s.ToolsInFlight[i].StartedAtMs = clock.Latest(s.ToolsInFlight[i].StartedAtMs)
+	}
+	s.BackgroundCommands = slices.Clone(s.BackgroundCommands)
+	for i := range s.BackgroundCommands {
+		s.BackgroundCommands[i].StartedAtMs = clock.Latest(s.BackgroundCommands[i].StartedAtMs)
+	}
+	s.ActiveAgentTerminals = slices.Clone(s.ActiveAgentTerminals)
+	for i := range s.ActiveAgentTerminals {
+		s.ActiveAgentTerminals[i].StartedAtMs = clock.Latest(s.ActiveAgentTerminals[i].StartedAtMs)
+	}
+	s.ActiveUserShells = slices.Clone(s.ActiveUserShells)
+	for i := range s.ActiveUserShells {
+		s.ActiveUserShells[i].StartedAtMs = latest(s.ActiveUserShells[i].StartedAtMs)
+	}
 	return s
 }
 
@@ -970,6 +1008,11 @@ type ManagedSessionSnapshot struct {
 	// live there. See ProjectionWindow.
 	Window      ProjectionWindow
 	Operational SharedSnapshot[RelayOperationalState]
+	// OperationalArrivedAtMs is when Operational reached this host, on this
+	// host's clock, as its times are. Nil when the worker is too old to send its
+	// time, so that they are on its own clock. An equal state sent again keeps
+	// the first arrival, so this alone does not make a new view.
+	OperationalArrivedAtMs *int64
 	// Clock places the times the worker recorded in Materialized on this
 	// host's clock. It is the clock of the attach answer the snapshot was
 	// caught up with, and it is not stored: every connection measures it
@@ -1315,6 +1358,27 @@ func (s SessionState) IsActive() bool {
 		return true
 	default:
 		return false
+	}
+}
+
+// AdmitsRestart reports whether a session in this state may be asked to
+// restart its agent. Restart replaces the worker inside the session's
+// environment, which an inactive session has given up. A stopped record can
+// still name its target while cleanup is deferred, so the target does not
+// answer this. The published offer and the daemon's admission both ask here.
+func (s SessionState) AdmitsRestart() bool { return s.IsActive() }
+
+// RestartRefusal is why a session whose state does not admit a Restart cannot
+// take one, and what to do instead. A lost session can be resumed from its
+// recovery copy as a suspended one can.
+func RestartRefusal(sessionID string, state SessionState, hasRecoveryCopy bool) Refusal {
+	switch {
+	case hasRecoveryCopy && state == SessionStateStopped:
+		return RefusalPreconditionf("This session is suspended, so it has no running agent to restart. Resume it with `mj resume --session %s`.", sessionID)
+	case hasRecoveryCopy && state == SessionStateLost:
+		return RefusalPreconditionf("This session was lost, so it has no running agent to restart. Resume it with `mj resume --session %s`.", sessionID)
+	default:
+		return RefusalPreconditionf("This session is not running and cannot be resumed, so it has no agent to restart. Remove it with `mj destroy --session %s`.", sessionID)
 	}
 }
 
@@ -5575,6 +5639,9 @@ type RecoveryCandidate struct {
 	// resource the session record no longer names can only be destroyed,
 	// never adopted, because the session id is already taken.
 	TrackedSession *SessionState `json:"tracked_session,omitempty"`
+	// IgnoredWorkspace is the workspace the worker's files record when it is
+	// not a safe one for this session. The scan turns it into a warning.
+	IgnoredWorkspace *string `json:"-"`
 }
 
 func (c *RecoveryCandidate) UnmarshalJSON(data []byte) error {

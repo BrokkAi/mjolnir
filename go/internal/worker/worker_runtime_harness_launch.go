@@ -440,7 +440,7 @@ func launchEnvironment(ctx context.Context, overrides map[string]string) (map[st
 // PATH entries, so they must not expose cwd.
 func resolveRelativePathEntries(path string, cwd string) (string, error) {
 	var entries []string
-	for _, entry := range toolCacheSplitPaths(path) {
+	for _, entry := range core.SplitPathListForTarget(path, core.ThisMachineOS()) {
 		if runtime.GOOS == "windows" && entry == "" {
 			continue
 		}
@@ -449,7 +449,7 @@ func resolveRelativePathEntries(path string, cwd string) (string, error) {
 		}
 		entries = append(entries, entry)
 	}
-	return toolCacheJoinPaths(entries)
+	return core.JoinPathListForTarget(entries, core.ThisMachineOS())
 }
 
 // freezeNodeEntrypoints keeps Mjolnir's JavaScript entrypoints independent

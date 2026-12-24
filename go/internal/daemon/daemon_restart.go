@@ -76,8 +76,10 @@ func (r *RuntimeState) startRestartSession(ctx context.Context, sessionID string
 	}
 	key := string(encoded)
 	accepted, acceptance := async.NewWatch[*async.Result[struct{}]](nil)
+	start := lifecycleStartRequest(key, &workspaceID, control)
+	start.wakesParked = true
 	operation, err := r.admitPreparedLifecycle(ctx, sessionID, lifecycleKindRestart,
-		lifecycleStartRequest(key, &workspaceID, control),
+		start,
 		acceptance,
 		func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission) (daemonLifecycleResult, error) {
 			// The acceptance sender ends with the work, accepted or not.
@@ -87,12 +89,13 @@ func (r *RuntimeState) startRestartSession(ctx context.Context, sessionID string
 			if err != nil {
 				return nil, err
 			}
-			moveOperation, err := store.LoadMoveOperation(sessionID)
-			if err != nil {
+			if err := refuseRestartDuringMove(sessionID); err != nil {
 				return nil, err
 			}
-			if core.WorkerRestartMachineAdmission(moveOperation != nil && moveOperation.HoldsSourceEnvironment(), false) != core.WorkerRestartMachineEffectWriteIntent {
-				return nil, errors.New("a Move still owns this environment; retry Move on its recorded destination")
+			// Decided under this lifecycle's admission, so a suspend that
+			// finished while the request waited is seen here.
+			if session := loaded.State.Sessions.GetShared(sessionID); session != nil && !session.State.AdmitsRestart() {
+				return nil, core.RestartRefusal(sessionID, session.State, session.HasRecoveryCopy())
 			}
 			executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
 			if err := loaded.RestartSessionWorker(ctx, &sessionAdmission, sessionID, &executor, &state.sessionManager, true, func() {
@@ -110,8 +113,9 @@ func (r *RuntimeState) startRestartSession(ctx context.Context, sessionID string
 		return startedLifecycle{}, err
 	}
 	// The work gives the hold up when it ends. A request that joined an
-	// identical Restart already running, or whose task ended before it ran
-	// the work, never runs it; the hold then ends with the lifecycle's result.
+	// identical Restart already running, that became or joined a wake, or whose
+	// task ended before it ran the work, never runs it; the hold then ends with
+	// the lifecycle's result.
 	result := operation.result.Clone()
 	goLogged("restart workspace admission", func() {
 		defer result.Close()
@@ -124,6 +128,20 @@ func (r *RuntimeState) startRestartSession(ctx context.Context, sessionID string
 		accepted.Close()
 	})
 	return operation, nil
+}
+
+// refuseRestartDuringMove refuses while an unfinished Move holds the session's
+// source environment for a retry. Call it under the session's worker permit, or
+// under the owner lock while no lifecycle runs.
+func refuseRestartDuringMove(sessionID string) error {
+	operation, err := store.LoadMoveOperation(sessionID)
+	if err != nil {
+		return err
+	}
+	if core.WorkerRestartMachineAdmission(operation != nil && operation.HoldsSourceEnvironment(), false) != core.WorkerRestartMachineEffectWriteIntent {
+		return errors.New("a Move still owns this environment; retry Move on its recorded destination")
+	}
+	return nil
 }
 
 // Recover an accepted Restart after a daemon replacement. Its durable

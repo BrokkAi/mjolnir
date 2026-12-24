@@ -319,6 +319,9 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		}
 		peer.ReportDir = report.ReportDir
 	}
+	if bare, ok := target.(core.TargetLocatorSshBare); ok && bare.WorkerID == nil {
+		peer.Workspace = &bare.Workspace
+	}
 	peerBody, err := core.SerdeJSON(peer)
 	if err != nil {
 		return fail(err)
@@ -361,6 +364,13 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 				"%d path rules in the %s profile were left out, because they are written for this machine and do not apply to this session's runtime: %s. %s",
 				len(removed), profile.Kind.DisplayName(), strings.Join(removed, ", "), remedy))
 		}
+	}
+	trusted, err := workerstaging.OmitProfileFolderTrust(profile.Kind, profileStage, backend)
+	if err != nil {
+		return fail(err)
+	}
+	if trusted > 0 {
+		slog.Info("omitted the profile's folder trust, which is given to folders of this machine", "session_id", sessionID, "entries", trusted)
 	}
 	if paths := workerstaging.ConfiguredWritablePaths(config, session, backend, launch.ExecutionPolicy); len(paths) > 0 && profile.Kind == core.HarnessKindMuse {
 		executor.NotifyNotice(l10n.F("Muse works in one directory, so it cannot use the runtime's writable directories: %s", strings.Join(paths, ", ")))

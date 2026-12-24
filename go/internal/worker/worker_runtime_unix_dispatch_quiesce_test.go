@@ -174,7 +174,8 @@ func TestQuiescenceACPExitDrainsEventsDespiteLiveShellSender(t *testing.T) {
 			case core.RelayObservationCommandInterrupted:
 				interrupted = interrupted || (observation.CommandID == "prompt-command" &&
 					observation.Reason != nil && *observation.Reason == core.OutcomeReasonRuntimeFailure &&
-					observation.Message == "ACP runtime stopped before the command completed")
+					observation.Message == "ACP runtime stopped before the command completed" &&
+					observation.Words != nil && observation.Words.English() == observation.Message)
 			default:
 			}
 		}

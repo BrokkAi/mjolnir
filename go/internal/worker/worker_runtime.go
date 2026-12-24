@@ -293,16 +293,17 @@ func restoreMbxLauncher(root string, home *string, environment map[string]string
 		// spelling with a trailing slash is the same directory; joining
 		// refuses an entry holding the separator, as join_paths does.
 		entries := []string{bin}
-		for _, entry := range filepath.SplitList(environment["PATH"]) {
+		inherited, _ := core.LookupEnvironment(environment, "PATH")
+		for _, entry := range filepath.SplitList(inherited) {
 			if !workerRuntimePathEqual(entry, bin) {
 				entries = append(entries, entry)
 			}
 		}
-		path, err := toolCacheJoinPaths(entries)
+		path, err := core.JoinPathListForTarget(entries, core.ThisMachineOS())
 		if err != nil {
 			return err
 		}
-		environment["PATH"] = path
+		core.SetEnvironmentForTarget(environment, "PATH", path, core.ThisMachineOS())
 	}
 	return nil
 }

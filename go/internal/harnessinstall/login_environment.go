@@ -152,14 +152,7 @@ func WithOverrides(ctx context.Context, overrides LoginEnvironmentEnvironment) (
 	if err != nil {
 		return nil, err
 	}
-	environment := make(LoginEnvironmentEnvironment, len(resolved)+len(overrides))
-	for name, value := range resolved {
-		environment[name] = value
-	}
-	for name, value := range overrides {
-		environment[name] = value
-	}
-	return environment, nil
+	return core.LayerEnvironmentForTarget(nil, core.ThisMachineOS(), resolved, overrides), nil
 }
 
 // OverlayImageEnvironment restores the container image's declared
@@ -174,10 +167,11 @@ func WithOverrides(ctx context.Context, overrides LoginEnvironmentEnvironment) (
 // values the controller passed at `run`, with no host pollution, because the
 // container is a clean namespace. This carries the keys discovered lacks from
 // that ambient environment: keys the login shell already produced (such as
-// `PATH` and `HOME`) are left untouched, launcher and shell internals are
-// never carried, and credentials are left to the controller's own token
-// mechanism. The caller applies its deliberate `target_environment` on top,
-// so those still win.
+// `HOME`) are left untouched, launcher and shell internals are never carried,
+// and credentials are left to the controller's own token mechanism. `PATH` is
+// the one key both sides contribute to: the login shell always has one, so the
+// image's entries follow it (appendImagePath). The caller applies its
+// deliberate `target_environment` on top, so those still win.
 //
 // This must only run for container targets, where the ambient environment is
 // the image's. On a bare or localhost target the ambient environment is the
@@ -185,11 +179,39 @@ func WithOverrides(ctx context.Context, overrides LoginEnvironmentEnvironment) (
 // provide.
 func OverlayImageEnvironment(discovered LoginEnvironmentEnvironment, ambient iter.Seq2[string, string]) {
 	for name, value := range ambient {
+		if name == "PATH" {
+			if path := appendImagePath(discovered[name], value); path != "" {
+				discovered[name] = path
+			}
+			continue
+		}
 		if _, ok := discovered[name]; ok || !carriesImageVariable(name) {
 			continue
 		}
 		discovered[name] = value
 	}
+}
+
+// appendImagePath is login, unchanged, followed by the entries of the image's
+// PATH that login lacks (#2321). Coming last, they never change which program
+// a command that login already finds runs.
+//
+// Only absolute entries are carried. An empty or relative one names a place in
+// whatever directory a program runs in, which for a session is the checkout.
+func appendImagePath(login, image string) string {
+	entries := filepath.SplitList(login)
+	path := login
+	for _, entry := range filepath.SplitList(image) {
+		if !filepath.IsAbs(entry) || slices.ContainsFunc(entries, func(existing string) bool { return core.PathEqual(existing, entry) }) {
+			continue
+		}
+		entries = append(entries, entry)
+		if path != "" {
+			path += string(os.PathListSeparator)
+		}
+		path += entry
+	}
+	return path
 }
 
 // carriesImageVariable reports whether an ambient variable is part of the
