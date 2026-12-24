@@ -7,6 +7,8 @@ package daemon
 
 import (
 	"io"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -182,5 +184,69 @@ func TestRestartTargetProbeOnlyAllowsFallbackForAProvenMissingTarget(t *testing.
 	}
 	if unreachable != targets.TargetAvailabilityUnreachable {
 		t.Fatalf("a lost SSH connection must preserve the retained Apple container: availability = %v", unreachable)
+	}
+}
+
+// A session can stop while a Restart waits, and `mj restart` does not read the
+// published offer, so the admitted Restart refuses an inactive session itself.
+// A stopped session keeps its target while cleanup is deferred, which must not
+// let the Restart reach that environment.
+func TestRestartOfAnInactiveSessionIsRefusedWithWhatToDoInstead(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	state := testRuntimeStateWithStoppedManager(t)
+	archive := &core.CheckpointMetadata{ArchivePath: "sessions/copy.hel.zip", Sha256: strings.Repeat("a", 64), CreatedAt: "2026-09-03T00:00:00Z"}
+	kept := core.TargetLocatorLocalPodman{ContainerID: "kept", WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	for _, tc := range []struct {
+		id     string
+		state  core.SessionState
+		target core.TargetLocator
+		copy   *core.CheckpointMetadata
+		want   []string
+	}{
+		{"stopped", core.SessionStateStopped, nil, archive, []string{"is suspended", "`mj resume --session stopped`"}},
+		{"stopped-target", core.SessionStateStopped, kept, archive, []string{"is suspended", "`mj resume --session stopped-target`"}},
+		{"stopped-no-copy", core.SessionStateStopped, nil, nil, []string{"cannot be resumed", "`mj destroy --session stopped-no-copy`"}},
+		{"lost", core.SessionStateLost, nil, archive, []string{"was lost", "`mj resume --session lost`"}},
+		{"data-loss", core.SessionStateDestroyedWithDataLoss, nil, archive, []string{"cannot be resumed", "`mj destroy --session data-loss`"}},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			session := runtimeTestSession(tc.id, "default", tc.state)
+			session.Target, session.Checkpoint = tc.target, tc.copy
+			if err := store.SaveSession(&session); err != nil {
+				t.Fatal(err)
+			}
+			insertTestSession(state, session)
+			before, err := store.LoadSessionRecord(tc.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			started, err := state.startRestartSession(t.Context(), tc.id, false, nil)
+			if err != nil {
+				t.Fatalf("start the restart: %v", err)
+			}
+			_, err = started.confirmAcceptance(t.Context())
+			refusal, refused := core.RefusalOf(err)
+			if !refused {
+				t.Fatalf("restart error = %v, want a refusal", err)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(refusal.Message(), want) {
+					t.Fatalf("refusal = %q, want %q", refusal.Message(), want)
+				}
+			}
+			after, err := store.LoadSessionRecord(tc.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(before, after) {
+				t.Fatalf("the refusal changed the record\nbefore %+v\n after %+v", before, after)
+			}
+			notices, err := store.LoadSessionNotices(tc.id)
+			if err != nil || len(notices) != 0 {
+				t.Fatalf("the refusal left notices %+v, error %v", notices, err)
+			}
+		})
 	}
 }

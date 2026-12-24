@@ -516,6 +516,24 @@ type MaterializedTurnOutcome struct {
 	// WorkFacts is what the child's worker observed when this turn ended
 	// (see RelayCommandOutcome::Prompt).
 	WorkFacts *WorkFacts `json:"work_facts,omitempty"`
+	// Words is the message of Result in pieces, for each reader to word in
+	// its own language; nil when it is not a sentence of ours. It stays out of
+	// this type's JSON because older readers refuse a field they do not know;
+	// the store keeps it beside the turn.
+	Words *l10n.Message `json:"-"`
+}
+
+// DiagnosticIn is the turn's diagnostic with its message in the localizer's
+// language; nil for a turn without one.
+func (o *MaterializedTurnOutcome) DiagnosticIn(localizer l10n.Localizer) *TurnDiagnostic {
+	if o.Diagnostic == nil {
+		return nil
+	}
+	worded := *o.Diagnostic
+	if o.Words != nil {
+		worded.Message = o.Words.In(localizer)
+	}
+	return &worded
 }
 
 func (o *MaterializedTurnOutcome) UnmarshalJSON(data []byte) error {
@@ -1361,6 +1379,27 @@ func (s SessionState) IsActive() bool {
 	}
 }
 
+// AdmitsRestart reports whether a session in this state may be asked to
+// restart its agent. Restart replaces the worker inside the session's
+// environment, which an inactive session has given up. A stopped record can
+// still name its target while cleanup is deferred, so the target does not
+// answer this. The published offer and the daemon's admission both ask here.
+func (s SessionState) AdmitsRestart() bool { return s.IsActive() }
+
+// RestartRefusal is why a session whose state does not admit a Restart cannot
+// take one, and what to do instead. A lost session can be resumed from its
+// recovery copy as a suspended one can.
+func RestartRefusal(sessionID string, state SessionState, hasRecoveryCopy bool) Refusal {
+	switch {
+	case hasRecoveryCopy && state == SessionStateStopped:
+		return RefusalPreconditionf("This session is suspended, so it has no running agent to restart. Resume it with `mj resume --session %s`.", sessionID)
+	case hasRecoveryCopy && state == SessionStateLost:
+		return RefusalPreconditionf("This session was lost, so it has no running agent to restart. Resume it with `mj resume --session %s`.", sessionID)
+	default:
+		return RefusalPreconditionf("This session is not running and cannot be resumed, so it has no agent to restart. Remove it with `mj destroy --session %s`.", sessionID)
+	}
+}
+
 // CanReceiveChildWork reports whether a managed child in this state can
 // still be given work: not failed, lost, stopped or on its way out. A
 // parked child wakes for it.
@@ -1773,6 +1812,20 @@ func targetLocatorOwnsContainer(l TargetLocator) bool {
 	case TargetLocatorSshNitro:
 		return v.BorrowedFrom == nil
 	case TargetLocatorLocalBare, TargetLocatorSshBare, TargetLocatorSshHostBare, TargetLocatorAwsEc2:
+		return false
+	}
+	panic(fmt.Sprintf("unclassified target locator %T", l))
+}
+
+// targetLocatorIsBare is whether a session runs on a machine directly. It is
+// false while no placement is recorded.
+func targetLocatorIsBare(l TargetLocator) bool {
+	switch l.(type) {
+	case TargetLocatorLocalBare, TargetLocatorSshBare, TargetLocatorSshHostBare:
+		return true
+	case nil, TargetLocatorLocalPodman, TargetLocatorLocalDocker, TargetLocatorAppleContainer,
+		TargetLocatorSshPodman, TargetLocatorSshDocker, TargetLocatorSshAppleContainer,
+		TargetLocatorSshNitro, TargetLocatorAwsEc2:
 		return false
 	}
 	panic(fmt.Sprintf("unclassified target locator %T", l))
@@ -3316,9 +3369,11 @@ func SessionOwnsContainer(session *SessionRecord) bool {
 	return session.State == SessionStateProvisioning || session.State == SessionStateStartupCleanup
 }
 
-// AppliedContainerSettings is the creation settings from the applied
-// snapshot, or the legacy request when no snapshot was recorded. A present
-// snapshot is authoritative even when its size is unknown.
+// AppliedContainerSettings is what a session's environment runs with now: the
+// creation settings from the applied snapshot, or the legacy request when no
+// snapshot was recorded. A present snapshot is authoritative even when its size
+// is unknown. A bare environment has neither a size nor attached directories;
+// the ones on the record are saved for a later container.
 type AppliedContainerSettings struct {
 	ResourceAllocation SessionResourceAllocation
 	AdditionalMounts   []AdditionalMount
@@ -3327,6 +3382,9 @@ type AppliedContainerSettings struct {
 // AppliedContainerSettingsOf is state.rs applied_container_settings (renamed:
 // the function and its result type share a name).
 func AppliedContainerSettingsOf(session *SessionRecord) AppliedContainerSettings {
+	if targetLocatorIsBare(session.Target) {
+		return AppliedContainerSettings{}
+	}
 	if session.TargetRuntime != nil && session.TargetRuntime.ContainerSettings != nil {
 		applied := session.TargetRuntime.ContainerSettings
 		return AppliedContainerSettings{applied.ResourceAllocation, applied.AdditionalMounts}

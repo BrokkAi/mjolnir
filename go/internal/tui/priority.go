@@ -14,6 +14,7 @@ package tui
 
 import (
 	"cmp"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -88,6 +89,10 @@ type priorityTabState struct {
 	// opened is whether the tab has drawn a frame. Its first frame reveals
 	// the stream's last card, the newest.
 	opened bool
+	// layouts are the tab's cards as last laid out. layoutPriorityStream
+	// compares each with the card's inputs before it reuses one. SetPriority
+	// drops those of cards that left the tab, whether it is shown or not.
+	layouts map[priorityCardKey]*cardLayout
 }
 
 // priorityScrollAnchor is a position in the stream that survives the stream
@@ -102,7 +107,6 @@ type priorityScrollAnchor struct {
 type priorityState struct {
 	tab            PriorityTab
 	tabs           [2]priorityTabState
-	previews       map[priorityPreviewKey]*priorityPreview
 	previewGesture *priorityPreviewGesture
 	previewClick   *priorityPreviewClick
 }
@@ -442,7 +446,7 @@ func (d *DashboardState) priorityEntry(item core.PriorityItem) NotificationEntry
 	var title, project string
 	if session := d.state.Get().Sessions.GetShared(item.SessionID); session != nil {
 		title = session.ListedTitle()
-		project = d.state.Get().ProjectIdentitySession(session).ProjectName(d.config.Get())
+		project = d.sessionProjectName(session.ID)
 	} else if item.Kind == core.PriorityKindLaunch {
 		title = l10n.T("Launch failed")
 		if item.Launch != nil && item.Launch.WorkspaceID != "" {
@@ -505,6 +509,18 @@ func (d *DashboardState) buildPriorityEntries(tab PriorityTab) []NotificationEnt
 	}
 	slices.Reverse(ordered)
 	return ordered
+}
+
+// keepLayouts drops the layouts of cards that are not among items.
+func (s *priorityTabState) keepLayouts(items []core.PriorityItem) {
+	present := make(map[priorityCardKey]struct{}, len(items))
+	for i := range items {
+		present[priorityCardKey(items[i].ID)] = struct{}{}
+	}
+	maps.DeleteFunc(s.layouts, func(key priorityCardKey, _ *cardLayout) bool {
+		_, ok := present[key]
+		return !ok
+	})
 }
 
 func (e *NotificationEntry) key() priorityCardKey {

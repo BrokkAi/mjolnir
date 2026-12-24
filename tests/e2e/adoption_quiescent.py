@@ -18,10 +18,9 @@ import subprocess
 import time
 import uuid
 
-import container_upgrades
 from container_upgrades import Regression
 
-from reliability_lab import ScenarioFailure
+from reliability_lab import ScenarioFailure, replace_present
 
 WAIT = 120
 
@@ -135,10 +134,9 @@ with socket.socket(socket.AF_UNIX) as peer:
         return session, root
 
     def run_scenario(self):
-        container_upgrades.OLD_IMAGE = self.args.image
-        self.prepare_container_fixture()
+        self.prepare_container_fixture(self.args.image)
         bridge = self.runtime_root / "fake_acp.py"
-        script = bridge.read_text().replace('        report_execution("running")\n', '''        report_execution("running")
+        script = replace_present(bridge.read_text(), '        report_execution("running")\n', '''        report_execution("running")
         if text == "question blocked turn":
             send({"jsonrpc":"2.0", "id":"held-question", "method":"elicitation/create", "params":{
                 "sessionId":session_id, "mode":"form", "message":"Which file?", "requestedSchema":{
@@ -160,7 +158,7 @@ with socket.socket(socket.AF_UNIX) as peer:
         bridge.write_text(script)
         config = self.config / "config.toml"
         terminal_hook = "adoption_terminal_admitted_before_spawn"
-        config.write_text(config.read_text().replace("environment = {", f"environment = {{ MJ_TEST_HOOK = {json.dumps(terminal_hook)}, MJ_TEST_HOOK_DIR = {json.dumps(str(self.hooks))}, MJ_CHAOS_ISOLATED = \"1\",", 1))
+        config.write_text(replace_present(config.read_text(), "environment = {", f"environment = {{ MJ_TEST_HOOK = {json.dumps(terminal_hook)}, MJ_TEST_HOOK_DIR = {json.dumps(str(self.hooks))}, MJ_CHAOS_ISOLATED = \"1\",", 1))
         self.command("workspaces", "create", "Adoption regression")
         self.authenticate()
         workspace = self.snapshot()["workspaces"][0]["id"]
@@ -269,7 +267,7 @@ with socket.socket(socket.AF_UNIX) as peer:
         # replay it ordinarily and leave its later turn running.
         hook = "adoption_orphan_before_serving"
         config = self.config / "config.toml"
-        config.write_text(config.read_text().replace(json.dumps(terminal_hook), json.dumps(hook)))
+        config.write_text(replace_present(config.read_text(), json.dumps(terminal_hook), json.dumps(hook)))
         self.command("daemon", "restart")
         self.authenticate()
         session, root = self.genesis_orphan(workspace, "genesis-orphan")

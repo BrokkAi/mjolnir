@@ -92,6 +92,11 @@ func (r *RuntimeState) startRestartSession(ctx context.Context, sessionID string
 			if err := refuseRestartDuringMove(sessionID); err != nil {
 				return nil, err
 			}
+			// Decided under this lifecycle's admission, so a suspend that
+			// finished while the request waited is seen here.
+			if session := loaded.State.Sessions.GetShared(sessionID); session != nil && !session.State.AdmitsRestart() {
+				return nil, core.RestartRefusal(sessionID, session.State, session.HasRecoveryCopy())
+			}
 			executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
 			if err := loaded.RestartSessionWorker(ctx, &sessionAdmission, sessionID, &executor, &state.sessionManager, true, func() {
 				accepted.SendReplace(&async.Result[struct{}]{})
