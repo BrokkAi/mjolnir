@@ -114,7 +114,8 @@ func TestReportCleanupPreservesOtherChildrenAndRefusesPathAndSymlinkEscapes(t *t
 
 	cleanup.root = root
 	requireNoError(t, cleanup.execute(executor))
-	requirePathAbsent(t, root)
+	requirePathAbsent(t, filepath.Join(root, "bb"))
+	requireDirectory(t, root)
 	requireNoError(t, cleanup.execute(executor))
 	if info, err := os.Stat(filepath.Join(outside, "keep")); err != nil || !info.Mode().IsRegular() {
 		t.Fatal("the outside report was removed")

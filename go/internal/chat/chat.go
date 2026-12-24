@@ -1017,6 +1017,9 @@ func NewChatState(snapshot *core.WorkerSnapshot, events []core.SequencedEvent) *
 	// while the snapshot is authoritative for the queue at that frontier.
 	state.queuedPrompts = make([]QueuedPrompt, 0, len(snapshot.QueuedPrompts))
 	for _, prompt := range snapshot.QueuedPrompts {
+		if !core.IsUserVisibleQueuedPrompt(prompt.ID) {
+			continue
+		}
 		state.queuedPrompts = append(state.queuedPrompts, QueuedPrompt{
 			id:     prompt.ID,
 			text:   prompt.Text,
@@ -1266,6 +1269,9 @@ func (s *ChatState) applyMaterializedWithGoal(session *core.MaterializedSession,
 	}
 	queuedPrompts := make([]QueuedPrompt, 0, len(session.QueuedPrompts))
 	for _, prompt := range session.QueuedPrompts {
+		if !core.IsUserVisibleQueuedPrompt(prompt.CommandID) {
+			continue
+		}
 		if _, removing := s.pendingQueueRemovals[prompt.CommandID]; removing {
 			continue
 		}

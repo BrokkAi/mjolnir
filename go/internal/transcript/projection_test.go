@@ -1665,6 +1665,173 @@ func TestInterruptedPromptBeforeRestartProducesOneUnreadInterruption(t *testing.
 }
 
 // Hard-won: d8947861e: interrupting a mailbox wake left the projected session running.
+func assertNoMailboxUserRows(t *testing.T, session *core.MaterializedSession) {
+	t.Helper()
+	for _, item := range session.Transcript {
+		if _, user := item.Body.(core.TranscriptBodyUser); user {
+			t.Fatalf("mailbox produced a user row: %#v", item)
+		}
+	}
+}
+
+func TestMailboxWakeKeepsInternalQueueEntryAndPreservesTurnID(t *testing.T) {
+	const id = "mailbox-wake-parent"
+	message := projectionMailboxEvent("parent:1", "parent", true, 10, core.MailboxEventBodyParentMessage{Text: "Check the review."})
+	for name, command := range map[string]core.RelayCommand{
+		"live":     core.RelayCommandMailboxWake{Events: []core.MailboxEvent{message}},
+		"restored": projectionPrompt("Check the review."),
+	} {
+		t.Run(name, func(t *testing.T) {
+			session := core.MaterializedSessionEmpty("session")
+			mutation := projectionApply(t, &session, projectionEvent(t, &session, projectionQueued(id, command, 10)))
+			accepted := session.AppliedEventOrdinal
+			if len(session.QueuedPrompts) != 1 || session.QueuedPrompts[0].CommandID != id || len(session.QueuedPrompts[0].Content) != 0 || len(mutation.AcceptedCommands) != 1 {
+				t.Fatalf("queue = %#v, accepted = %#v", session.QueuedPrompts, mutation.AcceptedCommands)
+			}
+			if name == "live" {
+				if len(mutation.MailboxDeliveries) != 2 || projectionFindItem(&session, core.MessageItemID(message.Key)) == nil {
+					t.Fatalf("deliveries = %#v, transcript = %#v", mutation.MailboxDeliveries, session.Transcript)
+				}
+			} else if len(mutation.MailboxDeliveries) != 0 {
+				t.Fatalf("restore repeated deliveries: %#v", mutation.MailboxDeliveries)
+			}
+			projectionApplyObservation(t, &session, projectionStarted(id, 20))
+			want := &core.MaterializedTurn{CommandID: id, AcceptedOrdinal: &accepted, StartedAtMs: 20, TurnStartPosition: session.AppliedEventOrdinal}
+			if !projectionIsRunning(&session) || !reflect.DeepEqual(session.ActiveTurn, want) {
+				t.Fatalf("execution = %#v, active = %#v", session.Execution, session.ActiveTurn)
+			}
+			question := projectionEvent(t, &session, core.RelayObservationElicitationRequested{
+				Request: core.ElicitationRequest{ID: "question", Message: "Continue?", Fields: []core.ElicitationField{}},
+			})
+			qMutation := projectionApply(t, &session, question)
+			if !slices.ContainsFunc(qMutation.APIEvents, func(event core.ApiEventData) bool {
+				input, ok := event.(core.ApiEventDataInputRequired)
+				return ok && input.TurnID != nil && *input.TurnID == accepted
+			}) {
+				t.Fatalf("API events = %#v, want input for turn %d", qMutation.APIEvents, accepted)
+			}
+			item := projectionFindItem(&session, core.HarnessTurnItemPrefix+id)
+			if item == nil || item.Position != want.TurnStartPosition || item.CreatedAtMs != 20 || item.LastChangedAtMs != 20 {
+				t.Fatalf("turn marker = %#v", item)
+			}
+			if text, ok := projectionSystemText(item); !ok || text != core.HarnessTurnText {
+				t.Fatalf("turn marker body = %#v", item.Body)
+			}
+			projectionApplyObservation(t, &session, projectionPromptCompleted(id, "end_turn"))
+			if outcome := session.LastTurnOutcome; outcome == nil || outcome.AcceptedOrdinal == nil || *outcome.AcceptedOrdinal != accepted {
+				t.Fatalf("turn outcome = %#v, want acceptance %d", outcome, accepted)
+			}
+			assertNoMailboxUserRows(t, &session)
+		})
+	}
+}
+
+func TestDirectMailboxSteeringKeepsTurnAndQueue(t *testing.T) {
+	session := core.MaterializedSessionEmpty("session")
+	projectionApplyObservation(t, &session, projectionQueued("mailbox-wake-first", core.RelayCommandMailboxWake{Events: []core.MailboxEvent{
+		projectionMailboxEvent("initial:1", "parent", true, 5, core.MailboxEventBodyParentMessage{Text: "Initial."}),
+	}}, 5))
+	projectionApplyObservation(t, &session, projectionStarted("mailbox-wake-first", 10))
+	projectionApplyObservation(t, &session, projectionQueued("next", projectionPrompt("later"), 20))
+	projectionApplyObservation(t, &session, core.RelayObservationSessionUpdate{Update: schema.SessionUpdate{
+		Kind:              schema.SessionUpdateKindAgentMessageChunk,
+		AgentMessageChunk: &schema.ContentChunk{Content: textBlock("before mail")},
+	}})
+	before := projectionClone(&session)
+	events := []core.MailboxEvent{
+		projectionMailboxEvent("parent:1", "parent", true, 30, core.MailboxEventBodyParentMessage{Text: "Check the review."}),
+		projectionMailboxEvent("api:1", "api", true, 31, core.MailboxEventBodyPlainText{Text: "An update."}),
+	}
+	keys := []string{events[0].Key, events[1].Key}
+	steerObs := core.RelayObservationMailboxEventsDelivered{
+		Path: core.MailboxDeliveryPathSteering, EventKeys: keys, Events: events,
+	}
+	event := projectionEvent(t, &session, steerObs)
+	mutation := projectionApply(t, &session, event)
+	want := core.MaterializedMailboxDeliveryEventExplicitlyAcknowledged{
+		EventKeys: keys, Path: core.ProjectedMailboxPathSteering, Ordinal: event.Ordinal,
+	}
+	if len(mutation.MailboxDeliveries) != 3 || !reflect.DeepEqual(mutation.MailboxDeliveries[2], want) {
+		t.Fatalf("deliveries = %#v", mutation.MailboxDeliveries)
+	}
+	if !reflect.DeepEqual(session.ActiveTurn, before.ActiveTurn) || !reflect.DeepEqual(session.QueuedPrompts, before.QueuedPrompts) {
+		t.Fatalf("active = %#v, queue = %#v", session.ActiveTurn, session.QueuedPrompts)
+	}
+	for _, id := range []string{core.MessageItemID(keys[0]), core.MailboxEventsItemPrefix + keys[1]} {
+		if projectionFindItem(&session, id) == nil {
+			t.Fatalf("missing %s in %#v", id, session.Transcript)
+		}
+	}
+	for _, item := range session.Transcript {
+		if body, ok := item.Body.(core.TranscriptBodyAgent); ok && body.Streaming {
+			t.Fatalf("agent stream remained open after direct mailbox steering: %#v", item)
+		}
+	}
+	projectionApplyObservation(t, &session, core.RelayObservationSessionUpdate{Update: schema.SessionUpdate{
+		Kind:              schema.SessionUpdateKindAgentMessageChunk,
+		AgentMessageChunk: &schema.ContentChunk{Content: textBlock("after mail")},
+	}})
+	var agentItems []*core.TranscriptItem
+	for _, item := range session.Transcript {
+		if _, ok := item.Body.(core.TranscriptBodyAgent); ok {
+			agentItems = append(agentItems, item)
+		}
+	}
+	mailItem := projectionFindItem(&session, core.MessageItemID(keys[0]))
+	if len(agentItems) != 2 || agentItems[0].Position >= mailItem.Position || agentItems[1].Position <= mailItem.Position {
+		t.Fatalf("expected agent streams before and after mailbox row %d, got %#v", mailItem.Position, agentItems)
+	}
+	// Also verify an open thought stream closes at direct mailbox steering.
+	thoughtSession := core.MaterializedSessionEmpty("thought-session")
+	projectionApplyObservation(t, &thoughtSession, core.RelayObservationSessionUpdate{Update: schema.SessionUpdate{
+		Kind:              schema.SessionUpdateKindAgentThoughtChunk,
+		AgentThoughtChunk: &schema.ContentChunk{Content: textBlock("thinking before")},
+	}})
+	projectionApplyObservation(t, &thoughtSession, steerObs)
+	for _, item := range thoughtSession.Transcript {
+		if body, ok := item.Body.(core.TranscriptBodyThought); ok && body.Streaming {
+			t.Fatalf("thought stream remained open after direct mailbox steering: %#v", item)
+		}
+	}
+	var turnCtx TurnContext
+	turnCtx.ObserveRelay(core.RelayObservationSessionUpdate{Update: schema.SessionUpdate{
+		Kind:              schema.SessionUpdateKindAgentMessageChunk,
+		AgentMessageChunk: &schema.ContentChunk{Content: textBlock("before mail")},
+	}}, nil)
+	turnCtx.ObserveRelay(steerObs, nil)
+	turnCtx.ObserveRelay(core.RelayObservationSessionUpdate{Update: schema.SessionUpdate{
+		Kind:              schema.SessionUpdateKindAgentMessageChunk,
+		AgentMessageChunk: &schema.ContentChunk{Content: textBlock("after mail")},
+	}}, nil)
+	if got := turnCtx.state.assistantTextTail; got != "after mail" {
+		t.Fatalf("turn context did not split assistant stream at mailbox steer: tail = %q", got)
+	}
+	assertNoMailboxUserRows(t, &session)
+}
+
+func TestHistoricalMailboxSteerKeepsOriginalTurn(t *testing.T) {
+	const id = "mailbox-wake-second"
+	for _, legacyEntry := range []bool{false, true} {
+		session := core.MaterializedSessionEmpty("session")
+		projectionApplyObservation(t, &session, projectionQueued("mailbox-wake-first", core.RelayCommandMailboxWake{Events: []core.MailboxEvent{
+			projectionMailboxEvent("initial:1", "parent", true, 5, core.MailboxEventBodyParentMessage{Text: "Initial."}),
+		}}, 5))
+		projectionApplyObservation(t, &session, projectionStarted("mailbox-wake-first", 10))
+		original := *session.ActiveTurn
+		projectionApplyObservation(t, &session, projectionQueued(id, projectionPrompt("update"), 20))
+		if !legacyEntry {
+			session.QueuedPrompts = nil
+		}
+		projectionApplyObservation(t, &session, core.RelayObservationCommandCompleted{
+			CommandID: "steer", Outcome: core.RelayCommandOutcomeSteered{QueuedCommandID: id},
+		})
+		if !reflect.DeepEqual(session.ActiveTurn, &original) || len(session.QueuedPrompts) != 0 {
+			t.Fatalf("legacy entry %t: active = %#v, queue = %#v", legacyEntry, session.ActiveTurn, session.QueuedPrompts)
+		}
+		assertNoMailboxUserRows(t, &session)
+	}
+}
+
 func TestInterruptedMailboxWakeWithContinuationReturnsToIdle(t *testing.T) {
 	session := core.MaterializedSessionEmpty("session")
 	const commandID = "mailbox-wake-parent"
@@ -1694,9 +1861,14 @@ func TestInterruptedMailboxWakeWithContinuationReturnsToIdle(t *testing.T) {
 	if session.ActiveTurn != nil {
 		t.Fatal("the wake kept running")
 	}
-	if session.QueuedPrompts[0].CommandID != continuationID {
+	if len(session.QueuedPrompts) != 1 || session.QueuedPrompts[0].CommandID != continuationID {
 		t.Fatalf("queue = %#v", session.QueuedPrompts)
 	}
+	projectionApplyObservation(t, &session, projectionStarted(continuationID, 30))
+	if session.ActiveTurn == nil || session.ActiveTurn.CommandID != continuationID {
+		t.Fatalf("continuation = %#v", session.ActiveTurn)
+	}
+	assertNoMailboxUserRows(t, &session)
 }
 
 // I1-17: a turn the user cancelled ends with an "Interrupted" row, so a
@@ -2178,13 +2350,20 @@ func TestMessageTimeIsDerivedFromTheTranscriptWhenThereIsNoEventStream(t *testin
 	}
 	// A prompt still waiting in the queue was sent when it was queued.
 	waiting, err := MaterializedSessionFromLiveBaseline(&core.LiveSessionBaseline{
-		State:                   state,
-		Queue:                   []core.LiveQueuedCommand{{CommandID: "prompt-2", Command: projectionPrompt("next"), CreatedAtMs: 77}, {CommandID: "auto-continue-1-1", Command: projectionPrompt("Continue."), CreatedAtMs: 99}},
+		State: state,
+		Queue: []core.LiveQueuedCommand{
+			{CommandID: "prompt-2", Command: projectionPrompt("next"), CreatedAtMs: 77},
+			{CommandID: "auto-continue-1-1", Command: projectionPrompt("Continue."), CreatedAtMs: 99},
+			{CommandID: "mailbox-wake-live", Command: projectionPrompt("update"), CreatedAtMs: 100},
+		},
 		Questions:               []core.ElicitationRequest{},
 		DeliveredInitialPrompts: []core.LiveQueuedCommand{{CommandID: "prompt-1", Command: projectionPrompt("the brief"), CreatedAtMs: 55}},
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(waiting.QueuedPrompts) != 3 || waiting.QueuedPrompts[2].CommandID != "mailbox-wake-live" || len(waiting.QueuedPrompts[2].Content) != 0 {
+		t.Fatalf("adopted queue = %#v", waiting.QueuedPrompts)
 	}
 	if got := projectionMessageAt(&waiting); got != 77 {
 		t.Fatalf("adopted message time with a queued prompt = %d, want 77", got)

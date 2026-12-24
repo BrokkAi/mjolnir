@@ -1241,3 +1241,15 @@ func TestRemoteHandleSurvivesParkAndWakeUntilTheSessionLosesItsActor(t *testing.
 		}
 	})
 }
+
+func TestQueuedPromptEntriesHideMailboxWakes(t *testing.T) {
+	entries := queuedPromptEntries([]core.MaterializedQueuedPrompt{
+		{CommandID: "mailbox-wake-12345678", Kind: core.QueuedCommandKindPrompt{}, Content: []any{}, QueuedAtMs: 1},
+		{CommandID: "user-prompt-1", Kind: core.QueuedCommandKindPrompt{}, Content: []any{map[string]any{"type": "text", "text": "hello"}}, QueuedAtMs: 2},
+		{CommandID: core.RestartContinuationID("mailbox-wake-12345678"), Kind: core.QueuedCommandKindPrompt{}, Content: []any{}, QueuedAtMs: 3},
+		{CommandID: "config-1", Kind: core.QueuedCommandKindSetConfig{Key: "model", Value: "opus"}, Content: []any{map[string]any{"type": "text", "text": "/model opus"}}, QueuedAtMs: 4},
+	})
+	if len(entries) != 2 || entries[0].ID != "user-prompt-1" || entries[0].Text != "hello" || entries[1].ID != "config-1" {
+		t.Fatalf("entries = %#v", entries)
+	}
+}
