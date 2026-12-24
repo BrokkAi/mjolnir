@@ -212,3 +212,68 @@ func TestARepeatedParkReservationIsRefused(t *testing.T) {
 		t.Fatal("granted a reservation that was released")
 	}
 }
+
+// parkTestQueue opens the tool request queue of relay's worker.
+func parkTestQueue(relay *RelayCell, root string) *SubagentEndpoint {
+	return rtMust(subagentsOpenEndpoint(root, relay, nil, false, nil))
+}
+
+// parkTestRequest has queue accept a tool request of the session's agent.
+func parkTestRequest(t *testing.T, queue *SubagentEndpoint, id string, action core.SubagentToolAction) {
+	t.Helper()
+	request := core.SubagentToolRequest{RequestID: id, CreatedAtMs: core.EpochMillis(), Action: action}
+	if accepted, _, _, _, err := queue.enqueueMarkedAtOriginWith(request, nil, nil); err != nil || !accepted {
+		t.Fatalf("request %s: accepted %v, error %v", id, accepted, err)
+	}
+}
+
+// A turn can be interrupted after its agent called park and then a tool whose
+// request the daemon has not finished, such as a decision it has not stored.
+func TestAParkWaitsForAToolRequestWithAnEffect(t *testing.T) {
+	root := t.TempDir()
+	relay := parkTestRelay(t, root)
+	defer relay.Close()
+	queue := parkTestQueue(relay, root)
+	parkTestRequest(t, queue, "decision", core.SubagentToolActionProposeDecision{})
+	refuses := func(step string) {
+		t.Helper()
+		if id, refused := parkAsk(t, relay, parkNoProcesses); id != "" || !strings.Contains(refused, "tool request") {
+			t.Fatalf("%s: asked %q, refused %q", step, id, refused)
+		}
+		if ordinal, refused := requestPark(t, relay, step+"-command", 0, parkNoProcesses); ordinal != nil || !strings.Contains(refused, "tool request") || parkHasBarrier(relay) {
+			t.Fatalf("%s: ordinal %v, refused %q", step, ordinal, refused)
+		}
+	}
+	refuses("queued")
+	rtMust(queue.claimRequests([]string{"decision"}))
+	refuses("claimed")
+
+	// A request that changes nothing can be repeated, so it refuses nothing.
+	parkTestRequest(t, queue, "listing", core.SubagentToolActionListAgents{})
+	rtMust(queue.Complete(core.SubagentToolResult{RequestID: "decision"}))
+	relay.Write(func(owner *DurableRelay) {
+		submitRelay(owner, "second-command", prompt("park this session"))
+		rtMust(owner.ClaimPendingCommands(true))
+		rtNoErr(owner.recordParkAnswer(""))
+		finishPrompt(owner, "second-command")
+	})
+	if ordinal, refused := requestPark(t, relay, "finished-command", 0, parkNoProcesses); ordinal == nil {
+		t.Fatalf("refused beside a request that changes nothing: %s", refused)
+	}
+}
+
+// The journal does not record a tool request, so only a second look at the
+// queue shows one that was accepted after the first.
+func TestAParkIsRefusedWhenAToolRequestArrivesWhileProcessesAreListed(t *testing.T) {
+	root := t.TempDir()
+	relay := NewRelayCell(readySuspendRelay(t, root))
+	defer relay.Close()
+	queue := parkTestQueue(relay, root)
+	ordinal, refused := requestPark(t, relay, "raced-command", 0, func(*WorkObserver) core.Observed[core.ProcessFacts] {
+		parkTestRequest(t, queue, "decision", core.SubagentToolActionProposeDecision{})
+		return parkNoProcesses(nil)
+	})
+	if ordinal != nil || !strings.Contains(refused, "tool request") || parkHasBarrier(relay) {
+		t.Fatalf("ordinal %v, refused %q", ordinal, refused)
+	}
+}

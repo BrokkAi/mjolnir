@@ -157,6 +157,18 @@ func gitlinks(runner GitCommandRunner, checkout string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	links, err := GitlinkPaths(listed)
+	if err != nil {
+		return nil, err
+	}
+	slices.SortStableFunc(links, checkpointPathCompare)
+	return slices.CompactFunc(links, checkpointPathEqual), nil
+}
+
+// GitlinkPaths are the gitlink paths in the output of `git ls-files --stage
+// -z`, as Git wrote them: one for each stage of a conflicted gitlink. They can
+// come from another machine, whose rules for paths are not this one's.
+func GitlinkPaths(listed []byte) ([]string, error) {
 	var links []string
 	for _, entry := range bytes.Split(listed, []byte{0}) {
 		if len(entry) == 0 {
@@ -175,8 +187,7 @@ func gitlinks(runner GitCommandRunner, checkout string) ([]string, error) {
 			links = append(links, path)
 		}
 	}
-	slices.SortStableFunc(links, checkpointPathCompare)
-	return slices.CompactFunc(links, checkpointPathEqual), nil
+	return links, nil
 }
 
 // untrackedPathsWithSubmodules lists names for a retained checkout without
