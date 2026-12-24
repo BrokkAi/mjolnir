@@ -194,9 +194,7 @@ func (s *ec2ReplacementService) runEc2ReplacementPreprovisionPhase(ctx context.C
 	}
 	if confirmed {
 		if old.Operation != "" && (!old.InstanceTerminated || !old.ReplacementTombstone) {
-			old.InstanceTerminated = true
-			old.ReplacementTombstone = true
-			if err := old.Save(d.recordsRoot); err != nil {
+			if err := recordSpotHostTerminatedLocked(&old, d.recordsRoot); err != nil {
 				return row, false, err
 			}
 		}
@@ -338,9 +336,7 @@ func (s *ec2ReplacementService) recheckPausedStandby(ctx context.Context, row co
 			return row, true, nil
 		case controller.ConfirmedSpot:
 		}
-		old.InstanceTerminated = true
-		old.ReplacementTombstone = true
-		if err := old.Save(d.recordsRoot); err != nil {
+		if err := recordSpotHostTerminatedLocked(&old, d.recordsRoot); err != nil {
 			return row, false, err
 		}
 	}

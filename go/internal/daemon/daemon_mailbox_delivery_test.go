@@ -914,8 +914,9 @@ func (r *mailboxWakeTestRecipient) UnparkSession(ctx context.Context, _ string) 
 
 func TestMailboxWakeRunnerBacksOffFailedWakesAndClearsOnCloseOrSuccess(t *testing.T) {
 	now := time.Now()
+	logs := startupRetryLogs(t)
 	runner := newMailboxWakeRunner(t.Context(), func() time.Time { return now })
-	recipient := &mailboxWakeTestRecipient{life: core.ChildLifeAutoSuspended, err: errors.New("wake failed")}
+	recipient := &mailboxWakeTestRecipient{life: core.ChildLifeAutoSuspended, err: &store.LocalFailure{Cause: errors.New("disk I/O error")}}
 	if _, ok := runner.schedule("child", recipient); !ok {
 		t.Fatal("first wake not scheduled")
 	}
@@ -935,6 +936,11 @@ func TestMailboxWakeRunnerBacksOffFailedWakesAndClearsOnCloseOrSuccess(t *testin
 	second := runner.backoff["child"]
 	if second.failures != 2 || !second.next.Equal(now.Add(core.BackoffDelay(workerSweep, parentRetryCeiling, 2))) {
 		t.Fatalf("second backoff: %+v", second)
+	}
+	// Only this runner reports a store that its wakes cannot read, and once.
+	const failed = "recipient wake failed"
+	if warned, retried := startupLogLines(logs, "WARN", failed), startupLogLines(logs, "DEBUG", failed); warned != 1 || retried != 1 {
+		t.Fatalf("two failed wakes logged %d warnings and %d debug lines, want one of each", warned, retried)
 	}
 	recipient.mu.Lock()
 	recipient.life = core.ChildLifeClosing

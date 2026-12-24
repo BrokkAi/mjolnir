@@ -3,8 +3,10 @@
 package workerstaging
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -16,11 +18,14 @@ import (
 // platform.
 func TestPreparedImageWorkerIsFoundWhenUnameFails(t *testing.T) {
 	dir := t.TempDir()
-	for name, body := range map[string]string{"uname": "exit 1", "mj-worker": "echo " + core.WorkerBuildID()} {
+	write := func(name, body string) {
+		t.Helper()
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body+"\n"), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
+	write("uname", "echo broken loader >&2; exit 3")
+	write("mj-worker", "echo "+core.WorkerBuildID())
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	executor := &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 		script := strings.ReplaceAll(command.Args[len(command.Args)-1], "/opt/mjolnir/mj-worker", filepath.Join(dir, "mj-worker"))
@@ -34,5 +39,15 @@ func TestPreparedImageWorkerIsFoundWhenUnameFails(t *testing.T) {
 	}
 	if _, image := install.(WorkerInstallImage); !image {
 		t.Fatalf("chose %#v, want the image's worker", install)
+	}
+
+	// Only an image whose worker must be replaced needs `uname`. The error, which
+	// the daemon logs, then says why it failed.
+	write("mj-worker", "echo 1.0.0+"+strings.Repeat("a", 40))
+	var missing *targets.MissingImageCommands
+	if install, err := WorkerInstallForPreparedImage(&plan, &plan.Locator, executor); !errors.As(err, &missing) || !slices.Equal(missing.Commands, []string{"uname"}) {
+		t.Fatalf("chose %#v, %v; want uname reported missing", install, err)
+	} else if text := err.Error(); !strings.Contains(text, "broken loader\nuname -sm printed no platform and exited with status 3") {
+		t.Fatalf("%q does not say why uname failed", text)
 	}
 }
