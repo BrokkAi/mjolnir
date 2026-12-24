@@ -127,18 +127,25 @@ func TestACheckpointThatCarriesARemovedFileWithTwoModesRestoresTheModeOnDisk(t *
 }
 
 // Git stores a link as a file that holds its target, so a link and a regular
-// file can have the same bytes. They are still not the same entry.
-func TestARestoredLinkAndFileOfTheSameBytesAreNotTheSameEntry(t *testing.T) {
+// file can have the same bytes. They are still not the same entry, and
+// neither are links whose targets are spelled differently.
+func TestAnUntrackedEntryIsAcceptedOnlyWhereTheSameEntryIs(t *testing.T) {
 	t.Parallel()
 	const target = "kept.txt"
 	file := func(path string) { archiveWriteFile(t, path, []byte(target)) }
 	link := func(path string) { removedTestLink(t, target, path) }
+	linkToDirectory := func(path string) { removedTestLink(t, target+"/", path) }
 	for _, test := range []struct {
 		name               string
 		archived, existing func(path string)
+		accepted           bool
 	}{
-		{"link over file", link, file},
-		{"file over link", file, link},
+		{"link over file", link, file, false},
+		{"file over link", file, link, false},
+		{"link over link to directory", link, linkToDirectory, false},
+		{"link to directory over link", linkToDirectory, link, false},
+		{"same link", link, link, true},
+		{"same link to directory", linkToDirectory, linkToDirectory, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -150,8 +157,15 @@ func TestARestoredLinkAndFileOfTheSameBytesAreNotTheSameEntry(t *testing.T) {
 				t.Fatal(err)
 			}
 			err := restoreUntrackedTar(destination, archive.Bytes())
+			if test.accepted {
+				if err != nil {
+					t.Fatal(err)
+				}
+				requireSameEntry(t, source, destination, "entry")
+				return
+			}
 			if err == nil {
-				t.Fatal("the restore took one kind of entry for the other")
+				t.Fatal("the restore took one entry for another")
 			}
 			archiveAssertErrorContains(t, err, "refusing to overwrite restored untracked path")
 		})

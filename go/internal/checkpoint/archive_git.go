@@ -1990,12 +1990,13 @@ func removedFiles(runner GitCommandRunner, repository string, listed []byte) ([]
 			return nil, err
 		}
 		// The restore refuses a link out of the checkout. The capture stops at
-		// an untracked one, which the user can ignore; this one is already
-		// ignored or excluded.
+		// an untracked one, which the user can ignore. This one is already
+		// ignored or excluded, so the capture leaves it out, as it does an
+		// ignored link once the removal is committed (#2372).
 		if target, err := os.Readlink(gitJoin(repository, relative)); err == nil {
 			if err := ValidateSymlinkTarget(relative, target); err != nil {
 				slog.Warn("checkpoint leaves out a symbolic link removed from the index",
-					"repository", repository, "path", relative, "error", err)
+					"repository", repository, "path", relative, "link_target", target, "error", err)
 				continue
 			}
 		}
@@ -4145,8 +4146,10 @@ func holdsTarEntry(path string, metadata fs.FileInfo, header *tar.Header, conten
 		if err != nil {
 			return false, fmt.Errorf("read symlink %s: %w", path, err)
 		}
-		// An older capture simplified the target it put in the tar.
-		return gitComponentKey(target) == gitComponentKey(header.Linkname), nil
+		// A target's spelling matters: `file/` does not resolve when `file` is a
+		// regular file. An older capture wrote `a//b` to the tar as `a/b`, so its
+		// two copies of such a link differ and are refused.
+		return filepath.ToSlash(target) == header.Linkname, nil
 	}
 	if !metadata.Mode().IsRegular() || metadata.Size() != header.Size {
 		return false, nil
