@@ -337,10 +337,14 @@
     },
     "transcript role": {
       "Agent": "Agent",
+      "Automatic · quota recovery": "Automatique · récupération de quota",
+      "Automatic · server retry": "Automatique · nouvelle tentative du serveur",
       "Plan": "Plan",
       "Proposed plan": "Plan proposé",
       "Thinking": "Réflexion",
-      "Tool": "Outil"
+      "Tool": "Outil",
+      "You": "Vous",
+      "You · Decision": "Vous · Décision"
     },
     "transfer route": {
       "daemon stream": "flux via le daemon",
@@ -867,7 +871,6 @@
     "%s contains an invalid environment variable name": "%s contient un nom de variable d'environnement non valide",
     "%s could not be read as an image: %v": "%s n'a pas pu être lu comme une image : %v",
     "%s could not create %s (%s): %s": "%s n'a pas pu créer %s (%s) : %s",
-    "%s could not create data volume %s (%s): %s": "%s n'a pas pu créer le volume de données %s (%s) : %s",
     "%s could not inspect container %s (%s): %s": "%s n'a pas pu inspecter le conteneur %s (%s) : %s",
     "%s could not list containers matching %s (%s): %s": "%s n'a pas pu lister les conteneurs correspondant à %s (%s) : %s",
     "%s could not list daemon containers (%s): %s": "%s n'a pas pu lister les conteneurs du démon (%s) : %s",
@@ -5970,6 +5973,7 @@
     "week 0%": "semaine 0 %",
     "withdrawing a prompt for session %s": "retrait d'un prompt pour la session %s",
     "work completion acknowledgement": "acquittement de fin de travail",
+    "worker %s recorded no usable workspace. Mjolnir assumed %s, from the workspace_prefix that target %s had when the worker was adopted. If the session was created with another prefix, closing it leaves its real workspace behind.": "le worker %s n'a enregistré aucun espace de travail utilisable. Mjolnir a supposé %s, d'après le workspace_prefix que la cible %s avait lors de l'adoption du worker. Si la session a été créée avec un autre préfixe, sa fermeture laissera son véritable espace de travail en place.",
     "worker %s recorded no usable workspace. Mjolnir assumes %s, from the current workspace_prefix of target %s. If that setting has changed since the session was created, closing the adopted session leaves its real workspace behind.": "le worker %s n'a enregistré aucun espace de travail utilisable. Mjolnir suppose %s, d'après le workspace_prefix actuel de la cible %s. Si ce réglage a changé depuis la création de la session, la fermeture de la session adoptée laissera son véritable espace de travail en place.",
     "worker %s was created on target %s, but it is listed under %s, the first target that reaches it. Other targets that reach it: %s. Use --target to adopt it through one of those.": "le worker %s a été créé sur la cible %s, mais il est listé sous %s, la première cible qui y accède. Autres cibles qui y accèdent : %s. Utilisez --target pour l'adopter via l'une d'elles.",
     "worker adopted; reattaching interrupted; check this instance's session state": "worker adopté ; le rattachement a été interrompu ; vérifiez l'état des sessions de cette instance",

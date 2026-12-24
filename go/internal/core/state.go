@@ -3200,6 +3200,14 @@ type SessionRecord struct {
 	// the next daemon load fills the column again where the placement proves
 	// its machine.
 	MachineID *MachineID `json:"-"`
+	// AdoptedWorkspaceGuess is the workspace path that `mj recover adopt` had
+	// to guess for this session's bare SSH worker (see
+	// RecoveryCandidate.GuessedWorkspace), else empty. The store writes it once,
+	// with the row an adoption installs, and session saves leave it alone, so
+	// that every retry of that adoption can repeat the warning. It describes
+	// the adoption, not where the session is after a later resume or Move.
+	// Not serialized, for the reason MachineID gives.
+	AdoptedWorkspaceGuess string `json:"-"`
 	// NativeSessionID is the native conversation this session was in as of
 	// its last lifecycle handoff (adoption, park, repair, Move), not a live
 	// copy: while a worker runs, its relay journal owns the current native

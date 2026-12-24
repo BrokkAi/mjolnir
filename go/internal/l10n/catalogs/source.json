@@ -1171,28 +1171,52 @@
     "transcript role": {
       "Agent": {
         "in": [
-          "internal/chat/chat_transcript_render.go"
+          "internal/chat/chat_transcript_render.go",
+          "internal/client/transcript.go"
+        ]
+      },
+      "Automatic · quota recovery": {
+        "in": [
+          "internal/client/transcript.go"
+        ]
+      },
+      "Automatic · server retry": {
+        "in": [
+          "internal/client/transcript.go"
         ]
       },
       "Plan": {
         "in": [
-          "internal/chat/chat_transcript_render.go"
+          "internal/chat/chat_transcript_render.go",
+          "internal/client/transcript.go"
         ]
       },
       "Proposed plan": {
         "in": [
-          "internal/chat/chat_transcript_render.go"
+          "internal/chat/chat_transcript_render.go",
+          "internal/client/transcript.go"
         ]
       },
       "Thinking": {
         "in": [
-          "internal/chat/chat_transcript_render.go"
+          "internal/chat/chat_transcript_render.go",
+          "internal/client/transcript.go"
         ]
       },
       "Tool": {
         "in": [
           "internal/chat/chat_transcript_render.go",
           "internal/client/web.go"
+        ]
+      },
+      "You": {
+        "in": [
+          "internal/client/transcript.go"
+        ]
+      },
+      "You · Decision": {
+        "in": [
+          "internal/client/transcript.go"
         ]
       }
     },
@@ -2839,11 +2863,6 @@
       ]
     },
     "%s could not create %s (%s): %s": {
-      "in": [
-        "internal/cli/daemon_container.go"
-      ]
-    },
-    "%s could not create data volume %s (%s): %s": {
       "in": [
         "internal/cli/daemon_container.go"
       ]
@@ -28042,6 +28061,11 @@
     "work completion acknowledgement": {
       "in": [
         "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "worker %s recorded no usable workspace. Mjolnir assumed %s, from the workspace_prefix that target %s had when the worker was adopted. If the session was created with another prefix, closing it leaves its real workspace behind.": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "worker %s recorded no usable workspace. Mjolnir assumes %s, from the current workspace_prefix of target %s. If that setting has changed since the session was created, closing the adopted session leaves its real workspace behind.": {

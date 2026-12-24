@@ -25,7 +25,7 @@ func ec2CleanupTestPaths(t *testing.T) (root, configPath string) {
 	return config.EC2Dir(), config.ConfigTOML()
 }
 
-func TestEc2CleanupReplacedRecordRetainsTombstoneOnCloudFailure(t *testing.T) {
+func TestEc2CleanupReplacedRecordRetainsRecordOnCloudFailure(t *testing.T) {
 	root, configPath := ec2CleanupTestPaths(t)
 	record := &Ec2Record{Operation: strings.Repeat("a", 32), Target: "box", Region: "us-east-1", Account: "123", State: Ec2RecordStateActive}
 	if err := Ec2SaveAttempt(record, root); err != nil {
@@ -36,32 +36,32 @@ func TestEc2CleanupReplacedRecordRetainsTombstoneOnCloudFailure(t *testing.T) {
 		"describe-addresses":       `<Response><addressesSet/></Response>`,
 		"describe-security-groups": "ERROR:AccessDenied",
 	}}
-	if err := Ec2CleanupReplacedRecordLocked(context.Background(), root, configPath, executor.cloud(t), record, true); err == nil {
+	if err := Ec2CleanupReplacedRecordLocked(context.Background(), root, configPath, executor.cloud(t), record); err == nil {
 		t.Fatal("cloud failure was ignored")
 	}
 	saved, _, err := LoadEc2Record(root, record.Operation)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if saved == nil || !saved.ReplacementTombstone || saved.State != Ec2RecordStateActive {
-		t.Fatalf("partial cleanup lost active tombstone: %+v", saved)
+	if saved == nil || saved.State != Ec2RecordStateActive {
+		t.Fatalf("partial cleanup lost active record: %+v", saved)
 	}
 	executor.responses["describe-security-groups"] = `<Response><securityGroupInfo/></Response>`
 	executor.responses["describe-key-pairs"] = `<Response/>`
-	if err := Ec2CleanupReplacedRecordLocked(t.Context(), root, configPath, executor.cloud(t), saved, true); err == nil {
+	if err := Ec2CleanupReplacedRecordLocked(t.Context(), root, configPath, executor.cloud(t), saved); err == nil {
 		t.Fatal("missing key pair inventory was accepted as empty")
 	}
 	saved, _, err = LoadEc2Record(root, record.Operation)
-	if err != nil || saved == nil || !saved.ReplacementTombstone || saved.State != Ec2RecordStateActive {
-		t.Fatalf("missing key pair inventory lost active tombstone: %+v %v", saved, err)
+	if err != nil || saved == nil || saved.State != Ec2RecordStateActive {
+		t.Fatalf("missing key pair inventory lost active record: %+v %v", saved, err)
 	}
 	executor.responses["describe-key-pairs"] = `<Response><keySet/></Response>`
-	if err := Ec2CleanupReplacedRecordLocked(context.Background(), root, configPath, executor.cloud(t), saved, true); err != nil {
+	if err := Ec2CleanupReplacedRecordLocked(context.Background(), root, configPath, executor.cloud(t), saved); err != nil {
 		t.Fatal(err)
 	}
 	saved, found, err := LoadEc2Record(root, record.Operation)
-	if err != nil || !found || !saved.ReplacementTombstone || saved.State != Ec2RecordStateCleanedUp {
-		t.Fatalf("cleanup lost tombstone: %+v %v", saved, err)
+	if err != nil || found {
+		t.Fatalf("cleanup retained record: %+v %v", saved, err)
 	}
 }
 
@@ -69,7 +69,7 @@ func TestEc2CleanupPendingAllocation(t *testing.T) {
 	for _, found := range []bool{false, true} {
 		t.Run(map[bool]string{false: "unresolved", true: "released"}[found], func(t *testing.T) {
 			root, cfg := ec2CleanupTestPaths(t)
-			rec := &Ec2Record{Operation: strings.Repeat("a", 32), Target: "box", Region: "region", Account: "123", State: Ec2RecordStateActive, EipAllocationPending: true, ReplacementTombstone: true}
+			rec := &Ec2Record{Operation: strings.Repeat("a", 32), Target: "box", Region: "region", Account: "123", State: Ec2RecordStateActive, EipAllocationPending: true}
 			if err := Ec2SaveAttempt(rec, root); err != nil {
 				t.Fatal(err)
 			}
@@ -85,9 +85,9 @@ func TestEc2CleanupPendingAllocation(t *testing.T) {
 				addresses = fmt.Sprintf(`<Response><addressesSet><item><allocationId>eipalloc-1</allocationId><tagSet><item><key>mj:managed-by</key><value>mj-ec2</value></item><item><key>mj:operation</key><value>%s</value></item></tagSet></item></addressesSet></Response>`, rec.Operation)
 			}
 			exec := &spotFixtureExecutor{responses: map[string]string{"describe-instances": `<Response><reservationSet/></Response>`, "describe-addresses": addresses, "release-address": `<Response/>`, "describe-security-groups": `<Response><securityGroupInfo/></Response>`, "describe-key-pairs": `<Response><keySet/></Response>`}}
-			err = Ec2CleanupReplacedRecordLocked(t.Context(), root, cfg, exec.cloud(t), rec, true)
+			err = Ec2CleanupReplacedRecordLocked(t.Context(), root, cfg, exec.cloud(t), rec)
 			saved, exists, e := LoadEc2Record(root, rec.Operation)
-			if e != nil || !exists {
+			if e != nil || (!found && !exists) {
 				t.Fatalf("record missing: %v", e)
 			}
 			if !found {
@@ -100,7 +100,7 @@ func TestEc2CleanupPendingAllocation(t *testing.T) {
 				if len(exec.calls) != 2 {
 					t.Fatalf("unexpected calls: %v", exec.calls)
 				}
-			} else if err != nil || saved.EipAllocationPending || saved.State != Ec2RecordStateCleanedUp {
+			} else if err != nil || exists {
 				t.Fatalf("released: %+v %v calls=%v", saved, err, exec.calls)
 			}
 		})
@@ -208,12 +208,12 @@ func TestEc2CleanupSavedAllocationReplayAndAssociation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, cfg := ec2CleanupTestPaths(t)
-			rec := &Ec2Record{Operation: strings.Repeat("a", 32), Target: "box", Region: "region", State: Ec2RecordStateActive, ReplacementTombstone: true, EipAllocationPending: true}
+			rec := &Ec2Record{Operation: strings.Repeat("a", 32), Target: "box", Region: "region", State: Ec2RecordStateActive, EipAllocationPending: true}
 			if err := Ec2SaveAttempt(rec, root); err != nil {
 				t.Fatal(err)
 			}
 			exec := &replayAddressExecutor{t: t, root: root, operation: rec.Operation, failGroup: true, foreign: tc.foreign, retagged: tc.retagged}
-			err := Ec2CleanupReplacedRecordLocked(t.Context(), root, cfg, exec.cloud(t), rec, true)
+			err := Ec2CleanupReplacedRecordLocked(t.Context(), root, cfg, exec.cloud(t), rec)
 			if err == nil {
 				t.Fatal("expected failure")
 			}
@@ -231,7 +231,7 @@ func TestEc2CleanupSavedAllocationReplayAndAssociation(t *testing.T) {
 				t.Fatalf("record: %+v %v", saved, err)
 			}
 			exec.failGroup = false
-			if err := Ec2CleanupReplacedRecordLocked(t.Context(), root, cfg, exec.cloud(t), saved, true); err != nil {
+			if err := Ec2CleanupReplacedRecordLocked(t.Context(), root, cfg, exec.cloud(t), saved); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -274,7 +274,7 @@ func TestEc2CleanupListedTerminatedSpotStandbyWithoutPreWrite(t *testing.T) {
 		"describe-security-groups":      `<Response><securityGroupInfo/></Response>`,
 		"describe-key-pairs":            `<Response><keySet/></Response>`,
 	}}
-	if err := Ec2CleanupReplacedRecordLocked(t.Context(), root, cfg, exec.cloud(t), rec, false); err != nil {
+	if err := Ec2CleanupReplacedRecordLocked(t.Context(), root, cfg, exec.cloud(t), rec); err != nil {
 		t.Fatalf("cleanup of listed terminated standby failed: %v", err)
 	}
 	for _, call := range exec.calls {
