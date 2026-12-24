@@ -908,7 +908,9 @@ func VerifyLocator(locator *TargetsTargetLocator, sessionID string) error {
 
 // IsBorrowed reports whether this locator names a target another session
 // owns: a sub-agent child either borrowing its parent's container or running
-// as its own worker inside the parent's SSH workspace.
+// as its own worker inside the parent's SSH workspace. Only a container locator
+// names that owner, in BorrowedFrom; StateState.EnvironmentOwnerID is the owner
+// for every kind.
 func IsBorrowed(locator *TargetsTargetLocator) bool {
 	switch locator.Kind {
 	case TargetsTargetLocatorSshBare:
