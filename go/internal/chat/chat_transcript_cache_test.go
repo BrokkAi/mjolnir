@@ -22,13 +22,18 @@ type drawing struct {
 	symbols core.SymbolSet
 }
 
-// draw returns the transcript's rows, with each cell's text and style.
-func (d drawing) draw(chat *ChatState) []string {
-	const height = 32
-	buffer := uv.NewBuffer(d.width, height)
+// screen draws the whole conversation view.
+func (d drawing) screen(chat *ChatState) *uv.Buffer {
+	buffer := uv.NewBuffer(d.width, 32)
 	WithTheme(d.theme, func() {
 		WithSymbols(d.symbols, func() { renderFullFrame(NewFrame(buffer), chat, false) })
 	})
+	return buffer
+}
+
+// draw returns the transcript's rows, with each cell's text and style.
+func (d drawing) draw(chat *ChatState) []string {
+	buffer := d.screen(chat)
 	geometry, ok := chat.transcriptScrollbar.pointer.Geometry()
 	if !ok {
 		panic("no scrollbar was drawn")
@@ -264,5 +269,136 @@ func TestTheScrollbarScaleFollowsRowsDrawnWhileScrolling(t *testing.T) {
 	}
 	if corrected == 0 {
 		t.Fatal("no estimate was wrong, so this proves nothing")
+	}
+}
+
+// A collapsed run keeps where its tools are with its rows. Every frame must
+// place them over the text it draws, without working them out again.
+func TestACollapsedRunsClickTargetsFollowItsRows(t *testing.T) {
+	summaries := map[uint64]string{}
+	chat := newTranscriptChat()
+	chat.entries.Append(core.ChatEntryPlain(1, core.ChatRoleThought, "Look around first.\nThen decide."))
+	for position := uint64(2); position < 120; position++ {
+		// Repeated and wide text must still open the call it belongs to.
+		summaries[position] = fmt.Sprintf("grep 検索 %d", position%3)
+		chat.entries.Append(completedTool(position, summaries[position]))
+	}
+	chat.entries.Append(core.ChatEntryPlain(120, core.ChatRoleAgent, strings.Repeat("done\n", 20)))
+	chat.setAnchor(TranscriptAnchorRow{Entry: 0, Row: 0})
+	view := drawing{width: 60, theme: core.UiThemeLight, symbols: core.SymbolSetAscii}
+
+	for _, step := range []struct {
+		name  string
+		apply func()
+	}{
+		{"first draw", func() {}},
+		{"scrolled into the run", func() { chat.setAnchor(TranscriptAnchorRow{Entry: 0, Row: 9}) }},
+		{"narrower", func() { view.width = 33 }},
+		{"scrolled past its end", func() { chat.scrollHistoryDown(25) }},
+		{"wider", func() { view.width = 90; chat.setAnchor(TranscriptAnchorRow{Entry: 0, Row: 2}) }},
+		{"theme changed", func() { view.theme = core.UiThemeDarcula }},
+		{"a call opened", func() { chat.expandedToolCalls[60] = struct{}{} }},
+		{"scrolled to the second half", func() { chat.setAnchor(TranscriptAnchorRow{Entry: 60, Row: 3}) }},
+		{"the call closed", func() {
+			delete(chat.expandedToolCalls, 60)
+			chat.setAnchor(TranscriptAnchorRow{Entry: 0, Row: 5})
+		}},
+	} {
+		step.apply()
+		view.draw(chat)
+		fresh := newTranscriptChat()
+		fresh.entries = client.NewEntryList(chat.entries.Range(0, chat.entries.Len()))
+		fresh.expandedToolCalls = chat.expandedToolCalls
+		fresh.setAnchor(chat.anchor)
+		view.draw(fresh)
+		if !slices.Equal(chat.transcriptClickTargets, fresh.transcriptClickTargets) {
+			t.Fatalf("%s: targets\n%v\na fresh view has\n%v", step.name, chat.transcriptClickTargets, fresh.transcriptClickTargets)
+		}
+
+		screen := view.screen(chat)
+		inner := chat.transcriptLinkFrame.inner
+		found, previous := 0, uint64(0)
+		for _, target := range chat.transcriptClickTargets {
+			if target.StartSeq == 60 && len(chat.expandedToolCalls) > 0 {
+				continue
+			}
+			found++
+			if target.StartSeq < previous {
+				t.Fatalf("%s: call %d is drawn after call %d", step.name, target.StartSeq, previous)
+			}
+			previous = target.StartSeq
+			if !target.Rect.In(inner) {
+				t.Fatalf("%s: target %v leaves the transcript %v", step.name, target, inner)
+			}
+			var text strings.Builder
+			for x := target.Rect.Min.X; x < target.Rect.Max.X; x++ {
+				text.WriteString(screen.CellAt(x, target.Rect.Min.Y).Content)
+			}
+			if text.Len() == 0 || !strings.Contains(summaries[target.StartSeq], text.String()) {
+				t.Fatalf("%s: %v covers %q, not %q", step.name, target, text.String(), summaries[target.StartSeq])
+			}
+		}
+		if found == 0 {
+			t.Fatalf("%s: no tool of the run is on screen, so this proves nothing", step.name)
+		}
+	}
+
+	frame := chat.transcriptLinkFrame
+	if allocations := testing.AllocsPerRun(10, func() {
+		chat.rebuildTranscriptClickTargets(frame.inner, frame.top, frame.visibleRows)
+	}); allocations != 0 {
+		t.Fatalf("an unchanged frame allocated %v times to place the targets it already had", allocations)
+	}
+}
+
+// Only the entries, the mode, the tool layout and the opened tools decide the
+// grouping, so nothing else may group a whole conversation again.
+func TestChangingOnlyHowRowsLookKeepsTheGrouping(t *testing.T) {
+	zone, language := time.Local, l10n.Active()
+	t.Cleanup(func() {
+		time.Local = zone
+		l10n.Configure(string(language))
+	})
+	time.Local = time.FixedZone("east", 14*3600)
+	l10n.Configure("en")
+	chat := newTranscriptChat()
+	chat.entries.Append(completedTool(1, "one"), completedTool(2, "two"), completedTool(3, "three"))
+	view := drawing{width: 60, theme: core.UiThemeLight, symbols: core.SymbolSetAscii}
+	view.draw(chat)
+
+	for _, change := range []struct {
+		name    string
+		regroup bool
+		apply   func()
+	}{
+		{"width", false, func() { view.width = 40 }},
+		{"theme", false, func() { view.theme = core.UiThemeDarcula }},
+		{"symbols", false, func() { view.symbols = core.SymbolSetUnicode }},
+		{"language", false, func() { l10n.Configure("es") }},
+		{"local day", false, func() { time.Local = time.FixedZone("west", -12*3600) }},
+		{"lines of output", false, func() { chat.toolDisplay.OutputLines++ }},
+		{"message opened", false, func() {
+			chat.expandedDisclosures = map[TranscriptDisclosureId]struct{}{TranscriptDisclosureIdMessage{MessageID: "m"}: {}}
+		}},
+		{"rows dropped", false, func() { chat.invalidateRenderCache() }},
+		{"tool opened", true, func() { chat.expandedToolCalls[2] = struct{}{} }},
+		{"tool closed", true, func() { delete(chat.expandedToolCalls, 2) }},
+		{"tool layout", true, func() { chat.toolDisplay.Layout = core.ToolOutputInline }},
+		{"mode", true, func() { chat.ToggleRenderMode() }},
+		{"entries", true, func() { chat.entries.Append(completedTool(4, "four")) }},
+	} {
+		grouping, rows := &chat.renderCache.collapse[0], chat.renderCache.rowsVersion
+		change.apply()
+		view.draw(chat)
+		if chat.renderCache.rowsVersion == rows {
+			t.Fatalf("%s: the rows were not drawn again, so this proves nothing", change.name)
+		}
+		if regrouped := &chat.renderCache.collapse[0] != grouping; regrouped != change.regroup {
+			t.Fatalf("%s: grouped again %v, want %v", change.name, regrouped, change.regroup)
+		}
+		want := chat.entries.Collapse(chat.renderMode, chat.toolDisplay.Layout, chat.expandedToolCalls)
+		if !slices.Equal(chat.renderCache.collapse, want) {
+			t.Fatalf("%s: grouping %v, want %v", change.name, chat.renderCache.collapse, want)
+		}
 	}
 }

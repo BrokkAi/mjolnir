@@ -12,6 +12,7 @@ package chat
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -59,6 +60,18 @@ type EntryVisual struct {
 type CachedEntry struct {
 	lines      []Line
 	disclosure *RowTrack
+	// tools is where a collapsed run's rows name each of its tools, in row
+	// order.
+	tools []summaryToolRange
+}
+
+// summaryToolRange is the cells of one row of a collapsed run that open the
+// tool starting at startSeq. row counts from the run's first row.
+type summaryToolRange struct {
+	row      int
+	left     int
+	width    int
+	startSeq uint64
 }
 
 // TranscriptScrollbarState is the primary transcript scrollbar. Its geometry
@@ -316,6 +329,19 @@ type transcriptRowInputs struct {
 	language l10n.Localizer
 	mode     client.TranscriptRenderMode
 	tools    ToolDisplay
+}
+
+// transcriptGroupingInputs is what decides which tools are collapsed
+// together, apart from the opened ones. The other row inputs change only how
+// a group is drawn.
+type transcriptGroupingInputs struct {
+	revision uint64
+	mode     client.TranscriptRenderMode
+	layout   core.ToolOutput
+}
+
+func (i transcriptRowInputs) grouping() transcriptGroupingInputs {
+	return transcriptGroupingInputs{revision: i.revision, mode: i.mode, layout: i.tools.Layout}
 }
 
 type TranscriptRenderCache struct {
@@ -887,28 +913,35 @@ func prepareRenderCache(entries *client.EntryList, cache *TranscriptRenderCache,
 		mode:                 mode,
 		tools:                tools,
 	}
+	sameTools := maps.Equal(cache.expandedToolCalls, expandedToolCalls)
 	if cache.transcriptRowInputs == inputs &&
-		len(cache.collapse) == entries.Len() &&
-		maps.Equal(cache.expandedToolCalls, expandedToolCalls) &&
+		len(cache.entries) == entries.Len() &&
+		sameTools &&
 		maps.Equal(cache.expandedDisclosures, expandedDisclosures) {
 		return
+	}
+	if cache.grouping() != inputs.grouping() || !sameTools {
+		cache.collapse = entries.Collapse(mode, tools.Layout, expandedToolCalls)
 	}
 	cache.transcriptRowInputs = inputs
 	cache.expandedToolCalls = maps.Clone(expandedToolCalls)
 	cache.expandedDisclosures = maps.Clone(expandedDisclosures)
 	cache.entries = make([]*CachedEntry, entries.Len())
-	cache.collapse = entries.Collapse(mode, tools.Layout, expandedToolCalls)
 	cache.rowsVersion++
 }
 
 // collapsedStreakLines renders one collapsed streak in the requested fixed
 // order: newest thought, then one synthetic tool summary.
-func collapsedStreakLines(members []core.ChatEntry, width int, mode client.TranscriptRenderMode) []Line {
-	var lines []Line
+func collapsedStreakLines(members []core.ChatEntry, width int, mode client.TranscriptRenderMode) *CachedEntry {
+	cached := &CachedEntry{}
 	for _, entry := range client.CollapsedStreakEntries(members) {
-		lines = append(lines, renderTranscriptEntry(&entry, width, mode)...)
+		rows := renderTranscriptEntry(&entry, width, mode)
+		if entry.Role == core.ChatRoleTool {
+			cached.tools = summaryToolRanges(members, &entry, len(cached.lines), len(rows), width, mode)
+		}
+		cached.lines = append(cached.lines, rows...)
 	}
-	return lines
+	return cached
 }
 
 // cachedEntryLines is the rendered rows for one entry, rendering and caching
@@ -946,7 +979,7 @@ func drawEntry(entries *client.EntryList, cache *TranscriptRenderCache, index in
 	case client.EntryCollapseExpanded:
 		rows = renderTranscriptEntryExpanded(detailEntry, width)
 	case client.EntryCollapseSummary:
-		rows = collapsedStreakLines(entries.Range(index, collapse.End), width, cache.mode)
+		return collapsedStreakLines(entries.Range(index, collapse.End), width, cache.mode)
 	}
 	if len(rows) > 0 &&
 		(cache.mode == client.TranscriptRenderModeRaw || collapse.Kind == client.EntryCollapseExpanded) {
@@ -1012,7 +1045,6 @@ func (c *TranscriptRenderCache) detailEntry(entry *core.ChatEntry, collapse clie
 // prepareRenderCache compares.
 func (c *TranscriptRenderCache) clear() {
 	c.entries = nil
-	c.collapse = nil
 	c.rowsVersion++
 }
 
@@ -1991,7 +2023,6 @@ func (s *ChatState) rebuildTranscriptClickTargets(inner uv.Rectangle, top Anchor
 		return
 	}
 
-	width := inner.Dx()
 	screenOffset := 0
 	skip := top.row
 	entries := s.entries
@@ -2038,7 +2069,18 @@ func (s *ChatState) rebuildTranscriptClickTargets(inner uv.Rectangle, top Anchor
 				(entry.Role == core.ChatRoleTool || entry.ToolDetailTrimmed):
 				addWholeToolRows(targets, inner, entryStart, skip, lines, entry.StartSeq)
 			case collapse.Kind == client.EntryCollapseSummary:
-				addSummaryToolRows(targets, inner, entryStart, skip, width, entries.Range(index, collapse.End), lines)
+				first, _ := slices.BinarySearchFunc(cached.tools, skip, func(tool summaryToolRange, row int) int {
+					return cmp.Compare(tool.row, row)
+				})
+				for _, tool := range cached.tools[first:] {
+					if tool.row >= skip+visibleLineCount {
+						break
+					}
+					*targets = append(*targets, TranscriptClickTarget{
+						Rect:     uv.Rect(inner.Min.X+tool.left, inner.Min.Y+entryStart+tool.row-skip, tool.width, 1),
+						StartSeq: tool.startSeq,
+					})
+				}
 			}
 		}
 		screenOffset = transcriptSaturatingAdd(screenOffset, visibleLineCount)
@@ -2067,7 +2109,7 @@ func findRowLink(links []RowLink, row int, column int) (string, bool) {
 // link tracking, so ordinary frames pay nothing for links.
 func (s *ChatState) transcriptLinkAt(column int, row int) (string, bool) {
 	frame := s.transcriptLinkFrame
-	if frame == nil || s.renderCache.revision != s.entries.Revision() || len(s.renderCache.collapse) != s.entries.Len() {
+	if frame == nil || s.renderCache.revision != s.entries.Revision() || len(s.renderCache.entries) != s.entries.Len() {
 		return "", false
 	}
 	if !uv.Pos(column, row).In(frame.inner) {
@@ -2465,50 +2507,26 @@ type memberRange struct {
 	startSeq uint64
 }
 
-func addSummaryToolRows(targets *[]TranscriptClickTarget, inner uv.Rectangle, screenStart int, skip int, width int, members []core.ChatEntry, lines []Line) {
+// summaryToolRanges finds the tools of a collapsed run in summary, the tool
+// entry drawn for them, whose rowCount rows start at row firstRow of the run.
+func summaryToolRanges(members []core.ChatEntry, summary *core.ChatEntry, firstRow int, rowCount int, width int, mode client.TranscriptRenderMode) []summaryToolRange {
 	var tools []*core.ChatEntry
 	for index := range members {
 		if client.IsCompletedTool(&members[index]) {
 			tools = append(tools, &members[index])
 		}
 	}
-	if len(tools) == 0 {
-		return
-	}
-	thoughtLines := 0
-	for index := len(members) - 1; index >= 0; index-- {
-		if members[index].Role == core.ChatRoleThought {
-			thoughtLines = len(renderTranscriptEntry(&members[index], width, client.TranscriptRenderModeRich))
-			break
-		}
-	}
+	var ranges []summaryToolRange
 	if len(tools) == 1 {
-		toolLines := renderTranscriptEntry(tools[0], width, client.TranscriptRenderModeRich)
-		toolStart := thoughtLines
-		for lineIndex := toolStart; lineIndex < transcriptSaturatingAdd(toolStart, len(toolLines)); lineIndex++ {
-			if lineIndex < skip || lineIndex >= len(lines) {
-				continue
-			}
-			row := inner.Min.Y + min(screenStart+lineIndex-skip, math.MaxUint16)
-			if row > math.MaxUint16 {
-				// u16::checked_add overflowed.
-				continue
-			}
-			if row >= inner.Max.Y {
-				continue
-			}
-			*targets = append(*targets, TranscriptClickTarget{
-				Rect:     uv.Rect(inner.Min.X, row, inner.Dx(), 1),
-				StartSeq: tools[0].StartSeq,
-			})
+		for offset := range rowCount {
+			ranges = append(ranges, summaryToolRange{row: firstRow + offset, width: width, startSeq: tools[0].StartSeq})
 		}
-		return
+		return ranges
 	}
 
-	synthetic := client.CollapsedToolEntry(members)
-	body := entryBodyRows(&synthetic, width, client.TranscriptRenderModeRich)
-	syntheticLines := renderTranscriptEntry(&synthetic, width, client.TranscriptRenderModeRich)
-	syntheticBodyStart := transcriptSaturatingAdd(max(len(syntheticLines)-transcriptSaturatingAdd(len(body), 1), 0), thoughtLines)
+	// The body is drawn between the header and one blank row.
+	body := entryBodyRows(summary, width, mode)
+	bodyStart := firstRow + rowCount - len(body) - 1
 	summaries := make([]string, len(tools))
 	for index, tool := range tools {
 		if tool.ToolSummary != nil {
@@ -2521,20 +2539,14 @@ func addSummaryToolRows(targets *[]TranscriptClickTarget, inner uv.Rectangle, sc
 	memberRanges := make([]memberRange, 0, len(tools))
 	sourceOffset := 0
 	for index, tool := range tools {
-		end := transcriptSaturatingAdd(sourceOffset, len(summaries[index]))
+		end := sourceOffset + len(summaries[index])
 		memberRanges = append(memberRanges, memberRange{start: sourceOffset, end: end, startSeq: tool.StartSeq})
-		separator := 0
-		if index+1 < len(tools) {
-			separator = 2
-		}
-		sourceOffset = transcriptSaturatingAdd(end, separator)
+		sourceOffset = end + len(", ")
 	}
 
 	searchFrom := 0
 	for bodyIndex, line := range body {
-		lineIndex := transcriptSaturatingAdd(syntheticBodyStart, bodyIndex)
-		lineText := rowText(line)
-		content := strings.TrimRightFunc(strings.TrimPrefix(lineText, roleGutter()), unicode.IsSpace)
+		content := strings.TrimRightFunc(strings.TrimPrefix(rowText(line), roleGutter()), unicode.IsSpace)
 		content = strings.TrimLeftFunc(content, unicode.IsSpace)
 		if content == "" {
 			continue
@@ -2544,33 +2556,25 @@ func addSummaryToolRows(targets *[]TranscriptClickTarget, inner uv.Rectangle, sc
 			continue
 		}
 		matchStart := searchFrom + offset
-		matchEnd := transcriptSaturatingAdd(matchStart, len(content))
+		matchEnd := matchStart + len(content)
 		searchFrom = matchEnd
-		// Offscreen rows still consume source text so repeated summaries
-		// remain associated with the call that actually occupies each row.
-		if lineIndex < skip || lineIndex >= len(lines) {
-			continue
-		}
-		row := targetRow(inner, screenStart+lineIndex-skip)
-		if row >= inner.Max.Y {
-			continue
-		}
 		for _, member := range memberRanges {
 			overlapStart := max(member.start, matchStart)
 			overlapEnd := min(member.end, matchEnd)
 			if overlapStart >= overlapEnd {
 				continue
 			}
-			left := min(displayWidth(content[:overlapStart-matchStart]), math.MaxUint16)
+			left := displayWidth(content[:overlapStart-matchStart])
 			right := displayWidth(content[:overlapEnd-matchStart])
-			targetWidth := max(min(max(right-left, 0), math.MaxUint16), 1)
-			x := inner.Min.X + roleGutterWidth + left
-			*targets = append(*targets, TranscriptClickTarget{
-				Rect:     uv.Rect(x, row, targetWidth, 1),
-				StartSeq: member.startSeq,
+			ranges = append(ranges, summaryToolRange{
+				row:      bodyStart + bodyIndex,
+				left:     roleGutterWidth + left,
+				width:    max(right-left, 1),
+				startSeq: member.startSeq,
 			})
 		}
 	}
+	return ranges
 }
 
 // slicedRowText is one cached transcript row cut to first..=last.
