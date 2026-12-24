@@ -87,8 +87,7 @@ func (r *RuntimeState) newContainerCapacityLease(sessionID string) containerCapa
 // Keeps create admission locked until its durable record exists, or owns an
 // existing session's reservation through its lifecycle.
 //
-// Rust releases both when the admission is dropped; here its owner calls Drop
-// (or IntoLease) on every exit path. Copies share one release.
+// Its owner calls Drop on every exit path. Copies share one release.
 type containerAdmission struct {
 	// held is the create admission lock while this admission keeps it.
 	held    *admissionGuard
@@ -112,6 +111,13 @@ func (c *containerAdmission) holdsFor(current core.TargetTemplate) bool {
 	return reflect.DeepEqual(c.target, current)
 }
 
+func (c *containerAdmission) validateDestination(config *core.Config, targetID string) error {
+	if destination, found := config.Targets[targetID]; found && !c.holdsFor(destination) {
+		return core.RefusalPreconditionf("Target %s configuration changed during launch admission", targetID)
+	}
+	return nil
+}
+
 // admissionGuard is the held `container_admission` lock, released once.
 type admissionGuard struct {
 	once  sync.Once
@@ -122,16 +128,6 @@ func (g *admissionGuard) release() {
 	if g != nil {
 		g.once.Do(g.mutex.Unlock)
 	}
-}
-
-func (c *containerAdmission) intoLease() (containerCapacityLease, bool) {
-	c.held.release()
-	if c.lease == nil {
-		return containerCapacityLease{}, false
-	}
-	lease := *c.lease
-	c.lease = nil
-	return lease, true
 }
 
 // Drop releases the create admission and the lease the admission still owns.

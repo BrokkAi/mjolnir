@@ -145,7 +145,7 @@ func runtimeStateArchiveSelection(controllerArg *controller.Controller, now time
 // sample, so it is clamped to the same totals the lease is checked against
 // even when nothing was published beforehand. Requested and stored sizes are
 // admitted as given.
-func (r *RuntimeState) reserveResumeContainerCapacity(ctx context.Context, request *client.ResumeSessionRequest) (containerCapacityLease, bool, core.SessionResourceAllocation, error) {
+func (r *RuntimeState) reserveResumeContainerCapacity(ctx context.Context, request *client.ResumeSessionRequest) (containerAdmission, error) {
 	launch, err := blocking(ctx, func() (containerLaunch, error) {
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
@@ -167,14 +167,9 @@ func (r *RuntimeState) reserveResumeContainerCapacity(ctx context.Context, reque
 		}, nil
 	})
 	if err != nil {
-		return containerCapacityLease{}, false, nil, err
+		return containerAdmission{}, err
 	}
-	admission, err := r.admitContainerLaunch(ctx, launch)
-	if err != nil {
-		return containerCapacityLease{}, false, nil, err
-	}
-	lease, held := admission.intoLease()
-	return lease, held, admission.allocation, nil
+	return r.admitContainerLaunch(ctx, launch)
 }
 
 func (r *RuntimeState) lossAffectedWorkerIsAttached(ctx context.Context, sessionID string) (bool, error) {
@@ -668,13 +663,11 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 					return nil, err
 				}
 			}
-			capacityReservation, reserved, resolvedAllocation, err := state.reserveResumeContainerCapacity(ctx, &request)
+			capacity, err := state.reserveResumeContainerCapacity(ctx, &request)
 			if err != nil {
 				return nil, err
 			}
-			if reserved {
-				defer capacityReservation.Drop()
-			}
+			defer capacity.Drop()
 			runSuspendTestHook(ctx, &resumeProvisioningTestHook)
 			loaded, err := blocking(ctx, controller.ControllerLoad)
 			if err != nil {
@@ -684,6 +677,9 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 				if _, found := loaded.Config.Targets[request.TargetTemplateID]; !found {
 					return nil, fmt.Errorf("unknown target %s", core.RustDebugString(request.TargetTemplateID))
 				}
+			}
+			if err := capacity.validateDestination(&loaded.Config, request.TargetTemplateID); err != nil {
+				return nil, err
 			}
 			// The held EC2 admission belongs to the config checked before preparation.
 			// Do not provision a different identity if the configuration changed.
@@ -741,7 +737,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 				loss,
 				&executor,
 				accept,
-				resolvedAllocation,
+				capacity.allocation,
 				prep,
 			); err != nil {
 				return nil, err

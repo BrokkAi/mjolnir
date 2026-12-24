@@ -369,8 +369,7 @@ func TestSharedAdmissionPreservesAppleRamAndWarnsForCgroupOvercommit(t *testing.
 					return nil, err
 				}
 				admitted <- nil
-				lease, _ := admission.intoLease()
-				defer lease.Drop()
+				defer admission.Drop()
 				select {
 				case <-finish:
 				case <-ctx.Done():
