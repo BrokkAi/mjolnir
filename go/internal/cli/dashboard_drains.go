@@ -153,6 +153,7 @@ func (c *dashboardContext) drainFeeds() bool {
 	c.reconcileComposerOwnership()
 	c.startupPrompts.flushHeld(&c.controller.State, c.dashboardIoTx, c.criticalOperations)
 	composerCompleted := c.collectPreparedStartupPrompts()
+	c.startupPrompts.retryUnrestored(c.dashboard, c.chats)
 	c.startupPrompts.poll(c.dashboardIoTx)
 	pendingCompleted := c.drainDashboardIo()
 	c.loadResumePreview()

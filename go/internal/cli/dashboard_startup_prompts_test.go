@@ -4,6 +4,7 @@ package cli
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -634,6 +635,139 @@ func TestTransportBeforeAdmissionRetriesTheSamePayloadBeforeRecallCanRun(t *test
 		<-recalled
 		if blockers := tracker.Blockers(); len(blockers) != 0 {
 			t.Fatalf("blockers = %v", blockers)
+		}
+	})
+}
+
+// Hard-won: #2261: a refused prompt that did not fit in the composer was tried, and its notice shown, every second.
+func TestARefusedPromptThatDoesNotFitWaitsForTheComposerToChange(t *testing.T) {
+	config := core.DefaultConfig()
+	reference, err := core.NewAttachmentRef([]byte("\x89PNG\r\n\x1a\ninstalled"), "image/png", 2, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	image, err := chat.ClipboardImageFromReference(reference)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := chat.PromptPayloadWithImage("original ", image)
+	withImages := func(count int) string {
+		draft := payload.EncodeDraft()
+		for range count - 1 {
+			if draft, err = core.MergeDrafts(draft, payload.EncodeDraft()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return draft
+	}
+	move := "move"
+	prompt := func(id string, origin *string) chat.StartupPrompt {
+		return chat.StartupPrompt{CommandID: id, Payload: payload, MoveOperationID: origin}
+	}
+	updates := async.NewUnbounded[dashboardIoUpdate]()
+	tracker, _ := client.NewCriticalOperationTracker()
+	named := namedSession{id: "session", name: "Session name"}
+	// newRefused is a session whose full composer could not take back the
+	// refused prompt, and the notices shown for it since.
+	newRefused := func(t *testing.T) (*startupPrompts, *tui.DashboardState, func() string) {
+		t.Helper()
+		dashboard := tui.NewDashboardState(config, core.NewStateState(), map[string]wiretypes.ProfileQuota{})
+		dashboard.SeedStandbyPrompt("session", withImages(core.MaxImages))
+		notice := func() string {
+			text, _ := dashboard.Notice()
+			dashboard.ClearNotice()
+			return text
+		}
+		pending := &startupPrompts{}
+		pending.insertPending("session", "refused", waitingPrompt(prompt("refused", nil), nil, false, 0))
+		pending.insertPending("session", "waiting", waitingPrompt(prompt("waiting", nil), nil, false, 1))
+		pending.applyOutcomes("session", map[string]wiretypes.StartupPromptOutcome{
+			"refused": wiretypes.StartupPromptOutcomeRefused{EncodedDraft: payload.EncodeDraft(), Reason: "not taken"},
+		}, dashboard, nil)
+		if got := notice(); !strings.HasPrefix(got, "Could not restore the queued prompt yet") {
+			t.Fatalf("notice = %q", got)
+		}
+		if ids := pending.awaitingOutcome("session"); !slices.Equal(ids, []string{"waiting"}) {
+			t.Fatalf("the daemon is asked about %q, want only the unanswered prompt", ids)
+		}
+		return pending, dashboard, notice
+	}
+
+	t.Run("restored once it fits", func(t *testing.T) {
+		pending, dashboard, notice := newRefused(t)
+		full := standbyDraft(t, dashboard, "session")
+		pending.retryUnrestored(dashboard, nil)
+		if got := notice(); got != "" || pending.isSettled("session", "refused") {
+			t.Fatalf("an unchanged composer was tried again: %q", got)
+		}
+		changed, err := core.MergeDrafts(full, "typed since")
+		if err != nil {
+			t.Fatal(err)
+		}
+		dashboard.SeedStandbyPrompt("session", changed)
+		pending.retryUnrestored(dashboard, nil)
+		if got := notice(); got != "" || pending.isSettled("session", "refused") {
+			t.Fatalf("the same failure was reported again: %q", got)
+		}
+		dashboard.SeedStandbyPrompt("session", withImages(core.MaxImages-1))
+		pending.retryUnrestored(dashboard, nil)
+		if got := notice(); got != "Queued prompt returned to the draft: not taken" || !pending.isSettled("session", "refused") {
+			t.Fatalf("the prompt fits now, but was not settled: %q", got)
+		}
+		pending.retryUnrestored(dashboard, nil)
+		if got := standbyDraft(t, dashboard, "session"); got != withImages(core.MaxImages) {
+			t.Fatalf("draft = %q, want the prompt restored once", got)
+		}
+		pending.applyOutcomes("session", map[string]wiretypes.StartupPromptOutcome{"waiting": wiretypes.StartupPromptOutcomeAccepted{}}, dashboard, nil)
+		if !pending.isSettled("session", "waiting") {
+			t.Fatal("the other prompt did not settle")
+		}
+	})
+	t.Run("recalled", func(t *testing.T) {
+		pending, dashboard, _ := newRefused(t)
+		pending.withdraw(named, prompt("refused", nil), updates, tracker)
+		received, _, _ := updates.TryRecv()
+		if withdrawn, ok := received.(dashboardIoUpdateStartupPromptWithdrawn); !ok || !withdrawn.withdrawn || !pending.isSettled("session", "refused") {
+			t.Fatalf("a recalled refusal must settle here, got %#v", received)
+		}
+		before := standbyDraft(t, dashboard, "session")
+		pending.retryUnrestored(dashboard, nil)
+		if got := standbyDraft(t, dashboard, "session"); got != before {
+			t.Fatalf("the recalled prompt was restored too: %q", got)
+		}
+	})
+	t.Run("kept when the terminal closes", func(t *testing.T) {
+		pending, dashboard, _ := newRefused(t)
+		pending.retainUnconfirmed(dashboard, nil)
+		reopened := standbyComposer("session", &config)
+		reopened.SetDraft(standbyDraft(t, dashboard, "session"))
+		ids := []string{}
+		for _, retry := range reopened.StartupRetryPrompts() {
+			ids = append(ids, retry.Prompt.CommandID)
+		}
+		if !slices.Equal(ids, []string{"refused", "waiting"}) {
+			t.Fatalf("kept receipts = %q", ids)
+		}
+	})
+	t.Run("never sent", func(t *testing.T) {
+		pending, dashboard, notice := newRefused(t)
+		pending.beginMove("session", &move)
+		pending.enqueue(named, prompt("held", &move), nil, updates, tracker)
+		pending.finishMove("session", nil)
+		state := core.NewStateState()
+		pending.flushHeld(&state, updates, tracker)
+		received, _, _ := updates.TryRecv()
+		refusal, ok := received.(dashboardIoUpdateStartupPromptOutcomes)
+		if !ok {
+			t.Fatalf("expected a local refusal, got %#v", received)
+		}
+		pending.applyOutcomes("session", refusal.outcomes, dashboard, nil)
+		if got := notice(); !strings.HasPrefix(got, "Could not restore the queued prompt yet") {
+			t.Fatalf("notice = %q", got)
+		}
+		pending.flushHeld(&state, updates, tracker)
+		if again, ok, _ := updates.TryRecv(); ok {
+			t.Fatalf("the held prompt was refused again: %#v", again)
 		}
 	})
 }
