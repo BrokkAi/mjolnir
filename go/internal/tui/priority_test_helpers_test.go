@@ -106,7 +106,7 @@ func projectTestPriority(d *DashboardState) {
 		}
 	}
 
-	cards := slices.Clone(*d.decisionCards.Get())
+	cards := slices.Clone(d.decisionCards.Get().list)
 	var forms []core.ActivityFeedEntry
 	var entries []core.ActivityFeedEntry
 	var answers []core.ActivityFeedEntry
