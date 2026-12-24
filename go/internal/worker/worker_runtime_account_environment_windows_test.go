@@ -16,7 +16,7 @@ import (
 )
 
 func TestWindowsHarnessUsesAccountEnvironmentAndLoadsBashHook(t *testing.T) {
-	account, err := harnessinstall.Discover()
+	account, err := harnessinstall.Discover(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}

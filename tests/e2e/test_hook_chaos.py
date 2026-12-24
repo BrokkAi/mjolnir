@@ -35,6 +35,34 @@ HOOKS = [
     "live_suspend_cancel_after_publication",
 ]
 
+SLOW_PROFILE = "slow"
+
+
+def add_slow_profile(lab: Lab) -> None:
+    """Give the daemon a profile whose discovery outlasts the run.
+
+    Its bridge takes ten minutes to open a session, so a probe is in flight
+    whenever a daemon crashes or stops, and `leak_report` proves that the probe
+    ended with it.
+    """
+    path = lab.config / "config.toml"
+    config = path.read_text()
+    fake = config.split("[profiles.fake]", 1)[1].split("\n[", 1)[0]
+    slow = fake.replace('MJ_FAKE_ACP_DELAY_MS = "0"', 'MJ_FAKE_ACP_DELAY_MS = "600000"')
+    if slow == fake:
+        raise ScenarioFailure("the fake profile has no reply delay to raise")
+    path.write_text(f"{config}\n[profiles.{SLOW_PROFILE}]{slow}\n")
+
+
+def check_profiles(lab: Lab) -> None:
+    """Fail if the daemon added a profile for an agent this machine has."""
+    with (lab.config / "config.toml").open("rb") as config_file:
+        detected = set(tomllib.load(config_file)["profiles"]) - {"fake", SLOW_PROFILE}
+    if detected:
+        raise ScenarioFailure(
+            f"the daemon detected this machine's agents: {sorted(detected)}; hide them in HOST_AGENTS"
+        )
+
 
 def wait_hook(lab: Lab, hook: str) -> int:
     marker = lab.hooks / f"{hook}.reached"
@@ -262,6 +290,7 @@ def crash_and_restart_daemon(lab: Lab, hook: str, port: int, ordinal: int) -> ob
 
 def run_hook(lab: Lab, hook: str) -> None:
     port = lab.prepare()
+    add_slow_profile(lab)
     if hook.startswith("live_suspend_"):
         origin = lab.runtime_root / "origin.git"
         lab.git_output(["init", "--bare", "--initial-branch=main", str(origin)])
@@ -520,6 +549,7 @@ def finish(lab: Lab) -> None:
     if lab.daemon_pid is not None:
         lab.stop_daemon()
     lab.integrity()
+    check_profiles(lab)
     git_daemon = getattr(lab, "git_daemon", None)
     if git_daemon is not None:
         git_daemon.terminate()

@@ -221,7 +221,7 @@ type workerCommandGitCache struct{}
 type workerCommandBuildID struct{}
 
 // workerCommandDiscoverConfig discovers profile model choices without
-// submitting a prompt.
+// submitting a prompt. It stops when its standard input closes.
 type workerCommandDiscoverConfig struct {
 	spec string
 }
@@ -656,7 +656,7 @@ func recordWorkerLastWords() {
 // environment re-executes the worker with it (bootstrapLoginEnvironmentReexec)
 // and does not return on success; the re-executed process, marked with
 // `--login-environment-ready`, adopts its parent's snapshot.
-func bootstrapLoginEnvironment(parsed *cli, owner *worker.WorkerRootOwner) error {
+func bootstrapLoginEnvironment(ctx context.Context, parsed *cli, owner *worker.WorkerRootOwner) error {
 	if runtime.GOOS == "windows" {
 		// Windows workers have no login shell to take the environment from.
 		return nil
@@ -685,7 +685,7 @@ func bootstrapLoginEnvironment(parsed *cli, owner *worker.WorkerRootOwner) error
 	default:
 		return nil
 	}
-	return bootstrapLoginEnvironmentReexec(args.command, needsLogin, owner)
+	return bootstrapLoginEnvironmentReexec(ctx, args.command, needsLogin, owner)
 }
 
 // envVars is std::env::vars(): the process environment as name and value.
@@ -980,14 +980,23 @@ func runWorker(parsed *cli, exitRoot string, owner *worker.WorkerRootOwner) erro
 	if exitRoot != "" && runtime.GOOS != "windows" {
 		worker.RecordStartupStep(exitRoot, core.WorkerStartupStepLoginEnvironment)
 	}
-	if err := bootstrapLoginEnvironment(parsed, owner); err != nil {
+	ctx := context.Background()
+	if _, discovery := parsed.command.(commandWorker).command.(workerCommandDiscoverConfig); discovery {
+		// The daemon holds the probe's input open and sends nothing on it, so
+		// its end means the daemon is gone. The login re-exec keeps the input,
+		// and the re-executed process watches it again.
+		var stop context.CancelFunc
+		ctx, stop = core.ContextUntilInputCloses(ctx, os.Stdin)
+		defer stop()
+	}
+	if err := bootstrapLoginEnvironment(ctx, parsed, owner); err != nil {
 		return fmt.Errorf("initialize worker environment: %w", err)
 	}
 	if exitRoot != "" {
 		worker.RecordStartupStep(exitRoot, "runtime")
 	}
 	runtime.GOMAXPROCS(workerRuntimeThreads)
-	return runCommand(context.Background(), parsed.command, owner)
+	return runCommand(ctx, parsed.command, owner)
 }
 
 // runCommand dispatches one parsed command to the worker library.

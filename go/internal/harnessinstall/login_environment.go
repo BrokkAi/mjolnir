@@ -97,12 +97,9 @@ func Resolve(ctx context.Context) (LoginEnvironmentEnvironment, error) {
 		environment LoginEnvironmentEnvironment
 		err         error
 	}
-	cancellation, cancellable := core.ScopedPreparationCancellation(ctx)
-	if !cancellable {
-		cancellation = nil
-	}
+	cancellation := core.PreparationCancellation(ctx)
 	result, err := core.SpawnBlockingIn(ctx, func() discovered {
-		environment, err := discoverWithCancellation(cancellation)
+		environment, err := Discover(cancellation)
 		return discovered{environment, err}
 	}).Join(ctx)
 	if err != nil {
@@ -262,14 +259,9 @@ const LoginEnvironmentProbeTimeout = 240 * time.Second
 // Discover reproduces the account's terminal environment: on Unix through
 // its login shell, on Windows through the account's registry-backed
 // environment block (CreateEnvironmentBlock with bInherit = FALSE).
-func Discover() (LoginEnvironmentEnvironment, error) {
-	return discoverWithCancellation(nil) //nolint:staticcheck // SA1012: nil means no cancellation
-}
-
-// discoverWithCancellation is Discover, cancelled with cancellation when it
-// is not nil. On Windows the account's environment block needs no probe, and
-// cancellation is not used.
-func discoverWithCancellation(cancellation context.Context) (LoginEnvironmentEnvironment, error) {
+// Cancelling ctx stops the login shell; the environment block needs no probe,
+// so Windows does not use ctx.
+func Discover(ctx context.Context) (LoginEnvironmentEnvironment, error) {
 	if runtime.GOOS == "windows" {
 		return discoverWindowsAccount()
 	}
@@ -279,7 +271,7 @@ func discoverWithCancellation(cancellation context.Context) (LoginEnvironmentEnv
 		return nil, err
 	}
 	shell := account.shell
-	environment, err := discoverAccount(account, LoginEnvironmentProbeTimeout, cancellation)
+	environment, err := discoverAccount(account, LoginEnvironmentProbeTimeout, ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -461,10 +453,7 @@ func accountFromDirectoryServices() (Account, error) {
 func discoverAccount(account Account, timeout time.Duration, cancellation context.Context) (LoginEnvironmentEnvironment, error) {
 	// Every caller starts an interactive shell in an owned process group.
 	// Its terminal policy must be the same with or without cancellation.
-	executor := core.CancellableProcessExecutorWithTimeout(timeout).WithForegroundTerminal()
-	if cancellation != nil {
-		executor = executor.WithCancellation(cancellation)
-	}
+	executor := core.CancellableProcessExecutorWithTimeout(timeout).WithForegroundTerminal().WithCancellation(cancellation)
 	var nonceBytes [16]byte
 	if _, err := rand.Read(nonceBytes[:]); err != nil {
 		return nil, fmt.Errorf("create login capture marker: %v", err)

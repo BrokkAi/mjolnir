@@ -47,6 +47,25 @@ INTERNED_VIEWER_FIELDS = (
     "compatible_resume_targets",
     "incompatible_resume_targets",
 )
+# Every coding agent Mjolnir can detect on a machine: the command it looks for
+# and the prefixes of the variables that name the agent's home, account or key.
+# A daemon that detects one adds a profile for it and starts it to read its
+# models, so a lab hides them all. `CLIBinaryName`, `HomeEnv` and
+# `APIKeyVariable` in go/internal/core/config_harness.go are the source.
+HOST_AGENTS = {
+    "agy": ("AGY", "ANTIGRAVITY", "GEMINI", "GOOGLE_API_KEY"),
+    "claude": ("CLAUDE",),
+    "codex": ("CODEX_",),
+    "copilot": ("COPILOT_",),
+    "dsh": ("DSH_", "DEEPSEEK_"),
+    "grok": ("GROK_",),
+    "kimi": ("KIMI_",),
+    "mcode": ("MINIMAX_",),
+    "muse": ("MUSE_",),
+    "opencode": ("OPENCODE_",),
+    "vibe-acp": ("VIBE_", "MISTRAL_"),
+}
+HOST_AGENT_VARIABLES = tuple(prefix for prefixes in HOST_AGENTS.values() for prefix in prefixes)
 # The worker validates a seeded managed Codex install by the install id in the
 # compiler's pin, so the fixture derives it from that same source instead of
 # repeating the version. A repeated literal silently stops matching when the
@@ -747,9 +766,18 @@ class Lab:
         # detects the real profile, offers it for new sessions and reads its
         # quota. Keep only the worker binary, which callers pass on purpose.
         for key in list(env):
-            if (key.startswith(("CLAUDE", "CODEX_", "MJ_", "AGY", "ANTIGRAVITY", "GEMINI", "GOOGLE_API_KEY"))
-                and key != "MJ_WORKER_BINARY"):
+            if key.startswith(("MJ_", *HOST_AGENT_VARIABLES)) and key != "MJ_WORKER_BINARY":
                 del env[key]
+        # An agent installed on this machine would be detected through PATH.
+        # Commands that fail, found first, report every agent as missing.
+        missing_agents = self.runtime_root / "missing-agents"
+        if not missing_agents.exists():
+            missing_agents.mkdir(parents=True)
+            for name in HOST_AGENTS:
+                command = missing_agents / name
+                command.write_text("#!/bin/sh\nexit 127\n")
+                command.chmod(0o700)
+        env["PATH"] = f"{missing_agents}{os.pathsep}{env['PATH']}"
         # The viewer asks for a commit author when the daemon's Git has none.
         # The lab gives its daemon one, apart from the host's own config.
         git_config = self.runtime_root / "gitconfig"
