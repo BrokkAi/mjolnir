@@ -70,7 +70,7 @@ func TestProfilePathGrantsStayOnTheProfilesOwnMachine(t *testing.T) {
   "timeout": {env:TIMEOUT},
   "username": "90817263545000000",
   "permission": {
-    "read": {"*": "ask", "/tmp/*": "allow", "src/*": "allow", "~/.ssh/*": "deny"},
+    "read": {"*": "ask", "/tmp/*": "allow", "src/*": "allow", "src/data:/notes/*": "allow", "~/.ssh/*": "deny"},
     "external_directory": {"$HOME/share/*": "allow", "local:C:/data/*": "allow", "{env:DATA_DIR}/*": "allow", "/maybe/*": "{env:ACCESS}"},
     "bash": {"cat /tmp/*": "allow"},
     "edit": "allow",
@@ -90,7 +90,7 @@ func TestProfilePathGrantsStayOnTheProfilesOwnMachine(t *testing.T) {
   "timeout": {env:TIMEOUT},
   "username": "90817263545000000",
   "permission": {
-    "read": {"*": "ask", "src/*": "allow", "~/.ssh/*": "deny"},
+    "read": {"*": "ask", "src/*": "allow", "src/data:/notes/*": "allow", "~/.ssh/*": "deny"},
     "external_directory": { "/maybe/*": "{env:ACCESS}"},
     "bash": {"cat /tmp/*": "allow"},
     "edit": "allow",

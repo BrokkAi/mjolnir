@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -251,16 +252,17 @@ func omitFromOpencode(data []byte) ([]byte, []string, error) {
 	return []byte(restore(string(output))), omitted, err
 }
 
+// opencodeMachine matches the name of a machine or workspace before a path. Any
+// other colon is part of the path itself.
+var opencodeMachine = regexp.MustCompile(`^(?:[a-z][a-z0-9-]+|wrk_[^/\\:]*):`)
+
 // opencodeResourcePath reads a member of an action's table: a path, which can
 // follow the name of a machine and a colon, and what the rule does.
 func opencodeResourcePath(resource string, effect any) string {
-	if effect != "allow" {
+	if effect != "allow" || !machinePath(opencodeMachine.ReplaceAllString(resource, "")) {
 		return ""
 	}
-	if _, path, named := strings.Cut(resource, ":"); machinePath(resource) || named && machinePath(path) {
-		return resource
-	}
-	return ""
+	return resource
 }
 
 func antigravityRulePath(key string, entry any) string {
