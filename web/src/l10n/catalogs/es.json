@@ -7,9 +7,7 @@
     },
     "checkpoint": {
       "None": "Ninguno",
-      "Present": "Presente",
-      "none": "ninguno",
-      "present": "presente"
+      "Present": "Presente"
     },
     "container size": {
       "None": "Ninguno"
@@ -249,10 +247,6 @@
     "%d review": {
       "one": "%d revisión",
       "other": "%d revisiones"
-    },
-    "%d review has run on this session.": {
-      "one": "%d revisión se ha ejecutado en esta sesión.",
-      "other": "%d revisiones se han ejecutado en esta sesión."
     },
     "%d review · Local %d%% · Stage 2 %d%% · %s": {
       "one": "%d revisión · Local %d %% · Etapa 2 %d %% · %s",
@@ -1091,7 +1085,6 @@
     "No quota windows reported.": "No se informó ninguna ventana de cuota.",
     "No recovery copy is saved; only the session history can be resumed.": "No se guarda ninguna copia de recuperación; solo se podrá reanudar el historial de la sesión.",
     "No results": "Sin resultados",
-    "No review has run on this session.": "No se ha ejecutado ninguna revisión en esta sesión.",
     "No reviewers yet": "Aún no hay revisores",
     "No session matches “%s”.": "Ninguna sesión coincide con «%s».",
     "No sessions are waiting for you.": "Ninguna sesión te está esperando.",
@@ -1285,7 +1278,6 @@
     "Repair tracking and recheck": "Reparar el seguimiento y volver a comprobar",
     "Replace additional mounts": "Reemplazar los montajes adicionales",
     "Reply": "Responder",
-    "Repository": "Repositorio",
     "Repository source": "Origen del repositorio",
     "Requires a project directory.": "Requiere un directorio de proyecto.",
     "Reserved CPUs": "CPU reservadas",
@@ -1329,7 +1321,6 @@
     "Review check-in · Round %d": "Consulta de revisión · ronda %d",
     "Review mode": "Modo de revisión",
     "Review on push": "Revisión al hacer push",
-    "Review: %s": "Revisión: %s",
     "Reviewer": "Revisor",
     "Reviewers": "Revisores",
     "Reviewers (%d)": "Revisores (%d)",
@@ -1457,7 +1448,6 @@
     "Starting Mjolnir…": "Iniciando Mjolnir…",
     "Starting a shell…": "Iniciando un shell…",
     "Starting dictation…": "Iniciando el dictado…",
-    "State": "Estado",
     "Status: %s": "Estado: %s",
     "Steer": "Redirigir",
     "Steer & resume": "Indicar y reanudar",

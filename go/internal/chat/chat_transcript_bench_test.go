@@ -96,8 +96,8 @@ func BenchmarkLongConversationDrag(b *testing.B) {
 			chat := ChatStateFromMaterialized(session, nil, nil)
 			var older []core.ChatEntry
 			if history {
-				older = slices.Clone(chat.entries[:len(chat.entries)-client.TailSeedItems])
-				chat.entries = slices.Clone(chat.entries[len(older):])
+				older = slices.Clone(chat.entries.Range(0, chat.entries.Len()-client.TailSeedItems))
+				chat.entries = client.NewEntryList(chat.entries.Range(len(older), chat.entries.Len()))
 			}
 			drawnTranscript(chat, 240, 70)
 			geometry, ok := chat.transcriptScrollbar.pointer.Geometry()
@@ -106,8 +106,7 @@ func BenchmarkLongConversationDrag(b *testing.B) {
 			}
 			scrollbarMouse(chat, tea.MouseClickMsg{}, geometry.Thumb.Min.X, geometry.Thumb.Min.Y)
 			if history {
-				chat.entries = append(older, chat.entries...)
-				chat.invalidateRenderCache()
+				chat.entries.Update(func(entries []core.ChatEntry) []core.ChatEntry { return append(older, entries...) })
 			}
 			middle := geometry.Track.Min.Y + geometry.Track.Dy()/2
 			b.ReportAllocs()

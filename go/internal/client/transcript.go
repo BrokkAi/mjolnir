@@ -67,11 +67,10 @@ const (
 )
 
 // EntryCollapse is one entry's collapse state. One struct with a kind: End
-// and Fingerprint belong to Summary. The zero value is None.
+// belongs to Summary. The zero value is None.
 type EntryCollapse struct {
-	Kind        EntryCollapseKind
-	End         int
-	Fingerprint uint64
+	Kind EntryCollapseKind
+	End  int
 }
 
 const BrowserLineBytes = 4 * 1024
@@ -1272,14 +1271,6 @@ func EntryRenderFingerprint(entry *core.ChatEntry) uint64 {
 	return hasher.Sum64()
 }
 
-func CollapseRevisionFingerprint(entries []core.ChatEntry) uint64 {
-	var accumulated uint64
-	for i := range entries {
-		accumulated = accumulated*31 + EntryRenderFingerprint(&entries[i])
-	}
-	return accumulated
-}
-
 // CollapsedSessionRestartStates marks all but the newest restart in each run
 // of restart markers. Entries omitted from the selected feed do not
 // interrupt a run, because they cannot be visible between the markers. Raw
@@ -1421,11 +1412,7 @@ func EntryCollapseStates(entries []core.ChatEntry, mode TranscriptRenderMode, to
 			}
 		}
 		if thoughts > 1 || completed > 1 || toolPrecedesThought {
-			// A member's update does not bump the head's revision, so fold
-			// the streak's revisions into the head's state: its cached rows
-			// then drop whenever any member changes.
-			fingerprint := CollapseRevisionFingerprint(members)
-			states[start] = EntryCollapse{Kind: EntryCollapseSummary, End: end, Fingerprint: fingerprint}
+			states[start] = EntryCollapse{Kind: EntryCollapseSummary, End: end}
 			// Omitted members render nothing either way, so one state covers
 			// everything the head speaks for.
 			for i := start + 1; i < end; i++ {
