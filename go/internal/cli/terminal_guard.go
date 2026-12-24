@@ -88,6 +88,10 @@ const terminalExitWait = 2 * terminalInputStopWait
 // closed at any point and undoes what was done by then.
 type terminalGuard struct {
 	console uv.Console
+	// interrupt is called for each Ctrl-C typed while enter asks its
+	// questions, and ends enter's termination. It is set before enter, or left
+	// nil where nothing ends the entry.
+	interrupt func()
 
 	// mu is held for each write to the terminal, for each step of enter, and
 	// while the terminal is given back, so nothing is written or taken during
@@ -131,7 +135,8 @@ type terminalGuard struct {
 }
 
 // errTerminalEntryInterrupted is why enter gave the terminal back: a
-// termination signal arrived before it had taken the whole terminal.
+// termination signal arrived, or Ctrl-C was typed, before it had taken the
+// whole terminal.
 var errTerminalEntryInterrupted = errors.New("interrupted while taking the terminal") //l10n:ignore a sentinel the callers handle, never shown
 
 // enterAndStartInput takes the terminal and starts reading its input. When
@@ -176,10 +181,10 @@ func (g *terminalGuard) enterAndStartInput(termination context.Context, askBackg
 }
 
 // enter takes the terminal (TerminalGuard::enter). termination ends at the
-// first termination signal, which stops the entry. The entry can wait seconds
-// for the terminal to answer, so the caller must handle signals before it
-// calls enter, with closeForExit for a forced exit. On every failure the
-// terminal is given back.
+// first termination signal, or when interrupt is called for a typed Ctrl-C,
+// which stops the entry. The entry can wait seconds for the terminal to
+// answer, so the caller must handle signals before it calls enter, with
+// closeForExit for a forced exit. On every failure the terminal is given back.
 //
 // It calls askBackground in raw mode, before the input is read, whatever
 // theme is configured.

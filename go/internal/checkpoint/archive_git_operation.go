@@ -196,13 +196,12 @@ func uniquePaths(entries []core.SavedUnmergedEntry) []string {
 	return paths
 }
 
-// operationCollect reads the operation `repository` is in the middle of, or
-// nil when it has no unmerged entries and no operation in progress. nil
-// leaves the snapshot exactly as it was before operations were captured.
-// (Rust: operation::collect.)
-func operationCollect[B repositoryPayloadBody](runner GitCommandRunner, repository string, payloads capturePayloads[B]) (*collectedOperation[B], error) {
-	listed, err := gitBytes(runner, repository, []string{"ls-files", "--unmerged", "-z"}, nil,
-		"inspect clone merge conflicts")
+// unmergedEntries lists the unmerged entries of repository's index, or of the
+// index env names, by path and then stage.
+func unmergedEntries(runner GitCommandRunner, repository string, env [][2]string) ([]core.SavedUnmergedEntry, error) {
+	listed, err := gitSuccess(runner, repository, &GitCommand{
+		Arguments: []string{"ls-files", "--unmerged", "-z"}, Env: env,
+	}, "inspect merge conflicts")
 	if err != nil {
 		return nil, err
 	}
@@ -245,6 +244,18 @@ func operationCollect[B repositoryPayloadBody](runner GitCommandRunner, reposito
 			Mode:   parts[0],
 			Object: parts[1],
 		})
+	}
+	return unmerged, nil
+}
+
+// operationCollect reads the operation `repository` is in the middle of, or
+// nil when it has no unmerged entries and no operation in progress. nil
+// leaves the snapshot exactly as it was before operations were captured.
+// (Rust: operation::collect.)
+func operationCollect[B repositoryPayloadBody](runner GitCommandRunner, repository string, payloads capturePayloads[B]) (*collectedOperation[B], error) {
+	unmerged, err := unmergedEntries(runner, repository, nil)
+	if err != nil {
+		return nil, err
 	}
 	names := slices.Concat(stateFiles[:], stateDirectories[:])
 	locations, err := gitPaths(runner, repository, names)
