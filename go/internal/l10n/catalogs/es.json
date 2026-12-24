@@ -720,6 +720,10 @@
       "one": "%d archivo sin seguimiento no se conservará (los archivos ignorados nunca se conservan):",
       "other": "%d archivos sin seguimiento no se conservarán (los archivos ignorados nunca se conservan):"
     },
+    "%d untracked item will not be kept": {
+      "one": "%d elemento sin seguimiento no se conservará",
+      "other": "%d elementos sin seguimiento no se conservarán"
+    },
     "%d update": {
       "one": "%d novedad",
       "other": "%d novedades"
@@ -1718,6 +1722,7 @@
     "Could not remember this conversation: %s": "No se pudo recordar esta conversación: %s",
     "Could not remove project: %s": "No se pudo quitar el proyecto: %s",
     "Could not rename %s: %s": "No se pudo renombrar %s: %s",
+    "Could not repair Git tracking: %s": "No se pudo reparar el seguimiento de Git: %s",
     "Could not report dashboard input: %v": "No se pudo informar de la entrada en el tablero: %v",
     "Could not request an availability check: %s": "No se pudo solicitar una comprobación de disponibilidad: %s",
     "Could not resolve the build cache defaults: %s": "No se pudieron resolver los valores predeterminados de la caché de compilación: %s",
@@ -1987,7 +1992,6 @@
     "EC2 selector changed targets while waiting for its lock": "El selector de EC2 cambió de destino mientras esperaba su bloqueo",
     "EC2 still lists instance %s; run destroy without --forget-uncertain": "EC2 todavía lista la instancia %s; ejecuta destroy sin --forget-uncertain",
     "Earlier messages": "Mensajes anteriores",
-    "Earlier messages failed to load: %v": "Falló la carga de los mensajes anteriores: %v",
     "Earlier turns were compacted by the native harness.": "El harness nativo compactó los turnos anteriores.",
     "Earliest action start (use session overlap if unknown)": "Inicio mínimo de la acción (si se desconoce, usar el solapamiento de la sesión)",
     "Edit CPU, memory, and mounts for the next time the container is created.": "Editar la CPU, la memoria y los montajes para la próxima vez que se cree el contenedor.",
@@ -2272,6 +2276,8 @@
     "Hourly": "Por hora",
     "How new sessions on runtimes that ask for approvals handle Claude's permissions. Auto: Claude's classifier approves or denies each action. Accept edits: file edits run, everything else asks you. Manual: every action that needs permission asks you. Runtimes that allow all actions always bypass permissions.": "Cómo gestionan los permisos de Claude las sesiones nuevas en entornos de ejecución que piden aprobaciones. Auto: el clasificador de Claude aprueba o deniega cada acción. Aceptar las ediciones: las ediciones de archivos se ejecutan y todo lo demás te lo pregunta. Manual: cada acción que necesita permiso te lo pregunta. Los entornos de ejecución que permiten todas las acciones siempre omiten los permisos.",
     "How to be told when a session you are not looking at asks a question, fails, or finishes.": "Cómo recibir un aviso cuando una sesión que no estás mirando hace una pregunta, falla o termina.",
+    "I understand all untracked files, nested repositories and stashes across this session (all repositories and linked worktrees), and any keep files this Move does not carry, including unreadable or newly changed files, will be discarded.": "Entiendo que se descartarán todos los archivos sin seguimiento, repositorios anidados y stashes de esta sesión (todos los repositorios y árboles de trabajo vinculados), y los archivos de conservación que este traslado no lleve, incluidos los archivos ilegibles o modificados recientemente.",
+    "I understand that Git operations in progress across this session will be aborted.": "Entiendo que se cancelarán las operaciones de Git en curso en toda esta sesión.",
     "IAM instance profile %s has an unexpected role": "El perfil de instancia de IAM %s tiene un rol inesperado",
     "IAM role %s already exists for a different purpose": "El rol de IAM %s ya existe con otro propósito",
     "ID": "ID",
@@ -3884,8 +3890,7 @@
     "Switch to workspace by number": "Ir al espacio de trabajo por número",
     "Switched from %s / %s to %s / %s in place; the workspace and environment were kept. Queued work was accepted. The interrupted prompt was not replayed.": "Cambio de %s / %s a %s / %s in situ; se conservaron el espacio de trabajo y el entorno. El trabajo en cola se aceptó. El prompt interrumpido no se volvió a enviar.",
     "Switched from %s / %s to %s / %s in place; the workspace and environment were kept. Queued work was discarded; ready and idle. The interrupted prompt was not replayed.": "Cambio de %s / %s a %s / %s in situ; se conservaron el espacio de trabajo y el entorno. El trabajo en cola se descartó; sesión lista e inactiva. El prompt interrumpido no se volvió a enviar.",
-    "Switched from %s to %s in place because %s; the workspace and environment were kept. Continuing the interrupted work. Queued work was accepted.": "Cambio de %s a %s in situ porque %s; se conservaron el espacio de trabajo y el entorno. Se continúa con el trabajo interrumpido. El trabajo en cola se aceptó.",
-    "Switched from %s to %s in place because %s; the workspace and environment were kept. Continuing the interrupted work. Queued work was discarded; ready and idle.": "Cambio de %s a %s in situ porque %s; se conservaron el espacio de trabajo y el entorno. Se continúa con el trabajo interrumpido. El trabajo en cola se descartó; sesión lista e inactiva.",
+    "Switched from %s to %s in place because %s; the workspace and environment were kept. Queued work was accepted.": "Cambio de %s a %s in situ porque %s; se conservaron el espacio de trabajo y el entorno. El trabajo en cola se aceptó.",
     "Symbols": "Símbolos",
     "Sync keep files to S3": "Sincronizar archivos keep con S3",
     "Sync session keep files to S3": "Sincronizar archivos keep de la sesión con S3",
@@ -5760,6 +5765,7 @@
     "the session's worker did not answer: %s": "el worker de la sesión no respondió: %s",
     "the suspension did not finish": "la suspensión no terminó",
     "the target's permission mode decides it": "lo decide el modo de permisos del destino",
+    "the terminal closed while the dashboard was open": "el terminal se cerró mientras el tablero estaba abierto",
     "the tool call %s ran for %s, with no activity from the harness for %s, which is past the limit on a single tool call, so mj failed the turn. Raise or remove that limit with %s (milliseconds, 0 removes it)": "la llamada a herramienta %s se ejecutó durante %s, sin actividad del harness durante %s, lo que supera el límite de una sola llamada a herramienta, así que mj dio el turno por fallido. Aumenta o quita ese límite con %s (milisegundos, 0 lo quita)",
     "the turn ended as %s": "el turno terminó como %s",
     "the workspace name \"default\" is reserved: it holds sessions made before Mjolnir had workspaces; choose another name": "el nombre de espacio de trabajo \"default\" está reservado: contiene las sesiones creadas antes de que Mjolnir tuviera espacios de trabajo; elige otro nombre",

@@ -41,7 +41,7 @@ func killProcessGroup(int) {}
 // terminateProcessGroup asks nothing on Windows: the only request a console
 // program gets is a console event, and a captured child does not share this
 // process's console.
-func terminateProcessGroup(int) bool { return false }
+func terminateProcessGroup(int, time.Duration) {}
 
 // OwnedJob is a Windows job object that kills its processes when closed
 // (Rust's OwnedJob).
@@ -80,6 +80,10 @@ func spawnOwnedChild(command *exec.Cmd) (*childJob, error) {
 //
 // Once stdout or stderr passes maxBytes, the job is closed and the call fails.
 func CaptureUntilOwnerExits(ctx context.Context, command *exec.Cmd, maxBytes int) (ProcessOutput, error) {
+	// An ended ctx starts nothing, as in CaptureWithInput.
+	if err := ctx.Err(); err != nil {
+		return ProcessOutput{}, err
+	}
 	// A descendant can hold the output pipes for as long as it runs. Closing
 	// the job then ends it.
 	command.WaitDelay = ioDrainTimeout

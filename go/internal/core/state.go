@@ -4176,6 +4176,17 @@ func (r *SessionRecord) TargetRuntimeSettings(config *Config) (*TargetRuntimeSet
 	return TargetRuntimeSettingsFor(r.ID, r.TargetTemplateID, r.MachineID, r.Target, r.TargetRuntime, config)
 }
 
+// HostOS is the system of this session's host, which decides how the names in
+// its profile's environment are read. A session whose target settings are
+// gone has no other answer than this machine's system.
+func (r *SessionRecord) HostOS(config *Config) SshHostOs {
+	runtime, err := r.TargetRuntimeSettings(config)
+	if err != nil {
+		return ThisMachineOS()
+	}
+	return runtime.HostOS()
+}
+
 // PublicError is the recorded failure that is safe to publish whatever
 // state this session is in, because the controller wrote it for the person
 // rather than copying an error chain into it.
@@ -5844,10 +5855,12 @@ func ShortID(id string) string {
 }
 
 type RecoveryCandidate struct {
-	SessionID        string           `json:"session_id"`
-	TargetTemplateID string           `json:"target_template_id"`
-	Locator          TargetLocator    `json:"locator"`
-	Ownership        *WorkerOwnership `json:"ownership"`
+	SessionID        string `json:"session_id"`
+	TargetTemplateID string `json:"target_template_id"`
+	// Locator's workspace storage is always the container layer for a Podman
+	// worker, because a scan does not read its mounts. Adoption does.
+	Locator   TargetLocator    `json:"locator"`
+	Ownership *WorkerOwnership `json:"ownership"`
 	// InstanceID is the instance that created the worker, from its label or
 	// tag, else from the ownership marker. Nil means an older build left no
 	// stamp.

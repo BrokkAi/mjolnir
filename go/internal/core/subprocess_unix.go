@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -38,9 +39,13 @@ func killProcessGroup(pid int) {
 	TerminateProcessGroup(pid, syscall.SIGKILL)
 }
 
-func terminateProcessGroup(pid int) bool {
+// terminateProcessGroup sends SIGTERM and waits until the group is gone or
+// grace has passed. The owner of the leader reaps it meanwhile.
+func terminateProcessGroup(pid int, grace time.Duration) {
 	TerminateProcessGroup(pid, syscall.SIGTERM)
-	return true
+	for deadline := time.Now().Add(grace); syscall.Kill(-pid, 0) == nil && time.Now().Before(deadline); {
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 // ProcessBirthIdentity is the birth identity of process pid.

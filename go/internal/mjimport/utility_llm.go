@@ -999,7 +999,7 @@ const dshDefaultBaseURL = "https://api.deepseek.com"
 // `/v1/chat/completions`; DeepSeek's own host serves both, and no other host
 // is known to.
 func dshDeepseekBaseURL(profile *core.HarnessProfile) (string, bool) {
-	base, ok := profile.Environment.Get("DEEPSEEK_BASE_URL")
+	base, ok := profile.Environment.Get("DEEPSEEK_BASE_URL", core.ThisMachineOS())
 	if !ok {
 		base = dshDefaultBaseURL
 	}
@@ -1093,7 +1093,7 @@ func backendForProfile(profile *core.HarnessProfile) (anvilclient.LlmBackend, er
 	// profile environment variable the provider names.
 	if provider, err := profile.CodexProvider(); err == nil && provider != nil && provider.Kind() == core.CodexProviderKindDeepSeek {
 		if custom := provider.Custom(); custom != nil {
-			key, ok := profile.CodexProviderAPIKey()
+			key, ok := profile.CodexProviderAPIKey(core.ThisMachineOS())
 			key = strings.TrimSpace(key)
 			if !ok || key == "" {
 				return nil, nil
@@ -1118,10 +1118,10 @@ func backendForProfile(profile *core.HarnessProfile) (anvilclient.LlmBackend, er
 		return anvilclient.GrokClientLoadWithConfig(anvilclient.GrokClientConfigFromHome(profile.Home))
 	case core.HarnessKindKimi:
 		config := anvilclient.KimiBackendConfigFromHome(profile.Home)
-		if baseURL, ok := profile.Environment.Get("KIMI_CODE_BASE_URL"); ok {
+		if baseURL, ok := profile.Environment.Get("KIMI_CODE_BASE_URL", core.ThisMachineOS()); ok {
 			config.BaseURL = baseURL
 		}
-		if raw, ok := profile.Environment.Get("KIMI_CODE_CUSTOM_HEADERS"); ok {
+		if raw, ok := profile.Environment.Get("KIMI_CODE_CUSTOM_HEADERS", core.ThisMachineOS()); ok {
 			for _, line := range utilityLines(raw) {
 				name, value, ok := strings.Cut(line, ":")
 				if !ok {
@@ -1138,7 +1138,7 @@ func backendForProfile(profile *core.HarnessProfile) (anvilclient.LlmBackend, er
 				config.CustomHeaders.Set(name, value)
 			}
 		}
-		auth, err := accounts.NewKimiAuth(profile.Home, profile.Environment.Resolved())
+		auth, err := accounts.NewKimiAuth(profile.Home, profile.Environment.Resolved(core.ThisMachineOS()))
 		if err != nil {
 			return nil, err
 		}
@@ -1152,7 +1152,7 @@ func backendForProfile(profile *core.HarnessProfile) (anvilclient.LlmBackend, er
 		return config.BuildWithTokenProvider(auth)
 	case core.HarnessKindMuse, core.HarnessKindMuseNative:
 		config := anvilclient.MetaClientConfigFromHome(profile.Home)
-		if baseURL, ok := profile.Environment.Get("TBH_MINT_BASE_URL"); ok {
+		if baseURL, ok := profile.Environment.Get("TBH_MINT_BASE_URL", core.ThisMachineOS()); ok {
 			config.MintBaseURL = baseURL
 		} else if baseURL, ok := os.LookupEnv("TBH_MINT_BASE_URL"); ok {
 			config.MintBaseURL = baseURL
@@ -1162,8 +1162,8 @@ func backendForProfile(profile *core.HarnessProfile) (anvilclient.LlmBackend, er
 		// DSH reaches the same chat-completions endpoint with the key its
 		// sessions read, when the profile has one.
 		var key *string
-		if envKey, ok := profile.Kind.APIKeyVariable(); ok && profile.SuppliesAPIKey(envKey) {
-			if value, ok := profile.Environment.Get(envKey); ok {
+		if envKey, ok := profile.Kind.APIKeyVariable(); ok && profile.SuppliesAPIKey(envKey, core.ThisMachineOS()) {
+			if value, ok := profile.Environment.Get(envKey, core.ThisMachineOS()); ok {
 				trimmed := strings.TrimSpace(value)
 				key = &trimmed
 			}

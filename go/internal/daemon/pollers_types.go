@@ -67,9 +67,19 @@ func (QuotaUpdateFinished) isQuotaUpdate()    {}
 type WorkerPollTarget = sessiontypes.RelaySessionTarget
 
 type capacityPollUpdate struct {
-	target                core.DeploymentCapacityTarget
-	Result                async.Result[*core.DeploymentCapacityUsage]
+	target core.DeploymentCapacityTarget
+	// Result is the reading of the whole target. It is nil when only some
+	// instances of a fleet were probed, for their storage: that says nothing
+	// about the fleet's totals.
+	Result                *async.Result[*core.DeploymentCapacityUsage]
 	SampledAtEpochSeconds uint64
+	// Storage is the free space of every machine that answered, also when
+	// Result is a failure because another instance of the fleet did not.
+	Storage []core.HostStorageSample
+	// StorageSampledAtEpochSeconds is when the probe began. An instance can
+	// answer long before the probe ends, so the end would make a reading from
+	// before a failed write look like one from after it.
+	StorageSampledAtEpochSeconds uint64
 	// The newest refresh request taken before the probe that produced
 	// `result` started. The probe measured the host after that request, so
 	// the result answers it; a request taken later is not answered.

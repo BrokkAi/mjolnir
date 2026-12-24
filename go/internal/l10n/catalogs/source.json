@@ -2226,6 +2226,12 @@
       ],
       "other": "%d untracked files will not be kept (ignored files are never kept):"
     },
+    "%d untracked item will not be kept": {
+      "in": [
+        "internal/tui/wizards_move_consent.go"
+      ],
+      "other": "%d untracked items will not be kept"
+    },
     "%d update": {
       "in": [
         "internal/tui/render_sessions.go"
@@ -5215,7 +5221,8 @@
     },
     "Blockers:": {
       "in": [
-        "internal/cli/main.go"
+        "internal/cli/main.go",
+        "internal/tui/wizards_render.go"
       ]
     },
     "Branch": {
@@ -7067,6 +7074,11 @@
         "internal/cli/dashboard_io.go"
       ]
     },
+    "Could not repair Git tracking: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "Could not report dashboard input: %v": {
       "in": [
         "internal/cli/dashboard_auto_afk.go"
@@ -8368,11 +8380,6 @@
     "Earlier messages": {
       "in": [
         "internal/chat/chat_earlier.go"
-      ]
-    },
-    "Earlier messages failed to load: %v": {
-      "in": [
-        "internal/chat/chat_active.go"
       ]
     },
     "Earlier turns were compacted by the native harness.": {
@@ -9765,6 +9772,16 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "I understand all untracked files, nested repositories and stashes across this session (all repositories and linked worktrees), and any keep files this Move does not carry, including unreadable or newly changed files, will be discarded.": {
+      "in": [
+        "internal/tui/wizards_move_consent.go"
+      ]
+    },
+    "I understand that Git operations in progress across this session will be aborted.": {
+      "in": [
+        "internal/tui/wizards_move_consent.go"
+      ]
+    },
     "IAM instance profile %s has an unexpected role": {
       "in": [
         "internal/controller/ec2_create.go"
@@ -10382,7 +10399,8 @@
     },
     "Keep directory contents to discard (%s):": {
       "in": [
-        "internal/cli/main.go"
+        "internal/cli/main.go",
+        "internal/tui/wizards_move_consent.go"
       ]
     },
     "Keep editing": {
@@ -13126,7 +13144,8 @@
     },
     "PgUp/PgDn scroll": {
       "in": [
-        "internal/chat/chat_elicitation.go"
+        "internal/chat/chat_elicitation.go",
+        "internal/tui/dialogs_render.go"
       ]
     },
     "PgUp/PgDn scroll the full details. Esc dismisses.": {
@@ -17687,22 +17706,17 @@
     },
     "Switched from %s / %s to %s / %s in place; the workspace and environment were kept. Queued work was accepted. The interrupted prompt was not replayed.": {
       "in": [
-        "internal/controller/controller_move_session_admit.go"
+        "internal/core/state_session_move.go"
       ]
     },
     "Switched from %s / %s to %s / %s in place; the workspace and environment were kept. Queued work was discarded; ready and idle. The interrupted prompt was not replayed.": {
       "in": [
-        "internal/controller/controller_move_session_admit.go"
+        "internal/core/state_session_move.go"
       ]
     },
-    "Switched from %s to %s in place because %s; the workspace and environment were kept. Continuing the interrupted work. Queued work was accepted.": {
+    "Switched from %s to %s in place because %s; the workspace and environment were kept. Queued work was accepted.": {
       "in": [
-        "internal/controller/controller_move_session_admit.go"
-      ]
-    },
-    "Switched from %s to %s in place because %s; the workspace and environment were kept. Continuing the interrupted work. Queued work was discarded; ready and idle.": {
-      "in": [
-        "internal/controller/controller_move_session_admit.go"
+        "internal/core/state_session_move.go"
       ]
     },
     "Symbols": {
@@ -21237,7 +21251,7 @@
     },
     "at least %s": {
       "in": [
-        "internal/cli/api_commands.go"
+        "internal/core/move_workspace.go"
       ]
     },
     "at most 32 attached directories are allowed": {
@@ -26019,7 +26033,7 @@
     },
     "size unknown": {
       "in": [
-        "internal/cli/api_commands.go"
+        "internal/core/move_workspace.go"
       ]
     },
     "sizing failed": {
@@ -26989,6 +27003,11 @@
         "internal/core/config_harness.go"
       ]
     },
+    "the terminal closed while the dashboard was open": {
+      "in": [
+        "internal/cli/dashboard_run.go"
+      ]
+    },
     "the tool call %s ran for %s, with no activity from the harness for %s, which is past the limit on a single tool call, so mj failed the turn. Raise or remove that limit with %s (milliseconds, 0 removes it)": {
       "in": [
         "internal/worker/acp_drive.go"
@@ -27399,7 +27418,8 @@
     },
     "transcript projection failed: %s": {
       "in": [
-        "internal/chat/chat_active.go"
+        "internal/chat/chat_active.go",
+        "internal/chat/chat_active_io.go"
       ]
     },
     "transfer route: %s": {

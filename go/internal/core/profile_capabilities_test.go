@@ -469,7 +469,7 @@ func TestCapabilityViewWaitsForItsCapturedKeys(t *testing.T) {
 	resolved := DeepClone(config)
 	profile := resolved.Profiles["grok1"]
 	profile.Environment.inherit("MJ_TEST_INHERITED_PROVIDER_KEY")
-	if _, ok := profile.Environment.Get("MJ_TEST_INHERITED_PROVIDER_KEY"); !ok {
+	if _, ok := profile.Environment.Get("MJ_TEST_INHERITED_PROVIDER_KEY", ThisMachineOS()); !ok {
 		t.Fatal("provider key was not inherited")
 	}
 	resolved.Profiles["grok1"] = profile

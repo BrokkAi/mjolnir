@@ -305,6 +305,9 @@ To see it working, use an isolated test instance named `snapshot-test`:
 - Decision (2026-12-24, #2437): restore no longer runs `git stash apply --index <work>`. It runs `git read-tree --reset -u --no-recurse-submodules <work>` for the files and `git read-tree --reset <work>^2` for the index. Capture still uses `git stash create`.
   Rationale: HEAD is already the commit the working state was made from, so both trees are known and there is nothing to merge. `git stash apply --index` makes a patch of the staged changes, which leaves out a submodule marked `ignore = all`; when that was the only staged change, `git apply` refused the empty patch and the restore failed. It also refused an unstaged edit to a committed CRLF file under `eol=crlf`, which Git reports as modified straight after checkout. `--reset -u` can overwrite an untracked file, as the `git reset --hard` before it can, so restore must keep running only in a checkout Mjolnir made for that restore.
   Date/Author: 2026-12-24, implementer.
+- Decision (2026-12-24, #2476 and #2477): capture no longer runs `git stash create`. `workingTrees` writes the index and the working tree as trees on a private index, for live and archive capture alike, and capture commits them in the shape a stash has: `<work>` with parents HEAD and the index commit.
+  Rationale: `git stash create` reads the changed paths from HEAD and looks each up again, which Git refuses below a symbolic link, so a link in place of a tracked directory stopped the capture. It also skips a directory that has replaced a file and keeps the file. `git diff --raw` already says which paths are gone. The snapshot format does not change.
+  Date/Author: 2026-12-24, implementer.
 
 ## Outcomes & Retrospective
 
@@ -454,7 +457,8 @@ case. `session_inventory` and `workspace_inventory` return `WorkspaceInventory` 
    advertisement uses cached origin tracking refs. `origin_tracking_objects` selects unambiguous
    fetch-refspec mappings, and capture issues a notice for stale exclusions or full history.
    An explicit `ExclusionSource::Commits` supplies the cutoffs instead.
-4. Use `git stash create` on a private index to save staged and unstaged tracked edits. Strip any
+4. Write the index and the working tree as trees from a private index (`workingTrees`) and commit them
+   in the shape of a stash, to save staged and unstaged tracked edits. Strip any
    untracked parent from saved stash entries while keeping their tracked contents and messages.
    Record each checkout's index gitlinks separately, and record the path and HEAD of each initialized
    submodule. For managed capture, an initialized submodule must have clean tracked state, no active
@@ -928,7 +932,10 @@ The Git commands at the heart of capture and restore, shown for one managed chec
 
     git ls-remote origin                          # objects-only fetch of missing advertised tips follows
     git for-each-ref --format='%(refname) %(objectname)'   # pin the cut
-    git stash create                              # -> <work> or empty
+    git write-tree                                # on a private index -> <index-tree>
+    git diff --raw -z                             # what changed on disk, and what is gone
+    git update-index --force-remove / --add --remove; git write-tree   # -> <work-tree>
+    git commit-tree <work-tree> -p <head> -p <index-commit>            # -> <work>, or none if nothing changed
     git stash list --format=%H%x00%gs             # stash entries to keep
     printf '%s\n' <feature> <v1> <work> <stash...> --not <origin refs and tags> \
         | git pack-objects --revs snap        # writes snap-<hash>.pack and .idx

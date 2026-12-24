@@ -2366,10 +2366,12 @@ func (c *Controller) restartAfterRefusedOriginDelta(ctx context.Context, admissi
 // Restart a retained cross-target Move source in place after tearing down
 // a failed or interrupted destination (before `DestinationOwns`).
 //
-// Returns `Ok(true)` when the source worker and agent were restarted and
-// `SessionState::Running` was restored; `Ok(false)` when this session did
+// Returns `Ok(true)` when the source is back in service, Running or Parked,
+// and the Move has released its hold on it; `Ok(false)` when this session did
 // not use `OriginDeltaSuspend` quiescence (e.g. a legacy sealed source).
-func (c *Controller) restartRetainedMoveSource(ctx context.Context, admission *core.SessionAdmission, sessionID string, previous *core.SessionRecord, executor core.CommandExecutor) (bool, error) {
+func (c *Controller) restartRetainedMoveSource(ctx context.Context, admission *core.SessionAdmission, operation *core.MoveOperation, previous *core.SessionRecord, executor core.CommandExecutor) (bool, error) {
+	sessionID := operation.Selection.SessionID
+	released := core.MoveMachineEvent{Kind: core.MoveMachineEventKindSourceReleased}
 	record := c.State.Sessions.GetShared(sessionID)
 	if record == nil {
 		return false, nil
@@ -2429,6 +2431,7 @@ func (c *Controller) restartRetainedMoveSource(ctx context.Context, admission *c
 		if err := c.parkQuiescentSession(ctx, sessionID, executor, cleanup, errors.New("Move failed; source returned to Parked")); err != nil {
 			return false, err
 		}
+		core.MoveMachineStep(operation, released)
 		if err := controllerClearSuspendRecords(attempt, executor, cleanup); err != nil {
 			return false, err
 		}
@@ -2458,6 +2461,7 @@ func (c *Controller) restartRetainedMoveSource(ctx context.Context, admission *c
 		slog.Warn("could not clear worker suspend records after restarting Move source",
 			"session_id", sessionID, "cleanup", alternateErrorText(cleanup))
 	}
+	core.MoveMachineStep(operation, released)
 	return true, nil
 }
 
@@ -2999,7 +3003,7 @@ func (c *Controller) failInterruptedLifecycleWith(sessionID string, cause string
 // Returns whether anything changed.
 func (c *Controller) FailUnreadySession(sessionID string, cause string, observedState core.SessionState, observedUpdatedAt string) (bool, error) {
 	if record := c.State.Sessions.GetShared(sessionID); record != nil {
-		cause = launchFailureText(&c.Config, record.LastProfile, cause, "resume the session in its existing environment")
+		cause = launchFailureText(&c.Config, record, cause, "resume the session in its existing environment")
 	}
 	record, err := store.FailUnreadySession(sessionID, cause, observedState, observedUpdatedAt)
 	if err != nil {
@@ -4159,6 +4163,7 @@ func (c *Controller) forceDestroySessionSteps(ctx context.Context, sessionID str
 			_, drained := sessionruntime.DrainRetiredLogins(
 				ctx,
 				client,
+				session.HostOS(&c.Config),
 				pending,
 				func(id string) (*core.HarnessProfile, bool) {
 					profile, ok := c.Config.Profiles[id]

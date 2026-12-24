@@ -60,7 +60,7 @@ func ProfileLoginStatus(profileID string, profile *core.HarnessProfile, executor
 	// home, so check it before the ordinary login file. A token supplied by
 	// the profile's own environment is a login too.
 	if profile.Kind == core.HarnessKindClaude {
-		token, ok := profile.Environment.Get("CLAUDE_CODE_OAUTH_TOKEN")
+		token, ok := profile.Environment.Get("CLAUDE_CODE_OAUTH_TOKEN", core.ThisMachineOS())
 		if harnessAuthIsFile(core.ClaudeOauthTokenPath(profileID)) ||
 			(ok && strings.TrimSpace(token) != "") {
 			return core.LoginStatusSignedIn{}
@@ -68,7 +68,7 @@ func ProfileLoginStatus(profileID string, profile *core.HarnessProfile, executor
 	}
 	switch scheme := profile.AuthScheme().(type) {
 	case core.AuthSchemeApiKey:
-		if profile.SuppliesAPIKey(scheme.EnvKey) {
+		if profile.SuppliesAPIKey(scheme.EnvKey, core.ThisMachineOS()) {
 			return core.LoginStatusNotRequired{Detail: scheme.EnvKey + " API key"}
 		}
 		return core.LoginStatusNotRequired{Detail: scheme.EnvKey + " missing"}
