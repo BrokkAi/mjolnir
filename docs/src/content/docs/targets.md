@@ -300,7 +300,7 @@ The setting is the same for every profile and harness that uses the runtime:
 - A directory that does not exist on the machine is left out, and the session
   says so.
 - If a directory's file system does not respond, such as a network mount that
-  is down, the session does not start. The error lists the directories. Restore
+  is down, the session does not start. The error names the directory. Restore
   the file system, or remove the directory from the setting.
 - Grok Build and the npm version of Muse take a single directory, so they
   cannot use the setting. Mjolnir says so.

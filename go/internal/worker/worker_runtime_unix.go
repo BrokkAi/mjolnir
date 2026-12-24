@@ -3793,28 +3793,22 @@ func prepareHarnessPrivateWithLoginTimeout(
 		preparedHarness.Release()
 		return nil, err
 	}
-	type checkedDirectories struct{ existing, missing []string }
-	requested := slices.Clone(config.WritableDirectories)
-	writable, err := boundedBlockingPreparationStep(ctx, &writableBudget, func(context.Context) (checkedDirectories, error) {
-		existing, missing := existingDirectories(requested)
-		return checkedDirectories{existing, missing}, nil
-	})
+	checkCtx, stopChecking := context.WithDeadline(ctx, writableBudget.deadline)
+	existing, missing, err := existingDirectories(checkCtx, config.WritableDirectories, os.Stat)
+	stopChecking()
 	if err != nil {
 		preparedHarness.Release()
 		if ctx.Err() != nil {
 			return nil, err
 		}
-		// Going on would leave the stuck check in the running worker, where it
-		// blocks an in-place restart and a suspend.
-		return nil, fmt.Errorf("could not check the session's writable directories (%s): %w. Make sure their file systems respond, or remove the one that does not from the runtime's writable directories in Settings, then start the session again",
-			strings.Join(config.WritableDirectories, ", "), err)
+		return nil, fmt.Errorf("%w. Make sure its file system responds, or remove it from the runtime's writable directories in Settings if it is listed there, then start the session again", err)
 	}
-	config.WritableDirectories = writable.existing
-	if len(writable.missing) != 0 {
-		notice := l10n.CountMsg(len(writable.missing),
+	config.WritableDirectories = existing
+	if len(missing) != 0 {
+		notice := l10n.CountMsg(len(missing),
 			"This writable directory is not available on the session's machine, so the agent was not given it: %s",
 			"These writable directories are not available on the session's machine, so the agent was not given them: %s",
-			strings.Join(writable.missing, ", "))
+			strings.Join(missing, ", "))
 		if err := recordNotice(notice); err != nil {
 			preparedHarness.Release()
 			return nil, err
