@@ -1437,7 +1437,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			}
 			return
 		}
-		if finishNotificationReply(c.dashboard, c.chats, sessionID, &prompt, errors.New(failure)) {
+		if finishNotificationReply(c.dashboard, c.chats, sessionID, &prompt, errors.New(failure), false) {
 			return
 		}
 		var restored error
