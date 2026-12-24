@@ -752,14 +752,8 @@ func RetireHostSnapshotCacheForSSHIdentity(identityFile string) (int, error) {
 		if !isSSH {
 			continue
 		}
-		matches := false
-		for _, identity := range core.SSHIdentityFiles(&sshHost.value) {
-			if core.HostPathEqual(identity, identityFile) {
-				matches = true
-				break
-			}
-		}
-		if !matches {
+		// Another host's extra_args can name the destroyed host's key too.
+		if identity, ok := core.SSHMachineIdentity(&sshHost.value); !ok || !core.HostPathEqual(identity, identityFile) {
 			continue
 		}
 		deleted, err := store.DeleteHostSnapshotCacheEntry(entry.ID)
