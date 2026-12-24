@@ -637,7 +637,8 @@ func TestNoticesSetReplaceIfAndClear(t *testing.T) {
 }
 
 func TestAFreshFailureNoticeSurvivesRoutineBackgroundNotices(t *testing.T) {
-	notices := NewNotices()
+	clock := time.Now()
+	notices := NewNoticesWithClock(func() time.Time { return clock })
 	notices.SetFailure("Resume failed: archived transcript is invalid")
 
 	notices.Set("Profile quotas refreshed")
@@ -648,8 +649,8 @@ func TestAFreshFailureNoticeSurvivesRoutineBackgroundNotices(t *testing.T) {
 	notices.SetFailure("Resume failed: target disconnected")
 	requireCurrent(t, notices, "2 failures · latest: Resume failed: target disconnected")
 
-	afterSet := time.Now()
-	if !notices.Dismiss(afterSet.Add(NoticeMinimumDisplay)) {
+	clock = clock.Add(NoticeMinimumDisplay)
+	if !notices.Dismiss() {
 		t.Fatal("the failure was not dismissed after its minimum display")
 	}
 	notices.Set("Profile quotas refreshed")
@@ -671,19 +672,21 @@ func TestClonedNoticesShareOneSlot(t *testing.T) {
 // nobody has had time to read must survive it.
 // Hard-won: 7c56a0f4: Incidental keypresses erased notices before the user could see a frame.
 func TestANoticeIsDismissedOnlyOnceItHasBeenShowingLongEnough(t *testing.T) {
-	notices := NewNotices()
-	if !notices.Dismiss(time.Now()) {
+	clock := time.Now()
+	notices := NewNoticesWithClock(func() time.Time { return clock })
+	if !notices.Dismiss() {
 		t.Fatal("dismissing an empty bar failed")
 	}
 
 	notices.Set("Credential sync failed")
-	afterSet := time.Now()
-	if notices.Dismiss(afterSet) {
+	clock = clock.Add(NoticeMinimumDisplay - time.Nanosecond)
+	if notices.Dismiss() {
 		t.Fatal("a fresh notice was dismissed")
 	}
 	requireCurrent(t, notices, "Credential sync failed")
 
-	if !notices.Dismiss(afterSet.Add(NoticeMinimumDisplay)) {
+	clock = clock.Add(time.Nanosecond)
+	if !notices.Dismiss() {
 		t.Fatal("a shown notice was not dismissed")
 	}
 	requireNoCurrent(t, notices)
@@ -1449,7 +1452,8 @@ func TestClearRequiresCapabilityAndIdleStateBeforeSubmission(t *testing.T) {
 }
 
 func TestContinuingFeedFailureSurvivesDismissalAndClearsOnlyOnRecovery(t *testing.T) {
-	notices := NewNotices()
+	clock := time.Now()
+	notices := NewNoticesWithClock(func() time.Time { return clock })
 	notices.Set("Unrelated task finished")
 	notices.SetPersistentFailure(stringPtr("Could not refresh sessions: connection closed"))
 	generation := notices.Generation()
@@ -1460,7 +1464,8 @@ func TestContinuingFeedFailureSurvivesDismissalAndClearsOnlyOnRecovery(t *testin
 	if history := notices.History(); len(history) != 2 {
 		t.Fatalf("history = %d, want 2", len(history))
 	}
-	if notices.Dismiss(time.Now().Add(NoticeMinimumDisplay)) {
+	clock = clock.Add(NoticeMinimumDisplay)
+	if notices.Dismiss() {
 		t.Fatal("a continuing failure was dismissed")
 	}
 	if current, ok := notices.Current(); !ok || !strings.Contains(current, "Could not refresh sessions") {

@@ -49,6 +49,8 @@ func TestMissingTargetPollPreservesTheDaemonNotice(t *testing.T) {
 // Hard-won: f17e582733: A reconnect could leave the unavailable notice in place; the test checks the notice is replaced when the daemon returns.
 func TestAQuickReconnectReplacesTheDaemonUnavailableNotice(t *testing.T) {
 	dashboard := emptyDashboard()
+	now := time.Now()
+	dashboard.ShareNotices(chat.NewNoticesWithClock(func() time.Time { return now }))
 	dashboard.SetFailureNotice(daemonUnavailableNotice)
 	showDaemonReattached(dashboard)
 	requireNotice(t, dashboard, daemonRunningAgainNotice)
@@ -112,13 +114,15 @@ func TestAnAttachedKeepAliveClearsADaemonFailureWithoutATransition(t *testing.T)
 
 // Hard-won: 98c04fa29d: The reconnect notice had remained for over 16 minutes on an idle dashboard; the clock tick now expires it and preserves replacement notices.
 func TestTheDaemonRunningAgainNoticeExpiresByItself(t *testing.T) {
-	notices := chat.NewNotices()
-	notices.Set(daemonRunningAgainNotice)
 	shownAt := time.Now()
+	clock := shownAt
+	notices := chat.NewNoticesWithClock(func() time.Time { return clock })
+	notices.Set(daemonRunningAgainNotice)
 	since := &shownAt
 
 	// Still readable: it stays.
-	if expireDaemonRunningAgain(notices, &since, shownAt.Add(daemonRunningAgainDisplay/2)) {
+	clock = shownAt.Add(daemonRunningAgainDisplay / 2)
+	if expireDaemonRunningAgain(notices, &since) {
 		t.Fatal("the notice expired while still readable")
 	}
 	if current, ok := notices.Current(); !ok || current != daemonRunningAgainNotice {
@@ -126,7 +130,8 @@ func TestTheDaemonRunningAgainNoticeExpiresByItself(t *testing.T) {
 	}
 
 	// Past its display time with no key press: the bar clears.
-	if !expireDaemonRunningAgain(notices, &since, shownAt.Add(daemonRunningAgainDisplay)) {
+	clock = shownAt.Add(daemonRunningAgainDisplay)
+	if !expireDaemonRunningAgain(notices, &since) {
 		t.Fatal("the notice did not expire after its display time")
 	}
 	if current, ok := notices.Current(); ok {
@@ -140,7 +145,8 @@ func TestTheDaemonRunningAgainNoticeExpiresByItself(t *testing.T) {
 	notices.Set(daemonRunningAgainNotice)
 	since = &shownAt
 	notices.Set("Could not save the layout.")
-	if expireDaemonRunningAgain(notices, &since, shownAt.Add(daemonRunningAgainDisplay*2)) {
+	clock = shownAt.Add(daemonRunningAgainDisplay * 2)
+	if expireDaemonRunningAgain(notices, &since) {
 		t.Fatal("a replacement notice was cleared by the expiry")
 	}
 	if current, ok := notices.Current(); !ok || current != "Could not save the layout." {
