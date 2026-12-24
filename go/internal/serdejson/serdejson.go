@@ -96,6 +96,7 @@ func (s *Struct) collect(t reflect.Type) {
 // Options selects what Check and Decode refuse beyond a missing required
 // member.
 type Options struct {
+	Valid            bool     // data is known to be valid JSON (what an UnmarshalJSON method receives): do not check it again
 	Deny             bool     // serde deny_unknown_fields
 	Extra            []string // tag members of an enum, also allowed under Deny
 	RejectNull       bool     // null for a non-null field (and for each of Required): "invalid type: null for field `x`"
@@ -115,6 +116,31 @@ func Decode(data []byte, v any, o Options) error {
 	return json.Unmarshal(data, v)
 }
 
+// Member is one member of a JSON object as it was written: the name decoded,
+// and the name literal and the value as subslices of the object.
+type Member struct {
+	Name    string
+	Literal []byte
+	Value   json.RawMessage
+}
+
+// Members returns the members of the JSON object data holds, in input order.
+// data must already be known to be valid JSON, as what an UnmarshalJSON method
+// receives is: Members only finds where each member ends, so splitting an
+// object costs one search for quotes however large its strings are, and
+// nested types can each split their own part without validating the whole
+// again. A value that is not an object is isObject false with no error.
+func Members(data []byte) (members []Member, isObject bool, err error) {
+	isObject, err = walkObject(data, nil, func(member Member) error {
+		members = append(members, member)
+		return nil
+	})
+	if err != nil {
+		return nil, isObject, err
+	}
+	return members, isObject, nil
+}
+
 // ReadObject reads data once, in input order, and returns the members of the
 // JSON object it holds; a member repeated in data keeps its last value. The
 // members are subslices of data, never copies. onMember, if not nil, sees
@@ -122,14 +148,37 @@ func Decode(data []byte, v any, o Options) error {
 // error. A value that is not an object is isObject false with no error: the
 // caller words it.
 func ReadObject(data []byte, onMember func(name string) error) (members map[string]json.RawMessage, isObject bool, err error) {
+	return readObject(data, false, onMember)
+}
+
+// readObject is ReadObject, without checking the syntax of the members'
+// values when valid says data is already known to be valid JSON.
+func readObject(data []byte, valid bool, onMember func(name string) error) (members map[string]json.RawMessage, isObject bool, err error) {
+	members = map[string]json.RawMessage{}
+	isObject, err = walkObject(data, onMember, func(member Member) error {
+		if !valid && !json.Valid(member.Value) {
+			return syntaxError(data, errSyntax)
+		}
+		members[member.Name] = member.Value
+		return nil
+	})
+	if err != nil || !isObject {
+		return nil, isObject, err
+	}
+	return members, true, nil
+}
+
+// walkObject calls onName (if not nil) with each member's name before its
+// value is read, then onMember with the whole member. It finds where values
+// end without checking their syntax.
+func walkObject(data []byte, onName func(name string) error, onMember func(Member) error) (isObject bool, err error) {
 	pos := skipSpace(data, 0)
 	if pos == len(data) {
-		return nil, false, io.EOF
+		return false, io.EOF
 	}
 	if data[pos] != '{' {
-		return nil, false, nil
+		return false, nil
 	}
-	members = map[string]json.RawMessage{}
 	pos = skipSpace(data, pos+1)
 	for first := true; ; first = false {
 		if pos < len(data) && data[pos] == '}' && first {
@@ -138,30 +187,30 @@ func ReadObject(data []byte, onMember func(name string) error) (members map[stri
 		}
 		keyEnd, err := scanString(data, pos)
 		if err != nil {
-			return nil, true, syntaxError(data, err)
+			return true, syntaxError(data, err)
 		}
-		var name string
-		if err := json.Unmarshal(data[pos:keyEnd], &name); err != nil {
-			return nil, true, err
+		member := Member{Literal: data[pos:keyEnd:keyEnd]}
+		if err := json.Unmarshal(member.Literal, &member.Name); err != nil {
+			return true, err
 		}
-		if onMember != nil {
-			if err := onMember(name); err != nil {
-				return nil, true, err
+		if onName != nil {
+			if err := onName(member.Name); err != nil {
+				return true, err
 			}
 		}
 		pos = skipSpace(data, keyEnd)
 		if pos == len(data) || data[pos] != ':' {
-			return nil, true, syntaxError(data, errAt(pos, len(data)))
+			return true, syntaxError(data, errAt(pos, len(data)))
 		}
 		start := skipSpace(data, pos+1)
 		end, err := scanValue(data, start)
 		if err != nil {
-			return nil, true, syntaxError(data, err)
+			return true, syntaxError(data, err)
 		}
-		if !json.Valid(data[start:end]) {
-			return nil, true, syntaxError(data, errSyntax)
+		member.Value = json.RawMessage(data[start:end:end])
+		if err := onMember(member); err != nil {
+			return true, err
 		}
-		members[name] = json.RawMessage(data[start:end:end])
 		pos = skipSpace(data, end)
 		if pos < len(data) && data[pos] == ',' {
 			pos = skipSpace(data, pos+1)
@@ -171,12 +220,12 @@ func ReadObject(data []byte, onMember func(name string) error) (members map[stri
 			pos++
 			break
 		}
-		return nil, true, syntaxError(data, errAt(pos, len(data)))
+		return true, syntaxError(data, errAt(pos, len(data)))
 	}
 	if skipSpace(data, pos) != len(data) {
-		return nil, true, errors.New("trailing characters")
+		return true, errors.New("trailing characters")
 	}
-	return members, true, nil
+	return true, nil
 }
 
 var errSyntax = errors.New("syntax error")
@@ -218,15 +267,23 @@ func scanString(data []byte, pos int) (int, error) {
 	if pos >= len(data) || data[pos] != '"' {
 		return 0, errAt(pos, len(data))
 	}
-	for i := pos + 1; i < len(data); i++ {
-		switch data[i] {
-		case '\\':
-			i++
-		case '"':
+	for i := pos + 1; ; i++ {
+		quote := bytes.IndexByte(data[i:], '"')
+		if quote < 0 {
+			return 0, io.ErrUnexpectedEOF
+		}
+		// A quote ends the string unless an odd run of backslashes precedes
+		// it. The run cannot reach before i: what is there is the opening
+		// quote or an escaped one.
+		escapes := 0
+		for escapes < quote && data[i+quote-1-escapes] == '\\' {
+			escapes++
+		}
+		i += quote
+		if escapes%2 == 0 {
 			return i + 1, nil
 		}
 	}
-	return 0, io.ErrUnexpectedEOF
 }
 
 // scanValue returns the end of the JSON value that starts at pos, finding
@@ -277,7 +334,7 @@ func Check(data []byte, t reflect.Type, o Options) (map[string]json.RawMessage, 
 	if t != nil {
 		known = Of(t).Known
 	}
-	members, isObject, err := ReadObject(data, func(name string) error {
+	members, isObject, err := readObject(data, o.Valid, func(name string) error {
 		if o.Deny && !slices.Contains(known, name) && !slices.Contains(o.Extra, name) {
 			return Unknown(name, known)
 		}

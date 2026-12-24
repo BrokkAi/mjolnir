@@ -141,7 +141,7 @@ func TestAnAnswerUnderDialogsReachesItsWizard(t *testing.T) {
 				return lines
 			}
 			open := test.open(t)
-			open.ClearNotice()
+			open.notices.ClearAny()
 			before := screen(open)
 			test.answer(open)
 			want := screen(open)
@@ -150,7 +150,7 @@ func TestAnAnswerUnderDialogsReachesItsWizard(t *testing.T) {
 			}
 			covered := test.open(t)
 			coverWizard(covered)
-			covered.ClearNotice()
+			covered.notices.ClearAny()
 			over := screen(covered)
 			test.answer(covered)
 			if got := screen(covered); !strings.Contains(strings.Join(got, "\n"), "Import failed") {

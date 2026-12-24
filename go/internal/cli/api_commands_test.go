@@ -2598,14 +2598,17 @@ func TestGoldenSuspendRefusalAndDryRunOutput(t *testing.T) {
 			KeepDirBytes:      2048,
 		},
 	})
-	dryRunRebase := formatSuspendDryRun(&core.SuspendPreflight{
+	rebase := core.SuspendPreflight{
 		SessionID:  "session-2",
 		Operations: []core.GitOperation{{Checkout: core.DefaultCheckoutKey(), Kind: core.GitOperationKindRebase}},
 		DryRun: &core.DryRunEstimate{
 			GitDeltaUnavailableReason: stringPointer("Git size estimate unavailable during rebase"),
 			KeepDirBytes:              0,
 		},
-	})
+	}
+	dryRunRebase := formatSuspendDryRun(&rebase)
+	rebase.Raw = true
+	dryRunRawRebase := formatSuspendDryRun(&rebase)
 	unreadableKeep := func(bytes uint64) string {
 		return formatSuspendDryRun(&core.SuspendPreflight{
 			SessionID: "session-3", KeepDirs: []core.KeepDir{{Title: "This session"}}, KeepDirBytes: bytes,
@@ -2613,7 +2616,7 @@ func TestGoldenSuspendRefusalAndDryRunOutput(t *testing.T) {
 			DryRun:       &core.DryRunEstimate{GitDeltaBytes: &delta, KeepDirBytes: bytes},
 		})
 	}
-	output := fmt.Sprintf("=== untracked refusal ===\n%s\n\n=== dry run ===\n%s\n=== dry run during rebase ===\n%s", refusal, dryRunClean, dryRunRebase)
+	output := fmt.Sprintf("=== untracked refusal ===\n%s\n\n=== dry run ===\n%s\n=== dry run during rebase ===\n%s\n=== dry run during rebase in a raw checkout ===\n%s", refusal, dryRunClean, dryRunRebase, dryRunRawRebase)
 	output += "\n=== dry run with part of the keep directory unreadable ===\n" + unreadableKeep(12<<20+99_999) + unreadableKeep(1<<20-1) + unreadableKeep(1024)
 	output += "\n=== dry run with all of the keep directory unreadable ===\n" + unreadableKeep(0)
 	core.AssertGolden(t, "testdata", "api-suspend-consent", output)

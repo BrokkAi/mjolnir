@@ -1002,7 +1002,7 @@ func TestGoldenCombinedDashboardRender(t *testing.T) {
 	appendCombinedGolden(&output, "inline form keeps dismissal failure visible", 120, 44, lines)
 	serveFormCard(inline, "session-1", nil, &request)
 	clear(inline.notifications.errors)
-	inline.ClearNotice()
+	inline.notices.ClearAny()
 
 	for _, height := range []int{21, 25, 31, 39} {
 		lines := drawInline(height)
