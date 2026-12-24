@@ -344,6 +344,7 @@ func HasActionableReferencesToEc2Identity(identityPath string) (bool, error) {
 // Workers must be those returned by EnvironmentWorkers;
 // their private lease IDs are retained to detect replacement of a lease.
 type Ec2HostFenceGroupCommit struct {
+	ExpectedPhase                                          core.Ec2HostReplacementPhase
 	TargetName, ReplacementID, IdentityPath, EnvironmentID string
 	Workers                                                []EnvironmentWorker
 	Members                                                []core.SessionRecord
@@ -353,6 +354,17 @@ type Ec2HostFenceGroupCommit struct {
 type Ec2HostFenceGroupOutcome struct {
 	Skipped  bool
 	Sessions []core.SessionRecord
+}
+
+// IsDetachedTerminalEc2FenceState matches the environment_bindings exclusion
+// in CommitEc2HostFenceGroup. Both ignore these sessions only without a target.
+func IsDetachedTerminalEc2FenceState(state core.SessionState) bool {
+	switch state {
+	case core.SessionStateStopped, core.SessionStateLost, core.SessionStateDestroyedWithDataLoss, core.SessionStateError:
+		return true
+	default:
+		return false
+	}
 }
 
 func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOutcome, error) {
@@ -367,7 +379,14 @@ func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOu
 		if err != nil {
 			return skip, err
 		}
-		if !core.Ec2CASAllowed(replacement, input.TargetName, input.ReplacementID, core.Ec2ReplacementPhaseFencing) {
+		expectedPhase := input.ExpectedPhase
+		if expectedPhase == "" {
+			expectedPhase = core.Ec2ReplacementPhaseFencing
+		}
+		if expectedPhase != core.Ec2ReplacementPhaseFencing && expectedPhase != core.Ec2ReplacementPhaseSwappingTarget {
+			return skip, nil
+		}
+		if !core.Ec2CASAllowed(replacement, input.TargetName, input.ReplacementID, expectedPhase) {
 			return skip, nil
 		}
 		identity := filepath.Clean(input.IdentityPath)
@@ -405,7 +424,16 @@ func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOu
 			if !reflect.DeepEqual(workers, expected) {
 				return skip, nil
 			}
-			bindings, err := environmentTextRows(tx, 1, "SELECT session_id FROM environment_bindings WHERE environment_id=? ORDER BY session_id", input.EnvironmentID)
+			bindings, err := environmentTextRows(tx, 1, `
+			    SELECT b.session_id
+			    FROM environment_bindings b
+			    JOIN sessions s ON s.session_id = b.session_id
+			    WHERE b.environment_id = ?
+			      AND (
+			        EXISTS (SELECT 1 FROM session_targets t WHERE t.session_id = b.session_id)
+			        OR s.state NOT IN ('stopped', 'lost', 'destroyed-with-data-loss', 'error')
+			      )
+			    ORDER BY b.session_id`, input.EnvironmentID)
 			if err != nil {
 				return skip, err
 			}
@@ -436,6 +464,10 @@ func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOu
 			}
 			switch session.State {
 			case core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateError, core.SessionStateParked:
+			case core.SessionStateStartupCleanup, core.SessionStateProvisioning:
+				if environmentOwner == "" || environmentOwner == session.ID {
+					return skip, nil
+				}
 			default:
 				return skip, nil
 			}
@@ -509,6 +541,11 @@ func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOu
 			}
 			if err := recordSessionFaultTransition(tx, session, previous); err != nil {
 				return skip, err
+			}
+			if oldState == core.SessionStateStartupCleanup || oldState == core.SessionStateProvisioning {
+				if _, err := tx.Exec("DELETE FROM session_create_intents WHERE session_id=?", session.ID); err != nil {
+					return skip, err
+				}
 			}
 			var restartTarget sql.NullString
 			err = tx.QueryRow("SELECT target_json FROM worker_restart_intents WHERE session_id=?", session.ID).Scan(&restartTarget)
