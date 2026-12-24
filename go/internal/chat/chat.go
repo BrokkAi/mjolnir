@@ -713,10 +713,6 @@ type ChatState struct {
 	// again and the summary of its old version finds no entry.
 	pendingDiffstats   []*core.TranscriptItem
 	scheduledDiffstats map[*core.TranscriptItem]struct{}
-	// pendingHistory is the transcript items older than entries that are not
-	// converted yet, because a large session opens on its tail and converts
-	// the rest off the event loop. Empty once the projection is complete.
-	pendingHistory []*core.TranscriptItem
 	// Only the first session snapshot can establish that a transcript is empty.
 	transcriptLoading bool
 	// standby is a composer parked in front of a session that is not attached
@@ -1120,45 +1116,38 @@ func ChatStateFromTail(sessionID string, phase core.WorkerPhase, latestSeq uint6
 }
 
 func ChatStateFromMaterialized(session *core.MaterializedSession, configOptions []schema.SessionConfigOption, availableCommands []schema.AvailableCommand) *ChatState {
-	return chatStateFromMaterializedWithHistory(session, configOptions, availableCommands, nil)
+	return chatStateFromPrepared(session, nil, configOptions, availableCommands)
 }
 
-// ChatStateFromMaterializedTail is like ChatStateFromMaterialized, but a
-// session longer than TailSeedItems converts only its tail here. The caller
-// converts pendingHistory off the event loop and hands it back to
-// spliceTranscriptHistory, so opening a long conversation costs the tail
-// rather than the history.
-func ChatStateFromMaterializedTail(session *core.MaterializedSession, configOptions []schema.SessionConfigOption, availableCommands []schema.AvailableCommand) *ChatState {
-	prefix := max(len(session.Transcript)-client.TailSeedItems, 0)
-	return chatStateFromMaterializedWithHistory(session, configOptions, availableCommands, session.Transcript[:prefix])
-}
-
-func chatStateFromMaterializedWithHistory(session *core.MaterializedSession, configOptions []schema.SessionConfigOption, availableCommands []schema.AvailableCommand, history []*core.TranscriptItem) *ChatState {
+// chatStateFromPrepared is ChatStateFromMaterialized with the entries that
+// were already converted from the session's transcript.
+func chatStateFromPrepared(session *core.MaterializedSession, entries []core.ChatEntry, configOptions []schema.SessionConfigOption, availableCommands []schema.AvailableCommand) *ChatState {
 	snapshot := core.WorkerSnapshotSummary(session.SessionID, materializedPhase(session.Execution), session.AppliedEventOrdinal)
 	state := NewChatState(&snapshot, nil)
 	state.latestSeq = math.MaxUint64
-	state.pendingHistory = history
-	state.ApplyMaterialized(session, configOptions, availableCommands)
+	goal := core.GoalState{}
+	if session.Configuration.Goal != nil {
+		goal = *session.Configuration.Goal
+	}
+	state.applyPrepared(session, entries, configOptions, availableCommands, &goal)
 	return state
 }
 
-// pendingHistoryEnd is where the history still to convert ends in an updated
-// transcript: at the first item the view already shows, so that no update
-// takes a loaded message away. A transcript with none of them was rewritten,
-// and the view starts again on its tail.
-func pendingHistoryEnd(transcript []*core.TranscriptItem, entries *client.EntryList) int {
-	loaded := make(map[string]struct{}, entries.Len())
-	for _, entry := range entries.All() {
-		if item := entry.Source.Item; item != nil {
-			loaded[item.StableID] = struct{}{}
+// keepFinishedDiffstats keeps the diff summaries that finished on screen while
+// entries were converted. Both lists hold copies of one conversion for a tool
+// call that did not change, so they share its presentation.
+func keepFinishedDiffstats(entries, shown []core.ChatEntry) {
+	finished := make(map[*core.ToolCallPresentation][]string)
+	for index := range shown {
+		if entry := &shown[index]; entry.ToolPresentation != nil && len(entry.ToolDiffstats) > 0 {
+			finished[entry.ToolPresentation] = entry.ToolDiffstats
 		}
 	}
-	for index, item := range transcript {
-		if _, ok := loaded[item.StableID]; ok {
-			return index
+	for index := range entries {
+		if diffstats, ok := finished[entries[index].ToolPresentation]; ok {
+			entries[index].ToolDiffstats = diffstats
 		}
 	}
-	return max(len(transcript)-client.TailSeedItems, 0)
 }
 
 // replacesEveryItem is whether an updated transcript has only items newer than
@@ -1193,10 +1182,13 @@ func (s *ChatState) ApplyMaterialized(session *core.MaterializedSession, configO
 	if session.Configuration.Goal != nil {
 		goal = *session.Configuration.Goal
 	}
-	s.applyMaterializedWithGoal(session, configOptions, availableCommands, &goal)
+	s.applyPrepared(session, nil, configOptions, availableCommands, &goal)
 }
 
-func (s *ChatState) applyMaterializedWithGoal(session *core.MaterializedSession, configOptions []schema.SessionConfigOption, availableCommands []schema.AvailableCommand, goal *core.GoalState) {
+// applyPrepared applies one projection of the session: its transcript, its
+// read position (latestSeq) and its queue together. entries are the
+// transcript already converted, which this takes over; nil converts it here.
+func (s *ChatState) applyPrepared(session *core.MaterializedSession, entries []core.ChatEntry, configOptions []schema.SessionConfigOption, availableCommands []schema.AvailableCommand, goal *core.GoalState) {
 	switchedSession := s.sessionID != session.SessionID
 	if switchedSession {
 		s.AdoptSessionID(session.SessionID)
@@ -1229,11 +1221,12 @@ func (s *ChatState) applyMaterializedWithGoal(session *core.MaterializedSession,
 			saved := s.TranscriptPosition()
 			position = &saved
 		}
-		if len(s.pendingHistory) > 0 {
-			s.pendingHistory = session.Transcript[:pendingHistoryEnd(session.Transcript, s.entries)]
-		}
 		s.entries.Update(func(previous []core.ChatEntry) []core.ChatEntry {
-			return client.MaterializedChatEntriesReusing(session, len(s.pendingHistory), previous)
+			if entries == nil {
+				return client.MaterializedChatEntriesReusing(session, previous)
+			}
+			keepFinishedDiffstats(entries, previous)
+			return entries
 		})
 		if s.hasInlineSubmissions() {
 			s.syncInlineSubmissions()

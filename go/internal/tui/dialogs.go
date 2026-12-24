@@ -1258,36 +1258,34 @@ func (d *DashboardState) ApplyTargetTest(targetID string, err error) {
 }
 
 func (d *DashboardState) ShowRepositoryOriginDialog(sessionID string, repositoryID string, missingCommit string, archivedOrigin string, configuredOrigin string, launch DashboardAction) {
-	// This dialog is a result of the resume check. Moving the generation on
-	// ends the check, so any other result sent under it is dropped instead of
-	// replacing this dialog or launching behind it.
-	d.invalidateSessionPreflight()
-	d.mode = ModeRepositoryOrigin{&RepositoryOriginDialog{
-		sessionID:        sessionID,
-		repositoryID:     repositoryID,
-		missingCommit:    missingCommit,
-		archivedOrigin:   archivedOrigin,
-		replacement:      chat.NewPathInput(),
-		configuredOrigin: configuredOrigin,
-		form: dialogForm(
-			[]DialogControl{DialogControlField, DialogControlCancel, DialogControlPrimary},
-			DialogControlField,
-		),
-		launch: launch,
-	}}
+	d.underConfirmations(func() {
+		// This dialog is a result of the resume check. Moving the generation on
+		// ends the check, so any other result sent under it is dropped instead of
+		// replacing this dialog or launching behind it.
+		d.invalidateSessionPreflight()
+		d.mode = ModeRepositoryOrigin{&RepositoryOriginDialog{
+			sessionID:        sessionID,
+			repositoryID:     repositoryID,
+			missingCommit:    missingCommit,
+			archivedOrigin:   archivedOrigin,
+			replacement:      chat.NewPathInput(),
+			configuredOrigin: configuredOrigin,
+			form: dialogForm(
+				[]DialogControl{DialogControlField, DialogControlCancel, DialogControlPrimary},
+				DialogControlField,
+			),
+			launch: launch,
+		}}
+	})
 }
 
 func (d *DashboardState) ApplyRepositoryOriginFailure(repositoryID string, message string) {
-	mode, ok := d.mode.(ModeRepositoryOrigin)
-	if !ok || mode.repositoryID != repositoryID {
-		return
-	}
-	mode.error = &message
-	mode.form.Focus(DialogControlField)
-}
-
-func (d *DashboardState) FinishResumeRepositoryPreflight() {
-	d.CancelModal()
+	d.underConfirmations(func() {
+		if mode, ok := d.mode.(ModeRepositoryOrigin); ok && mode.repositoryID == repositoryID {
+			mode.error = &message
+			mode.form.Focus(DialogControlField)
+		}
+	})
 }
 
 func (d *DashboardState) handleRepositoryOriginEvent(event tea.Msg, dialog RepositoryOriginDialog) DashboardAction {
@@ -1365,14 +1363,34 @@ func (d *DashboardState) ShowImportFailure(message string) {
 }
 
 func (d *DashboardState) ShowRemoteRepairConfirmation(bundleID string, repairs []core.LocalRemoteRepair, retry DashboardAction) {
-	previous := d.mode
 	action := DashboardActionRepairRepositoryRemotes{
 		BundleID: bundleID,
 		Repairs:  slices.Clone(repairs),
 		Retry:    retry,
 	}
-	dialog := newConfirmDialog(ConfirmationRepairRepositoryRemotes{Action: action, Repairs: repairs, Previous: previous})
-	d.mode = ModeConfirm{&dialog}
+	d.openForRetry(retry, func() {
+		dialog := newConfirmDialog(ConfirmationRepairRepositoryRemotes{Action: action, Repairs: repairs, Previous: d.mode})
+		d.mode = ModeConfirm{&dialog}
+	})
+}
+
+// ShowRemoteRepairFailure reports a repair that failed. retry checks or
+// launches the session again.
+func (d *DashboardState) ShowRemoteRepairFailure(message string, retry DashboardAction) {
+	d.openForRetry(retry, func() { d.ShowLaunchFailure(message, retry) })
+}
+
+// openForRetry runs open, which opens a dialog about the launch that retry
+// repeats, where that launch waits. A wizard's check waits in the wizard, so
+// its dialog opens there, beneath the confirmations over it. A launch already
+// submitted has no screen, so its dialog opens on top: beneath a confirmation,
+// a button that does not return, such as discarding Settings, would lose it.
+func (d *DashboardState) openForRetry(retry DashboardAction, open func()) {
+	if _, check := retry.(DashboardActionPreflightCreateSession); check {
+		d.underConfirmations(open)
+	} else {
+		open()
+	}
 }
 
 // ShowCloseFailure shows the recovery choices after a checkpointed close
@@ -1458,18 +1476,19 @@ func (d *DashboardState) ShowImportBundleConfirmation(dirtyGitRoots []string, om
 // into an isolated workspace. Cancelling returns to the wizard the preflight
 // was started from.
 func (d *DashboardState) ShowRawConversionConfirmation(launch DashboardAction, receipt core.ResumeRepositorySourceReceipt, preview core.RawConversionPreview) {
-	// This confirmation is a result of the resume check. Moving the
-	// generation on ends the check, so any other result sent under it is
-	// dropped instead of opening a second confirmation over this one.
-	d.invalidateSessionPreflight()
-	previous := d.mode
-	dialog := newConfirmDialog(ConfirmationConvertRawCheckout{
-		Launch:   launch,
-		Receipt:  receipt,
-		Preview:  preview,
-		Previous: previous,
+	d.underConfirmations(func() {
+		// This confirmation is a result of the resume check. Moving the
+		// generation on ends the check, so any other result sent under it is
+		// dropped instead of opening a second confirmation over this one.
+		d.invalidateSessionPreflight()
+		dialog := newConfirmDialog(ConfirmationConvertRawCheckout{
+			Launch:   launch,
+			Receipt:  receipt,
+			Preview:  preview,
+			Previous: d.mode,
+		})
+		d.mode = ModeConfirm{&dialog}
 	})
-	d.mode = ModeConfirm{&dialog}
 }
 
 func (d *DashboardState) FinishImport() {

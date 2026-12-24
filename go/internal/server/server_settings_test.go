@@ -1105,7 +1105,7 @@ func TestDiscoverWarmsWithResolvedEnvironment(t *testing.T) {
 	if backend.config == nil {
 		t.Fatal("warm was not called")
 	}
-	if got := backend.config.Profiles["opencode"].Environment.Resolved()["MJ_TEST_GATEWAY_KEY"]; got != "secret" {
+	if got := backend.config.Profiles["opencode"].Environment.Resolved(core.ThisMachineOS())["MJ_TEST_GATEWAY_KEY"]; got != "secret" {
 		t.Fatalf("warm received key %q", got)
 	}
 	discover(settings, &draft, &core.ProfileCapabilitiesSnapshot{}, backend)

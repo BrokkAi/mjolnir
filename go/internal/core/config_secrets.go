@@ -194,15 +194,31 @@ func environmentValueFromTOMLTable(document string) EnvironmentValue {
 	return found
 }
 
-// Environment is an environment table: the entries as written, and the values
-// they stand for. Reading gives the resolved values; serializing gives the
-// entries as written.
+// Environment is an environment table: the entries as written, the values
+// they stand for, and what Mjolnir found out about the same names elsewhere.
+// Reading gives the resolved values; serializing gives the entries as written.
+//
+// The table is loaded once and used on this machine and on every session's
+// host, and only Windows ignores the case of a name. So loading only records
+// where each value came from, under the names as written. Which of them a
+// process reads is decided by the methods that take its system.
 type Environment struct {
-	sources  map[string]EnvironmentValue
+	sources map[string]EnvironmentValue
+	// resolved holds the values of the entries.
 	resolved map[string]string
 	// unresolved holds each entry whose reference did not resolve, with what
 	// it needs. Such an entry has no resolved value.
 	unresolved map[string]error
+	// inherited holds values from the loading process's environment. Any
+	// entry for the same name outranks them.
+	inherited map[string]string
+	// supplied holds values that outrank every entry for the same name.
+	supplied map[string]string
+	// refused holds the names that no value may be used for, and why.
+	refused map[string]error
+	// unsupplied holds why Mjolnir found no value of its own for a name. It
+	// matters only where no entry supplies the name either.
+	unsupplied map[string]error
 }
 
 func NewEnvironment() Environment { return Environment{} }
@@ -244,11 +260,15 @@ func (e *Environment) inherit(key string) {
 		return
 	}
 	if value, ok := environmentFromProcess(key); ok {
-		if e.resolved == nil {
-			e.resolved = map[string]string{}
-		}
-		e.resolved[key] = value
+		setIn(&e.inherited, key, value)
 	}
+}
+
+func setIn[V any](values *map[string]V, key string, value V) {
+	if *values == nil {
+		*values = map[string]V{}
+	}
+	(*values)[key] = value
 }
 
 // ProcessEnvironmentSets reports whether Mjolnir's environment gives name a
@@ -269,34 +289,41 @@ func environmentFromProcess(key string) (string, bool) {
 // supply gives key a value that outranks the table's own entry for it. The
 // value is not an entry, so a save never writes it, and it settles an entry
 // whose reference did not resolve.
-func (e *Environment) supply(key, value string) {
-	delete(e.unresolved, key)
-	if e.resolved == nil {
-		e.resolved = map[string]string{}
-	}
-	e.resolved[key] = value
-}
+func (e *Environment) supply(key, value string) { setIn(&e.supplied, key, value) }
 
 // refuse makes key unusable for reason, whatever the table says.
-func (e *Environment) refuse(key string, reason error) {
-	delete(e.resolved, key)
-	if e.unresolved == nil {
-		e.unresolved = map[string]error{}
-	}
-	e.unresolved[key] = reason
+func (e *Environment) refuse(key string, reason error) { setIn(&e.refused, key, reason) }
+
+// explainUnsupplied records why Mjolnir found no value of its own for key, for
+// a host where no entry supplies it either.
+func (e *Environment) explainUnsupplied(key string, reason error) {
+	setIn(&e.unsupplied, key, reason)
 }
 
-// EnsureResolved fails, naming what each one needs, when any entry's
-// reference did not resolve. The owner of this table must not be used until
-// it does.
-func (e Environment) EnsureResolved() error {
-	if len(e.unresolved) == 0 {
+// EnsureResolved fails, naming what each one needs, when a process on target
+// would miss a value the table should give it: an entry's reference did not
+// resolve, or a key was refused or found nowhere. The owner of this table must
+// not be used there until it does.
+func (e Environment) EnsureResolved(target SshHostOs) error {
+	missing := map[string]error{}
+	for key, reason := range e.unresolved {
+		if _, _, settled := LookupEnvironmentKeyForTarget(e.supplied, key, target); !settled {
+			missing[key] = reason
+		}
+	}
+	for key, reason := range e.unsupplied {
+		if value, _ := e.Get(key, target); strings.TrimSpace(value) == "" {
+			missing[key] = reason
+		}
+	}
+	maps.Copy(missing, e.refused)
+	if len(missing) == 0 {
 		return nil
 	}
-	keys := sortedKeys(e.unresolved)
+	keys := sortedKeys(missing)
 	reasons := make([]error, len(keys))
 	for i, key := range keys {
-		reasons[i] = e.unresolved[key]
+		reasons[i] = missing[key]
 	}
 	return joinedReasons(reasons)
 }
@@ -317,21 +344,25 @@ func (e Environment) IsEmpty() bool { return len(e.sources) == 0 }
 func (e Environment) Sources() map[string]EnvironmentValue { return e.sources }
 
 // IsSecretSourced reports whether key's value came from somewhere other than
-// the file itself: a from_env or from_secret reference, or a variable inherit
-// supplied. Such a value must not appear on a command line.
+// the file itself: a from_env or from_secret reference, or a value Mjolnir
+// found elsewhere. Such a value must not appear on a command line.
 func (e Environment) IsSecretSourced(key string) bool {
 	if value, ok := e.sources[key]; ok {
 		return value.IsReference()
 	}
-	_, ok := e.resolved[key]
-	return ok
+	_, inherited := e.inherited[key]
+	_, supplied := e.supplied[key]
+	return inherited || supplied
 }
 
-// InheritedNames is the names of the variables inherit supplied, which no
-// entry spells, in name order.
+// InheritedNames is the names of the values Mjolnir found elsewhere (inherit,
+// supply), which no entry spells, in name order.
 func (e Environment) InheritedNames() iter.Seq[string] {
 	return func(yield func(string) bool) {
-		for _, key := range sortedKeys(e.resolved) {
+		names := map[string]string{}
+		maps.Copy(names, e.inherited)
+		maps.Copy(names, e.supplied)
+		for _, key := range sortedKeys(names) {
 			if _, spelled := e.sources[key]; spelled {
 				continue
 			}
@@ -342,62 +373,72 @@ func (e Environment) InheritedNames() iter.Seq[string] {
 	}
 }
 
-// Resolved is the values the entries stand for. Rust's Deref target: read
-// values through it (Get is a shortcut).
-func (e Environment) Resolved() map[string]string { return e.resolved }
-
-// Get is the resolved value of key.
-func (e Environment) Get(key string) (string, bool) {
-	value, ok := e.resolved[key]
-	return value, ok
+// Resolved is the values a process on target gets from this table: an entry
+// outranks an inherited value and a supplied one outranks both. The caller
+// must not change the map.
+func (e Environment) Resolved(target SshHostOs) map[string]string {
+	if len(e.inherited) == 0 && len(e.supplied) == 0 && len(e.refused) == 0 {
+		return e.resolved
+	}
+	inherited := make(map[string]string, len(e.inherited))
+	for key, value := range e.inherited {
+		// An entry without a value hides the inherited one too.
+		if _, _, named := LookupEnvironmentKeyForTarget(e.sources, key, target); !named {
+			inherited[key] = value
+		}
+	}
+	resolved := LayerEnvironmentForTarget(nil, target, inherited, e.resolved, e.supplied)
+	for key := range e.refused {
+		RemoveEnvironmentForTarget(resolved, key, target)
+	}
+	return resolved
 }
 
-// ContainsKey reports whether key has a resolved value.
-func (e Environment) ContainsKey(key string) bool {
-	_, ok := e.resolved[key]
-	return ok
+// Get is the value a process on target reads as key.
+func (e Environment) Get(key string, target SshHostOs) (string, bool) {
+	return LookupEnvironmentForTarget(e.Resolved(target), key, target)
 }
-
-// IntoResolved is the values the entries stand for, for a caller that
-// consumes the table.
-func (e Environment) IntoResolved() map[string]string { return e.resolved }
 
 // Insert sets a literal entry, returning the value it replaced.
 func (e *Environment) Insert(key, value string) (string, bool) {
-	if e.sources == nil {
-		e.sources = map[string]EnvironmentValue{}
-	}
-	if e.resolved == nil {
-		e.resolved = map[string]string{}
-	}
-	e.sources[key] = EnvironmentValueLiteral{Value: value}
-	delete(e.unresolved, key)
-	previous, had := e.resolved[key]
-	e.resolved[key] = value
+	previous, had := e.Remove(key)
+	setIn[EnvironmentValue](&e.sources, key, EnvironmentValueLiteral{Value: value})
+	setIn(&e.resolved, key, value)
 	return previous, had
 }
 
+// Remove drops everything the table holds under this spelling of key.
 func (e *Environment) Remove(key string) (string, bool) {
+	previous, had := e.Get(key, SshHostOsPosix)
 	delete(e.sources, key)
-	delete(e.unresolved, key)
-	previous, had := e.resolved[key]
 	delete(e.resolved, key)
+	delete(e.unresolved, key)
+	delete(e.inherited, key)
+	delete(e.supplied, key)
+	delete(e.refused, key)
+	delete(e.unsupplied, key)
 	return previous, had
 }
 
 // normalized gives every empty table one representation, nil, so tables Rust
 // compares equal also compare equal with reflect.DeepEqual.
 func (e Environment) normalized() Environment {
-	if len(e.sources) == 0 {
-		e.sources = nil
+	return Environment{
+		sources:    nilIfEmpty(e.sources),
+		resolved:   nilIfEmpty(e.resolved),
+		unresolved: nilIfEmpty(e.unresolved),
+		inherited:  nilIfEmpty(e.inherited),
+		supplied:   nilIfEmpty(e.supplied),
+		refused:    nilIfEmpty(e.refused),
+		unsupplied: nilIfEmpty(e.unsupplied),
 	}
-	if len(e.resolved) == 0 {
-		e.resolved = nil
+}
+
+func nilIfEmpty[V any](values map[string]V) map[string]V {
+	if len(values) == 0 {
+		return nil
 	}
-	if len(e.unresolved) == 0 {
-		e.unresolved = nil
-	}
-	return e
+	return values
 }
 
 // Equal is Environment's PartialEq: the entries, the values and what each
@@ -413,14 +454,14 @@ func (e Environment) Clone() Environment {
 		sources:    maps.Clone(e.sources),
 		resolved:   maps.Clone(e.resolved),
 		unresolved: maps.Clone(e.unresolved),
+		inherited:  maps.Clone(e.inherited),
+		supplied:   maps.Clone(e.supplied),
+		refused:    maps.Clone(e.refused),
+		unsupplied: maps.Clone(e.unsupplied),
 	}
 }
 
-func (e *Environment) Clear() {
-	e.sources = nil
-	e.resolved = nil
-	e.unresolved = nil
-}
+func (e *Environment) Clear() { *e = Environment{} }
 
 // MarshalJSON writes the entries as written.
 func (e Environment) MarshalJSON() ([]byte, error) {

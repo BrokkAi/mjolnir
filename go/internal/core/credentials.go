@@ -1295,6 +1295,9 @@ type CredentialSyncTarget struct {
 	// credential. Included in target identity so a reload invalidates
 	// obsolete reconciliation.
 	Github GithubConfig
+	// HostOS is the system of the session's host, whose name rules decide
+	// how a profile signs in there.
+	HostOS SshHostOs
 	// SkillsScope is the target-derived availability of the host CLI skill.
 	SkillsScope SkillsScope
 	// Spec is the reconnect command for the session's worker proxy.

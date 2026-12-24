@@ -1997,11 +1997,7 @@ func (a *ApiBackend) resolveChildStates(ctx context.Context, children []struct {
 				continue
 			}
 		}
-		var profile *string
-		if record != nil {
-			profile = &record.LastProfile
-		}
-		state, memoryDependent, err := a.childState(ctx, id, progress, profile, connected != nil)
+		state, memoryDependent, err := a.childState(ctx, id, progress, record, connected != nil)
 		if err != nil {
 			return err
 		}
@@ -2020,11 +2016,11 @@ func (a *ApiBackend) resolveChildStates(ctx context.Context, children []struct {
 // childState also says whether the verdict read the daemon's memory (a
 // rejected login, the login on disk, a profile's health), which a stored
 // counter cannot see change.
-func (a *ApiBackend) childState(ctx context.Context, id string, progress *childProgress, profile *string, actorConnected bool) (childState, bool, error) {
+func (a *ApiBackend) childState(ctx context.Context, id string, progress *childProgress, record *core.SessionRecord, actorConnected bool) (childState, bool, error) {
 	if progress.wakeError != nil {
 		detail, evidence := core.WakeFailureDecode(*progress.wakeError)
 		if evidence != nil && evidence.Kind == core.WakeFailureAuthentication {
-			current, err := a.currentChildProfileLogin(ctx, evidence.ProfileID)
+			current, err := a.currentChildProfileLogin(ctx, record, evidence.ProfileID)
 			if err != nil {
 				return nil, false, err
 			}
@@ -2064,7 +2060,7 @@ func (a *ApiBackend) childState(ctx context.Context, id string, progress *childP
 	if !failed {
 		return childStateNoFailure{}, false, nil
 	}
-	if cause := core.CredentialSyncCauseForFailedTurn(id, turn); profile != nil && cause != nil {
+	if cause := core.CredentialSyncCauseForFailedTurn(id, turn); record != nil && cause != nil {
 		command := turn.CommandID
 		selection, err := apiBlocking(ctx, "load the failed turn's login profile", func() (loadedTurnProfile, error) {
 			profile, model, found, err := store.LoadSessionTurnProfileModel(id, command)
@@ -2073,11 +2069,11 @@ func (a *ApiBackend) childState(ctx context.Context, id string, progress *childP
 		if err != nil {
 			return nil, true, err
 		}
-		loginProfile := *profile
+		loginProfile := record.LastProfile
 		if selection.found {
 			loginProfile = selection.profile
 		}
-		current, err := a.currentChildProfileLogin(ctx, loginProfile)
+		current, err := a.currentChildProfileLogin(ctx, record, loginProfile)
 		if err != nil {
 			return nil, true, err
 		}
@@ -2105,7 +2101,10 @@ func (a *ApiBackend) childState(ctx context.Context, id string, progress *childP
 	return childStateFailed{state: state, reason: reason, providerFailure: providerFailure}, false, nil
 }
 
-func (a *ApiBackend) currentChildProfileLogin(ctx context.Context, profileID string) (core.LoginFingerprint, error) {
+// currentChildProfileLogin is the login profileID's store holds now for the
+// child in record, whose host decides how the profile signs in there. A child
+// without a record is read by this machine's rules.
+func (a *ApiBackend) currentChildProfileLogin(ctx context.Context, record *core.SessionRecord, profileID string) (core.LoginFingerprint, error) {
 	config, err := a.profileCatalogField.Live()
 	if err != nil {
 		return nil, nil
@@ -2114,7 +2113,11 @@ func (a *ApiBackend) currentChildProfileLogin(ctx context.Context, profileID str
 	if !found {
 		return nil, nil
 	}
-	current, err := currentProfileLogin(ctx, &profile)
+	target := core.ThisMachineOS()
+	if record != nil {
+		target = record.HostOS(&config)
+	}
+	current, err := currentProfileLogin(ctx, &profile, target)
 	if err != nil {
 		slog.Warn("failed to read the child's current profile login", "profile_id", profileID, "error", err)
 		return nil, nil

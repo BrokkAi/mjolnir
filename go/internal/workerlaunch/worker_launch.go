@@ -69,7 +69,7 @@ func AwsRoleNotice(config *core.Config, state *core.StateState, sessionID string
 		return "", false, err
 	}
 	profileID := state.Sessions.Index(sessionID).LastProfile
-	notice, ok = targets.UnusedRoleNotice(profileID, profile, targets.SessionHostFromTargetLocator(&backend), environment)
+	notice, ok = targets.UnusedRoleNotice(profileID, profile, targets.SessionHostFromTargetLocator(&backend), backend.HostOS(), environment)
 	return notice, ok, nil
 }
 
@@ -204,7 +204,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 	if !ok {
 		return fail(errors.New("session profile is missing"))
 	}
-	if err := profile.EnsureReady(session.LastProfile); err != nil {
+	if err := profile.EnsureReadyForTarget(session.LastProfile, backend.HostOS()); err != nil {
 		return fail(err)
 	}
 	runtime, err := session.TargetRuntimeSettings(config)
@@ -340,6 +340,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		&profile,
 		core.CanonicalSkillSources(profile.Kind),
 		profileStage,
+		backend.HostOS(),
 		workerstaging.FetchCatalogOverHTTPS,
 		workerstaging.SharedCatalogCache{},
 	)
@@ -390,6 +391,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		session.LastProfile,
 		&profile,
 		targets.SessionHostFromTargetLocator(backend),
+		backend.HostOS(),
 		targetEnvironment,
 	); ok {
 		executor.NotifyNotice(notice)
@@ -556,7 +558,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 	if refresh {
 		// A shared symlink stays live across boot. Only a copied login
 		// identifies the credentials staged for this specific launch.
-		if core.CopiedLoginCustody(profile.Kind, core.LoginSchemeOf(profile.AuthScheme())).HoldsPullableCopy() &&
+		if core.CopiedLoginCustody(profile.Kind, core.LoginSchemeOf(profile.AuthSchemeForTarget(nil, backend.HostOS()))).HoldsPullableCopy() &&
 			sharedLogin == nil {
 			stagedProfile.Login, err = core.LoginFingerprintReadFile(
 				profile.Kind,
