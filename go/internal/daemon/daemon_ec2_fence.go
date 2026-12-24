@@ -142,7 +142,7 @@ func isDeadEc2HostDoomedLifecycle(kind lifecycleKind, borrowed bool) bool {
 	}
 }
 
-func (r *RuntimeState) cancelDeadEc2HostLifecycles(ctx context.Context, groups []ec2FenceGroup) (bool, error) {
+func (r *RuntimeState) cancelDeadEc2HostLifecycles(ctx context.Context, identity string, groups []ec2FenceGroup) (bool, error) {
 	pending := withOwner(r, func(owner *runtimeStateOwner) []lifecycleWatch {
 		var pending []lifecycleWatch
 		// A queued operation may need this lifecycle to finish before it
@@ -151,6 +151,19 @@ func (r *RuntimeState) cancelDeadEc2HostLifecycles(ctx context.Context, groups [
 			for _, id := range group.ids {
 				active := owner.lifecycle[id]
 				if active == nil || !active.isRunning() || active.restartIntent != nil || active.control.isCommitted() || !isDeadEc2HostDoomedLifecycle(active.kind, id != group.owner) {
+					continue
+				}
+				// A move or resume may have replaced the placement since the
+				// store snapshot. Check it alongside the active lifecycle.
+				current := owner.controller().State.Sessions.GetShared(id)
+				if current == nil || current.Target == nil {
+					continue
+				}
+				if id != group.owner && current.TargetRuntime == nil {
+					// Legacy borrowers only recorded the runtime on their owner.
+					current = owner.controller().State.Sessions.GetShared(group.owner)
+				}
+				if current == nil || !ec2FenceMatches(current, identity) {
 					continue
 				}
 				active.requestCancel(id, "EC2 Spot host was terminated")
@@ -180,7 +193,7 @@ func (r *RuntimeState) fenceConfirmedDeadEc2Host(ctx context.Context, row core.E
 	}
 	// Cancelling a borrowed create can start a second lifecycle for startup cleanup.
 	for range 2 {
-		drained, err := r.cancelDeadEc2HostLifecycles(ctx, groups)
+		drained, err := r.cancelDeadEc2HostLifecycles(ctx, oldIdentityPath, groups)
 		if err != nil {
 			return summary, err
 		}

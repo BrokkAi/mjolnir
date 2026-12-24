@@ -792,3 +792,55 @@ func TestEc2ReplacementFencingRevisitsQueuedSuspendAtSwap(t *testing.T) {
 		t.Fatalf("owner after swap: %#v %v", stored, err)
 	}
 }
+
+func TestEc2ReplacementFencingPreservesWakeAfterPlacementChange(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx, cancel := context.WithTimeout(t.Context(), lifecycleRegistryTestTimeout)
+	defer cancel()
+	oldIdentity := "/ec2/old/id_ed25519"
+	old := ec2PodmanTestSession(oldIdentity, "parked", "old-container", core.SessionStateParked, nil)
+	if err := store.SaveSession(&old); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	groups, err := ec2FenceGroups(oldIdentity)
+	if err != nil || len(groups) != 1 || !slices.Contains(groups[0].ids, old.ID) {
+		t.Fatalf("original groups: %#v %v", groups, err)
+	}
+
+	live := ec2PodmanTestSession("/ec2/live/id_ed25519", old.ID, "live-container", core.SessionStateParked, nil)
+	if err := store.SaveSession(&live); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.ReloadController(ctx); err != nil {
+		t.Fatal(err)
+	}
+	release := make(chan struct{})
+	entered := make(chan LifecycleControl, 1)
+	wait := lifecycleReleaseOrCancelledWork(release)
+	wake, err := state.startOrJoinLifecycle(ctx, live.ID, lifecycleKindUnpark, func(ctx context.Context, r *RuntimeState, id string, control LifecycleControl, admission core.SessionAdmission) (daemonLifecycleResult, error) {
+		entered <- control
+		return wait(ctx, r, id, control, admission)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wake.Close()
+	var control LifecycleControl
+	select {
+	case control = <-entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	drained, err := state.cancelDeadEc2HostLifecycles(ctx, oldIdentity, groups)
+	close(release)
+	if err != nil || drained || control.Cancelled.Load() {
+		t.Fatalf("stale fence drained=%v cancelled=%v err=%v", drained, control.Cancelled.Load(), err)
+	}
+	if _, err := runtimeStateWaitLifecycleResult(ctx, wake); err != nil {
+		t.Fatal(err)
+	}
+}
