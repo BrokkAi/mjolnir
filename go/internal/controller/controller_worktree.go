@@ -194,8 +194,10 @@ func (c *Controller) ValidateProjectDirectory(targetID string, directory string,
 	return err
 }
 
-// Validate an existing host-bare checkout on its actual SSH host; it may
-// be a plain directory, just like the original local-bare checkout.
+// Validate a session's own checkout. Work in it can have left its branch with
+// no commit, which a project for a new session on an SSH host may not have. An
+// existing host-bare checkout is checked on its actual SSH host; it may be a
+// plain directory, just like the original local-bare checkout.
 func (c *Controller) validateExistingProjectDirectory(session *core.SessionRecord, targetID string, directory string, executor core.CommandExecutor) error {
 	if locator, ok := session.Target.(core.TargetLocatorSshHostBare); ok && targetID == session.TargetTemplateID {
 		backend, err := targets.BackendLocator(locator, session, &c.Config)
@@ -215,7 +217,29 @@ func (c *Controller) validateExistingProjectDirectory(session *core.SessionRecor
 		_, err = targets.ExecuteChecked(executor, command)
 		return err
 	}
+	if template, ok := c.Config.Targets[targetID].(core.TargetTemplateSshBare); ok {
+		return validateSSHProject(&template, directory, true, executor)
+	}
 	return c.ValidateProjectDirectory(targetID, directory, executor)
+}
+
+// validateSSHProject checks a repository on an SSH host. unbornAllowed accepts
+// one whose branch has no commit; a damaged HEAD is refused either way.
+func validateSSHProject(template *core.TargetTemplateSshBare, directory string, unbornAllowed bool, executor core.CommandExecutor) error {
+	ssh := core.SshTargetFromSshConnection(&template.SSH)
+	projectGit := workerstaging.NewProjectGit(executor, &ssh)
+	if err := projectGit.Validate(directory); err != nil {
+		var withoutHead core.ProjectWithoutGitHeadError
+		if !unbornAllowed || !errors.As(err, &withoutHead) {
+			return err
+		}
+		// The executor carries the Git commands to the host.
+		if _, positionErr := readCheckoutPosition(projectGit.Executor(), core.ManagedWorktreeTargetLocal{}, directory, true); positionErr != nil {
+			return errors.Join(err, positionErr)
+		}
+	}
+	_, err := core.ResolveLocalRepository(directory, projectGit.Executor())
+	return err
 }
 
 // Verify a bare project, and say whether it is a plain folder. Only a
@@ -238,15 +262,7 @@ func (c *Controller) classifyProjectDirectory(targetID string, directory string,
 		}
 		return resolved.PlainDirectory, nil
 	case core.TargetTemplateSshBare:
-		ssh := core.SshTargetFromSshConnection(&template.SSH)
-		projectGit := workerstaging.NewProjectGit(executor, &ssh)
-		if err := projectGit.Validate(directory); err != nil {
-			return false, err
-		}
-		if _, err := core.ResolveLocalRepository(directory, projectGit.Executor()); err != nil {
-			return false, err
-		}
-		return false, nil
+		return false, validateSSHProject(&template, directory, false, executor)
 	default:
 		return false, errors.New("project directory validation requires a bare target")
 	}
@@ -620,7 +636,7 @@ func archiveHasSessionCheckout(executor core.CommandExecutor, worktree *core.Man
 		return false, err
 	}
 	if output.Status != 0 {
-		if output.Status == 128 && strings.HasPrefix(lossyText(output.Stderr), "fatal: not a git repository") {
+		if core.ReadGitRepositoryAbsence(output.Status, output.Stderr) != core.GitRepositoryNotAbsent {
 			return false, nil
 		}
 		return false, fmt.Errorf("verify archive checkout root failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
@@ -1068,7 +1084,7 @@ func resolveGitRoot(target core.ManagedWorktreeTarget, directory string, executo
 		return "", false, err
 	}
 	if output.Status != 0 {
-		if output.Status == 128 && strings.HasPrefix(lossyText(output.Stderr), "fatal: not a git repository") {
+		if core.ReadGitRepositoryAbsence(output.Status, output.Stderr) != core.GitRepositoryNotAbsent {
 			return "", false, nil
 		}
 		return "", false, fmt.Errorf("resolve project Git root failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
@@ -1746,9 +1762,11 @@ func rawConversionPreviewWithCheckout(session *core.SessionRecord, conversion *r
 	if err != nil {
 		return core.RawConversionPreview{}, err
 	}
-	unpushedCommits, err := unpushedCommitCount(executor, checkoutPath)
-	if err != nil {
-		return core.RawConversionPreview{}, err
+	var unpushedCommits uint64
+	if position.headCommit != "" {
+		if unpushedCommits, err = unpushedCommitCount(executor, checkoutPath); err != nil {
+			return core.RawConversionPreview{}, err
+		}
 	}
 	dirty, err := worktreeDirtyFileCounts(executor, checkoutPath)
 	if err != nil {
@@ -2109,7 +2127,8 @@ func untrackedBytes(executor core.CommandExecutor, checkoutPath string) (uint64,
 	return total, nil
 }
 
-// Where a checkout stands: its head commit and, unless detached, its branch.
+// Where a checkout stands: its head commit and, unless detached, its branch. A
+// branch with no commits yet has an empty head commit.
 type checkoutPosition struct {
 	headCommit string
 	branch     *string
@@ -2124,16 +2143,18 @@ func readCheckoutPosition(executor core.CommandExecutor, target core.ManagedWork
 		command := managedGitCommand(core.SshTrafficClassControl, target, directory, args, purpose)
 		return executor.Execute(&command)
 	}
-	headOutput, err := run([]string{"rev-parse", "HEAD"}, "resolve checkout head commit")
+	headOutput, err := run([]string{"rev-parse", "--verify", "--quiet", "HEAD"}, "resolve checkout head commit")
 	if err != nil {
 		return checkoutPosition{}, err
 	}
-	headCommit, err := commandStdout(headOutput, "resolve checkout head commit")
-	if err != nil {
-		return checkoutPosition{}, err
+	var headCommit string
+	if headOutput.Status != 1 {
+		if headCommit, err = commandStdout(headOutput, "resolve checkout head commit"); err != nil {
+			return checkoutPosition{}, err
+		}
 	}
 	branchArgs := []string{"symbolic-ref", "--quiet", "--short", "HEAD"}
-	if fullBranchRef {
+	if fullBranchRef || headCommit == "" {
 		branchArgs = []string{"symbolic-ref", "--quiet", "HEAD"}
 	}
 	branchOutput, err := run(branchArgs, "resolve checkout branch")
@@ -2148,9 +2169,21 @@ func readCheckoutPosition(executor core.CommandExecutor, target core.ManagedWork
 			return checkoutPosition{}, fmt.Errorf("checkout branch was not UTF-8: %w", err)
 		}
 		trimmed := strings.TrimSpace(text)
+		if headCommit == "" {
+			name, isBranch := strings.CutPrefix(trimmed, "refs/heads/")
+			if !isBranch {
+				return checkoutPosition{}, fmt.Errorf("the checkout at %s has a HEAD that names %s, which does not exist and is not a branch", directory, trimmed)
+			}
+			if !fullBranchRef {
+				trimmed = name
+			}
+		}
 		branch = &trimmed
 	// A detached head reports no branch rather than failing.
 	case 1, 128:
+		if headCommit == "" {
+			return checkoutPosition{}, fmt.Errorf("the checkout at %s has a damaged HEAD: %s", directory, strings.TrimSpace(lossyText(branchOutput.Stderr)))
+		}
 	default:
 		return checkoutPosition{}, fmt.Errorf("resolve checkout branch failed with status %d: %s", branchOutput.Status, strings.TrimSpace(lossyText(branchOutput.Stderr)))
 	}
@@ -2241,11 +2274,13 @@ func rawCheckoutDivergenceNotice(directory string, recorded *core.RepositoryMeta
 	if recorded == nil {
 		return l10n.Message{}, false
 	}
-	if recorded.HeadCommit == "" ||
+	// A branch with no commit yet is a position too; only a record that names
+	// neither a commit nor a branch has nothing to compare.
+	if (recorded.HeadCommit == "" && recorded.Branch == nil) ||
 		(recorded.HeadCommit == live.headCommit && optionalStringsEqual(recorded.Branch, live.branch)) {
 		return l10n.Message{}, false
 	}
-	from, to := shortCommit(recorded.HeadCommit), shortCommit(live.headCommit)
+	from, to := noticeCommit(recorded.HeadCommit), noticeCommit(live.headCommit)
 	// Each end is on a branch or detached: four whole sentences.
 	switch {
 	case recorded.Branch != nil && live.branch != nil:
@@ -2260,6 +2295,15 @@ func rawCheckoutDivergenceNotice(directory string, recorded *core.RepositoryMeta
 	}
 	return l10n.Msg("The working tree at %s moved from %s (detached) to %s (detached) while this session was stopped.",
 		directory, from, to), true
+}
+
+// noticeCommit is a checkout's commit as a notice shows it: a short ID, or
+// words when its branch has no commit.
+func noticeCommit(headCommit string) any {
+	if headCommit == "" {
+		return l10n.Msg("no commits yet")
+	}
+	return shortCommit(headCommit)
 }
 
 func shortCommit(headCommit string) string {
@@ -2616,14 +2660,115 @@ func managedWorktreeCheckoutIsDirty(executor core.CommandExecutor, worktree *cor
 	if !exists {
 		return false, nil
 	}
-	return checkoutHasUncommittedChanges(executor, worktree.Target, worktree.WorktreeRoot)
+	unsaved, err := checkoutHasUnsavedWork(executor, worktree.Target, worktree.WorktreeRoot)
+	if err != nil || unsaved {
+		return unsaved, err
+	}
+	// The repositories of the worktree's submodules are in the worktree's own
+	// Git directory, which goes with it (#2548). Its own commits and stashes are
+	// in the source repository, which stays.
+	var gitDirs [2]string
+	for i, which := range []string{"--git-dir", "--git-common-dir"} {
+		gitDirs[i], err = managedGitStdout(
+			executor,
+			worktree.Target,
+			worktree.WorktreeRoot,
+			[]string{"rev-parse", "--path-format=absolute", which},
+			"locate the Git directory of "+worktree.WorktreeRoot,
+		)
+		if err != nil {
+			return false, err
+		}
+	}
+	if gitDirs[0] == gitDirs[1] {
+		// Not a linked worktree, so it has no Git directory of its own to lose.
+		return false, nil
+	}
+	return gitDirsHoldUnsavedCommits(executor, worktree.Target,
+		joinOnManagedTarget(worktree.Target, gitDirs[0], "modules"),
+		joinOnManagedTarget(worktree.Target, gitDirs[1], "modules"))
+}
+
+func joinOnManagedTarget(target core.ManagedWorktreeTarget, base, relative string) string {
+	if ssh := targets.ManagedTargetSSH(target); ssh != nil {
+		return core.JoinForSSH(ssh.Os, base, relative)
+	}
+	return core.Join(base, relative)
+}
+
+// Whether a Git directory at or below `root` holds commits or stashes that are
+// nowhere else. A submodule's repository stays below its parent's when it is no
+// longer checked out, and a submodule can have worktrees with submodules of
+// their own, so this looks at every one that is there. `source` is where the
+// source repository keeps the same ones, or empty when it has none.
+func gitDirsHoldUnsavedCommits(executor core.CommandExecutor, target core.ManagedWorktreeTarget, root, source string) (bool, error) {
+	gitDirs, err := targets.GitDirsOnManagedTarget(executor, target, root, "find Git directories in "+root)
+	if err != nil {
+		return false, err
+	}
+	for _, gitDir := range gitDirs {
+		sourceGitDir := ""
+		if source != "" {
+			sourceGitDir = joinOnManagedTarget(target, source, gitDir)
+		}
+		unsaved, err := gitDirHoldsUnsavedCommits(executor, target, joinOnManagedTarget(target, root, gitDir), sourceGitDir)
+		if err != nil || unsaved {
+			return unsaved, err
+		}
+	}
+	return false, nil
+}
+
+// A commit is saved when a remote-tracking branch, or the source repository's
+// copy of the submodule, contains it. `--all` lists HEAD too, detached or not,
+// and skips one that has no commit yet. The reflogs find commits that were made
+// here and then left, such as by `git submodule update`, though a branch of the
+// parent can still point to them. They also find commits that only a tag holds.
+// A tag alone proves nothing: many projects publish tags that no branch
+// contains.
+func gitDirHoldsUnsavedCommits(executor core.CommandExecutor, target core.ManagedWorktreeTarget, gitDir, source string) (bool, error) {
+	// `core.worktree` can name a checkout that is gone, which Git refuses.
+	revList := []string{"--git-dir=.", "--work-tree=.", "rev-list"}
+	unsaved, err := managedGitStdout(
+		executor,
+		target,
+		gitDir,
+		append(slices.Clone(revList), "--parents", "--exclude=refs/tags/*", "--all", "--reflog", "--not", "--remotes"),
+		"look for unpushed commits in "+gitDir,
+	)
+	if err != nil || unsaved == "" || source == "" {
+		return unsaved != "", err
+	}
+	var tips []string
+	parents := map[string]bool{}
+	for line := range strings.Lines(unsaved) {
+		commits := strings.Fields(line)
+		tips = append(tips, commits[0])
+		for _, parent := range commits[1:] {
+			parents[parent] = true
+		}
+	}
+	tips = slices.DeleteFunc(tips, func(commit string) bool { return parents[commit] })
+	command := managedGitCommand(
+		core.SshTrafficClassControl,
+		target,
+		source,
+		slices.Concat(revList, []string{"--max-count=1"}, tips, []string{"--not", "--all"}),
+		"look for the same commits in "+source,
+	)
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return false, err
+	}
+	// Git fails when that repository is missing or lacks one of the commits.
+	return output.Status != 0 || len(output.Stdout) != 0, nil
 }
 
 // Git's own status descends into submodules, but a submodule's settings can
 // hide changes, or a failure, in a submodule of its own. So this asks each
 // checkout only about its own files and the commits its submodules are at, and
 // visits every submodule itself (#2410). An error means the answer is unknown.
-func checkoutHasUncommittedChanges(executor core.CommandExecutor, target core.ManagedWorktreeTarget, checkout string) (bool, error) {
+func checkoutHasUnsavedWork(executor core.CommandExecutor, target core.ManagedWorktreeTarget, checkout string) (bool, error) {
 	// Naming the Git directory keeps Git from answering for an outer checkout
 	// when this one's is damaged.
 	status, err := managedGitStdout(
@@ -2652,10 +2797,7 @@ func checkoutHasUncommittedChanges(executor core.CommandExecutor, target core.Ma
 		return false, err
 	}
 	for _, gitlink := range gitlinks {
-		submodule := core.Join(checkout, gitlink)
-		if ssh := targets.ManagedTargetSSH(target); ssh != nil {
-			submodule = core.JoinForSSH(ssh.Os, checkout, gitlink)
-		}
+		submodule := joinOnManagedTarget(target, checkout, gitlink)
 		names, err := targets.ListPathOnManagedTarget(executor, target, submodule, "list files in "+submodule)
 		if err != nil {
 			return false, err
@@ -2669,9 +2811,15 @@ func checkoutHasUncommittedChanges(executor core.CommandExecutor, target core.Ma
 			// checked out.
 			return true, nil
 		}
-		dirty, err := checkoutHasUncommittedChanges(executor, target, submodule)
+		dirty, err := checkoutHasUnsavedWork(executor, target, submodule)
 		if err != nil || dirty {
 			return dirty, err
+		}
+		// A repository added without `git submodule add` keeps its Git directory
+		// in the checkout. For any other submodule, `.git` is a file.
+		unsaved, err := gitDirsHoldUnsavedCommits(executor, target, joinOnManagedTarget(target, submodule, ".git"), "")
+		if err != nil || unsaved {
+			return unsaved, err
 		}
 	}
 	return false, nil

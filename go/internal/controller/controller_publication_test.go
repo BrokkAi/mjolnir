@@ -384,6 +384,24 @@ func TestPublicationKeepsEditsInLinkedWorktrees(t *testing.T) {
 	}
 }
 
+// Hard-won: #2517: a branch with no commit has no HEAD to look for on the remote.
+func TestPublicationOfABranchWithNoCommitDependsOnTheOtherBranches(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	session := publicationClone(t)
+	source := session.ManagedWorktree.SourceRepository
+	store.TestGit(source, []string{"symbolic-ref", "HEAD", "refs/heads/pages"})
+	store.TestGit(source, []string{"rm", "-r", "-q", "-f", "."})
+	PublicationTestDeltaArchive(t.TempDir(), &session)
+	checkPublication(t, &session, core.PublicationStatePublished)
+	commit := store.TestGit(source, []string{"commit-tree", "master^{tree}", "-p", "master", "-m", "not pushed"})
+	store.TestGit(source, []string{"branch", "topic", commit})
+	PublicationTestDeltaArchive(t.TempDir(), &session)
+	checkPublication(t, &session, core.PublicationStateUnknown)
+}
+
 func TestPublicationRequiresTheSavedSubmodulePosition(t *testing.T) {
 	if !inIsolatedStore(t) {
 		return

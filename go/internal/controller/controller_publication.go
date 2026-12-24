@@ -229,7 +229,9 @@ func snapshotEvidence(m *core.WorkspaceSnapshotMetadata) (publicationEvidence, e
 		if skipped {
 			return errors.New("checkpoint skipped working state")
 		}
-		e.heads = append(e.heads, head.Commit)
+		if head.Commit != "" {
+			e.heads = append(e.heads, head.Commit)
+		}
 		e.dirty = e.dirty || dirty
 		for _, module := range modules {
 			idx := slices.IndexFunc(links, func(link core.SnapshotGitlink) bool { return link.Path == module.Path })
