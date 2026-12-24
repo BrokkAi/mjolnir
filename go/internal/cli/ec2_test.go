@@ -20,7 +20,6 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -71,6 +70,7 @@ func ec2TestRecords(t *testing.T, root string) []ec2Record {
 }
 
 func TestEc2TombstonesSurviveSaveAndDestroy(t *testing.T) {
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
 	for _, state := range []ec2RecordState{ec2RecordStateActive, ec2RecordStateCleanedUp} {
 		t.Run(string(state), func(t *testing.T) {
 			root := t.TempDir()
@@ -143,6 +143,7 @@ func TestEc2DestroyPreservesActiveTombstone(t *testing.T) {
 	root := core.Ec2RecordsDir()
 	check(t, ec2Create(ec2TestCreateArgs(), root))
 	record := ec2TestLatest(t, root)
+	check(t, store.InstallIsolatedTestWriter().Shutdown())
 	record.ReplacementTombstone = true
 	check(t, record.Save(root))
 	check(t, ec2TestDestroy(root, record.Operation, false))
@@ -156,9 +157,9 @@ func TestEc2DestroyPreservesActiveTombstone(t *testing.T) {
 	if _, err := os.Stat(key); !os.IsNotExist(err) {
 		t.Fatalf("private key remains: %v", err)
 	}
-	session := &core.SessionRecord{TargetRuntime: &core.TargetRuntimeSettings{Connection: core.TargetConnectionSsh{SSH: core.SshConnection{IdentityFile: &key}}}}
-	instance, found := controller.RecordedEc2HostForSession(session, root)
-	if !found || !instance.ConfirmedTerminated || instance.InstanceID != "i-test" {
+	instance, found, err := store.LoadEc2TerminatedOperation(record.Operation)
+	check(t, err)
+	if !found || instance.InstanceID != "i-test" {
 		t.Fatalf("destroyed operation did not retain recorded loss evidence: %+v, %v", instance, found)
 	}
 }
@@ -460,6 +461,7 @@ func TestDestroyRetainsAnAcknowledgedInstanceEc2DoesNotList(t *testing.T) {
 	bin := filepath.Join(fixture, "bin")
 	root := core.Ec2RecordsDir()
 	check(t, ec2Create(ec2TestCreateArgs(), root))
+	check(t, store.InstallIsolatedTestWriter().Shutdown())
 	// RunInstances acknowledged i-test, but neither the operation tags nor
 	// the instance ID are visible yet.
 	ec2FixtureWrite(t, filepath.Join(bin, "hide-instances"), "")
@@ -485,11 +487,17 @@ func TestDestroyRetainsAnAcknowledgedInstanceEc2DoesNotList(t *testing.T) {
 		t.Fatalf("state %v", valueMember(rows[0], "state"))
 	}
 
+	if found, err := store.IsEc2OperationTerminated(record.Operation); err != nil || found {
+		t.Fatalf("unconfirmed instance recorded as terminated: %v %v", found, err)
+	}
 	// The next destroy falls back to the acknowledged instance ID while
 	// the operation-tag inventory still lags.
 	ec2FixtureRemove(t, filepath.Join(bin, "hide-instances"))
 	ec2FixtureWrite(t, filepath.Join(bin, "hide-tagged"), "")
 	check(t, ec2TestDestroy(root, "builder", false))
+	if found, err := store.IsEc2OperationTerminated(record.Operation); err != nil || !found {
+		t.Fatalf("missing termination after destroy: %v %v", found, err)
+	}
 	if len(ec2TestRecords(t, root)) != 0 {
 		t.Fatal("the record remains")
 	}
@@ -497,6 +505,34 @@ func TestDestroyRetainsAnAcknowledgedInstanceEc2DoesNotList(t *testing.T) {
 		t.Fatal("the cloud resources remain")
 	}
 	ec2TestExpectInstanceState(t, bin, "terminated")
+}
+
+func TestEc2DestroyPreservesKeysOnConflictingTermination(t *testing.T) {
+	if ec2FixtureChild(t, "") {
+		return
+	}
+	root := core.Ec2RecordsDir()
+	check(t, ec2Create(ec2TestCreateArgs(), root))
+	record := ec2TestLatest(t, root)
+	check(t, store.InstallIsolatedTestWriter().Shutdown())
+	check(t, store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: record.Operation, InstanceID: "i-other"}))
+	// Earlier builds did not mark acknowledged launches. Empty inventory
+	// for those records is accepted and must survive a failed store write.
+	record.LaunchAcknowledged = false
+	check(t, record.Save(root))
+	ec2FixtureWrite(t, filepath.Join(ec2FixtureDirectory(t), "bin", "hide-instances"), "")
+	err := ec2TestMustFail(t, ec2TestDestroy(root, record.Operation, false))
+	if !strings.Contains(err.Error(), "conflicting EC2") || !ec2TestLatest(t, root).InstanceTerminated {
+		t.Fatalf("missing durable progress: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, record.Operation, "id_ed25519")); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := core.ConfigLoad()
+	check(t, err)
+	if cfg.Machines["builder"] == nil {
+		t.Fatal("removed configuration before recording termination")
+	}
 }
 
 func TestConfirmedTerminationSurvivesEc2DroppingTheInstanceFromInventory(t *testing.T) {
@@ -507,6 +543,7 @@ func TestConfirmedTerminationSurvivesEc2DroppingTheInstanceFromInventory(t *test
 	bin := filepath.Join(fixture, "bin")
 	root := core.Ec2RecordsDir()
 	check(t, ec2Create(ec2TestCreateArgs(), root))
+	check(t, store.InstallIsolatedTestWriter().Shutdown())
 	// Termination succeeds, but a later cleanup step fails.
 	ec2FixtureWrite(t, filepath.Join(bin, "fail-group-delete"), "")
 	err := ec2TestMustFail(t, ec2TestDestroy(root, "builder", false))
@@ -516,6 +553,9 @@ func TestConfirmedTerminationSurvivesEc2DroppingTheInstanceFromInventory(t *test
 	record := ec2TestLatest(t, root)
 	if !record.InstanceTerminated || record.InstanceMissing {
 		t.Fatalf("terminated %v missing %v", record.InstanceTerminated, record.InstanceMissing)
+	}
+	if term, found, err := store.LoadEc2TerminatedOperation(record.Operation); err != nil || !found || term.InstanceID != "i-test" {
+		t.Fatalf("termination not recorded before ancillary cleanup failure: %+v found=%v err=%v", term, found, err)
 	}
 	ec2TestExpectInstanceState(t, bin, "terminated")
 
@@ -540,6 +580,8 @@ func TestForgetUncertainAcceptsAnInstanceEc2DidNotList(t *testing.T) {
 	bin := filepath.Join(fixture, "bin")
 	root := core.Ec2RecordsDir()
 	check(t, ec2Create(ec2TestCreateArgs(), root))
+	check(t, store.InstallIsolatedTestWriter().Shutdown())
+	op := ec2TestLatest(t, root).Operation
 	// Forget never bypasses a normal record for a visible running host.
 	err := ec2TestMustFail(t, ec2TestDestroy(root, "builder", true))
 	if !strings.Contains(err.Error(), "did not list") {
@@ -551,6 +593,9 @@ func TestForgetUncertainAcceptsAnInstanceEc2DidNotList(t *testing.T) {
 	check(t, ec2TestDestroy(root, "builder", true))
 	if len(ec2TestRecords(t, root)) != 0 {
 		t.Fatal("the record remains")
+	}
+	if found, err := store.IsEc2OperationTerminated(op); err != nil || found {
+		t.Fatalf("unexpected termination: %v %v", found, err)
 	}
 	// The explicit escape hatch deletes only the local record and keys.
 	if !ec2FixtureExists(filepath.Join(bin, "group.json")) || !ec2FixtureExists(filepath.Join(bin, "key.json")) {
