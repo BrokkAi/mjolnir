@@ -276,7 +276,8 @@ func AdvanceWorkerRestart(ctx context.Context, sessionID, operationID string, ph
 	return err
 }
 
-func LoadWorkerRestart(sessionID string) (*WorkerRestartIntent, error) {
+func LoadWorkerRestart(sessionID string) (_ *WorkerRestartIntent, err error) {
+	defer markLocalFailure(&err)
 	connection, err := openReader(DatabasePath())
 	if err != nil {
 		return nil, err

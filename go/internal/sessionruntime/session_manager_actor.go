@@ -2709,6 +2709,8 @@ func DeliverSubmit(ctx context.Context, target *sessiontypes.RelaySessionTarget,
 		answer = SubmitReply{Ordinal: ordinal}
 	} else {
 		failure := SubmitFailureOf(err)
+		// A stopping actor ends its submissions, whatever its last read said.
+		failure.localStore = failure.localStore && ctx.Err() == nil
 		answer = SubmitReply{Failure: &failure}
 	}
 	if !reply.Send(answer) {
@@ -2768,7 +2770,7 @@ func (e mailboxAdmissionDeferred) Error() string {
 // Dropping it would discard whatever that connection owns on the worker,
 // including a checkpoint barrier a controller is still holding.
 func SubmitFailureOf(err error) SubmitFailure {
-	failure := SubmitFailure{Failure: clientSubmitFailure(err), submissionFenced: IsSubmissionFenced(err)}
+	failure := SubmitFailure{Failure: clientSubmitFailure(err), submissionFenced: IsSubmissionFenced(err), localStore: store.IsLocalFailure(err)}
 	var rejected *RelayRejected
 	if errors.As(err, &rejected) {
 		code := rejected.Err.Code
@@ -2810,7 +2812,7 @@ type SubmissionFenced struct{}
 func (SubmissionFenced) Error() string { return "submission fenced" }
 
 // SubmissionCheckFailed marks a failure to read the durable state a
-// submission decision needs.
+// submission decision needs. The connection was not used, so it is kept.
 type SubmissionCheckFailed struct{}
 
 func (SubmissionCheckFailed) Error() string { return "actor submission check failed" }

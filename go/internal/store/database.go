@@ -8,6 +8,7 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -129,6 +130,34 @@ func IsBusyError(err error) bool {
 		return true
 	}
 	return false
+}
+
+// LocalFailure is a failed access to this process's own store. It says nothing
+// about a session or its worker, nor whether a command was sent to one: a
+// submission's delivery stays uncertain beside it.
+type LocalFailure struct{ Cause error }
+
+func (e *LocalFailure) Error() string { return e.Cause.Error() }
+func (e *LocalFailure) Unwrap() error { return e.Cause }
+
+// IsLocalFailure reports whether err comes from a failed access to this
+// process's own store.
+func IsLocalFailure(err error) bool {
+	var failure *LocalFailure
+	return errors.As(err, &failure)
+}
+
+// markLocalFailure makes *err a LocalFailure when SQLite could not do the work.
+// A stored value that cannot be decoded, a missing row and a refusal are
+// answers, and an interrupted statement is a cancellation. Only this package
+// can mark: other programs' SQLite files fail with the same error type.
+func markLocalFailure(err *error) {
+	var failure *sqlite.Error
+	if IsLocalFailure(*err) || !errors.As(*err, &failure) || failure.Code()&0xff == sqlite3.SQLITE_INTERRUPT ||
+		errors.Is(*err, context.Canceled) || errors.Is(*err, context.DeadlineExceeded) {
+		return
+	}
+	*err = &LocalFailure{Cause: *err}
 }
 
 // databaseMarshalJSON is serde_json::to_vec: core.SerdeJSON, so stored JSON

@@ -88,7 +88,8 @@ func ReadProjectionGeneration(sessionID string) (uint64, error) {
 	return generationWith(tx, sessionID)
 }
 
-func ReadProjectionGenerationIfPresent(sessionID string) (uint64, bool, error) {
+func ReadProjectionGenerationIfPresent(sessionID string) (_ uint64, _ bool, err error) {
+	defer markLocalFailure(&err)
 	tx, done, err := openReadSnapshot(DatabasePath())
 	if err != nil {
 		return 0, false, err
@@ -730,7 +731,8 @@ func loadMaterializedTurnWithQueueFrom(path string, sessionID string) (*Material
 // LoadPromptAcceptance reconciles a replayed input after the worker has
 // collected its command ledger. Queued, active and historical turns are read
 // from one projection transaction.
-func LoadPromptAcceptance(sessionID string, commandID string) (uint64, bool, error) {
+func LoadPromptAcceptance(sessionID string, commandID string) (_ uint64, _ bool, err error) {
+	defer markLocalFailure(&err)
 	connection, done, err := openReadSnapshot(DatabasePath())
 	if err != nil {
 		return 0, false, err
@@ -2075,7 +2077,8 @@ func LoadMaterializedActorProjection(sessionID string) (*core.MaterializedSessio
 
 // LoadMaterializedActorProjectionWithGeneration is the actor projection and
 // the generation it was read at, from one snapshot.
-func LoadMaterializedActorProjectionWithGeneration(sessionID string) (*core.MaterializedSession, *core.ProjectionWindow, uint64, error) {
+func LoadMaterializedActorProjectionWithGeneration(sessionID string) (_ *core.MaterializedSession, _ *core.ProjectionWindow, _ uint64, err error) {
+	defer markLocalFailure(&err)
 	return loadMaterializedActorProjectionWithGenerationFrom(DatabasePath(), sessionID)
 }
 

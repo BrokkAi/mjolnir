@@ -605,7 +605,8 @@ func open(path string) (*Connection, error) {
 // mutation. Client processes use this path so an accidental write fails
 // locally instead of competing with the daemon's writer. Callers Close the
 // reader when done, as Rust drops it.
-func openReader(path string) (*reader, error) {
+func openReader(path string) (_ *reader, err error) {
+	defer markLocalFailure(&err)
 	r, err := openReadOnlyReader(path)
 	if err == nil || !core.TestFixturesEnabled() || !shouldBootstrapTestReader(err) {
 		return r, err

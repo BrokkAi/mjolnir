@@ -85,7 +85,8 @@ func ActorSubmissionCheck(sessionID string, mailboxEventKey *string) (ActorSubmi
 }
 
 // ActorSubmissionCheckForCommand reads lifecycle and durable acceptance in one snapshot.
-func ActorSubmissionCheckForCommand(sessionID string, mailboxEventKey *string, commandID string, command core.RelayCommand) (ActorSubmissionSnapshot, error) {
+func ActorSubmissionCheckForCommand(sessionID string, mailboxEventKey *string, commandID string, command core.RelayCommand) (_ ActorSubmissionSnapshot, err error) {
+	defer markLocalFailure(&err)
 	var snapshot ActorSubmissionSnapshot
 	connection, err := openReader(DatabasePath())
 	if err != nil {

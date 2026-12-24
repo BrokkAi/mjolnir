@@ -1294,6 +1294,10 @@ func (t *lifecycleTask) run() {
 		}
 		return struct{}{}
 	})
+	if failure, failed := lifecycleFailureOfResult(result); failed && (cancelled || cancelledForFailure || stopped) {
+		// What stopped the work decides how it ended, not the read it cut short.
+		failure.localStore = false
+	}
 	if err := state.ReloadController(ctx); err != nil {
 		reloadError := fmt.Sprintf("reload daemon state after lifecycle operation for %s: %s", sessionID, errorChainText(err))
 		slog.Error("could not reload the controller after a lifecycle operation", "session_id", sessionID, "reference", t.operationReference, "error", reloadError)
@@ -1368,6 +1372,9 @@ func (t *lifecycleTask) run() {
 			slog.Info("session launch finished", "session_id", sessionID, "elapsed_ms", elapsed, "outcome", "succeeded")
 		}
 	}
+	// Queued input and mail try such a wake again until the store answers, and
+	// anyone else gets the error, so the conversation is not told of each one.
+	unreadableWake := kind == lifecycleKindUnpark && outcomeFailed && outcomeFailure.localStore
 	_, deferredCleanup := result.Value.(daemonLifecycleResultDeferredCleanup)
 	deferredCleanup = deferredCleanup && result.Err == nil
 	if handedOff {
@@ -1402,6 +1409,8 @@ func (t *lifecycleTask) run() {
 			// an expected interruption here, even when a rollback turned
 			// the cancellation into text (#2050).
 			slog.Info("lifecycle operation stopped by daemon exit", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "error", outcomeFailure.detail)
+		case unreadableWake:
+			slog.Warn("a session wake could not read the daemon's store; its requester retries or is told", "session_id", sessionID, "reference", t.operationReference, "error", outcomeFailure.detail)
 		default:
 			slog.Error("lifecycle operation failed", "session_id", sessionID, "kind", kind.label(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", outcomeFailure.detail)
 		}
@@ -1439,7 +1448,7 @@ func (t *lifecycleTask) run() {
 		}
 	}
 	var failureNotice *l10n.Message
-	if moved, isMove := result.Value.(daemonLifecycleResultMove); failed && !handedOff && lifecycleWasAccepted {
+	if moved, isMove := result.Value.(daemonLifecycleResultMove); failed && !handedOff && lifecycleWasAccepted && !unreadableWake {
 		notice := failure.publicWords(kind.failurePrefixWords(), t.operationReference)
 		failureNotice = &notice
 	} else if result.Err == nil && isMove && moved.value.Outcome == "failed" {

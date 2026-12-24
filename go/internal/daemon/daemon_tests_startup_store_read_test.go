@@ -1,0 +1,309 @@
+package daemon
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	acpschema "github.com/BrokkAi/acp-go/schema"
+
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
+)
+
+// startupUnreadable makes every read of table fail until the returned function
+// is called, at the latest when the test ends.
+func startupUnreadable(t *testing.T, table string) (repair func()) {
+	t.Helper()
+	startupRetryExec(t, "ALTER TABLE "+table+" RENAME TO unreadable_"+table)
+	repair = sync.OnceFunc(func() { startupRetryExec(t, "ALTER TABLE unreadable_"+table+" RENAME TO "+table) })
+	t.Cleanup(repair)
+	return repair
+}
+
+func startupStorePhase(t *testing.T, commandID string) string {
+	t.Helper()
+	step, err := store.LoadStartupDelivery(commandID)
+	if err != nil || step == nil {
+		t.Fatalf("step %s = %+v, %v", commandID, step, err)
+	}
+	return step.Phase
+}
+
+// startupStoreChoice is a setting that a harness offers.
+func startupStoreChoice(key string, values ...string) acpschema.SessionConfigOption {
+	category := acpschema.SessionConfigOptionCategory(key)
+	var choices []acpschema.SessionConfigSelectOption
+	for _, value := range values {
+		choices = append(choices, acpschema.SessionConfigSelectOption{Value: acpschema.SessionConfigValueId(value), Name: value})
+	}
+	return acpschema.SessionConfigOption{
+		Kind: acpschema.SessionConfigOptionKindSelect, ID: acpschema.SessionConfigId(key), Name: key, Category: &category,
+		Select: &acpschema.SessionConfigSelect{CurrentValue: acpschema.SessionConfigValueId(values[0]), Options: choices},
+	}
+}
+
+func startupStoreQueue(t *testing.T, state *RuntimeState, sessionID, commandID string, step store.StartupStep) {
+	t.Helper()
+	if err := state.queueStartupStepsWithIDs(t.Context(), sessionID, []struct {
+		V0 string
+		V1 store.StartupStep
+	}{{commandID, step}}, &commandID, startupCancellation(t)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A real session actor that has no connection reads the store before it
+// connects. While that read fails, no step is refused or uses up its attempts,
+// and the worker gets the step once the store can be read again.
+func TestAnUnreadableStoreDoesNotRefuseStartupSteps(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !startupPromptTestStore(t) {
+		return
+	}
+	logs := startupRetryLogs(t)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Log(logs.String())
+		}
+	})
+	directory := liveTestDirectory(t)
+	const id = core.LatchRelaySession
+	relayRoot := filepath.Join(directory, "relay", id)
+	liveMust(t, os.MkdirAll(relayRoot, 0o777))
+	seedLiveSession(t, directory, relayRoot)
+	seed, err := worker.DurableRelayOpen(relayRoot, id, "1.0.0")
+	liveMust(t, err)
+	_, err = seed.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{
+		startupStoreChoice("model", "model-a", "model-b"), startupStoreChoice("fast-mode", "off", "on"),
+	}})
+	liveMust(t, err)
+	seed.Shutdown()
+	record := store.CheckpointTestSession(id)
+	target := core.TargetLocatorLocalBare{WorkerRoot: relayRoot}
+	record.Target = target
+	liveMust(t, store.SaveSession(&record))
+	channels, state := serveLiveSession(t, relayRoot, false)
+	state.startupRetryBackoff = time.Millisecond
+	// Only a session whose worker can be restarted has a restart to read.
+	served := controller.LatchRelayTarget(relayRoot, nil, controller.ReleaseSupportSupported, false)
+	served.WorkerRecovery = &sessiontypes.WorkerRecoveryPlan{SourceTarget: target}
+	liveMust(t, channels.Targets.Send([]sessiontypes.RelaySessionTarget{served}))
+	handle, err := channels.Control.WaitForSession(t.Context(), id, 10*time.Second)
+	liveMust(t, err)
+
+	gate := state.startupDeliveryGate(id)
+	// tryUnreadable queues a step for an actor that has no connection and
+	// cannot read what it reads before it connects, until done. The actor still
+	// says that the session is ready, but only until its own next attempt to
+	// connect, so more tries than that need a new connection to lose. The
+	// queue tries only while this leaves it the delivery gate.
+	tryUnreadable := func(t *testing.T, commandID string, step store.StartupStep, done func() bool) (repair func()) {
+		t.Helper()
+		gate.Lock()
+		startupStoreQueue(t, state, id, commandID, step)
+		for deadline := time.Now().Add(60 * time.Second); ; gate.Lock() {
+			if repair != nil {
+				repair()
+			}
+			liveMust(t, handle.SyncNow(t.Context()))
+			repair = startupUnreadable(t, "worker_restart_intents")
+			err := handle.SyncNow(t.Context())
+			gate.Unlock()
+			if err == nil || !strings.Contains(errorChainText(err), "worker_restart_intents") {
+				t.Fatalf("sync = %v, want the failed store read", err)
+			}
+			for tried := time.Now().Add(time.Second); time.Now().Before(tried); time.Sleep(5 * time.Millisecond) {
+				if done() {
+					return repair
+				}
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s was not tried often enough", commandID)
+			}
+		}
+	}
+	workerHas := func(commandID string) bool {
+		t.Helper()
+		snapshot, err := worker.ReadRelaySnapshot(relayRoot)
+		liveMust(t, err)
+		encoded, err := core.SerdeJSON(snapshot)
+		liveMust(t, err)
+		return strings.Contains(string(encoded), `"`+commandID+`"`)
+	}
+
+	t.Run("optional setting", func(t *testing.T) {
+		repair := tryUnreadable(t, "optional-setting", store.StartupStepConfigure{Key: "fast-mode", Value: "on", Optional: true}, func() bool {
+			return startupStorePhase(t, "optional-setting") == "done"
+		})
+		defer repair()
+		if text := logs.String(); strings.Contains(text, "was rejected") || !strings.Contains(text, "optional startup configuration was not delivered") {
+			t.Fatal("the log does not say that the setting was not delivered")
+		}
+	})
+	for _, step := range []struct {
+		name, commandID string
+		step            store.StartupStep
+		tries           int
+	}{
+		{"prompt", "grouped-prompt", store.StartupStepApiPrompt{Text: "grouped prompt"}, 2 * int(startupStepAttempts)},
+		{"required setting", "required-setting", store.StartupStepConfigure{Key: "model", Value: "model-b"}, 1},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			repair := tryUnreadable(t, step.commandID, step.step, func() bool {
+				tries := startupLogLines(logs, "WARN", "startup delivery paused; retrying\" session_id="+id+" command_id="+step.commandID+" ") +
+					startupLogLines(logs, "DEBUG", "command_id="+step.commandID+" ")
+				return tries >= step.tries || startupStorePhase(t, step.commandID) == "failed"
+			})
+			if phase := startupStorePhase(t, step.commandID); phase != "delivering" {
+				t.Fatalf("phase = %q, want the step still in delivery", phase)
+			}
+			if workerHas(step.commandID) {
+				t.Fatal("the worker was reached")
+			}
+			repair()
+			startupTestWaitUntil(t, 30*time.Second, "the worker to have the step", func() bool { return workerHas(step.commandID) })
+			// The stand-in never answers a setting, so only a prompt ends.
+			if _, prompt := step.step.(store.StartupStepApiPrompt); prompt {
+				startupTestWaitUntil(t, 10*time.Second, "the prompt to finish", func() bool { return startupStorePhase(t, step.commandID) == "done" })
+			} else if phase := startupStorePhase(t, step.commandID); phase == "failed" {
+				t.Fatal("the delivered step was reported as failed")
+			}
+		})
+	}
+	startupTestCancelAndJoin(t, state)
+}
+
+// A wake that could not read the store leaves the prompt in the queue and says
+// nothing in the conversation. A wake that fails gives the prompt back.
+func TestAnUnreadableStoreKeepsAPromptForAParkedSession(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !startupPromptTestStore(t) {
+		return
+	}
+	logs := startupRetryLogs(t)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Log(logs.String())
+		}
+	})
+	configureTopLevel(t, core.HarnessKindCodex)
+	record := saveTopLevel(t, "session-1", core.SessionStateParked)
+	state, manager, _ := storeRuntimeWithManager(t, "session-1")
+	state.startupRetryBackoff = time.Millisecond
+	deliver := func(t *testing.T, commandID string) {
+		t.Helper()
+		for {
+			submit := startupTestRecvSubmit(t, manager, 10*time.Second, commandID)
+			startupTestAccept(submit.Reply, 7)
+			if submit.CommandID == commandID {
+				return
+			}
+			if _, isNotice := submit.Command.(core.RelayCommandRecordNotice); !isNotice {
+				t.Fatalf("submitted %q, want %q", submit.CommandID, commandID)
+			}
+		}
+	}
+	conversationNotices := func(t *testing.T) int {
+		t.Helper()
+		notices, err := store.LoadSessionNotices(record.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(notices)
+	}
+
+	t.Run("unreadable", func(t *testing.T) {
+		repair := startupUnreadable(t, "worker_restart_intents")
+		request := queuedPromptAction("kept")
+		if err := state.TerminalQueueStartupPrompt(t.Context(), record.ID, request, startupCancellation(t)); err != nil {
+			t.Fatal(err)
+		}
+		startupTestWaitUntil(t, 10*time.Second, "the wake to be tried past the step's attempts", func() bool {
+			return startupLogLines(logs, "DEBUG", "command_id="+request.CommandID+" ") > int(startupStepAttempts)
+		})
+		if phase := startupStorePhase(t, request.CommandID); phase != "pending" {
+			t.Errorf("phase = %q, want pending", phase)
+		}
+		if draft := sessionDraftInput(t, state); draft != "" {
+			t.Errorf("the prompt was returned to the draft: %q", draft)
+		}
+		if count := conversationNotices(t); count != 0 {
+			t.Errorf("the conversation has %d notices about the failed reads", count)
+		}
+		if startupLogLines(logs, "ERROR", "lifecycle operation failed") != 0 {
+			t.Error("a wake that will be tried again was logged as an error")
+		}
+		// Something else starts the session, so the prompt can go on.
+		running := record
+		running.State = core.SessionStateRunning
+		if err := store.SaveLifecycleSession(&running); err != nil {
+			t.Fatal(err)
+		}
+		repair()
+		startupTestPublish(t, manager, record.ID, readyStartupView())
+		if err := state.ReloadController(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		deliver(t, request.CommandID)
+		startupTestWaitUntil(t, 5*time.Second, "the queue to finish", func() bool { return len(startupTestDeliveries(t)) == 0 })
+	})
+	t.Run("failed wake", func(t *testing.T) {
+		if err := store.SaveLifecycleSession(&record); err != nil {
+			t.Fatal(err)
+		}
+		if err := state.ReloadController(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		// The start fails: the configuration has no profile for the session.
+		if _, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+			delete(config.Profiles, "codex")
+			return struct{}{}, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		request := queuedPromptAction("returned")
+		if err := state.TerminalQueueStartupPrompt(t.Context(), record.ID, request, startupCancellation(t)); err != nil {
+			t.Fatal(err)
+		}
+		startupTestWaitUntil(t, 10*time.Second, "the prompt to be returned", func() bool {
+			_, refused := startupTestOutcomes(t, record.ID, request.CommandID)[request.CommandID].(wiretypes.StartupPromptOutcomeRefused)
+			return refused
+		})
+		if count := conversationNotices(t); count == 0 {
+			t.Error("the conversation does not say that the session could not be started")
+		}
+	})
+}
+
+// A daemon that stops while it submits an optional setting has no answer, so
+// the next daemon still delivers the setting.
+func TestAStoppingDaemonDoesNotFinishAnOptionalSetting(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	manager := newTestRemoteManager(t, "session-1")
+	state := testRuntimeStateWithManager(t, manager)
+	insertStartingSession(t, state, "")
+	view := readyStartupView()
+	operational := *view.Snapshot.Operational.Get()
+	operational.ConfigOptions = []acpschema.SessionConfigOption{startupStoreChoice("fast-mode", "off", "on")}
+	view.Snapshot.Operational = core.NewSharedSnapshot(operational)
+	startupTestPublish(t, manager, "session-1", view)
+	const commandID = "optional-setting"
+	startupStoreQueue(t, state, "session-1", commandID, store.StartupStepConfigure{Key: "fast-mode", Value: "on", Optional: true})
+	if submit := startupTestRecvSubmit(t, manager, 10*time.Second, commandID); submit.CommandID != commandID {
+		t.Fatalf("submitted %q, want %q", submit.CommandID, commandID)
+	}
+	startupTestCancelAndJoin(t, state)
+	if phase := startupStorePhase(t, commandID); phase != "delivering" {
+		t.Fatalf("phase = %q, want delivering", phase)
+	}
+}

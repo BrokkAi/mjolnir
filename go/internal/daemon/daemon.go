@@ -990,9 +990,12 @@ type lifecycleFailure struct {
 	cancellationOnly           bool
 	retryScheduled             bool
 	replacementResumeHandedOff bool
-	detail                     string
-	refusal                    *core.Refusal
-	reason                     *sessiontypes.LifecycleFailureReason
+	// localStore: this daemon could not read its own store, which says nothing
+	// about the session.
+	localStore bool
+	detail     string
+	refusal    *core.Refusal
+	reason     *sessiontypes.LifecycleFailureReason
 }
 
 // One lifecycle operation's outcome, and the channel every waiter reads it
@@ -1060,6 +1063,7 @@ func lifecycleFailureOf(errorArg error) lifecycleFailure {
 		cancellationOnly:           lifecycleCancellationOnly(errorArg),
 		retryScheduled:             errors.Is(errorArg, core.ErrRetryScheduled),
 		replacementResumeHandedOff: errors.Is(errorArg, controller.ErrReplacementResumeHandedOff),
+		localStore:                 store.IsLocalFailure(errorArg),
 	}
 	if refusal, ok := core.RefusalOf(errorArg); ok {
 		failure.refusal = &refusal
@@ -1090,6 +1094,9 @@ func (l *lifecycleFailure) intoError() error {
 		rebuilt = &errorContext{message: l.detail, cause: *l.refusal}
 	} else {
 		rebuilt = errors.New(l.detail)
+	}
+	if l.localStore {
+		rebuilt = &store.LocalFailure{Cause: rebuilt}
 	}
 	if l.reason != nil {
 		return &errorContext{message: l.reason.String(), cause: rebuilt, value: *l.reason}

@@ -569,7 +569,8 @@ func ensureContainerParentAvailable(conn Queryer, member string) error {
 
 // EnsureContainerParentAvailable refuses while the session's environment is
 // being replaced, for a caller about to use its running container.
-func EnsureContainerParentAvailable(sessionID string) error {
+func EnsureContainerParentAvailable(sessionID string) (err error) {
+	defer markLocalFailure(&err)
 	reader, err := openReader(DatabasePath())
 	if err != nil {
 		return err
@@ -734,7 +735,8 @@ func TryCommitContainerUpgrade(sessionID, operationID string, waking []string) (
 // ContainerUpgradeOwnsTarget is whether a retained-container intent owns the
 // session's environment. The intent is the sole authority over its
 // environment, including after an engine failure or daemon replacement.
-func ContainerUpgradeOwnsTarget(sessionID string) (bool, error) {
+func ContainerUpgradeOwnsTarget(sessionID string) (_ bool, err error) {
+	defer markLocalFailure(&err)
 	reader, err := openReader(DatabasePath())
 	if err != nil {
 		return false, err
