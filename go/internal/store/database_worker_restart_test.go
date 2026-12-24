@@ -660,3 +660,100 @@ func TestParkedTopLevelSessionCommitsWithItsNativeSession(t *testing.T) {
 		t.Fatal("parked a sub-agent without its park time")
 	}
 }
+
+// Hard-won: #2353: a wake kept the capture a failed Move held, so the retry restored it over newer work
+func TestAWakeReleasesOnlyAFinishedMovesHeldSource(t *testing.T) {
+	const childEnv = "MJ_TEST_WAKE_RELEASES_MOVE_SOURCE"
+	if _, ok := os.LookupEnv(childEnv); !ok {
+		targets.NewIsolatedTest(targets.TestName(
+			"mj_store::database::worker_restart::tests",
+			"TestAWakeReleasesOnlyAFinishedMovesHeldSource",
+		)).
+			Env(childEnv, "1").
+			IsolatedStore(t.TempDir()).
+			Run(t)
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	connection := mailboxTestOpenDefault(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, mode := range []struct {
+		name     string
+		phase    core.MovePhase
+		queue    bool
+		inPlace  bool
+		released bool
+	}{
+		{name: "failed", phase: core.MovePhaseFailed, released: true},
+		{name: "cancelled", phase: core.MovePhaseCancelled, released: true},
+		{name: "running", phase: core.MovePhaseTransferring},
+		{name: "destination-admitting-queue", phase: core.MovePhaseFailed, queue: true},
+		{name: "in-place", phase: core.MovePhaseDestinationStarting, inPlace: true},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			record := session(mode.name, "project")
+			record.State = core.SessionStateClosing
+			must(SaveSession(&record))
+			_, err := PublishTestGeneration(record.ID, 1, 0, "capture", "{}", false)
+			must(err)
+			must(RecordSuspendGeneration(record.ID, 1, false))
+			operation := moveTestOperation(&record)
+			operation.OperationID, operation.Checkpoint = "move-"+mode.name, nil
+			operation.Phase, operation.QueueAdmissionStarted, operation.InPlace = mode.phase, mode.queue, mode.inPlace
+			must(SaveMoveOperation(&operation))
+			record.State = core.SessionStateParked
+			must(SaveLifecycleSession(&record))
+			requireHeld := func(want core.SessionState, held bool) {
+				t.Helper()
+				stored, err := LoadSessionRecord(record.ID)
+				must(err)
+				saved, err := LoadMoveOperation(record.ID)
+				must(err)
+				generation, err := LoadSuspendGeneration(record.ID)
+				must(err)
+				if stored.State != want || (saved.RecoverySession != nil) != held || (generation != nil) != held {
+					t.Fatalf("session %s, source held %v, generation %v; want %s, %v", stored.State, saved.RecoverySession != nil, generation, want, held)
+				}
+				if saved.Phase != mode.phase || saved.IsResolved() != (!held && mode.phase == core.MovePhaseCancelled) {
+					t.Fatalf("Move: phase %v, resolved %v", saved.Phase, saved.IsResolved())
+				}
+			}
+			owner, err := WorkerTestPermit(context.Background(), record.ID, "wake the session")
+			must(err)
+			defer owner.Release()
+			ctx := owner.ScopeBlocking(context.Background())
+			intent := WorkerRestartIntent{OperationID: owner.OperationID(), Target: record.Target}
+			var destination *core.SessionRecord
+			if mode.inPlace {
+				moved := record
+				moved.LastProfile = "destination"
+				destination = &moved
+			}
+			if mode.released {
+				// The release and the wake commit together or not at all.
+				mailboxTestExec(t, connection, "CREATE TRIGGER fail_release BEFORE DELETE ON session_suspend_generations BEGIN SELECT RAISE(ABORT,'injected'); END")
+				if err := BeginSessionUnpark(ctx, record.ID, &intent, destination, nil); err == nil {
+					t.Fatal("the session woke while its Move still held it")
+				}
+				mailboxTestExec(t, connection, "DROP TRIGGER fail_release")
+				requireHeld(core.SessionStateParked, true)
+			}
+			must(BeginSessionUnpark(ctx, record.ID, &intent, destination, nil))
+			requireHeld(core.SessionStateRunning, !mode.released)
+			// The worker may have run before the wake failed.
+			must(FailSessionUnpark(ctx, record.ID, intent.OperationID, SessionUnparkFailureRetryable{Detail: "worker did not start"}))
+			requireHeld(core.SessionStateParked, !mode.released)
+			live, err := PublishTestGeneration(record.ID, 2, 1, "after-wake", "{}", false)
+			must(err)
+			if _, published := live.(PublishOutcomePublished); published != mode.released {
+				t.Fatalf("recovery copy after the wake: %T", live)
+			}
+		})
+	}
+}

@@ -1263,6 +1263,7 @@ func TestRecoveringAReadyCrossTargetMoveRetiresClosedSourceTranscripts(t *testin
 	}
 	register("source-borrower")
 	operation := SourceRecoveryOperation(&parent)
+	operation.RecoverySession = &parent
 	operation.Phase = core.MovePhaseDestinationStarting
 	requireNoError(t, store.SaveMoveOperation(&operation))
 
