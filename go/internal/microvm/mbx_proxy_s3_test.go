@@ -10,15 +10,19 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/feature/ec2/imds"
-	smithyhttp "github.com/aws/smithy-go/transport/http"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
 func TestMbxS3UsesInstanceRoleAndEscapesKeys(t *testing.T) {
@@ -331,9 +335,8 @@ func TestMbxS3CredentialHTTP404IsNotCacheMiss(t *testing.T) {
 	if err == nil || response != nil {
 		t.Fatalf("metadata failure treated as miss: response=%v error=%v", response, err)
 	}
-	var httpError *smithyhttp.ResponseError
-	if !errors.As(err, &httpError) || httpError.HTTPStatusCode() != http.StatusNotFound {
-		t.Fatalf("expected metadata HTTP 404: %v", err)
+	if err.Error() != "read S3: failed without an S3 answer (cause withheld)" {
+		t.Fatalf("metadata HTTP 404: %v", err)
 	}
 	if s3Calls.Load() != 0 {
 		t.Fatalf("S3 received %d requests", s3Calls.Load())
@@ -346,5 +349,136 @@ func TestMbxS3CredentialHTTP404IsNotCacheMiss(t *testing.T) {
 	response, err = store.get("namespace", "/missing")
 	if err != nil || response != nil || s3Calls.Load() != 1 {
 		t.Fatalf("S3 404: response=%v error=%v requests=%d", response, err, s3Calls.Load())
+	}
+}
+
+// Hard-won: #2460: the guest could read the instance role's name, the metadata URL and an endpoint's password in a failed read.
+func TestMbxProxyKeepsHostDetailsFromTheGuest(t *testing.T) {
+	const refused = "http://127.0.0.1:1"
+	imds := func(t *testing.T, answer http.HandlerFunc) string {
+		return microvmMbxServe(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/latest/api/token":
+				w.Header().Set("X-Aws-Ec2-Metadata-Token-Ttl-Seconds", "21600")
+				_, _ = io.WriteString(w, "token")
+			case "/latest/meta-data/iam/security-credentials/":
+				_, _ = io.WriteString(w, "private-role")
+			default:
+				answer(w, r)
+			}
+		}))
+	}
+	forbidden := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) }
+	// connected is a proxy that already has its S3 client.
+	connected := func(t *testing.T, endpoint, cache string, provider *aws.CredentialsCache) *microvmMbxProxy {
+		proxy := microvmMbxTestProxy(t, endpoint, "cache", []string{microvmMbxTestNamespace}, cache, nil)
+		options := proxy.store.client.Options()
+		options.Retryer = retry.AddWithMaxBackoffDelay(retry.NewStandard(), time.Millisecond)
+		if provider != nil {
+			options.Credentials = provider
+		}
+		proxy.store.client = s3.New(options)
+		return proxy
+	}
+	// unconnected is a proxy that connects on its first read, with the
+	// metadata service and endpoint of its environment.
+	unconnected := func(t *testing.T, metadata, endpoint string, region *string) *microvmMbxProxy {
+		t.Setenv("AWS_EC2_METADATA_DISABLED", "false")
+		t.Setenv("AWS_EC2_METADATA_SERVICE_ENDPOINT", metadata)
+		t.Setenv("MBX_REMOTE_S3_ENDPOINT", endpoint)
+		remote, err := microvmMbxRemoteFrom("bucket", "cache", region, []string{microvmMbxTestNamespace}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return microvmNewMbxProxy(remote, t.TempDir())
+	}
+	region := "us-east-1"
+	for _, tc := range []struct {
+		name  string
+		proxy func(t *testing.T) *microvmMbxProxy
+		want  string // in the host's log and from mbx-check
+		check bool   // whether mbx-check does the failing step
+	}{
+		{"S3 refused", func(t *testing.T) *microvmMbxProxy {
+			return connected(t, refused, t.TempDir(), nil)
+		}, "read S3: 127.0.0.1:1: " + syscall.ECONNREFUSED.Error(), true},
+		{"redirect", func(t *testing.T) *microvmMbxProxy {
+			return connected(t, microvmMbxServe(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Location", "http://private%zz/?X-Amz-Signature=private")
+				w.WriteHeader(http.StatusTemporaryRedirect)
+			})), t.TempDir(), nil)
+		}, "read S3: HTTP client error (details withheld)", true},
+		{"credentials refused during a read", func(t *testing.T) *microvmMbxProxy {
+			endpoint, err := url.Parse(imds(t, forbidden))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return connected(t, refused, t.TempDir(), microvmNewInstanceRoleCredentials(endpoint).cache)
+		}, "read S3: could not read the instance role's credentials: the metadata service answered HTTP 403", true},
+		{"credentials connection lost", func(t *testing.T) *microvmMbxProxy {
+			return unconnected(t, imds(t, func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }), "", nil)
+		}, "failed to refresh cached credentials, could not read the instance role's credentials: the server closed the connection", true},
+		{"credentials malformed", func(t *testing.T) *microvmMbxProxy {
+			return unconnected(t, imds(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, `{"Code":private}`) }), "", nil)
+		}, "failed to refresh cached credentials, the instance role's credentials document is not valid JSON of the expected form", true},
+		{"region refused", func(t *testing.T) *microvmMbxProxy {
+			return unconnected(t, imds(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/latest/meta-data/placement/region" {
+					forbidden(w, r)
+					return
+				}
+				_, _ = io.WriteString(w, `{"Code":"Success","AccessKeyId":"id","SecretAccessKey":"private","Token":"private","Expiration":"2099-01-01T00:00:00Z"}`)
+			}), "", nil)
+		}, "could not read the instance's region: the metadata service answered HTTP 403", true},
+		{"endpoint malformed", func(t *testing.T) *microvmMbxProxy {
+			return unconnected(t, imds(t, func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, `{"Code":"Success","AccessKeyId":"id","SecretAccessKey":"private","Token":"private","Expiration":"2099-01-01T00:00:00Z"}`)
+			}), "http://user:private@host:port", &region)
+		}, "invalid MBX_REMOTE_S3_ENDPOINT: not a valid URL", true},
+		{"cache unusable", func(t *testing.T) *microvmMbxProxy {
+			return connected(t, microvmMbxServe(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "data") })),
+				filepath.Join(t.TempDir(), "missing"), nil)
+		}, microvmIOError(syscall.ENOENT).Error(), false},
+		{"wrong blob", func(t *testing.T) *microvmMbxProxy {
+			return connected(t, microvmMbxServe(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "atad") })), t.TempDir(), nil)
+		}, "S3 blob failed digest verification", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			proxy := tc.proxy(t)
+			if tc.check {
+				var check string
+				if proxy.store != nil {
+					check, _ = microvmMbxCheckResult(proxy.remote, microvmMbxCheckAccess(proxy.store, microvmMbxTestNamespace))
+				} else {
+					check, _ = microvmMbxCheckRemote(proxy.remote)
+				}
+				if check != "role cannot read bucket/cache: "+tc.want {
+					t.Errorf("mbx-check: %s", check)
+				}
+			}
+
+			request := httptest.NewRequest(http.MethodGet, microvmMbxBlobPath(microvmMbxDigestBlake3([]byte("data"))), nil)
+			request.Header.Set(microvmMbxNamespaceHeader, microvmMbxTestNamespace)
+			guest := httptest.NewRecorder()
+			log, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer log.Close()
+			stderr := os.Stderr
+			os.Stderr = log
+			proxy.ServeHTTP(guest, request)
+			os.Stderr = stderr
+			if guest.Code != http.StatusBadGateway || guest.Body.String() != "mbx cache read failed; the reason is in the proxy's log on the Nitro host" {
+				t.Errorf("guest read %d: %s", guest.Code, guest.Body)
+			}
+			logged, err := os.ReadFile(log.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(logged) != "mbx cache read for "+microvmMbxTestNamespace+": "+tc.want+"\n" {
+				t.Errorf("host log: %s", logged)
+			}
+		})
 	}
 }

@@ -355,11 +355,16 @@ func taggedJSON(tagName, tag string, fields any) ([]byte, error) {
 
 type ControllerActionPushSubscribe struct {
 	Subscription store.Subscription `json:"subscription"`
+	// Language is the language the request asked for, which the device's
+	// notifications are worded in.
+	Language l10n.Language `json:"-"`
 }
 
 type ControllerActionPushRenew struct {
 	OldEndpoint  string             `json:"old_endpoint"`
 	Subscription store.Subscription `json:"subscription"`
+	// Language is as in ControllerActionPushSubscribe.
+	Language l10n.Language `json:"-"`
 }
 
 type ControllerActionPushUnsubscribe struct {

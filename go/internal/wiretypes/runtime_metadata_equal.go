@@ -64,7 +64,7 @@ func (m *RuntimeMetadata) Equal(other *RuntimeMetadata) bool {
 		!notificationCardsEqual(m.NotificationCards, other.NotificationCards) {
 		return false
 	}
-	return slices.Equal(m.AlertEvents, other.AlertEvents) &&
+	return slices.EqualFunc(m.AlertEvents, other.AlertEvents, alertEventEqual) &&
 		maps.Equal(m.DefaultTargets, other.DefaultTargets) &&
 		launchPreferencesEqual(&m.LaunchPreferences, &other.LaunchPreferences) &&
 		maps.Equal(m.WorkspaceNames, other.WorkspaceNames) &&
@@ -131,6 +131,13 @@ func containerCapacitiesEqual(a, b *map[string]RuntimeContainerCapacity) bool {
 	return maps.EqualFunc(*a, *b, func(x, y RuntimeContainerCapacity) bool {
 		return x.Capacity == y.Capacity && slices.Equal(x.TargetIDs, y.TargetIDs)
 	})
+}
+
+// alertEventEqual compares alerts without their words: an alert never changes
+// once it has its sequence number.
+func alertEventEqual(a, b AlertEvent) bool {
+	a.Words, b.Words = nil, nil
+	return a == b
 }
 
 // notificationCardsEqual: an absent set of cards is not an empty one, which
