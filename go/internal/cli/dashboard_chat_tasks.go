@@ -201,6 +201,8 @@ func (c *dashboardContext) applyChatOutcome(outcome chat.ChatEventOutcome) {
 						id:   outcome.SessionID,
 					},
 					prompt,
+					c.dashboard,
+					c.chats,
 					c.dashboardIoTx,
 					c.criticalOperations,
 				)

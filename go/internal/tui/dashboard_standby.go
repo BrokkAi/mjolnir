@@ -404,6 +404,15 @@ func (d *DashboardState) StandbyPromptDraft(sessionID string) (string, bool) {
 	return standby.Draft(), true
 }
 
+// StandbyComposerVersion is the version of the session's standby composer.
+func (d *DashboardState) StandbyComposerVersion(sessionID string) (chat.ComposerVersion, bool) {
+	standby, ok := d.standbyPrompts[sessionID]
+	if !ok {
+		return chat.ComposerVersion{}, false
+	}
+	return standby.ComposerVersion(), true
+}
+
 // TakeStandbyComposer removes a session's standby composer and hands over its
 // live composer; nil when there is none.
 func (d *DashboardState) TakeStandbyComposer(sessionID string) *chat.LiveComposer {

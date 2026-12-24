@@ -544,11 +544,9 @@ func TestUnadmittedMovePromptsWaitForExactOriginAndReturnToDraftOnCancel(t *test
 		MoveOperationID: &moveB,
 	}
 	pending.enqueue(namedSession{id: "session", name: "Session name"}, prompt, nil, updates, tracker)
-	pending.withdraw(namedSession{id: "session", name: "Session name"}, prompt, updates, tracker)
-	received, ok, _ = updates.TryRecv()
-	withdrawn, isWithdrawn := received.(dashboardIoUpdateStartupPromptWithdrawn)
-	if !ok || !isWithdrawn || withdrawn.err != nil || !withdrawn.withdrawn {
-		t.Fatalf("expected a local withdrawal, got %#v", received)
+	pending.withdraw(namedSession{id: "session", name: "Session name"}, prompt, dashboard, nil, updates, tracker)
+	if received, ok, _ = updates.TryRecv(); ok || !pending.isSettled("session", "held-b") {
+		t.Fatalf("a prompt the daemon never saw must settle here, got %#v", received)
 	}
 	if blockers := tracker.Blockers(); len(blockers) != 0 {
 		t.Fatalf("blockers = %v", blockers)
@@ -693,6 +691,17 @@ func TestARefusedPromptThatDoesNotFitWaitsForTheComposerToChange(t *testing.T) {
 		return pending, dashboard, notice
 	}
 
+	// keptReceipts is the prompts a terminal that opens draft follows again.
+	keptReceipts := func(draft string) []string {
+		reopened := standbyComposer("session", &config)
+		reopened.SetDraft(draft)
+		ids := []string{}
+		for _, retry := range reopened.StartupRetryPrompts() {
+			ids = append(ids, retry.Prompt.CommandID)
+		}
+		return ids
+	}
+
 	t.Run("restored once it fits", func(t *testing.T) {
 		pending, dashboard, notice := newRefused(t)
 		full := standbyDraft(t, dashboard, "session")
@@ -723,14 +732,32 @@ func TestARefusedPromptThatDoesNotFitWaitsForTheComposerToChange(t *testing.T) {
 			t.Fatal("the other prompt did not settle")
 		}
 	})
+	t.Run("compared without encoding the draft", func(t *testing.T) {
+		pending, dashboard, _ := newRefused(t)
+		unrestored := testing.AllocsPerRun(100, func() { pending.retryUnrestored(dashboard, nil) })
+		answered := &startupPrompts{}
+		for order, id := range []string{"first", "second"} {
+			answered.insertPending("session", id, waitingPrompt(prompt(id, nil), nil, false, uint64(order)))
+		}
+		if waiting := testing.AllocsPerRun(100, func() { answered.retryUnrestored(dashboard, nil) }); unrestored > waiting {
+			t.Fatalf("looking at an unchanged composer made %v allocations, want %v", unrestored, waiting)
+		}
+	})
 	t.Run("recalled", func(t *testing.T) {
 		pending, dashboard, _ := newRefused(t)
-		pending.withdraw(named, prompt("refused", nil), updates, tracker)
-		received, _, _ := updates.TryRecv()
-		if withdrawn, ok := received.(dashboardIoUpdateStartupPromptWithdrawn); !ok || !withdrawn.withdrawn || !pending.isSettled("session", "refused") {
-			t.Fatalf("a recalled refusal must settle here, got %#v", received)
+		pending.beginMove("session", &move)
+		pending.enqueue(named, prompt("held", &move), nil, updates, tracker)
+		pending.retainUnconfirmed(dashboard, nil)
+		for _, recalled := range []chat.StartupPrompt{prompt("refused", nil), prompt("held", &move)} {
+			pending.withdraw(named, recalled, dashboard, nil, updates, tracker)
+			if received, sent, _ := updates.TryRecv(); sent || !pending.isSettled("session", recalled.CommandID) {
+				t.Fatalf("the recalled prompt %q must settle here, got %#v", recalled.CommandID, received)
+			}
 		}
 		before := standbyDraft(t, dashboard, "session")
+		if ids := keptReceipts(before); !slices.Equal(ids, []string{"waiting"}) {
+			t.Fatalf("receipts after the recall = %q, want only the unanswered prompt", ids)
+		}
 		pending.retryUnrestored(dashboard, nil)
 		if got := standbyDraft(t, dashboard, "session"); got != before {
 			t.Fatalf("the recalled prompt was restored too: %q", got)
@@ -739,12 +766,7 @@ func TestARefusedPromptThatDoesNotFitWaitsForTheComposerToChange(t *testing.T) {
 	t.Run("kept when the terminal closes", func(t *testing.T) {
 		pending, dashboard, _ := newRefused(t)
 		pending.retainUnconfirmed(dashboard, nil)
-		reopened := standbyComposer("session", &config)
-		reopened.SetDraft(standbyDraft(t, dashboard, "session"))
-		ids := []string{}
-		for _, retry := range reopened.StartupRetryPrompts() {
-			ids = append(ids, retry.Prompt.CommandID)
-		}
+		ids := keptReceipts(standbyDraft(t, dashboard, "session"))
 		if !slices.Equal(ids, []string{"refused", "waiting"}) {
 			t.Fatalf("kept receipts = %q", ids)
 		}

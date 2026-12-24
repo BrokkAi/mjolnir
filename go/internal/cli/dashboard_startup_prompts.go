@@ -231,10 +231,10 @@ type trackedPromptWaiting struct {
 
 // unrestoredPrompt is a refused prompt that did not fit in the composer. The
 // refusal is final, so nothing asks for it again; the prompt goes back once
-// the composer holds something other than composer.
+// the composer is no longer at the version it did not fit in.
 type unrestoredPrompt struct {
 	refusal  wiretypes.StartupPromptOutcomeRefused
-	composer string
+	composer chat.ComposerVersion
 	failure  string
 }
 
@@ -735,18 +735,13 @@ func (p *startupPrompts) enqueueInner(session namedSession, prompt chat.StartupP
 	p.nextOrder++
 }
 
-func (p *startupPrompts) withdraw(session namedSession, prompt chat.StartupPrompt, updates *async.Unbounded[dashboardIoUpdate], tracker client.CriticalOperationTracker) {
+func (p *startupPrompts) withdraw(session namedSession, prompt chat.StartupPrompt, dashboard *tui.DashboardState, chats map[string]*chat.ActiveChat, updates *async.Unbounded[dashboardIoUpdate], tracker client.CriticalOperationTracker) {
 	sessionID := session.id
 	if waiting, ok := p.pending[sessionID][prompt.CommandID].(*trackedPromptWaiting); ok {
 		waiting.recalled = true
 		// The daemon has no part in a prompt it never saw or has refused.
 		if waiting.held != nil || waiting.unrestored != nil {
-			p.settle(sessionID, prompt.CommandID)
-			report("recalling unadmitted prompt", updates, dashboardIoUpdate(dashboardIoUpdateStartupPromptWithdrawn{
-				sessionID: sessionID,
-				prompt:    prompt,
-				withdrawn: true,
-			}))
+			p.settleInComposer(sessionID, prompt.CommandID, dashboard, chats)
 			return
 		}
 	}
@@ -907,26 +902,26 @@ func (p *startupPrompts) outcomes(sessionID string, succeeded bool) {
 	poll.next = time.Now().Add(poll.backoff)
 }
 
-// sessionComposerDraft is the draft of the composer that takes a session's
-// refused prompts back.
-func sessionComposerDraft(dashboard *tui.DashboardState, chats map[string]*chat.ActiveChat, sessionID string) string {
-	if draft, ok := dashboard.StandbyPromptDraft(sessionID); ok {
-		return draft
+// sessionComposerVersion is the version of the composer that takes a
+// session's refused prompts back.
+func sessionComposerVersion(dashboard *tui.DashboardState, chats map[string]*chat.ActiveChat, sessionID string) chat.ComposerVersion {
+	if version, ok := dashboard.StandbyComposerVersion(sessionID); ok {
+		return version
 	}
 	if active := chats[sessionID]; active != nil {
-		return active.Draft()
+		return active.ComposerVersion()
 	}
-	return ""
+	return chat.ComposerVersion{}
 }
 
 // retryUnrestored offers each refused prompt to its composer again once that
-// composer's draft has changed.
+// composer has changed.
 func (p *startupPrompts) retryUnrestored(dashboard *tui.DashboardState, chats map[string]*chat.ActiveChat) {
 	for _, sessionID := range p.sortedPending() {
 		changed := map[string]wiretypes.StartupPromptOutcome{}
 		for id, entry := range p.pending[sessionID] {
 			if waiting, ok := entry.(*trackedPromptWaiting); ok && waiting.unrestored != nil &&
-				waiting.unrestored.composer != sessionComposerDraft(dashboard, chats, sessionID) {
+				waiting.unrestored.composer != sessionComposerVersion(dashboard, chats, sessionID) {
 				changed[id] = waiting.unrestored.refusal
 			}
 		}
@@ -1000,13 +995,19 @@ func (p *startupPrompts) applyOutcomes(sessionID string, outcomes map[string]wir
 			}
 		default:
 		}
-		if activeChat != nil {
-			activeChat.SettleStartupPreview(commandID)
-		} else {
-			dashboard.SettleStartupPreview(sessionID, commandID)
-		}
-		p.settle(sessionID, commandID)
+		p.settleInComposer(sessionID, commandID, dashboard, chats)
 	}
+}
+
+// settleInComposer ends a prompt whose text is where it belongs: its preview
+// and its saved receipt leave the composer, and nothing tracks it any more.
+func (p *startupPrompts) settleInComposer(sessionID, commandID string, dashboard *tui.DashboardState, chats map[string]*chat.ActiveChat) {
+	if active := chats[sessionID]; active != nil && !dashboard.HasStandbyComposer(sessionID) {
+		active.SettleStartupPreview(commandID)
+	} else {
+		dashboard.SettleStartupPreview(sessionID, commandID)
+	}
+	p.settle(sessionID, commandID)
 }
 
 // keepUnrestored holds a refused prompt that did not fit in the composer
@@ -1021,7 +1022,7 @@ func (p *startupPrompts) keepUnrestored(sessionID, commandID string, refusal wir
 	}
 	waiting.unrestored = &unrestoredPrompt{
 		refusal:  refusal,
-		composer: sessionComposerDraft(dashboard, chats, sessionID),
+		composer: sessionComposerVersion(dashboard, chats, sessionID),
 		failure:  failure.Error(),
 	}
 }
