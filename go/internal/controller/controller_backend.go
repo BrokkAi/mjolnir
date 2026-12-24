@@ -66,13 +66,13 @@ func checkoutGit(executor core.CommandExecutor, backend *core.TargetsTargetLocat
 // checkoutGitFailure is what a session shows for its branch when git could not
 // read the checkout. Multi-line git stderr would wrap the banner, so it keeps
 // one line.
-func checkoutGitFailure(stderrBytes []byte) string {
-	stderr := core.LossyUTF8(stderrBytes)
-	if strings.Contains(stderr, "not a git repository") {
-		// An older or untracked session can still be a plain folder.
+func checkoutGitFailure(output *core.CommandOutput) string {
+	// An older or untracked session can still be a plain folder. A repository
+	// that is gone is named instead: it is this checkout's or a submodule's.
+	if core.ReadGitRepositoryAbsence(output.Status, output.Stderr) == core.GitRepositoryNone {
 		return notAGitCheckout
 	}
-	first, _, _ := strings.Cut(stderr, "\n")
+	first, _, _ := strings.Cut(core.LossyUTF8(output.Stderr), "\n")
 	return "unavailable: " + strings.TrimSpace(first)
 }
 
@@ -90,7 +90,7 @@ func (c *Controller) SessionWorkingContext(sessionID string, executor core.Comma
 		return "", "", err
 	}
 	if output.Status != 0 {
-		return cwd, checkoutGitFailure(output.Stderr), nil
+		return cwd, checkoutGitFailure(&output), nil
 	}
 	text, err := stringFromUTF8(output.Stdout)
 	if err != nil {
@@ -142,7 +142,7 @@ func (c *Controller) SessionGitStatus(sessionID string, executor core.CommandExe
 		return none, err
 	}
 	if output.Status != 0 {
-		return core.SessionGitStatus{Checkout: cwd, Branch: checkoutGitFailure(output.Stderr)}, nil
+		return core.SessionGitStatus{Checkout: cwd, Branch: checkoutGitFailure(&output)}, nil
 	}
 	status, numstat := core.LossyUTF8(output.Stdout), ""
 	if windows {
