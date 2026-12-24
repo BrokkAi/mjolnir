@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -133,66 +134,71 @@ func TestFailedReadsKeepLastGoodViewAndRecoverWithoutHidingTheErrorEarly(t *test
 }
 
 func TestSlowReadsAreBoundedAndCannotResurrectRemovedChildren(t *testing.T) {
-	loader := &nativeAgentLoader{}
-	var summaries []core.NativeAgentSummary
-	for id := 0; id < 6; id++ {
-		summaries = append(summaries, nativeAgentSummaryOf(nativeAgentTestView(fmt.Sprint(id), 1, 2)))
-	}
-	loader.update(summaries...)
-	var started atomic.Int64
-	release := make(chan struct{}, 16)
-	load := func(_ context.Context, summary core.NativeAgentSummary) (core.NativeAgentView, error) {
-		started.Add(1)
-		<-release
-		return nativeAgentTestView(summary.Agent.SessionID, 1, 2), nil
-	}
-	// Cancelling the wait does not cancel or duplicate its owned readers.
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	loader.nextWith(ctx, load)
-	cancel()
-	if ctx.Err() == nil {
-		t.Fatal("the wait ended before its deadline")
-	}
-	if got := started.Load(); got != 4 {
-		t.Fatalf("started = %d", got)
-	}
-	loader.update()
-	for range 4 {
-		release <- struct{}{}
-	}
-	for loader.HasWork() {
-		nextWithin(t, loader, load)
-	}
-	if got := loader.viewList(); len(got) != 0 {
-		t.Fatalf("a removed child was resurrected: %v", got)
-	}
-	if got := started.Load(); got != 4 {
-		t.Fatalf("started = %d", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		loader := &nativeAgentLoader{}
+		var summaries []core.NativeAgentSummary
+		for id := 0; id < 6; id++ {
+			summaries = append(summaries, nativeAgentSummaryOf(nativeAgentTestView(fmt.Sprint(id), 1, 2)))
+		}
+		loader.update(summaries...)
+		var started atomic.Int64
+		release := make(chan struct{}, 16)
+		defer close(release)
+		load := func(_ context.Context, summary core.NativeAgentSummary) (core.NativeAgentView, error) {
+			started.Add(1)
+			<-release
+			return nativeAgentTestView(summary.Agent.SessionID, 1, 2), nil
+		}
+		// Cancelling the wait does not cancel or duplicate its owned readers.
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		loader.nextWith(ctx, load)
+		cancel()
+		if ctx.Err() == nil {
+			t.Fatal("the wait ended before its deadline")
+		}
+		if got := started.Load(); got != 4 {
+			t.Fatalf("started = %d", got)
+		}
+		loader.update()
+		for range 4 {
+			release <- struct{}{}
+		}
+		for loader.HasWork() {
+			nextWithin(t, loader, load)
+		}
+		if got := loader.viewList(); len(got) != 0 {
+			t.Fatalf("a removed child was resurrected: %v", got)
+		}
+		if got := started.Load(); got != 4 {
+			t.Fatalf("started = %d", got)
+		}
+	})
 }
 
 func TestASlowChildDoesNotDelayAReadySibling(t *testing.T) {
-	loader := &nativeAgentLoader{}
-	loader.update(
-		nativeAgentSummaryOf(nativeAgentTestView("slow", 1, 2)),
-		nativeAgentSummaryOf(nativeAgentTestView("ready", 1, 2)),
-	)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	loader.nextWith(ctx, func(taskCtx context.Context, summary core.NativeAgentSummary) (core.NativeAgentView, error) {
-		if summary.Agent.SessionID == "slow" {
-			<-taskCtx.Done()
-			return core.NativeAgentView{}, taskCtx.Err()
+	synctest.Test(t, func(t *testing.T) {
+		loader := &nativeAgentLoader{}
+		defer loader.Close()
+		loader.update(
+			nativeAgentSummaryOf(nativeAgentTestView("slow", 1, 2)),
+			nativeAgentSummaryOf(nativeAgentTestView("ready", 1, 2)),
+		)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		loader.nextWith(ctx, func(taskCtx context.Context, summary core.NativeAgentSummary) (core.NativeAgentView, error) {
+			if summary.Agent.SessionID == "slow" {
+				<-taskCtx.Done()
+				return core.NativeAgentView{}, taskCtx.Err()
+			}
+			return nativeAgentTestView(summary.Agent.SessionID, 1, 2), nil
+		})
+		if ctx.Err() != nil {
+			t.Fatal("a slow child delayed its ready sibling")
 		}
-		return nativeAgentTestView(summary.Agent.SessionID, 1, 2), nil
+		if got := loader.viewList(); len(got) != 1 || got[0].Agent.SessionID != "ready" {
+			t.Fatalf("views = %v", got)
+		}
 	})
-	if ctx.Err() != nil {
-		t.Fatal("a slow child delayed its ready sibling")
-	}
-	if got := loader.viewList(); len(got) != 1 || got[0].Agent.SessionID != "ready" {
-		t.Fatalf("views = %v", got)
-	}
-	loader.Close()
 }
 
 func TestReadPanicsAreReportedAndRetryable(t *testing.T) {
