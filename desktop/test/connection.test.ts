@@ -70,6 +70,9 @@ test('while mj waits for the daemon the window hears what it reports, then the a
     const steps = seen.map(state => state.local.status === 'discovering' ? state.local.progress.step : 'done').filter((step, index, all) => step !== all[index - 1]);
     assert.deepEqual(steps.slice(steps.indexOf('finding')), ['finding', 'daemon', 'signing-in', 'done']);
   } finally {
+    // A failed test leaves `mj` waiting; it has to exit before its directory is removed.
+    await mj.point(daemon);
+    await started;
     await daemon.close();
   }
 });

@@ -152,7 +152,7 @@ export function probeWith(fetchImpl: Fetch): Probe {
  * what it does and letting a package manager print there; until then it does
  * not know `--to` and exits with status 2, as an older `mj` does. `calls`
  * lists every command it was given, in order.
- * Its directory is removed when the test `t` ends, which also ends a run that is still waiting.
+ * Its directory is removed when the test `t` ends.
  */
 export async function fakeMj(t: TestContext): Promise<{
   command: MjCommand;
