@@ -403,8 +403,9 @@ func TestChangingOnlyHowRowsLookKeepsTheGrouping(t *testing.T) {
 	}
 }
 
-// Rows and tools are matched in one pass, so a tool wrapped over several rows,
-// or a row Markdown changed, must not cost the tools after it their targets.
+// One pass over the drawn text pairs its cells with the tools, so an empty
+// title, or one wrapped over several rows, must not cost the tools after it
+// their targets.
 func TestACollapsedRunsWrappedAndUnmatchedRowsKeepLaterTargets(t *testing.T) {
 	chat := newTranscriptChat()
 	for index, summary := range []string{
@@ -432,53 +433,61 @@ func TestACollapsedRunsWrappedAndUnmatchedRowsKeepLaterTargets(t *testing.T) {
 		"2: a command that",
 		"2: wraps over several",
 		"2: rows of a narrow pane",
+		"4: **changed by",
+		"4: Markdown**",
 		"5: first",
 		"6: last",
 	)
 }
 
-// Finding a run's tools costs as much as the run is long, so only a view that
-// can be clicked may do it, and only once for the rows it drew.
-func TestOnlyAClickableViewFindsTheToolsOfACollapsedRun(t *testing.T) {
-	run := func(summary string) *client.EntryList {
-		list := client.NewEntryList(nil)
-		for index := range uint64(200) {
-			list.Append(completedTool(index+1, summary))
+// Every cell of a title in a collapsed run must open the call it names, and
+// titles must be drawn as written.
+// Hard-won: #2440: Markdown in a title left its row without click targets, or gave them to another call.
+func TestEveryCellOfACollapsedTitleOpensItsCall(t *testing.T) {
+	withoutSpaces := func(text string) string { return strings.Join(strings.Fields(text), "") }
+	for _, run := range []struct {
+		width  int
+		titles []string
+	}{
+		{60, []string{"Use **git**?", "pwd"}},
+		{10, []string{"**git**?", "git?", "pwd"}},
+		{40, []string{"git", "git", "a, b", "a", "b"}},
+		{60, []string{"__init__.py", "Use <T> or `ls`?", "[docs](https://example.com)?"}},
+		{20, []string{"first", "Should this **long** question wrap?", "pwd"}},
+		{13, []string{"検索 **検索** 検索?", "検索", "👩‍💻 ok?"}},
+		{30, []string{"Which one?\n*A* or B?", "", "pwd"}},
+	} {
+		chat := newTranscriptChat()
+		for index, title := range run.titles {
+			chat.entries.Append(completedTool(uint64(index+1), title))
 		}
-		return list
+		view := drawing{width: run.width, theme: core.UiThemeLight, symbols: core.SymbolSetUnicode}
+		screen := view.screen(chat)
+		inner := chat.transcriptLinkFrame.inner
+		opened := make([]string, len(run.titles))
+		for y := inner.Min.Y; y < inner.Max.Y; y++ {
+			for x := inner.Min.X; x < inner.Max.X; x++ {
+				chat.HandleMouse(leftClick(x, y))
+				calls := expandedToolSet(chat)
+				if len(calls) == 0 {
+					continue
+				}
+				opened[calls[0]-1] += screen.CellAt(x, y).Content
+				clear(chat.expandedToolCalls)
+				view.screen(chat)
+			}
+		}
+		for index, title := range run.titles {
+			if withoutSpaces(opened[index]) != withoutSpaces(title) {
+				t.Errorf("width %d: the cells that open call %d read %q, its title is %q", run.width, index+1, opened[index], title)
+			}
+		}
 	}
 
-	preview := &TranscriptSnapshot{entries: run("a command")}
-	preview.RichTailScrolled(40, 10, 0, newTranscriptChat().toolDisplay)
-	if cached := preview.renderCache.entries[0]; cached == nil || cached.toolsKnown {
-		t.Fatalf("a preview drew its run as %+v, want rows without tools", cached)
-	}
-
+	// A call that is not in a run keeps the same form.
 	chat := newTranscriptChat()
-	chat.entries = run("a command")
-	chat.entries.Append(core.ChatEntryPlain(201, core.ChatRoleAgent, strings.Repeat("done\n", 60)))
-	view := drawing{width: 40, theme: core.UiThemeLight, symbols: core.SymbolSetAscii}
-	view.draw(chat)
-	chat.scrollHistoryUp(70)
-	if cached := chat.renderCache.entries[0]; cached == nil || cached.toolsKnown {
-		t.Fatalf("scrolling drew the run as %+v, want rows without tools", cached)
-	}
-	view.draw(chat)
-	if len(chat.transcriptClickTargets) == 0 {
-		t.Fatal("the run on screen cannot be clicked")
-	}
-
-	// Markdown removes the marks, so no row of this run is found.
-	chat.entries = run("**a** `b`")
-	chat.setAnchor(TranscriptAnchorBottom{})
-	view.draw(chat)
-	if len(chat.transcriptClickTargets) != 0 {
-		t.Fatalf("found %v, so this proves nothing", chat.transcriptClickTargets)
-	}
-	frame := chat.transcriptLinkFrame
-	if allocations := testing.AllocsPerRun(10, func() {
-		chat.rebuildTranscriptClickTargets(frame.inner, frame.top, frame.visibleRows)
-	}); allocations != 0 {
-		t.Fatalf("an unchanged frame searched the run again: %v allocations", allocations)
-	}
+	alone := completedTool(1, "Use **git**?")
+	alone.ToolDiffstats = []string{"src/__init__.py  +1 −1"}
+	chat.entries.Append(alone)
+	assertStrings(t, transcriptText(chat, 60), "✓ Tool · done", "│ Use **git**?", "│ src/__init__.py  +1 −1", "")
 }

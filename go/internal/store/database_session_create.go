@@ -94,9 +94,10 @@ func SessionCreateEnd(sessionID string) (CreateEnd, error) {
 		return CreateEndFailed{Message: fmt.Sprintf("session %s no longer exists", sessionID)}, nil
 	}
 	// A failed create passes through StartupCleanup (intent settled) on its
-	// way to Error; that is already its failure.
+	// way to Error, or to Lost when its host is removed; that is already its
+	// failure.
 	switch record.State {
-	case core.SessionStateError, core.SessionStateStartupCleanup:
+	case core.SessionStateError, core.SessionStateStartupCleanup, core.SessionStateLost:
 		message := "session creation failed"
 		if record.LastError != nil {
 			message = *record.LastError

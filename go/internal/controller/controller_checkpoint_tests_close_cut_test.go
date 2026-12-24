@@ -373,6 +373,8 @@ func TestRestartRetainsAnErrorSessionWhenWorkerIsUnavailable(t *testing.T) {
 			t.Fatalf("expected the retained local target, got %+v", target)
 		}
 		workspaceMarker := filepath.Join(local.WorkerRoot, "workspace", "untracked-before-restart")
+		project := filepath.Dir(workspaceMarker)
+		record.ProjectDirectory = &project
 		temporaryMarker := filepath.Join(local.WorkerRoot, "tmp", "temporary-before-restart")
 		requireNoError(t, os.MkdirAll(filepath.Dir(workspaceMarker), 0o777))
 		requireNoError(t, os.MkdirAll(filepath.Dir(temporaryMarker), 0o777))
@@ -407,8 +409,8 @@ func TestRestartRetainsAnErrorSessionWhenWorkerIsUnavailable(t *testing.T) {
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
-		executor := newRestartCheckpointExecutor(t, false, archiveDirectory)
-		if err := controller.RestartSessionWorker(ctx, &admission, core.LatchRelaySession, executor, &channels.Control, false, func() {}); err == nil {
+		executor := newRestartCheckpointExecutor(t, true, archiveDirectory)
+		if err := controller.RestartSessionWorker(ctx, &admission, core.LatchRelaySession, executor, &channels.Control, false, func() {}, preparedRestart(t, ctx, &controller, executor)); err == nil {
 			t.Fatal("an unavailable worker must not be replaced")
 		}
 		shutdownLatchSessionManager(ctx, t, channels)
