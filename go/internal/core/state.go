@@ -5726,26 +5726,12 @@ type RecoveryCandidate struct {
 	// IgnoredWorkspace is the workspace the worker's files record when it is
 	// not a safe one for this session. The scan turns it into a warning.
 	IgnoredWorkspace *string `json:"-"`
-	// WorkspaceGuess is what Locator assumes about the worker's files, nil
-	// when it assumes nothing.
-	WorkspaceGuess *WorkspaceGuess `json:"workspace_guess,omitempty"`
-}
-
-// WorkspaceGuess is an assumption recovery made about where a worker keeps its
-// files, from settings that can differ from those its session was created with.
-// At most one field is set. An adopted session's close removes only the place
-// recovery assumed.
-type WorkspaceGuess struct {
-	// PrefixPath is a bare SSH worker's workspace, derived from its target's
-	// current workspace_prefix because the worker recorded no usable one.
-	PrefixPath string `json:"prefix_path,omitempty"`
-	// StorageCreatedOn is the target a Podman worker's marker names. The
-	// workspace storage is that of the target it is listed under instead.
-	StorageCreatedOn string `json:"storage_created_on,omitempty"`
-	// StorageCreatorUnknown is set for a Podman worker whose marker could not
-	// be read. The workspace storage is that of the target it is listed under,
-	// which may not be the one it was created on.
-	StorageCreatorUnknown bool `json:"storage_creator_unknown,omitempty"`
+	// GuessedWorkspace is Locator's workspace when a bare SSH worker recorded
+	// no usable one and it was derived from its target's current
+	// workspace_prefix, else empty. That setting can differ from the one the
+	// session was created with, and closing the adopted session removes only
+	// the derived path.
+	GuessedWorkspace string `json:"guessed_workspace,omitempty"`
 }
 
 func (c *RecoveryCandidate) UnmarshalJSON(data []byte) error {

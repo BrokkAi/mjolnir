@@ -900,8 +900,8 @@ func TestABareSSHOrphanIsRecoveredAtTheWorkspaceItsWorkerRecords(t *testing.T) {
 			if candidate.Ownership == nil || candidate.Ownership.ProfileID != "codex" || candidate.Ownership.BundleID != "project" {
 				t.Errorf("%s: adoption would need the profile and project: %+v", name, candidate)
 			}
-			if guess := candidate.WorkspaceGuess; (guess != nil) != test.guessed || guess != nil && guess.PrefixPath != test.want {
-				t.Errorf("%s: the guess is %+v", name, guess)
+			if guess := candidate.GuessedWorkspace; (guess != "") != test.guessed || guess != "" && guess != test.want {
+				t.Errorf("%s: the guess is %q", name, guess)
 			}
 		}
 		if got != test.want || scan.HiddenOtherInstances != test.hidden || len(scan.Warnings) != len(test.warnings) {
@@ -1016,8 +1016,7 @@ func destroyOrphanAfterAPrefixChange(t *testing.T, sessionID, throughTarget stri
 // recoveryHosts answers a scan of several targets: every engine and host holds
 // the same workers, and each listing and marker read is recorded.
 type recoveryHosts struct {
-	// markers is each worker's marker text, by session, empty when the worker
-	// has none.
+	// markers is each worker's marker text, by session.
 	markers  map[string]string
 	instance string
 	// failing makes every listing fail.
@@ -1077,7 +1076,6 @@ func TestAFullRecoveryScanReadsEachEngineOnce(t *testing.T) {
 	mine := identity.String()
 	layer := recoveryContainer(core.PodmanWorkspaceStorageContainerLayer{})
 	volume := recoveryContainer(core.PodmanWorkspaceStoragePodmanVolume{})
-	broken := recoveryContainer(core.PodmanWorkspaceStorageHostHelper{Root: "relative"})
 	box := core.SshConnection{Host: "box.test"}
 	routed := func(name string) core.TargetTemplate {
 		return core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.test", ExtraArgs: []string{"-o", "HostName=" + name}}, WorkspacePrefix: "/srv"}
@@ -1086,17 +1084,15 @@ func TestAFullRecoveryScanReadsEachEngineOnce(t *testing.T) {
 	type targetMap = map[string]core.TargetTemplate
 	for name, test := range map[string]struct {
 		targets targetMap
-		// broken is the Podman targets whose storage settings are refused.
-		broken []string
-		// markers is the target each session's marker names, empty when the
-		// worker has no marker to read.
+		// markers is the target each session's marker names.
 		markers  map[string]string
 		instance string
 		failing  bool
 		// listings is how many the scan makes. It reads each worker's marker
 		// once for each listing.
 		listings int
-		// rows are "target session" with the Podman storage and the guess.
+		// rows are "target session" with the Podman storage and whether the
+		// workspace is a guess.
 		rows     []string
 		hidden   int
 		warnings []string
@@ -1111,33 +1107,10 @@ func TestAFullRecoveryScanReadsEachEngineOnce(t *testing.T) {
 			markers:  map[string]string{first: "b", second: "a"},
 			listings: 1, rows: []string{"b " + first + " volume", "a " + second + " layer"},
 		},
-		"a Podman target whose storage is broken": {
-			targets:  targetMap{"a": core.TargetTemplateLocalPodman{ContainerTemplate: broken}, "b": core.TargetTemplateLocalPodman{ContainerTemplate: volume}},
-			broken:   []string{"a"},
-			markers:  map[string]string{first: "b", second: "a"},
-			listings: 1, rows: []string{"b " + first + " volume", "b " + second + " volume created on a"},
-		},
-		"a broken Podman target and a worker without a marker": {
-			targets:  targetMap{"a": core.TargetTemplateLocalPodman{ContainerTemplate: broken}, "b": core.TargetTemplateLocalPodman{ContainerTemplate: volume}},
-			broken:   []string{"a"},
-			markers:  map[string]string{first: ""},
-			listings: 1, rows: []string{"b " + first + " volume created on an unknown target"},
-		},
-		"Podman targets whose storage is all broken": {
-			targets:  targetMap{"a": core.TargetTemplateSshPodman{SSH: box, ContainerTemplate: broken}, "b": core.TargetTemplateSshPodman{SSH: box, ContainerTemplate: broken}},
-			broken:   []string{"a", "b"},
-			markers:  map[string]string{first: "b", second: "b"},
-			listings: 1, warnings: []string{"target b: Podman workspace storage root must be absolute; workers found there without a usable recorded workspace (2) cannot be recovered until it is corrected"},
-		},
-		"Podman workers without a marker": {
-			targets:  targetMap{"a": core.TargetTemplateLocalPodman{ContainerTemplate: layer}, "b": core.TargetTemplateLocalPodman{ContainerTemplate: volume}},
-			markers:  map[string]string{first: "", second: "b"},
-			listings: 1, rows: []string{"a " + first + " layer created on an unknown target", "b " + second + " volume"},
-		},
 		"a renamed Podman target": {
 			targets:  targetMap{"a": core.TargetTemplateLocalPodman{ContainerTemplate: layer}, "b": core.TargetTemplateLocalPodman{ContainerTemplate: volume}},
 			markers:  map[string]string{first: "old"},
-			listings: 1, rows: []string{"a " + first + " layer created on old"},
+			listings: 1, rows: []string{"a " + first + " layer"},
 		},
 		"SSH Podman": {
 			targets:  targetMap{"a": core.TargetTemplateSshPodman{SSH: box, ContainerTemplate: layer}, "b": core.TargetTemplateSshPodman{SSH: box, ContainerTemplate: volume}},
@@ -1202,10 +1175,7 @@ func TestAFullRecoveryScanReadsEachEngineOnce(t *testing.T) {
 		}
 		hosts := &recoveryHosts{markers: map[string]string{}, instance: instance, failing: test.failing}
 		for sessionID, target := range test.markers {
-			hosts.markers[sessionID] = ""
-			if target != "" {
-				hosts.markers[sessionID] = bareMarker(sessionID, target, instance, "-")
-			}
+			hosts.markers[sessionID] = bareMarker(sessionID, target, instance, "-")
 		}
 
 		scan := controller.ScanOrphanWorkers(hosts.executor(t), false)
@@ -1228,14 +1198,10 @@ func TestAFullRecoveryScanReadsEachEngineOnce(t *testing.T) {
 				row += " layer"
 			default:
 			}
-			if guess := candidate.WorkspaceGuess; guess != nil && guess.PrefixPath != "" {
+			if candidate.GuessedWorkspace != "" {
 				row += " derived"
-			} else if guess != nil && guess.StorageCreatorUnknown {
-				row += " created on an unknown target"
-			} else if guess != nil {
-				row += " created on " + guess.StorageCreatedOn
 			}
-			if marked := test.markers[candidate.SessionID] != ""; marked != (candidate.Ownership != nil) || marked && candidate.Ownership.ProfileID != "codex" {
+			if candidate.Ownership == nil || candidate.Ownership.ProfileID != "codex" {
 				t.Errorf("%s: adoption would need the profile: %+v", name, candidate)
 			}
 			rows = append(rows, row)
@@ -1267,22 +1233,12 @@ func TestAFullRecoveryScanReadsEachEngineOnce(t *testing.T) {
 			hosts.lists = nil
 			named, err := controller.ScanOrphanWorkersOnTarget(targetID, hosts.executor(t), true)
 			requireNoError(t, err)
-			found, warnings := len(test.markers), 0
-			if slices.Contains(test.broken, targetID) {
-				found, warnings = 0, 1
-			}
-			if len(hosts.lists) != 1 || len(named.Candidates) != found || len(named.Warnings) != warnings {
-				t.Errorf("%s: a scan of %s lists %+v with %q, warnings %q", name, targetID, named.Candidates, hosts.lists, named.Warnings)
+			if len(hosts.lists) != 1 || len(named.Candidates) != len(test.markers) {
+				t.Errorf("%s: a scan of %s lists %+v with %q", name, targetID, named.Candidates, hosts.lists)
 			}
 			for _, candidate := range named.Candidates {
-				created := test.markers[candidate.SessionID]
-				if candidate.TargetTemplateID != targetID || (candidate.Ownership == nil) != (created == "") {
+				if candidate.TargetTemplateID != targetID || candidate.Ownership == nil {
 					t.Errorf("%s: a scan of %s lists %+v", name, targetID, candidate)
-				}
-				_, podman := candidate.Locator.(core.TargetLocatorLocalPodman)
-				if podman && created != targetID && (candidate.WorkspaceGuess == nil || candidate.WorkspaceGuess.StorageCreatedOn != created ||
-					candidate.WorkspaceGuess.StorageCreatorUnknown != (created == "")) {
-					t.Errorf("%s: a scan of %s does not say that the storage is a guess: %+v", name, targetID, candidate)
 				}
 			}
 		}

@@ -78,9 +78,8 @@ type AdoptionEventWaiting struct {
 
 type AdoptionEventInstalled struct {
 	SessionID string `json:"session_id"`
-	// WorkspaceGuess is what the installed session assumes about the
-	// worker's files, if anything.
-	WorkspaceGuess *core.WorkspaceGuess `json:"workspace_guess,omitempty"`
+	// GuessedWorkspace is core.RecoveryCandidate's for the installed session.
+	GuessedWorkspace string `json:"guessed_workspace,omitempty"`
 }
 
 type AdoptionEventDone struct{}
@@ -297,7 +296,7 @@ func (c *HttpDaemonClient) AdoptRecovery(
 		case AdoptionEventWaiting:
 			progress(RecoveryAdoptionProgressWaiting{Blockers: event.Blockers, DestroyCommand: event.DestroyCommand})
 		case AdoptionEventInstalled:
-			progress(RecoveryAdoptionProgressInstalled{SessionID: event.SessionID, WorkspaceGuess: event.WorkspaceGuess})
+			progress(RecoveryAdoptionProgressInstalled{SessionID: event.SessionID, GuessedWorkspace: event.GuessedWorkspace})
 		case AdoptionEventDone:
 			return nil
 		case AdoptionEventFailed:

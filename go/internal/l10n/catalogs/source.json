@@ -24047,7 +24047,7 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "note: if a target's settings have changed, put the old ones back before you adopt the worker, or adopt it through the target it was created on": {
+    "note: if a target's workspace_prefix has changed, put the old value back before you adopt the worker": {
       "in": [
         "internal/cli/main.go"
       ]
@@ -26724,11 +26724,6 @@
         "internal/core/state.go"
       ]
     },
-    "the target that created worker %s is unknown, because its ownership marker could not be read. Mjolnir assumes the current workspace_storage of target %s. If the worker uses other storage, closing the adopted session leaves its real workspace behind.": {
-      "in": [
-        "internal/cli/main.go"
-      ]
-    },
     "the target's permission mode decides it": {
       "in": [
         "internal/core/config_harness.go"
@@ -27650,11 +27645,6 @@
       ]
     },
     "worker %s recorded no usable workspace. Mjolnir assumes %s, from the current workspace_prefix of target %s. If that setting has changed since the session was created, closing the adopted session leaves its real workspace behind.": {
-      "in": [
-        "internal/cli/main.go"
-      ]
-    },
-    "worker %s was created on target %s. Mjolnir assumes the current workspace_storage of target %s. If the worker uses other storage, closing the adopted session leaves its real workspace behind.": {
       "in": [
         "internal/cli/main.go"
       ]

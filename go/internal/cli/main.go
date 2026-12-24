@@ -3115,13 +3115,13 @@ func runRecover(ctx context.Context, args recoverArgs) error {
 			if candidate.TrackedSession != nil {
 				continue
 			}
-			if warning, ok := workspaceGuessWarning(candidate.SessionID, candidate.TargetTemplateID, candidate.WorkspaceGuess); ok {
+			if candidate.GuessedWorkspace != "" {
 				guessed = true
-				fmt.Fprintln(os.Stderr, l10n.F("warning: %s", warning))
+				warnGuessedWorkspace(candidate.SessionID, candidate.TargetTemplateID, candidate.GuessedWorkspace)
 			}
 		}
 		if guessed {
-			fmt.Fprintln(os.Stderr, l10n.T("note: if a target's settings have changed, put the old ones back before you adopt the worker, or adopt it through the target it was created on"))
+			fmt.Fprintln(os.Stderr, l10n.T("note: if a target's workspace_prefix has changed, put the old value back before you adopt the worker"))
 		}
 		if scan.HiddenOtherInstances > 0 {
 			fmt.Fprintln(os.Stderr, l10n.Count(scan.HiddenOtherInstances,
@@ -3156,8 +3156,8 @@ func runRecover(ctx context.Context, args recoverArgs) error {
 				installed = true
 				mu.Unlock()
 				fmt.Fprintln(os.Stderr, l10n.F("adopted worker %s; reattaching", event.SessionID))
-				if warning, ok := workspaceGuessWarning(event.SessionID, command.target, event.WorkspaceGuess); ok {
-					fmt.Fprintln(os.Stderr, l10n.F("warning: %s", warning))
+				if event.GuessedWorkspace != "" {
+					warnGuessedWorkspace(event.SessionID, command.target, event.GuessedWorkspace)
 				}
 			}
 		})
@@ -3185,23 +3185,11 @@ func runRecover(ctx context.Context, args recoverArgs) error {
 	return nil
 }
 
-// workspaceGuessWarning says what recovery assumed about where a worker keeps
-// its files, for scan and adopt alike.
-func workspaceGuessWarning(sessionID, targetID string, guess *core.WorkspaceGuess) (string, bool) {
-	switch {
-	case guess == nil:
-		return "", false
-	case guess.PrefixPath != "":
-		return l10n.F("worker %s recorded no usable workspace. Mjolnir assumes %s, from the current workspace_prefix of target %s. If that setting has changed since the session was created, closing the adopted session leaves its real workspace behind.",
-			sessionID, core.SanitizeTerminalText(guess.PrefixPath), targetID), true
-	case guess.StorageCreatedOn != "":
-		return l10n.F("worker %s was created on target %s. Mjolnir assumes the current workspace_storage of target %s. If the worker uses other storage, closing the adopted session leaves its real workspace behind.",
-			sessionID, core.SanitizeTerminalText(guess.StorageCreatedOn), targetID), true
-	case guess.StorageCreatorUnknown:
-		return l10n.F("the target that created worker %s is unknown, because its ownership marker could not be read. Mjolnir assumes the current workspace_storage of target %s. If the worker uses other storage, closing the adopted session leaves its real workspace behind.",
-			sessionID, targetID), true
-	}
-	return "", false
+// warnGuessedWorkspace says that recovery assumed a worker's workspace, for
+// scan and adopt alike.
+func warnGuessedWorkspace(sessionID, targetID, workspace string) {
+	fmt.Fprintln(os.Stderr, l10n.F("warning: %s", l10n.F("worker %s recorded no usable workspace. Mjolnir assumes %s, from the current workspace_prefix of target %s. If that setting has changed since the session was created, closing the adopted session leaves its real workspace behind.",
+		sessionID, core.SanitizeTerminalText(workspace), targetID)))
 }
 
 // printSetupInstructions prints mj-setup's host preparation instructions for
