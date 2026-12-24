@@ -3197,6 +3197,9 @@ func workspaceGuessWarning(sessionID, targetID string, guess *core.WorkspaceGues
 	case guess.StorageCreatedOn != "":
 		return l10n.F("worker %s was created on target %s. Mjolnir assumes the current workspace_storage of target %s. If the worker uses other storage, closing the adopted session leaves its real workspace behind.",
 			sessionID, core.SanitizeTerminalText(guess.StorageCreatedOn), targetID), true
+	case guess.StorageCreatorUnknown:
+		return l10n.F("the target that created worker %s is unknown, because its ownership marker could not be read. Mjolnir assumes the current workspace_storage of target %s. If the worker uses other storage, closing the adopted session leaves its real workspace behind.",
+			sessionID, targetID), true
 	}
 	return "", false
 }

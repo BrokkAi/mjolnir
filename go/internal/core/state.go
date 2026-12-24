@@ -5706,6 +5706,10 @@ type WorkspaceGuess struct {
 	// StorageCreatedOn is the target a Podman worker's marker names. The
 	// workspace storage is that of the target it is listed under instead.
 	StorageCreatedOn string `json:"storage_created_on,omitempty"`
+	// StorageCreatorUnknown is set for a Podman worker whose marker could not
+	// be read. The workspace storage is that of the target it is listed under,
+	// which may not be the one it was created on.
+	StorageCreatorUnknown bool `json:"storage_creator_unknown,omitempty"`
 }
 
 func (c *RecoveryCandidate) UnmarshalJSON(data []byte) error {

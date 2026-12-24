@@ -211,13 +211,14 @@ func (c *Controller) finishOrphanScan(scan *core.RecoveryScan, allInstances bool
 	if !allInstances {
 		restrictToInstance(scan)
 	}
-	c.settleBareWorkspaces(scan)
+	c.settleWorkspaces(scan)
 }
 
-// settleBareWorkspaces reports what the scan could not learn about the
-// workspaces of bare SSH workers. It runs last, so that no warning is about a
-// worker a session still names or another instance's hidden worker.
-func (c *Controller) settleBareWorkspaces(scan *core.RecoveryScan) {
+// settleWorkspaces reports what the scan could not learn about where workers
+// keep their files, and drops the workers it found no place for. It runs last,
+// so that no warning is about a worker a session still names or another
+// instance's hidden worker.
+func (c *Controller) settleWorkspaces(scan *core.RecoveryScan) {
 	type unplaced struct {
 		reason  error
 		workers int
@@ -225,14 +226,13 @@ func (c *Controller) settleBareWorkspaces(scan *core.RecoveryScan) {
 	refused := map[string]unplaced{}
 	kept := scan.Candidates[:0]
 	for _, candidate := range scan.Candidates {
-		bare, isBare := candidate.Locator.(core.TargetLocatorSshBare)
 		if candidate.IgnoredWorkspace != nil {
 			scan.Warnings = append(scan.Warnings, fmt.Sprintf("target %s: worker %s records the unsafe workspace %q, which was ignored",
 				candidate.TargetTemplateID, candidate.SessionID, *candidate.IgnoredWorkspace))
 		}
-		if template, ok := c.Config.Targets[candidate.TargetTemplateID].(core.TargetTemplateSshBare); ok && isBare && bare.Workspace == "" {
+		if reason := unplacedWorkspace(&candidate, c.Config.Targets[candidate.TargetTemplateID]); reason != nil {
 			target := refused[candidate.TargetTemplateID]
-			_, target.reason = configuredBareWorkspace(template, candidate.SessionID)
+			target.reason = reason
 			target.workers++
 			refused[candidate.TargetTemplateID] = target
 			continue
@@ -245,6 +245,31 @@ func (c *Controller) settleBareWorkspaces(scan *core.RecoveryScan) {
 		scan.Warnings = append(scan.Warnings, fmt.Sprintf("target %s: %s; workers found there without a usable recorded workspace (%d) cannot be recovered until it is corrected",
 			targetID, target.reason, target.workers))
 	}
+}
+
+// unplacedWorkspace is why template, the target a candidate is listed under,
+// gives no place for its workspace, nil when the candidate has one.
+func unplacedWorkspace(candidate *core.RecoveryCandidate, template core.TargetTemplate) error {
+	var storage core.PodmanWorkspaceLocator
+	switch locator := candidate.Locator.(type) {
+	case core.TargetLocatorSshBare:
+		if bare, ok := template.(core.TargetTemplateSshBare); ok && locator.Workspace == "" {
+			_, err := configuredBareWorkspace(bare, candidate.SessionID)
+			return err
+		}
+		return nil
+	case core.TargetLocatorLocalPodman:
+		storage = locator.WorkspaceStorage
+	case core.TargetLocatorSshPodman:
+		storage = locator.WorkspaceStorage
+	default:
+		return nil
+	}
+	if storage != nil {
+		return nil
+	}
+	_, err := recoveryWorkspaceStorage(template, candidate.SessionID)
+	return err
 }
 
 // Whether the controller's own state still stands for this resource, so
@@ -779,7 +804,8 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 	if workspaceGuess != nil {
 		slog.Warn("adopted a worker whose workspace is a guess; closing the session removes only the guessed place",
 			"session_id", sessionID, "target_id", record.TargetTemplateID,
-			"prefix_path", workspaceGuess.PrefixPath, "storage_created_on", workspaceGuess.StorageCreatedOn)
+			"prefix_path", workspaceGuess.PrefixPath, "storage_created_on", workspaceGuess.StorageCreatedOn,
+			"storage_creator_unknown", workspaceGuess.StorageCreatorUnknown)
 	}
 	if err := c.finishAdoptionAttachment(ctx, struct {
 		V0 *core.CommandSpec
@@ -1209,6 +1235,7 @@ func adoptionUnfinished(record *core.SessionRecord, targetID string) (bool, erro
 // first target. The targets of a group share a scan (sharesRecoveryScan), or
 // group is the one target the caller named. Each worker is listed under the
 // target its marker names when that is in the group, else under the first.
+// placeWorkspaceStorage can move a Podman worker to another target of group.
 func scanTargetWorkers(group []string, templates map[string]core.TargetTemplate, executor core.CommandExecutor) (_ []core.RecoveryCandidate, err error) {
 	targetID := group[0]
 	template := templates[targetID]
@@ -1286,18 +1313,14 @@ func scanTargetWorkers(group []string, templates map[string]core.TargetTemplate,
 	if err != nil {
 		return nil, err
 	}
-	placed := make([]core.RecoveryCandidate, 0, len(candidates))
-	for _, candidate := range candidates {
-		if marker, ok := readRecoveryOwnership(template, &candidate, executor); ok {
-			applyRecoveryOwnership(&candidate, marker, group)
+	for index := range candidates {
+		candidate := &candidates[index]
+		if marker, ok := readRecoveryOwnership(template, candidate, executor); ok {
+			applyRecoveryOwnership(candidate, marker, group)
 		}
-		if err := placeWorkspaceStorage(&candidate, templates[candidate.TargetTemplateID]); err != nil {
-			slog.Debug("recovery scan could not derive the Podman workspace storage", "session_id", candidate.SessionID, "error", err.Error())
-			continue
-		}
-		placed = append(placed, candidate)
+		placeWorkspaceStorage(candidate, group, templates)
 	}
-	return placed, nil
+	return candidates, nil
 }
 
 // applyRecoveryOwnership takes a candidate's metadata from its worker's marker,
@@ -1308,12 +1331,6 @@ func scanTargetWorkers(group []string, templates map[string]core.TargetTemplate,
 func applyRecoveryOwnership(candidate *core.RecoveryCandidate, marker core.WorkerOwnership, group []string) {
 	if slices.Contains(group, marker.TargetTemplateID) {
 		candidate.TargetTemplateID = marker.TargetTemplateID
-	} else {
-		switch candidate.Locator.(type) {
-		case core.TargetLocatorLocalPodman, core.TargetLocatorSshPodman:
-			candidate.WorkspaceGuess = &core.WorkspaceGuess{StorageCreatedOn: marker.TargetTemplateID}
-		default:
-		}
 	}
 	candidate.Ownership = &marker
 	// The label is authoritative; the marker only fills in when the
@@ -1332,8 +1349,7 @@ func applyRecoveryOwnership(candidate *core.RecoveryCandidate, marker core.Worke
 // directory this worker uses. Only a worker without a usable record leaves it
 // to be derived from the prefix as configured now, which is the machine's and
 // so the same for every target of group. When that is refused too,
-// the locator's workspace is empty until settleBareWorkspaces reports the
-// worker.
+// the locator's workspace is empty until settleWorkspaces reports the worker.
 func sshBareCandidates(group []string, template core.TargetTemplateSshBare, stdout []byte, executor core.CommandExecutor) []core.RecoveryCandidate {
 	var candidates []core.RecoveryCandidate
 	ssh := core.SshTargetFromSshConnection(&template.SSH)
@@ -1452,22 +1468,48 @@ func recoveryWorkspaceStorage(template core.TargetTemplate, sessionID string) (c
 	return core.PodmanWorkspaceLocatorFromTargetsPodmanWorkspaceLocator(locator), nil
 }
 
-// placeWorkspaceStorage gives a Podman candidate the workspace storage of
-// template, the target it is listed under. A Podman workspace may live in a
-// volume or a host directory, and destroying the container alone would leave it
-// behind. Another candidate is left alone.
-func placeWorkspaceStorage(candidate *core.RecoveryCandidate, template core.TargetTemplate) error {
-	var err error
-	switch locator := candidate.Locator.(type) {
-	case core.TargetLocatorLocalPodman:
-		locator.WorkspaceStorage, err = recoveryWorkspaceStorage(template, candidate.SessionID)
-		candidate.Locator = locator
-	case core.TargetLocatorSshPodman:
-		locator.WorkspaceStorage, err = recoveryWorkspaceStorage(template, candidate.SessionID)
-		candidate.Locator = locator
+// placeWorkspaceStorage gives a Podman candidate the workspace storage of the
+// target it is listed under, or, when that target's settings are refused, of
+// the first of group whose settings are not, and lists it there. A Podman
+// workspace may live in a volume or a host directory, and destroying the
+// container alone would leave it behind, so the storage of any target but the
+// one the worker's marker names is a guess. When every target is refused, the
+// locator has no storage until settleWorkspaces reports the worker. Another
+// candidate is left alone.
+func placeWorkspaceStorage(candidate *core.RecoveryCandidate, group []string, templates map[string]core.TargetTemplate) {
+	switch candidate.Locator.(type) {
+	case core.TargetLocatorLocalPodman, core.TargetLocatorSshPodman:
 	default:
+		return
 	}
-	return err
+	for _, targetID := range append([]string{candidate.TargetTemplateID}, group...) {
+		storage, err := recoveryWorkspaceStorage(templates[targetID], candidate.SessionID)
+		if err != nil {
+			continue
+		}
+		candidate.TargetTemplateID = targetID
+		switch locator := candidate.Locator.(type) {
+		case core.TargetLocatorLocalPodman:
+			locator.WorkspaceStorage = storage
+			candidate.Locator = locator
+		case core.TargetLocatorSshPodman:
+			locator.WorkspaceStorage = storage
+			candidate.Locator = locator
+		default:
+		}
+		createdOn := ""
+		if candidate.Ownership != nil {
+			createdOn = candidate.Ownership.TargetTemplateID
+		}
+		switch createdOn {
+		case targetID:
+		case "":
+			candidate.WorkspaceGuess = &core.WorkspaceGuess{StorageCreatorUnknown: true}
+		default:
+			candidate.WorkspaceGuess = &core.WorkspaceGuess{StorageCreatedOn: createdOn}
+		}
+		return
+	}
 }
 
 // candidatesFromContainerJSON is the managed workers in an engine's listing. A
@@ -1489,13 +1531,13 @@ func candidatesFromContainerJSON(targetID string, template core.TargetTemplate, 
 		var locator core.TargetLocator
 		switch template := template.(type) {
 		case core.TargetTemplateLocalPodman:
-			locator = core.TargetLocatorLocalPodman{ContainerID: generated, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+			locator = core.TargetLocatorLocalPodman{ContainerID: generated}
 		case core.TargetTemplateLocalDocker:
 			locator = core.TargetLocatorLocalDocker{ContainerID: generated}
 		case core.TargetTemplateAppleContainer:
 			locator = core.TargetLocatorAppleContainer{ContainerID: generated}
 		case core.TargetTemplateSshPodman:
-			locator = core.TargetLocatorSshPodman{Host: template.SSH.Host, ContainerID: generated, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+			locator = core.TargetLocatorSshPodman{Host: template.SSH.Host, ContainerID: generated}
 		case core.TargetTemplateSshDocker:
 			locator = core.TargetLocatorSshDocker{Host: template.SSH.Host, ContainerID: generated}
 		case core.TargetTemplateSshAppleContainer:

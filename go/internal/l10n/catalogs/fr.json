@@ -5698,6 +5698,7 @@
     "the session's target is not running": "la cible de la session n'est pas en cours d'exécution",
     "the session's worker did not answer: %s": "le worker de la session n'a pas répondu : %s",
     "the suspension did not finish": "la suspension ne s'est pas terminée",
+    "the target that created worker %s is unknown, because its ownership marker could not be read. Mjolnir assumes the current workspace_storage of target %s. If the worker uses other storage, closing the adopted session leaves its real workspace behind.": "la cible sur laquelle le worker %s a été créé est inconnue, car son marqueur de propriété n'a pas pu être lu. Mjolnir suppose le workspace_storage actuel de la cible %s. Si le worker utilise un autre stockage, la fermeture de la session adoptée laissera son véritable espace de travail en place.",
     "the target's permission mode decides it": "c'est le mode d'autorisation de la cible qui le décide",
     "the tool call %s ran for %s, with no activity from the harness for %s, which is past the limit on a single tool call, so mj failed the turn. Raise or remove that limit with %s (milliseconds, 0 removes it)": "l'appel d'outil %s a duré %s, sans activité du harness pendant %s, ce qui dépasse la limite d'un seul appel d'outil ; mj a donc mis le tour en échec. Augmentez ou retirez cette limite avec %s (millisecondes, 0 la retire)",
     "the turn ended as %s": "le tour s'est terminé avec le résultat %s",

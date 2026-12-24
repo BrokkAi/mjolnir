@@ -28,10 +28,16 @@ func TestLatchRelayChildServesStdio(t *testing.T) {
 // then partly a guess. Both commands say so, because `recover adopt` can be run
 // without reading a scan.
 func TestRecoverAdoptsARenamedTargetsWorkerAndSaysWhatItGuessed(t *testing.T) {
+	t.Parallel()
 	const sessionID = core.LatchRelaySession
+	layer := core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "unused", PullPolicy: core.ImagePullPolicyNever, WorkspaceStorage: core.PodmanWorkspaceStorageContainerLayer{}}}
+	volume := core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "unused", PullPolicy: core.ImagePullPolicyNever, WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{}}}
 	for name, test := range map[string]struct {
 		first, second core.TargetTemplate
-		warning       string
+		// unmarked is a worker without a readable marker. Its adoption has to
+		// be told the profile and the project.
+		unmarked bool
+		warning  string
 	}{
 		"bare SSH": {
 			first:  core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.test"}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: "/srv"},
@@ -40,10 +46,14 @@ func TestRecoverAdoptsARenamedTargetsWorkerAndSaysWhatItGuessed(t *testing.T) {
 				", from the current workspace_prefix of target %s. If that setting has changed since the session was created, closing the adopted session leaves its real workspace behind.\n",
 		},
 		"Podman": {
-			first:  core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "unused", PullPolicy: core.ImagePullPolicyNever, WorkspaceStorage: core.PodmanWorkspaceStorageContainerLayer{}}},
-			second: core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "unused", PullPolicy: core.ImagePullPolicyNever, WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{}}},
+			first: layer, second: volume,
 			warning: "warning: worker " + sessionID +
 				" was created on target old-name. Mjolnir assumes the current workspace_storage of target %s. If the worker uses other storage, closing the adopted session leaves its real workspace behind.\n",
+		},
+		"Podman without a marker": {
+			first: layer, second: volume, unmarked: true,
+			warning: "warning: the target that created worker " + sessionID +
+				" is unknown, because its ownership marker could not be read. Mjolnir assumes the current workspace_storage of target %s. If the worker uses other storage, closing the adopted session leaves its real workspace behind.\n",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -55,16 +65,20 @@ func TestRecoverAdoptsARenamedTargetsWorkerAndSaysWhatItGuessed(t *testing.T) {
 			if err := json.Unmarshal([]byte(stdout), &scan); err != nil {
 				t.Fatal(err)
 			}
-			mark(scan.InstanceID)
+			mark(scan.InstanceID, !test.unmarked)
+			metadata, adopt := "ownership verified", []string{"adopt", "--session", sessionID, "--target", "box-b"}
+			if test.unmarked {
+				metadata, adopt = "v1 resource; profile and bundle unknown", append(adopt, "--profile", "codex", "--bundle", "project")
+			}
 
 			stdout, stderr := recover("scan")
-			if want := sessionID + "\tbox-a\tthis instance\townership verified\n"; stdout != want {
+			if want := sessionID + "\tbox-a\tthis instance\t" + metadata + "\n"; stdout != want {
 				t.Errorf("scan printed %q, want %q", stdout, want)
 			}
 			if want := fmt.Sprintf(test.warning, "box-a") + "note: if a target's settings have changed, put the old ones back before you adopt the worker, or adopt it through the target it was created on\n"; stderr != want {
 				t.Errorf("scan warned %q, want %q", stderr, want)
 			}
-			stdout, stderr = recover("adopt", "--session", sessionID, "--target", "box-b")
+			stdout, stderr = recover(adopt...)
 			if want := "adopted worker " + sessionID + "\n"; stdout != want {
 				t.Errorf("adopt printed %q, want %q", stdout, want)
 			}
@@ -77,8 +91,9 @@ func TestRecoverAdoptsARenamedTargetsWorkerAndSaysWhatItGuessed(t *testing.T) {
 
 // recoverFixture is a configuration with targets, behind an `ssh` and a
 // `podman` that reach one worker, the stand-in relay. recover runs `mj recover`
-// and mark gives the worker the marker of a target named old-name.
-func recoverFixture(t *testing.T, targets map[string]core.TargetTemplate) (recover func(args ...string) (string, string), mark func(instance string)) {
+// and mark has the engine list the worker, with the marker of a target named
+// old-name when marked is set.
+func recoverFixture(t *testing.T, targets map[string]core.TargetTemplate) (recover func(args ...string) (string, string), mark func(instance string, marked bool)) {
 	const sessionID = core.LatchRelaySession
 	storage := upgradeStorage(t)
 	tools := filepath.Join(storage.path(), "tools")
@@ -105,10 +120,11 @@ func recoverFixture(t *testing.T, targets map[string]core.TargetTemplate) (recov
 	if err := os.WriteFile(listing, []byte("[]"), 0o666); err != nil {
 		t.Fatal(err)
 	}
+	// The stand-in relay is this test binary, which must not build mj again.
 	reach := fmt.Sprintf(`  *ownership.json*) cat %s ;;
-  *proxy*) %s ;;
+  *proxy*) %s=1 %s ;;
 esac
-`, core.PosixQuote(marker), controller.LatchRelayProxyCommand(relay))
+`, core.PosixQuote(marker), rerunVariable, controller.LatchRelayProxyCommand(relay))
 	core.InstallFakeCommand(tools, "ssh", `case " $* " in *" -O "*) exit 0 ;; esac
 case "$*" in
   *"'find'"*) printf '.local/share/hel/workers/`+sessionID+`/ownership.json\n' ;;
@@ -142,12 +158,14 @@ case "$*" in
 		}
 		return string(output.Stdout), string(output.Stderr)
 	}
-	mark = func(instance string) {
+	mark = func(instance string, marked bool) {
 		t.Helper()
-		if err := os.WriteFile(marker, fmt.Appendf(nil,
-			`{"version":3,"workspace_id":"default","session_id":%[1]q,"profile_id":"codex","bundle_id":"project","target_template_id":"old-name","instance_id":%[2]q}{"session_id":%[1]q,"orchestrator":false,"oracle":false}`,
-			sessionID, instance), 0o666); err != nil {
-			t.Fatal(err)
+		if marked {
+			if err := os.WriteFile(marker, fmt.Appendf(nil,
+				`{"version":3,"workspace_id":"default","session_id":%[1]q,"profile_id":"codex","bundle_id":"project","target_template_id":"old-name","instance_id":%[2]q}{"session_id":%[1]q,"orchestrator":false,"oracle":false}`,
+				sessionID, instance), 0o666); err != nil {
+				t.Fatal(err)
+			}
 		}
 		// Podman runs the worker only where the test's targets are Podman's.
 		if _, podman := targets["box-a"].(core.TargetTemplateLocalPodman); !podman {

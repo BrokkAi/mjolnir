@@ -26684,6 +26684,11 @@
         "internal/core/state.go"
       ]
     },
+    "the target that created worker %s is unknown, because its ownership marker could not be read. Mjolnir assumes the current workspace_storage of target %s. If the worker uses other storage, closing the adopted session leaves its real workspace behind.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "the target's permission mode decides it": {
       "in": [
         "internal/core/config_harness.go"
