@@ -225,7 +225,9 @@ branches, tags, stashes, commits, staged and unstaged changes to tracked
 files, and linked worktrees inside the checkout. Untracked files are lost
 unless they are `git add`ed first. Git-ignored files are never kept.
 `$MJ_KEEP_DIR` (`.mj/keep/<session-id>/` in the checkout) travels with a Move
-to another machine and is not saved when the session is suspended. An in-place
+to another machine and is not saved when the session is suspended. The Move
+does not start while that directory holds a file it cannot read, a link or a
+special file. Fix the path or leave it out with `--skip <path>`. An in-place
 Move keeps the environment, so files stay on disk. Suspending a raw checkout
 leaves that checkout on disk as well.
 

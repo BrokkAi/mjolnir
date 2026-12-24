@@ -1364,3 +1364,35 @@ func TestEc2PausedBeforeFencing(t *testing.T) {
 		}
 	}
 }
+
+func TestEc2FenceReleased(t *testing.T) {
+	paused := Ec2AttemptDispositionPreprovisionPaused
+	for _, tc := range []struct {
+		phase       Ec2HostReplacementPhase
+		disposition *Ec2AttemptDisposition
+		released    bool
+	}{
+		{Ec2ReplacementPhasePreprovisioning, nil, false},
+		{Ec2ReplacementPhasePreprovisionAborted, nil, false},
+		{Ec2ReplacementPhaseFencing, nil, false},
+		{Ec2ReplacementPhaseReleasingOldEIP, nil, false},
+		{Ec2ReplacementPhaseProvisioning, nil, false},
+		{Ec2ReplacementPhaseSwappingTarget, nil, false},
+		{Ec2ReplacementPhaseResumingSessions, nil, true},
+		{Ec2ReplacementPhaseCleaningOldHost, nil, true},
+		{Ec2ReplacementPhaseCompleted, nil, true},
+		{Ec2ReplacementPhaseFailed, nil, true},
+		{Ec2ReplacementPhaseCancelled, nil, true},
+		{Ec2ReplacementPhasePaused, &paused, false},
+		{Ec2ReplacementPhasePaused, nil, true},
+		{"unknown", nil, false},
+	} {
+		row := Ec2HostReplacementRecord{OldOperation: "old", Phase: tc.phase, CurrentAttemptDisposition: tc.disposition}
+		if row.FenceReleased() != tc.released {
+			t.Errorf("%s paused before fencing=%v: want released=%v", tc.phase, row.PausedBeforeFencing(), tc.released)
+		}
+		if row.FenceReleased() && Ec2ClaimLineageDecision(&row, "old", "new", "2026-01-01T00:00:00Z").Allowed {
+			t.Errorf("%s allowed reclaiming a released operation", tc.phase)
+		}
+	}
+}

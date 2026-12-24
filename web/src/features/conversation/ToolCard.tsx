@@ -13,7 +13,7 @@ import type {
 } from '../../api/types';
 import { UnifiedDiffView } from './UnifiedDiffView';
 import { describeError, formatDuration } from './format';
-import { t, tf, tn } from '../../l10n';
+import { onLanguageChange, t, tf, tn } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
 
 /**
@@ -25,9 +25,14 @@ import { useSessionStore } from '../../stores/useSessionStore';
  * cache, keyed by the entry version, so collapsing and reopening an unchanged
  * card costs nothing while a later update to the same call fetches fresh
  * output. An unavailable response is never cached, so reopening retries.
+ *
+ * Each language has its own cache: a change of language replaces the map, and
+ * a request writes to the map it started with, so an answer asked for in the
+ * previous language is dropped with it.
  */
 
-const detailCache = new Map<string, ToolCallDetailResponse>();
+let detailCache = new Map<string, ToolCallDetailResponse>();
+onLanguageChange(resetToolDetailCache);
 
 function cacheKey(sessionId: string, stableId: string, version: string): string {
   return `${sessionId}\u0000${stableId}\u0000${version}`;
@@ -66,7 +71,8 @@ export function useToolDetail(
 
   useEffect(() => {
     if (!enabled || !key || !stableId) return;
-    const cached = detailCache.get(key);
+    const cache = detailCache;
+    const cached = cache.get(key);
     if (cached) {
       setResult({ key, response: cached });
       return;
@@ -74,7 +80,7 @@ export function useToolDetail(
     let cancelled = false;
     getToolDetail(sessionId, stableId).then(
       response => {
-        if (response.status === 'full') detailCache.set(key, response);
+        if (response.status === 'full') cache.set(key, response);
         if (!cancelled) setResult({ key, response });
       },
       error => {
@@ -98,9 +104,9 @@ export function useToolDetail(
   };
 }
 
-/** Test hook: forget fetched details between cases. */
+/** Forget every fetched detail, including those still on their way. */
 export function resetToolDetailCache(): void {
-  detailCache.clear();
+  detailCache = new Map();
 }
 
 export interface ToolCardProps {
