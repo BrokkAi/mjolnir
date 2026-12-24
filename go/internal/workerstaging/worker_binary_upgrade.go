@@ -271,6 +271,22 @@ func PrepareRecoveryWorkerBinary(executor core.CommandExecutor, refresh *session
 
 // PrepareRecoveryWorkerBinaryWithSource stages the same startup pin used by recovery.
 func PrepareRecoveryWorkerBinaryWithSource(executor core.CommandExecutor, refresh *sessiontypes.DeferredWorkerBinaryRefresh, source RecoveryWorkerSource) (*PreparedWorkerBinary, error) {
+	return prepareRecoveryWorkerBinaryWithSource(executor, refresh, source, true)
+}
+
+// Resume has already classified the environment and may reconstruct a missing worker root.
+func PrepareResumeWorkerBinary(executor core.CommandExecutor, refresh *sessiontypes.DeferredWorkerBinaryRefresh) (*PreparedWorkerBinary, error) {
+	if _, windows := targets.WindowsTargetOf(&refresh.Locator); !windows {
+		return PrepareRecoveryWorkerBinary(executor, refresh)
+	}
+	source, err := WindowsRecoveryWorkerSource(&refresh.Locator, executor)
+	if err != nil {
+		return nil, err
+	}
+	return prepareRecoveryWorkerBinaryWithSource(executor, refresh, source, false)
+}
+
+func prepareRecoveryWorkerBinaryWithSource(executor core.CommandExecutor, refresh *sessiontypes.DeferredWorkerBinaryRefresh, source RecoveryWorkerSource, requireRoot bool) (*PreparedWorkerBinary, error) {
 	matches := false
 	if target, ok := targets.WindowsTargetOf(&refresh.Locator); ok && target.Local() {
 		root, err := core.WorkerRoot(&refresh.Locator, refresh.SessionID)
@@ -288,7 +304,7 @@ func PrepareRecoveryWorkerBinaryWithSource(executor core.CommandExecutor, refres
 	if matches {
 		return nil, nil
 	}
-	return stageWorkerBinaryForUpgrade(executor, &refresh.Locator, refresh.SessionID, WorkerInstallHost{Path: source.Path}, true, source.Digest)
+	return stageWorkerBinaryForUpgrade(executor, &refresh.Locator, refresh.SessionID, WorkerInstallHost{Path: source.Path}, requireRoot, source.Digest)
 }
 
 // FileSize is the bytes a local file will take on the target.

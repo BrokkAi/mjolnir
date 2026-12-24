@@ -342,7 +342,10 @@ func (c *Controller) reconcileInPlaceMoveForRepair(ctx context.Context, sessionI
 	return relay.Sync(ctx)
 }
 
-func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID string, workerState retainedWorker, discardQueue bool, executor core.CommandExecutor, rebindWorkspaceID *string) (core.MaterializedSession, error) {
+func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID string, workerState retainedWorker, discardQueue bool, executor core.CommandExecutor, rebindWorkspaceID *string, prep ResumeWorker) (core.MaterializedSession, error) {
+	if prep.Request != nil {
+		return core.MaterializedSession{}, prep.Request
+	}
 	var swapAdmission *core.UpgradeWork
 	if reserved, ok := workerState.(retainedWorkerReserved); ok {
 		workerState = retainedWorkerInstalled{value: reserved.v1}
@@ -507,7 +510,7 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 				if err := workerstaging.StopWorkerAfterTargetRecovery(ctx, executor, &backend, sessionID, root); err != nil {
 					return core.MaterializedSession{}, err
 				}
-				return c.recoverMissingParentData(ctx, sessionID, discardQueue, executor, rebindWorkspaceID)
+				return c.recoverMissingParentData(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep)
 			}
 		}
 		relay := attached
@@ -524,19 +527,10 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 			if isInstalled {
 				staged = installed.value
 			} else {
-				prepared, err := c.prepareWorkerFilesFor(
-					ctx,
-					sessionID,
-					&backend,
-					root,
-					executor,
-					workerstaging.WorkerFilePreparation{Kind: workerstaging.WorkerFilePreparationRefreshProfile},
-					workerstaging.LaunchHistoryStored{},
-				)
+				staged, err = prep.stage(ctx, c, sessionID, &backend, root, executor, workerstaging.WorkerFilePreparationRefreshProfile, workerstaging.LaunchHistoryStored{})
 				if err != nil {
 					return core.MaterializedSession{}, err
 				}
-				staged = &prepared
 			}
 			state := c.State
 			state.Sessions.GetMut(sessionID).StagedAwsProfile = staged.AwsProfile
@@ -699,7 +693,7 @@ func (c *Controller) persistMissingNativeHistory(sessionID string, message strin
 	return newMissingNativeHistoryError(message), nil
 }
 
-func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID string, discardQueue bool, executor core.CommandExecutor, rebindWorkspaceID *string) (core.MaterializedSession, error) {
+func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID string, discardQueue bool, executor core.CommandExecutor, rebindWorkspaceID *string, prep ResumeWorker) (core.MaterializedSession, error) {
 	record := *c.State.Sessions.Index(sessionID)
 	backend, _, err := c.workerPlacement(ctx, sessionID)
 	if err != nil {
@@ -725,7 +719,7 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 			return core.MaterializedSession{}, err
 		}
 		if available {
-			return c.recoverParentRuntimeFromStore(ctx, sessionID, discardQueue, executor, rebindWorkspaceID)
+			return c.recoverParentRuntimeFromStore(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep)
 		}
 		message := withoutCheckpointMessage(c, &record, &backend)
 		refusal, err := c.persistMissingNativeHistory(sessionID, message)
@@ -814,6 +808,9 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 			return core.MaterializedSession{}, errors.New("checkout has no parent")
 		}
 		workspace = parent
+	}
+	if prep.Request != nil {
+		return core.MaterializedSession{}, prep.Request
 	}
 	// Publish the retry input before installing any parent state. The
 	// environment probe recognizes it until a worker is ready again.
@@ -912,7 +909,7 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 	if _, mirror := source.(restoreSourceMirror); mirror {
 		history = &canonical
 	}
-	staged, err := c.prepareWorkerFiles(ctx, sessionID, &backend, root, executor, workerstaging.LaunchHistoryRestored{Snapshot: history})
+	staged, err := prep.stage(ctx, c, sessionID, &backend, root, executor, workerstaging.WorkerFilePreparationInstall, workerstaging.LaunchHistoryRestored{Snapshot: history})
 	if err != nil {
 		return core.MaterializedSession{}, err
 	}
@@ -972,7 +969,7 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 	if err := executor.EndResumableWork("resume recovered parent"); err != nil {
 		return core.MaterializedSession{}, err
 	}
-	return c.repairExistingEnvironment(ctx, sessionID, retainedWorkerInstalled{value: staged}, discardQueue, executor, rebindWorkspaceID)
+	return c.repairExistingEnvironment(ctx, sessionID, retainedWorkerInstalled{value: staged}, discardQueue, executor, rebindWorkspaceID, prep)
 }
 
 func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID string, backend *core.TargetsTargetLocator, root string, discardQueue bool, executor core.CommandExecutor, relay *sessionruntime.StandaloneSession) (bool, error) {
@@ -1344,7 +1341,7 @@ func pathHasParentDir(path string) bool {
 	return slices.Contains(parts, "..")
 }
 
-func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID string, discardQueue bool, executor core.CommandExecutor, selection *restoreSelection, rebindWorkspaceID *string) (core.MaterializedSession, error) {
+func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID string, discardQueue bool, executor core.CommandExecutor, selection *restoreSelection, rebindWorkspaceID *string, prep ResumeWorker) (core.MaterializedSession, error) {
 	current := c.State.Sessions.GetShared(sessionID)
 	if current == nil {
 		return core.MaterializedSession{}, fmt.Errorf("unknown session %s", sessionID)
@@ -1659,6 +1656,9 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 			targetPath(root+"/resume-checkout-recovery.hel.zip"),
 		)
 	}
+	if prep.Request != nil {
+		return core.MaterializedSession{}, prep.Request
+	}
 	mkdir, err := core.CommandOnLocator(
 		core.SshTrafficClassControl,
 		&backend,
@@ -1760,7 +1760,7 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 	if err := c.prepareSubagentReportDir(sessionID, &backend, executor); err != nil {
 		return core.MaterializedSession{}, err
 	}
-	staged, err := c.prepareWorkerFiles(ctx, sessionID, &backend, root, executor, workerstaging.LaunchHistoryStored{})
+	staged, err := prep.stage(ctx, c, sessionID, &backend, root, executor, workerstaging.WorkerFilePreparationInstall, workerstaging.LaunchHistoryStored{})
 	if err != nil {
 		return core.MaterializedSession{}, err
 	}
@@ -1803,7 +1803,7 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 	case "alive", "starting":
 		return c.restartWorkerAfterCheckoutRecovery(ctx, sessionID, discardQueue, staged, executor, rebindWorkspaceID)
 	case "dead":
-		return c.recoverMissingParentData(ctx, sessionID, discardQueue, executor, rebindWorkspaceID)
+		return c.recoverMissingParentData(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep)
 	default:
 		return core.MaterializedSession{}, errors.New("cannot establish parent worker state after checkout recovery; everything was kept, retry Resume")
 	}
@@ -1907,7 +1907,7 @@ func reportLostWakes(executor core.CommandExecutor, sessionID string, lost []str
 	executor.NotifyNotice(lostWakesNotice(len(lost), "recovered", "only the stopped worker held their prompts"))
 }
 
-func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionID string, discardQueue bool, executor core.CommandExecutor, rebindWorkspaceID *string) (core.MaterializedSession, error) {
+func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionID string, discardQueue bool, executor core.CommandExecutor, rebindWorkspaceID *string, prep ResumeWorker) (core.MaterializedSession, error) {
 	backend, root, err := c.workerPlacement(ctx, sessionID)
 	if err != nil {
 		return core.MaterializedSession{}, err
@@ -1934,10 +1934,13 @@ func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionI
 	if err := executor.BeginResumableWork(); err != nil {
 		return core.MaterializedSession{}, err
 	}
+	if prep.Request != nil {
+		return core.MaterializedSession{}, prep.Request
+	}
 	if err := c.prepareSubagentReportDir(sessionID, &backend, executor); err != nil {
 		return core.MaterializedSession{}, err
 	}
-	staged, err := c.prepareWorkerFiles(ctx, sessionID, &backend, root, executor, workerstaging.LaunchHistoryStored{})
+	staged, err := prep.stage(ctx, c, sessionID, &backend, root, executor, workerstaging.WorkerFilePreparationInstall, workerstaging.LaunchHistoryStored{})
 	if err != nil {
 		return core.MaterializedSession{}, err
 	}
@@ -2029,5 +2032,37 @@ func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionI
 	if err := executor.EndResumableWork("start reconstructed parent runtime"); err != nil {
 		return core.MaterializedSession{}, err
 	}
-	return c.repairExistingEnvironment(ctx, sessionID, retainedWorkerInstalled{value: staged}, discardQueue, executor, rebindWorkspaceID)
+	return c.repairExistingEnvironment(ctx, sessionID, retainedWorkerInstalled{value: staged}, discardQueue, executor, rebindWorkspaceID, prep)
+}
+
+// ResumeWorker requests a pass outside the session or supplies its result.
+// The zero value stages in place for callers that cannot repeat their work.
+type ResumeWorker struct {
+	Prepared *PreparedWorker
+	Request  error
+}
+
+func (r *ResumeWorker) stage(ctx context.Context, c *Controller, id string, backend *core.TargetsTargetLocator, root string, executor core.CommandExecutor, kind workerstaging.WorkerFilePreparationKind, history workerstaging.LaunchHistory) (*workerlaunch.StagedWorkerProfile, error) {
+	files := workerstaging.WorkerFilePreparation{Kind: kind}
+	if p := r.Prepared; p != nil {
+		if err := p.checkPlacement(*backend, "session"); err != nil {
+			return nil, err
+		}
+		owner, err := store.Require(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if err := p.install(owner, executor, &files); err != nil {
+			return nil, err
+		}
+		// Checkout recovery may also need to restore parent data in this pass.
+		installed := *p
+		installed.Candidate = nil
+		r.Prepared = &installed
+	}
+	profile, err := c.prepareWorkerFilesFor(ctx, id, backend, root, executor, files, history)
+	if err != nil {
+		return nil, err
+	}
+	return &profile, nil
 }
