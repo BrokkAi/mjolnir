@@ -97,7 +97,7 @@ func TestAClaimedReadIsWithdrawnAndItsLateCompletionIsDropped(t *testing.T) {
 			reply := subagentsReadReply(t, client, clock)
 			subagentsJoin(t, served)
 			payload := subagentsRefusalPayload(t, reply)
-			if reply["accepted"] != false || reply["acknowledgment_required"] != false ||
+			if reply["accepted"] != false ||
 				payload["status"] != "daemon_unavailable" || payload["accepted"] != false || payload["claimed"] != nil {
 				t.Fatalf("%v", reply)
 			}
@@ -134,9 +134,9 @@ func TestAClaimedReadIsWithdrawnAndItsLateCompletionIsDropped(t *testing.T) {
 	}
 }
 
-// A caller that goes away without acknowledging the reply leaves its request
-// outstanding under the same ID, and the slot is free as soon as the daemon
-// has completed the request and acknowledged the completion.
+// A caller that goes away leaves its request outstanding under the same ID,
+// and the slot is free as soon as the daemon has completed the request and
+// acknowledged the completion.
 func TestACallerThatGoesAwayHoldsNoAdmissionSlot(t *testing.T) {
 	const id = "abandoned"
 	mutation := core.SubagentToolRequest{RequestID: id, CreatedAtMs: 1,
@@ -164,7 +164,7 @@ func TestACallerThatGoesAwayHoldsNoAdmissionSlot(t *testing.T) {
 		},
 		"input is answered as queued": func(t *testing.T, endpoint *SubagentEndpoint) *SubagentEndpoint {
 			served, client := subagentsStartCall(t, endpoint, mutation)
-			if reply := subagentsReadReply(t, client, nil); reply["acknowledgment_required"] != false {
+			if reply := subagentsReadReply(t, client, nil); subagentsRefusalPayload(t, reply)["status"] != "queued" {
 				t.Fatalf("%v", reply)
 			}
 			subagentsJoin(t, served)
@@ -185,11 +185,11 @@ func TestACallerThatGoesAwayHoldsNoAdmissionSlot(t *testing.T) {
 			}
 			return endpoint
 		},
-		"caller dies between the reply and its acknowledgement": func(t *testing.T, endpoint *SubagentEndpoint) *SubagentEndpoint {
+		"caller is answered": func(t *testing.T, endpoint *SubagentEndpoint) *SubagentEndpoint {
 			served, client := subagentsStartCall(t, endpoint, subagentsContentFetch(id))
 			subagentsWaitQueued(endpoint, id)
 			complete(t, endpoint)
-			if reply := subagentsReadReply(t, client, nil); reply["acknowledgment_required"] != true {
+			if reply := subagentsReadReply(t, client, nil); subagentsGet(reply, "result", "message") != "done" {
 				t.Fatalf("%v", reply)
 			}
 			subagentsJoin(t, served)
@@ -235,7 +235,7 @@ func TestACallerThatGoesAwayHoldsNoAdmissionSlot(t *testing.T) {
 				t.Fatalf("the late result was lost: %v", cached)
 			}
 
-			subagentsMust(t, endpoint.acknowledgeReplies([]string{id}, false))
+			subagentsMust(t, endpoint.acknowledgeReplies([]string{id}))
 			assertNothingOutstanding(t, endpoint)
 			cached, err = endpoint.enqueue(repeat)
 			subagentsMust(t, err)
@@ -282,9 +282,6 @@ func TestOutageAndCompletionRacesLeaveNothingOutstanding(t *testing.T) {
 			go func(call *call) {
 				defer close(call.finished)
 				call.reply, call.err = subagentsExecuteRequest(t.Context(), call.request, endpoint)
-				if call.err == nil && call.reply.AcknowledgmentRequired {
-					call.err = endpoint.acknowledgeReplies([]string{call.request.RequestID}, true)
-				}
 			}(calls[index])
 		}
 		for _, id := range ids {
@@ -365,7 +362,7 @@ func TestOutageAndCompletionRacesLeaveNothingOutstanding(t *testing.T) {
 				if completed {
 					t.Errorf("%s was withdrawn but its completion was stored", id)
 				}
-			case call.reply.AcknowledgmentRequired:
+			case *call.reply.Result == subagentsTestDone(id):
 				outcome = "completed"
 			default:
 				outcome = "outcome unknown"
