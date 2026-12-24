@@ -2,6 +2,7 @@ package controller
 
 import (
 	"bytes"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -90,6 +91,12 @@ func writeCleanupConfig(t *testing.T, hosts ...string) {
 	requireNoError(t, os.WriteFile(core.ConfigPath(), []byte(text), 0o600))
 }
 
+// ec2CleanupArgs is how a machine whose own key is an EC2 operation's connects.
+func ec2CleanupArgs(operation string, extraArgs ...string) []string {
+	key := ec2CleanupKey(operation)
+	return core.SSHArgsWithIdentity(extraArgs, &key)
+}
+
 // ec2CleanupKey is the key of an EC2 operation, which names its instance.
 func ec2CleanupKey(operation string) string {
 	return filepath.Join(core.Ec2RecordsDir(), operation, "id_ed25519")
@@ -142,9 +149,9 @@ func TestMoveGrantCleanupForgetsOnlyRevokedAndTerminatedHosts(t *testing.T) {
 	}}
 	session := saveGrants(t, map[string][]string{
 		"offline.test": nil, "removed.test": nil, "removed-up.test": nil,
-		"live-ec2.test":  {"-i", ec2CleanupKey("live")},
-		"gone.test":      {"-i", ec2CleanupKey("gone")},
-		"destroyed.test": {"-i", ec2CleanupKey("destroyed")},
+		"live-ec2.test":  ec2CleanupArgs("live"),
+		"gone.test":      ec2CleanupArgs("gone"),
+		"destroyed.test": ec2CleanupArgs("destroyed"),
 	})
 	terminateEc2Operation(t, "gone")
 	var cleanup moveKeyCleanup
@@ -216,6 +223,70 @@ func TestMoveGrantCleanupForgetsOnlyRevokedAndTerminatedHosts(t *testing.T) {
 	if got := hosts.count("destroyed.test"); got != contacts {
 		t.Errorf("a terminated instance was sent %d more commands", got-contacts)
 	}
+
+	// A failed check is not evidence. It neither forgets a grant nor contacts
+	// a host that was already tried.
+	contacts = hosts.count("live-ec2.test")
+	connection, err := sql.Open("sqlite", store.DatabasePath())
+	requireNoError(t, err)
+	defer connection.Close()
+	_, err = connection.Exec("DROP TABLE ec2_terminated_operations")
+	requireNoError(t, err)
+	if _, err := sshTargetEc2Terminated(&core.SshTarget{SSHArgs: ec2CleanupArgs("live")}); err == nil {
+		t.Fatal("the check still answers")
+	}
+	pass(0)
+	if got := hosts.count("live-ec2.test"); got != contacts || !slices.Equal(remainingGrants(t, session), []string{"live-ec2.test"}) {
+		t.Errorf("an unanswered check: %d more commands, grants %v", got-contacts, remainingGrants(t, session))
+	}
+}
+
+// Another machine's termination must never drop the record of a key that is
+// still installed.
+func TestOnlyTheGrantsOwnMachineKeyProvesItsHostIsGone(t *testing.T) {
+	if !hostCacheInIsolatedStore(t, "MJ_GRANT_TERMINATION_PROOF_CHILD") {
+		return
+	}
+	installIsolatedWriter(t)
+	terminateEc2Operation(t, "gone")
+	goneKey, ordinaryKey := ec2CleanupKey("gone"), "/home/u/.ssh/id_ed25519"
+	for _, test := range []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{"own key", ec2CleanupArgs("gone"), true},
+		{"own key after other options", ec2CleanupArgs("gone", "-p", "2222", "-i", ordinaryKey), true},
+		{"extra_args name it beside a live host's key", ec2CleanupArgs("live", "-i", goneKey), false},
+		{"extra_args name it beside an ordinary key", core.SSHArgsWithIdentity([]string{"-i", goneKey}, &ordinaryKey), false},
+		{"extra_args name it and the machine has no key", core.SSHArgsWithIdentity([]string{"-i", goneKey}, nil), false},
+	} {
+		hosts := &cleanupHosts{calls: map[string]int{}, up: map[string]bool{"box.test": false}}
+		target := core.SshTarget{Destination: "u@box.test", SSHArgs: test.args}
+		key := core.GrantedMoveKey{Host: "box.test", Comment: "mj-move-op", WorkerBin: ctlStr("/home/u/hel"), AuthorizedKeysPath: ctlStr("/home/u/.ssh/authorized_keys"), SSHTarget: &target}
+		kept := len(cleanupInterruptedMoveCredentials("op", []core.GrantedMoveKey{key}, nil, hosts.executor(), nil)) == 1
+		if contacted := hosts.count("box.test") != 0; kept == test.want || contacted == test.want {
+			t.Errorf("%s: grant kept = %t, host contacted = %t", test.name, kept, contacted)
+		}
+
+		_, err := store.RecordHostSnapshotCacheEntry(test.name, HostCacheKey(hostCacheSSHBare(target, "/work", nil)), "sha", "/cache/archive.hel.zip", hostCacheNow())
+		requireNoError(t, err)
+	}
+	// Destroying the host uses the same rule for its snapshot cache rows.
+	retired, err := RetireHostSnapshotCacheForSSHIdentity(goneKey)
+	requireNoError(t, err)
+	if retired != 2 {
+		t.Errorf("destroying the host forgot %d rows, want its own 2", retired)
+	}
+
+	// A grant without its own target is matched to a machine by name only.
+	hosts := &cleanupHosts{calls: map[string]int{}, up: map[string]bool{"box.test": false}}
+	namesake := transportSSHBare("u@box.test")
+	namesake.SSH.SSHArgs = ec2CleanupArgs("gone")
+	legacy := core.GrantedMoveKey{Host: "box.test", Comment: "mj-move-op", WorkerBin: ctlStr("/home/u/hel"), AuthorizedKeysPath: ctlStr("/home/u/.ssh/authorized_keys")}
+	if kept := cleanupInterruptedMoveCredentials("op", []core.GrantedMoveKey{legacy}, []*core.TargetsTargetLocator{&namesake}, hosts.executor(), nil); len(kept) != 1 || hosts.count("box.test") == 0 {
+		t.Errorf("a grant without a target: %d kept, %d commands sent", len(kept), hosts.count("box.test"))
+	}
 }
 
 func TestOnlyTheConfiguredConnectionKeepsAHostConfigured(t *testing.T) {
@@ -271,7 +342,7 @@ func TestSnapshotCacheSweepEndsForHostsThatAreGone(t *testing.T) {
 	writeCleanupConfig(t, "offline.test")
 	hosts := &cleanupHosts{calls: map[string]int{}, up: map[string]bool{"offline.test": false, "removed.test": false, "gone.test": false}}
 	for host, sshArgs := range map[string][]string{
-		"offline.test": nil, "removed.test": nil, "gone.test": {"-i", ec2CleanupKey("gone")},
+		"offline.test": nil, "removed.test": nil, "gone.test": ec2CleanupArgs("gone"),
 	} {
 		_, err := store.RecordHostSnapshotCacheEntry(host, HostCacheKey(hostCacheSSHBare(core.SshTarget{Destination: "u@" + host, SSHArgs: sshArgs}, "/work", nil)), "sha", "/cache/archive.hel.zip", core.FormatChronoRFC3339(start.Add(-49*time.Hour)))
 		requireNoError(t, err)

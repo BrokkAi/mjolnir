@@ -1125,19 +1125,32 @@ func stageMode0600File(executor core.CommandExecutor, host *core.TargetsTargetLo
 // pending. Local-only keys fall back to local file removal.
 //
 // Returns the subset of keys whose remote cleanup failed so callers can retain
-// them for retry if a host was unreachable. A caller that retries passes
-// levelOf to choose how loudly each failure is logged; nil warns every time.
-func cleanupInterruptedMoveCredentials(operationID string, grantedKeys []core.GrantedMoveKey, candidateTargets []*core.TargetsTargetLocator, executor core.CommandExecutor, levelOf moveKeyFailureLevel) []core.GrantedMoveKey {
+// them for retry if a host was unreachable. The background loop passes its
+// attempt; a nil attempt tries every key and warns about every failure.
+func cleanupInterruptedMoveCredentials(operationID string, grantedKeys []core.GrantedMoveKey, candidateTargets []*core.TargetsTargetLocator, executor core.CommandExecutor, attempt *moveKeyAttempt) []core.GrantedMoveKey {
 	report := func(key *core.GrantedMoveKey, message, failure string, attributes ...any) {
-		level := slog.LevelWarn
-		if levelOf != nil {
-			level = levelOf(key, message, failure)
-		}
+		level := attempt.level(key, message, failure)
 		attributes = append([]any{"operation_id", operationID, "host", key.Host}, attributes...)
 		slog.Log(context.Background(), level, message, attributes...) //nolint:sloglint // the callers pass constants
 	}
 	remaining := []core.GrantedMoveKey{}
 	for _, key := range grantedKeys {
+		// Only the grant's own target proves that its host is gone: a candidate
+		// below can be another machine with the same name.
+		terminated, err := sshTargetEc2Terminated(key.SSHTarget)
+		if err != nil {
+			report(&key, "could not check whether the host of a Move SSH grant is terminated; treating it as running", err.Error(), "error", err)
+		}
+		if terminated {
+			// The grant and its files ended with the instance, and another
+			// machine can hold the address now.
+			slog.Info("forgot a Move SSH grant on a terminated EC2 host", "operation_id", operationID, "host", key.Host)
+			continue
+		}
+		if attempt.alreadyTried(&key) {
+			remaining = append(remaining, key)
+			continue
+		}
 		var host *core.TargetsTargetLocator
 		if key.SSHTarget != nil {
 			ssh := key.SSHTarget.Clone()
@@ -1155,15 +1168,10 @@ func cleanupInterruptedMoveCredentials(operationID string, grantedKeys []core.Gr
 			if key.AuthorizedKeysPath != nil || key.WorkerBin != nil {
 				report(&key, "cannot resolve the host for a pending Move SSH grant", "cannot resolve the host")
 				remaining = append(remaining, key)
+				attempt.failed(&key)
 			} else {
 				CleanupLocalMoveKeyFiles([]core.GrantedMoveKey{key})
 			}
-			continue
-		}
-		if sshTargetEc2Terminated(host.SSH) {
-			// The grant and its files ended with the instance, and another
-			// machine can hold the address now.
-			slog.Info("forgot a Move SSH grant on a terminated EC2 host", "operation_id", operationID, "host", key.Host)
 			continue
 		}
 		keyOperationID := operationID
@@ -1217,6 +1225,7 @@ func cleanupInterruptedMoveCredentials(operationID string, grantedKeys []core.Gr
 		}
 		if !ok {
 			remaining = append(remaining, key)
+			attempt.failed(&key)
 		}
 	}
 	return remaining

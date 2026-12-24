@@ -312,7 +312,11 @@ func sweepHostSnapshotGroup(hostKey string, entries []store.HostSnapshotCacheEnt
 	}
 	configured := true
 	if ssh, ok := host.(hostCacheTargetSsh); ok {
-		if sshTargetEc2Terminated(&ssh.value) {
+		terminated, err := sshTargetEc2Terminated(&ssh.value)
+		if err != nil {
+			slog.Warn("could not check whether a snapshot cache host is terminated; treating it as running", "host", ssh.value.Destination, "error", err)
+		}
+		if terminated {
 			for _, entry := range entries {
 				if _, err := store.DeleteHostSnapshotCacheEntry(entry.ID); err != nil {
 					slog.Warn("could not delete the host_snapshot_cache row of a terminated EC2 host", "row_id", entry.ID, "error", alternateErrorText(err))

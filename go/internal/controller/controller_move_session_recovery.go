@@ -323,10 +323,6 @@ func SpawnEC2GrantReconcileBackground(ctx context.Context, activeOperationIDs ma
 	})
 }
 
-// moveKeyFailureLevel chooses how loudly one failure to clean up a grant is
-// logged.
-type moveKeyFailureLevel = func(key *core.GrantedMoveKey, message, failure string) slog.Level
-
 // moveKeyCleanupLoop is the daemon's one credential cleanup loop. A request
 // that arrives while it runs makes it look once more before it ends, so a
 // request is never lost to a loop that is just ending.
@@ -375,6 +371,10 @@ type moveKeyCleanup struct {
 // confirmed terminated. A host that left the configuration may still be running
 // with the key installed, so it is tried once and its grant stays in the store
 // until the host is configured again or the next daemon starts.
+//
+// Recording a termination does not start a pass. A grant whose host left the
+// configuration first can outlive its instance until the next pass, Move or
+// daemon start; until then nothing contacts the host or logs about it.
 func (m *moveKeyCleanup) pass(executor core.CommandExecutor) (int, error) {
 	operations, err := store.LoadMoveOperations()
 	if err != nil {
@@ -393,35 +393,62 @@ func (m *moveKeyCleanup) pass(executor core.CommandExecutor) (int, error) {
 	retry := 0
 	for index := range operations {
 		operation := &operations[index]
-		operation.GrantedKeys = slices.DeleteFunc(operation.GrantedKeys, func(key core.GrantedMoveKey) bool {
-			// An instance terminated since then is forgotten below, uncontacted.
-			return !moveKeyHostConfigured(&key, &controller.Config) && !sshTargetEc2Terminated(key.SSHTarget) &&
-				slices.ContainsFunc(m.tried, func(tried core.GrantedMoveKey) bool { return reflect.DeepEqual(tried, key) })
-		})
-		cause := map[string]string{}
-		controller.CleanupMoveGrantedKeys(operation, executor, func(key *core.GrantedMoveKey, message, failure string) slog.Level {
-			if !moveKeyHostConfigured(key, &controller.Config) {
-				// The one warning below reports it with the way to act on it.
-				cause[key.Host+" "+key.Comment] = failure
-				return slog.LevelDebug
-			}
-			return m.failures.Level(strings.Join([]string{message, key.Host, key.Comment, failure}, "\n"))
-		})
-		for _, key := range operation.GrantedKeys {
-			if moveKeyHostConfigured(&key, &controller.Config) {
-				retry++
-				continue
-			}
-			m.tried = append(m.tried, key)
-			authorizedKeys := ""
-			if key.AuthorizedKeysPath != nil {
-				authorizedKeys = *key.AuthorizedKeysPath
-			}
-			slog.Warn("a host that left the configuration still holds a temporary Move SSH grant; it is tried again when the host is configured again or the daemon restarts. To remove it by hand, delete the line that ends with key_comment",
-				"session_id", operation.Selection.SessionID, "host", key.Host, "authorized_keys", authorizedKeys, "key_comment", key.Comment, "error", cause[key.Host+" "+key.Comment])
-		}
+		attempt := moveKeyAttempt{cleanup: m, config: &controller.Config, sessionID: operation.Selection.SessionID}
+		controller.CleanupMoveGrantedKeys(operation, executor, &attempt)
+		retry += attempt.retry
 	}
 	return retry, nil
+}
+
+// moveKeyAttempt is what the cleanup loop decides about the grants of one Move.
+// A foreground caller has none: it tries every grant and reports every failure.
+type moveKeyAttempt struct {
+	cleanup   *moveKeyCleanup
+	config    *core.Config
+	sessionID string
+	// cause is the last failure reported.
+	cause string
+	// retry is how many grants the loop must try again.
+	retry int
+}
+
+func (a *moveKeyAttempt) alreadyTried(key *core.GrantedMoveKey) bool {
+	return a != nil && !moveKeyHostConfigured(key, a.config) &&
+		slices.ContainsFunc(a.cleanup.tried, func(tried core.GrantedMoveKey) bool { return reflect.DeepEqual(tried, *key) })
+}
+
+// level is how loudly one failure to clean up key is logged.
+func (a *moveKeyAttempt) level(key *core.GrantedMoveKey, message, failure string) slog.Level {
+	if a == nil {
+		return slog.LevelWarn
+	}
+	a.cause = failure
+	if !moveKeyHostConfigured(key, a.config) {
+		// failed reports it once, with the way to act on it.
+		return slog.LevelDebug
+	}
+	return a.cleanup.failures.Level(strings.Join([]string{message, key.Host, key.Comment, failure}, "\n"))
+}
+
+// failed settles what happens to a grant whose host did not confirm its removal.
+func (a *moveKeyAttempt) failed(key *core.GrantedMoveKey) {
+	if a == nil {
+		return
+	}
+	if moveKeyHostConfigured(key, a.config) {
+		a.retry++
+		return
+	}
+	a.cleanup.tried = append(a.cleanup.tried, *key)
+	destination, authorizedKeys := key.Host, ""
+	if key.SSHTarget != nil {
+		destination = key.SSHTarget.Destination
+	}
+	if key.AuthorizedKeysPath != nil {
+		authorizedKeys = *key.AuthorizedKeysPath
+	}
+	slog.Warn("could not confirm that a temporary Move SSH grant was removed from a host that left the configuration; it is tried again when the host is configured again or the daemon restarts. To remove it by hand, delete the line that ends with key_comment",
+		"session_id", a.sessionID, "host", destination, "authorized_keys", authorizedKeys, "key_comment", key.Comment, "error", a.cause)
 }
 
 func moveKeyHostConfigured(key *core.GrantedMoveKey, config *core.Config) bool {
