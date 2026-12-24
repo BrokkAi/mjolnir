@@ -1,0 +1,262 @@
+package controller
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	acpschema "github.com/BrokkAi/acp-go/schema"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
+)
+
+// scopeExecutor runs real commands. It ends the first daemon's work as soon as
+// its worker is launched (interrupt), and refuses to start the harness that a
+// refused capture restores, which this fixture does not have.
+type scopeExecutor struct {
+	teProcessBase
+	root      string
+	interrupt context.CancelFunc
+}
+
+var errScopeHarnessStart = errors.New("the fixture has no harness to restore")
+
+func (e scopeExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	start := command.Purpose == "start detached Mjolnir worker"
+	if start && teExists(filepath.Join(e.root, core.WorkerSuspendRestart)) {
+		return core.CommandOutput{}, errScopeHarnessStart
+	}
+	output, err := e.teProcessBase.Execute(command)
+	if start && e.interrupt != nil {
+		e.interrupt()
+	}
+	return output, err
+}
+
+// A worker started while Move probes its source has no capture scope, so it
+// never checked who holds the checkout. The next daemon must not capture from
+// it, but must still let it finish a close it already accepted.
+func TestCaptureNeverReusesAWorkerThatDidNotCheckItsScope(t *testing.T) { //nolint:tparallel // the child runs serially with process-global state; only its parent runs subtests in parallel
+	skipLocalBareOnWindows(t)
+	const child = "MJ_TEST_CAPTURE_SCOPE_CHILD"
+	if !teInChild(t, child, []string{"outside_holder", "no_holder", "unsettled_restart", "sealed"}, func(test *targets.IsolatedTest, _ string, _ string) {
+		test.Env("MJ_WORKER_BINARY", core.TestWorkerExecutable())
+	}) {
+		return
+	}
+	mode := os.Getenv(child)
+	installIsolatedWriter(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	id := core.LatchRelaySession
+	data := os.Getenv("MJ_DATA_DIR")
+	root := filepath.Join(data, "workers", id)
+	profile := filepath.Join(data, "profile")
+	source := filepath.Join(data, "source")
+	checkout := filepath.Join(source, ".mj", "clones", id)
+	for _, directory := range []string{root, profile, filepath.Dir(checkout)} {
+		requireNoError(t, os.MkdirAll(directory, 0o777))
+	}
+	seed, err := worker.DurableRelayOpen(root, id, "1.0.0")
+	requireNoError(t, err)
+	_, err = seed.RecordObservation(core.RelayObservationSessionOpened{NativeSessionID: "native-session", Resumed: true})
+	requireNoError(t, err)
+	_, err = seed.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
+	requireNoError(t, err)
+	seed.Shutdown()
+	requireNoError(t, os.Rename(CommittedRepository(t), checkout))
+	NetworkRemoteFor(t, checkout)
+
+	config, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+		config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, profile)
+		config.Targets["local"] = core.TargetTemplateLocalBare{}
+		return struct{}{}, nil
+	})
+	requireNoError(t, err)
+	session := store.CheckpointTestSession(id)
+	session.TargetTemplateID = "local"
+	session.NoProjectMemory = true
+	session.State = core.SessionStateClosing
+	session.Checkpoint = nil
+	session.ProjectDirectory = &checkout
+	session.ManagedWorktree = &core.ManagedWorktree{
+		SourceRepository: source, SourceProjectDirectory: source, WorktreeRoot: checkout, Branch: "master",
+		Kind: core.ManagedCheckoutKindClone, Target: core.ManagedWorktreeTargetLocal{},
+	}
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
+	requireNoError(t, store.SaveSession(&session))
+	state := core.NewStateState()
+	state.EnvironmentOwners.Insert(id, id)
+	state.Sessions.Insert(id, session)
+	controller := Controller{Config: config, State: state}
+	operation := SourceRecoveryOperation(&session)
+	operation.Selection.TargetTemplateID = ctlStr("local")
+	operation.AcknowledgeInterruption = true
+	requireNoError(t, store.SaveMoveOperation(&operation))
+
+	backend := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
+	t.Cleanup(func() {
+		plan, err := targets.StopWorkerPlan(&backend, id, "stop the capture scope test worker")
+		requireNoError(t, err)
+		_, err = plan.Execute(core.ProcessExecutor{}, workerstaging.ControlWorker{})
+		requireNoError(t, err)
+	})
+	reconnect, err := targets.ReconnectPlan(&backend, id)
+	requireNoError(t, err)
+	daemon := func() *sessionruntime.SessionManagerChannels {
+		channels, err := sessionruntime.SpawnSessionManager(ctx)
+		requireNoError(t, err)
+		channels.Control.InstallSyncRepositoryProvider(func(_ string, repositories *[]core.SyncRepository) (sessionruntime.SyncInputs, error) {
+			if repositories == nil {
+				return sessionruntime.SyncInputsFromRepositories(nil), nil
+			}
+			return sessionruntime.SyncInputsFromRepositories(*repositories), nil
+		})
+		requireNoError(t, channels.Targets.Send([]sessiontypes.RelaySessionTarget{{SessionID: id, Spec: reconnect.Commands[0]}}))
+		_, err = channels.Control.WaitForSession(ctx, id, 10*time.Second)
+		requireNoError(t, err)
+		return channels
+	}
+	liveWorker := func() (string, *core.SuspendCapture) {
+		t.Helper()
+		pid, err := os.ReadFile(filepath.Join(root, core.WorkerPIDFile))
+		requireNoError(t, err)
+		launch, err := (&originDeltaSuspend{sessionID: id, backend: backend, root: root}).liveWorkerLaunch(core.ProcessExecutor{})
+		requireNoError(t, err)
+		if launch == nil || launch.RunMode != core.WorkerRunModeCheckpointOnly {
+			t.Fatalf("no live checkpoint-only worker: %+v", launch)
+		}
+		return strings.TrimSpace(string(pid)), launch.SuspendCapture
+	}
+
+	// The first daemon probes the source, then hands off.
+	first := daemon()
+	admission := store.SessionAdmission(id)
+	probe := scopeExecutor{root: root}
+	probeCtx, interrupt := context.WithCancel(ctx)
+	defer interrupt()
+	if mode == "unsettled_restart" {
+		probe.interrupt = interrupt
+	}
+	var relay MoveSourceRelay
+	err = controller.prepareMoveSourceCheckpoint(probeCtx, &admission, id, probe, &first.Control, &operation, &relay, nil)
+	pending, loadErr := store.LoadWorkerRestart(id)
+	requireNoError(t, loadErr)
+	if mode == "unsettled_restart" {
+		if err == nil || pending == nil {
+			t.Fatalf("the first daemon settled its worker restart: %v, %+v", err, pending)
+		}
+	} else {
+		requireNoError(t, err)
+		if pending != nil {
+			t.Fatalf("the worker restart is still pending: %+v", pending)
+		}
+	}
+	if mode == "sealed" {
+		relay.Drop()
+		relay, err = moveSourceRelayLease(ctx, &admission, &first.Control, id)
+		requireNoError(t, err)
+		connection := controllerRelayLeaseConnectionMut(&relay.v0)
+		_, err = connection.Submit(ctx, "seal-barrier", core.RelayCommandBeginCheckpoint{})
+		requireNoError(t, err)
+		ready, err := waitForCheckpointBarrier(ctx, connection, id, "seal-barrier", 10*time.Second, interruptWhileRunning, core.HarnessKindCodex)
+		requireNoError(t, err)
+		_, err = connection.Submit(ctx, "seal-close", core.RelayCommandClose{
+			BarrierCommandID: "seal-barrier", Expected: *ready.Operational.Get().CheckpointReady,
+		})
+		requireNoError(t, err)
+	}
+	relay.Drop()
+	admission.Release()
+	requireNoError(t, first.Shutdown.Shutdown(ctx))
+
+	// An unrelated process with no session marker.
+	holder := exec.Command("sleep", "300")
+	holder.Env = []string{"PATH=" + os.Getenv("PATH")}
+	if mode == "outside_holder" || mode == "sealed" {
+		holder.Dir = checkout
+	}
+	requireNoError(t, core.SpawnChild(holder))
+	defer func() {
+		_ = holder.Process.Kill()
+		_ = holder.Wait()
+	}()
+
+	second := daemon()
+	admission = store.SessionAdmission(id)
+	executor := scopeExecutor{root: root}
+	if mode == "sealed" {
+		probed, _ := liveWorker()
+		attempt, err := loadMoveSuspend(&controller, id, executor)
+		requireNoError(t, err)
+		requireNoError(t, attempt.accept(executor, false, false))
+		_, err = store.RunAdmitted(ctx, &admission, id, func(ctx context.Context) (struct{}, error) {
+			lease, err := attempt.startWorker(ctx, &controller, &admission, id, executor, &second.Control, core.WorkerRunModeCheckpointOnly, false, false)(ctx)
+			if err != nil {
+				return struct{}{}, err
+			}
+			defer controllerRelayLeaseRelease(lease)
+			return struct{}{}, waitForRelayClosed(ctx, controllerRelayLeaseConnectionMut(&lease))
+		})
+		requireNoError(t, err)
+		if pid, scope := liveWorker(); pid != probed || scope != nil {
+			t.Fatalf("the sealed worker %s was replaced by %s with %+v", probed, pid, scope)
+		}
+		requireNoError(t, second.Shutdown.Shutdown(ctx))
+		return
+	}
+
+	if mode != "unsettled_restart" {
+		if _, scope := liveWorker(); scope != nil {
+			t.Fatalf("the probe worker has a capture scope: %+v", scope)
+		}
+	}
+	requireNoError(t, controller.recoverMoveSourceStop(ctx, &admission, &operation, executor, &second.Control))
+	_, err = controller.suspendSessionForMove(ctx, &admission, id, executor, &second.Control, &operation,
+		SourceTargetDispositionRetainForInPlaceSwap, MoveSourceRelay{})
+	pinned, loadErr := store.LoadSuspendGeneration(id)
+	requireNoError(t, loadErr)
+	if mode == "outside_holder" {
+		if err == nil || pinned != nil {
+			t.Fatalf("captured %+v while an unrelated process held the checkout: %v", pinned, err)
+		}
+		refusal, present, readErr := core.WorkerSuspendRead[core.SuspendReceipt](root, core.WorkerSuspendRestart)
+		requireNoError(t, readErr)
+		if !present || refusal.Error == nil ||
+			!strings.Contains(*refusal.Error, "cannot prove these processes belong to this session") ||
+			!strings.Contains(*refusal.Error, strconv.Itoa(holder.Process.Pid)) {
+			t.Fatalf("the refusal does not name the holder %d: %+v (%v)", holder.Process.Pid, refusal, err)
+		}
+		if err := holder.Process.Signal(syscall.Signal(0)); err != nil {
+			t.Fatalf("the refused capture stopped the unrelated process: %v", err)
+		}
+	} else {
+		requireNoError(t, err)
+		if pinned == nil {
+			t.Fatal("no capture was pinned")
+		}
+		// Capture stops the worker; its settings remain.
+		launch, _, err := readLaunchConfig(&backend, id, root, executor)
+		requireNoError(t, err)
+		accepted, present, err := core.WorkerSuspendRead[core.SuspendCapture](root, core.WorkerSuspendAccepted)
+		requireNoError(t, err)
+		if !present || launch.SuspendCapture == nil || !launch.SuspendCapture.Equal(accepted) {
+			t.Fatalf("captured from a worker started with %+v, accepted %+v", launch.SuspendCapture, accepted)
+		}
+	}
+	requireNoError(t, second.Shutdown.Shutdown(ctx))
+}

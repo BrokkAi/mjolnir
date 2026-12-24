@@ -150,20 +150,16 @@ func (d *daemonStageReportingExecutor[E]) CancellationRequestedWithoutDeadline()
 
 // Rust: `CommandExecutor::execute_cleanup`.
 func (d *daemonStageReportingExecutor[E]) ExecuteCleanup(command *core.CommandSpec) (core.CommandOutput, error) {
-	if command.Stage != nil {
-		guard := core.NewProvisionStageGuard(d, *command.Stage)
-		defer guard.End()
-	}
-	return d.inner.ExecuteCleanup(command)
+	return d.staged(command, false, func() (core.CommandOutput, error) {
+		return d.inner.ExecuteCleanup(command)
+	})
 }
 
 // Rust: `CommandExecutor::execute_cleanup_with_timeout`.
 func (d *daemonStageReportingExecutor[E]) ExecuteCleanupWithTimeout(command *core.CommandSpec, timeout time.Duration) (core.CommandOutput, error) {
-	if command.Stage != nil {
-		guard := core.NewProvisionStageGuard(d, *command.Stage)
-		defer guard.End()
-	}
-	return d.inner.ExecuteCleanupWithTimeout(command, timeout)
+	return d.staged(command, false, func() (core.CommandOutput, error) {
+		return d.inner.ExecuteCleanupWithTimeout(command, timeout)
+	})
 }
 
 // Rust: `CommandExecutor::execute`.
