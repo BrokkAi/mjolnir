@@ -1159,11 +1159,11 @@ func TestCreateWithoutAFullSizeRecordsTheDefaultAdmissionResolved(t *testing.T) 
 	elsewhere.latest.Usage = &core.DeploymentCapacityUsage{
 		CPUPercent: ptrTo(uint8(0)), MemoryTotalBytes: 16 << 30, MemoryPool: true, LogicalCores: 2, Storage: []core.HostStorageSample{},
 	}
+	newHost, _ := capacityHostOf(targets.CapacityHosts(&config, core.NewStateState().Sessions.Values()), "strict")
+	elsewhere.source = newHost.StableIdentity
 	statesTx.SendReplace(capacityReadings{"local": reading, "ssh:elsewhere": elsewhere})
 	target.TargetIDs = []string{"podman"}
-	targetsTx.SendReplace(capacityProbeSet{targets: []core.DeploymentCapacityTarget{target, {
-		ID: "ssh:elsewhere", Host: "elsewhere", TargetIDs: []string{"strict"}, Kind: core.DeploymentCapacityKindHost,
-	}}})
+	targetsTx.SendReplace(capacityProbeSet{targets: []core.DeploymentCapacityTarget{target, newHost}})
 	admission, err := state.admitContainerLaunch(t.Context(), moved)
 	if err != nil {
 		t.Fatal(err)
@@ -1172,6 +1172,37 @@ func TestCreateWithoutAFullSizeRecordsTheDefaultAdmissionResolved(t *testing.T) 
 	if want := container(2, 16<<30); admission.allocation != want {
 		t.Fatalf("size on the new host = %#v, want %#v", admission.allocation, want)
 	}
+	// The host keeps its name but is reached another way, or runs another
+	// runtime. The feed still holds the reading from before, which describes
+	// another machine or another kind of memory, so the launch is sampled.
+	strict := core.ContainerTemplate{Image: "unused-test-image", MemoryHardLimit: &enforced}
+	for _, change := range []struct {
+		name     string
+		template core.TargetTemplate
+	}{
+		{"port", core.TargetTemplateSshPodman{SSH: core.SshConnection{Host: "elsewhere", ExtraArgs: []string{"-p", "2222"}}, ContainerTemplate: strict}},
+		{"user", core.TargetTemplateSshPodman{SSH: core.SshConnection{Host: "elsewhere", User: ptrTo("other")}, ContainerTemplate: strict}},
+		{"runtime", core.TargetTemplateSshNitro{SSH: core.SshConnection{Host: "elsewhere"}, ContainerTemplate: strict}},
+	} {
+		config.Targets["strict"] = change.template
+		if err := config.Save(); err != nil {
+			t.Fatal(err)
+		}
+		samples := 0
+		collect = func(context.Context, core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error) {
+			samples++
+			return core.DeploymentCapacityUsage{MemoryTotalBytes: 12 << 30, MemoryPool: true, LogicalCores: 3}, true, nil
+		}
+		admission, err := state.admitContainerLaunch(t.Context(), moved)
+		if err != nil {
+			t.Fatalf("%s change: %v", change.name, err)
+		}
+		admission.Drop()
+		if want := container(3, 12<<30); admission.allocation != want || samples != 1 {
+			t.Fatalf("size after a %s change = %#v with %d samples, want %#v with 1", change.name, admission.allocation, samples, want)
+		}
+	}
+	collect = unsampled
 
 	_, err = create("bare", core.ContainerSizeOverride{Cpus: ptrTo(uint64(2))})
 	if refusal, refused := core.RefusalOf(err); !refused || !strings.Contains(refusal.Message(), "not a container target") {

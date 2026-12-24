@@ -68,6 +68,7 @@ func newCapacityConfigFixture(t *testing.T, config core.Config, cores map[string
 // capacityReadingOf is a sample of target with count cores and GiB of memory.
 func capacityReadingOf(target core.DeploymentCapacityTarget, count uint64) capacityReading {
 	reading := defaultCapacityReading()
+	reading.source = target.StableIdentity
 	reading.apply(target.Kind, async.Result[*core.DeploymentCapacityUsage]{
 		Value: &core.DeploymentCapacityUsage{CPUPercent: ptrTo(uint8(1)), LogicalCores: count, MemoryTotalBytes: count << 30},
 	}, 1_000, 0)
@@ -276,47 +277,140 @@ func TestSameHostMoveChargesItsSourceBeforeTheFeedKnowsTheDestination(t *testing
 	}
 }
 
-// Reloads, captures and feed refreshes run on different goroutines. Whatever
-// their order, one publication's rows group targets as its configuration does.
+// A host keeps its capacity ID when its SSH routing or runtime changes. Its
+// reading then describes another machine or another kind of memory, so no
+// surface may show it, before the feed catches up or after. A change that
+// leaves both alone keeps the reading and its history.
+func TestCapacityReadingsEndWithTheConnectionAndMemoryTheyMeasured(t *testing.T) {
+	image := core.ContainerTemplate{Image: "unused-test-image"}
+	cache := image
+	cache.BuildCache = &core.TargetBuildCache{Directory: ptrTo("/mnt/cache")}
+	at := func(user string, arguments ...string) core.SshConnection {
+		connection := core.SshConnection{Host: "host", ExtraArgs: arguments}
+		if user != "" {
+			connection.User = &user
+		}
+		return connection
+	}
+	bare := core.TargetTemplateSshBare{SSH: at("")}
+	podman := core.TargetTemplateSshPodman{SSH: at(""), ContainerTemplate: image}
+	nitro := core.TargetTemplateSshNitro{SSH: at(""), ContainerTemplate: image}
+	type layout struct {
+		targets  map[string]core.TargetTemplate
+		disabled []string
+	}
+	only := func(template core.TargetTemplate) layout {
+		return layout{targets: map[string]core.TargetTemplate{"changed": template}}
+	}
+	beside := func(template, sibling core.TargetTemplate, disabled ...string) layout {
+		return layout{targets: map[string]core.TargetTemplate{"changed": template, "sibling": sibling}, disabled: disabled}
+	}
+	for _, change := range []struct {
+		name          string
+		before, after layout
+		kept          bool
+	}{
+		{"port", only(podman), only(sshPodman(at("", "-p", "2222"))), false},
+		{"user", only(podman), only(sshPodman(at("other"))), false},
+		{"port beside an unchanged sibling", beside(podman, podman), beside(sshPodman(at("", "-p", "2222")), podman), false},
+		{"podman to nitro", only(podman), only(nitro), false},
+		{"nitro to podman", only(nitro), only(podman), false},
+		{"podman to nitro beside a bare sibling", beside(podman, bare), beside(nitro, bare), true},
+		{"bare sibling of nitro enabled", beside(nitro, bare, "sibling"), beside(nitro, bare), false},
+		{"podman to docker", only(podman), only(core.TargetTemplateSshDocker{SSH: at(""), ContainerTemplate: image}), true},
+		{"build cache path", only(podman), only(core.TargetTemplateSshPodman{SSH: at(""), ContainerTemplate: cache}), true},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			isolateTestStore(t)
+			configured := func(layout layout) core.Config {
+				config := capacityConfig(layout.targets)
+				config.DisabledTargets = map[string]struct{}{}
+				for _, id := range layout.disabled {
+					config.DisabledTargets[id] = struct{}{}
+				}
+				return config
+			}
+			fixture := newCapacityConfigFixture(t, configured(change.before), map[string]uint64{"ssh:host": 7})
+			if shown := fixture.published("changed"); !strings.HasSuffix(shown, "row=7 web=7 move=7 list=7") {
+				t.Fatalf("before the change: %s", shown)
+			}
+			want := "web=- move=- list=-"
+			if change.kept {
+				want = "row=7 web=7 move=7 list=7"
+			}
+			fixture.serve(configured(change.after))
+			if shown := fixture.published("changed"); !strings.HasSuffix(shown, "] "+want) {
+				t.Errorf("before the feed caught up: %s, want %s", shown, want)
+			}
+			refreshProbeTargets(fixture.state, fixture.probes, fixture.readings, nil)
+			held, known := fixture.readings.Borrow()["ssh:host"]
+			if _, sampled := held.summary(); known != change.kept || sampled != change.kept {
+				t.Errorf("the feed keeps the reading: %v, its history: %v, want %v", known, sampled, change.kept)
+			}
+			if shown := fixture.published("changed"); !strings.HasSuffix(shown, "] "+want) {
+				t.Errorf("after the feed caught up: %s, want %s", shown, want)
+			}
+		})
+	}
+}
+
+// Reloads, captures, feed refreshes and samples run on different goroutines.
+// Whatever their order, one publication's rows group targets as its
+// configuration does and hold only samples of the connection it names.
 func TestConcurrentReloadsNeverPublishAnotherConfigurationsCapacity(t *testing.T) {
 	isolateTestStore(t)
-	configs := make([]core.Config, 2)
-	cores := map[string]uint64{}
-	for index, host := range []string{"a", "b"} {
-		configs[index] = capacityConfig(map[string]core.TargetTemplate{
-			"mover": sshPodman(core.SshConnection{Host: host}),
-			"a":     sshPodman(core.SshConnection{Host: "a"}),
-			"b":     sshPodman(core.SshConnection{Host: "b"}),
-		})
-		cores["ssh:"+host] = uint64(index + 1)
+	configs := []core.Config{}
+	for _, connection := range []core.SshConnection{
+		{Host: "a", ExtraArgs: []string{"-p", "1"}},
+		{Host: "b", ExtraArgs: []string{"-p", "2"}},
+		{Host: "a", ExtraArgs: []string{"-p", "3"}},
+	} {
+		configs = append(configs, capacityConfig(map[string]core.TargetTemplate{"mover": sshPodman(connection)}))
 	}
-	fixture := newCapacityConfigFixture(t, configs[0], cores)
-	const rounds = 300
+	// Each connection reaches a machine with as many cores as its port.
+	coresAt := func(arguments []string) uint64 { return uint64(arguments[1][0] - '0') }
+	fixture := newCapacityConfigFixture(t, configs[0], nil)
+	readings := 0
 	check := func(projection wiretypes.RuntimeProjection) error {
-		config := projection.Metadata.Config.Get()
-		host := config.Targets["mover"].SSHConnection().Host
+		connection := projection.Metadata.Config.Get().Targets["mover"].SSHConnection()
 		row := hostCapacityForTarget(&projection.Metadata, "mover")
-		if row == nil || row.Reading.ID != "ssh:"+host {
-			return fmt.Errorf("mover is on %s, published row %+v", host, row)
+		if row == nil || row.Reading.ID != "ssh:"+connection.Host {
+			return fmt.Errorf("mover is on %s, published row %+v", connection.Host, row)
 		}
-		if row.Reading.LogicalCores != cores[row.Reading.ID] {
-			return fmt.Errorf("%s has %d cores, published %d", host, cores[row.Reading.ID], row.Reading.LogicalCores)
+		want := coresAt(connection.ExtraArgs)
+		if row.Reading.HasReading {
+			readings++
+			if row.Reading.LogicalCores != want {
+				return fmt.Errorf("the host has %d cores, published %d", want, row.Reading.LogicalCores)
+			}
 		}
-		capacity := (*projection.Metadata.ContainerCapacities.Get())[row.Reading.ID]
-		if !slices.Contains(capacity.TargetIDs, "mover") || capacity.Capacity.Total.Cpus != cores[row.Reading.ID] {
-			return fmt.Errorf("mover is on %s, published headroom %+v", host, capacity)
+		for id, capacity := range *projection.Metadata.ContainerCapacities.Get() {
+			if id != row.Reading.ID || !slices.Contains(capacity.TargetIDs, "mover") || capacity.Capacity.Total.Cpus != want {
+				return fmt.Errorf("mover is on %s with %d cores, published headroom %s %+v", connection.Host, want, id, capacity)
+			}
 		}
 		return nil
 	}
+	// The feed samples what it lists after each refresh, on one goroutine as
+	// the capacity service does.
+	feedOnce := func() {
+		refreshProbeTargets(fixture.state, fixture.probes, fixture.readings, nil)
+		taken := capacityReadings{}
+		for _, target := range fixture.probes.Borrow().targets {
+			taken[target.ID] = capacityReadingOf(target, coresAt(target.StableIdentity.Connections[0].SSH.SSHArgs))
+		}
+		fixture.readings.SendReplace(taken)
+	}
+	const rounds = 300
 	var running sync.WaitGroup
 	running.Go(func() {
 		for round := range rounds {
-			fixture.serve(configs[round%2])
+			fixture.serve(configs[round%len(configs)])
 		}
 	})
 	running.Go(func() {
 		for range rounds {
-			refreshProbeTargets(fixture.state, fixture.probes, fixture.readings, nil)
+			feedOnce()
 		}
 	})
 	running.Go(func() {
@@ -332,4 +426,15 @@ func TestConcurrentReloadsNeverPublishAnotherConfigurationsCapacity(t *testing.T
 		}
 	})
 	running.Wait()
+	feedOnce()
+	projection, err := fixture.state.runtimePublication()
+	if err == nil {
+		err = check(projection)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if readings == 0 {
+		t.Fatal("no publication held a reading")
+	}
 }

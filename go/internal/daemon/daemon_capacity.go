@@ -183,9 +183,23 @@ const historyMinutes int = 60
 // service replaces the entry with a copy it edited, so readers hold whole
 // snapshots without a lock.
 type capacityReading struct {
+	// source is the identity the samples were taken from. A host keeps its ID
+	// when its SSH routing or runtime changes, but these samples then describe
+	// another machine or another kind of memory: read them through readingOf.
+	source       *core.HostCapacityIdentity
 	latest       core.TargetCapacityState
 	minutes      []*minuteCapacityBucket
 	newestMinute uint64
+}
+
+// readingOf is target's reading, when it was taken from the machine and kind
+// of memory that target describes now.
+func readingOf(states capacityReadings, target *core.DeploymentCapacityTarget) (capacityReading, bool) {
+	reading, known := states[target.ID]
+	if !known || !reading.source.SameSource(target.StableIdentity) {
+		return capacityReading{}, false
+	}
+	return reading, true
 }
 
 // Rust: `Default::default` for `CapacityReading`.
@@ -426,12 +440,15 @@ func (c *capacityFeed) requestRefresh() bool {
 // groupedAs is the feed's probe definitions regrouped as hosts, the grouping
 // of the configuration a caller is publishing. The feed follows the
 // configuration a moment late, so it can still list a target under its old
-// host; a host the feed does not have yet is returned without probes.
+// host, or under the connections it had before; a host the feed does not have
+// as configured is returned without probes.
 func (c *capacityProbeSet) groupedAs(hosts []core.DeploymentCapacityTarget) []core.DeploymentCapacityTarget {
 	grouped := slices.Clone(hosts)
 	for index := range grouped {
 		host := &grouped[index]
-		position := slices.IndexFunc(c.targets, func(known core.DeploymentCapacityTarget) bool { return known.ID == host.ID })
+		position := slices.IndexFunc(c.targets, func(known core.DeploymentCapacityTarget) bool {
+			return known.ID == host.ID && known.StableIdentity.SameSource(host.StableIdentity)
+		})
 		if position < 0 {
 			continue
 		}
@@ -458,7 +475,7 @@ func projectHostRows(inputs *capacityProbeSet, hosts []core.DeploymentCapacityTa
 	rows := make([]wiretypes.RuntimeHostCapacity, 0, len(grouped))
 	for index := range grouped {
 		target := &grouped[index]
-		entry, known := states[target.ID]
+		entry, known := readingOf(states, target)
 		state := &empty
 		if known {
 			state = &entry.latest
@@ -506,7 +523,8 @@ func (r *RuntimeState) containerHost(config *core.Config, targetID string) (core
 	if !found {
 		return core.DeploymentCapacityTarget{}, nil, false
 	}
-	return host, feed.states.Borrow()[host.ID].latest.Usage, true
+	reading, _ := readingOf(feed.states.Borrow(), &host)
+	return host, reading.latest.Usage, true
 }
 
 // containerHostLimits is the latest physical totals for the host that targetID
@@ -986,7 +1004,7 @@ func (c *containerCapacityProjection) project(state *RuntimeState, configured []
 			if target.Kind != core.DeploymentCapacityKindHost {
 				continue
 			}
-			reading, known := states[target.ID]
+			reading, known := readingOf(states, &target)
 			if !known || reading.latest.Usage == nil {
 				continue
 			}
@@ -1177,11 +1195,12 @@ func spawnCapacityService(state *RuntimeState, cancellation context.Context) *co
 					if next == nil {
 						next = capacityReadings{}
 					}
-					entry, known := next[reading.target.ID]
+					entry, known := readingOf(next, &reading.target)
 					if known {
 						entry = entry.clone()
 					} else {
 						entry = defaultCapacityReading()
+						entry.source = reading.target.StableIdentity
 					}
 					entry.apply(reading.target.Kind, reading.Result, reading.SampledAtEpochSeconds, reading.RefreshGeneration)
 					next[reading.target.ID] = entry
@@ -1203,9 +1222,9 @@ func refreshProbeTargets(state *RuntimeState, targetsTx *async.WatchSender[capac
 	statesTx.SendIfModified(func(states *capacityReadings) bool {
 		// Publish an edited copy: readers hold the old map.
 		kept := capacityReadings{}
-		for id, reading := range *states {
-			if slices.ContainsFunc(probeTargets, func(target core.DeploymentCapacityTarget) bool { return target.ID == id }) {
-				kept[id] = reading
+		for index := range probeTargets {
+			if reading, known := readingOf(*states, &probeTargets[index]); known {
+				kept[probeTargets[index].ID] = reading
 			}
 		}
 		if len(kept) == len(*states) {

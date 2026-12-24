@@ -946,10 +946,13 @@ type HostCapacityConnection struct {
 }
 
 func (c HostCapacityConnection) equal(other HostCapacityConnection) bool {
+	return c.sameSource(other) && slices.Equal(c.Paths, other.Paths)
+}
+
+func (c HostCapacityConnection) sameSource(other HostCapacityConnection) bool {
 	return c.SSH.Destination == other.SSH.Destination &&
 		slices.Equal(c.SSH.SSHArgs, other.SSH.SSHArgs) &&
-		c.Nitro == other.Nitro &&
-		slices.Equal(c.Paths, other.Paths)
+		c.Nitro == other.Nitro
 }
 
 // HostCapacityIdentity is the stable host probe inputs excluding live
@@ -965,6 +968,20 @@ type HostCapacityIdentity struct {
 func (i HostCapacityIdentity) Equal(other HostCapacityIdentity) bool {
 	return slices.EqualFunc(i.Connections, other.Connections, HostCapacityConnection.equal) &&
 		slices.Equal(i.LocalTemplatePaths, other.LocalTemplatePaths)
+}
+
+// SameSource reports whether a reading taken for one identity describes the
+// other: the same connections, each measuring the same kind of memory. Storage
+// paths do not count, because CPU and memory do not depend on them. nil is a
+// host or fleet reached without SSH.
+func (i *HostCapacityIdentity) SameSource(other *HostCapacityIdentity) bool {
+	connections := func(identity *HostCapacityIdentity) []HostCapacityConnection {
+		if identity == nil {
+			return nil
+		}
+		return identity.Connections
+	}
+	return slices.EqualFunc(connections(i), connections(other), HostCapacityConnection.sameSource)
 }
 
 // DeploymentCapacityTarget is one host or AWS fleet whose capacity is
