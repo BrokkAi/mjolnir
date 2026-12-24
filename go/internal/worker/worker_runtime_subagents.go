@@ -302,7 +302,8 @@ func subagentsArrayEntry(object *jsonvalue.Object, key string, invalid string) (
 // configureDshHomePatch: DSH composes every profile over a home-level
 // `cordis.patch.yml`, the supported deployment seam for configuring and
 // removing plugins. Every session gets an instruction budget there that holds
-// the staged AGENTS.md whole. A session whose delegation policy suppresses
+// the staged AGENTS.md whole, beside what the person's own staged patch sets
+// for the same plugin. A session whose delegation policy suppresses
 // native sub-agents also gets DSH's native-delegation rows disabled, so DSH
 // never presents itself as the root agent above Mjolnir's tree.
 //
@@ -315,7 +316,18 @@ func configureDshHomePatch(root string, sessionID string, home string, suppressN
 		return nil
 	}
 	path := filepath.Join(home, core.DshHomeDirectory, core.DshHomePatchFile)
-	patch := core.DshSessionHomePatch(suppressNative)
+	// DSH itself reports a patch of the person's that it cannot read.
+	kind, sdkPatch, err := core.ReadRegularFile(filepath.Join(home, core.HarnessKindDsh.StagedUserPath(core.DshSdkPatchFile)))
+	if err == nil && kind == core.RegularFileNotRegular {
+		err = errors.New("not a regular file")
+	}
+	if err != nil {
+		slog.Warn("could not read the DSH profile patch, so its instruction settings do not apply", "session_id", sessionID, "error", err)
+	}
+	patch, err := core.DshSessionHomePatch(sdkPatch, suppressNative)
+	if err != nil {
+		slog.Warn("some instruction settings of the DSH profile patch do not apply to this session", "session_id", sessionID, "error", err)
+	}
 	if err := core.AtomicWrite(path, []byte(patch)); err != nil {
 		return fmt.Errorf("write DSH home patch %s: %w", path, err)
 	}

@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,7 +35,7 @@ func TestResumeRepairWorkerUpload(t *testing.T) {
 
 // Hard-won: #1991: a parked Move held the session while uploading its worker.
 func TestParkedMoveWorkerUpload(t *testing.T) {
-	checkWorkerUploads(t, []string{"move", "move-recovered", "move-drain", "move-recovered-drain", "move-cancel", "move-cancel-bad-config", "move-failed", "move-unchanged", "move-stale", "move-closed"})
+	checkWorkerUploads(t, []string{"move", "move-recovered", "move-drain", "move-recovered-drain", "move-cancel", "move-cancel-bad-config", "move-failed", "move-unchanged", "move-stale", "move-retried", "move-closed"})
 }
 
 func checkWorkerUploads(t *testing.T, modes []string) {
@@ -93,6 +95,9 @@ while [ ! -f "$step.release" ]; do sleep .02; done
 if [ -f teardown ]; then echo MJOLNIR-SSH-SESSION-STARTED; exit 1; fi
 if [ "$step" = upload ]; then
  exec sh -c "$command"
+elif [ -f stand-in ]; then
+ sh -c "$command" || exit 1
+ cp stand-in ".local/share/hel/workers/$MJ_TEST_ID/hel"
 else
  # End the lifecycle here, before it attempts to boot the fixture.
  echo MJOLNIR-SSH-SESSION-STARTED
@@ -244,6 +249,15 @@ fi
 			t.Fatal("Move did not finish")
 		}
 	}
+	noRetry := func() {
+		t.Helper()
+		pollDaemonTest(t, daemonTestWait, "end of the Move's retries", func() bool {
+			entries := state.moveRetries.Lock()
+			defer state.moveRetries.Unlock()
+			_, found := (*entries)[id]
+			return !found
+		})
+	}
 	if mode == "move-stale" || mode == "move-unchanged" {
 		moveResult("unchanged")
 		if len(read("upload")) != 0 || len(read("promote")) != 0 || strings.Contains(string(read("log")), "start") {
@@ -337,6 +351,52 @@ fi
 			if fencedMustLoadMove(t).OperationID != op.OperationID {
 				t.Fatal("Move replaced during drain")
 			}
+		case "move-retried":
+			// This worker does not start, and does not say so until the test
+			// lets it answer. The Move then owns a start it cannot settle.
+			receipts, err := json.Marshal(map[string]any{"handled_commands": map[string]bool{
+				"parked-move:" + op.OperationID: false, "parked-move-started:" + op.OperationID: false,
+			}})
+			fencedMustNoError(t, "encode the receipts", err)
+			fencedMustNoError(t, "write the stand-in", os.WriteFile(path("stand-in"), fmt.Appendf(nil, `#!/bin/sh
+[ -f "$MJ_TEST_REMOTE/answer" ] || exit 1
+case " $* " in
+*" build-id "*) echo '%s' ;;
+*" liveness "*) echo dead ;;
+*" inspect-root "*) echo '%s' ;;
+*) exit 1 ;;
+esac
+`, core.WorkerBuildID(), receipts), 0700))
+			write("upload.release", nil)
+			write("promote.release", nil)
+			moveResult("interrupted")
+			record, err := store.ReadDurableSessionRecord(id)
+			fencedMustNoError(t, "started session", err)
+			if _, found, err := unsettledMove(id, op.OperationID); err != nil || !found || record.State != core.SessionStateRunning {
+				t.Fatalf("the Move does not own a pending start: %v, session %s", err, record.State)
+			}
+			fencedMustNoError(t, "hold the next upload", os.Remove(path("upload.release")))
+			fencedMustNoError(t, "clear the first upload", os.Remove(path("upload")))
+			// Without the target's shared copy, the next attempt uploads again.
+			fencedMustNoError(t, "remove the shared worker", os.RemoveAll(path(".local/share/hel/workers/worker-binaries")))
+			write("answer", nil)
+			// The retry returns the session to its source, then asks for a
+			// worker like the first attempt.
+			done = make(chan error)
+			wait("upload")
+			if labels, active := gate.ForegroundReservationLabels(id), core.UpgradeGate().ActiveLabels(); len(labels) != 0 || len(active) != 0 {
+				t.Fatalf("the retry's upload held foreground %v, upgrade %v", labels, active)
+			}
+			fencedMustNoError(t, "cancel the retry", state.TerminalCancelMove(t.Context(), id, &op.OperationID))
+			pollDaemonTest(t, daemonTestWait, "the cancelled retry", func() bool { return !fencedMustLoadMove(t).IsActive() })
+			noRetry()
+			record, err = store.ReadDurableSessionRecord(id)
+			fencedMustNoError(t, "source", err)
+			saved := fencedMustLoadMove(t)
+			if saved.Phase != core.MovePhaseCancelled || saved.OperationID != op.OperationID || record.State != core.SessionStateParked || record.LastProfile != s.LastProfile || string(read("promote")) != "x\n" {
+				t.Fatalf("Move phase %s, session %s profile %s, promotions %q", saved.Phase, record.State, record.LastProfile, read("promote"))
+			}
+			return
 		case "move-cancel", "move-cancel-bad-config", "move-closed", "move-failed":
 			switch mode {
 			case "move-cancel-bad-config":
@@ -367,6 +427,9 @@ fi
 			saved := fencedMustLoadMove(t)
 			if len(read("promote")) != 0 || record.State != core.SessionStateParked || record.LastProfile != s.LastProfile || saved.OperationID != op.OperationID || saved.IsActive() != (mode == "move-closed") {
 				t.Fatalf("Move phase %s, session %s profile %s", saved.Phase, record.State, record.LastProfile)
+			}
+			if mode != "move-closed" {
+				noRetry()
 			}
 			if strings.HasPrefix(mode, "move-cancel") && saved.Phase != core.MovePhaseCancelled {
 				t.Fatalf("phase = %s", saved.Phase)

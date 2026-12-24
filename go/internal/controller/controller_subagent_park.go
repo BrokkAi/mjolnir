@@ -1242,7 +1242,9 @@ type failedWakeOutcome int
 
 const (
 	// failedWakePending: the worker may be alive, or nothing proves what it
-	// did. The session stays Running and keeps its boot intent.
+	// did. The session stays Running and keeps its boot intent. Move recovery
+	// retries a boot that holds the settings of the source, and the session
+	// actor any other.
 	failedWakePending failedWakeOutcome = iota
 	// failedWakeMoveTookEffect: the worker is dead, but its journal has the
 	// Move, so the destination keeps the session and its boot intent.

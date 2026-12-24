@@ -479,8 +479,7 @@ func (c *ChatState) clockText(now uint64) string {
 	text := transcriptTitle(c, now).String()
 	var earliest *int64
 	for _, terminal := range c.activeAgentTerminals {
-		claimedAt, claimed := c.claimedAgentTerminals[terminal.TerminalID]
-		if claimed && claimedAt >= terminal.StartedAtMs {
+		if _, claimed := c.claimedAgentTerminals[terminal.TerminalID]; claimed {
 			continue
 		}
 		if earliest == nil || terminal.StartedAtMs < *earliest {

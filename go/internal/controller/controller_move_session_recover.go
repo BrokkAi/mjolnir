@@ -114,9 +114,7 @@ func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core
 			}
 			return c.ExecuteMove(ctx, admission, operation, nil, executor, manager, MoveSourceRelay{}, worker)
 		}
-		if operation.Phase == core.MovePhaseDestinationStarting &&
-			inPlaceSession.State == core.SessionStateRunning &&
-			!operation.InPlaceState.IsFenced() {
+		if operation.StartsParkedSession(inPlaceSession.State) {
 			return c.finishParkedInPlaceMove(ctx, admission, operation, executor, worker)
 		}
 		if !(!operation.InPlaceState.IsFenced() &&
