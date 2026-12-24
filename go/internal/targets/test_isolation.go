@@ -13,6 +13,9 @@
 package targets
 
 import (
+	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -22,6 +25,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -201,15 +205,86 @@ func (t *IsolatedTest) removeConfigDir() {
 	}
 }
 
+// Output runs the child without a parent test deadline and leaves the
+// verdict to the caller. Use Run to inherit the parent test's budget.
+func (t *IsolatedTest) Output() (core.ProcessOutput, error) {
+	return t.output(context.Background())
+}
+
+func (t *IsolatedTest) output(ctx context.Context) (core.ProcessOutput, error) {
+	defer t.removeConfigDir()
+	if t.storeRoot != "" {
+		defer MakeTreeWritable(t.storeRoot)
+	}
+	command := t.command
+	command.Env = t.environment()
+	var stdout, stderr bytes.Buffer
+	command.Stdout = &stdout
+	command.Stderr = &stderr
+
+	if deadline, ok := ctx.Deadline(); ok {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return core.ProcessOutput{}, fmt.Errorf("start isolated %s: %w", t.name, context.DeadlineExceeded)
+		}
+		// Give Go time to print the child's stacks, then leave another
+		// margin for killing, reaping and reporting before the parent panics.
+		margin := min(2*time.Second, remaining/3)
+		command.Args = append(command.Args, "-test.timeout="+(remaining-2*margin).String())
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, deadline.Add(-margin))
+		defer cancel()
+		// Inherited output handles must not hold Wait past the parent alarm.
+		command.WaitDelay = margin / 2
+	}
+	if err := ctx.Err(); err != nil {
+		return core.ProcessOutput{}, fmt.Errorf("start isolated %s: %w", t.name, err)
+	}
+	err := runIsolated(ctx, command)
+	output := core.ProcessOutput{Status: command.ProcessState, Stdout: stdout.Bytes(), Stderr: stderr.Bytes()}
+	var exited *exec.ExitError
+	if err != nil && !errors.As(err, &exited) {
+		return output, fmt.Errorf("run isolated %s: %w\nstdout:\n%s\nstderr:\n%s", t.name, err, lossyText(output.Stdout), lossyText(output.Stderr))
+	}
+	return t.requireRan(output)
+}
+
+// Observe the leader without reaping it or waiting for output. Descendants
+// may keep both pipes open until we kill the tree, and on Unix reaping the
+// leader first would allow its process group ID to be recycled.
+func runIsolated(ctx context.Context, command *exec.Cmd) error {
+	tree, err := startIsolatedTree(command)
+	if err != nil {
+		return err
+	}
+	defer tree.close()
+	exited := make(chan error, 1)
+	go func() { exited <- waitForIsolatedExit(command.Process) }()
+	var canceled error
+	select {
+	case err = <-exited:
+	case <-ctx.Done():
+		canceled = ctx.Err()
+	}
+	killErr := tree.kill(command.WaitDelay)
+	if canceled != nil {
+		err = <-exited
+	}
+	waitErr := command.Wait()
+	if cause := errors.Join(canceled, err, killErr); cause != nil {
+		return cause
+	}
+	return waitErr
+}
+
 // requireRan is an error when the child exited successfully without running the
 // selected test. Go's test binary exits 0 when -test.run matches nothing, so
 // a misspelled or renamed selection would otherwise skip the isolated body
 // without a trace. With -test.v every test that starts, even one that then
 // skips, prints a "=== RUN" line naming it. For a "Parent/sub" selection Go
 // starts Parent to look for sub, so only a line for the selected test itself
-// (or a subtest beneath it) counts. Both Output implementations end here, and
-// Run and every wrapper go through Output. A child that failed is left to the
-// caller: it did not skip quietly.
+// (or a subtest beneath it) counts. Output and Run both end here. A failed
+// child is left to the caller.
 func (t *IsolatedTest) requireRan(output core.ProcessOutput) (core.ProcessOutput, error) {
 	if output.Status == nil || !output.Status.Success() {
 		return output, nil
@@ -237,7 +312,16 @@ func ranLine(selected string) *regexp.Regexp {
 // from tb's own goroutine, as Fatalf requires.
 func (t *IsolatedTest) Run(tb testing.TB) core.ProcessOutput {
 	tb.Helper()
-	output, err := t.Output()
+	ctx := tb.Context()
+	// testing.T exposes -test.timeout through Deadline, not Context.
+	if parent, ok := tb.(interface{ Deadline() (time.Time, bool) }); ok {
+		if deadline, ok := parent.Deadline(); ok {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithDeadline(ctx, deadline)
+			defer cancel()
+		}
+	}
+	output, err := t.output(ctx)
 	if err != nil {
 		tb.Fatalf("%v", err)
 	}
