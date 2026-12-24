@@ -350,6 +350,44 @@ describe('resume and session history', () => {
     expect(bodies[0].resource_allocation).toEqual({ kind: 'container', cpus: 1, memory_bytes: 3 * GIB });
   });
 
+  it('leaves edited container settings out of a resume on a bare target and says that the saved ones are kept', async () => {
+    seedStore([suspendedSummary()], [viewerTarget('t2'), viewerTarget('bare', { kind: 'local-bare', resource_allocation_kind: 'fixed', requires_project_directory: true })]);
+    const bodies: Record<string, unknown>[] = [];
+    mockFetch({
+      '/api/v1/viewer/sessions': () => jsonResponse({ sessions: [suspendedSummary()], total: 1, has_more: false }),
+      '/api/v1/sessions/s1/row': () => jsonResponse({
+        revision: 1,
+        row: {
+          ...suspendedDetail(),
+          compatible_resume_targets: ['t2', 'bare'],
+          resource_allocation: { kind: 'container', cpus: 2, memory_bytes: 4 * GIB },
+          additional_mounts: [{ source: '/host/x', destination: '/work/x', access: 'ro' }],
+        },
+      } as SessionRowResponse),
+      '/api/v1/preflight/resume': () => jsonResponse({ kind: 'ready' }),
+      '/api/v1/actions': (_url, init) => {
+        bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return new Response('', { status: 202 });
+      },
+    });
+    render(<ResumeView workspaceId="w1" sessionId="s1" />);
+    fireEvent.click(await screen.findByLabelText('Override container size'));
+    fireEvent.change(screen.getByLabelText('CPU cores'), { target: { value: '3' } });
+    fireEvent.click(screen.getByLabelText('Replace additional mounts'));
+    fireEvent.change(screen.getByLabelText('Mount source 1'), { target: { value: '/host/typed' } });
+    expect(screen.queryByText(/stay saved/)).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Resume target'), { target: { value: 'bare' } });
+    expect(screen.getByText('A bare target cannot attach directories. The session starts without its saved directories: /host/x. They stay saved for a later resume in a container.')).toBeInTheDocument();
+    expect(screen.getByText('A bare target does not use a container size. The saved size stays for a later resume in a container.')).toBeInTheDocument();
+    const resumeButton = screen.getByRole('button', { name: 'Resume session' });
+    await waitFor(() => expect(resumeButton).toBeEnabled());
+    fireEvent.click(resumeButton);
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0]).toMatchObject({ target_id: 'bare' });
+    expect(bodies[0]).not.toHaveProperty('additional_mounts');
+    expect(bodies[0]).not.toHaveProperty('resource_allocation');
+  });
+
   it('shows partial history and labels the latest scan when the watch skips a completion', async () => {
     seedStore([]);
     let recovered = false;

@@ -208,6 +208,8 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
 
   const target = meta?.targets.find(item => item.id === targetId);
   const profile = meta?.profiles.find(item => item.id === profileId);
+  // Only a bare target requires a project directory. It cannot attach others.
+  const bareTarget = !!target?.requires_project_directory;
   const targetBadge = availabilityOfTarget(target);
   const profileBadge = availabilityOfProfile(profile);
   const queuedCount = detail
@@ -252,7 +254,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
         target_id: targetId,
         queue,
         ...(typedSize?.size ? { resource_allocation: { kind: 'container' as const, ...typedSize.size } } : {}),
-        ...(overrideMounts ? { additional_mounts: mounts.map(serializeAdditionalMount) } : {}),
+        ...(overrideMounts && !bareTarget ? { additional_mounts: mounts.map(serializeAdditionalMount) } : {}),
       });
       page.refresh();
       pushToast('success', tf('Resuming %s.', detail.title || detail.id));
@@ -272,6 +274,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
     queue,
     typedSize,
     overrideMounts,
+    bareTarget,
     mounts,
     pushToast,
     navigate,
@@ -561,6 +564,20 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
                     {overrideMounts && <MountsEditor mounts={mounts} onChange={setMounts} />}
                   </div>
                 </details>
+              )}
+
+              {bareTarget && !!detail.additional_mounts?.length && (
+                <p className="text-xs text-muted">
+                  {tf(
+                    'A bare target cannot attach directories. The session starts without its saved directories: %s. They stay saved for a later resume in a container.',
+                    detail.additional_mounts.map(mount => mount.source).join(', '),
+                  )}
+                </p>
+              )}
+              {bareTarget && detail.resource_allocation?.kind === 'container' && (
+                <p className="text-xs text-muted">
+                  {t('A bare target does not use a container size. The saved size stays for a later resume in a container.')}
+                </p>
               )}
 
               {actionError && (
