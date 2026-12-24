@@ -256,14 +256,13 @@ func (r *RuntimeState) reserveContainerCapacityForMove(ctx context.Context, requ
 	if decided.inPlace {
 		return containerCapacityLease{}, false, nil
 	}
-	admitted, err := r.admitContainerLaunch(
-		ctx,
-		decided.targetID,
-		decided.allocation,
-		&selection.SessionID,
-		map[string]struct{}{selection.SessionID: {}},
-		decided.source,
-	)
+	admitted, err := r.admitContainerLaunch(ctx, containerLaunch{
+		targetID:   decided.targetID,
+		allocation: decided.allocation,
+		sessionID:  &selection.SessionID,
+		replaced:   map[string]struct{}{selection.SessionID: {}},
+		source:     decided.source,
+	})
 	if err != nil {
 		return containerCapacityLease{}, false, err
 	}

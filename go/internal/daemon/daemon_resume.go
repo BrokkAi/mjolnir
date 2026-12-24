@@ -131,58 +131,39 @@ func runtimeStateArchiveSelection(controllerArg *controller.Controller, now time
 // caller carries it into the controller's resume as the sizeless default,
 // so provisioning uses exactly the size reserved. A sizeless session's
 // default is resolved inside admission from admission's own capacity
-// sample (see admitContainerLaunchResolvingDefault), so it is clamped to
-// the same totals the lease is checked against even when nothing was
-// published beforehand. Requested and stored sizes are admitted as given.
+// sample, so it is clamped to the same totals the lease is checked against
+// even when nothing was published beforehand. Requested and stored sizes are
+// admitted as given.
 func (r *RuntimeState) reserveResumeContainerCapacity(ctx context.Context, request *client.ResumeSessionRequest) (containerCapacityLease, bool, core.SessionResourceAllocation, error) {
-	sessionID := request.SessionID
-	targetTemplateID := request.TargetTemplateID
-	requestedAllocation := request.ResourceAllocation
-	type sizingDecision struct {
-		allocation core.SessionResourceAllocation
-		resolve    func(limits *core.HostContainerSize) (core.SessionResourceAllocation, error)
-	}
-	decision, err := blocking(ctx, func() (sizingDecision, error) {
+	launch, err := blocking(ctx, func() (containerLaunch, error) {
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
-			return sizingDecision{}, err
+			return containerLaunch{}, err
 		}
-		session := loaded.State.Sessions.GetShared(sessionID)
+		session := loaded.State.Sessions.GetShared(request.SessionID)
 		if session == nil {
-			return sizingDecision{}, fmt.Errorf("unknown session %s", core.RustDebugString(sessionID))
+			return containerLaunch{}, fmt.Errorf("unknown session %s", core.RustDebugString(request.SessionID))
 		}
-		if requestedAllocation != nil {
-			return sizingDecision{allocation: requestedAllocation}, nil
+		allocation := request.ResourceAllocation
+		if allocation == nil {
+			allocation = session.ResourceAllocation
 		}
-		if session.ResourceAllocation != nil {
-			return sizingDecision{allocation: session.ResourceAllocation}, nil
-		}
-		if target, found := loaded.Config.Targets[targetTemplateID]; found {
-			bundle := loaded.Config.BundleContainerSize(session.BundleID)
-			state := &loaded.State
-			return sizingDecision{resolve: func(limits *core.HostContainerSize) (core.SessionResourceAllocation, error) {
-				return controller.DefaultContainerAllocation(state, target, bundle, limits), nil
-			}}, nil
-		}
-		return sizingDecision{}, nil
+		return containerLaunch{
+			targetID:         request.TargetTemplateID,
+			allocation:       allocation,
+			defaultForBundle: &session.BundleID,
+			sessionID:        &request.SessionID,
+		}, nil
 	})
 	if err != nil {
 		return containerCapacityLease{}, false, nil, err
 	}
-	if decision.resolve != nil {
-		admission, allocation, err := r.admitContainerLaunchResolvingDefault(ctx, targetTemplateID, decision.resolve, &request.SessionID, map[string]struct{}{}, nil)
-		if err != nil {
-			return containerCapacityLease{}, false, nil, err
-		}
-		lease, held := admission.intoLease()
-		return lease, held, allocation, nil
-	}
-	admission, err := r.admitContainerLaunch(ctx, targetTemplateID, decision.allocation, &request.SessionID, map[string]struct{}{}, nil)
+	admission, err := r.admitContainerLaunch(ctx, launch)
 	if err != nil {
 		return containerCapacityLease{}, false, nil, err
 	}
 	lease, held := admission.intoLease()
-	return lease, held, decision.allocation, nil
+	return lease, held, admission.allocation, nil
 }
 
 func (r *RuntimeState) lossAffectedWorkerIsAttached(ctx context.Context, sessionID string) (bool, error) {
