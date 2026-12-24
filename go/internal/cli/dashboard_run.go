@@ -623,8 +623,8 @@ loop:
 			c.loopStalls.woke("clock")
 			redraw := c.clockTickRedraws()
 			presence := c.daemonPresence.Borrow()
-			redraw = reconcileDaemonFailure(c.dashboard, presence, &c.daemonRunningAgainSince, time.Now()) || redraw
-			redraw = expireDaemonRunningAgain(c.notices, &c.daemonRunningAgainSince, time.Now()) || redraw
+			redraw = reconcileDaemonFailure(c.dashboard, presence, &c.daemonRunningAgainSince, c.notices.Now()) || redraw
+			redraw = expireDaemonRunningAgain(c.notices, &c.daemonRunningAgainSince) || redraw
 			// The startup pick fires at most once, and opening the
 			// conversation it chooses has to reach the screen.
 			redraw = c.maybeOpenStartupSession() || redraw
@@ -670,7 +670,7 @@ loop:
 				showDaemonReattached(c.dashboard)
 				c.daemonRunningAgainSince = nil
 				if notice, ok := c.dashboard.Notice(); ok && readsAs(notice, daemonRunningAgainNotice) {
-					since := time.Now()
+					since := c.notices.Now()
 					c.daemonRunningAgainSince = &since
 				}
 			case DaemonPresenceMissing:

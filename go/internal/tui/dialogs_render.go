@@ -457,7 +457,7 @@ func renderNoticeLog(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 	if len(history) == 0 {
 		frame.RenderWidget(dialogsTextParagraph(l10n.T("Nothing has been reported yet.")).WithStyle(chat.Muted()), listArea)
 	} else {
-		now := time.Now()
+		now := dashboard.notices.Now()
 		seconds := make([]uint64, 0, len(history))
 		for _, record := range history {
 			seconds = append(seconds, uint64(max(now.Sub(record.At), 0)/time.Second))
