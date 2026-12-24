@@ -87,14 +87,14 @@ func (r *ElicitationRequest) In(localizer l10n.Localizer) ElicitationRequest {
 		return worded
 	}
 	in := func(text *string, words *l10n.Message) *string {
-		if text == nil || words == nil || words.English() != *text {
-			return text
+		if text == nil {
+			return nil
 		}
-		said := words.In(localizer)
+		said := words.WordedAs(*text, localizer)
 		return &said
 	}
 	worded.Title = in(r.Title, r.Words.Title)
-	worded.Message = *in(&r.Message, r.Words.Message)
+	worded.Message = r.Words.Message.WordedAs(r.Message, localizer)
 	worded.Description = in(r.Description, r.Words.Description)
 	if len(r.Words.Fields) == 0 {
 		return worded
@@ -104,13 +104,13 @@ func (r *ElicitationRequest) In(localizer l10n.Localizer) ElicitationRequest {
 	for i := range worded.Fields {
 		field := &worded.Fields[i]
 		words := r.Words.Fields[field.ID]
-		field.Title = *in(&field.Title, words.Title)
+		field.Title = words.Title.WordedAs(field.Title, localizer)
 		if len(words.Options) == 0 {
 			continue
 		}
 		options := slices.Clone(elicitationSelectOptions(field.Kind))
 		for j := range options {
-			options[j].Title = *in(&options[j].Title, words.Options[options[j].Value])
+			options[j].Title = words.Options[options[j].Value].WordedAs(options[j].Title, localizer)
 		}
 		switch kind := field.Kind.(type) {
 		case ElicitationFieldKindSingleSelect:

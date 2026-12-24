@@ -3618,7 +3618,8 @@ func deferredCleanupRecoveryCopy(session *core.SessionRecord, config *core.Confi
 	}
 }
 
-// Finish storage cleanup for a stopped Podman target retained by the
+// Finish cleanup for a stopped target: the worker of a borrower whose stop
+// failed, or the storage of an owner's Podman target retained by the
 // quiescence transition. The locator stays durable until every command
 // succeeds, making daemon restart and explicit retry idempotent.
 func (c *Controller) DeferredCleanupFailureUnchanged(sessionID string) bool {
@@ -3703,7 +3704,11 @@ func (c *Controller) cleanupStoppedTargetWith(ctx context.Context, sessionID str
 		if previous.Target == nil {
 			return struct{}{}, nil
 		}
+		owns, known := c.State.OwnsEnvironment(sessionID)
 		cleanup := func() error {
+			if known && !owns {
+				return stopBorrower(ctx, sessionID, &c.Config, executor)
+			}
 			loss, err := recordedPlacementLoss(&previous, &c.Config, executor)
 			if err != nil {
 				return err
@@ -3730,7 +3735,7 @@ func (c *Controller) cleanupStoppedTargetWith(ctx context.Context, sessionID str
 			if plan == nil {
 				return fmt.Errorf("session %s retained a non-Podman target after stopping", sessionID)
 			}
-			if owns, known := c.State.OwnsEnvironment(sessionID); !known || !owns {
+			if !known {
 				return errors.New("only an environment owner can retire a deferred target")
 			}
 			clonePrerequisite, kept, err := deferredCleanupRecoveryCopy(&previous, &c.Config)
@@ -3890,8 +3895,13 @@ func (c *Controller) destroyStoppedSessionSteps(ctx context.Context, sessionID s
 	var retainedCheckout string
 	var retained bool
 	if !owns {
-		if err := stopBorrower(ctx, sessionID, &c.Config, executor); err != nil {
-			return "", false, err
+		// A stopped borrower gives up its target only after its worker is
+		// stopped and its private root removed. Nothing is left to do on the
+		// host, which may be off or gone by now.
+		if session.Target != nil {
+			if err := stopBorrower(ctx, sessionID, &c.Config, executor); err != nil {
+				return "", false, err
+			}
 		}
 	} else {
 		retainedCheckout, retained, err = retireInactiveEnvironments(ctx, &session, &c.Config, executor, branch, checkout, loss)
