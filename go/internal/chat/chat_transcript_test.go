@@ -1674,7 +1674,7 @@ func TestAgentPreviewHeadMatchesTheFirstRowsOfTheWholeMessage(t *testing.T) {
 			for _, maximum := range []int{1, 2, 3} {
 				entry := core.ChatEntryPlain(0, core.ChatRoleAgent, source)
 				var whole []Line
-				for _, line := range entryBodyRows(&entry, width+roleGutterWidth, client.TranscriptRenderModeRich) {
+				for _, line := range entryBodyRowsInner(&entry, width+roleGutterWidth, client.TranscriptRenderModeRich, false, nil, 0) {
 					if !lineIsEmpty(line) {
 						whole = append(whole, withoutRoleGutter(line))
 					}

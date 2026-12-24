@@ -402,3 +402,37 @@ func TestChangingOnlyHowRowsLookKeepsTheGrouping(t *testing.T) {
 		}
 	}
 }
+
+// Rows and tools are matched in one pass, so a tool wrapped over several rows,
+// or a row Markdown changed, must not cost the tools after it their targets.
+func TestACollapsedRunsWrappedAndUnmatchedRowsKeepLaterTargets(t *testing.T) {
+	chat := newTranscriptChat()
+	for index, summary := range []string{
+		"first",
+		"a command that wraps over several rows of a narrow pane",
+		"",
+		"**changed by Markdown**",
+		"first",
+		"last",
+	} {
+		chat.entries.Append(completedTool(uint64(index+1), summary))
+	}
+	view := drawing{width: 28, theme: core.UiThemeLight, symbols: core.SymbolSetAscii}
+	screen := view.screen(chat)
+	var got []string
+	for _, target := range chat.transcriptClickTargets {
+		var text strings.Builder
+		for x := target.Rect.Min.X; x < target.Rect.Max.X; x++ {
+			text.WriteString(screen.CellAt(x, target.Rect.Min.Y).Content)
+		}
+		got = append(got, fmt.Sprintf("%d: %s", target.StartSeq, text.String()))
+	}
+	assertStrings(t, got,
+		"1: first",
+		"2: a command that",
+		"2: wraps over several",
+		"2: rows of a narrow pane",
+		"5: first",
+		"6: last",
+	)
+}

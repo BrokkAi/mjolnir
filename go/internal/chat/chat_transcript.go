@@ -937,7 +937,7 @@ func collapsedStreakLines(members []core.ChatEntry, width int, mode client.Trans
 	for _, entry := range client.CollapsedStreakEntries(members) {
 		rows := renderTranscriptEntry(&entry, width, mode)
 		if entry.Role == core.ChatRoleTool {
-			cached.tools = summaryToolRanges(members, &entry, len(cached.lines), len(rows), width, mode)
+			cached.tools = summaryToolRanges(members, rows, len(cached.lines), width)
 		}
 		cached.lines = append(cached.lines, rows...)
 	}
@@ -2507,9 +2507,9 @@ type memberRange struct {
 	startSeq uint64
 }
 
-// summaryToolRanges finds the tools of a collapsed run in summary, the tool
-// entry drawn for them, whose rowCount rows start at row firstRow of the run.
-func summaryToolRanges(members []core.ChatEntry, summary *core.ChatEntry, firstRow int, rowCount int, width int, mode client.TranscriptRenderMode) []summaryToolRange {
+// summaryToolRanges finds the tools of a collapsed run in rows, the summary
+// drawn for them, which starts at row firstRow of the run.
+func summaryToolRanges(members []core.ChatEntry, rows []Line, firstRow int, width int) []summaryToolRange {
 	var tools []*core.ChatEntry
 	for index := range members {
 		if client.IsCompletedTool(&members[index]) {
@@ -2518,15 +2518,12 @@ func summaryToolRanges(members []core.ChatEntry, summary *core.ChatEntry, firstR
 	}
 	var ranges []summaryToolRange
 	if len(tools) == 1 {
-		for offset := range rowCount {
+		for offset := range rows {
 			ranges = append(ranges, summaryToolRange{row: firstRow + offset, width: width, startSeq: tools[0].StartSeq})
 		}
 		return ranges
 	}
 
-	// The body is drawn between the header and one blank row.
-	body := entryBodyRows(summary, width, mode)
-	bodyStart := firstRow + rowCount - len(body) - 1
 	summaries := make([]string, len(tools))
 	for index, tool := range tools {
 		if tool.ToolSummary != nil {
@@ -2545,20 +2542,33 @@ func summaryToolRanges(members []core.ChatEntry, summary *core.ChatEntry, firstR
 	}
 
 	searchFrom := 0
-	for bodyIndex, line := range body {
-		content := strings.TrimRightFunc(strings.TrimPrefix(rowText(line), roleGutter()), unicode.IsSpace)
+	for offset, line := range rows {
+		// Only the body is drawn after the gutter.
+		text, isBody := strings.CutPrefix(rowText(line), roleGutter())
+		if !isBody {
+			continue
+		}
+		content := strings.TrimRightFunc(text, unicode.IsSpace)
 		content = strings.TrimLeftFunc(content, unicode.IsSpace)
 		if content == "" {
 			continue
 		}
-		offset := strings.Index(source[searchFrom:], content)
-		if offset < 0 {
+		found := strings.Index(source[searchFrom:], content)
+		if found < 0 {
 			continue
 		}
-		matchStart := searchFrom + offset
+		matchStart := searchFrom + found
 		matchEnd := matchStart + len(content)
 		searchFrom = matchEnd
+		// Rows and tools are in the same order, so a tool that ended before
+		// this row is not in a later one.
+		for len(memberRanges) > 0 && memberRanges[0].end <= matchStart {
+			memberRanges = memberRanges[1:]
+		}
 		for _, member := range memberRanges {
+			if member.start >= matchEnd {
+				break
+			}
 			overlapStart := max(member.start, matchStart)
 			overlapEnd := min(member.end, matchEnd)
 			if overlapStart >= overlapEnd {
@@ -2567,7 +2577,7 @@ func summaryToolRanges(members []core.ChatEntry, summary *core.ChatEntry, firstR
 			left := displayWidth(content[:overlapStart-matchStart])
 			right := displayWidth(content[:overlapEnd-matchStart])
 			ranges = append(ranges, summaryToolRange{
-				row:      bodyStart + bodyIndex,
+				row:      firstRow + offset,
 				left:     roleGutterWidth + left,
 				width:    max(right-left, 1),
 				startSeq: member.startSeq,
