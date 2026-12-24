@@ -1403,7 +1403,15 @@ func qrPenalty(code *coding.Code) int {
 }
 
 func renderRepositoryOrigin(frame *chat.Frame, area uv.Rectangle, dialog *RepositoryOriginDialog, surfaces *chat.FrameSurfaces) {
-	lines := []chat.Line{
+	var lines []chat.Line
+	// A short terminal cuts the text off at the bottom, so the reason comes first.
+	if dialog.error != nil {
+		for _, line := range dialogsLines(*dialog.error) {
+			lines = append(lines, chat.StyledLine(line, dialogsWarningStyle()))
+		}
+		lines = append(lines, chat.RawLine(""))
+	}
+	lines = append(lines,
 		chat.RawLine(l10n.F("Repository: %s", dialog.repositoryID)),
 		chat.RawLine(""),
 		chat.RawLine(l10n.F("The configured source does not contain checkpoint base %s.", dialog.missingCommit)),
@@ -1411,20 +1419,23 @@ func renderRepositoryOrigin(frame *chat.Frame, area uv.Rectangle, dialog *Reposi
 		chat.RawLine(l10n.F("Configured source checked: %s", dialog.configuredOrigin)),
 		chat.RawLine(""),
 		chat.RawLine(l10n.T("Enter a GitHub origin or absolute local path that contains this history:")),
-	}
-	if dialog.error != nil {
-		lines = append(lines, chat.StyledLine(*dialog.error, dialogsWarningStyle()))
-	}
+	)
 	bodyParagraph := dialogsParagraph(lines).WithWrap(chat.Wrap{Trim: false})
-	popup := centeredModal(frame, surfaces, 76, popupHeight(&bodyParagraph, 76, 14, area), area)
+	const controlsHeight = 5
+	popup := centeredModal(frame, surfaces, 76, popupHeight(&bodyParagraph, 76, 7, area)+controlsHeight+2, area)
 	inner := dialogsInner(popup)
 	if inner.Dy() == 0 {
 		clearDialogFormGeometry(&dialog.form)
 		return
 	}
-	const controlsHeight = 5
-	text := uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), max(inner.Dy()-controlsHeight, 0))
-	frame.RenderWidget(bodyParagraph, text)
+	// When the text does not fit, it takes the rows of the hint and its blank
+	// lines, leaving the field and the buttons.
+	total := bodyParagraph.LineCount(inner.Dx())
+	controls := controlsHeight
+	if total+controlsHeight > inner.Dy() {
+		controls = 2
+	}
+	text := uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), max(inner.Dy()-controls, 0))
 	fieldY := inner.Min.Y + text.Dy()
 	// The field starts one column after the label, however long the
 	// language makes it.
@@ -1433,17 +1444,25 @@ func renderRepositoryOrigin(frame *chat.Frame, area uv.Rectangle, dialog *Reposi
 	labelWidth := min(labelCells, inner.Dx())
 	frame.RenderWidget(dialogsTextParagraph(label), uv.Rect(inner.Min.X, fieldY, labelWidth, 1))
 	field := uv.Rect(inner.Min.X+labelWidth, fieldY, max(inner.Dx()-labelCells, 0), 1)
-	hintY := max(inner.Max.Y-3, 0)
-	frame.RenderWidget(
-		dialogsTextParagraph(l10n.T("Type or paste into Source · Tab moves · Enter checks")).
-			WithStyle(chat.Style{}.Foreground(chat.ThemePalette().Muted)),
-		uv.Rect(inner.Min.X, hintY, inner.Dx(), 1),
-	)
+	if controls == controlsHeight {
+		frame.RenderWidget(
+			dialogsTextParagraph(l10n.T("Type or paste into Source · Tab moves · Enter checks")).
+				WithStyle(chat.Style{}.Foreground(chat.ThemePalette().Muted)),
+			uv.Rect(inner.Min.X, inner.Max.Y-3, inner.Dx(), 1),
+		)
+	}
 	footer := uv.Rect(inner.Min.X, max(inner.Max.Y-1, 0), inner.Dx(), 1)
 	form := &dialog.form
 	form.BeginFrame()
+	// Moving focus scrolls back to the top, where the reason is.
+	viewport := form.Viewport(text, total, &chat.RowRange{Start: 0, End: 1})
+	frame.RenderWidget(bodyParagraph.WithScroll(viewport.Offset(), 0), text)
 	title := dismissibleModalTitle(&form.Form, popup, l10n.T("Repository history is missing"), chat.Title(true), true)
-	frame.RenderWidget(chat.Modal().WithTitle(title), popup)
+	modal := chat.Modal().WithTitle(title)
+	if total > text.Dy() {
+		modal = modal.WithTitleBottom(chat.StyledLine(" "+l10n.T("PgUp/PgDn scroll")+" ", chat.Muted()))
+	}
+	frame.RenderWidget(modal, popup)
 	chat.PathFieldRender(frame, field, &dialog.replacement, &form.Form, DialogControlField)
 	form.RenderActions(frame, footer, []chat.ButtonSpec[DialogControl]{
 		{ID: DialogControlCancel, Label: l10n.T("Cancel"), Enabled: true},

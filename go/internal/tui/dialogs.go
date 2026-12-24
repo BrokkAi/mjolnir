@@ -1284,11 +1284,28 @@ func (d *DashboardState) ApplyRepositoryOriginFailure(repositoryID string, messa
 		if mode, ok := d.mode.(ModeRepositoryOrigin); ok && mode.repositoryID == repositoryID {
 			mode.error = &message
 			mode.form.Focus(DialogControlField)
+			mode.form.RevealFocused()
 		}
 	})
 }
 
 func (d *DashboardState) handleRepositoryOriginEvent(event tea.Msg, dialog RepositoryOriginDialog) DashboardAction {
+	// An open completion list keeps the page keys for its own rows.
+	if press, ok := event.(tea.KeyPressMsg); ok && !dialog.replacement.IsCompleting() {
+		rows := 0
+		switch chat.KeyPressCode(press) {
+		case tea.KeyPgDown:
+			rows = 5
+		case tea.KeyPgUp:
+			rows = -5
+		}
+		if rows != 0 {
+			dialog.form.ScrollViewport(rows)
+			d.recordEventHandled()
+			d.mode = ModeRepositoryOrigin{&dialog}
+			return DashboardActionNone{}
+		}
+	}
 	// The field's kind carries its popup state, so it is re-declared on every
 	// event before the form reads keys against it.
 	dialog.form.Declare(DialogControlField, dialog.replacement.ControlKind())
@@ -1311,6 +1328,7 @@ func (d *DashboardState) handleRepositoryOriginEvent(event tea.Msg, dialog Repos
 				message := l10n.T("Enter the repository's new origin.")
 				dialog.error = &message
 				dialog.form.Focus(DialogControlField)
+				dialog.form.RevealFocused()
 				d.mode = ModeRepositoryOrigin{&dialog}
 			} else {
 				action := DashboardActionReplaceResumeRepositoryOrigin{
