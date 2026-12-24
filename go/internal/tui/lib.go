@@ -216,10 +216,6 @@ func (f SessionStateFilter) admits(level AttentionLevel) bool {
 // dashboardPaneCount is the full-height session sidebar, targets, and quotas.
 const dashboardPaneCount = 3
 
-// doubleClickInterval is the maximum gap between two left clicks on the same
-// session row for the pair to count as a double click.
-const doubleClickInterval = 500 * time.Millisecond
-
 // testVersionLabel stands in for the build on the workspace pane in tests and
 // the committed documentation screenshots, so goldens and captures do not
 // change with every release and nobody reads them as a claim about the
@@ -1825,8 +1821,8 @@ type DashboardState struct {
 	// lastEventConsumed is whether a handler took responsibility for the
 	// event being dispatched.
 	lastEventConsumed bool
-	// nowFunc overrides time.Now for Priority age rendering and the Decisions
-	// preview click window when tests need deterministic time.
+	// nowFunc overrides time.Now for Priority age rendering and for every
+	// click window when tests need deterministic time.
 	nowFunc func() time.Time
 }
 

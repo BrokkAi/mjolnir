@@ -1125,7 +1125,7 @@ func (d *DashboardState) handleTargetActionsEvent(event tea.Msg, dialog TargetAc
 	}
 	// The field's kind carries its popup state, so it is re-declared on every
 	// event before the form reads keys against it.
-	result := dialog.form.Handle(event)
+	result := dialog.form.HandleAt(event, d.now())
 	d.lastEventConsumed = result.Consumed
 	switch interaction := result.Action.(type) {
 	case chat.InteractionCancel[DialogControl]:
@@ -1631,7 +1631,7 @@ func (d *DashboardState) handleSessionCpuReportEvent(event tea.Msg, dialog Sessi
 			}
 		}
 	}
-	result := dialog.form.Handle(event)
+	result := dialog.form.HandleAt(event, d.now())
 	d.lastEventConsumed = result.Consumed
 	switch interaction := result.Action.(type) {
 	case chat.InteractionCancel[DialogControl]:

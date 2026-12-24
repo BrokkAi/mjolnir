@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -225,9 +226,9 @@ func (d *dialogCore) requestDismissal(form *formCore, action formAction) formRes
 }
 
 //go:noinline
-func (d *dialogCore) handle(form *formCore, event tea.Msg) formResult {
+func (d *dialogCore) handle(form *formCore, event tea.Msg, now time.Time) formResult {
 	if d.confirmationOpen() {
-		result := d.confirmation.Handle(event)
+		result := d.confirmation.HandleAt(event, now)
 		switch result.action.kind {
 		case actionActivate:
 			if discard, _ := result.action.id.(bool); discard {
@@ -254,7 +255,7 @@ func (d *dialogCore) handle(form *formCore, event tea.Msg) formResult {
 		form.CancelPointer()
 		return formWith(formAction{kind: actionCancel})
 	}
-	result := form.Handle(event)
+	result := form.HandleAt(event, now)
 	if result.action.kind == actionCancel && d.escapeAction != nil {
 		result.action = formAction{kind: actionActivate, id: *d.escapeAction}
 	}
