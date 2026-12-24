@@ -21,35 +21,15 @@
 
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal, type ITheme } from '@xterm/xterm';
-import { ApiError, rawFetch, type ApiAttemptState } from '@/api/client';
+import { ApiError, attachSessionTerminal, endSessionTerminal, sendSessionTerminalInput, type ApiAttemptState } from '@/api/client';
+import type { SessionTerminalFrame } from '@/api/types';
 import { startLanguage, t, tf } from '@/l10n';
 import { terminalResumeAction } from './resume';
 import './terminal.css';
 
-/** One line of the stream (`server.SessionTerminalFrame`). */
-interface Frame {
-  /** Where `data` begins in everything the shell has printed. */
-  offset: number;
-  /** Base64 of the output. */
-  data: string;
-  /** Output before `offset` was not kept: clear the screen first. */
-  reset?: boolean;
-  /** The shell's exit status; the last frame. */
-  exited?: number;
-  /** The shell named in the request no longer exists; the last frame. */
-  gone?: boolean;
-  /** On the first frame: how much the shell had printed when this page attached. Output before it is history. */
-  live_from?: number;
-}
-
 /** What the frame tells the window around it. `input` is trusted input, which counts as presence for auto-AFK. */
-export type TerminalFrameEvent = 'focus' | 'blur' | 'toggle' | 'input' | 'ended';
+type TerminalFrameEvent = 'focus' | 'blur' | 'toggle' | 'input' | 'ended';
 
-const TERMINAL_ID_HEADER = 'x-mjolnir-terminal-id';
-/** Names this viewer document on each input request so a transport retry is applied once. */
-const TERMINAL_ATTACHMENT_HEADER = 'x-mjolnir-terminal-attachment';
-/** This viewer document's monotonically increasing byte-write number. */
-const TERMINAL_INPUT_SEQUENCE_HEADER = 'x-mjolnir-terminal-input-sequence';
 /** Bytes of input per request: a paste is sent as several in-order requests, not one large body. */
 const INPUT_CHUNK = 16 * 1024;
 /** Waits between attempts to attach again, in milliseconds; the last one repeats. */
@@ -58,6 +38,7 @@ const REATTACH_DELAYS = [250, 500, 1000, 2000, 5000];
 interface Shell {
   id: string;
   next: number;
+  ending?: boolean;
 }
 
 const sessionId = decodeURIComponent(location.hash.slice(1));
@@ -196,15 +177,10 @@ async function pumpAttempt(owner: AbortController, ownerShell: Shell): Promise<v
       unsettled();
     };
     owner.signal.addEventListener('abort', onAbort, { once: true });
-    const identity = sizing ? undefined : {
-      [TERMINAL_ATTACHMENT_HEADER]: inputAttachment,
-      [TERMINAL_INPUT_SEQUENCE_HEADER]: String(++inputSequence),
-    };
     let response: Response;
     try {
-      response = await rawFetch(`/api/v1/viewer/sessions/${encodeURIComponent(sessionId)}/terminal/${encodeURIComponent(ownerShell.id)}/input`, {
-        method: 'POST', json: input, headers: identity, signal: owner.signal, retrySignal: owner.signal, attemptState,
-      });
+      response = await sendSessionTerminalInput(sessionId, ownerShell.id, input, owner.signal, attemptState,
+        sizing ? undefined : { attachment: inputAttachment, sequence: ++inputSequence });
     } catch {
       owner.signal.removeEventListener('abort', onAbort);
       if (!settled) {
@@ -239,22 +215,11 @@ function ended(message: string): void {
   if (retryTimer !== null) window.clearTimeout(retryTimer);
   retryTimer = null;
   phase = 'ended';
+  // Enter starts a new shell, so it must not ask for the old one again.
   shell = null;
   attempt = null;
   typed = [];
   terminal.write(`\r\n${DIM}${tf('%s Press Enter to start a new shell.', message)}${RESET}\r\n`);
-}
-
-async function describe(response: Response): Promise<string> {
-  const text = await response.text().catch(() => '');
-  try {
-    const body = JSON.parse(text) as { error?: unknown };
-    if (typeof body.error === 'string' && body.error) return body.error;
-  } catch {
-    // Not a JSON error body; fall through to the status.
-  }
-  if (response.status === 404) return t('This daemon does not serve terminals. Update Mjolnir on its machine.');
-  return text.slice(0, 300) || `HTTP ${response.status}`;
 }
 
 /** Try again after a cut or a daemon that did not answer. Each wait is longer than the last, up to five seconds. */
@@ -305,33 +270,20 @@ function attach(): void {
 }
 
 async function attachAttempt(controller: AbortController): Promise<string | null> {
-  let response: Response;
+  let attachment;
   try {
-    response = await rawFetch(`/api/v1/viewer/sessions/${encodeURIComponent(sessionId)}/terminal`, {
-      method: 'POST',
-      json: { cols: terminal.cols, rows: terminal.rows, ...(shell ? { terminal_id: shell.id, after: shell.next } : {}) },
-      signal: controller.signal,
-    });
+    attachment = await attachSessionTerminal(sessionId, {
+      cols: terminal.cols, rows: terminal.rows, ...(shell ? { terminal_id: shell.id, after: shell.next } : {}),
+    }, controller.signal);
   } catch (error) {
-    if (controller.signal.aborted) return null;
-    if (error instanceof ApiError && error.status === 401) {
-      return t('You are signed out of this daemon.');
-    }
-    return null;
+    // Stale failures cannot finish a newer attachment on wake. Transport
+    // failures and a temporarily unavailable daemon or worker will retry.
+    if (controller.signal.aborted || !(error instanceof ApiError) || error.status === 502 || error.status === 503) return null;
+    if (error.status === 401) return t('You are signed out of this daemon.');
+    return tf('Could not open a terminal: %s', error.message);
   }
   if (controller.signal.aborted) return null;
-  const id = response.headers.get(TERMINAL_ID_HEADER);
-  if (!response.ok || !id || !response.body) {
-    // 502 and 503 are the daemon or the worker being away for a moment.
-    if (response.status === 502 || response.status === 503) {
-      await response.arrayBuffer().catch(() => undefined);
-      return null;
-    }
-    const detail = await describe(response);
-    // A stale error body must not finish a newer attachment on wake.
-    if (controller.signal.aborted) return null;
-    return tf('Could not open a terminal: %s', detail);
-  }
+  const { terminalId: id, stream } = attachment;
   if (shell?.id !== id) shell = { id, next: 0 };
   const attached = shell;
   if (failures > 0) terminal.write(`${DIM}${t('Reconnected.')}${RESET}\r\n`);
@@ -342,7 +294,7 @@ async function attachAttempt(controller: AbortController): Promise<string | null
   resizeVersion += 1;
   void pump();
 
-  const reader = response.body.getReader();
+  const reader = stream.getReader();
   const decoder = new TextDecoder();
   let buffered = '';
   let outcome: string | null = null;
@@ -358,7 +310,7 @@ async function attachAttempt(controller: AbortController): Promise<string | null
         const line = buffered.slice(0, end);
         buffered = buffered.slice(end + 1);
         if (!line) continue;
-        const frame = JSON.parse(line) as Frame;
+        const frame = JSON.parse(line) as SessionTerminalFrame;
         if (frame.live_from !== undefined) liveFrom = frame.live_from;
         if (frame.reset) terminal.reset();
         const bytes = decode(frame.data ?? '');
@@ -381,28 +333,30 @@ async function attachAttempt(controller: AbortController): Promise<string | null
     // The stream was cut: the daemon stopped or restarted, or the network did.
   }
   if (controller.signal.aborted) return null;
+  if (outcome !== null && attached.ending) tell('ended');
   return outcome;
 }
 
-/** End the shell for good, then tell the window, which removes this frame. */
+/**
+ * Have the drawer remove this frame. A running shell stays usable until DELETE
+ * succeeds or the stream confirms that it exited.
+ */
 async function end(): Promise<void> {
-  const ending = shell;
-  if (retryTimer !== null) window.clearTimeout(retryTimer);
-  retryTimer = null;
-  phase = 'ended';
-  shell = null;
-  typed = [];
-  attempt?.abort();
-  attempt = null;
-  if (ending) {
-    try {
-      const response = await rawFetch(`/api/v1/viewer/sessions/${encodeURIComponent(sessionId)}/terminal/${encodeURIComponent(ending.id)}`, { method: 'DELETE' });
-      await response.arrayBuffer().catch(() => undefined);
-    } catch {
-      // The daemon is away; the shell goes when the session's worker stops.
-    }
+  const target = shell;
+  if (!target) return tell('ended');
+  if (target.ending) return;
+  target.ending = true;
+  try {
+    // The worker also acknowledges closing a shell that is already gone.
+    await endSessionTerminal(sessionId, target.id);
+  } catch (error) {
+    if (disposed || shell !== target) return;
+    target.ending = false;
+    const detail = error instanceof Error ? error.message : String(error);
+    terminal.write(`\r\n\x1b[1;33m${tf('Could not end the shell: %s', detail)}${RESET}\r\n`);
+    return;
   }
-  tell('ended');
+  if (!disposed && shell === target) tell('ended');
 }
 
 terminal.onData(data => {
