@@ -122,10 +122,13 @@ func (g *ProcessGroupGuard) Kill() {
 	}
 }
 
-// Terminate asks the guarded group to end, so that its processes can clean up,
-// and reports whether it asked. Windows has no such request.
-func (g *ProcessGroupGuard) Terminate() bool {
-	return g.pid != 0 && terminateProcessGroup(g.pid)
+// Terminate asks the guarded group to end, and gives all of its processes up to
+// captureStopGrace to clean up. The leader can end before a process it started,
+// so the wait is for the group. Windows has no such request.
+func (g *ProcessGroupGuard) Terminate() {
+	if g.pid != 0 {
+		terminateProcessGroup(g.pid, captureStopGrace)
+	}
 }
 
 // Close is the guard's Drop: it kills the group.
@@ -664,10 +667,9 @@ type DeadlineOutput struct {
 // before it has read everything cannot deadlock against a full pipe. Stdin
 // is closed once the input is written (or the child stops reading it) so the
 // child sees EOF. There is no deadline or size limit. Cancelling ctx asks the
-// child's process group to end, and kills what is left of it once the child has
-// exited or captureStopGrace has passed: SystemGit runs Git here, and a killed
-// Git leaves its lock files behind, which stop the next command that needs them
-// (#2487).
+// child's process group to end, and kills what is left of it after
+// captureStopGrace: SystemGit runs Git here, and a killed Git leaves its lock
+// files behind, which stop the next command that needs them (#2487).
 func CaptureWithInput(ctx context.Context, command *exec.Cmd, input []byte) (ProcessOutput, error) {
 	return captureWithInputStdio(ctx, command, input, nil)
 }
@@ -679,9 +681,10 @@ func CaptureWithInputToFile(ctx context.Context, command *exec.Cmd, input []byte
 	return captureWithInputStdio(ctx, command, input, output)
 }
 
-// captureStopGrace is how long the child of a stopped capture has to clean up
-// before it is killed. Git removes its lock files within milliseconds; the
-// worker gives a harness bridge's group the same time after SIGTERM.
+// captureStopGrace is how long the group of a stopped capture or target command
+// has to clean up before it is killed. Git removes its lock files within
+// milliseconds; the worker gives a harness bridge's group the same time after
+// SIGTERM.
 const captureStopGrace = 2 * time.Second
 
 // captureWithInputStdio captures stdout when output is nil and sends it to
@@ -771,17 +774,9 @@ func captureWithInputStdio(ctx context.Context, command *exec.Cmd, input []byte,
 	if failure == nil {
 		return ProcessOutput{Status: status, Stdout: stdout.take(), Stderr: stderr.take()}, nil
 	}
-	// Any failure ends the whole capture. The input stays open while the child
+	// Any failure ends the whole capture. The input stays open while the group
 	// has time to clean up: Git takes its end as the end of a complete request.
-	if !reaped && group.Terminate() {
-		grace := time.NewTimer(captureStopGrace)
-		defer grace.Stop()
-		select {
-		case <-waited:
-			reaped = true
-		case <-grace.C:
-		}
-	}
+	group.Terminate()
 	// What is left of the group goes, the input pipe closes, and the child is
 	// reaped.
 	group.Kill()
