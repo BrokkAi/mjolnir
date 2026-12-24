@@ -7,7 +7,6 @@ package tui
 
 import (
 	"maps"
-	"reflect"
 	"slices"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -68,9 +67,9 @@ func (d *DashboardState) advanceResumeWizard(wizard *ResumeWizard) DashboardActi
 			return d.advanceResumeWizard(wizard)
 		}
 		wizard.form.Focus(stepInitial(wizard.step))
-		action := d.initializeWizardResources(wizard)
+		d.initializeWizardResources(wizard)
 		d.mode = ModeResume{wizard}
-		return action
+		return DashboardActionNone{}
 	case WizardStepTarget:
 		targetID := nthKey(targets, wizard.target)
 		if reason, ok := d.resumeTargetRejection(wizard.sessionID, targetID); ok {
@@ -78,12 +77,8 @@ func (d *DashboardState) advanceResumeWizard(wizard *ResumeWizard) DashboardActi
 			d.mode = ModeResume{wizard}
 			return DashboardActionNone{}
 		}
-		if targetIsSized(targets[targetID]) && wizard.resourceAllocation == nil {
-			notice := l10n.T("Resource sizing is not ready.")
-			if wizard.sizingError != nil {
-				notice = *wizard.sizingError
-			}
-			d.notices.Set(notice)
+		if wizardSizingFailed(wizard, targets[targetID]) {
+			d.notices.Set(*wizard.sizingError)
 			d.mode = ModeResume{wizard}
 			return DashboardActionNone{}
 		}
@@ -431,12 +426,6 @@ func (d *DashboardState) ApplyMovePreparation(requestID uint64, preparation core
 	if preview := preparation.ContainerUpgrade; preview != nil {
 		d.ShowContainerUpgradePreview(*preview, true)
 		return true
-	}
-	selection := &preparation.Selection
-	if (selection.ClearResourceAllocation || selection.ResourceAllocation != nil) &&
-		!reflect.DeepEqual(wizard.resourceAllocation, selection.ResourceAllocation) {
-		wizard.resourceAllocation = selection.ResourceAllocation
-		wizard.resourceEditor.reset(wizard.resourceAllocation)
 	}
 	wizard.preparation = &preparation
 	wizard.preparing = false

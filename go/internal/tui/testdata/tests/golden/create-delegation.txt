@@ -12,7 +12,7 @@
 │  Stopped  podman  codex-  │ Profile: codex-1                                                                 │                           │
 │  │ No messages yet        │ Project: hel                                                                     │                           │
 │  │                        │ Target: podman (local Podman)                                                    │                           │
-│                           │ Compute: fixed/default resources                                                 │                           │
+│                           │ Compute: 4 CPU / 8.0G  (Mjolnir's default size)                                  │                           │
 │                           │                                                                                  │                           │
 │                           │ Attached directories: 0                                                          │                           │
 │                           │                                                                                  │                           │
@@ -53,7 +53,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │  Stopped  podman  codex-  │ Profile: codex-1                                                                 │                           │
 │  │ No messages yet        │ Project: hel                                                                     │                           │
 │  │                        │ Target: podman (local Podman)                                                    │                           │
-│                           │ Compute: fixed/default resources                                                 │                           │
+│                           │ Compute: 4 CPU / 8.0G  (Mjolnir's default size)                                  │                           │
 │                           │                                                                                  │                           │
 │                           │ Attached directories: 0                                                          │                           │
 │                           │                                                                                  │                           │
@@ -94,7 +94,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │  Stopped  podman  codex-  │ Profile: codex-1                                                                 │                           │
 │  │ No messages yet        │ Project: hel                                                                     │                           │
 │  │                        │ Target: podman (local Podman)                                                    │                           │
-│                           │ Compute: fixed/default resources                                                 │                           │
+│                           │ Compute: 4 CPU / 8.0G  (Mjolnir's default size)                                  │                           │
 │                           │                                                                                  │                           │
 │                           │ Attached directories: 0                                                          │                           │
 │                           │                                                                                  │                           │
@@ -135,7 +135,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │  Stopped  podman  codex-  │ Profile: codex-1                                                                 │                           │
 │  │ No messages yet        │ Project: hel                                                                     │                           │
 │  │                        │ Target: podman (local Podman)                                                    │                           │
-│                           │ Compute: fixed/default resources                                                 │                           │
+│                           │ Compute: 4 CPU / 8.0G  (Mjolnir's default size)                                  │                           │
 │                           │                                                                                  │                           │
 │                           │ Attached directories: 0                                                          │                           │
 │                           │                                                                                  │                           │

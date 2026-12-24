@@ -65,9 +65,9 @@ func (d *DashboardState) advanceNewWizardStep(wizard *NewWizard) DashboardAction
 			return d.advanceNewWizard(wizard)
 		}
 		wizard.form.Focus(stepInitial(wizard.step))
-		action := d.initializeWizardResources(wizard)
+		d.initializeWizardResources(wizard)
 		d.mode = ModeNew{wizard}
-		return action
+		return DashboardActionNone{}
 	case WizardStepBundle:
 		wizard.step = WizardStepReview
 		wizard.form.Focus(WizardControlSubmit)
@@ -84,12 +84,8 @@ func (d *DashboardState) advanceNewWizardStep(wizard *NewWizard) DashboardAction
 		if !ok {
 			panic("selected target index is present in config")
 		}
-		if targetIsSized(target) && wizard.resourceAllocation == nil {
-			notice := l10n.T("Resource sizing is not ready.")
-			if wizard.sizingError != nil {
-				notice = *wizard.sizingError
-			}
-			d.notices.Set(notice)
+		if wizardSizingFailed(wizard, target) {
+			d.notices.Set(*wizard.sizingError)
 			d.mode = ModeNew{wizard}
 			return DashboardActionNone{}
 		}
