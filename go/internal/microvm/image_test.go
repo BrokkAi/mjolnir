@@ -131,3 +131,55 @@ func TestMaintainKeepsTheInUseDiskAndRemovesAnUnkeptUnusedReference(t *testing.T
 		t.Fatalf("refs left: %v", after.Refs)
 	}
 }
+
+// Docker and Podman skip an image entrypoint of exactly one empty word and no
+// other. An image that an older engine stored on this host must follow the
+// same rule, because it is not pulled again.
+func TestAStoredImageStartsWithTheEntrypointThatDockerAndPodmanWouldRun(t *testing.T) {
+	const notFound = "not found in $PATH"
+	shell := []string{"sh", "-c", "exit 0"}
+	for index, testCase := range []struct {
+		entrypoint, cmd, command []string
+		// refusal is part of the error, or empty when the VM's command starts.
+		refusal string
+	}{
+		{entrypoint: []string{""}, command: shell},
+		{entrypoint: []string{""}, cmd: shell},
+		{entrypoint: []string{""}, refusal: "the image has no command"},
+		{entrypoint: []string{"sh"}, command: shell[1:]},
+		{entrypoint: []string{"", "sh"}, command: shell[1:], refusal: notFound},
+		{entrypoint: []string{"", ""}, command: shell, refusal: notFound},
+		{entrypoint: []string{" "}, command: shell, refusal: notFound},
+		// An empty command word is not skipped.
+		{entrypoint: []string{""}, cmd: []string{""}, refusal: notFound},
+	} {
+		layout := NewMicrovmLayout(t.TempDir())
+		id := fmt.Sprintf("%064d", index)
+		microvmWriteTestImage(t, layout, id, microvmTestHostArchitecture(t))
+		image, err := MicrovmImageConfigRead(layout, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		image.Entrypoint, image.Cmd = testCase.entrypoint, testCase.cmd
+		if err := MicrovmWriteJSONAtomic(filepath.Join(layout.Image(id), "config.json"), image); err != nil {
+			t.Fatal(err)
+		}
+
+		state, err := MicrovmBuildState(layout, MicrovmRunSpec{Command: testCase.command}, id, 0)
+		if err == nil {
+			// microvmLaunch sends the guest agent this command.
+			argv := slices.Concat(state.Entrypoint, state.Cmd)
+			harness := newMicrovmHarness()
+			_, err = harness.client(t).Start(MicrovmStartRequest{Argv: argv})
+			if err == nil {
+				// The command's monitor must not outlive the test.
+				microvmWaitFor(t, func() bool { return harness.system.powerOffs.Load() == 1 })
+			}
+		}
+		if testCase.refusal == "" && err != nil ||
+			testCase.refusal != "" && (err == nil || !strings.Contains(err.Error(), testCase.refusal)) {
+			t.Errorf("entrypoint %q, image command %q, command %q: want refusal %q, got %v",
+				testCase.entrypoint, testCase.cmd, testCase.command, testCase.refusal, err)
+		}
+	}
+}

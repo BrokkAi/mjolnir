@@ -3511,15 +3511,7 @@ func formatSuspendDryRun(preflight *core.SuspendPreflight) string {
 			line(l10n.F("    fix: %s", blocker.Remedy))
 		}
 	}
-	if operations := preflight.OperationsToAbort(); len(operations) > 0 {
-		line(l10n.T("in-progress operations (would be aborted):"))
-		for _, operation := range operations {
-			fmt.Fprintf(&out, "  - %s (%s)\n", operation.DisplayName(), operation.Checkout.RepositoryID)
-		}
-	}
-	if notice, ok := preflight.DisplayOperationsLeftBehind(); ok {
-		line(notice)
-	}
+	out.WriteString(formatDryRunOperations(preflight))
 	if untracked := preflight.UntrackedDisplayPaths(); len(untracked) > 0 {
 		heading := l10n.T("would be lost (ignored files are never kept):")
 		if preflight.Raw {
@@ -3529,6 +3521,23 @@ func formatSuspendDryRun(preflight *core.SuspendPreflight) string {
 		for _, path := range untracked {
 			fmt.Fprintf(&out, "  - %s\n", path)
 		}
+	}
+	return out.String()
+}
+
+// formatDryRunOperations is what a suspend or Move dry run says about Git
+// operations in progress: a managed checkout's would be aborted, and a raw
+// checkout's stay there.
+func formatDryRunOperations(preflight *core.SuspendPreflight) string {
+	var out strings.Builder
+	if operations := preflight.OperationsToAbort(); len(operations) > 0 {
+		out.WriteString(l10n.T("in-progress operations (would be aborted):") + "\n")
+		for _, operation := range operations {
+			fmt.Fprintf(&out, "  - %s (%s)\n", core.SanitizeTerminalLine(operation.DisplayName()), core.SanitizeTerminalLine(operation.Checkout.RepositoryID))
+		}
+	}
+	if notice, ok := preflight.DisplayOperationsLeftBehind(); ok {
+		out.WriteString(notice + "\n")
 	}
 	return out.String()
 }

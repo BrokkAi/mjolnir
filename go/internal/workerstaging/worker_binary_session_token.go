@@ -53,7 +53,8 @@ func ConfiguredSessionGithubToken(github *core.GithubConfig) (string, bool, erro
 
 // sessionGithubTokenInstallScript is the INSTALL script of
 // InstallConfiguredSessionGithubToken.
-const sessionGithubTokenInstallScript = `set -eu
+const sessionGithubTokenInstallScript = `export LC_ALL=C
+set -eu
 umask 077
 root=$1
 path=$root/github-token
@@ -87,7 +88,8 @@ func WriteSessionGithubToken(token string, executor core.CommandExecutor, locato
 	command := core.LocatorCommand(core.SshTrafficClassControl, locator, []string{
 		"sh", "-c", sessionGithubTokenInstallScript, "mj-session-github-token", workerRoot,
 	}).WithPurpose("install configured session GitHub token").
-		WithSensitiveStdin([]byte(token + "\n"))
+		WithSensitiveStdin([]byte(token+"\n")).
+		WithWritesPathAt(locator, workerRoot+"/github-token")
 	_, err := targets.ExecuteChecked(executor, command)
 	return err
 }

@@ -528,12 +528,18 @@ func TestEditTargetsFilterProfileStateAndReportNonGitDirectories(t *testing.T) {
 	app := filepath.Join(directory, "app")
 	profile := filepath.Join(directory, "profile")
 	outside := filepath.Join(directory, "notes")
+	// A linked worktree whose repository was deleted.
+	gone := filepath.Join(directory, "worktree")
 	importTestInitializeRepository(t, app, "app")
 	importTestMkdir(t, profile)
 	importTestMkdir(t, outside)
+	importTestMkdir(t, gone)
+	if err := os.WriteFile(filepath.Join(gone, ".git"), []byte("gitdir: ../deleted/.git/worktrees/worktree\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	transcript := ClaudeTranscript{
 		Cwd:         app,
-		EditedPaths: []string{filepath.Join(profile, "memory.md"), filepath.Join(outside, "draft.md")},
+		EditedPaths: []string{filepath.Join(profile, "memory.md"), filepath.Join(outside, "draft.md"), filepath.Join(gone, "main.go")},
 	}
 
 	targets, err := SessionEditTargetsFor(&transcript, profile)
@@ -541,7 +547,7 @@ func TestEditTargetsFilterProfileStateAndReportNonGitDirectories(t *testing.T) {
 		t.Fatal(err)
 	}
 	importTestEqual(t, targets.GitRoots, []string{importTestCanonical(t, app)})
-	importTestEqual(t, targets.NonGitDirs, []string{outside})
+	importTestEqual(t, targets.NonGitDirs, []string{outside, gone})
 }
 
 func TestEditTargetsCompareProfilePathsAfterResolvingSymlinks(t *testing.T) {

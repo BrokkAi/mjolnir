@@ -342,7 +342,10 @@ func patchFromScratch(scratch *ScratchCheckout, executor core.CommandExecutor) (
 			unavailable = &missing
 		}
 	}
-	head := "HEAD"
+	head, err := checkpoint.HeadCommit(&git, scratch.TopLevel)
+	if err != nil {
+		return CheckpointPatch{}, err
+	}
 	patch, exportErr := checkpoint.SessionDiffPatchBytes(&git, scratch.TopLevel, &head, nil)
 	if exportErr != nil {
 		return CheckpointPatch{}, errors.New(exportErr.Error())

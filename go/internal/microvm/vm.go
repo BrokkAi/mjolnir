@@ -386,7 +386,14 @@ func MicrovmBuildState(layout MicrovmLayout, spec MicrovmRunSpec, imageID string
 	if len(cmd) == 0 {
 		cmd = image.Cmd
 	}
-	if len(image.Entrypoint) == 0 && len(cmd) == 0 {
+	// Docker (daemon/create.go) and Podman (makeCommand) both skip an
+	// entrypoint of exactly one empty word. The rule applies here, not at the
+	// pull, so that it also covers images already stored on the host.
+	entrypoint := image.Entrypoint
+	if len(entrypoint) == 1 && entrypoint[0] == "" {
+		entrypoint = nil
+	}
+	if len(entrypoint) == 0 && len(cmd) == 0 {
 		return MicrovmVmState{}, errors.New("the image has no command; give one after the image name")
 	}
 	id, err := microvmRandomID()
@@ -430,7 +437,7 @@ func MicrovmBuildState(layout MicrovmLayout, spec MicrovmRunSpec, imageID string
 		MbxRemote:      mbxRemote,
 		User:           user,
 		WorkingDir:     workingDir,
-		Entrypoint:     image.Entrypoint,
+		Entrypoint:     entrypoint,
 		Cmd:            cmd,
 		Volumes:        volumes,
 		Slot:           slot,

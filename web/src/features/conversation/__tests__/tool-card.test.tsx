@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ToolCallDetailResponse } from '../../../api/types';
 import { entry, jsonResponse, metadata, mockFetch } from '../../../test-utils';
+import { configureLanguage } from '../../../l10n';
 import { useSessionStore } from '../../../stores/useSessionStore';
 import { resetToolDetailCache, ToolCard } from '../ToolCard';
 
@@ -89,6 +90,38 @@ describe('ToolCard', () => {
     await waitFor(() => expect(screen.getByText('hello from terminal')).toBeInTheDocument());
     expect(fetchMock.calls).toHaveLength(1);
     expect(onBeforeExpand).toHaveBeenCalledTimes(2);
+  });
+
+  it('asks again after a change of language, and never keeps an answer asked for in the previous one', async () => {
+    const held: { language: string | null; answer: () => void }[] = [];
+    mockFetch({
+      [DETAIL_PATH]: (_url, init) => new Promise<Response>(resolve => {
+        const language = new Headers(init?.headers).get('accept-language');
+        held.push({ language, answer: () => resolve(jsonResponse(detailPayload(`asked in ${language}`))) });
+      }),
+    });
+    // The app draws its whole tree again when the language changes.
+    const open = () => {
+      const view = render(<ToolCard entry={toolEntry()} sessionId="s1" onBeforeExpand={() => {}} />);
+      fireEvent.click(view.container.querySelector('button')!);
+      return view;
+    };
+    try {
+      const english = open();
+      english.unmount();
+      await configureLanguage('fr');
+      await act(async () => held[0].answer());
+      const french = open();
+      expect(held.map(request => request.language)).toEqual(['en', 'fr']);
+      await act(async () => held[1].answer());
+      expect(await screen.findByText('asked in fr')).toBeInTheDocument();
+      french.unmount();
+      await configureLanguage('en');
+      open();
+      expect(held.map(request => request.language)).toEqual(['en', 'fr', 'en']);
+    } finally {
+      await configureLanguage('en');
+    }
   });
 
   it('shows structured disclosures and diffstat pills without fetching for an untrimmed row', () => {

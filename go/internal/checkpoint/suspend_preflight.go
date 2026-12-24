@@ -93,6 +93,9 @@ func SuspendPreflight(spec *core.WorkerSuspendPreflightSpec, git GitCommandRunne
 		}
 	}
 
+	if move != nil {
+		result.Blockers = append(result.Blockers, moveKeepBlockers(*move)...)
+	}
 	result.Untracked = items.Untracked
 	result.NestedRepositories = items.NestedRepositories
 	result.UntrackedStashes = items.UntrackedStashes
