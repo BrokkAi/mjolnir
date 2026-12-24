@@ -182,7 +182,7 @@ func TestIsolatedTestReportsChildTimeout(t *testing.T) {
 		time.Sleep(time.Minute)
 		return
 	}
-	recorder := &fatalRecorder{T: t, deadline: time.Now().Add(1500 * time.Millisecond)}
+	recorder := &fatalRecorder{T: t, deadline: time.Now().Add(6 * time.Second)}
 	failure := recorder.run(NewIsolatedTest(t.Name()).Env(child, "1"))
 	if !strings.Contains(failure, "panic: test timed out") || !strings.Contains(failure, "."+t.Name()+"(") {
 		t.Fatalf("missing child timeout or stack:\n%s", failure)

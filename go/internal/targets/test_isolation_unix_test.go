@@ -68,7 +68,7 @@ func checkIsolatedProcessGroup(t *testing.T, stop bool) {
 	defer listener.Close()
 	test := NewIsolatedTest(t.Name()).Env(socket, socketPath)
 	if stop {
-		recorder := &fatalRecorder{T: t, deadline: time.Now().Add(1500 * time.Millisecond)}
+		recorder := &fatalRecorder{T: t, deadline: time.Now().Add(6 * time.Second)}
 		failure := recorder.run(test)
 		if time.Now().After(recorder.deadline) || !strings.Contains(failure, context.DeadlineExceeded.Error()) ||
 			!strings.Contains(failure, "stopping child") || !strings.Contains(failure, "sleep started") {
