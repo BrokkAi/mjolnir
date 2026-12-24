@@ -1,56 +1,32 @@
-import type { FailureIdentity } from '../../../web/src/api/types.ts';
+import type { DecisionCard, PriorityItem } from '../../../web/src/api/types.ts';
 
-/** A missing baseline is the first snapshot, not a set of new alerts. */
 export interface AttentionBaseline {
   incarnation: string;
-  entries: Map<string, string>;
+  groups: Map<string, string>;
 }
 
 export function advanceAttention(
   previous: AttentionBaseline | null,
   incarnation: string,
-  entries: Map<string, string>,
-): { baseline: AttentionBaseline; changed: string[] } {
-  const prior = previous?.incarnation === incarnation ? previous.entries : null;
-  return {
-    baseline: { incarnation, entries },
-    changed: prior ? [...entries].filter(([id, value]) => prior.get(id) !== value).map(([id]) => id) : [],
-  };
-}
-
-export interface DecisionOfferControls {
-  recommendedOptionId?: string;
-  canReply: boolean;
-  canDismiss: boolean;
-}
-
-/** The actions an alert may offer for a decision; Priority enforces the same rules on submit. */
-export function decisionOfferControls(card: {
-  kind?: string;
-  options: readonly { recommended?: boolean; id: string }[];
-}): DecisionOfferControls {
-  const recommended = card.options.find(option => option.recommended);
-  return {
-    ...(recommended ? { recommendedOptionId: recommended.id } : {}),
-    canReply: true,
-    canDismiss: card.kind !== 'review_checkin',
-  };
-}
-
-/** The controls a decision alert offers; a change replaces its notification once. */
-export function decisionAttentionIdentity(card: {
-  kind?: string;
-  options: readonly { recommended?: boolean; id: string }[];
-}): string {
-  return JSON.stringify(decisionOfferControls(card));
-}
-
-export function failureIsCurrent(current: FailureIdentity, offered: FailureIdentity): boolean {
-  return current.generation === offered.generation && current.state === offered.state &&
-    current.last_error === offered.last_error;
-}
-
-export function muteDisposition(alreadyMuted: boolean, alertVisible: boolean): 'done' | 'mute' | 'stale' {
-  if (alreadyMuted) return 'done';
-  return alertVisible ? 'mute' : 'stale';
+  items: readonly PriorityItem[],
+  cards: ReadonlyMap<string, DecisionCard>,
+) {
+  const prior = previous?.incarnation === incarnation ? previous.groups : null;
+  const groups = new Map<string, string>();
+  const changed: { item: PriorityItem; card?: DecisionCard }[] = [];
+  for (const item of items) {
+    // Seed even unloaded decisions on the first snapshot. Later, wait for
+    // a new decision's card without forgetting a previously seen decision.
+    const group = prior?.get(item.id);
+    if (prior && group !== item.session_id) {
+      const card = item.decision_id ? cards.get(item.decision_id) : undefined;
+      if (item.kind === 'decision' && !card) {
+        if (group !== undefined) groups.set(item.id, group);
+        continue;
+      }
+      changed.push({ item, card });
+    }
+    groups.set(item.id, item.session_id);
+  }
+  return { baseline: { incarnation, groups }, changed };
 }

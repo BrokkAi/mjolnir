@@ -2,14 +2,10 @@
 // fact here comes from a row the daemon computed; nothing is recomputed that
 // the daemon already decided (attention, verdicts, capabilities).
 
-import { isParkedRoot, type DecisionCard, type SessionAttention, type SessionRow, type SnapshotMetadata } from '@/api/types';
+import { isParkedRoot, type PriorityItem, type SessionAttention, type SessionRow, type SnapshotMetadata } from '@/api/types';
 import { sessionActivityLabel } from '@/features/dashboard/SessionCard';
 import { t, tf } from '@/l10n';
 import { compareSessionCreation } from '../../../web/src/features/conversation/sessionOrder';
-
-export function countsDecisionCard(card: DecisionCard, row: SessionRow | undefined): row is SessionRow {
-  return row !== undefined && card.status === 'open' && card.hidden_in_priority !== true;
-}
 
 const RANK: Record<SessionAttention, number> = {
   needs_input: 0,
@@ -27,21 +23,16 @@ export function rank(attention: SessionAttention): number {
   return RANK[attention] ?? 6;
 }
 
-export function visibleDecisionCounts(cards: readonly DecisionCard[], rows: Record<string, SessionRow>): Map<string, number> {
-  const counts = new Map<string, number>();
-  for (const card of cards) {
-    if (!countsDecisionCard(card, rows[card.session_id])) continue;
-    counts.set(card.session_id, (counts.get(card.session_id) ?? 0) + 1);
+/** Each session's open decisions in the daemon's Notifications list, newest first. */
+export function decisionsBySession(items: readonly PriorityItem[]): Map<string, string[]> {
+  const decisions = new Map<string, string[]>();
+  for (const item of items) {
+    if (item.kind !== 'decision' || !item.decision_id) continue;
+    const ids = decisions.get(item.session_id);
+    if (ids) ids.push(item.decision_id);
+    else decisions.set(item.session_id, [item.decision_id]);
   }
-  return counts;
-}
-
-export function newestDecisionForSession(
-  cards: readonly DecisionCard[],
-  rows: Record<string, SessionRow>,
-  sessionId: string,
-): DecisionCard | undefined {
-  return cards.find(card => card.session_id === sessionId && countsDecisionCard(card, rows[sessionId]));
+  return decisions;
 }
 
 /** A suspend in progress is not agent work, even while the daemon reports its transition as working. */
@@ -51,8 +42,7 @@ export function isSuspending(row: SessionRow): boolean {
     row.verdict?.transition === 'suspending';
 }
 
-export function effectiveAttention(row: SessionRow, decisionCounts?: ReadonlyMap<string, number>): SessionAttention {
-  void decisionCounts;
+export function effectiveAttention(row: SessionRow): SessionAttention {
   if (isSuspending(row) && row.attention === 'working') return 'inactive';
   return row.attention;
 }
@@ -84,7 +74,7 @@ export interface Tree {
   treeAttention: (row: SessionRow) => SessionAttention;
 }
 
-export function buildTree(rows: Record<string, SessionRow>, decisionCounts?: ReadonlyMap<string, number>): Tree {
+export function buildTree(rows: Record<string, SessionRow>): Tree {
   const children = new Map<string, SessionRow[]>();
   const roots: SessionRow[] = [];
   for (const row of Object.values(rows)) {
@@ -100,10 +90,10 @@ export function buildTree(rows: Record<string, SessionRow>, decisionCounts?: Rea
   for (const list of children.values()) list.sort(compareSessionCreation);
   const childrenOf = (id: string) => children.get(id) ?? [];
   const treeAttention = (row: SessionRow): SessionAttention => {
-    let best = effectiveAttention(row, decisionCounts);
+    let best = effectiveAttention(row);
     const visit = (id: string) => {
       for (const child of childrenOf(id)) {
-        const attention = effectiveAttention(child, decisionCounts);
+        const attention = effectiveAttention(child);
         if (rank(attention) < rank(best)) best = attention;
         visit(child.id);
       }

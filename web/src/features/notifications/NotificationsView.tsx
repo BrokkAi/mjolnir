@@ -24,6 +24,7 @@ import {
   decisionSessionStatusLabel,
   openRouteFor,
   priorityDestination,
+  priorityTargetSessionId,
   relativeTime,
 } from './notificationsLogic';
 
@@ -626,11 +627,12 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
                     </ActionCardShell>}</li>;
                   }
                   if (item.kind === 'elicitation' && item.form) {
+                    const holder = priorityTargetSessionId(item);
                     const notificationCard: NotificationCard = {
-                      badge: 'needs_input', entries: [], dismissal: null, holder: item.form.holder, has_decision_form: true,
+                      badge: 'needs_input', entries: [], dismissal: null, holder, has_decision_form: true,
                       form: { source: 'elicitation', request_id: item.form.request_id, raised_at_ms: item.form.raised_at_ms, message: item.form.message },
                     };
-                    const formRow = { ...row, form_holder: item.target_session_id || item.form.holder, notification_card: notificationCard };
+                    const formRow = { ...row, form_holder: holder, notification_card: notificationCard };
                     return <li key={item.id} {...shared}><InlineElicitationCard row={formRow} workspaceName={workspaceName} now={now} active={id === activeId} onSkip={item.actions.skip ? () => skip(item) : undefined} /></li>;
                   }
                   return <li key={item.id} {...shared}><FollowUpCard item={item} row={row} workspaceName={workspaceName} now={now} active={id === activeId} onSkip={() => skip(item)} /></li>;

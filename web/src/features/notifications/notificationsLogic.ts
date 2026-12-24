@@ -3,11 +3,23 @@
 import type {
   FailureIdentity,
   NotificationMessageSelector,
+  PriorityItem,
   PriorityMessageRef,
   SessionAttention,
   SessionRow,
 } from '../../api/types';
 import { activeLocale, t, tc, tn } from '../../l10n';
+
+// A question can appear under a different session from the one that holds it.
+export function priorityTargetSessionId(item: PriorityItem): string {
+  return item.target_session_id || item.form?.holder || item.session_id;
+}
+
+export function followUpLabel(item: PriorityItem) {
+  if (item.form || item.kind === 'native') return { category: 'ready', label: t('Needs input') } as const;
+  if (item.reasons?.includes('answer')) return { category: 'answer', label: t('Answer') } as const;
+  return { category: 'completed', label: item.kind === 'update' ? t('Update') : t('Work complete') } as const;
+}
 
 export type InboxBadge = 'needs_input' | 'important' | 'failed' | 'unreachable' | 'attention';
 

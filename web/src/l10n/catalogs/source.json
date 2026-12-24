@@ -1293,7 +1293,7 @@
     },
     "Answer": {
       "in": [
-        "web/src/features/notifications/FollowUpCard.tsx"
+        "web/src/features/notifications/notificationsLogic.ts"
       ]
     },
     "Answer sent.": {
@@ -1310,6 +1310,11 @@
     "Answer the highlighted fields before submitting.": {
       "in": [
         "web/src/features/elicitation/ElicitationCard.tsx"
+      ]
+    },
+    "Answers": {
+      "in": [
+        "desktop/electron/main.ts"
       ]
     },
     "Anyone who scans this can run your sessions. Do not share a screenshot of it.": {
@@ -2792,7 +2797,6 @@
     },
     "Dismiss failure": {
       "in": [
-        "desktop/electron/main.ts",
         "desktop/src/app/SessionMenu.tsx",
         "web/src/features/conversation/ConversationHeader.tsx",
         "web/src/features/dashboard/SessionCard.tsx"
@@ -4251,7 +4255,6 @@
     "Needs input": {
       "in": [
         "web/src/features/dashboard/SessionCard.tsx",
-        "web/src/features/notifications/FollowUpCard.tsx",
         "web/src/features/notifications/notificationsLogic.ts"
       ]
     },
@@ -6912,16 +6915,6 @@
         "web/src/stores/useSessionStore.ts"
       ]
     },
-    "The session failed.": {
-      "in": [
-        "desktop/src/app/systemAttention.ts"
-      ]
-    },
-    "The session needs you.": {
-      "in": [
-        "desktop/src/app/systemAttention.ts"
-      ]
-    },
     "The session reported an error.": {
       "in": [
         "web/src/features/conversation/SessionInfoSheet.tsx"
@@ -7539,8 +7532,8 @@
     },
     "Update": {
       "in": [
-        "web/src/features/notifications/FollowUpCard.tsx",
-        "web/src/features/notifications/NotificationsView.tsx"
+        "web/src/features/notifications/NotificationsView.tsx",
+        "web/src/features/notifications/notificationsLogic.ts"
       ]
     },
     "Update Mjolnir": {
@@ -7727,7 +7720,7 @@
     },
     "Work complete": {
       "in": [
-        "web/src/features/notifications/FollowUpCard.tsx"
+        "web/src/features/notifications/notificationsLogic.ts"
       ]
     },
     "Worker models": {

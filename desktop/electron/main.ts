@@ -11,7 +11,7 @@ import { autoUpdater } from 'electron-updater';
 import { AppUpdateTracker, IDLE_APP_UPDATE } from './appUpdate.ts';
 import { Connections, type ConnectRemoteResult, type Persisted, type StoredConnection } from './connections.ts';
 import { findMj, installerDirectory, type Fetch, type Probe } from './daemon.ts';
-import { parseDeepLink, type DeepLinkTarget } from './deeplink.ts';
+import { parseDeepLink, validLinkId, type DeepLinkTarget } from './deeplink.ts';
 import { installerEnvironment, installerFor, installMjolnir } from './installer.ts';
 import { activeLanguage, setLanguage, t, tc, tf } from './l10n.ts';
 import { forward, isDaemonPath } from './proxy.ts';
@@ -20,12 +20,12 @@ import { DesktopPrefsStore } from './prefs.ts';
 import { WindowStateStore, resolveInitialBounds, clampZoomLevel, windowAppearanceFor, ZOOM_STEP } from './windowState.ts';
 import { buildContextMenuTemplate, isSafeHttpUrl } from './contextMenu.ts';
 import { CrashRecoveryTracker } from './crashRecovery.ts';
-import { actionScope, documentScope, AttentionContexts, type AttentionContext, type SystemAttention } from './attentionContext.ts';
+import { actionScope, documentScope, stillOffered, AttentionContexts, type AttentionContext, type SystemAttention } from './attentionContext.ts';
 import { PendingOpen } from './pendingOpen.ts';
 import { probeLinuxTrayHost } from './linuxTray.ts';
 import { shouldHideWindowOnClose, TrayController, type TrayTarget } from './tray.ts';
 import { GlobalShortcutManager, type ShortcutStatus } from './shortcuts.ts';
-import { NotificationManager, type NotificationOffer } from './notifications.ts';
+import { NotificationManager, notificationTarget, type DesktopNotification } from './notifications.ts';
 import { parseBadgePayload } from './badge.ts';
 
 const SCHEME = 'mj';
@@ -804,32 +804,21 @@ function validContext(value: unknown): value is AttentionContext {
     && attentionContexts.matches(value as unknown as AttentionContext, connections.selectedId);
 }
 
-function validTarget(value: unknown): value is DeepLinkTarget {
-  if (!isRecord(value)) return false;
-  const id = (v: unknown) => typeof v === 'string' && /^[A-Za-z0-9_-]+$/.test(v);
-  if (value.kind === 'session') return id(value.sessionId);
-  return value.kind === 'priority' && (value.tab === null || value.tab === 'activity' || value.tab === 'notifications') && (value.decisionId === null || id(value.decisionId));
+function validNotificationItem(value: Record<string, unknown>): boolean {
+  return typeof value.itemId === 'string' && !!value.itemId && typeof value.sessionId === 'string' && !!value.sessionId
+    && validLinkId(value.targetSessionId);
 }
 
-function validFailure(value: unknown): boolean {
-  return isRecord(value) && Number.isSafeInteger(value.generation) && typeof value.state === 'string' &&
-    (value.last_error == null || typeof value.last_error === 'string');
-}
-
-function validOffer(value: unknown): value is NotificationOffer & { foregroundRelevant: boolean } {
-  if (!isRecord(value) || !validContext(value.context) || !validTarget(value.target)
-    || typeof value.incarnation !== 'string' || !value.incarnation || typeof value.sessionId !== 'string' || !value.sessionId
-    || typeof value.title !== 'string' || typeof value.body !== 'string' || typeof value.foregroundRelevant !== 'boolean'
-    || !['decision', 'ready', 'completed'].includes(String(value.category))
-    || (value.canMute !== undefined && typeof value.canMute !== 'boolean')
-    || (value.failure !== undefined && !validFailure(value.failure))) return false;
-  if (value.decision !== undefined) {
-    if (!isRecord(value.decision) || typeof value.decision.decisionId !== 'string' || !value.decision.decisionId
-      || typeof value.decision.canReply !== 'boolean'
-      || (value.decision.canDismiss !== undefined && typeof value.decision.canDismiss !== 'boolean')
-      || (value.decision.recommendedOptionId !== undefined && typeof value.decision.recommendedOptionId !== 'string')) return false;
-  }
-  return true;
+function validOffer(value: unknown): value is DesktopNotification {
+  if (!isRecord(value) || !validContext(value.context) || !validNotificationItem(value)
+    || typeof value.incarnation !== 'string' || !value.incarnation
+    || typeof value.title !== 'string' || typeof value.body !== 'string' || typeof value.foregroundRelevant !== 'boolean') return false;
+  if (value.category !== 'decision') return value.decision === undefined &&
+    (value.category === 'ready' || value.category === 'answer' || value.category === 'completed');
+  const decision = value.decision;
+  return isRecord(decision) && validLinkId(decision.decisionId)
+    && typeof decision.canDismiss === 'boolean'
+    && (decision.recommendedOptionId === undefined || typeof decision.recommendedOptionId === 'string');
 }
 
 let currentTrayState: Omit<SystemAttention, 'image'> | null = null;
@@ -855,7 +844,7 @@ function applyDesktopPrefs(): void {
       getConnectionId: () => connections.selectedId,
       actions: {
         openPriority: () => openTarget({ kind: 'priority', tab: null, decisionId: null }),
-        openTarget: target => openTarget(target.decisionId ? { kind: 'priority', tab: 'notifications', decisionId: target.decisionId } : { kind: 'session', sessionId: target.sessionId }),
+        openTarget: target => openTarget(notificationTarget(target.targetSessionId, target.decisionId)),
         show: showWindow,
         setAway: away => { if (rendererReady) { showWindow(); send('mj:command', away ? 'go-afk' : 'end-afk'); } else notificationNotice(t('Open Mjolnir before changing your AFK status.')); },
         setMinimizeToTray: enabled => { void desktopPrefs.update({ minimizeToTray: enabled }).then(next => { applyDesktopPrefs(); send('mj:prefs-changed', next); }).catch((error: unknown) => { applyDesktopPrefs(); reportSystemError(tf('Could not save desktop settings: %s', String(error))); }); },
@@ -896,8 +885,8 @@ function setupSystemIntegration(): void {
     },
   });
   notificationsReady = NotificationManager.create(Notification, process.platform, () => ({
-      urgentDecisions: t('Urgent decisions'), readyForInput: t('Ready for input'), completedSessions: t('Completed sessions'),
-      acceptRecommendation: t('Accept recommendation'), dismiss: t('Dismiss'), dismissFailure: t('Dismiss failure'), muteSession: t('Mute session'), reply: t('Reply'),
+      urgentDecisions: t('Urgent decisions'), readyForInput: t('Ready for input'), answers: t('Answers'), completedSessions: t('Completed sessions'),
+      acceptRecommendation: t('Accept recommendation'), dismiss: t('Dismiss'), muteSession: t('Mute session'), reply: t('Reply'),
     }), {
       onOpen: (connectionId, target) => {
         void openNotification(connectionId, target).catch((error: unknown) => reportSystemError(tf('Could not open notification: %s', String(error))));
@@ -910,7 +899,6 @@ function setupSystemIntegration(): void {
     }).then(manager => {
       if (quitting) { manager.dispose(); return null; }
       notifications = manager;
-      if (currentTrayState?.connected) manager.retain(currentTrayState.connectionId, currentTrayState.urgent);
       return manager;
     }).catch((error: unknown) => { reportSystemError(tf('Could not initialize desktop notifications: %s', String(error))); return null; });
   applyDesktopPrefs();
@@ -942,7 +930,8 @@ function registerAttentionIpc(): void {
     if (!isPrimary(event) || !isRecord(input) || !validContext(input) || !Array.isArray(input.urgent)
       || typeof input.connected !== 'boolean' || typeof input.away !== 'boolean' || !Number.isSafeInteger(input.working) || (input.working as number) < 0) return;
     const badge = parseBadgePayload(input.count, input.image);
-    if (!badge || !input.urgent.every(item => isRecord(item) && typeof item.sessionId === 'string' && typeof item.label === 'string' && (item.decisionId === undefined || typeof item.decisionId === 'string'))) return;
+    if (!badge || !input.urgent.every(item => isRecord(item) && validNotificationItem(item) &&
+      typeof item.label === 'string' && (item.decisionId === undefined || validLinkId(item.decisionId)))) return;
     currentTrayState = { connectionId: input.connectionId as string, epoch: input.epoch as string, connected: input.connected,
       count: input.connected ? badge.count : 0, working: input.connected ? input.working as number : 0,
       urgent: input.connected ? input.urgent as TrayTarget[] : [], away: input.connected && input.away };
@@ -957,10 +946,7 @@ function registerAttentionIpc(): void {
     if (window?.isFocused() && (input.foregroundRelevant || !prefs.notifyUnfocusedSessions)) return;
     const offer = { ...input, silent: !prefs.notificationSound };
     void notificationsReady?.then(manager => {
-      const stillUrgent = currentTrayState?.connected && currentTrayState.urgent.some(item =>
-        input.target.kind === 'session'
-          ? item.sessionId === input.target.sessionId && item.decisionId === undefined
-          : item.decisionId === input.target.decisionId && item.sessionId === input.sessionId);
+      const stillUrgent = currentTrayState?.connected && stillOffered(currentTrayState.urgent, input);
       if (manager && stillUrgent && rendererReady && attentionContexts.matches(input.context, connections.selectedId)
         && (!window?.isFocused() || (!input.foregroundRelevant && desktopPrefs.get().notifyUnfocusedSessions))) manager.offer(offer);
     }).catch(reportNotificationFailure);

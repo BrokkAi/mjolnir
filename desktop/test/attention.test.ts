@@ -13,11 +13,9 @@ test('daemon needs-input attention stays a question and lifts the parent', async
     plugins: [{ name: 'renderer-boundaries', setup(build) {
       build.onResolve({ filter: /^@\// }, args => ({ path: args.path, namespace: 'stub' }));
       build.onLoad({ filter: /.*/, namespace: 'stub' }, args => ({
-        contents: args.path.endsWith('/selectors')
-          ? 'export const countsDecisionCard = (card, row) => !!row && card.status === "open" && !card.hidden_in_priority;'
-          : args.path.endsWith('/l10n')
-            ? 'export const t = x => x; export const tf = x => x;'
-            : 'export const sessionActivityLabel = () => "activity label"; export const isParkedRoot = () => false;',
+        contents: args.path.endsWith('/l10n')
+          ? 'export const t = x => x; export const tf = x => x;'
+          : 'export const sessionActivityLabel = () => "activity label"; export const isParkedRoot = () => false;',
         loader: 'js',
       }));
     } }],
@@ -26,8 +24,8 @@ test('daemon needs-input attention stays a question and lifts the parent', async
   const parent = { id: 'parent', attention: 'working', created_at: '2026-01-01T00:00:00Z' };
   const child = { id: 'child', subagent_parent_id: 'parent', attention: 'needs_input', created_at: '2026-01-01T00:00:01Z' };
   const suspended = { id: 'suspended', lifecycle: 'suspended', attention: 'needs_input', created_at: '2026-01-01T00:00:02Z' };
-  assert.equal(model.effectiveAttention(child, new Map([['child', 1]])), 'needs_input');
-  assert.equal(model.effectiveAttention(suspended, new Map([['suspended', 1]])), 'needs_input');
+  assert.equal(model.effectiveAttention(child), 'needs_input');
+  assert.equal(model.effectiveAttention(suspended), 'needs_input');
   assert.equal(model.buildTree({ parent, child }).treeAttention(parent), 'needs_input');
 
   for (const suspending of [
