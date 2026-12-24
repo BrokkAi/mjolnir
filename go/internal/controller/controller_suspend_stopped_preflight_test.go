@@ -49,6 +49,11 @@ func TestParkedSuspendPreflightStartsStoppedContainerBeforeProbe(t *testing.T) {
 				}
 				running = true
 				return core.CommandOutput{}, nil
+			case "probe running Mjolnir session container":
+				if !running {
+					t.Fatalf("probed container before start: %v", commands)
+				}
+				return core.CommandOutput{}, nil
 			default:
 				return core.CommandOutput{}, probe
 			}
@@ -65,9 +70,21 @@ func TestParkedSuspendPreflightStartsStoppedContainerBeforeProbe(t *testing.T) {
 			if !errors.Is(err, probe) {
 				t.Fatalf("preflight error = %v, commands %v", err, commands)
 			}
-			want := []string{"check for Mjolnir session container", "inspect Mjolnir session container", "start stopped Mjolnir session container", "inspect Mjolnir session container"}
-			if len(commands) < 5 || !slices.Equal(commands[:4], want) {
+			if strings.Contains(err.Error(), "prepare suspend target") {
+				t.Fatalf("preflight stopped inside target preparation instead of reaching suspend probe: %v, commands %v", err, commands)
+			}
+			want := []string{
+				"check for Mjolnir session container",
+				"inspect Mjolnir session container",
+				"start stopped Mjolnir session container",
+				"inspect Mjolnir session container",
+				"probe running Mjolnir session container",
+			}
+			if len(commands) < 6 || !slices.Equal(commands[:5], want) {
 				t.Fatalf("commands = %v", commands)
+			}
+			if commands[5] == "probe running Mjolnir session container" {
+				t.Fatalf("expected subsequent suspend probe after recovery, got %v", commands)
 			}
 		}
 	}
