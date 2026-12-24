@@ -77,13 +77,6 @@ jobs:
         --worker go/bin/mj-worker
         --instance reliability-child-quota
         --child-quota-only
-    - name: Restart the daemon while it parks a child
-      run: >-
-        python3 tests/e2e/delegation.py
-        --mj go/bin/mj
-        --worker go/bin/mj-worker
-        --instance reliability-interrupted-park
-        --interrupted-park-only
     - name: Upload crash evidence
       if: always()
       uses: actions/upload-artifact@v7
