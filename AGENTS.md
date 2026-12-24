@@ -469,7 +469,10 @@ in the commit body.
   and still matches a grant to the owning server rather than the call title.
   It also checks that a new or loaded session still offers those servers' tools
   under their own names, which agy does for the servers listed in
-  `_meta.antigravity.eagerMcpServers`.
+  `_meta.antigravity.eagerMcpServers`. Also run
+  `python3 tests/e2e/antigravity_account_verification.py` on Linux to check
+  that `agy -p /usage --output-format json` still puts the Google verification
+  URL on the last line of `error`, as `antigravityVerificationURL` expects.
 - Muse: update `go/internal/harnessinstall/assets/muse/runtime.json`, which the
   managed installer uses to verify the native binary.
 - Copilot CLI: update `CopilotVersion` and

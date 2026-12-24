@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // Hard-won: 1b077959: refused credentials allowed ten more doomed children to spawn on the same profile.
@@ -49,6 +51,61 @@ func TestSpawnRefusesAProfileWhoseLoginIsKnownToBeRefused(t *testing.T) {
 	}
 	if got := exports.registeredRequest(t).ProfileID; got != "parent" {
 		t.Fatalf("profile = %s", got)
+	}
+}
+
+// Hard-won: #2064: an account Google wants verified fails every turn, but its quota read as unknown or as its last good reading, so load balancing offered it.
+func TestAProfileWaitingForAccountVerificationIsNotOfferedUntilAProbeSucceeds(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	backend, _ := selectionBackend(t, sameModels)
+	setReport := func(edit func(*wiretypes.ProfileQuota)) {
+		reports := backend.quotaReports.Lock()
+		defer backend.quotaReports.Unlock()
+		publication := (*reports)["codex-high"]
+		if publication.LastGood == nil {
+			publication.LastGood = publication.Report
+		}
+		report := *publication.LastGood
+		edit(&report)
+		publication.Report = &report
+		(*reports)["codex-high"] = publication
+	}
+	offered := func() bool {
+		t.Helper()
+		candidates, err := backend.SubagentCandidates(t.Context(), "parent", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := slices.ContainsFunc(candidates.Offered, func(candidate accounts.SubagentCandidate) bool { return candidate.ProfileID == "codex-high" })
+		explained := slices.ContainsFunc(candidates.Unavailable, func(entry [2]string) bool {
+			return entry[0] == "codex-high" && strings.Contains(entry[1], "mj quota --profile codex-high")
+		})
+		if found == explained {
+			t.Fatalf("offered %t, explained %t: %v", found, explained, candidates.Unavailable)
+		}
+		return found
+	}
+	setReport(func(report *wiretypes.ProfileQuota) {
+		failure, page := "account verification required", "https://accounts.google.com/v3/signin/continue"
+		report.Windows, report.Error, report.AccountVerificationURL = nil, &failure, &page
+	})
+	if offered() {
+		t.Fatal("an unverified account was offered")
+	}
+	// Reserve planning does not count its last good allowance either.
+	func() {
+		reports := backend.quotaReports.Lock()
+		defer backend.quotaReports.Unlock()
+		publication := (*reports)["codex-high"]
+		if report := accounts.SchedulingReport(&publication, int64(core.EpochSeconds())); report != nil {
+			t.Fatalf("scheduling trusts %+v", report)
+		}
+	}()
+	setReport(func(*wiretypes.ProfileQuota) {})
+	if !offered() {
+		t.Fatal("a verified account was not offered again")
 	}
 }
 

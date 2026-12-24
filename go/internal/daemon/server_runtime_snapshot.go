@@ -516,6 +516,7 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 			RefreshedAtEpochSeconds:      quota.RefreshedAtEpochSeconds,
 			RateLimitedUntilEpochSeconds: quota.RateLimitedUntilEpochSeconds,
 			HasError:                     quota.Error != nil,
+			AccountVerificationURL:       quota.AccountVerificationURL,
 			AccountIdentityHash:          accounts.QuotaAccountIdentity(profileConfig, &quota),
 		}
 		if next, ok := quota.NextCheckAt(); ok {

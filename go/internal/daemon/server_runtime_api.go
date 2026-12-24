@@ -852,7 +852,8 @@ func (q *quotaWait) wait(ctx context.Context) error {
 }
 
 // Partition `ids` into eligible profiles and those unavailable because
-// their login was refused or their required native login file is missing.
+// their login was refused, their required native login file is missing, or
+// the provider refuses the account until its owner verifies it.
 //
 // Runs filesystem checks on a blocking thread pool so the Tokio reactor
 // never blocks on disk I/O.
@@ -882,6 +883,16 @@ func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, ids []struct {
 	eligible := make([]profileKind, 0, len(ids))
 	var unavailable []profileReason
 	var toCheck []pendingCheck
+	unverified := map[string]struct{}{}
+	func() {
+		reports := a.quotaReports.Lock()
+		defer a.quotaReports.Unlock()
+		for id, publication := range *reports {
+			if publication.Report != nil && publication.Report.AccountVerificationURL != nil {
+				unverified[id] = struct{}{}
+			}
+		}
+	}()
 	func() {
 		rejected := a.rejectedLogins.Lock()
 		defer a.rejectedLogins.Unlock()
@@ -889,6 +900,11 @@ func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, ids []struct {
 			profileID, harness := id.V0, id.V1
 			if reason, found := rejected.Refusal(profileID); found {
 				unavailable = append(unavailable, profileReason{profileID, reason})
+				continue
+			}
+			if _, found := unverified[profileID]; found {
+				unavailable = append(unavailable, profileReason{profileID,
+					fmt.Sprintf("the provider requires account verification; run `mj quota --profile %s` for the link", profileID)})
 				continue
 			}
 			var profile *core.HarnessProfile

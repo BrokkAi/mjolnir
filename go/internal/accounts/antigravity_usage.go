@@ -7,9 +7,11 @@ package accounts
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -127,10 +129,36 @@ func AntigravityUsageQuery(ctx context.Context, home string, environment map[str
 	if err != nil {
 		return nil, fmt.Errorf("run agy /usage: %w", err)
 	}
-	if output.Status == nil || !output.Status.Success() {
+	return antigravityUsageRead(&output)
+}
+
+// antigravityUsageRead reads what `agy /usage` printed. agy reports a
+// refusal as its JSON result and a nonzero exit; only a failure before that
+// leaves the reason on stderr alone.
+func antigravityUsageRead(output *core.ProcessOutput) ([]wiretypes.QuotaWindow, error) {
+	if (output.Status == nil || !output.Status.Success()) && !json.Valid(output.Stdout) {
 		return nil, fmt.Errorf("agy /usage failed: %s", strings.TrimSpace(strings.ToValidUTF8(string(output.Stderr), "�")))
 	}
 	return antigravityUsageParse(output.Stdout)
+}
+
+// antigravityVerificationURL is the Google page where the account's owner
+// verifies it, when agy's refusal asks for that. agy has no field for this
+// state: it ends the refusal's text with the link Google sent. The link's
+// place and host decide, never the wording, which varies. Only Google's
+// sign-in host counts, so no other text or link can pass for the page.
+// tests/e2e/antigravity_account_verification.py checks this against the
+// pinned agy.
+func antigravityVerificationURL(refusal string) (string, bool) {
+	link := refusal[strings.LastIndexByte(refusal, '\n')+1:]
+	if strings.ContainsFunc(link, func(r rune) bool { return r <= ' ' || r > '~' }) {
+		return "", false
+	}
+	page, err := url.Parse(link)
+	if err != nil || page.Scheme != "https" || page.Host != "accounts.google.com" || page.User != nil {
+		return "", false
+	}
+	return link, true
 }
 
 // antigravityBucket is one allowance agy reported.
@@ -165,6 +193,9 @@ func antigravityUsageParse(bytes []byte) ([]wiretypes.QuotaWindow, error) {
 		reason, ok := jvStr(jvGet(response, "error"))
 		if !ok {
 			reason = "no successful result"
+		}
+		if page, ok := antigravityVerificationURL(reason); ok {
+			return nil, &AccountVerificationRequired{URL: page}
 		}
 		return nil, fmt.Errorf("agy /usage refused the request: %s", reason)
 	}

@@ -196,6 +196,12 @@ type ProfileQuota struct {
 	Extra                   *string          `json:"extra"`
 	Error                   *string          `json:"error"`
 	RefreshedAtEpochSeconds uint64           `json:"refreshed_at_epoch_seconds"`
+	// AccountVerificationURL: the provider refuses this account until its
+	// owner verifies it at this page. Set only beside Error, and only while
+	// that is why the check failed. internal/accounts accepts the page only
+	// on the provider's own sign-in host, so a surface may offer it as a
+	// link.
+	AccountVerificationURL *string `json:"account_verification_url,omitempty"`
 	// RateLimitedUntilEpochSeconds: the provider answered 429 (too many
 	// requests): the daemon will not probe this profile again before this
 	// time. The windows, when there are any, are the last good reading, and
@@ -625,7 +631,7 @@ func (q *ProfileQuota) FiveHourProjectsExhaustion() bool {
 
 func (q *ProfileQuota) Compact() string {
 	if q.Error != nil {
-		return quotaErrorLabel(*q.Error)
+		return string(q.errorText())
 	}
 	seenResets := map[string]bool{}
 	hasLongWindow := slices.ContainsFunc(q.Windows, func(window QuotaWindow) bool {
@@ -668,7 +674,7 @@ func (q *ProfileQuota) ErrorLabel() (string, bool) {
 	if q.Error == nil {
 		return "", false
 	}
-	return quotaErrorLabel(*q.Error), true
+	return string(q.errorText()), true
 }
 
 // DisplayErrorLabel is ErrorLabel in the interface's language, for the
@@ -677,7 +683,7 @@ func (q *ProfileQuota) DisplayErrorLabel() (string, bool) {
 	if q.Error == nil {
 		return "", false
 	}
-	return quotaErrorText(*q.Error).T(), true
+	return q.errorText().T(), true
 }
 
 // QuotaBilling is how a profile is billed.
@@ -702,13 +708,13 @@ func HarnessBilling(harness core.HarnessKind) QuotaBilling {
 	}
 }
 
-// quotaErrorLabel is quotaErrorText in English, as the API and the logs
-// carry it.
-func quotaErrorLabel(err string) string { return string(quotaErrorText(err)) }
-
-// quotaErrorText is what a failed quota reading shows in place of the
-// reading.
-func quotaErrorText(err string) l10n.Text {
+// errorText is what a failed quota reading shows in place of the reading.
+// As a string it is English, as the API and the logs carry it.
+func (q *ProfileQuota) errorText() l10n.Text {
+	if q.AccountVerificationURL != nil {
+		return "verification required"
+	}
+	err := *q.Error
 	// This is the stable user-facing marker emitted by the Claude usage
 	// adapter. Keep the display contract independent of the controller
 	// package.

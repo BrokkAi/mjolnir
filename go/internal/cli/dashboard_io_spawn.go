@@ -28,6 +28,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cli/browser"
+
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -1662,6 +1664,19 @@ func spawnClipboardWrite(text string, updates *async.Unbounded[dashboardIoUpdate
 		func() (struct{}, error) { return unit(chat.WriteText(text)) },
 		func(_ struct{}, err error) dashboardIoUpdate {
 			return dashboardIoUpdateClipboardWritten{err: err}
+		},
+	)
+}
+
+// spawnOpenVerification opens an account verification page off the render
+// loop: the launcher can wait on the browser process.
+func spawnOpenVerification(url string, updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
+	return spawnIO(
+		"open the account verification page",
+		updates,
+		func() (struct{}, error) { return unit(browser.OpenURL(url)) },
+		func(_ struct{}, err error) dashboardIoUpdate {
+			return dashboardIoUpdateVerificationOpened{url: url, err: err}
 		},
 	)
 }

@@ -1,5 +1,6 @@
 === mj quota text ===
 agy (Antigravity, subscription): Week (Ge) 73% left, resets 6d 0h · 5H (Ge) 100% left, resets 5h 0m · Week (Cl) 100% left · 5H (Cl) 100% left · Week (Ar) 40% left, resets 6d 23h · checked 1m ago
+agy-new (Antigravity, unknown): error: verification required. Open this link in a browser signed in to that account, then run `mj quota --refresh`: https://accounts.google.com/v3/signin/continue?plt=FAKE&flowName=GlifWebSignIn · checked 45s ago
 claude (Claude Code, subscription): 5H 62% left, resets 2h 41m · Week 340/500 used, resets 3d 4h · checked 4m ago
 codex (Codex, usage): API · credits $43.2 left · checked 1m ago
 grok (Grok Build, unknown): error: login expired · checked 10m ago
@@ -73,6 +74,23 @@ claude (Claude Code, subscription): 5H 62% left, resets 2h 41m · Week 340/500 u
         "refreshed_at_epoch_seconds": 1799999910
       },
       "detail": "Week (Ge) 73% left, resets 6d 0h · 5H (Ge) 100% left, resets 5h 0m · Week (Cl) 100% left · 5H (Cl) 100% left · Week (Ar) 40% left, resets 6d 23h"
+    },
+    {
+      "profile": "agy-new",
+      "harness": "antigravity",
+      "billing": "unknown",
+      "enabled": true,
+      "probing": false,
+      "report": {
+        "profile_id": "agy-new",
+        "harness": "antigravity",
+        "windows": [],
+        "extra": null,
+        "error": "account verification required",
+        "refreshed_at_epoch_seconds": 1799999955,
+        "account_verification_url": "https://accounts.google.com/v3/signin/continue?plt=FAKE&flowName=GlifWebSignIn"
+      },
+      "detail": "error: verification required. Open this link in a browser signed in to that account, then run `mj quota --refresh`: https://accounts.google.com/v3/signin/continue?plt=FAKE&flowName=GlifWebSignIn"
     },
     {
       "profile": "claude",
@@ -182,6 +200,7 @@ claude (Claude Code, subscription): 5H 62% left, resets 2h 41m · Week 340/500 u
 }
 === mj quota --with-disabled ===
 agy (Antigravity, subscription): Week (Ge) 73% left, resets 6d 0h · 5H (Ge) 100% left, resets 5h 0m · Week (Cl) 100% left · 5H (Cl) 100% left · Week (Ar) 40% left, resets 6d 23h · checked 1m ago
+agy-new (Antigravity, unknown): error: verification required. Open this link in a browser signed in to that account, then run `mj quota --refresh`: https://accounts.google.com/v3/signin/continue?plt=FAKE&flowName=GlifWebSignIn · checked 45s ago
 claude (Claude Code, subscription): 5H 62% left, resets 2h 41m · Week 340/500 used, resets 3d 4h · checked 4m ago
 codex (Codex, usage): API · credits $43.2 left · checked 1m ago
 dsh (DSH, usage, disabled): no quota report yet
