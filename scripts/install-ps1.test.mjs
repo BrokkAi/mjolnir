@@ -199,3 +199,16 @@ function Move-MjFile([string] $from, [string] $to) {
   assert.match(stdout, /attempt 1 replaces old\s+attempt 2 replaces old/);
   assert.deepEqual(files, allNew);
 });
+
+// Hard-won: #2455: an install that failed part way left new workers beside the old mj.
+test('the PowerShell installer puts the old files back when mj.exe stays held', windowsOnly, t => {
+  // This release adds mj-worker.exe, so putting the old files back removes it.
+  const { status, stdout, stderr, files } = replaceInstallation(t, `
+$held = Open-Unshared $installedMj`, { missing: 'mj-worker.exe' });
+  assert.notEqual(status, 0, stdout + stderr);
+  // Windows PowerShell breaks long lines anywhere, words included.
+  const printed = (stdout + stderr).replace(/\s+/g, '');
+  assert.match(printed, /beingusedbyanotherprocess/);
+  assert.doesNotMatch(printed, /couldnotrestore/);
+  assert.deepEqual(files, { 'mj.exe': 'old', 'mj-voice-worker.exe': 'old' });
+});

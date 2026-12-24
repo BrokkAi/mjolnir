@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_VERSION="1.0.8"
+SCRIPT_VERSION="1.0.9"
 
 OWNER="${MJOLNIR_GITHUB_OWNER:-BrokkAi}"
 INSTALL_DIR="${MJOLNIR_INSTALL_DIR:-${INSTALL_DIR:-$HOME/.local/bin}}"
 
 TMP_DIR=""
+STAGE_DIR=""
 OS_FAMILY=""
 ARCH=""
 RUST_TARGET=""
@@ -42,6 +43,9 @@ EOF
 }
 
 cleanup() {
+  if [[ -n "${STAGE_DIR}" ]]; then
+    in_install_dir rm -rf "${STAGE_DIR}" || true
+  fi
   if [[ -n "${TMP_DIR}" && -d "${TMP_DIR}" ]]; then
     rm -rf "${TMP_DIR}"
   fi
@@ -393,26 +397,66 @@ ensure_install_dir_on_path() {
   esac
 }
 
-install_binary() {
+# Run a command that changes INSTALL_DIR, as root when this user cannot.
+in_install_dir() {
+  if [[ -w "$INSTALL_DIR" ]]; then
+    "$@"
+  else
+    sudo "$@"
+  fi
+}
+
+# stage_binary <source> <name>: copy a new file into the staging directory, and
+# keep the installed one there as well.
+stage_binary() {
   local src="$1"
   local name="$2"
   local dest="${INSTALL_DIR}/${name}"
 
-  chmod 0755 "$src"
-  strip_quarantine "$src"
-
-  if [[ -w "$INSTALL_DIR" ]]; then
-    install -m 0755 "$src" "$dest"
-    strip_quarantine "$dest"
-  else
-    command -v sudo >/dev/null 2>&1 || die "cannot write ${INSTALL_DIR}; set INSTALL_DIR to a writable directory"
-    sudo install -m 0755 "$src" "$dest"
-    if [[ "$OS_FAMILY" == "macos" ]] && command -v xattr >/dev/null 2>&1; then
-      sudo xattr -dr com.apple.quarantine "$dest" >/dev/null 2>&1 || true
+  [[ ! -d "$dest" ]] || die "${dest} is a directory"
+  in_install_dir install -m 0755 "$src" "${STAGE_DIR}/new/${name}"
+  if [[ -e "$dest" || -L "$dest" ]]; then
+    # A second link costs no space. A symbolic link, or a file on a filesystem
+    # without hard links, is copied.
+    if [[ -L "$dest" ]] || ! in_install_dir ln "$dest" "${STAGE_DIR}/old/${name}" 2>/dev/null; then
+      in_install_dir cp -pPR "$dest" "${STAGE_DIR}/old/${name}"
     fi
   fi
+}
 
-  log "installed ${name} to ${dest}"
+# replace_binaries <name>...: move every staged file into place, or put the old
+# ones back when one cannot be moved: an mj can refuse a worker of another
+# release (#2455). mj comes last. Until it is in place it is the old one, so if
+# the script is killed here, installing again repairs the installation.
+replace_binaries() {
+  local name
+  local restore
+  local replaced=""
+  local failed=""
+
+  # Ctrl-C between two files would leave only some of them replaced. This takes
+  # moments, so the signals are dropped until it is done, by mv as well.
+  trap '' HUP INT TERM
+  for name in "$@"; do
+    if in_install_dir mv -f "${STAGE_DIR}/new/${name}" "${INSTALL_DIR}/${name}"; then
+      replaced="${name} ${replaced}"
+      continue
+    fi
+    for restore in $replaced; do
+      if [[ -e "${STAGE_DIR}/old/${restore}" || -L "${STAGE_DIR}/old/${restore}" ]]; then
+        in_install_dir mv -f "${STAGE_DIR}/old/${restore}" "${INSTALL_DIR}/${restore}"
+      else
+        in_install_dir rm -f "${INSTALL_DIR}/${restore}"
+      fi || failed="${failed} ${restore}"
+    done
+    if [[ -n "$failed" ]]; then
+      local kept="$STAGE_DIR"
+      STAGE_DIR=""
+      die "cannot replace ${INSTALL_DIR}/${name}, and could not restore${failed}. Files of two releases are installed; run this installer again to repair this. The old files are in ${kept}/old."
+    fi
+    die "cannot replace ${INSTALL_DIR}/${name}. The existing installation was put back."
+  done
+  trap - HUP INT TERM
 }
 
 find_extracted_binary() {
@@ -513,17 +557,36 @@ install_from_asset() {
     die "${bin_name} cannot start on this host. Existing installation was not changed."
   fi
 
+  # Everything that can run out of space or permission happens here, before an
+  # installed file changes. Staging in INSTALL_DIR makes each replacement one
+  # rename.
+  [[ -w "$INSTALL_DIR" ]] || command -v sudo >/dev/null 2>&1 ||
+    die "cannot write ${INSTALL_DIR}; set INSTALL_DIR to a writable directory"
+  STAGE_DIR="$(in_install_dir mktemp -d "${INSTALL_DIR}/.mj-install-XXXXXX")"
+  # Readable when sudo made it, because this script looks for the old files.
+  in_install_dir chmod 0755 "$STAGE_DIR"
+  in_install_dir mkdir -m 0755 "${STAGE_DIR}/new" "${STAGE_DIR}/old"
   local index=0
   for companion in $companion_name; do
-    install_binary "${companion_sources[$index]}" "$companion"
+    stage_binary "${companion_sources[$index]}" "$companion"
     index=$((index + 1))
   done
-  install_binary "$src" "$bin_name"
-  # Cache only an archive that was successfully installed.
-  if [[ -n "$expected" ]]; then
-    mkdir -p "$(dirname "$(stored_checksum_path "$bin_name")")"
-    printf '%s\n' "$expected" > "$(stored_checksum_path "$bin_name")"
-  fi
+  stage_binary "$src" "$bin_name"
+
+  # The stored checksum says that the whole archive is installed, so it goes
+  # before the first file is replaced and comes back after the last.
+  local checksum_record
+  checksum_record="$(stored_checksum_path "$bin_name")"
+  rm -f "$checksum_record"
+  # shellcheck disable=SC2086 # the companions are a list of names
+  replace_binaries $companion_name "$bin_name"
+  for companion in $companion_name "$bin_name"; do
+    log "installed ${companion} to ${INSTALL_DIR}/${companion}"
+  done
+  mkdir -p "$(dirname "$checksum_record")"
+  printf '%s\n' "$expected" > "$checksum_record"
+  # Only now: what an earlier run left behind can hold the one copy of a file.
+  in_install_dir rm -rf "${INSTALL_DIR}"/.mj-install-* || warn "could not remove ${INSTALL_DIR}/.mj-install-*"
 }
 
 install_mjolnir() {

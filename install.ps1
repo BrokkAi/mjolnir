@@ -72,36 +72,54 @@ function Switch-MjFile([string] $source, [string] $target, [string] $aside) {
 }
 
 function Install-MjBinaries($binaries, [string] $installDir) {
-    $ReplacedPrefix = '.mj-replaced-'
-    $controller = $binaries | Where-Object { $_.Name -eq 'mj.exe' }
-        New-Item -ItemType Directory -Path $installDir -Force | Out-Null
-        # Earlier upgrades leave replaced binaries behind while something still
-        # runs them, and Windows refuses to delete those until they exit. An
-        # interrupted run can also leave a staged copy.
-        Get-ChildItem -LiteralPath $installDir -Force |
-            Where-Object { $_.Name.StartsWith($ReplacedPrefix) -or $_.Name.StartsWith('.mj-install-') } |
-            Remove-Item -Force -ErrorAction SilentlyContinue
-
-        # Windows refuses to overwrite a running executable but lets it be
-        # renamed, so each installed file moves aside before its replacement
-        # moves in. Staging in the install directory keeps both renames on one
-        # volume. The controller goes last, once every companion is in place.
-        $ordered = @($binaries | Where-Object { $_.Name -ne 'mj.exe' }) + @($controller)
-        foreach ($binary in $ordered) {
-            $nonce = [Guid]::NewGuid().ToString('N')
-            $destination = Join-Path $installDir $binary.Name
-            $staged = Join-Path $installDir ".mj-install-$($binary.Name)-$nonce"
-            Copy-Item -LiteralPath $binary.FullName -Destination $staged
-            $aside = Join-Path $installDir "$ReplacedPrefix$($binary.Name)-$nonce"
-            try {
-                Switch-MjFile $staged $destination $aside
-            } catch {
-                Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
-                throw
-            }
-            Remove-Item -LiteralPath $aside -Force -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory -Path $installDir -Force | Out-Null
+    # The controller goes last. Until it is in place it is the old one, so if
+    # this process is killed, installing again repairs the installation.
+    $ordered = @($binaries | Where-Object { $_.Name -ne 'mj.exe' }) + @($binaries | Where-Object { $_.Name -eq 'mj.exe' })
+    # Staging in the install directory keeps every move on one volume.
+    $files = @(foreach ($binary in $ordered) {
+        $nonce = [Guid]::NewGuid().ToString('N')
+        [pscustomobject]@{
+            Source = $binary.FullName
+            Target = Join-Path $installDir $binary.Name
+            Staged = Join-Path $installDir ".mj-install-$($binary.Name)-$nonce"
+            Aside  = Join-Path $installDir ".mj-replaced-$($binary.Name)-$nonce"
         }
-
+    })
+    $started = @()
+    $installed = $false
+    try {
+        foreach ($file in $files) { Copy-Item -LiteralPath $file.Source -Destination $file.Staged }
+        foreach ($file in $files) {
+            $started = @($file) + $started
+            Switch-MjFile $file.Staged $file.Target $file.Aside
+        }
+        $installed = $true
+    } finally {
+        # A failure or Ctrl-C puts the old files back, the latest first: an mj
+        # can refuse a worker of another release (#2455). Which files were
+        # moved is read from the disk, because Ctrl-C can fall between two moves.
+        if (-not $installed) {
+            foreach ($file in $started) {
+                try {
+                    if ([IO.File]::Exists($file.Aside)) {
+                        Switch-MjFile $file.Aside $file.Target $file.Staged
+                    } elseif (-not [IO.File]::Exists($file.Staged)) {
+                        Invoke-MjWhileBusy { Move-MjFile $file.Target $file.Staged }
+                    }
+                } catch {
+                    Write-Warning "could not restore $($file.Target): $_. Files of two releases are installed; run this installer again to repair this." -WarningAction Continue
+                }
+            }
+            $files | ForEach-Object { Remove-Item -LiteralPath $_.Staged -Force -ErrorAction SilentlyContinue }
+        }
+    }
+    # Only now: a leftover, of this script or of mj's own updater, can be the
+    # one copy of a file that could not be put back. Windows refuses to delete a
+    # file that something still runs, so those wait for the next install.
+    Get-ChildItem -LiteralPath $installDir -Force |
+        Where-Object { $_.Name.StartsWith('.mj-replaced-') -or $_.Name.StartsWith('.mj-install-') } |
+        Remove-Item -Force -ErrorAction SilentlyContinue
 }
 
 function Update-MjInstallPath([string] $installDir) {
@@ -141,11 +159,9 @@ if ($FunctionsOnly) { return }
     [Net.ServicePointManager]::SecurityProtocol =
         [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
-    $ScriptVersion = '1.0.0'
+    $ScriptVersion = '1.0.1'
     # The x64 build also serves Windows on ARM through its x64 emulation.
     $Target = 'x86_64-pc-windows-msvc'
-    # Shared with mj's own updater, which sweeps the same leftovers.
-    $ReplacedPrefix = '.mj-replaced-'
 
     function Write-Step([string] $Message) {
         Write-Host "mjolnir-installer: $Message"

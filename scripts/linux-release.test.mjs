@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, statSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -16,8 +16,9 @@ function script(path, text) { writeFileSync(path, `#!/bin/bash\n${text}\n`, { mo
 
 // One release, v9.9.9, and an installation to replace. The release lists
 // first a copy under the name v3.1.0 carried its Go build in, which releases
-// still carry for that build's updater.
-function installer(t, { broken = false, missing = false, corrupt = false, cached = false, cachedBroken = false, noSidecar = false, implementation, pinned = true } = {}) {
+// still carry for that build's updater. `onMove` is Bash that runs in front of
+// every `mv` the installer makes, with the destination in $dest.
+function installer(t, { broken = false, missing = false, corrupt = false, cached = false, cachedBroken = false, noSidecar = false, implementation, pinned = true, onMove } = {}) {
   const dir = fixture(t);
   const bin = join(dir, 'bin');
   const bundle = join(dir, 'bundle');
@@ -59,8 +60,10 @@ case "$url" in
   https://fixture.invalid/*) echo "$url" >> "$FIXTURE/downloads"; cp "$FIXTURE/\${url##*/}" "$dest";;
   *) exit 2;;
 esac`);
-  const result = spawnSync('bash', [join(root, 'install.sh')], { timeout: 30000, encoding: 'utf8', env: { ...process.env, HOME: dir, PROFILE: join(dir, 'profile'), PATH: `${tools}:${bin}:${process.env.PATH}`, MJOLNIR_INSTALL_DIR: bin, ...(pinned ? { MJOLNIR_VERSION: 'v9.9.9' } : {}), PREFIX: '', FIXTURE: dir, ...(implementation ? { MJOLNIR_IMPLEMENTATION: implementation } : {}) } });
-  return { result, dir, bin, cache, old, checksum, companions, asset };
+  if (onMove) script(join(tools, 'mv'), `dest="\${@: -1}"\n${onMove}\nPATH=/usr/bin:/bin exec mv "$@"`);
+  const run = () => spawnSync('bash', [join(root, 'install.sh')], { timeout: 30000, encoding: 'utf8', env: { ...process.env, HOME: dir, PROFILE: join(dir, 'profile'), PATH: `${tools}:${bin}:${process.env.PATH}`, MJOLNIR_INSTALL_DIR: bin, ...(pinned ? { MJOLNIR_VERSION: 'v9.9.9' } : {}), PREFIX: '', FIXTURE: dir, ...(implementation ? { MJOLNIR_IMPLEMENTATION: implementation } : {}) } });
+  const result = run();
+  return { result, run, tools, dir, bin, cache, old, checksum, companions, asset };
 }
 
 for (const failure of ['broken', 'missing', 'corrupt']) {
@@ -109,6 +112,50 @@ test('installer repairs an unusable executable despite a matching cached checksu
   assert.equal(f.result.status, 0, f.result.stderr);
   assert.doesNotMatch(f.result.stdout, /skipping download/);
   assert.match(readFileSync(join(f.bin, 'mj'), 'utf8'), /mj fixture/);
+});
+
+// Which release each installed file is of. Anything the installer left beside
+// them shows up as well.
+function installed(f) {
+  return Object.fromEntries(readdirSync(f.bin).map(name => [name, statSync(join(f.bin, name)).isDirectory() ? 'directory'
+    : /new-companion|mj fixture/.test(readFileSync(join(f.bin, name), 'utf8')) ? 'new' : 'old']));
+}
+const every = (f, release) => Object.fromEntries([...f.companions, 'mj'].map(name => [name, release]));
+
+// Hard-won: #2455: an install that failed part way left new workers beside the old mj.
+test('installer puts the old files back when mj cannot be replaced', t => {
+  const f = installer(t, { onMove: '[[ "$*" == */new/mj\\ * ]] && { echo "mv: refused" >&2; exit 1; }' });
+  assert.notEqual(f.result.status, 0, f.result.stdout + f.result.stderr);
+  assert.match(f.result.stderr, /mv: refused[\s\S]*cannot replace .*\/mj\. The existing installation was put back/);
+  assert.doesNotMatch(f.result.stdout, /installed mj|installer: done/);
+  assert.deepEqual(installed(f), every(f, 'old'));
+});
+
+for (const signal of ['INT', 'TERM', 'HUP']) {
+  test(`installer finishes replacing files when SIG${signal} arrives between two of them`, t => {
+    // As Ctrl-C does, the signal reaches both the installer and its mv.
+    const f = installer(t, { onMove: `[[ "$dest" == */mj-worker-x86_64-* ]] && { echo sent >>"$FIXTURE/signals"; kill -${signal} $PPID $$; }` });
+    assert.equal(f.result.status, 0, f.result.stdout + f.result.stderr);
+    assert.equal(readFileSync(join(f.dir, 'signals'), 'utf8'), 'sent\n');
+    assert.deepEqual(installed(f), every(f, 'new'));
+    assert.equal(readFileSync(join(f.cache, 'mj.sha256'), 'utf8'), `${f.checksum}\n`);
+  });
+}
+
+// Hard-won: #2455: the checksum of the last install made a partial one look complete.
+test('installing again repairs an installation that was killed part way', t => {
+  const f = installer(t, { onMove: '[[ "$dest" == */mj-worker-x86_64-* ]] && { kill -KILL $PPID; exit 1; }' });
+  assert.equal(f.result.signal, 'SIGKILL');
+  assert.equal(readFileSync(join(f.bin, 'mj-voice-worker'), 'utf8').includes('new-companion'), true);
+  assert.equal(readFileSync(join(f.bin, 'mj'), 'utf8'), f.old);
+  // Without a record, no release can be taken for the one installed.
+  assert.ok(!existsSync(join(f.cache, 'mj.sha256')));
+
+  rmSync(join(f.tools, 'mv'));
+  const again = f.run();
+  assert.equal(again.status, 0, again.stdout + again.stderr);
+  assert.deepEqual(installed(f), every(f, 'new'));
+  assert.equal(readFileSync(join(f.cache, 'mj.sha256'), 'utf8'), `${f.checksum}\n`);
 });
 
 function verify(t, { arm = false, version = '2.28', library = 'libc.so.6', machine, interpreter } = {}) {
