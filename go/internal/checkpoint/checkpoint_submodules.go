@@ -956,6 +956,7 @@ func snapshotIndexGitlinks(runner GitCommandRunner, checkout string) ([]Snapshot
 		return nil, err
 	}
 	gitlinks := []SnapshotGitlink{}
+	conflicted := false
 	for _, entry := range bytes.Split(output.Stdout, []byte{0}) {
 		if !bytes.HasPrefix(entry, []byte("160000 ")) {
 			continue
@@ -969,9 +970,11 @@ func snapshotIndexGitlinks(runner GitCommandRunner, checkout string) ([]Snapshot
 			return nil, err
 		}
 		fields := strings.Fields(header)
-		// A conflicted gitlink has no stage 0. Its own side, stage 2, is the
-		// entry a working state records for it (mergeConflictsAsEdits).
-		if len(fields) > 2 && (fields[2] == "0" || fields[2] == "2") {
+		if len(fields) > 2 && fields[2] != "0" {
+			conflicted = true
+			continue
+		}
+		if len(fields) > 2 {
 			path, err := core.FromGitBytes(entry[tab+1:])
 			if err != nil {
 				return nil, err
@@ -982,5 +985,18 @@ func snapshotIndexGitlinks(runner GitCommandRunner, checkout string) ([]Snapshot
 			gitlinks = append(gitlinks, SnapshotGitlink{Path: path, Commit: fields[1]})
 		}
 	}
+	if !conflicted {
+		return gitlinks, nil
+	}
+	conflicts, err := conflictEntries(runner, checkout, nil)
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range conflicts {
+		if entry.Mode == "160000" {
+			gitlinks = append(gitlinks, SnapshotGitlink{Path: entry.Path, Commit: entry.Object})
+		}
+	}
+	slices.SortFunc(gitlinks, func(left, right SnapshotGitlink) int { return strings.Compare(left.Path, right.Path) })
 	return gitlinks, nil
 }

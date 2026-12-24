@@ -1959,24 +1959,21 @@ func workingState(runner GitCommandRunner, checkout string, skipped bool) (*stri
 	return &state, conflicts, nil
 }
 
-// mergeConflictsAsEdits gives each unmerged path of index, a private index of
-// checkout, one ordinary entry, because stash create refuses an unmerged one.
+// conflictEntries chooses the one entry a snapshot records for each unmerged
+// path of checkout's index, or of the index env names, in index order.
+//
 // The entry is the checkout's own side, so the file on disk becomes an unstaged
 // edit of it. A path its own side does not hold keeps the entry of another
-// side while there is a file on disk, which would otherwise be untracked and
-// left out, and has no entry when there is none. It returns the paths.
-//
-// Conflicts reach here when no operation is in progress, as after a
-// conflicted `git stash pop`, `git cherry-pick -n` or `git merge --squash`.
-func mergeConflictsAsEdits(runner GitCommandRunner, checkout string, index string) ([]string, error) {
-	env := [][2]string{{"GIT_INDEX_FILE", index}}
+// side while there is something on disk, which would otherwise be untracked and
+// left out. When there is nothing, the entry's mode is 0, which removes the
+// path from an index.
+func conflictEntries(runner GitCommandRunner, checkout string, env [][2]string) ([]core.SavedUnmergedEntry, error) {
 	unmerged, err := unmergedEntries(runner, checkout, env)
-	if err != nil || len(unmerged) == 0 {
+	if err != nil {
 		return nil, err
 	}
-	paths := uniquePaths(unmerged)
-	var entries []byte
-	for _, path := range paths {
+	var entries []core.SavedUnmergedEntry
+	for _, path := range uniquePaths(unmerged) {
 		var chosen core.SavedUnmergedEntry
 		for len(unmerged) > 0 && unmerged[0].Path == path {
 			if chosen.Stage != 2 {
@@ -1990,11 +1987,31 @@ func mergeConflictsAsEdits(runner GitCommandRunner, checkout string, index strin
 				return nil, err
 			}
 			if !exists {
-				// Mode 0 removes the path.
 				chosen.Mode = "0"
 			}
 		}
-		entries = append(entries, chosen.Mode+" "+chosen.Object+"\t"+path+"\x00"...)
+		entries = append(entries, chosen)
+	}
+	return entries, nil
+}
+
+// mergeConflictsAsEdits gives each unmerged path of index, a private index of
+// checkout, the ordinary entry conflictEntries chooses, because stash create
+// refuses an unmerged one. It returns the paths.
+//
+// Conflicts reach here when no operation is in progress, as after a
+// conflicted `git stash pop`, `git cherry-pick -n` or `git merge --squash`.
+func mergeConflictsAsEdits(runner GitCommandRunner, checkout string, index string) ([]string, error) {
+	env := [][2]string{{"GIT_INDEX_FILE", index}}
+	chosen, err := conflictEntries(runner, checkout, env)
+	if err != nil || len(chosen) == 0 {
+		return nil, err
+	}
+	var paths []string
+	var entries []byte
+	for _, entry := range chosen {
+		paths = append(paths, entry.Path)
+		entries = append(entries, entry.Mode+" "+entry.Object+"\t"+entry.Path+"\x00"...)
 	}
 	// An entry with no stage replaces every unmerged entry of its path.
 	if _, err := gitSuccess(runner, checkout, &GitCommand{

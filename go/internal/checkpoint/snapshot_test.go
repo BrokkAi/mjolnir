@@ -441,36 +441,57 @@ func TestCaptureKeepsConflictsWithNoOperationInProgress(t *testing.T) {
 
 func TestLiveCaptureKeepsAConflictedSubmodule(t *testing.T) {
 	t.Parallel()
-	r := newSnapRepo(t)
-	module := newSnapRepo(t)
-	directory := addSubmodule(r, module)
-	// Neither commit contains the other, so Git cannot choose one.
-	base := snapGit(directory, "rev-parse", "HEAD")
-	commit := func(name string) string {
-		snapGit(directory, "checkout", "--detach", base)
-		snapGit(directory, "commit", "--allow-empty", "-m", name)
-		snapGit(directory, "push", "origin", "HEAD:refs/heads/"+name)
-		return snapGit(directory, "rev-parse", "HEAD")
-	}
-	theirs, ours := commit("theirs"), commit("ours")
-	pickConflict(t, r.checkout,
-		func() { snapGit(directory, "checkout", "--detach", theirs) }, func() { snapGit(directory, "checkout", "--detach", ours) })
+	for name, deleted := range map[string]bool{"moved on both sides": false, "deleted by us and moved by them": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newSnapRepo(t)
+			module := newSnapRepo(t)
+			directory := addSubmodule(r, module)
+			// Neither commit contains the other, so Git cannot choose one.
+			base := snapGit(directory, "rev-parse", "HEAD")
+			commit := func(name string) string {
+				snapGit(directory, "checkout", "--detach", base)
+				snapGit(directory, "commit", "--allow-empty", "-m", name)
+				snapGit(directory, "push", "origin", "HEAD:refs/heads/"+name)
+				return snapGit(directory, "rev-parse", "HEAD")
+			}
+			theirs, want := commit("theirs"), commit("ours")
+			move := func(commit string) func() {
+				return func() { snapGit(directory, "checkout", "--detach", commit) }
+			}
+			// Deleting the submodule also deletes its registration, so a
+			// restore keeps its commit but cannot check it out.
+			ours, status := move(want), ""
+			if deleted {
+				ours, want, status = func() {
+					snapGit(directory, "checkout", "--detach", base)
+					snapGit(r.checkout, "rm", "sub")
+				}, theirs, "AD sub"
+			}
+			pickConflict(t, r.checkout, move(theirs), ours)
 
-	snapshot := snapMust(CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, r.checkout, filepath.Join(r.temp, "live"),
-		nil, nil, nil, false, true))
+			snapshot := snapMust(CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, r.checkout, filepath.Join(r.temp, "live"),
+				nil, nil, nil, false, true))
 
-	if !snapshot.Metadata.HasUncommittedState {
-		t.Fatal("a conflicted submodule counts as clean")
-	}
-	restored := r.provision("restored")
-	if notices := snapMust(RestoreWorkspaceSnapshot(fileGit{}, snapshot, restored)); len(notices) != 0 {
-		t.Fatalf("%q", notices)
-	}
-	if got := snapGit(restored, "status", "--porcelain"); got != "" {
-		t.Fatalf("restored status %q", got)
-	}
-	if got := snapGit(filepath.Join(restored, "sub"), "rev-parse", "HEAD"); got != ours {
-		t.Fatalf("restored submodule at %s, want %s", got, ours)
+			if !snapshot.Metadata.HasUncommittedState {
+				t.Fatal("a conflicted submodule counts as clean")
+			}
+			restored := r.provision("restored")
+			if notices := snapMust(RestoreWorkspaceSnapshot(fileGit{}, snapshot, restored)); len(notices) != 0 {
+				t.Fatalf("%q", notices)
+			}
+			if got := snapGit(restored, "status", "--porcelain"); got != status {
+				t.Fatalf("restored status %q, want %q", got, status)
+			}
+			if got := snapGit(restored, "rev-parse", ":sub"); got != want {
+				t.Fatalf("restored gitlink %s, want %s", got, want)
+			}
+			if !deleted {
+				if got := snapGit(filepath.Join(restored, "sub"), "rev-parse", "HEAD"); got != want {
+					t.Fatalf("restored submodule at %s, want %s", got, want)
+				}
+			}
+		})
 	}
 }
 
