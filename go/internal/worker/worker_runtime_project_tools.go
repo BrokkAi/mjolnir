@@ -117,7 +117,7 @@ func projectToolsApplyEnvironment(environment map[string]string, roots []string,
 	return nil
 }
 
-// projectRecipesStalled is a project's recipe files that did not answer in
+// projectRecipesStalled is a checkout's recipe files that did not answer in
 // time. It refuses the launch; any other project tools failure is a notice, and
 // the session continues.
 type projectRecipesStalled struct {
@@ -156,11 +156,62 @@ func (r projectRecipe) names() []string {
 	return names
 }
 
+// readError is why some of the recipe could not be read; nil when all was.
+func (r projectRecipe) readError() error {
+	if r.err != nil {
+		return r.err
+	}
+	for _, name := range r.names() {
+		if err := r.files[name].err; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// readCheckoutRecipes is readProjectRecipes for checkouts, which the session
+// cannot do without: one that does not answer within the step's limit is
+// projectRecipesStalled.
+func readCheckoutRecipes(
+	ctx context.Context,
+	workerRoot string,
+	status *async.WatchCell[preparationSnapshot],
+	step string,
+	checkouts []string,
+	reads harnessPreparationReads,
+) ([]projectRecipe, error) {
+	recipes, stuckAt, err := readProjectRecipes(ctx, workerRoot, status, step, checkouts, reads)
+	if errors.Is(err, context.DeadlineExceeded) {
+		err = projectRecipesStalled{path: cmp.Or(stuckAt, strings.Join(checkouts, ", ")), err: err}
+	}
+	return recipes, err
+}
+
+// readImageRecipe is the recipe the image was built from. It is only evidence
+// that the image already ran a postinstall hook, so when it cannot be read, or
+// does not answer in time, it counts as absent. The error is only ever ctx's
+// cancellation.
+func readImageRecipe(ctx context.Context, workerRoot string, status *async.WatchCell[preparationSnapshot], reads harnessPreparationReads) (projectRecipe, error) {
+	recipes, stuckAt, err := readProjectRecipes(ctx, workerRoot, status, "project-tools-image", []string{harnessinstall.ImageRecipeDir}, reads)
+	if ctx.Err() != nil {
+		return projectRecipe{}, err
+	}
+	if err == nil {
+		err = recipes[0].readError()
+	}
+	if err != nil {
+		slog.Warn("could not read the recipe the image was built from; running the postinstall hooks again",
+			"path", cmp.Or(stuckAt, harnessinstall.ImageRecipeDir), "error", err)
+		return projectRecipe{}, nil
+	}
+	return recipes[0], nil
+}
+
 // readProjectRecipes reads the recipe files of roots, in their order, as a
-// preparation step of its own. One that does not answer within the step's limit
-// is projectRecipesStalled. The contents are read even where a name would do,
-// because a file system that no longer answers can still answer a stat from its
-// cache. Any other failure is in the recipe, for the caller that needs the file.
+// preparation step of its own. stuckAt is the file that did not answer within
+// the step's limit. The contents are read even where a name would do, because a
+// file system that no longer answers can still answer a stat from its cache. Any
+// other failure is in the recipe, for the caller that needs the file.
 func readProjectRecipes(
 	ctx context.Context,
 	workerRoot string,
@@ -168,12 +219,12 @@ func readProjectRecipes(
 	step string,
 	roots []string,
 	reads harnessPreparationReads,
-) ([]projectRecipe, error) {
+) (recipes []projectRecipe, stuckAt string, err error) {
 	budget, err := preparationStep(ctx, workerRoot, status, step, reads.workspaceTimeout)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	recipes, stuckAt, err := boundedWorkspaceRead(ctx, &budget, func(readCtx context.Context, reading func(string)) ([]projectRecipe, error) {
+	return boundedWorkspaceRead(ctx, &budget, func(readCtx context.Context, reading func(string)) ([]projectRecipe, error) {
 		recipes := make([]projectRecipe, len(roots))
 		for index, root := range roots {
 			var err error
@@ -183,10 +234,6 @@ func readProjectRecipes(
 		}
 		return recipes, nil
 	})
-	if errors.Is(err, context.DeadlineExceeded) {
-		err = projectRecipesStalled{path: cmp.Or(stuckAt, strings.Join(roots, ", ")), err: err}
-	}
-	return recipes, err
 }
 
 // readProjectRecipe names each path before it touches it, and touches none once
@@ -374,28 +421,20 @@ func projectToolsIndex(value any, key string) any {
 // (a stale image, or a container whose earlier install stopped during the
 // hook) it still has to run. Returns the recipe file that declares the hook
 // in that case.
-func pendingPostinstallHook(checkout, image projectRecipe) (*string, error) {
-	if image.err != nil {
-		return nil, image.err
+//
+// image is asked only when the checkout declares a hook.
+func pendingPostinstallHook(checkout projectRecipe, image func() (projectRecipe, error)) (*string, error) {
+	if err := checkout.readError(); err != nil {
+		return nil, err
 	}
 	var hook *string
-	builtFromThisRecipe := true
-	for _, file := range harnessinstall.RecipeFiles {
-		recipe, present := checkout.files[file]
-		baked, imagePresent := image.files[file]
-		if err := cmp.Or(recipe.err, baked.err); err != nil {
-			return nil, err
-		}
-		contents := recipe.contents
-		if present != imagePresent || !bytes.Equal(contents, baked.contents) {
-			builtFromThisRecipe = false
-		}
-		isMiseConfig := strings.HasSuffix(file, ".toml") && file != "rust-toolchain.toml"
-		if !isMiseConfig || !present {
+	for _, file := range checkout.names() {
+		if !strings.HasSuffix(file, ".toml") || file == "rust-toolchain.toml" {
 			continue
 		}
 		var table map[string]any
 		var err error
+		contents := checkout.files[file].contents
 		if utf8.Valid(contents) {
 			table, err = core.TOMLTableFromStr(string(contents))
 		}
@@ -409,7 +448,14 @@ func pendingPostinstallHook(checkout, image projectRecipe) (*string, error) {
 			}
 		}
 	}
-	if builtFromThisRecipe {
+	if hook == nil {
+		return nil, nil
+	}
+	built, err := image()
+	if err != nil {
+		return nil, err
+	}
+	if maps.EqualFunc(checkout.files, built.files, func(a, b recipeFile) bool { return bytes.Equal(a.contents, b.contents) }) {
 		return nil, nil
 	}
 	return hook, nil
@@ -535,25 +581,20 @@ func projectToolsPlan(ctx context.Context, workerRoot string, recipes []projectR
 		// mise may have been stuck on the checkout. If the checkout does not
 		// answer now either, refuse the launch rather than start the harness
 		// there. An answer does not prove that the checkout is well.
-		if _, err := readProjectRecipes(ctx, workerRoot, status, "project-tools-recheck", unanswered, reads); err != nil {
+		if _, err := readCheckoutRecipes(ctx, workerRoot, status, "project-tools-recheck", unanswered, reads); err != nil {
 			return nil, err
 		}
 		if err := install.tellSkipped(relay, unanswered); err != nil {
 			return nil, err
 		}
 	}
-	// The image's own recipe is read once, and only if a checkout needs it.
-	var image []projectRecipe
+	// Read at most once, also when that fails.
+	image := sync.OnceValues(func() (projectRecipe, error) { return readImageRecipe(ctx, workerRoot, status, reads) })
 	for _, index := range answered {
 		found := reported[index]
 		found.files = recipes[index].names()
 		if found.isEmpty() {
-			if image == nil {
-				if image, err = readProjectRecipes(ctx, workerRoot, status, "project-tools-image", []string{harnessinstall.ImageRecipeDir}, reads); err != nil {
-					return nil, err
-				}
-			}
-			if found.hook, err = pendingPostinstallHook(recipes[index], image[0]); err != nil {
+			if found.hook, err = pendingPostinstallHook(recipes[index], image); err != nil {
 				return nil, err
 			}
 		}
@@ -748,7 +789,7 @@ func prepareProjectTools(ctx context.Context, root string, roots []string, confi
 	maps.Copy(environment, config.Environment)
 	applied := false
 	install, err := func() (*projectToolsInstall, error) {
-		recipes, err := readProjectRecipes(ctx, root, status, "project-tools-recipes", roots, reads)
+		recipes, err := readCheckoutRecipes(ctx, root, status, "project-tools-recipes", roots, reads)
 		if err != nil {
 			return nil, err
 		}

@@ -147,7 +147,7 @@ func TestPostinstallHookRunsUnlessTheImageWasBuiltFromThisRecipe(t *testing.T) {
 			}
 			return recipe
 		}
-		hook, err := pendingPostinstallHook(read(checkout), read(baked))
+		hook, err := pendingPostinstallHook(read(checkout), func() (projectRecipe, error) { return read(baked), nil })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -502,51 +502,70 @@ esac
 	}
 }
 
-// The image's own recipe only decides whether a postinstall hook is pending, so
-// it is read once, and only when mise reports nothing missing. Otherwise a file
-// system that does not answer there must not stop the start (#2346).
-func TestTheImageRecipeIsReadOnlyForAPendingHook(t *testing.T) {
+// The image's own recipe only tells whether the image already ran a postinstall
+// hook. It is read once, and only for a checkout that has a hook and needs
+// nothing else. When it does not answer or cannot be read, the hooks run, and
+// the start and the other checkouts go on (#2346).
+func TestTheImageRecipeNeverStopsAStart(t *testing.T) {
 	t.Parallel()
 	imageRecipe := filepath.Join(harnessinstall.ImageRecipeDir, "mise.toml")
 	for _, test := range []struct {
-		name, missing string
-		stalls        bool
-		want          int32
+		name  string
+		hook  bool
+		reads int32
+		stat  func(stalled *stalledRead) error
 	}{
-		{"tools missing and the image stalls", `{"node":[{"installed":false,"requested_version":"24"}]}`, true, 0},
-		{"nothing missing", "{}", false, 1},
+		{"no hook", false, 0, func(stalled *stalledRead) error { stalled.wait(imageRecipe); return nil }},
+		{"hooks and an image that stalls", true, 1, func(stalled *stalledRead) error { stalled.wait(imageRecipe); return nil }},
+		{"hooks and an unreadable image", true, 1, func(*stalledRead) error { return os.ErrPermission }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			start := newProjectToolsStart(t, "case \"$*\" in *\\ ls\\ *) echo '"+test.missing+"';; *) echo '{}';; esac")
-			other := filepath.Join(start.root, "other")
-			if err := os.CopyFS(other, os.DirFS(start.checkout)); err != nil {
+			start := newProjectToolsStart(t, `case "$*" in */needs-node\ ls\ *) echo '{"node":[{"installed":false,"requested_version":"24"}]}';; *) echo '{}';; esac`)
+			// The third checkout has a hook too, but is installed anyway.
+			second, needsNode := filepath.Join(start.root, "second"), filepath.Join(start.root, "needs-node")
+			start.others = []string{second, needsNode}
+			if err := os.CopyFS(needsNode, os.DirFS(start.checkout)); err != nil {
 				t.Fatal(err)
 			}
-			start.others = []string{other}
+			if !test.hook {
+				if err := os.WriteFile(start.recipe, []byte("[tools]\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.CopyFS(second, os.DirFS(start.checkout)); err != nil {
+				t.Fatal(err)
+			}
 			start.reads.workspaceTimeout = 10 * time.Second
 			stalled := newStalledRead(t, imageRecipe)
 			var reads atomic.Int32
 			start.reads.stat = func(path string) (os.FileInfo, error) {
 				if path == imageRecipe {
 					reads.Add(1)
-					if test.stalls {
-						stalled.wait(path)
+					if err := test.stat(stalled); err != nil {
+						return nil, err
 					}
 				}
 				return os.Stat(path)
 			}
 			install, err := start.run(t, context.Background())
-			if err != nil || install == nil || len(install.missing) != 2 {
-				t.Fatalf("install = %+v, error = %v, want an installation in both checkouts", install, err)
+			if err != nil || install == nil {
+				t.Fatalf("install = %+v, error = %v, want a planned installation", install, err)
 			}
+			start.checkGateIsFree(t)
+			var planned []string
 			for _, missing := range install.missing {
-				if pending := missing.hook != nil; pending != (test.want != 0) {
-					t.Errorf("missing = %+v", missing)
-				}
+				planned = append(planned, fmt.Sprintf("%s %q hook %t", filepath.Base(missing.root), missing.tools, missing.hook != nil))
 			}
-			if got := reads.Load(); got != test.want {
-				t.Errorf("the image's recipe was read %d times, want %d", got, test.want)
+			want := []string{`needs-node ["node@24"] hook false`}
+			if test.hook {
+				want = append([]string{"checkout [] hook true", "second [] hook true"}, want...)
+			}
+			if !slices.Equal(planned, want) {
+				t.Errorf("planned %q, want %q", planned, want)
+			}
+			if got := reads.Load(); got != test.reads {
+				t.Errorf("the image's recipe was read %d times, want %d", got, test.reads)
 			}
 		})
 	}
