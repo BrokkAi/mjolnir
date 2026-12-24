@@ -2335,8 +2335,10 @@ def main():
                 assert response.returncode == 0, response.stderr
                 replies = {r["id"]: r for r in map(json.loads, response.stdout.splitlines())}
                 tools = {t["name"] for t in replies[1]["result"]["tools"]}
-                assert {"send_message", "fetch"} <= tools, tools
-                assert not tools & {"spawn_worker", "list_agents", "close"}, tools
+                assert tools == {
+                    "send_message", "fetch", "read_remote",
+                    "propose_decision", "append_decision_context", "withdraw_decision",
+                }, tools
                 assert "error" not in replies[2], replies[2]
                 return replies[2]["result"]
 
