@@ -1707,12 +1707,11 @@ type DashboardState struct {
 	pendingAlerts             []PendingAlert
 	attentionNavigation       *AttentionNavigation
 	renderedFailureDismissals map[string]struct{}
-	// decisionCards are the daemon's open Decision Cards in the order it
-	// publishes them (see decision_cards.go). Tracked because the Sessions
-	// `?` badge derives from them.
-	decisionCards    Tracked[[]core.DecisionCard]
-	decisionSessions map[string]struct{}
-	inlineDecisions  inlineDecisionPane
+	// decisionCards are the daemon's open Decision Cards (see
+	// decision_cards.go). Tracked because the Sessions `?` badge derives from
+	// them.
+	decisionCards   Tracked[publishedDecisions]
+	inlineDecisions inlineDecisionPane
 	// lastRowClick is the pane, row index, and time of the most recent left
 	// click on a session row, so the next click can be recognized as a
 	// double click.
