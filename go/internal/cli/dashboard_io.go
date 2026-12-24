@@ -1397,10 +1397,14 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			c.dashboard.ApplyRemoteSessionPreflight(update.generation, outcome.repositories, nil)
 		}
 	case dashboardIoUpdateRepositoryRemotesRepaired:
+		c.dashboard.ClearNotice()
 		if update.generation != nil && !c.dashboard.LaunchCheckCurrent(*update.generation) {
+			// The wizard is gone, but the repair the person asked for still ran.
+			if update.err != nil && !errors.Is(update.err, context.Canceled) && !errors.Is(update.err, core.ErrOperationCancelled) {
+				c.dashboard.SetFailureNotice(l10n.F("Could not repair Git tracking: %s", update.err.Error()))
+			}
 			return
 		}
-		c.dashboard.ClearNotice()
 		if update.err != nil {
 			if update.generation != nil {
 				c.dashboard.ApplyRemoteSessionPreflight(*update.generation, nil, update.err)

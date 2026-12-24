@@ -1709,6 +1709,7 @@
     "Could not remember this conversation: %s": "Impossible de mémoriser cette conversation : %s",
     "Could not remove project: %s": "Impossible de retirer le projet : %s",
     "Could not rename %s: %s": "Impossible de renommer %s : %s",
+    "Could not repair Git tracking: %s": "Impossible de réparer le suivi Git : %s",
     "Could not report dashboard input: %v": "Impossible de signaler la saisie dans le tableau de bord : %v",
     "Could not request an availability check: %s": "Impossible de demander une vérification de disponibilité : %s",
     "Could not resolve the build cache defaults: %s": "Impossible de résoudre les valeurs par défaut du cache de compilation : %s",

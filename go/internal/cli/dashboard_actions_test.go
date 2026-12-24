@@ -6,6 +6,8 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -308,6 +310,43 @@ func TestArchiveRestoreRequestCarriesTheWizardsSizeAndDirectories(t *testing.T) 
 	}
 }
 
+// openSettingsFromLaunchFailure opens Settings from a dialog, which leaves
+// what the dialog covered.
+func openSettingsFromLaunchFailure(dashboard *tui.DashboardState) {
+	dashboard.ShowLaunchFailure("failed", nil)
+	dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyRight})
+	dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyEnter})
+}
+
+// A repair of Git tracking that fails after Settings replaced its wizard has
+// no wizard or dialog to report in, so the footer reports it.
+func TestAFailedRepairIsReportedAfterItsWizardIsGone(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{errors.New("remote refused"), "Could not repair Git tracking: remote refused"},
+		{fmt.Errorf("%w while repairing", core.ErrOperationCancelled), ""},
+	} {
+		dashboard := actionsPopulatedDashboard()
+		context := dashboardContext{dashboard: dashboard}
+		dashboard.BeginGo(tui.GoMode{}, true, nil)
+		generation := dashboard.SessionPreflightGeneration()
+		openSettingsFromLaunchFailure(dashboard)
+		context.applyDashboardIoUpdate(dashboardIoUpdateRepositoryRemotesRepaired{
+			generation: &generation,
+			retry:      tui.DashboardActionPreflightCreateSession{Launch: tui.DashboardActionCreateSession{}},
+			err:        c.err,
+		})
+		if notice, _ := dashboard.Notice(); notice != c.want {
+			t.Errorf("%v: notice %q, want %q", c.err, notice, c.want)
+		}
+		if !dashboard.ModalOpen() {
+			t.Errorf("%v: the answer closed Settings", c.err)
+		}
+	}
+}
+
 // A restore whose attached directories passed their check starts. The data
 // directory is unusable, so no daemon can start and the attempt reports back with the restore for Retry.
 //
@@ -337,9 +376,7 @@ func TestACheckedArchiveRestoreStarts(t *testing.T) {
 	// Settings, opened from a dialog over the wizard, stay open and nothing
 	// starts.
 	openWizard()
-	c.dashboard.ShowLaunchFailure("failed", nil)
-	c.dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyRight})
-	c.dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyEnter})
+	openSettingsFromLaunchFailure(c.dashboard)
 	checked()
 	if !c.dashboard.ModalOpen() {
 		t.Fatal("the answer closed Settings")

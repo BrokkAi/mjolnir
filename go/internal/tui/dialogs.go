@@ -1368,7 +1368,7 @@ func (d *DashboardState) ShowRemoteRepairConfirmation(bundleID string, repairs [
 		Repairs:  slices.Clone(repairs),
 		Retry:    retry,
 	}
-	d.openBeneath(func() {
+	d.openForRetry(retry, func() {
 		dialog := newConfirmDialog(ConfirmationRepairRepositoryRemotes{Action: action, Repairs: repairs, Previous: d.mode})
 		d.mode = ModeConfirm{&dialog}
 	})
@@ -1377,7 +1377,20 @@ func (d *DashboardState) ShowRemoteRepairConfirmation(bundleID string, repairs [
 // ShowRemoteRepairFailure reports a repair that failed. retry checks or
 // launches the session again.
 func (d *DashboardState) ShowRemoteRepairFailure(message string, retry DashboardAction) {
-	d.openBeneath(func() { d.ShowLaunchFailure(message, retry) })
+	d.openForRetry(retry, func() { d.ShowLaunchFailure(message, retry) })
+}
+
+// openForRetry runs open, which opens a dialog about the launch that retry
+// repeats, where that launch waits. A wizard's check waits in the wizard, so
+// its dialog opens there, beneath the confirmations over it. A launch already
+// submitted has no screen, so its dialog opens on top: beneath a confirmation,
+// a button that does not return, such as discarding Settings, would lose it.
+func (d *DashboardState) openForRetry(retry DashboardAction, open func()) {
+	if _, check := retry.(DashboardActionPreflightCreateSession); check {
+		d.underConfirmations(open)
+	} else {
+		open()
+	}
 }
 
 // ShowCloseFailure shows the recovery choices after a checkpointed close

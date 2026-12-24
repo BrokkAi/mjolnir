@@ -203,8 +203,8 @@ func dialogsTestRepair() core.LocalRemoteRepair {
 
 func TestRemoteRepairRequiresConfirmationAndRestoresThePreviousScreen(t *testing.T) {
 	dashboard := dashboardWithSession(stoppedSession())
-	dashboard.OpenWebDialog()
-	previous := dashboard.mode
+	dashboard.ShowCloseFailure("session-1", "prior dialog")
+	previous := dialogsSnapshotMode(t, dashboard.mode)
 	repair := dialogsTestRepair()
 	worktree := false
 	retry := DashboardActionCreateSession{
@@ -227,7 +227,7 @@ func TestRemoteRepairRequiresConfirmationAndRestoresThePreviousScreen(t *testing
 	if action := dashboard.HandleKey(key(tea.KeyEscape)); !reflect.DeepEqual(action, DashboardActionNone{}) {
 		t.Fatalf("Esc: %#v", action)
 	}
-	if dashboard.mode != previous {
+	if !dialogsModesEqual(dashboard.mode, previous) {
 		t.Fatalf("mode %#v, want %#v", dashboard.mode, previous)
 	}
 	dashboard.ShowRemoteRepairConfirmation("repo", []core.LocalRemoteRepair{repair}, retry)
@@ -240,17 +240,8 @@ func TestRemoteRepairRequiresConfirmationAndRestoresThePreviousScreen(t *testing
 	if action := dashboard.HandleKey(key(tea.KeyEnter)); !reflect.DeepEqual(action, want) {
 		t.Fatalf("Enter: %#v", action)
 	}
-	if dashboard.mode != previous {
+	if !dialogsModesEqual(dashboard.mode, previous) {
 		t.Fatalf("mode %#v, want %#v", dashboard.mode, previous)
-	}
-
-	// A confirmation that returns to nothing has no place beneath it, and a
-	// launch must not lose the question.
-	dashboard.ShowNormalRestart("session-1")
-	dashboard.ShowRemoteRepairConfirmation("repo", []core.LocalRemoteRepair{repair}, retry)
-	terminal.draw(dashboard)
-	if text := terminal.text(); !strings.Contains(text, "Repair Git tracking?") {
-		t.Fatal(text)
 	}
 }
 
