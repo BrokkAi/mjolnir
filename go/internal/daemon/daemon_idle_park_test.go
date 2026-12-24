@@ -174,6 +174,17 @@ func TestInputToAParkedSessionJoinsItsOneStart(t *testing.T) {
 	late := make(chan error, 1)
 	go func() { late <- state.UnparkSession(ctx, id) }()
 	stillWaiting(t, late, "a late caller")
+	// Input, Restart and Resume share this wake. Restart and Resume ask for its
+	// outcome in a second request, which can come after input has seen it.
+	state.acceptWake(id)
+	receipts := map[string]client.LifecycleReceipt{}
+	for name, started := range map[string]startedLifecycle{"restart": restarted, "resume": resumed} {
+		receipt, err := started.accepted(ctx)
+		if err != nil {
+			t.Fatalf("%s was not accepted: %v", name, err)
+		}
+		receipts[name] = receipt
+	}
 	finish(errors.New("its machine is off"))
 	for name, result := range results {
 		if err := waitForResult(t, result, name); err == nil || !strings.Contains(err.Error(), "its machine is off") {
@@ -182,6 +193,15 @@ func TestInputToAParkedSessionJoinsItsOneStart(t *testing.T) {
 	}
 	if err := waitForResult(t, late, "a late caller"); err == nil {
 		t.Error("a late caller took a failed start for success")
+	}
+	for name, receipt := range receipts {
+		completion, err := state.waitSessionLifecycle(ctx, receipt)
+		if failed, ok := completion.(client.LifecycleCompletionLifecycleFailed); err != nil || !ok || !strings.Contains(failed.Detail, "restart failed") {
+			t.Errorf("%s asked for the outcome of its wake: %#v, %v", name, completion, err)
+		}
+	}
+	if cancelled, err := state.CancelLifecycleIfActive(ctx, id); cancelled || err != nil {
+		t.Errorf("cancelling after the wake ended: %v, %v", cancelled, err)
 	}
 	pollDaemonTest(t, daemonTestWait, "every hold is released", func() bool { return !state.sessionInputRouting(id) })
 }

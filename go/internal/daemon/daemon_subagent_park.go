@@ -432,9 +432,7 @@ func (r *RuntimeState) unparkSession(ctx context.Context, sessionID string) (sta
 		return false, err
 	}
 	defer watch.Close()
-	_, err = runtimeStateWaitLifecycleResult(ctx, watch)
-	r.removeCompletedLifecycle(watch)
-	if err != nil {
+	if _, err := runtimeStateWaitLifecycleResult(ctx, watch); err != nil {
 		return false, err
 	}
 	r.publishRevision()
@@ -467,7 +465,7 @@ func unparkWork(ctx context.Context, state *RuntimeState, sessionID string, cont
 // sends it to the next daemon.
 func (r *RuntimeState) acceptWake(sessionID string) {
 	withOwner(r, func(owner *runtimeStateOwner) struct{} {
-		if active := owner.lifecycle[sessionID]; active != nil && active.kind == lifecycleKindUnpark && active.wakeAccepted != nil {
+		if active := owner.lifecycle[sessionID]; active != nil && active.kind == lifecycleKindUnpark && active.acceptance.Borrow() == nil {
 			active.wakeAccepted.SendReplace(&async.Result[struct{}]{})
 		}
 		return struct{}{}

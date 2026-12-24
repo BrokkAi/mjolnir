@@ -1860,6 +1860,12 @@ func (r *RuntimeState) removeCompletedLifecycle(channel lifecycleWatch) {
 			if !active.result.SameChannel(channel) || active.isVisible() {
 				continue
 			}
+			// A Restart or Resume that joined this wake asks for its outcome
+			// in a request of its own. The next operation replaces a wake, and
+			// completeLifecycle bounds how many finished ones are kept.
+			if active.kind == lifecycleKindUnpark {
+				continue
+			}
 			if completed, ok := active.phase.(lifecyclePhaseCompleted); ok && active.restartIntent != nil && completed.value.Err != nil {
 				continue
 			}
