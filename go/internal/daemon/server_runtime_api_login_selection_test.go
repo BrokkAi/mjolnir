@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 // Hard-won: 1b077959: refused credentials allowed ten more doomed children to spawn on the same profile.
@@ -49,6 +51,92 @@ func TestSpawnRefusesAProfileWhoseLoginIsKnownToBeRefused(t *testing.T) {
 	}
 	if got := exports.registeredRequest(t).ProfileID; got != "parent" {
 		t.Fatalf("profile = %s", got)
+	}
+}
+
+// An account Google wants verified fails every turn, yet its quota would read
+// as unknown or as its last good reading, which load balancing accepts.
+func TestAProfileWaitingForAccountVerificationIsNotOfferedUntilAProbeSucceeds(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	backend, _ := selectionBackend(t, sameModels)
+	good := quotaReport("codex-high", core.HarnessKindCodex, 60, 55)
+	publish := func(failure string, page *string) {
+		t.Helper()
+		reports := backend.quotaReports.Lock()
+		defer backend.quotaReports.Unlock()
+		report := cloneProfileQuota(good)
+		if failure != "" {
+			report.Windows, report.Error, report.AccountVerificationURL = nil, &failure, page
+		}
+		if err := store.SaveQuotaReport("test-identity", &report); err != nil {
+			t.Fatal(err)
+		}
+		if !publishQuotaOutcome(reports, &accounts.QuotaRefreshOutcome{CacheIdentity: "test-identity", Report: report}) {
+			t.Fatal("the check was not published")
+		}
+	}
+	offered := func() bool {
+		t.Helper()
+		candidates, err := backend.SubagentCandidates(t.Context(), "parent", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := slices.ContainsFunc(candidates.Offered, func(candidate accounts.SubagentCandidate) bool { return candidate.ProfileID == "codex-high" })
+		explained := slices.ContainsFunc(candidates.Unavailable, func(entry [2]string) bool {
+			return entry[0] == "codex-high" && strings.Contains(entry[1], "mj quota --profile codex-high")
+		})
+		if found == explained {
+			t.Fatalf("offered %t, explained %t: %v", found, explained, candidates.Unavailable)
+		}
+		return found
+	}
+	page := "https://accounts.google.com/v3/signin/continue"
+	publish("", nil)
+	publish("account verification required", &page)
+	if offered() {
+		t.Fatal("an unverified account was offered")
+	}
+	// A check that failed for another reason does not show that the account
+	// was verified.
+	publish("connection reset by peer", nil)
+	if offered() {
+		t.Fatal("a failed check lifted the block")
+	}
+	// The next daemon starts from the store.
+	func() {
+		reports := backend.quotaReports.Lock()
+		defer backend.quotaReports.Unlock()
+		publication := accounts.QuotaReportPublication{CacheIdentity: "test-identity"}
+		if err := restoreQuotaPublication(&publication); err != nil {
+			t.Fatal(err)
+		}
+		(*reports)["codex-high"] = publication
+	}()
+	if offered() {
+		t.Fatal("a restart lifted the block")
+	}
+	func() {
+		reports := backend.quotaReports.Lock()
+		defer backend.quotaReports.Unlock()
+		publication := (*reports)["codex-high"]
+		// Reserve planning does not count its last good allowance either.
+		if report := accounts.SchedulingReport(&publication, int64(core.EpochSeconds())); report != nil {
+			t.Fatalf("scheduling trusts %+v", report)
+		}
+		// A check may publish its refusal while discovery runs, after the
+		// first filter let the profile through.
+		var candidates accounts.SubagentCandidates
+		config := selectionConfig()
+		addCandidate(&candidates, *reports, &accounts.ProfileHealth{}, &config, "codex-high", core.HarnessKindCodex, core.ProfileConfig{})
+		if len(candidates.Offered) != 0 || len(candidates.Unavailable) != 1 {
+			t.Fatalf("candidates = %+v", candidates)
+		}
+	}()
+	publish("", nil)
+	if !offered() {
+		t.Fatal("a verified account was not offered again")
 	}
 }
 

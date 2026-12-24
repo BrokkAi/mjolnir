@@ -439,9 +439,11 @@ type WorkerLaunchConfig struct {
 	ExcludedEnvironment   []string
 	Cwd                   string
 	AdditionalDirectories []string
-	// WritableDirectories is the ancestor and owner workspace roots that
-	// stay writable when a borrowed child's working_directory moves Cwd
-	// below its owner's checkout. The harness sandbox and ACP session grant
+	// WritableDirectories is the directories an agent may write that are not
+	// repositories of its session: the ancestor and owner workspace roots of
+	// a borrowed child whose working_directory moves Cwd below its owner's
+	// checkout, and the target's writable_paths. A relative one is below the
+	// directory the worker starts in, an SSH login's home. The harness sandbox and ACP session grant
 	// them, but they are kept apart from AdditionalDirectories so
 	// multi-repository review discovery and Muse's single-repository check
 	// see only the repositories the session was launched with.

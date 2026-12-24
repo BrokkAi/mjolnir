@@ -1720,7 +1720,7 @@
     "session_id": "0123456789abcdef0123456789abcdef"
   }
 }
-=== viewer quota windows (Antigravity, Claude, unknown Claude, and Codex profiles) ===
+=== viewer quota windows (Antigravity, unverified Antigravity, Claude, unknown Claude, and Codex profiles) ===
 {
   "profiles": [
     {
@@ -1768,6 +1768,21 @@
         "stale": true,
         "refreshed_at_epoch_seconds": 0,
         "has_error": false
+      }
+    },
+    {
+      "id": "agy-new",
+      "quota_pools": [
+        "Ge",
+        "Cl",
+        "Ar"
+      ],
+      "quota": {
+        "summary": "verification required",
+        "stale": true,
+        "refreshed_at_epoch_seconds": 0,
+        "has_error": true,
+        "account_verification_url": "https://accounts.google.com/v3/signin/continue?plt=FAKE"
       }
     },
     {

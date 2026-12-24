@@ -63,7 +63,8 @@ const toolDetailPendingRevision int64 = activityResponsesRevision + 1
 const mirrorManifestRevision int64 = toolDetailPendingRevision + 1
 const priorityRedesignRevision int64 = mirrorManifestRevision + 1
 const activityDismissedRepliesRevision int64 = priorityRedesignRevision + 1
-const schemaVersion int64 = activityDismissedRepliesRevision
+const quietTurnUsageRevision int64 = activityDismissedRepliesRevision + 1
+const schemaVersion int64 = quietTurnUsageRevision
 
 // closeKindColumnMayBeMissing makes LoadStateWith check for sessions.close_kind
 // before reading it: migration fixtures load historical schemas that lack it.

@@ -92,6 +92,7 @@ const (
 	CommandIdTargetDisks
 	CommandIdEditProfile
 	CommandIdToggleQuotaPool
+	CommandIdVerifyAccount
 	CommandIdRefresh
 	CommandIdOpenConfig
 	CommandIdManageProfiles
@@ -192,6 +193,7 @@ var commandIdNames = [...]string{
 	"TargetDisks",
 	"EditProfile",
 	"ToggleQuotaPool",
+	"VerifyAccount",
 	"Refresh",
 	"OpenConfig",
 	"ManageProfiles",
@@ -680,6 +682,15 @@ func profilesPresent(dashboard *DashboardState) Availability {
 		return AvailabilityHidden{}
 	}
 	for range dashboard.config.Get().EnabledProfiles() {
+		return AvailabilityReady{}
+	}
+	return AvailabilityHidden{}
+}
+
+// accountVerifiable offers the provider's verification page only while the
+// selected profile's account waits for it.
+func accountVerifiable(dashboard *DashboardState) Availability {
+	if _, ok := dashboard.selectedVerificationURL(); ok {
 		return AvailabilityReady{}
 	}
 	return AvailabilityHidden{}
@@ -1639,6 +1650,17 @@ func commandTable() []CommandSpec {
 			available:   profilesPresent,
 		},
 		{
+			id:          CommandIdVerifyAccount,
+			label:       "Verify account",
+			description: "Open the page where the provider verifies the selected profile's account. Over SSH, copy its link instead.",
+			scope:       ScopeQuota,
+			paneKeys:    []KeyHint{keyHintPlain('v', "v")},
+			footer:      footerWord("verify account"),
+			footerGroup: FooterGroupPane,
+			footerRank:  0,
+			available:   accountVerifiable,
+		},
+		{
 			id:          CommandIdManageProfiles,
 			label:       "Manage agent profiles",
 			description: "Add or edit agent accounts, harnesses, and environment settings.",
@@ -2542,6 +2564,11 @@ func (d *DashboardState) dispatchCommandInner(id CommandId) DashboardAction {
 			return DashboardActionNone{}
 		}
 		d.beginProfileRename()
+		return DashboardActionNone{}
+	case CommandIdVerifyAccount:
+		if page, ok := d.selectedVerificationURL(); ok {
+			return DashboardActionVerifyAccount{URL: page}
+		}
 		return DashboardActionNone{}
 	case CommandIdRefresh:
 		d.quotaProviders.requestRefresh()

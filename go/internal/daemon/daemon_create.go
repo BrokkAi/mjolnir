@@ -1468,7 +1468,8 @@ func (r *RuntimeState) runAdmittedCreate(ctx context.Context, sessionID string, 
 	loadedState := loaded.controller
 	release, admissionErr := r.acquireSessionCreateEc2AdmissionGuard(&loadedState, sessionID)
 	if admissionErr != nil {
-		if err := loadedState.FailInterruptedCreate(ctx, sessionID, admissionErr); err != nil {
+		executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
+		if err := loadedState.FailInterruptedCreate(ctx, sessionID, admissionErr, &executor); err != nil {
 			return nil, err
 		}
 		return daemonLifecycleResultDone{}, nil
@@ -1520,7 +1521,7 @@ func (r *RuntimeState) runAdmittedCreate(ctx context.Context, sessionID string, 
 	// discarded by the ordinary rollback, not left for the next
 	// daemon to provision for a client that was never answered.
 	published := publicationError == nil
-	interrupted := func() bool { return published && control.StoppedForShutdown() }
+	interrupted := func() bool { return published && control.cancelledForShutdown() }
 	provision := loadedState.RunCreate(ctx, sessionID, &executor, inputs.rememberLaunchChoices, recovering, commit, interrupted)
 	commitAdmission.Release()
 	if parent != nil && provision != nil {
@@ -1673,7 +1674,7 @@ func (r *RuntimeState) recoverWindowsCreate(ctx, shutdown context.Context, id, o
 			settlement := lifecycleStartRequest("", nil, nil).automatic()
 			settlement.queueAutomatic = true
 			started, err := r.admitLifecycleMode(recoveryCtx, id, lifecycleKindCreate, settlement, nil, admissionModeFreshRequest, false,
-				boxedLifecycleWork(func(ctx context.Context, _ *RuntimeState, sessionID string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+				boxedLifecycleWork(func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
 					found, err := matchesCreateIntent(sessionID, operationID)
 					if err != nil {
 						return nil, err
@@ -1685,7 +1686,8 @@ func (r *RuntimeState) recoverWindowsCreate(ctx, shutdown context.Context, id, o
 					if err != nil {
 						return nil, err
 					}
-					if err := loaded.FailInterruptedCreate(ctx, sessionID, prepareErr); err != nil {
+					executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
+					if err := loaded.FailInterruptedCreate(ctx, sessionID, prepareErr, &executor); err != nil {
 						return nil, err
 					}
 					return daemonLifecycleResultDone{}, nil

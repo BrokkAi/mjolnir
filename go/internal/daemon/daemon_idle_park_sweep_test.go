@@ -65,6 +65,12 @@ func TestIdleParkSweepAsksAgainAfterAnAnswerAndParksOnSilence(t *testing.T) {
 		asked = append(asked, fmt.Sprintf("%s %v", refused, err))
 		return refused, err
 	}
+	park, parkRefused := sweeper.cfg.park, ""
+	sweeper.cfg.park = func(ctx context.Context, sessionID string, terms core.IdleParkTerms) (string, error) {
+		var err error
+		parkRefused, err = park(ctx, sessionID, terms)
+		return parkRefused, err
+	}
 	inquiry := func() core.ParkInquiry {
 		view := withOwner(daemon.state, func(owner *runtimeStateOwner) *core.ParkInquiry {
 			if view := owner.sessions.GetShared(id); view != nil && view.Operational != nil {
@@ -80,6 +86,9 @@ func TestIdleParkSweepAsksAgainAfterAnAnswerAndParksOnSilence(t *testing.T) {
 	published := func(state core.ParkState, waitingFor string, after uint64) uint64 {
 		t.Helper()
 		waitPre128Condition(t, 10*time.Second, "the inquiry "+string(state), func() bool {
+			// A worker reports a change at once. This stand-in does not, and the
+			// next sync of a quiet session can be ten seconds away.
+			liveMust(t, daemon.handle.SyncNow(t.Context()))
 			current := inquiry()
 			return current.State == state && current.WaitingFor == waitingFor && (after == 0 || current.Since > after)
 		}, func() string { return fmt.Sprintf("%+v; asked %q", inquiry(), asked) })
@@ -123,10 +132,15 @@ func TestIdleParkSweepAsksAgainAfterAnAnswerAndParksOnSilence(t *testing.T) {
 			time.Sleep(20 * time.Millisecond)
 		}
 	}()
-	sweep(3, "when nothing keeps the session")
-	if current, _, err := store.LoadSessionState(id); err != nil || current != core.SessionStateParked {
-		t.Fatalf("the session is %v, want parked: %v; attempt %+v", current, err, sweeper.attempts[id])
-	}
+	// The first try can meet another operation of the session, such as the live
+	// sync after the turn. The sweep then tries again later.
+	waitPre128Condition(t, 10*time.Second, "the park", func() bool {
+		sweep(3, "when nothing keeps the session")
+		offset += limit
+		current, _, err := store.LoadSessionState(id)
+		liveMust(t, err)
+		return current == core.SessionStateParked
+	}, func() string { return fmt.Sprintf("refused because %q", parkRefused) })
 	<-dropped
 }
 

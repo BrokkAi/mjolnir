@@ -315,7 +315,7 @@ func (w *wakeTarget) Execute(command *core.CommandSpec) (core.CommandOutput, err
 	}
 	var stdout []byte
 	switch {
-	case command.Purpose == "inspect worker command receipts":
+	case command.Purpose == "inspect stopped worker":
 		journal := w.failedBootJournal
 		if journal == nil {
 			panic("called `Option::unwrap()` on a `None` value")
