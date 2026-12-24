@@ -773,6 +773,56 @@ func TestAForcedExitWhileTheTerminalIsBeingTakenUndoesOnlyWhatWasTaken(t *testin
 	}
 }
 
+// Ctrl-C ends the entry wherever it lands among the bytes of the terminal's
+// answers, and queued repeats of it end nothing more.
+func TestCtrlCTypedDuringTheQuestionsEndsTheEntry(t *testing.T) {
+	for _, test := range []struct{ name, unanswered, typed string }{
+		{"alone at the background question", fakeBackgroundQuery, "\x03"},
+		{"alone at the keyboard question", fakeKeyboardQuery, "\x03"},
+		{"inside a color reply", fakeBackgroundQuery, "\x1b]11;rgb:ff\x03"},
+		{"inside a device attributes reply", fakeBackgroundQuery, "\x1b[?1;\x03"},
+		{"before a whole answer", fakeBackgroundQuery, "\x03" + fakeBackgroundAnswer},
+		// The keyboard question reads what the background question left.
+		{"after a whole answer", fakeBackgroundQuery, fakeBackgroundAnswer + "\x03"},
+		{"after Escape", fakeBackgroundQuery, "\x1b\x03"},
+		{"twice", fakeBackgroundQuery, "\x03\x03"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			terminal := newFakeTerminal(t, 80, 24, true)
+			terminal.mu.Lock()
+			terminal.unanswered = test.unanswered
+			terminal.mu.Unlock()
+			cooked := terminal.state()
+			termination, interrupt := context.WithCancel(context.Background())
+			defer interrupt()
+			guard := &terminalGuard{console: terminal.console, interrupt: interrupt}
+			entered := make(chan error, 1)
+			go func() {
+				_, err := guard.enterAndStartInput(termination, askFakeBackground)
+				entered <- err
+			}()
+			terminal.waitWritten("the question", func(w string) bool { return strings.HasSuffix(w, test.unanswered) })
+			terminal.typed(test.typed)
+			select {
+			case err := <-entered:
+				if !errors.Is(err, errTerminalEntryInterrupted) {
+					guard.close()
+					t.Fatalf("the entry ended with %v", err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the entry did not end")
+			}
+			if got := terminal.state(); got != cooked {
+				t.Errorf("the terminal is not back in its own modes:\n got %s\nwant %s", got, cooked)
+			}
+			if written := terminal.written(); strings.Contains(written, enterAlternateScreen) {
+				t.Errorf("the interrupted entry took the screen: %q", written)
+			}
+			claimTerminalNotices().Close()
+		})
+	}
+}
+
 // stuckConsole is a console whose terminal accepts no output from the first
 // write that holds stuckAt until released.
 type stuckConsole struct {
