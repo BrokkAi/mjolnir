@@ -5,6 +5,7 @@ package setup
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"math"
 	"math/bits"
@@ -660,6 +661,9 @@ func storageChecks(config configStatus, executor core.CommandExecutor) []DoctorC
 	}
 	found := []DoctorCheck{}
 	for _, target := range targets.DeploymentCapacityTargets(loaded, &state, buildcache.LocalStoragePaths) {
+		if target.StorageWarning != nil {
+			slog.Warn("local mbx configuration could not be read; omitting mbx paths from local disk capacity", "error", *target.StorageWarning)
+		}
 		if target.Kind != core.DeploymentCapacityKindHost {
 			continue
 		}
