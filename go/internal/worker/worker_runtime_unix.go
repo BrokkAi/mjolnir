@@ -695,8 +695,21 @@ func (b *preparationStepBudget) remaining() time.Duration {
 // deadlineError reports the step exceeding its deadline, with the timeout in
 // Rust's Duration Debug form.
 func (b *preparationStepBudget) deadlineError() error {
-	return fmt.Errorf("worker preparation step %s exceeded its %s deadline", b.step, preparationDurationDebug(b.timeout))
+	return preparationStepExceeded{step: b.step, timeout: b.timeout}
 }
+
+// preparationStepExceeded is the error of a step that ran out of time. It is
+// context.DeadlineExceeded, as the error of a read that did is.
+type preparationStepExceeded struct {
+	step    string
+	timeout time.Duration
+}
+
+func (e preparationStepExceeded) Error() string {
+	return fmt.Sprintf("worker preparation step %s exceeded its %s deadline", e.step, preparationDurationDebug(e.timeout))
+}
+
+func (preparationStepExceeded) Is(target error) bool { return target == context.DeadlineExceeded }
 
 // preparationDurationDebug formats a duration as Rust's `{:?}` does: "180s",
 // "200ms", "1.5s", "20µs".
@@ -3480,6 +3493,8 @@ type harnessPreparationReads struct {
 	readFile         func(string) ([]byte, error)
 	gitSandbox       gitSandboxLookup
 	sessionKeep      sessionKeepLookup
+	// reviewGit runs the review gate's Git commands until ctx ends.
+	reviewGit func(ctx context.Context) checkpoint.GitCommandRunner
 }
 
 // launchPreparationReads is what every launch prepares with.
@@ -3492,6 +3507,9 @@ func launchPreparationReads() harnessPreparationReads {
 		readFile:           os.ReadFile,
 		gitSandbox:         resolveGitSandboxAccess,
 		sessionKeep:        core.PlanSessionKeepDir,
+		reviewGit: func(ctx context.Context) checkpoint.GitCommandRunner {
+			return checkpoint.SystemGit{Context: ctx}
+		},
 	}
 }
 
@@ -3806,31 +3824,31 @@ func prepareHarnessPrivateWith(
 		}
 	}
 
-	if status != nil && config.PreparesReview() {
-		budget, err := preparationStep(ctx, root, status, "review-gate", localPreparationStepTimeout)
+	if status != nil {
+		notices, err := prepareReviewGate(ctx, root, config, status, reads)
 		if err != nil {
 			return nil, err
 		}
-		launch := *config
-		if _, err := boundedBlockingPreparationStep(ctx, &budget, func(stepCtx context.Context) (struct{}, error) {
-			if stepCtx.Err() != nil {
-				return struct{}{}, errors.New("review gate preparation cancelled")
-			}
-			notices, err := prepareReviewGate(&launch)
+		if len(notices) != 0 {
+			budget, err := preparationStep(ctx, root, status, "review-gate-notices", reads.workspaceTimeout)
 			if err != nil {
-				return struct{}{}, err
+				return nil, err
 			}
-			return RelayWriteResult(relay, func(guard *DurableRelay) (struct{}, error) {
-
-				for _, message := range notices {
-					if _, err := guard.RecordObservation(core.RelayWarningOf(message)); err != nil {
-						return struct{}{}, err
-					}
+			if _, err := boundedBlockingPreparationStep(ctx, &budget, func(stepCtx context.Context) (struct{}, error) {
+				if stepCtx.Err() != nil {
+					return struct{}{}, stepCtx.Err()
 				}
-				return struct{}{}, nil
-			})
-		}); err != nil {
-			return nil, err
+				return RelayWriteResult(relay, func(guard *DurableRelay) (struct{}, error) {
+					for _, message := range notices {
+						if _, err := guard.RecordObservation(core.RelayWarningOf(message)); err != nil {
+							return struct{}{}, err
+						}
+					}
+					return struct{}{}, nil
+				})
+			}); err != nil {
+				return nil, err
+			}
 		}
 	}
 
