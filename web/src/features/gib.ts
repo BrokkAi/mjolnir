@@ -23,7 +23,8 @@ export function displayGiBLimit(bytes: number): string {
   return displayGiB((Math.floor((bytes / GIB) * 1e4) / 1e4) * GIB);
 }
 
-/** The GiB amount in an input field, in bytes; `null` when it is not a plain decimal. */
+/** The GiB amount in a number field, in bytes; `null` when it is not a positive amount. */
 export function parseGiB(text: string): number | null {
-  return /^\d+(\.\d*)?$/.test(text.trim()) ? Math.round(Number(text) * GIB) : null;
+  const bytes = Math.round(Number(text) * GIB);
+  return Number.isSafeInteger(bytes) && bytes > 0 ? bytes : null;
 }

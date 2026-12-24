@@ -345,6 +345,8 @@ describe('new session wizard', () => {
     // A field nobody typed in reads back as the bytes it was filled from.
     const sizes = [1, GIB - 1, GIB + 1, 33_608_118_272, 2 ** 40 + 1, 2 ** 50 - 1];
     expect(sizes.map(bytes => parseGiB(formatGiB(bytes)))).toEqual(sizes);
+    // A number field also takes an exponent or a bare fraction.
+    expect(['8e0', '.5', '0', '', '-4', '1e300'].map(parseGiB)).toEqual([8 * GIB, GIB / 2, null, null, null, null]);
     // The most a message says can be typed is accepted.
     expect(displayGiBLimit(31.3 * GIB - 1000)).toBe('31.2999');
   });
