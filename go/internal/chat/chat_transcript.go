@@ -1276,7 +1276,7 @@ func (s *ChatState) resolveTranscriptPosition() {
 			anchor = TranscriptAnchorRow{Entry: index, Row: row}
 			if position.HasRevealedThrough {
 				s.revealedAnchor = &revealedAnchor{
-					replyStartSeq:  s.entries.At(index).StartSeq,
+					replyStartSeq:  position.StartSeq,
 					newestStartSeq: position.RevealedThrough,
 				}
 			}
@@ -1292,8 +1292,13 @@ func (s *ChatState) resolveTranscriptPosition() {
 // isBefore is whether the saved entry comes before another one in transcript
 // order: by position, then by stable ID. Item positions start at 1
 // (core.TranscriptItem.Validate), so a saved ID at position 0 is a target known
-// only by its ID. It has no place in that order and is before nothing.
+// only by its ID. It has no place in that order and is before nothing. Neither
+// is an opening reveal: the reader did not choose it, so no other entry takes
+// its place, and without it the view follows the tail.
 func (a SavedTranscriptAnchor) isBefore(startSeq uint64, stableID string) bool {
+	if a.HasRevealedThrough {
+		return false
+	}
 	if !a.HasStableID {
 		return a.StartSeq < startSeq
 	}

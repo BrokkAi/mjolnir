@@ -1475,12 +1475,25 @@ func TestAViewWhoseRevealedReplyIsGoneFollowsNewRows(t *testing.T) {
 	if rows := drawnTranscript(chat, 60, 24); !shows(rows, "opening reply") {
 		t.Fatalf("%#v", rows)
 	}
-	updated := cloneMaterializedSession(&session)
-	updated.Transcript = append(updated.Transcript[1:], fixtureSystemItem(61))
-	updated.AppliedEventOrdinal = 61
-	chat.ApplyMaterialized(updated, nil, nil)
-	if rows := drawnTranscript(chat, 60, 24); !shows(rows, "notice 61") || !anchorIsBottom(chat.anchor) {
-		t.Fatalf("anchor %#v: %#v", chat.anchor, rows)
+	saved := chat.TranscriptPosition()
+	for newest := uint64(60); newest <= 61; newest++ {
+		updated := cloneMaterializedSession(&session)
+		updated.Transcript = updated.Transcript[1:]
+		if newest > 60 {
+			updated.Transcript = append(updated.Transcript, fixtureSystemItem(newest))
+		}
+		updated.AppliedEventOrdinal = 61
+		live := ChatStateFromMaterialized(&session, nil, nil)
+		drawnTranscript(live, 60, 24)
+		live.ApplyMaterialized(updated, nil, nil)
+		reopened := ChatStateFromMaterialized(updated, nil, nil)
+		reopened.RestoreTranscriptPosition(saved)
+		for _, view := range []*ChatState{live, reopened} {
+			rows := drawnTranscript(view, 60, 24)
+			if !shows(rows, fmt.Sprintf("notice %d", newest)) || !anchorIsBottom(view.anchor) {
+				t.Fatalf("newest %d: anchor %#v: %#v", newest, view.anchor, rows)
+			}
+		}
 	}
 }
 
