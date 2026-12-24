@@ -155,13 +155,9 @@ func TestPatchesLeaveOutEveryKindOfConflict(t *testing.T) {
 	t.Parallel()
 	lab := newOperationLab(t)
 	// requirePatchesWithout compares raw-worktree capture output against plain
-	// `git diff`; clone without CRLF conversion so a staged rename on Git for
-	// Windows (core.autocrlf=true) does not carry a CRLF-only unstaged diff.
-	source := filepath.Join(lab.directory, "source-lf")
-	git(lab.directory, "-c", "core.autocrlf=false", "clone", "-q", "-c", "core.autocrlf=false", lab.origin, source)
-	git(source, "config", "user.name", "Hel Test")
-	git(source, "config", "user.email", "hel@example.test")
-	lab.source = source
+	// `git diff`; clone without CRLF conversion so a staged rename does not
+	// carry a CRLF-only unstaged diff.
+	lab.source = cloneWithoutConversion(t, lab.directory, lab.origin, "source-lf")
 	object := func(contents string) string {
 		return gitWithInput(t, lab.source, contents, "hash-object", "-w", "--stdin")
 	}
