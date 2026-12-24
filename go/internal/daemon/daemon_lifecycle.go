@@ -115,7 +115,7 @@ type lifecycleAdmissionOptions struct {
 // The work borrows its admission: the lifecycle releases it once the work
 // returns. It runs under the context the lifecycle gives it, which carries
 // the operation's worker permit, and not under the requester's.
-type lifecycleWork = func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission, *controller.PreparedWindowsWake) (daemonLifecycleResult, error)
+type lifecycleWork = func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission, *controller.PreparedWorker) (daemonLifecycleResult, error)
 
 func moveLifecycleRequest(kind lifecycleKind) core.LifecycleRequest {
 	switch kind {
@@ -141,7 +141,7 @@ func moveLifecycleRequest(kind lifecycleKind) core.LifecycleRequest {
 // Go has no generic closure types to erase: the work is already the boxed
 // type.
 func boxedLifecycleWork(work func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error)) lifecycleWork {
-	return func(ctx context.Context, state *RuntimeState, id string, control LifecycleControl, admission core.SessionAdmission, _ *controller.PreparedWindowsWake) (daemonLifecycleResult, error) {
+	return func(ctx context.Context, state *RuntimeState, id string, control LifecycleControl, admission core.SessionAdmission, _ *controller.PreparedWorker) (daemonLifecycleResult, error) {
 		return work(ctx, state, id, control, admission)
 	}
 }
@@ -1094,7 +1094,7 @@ func (t *lifecycleTask) run() {
 	// publishes the result; the daemon's `blocking` helper is not used
 	// because it would add an admission hold of its own.
 	executor := newDaemonStageReportingExecutor(t.operationControl.executor(), state, sessionID)
-	var preparedWake *controller.PreparedWindowsWake
+	var preparedWake *controller.PreparedWorker
 	defer func() { preparedWake.Close() }()
 	var admission *core.ForegroundAdmission
 	var foregroundErr error
@@ -1104,7 +1104,13 @@ func (t *lifecycleTask) run() {
 		if kind == lifecycleKindUnpark {
 			foregroundErr = executor.BeginResumableWork()
 			if foregroundErr == nil {
+				watchCtx, stopWatch := context.WithCancel(ctx)
+				stalled := t.watchStall(watchCtx)
 				preparedWake, foregroundErr = t.prepareUnparkWorker(ctx, unparkTimeout)
+				stopWatch()
+				if stall := <-stalled; stall != nil {
+					foregroundErr = errors.New(*stall)
+				}
 			}
 		}
 		if foregroundErr == nil {
@@ -1483,10 +1489,10 @@ func (t *lifecycleTask) run() {
 // returns from Join before the callback has unwound.
 type wakeExecutionLease struct {
 	claimed  atomic.Bool
-	prepared *controller.PreparedWindowsWake
+	prepared *controller.PreparedWorker
 }
 
-func (l *wakeExecutionLease) claim() (*controller.PreparedWindowsWake, bool) {
+func (l *wakeExecutionLease) claim() (*controller.PreparedWorker, bool) {
 	if !l.claimed.CompareAndSwap(false, true) {
 		return nil, false
 	}
@@ -1498,9 +1504,29 @@ func (l *wakeExecutionLease) closeUnclaimed() {
 	}
 }
 
+// watchStall cancels the lifecycle if its work stops making progress. The
+// channel answers once: the stall it cancelled for, or nil when ctx ended or
+// this lifecycle has no stall clock.
+func (t *lifecycleTask) watchStall(ctx context.Context) <-chan *string {
+	stalled := make(chan *string, 1)
+	if t.stallProgressChanged == nil {
+		stalled <- nil
+		return stalled
+	}
+	go func() {
+		detail, ok := t.state.watchLifecycleStall(ctx, t.sessionID, t.kind, t.stallProgressChanged)
+		if ok {
+			stalled <- &detail
+		} else {
+			stalled <- nil
+		}
+	}()
+	return stalled
+}
+
 // execute runs the lifecycle's work under the session's foreground admission
 // and answers how it ended. The work runs off the async workers (see run).
-func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.SessionAdmission, prepared *controller.PreparedWindowsWake) lifecycleResult {
+func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.SessionAdmission, prepared *controller.PreparedWorker) lifecycleResult {
 	var lease *wakeExecutionLease
 	if t.kind == lifecycleKindUnpark {
 		lease = &wakeExecutionLease{prepared: prepared}
@@ -1513,7 +1539,7 @@ func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.Sessi
 	executing := core.SpawnOffAsyncWorkers(func(ctx context.Context) lifecycleOutcome {
 		begun.Store(true)
 		defer sessionAdmission.Release()
-		var wake *controller.PreparedWindowsWake
+		var wake *controller.PreparedWorker
 		if lease != nil {
 			var claimed bool
 			wake, claimed = lease.claim()
@@ -1579,15 +1605,7 @@ func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.Sessi
 		// The same task supervises the command and its stall check. The
 		// caller may drop its waiter.
 		watchCtx, stopWatch := context.WithCancel(ctx)
-		stalled := make(chan *string, 1)
-		go func() {
-			detail, ok := state.watchLifecycleStall(watchCtx, sessionID, kind, t.stallProgressChanged)
-			if ok {
-				stalled <- &detail
-			} else {
-				stalled <- nil
-			}
-		}()
+		stalled := t.watchStall(watchCtx)
 		select {
 		case <-executing.Done():
 			stopWatch()

@@ -1064,7 +1064,8 @@ workspace_prefix = ".local/share/hel/workspaces"
 `host` and `user` are combined as `user@host`; put only the host or alias in
 `host`. `workspace_prefix` cannot be empty, `/`, `.`, bare `~`/`~/`, or contain
 `..`. A leading `~/` on a longer path is interpreted relative to the remote
-login home.
+login home. On a Windows machine, only an absolute path such as `C:\data` may
+contain `:`.
 
 Two machines may not describe the same SSH connection; one machine is one
 host.

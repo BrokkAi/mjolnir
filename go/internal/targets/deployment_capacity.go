@@ -271,7 +271,11 @@ func sshStoragePaths(template core.TargetTemplate) []string {
 	case core.TargetTemplateSshBare:
 		paths = append(paths, core.RemoteWorkersDirectory)
 		paths = append(paths, core.RemoteProfilesDirectory)
-		paths = append(paths, template.WorkspacePrefix)
+		// A prefix that names no directory gets no session, so there is
+		// nothing to measure.
+		if prefix, ok := core.WorkspacePrefixForSSH(template.SSH.Os, template.WorkspacePrefix); ok {
+			paths = append(paths, prefix)
+		}
 	case core.TargetTemplateSshPodman:
 		paths = append(paths, core.ContainerStoragePodman.Path())
 	case core.TargetTemplateSshDocker:

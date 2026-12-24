@@ -21,8 +21,6 @@ import { MountsEditor } from '../new-session/MountsEditor';
 import { ProfilePicker, useProfilePicker } from '../profile-picker/ProfilePicker';
 import { RawConversionPreview, formatBytes } from '../resume/RawConversionPreview';
 import {
-  MIN_CPUS,
-  MIN_MEMORY_GIB,
   containerSizeOf,
   defaultContainerSize,
   defaultSizeNote,
@@ -30,7 +28,7 @@ import {
   sizeFields,
   type SizeEdit,
 } from '../containerSize';
-import { displayGiB } from '../gib';
+import { displayGiB, displayGiBLimit } from '../gib';
 
 /** Props the shell passes. Keep this shape when replacing the placeholder. */
 export type MoveViewProps = { workspaceId: string; sessionId: string };
@@ -235,7 +233,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
 
   const typedSize = useMemo(
     () => (sizeEdit?.targetId === targetId && destinationKind === 'container' && !clearAllocation
-      ? readSizeEdit(sizeEdit, destinationTarget)
+      ? readSizeEdit(sizeEdit, destinationTarget, 'any')
       : undefined),
     [sizeEdit, targetId, destinationKind, clearAllocation, destinationTarget],
   );
@@ -567,7 +565,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                           <span>{t('CPU cores')}</span>
                           <input
                             type="number"
-                            min={MIN_CPUS}
+                            min={1}
                             step={1}
                             value={shownSize.cpu}
                             onChange={event => editSize({ cpu: event.target.value })}
@@ -578,7 +576,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                           <span>{t('Memory (GiB)')}</span>
                           <input
                             type="number"
-                            min={MIN_MEMORY_GIB}
+                            min={0}
                             step="any"
                             value={shownSize.memory}
                             onChange={event => editSize({ memory: event.target.value })}
@@ -598,14 +596,14 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                               '%d CPU and %s GiB RAM',
                               '%d CPUs and %s GiB RAM',
                               destinationTarget.container_capacity.total.cpus,
-                              displayGiB(destinationTarget.container_capacity.total.memory_bytes),
+                              displayGiBLimit(destinationTarget.container_capacity.total.memory_bytes),
                             ),
                             tn(
                               destinationTarget.container_capacity.remaining.cpus,
                               '%d CPU and %s GiB RAM',
                               '%d CPUs and %s GiB RAM',
                               destinationTarget.container_capacity.remaining.cpus,
-                              displayGiB(destinationTarget.container_capacity.remaining.memory_bytes),
+                              displayGiBLimit(destinationTarget.container_capacity.remaining.memory_bytes),
                             ),
                           )}
                         </p>

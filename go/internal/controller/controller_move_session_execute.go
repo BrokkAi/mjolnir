@@ -65,40 +65,29 @@ func (c *Controller) executeParkedInPlaceMove(ctx context.Context, admission *co
 		return err
 	}
 	var handoff *string
-	var preparedWake *PreparedWindowsWake
-	defer func() { preparedWake.Close() }()
-	windows, onWindows := targets.WindowsTargetOf(&backend)
-	stagesWorker := onWindows && !windows.Local()
-	if !nativeContinuity || stagesWorker {
-		if err := executor.BeginResumableWork(); err != nil {
-			return err
+	if err := executor.BeginResumableWork(); err != nil {
+		return err
+	}
+	// Staged before the destination is durable, so that a failure leaves the
+	// source parked as it was. A Move still uploads under the permit (#1991).
+	preparedWake := c.PrepareWake(ctx, id, executor)
+	defer preparedWake.Close()
+	preparedErr := func() error {
+		if preparedWake.Err != nil || nativeContinuity {
+			return preparedWake.Err
 		}
-		preparedErr := func() error {
-			// The handoff reads the transcript inside the container.
-			if err := c.startParkedTarget(id, &backend, executor); err != nil {
-				return err
-			}
-			// Staged before the destination is durable, so that a failure
-			// leaves the source parked as it was.
-			if stagesWorker {
-				if preparedWake, err = c.PrepareWindowsWake(ctx, id, executor); err != nil {
-					return err
-				}
-			}
-			if nativeContinuity {
-				return nil
-			}
-			prepared, err := c.prepareInPlaceHandoff(ctx, id, &previous, &backend, &profile, true, executor)
-			handoff = &prepared
-			return err
-		}()
-		held := executor.EndResumableWork("commit parked Move destination")
-		if preparedErr != nil {
-			return preparedErr
-		}
-		if held != nil {
-			return held
-		}
+		// The handoff reads the transcript inside the container, which the
+		// preparation started.
+		prepared, err := c.prepareInPlaceHandoff(ctx, id, &previous, &backend, &profile, true, executor)
+		handoff = &prepared
+		return err
+	}()
+	held := executor.EndResumableWork("commit parked Move destination")
+	if preparedErr != nil {
+		return preparedErr
+	}
+	if held != nil {
+		return held
 	}
 	var quotaContinuation *core.InitialWorkerCommand
 	if operation.Queue == core.ResumeQueueDispositionStart && operation.QuotaStopReason != nil {
@@ -139,7 +128,7 @@ func (c *Controller) executeParkedInPlaceMove(ctx context.Context, admission *co
 		V0 *core.SessionRecord
 		V1 core.ParkedMoveLaunch
 	}{V0: &destination, V1: parkedMove}, executor, preparedWake)
-	held := executor.EndResumableWork("finish parked Move")
+	held = executor.EndResumableWork("finish parked Move")
 	if wake != nil {
 		return wake
 	}
