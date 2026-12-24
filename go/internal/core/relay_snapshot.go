@@ -20,6 +20,8 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
@@ -1153,12 +1155,12 @@ func (s *RelayOperationalState) UnmarshalJSON(data []byte) error {
 		*plain
 		HarnessPreparation json.RawMessage `json:"harness_preparation"`
 	}{plain: (*plain)(s)}
-	if err := json.Unmarshal(data, &aux); err != nil {
+	if err := relayUnmarshalRaw(data, &aux); err != nil {
 		return err
 	}
 	s.HarnessPreparation = nil
 	if len(aux.HarnessPreparation) > 0 && string(aux.HarnessPreparation) != "null" {
-		preparation, err := UnmarshalHarnessPreparationJSON(aux.HarnessPreparation)
+		preparation, err := unmarshalHarnessPreparationJSON(aux.HarnessPreparation)
 		if err != nil {
 			return err
 		}
@@ -1662,7 +1664,7 @@ func (e *RelayEvent) readObservationJSON() json.RawMessage {
 	if e.observationJSON == nil {
 		return nil
 	}
-	read, err := UnmarshalRelayObservationJSON(e.observationJSON)
+	read, err := unmarshalRelayObservationJSON(e.observationJSON)
 	if err != nil || !ValueEqual(read, e.Observation) {
 		return nil
 	}
@@ -1678,19 +1680,19 @@ func (e *RelayEvent) UnmarshalJSON(data []byte) error {
 		Format      *uint8          `json:"format"`
 		Observation json.RawMessage `json:"observation"`
 	}{plain: (*plain)(e)}
-	if err := json.Unmarshal(data, &aux); err != nil {
+	if err := relayUnmarshalRaw(data, &aux); err != nil {
 		return err
 	}
 	e.Format = defaultRelayEventFormat()
 	if aux.Format != nil {
 		e.Format = *aux.Format
 	}
-	observation, err := UnmarshalRelayObservationJSON(aux.Observation)
+	observation, err := unmarshalRelayObservationJSON(aux.Observation)
 	if err != nil {
 		return err
 	}
 	e.Observation = observation
-	e.observationJSON = aux.Observation
+	e.observationJSON = bytes.Clone(aux.Observation) // it outlives data
 	return nil
 }
 
@@ -1759,13 +1761,13 @@ func serializeInitializedCapabilities(capabilities acpschema.AgentCapabilities) 
 	return relayMarshalJSON(compatible)
 }
 
-// MarshalJSON writes the capabilities without session_capabilities.system_prompt.
-func (v RelayObservationAgentInitialized) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the capabilities without session_capabilities.system_prompt.
+func (v RelayObservationAgentInitialized) MarshalJSONTo(enc *jsontext.Encoder) error {
 	capabilities, err := serializeInitializedCapabilities(v.Capabilities)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return relayAdjacentJSON("type", "data", "agent_initialized", struct {
+	return relayWriteAdjacent(enc, "type", "data", "agent_initialized", struct {
 		ProtocolVersion acpschema.ProtocolVersion `json:"protocol_version"`
 		Capabilities    json.RawMessage           `json:"capabilities"`
 		AgentInfo       *acpschema.Implementation `json:"agent_info"`
@@ -1796,10 +1798,10 @@ func (c *ClaimedRelayCommand) UnmarshalJSON(data []byte) error {
 		*plain
 		Command json.RawMessage `json:"command"`
 	}{plain: (*plain)(c)}
-	if err := json.Unmarshal(data, &aux); err != nil {
+	if err := relayUnmarshalRaw(data, &aux); err != nil {
 		return err
 	}
-	command, err := UnmarshalRelayCommandJSON(aux.Command)
+	command, err := unmarshalRelayCommandJSON(aux.Command)
 	if err != nil {
 		return err
 	}
@@ -1894,10 +1896,10 @@ func (r *RelayDispatchRecord) UnmarshalJSON(data []byte) error {
 		*plain
 		Command json.RawMessage `json:"command"`
 	}{plain: (*plain)(r)}
-	if err := json.Unmarshal(data, &aux); err != nil {
+	if err := relayUnmarshalRaw(data, &aux); err != nil {
 		return err
 	}
-	command, err := UnmarshalRelayCommandJSON(aux.Command)
+	command, err := unmarshalRelayCommandJSON(aux.Command)
 	if err != nil {
 		return err
 	}
@@ -1977,20 +1979,20 @@ func (h *HandledRelayCommand) UnmarshalJSON(data []byte) error {
 		Command json.RawMessage `json:"command"`
 		Outcome json.RawMessage `json:"outcome"`
 	}{plain: (*plain)(h)}
-	if err := json.Unmarshal(data, &aux); err != nil {
+	if err := relayUnmarshalRaw(data, &aux); err != nil {
 		return err
 	}
 	h.Outcome = nil
 	var command RelayCommand
 	if len(aux.Command) > 0 && string(aux.Command) != "null" {
-		decoded, err := UnmarshalRelayCommandJSON(aux.Command)
+		decoded, err := unmarshalRelayCommandJSON(aux.Command)
 		if err != nil {
 			return err
 		}
 		command = decoded
 	}
 	if len(aux.Outcome) > 0 && string(aux.Outcome) != "null" {
-		outcome, err := UnmarshalRelayCommandOutcomeJSON(aux.Outcome)
+		outcome, err := unmarshalRelayCommandOutcomeJSON(aux.Outcome)
 		if err != nil {
 			return err
 		}
@@ -2768,7 +2770,7 @@ func retainedEventOrdinal(protocol uint32, acknowledged, recoveryFloor uint64) u
 //
 //sumtype:decl
 type RelayCommand interface {
-	json.Marshaler
+	jsonv2.MarshalerTo
 	isRelayCommand()
 }
 
@@ -2778,10 +2780,10 @@ type RelayCommandSetReviewOpen struct {
 
 func (RelayCommandSetReviewOpen) isRelayCommand() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandSetReviewOpen.
-func (v RelayCommandSetReviewOpen) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayCommandSetReviewOpen.
+func (v RelayCommandSetReviewOpen) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayCommandSetReviewOpen
-	return relayAdjacentJSON("type", "data", "set_review_open", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "set_review_open", plain(v))
 }
 
 type RelayCommandRecordLocalHandback struct {
@@ -2790,10 +2792,10 @@ type RelayCommandRecordLocalHandback struct {
 
 func (RelayCommandRecordLocalHandback) isRelayCommand() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandRecordLocalHandback.
-func (v RelayCommandRecordLocalHandback) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayCommandRecordLocalHandback.
+func (v RelayCommandRecordLocalHandback) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayCommandRecordLocalHandback
-	return relayAdjacentJSON("type", "data", "record_local_handback", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "record_local_handback", plain(v))
 }
 
 type RelayCommandRecordLocalFinish struct {
@@ -2802,10 +2804,10 @@ type RelayCommandRecordLocalFinish struct {
 
 func (RelayCommandRecordLocalFinish) isRelayCommand() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandRecordLocalFinish.
-func (v RelayCommandRecordLocalFinish) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayCommandRecordLocalFinish.
+func (v RelayCommandRecordLocalFinish) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayCommandRecordLocalFinish
-	return relayAdjacentJSON("type", "data", "record_local_finish", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "record_local_finish", plain(v))
 }
 
 // Durable installation of hidden context before the first prompt.
@@ -2815,10 +2817,10 @@ type RelayCommandInstallPromptContext struct {
 
 func (RelayCommandInstallPromptContext) isRelayCommand() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandInstallPromptContext.
-func (v RelayCommandInstallPromptContext) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayCommandInstallPromptContext.
+func (v RelayCommandInstallPromptContext) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayCommandInstallPromptContext
-	return relayAdjacentJSON("type", "data", "install_prompt_context", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "install_prompt_context", plain(v))
 }
 
 // Seed exact retained authorization history at the controller's verified frontier.
@@ -2829,10 +2831,10 @@ type RelayCommandSeedAssessmentContext struct {
 
 func (RelayCommandSeedAssessmentContext) isRelayCommand() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandSeedAssessmentContext.
-func (v RelayCommandSeedAssessmentContext) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayCommandSeedAssessmentContext.
+func (v RelayCommandSeedAssessmentContext) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayCommandSeedAssessmentContext
-	return relayAdjacentJSON("type", "data", "seed_assessment_context", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "seed_assessment_context", plain(v))
 }
 
 // Dismiss only the inferred question belonging to this completed turn.
@@ -2842,10 +2844,10 @@ type RelayCommandDismissQuestion struct {
 
 func (RelayCommandDismissQuestion) isRelayCommand() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandDismissQuestion.
-func (v RelayCommandDismissQuestion) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayCommandDismissQuestion.
+func (v RelayCommandDismissQuestion) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayCommandDismissQuestion
-	return relayAdjacentJSON("type", "data", "dismiss_question", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "dismiss_question", plain(v))
 }
 
 // Clear the stack observed at this exact revision.
@@ -2855,10 +2857,10 @@ type RelayCommandClearNotifications struct {
 
 func (RelayCommandClearNotifications) isRelayCommand() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandClearNotifications.
-func (v RelayCommandClearNotifications) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayCommandClearNotifications.
+func (v RelayCommandClearNotifications) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayCommandClearNotifications
-	return relayAdjacentJSON("type", "data", "clear_notifications", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "clear_notifications", plain(v))
 }
 
 // Reclaim Important entries covered by the daemon's durable read cursor.
@@ -2868,10 +2870,10 @@ type RelayCommandNotificationsRead struct {
 
 func (RelayCommandNotificationsRead) isRelayCommand() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandNotificationsRead.
-func (v RelayCommandNotificationsRead) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayCommandNotificationsRead.
+func (v RelayCommandNotificationsRead) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayCommandNotificationsRead
-	return relayAdjacentJSON("type", "data", "notifications_read", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "notifications_read", plain(v))
 }
 
 // Start an empty native conversation, preserving the logical session.
@@ -2879,9 +2881,9 @@ type RelayCommandClearContext struct{}
 
 func (RelayCommandClearContext) isRelayCommand() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandClearContext.
-func (v RelayCommandClearContext) MarshalJSON() ([]byte, error) {
-	return relayAdjacentJSON("type", "data", "clear_context", nil)
+// MarshalJSONTo writes the serde-tagged form of RelayCommandClearContext.
+func (v RelayCommandClearContext) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return relayWriteAdjacent(enc, "type", "data", "clear_context", nil)
 }
 
 type RelayCommandPrompt struct {
@@ -2890,10 +2892,10 @@ type RelayCommandPrompt struct {
 
 func (RelayCommandPrompt) isRelayCommand() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandPrompt.
-func (v RelayCommandPrompt) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayCommandPrompt.
+func (v RelayCommandPrompt) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayCommandPrompt
-	return relayAdjacentJSON("type", "data", "prompt", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "prompt", plain(v))
 }
 
 // Legacy protocol-39 command, decoded and replayed without changing state.
@@ -2904,10 +2906,10 @@ type RelayCommandSetSubagentWait struct {
 
 func (RelayCommandSetSubagentWait) isRelayCommand() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandSetSubagentWait.
-func (v RelayCommandSetSubagentWait) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayCommandSetSubagentWait.
+func (v RelayCommandSetSubagentWait) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayCommandSetSubagentWait
-	return relayAdjacentJSON("type", "data", "set_subagent_wait", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "set_subagent_wait", plain(v))
 }
 
 // Deliver the fixed reminder only while this completed turn is still current.
@@ -2922,10 +2924,10 @@ type RelayCommandHandbackReminder struct {
 
 func (RelayCommandHandbackReminder) isRelayCommand() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandHandbackReminder.
-func (v RelayCommandHandbackReminder) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayCommandHandbackReminder.
+func (v RelayCommandHandbackReminder) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayCommandHandbackReminder
-	return relayAdjacentJSON("type", "data", "handback_reminder", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "handback_reminder", plain(v))
 }
 
 // Prompt a child Mjolnir is holding for its own background work, only
@@ -2939,10 +2941,10 @@ type RelayCommandHoldFollowUp struct {
 
 func (RelayCommandHoldFollowUp) isRelayCommand() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandHoldFollowUp.
-func (v RelayCommandHoldFollowUp) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayCommandHoldFollowUp.
+func (v RelayCommandHoldFollowUp) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayCommandHoldFollowUp
-	return relayAdjacentJSON("type", "data", "hold_follow_up", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "hold_follow_up", plain(v))
 }
 
 // RelayCommandParkQuestion tells the agent that its idle session is about to be
@@ -2956,10 +2958,10 @@ type RelayCommandParkQuestion struct {
 
 func (RelayCommandParkQuestion) isRelayCommand() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandParkQuestion.
-func (v RelayCommandParkQuestion) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayCommandParkQuestion.
+func (v RelayCommandParkQuestion) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayCommandParkQuestion
-	return relayAdjacentJSON("type", "data", "park_question", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "park_question", plain(v))
 }
 
 // Add one event to the durable mailbox. Pending keys and recently
@@ -2970,10 +2972,10 @@ type RelayCommandDeliverMailboxEvent struct {
 
 func (RelayCommandDeliverMailboxEvent) isRelayCommand() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandDeliverMailboxEvent.
-func (v RelayCommandDeliverMailboxEvent) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayCommandDeliverMailboxEvent.
+func (v RelayCommandDeliverMailboxEvent) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayCommandDeliverMailboxEvent
-	return relayAdjacentJSON("type", "data", "deliver_mailbox_event", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "deliver_mailbox_event", plain(v))
 }
 
 // A worker-created prompt that carries mailbox events selected at an
@@ -2984,10 +2986,10 @@ type RelayCommandMailboxWake struct {
 
 func (RelayCommandMailboxWake) isRelayCommand() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandMailboxWake.
-func (v RelayCommandMailboxWake) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayCommandMailboxWake.
+func (v RelayCommandMailboxWake) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayCommandMailboxWake
-	return relayAdjacentJSON("type", "data", "mailbox_wake", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "mailbox_wake", plain(v))
 }
 
 // A fixed prompt admitted only against the exact classified state.
@@ -3000,10 +3002,10 @@ type RelayCommandContinueAuthorizedWork struct {
 
 func (RelayCommandContinueAuthorizedWork) isRelayCommand() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandContinueAuthorizedWork.
-func (v RelayCommandContinueAuthorizedWork) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayCommandContinueAuthorizedWork.
+func (v RelayCommandContinueAuthorizedWork) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayCommandContinueAuthorizedWork
-	return relayAdjacentJSON("type", "data", "continue_authorized_work", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "continue_authorized_work", plain(v))
 }
 
 type RelayCommandSetQuotaRecovery struct {
@@ -3013,10 +3015,10 @@ type RelayCommandSetQuotaRecovery struct {
 
 func (RelayCommandSetQuotaRecovery) isRelayCommand() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandSetQuotaRecovery.
-func (v RelayCommandSetQuotaRecovery) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayCommandSetQuotaRecovery.
+func (v RelayCommandSetQuotaRecovery) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayCommandSetQuotaRecovery
-	return relayAdjacentJSON("type", "data", "set_quota_recovery", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "set_quota_recovery", plain(v))
 }
 
 type RelayCommandResumeAfterQuota struct {
@@ -3026,10 +3028,10 @@ type RelayCommandResumeAfterQuota struct {
 
 func (RelayCommandResumeAfterQuota) isRelayCommand() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandResumeAfterQuota.
-func (v RelayCommandResumeAfterQuota) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayCommandResumeAfterQuota.
+func (v RelayCommandResumeAfterQuota) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayCommandResumeAfterQuota
-	return relayAdjacentJSON("type", "data", "resume_after_quota", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "resume_after_quota", plain(v))
 }
 
 type RelayCommandRunUserShell struct {
@@ -3038,10 +3040,10 @@ type RelayCommandRunUserShell struct {
 
 func (RelayCommandRunUserShell) isRelayCommand() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandRunUserShell.
-func (v RelayCommandRunUserShell) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayCommandRunUserShell.
+func (v RelayCommandRunUserShell) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayCommandRunUserShell
-	return relayAdjacentJSON("type", "data", "run_user_shell", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "run_user_shell", plain(v))
 }
 
 type RelayCommandCancelUserShell struct {
@@ -3050,10 +3052,10 @@ type RelayCommandCancelUserShell struct {
 
 func (RelayCommandCancelUserShell) isRelayCommand() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandCancelUserShell.
-func (v RelayCommandCancelUserShell) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayCommandCancelUserShell.
+func (v RelayCommandCancelUserShell) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayCommandCancelUserShell
-	return relayAdjacentJSON("type", "data", "cancel_user_shell", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "cancel_user_shell", plain(v))
 }
 
 type RelayCommandRemoveQueuedPrompt struct {
@@ -3062,19 +3064,19 @@ type RelayCommandRemoveQueuedPrompt struct {
 
 func (RelayCommandRemoveQueuedPrompt) isRelayCommand() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandRemoveQueuedPrompt.
-func (v RelayCommandRemoveQueuedPrompt) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayCommandRemoveQueuedPrompt.
+func (v RelayCommandRemoveQueuedPrompt) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayCommandRemoveQueuedPrompt
-	return relayAdjacentJSON("type", "data", "remove_queued_prompt", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "remove_queued_prompt", plain(v))
 }
 
 type RelayCommandClearQueuedPrompts struct{}
 
 func (RelayCommandClearQueuedPrompts) isRelayCommand() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandClearQueuedPrompts.
-func (v RelayCommandClearQueuedPrompts) MarshalJSON() ([]byte, error) {
-	return relayAdjacentJSON("type", "data", "clear_queued_prompts", nil)
+// MarshalJSONTo writes the serde-tagged form of RelayCommandClearQueuedPrompts.
+func (v RelayCommandClearQueuedPrompts) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return relayWriteAdjacent(enc, "type", "data", "clear_queued_prompts", nil)
 }
 
 type RelayCommandSetConfig struct {
@@ -3084,10 +3086,10 @@ type RelayCommandSetConfig struct {
 
 func (RelayCommandSetConfig) isRelayCommand() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandSetConfig.
-func (v RelayCommandSetConfig) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayCommandSetConfig.
+func (v RelayCommandSetConfig) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayCommandSetConfig
-	return relayAdjacentJSON("type", "data", "set_config", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "set_config", plain(v))
 }
 
 // Restore the worker's saved execution policy after planning.
@@ -3095,9 +3097,9 @@ type RelayCommandRestoreExecutionMode struct{}
 
 func (RelayCommandRestoreExecutionMode) isRelayCommand() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandRestoreExecutionMode.
-func (v RelayCommandRestoreExecutionMode) MarshalJSON() ([]byte, error) {
-	return relayAdjacentJSON("type", "data", "restore_execution_mode", nil)
+// MarshalJSONTo writes the serde-tagged form of RelayCommandRestoreExecutionMode.
+func (v RelayCommandRestoreExecutionMode) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return relayWriteAdjacent(enc, "type", "data", "restore_execution_mode", nil)
 }
 
 // Native goal control delivered independently of the prompt queue.
@@ -3107,10 +3109,10 @@ type RelayCommandGoalControl struct {
 
 func (RelayCommandGoalControl) isRelayCommand() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandGoalControl.
-func (v RelayCommandGoalControl) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayCommandGoalControl.
+func (v RelayCommandGoalControl) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayCommandGoalControl
-	return relayAdjacentJSON("type", "data", "goal_control", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "goal_control", plain(v))
 }
 
 // Opaque ACP session/set_mode id. Hel uses it for harnesses whose plan
@@ -3121,10 +3123,10 @@ type RelayCommandSetSessionMode struct {
 
 func (RelayCommandSetSessionMode) isRelayCommand() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandSetSessionMode.
-func (v RelayCommandSetSessionMode) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayCommandSetSessionMode.
+func (v RelayCommandSetSessionMode) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayCommandSetSessionMode
-	return relayAdjacentJSON("type", "data", "set_session_mode", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "set_session_mode", plain(v))
 }
 
 // Cancel the current turn without consuming a queued prompt.
@@ -3132,9 +3134,9 @@ type RelayCommandCancelTurn struct{}
 
 func (RelayCommandCancelTurn) isRelayCommand() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandCancelTurn.
-func (v RelayCommandCancelTurn) MarshalJSON() ([]byte, error) {
-	return relayAdjacentJSON("type", "data", "cancel_turn", nil)
+// MarshalJSONTo writes the serde-tagged form of RelayCommandCancelTurn.
+func (v RelayCommandCancelTurn) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return relayWriteAdjacent(enc, "type", "data", "cancel_turn", nil)
 }
 
 // Steer exactly this queued prompt into exactly this running turn.
@@ -3145,10 +3147,10 @@ type RelayCommandSteer struct {
 
 func (RelayCommandSteer) isRelayCommand() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandSteer.
-func (v RelayCommandSteer) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayCommandSteer.
+func (v RelayCommandSteer) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayCommandSteer
-	return relayAdjacentJSON("type", "data", "steer", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "steer", plain(v))
 }
 
 // Explicit cancellation cannot drift onto a subsequent turn.
@@ -3158,10 +3160,10 @@ type RelayCommandCancelTurnFor struct {
 
 func (RelayCommandCancelTurnFor) isRelayCommand() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandCancelTurnFor.
-func (v RelayCommandCancelTurnFor) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayCommandCancelTurnFor.
+func (v RelayCommandCancelTurnFor) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayCommandCancelTurnFor
-	return relayAdjacentJSON("type", "data", "cancel_turn_for", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "cancel_turn_for", plain(v))
 }
 
 // Interrupt exactly the worker-published target.
@@ -3171,10 +3173,10 @@ type RelayCommandCancelTurnTarget struct {
 
 func (RelayCommandCancelTurnTarget) isRelayCommand() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandCancelTurnTarget.
-func (v RelayCommandCancelTurnTarget) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayCommandCancelTurnTarget.
+func (v RelayCommandCancelTurnTarget) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayCommandCancelTurnTarget
-	return relayAdjacentJSON("type", "data", "cancel_turn_target", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "cancel_turn_target", plain(v))
 }
 
 // UnmarshalJSON decodes Target through its variant table.
@@ -3192,7 +3194,7 @@ func (v *RelayCommandCancelTurnTarget) UnmarshalJSON(data []byte) error {
 	if string(bytes.TrimSpace(wire.Target)) == "null" {
 		return errors.New("invalid type: null for field `target`")
 	}
-	target, err := UnmarshalTurnInterruptTargetJSON(wire.Target)
+	target, err := unmarshalTurnInterruptTargetJSON(wire.Target)
 	if err != nil {
 		return err
 	}
@@ -3208,10 +3210,10 @@ type RelayCommandApplyQueuedFor struct {
 
 func (RelayCommandApplyQueuedFor) isRelayCommand() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandApplyQueuedFor.
-func (v RelayCommandApplyQueuedFor) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayCommandApplyQueuedFor.
+func (v RelayCommandApplyQueuedFor) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayCommandApplyQueuedFor
-	return relayAdjacentJSON("type", "data", "apply_queued_for", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "apply_queued_for", plain(v))
 }
 
 // Release held input only after the user reviews uncertain delivery.
@@ -3221,10 +3223,10 @@ type RelayCommandResolveSteering struct {
 
 func (RelayCommandResolveSteering) isRelayCommand() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandResolveSteering.
-func (v RelayCommandResolveSteering) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayCommandResolveSteering.
+func (v RelayCommandResolveSteering) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayCommandResolveSteering
-	return relayAdjacentJSON("type", "data", "resolve_steering", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "resolve_steering", plain(v))
 }
 
 // RelayCommandCancel is retained for decoding old journals and matching retries.
@@ -3233,9 +3235,9 @@ type RelayCommandCancel struct{}
 
 func (RelayCommandCancel) isRelayCommand() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandCancel.
-func (v RelayCommandCancel) MarshalJSON() ([]byte, error) {
-	return relayAdjacentJSON("type", "data", "cancel", nil)
+// MarshalJSONTo writes the serde-tagged form of RelayCommandCancel.
+func (v RelayCommandCancel) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return relayWriteAdjacent(enc, "type", "data", "cancel", nil)
 }
 
 type RelayCommandClose struct {
@@ -3245,10 +3247,10 @@ type RelayCommandClose struct {
 
 func (RelayCommandClose) isRelayCommand() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandClose.
-func (v RelayCommandClose) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayCommandClose.
+func (v RelayCommandClose) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayCommandClose
-	return relayAdjacentJSON("type", "data", "close", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "close", plain(v))
 }
 
 type RelayCommandBeginCheckpoint struct {
@@ -3258,10 +3260,10 @@ type RelayCommandBeginCheckpoint struct {
 
 func (RelayCommandBeginCheckpoint) isRelayCommand() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandBeginCheckpoint.
-func (v RelayCommandBeginCheckpoint) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayCommandBeginCheckpoint.
+func (v RelayCommandBeginCheckpoint) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayCommandBeginCheckpoint
-	return relayAdjacentJSON("type", "data", "begin_checkpoint", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "begin_checkpoint", plain(v))
 }
 
 type RelayCommandCompleteCheckpoint struct {
@@ -3270,10 +3272,10 @@ type RelayCommandCompleteCheckpoint struct {
 
 func (RelayCommandCompleteCheckpoint) isRelayCommand() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandCompleteCheckpoint.
-func (v RelayCommandCompleteCheckpoint) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayCommandCompleteCheckpoint.
+func (v RelayCommandCompleteCheckpoint) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayCommandCompleteCheckpoint
-	return relayAdjacentJSON("type", "data", "complete_checkpoint", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "complete_checkpoint", plain(v))
 }
 
 // Resume ACP dispatch for a barrier whose archive is exported but not yet
@@ -3285,10 +3287,10 @@ type RelayCommandReleaseCheckpoint struct {
 
 func (RelayCommandReleaseCheckpoint) isRelayCommand() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandReleaseCheckpoint.
-func (v RelayCommandReleaseCheckpoint) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayCommandReleaseCheckpoint.
+func (v RelayCommandReleaseCheckpoint) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayCommandReleaseCheckpoint
-	return relayAdjacentJSON("type", "data", "release_checkpoint", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "release_checkpoint", plain(v))
 }
 
 // Move the recovery floor to a cursor that an installed archive covers.
@@ -3299,10 +3301,10 @@ type RelayCommandAdvanceRecoveryFloor struct {
 
 func (RelayCommandAdvanceRecoveryFloor) isRelayCommand() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandAdvanceRecoveryFloor.
-func (v RelayCommandAdvanceRecoveryFloor) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayCommandAdvanceRecoveryFloor.
+func (v RelayCommandAdvanceRecoveryFloor) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayCommandAdvanceRecoveryFloor
-	return relayAdjacentJSON("type", "data", "advance_recovery_floor", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "advance_recovery_floor", plain(v))
 }
 
 // Put a controller-authored line into the conversation. The agent never
@@ -3326,10 +3328,10 @@ func RecordNoticeOf(words l10n.Message) RelayCommandRecordNotice {
 
 func (RelayCommandRecordNotice) isRelayCommand() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandRecordNotice.
-func (v RelayCommandRecordNotice) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayCommandRecordNotice.
+func (v RelayCommandRecordNotice) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayCommandRecordNotice
-	return relayAdjacentJSON("type", "data", "record_notice", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "record_notice", plain(v))
 }
 
 // relayCommandVariants decodes each RelayCommand variant by its wire name.
@@ -3378,6 +3380,11 @@ var relayCommandVariants = map[string]func(json.RawMessage) (RelayCommand, error
 
 // UnmarshalRelayCommandJSON decodes the serde-tagged form of RelayCommand.
 func UnmarshalRelayCommandJSON(data []byte) (RelayCommand, error) {
+	return relayChecked(data, unmarshalRelayCommandJSON)
+}
+
+// unmarshalRelayCommandJSON is UnmarshalRelayCommandJSON for data known to be valid JSON.
+func unmarshalRelayCommandJSON(data []byte) (RelayCommand, error) {
 	name, body, err := relaySplitAdjacent(data, "type", "data", true)
 	if err != nil {
 		return nil, fmt.Errorf("decode RelayCommand: %w", err)
@@ -3463,6 +3470,11 @@ var harnessPreparationVariants = map[string]func(json.RawMessage) (HarnessPrepar
 
 // UnmarshalHarnessPreparationJSON decodes the serde-tagged form of HarnessPreparation.
 func UnmarshalHarnessPreparationJSON(data []byte) (HarnessPreparation, error) {
+	return relayChecked(data, unmarshalHarnessPreparationJSON)
+}
+
+// unmarshalHarnessPreparationJSON is UnmarshalHarnessPreparationJSON for data known to be valid JSON.
+func unmarshalHarnessPreparationJSON(data []byte) (HarnessPreparation, error) {
 	name, err := relaySplitInternal(data, "state")
 	body := json.RawMessage(data)
 	if err != nil {
@@ -3479,7 +3491,7 @@ func UnmarshalHarnessPreparationJSON(data []byte) (HarnessPreparation, error) {
 //
 //sumtype:decl
 type RelayObservation interface {
-	json.Marshaler
+	jsonv2.MarshalerTo
 	isRelayObservation()
 }
 
@@ -3490,10 +3502,10 @@ type RelayObservationQuestionTargetUpdated struct {
 
 func (RelayObservationQuestionTargetUpdated) isRelayObservation() {}
 
-// MarshalJSON writes the serde-tagged form of RelayObservationQuestionTargetUpdated.
-func (v RelayObservationQuestionTargetUpdated) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayObservationQuestionTargetUpdated.
+func (v RelayObservationQuestionTargetUpdated) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayObservationQuestionTargetUpdated
-	return relayAdjacentJSON("type", "data", "question_target_updated", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "question_target_updated", plain(v))
 }
 
 type RelayObservationQuestionLocatorFinished struct {
@@ -3503,10 +3515,10 @@ type RelayObservationQuestionLocatorFinished struct {
 
 func (RelayObservationQuestionLocatorFinished) isRelayObservation() {}
 
-// MarshalJSON writes the serde-tagged form of RelayObservationQuestionLocatorFinished.
-func (v RelayObservationQuestionLocatorFinished) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayObservationQuestionLocatorFinished.
+func (v RelayObservationQuestionLocatorFinished) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayObservationQuestionLocatorFinished
-	return relayAdjacentJSON("type", "data", "question_locator_finished", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "question_locator_finished", plain(v))
 }
 
 type RelayObservationManagedSubagentConfigured struct {
@@ -3515,10 +3527,10 @@ type RelayObservationManagedSubagentConfigured struct {
 
 func (RelayObservationManagedSubagentConfigured) isRelayObservation() {}
 
-// MarshalJSON writes the serde-tagged form of RelayObservationManagedSubagentConfigured.
-func (v RelayObservationManagedSubagentConfigured) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayObservationManagedSubagentConfigured.
+func (v RelayObservationManagedSubagentConfigured) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayObservationManagedSubagentConfigured
-	return relayAdjacentJSON("type", "data", "managed_subagent_configured", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "managed_subagent_configured", plain(v))
 }
 
 // The worker's recount of how many of a finished turn's work processes
@@ -3529,10 +3541,10 @@ type RelayObservationWorkLivenessChanged struct {
 
 func (RelayObservationWorkLivenessChanged) isRelayObservation() {}
 
-// MarshalJSON writes the serde-tagged form of RelayObservationWorkLivenessChanged.
-func (v RelayObservationWorkLivenessChanged) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayObservationWorkLivenessChanged.
+func (v RelayObservationWorkLivenessChanged) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayObservationWorkLivenessChanged
-	return relayAdjacentJSON("type", "data", "work_liveness_changed", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "work_liveness_changed", plain(v))
 }
 
 type RelayObservationHandbackCheckStarted struct {
@@ -3541,10 +3553,10 @@ type RelayObservationHandbackCheckStarted struct {
 
 func (RelayObservationHandbackCheckStarted) isRelayObservation() {}
 
-// MarshalJSON writes the serde-tagged form of RelayObservationHandbackCheckStarted.
-func (v RelayObservationHandbackCheckStarted) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayObservationHandbackCheckStarted.
+func (v RelayObservationHandbackCheckStarted) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayObservationHandbackCheckStarted
-	return relayAdjacentJSON("type", "data", "handback_check_started", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "handback_check_started", plain(v))
 }
 
 type RelayObservationTurnAssessmentUpdated struct {
@@ -3553,10 +3565,10 @@ type RelayObservationTurnAssessmentUpdated struct {
 
 func (RelayObservationTurnAssessmentUpdated) isRelayObservation() {}
 
-// MarshalJSON writes the serde-tagged form of RelayObservationTurnAssessmentUpdated.
-func (v RelayObservationTurnAssessmentUpdated) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayObservationTurnAssessmentUpdated.
+func (v RelayObservationTurnAssessmentUpdated) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayObservationTurnAssessmentUpdated
-	return relayAdjacentJSON("type", "data", "turn_assessment_updated", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "turn_assessment_updated", plain(v))
 }
 
 type RelayObservationSteeringUnconfirmed struct {
@@ -3566,10 +3578,10 @@ type RelayObservationSteeringUnconfirmed struct {
 
 func (RelayObservationSteeringUnconfirmed) isRelayObservation() {}
 
-// MarshalJSON writes the serde-tagged form of RelayObservationSteeringUnconfirmed.
-func (v RelayObservationSteeringUnconfirmed) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayObservationSteeringUnconfirmed.
+func (v RelayObservationSteeringUnconfirmed) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayObservationSteeringUnconfirmed
-	return relayAdjacentJSON("type", "data", "steering_unconfirmed", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "steering_unconfirmed", plain(v))
 }
 
 type RelayObservationNativeAgent struct {
@@ -3598,10 +3610,10 @@ func (v *RelayObservationNativeAgent) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// MarshalJSON writes the serde-tagged form of RelayObservationNativeAgent.
-func (v RelayObservationNativeAgent) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayObservationNativeAgent.
+func (v RelayObservationNativeAgent) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayObservationNativeAgent
-	return relayAdjacentJSON("type", "data", "native_agent", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "native_agent", plain(v))
 }
 
 type RelayObservationAgentInitialized struct {
@@ -3633,10 +3645,10 @@ type RelayObservationSessionOpened struct {
 
 func (RelayObservationSessionOpened) isRelayObservation() {}
 
-// MarshalJSON writes the serde-tagged form of RelayObservationSessionOpened.
-func (v RelayObservationSessionOpened) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayObservationSessionOpened.
+func (v RelayObservationSessionOpened) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayObservationSessionOpened
-	return relayAdjacentJSON("type", "data", "session_opened", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "session_opened", plain(v))
 }
 
 type RelayObservationSessionConfigured struct {
@@ -3645,10 +3657,10 @@ type RelayObservationSessionConfigured struct {
 
 func (RelayObservationSessionConfigured) isRelayObservation() {}
 
-// MarshalJSON writes the serde-tagged form of RelayObservationSessionConfigured.
-func (v RelayObservationSessionConfigured) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayObservationSessionConfigured.
+func (v RelayObservationSessionConfigured) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayObservationSessionConfigured
-	return relayAdjacentJSON("type", "data", "session_configured", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "session_configured", plain(v))
 }
 
 type RelayObservationSessionModesConfigured struct {
@@ -3657,10 +3669,10 @@ type RelayObservationSessionModesConfigured struct {
 
 func (RelayObservationSessionModesConfigured) isRelayObservation() {}
 
-// MarshalJSON writes the serde-tagged form of RelayObservationSessionModesConfigured.
-func (v RelayObservationSessionModesConfigured) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayObservationSessionModesConfigured.
+func (v RelayObservationSessionModesConfigured) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayObservationSessionModesConfigured
-	return relayAdjacentJSON("type", "data", "session_modes_configured", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "session_modes_configured", plain(v))
 }
 
 type RelayObservationSessionUpdate struct {
@@ -3679,10 +3691,10 @@ type RelayObservationSessionUpdate struct {
 
 func (RelayObservationSessionUpdate) isRelayObservation() {}
 
-// MarshalJSON writes the serde-tagged form of RelayObservationSessionUpdate.
-func (v RelayObservationSessionUpdate) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayObservationSessionUpdate.
+func (v RelayObservationSessionUpdate) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayObservationSessionUpdate
-	return relayAdjacentJSON("type", "data", "session_update", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "session_update", plain(v))
 }
 
 type RelayObservationPermissionAutoApproved struct {
@@ -3692,10 +3704,10 @@ type RelayObservationPermissionAutoApproved struct {
 
 func (RelayObservationPermissionAutoApproved) isRelayObservation() {}
 
-// MarshalJSON writes the serde-tagged form of RelayObservationPermissionAutoApproved.
-func (v RelayObservationPermissionAutoApproved) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayObservationPermissionAutoApproved.
+func (v RelayObservationPermissionAutoApproved) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayObservationPermissionAutoApproved
-	return relayAdjacentJSON("type", "data", "permission_auto_approved", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "permission_auto_approved", plain(v))
 }
 
 type RelayObservationElicitationRequested struct {
@@ -3708,10 +3720,10 @@ type RelayObservationElicitationRequested struct {
 
 func (RelayObservationElicitationRequested) isRelayObservation() {}
 
-// MarshalJSON writes the serde-tagged form of RelayObservationElicitationRequested.
-func (v RelayObservationElicitationRequested) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayObservationElicitationRequested.
+func (v RelayObservationElicitationRequested) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayObservationElicitationRequested
-	return relayAdjacentJSON("type", "data", "elicitation_requested", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "elicitation_requested", plain(v))
 }
 
 type RelayObservationGuardianReviewed struct {
@@ -3720,10 +3732,10 @@ type RelayObservationGuardianReviewed struct {
 
 func (RelayObservationGuardianReviewed) isRelayObservation() {}
 
-// MarshalJSON writes the serde-tagged form of RelayObservationGuardianReviewed.
-func (v RelayObservationGuardianReviewed) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayObservationGuardianReviewed.
+func (v RelayObservationGuardianReviewed) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayObservationGuardianReviewed
-	return relayAdjacentJSON("type", "data", "guardian_reviewed", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "guardian_reviewed", plain(v))
 }
 
 type RelayObservationElicitationResolved struct {
@@ -3745,19 +3757,19 @@ type RelayObservationElicitationResolved struct {
 
 func (RelayObservationElicitationResolved) isRelayObservation() {}
 
-// MarshalJSON writes the serde-tagged form of RelayObservationElicitationResolved.
-func (v RelayObservationElicitationResolved) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayObservationElicitationResolved.
+func (v RelayObservationElicitationResolved) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayObservationElicitationResolved
-	return relayAdjacentJSON("type", "data", "elicitation_resolved", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "elicitation_resolved", plain(v))
 }
 
 type RelayObservationElicitationsCleared struct{}
 
 func (RelayObservationElicitationsCleared) isRelayObservation() {}
 
-// MarshalJSON writes the serde-tagged form of RelayObservationElicitationsCleared.
-func (v RelayObservationElicitationsCleared) MarshalJSON() ([]byte, error) {
-	return relayAdjacentJSON("type", "data", "elicitations_cleared", nil)
+// MarshalJSONTo writes the serde-tagged form of RelayObservationElicitationsCleared.
+func (v RelayObservationElicitationsCleared) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return relayWriteAdjacent(enc, "type", "data", "elicitations_cleared", nil)
 }
 
 type FinishedKeyPin struct {
@@ -3777,10 +3789,10 @@ type RelayObservationCommandQueued struct {
 
 func (RelayObservationCommandQueued) isRelayObservation() {}
 
-// MarshalJSON writes the serde-tagged form of RelayObservationCommandQueued.
-func (v RelayObservationCommandQueued) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayObservationCommandQueued.
+func (v RelayObservationCommandQueued) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayObservationCommandQueued
-	return relayAdjacentJSON("type", "data", "command_queued", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "command_queued", plain(v))
 }
 
 // UnmarshalJSON decodes the interface-typed fields through their variant tables.
@@ -3790,11 +3802,11 @@ func (v *RelayObservationCommandQueued) UnmarshalJSON(data []byte) error {
 		*plain
 		Command json.RawMessage `json:"command"`
 	}{plain: (*plain)(v)}
-	if err := json.Unmarshal(data, &aux); err != nil {
+	if err := relayUnmarshalRaw(data, &aux); err != nil {
 		return err
 	}
 	if len(aux.Command) > 0 && string(aux.Command) != "null" {
-		decoded, err := UnmarshalRelayCommandJSON(aux.Command)
+		decoded, err := unmarshalRelayCommandJSON(aux.Command)
 		if err != nil {
 			return err
 		}
@@ -3810,10 +3822,10 @@ type RelayObservationCommandStarted struct {
 
 func (RelayObservationCommandStarted) isRelayObservation() {}
 
-// MarshalJSON writes the serde-tagged form of RelayObservationCommandStarted.
-func (v RelayObservationCommandStarted) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayObservationCommandStarted.
+func (v RelayObservationCommandStarted) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayObservationCommandStarted
-	return relayAdjacentJSON("type", "data", "command_started", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "command_started", plain(v))
 }
 
 type RelayObservationCommandCompleted struct {
@@ -3825,10 +3837,10 @@ type RelayObservationCommandCompleted struct {
 
 func (RelayObservationCommandCompleted) isRelayObservation() {}
 
-// MarshalJSON writes the serde-tagged form of RelayObservationCommandCompleted.
-func (v RelayObservationCommandCompleted) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayObservationCommandCompleted.
+func (v RelayObservationCommandCompleted) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayObservationCommandCompleted
-	return relayAdjacentJSON("type", "data", "command_completed", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "command_completed", plain(v))
 }
 
 // UnmarshalJSON decodes the interface-typed fields through their variant tables.
@@ -3838,11 +3850,11 @@ func (v *RelayObservationCommandCompleted) UnmarshalJSON(data []byte) error {
 		*plain
 		Outcome json.RawMessage `json:"outcome"`
 	}{plain: (*plain)(v)}
-	if err := json.Unmarshal(data, &aux); err != nil {
+	if err := relayUnmarshalRaw(data, &aux); err != nil {
 		return err
 	}
 	if len(aux.Outcome) > 0 && string(aux.Outcome) != "null" {
-		decoded, err := UnmarshalRelayCommandOutcomeJSON(aux.Outcome)
+		decoded, err := unmarshalRelayCommandOutcomeJSON(aux.Outcome)
 		if err != nil {
 			return err
 		}
@@ -3858,10 +3870,10 @@ type RelayObservationRetryAssessmentStarted struct {
 
 func (RelayObservationRetryAssessmentStarted) isRelayObservation() {}
 
-// MarshalJSON writes the serde-tagged form of RelayObservationRetryAssessmentStarted.
-func (v RelayObservationRetryAssessmentStarted) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayObservationRetryAssessmentStarted.
+func (v RelayObservationRetryAssessmentStarted) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayObservationRetryAssessmentStarted
-	return relayAdjacentJSON("type", "data", "retry_assessment_started", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "retry_assessment_started", plain(v))
 }
 
 type RelayObservationRetryAssessmentResolved struct {
@@ -3872,10 +3884,10 @@ type RelayObservationRetryAssessmentResolved struct {
 
 func (RelayObservationRetryAssessmentResolved) isRelayObservation() {}
 
-// MarshalJSON writes the serde-tagged form of RelayObservationRetryAssessmentResolved.
-func (v RelayObservationRetryAssessmentResolved) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayObservationRetryAssessmentResolved.
+func (v RelayObservationRetryAssessmentResolved) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayObservationRetryAssessmentResolved
-	return relayAdjacentJSON("type", "data", "retry_assessment_resolved", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "retry_assessment_resolved", plain(v))
 }
 
 type RelayObservationCommandRejected struct {
@@ -3887,10 +3899,10 @@ type RelayObservationCommandRejected struct {
 
 func (RelayObservationCommandRejected) isRelayObservation() {}
 
-// MarshalJSON writes the serde-tagged form of RelayObservationCommandRejected.
-func (v RelayObservationCommandRejected) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayObservationCommandRejected.
+func (v RelayObservationCommandRejected) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayObservationCommandRejected
-	return relayAdjacentJSON("type", "data", "command_rejected", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "command_rejected", plain(v))
 }
 
 type RelayObservationCommandInterrupted struct {
@@ -3907,10 +3919,10 @@ type RelayObservationCommandInterrupted struct {
 
 func (RelayObservationCommandInterrupted) isRelayObservation() {}
 
-// MarshalJSON writes the serde-tagged form of RelayObservationCommandInterrupted.
-func (v RelayObservationCommandInterrupted) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayObservationCommandInterrupted.
+func (v RelayObservationCommandInterrupted) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayObservationCommandInterrupted
-	return relayAdjacentJSON("type", "data", "command_interrupted", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "command_interrupted", plain(v))
 }
 
 type RelayObservationUserShellOutput struct {
@@ -3924,10 +3936,10 @@ type RelayObservationUserShellOutput struct {
 
 func (RelayObservationUserShellOutput) isRelayObservation() {}
 
-// MarshalJSON writes the serde-tagged form of RelayObservationUserShellOutput.
-func (v RelayObservationUserShellOutput) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayObservationUserShellOutput.
+func (v RelayObservationUserShellOutput) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayObservationUserShellOutput
-	return relayAdjacentJSON("type", "data", "user_shell_output", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "user_shell_output", plain(v))
 }
 
 type RelayObservationConfigurationUpdated struct {
@@ -3937,10 +3949,10 @@ type RelayObservationConfigurationUpdated struct {
 
 func (RelayObservationConfigurationUpdated) isRelayObservation() {}
 
-// MarshalJSON writes the serde-tagged form of RelayObservationConfigurationUpdated.
-func (v RelayObservationConfigurationUpdated) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayObservationConfigurationUpdated.
+func (v RelayObservationConfigurationUpdated) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayObservationConfigurationUpdated
-	return relayAdjacentJSON("type", "data", "configuration_updated", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "configuration_updated", plain(v))
 }
 
 type RelayObservationCheckpointReady struct {
@@ -3950,10 +3962,10 @@ type RelayObservationCheckpointReady struct {
 
 func (RelayObservationCheckpointReady) isRelayObservation() {}
 
-// MarshalJSON writes the serde-tagged form of RelayObservationCheckpointReady.
-func (v RelayObservationCheckpointReady) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayObservationCheckpointReady.
+func (v RelayObservationCheckpointReady) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayObservationCheckpointReady
-	return relayAdjacentJSON("type", "data", "checkpoint_ready", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "checkpoint_ready", plain(v))
 }
 
 type RelayObservationSessionFault struct {
@@ -3963,10 +3975,10 @@ type RelayObservationSessionFault struct {
 
 func (RelayObservationSessionFault) isRelayObservation() {}
 
-// MarshalJSON writes the serde-tagged form of RelayObservationSessionFault.
-func (v RelayObservationSessionFault) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayObservationSessionFault.
+func (v RelayObservationSessionFault) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayObservationSessionFault
-	return relayAdjacentJSON("type", "data", "session_fault", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "session_fault", plain(v))
 }
 
 type RelayObservationWarning struct {
@@ -3987,10 +3999,10 @@ func RelayWarningOf(words l10n.Message) RelayObservationWarning {
 
 func (RelayObservationWarning) isRelayObservation() {}
 
-// MarshalJSON writes the serde-tagged form of RelayObservationWarning.
-func (v RelayObservationWarning) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayObservationWarning.
+func (v RelayObservationWarning) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayObservationWarning
-	return relayAdjacentJSON("type", "data", "warning", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "warning", plain(v))
 }
 
 // The target-side session control plane was replaced. This is a typed
@@ -4000,9 +4012,9 @@ type RelayObservationSessionRestarted struct{}
 
 func (RelayObservationSessionRestarted) isRelayObservation() {}
 
-// MarshalJSON writes the serde-tagged form of RelayObservationSessionRestarted.
-func (v RelayObservationSessionRestarted) MarshalJSON() ([]byte, error) {
-	return relayAdjacentJSON("type", "data", "session_restarted", nil)
+// MarshalJSONTo writes the serde-tagged form of RelayObservationSessionRestarted.
+func (v RelayObservationSessionRestarted) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return relayWriteAdjacent(enc, "type", "data", "session_restarted", nil)
 }
 
 // What a client-run terminal produced, journaled once when its child was
@@ -4018,10 +4030,10 @@ type RelayObservationTerminalOutput struct {
 
 func (RelayObservationTerminalOutput) isRelayObservation() {}
 
-// MarshalJSON writes the serde-tagged form of RelayObservationTerminalOutput.
-func (v RelayObservationTerminalOutput) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayObservationTerminalOutput.
+func (v RelayObservationTerminalOutput) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayObservationTerminalOutput
-	return relayAdjacentJSON("type", "data", "terminal_output", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "terminal_output", plain(v))
 }
 
 // A controller-authored conversation line. Unlike a warning it reports
@@ -4036,10 +4048,10 @@ type RelayObservationNotice struct {
 
 func (RelayObservationNotice) isRelayObservation() {}
 
-// MarshalJSON writes the serde-tagged form of RelayObservationNotice.
-func (v RelayObservationNotice) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayObservationNotice.
+func (v RelayObservationNotice) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayObservationNotice
-	return relayAdjacentJSON("type", "data", "notice", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "notice", plain(v))
 }
 
 // A hook has temporarily claimed these events. They become delivered
@@ -4050,10 +4062,10 @@ type RelayObservationMailboxHookLeaseCreated struct {
 
 func (RelayObservationMailboxHookLeaseCreated) isRelayObservation() {}
 
-// MarshalJSON writes the serde-tagged form of RelayObservationMailboxHookLeaseCreated.
-func (v RelayObservationMailboxHookLeaseCreated) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayObservationMailboxHookLeaseCreated.
+func (v RelayObservationMailboxHookLeaseCreated) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayObservationMailboxHookLeaseCreated
-	return relayAdjacentJSON("type", "data", "mailbox_hook_lease_created", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "mailbox_hook_lease_created", plain(v))
 }
 
 // Return an unacknowledged hook lease to the head of the pending queue.
@@ -4064,10 +4076,10 @@ type RelayObservationMailboxHookLeaseReturned struct {
 
 func (RelayObservationMailboxHookLeaseReturned) isRelayObservation() {}
 
-// MarshalJSON writes the serde-tagged form of RelayObservationMailboxHookLeaseReturned.
-func (v RelayObservationMailboxHookLeaseReturned) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayObservationMailboxHookLeaseReturned.
+func (v RelayObservationMailboxHookLeaseReturned) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayObservationMailboxHookLeaseReturned
-	return relayAdjacentJSON("type", "data", "mailbox_hook_lease_returned", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "mailbox_hook_lease_returned", plain(v))
 }
 
 // Events were acknowledged by a tool hook or attached to one queued
@@ -4089,10 +4101,10 @@ type RelayObservationMailboxEventsDelivered struct {
 
 func (RelayObservationMailboxEventsDelivered) isRelayObservation() {}
 
-// MarshalJSON writes the serde-tagged form of RelayObservationMailboxEventsDelivered.
-func (v RelayObservationMailboxEventsDelivered) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayObservationMailboxEventsDelivered.
+func (v RelayObservationMailboxEventsDelivered) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayObservationMailboxEventsDelivered
-	return relayAdjacentJSON("type", "data", "mailbox_events_delivered", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "mailbox_events_delivered", plain(v))
 }
 
 // The daemon settled these child finish reports, so it will never enqueue
@@ -4104,10 +4116,10 @@ type RelayObservationFinishedKeysRetired struct {
 
 func (RelayObservationFinishedKeysRetired) isRelayObservation() {}
 
-// MarshalJSON writes the serde-tagged form of RelayObservationFinishedKeysRetired.
-func (v RelayObservationFinishedKeysRetired) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayObservationFinishedKeysRetired.
+func (v RelayObservationFinishedKeysRetired) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayObservationFinishedKeysRetired
-	return relayAdjacentJSON("type", "data", "finished_keys_retired", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "finished_keys_retired", plain(v))
 }
 
 // The harness began working. Claude records this on an autonomous turn
@@ -4120,10 +4132,10 @@ type RelayObservationHarnessTurnStarted struct {
 
 func (RelayObservationHarnessTurnStarted) isRelayObservation() {}
 
-// MarshalJSON writes the serde-tagged form of RelayObservationHarnessTurnStarted.
-func (v RelayObservationHarnessTurnStarted) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayObservationHarnessTurnStarted.
+func (v RelayObservationHarnessTurnStarted) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayObservationHarnessTurnStarted
-	return relayAdjacentJSON("type", "data", "harness_turn_started", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "harness_turn_started", plain(v))
 }
 
 // The harness reached a turn boundary on its own. Origin is the
@@ -4140,28 +4152,28 @@ type RelayObservationHarnessTurnSettled struct {
 
 func (RelayObservationHarnessTurnSettled) isRelayObservation() {}
 
-// MarshalJSON writes the serde-tagged form of RelayObservationHarnessTurnSettled.
-func (v RelayObservationHarnessTurnSettled) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayObservationHarnessTurnSettled.
+func (v RelayObservationHarnessTurnSettled) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayObservationHarnessTurnSettled
-	return relayAdjacentJSON("type", "data", "harness_turn_settled", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "harness_turn_settled", plain(v))
 }
 
 type RelayObservationClosing struct{}
 
 func (RelayObservationClosing) isRelayObservation() {}
 
-// MarshalJSON writes the serde-tagged form of RelayObservationClosing.
-func (v RelayObservationClosing) MarshalJSON() ([]byte, error) {
-	return relayAdjacentJSON("type", "data", "closing", nil)
+// MarshalJSONTo writes the serde-tagged form of RelayObservationClosing.
+func (v RelayObservationClosing) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return relayWriteAdjacent(enc, "type", "data", "closing", nil)
 }
 
 type RelayObservationClosed struct{}
 
 func (RelayObservationClosed) isRelayObservation() {}
 
-// MarshalJSON writes the serde-tagged form of RelayObservationClosed.
-func (v RelayObservationClosed) MarshalJSON() ([]byte, error) {
-	return relayAdjacentJSON("type", "data", "closed", nil)
+// MarshalJSONTo writes the serde-tagged form of RelayObservationClosed.
+func (v RelayObservationClosed) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return relayWriteAdjacent(enc, "type", "data", "closed", nil)
 }
 
 // relayObservationVariants decodes each RelayObservation variant by its wire name.
@@ -4211,6 +4223,11 @@ var relayObservationVariants = map[string]func(json.RawMessage) (RelayObservatio
 
 // UnmarshalRelayObservationJSON decodes the serde-tagged form of RelayObservation.
 func UnmarshalRelayObservationJSON(data []byte) (RelayObservation, error) {
+	return relayChecked(data, unmarshalRelayObservationJSON)
+}
+
+// unmarshalRelayObservationJSON is UnmarshalRelayObservationJSON for data known to be valid JSON.
+func unmarshalRelayObservationJSON(data []byte) (RelayObservation, error) {
 	name, body, err := relaySplitAdjacent(data, "type", "data", false)
 	if err != nil {
 		return nil, fmt.Errorf("decode RelayObservation: %w", err)
@@ -4226,7 +4243,7 @@ func UnmarshalRelayObservationJSON(data []byte) (RelayObservation, error) {
 //
 //sumtype:decl
 type RelayCommandOutcome interface {
-	json.Marshaler
+	jsonv2.MarshalerTo
 	isRelayCommandOutcome()
 }
 
@@ -4237,10 +4254,10 @@ type RelayCommandOutcomeContextCleared struct {
 
 func (RelayCommandOutcomeContextCleared) isRelayCommandOutcome() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandOutcomeContextCleared.
-func (v RelayCommandOutcomeContextCleared) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayCommandOutcomeContextCleared.
+func (v RelayCommandOutcomeContextCleared) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayCommandOutcomeContextCleared
-	return relayAdjacentJSON("type", "data", "context_cleared", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "context_cleared", plain(v))
 }
 
 type RelayCommandOutcomePrompt struct {
@@ -4264,10 +4281,10 @@ type RelayCommandOutcomePrompt struct {
 
 func (RelayCommandOutcomePrompt) isRelayCommandOutcome() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandOutcomePrompt.
-func (v RelayCommandOutcomePrompt) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayCommandOutcomePrompt.
+func (v RelayCommandOutcomePrompt) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayCommandOutcomePrompt
-	return relayAdjacentJSON("type", "data", "prompt", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "prompt", plain(v))
 }
 
 type RelayCommandOutcomeUserShell struct {
@@ -4276,55 +4293,55 @@ type RelayCommandOutcomeUserShell struct {
 
 func (RelayCommandOutcomeUserShell) isRelayCommandOutcome() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandOutcomeUserShell.
-func (v RelayCommandOutcomeUserShell) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayCommandOutcomeUserShell.
+func (v RelayCommandOutcomeUserShell) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayCommandOutcomeUserShell
-	return relayAdjacentJSON("type", "data", "user_shell", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "user_shell", plain(v))
 }
 
 type RelayCommandOutcomeUserShellCancelled struct{}
 
 func (RelayCommandOutcomeUserShellCancelled) isRelayCommandOutcome() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandOutcomeUserShellCancelled.
-func (v RelayCommandOutcomeUserShellCancelled) MarshalJSON() ([]byte, error) {
-	return relayAdjacentJSON("type", "data", "user_shell_cancelled", nil)
+// MarshalJSONTo writes the serde-tagged form of RelayCommandOutcomeUserShellCancelled.
+func (v RelayCommandOutcomeUserShellCancelled) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return relayWriteAdjacent(enc, "type", "data", "user_shell_cancelled", nil)
 }
 
 type RelayCommandOutcomeConfigured struct{}
 
 func (RelayCommandOutcomeConfigured) isRelayCommandOutcome() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandOutcomeConfigured.
-func (v RelayCommandOutcomeConfigured) MarshalJSON() ([]byte, error) {
-	return relayAdjacentJSON("type", "data", "configured", nil)
+// MarshalJSONTo writes the serde-tagged form of RelayCommandOutcomeConfigured.
+func (v RelayCommandOutcomeConfigured) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return relayWriteAdjacent(enc, "type", "data", "configured", nil)
 }
 
 type RelayCommandOutcomeGoalControlled struct{}
 
 func (RelayCommandOutcomeGoalControlled) isRelayCommandOutcome() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandOutcomeGoalControlled.
-func (v RelayCommandOutcomeGoalControlled) MarshalJSON() ([]byte, error) {
-	return relayAdjacentJSON("type", "data", "goal_controlled", nil)
+// MarshalJSONTo writes the serde-tagged form of RelayCommandOutcomeGoalControlled.
+func (v RelayCommandOutcomeGoalControlled) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return relayWriteAdjacent(enc, "type", "data", "goal_controlled", nil)
 }
 
 type RelayCommandOutcomeSessionModeSet struct{}
 
 func (RelayCommandOutcomeSessionModeSet) isRelayCommandOutcome() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandOutcomeSessionModeSet.
-func (v RelayCommandOutcomeSessionModeSet) MarshalJSON() ([]byte, error) {
-	return relayAdjacentJSON("type", "data", "session_mode_set", nil)
+// MarshalJSONTo writes the serde-tagged form of RelayCommandOutcomeSessionModeSet.
+func (v RelayCommandOutcomeSessionModeSet) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return relayWriteAdjacent(enc, "type", "data", "session_mode_set", nil)
 }
 
 type RelayCommandOutcomeCancelled struct{}
 
 func (RelayCommandOutcomeCancelled) isRelayCommandOutcome() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandOutcomeCancelled.
-func (v RelayCommandOutcomeCancelled) MarshalJSON() ([]byte, error) {
-	return relayAdjacentJSON("type", "data", "cancelled", nil)
+// MarshalJSONTo writes the serde-tagged form of RelayCommandOutcomeCancelled.
+func (v RelayCommandOutcomeCancelled) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return relayWriteAdjacent(enc, "type", "data", "cancelled", nil)
 }
 
 type RelayCommandOutcomeSteered struct {
@@ -4333,10 +4350,10 @@ type RelayCommandOutcomeSteered struct {
 
 func (RelayCommandOutcomeSteered) isRelayCommandOutcome() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandOutcomeSteered.
-func (v RelayCommandOutcomeSteered) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayCommandOutcomeSteered.
+func (v RelayCommandOutcomeSteered) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayCommandOutcomeSteered
-	return relayAdjacentJSON("type", "data", "steered", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "steered", plain(v))
 }
 
 // The harness had no running turn to take the steered prompt and handed
@@ -4347,19 +4364,19 @@ type RelayCommandOutcomeSteeringReturned struct {
 
 func (RelayCommandOutcomeSteeringReturned) isRelayCommandOutcome() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandOutcomeSteeringReturned.
-func (v RelayCommandOutcomeSteeringReturned) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayCommandOutcomeSteeringReturned.
+func (v RelayCommandOutcomeSteeringReturned) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayCommandOutcomeSteeringReturned
-	return relayAdjacentJSON("type", "data", "steering_returned", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "steering_returned", plain(v))
 }
 
 type RelayCommandOutcomeClosed struct{}
 
 func (RelayCommandOutcomeClosed) isRelayCommandOutcome() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandOutcomeClosed.
-func (v RelayCommandOutcomeClosed) MarshalJSON() ([]byte, error) {
-	return relayAdjacentJSON("type", "data", "closed", nil)
+// MarshalJSONTo writes the serde-tagged form of RelayCommandOutcomeClosed.
+func (v RelayCommandOutcomeClosed) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return relayWriteAdjacent(enc, "type", "data", "closed", nil)
 }
 
 type RelayCommandOutcomeQueueChanged struct {
@@ -4368,46 +4385,46 @@ type RelayCommandOutcomeQueueChanged struct {
 
 func (RelayCommandOutcomeQueueChanged) isRelayCommandOutcome() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandOutcomeQueueChanged.
-func (v RelayCommandOutcomeQueueChanged) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the serde-tagged form of RelayCommandOutcomeQueueChanged.
+func (v RelayCommandOutcomeQueueChanged) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain RelayCommandOutcomeQueueChanged
-	return relayAdjacentJSON("type", "data", "queue_changed", plain(v))
+	return relayWriteAdjacent(enc, "type", "data", "queue_changed", plain(v))
 }
 
 type RelayCommandOutcomeCheckpointCompleted struct{}
 
 func (RelayCommandOutcomeCheckpointCompleted) isRelayCommandOutcome() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandOutcomeCheckpointCompleted.
-func (v RelayCommandOutcomeCheckpointCompleted) MarshalJSON() ([]byte, error) {
-	return relayAdjacentJSON("type", "data", "checkpoint_completed", nil)
+// MarshalJSONTo writes the serde-tagged form of RelayCommandOutcomeCheckpointCompleted.
+func (v RelayCommandOutcomeCheckpointCompleted) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return relayWriteAdjacent(enc, "type", "data", "checkpoint_completed", nil)
 }
 
 type RelayCommandOutcomeCheckpointReleased struct{}
 
 func (RelayCommandOutcomeCheckpointReleased) isRelayCommandOutcome() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandOutcomeCheckpointReleased.
-func (v RelayCommandOutcomeCheckpointReleased) MarshalJSON() ([]byte, error) {
-	return relayAdjacentJSON("type", "data", "checkpoint_released", nil)
+// MarshalJSONTo writes the serde-tagged form of RelayCommandOutcomeCheckpointReleased.
+func (v RelayCommandOutcomeCheckpointReleased) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return relayWriteAdjacent(enc, "type", "data", "checkpoint_released", nil)
 }
 
 type RelayCommandOutcomeRecoveryFloorAdvanced struct{}
 
 func (RelayCommandOutcomeRecoveryFloorAdvanced) isRelayCommandOutcome() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandOutcomeRecoveryFloorAdvanced.
-func (v RelayCommandOutcomeRecoveryFloorAdvanced) MarshalJSON() ([]byte, error) {
-	return relayAdjacentJSON("type", "data", "recovery_floor_advanced", nil)
+// MarshalJSONTo writes the serde-tagged form of RelayCommandOutcomeRecoveryFloorAdvanced.
+func (v RelayCommandOutcomeRecoveryFloorAdvanced) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return relayWriteAdjacent(enc, "type", "data", "recovery_floor_advanced", nil)
 }
 
 type RelayCommandOutcomeNoticeRecorded struct{}
 
 func (RelayCommandOutcomeNoticeRecorded) isRelayCommandOutcome() {}
 
-// MarshalJSON writes the serde-tagged form of RelayCommandOutcomeNoticeRecorded.
-func (v RelayCommandOutcomeNoticeRecorded) MarshalJSON() ([]byte, error) {
-	return relayAdjacentJSON("type", "data", "notice_recorded", nil)
+// MarshalJSONTo writes the serde-tagged form of RelayCommandOutcomeNoticeRecorded.
+func (v RelayCommandOutcomeNoticeRecorded) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return relayWriteAdjacent(enc, "type", "data", "notice_recorded", nil)
 }
 
 // relayCommandOutcomeVariants decodes each RelayCommandOutcome variant by its wire name.
@@ -4432,6 +4449,11 @@ var relayCommandOutcomeVariants = map[string]func(json.RawMessage) (RelayCommand
 
 // UnmarshalRelayCommandOutcomeJSON decodes the serde-tagged form of RelayCommandOutcome.
 func UnmarshalRelayCommandOutcomeJSON(data []byte) (RelayCommandOutcome, error) {
+	return relayChecked(data, unmarshalRelayCommandOutcomeJSON)
+}
+
+// unmarshalRelayCommandOutcomeJSON is UnmarshalRelayCommandOutcomeJSON for data known to be valid JSON.
+func unmarshalRelayCommandOutcomeJSON(data []byte) (RelayCommandOutcome, error) {
 	name, body, err := relaySplitAdjacent(data, "type", "data", false)
 	if err != nil {
 		return nil, fmt.Errorf("decode RelayCommandOutcome: %w", err)

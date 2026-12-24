@@ -208,13 +208,9 @@ func uploadCheckpointSpec(executor core.CommandExecutor, locator *core.TargetsTa
 		if strings.ContainsFunc(remote, isControlRune) {
 			return errors.New("invalid host-bare checkpoint path")
 		}
-		command := core.SCPUpload(locator.SSH, local, core.PosixQuote(remote), false)
-		command.Args = append([]string{"-O"}, command.Args...)
-		_, err := targets.ExecuteChecked(executor, command.WithPurpose(purpose))
-		return err
+		return workerstaging.UploadWorkerFile(executor, locator.SSH, local, remote, purpose)
 	case core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare:
-		_, err := targets.ExecuteChecked(executor, core.SCPUpload(locator.SSH, local, remote, false).WithPurpose(purpose))
-		return err
+		return workerstaging.UploadWorkerFile(executor, locator.SSH, local, remote, purpose)
 	case core.TargetsTargetLocatorSshPodman, core.TargetsTargetLocatorSshDocker,
 		core.TargetsTargetLocatorSshAppleContainer, core.TargetsTargetLocatorSshNitro:
 		engine, ok := locator.ContainerEngine()
@@ -228,9 +224,8 @@ func uploadCheckpointSpec(executor core.CommandExecutor, locator *core.TargetsTa
 				WithPurpose("create remote checkpoint staging")); err != nil {
 			return err
 		}
-		if _, err := targets.ExecuteChecked(executor,
-			core.SCPUpload(ssh, local, staging, false).
-				WithPurpose("upload remote container checkpoint specification")); err != nil {
+		if err := workerstaging.UploadWorkerFile(executor, ssh, local, staging,
+			"upload remote container checkpoint specification"); err != nil {
 			return err
 		}
 		if _, err := targets.ExecuteChecked(executor,

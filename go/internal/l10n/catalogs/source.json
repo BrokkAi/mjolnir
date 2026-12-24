@@ -1171,28 +1171,52 @@
     "transcript role": {
       "Agent": {
         "in": [
-          "internal/chat/chat_transcript_render.go"
+          "internal/chat/chat_transcript_render.go",
+          "internal/client/transcript.go"
+        ]
+      },
+      "Automatic · quota recovery": {
+        "in": [
+          "internal/client/transcript.go"
+        ]
+      },
+      "Automatic · server retry": {
+        "in": [
+          "internal/client/transcript.go"
         ]
       },
       "Plan": {
         "in": [
-          "internal/chat/chat_transcript_render.go"
+          "internal/chat/chat_transcript_render.go",
+          "internal/client/transcript.go"
         ]
       },
       "Proposed plan": {
         "in": [
-          "internal/chat/chat_transcript_render.go"
+          "internal/chat/chat_transcript_render.go",
+          "internal/client/transcript.go"
         ]
       },
       "Thinking": {
         "in": [
-          "internal/chat/chat_transcript_render.go"
+          "internal/chat/chat_transcript_render.go",
+          "internal/client/transcript.go"
         ]
       },
       "Tool": {
         "in": [
           "internal/chat/chat_transcript_render.go",
           "internal/client/web.go"
+        ]
+      },
+      "You": {
+        "in": [
+          "internal/client/transcript.go"
+        ]
+      },
+      "You · Decision": {
+        "in": [
+          "internal/client/transcript.go"
         ]
       }
     },
@@ -2839,11 +2863,6 @@
       ]
     },
     "%s could not create %s (%s): %s": {
-      "in": [
-        "internal/cli/daemon_container.go"
-      ]
-    },
-    "%s could not create data volume %s (%s): %s": {
       "in": [
         "internal/cli/daemon_container.go"
       ]
@@ -9479,6 +9498,11 @@
         "internal/cli/dashboard_io.go"
       ]
     },
+    "Git tracking repaired.": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "GitHub Copilot subscription": {
       "in": [
         "internal/client/settings_profiles.go"
@@ -10056,6 +10080,11 @@
         "internal/core/subagent.go"
       ],
       "other": "In-place harness swap kept %d sub-agents attached. Any wait in progress was interrupted; reissue wait without arguments to collect reports. Check list_agents for pending_messages before resending a message."
+    },
+    "In-progress Git operation (%s) stays in the raw checkout. Uncommitted changes to tracked files there do not travel with the session.": {
+      "in": [
+        "internal/core/suspend_consent.go"
+      ]
     },
     "In-progress Git operation (%s) will be aborted, discarding conflict resolution.": {
       "in": [
@@ -10777,14 +10806,12 @@
     },
     "Loading reviewers…": {
       "in": [
-        "internal/cli/dashboard_chat_tasks.go",
-        "internal/cli/dashboard_drains.go"
+        "internal/cli/dashboard_chat_tasks.go"
       ]
     },
     "Loading sub-agents…": {
       "in": [
-        "internal/cli/dashboard_chat_tasks.go",
-        "internal/cli/dashboard_drains.go"
+        "internal/cli/dashboard_chat_tasks.go"
       ]
     },
     "Loading suspended sessions…": {
@@ -11288,8 +11315,7 @@
     },
     "Mjolnir daemon is running again.": {
       "in": [
-        "internal/cli/dashboard.go",
-        "internal/cli/dashboard_run.go"
+        "internal/cli/dashboard.go"
       ]
     },
     "Mjolnir daemon is stopped (no %s).": {
@@ -13202,12 +13228,11 @@
     "PgUp/PgDn scroll": {
       "in": [
         "internal/chat/chat_elicitation.go",
-        "internal/tui/dialogs_render.go"
+        "internal/tui/widgets.go"
       ]
     },
     "PgUp/PgDn scroll the full details. Esc dismisses.": {
       "in": [
-        "internal/tui/dialogs_render.go",
         "internal/tui/workspaces.go"
       ]
     },
@@ -14415,8 +14440,7 @@
     },
     "Refreshing targets and quotas…": {
       "in": [
-        "internal/cli/dashboard_actions.go",
-        "internal/cli/dashboard_drains.go"
+        "internal/cli/dashboard_actions.go"
       ]
     },
     "Refuse container launches that ask for more RAM than the host has left or when the RAM left is unknown. Turn off to allow RAM overcommit.": {
@@ -28031,6 +28055,11 @@
     "work completion acknowledgement": {
       "in": [
         "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "worker %s recorded no usable workspace. Mjolnir assumed %s, from the workspace_prefix that target %s had when the worker was adopted. If the session was created with another prefix, closing it leaves its real workspace behind.": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "worker %s recorded no usable workspace. Mjolnir assumes %s, from the current workspace_prefix of target %s. If that setting has changed since the session was created, closing the adopted session leaves its real workspace behind.": {

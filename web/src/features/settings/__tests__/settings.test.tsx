@@ -614,7 +614,7 @@ describe('SettingsView', () => {
     fireEvent.change(within(dialog).getByLabelText('DEEPSEEK_API_KEY'), { target: { value: 'sk-test-key' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save key' }));
     await waitFor(() => expect(managedBodies).toEqual([{ harness: 'dsh', key: 'sk-test-key' }]));
-    expect(screen.queryByRole('dialog', { name: 'Set up a managed agent' })).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Set up a managed agent' })).not.toBeInTheDocument());
     expect(screen.queryByRole('dialog', { name: /Sign in/ })).not.toBeInTheDocument();
   });
 });

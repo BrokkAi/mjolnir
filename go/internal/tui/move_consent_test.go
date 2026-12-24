@@ -125,10 +125,27 @@ func moveListsSourceBlockersAndChecksAgain(t *testing.T) {
 	wzPreparationRequest(t, readyKey(dashboard, key(tea.KeyEnter)), "Retry checks the source again")
 }
 
+// A Move leaves a raw checkout as it is, so it aborts and discards nothing
+// there and has nothing to ask.
+func moveOfARawCheckoutAsksNothing(t *testing.T) {
+	dashboard := dashboardWithSession(runningSession())
+	first := openMoveReview(t, dashboard)
+	preparation := losingPreparation(core.SuspendConsent{}, 1)
+	preparation.SuspendPreflight.Raw = true
+	if !dashboard.ApplyMovePreparation(first, preparation) {
+		t.Fatal("the preparation applies")
+	}
+	move, submitted := pressMove(dashboard)
+	if !submitted || move.PreparedMove.Selection.Consent != (core.SuspendConsent{}) {
+		t.Fatalf("a raw checkout must move without an answer: %+v", move)
+	}
+}
+
 func TestGoldenMoveConsent(t *testing.T) {
 	wzCaptureGolden(t, "move-consent", []wzScenario{
 		{"move_asks_before_it_discards", moveAsksBeforeItDiscards},
 		{"move_lists_source_blockers_and_checks_again", moveListsSourceBlockersAndChecksAgain},
+		{"move_of_a_raw_checkout_asks_nothing", moveOfARawCheckoutAsksNothing},
 	})
 }
 

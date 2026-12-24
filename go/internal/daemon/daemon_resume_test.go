@@ -2076,18 +2076,19 @@ func TestReserveResumeContainerCapacityResolvesTheSizelessDefaultOnce(t *testing
 	container := func(cpus, memoryGiB uint64) core.SessionResourceAllocation {
 		return core.SessionResourceAllocationContainer{Cpus: cpus, MemoryBytes: memoryGiB << 30}
 	}
-	_, _, allocation, err := state.reserveResumeContainerCapacity(ctx, &client.ResumeSessionRequest{
+	capacity, err := state.reserveResumeContainerCapacity(ctx, &client.ResumeSessionRequest{
 		SessionID:        session.ID,
 		WorkspaceID:      workspace.ID,
 		ProfileID:        session.LastProfile,
 		TargetTemplateID: "podman",
 	})
 	resumeMust(t, err)
-	if !reflect.DeepEqual(allocation, container(20, 40)) {
-		t.Fatalf("reserved allocation = %#v, want the bundle default %#v", allocation, container(20, 40))
+	capacity.Drop()
+	if !reflect.DeepEqual(capacity.allocation, container(20, 40)) {
+		t.Fatalf("reserved allocation = %#v, want the bundle default %#v", capacity.allocation, container(20, 40))
 	}
 
-	_, _, allocation, err = state.reserveResumeContainerCapacity(ctx, &client.ResumeSessionRequest{
+	capacity, err = state.reserveResumeContainerCapacity(ctx, &client.ResumeSessionRequest{
 		SessionID:          session.ID,
 		WorkspaceID:        workspace.ID,
 		ProfileID:          session.LastProfile,
@@ -2095,8 +2096,9 @@ func TestReserveResumeContainerCapacityResolvesTheSizelessDefaultOnce(t *testing
 		ResourceAllocation: container(3, 9),
 	})
 	resumeMust(t, err)
-	if !reflect.DeepEqual(allocation, container(3, 9)) {
-		t.Fatalf("requested allocation = %#v, want %#v", allocation, container(3, 9))
+	capacity.Drop()
+	if !reflect.DeepEqual(capacity.allocation, container(3, 9)) {
+		t.Fatalf("requested allocation = %#v, want %#v", capacity.allocation, container(3, 9))
 	}
 }
 
@@ -2158,18 +2160,19 @@ func TestReserveResumeContainerCapacityClampsToTheAdmissionSample(t *testing.T) 
 		t.Fatal("the capacity feed was already set")
 	}
 
-	_, held, allocation, err := state.reserveResumeContainerCapacity(ctx, &client.ResumeSessionRequest{
+	capacity, err := state.reserveResumeContainerCapacity(ctx, &client.ResumeSessionRequest{
 		SessionID:        session.ID,
 		WorkspaceID:      workspace.ID,
 		ProfileID:        session.LastProfile,
 		TargetTemplateID: "podman",
 	})
 	resumeMust(t, err)
+	defer capacity.Drop()
 	want := core.SessionResourceAllocation(core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 40 << 30})
-	if !reflect.DeepEqual(allocation, want) {
-		t.Fatalf("reserved allocation = %#v, want %#v (bundle default clamped to the admission sample)", allocation, want)
+	if !reflect.DeepEqual(capacity.allocation, want) {
+		t.Fatalf("reserved allocation = %#v, want %#v (bundle default clamped to the admission sample)", capacity.allocation, want)
 	}
-	if !held {
+	if capacity.lease == nil {
 		t.Fatal("the reservation was not held")
 	}
 }
@@ -2228,20 +2231,20 @@ func TestReserveResumeContainerCapacityRefusesBelowMinimumSample(t *testing.T) {
 		t.Fatal("the capacity feed was already set")
 	}
 
-	_, held, allocation, err := state.reserveResumeContainerCapacity(ctx, &client.ResumeSessionRequest{
+	capacity, err := state.reserveResumeContainerCapacity(ctx, &client.ResumeSessionRequest{
 		SessionID:        session.ID,
 		WorkspaceID:      workspace.ID,
 		ProfileID:        session.LastProfile,
 		TargetTemplateID: "podman",
 	})
 	if err == nil {
-		t.Fatalf("reserved allocation = %#v, want the below-minimum refusal", allocation)
+		t.Fatalf("reserved allocation = %#v, want the below-minimum refusal", capacity.allocation)
 	}
 	if !strings.Contains(errorChainText(err), "at least 2 CPUs") {
 		t.Fatalf("refusal = %v, want the launch-minimum refusal", err)
 	}
-	if held || allocation != nil {
-		t.Fatalf("held=%v allocation=%#v, want no reservation", held, allocation)
+	if capacity.lease != nil || capacity.allocation != nil {
+		t.Fatalf("held=%v allocation=%#v, want no reservation", capacity.lease != nil, capacity.allocation)
 	}
 }
 

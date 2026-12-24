@@ -181,6 +181,12 @@ func (f *Form[K]) SetListActivation(id K, activation ListActivation) {
 	f.core.SetListActivation(id, activation)
 }
 
+// SetListKeepsPageKeys gives Page Up and Page Down to a declared list while it
+// has the focus, for a list drawn beside a scrolling body.
+func (f *Form[K]) SetListKeepsPageKeys(id K) {
+	f.core.SetListKeepsPageKeys(id)
+}
+
 // SetListContents identifies list contents independently of selection
 // styling and redraws. Changing the items invalidates any gesture begun
 // against the old items.

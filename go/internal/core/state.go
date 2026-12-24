@@ -1906,9 +1906,9 @@ func targetLocatorOwnsContainer(l TargetLocator) bool {
 	panic(fmt.Sprintf("unclassified target locator %T", l))
 }
 
-// targetLocatorIsBare is whether a session runs on a machine directly. It is
+// TargetLocatorIsBare is whether a session runs on a machine directly. It is
 // false while no placement is recorded.
-func targetLocatorIsBare(l TargetLocator) bool {
+func TargetLocatorIsBare(l TargetLocator) bool {
 	switch l.(type) {
 	case TargetLocatorLocalBare, TargetLocatorSshBare, TargetLocatorSshHostBare:
 		return true
@@ -3200,6 +3200,14 @@ type SessionRecord struct {
 	// the next daemon load fills the column again where the placement proves
 	// its machine.
 	MachineID *MachineID `json:"-"`
+	// AdoptedWorkspaceGuess is the workspace path that `mj recover adopt` had
+	// to guess for this session's bare SSH worker (see
+	// RecoveryCandidate.GuessedWorkspace), else empty. The store writes it once,
+	// with the row an adoption installs, and session saves leave it alone, so
+	// that every retry of that adoption can repeat the warning. It describes
+	// the adoption, not where the session is after a later resume or Move.
+	// Not serialized, for the reason MachineID gives.
+	AdoptedWorkspaceGuess string `json:"-"`
 	// NativeSessionID is the native conversation this session was in as of
 	// its last lifecycle handoff (adoption, park, repair, Move), not a live
 	// copy: while a worker runs, its relay journal owns the current native
@@ -3482,7 +3490,7 @@ type AppliedContainerSettings struct {
 // AppliedContainerSettingsOf is state.rs applied_container_settings (renamed:
 // the function and its result type share a name).
 func AppliedContainerSettingsOf(session *SessionRecord) AppliedContainerSettings {
-	if targetLocatorIsBare(session.Target) {
+	if TargetLocatorIsBare(session.Target) {
 		return AppliedContainerSettings{}
 	}
 	if session.TargetRuntime != nil && session.TargetRuntime.ContainerSettings != nil {

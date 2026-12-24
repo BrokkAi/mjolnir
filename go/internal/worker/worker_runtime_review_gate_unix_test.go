@@ -312,7 +312,8 @@ func TestTheReviewGateReportsARepositoryGitCannotRead(t *testing.T) {
 	if !reviewGatePrepared(t, repositories[0]) {
 		t.Error("the healthy repository has no gate")
 	}
-	unreadable := []struct{ directory, reason string }{{repositories[1], "bad config"}, {dangling, "not a git repository: "}}
+	// Git versions word the missing repository differently.
+	unreadable := []struct{ directory, reason string }{{repositories[1], "bad config"}, {dangling, "resolve checkout " + dangling + ": fatal: "}}
 	if len(notices) != len(unreadable) {
 		t.Fatalf("notices = %q, want one for each of %v", english(notices), unreadable)
 	}
