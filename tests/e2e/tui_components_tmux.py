@@ -22,7 +22,7 @@ import sys
 import time
 from typing import Callable, Iterable
 
-from reliability_lab import TIMEOUT_SCALE, Lab, ScenarioFailure
+from reliability_lab import TIMEOUT_SCALE, Lab, ScenarioFailure, replace_present
 
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -236,6 +236,20 @@ class TmuxController:
             raise ScenarioFailure("no tmux session to resize")
         self.run("resize-window", "-t", self.session, "-x", str(columns), "-y", str(rows))
         time.sleep(0.15)
+
+    def resize_dashboard(self, columns: int, rows: int) -> None:
+        self.resize(columns, rows)
+        if columns < 60:
+            return  # The size guard replaces every pane.
+
+        # tmux resizes immediately, leaving the old frame clipped or padded.
+        # The dashboard bottom border sits just above the footer.
+        def repainted():
+            lines = self.capture().splitlines()
+            return (len(lines) >= rows - 1 and lines[0].startswith("╭ Workspaces")
+                    and len(lines[rows - 2]) == columns and lines[rows - 2].endswith("╯"))
+
+        self.wait_until(repainted, f"dashboard repainted at {columns}x{rows}")
 
     def release(self) -> None:
         if self.session is None:
@@ -503,7 +517,7 @@ def create_session(
 
 def dashboard_dimensions(tmux: TmuxController, evidence: Evidence) -> None:
     for columns, rows in DIMENSIONS:
-        tmux.resize(columns, rows)
+        tmux.resize_dashboard(columns, rows)
         # Below 60 columns the dashboard shows its size requirement; from 60
         # the Sessions list stacks above the conversation, and from 80 it
         # sits beside it.
@@ -535,14 +549,7 @@ def sidebar_relayout(tmux: TmuxController, evidence: Evidence) -> None:
     whole layout. The terminal is wide enough that the panes' tables fit beside
     Sessions with either size.
     """
-    tmux.resize(200, 40)
-    # The first line is the Workspaces border plus the Notifications strip;
-    # at full width it spans all 200 columns but ends in the strip's rule,
-    # not a corner glyph.
-    tmux.wait_until(
-        lambda: len(tmux.capture().splitlines()[0]) == 200,
-        "dashboard rendered at 200 columns",
-    )
+    tmux.resize_dashboard(200, 40)
 
     def layout() -> tuple[int, int, int]:
         """Columns of the sidebar's right edge, Targets and Profiles."""
@@ -630,18 +637,8 @@ def run_workflow(
     dashboard_dimensions(tmux, evidence)
     if not dialogs_only:
         sidebar_relayout(tmux, evidence)
-    tmux.resize(140, 40)
+    tmux.resize_dashboard(140, 40)
     tmux.wait_for("Sessions", "dashboard restored to 140x40")
-    # When shrinking from 200 to 140 columns, tmux clips the stale 200-column
-    # frame to 140 characters immediately (cutting off the right border). Wait
-    # for the Targets pane to repaint its right corner at column 139.
-    tmux.wait_until(
-        lambda: any(
-            "╭ Targets " in line and len(line) == 140 and line.endswith("╮")
-            for line in tmux.capture().splitlines()
-        ),
-        "dashboard repainted at 140 columns",
-    )
 
     # Select the actual target row, independent of the restored pane focus.
     # Settle so the click lands on the frame that registered the row.
@@ -682,6 +679,9 @@ def run_workflow(
         evidence.capture("prefix-command-held-by-dialog", closed_screen),
     )
 
+    from tui_components_actions import select_fixture_session
+    select_fixture_session(tmux, seed)
+
     # Ctrl+B : is the user-facing route to the migrated representative form.
     tmux.send_prefix(":")
     tmux.wait_for("Commands", "command palette")
@@ -705,14 +705,14 @@ def run_workflow(
     )
 
     for columns, rows in DIMENSIONS:
-        tmux.resize(columns, rows)
+        tmux.resize_dashboard(columns, rows)
         screen = (
             tmux.wait_for("Terminal too small", "container width guard")
             if columns < 60
             else tmux.wait_for("Edit container", "resize with container form open")
         )
         evidence.event(f"container-resize-{columns}x{rows}", f"resize to {columns}x{rows}", "form or minimum-size message is rendered", "minimum-size message" if "Terminal too small" in screen else "form rendered", evidence.capture(f"container-resize-{columns}x{rows}", screen))
-    tmux.resize(140, 40)
+    tmux.resize_dashboard(140, 40)
     tmux.wait_for("Edit container", "container form restored after resizing")
 
     # Exercise fields, mount creation, checkbox toggling, and list focus with
@@ -831,6 +831,7 @@ def run_workflow(
     tmux.wait_for("live-components", "owned session after target restoration")
     lab.wait_daemon_status(port)
     from tui_components_actions import destroy_confirmation
+    select_fixture_session(tmux, seed)
     destroy_confirmation(lab, tmux, evidence)
     tmux.release()
 
@@ -957,10 +958,12 @@ def main() -> int:
             executable.chmod(0o700)
         config_path = lab.config / "config.toml"
         config_text = config_path.read_text()
+        # A standard target ID reappears as a default after a rename.
+        config_text += '\n[targets.rename-probe]\nkind = "bare"\nenabled = false\n'
         profile = config_text.split("[profiles.fake]", 1)[1].split("[bundles.fixture]", 1)[0]
         reviewer_home = lab.runtime_root / "reviewer"
         reviewer_home.mkdir()
-        profile = profile.replace(json.dumps(str(lab.profile)), json.dumps(str(reviewer_home)))
+        profile = replace_present(profile, json.dumps(str(lab.profile)), json.dumps(str(reviewer_home)))
         config_path.write_text(config_text + "\n[profiles.reviewer]" + profile + '\n[review]\nenabled = false\nprofile = "reviewer"\n\n[quota]\nruntime = "host"\n')
         # The daemon's profile gate requires the Codex login file to exist;
         # the fixture bridge never reads it. Without it the fake and reviewer
@@ -1000,7 +1003,7 @@ def main() -> int:
                 raise ScenarioFailure(f"fixture viewer login returned {status}")
             exercise_subagent_settings(tmux, evidence)
             session_id = create_through_dialog(lab, tmux, evidence)
-            lab.wait_snapshot(lambda value: any(row["id"] == session_id and row.get("state") == "running" for row in value.get("sessions", [])), "Native delegation session running")
+            lab.wait_snapshot(lambda value: any(row["id"] == session_id and row.get("state") == "running" for row in value.get("sessions", [])), "session running with delegation disabled")
         else:
             run_workflow(lab, tmux, evidence, args.seed, port, args.dialogs_only)
         evidence.finish("passed")
