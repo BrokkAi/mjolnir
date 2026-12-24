@@ -118,8 +118,10 @@ func TestAStalledDirectoryLookupHoldsNeitherTheNextReloadNorSuspend(t *testing.T
 // join.
 func TestCancellingAStalledDirectoryLookupEndsThePreparation(t *testing.T) {
 	root := t.TempDir()
+	relay := preparationTestRelay(t, root)
 	launch := launchConfig(root)
-	gate := &preparationGate{}
+	launch.Cwd = root
+	gate := relay.preparationWriter
 	writer, refusal := tryAcquirePreparationWriter(gate, "worker startup")
 	if refusal != nil {
 		t.Fatal(refusal.Message)
@@ -130,12 +132,15 @@ func TestCancellingAStalledDirectoryLookupEndsThePreparation(t *testing.T) {
 	ended := make(chan error, 1)
 	go func() {
 		ended <- preparationWriterTrack(ctx, writer, func(ctx context.Context) error {
-			budget := newPreparationStepBudget(ctx, "session-directories", localPreparationStepTimeout)
-			_, err := boundedSessionDirectories(ctx, &budget, &launch, nil, stalled.lookup)
+			_, err := prepareHarnessPrivateWith(ctx, root, &launch, relay, nil, false, localPreparationStepTimeout, stalled.lookup)
 			return err
 		})
 	}()
-	<-stalled.entered
+	select {
+	case <-stalled.entered:
+	case err := <-ended:
+		t.Fatalf("the preparation ended before its directory lookup: %v", err)
+	}
 	cancel()
 	select {
 	case err := <-ended:

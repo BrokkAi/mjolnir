@@ -3440,10 +3440,13 @@ func prepareHarnessPrivate(
 	status *async.WatchCell[preparationSnapshot],
 	recordLaunchBaseline bool,
 ) (*preparedHarnessEnvironment, error) {
-	return prepareHarnessPrivateWithLoginTimeout(ctx, root, config, relay, status, recordLaunchBaseline, localPreparationStepTimeout)
+	return prepareHarnessPrivateWith(ctx, root, config, relay, status, recordLaunchBaseline, localPreparationStepTimeout, resolveSessionDirectories)
 }
 
-func prepareHarnessPrivateWithLoginTimeout(
+// prepareHarnessPrivateWith is prepareHarnessPrivate with the login step's
+// limit and the directory lookup supplied, so a test can shorten the one and
+// stall the other.
+func prepareHarnessPrivateWith(
 	ctx context.Context,
 	root string,
 	config *core.WorkerLaunchConfig,
@@ -3451,6 +3454,7 @@ func prepareHarnessPrivateWithLoginTimeout(
 	status *async.WatchCell[preparationSnapshot],
 	recordLaunchBaseline bool,
 	loginTimeout time.Duration,
+	lookup func(*core.WorkerLaunchConfig, map[string]string) resolvedSessionDirectories,
 ) (_ *preparedHarnessEnvironment, err error) {
 	// setup is the launch's Git setup generation while this function holds
 	// it. Every exit but the successful return, which hands it to the
@@ -3819,7 +3823,7 @@ func prepareHarnessPrivateWithLoginTimeout(
 		preparedHarness.Release()
 		return nil, err
 	}
-	sessionDirectories, err := boundedSessionDirectories(ctx, &dirBudget, config, preparedHarness.environment, resolveSessionDirectories)
+	sessionDirectories, err := boundedSessionDirectories(ctx, &dirBudget, config, preparedHarness.environment, lookup)
 	if err != nil {
 		preparedHarness.Release()
 		return nil, err
