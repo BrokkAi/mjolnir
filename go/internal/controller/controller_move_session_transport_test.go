@@ -649,7 +649,7 @@ func TestCleanupInterruptedMoveCredentialsRevokesRemoteAuthorizedKeysAndStageFil
 		},
 	}
 	executor := newExecutor()
-	remaining := cleanupInterruptedMoveCredentials("op-different", keys, []*core.TargetsTargetLocator{&src, &dst}, executor)
+	remaining := cleanupInterruptedMoveCredentials("op-different", keys, []*core.TargetsTargetLocator{&src, &dst}, executor, nil)
 	if len(remaining) != 0 {
 		t.Fatalf("all remote credentials should be revoked, left %+v", remaining)
 	}
@@ -698,7 +698,7 @@ func TestCleanupInterruptedMoveCredentialsRevokesRemoteAuthorizedKeysAndStageFil
 	commands = nil
 	mu.Unlock()
 	deferredExecutor := newExecutor()
-	deferredRemaining := cleanupInterruptedMoveCredentials("op-later-move", keys[1:2], nil, deferredExecutor)
+	deferredRemaining := cleanupInterruptedMoveCredentials("op-later-move", keys[1:2], nil, deferredExecutor, nil)
 	if len(deferredRemaining) != 0 {
 		t.Fatalf("deferred remaining = %+v, want none", deferredRemaining)
 	}
