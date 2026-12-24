@@ -20,11 +20,6 @@ func TestAnEditIsHeldToTheWorkspacePrefixRuleThatCreatesSessions(t *testing.T) {
 	bare := func(machine MachineSsh) TargetTemplate {
 		return TargetTemplateSshBare{SSH: machine.SSH, Permissions: PermissionModeGuardian, WorkspacePrefix: machine.WorkspacePrefix}
 	}
-	podman := func(machine MachineSsh) TargetTemplate {
-		return TargetTemplateSshPodman{SSH: machine.SSH, ContainerTemplate: ContainerTemplate{
-			Image: DefaultSessionImage, PullPolicy: ImagePullPolicyAuto, WorkspaceStorage: PodmanWorkspaceStoragePodmanVolume{},
-		}}
-	}
 	// set gives box this machine, and every bare runtime on it the same.
 	set := func(next MachineSsh) func(*Config) {
 		return func(config *Config) {
@@ -56,11 +51,8 @@ func TestAnEditIsHeldToTheWorkspacePrefixRuleThatCreatesSessions(t *testing.T) {
 			config.Targets["renamed"] = config.Targets["box"]
 			delete(config.Targets, "box")
 		}, ""},
-		{"a bare runtime added to a bad prefix", machine("box", posix, "./"), func(config *Config) {
+		{"a bare runtime added to an old bad prefix", machine("box", posix, "./"), func(config *Config) {
 			config.Targets["second"] = config.Targets["box"]
-		}, `machine "box": workspace_prefix "./"`},
-		{"a container runtime added to a bad prefix", machine("box", posix, "./"), func(config *Config) {
-			config.Targets["container"] = podman(machine("box", posix, "./"))
 		}, ""},
 		{"a machine renamed", machine("box", posix, "./"), func(config *Config) {
 			config.Machines["renamed"] = config.Machines["box"]

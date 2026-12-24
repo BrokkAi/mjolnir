@@ -59,12 +59,6 @@ func MachineRuntimeIDs(draft any, machineID string) []string {
 	return ids
 }
 
-// AddProbedRuntimes is SettingsText.AddProbedRuntimes in this process's
-// language.
-func AddProbedRuntimes(draft *any, current *core.Config, probe *wiretypes.MachineRuntimeProbe) ([]string, error) {
-	return settingsHere().AddProbedRuntimes(draft, current, probe)
-}
-
 // AddProbedRuntimes adds to draft the runtimes probe found on its machine
 // that the machine does not run yet, and returns their ids. current is the
 // draft as a configuration, and gains them too, so a next machine is decided
@@ -75,11 +69,7 @@ func AddProbedRuntimes(draft *any, current *core.Config, probe *wiretypes.Machin
 // the connection (the workspace directory, the build cache) may change while
 // the machine answers; the runtimes are stored as running on the machine and
 // take those from it, so the answer still applies.
-//
-// A bare runtime the machine's workspace directory rules out is not added, so
-// the draft can still be saved. It joins the finding's rejected runtimes, where
-// every surface looks for what was left out and why.
-func (s SettingsText) AddProbedRuntimes(draft *any, current *core.Config, probe *wiretypes.MachineRuntimeProbe) ([]string, error) {
+func AddProbedRuntimes(draft *any, current *core.Config, probe *wiretypes.MachineRuntimeProbe) ([]string, error) {
 	answered, ok := probe.Finding.(wiretypes.MachineFindingAnswered)
 	if !ok {
 		return nil, nil
@@ -91,7 +81,7 @@ func (s SettingsText) AddProbedRuntimes(draft *any, current *core.Config, probe 
 		}
 	}
 	runtimes := answered.Runtimes
-	additions, bareRefusal := current.MachineRuntimeAdditions(probe.MachineID, probed,
+	additions := current.MachineRuntimeAdditions(probe.MachineID, probed,
 		func(yield func(string, core.TargetTemplate) bool) {
 			for _, runtime := range runtimes {
 				if !yield(runtime.First, runtime.Second) {
@@ -99,17 +89,6 @@ func (s SettingsText) AddProbedRuntimes(draft *any, current *core.Config, probe 
 				}
 			}
 		})
-	if bareRefusal != nil {
-		remediation := s.loc.T("Correct the machine's workspace directory, then check the machine again.")
-		answered.Rejected = append(slices.Clone(answered.Rejected), wiretypes.RejectedRuntime{
-			Kind:        "bare",
-			Label:       "Bare",
-			Detail:      s.loc.Reason(bareRefusal),
-			Remediation: &remediation,
-			Configured:  true,
-		})
-		probe.Finding = answered
-	}
 	if len(additions) == 0 {
 		return nil, nil
 	}
@@ -197,44 +176,34 @@ func (s SettingsText) DescribeMachineAnswer(name string, finding wiretypes.Machi
 // runs something gets the names of what it could not run, leaving out what
 // its platform cannot run at all, such as Apple container on Linux: that is
 // no fault, and a full preflight failure would bury the line that says what
-// was found. Detect runtimes keeps every reason. A runtime that only this
-// machine's settings rule out keeps its reason here, beside those settings.
+// was found. Detect runtimes keeps every reason.
 func (s SettingsText) rejectedRuntimeDetails(rejected []wiretypes.RejectedRuntime, runsSomething bool) []string {
 	if runsSomething {
-		var labels, lines []string
+		var labels []string
 		for _, runtime := range rejected {
-			switch {
-			case runtime.Configured:
-				lines = append(lines, s.rejectedRuntimeSentence(runtime))
-			case !runtime.Unsupported:
+			if !runtime.Unsupported {
 				labels = append(labels, runtime.Label)
 			}
 		}
-		if len(labels) != 0 {
-			lines = append(lines, s.loc.F("Not available there: %s. Detect runtimes on the Runtimes page says why.", strings.Join(labels, ", ")))
+		if len(labels) == 0 {
+			return nil
 		}
-		return lines
+		return []string{s.loc.F("Not available there: %s. Detect runtimes on the Runtimes page says why.", strings.Join(labels, ", "))}
 	}
 	var lines []string
 	for _, runtime := range rejected {
-		lines = append(lines, s.rejectedRuntimeSentence(runtime))
+		remediation := ""
+		if runtime.Remediation != nil {
+			remediation = *runtime.Remediation
+		}
+		// A detail that names its runtime needs no label before it.
+		detail := strings.TrimSpace(runtime.Detail)
+		if !strings.HasPrefix(detail, runtime.Label) {
+			detail = s.loc.F("%s: %s", runtime.Label, detail)
+		}
+		lines = append(lines, settingsSentence(detail, remediation))
 	}
 	return lines
-}
-
-// rejectedRuntimeSentence is one runtime a machine cannot run: why, and the
-// fix.
-func (s SettingsText) rejectedRuntimeSentence(runtime wiretypes.RejectedRuntime) string {
-	remediation := ""
-	if runtime.Remediation != nil {
-		remediation = *runtime.Remediation
-	}
-	// A detail that names its runtime needs no label before it.
-	detail := strings.TrimSpace(runtime.Detail)
-	if !strings.HasPrefix(detail, runtime.Label) {
-		detail = s.loc.F("%s: %s", runtime.Label, detail)
-	}
-	return settingsSentence(detail, remediation)
 }
 
 // UnreachableMachineSentence is why a machine called name did not answer

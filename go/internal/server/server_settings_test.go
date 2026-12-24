@@ -8,11 +8,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -801,14 +799,12 @@ func TestTheWebSettingsMachineActionsAddWhatMachinesRunAndSayWhyOneDidNot(t *tes
 	if err := os.MkdirAll(home, 0o777); err != nil {
 		t.Fatal(err)
 	}
-	// No session can use old's workspace directory (#2303).
 	writeConfig(t, path, fmt.Sprintf(
-		"version = %d\n\n[machines.old]\nkind = \"ssh\"\nhost = \"old.example.test\"\nworkspace_prefix = \"./\"\n\n[profiles.claude]\nkind = \"claude\"\nhome = %s\n\n[profiles.claude.environment]\nANTHROPIC_API_KEY = \"%s\"\n",
+		"version = %d\n\n[profiles.claude]\nkind = \"claude\"\nhome = %s\n\n[profiles.claude.environment]\nANTHROPIC_API_KEY = \"%s\"\n",
 		core.ConfigVersion, strconv.Quote(home), secret,
 	))
 	user := "dev"
 	builder := core.SshConnection{Host: "builder.example.test", User: &user, ExtraArgs: []string{}}
-	old := core.SshConnection{Host: "old.example.test"}
 	backend := &machineProbeBackend{
 		profileBackend: &profileBackend{},
 		findings: map[core.MachineID]wiretypes.MachineFinding{
@@ -822,14 +818,6 @@ func TestTheWebSettingsMachineActionsAddWhatMachinesRunAndSayWhyOneDidNot(t *tes
 				Rejected: []wiretypes.RejectedRuntime{
 					{Kind: "podman", Label: "Podman", Detail: "Podman is not installed."},
 					{Kind: "apple-container", Label: "Apple container", Detail: "Apple container runs on macOS only.", Unsupported: true},
-				},
-			},
-			"old": wiretypes.MachineFindingAnswered{
-				Runtimes: []wiretypes.DaemonPair[string, core.TargetTemplate]{
-					{First: "old", Second: core.TargetTemplateSshBare{SSH: old, Permissions: core.PermissionModeGuardian, WorkspacePrefix: "./"}},
-					{First: "old-docker", Second: core.TargetTemplateSshDocker{SSH: old, ContainerTemplate: core.ContainerTemplate{
-						Image: client.DefaultImage, PullPolicy: core.ImagePullPolicyAuto, WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{},
-					}}},
 				},
 			},
 			"refuser": wiretypes.MachineFindingUnreachable{
@@ -846,8 +834,7 @@ func TestTheWebSettingsMachineActionsAddWhatMachinesRunAndSayWhyOneDidNot(t *tes
 	if status != http.StatusOK {
 		t.Fatalf("%d %s", status, body)
 	}
-	opened := mustParse(t, body)
-	draft := valueMember(opened, "draft")
+	draft := valueMember(mustParse(t, body), "draft")
 	edit := func(page []string, change string) any {
 		t.Helper()
 		request := jsonvalue.Object{{Key: "draft", Value: draft}, {Key: "page", Value: mustParse(t, mustMarshal(t, page))}, {Key: "edit", Value: mustParse(t, change)}}
@@ -899,28 +886,16 @@ func TestTheWebSettingsMachineActionsAddWhatMachinesRunAndSayWhyOneDidNot(t *tes
 		t.Fatalf("a machine that did not answer gained a runtime: %v", runtime)
 	}
 
-	// A bare runtime that the machine's own settings rule out is not added,
-	// and the page that has those settings says why.
-	partly := edit([]string{"machines", "old"}, `{"kind": "action", "id": "machine.test"}`)
-	const refusal = `machine "old": workspace_prefix "./" must name a directory below the login's home, such as ~/workspaces, ` +
-		"or an absolute path below the root, such as /srv/workspaces, without .."
-	const fix = "Correct the machine's workspace directory, then check the machine again."
-	if got, want := answer(partly, "notice"), "old.example.test answered. Added its runtimes: old-docker. Save to use them. Bare: "+refusal+" "+fix; got != want {
-		t.Fatalf("notice = %q\nwant      %q", got, want)
-	}
-
 	// Detect runtimes on the Runtimes page asks every machine in the draft
 	// at once and says, a line each, what it left out and why.
 	backend.asked = nil
 	detected := edit([]string{"targets"}, `{"kind": "action", "id": "targets.detect"}`)
 	if len(backend.asked) != 1 || backend.asked[0].Scope != client.DetectScopeRuntimes ||
-		len(backend.asked[0].Machines) != 3 || backend.asked[0].Machines[0].First != "builder" ||
-		backend.asked[0].Machines[1].First != "old" || backend.asked[0].Machines[2].First != "refuser" {
-		t.Fatalf("asked %+v, want builder, old and refuser for runtimes", backend.asked)
+		len(backend.asked[0].Machines) != 2 || backend.asked[0].Machines[0].First != "builder" || backend.asked[0].Machines[1].First != "refuser" {
+		t.Fatalf("asked %+v, want builder and refuser for runtimes", backend.asked)
 	}
 	const detectedWant = "Every usable runtime found is already listed.\n\nLeft out:\n" +
 		"Podman on builder: Podman is not installed.\n" +
-		"Bare on old: " + refusal + " Fix: " + fix + "\n" +
 		"refuser: `ssh refuser true` failed: Permission denied (publickey). Fix: Install your public key on the host with `ssh-copy-id refuser`."
 	// A run that left runtimes out warns; confirming it green would say
 	// the left-out runtimes are dealt with when they are not.
@@ -929,20 +904,6 @@ func TestTheWebSettingsMachineActionsAddWhatMachinesRunAndSayWhyOneDidNot(t *tes
 	}
 	if got := answer(detected, "notice"); got != "" {
 		t.Fatalf("notice = %q, want none", got)
-	}
-
-	// What was left out does not hold up what was added, or another setting.
-	setValueMember(&draft, "spinner", "wave")
-	save := mustMarshal(t, jsonvalue.Object{{Key: "original", Value: valueMember(opened, "original")}, {Key: "draft", Value: draft}})
-	if status, body := settingsRequest(app, cookie, "/api/v1/settings/save", &save); status != http.StatusOK {
-		t.Fatalf("%d %s", status, body)
-	}
-	saved, err := core.ConfigLoadFrom(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ids := slices.Sorted(maps.Keys(saved.Targets)); saved.Spinner != core.SpinnerStyleWave || !slices.Equal(ids, []string{"builder", "builder-docker", "old-docker"}) {
-		t.Fatalf("saved spinner %v, runtimes %v", saved.Spinner, ids)
 	}
 }
 

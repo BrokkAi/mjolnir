@@ -2644,16 +2644,11 @@ func (c Config) MachinesWithoutRuntimes() iter.Seq2[MachineID, Machine] {
 // because what was found describes a host this configuration no longer names.
 // Every surface that adds a machine's runtimes, from the file under its lock
 // to the Settings draft, decides here.
-//
-// A bare runtime that would be added to a machine whose workspace_prefix no
-// session can use is left out, and bareRefusal says why: ValidateEditFrom
-// would refuse it, and with it everything else the caller saves. The caller
-// reports bareRefusal, so the person can correct the prefix.
-func (c Config) MachineRuntimeAdditions(machineID MachineID, probed Machine, found iter.Seq2[string, TargetTemplate]) (added map[string]TargetTemplate, bareRefusal error) {
-	added = map[string]TargetTemplate{}
+func (c Config) MachineRuntimeAdditions(machineID MachineID, probed Machine, found iter.Seq2[string, TargetTemplate]) map[string]TargetTemplate {
+	added := map[string]TargetTemplate{}
 	current, ok := c.Machines[machineID]
 	if !ok || !serdeEqual(current, probed) {
-		return added, nil
+		return added
 	}
 	kinds := map[string]struct{}{}
 	for _, target := range c.MachineRuntimes(machineID) {
@@ -2672,18 +2667,11 @@ func (c Config) MachineRuntimeAdditions(machineID MachineID, probed Machine, fou
 			continue
 		}
 		kinds[kind] = struct{}{}
-		if machine, ssh := current.(MachineSsh); ssh {
-			if _, bare := target.(TargetTemplateSshBare); bare {
-				if bareRefusal = workspacePrefixRefusal(machineID, machine); bareRefusal != nil {
-					continue
-				}
-			}
-		}
 		id := UniqueConfigID(known, base)
 		known[id] = target
 		added[id] = target
 	}
-	return added, bareRefusal
+	return added
 }
 
 func (c Config) IsUnconfigured() bool {
