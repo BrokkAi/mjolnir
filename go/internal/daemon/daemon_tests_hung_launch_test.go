@@ -144,8 +144,10 @@ func TestHungLaunchCommandsLeaveTheDaemonServingAndEndWhenCancelled(t *testing.T
 	state.profileCatalog.Set(profilecatalog.NewProfileCatalog(t.Context()))
 	// However the test ends, its launches end before the store and the
 	// directories they use go. Joining them also means none starts a command
-	// later. t.Context() is already cancelled here.
+	// later. The release frees a launch that ignores its cancellation, so a
+	// failed test does not wait for it. t.Context() is already cancelled here.
 	t.Cleanup(func() {
+		_ = os.WriteFile(release, nil, 0o666)
 		ctx, cancel := context.WithTimeout(context.Background(), hangGuard)
 		defer cancel()
 		if err := state.cancelAndWaitLifecycles(ctx); err != nil {
@@ -287,7 +289,10 @@ func TestHungLaunchCommandsLeaveTheDaemonServingAndEndWhenCancelled(t *testing.T
 	requireHeld(3, "the cancelled launch finished")
 
 	// Stopping the daemon cancels the rest the same way.
-	if err := state.cancelAndWaitLifecycles(guard); err != nil {
+	// The join must finish before the shutdown watchdog forces the exit.
+	stopCtx, cancelStop := context.WithTimeout(guard, shutdownForceExitTimeout)
+	defer cancelStop()
+	if err := state.cancelAndWaitLifecycles(stopCtx); err != nil {
 		t.Fatal(err)
 	}
 	waitForRunning(0, "stopping ends every hung command")
