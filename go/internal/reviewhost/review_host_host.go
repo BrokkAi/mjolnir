@@ -263,7 +263,8 @@ func (h TurnReviewHost) SetPushBase(ctx context.Context, sessionID string, commi
 }
 
 // Start is a person's review of every workspace repository: `/review`,
-// `mj review start` and `POST /review` name no repository.
+// `mj review start` and `POST /review` name no repository. It runs whether or
+// not the session is reviewed before push.
 func (h TurnReviewHost) Start(ctx context.Context, sessionID string) error {
 	_, err := h.BeginPush(ctx, sessionID, ReviewScopeWorkspace{})
 	return err

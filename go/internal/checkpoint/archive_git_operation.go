@@ -458,6 +458,27 @@ func removeEntriesBelow(runner GitCommandRunner, repository string, unmerged []s
 	return err
 }
 
+// removeUnmergedPaths removes what a fresh checkout of HEAD holds at and below
+// the unmerged paths of operation, which can be nil. The capture had something
+// else there, or nothing. A file that took the place of a directory above an
+// unmerged path travels in a patch or with the untracked files, so this comes
+// before both.
+func removeUnmergedPaths(runner GitCommandRunner, repository string, operation *core.SavedGitOperation) error {
+	if operation == nil {
+		return nil
+	}
+	paths := uniquePaths(operation.Unmerged)
+	if err := removeEntriesBelow(runner, repository, paths); err != nil {
+		return err
+	}
+	for _, path := range paths {
+		if err := removeWorktreeFile(repository, path); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // stateEntry is one Git-directory entry of an operation's state.
 type stateEntry struct {
 	// name is the name `git rev-parse --git-path` resolves, with `/` between
@@ -816,21 +837,12 @@ func operationRestore(
 		}
 		preserved[header.Name] = struct{}{}
 	}
-	if err := removeEntriesBelow(runner, repository, paths); err != nil {
-		return "", err
-	}
 	if err := restoreWorktreeTar(repository, payloads.ConflictedWorktreeTar, worktreeTarConflicted); err != nil {
 		return "", err
 	}
 	for _, path := range operation.MissingWorktreePaths {
 		if !mapsContains(unmerged, gitComponentKey(path)) {
 			return "", fmt.Errorf("missing working-tree path '%s' is not unmerged", path)
-		}
-		if err := ensureNoSymlinkAncestors(repository, path); err != nil {
-			return "", err
-		}
-		if err := removeWorktreeFile(gitJoin(repository, path)); err != nil {
-			return "", err
 		}
 		preserved[path] = struct{}{}
 	}

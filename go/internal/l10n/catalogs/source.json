@@ -2938,7 +2938,8 @@
     },
     "%s is no longer available.": {
       "in": [
-        "internal/tui/availability.go"
+        "internal/tui/availability.go",
+        "internal/tui/dialogs_container.go"
       ]
     },
     "%s is no longer available: %s": {
@@ -9563,6 +9564,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "Has a reply for you": {
+      "in": [
+        "internal/store/web_push.go"
+      ]
+    },
     "Hidden tracked edits": {
       "in": [
         "internal/core/suspend_consent.go"
@@ -11665,6 +11671,11 @@
         "internal/tui/render_sessions.go"
       ]
     },
+    "Needs your input": {
+      "in": [
+        "internal/store/web_push.go"
+      ]
+    },
     "Network clone plan (local commits and dirty files excluded):": {
       "in": [
         "internal/tui/wizards_render.go"
@@ -12261,6 +12272,11 @@
       "in": [
         "internal/client/settings_schema.go",
         "internal/tui/priority.go"
+      ]
+    },
+    "Notifications are enabled on this device": {
+      "in": [
+        "internal/store/database_web_push.go"
       ]
     },
     "Notify through": {
@@ -16162,11 +16178,6 @@
         "internal/tui/dialogs.go"
       ]
     },
-    "Session no longer exists": {
-      "in": [
-        "internal/cli/dashboard_actions.go"
-      ]
-    },
     "Session not found": {
       "in": [
         "internal/server/server_handlers.go"
@@ -18140,7 +18151,8 @@
     },
     "The configuration of %s changed. Check your choices before you continue.": {
       "in": [
-        "internal/tui/availability.go"
+        "internal/tui/availability.go",
+        "internal/tui/dialogs_container.go"
       ]
     },
     "The configured source does not contain checkpoint base %s.": {
@@ -19044,6 +19056,7 @@
     },
     "This session is no longer available.": {
       "in": [
+        "internal/tui/dialogs_container.go",
         "internal/tui/palette.go",
         "internal/tui/palette_workspace.go",
         "internal/tui/pane_controls.go",

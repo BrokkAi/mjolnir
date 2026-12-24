@@ -7,7 +7,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { dispatchAction, getPushStatus } from '../../api/client';
-import { t, tf } from '../../l10n';
+import { activeLanguage, t, tf } from '../../l10n';
 
 interface MjPushState {
   enabled: boolean;
@@ -18,8 +18,9 @@ interface MjPushState {
 interface MjPushApi {
   state: () => Promise<MjPushState>;
   dismiss: () => Promise<void>;
-  reconcile: (registration: ServiceWorkerRegistration, oldEndpoint?: string) => Promise<boolean>;
-  setEnabled: (enabled: boolean, registration: ServiceWorkerRegistration) => Promise<boolean>;
+  /** `language` is what the daemon words this device's notifications in; the service worker, which cannot know it, leaves it as it was. */
+  reconcile: (registration: ServiceWorkerRegistration, oldEndpoint?: string, language?: string) => Promise<boolean>;
+  setEnabled: (enabled: boolean, registration: ServiceWorkerRegistration, language: string) => Promise<boolean>;
 }
 
 type PermissionState = NotificationPermission | 'unsupported';
@@ -106,31 +107,36 @@ async function activeRegistration(): Promise<ServiceWorkerRegistration> {
   return registration;
 }
 
-let pendingReconcile: Promise<void> | null = null;
+let pendingReconcile: { language: string; done: Promise<void> } | null = null;
 
 /**
  * Finish durable push intent that an earlier session left behind (an enable or
  * disable whose server call failed, a renewed endpoint). Sends no request when
  * the browser cannot do Push, has no service worker, or has nothing pending:
- * the pending check reads IndexedDB only. Never throws.
+ * the pending check reads IndexedDB only. An enabled device also reports the
+ * language this page is shown in, so a call after it changes runs again. Never
+ * throws.
  */
 export function reconcilePendingPush(): Promise<void> {
-  if (pendingReconcile) return pendingReconcile;
-  const run = (async () => {
+  const language = activeLanguage();
+  if (pendingReconcile) {
+    return pendingReconcile.language === language ? pendingReconcile.done : pendingReconcile.done.then(reconcilePendingPush);
+  }
+  const done = (async () => {
     if (!pushSupported()) return;
     const registration = await navigator.serviceWorker.getRegistration();
     if (!registration) return;
     const api = await loadMjPush();
     const state = await api.state();
     if (state.enabled !== true && !(state.endpoints?.length > 0)) return;
-    await api.reconcile(registration);
+    await api.reconcile(registration, undefined, language);
   })()
     .catch(error => console.warn('Could not reconcile notification state', messageOf(error)))
     .finally(() => {
       pendingReconcile = null;
     });
-  pendingReconcile = run;
-  return run;
+  pendingReconcile = { language, done };
+  return done;
 }
 
 const BANNER_DISMISSED_KEY = 'mj.web.push_banner_dismissed';
@@ -227,7 +233,7 @@ export function useWebPush(): WebPushController {
       }
       const api = await loadMjPush();
       const registration = await activeRegistration();
-      await api.setEnabled(true, registration);
+      await api.setEnabled(true, registration, activeLanguage());
       await refresh();
     } catch (failure) {
       if (mounted.current) setError(messageOf(failure));
@@ -243,7 +249,7 @@ export function useWebPush(): WebPushController {
     try {
       const api = await loadMjPush();
       const registration = await activeRegistration();
-      await api.setEnabled(false, registration);
+      await api.setEnabled(false, registration, activeLanguage());
       await refresh();
     } catch (failure) {
       if (mounted.current) setError(messageOf(failure));

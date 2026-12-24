@@ -140,3 +140,31 @@ func TestLegacyGitLockedExternalNewlineWorktreeIsIgnored(t *testing.T) {
 		t.Fatalf("worktrees = %v", worktrees)
 	}
 }
+
+// Hard-won: #2387: the capture refused a conflicted path whose directory a link had replaced.
+func TestALinkReplacesTheDirectoryOfAConflictedPath(t *testing.T) {
+	t.Parallel()
+	unmerged := []string{"foo/bar", "was-link/bar"}
+	lab := removedLab(t, map[string]string{"foo/bar": "bar\n", "target/bar": "behind the link\n"}, func(checkout string) {
+		// The restore clears the conflicted paths from a checkout of HEAD,
+		// where was-link still leads to target.
+		removedTestLink(t, "target", filepath.Join(checkout, "was-link"))
+		git(checkout, "add", "was-link")
+		git(checkout, "commit", "-qm", "link")
+		git(checkout, "rm", "-q", "was-link")
+		conflictPaths(t, checkout, unmerged...)
+		removedTestLink(t, "target", filepath.Join(checkout, "foo"))
+		removedTestFile(t, filepath.Join(checkout, "was-link/bar"), "<<<<<<<\n")
+	})
+	restored, _ := conflictRoundTrip(t, lab, strictGit{})
+	for _, relative := range []string{"", "linked"} {
+		from, to := filepath.Join(lab.source, relative), filepath.Join(restored, relative)
+		if got, want := statusExcept(to, unmerged...), statusExcept(from, unmerged...); got != want {
+			t.Errorf("%q: status\n%s\nwant\n%s", relative, got, want)
+		}
+		requireSameEntry(t, from, to, "foo")
+		for _, name := range []string{"target/bar", "was-link/bar"} {
+			requireSameFile(t, from, to, name)
+		}
+	}
+}

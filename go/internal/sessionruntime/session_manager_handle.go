@@ -271,6 +271,8 @@ func (l *ManagedSessionLease) Release() {
 		connection = nil
 	}
 	if err := l.Releases.Send(ReturnedConnection{LeaseID: leaseID, Connection: connection}); err != nil {
+		// The actor did not take the connection, so nobody else closes it.
+		closeStandalone(connection)
 		slog.Warn("session actor stopped before receiving released relay connection",
 			"session_id", l.SessionID, "operation", "lease_release", "error", err.Error())
 	}
