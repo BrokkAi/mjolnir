@@ -203,6 +203,15 @@ func HistoryEntries(page *core.TranscriptHistoryPage, l l10n.Localizer) []Histor
 			entry.RecordedAtMs = &recordedAt
 		} else {
 			entry.Text = transcript.TranscriptItemTextIn(item, l)
+			if _, ok := item.Body.(core.TranscriptBodyUser); ok {
+				// Mjolnir sends some prompts itself: the label says who sent
+				// this one, as the live conversation does.
+				label := userItemLabel(item).In(l)
+				if EntryRole(item) == core.ChatRoleSystem {
+					label = "Mjolnir"
+				}
+				entry.Label = &label
+			}
 		}
 		entries = append(entries, entry)
 	}
@@ -785,7 +794,12 @@ func UserLabel(entry *core.ChatEntry) l10n.Message {
 	if entry.IncomingMessage != nil && entry.IncomingMessage.IsDecisionResponse() {
 		return decisionResponseLabel
 	}
-	item := entry.Source.Item
+	return userItemLabel(entry.Source.Item)
+}
+
+// userItemLabel is the label of a stored user row, which can be a retry
+// Mjolnir sent. An entry not stored yet has no item: the person just sent it.
+func userItemLabel(item *core.TranscriptItem) l10n.Message {
 	if item != nil && strings.HasPrefix(item.StableID, "user:quota-retry-") {
 		return l10n.MsgC("transcript role", "Automatic · quota recovery")
 	}

@@ -1032,22 +1032,29 @@ func TestHistoryAndALiveReviewFollowTheRequestAndTheTranscriptTextStaysEnglish(t
 	}
 }
 
-// The labels of the messages Mjolnir delivered follow the request in earlier
-// history, which a person reads. The transcript, which agents read, is the same
-// answer in every language, and a role is an identifier on both.
+// The labels of the messages Mjolnir delivered and of the prompts it sent follow
+// the request in earlier history, which a person reads. The transcript, which
+// agents read, is the same answer in every language, and a role is an identifier
+// on both.
 func TestHistoryLabelsFollowTheRequestAndTheTranscriptStaysEnglish(t *testing.T) {
 	card := core.DecisionCard{DecisionID: "dec_ship", Headline: "Ship it?", Options: []core.DecisionOption{{ID: "ship", Label: "Ship now"}}}
 	decision := core.DecisionResponseMailboxEvent(card, core.DecisionResponseKindOption, "ship", "note text", 900)
 	peer := core.MailboxEvent{Key: "peer-1", Source: "session_message", Body: core.MailboxEventBodySessionMessage{
 		From: core.Sender{Type: core.SenderSession, ID: "peer-id", Title: "Peer"}, Text: "peer text",
 	}}
+	prompt := core.TranscriptBodyUser{Content: []json.RawMessage{json.RawMessage(`{"type":"text","text":"prompt text"}`)}}
+	note := core.TranscriptBodyUser{Content: []json.RawMessage{json.RawMessage(`{"type":"text","text":"[HARNESS NOTE: note text]"}`)}}
 	items := []*core.TranscriptItem{
 		{StableID: core.MessageItemID(decision.Key), Position: 1, Body: core.TranscriptBodyMessage{Event: &decision}},
 		{StableID: core.MessageItemID(peer.Key), Position: 2, Body: core.TranscriptBodyMessage{Event: &peer}},
+		{StableID: "user:" + core.GeneratedPromptQuotaRetry.CommandID(7), Position: 3, Body: prompt},
+		{StableID: "user:" + core.GeneratedPromptServerRetry.CommandID(8), Position: 4, Body: prompt},
+		{StableID: "user:web-prompt-1", Position: 5, Body: prompt},
+		{StableID: "user:note-1", Position: 6, Body: note},
 	}
 	app, _ := apiApp(t, &FakeBackend{
-		history:    &core.TranscriptHistoryPage{Items: items, Frontier: 2},
-		transcript: &core.TranscriptPage{Items: items, LatestSeq: 2, Execution: core.MaterializedExecutionStateIdle{}},
+		history:    &core.TranscriptHistoryPage{Items: items, Frontier: 6},
+		transcript: &core.TranscriptPage{Items: items, LatestSeq: 6, Execution: core.MaterializedExecutionStateIdle{}},
 	}, nil)
 	get := func(path, language string) string {
 		t.Helper()
@@ -1061,23 +1068,24 @@ func TestHistoryLabelsFollowTheRequestAndTheTranscriptStaysEnglish(t *testing.T)
 	english := get("transcript", "en")
 	for i, want := range []struct{ role, text string }{
 		{"message", "Message from the user\n\nDecision "}, {"message", "Message from Peer\n\npeer text"},
+		{"user", "prompt text"}, {"user", "prompt text"}, {"user", "prompt text"}, {"user", "[HARNESS NOTE: note text]"},
 	} {
 		item := turnsValueAt(mustParse(t, english), "items", i)
 		if text, _ := turnsValueAt(item, "text").(string); turnsValueAt(item, "role") != want.role || !strings.HasPrefix(text, want.text) {
 			t.Errorf("transcript item %d is %v, want role %q and text %q", i, item, want.role, want.text)
 		}
 	}
-	for language, want := range map[string][2]string{
-		"en":    {"You · Decision", "Message from Peer"},
-		"fr":    {"Vous · Décision", "Message de Peer"},
-		"es":    {"Tú · Decisión", "Mensaje de Peer"},
-		"pt-BR": {"Você · Decisão", "Mensagem de Peer"},
+	for language, want := range map[string][]string{
+		"en":    {"You · Decision", "Message from Peer", "Automatic · quota recovery", "Automatic · server retry", "You", "Mjolnir"},
+		"fr":    {"Vous · Décision", "Message de Peer", "Automatique · récupération de quota", "Automatique · nouvelle tentative du serveur", "Vous", "Mjolnir"},
+		"es":    {"Tú · Decisión", "Mensaje de Peer", "Automático · recuperación de cuota", "Automático · reintento del servidor", "Tú", "Mjolnir"},
+		"pt-BR": {"Você · Decisão", "Mensagem de Peer", "Automático · recuperação de cota", "Automático · nova tentativa do servidor", "Você", "Mjolnir"},
 	} {
 		if got := get("transcript", language); got != english {
 			t.Errorf("%s: the transcript is %s, want the English answer %s", language, got, english)
 		}
 		history := mustParse(t, get("history", language))
-		for i, role := range []string{"user", "message"} {
+		for i, role := range []string{"user", "message", "user", "user", "user", "user"} {
 			turnsRequireJSON(t, history, mustMarshal(t, role), "items", i, "role")
 			turnsRequireJSON(t, history, mustMarshal(t, want[i]), "items", i, "label")
 		}
