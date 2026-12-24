@@ -6,6 +6,7 @@
 package core
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -66,13 +67,14 @@ func spawnOwnedChild(command *exec.Cmd) (*childJob, error) {
 	return job, nil
 }
 
-// spawnChildUntilOwnerExits is spawnOwnedChild: Windows closes the job when
-// this process ends, however it ends, and that kills the command.
-func spawnChildUntilOwnerExits(command *exec.Cmd) (*childJob, error) { return spawnOwnedChild(command) }
-
-// ownedGroup is the process group of a command with process ID pid, which
-// killProcessGroup ignores here: the job owns the command.
-func (j *OwnedJob) ownedGroup(pid int) int { return pid }
+// CaptureUntilOwnerExits is Capture for a command that must not outlive this
+// process, however this process ends. The job that spawnOwnedChild gives every
+// command does that here: Windows closes it when this process ends. A process
+// that is killed after it created the command and before it assigned the job
+// leaves the command behind, suspended, with none of its code run (#2349).
+func CaptureUntilOwnerExits(ctx context.Context, command *exec.Cmd) (ProcessOutput, error) {
+	return Capture(ctx, command)
+}
 
 // killAndReap kills a started command and waits for it.
 func killAndReap(command *exec.Cmd) {

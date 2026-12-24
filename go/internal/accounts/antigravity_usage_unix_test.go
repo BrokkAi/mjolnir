@@ -24,89 +24,105 @@ import (
 const antigravityOwnerVariable = "MJ_TEST_ANTIGRAVITY_QUOTA_OWNER"
 
 // Nothing a quota check started outlives the check, however it ends: agy
-// finishes, the check is cancelled, or the daemon is killed. The agy here and
-// its child ignore the polite signals, and the child keeps no output pipe open.
+// finishes, the check is cancelled, or the daemon is killed. In each case the
+// guard, whose arguments name the staged login for the next daemon, ends last.
+// The agy here and its children ignore the polite signals, and the children
+// keep writing to the staged home.
 func TestNothingAnAntigravityQuotaCheckStartedOutlivesIt(t *testing.T) {
 	if root := os.Getenv(antigravityOwnerVariable); root != "" {
 		_, err := queryFakeAntigravity(context.Background(), root)
 		t.Fatalf("the check ended before its owner was killed: %v", err)
 	}
+	// Whether a process ends too late depends on timing, so each case repeats.
+	const rounds = 8
 
 	t.Run("agy finishes", func(t *testing.T) {
 		usage, err := filepath.Abs(filepath.Join("testdata", "tests", "fixtures", "antigravity-usage.json"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		root := installFakeAntigravity(t, "cat '"+usage+"'")
-		t.Setenv("MJ_DATA_DIR", filepath.Join(root, "data"))
-		windows, err := queryFakeAntigravity(t.Context(), root)
-		if err != nil || windows == 0 {
-			t.Fatalf("windows = %d, error = %v", windows, err)
+		for range rounds {
+			root := installFakeAntigravity(t, "cat '"+usage+"'")
+			t.Setenv("MJ_DATA_DIR", filepath.Join(root, "data"))
+			windows, err := queryFakeAntigravity(t.Context(), root)
+			if err != nil || windows == 0 {
+				t.Fatalf("windows = %d, error = %v", windows, err)
+			}
+			startedByAntigravityCheck(t, root).expectGone(t)
+			expectNothingStaged(t, root)
 		}
-		startedByAntigravityCheck(t, root).expectGone(t)
 	})
 
 	t.Run("the check is cancelled", func(t *testing.T) {
-		root := installFakeAntigravity(t, "wait")
-		t.Setenv("MJ_DATA_DIR", filepath.Join(root, "data"))
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		ended := make(chan error, 1)
-		go func() {
-			_, err := queryFakeAntigravity(ctx, root)
-			ended <- err
-		}()
-		started := startedByAntigravityCheck(t, root)
-		started.expectRunning(t)
-		cancel()
-		select {
-		case err := <-ended:
-			if !errors.Is(err, context.Canceled) {
-				t.Fatalf("error = %v", err)
+		for range rounds {
+			root := installFakeAntigravity(t, "wait")
+			t.Setenv("MJ_DATA_DIR", filepath.Join(root, "data"))
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			ended := make(chan error, 1)
+			go func() {
+				_, err := queryFakeAntigravity(ctx, root)
+				ended <- err
+			}()
+			started := startedByAntigravityCheck(t, root)
+			started.expectRunning(t)
+			cancel()
+			select {
+			case err := <-ended:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("error = %v", err)
+				}
+			case <-time.After(30 * time.Second):
+				t.Fatal("the cancelled check did not end")
 			}
-		case <-time.After(30 * time.Second):
-			t.Fatal("the cancelled check did not end")
+			started.expectGone(t)
+			expectNothingStaged(t, root)
 		}
-		started.expectGone(t)
 	})
 
 	// Hard-won: #2272: agy kept running on a staged login after a daemon crash.
 	t.Run("the daemon is killed", func(t *testing.T) {
-		root := installFakeAntigravity(t, "wait")
 		self, err := os.Executable()
 		if err != nil {
 			t.Fatal(err)
 		}
-		owner := exec.Command(self, "-test.run=^TestNothingAnAntigravityQuotaCheckStartedOutlivesIt$")
-		owner.Env = append(os.Environ(), antigravityOwnerVariable+"="+root, "MJ_DATA_DIR="+filepath.Join(root, "data"))
-		if err := owner.Start(); err != nil {
-			t.Fatal(err)
-		}
-		defer func() {
-			_ = owner.Process.Kill()
-			_ = owner.Wait()
-		}()
-		started := startedByAntigravityCheck(t, root)
-		started.expectRunning(t)
+		for range rounds {
+			root := installFakeAntigravity(t, "wait")
+			owner := exec.Command(self, "-test.run=^TestNothingAnAntigravityQuotaCheckStartedOutlivesIt$")
+			owner.Env = append(os.Environ(), antigravityOwnerVariable+"="+root, "MJ_DATA_DIR="+filepath.Join(root, "data"))
+			if err := owner.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				_ = owner.Process.Kill()
+				_ = owner.Wait()
+			}()
+			started := startedByAntigravityCheck(t, root)
+			started.expectRunning(t)
+			staged, err := os.ReadDir(filepath.Join(root, "data", "staging"))
+			if err != nil || len(staged) != 1 {
+				t.Fatalf("staged = %v, error = %v", staged, err)
+			}
+			arguments, err := exec.Command("ps", "-ww", "-o", "args=", "-p", strconv.Itoa(started.guard)).Output()
+			if err != nil || !strings.Contains(string(arguments), filepath.Join("staging", staged[0].Name())) {
+				t.Fatalf("%q does not name the staged login %s: %v", arguments, staged[0].Name(), err)
+			}
 
-		// The next daemon keeps a staged login while a process names it.
-		staged, err := os.ReadDir(filepath.Join(root, "data", "staging"))
-		if err != nil || len(staged) != 1 {
-			t.Fatalf("staged = %v, error = %v", staged, err)
+			if err := owner.Process.Kill(); err != nil {
+				t.Fatal(err)
+			}
+			deadline := time.Now().Add(30 * time.Second)
+			for processRuns(started.guard) {
+				if !time.Now().Before(deadline) {
+					t.Fatalf("the guard outlived the daemon: %+v", started)
+				}
+			}
+			started.expectGone(t)
 		}
-		arguments, err := exec.Command("ps", "-ww", "-o", "args=", "-p", strconv.Itoa(started["group leader"])).Output()
-		if err != nil || !strings.Contains(string(arguments), filepath.Join("staging", staged[0].Name())) {
-			t.Errorf("%q does not name the staged login %s: %v", arguments, staged[0].Name(), err)
-		}
-
-		if err := owner.Process.Kill(); err != nil {
-			t.Fatal(err)
-		}
-		started.expectGone(t)
 	})
 }
 
-// installFakeAntigravity makes a managed agy that starts a child, reports both
+// installFakeAntigravity makes a managed agy that starts children, reports them
 // and then runs end. It returns the directory that queryFakeAntigravity takes.
 func installFakeAntigravity(t *testing.T, end string) string {
 	t.Helper()
@@ -123,8 +139,12 @@ func installFakeAntigravity(t *testing.T, end string) string {
 	started := filepath.Join(root, "started")
 	core.InstallFakeCommand(filepath.Dir(entrypoint), filepath.Base(entrypoint), fmt.Sprintf(`#!/bin/sh
 trap '' TERM HUP INT
-sleep 300 >/dev/null 2>&1 &
-echo "$$ $! $(ps -o pgid= -p $$)" > '%[1]s.new'
+children=
+for name in 1 2 3 4; do
+  while :; do mkdir -p "$HOME/busy"; echo login > "$HOME/busy/$name"; done >/dev/null 2>&1 &
+  children="$children $!"
+done
+echo "$PPID $$$children" > '%[1]s.new'
 mv '%[1]s.new' '%[1]s'
 %[2]s
 `, started, end))
@@ -161,8 +181,20 @@ func queryFakeAntigravity(ctx context.Context, root string) (int, error) {
 	return len(windows), err
 }
 
-// antigravityCheckProcesses is the process IDs of a check by what they are.
-type antigravityCheckProcesses map[string]int
+// expectNothingStaged checks that no late write brought a staged login back.
+func expectNothingStaged(t *testing.T, root string) {
+	t.Helper()
+	if staged, err := os.ReadDir(filepath.Join(root, "data", "staging")); err != nil || len(staged) != 0 {
+		t.Fatalf("staged = %v, error = %v", staged, err)
+	}
+}
+
+// antigravityCheckProcesses is the process IDs of a check.
+type antigravityCheckProcesses struct {
+	guard int
+	// agy is agy and its children.
+	agy []int
+}
 
 // startedByAntigravityCheck waits for the fake agy's report.
 func startedByAntigravityCheck(t *testing.T, root string) antigravityCheckProcesses {
@@ -171,19 +203,25 @@ func startedByAntigravityCheck(t *testing.T, root string) antigravityCheckProces
 	for {
 		report, err := os.ReadFile(filepath.Join(root, "started"))
 		if err == nil {
-			var agy, child, leader int
-			if _, err := fmt.Sscan(string(report), &agy, &child, &leader); err != nil {
-				t.Fatalf("report %q: %v", report, err)
+			var pids []int
+			for _, field := range strings.Fields(string(report)) {
+				pid, err := strconv.Atoi(field)
+				if err != nil {
+					t.Fatalf("report %q: %v", report, err)
+				}
+				pids = append(pids, pid)
 			}
-			processes := antigravityCheckProcesses{"agy": agy, "agy's child": child, "group leader": leader}
+			if len(pids) != 6 {
+				t.Fatalf("report %q", report)
+			}
 			t.Cleanup(func() {
-				for _, pid := range processes {
+				for _, pid := range pids[1:] {
 					if processRuns(pid) {
 						_ = syscall.Kill(pid, syscall.SIGKILL)
 					}
 				}
 			})
-			return processes
+			return antigravityCheckProcesses{guard: pids[0], agy: pids[1:]}
 		}
 		if !time.Now().Before(deadline) {
 			t.Fatal("agy never started")
@@ -194,30 +232,33 @@ func startedByAntigravityCheck(t *testing.T, root string) antigravityCheckProces
 
 func (p antigravityCheckProcesses) expectRunning(t *testing.T) {
 	t.Helper()
-	for name, pid := range p {
+	for _, pid := range append([]int{p.guard}, p.agy...) {
 		if !processRuns(pid) {
-			t.Fatalf("%s %d is not running", name, pid)
+			t.Fatalf("%d is not running: %+v", pid, p)
 		}
 	}
 }
 
-// expectGone waits for each process: a signalled one can take a moment to end.
+// expectGone does not wait: the guard has ended, so everything else has.
 func (p antigravityCheckProcesses) expectGone(t *testing.T) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for name, pid := range p {
-		for processRuns(pid) {
-			if !time.Now().Before(deadline) {
-				t.Fatalf("%s %d outlived the quota check: %v", name, pid, p)
-			}
-			time.Sleep(10 * time.Millisecond)
+	for _, pid := range p.agy {
+		if processRuns(pid) {
+			t.Fatalf("%d outlived the guard: %+v", pid, p)
 		}
 	}
 }
 
 // processRuns is whether pid exists and is not a zombie: whoever inherits an
-// orphan may be slow to reap it.
+// orphan may be slow to reap it. It reads /proc where there is one, because ps
+// takes longer than a process that was just killed.
 func processRuns(pid int) bool {
+	if processIsGone(pid) {
+		return false
+	}
+	if stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid)); err == nil {
+		return !strings.HasPrefix(string(stat[strings.LastIndex(string(stat), ")")+1:]), " Z")
+	}
 	state, err := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
 	return err == nil && !strings.HasPrefix(strings.TrimSpace(string(state)), "Z")
 }
