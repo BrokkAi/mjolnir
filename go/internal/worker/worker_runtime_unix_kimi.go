@@ -475,8 +475,7 @@ func prepareKimiRuntimeEvent(ctx context.Context, monitor *KimiTaskMonitor, rela
 			return err
 		}
 		if native := monitor.promptDiagnostic(); native != nil {
-			current.Message = "prompt failed: " + native.Message
-			*event = current
+			*event = core.RuntimeWarningOf(l10n.Msg("prompt failed: %s", native.Message))
 		}
 		return nil
 	case core.RuntimeEventPromptFinished:

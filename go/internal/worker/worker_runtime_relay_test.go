@@ -2378,16 +2378,16 @@ func TestAnEmptyKimiTurnWithAJournalledLoginFailureReportsTheFailure(t *testing.
 	))
 
 	// What the ACP runtime emits for a prompt that completed with no updates.
-	unanswered := fmt.Sprintf("%s: Kimi Code ended the turn without producing any message, thought or tool call, so this prompt may never have been acted on.", core.PromptEmptyResponseMarker)
+	unanswered := promptUnansweredMessage(core.HarnessKindKimi)
 	code := core.PromptUnansweredStopReason
 	runtimeEvents := []core.RuntimeEvent{
-		core.RuntimeEventWarning{Message: unanswered},
+		core.RuntimeWarningOf(unanswered),
 		core.RuntimeEventPromptFinished{
 			RequestID:  "continue",
 			StopReason: core.PromptUnansweredStopReason,
 			Usage:      nil,
 			Diagnostic: &core.TurnDiagnostic{
-				Message:          unanswered,
+				Message:          unanswered.English(),
 				Code:             &code,
 				HTTPStatus:       nil,
 				ResetAt:          nil,
@@ -2408,6 +2408,11 @@ func TestAnEmptyKimiTurnWithAJournalledLoginFailureReportsTheFailure(t *testing.
 	for _, event := range events {
 		if warning, ok := event.Observation.(core.RelayObservationWarning); ok {
 			warnings = append(warnings, warning.Message)
+			// The words are what a reader is shown, so they replace the
+			// unanswered-prompt sentence with the text.
+			if warning.Words == nil || warning.Words.English() != warning.Message {
+				t.Fatalf("the warning's words are %v, want what its text says: %q", warning.Words, warning.Message)
+			}
 		}
 	}
 	if want := []string{"prompt failed: Stored token for \"kimi-code\" was rejected; re-login required."}; !slices.Equal(warnings, want) {
