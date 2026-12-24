@@ -855,7 +855,11 @@ func projectCommandCompleted(
 ) error {
 	commandID := observation.CommandID
 	if prompt, ok := observation.Outcome.(core.RelayCommandOutcomePrompt); ok && prompt.Quiet {
-		endParkQuestion(index, event, commandID, mutation)
+		endParkQuestion(index, event, commandID, core.MaterializedTurnOutcome{
+			Diagnostic: cloneDiagnostic(prompt.Diagnostic),
+			Usage:      cloneUsage(prompt.Usage),
+			Outcome:    core.TurnOutcomeKindCompleted{StopReason: prompt.StopReason},
+		}, mutation)
 		return nil
 	}
 	mutation.CompletedCommands = append(mutation.CompletedCommands, core.MaterializedCompletedCommand{CommandID: commandID, TerminalOrdinal: event.Ordinal})
@@ -1000,6 +1004,13 @@ type commandFailure struct {
 	continuationID *string
 }
 
+func (f *commandFailure) outcome() core.TurnOutcomeKind {
+	if f.rejected {
+		return core.TurnOutcomeKindRejected{Reason: f.reason, Message: f.message}
+	}
+	return core.TurnOutcomeKindInterrupted{Reason: f.reason, Message: f.message}
+}
+
 func projectCommandFailure(
 	current *core.MaterializedSession,
 	index *ProjectionIndex,
@@ -1009,7 +1020,7 @@ func projectCommandFailure(
 ) {
 	commandID := failure.commandID
 	if core.IsParkQuestion(commandID) && !parkQuestionWorks(current, commandID) {
-		endParkQuestion(index, event, commandID, mutation)
+		endParkQuestion(index, event, commandID, core.MaterializedTurnOutcome{Outcome: failure.outcome()}, mutation)
 		return
 	}
 	mutation.CompletedCommands = append(mutation.CompletedCommands, core.MaterializedCompletedCommand{CommandID: commandID, TerminalOrdinal: event.Ordinal})
@@ -1099,15 +1110,11 @@ func projectCommandFailure(
 			AcceptedOrdinal:  acceptedOrdinal,
 			CompletedOrdinal: event.Ordinal,
 			CompletedAtMs:    event.RecordedAtMs,
+			Outcome:          failure.outcome(),
 		}
 		if active != nil {
 			start := active.TurnStartPosition
 			outcome.TurnStartPosition = &start
-		}
-		if failure.rejected {
-			outcome.Outcome = core.TurnOutcomeKindRejected{Reason: failure.reason, Message: message}
-		} else {
-			outcome.Outcome = core.TurnOutcomeKindInterrupted{Reason: failure.reason, Message: message}
 		}
 		mutation.LastTurnOutcome = outcome
 		if active != nil {

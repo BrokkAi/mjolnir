@@ -312,8 +312,13 @@ type MaterializedSessionMutation struct {
 	ClearTurnOutcome bool
 	// ClearMailbox discards pending mailbox delivery when a new conversation
 	// is adopted.
-	ClearMailbox      bool
-	LastTurnOutcome   *MaterializedTurnOutcome
+	ClearMailbox    bool
+	LastTurnOutcome *MaterializedTurnOutcome
+	// QuietTurnStarted and QuietTurn are the start and the outcome of a turn
+	// that only the usage accounting may see: a park question's that does
+	// nothing but answer. It is never the session's active or last turn.
+	QuietTurnStarted  *MaterializedTurn
+	QuietTurn         *MaterializedTurnOutcome
 	LastCommandResult *CommandResult
 	ConfigResults     []MaterializedConfigResult
 	AcceptedCommands  []MaterializedAcceptedCommand
