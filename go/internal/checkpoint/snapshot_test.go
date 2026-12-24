@@ -347,6 +347,20 @@ func TestCaptureKeepsConflictsWithNoOperationInProgress(t *testing.T) {
 			files:  []string{"file"},
 			notice: "file",
 		},
+		// The new file is untracked, so the snapshot leaves it out (#2387).
+		"deleted by us and below a new file": {
+			make: func(t *testing.T, checkout string, write func(name, content string)) {
+				snapMustDo(os.Mkdir(filepath.Join(checkout, "directory"), 0o777))
+				write("directory/file", "base\n")
+				snapGit(checkout, "add", "directory")
+				snapGit(checkout, "commit", "-m", "directory")
+				pickConflict(t, checkout, func() { write("directory/file", "theirs\n") }, func() { snapGit(checkout, "rm", "directory/file") })
+				snapMustDo(os.RemoveAll(filepath.Join(checkout, "directory")))
+				write("directory", "a file\n")
+			},
+			status: "",
+			notice: "directory/file",
+		},
 		"file on disk is ours": {
 			make: func(t *testing.T, checkout string, write func(name, content string)) {
 				pickConflict(t, checkout, func() { write("binary", "theirs\x00") }, func() { write("binary", "ours\x00") })

@@ -2981,6 +2981,9 @@ func restoreGitSnapshotForSessionWithOptions(
 	if err := restoreRemoteWorkspaceConfiguration(runner, repository, metadata); err != nil {
 		return nil, err
 	}
+	if err := removeUnmergedPaths(runner, repository, operation); err != nil {
+		return nil, err
+	}
 	if err := restorePatches(runner, repository, snapshot.StagedPatch, snapshot.UnstagedPatch, ""); err != nil {
 		return nil, err
 	}
@@ -3288,6 +3291,9 @@ func restoreLinkedWorktreeState(
 ) ([]string, error) {
 	notices := []string{}
 	metadata := &worktree.Metadata
+	if err := removeUnmergedPaths(runner, directory, metadata.GitOperation); err != nil {
+		return nil, err
+	}
 	if err := restorePatches(runner, directory, worktree.StagedPatch, worktree.UnstagedPatch, "the linked worktree's "); err != nil {
 		return nil, err
 	}
@@ -3870,17 +3876,13 @@ func buildConflictedWorktreeTar(repository string, paths []string, output io.Wri
 		if err := validateWorktreeRelativePath(relative); err != nil {
 			return nil, err
 		}
-		if err := ensureNoSymlinkAncestors(repository, relative); err != nil {
+		metadata, err := worktreeEntry(repository, relative)
+		if err != nil {
 			return nil, err
 		}
-		source := gitJoin(repository, relative)
-		metadata, err := os.Lstat(source)
-		if errors.Is(err, fs.ErrNotExist) {
+		if metadata == nil {
 			missing = append(missing, relative)
 			continue
-		}
-		if err != nil {
-			return nil, fmt.Errorf("stat conflicted path %s: %w", source, err)
 		}
 		if err := appendWorktreeEntry(builder, repository, relative, metadata, worktreeTarConflicted); err != nil {
 			return nil, err
@@ -4093,8 +4095,7 @@ func restoreWorktreeTar(repository string, data []byte, kind worktreeTar) error 
 		if err := ensureNoSymlinkAncestors(repository, relative); err != nil {
 			return err
 		}
-		switch kind {
-		case worktreeTarUntracked:
+		if kind == worktreeTarUntracked {
 			if metadata, err := os.Lstat(destination); err == nil {
 				// Before #2348 a checkpoint also carried a file that
 				// `git rm --cached` left on disk in its unstaged patch.
@@ -4112,12 +4113,6 @@ func restoreWorktreeTar(repository string, data []byte, kind worktreeTar) error 
 					}
 				}
 				continue
-			}
-		case worktreeTarConflicted:
-			// The checkout wrote the path's committed version, which the
-			// conflicted file replaces.
-			if err := removeWorktreeFile(destination); err != nil {
-				return err
 			}
 		}
 		if header.Typeflag == tar.TypeSymlink {
@@ -4198,24 +4193,60 @@ func holdsTarEntry(path string, metadata fs.FileInfo, header *tar.Header, conten
 }
 
 // removeWorktreeFile removes the file, symbolic link or empty directory at
-// `path`, if there is one. The checkout makes an empty directory for each
-// submodule. A directory that holds anything is an error: the restored tree
-// disagrees with the archived one.
-func removeWorktreeFile(path string) error {
-	metadata, err := os.Lstat(path)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return nil
-	case err != nil:
-		return fmt.Errorf("inspect %s: %w", path, err)
+// relative, if there is one, and the directories that leaves empty. The
+// checkout makes an empty directory for each submodule. A directory that holds
+// anything is an error: the restored tree disagrees with the archived one.
+func removeWorktreeFile(root string, relative string) error {
+	metadata, err := worktreeEntry(root, relative)
+	if err != nil || metadata == nil {
+		return err
 	}
+	path := gitJoin(root, relative)
 	if err := os.Remove(path); err != nil {
 		if metadata.IsDir() {
 			return fmt.Errorf("refusing to replace directory '%s' with a conflicted file: %w", path, err)
 		}
 		return fmt.Errorf("remove %s: %w", path, err)
 	}
+	components := archivePathComponents(relative)
+	for length := len(components) - 1; length > 0; length-- {
+		// This fails at the first directory that still holds something.
+		if os.Remove(gitJoin(root, gitJoinComponents(components[:length]))) != nil {
+			break
+		}
+	}
 	return nil
+}
+
+// worktreeEntry describes what the checkout at root has at relative, or is nil
+// when it has nothing there. Git finds nothing below a file or a symbolic
+// link, wherever the link leads. No path below one is looked up, because
+// systems report that differently. A Windows junction is refused: Git sees the
+// files behind it.
+func worktreeEntry(root string, relative string) (fs.FileInfo, error) {
+	current := root
+	components := archivePathComponents(relative)
+	for index, component := range components {
+		if component.kind != archiveComponentNormal {
+			return nil, fmt.Errorf("unsafe path '%s'", relative)
+		}
+		current = gitJoin(current, component.text)
+		metadata, err := os.Lstat(current)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return nil, nil
+		case err != nil:
+			return nil, fmt.Errorf("inspect %s: %w", current, err)
+		case index == len(components)-1:
+			return metadata, nil
+		case metadata.IsDir():
+		case core.ModeIsLink(metadata.Mode()) && metadata.Mode()&fs.ModeSymlink == 0:
+			return nil, fmt.Errorf("path '%s' traverses a junction", relative)
+		default:
+			return nil, nil
+		}
+	}
+	return nil, fmt.Errorf("unsafe path '%s'", relative)
 }
 
 // ensureNoSymlinkAncestors refuses a path whose already-existing

@@ -213,6 +213,16 @@ func Ec2IdentityOperation(identity, recordsRoot string) (string, bool) {
 	return operation, ok
 }
 
+// Ec2OperationOf extracts the EC2 provisioning operation ID when ssh uses a
+// managed EC2 identity file under Ec2RecordsDir(). It inspects path components
+// only and performs no filesystem I/O.
+func Ec2OperationOf(ssh SshConnection) (string, bool) {
+	if ssh.IdentityFile == nil || *ssh.IdentityFile == "" {
+		return "", false
+	}
+	return Ec2IdentityOperation(*ssh.IdentityFile, Ec2RecordsDir())
+}
+
 func IsEc2ManagedIdentityPath(identity, recordsRoot string) bool {
 	_, _, ok := ec2IdentityOperation(identity, recordsRoot)
 	return ok
