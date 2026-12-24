@@ -158,9 +158,9 @@ func kimiNormalizeEndpoint(value string) string {
 	return strings.TrimRight(strings.TrimSpace(value), "/")
 }
 
-// kimiNonempty is environment[name] trimmed, when it is set and not blank.
+// kimiNonempty is the value of name in environment, trimmed, when it is set and not blank.
 func kimiNonempty(environment map[string]string, name string) (string, bool) {
-	value, ok := environment[name]
+	value, ok := core.LookupEnvironment(environment, name)
 	if !ok {
 		return "", false
 	}
@@ -184,7 +184,7 @@ func NewKimiAuth(home string, environment map[string]string) (*KimiAuth, error) 
 	}
 	core.HarnessKindKimi.ConfigureProfileHomeEnvironment(home, core.HarnessHostCurrent(), environment)
 	var apiKey *string
-	if key, ok := environment["KIMI_API_KEY"]; ok {
+	if key, ok := core.LookupEnvironment(environment, "KIMI_API_KEY"); ok {
 		if key = strings.TrimSpace(key); key != "" {
 			apiKey = &key
 		}

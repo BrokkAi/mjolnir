@@ -425,6 +425,9 @@
     "2 · Project": "2 · Projeto",
     "3 · Account": "3 · Conta",
     "4 · Preflight and launch": "4 · Verificação prévia e início",
+    "A bare target cannot attach directories. The session loses its saved directories: %s.": "Um destino bare não pode anexar diretórios. A sessão perde os diretórios salvos: %s.",
+    "A bare target cannot attach directories. The session starts without its saved directories: %s. They stay saved for a later resume in a container.": "Um destino bare não pode anexar diretórios. A sessão é iniciada sem os diretórios salvos: %s. Eles continuam salvos para uma retomada posterior em um contêiner.",
+    "A bare target does not use a container size. The saved size stays for a later resume in a container.": "Um destino bare não usa tamanho de contêiner. O tamanho salvo é mantido para uma retomada posterior em um contêiner.",
     "A container upgrade is in progress.": "Um upgrade do contêiner está em andamento.",
     "A managed checkout is only offered for a directory target where the daemon supports it.": "Uma cópia de trabalho gerenciada só é oferecida para um destino de diretório em que o daemon tenha suporte a ela.",
     "A session could not be started": "Não foi possível iniciar uma sessão",
@@ -521,7 +524,6 @@
     },
     "CPU must be a whole number of at least %d.": "O número de CPUs deve ser um inteiro de pelo menos %d.",
     "CPUs": "CPUs",
-    "CPUs must be a positive whole number.": "O número de CPUs deve ser um inteiro positivo.",
     "Cached": "Em cache",
     "Calls": "Chamadas",
     "Cancel": "Cancelar",
@@ -869,9 +871,9 @@
     "Host capacity is not available; the daemon still enforces its provisioning limits.": "A capacidade do host não está disponível; o daemon continua aplicando seus limites de provisionamento.",
     "Host checkout retained": "Cópia de trabalho do host mantida",
     "Host directory": "Diretório do host",
-    "Host limit: %d CPU and %s RAM per container.": {
-      "one": "Limite do host: %d CPU e %s de RAM por contêiner.",
-      "other": "Limite do host: %d CPUs e %s de RAM por contêiner."
+    "Host limit: %d CPU and %s GiB RAM per container.": {
+      "one": "Limite do host: %d CPU e %s GiB de RAM por contêiner.",
+      "other": "Limite do host: %d CPUs e %s GiB de RAM por contêiner."
     },
     "Host: %s · left: %s.": "Host: %s · restante: %s.",
     "Host: %s. RAM left is unavailable until the capacity probe answers.": "Host: %s. A RAM restante fica indisponível até a sonda de capacidade responder.",
@@ -1583,6 +1585,11 @@
     "This host has %s GiB of RAM left; choose less.": "Este host tem %s GiB de RAM restantes; escolha menos.",
     "This host sets the Git author per repository directory. Sessions use each repository's configured identity, so a global value saved here is only a fallback.": "Este host define o autor do Git por diretório de repositório. As sessões usam a identidade configurada de cada repositório, então um valor global salvo aqui é só uma alternativa.",
     "This index was written by an older daemon. Run Sync to rebuild it.": "Este índice foi gravado por um daemon mais antigo. Sincronize para reconstruí-lo.",
+    "This is Mjolnir's default size.": "Este é o tamanho padrão do Mjolnir.",
+    "This is the project's default size.": "Este é o tamanho padrão do projeto.",
+    "This is the size saved for this host.": "Este é o tamanho salvo para este host.",
+    "This is the target's default size.": "Este é o tamanho padrão do destino.",
+    "This launch would be refused: %s": "Esta inicialização seria recusada: %s",
     "This message is truncated.": "Esta mensagem está truncada.",
     "This notification action is no longer available.": "Esta ação da notificação não está mais disponível.",
     "This notification cannot be dismissed.": "Esta notificação não pode ser dispensada.",
@@ -1617,11 +1624,6 @@
     "This session is transitioning…": "Esta sessão está mudando de estado…",
     "This session needs a person.": "Esta sessão precisa de uma pessoa.",
     "This session no longer exists.": "Esta sessão não existe mais.",
-    "This target allows at most %d CPU per container.": {
-      "one": "Este destino permite no máximo %d CPU por contêiner.",
-      "other": "Este destino permite no máximo %d CPUs por contêiner."
-    },
-    "This target allows at most %s RAM per container.": "Este destino permite no máximo %s de RAM por contêiner.",
     "This target does not use container sizing; the session's allocation is cleared.": "Este destino não usa dimensionamento de contêiner; a alocação da sessão é apagada.",
     "This target reports %s allocation rather than container sizing. Changing these fields may be refused by the server.": "Este destino informa uma alocação %s em vez de um dimensionamento de contêiner. O servidor pode recusar alterações nestes campos.",
     "This target runs directly in a directory on its host.": "Este destino é executado diretamente em um diretório do host dele.",

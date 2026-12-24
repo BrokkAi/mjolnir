@@ -493,49 +493,81 @@ func TestLongConversationTitlesUseTheHeaderWidthWhileWorking(t *testing.T) {
 	}
 }
 
-func TestRealToolClaimSuppressesOnlyTheMatchingTerminalIncarnation(t *testing.T) {
-	claimedAtMs := core.EpochMillis()
-	session := core.MaterializedSessionEmpty("session-terminal-claim")
-	session.AppliedEventOrdinal = 1
-	session.AppliedEventDigest = strings.Repeat("a", 64)
-	session.Transcript = []*core.TranscriptItem{{
-		StableID:        "tool:shell",
-		Position:        1,
-		CreatedAtMs:     claimedAtMs,
-		LastChangedAtMs: claimedAtMs,
-		Body: core.TranscriptBodyTool{
-			Call: core.OpaqueToolCallFromValue(json.RawMessage(
-				`{"toolCallId":"shell","title":"Shell","status":"in_progress","content":[{"type":"terminal","terminalId":"term-1"}]}`,
-			)),
-			TerminalRefs: []string{"term-1"},
-		},
-	}}
-	chat := ChatStateFromMaterialized(&session, nil, nil)
-	chat.setActiveAgentTerminals(
-		[]core.ActiveAgentTerminal{{
-			TerminalID:  "term-1",
-			Command:     "hidden fallback command",
-			StartedAtMs: claimedAtMs,
-		}},
-		&session,
-	)
+// The tool's time is from the worker's clock and the terminal's is on this
+// host's, so a worker running behind has a tool older than its own terminal.
+func TestAToolCardOwnsItsTerminalWhateverTheWorkersClock(t *testing.T) {
+	startedAtMs := core.EpochMillis()
+	for _, skew := range []time.Duration{0, time.Hour, -time.Hour} {
+		toolAtMs := startedAtMs + skew.Milliseconds()
+		session := core.MaterializedSessionEmpty("session-terminal-claim")
+		session.AppliedEventOrdinal = 1
+		session.AppliedEventDigest = strings.Repeat("a", 64)
+		session.Transcript = []*core.TranscriptItem{{
+			StableID:        "tool:shell",
+			Position:        1,
+			CreatedAtMs:     toolAtMs,
+			LastChangedAtMs: toolAtMs,
+			Body: core.TranscriptBodyTool{
+				Call: core.OpaqueToolCallFromValue(json.RawMessage(
+					`{"toolCallId":"shell","title":"Shell","status":"in_progress","content":[{"type":"terminal","terminalId":"term-a-1"}]}`,
+				)),
+				TerminalRefs: []string{"term-a-1"},
+			},
+		}}
+		chat := ChatStateFromMaterialized(&session, nil, nil)
+		chat.setActiveAgentTerminals(
+			[]core.ActiveAgentTerminal{
+				{TerminalID: "term-a-1", Command: "make build", StartedAtMs: startedAtMs},
+				{TerminalID: "term-b-1", Command: "sleep 60", StartedAtMs: startedAtMs},
+			},
+			&session,
+		)
+		text := transcriptText(chat, 80)
+		if countContaining(text, "make build") != 0 || countContaining(text, "sleep 60") != 1 {
+			t.Fatalf("skew %v: only the unclaimed terminal needs a card: %#v", skew, text)
+		}
+	}
+}
 
-	claimed := transcriptText(chat, 80)
-	if countContaining(claimed, "hidden fallback command") != 0 {
-		t.Fatalf("the ACP tool card owns its live terminal: %#v", claimed)
+// A stored turn keeps the worker's clock. The header counts from the live
+// report beside it, which is on this host's.
+func TestHeaderClocksAgreeWhateverTheWorkersClock(t *testing.T) {
+	const now = 1_700_000_000
+	at := func(ago int64) *int64 {
+		ms := (now - ago) * 1_000
+		return &ms
+	}
+	for _, skew := range []int64{0, 3_600, -3_600} {
+		session := core.MaterializedSessionEmpty("session-clock")
+		session.Execution = core.MaterializedExecutionStateRunning{StartedAtMs: *at(600 - skew)}
+		chat := ChatStateFromMaterialized(&session, nil, nil)
+		chat.SetHeaderSummary("podman", "profile", "title")
+		chat.SetDetailedActivityClocks(true)
+		chat.setCurrentStepStart(at(300))
+		live := core.RelayOperationalState{
+			Execution:              core.RelayExecutionStateRunning,
+			ActivePrompt:           &core.ActiveRelayPrompt{CommandID: "prompt", StartedAtMs: *at(600)},
+			CurrentStepStartedAtMs: at(300),
+			LastACPActivityAtMs:    at(120),
+		}
+		chat.setSessionActivity(client.SessionActivityOf(&live))
+		if title := transcriptTitle(chat, now).String(); !strings.Contains(title, "T 10m00s S 5m00s Q 2m00s") {
+			t.Errorf("skew %ds: header = %q", skew, title)
+		}
 	}
 
-	chat.setActiveAgentTerminals(
-		[]core.ActiveAgentTerminal{{
-			TerminalID:  "term-1",
-			Command:     "new bridge command",
-			StartedAtMs: claimedAtMs + 1,
-		}},
-		&session,
-	)
-	reused := transcriptText(chat, 80)
-	if countContaining(reused, "new bridge command") == 0 {
-		t.Fatalf("an old claim cannot hide a reused id after restart: %#v", reused)
+	// A prompt sent while an earlier turn's background work runs starts its own
+	// clock before the worker reports it.
+	chat := newTranscriptChat()
+	chat.SetHeaderSummary("podman", "profile", "title")
+	chat.SetDetailedActivityClocks(true)
+	started := core.EpochMillis() - time.Hour.Milliseconds()
+	live := core.RelayOperationalState{Execution: core.RelayExecutionStateIdle, ActivityTurnStartedAtMs: &started,
+		BackgroundCommands: []core.BackgroundCommand{{ID: "task", StartedAtMs: started}}}
+	chat.setSessionActivity(client.SessionActivityOf(&live))
+	chat.markPromptSubmitted("continue")
+	if title := transcriptTitle(chat, core.EpochSeconds()).String(); !strings.Contains(title, "T ") || strings.Contains(title, "T 1h") {
+		t.Errorf("header after a send = %q", title)
 	}
 }
 
@@ -708,11 +740,12 @@ func entryTexts(entries []core.ChatEntry) []string {
 	return texts
 }
 
-func convertedPrefix(session *core.MaterializedSession, chat *ChatState) []core.ChatEntry {
-	return client.MaterializedPrefixEntries(
-		session.Transcript[:chat.unconvertedPrefix],
-		session.AppliedEventOrdinal,
-	)
+// convertedHistory is the result of the conversion the view waits for.
+func convertedHistory(chat *ChatState) ChatIoUpdateTranscriptHistory {
+	return ChatIoUpdateTranscriptHistory{
+		Items:   chat.pendingHistory,
+		Entries: client.TranscriptEntriesReusing(chat.pendingHistory, chat.latestSeq, nil),
+	}
 }
 
 // Hard-won: 2b229f70: opening a large session blocked the dashboard for seconds.
@@ -725,8 +758,8 @@ func TestOpeningALongSessionConvertsOnlyTheTail(t *testing.T) {
 	if len(chat.entries) != TailSeedItems {
 		t.Fatalf("entries %d", len(chat.entries))
 	}
-	if chat.unconvertedPrefix != 400 {
-		t.Fatalf("unconverted prefix %d", chat.unconvertedPrefix)
+	if len(chat.pendingHistory) != 400 {
+		t.Fatalf("unconverted prefix %d", len(chat.pendingHistory))
 	}
 	eager := client.MaterializedChatEntries(session)
 	if !chatEntriesEqual(t, chat.entries, eager[400:]) {
@@ -734,8 +767,8 @@ func TestOpeningALongSessionConvertsOnlyTheTail(t *testing.T) {
 	}
 	shortSession := longMaterializedSession(uint64(TailSeedItems))
 	shortChat := ChatStateFromMaterializedTail(shortSession, nil, nil)
-	if shortChat.unconvertedPrefix != 0 {
-		t.Fatalf("unconverted prefix %d", shortChat.unconvertedPrefix)
+	if len(shortChat.pendingHistory) != 0 {
+		t.Fatalf("unconverted prefix %d", len(shortChat.pendingHistory))
 	}
 	if !chatEntriesEqual(t, shortChat.entries, client.MaterializedChatEntries(shortSession)) {
 		t.Fatal("the threshold keeps shorter conversations fully available")
@@ -770,13 +803,11 @@ func TestPermissionMarksFollowOpenRequestsAcrossPrefixSpliceAndRenderCache(t *te
 		}
 		return marked
 	}
-	prefix := convertedPrefix(session, chat)
+	prefix := convertedHistory(chat)
 	session.PendingElicitations = []core.ElicitationRequest{permission(tail), permission("6")}
 	chat.ApplyMaterialized(session, nil, nil)
 	assertStrings(t, marks(chat), transcript.ToolItemID(tail))
-	if !chat.spliceTranscriptPrefix(prefix) {
-		t.Fatal("the prefix splices")
-	}
+	applyChatIoUpdate(chat, prefix)
 	assertStrings(t, marks(chat), "tool:6", transcript.ToolItemID(tail))
 	session.PendingElicitations = nil
 	chat.ApplyMaterialized(session, nil, nil)
@@ -819,25 +850,23 @@ func TestPermissionMarksFollowOpenRequestsAcrossPrefixSpliceAndRenderCache(t *te
 func TestAnUpdateWhileThePrefixIsPendingKeepsTheTailAndStillSplices(t *testing.T) {
 	session := longMaterializedSession(uint64(TailSeedItems) + 300)
 	chat := ChatStateFromMaterializedTail(session, nil, nil)
-	prefix := convertedPrefix(session, chat)
-	pending := chat.unconvertedPrefix
+	prefix := convertedHistory(chat)
+	pending := len(chat.pendingHistory)
 
 	appended := uint64(len(session.Transcript)) + 1
 	session.Transcript = append(session.Transcript, fixtureUserItem(appended), fixtureAgentItem(appended+1))
 	session.AppliedEventOrdinal = appended + 2
 	chat.ApplyMaterialized(session, nil, nil)
 
-	if chat.unconvertedPrefix != pending {
-		t.Fatalf("unconverted prefix %d, want %d", chat.unconvertedPrefix, pending)
+	if len(chat.pendingHistory) != pending {
+		t.Fatalf("unconverted prefix %d, want %d", len(chat.pendingHistory), pending)
 	}
 	if len(chat.entries) != len(session.Transcript)-pending {
 		t.Fatalf("entries %d", len(chat.entries))
 	}
 	assertStrings(t, entryTexts(chat.entries), entryTexts(client.MaterializedChatEntries(session)[pending:])...)
 
-	if !chat.spliceTranscriptPrefix(prefix) {
-		t.Fatal("the prefix splices")
-	}
+	applyChatIoUpdate(chat, prefix)
 	assertStrings(t, entryTexts(chat.entries), entryTexts(client.MaterializedChatEntries(session))...)
 	for index := 1; index < len(chat.entries); index++ {
 		if chat.entries[index-1].StartSeq >= chat.entries[index].StartSeq {
@@ -849,7 +878,7 @@ func TestAnUpdateWhileThePrefixIsPendingKeepsTheTailAndStillSplices(t *testing.T
 func TestSplicingThePrefixDropsRenderRowsCachedAtTheOldPositions(t *testing.T) {
 	session := longMaterializedSession(uint64(TailSeedItems) + 120)
 	chat := ChatStateFromMaterializedTail(session, nil, nil)
-	prefix := convertedPrefix(session, chat)
+	prefix := convertedHistory(chat)
 	// Fill the cache while the entries still stand for the tail only.
 	chat.anchor = TranscriptAnchorRow{Entry: 0, Row: 0}
 	tailTop := drawnTranscript(chat, 60, 24)
@@ -857,9 +886,7 @@ func TestSplicingThePrefixDropsRenderRowsCachedAtTheOldPositions(t *testing.T) {
 		t.Fatalf("%#v", tailTop)
 	}
 
-	if !chat.spliceTranscriptPrefix(prefix) {
-		t.Fatal("the prefix splices")
-	}
+	applyChatIoUpdate(chat, prefix)
 	chat.anchor = TranscriptAnchorRow{Entry: 0, Row: 0}
 	splicedTop := drawnTranscript(chat, 60, 24)
 
@@ -873,83 +900,6 @@ func TestSplicingThePrefixDropsRenderRowsCachedAtTheOldPositions(t *testing.T) {
 	}
 	if shows(splicedTop, "question 121") {
 		t.Fatalf("%#v", splicedTop)
-	}
-}
-
-func TestAPrefixThatNoLongerMeetsTheTailIsRefused(t *testing.T) {
-	session := longMaterializedSession(uint64(TailSeedItems) + 60)
-	chat := ChatStateFromMaterializedTail(session, nil, nil)
-	pending := chat.unconvertedPrefix
-	// History from a compacted transcript: the right length, but it runs past
-	// the first entry the tail holds.
-	stale := client.MaterializedPrefixEntries(
-		session.Transcript[len(session.Transcript)-pending:],
-		session.AppliedEventOrdinal,
-	)
-
-	if chat.spliceTranscriptPrefix(stale) {
-		t.Fatal("the stale prefix is refused")
-	}
-
-	if chat.unconvertedPrefix != pending {
-		t.Fatalf("unconverted prefix %d", chat.unconvertedPrefix)
-	}
-	if len(chat.entries) != TailSeedItems {
-		t.Fatalf("entries %d", len(chat.entries))
-	}
-}
-
-// Hard-won: 93fa5d9a: a same-size compaction rewrite let a stale prefix match current history.
-func TestAPrefixFromReplacedHistoryIsRefusedWhenTheRewriteKeepsTheLength(t *testing.T) {
-	session := longMaterializedSession(uint64(TailSeedItems) + 60)
-	chat := ChatStateFromMaterializedTail(session, nil, nil)
-	stale := convertedPrefix(session, chat)
-	pending := chat.unconvertedPrefix
-	if len(stale) != pending {
-		t.Fatalf("stale %d, pending %d", len(stale), pending)
-	}
-
-	// Compaction rewrites the whole conversation at fresh ordinals and leaves
-	// it exactly as long, so counting alone still lines up.
-	rewritten := materializedSessionFrom(1_000, uint64(len(session.Transcript)))
-	chat.ApplyMaterialized(rewritten, nil, nil)
-	if chat.unconvertedPrefix != pending {
-		t.Fatalf("unconverted prefix %d", chat.unconvertedPrefix)
-	}
-	if stale[len(stale)-1].StartSeq >= chat.entries[0].StartSeq {
-		t.Fatal("the replaced history still sorts in front of the rewritten tail")
-	}
-
-	if chat.spliceTranscriptPrefix(stale) {
-		t.Fatal("the stale prefix is refused")
-	}
-
-	if chat.unconvertedPrefix != pending {
-		t.Fatalf("unconverted prefix %d", chat.unconvertedPrefix)
-	}
-	assertStrings(t, entryTexts(chat.entries), entryTexts(client.MaterializedChatEntries(rewritten)[pending:])...)
-}
-
-func TestCompactionBelowThePendingPrefixReseatsTheTail(t *testing.T) {
-	session := longMaterializedSession(uint64(TailSeedItems) + 500)
-	chat := ChatStateFromMaterializedTail(session, nil, nil)
-	prefix := convertedPrefix(session, chat)
-
-	// Compaction leaves a transcript shorter than the pending prefix.
-	compacted := longMaterializedSession(uint64(TailSeedItems) + 100)
-	compacted.AppliedEventOrdinal = session.AppliedEventOrdinal + 1
-	chat.ApplyMaterialized(compacted, nil, nil)
-
-	if chat.unconvertedPrefix != 100 {
-		t.Fatalf("unconverted prefix %d", chat.unconvertedPrefix)
-	}
-	if len(chat.entries) != TailSeedItems {
-		t.Fatalf("entries %d", len(chat.entries))
-	}
-	assertStrings(t, entryTexts(chat.entries), entryTexts(client.MaterializedChatEntries(compacted)[100:])...)
-	// The history built against the old transcript no longer fits.
-	if chat.spliceTranscriptPrefix(prefix) {
-		t.Fatal("the old prefix is refused")
 	}
 }
 
@@ -2110,28 +2060,23 @@ func TestAReopenedTailDoesNotRepeatTheOpeningReveal(t *testing.T) {
 func TestQuestionTargetResolvesAfterOlderHistoryLoadAndMissingTargetFallsBack(t *testing.T) {
 	session := longMaterializedSession(uint64(TailSeedItems) + 120)
 	full := ChatStateFromMaterialized(session, nil, nil)
-	full.RestoreTranscriptPosition(TranscriptPositionAtStableID("user:2"))
+	full.RestoreTranscriptPosition(TranscriptPositionAtStableID("agent:2"))
 	expected := drawnTranscript(full, 60, 24)
 
 	reopened := ChatStateFromMaterializedTail(session, nil, nil)
-	prefix := convertedPrefix(session, reopened)
-	reopened.RestoreTranscriptPosition(TranscriptPositionAtStableID("user:2"))
+	prefix := convertedHistory(reopened)
+	reopened.RestoreTranscriptPosition(TranscriptPositionAtStableID("agent:2"))
 	if rows := drawnTranscript(reopened, 60, 24); !shows(rows, "Loading") {
 		t.Fatalf("%#v", rows)
 	}
-	if !reopened.spliceTranscriptPrefix(prefix) {
-		t.Fatal("the prefix splices")
-	}
+	applyChatIoUpdate(reopened, prefix)
 	if got := drawnTranscript(reopened, 60, 24); !slices.Equal(got, expected) {
 		t.Fatalf("got %#v, want %#v", got, expected)
 	}
 
+	// A target the conversation does not have is not waited for.
 	missing := ChatStateFromMaterializedTail(session, nil, nil)
-	prefix = convertedPrefix(session, missing)
 	missing.RestoreTranscriptPosition(TranscriptPositionAtStableID("missing"))
-	if !missing.spliceTranscriptPrefix(prefix) {
-		t.Fatal("the prefix splices")
-	}
 	drawnTranscript(missing, 60, 24)
 	if !anchorIsBottom(missing.anchor) {
 		t.Fatalf("anchor %#v", missing.anchor)
@@ -2163,11 +2108,11 @@ func TestAReopenedScrollSurvivesTailFirstHistoryLoadingInEitherOrder(t *testing.
 		for _, saved := range []TranscriptPosition{position, legacy} {
 			for _, drawBeforeHistory := range []bool{false, true} {
 				reopened := ChatStateFromMaterializedTail(session, nil, nil)
-				prefix := convertedPrefix(session, reopened)
+				prefix := convertedHistory(reopened)
 				reopened.RestoreTranscriptPosition(saved)
 				if drawBeforeHistory {
 					rows := drawnTranscript(reopened, 60, 24)
-					if entry < reopened.unconvertedPrefix {
+					if entry < len(reopened.pendingHistory) {
 						if !shows(rows, "Loading") {
 							t.Fatalf("%#v", rows)
 						}
@@ -2183,9 +2128,7 @@ func TestAReopenedScrollSurvivesTailFirstHistoryLoadingInEitherOrder(t *testing.
 					saved := reopened.TranscriptPosition()
 					reopened.RestoreTranscriptPosition(saved)
 				}
-				if !reopened.spliceTranscriptPrefix(prefix) {
-					t.Fatal("the prefix splices")
-				}
+				applyChatIoUpdate(reopened, prefix)
 				if got := drawnTranscript(reopened, 60, 24); !slices.Equal(got, expected) {
 					t.Fatalf("entry %d, draw before history %v, saved %#v: got %#v, want %#v",
 						entry, drawBeforeHistory, saved, got, expected)
@@ -2211,14 +2154,12 @@ func TestAReopenedScrollSurvivesTailFirstHistoryLoadingInEitherOrder(t *testing.
 	expected := drawnTranscript(expectedChat, 60, 24)
 
 	reopened := ChatStateFromMaterializedTail(newer, nil, nil)
-	prefix := convertedPrefix(newer, reopened)
+	prefix := convertedHistory(reopened)
 	reopened.RestoreTranscriptPosition(saved)
 	if rows := drawnTranscript(reopened, 60, 24); !shows(rows, "Loading") {
 		t.Fatalf("%#v", rows)
 	}
-	if !reopened.spliceTranscriptPrefix(prefix) {
-		t.Fatal("the prefix splices")
-	}
+	applyChatIoUpdate(reopened, prefix)
 	if got := drawnTranscript(reopened, 60, 24); !slices.Equal(got, expected) {
 		t.Fatalf("got %#v, want %#v", got, expected)
 	}

@@ -49,6 +49,9 @@ const (
 	WorkerRecoveryOutcomeKindAdmissionRefused
 	WorkerRecoveryOutcomeKindWorkspaceMissing
 	WorkerRecoveryOutcomeKindStorageFull
+	// WorkerRecoveryOutcomeKindMoveOwnsBoot: Move recovery settles the pending
+	// start of a parked session's Move. Nothing was changed.
+	WorkerRecoveryOutcomeKindMoveOwnsBoot
 	WorkerRecoveryOutcomeKindHarnessStartupFailed
 	WorkerRecoveryOutcomeKindOfferPark
 	WorkerRecoveryOutcomeKindRestartedDead
@@ -488,6 +491,15 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 		return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindTargetMissing}, nil
 	}
 	if sessionID != nil {
+		// This admission also excludes Move recovery, so the answer holds
+		// until this recovery ends.
+		owned, err := store.ParkedMoveOwnsBoot(*sessionID)
+		if err != nil {
+			return WorkerRecoveryOutcome{}, fmt.Errorf("read who owns the pending worker start: %w", err)
+		}
+		if owned {
+			return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindMoveOwnsBoot}, nil
+		}
 		var ready bool
 		_, ready, err = waitForLegacyRecoveryLaunch(ctx, &plan, *sessionID, executor)
 		if err != nil {

@@ -14,7 +14,7 @@ import (
 func TestPinnedFallbackResolutionCancelsCacheLockWait(t *testing.T) {
 	const isolated = "MJ_TEST_CANCEL_FALLBACK_CACHE_LOCK_WAIT"
 	if os.Getenv(isolated) == "" {
-		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	hold, err := pinnedCacheUseExclusive(core.CurrentDataLayout().PinnedWorkersDir())

@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -116,7 +117,7 @@ func testMoveRejectsChangedProviderAfterPreflight(t *testing.T, changeKind strin
 	accepted := false
 	_, err = controller.MoveSessionManagedControlledWithAdmission(ctx, &admission, catalog, core.MoveSessionRequest{
 		Preparation: preparation, ExpectedProvider: core.QuotaProviderOpenAI{}, AcknowledgeInterruption: true,
-	}, nil, executor, &channels.Control, func() { accepted = true })
+	}, nil, executor, &channels.Control, func() { accepted = true }, LifecycleWorker{})
 	if changeKind == "home" {
 		if err == nil || !strings.Contains(err.Error(), "prepare and confirm Move again") {
 			t.Fatalf("expected reprepare refusal, got %v", err)
@@ -195,6 +196,92 @@ func TestBareDestinationExplicitSizingStillRefuses(t *testing.T) {
 	}
 }
 
+type noticeRecorder struct {
+	core.ProcessExecutor
+	notices []string
+}
+
+func (r *noticeRecorder) NotifyNotice(notice string) { r.notices = append(r.notices, notice) }
+
+// The Move wizard and the daemon have to agree on what a bare target takes. A
+// list that names the session's directories is refused; without a list the
+// daemon drops them and says so.
+func TestMoveOntoABareTargetDropsDirectoriesOnlyWithoutAList(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !taInChild(t, "MJ_BARE_NO_MOUNTS_CHILD", core.TestWorkerExecutable()) {
+		return
+	}
+	installIsolatedWriter(t)
+	dir := t.TempDir()
+	store.TestGit(dir, []string{"init", "-q"})
+	store.TestGit(dir, []string{"-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "--allow-empty", "-m", "initial"})
+	config := core.DefaultConfig()
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, dir)
+	config.Targets["bare"] = core.TargetTemplateLocalBare{}
+	config.Targets["podman"] = core.TargetTemplateLocalPodman{
+		ContainerTemplate: containerTarget("ghcr.io/example/dev:latest", core.ImagePullPolicyAuto),
+	}
+	config.Bundles["project"] = store.LocalBundle(dir)
+	session := store.CheckpointTestSession("bare-no-mounts")
+	session.State = core.SessionStateRunning
+	session.LastProfile = "codex"
+	session.TargetTemplateID = "podman"
+	session.AdditionalMounts = []core.AdditionalMount{{Source: dir, Destination: "/attached", Access: core.MountAccessRo}}
+	requireNoError(t, store.SaveSession(&session))
+	controller := Controller{Config: config, State: core.NewStateState()}
+	controller.State.EnvironmentOwners.Insert(session.ID, session.ID)
+	controller.State.Sessions.Insert(session.ID, session)
+	catalog := profilecatalog.NewProfileCatalogWithProbe(profilecatalog.CountingProbe(new(atomic.Int64)))
+	bare := "bare"
+	executor := &noticeRecorder{}
+	prepare := func(mounts *[]core.AdditionalMount) (core.MovePreparation, error) {
+		selection := core.MoveSelection{
+			SessionID:               session.ID,
+			TargetTemplateID:        &bare,
+			ClearResourceAllocation: true,
+			AdditionalMounts:        mounts,
+			SkipKeepPaths:           []string{},
+		}
+		return controller.PrepareMoveSessionControlled(context.Background(), catalog, selection, executor, nil)
+	}
+	if _, err := prepare(&session.AdditionalMounts); err == nil || !strings.Contains(alternateErrorText(err), "attached resources are unsupported") {
+		t.Fatalf("a list with a directory: %v", err)
+	}
+	preparation, err := prepare(nil)
+	if err != nil {
+		t.Fatalf("without a list: %s", alternateErrorText(err))
+	}
+	if mounts := preparation.Selection.AdditionalMounts; mounts == nil || len(*mounts) != 0 {
+		t.Fatalf("the prepared Move keeps %v", mounts)
+	}
+	if len(executor.notices) != 1 || !strings.Contains(executor.notices[0], dir) {
+		t.Fatalf("notices %q do not name %s", executor.notices, dir)
+	}
+}
+
+// The Resume wizard says that a session starts without its saved directories on
+// a bare target, not that it loses them. That holds only while accepting a
+// Resume without a list leaves the stored ones alone.
+func TestAcceptingAResumeWithoutAListKeepsTheSavedDirectories(t *testing.T) {
+	if !taInChild(t, "MJ_RESUME_KEEPS_MOUNTS_CHILD", core.TestWorkerExecutable()) {
+		return
+	}
+	installIsolatedWriter(t)
+	session := store.CheckpointTestSession("resume-keeps-mounts")
+	session.State = core.SessionStateStopped
+	saved := []core.AdditionalMount{{Source: "/old", Destination: "/old", Access: core.MountAccessRo}}
+	session.AdditionalMounts = saved
+	requireNoError(t, store.SaveSession(&session))
+	session.State = core.SessionStateProvisioning
+	session.AdditionalMounts = []core.AdditionalMount{}
+	requireNoError(t, store.AcceptResumedSession(&session, &store.SessionResumeOptions{}))
+	accepted, err := store.LoadSessionRecord(session.ID)
+	requireNoError(t, err)
+	if !reflect.DeepEqual(accepted.AdditionalMounts, saved) {
+		t.Fatalf("saved directories = %v, want %v", accepted.AdditionalMounts, saved)
+	}
+}
+
 // A cross-target Move that clears its size takes the destination's
 // default, clamped to the destination host's published totals (the
 // limits the daemon passes in). When those totals are below the launch
@@ -246,6 +333,89 @@ func TestMoveClearingSizeOntoBelowMinimumHostIsRefused(t *testing.T) {
 		}
 		if !strings.Contains(alternateErrorText(err), limits.want) {
 			t.Fatalf("totals %+v: %s", limits.size, alternateErrorText(err))
+		}
+	}
+}
+
+// A session on a bare target can keep a size and directories for a later
+// container. They are not part of what runs there, so a Move that stays on the
+// target stays in place. A Move to a container still takes them over.
+func TestMoveOnABareTargetIgnoresTheSavedContainerSettings(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !taInChild(t, "MJ_BARE_SAVED_SETTINGS_CHILD", core.TestWorkerExecutable()) {
+		return
+	}
+	installIsolatedWriter(t)
+	dir := t.TempDir()
+	store.TestGit(dir, []string{"init", "-q"})
+	store.TestGit(dir, []string{"-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "--allow-empty", "-m", "initial"})
+	config := core.DefaultConfig()
+	config.Profiles["source"] = core.NewHarnessProfile(core.HarnessKindCodex, dir)
+	config.Profiles["other"] = core.NewHarnessProfile(core.HarnessKindCodex, dir)
+	config.Targets["bare"] = core.TargetTemplateLocalBare{}
+	config.Bundles["project"] = store.LocalBundle(dir)
+	size := core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 8 << 30}
+	mounts := []core.AdditionalMount{{Source: dir, Destination: "/attached", Access: core.MountAccessRo}}
+	parent := store.CheckpointTestSession("parent")
+	requireNoError(t, store.SaveSession(&parent))
+	catalog := profilecatalog.NewProfileCatalogWithProbe(profilecatalog.CountingProbe(new(atomic.Int64)))
+	bare, container, other := "bare", "podman", "other"
+	for name, change := range map[string]func(*core.SessionRecord){
+		"nothing":     func(*core.SessionRecord) {},
+		"size":        func(session *core.SessionRecord) { session.ResourceAllocation = size },
+		"directories": func(session *core.SessionRecord) { session.AdditionalMounts = mounts },
+		"both":        func(session *core.SessionRecord) { session.ResourceAllocation, session.AdditionalMounts = size, mounts },
+	} {
+		for _, child := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/child=%t", name, child), func(t *testing.T) {
+				session := store.CheckpointTestSession(fmt.Sprintf("bare-%s-%t", name, child))
+				session.State = core.SessionStateRunning
+				session.HarnessKind = core.HarnessKindCodex
+				session.LastProfile = "source"
+				session.TargetTemplateID = "bare"
+				session.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(dir, "worker", session.ID)}
+				session.ProjectDirectory = &dir
+				change(&session)
+				requireNoError(t, store.SaveSession(&session))
+				controller := Controller{Config: config, State: core.NewStateState()}
+				controller.State.EnvironmentOwners.Insert(session.ID, session.ID)
+				controller.State.Sessions.Insert(session.ID, session)
+				if child {
+					var relation core.SubagentRecord
+					requireNoError(t, json.Unmarshal(taSubagentJSON(session.ID, "parent", session.ID, session.ID, session.CreatedAt), &relation))
+					requireNoError(t, store.SaveSubagentSession(&session, &relation))
+					controller.State.Subagents.Insert(session.ID, core.SubagentMetadataFrom(&relation))
+				}
+				prepare := func(selection core.MoveSelection) core.MovePreparation {
+					t.Helper()
+					selection.SessionID, selection.ProfileID, selection.SkipKeepPaths = session.ID, &other, []string{}
+					preparation, err := controller.PrepareMoveSessionControlled(context.Background(), catalog, selection, core.ProcessExecutor{}, nil)
+					if err != nil {
+						t.Fatal(alternateErrorText(err))
+					}
+					return preparation
+				}
+				for _, selection := range []core.MoveSelection{
+					{},
+					{TargetTemplateID: &bare, ClearResourceAllocation: true},
+				} {
+					if !prepare(selection).InPlace {
+						t.Fatalf("a Move with %+v leaves the target", selection)
+					}
+				}
+				if child {
+					return
+				}
+				operation := core.MoveOperation{Selection: core.MoveSelection{TargetTemplateID: &container}}
+				operation.CaptureContainerSettings(&session)
+				if operation.SourceResourceAllocation != nil || len(operation.SourceAdditionalMounts) != 0 {
+					t.Fatalf("the bare source is recorded with %v and %v", operation.SourceResourceAllocation, operation.SourceAdditionalMounts)
+				}
+				destination := operation.DestinationContainerSettings()
+				if destination.ResourceAllocation != session.ResourceAllocation || !slices.Equal(destination.AdditionalMounts, session.AdditionalMounts) {
+					t.Fatalf("the container gets %+v", destination)
+				}
+			})
 		}
 	}
 }
@@ -740,6 +910,7 @@ func TestRetryingPartiallyStartedMoveWithoutQueuePreservesOriginalChoice(t *test
 		executor,
 		&channels.Control,
 		func() { rejectedAccepted.Store(true) },
+		LifecycleWorker{},
 	)
 	if mismatch == nil {
 		t.Fatal("a conflicting queue choice on a locked retry must be refused")
@@ -777,6 +948,7 @@ func TestRetryingPartiallyStartedMoveWithoutQueuePreservesOriginalChoice(t *test
 				t.Errorf("stored queue = %v, want Start", stored.Queue)
 			}
 		},
+		LifecycleWorker{},
 	)
 	if !omittedAccepted.Load() {
 		t.Fatal("omitting queue on a locked retry should inherit the original Start choice")
@@ -823,6 +995,7 @@ func TestRetryingPartiallyStartedMoveWithoutQueuePreservesOriginalChoice(t *test
 				t.Errorf("stored queue = %v, want Start", stored.Queue)
 			}
 		},
+		LifecycleWorker{},
 	)
 	if !queuedOmittedAccepted.Load() {
 		t.Fatal("omitting queue on a locked retry with captured prompts should inherit Start")
@@ -979,7 +1152,7 @@ func TestCrossTargetMoveYieldsHandoffAdmissionDuringSourceStopAndTransfer(t *tes
 	// Handoff closes the gate during stop_borrowed_workers_before_quiesce without waiting;
 	// execute_move fails on end_resumable_work, and finish_move_result
 	// preserves the durable Move as "interrupted" instead of Failed.
-	result := controller.ExecuteMove(ctx, &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{})
+	result := controller.ExecuteMove(ctx, &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{}, LifecycleWorker{})
 	if result == nil {
 		t.Fatal("the Move must fail when the handoff has closed the gate")
 	}
@@ -1010,7 +1183,7 @@ func TestCrossTargetMoveYieldsHandoffAdmissionDuringSourceStopAndTransfer(t *tes
 	// by re-entering execute_move (running stop_borrowed_workers_before_quiesce again)
 	// instead of failing and demanding an explicit retry.
 	recoveryExecutor := newHandoffObservingExecutor(t, true)
-	recovered, err := controller.RecoverMoveManagedControlled(ctx, &admission, *stored, recoveryExecutor, &channels.Control)
+	recovered, err := controller.RecoverMoveManagedControlled(ctx, &admission, *stored, recoveryExecutor, &channels.Control, LifecycleWorker{})
 	requireNoError(t, err)
 	if recovered.Outcome != "interrupted" {
 		t.Fatalf("recovered = %+v", recovered)
@@ -1042,7 +1215,7 @@ func TestCrossTargetMoveYieldsHandoffAdmissionDuringSourceStopAndTransfer(t *tes
 	}
 	requireNoError(t, store.SaveMoveOperation(&transferring))
 	transferExecutor := newHandoffObservingExecutor(t, false)
-	resumedTransfer, err := controller.RecoverMoveManagedControlled(ctx, &admission, transferring, transferExecutor, &channels.Control)
+	resumedTransfer, err := controller.RecoverMoveManagedControlled(ctx, &admission, transferring, transferExecutor, &channels.Control, LifecycleWorker{})
 	requireNoError(t, err)
 	resumedError := ""
 	if resumedTransfer.Error != nil {
@@ -1054,7 +1227,7 @@ func TestCrossTargetMoveYieldsHandoffAdmissionDuringSourceStopAndTransfer(t *tes
 
 	transferring.CancellationRequested = true
 	requireNoError(t, store.SaveMoveOperation(&transferring))
-	cancelledTransfer, err := controller.RecoverMoveManagedControlled(ctx, &admission, transferring, transferExecutor, &channels.Control)
+	cancelledTransfer, err := controller.RecoverMoveManagedControlled(ctx, &admission, transferring, transferExecutor, &channels.Control, LifecycleWorker{})
 	requireNoError(t, err)
 	if cancelledTransfer.Outcome != "cancelled" {
 		t.Fatalf("cancelled transfer = %+v", cancelledTransfer)
@@ -1124,7 +1297,7 @@ func TestRecoveringAReadyCrossTargetMoveRetiresClosedSourceTranscripts(t *testin
 	admission := store.SessionAdmission(sessionID)
 	// Recovery will fail at queue admission because there is no relay fixture
 	// on the ready destination. The ownership cut precedes queue admission.
-	_, err = controller.RecoverMoveManagedControlled(ctx, &admission, operation, core.ProcessExecutor{}, &channels.Control)
+	_, err = controller.RecoverMoveManagedControlled(ctx, &admission, operation, core.ProcessExecutor{}, &channels.Control, LifecycleWorker{})
 	requireNoError(t, err)
 	requireNoError(t, channels.Shutdown.Shutdown(ctx))
 	stored, err := store.LoadMoveOperation(sessionID)

@@ -1008,22 +1008,17 @@ func reconcileSubagentReportDir(connection Queryer, childSessionID, environmentI
 // accepted at ordinal. It is recorded only for a sub-agent child, and never
 // moves backwards.
 func RecordSubagentPrompt(childSessionID string, ordinal uint64) error {
-	_, err := submitDatabaseWrite("record_subagent_prompt", func(*Connection) (unitResult, error) {
-		return unitResult{}, recordSubagentPromptTo(DatabasePath(), childSessionID, ordinal)
+	_, err := submitDatabaseWrite("record_subagent_prompt", func(connection *Connection) (unitResult, error) {
+		return unitResult{}, recordSubagentPromptWith(connection, childSessionID, ordinal)
 	})
 	return err
 }
 
-func recordSubagentPromptTo(path string, childSessionID string, ordinal uint64) error {
+func recordSubagentPromptWith(conn Queryer, childSessionID string, ordinal uint64) error {
 	if ordinal > math.MaxInt64 {
 		return errors.New("prompt ordinal exceeds the store's range")
 	}
-	connection, err := open(path)
-	if err != nil {
-		return err
-	}
-	defer connection.Close()
-	_, err = connection.Exec(`INSERT INTO subagent_handbacks(child_session_id, awaited_ordinal)
+	_, err := conn.Exec(`INSERT INTO subagent_handbacks(child_session_id, awaited_ordinal)
          SELECT ?1, ?2 WHERE EXISTS (
              SELECT 1 FROM subagent_sessions WHERE child_session_id = ?1
          )
@@ -2060,7 +2055,8 @@ func recordAdoptionFailureIfCurrentTo(path string, expected *core.SessionRecord,
 
 // FailUnreadySession applies either a live preparation failure or a dead
 // worker's startup failure only to the lifecycle state and revision that the
-// caller observed.
+// caller observed. It returns nil when the record moved on, or when an
+// unfinished create or the Move of a parked session owns it.
 func FailUnreadySession(sessionID string, cause string, observedState core.SessionState, observedUpdatedAt string) (*core.SessionRecord, error) {
 	return submitDatabaseWrite("fail_unready_session", func(connection *Connection) (*core.SessionRecord, error) {
 		tx, err := connection.BeginWith(TransactionImmediate)
@@ -2075,6 +2071,17 @@ func FailUnreadySession(sessionID string, cause string, observedState core.Sessi
 		if (observedState != core.SessionStateRunning && observedState != core.SessionStateDisconnected) ||
 			record.State != observedState || record.UpdatedAt != observedUpdatedAt {
 			return nil, nil
+		}
+		// An unfinished create owns its record, and settles its own failure.
+		if HoldsCreateIntent(record.State) {
+			if creating, err := hasCreateIntentWith(tx, sessionID); err != nil || creating {
+				return nil, err
+			}
+		}
+		// So does the Move that is starting a parked session: a failed start
+		// returns the session to its source.
+		if owned, err := parkedMoveOwnsBootWith(tx, sessionID); err != nil || owned {
+			return nil, err
 		}
 		record.State = core.SessionStateError
 		record.UpdatedAt = time.Now().UTC().Format("2006-01-02T15:04:05Z")
@@ -3130,6 +3137,7 @@ func renameProfileReferencesAt(path string, oldID string, newID string) (int, er
 	for _, statement := range []string{
 		"UPDATE session_contexts SET profile_id = ?2 WHERE profile_id = ?1",
 		"UPDATE session_turn_selections SET profile = ?2 WHERE profile = ?1",
+		renameParkedSourceSQL("last_profile"),
 		// The source wins on a rename. A retry after commit finds no source
 		// row.
 		`INSERT INTO subagent_preference(profile_id, policy)
@@ -3185,6 +3193,9 @@ func renameSessionReferenceAt(path string, column string, oldID string, newID st
 	defer tx.Rollback()
 	changed, err := changedRows(tx.Exec(fmt.Sprintf("UPDATE sessions SET %s = ?2 WHERE %s = ?1", column, column), oldID, newID))
 	if err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(renameParkedSourceSQL(column), oldID, newID); err != nil {
 		return 0, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -4217,9 +4228,13 @@ func purgeBorrowedDescendantsInTx(tx *Transaction, rootSessionID string, exclude
 // erasing a newer client's edit.
 func ClearSessionDraftInputIfMatches(sessionID string, expected string) error {
 	_, err := submitDatabaseWrite("clear_session_draft_input_if_matches", func(connection *Connection) (unitResult, error) {
-		_, err := connection.Exec("UPDATE sessions SET draft_input = '' WHERE session_id = ?1 AND draft_input = ?2", sessionID, expected)
-		return unitResult{}, err
+		return unitResult{}, clearSessionDraftInputIfMatchesWith(connection, sessionID, expected)
 	})
+	return err
+}
+
+func clearSessionDraftInputIfMatchesWith(conn Queryer, sessionID, expected string) error {
+	_, err := conn.Exec("UPDATE sessions SET draft_input = '' WHERE session_id = ?1 AND draft_input = ?2", sessionID, expected)
 	return err
 }
 

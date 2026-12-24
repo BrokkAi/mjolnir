@@ -140,7 +140,7 @@ func repositoriesSection(job *ReviewJob) string {
 		}
 		previous := ""
 		if repository.PreviousHead != nil && *repository.PreviousHead != "" {
-			previous = fmt.Sprintf("\nPrevious round's head: %s (orientation only: `git -C %s diff --no-ext-diff --ignore-submodules=none %s %s` shows what changed since that round and may include history merged in since; the review scope is still baseline tree to captured tree)", *repository.PreviousHead, shellQuote(root), *repository.PreviousHead, repository.CaptureTree)
+			previous = fmt.Sprintf("\nPrevious round's head: %s (orientation only: `git -C %s diff --no-ext-diff --no-textconv --ignore-submodules=none %s %s` shows what changed since that round and may include history merged in since; the review scope is still baseline tree to captured tree)", *repository.PreviousHead, shellQuote(root), *repository.PreviousHead, repository.CaptureTree)
 		}
 		sections = append(sections, fmt.Sprintf(
 			"Repository root: %s\nBaseline tree: %s\nCaptured tree: %s%s%s%s",
@@ -170,7 +170,7 @@ func ReviewPrompt(job *ReviewJob) string {
 	return fmt.Sprintf(
 		"## Task\n"+
 			"Review the full unreviewed changes between each repository's baseline tree and captured tree and provide prioritized findings.\n\n"+
-			"For each repository, inspect the changes between its baseline tree and captured tree with git and read-only tools of your choice (pass `--no-ext-diff --ignore-submodules=none` when calling `git diff`, and inspect files or subsets rather than dumping a large diff in one command). Do not build, run tests, or modify files. On an incremental multi-commit branch, inspect `git log --oneline` before flagging something as missing, in case an earlier unlanded commit already handled it.\n"+
+			"For each repository, inspect the changes between its baseline tree and captured tree with git and read-only tools of your choice (pass `--no-ext-diff --no-textconv --ignore-submodules=none` when calling `git diff`, and inspect files or subsets rather than dumping a large diff in one command). Do not build, run tests, or modify files. On an incremental multi-commit branch, inspect `git log --oneline` before flagging something as missing, in case an earlier unlanded commit already handled it.\n"+
 			"%s%s\n\n"+
 			"Per-file diffstat for the captured changes (%d changed lines):\n"+
 			"%s\n\n"+
@@ -191,7 +191,7 @@ func ReviewPrompt(job *ReviewJob) string {
 // user request as the reviewers, and no findings.
 func BriefWriterPrompt(job *ReviewJob) string {
 	return fmt.Sprintf(
-		"%s\n\n## The change\n\nInspect each repository's changes between its baseline tree and captured tree with git and read-only tools of your choice (pass `--no-ext-diff --ignore-submodules=none` when calling `git diff`, and inspect files or subsets rather than dumping a large diff in one command).\n\n%s\n\nPer-file diffstat for the captured changes (%d changed lines):\n%s\n\n<user_task>\n%s\n</user_task>",
+		"%s\n\n## The change\n\nInspect each repository's changes between its baseline tree and captured tree with git and read-only tools of your choice (pass `--no-ext-diff --no-textconv --ignore-submodules=none` when calling `git diff`, and inspect files or subsets rather than dumping a large diff in one command).\n\n%s\n\nPer-file diffstat for the captured changes (%d changed lines):\n%s\n\n<user_task>\n%s\n</user_task>",
 		core.ReadOnlyTaskScope,
 		repositoriesSection(job),
 		job.ChangedLines,

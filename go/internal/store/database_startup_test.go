@@ -56,7 +56,7 @@ func TestSettledStepsLeaveTheTableOnceNothingWillReadThem(t *testing.T) {
 		)).
 			Env(child, "1").
 			IsolatedStore(root).
-			Run()
+			Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()
@@ -209,7 +209,7 @@ func TestRefusedStartupInputEndsItsStepAndIsNeverLost(t *testing.T) {
 		)).
 			Env(child, "1").
 			IsolatedStore(root).
-			Run()
+			Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()
@@ -227,15 +227,23 @@ func TestRefusedStartupInputEndsItsStepAndIsNeverLost(t *testing.T) {
 	// The session's draft still lists this step and another as queued.
 	queuedBeside := core.ChatDraftPrefix + strings.Replace(strings.TrimPrefix(sevenImages, core.ChatDraftPrefix), "{",
 		`{"pending":[{"id":"command-listed-as-queued","startup_origin":{}},{"id":"other","startup_origin":{}}],`, 1)
-	damagedReceipts := core.ChatDraftPrefix + `{"text":"plain words","images":[],"pending":5}`
+	// Only the receipt list is damaged; the attached image is not.
+	oneImage := startupRefusalImageDraft(1)
+	damagedReceipts := core.ChatDraftPrefix + strings.Replace(strings.TrimPrefix(oneImage, core.ChatDraftPrefix), "{", `{"pending":5,`, 1)
+	mergedDrafts := map[string]string{
+		"merged":                    "typed since\n\nqueued",
+		"damaged-receipts":          dtMust(core.MergeDrafts("typed since", oneImage)),
+		"damaged-receipts-in-draft": dtMust(core.MergeDrafts(oneImage, "queued")),
+	}
 	for _, tc := range []struct{ name, sessionDraft, stepJSON, saved string }{
 		{"merged", "typed since", promptJSON("queued", "queued"), ""},
+		{"damaged-receipts", "typed since", promptJSON("[image 1]", damagedReceipts), ""},
+		{"damaged-receipts-in-draft", damagedReceipts, promptJSON("queued", "queued"), ""},
 		{"too-many-images", sevenImages, promptJSON("seven more", sevenImages), sevenImages},
 		{"listed-as-queued", queuedBeside, promptJSON("seven more", sevenImages), sevenImages},
 		{"empty-encoded-draft", core.ChatDraftPrefix + "broken", promptJSON("plain words", ""), "plain words"},
 		{"unreadable-session-draft", core.ChatDraftPrefix + "broken", promptJSON("queued", "queued"), "queued"},
 		{"unreadable-both", core.ChatDraftPrefix + "broken", promptJSON("plain words", core.ChatDraftPrefix+"also broken"), "plain words\n\n" + core.ChatDraftPrefix + "also broken"},
-		{"damaged-receipts", "typed since", promptJSON("plain words", damagedReceipts), "plain words\n\n" + damagedReceipts},
 		{"malformed-step", "typed since", malformed, malformed},
 		{"unknown-step", "typed since", `{"FromTheFuture":{"text":"words"}}`, `{"FromTheFuture":{"text":"words"}}`},
 		{"empty-step", "typed since", "", ""},
@@ -276,8 +284,8 @@ func TestRefusedStartupInputEndsItsStepAndIsNeverLost(t *testing.T) {
 				if tc.name == "listed-as-queued" {
 					wantDraft = dtMust(core.RemoveStartupReceipt(tc.sessionDraft, "command-"+tc.name))
 				}
-			case tc.name == "merged":
-				wantDraft = "typed since\n\nqueued"
+			case mergedDrafts[tc.name] != "":
+				wantDraft = mergedDrafts[tc.name]
 			}
 			dtEqual(t, drafts(), wantSaved)
 			var draft string
@@ -319,7 +327,7 @@ func TestAFailedMoveReturnsItsPromptsOnceBesideUnreadableSteps(t *testing.T) {
 		)).
 			Env(child, "1").
 			IsolatedStore(root).
-			Run()
+			Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()
@@ -358,7 +366,7 @@ func TestMalformedSettledStepsDoNotStopStartupPruning(t *testing.T) {
 		)).
 			Env(child, "1").
 			IsolatedStore(root).
-			Run()
+			Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()

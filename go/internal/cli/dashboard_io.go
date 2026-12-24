@@ -1419,7 +1419,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		c.startupPrompts.applyOutcomes(update.sessionID, update.outcomes, c.dashboard, c.chats)
 	case dashboardIoUpdateStartupPromptQueued:
 		sessionID, prompt := update.sessionID, update.prompt
-		if c.startupPrompts.isSettled(sessionID, prompt.CommandID) {
+		if c.startupPrompts.isDecided(sessionID, prompt.CommandID) {
 			return
 		}
 		if update.err == nil {
@@ -1951,6 +1951,12 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			if resume, ok := update.launch.(tui.DashboardActionPreflightResumeRepositories); ok {
 				if err := startResumeRepositoryPreflight(c, resume.Launch); err != nil {
 					c.dashboard.FailResumePreflight(l10n.F("Could not check checkpoint repositories: %s", err.Error()))
+				}
+				return
+			}
+			if restore, ok := update.launch.(tui.DashboardActionRestoreArchivedSession); ok {
+				if c.dashboard.StartArchiveRestore(restore) {
+					startArchiveRestore(c, restore)
 				}
 				return
 			}

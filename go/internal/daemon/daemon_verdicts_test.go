@@ -526,14 +526,17 @@ func TestMirrorOnlyErrorSessionOffersRecovery(t *testing.T) {
 	before = capture
 	capture.Records.GetMut("mirror").State = core.SessionStateStopped
 	verdProject(&capture, &before, nil, nil)
-	if got := verdictOf(t, &capture, "mirror").Restart; got != wiretypes.SessionOfferReady {
-		t.Fatalf("restart = %v, want Ready", got)
+	// Restart needs the environment a stopped session gave up (#2352).
+	stopped := verdictOf(t, &capture, "mirror")
+	if stopped.Resume != wiretypes.SessionOfferReady || stopped.Restart != wiretypes.SessionOfferHidden {
+		t.Fatalf("stopped: resume = %v, restart = %v; want Ready, Hidden", stopped.Resume, stopped.Restart)
 	}
 	before = capture
+	capture.Records.GetMut("mirror").State = core.SessionStateParked
 	capture.Records.GetMut("mirror").PublishedMirrorAtMs = nil
 	verdProject(&capture, &before, nil, nil)
-	if got := verdictOf(t, &capture, "mirror").Restart; got != wiretypes.SessionOfferNoRecoveryCopy {
-		t.Fatalf("restart = %v, want NoRecoveryCopy", got)
+	if got := verdictOf(t, &capture, "mirror").Restart; got != wiretypes.SessionOfferReady {
+		t.Fatalf("parked without a recovery copy: restart = %v, want Ready", got)
 	}
 }
 

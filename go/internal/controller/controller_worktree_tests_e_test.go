@@ -329,3 +329,74 @@ func TestAWindowsProjectPreflightOffersOnlyTheDirectCheckout(t *testing.T) {
 		t.Fatal("a Windows session planned a managed checkout")
 	}
 }
+
+// A Windows SSH host has no POSIX shell, so both readings of a checkout go
+// through a worker binary; the fake host refuses anything else. It must be the
+// session's own: after a daemon upgrade the host has no copy of the new build
+// while the old worker keeps running.
+func TestAWindowsSSHCheckoutIsReadThroughTheSessionsOwnWorker(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	const id = "0123456789abcdef0123456789abcdef"
+	session := RawSessionOn("winbox", `C:\Users\dev\repo`)
+	session.State = core.SessionStateRunning
+	workerID := id
+	session.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: `C:\Users\dev\repo`, WorkerID: &workerID}
+	config := ResumeCompatibilityConfig()
+	config.Profiles[session.LastProfile] = core.NewHarnessProfile(session.HarnessKind, "/profile")
+	config.Targets["winbox"] = windowsWinboxConfig().Targets["winbox"]
+	controller := worktreeTestsController(config, session)
+
+	host := newWindowsGitHost()
+	// The upgraded daemon has no pinned build for this host.
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{}})
+	installed := true
+	answer := host.execute
+	host.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if line := command.Args[len(command.Args)-1]; !strings.Contains(line, `\workers\`+id+`\hel.exe" "worker" "--hel-run" "windows-git"`) {
+			t.Errorf("not the session's worker: %s", line)
+		}
+		if !installed {
+			return core.CommandOutput{Status: 1, Stderr: []byte("The system cannot find the path specified.\r\n")}, nil
+		}
+		output, err := answer(command)
+		if err != nil {
+			return output, err
+		}
+		scripts := host.scriptsSnapshot()
+		switch script := scripts[len(scripts)-1]; {
+		case strings.Contains(script, `"rev-parse" "--abbrev-ref"`):
+			output.Stdout = []byte("main\n")
+		case strings.Contains(script, `"status"`):
+			output.Stdout = []byte("## main...origin/main [behind 3]\x00 M a.txt\x00")
+		case strings.Contains(script, `"--numstat"`):
+			output.Stdout = []byte("2\t1\ta.txt\x00")
+		}
+		return output, nil
+	}
+	_, branch, err := controller.SessionWorkingContext(id, host)
+	requireNoError(t, err)
+	if branch != "main" {
+		t.Errorf("branch = %q", branch)
+	}
+	if trips := len(host.scriptsSnapshot()); trips != 1 {
+		t.Errorf("the working context took %d trips, want 1", trips)
+	}
+	status, err := controller.SessionGitStatus(id, host)
+	requireNoError(t, err)
+	added, removed := status.Totals()
+	if got := status.RowText(); got != "⎇ main ↓3 ±1" || added != 2 || removed != 1 {
+		t.Errorf("row = %q, +%d-%d", got, added, removed)
+	}
+	if trips := len(host.scriptsSnapshot()) - 1; trips != 2 {
+		t.Errorf("the git status took %d trips, want 2", trips)
+	}
+
+	// A host still being set up has no worker to ask, which is not an answer
+	// from git.
+	installed = false
+	if status, err := controller.SessionGitStatus(id, host); err == nil || !strings.Contains(err.Error(), "may not be installed yet") {
+		t.Errorf("status = %#v, error = %v", status, err)
+	}
+}

@@ -5,11 +5,11 @@
 package cli
 
 import (
-	uv "github.com/charmbracelet/ultraviolet"
+	"context"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 )
 
 // askTerminalBackground never asks off Unix: the Windows console is read as
 // input records, not as the byte stream a reply would arrive on.
-func askTerminalBackground(uv.Console) (*chat.Rgb, error) { return nil, nil }
+func askTerminalBackground(context.Context, *terminalGuard) (*chat.Rgb, error) { return nil, nil }

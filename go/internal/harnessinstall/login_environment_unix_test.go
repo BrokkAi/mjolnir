@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -150,5 +151,45 @@ func loginCaptureTerminalChild(t *testing.T) {
 			}
 			cancel()
 		}
+	}
+}
+
+// #2321: the login shell's PATH replaced the image's, so tools an image put on PATH did not run.
+func TestImageOverlayAppendsOnlyTheImagePathEntriesTheLoginShellLacks(t *testing.T) {
+	text := func(value string) *string { return &value }
+	for _, test := range []struct {
+		name string
+		// login and image are nil when that side has no PATH.
+		login, image, want *string
+	}{
+		{"image order after the login shell's", text("/login/bin:/usr/bin"), text("/image/b:/usr/bin:/image/a"),
+			text("/login/bin:/usr/bin:/image/b:/image/a")},
+		{"other spellings of one directory", text("/login/bin/:/usr/bin"), text("/login/bin:/usr//bin:/image:/image/:/image/."),
+			text("/login/bin/:/usr/bin:/image")},
+		// Each of these would otherwise name a place in the checkout.
+		{"entries relative to a working directory", text("/usr/bin"), text(":/image::.:./bin:bin:../bin:~/bin:"), text("/usr/bin:/image")},
+		{"nothing usable in the image", text("/usr/bin"), text(":.:"), text("/usr/bin")},
+		{"empty image", text("/usr/bin"), text(""), text("/usr/bin")},
+		{"no image", text("/usr/bin"), nil, text("/usr/bin")},
+		{"the login shell's own spelling", text(":/usr/bin:/usr/bin:.:"), text("/image"), text(":/usr/bin:/usr/bin:.::/image")},
+		{"empty login", text(""), text(":/image"), text("/image")},
+		{"no login", nil, text(".:/image"), text("/image")},
+		{"no login and nothing usable in the image", nil, text("."), nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			discovered := LoginEnvironmentEnvironment{}
+			if test.login != nil {
+				discovered["PATH"] = *test.login
+			}
+			ambient := map[string]string{}
+			if test.image != nil {
+				ambient["PATH"] = *test.image
+			}
+			OverlayImageEnvironment(discovered, maps.All(ambient))
+			got, ok := discovered["PATH"]
+			if ok != (test.want != nil) || ok && got != *test.want {
+				t.Fatalf("PATH %q (set: %t)", got, ok)
+			}
+		})
 	}
 }

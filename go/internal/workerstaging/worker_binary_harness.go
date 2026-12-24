@@ -6,11 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
-	"path/filepath"
-	"slices"
-	"strings"
 	"sync"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
@@ -168,10 +164,7 @@ type profileConfigurationEntry struct {
 // stagedPath is where a staged home holds the entry; path is where the profile
 // home does.
 func (e profileConfigurationEntry) stagedPath(harness core.HarnessKind) string {
-	if e.kind == personalInstructions || e.kind == layeredSkills {
-		return harness.StagedUserPath(e.path)
-	}
-	return e.path
+	return harness.StagedUserPath(e.path)
 }
 
 func profileConfigurationEntries(harness core.HarnessKind) []profileConfigurationEntry {
@@ -235,7 +228,7 @@ func profileConfigurationEntries(harness core.HarnessKind) []profileConfiguratio
 	case core.HarnessKindDsh:
 		// Stage only the SDK composition patch, never sessions or credentials.
 		// Mjolnir owns the separate home-level patch for subagent policy.
-		entries = []profileConfigurationEntry{{core.DshSdkProfilePatchPath, profileOnly}}
+		entries = []profileConfigurationEntry{{core.DshSdkPatchFile, profileOnly}}
 	case core.HarnessKindMcode:
 	case core.HarnessKindVibe:
 		entries = []profileConfigurationEntry{{"config.toml", profileOnly}}
@@ -291,101 +284,6 @@ func SharedProfilePaths(harness core.HarnessKind) []string {
 	return paths
 }
 
-// OmitCodexPathGrants removes from a session's staged Codex config the grants
-// that name this machine's paths, and returns the paths of every rule left out.
-//
-// A profile's path grants describe the machine it belongs to, so only a
-// session on this machine itself keeps them: on any other target the same
-// path is absent or names something else. The target's own setting is
-// writable_paths. A denial only takes access away, so it stays wherever the
-// target can express its path (Codex refuses a config it cannot), and is
-// otherwise among the paths returned.
-func OmitCodexPathGrants(home string, backend *core.TargetsTargetLocator) ([]string, error) {
-	if backend.Kind == core.TargetsTargetLocatorLocalBare {
-		return nil, nil
-	}
-	path := filepath.Join(home, "config.toml")
-	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var config map[string]any
-	if _, err := core.DecodeTOML(string(data), &config); err != nil {
-		return nil, fmt.Errorf("parse staged Codex config: %w", err)
-	}
-	table := func(parent map[string]any, key string) map[string]any {
-		value, _ := parent[key].(map[string]any)
-		return value
-	}
-	hostOS := backend.HostOS()
-	keep := func(path string, denial bool) bool {
-		return denial && (path == "~" || strings.HasPrefix(path, "~/") || core.IsAbsoluteIncludingUNCForSSH(hostOS, path))
-	}
-	denies := func(value any) bool { return value == "deny" || value == "none" }
-	var removed []string
-	omitUnless := func(paths map[string]any, denies func(any) bool) {
-		for path, access := range paths {
-			if !keep(path, denies(access)) {
-				removed = append(removed, path)
-				delete(paths, path)
-			}
-		}
-	}
-	omitFilesystem := func(filesystem map[string]any) {
-		for path, access := range filesystem {
-			// A key such as `:workspace_roots` names a place Codex resolves
-			// on the machine it runs on; glob_scan_max_depth is a number.
-			if _, setting := access.(int64); setting || strings.HasPrefix(path, ":") {
-				continue
-			}
-			denied := denies(access)
-			if scopes, scoped := access.(map[string]any); scoped {
-				// A path with rules for patterns below it keeps its denials.
-				before := len(scopes)
-				maps.DeleteFunc(scopes, func(_ string, access any) bool { return !denies(access) })
-				if denied = len(scopes) != 0; denied && len(scopes) != before && keep(path, true) {
-					removed = append(removed, path)
-				}
-			}
-			if !keep(path, denied) {
-				removed = append(removed, path)
-				delete(filesystem, path)
-			}
-		}
-	}
-	permissions := table(config, "permissions")
-	for name := range permissions {
-		profile := table(permissions, name)
-		omitFilesystem(table(profile, "filesystem"))
-		omitUnless(table(profile, "workspace_roots"), func(value any) bool { return value == false })
-		omitUnless(table(table(profile, "network"), "unix_sockets"), denies)
-	}
-	omitUnless(table(table(table(config, "features"), "network_proxy"), "unix_sockets"), denies)
-	sandbox := table(config, "sandbox_workspace_write")
-	if roots, _ := sandbox["writable_roots"].([]any); len(roots) != 0 {
-		for _, root := range roots {
-			removed = append(removed, fmt.Sprint(root))
-		}
-		delete(sandbox, "writable_roots")
-	}
-	if len(removed) == 0 {
-		return nil, nil
-	}
-	slices.Sort(removed)
-	removed = slices.Compact(removed)
-	output, err := core.TOMLTableToString(config)
-	if err != nil {
-		return nil, fmt.Errorf("encode staged Codex config: %w", err)
-	}
-	if err := core.AtomicWrite(path, []byte(output)); err != nil {
-		return nil, fmt.Errorf("write staged Codex config: %w", err)
-	}
-	return removed, nil
-}
-
 // StageProfile stages the selected profile with user instructions and skills.
 // Use StageProfileWithCatalog when the harness needs its model catalog.
 func StageProfile(profile *core.HarnessProfile, skillSources core.SkillSources, destination string) error {
@@ -405,6 +303,9 @@ func StageProfile(profile *core.HarnessProfile, skillSources core.SkillSources, 
 		group.Go(func() {
 			name := entry.path
 			from := pathJoin(source, name)
+			if name == core.DshSdkPatchFile {
+				from = core.DshSdkPatchSource(source)
+			}
 			if entry.kind == profileOnly {
 				if _, err := os.Stat(from); err != nil {
 					return

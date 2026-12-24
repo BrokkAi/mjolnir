@@ -14,6 +14,7 @@
 package core
 
 import (
+	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -183,17 +184,68 @@ func NormalizeKeepPath(path string) (string, error) {
 // creating it, refusing symlinked `.mj`, `.mj/keep`, or `<session-id>`
 // components just like InstallSessionKeepDir.
 func ResolveSessionKeepDir(cwd, sessionID string) (string, error) {
-	if err := validateSessionDirectoryName(sessionID); err != nil {
-		return "", err
-	}
-	checkout, _, err := checkoutTopLevel(cwd)
+	checkout, _, err := locateSessionKeep(context.Background(), cwd, sessionID, func(string) {})
 	if err != nil {
 		return "", err
 	}
-	if err := refuseSymlinkedKeepPath(checkout, sessionID); err != nil {
+	return filepath.Join(checkout, keepParent, keepName, sessionID), nil
+}
+
+// locateSessionKeep finds the checkout that holds sessionID's keep directory,
+// and whether it is a Git repository. It refuses a symlinked keep path.
+func locateSessionKeep(ctx context.Context, cwd, sessionID string, reading func(path string)) (checkout string, repository bool, err error) {
+	if err := validateSessionDirectoryName(sessionID); err != nil {
+		return "", false, err
+	}
+	checkout, repository, err = checkoutTopLevel(ctx, cwd, reading)
+	if err != nil {
+		return "", false, err
+	}
+	if err := refuseSymlinkedKeepPath(checkout, sessionID, reading); err != nil {
+		return "", false, err
+	}
+	return checkout, repository, nil
+}
+
+// SessionKeepPlan is what PlanSessionKeepDir read for Install to write.
+type SessionKeepPlan struct {
+	checkout, sessionID string
+	exclude             gitExcludeAppend
+}
+
+// PlanSessionKeepDir does the reading that creating a session's keep directory
+// needs, and writes nothing. A caller can therefore stop waiting for it when
+// the checkout's file system does not answer. Ending ctx stops the Git
+// commands it runs. reading is told each path before it is read.
+func PlanSessionKeepDir(ctx context.Context, cwd, sessionID string, reading func(path string)) (*SessionKeepPlan, error) {
+	checkout, repository, err := locateSessionKeep(ctx, cwd, sessionID, reading)
+	if err != nil {
+		return nil, err
+	}
+	plan := &SessionKeepPlan{checkout: checkout, sessionID: sessionID}
+	if repository {
+		if plan.exclude, err = planGitInfoExclude(ctx, checkout, KeepExcludeEntry, reading); err != nil {
+			return nil, err
+		}
+	}
+	return plan, nil
+}
+
+// Install creates the planned keep directory, lists it in `info/exclude` and
+// exports SessionKeepDirEnv.
+func (p *SessionKeepPlan) Install(environment map[string]string) (string, error) {
+	path, err := createKeepDirectory(p.checkout, p.sessionID)
+	if err != nil {
 		return "", err
 	}
-	return filepath.Join(checkout, keepParent, keepName, sessionID), nil
+	if err := p.exclude.write(); err != nil {
+		return "", err
+	}
+	if !utf8.ValidString(path) {
+		return "", fmt.Errorf("session keep directory %s is not Unicode", path)
+	}
+	SetEnvironmentForTarget(environment, SessionKeepDirEnv, path, sessionHostOS(sessionHostThisMachine, SshHostOsPosix))
+	return path, nil
 }
 
 // InstallSessionKeepDir creates the session keep directory and exports
@@ -204,27 +256,11 @@ func ResolveSessionKeepDir(cwd, sessionID string) (string, error) {
 // read-only checkout returns the filesystem error; the caller warns and
 // continues without the variable.
 func InstallSessionKeepDir(cwd, sessionID string, environment map[string]string) (string, error) {
-	if err := validateSessionDirectoryName(sessionID); err != nil {
-		return "", err
-	}
-	checkout, repository, err := checkoutTopLevel(cwd)
+	plan, err := PlanSessionKeepDir(context.Background(), cwd, sessionID, func(string) {})
 	if err != nil {
 		return "", err
 	}
-	path, err := createKeepDirectory(checkout, sessionID)
-	if err != nil {
-		return "", err
-	}
-	if repository {
-		if err := AppendGitInfoExclude(checkout, KeepExcludeEntry); err != nil {
-			return "", err
-		}
-	}
-	if !utf8.ValidString(path) {
-		return "", fmt.Errorf("session keep directory %s is not Unicode", path)
-	}
-	SetEnvironmentForTarget(environment, SessionKeepDirEnv, path, sessionHostOS(sessionHostThisMachine, SshHostOsPosix))
-	return path, nil
+	return plan.Install(environment)
 }
 
 // InterpretCheckoutTopLevel interprets the result of `git -C <cwd> rev-parse
@@ -274,12 +310,13 @@ func InterpretCheckoutTopLevelAsGiven(cwd string, status *int, stdout, stderr []
 	return InterpretCheckoutTopLevel(cwd, status, []byte(top), stderr)
 }
 
-func checkoutTopLevel(cwd string) (string, bool, error) {
+func checkoutTopLevel(ctx context.Context, cwd string, reading func(path string)) (string, bool, error) {
 	absolute, err := AbsolutePath(cwd)
 	if err != nil {
 		return "", false, fmt.Errorf("resolve %s: %w", cwd, err)
 	}
-	output, err := sessionKeepGit(absolute, []string{"rev-parse", "--show-toplevel"}, "resolve checkout top level")
+	reading(absolute)
+	output, err := sessionKeepGit(ctx, absolute, []string{"rev-parse", "--show-toplevel"}, "resolve checkout top level")
 	if err != nil {
 		return "", false, err
 	}
@@ -302,10 +339,9 @@ func sessionKeepExitCode(output ProcessOutput) *int {
 	return &code
 }
 
+// createKeepDirectory creates the keep directory below checkout. It follows no
+// symlink there, whatever the plan saw.
 func createKeepDirectory(checkout, sessionID string) (string, error) {
-	if err := refuseSymlinkedKeepPath(checkout, sessionID); err != nil {
-		return "", err
-	}
 	relative := filepath.Join(keepParent, keepName, sessionID)
 	root, err := ConfinedDirOpenRoot(checkout)
 	if err != nil {
@@ -339,10 +375,11 @@ func createKeepDirectory(checkout, sessionID string) (string, error) {
 // stops the walk: nothing below it exists yet. The checkout itself is
 // already canonical, so a symlink above `.mj` is not a component of this
 // walk.
-func refuseSymlinkedKeepPath(checkout, sessionID string) error {
+func refuseSymlinkedKeepPath(checkout, sessionID string, reading func(path string)) error {
 	current := checkout
 	for _, name := range []string{keepParent, keepName, sessionID} {
 		current = rustPathPush(current, name)
+		reading(current)
 		info, err := os.Lstat(current)
 		switch {
 		case err == nil && ModeIsLink(info.Mode()):
@@ -361,70 +398,91 @@ func refuseSymlinkedKeepPath(checkout, sessionID string) error {
 // it is not already an exact line. A checkout that is not a Git repository
 // is left unchanged.
 func AppendGitInfoExclude(repository, line string) error {
-	if line == "" || strings.ContainsAny(line, "\n\r") {
-		return errors.New("git exclude entry must be one line")
+	planned, err := planGitInfoExclude(context.Background(), repository, line, func(string) {})
+	if err != nil {
+		return err
 	}
-	output, err := sessionKeepGit(repository,
+	return planned.write()
+}
+
+// gitExcludeAppend is text to append to a repository's `info/exclude`. Empty
+// text appends nothing.
+type gitExcludeAppend struct{ path, text string }
+
+// planGitInfoExclude reads what AppendGitInfoExclude would append.
+func planGitInfoExclude(ctx context.Context, repository, line string, reading func(path string)) (gitExcludeAppend, error) {
+	none := gitExcludeAppend{}
+	if line == "" || strings.ContainsAny(line, "\n\r") {
+		return none, errors.New("git exclude entry must be one line")
+	}
+	reading(repository)
+	output, err := sessionKeepGit(ctx, repository,
 		[]string{"rev-parse", "--path-format=absolute", "--git-path", "info/exclude"},
 		"resolve repository-local exclude file")
 	if err != nil {
-		return err
+		return none, err
 	}
 	if !output.Status.Success() {
 		text := lossyUTF8(output.Stderr)
 		if output.Status.ExitCode() == 128 && strings.Contains(text, "not a git repository") {
-			return nil
+			return none, nil
 		}
-		return fmt.Errorf("resolve info/exclude in %s: %s", repository, strings.TrimSpace(text))
+		return none, fmt.Errorf("resolve info/exclude in %s: %s", repository, strings.TrimSpace(text))
 	}
 	if !utf8.Valid(output.Stdout) {
-		return errors.New("decode Git exclude path: stream did not contain valid UTF-8")
+		return none, errors.New("decode Git exclude path: stream did not contain valid UTF-8")
 	}
 	exclude, err := ResolveGitPath(repository, string(output.Stdout))
 	if err != nil {
-		return err
+		return none, err
 	}
+	reading(exclude)
 	existingBytes, err := os.ReadFile(exclude)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		existingBytes = nil
 	case err != nil:
-		return fmt.Errorf("read %s: %w", exclude, err)
+		return none, fmt.Errorf("read %s: %w", exclude, err)
 	case !utf8.Valid(existingBytes):
-		return fmt.Errorf("read %s: stream did not contain valid UTF-8", exclude)
+		return none, fmt.Errorf("read %s: stream did not contain valid UTF-8", exclude)
 	}
 	existing := string(existingBytes)
 	for _, entry := range rustLines(existing) {
 		if entry == line {
-			return nil
+			return none, nil
 		}
 	}
-	if parent, ok := pathParent(exclude); ok && parent != "" {
+	text := line + "\n"
+	if existing != "" && !strings.HasSuffix(existing, "\n") {
+		text = "\n" + text
+	}
+	return gitExcludeAppend{path: exclude, text: text}, nil
+}
+
+func (a gitExcludeAppend) write() error {
+	if a.text == "" {
+		return nil
+	}
+	if parent, ok := pathParent(a.path); ok && parent != "" {
 		if err := os.MkdirAll(parent, 0o777); err != nil {
 			return fmt.Errorf("create %s: %w", parent, err)
 		}
 	}
-	file, err := os.OpenFile(exclude, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o666)
+	file, err := os.OpenFile(a.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o666)
 	if err != nil {
-		return fmt.Errorf("open %s: %w", exclude, err)
+		return fmt.Errorf("open %s: %w", a.path, err)
 	}
-	if existing != "" && !strings.HasSuffix(existing, "\n") {
-		if _, err := file.WriteString("\n"); err != nil {
-			file.Close() //nolint:errcheck // already failing; the earlier error is reported
-			return err
-		}
-	}
-	if _, err := file.WriteString(line + "\n"); err != nil {
+	if _, err := file.WriteString(a.text); err != nil {
 		file.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return err
 	}
 	if err := file.Close(); err != nil {
-		return fmt.Errorf("write %s: %w", exclude, err)
+		return fmt.Errorf("write %s: %w", a.path, err)
 	}
 	return nil
 }
 
-func sessionKeepGit(cwd string, args []string, purpose string) (ProcessOutput, error) {
+func sessionKeepGit(ctx context.Context, cwd string, args []string, purpose string) (ProcessOutput, error) {
 	command := exec.Command("git", append([]string{"-C", cwd}, args...)...)
 	// The checkout named by `-C` is the one this session works in. An ambient
 	// Git directory would point the top level and the exclude file elsewhere.
@@ -438,9 +496,9 @@ func sessionKeepGit(cwd string, args []string, purpose string) (ProcessOutput, e
 		environment = append(environment, entry)
 	}
 	command.Env = append(environment, "LC_ALL=C")
-	output, err := RunWithInput(command, nil)
+	output, err := CaptureWithInput(ctx, command, nil)
 	if err != nil {
-		return ProcessOutput{}, fmt.Errorf("start git to %s in %s: %w", purpose, cwd, err)
+		return ProcessOutput{}, fmt.Errorf("run git to %s in %s: %w", purpose, cwd, err)
 	}
 	return output, nil
 }

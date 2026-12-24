@@ -258,6 +258,8 @@ func TestIdleParkSweepPicksSessionsAndBacksOff(t *testing.T) {
 	expect("at the first retry", "ask@9 waiting 45")
 }
 
+// Hard-won: 5c511bda05: a session with an open decision card was asked whether it could be parked
+//
 // The agent is not asked about a session that could not be parked, nor when it
 // cannot answer. A question that got past these checks would fail here: the
 // sessions have no worker.
@@ -274,6 +276,12 @@ func TestAgentIsNotAskedWhenItsSessionCannotBeParkedOrItsQuotaIsUsedUp(t *testin
 	}
 	quota := saveTopLevel(t, "quota", core.SessionStateRunning)
 	saveTopLevel(t, "input", core.SessionStateRunning)
+	saveTopLevel(t, "deciding", core.SessionStateRunning)
+	if _, err := store.ProposeDecision(store.ProposeDecisionInput{SessionID: "deciding", RequestID: "card", Proposal: core.DecisionProposalInput{
+		Headline: "Ship it?", Options: []core.DecisionOption{{ID: "ship", Label: "Ship"}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
 	state := testRuntimeStateLoadingTheStore(t)
 	withOwner(state, func(owner *runtimeStateOwner) struct{} {
 		owner.installRelaySessions(map[string]struct{}{"quota": {}})
@@ -291,7 +299,7 @@ func TestAgentIsNotAskedWhenItsSessionCannotBeParkedOrItsQuotaIsUsedUp(t *testin
 	health.Health.Record(quota.LastProfile, "luna", accounts.ProfileFaultQuotaExhausted, &core.TurnDiagnostic{Message: "quota exhausted"}, time.Now())
 	health.Unlock()
 	defer state.HoldSessionInput("input")()
-	for id, reason := range map[string]string{"failed": "holds a failure", "input": "input for it", "quota": "quota is used up"} {
+	for id, reason := range map[string]string{"failed": "holds a failure", "input": "input for it", "deciding": "decision is open", "quota": "quota is used up"} {
 		refused, err := state.askParkQuestion(t.Context(), id, 1, core.IdleParkTerms{})
 		if err != nil || !strings.Contains(refused, reason) {
 			t.Errorf("%s: refused %q, %v; want %q", id, refused, err, reason)

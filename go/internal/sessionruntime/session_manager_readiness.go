@@ -17,9 +17,10 @@ import (
 const HarnessReadinessTimeout = core.NativeSessionStartupTimeout
 
 // HarnessStartupFailure is the worker's terminal decision that its harness
-// failed to start.
+// failed to start, with the record state and revision it was observed under.
 type HarnessStartupFailure struct {
 	Cause             string
+	ObservedState     core.SessionState
 	ObservedUpdatedAt string
 }
 

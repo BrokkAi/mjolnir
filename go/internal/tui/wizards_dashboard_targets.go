@@ -35,9 +35,7 @@ func (d *DashboardState) selectWizardTarget(wizard WizardDraft, index int) Dashb
 		wizard.NoteDraftChange(d, DraftChangeTargetSelected)
 		wizard.SetTarget(d, index)
 		if wizard.PreparesTargetOnSelect(d) {
-			action := d.prepareWizardTarget(wizard)
-			d.mode = wizard.IntoMode()
-			return action
+			d.prepareWizardTarget(wizard)
 		}
 	}
 	return d.keep(wizard)
@@ -408,30 +406,19 @@ func (d *DashboardState) skipTargetStep(wizard WizardDraft) bool {
 // keystrokes; they never replace typed values with a silently clamped
 // allocation.
 func (d *DashboardState) refreshWizardResourceLimits(affected []string) {
-	var index int
-	var initialized bool
-	switch mode := d.mode.(type) {
-	case ModeNew:
-		index, initialized = mode.Target(d), mode.resourceEditor.targetID != nil
-	case ModeResume:
-		index, initialized = mode.Target(d), mode.resourceEditor.targetID != nil
-	default:
+	wizard := d.openWizard()
+	if wizard == nil || wizard.ResourceEditor().targetID == nil {
 		return
 	}
-	targets := d.config.Get().Targets
-	id := nthKey(targets, index)
-	if !initialized || !slices.Contains(affected, id) || !core.IsContainerTarget(targets[id]) {
+	// A sub-agent's Move keeps naming its target after that is removed.
+	id := wizard.TargetID(d)
+	target, configured := d.config.Get().Targets[id]
+	if !configured || !slices.Contains(affected, id) || !core.IsContainerTarget(target) {
 		return
 	}
 	mode := d.mode
 	d.mode = ModeDashboard{}
-	switch wizard := mode.(type) {
-	case ModeNew:
-		d.refreshResourceDraft(wizard.NewWizard)
-	case ModeResume:
-		d.refreshResourceDraft(wizard.ResumeWizard)
-	default:
-	}
+	d.refreshResourceDraft(wizard)
 	d.mode = mode
 }
 
@@ -447,101 +434,49 @@ func (d *DashboardState) refreshResourceDraft(wizard WizardDraft) {
 	}
 }
 
-func (d *DashboardState) initializeWizardResources(wizard WizardDraft) DashboardAction {
+func (d *DashboardState) initializeWizardResources(wizard WizardDraft) {
 	targets := d.config.Get().Targets
 	targetID := wizard.TargetID(d)
 	if editor := wizard.ResourceEditor(); editor.targetID != nil && *editor.targetID == targetID {
-		return DashboardActionNone{}
+		return
 	}
 	if allocation := wizard.ResourceAllocation(); allocation != nil {
 		editor := wizard.ResourceEditorMut()
 		editor.reset(allocation)
-		id := targetID
-		editor.targetID = &id
+		editor.edited = true
+		editor.targetID = &targetID
 		if core.IsContainerTarget(targets[targetID]) {
 			d.validateWizardResources(wizard)
 		}
-		return DashboardActionNone{}
+		return
 	}
-	action := d.prepareWizardTarget(wizard)
-	if core.IsContainerTarget(targets[targetID]) {
+	d.prepareWizardTarget(wizard)
+}
+
+// prepareWizardTarget starts the size over for the target just chosen. The
+// size a session being resumed or moved already ran with is that session's
+// own, so it carries over, clamped to the host. Anything else is left unset:
+// the daemon resolves the default size when it admits the launch, and the
+// wizard only shows it (wizardDefaultSize).
+func (d *DashboardState) prepareWizardTarget(wizard WizardDraft) {
+	targetID := wizard.TargetID(d)
+	target := d.config.Get().Targets[targetID]
+	allocation, failure := wizard.SizingMut()
+	*allocation, *failure = nil, nil
+	editor := wizard.ResourceEditorMut()
+	*editor = ResourceEditor{targetID: &targetID}
+	wizard.FormMut().ForgetDraftPart("resources")
+	if _, ec2 := target.(core.TargetTemplateAwsEc2); ec2 {
+		notice := core.LegacyEC2TargetNotice
+		*failure = &notice
+		return
+	}
+	if previous, ok := wizard.PreviousAllocation(d).(core.SessionResourceAllocationContainer); ok && core.IsContainerTarget(target) {
+		size := core.ClampContainerSize(core.HostContainerSize(previous), d.containerLimits(targetID))
+		editor.reset(core.SessionResourceAllocationContainer(size))
+		editor.edited = true
 		d.validateWizardResources(wizard)
 	}
-	return action
-}
-
-func (d *DashboardState) prepareWizardTarget(wizard WizardDraft) DashboardAction {
-	previous := wizard.PreviousAllocation(d)
-	targetIndex := wizard.Target(d)
-	prepared, sizingError, action := d.prepareTarget(targetIndex, previous)
-	allocation, failure := wizard.SizingMut()
-	*allocation = prepared
-	*failure = sizingError
-	targetID := nthKey(d.config.Get().Targets, targetIndex)
-	editor := wizard.ResourceEditorMut()
-	editor.reset(wizard.ResourceAllocation())
-	editor.targetID = &targetID
-	return action
-}
-
-// prepareTarget is the sizing for the target at targetIndex. A container
-// previous allocation — the size a session being resumed or moved already
-// ran with — is explicit for that session and wins outright, clamped to
-// the host. Otherwise the resolver picks among the target's configured
-// size, the remembered host size, and the baseline; the bundle tier
-// stays nil here — a bundle's configured size does not size sessions
-// from the wizard. Rust writes the allocation and sizing error through
-// `&mut Option` parameters; Go returns them (nil for None) with the
-// action.
-func (d *DashboardState) prepareTarget(targetIndex int, previous core.SessionResourceAllocation) (allocation core.SessionResourceAllocation, sizingError *string, action DashboardAction) {
-	targets := d.config.Get().Targets
-	targetID := nthKey(targets, targetIndex)
-	target := targets[targetID]
-	switch target.(type) {
-	case core.TargetTemplateLocalPodman,
-		core.TargetTemplateLocalDocker,
-		core.TargetTemplateAppleContainer,
-		core.TargetTemplateSshPodman,
-		core.TargetTemplateSshDocker,
-		core.TargetTemplateSshAppleContainer,
-		core.TargetTemplateSshNitro:
-		var limits *core.HostContainerSize
-		if host := d.hostLimits(targetID); host != nil {
-			limits = &core.HostContainerSize{Cpus: host.Cpus, MemoryBytes: host.MemoryBytes}
-		}
-		if container, ok := previous.(core.SessionResourceAllocationContainer); ok {
-			size := core.ClampContainerSize(core.HostContainerSize(container), limits)
-			return core.SessionResourceAllocationContainer(size), nil, DashboardActionNone{}
-		}
-		var templateDefault *core.HostContainerSize
-		if container := target.Container(); container != nil {
-			templateDefault = container.DefaultHostContainerSize()
-		}
-		resolved := core.ResolveDefaultContainerSize(core.ContainerSizeDefaults{
-			Bundle:     nil,
-			Target:     templateDefault,
-			Remembered: d.rememberedContainerSize(target),
-			Limits:     limits,
-		})
-		return core.SessionResourceAllocationContainer(resolved.Size), nil, DashboardActionNone{}
-	case core.TargetTemplateAwsEc2:
-		notice := core.LegacyEC2TargetNotice
-		return nil, &notice, DashboardActionNone{}
-	case core.TargetTemplateLocalBare, core.TargetTemplateSshBare:
-	}
-	// A bare target, local or over SSH, has no size to set.
-	return nil, nil, DashboardActionNone{}
-}
-
-// rememberedContainerSize is the size remembered for target's host, or nil
-// when the host has none (or the target takes no sized host).
-func (d *DashboardState) rememberedContainerSize(target core.TargetTemplate) *core.HostContainerSize {
-	if host, ok := core.ContainerSizeHost(target); ok {
-		if size, ok := d.state.Get().ContainerSizes.Get(host); ok {
-			return &size
-		}
-	}
-	return nil
 }
 
 // hostLimits is the logical cores and total memory of the host that runs
@@ -558,6 +493,15 @@ func (d *DashboardState) hostLimits(targetID string) *HostLimits {
 		return &HostLimits{Cpus: detail.Reading.LogicalCores, MemoryBytes: detail.Reading.MemoryTotalBytes}
 	}
 	return nil
+}
+
+// containerLimits is the most a container on targetID's host may have: the
+// totals its RAM budget was worked out from, else hostLimits.
+func (d *DashboardState) containerLimits(targetID string) *core.HostContainerSize {
+	if capacity := d.hostContainerCapacity(targetID); capacity != nil {
+		return &capacity.Total
+	}
+	return (*core.HostContainerSize)(d.hostLimits(targetID))
 }
 
 func (d *DashboardState) hostContainerCapacity(targetID string) *core.HostContainerCapacity {
@@ -594,22 +538,20 @@ func (d *DashboardState) SetContainerCapacities(capacities map[string]wiretypes.
 	d.refreshWizardResourceLimits(slices.Sorted(maps.Keys(affected)))
 }
 
+// validateWizardResources checks the size the user gave. A default is not
+// checked here: the review warns when it does not fit, and the daemon
+// decides.
 func (d *DashboardState) validateWizardResources(wizard WizardDraft) {
-	targets := d.config.Get().Targets
+	if !wizard.ResourceEditor().edited {
+		return
+	}
 	targetID := wizard.TargetID(d)
-	_, usesRemaining := wizard.RememberContainerSize()
-	capacity := d.hostContainerCapacity(targetID)
+	startsNew := wizard.StartsNewSession()
 	// Remaining capacity is advisory except where RAM has a hard limit.
 	// Editors still cap values at the physical host totals. Only a new
 	// session is refused here: a resumed or moved session may already be
 	// counted in the projection, and the daemon excludes it when deciding.
-	var limits *HostLimits
-	if capacity != nil {
-		limits = &HostLimits{Cpus: capacity.Total.Cpus, MemoryBytes: capacity.Total.MemoryBytes}
-	} else {
-		limits = d.hostLimits(targetID)
-	}
-	value, err := wizard.ResourceEditor().allocation(limits, usesRemaining)
+	value, err := wizard.ResourceEditor().allocation((*HostLimits)(d.containerLimits(targetID)), startsNew)
 	allocation, failure := wizard.SizingMut()
 	if err != nil {
 		*allocation = nil
@@ -618,12 +560,9 @@ func (d *DashboardState) validateWizardResources(wizard WizardDraft) {
 		return
 	}
 	*failure = nil
-	if capacity != nil && usesRemaining {
-		if template, ok := targets[targetID]; ok {
-			if reason, hard := core.ContainerMemoryHardLimitReason(template); hard && capacity.Refuses(value, true) {
-				message := capacity.RefusalMessage(value, reason.Explanation())
-				*failure = &message
-			}
+	if startsNew {
+		if message, refused := d.containerSizeRefusal(targetID, value); refused {
+			*failure = &message
 		}
 	}
 	if *failure == nil {

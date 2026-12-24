@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"math"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -1228,7 +1229,9 @@ func defaultNamedMachinePrefix() string { return LegacyWorkspacePrefix }
 
 // validateWorkspacePrefix rejects a remote workspace directory that would
 // escape the login home or name the home itself. Shared by SSH machines and
-// the targets that resolve from them so both report the same rule.
+// the targets that resolve from them so both report the same rule. It is the
+// rule for loading a file, looser than the one for creating a session;
+// Config.ValidateEditFrom holds a changed prefix to that one.
 func validateWorkspacePrefix(workspacePrefix string, format l10n.Text, args ...any) error {
 	unsafe := workspacePrefix == ""
 	for _, component := range pathComponents(workspacePrefix) {
@@ -1907,6 +1910,33 @@ func OffersAttachedDirectories(template TargetTemplate) bool {
 	_, ok := MountHistoryHost(template)
 	_, nitro := template.(TargetTemplateSshNitro)
 	return ok && !nitro
+}
+
+// RequestedContainerSettings is the size and directories a Resume or Move of an
+// existing session names for target. A bare target takes neither and the daemon
+// refuses a request that names them, so there it names none: the daemon then
+// starts without the session's saved ones and says so in the conversation.
+func RequestedContainerSettings(target TargetTemplate, size SessionResourceAllocation, mounts []AdditionalMount) (SessionResourceAllocation, *[]AdditionalMount) {
+	if target != nil && IsBareProjectTarget(target) {
+		return nil, nil
+	}
+	requested := append([]AdditionalMount{}, mounts...)
+	return size, &requested
+}
+
+// SameTargetMachine reports whether two definitions of a target start sessions
+// in the same kind of environment on the same machine, so what was chosen or
+// checked under one still holds under the other. Other settings, such as the
+// image, may differ.
+func SameTargetMachine(left, right TargetTemplate) bool {
+	if reflect.TypeOf(left) != reflect.TypeOf(right) {
+		return false
+	}
+	from, to := targetTemplateSSHConnection(left), targetTemplateSSHConnection(right)
+	if from == nil || to == nil {
+		return from == to
+	}
+	return from.Os == to.Os && SameSshConnection(*from, *to)
 }
 
 // ProjectHistoryHost is the host key whose project-directory history belongs

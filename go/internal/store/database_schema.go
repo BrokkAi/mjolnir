@@ -6573,6 +6573,19 @@ PRAGMA user_version=%[1]d;`, mirrorManifestRevision)); err != nil {
 		}
 	}
 
+	// Compatible: it changes nothing. A store may already hold any of the three
+	// migrations below from a build that numbered them 218 to 220. Each one can
+	// run again.
+	for revision := max(version, activityDismissedRepliesRevision) + 1; revision <= ambiguousRevision; revision++ {
+		if _, err := connection.Exec(fmt.Sprintf(`BEGIN IMMEDIATE;
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+             PRAGMA user_version=%[1]d;
+             COMMIT;`, revision)); err != nil {
+			return err
+		}
+	}
+
 	// Compatible: a new table beside session_turn_usage, which keeps its rows
 	// and its meaning. An older build ignores the table; it only counts each
 	// quiet turn as a started turn without a completion report, because it
@@ -6593,6 +6606,20 @@ PRAGMA user_version=%[1]d;`, mirrorManifestRevision)); err != nil {
                  VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
              PRAGMA user_version=%[1]d;
              COMMIT;`, quietTurnUsageRevision)); err != nil {
+			return err
+		}
+	}
+
+	if version < unfinishedTurnsRevision {
+		if err := migrateUnfinishedTurns(connection); err != nil {
+			return err
+		}
+	}
+
+	// Compatible: older daemons leave the column NULL, which recovery reads as
+	// a wake that recorded no source, and they ignore a value they find.
+	if version < parkedSourceRevision {
+		if err := migrateParkedSource(connection); err != nil {
 			return err
 		}
 	}

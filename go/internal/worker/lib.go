@@ -23,7 +23,6 @@ import (
 	"maps"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -72,15 +71,9 @@ func childCommand(program string, args []string, environment map[string]string) 
 		command.Env = append(command.Env, name+"="+environment[name])
 	}
 	if path, ok := core.LookupEnvironment(environment, "PATH"); ok && !strings.ContainsAny(program, `/\`) {
-		for _, directory := range filepath.SplitList(path) {
-			if directory == "" {
-				directory = "."
-			}
-			if resolved, err := exec.LookPath(filepath.Join(directory, program)); err == nil {
-				command.Path = resolved
-				command.Err = nil
-				break
-			}
+		if resolved, found := core.LookPathIn(program, path); found {
+			command.Path = resolved
+			command.Err = nil
 		}
 	}
 	return command

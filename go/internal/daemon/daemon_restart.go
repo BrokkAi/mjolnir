@@ -76,8 +76,10 @@ func (r *RuntimeState) startRestartSession(ctx context.Context, sessionID string
 	}
 	key := string(encoded)
 	accepted, acceptance := async.NewWatch[*async.Result[struct{}]](nil)
+	start := lifecycleStartRequest(key, &workspaceID, control)
+	start.wakesParked = true
 	operation, err := r.admitPreparedLifecycle(ctx, sessionID, lifecycleKindRestart,
-		lifecycleStartRequest(key, &workspaceID, control),
+		start,
 		acceptance,
 		func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission) (daemonLifecycleResult, error) {
 			// The acceptance sender ends with the work, accepted or not.
@@ -87,12 +89,13 @@ func (r *RuntimeState) startRestartSession(ctx context.Context, sessionID string
 			if err != nil {
 				return nil, err
 			}
-			moveOperation, err := store.LoadMoveOperation(sessionID)
-			if err != nil {
+			if err := refuseRestartDuringMove(sessionID); err != nil {
 				return nil, err
 			}
-			if core.WorkerRestartMachineAdmission(moveOperation != nil && moveOperation.HoldsSourceEnvironment(), false) != core.WorkerRestartMachineEffectWriteIntent {
-				return nil, errors.New("a Move still owns this environment; retry Move on its recorded destination")
+			// Decided under this lifecycle's admission, so a suspend that
+			// finished while the request waited is seen here.
+			if session := loaded.State.Sessions.GetShared(sessionID); session != nil && !session.State.AdmitsRestart() {
+				return nil, core.RestartRefusal(sessionID, session.State, session.HasRecoveryCopy())
 			}
 			executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
 			if err := loaded.RestartSessionWorker(ctx, &sessionAdmission, sessionID, &executor, &state.sessionManager, true, func() {
@@ -110,8 +113,9 @@ func (r *RuntimeState) startRestartSession(ctx context.Context, sessionID string
 		return startedLifecycle{}, err
 	}
 	// The work gives the hold up when it ends. A request that joined an
-	// identical Restart already running, or whose task ended before it ran
-	// the work, never runs it; the hold then ends with the lifecycle's result.
+	// identical Restart already running, that became or joined a wake, or whose
+	// task ended before it ran the work, never runs it; the hold then ends with
+	// the lifecycle's result.
 	result := operation.result.Clone()
 	goLogged("restart workspace admission", func() {
 		defer result.Close()
@@ -124,6 +128,20 @@ func (r *RuntimeState) startRestartSession(ctx context.Context, sessionID string
 		accepted.Close()
 	})
 	return operation, nil
+}
+
+// refuseRestartDuringMove refuses while an unfinished Move holds the session's
+// source environment for a retry. Call it under the session's worker permit, or
+// under the owner lock while no lifecycle runs.
+func refuseRestartDuringMove(sessionID string) error {
+	operation, err := store.LoadMoveOperation(sessionID)
+	if err != nil {
+		return err
+	}
+	if core.WorkerRestartMachineAdmission(operation != nil && operation.HoldsSourceEnvironment(), false) != core.WorkerRestartMachineEffectWriteIntent {
+		return errors.New("a Move still owns this environment; retry Move on its recorded destination")
+	}
+	return nil
 }
 
 // Recover an accepted Restart after a daemon replacement. Its durable
@@ -249,47 +267,8 @@ func (r *RuntimeState) restartAdmittedInner(ctx context.Context, sessionAdmissio
 	loaded := reload.controller
 	slog.Info("starting daemon-owned Restart", "session_id", sessionID, "operation_id", intent.OperationID, "phase", intent.Phase)
 
-	if plan := intent.ContainerUpgrade; plan != nil {
-		executor := newDaemonStageReportingExecutor(control.executor(), r, sessionID)
-		if err := executor.BeginResumableWork(); err != nil {
-			return nil, err
-		}
-		if !plan.ImagePinReserved {
-			plan.ImagePinReserved = true
-			if err := store.PrepareContainerUpgrade(sessionID, intent.OperationID, *plan); err != nil {
-				return nil, err
-			}
-		}
-		if err := func() error {
-			stage := core.NewProvisionStageGuard(&executor, core.ProvisionStage{Kind: core.ProvisionStagePullingImage})
-			defer stage.End()
-			if err := plan.Prepare(&executor); err != nil {
-				return err
-			}
-			return store.PrepareContainerUpgrade(sessionID, intent.OperationID, *plan)
-		}(); err != nil {
-			return nil, err
-		}
-		operationID := intent.OperationID
-		if err := loaded.UpgradeContainerWorker(ctx, sessionAdmission, sessionID, plan,
-			intent.Phase == store.SessionRestartPhaseRecreatingContainer,
-			&executor, &r.sessionManager,
-			func() (bool, error) { return r.tryCommitContainerUpgrade(sessionID, operationID) }); err != nil {
-			return nil, err
-		}
-		if err := loaded.RecordContainerUpgrade(sessionID, plan); err != nil {
-			return nil, err
-		}
-		if err := core.ReachTestHook("container_upgrade_worker_ready_before_retirement"); err != nil {
-			return nil, err
-		}
-		if err := plan.Finish(sessionID, &executor); err != nil {
-			return nil, err
-		}
-		if err := r.releaseRestartIntent(ctx, sessionID, operationID); err != nil {
-			return nil, err
-		}
-		return daemonLifecycleResultDone{}, nil
+	if intent.ContainerUpgrade != nil {
+		return r.upgradeContainerAdmitted(ctx, sessionAdmission, &loaded, control, intent, nil)
 	}
 
 	// A completed in-place restore or fallback resume can only be Running
@@ -462,6 +441,81 @@ func (r *RuntimeState) bindRestartIntent(sessionID string, intentID string) erro
 		active.restartIntent = &held
 		return nil
 	})
+}
+
+// Keep the accepted configuration even if config.toml changed during staging.
+func reloadAcceptedController(loaded *controller.Controller) (controller.Controller, error) {
+	saved, err := store.LoadState()
+	return controller.Controller{Config: loaded.Config, State: saved}, err
+}
+
+func (r *RuntimeState) upgradeContainerAdmitted(ctx context.Context, sessionAdmission *core.SessionAdmission, loaded *controller.Controller, control LifecycleControl, intent store.SessionRestartIntent, prepared *controller.PreparedWorker) (daemonLifecycleResult, error) {
+	plan := intent.ContainerUpgrade
+	sessionID := intent.SessionID
+	executor := newDaemonStageReportingExecutor(control.executor(), r, sessionID)
+	if err := executor.BeginResumableWork(); err != nil {
+		return nil, err
+	}
+	if prepared == nil {
+		if !plan.ImagePinReserved {
+			plan.ImagePinReserved = true
+			if err := store.PrepareContainerUpgrade(sessionID, intent.OperationID, *plan); err != nil {
+				return nil, err
+			}
+		}
+		if err := func() error {
+			stage := core.NewProvisionStageGuard(&executor, core.ProvisionStage{Kind: core.ProvisionStagePullingImage})
+			defer stage.End()
+			if err := plan.Prepare(&executor); err != nil {
+				return err
+			}
+			return store.PrepareContainerUpgrade(sessionID, intent.OperationID, *plan)
+		}(); err != nil {
+			return nil, err
+		}
+	}
+	operationID := intent.OperationID
+	worker := controller.LifecycleWorker{Prepared: prepared, Request: &lifecyclePreparation{
+		prepare: func(ctx context.Context, cancelled *atomic.Bool) (*controller.PreparedWorker, error) {
+			return prepareWindowsBeforeAdmission(ctx, control.shutdown, cancelled, 0, false, func(ctx context.Context, inner core.CancellableProcessExecutor) (*controller.PreparedWorker, error) {
+				executor := newDaemonStageReportingExecutor(inner, r, sessionID)
+				return loaded.PrepareContainerWorker(ctx, sessionID, plan, &executor), nil
+			})
+		},
+		settle: func(ctx context.Context, state *RuntimeState, id string, control LifecycleControl, admission core.SessionAdmission, prepared *controller.PreparedWorker) (daemonLifecycleResult, error) {
+			saved, err := store.LoadSessionRestart(id)
+			if err != nil {
+				return nil, err
+			}
+			if saved == nil || saved.OperationID != operationID || saved.ContainerUpgrade == nil {
+				return nil, errors.New("container upgrade changed during worker preparation")
+			}
+			current, err := reloadAcceptedController(loaded)
+			if err != nil {
+				return nil, err
+			}
+			return state.upgradeContainerAdmitted(ctx, &admission, &current, control, *saved, prepared)
+		},
+	}}
+	if err := loaded.UpgradeContainerWorker(ctx, sessionAdmission, sessionID, plan,
+		intent.Phase == store.SessionRestartPhaseRecreatingContainer,
+		&executor, &r.sessionManager,
+		func() (bool, error) { return r.tryCommitContainerUpgrade(sessionID, operationID) }, worker); err != nil {
+		return nil, err
+	}
+	if err := loaded.RecordContainerUpgrade(sessionID, plan); err != nil {
+		return nil, err
+	}
+	if err := core.ReachTestHook("container_upgrade_worker_ready_before_retirement"); err != nil {
+		return nil, err
+	}
+	if err := plan.Finish(sessionID, &executor); err != nil {
+		return nil, err
+	}
+	if err := r.releaseRestartIntent(ctx, sessionID, operationID); err != nil {
+		return nil, err
+	}
+	return daemonLifecycleResultDone{}, nil
 }
 
 // tryCommitContainerUpgrade decides, under the lifecycle owner, whether the

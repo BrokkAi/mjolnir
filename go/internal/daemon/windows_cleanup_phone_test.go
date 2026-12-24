@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -32,11 +33,14 @@ func TestCancelledPhoneCreateStopsWindowsCleanupPreparation(t *testing.T) {
 	}
 	marker := filepath.Join(dir, "upload-started")
 	t.Setenv("MJ_TEST_BLOCKED_UPLOAD", marker)
+	// The upload hangs until it is cancelled. It also ends by itself once its
+	// directory or this process is gone, which covers a killed test.
+	t.Setenv("MJ_TEST_OWNER_PID", strconv.Itoa(os.Getpid()))
 	script := `#!/bin/sh
 printf 'MJOLNIR-SSH-SESSION-STARTED\n'
 case "$*" in
  *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
- *tar.exe*) cat >/dev/null; : > "$MJ_TEST_BLOCKED_UPLOAD"; while :; do sleep 1; done;;
+ *tar.exe*) cat >/dev/null; : > "$MJ_TEST_BLOCKED_UPLOAD"; while [ -e "$MJ_TEST_BLOCKED_UPLOAD" ] && kill -0 "$MJ_TEST_OWNER_PID" 2>/dev/null; do sleep 1; done;;
  *--hel-run*) exit 1;;
  *) exit 0;;
 esac
@@ -78,7 +82,19 @@ esac
 	publisher, publication := async.NewOneshot[async.Result[struct{}]]()
 	defer publisher.Drop()
 	result := make(chan error, 1)
+	finished := make(chan struct{})
+	// However the test ends, the create and its upload end before the
+	// directories they use are removed.
+	t.Cleanup(func() {
+		control.RequestCancel("test cleanup")
+		select {
+		case <-finished:
+		case <-time.After(daemonTestWait):
+			t.Error("create did not stop during cleanup")
+		}
+	})
 	go func() {
+		defer close(finished)
 		_, _, _, err := state.StartCreateSessionControlled(t.Context(), request, control, publication, nil, false, core.ContainerSizeOverride{})
 		result <- err
 	}()

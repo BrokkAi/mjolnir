@@ -112,7 +112,8 @@ func (r *RuntimeState) requestLifecycleCancel(sessionID string, expectedKind *li
 			durablePtr = &durable
 		}
 		active, ok := owner.lifecycle[sessionID]
-		if !ok {
+		// A finished operation is kept only to answer for its outcome.
+		if !ok || !active.isVisible() {
 			return nil, nil
 		}
 		if expectedKind != nil && *expectedKind != active.kind {

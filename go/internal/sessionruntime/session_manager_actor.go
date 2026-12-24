@@ -285,7 +285,12 @@ func storageWaitDetail(problem string, err error) string {
 // captureHarnessFailure binds a reported failure to the durable lifecycle
 // revision before applying it inside the actor loop. A later lifecycle write
 // rejects the transition.
-func captureHarnessFailure(ctx context.Context, target *sessiontypes.RelaySessionTarget, cause string) (*HarnessStartupFailure, error) {
+//
+// reported is whether the worker itself reported the failure, rather than the
+// actor's clock for old workers. A Disconnected record needs the report: it is
+// final for the worker, so an adoption still attaching cannot succeed, while
+// that adoption keeps its own deadline for a worker that only stays silent.
+func captureHarnessFailure(ctx context.Context, target *sessiontypes.RelaySessionTarget, cause string, reported bool) (*HarnessStartupFailure, error) {
 	id := target.SessionID
 	var expectedTarget core.TargetLocator
 	if target.WorkerRecovery != nil {
@@ -299,11 +304,13 @@ func captureHarnessFailure(ctx context.Context, target *sessiontypes.RelaySessio
 		if record == nil {
 			return async.Result[*HarnessStartupFailure]{}
 		}
-		if record.State != core.SessionStateRunning ||
+		settles := record.State == core.SessionStateRunning ||
+			(reported && record.State == core.SessionStateDisconnected)
+		if !settles ||
 			(expectedTarget != nil && !core.ValueEqual(record.Target, expectedTarget)) {
 			return async.Result[*HarnessStartupFailure]{}
 		}
-		return async.Result[*HarnessStartupFailure]{Value: &HarnessStartupFailure{Cause: cause, ObservedUpdatedAt: record.UpdatedAt}}
+		return async.Result[*HarnessStartupFailure]{Value: &HarnessStartupFailure{Cause: cause, ObservedState: record.State, ObservedUpdatedAt: record.UpdatedAt}}
 	})
 	captured, err := capturing.Join(ctx)
 	if err != nil {
@@ -1469,7 +1476,7 @@ func (a *sessionActor) tickSucceeded(tick tickSync) {
 func (a *sessionActor) recordHarnessFailure(cause string) {
 	id := a.target.SessionID
 	applied, err := func() (bool, error) {
-		failure, err := captureHarnessFailure(a.ctx, &a.target, cause)
+		failure, err := captureHarnessFailure(a.ctx, &a.target, cause, a.connection.OperationalState().HarnessPreparationFailed())
 		if err != nil {
 			return false, err
 		}
@@ -1491,7 +1498,8 @@ func (a *sessionActor) recordHarnessFailure(cause string) {
 	case applied:
 		a.harnessReadiness.Applied()
 	default:
-		slog.Warn("harness failure rejected by lifecycle or record revision; retrying after a later successful sync", "session_id", id)
+		// Another owner has the record, or it moved on: that is expected.
+		slog.Debug("harness failure rejected by lifecycle or record revision; retrying after a later successful sync", "session_id", id)
 	}
 }
 
@@ -1739,6 +1747,10 @@ func (a *sessionActor) recoverWorker(cause error) {
 	case WorkerRecoveryOutcomeKindStarting:
 		slog.Debug("relay worker is still starting; leaving it running", "session_id", id)
 		a.publishFailure(viewUnreachable(fmt.Sprintf("%v; relay worker is still recovering its durable state, so it was not restarted", cause)))
+		a.schedule.after(reconnectDelay(a.reconnectDelayBase(), a.failures))
+	case WorkerRecoveryOutcomeKindMoveOwnsBoot:
+		slog.Debug("Move recovery owns the pending worker start; leaving it", "session_id", id)
+		a.publishFailure(viewUnreachable(fmt.Sprintf("%v; the session's Move is still starting the worker, so it was not restarted", cause)))
 		a.schedule.after(reconnectDelay(a.reconnectDelayBase(), a.failures))
 	case WorkerRecoveryOutcomeKindAdmissionRefused:
 		refusal := outcome.AdmissionRefused

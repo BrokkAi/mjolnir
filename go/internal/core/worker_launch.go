@@ -304,8 +304,9 @@ const WorkerPeerFile = "peer.json"
 // wake is delivered, or when the worker is parked.
 const DaemonReturnNoticeFile = "daemon-return-notice.json"
 
-// WorkerPeerInfo is what a colocated peer worker needs to know about this
-// session.
+// WorkerPeerInfo is what a colocated peer worker, and recovery, need to know
+// about this session. Workers of every build ignore a field they do not know
+// here, while WorkerOwnership refuses one.
 type WorkerPeerInfo struct {
 	SessionID       string        `json:"session_id"`
 	ParentSessionID *string       `json:"parent_session_id,omitempty"`
@@ -314,6 +315,11 @@ type WorkerPeerInfo struct {
 	Oracle          bool          `json:"oracle" serde:"default"`
 	TaskName        *string       `json:"task_name,omitempty"`
 	ReportDir       *string       `json:"report_dir,omitempty"`
+	// Workspace is the directory a bare SSH session owns on its host, as its
+	// locator records it, for recovery to find once the session's record is
+	// lost. It is absent for every other target, for a sub-agent in its
+	// parent's workspace, and in files from older builds.
+	Workspace *string `json:"workspace,omitempty"`
 }
 
 func (i *WorkerPeerInfo) UnmarshalJSON(data []byte) error {

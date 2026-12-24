@@ -746,7 +746,7 @@ func TestCodexPathGrantsStayOnTheProfilesOwnMachine(t *testing.T) {
 			home := t.TempDir()
 			path := filepath.Join(home, "config.toml")
 			writeFixture(t, path, []byte(codexPathGrantConfig))
-			omitted, err := OmitCodexPathGrants(home, &test.backend)
+			omitted, err := OmitProfilePathGrants(core.HarnessKindCodex, home, &test.backend)
 			if err != nil {
 				t.Fatal(err)
 			}

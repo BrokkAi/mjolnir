@@ -188,7 +188,7 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 	if err != nil {
 		return nil, err
 	}
-	miseData := accountMiseData(harness, account, environment)
+	miseData := accountMiseData(core.ThisMachineOS(), harness, account, environment, harnessinstall.ContainerHome())
 	applyEnvOverrides(environment, miseData)
 	applyEnvOverrides(spec.Environment, miseData)
 	for _, name := range append([]string{core.WorkerTelemetryCapture, core.WorkerTelemetryConsent}, core.JevPrivateEnvironment...) {
@@ -384,28 +384,39 @@ func prepareNodeEntrypoints(ctx context.Context, launch *PreparedHarnessLaunch, 
 	return nil
 }
 
-// accountMiseData is the MISE_DATA_DIR a harness needs so that mise keeps
-// finding the account's installed tools. Muse and OpenCode run with
-// XDG_DATA_HOME in their staged home, where mise would otherwise look (#2225).
-// nil for other harnesses, and when environment already names a directory.
+// accountMiseData is what a harness needs so that mise keeps finding the
+// tools installed outside the session:
+//
+//   - MISE_DATA_DIR for Muse and OpenCode, which run with XDG_DATA_HOME in
+//     their staged home, where mise would otherwise look (#2225).
+//   - MISE_SHARED_INSTALL_DIRS for tools under a container's own home, unless
+//     environment already names shared directories (#2254).
+//
+// It is empty when environment already names a data directory.
 //
 // It is decided at launch because only then is it known whether the checkout
 // has a recipe: projectToolsApplyEnvironment has already named the project
-// tools' directory if it does. It goes into the launch and never into the
-// session's config, where a recipe added later would take it for the image's
-// choice.
-func accountMiseData(harness core.HarnessKind, account, environment map[string]string) map[string]string {
-	if !harness.NestedHome() {
-		return nil
+// tools' directory if it does. Such a session must not get the shared tools
+// either: mise would report the recipe's tools as present and never create
+// the shims that session has on PATH. The result goes into the launch and
+// never into the session's config, where a recipe added later would take it
+// for the image's choice.
+func accountMiseData(host core.SshHostOs, harness core.HarnessKind, account, environment map[string]string, containerHome string) map[string]string {
+	settings := map[string]string{}
+	if directory, _ := core.LookupEnvironmentForTarget(environment, "MISE_DATA_DIR", host); directory != "" {
+		return settings
 	}
-	if directory, _ := core.LookupEnvironment(environment, "MISE_DATA_DIR"); directory != "" {
-		return nil
+	if harness.NestedHome() {
+		if directory := harnessinstall.MiseDataDirectory(host, account); directory != "" {
+			settings["MISE_DATA_DIR"] = directory
+		}
 	}
-	directory := harnessinstall.MiseDataDirectory(account)
-	if directory == "" {
-		return nil
+	if shared, _ := core.LookupEnvironmentForTarget(environment, "MISE_SHARED_INSTALL_DIRS", host); shared == "" {
+		if installs := harnessinstall.ContainerMiseInstalls(account, containerHome); installs != "" {
+			settings["MISE_SHARED_INSTALL_DIRS"] = installs
+		}
 	}
-	return map[string]string{"MISE_DATA_DIR": directory}
+	return settings
 }
 
 // launchEnvironment is the environment a launch starts from: the login
@@ -429,7 +440,7 @@ func launchEnvironment(ctx context.Context, overrides map[string]string) (map[st
 // PATH entries, so they must not expose cwd.
 func resolveRelativePathEntries(path string, cwd string) (string, error) {
 	var entries []string
-	for _, entry := range toolCacheSplitPaths(path) {
+	for _, entry := range core.SplitPathListForTarget(path, core.ThisMachineOS()) {
 		if runtime.GOOS == "windows" && entry == "" {
 			continue
 		}
@@ -438,7 +449,7 @@ func resolveRelativePathEntries(path string, cwd string) (string, error) {
 		}
 		entries = append(entries, entry)
 	}
-	return toolCacheJoinPaths(entries)
+	return core.JoinPathListForTarget(entries, core.ThisMachineOS())
 }
 
 // freezeNodeEntrypoints keeps Mjolnir's JavaScript entrypoints independent
@@ -643,13 +654,13 @@ func primarySupervisorSpec(config *core.WorkerLaunchConfig) AcpSupervisorSpec {
 // prepareReviewGate records each repository's session start and, for a
 // gated primary, installs the before-push hook; it returns notices for the
 // user.
-func prepareReviewGate(launch *core.WorkerLaunchConfig) ([]string, error) {
+func prepareReviewGate(launch *core.WorkerLaunchConfig) ([]l10n.Message, error) {
 	if !launch.PreparesReview() {
-		return []string{}, nil
+		return nil, nil
 	}
-	notices := []string{}
+	var notices []l10n.Message
 	if !launch.ReviewTools() {
-		notices = append(notices, fmt.Sprintf("Before-push review is not available for %s; this session runs without review.", launch.Harness.DisplayName()))
+		notices = append(notices, l10n.Msg("Before-push review is not available for %s; this session runs without review.", launch.Harness.DisplayName()))
 		return notices, nil
 	}
 	runner := workerreview.NewBoundedGit(workerreview.WorkspaceStateTimeout)
@@ -666,24 +677,24 @@ func prepareReviewGate(launch *core.WorkerLaunchConfig) ([]string, error) {
 		if !launch.ReviewGate() {
 			continue
 		}
-		var reason *string
+		var reason *l10n.Message
 		installed, err := workerreview.InstallPrePushHook(runner, repository)
 		if err != nil {
-			text := err.Error()
-			reason = &text
+			words := l10n.Msg("%s", err.Error())
+			reason = &words
 		} else {
 			switch installed := installed.(type) {
 			case workerreview.HookInstallRefusedExistingBackup:
-				text := fmt.Sprintf("%s already exists", installed.Path)
-				reason = &text
+				words := l10n.Msg("%s already exists", installed.Path)
+				reason = &words
 			case workerreview.HookInstallRefusedWorkTreeHooksDirectory:
-				text := fmt.Sprintf("%s is inside the work tree and is not ignored", installed.Path)
-				reason = &text
+				words := l10n.Msg("%s is inside the work tree and is not ignored", installed.Path)
+				reason = &words
 			case workerreview.HookInstallInstalled, workerreview.HookInstallRewritten:
 			}
 		}
 		if reason != nil {
-			notices = append(notices, fmt.Sprintf("Before-push review in %s: %s; the gate is not installed.", repository, *reason))
+			notices = append(notices, l10n.Msg("Before-push review in %s: %s; the gate is not installed.", repository, *reason))
 		}
 	}
 	return notices, nil

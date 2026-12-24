@@ -532,8 +532,8 @@ func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, id string, record *core
 			stop = wiretypes.SessionOfferReady
 		}
 	}
-	restart := wiretypes.SessionOfferNoRecoveryCopy
-	if state.IsActive() || hasRecoveryCopy {
+	restart := wiretypes.SessionOfferHidden
+	if state.AdmitsRestart() {
 		restart = operation
 	}
 	moveSession := wiretypes.SessionOfferHidden

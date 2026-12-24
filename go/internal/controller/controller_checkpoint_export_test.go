@@ -233,6 +233,18 @@ func TestAStoppedSessionWithEditsAndNoCommitsExportsAPatchThatAppliesToItsBase(t
 	}
 }
 
+// Hard-won: #2347: GIT_DIFF_OPTS in the environment took the context lines out of the patches, so the export could not rebuild the checkout.
+func TestAStoppedSessionExportsItsEditsWithGitDiffOptsInTheEnvironment(t *testing.T) {
+	fixture := newExportFixture(t, false)
+	record := stoppedExportSession(t, &fixture, exportOriginDeltaRepository(t, &fixture, ""))
+	managedExportRecord(&fixture, &record)
+	t.Setenv("GIT_DIFF_OPTS", "--unified=0")
+
+	patch, err := ExportCheckpointPatch(&record, core.ProcessExecutor{})
+	requireNoError(t, err)
+	assertPatchReproducesTheWork(t, &fixture, patch.Bytes, []string{"latin.txt", "both.txt", "blob.bin", "eol.txt"})
+}
+
 func TestAStoppedSessionExportsItsCommitsAndEditsFromTheBaseTheCheckpointRecorded(t *testing.T) {
 	// The export rebuilds the session's checkout on this host, whose
 	// core.autocrlf must not change the bytes the patch carries: true is

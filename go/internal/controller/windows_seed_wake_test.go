@@ -20,7 +20,7 @@ import (
 func TestWindowsWakePreparesSeedHelperBeforeSessionPermit(t *testing.T) {
 	const marker = "MJ_TEST_WINDOWS_WAKE_SEED_PREPARATION"
 	if os.Getenv(marker) == "" {
-		targets.NewIsolatedTest(targets.TestName("controller::tests", t.Name())).IsolatedStore(t.TempDir()).Env(marker, "1").Run()
+		targets.NewIsolatedTest(targets.TestName("controller::tests", t.Name())).IsolatedStore(t.TempDir()).Env(marker, "1").Run(t)
 		return
 	}
 	writer := store.InstallIsolatedTestWriter()
@@ -61,9 +61,9 @@ func TestWindowsWakePreparesSeedHelperBeforeSessionPermit(t *testing.T) {
 	defer cancel()
 	finished := make(chan error, 1)
 	go func() {
-		prepared, err := controller.PrepareWindowsWake(ctx, id, executor)
+		prepared := controller.PrepareWake(ctx, id, executor)
 		prepared.Close()
-		finished <- err
+		finished <- prepared.Err
 	}()
 	select {
 	case <-probe:
@@ -75,7 +75,7 @@ func TestWindowsWakePreparesSeedHelperBeforeSessionPermit(t *testing.T) {
 	}
 	admission := store.SessionAdmission(id)
 	defer admission.Release()
-	err = controller.UnparkSession(ctx, &admission, id, nil, executor, nil)
+	err = controller.UnparkSession(ctx, &admission, id, nil, nil, executor, nil)
 	if err == nil || !strings.Contains(err.Error(), "not prepared") {
 		t.Fatalf("unprepared Windows wake: %v", err)
 	}
@@ -90,7 +90,7 @@ func TestWindowsWakePreparesSeedHelperBeforeSessionPermit(t *testing.T) {
 func TestWindowsWakePromotesThePreparedWorkerBeforePublishingSettings(t *testing.T) {
 	const marker = "MJ_TEST_WINDOWS_WAKE_WORKER_ORDER"
 	if os.Getenv(marker) == "" {
-		targets.NewIsolatedTest(targets.TestName("controller::tests", t.Name())).IsolatedStore(t.TempDir()).Env(marker, "1").Run()
+		targets.NewIsolatedTest(targets.TestName("controller::tests", t.Name())).IsolatedStore(t.TempDir()).Env(marker, "1").Run(t)
 		return
 	}
 	writer := store.InstallIsolatedTestWriter()
@@ -156,12 +156,12 @@ func TestWindowsWakePromotesThePreparedWorkerBeforePublishingSettings(t *testing
 	}})
 	candidate, err := workerstaging.StageWorkerBinaryForUpgrade(executor, &backend, id, workerstaging.WorkerInstallHost{Path: source})
 	requireNoError(t, err)
-	prepared := &PreparedWindowsWake{Backend: backend, Candidate: candidate}
+	prepared := &PreparedWorker{Backend: backend, Candidate: candidate}
 	defer prepared.Close()
 	purposes = nil
 	admission := store.SessionAdmission(id)
 	defer admission.Release()
-	err = controller.UnparkSession(context.Background(), &admission, id, nil, executor, prepared)
+	err = controller.UnparkSession(context.Background(), &admission, id, nil, nil, executor, prepared)
 	if !errors.Is(err, refused) {
 		t.Fatalf("wake: %v after %q", err, purposes)
 	}

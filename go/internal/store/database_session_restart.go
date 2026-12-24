@@ -567,6 +567,17 @@ func ensureContainerParentAvailable(conn Queryer, member string) error {
 	return nil
 }
 
+// EnsureContainerParentAvailable refuses while the session's environment is
+// being replaced, for a caller about to use its running container.
+func EnsureContainerParentAvailable(sessionID string) error {
+	reader, err := openReader(DatabasePath())
+	if err != nil {
+		return err
+	}
+	defer reader.Close()
+	return ensureContainerParentAvailable(reader, sessionID)
+}
+
 // ensureNoPeerContainerUpgrade refuses while another member's replacement
 // owns the environment. An environment replacement may boot its own worker
 // before releasing its intent. Other members of the environment must wait

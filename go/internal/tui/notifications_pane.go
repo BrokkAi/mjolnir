@@ -94,36 +94,26 @@ type NotificationsPane struct {
 	// selection surface; it changes with the message and not with the stream.
 	formTextGeneration uint64
 	textRows           *chat.SelectableText
-	// textSignature and textSignatureWidth identify the stream textRows was
-	// built from, so a redraw that changes neither reuses it untouched.
+	// textSignature identifies the text textRows was built from, so a redraw
+	// that does not change it reuses the rows untouched.
 	textSignature      uint64
-	textSignatureWidth int
 	textSignatureValid bool
 	// textSelection pins the stream text rows a Priority drag started on.
 	textSelection *priorityTextSelection
 	// textOnSelect installs the pin callback on the stream text surface.
 	textOnSelect func()
 	formText     *notificationFormText
-	// wrappedCache retains each event's last wrapped layout until it leaves the deck.
-	wrappedCache map[priorityCardKey]wrappedTextEntry
 	// submissions is the single shared tracker for in-flight and acknowledged
 	// elicitation/permission answers across all warm chats in this dashboard.
 	submissions *chat.ElicitationSubmissions
 }
 
-// wrappedTextEntry is one card text's wrapped rows, grouped by source
-// line, with the source line each group wraps.
-type wrappedTextEntry struct {
-	prefix   string
-	theme    core.UiTheme
-	ascii    bool
-	language l10n.Localizer
-	text     string
-	width    int
-	logical  []string
-	parts    []chat.SelectableText
-	hashes   []uint64
-	rows     int
+// wrappedText is one card text's wrapped rows, grouped by source line, with
+// the source line each group wraps.
+type wrappedText struct {
+	logical []string
+	parts   []chat.SelectableText
+	rows    int
 }
 
 // notificationMessageKey is where a message was read from.
@@ -1096,48 +1086,20 @@ func (d *DashboardState) syncNotificationSelection(entry *NotificationEntry) {
 	d.resetNotificationItem()
 }
 
-// Keep layouts for this tab and message reads still referenced by either
-// Priority projection.
-func (d *DashboardState) pruneNotificationCaches(deck []NotificationEntry) {
-	live := make(map[priorityCardKey]struct{}, len(deck))
-	for i := range deck {
-		live[deck[i].key()] = struct{}{}
-	}
-	maps.DeleteFunc(d.notifications.wrappedCache, func(key priorityCardKey, _ wrappedTextEntry) bool {
-		_, ok := live[key]
-		return !ok
-	})
-	d.pruneNotificationMessages()
-}
-
-// wrappedNotificationText wraps text to width, reusing the event's last
-// layout when neither its text nor the width changed. Scrolling and
-// redraws therefore never re-wrap a card whose words stayed put.
-func (d *DashboardState) wrappedNotificationText(key priorityCardKey, prefix, text string, width int) wrappedTextEntry {
-	pane := &d.notifications
-	if pane.wrappedCache == nil {
-		pane.wrappedCache = map[priorityCardKey]wrappedTextEntry{}
-	}
-	theme, ascii, language := chat.Current(), chat.ASCII(), l10n.Current()
-	if entry, ok := pane.wrappedCache[key]; ok && entry.prefix == prefix && entry.text == text && entry.width == width && entry.theme == theme && entry.ascii == ascii && entry.language == language {
-		return entry
-	}
-	entry := wrappedTextEntry{prefix: prefix, text: text, width: width, theme: theme, ascii: ascii, language: language}
+// wrapNotificationText wraps text to width, with prefix before the first line.
+func wrapNotificationText(prefix, text string, width int) wrappedText {
+	var wrapped wrappedText
 	for i, md := range chat.MarkdownLines(text, width, chat.Style{}) {
-		line, indent := md.Line, md.ContinuationIndent
+		line := md.Line
 		if i == 0 && prefix != "" {
 			line.Spans = append([]chat.Span{chat.RawSpan(prefix)}, line.Spans...)
 		}
-
-		part := chat.NewSelectableStyledText(line, width, indent)
-		content := line.String()
-		entry.rows += len(part.Rows())
-		entry.parts = append(entry.parts, part)
-		entry.logical = append(entry.logical, content)
-		entry.hashes = append(entry.hashes, priorityTextHash(content))
+		part := chat.NewSelectableStyledText(line, width, md.ContinuationIndent)
+		wrapped.rows += len(part.Rows())
+		wrapped.parts = append(wrapped.parts, part)
+		wrapped.logical = append(wrapped.logical, line.String())
 	}
-	pane.wrappedCache[key] = entry
-	return entry
+	return wrapped
 }
 
 // DisplayedNotificationSessionID is the session whose content the displayed

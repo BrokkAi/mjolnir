@@ -1159,10 +1159,16 @@ func rawLines(source string, style Style) []logicalLine {
 	for i, line := range pieces {
 		lines[i] = logicalLine{
 			line:               LineFrom(StyledSpan(line, style)),
-			continuationIndent: displayWidth(line[:len(line)-len(strings.TrimLeftFunc(line, unicode.IsSpace))]),
+			continuationIndent: leadingSpaceWidth(line),
 		}
 	}
 	return lines
+}
+
+// leadingSpaceWidth is the cells of the whitespace line opens with, which its
+// continuation rows repeat as their indent.
+func leadingSpaceWidth(line string) int {
+	return displayWidth(line[:len(line)-len(strings.TrimLeftFunc(line, unicode.IsSpace))])
 }
 
 // WrapStyledLine wraps a styled line to width terminal cells, keeping each
@@ -1175,6 +1181,179 @@ func rawLines(source string, style Style) []logicalLine {
 // clamp or a scrollbar.
 func WrapStyledLine(line Line, width, continuationIndent int) []Line {
 	return wrapLine(line, width, continuationIndent, nil, nil)
+}
+
+// plainRowCount is the rows WrapStyledLine makes of a line that is one span,
+// without building them. It follows rowFill.place, keeping only counts.
+func plainRowCount(text string, width, continuationIndent int) int {
+	width = max(width, 1)
+	if len(text) <= width {
+		// No character takes more cells than it has bytes.
+		return 1
+	}
+	continuationIndent = min(continuationIndent, max(width-1, 0))
+	rows := 0
+	// The current row's cells and graphemes, and its graphemes once trailing
+	// whitespace is trimmed.
+	cells, graphemes, trimmed := 0, 0, 0
+	startContinuation := func() {
+		cells, graphemes, trimmed = continuationIndent, continuationIndent, 0
+	}
+	place := func(token string, tokenCells, tokenGraphemes int, whitespace bool) {
+		switch {
+		case cells+tokenCells <= width:
+			cells += tokenCells
+			graphemes += tokenGraphemes
+			if !whitespace {
+				trimmed = graphemes
+			}
+		case whitespace:
+			if trimmed > 0 {
+				rows++
+			}
+			startContinuation()
+		case tokenCells+continuationIndent <= width:
+			if graphemes > continuationIndent {
+				rows++
+			}
+			startContinuation()
+			cells += tokenCells
+			graphemes += tokenGraphemes
+			trimmed = graphemes
+		default:
+			for token != "" {
+				size, clusterWidth, _ := nextCluster(token)
+				token = token[size:]
+				if cells+clusterWidth > width && graphemes > 0 {
+					rows++
+					startContinuation()
+				}
+				cells += clusterWidth
+				graphemes++
+				trimmed = graphemes
+			}
+		}
+	}
+	start, tokenCells, tokenGraphemes, tokenWhitespace := 0, 0, 0, false
+	for offset := 0; offset < len(text); {
+		size, clusterWidth, clusters := plainWord(text[offset:])
+		whitespace := false
+		if size == 0 {
+			size, clusterWidth, whitespace = nextCluster(text[offset:])
+			clusters = 1
+		}
+		if tokenGraphemes > 0 && whitespace != tokenWhitespace {
+			place(text[start:offset], tokenCells, tokenGraphemes, tokenWhitespace)
+			start, tokenCells, tokenGraphemes = offset, 0, 0
+		}
+		tokenWhitespace = whitespace
+		tokenCells += clusterWidth
+		tokenGraphemes += clusters
+		offset += size
+	}
+	if tokenGraphemes > 0 {
+		place(text[start:], tokenCells, tokenGraphemes, tokenWhitespace)
+	}
+	if trimmed > 0 || rows == 0 {
+		rows++
+	}
+	return rows
+}
+
+// plainWord is the run of visible characters text opens with that are
+// certainly grapheme clusters of their own (see plainCluster): its bytes,
+// cells and characters.
+func plainWord(text string) (size, width, characters int) {
+	last, lastWidth := 0, 0
+	for size < len(text) {
+		next, nextWidth := 1, 1
+		if text[size] >= utf8.RuneSelf {
+			var character rune
+			character, next = utf8.DecodeRuneInString(text[size:])
+			if nextWidth = plainRuneWidth(character); nextWidth == 0 {
+				if characters == 0 {
+					return 0, 0, 0
+				}
+				// This character may join the one before it.
+				return size - last, width - lastWidth, characters - 1
+			}
+		} else if text[size] <= ' ' || text[size] > '~' {
+			break
+		}
+		size += next
+		width += nextWidth
+		characters++
+		last, lastWidth = next, nextWidth
+	}
+	return size, width, characters
+}
+
+// nextCluster is the grapheme cluster text opens with: its bytes, its cells,
+// and whether it is all whitespace. The size is 0 when text is empty.
+func nextCluster(text string) (size, width int, whitespace bool) {
+	if size, width := plainCluster(text); size > 0 {
+		return size, width, text[0] == ' '
+	}
+	cluster, _ := ansi.FirstGraphemeCluster(text, ansi.GraphemeWidth)
+	whitespace = strings.IndexFunc(cluster, func(character rune) bool { return !unicode.IsSpace(character) }) < 0
+	return len(cluster), min(displayWidth(cluster), math.MaxUint8), whitespace
+}
+
+// plainCluster is the size and width of the character text opens with, when
+// that character is certainly a grapheme cluster of its own. Otherwise the
+// size is 0, and the grapheme library has to decide.
+//
+// Only what follows can join a plain character to a longer cluster, so it is
+// certain when that is ASCII or plain too.
+func plainCluster(text string) (size, width int) {
+	if text == "" {
+		return 0, 0
+	}
+	if text[0] < utf8.RuneSelf {
+		if text[0] < ' ' || text[0] > '~' {
+			return 0, 0
+		}
+		size, width = 1, 1
+	} else {
+		var character rune
+		character, size = utf8.DecodeRuneInString(text)
+		if width = plainRuneWidth(character); width == 0 {
+			return 0, 0
+		}
+	}
+	if len(text) > size && text[size] >= utf8.RuneSelf {
+		if next, _ := utf8.DecodeRuneInString(text[size:]); plainRuneWidth(next) == 0 {
+			return 0, 0
+		}
+	}
+	return size, width
+}
+
+// plainRuneWidth is the cells a non-ASCII character takes when it belongs to
+// a common script or symbol block whose characters never join each other,
+// and 0 for every other character.
+func plainRuneWidth(character rune) int {
+	switch {
+	case character < 0xc0:
+		return 0
+	case character <= 0x24f, // Latin letters
+		character >= 0x400 && character <= 0x481, // Cyrillic, around its combining marks
+		character >= 0x48a && character <= 0x52f,
+		character >= 0x2010 && character <= 0x2027, // dashes, quotes, bullet, ellipsis
+		character >= 0x2190 && character <= 0x21ff, // arrows
+		character >= 0x2500 && character <= 0x257f: // box drawing
+		return 1
+	case character >= 0x3001 && character <= 0x3029, // CJK punctuation
+		character >= 0x3041 && character <= 0x3096, // Hiragana
+		character >= 0x30a1 && character <= 0x30fc, // Katakana
+		character >= 0x3400 && character <= 0x4dbf, // ideographs
+		character >= 0x4e00 && character <= 0x9fff,
+		character >= 0xac00 && character <= 0xd7a3, // Hangul syllables
+		character >= 0xff01 && character <= 0xff60: // fullwidth forms
+		return 2
+	default:
+		return 0
+	}
 }
 
 // rowCopy is how copying one rendered row gives back the text it was drawn
@@ -1315,26 +1494,18 @@ func (b *styledBuffer) graphemes() iter.Seq[grapheme] {
 	return func(yield func(grapheme) bool) {
 		for style, span := range b.spans {
 			for offset := span[0]; offset < span[1]; {
-				cluster, _ := ansi.FirstGraphemeCluster(b.text[offset:span[1]], ansi.GraphemeWidth)
-				if cluster == "" {
+				size, width, whitespace := nextCluster(b.text[offset:span[1]])
+				if size == 0 {
 					break
 				}
-				whitespace := true
-				for _, character := range cluster {
-					if !unicode.IsSpace(character) {
-						whitespace = false
-						break
-					}
-				}
-				// Graphemes render as at most two columns.
 				next := grapheme{
 					start:      offset,
-					end:        offset + len(cluster),
+					end:        offset + size,
 					style:      style,
-					width:      uint8(min(displayWidth(cluster), math.MaxUint8)),
+					width:      uint8(width),
 					whitespace: whitespace,
 				}
-				offset += len(cluster)
+				offset += size
 				if !yield(next) {
 					return
 				}
@@ -1510,6 +1681,11 @@ func trimTrailingWhitespace(graphemes *[]grapheme) bool {
 func displayWidth(text string) int {
 	width := 0
 	for rest := text; rest != ""; {
+		if size, plainWidth := plainCluster(rest); size > 0 {
+			width += plainWidth
+			rest = rest[size:]
+			continue
+		}
 		cluster, clusterWidth := ansi.FirstGraphemeCluster(rest, ansi.GraphemeWidth)
 		if cluster == "" {
 			break

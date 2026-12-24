@@ -280,21 +280,21 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	if selection.ClearResourceAllocation {
 		inheritedSize = nil
 	}
-	size, mounts, destinationNotice := destinationSettings(
+	size, mounts, dropped := destinationSettings(
 		target,
 		inheritedSize,
 		source.AdditionalMounts,
 		selection.ResourceAllocation,
 		selection.AdditionalMounts,
 	)
-	if destinationNotice != nil {
+	if dropped.any() {
 		if size == nil {
 			selection.ClearResourceAllocation = true
 		}
 		selection.AdditionalMounts = &mounts
 	}
-	if destinationNotice != nil {
-		executor.NotifyNotice(destinationNotice.English())
+	if notice, ok := dropped.moveNotice(); ok {
+		executor.NotifyNotice(notice.English())
 	}
 	// The environment decision and the destination size are one decision,
 	// so one function makes both and the sealed selection is what it
@@ -531,7 +531,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Context, admission *core.SessionAdmission, catalog *profilecatalog.ProfileCatalog, request core.MoveSessionRequest, quotaMove *struct {
 	V0 string
 	V1 core.QuotaMoveContinuation
-}, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, onAccepted func()) (core.MoveOutcome, error) {
+}, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, onAccepted func(), worker LifecycleWorker) (core.MoveOutcome, error) {
 	if err := c.EnsureSupportedOnWindowsTarget(request.Preparation.Selection.SessionID, request.Preparation.Selection.TargetTemplateID, "move"); err != nil {
 		return core.MoveOutcome{}, err
 	}
@@ -797,7 +797,10 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 		// in Rust.
 		moved := sourceRelay
 		sourceRelay = MoveSourceRelay{}
-		executed := c.ExecuteMove(ctx, admission, &operation, &checked, executor, manager, moved)
+		executed := c.ExecuteMove(ctx, admission, &operation, &checked, executor, manager, moved, worker)
+		if worker.Request != nil && errors.Is(executed, worker.Request) {
+			return none, worker.Request
+		}
 		return c.finishMoveResultWithSubagentRecovery(ctx, admission, &operation, async.Result[struct{}]{Err: executed}, executor, manager)
 	})
 }

@@ -271,30 +271,61 @@ var modifierAttributes = [...]uint8{
 // does: set colors replace the cell's (Reset clears to the terminal
 // default), AddModifier attributes are turned on and SubModifier ones off.
 func (s Style) ApplyTo(cell *uv.Style) {
-	if s.Fg.IsSet() {
-		cell.Fg = s.Fg.TerminalColor()
+	patch := s.cellPatch()
+	patch.apply(cell)
+}
+
+// cellPatch is a Style in a cell's own terms. Boxing a colour allocates, so
+// an area or a run of one style makes its patch once.
+type cellPatch struct {
+	fg, bg, underlineColor          color.Color
+	setFg, setBg, setUnderlineColor bool
+	add, remove                     uint8
+	underline, removeUnderline      bool
+}
+
+func (s Style) cellPatch() cellPatch {
+	patch := cellPatch{
+		setFg: s.Fg.IsSet(), setBg: s.Bg.IsSet(), setUnderlineColor: s.UnderlineColor.IsSet(),
+		underline: s.AddModifier.Contains(ModifierUnderlined), removeUnderline: s.SubModifier.Contains(ModifierUnderlined),
 	}
-	if s.Bg.IsSet() {
-		cell.Bg = s.Bg.TerminalColor()
+	if patch.setFg {
+		patch.fg = s.Fg.TerminalColor()
 	}
-	if s.UnderlineColor.IsSet() {
-		cell.UnderlineColor = s.UnderlineColor.TerminalColor()
+	if patch.setBg {
+		patch.bg = s.Bg.TerminalColor()
 	}
-	for bit, attribute := range modifierAttributes {
-		if attribute == 0 {
-			continue
+	if patch.setUnderlineColor {
+		patch.underlineColor = s.UnderlineColor.TerminalColor()
+	}
+	if s.AddModifier|s.SubModifier != 0 {
+		for bit, attribute := range modifierAttributes {
+			if s.AddModifier.Contains(1 << bit) {
+				patch.add |= attribute
+			}
+			if s.SubModifier.Contains(1 << bit) {
+				patch.remove |= attribute
+			}
 		}
-		if s.AddModifier.Contains(1 << bit) {
-			cell.Attrs |= attribute
-		}
-		if s.SubModifier.Contains(1 << bit) {
-			cell.Attrs &^= attribute
-		}
 	}
-	if s.AddModifier.Contains(ModifierUnderlined) {
+	return patch
+}
+
+func (p *cellPatch) apply(cell *uv.Style) {
+	if p.setFg {
+		cell.Fg = p.fg
+	}
+	if p.setBg {
+		cell.Bg = p.bg
+	}
+	if p.setUnderlineColor {
+		cell.UnderlineColor = p.underlineColor
+	}
+	cell.Attrs = (cell.Attrs | p.add) &^ p.remove
+	if p.underline {
 		cell.Underline = uv.UnderlineSingle
 	}
-	if s.SubModifier.Contains(ModifierUnderlined) {
+	if p.removeUnderline {
 		cell.Underline = uv.UnderlineNone
 	}
 }

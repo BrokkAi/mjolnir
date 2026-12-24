@@ -61,6 +61,10 @@ type lifecycleStart struct {
 	holdsThroughDrain bool
 	// Durable failure settlement must wait behind a person's queued action.
 	queueAutomatic bool
+	// A Restart becomes a wake when the session is parked, which has no worker
+	// to replace, and joins a wake that is running (#2340). The admission
+	// decides, under the owner lock, so that no park or wake can come between.
+	wakesParked bool
 }
 
 // automatic and holdingThroughDrain take Rust's `self` by value: they return
@@ -115,7 +119,7 @@ type lifecycleAdmissionOptions struct {
 // The work borrows its admission: the lifecycle releases it once the work
 // returns. It runs under the context the lifecycle gives it, which carries
 // the operation's worker permit, and not under the requester's.
-type lifecycleWork = func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission, *controller.PreparedWindowsWake) (daemonLifecycleResult, error)
+type lifecycleWork = func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission, *controller.PreparedWorker) (daemonLifecycleResult, error)
 
 func moveLifecycleRequest(kind lifecycleKind) core.LifecycleRequest {
 	switch kind {
@@ -141,7 +145,7 @@ func moveLifecycleRequest(kind lifecycleKind) core.LifecycleRequest {
 // Go has no generic closure types to erase: the work is already the boxed
 // type.
 func boxedLifecycleWork(work func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error)) lifecycleWork {
-	return func(ctx context.Context, state *RuntimeState, id string, control LifecycleControl, admission core.SessionAdmission, _ *controller.PreparedWindowsWake) (daemonLifecycleResult, error) {
+	return func(ctx context.Context, state *RuntimeState, id string, control LifecycleControl, admission core.SessionAdmission, _ *controller.PreparedWorker) (daemonLifecycleResult, error) {
 		return work(ctx, state, id, control, admission)
 	}
 }
@@ -446,6 +450,28 @@ func (r *RuntimeState) admitLifecycleModeInner(ctx context.Context, sessionID st
 					return admissionStep{}, &idleAutoSuspendDeferred{}
 				}
 			}
+			if start.wakesParked {
+				active := owner.lifecycle[sessionID]
+				running := active != nil && active.isRunning()
+				joins := running && active.kind == lifecycleKindUnpark && active.isJoinable()
+				durable, known := durableSessionState(owner.controller(), sessionID)
+				starts := !running && first && known && durable == core.SessionStateParked
+				if starts {
+					// The wake prepares its target before it holds the session.
+					if err := refuseRestartDuringMove(sessionID); err != nil {
+						return admissionStep{}, err
+					}
+				}
+				if joins || starts {
+					// Automatic, as every wake is: a person's close cancels it.
+					started, err := r.admitLifecycleLocked(owner, sessionID, lifecycleKindUnpark, lifecycleStart{
+						origin:  core.LifecycleOriginAutomatic,
+						control: start.control,
+						phase:   lifecyclePhaseExecuting{},
+					}, lifecycleAdmissionOptions{mode: admissionModeReplay}, unparkWork)
+					return admissionStep{admitted: true, started: started}, err
+				}
+			}
 			childClose := kind == lifecycleKindSuspend && owner.controller().State.Subagents.ContainsKey(sessionID)
 			if active, ok := owner.lifecycle[sessionID]; ok && active.isRunning() {
 				identical := !start.queueAutomatic && active.isJoinable() &&
@@ -595,7 +621,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 	// Shutdown closes the session gate before snapshotting this registry
 	// under the same owner lock. Cleanup must be registered before that
 	// snapshot or stay pending for the replacement daemon.
-	if kind == lifecycleKindCleanup && r.sessionGate().IsClosed() {
+	if (kind == lifecycleKindCleanup || kind == lifecycleKindStartupCleanup) && r.sessionGate().IsClosed() {
 		return startedLifecycle{}, core.RefusalPreconditionf("daemon is shutting down; deferred cleanup remains pending").WithCode(core.HandoffRefusalCode)
 	}
 	var supersededRestartIntent *string
@@ -712,15 +738,14 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 	// The wait notice asks the lifecycle registry for the stage
 	// when it renders; the gate keeps no copy.
 	describer := &lifecycleHold{state: r, sessionID: sessionID, operationID: operationReference, kind: kind}
-	// Create and deferred cleanup restart from durable state.
-	// They take short admission only to settle their records.
-	resumable := kind == lifecycleKindCreate || kind == lifecycleKindCleanup
+	// Create, deferred cleanup and failed-startup cleanup restart from durable
+	// state, so a handoff interrupts them instead of waiting. Shutdown still
+	// joins them before the store closes.
+	resumable := kind == lifecycleKindCreate || kind == lifecycleKindCleanup || kind == lifecycleKindStartupCleanup
 	admit := func() (*core.UpgradeWork, error) {
 		switch {
 		case deferrableAdmission != nil:
 			return core.UpgradeActivityUnlessDrainingDescribed(*deferrableAdmission, describer)
-		case kind == lifecycleKindStartupCleanup:
-			return core.UpgradeActivityUnlessDrainingDescribed("failed startup cleanup", describer)
 		case kind == lifecycleKindForceDestroy:
 			if queued || (origin == core.LifecycleOriginPerson && !holdsThroughDrain) {
 				return core.UpgradeDestroyActivityUnlessDraining(sessionID)
@@ -846,7 +871,12 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 	cancelled := operationControl.Cancelled
 	resultTx, resultRx := async.NewWatch[*lifecycleResult](nil)
 	immediateAcceptance := acceptance == nil
-	if acceptance == nil {
+	var wakeAccepted *async.WatchSender[*async.Result[struct{}]]
+	switch {
+	case acceptance != nil:
+	case kind == lifecycleKindUnpark:
+		wakeAccepted, acceptance = async.NewWatch[*async.Result[struct{}]](nil)
+	default:
 		acceptanceTx, acceptanceRx := async.NewWatch(&async.Result[struct{}]{})
 		// Its sender is gone: the acceptance can never change.
 		acceptanceTx.Close()
@@ -895,6 +925,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 		moveGuard:         moveGuard,
 		result:            resultRx.Clone(),
 		acceptance:        acceptance.Clone(),
+		wakeAccepted:      wakeAccepted,
 	}
 	r.wakeMailboxSessionLocked(lifecycleOwner, sessionID)
 	r.publishRevision()
@@ -1067,8 +1098,10 @@ type lifecycleTask struct {
 	stallProgressChanged    *async.Notify
 	supersededRestartIntent *string
 	moveOperationID         *string
-	resultTx                *async.WatchSender[*lifecycleResult]
-	completedChannel        lifecycleWatch
+	// settling is set once an earlier pass handed over to its settle step.
+	settling         bool
+	resultTx         *async.WatchSender[*lifecycleResult]
+	completedChannel lifecycleWatch
 }
 
 func failedLifecycleResult(failure lifecycleFailure) lifecycleResult {
@@ -1095,52 +1128,84 @@ func (t *lifecycleTask) run() {
 	// publishes the result; the daemon's `blocking` helper is not used
 	// because it would add an admission hold of its own.
 	executor := newDaemonStageReportingExecutor(t.operationControl.executor(), state, sessionID)
-	var preparedWake *controller.PreparedWindowsWake
-	defer func() { preparedWake.Close() }()
-	var admission *core.ForegroundAdmission
-	var foregroundErr error
-	if t.parkAdmission != nil {
-		admission = t.parkAdmission
-	} else {
-		if kind == lifecycleKindUnpark {
-			foregroundErr = executor.BeginResumableWork()
-			if foregroundErr == nil {
-				preparedWake, foregroundErr = t.prepareUnparkWorker(ctx, unparkTimeout)
-			}
-		}
-		if foregroundErr == nil {
-			label := kind.label()
-			if kind == lifecycleKindMove && t.origin == core.LifecycleOriginAutomatic {
-				label = "automatic Move"
-			}
-			admission, foregroundErr = state.sessionGate().EnterForeground(ctx, sessionID, label, t.origin, t.cancelled, &executor)
-		}
-	}
+	var prepared *controller.PreparedWorker
+	defer func() { prepared.Close() }()
 	var foregroundHold *core.ForegroundAdmission
 	defer func() { foregroundHold.Release() }()
 	var result lifecycleResult
-	switch {
-	// A Move cancelled before it owned the session did no source work. It
-	// ends as it does when the cancel lands in the startup delivery wait
-	// below: cancelled, not failed.
-	case foregroundErr != nil && kind == lifecycleKindMove && t.cancelled.Load():
-		result = lifecycleResult{Value: daemonLifecycleResultDone{}}
-	case foregroundErr != nil:
-		result = failedLifecycleResult(lifecycleFailureOf(foregroundErr))
-	default:
-		if t.watchCreateStall {
-			withOwner(state, func(owner *runtimeStateOwner) struct{} {
-				if active, ok := owner.lifecycle[sessionID]; ok {
-					active.progress.lastStageChange = time.Now()
+	for {
+		var admission *core.ForegroundAdmission
+		var foregroundErr error
+		if t.parkAdmission != nil {
+			admission = t.parkAdmission
+		} else {
+			if kind == lifecycleKindUnpark {
+				foregroundErr = executor.BeginResumableWork()
+				if foregroundErr == nil {
+					watchCtx, stopWatch := context.WithCancel(ctx)
+					stalled := t.watchStall(watchCtx)
+					prepared, foregroundErr = t.prepareUnparkWorker(ctx, unparkTimeout)
+					stopWatch()
+					if stall := <-stalled; stall != nil {
+						foregroundErr = errors.New(*stall)
+					}
 				}
-				return struct{}{}
-			})
+			}
+			if foregroundErr == nil {
+				label := kind.label()
+				if kind == lifecycleKindMove && t.origin == core.LifecycleOriginAutomatic {
+					label = "automatic Move"
+				}
+				if t.settling {
+					// Only admission ignores the cancel. The work retains its real control.
+					admission, foregroundErr = state.sessionGate().EnterForeground(ctx, sessionID, label, t.origin, new(atomic.Bool), core.ProcessExecutor{})
+				} else {
+					admission, foregroundErr = state.sessionGate().EnterForeground(ctx, sessionID, label, t.origin, t.cancelled, &executor)
+				}
+			}
 		}
-		foregroundHold = admission
-		sessionAdmission := admission.Admission()
-		ownedWake := preparedWake
-		preparedWake = nil
-		result = t.execute(ctx, sessionAdmission, ownedWake)
+		switch {
+		// A Move cancelled before it owned the session did no source work. It
+		// ends as it does when the cancel lands in the startup delivery wait
+		// below: cancelled, not failed.
+		case foregroundErr != nil && kind == lifecycleKindMove && !t.settling && t.cancelled.Load():
+			result = lifecycleResult{Value: daemonLifecycleResultDone{}}
+		case foregroundErr != nil:
+			result = failedLifecycleResult(lifecycleFailureOf(foregroundErr))
+		default:
+			if t.watchCreateStall {
+				withOwner(state, func(owner *runtimeStateOwner) struct{} {
+					if active, ok := owner.lifecycle[sessionID]; ok {
+						active.progress.lastStageChange = time.Now()
+					}
+					return struct{}{}
+				})
+			}
+			foregroundHold = admission
+			sessionAdmission := admission.Admission()
+			owned := prepared
+			prepared = nil
+			var request *lifecyclePreparation
+			result, request = t.execute(ctx, sessionAdmission, owned)
+			if request == nil {
+				break
+			}
+			foregroundHold.Release()
+			foregroundHold = nil
+			if request.settle != nil {
+				t.work, t.settling = request.settle, true
+			}
+			prepared, foregroundErr = t.prepareBetweenPasses(ctx, &executor, request)
+			if t.settling && foregroundErr != nil {
+				prepared = &controller.PreparedWorker{Err: foregroundErr}
+				continue
+			}
+			if foregroundErr == nil {
+				continue
+			}
+			result = failedLifecycleResult(lifecycleFailureOf(foregroundErr))
+		}
+		break
 	}
 	if kind == lifecycleKindRestart || kind == lifecycleKindUpgradeContainer {
 		// End cancellation and decide durable release under the same owner
@@ -1263,8 +1328,10 @@ func (t *lifecycleTask) run() {
 		if !ok {
 			return true
 		}
+		// Input can be waiting on a wake without a receipt, so the
+		// conversation hears of every failed one.
 		accepted := active.acceptance.Borrow()
-		return accepted != nil && accepted.Err == nil
+		return kind == lifecycleKindUnpark || accepted != nil && accepted.Err == nil
 	})
 	if failed && !handedOff && lifecycleWasAccepted {
 		switch kind {
@@ -1439,6 +1506,9 @@ func (t *lifecycleTask) run() {
 		foregroundHold.Release()
 		published := result
 		t.resultTx.SendReplace(&published)
+		if active := owner.lifecycle[sessionID]; active != nil && active.wakeAccepted != nil {
+			active.wakeAccepted.Close()
+		}
 		return struct{}{}
 	})
 	state.publishRevision()
@@ -1484,10 +1554,10 @@ func (t *lifecycleTask) run() {
 // returns from Join before the callback has unwound.
 type wakeExecutionLease struct {
 	claimed  atomic.Bool
-	prepared *controller.PreparedWindowsWake
+	prepared *controller.PreparedWorker
 }
 
-func (l *wakeExecutionLease) claim() (*controller.PreparedWindowsWake, bool) {
+func (l *wakeExecutionLease) claim() (*controller.PreparedWorker, bool) {
 	if !l.claimed.CompareAndSwap(false, true) {
 		return nil, false
 	}
@@ -1499,11 +1569,64 @@ func (l *wakeExecutionLease) closeUnclaimed() {
 	}
 }
 
+// watchStall cancels the lifecycle if its work stops making progress. The
+// channel answers once: the stall it cancelled for, or nil when ctx ended or
+// this lifecycle has no stall clock.
+func (t *lifecycleTask) watchStall(ctx context.Context) <-chan *string {
+	stalled := make(chan *string, 1)
+	if t.stallProgressChanged == nil {
+		stalled <- nil
+		return stalled
+	}
+	go func() {
+		detail, ok := t.state.watchLifecycleStall(ctx, t.sessionID, t.kind, t.stallProgressChanged)
+		if ok {
+			stalled <- &detail
+		} else {
+			stalled <- nil
+		}
+	}()
+	return stalled
+}
+
+// lifecyclePreparation ends only this admission pass. The lifecycle keeps
+// its registry entry and waiters while the session is free.
+type lifecyclePreparation struct {
+	prepare workerPreparation
+	// settle replaces the lifecycle's work for the next pass. That pass always
+	// runs: an accepted Move still has to record a cancel, failure or handoff.
+	// nil runs the same work again, and only once a worker is prepared.
+	settle lifecycleWork
+}
+
+func (*lifecyclePreparation) Error() string { return "lifecycle needs preparation" }
+
+// A handoff interrupts preparation. If the drain lapses instead of closing
+// the gate, the accepted operation still owns the request and must retry.
+func (t *lifecycleTask) prepareBetweenPasses(ctx context.Context, executor core.CommandExecutor, request *lifecyclePreparation) (*controller.PreparedWorker, error) {
+	for {
+		if err := executor.BeginResumableWork(); err != nil {
+			return nil, err
+		}
+		prepared, err := t.prepareWorker(ctx, request.prepare)
+		if endErr := executor.EndResumableWork(t.kind.label()); endErr != nil {
+			prepared.Close()
+			return nil, endErr
+		}
+		if !isUpgradeHandoffRefusal(err) {
+			return prepared, err
+		}
+		if t.cancelled.Load() {
+			return nil, core.OperationCancelled("worker preparation interrupted")
+		}
+	}
+}
+
 // execute runs the lifecycle's work under the session's foreground admission
 // and answers how it ended. The work runs off the async workers (see run).
-func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.SessionAdmission, prepared *controller.PreparedWindowsWake) lifecycleResult {
+func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.SessionAdmission, prepared *controller.PreparedWorker) (lifecycleResult, *lifecyclePreparation) {
 	var lease *wakeExecutionLease
-	if t.kind == lifecycleKindUnpark {
+	if prepared != nil {
 		lease = &wakeExecutionLease{prepared: prepared}
 		defer lease.closeUnclaimed()
 	}
@@ -1514,7 +1637,7 @@ func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.Sessi
 	executing := core.SpawnOffAsyncWorkers(func(ctx context.Context) lifecycleOutcome {
 		begun.Store(true)
 		defer sessionAdmission.Release()
-		var wake *controller.PreparedWindowsWake
+		var wake *controller.PreparedWorker
 		if lease != nil {
 			var claimed bool
 			wake, claimed = lease.claim()
@@ -1550,11 +1673,12 @@ func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.Sessi
 			if err := state.releaseRestartIntent(ctx, sessionID, intentID); err != nil {
 				return lifecycleOutcome{err: err}
 			}
+			t.supersededRestartIntent = nil
 		}
 		// Move was already published under the lifecycle owner.
 		// Any earlier startup submit must settle before source
 		// sealing; later startup submits see that same owner.
-		if kind == lifecycleKindMove {
+		if kind == lifecycleKindMove && !t.settling {
 			gate := state.startupDeliveryGate(sessionID)
 			held, cancelled := t.lockStartupDelivery(ctx, gate)
 			if cancelled {
@@ -1580,15 +1704,7 @@ func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.Sessi
 		// The same task supervises the command and its stall check. The
 		// caller may drop its waiter.
 		watchCtx, stopWatch := context.WithCancel(ctx)
-		stalled := make(chan *string, 1)
-		go func() {
-			detail, ok := state.watchLifecycleStall(watchCtx, sessionID, kind, t.stallProgressChanged)
-			if ok {
-				stalled <- &detail
-			} else {
-				stalled <- nil
-			}
-		}()
+		stalled := t.watchStall(watchCtx)
 		select {
 		case <-executing.Done():
 			stopWatch()
@@ -1629,6 +1745,13 @@ func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.Sessi
 		// its handle on the admission back.
 		sessionAdmission.Release()
 	}
+	var request *lifecyclePreparation
+	if joinErr == nil && errors.As(completed.err, &request) {
+		if stall != nil {
+			return failedLifecycleResult(lifecycleFailureInternal(*stall)), nil
+		}
+		return lifecycleResult{}, request
+	}
 	var result lifecycleResult
 	switch {
 	case joinErr == nil && completed.err == nil:
@@ -1645,9 +1768,9 @@ func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.Sessi
 		if failure, failed := lifecycleFailureOfResult(result); failed {
 			detail = fmt.Sprintf("%s: %s", *stall, failure.detail)
 		}
-		return failedLifecycleResult(lifecycleFailureInternal(detail))
+		return failedLifecycleResult(lifecycleFailureInternal(detail)), nil
 	}
-	return result
+	return result, nil
 }
 
 // lockStartupDelivery takes the session's startup delivery gate, polling the
@@ -1756,6 +1879,12 @@ func (r *RuntimeState) removeCompletedLifecycle(channel lifecycleWatch) {
 	withOwner(r, func(owner *runtimeStateOwner) struct{} {
 		for id, active := range owner.lifecycle {
 			if !active.result.SameChannel(channel) || active.isVisible() {
+				continue
+			}
+			// A Restart or Resume that joined this wake asks for its outcome
+			// in a request of its own. The next operation replaces a wake, and
+			// completeLifecycle bounds how many finished ones are kept.
+			if active.kind == lifecycleKindUnpark {
 				continue
 			}
 			if completed, ok := active.phase.(lifecyclePhaseCompleted); ok && active.restartIntent != nil && completed.value.Err != nil {

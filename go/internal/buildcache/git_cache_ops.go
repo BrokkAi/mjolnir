@@ -576,7 +576,7 @@ func (c gitCacheCollect) run(executor core.CommandExecutor) error {
 			}
 		}
 	}
-	size, err := cacheUsageKib(mirrors, cutoffs)
+	size, err := measureCacheUsage(mirrors, cutoffs)
 	if err != nil {
 		return err
 	}
@@ -595,7 +595,7 @@ func (c gitCacheCollect) run(executor core.CommandExecutor) error {
 			if err := evictCacheEntry(candidate.entry, lock); err != nil {
 				return err
 			}
-			if size, err = cacheUsageKib(mirrors, cutoffs); err != nil {
+			if size, err = measureCacheUsage(mirrors, cutoffs); err != nil {
 				return err
 			}
 			if size <= c.LimitKib {
@@ -634,6 +634,10 @@ func (c gitCacheCollect) pruneSessions(sessions, engines string) error {
 	}
 	return nil
 }
+
+// measureCacheUsage is the space the budget is compared with. Tests replace it
+// because a file system may report a new file's blocks only after a later flush.
+var measureCacheUsage = cacheUsageKib
 
 // removeEvicted deletes an evicted entry's files, after nothing can reach
 // them. Tests replace it to interrupt a deletion.

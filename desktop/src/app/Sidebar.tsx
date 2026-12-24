@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useReducer } from 'react';
 import { ChevronDown, ChevronRight, Columns2, Plus, Search } from 'lucide-react';
 import type { SessionRow, SnapshotMetadata } from '@/api/types';
-import { selectSessionRow, useSessionStore } from '@/stores/useSessionStore';
+import { selectSessionRow, serverNow, useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { t, tc, tf, tn } from '@/l10n';
 import { shortcutKeys } from './Chrome';
@@ -53,7 +53,7 @@ function matchesRow(tree: Tree, row: SessionRow, needle: string, serverMatched: 
   if (isStoppedCatalogRow(row)) return serverMatched.has(row.id) || tree.childrenOf(row.id).some(child => matchesRow(tree, child, needle, serverMatched));
   if (serverMatched.has(row.id)) return true;
   return (
-    [row.title, projectOf(row), snippet(row), row.target_id].some(text => text.toLowerCase().includes(needle)) ||
+    [row.title, projectOf(row), snippet(row, serverNow()), row.target_id].some(text => text.toLowerCase().includes(needle)) ||
     tree.childrenOf(row.id).some(child => matchesRow(tree, child, needle, serverMatched))
   );
 }
@@ -215,7 +215,7 @@ function Row({ row, parentRow, tree, depth, now, meta, serverMatched, decisionCo
               {relativeAge(lastActivityMs(row), now)}
             </span>
           </div>
-          <div className={`truncate text-[12px] ${urgent ? 'text-fg/80' : 'text-muted'}`}>{snippet(row)}</div>
+          <div className={`truncate text-[12px] ${urgent ? 'text-fg/80' : 'text-muted'}`}>{snippet(row, now)}</div>
           <div className="mt-0.5 flex items-center gap-1.5 overflow-hidden whitespace-nowrap text-[11px] text-muted">
             {child ? (
               <span className="min-w-0 truncate">{isReviewer ? t('reviewer') : t('sub-agent')}</span>
@@ -285,13 +285,14 @@ function Row({ row, parentRow, tree, depth, now, meta, serverMatched, decisionCo
   );
 }
 
+/** The daemon's time, redrawn at least every `intervalMs`. */
 function useNow(intervalMs: number): number {
-  const [now, setNow] = useState(() => Date.now());
+  const [, redraw] = useReducer((count: number) => count + 1, 0);
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), intervalMs);
+    const timer = window.setInterval(redraw, intervalMs);
     return () => window.clearInterval(timer);
   }, [intervalMs]);
-  return now;
+  return serverNow();
 }
 
 export function Sidebar() {

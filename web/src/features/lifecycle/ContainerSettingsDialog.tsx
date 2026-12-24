@@ -4,7 +4,6 @@ import {
   normalizeMountAccess,
   serializeAdditionalMount,
   type ContainerUpgradePreview,
-  type HostContainerSize,
   type MountAccess,
   type ViewerSession,
   type ViewerTarget,
@@ -12,30 +11,9 @@ import {
 import { t, tf, tn } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
+import { containerSizeOf, hostTotals, readSizeEdit, sizeFields } from '../containerSize';
+import { displayGiBLimit } from '../gib';
 import { DialogButton, ModalFrame } from './ModalFrame';
-import { formatBytes } from './SuspendDialog';
-
-const GIB = 1024 ** 3;
-
-function gigabytesText(bytes: number): string {
-  const gib = bytes / GIB;
-  return String(Math.round(gib * 100) / 100);
-}
-
-function initialSize(
-  session: ViewerSession,
-  target: ViewerTarget | undefined,
-): HostContainerSize | undefined {
-  const allocation = session.resource_allocation;
-  if (allocation?.kind === 'container') {
-    return { cpus: allocation.cpus, memory_bytes: allocation.memory_bytes };
-  }
-  const fallback = target?.default_resource_allocation;
-  if (fallback?.kind === 'container') {
-    return { cpus: fallback.cpus, memory_bytes: fallback.memory_bytes };
-  }
-  return target?.remembered_container_size;
-}
 
 const ACCESS_LABEL: Record<MountAccess, () => string> = {
   ro: () => t('Read only'),
@@ -54,9 +32,8 @@ export function ContainerSettingsDialog({
 }) {
   const dispatchAction = useSessionStore(state => state.dispatchAction);
   const pushToast = useUiStore(state => state.pushToast);
-  const initial = initialSize(session, target);
-  const [cpus, setCpus] = useState(initial ? String(initial.cpus) : '');
-  const [memory, setMemory] = useState(initial ? gigabytesText(initial.memory_bytes) : '');
+  const recordedSize = containerSizeOf(session.resource_allocation);
+  const [sizeEdit, setSizeEdit] = useState(() => sizeFields(session.target_id, recordedSize));
   const [mounts, setMounts] = useState(() =>
     (session.additional_mounts ?? []).map(normalizeMountAccess),
   );
@@ -65,43 +42,9 @@ export function ContainerSettingsDialog({
   const [preview, setPreview] = useState<ContainerUpgradePreview | null>(null);
   const [acknowledge, setAcknowledge] = useState(false);
 
-  const limits = target?.container_host_limits;
+  const limits = hostTotals(target);
   const isContainerTarget = target?.resource_allocation_kind === 'container';
   const upgradeInFlight = Boolean(session.operation?.cancellable);
-
-  const parsedSize = (): { cpus: number; memoryBytes: number } | null => {
-    const cpusText = cpus.trim();
-    const memoryText = memory.trim();
-    if (!cpusText && !memoryText) return null;
-    if (!cpusText || !memoryText) {
-      throw new Error(t('Enter both CPUs and memory, or leave both empty for the target default.'));
-    }
-    const parsedCpus = Number(cpusText);
-    const parsedMemory = Number(memoryText);
-    if (!Number.isInteger(parsedCpus) || parsedCpus <= 0) {
-      throw new Error(t('CPUs must be a positive whole number.'));
-    }
-    if (!Number.isFinite(parsedMemory) || parsedMemory <= 0) {
-      throw new Error(t('Memory must be a positive number of GiB.'));
-    }
-    const memoryBytes = Math.round(parsedMemory * GIB);
-    if (limits && parsedCpus > limits.cpus) {
-      throw new Error(
-        tn(
-          limits.cpus,
-          'This target allows at most %d CPU per container.',
-          'This target allows at most %d CPUs per container.',
-          limits.cpus,
-        ),
-      );
-    }
-    if (limits && memoryBytes > limits.memory_bytes) {
-      throw new Error(
-        tf('This target allows at most %s RAM per container.', formatBytes(limits.memory_bytes)),
-      );
-    }
-    return { cpus: parsedCpus, memoryBytes };
-  };
 
   const updateMount = (index: number, patch: Partial<{ source: string; destination: string; access: MountAccess }>) => {
     setMounts(current =>
@@ -112,11 +55,13 @@ export function ContainerSettingsDialog({
   const saveSettings = async () => {
     if (busy) return;
     setError(null);
-    let size: { cpus: number; memoryBytes: number } | null;
-    try {
-      size = parsedSize();
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : String(failure));
+    if (!sizeEdit.cpu !== !sizeEdit.memory) {
+      setError(t('Enter both CPUs and memory, or leave both empty for the target default.'));
+      return;
+    }
+    const typedSize = sizeEdit.cpu ? readSizeEdit(sizeEdit, target, recordedSize) : undefined;
+    if (typedSize?.error) {
+      setError(typedSize.error);
       return;
     }
     const normalized = mounts.map(normalizeMountAccess);
@@ -129,9 +74,7 @@ export function ContainerSettingsDialog({
       const result = await dispatchAction({
         action: 'set-container-settings',
         session_id: session.id,
-        resource_allocation: size
-          ? { kind: 'container', cpus: size.cpus, memory_bytes: size.memoryBytes }
-          : null,
+        resource_allocation: typedSize?.size ? { kind: 'container', ...typedSize.size } : null,
         mounts: normalized.map(serializeAdditionalMount),
       });
       if (result.preview) {
@@ -302,8 +245,8 @@ export function ContainerSettingsDialog({
                   step={1}
                   inputMode="numeric"
                   aria-label={t('CPUs')}
-                  value={cpus}
-                  onChange={event => setCpus(event.target.value)}
+                  value={sizeEdit.cpu}
+                  onChange={event => setSizeEdit({ ...sizeEdit, cpu: event.target.value })}
                   className="h-10 rounded-lg border border-line bg-bg px-2.5 text-sm text-fg"
                 />
               </label>
@@ -311,12 +254,12 @@ export function ContainerSettingsDialog({
                 <span className="text-muted">{t('Memory (GiB)')}</span>
                 <input
                   type="number"
-                  min={0.1}
+                  min={0}
                   step="any"
                   inputMode="decimal"
                   aria-label={t('Memory (GiB)')}
-                  value={memory}
-                  onChange={event => setMemory(event.target.value)}
+                  value={sizeEdit.memory}
+                  onChange={event => setSizeEdit({ ...sizeEdit, memory: event.target.value })}
                   className="h-10 rounded-lg border border-line bg-bg px-2.5 text-sm text-fg"
                 />
               </label>
@@ -325,10 +268,10 @@ export function ContainerSettingsDialog({
               {limits
                 ? tn(
                     limits.cpus,
-                    'Host limit: %d CPU and %s RAM per container.',
-                    'Host limit: %d CPUs and %s RAM per container.',
+                    'Host limit: %d CPU and %s GiB RAM per container.',
+                    'Host limit: %d CPUs and %s GiB RAM per container.',
                     limits.cpus,
-                    formatBytes(limits.memory_bytes),
+                    displayGiBLimit(limits.memory_bytes),
                   )
                 : t('The target did not report container host limits.')}
               {target?.container_memory_hard_limit_reason

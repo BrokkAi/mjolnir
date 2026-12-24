@@ -581,6 +581,16 @@ func TestIncrementalProjectionMatchesAFullRescanThroughTranscriptChanges(t *test
 	// A checkpoint restore leaves a shorter transcript.
 	transcript = transcript[:1]
 	updates = append(updates, transcript)
+	// Items share an ID: a thought, then an agent message without text, then
+	// one with text. The first agent message answers for the ID.
+	shared := []*core.TranscriptItem{thought(2, "thinking"), agentMessage(3, ""), agentMessage(4, "a repeat")}
+	for _, item := range shared {
+		item.StableID = "shared"
+	}
+	transcript = append(slices.Clone(transcript), shared...)
+	updates = append(updates, slices.Clone(transcript))
+	// The first of them goes away, and the next one answers.
+	updates = append(updates, slices.Delete(slices.Clone(transcript), 2, 3))
 
 	cache := MaterializedProjectionCache{}
 	for index, transcript := range updates {
@@ -606,6 +616,24 @@ func TestIncrementalProjectionMatchesAFullRescanThroughTranscriptChanges(t *test
 		if incremental.unreadInterruptions != rescanned.unreadInterruptions {
 			t.Fatalf("unread interruption count after update %d: %d, want %d", index,
 				incremental.unreadInterruptions, rescanned.unreadInterruptions)
+		}
+		// Finding a message by its ID answers as a scan of the entries does.
+		projection := &incremental.projection
+		ids := []string{"absent"}
+		for _, item := range transcript {
+			ids = append(ids, item.StableID)
+		}
+		for _, id := range ids {
+			var want string
+			first := slices.IndexFunc(projection.convertedEntries, func(entry core.ChatEntry) bool {
+				return entry.Role == core.ChatRoleAgent && entry.Source.Item.StableID == id
+			})
+			if first >= 0 {
+				want = projection.convertedEntries[first].Text
+			}
+			if got, found := projection.agentMessageText(id); got != want || found != (first >= 0) {
+				t.Fatalf("message %s after update %d: %q, %t, want %q, %t", id, index, got, found, want, first >= 0)
+			}
 		}
 		if index == clearedUpdate {
 			if incremental.lastAgentMessage != nil || incremental.lastUserMessage != nil ||

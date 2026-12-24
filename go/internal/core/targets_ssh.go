@@ -897,7 +897,7 @@ func VerifyLocator(locator *TargetsTargetLocator, sessionID string) error {
 			if *workerID != sessionID {
 				return errors.New("refusing cleanup: SSH worker identity does not match session ID")
 			}
-			return ValidateWorkspacePrefixFor(locator.SSH.hostOS(), locator.Workspace)
+			return validateRecordedWorkspace(locator.SSH.hostOS(), locator.Workspace)
 		}
 		return VerifySessionWorkspaceFor(locator.SSH.hostOS(), locator.Workspace, sessionID)
 	default:
@@ -908,7 +908,9 @@ func VerifyLocator(locator *TargetsTargetLocator, sessionID string) error {
 
 // IsBorrowed reports whether this locator names a target another session
 // owns: a sub-agent child either borrowing its parent's container or running
-// as its own worker inside the parent's SSH workspace.
+// as its own worker inside the parent's SSH workspace. Only a container locator
+// names that owner, in BorrowedFrom; StateState.EnvironmentOwnerID is the owner
+// for every kind.
 func IsBorrowed(locator *TargetsTargetLocator) bool {
 	switch locator.Kind {
 	case TargetsTargetLocatorSshBare:
@@ -930,7 +932,7 @@ func VerifySessionWorkspace(workspace, sessionID string) error {
 // operating system, whose paths end in the session id after that system's
 // separator.
 func VerifySessionWorkspaceFor(os SshHostOs, workspace, sessionID string) error {
-	if err := ValidateWorkspacePrefixFor(os, workspace); err != nil {
+	if err := validateRecordedWorkspace(os, workspace); err != nil {
 		return err
 	}
 	separators := "/"
@@ -980,16 +982,12 @@ func ValidateRelativePath(value string) error {
 	return nil
 }
 
-// ValidateWorkspacePrefix refuses an unsafe workspace path.
-func ValidateWorkspacePrefix(value string) error {
-	return ValidateWorkspacePrefixFor(SshHostOsPosix, value)
-}
-
-// ValidateWorkspacePrefixFor is ValidateWorkspacePrefix for a host of the
-// given operating system. A Windows host also refuses an absolute drive root,
-// which would name a whole volume rather than a directory under the login
-// home.
-func ValidateWorkspacePrefixFor(os SshHostOs, value string) error {
+// validateRecordedWorkspace refuses an unsafe workspace path in a session's
+// record. It is not the rule for a workspace_prefix setting, which
+// WorkspacePrefixForSSH reads: a session made under an older rule must still be
+// reachable and removable. A Windows host also refuses a drive root, which would
+// name a whole volume.
+func validateRecordedWorkspace(os SshHostOs, value string) error {
 	if value == "" || value == "/" || value == "~" || value == "~/" ||
 		strings.ContainsRune(value, 0) || HasParentDirForSSH(os, value) ||
 		(os.IsWindows() && (strings.HasPrefix(value, "/") || strings.HasPrefix(value, `\`) ||

@@ -269,6 +269,30 @@ func ClampObservation(observation RelayObservation, budget int) (RelayObservatio
 	if size <= budget {
 		return observation, nil
 	}
+	// A line's words repeat its English text. When both do not fit, the text
+	// alone is recorded, as a line without words is: shortening each by itself
+	// would leave two sentences that disagree, and cut text that fits alone.
+	switch line := observation.(type) {
+	case RelayObservationWarning:
+		if line.Words != nil {
+			slog.Warn("recorded an oversized warning in English only", "original", size)
+			line.Words = nil
+			return ClampObservation(line, budget)
+		}
+	case RelayObservationNotice:
+		if line.Words != nil {
+			slog.Warn("recorded an oversized notice in English only", "original", size)
+			line.Words = nil
+			return ClampObservation(line, budget)
+		}
+	case RelayObservationCommandInterrupted:
+		if line.Words != nil {
+			slog.Warn("recorded an oversized interruption in English only", "original", size)
+			line.Words = nil
+			return ClampObservation(line, budget)
+		}
+	default:
+	}
 	// Only an observation that really has to shrink pays for the JSON tree
 	// the truncation pass walks.
 	value, err := decodeJSONTree(encoded)

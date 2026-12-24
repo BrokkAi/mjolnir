@@ -37,6 +37,8 @@ import (
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/term"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
@@ -224,16 +226,17 @@ func (detachedSessionsUnknown) isDetachedSessions()          {}
 // callers use client.CriticalOperationTracker.
 
 // shutdownWaitNotice names what a quit is still waiting for; nil when
-// nothing.
+// nothing. The notice bar is one row and clips what does not fit, so the way
+// out comes before the name.
 func shutdownWaitNotice(blockers []string) *string {
 	var notice string
 	switch len(blockers) {
 	case 0:
 		return nil
 	case 1:
-		notice = l10n.F("Waiting for %s to complete before exiting", blockers[0])
+		notice = l10n.F("Ctrl-C exits now; this may not be saved. Waiting for %s", blockers[0])
 	default:
-		notice = l10n.F("Waiting for %d operations to complete before exiting", len(blockers))
+		notice = l10n.F("Ctrl-C exits now; these may not be saved. Waiting for %d operations", len(blockers))
 	}
 	return &notice
 }
@@ -1020,11 +1023,11 @@ func (c *dashboardContext) beginShutdown(detached bool) {
 // not blockers.
 func (c *dashboardContext) refreshShutdownNotice() bool {
 	if c.composerDrafts.isSaving() {
-		c.dashboard.SetNotice(l10n.T("Saving drafts…"))
+		c.dashboard.SetNotice(l10n.T("Ctrl-C exits now; drafts may not be saved. Saving drafts…"))
 		return false
 	}
 	if c.readReceipts.isSaving() {
-		c.dashboard.SetNotice(l10n.T("Saving read status…"))
+		c.dashboard.SetNotice(l10n.T("Ctrl-C exits now; read status may not be saved. Saving read status…"))
 		return false
 	}
 	if notice := shutdownWaitNotice(c.criticalOperations.Blockers()); notice != nil {
@@ -1212,22 +1215,37 @@ type dashboardScreen struct {
 	splash *splashPlayback
 }
 
-// enterDashboardScreen takes the terminal and starts reading its input
-// (DashboardScreen::enter).
+// enterDashboardScreen takes this process's terminal and starts reading its
+// input (DashboardScreen::enter). A termination signal that arrives, or a
+// Ctrl-C typed, before the terminal is taken is errTerminalEntryInterrupted.
+//
+// Signals are handled before the terminal is taken, so none can end the
+// process with the terminal half taken. From then on mj has to be the
+// terminal's foreground job for a signal to end it (#2339).
 func enterDashboardScreen() (*dashboardScreen, error) {
-	terminal, err := terminalGuardEnter()
-	if err != nil {
-		return nil, err
+	// A process that sets a terminal's modes from the background is stopped,
+	// and handling a signal cannot end it there. So a start in the background
+	// (mj &) stops here, setting the modes that are already set, while signals
+	// still end the process by their default action. If the modes cannot be
+	// read or set, taking the terminal below reports it.
+	if modes, err := term.GetState(os.Stdin.Fd()); err == nil {
+		_ = term.Restore(os.Stdin.Fd(), modes)
 	}
-	events, err := terminal.startInput()
+	terminal := &terminalGuard{console: uv.NewConsole(os.Stdin, os.Stdout, os.Environ())}
+	coordinator := targets.CoordinatorInstall(terminal.closeForExit, terminal.leaveRawModeForHangup)
+	terminal.interrupt = coordinator.Interrupt
+	termination := coordinator.Token()
+	// The first entry asks the terminal for its background.
+	events, err := terminal.enterAndStartInput(termination, func(ctx context.Context, terminal *terminalGuard) {
+		chat.TerminalBackgroundOrProbe(func() *chat.Rgb { return queryTerminalBackground(ctx, terminal) })
+	})
 	if err != nil {
-		terminal.close()
 		return nil, err
 	}
 	return &dashboardScreen{
 		terminal:    terminal,
 		events:      events,
-		termination: targets.CoordinatorInstall().Token(),
+		termination: termination,
 	}, nil
 }
 

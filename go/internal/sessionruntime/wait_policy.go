@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // ApiBackgroundWork is the observed provider-owned background work; absent
@@ -217,9 +218,6 @@ type WaitObservation struct {
 	// running are alive, as its worker published it. Only the live snapshot
 	// carries it.
 	WorkLiveness core.Liveness
-	// HoldGiveUpAtMs is when a held child, waiting for those processes, is
-	// asked to hand back what it has. The wait wakes then.
-	HoldGiveUpAtMs *int64
 	// Handback is the report a child handed back, and the turn it answers.
 	Handback *Handback
 }
@@ -341,7 +339,7 @@ func (o *WaitObservation) TurnEnd(outcome *core.MaterializedTurnOutcome) *WaitDe
 		result.Outcome = WaitOutcomeQuotaLimit
 		if recovery != nil {
 			notice := recovery.Notice
-			result.Message = &notice
+			result.Message, result.MessageWords = &notice, nil
 		}
 	} else if result.Outcome == WaitOutcomeFinished && outcome.RequiresInput(verdict) {
 		result.Outcome = WaitOutcomeInputRequired
@@ -433,19 +431,10 @@ func (o *WaitObservation) ApplySubagentReport(handbackTool bool, report *core.Su
 		inFlight = append(inFlight, o.ActiveTurn.CommandID)
 	}
 	switch state := core.ReportStateOf(handbackTool, report, turn, &o.WorkLiveness, inFlight, nowMs).(type) {
-	case core.ReportStatePending:
+	// A held child waits for its own processes: its turn is no ending yet.
+	case core.ReportStatePending, core.ReportStateHeld:
 		commandID := turn.CommandID
 		o.ReportPendingFor = &commandID
-	// A held child waits for its own processes: its turn is no ending yet,
-	// and the wait wakes when the hold gives up.
-	case core.ReportStateHeld:
-		commandID := turn.CommandID
-		o.ReportPendingFor = &commandID
-		o.HoldGiveUpAtMs = nil
-		if state.FollowUp == nil {
-			giveUpAtMs := state.GiveUpAtMs
-			o.HoldGiveUpAtMs = &giveUpAtMs
-		}
 	case core.ReportStateDelivered:
 		o.Handback = &Handback{Report: state.Message, TurnID: turn.CommandID}
 	case core.ReportStateFallback:
@@ -468,7 +457,9 @@ type WaitDecision struct {
 	Outcome    WaitOutcome
 	StopReason *string
 	Message    *string
-	TurnID     *uint64
+	// MessageWords is Message in pieces, when it is a sentence of ours.
+	MessageWords *l10n.Message
+	TurnID       *uint64
 	// Turn is which transcript positions the finished turn covers, so its
 	// summary can be read.
 	Turn *TurnSpan
@@ -499,10 +490,11 @@ func WaitDecisionFromOutcome(outcome *core.MaterializedTurnOutcome) WaitDecision
 		kind = WaitOutcomeError
 	}
 	decision := WaitDecision{
-		Outcome:    kind,
-		StopReason: result.StopReason,
-		Message:    result.Message,
-		TurnID:     outcome.AcceptedOrdinal,
+		Outcome:      kind,
+		StopReason:   result.StopReason,
+		Message:      result.Message,
+		MessageWords: outcome.Words,
+		TurnID:       outcome.AcceptedOrdinal,
 	}
 	if outcome.TurnStartPosition != nil {
 		decision.Turn = &TurnSpan{

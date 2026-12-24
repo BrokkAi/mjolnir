@@ -331,6 +331,18 @@ func (r *CpuRollups) total(members []string) CpuRollup {
 	return rollup
 }
 
+// ProjectNames are the names of the projects sessions work in, for the
+// sessions something asked about. A name comes from the session's record,
+// the record of the session whose environment it works in, and the
+// configuration's bundles, so the names are dropped when either input
+// changes.
+type ProjectNames struct {
+	inputs    [2]uint64
+	bySession map[string]string
+	// derivations counts how many names were derived, for tests.
+	derivations int
+}
+
 // SessionOrder is what the Sessions pane shows, in order.
 type SessionOrder struct {
 	key *OrderKey
@@ -520,6 +532,29 @@ func (d *DashboardState) cpuShare(sessionID string) (CpuShare, bool) {
 // cpuChildren are the live sub-agents of a session, in id order.
 func (d *DashboardState) cpuChildren(sessionID string) []string {
 	return append([]string(nil), d.cpuRollups().children[sessionID]...)
+}
+
+// sessionProjectName is the name of the project a session works in, derived
+// at most once per session while the state and the configuration stay the
+// same; empty for a session without a record.
+func (d *DashboardState) sessionProjectName(sessionID string) string {
+	names := &d.projectNamesField
+	inputs := [2]uint64{d.state.Revision(), d.config.Revision()}
+	if names.bySession == nil || names.inputs != inputs {
+		names.inputs, names.bySession = inputs, map[string]string{}
+	}
+	if name, ok := names.bySession[sessionID]; ok {
+		return name
+	}
+	state := d.state.Get()
+	session := state.Sessions.GetShared(sessionID)
+	if session == nil {
+		return ""
+	}
+	name := state.ProjectIdentitySession(session).ProjectName(d.config.Get())
+	names.bySession[sessionID] = name
+	names.derivations++
+	return name
 }
 
 func (d *DashboardState) sessionOrderKey() OrderKey {

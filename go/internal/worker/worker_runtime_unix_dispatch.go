@@ -27,6 +27,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // sessionConfiguration is where the harness is in configuring its session.
@@ -146,7 +147,10 @@ type refMonitor struct {
 	// not yet seen, however many completions that is.
 	trigger *async.WatchCell[uint64]
 	stop    context.CancelFunc
-	done    chan struct{}
+	// done is closed when the loop has ended.
+	done chan struct{}
+	// killWait is how long close waits for a probe it cancelled.
+	killWait time.Duration
 }
 
 // gitRefProbe is the exit status and output of one of git_refs's commands.
@@ -163,11 +167,16 @@ func gitRefsEqual(left, right []gitRefProbe) bool {
 
 // startRefMonitor probes root's refs now and after every tool completion
 // reported to it, and bumps the relay's ref-change count when they differ
-// from the previous probe. stop ends it and waits: Rust ends the task by
-// dropping the trigger and its runtime joins what is left, Go has no drop.
+// from the previous probe. close ends it.
 func startRefMonitor(root string, relay *RelayCell) *refMonitor {
+	probe := func(ctx context.Context) ([]gitRefProbe, error) { return gitRefs(ctx, root) }
+	return startRefMonitorWith(relay, probe, workerStopKillWait)
+}
+
+// startRefMonitorWith is startRefMonitor with its probe and killWait given.
+func startRefMonitorWith(relay *RelayCell, probe func(ctx context.Context) ([]gitRefProbe, error), killWait time.Duration) *refMonitor {
 	ctx, cancel := context.WithCancel(context.Background())
-	monitor := &refMonitor{trigger: async.NewWatchCell[uint64](0), stop: cancel, done: make(chan struct{})}
+	monitor := &refMonitor{trigger: async.NewWatchCell[uint64](0), stop: cancel, done: make(chan struct{}), killWait: killWait}
 	changes := relay.gitRefChanges
 	go func() {
 		defer close(monitor.done)
@@ -198,7 +207,12 @@ func startRefMonitor(root string, relay *RelayCell) *refMonitor {
 			}
 			seen = monitor.trigger.Borrow()
 			requested := seen
-			current, stopped, err := probeGitRefs(root)
+			current, stopped, err := probeGitRefs(ctx, probe)
+			if ctx.Err() != nil {
+				// The monitor is closed: a cancelled probe did not fail, and
+				// nobody waits for a late one's answer.
+				return
+			}
 			if stopped != nil {
 				// Rust runs the probe on a blocking task, so a panic in it
 				// ends that task and not the monitor.
@@ -217,19 +231,16 @@ func startRefMonitor(root string, relay *RelayCell) *refMonitor {
 				previous, havePrevious = current, true
 			}
 			first = false
-			if ctx.Err() != nil {
-				return
-			}
 		}
 	}()
 	return monitor
 }
 
-// probeGitRefs is one gitRefs probe as Rust's spawn_blocking runs it: a
-// panic inside the probe is returned as stopped and the monitor loops on.
-func probeGitRefs(root string) (refs []gitRefProbe, stopped any, err error) {
+// probeGitRefs is one probe as Rust's spawn_blocking runs it: a panic inside
+// it is returned as stopped and the monitor loops on.
+func probeGitRefs(ctx context.Context, probe func(ctx context.Context) ([]gitRefProbe, error)) (refs []gitRefProbe, stopped any, err error) {
 	defer func() { stopped = recover() }()
-	refs, err = gitRefs(root)
+	refs, err = probe(ctx)
 	return refs, nil, err
 }
 
@@ -238,20 +249,32 @@ func (m *refMonitor) toolFinished() {
 	m.trigger.SendModify(func(value *uint64) { *value++ })
 }
 
-// close stops the monitor and waits for its loop to end.
+// close stops the monitor. It kills a probe's Git and waits for its loop to
+// end, but not for a Git that the kernel holds in a file system that does not
+// answer: such a process ends only when the file system does. A probe only
+// reads, so that one is left behind and must not hold up the worker's exit.
 func (m *refMonitor) close() {
 	m.stop()
-	<-m.done
+	timer := time.NewTimer(m.killWait)
+	defer timer.Stop()
+	select {
+	case <-m.done:
+	case <-timer.C:
+		slog.Warn("git ref probe is still running after it was killed; it is left behind", "waited", m.killWait)
+	}
 }
 
-func gitRefs(root string) ([]gitRefProbe, error) {
+// gitRefs reads root's HEAD and refs. Ending ctx kills the Git command in
+// progress.
+func gitRefs(ctx context.Context, root string) ([]gitRefProbe, error) {
+	git := checkpoint.SystemGit{Context: ctx}
 	result := []gitRefProbe{}
 	for _, args := range [][]string{
 		{"symbolic-ref", "-q", "HEAD"},
 		{"rev-parse", "--verify", "-q", "HEAD"},
 		{"for-each-ref", "--format=%(refname) %(objectname)"},
 	} {
-		output, err := checkpoint.SystemGit{}.Run(root, &checkpoint.GitCommand{Arguments: args})
+		output, err := git.Run(root, &checkpoint.GitCommand{Arguments: args})
 		if err != nil {
 			return nil, err
 		}
@@ -843,8 +866,9 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 				}
 				return false, dispatch()
 			}
-			cause := fmt.Sprintf("the harness made no session startup progress for %ds; use Restart agent to retry in the existing environment",
+			stalled := l10n.Msg("the harness made no session startup progress for %ds; use Restart agent to retry in the existing environment",
 				int64(core.NativeSessionStartupTimeout/time.Second))
+			cause := stalled.English()
 			proceed, err := RelayWriteResult(relay, func(guard *DurableRelay) (bool, error) {
 				// A control request may have acquired a cut since cutHeld was
 				// observed. Decide and journal on the relay writer.
@@ -856,7 +880,7 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 				// behind the seal, and the next worker settles what is left,
 				// as after any worker death.
 				if !guard.ClosePending() {
-					if err := interruptInFlightLocked(guard, inFlight, cause); err != nil {
+					if err := interruptInFlightLocked(guard, inFlight, stalled); err != nil {
 						return false, err
 					}
 					// As when the bridge faults before opening, clear any
@@ -904,7 +928,7 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 		}
 		onEvent := func(event core.RuntimeEvent, open bool) (bool, error) {
 			if !open {
-				if err := interruptInFlight(relay, inFlight, "ACP runtime stopped before the command completed"); err != nil {
+				if err := interruptInFlight(relay, inFlight); err != nil {
 					return false, err
 				}
 				return true, nil
@@ -1099,7 +1123,7 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 				return false, err
 			}
 			if !stopped {
-				if err := interruptInFlight(relay, inFlight, "ACP runtime stopped before the command completed"); err != nil {
+				if err := interruptInFlight(relay, inFlight); err != nil {
 					return false, err
 				}
 			}
@@ -1780,7 +1804,7 @@ func applyHarnessReloadTransition(ctx context.Context, relay *RelayCell, monitor
 		before := maps.Clone(launchConfig.Environment)
 		// Rust runs the configurators under a fresh cancellation token.
 		registered, boundary, mailbox, err := applyProfileConfiguration(context.WithoutCancel(ctx), root, &launchConfig,
-			action.capabilities, environment, action.additionalDirectories, nil)
+			action.capabilities, environment, action.sandbox, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -2051,7 +2075,7 @@ func recordQueuedRuntimeEvents(ctx context.Context, relay *RelayCell, inFlight m
 				runtime.Gosched()
 			}
 		case closed:
-			if err := interruptInFlight(relay, inFlight, "ACP runtime stopped before the command completed"); err != nil {
+			if err := interruptInFlight(relay, inFlight); err != nil {
 				return false, err
 			}
 			return true, nil
@@ -2224,10 +2248,11 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 		}
 		delete(inFlight, event.RequestID)
 		return complete(event.RequestID, core.RelayCommandOutcomePrompt{
-			StopReason: event.StopReason,
-			Usage:      event.Usage,
-			Diagnostic: event.Diagnostic,
-			WorkFacts:  workFacts,
+			StopReason:      event.StopReason,
+			Usage:           event.Usage,
+			Diagnostic:      event.Diagnostic,
+			DiagnosticWords: event.DiagnosticWords,
+			WorkFacts:       workFacts,
 		})
 	case core.RuntimeEventConfigApplied:
 		if event.RequestID == "" {
@@ -2273,7 +2298,7 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 		return err
 	case core.RuntimeEventCommandInterrupted:
 		delete(inFlight, event.RequestID)
-		_, err := relay.RecordCommandInterrupted(event.RequestID, event.Reason, event.Message)
+		_, err := relay.recordInterruption(event.RequestID, event.Reason, event.Message, event.Words)
 		return err
 	case core.RuntimeEventCancelApplied:
 		delete(inFlight, event.RequestID)
@@ -2303,7 +2328,7 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 			Message: event.Message,
 		})
 	case core.RuntimeEventWarning:
-		return observe(core.RelayObservationWarning{Message: event.Message})
+		return observe(core.RelayObservationWarning{Message: event.Message, Words: event.Words})
 	case core.RuntimeEventHarnessRestarting:
 		// Close admission before interrupting anything: interruption may
 		// otherwise promote a replacement ahead of SessionRestarted.
@@ -2314,7 +2339,7 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 		if err := relay.retireHarnessProcessState(); err != nil {
 			return err
 		}
-		if err := observe(core.RelayObservationWarning{Message: event.Message}); err != nil {
+		if err := observe(core.RelayObservationWarning{Message: event.Message, Words: event.Words}); err != nil {
 			return err
 		}
 		// Record the prompt before its controls: terminating a cancel
@@ -2333,7 +2358,7 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 					continue
 				}
 			}
-			if _, err := relay.RecordCommandInterrupted(entry.commandID, core.OutcomeReasonWorkerRestarted, event.Message); err != nil {
+			if _, err := relay.recordInterruption(entry.commandID, core.OutcomeReasonWorkerRestarted, event.Message, event.Words); err != nil {
 				return err
 			}
 		}
@@ -2394,13 +2419,13 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 			return err
 		}
 		if relay.OperationalState().Execution != core.RelayExecutionStateClosed {
-			if err := observe(core.RelayObservationWarning{Message: "ACP runtime stopped"}); err != nil {
+			if err := observe(core.RelayWarningOf(l10n.Msg("ACP runtime stopped"))); err != nil {
 				return err
 			}
 		}
 		for _, entry := range takeInFlightCommands(inFlight) {
-			if _, err := relay.RecordCommandInterrupted(entry.commandID, core.OutcomeReasonRuntimeStopped,
-				"ACP runtime stopped before the command completed"); err != nil {
+			if _, err := relay.recordWordedInterruption(entry.commandID, core.OutcomeReasonRuntimeStopped,
+				l10n.Msg(acpRuntimeStoppedMidCommand)); err != nil {
 				return err
 			}
 		}
@@ -2435,22 +2460,27 @@ func takeInFlightCommands(inFlight map[string]core.RelayCommand) []inFlightComma
 	return entries
 }
 
-func interruptInFlight(relay *RelayCell, inFlight map[string]core.RelayCommand, message string) error {
-	return RelayWriteValue(relay, func(guard *DurableRelay) error {
+// acpRuntimeStoppedMidCommand is why the commands in flight were interrupted
+// when the ACP runtime ended, whether or not it reported that it stopped.
+const acpRuntimeStoppedMidCommand l10n.Text = "ACP runtime stopped before the command completed"
 
-		return interruptInFlightLocked(guard, inFlight, message)
+// interruptInFlight interrupts the commands in flight of an ACP runtime that
+// ended without reporting it.
+func interruptInFlight(relay *RelayCell, inFlight map[string]core.RelayCommand) error {
+	return RelayWriteValue(relay, func(guard *DurableRelay) error {
+		return interruptInFlightLocked(guard, inFlight, l10n.Msg(acpRuntimeStoppedMidCommand))
 	})
 }
 
-func interruptInFlightLocked(relay *DurableRelay, inFlight map[string]core.RelayCommand, message string) error {
+func interruptInFlightLocked(relay *DurableRelay, inFlight map[string]core.RelayCommand, words l10n.Message) error {
 	if _, err := relay.RecordObservation(core.RelayObservationSessionFault{
 		Reason:  core.OutcomeReasonRuntimeUnavailable,
-		Message: message,
+		Message: words.English(),
 	}); err != nil {
 		return err
 	}
 	for _, entry := range takeInFlightCommands(inFlight) {
-		if _, err := relay.RecordCommandInterrupted(entry.commandID, core.OutcomeReasonRuntimeFailure, message); err != nil {
+		if _, err := relay.recordWordedInterruption(entry.commandID, core.OutcomeReasonRuntimeFailure, words); err != nil {
 			return err
 		}
 	}
@@ -2661,8 +2691,8 @@ func dispatchUserShells(relay *RelayCell, userShells *UserShellRegistry) (uint64
 					slices.ContainsFunc(guard.OperationalState().ActiveUserShells, func(shell core.ActiveUserShell) bool {
 						return shell.CommandID == command.ShellCommandID
 					}) {
-					if _, err := guard.RecordCommandInterrupted(command.ShellCommandID, core.OutcomeReasonRequestedCancellation,
-						"shell command was cancelled before it started"); err != nil {
+					if _, err := guard.recordWordedInterruption(command.ShellCommandID, core.OutcomeReasonRequestedCancellation,
+						l10n.Msg("shell command was cancelled before it started")); err != nil {
 						return 0, err
 					}
 				}

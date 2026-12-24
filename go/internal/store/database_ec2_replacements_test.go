@@ -61,7 +61,7 @@ func TestMigration197AddsEc2HostReplacementsCompatible(t *testing.T) {
 func TestEc2HostReplacementClaimLineageAndCAS(t *testing.T) {
 	const child = "MJ_EC2_REPLACEMENT_STORE_TEST"
 	if os.Getenv(child) == "" {
-		targets.NewIsolatedTest(targets.TestName("store", "TestEc2HostReplacementClaimLineageAndCAS")).Env(child, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("store", "TestEc2HostReplacementClaimLineageAndCAS")).Env(child, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()
@@ -133,7 +133,7 @@ func TestEc2HostReplacementClaimLineageAndCAS(t *testing.T) {
 func TestCommitEc2HostFenceGroupAtomicityReplayAndLeaseRecheck(t *testing.T) {
 	const child = "MJ_EC2_FENCE_STORE_TEST"
 	if os.Getenv(child) == "" {
-		targets.NewIsolatedTest(targets.TestName("store", "TestCommitEc2HostFenceGroupAtomicityReplayAndLeaseRecheck")).Env(child, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("store", "TestCommitEc2HostFenceGroupAtomicityReplayAndLeaseRecheck")).Env(child, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()
@@ -407,7 +407,7 @@ func TestCommitEc2HostFenceGroupAtomicityReplayAndLeaseRecheck(t *testing.T) {
 func TestHasActionableReferencesToEc2Identity(t *testing.T) {
 	const child = "MJ_EC2_REFERENCES_STORE_TEST"
 	if os.Getenv(child) == "" {
-		targets.NewIsolatedTest(targets.TestName("store", "TestHasActionableReferencesToEc2Identity")).Env(child, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("store", "TestHasActionableReferencesToEc2Identity")).Env(child, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()
@@ -472,7 +472,7 @@ func TestHasActionableReferencesToEc2Identity(t *testing.T) {
 func TestEc2DelegationFinishSuppressionAndStaleVersionRejection(t *testing.T) {
 	const childEnv = "MJ_EC2_FINISH_STORE_TEST"
 	if os.Getenv(childEnv) == "" {
-		targets.NewIsolatedTest(targets.TestName("store", "TestEc2DelegationFinishSuppressionAndStaleVersionRejection")).Env(childEnv, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("store", "TestEc2DelegationFinishSuppressionAndStaleVersionRejection")).Env(childEnv, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()
@@ -648,7 +648,7 @@ func TestEc2DelegationFinishSuppressionAndStaleVersionRejection(t *testing.T) {
 func TestCommitEc2HostFenceGroupBorrowedStartupAndDetachedBindings(t *testing.T) {
 	const isolated = "MJ_EC2_BORROWER_STORE_TEST"
 	if os.Getenv(isolated) == "" {
-		targets.NewIsolatedTest(targets.TestName("store", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("store", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()
@@ -745,7 +745,7 @@ func TestCommitEc2HostFenceGroupBorrowedStartupAndDetachedBindings(t *testing.T)
 func TestPendingEc2AutoResume(t *testing.T) {
 	const childEnv = "MJ_EC2_PENDING_RESUME_STORE_TEST"
 	if os.Getenv(childEnv) == "" {
-		targets.NewIsolatedTest(targets.TestName("store", t.Name())).Env(childEnv, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("store", t.Name())).Env(childEnv, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()

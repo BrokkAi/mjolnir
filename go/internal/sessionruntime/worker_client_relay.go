@@ -325,11 +325,14 @@ func (c *RelayClient) LatestDigest() string { return c.latestDigest }
 
 func (c *RelayClient) Attach(ctx context.Context, afterOrdinal uint64, afterDigest string) (client.RelayAttachment, error) {
 	request := c.attachRequest(afterOrdinal, afterDigest)
-	response, err := c.CallWithTimeout(ctx, request, relayHistoryTimeout)
+	replies, err := c.CallMany(ctx, []core.RelayRequest{request})
 	if err != nil {
 		return client.RelayAttachment{}, err
 	}
-	return c.decodeAttachment(request, response)
+	if err := replies[0].Err; err != nil {
+		return client.RelayAttachment{}, fmt.Errorf("relay %s could not perform attach: %w", c.relayVersion, err)
+	}
+	return c.decodeAttachment(request, replies[0])
 }
 
 // receivedState is a state the worker sent, with what this connection adds
@@ -339,6 +342,13 @@ func (c *RelayClient) receivedState(state core.RelayOperationalState) core.Relay
 	state.RelayProtocolVersion = &protocol
 	state.TurnImminent = turnImminentOf(&state, core.EpochMillis())
 	return state
+}
+
+// sameButForAcknowledgement reports whether two states a worker sent differ at
+// most in how far this host has acknowledged its journal.
+func sameButForAcknowledgement(a, b core.RelayOperationalState) bool {
+	a.AcknowledgedThrough, a.AcknowledgedDigest = b.AcknowledgedThrough, b.AcknowledgedDigest
+	return core.ValueEqual(a, b)
 }
 
 // turnImminentOf is the worker's own TurnImminent, or the answer for an older
@@ -367,7 +377,7 @@ func (c *RelayClient) attachRequest(afterOrdinal uint64, afterDigest string) cor
 	}
 }
 
-func (c *RelayClient) decodeAttachment(request core.RelayRequest, response core.RelayResponsePayload) (client.RelayAttachment, error) {
+func (c *RelayClient) decodeAttachment(request core.RelayRequest, reply RelayReply) (client.RelayAttachment, error) {
 	attach, ok := request.(core.RelayRequestAttach)
 	if !ok {
 		return client.RelayAttachment{}, errors.New("expected attach request")
@@ -377,12 +387,25 @@ func (c *RelayClient) decodeAttachment(request core.RelayRequest, response core.
 		events         []core.RelayEvent
 		throughOrdinal uint64
 		throughDigest  string
+		clock          core.WorkerClock
+		arrivedAtMs    *int64
 	)
-	switch response := response.(type) {
+	switch response := reply.Value.(type) {
 	case core.RelayResponsePayloadAttached:
-		state = core.NewSharedSnapshot(c.receivedState(response.State))
+		clock = reply.workerClock(response.WorkerTimeMs)
+		received, stateClock := c.receivedState(response.State), clock
+		if held := c.knownState; held != nil && sameButForAcknowledgement(held.Received, received) {
+			// The worker sends its state again after an acknowledgement. Measured
+			// again, its times would move by the difference between the two
+			// answers' delays, and the same state would look like a new one.
+			stateClock, arrivedAtMs = held.Clock, held.ArrivedAtMs
+		} else if response.WorkerTimeMs != nil {
+			receivedMs := reply.receivedMs
+			arrivedAtMs = &receivedMs
+		}
+		state = core.NewSharedSnapshot(received.OnThisClock(stateClock))
 		if response.StateDigest != nil {
-			c.knownState = &knownRelayState{Digest: *response.StateDigest, State: state}
+			c.knownState = &knownRelayState{Digest: *response.StateDigest, State: state, Received: received, Clock: stateClock, ArrivedAtMs: arrivedAtMs}
 		} else {
 			c.knownState = nil
 		}
@@ -391,7 +414,8 @@ func (c *RelayClient) decodeAttachment(request core.RelayRequest, response core.
 		if c.knownState == nil || attach.KnownStateDigest == nil || c.knownState.Digest != *attach.KnownStateDigest {
 			return client.RelayAttachment{}, errors.New("relay answered with a state this connection does not hold")
 		}
-		state = c.knownState.State
+		clock = reply.workerClock(response.WorkerTimeMs)
+		state, arrivedAtMs = c.knownState.State, c.knownState.ArrivedAtMs
 		// An older worker resends nothing when the window it opened ends.
 		if imminent := turnImminentOf(state.Get(), core.EpochMillis()); imminent != state.Get().TurnImminent {
 			operational := *state.Get()
@@ -424,10 +448,12 @@ func (c *RelayClient) decodeAttachment(request core.RelayRequest, response core.
 	c.latestOrdinal = state.Get().LatestOrdinal
 	c.latestDigest = state.Get().LatestDigest
 	return client.RelayAttachment{
-		State:          state,
-		Events:         events,
-		ThroughOrdinal: throughOrdinal,
-		ThroughDigest:  throughDigest,
+		State:            state,
+		StateArrivedAtMs: arrivedAtMs,
+		Events:           events,
+		ThroughOrdinal:   throughOrdinal,
+		ThroughDigest:    throughDigest,
+		Clock:            clock,
 	}, nil
 }
 
@@ -453,11 +479,12 @@ func catchUpFromAttachment(afterOrdinal uint64, afterDigest string, first client
 		Events:         first.Events,
 		ThroughOrdinal: first.ThroughOrdinal,
 		ThroughDigest:  first.ThroughDigest,
+		Clock:          first.Clock,
 	}, &previous, &frontier)
 	if err != nil {
 		return RelayCatchUp{}, &RelayEventVerificationError{Ordinal: frontier.Ordinal, Err: err}
 	}
-	return RelayCatchUp{State: first.State, Frontier: frontier, FirstPage: firstPage}, nil
+	return RelayCatchUp{State: first.State, StateArrivedAtMs: first.StateArrivedAtMs, Frontier: frontier, FirstPage: firstPage}, nil
 }
 
 // NextCatchUpPage fetches the next bounded page without chasing events that
@@ -476,6 +503,7 @@ func (c *RelayClient) NextCatchUpPage(ctx context.Context, previous *core.RelayC
 		Events:         attachment.Events,
 		ThroughOrdinal: attachment.ThroughOrdinal,
 		ThroughDigest:  attachment.ThroughDigest,
+		Clock:          attachment.Clock,
 	}, previous, frontier)
 	if err != nil {
 		return RelayEventPage{}, &RelayEventVerificationError{Ordinal: frontier.Ordinal, Err: err}

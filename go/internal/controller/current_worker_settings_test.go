@@ -47,7 +47,7 @@ func TestReadLaunchConfigSelectsRootState(t *testing.T) {
 func TestRemoteWindowsReadLaunchConfigUsesNativeProbe(t *testing.T) {
 	const marker = "MJ_WINDOWS_SETTINGS_READER_TEST"
 	if os.Getenv(marker) == "" {
-		targets.NewIsolatedTest(targets.TestName("controller::tests", t.Name())).IsolatedStore(t.TempDir()).Env(marker, "1").Run()
+		targets.NewIsolatedTest(targets.TestName("controller::tests", t.Name())).IsolatedStore(t.TempDir()).Env(marker, "1").Run(t)
 		return
 	}
 	digest := strings.Repeat("a", 64)

@@ -83,6 +83,7 @@ func (c *Controller) ResumeSessionControlledWithRepositoryPreflightAndAdmission(
 		executor,
 		onAccepted,
 		nil,
+		LifecycleWorker{},
 	)
 }
 
@@ -94,7 +95,7 @@ func (c *Controller) ResumeSessionControlledWithRepositoryPreflightAndAdmission(
 // resolving a larger size than the lease holds. Nil is only for callers
 // that make no admission decision (restart recovery, tests): the resume
 // then resolves the destination default itself, unclamped.
-func (c *Controller) ResumeSessionWithConfirmedLoss(ctx context.Context, sessionID string, profileID string, targetID string, options store.SessionResumeOptions, repositoryPreflight *core.ResumeRepositorySourceReceipt, loss *ConfirmedTargetLoss, executor core.CommandExecutor, onAccepted func(), sizelessDefault core.SessionResourceAllocation) (core.MaterializedSession, error) {
+func (c *Controller) ResumeSessionWithConfirmedLoss(ctx context.Context, sessionID string, profileID string, targetID string, options store.SessionResumeOptions, repositoryPreflight *core.ResumeRepositorySourceReceipt, loss *ConfirmedTargetLoss, executor core.CommandExecutor, onAccepted func(), sizelessDefault core.SessionResourceAllocation, prep LifecycleWorker) (core.MaterializedSession, error) {
 	return c.resumeSessionWithOrigin(
 		ctx,
 		sessionID,
@@ -107,6 +108,7 @@ func (c *Controller) ResumeSessionWithConfirmedLoss(ctx context.Context, session
 		executor,
 		onAccepted,
 		sizelessDefault,
+		prep,
 	)
 }
 
@@ -139,6 +141,7 @@ func (c *Controller) resumeSessionForCrossTargetMove(ctx context.Context, operat
 		executor,
 		func() {},
 		nil,
+		LifecycleWorker{},
 	)
 }
 
@@ -169,12 +172,12 @@ func (c *Controller) retireDeadInPlaceMove(sessionID string, reason string) erro
 	return nil
 }
 
-func (c *Controller) resumeSessionWithOrigin(ctx context.Context, sessionID string, profileID string, targetID string, options store.SessionResumeOptions, repositoryPreflight *core.ResumeRepositorySourceReceipt, moveOperation *core.MoveOperation, loss *ConfirmedTargetLoss, executor core.CommandExecutor, onAccepted func(), sizelessDefault core.SessionResourceAllocation) (core.MaterializedSession, error) {
+func (c *Controller) resumeSessionWithOrigin(ctx context.Context, sessionID string, profileID string, targetID string, options store.SessionResumeOptions, repositoryPreflight *core.ResumeRepositorySourceReceipt, moveOperation *core.MoveOperation, loss *ConfirmedTargetLoss, executor core.CommandExecutor, onAccepted func(), sizelessDefault core.SessionResourceAllocation, prep LifecycleWorker) (core.MaterializedSession, error) {
 	if err := c.EnsureSupportedOnWindowsTarget(sessionID, &targetID, "resume"); err != nil {
 		return core.MaterializedSession{}, err
 	}
 	return store.Run(ctx, sessionID, "resume session with origin", executor, func(ctx context.Context) (core.MaterializedSession, error) {
-		return c.resumeSessionWithOriginUnderPermit(ctx, sessionID, profileID, targetID, options, repositoryPreflight, moveOperation, loss, executor, onAccepted, sizelessDefault)
+		return c.resumeSessionWithOriginUnderPermit(ctx, sessionID, profileID, targetID, options, repositoryPreflight, moveOperation, loss, executor, onAccepted, sizelessDefault, prep)
 	})
 }
 
@@ -188,7 +191,7 @@ type directMoveSource struct {
 
 // Rust: the body of `resume_session_with_origin`, run under the session's
 // worker permit (`worker_lifecycle::run`).
-func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, sessionID string, profileID string, targetID string, options store.SessionResumeOptions, repositoryPreflight *core.ResumeRepositorySourceReceipt, moveOperation *core.MoveOperation, loss *ConfirmedTargetLoss, executor core.CommandExecutor, onAccepted func(), sizelessDefault core.SessionResourceAllocation) (core.MaterializedSession, error) {
+func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, sessionID string, profileID string, targetID string, options store.SessionResumeOptions, repositoryPreflight *core.ResumeRepositorySourceReceipt, moveOperation *core.MoveOperation, loss *ConfirmedTargetLoss, executor core.CommandExecutor, onAccepted func(), sizelessDefault core.SessionResourceAllocation, prep LifecycleWorker) (core.MaterializedSession, error) {
 	var none core.MaterializedSession
 	owner, err := store.Require(ctx, sessionID)
 	if err != nil {
@@ -335,15 +338,18 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			onAccepted()
 			var worker retainedWorker = retainedWorkerMissing{}
 			if _, live := environment.(resumeEnvironmentLiveWorker); live {
+				// Live observation may settle a Move and clear queued prompts
+				// before reporting harness failure. It must never be replayed.
+				prep = LifecycleWorker{}
 				worker = retainedWorkerLive{}
 			}
-			return c.repairExistingEnvironment(ctx, sessionID, worker, discardQueue, executor, options.RebindWorkspaceID)
+			return c.repairExistingEnvironment(ctx, sessionID, worker, discardQueue, executor, options.RebindWorkspaceID, prep)
 		case resumeEnvironmentParentDataMissing:
 			if err := c.ensureMirrorSessionOwned(selectedSource, sessionID); err != nil {
 				return none, err
 			}
 			onAccepted()
-			return c.recoverMissingParentData(ctx, sessionID, discardQueue, executor, options.RebindWorkspaceID)
+			return c.recoverMissingParentData(ctx, sessionID, discardQueue, executor, options.RebindWorkspaceID, prep)
 		case resumeEnvironmentRetainedContainerMissing:
 			if err := c.ensureMirrorSessionOwned(selectedSource, sessionID); err != nil {
 				return none, err
@@ -365,7 +371,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				return none, err
 			}
 			onAccepted()
-			return c.recoverMissingCheckout(ctx, sessionID, discardQueue, executor, &selection, options.RebindWorkspaceID)
+			return c.recoverMissingCheckout(ctx, sessionID, discardQueue, executor, &selection, options.RebindWorkspaceID, prep)
 		case resumeEnvironmentUnknown:
 			return none, fmt.Errorf(
 				"Could not establish the existing environment for session %s: %s. Everything was kept. Retry Resume when the target is reachable.",
@@ -795,7 +801,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	if inheritedSize == nil {
 		inheritedSize = DefaultContainerAllocation(&c.State, targetTemplate, c.Config.BundleContainerSize(previous.BundleID), nil)
 	}
-	destinationResourceAllocation, destinationMounts, destinationNotice := destinationSettings(
+	destinationResourceAllocation, destinationMounts, dropped := destinationSettings(
 		targetTemplate, inheritedSize, previous.AdditionalMounts, resourceAllocation, additionalMounts,
 	)
 	if profile.Kind == core.HarnessKindMuse && len(destinationMounts) != 0 {
@@ -812,15 +818,15 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		return none, err
 	}
 	historyMounts := slices.Clone(destinationMounts)
-	// Move applies its resolved settings before restore; the retained
-	// source records the settings the shared destination decision dropped.
+	// A Resume leaves the settings saved. A Move has already removed them, and
+	// its retained source records what they were.
+	settingsNotice, settingsDropped := dropped.resumeNotice()
+	if moveOperation != nil {
+		settingsNotice, settingsDropped = moveDestinationNotice(targetTemplate, moveOperation)
+	}
 	var resumeNotices []l10n.Message
-	if destinationNotice != nil {
-		resumeNotices = append(resumeNotices, *destinationNotice)
-	} else if moveOperation != nil {
-		if notice, ok := moveDestinationNotice(targetTemplate, moveOperation); ok {
-			resumeNotices = append(resumeNotices, notice)
-		}
+	if settingsDropped {
+		resumeNotices = append(resumeNotices, settingsNotice)
 	}
 	if generation, isMirror := selectedSource.(restoreSourceMirror); transientArchive != nil && isMirror {
 		if notice, ok := mirrorRestoreNotice(&generation.value); ok {

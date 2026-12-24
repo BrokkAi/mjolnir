@@ -3002,17 +3002,18 @@ func TestARejectedCommandNoticeDoesNotShowTheCommandID(t *testing.T) {
 }
 
 func TestStaleInterruptExplainsTheHandoffInTheConversation(t *testing.T) {
-	message := core.InterruptTurnChanged
-	session := core.MaterializedSessionEmpty("stale-stop")
-	projectionApplyObservation(t, &session, core.RelayObservationCommandRejected{
-		CommandID: "old-stop", Command: core.RelayCommandKindCancelTurn, Message: message,
-	})
-	if len(session.Transcript) != 1 {
-		t.Fatalf("expected one notice, got %v", session.Transcript)
-	}
-	line, ok := session.Transcript[0].Body.(core.TranscriptBodySystem)
-	if !ok || line.Text != message || line.Words == nil || line.Words.In(l10n.For("fr")) == line.Text {
-		t.Fatalf("expected a translated interrupt notice, got %+v", line)
+	for _, message := range []string{core.InterruptTurnChanged, core.InterruptPromptTurnChanged} {
+		session := core.MaterializedSessionEmpty("stale-stop")
+		projectionApplyObservation(t, &session, core.RelayObservationCommandRejected{
+			CommandID: "old-stop", Command: core.RelayCommandKindCancelTurn, Message: message,
+		})
+		if len(session.Transcript) != 1 {
+			t.Fatalf("expected one notice, got %v", session.Transcript)
+		}
+		line, ok := session.Transcript[0].Body.(core.TranscriptBodySystem)
+		if !ok || line.Text != message || line.Words == nil || line.Words.In(l10n.For("fr")) == line.Text {
+			t.Fatalf("expected a translated interrupt notice, got %+v", line)
+		}
 	}
 }
 
@@ -3163,17 +3164,47 @@ func TestARecordedNoticeBecomesASystemLineThatKeepsItsWords(t *testing.T) {
 // their words too, so a warning reads in each reader's language while the
 // English text beside it stays what an older reader and the log show.
 func TestAWarningTheWorkerObservedBecomesASystemLineWordedForEachReader(t *testing.T) {
-	session := core.MaterializedSessionEmpty("warning-words")
-	projectionApplyObservation(t, &session, core.RelayObservationWarning{Message: "disk is nearly full"})
-	var line core.TranscriptBodySystem
-	for _, item := range session.Transcript {
-		if body, ok := item.Body.(core.TranscriptBodySystem); ok {
-			line = body
+	french := l10n.For("fr")
+	restarted := l10n.Msg("worker restarted while the ACP command was in flight; it was not replayed")
+	interrupted := func(message string, words *l10n.Message) core.RelayObservationCommandInterrupted {
+		return core.RelayObservationCommandInterrupted{CommandID: "prompt-1", Command: core.RelayCommandKindPrompt, Message: message, Words: words}
+	}
+	for _, test := range []struct {
+		observed                core.RelayObservation
+		wantEnglish, wantFrench string
+	}{
+		{core.RelayObservationWarning{Message: "disk is nearly full"},
+			"warning: disk is nearly full", "avertissement : disk is nearly full"},
+		{core.RelayWarningOf(l10n.Msg("prompt failed: %s", "Internal error")),
+			"warning: prompt failed: Internal error", "avertissement : le prompt a échoué : Internal error"},
+		{interrupted("bridge failed", nil),
+			"Work interrupted: bridge failed", "Travail interrompu : bridge failed"},
+		{interrupted(restarted.English(), &restarted),
+			"Work interrupted: " + restarted.English(), "Travail interrompu : " + restarted.In(french)},
+	} {
+		session := core.MaterializedSessionEmpty("warning-words")
+		projectionStartPromptAndQueueASteer(t, &session)
+		projectionApplyObservation(t, &session, test.observed)
+		var line core.TranscriptBodySystem
+		for _, item := range session.Transcript {
+			if body, ok := item.Body.(core.TranscriptBodySystem); ok {
+				line = body
+			}
+		}
+		if line.Text != test.wantEnglish || line.Words == nil || line.Words.In(french) != test.wantFrench {
+			t.Errorf("the line is %+v, want %q and words that say %q", line, test.wantEnglish, test.wantFrench)
+		}
+		if failure, ok := test.observed.(core.RelayObservationCommandInterrupted); ok && session.LastTurnOutcome.Words != failure.Words {
+			t.Errorf("the turn's outcome has the words %v, want %v", session.LastTurnOutcome.Words, failure.Words)
 		}
 	}
-	french := l10n.For("fr")
-	if line.Text != "warning: disk is nearly full" || line.Words == nil || line.Words.In(french) != french.F("warning: %s", "disk is nearly full") || line.Words.In(french) == line.Text {
-		t.Errorf("the warning line is %+v, want its English text and words that say it in French", line)
+	stalled := l10n.Msg("mj stopped waiting for the harness")
+	session := core.MaterializedSessionEmpty("turn-words")
+	projectionStartPromptAndQueueASteer(t, &session)
+	projectionApplyObservation(t, &session, core.RelayObservationCommandCompleted{CommandID: "prompt-1", Outcome: core.RelayCommandOutcomePrompt{
+		StopReason: "TurnStalled", Diagnostic: &core.TurnDiagnostic{Message: stalled.English()}, DiagnosticWords: &stalled}})
+	if diagnostic := session.LastTurnOutcome.DiagnosticIn(french); diagnostic.Message != stalled.In(french) || diagnostic.Message == stalled.English() {
+		t.Errorf("the turn's diagnostic reads in French %q", diagnostic.Message)
 	}
 }
 
@@ -3196,7 +3227,7 @@ func TestAUserShellLineChangesStatusThroughItsStoredWordsNotItsText(t *testing.T
 	if queued.Text != wantQueued {
 		t.Fatalf("the queued line reads %q, want %q", queued.Text, wantQueued)
 	}
-	interrupted := userShellInterrupted(userShellWithStatus(queued, userShellRunning(), "running"), "worker stopped")
+	interrupted := userShellInterrupted(userShellWithStatus(queued, userShellRunning(), "running"), "worker stopped", nil)
 	if want := strings.Replace(wantQueued, "queued", "interrupted", 1) + "\nerror: worker stopped"; interrupted.Text != want {
 		t.Errorf("the interrupted line reads %q, want %q", interrupted.Text, want)
 	}
@@ -3204,7 +3235,20 @@ func TestAUserShellLineChangesStatusThroughItsStoredWordsNotItsText(t *testing.T
 	if !strings.Contains(inFrench, french.Fc("shell command", "interrupted")) || !strings.Contains(inFrench, "$ make test") || inFrench == interrupted.Text {
 		t.Errorf("the interrupted line in French reads %q", inFrench)
 	}
-	legacy := userShellInterrupted(core.TranscriptBodySystem{Text: "Shell · running\n$ echo Shell · queued"}, "worker stopped")
+	// A command the worker interrupted with a sentence of its own is worded whole.
+	reason := l10n.Msg("shell command was cancelled before it started")
+	session := core.MaterializedSessionEmpty("session-1")
+	projectionApplyObservation(t, &session, projectionQueued("shell", core.RelayCommandRunUserShell{Command: "make test"}, 300))
+	projectionApplyObservation(t, &session, core.RelayObservationCommandInterrupted{CommandID: "shell",
+		Command: core.RelayCommandKindRunUserShell, Message: reason.English(), Words: &reason})
+	line := session.Transcript[len(session.Transcript)-1].Body.(core.TranscriptBodySystem)
+	if !strings.HasSuffix(line.Text, "\nerror: shell command was cancelled before it started") {
+		t.Errorf("the cancelled line reads %q", line.Text)
+	}
+	if words := line.Words.In(french); reason.In(french) == reason.English() || !strings.HasSuffix(words, "\n"+french.F("error: %s", reason.In(french))) {
+		t.Errorf("the cancelled line in French reads %q", words)
+	}
+	legacy := userShellInterrupted(core.TranscriptBodySystem{Text: "Shell · running\n$ echo Shell · queued"}, "worker stopped", nil)
 	if want := "Shell · interrupted\n$ echo Shell · queued\nerror: worker stopped"; legacy.Text != want || legacy.Words != nil {
 		t.Errorf("a line stored without words reads %q, want %q", legacy.Text, want)
 	}

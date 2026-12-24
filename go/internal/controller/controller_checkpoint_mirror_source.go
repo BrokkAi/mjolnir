@@ -240,29 +240,44 @@ func (c *Controller) prepareMirrorArchive(record *core.SessionRecord, selection 
 	}, nil
 }
 
-func (c *Controller) mirrorRepairArchiveSelected(record *core.SessionRecord, generation *selectedMirror, repositoryOnly bool, selection *restoreSelection) (checkpoint.TransientArchive, error) {
-	layout := core.CurrentDataLayout()
+// mirrorRepairContents reads what a repair archive of the selected mirror will
+// hold, without building the archive.
+func (c *Controller) mirrorRepairContents(record *core.SessionRecord, repositoryOnly bool, selection *restoreSelection) (string, []core.RepositoryMetadata, error) {
 	if selection.Mirror == nil {
-		return checkpoint.TransientArchive{}, errors.New("selected mirror was not verified")
+		return "", nil, errors.New("selected mirror was not verified")
 	}
-	verified := selection.Mirror.Clone()
-	manifest := *verified.Manifest()
+	manifest := selection.Mirror.Manifest()
 	if repositoryOnly {
 		if _, borrowed := manifest.Git.(core.GitCaptureBorrowed); borrowed {
-			return checkpoint.TransientArchive{}, errors.New("mirror has no repository payload for checkout repair")
+			return "", nil, errors.New("mirror has no repository payload for checkout repair")
 		}
-		manifest.Files = slices.DeleteFunc(slices.Clone(manifest.Files), func(file checkpoint.ManifestFile) bool {
-			return !strings.HasPrefix(file.Path, "git/")
-		})
-	} else {
-		manifest.Files = slices.DeleteFunc(slices.Clone(manifest.Files), func(file checkpoint.ManifestFile) bool {
-			return !strings.HasPrefix(file.Path, core.LiveSyncNativePrefix)
-		})
 	}
-	primary, repositories, err := c.mirrorRepositoryTemplates(record, &manifest, selection.MissingRepositories)
+	return c.mirrorRepositoryTemplates(record, manifest, selection.MissingRepositories)
+}
+
+// openMirrorRepairArchive builds and verifies a repair archive of the selected
+// mirror. The caller closes the returned temporary archive.
+func (c *Controller) openMirrorRepairArchive(record *core.SessionRecord, generation *selectedMirror, repositoryOnly bool, selection *restoreSelection) (*checkpoint.TransientArchive, verifiedResumeArchive, error) {
+	generated, err := c.mirrorRepairArchiveSelected(record, generation, repositoryOnly, selection)
+	if err != nil {
+		return nil, verifiedResumeArchive{}, err
+	}
+	archive, err := verifyResumeCheckpoint(record.ID, &core.CheckpointMetadata{
+		ArchivePath:   generated.Path,
+		Sha256:        generated.Sha256,
+		CreatedAt:     generation.PublishedAt,
+		EventFrontier: 0,
+	})
+	return &generated, archive, err
+}
+
+func (c *Controller) mirrorRepairArchiveSelected(record *core.SessionRecord, generation *selectedMirror, repositoryOnly bool, selection *restoreSelection) (checkpoint.TransientArchive, error) {
+	layout := core.CurrentDataLayout()
+	primary, repositories, err := c.mirrorRepairContents(record, repositoryOnly, selection)
 	if err != nil {
 		return checkpoint.TransientArchive{}, err
 	}
+	verified := selection.Mirror.Clone()
 	canonical := core.CanonicalSessionSnapshot{
 		CommandLedger:       nil,
 		AssessmentState:     nil,

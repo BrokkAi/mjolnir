@@ -3252,18 +3252,19 @@ func TestPriorityLayoutAndTextCachesInvalidateOnChanges(t *testing.T) {
 	dashboard.ShowPriority()
 	dashboard.SetPriorityTab(PriorityTabActivity)
 
-	rows1 := dashboard.decisionBody(&card, 60)
-	rows2 := dashboard.decisionBody(&card, 60)
-	if len(rows1) == 0 || &rows1[0] != &rows2[0] {
-		t.Fatal("unchanged decisionBody call should reuse cached rows")
+	inputs := func() cardInputs {
+		entry := dashboard.decisionEntry(&card)
+		return newStreamContext(dashboard, 60, true).decisionInputs(&entry)
 	}
-	var asciiRows []decisionRow
+	first := layoutCard(nil, inputs())
+	if layoutCard(first, inputs()) != first {
+		t.Fatal("an unchanged card must reuse its layout")
+	}
 	chat.WithSymbols(core.SymbolSetAscii, func() {
-		asciiRows = dashboard.decisionBody(&card, 60)
+		if layoutCard(first, inputs()) == first {
+			t.Fatal("changing symbol set must lay the card out again")
+		}
 	})
-	if &rows1[0] == &asciiRows[0] {
-		t.Fatal("changing symbol set must invalidate decisionBody cache")
-	}
 
 	// Scrolling Priority keeps textGeneration stable (no rebuild of selectable text).
 	drawn(dashboard, 100, 14)
@@ -4222,12 +4223,9 @@ func TestDecisionPreviewCacheTracksDeferredDraft(t *testing.T) {
 	if entry == nil {
 		t.Fatal("missing q1 card")
 	}
-	context := &streamContext{dashboard: d, chats: chats, width: 100}
-	context.cachedElicitationPreview(entry, "q1", first.ID, first)
-	var prior *priorityPreview
-	for _, p := range d.notifications.priority.previews {
-		prior = p
-	}
+	context := newStreamContext(d, 100, false)
+	context.chats = chats
+	prior := layoutCard(nil, context.elicitationInputs(entry, false))
 	newRatatuiTestTerminal(120, 44).drawPriority(d, chats)
 	if _, routed := d.HandleNotificationFormEvent(chats, altKey('2')); !routed {
 		t.Fatal("could not pick first request")
@@ -4235,16 +4233,12 @@ func TestDecisionPreviewCacheTracksDeferredDraft(t *testing.T) {
 	if !chats["q1"].SelectElicitationRequest(second.ID) {
 		t.Fatal("could not edit and defer first request")
 	}
-	rows := context.cachedElicitationPreview(entry, "q1", first.ID, first)
-	var current *priorityPreview
-	for _, p := range d.notifications.priority.previews {
-		current = p
-	}
+	current := layoutCard(prior, context.elicitationInputs(entry, false))
 	if prior == current {
 		t.Fatal("changed deferred draft did not invalidate preview")
 	}
 	found := false
-	for _, row := range rows {
+	for _, row := range current.rows {
 		found = found || strings.Contains(row.text, "Confirm option 2")
 	}
 	if !found {
@@ -4320,19 +4314,17 @@ func TestPreviewLongMessageKeepsTextOutOfCellGrid(t *testing.T) {
 	if entry == nil {
 		t.Fatal("missing q2")
 	}
-	context := &streamContext{dashboard: d, chats: chats, width: 100}
-	rows := context.cachedElicitationPreview(entry, "q2", req.ID, req)
+	context := newStreamContext(d, 100, false)
+	context.chats = chats
+	layout := layoutCard(nil, context.elicitationInputs(entry, false))
 	messageRows := 0
-	for _, row := range rows {
-		if row.previewMessage {
+	for _, row := range layout.rows {
+		if strings.TrimSpace(row.text) == "x" {
 			messageRows++
-			if row.paint != nil {
-				t.Fatal("message row retains a grid painter")
-			}
 		}
 	}
 	if messageRows < 20000 {
-		t.Fatalf("only %d cached message rows", messageRows)
+		t.Fatalf("only %d laid out message rows", messageRows)
 	}
 }
 
@@ -4373,9 +4365,9 @@ func TestDecisionsPreviewIndentedWideWordSelection(t *testing.T) {
 	terminal := newRatatuiTestTerminal(100, 44)
 	terminal.drawPriority(d, chats)
 	width := 0
-	for key, preview := range d.notifications.priority.previews {
-		if key.sessionID == "q2" {
-			width = preview.width
+	for _, layout := range d.notifications.priority.current().layouts {
+		if layout.inputs.request != nil && layout.inputs.sessionID == "q2" {
+			width = layout.inputs.width
 		}
 	}
 	if width == 0 {
@@ -4787,7 +4779,6 @@ func TestActivityPreviewSelectionAndHeaderBand(t *testing.T) {
 // rows; selection must retain the actual layout at every pane width.
 func TestActivityPreviewSelectionKeepsWrappedRows(t *testing.T) {
 	rng := rand.New(rand.NewSource(431))
-	d := priorityDashboard()
 	characters := []string{"a", "b", " ", " ", "界", "é"}
 	for width := 1; width <= 80; width++ {
 		for range 100 {
@@ -4795,23 +4786,12 @@ func TestActivityPreviewSelectionKeepsWrappedRows(t *testing.T) {
 			for range 120 {
 				text.WriteString(characters[rng.Intn(len(characters))])
 			}
-			c := streamContext{dashboard: d, width: width}
-			stream := priorityStream{}
-			c.addNotificationPreview(&stream, 0, priorityCardKey("probe"), "", text.String())
-			var parts []chat.SelectableText
-			for _, row := range stream.rows {
-				if row.continuation {
-					continue
-				}
-				if row.selectable != nil {
-					parts = append(parts, *row.selectable)
-				} else {
-					parts = append(parts, chat.NewSelectableText(row.text, width))
-				}
-			}
-			selected := chat.JoinSelectableTexts(width, parts...)
-			if len(selected.Rows()) != len(stream.rows) {
-				t.Fatalf("width %d, input %q: %d selection rows, %d painted rows", width, text.String(), len(selected.Rows()), len(stream.rows))
+			layout := layoutCard(nil, cardInputs{
+				cardContent:      cardContent{cardContentFacts: cardContentFacts{cardSurface: cardSurface{width: width}, text: text.String()}},
+				cardSurroundings: cardSurroundings{chained: true, preview: true},
+			})
+			if len(layout.text.Rows()) != len(layout.rows) {
+				t.Fatalf("width %d, input %q: %d selection rows, %d painted rows", width, text.String(), len(layout.text.Rows()), len(layout.rows))
 			}
 		}
 	}
@@ -5244,5 +5224,83 @@ func TestWorkCompleteActivityTracksEpisodeChanges(t *testing.T) {
 	projectTestPriority(d)
 	if hasLiveEpisode() {
 		t.Fatal("cleared episode still live in Activity")
+	}
+}
+
+// Hard-won: #2395: a kept row copied the wrong columns after a message changed to one with the same text but another wrap indent.
+func TestPriorityCopyAfterMessageChangeMatchesAFreshDraw(t *testing.T) {
+	surfaces := map[string]func(r *priorityReuseRig){
+		"activity":  func(r *priorityReuseRig) { r.d.SetPriorityTab(PriorityTabActivity) },
+		"decisions": func(r *priorityReuseRig) { r.d.SetPriorityTab(PriorityTabNotifications) },
+		"conversation": func(r *priorityReuseRig) {
+			r.conversation = true
+			r.d.ShowSession()
+			r.d.SelectActiveSession("d1")
+		},
+	}
+	// open is a dashboard of one answer and one Decision Card.
+	open := func(surface func(r *priorityReuseRig)) *priorityReuseRig {
+		r := newPriorityReuseRig()
+		r.w = 16
+		isAnswer := func(item core.PriorityItem) bool { return item.ID == "p0" }
+		isDecision := func(item core.PriorityItem) bool { return item.ID == core.PriorityDecisionItemID("da") }
+		r.act = r.act[slices.IndexFunc(r.act, isAnswer):][:1]
+		r.dec = r.dec[slices.IndexFunc(r.dec, isDecision):][:1]
+		r.cards = r.cards[:1]
+		r.publish()
+		surface(r)
+		return r
+	}
+	show := func(r *priorityReuseRig, message string) {
+		r.d.notifications.messages[notificationMessageKey{sessionID: "i1", item: "m0", ordinal: 1}] = notificationMessage{text: &message}
+		r.cards[0].Summary = message
+		r.publish()
+		r.frame()
+	}
+	// copies is what each cell copies alone, and with all that follows it up to
+	// the end of the next row.
+	copies := func(r *priorityReuseRig) []string {
+		rows := r.d.notifications.textRows
+		if rows == nil {
+			t.Fatal("nothing can be selected")
+		}
+		var all []string
+		for row := range rows.Rows() {
+			for col := range r.w {
+				start := chat.ContentPos{Row: row, Col: col}
+				for _, end := range []chat.ContentPos{start, {Row: row + 1, Col: r.w - 1}} {
+					text := rows.SelectionText(&chat.SelectionRange{Start: start, End: end})
+					all = append(all, fmt.Sprintf("%v to %v: %q", start, end, text))
+				}
+			}
+		}
+		return all
+	}
+	for name, surface := range surfaces {
+		for _, pair := range [][2]string{
+			{"- ab cd ef gh ij kl", "• ab cd ef gh ij kl"},
+			{"1. ab cd ef gh ij kl", "1\\. ab cd ef gh ij kl"},
+			{"- 界界界界界界界界界界", "• 界界界界界界界界界界"},
+			{"- abcdefghijklmnopqrstuvwxyz", "• abcdefghijklmnopqrstuvwxyz"},
+			// The accent joins its letter only when one span holds both.
+			{"ab e**\u0301x** cd ef", "ab e\u0301x cd ef"},
+		} {
+			for _, change := range [][2]string{pair, {pair[1], pair[0]}} {
+				kept, fresh := open(surface), open(surface)
+				show(kept, change[0])
+				show(kept, change[1])
+				show(fresh, change[1])
+				got, want := copies(kept), copies(fresh)
+				if len(got) != len(want) {
+					t.Fatalf("%s: %q to %q: %d copies, want %d", name, change[0], change[1], len(got), len(want))
+				}
+				for i := range want {
+					if got[i] != want[i] {
+						t.Errorf("%s: %q to %q: copied %s, want %s", name, change[0], change[1], got[i], want[i])
+						break
+					}
+				}
+			}
+		}
 	}
 }

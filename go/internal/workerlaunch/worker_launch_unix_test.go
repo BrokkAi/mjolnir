@@ -158,7 +158,7 @@ func TestStageCandidatePreservesLiveFiles(t *testing.T) {
 		targets.NewIsolatedTest(targets.TestName("mj_worker_launch::worker_launch::tests", test)).
 			Env(marker, "1").
 			IsolatedStore(dir).
-			Run()
+			Run(t)
 		return
 	}
 	writer := store.InstallIsolatedTestWriter()
@@ -385,7 +385,7 @@ func TestCurrentWorkerLaunchConfigPreservesStagedAwsProfile(t *testing.T) {
 		targets.NewIsolatedTest(targets.TestName("mj_worker_launch::worker_launch::tests", test)).
 			Env(marker, "1").
 			IsolatedStore(dir).
-			Run()
+			Run(t)
 		return
 	}
 	writer := store.InstallIsolatedTestWriter()
@@ -433,7 +433,7 @@ func TestReviewerLaunchRegeneratesASavedBuiltInScriptAfterAPinBump(t *testing.T)
 		targets.NewIsolatedTest(targets.TestName("mj_worker_launch::worker_launch::tests", test)).
 			Env(marker, "1").
 			IsolatedStore(dir).
-			Run()
+			Run(t)
 		return
 	}
 	writer := store.InstallIsolatedTestWriter()
@@ -524,7 +524,7 @@ func TestOwnedChildLaunchUsesItsCheckoutAndReportWithoutParentPlacement(t *testi
 		targets.NewIsolatedTest(targets.TestName("mj_worker_launch::worker_launch::tests", test)).
 			Env(marker, "1").
 			IsolatedStore(dir).
-			Run()
+			Run(t)
 		return
 	}
 	writer := store.InstallIsolatedTestWriter()
@@ -741,7 +741,20 @@ type windowsLaunchHost struct {
 	mu      sync.Mutex
 	archive []byte
 	launch  []byte
+	peer    []byte
 	notices []string
+}
+
+// ownedWorkspace is the workspace the written peer metadata names, "" when it
+// has none.
+func (h *windowsLaunchHost) ownedWorkspace(t *testing.T) string {
+	t.Helper()
+	var peer core.WorkerPeerInfo
+	workerLaunchMust(t, json.Unmarshal(h.peer, &peer))
+	if peer.Workspace == nil {
+		return ""
+	}
+	return *peer.Workspace
 }
 
 func (h *windowsLaunchHost) NotifyNotice(message string) { h.notices = append(h.notices, message) }
@@ -783,6 +796,8 @@ func (h *windowsLaunchHost) ExecuteWithStdin(command *core.CommandSpec, input io
 	switch {
 	case strings.Contains(script, "write-private-file") && strings.Contains(script, "launch.json"):
 		h.launch = bytes
+	case strings.Contains(script, "write-private-file") && strings.Contains(script, "peer.json"):
+		h.peer = bytes
 	case strings.Contains(script, `\System32\tar.exe" "-xzf" "-" "-C"`):
 		// The profile, as a gzipped tar (a worker upload is `-C $up`).
 		h.archive = bytes
@@ -826,7 +841,7 @@ func TestAWindowsSessionStagesMjolnirIntegrationsAndItsOwnPaths(t *testing.T) {
 		targets.NewIsolatedTest(targets.TestName("mj_worker_launch::worker_launch::tests", test)).
 			Env(marker, "1").
 			IsolatedStore(dir).
-			Run()
+			Run(t)
 		return
 	}
 	writer := store.InstallIsolatedTestWriter()
@@ -889,6 +904,9 @@ func TestAWindowsSessionStagesMjolnirIntegrationsAndItsOwnPaths(t *testing.T) {
 			return struct{}{}
 		})
 
+		if got := host.ownedWorkspace(t); got != workspace {
+			t.Fatalf("%v: the peer metadata names workspace %q, want %q", kind, got, workspace)
+		}
 		// The profile arrives as one archive, unpacked into the session's
 		// profile home.
 		if host.archive == nil {
@@ -975,7 +993,7 @@ func TestAWindowsSessionStagesMjolnirIntegrationsAndItsOwnPaths(t *testing.T) {
 func TestWindowsBorrowedChildCapturedLaunchUsesTargetDirectory(t *testing.T) {
 	const marker = "MJ_TEST_WINDOWS_CAPTURED_CHILD"
 	if os.Getenv(marker) == "" {
-		targets.NewIsolatedTest(targets.TestName("mj_worker_launch::worker_launch::tests", t.Name())).IsolatedStore(t.TempDir()).Env(marker, "1").Run()
+		targets.NewIsolatedTest(targets.TestName("mj_worker_launch::worker_launch::tests", t.Name())).IsolatedStore(t.TempDir()).Env(marker, "1").Run(t)
 		return
 	}
 	writer := store.InstallIsolatedTestWriter()
@@ -1013,12 +1031,24 @@ func TestWindowsBorrowedChildCapturedLaunchUsesTargetDirectory(t *testing.T) {
 	if launch.Cwd != `C:\work\repo` {
 		t.Fatalf("captured child cwd = %q", launch.Cwd)
 	}
+	// The workspace is the parent's, so recovery must not take it for the
+	// child's own.
+	root := workerLaunchValue[string](t)(core.WorkerRoot(backend, childID))
+	host := &windowsLaunchHost{}
+	store.WorkerTestScope(context.Background(), childID, func(ctx context.Context) struct{} {
+		_, err := PrepareWorkerFiles(ctx, &config, &state, childID, backend, root, host, workerstaging.LaunchHistoryStored{})
+		workerLaunchMust(t, err)
+		return struct{}{}
+	})
+	if got := host.ownedWorkspace(t); got != "" {
+		t.Fatalf("a sub-agent's peer metadata names its parent's workspace %q", got)
+	}
 }
 
 func TestWindowsRefreshAndCandidateRequirePreparedSeedHelper(t *testing.T) {
 	const marker = "MJ_TEST_WINDOWS_UNPREPARED_SEED"
 	if os.Getenv(marker) == "" {
-		targets.NewIsolatedTest(targets.TestName("mj_worker_launch::worker_launch::tests", t.Name())).IsolatedStore(t.TempDir()).Env(marker, "1").Run()
+		targets.NewIsolatedTest(targets.TestName("mj_worker_launch::worker_launch::tests", t.Name())).IsolatedStore(t.TempDir()).Env(marker, "1").Run(t)
 		return
 	}
 	writer := store.InstallIsolatedTestWriter()

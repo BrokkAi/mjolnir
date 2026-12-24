@@ -1954,11 +1954,11 @@
       ],
       "other": "%d on"
     },
-    "%d path rule in the Codex profile was left out, because it is written for this machine and does not apply to this session's runtime: %s. %s": {
+    "%d path rule in the %s profile was left out, because it is written for this machine and does not apply to this session's runtime: %s. %s": {
       "in": [
         "internal/workerlaunch/worker_launch.go"
       ],
-      "other": "%d path rules in the Codex profile were left out, because they are written for this machine and do not apply to this session's runtime: %s. %s"
+      "other": "%d path rules in the %s profile were left out, because they are written for this machine and do not apply to this session's runtime: %s. %s"
     },
     "%d queued": {
       "in": [
@@ -2004,6 +2004,12 @@
         "internal/tui/setup_render.go"
       ],
       "other": "%d reviews · Local %d%% · Stage 2 %d%% · %s"
+    },
+    "%d second": {
+      "in": [
+        "internal/core/activity.go"
+      ],
+      "other": "%d seconds"
     },
     "%d seconds since the Unix epoch": {
       "in": [
@@ -2302,7 +2308,10 @@
         "internal/reviewhost/review_host_persist.go",
         "internal/server/server_actions.go",
         "internal/server/server_viewer_types.go",
-        "internal/sessiontypes/lib.go"
+        "internal/sessiontypes/lib.go",
+        "internal/worker/acp_instructions.go",
+        "internal/worker/acp_session_config.go",
+        "internal/worker/worker_runtime_harness_launch.go"
       ]
     },
     "%s\nRunning · %s": {
@@ -2324,7 +2333,8 @@
       "in": [
         "internal/core/subagent.go",
         "internal/daemon/daemon_views.go",
-        "internal/profilecatalog/profile_catalog.go"
+        "internal/profilecatalog/profile_catalog.go",
+        "internal/worker/acp_session_config.go"
       ]
     },
     "%s %s free of %s%s": {
@@ -2564,6 +2574,16 @@
         "internal/setup/doctor_harness.go"
       ]
     },
+    "%s You can change the selection while this worker is running. %s": {
+      "in": [
+        "internal/worker/acp_session.go"
+      ]
+    },
+    "%s adapter %s does not advertise a persistent instruction channel. Mjolnir's standing instructions and project memory could not be delivered. Updating the adapter fixes this.": {
+      "in": [
+        "internal/worker/acp_instructions.go"
+      ]
+    },
     "%s after the prefix sends the literal prefix key and cannot be bound": {
       "in": [
         "internal/core/config_keys.go"
@@ -2572,6 +2592,11 @@
     "%s ago": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "%s already exists": {
+      "in": [
+        "internal/worker/worker_runtime_harness_launch.go"
       ]
     },
     "%s already exists on GitHub. Use the existing repository, or choose another name.": {
@@ -2589,7 +2614,8 @@
         "internal/core/profile_capabilities.go",
         "internal/core/state.go",
         "internal/core/subagent.go",
-        "internal/setup/doctor.go"
+        "internal/setup/doctor.go",
+        "internal/worker/acp_session_config.go"
       ]
     },
     "%s answered, but nothing on it can run a session.": {
@@ -2748,10 +2774,20 @@
         "internal/core/history_public.go"
       ]
     },
+    "%s does not accept additional directories over ACP and limits a session to its working directory, so this session starts without them: %s. The agent may not be able to read or write these directories.": {
+      "in": [
+        "internal/worker/acp_launch.go"
+      ]
+    },
     "%s does not exist": {
       "in": [
         "internal/setup/doctor.go",
         "internal/setup/doctor_harness.go"
+      ]
+    },
+    "%s does not offer the %s mode here": {
+      "in": [
+        "internal/worker/acp_session_config.go"
       ]
     },
     "%s does not support Nitro Enclaves": {
@@ -2808,6 +2844,11 @@
     "%s has no local NVMe instance storage for --zfs-cache": {
       "in": [
         "internal/controller/ec2_create.go"
+      ]
+    },
+    "%s has no native session %s and this session never used it; continuing in a new empty session": {
+      "in": [
+        "internal/worker/acp_session.go"
       ]
     },
     "%s has no sub-agents of its own, so Native delegation does nothing for it; choose Mjolnir or None": {
@@ -2873,6 +2914,11 @@
     "%s is in progress; select another session while it completes.": {
       "in": [
         "internal/tui/dashboard_input.go"
+      ]
+    },
+    "%s is inside the work tree and is not ignored": {
+      "in": [
+        "internal/worker/worker_runtime_harness_launch.go"
       ]
     },
     "%s is invalid: %s": {
@@ -3091,6 +3137,21 @@
         "internal/tui/combined.go"
       ]
     },
+    "%s refused execution mode %s for this session (%s), so the session continues in its own mode, %s (%s).": {
+      "in": [
+        "internal/worker/acp_session_config.go"
+      ]
+    },
+    "%s refused execution mode %s for this session (%s), so the session continues in its own mode, %s.": {
+      "in": [
+        "internal/worker/acp_session_config.go"
+      ]
+    },
+    "%s refused execution mode %s for this session (%s), so the session continues in its own mode.": {
+      "in": [
+        "internal/worker/acp_session_config.go"
+      ]
+    },
     "%s reported %s for image %s": {
       "in": [
         "internal/cli/daemon_container.go"
@@ -3124,6 +3185,11 @@
     "%s reports dropped log lines. The trace may be incomplete.": {
       "in": [
         "internal/cli/trace_logs.go"
+      ]
+    },
+    "%s requested tool permission in YOLO mode without offering an allow response (session %s, tool %s).": {
+      "in": [
+        "internal/worker/acp_drive.go"
       ]
     },
     "%s review": {
@@ -3481,7 +3547,8 @@
         "internal/core/state.go",
         "internal/profilecatalog/profile_catalog.go",
         "internal/setup/doctor.go",
-        "internal/tui/session_cpu_report.go"
+        "internal/tui/session_cpu_report.go",
+        "internal/worker/acp_launch.go"
       ]
     },
     "%s; %s; %s.": {
@@ -3529,6 +3596,11 @@
         "internal/cli/clapparse.go"
       ]
     },
+    "(Mjolnir's default size)": {
+      "in": [
+        "internal/tui/wizards_resources.go"
+      ]
+    },
     "(hidden)": {
       "in": [
         "internal/client/settings_hidden.go"
@@ -3554,14 +3626,34 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "(the project's default size)": {
+      "in": [
+        "internal/tui/wizards_resources.go"
+      ]
+    },
     "(the repository mj was started in)": {
       "in": [
         "internal/tui/wizards_render.go"
       ]
     },
+    "(the size saved for this host)": {
+      "in": [
+        "internal/tui/wizards_resources.go"
+      ]
+    },
+    "(the target's default size)": {
+      "in": [
+        "internal/tui/wizards_resources.go"
+      ]
+    },
     "(unavailable)": {
       "in": [
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "(unknown version)": {
+      "in": [
+        "internal/worker/acp_instructions.go"
       ]
     },
     "(waiter PID %d)": {
@@ -3912,6 +4004,36 @@
     "ACP authentication method id. Sign-in normally picks an interactive method itself; use this to choose one when a bridge offers several": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "ACP bridge exited; reloading the native session": {
+      "in": [
+        "internal/worker/acp.go"
+      ]
+    },
+    "ACP bridge restarting; reloading the native session": {
+      "in": [
+        "internal/worker/acp.go"
+      ]
+    },
+    "ACP command channel closed while the prompt was running": {
+      "in": [
+        "internal/worker/acp_session.go"
+      ]
+    },
+    "ACP prompt returned no session updates: %s ended the turn without producing any message, thought or tool call, so this prompt may never have been acted on. Check the workspace before resending it, in case the work was done without being reported.": {
+      "in": [
+        "internal/worker/acp_drive.go"
+      ]
+    },
+    "ACP runtime stopped": {
+      "in": [
+        "internal/worker/worker_runtime_unix_dispatch.go"
+      ]
+    },
+    "ACP runtime stopped before the command completed": {
+      "in": [
+        "internal/worker/worker_runtime_unix_dispatch.go"
       ]
     },
     "ACP session control plane": {
@@ -4502,9 +4624,19 @@
         "internal/chat/chat_remote.go"
       ]
     },
+    "Antigravity background task tracking is unavailable; worker replacement is blocked: %s": {
+      "in": [
+        "internal/worker/worker_runtime_unix_antigravity.go"
+      ]
+    },
     "Antigravity only: offer the Claude and GPT models of the account's third-party quota pool. Off: the profile offers only Gemini models, refuses switching to the others, and hides that pool's quota. A session already on one keeps it until you switch.": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Antigravity usage could not be reconciled; turn accounting is incomplete: %s": {
+      "in": [
+        "internal/worker/acp_session.go"
       ]
     },
     "Any running turn will be interrupted.": {
@@ -4927,11 +5059,21 @@
         "internal/controller/controller_resume_session.go"
       ]
     },
+    "Before-push review in %s: %s; the gate is not installed.": {
+      "in": [
+        "internal/worker/worker_runtime_harness_launch.go"
+      ]
+    },
     "Before-push review is enabled by default without a [[subagents.oracle]] model, so review check-in pauses will skip the oracle second opinion (individual sessions can override either setting).": {
       "in": [
         "internal/client/settings_schema.go",
         "internal/server/server_settings.go",
         "internal/tui/setup_results.go"
+      ]
+    },
+    "Before-push review is not available for %s; this session runs without review.": {
+      "in": [
+        "internal/worker/worker_runtime_harness_launch.go"
       ]
     },
     "Before-push review override requested by the agent. The agent declined to fix these findings:\n%s\nOverridden synthesis (review %s):\n%s\nRepositories:\n%s": {
@@ -5268,6 +5410,11 @@
     "Cannot prepare host-only Git sources %s on the container host. Make sure Git is available and the host has an absolute home directory.": {
       "in": [
         "internal/buildcache/git_cache.go"
+      ]
+    },
+    "Cannot resume the approved plan without an active prompt; select bypassPermissions and submit the implementation instruction.": {
+      "in": [
+        "internal/worker/acp_drive.go"
       ]
     },
     "Cannot resume: %s": {
@@ -5655,6 +5802,11 @@
         "internal/client/settings_profiles.go"
       ]
     },
+    "Claude per-model usage could not be recorded; turn accounting is incomplete: %s": {
+      "in": [
+        "internal/worker/acp_session.go"
+      ]
+    },
     "Claude permission mode": {
       "in": [
         "internal/client/settings_schema.go"
@@ -5723,6 +5875,11 @@
     "Cleared the unreadable container daemon record in %s.": {
       "in": [
         "internal/cli/daemon.go"
+      ]
+    },
+    "Clearing context": {
+      "in": [
+        "internal/worker/acp.go"
       ]
     },
     "Click this card, or move to it with Alt+[ and Alt+], to answer the form here; or use Go to Session.": {
@@ -5846,6 +6003,11 @@
     "Codex profile %s has no file %s": {
       "in": [
         "internal/core/codex_provider.go"
+      ]
+    },
+    "Codex session %s was never used; continuing in a new empty session": {
+      "in": [
+        "internal/worker/acp_session.go"
       ]
     },
     "Codex with a custom provider: newest-flash, session (the session's model), or a model name. Blank: newest-flash.": {
@@ -6818,6 +6980,11 @@
         "internal/cli/dashboard_actions.go"
       ]
     },
+    "Could not restore model %s after clear (%s). You can change the model while this worker is running.": {
+      "in": [
+        "internal/worker/acp_session.go"
+      ]
+    },
     "Could not restore pending prompts: %v": {
       "in": [
         "internal/chat/chat_input_state.go"
@@ -6831,6 +6998,16 @@
     "Could not restore the queued prompt yet; it remains saved: %s": {
       "in": [
         "internal/cli/dashboard_startup_prompts.go"
+      ]
+    },
+    "Could not restore this session's saved %s.": {
+      "in": [
+        "internal/worker/acp_session_config.go"
+      ]
+    },
+    "Could not restore this session's saved %s. The harness currently reports %s.": {
+      "in": [
+        "internal/worker/acp_session_config.go"
       ]
     },
     "Could not resume container storage cleanup: %s": {
@@ -7123,6 +7300,26 @@
         "internal/chat/chat_submissions.go"
       ]
     },
+    "Ctrl-C exits now; drafts may not be saved. Saving drafts…": {
+      "in": [
+        "internal/cli/dashboard.go"
+      ]
+    },
+    "Ctrl-C exits now; read status may not be saved. Saving read status…": {
+      "in": [
+        "internal/cli/dashboard.go"
+      ]
+    },
+    "Ctrl-C exits now; these may not be saved. Waiting for %d operations": {
+      "in": [
+        "internal/cli/dashboard.go"
+      ]
+    },
+    "Ctrl-C exits now; this may not be saved. Waiting for %s": {
+      "in": [
+        "internal/cli/dashboard.go"
+      ]
+    },
     "Current image: %s (%s)": {
       "in": [
         "internal/cli/main.go",
@@ -7195,6 +7392,11 @@
       ]
     },
     "DSH profile patch %s is not valid YAML at line %d, column %d: %s; fix the profile configuration": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
+    "DSH profile patch %s must hold one YAML list of plugin entries; fix the profile configuration, or delete the file if it changes nothing": {
       "in": [
         "internal/core/config_harness.go"
       ]
@@ -7334,6 +7536,11 @@
     "Default memory in GiB for each session container": {
       "in": [
         "internal/cli/ec2.go"
+      ]
+    },
+    "Default size. A project that sets its own size uses that instead.": {
+      "in": [
+        "internal/tui/wizards_resources.go"
       ]
     },
     "Delay before notifying (seconds)": {
@@ -8061,11 +8268,6 @@
         "internal/chat/chat_earlier.go"
       ]
     },
-    "Earlier messages could not be loaded; showing the recent history only.": {
-      "in": [
-        "internal/chat/chat_active.go"
-      ]
-    },
     "Earlier messages failed to load: %v": {
       "in": [
         "internal/chat/chat_active.go"
@@ -8568,6 +8770,16 @@
     "Existing directory on the bare target, or a checkout on the controller host for discovering an isolated project": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "Exited before the quit had finished. Changes may not have been saved.": {
+      "in": [
+        "internal/cli/dashboard_run.go"
+      ]
+    },
+    "Exited without waiting for: %s. Changes may not have been saved.": {
+      "in": [
+        "internal/cli/dashboard_run.go"
       ]
     },
     "Expand or collapse the selected provider pool's next 24 hours.": {
@@ -9224,6 +9436,12 @@
         "internal/client/settings_profiles.go"
       ]
     },
+    "Grok usage report was not recorded: %s": {
+      "in": [
+        "internal/worker/acp_drive.go",
+        "internal/worker/acp_session.go"
+      ]
+    },
     "Group actions by this field": {
       "in": [
         "internal/cli/history_commands.go"
@@ -9458,6 +9676,11 @@
     "Idle": {
       "in": [
         "internal/client/usage_format.go"
+      ]
+    },
+    "If the agent supports extra directories, you can allow writing to one there: add it to the runtime's writable directories in Settings.": {
+      "in": [
+        "internal/workerlaunch/worker_launch.go"
       ]
     },
     "If the worker never becomes idle, the only way forward is to destroy it: %s": {
@@ -10087,6 +10310,11 @@
         "internal/client/settings_profiles.go"
       ]
     },
+    "Kimi background task tracking is unavailable; worker replacement is blocked: %s": {
+      "in": [
+        "internal/worker/worker_runtime_unix_kimi.go"
+      ]
+    },
     "Kimi cannot stop a turn it started on its own, so Mjolnir is restarting it. Background tasks it left running stop too.": {
       "in": [
         "internal/worker/acp_session.go"
@@ -10619,6 +10847,11 @@
         "internal/cli/ec2.go"
       ]
     },
+    "Managed targets install muse-acp %s; on a container target, suspend and resume the session after updating its image to one with a compatible Muse runtime": {
+      "in": [
+        "internal/worker/acp_session.go"
+      ]
+    },
     "Managed vibe-acp could not initialize Mistral sign-in (%s).": {
       "in": [
         "internal/accounts/harness_login_vibe.go"
@@ -10912,6 +11145,11 @@
     "Mjolnir has fixable prerequisites; follow the remediation lines under each `fixable` check above.": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "Mjolnir is still waiting for `%s`.": {
+      "in": [
+        "internal/cli/daemon_container.go"
       ]
     },
     "Mjolnir is using the %s profile with model %s for its own work. Change its internal-use permission under Agent Profiles in Settings.": {
@@ -12304,6 +12542,11 @@
         "internal/client/settings_profiles.go"
       ]
     },
+    "OpenCode usage could not be reconciled; turn accounting is incomplete: %s": {
+      "in": [
+        "internal/worker/acp_session.go"
+      ]
+    },
     "OpenSSH argument used from the destination to reach this host (repeatable)": {
       "in": [
         "internal/cli/migrate.go"
@@ -12759,9 +13002,44 @@
         "internal/tui/actions.go"
       ]
     },
+    "Plan approved; waiting for Claude to finish planning before restoring the policy mode.": {
+      "in": [
+        "internal/worker/acp_session.go"
+      ]
+    },
     "Plan command was not completed: %s": {
       "in": [
         "internal/chat/chat_remote.go"
+      ]
+    },
+    "Plan implementation stopped because Claude did not finish the planning turn successfully.": {
+      "in": [
+        "internal/worker/acp_session.go"
+      ]
+    },
+    "Plan implementation stopped because the turn ended.": {
+      "in": [
+        "internal/worker/acp_session.go"
+      ]
+    },
+    "Plan implementation stopped because the turn was cancelled.": {
+      "in": [
+        "internal/worker/acp_session.go"
+      ]
+    },
+    "Plan implementation stopped: could not restore the policy mode: %s": {
+      "in": [
+        "internal/worker/acp_session.go"
+      ]
+    },
+    "Plan implementation timed out while finishing planning or restoring the policy mode; restarting the harness without submitting the continuation.": {
+      "in": [
+        "internal/worker/acp_session.go"
+      ]
+    },
+    "Plan implementation was cancelled because its prompt is no longer active.": {
+      "in": [
+        "internal/worker/acp_drive.go"
       ]
     },
     "Plan mode is already off": {
@@ -13334,6 +13612,11 @@
     "Project discovery failed: %s": {
       "in": [
         "internal/cli/dashboard_io.go"
+      ]
+    },
+    "Project memory index %s unavailable: %s": {
+      "in": [
+        "internal/worker/acp_instructions.go"
       ]
     },
     "Project root on daemon host:": {
@@ -14398,12 +14681,6 @@
         "internal/tui/setup_previews.go"
       ]
     },
-    "Resource sizing is not ready.": {
-      "in": [
-        "internal/tui/wizards_dashboard_new_session.go",
-        "internal/tui/wizards_dashboard_resume.go"
-      ]
-    },
     "Respond to a structured input request": {
       "in": [
         "internal/cli/root.go"
@@ -14463,6 +14740,11 @@
     "Restarting ends that turn; the workspace and the conversation so far are kept.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Restarting harness under updated launch configuration": {
+      "in": [
+        "internal/worker/acp.go"
       ]
     },
     "Restarting session…": {
@@ -15321,20 +15603,10 @@
         "internal/cli/dashboard_actions.go"
       ]
     },
-    "Saving drafts…": {
-      "in": [
-        "internal/cli/dashboard.go"
-      ]
-    },
     "Saving imported session…": {
       "in": [
         "internal/cli/dashboard_drains.go",
         "internal/cli/import_dashboard.go"
-      ]
-    },
-    "Saving read status…": {
-      "in": [
-        "internal/cli/dashboard.go"
       ]
     },
     "Saving settings…": {
@@ -16760,6 +17032,26 @@
         "internal/chat/chat_turn_control.go"
       ]
     },
+    "Steering delivery is unconfirmed: %s": {
+      "in": [
+        "internal/worker/acp_session.go"
+      ]
+    },
+    "Steering delivery is unconfirmed: the harness reported a session failure": {
+      "in": [
+        "internal/worker/acp_session.go"
+      ]
+    },
+    "Steering delivery is unconfirmed: the steering prompt was cancelled; queued input is held for review": {
+      "in": [
+        "internal/worker/acp_session.go"
+      ]
+    },
+    "Steering delivery unconfirmed after the turn ended; queued input is held for review": {
+      "in": [
+        "internal/worker/acp_drive.go"
+      ]
+    },
     "Steering request failed: %s": {
       "in": [
         "internal/chat/chat.go"
@@ -16965,6 +17257,11 @@
     "Sub-agents included · profile filters turns · + partial · ░ unpriced · base rates": {
       "in": [
         "internal/tui/session_usage_report.go"
+      ]
+    },
+    "Subagent availability remains unknown: %s": {
+      "in": [
+        "internal/worker/acp_native_agents.go"
       ]
     },
     "Subagents": {
@@ -17565,6 +17862,11 @@
         "internal/tui/resume.go"
       ]
     },
+    "The %s turn stopped responding: %s. The work may already be finished inside the container even though mj did not receive it.\n- Inspect the workspace before discarding it: check `git status` and `git log` for edits or a commit the model made.\n- Resend your prompt to continue; the relay reconnects on the next prompt and clears any tool card left running.\n- If this keeps happening it is a known harness relay stall (mjolnir #1007).": {
+      "in": [
+        "internal/worker/acp_drive.go"
+      ]
+    },
     "The AWS credential chain could not be verified.": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -17578,6 +17880,21 @@
     "The Apple container check exited with status %d: %s": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "The EC2 host for this session was terminated, and there is no recovery copy to resume from. Start a new session to continue the work.": {
+      "in": [
+        "internal/controller/controller_subagent_park.go"
+      ]
+    },
+    "The EC2 host for this session was terminated, so its worker cannot start. Resume the session to continue from its latest recovery copy.": {
+      "in": [
+        "internal/controller/controller_subagent_park.go"
+      ]
+    },
+    "The EC2 host for this sub-agent was terminated, so its worker cannot start. Close the sub-agent and start a new one if you still need it.": {
+      "in": [
+        "internal/controller/controller_subagent_park.go"
       ]
     },
     "The EC2 host was interrupted.": {
@@ -17693,6 +18010,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "The adapter did not synchronize goal execution state; goal recovery and worker replacement are deferred": {
+      "in": [
+        "internal/worker/acp_goal.go"
+      ]
+    },
     "The agent does not advertise %s values; usage: /%s <value>": {
       "in": [
         "internal/chat/chat_config_picker.go",
@@ -17734,6 +18056,16 @@
         "internal/chat/chat_input_state.go"
       ]
     },
+    "The agent sent the client request %s, which Mjolnir does not implement. Mjolnir answered with a method-not-found error rather than leaving the agent waiting.": {
+      "in": [
+        "internal/worker/acp.go"
+      ]
+    },
+    "The agent stopped before its first prompt; restarting with a new empty thread.": {
+      "in": [
+        "internal/worker/acp.go"
+      ]
+    },
     "The agent's account directory, such as ~/.codex. Save, then choose Sign in.": {
       "in": [
         "internal/client/settings_schema.go"
@@ -17767,6 +18099,11 @@
     "The cancel key to cancel %s": {
       "in": [
         "internal/tui/combined.go"
+      ]
+    },
+    "The configuration of %s changed. Check your choices before you continue.": {
+      "in": [
+        "internal/tui/availability.go"
       ]
     },
     "The configured source does not contain checkpoint base %s.": {
@@ -17892,6 +18229,11 @@
     "The full URL requests are posted to, such as http://localhost:8000/v1/systemone. Each session's worker sends them, so a container session needs an address it can reach. Changing it clears the API key.": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "The harness refused %s.": {
+      "in": [
+        "internal/worker/acp_session_config.go"
       ]
     },
     "The hidden key was changed or removed in another client. Reopen Settings, then enter it again.": {
@@ -18058,6 +18400,11 @@
     "The profile's AWS identity could not be selected: %s": {
       "in": [
         "internal/setup/doctor_harness.go"
+      ]
+    },
+    "The profile's OpenCode logins changed; reloading the session to use them": {
+      "in": [
+        "internal/worker/acp.go"
       ]
     },
     "The profile's current model %s is not in `models`. It stays offered so sessions never run a model their picker hides.": {
@@ -18275,7 +18622,19 @@
     },
     "The turn changed before it could be stopped. To stop the current turn, try again.": {
       "in": [
+        "internal/core/relay.go",
         "internal/transcript/projection_observation.go"
+      ]
+    },
+    "The turn changed before it could be stopped. Wait for the previous prompt to finish, then interrupt again.": {
+      "in": [
+        "internal/core/relay.go",
+        "internal/transcript/projection_observation.go"
+      ]
+    },
+    "The turn could not be resumed automatically because the session's queue is full. Remove queued input or continue the task manually.": {
+      "in": [
+        "internal/worker/relay_commands.go"
       ]
     },
     "The unsent text is in the session composer; open the session to retry.": {
@@ -18400,6 +18759,11 @@
         "internal/chat/chat.go"
       ]
     },
+    "This Claude adapter does not advertise backgroundSubagents. Foreground completion requires claude-agent-acp 0.95.0 or later; upgrade the container or worker to let prompts finish while background agents run.": {
+      "in": [
+        "internal/worker/acp_session.go"
+      ]
+    },
     "This Codex ACP version does not expose collaboration_mode with plan/default values.": {
       "in": [
         "internal/chat/chat.go"
@@ -18428,6 +18792,11 @@
     "This action is unavailable here.": {
       "in": [
         "internal/server/server_settings.go"
+      ]
+    },
+    "This adapter does not advertise native agent sessions; native agent details are unavailable.": {
+      "in": [
+        "internal/worker/acp_session.go"
       ]
     },
     "This agent does not accept images; only text can be pasted": {
@@ -18496,6 +18865,11 @@
     "This installs the pinned mbx release (a build cache shared by your sessions) on %s and runs `mbx setup --yes`.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "This launch would be refused: %s": {
+      "in": [
+        "internal/tui/wizards_resources.go"
       ]
     },
     "This list entry does not exist.": {
@@ -18604,9 +18978,24 @@
         "internal/tui/wizards_dashboard_new_session.go"
       ]
     },
+    "This session is not running and cannot be resumed, so it has no agent to restart. Remove it with `mj destroy --session %s`.": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
     "This session is parked, and Resume starts it where it is. Use `mj move` to change its profile, target, mounts or size, or change its workspace once it runs.": {
       "in": [
         "internal/daemon/daemon_resume.go"
+      ]
+    },
+    "This session is suspended, so it has no running agent to restart. Resume it with `mj resume --session %s`.": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
+    "This session keeps its current configuration.": {
+      "in": [
+        "internal/worker/acp_session_config.go"
       ]
     },
     "This session moved out of %s and into the %s target, where its checkout is on %s. Its branch %s stays in %s.": {
@@ -18639,9 +19028,39 @@
         "internal/controller/controller_resume_session.go"
       ]
     },
+    "This session now uses %s.": {
+      "in": [
+        "internal/worker/acp_session_config.go"
+      ]
+    },
+    "This session started without its attached directories %s, which don't apply on a bare target. They stay saved for a later resume in a container.": {
+      "in": [
+        "internal/controller/controller_resume_select.go"
+      ]
+    },
+    "This session started without its container size and attached directories %s, which don't apply on a bare target. They stay saved for a later resume in a container.": {
+      "in": [
+        "internal/controller/controller_resume_select.go"
+      ]
+    },
+    "This session started without its container size, which doesn't apply on a bare target. It stays saved for a later resume in a container.": {
+      "in": [
+        "internal/controller/controller_resume_select.go"
+      ]
+    },
     "This session was %s. Use Destroy to remove its record.": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "This session was lost, so it has no running agent to restart. Resume it with `mj resume --session %s`.": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
+    "This session's Muse runtime does not accept MCP servers, so Mjolnir's session-history and other MCP tools are unavailable in it. %s.": {
+      "in": [
+        "internal/worker/acp_session.go"
       ]
     },
     "This session's attached directories %s don't apply on a bare target and were dropped.": {
@@ -18654,7 +19073,7 @@
         "internal/controller/controller_resume_select.go"
       ]
     },
-    "This session's container size don't apply on a bare target and were dropped.": {
+    "This session's container size doesn't apply on a bare target and was dropped.": {
       "in": [
         "internal/controller/controller_resume_select.go"
       ]
@@ -18714,6 +19133,16 @@
         "internal/tui/stopped_subagents.go"
       ]
     },
+    "This target cannot attach directories. The session loses these: %s": {
+      "in": [
+        "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
+    "This target cannot attach directories. The session starts without these: %s": {
+      "in": [
+        "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
     "This target kind cannot share a build cache.": {
       "in": [
         "internal/tui/setup_results.go"
@@ -18764,11 +19193,6 @@
     "Title shown in session lists. Defaults to the project and profile": {
       "in": [
         "internal/cli/api_commands.go"
-      ]
-    },
-    "To allow writing to a directory there, add it to the runtime's writable directories in Settings.": {
-      "in": [
-        "internal/workerlaunch/worker_launch.go"
       ]
     },
     "To give a container a directory, attach it to the session.": {
@@ -18949,6 +19373,11 @@
     "Unclassified subagents": {
       "in": [
         "internal/core/usage_report.go"
+      ]
+    },
+    "Unexpected steering response; delivery is unconfirmed: %s": {
+      "in": [
+        "internal/worker/acp_drive.go"
       ]
     },
     "Unknown": {
@@ -19225,6 +19654,11 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "User cancelled queued restart recovery": {
+      "in": [
+        "internal/worker/relay_commands.go"
+      ]
+    },
     "User messages only": {
       "in": [
         "internal/tui/resume.go"
@@ -19355,19 +19789,9 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "Waiting for %d operations to complete before exiting": {
-      "in": [
-        "internal/cli/dashboard.go"
-      ]
-    },
     "Waiting for %s": {
       "in": [
         "internal/daemon/daemon_lifecycle.go"
-      ]
-    },
-    "Waiting for %s to complete before exiting": {
-      "in": [
-        "internal/cli/dashboard.go"
       ]
     },
     "Waiting for %s.": {
@@ -20296,6 +20720,11 @@
         "internal/server/server_api_files.go"
       ]
     },
+    "a client terminal failed to start: %s": {
+      "in": [
+        "internal/worker/acp_drive.go"
+      ]
+    },
     "a container": {
       "in": [
         "internal/cli/daemon.go"
@@ -20395,6 +20824,12 @@
       "in": [
         "internal/cli/clapparse.go"
       ]
+    },
+    "about %d minute": {
+      "in": [
+        "internal/core/activity.go"
+      ],
+      "other": "about %d minutes"
     },
     "accept": {
       "in": [
@@ -20823,6 +21258,12 @@
     "cancel %s": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "cancel was not acknowledged within 60s; restarting the harness": {
+      "in": [
+        "internal/worker/acp_drive.go",
+        "internal/worker/acp_session.go"
       ]
     },
     "cancelled pending container upgrade": {
@@ -22779,6 +23220,16 @@
         "internal/core/config_machines.go"
       ]
     },
+    "machine %s: workspace_prefix %s must name a directory below the login's home, such as ~/workspaces, or an absolute path below the root, such as /srv/workspaces, without ..": {
+      "in": [
+        "internal/core/config_machines.go"
+      ]
+    },
+    "machine %s: workspace_prefix %s must name a directory below the login's home, such as ~/workspaces, or below the root of a drive, such as C:\\workspaces, without ..": {
+      "in": [
+        "internal/core/config_machines.go"
+      ]
+    },
     "machine or target %s already exists": {
       "in": [
         "internal/cli/ec2_create.go"
@@ -22941,6 +23392,11 @@
         "internal/server/server_api_mailbox.go"
       ]
     },
+    "mise did not answer in time in %s, so Mjolnir did not install the project tools of that checkout. The session continues. To install them, run `mise bootstrap packages apply --yes` and then `mise install` in that checkout.": {
+      "in": [
+        "internal/worker/worker_runtime_project_tools.go"
+      ]
+    },
     "missing Git repo": {
       "in": [
         "internal/cli/import_dashboard.go"
@@ -22986,6 +23442,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "mj received no activity from the harness for %s while a turn was running and no tool call was open, so it failed the turn": {
+      "in": [
+        "internal/worker/acp_drive.go"
+      ]
+    },
     "mj simple needs an enabled agent profile; add one in Settings → Agent Profiles and enable it first": {
       "in": [
         "internal/cli/simple.go"
@@ -23009,6 +23470,11 @@
     "mj simple selects its workspace from the folder; omit --workspace": {
       "in": [
         "internal/cli/dashboard_command.go"
+      ]
+    },
+    "mj stopped waiting for the harness": {
+      "in": [
+        "internal/worker/acp_drive.go"
       ]
     },
     "model %s does not offer %s as effort; choices: %s": {
@@ -24134,6 +24600,11 @@
         "internal/server/server_api_sessions.go"
       ]
     },
+    "project memory %s": {
+      "in": [
+        "internal/worker/acp_launch.go"
+      ]
+    },
     "project path identifies multiple bundles; choose a host checkout path": {
       "in": [
         "internal/store/database_usage_rollup.go"
@@ -24152,6 +24623,27 @@
     "project_directory must be an absolute safe path": {
       "in": [
         "internal/server/server_validation.go"
+      ]
+    },
+    "prompt failed (ACP auth_required): %s": {
+      "in": [
+        "internal/worker/acp_drive.go"
+      ]
+    },
+    "prompt failed (usage limit reached): %s": {
+      "in": [
+        "internal/worker/acp_drive.go"
+      ]
+    },
+    "prompt failed: %s": {
+      "in": [
+        "internal/worker/acp_drive.go",
+        "internal/worker/worker_runtime_unix_kimi.go"
+      ]
+    },
+    "prompt interrupted because the session was closed": {
+      "in": [
+        "internal/worker/acp_session.go"
       ]
     },
     "prompt must contain text or an attachment": {
@@ -25257,6 +25749,11 @@
         "internal/server/server_validation.go"
       ]
     },
+    "shell command was cancelled before it started": {
+      "in": [
+        "internal/worker/worker_runtime_unix_dispatch.go"
+      ]
+    },
     "show available Mjolnir and agent commands": {
       "in": [
         "internal/chat/chat_autocomplete.go"
@@ -26045,6 +26542,11 @@
         "internal/cli/clapparse.go"
       ]
     },
+    "the harness made no session startup progress for %ds; use Restart agent to retry in the existing environment": {
+      "in": [
+        "internal/worker/worker_runtime_unix_dispatch.go"
+      ]
+    },
     "the host did not report its boot ID": {
       "in": [
         "internal/controller/ec2_create.go"
@@ -26183,6 +26685,11 @@
     "the target's permission mode decides it": {
       "in": [
         "internal/core/config_harness.go"
+      ]
+    },
+    "the tool call %s ran for %s, with no activity from the harness for %s, which is past the limit on a single tool call, so mj failed the turn. Raise or remove that limit with %s (milliseconds, 0 removes it)": {
+      "in": [
+        "internal/worker/acp_drive.go"
       ]
     },
     "the turn ended as %s": {
@@ -26551,6 +27058,11 @@
     "too many incorrect codes; wait and try again": {
       "in": [
         "internal/server/server_handlers.go"
+      ]
+    },
+    "tool cache %s": {
+      "in": [
+        "internal/worker/acp_launch.go"
       ]
     },
     "top/bottom": {
@@ -27052,7 +27564,6 @@
       "in": [
         "internal/cli/api_commands.go",
         "internal/cli/main.go",
-        "internal/transcript/projection_observation.go",
         "internal/transcript/transcript.go"
       ]
     },
@@ -27101,6 +27612,16 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "worker restarted while the ACP command was in flight; it was not replayed": {
+      "in": [
+        "internal/worker/relay_journal.go"
+      ]
+    },
+    "worker restarted with a retired cancel command": {
+      "in": [
+        "internal/worker/relay_journal.go"
+      ]
+    },
     "working": {
       "in": [
         "internal/tui/priority_cards.go"
@@ -27119,6 +27640,11 @@
     "workspace close is unavailable": {
       "in": [
         "internal/server/server_api_subagent_backend.go"
+      ]
+    },
+    "workspace directory %s": {
+      "in": [
+        "internal/worker/acp_launch.go"
       ]
     },
     "workspace layout": {

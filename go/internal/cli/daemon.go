@@ -2413,6 +2413,10 @@ func decideExistingDaemon(ctx context.Context) (existingDaemon, error) {
 		configured, configuredInContainer := "", false
 		if config, err := loadDaemonConfig(ctx); err == nil {
 			resolved, err := resolvePlacement(ctx, &config)
+			if ctx.Err() != nil {
+				daemon.Close()
+				return nil, ctx.Err()
+			}
 			if err != nil {
 				slog.Warn("could not resolve where Settings run the daemon", "error", err.Error())
 			} else {
@@ -3526,8 +3530,19 @@ func (d *launchedDaemon) outputSinceLaunch(ctx context.Context, logPath string) 
 		if !ok {
 			panic("a daemon container has an engine")
 		}
-		log := containerLogTail(ctx, program, d.container.containerID)
-		return l10n.F("container %s", d.container.containerName), log
+		// The launch has already failed and this client still holds the startup
+		// lock. The log only explains the failure, so an engine that does not
+		// answer must not keep it from being reported: give up on the log when a
+		// wait would otherwise be announced.
+		reading, cancel := context.WithTimeout(ctx, startNoticeDelay)
+		defer cancel()
+		path := l10n.F("container %s", d.container.containerName)
+		log, err := containerLogTail(reading, program, d.container.containerID)
+		if err != nil {
+			slog.Warn("could not read the daemon logs after a failed launch", "error", err)
+			return path, l10n.F("could not read daemon logs: %s", err)
+		}
+		return path, log
 	}
 	path, output, err := func() (string, string, error) {
 		directory := filepath.Dir(logPath)

@@ -7,7 +7,6 @@ package tui
 
 import (
 	"maps"
-	"reflect"
 	"slices"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -68,9 +67,9 @@ func (d *DashboardState) advanceResumeWizard(wizard *ResumeWizard) DashboardActi
 			return d.advanceResumeWizard(wizard)
 		}
 		wizard.form.Focus(stepInitial(wizard.step))
-		action := d.initializeWizardResources(wizard)
+		d.initializeWizardResources(wizard)
 		d.mode = ModeResume{wizard}
-		return action
+		return DashboardActionNone{}
 	case WizardStepTarget:
 		targetID := nthKey(targets, wizard.target)
 		if reason, ok := d.resumeTargetRejection(wizard.sessionID, targetID); ok {
@@ -78,12 +77,8 @@ func (d *DashboardState) advanceResumeWizard(wizard *ResumeWizard) DashboardActi
 			d.mode = ModeResume{wizard}
 			return DashboardActionNone{}
 		}
-		if targetIsSized(targets[targetID]) && wizard.resourceAllocation == nil {
-			notice := l10n.T("Resource sizing is not ready.")
-			if wizard.sizingError != nil {
-				notice = *wizard.sizingError
-			}
-			d.notices.Set(notice)
+		if wizardSizingFailed(wizard, targets[targetID]) {
+			d.notices.Set(*wizard.sizingError)
 			d.mode = ModeResume{wizard}
 			return DashboardActionNone{}
 		}
@@ -196,14 +191,14 @@ func (w *ResumeWizard) moveSelection(d *DashboardState) core.MoveSelection {
 		return selection
 	}
 	profile, target := w.destinationProfile(), w.TargetID(d)
-	mounts := append([]core.AdditionalMount{}, w.mounts.mounts...)
+	size, mounts := core.RequestedContainerSettings(d.config.Get().Targets[target], w.resourceAllocation, w.mounts.mounts)
 	selection := core.MoveSelection{
 		SessionID:          w.sessionID,
 		ProfileID:          &profile,
 		TargetTemplateID:   &target,
 		Subagents:          w.subagentChange(d),
-		AdditionalMounts:   &mounts,
-		ResourceAllocation: w.resourceAllocation,
+		AdditionalMounts:   mounts,
+		ResourceAllocation: size,
 	}
 	if !d.state.Get().MoveKeepsTarget(w.sessionID) {
 		switch d.config.Get().Targets[target].(type) {
@@ -263,7 +258,7 @@ func (d *DashboardState) submitPreparedMove(wizard *ResumeWizard) DashboardActio
 func (d *DashboardState) preflightResumeSessionAction(wizard *ResumeWizard) DashboardAction {
 	profileID := wizard.destinationProfile()
 	targetTemplateID := wizard.TargetID(d)
-	mounts := slices.Clone(wizard.mounts.mounts)
+	mounts, _ := d.launchMounts(wizard)
 	if wizard.moving {
 		if !d.ensureMoveAccount(wizard) {
 			return DashboardActionNone{}
@@ -291,24 +286,33 @@ func (d *DashboardState) preflightResumeSessionAction(wizard *ResumeWizard) Dash
 		return d.submitPreparedMove(wizard)
 	}
 	if wizard.source == ResumeSourceArchive {
-		if !d.claimArchiveRestore(wizard.sessionID) {
+		if d.archiveRestoreInFlight(wizard.sessionID) || d.resumePreflightInFlight() {
+			d.notices.Set(archiveRestoreInFlight.T())
 			d.mode = ModeResume{wizard}
 			return DashboardActionNone{}
 		}
+		restore := DashboardActionRestoreArchivedSession{
+			WorkspaceID:        wizard.workspaceID,
+			WikiID:             wizard.sessionID,
+			ProfileID:          profileID,
+			TargetTemplateID:   targetTemplateID,
+			AdditionalMounts:   mounts,
+			ResourceAllocation: wizard.resourceAllocation,
+		}
 		// A restored archive has no checkpoint and no repositories to
 		// preflight: it starts as a new session and the summary follows.
-		// With nothing left to check, the wizard closes now, as a live
-		// resume's does once its launch starts. The dashboard loop shows
-		// "Launching …" when the session registers. A failure opens the
-		// launch-failure dialog, whose Retry sends this restore again.
-		action := DashboardActionRestoreArchivedSession{
-			WorkspaceID:      wizard.workspaceID,
-			WikiID:           wizard.sessionID,
-			ProfileID:        profileID,
-			TargetTemplateID: targetTemplateID,
+		// Only attached directories are checked, because the target may have
+		// changed since they were added.
+		if len(mounts) == 0 {
+			d.StartArchiveRestore(restore)
+			return restore
 		}
-		d.CancelModal()
-		return action
+		d.beginResumePreflight(wizard)
+		return DashboardActionValidateSessionMounts{
+			TargetTemplateID: targetTemplateID,
+			Mounts:           slices.Clone(mounts),
+			Launch:           restore,
+		}
 	}
 	// The wizard stays open while the attached directories and the
 	// checkpoint's repositories are checked, so Resume can be pressed again
@@ -319,19 +323,17 @@ func (d *DashboardState) preflightResumeSessionAction(wizard *ResumeWizard) Dash
 		d.mode = ModeResume{wizard}
 		return DashboardActionNone{}
 	}
-	wizard.preflightError = nil
-	generation := d.SessionPreflightGeneration()
-	d.resumePreflightGeneration = &generation
+	d.beginResumePreflight(wizard)
+	requestedSize, requestedMounts := core.RequestedContainerSettings(d.config.Get().Targets[targetTemplateID], wizard.resourceAllocation, wizard.mounts.mounts)
 	launch := DashboardActionResumeSession{
 		WorkspaceID:        wizard.workspaceID,
 		SessionID:          wizard.sessionID,
 		ProfileID:          profileID,
 		TargetTemplateID:   targetTemplateID,
-		AdditionalMounts:   slices.Clone(mounts),
-		ResourceAllocation: wizard.resourceAllocation,
+		AdditionalMounts:   requestedMounts,
+		ResourceAllocation: requestedSize,
 		DiscardQueue:       wizard.discardQueue,
 	}
-	d.mode = ModeResume{wizard}
 	preflight := DashboardActionPreflightResumeRepositories{Launch: launch}
 	if len(mounts) == 0 {
 		return preflight
@@ -341,6 +343,25 @@ func (d *DashboardState) preflightResumeSessionAction(wizard *ResumeWizard) Dash
 		Mounts:           mounts,
 		Launch:           preflight,
 	}
+}
+
+// beginResumePreflight keeps the wizard open while a check of its launch
+// runs.
+func (d *DashboardState) beginResumePreflight(wizard *ResumeWizard) {
+	wizard.preflightError = nil
+	generation := d.SessionPreflightGeneration()
+	d.resumePreflightGeneration = &generation
+	d.mode = ModeResume{wizard}
+}
+
+// StartArchiveRestore closes the wizard and claims the archive for a restore
+// that has nothing left to check, as a live resume's wizard closes once its
+// launch starts. Answers false when a restore of it already started. The
+// dashboard loop shows "Launching …" when the session registers. A failure
+// opens the launch-failure dialog, whose Retry sends this restore again.
+func (d *DashboardState) StartArchiveRestore(restore DashboardActionRestoreArchivedSession) bool {
+	d.CancelModal()
+	return d.claimArchiveRestore(restore.WikiID)
 }
 
 // claimArchiveRestore marks the restore of the archived transcript wikiID as
@@ -431,12 +452,6 @@ func (d *DashboardState) ApplyMovePreparation(requestID uint64, preparation core
 	if preview := preparation.ContainerUpgrade; preview != nil {
 		d.ShowContainerUpgradePreview(*preview, true)
 		return true
-	}
-	selection := &preparation.Selection
-	if (selection.ClearResourceAllocation || selection.ResourceAllocation != nil) &&
-		!reflect.DeepEqual(wizard.resourceAllocation, selection.ResourceAllocation) {
-		wizard.resourceAllocation = selection.ResourceAllocation
-		wizard.resourceEditor.reset(wizard.resourceAllocation)
 	}
 	wizard.preparation = &preparation
 	wizard.preparing = false

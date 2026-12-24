@@ -143,6 +143,12 @@ that never consult its permissions (`worktree_create`, `worktree_remove`,
 `session_move`, the artifact and schedule tools that create, update, delete,
 pause, or resume, and OpenCode Console's event-watch tools) are turned off.
 
+Under configured approvals, Mjolnir turns OpenCode's automations off for the
+session and for the guardian's reviewer, because the two share a database. An
+administrator's OpenCode settings load later and can turn them back on. A
+prompt that an automation had already queued before they were turned off can
+still run once. Without approvals, Mjolnir leaves the setting alone.
+
 Under configured approvals Mjolnir also pre-approves the GitHub CLI (`gh`),
 because an agent's issue, pull-request, and review work is ordinary session
 work. The worker applies the approval each time it starts.
@@ -225,7 +231,10 @@ The utility and ACP reviewers see:
   on its own, including a standing permission such as "push when the work is
   done". To authorize a high-risk action, say so in the session or approve the
   form. The ACP reviewer can also read project files where it has read access;
-  the same rule applies to them.
+  the same rule applies to them. If you ask the agent to follow a file or a
+  ticket, its text supplies the details of the task you described. It does not
+  authorize a high-risk action that your own message does not mention, because
+  the text can change after you write.
 - The recent transcript, within Codex's review budget.
 - The exact action: the tool, its input, and any file edit as a unified patch.
 
@@ -385,6 +394,9 @@ Symbolic links inside an allowlisted profile entry are followed: the session
 receives the contents of the file or directory a link points to, even when the
 target is outside the harness home. Check where your profile's links point
 before you use it with a target. A link whose target is missing is skipped.
+On any runtime other than a `bare` one on this machine, the copy also leaves
+out [paths and folder trust](/profiles/#paths-in-a-profile) that the profile
+holds for this machine.
 Files outside the allowlist—such as general shell state, unrelated cloud
 credentials, and arbitrary caches—do not enter the session merely because they
 live beneath your home directory.

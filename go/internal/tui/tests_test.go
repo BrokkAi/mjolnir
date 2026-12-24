@@ -1840,7 +1840,7 @@ func TestRetryLaunchFromTheFailedSessionDialogUsesTheSavedDestination(t *testing
 		WorkspaceID:        session.WorkspaceID,
 		ProfileID:          session.LastProfile,
 		TargetTemplateID:   session.TargetTemplateID,
-		AdditionalMounts:   slices.Clone(session.AdditionalMounts),
+		AdditionalMounts:   &session.AdditionalMounts,
 		ResourceAllocation: session.ResourceAllocation,
 		DiscardQueue:       false,
 	}
@@ -3064,8 +3064,7 @@ func TestIdleManagedCloneSuspensionPreflightsUntrackedInventory(t *testing.T) {
 }
 
 func gitStatusFixture() core.SessionGitStatus {
-	aheadBehind := "2\t1"
-	return core.ParseGitStatus("/work", "feature/x", &aheadBehind, "12\t3\tsrc/main.rs\x00", " M src/main.rs\x00?? notes.md\x00")
+	return core.ParseGitStatus("/work", "## feature/x...origin/x [ahead 1, behind 2]\x00 M src/main.rs\x00?? notes.md\x00", "12\t3\tsrc/main.rs\x00")
 }
 
 // TestALongBranchNameIsElidedInTheMiddleSoTheMarkerKeepsItsCounts: every
@@ -3085,9 +3084,8 @@ func TestALongBranchNameIsElidedInTheMiddleSoTheMarkerKeepsItsCounts(t *testing.
 	if count := len([]rune(branch)); count != 35 {
 		t.Fatalf("%d characters", count)
 	}
-	aheadBehind := "2\t1"
 	dashboard.SetGitStatus("session-1", client.DaemonOk(
-		core.ParseGitStatus("/work", branch, &aheadBehind, "12\t3\tsrc/main.rs\x00", " M src/main.rs\x00?? notes.md\x00"),
+		core.ParseGitStatus("/work", "## "+branch+"...origin/main [ahead 1, behind 2]\x00 M src/main.rs\x00?? notes.md\x00", "12\t3\tsrc/main.rs\x00"),
 	))
 	// A third of a 100-column terminal, floored at 40, is a 40-column pane.
 	lines := drawn(dashboard, 100, 40)

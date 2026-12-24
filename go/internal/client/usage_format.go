@@ -257,10 +257,7 @@ func (a *SessionActivity) DisplayClock(nowEpochSeconds uint64, currentTurnStarte
 		return a.lifecycleLabel()
 	default:
 	}
-	turn := currentTurnStartedAt
-	if turn == nil {
-		turn = optionalSeconds(a.harnessTurnSince())
-	}
+	turn := a.turnSince(currentTurnStartedAt)
 	if turn == nil && a.ActivityTurnStartedAtMs != nil {
 		turn = optionalSeconds(epochSeconds(*a.ActivityTurnStartedAtMs))
 	}
@@ -588,6 +585,23 @@ func (a *SessionActivity) lifecycleLabel() string {
 	return l10n.T("Lifecycle")
 }
 
+// turnSince is the epoch second the open turn began, given the caller's own
+// turn start. The worker's live report comes first: its times are on this
+// host's clock, like the step and quiet clocks beside this one, while a stored
+// turn keeps the time of the worker's clock. The stored start serves until the
+// worker reports the turn.
+func (a *SessionActivity) turnSince(currentTurnStartedAt *uint64) *uint64 {
+	if a.PromptInFlight && a.ActivityTurnStartedAtMs != nil {
+		if seconds, ok := epochSeconds(*a.ActivityTurnStartedAtMs); ok {
+			return &seconds
+		}
+	}
+	if seconds, ok := a.harnessTurnSince(); ok {
+		return &seconds
+	}
+	return currentTurnStartedAt
+}
+
 func (a *SessionActivity) harnessTurnSince() (uint64, bool) {
 	if a.HarnessTurnStartedAtMs == nil {
 		return 0, false
@@ -720,10 +734,7 @@ func FormatActivityColumns(nowEpochSeconds uint64, currentTurnStartedAt *uint64,
 	}
 	switch activity.kind(currentTurnStartedAt) {
 	case SessionActivityKindTurn:
-		turnStarted := currentTurnStartedAt
-		if turnStarted == nil {
-			turnStarted = optionalSeconds(activity.harnessTurnSince())
-		}
+		turnStarted := activity.turnSince(currentTurnStartedAt)
 		var stepStarted *uint64
 		if currentStepStartedAtMs != nil {
 			seconds := *currentStepStartedAtMs / 1000
@@ -779,7 +790,7 @@ func FormatActivityClock(nowEpochSeconds uint64, currentTurnStartedAt *uint64, a
 	switch activity.kind(currentTurnStartedAt) {
 	case SessionActivityKindTurn:
 		if currentTurnStartedAt != nil {
-			return FormatTurnClock(nowEpochSeconds, currentTurnStartedAt)
+			return FormatTurnClock(nowEpochSeconds, activity.turnSince(currentTurnStartedAt))
 		}
 		return "[" + elapsedLabel(l10n.T("Turn"), nowEpochSeconds, optionalSeconds(activity.harnessTurnSince())) + "]"
 	case SessionActivityKindStep:

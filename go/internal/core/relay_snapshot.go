@@ -3888,6 +3888,9 @@ type RelayObservationCommandInterrupted struct {
 	CommandID      string           `json:"command_id"`
 	Command        RelayCommandKind `json:"command"`
 	Message        string           `json:"message"`
+	// Words is Message in pieces, as RelayObservationWarning keeps them; nil
+	// for a message that is only an error's text.
+	Words *l10n.Message `json:"words,omitempty"`
 }
 
 func (RelayObservationCommandInterrupted) isRelayObservation() {}
@@ -3956,6 +3959,18 @@ func (v RelayObservationSessionFault) MarshalJSON() ([]byte, error) {
 
 type RelayObservationWarning struct {
 	Message string `json:"message"`
+	// Words is Message in pieces, for a reader to word in its own language;
+	// nil for a diagnostic that stays English. It needs no relay protocol
+	// gate: a reader decodes observations leniently and checks the digest
+	// over the bytes it read, so one that does not know the field shows
+	// Message.
+	Words *l10n.Message `json:"words,omitempty"`
+}
+
+// RelayWarningOf is the warning words says: its English text, and the words
+// each reader words it from.
+func RelayWarningOf(words l10n.Message) RelayObservationWarning {
+	return RelayObservationWarning{Message: words.English(), Words: &words}
 }
 
 func (RelayObservationWarning) isRelayObservation() {}
@@ -4219,7 +4234,12 @@ func (v RelayCommandOutcomeContextCleared) MarshalJSON() ([]byte, error) {
 type RelayCommandOutcomePrompt struct {
 	StopReason string          `json:"stop_reason"`
 	Diagnostic *TurnDiagnostic `json:"diagnostic,omitempty"`
-	Usage      *TokenUsage     `json:"usage,omitempty"`
+	// DiagnosticWords is the diagnostic's message in pieces, for each reader
+	// to word in its own language; nil for a provider's message. It is
+	// beside the diagnostic because older readers refuse a field they do not
+	// know inside it.
+	DiagnosticWords *l10n.Message `json:"diagnostic_words,omitempty"`
+	Usage           *TokenUsage   `json:"usage,omitempty"`
 	// What the worker observed of a sub-agent's processes and working tree
 	// when the turn ended, captured before this outcome is published, so
 	// the facts and the outcome are one record and replay carries them.

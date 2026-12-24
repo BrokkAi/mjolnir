@@ -22,7 +22,9 @@ import (
 	"golang.org/x/sys/windows"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstore"
 )
 
 // reapChild kills and reaps a child still running when the test ends.
@@ -485,5 +487,103 @@ func windowsWriteJSON(t *testing.T, path string, value any) {
 	}
 	if err := os.WriteFile(path, data, 0o666); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Hard-won: #2253: OpenCode and Muse sessions on Windows missed the account's global mise configuration.
+func TestWindowsHarnessReadsTheAccountsMiseDirectories(t *testing.T) {
+	// The worker takes the account's environment from Windows, not from this
+	// process.
+	account, err := harnessinstall.Discover(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, _ := core.LookupEnvironment(account, "USERPROFILE")
+	targetHome := t.TempDir()
+	for _, test := range []struct {
+		name         string
+		target       map[string]string
+		config, data string
+	}{
+		{name: "account", target: map[string]string{"XDG_CONFIG_HOME": "", "XDG_DATA_HOME": "", "LOCALAPPDATA": targetHome},
+			config: filepath.Join(profile, ".config", "mise"), data: filepath.Join(targetHome, "mise")},
+		{name: "target directories", target: map[string]string{"XDG_CONFIG_HOME": filepath.Join(targetHome, "cfg"),
+			"XDG_DATA_HOME": filepath.Join(targetHome, "data")},
+			config: filepath.Join(targetHome, "cfg", "mise"), data: filepath.Join(targetHome, "data", "mise")},
+		{name: "explicit directories", target: map[string]string{"XDG_CONFIG_HOME": filepath.Join(targetHome, "cfg"),
+			"MISE_CONFIG_DIR": `E:\cfg`, "MISE_DATA_DIR": `E:\data`},
+			config: `E:\cfg`, data: `E:\data`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			staged := filepath.Join(root, "staged")
+			home := filepath.Join(staged, "opencode")
+			workerRoot := filepath.Join(root, "worker")
+			store := filepath.Join(root, "worker-binaries")
+			for _, directory := range []string{home, workerRoot} {
+				if err := os.MkdirAll(directory, 0o777); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Windows launcher-preparation hashes hel.exe in workerRoot and
+			// links session launchers from windows_worker_store.
+			workerImage, err := os.ReadFile(workerExecutable)
+			if err != nil {
+				t.Fatal(err)
+			}
+			hel := filepath.Join(workerRoot, "hel.exe")
+			if err := os.WriteFile(hel, workerImage, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			digest, err := workerstore.WindowsFileDigest(hel)
+			if err != nil {
+				t.Fatal(err)
+			}
+			storeEntry := filepath.Join(store, digest, "hel.exe")
+			if err := os.MkdirAll(filepath.Dir(storeEntry), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Link(hel, storeEntry); err != nil {
+				t.Fatal(err)
+			}
+			seen := filepath.Join(root, "seen")
+			bridge := filepath.Join(root, "bridge.cmd")
+			script := "@echo off\r\n(set XDG_CONFIG_HOME& set MISE_CONFIG_DIR& set MISE_DATA_DIR) >\"" + seen + "\"\r\n"
+			if err := os.WriteFile(bridge, []byte(script), 0o666); err != nil {
+				t.Fatal(err)
+			}
+			test.target["MJ_INSTANCE"] = "mise-windows-2253"
+			config := filepath.Join(root, "launch.json")
+			windowsWriteJSON(t, config, map[string]any{
+				"session_id": "018f9dd2-a3b4-7c8d-9000-123456789abc", "harness": "open-code",
+				"bridge_command": filepath.Join(os.Getenv("SystemRoot"), "System32", "cmd.exe"),
+				"bridge_args":    []string{"/d", "/c", bridge},
+				"environment": map[string]any{
+					"XDG_CONFIG_HOME": staged, "XDG_DATA_HOME": filepath.Join(home, ".data"),
+				},
+				"target_environment":   test.target,
+				"cwd":                  root,
+				"execution_policy":     "configured_approvals",
+				"harness_home":         home,
+				"windows_worker_store": store,
+			})
+			command := exec.Command(workerExecutable, publishTestLaunch(t, workerRoot, config)...)
+			var diagnostics bytes.Buffer
+			command.Stderr = &diagnostics
+			if err := core.SpawnChild(command); err != nil {
+				t.Fatal(err)
+			}
+			reapChild(t, command)
+			// The bridge exits at once, so the worker reports it and exits.
+			_ = waitWithDeadline(t, command, 60*time.Second, "worker")
+			got, err := os.ReadFile(seen)
+			if err != nil {
+				t.Fatalf("the harness never started: %v: %s", err, diagnostics.Bytes())
+			}
+			want := "XDG_CONFIG_HOME=" + staged + "\r\nMISE_CONFIG_DIR=" + test.config + "\r\nMISE_DATA_DIR=" + test.data + "\r\n"
+			if string(got) != want {
+				t.Fatalf("harness environment %q, want %q", got, want)
+			}
+		})
 	}
 }

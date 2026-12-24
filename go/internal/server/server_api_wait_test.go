@@ -24,6 +24,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
@@ -759,6 +760,72 @@ func TestStopReasonsMapToOutcomesAndUnknownOnesStayVisible(t *testing.T) {
 // `mj wait` as an error carrying both the name and the explanation, the same
 // way a stalled turn does.
 // Hard-won: a1d7b484: a harness that answered nothing was reported as a finished turn.
+// Why a turn ended is worded for each caller of the wait and of the session
+// query. The message and the diagnostic stay one text, because `mj wait`
+// prints the second only when it says something new.
+func TestWhyATurnEndedIsWordedForTheCaller(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stalled := l10n.Msg("mj stopped waiting for the harness")
+		restarted := l10n.Msg("worker restarted while the ACP command was in flight; it was not replayed")
+		diagnosed := completed(5, "TurnStalled")
+		diagnosed.Diagnostic, diagnosed.Words = &core.TurnDiagnostic{Message: stalled.English()}, &stalled
+		provider := completed(5, "Error")
+		provider.Diagnostic = &core.TurnDiagnostic{Message: "Internal error"}
+		interrupted := completed(5, "")
+		interrupted.Outcome, interrupted.Words = core.TurnOutcomeKindInterrupted{Message: restarted.English()}, &restarted
+		for _, test := range []struct {
+			turn core.MaterializedTurnOutcome
+			want l10n.Message
+		}{{diagnosed, stalled}, {provider, l10n.Msg("%s", "Internal error")}, {interrupted, restarted}} {
+			backend := &FakeBackend{
+				turnStates: []*TurnState{{Execution: core.MaterializedExecutionStateIdle{}, LastTurnOutcome: &test.turn}},
+				summary:    &core.TurnSummary{TurnNumber: 1},
+			}
+			app, _ := apiApp(t, backend, nil)
+			for _, language := range []l10n.Language{l10n.English, "fr"} {
+				headers := map[string]string{"Authorization": apiBearer["Authorization"], "Accept-Language": string(language)}
+				want := test.want.In(l10n.For(language))
+				response := postJSON(app, waitPath, headers, `{"turn_id":5}`)
+				if response.Code != http.StatusOK {
+					t.Fatalf("status = %d: %s", response.Code, response.Body.String())
+				}
+				wait := jsonBody(t, response)
+				if wait["message"] != want {
+					t.Errorf("%s: the wait says %v, want %q", language, wait["message"], want)
+				}
+				// The reason is in the diagnostic, or in the outcome of a turn
+				// that has none.
+				var wantDiagnostic, wantOutcome any
+				if test.turn.Diagnostic != nil {
+					wantDiagnostic = want
+				} else {
+					wantOutcome = want
+				}
+				session := jsonBody(t, getWith(app, "/api/v1/sessions/session-1", headers))
+				for where, diagnostic := range map[string]any{
+					"wait":            wait["diagnostic"],
+					"wait's session":  waitBodyMember(wait["session"], "last_turn_diagnostic"),
+					"session's query": session["last_turn_diagnostic"],
+				} {
+					var got any
+					if fields, ok := diagnostic.(map[string]any); ok {
+						got = fields["message"]
+					}
+					if got != wantDiagnostic {
+						t.Errorf("%s: the %s has the diagnostic %v, want %v", language, where, got, wantDiagnostic)
+					}
+				}
+				for where, answered := range map[string]any{"wait's session": wait["session"], "session's query": session} {
+					outcome := waitBodyMember(waitBodyMember(answered, "last_turn_outcome"), "outcome")
+					if got := waitBodyMember(outcome, "message"); got != wantOutcome {
+						t.Errorf("%s: the %s has the outcome %v, want the message %v", language, where, outcome, wantOutcome)
+					}
+				}
+			}
+		}
+	})
+}
+
 func TestAnUnansweredTurnReachesWaitAsANamedError(t *testing.T) {
 	outcome := completed(7, "prompt_unanswered")
 	outcome.Diagnostic = &core.TurnDiagnostic{

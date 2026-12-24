@@ -1292,7 +1292,12 @@ func TestDecisionMarkdownAndRecommendationSpacing(t *testing.T) {
 	card.Summary = "Keep **both**."
 	card.Recommendation = "Choose `one`."
 	card.Options[0].Label = "Use *Postgres*"
-	rows := d.decisionBody(&card, 80)
+	body := func() []decisionRow {
+		entry := d.decisionEntry(&card)
+		inputs := newStreamContext(d, 80, false).decisionInputs(&entry)
+		return buildDecisionBody(&inputs.cardContent)
+	}
+	rows := body()
 	if rows[1].text != "Keep both." || rows[2].line.String() != "" || rows[3].text != "Recommendation: Choose one." {
 		t.Fatalf("background and recommendation = %q / %q / %q", rows[1].text, rows[2].line.String(), rows[3].text)
 	}
@@ -1307,17 +1312,15 @@ func TestDecisionMarkdownAndRecommendationSpacing(t *testing.T) {
 		t.Fatal("formatted option lost its control or label")
 	}
 	card.Summary = ""
-	if got := d.decisionBody(&card, 80)[1].text; got != "Recommendation: Choose one." {
+	if got := body()[1].text; got != "Recommendation: Choose one." {
 		t.Fatalf("recommendation without background = %q", got)
 	}
 }
 
 func TestActivityMarkdownSelectionAndChainedMarker(t *testing.T) {
-	d := decisionFixtureDashboard()
-	key := priorityCardKey("update:d1:1")
 	const source = "# **Result**\n\nUse `one` long sentence."
 	for _, prefix := range []string{"! ", ""} {
-		wrapped := d.wrappedNotificationText(key, prefix, source, 12)
+		wrapped := wrapNotificationText(prefix, source, 12)
 		if wrapped.logical[0] != prefix+"# Result" || wrapped.logical[len(wrapped.logical)-1] != "Use one long sentence." {
 			t.Fatalf("logical text for %q = %q", prefix, wrapped.logical)
 		}

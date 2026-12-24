@@ -65,9 +65,9 @@ func (d *DashboardState) advanceNewWizardStep(wizard *NewWizard) DashboardAction
 			return d.advanceNewWizard(wizard)
 		}
 		wizard.form.Focus(stepInitial(wizard.step))
-		action := d.initializeWizardResources(wizard)
+		d.initializeWizardResources(wizard)
 		d.mode = ModeNew{wizard}
-		return action
+		return DashboardActionNone{}
 	case WizardStepBundle:
 		wizard.step = WizardStepReview
 		wizard.form.Focus(WizardControlSubmit)
@@ -84,12 +84,8 @@ func (d *DashboardState) advanceNewWizardStep(wizard *NewWizard) DashboardAction
 		if !ok {
 			panic("selected target index is present in config")
 		}
-		if targetIsSized(target) && wizard.resourceAllocation == nil {
-			notice := l10n.T("Resource sizing is not ready.")
-			if wizard.sizingError != nil {
-				notice = *wizard.sizingError
-			}
-			d.notices.Set(notice)
+		if wizardSizingFailed(wizard, target) {
+			d.notices.Set(*wizard.sizingError)
 			d.mode = ModeNew{wizard}
 			return DashboardActionNone{}
 		}
@@ -299,16 +295,7 @@ func (d *DashboardState) preflightCreateSessionAction(wizard *NewWizard) Dashboa
 		d.mode = ModeNew{wizard}
 		return DashboardActionNone{}
 	}
-	if len(wizard.mounts.mounts) == 0 {
-		return d.createSessionAction(wizard)
-	}
-	action := DashboardActionValidateSessionMounts{
-		TargetTemplateID: targetTemplateID,
-		Mounts:           slices.Clone(wizard.mounts.mounts),
-		Launch:           d.createSessionActionWithoutClosing(wizard),
-	}
-	d.mode = ModeNew{wizard}
-	return action
+	return d.createSessionAction(wizard)
 }
 
 // TakePrerequisiteCheck starts the prerequisite check an isolated creation
@@ -328,6 +315,11 @@ func (d *DashboardState) TakePrerequisiteCheck() (DashboardAction, bool) {
 	}
 	if action := d.takeSetupSubagentChoices(); action != nil {
 		return action, true
+	}
+	// A project being created answers for the choices it was asked for, so no
+	// step passes by itself before that.
+	if mode, ok := d.mode.(ModeNew); ok && mode.InputLocked() {
+		return nil, false
 	}
 	profileStep := false
 	switch mode := d.mode.(type) {
@@ -444,17 +436,76 @@ func (d *DashboardState) TakePrerequisiteCheck() (DashboardAction, bool) {
 	}
 	launch := d.createSessionActionWithoutClosing(wizard)
 	var check DashboardAction
-	if len(wizard.mounts.mounts) == 0 {
+	if mounts, _ := d.launchMounts(wizard); len(mounts) == 0 {
 		check = DashboardActionPreflightCreateSession{Launch: launch}
 	} else {
 		check = DashboardActionValidateSessionMounts{
 			TargetTemplateID: targetTemplateID,
-			Mounts:           slices.Clone(wizard.mounts.mounts),
+			Mounts:           mounts,
 			Launch:           launch,
 		}
 	}
 	wizard.remotePreflightInFlight = true
 	return check, true
+}
+
+// launchMounts is the draft's attached directories that its launch sends, and
+// the ones it leaves out. The draft keeps its directories when another target
+// is chosen, so going back to the first one finds them again.
+//
+// A bare target takes none, and the daemon refuses a launch that names any, so
+// every wizard leaves them all out there and the review names them. A Nitro
+// sandbox takes none either, but an existing session keeps its directories on
+// its record for a later Move, so Resume and Move still send them: the daemon
+// starts the sandbox without them and says so.
+func (d *DashboardState) launchMounts(wizard WizardDraft) (sent, leftOut []core.AdditionalMount) {
+	mounts := slices.Clone(wizard.Mounts().mounts)
+	target := d.config.Get().Targets[wizard.TargetID(d)]
+	if target != nil && !core.OffersAttachedDirectories(target) &&
+		(wizard.StartsNewSession() || core.IsBareProjectTarget(target)) {
+		return nil, mounts
+	}
+	return mounts, nil
+}
+
+// leftOutMountsWarnings names the directories the launch leaves out, one
+// sentence for each thing that happens to them; none when it sends them all.
+//
+// A bare target also leaves out what an existing session has saved, whatever
+// the draft now lists. A Move removes those from the session. Resume keeps
+// them for a later launch, so it only starts without them. The draft's own
+// additions were never saved.
+func (d *DashboardState) leftOutMountsWarnings(wizard WizardDraft) []string {
+	sources := func(mounts []core.AdditionalMount) []string {
+		paths := make([]string, len(mounts))
+		for index, mount := range mounts {
+			paths[index] = mount.Source
+		}
+		return paths
+	}
+	_, leftOut := d.launchMounts(wizard)
+	without := sources(leftOut)
+	var lost []string
+	target := d.config.Get().Targets[wizard.TargetID(d)]
+	if resume, ok := wizard.(*ResumeWizard); ok && !resume.StartsNewSession() && target != nil && core.IsBareProjectTarget(target) {
+		if record := d.SessionRecord(resume.sessionID); record != nil {
+			saved := sources(record.AdditionalMounts)
+			without = slices.DeleteFunc(without, func(path string) bool { return slices.Contains(saved, path) })
+			if resume.moving {
+				lost = saved
+			} else {
+				without = append(saved, without...)
+			}
+		}
+	}
+	var warnings []string
+	if len(lost) != 0 {
+		warnings = append(warnings, l10n.F("This target cannot attach directories. The session loses these: %s", strings.Join(lost, ", ")))
+	}
+	if len(without) != 0 {
+		warnings = append(warnings, l10n.F("This target cannot attach directories. The session starts without these: %s", strings.Join(without, ", ")))
+	}
+	return warnings
 }
 
 func (d *DashboardState) createSessionActionWithoutClosing(wizard *NewWizard) DashboardAction {
@@ -474,14 +525,13 @@ func (d *DashboardState) createSessionActionWithoutClosing(wizard *NewWizard) Da
 	}
 	var bundleID string
 	var projectDirectory *string
-	var mounts []core.AdditionalMount
+	mounts, _ := d.launchMounts(wizard)
 	if rawProject {
 		bundleID = core.RawProjectContextID(wizard.projectDirectory.Value())
 		directory := strings.TrimSpace(wizard.projectDirectory.Value())
 		projectDirectory = &directory
 	} else {
 		bundleID = nthBundleKey(config, d.launchRecency, wizard.bundle)
-		mounts = slices.Clone(wizard.mounts.mounts)
 	}
 	return DashboardActionCreateSession{
 		RememberContainerSize: wizard.rememberContainerSize,
@@ -661,10 +711,10 @@ func (d *DashboardState) ApplyCreatedBundle(config core.Config, bundleID string)
 		return DashboardActionNone{}
 	}
 	wizard := mode.NewWizard
-	if !wizard.bundleCreationInFlight {
+	answered, onStep := wizard.finishProjectCreation()
+	if !answered {
 		return DashboardActionNone{}
 	}
-	wizard.bundleCreationInFlight = false
 	index := slices.Index(bundleIDsByRecentCreation(d.config.Get(), d.launchRecency), bundleID)
 	if index < 0 {
 		d.notices.Set(l10n.F("Selected project %q was not found.", bundleID))
@@ -672,8 +722,11 @@ func (d *DashboardState) ApplyCreatedBundle(config core.Config, bundleID string)
 		return DashboardActionNone{}
 	}
 	d.invalidateNewRemotePreflight(wizard)
+	// A saved project belongs to no profile or target.
 	wizard.bundle = index
-	wizard.step = WizardStepReview
+	if onStep {
+		wizard.step = WizardStepReview
+	}
 	d.notices.Set(l10n.F("Selected project %s.", bundleID))
 	d.mode = ModeNew{wizard}
 	return DashboardActionNone{}
@@ -733,10 +786,11 @@ func (d *DashboardState) FailBundleRemoval(reason string) {
 // create failed. The draft remains untouched so the user can correct and
 // retry it.
 func (d *DashboardState) FailBundleCreation(reason string) {
-	if mode, ok := d.mode.(ModeNew); ok && mode.bundleCreationInFlight {
-		mode.bundleCreationInFlight = false
-		message := reason
-		mode.projectPicker.creationError = &message
+	if mode, ok := d.mode.(ModeNew); ok {
+		if _, onStep := mode.finishProjectCreation(); onStep {
+			message := reason
+			mode.projectPicker.creationError = &message
+		}
 	}
 	d.notices.Set(l10n.F("Could not use project: %s", reason))
 }

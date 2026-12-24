@@ -51,6 +51,13 @@ func sessionHostOS(host sessionHost, sshOS SshHostOs) SshHostOs {
 	panic("unclassified session host")
 }
 
+// ThisMachineOS is the operating system this process runs on, for code that
+// takes the system as an argument so that every system's rules can be tested
+// anywhere.
+func ThisMachineOS() SshHostOs {
+	return sessionHostOS(sessionHostThisMachine, SshHostOsPosix)
+}
+
 // localHostPathIsSafe is whether path can name a project or managed checkout
 // on this machine: a path absolute as this machine spells it (a drive or UNC
 // path on Windows), without `..`.

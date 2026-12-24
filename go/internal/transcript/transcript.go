@@ -2396,6 +2396,21 @@ func markToolEnd(entry *core.ChatEntry, recordedAtMs *int64) {
 	}
 }
 
+// warningLine is the conversation line of a warning: the sentence it holds in
+// pieces, or the English text of one recorded without them.
+func warningLine(message string, words *l10n.Message) l10n.Message {
+	return l10n.Msg("warning: %s", sentenceArg(message, words))
+}
+
+// sentenceArg is a sentence an observation holds, as the argument of the line
+// that quotes it: in pieces, or the English text of one recorded without them.
+func sentenceArg(message string, words *l10n.Message) any {
+	if words == nil || words.IsZero() {
+		return message
+	}
+	return *words
+}
+
 // ApplyRuntimeEventToEntries applies the transcript-visible part of one
 // persisted runtime event. Returns the event again when it only configures
 // the session surface, which is the chat view's business rather than the
@@ -2423,10 +2438,10 @@ func ApplyRuntimeEventToEntries(entries *[]core.ChatEntry, seq uint64, recordedA
 		}
 		return nil
 	case core.RuntimeEventWarning:
-		*entries = append(*entries, core.ChatEntryPlain(seq, core.ChatRoleSystem, l10n.F("warning: %s", event.Message)))
+		*entries = append(*entries, core.ChatEntryPlain(seq, core.ChatRoleSystem, warningLine(event.Message, event.Words).In(l10n.Current())))
 		return nil
 	case core.RuntimeEventSessionFault:
-		*entries = append(*entries, core.ChatEntryPlain(seq, core.ChatRoleSystem, l10n.F("warning: %s", event.Message)))
+		*entries = append(*entries, core.ChatEntryPlain(seq, core.ChatRoleSystem, warningLine(event.Message, nil).In(l10n.Current())))
 		return nil
 	case core.RuntimeEventConfigApplied:
 		*entries = append(*entries, core.ChatEntryPlain(seq, core.ChatRoleSystem, l10n.F("%s set to %s", event.Key, event.Value)))

@@ -225,3 +225,57 @@ func TestRelayEventsVerifyAndTravelAsWrittenWhenAFloatRereadsDifferently(t *test
 		}
 	}
 }
+
+// The words of a warning, an interruption and a turn's diagnostic were added
+// without a relay protocol gate, which holds only
+// while a reader that does not know an observation's field drops it, checks
+// the digest over the bytes it read, and passes those bytes on.
+func TestAWarningWithAFieldTheReaderDoesNotKnowVerifiesAndTravelsAsWritten(t *testing.T) {
+	const later = `"later":{"format":"disk is %s","args":[{"m":{"format":"nearly full"}}]}`
+	for _, test := range []struct {
+		observation string
+		read        func(RelayObservation) bool
+	}{
+		{`{"type":"warning","data":{"message":"disk is nearly full",` + later + `}}`, func(read RelayObservation) bool {
+			warning, ok := read.(RelayObservationWarning)
+			return ok && warning.Message == "disk is nearly full"
+		}},
+		{`{"type":"command_interrupted","data":{"command_id":"prompt-1","command":"prompt","message":"disk is nearly full",` + later + `}}`, func(read RelayObservation) bool {
+			interrupted, ok := read.(RelayObservationCommandInterrupted)
+			return ok && interrupted.Message == "disk is nearly full"
+		}},
+		{`{"type":"command_completed","data":{"command_id":"prompt-1","outcome":{"type":"prompt","data":{"stop_reason":"TurnStalled","diagnostic":{"message":"disk is nearly full"},` + later + `}}}}`, func(read RelayObservation) bool {
+			completed, _ := read.(RelayObservationCommandCompleted)
+			outcome, ok := completed.Outcome.(RelayCommandOutcomePrompt)
+			return ok && outcome.Diagnostic.Message == "disk is nearly full"
+		}},
+	} {
+		observationTravelsAsWritten(t, json.RawMessage(test.observation), test.read)
+	}
+}
+
+// observationTravelsAsWritten checks that an event holding observation, as a
+// newer build wrote it, reads as read expects, verifies, and is passed on in
+// the same bytes.
+func observationTravelsAsWritten(t *testing.T, observation json.RawMessage, asExpected func(RelayObservation) bool) {
+	t.Helper()
+	event := RelayEvent{Format: RelayEventFormatV2, Ordinal: 1, RecordedAtMs: 100}
+	digest, err := relayEventDigestOver(&event, observation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	written := `{"format":2,"ordinal":1,"digest":"` + digest + `","recorded_at_ms":100,"observation":` + string(observation) + `}`
+	var read RelayEvent
+	if err := json.Unmarshal([]byte(written), &read); err != nil {
+		t.Fatal(err)
+	}
+	if !asExpected(read.Observation) {
+		t.Fatalf("the observation read back as %+v", read.Observation)
+	}
+	if err := ValidateRelayEventSelf(&read); err != nil {
+		t.Fatal(err)
+	}
+	if passed, err := json.Marshal(read); err != nil || string(passed) != written {
+		t.Fatalf("the event travels as %s (%v), want %s", passed, err, written)
+	}
+}

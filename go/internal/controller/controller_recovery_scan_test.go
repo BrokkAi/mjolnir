@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -719,6 +720,291 @@ func TestAContainerBeingProvisionedIsNotAnOrphan(t *testing.T) {
 			t.Fatalf("a container still being provisioned was offered for destruction: %+v", scan)
 		}
 	})
+}
+
+// Without a recorded workspace, the scan derives a bare SSH worker's from the
+// prefix as configured now. A session created under another prefix, or another spelling of this one,
+// still owns its worker; recovery must not offer to destroy it.
+func TestABareSSHWorkerItsSessionStillNamesIsNotAnOrphan(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	const sessionID = "0123456789abcdef0123456789abcdef"
+	state := core.NewStateState()
+	requireNoError(t, store.SaveState(&state))
+	alice, bob := "alice", "bob"
+	bare := func(host string, user *string, prefix string) core.TargetTemplate {
+		return core.TargetTemplateSshBare{SSH: core.SshConnection{Host: host, User: user}, WorkspacePrefix: prefix}
+	}
+	at := func(host, workspace string) core.TargetLocator {
+		return core.TargetLocatorSshBare{Host: host, Workspace: workspace + sessionID}
+	}
+	for name, test := range map[string]struct {
+		target core.TargetLocator
+		// The session's target when it was placed, and as configured now.
+		placed, now core.TargetTemplate
+		orphaned    bool
+	}{
+		"an older spelling of the prefix":    {at("box.test", "./work/"), bare("box.test", &alice, "./work"), bare("box.test", &alice, "./work"), false},
+		"a prefix since edited":              {at("box.test", "/old/"), bare("box.test", &alice, "/old"), bare("box.test", &alice, "/srv"), false},
+		"a target since removed":             {at("box.test", "./work/"), bare("box.test", &alice, "./work"), nil, false},
+		"a target since repointed":           {at("box.test", "./work/"), bare("box.test", &alice, "./work"), bare("other.test", &alice, "./work"), false},
+		"placed on another host":             {at("other.test", "./work/"), bare("other.test", &alice, "./work"), bare("box.test", &alice, "./work"), true},
+		"moved to another login of the host": {at("box.test", "/srv/"), bare("box.test", &bob, "/srv"), bare("box.test", &alice, "/srv/new"), true},
+		"a failed provision or Move":         {nil, bare("box.test", &alice, "./work"), bare("box.test", &alice, "./work"), true},
+	} {
+		config := core.DefaultConfig()
+		config.Targets["scanned"] = bare("box.test", &alice, "./work")
+		if test.now != nil {
+			config.Targets["recorded"] = test.now
+		}
+		record := adoptedSessionRecord(sessionID, "recorded", "codex", core.HarnessKindCodex, "project", core.DefaultWorkspaceID, test.target)
+		record.State = core.SessionStateDisconnected
+		settings := core.TargetRuntimeSettingsFromTemplate(test.placed)
+		record.TargetRuntime = &settings
+		controller := Controller{Config: config, State: core.NewStateState()}
+		controller.State.Sessions.Insert(sessionID, record)
+		// Only alice's login holds the worker.
+		executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			if slices.Contains(command.Args, "alice@box.test") && strings.Contains(command.Args[len(command.Args)-1], "'find'") {
+				return core.CommandOutput{Stdout: []byte(".local/share/hel/workers/" + sessionID + "/ownership.json\n")}, nil
+			}
+			return core.CommandOutput{}, nil
+		}}
+
+		scan := controller.ScanOrphanWorkers(executor, true)
+
+		if orphaned := len(scan.Candidates) != 0; orphaned != test.orphaned || len(scan.Warnings) != 0 {
+			t.Errorf("%s: %+v", name, scan)
+		}
+	}
+}
+
+// bareMarkerHost is a POSIX host whose `cat` of each session's worker files
+// prints the given records. Like `cat`, it fails when the second file is missing.
+// Every command that does not read them succeeds and says nothing.
+func bareMarkerHost(markers map[string]string, commands *[]string) *ctlTestExecutor {
+	return &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		line := command.Args[len(command.Args)-1]
+		if strings.Contains(line, "'find'") {
+			var found strings.Builder
+			for _, sessionID := range slices.Sorted(maps.Keys(markers)) {
+				found.WriteString(".local/share/hel/workers/" + sessionID + "/ownership.json\n")
+			}
+			return core.CommandOutput{Stdout: []byte(found.String())}, nil
+		}
+		if strings.Contains(line, "'cat'") {
+			for sessionID, marker := range markers {
+				if strings.Contains(line, sessionID+"/ownership.json") {
+					status := 0
+					if !strings.Contains(marker, "}{") {
+						status = 1
+					}
+					return core.CommandOutput{Status: status, Stdout: []byte(marker)}, nil
+				}
+			}
+		}
+		if commands != nil {
+			*commands = append(*commands, line)
+		}
+		return core.CommandOutput{}, nil
+	}}
+}
+
+// bareMarker is a worker's ownership marker and peer metadata. An empty
+// workspace leaves the metadata out, as the oldest builds did; "-" gives
+// metadata without a workspace, as later builds did.
+func bareMarker(sessionID, targetID, instanceID, workspace string) string {
+	peer := ""
+	switch workspace {
+	case "":
+	case "-":
+		peer = fmt.Sprintf(`{"session_id":%q,"orchestrator":false,"oracle":false}`, sessionID)
+	default:
+		peer = fmt.Sprintf(`{"session_id":%q,"orchestrator":false,"oracle":false,"workspace":%q}`, sessionID, workspace)
+	}
+	return fmt.Sprintf(`{"version":3,"workspace_id":"default","session_id":%q,"profile_id":"codex","bundle_id":"project","target_template_id":%q,"instance_id":%q}%s`,
+		sessionID, targetID, instanceID, peer)
+}
+
+// Recovery guessed the workspace of a bare SSH worker from the prefix as
+// configured now, and hid the worker when that prefix was refused (#2310).
+func TestABareSSHOrphanIsRecoveredAtTheWorkspaceItsWorkerRecords(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	state := core.NewStateState()
+	requireNoError(t, store.SaveState(&state))
+	identity, err := store.OwnershipIdentity()
+	requireNoError(t, err)
+	const sessionID = "0123456789abcdef0123456789abcdef"
+	mine := identity.String()
+	for name, test := range map[string]struct {
+		prefix       string
+		instance     string
+		markedTarget string
+		recorded     string
+		tracked      bool
+		// want is the workspace of the listed worker, "" when none is listed.
+		want     string
+		warnings []string
+		hidden   int
+		// foreign is the workspace of a worker that only a scan of all
+		// instances lists.
+		foreign string
+	}{
+		"a prefix since changed":                {prefix: "/srv", instance: mine, recorded: "/old/" + sessionID, want: "/old/" + sessionID},
+		"an older reading of the prefix":        {prefix: "~//srv", instance: mine, recorded: "/srv/" + sessionID, want: "/srv/" + sessionID},
+		"a target since renamed":                {prefix: "/srv", instance: mine, markedTarget: "old-name", recorded: "/old/" + sessionID, hidden: 1, foreign: "/old/" + sessionID},
+		"a backslash in a POSIX name":           {prefix: "/srv", instance: mine, recorded: `\srv/` + sessionID, want: `\srv/` + sessionID},
+		"a marker from an older build":          {prefix: "/srv", instance: mine, want: "/srv/" + sessionID},
+		"metadata from an older build":          {prefix: "/srv", instance: mine, recorded: "-", want: "/srv/" + sessionID},
+		"a refused prefix and a recorded path":  {prefix: "./", instance: mine, recorded: "/old/" + sessionID, want: "/old/" + sessionID},
+		"a refused prefix and an older marker":  {prefix: "./", instance: mine, warnings: []string{`target box: workspace_prefix "./" must name`}},
+		"a refused prefix and a tracked worker": {prefix: "./", instance: mine, tracked: true},
+		"a refused prefix elsewhere":            {prefix: "./", instance: "another", hidden: 1},
+		"another session's directory": {prefix: "/srv", instance: mine, recorded: "/old/ffffffffffffffffffffffffffffffff", want: "/srv/" + sessionID,
+			warnings: []string{`records the unsafe workspace "/old/ffffffffffffffffffffffffffffffff"`}},
+		"a parent component": {prefix: "/srv", instance: mine, recorded: "/old/../" + sessionID, want: "/srv/" + sessionID,
+			warnings: []string{"records the unsafe workspace"}},
+		"a separator of another system": {prefix: "/srv", instance: mine, recorded: `/old\` + sessionID, want: "/srv/" + sessionID,
+			warnings: []string{"records the unsafe workspace"}},
+	} {
+		template := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.test"}, WorkspacePrefix: test.prefix}
+		config := core.DefaultConfig()
+		config.Targets["box"] = template
+		controller := Controller{Config: config, State: core.NewStateState()}
+		if test.tracked {
+			record := adoptedSessionRecord(sessionID, "box", "codex", core.HarnessKindCodex, "project", core.DefaultWorkspaceID,
+				core.TargetLocatorSshBare{Host: "box.test", Workspace: "/old/" + sessionID})
+			settings := core.TargetRuntimeSettingsFromTemplate(template)
+			record.TargetRuntime = &settings
+			controller.State.Sessions.Insert(sessionID, record)
+		}
+		markedTarget := "box"
+		if test.markedTarget != "" {
+			markedTarget = test.markedTarget
+		}
+		host := bareMarkerHost(map[string]string{sessionID: bareMarker(sessionID, markedTarget, test.instance, test.recorded)}, nil)
+
+		scan := controller.ScanOrphanWorkers(host, false)
+
+		got := ""
+		for _, candidate := range scan.Candidates {
+			got += candidate.Locator.(core.TargetLocatorSshBare).Workspace
+			if candidate.Ownership == nil || candidate.Ownership.ProfileID != "codex" || candidate.Ownership.BundleID != "project" {
+				t.Errorf("%s: adoption would need the profile and project: %+v", name, candidate)
+			}
+		}
+		if test.foreign != "" {
+			all := controller.ScanOrphanWorkers(host, true)
+			if len(all.Candidates) != 1 || all.Candidates[0].Locator.(core.TargetLocatorSshBare).Workspace != test.foreign {
+				t.Errorf("%s: scan of all instances: %+v", name, all)
+			}
+		}
+		if got != test.want || scan.HiddenOtherInstances != test.hidden || len(scan.Warnings) != len(test.warnings) {
+			t.Errorf("%s: %+v", name, scan)
+			continue
+		}
+		for index, want := range test.warnings {
+			if !strings.Contains(scan.Warnings[index], want) {
+				t.Errorf("%s: warning %q does not say %q", name, scan.Warnings[index], want)
+			}
+		}
+		if len(test.warnings) != 0 && test.want == "" {
+			err := controller.adoptOrphanWorker(context.Background(), sessionID, "box", nil, nil, false, host)
+			if err == nil || !strings.Contains(err.Error(), test.warnings[0]) {
+				t.Errorf("%s: adoption does not say why it found nothing: %v", name, err)
+			}
+		}
+	}
+}
+
+// The adopted record keeps the scan's locator, so the session's own close later
+// removes the directory the session used, not one below the current prefix.
+func TestABareSSHWorkerAdoptedAfterAPrefixChangeClosesItsRealWorkspace(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	state := core.NewStateState()
+	requireNoError(t, store.SaveState(&state))
+	identity, err := store.OwnershipIdentity()
+	requireNoError(t, err)
+	const sessionID = "0123456789abcdef0123456789abcdef"
+	template := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.test"}, WorkspacePrefix: "/srv"}
+	config := core.DefaultConfig()
+	config.Targets["box"] = template
+	controller := Controller{Config: config, State: core.NewStateState()}
+	scan := controller.ScanOrphanWorkers(bareMarkerHost(map[string]string{
+		sessionID: bareMarker(sessionID, "box", identity.String(), "/old/"+sessionID),
+	}, nil), false)
+	if len(scan.Candidates) != 1 {
+		t.Fatalf("%+v", scan)
+	}
+
+	record := adoptedSessionRecord(sessionID, "box", "codex", core.HarnessKindCodex, "project", core.DefaultWorkspaceID, scan.Candidates[0].Locator)
+	settings := core.TargetRuntimeSettingsFromTemplate(template)
+	record.TargetRuntime = &settings
+	requireNoError(t, store.SaveSession(&record))
+	stored, err := store.ReadDurableSessionRecord(sessionID)
+	requireNoError(t, err)
+	backend, err := targets.BackendLocator(stored.Target, stored, &config)
+	requireNoError(t, err)
+	plan, err := targets.ClosePlan(&backend, sessionID)
+	requireNoError(t, err)
+	var scripts strings.Builder
+	for _, command := range plan.Scripts() {
+		scripts.WriteString(strings.Join(command.Args, " "))
+	}
+	if !strings.Contains(scripts.String(), "/old/"+sessionID) || strings.Contains(scripts.String(), "/srv/") {
+		t.Fatalf("the close plan does not remove the session's workspace: %s", scripts.String())
+	}
+}
+
+// The environment row outlives a session this build cannot load. Destroying the
+// orphan retires that environment only when the scan names the same workspace;
+// otherwise it stops the worker and leaves the files.
+func TestDestroyingABareSSHOrphanAfterAPrefixChangeRemovesItsEnvironment(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	const sessionID = "0123456789abcdef0123456789abcdef"
+	created := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.test"}, WorkspacePrefix: "/old"}
+	record := adoptedSessionRecord(sessionID, "box", "codex", core.HarnessKindCodex, "project", core.DefaultWorkspaceID,
+		core.TargetLocatorSshBare{Host: "box.test", Workspace: "/old/" + sessionID})
+	settings := core.TargetRuntimeSettingsFromTemplate(created)
+	record.TargetRuntime = &settings
+	requireNoError(t, store.SaveSession(&record))
+	requireNoError(t, store.RetireTestHarness(sessionID))
+	identity, err := store.OwnershipIdentity()
+	requireNoError(t, err)
+	config := core.DefaultConfig()
+	current := created
+	current.WorkspacePrefix = "/srv"
+	config.Targets["box"] = current
+	controller := Controller{Config: config, State: core.NewStateState()}
+	var commands []string
+	host := bareMarkerHost(map[string]string{
+		sessionID: bareMarker(sessionID, "box", identity.String(), "/old/"+sessionID),
+	}, &commands)
+
+	requireNoError(t, store.WorkerTestScope(context.Background(), sessionID, func(ctx context.Context) error {
+		return controller.DestroyOrphanWorker(ctx, sessionID, "box", sessionID, false, host)
+	}))
+
+	environments, err := store.WorkerEnvironments(sessionID)
+	requireNoError(t, err)
+	if len(environments) != 1 || environments[0].Phase != store.EnvironmentPhaseReclaimed {
+		t.Fatalf("environments = %+v", environments)
+	}
+	ran := strings.Join(commands, "\n")
+	if !strings.Contains(ran, "rm -rf") || !strings.Contains(ran, "/old/"+sessionID) || strings.Contains(ran, "/srv/") {
+		t.Fatalf("the session's workspace was not removed: %s", ran)
+	}
 }
 
 func recoveryCandidate(sessionID string, instanceID *string) core.RecoveryCandidate {

@@ -69,8 +69,10 @@ type topLevelWakeTarget struct {
 	*wakeTarget
 	started     bool
 	failCapture bool
-	// journal is what the dead worker's journal says.
+	// journal is what the dead worker's journal says, and skew how far its
+	// host's clock is ahead of this one.
 	journal core.RelayOperationalState
+	skew    time.Duration
 }
 
 func (w *topLevelWakeTarget) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
@@ -103,7 +105,7 @@ func (w *topLevelWakeTarget) Execute(command *core.CommandSpec) (core.CommandOut
 	case "inspect stopped worker":
 		if w.failedBootJournal == nil {
 			w.recordPurpose(command.Purpose)
-			data, err := json.Marshal(map[string]any{"operational": w.journal})
+			data, err := json.Marshal(map[string]any{"operational": w.journal, "worker_time_ms": time.Now().Add(w.skew).UnixMilli()})
 			return core.CommandOutput{Stdout: data}, err
 		}
 	}
@@ -151,11 +153,6 @@ func TestUnparkTopLevelStartsRetainedTargetAndPreservesNotice(t *testing.T) {
 			s.NotificationStack.Entries = []core.NotificationStackEntry{{CompletedOrdinal: 1, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}}}
 		}},
 		{"a review", func(s *core.RelayOperationalState) { s.ReviewOpen = true }},
-		// A background job ended long after the last turn.
-		{"idle for the limit", func(s *core.RelayOperationalState) {
-			since := core.EpochMillis() - time.Minute.Milliseconds()
-			s.IdleSinceMs = &since
-		}},
 		{"the nightly build", func(s *core.RelayOperationalState) {
 			s.ParkInquiry = &core.ParkInquiry{State: core.ParkStateWaiting, WaitingFor: "the nightly build"}
 		}},
@@ -167,12 +164,27 @@ func TestUnparkTopLevelStartsRetainedTargetAndPreservesNotice(t *testing.T) {
 			t.Fatalf("dead worker, %s: %v (%s), %v", test.reason, outcome, why, err)
 		}
 	}
-	executor.journal = idle
-	executor.journal.NativeSessionID = &native
-	outcome, why, err := controller.ParkIdleSession(t.Context(), &parkAdmission, session.ID, deadPark, executor, nil)
-	requireNoError(t, err)
-	if outcome != ParkOutcomeParked || slices.Contains(executor.recordedPurposes(), "stop Mjolnir worker daemon") {
-		t.Fatalf("dead park %v (%s), commands %v", outcome, why, executor.recordedPurposes())
+	// A background job ended long after the last turn, at a time that the
+	// worker recorded on its own host's clock.
+	for _, skew := range []time.Duration{0, time.Hour, -time.Hour} {
+		for _, test := range []struct {
+			idleFor time.Duration
+			want    ParkOutcome
+			reason  string
+		}{{40 * time.Minute, ParkOutcomeBusy, "idle for the limit"}, {time.Hour, ParkOutcomeParked, ""}} {
+			// The park before this one was recorded.
+			session := controller.State.Sessions.GetMut(core.LatchRelaySession)
+			session.State, session.NativeSessionID = core.SessionStateRunning, &replaced
+			requireNoError(t, store.SaveSession(session))
+			executor.journal, executor.skew = idle, skew
+			executor.journal.NativeSessionID = &native
+			since := time.Now().Add(skew - test.idleFor).UnixMilli()
+			executor.journal.IdleSinceMs = &since
+			outcome, why, err := controller.ParkIdleSession(t.Context(), &parkAdmission, session.ID, deadPark, executor, nil)
+			if err != nil || outcome != test.want || !strings.Contains(why, test.reason) || slices.Contains(executor.recordedPurposes(), "stop Mjolnir worker daemon") {
+				t.Fatalf("worker's clock ahead by %v, idle for %v: %v (%s), %v, commands %v", skew, test.idleFor, outcome, why, err, executor.recordedPurposes())
+			}
+		}
 	}
 	loaded := loadedParkController(t)
 	controller.State = loaded.State
@@ -182,7 +194,24 @@ func TestUnparkTopLevelStartsRetainedTargetAndPreservesNotice(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	admission := store.SessionAdmission(core.LatchRelaySession)
-	requireNoError(t, controller.UnparkSession(ctx, &admission, core.LatchRelaySession, nil, executor, nil))
+	launches := 0
+	// Whoever waits for the wake's receipt is told it is accepted here, so the
+	// next daemon must be able to finish it: the start is stored, and nothing
+	// has run yet.
+	onLaunched := func() {
+		launches++
+		accepted, err := store.ReadDurableSessionRecord(core.LatchRelaySession)
+		requireNoError(t, err)
+		intent, err := store.LoadWorkerRestart(core.LatchRelaySession)
+		requireNoError(t, err)
+		if accepted.State != core.SessionStateRunning || intent == nil || slices.Contains(executor.recordedPurposes(), "start detached Mjolnir worker") {
+			t.Errorf("wake accepted with state %v, boot intent %v, commands %v", accepted.State, intent, executor.recordedPurposes())
+		}
+	}
+	requireNoError(t, controller.UnparkSession(ctx, &admission, core.LatchRelaySession, nil, onLaunched, executor, prepareTestWake(t, &controller, ctx, executor)))
+	if launches != 1 {
+		t.Fatalf("the wake was accepted %d times", launches)
+	}
 	record, err := store.ReadDurableSessionRecord(core.LatchRelaySession)
 	requireNoError(t, err)
 	var launch core.WorkerLaunchConfig
@@ -233,7 +262,7 @@ func TestWakeOfATopLevelSessionWhoseContainerIsGoneOffersItsRecoveryCopy(t *test
 		executor := newWakeTarget(t)
 		executor.container.owner = record.ID
 		executor.container.setStatus("missing")
-		err := controller.UnparkSession(context.Background(), &admission, record.ID, nil, executor, nil)
+		err := controller.UnparkSession(context.Background(), &admission, record.ID, nil, nil, executor, prepareTestWake(t, &controller, context.Background(), executor))
 		if err == nil || !strings.Contains(err.Error(), test.advice) {
 			t.Fatalf("wake: %v, want advice %q", err, test.advice)
 		}
@@ -262,7 +291,7 @@ func TestUnparkTopLevelFailureRollsBackWithoutChildRecord(t *testing.T) {
 	requireNoError(t, os.MkdirAll(workerRoot, 0700))
 	executor.failedBootJournal = &failedBootJournal{path: filepath.Join(workerRoot, core.RelayStateFile), marker: failedBootMarkerAbsent}
 	admission := store.SessionAdmission(core.LatchRelaySession)
-	err = controller.UnparkSession(context.Background(), &admission, core.LatchRelaySession, nil, executor, nil)
+	err = controller.UnparkSession(context.Background(), &admission, core.LatchRelaySession, nil, nil, executor, prepareTestWake(t, &controller, context.Background(), executor))
 	if err == nil || !strings.Contains(err.Error(), "simulated destination harness startup failure") {
 		t.Fatalf("wake error = %v", err)
 	}
@@ -300,7 +329,7 @@ func TestParkedTopLevelInPlaceMove(t *testing.T) {
 	operation.Selection.TargetTemplateID = &template
 	channels := spawnLatchSessionManager(context.Background(), t)
 	admission := store.SessionAdmission(core.LatchRelaySession)
-	err = controller.ExecuteMove(context.Background(), &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{})
+	err = controller.ExecuteMove(context.Background(), &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{}, LifecycleWorker{Prepared: prepareTestWake(t, &controller, context.Background(), executor)})
 	requireNoError(t, err)
 	saved, err := store.LoadMoveOperation(core.LatchRelaySession)
 	requireNoError(t, err)
@@ -340,7 +369,7 @@ func TestParkedTopLevelInPlaceMoveFailureRestoresSource(t *testing.T) {
 	operation.Selection.TargetTemplateID = &template
 	channels := spawnLatchSessionManager(context.Background(), t)
 	admission := store.SessionAdmission(core.LatchRelaySession)
-	err = controller.ExecuteMove(context.Background(), &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{})
+	err = controller.ExecuteMove(context.Background(), &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{}, LifecycleWorker{Prepared: prepareTestWake(t, &controller, context.Background(), executor)})
 	if err == nil || !strings.Contains(err.Error(), "simulated destination harness startup failure") {
 		t.Fatalf("move error = %v", err)
 	}
@@ -485,7 +514,7 @@ func TestParkedTopLevelCrossTargetMoveCaptureFailureRollsBack(t *testing.T) {
 	defer cancel()
 	channels := spawnLatchSessionManager(ctx, t)
 	admission := store.SessionAdmission(core.LatchRelaySession)
-	err = controller.ExecuteMove(ctx, &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{})
+	err = controller.ExecuteMove(ctx, &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{}, LifecycleWorker{})
 	if err == nil || !strings.Contains(err.Error(), "injected parked capture start failure") {
 		t.Fatalf("capture error = %v; purposes=%v", err, executor.recordedPurposes())
 	}
@@ -770,7 +799,7 @@ func TestUnparkTerminatedEc2HostWithoutSSH(t *testing.T) {
 		controller := loadedParkController(t)
 		executor := newWakeTarget(t)
 		admission := store.SessionAdmission(session.ID)
-		err := controller.UnparkSession(t.Context(), &admission, session.ID, nil, executor, nil)
+		err := controller.UnparkSession(t.Context(), &admission, session.ID, nil, nil, executor, controller.PrepareWake(t.Context(), session.ID, executor))
 		var refusal core.Refusal
 		if !errors.As(err, &refusal) || refusal.Kind() != core.RefusalKindPrecondition || errors.Is(err, errParkedContainerMissing) || !strings.Contains(err.Error(), "EC2 host for this session was terminated") || !strings.Contains(err.Error(), tc.advice) {
 			t.Fatalf("wake: %v", err)
@@ -830,6 +859,47 @@ func TestBorrowedTerminatedEc2HostWakeAndStartupCleanupWithoutSSH(t *testing.T) 
 	if stored.State != core.SessionStateError {
 		t.Fatalf("child after cleanup: %v", stored.State)
 	}
+	if calls := executor.recordedPurposes(); len(calls) != 0 {
+		t.Fatalf("unexpected commands: %v", calls)
+	}
+}
+
+// Hard-won: #2297: a bare SSH locator names no owner, and asking it for one
+// panicked every wake of a parked sub-agent there.
+func TestWakeOfABareSSHSubagentAsksTheEnvironmentOwnersHost(t *testing.T) {
+	if !subagentParkInChild(t, parkInContainer) {
+		return
+	}
+	installIsolatedWriter(t)
+	parent := terminatedEc2ParkSession(t, core.SessionStateRunning)
+	bare := core.TargetLocatorSshBare{Host: "host", Workspace: "/srv/workspaces/" + parent.ID}
+	parent.Target = bare
+	parent.TargetRuntime.Kind = core.LocatorKindName(bare)
+	requireNoError(t, store.SaveSession(&parent))
+	child := store.CheckpointTestSession("0123456789abcdef0123456789abcdef")
+	child.State = core.SessionStateParked
+	child.TargetTemplateID = parent.TargetTemplateID
+	target, err := borrowedLocator(bare, parent.ID, child.ID)
+	requireNoError(t, err)
+	child.Target, child.TargetRuntime = target, parent.TargetRuntime
+	relation := failedSubagentRelation(child.ID)
+	relation.ParentSessionID = parent.ID
+	requireNoError(t, store.SaveSubagentSession(&child, &relation))
+	controller := loadedParkController(t)
+	executor := newWakeTarget(t)
+	backend, err := core.TargetsTargetLocatorFromRecordedTarget(core.RecordedTarget{Locator: child.Target, Runtime: child.TargetRuntime, SessionID: child.ID})
+	requireNoError(t, err)
+
+	// Older borrowers can lack an identity of their own.
+	controller.State.Sessions.IndexMut(child.ID).TargetRuntime = nil
+	err = controller.startParkedTarget(child.ID, &backend, executor)
+	var refusal core.Refusal
+	if !errors.As(err, &refusal) || refusal.Kind() != core.RefusalKindPrecondition || !strings.Contains(err.Error(), "EC2 host for this sub-agent was terminated") {
+		t.Fatalf("wake on the terminated host: %v", err)
+	}
+	// Any other SSH host has no container to start, and the wake goes on.
+	controller.State.Sessions.IndexMut(parent.ID).TargetRuntime = nil
+	requireNoError(t, controller.startParkedTarget(child.ID, &backend, executor))
 	if calls := executor.recordedPurposes(); len(calls) != 0 {
 		t.Fatalf("unexpected commands: %v", calls)
 	}

@@ -501,11 +501,13 @@ type DashboardActionResumeSession struct {
 	// WorkspaceID is the workspace selected when resume was submitted.
 	// Nested mount and repository preflight actions carry this launch
 	// unchanged.
-	WorkspaceID        string
-	SessionID          string
-	ProfileID          string
-	TargetTemplateID   string
-	AdditionalMounts   []core.AdditionalMount
+	WorkspaceID      string
+	SessionID        string
+	ProfileID        string
+	TargetTemplateID string
+	// AdditionalMounts is nil to leave the session's saved directories to the
+	// daemon, which starts without them where the target takes none.
+	AdditionalMounts   *[]core.AdditionalMount
 	ResourceAllocation core.SessionResourceAllocation
 	DiscardQueue       bool
 }
@@ -793,6 +795,10 @@ type DashboardActionRestoreArchivedSession struct {
 	WikiID           string
 	ProfileID        string
 	TargetTemplateID string
+	AdditionalMounts []core.AdditionalMount
+	// ResourceAllocation is nil when no size was typed: the daemon then
+	// resolves the default.
+	ResourceAllocation core.SessionResourceAllocation
 }
 
 type DashboardActionCancelImport struct{}
@@ -1415,6 +1421,7 @@ type DashboardState struct {
 	sessionFactsField     SessionFacts
 	cpuRollupsField       CpuRollups
 	sessionOrderField     SessionOrder
+	projectNamesField     ProjectNames
 	config                Tracked[core.Config]
 	profileCapabilities   core.ProfileCapabilitiesSnapshot
 	liveCapabilityConfig  *core.Config
@@ -1747,12 +1754,12 @@ type DashboardState struct {
 	// wizard, is what keeps a second press or a reopened wizard from
 	// restoring the same transcript twice.
 	archiveRestoresInFlight map[string]struct{}
-	// resumePreflightGeneration is the sessionPreflightGeneration a live
+	// resumePreflightGeneration is the sessionPreflightGeneration a
 	// resume's check was sent under. The check is in flight while that
 	// generation is current: every result of the check, and closing the
-	// wizard, moves the generation on. A restore's hold is the set above
-	// instead, because the restore wizard closes, and moves the generation
-	// on, as soon as it sends the restore.
+	// wizard or changing its draft, moves the generation on. A restore uses
+	// it too while its attached directories are checked; once the restore is
+	// sent, its hold is the set above instead.
 	resumePreflightGeneration *uint64
 	notices                   chat.Notices
 	// workspaceName is the attached workspace name, used by the first-run

@@ -101,9 +101,10 @@ func TestQuietTurnIsCountedAsUsageAndNotAsATurn(t *testing.T) {
 	if model := live.Configuration.Values["model"]; model != "gpt-6-sol" {
 		t.Fatalf("the model during the question is %v", model)
 	}
-	running := dtMust(loadSessionUsageFrom(path, quietTurnSession, 0, 10))
-	if running.Coverage.RecordedTurns != 1 || running.Coverage.UnfinishedTurns != 1 {
-		t.Fatalf("while the question runs the usage is %+v", running.Coverage)
+	for reader, coverage := range usageCoverages(t, path, quietTurnSession, quietTurnHour+1000) {
+		if coverage.RecordedTurns != 1 || coverage.UnfinishedTurns != 1 {
+			t.Fatalf("while the question runs the %s has %+v", reader, coverage)
+		}
 	}
 	commit(&live, events[6:])
 
@@ -182,6 +183,7 @@ func TestQuietTurnUsageMigrationKeepsRecordedTurns(t *testing.T) {
 	fresh := schemaTestTexts(t, connection, "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY type, name")
 	floor := *schemaTestState(t, connection).minimumCompatible
 	body := schemaTestText(t, connection, "SELECT body FROM session_turn_usage")
+	schemaTestExec(t, connection, dropUnfinishedTurnsSQL)
 	schemaTestExec(t, connection, fmt.Sprintf("DROP TABLE session_quiet_turn_usage; DELETE FROM schema_migrations WHERE version>%[1]d; PRAGMA user_version=%[1]d;",
 		quietTurnUsageRevision-1))
 
@@ -198,5 +200,43 @@ func TestQuietTurnUsageMigrationKeepsRecordedTurns(t *testing.T) {
 	}
 	if page := dtMust(loadSessionUsageFrom(path, record.ID, 0, 10)); len(page.Turns) != 1 || page.Coverage.FullTurnReports != 1 {
 		t.Fatalf("the usage after the upgrade is %+v", page)
+	}
+}
+
+// Hard-won: 5c511bda05: a store that recorded the withdrawn revision 218 never got session_quiet_turn_usage
+func TestStoresThatRecordedARenumberedRevisionGetEveryMigration(t *testing.T) {
+	const dropParkedSource = "ALTER TABLE worker_restart_intents DROP COLUMN parked_source_json;"
+	for name, was := range map[string]struct {
+		revision int64
+		undo     string
+	}{
+		"218 as the withdrawn oracle digest": {218, dropUnfinishedTurnsSQL + "DROP TABLE session_quiet_turn_usage;" + dropParkedSource +
+			"ALTER TABLE subagent_sessions ADD COLUMN oracle_instructions_digest TEXT;"},
+		"218 as quiet turns":                       {218, dropUnfinishedTurnsSQL + dropParkedSource},
+		"218 as parked source":                     {218, dropUnfinishedTurnsSQL + "DROP TABLE session_quiet_turn_usage;"},
+		"219 as parked source":                     {219, dropUnfinishedTurnsSQL},
+		"219 as parked source without quiet turns": {219, dropUnfinishedTurnsSQL + "DROP TABLE session_quiet_turn_usage;"},
+		"219 as unfinished turns":                  {219, dropParkedSource},
+		"220 as parked source":                     {220, ""},
+		"220 as parked source without the others":  {220, dropUnfinishedTurnsSQL + "DROP TABLE session_quiet_turn_usage;"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			connection := schemaTestWriter(t, dtDatabase(t, "renumbered.sqlite"))
+			shape := func() []string {
+				return schemaTestTexts(t, connection, `SELECT m.type || ' ' || m.name || ' ' || COALESCE(c.name, '') FROM sqlite_schema m
+                    LEFT JOIN pragma_table_info(m.name) c WHERE COALESCE(c.name, '')<>'oracle_instructions_digest' ORDER BY 1`)
+			}
+			fresh := shape()
+			schemaTestExec(t, connection, was.undo+fmt.Sprintf(`DELETE FROM schema_migrations WHERE version>=%[1]d;
+                INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, ''); PRAGMA user_version=%[1]d;`, was.revision))
+
+			schemaTestMust(t, migrateSchema(connection, nil))
+			if state := schemaTestState(t, connection); state.revision != schemaVersion {
+				t.Fatalf("revision %d, want %d", state.revision, schemaVersion)
+			}
+			if upgraded := shape(); !reflect.DeepEqual(upgraded, fresh) {
+				t.Fatalf("the upgraded schema is %q, want %q", upgraded, fresh)
+			}
+		})
 	}
 }
