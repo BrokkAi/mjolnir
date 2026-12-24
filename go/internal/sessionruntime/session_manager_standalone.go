@@ -21,6 +21,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -1630,7 +1631,7 @@ func (s *StandaloneSession) ApplyEventPage(ctx context.Context, page RelayEventP
 			return core.RelayCursor{}, errPollingStopped
 		}
 		chunk := events[start:min(start+projectionTransactionEventBudget, len(events))]
-		if err := s.applyEventChunk(ctx, chunk, now, historyFloorMs); err != nil {
+		if err := s.applyEventChunk(ctx, chunk, page.Clock, now, historyFloorMs); err != nil {
 			return core.RelayCursor{}, err
 		}
 	}
@@ -1696,7 +1697,12 @@ type profileHealthObservation struct {
 
 // applyEventChunk applies one bounded chunk of a relay page: the profile
 // health observations first, then one durable projection page.
-func (s *StandaloneSession) applyEventChunk(ctx context.Context, events []core.RelayEvent, now time.Time, historyFloorMs int64) error {
+//
+// The marks are shared with sessions on other hosts, and a success clears only
+// a mark set before it. So a failure counts as late as it can have happened and
+// a success as early: an answer that was slow can leave a mark until the next
+// success, but cannot clear the mark of a later failure.
+func (s *StandaloneSession) applyEventChunk(ctx context.Context, events []core.RelayEvent, clock client.WorkerClock, now time.Time, historyFloorMs int64) error {
 	priorOrdinal := s.Materialized.AppliedEventOrdinal
 	var healthObservations []profileHealthObservation
 	for index := range events {
@@ -1704,8 +1710,7 @@ func (s *StandaloneSession) applyEventChunk(ctx context.Context, events []core.R
 		if event.Ordinal <= priorOrdinal {
 			continue
 		}
-		recordedAtMs := s.Client.LocalTime(event.RecordedAtMs)
-		if recordedAtMs < historyFloorMs {
+		if clock.Latest(event.RecordedAtMs) < historyFloorMs {
 			continue
 		}
 		completed, isCompleted := event.Observation.(core.RelayObservationCommandCompleted)
@@ -1727,8 +1732,8 @@ func (s *StandaloneSession) applyEventChunk(ctx context.Context, events []core.R
 				continue
 			}
 			recordedAt := now
-			if recordedAtMs >= 0 {
-				if recorded := time.UnixMilli(recordedAtMs); recorded.Before(now) {
+			if latestMs := clock.Latest(event.RecordedAtMs); latestMs >= 0 {
+				if recorded := time.UnixMilli(latestMs); recorded.Before(now) {
 					recordedAt = recorded
 				}
 			}
@@ -1738,11 +1743,11 @@ func (s *StandaloneSession) applyEventChunk(ctx context.Context, events []core.R
 				health:     accounts.TurnHealthFailed{Fault: fault, Diagnostic: *prompt.Diagnostic},
 			})
 		case core.TurnResultKindCompleted:
-			if recordedAtMs >= 0 {
+			if earliestMs := clock.Earliest(event.RecordedAtMs); earliestMs >= 0 {
 				healthObservations = append(healthObservations, profileHealthObservation{
 					commandID:  completed.CommandID,
 					observedAt: now,
-					health:     accounts.TurnHealthSucceeded{CompletedAt: time.UnixMilli(recordedAtMs)},
+					health:     accounts.TurnHealthSucceeded{CompletedAt: time.UnixMilli(earliestMs)},
 				})
 			}
 		case core.TurnResultKindInputRequired, core.TurnResultKindCancelled,

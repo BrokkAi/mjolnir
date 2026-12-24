@@ -405,32 +405,22 @@ func TestHarnessSilenceSurvivesClockSkew(t *testing.T) {
 			}
 			check(*attachment.State.Get())
 			held := attachment.State
-			// An unchanged state is not sent again and keeps its times.
+			// An unchanged state is not sent again and keeps its times, however
+			// much later the answer that says so.
+			later := workerNow + time.Hour.Milliseconds()
 			attachment, err = relay.decodeAttachment(relay.attachRequest(0, "digest"),
-				core.RelayResponsePayloadAttachedWithKnownState{ThroughDigest: "digest", WorkerTimeMs: &workerNow})
+				core.RelayResponsePayloadAttachedWithKnownState{ThroughDigest: "digest", WorkerTimeMs: &later})
 			if err != nil {
 				t.Fatal(err)
 			}
 			if !attachment.State.PtrEq(held) {
 				t.Fatal("an unchanged state was replaced")
 			}
-			// One of the clocks is set, so the difference grows by an hour. The
-			// worker sends no new state for that, but the held times follow it.
-			workerSet := workerNow + time.Hour.Milliseconds()
-			attachment, err = relay.decodeAttachment(relay.attachRequest(0, "digest"),
-				core.RelayResponsePayloadAttachedWithKnownState{ThroughDigest: "digest", WorkerTimeMs: &workerSet})
-			if err != nil {
-				t.Fatal(err)
-			}
-			moved := attachment.State.Get().ActivityState()
-			if silent, ok := moved.SilentForMs(core.EpochMillis()); !ok || silent < silentMs+uint64(time.Hour.Milliseconds()) {
-				t.Fatalf("skew %v: a clock that was set left the silence at %d ms (%v)", skew, silent, ok)
-			}
 		}
 	}
 
 	// An older worker sends no time, so its own times are used as they are.
-	relay := &RelayClient{protocolVersion: core.RelayProtocolVersion, clockOffsetMs: 1}
+	relay := &RelayClient{protocolVersion: core.RelayProtocolVersion}
 	last := core.EpochMillis()
 	attachment, err := relay.decodeAttachment(core.RelayRequestAttach{AfterDigest: "digest"}, core.RelayResponsePayloadAttached{
 		State: core.RelayOperationalState{LastACPActivityAtMs: &last}, ThroughDigest: "digest"})
@@ -439,33 +429,6 @@ func TestHarnessSilenceSurvivesClockSkew(t *testing.T) {
 	}
 	if got := *attachment.State.Get().LastACPActivityAtMs; got != last {
 		t.Fatalf("an older worker's time moved by %d ms", got-last)
-	}
-}
-
-// How long an answer takes to arrive says nothing about the clocks, so it must
-// not move the worker's times: a success moved later could clear the mark of a
-// failure that came after it.
-func TestASlowAnswerDoesNotMoveAWorkersTimes(t *testing.T) {
-	for _, skew := range []time.Duration{0, 20 * time.Minute, -20 * time.Minute} {
-		relay := &RelayClient{protocolVersion: core.RelayProtocolVersion}
-		answer := func(transit time.Duration) int64 {
-			t.Helper()
-			request := relay.attachRequest(0, "digest")
-			// The worker answered at once, transit ago.
-			relay.attachSentAtMs -= transit.Milliseconds()
-			sent := time.Now().Add(-transit)
-			workerMs := sent.Add(skew).UnixMilli()
-			if _, err := relay.decodeAttachment(request, core.RelayResponsePayloadAttached{ThroughDigest: "digest", WorkerTimeMs: &workerMs}); err != nil {
-				t.Fatal(err)
-			}
-			return relay.LocalTime(workerMs) - sent.UnixMilli()
-		}
-		if skew != 0 {
-			answer(0)
-		}
-		if moved := answer(30 * time.Second); moved < -1000 || moved > 1000 {
-			t.Fatalf("skew %v: a 30 s answer moved the worker's time by %d ms", skew, moved)
-		}
 	}
 }
 
@@ -485,8 +448,7 @@ func TestReplayedFailuresAreRecentByThisHostsClock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer connection.Close()
-	relay := &RelayClient{protocolVersion: core.RelayProtocolVersion}
-	session := &StandaloneSession{Client: relay, Materialized: core.MaterializedSessionEmpty(core.LeasedRelaySession),
+	session := &StandaloneSession{Materialized: core.MaterializedSessionEmpty(core.LeasedRelaySession),
 		Operational: core.NewSharedSnapshot(core.RelayOperationalState{})}
 	for _, c := range []struct {
 		name       string
@@ -498,9 +460,16 @@ func TestReplayedFailuresAreRecentByThisHostsClock(t *testing.T) {
 		{"worker behind", -20 * time.Minute, true},
 		{"older worker", 0, false},
 	} {
-		// finish replays one turn that ended age ago and reports whether the
-		// profile is marked afterwards.
-		finish := func(age time.Duration, outcome core.RelayCommandOutcomePrompt) bool {
+		marked := func() bool {
+			health := accounts.ProfileHealthShared()
+			health.Lock()
+			defer health.Unlock()
+			return health.Health.Unhealthy("skewed", "sol", time.Now()) != nil
+		}
+		// finish replays one turn that ended age ago on a new connection, and
+		// reports whether the profile is marked afterwards. The request took
+		// outbound to reach the worker and the answer took inbound to return.
+		finish := func(age, outbound, inbound time.Duration, outcome core.RelayCommandOutcomePrompt) bool {
 			t.Helper()
 			cursor := core.RelayCursor{Ordinal: session.Materialized.AppliedEventOrdinal, Digest: session.Materialized.AppliedEventDigest}
 			command := fmt.Sprintf("turn-%d", cursor.Ordinal+1)
@@ -508,6 +477,10 @@ func TestReplayedFailuresAreRecentByThisHostsClock(t *testing.T) {
 				core.LeasedRelaySession, command); err != nil {
 				t.Fatal(err)
 			}
+			relay := &RelayClient{protocolVersion: core.RelayProtocolVersion}
+			session.Client = relay
+			request := relay.attachRequest(cursor.Ordinal, cursor.Digest)
+			relay.attachSentAtMs -= (outbound + inbound).Milliseconds()
 			workerNow := time.Now().Add(c.skew)
 			event := core.RelayEvent{Format: core.RelayEventFormatV2, Ordinal: cursor.Ordinal + 1, CommandID: &command,
 				RecordedAtMs: workerNow.Add(-age).UnixMilli(),
@@ -519,32 +492,56 @@ func TestReplayedFailuresAreRecentByThisHostsClock(t *testing.T) {
 			event.Digest = digest
 			answer := core.RelayResponsePayloadAttached{Events: []core.RelayEvent{event}, ThroughOrdinal: event.Ordinal, ThroughDigest: digest}
 			if c.sendsClock {
-				workerMs := workerNow.UnixMilli()
+				workerMs := workerNow.Add(-inbound).UnixMilli()
 				answer.WorkerTimeMs = &workerMs
 			}
-			attachment, err := relay.decodeAttachment(relay.attachRequest(cursor.Ordinal, cursor.Digest), answer)
+			attachment, err := relay.decodeAttachment(request, answer)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if _, err := session.ApplyEventPage(t.Context(), RelayEventPage{Events: attachment.Events,
-				ThroughOrdinal: attachment.ThroughOrdinal, ThroughDigest: attachment.ThroughDigest}); err != nil {
+				ThroughOrdinal: attachment.ThroughOrdinal, ThroughDigest: attachment.ThroughDigest, Clock: attachment.Clock}); err != nil {
 				t.Fatal(err)
 			}
-			health := accounts.ProfileHealthShared()
-			health.Lock()
-			defer health.Unlock()
-			return health.Health.Unhealthy("skewed", "sol", time.Now()) != nil
+			return marked()
 		}
 		limited := "limit"
 		failed := core.RelayCommandOutcomePrompt{StopReason: core.CapacityStopReason, Diagnostic: &core.TurnDiagnostic{Message: "429 Too Many Requests", Code: &limited}}
-		if finish(25*time.Minute, failed) {
+		if finish(25*time.Minute, 0, 0, failed) {
 			t.Fatalf("%s: a failure from 25 minutes ago marked the profile", c.name)
 		}
-		if !finish(2*time.Second, failed) {
+		if !finish(2*time.Second, 0, 0, failed) {
 			t.Fatalf("%s: a failure from 2 seconds ago left no mark", c.name)
 		}
-		if finish(0, core.RelayCommandOutcomePrompt{StopReason: "end_turn"}) {
+		succeeded := core.RelayCommandOutcomePrompt{StopReason: "end_turn"}
+		if finish(0, 0, 0, succeeded) {
 			t.Fatalf("%s: a later success did not clear the mark", c.name)
+		}
+
+		// Another session's turn ended between this one's and now. A slow
+		// exchange must not reverse which of the two came last.
+		elsewhere := func(ago time.Duration, health func(time.Time) accounts.TurnHealth) {
+			at := time.Now().Add(-ago)
+			accounts.ObserveSharedProfileHealth("skewed", "sol", health(at), at)
+		}
+		elsewhere(20*time.Second, func(time.Time) accounts.TurnHealth {
+			return accounts.TurnHealthFailed{Fault: accounts.ProfileFaultRateLimited, Diagnostic: *failed.Diagnostic}
+		})
+		if !finish(31*time.Second, 0, 30*time.Second, succeeded) {
+			t.Fatalf("%s: a success in a slow answer cleared the mark of a later failure", c.name)
+		}
+		if finish(0, 0, 0, succeeded) {
+			t.Fatalf("%s: a later success did not clear the other session's mark", c.name)
+		}
+		if !finish(10*time.Second, 30*time.Second, 0, failed) {
+			t.Fatalf("%s: a failure answered after a slow request left no mark", c.name)
+		}
+		elsewhere(20*time.Second, func(at time.Time) accounts.TurnHealth { return accounts.TurnHealthSucceeded{CompletedAt: at} })
+		if !marked() {
+			t.Fatalf("%s: a success from before the failure cleared its mark", c.name)
+		}
+		if finish(0, 0, 0, succeeded) {
+			t.Fatalf("%s: the last success did not clear the mark", c.name)
 		}
 	}
 }

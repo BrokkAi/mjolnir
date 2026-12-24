@@ -338,46 +338,42 @@ func (c *RelayClient) receivedState(state core.RelayOperationalState) core.Relay
 	protocol := c.protocolVersion
 	state.RelayProtocolVersion = &protocol
 	state.TurnImminent = turnImminentOf(&state, core.EpochMillis())
-	// Every surface subtracts these from this host's time to say how long the
-	// harness has been silent.
-	if at := state.LastACPActivityAtMs; at != nil {
-		local := c.LocalTime(*at)
-		state.LastACPActivityAtMs = &local
-	}
-	state.Activity = c.localActivity(state.Activity)
 	return state
 }
 
-func (c *RelayClient) localActivity(activity core.ActivityState) core.ActivityState {
-	if at := activity.LastActivityAtMs; at != nil {
-		local := c.LocalTime(*at)
-		activity.LastActivityAtMs = &local
+// activityOnThisClock is state with the times the harness was last heard from
+// on this host's clock, which every surface subtracts them from to say how long
+// it has been silent. The silence reads short by at most the time the answer
+// took. An unchanged state is not sent again and keeps these times.
+func activityOnThisClock(state core.RelayOperationalState, clock client.WorkerClock) core.RelayOperationalState {
+	latest := func(at *int64) *int64 {
+		if at == nil {
+			return nil
+		}
+		local := clock.Latest(*at)
+		return &local
 	}
-	if activity.LastKnown != nil {
-		known := c.localActivity(*activity.LastKnown)
-		activity.LastKnown = &known
+	var converted func(core.ActivityState) core.ActivityState
+	converted = func(activity core.ActivityState) core.ActivityState {
+		activity.LastActivityAtMs = latest(activity.LastActivityAtMs)
+		if activity.LastKnown != nil {
+			known := converted(*activity.LastKnown)
+			activity.LastKnown = &known
+		}
+		return activity
 	}
-	return activity
+	state.LastACPActivityAtMs = latest(state.LastACPActivityAtMs)
+	state.Activity = converted(state.Activity)
+	return state
 }
 
-// LocalTime is a time the worker recorded, on this host's clock.
-func (c *RelayClient) LocalTime(workerMs int64) int64 {
-	return core.SaturatingAddInt64(workerMs, c.clockOffsetMs)
-}
-
-// observeWorkerTime corrects the clock offset from an attach answer. The worker
-// read its clock after the request was made and before the answer arrived, so
-// the offset lies between those two differences. One that already does is kept:
-// a slow answer then moves no time, clocks that agree stay at zero, and a clock
-// that was set is noticed by the next answer.
-func (c *RelayClient) observeWorkerTime(workerMs *int64) {
+// workerClock is the clock of the worker that answered the attach request in
+// progress with workerMs.
+func (c *RelayClient) workerClock(workerMs *int64) client.WorkerClock {
 	if workerMs == nil {
-		c.clockOffsetMs = 0
-		return
+		return client.WorkerClock{}
 	}
-	least := core.SaturatingSubInt64(c.attachSentAtMs, *workerMs)
-	most := core.SaturatingSubInt64(core.EpochMillis(), *workerMs)
-	c.clockOffsetMs = max(least, min(c.clockOffsetMs, most))
+	return client.NewWorkerClock(c.attachSentAtMs, *workerMs, core.EpochMillis())
 }
 
 // turnImminentOf is the worker's own TurnImminent, or the answer for an older
@@ -417,13 +413,14 @@ func (c *RelayClient) decodeAttachment(request core.RelayRequest, response core.
 		events         []core.RelayEvent
 		throughOrdinal uint64
 		throughDigest  string
+		clock          client.WorkerClock
 	)
 	switch response := response.(type) {
 	case core.RelayResponsePayloadAttached:
-		c.observeWorkerTime(response.WorkerTimeMs)
-		state = core.NewSharedSnapshot(c.receivedState(response.State))
+		clock = c.workerClock(response.WorkerTimeMs)
+		state = core.NewSharedSnapshot(activityOnThisClock(c.receivedState(response.State), clock))
 		if response.StateDigest != nil {
-			c.knownState = &knownRelayState{Digest: *response.StateDigest, State: state, sent: response.State, clockOffsetMs: c.clockOffsetMs}
+			c.knownState = &knownRelayState{Digest: *response.StateDigest, State: state}
 		} else {
 			c.knownState = nil
 		}
@@ -432,16 +429,15 @@ func (c *RelayClient) decodeAttachment(request core.RelayRequest, response core.
 		if c.knownState == nil || attach.KnownStateDigest == nil || c.knownState.Digest != *attach.KnownStateDigest {
 			return client.RelayAttachment{}, errors.New("relay answered with a state this connection does not hold")
 		}
-		c.observeWorkerTime(response.WorkerTimeMs)
-		known := c.knownState
-		// The worker resends nothing when only a clock was set, and an older
-		// one resends nothing when the window it opened ends.
-		if known.clockOffsetMs != c.clockOffsetMs ||
-			turnImminentOf(&known.sent, core.EpochMillis()) != known.State.Get().TurnImminent {
-			known.State = core.NewSharedSnapshot(c.receivedState(known.sent))
-			known.clockOffsetMs = c.clockOffsetMs
+		clock = c.workerClock(response.WorkerTimeMs)
+		state = c.knownState.State
+		// An older worker resends nothing when the window it opened ends.
+		if imminent := turnImminentOf(state.Get(), core.EpochMillis()); imminent != state.Get().TurnImminent {
+			operational := *state.Get()
+			operational.TurnImminent = imminent
+			state = core.NewSharedSnapshot(operational)
+			c.knownState.State = state
 		}
-		state = known.State
 		events, throughOrdinal, throughDigest = response.Events, response.ThroughOrdinal, response.ThroughDigest
 	default:
 		return client.RelayAttachment{}, errors.New("relay returned an unexpected attach response")
@@ -471,6 +467,7 @@ func (c *RelayClient) decodeAttachment(request core.RelayRequest, response core.
 		Events:         events,
 		ThroughOrdinal: throughOrdinal,
 		ThroughDigest:  throughDigest,
+		Clock:          clock,
 	}, nil
 }
 
@@ -496,6 +493,7 @@ func catchUpFromAttachment(afterOrdinal uint64, afterDigest string, first client
 		Events:         first.Events,
 		ThroughOrdinal: first.ThroughOrdinal,
 		ThroughDigest:  first.ThroughDigest,
+		Clock:          first.Clock,
 	}, &previous, &frontier)
 	if err != nil {
 		return RelayCatchUp{}, &RelayEventVerificationError{Ordinal: frontier.Ordinal, Err: err}
@@ -519,6 +517,7 @@ func (c *RelayClient) NextCatchUpPage(ctx context.Context, previous *core.RelayC
 		Events:         attachment.Events,
 		ThroughOrdinal: attachment.ThroughOrdinal,
 		ThroughDigest:  attachment.ThroughDigest,
+		Clock:          attachment.Clock,
 	}, previous, frontier)
 	if err != nil {
 		return RelayEventPage{}, &RelayEventVerificationError{Ordinal: frontier.Ordinal, Err: err}
