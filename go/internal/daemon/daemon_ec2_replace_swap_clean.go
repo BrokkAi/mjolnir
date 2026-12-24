@@ -152,6 +152,11 @@ func runEc2ReplacementSwapPhase(ctx context.Context, r *RuntimeState, row core.E
 	if err := r.ReloadController(ctx); err != nil {
 		return row, false, err
 	}
+	// A lifecycle that held the group during the first fence may have
+	// finished while the replacement was being provisioned.
+	if _, err := r.fenceConfirmedDeadEc2Host(ctx, row, oldKey); err != nil {
+		return row, false, err
+	}
 	r.clearEc2OperationDeadAfterReload(oldKey)
 	if d.prestageFunc != nil {
 		d.prestageFunc(ctx, row)
