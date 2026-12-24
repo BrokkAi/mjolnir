@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 
@@ -301,6 +302,76 @@ func validateMachines(machines map[MachineID]Machine) error {
 		}
 	}
 	return nil
+}
+
+// ValidateEditFrom refuses an edit that turned previous into c when it leaves
+// an SSH machine with a workspace_prefix no session can use, by the rule that
+// creates sessions. Validate cannot apply that rule, because it also runs on
+// load: a file that holds such a prefix must keep loading, and saving any
+// other setting must keep working. So a machine whose prefix and operating
+// system the edit left alone passes, unless it gained a bare runtime, the only
+// kind that uses the prefix.
+func (c Config) ValidateEditFrom(previous Config) error {
+	before, after := sshMachineUses(previous), sshMachineUses(c)
+	for _, id := range sortedKeys(after) {
+		now := after[id]
+		os, prefix := now.machine.SSH.Os, now.machine.WorkspacePrefix
+		if _, ok := WorkspacePrefixForSSH(os, prefix); ok {
+			continue
+		}
+		was, existed := before[id]
+		if !existed {
+			was, existed = renamedSSHMachine(now.machine.SSH, before, after)
+		}
+		if existed && was.machine.SSH.Os == os && was.machine.WorkspacePrefix == prefix &&
+			now.bareRuntimes <= was.bareRuntimes {
+			continue
+		}
+		if os.IsWindows() {
+			return l10n.NewError(`machine %s: workspace_prefix %s must name a directory below the login's home, such as ~/workspaces, or below the root of a drive, such as C:\workspaces, without ..`,
+				debugString(string(id)), debugString(prefix))
+		}
+		return l10n.NewError("machine %s: workspace_prefix %s must name a directory below the login's home, such as ~/workspaces, or an absolute path below the root, such as /srv/workspaces, without ..",
+			debugString(string(id)), debugString(prefix))
+	}
+	return nil
+}
+
+// sshMachineUse is an SSH machine and how many bare runtimes run on it.
+type sshMachineUse struct {
+	machine      MachineSsh
+	bareRuntimes int
+}
+
+// sshMachineUses is every SSH machine of config as a save would store it.
+func sshMachineUses(config Config) map[MachineID]sshMachineUse {
+	machines := make(map[MachineID]Machine, len(config.Machines))
+	maps.Copy(machines, config.Machines)
+	bareRuntimes := map[MachineID]int{}
+	for _, id := range sortedKeys(config.Targets) {
+		if bare, ok := StoredTargetOf(id, config.Targets[id], machines).(StoredTargetBare); ok {
+			bareRuntimes[bare.MachineID]++
+		}
+	}
+	uses := map[MachineID]sshMachineUse{}
+	for id, machine := range machines {
+		if machine, ok := machine.(MachineSsh); ok {
+			uses[id] = sshMachineUse{machine: machine, bareRuntimes: bareRuntimes[id]}
+		}
+	}
+	return uses
+}
+
+// renamedSSHMachine is the machine of before that reached ssh under an id
+// after no longer has. While that id is still there, the machine is a copy of
+// it, not the same machine renamed.
+func renamedSSHMachine(ssh SshConnection, before, after map[MachineID]sshMachineUse) (sshMachineUse, bool) {
+	for _, id := range sortedKeys(before) {
+		if _, kept := after[id]; !kept && SSHConnectionEqual(before[id].machine.SSH, ssh) {
+			return before[id], true
+		}
+	}
+	return sshMachineUse{}, false
 }
 
 // StoredTarget is one runtime as the configuration file stores it: a kind,

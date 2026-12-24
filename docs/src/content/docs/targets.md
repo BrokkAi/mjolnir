@@ -260,7 +260,11 @@ The wizard validates an existing Git directory on the remote host. The same
 machine persists across sessions. Mjolnir-created clones and worker/profile staging
 areas are lifecycle-managed; a linked worktree you selected yourself remains
 yours. `workspace_prefix` controls a separate per-session lifecycle/cleanup
-path, not the selected project or its linked-worktree location.
+path, not the selected project or its linked-worktree location. It names a
+directory below the login's home, such as `~/workspaces`, or an absolute path
+below the root, such as `/srv/workspaces` (`C:\workspaces` on a Windows
+machine). When you add a machine or a bare runtime, or change the prefix or the
+operating system, Mjolnir refuses to save a prefix that no session could use.
 
 The host does not need a preinstalled harness bridge. Workers install and reuse
 the exact harness version pinned by Mjolnir in the remote user's cache; a

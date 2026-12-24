@@ -5,6 +5,7 @@ package setup
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -185,6 +186,39 @@ func TestProbedRuntimesAreAddedOnceAndOnlyToTheMachineThatWasProbed(t *testing.T
 	}
 	if len(again) != 0 {
 		t.Fatalf("%v", again)
+	}
+	if got := string(mustReadFile(t, path)); got != text {
+		t.Fatalf("%q != %q", got, text)
+	}
+}
+
+// A file may hold a workspace_prefix that no session can use, and saving a
+// bare runtime on that machine is refused (#2303). Detection leaves that one
+// runtime out instead of losing everything it found on every machine.
+func TestDetectionSkipsOnlyTheBareRuntimeOfAMachineWithABadWorkspacePrefix(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	bad := sshMachine("bad.example.test").(core.MachineSsh)
+	bad.WorkspacePrefix = "./"
+	good := sshMachine("good.example.test")
+	config := core.DefaultConfig()
+	config.Machines[mustMachineID(t, "bad")] = bad
+	config.Machines[mustMachineID(t, "good")] = good
+	if err := config.SaveTo(path); err != nil {
+		t.Fatal(err)
+	}
+	probes := []MachineProbe{answered(t, "bad", bad), answered(t, "good", good)}
+	if _, err := AddMachineRuntimes(path, probes, func() bool { return false }); err != nil {
+		t.Fatal(err)
+	}
+	loaded := mustLoadConfig(t, path)
+	if ids := slices.Sorted(maps.Keys(loaded.Targets)); !slices.Equal(ids, []string{"bad-docker", "good", "good-docker"}) {
+		t.Fatalf("%v", ids)
+	}
+	// With nothing else left to add, the next check leaves the file alone.
+	text := string(mustReadFile(t, path))
+	again, err := AddMachineRuntimes(path, probes, func() bool { return false })
+	if err != nil || len(again) != 0 {
+		t.Fatalf("%v %v", again, err)
 	}
 	if got := string(mustReadFile(t, path)); got != text {
 		t.Fatalf("%q != %q", got, text)

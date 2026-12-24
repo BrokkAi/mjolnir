@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"iter"
+	"log/slog"
 	"maps"
 	"slices"
 	"strconv"
@@ -556,11 +557,13 @@ func engineRuntimeID(machineID string, engine string) string {
 // under the configuration file's lock. A runtime switched off with
 // `enabled = false` is still configured, so its kind is never added again.
 // A machine that changed or was removed while it was probed is left as it
-// is now. Returns the runtimes added, by machine; the file is not touched
-// when there are none.
+// is now. A machine whose workspace directory no session can use gains no
+// bare runtime, because saving one is refused and would lose the others too.
+// Returns the runtimes added, by machine; the file is not touched when there
+// are none.
 func AddMachineRuntimes(configPath string, probes []MachineProbe, cancelled func() bool) (map[core.MachineID]map[string]core.TargetTemplate, error) {
-	additions := func(config *core.Config) map[core.MachineID]map[string]core.TargetTemplate {
-		result := map[core.MachineID]map[string]core.TargetTemplate{}
+	additions := func(config *core.Config) (result map[core.MachineID]map[string]core.TargetTemplate, withoutBare []core.MachineID) {
+		result = map[core.MachineID]map[string]core.TargetTemplate{}
 		for _, probe := range probes {
 			runtimes := probe.Runtimes()
 			found := func(yield func(string, core.TargetTemplate) bool) {
@@ -571,11 +574,23 @@ func AddMachineRuntimes(configPath string, probes []MachineProbe, cancelled func
 				}
 			}
 			added := config.MachineRuntimeAdditions(probe.MachineID, probe.Machine, found)
+			offered := len(added)
+			maps.DeleteFunc(added, func(_ string, target core.TargetTemplate) bool {
+				bare, ok := target.(core.TargetTemplateSshBare)
+				if !ok {
+					return false
+				}
+				_, usable := core.WorkspacePrefixForSSH(bare.SSH.Os, bare.WorkspacePrefix)
+				return !usable
+			})
+			if len(added) < offered {
+				withoutBare = append(withoutBare, probe.MachineID)
+			}
 			if len(added) > 0 {
 				result[probe.MachineID] = added
 			}
 		}
-		return result
+		return result, withoutBare
 	}
 	if cancelled() {
 		return nil, l10n.Errorf("machine runtime detection cancelled")
@@ -585,7 +600,12 @@ func AddMachineRuntimes(configPath string, probes []MachineProbe, cancelled func
 	if err != nil {
 		return nil, err
 	}
-	if len(additions(&existing)) == 0 {
+	pending, withoutBare := additions(&existing)
+	for _, id := range withoutBare {
+		slog.Warn("not adding the bare runtime found on this machine because no session can use its workspace_prefix; correct it in Settings and check again",
+			"machine_id", string(id))
+	}
+	if len(pending) == 0 {
 		return map[core.MachineID]map[string]core.TargetTemplate{}, nil
 	}
 	_, added, err := core.ConfigUpdateToCancellable(configPath, cancelled, func(latest *core.Config) (map[core.MachineID]map[string]core.TargetTemplate, error) {
@@ -596,7 +616,8 @@ func AddMachineRuntimes(configPath string, probes []MachineProbe, cancelled func
 		if latest.Targets == nil {
 			latest.Targets = map[string]core.TargetTemplate{}
 		}
-		for machineID, runtimes := range additions(latest) {
+		found, _ := additions(latest)
+		for machineID, runtimes := range found {
 			maps.Copy(latest.Targets, runtimes)
 			added[machineID] = runtimes
 		}
