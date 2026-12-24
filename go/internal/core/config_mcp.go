@@ -92,7 +92,7 @@ func (c McpConfig) LaunchServers() []ReviewMcpServer {
 	servers := make([]ReviewMcpServer, 0, len(names))
 	for _, name := range names {
 		server := c.Servers[name]
-		if err := server.Env.EnsureResolved(); err != nil {
+		if err := server.Env.EnsureResolved(SshHostOsPosix); err != nil {
 			slog.Warn("MCP server environment did not resolve; starting it without those variables",
 				"server", name, "error", err.Error())
 		}
@@ -175,7 +175,8 @@ func mcpIsNull(data []byte) bool { return string(bytes.TrimSpace(data)) == "null
 
 func (s McpServerConfig) toLaunch(name string) ReviewMcpServer {
 	env := map[string]string{}
-	for key, value := range s.Env.Resolved() {
+	// The names as written: the server's host is not known here.
+	for key, value := range s.Env.Resolved(SshHostOsPosix) {
 		env[key] = value
 	}
 	return ReviewMcpServer{Name: name, Command: s.Command, Args: slices.Clone(s.Args), Env: env}

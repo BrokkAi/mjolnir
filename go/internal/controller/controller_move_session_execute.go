@@ -576,7 +576,7 @@ func (c *Controller) executeInPlaceSwap(ctx context.Context, admission *core.Ses
 	if err != nil {
 		return err
 	}
-	_, drainErr := sessionruntime.DrainRetiredLogins(ctx, conn.Client, pending,
+	_, drainErr := sessionruntime.DrainRetiredLogins(ctx, conn.Client, sourceSession.HostOS(&c.Config), pending,
 		func(profileID string) (*core.HarnessProfile, bool) {
 			profile, ok := c.Config.Profiles[profileID]
 			if !ok {

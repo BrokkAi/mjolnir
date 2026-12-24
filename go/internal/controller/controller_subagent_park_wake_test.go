@@ -759,7 +759,7 @@ func runParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
 		destination := controller.Config.Profiles["destination"]
 		destination.Kind = core.HarnessKindClaude
 		// The fake destination must never consult a host's Claude Keychain.
-		resolved := maps.Clone(destination.Environment.Resolved())
+		resolved := maps.Clone(destination.Environment.Resolved(core.ThisMachineOS()))
 		if resolved == nil {
 			resolved = map[string]string{}
 		}
