@@ -13,6 +13,8 @@ The dashboard's create wait is covered by go/internal/cli/dashboard_io_spawn_tes
 With --failed-launch-retry the same hook fails the first launch and
 holds its accepted retry across the restart. With --after-worker, crash
 after the worker serves and seed the projection an older daemon could leave.
+With --interrupted-rollback the first launch fails and the restart lands while
+its rollback waits for a worker that does not stop.
 """
 import argparse
 import json
@@ -288,6 +290,53 @@ def interrupted_after_worker(lab, cli, record):
     print(json.dumps({"session": session, "artifacts": str(lab.root)}))
 
 
+# Hard-won: #2236: a restart during a slow rollback ran into the forced exit and kept a crash log.
+def interrupted_rollback(lab, cli):
+    (lab.hooks / f"{lab.hook_name}.fail").touch()
+    session = json.loads(cli("new", "--workspace", "Create restart", "--profile", "fake",
+                             "--target", "localhost", "--project-directory", str(lab.project),
+                             "--subagents", "none", "--json"))["session_id"]
+    wait_for((lab.hooks / f"{lab.hook_name}.reached").exists, "the create to reach its target")
+
+    def row():
+        return durable_rows(lab, """
+            SELECT s.state, s.last_error, CAST(t.workspace AS TEXT) FROM sessions s
+            LEFT JOIN session_targets t ON t.session_id=s.session_id WHERE s.session_id=?
+        """, (session,))[0]
+
+    # The rollback stops a worker through the `hel` in its root. Its first stop hangs.
+    worker_root = Path(row()[2])
+    stopping = lab.runtime_root / "stopping"
+    worker_root.mkdir(parents=True, exist_ok=True)
+    worker = worker_root / "hel"
+    worker.write_text("#!/bin/sh\n"
+                      f'if [ "$2" = stop ] && [ ! -e "{stopping}" ]; then touch "{stopping}"; sleep 100; fi\n'
+                      "exit 0\n")
+    worker.chmod(0o700)
+    (lab.hooks / f"{lab.hook_name}.continue").touch()
+    wait_for(stopping.exists, "the rollback to stop the worker")
+    cause = row()[1]
+    assert row()[0] == "startup-cleanup" and cause, row()
+
+    outgoing = json.loads((lab.data / "daemon.json").read_text())["pid"]
+    started = time.monotonic()
+    cli("daemon", "restart")
+    seconds = time.monotonic() - started
+    assert json.loads((lab.data / "daemon.json").read_text())["pid"] != outgoing
+    # A forced exit keeps the outgoing daemon's log under a crashed name.
+    crashes = [path.name for path in (lab.data / "logs").glob("mj-daemon-*.crashed.log")]
+    assert not crashes, f"the outgoing daemon was forced to exit after {seconds:.1f}s: {crashes}"
+    logs = [path.read_text(errors="replace") for path in (lab.data / "logs").iterdir()]
+    assert any("joining a lifecycle operation" in line and session in line
+               for text in logs for line in text.splitlines()), "the restart did not interrupt the rollback"
+
+    # The next daemon finishes the cleanup and does not launch the session again.
+    wait_for(lambda: row()[0] == "error", "the next daemon to finish the rollback")
+    assert row()[1:] == (cause, None), row()
+    assert not worker_root.exists(), "the failed session's worker root is still there"
+    print(json.dumps({"session": session, "restart_seconds": seconds, "artifacts": str(lab.root)}))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mj", type=Path, required=True)
@@ -296,6 +345,7 @@ def main():
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument("--failed-launch-retry", action="store_true")
     scenario.add_argument("--after-worker", action="store_true")
+    scenario.add_argument("--interrupted-rollback", action="store_true")
     args = parser.parse_args()
     if args.instance == "default":
         parser.error("use a separate named instance")
@@ -329,6 +379,9 @@ def main():
         cli("workspaces", "create", "Create restart")
         if args.after_worker:
             interrupted_after_worker(lab, cli, record)
+            return
+        if args.interrupted_rollback:
+            interrupted_rollback(lab, cli)
             return
         if args.failed_launch_retry:
             failed_launch_retry(lab, cli, record, run, command, environment, args.instance)
