@@ -14,7 +14,6 @@ import (
 	"log/slog"
 	"maps"
 	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -35,7 +34,7 @@ import (
 type acceptedOrigins = map[string]core.AcceptedOrigin
 
 type preflightCapture = struct {
-	V0 *core.MoveKeep
+	V0 *core.MoveKeepSpec
 	V1 *acceptedOrigins
 }
 
@@ -842,7 +841,7 @@ func (c *Controller) finalCheckpointWorkerProtocol(sessionID string, repositorie
 	return core.RelaySyncRepositoryBorrowedProtocol
 }
 
-func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.SessionAdmission, sessionID string, operation string, repositories *[]core.SyncRepository, historyOnly bool, consent *core.SuspendConsent, moveKeep *core.MoveKeep, acceptedOrigins map[string]core.AcceptedOrigin, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, originDelta *originDeltaSuspend, previous *core.SessionRecord, heldRelay *controllerRelayLease, beforeClose BeforeClose, harnessFailure *core.WorkerHarnessStartupFailure, owningSuspend bool, settlement SuspendSettlement, idleMove core.MovePurpose, relaySealed *bool) (finalCheckpointOutcome, error) {
+func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.SessionAdmission, sessionID string, operation string, repositories *[]core.SyncRepository, historyOnly bool, consent *core.SuspendConsent, moveKeep *core.MoveKeepSpec, acceptedOrigins map[string]core.AcceptedOrigin, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, originDelta *originDeltaSuspend, previous *core.SessionRecord, heldRelay *controllerRelayLease, beforeClose BeforeClose, harnessFailure *core.WorkerHarnessStartupFailure, owningSuspend bool, settlement SuspendSettlement, idleMove core.MovePurpose, relaySealed *bool) (finalCheckpointOutcome, error) {
 	legacy, sealed, err := c.prepareCheckpointStop(
 		ctx,
 		admission,
@@ -1467,189 +1466,87 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 		}
 	}
 
-	keep := checkpoint.NewKeepInventory(moveKeep)
-	if len(repoSpecs) != 0 {
-		if isRemoteTarget {
-			backend, err := targets.BackendLocator(session.Target, &session, &c.Config)
-			if err != nil {
-				return core.SuspendPreflight{}, nil, err
-			}
-			operations := targets.OperationsFor(&backend, workerstaging.ControlWorker{})
-			// Older preflights read and hash every file. Leave the running worker
-			// alone and run a temporary copy unless hel is the current build.
-			binary := "hel"
-			probe, err := operations.WorkerBuildIDCommand(sessionID)
-			var probed core.CommandOutput
-			if err == nil {
-				probed, err = executor.Execute(&probe)
-			}
-			if err != nil || probed.Status != 0 || strings.TrimSpace(core.LossyUTF8(probed.Stdout)) != core.WorkerBuildID() {
-				worker, err := workerstaging.WorkerInstallForTarget(&backend, executor)
-				if err != nil {
-					return core.SuspendPreflight{}, nil, fmt.Errorf("resolve current worker binary for suspend preflight: %w", err)
-				}
-				staging, err := workerstaging.StageWorkerBinaryForUpgrade(executor, &backend, sessionID, worker)
-				if err != nil {
-					return core.SuspendPreflight{}, nil, fmt.Errorf("stage current worker binary for suspend preflight: %w", err)
-				}
-				defer staging.Close()
-				binary = staging.Name()
-			}
-			command, err := operations.WorkerStdinCommand(sessionID, binary, "suspend-preflight", false)
-			if err != nil {
-				return core.SuspendPreflight{}, nil, err
-			}
-			specBytes, err := core.SerdeJSON(core.WorkerSuspendPreflightSpec{
-				SessionID:    sessionID,
-				Repositories: repoSpecs,
-				DryRun:       dryRun,
-				MoveKeep:     moveKeep,
-			})
-			if err != nil {
-				return core.SuspendPreflight{}, nil, err
-			}
-			output, err := executor.ExecuteWithStdin(&command, bytes.NewReader(specBytes))
-			if err != nil {
-				return core.SuspendPreflight{}, nil, err
-			}
-			if output.Status != 0 {
-				return core.SuspendPreflight{}, nil, fmt.Errorf("target suspend-preflight failed (status %d): %s", output.Status, strings.TrimSpace(core.LossyUTF8(output.Stderr)))
-			}
-			var workerResult core.WorkerSuspendPreflightResult
-			if err := json.Unmarshal(output.Stdout, &workerResult); err != nil {
-				return core.SuspendPreflight{}, nil, fmt.Errorf("decode target suspend-preflight result: %w", err)
-			}
-			for _, repo := range repoSpecs {
-				reported, present := workerResult.AcceptedOrigins[repo.ID]
-				if !present {
-					return core.SuspendPreflight{}, nil, fmt.Errorf("target suspend-preflight omitted the origin for repository %q", repo.ID)
-				}
-				preflight.AcceptedOrigins[repo.ID] = acceptedPreflightOrigin(reported)
-			}
-			preflight.Untracked = workerResult.Untracked
-			preflight.NestedRepositories = workerResult.NestedRepositories
-			preflight.UntrackedStashes = workerResult.UntrackedStashes
-			keep.Dirs = workerResult.KeepDirs
-			keep.Skipped = workerResult.SkipKeepSizes
-			keep.Bytes = workerResult.KeepDirBytes
-			preflight.Operations = workerResult.Operations
-			preflight.Raw = workerResult.Raw
-			preflight.Blockers = make([]core.SuspendBlocker, 0, len(workerResult.Blockers))
-			for _, blocker := range workerResult.Blockers {
-				blocker.Kind = blocker.NormalizedKind()
-				preflight.Blockers = append(preflight.Blockers, blocker)
-			}
-			preflight.DryRun = workerResult.DryRun
-		} else {
-			git := executorGitLocal(executor)
-			var gitDeltaTotal *uint64
-			if dryRun {
-				gitDeltaTotal = new(uint64)
-			}
-			var gitDeltaUnavailable *string
-
-			for _, repo := range repoSpecs {
-				var input checkpoint.RepositoryInput
-				var err error
-				switch {
-				case repo.Raw:
-					input = checkpoint.RawSnapshotInput(repo.ID, repo.Path, nil, nil, "")
-				case repo.ExcludeCommits != nil:
-					input, err = checkpoint.CutoffSnapshotInput(repo.ID, repo.Path, &sessionID, slices.Clone(*repo.ExcludeCommits), "")
-				default:
-					input, err = checkpoint.ManagedCloneSnapshotInput(repo.ID, repo.Path, &sessionID, "", repo.OriginOverride)
-				}
-				if err != nil {
-					return core.SuspendPreflight{}, nil, err
-				}
-				input.KeepDir = repo.KeepDir
-				inventories, err := checkpoint.SessionInventoryWithAcceptedOrigin(&git, []checkpoint.RepositoryInput{input}, repo.AcceptedOriginOverride)
-				if err != nil {
-					return core.SuspendPreflight{}, nil, err
-				}
-				inventory, ok := inventories[input.ID]
-				if !ok {
-					return core.SuspendPreflight{}, nil, errors.New("session inventory returned no repository")
-				}
-				preflight.AcceptedOrigins[repo.ID] = acceptedPreflightOrigin(inventory.ObservedOrigin)
-				if input.KeepDir != nil {
-					if err := keep.Scan(inventory.Checkout, *input.KeepDir, dryRun); err != nil {
-						return core.SuspendPreflight{}, nil, err
-					}
-				}
-				if dryRun && gitDeltaUnavailable == nil {
-					if inventory.Operation != nil {
-						gitDeltaTotal = nil
-						reason := fmt.Sprintf("Git size estimate unavailable during %s", inventory.Operation.Kind)
-						gitDeltaUnavailable = &reason
-					} else if estimate, err := checkpoint.EstimateRepositoryDelta(&git, input); err != nil {
-						gitDeltaTotal = nil
-						reason := "Git size estimate unavailable: " + core.ErrorChain(err)[0]
-						gitDeltaUnavailable = &reason
-					} else if gitDeltaTotal != nil && estimate.TotalBytes != nil {
-						total := core.SaturatingAddUint64(*gitDeltaTotal, *estimate.TotalBytes)
-						gitDeltaTotal = &total
-					} else {
-						gitDeltaTotal = nil
-					}
-				}
-
-				preflight.Untracked = append(preflight.Untracked, inventory.Untracked...)
-				preflight.NestedRepositories = append(preflight.NestedRepositories, inventory.NestedRepositories...)
-				for _, stash := range inventory.UntrackedStashes {
-					preflight.UntrackedStashes = append(preflight.UntrackedStashes, core.SuspendUntrackedStash{
-						Checkout: stash.Checkout,
-						Commit:   stash.Value.Commit,
-						Message:  stash.Value.Message,
-					})
-				}
-				if inventory.Operation != nil {
-					preflight.Operations = append(preflight.Operations, *inventory.Operation)
-				}
-				preflight.Raw = preflight.Raw || inventory.Raw
-				for _, blocker := range inventory.Blockers {
-					paths := make([]string, 0, len(blocker.Paths))
-					for _, path := range blocker.Paths {
-						if !filepath.IsAbs(path.Value) && path.Checkout.CheckoutPath != "" {
-							paths = append(paths, core.Join(path.Checkout.CheckoutPath, path.Value))
-						} else {
-							paths = append(paths, path.Value)
-						}
-					}
-					preflight.Blockers = append(preflight.Blockers, core.SuspendBlocker{
-						Kind:   checkpoint.SnapshotRefusedKindCode(blocker.Kind),
-						Paths:  paths,
-						Remedy: blocker.Remedy,
-					})
-				}
-			}
-
-			if dryRun {
-				preflight.DryRun = &core.DryRunEstimate{
-					GitDeltaBytes:             gitDeltaTotal,
-					GitDeltaUnavailableReason: gitDeltaUnavailable,
-				}
-			}
+	spec := core.WorkerSuspendPreflightSpec{
+		SessionID: sessionID, Repositories: repoSpecs, DryRun: dryRun, MoveKeep: moveKeep,
+	}
+	var workerResult core.WorkerSuspendPreflightResult
+	if isRemoteTarget && (len(repoSpecs) != 0 || moveKeep != nil) {
+		backend, err := targets.BackendLocator(session.Target, &session, &c.Config)
+		if err != nil {
+			return core.SuspendPreflight{}, nil, err
 		}
-	} else if dryRun {
-		preflight.DryRun = &core.DryRunEstimate{
-			GitDeltaBytes:             nil,
-			GitDeltaUnavailableReason: nil,
-			SessionStateBytes:         nil,
-			KeepDirBytes:              0,
-			TransferRoute:             nil,
+		operations := targets.OperationsFor(&backend, workerstaging.ControlWorker{})
+		// Older preflights read and hash every file. Leave the running worker
+		// alone and run a temporary copy unless hel is the current build.
+		binary := "hel"
+		probe, err := operations.WorkerBuildIDCommand(sessionID)
+		var probed core.CommandOutput
+		if err == nil {
+			probed, err = executor.Execute(&probe)
+		}
+		if err != nil || probed.Status != 0 || strings.TrimSpace(core.LossyUTF8(probed.Stdout)) != core.WorkerBuildID() {
+			worker, err := workerstaging.WorkerInstallForTarget(&backend, executor)
+			if err != nil {
+				return core.SuspendPreflight{}, nil, fmt.Errorf("resolve current worker binary for suspend preflight: %w", err)
+			}
+			staging, err := workerstaging.StageWorkerBinaryForUpgrade(executor, &backend, sessionID, worker)
+			if err != nil {
+				return core.SuspendPreflight{}, nil, fmt.Errorf("stage current worker binary for suspend preflight: %w", err)
+			}
+			defer staging.Close()
+			binary = staging.Name()
+		}
+		command, err := operations.WorkerStdinCommand(sessionID, binary, "suspend-preflight", false)
+		if err != nil {
+			return core.SuspendPreflight{}, nil, err
+		}
+		specBytes, err := core.SerdeJSON(spec)
+		if err != nil {
+			return core.SuspendPreflight{}, nil, err
+		}
+		output, err := executor.ExecuteWithStdin(&command, bytes.NewReader(specBytes))
+		if err != nil {
+			return core.SuspendPreflight{}, nil, err
+		}
+		if output.Status != 0 {
+			return core.SuspendPreflight{}, nil, fmt.Errorf("target suspend-preflight failed (status %d): %s", output.Status, strings.TrimSpace(core.LossyUTF8(output.Stderr)))
+		}
+
+		if err := json.Unmarshal(output.Stdout, &workerResult); err != nil {
+			return core.SuspendPreflight{}, nil, fmt.Errorf("decode target suspend-preflight result: %w", err)
+		}
+	} else {
+		git := executorGitLocal(executor)
+		workerResult, err = checkpoint.SuspendPreflight(&spec, &git)
+		if err != nil {
+			return core.SuspendPreflight{}, nil, err
 		}
 	}
-
-	preflight.KeepDirs, preflight.KeepDirBytes = keep.Dirs, keep.Bytes
-	if preflight.DryRun != nil {
-		preflight.DryRun.KeepDirBytes = keep.Bytes
+	for _, repo := range repoSpecs {
+		reported, present := workerResult.AcceptedOrigins[repo.ID]
+		if !present {
+			return core.SuspendPreflight{}, nil, fmt.Errorf("target suspend-preflight omitted the origin for repository %q", repo.ID)
+		}
+		preflight.AcceptedOrigins[repo.ID] = acceptedPreflightOrigin(reported)
 	}
+	preflight.Untracked = workerResult.Untracked
+	preflight.NestedRepositories = workerResult.NestedRepositories
+	preflight.UntrackedStashes = workerResult.UntrackedStashes
+	preflight.KeepDirs = workerResult.KeepDirs
+	preflight.KeepDirBytes = workerResult.KeepDirBytes
+	preflight.Operations = workerResult.Operations
+	preflight.Raw = workerResult.Raw
+	preflight.Blockers = make([]core.SuspendBlocker, 0, len(workerResult.Blockers))
+	for _, blocker := range workerResult.Blockers {
+		blocker.Kind = blocker.NormalizedKind()
+		preflight.Blockers = append(preflight.Blockers, blocker)
+	}
+	preflight.DryRun = workerResult.DryRun
 	for index := range preflight.KeepDirs {
 		dir := &preflight.KeepDirs[index]
-		id, _ := core.ProjectFileName(dir.Path)
+		id := dir.SessionID
 		switch {
-		case id == "keep": // the keep root itself, not a session's directory
+		case id == "":
 			msg := l10n.Msg("Loose files in .mj/keep")
 			dir.TitleMessage = &msg
 		case id == sessionID:
@@ -1664,7 +1561,7 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 		}
 	}
 	preflight.LocalizeKeepDirs(l10n.For(l10n.English))
-	return preflight, keep.Skipped, nil
+	return preflight, workerResult.SkipKeepSizes, nil
 }
 
 func (c *Controller) PreflightOriginDeltaSuspension(ctx context.Context, admission *core.SessionAdmission, sessionID string, consent *core.SuspendConsent, executor core.CommandExecutor) (map[string]core.AcceptedOrigin, error) {
@@ -1683,7 +1580,7 @@ func (c *Controller) PreflightOriginDeltaSuspension(ctx context.Context, admissi
 	return origins, preflightErr
 }
 
-func (c *Controller) checkOriginDeltaPreflight(sessionID string, consent *core.SuspendConsent, moveKeep *core.MoveKeep, acceptedOrigins *map[string]core.AcceptedOrigin, executor core.CommandExecutor) (map[string]core.AcceptedOrigin, error) {
+func (c *Controller) checkOriginDeltaPreflight(sessionID string, consent *core.SuspendConsent, moveKeep *core.MoveKeepSpec, acceptedOrigins *map[string]core.AcceptedOrigin, executor core.CommandExecutor) (map[string]core.AcceptedOrigin, error) {
 	if consent.WithoutCheckpoint || consent.HistoryOnly {
 		return map[string]core.AcceptedOrigin{}, nil
 	}
@@ -1709,7 +1606,7 @@ func (c *Controller) checkOriginDeltaPreflight(sessionID string, consent *core.S
 	for index := range preflight.Operations {
 		operation := &preflight.Operations[index]
 		if !consent.AbortOperations.Covers(operation) {
-			return nil, core.RefusalPreconditionf("in-progress %s requires `--abort-operation` consent before suspending", operation.Kind)
+			return nil, core.RefusalPreconditionf("in-progress %s requires `--abort-operation` consent before suspending", operation.DisplayName())
 		}
 	}
 	var uncoveredPaths []string
@@ -1717,11 +1614,11 @@ func (c *Controller) checkOriginDeltaPreflight(sessionID string, consent *core.S
 		var display string
 		switch item.Kind {
 		case core.UntrackedItemPath, core.UntrackedItemNestedRepository:
-			display = item.Path
+			display = item.Checkout.DisplayPath(item.Path)
 		case core.UntrackedItemKeepDir:
 			display = ".mj/keep/"
 		case core.UntrackedItemStash:
-			display = fmt.Sprintf("stash %s (%s)", item.Commit[:min(len(item.Commit), 8)], item.Message)
+			display = item.Checkout.DisplayLabel(fmt.Sprintf("stash %s (%s)", item.Commit[:min(len(item.Commit), 8)], item.Message))
 		}
 		uncoveredPaths = append(uncoveredPaths, display)
 	}
@@ -3540,7 +3437,8 @@ func deferredCleanupRecoveryCopy(session *core.SessionRecord, config *core.Confi
 	}
 }
 
-// Finish storage cleanup for a stopped Podman target retained by the
+// Finish cleanup for a stopped target: the worker of a borrower whose stop
+// failed, or the storage of an owner's Podman target retained by the
 // quiescence transition. The locator stays durable until every command
 // succeeds, making daemon restart and explicit retry idempotent.
 func (c *Controller) DeferredCleanupFailureUnchanged(sessionID string) bool {
@@ -3625,7 +3523,11 @@ func (c *Controller) cleanupStoppedTargetWith(ctx context.Context, sessionID str
 		if previous.Target == nil {
 			return struct{}{}, nil
 		}
+		owns, known := c.State.OwnsEnvironment(sessionID)
 		cleanup := func() error {
+			if known && !owns {
+				return stopBorrower(ctx, sessionID, &c.Config, executor)
+			}
 			loss, err := recordedPlacementLoss(&previous, &c.Config, executor)
 			if err != nil {
 				return err
@@ -3652,7 +3554,7 @@ func (c *Controller) cleanupStoppedTargetWith(ctx context.Context, sessionID str
 			if plan == nil {
 				return fmt.Errorf("session %s retained a non-Podman target after stopping", sessionID)
 			}
-			if owns, known := c.State.OwnsEnvironment(sessionID); !known || !owns {
+			if !known {
 				return errors.New("only an environment owner can retire a deferred target")
 			}
 			clonePrerequisite, kept, err := deferredCleanupRecoveryCopy(&previous, &c.Config)
@@ -3812,8 +3714,13 @@ func (c *Controller) destroyStoppedSessionSteps(ctx context.Context, sessionID s
 	var retainedCheckout string
 	var retained bool
 	if !owns {
-		if err := stopBorrower(ctx, sessionID, &c.Config, executor); err != nil {
-			return "", false, err
+		// A stopped borrower gives up its target only after its worker is
+		// stopped and its private root removed. Nothing is left to do on the
+		// host, which may be off or gone by now.
+		if session.Target != nil {
+			if err := stopBorrower(ctx, sessionID, &c.Config, executor); err != nil {
+				return "", false, err
+			}
 		}
 	} else {
 		retainedCheckout, retained, err = retireInactiveEnvironments(ctx, &session, &c.Config, executor, branch, checkout, loss)

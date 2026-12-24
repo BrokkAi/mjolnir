@@ -4032,6 +4032,34 @@ func TestMirrorCanonicalRestartClosesAnIdleOrphanedStream(t *testing.T) {
 // waited on the ordinal the relay accepted has nothing to answer from unless
 // the command's result names that ordinal. `mj prompt /clear` hangs until its
 // timeout otherwise.
+// An interrupted clear keeps its reason in pieces for the wait that reports it,
+// while the event agents read is English alone.
+func TestAnInterruptedClearKeepsItsWords(t *testing.T) {
+	classified := core.OutcomeReasonWorkerRestarted
+	for _, reason := range []*core.OutcomeReason{&classified, nil} {
+		session := core.MaterializedSessionEmpty("session")
+		projectionApplyObservation(t, &session, core.RelayObservationCommandQueued{
+			CommandID: "clear-request", Command: core.RelayCommandClearContext{}, CreatedAtMs: 200,
+		})
+		words := l10n.Msg("worker restarted while the ACP command was in flight; it was not replayed")
+		interrupted := projectionEvent(t, &session, core.RelayObservationCommandInterrupted{
+			CommandID: "clear-request", Command: core.RelayCommandKindClearContext, Reason: reason, Message: words.English(), Words: &words,
+		})
+		projected, err := ProjectRelayEvent(&session, &interrupted)
+		if err != nil {
+			t.Fatal(err)
+		}
+		projectionApply(t, &session, interrupted)
+		result := session.LastCommandResult
+		if result == nil || result.Message == nil || *result.Message != words.English() || result.Words == nil || result.Words.English() != words.English() {
+			t.Fatalf("last command result = %+v", result)
+		}
+		if events, err := json.Marshal(projected.Mutation.APIEvents); err != nil || strings.Contains(string(events), `"words"`) {
+			t.Fatalf("the events are %s (%v), want no words", events, err)
+		}
+	}
+}
+
 func TestAClearedContextAnswersTheOrdinalItsCallerWaitsOn(t *testing.T) {
 	session := core.MaterializedSessionEmpty("session")
 	queued := projectionEvent(t, &session, core.RelayObservationCommandQueued{

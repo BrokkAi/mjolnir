@@ -6,6 +6,7 @@ import (
 	"reflect"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // apiEventsDerive is api_events::derive: it retains transitions before the
@@ -33,11 +34,11 @@ func apiEventsDerive(current *core.MaterializedSession, index *ProjectionIndex, 
 		}
 	case core.RelayObservationCommandRejected:
 		if observation.Command != core.RelayCommandKindPrompt {
-			events = append(events, commandFailureEvent(index, observation.CommandID, observation.Command, observation.Message, observation.Reason))
+			events = append(events, commandFailureEvent(index, observation.CommandID, observation.Command, observation.Message, observation.Reason, nil))
 		}
 	case core.RelayObservationCommandInterrupted:
 		if observation.Command != core.RelayCommandKindPrompt {
-			events = append(events, commandFailureEvent(index, observation.CommandID, observation.Command, observation.Message, observation.Reason))
+			events = append(events, commandFailureEvent(index, observation.CommandID, observation.Command, observation.Message, observation.Reason, observation.Words))
 		}
 	case core.RelayObservationCommandCompleted:
 		// A worker that predates the typed command on this observation still
@@ -128,8 +129,9 @@ func apiEventsDerive(current *core.MaterializedSession, index *ProjectionIndex, 
 
 // commandFailureEvent is the API event for a control command the relay
 // rejected or interrupted: a typed command result when the worker classified
-// the failure, otherwise the legacy error notice.
-func commandFailureEvent(index *ProjectionIndex, commandID string, command core.RelayCommandKind, message string, reason *core.OutcomeReason) core.ApiEventData {
+// the failure, otherwise the legacy error notice. words is message in pieces,
+// or nil; the result keeps them for the wait, and the event is English.
+func commandFailureEvent(index *ProjectionIndex, commandID string, command core.RelayCommandKind, message string, reason *core.OutcomeReason, words *l10n.Message) core.ApiEventData {
 	var acceptedOrdinal *uint64
 	if command == core.RelayCommandKindClearContext {
 		acceptedOrdinal = clearAcceptedOrdinal(index, commandID)
@@ -144,7 +146,7 @@ func commandFailureEvent(index *ProjectionIndex, commandID string, command core.
 		classified := *reason
 		text := message
 		result := core.CommandResultWorker(commandID, command, outcome, &classified, &text)
-		result.AcceptedOrdinal = acceptedOrdinal
+		result.AcceptedOrdinal, result.Words = acceptedOrdinal, words
 		return core.ApiEventDataCommandEnded{Result: result}
 	}
 	if command == core.RelayCommandKindClearContext {
@@ -153,7 +155,7 @@ func commandFailureEvent(index *ProjectionIndex, commandID string, command core.
 		// to a notice nobody can answer a wait with.
 		text := message
 		result := core.CommandResultWorker(commandID, command, core.CommandResultKindFailed, nil, &text)
-		result.AcceptedOrdinal = acceptedOrdinal
+		result.AcceptedOrdinal, result.Words = acceptedOrdinal, words
 		return core.ApiEventDataCommandEnded{Result: result}
 	}
 	id := commandID

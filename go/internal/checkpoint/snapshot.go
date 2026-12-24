@@ -179,9 +179,7 @@ func CheckKeepDirConsent(checkout CheckoutKey, keepDir string, consent Untracked
 		return nil
 	}
 	inventory := NewKeepInventory(moveKeep)
-	if err := inventory.Scan(checkout, keepDir, false); err != nil {
-		return err
-	}
+	inventory.Scan(checkout, keepDir, false)
 	if len(inventory.Dirs) > 0 {
 		return SnapshotRefusedUntracked(missing)
 	}
@@ -2381,11 +2379,6 @@ func pinWorkspaceCutScoped(runner GitCommandRunner, checkout string, scope workt
 	return PinnedWorkspaceCut{Refs: refs, Head: head, Worktrees: worktrees}, nil
 }
 
-type consentInputs struct {
-	untracked  []UntrackedItem
-	operations []ShownOperation
-}
-
 // inventoryTrees is the inventory followed by its nested worktrees'.
 func inventoryTrees(inventory *WorkspaceInventory) []*WorkspaceInventory {
 	trees := []*WorkspaceInventory{inventory}
@@ -2395,26 +2388,28 @@ func inventoryTrees(inventory *WorkspaceInventory) []*WorkspaceInventory {
 	return trees
 }
 
-func checkUnconditionalBlockers(inventory *WorkspaceInventory) (consentInputs, error) {
-	if len(inventory.Blockers) > 0 {
-		return consentInputs{}, inventory.Blockers[0].Kind
-	}
-	var inputs consentInputs
+// appendInventoryConsent projects the same paths and operations for the dialog
+// and for the last check before capture, including linked worktrees.
+func appendInventoryConsent(items *core.SuspendPreflight, inventory *WorkspaceInventory) {
 	for _, tree := range inventoryTrees(inventory) {
-		for _, entry := range tree.Untracked {
-			inputs.untracked = append(inputs.untracked, core.UntrackedItem{Kind: core.UntrackedItemPath, Checkout: entry.Checkout, Path: entry.Path})
-		}
-		for _, entry := range tree.NestedRepositories {
-			inputs.untracked = append(inputs.untracked, core.UntrackedItem{Kind: core.UntrackedItemNestedRepository, Checkout: entry.Checkout, Path: entry.Path})
-		}
-		for _, entry := range tree.UntrackedStashes {
-			inputs.untracked = append(inputs.untracked, core.UntrackedItem{Kind: core.UntrackedItemStash, Checkout: entry.Checkout, Commit: entry.Value.Commit, Message: entry.Value.Message})
+		items.Untracked = append(items.Untracked, tree.Untracked...)
+		items.NestedRepositories = append(items.NestedRepositories, tree.NestedRepositories...)
+		for _, stash := range tree.UntrackedStashes {
+			items.UntrackedStashes = append(items.UntrackedStashes, core.SuspendUntrackedStash{Checkout: stash.Checkout, Commit: stash.Value.Commit, Message: stash.Value.Message})
 		}
 		if tree.Operation != nil {
-			inputs.operations = append(inputs.operations, *tree.Operation)
+			items.Operations = append(items.Operations, *tree.Operation)
 		}
 	}
-	return inputs, nil
+}
+
+func checkUnconditionalBlockers(inventory *WorkspaceInventory) (core.SuspendPreflight, error) {
+	if len(inventory.Blockers) > 0 {
+		return core.SuspendPreflight{}, inventory.Blockers[0].Kind
+	}
+	var items core.SuspendPreflight
+	appendInventoryConsent(&items, inventory)
+	return items, nil
 }
 
 func inventoryBlockers(inventory *WorkspaceInventory) ([]InventoryBlocker, error) {
@@ -2493,15 +2488,15 @@ func inventoryBlockers(inventory *WorkspaceInventory) ([]InventoryBlocker, error
 	return blockers, nil
 }
 
-func checkConsentInputs(raw bool, inputs consentInputs, consent CaptureConsent) error {
+func checkConsentInputs(raw bool, inputs core.SuspendPreflight, consent CaptureConsent) error {
 	if raw {
 		return nil
 	}
-	untracked := consent.Untracked.Uncovered(inputs.untracked)
+	untracked := consent.Untracked.Uncovered(inputs.ShownUntrackedConsent().Shown)
 	if len(untracked) > 0 {
 		return SnapshotRefusedUntracked(untracked)
 	}
-	for _, operation := range inputs.operations {
+	for _, operation := range inputs.Operations {
 		if !consent.Operations.Covers(&operation) {
 			return SnapshotRefusedOperationInProgress(operation)
 		}
@@ -3390,6 +3385,7 @@ func inPlaceOnlyInventory(runner GitCommandRunner, checkout string, key Checkout
 // captureMode is a repository's capture plan: in place only (nil
 // inventory), or a transfer of its inventory.
 type captureMode struct {
+	moveKeep  *core.MoveKeep
 	inventory *WorkspaceInventory
 }
 
@@ -3421,7 +3417,11 @@ func CaptureSessionSnapshot(inner GitCommandRunner, repositories []RepositoryInp
 			}
 			inPlace = mode
 		}
-		mode := &captureMode{}
+		keep, err := consentFor(repository.ID).MoveKeep.OnSource()
+		if err != nil {
+			return SessionSnapshot{}, sessionError(repository.ID, err)
+		}
+		mode := &captureMode{moveKeep: keep}
 		if !inPlace {
 			inventory, err := repositoryInventory(runner, repository, false)
 			if err != nil {
@@ -3458,7 +3458,7 @@ func CaptureSessionSnapshot(inner GitCommandRunner, repositories []RepositoryInp
 		type pendingCheck struct {
 			repository RepositoryInput
 			raw        bool
-			inputs     consentInputs
+			inputs     core.SuspendPreflight
 		}
 		var pending []pendingCheck
 		for _, repository := range repositories {
@@ -3476,7 +3476,7 @@ func CaptureSessionSnapshot(inner GitCommandRunner, repositories []RepositoryInp
 				return sessionError(check.repository.ID, err)
 			}
 			if !check.raw && check.repository.KeepDir != nil {
-				if err := CheckKeepDirConsent(repositoryKey(check.repository.ID), *check.repository.KeepDir, repoConsent.Untracked, repoConsent.MoveKeep); err != nil {
+				if err := CheckKeepDirConsent(repositoryKey(check.repository.ID), *check.repository.KeepDir, repoConsent.Untracked, inventories[check.repository.ID].moveKeep); err != nil {
 					return sessionError(check.repository.ID, err)
 				}
 			}
@@ -3558,7 +3558,7 @@ func CaptureSessionSnapshot(inner GitCommandRunner, repositories []RepositoryInp
 			snapshots[repository.ID] = snapshot
 			continue
 		}
-		snapshot, err := capturePreparedWorkspace(runner, repository, consentFor(repository.ID), repositoryKey(repository.ID), &pendingPacks, *mode.inventory)
+		snapshot, err := capturePreparedWorkspace(runner, repository, consentFor(repository.ID), mode.moveKeep, repositoryKey(repository.ID), &pendingPacks, *mode.inventory)
 		if err != nil {
 			return SessionSnapshot{}, sessionError(repository.ID, err)
 		}
@@ -4081,7 +4081,7 @@ func captureInPlaceMetadata(runner GitCommandRunner, repository RepositoryInput)
 // inventory of an origin-delta capture.
 const DroppedUntrackedNoticePrefix = "Dropped untracked items: "
 
-func capturePreparedWorkspace(runner GitCommandRunner, repository RepositoryInput, consent CaptureConsent, key CheckoutKey, pendingPacks *[]string, inventory WorkspaceInventory) (WorkspaceSnapshot, error) {
+func capturePreparedWorkspace(runner GitCommandRunner, repository RepositoryInput, consent CaptureConsent, moveKeep *core.MoveKeep, key CheckoutKey, pendingPacks *[]string, inventory WorkspaceInventory) (WorkspaceSnapshot, error) {
 	checkout := repository.Checkout
 	ownership := repository.Ownership
 	historyCutoff := repository.Exclusions.Kind == ExclusionSourceCommits
@@ -4148,12 +4148,10 @@ func capturePreparedWorkspace(runner GitCommandRunner, repository RepositoryInpu
 		if err != nil {
 			return WorkspaceSnapshot{}, err
 		}
-		dropped := inputs.untracked
+		dropped := inputs.ShownUntrackedConsent().Shown
 		if repository.KeepDir != nil {
-			keep := NewKeepInventory(consent.MoveKeep)
-			if err := keep.Scan(key, *repository.KeepDir, false); err != nil {
-				return WorkspaceSnapshot{}, err
-			}
+			keep := NewKeepInventory(moveKeep)
+			keep.Scan(key, *repository.KeepDir, false)
 			if len(keep.Dirs) > 0 {
 				dropped = append(dropped, core.UntrackedItem{Kind: core.UntrackedItemKeepDir, Checkout: key})
 			}

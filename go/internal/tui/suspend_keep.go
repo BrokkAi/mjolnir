@@ -43,7 +43,7 @@ func (b *keepBrowser) current() *keepLevel { return &b.levels[len(b.levels)-1] }
 func (b *keepBrowser) start() DashboardAction {
 	b.levels = []keepLevel{{}}
 	for i, dir := range b.roots {
-		if name, _ := core.ProjectFileName(dir.Path); len(b.roots) == 1 || name == b.sessionID {
+		if len(b.roots) == 1 || dir.SessionID == b.sessionID {
 			b.current().selected = i
 			return b.open()
 		}

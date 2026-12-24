@@ -1002,7 +1002,7 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 		preflight core.SuspendPreflight
 	}{
 		{"suspend dialog with untracked files", core.SuspendPreflight{SessionID: "session-1", Untracked: untracked}},
-		{"suspend dialog with keep directories", core.SuspendPreflight{SessionID: "session-1", KeepDirs: []core.KeepDir{{Title: "This session", Path: "/repo/.mj/keep/session-1"}, {Title: "Review changes", Path: "/repo/.mj/keep/review"}}}},
+		{"suspend dialog with keep directories", core.SuspendPreflight{SessionID: "session-1", KeepDirs: []core.KeepDir{{SessionID: "session-1", Title: "This session", Path: "/repo/.mj/keep/session-1"}, {SessionID: "review", Title: "Review changes", Path: "/repo/.mj/keep/review"}}}},
 		{"suspend dialog with in-progress operation", core.SuspendPreflight{
 			SessionID: "session-1",
 			Operations: []core.ShownOperation{{
@@ -2981,7 +2981,7 @@ func suspendWithKeep(t *testing.T) (*DashboardState, *DashboardActionListKeep) {
 	d := dashboardWithSession(runningSession())
 	d.FocusSessions()
 	id := suspendPreflightRequest(t, d.DispatchCommand(CommandIdSuspendSession), "session-1")
-	a := d.ApplySuspendPreflight(id, core.SuspendPreflight{SessionID: "session-1", KeepDirs: []core.KeepDir{{Title: "This session", Path: "/repo/.mj/keep/session-1"}}})
+	a := d.ApplySuspendPreflight(id, core.SuspendPreflight{SessionID: "session-1", KeepDirs: []core.KeepDir{{SessionID: "session-1", Title: "This session", Path: "/repo/.mj/keep/session-1"}}})
 	drawn(d, 80, 24)
 	return d, a.(*DashboardActionListKeep)
 }

@@ -60,12 +60,8 @@ type EntryVisual struct {
 type CachedEntry struct {
 	lines      []Line
 	disclosure *RowTrack
-	// summaryStart is the row where a collapsed run's tool summary starts.
-	summaryStart int
-	// tools is where those rows name each tool, in row order. Only a view
-	// that can be clicked works it out, on its first draw of these rows.
-	tools      []summaryToolRange
-	toolsKnown bool
+	// tools is where a collapsed run's rows name each tool, in row order.
+	tools []summaryToolRange
 }
 
 // summaryToolRange is the cells of one row of a collapsed run that open the
@@ -935,16 +931,65 @@ func prepareRenderCache(entries *client.EntryList, cache *TranscriptRenderCache,
 
 // collapsedStreakLines renders one collapsed streak in the requested fixed
 // order: newest thought, then one synthetic tool summary.
-func collapsedStreakLines(streak []core.ChatEntry, width int, mode client.TranscriptRenderMode) *CachedEntry {
+func collapsedStreakLines(streak []core.ChatEntry, tools []client.CollapsedTool, width int, mode client.TranscriptRenderMode) *CachedEntry {
 	cached := &CachedEntry{}
 	for _, entry := range streak {
-		rows := renderTranscriptEntry(&entry, width, mode)
-		if entry.Role == core.ChatRoleTool {
-			cached.summaryStart = len(cached.lines)
+		firstRow := len(cached.lines)
+		switch {
+		case entry.Role != core.ChatRoleTool:
+			cached.lines = append(cached.lines, renderTranscriptEntry(&entry, width, mode)...)
+		case len(tools) == 1:
+			cached.lines = append(cached.lines, renderTranscriptEntry(&entry, width, mode)...)
+			for row := firstRow; row < len(cached.lines); row++ {
+				cached.tools = append(cached.tools, summaryToolRange{row: row, width: width, startSeq: tools[0].StartSeq})
+			}
+		default:
+			visual := entryVisual(&entry)
+			header, _ := entryHeaderRows(&entry, &visual, width, ToolViewSummary{})
+			cached.lines = append(cached.lines, header...)
+			cached.appendToolSummary(*entry.ToolSummary, tools, &visual, width)
+			cached.lines = append(cached.lines, emptyRow())
 		}
-		cached.lines = append(cached.lines, rows...)
 	}
 	return cached
+}
+
+// appendToolSummary draws the titles of a collapsed run's calls as summary
+// joins them, and records the cells each title is drawn in as that call's.
+// Titles are drawn as written, so a character's place in summary says whose it
+// is.
+func (c *CachedEntry) appendToolSummary(summary string, tools []client.CollapsedTool, visual *EntryVisual, width int) {
+	// The title being drawn is summary[start:end].
+	start, end := 0, len(tools[0].Title)
+	lineStart := 0
+	for _, logical := range rawLines(summary, visual.bodyStyle) {
+		wrapGraphemes(&logical.line, max(width-roleGutterWidth, 1), 0, func(buffer *styledBuffer, row []grapheme, _ rowCopy) bool {
+			column := roleGutterWidth
+			owned := false
+			for _, character := range row {
+				at := lineStart + character.start
+				for len(tools) > 1 && at >= end+len(client.CollapsedToolSeparator) {
+					tools = tools[1:]
+					start = end + len(client.CollapsedToolSeparator)
+					end = start + len(tools[0].Title)
+					owned = false
+				}
+				cells := int(character.width)
+				if at < start || at >= end {
+					owned = false
+				} else if owned {
+					c.tools[len(c.tools)-1].width += cells
+				} else if cells > 0 {
+					c.tools = append(c.tools, summaryToolRange{row: len(c.lines), left: column, width: cells, startSeq: tools[0].StartSeq})
+					owned = true
+				}
+				column += cells
+			}
+			c.lines = append(c.lines, withRoleGutter(buffer.line(row), visual.railStyle))
+			return true
+		})
+		lineStart += len(logical.line.Spans[0].Content) + len("\n")
+	}
 }
 
 // cachedEntryLines is the rendered rows for one entry, rendering and caching
@@ -982,7 +1027,7 @@ func drawEntry(entries *client.EntryList, cache *TranscriptRenderCache, index in
 	case client.EntryCollapseExpanded:
 		rows = renderTranscriptEntryExpanded(detailEntry, width)
 	case client.EntryCollapseSummary:
-		return collapsedStreakLines(entries.CollapsedStreak(index, collapse.End), width, cache.mode)
+		return collapsedStreakLines(entries.CollapsedStreak(index, collapse.End), entries.CollapsedTools(index, collapse.End), width, cache.mode)
 	}
 	if len(rows) > 0 &&
 		(cache.mode == client.TranscriptRenderModeRaw || collapse.Kind == client.EntryCollapseExpanded) {
@@ -2072,10 +2117,6 @@ func (s *ChatState) rebuildTranscriptClickTargets(inner uv.Rectangle, top Anchor
 				(entry.Role == core.ChatRoleTool || entry.ToolDetailTrimmed):
 				addWholeToolRows(targets, inner, entryStart, skip, lines, entry.StartSeq)
 			case collapse.Kind == client.EntryCollapseSummary:
-				if !cached.toolsKnown {
-					cached.tools = summaryToolRanges(entries, index, collapse.End, lines[cached.summaryStart:], cached.summaryStart, cache.width)
-					cached.toolsKnown = true
-				}
 				first, _ := slices.BinarySearchFunc(cached.tools, skip, func(tool summaryToolRange, row int) int {
 					return cmp.Compare(tool.row, row)
 				})
@@ -2504,94 +2545,6 @@ func addWholeToolRows(targets *[]TranscriptClickTarget, inner uv.Rectangle, scre
 			StartSeq: startSeq,
 		})
 	}
-}
-
-// memberRange is the byte range of one tool's summary in a collapsed run's
-// joined summary, and the tool it belongs to.
-type memberRange struct {
-	start    int
-	end      int
-	startSeq uint64
-}
-
-// summaryToolRanges finds the tools of a collapsed run in rows, the summary
-// drawn for them, which starts at row firstRow of the run.
-func summaryToolRanges(entries *client.EntryList, start int, end int, rows []Line, firstRow int, width int) []summaryToolRange {
-	var tools []uint64
-	var summaries []string
-	for index := start; index < end; index++ {
-		entry := entries.At(index)
-		if !client.IsCompletedTool(&entry) {
-			continue
-		}
-		tools = append(tools, entry.StartSeq)
-		if entry.ToolSummary != nil {
-			summaries = append(summaries, *entry.ToolSummary)
-		} else {
-			summaries = append(summaries, entry.Text)
-		}
-	}
-	var ranges []summaryToolRange
-	if len(tools) == 1 {
-		for offset := range rows {
-			ranges = append(ranges, summaryToolRange{row: firstRow + offset, width: width, startSeq: tools[0]})
-		}
-		return ranges
-	}
-
-	source := strings.Join(summaries, ", ")
-	memberRanges := make([]memberRange, 0, len(tools))
-	sourceOffset := 0
-	for index, tool := range tools {
-		end := sourceOffset + len(summaries[index])
-		memberRanges = append(memberRanges, memberRange{start: sourceOffset, end: end, startSeq: tool})
-		sourceOffset = end + len(", ")
-	}
-
-	searchFrom := 0
-	for offset, line := range rows {
-		// Only the body is drawn after the gutter.
-		text, isBody := strings.CutPrefix(rowText(line), roleGutter())
-		if !isBody {
-			continue
-		}
-		content := strings.TrimRightFunc(text, unicode.IsSpace)
-		content = strings.TrimLeftFunc(content, unicode.IsSpace)
-		if content == "" {
-			continue
-		}
-		found := strings.Index(source[searchFrom:], content)
-		if found < 0 {
-			continue
-		}
-		matchStart := searchFrom + found
-		matchEnd := matchStart + len(content)
-		searchFrom = matchEnd
-		// Rows and tools are in the same order, so a tool that ended before
-		// this row is not in a later one.
-		for len(memberRanges) > 0 && memberRanges[0].end <= matchStart {
-			memberRanges = memberRanges[1:]
-		}
-		for _, member := range memberRanges {
-			if member.start >= matchEnd {
-				break
-			}
-			overlapStart := max(member.start, matchStart)
-			overlapEnd := min(member.end, matchEnd)
-			if overlapStart >= overlapEnd {
-				continue
-			}
-			left := displayWidth(content[:overlapStart-matchStart])
-			right := displayWidth(content[:overlapEnd-matchStart])
-			ranges = append(ranges, summaryToolRange{
-				row:      firstRow + offset,
-				left:     roleGutterWidth + left,
-				width:    max(right-left, 1),
-				startSeq: member.startSeq,
-			})
-		}
-	}
-	return ranges
 }
 
 // slicedRowText is one cached transcript row cut to first..=last.

@@ -8,6 +8,7 @@
 package worker
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -287,7 +288,7 @@ func TestAPointerFileThatIsNotARegularFileIsSkippedWithoutBlocking(t *testing.T)
 	resolve := func(roots []string) []gitSandboxTarget {
 		t.Helper()
 		done := make(chan []gitSandboxTarget, 1)
-		go func() { done <- resolveGitSandboxTargets(roots, roots, func(string) {}) }()
+		go func() { done <- gitSandboxTestTargets(roots, roots) }()
 		select {
 		case targets := <-done:
 			return targets
@@ -417,7 +418,7 @@ func TestARootThatIsASymlinkIsResolvedWhereItLeads(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	targets := resolveGitSandboxTargets([]string{alias}, []string{alias}, func(string) {})
+	targets := gitSandboxTestTargets([]string{alias}, []string{alias})
 
 	want := []gitSandboxTarget{{
 		gitDir:     filepath.Join(repositories.clone, ".git/worktrees/linked"),
@@ -577,7 +578,7 @@ func TestAWorkspaceCannotPointTheSandboxAtGitDirectoriesThatAreNotItsOwn(t *test
 		return root
 	}
 	resolve := func(root string) []gitSandboxTarget {
-		return resolveGitSandboxTargets([]string{root}, []string{root}, func(string) {})
+		return gitSandboxTestTargets([]string{root}, []string{root})
 	}
 	pointingAt := func(directory string) string { return fmt.Sprintf("gitdir: %s\n", directory) }
 
@@ -656,7 +657,7 @@ func TestAWorkspaceCannotPointTheSandboxAtGitDirectoriesThatAreNotItsOwn(t *test
 	if got := resolve(moved); len(got) != 0 {
 		t.Fatalf("the backlink no longer matches: %+v", got)
 	}
-	trusted := resolveGitSandboxTargets([]string{moved}, []string{moved, repositories.clone}, func(string) {})
+	trusted := gitSandboxTestTargets([]string{moved}, []string{moved, repositories.clone})
 	if !slices.ContainsFunc(trusted, func(target gitSandboxTarget) bool {
 		return target.isWorktree && target.gitDir == filepath.Join(repositories.clone, ".git/worktrees/other")
 	}) {
@@ -1007,7 +1008,10 @@ func (i *gitSandboxTestInput) access(harness core.HarnessKind, policy core.Execu
 	if !needsGitSandbox(harness, policy) {
 		return nil
 	}
-	access := resolveGitSandboxAccess(harness, gitSandboxRoots{i.gitRoots, i.approvedRoots}, func(string) {})
+	access, err := resolveGitSandboxAccess(context.Background(), gitSandboxTestPasses(), harness, gitSandboxRoots{i.gitRoots, i.approvedRoots})
+	if err != nil {
+		panic(err)
+	}
 	access.createAdminDirs()
 	return access
 }

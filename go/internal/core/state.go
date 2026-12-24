@@ -536,6 +536,21 @@ func (o *MaterializedTurnOutcome) DiagnosticIn(localizer l10n.Localizer) *TurnDi
 	return &worded
 }
 
+// In is the turn with the reason it ended in the localizer's language, whether
+// that is a diagnostic or an interruption.
+func (o MaterializedTurnOutcome) In(localizer l10n.Localizer) MaterializedTurnOutcome {
+	if o.Words == nil {
+		return o
+	}
+	if o.Diagnostic != nil {
+		o.Diagnostic = o.DiagnosticIn(localizer)
+	} else if interrupted, ok := o.Outcome.(TurnOutcomeKindInterrupted); ok {
+		interrupted.Message = o.Words.In(localizer)
+		o.Outcome = interrupted
+	}
+	return o
+}
+
 func (o *MaterializedTurnOutcome) UnmarshalJSON(data []byte) error {
 	type plain MaterializedTurnOutcome
 	aux := struct {
@@ -1387,6 +1402,27 @@ func (s SessionState) IsActive() bool {
 		return true
 	default:
 		return false
+	}
+}
+
+// RemovedHostOutcome is the only rule for which sessions leave their state when
+// their host is removed from configuration, and for the state they enter.
+//
+// Lost keeps the target and every recovery copy. A sub-agent becomes Lost from
+// Error too, because an Error record with a target still asks for its worker to
+// be stopped, and that host can never answer. A top-level Error session already
+// shows its failure and can be resumed, so it stays as it is.
+func RemovedHostOutcome(state SessionState, isSubagent, hasRecoveryCopy bool) (SessionState, bool) {
+	switch state {
+	case SessionStateRunning, SessionStateDisconnected, SessionStateParked, SessionStateStartupCleanup:
+		if hasRecoveryCopy && !isSubagent {
+			return SessionStateError, true
+		}
+		return SessionStateLost, true
+	case SessionStateError:
+		return SessionStateLost, isSubagent
+	default:
+		return "", false
 	}
 }
 

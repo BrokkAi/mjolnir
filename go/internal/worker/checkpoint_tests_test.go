@@ -698,7 +698,7 @@ func TestWorkerSuspendPreflightReportsUntrackedKeepDirAndDryRun(t *testing.T) {
 		}},
 		DryRun: true,
 	}
-	result, err := RunSuspendPreflight(&spec, checkpoint.SystemGit{})
+	result, err := checkpoint.SuspendPreflight(&spec, checkpoint.SystemGit{})
 	checkpointTestsMust(t, err)
 	found := false
 	for _, untracked := range result.Untracked {
@@ -725,10 +725,8 @@ func TestWorkerSuspendPreflightReportsUntrackedKeepDirAndDryRun(t *testing.T) {
 		t.Fatal("no Git delta estimate")
 	}
 
-	move, err := core.NewMoveKeep(keepDir, nil)
-	checkpointTestsMust(t, err)
-	spec.MoveKeep = &move
-	result, err = RunSuspendPreflight(&spec, checkpoint.SystemGit{})
+	spec.MoveKeep = &core.MoveKeepSpec{Directory: keepDir}
+	result, err = checkpoint.SuspendPreflight(&spec, checkpoint.SystemGit{})
 	checkpointTestsMust(t, err)
 	if len(result.KeepDirs) != 0 || result.KeepDirBytes != 0 {
 		t.Fatalf("carried and empty directories: %+v", result)
@@ -744,7 +742,7 @@ func TestWorkerSuspendPreflightReportsUntrackedKeepDirAndDryRun(t *testing.T) {
 		t.Fatalf("expected a repository with no origin, got %+v", result.AcceptedOrigins)
 	}
 	git("remote", "add", "origin", repo)
-	inventory, err := RunSuspendPreflight(&spec, checkpoint.SystemGit{})
+	inventory, err := checkpoint.SuspendPreflight(&spec, checkpoint.SystemGit{})
 	checkpointTestsMust(t, err)
 	if inventory.AcceptedOrigins == nil {
 		t.Fatal("accepted origins are absent")
@@ -762,7 +760,7 @@ func TestWorkerSuspendPreflightReportsUntrackedKeepDirAndDryRun(t *testing.T) {
 		checkpointTestsMust(t, os.WriteFile(filepath.Join(repo, "untracked-\xff"), []byte("untracked\n"), 0o666))
 	}
 	scratch := filepath.Join(repo, "scratch.txt")
-	result, err = RunSuspendPreflight(&spec, &removeAfterListing{path: scratch, runner: checkpoint.SystemGit{}})
+	result, err = checkpoint.SuspendPreflight(&spec, &removeAfterListing{path: scratch, runner: checkpoint.SystemGit{}})
 	checkpointTestsMust(t, err)
 	if !result.Raw {
 		t.Fatal("the preflight is not raw")
@@ -797,7 +795,7 @@ func TestWorkerSuspendPreflightReportsUntrackedKeepDirAndDryRun(t *testing.T) {
 	checkpointTestsMust(t, os.WriteFile(filepath.Join(module, ".git"), []byte("gitdir: missing\n"), 0o666))
 	assertParentOnly := func() {
 		t.Helper()
-		result, err := RunSuspendPreflight(&spec, checkpoint.SystemGit{})
+		result, err := checkpoint.SuspendPreflight(&spec, checkpoint.SystemGit{})
 		checkpointTestsMust(t, err)
 		wantParent := 1
 		if runtime.GOOS == "linux" {

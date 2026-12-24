@@ -125,7 +125,7 @@ describe('Session lifecycle dialogs', () => {
     render(<SessionActionModal />);
     openModal('suspend');
 
-    expect(await screen.findByText('scratch.txt')).toBeInTheDocument();
+    expect(await screen.findByText('/repo/scratch.txt')).toBeInTheDocument();
     expect(screen.getByText(/1 untracked item will stay in the raw checkout/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Suspend session' }));
     await waitFor(() => expect(actions).toEqual([{ action: 'suspend', session_id: 's1' }]));
@@ -144,7 +144,7 @@ describe('Session lifecycle dialogs', () => {
     render(<SessionActionModal />);
     openModal('suspend');
 
-    expect(await screen.findByText('scratch.txt')).toBeInTheDocument();
+    expect(await screen.findByText('/repo/scratch.txt')).toBeInTheDocument();
     expect(screen.getByText(/Rebase: conflict resolution is discarded/)).toBeInTheDocument();
     expect(screen.getByText(/1 sub-agent has not handed back/)).toBeInTheDocument();
     expect(screen.getByText(/Existing checkpoint/)).toBeInTheDocument();
@@ -210,7 +210,7 @@ describe('Session lifecycle dialogs', () => {
     });
     render(<SessionActionModal />);
     openModal('suspend');
-    await screen.findByText('scratch.txt');
+    await screen.findByText('/repo/scratch.txt');
     const button = screen.getByRole('button', { name: 'Suspend session' });
     expect(button).toBeDisabled();
     fireEvent.click(screen.getByRole('checkbox', { name: /these untracked files, nested repositories/ }));
@@ -236,7 +236,7 @@ describe('Session lifecycle dialogs', () => {
     });
     render(<SessionActionModal />);
     openModal('suspend');
-    await screen.findByText('scratch.txt');
+    await screen.findByText('/repo/scratch.txt');
     const checkbox = screen.getByRole('checkbox', { name: /these untracked files, nested repositories/ });
     fireEvent.click(checkbox);
     fireEvent.click(screen.getByRole('checkbox', { name: /these Git operations will be aborted/ }));
@@ -255,10 +255,10 @@ describe('Session lifecycle dialogs', () => {
 
   it('sends shown and interrupt for an active managed checkout', async () => {
     const actions: ControllerAction[] = [];
-    const entry = preflight.untracked[0];
+    const entry = { ...preflight.untracked[0], checkout: { ...preflight.untracked[0].checkout, checkout_path: '.claude/worktrees/x' } };
     const keep_dirs = ['This session', 'Review'].map(title => ({ checkout: entry.checkout, path: '/repo/.mj/keep/' + title, title }));
     mockFetch({
-      '/api/v1/sessions/s1/suspend-preflight': () => jsonResponse({ ...preflight, nested_repositories: [entry], keep_dirs }),
+      '/api/v1/sessions/s1/suspend-preflight': () => jsonResponse({ ...preflight, untracked: [entry], nested_repositories: [entry], keep_dirs }),
       '/api/v1/actions': (_url, init) => {
         actions.push(JSON.parse(String(init?.body)) as ControllerAction);
         return new Response('', { status: 202 });
@@ -266,8 +266,8 @@ describe('Session lifecycle dialogs', () => {
     });
     render(<SessionActionModal />);
     openModal('suspend');
-    await screen.findByText('scratch.txt');
-    expect(screen.getByText('scratch.txt (nested repository)')).toBeInTheDocument();
+    await screen.findByText('.claude/worktrees/x/scratch.txt');
+    expect(screen.getByText('.claude/worktrees/x/scratch.txt (nested repository)')).toBeInTheDocument();
     expect(screen.getByText('This session')).toBeInTheDocument();
     expect(screen.getByText('Review')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('checkbox', { name: /these untracked files, nested repositories/ }));
@@ -283,8 +283,8 @@ describe('Session lifecycle dialogs', () => {
     operations: [],
     untracked: [],
     keep_dirs: [
-      { checkout: preflight.untracked[0].checkout, path: 'C:\\repo\\.mj\\keep\\s1', title: 'This session' },
-      { checkout: preflight.untracked[0].checkout, path: 'C:\\repo\\.mj\\keep\\s2', title: 'Review' },
+      { checkout: preflight.untracked[0].checkout, session_id: 's1', path: 'C:\\repo\\.mj\\keep\\s1', title: 'This session' },
+      { checkout: preflight.untracked[0].checkout, session_id: 's2', path: 'C:\\repo\\.mj\\keep\\s2', title: 'Review' },
     ],
   };
   const file = (name: string) => ({ name, kind: 'file', modified: null, size: 123 });
@@ -358,7 +358,7 @@ describe('Session lifecycle dialogs', () => {
     });
     render(<SessionActionModal />);
     openModal('suspend');
-    await screen.findByText('scratch.txt');
+    await screen.findByText('/repo/scratch.txt');
     fireEvent.click(screen.getByRole('button', { name: 'Suspend session' }));
     await waitFor(() => expect(actions).toEqual([{ action: 'suspend', session_id: 's1' }]));
   });
