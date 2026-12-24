@@ -171,7 +171,7 @@ func (c *RelayClient) RespondElicitation(ctx context.Context, elicitationID stri
 	payload, err := c.Call(ctx, core.RelayRequestRespondElicitation{ElicitationID: elicitationID, Response: response})
 	if err != nil {
 		if elicitationHadEnded(err) {
-			return client.ElicitationNotPending{Err: err}
+			return core.RefusalPreconditionf("This question was already answered or has ended.").WithCode(client.ElicitationNotPendingCode).Wrap(err)
 		}
 		return err
 	}

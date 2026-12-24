@@ -637,14 +637,10 @@ func enqueueGithubEventWithDedup(tx Queryer, key string, target string, eventJSO
 		acceptedAt = &now
 		failure = &cleared
 	}
-	unpark, err := unparksTopLevelWith(tx, target, wake)
-	if err != nil {
-		return false, false, err
-	}
 	result, err := tx.Exec(`INSERT INTO mailbox_outbox(event_key, target_session_id, event_json, wake, unpark, created_at, accepted_at, failure)
-         VALUES (?1, ?2, ?3, ?4, ?8, ?5, ?6, ?7)
+         VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7)
          ON CONFLICT(event_key) DO NOTHING`,
-		key, target, eventJSON, wake, now, acceptedAt, failure, unpark)
+		key, target, eventJSON, wake, now, acceptedAt, failure)
 	if err != nil {
 		return false, false, err
 	}

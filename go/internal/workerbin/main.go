@@ -49,7 +49,12 @@ type cli struct {
 	// workerRootLockFD is the descriptor transferred by login-environment
 	// re-exec. Hidden and global.
 	workerRootLockFD *int32
-	command          command
+	// workerAttempt names the crash file the re-exec continues. An argument
+	// and not a variable, because the worker's sessions inherit its
+	// environment and a worker started from one is an attempt of its own.
+	// Hidden and global.
+	workerAttempt string
+	command       command
 }
 
 // command is the top-level subcommand. Rust's enum has the one variant
@@ -781,7 +786,7 @@ func workerMain(argv []string) int {
 		if run.launchID == "" || revisionErr != nil {
 			return launchRejectedExitCode
 		}
-		owner, err = acquireRootOwner(run.root, parsed.workerRootLockFD, parsed.loginEnvironmentReady)
+		owner, err = acquireRootOwner(run.root, parsed.workerRootLockFD, parsed.workerAttempt)
 		if errors.Is(err, os.ErrNotExist) {
 			return launchRejectedExitCode
 		}

@@ -386,7 +386,7 @@ func TestMoveRecoveryResendsTheLockedSelection(t *testing.T) {
 	dashboard := resumeNewDashboard(config(), state)
 	operation := resumeIncompleteMove()
 	operation.InPlace = true
-	operation.RecoverySession = &session
+	operation.InPlaceState.FenceDispatch("store")
 	operation.CaptureContainerSettings(&session)
 	operation.Selection.Consent.DiscardUntracked.Kind = core.ConsentAny
 	operation.Selection.Consent.AbortOperations.Kind = core.ConsentAny

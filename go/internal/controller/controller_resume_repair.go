@@ -530,7 +530,7 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 					&backend,
 					root,
 					executor,
-					workerstaging.WorkerFilePreparation{Kind: workerstaging.WorkerFilePreparationRefreshProfileOnly},
+					workerstaging.WorkerFilePreparation{Kind: workerstaging.WorkerFilePreparationRefreshProfile},
 					workerstaging.LaunchHistoryStored{},
 				)
 				if err != nil {
@@ -552,6 +552,9 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 				if err := workerstaging.PrepareManagedHarnessForResumeRepair(executor, &backend, sessionID, worker, &launch); err != nil {
 					return core.MaterializedSession{}, err
 				}
+				if err := c.prepareLaunchConfig(ctx, sessionID, &backend, &launch, executor); err != nil {
+					return core.MaterializedSession{}, err
+				}
 			}
 			discard, err := discardQueuedPrompts()
 			if err != nil {
@@ -565,7 +568,7 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 				WorkerRoot:           root,
 				Reconnect:            &reconnect,
 				Launch:               &launch,
-				Prepared:             isInstalled,
+				Prepared:             true,
 				DiscardQueuedPrompts: discard,
 				StagedAwsProfile:     &staged.AwsProfile,
 				Settings:             staged.Settings,

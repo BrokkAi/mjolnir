@@ -110,6 +110,20 @@ func TestRejectedElicitationDoesNotLabelANewerForm(t *testing.T) {
 	if !remoteTranscriptShows(chat, "Answer was not sent: late rejection") {
 		t.Fatal("the failure is not in the transcript")
 	}
+	// Another client answered first: the daemon's refusal is not a failure to
+	// report, and the form does not come back while the projection lags.
+	chat.elicitation = nil
+	chat.pendingElicitations = []core.ElicitationRequest{old}
+	notices := len(chat.conversationNotices)
+	code := client.ElicitationNotPendingCode
+	ended := chatRemoteResultRespondElicitation{Request: old, Err: &client.HttpApiError{Status: 409, Code: &code, Message: "already ended"}}
+	applyChatRemoteResult(chat, ended)
+	if chat.elicitation != nil || len(chat.conversationNotices) != notices {
+		t.Fatalf("losing to another client's answer was reported: %+v", chat.conversationNotices[notices:])
+	}
+	if message, failed := chatRemoteResultFailureMessage(ended); failed {
+		t.Fatalf("losing to another client's answer is logged as a failure: %s", message)
+	}
 	// Hard-won: 57e492d: identical request payloads from two harnesses shared a primary error.
 	chat.elicitation = nil
 	reviewer := "reviewer"

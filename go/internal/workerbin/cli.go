@@ -501,10 +501,11 @@ func parseClapU64(text string) (uint64, error) {
 }
 
 // newCliCommand builds the command tree: the root with its version and its
-// hidden global `--login-environment-ready` and `--worker-root-lock-fd`, the
-// hidden `worker` command, and every worker subcommand with clap's names,
-// hidden flags, defaults, value lists, conflicts and requirements. Running
-// a leaf stores its parsed command in parsed.
+// hidden global `--login-environment-ready`, `--worker-root-lock-fd` and
+// `--worker-attempt`, the hidden `worker` command, and every worker
+// subcommand with clap's names, hidden flags, defaults, value lists,
+// conflicts and requirements. Running a leaf stores its parsed command in
+// parsed.
 func newCliCommand(parsed *cli) *cobra.Command {
 	root := newClapCommand(cliBinaryName, cliAbout, false)
 	root.Version = core.PackageVersion
@@ -516,6 +517,10 @@ func newCliCommand(parsed *cli) *cobra.Command {
 	addClapArg(globals, clapOptionValue[int32]{&parsed.workerRootLockFD, parseClapI32}, clapArgSpec{
 		id: "worker_root_lock_fd", long: "worker-root-lock-fd", action: clapSet, hidden: true,
 		help: "Descriptor transferred by login-environment re-exec",
+	})
+	addClapArg(globals, clapStringValue{&parsed.workerAttempt}, clapArgSpec{
+		id: "worker_attempt", long: "worker-attempt", action: clapSet, hidden: true,
+		help: "Attempt ID transferred by login-environment re-exec",
 	})
 
 	workerCmd := newClapCommand("worker", "Internal target-side worker commands", true)

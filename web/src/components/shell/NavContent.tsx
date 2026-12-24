@@ -3,9 +3,8 @@ import { BarChart3, Bell, LayoutGrid, LogOut, Gauge, Monitor, Moon, Server, Sett
 import type { ComponentType } from 'react';
 import { t, tc, tf } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
-import { effectiveRoute } from '../../stores/selectors';
+import { rememberedWorkspaceId } from '../../stores/selectors';
 import { useUiStore, type Route, type Theme } from '../../stores/useUiStore';
-import { useStartupAttention } from './useSessionSelectors';
 
 export interface NavItem {
   name: Route['name'];
@@ -75,16 +74,11 @@ function ThemePicker() {
 /** The navigation list shared by the desktop sidebar and the mobile drawer. */
 export function NavContent() {
   const route = useUiStore(state => state.route);
-  const implicit = useUiStore(state => state.implicitRoute);
-  const remembered = useUiStore(state => state.selectedWorkspaceId);
-  const workspaces = useSessionStore(state => state.meta?.workspaces);
-  const validRemembered = workspaces?.some(workspace => workspace.id === remembered) ? remembered : null;
+  const selected = useUiStore(state => state.selectedWorkspaceId);
+  const remembered = useSessionStore(state => rememberedWorkspaceId(state.meta?.workspaces, selected));
   const signOut = useSessionStore(state => state.signOut);
   const version = useSessionStore(state => state.meta?.server_version);
-  const startupAttention = useStartupAttention();
   const activityCount = useActivitySinceViewed();
-  // An implicit route is the default screen; highlight whichever the shell shows.
-  const active = effectiveRoute(route, implicit, startupAttention, validRemembered).name;
 
   return (
     <div className="flex h-full flex-col gap-4 p-3">
@@ -95,13 +89,13 @@ export function NavContent() {
       <nav aria-label="Mjolnir" className="flex flex-col gap-0.5"> {/* l10n-ignore: the product name */}
         {NAV_ITEMS.map(item => {
           const Icon = item.icon;
-          const current = active === item.name;
+          const current = route.name === item.name;
           return (
             <button
               key={item.name}
               type="button"
               aria-current={current ? 'page' : undefined}
-              onClick={() => navigateNavItem(item, validRemembered, activityCount)}
+              onClick={() => navigateNavItem(item, remembered, activityCount)}
               className={`flex h-11 items-center gap-3 rounded-lg px-3 text-sm font-medium ${
                 current ? 'bg-raised text-fg' : 'text-muted hover:bg-raised/60 hover:text-fg'
               }`}

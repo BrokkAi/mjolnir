@@ -30,13 +30,13 @@ The Activity feed is the daemon's stored, ordered list of things a person should
 - [x] (2026-12-23 21:35Z) Milestone 1 implemented and committed as d17e29e1b1: a pending wakeup or cron job refuses a worker stop nobody asked for.
 - [x] (2026-12-23 21:45Z) Read-only research into alerts, idle reservation and wake paths on master 773c637624.
 - [x] (2026-12-23) Milestone 1 reviewed. One finding declined: a worker from before the change still loses its timers on the automatic replacement that installs it, because it reports them nowhere.
-- [ ] Milestone 2: worker reservation for parking, relay protocol 129 (completed: reservation, client, exact process start times on Windows and macOS, five review rounds; remaining: the review check-in on the second check before the stop, one more review, a run on the macOS and Windows machines).
+- [ ] Milestone 2: worker reservation for parking, relay protocol 129 (completed: reservation, client, exact process start times on Windows and macOS, one check instead of two, seven review rounds; remaining: the owner's answer to the review check-in after round 7, the push, a run on the macOS and Windows machines).
 - [x] (2026-12-23) Milestone 3 reviewed and on master as ab2b4d9283. One finding declined: the wake path could not start a top-level session yet, which was unreachable until Milestone 4.
-- [ ] Milestone 4: park and unpark in the controller and daemon, every input path wakes, stored alerts and transcript shown; off by default (completed: alerts, conversation and browser permissions of a parked session, on master as 8e0a068e59, with one finding declined because no top-level session can be parked before the wake paths exist; remaining: parking, waking, the setting, the idle check that starts a park).
-- [ ] Milestone 4b: the question to the agent and the `park` tool; still off by default.
-- [ ] Milestone 5: dashboard, web viewer, Settings, documentation; on by default at 50 minutes, once agents' answers have been measured.
-- [ ] Milestone 6: a session past the limit that has no worker, or whose worker is due for an automatic upgrade, is parked instead of started.
-- [ ] Milestone 7: end-to-end proof in an isolated instance.
+- [ ] Milestone 4: park and unpark in the controller and daemon, every input path wakes, stored alerts and transcript shown; off by default (completed: alerts, conversation and browser permissions of a parked session, on master as 8e0a068e59, with one finding declined because no top-level session can be parked before the wake paths exist; parking, waking, the setting and the sweep that asks and parks are implemented and tested; remaining: their review, which needs Milestone 2 on master first).
+- [ ] Milestone 4b: the question to the agent and the `park` tool; still off by default (completed: implementation and tests; remaining: review).
+- [ ] Milestone 5: dashboard, web viewer, Settings, documentation; on by default at 50 minutes, once agents' answers have been measured (completed: dashboard and web viewer, in review; the Settings row, documentation and the measurement script `tests/e2e/park_answers.py`; the measurement for Claude and Codex; remaining: the owner's answer to the review check-in after round 3, the reviews, the default).
+- [ ] Milestone 6: a session past the limit that has no worker, or whose worker is due for an automatic upgrade, is parked instead of started (completed: implementation and tests; remaining: review).
+- [ ] Milestone 7: end-to-end proof in an isolated instance (completed 2026-12-23 on the combined, unreviewed tree: every step of the milestone with Claude, including the dashboard, the web viewer and an imitated reboot; remaining: a repeat on the reviewed code).
 
 
 ## Surprises & Discoveries
@@ -81,6 +81,30 @@ The Activity feed is the daemon's stored, ordered list of things a person should
 - Observation: once the worker holds its barrier it answers no Antigravity refresh, so a second check that asks for one always refuses.
   Evidence: `onAntigravityRefresh` in `worker_runtime_unix_dispatch.go`, and `parkScanBlocker`; review round 5 of Milestone 2.
 
+- Observation: a worker stop signals the process group of every descendant, so on a system that hides a process's session marker it can end a job that has left the process tree. The scan did not count such a job.
+  Evidence: `stopSignalTree` in `go/internal/worker/worker_stop_posix.go`; review round 6 of Milestone 2; `TestAJobLeftInTheBridgesGroupIsWorkWithoutAParentOrAMarker`.
+
+- Observation: fencing an EC2 Spot host reserves its top-level sessions under the same operation kind as a park. A rule that hides parks from clients hid the fence as well.
+  Evidence: `reserveFenceGroup` in `go/internal/daemon/daemon_lifecycle.go`; review round 3 of the display change.
+
+- Observation: the sweep runs once a minute, so with a limit of one minute a finished session was asked after about two minutes and parked after about three. A prompt to a parked session was answered in 5 to 7 seconds; opening a terminal took 3.
+  Evidence: walk-through with real Claude and Codex sessions on 2026-12-23.
+
+- Observation: five finished sessions and their daemon used 48 processes and 1,479 MiB with Claude, 49 processes and 1,885 MiB with Codex. Parked, Codex left 3 processes and 122 MiB. Claude left 12 processes and 390 MiB, because one of the five ran a detached `sleep` and was rightly kept.
+  Evidence: the same walk-through; proportional memory from `/proc/<pid>/smaps_rollup`.
+
+- Observation: Claude Code's own timer (`CronCreate`) is invisible to Mjolnir. Only the question protects it. Claude named the timer in 7 of 7 sessions. Codex set its timer with mj-util, which the worker counts, so it was never asked.
+  Evidence: `park_answers.py`, situation `timer`.
+
+- Observation: no session was parked wrongly in 18 measured ones (13 Claude, 5 Codex; one session each for most situations), and none was kept wrongly. A question to Claude cost about 32,000 cached and 200 to 400 new input tokens, or about 100,000 to 140,000 cached and 700 to 1,400 new ones when it answered with the tool. Codex used 2,000 to 7,000 new and 16,000 to 21,000 cached ones.
+  Evidence: `park_answers.py` for Claude and Codex on 2026-12-23.
+
+- Observation: Codex keeps its turn open while a native sub-agent works, so such a session is never idle. The script reports that situation as not measured.
+  Evidence: the session stayed in its first turn for the ten minutes the script waits.
+
+- Observation: a job that Codex starts with `nohup setsid` inside its sandbox ends together with the command, so there is nothing a park could lose. Without the sandbox the job survives, and the worker's scan counts it.
+  Evidence: `codex sandbox` with `workspace-write` and with `danger-full-access`.
+
 
 ## Decision Log
 
@@ -104,6 +128,16 @@ The Activity feed is the daemon's stored, ordered list of things a person should
 - Decision: one reservation request, not three. `ReserveIdle` gains optional park terms at protocol 129. The branch's reserve, check and confirm requests, and its separate seal, are dropped. Rationale: `ReserveIdle` already serves sub-agent parking and automatic upgrades, is decided on the relay writer, and already has a step that prepares facts off the writer before deciding (the Antigravity inventory). The process scan fits that step. Parking then has the same guarantee as an automatic upgrade, plus the scan. Date/Author: 2026-12-23, Claude.
 
 - Decision: the worker measures idle time, as the time since the later of its own start and the moment it became idle. Rationale: one clock, no skew between hosts, and a session that was just woken is not parked again before a full interval. The interval also restarts when a terminal closes or a monitor or reviewer ends, although the journal does not show it: the question to the agent must not come the moment someone stops using the session. Date/Author: 2026-12-23, Claude.
+
+- Decision: one look at the running programs, not two. The worker lists them once, off the relay writer, and decides once on it; neither the worker nor the daemon repeats the check before the stop, and a repeated request with the same command ID is refused. Rationale: the agent has been asked first, the repeat always refused Antigravity (see Surprises), and the owner sees no need for it. A program that starts between the look and the stop is ended, as it is by a Suspend and by an automatic upgrade today. Date/Author: 2026-12-23, owner.
+
+- Decision: the scan counts exactly what stopping the worker would end: its descendants, the process groups of those, and processes that carry the session's marker. A process belongs to the agent program if it is the program itself, or if it ran before the session was ready and either sits under the running program or cannot be left over from an earlier start of it. Rationale: a rule stated in terms of the stop cannot miss something the stop reaches. Date/Author: 2026-12-23, Claude.
+
+- Decision: sessions past the limit whose worker is dead or due for an automatic upgrade are judged on stored facts alone; the worker's journal is not inspected first. Rationale: waking replays the journal, so nothing is lost, only announced later, and the inspection would start containers and add a second reader of the worker's state. EC2 host replacement is not a caller: its sessions are in Error and have no worker to replace. Date/Author: 2026-12-23, Claude.
+
+- Decision: fencing an EC2 Spot host gets an operation kind of its own. Clients see it as before; only a real park of a top-level session is hidden, because Work Complete is stored from the same projection before the worker stops. Date/Author: 2026-12-23, Claude.
+
+- Decision: clients learn from an optional `waking_sessions` field of the runtime metadata that a parked session is being started. There is no new wire kind and no protocol change. Rationale: an open dashboard from before the change refuses unknown kinds but tolerates unknown optional fields. Such a dashboard still closes the pane of a session that parks; restarting it cures that. Date/Author: 2026-12-23, Claude.
 
 - Decision: a session with a running non-harness process is never parked, and neither is one whose processes cannot be read. Rationale: parking must never end work. An unreadable process table is "unknown", not "none". Date/Author: 2026-12-23, Claude.
 
@@ -144,7 +178,7 @@ A wakeup or cron job set through Mjolnir's own tools is a timer in the worker pr
 
 In `go/internal/core/relay.go` add `RelayIdleParkProtocol = 129` and make it the current version. In `go/internal/core/relay_protocol.go` give `RelayRequestReserveIdle` an optional `Park` member holding `MinIdleMs`, omitted from the encoding when nil, and give the reservation's answer an optional English `Refused` reason, also omitted when nil. A request with `Park` set requires protocol 129 on both sides; the client in `go/internal/sessionruntime/worker_client_relay.go` must refuse to send it to an older worker with a typed error, and must never fall back to the plain request.
 
-In the worker, a `ReserveIdle` with `Park` is always treated as unrequested. Before the decision, off the relay writer, run the process scan with the live observer. Then, in one step on the writer, refuse if any of these holds: the shared verdict is not idle; a session terminal is open or a wakeup is scheduled; the session has been idle for less than `MinIdleMs`, measured from the later of the worker's start and `IdleSinceMs`; the scan failed, or found a running process; the harness launch or the relay's latest ordinal changed since the scan began. Otherwise submit the barrier as today. Repeating the request with an accepted command ID must check again, as it does now for monitors, so that work that appeared under the barrier refuses it. Port the Windows process reader from the old branch's `go/internal/worker/work_facts_windows.go` so that Windows sessions are covered by the same rule.
+In the worker, a `ReserveIdle` with `Park` is always treated as unrequested. Before the decision, off the relay writer, run the process scan with the live observer. Then, in one step on the writer, refuse if any of these holds: the shared verdict is not idle; a session terminal is open or a wakeup is scheduled; the session has been idle for less than `MinIdleMs`, measured from the later of the worker's start and `IdleSinceMs`; the scan failed, or found a running process; the harness launch or the relay's latest ordinal changed since the scan began. Otherwise submit the barrier as today. A park reservation is answered once: a request that repeats a handled command ID is refused. Port the Windows process reader from the old branch's `go/internal/worker/work_facts_windows.go` so that Windows sessions are covered by the same rule.
 
 Tests, in `go/internal/worker`: a live detached process refuses and its exit allows; an unreadable table refuses; a turn or process that begins between the scan and the decision refuses; a worker that just started refuses although `IdleSinceMs` is old; an older worker is never asked. One wire test for the new optional members against the protocol 128 shape.
 
@@ -208,7 +242,18 @@ The dashboard keeps a parked session's pane open, shows its stored transcript, a
 ### Milestone 6: do not start what would be parked
 
 
-When the daemon finds that a session's worker is dead, it relaunches it, and when a worker is older than the daemon and idle, it replaces it. If the session is past the idle limit and has no saved Claude jobs, record it as Parked instead of starting a worker. The rule uses only stored facts, since there is no worker to ask: the last turn ended normally, `last_turn_outcome_json.completed_at_ms` is older than the limit, nothing is running, queued or waiting for an answer, and no waking message is undelivered. `last_activity_at_ms` must not be used. A session without these facts is relaunched as today. This is what keeps a reboot, or starting an old instance such as `s58-judge`, from launching hundreds of idle sessions at once.
+Once sessions are parked, a reboot or a dormant instance starts nothing for them. What remains is the backlog from before: sessions recorded as Running that have been idle for days when this version is installed, when the host reboots, or when an old instance such as `s58-judge` is started. Without this step the daemon starts or replaces the worker of each, then asks each of them, with a cold prompt cache, a limit later.
+
+The rule is one function in the daemon, on stored facts only: the limit is on; the session is top-level, Running and owns its environment; its last turn ended as completed, longer ago than the limit (`last_turn_outcome_json.completed_at_ms`; never `last_activity_at_ms`); the stored projection shows no turn, queued prompt or open question; and the stored refusals of an ordinary park (`idleParkRefusal`: a failure, a live borrower, a startup prompt, a waking message) do not apply. A missing fact means "start it as today". So does a Claude session whose launch directory holds `.claude/scheduled_tasks.json`, or for which that cannot be checked.
+
+Two places ask it, and both then run the same housekeeping park operation as the sweep, which checks the rule again under its own admission:
+
+1. Dead worker: in `session_manager_recovery.go`, after the worker is proven dead, no launch is pending and before a restart intent is written. Recovery hands the session to the daemon, releases its own admission first, and does nothing else in that pass. There is no worker to reserve or stop, so the park only records the session as Parked. If the park is refused, the next pass recovers the worker as today.
+2. Automatic upgrade: in the upgrade supervisor, for a worker it has established it would replace. The park takes the reservation the upgrade would have taken, not the one with park terms, because workers from before protocol 129 cannot answer that one, and it ends exactly what the upgrade would have ended.
+
+What this gives up: the daemon may not have read the last events of a worker that died with the machine. They stay in the worker's journal and appear when the session wakes; a reply that finished in the last moment before a power loss can therefore go unannounced until then. Inspecting the journal on the target before every park was considered and dropped: it would start stopped containers and needs a second reader of the worker's state, for a case that needs an hour-old last turn and a newer, unread one.
+
+Tests: a dead worker's session past the limit comes back parked, wakes with its native session, and its unread alert is still there; one with a newer unfinished turn, a queued prompt or the limit off is started; an old-protocol worker due for an upgrade is parked and not replaced; input held during recovery wins.
 
 
 ### Milestone 7: prove it end to end

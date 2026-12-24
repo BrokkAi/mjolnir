@@ -362,8 +362,8 @@ func TestGoneSourceMoveGivesResumeHintWithoutTransition(t *testing.T) {
 		if len(prepared.QueuedCommands) != 0 {
 			t.Fatalf("legacy archive queue must replace current queued work: %+v", prepared.QueuedCommands)
 		}
-		recovery := *source
-		retainedCheckpoint := *source.Checkpoint
+		var fenced core.InPlaceMoveState
+		fenced.FenceDispatch("lost-store")
 		operation := core.MoveOperation{
 			AcceptedOrigins:              nil,
 			QuotaStopReason:              nil,
@@ -378,7 +378,7 @@ func TestGoneSourceMoveGivesResumeHintWithoutTransition(t *testing.T) {
 			GrantedKeys:                  nil,
 			GrantedEc2Rules:              nil,
 			InPlaceContinuationCommandID: nil,
-			InPlaceState:                 core.InPlaceMoveState{Kind: core.InPlaceMoveStateUnfenced},
+			InPlaceState:                 fenced,
 			DeferredEnvironmentChanges:   nil,
 			SourceSnapshot:               nil,
 			SourceCheckpointOnly:         false,
@@ -397,8 +397,8 @@ func TestGoneSourceMoveGivesResumeHintWithoutTransition(t *testing.T) {
 			DestinationNativeSessionID:   nil,
 			DestinationStoreID:           nil,
 			ConfigurationFingerprint:     "",
-			Checkpoint:                   &retainedCheckpoint,
-			RecoverySession:              &recovery,
+			Checkpoint:                   nil,
+			RecoverySession:              nil,
 			Queue:                        core.ResumeQueueDispositionDiscard,
 			Phase:                        core.MovePhaseFailed,
 			QueueAdmissionStarted:        false,
@@ -409,11 +409,11 @@ func TestGoneSourceMoveGivesResumeHintWithoutTransition(t *testing.T) {
 			Error:                        nil,
 		}
 		admissionUnwrap(t, store.SaveMoveOperation(&operation))
-		if !operation.HoldsSourceEnvironment() {
-			t.Fatal("the failed in-place Move does not hold the source environment")
+		if !operation.AwaitsWorkerReload() {
+			t.Fatal("the failed in-place Move does not await its worker")
 		}
 		// The missing repository can make provisioning fail, but Resume must
-		// get past the retained Move guard and release the dead worker fence.
+		// get past an in-place Move, which never holds the gone environment.
 		resumeErr := state.ResumeSession(ctx, client.ResumeSessionRequest{
 			SessionID:           session.ID,
 			WorkspaceID:         session.WorkspaceID,
@@ -429,9 +429,8 @@ func TestGoneSourceMoveGivesResumeHintWithoutTransition(t *testing.T) {
 		if resolved == nil {
 			t.Fatal("Resume deleted the Move row")
 		}
-		if resolved.HoldsSourceEnvironment() {
-			admissionSkipIfUnported(t, resumeErr)
-			t.Fatalf("Resume did not settle Move: %v", resumeErr)
+		if resumeErr != nil && strings.Contains(resumeErr.Error(), "retry Move") {
+			t.Fatalf("the in-place Move refused Resume: %v", resumeErr)
 		}
 	})
 }

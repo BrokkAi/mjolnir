@@ -58,7 +58,7 @@ func (o *WorkerRootOwner) SetReexecInheritance(inherit bool) (int, error) {
 
 // WorkerRootOwnerFromReexec recovers the descriptor carried by the worker's
 // own login re-exec.
-func WorkerRootOwnerFromReexec(root string, fd int) (*WorkerRootOwner, error) {
+func WorkerRootOwnerFromReexec(root string, fd int, attempt string) (*WorkerRootOwner, error) {
 	if fd < 3 {
 		return nil, errors.New("invalid worker root lock descriptor")
 	}
@@ -103,6 +103,7 @@ func WorkerRootOwnerFromReexec(root string, fd int) (*WorkerRootOwner, error) {
 		return nil, fmt.Errorf("retain inherited worker root ownership: %w", err)
 	}
 	owner := newWorkerRootOwner(root, lock)
+	owner.attempt = attempt
 	if _, err := owner.SetReexecInheritance(false); err != nil {
 		owner.Release()
 		return nil, err

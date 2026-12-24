@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { configureLanguage } from '../l10n';
@@ -6,7 +6,7 @@ import { getPriorityActivityEntries, useActivitySinceViewed } from '../stores/ac
 import { useSessionStore } from '../stores/useSessionStore';
 import { useTranscriptStore } from '../stores/useTranscriptStore';
 import { useUiStore } from '../stores/useUiStore';
-import { FakeEventSource, jsonResponse, liveRow, loadScreens, mockFetch, priorityActivity, priorityItem, snapshot, transcript } from '../test-utils';
+import { FakeEventSource, flush, jsonResponse, liveRow, loadScreens, mockFetch, priorityActivity, priorityItem, priorityNotifications, snapshot, transcript } from '../test-utils';
 
 beforeAll(loadScreens, 60_000);
 
@@ -79,6 +79,109 @@ describe('App shell', () => {
     act(() => useSessionStore.setState({ auth: 'signed_in', sessionsById: { s1: first }, meta: snapshot([], { meta: { priority_activity: priorityActivity([firstItem]) } }) }));
     expect(result.current).toBe(1);
     await act(async () => { await configureLanguage('en'); });
+  });
+
+  describe('the first screen of a bare URL', () => {
+    const answer = priorityItem({ id: 'reply:s1:r1', kind: 'follow_up', session_id: 's1', reasons: ['answer'], actions: { quick_reply: true, open_session: true } });
+    const waiting = { priority_notifications: priorityNotifications([answer]), priority_activity: priorityActivity([answer]) };
+    // The screen's own heading; the phone header above it repeats the name.
+    const heading = (name: string) => waitFor(() => within(screen.getByRole('main')).getByRole('heading', { level: 1, name }));
+    const setMeta = (meta: object) => act(() => useSessionStore.setState(state => ({ meta: state.meta && { ...state.meta, ...meta } })));
+
+    beforeEach(() => {
+      localStorage.removeItem('mj.web.selected_workspace');
+      useUiStore.setState({ route: { name: 'workspace' }, implicitRoute: true, selectedWorkspaceId: null, priorityTab: 'activity' });
+    });
+
+    it('is chosen once: attention that arrives or clears later does not switch it', async () => {
+      mockFetch({ '/api/v1/snapshot': () => jsonResponse(snapshot([liveRow('s1')])) });
+      const entries = history.length;
+      render(<App />);
+      // All workspaces has an empty hash too, so nothing in the URL changes to announce the choice.
+      await heading('Workspaces');
+      expect(useUiStore.getState()).toMatchObject({ route: { name: 'workspace' }, implicitRoute: false });
+      expect(location.hash).toBe('');
+      setMeta(waiting);
+      await flush();
+      await heading('Workspaces');
+
+      // Signing out keeps the chosen screen for the next sign-in.
+      act(() => useSessionStore.getState().handleSignedOut());
+      await act(() => useSessionStore.getState().boot());
+      await heading('Workspaces');
+      expect(history.length).toBe(entries);
+    });
+
+    it('waits for the sign-in, then replaces the bare history entry with Priority and stays there', async () => {
+      let signedIn = false;
+      mockFetch({
+        '/api/v1/snapshot': () => signedIn ? jsonResponse(snapshot([liveRow('s1')], { meta: waiting })) : new Response('', { status: 401 }),
+        '/api/v1/activity/read': () => jsonResponse({ read_through_seq: 1, high_water_seq: 1 }),
+        '/api/v1/sessions/s1/notification-message': () => jsonResponse({ session_id: 's1', text: 'Answer' }),
+      });
+      const entries = history.length;
+      render(<App />);
+      await screen.findByRole('heading', { name: 'Unlock Mjolnir' });
+      expect(useUiStore.getState().implicitRoute).toBe(true);
+      signedIn = true;
+      await act(() => useSessionStore.getState().boot());
+      await screen.findByRole('tablist', { name: 'Priority views' });
+      expect(location.hash).toBe('#priority');
+      expect(history.length).toBe(entries);
+      await flush();
+
+      // Back still closes an overlay opened over the replaced entry.
+      const close = vi.fn();
+      const unregister = useUiStore.getState().registerBackLayer(close);
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      expect(close).toHaveBeenCalledTimes(1);
+      act(unregister);
+
+      setMeta({ priority_notifications: priorityNotifications([]), priority_activity: priorityActivity([]) });
+      expect(screen.getByRole('tablist', { name: 'Priority views' })).toBeInTheDocument();
+    });
+
+    // Hard-won: #2202: a muted session's launch failure opened Priority, which does not list it.
+    it.each([[true, 'Workspaces'], [false, 'Priority']] as const)('opens where the only launch failure is listed (session muted: %s)', async (muted, name) => {
+      mockFetch({ '/api/v1/snapshot': () => jsonResponse(snapshot(
+        [liveRow('s1', { notifications_ignored: muted })],
+        { meta: { launch_failures: [{ id: 'launch-1', workspace_id: 'w1', session_id: 's1', error: 'No such image' }] } },
+      )) });
+      render(<App />);
+      await heading(name);
+      expect(screen.getByText('No such image')).toBeInTheDocument();
+    });
+
+    it('yields to a screen the hash names before its hashchange event has fired', async () => {
+      mockFetch({ '/api/v1/snapshot': () => new Response('', { status: 401 }) });
+      render(<App />);
+      await screen.findByRole('heading', { name: 'Unlock Mjolnir' });
+      act(() => {
+        location.hash = '#targets';
+        useSessionStore.getState().applySnapshot(snapshot([]));
+        useSessionStore.setState({ auth: 'signed_in' });
+      });
+      await flush();
+      expect(location.hash).toBe('#targets');
+      expect(useUiStore.getState().route).toEqual({ name: 'targets' });
+    });
+
+    it('opens the remembered workspace when nothing needs attention, and All workspaces if it is gone', async () => {
+      const workspaces = [{ id: 'w1', name: 'Alpha', last_opened_at: '2026-11-25T10:00:00Z' }];
+      mockFetch({ '/api/v1/snapshot': () => jsonResponse(snapshot([], { meta: { workspaces } })) });
+      useUiStore.setState({ selectedWorkspaceId: 'w1' });
+      const view = render(<App />);
+      await waitFor(() => expect(location.hash).toBe('#workspace/w1'));
+      expect(useUiStore.getState().route).toEqual({ name: 'workspace', workspaceId: 'w1' });
+      view.unmount();
+      await flush();
+      act(() => useSessionStore.getState().handleSignedOut());
+      history.replaceState(null, '', '/');
+      useUiStore.setState({ route: { name: 'workspace' }, implicitRoute: true, selectedWorkspaceId: 'gone' });
+      render(<App />);
+      await heading('Workspaces');
+      expect(useUiStore.getState().route).toEqual({ name: 'workspace' });
+    });
   });
 
   it('tells the person an upgrade is in progress', async () => {

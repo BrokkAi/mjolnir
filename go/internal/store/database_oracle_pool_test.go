@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -72,14 +73,20 @@ func TestOraclePoolRoundRetryAndAtomicSettlement(t *testing.T) {
 	}
 }
 
+// The owner is a parked orchestrator, so a waking answer also has to start it
+// and a quiet one has to wait.
 func TestOraclePoolQuietSettlementPersistsAcrossMembers(t *testing.T) {
 	if !delegationIsolated(t, "MJ_TEST_POOL_QUIET", "pool-quiet", "TestOraclePoolQuietSettlementPersistsAcrossMembers") {
 		return
 	}
 	writer := InstallIsolatedTestWriter()
 	defer writer.Shutdown()
-	owner := session("pool-parent", "project")
-	delegationMust(t, SaveSession(&owner))
+	lead, owner := session("lead", "project"), session("pool-parent", "project")
+	lead.State, owner.State = core.SessionStateRunning, core.SessionStateParked
+	delegationMust(t, SaveSession(&lead))
+	relation := testSubagent(lead.ID, owner.ID)
+	relation.Orchestrator = true
+	delegationMust(t, SaveSubagentSession(&owner, &relation))
 	for _, tc := range []struct {
 		name                  string
 		firstQuiet, lastQuiet bool
@@ -135,6 +142,12 @@ func TestOraclePoolQuietSettlementPersistsAcrossMembers(t *testing.T) {
 			}
 			if wake != tc.wantWake || event.Wake != tc.wantWake || unpark != tc.wantWake {
 				t.Fatalf("outbox wake = %v, event wake = %v, unpark = %v; want %v", wake, event.Wake, unpark, tc.wantWake)
+			}
+			entries, err := DeliverableMailboxEvents(10)
+			delegationMust(t, err)
+			deliverable := slices.ContainsFunc(entries, func(entry MailboxOutboxEntry) bool { return entry.EventKey == event.Key })
+			if deliverable != tc.wantWake {
+				t.Fatalf("answer reaches the parked orchestrator = %v, want %v", deliverable, tc.wantWake)
 			}
 		})
 	}
