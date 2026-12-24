@@ -1,6 +1,6 @@
 import { t, tf, tn } from '../l10n';
 import type { ContainerSizeSource, HostContainerSize, SessionResourceAllocation, ViewerTarget } from '../api/types';
-import { GIB, displayGiB, formatGiB, parseGiB } from './gib';
+import { GIB, displayGiB, displayGiBLimit, formatGiB, parseGiB } from './gib';
 
 export const MIN_CPUS = 2;
 export const MIN_MEMORY_GIB = 4;
@@ -72,7 +72,7 @@ export function readSizeEdit(edit: SizeEdit, target?: ViewerTarget): { size?: Ho
   const cpus = Number(edit.cpu);
   if (!Number.isInteger(cpus)) return { error: tf('CPU must be a whole number of at least %d.', MIN_CPUS) };
   const limit = hostTotals(target);
-  const memory = parseGiB(edit.memory, limit?.memory_bytes);
+  const memory = parseGiB(edit.memory);
   if (memory === null) return { error: t('Memory must be a positive number of GiB.') };
   const size = { cpus, memory_bytes: memory };
   const tooSmall = belowMinimum(size);
@@ -83,7 +83,7 @@ export function readSizeEdit(edit: SizeEdit, target?: ViewerTarget): { size?: Ho
     };
   }
   if (limit && memory > limit.memory_bytes) {
-    return { error: tf('Memory exceeds the %s GiB on this host.', displayGiB(limit.memory_bytes)) };
+    return { error: tf('Memory exceeds the %s GiB on this host.', displayGiBLimit(limit.memory_bytes)) };
   }
   return { size, error: '' };
 }
@@ -98,6 +98,6 @@ export function newContainerRefusal(size: HostContainerSize, target?: ViewerTarg
     return t('Mjolnir cannot compute the RAM left on this host because a live container has no recorded size.');
   }
   return size.memory_bytes > capacity.remaining.memory_bytes
-    ? tf('This host has %s GiB of RAM left; choose less.', displayGiB(capacity.remaining.memory_bytes))
+    ? tf('This host has %s GiB of RAM left; choose less.', displayGiBLimit(capacity.remaining.memory_bytes))
     : '';
 }

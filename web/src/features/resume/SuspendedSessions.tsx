@@ -17,7 +17,7 @@ import { selectDetailLoading, selectDetailError, selectSessionRowOr, useRetained
 import { useUiStore } from '../../stores/useUiStore';
 import { MountsEditor } from '../new-session/MountsEditor';
 import { RawConversionPreview } from './RawConversionPreview';
-import { formatGiB, parseGiB } from '../gib';
+import { displayGiBLimit, formatGiB, parseGiB } from '../gib';
 import { activeLocale, t, tc, tf, tn } from '../../l10n';
 
 export interface SuspendedSessionsProps {
@@ -227,29 +227,29 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
       : 0;
   const incompatible = detail?.incompatible_resume_targets ?? [];
 
-  const sizeLimit = target?.container_capacity?.total ?? target?.container_host_limits;
   const allocation = useMemo(() => {
     if (target?.resource_allocation_kind !== 'container' || !overrideSize) return null;
     const cpus = Number(cpuText);
-    const memory = parseGiB(memoryText, sizeLimit?.memory_bytes);
+    const memory = parseGiB(memoryText);
     if (!Number.isInteger(cpus) || cpus < 1 || memory === null) return null;
     return { kind: 'container' as const, cpus, memory_bytes: memory };
-  }, [target, sizeLimit, overrideSize, cpuText, memoryText]);
+  }, [target, overrideSize, cpuText, memoryText]);
 
   const allocationError = useMemo(() => {
     if (target?.resource_allocation_kind !== 'container' || !overrideSize) return '';
     const cpus = Number(cpuText);
-    const memory = parseGiB(memoryText, sizeLimit?.memory_bytes);
+    const memory = parseGiB(memoryText);
     if (!Number.isInteger(cpus) || cpus < 1) return tf('CPU must be a whole number of at least %d.', 1);
     if (memory === null) return t('Memory must be a positive number of GiB.');
-    if (sizeLimit && cpus > sizeLimit.cpus) {
-      return tn(sizeLimit.cpus, 'CPU exceeds the %d CPU on this host.', 'CPU exceeds the %d CPUs on this host.', sizeLimit.cpus);
+    const limit = target.container_capacity?.total ?? target.container_host_limits;
+    if (limit && cpus > limit.cpus) {
+      return tn(limit.cpus, 'CPU exceeds the %d CPU on this host.', 'CPU exceeds the %d CPUs on this host.', limit.cpus);
     }
-    if (sizeLimit && memory > sizeLimit.memory_bytes) {
-      return tf('Memory exceeds the %s GiB on this host.', formatGiB(sizeLimit.memory_bytes));
+    if (limit && memory > limit.memory_bytes) {
+      return tf('Memory exceeds the %s GiB on this host.', displayGiBLimit(limit.memory_bytes));
     }
     return '';
-  }, [target, sizeLimit, overrideSize, cpuText, memoryText]);
+  }, [target, overrideSize, cpuText, memoryText]);
 
   const conversionBlocked = preflight?.kind === 'converting-raw-checkout' && !conversionAcknowledged;
   const canResume = Boolean(

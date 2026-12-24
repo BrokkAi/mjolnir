@@ -11,7 +11,7 @@ import type {
 import { useSessionStore } from '../../../stores/useSessionStore';
 import { useUiStore } from '../../../stores/useUiStore';
 import { jsonResponse, liveRow, mockFetch, snapshot } from '../../../test-utils';
-import { formatGiB } from '../../gib';
+import { displayGiBLimit, formatGiB, parseGiB } from '../../gib';
 import NewSessionView from '../NewSessionView';
 
 const GIB = 1024 ** 3;
@@ -341,7 +341,12 @@ describe('new session wizard', () => {
   });
 
   it('formats fractional GiB without gluing the whole and fraction digits together', () => {
-    expect([4, 4.5, 0.5, 1.25].map(gib => formatGiB(gib * GIB))).toEqual(['4', '4.5', '0.5', '1.25']);
+    expect([4, 4.5, 0.5, 1.25, 10].map(gib => formatGiB(gib * GIB))).toEqual(['4', '4.5', '0.5', '1.25', '10']);
+    // A field nobody typed in reads back as the bytes it was filled from.
+    const sizes = [1, GIB - 1, GIB + 1, 33_608_118_272, 2 ** 40 + 1, 2 ** 50 - 1];
+    expect(sizes.map(bytes => parseGiB(formatGiB(bytes)))).toEqual(sizes);
+    // The most a message says can be typed is accepted.
+    expect(displayGiBLimit(31.3 * GIB - 1000)).toBe('31.2999');
   });
 
   it('scopes Auto Primary delegation models and ignores stale effort responses', async () => {
@@ -635,7 +640,7 @@ describe('new session wizard', () => {
     });
 
     it('keeps all of the host memory when only the CPU is typed, and drops both on another target', async () => {
-      // Shown as 31.3 GiB, which is more than the host has when read back.
+      // Rounded for reading this is 31.3 GiB, which is more than the host has.
       const memory_bytes = Math.round(31.3 * GIB) - 1000;
       publish(2, { container_host_limits: { cpus: 8, memory_bytes } });
       render(<NewSessionView workspaceId="w1" />);
@@ -646,7 +651,7 @@ describe('new session wizard', () => {
       };
       edit();
       for (const id of ['t2', 't1']) fireEvent.change(screen.getByLabelText('Target'), { target: { value: id } });
-      shows(6, 31.3);
+      shows(6, memory_bytes / GIB);
       expect(screen.getByLabelText('Remember this size for this host')).not.toBeChecked();
 
       edit();
