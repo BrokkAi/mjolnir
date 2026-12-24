@@ -224,11 +224,13 @@ func TestRefusedStartupInputEndsItsStepAndIsNeverLost(t *testing.T) {
 	}
 	sevenImages := startupRefusalImageDraft(7)
 	malformed := `{"Prompt":{"text":"cut off`
+	damagedReceipts := core.ChatDraftPrefix + `{"text":"plain words","images":[],"pending":5}`
 	for _, tc := range []struct{ name, sessionDraft, stepJSON, saved string }{
 		{"merged", "typed since", promptJSON("queued", "queued"), ""},
 		{"too-many-images", sevenImages, promptJSON("seven more", sevenImages), sevenImages},
 		{"unreadable-session-draft", core.ChatDraftPrefix + "broken", promptJSON("queued", "queued"), "queued"},
-		{"unreadable-both", core.ChatDraftPrefix + "broken", promptJSON("plain words", core.ChatDraftPrefix+"also broken"), "plain words"},
+		{"unreadable-both", core.ChatDraftPrefix + "broken", promptJSON("plain words", core.ChatDraftPrefix+"also broken"), "plain words\n\n" + core.ChatDraftPrefix + "also broken"},
+		{"damaged-receipts", "typed since", promptJSON("plain words", damagedReceipts), "plain words\n\n" + damagedReceipts},
 		{"malformed-step", "typed since", malformed, malformed},
 		{"unknown-step", "typed since", `{"FromTheFuture":{"text":"words"}}`, `{"FromTheFuture":{"text":"words"}}`},
 		{"empty-step", "typed since", "", ""},

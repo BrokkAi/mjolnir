@@ -463,8 +463,12 @@ func mergeRefusedStartupInput(existing, commandID, stepJSON string) (merged, inp
 	}
 	input, err = core.RemoveStartupReceipt(prompt.draft(), commandID)
 	if err != nil {
-		// The composer state is damaged, but the words are also saved plainly.
-		input = prompt.Text
+		// The composer's form is damaged. The words are also saved plainly, so
+		// lead with those, and keep the damaged form for what else it holds.
+		if prompt.EncodedDraft == nil {
+			return "", prompt.Text, err
+		}
+		return "", prompt.Text + "\n\n" + *prompt.EncodedDraft, err
 	}
 	if input == "" {
 		return existing, "", nil

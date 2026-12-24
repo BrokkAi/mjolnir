@@ -1223,6 +1223,9 @@ type startupRetry struct {
 	// accepted the step.
 	uncertain bool
 	panicked  bool
+	// refusal is why the step will not be delivered, once that is decided.
+	// Until its settlement is saved, only the settlement is tried again.
+	refusal *l10n.Message
 }
 
 func (s *startupRetry) reach(commandID string) {
@@ -1737,10 +1740,7 @@ func (r *RuntimeState) isSeededChildStartup(sessionID string, step *store.Startu
 // reconciles until the worker's receipt decides; running out of attempts
 // proves no refusal. An optional setting never waits on that: a lost
 // acknowledgement settles it at once.
-func (r *RuntimeState) startupOutcomeUncertain(sessionID string, step *store.StartupDelivery, decoded store.StartupStep) bool {
-	if r.isSeededChildStartup(sessionID, step) {
-		return true
-	}
+func startupOutcomeUncertain(step *store.StartupDelivery, decoded store.StartupStep) bool {
 	if step.Phase != "delivering" {
 		return false
 	}
@@ -1765,8 +1765,6 @@ func startupRefused(step *store.StartupDelivery, decoded store.StartupStep, err 
 	var refused client.Refused
 	return isPrompt && errors.As(err, &refused)
 }
-
-var errStartupRejectionHeld = errors.New("child worker already accepted work; startup rejection held")
 
 // settleRefusedStartupStep ends a step that will not be delivered: an API
 // group fails so its client's wait answers, a user's prompt goes back to
@@ -1967,20 +1965,30 @@ func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, c
 	case "cancelling":
 		return true, r.finishStartupStep(ctx, step, "dismissed")
 	}
+	// Initial worker input is already in the worker's FIFO. This
+	// daemon owns only its durable receipt monitoring, including after
+	// a fast first turn has finished and the child has parked.
+	workerInitial := r.isSeededChildStartup(sessionID, step)
 	refuse := func(decoded store.StartupStep, words l10n.Message) (bool, error) {
+		retry.refusal = &words
 		settled, err := r.settleRefusedStartupStep(ctx, sessionID, step, decoded, words)
-		if err == nil && !settled {
-			retry.uncertain = true
-			err = errStartupRejectionHeld
+		switch {
+		case err != nil || settled:
+			return err == nil, err
+		case workerInitial && step.Phase == "delivering":
+			// The child went on without this setting. Proceed to observing
+			// the seeded brief without resubmitting it.
+			return true, r.acceptStartupStep(ctx, step, nil)
 		}
-		return err == nil, err
+		retry.uncertain = true
+		return false, errors.New("child worker already accepted work; startup rejection held")
 	}
 	decoded, err := store.UnmarshalStartupStep([]byte(step.StepJSON))
 	if err != nil {
 		// The payload never changes, so no later attempt can read it.
 		more, settleErr := refuse(nil, l10n.Msg("%s", "invalid durable startup step: "+err.Error()))
 		if settleErr == nil {
-			slog.Error("a saved startup step could not be read and was not delivered", "session_id", sessionID, "command_id", step.CommandID, "error", err)
+			slog.Error("a saved startup step could not be read; it was given up", "session_id", sessionID, "command_id", step.CommandID, "error", err)
 		}
 		return more, settleErr
 	}
@@ -2000,14 +2008,13 @@ func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, c
 	if err != nil || hold == sessionMessageHoldSettled {
 		return err == nil, err
 	}
-	uncertain := r.startupOutcomeUncertain(sessionID, step, decoded)
+	if retry.refusal != nil {
+		return refuse(decoded, *retry.refusal)
+	}
+	uncertain := workerInitial || startupOutcomeUncertain(step, decoded)
 	if retry.failures >= startupStepAttempts && !uncertain {
 		return refuse(decoded, l10n.Msg("startup delivery gave up after %d attempts: %s", startupStepAttempts, retry.lastError))
 	}
-	// Initial worker input is already in the worker's FIFO. This
-	// daemon owns only its durable receipt monitoring, including after
-	// a fast first turn has finished and the child has parked.
-	workerInitial := r.isSeededChildStartup(sessionID, step)
 	var handle *sessionruntime.ManagedSessionHandle
 	if !workerInitial {
 		ready, gate, err := r.waitForReadySession(cancel, sessionID, step.CommandID, moveOrigin)
@@ -2054,6 +2061,16 @@ func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, c
 			return false, err
 		}
 	}
+	// A delivering retry may already have been accepted. Only the
+	// worker's receipt can decide that case, even if destination
+	// capabilities changed in the meantime.
+	if prompt, ok := decoded.(store.StartupStepPrompt); ok && step.Phase == "pending" && handle != nil {
+		hasImage := slices.ContainsFunc(prompt.Prompt, func(block schema.ContentBlock) bool { return block.Image != nil })
+		view := handle.View.Borrow()
+		if hasImage && (view.Snapshot == nil || !view.Snapshot.Operational.Get().AcceptsPromptImages()) {
+			return refuse(decoded, l10n.Msg("%s", "the destination harness does not support image prompts"))
+		}
+	}
 	claimed, err := blocking(ctx, func() (bool, error) { return store.ClaimStartupDelivery(commandID) })
 	if err != nil {
 		return false, err
@@ -2063,51 +2080,40 @@ func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, c
 	if !claimed {
 		return true, nil
 	}
-	// A delivering retry may already have been accepted. Only the
-	// worker's receipt can decide that case, even if destination
-	// capabilities changed in the meantime.
-	unsupportedImage := false
-	if prompt, ok := decoded.(store.StartupStepPrompt); ok && step.Phase == "pending" && prompt.Prompt != nil && handle != nil {
-		hasImage := slices.ContainsFunc(prompt.Prompt, func(block schema.ContentBlock) bool { return block.Image != nil })
-		view := handle.View.Borrow()
-		unsupportedImage = hasImage && (view.Snapshot == nil || !view.Snapshot.Operational.Get().AcceptsPromptImages())
-	}
+	redelivery := step.Phase == "delivering"
+	step.Phase = "delivering"
 	var ordinal uint64
 	var accepted bool
-	var outcomeErr error
-	switch {
-	case workerInitial:
-		ordinal, accepted, outcomeErr = r.observeWorkerStartupStep(cancel, sessionID, decoded, commandID)
-	case unsupportedImage:
-		outcomeErr = &errorContext{message: "the destination harness does not support image prompts", cause: client.Refused{}}
-	default:
-		ordinal, accepted, outcomeErr = r.runStartupStep(cancel, sessionID, handle, decoded, commandID, step.Phase == "delivering")
+	if workerInitial {
+		ordinal, accepted, err = r.observeWorkerStartupStep(cancel, sessionID, decoded, commandID)
+	} else {
+		ordinal, accepted, err = r.runStartupStep(cancel, sessionID, handle, decoded, commandID, redelivery)
 	}
-	if outcomeErr != nil {
-		if cancel.Err() != nil {
-			return false, cancel.Err()
-		}
-		if !startupRefused(step, decoded, outcomeErr) {
-			retry.uncertain = uncertain
-			return false, outcomeErr
-		}
-		more, err := refuse(decoded, l10n.Msg("%s", errorChainText(outcomeErr)))
-		if !workerInitial || !errors.Is(err, errStartupRejectionHeld) {
-			return more, err
-		}
-		// Proceed to observing the seeded brief without resubmitting it.
-		ordinal, accepted = 0, false
+	switch {
+	case err == nil:
+	case cancel.Err() != nil:
+		return false, cancel.Err()
+	case startupRefused(step, decoded, err):
+		return refuse(decoded, l10n.Msg("%s", errorChainText(err)))
+	default:
+		retry.uncertain = uncertain
+		return false, err
 	}
 	var acceptedOrdinal *uint64
 	if accepted {
 		acceptedOrdinal = &ordinal
 	}
+	return true, r.acceptStartupStep(ctx, step, acceptedOrdinal)
+}
+
+// acceptStartupStep records that the worker has the step, and finishes it.
+func (r *RuntimeState) acceptStartupStep(ctx context.Context, step *store.StartupDelivery, ordinal *uint64) error {
 	if _, err := blocking(ctx, func() (struct{}, error) {
-		return struct{}{}, store.SetStartupDeliveryAccepted(commandID, acceptedOrdinal)
+		return struct{}{}, store.SetStartupDeliveryAccepted(step.CommandID, ordinal)
 	}); err != nil {
-		return false, fmt.Errorf("delivery accepted but settlement failed: %w", err)
+		return fmt.Errorf("delivery accepted but settlement failed: %w", err)
 	}
-	return true, r.finishStartupStep(ctx, step, "done")
+	return r.finishStartupStep(ctx, step, "done")
 }
 
 // finishStartupStep writes the final phase of a step whose outcome is known.
