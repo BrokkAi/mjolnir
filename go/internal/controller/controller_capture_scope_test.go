@@ -285,7 +285,7 @@ func runCaptureScopeModes(t *testing.T, modes []string, holdBoot func(t *testing
 		executor.refuseStart = true
 		previous := *controller.State.Sessions.Index(id)
 		_, err := store.RunAdmitted(ctx, &admission, id, func(ctx context.Context) (bool, error) {
-			return controller.restartRetainedMoveSource(ctx, &admission, id, &previous, executor)
+			return controller.restartRetainedMoveSource(ctx, &admission, &operation, &previous, executor)
 		})
 		if !errors.Is(err, errScopeHarnessStart) {
 			t.Fatalf("the rollback did not reach the harness start: %v", err)

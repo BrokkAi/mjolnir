@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { copyFileSync, appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { chmodSync, copyFileSync, appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -143,13 +143,22 @@ test('the PowerShell installer installs, upgrades a running mj.exe, and refuses 
 // An installation of "old" files. `run` replaces them with a release whose files
 // read `text`, through the installer's own function. `hook` is PowerShell that
 // runs first. It can hold files and wrap Move-MjFile, which makes each move.
-function installation(t, { missing } = {}) {
+function installation(t, { missing, readOnlyLock } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'mj-install-ps1-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => {
+    // Windows can refuse to delete a read-only file.
+    const lockFile = join(dir, 'bin', lockName);
+    if (readOnlyLock && existsSync(lockFile)) chmodSync(lockFile, 0o666);
+    rmSync(dir, { recursive: true, force: true });
+  });
   const names = ['mj.exe', 'mj-voice-worker.exe', 'mj-worker.exe'];
   const bin = join(dir, 'bin');
   mkdirSync(bin);
   for (const name of names) if (name !== missing) writeFileSync(join(bin, name), 'old');
+  if (readOnlyLock) {
+    writeFileSync(join(bin, lockName), '');
+    chmodSync(join(bin, lockName), 0o444);
+  }
   function run(hook, { text = 'new', onOutput = () => {} } = {}) {
     const release = join(dir, text);
     mkdirSync(release);
@@ -224,8 +233,10 @@ $held = Open-Unshared $installedMj`);
   assert.deepEqual(f.files(), { 'mj.exe': 'old', 'mj-voice-worker.exe': 'old' });
 });
 
-test('the PowerShell installer waits for another one in the same directory', windowsOnly, async t => {
-  const f = installation(t);
+// The installer may not write to a read-only lock file, as with one that another
+// user created, and locks it all the same (#2526).
+for (const readOnlyLock of [false, true]) test(`the PowerShell installer waits for another one in the same directory${readOnlyLock ? ' when the lock file is read-only' : ''}`, windowsOnly, async t => {
+  const f = installation(t, { readOnlyLock });
   const go = join(f.dir, 'go');
   // The first installer stops between two moves until the second one waits.
   let second;
