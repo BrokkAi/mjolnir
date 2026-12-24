@@ -429,18 +429,17 @@ Enter open                                                                      
 === non-container session commands (120x44) ===
 ╭ Workspaces ──                                                                                          ──────────────╮
 │ default                                                                                                              │
-╰──────────────  ╭ × ✦ Commands ───────────────────────────────────────────────────────── 46 commands ╮                │
+╰──────────────  ╭ × ✦ Commands ───────────────────────────────────────────────────────── 45 commands ╮                │
 ╭ Sessions ────  │Search commands…                                                                    │                │
 │ Create   Open  │  ACP pretty name  ───────────────────────────────────────────────────────────────  │                │
-│                │› Restart agent                                                                    ▐│                │
-│  Priority — n  │  Rename session                                                    ctrl+b shift+t ▐│                │
-│                │  Changed files — The session's target is not running.                    ctrl+b d ▐│                │
-│hel ──────────  │  Ignore notifications                                                             ▐│                │
-│› ■ ACP pretty  │  Interrupt turn — No turn is running.                                    ctrl+b i ▐│                │
-│  Stopped  loc  │  Interrupt all — No turn is running here or in its sub-agents.                    ▐│                │
-│  │ No message  │  Session actions…                                                    . / ctrl+b . ▐│                │
-│  │             │  Sub-agents — This session has no sub-agents.                      ctrl+b shift+a ▐│                │
-│                │  Change workspace… — There is no other workspace.                                 ▐│                │
+│                │› Rename session                                                    ctrl+b shift+t ▐│                │
+│  Priority — n  │  Changed files — The session's target is not running.                    ctrl+b d ▐│                │
+│                │  Ignore notifications                                                             ▐│                │
+│hel ──────────  │  Interrupt turn — No turn is running.                                    ctrl+b i ▐│                │
+│› ■ ACP pretty  │  Interrupt all — No turn is running here or in its sub-agents.                    ▐│                │
+│  Stopped  loc  │  Session actions…                                                    . / ctrl+b . ▐│                │
+│  │ No message  │  Sub-agents — This session has no sub-agents.                      ctrl+b shift+a ▐│                │
+│  │             │  Change workspace… — There is no other workspace.                                 ▐│                │
 │                │  Copy session ID                                                                  ▐│                │
 │                │  Destroy session…                                                                 ▐│                │
 │                │  Sessions pane  ───────────────────────────────────────────────────────────────── ▐│                │
@@ -454,19 +453,20 @@ Enter open                                                                      
 │                │  Previous pane                                                   ctrl+b shift+tab ▐│                │
 │                │  Pane size                                                         ctrl+b shift+z ▐│                │
 │                │  Pane preset                                                             ctrl+b b ▐│                │
-│                │  Settings  ────────────────────────────────────────────────────────────────────── ││                │
-│                │  Manage agent profiles                                                            ││                │
-│                │  Add machine                                                                      ││  ──────────────╯
-│                │  Manage machines                                                                  ││  ──────────────╮
-│                │  Manage runtimes                                                                  ││                │
+│                │  Settings  ────────────────────────────────────────────────────────────────────── ▐│                │
+│                │  Manage agent profiles                                                            ▐│                │
+│                │  Add machine                                                                      ││                │
+│                │  Manage machines                                                                  ││  ──────────────╯
+│                │  Manage runtimes                                                                  ││  ──────────────╮
 │                │  Open settings                                                           ctrl+b s ││                │
-│                │  Next spinner style                                                               ││  ──────────────╯
-│                │  Anywhere  ────────────────────────────────────────────────────────────────────── ││  ─────── ▁   ▄ ╮
-│                │  Show Priority                                                     ctrl+b shift+p ││    Add machine │
-│                │  Go AFK                                                                           ││  ──────────────╯
-│                │  Rename workspace…                                                 ctrl+b shift+w ││  ─────── ▁   ▄ ╮
-│                │  Delete workspace…                                                 ctrl+b shift+d  │                │
-│                │Restart the worker and harness inside the existing environment.                     │                │
+│                │  Next spinner style                                                               ││                │
+│                │  Anywhere  ────────────────────────────────────────────────────────────────────── ││  ──────────────╯
+│                │  Show Priority                                                     ctrl+b shift+p ││  ─────── ▁   ▄ ╮
+│                │  Go AFK                                                                           ││    Add machine │
+│                │  Rename workspace…                                                 ctrl+b shift+w ││  ──────────────╯
+│                │  Delete workspace…                                                 ctrl+b shift+d ││  ─────── ▁   ▄ ╮
+│                │  Sessions                                                                ctrl+b g  │                │
+│                │Give the selected session your own title.                                           │                │
 │                │  Run                                                                               │                │
 │                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
 ╰──────────────                                                                                          ──────────────╯

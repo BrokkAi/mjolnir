@@ -1361,6 +1361,27 @@ func (s SessionState) IsActive() bool {
 	}
 }
 
+// AdmitsRestart reports whether a session in this state may be asked to
+// restart its agent. Restart replaces the worker inside the session's
+// environment, which an inactive session has given up. A stopped record can
+// still name its target while cleanup is deferred, so the target does not
+// answer this. The published offer and the daemon's admission both ask here.
+func (s SessionState) AdmitsRestart() bool { return s.IsActive() }
+
+// RestartRefusal is why a session whose state does not admit a Restart cannot
+// take one, and what to do instead. A lost session can be resumed from its
+// recovery copy as a suspended one can.
+func RestartRefusal(sessionID string, state SessionState, hasRecoveryCopy bool) Refusal {
+	switch {
+	case hasRecoveryCopy && state == SessionStateStopped:
+		return RefusalPreconditionf("This session is suspended, so it has no running agent to restart. Resume it with `mj resume --session %s`.", sessionID)
+	case hasRecoveryCopy && state == SessionStateLost:
+		return RefusalPreconditionf("This session was lost, so it has no running agent to restart. Resume it with `mj resume --session %s`.", sessionID)
+	default:
+		return RefusalPreconditionf("This session is not running and cannot be resumed, so it has no agent to restart. Remove it with `mj destroy --session %s`.", sessionID)
+	}
+}
+
 // CanReceiveChildWork reports whether a managed child in this state can
 // still be given work: not failed, lost, stopped or on its way out. A
 // parked child wakes for it.
