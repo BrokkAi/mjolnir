@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -92,6 +93,35 @@ func BenchmarkPriorityFrame(b *testing.B) {
 			})
 			run("resize", func(i int) { newRatatuiTestTerminal(240-i%2, 70).drawPriority(d, nil) })
 		}
+	}
+}
+
+// BenchmarkPriorityLoadedTranscripts draws unchanged frames whose 500 cards
+// name the last message of 100 loaded transcripts of 3,400 entries each.
+func BenchmarkPriorityLoadedTranscripts(b *testing.B) {
+	d := priorityBenchDashboard(500, PriorityTabActivity)
+	const entries = 3400
+	for s := range 100 {
+		items := make([]*core.TranscriptItem, entries)
+		for i := range items {
+			items[i] = agentMessage(uint64(i+1), fmt.Sprintf("message %d", i+1))
+		}
+		session := materializedSessionFor(fmt.Sprintf("b%d", s), items)
+		d.ApplyMaterializedSession(&session)
+	}
+	items := slices.Clone(d.activity.activity.Items)
+	for i := range items {
+		items[i].Message = &core.PriorityMessageRef{MessageID: fmt.Sprintf("item-%d", entries), Revision: 1}
+	}
+	setTestPriority(d, nil, items)
+	if text := d.selectedNotificationText(&d.priorityDeck()[0]); text != fmt.Sprintf("message %d", entries) {
+		b.Fatalf("the card shows %q, not its loaded message", text)
+	}
+	terminal := newRatatuiTestTerminal(240, 70)
+	terminal.drawPriority(d, nil)
+	b.ReportAllocs()
+	for b.Loop() {
+		terminal.drawPriority(d, nil)
 	}
 }
 
