@@ -786,6 +786,9 @@ func TestCtrlCTypedDuringTheQuestionsEndsTheEntry(t *testing.T) {
 		{"after a whole answer", fakeBackgroundQuery, fakeBackgroundAnswer + "\x03"},
 		{"after Escape", fakeBackgroundQuery, "\x1b\x03"},
 		{"twice", fakeBackgroundQuery, "\x03\x03"},
+		// An earlier program may have left the Kitty protocol on.
+		{"Kitty at the background question", fakeBackgroundQuery, "\x1b[99;5u"},
+		{"Kitty at the keyboard question", fakeKeyboardQuery, "\x1b[99;5u"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			terminal := newFakeTerminal(t, 80, 24, true)
@@ -819,6 +822,42 @@ func TestCtrlCTypedDuringTheQuestionsEndsTheEntry(t *testing.T) {
 				t.Errorf("the interrupted entry took the screen: %q", written)
 			}
 			claimTerminalNotices().Close()
+		})
+	}
+}
+
+// Other keys that the Kitty protocol reports with Ctrl and C, or with the same
+// final byte, do not end the entry.
+func TestKeysLikeCtrlCDuringTheQuestionsDoNotEndTheEntry(t *testing.T) {
+	for _, test := range []struct{ name, typed string }{
+		{"Ctrl+Shift+C", "\x1b[99;6u"},
+		{"the release of Ctrl-C", "\x1b[99;5:3u"},
+		{"a letter u", "u"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			terminal := newFakeTerminal(t, 80, 24, true)
+			terminal.mu.Lock()
+			terminal.unanswered = fakeBackgroundQuery
+			terminal.mu.Unlock()
+			interrupted := false
+			guard := &terminalGuard{console: terminal.console, interrupt: func() { interrupted = true }}
+			t.Cleanup(guard.close)
+			entered := make(chan error, 1)
+			go func() { entered <- guard.enter(context.Background(), askFakeBackground) }()
+			terminal.waitWritten("the question", func(w string) bool { return strings.HasSuffix(w, fakeBackgroundQuery) })
+			// The answer follows the key, so the question ends without a wait.
+			terminal.typed(test.typed + fakeBackgroundAnswer)
+			select {
+			case err := <-entered:
+				if err != nil {
+					t.Fatalf("the entry ended with %v", err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the entry did not end")
+			}
+			if interrupted {
+				t.Fatalf("%q counted as Ctrl-C", test.typed)
+			}
 		})
 	}
 }
