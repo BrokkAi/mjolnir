@@ -20,6 +20,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -399,6 +400,10 @@ type CommandSpec struct {
 	// cancels this command. The caller must ensure children can complete
 	// without the command process. Executor-local; not serialized.
 	preserveChildrenOnCancel bool
+	// untilOwnerExits ends the command and its process group with this
+	// process, however this process ends (see CaptureUntilOwnerExits).
+	// Executor-local; not serialized.
+	untilOwnerExits bool
 	// shutdownOnly: run for the supervisor's daemon shutdown only: a
 	// person's cancellation and the operation deadline do not stop it (see
 	// ShutdownOnly). Executor-local behavior, not part of serialized plans.
@@ -840,6 +845,13 @@ func (c CommandSpec) WithCreatesTarget() CommandSpec {
 // executor stops waiting.
 func (c CommandSpec) PreserveChildrenOnCancel() CommandSpec {
 	c.preserveChildrenOnCancel = true
+	return c
+}
+
+// UntilOwnerExits stops this command when this process ends, even by a crash.
+// It is for a command that only reads: one that changes a login must finish.
+func (c CommandSpec) UntilOwnerExits() CommandSpec {
+	c.untilOwnerExits = true
 	return c
 }
 
@@ -3305,6 +3317,21 @@ func (e CancellableProcessExecutor) captureProcess(process *exec.Cmd, command *C
 	started := time.Now()
 	if err := e.checkCancelled(command.Purpose); err != nil {
 		return CommandOutput{}, err
+	}
+	if command.untilOwnerExits {
+		if gate != nil || output != nil {
+			return CommandOutput{}, errors.New("a command that ends with this process cannot use a start marker or an output file")
+		}
+		ctx, stop := ContextCancelledWhen(context.Background(), e.IsCancelled)
+		defer stop()
+		captured, err := CaptureUntilOwnerExits(ctx, process, math.MaxInt)
+		if err != nil {
+			if ctx.Err() != nil {
+				return CommandOutput{}, e.cancellationError(command.Purpose)
+			}
+			return CommandOutput{}, fmt.Errorf("run %s for %s: %w", command.Program, command.Purpose, err)
+		}
+		return finishedCommand(command, started, captured.Status.ExitCode(), captured.Stdout, captured.Stderr), nil
 	}
 	ownTree := !command.Detaches && !command.preserveChildrenOnCancel
 	child, _, stdout, stderr, err := spawnTargetChild(process, false, ownTree)

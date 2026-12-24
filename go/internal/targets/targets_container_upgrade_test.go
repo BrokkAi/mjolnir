@@ -383,6 +383,50 @@ func TestUpgradeShedsEnvironmentTheSessionNowDeliversFromASecretReference(t *tes
 	}
 }
 
+// The replacement gets the old container's PATH, even an empty one. Every check
+// of the image must search that PATH and report it, or an image can pass and
+// fail after the commit (#2511).
+func TestImageChecksSearchTheReplacementsPath(t *testing.T) {
+	custom, empty := "/old/bin", ""
+	for _, retained := range []*string{nil, &empty, &custom} {
+		plan := ContainerUpgradeTestPlan("018f9dd2-a3b4-7c8d-9000-0123456789ab")
+		if retained != nil {
+			plan.environment = []string{"PATH=" + *retained}
+		}
+		var args []string
+		noShell := &testExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			if command.Args[0] != "run" {
+				return core.CommandOutput{}, nil
+			}
+			args = command.Args
+			return core.CommandOutput{Status: 127, Stderr: []byte("executable file `sh` not found in $PATH")}, nil
+		}}
+		check := func(err error) {
+			t.Helper()
+			var missing *MissingImageCommands
+			if !errors.As(err, &missing) || !reflect.DeepEqual(missing.SearchPath, retained) {
+				t.Errorf("got %v, want a missing command searched in %v", err, retained)
+			}
+			sent := slices.IndexFunc(args, func(arg string) bool { return strings.HasPrefix(arg, "PATH=") })
+			if (sent >= 0) != (retained != nil) || (retained != nil && args[sent] != "PATH="+*retained) {
+				t.Errorf("image check arguments %q, want PATH %v", args, retained)
+			}
+		}
+		check(plan.Prepare(false, noShell))
+		_, err := plan.RunInPreparedImage("true", noShell)
+		check(err)
+		check(plan.MissingInPreparedImage(nil, "uname"))
+	}
+
+	// Output after the answer names no missing command.
+	plan := ContainerUpgradeTestPlan("018f9dd2-a3b4-7c8d-9000-0123456789ab")
+	if err := plan.Prepare(false, &testExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+		return core.CommandOutput{Stdout: []byte("\nmkdir: created directory '/var/lib/hel'\n")}, nil
+	}}); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestRetainedContainerRejectsASecurityOptionTheReplacementWouldDrop(t *testing.T) {
 	podman := localPodmanLocator("container-name", core.TargetsPodmanWorkspaceLocator{})
 	_, err := inspectFixture(podman, []string{"seccomp=unconfined"})
@@ -927,7 +971,7 @@ func TestNitroReplacementSwapsTheRootOfTheStoppedVMAndResumesAfterEachFailure(t 
 			t.Fatal("the worker root is on the replaced disk")
 		}
 		plan.ImagePinReserved = true
-		if err := plan.Prepare(engine); err != nil {
+		if err := plan.Prepare(false, engine); err != nil {
 			t.Fatal(err)
 		}
 		if engine.vm.pinnedImage == nil || *engine.vm.pinnedImage != "target-image" {

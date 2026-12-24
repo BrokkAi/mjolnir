@@ -42,13 +42,6 @@ type startupWakeFailure struct{ cause error }
 func (e *startupWakeFailure) Error() string { return e.cause.Error() }
 func (e *startupWakeFailure) Unwrap() error { return e.cause }
 
-// startupStoreFailure is a failed read or write of this daemon's own store
-// while it delivers a step. It says nothing about the session or its worker.
-type startupStoreFailure struct{ cause error }
-
-func (e *startupStoreFailure) Error() string { return e.cause.Error() }
-func (e *startupStoreFailure) Unwrap() error { return e.cause }
-
 type startupQueueChanged struct{}
 
 // Rust: `Display::fmt`.
@@ -791,7 +784,7 @@ func (r *RuntimeState) waitForReadySession(ctx context.Context, sessionID string
 				held = false
 				current, err := blocking(ctx, func() (*store.StartupDelivery, error) { return store.NextStartupDelivery(sessionID) })
 				if err != nil {
-					return attempt{}, &startupStoreFailure{cause: err}
+					return attempt{}, err
 				}
 				if current == nil || current.CommandID != commandID || current.Phase == "rejecting" || current.Phase == "cancelling" {
 					return attempt{}, &startupQueueChanged{}
@@ -1251,7 +1244,7 @@ type startupRetry struct {
 	lastError string
 	// attempts counts the failures to reach the session or its worker, and
 	// attemptError is the last of them. Only these use up a step: a store that
-	// cannot be written proves nothing about the delivery, and could not
+	// cannot be read or written proves nothing about the delivery, and could not
 	// record that the step was given up either.
 	attempts     uint32
 	attemptError string
@@ -1276,8 +1269,7 @@ type startupAcceptance struct{ ordinal *uint64 }
 // attempted counts err when it is a failure to reach the session or its
 // worker.
 func (r *startupRetry) attempted(err error) {
-	var unsaved *startupStoreFailure
-	if errors.As(err, &unsaved) {
+	if store.IsLocalFailure(err) {
 		return
 	}
 	r.attempts++
@@ -1704,12 +1696,8 @@ func (r *RuntimeState) deliverQueuedSessionMessage(ctx context.Context, sessionI
 		enqueued, err := blocking(ctx, func() (store.Enqueued, error) {
 			return store.EnqueueTurnMailboxEvent(eventKey, sessionID, string(eventJSON), true)
 		})
-		var refusal core.Refusal
-		switch {
-		case errors.As(err, &refusal):
+		if err != nil {
 			return 0, false, err
-		case err != nil:
-			return 0, false, &startupStoreFailure{cause: err}
 		}
 		if _, gone := enqueued.(store.EnqueuedTargetGone); gone {
 			return 0, false, fmt.Errorf("session %s no longer exists, so the message was not delivered", sessionID)
@@ -1794,8 +1782,12 @@ func startupOutcomeUncertain(step *store.StartupDelivery, decoded store.StartupS
 }
 
 // startupRefused is whether err is a definite answer that this step will not
-// be taken, as opposed to a delivery that failed.
+// be taken, as opposed to a delivery that failed or was not decided because
+// this daemon could not use its own store.
 func startupRefused(step *store.StartupDelivery, decoded store.StartupStep, err error) bool {
+	if store.IsLocalFailure(err) {
+		return false
+	}
 	if step.GroupID != nil {
 		var rejected *startupRejected
 		return errors.As(err, &rejected)
@@ -1901,6 +1893,9 @@ func (r *RuntimeState) reportReviewerStartupRejection(sessionID string, reason s
 	}
 }
 
+// errStartupDrainSlow reports a drain that ended, but only after the bound.
+var errStartupDrainSlow = errors.New("a startup prompt delivery task did not stop within 1s; durable work retained")
+
 // Stop every startup queue and wait for its drain to report, so the text
 // it holds reaches the database while the writer is still running.
 func (r *RuntimeState) cancelAndJoinStartupPrompts(ctx context.Context) error {
@@ -1931,7 +1926,7 @@ func (r *RuntimeState) cancelAndJoinStartupPrompts(ctx context.Context) error {
 			if _, abortedErr := task.Join(ctx); abortedErr != nil {
 				slog.Warn("a startup prompt delivery task ended with an error after it was told to stop", "error", abortedErr)
 			}
-			joined = errors.New("a startup prompt delivery task did not stop within 1s; durable work retained")
+			joined = errStartupDrainSlow
 		default:
 			joined = fmt.Errorf("startup prompt delivery task failed: %w", err)
 		}
