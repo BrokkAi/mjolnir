@@ -535,8 +535,17 @@ func TestEc2ImdsParkedOnlyWatcherEligibilityAndStop(t *testing.T) {
 	responses <- 75
 	receiveCall()
 	// A parked-only host has nothing live to flush, so a probe failure stays
-	// silent instead of emitting the live-session failure notice.
+	// silent instead of emitting the live-session failure notice, but still
+	// wakes replacement with a hint so AWS can confirm an already-reclaimed VM.
 	responses <- 76
+	select {
+	case hint := <-wakes:
+		if !hint {
+			t.Fatal("parked-only probe failure wake lacked hint")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("parked-only probe failure did not wake replacement")
+	}
 	receiveCall()
 	responses <- 75
 	receiveCall()

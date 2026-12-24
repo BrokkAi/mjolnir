@@ -391,9 +391,13 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 			if s.hasAbortedPreprovisionNotice(op) {
 				s.wakeImdsReplacement(name, op)
 			}
-			if detail != reportedErr {
-				_, liveSessions, stillOK, checkErr := s.imdsEligible(ctx, name, op)
-				if checkErr == nil && stillOK && len(liveSessions) > 0 {
+			_, liveSessions, stillOK, checkErr := s.imdsEligible(ctx, name, op)
+			if checkErr == nil && stillOK {
+				if len(liveSessions) == 0 && s.imdsAutoReplace(name, op) {
+					// Parked/disconnected sessions have no live relay to report a
+					// disconnect if SSH fails before an IMDS notice is read.
+					s.wakeImdsReplacement(name, op)
+				} else if detail != reportedErr && len(liveSessions) > 0 {
 					if s.imdsAutoReplace(name, op) {
 						s.emitNotice(l10n.F("Spot interruption monitoring failed for %s (%s); automatic replacement still runs after disconnect.", name, detail))
 					} else {
