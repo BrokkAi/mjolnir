@@ -876,7 +876,9 @@ func (c *Controller) startParkedTarget(sessionID string, backend *core.TargetsTa
 		return fmt.Errorf("check the parked session's container: %w", err)
 	}
 	if state == targets.ContainerStateRunning {
-		return nil
+		// A committed upgrade may have started the replacement already. One
+		// that is still waiting to commit waits for this wake.
+		return store.EnsureContainerParentAvailable(sessionID)
 	}
 	// An upgrade renames the container, so a missing one may be its work.
 	upgrading, err := store.ContainerUpgradeOwnsTarget(sessionID)

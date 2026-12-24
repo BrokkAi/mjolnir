@@ -1284,6 +1284,24 @@ func TestWakeStartsTheStoppedContainerOfAParkedChild(t *testing.T) {
 		_, err = store.BeginContainerUpgrade(parkParentID, "upgrade-test", new(atomic.Bool), targets.ContainerUpgradeTestPlan(parkParentID), nil)
 		requireNoError(t, err)
 		requireRefused("upgrading parent", executor, wake(executor), core.BorrowRefusalContainerUpgrading{}.Error())
+
+		// The upgrade waits for a wake that comes before its commit. After the
+		// commit the running container is the replacement, which is not ready.
+		executor = park(borrowed, "running")
+		requireNoError(t, wake(executor))
+		requireAwake(t, "wake before the commit", "codex")
+		executor = park(borrowed, "running")
+		commit, err := store.TryCommitContainerUpgrade(parkParentID, "upgrade-test", nil)
+		requireNoError(t, err)
+		if !commit.IsCommitted() {
+			t.Fatalf("the upgrade did not commit: %+v", commit)
+		}
+		requireRefused("replaced container", executor, wake(executor), core.BorrowRefusalContainerUpgrading{}.Error())
+		for _, purpose := range executor.recordedPurposes() {
+			if !strings.HasSuffix(purpose, "Mjolnir Docker session container") {
+				t.Fatalf("the refused wake touched the replacement: %q", purpose)
+			}
+		}
 	})
 }
 

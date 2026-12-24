@@ -1112,7 +1112,13 @@ func (t *lifecycleTask) run() {
 		admission = t.parkAdmission
 	} else {
 		if kind == lifecycleKindUnpark || t.inPlaceMove {
+			watchCtx, stopWatch := context.WithCancel(ctx)
+			stalled := t.watchStall(watchCtx)
 			preparedWake, foregroundErr = t.prepareParkedWorker(ctx, &executor)
+			stopWatch()
+			if stall := <-stalled; stall != nil {
+				foregroundErr = errors.New(*stall)
+			}
 		}
 		if foregroundErr == nil {
 			label := kind.label()
@@ -1505,6 +1511,26 @@ func (l *wakeExecutionLease) closeUnclaimed() {
 	}
 }
 
+// watchStall cancels the lifecycle if its work stops making progress. The
+// channel answers once: the stall it cancelled for, or nil when ctx ended or
+// this lifecycle has no stall clock.
+func (t *lifecycleTask) watchStall(ctx context.Context) <-chan *string {
+	stalled := make(chan *string, 1)
+	if t.stallProgressChanged == nil {
+		stalled <- nil
+		return stalled
+	}
+	go func() {
+		detail, ok := t.state.watchLifecycleStall(ctx, t.sessionID, t.kind, t.stallProgressChanged)
+		if ok {
+			stalled <- &detail
+		} else {
+			stalled <- nil
+		}
+	}()
+	return stalled
+}
+
 // execute runs the lifecycle's work under the session's foreground admission
 // and answers how it ended. The work runs off the async workers (see run).
 func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.SessionAdmission, prepared *controller.PreparedWorker) lifecycleResult {
@@ -1586,15 +1612,7 @@ func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.Sessi
 		// The same task supervises the command and its stall check. The
 		// caller may drop its waiter.
 		watchCtx, stopWatch := context.WithCancel(ctx)
-		stalled := make(chan *string, 1)
-		go func() {
-			detail, ok := state.watchLifecycleStall(watchCtx, sessionID, kind, t.stallProgressChanged)
-			if ok {
-				stalled <- &detail
-			} else {
-				stalled <- nil
-			}
-		}()
+		stalled := t.watchStall(watchCtx)
 		select {
 		case <-executing.Done():
 			stopWatch()
