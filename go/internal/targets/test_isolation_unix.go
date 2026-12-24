@@ -51,8 +51,7 @@ func startIsolatedTree(command *exec.Cmd) (*isolatedProcessGroupGuard, error) {
 }
 
 func waitForIsolatedExit(process *os.Process) error {
-	waitForExitWithoutReaping(process.Pid)
-	return nil
+	return core.WaitForExitWithoutReaping(process.Pid)
 }
 
 func (g *isolatedProcessGroupGuard) kill(time.Duration) error {
