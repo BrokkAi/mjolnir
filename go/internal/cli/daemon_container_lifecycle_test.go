@@ -105,8 +105,6 @@ case "$1" in
   rm)
     [ "$2 $3 $state" = '--force test-container-id legacy-idle' ] || exit 64
     echo removed > "$MJ_DATA_DIR/engine.state" ;;
-  volume)
-    [ "$2 $state" = 'create removed' ] || exit 64 ;;
   run)
     [ "$state" = removed ] || exit 64
     case "$*" in

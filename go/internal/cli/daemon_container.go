@@ -828,6 +828,8 @@ func (s *containerSpec) runCommand() []string {
 		// on its own fixed port.
 		"--publish=127.0.0.1::" + strconv.Itoa(int(containerPort)),
 		"--publish=127.0.0.1::" + strconv.Itoa(int(containerAPIPort)),
+		// The engine creates the volume when it does not exist, and otherwise
+		// uses it as it is.
 		"--volume=" + s.volume + ":" + containerVolumeMount,
 		"--workdir=" + containerVolumeMount,
 		"--entrypoint=sleep",
@@ -1040,14 +1042,6 @@ func ensureContainerRunning(ctx context.Context, program string, spec *container
 		}
 		slog.Info("restarted the daemon container", "container", spec.name)
 		return nil
-	}
-	volume, err := changeContainer(ctx, program, []string{"volume", "create", spec.volume}, nil)
-	if err != nil {
-		return err
-	}
-	if !volume.Status.Success() {
-		exit, stderr := engineExit(&volume)
-		return l10n.Errorf("%s could not create data volume %s (%s): %s", program, spec.volume, exit, stderr)
 	}
 	created, err := changeContainer(ctx, program, spec.runCommand(), nil)
 	if err != nil {
