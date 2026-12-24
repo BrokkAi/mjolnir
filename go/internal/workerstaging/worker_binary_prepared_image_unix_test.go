@@ -24,7 +24,7 @@ func TestPreparedImageWorkerIsFoundWhenUnameFails(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("uname", "exit 1")
+	write("uname", "echo broken loader >&2; exit 3")
 	write("mj-worker", "echo "+core.WorkerBuildID())
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	executor := &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
@@ -41,10 +41,13 @@ func TestPreparedImageWorkerIsFoundWhenUnameFails(t *testing.T) {
 		t.Fatalf("chose %#v, want the image's worker", install)
 	}
 
-	// Only an image whose worker must be replaced needs `uname`.
+	// Only an image whose worker must be replaced needs `uname`. The error, which
+	// the daemon logs, then says why it failed.
 	write("mj-worker", "echo 1.0.0+"+strings.Repeat("a", 40))
 	var missing *targets.MissingImageCommands
 	if install, err := WorkerInstallForPreparedImage(&plan, &plan.Locator, executor); !errors.As(err, &missing) || !slices.Equal(missing.Commands, []string{"uname"}) {
 		t.Fatalf("chose %#v, %v; want uname reported missing", install, err)
+	} else if text := err.Error(); !strings.Contains(text, "broken loader\nuname -sm printed no platform and exited with status 3") {
+		t.Fatalf("%q does not say why uname failed", text)
 	}
 }

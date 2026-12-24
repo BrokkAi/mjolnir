@@ -181,7 +181,7 @@ func checkContainerWorkerUpload(t *testing.T, mode string) {
 		guidance := "The new image " + plan.TargetImage + " must have a working copy of each of these commands on its PATH: " + missing + ". A command that exists only on one of the session's mounts is not enough. Cancel this upgrade, add the commands to the image, then upgrade again"
 		switch {
 		case committed:
-			guidance = "In the new image " + plan.TargetImage + ", Mjolnir found no working copy of these commands: " + missing + ". The replacement has already started, so this upgrade cannot be cancelled, and a retry uses the same image. The session's storage was kept. To end the upgrade, copy the files you need and destroy the session"
+			guidance = "In the new image " + plan.TargetImage + ", Mjolnir found no working copy of these commands: " + missing + ". This upgrade is already committed, so it cannot be cancelled, and a retry uses the same image. The session's storage was kept. To end the upgrade, copy the files you need and destroy the session"
 		case mode == "old-path":
 			guidance = "The new image " + plan.TargetImage + " must have a working copy of each of these commands: " + missing + ". The replacement keeps the PATH of the session's current container, so Mjolnir looks for them only in these directories of the image: /old/bin:/old/sbin. A command that exists only on one of the session's mounts is not enough. Cancel this upgrade, add the commands to the image in one of those directories, then upgrade again"
 		case mode == "empty-path":

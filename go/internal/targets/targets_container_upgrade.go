@@ -1169,9 +1169,9 @@ func (r *RetainedContainer) Prepare(committed bool, executor core.CommandExecuto
 			return err
 		}
 		// Only the first line is the check's answer: `mkdir` may print too.
-		answer, _, _ := strings.Cut(preflightLossy(output), "\n")
+		answer, _, _ := strings.Cut(preflightLossy(output.Stdout), "\n")
 		if missing := strings.Fields(answer); len(missing) != 0 {
-			return r.MissingInPreparedImage(missing...)
+			return r.MissingInPreparedImage(nil, missing...)
 		}
 	}
 	return nil
@@ -1216,7 +1216,7 @@ func (m *MissingImageCommands) Error() string {
 // a command that exists only on one of them (#2407). The script must print a
 // line before anything in it can exit 127: an engine exits 127 when the image
 // has no `sh`, and the output tells the two apart.
-func (r *RetainedContainer) runImageCheck(host *core.ImageHost, options []string, script string, executor core.CommandExecutor) ([]byte, error) {
+func (r *RetainedContainer) runImageCheck(host *core.ImageHost, options []string, script string, executor core.CommandExecutor) (core.CommandOutput, error) {
 	args := append([]string{"run", "--rm", "--entrypoint", "sh"}, options...)
 	if path := r.retainedPath(); path != nil {
 		args = append(args, "--env", "PATH="+*path)
@@ -1224,13 +1224,11 @@ func (r *RetainedContainer) runImageCheck(host *core.ImageHost, options []string
 	output, err := checked(host, append(args, *r.PreparedImage, "-c", script), executor)
 	if err != nil {
 		if output.Status == 127 && len(output.Stdout) == 0 {
-			missing := r.MissingInPreparedImage("sh")
-			missing.cause = err
-			return nil, missing
+			err = r.MissingInPreparedImage(err, "sh")
 		}
-		return nil, err
+		return core.CommandOutput{}, err
 	}
-	return output.Stdout, nil
+	return output, nil
 }
 
 // InspectPreparedImage reads the pinned image of a Nitro replacement.
@@ -1249,13 +1247,13 @@ func (r *RetainedContainer) InspectPreparedImage(executor core.CommandExecutor) 
 // RunInPreparedImage runs a shell script in a temporary container of the
 // pinned image, with the replacement's user. The script follows
 // runImageCheck's rule about its first line.
-func (r *RetainedContainer) RunInPreparedImage(script string, executor core.CommandExecutor) ([]byte, error) {
+func (r *RetainedContainer) RunInPreparedImage(script string, executor core.CommandExecutor) (core.CommandOutput, error) {
 	host, _, err := hostAndName(&r.Locator)
 	if err != nil {
-		return nil, err
+		return core.CommandOutput{}, err
 	}
 	if r.PreparedImage == nil {
-		return nil, errors.New("container image has not been prepared")
+		return core.CommandOutput{}, errors.New("container image has not been prepared")
 	}
 	options := []string{"--pull=never"}
 	if r.user != "" {
@@ -1264,10 +1262,10 @@ func (r *RetainedContainer) RunInPreparedImage(script string, executor core.Comm
 	return r.runImageCheck(&host, options, script, executor)
 }
 
-// MissingInPreparedImage is the error for commands that a check of the pinned
-// image did not find.
-func (r *RetainedContainer) MissingInPreparedImage(commands ...string) *MissingImageCommands {
-	return &MissingImageCommands{Image: r.TargetImage, Commands: commands, SearchPath: r.retainedPath()}
+// MissingInPreparedImage is the error for commands of which a check of the
+// pinned image found no working copy. The cause, if known, is for the log.
+func (r *RetainedContainer) MissingInPreparedImage(cause error, commands ...string) error {
+	return &MissingImageCommands{Image: r.TargetImage, Commands: commands, SearchPath: r.retainedPath(), cause: cause}
 }
 
 // retainedPath is the PATH that the replacement takes over from the old

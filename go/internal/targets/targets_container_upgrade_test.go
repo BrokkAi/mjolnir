@@ -415,7 +415,7 @@ func TestImageChecksSearchTheReplacementsPath(t *testing.T) {
 		check(plan.Prepare(false, noShell))
 		_, err := plan.RunInPreparedImage("true", noShell)
 		check(err)
-		check(plan.MissingInPreparedImage("uname"))
+		check(plan.MissingInPreparedImage(nil, "uname"))
 	}
 
 	// Output after the answer names no missing command.
