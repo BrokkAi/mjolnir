@@ -450,7 +450,7 @@ func (c *dashboardContext) drainQuotaUpdates() {
 	c.quotaCycles = cycles
 	c.dashboard.SetQuotaSnapshot(latest)
 	if daemonfeed.CompleteManualQuotaRefresh(&c.manualQuotaRefreshCycles, cycles) {
-		c.dashboard.ReplaceNoticeIf(l10n.T(quotaRefreshNotice), l10n.T(quotaRefreshedNotice))
+		c.dashboard.ReplaceNotice(c.quotaRefresh, l10n.T(quotaRefreshedNotice))
 	}
 }
 
@@ -510,9 +510,7 @@ func (c *dashboardContext) applyRuntimeState(update daemonfeed.RuntimeStateUpdat
 	if c.runtimeSubagentParents != nil && !maps.Equal(update.SubagentParents, c.runtimeSubagentParents.Borrow()) {
 		return
 	}
-	if notice, ok := c.dashboard.Notice(); ok && (readsAs(notice, "Loading sub-agents…") || readsAs(notice, "Loading reviewers…")) {
-		c.dashboard.ClearNotice()
-	}
+	c.dashboard.ClearNotice(c.childWorkspaceLoading)
 	if c.autoAfk != nil {
 		c.autoAfk.configure(c.controller.Config.Advanced.AutoAfkMinutes > 0, update.OperatorPresence.Away)
 	}

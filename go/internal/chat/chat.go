@@ -1753,8 +1753,15 @@ func promptContentBlocks(text string, images []PromptImage, files []PromptFile) 
 // unread.
 const NoticeMinimumDisplay = 4 * time.Second
 
+// NoticeID names one report on a notifications bar. The operation that set the
+// notice holds it, and only it can clear or replace that notice; text cannot
+// name a notice, because two operations of one kind write the same text. Zero
+// names none.
+type NoticeID uint64
+
 // Notice is the notice on the bar.
 type Notice struct {
+	id        NoticeID
 	text      string
 	setAt     time.Time
 	protected bool
@@ -1774,7 +1781,9 @@ type NoticeRecord struct {
 
 // NoticeSlot is the shared state behind Notices.
 type NoticeSlot struct {
-	notice            *Notice
+	notice *Notice
+	// lastID is the newest id given out; ids are never used again.
+	lastID            NoticeID
 	persistentFailure *string
 	// generation is bumped when the displayed text changes, so a dirty-gated
 	// renderer can tell that the bar moved without keeping a copy of its
@@ -1787,6 +1796,16 @@ type NoticeSlot struct {
 	// still protected on the bar; the bar names their count until it is
 	// cleared or dismissed.
 	stackedFailures int
+}
+
+// holds reports whether the notice id names is still the one on the bar.
+func (s *NoticeSlot) holds(id NoticeID) bool {
+	return id != 0 && s.notice != nil && s.notice.id == id
+}
+
+func (s *NoticeSlot) nextID() NoticeID {
+	s.lastID++
+	return s.lastID
 }
 
 func (s *NoticeSlot) write(notice *Notice) {
@@ -1819,7 +1838,9 @@ func (s *NoticeSlot) write(notice *Notice) {
 
 // Notices is the one-line notifications bar shared by every view. Copies
 // share the same underlying slot; the latest notice wins and a clear in one
-// view clears it for all. Make one with NewNotices (Rust's Default).
+// view clears it for all. An operation that later withdraws or updates its
+// notice names it by the NoticeID that Set returned. Make one with NewNotices
+// (Rust's Default).
 //
 // Each notice carries the time it was set. That is what lets an incidental
 // key press dismiss a notice the user has had a chance to read while leaving
@@ -1862,14 +1883,19 @@ func (n Notices) Now() time.Time {
 // Set sets the notice, replacing whatever is showing. Sanitizes the text so
 // escape sequences or stray carriage returns from background work cannot
 // corrupt the footer row.
-func (n Notices) Set(notice string) {
+//
+// It returns the new notice's id, or zero when a fresh failure keeps the bar
+// and the notice is dropped.
+func (n Notices) Set(notice string) NoticeID {
 	text := core.SanitizeTerminalLine(notice)
 	slot, unlock := n.lock()
 	defer unlock()
 	if slot.notice != nil && slot.notice.protected && n.Now().Sub(slot.notice.setAt) < NoticeMinimumDisplay {
-		return
+		return 0
 	}
-	slot.write(&Notice{text: text, setAt: n.Now(), protected: false})
+	id := slot.nextID()
+	slot.write(&Notice{id: id, text: text, setAt: n.Now(), protected: false})
+	return id
 }
 
 // SetFailure sets a failure notice that routine background updates cannot
@@ -1889,7 +1915,7 @@ func (n Notices) SetFailure(notice string) {
 		slot.stackedFailures = 1
 	}
 	stacked := slot.stackedFailures
-	slot.write(&Notice{text: text, setAt: n.Now(), protected: true})
+	slot.write(&Notice{id: slot.nextID(), text: text, setAt: n.Now(), protected: true})
 	if stacked > 1 && slot.notice != nil {
 		// The log keeps the plain text; only the bar carries the count.
 		slot.notice.text = l10n.F("%d failures · latest: %s", stacked, text)
@@ -1908,26 +1934,53 @@ func (n Notices) History() []NoticeRecord {
 	return history
 }
 
-// ReplaceIf replaces the notice only if it still reads expected, so a
-// background task can upgrade its own "in progress" notice to a result
-// without clobbering whatever replaced it in the meantime. Returns whether
-// the replacement happened. The replacement is a new report, so it starts its
-// own display period.
-func (n Notices) ReplaceIf(expected string, replacement string) bool {
+// Replace changes the text of the notice id names, so an operation can turn its
+// own "in progress" notice into a result. It does nothing and returns false
+// once anything else has taken or cleared the bar. The notice keeps its id. New
+// text is a new report, so it starts its own display period; the text already
+// shown does not.
+func (n Notices) Replace(id NoticeID, replacement string) bool {
 	slot, unlock := n.lock()
 	defer unlock()
-	if slot.notice == nil || slot.notice.text != core.SanitizeTerminalLine(expected) {
+	if !slot.holds(id) {
 		return false
 	}
-	text := core.SanitizeTerminalLine(replacement)
-	slot.write(&Notice{text: text, setAt: n.Now(), protected: false})
+	if text := core.SanitizeTerminalLine(replacement); text != slot.notice.text {
+		slot.write(&Notice{id: id, text: text, setAt: n.Now(), protected: false})
+	}
 	return true
 }
 
-// Clear clears the notice everywhere it is shown, however recent it is. This
-// is for callers that know the notice no longer applies; a key press that
+// Clear withdraws the notice id names, however recent it is. It returns false
+// and leaves the bar alone once anything else has taken or cleared it.
+func (n Notices) Clear(id NoticeID) bool {
+	slot, unlock := n.lock()
+	defer unlock()
+	if !slot.holds(id) {
+		return false
+	}
+	slot.write(nil)
+	return true
+}
+
+// Expire withdraws the notice id names once it has been showing for display.
+// Returns whether it did. A notice that a persistent failure covers is not
+// showing.
+func (n Notices) Expire(id NoticeID, display time.Duration) bool {
+	slot, unlock := n.lock()
+	defer unlock()
+	if !slot.holds(id) || slot.persistentFailure != nil || n.Now().Sub(slot.notice.setAt) < display {
+		return false
+	}
+	slot.write(nil)
+	return true
+}
+
+// ClearAny empties the bar whoever set the notice. It is for a person who asks
+// for that, and for a bar with a single owner, such as a chat's own feedback
+// row. An operation that ends uses Clear with its own notice; a key press that
 // merely happened to arrive uses Dismiss.
-func (n Notices) Clear() {
+func (n Notices) ClearAny() {
 	slot, unlock := n.lock()
 	defer unlock()
 	if slot.notice != nil {
@@ -1967,6 +2020,18 @@ func (n Notices) Current() (string, bool) {
 	return "", false
 }
 
+// Shown is the notice on the bar with its id, for a caller that decides from
+// what the notice reports. It is zero while the bar is empty or a persistent
+// failure covers it.
+func (n Notices) Shown() (NoticeID, string) {
+	slot, unlock := n.lock()
+	defer unlock()
+	if slot.persistentFailure != nil || slot.notice == nil {
+		return 0, ""
+	}
+	return slot.notice.id, slot.notice.text
+}
+
 // SetPersistentFailure keeps a continuing feed failure visible until its
 // owner reports recovery (nil). Transient notices remain available after
 // recovery and in the notice log.
@@ -1986,6 +2051,10 @@ func (n Notices) SetPersistentFailure(err *string) {
 		if excess := len(slot.history) - NoticeHistory; excess > 0 {
 			slot.history = slices.Delete(slot.history, 0, excess)
 		}
+	}
+	if slot.persistentFailure != nil && failure == nil && slot.notice != nil {
+		// The covered notice is readable from now on.
+		slot.notice.setAt = n.Now()
 	}
 	slot.persistentFailure = failure
 	slot.generation++

@@ -3519,6 +3519,11 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "In-progress Git operation (%s) stays in the raw checkout. Uncommitted changes to tracked files there do not travel with the session.": {
+      "in": [
+        "web/src/features/lifecycle/UntrackedLists.tsx"
+      ]
+    },
     "In-progress Git operations will be aborted": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"

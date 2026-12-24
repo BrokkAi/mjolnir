@@ -247,62 +247,62 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 
 === suspend dialog with raw checkout (100x28) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
-│ default                            ≡ ││                                                          │
+│ default                                                                                          │
 ╰───────────                                                                                       │
-╭ Sessions ─                                                                                       │
-│ Create   O  ╭ × Suspend session? ──────────────────────────────────────────────────╮             │
-│             │Session: session-1                                                    │             │
-│  Priority   │Save a recovery copy and release the environment.                     │  on.        │
-│             │You can resume this session later.                                    │             │
-│hel ───────  │Raw checkout is kept in place; untracked files do not travel with the │             │
-│› · ACP pre  │snapshot.                                                             │             │
-│  Idle  pod  │7 untracked files stay in the raw checkout:                           │             │
-│  │ No mess  │  scratch-1.txt                                                       │             │
-│  │          │  scratch-2.txt                                                       │             │
-│             │  scratch-3.txt                                                       │  ───────────╯
-│             │  scratch-4.txt                                                       │  ───────────╮
-│             │  scratch-5.txt                                                       │             │
-│             │  and 2 more (v to view all)                                          │  o open.    │
-╰───────────  │                                                                      │  ───────────╯
-╭ Targets ▾   │c Cancel  ·  s Suspend                                                │  ──── ▁   ▄ ╮
+╭ Sessions ─  ╭ × Suspend session? ──────────────────────────────────────────────────╮             │
+│ Create   O  │Session: session-1                                                    │             │
+│             │Save a recovery copy and release the environment.                     │             │
+│  Priority   │You can resume this session later.                                    │  on.        │
+│             │Raw checkout is kept in place; untracked files do not travel with the │             │
+│hel ───────  │snapshot.                                                             │             │
+│› · ACP pre  │In-progress Git operation (rebase) stays in the raw checkout.         │             │
+│  Idle  pod  │Uncommitted changes to tracked files there do not travel with the     │             │
+│  │ No mess  │session.                                                              │             │
+│  │          │7 untracked files stay in the raw checkout:                           │             │
+│             │  scratch-1.txt                                                       │  ───────────╯
+│             │  scratch-2.txt                                                       │  ───────────╮
+│             │  scratch-3.txt                                                       │             │
+│             │  scratch-4.txt                                                       │  o open.    │
+╰───────────  │  scratch-5.txt                                                       │  ───────────╯
+╭ Targets ▾   │  and 2 more (v to view all)                                          │  ──── ▁   ▄ ╮
 │  Host / fl  │                                                                      │  dd machine │
-╰───────────  │                                                                      │  ───────────╯
-╭ Profiles ▾  │  Cancel     Suspend                                                  │  ──── ▁   ▄ ╮
-│ANTHROPIC    ╰──────────────────────────────────────────────────────────────────────╯             │
-│ + refreshi                                                                                       │
+╰───────────  │c Cancel  ·  s Suspend                                                │  ───────────╯
+╭ Profiles ▾  │                                                                      │  ──── ▁   ▄ ╮
+│ANTHROPIC    │  Cancel     Suspend                                                  │             │
+│ + refreshi  ╰──────────────────────────────────────────────────────────────────────╯             │
 │OPENAI                                                                                            │
-│ + 2 refreshing…                                                                                  │
+│ + 2 refres                                                                                       │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
 
 === raw checkout files expanded (100x28) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
-│ default                            ≡ ││                                                          │
+│ default                                                                                          │
 ╰───────────                                                                                       │
-╭ Sessions ─                                                                                       │
-│ Create   O  ╭ × Suspend session? ──────────────────────────────────────────────────╮             │
-│             │Session: session-1                                                    │             │
-│  Priority   │Save a recovery copy and release the environment.                     │  on.        │
-│             │You can resume this session later.                                    │             │
-│hel ───────  │Raw checkout is kept in place; untracked files do not travel with the │             │
-│› · ACP pre  │snapshot.                                                             │             │
-│  Idle  pod  │7 untracked files stay in the raw checkout:                           │             │
-│  │ No mess  │  scratch-1.txt                                                       │             │
-│  │          │  scratch-2.txt                                                       │             │
-│             │  scratch-3.txt                                                       │  ───────────╯
-│             │  scratch-4.txt                                                       │  ───────────╮
-│             │  scratch-5.txt                                                       │             │
-│             │  scratch-6.txt                                                       │  o open.    │
-╰───────────  │  scratch-7.txt                                                       │  ───────────╯
-╭ Targets ▾   │                                                                      │  ──── ▁   ▄ ╮
-│  Host / fl  │c Cancel  ·  s Suspend                                                │  dd machine │
+╭ Sessions ─  ╭ × Suspend session? ──────────────────────────────────────────────────╮             │
+│ Create   O  │Session: session-1                                                    │             │
+│             │Save a recovery copy and release the environment.                     │             │
+│  Priority   │You can resume this session later.                                    │  on.        │
+│             │Raw checkout is kept in place; untracked files do not travel with the │             │
+│hel ───────  │snapshot.                                                             │             │
+│› · ACP pre  │In-progress Git operation (rebase) stays in the raw checkout.         │             │
+│  Idle  pod  │Uncommitted changes to tracked files there do not travel with the     │             │
+│  │ No mess  │session.                                                              │             │
+│  │          │7 untracked files stay in the raw checkout:                           │             │
+│             │  scratch-1.txt                                                       │  ───────────╯
+│             │  scratch-2.txt                                                       │  ───────────╮
+│             │  scratch-3.txt                                                       │             │
+│             │  scratch-4.txt                                                       │  o open.    │
+╰───────────  │  scratch-5.txt                                                       │  ───────────╯
+╭ Targets ▾   │  scratch-6.txt                                                       │  ──── ▁   ▄ ╮
+│  Host / fl  │  scratch-7.txt                                                       │  dd machine │
 ╰───────────  │                                                                      │  ───────────╯
-╭ Profiles ▾  │  Cancel     Suspend                                                  │  ──── ▁   ▄ ╮
-│ANTHROPIC    ╰──────────────────────────────────────────────────────────────────────╯             │
-│ + refreshi                                                                                       │
-│OPENAI                                                                                            │
-│ + 2 refreshing…                                                                                  │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Profiles ▾  │c Cancel  ·  s Suspend                                                │  ──── ▁   ▄ ╮
+│ANTHROPIC    │                                                                      │             │
+│ + refreshi  │  Cancel     Suspend                                                  │             │
+│OPENAI       ╰──────────────────────────────────────────────────────────────────────╯             │
+│ + 2 refres                                                                                       │
+╰───────────                                                                            ───────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
 
 === suspend dialog with blockers (100x28) ===

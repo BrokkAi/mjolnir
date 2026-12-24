@@ -111,11 +111,11 @@ afterEach(() => {
 });
 
 describe('Session lifecycle dialogs', () => {
-  it('shows raw checkout files and submits without discard consent', async () => {
+  it('shows raw checkout files and submits without discard or abort consent', async () => {
     const actions: ControllerAction[] = [];
     mockFetch({
       '/api/v1/sessions/s1/suspend-preflight': () =>
-        jsonResponse({ ...preflight, raw: true, operations: [] }),
+        jsonResponse({ ...preflight, raw: true }),
       '/api/v1/actions': (_url, init) => {
         actions.push(JSON.parse(String(init?.body)) as ControllerAction);
         return new Response('', { status: 202 });
@@ -127,6 +127,8 @@ describe('Session lifecycle dialogs', () => {
 
     expect(await screen.findByText('/repo/scratch.txt')).toBeInTheDocument();
     expect(screen.getByText(/1 untracked item will stay in the raw checkout/)).toBeInTheDocument();
+    expect(screen.getByText(/^In-progress Git operation \(.+\) stays in the raw checkout\./)).toBeInTheDocument();
+    expect(screen.queryByText(/will be aborted/)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Suspend session' }));
     await waitFor(() => expect(actions).toEqual([{ action: 'suspend', session_id: 's1' }]));
   });

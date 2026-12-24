@@ -2216,6 +2216,7 @@
     "Git source %s is host-only and needs a container host with the Git cache. Choose a target that can mount the cache or configure a reachable Git source.": "El origen Git %s es exclusivo del host y necesita un host de contenedores con la caché de Git. Elige un destino que pueda montar la caché o configura un origen Git accesible.",
     "Git source %s is reachable only from %s, and Move clones from the source. Keep the existing environment on %s for an in-place Move, or set the checkout's origin to a URL the destination can reach and retry.": "El origen Git %s solo es accesible desde %s, y Mover clona desde el origen. Conserva el entorno existente en %s para un traslado in situ, o establece el origin de la copia de trabajo en una URL que el destino pueda alcanzar y reintenta.",
     "Git tracking needs repair": "El seguimiento de Git necesita reparación",
+    "Git tracking repaired.": "Se reparó el seguimiento de Git.",
     "GitHub Copilot subscription": "Suscripción a GitHub Copilot",
     "GitHub accepted no SSH key (%s)": "GitHub no aceptó ninguna clave SSH (%s)",
     "GitHub access from target %s": "Acceso a GitHub desde el destino %s",
@@ -2336,6 +2337,7 @@
       "one": "El cambio de harness en el lugar mantuvo %d subagente conectado. Se interrumpió cualquier espera en curso; vuelve a ejecutar wait sin argumentos para recoger los informes. Consulta pending_messages en list_agents antes de reenviar un mensaje.",
       "other": "El cambio de harness en el lugar mantuvo %d subagentes conectados. Se interrumpió cualquier espera en curso; vuelve a ejecutar wait sin argumentos para recoger los informes. Consulta pending_messages en list_agents antes de reenviar un mensaje."
     },
+    "In-progress Git operation (%s) stays in the raw checkout. Uncommitted changes to tracked files there do not travel with the session.": "La operación de Git en curso (%s) permanece en la copia de trabajo sin aislamiento. Los cambios sin commit en los archivos con seguimiento de esa copia no viajan con la sesión.",
     "In-progress Git operation (%s) will be aborted, discarding conflict resolution.": "La operación de Git en curso (%s) se cancelará y se descartará la resolución de conflictos.",
     "Include disabled profiles, probing once for any without a report": "Incluir los perfiles desactivados, sondeando una vez los que no tienen informe",
     "Include sessions overlapping this lower time bound": "Incluir sesiones que se solapen con este límite temporal inferior",

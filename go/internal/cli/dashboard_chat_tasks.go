@@ -162,9 +162,9 @@ func (c *dashboardContext) openChildWorkspace(parentID string, kind core.Subagen
 	}
 	if c.updateSubagentScope() {
 		if reviewers {
-			c.dashboard.SetNotice(l10n.T("Loading reviewers…"))
+			c.childWorkspaceLoading = c.dashboard.SetNotice(l10n.T("Loading reviewers…"))
 		} else {
-			c.dashboard.SetNotice(l10n.T("Loading sub-agents…"))
+			c.childWorkspaceLoading = c.dashboard.SetNotice(l10n.T("Loading sub-agents…"))
 		}
 	}
 	if childID, ok := c.dashboard.SelectedSessionID(); ok {

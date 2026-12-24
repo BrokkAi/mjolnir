@@ -45,7 +45,7 @@ func (d *DashboardState) advanceNewWizard(wizard *NewWizard) DashboardAction {
 		d.invalidateSessionPreflight()
 		generation := d.SessionPreflightGeneration()
 		wizard.profileSelectionRequest = &ProviderSelection{Generation: generation, Request: *request}
-		d.notices.Set(l10n.T("Selecting profile…"))
+		d.profileSelection = profileSelectionNotice{generation, d.notices.Set(l10n.T("Selecting profile…"))}
 		d.mode = ModeNew{wizard}
 		return DashboardActionSelectProviderProfile{
 			Request:    *request,
@@ -168,6 +168,10 @@ func (d *DashboardState) advanceNewWizardStep(wizard *NewWizard) DashboardAction
 // ApplyProviderProfileSelection: only the current provider request may
 // choose a profile or advance its page.
 func (d *DashboardState) ApplyProviderProfileSelection(generation uint64, profileID string, err error) (action DashboardAction) {
+	if d.profileSelection.generation == generation {
+		// The request is over, also when the draft that asked is gone.
+		d.notices.Clear(d.profileSelection.notice)
+	}
 	action = DashboardActionNone{}
 	d.underConfirmations(func() { action = d.applyProviderProfileSelection(generation, profileID, err) })
 	return action
@@ -195,7 +199,6 @@ func (d *DashboardState) applyProviderProfileSelection(generation uint64, profil
 			return DashboardActionNone{}
 		}
 		picker.setProfileChoice(ProfileChoice{ID: profileID, ExpectedProvider: stamp.Request.Provider})
-		d.notices.Clear()
 		return d.advanceResumeWizard(wizard)
 	}
 	// The reply to the request in flight settles it, whatever the draft asks
@@ -232,7 +235,6 @@ func (d *DashboardState) applyProviderProfileSelection(generation uint64, profil
 		wizard.resolvedProfile = &newWizardResolvedProfile{id: profileID, provider: provider}
 	}
 	wizard.subagents.refreshCreateFromState(profileID, provider, d.config.Get(), d.state.Get())
-	d.notices.Clear()
 	return d.advanceNewWizardStep(wizard.NewWizard)
 }
 
