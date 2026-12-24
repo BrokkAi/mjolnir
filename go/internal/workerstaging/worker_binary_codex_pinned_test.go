@@ -54,7 +54,7 @@ extends = ":workspace"
 		ssh = core.SshTargetFromSshConnection(&core.SshConnection{Host: "host.test", Os: core.SshHostOsWindows})
 	}
 	backend := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh}
-	if removed, err := OmitCodexPathGrants(home, &backend); err != nil || len(removed) != 5 {
+	if removed, err := OmitProfilePathGrants(core.HarnessKindCodex, home, &backend); err != nil || len(removed) != 5 {
 		t.Fatalf("omitted: %v %v", removed, err)
 	}
 	command := exec.Command(exe, "exec", "--skip-git-repo-check", "--output-schema", filepath.Join(home, "missing-schema.json"), "Reply OK")

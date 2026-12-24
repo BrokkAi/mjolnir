@@ -182,7 +182,7 @@ func TestUnparkTopLevelStartsRetainedTargetAndPreservesNotice(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	admission := store.SessionAdmission(core.LatchRelaySession)
-	requireNoError(t, controller.UnparkSession(ctx, &admission, core.LatchRelaySession, nil, executor, nil))
+	requireNoError(t, controller.UnparkSession(ctx, &admission, core.LatchRelaySession, nil, executor, prepareTestWake(t, &controller, ctx, executor)))
 	record, err := store.ReadDurableSessionRecord(core.LatchRelaySession)
 	requireNoError(t, err)
 	var launch core.WorkerLaunchConfig
@@ -233,7 +233,7 @@ func TestWakeOfATopLevelSessionWhoseContainerIsGoneOffersItsRecoveryCopy(t *test
 		executor := newWakeTarget(t)
 		executor.container.owner = record.ID
 		executor.container.setStatus("missing")
-		err := controller.UnparkSession(context.Background(), &admission, record.ID, nil, executor, nil)
+		err := controller.UnparkSession(context.Background(), &admission, record.ID, nil, executor, prepareTestWake(t, &controller, context.Background(), executor))
 		if err == nil || !strings.Contains(err.Error(), test.advice) {
 			t.Fatalf("wake: %v, want advice %q", err, test.advice)
 		}
@@ -262,7 +262,7 @@ func TestUnparkTopLevelFailureRollsBackWithoutChildRecord(t *testing.T) {
 	requireNoError(t, os.MkdirAll(workerRoot, 0700))
 	executor.failedBootJournal = &failedBootJournal{path: filepath.Join(workerRoot, core.RelayStateFile), marker: failedBootMarkerAbsent}
 	admission := store.SessionAdmission(core.LatchRelaySession)
-	err = controller.UnparkSession(context.Background(), &admission, core.LatchRelaySession, nil, executor, nil)
+	err = controller.UnparkSession(context.Background(), &admission, core.LatchRelaySession, nil, executor, prepareTestWake(t, &controller, context.Background(), executor))
 	if err == nil || !strings.Contains(err.Error(), "simulated destination harness startup failure") {
 		t.Fatalf("wake error = %v", err)
 	}
@@ -770,7 +770,7 @@ func TestUnparkTerminatedEc2HostWithoutSSH(t *testing.T) {
 		controller := loadedParkController(t)
 		executor := newWakeTarget(t)
 		admission := store.SessionAdmission(session.ID)
-		err := controller.UnparkSession(t.Context(), &admission, session.ID, nil, executor, nil)
+		err := controller.UnparkSession(t.Context(), &admission, session.ID, nil, executor, controller.PrepareWake(t.Context(), session.ID, executor))
 		var refusal core.Refusal
 		if !errors.As(err, &refusal) || refusal.Kind() != core.RefusalKindPrecondition || errors.Is(err, errParkedContainerMissing) || !strings.Contains(err.Error(), "EC2 host for this session was terminated") || !strings.Contains(err.Error(), tc.advice) {
 			t.Fatalf("wake: %v", err)

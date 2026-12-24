@@ -521,7 +521,6 @@
     },
     "CPU must be a whole number of at least %d.": "Le nombre de CPU doit être un entier supérieur ou égal à %d.",
     "CPUs": "CPU",
-    "CPUs must be a positive whole number.": "Le nombre de CPU doit être un entier positif.",
     "Cached": "En cache",
     "Calls": "Appels",
     "Cancel": "Annuler",
@@ -869,9 +868,9 @@
     "Host capacity is not available; the daemon still enforces its provisioning limits.": "La capacité de l'hôte n'est pas disponible ; le démon applique tout de même ses limites de provisionnement.",
     "Host checkout retained": "Copie de travail de l'hôte conservée",
     "Host directory": "Répertoire de l'hôte",
-    "Host limit: %d CPU and %s RAM per container.": {
-      "one": "Limite de l'hôte : %d CPU et %s de RAM par conteneur.",
-      "other": "Limite de l'hôte : %d CPU et %s de RAM par conteneur."
+    "Host limit: %d CPU and %s GiB RAM per container.": {
+      "one": "Limite de l'hôte : %d CPU et %s GiB de RAM par conteneur.",
+      "other": "Limite de l'hôte : %d CPU et %s GiB de RAM par conteneur."
     },
     "Host: %s · left: %s.": "Hôte : %s · restant : %s.",
     "Host: %s. RAM left is unavailable until the capacity probe answers.": "Hôte : %s. La RAM restante n'est pas connue tant que la sonde de capacité n'a pas répondu.",
@@ -1622,11 +1621,6 @@
     "This session is transitioning…": "Cette session change d'état…",
     "This session needs a person.": "Cette session a besoin d'une personne.",
     "This session no longer exists.": "Cette session n’existe plus.",
-    "This target allows at most %d CPU per container.": {
-      "one": "Cette cible autorise au plus %d CPU par conteneur.",
-      "other": "Cette cible autorise au plus %d CPU par conteneur."
-    },
-    "This target allows at most %s RAM per container.": "Cette cible autorise au plus %s de RAM par conteneur.",
     "This target does not use container sizing; the session's allocation is cleared.": "Cette cible n'utilise pas de dimensionnement de conteneur ; l'allocation de la session est effacée.",
     "This target reports %s allocation rather than container sizing. Changing these fields may be refused by the server.": "Cette cible indique une allocation %s plutôt qu'un dimensionnement de conteneur. Le serveur peut refuser la modification de ces champs.",
     "This target runs directly in a directory on its host.": "Cette cible s'exécute directement dans un répertoire de son hôte.",
