@@ -21210,6 +21210,11 @@
       ],
       "other": "archived · %d messages"
     },
+    "at least %s": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "at most 32 attached directories are allowed": {
       "in": [
         "internal/server/server_validation.go"
@@ -25985,6 +25990,11 @@
     "since is after until": {
       "in": [
         "internal/server/server_api_turns.go"
+      ]
+    },
+    "size unknown": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "sizing failed": {

@@ -1534,6 +1534,7 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 	preflight.UntrackedStashes = workerResult.UntrackedStashes
 	preflight.KeepDirs = workerResult.KeepDirs
 	preflight.KeepDirBytes = workerResult.KeepDirBytes
+	preflight.KeepSizeGaps = workerResult.KeepSizeGaps
 	preflight.Operations = workerResult.Operations
 	preflight.Raw = workerResult.Raw
 	preflight.Blockers = make([]core.SuspendBlocker, 0, len(workerResult.Blockers))

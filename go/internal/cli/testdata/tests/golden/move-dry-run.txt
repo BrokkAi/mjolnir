@@ -6,3 +6,16 @@ Blockers:
   External worktrees & Git state
     - /workspace/outside
     fix: unrepresented worktree /workspace/outside; push or copy out anything wanted, then run `git -C /workspace/clone worktree remove --force /workspace/outside` or move it inside the clone before suspending
+
+=== part of the keep directory unreadable ===
+Route: direct host-to-host (or daemon stream fallback)
+Skipped .mj/keep/ paths (deleted when managed source is retired; kept on raw checkout):
+  build (at least 1.9 KB)
+  cache (at least 1.1 KB)
+  logs (at least 1.0 KB)
+  models (at least 1.99 GB)
+  open (2.0 KB)
+  sealed (size unknown)
+Untracked files: 0, nested repositories: 0, untracked stashes: 0
+Keep directory contents to discard (at least 12.0 MB):
+  - This session

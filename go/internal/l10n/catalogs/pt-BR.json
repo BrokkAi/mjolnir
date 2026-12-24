@@ -4610,6 +4610,7 @@
       "one": "arquivada · %d mensagem",
       "other": "arquivada · %d mensagens"
     },
+    "at least %s": "pelo menos %s",
     "at most 32 attached directories are allowed": "são permitidos no máximo 32 diretórios anexados",
     "at most three --reviewer values are allowed": "são permitidos no máximo três valores de --reviewer",
     "attached directories are unsupported for bare targets": "diretórios anexados não são compatíveis com destinos bare",
@@ -5559,6 +5560,7 @@
     "signed in": "conectado",
     "signed out": "desconectado",
     "since is after until": "since é posterior a until",
+    "size unknown": "tamanho desconhecido",
     "sizing failed": "falha no dimensionamento",
     "skip": "pular",
     "skipped": "pulada",

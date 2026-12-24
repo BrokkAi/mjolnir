@@ -1542,6 +1542,10 @@ export interface SuspendPreflight {
   untracked_stashes: SuspendUntrackedStash[];
   keep_dirs: KeepDir[];
   keep_dir_bytes?: number;
+  /** Part of `.mj/keep` could not be read, so `keep_dir_bytes` is a minimum. */
+  keep_dir_bytes_incomplete?: boolean;
+  /** The paths in a Move's `skip_keep_sizes` whose size is a minimum. */
+  incomplete_skip_keep_paths?: string[];
   operations: GitOperation[];
   raw: boolean;
   interrupting: boolean;
