@@ -101,7 +101,7 @@ function KeepListing({ id, path }: { id: string; path: string }) {
   }, [id, path, offset, status]);
 
   const separator = path.startsWith('/') ? '/' : '\\';
-  const remaining = total - entries.length;
+  const remaining = total - offset;
   return (
     <ul className="ml-2 border-l border-line pl-1">
       {entries.map(entry => {
@@ -129,7 +129,7 @@ function KeepListing({ id, path }: { id: string; path: string }) {
           <button type="button" className="p-2 underline" onClick={() => setStatus('loading')}>{t('Retry')}</button>
         </li>
       )}
-      {status === 'ready' && offset < total && (
+      {status === 'ready' && remaining > 0 && (
         <li>
           <button type="button" className="p-2 underline" onClick={() => setStatus('loading')}>
             {tn(remaining, '… and %d more', '… and %d more', remaining)}

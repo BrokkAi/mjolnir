@@ -293,7 +293,7 @@ describe('Session lifecycle dialogs', () => {
     expect(screen.getByText('fresh')).toBeInTheDocument();
   });
 
-  it('counts overlapping keep pages by unique names and advances by the full page', async () => {
+  it('shows a repeated keep entry once and counts what later pages hold', async () => {
     const pages = [[file('a')], [file('a'), file('b')], [file('c')]];
     const offsets: string[] = [];
     mockFetch({
@@ -306,7 +306,7 @@ describe('Session lifecycle dialogs', () => {
     render(<SessionActionModal />);
     openModal('suspend');
     fireEvent.click(await screen.findByRole('button', { name: '… and 3 more' }));
-    fireEvent.click(await screen.findByRole('button', { name: '… and 2 more' }));
+    fireEvent.click(await screen.findByRole('button', { name: '… and 1 more' }));
     await screen.findByText('c');
     expect(screen.getAllByText('a')).toHaveLength(1);
     expect(offsets).toEqual(['0', '1', '3']);

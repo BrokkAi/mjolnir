@@ -3003,7 +3003,7 @@ func TestSuspendKeepRepeatedNameAcrossPages(t *testing.T) {
 	more := paneControlsClick(d, at).(*DashboardActionListKeep)
 	d.ApplyKeepListing(more, wiretypes.SessionListing{Entries: []wiretypes.ListedEntry{duplicate, {Name: "once.txt", Kind: wiretypes.ListedKindFile}}, Total: &total}, nil)
 	lines := strings.Join(drawn(d, 80, 24), "\n")
-	if strings.Count(lines, "twice.txt") != 1 || !strings.Contains(lines, "once.txt") || !strings.Contains(lines, "... and 100 more") {
+	if strings.Count(lines, "twice.txt") != 1 || !strings.Contains(lines, "once.txt") || !strings.Contains(lines, "... and 99 more") {
 		t.Fatal(lines)
 	}
 	d.HandleKey(key(tea.KeyEnd))

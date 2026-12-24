@@ -186,7 +186,7 @@ func (b *keepBrowser) row(i, width int) chat.Line {
 	case l.failure != "":
 		return chat.StyledLine(truncateToCells(l10n.T("Retry")+" · "+core.SanitizeTerminalLine(l.failure), width, TruncateSummary), dialogsWarningStyle())
 	case l.offset < l.total:
-		more := l.total - uint64(len(l.entries))
+		more := l.total - l.offset
 		return chat.RawLine(l10n.Count(more, "... and %d more", "... and %d more", more))
 	default:
 		return chat.StyledLine(l10n.T("Empty directory"), chat.Muted())
