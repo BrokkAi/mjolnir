@@ -234,7 +234,7 @@ func runtimeStateNewWithWorkspaceListingAndControllerLoader(sessionManager sessi
 	initLocked(&state.attachmentsField, map[string]attachment{})
 	initLocked(&state.phoneStatusField, client.WebViewerStatus(client.WebViewerStatusStarting{}))
 	initLocked(&state.fencedMoveRecovery, map[string]fencedMoveRecoveryState{})
-	initLocked(&state.sourceStopRecovery, map[string]sourceStopRecoveryState{})
+	initLocked(&state.moveRetries, map[string]moveRetryState{})
 	initLocked(&state.loginTerminals, map[string]loginInput{})
 	initLocked(&state.sessionTerminals, map[string]*sessionTerminalLink{})
 	initLocked(&state.workspaceResumeAdmission, map[string]*async.RwLock[struct{}]{})
