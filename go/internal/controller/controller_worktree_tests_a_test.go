@@ -435,6 +435,10 @@ func TestCrossDeviceLinkedWorktreeRestoresAnOriginlessLegacyClone(t *testing.T) 
 }
 
 func TestIndependentClonesShareAStartingBranchAndPushNormally(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
 	source := CommittedRepository(t)
 	remote := t.TempDir()
 	store.TestGit(remote, []string{"init", "--bare", "--initial-branch=master"})
