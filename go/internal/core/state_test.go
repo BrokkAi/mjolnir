@@ -359,6 +359,26 @@ func TestContainerCapacityCountsOwnersAndProvisioningButNotBorrowedChildren(t *t
 		t.Fatalf("applied allocation = %#v, want %#v", got, want)
 	}
 
+	// Only a session recorded on a bare target has no settings applied. One
+	// without a snapshot is an older container, or borrows one.
+	unrecorded := parent
+	unrecorded.TargetRuntime = nil
+	borrowed := child
+	borrowed.TargetRuntime = nil
+	for _, session := range []*SessionRecord{&unrecorded, &borrowed} {
+		if got := AppliedContainerSettingsOf(session).ResourceAllocation; got != session.ResourceAllocation {
+			t.Fatalf("applied allocation without a snapshot = %#v", got)
+		}
+	}
+	for _, bare := range []TargetLocator{TargetLocatorLocalBare{}, TargetLocatorSshBare{}, TargetLocatorSshHostBare{}} {
+		session := parent
+		session.Target = bare
+		session.AdditionalMounts = []AdditionalMount{{Source: "/saved", Destination: "/saved", Access: MountAccessRo}}
+		if got := AppliedContainerSettingsOf(&session); got.ResourceAllocation != nil || len(got.AdditionalMounts) != 0 {
+			t.Fatalf("%T runs with %#v", bare, got)
+		}
+	}
+
 	total := HostContainerSize{Cpus: 10, MemoryBytes: 20 << 30}
 	sessions := []*SessionRecord{&parent, &child, &provisioning}
 	capacity := ComputeHostContainerCapacity(total, false, []string{"podman"}, sessions, nil)
