@@ -1419,6 +1419,7 @@ type DashboardState struct {
 	sessionFactsField     SessionFacts
 	cpuRollupsField       CpuRollups
 	sessionOrderField     SessionOrder
+	projectNamesField     ProjectNames
 	config                Tracked[core.Config]
 	profileCapabilities   core.ProfileCapabilitiesSnapshot
 	liveCapabilityConfig  *core.Config
