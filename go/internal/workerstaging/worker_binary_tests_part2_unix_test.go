@@ -231,7 +231,7 @@ func runDefaultBridge(t *testing.T, harness core.HarnessKind, launcher, script s
 	return string(output.Stdout), string(output.Stderr)
 }
 
-// dsh-acp reads the staged AGENTS.md from DSH_ACP_DATA_DIR itself. The
+// DSH reads the staged AGENTS.md from its home inside DSH_ACP_DATA_DIR. The
 // launch clears DSH_ACP_SYSTEM_PROMPT so a value from the target's login
 // shell cannot deliver the same instructions a second time, and a launch
 // without a staged home refuses rather than let dsh-acp keep its sessions in
@@ -246,7 +246,7 @@ func TestDshLaunchUsesNativeAgentsMdWithoutDuplicateSystemPrompt(t *testing.T) {
 	staged := filepath.Join(root, "staged")
 	makeFixtureDir(t, staged)
 	instructions := "Keep durable results in the repository.\n\nQuote \"this\", `not this`, $HOME and 'that'."
-	writeFixture(t, filepath.Join(staged, "AGENTS.md"), []byte(instructions+"\n"))
+	writeFixture(t, filepath.Join(staged, "dsh-home/AGENTS.md"), []byte(instructions+"\n"))
 	launch := func(dataDir *string) (core.ProcessOutput, error) {
 		environment := map[string]string{}
 		if dataDir != nil {
@@ -390,7 +390,7 @@ func TestDshLaunchUsesNativeAgentsMdWithoutDuplicateSystemPrompt(t *testing.T) {
 		t.Fatal(message)
 	}
 
-	if err := os.Remove(filepath.Join(staged, "AGENTS.md")); err != nil {
+	if err := os.Remove(filepath.Join(staged, "dsh-home/AGENTS.md")); err != nil {
 		t.Fatal(err)
 	}
 	output = mustLaunch(&staged)
@@ -596,6 +596,35 @@ func TestHostBareRestageUnlinksPersonalHomeBeforeInstall(t *testing.T) {
 		t.Fatalf("the link remains: %v", err)
 	}
 	expectPersonal()
+}
+
+// Hard-won: #2235: DSH instructions and skills were staged beside dsh-home,
+// where DSH never reads them. A refresh of such a home removes them and keeps
+// the conversation.
+func TestRefreshingADshHomeRemovesTheUnreadInstructionsAndSkills(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef"
+	root := filepath.Join(t.TempDir(), "data")
+	home := filepath.Join(root, "workers", id, "profile")
+	kept := []string{"dsh-home/sessions/project/native/session.v4.jsonl.zstd", "sessions/dsh-0123.json"}
+	for _, path := range append([]string{
+		"AGENTS.md", "skills/review/SKILL.md", "dsh-home/AGENTS.md", "dsh-home/skills/review/SKILL.md",
+	}, kept...) {
+		writeFixture(t, filepath.Join(home, path), []byte("earlier launch"))
+	}
+	runsHere := &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		local := core.NewCommandSpec("sh", []string{"-c", command.Args[len(command.Args)-1]})
+		return core.ProcessExecutor{}.Execute(&local)
+	}}
+	if err := ClearProfileConfiguration(runsHere, &core.TargetsTargetLocator{
+		Kind:     core.TargetsTargetLocatorSshHostBare,
+		SSH:      &core.SshTarget{Destination: "test", SSHArgs: []string{}},
+		DataRoot: root,
+	}, id, home, core.HarnessKindDsh); err != nil {
+		t.Fatal(err)
+	}
+	if got := filesUnder(t, home); !slices.Equal(got, kept) {
+		t.Fatalf("the refreshed home holds %q", got)
+	}
 }
 
 // Collection must not run while another process is choosing or publishing a

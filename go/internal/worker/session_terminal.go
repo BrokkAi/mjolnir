@@ -157,13 +157,16 @@ type sessionTerminal struct {
 	start  uint64
 	exited bool
 	code   uint32
-	// reaping is set, under mu, before the shell is reaped. After that its
-	// process id may name another process, and nothing signals it.
-	reaping bool
+	// settled is set, under mu, when run reads killRest: the one decision of
+	// whether the terminal was told to end. An end before it is always
+	// followed by killRest; one after it does nothing, because the shell has
+	// exited and its process id may soon name another process.
+	settled bool
 	// changed is closed, and replaced, whenever output or exited changes.
 	changed chan struct{}
-	// ending is closed once the shell has been told to end; killRest, set
-	// before that, kills what the shell and its jobs have not left by then.
+	// ending is closed once the shell has been told to end, to wake run.
+	// killRest, set under mu in one step with the hangup, kills what the
+	// shell and its jobs have not left by then.
 	ending   chan struct{}
 	killRest func()
 	endOnce  sync.Once
@@ -208,9 +211,7 @@ func (t *sessionTerminal) hasExited() bool {
 func (t *sessionTerminal) end() {
 	t.endOnce.Do(func() {
 		t.mu.Lock()
-		if t.reaping {
-			t.killRest = func() {}
-		} else {
+		if !t.settled {
 			t.killRest = sessionTerminalHangUp(t.process)
 		}
 		t.mu.Unlock()
@@ -254,10 +255,18 @@ func (t *sessionTerminal) run(release func(), done func()) {
 		case observed = <-exit:
 		case <-time.After(userShellDrainTimeout):
 		}
-		t.killRest()
-		if observed == nil {
-			observed = <-exit
-		}
+	}
+	// The hangup can end the shell before ending is closed, so which of the
+	// two was seen first does not say whether the terminal was told to end.
+	t.mu.Lock()
+	t.settled = true
+	killRest := t.killRest
+	t.mu.Unlock()
+	if killRest != nil {
+		killRest()
+	}
+	if observed == nil {
+		observed = <-exit
 	}
 	// What the shell printed last is still in the terminal, so the output
 	// is given a moment to end before the terminal is closed. The shell is
@@ -265,9 +274,6 @@ func (t *sessionTerminal) run(release func(), done func()) {
 	// kill cannot reach a stranger.
 	sessionTerminalFinishOutput(t.pty, read)
 	sessionTerminalKill(t.process)
-	t.mu.Lock()
-	t.reaping = true
-	t.mu.Unlock()
 	code := observed.reap()
 
 	t.mu.Lock()

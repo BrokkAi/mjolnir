@@ -4051,19 +4051,6 @@ func SaveStartupCleanupOutcome(session *core.SessionRecord, archive bool) error 
 		if err := updateLifecycleFields(tx, &sessionCopy); err != nil {
 			return unitResult{}, err
 		}
-		if sessionCopy.State == core.SessionStateProvisioning {
-			// A retried child start continues its create. This branch is
-			// reached only after cleanup stopped the attempt's worker, so
-			// retire its restart intent in the same transaction: a new
-			// launch under the same operation must not be refused as a
-			// duplicate of a boot that no longer exists.
-			if err := deleteWorkerRestartIntentWith(tx, sessionCopy.ID); err != nil {
-				return unitResult{}, err
-			}
-			if err := restoreCreateIntentForRetry(tx, &sessionCopy); err != nil {
-				return unitResult{}, err
-			}
-		}
 		if archive {
 			if _, _, err := DiscardSessionDecisionsInTx(tx, sessionCopy.ID, core.EpochMillis()); err != nil {
 				return unitResult{}, err
@@ -4074,7 +4061,6 @@ func SaveStartupCleanupOutcome(session *core.SessionRecord, archive bool) error 
 			if _, err := prunePendingGithubNoticesForArchivedPrimariesWith(tx, &sessionCopy.ID); err != nil {
 				return unitResult{}, err
 			}
-			// Only the non-retry cleanup outcome owns final startup failure.
 			reason := "child startup failed and was archived; queued message was not delivered"
 			if failure := terminalParentMessageFailure(sessionCopy.State, sessionCopy.LastError, true); failure != nil {
 				reason = *failure

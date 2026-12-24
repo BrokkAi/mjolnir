@@ -46,6 +46,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
@@ -3326,7 +3327,7 @@ func applyProfileConfiguration(
 			if stepCtx.Err() != nil {
 				return struct{}{}, errors.New("preparation cancelled before configuring the DSH profile")
 			}
-			return struct{}{}, configureDshNativeSubagents(root, sessionID, home, suppressNative)
+			return struct{}{}, configureDshHomePatch(root, sessionID, home, suppressNative)
 		}); err != nil {
 			return false, false, nil, fmt.Errorf("prepare DSH profile: %w", err)
 		}
@@ -3751,16 +3752,19 @@ func prepareHarnessPrivateWithLoginTimeout(
 		return nil, err
 	}
 	setup, _ = freezeHandoff.take()
-	for _, notice := range preparedHarness.notices {
-		var recordErr error
+	recordNotice := func(notice l10n.Message) error {
+		var err error
 		relay.Write(func(guard *DurableRelay) {
 			// The line carries its words, so each reader sees it in their
 			// language.
-			_, recordErr = guard.RecordObservation(core.RelayObservationNotice{Message: notice.English(), Words: &notice})
+			_, err = guard.RecordObservation(core.RelayObservationNotice{Message: notice.English(), Words: &notice})
 		})
-		if recordErr != nil {
+		return err
+	}
+	for _, notice := range preparedHarness.notices {
+		if err := recordNotice(notice); err != nil {
 			preparedHarness.Release()
-			return nil, recordErr
+			return nil, err
 		}
 	}
 	if projectToolsRoots != nil && projectToolsApplied {
@@ -3783,6 +3787,32 @@ func prepareHarnessPrivateWithLoginTimeout(
 			preparedHarness.Spec.Environment = map[string]string{}
 		}
 		applyEnvOverrides(preparedHarness.Spec.Environment, preparedHarness.environment)
+	}
+	writableBudget, err := preparationStep(ctx, root, status, "writable-directories", localPreparationStepTimeout)
+	if err != nil {
+		preparedHarness.Release()
+		return nil, err
+	}
+	checkCtx, stopChecking := context.WithDeadline(ctx, writableBudget.deadline)
+	existing, missing, err := existingDirectories(checkCtx, config.WritableDirectories, os.Stat)
+	stopChecking()
+	if err != nil {
+		preparedHarness.Release()
+		if ctx.Err() != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w. Make sure its file system responds, or remove it from the runtime's writable directories in Settings if it is listed there, then start the session again", err)
+	}
+	config.WritableDirectories = existing
+	if len(missing) != 0 {
+		notice := l10n.CountMsg(len(missing),
+			"This writable directory is not available on the session's machine, so the agent was not given it: %s",
+			"These writable directories are not available on the session's machine, so the agent was not given them: %s",
+			strings.Join(missing, ", "))
+		if err := recordNotice(notice); err != nil {
+			preparedHarness.Release()
+			return nil, err
+		}
 	}
 	dirBudget, err := preparationStep(ctx, root, status, "session-directories", localPreparationStepTimeout)
 	if err != nil {

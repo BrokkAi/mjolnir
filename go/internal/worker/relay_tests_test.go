@@ -7758,8 +7758,25 @@ func TestAnAutonomousHarnessTurnSettlingRecordsWorkFactsAndLiveness(t *testing.T
 	if !ok {
 		t.Fatal("the settled work is watched")
 	}
-	rtEqual(t, watched, *liveness)
+	rtEqual(t, watched, *relay.snapshot.WorkLiveness)
 	rtEqual(t, identities, []core.ProcessIdentity{identity})
+
+	// The worker judges the wait for these processes from when it observed
+	// them, and its published state changes when the wait is over.
+	rtEqual(t, *relay.publishedWorkLiveness(77 + core.HoldGiveUpMs - 1).WaitedOut, false)
+	rtEqual(t, *relay.publishedWorkLiveness(77 + core.HoldGiveUpMs).WaitedOut, true)
+	rtEqual(t, *liveness.WaitedOut, true)
+	if relay.snapshot.WorkLiveness.WaitedOut != nil {
+		t.Fatal("the published answer reached the durable snapshot")
+	}
+	over := relay.OperationalState()
+	facts.ObservedAtMs = uint64(core.EpochMillis())
+	relay.snapshot.HarnessTurnWork.Facts = facts
+	waiting := relay.OperationalState()
+	rtEqual(t, *waiting.WorkLiveness.WaitedOut, false)
+	if rtMust(core.RelayStateDigest(&waiting)) == rtMust(core.RelayStateDigest(&over)) {
+		t.Fatal("the end of the wait did not change the published state")
+	}
 }
 
 // rtCommandRetentionUpdated asserts the response to UpdateCommandRetention.

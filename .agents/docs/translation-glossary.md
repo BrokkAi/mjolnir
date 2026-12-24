@@ -70,6 +70,7 @@ A counted message has one form per plural category of the language. French uses 
 | AFK / away | absent | ausente | ausente |
 | to suspend | suspendre | suspender | suspender |
 | to resume | reprendre | reanudar | retomar |
+| parked (idle session, processes stopped) | en veille | en reposo | em repouso |
 | to destroy | détruire | destruir | destruir |
 | to detach | détacher | desconectar | desconectar |
 | to dismiss (a notification) | fermer | descartar | dispensar |

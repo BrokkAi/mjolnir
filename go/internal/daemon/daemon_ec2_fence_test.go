@@ -2,11 +2,13 @@ package daemon
 
 import (
 	"context"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/review"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -545,5 +547,300 @@ func TestEc2ReplacementParentReconciliationAndReviewHostReplay(t *testing.T) {
 	reports = reportsByChild(t)
 	if reports["lost-child"] != 1 || reports["parked-child"] != 0 || reports["mirror-child"] != 1 || reports["failed-child"] != 1 || reports["skipped-child"] != 1 {
 		t.Fatalf("reports after pause: %v", reports)
+	}
+}
+
+func TestEc2ReplacementFencingDrainsUnparkAndBorrowedCreate(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	row := core.Ec2HostReplacementRecord{TargetName: "host", ReplacementID: "replacement", OldOperation: "old", Phase: core.Ec2ReplacementPhaseFencing, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+	if _, _, err := store.ClaimEc2HostReplacement(row); err != nil {
+		t.Fatal(err)
+	}
+	identity := "/ec2/old/id_ed25519"
+	parent := ec2PodmanTestSession(identity, "owner", "group", core.SessionStateRunning, nil)
+	parked := ec2PodmanTestSession(identity, "parked", "parked", core.SessionStateParked, nil)
+	for _, s := range []*core.SessionRecord{&parent, &parked} {
+		if err := store.SaveSession(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.PublishGeneration(parent.ID, 1, 1, "build", store.MirrorManifestSHA256([]byte("{}")), false); err != nil {
+		t.Fatal(err)
+	}
+	child := ec2PodmanTestSession(identity, "child", "group", core.SessionStateProvisioning, &parent.ID)
+	relation := runtimeTestSubagent(child.ID, parent.ID)
+	if err := store.SaveSubagentSession(&child, &relation); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	for id, kind := range map[string]lifecycleKind{parked.ID: lifecycleKindUnpark, child.ID: lifecycleKindCreate} {
+		started := make(chan LifecycleControl, 1)
+		work, err := state.startOrJoinLifecycle(ctx, id, kind, func(_ context.Context, _ *RuntimeState, _ string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+			started <- control
+			for !control.Cancelled.Load() {
+				if !sleepUnlessDone(ctx, time.Millisecond) {
+					return nil, ctx.Err()
+				}
+			}
+			if id == child.ID {
+				child.State = core.SessionStateStartupCleanup
+				child.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+				if err := store.SaveLifecycleSession(&child); err != nil {
+					t.Errorf("record startup cleanup: %v", err)
+					return nil, err
+				}
+			}
+			return daemonLifecycleResultDone{}, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer work.Close()
+		select {
+		case control := <-started:
+			defer func() {
+				if !control.Cancelled.Load() {
+					t.Errorf("%s not cancelled", id)
+				}
+			}()
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	summary, err := state.fenceConfirmedDeadEc2Host(ctx, row, identity)
+	if err != nil || len(summary.FencedSessions) != 3 || len(summary.SkippedSessions) != 0 {
+		t.Fatalf("summary: %#v %v", summary, err)
+	}
+	replacement, err := store.LoadEc2HostReplacement(row.TargetName)
+	if err != nil || len(replacement.SessionsToResume) != 1 || replacement.SessionsToResume[0].SessionID != parent.ID {
+		t.Fatalf("resume: %#v %v", replacement, err)
+	}
+	for id, want := range map[string]core.SessionState{parent.ID: core.SessionStateError, child.ID: core.SessionStateLost, parked.ID: core.SessionStateLost} {
+		s, err := store.ReadDurableSessionRecord(id)
+		if err != nil || s == nil || s.State != want || s.Target != nil {
+			t.Fatalf("%s: %#v %v", id, s, err)
+		}
+	}
+}
+
+func ec2PodmanTestSession(identity, id, container string, state core.SessionState, owner *string) core.SessionRecord {
+	s := runtimeTestSession(id, core.DefaultWorkspaceID, state)
+	s.Target = core.TargetLocatorSshPodman{Host: "host", ContainerID: container, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}, BorrowedFrom: owner}
+	runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+	runtime.Kind = core.LocatorKindName(s.Target)
+	runtime.Connection = core.TargetConnectionSsh{SSH: core.SshConnection{Host: "host", IdentityFile: &identity}}
+	s.TargetRuntime = &runtime
+	return s
+}
+
+func TestEc2ReplacementFencingHistoricalWorkers(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	row := core.Ec2HostReplacementRecord{TargetName: "host", ReplacementID: "replacement", OldOperation: "old", Phase: core.Ec2ReplacementPhaseFencing, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+	if _, _, err := store.ClaimEc2HostReplacement(row); err != nil {
+		t.Fatal(err)
+	}
+	identity := "/ec2/old/id_ed25519"
+	owner := ec2PodmanTestSession(identity, "owner", "group", core.SessionStateRunning, nil)
+	if err := store.SaveSession(&owner); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"closed", "deleted"} {
+		child := ec2PodmanTestSession(identity, id, "group", core.SessionStateRunning, &owner.ID)
+		relation := runtimeTestSubagent(id, owner.ID)
+		if err := store.SaveSubagentSession(&child, &relation); err != nil {
+			t.Fatal(err)
+		}
+		child.State = core.SessionStateStopped
+		child.Target = nil
+		if err := store.SaveLifecycleSession(&child); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.DeleteSession("deleted"); err != nil {
+		t.Fatal(err)
+	}
+	if deleted, err := store.ReadDurableSessionRecord("deleted"); err != nil || deleted != nil {
+		t.Fatalf("deleted session: %#v %v", deleted, err)
+	}
+	env, err := store.SessionEnvironment("closed")
+	if err != nil || env == nil || env.OwnerSessionID != owner.ID {
+		t.Fatalf("closed binding: %#v %v", env, err)
+	}
+	workers, err := store.EnvironmentWorkers(env.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"closed", "deleted"} {
+		if !slices.ContainsFunc(workers, func(worker store.EnvironmentWorker) bool { return worker.SessionID == id }) {
+			t.Fatalf("missing historical worker %s", id)
+		}
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	summary, err := state.fenceConfirmedDeadEc2Host(t.Context(), row, identity)
+	if err != nil || !slices.Equal(summary.FencedSessions, []string{owner.ID}) || len(summary.SkippedSessions) > 0 {
+		t.Fatalf("summary: %#v %v", summary, err)
+	}
+	closed, err := store.ReadDurableSessionRecord("closed")
+	if err != nil || closed == nil || closed.State != core.SessionStateStopped || closed.Target != nil {
+		t.Fatalf("closed session: %#v %v", closed, err)
+	}
+}
+
+func TestEc2ReplacementFencingRevisitsQueuedSuspendAtSwap(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx, cancel := context.WithTimeout(t.Context(), lifecycleRegistryTestTimeout)
+	defer cancel()
+	root := t.TempDir()
+	oldOp, newOp := strings.Repeat("a", 32), strings.Repeat("b", 32)
+	row := core.Ec2HostReplacementRecord{TargetName: "spot", ReplacementID: "replacement", OldOperation: oldOp, Phase: core.Ec2ReplacementPhaseFencing, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+	if _, _, err := store.ClaimEc2HostReplacement(row); err != nil {
+		t.Fatal(err)
+	}
+	identity := filepath.Join(root, oldOp, "id_ed25519")
+	owner := ec2PodmanTestSession(identity, "owner", "group", core.SessionStateParked, nil)
+	if err := store.SaveSession(&owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PublishGeneration(owner.ID, 1, 1, "build", store.MirrorManifestSHA256([]byte("{}")), false); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	started := make(chan LifecycleControl, 1)
+	wake, err := state.startOrJoinLifecycle(ctx, owner.ID, lifecycleKindUnpark, func(_ context.Context, _ *RuntimeState, _ string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+		started <- control
+		return daemonLifecycleResultDone{}, core.WaitUntilCancelled(ctx, control.Cancelled)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wake.Close()
+	var control LifecycleControl
+	select {
+	case control = <-started:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	release := make(chan struct{})
+	entered, work := closeTestEnteredWaiter(release)
+	suspend := startLifecycleCall(t, func() (lifecycleWatch, error) {
+		// Queue without preempting the automatic wake so only the fence can cancel it.
+		start := lifecycleStartRequest("suspend", nil, nil).automatic()
+		start.queueAutomatic = true
+		return state.admitLifecycle(ctx, owner.ID, lifecycleKindSuspend, start, work)
+	})
+	lifecycleRegistryWait(t, "queued suspend", func() bool { return lifecycleRegistryIntents(state, owner.ID) == 1 })
+	if control.Cancelled.Load() {
+		t.Fatal("wake cancelled before fencing")
+	}
+	summary, err := state.fenceConfirmedDeadEc2Host(ctx, row, identity)
+	if err != nil || !control.Cancelled.Load() || !slices.Equal(summary.SkippedSessions, []string{owner.ID}) || len(summary.FencedSessions) > 0 {
+		t.Fatalf("initial fence: %#v %v", summary, err)
+	}
+	watch := suspend.awaitStarted(t, "queued suspend")
+	defer watch.Close()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	// Suspend finishes without changing the parked placement.
+	close(release)
+	if _, err := runtimeStateWaitLifecycleResult(ctx, watch); err != nil {
+		t.Fatal(err)
+	}
+	// Roll forward after the configuration was swapped to the new identity.
+	config := filepath.Join(root, "config.toml")
+	next := filepath.Join(root, newOp, "id_ed25519")
+	ssh := core.SshConnection{Host: "new", IdentityFile: &next}
+	_, _, err = core.ConfigUpdateTo(config, func(c *core.Config) (struct{}, error) {
+		c.Machines[core.MachineID(row.TargetName)] = core.MachineSsh{SSH: ssh, WorkspacePrefix: "work"}
+		c.Targets[row.TargetName] = core.TargetTemplateSshPodman{SSH: ssh, ContainerTemplate: core.ContainerTemplate{Image: "image", PullPolicy: core.ImagePullPolicyAuto, WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{}}}
+		return struct{}{}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := controller.Ec2Record{Operation: newOp, Target: row.TargetName, HostReady: true, State: controller.Ec2RecordStateActive}
+	if err := record.Save(root); err != nil {
+		t.Fatal(err)
+	}
+	swapping, changed, err := store.UpdateEc2HostReplacementCAS(row.TargetName, row.ReplacementID, row.Phase, func(v *core.Ec2HostReplacementRecord) error {
+		v.Phase = core.Ec2ReplacementPhaseSwappingTarget
+		v.CompletedNewOperation = &newOp
+		return nil
+	})
+	if err != nil || !changed {
+		t.Fatalf("advance to swap: %v %v", changed, err)
+	}
+	resuming, cont, err := runEc2ReplacementSwapPhase(ctx, state, swapping, ec2SwapCleanDeps{recordsRoot: root, configPath: config})
+	if err != nil || !cont || resuming.Phase != core.Ec2ReplacementPhaseResumingSessions || len(resuming.SessionsToResume) != 1 || resuming.SessionsToResume[0].SessionID != owner.ID {
+		t.Fatalf("resume after swap: %#v %v", resuming, err)
+	}
+	stored, err := store.ReadDurableSessionRecord(owner.ID)
+	if err != nil || stored == nil || stored.State != core.SessionStateError || stored.Target != nil {
+		t.Fatalf("owner after swap: %#v %v", stored, err)
+	}
+}
+
+func TestEc2ReplacementFencingPreservesWakeAfterPlacementChange(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx, cancel := context.WithTimeout(t.Context(), lifecycleRegistryTestTimeout)
+	defer cancel()
+	oldIdentity := "/ec2/old/id_ed25519"
+	old := ec2PodmanTestSession(oldIdentity, "parked", "old-container", core.SessionStateParked, nil)
+	if err := store.SaveSession(&old); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	groups, err := ec2FenceGroups(oldIdentity)
+	if err != nil || len(groups) != 1 || !slices.Contains(groups[0].ids, old.ID) {
+		t.Fatalf("original groups: %#v %v", groups, err)
+	}
+
+	live := ec2PodmanTestSession("/ec2/live/id_ed25519", old.ID, "live-container", core.SessionStateParked, nil)
+	if err := store.SaveSession(&live); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.ReloadController(ctx); err != nil {
+		t.Fatal(err)
+	}
+	release := make(chan struct{})
+	entered := make(chan LifecycleControl, 1)
+	wait := lifecycleReleaseOrCancelledWork(release)
+	wake, err := state.startOrJoinLifecycle(ctx, live.ID, lifecycleKindUnpark, func(ctx context.Context, r *RuntimeState, id string, control LifecycleControl, admission core.SessionAdmission) (daemonLifecycleResult, error) {
+		entered <- control
+		return wait(ctx, r, id, control, admission)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wake.Close()
+	var control LifecycleControl
+	select {
+	case control = <-entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	drained, err := state.cancelDeadEc2HostLifecycles(ctx, oldIdentity, groups)
+	close(release)
+	if err != nil || drained || control.Cancelled.Load() {
+		t.Fatalf("stale fence drained=%v cancelled=%v err=%v", drained, control.Cancelled.Load(), err)
+	}
+	if _, err := runtimeStateWaitLifecycleResult(ctx, wake); err != nil {
+		t.Fatal(err)
 	}
 }

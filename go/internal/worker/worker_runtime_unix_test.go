@@ -294,7 +294,7 @@ func TestDshStartWritesTheHomePatchForAnUnstagedSessionAndFollowsThePolicy(t *te
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := core.DshNativeSubagentsPatch(policy.SuppressesNative()); string(written) != want {
+		if want := core.DshSessionHomePatch(policy.SuppressesNative()); string(written) != want {
 			t.Fatalf("%+v: patch %q, want %q", policy, written, want)
 		}
 	}
@@ -1674,6 +1674,42 @@ func TestRestartRefusesWhileATimedOutPreparationWriterIsLive(t *testing.T) {
 		t.Run(step.name, func(t *testing.T) {
 			exerciseTimedOutPreparationWriterRefusal(t, step.run)
 		})
+	}
+}
+
+// A failed in-place reload leaves the worker running, so a check stuck on a
+// file system that does not answer must hold up neither the next reload nor a
+// suspend, which joins the preparation gate.
+func TestAWritableDirectoryThatDoesNotRespondReleasesThePreparation(t *testing.T) {
+	gate := &preparationGate{}
+	writer, refusal := tryAcquirePreparationWriter(gate, "in-place harness restart move-a")
+	if refusal != nil {
+		t.Fatal(refusal.Message)
+	}
+	answer := make(chan struct{})
+	defer close(answer)
+	err := preparationWriterTrack(context.Background(), writer, func(prepCtx context.Context) error {
+		checkCtx, cancel := context.WithTimeout(prepCtx, 50*time.Millisecond)
+		defer cancel()
+		_, _, err := existingDirectories(checkCtx, []string{"/stalled"}, func(string) (os.FileInfo, error) {
+			<-answer
+			return nil, os.ErrNotExist
+		})
+		return err
+	})
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "/stalled") {
+		t.Fatalf("error = %v", err)
+	}
+	writer.release()
+	next, refusal := tryAcquirePreparationWriter(gate, "in-place harness restart move-b")
+	if refusal != nil {
+		t.Fatal(refusal.Message)
+	}
+	next.release()
+	select {
+	case <-gate.close():
+	case <-time.After(ioTimeout):
+		t.Fatal("a suspend waits for the stuck check")
 	}
 }
 
