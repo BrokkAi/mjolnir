@@ -5,7 +5,7 @@ import { followUpLabel, priorityTargetSessionId } from '@/features/notifications
 import { useOperatorAway } from '@/features/notifications/operatorPresence';
 import { t, tf } from '@/l10n';
 import { useActivitySinceViewed } from '@/stores/activitySinceViewed';
-import { sameCursor, useSessionStore, visiblePriorityNotificationItems } from '@/stores/useSessionStore';
+import { useSessionStore, visiblePriorityNotificationItems } from '@/stores/useSessionStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { badgeImage } from './badge';
 import { advanceAttention, type AttentionBaseline } from './attentionModel';
@@ -26,7 +26,7 @@ function foregroundRelevant(sessionId: string): boolean {
   );
 }
 
-export async function performAction(event: NotificationAction, context: AttentionContext): Promise<void> {
+async function performAction(event: NotificationAction, context: AttentionContext): Promise<void> {
   const state = useSessionStore.getState();
   const { intent } = event;
   const stale = (): void => {
@@ -38,7 +38,7 @@ export async function performAction(event: NotificationAction, context: Attentio
   const row = state.sessionsById[intent.sessionId];
   if (!row) return stale();
   if (intent.kind === 'mute' && row.notifications_ignored) return;
-  const item = state.meta?.priority_notifications?.items.find(item =>
+  const item = visiblePriorityNotificationItems(state.meta?.priority_notifications, state.pendingPriorityActions).find(item =>
     item.id === intent.itemId && item.session_id === intent.sessionId);
   if (!item) return stale();
   const headers = { 'x-mj-desktop-action': context.epoch };
@@ -50,8 +50,9 @@ export async function performAction(event: NotificationAction, context: Attentio
       await state.dispatchAction({ action: 'set-session-notifications-ignored', session_id: row.id, ignored: true }, options);
       return;
     }
-    if (!sameCursor(state.decisionCardsCursor, state.cursor) || !item.decision_id) return stale();
-    const card = state.decisionCards.find(card => card.decision_id === item.decision_id);
+    // The list above says the decision is still open, and a card's options never
+    // change, so the card does not have to come from the same snapshot.
+    const card = item.decision_id && state.decisionCards.find(card => card.decision_id === item.decision_id);
     if (!card || useUiStore.getState().decisionDrafts[card.decision_id]?.pending) return stale();
     if (intent.kind === 'dismiss-decision' && !item.actions.dismiss) return stale();
     if (intent.kind === 'accept' && recommendedOptionId(card) !== intent.optionId) return stale();
