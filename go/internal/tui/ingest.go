@@ -1031,7 +1031,7 @@ func (d *DashboardState) SetState(state core.StateState) {
 		if entry.record == nil || !entry.record.State.HasLiveWorker() {
 			d.ClearSessionUnreachable(entry.id)
 		}
-		if entry.record == nil || entry.record.Target == nil || !entry.record.State.HasRelayActor() {
+		if entry.record == nil || !entry.record.HasPollableTarget() {
 			// No view of the session follows that could report a recovery.
 			d.ClearStoreFailure(entry.id)
 		}
