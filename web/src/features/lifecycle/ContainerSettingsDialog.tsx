@@ -4,7 +4,6 @@ import {
   normalizeMountAccess,
   serializeAdditionalMount,
   type ContainerUpgradePreview,
-  type HostContainerSize,
   type MountAccess,
   type ViewerSession,
   type ViewerTarget,
@@ -12,30 +11,10 @@ import {
 import { t, tf, tn } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
+import { containerSizeOf } from '../containerSize';
+import { formatGiB, parseGiB } from '../gib';
 import { DialogButton, ModalFrame } from './ModalFrame';
 import { formatBytes } from './SuspendDialog';
-
-const GIB = 1024 ** 3;
-
-function gigabytesText(bytes: number): string {
-  const gib = bytes / GIB;
-  return String(Math.round(gib * 100) / 100);
-}
-
-function initialSize(
-  session: ViewerSession,
-  target: ViewerTarget | undefined,
-): HostContainerSize | undefined {
-  const allocation = session.resource_allocation;
-  if (allocation?.kind === 'container') {
-    return { cpus: allocation.cpus, memory_bytes: allocation.memory_bytes };
-  }
-  const fallback = target?.default_resource_allocation;
-  if (fallback?.kind === 'container') {
-    return { cpus: fallback.cpus, memory_bytes: fallback.memory_bytes };
-  }
-  return target?.remembered_container_size;
-}
 
 const ACCESS_LABEL: Record<MountAccess, () => string> = {
   ro: () => t('Read only'),
@@ -54,9 +33,9 @@ export function ContainerSettingsDialog({
 }) {
   const dispatchAction = useSessionStore(state => state.dispatchAction);
   const pushToast = useUiStore(state => state.pushToast);
-  const initial = initialSize(session, target);
+  const initial = containerSizeOf(session.resource_allocation);
   const [cpus, setCpus] = useState(initial ? String(initial.cpus) : '');
-  const [memory, setMemory] = useState(initial ? gigabytesText(initial.memory_bytes) : '');
+  const [memory, setMemory] = useState(initial ? formatGiB(initial.memory_bytes) : '');
   const [mounts, setMounts] = useState(() =>
     (session.additional_mounts ?? []).map(normalizeMountAccess),
   );
@@ -77,14 +56,13 @@ export function ContainerSettingsDialog({
       throw new Error(t('Enter both CPUs and memory, or leave both empty for the target default.'));
     }
     const parsedCpus = Number(cpusText);
-    const parsedMemory = Number(memoryText);
+    const memoryBytes = parseGiB(memoryText);
     if (!Number.isInteger(parsedCpus) || parsedCpus <= 0) {
       throw new Error(t('CPUs must be a positive whole number.'));
     }
-    if (!Number.isFinite(parsedMemory) || parsedMemory <= 0) {
+    if (!memoryBytes) {
       throw new Error(t('Memory must be a positive number of GiB.'));
     }
-    const memoryBytes = Math.round(parsedMemory * GIB);
     if (limits && parsedCpus > limits.cpus) {
       throw new Error(
         tn(
