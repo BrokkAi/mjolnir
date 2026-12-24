@@ -3529,6 +3529,11 @@
         "internal/cli/clapparse.go"
       ]
     },
+    "(Mjolnir's default size)": {
+      "in": [
+        "internal/tui/wizards_resources.go"
+      ]
+    },
     "(hidden)": {
       "in": [
         "internal/client/settings_hidden.go"
@@ -3554,9 +3559,24 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "(the project's default size)": {
+      "in": [
+        "internal/tui/wizards_resources.go"
+      ]
+    },
     "(the repository mj was started in)": {
       "in": [
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "(the size saved for this host)": {
+      "in": [
+        "internal/tui/wizards_resources.go"
+      ]
+    },
+    "(the target's default size)": {
+      "in": [
+        "internal/tui/wizards_resources.go"
       ]
     },
     "(unavailable)": {
@@ -7334,6 +7354,11 @@
     "Default memory in GiB for each session container": {
       "in": [
         "internal/cli/ec2.go"
+      ]
+    },
+    "Default size. A project that sets its own size uses that instead.": {
+      "in": [
+        "internal/tui/wizards_resources.go"
       ]
     },
     "Delay before notifying (seconds)": {
@@ -14403,12 +14428,6 @@
         "internal/tui/setup_previews.go"
       ]
     },
-    "Resource sizing is not ready.": {
-      "in": [
-        "internal/tui/wizards_dashboard_new_session.go",
-        "internal/tui/wizards_dashboard_resume.go"
-      ]
-    },
     "Respond to a structured input request": {
       "in": [
         "internal/cli/root.go"
@@ -18523,6 +18542,11 @@
     "This installs the pinned mbx release (a build cache shared by your sessions) on %s and runs `mbx setup --yes`.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "This launch would be refused: %s": {
+      "in": [
+        "internal/tui/wizards_resources.go"
       ]
     },
     "This list entry does not exist.": {
