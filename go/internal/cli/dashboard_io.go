@@ -95,6 +95,8 @@ type dashboardIoUpdateSessionUsageFinished struct {
 }
 
 type dashboardIoUpdateRepositoryRemotesRepaired struct {
+	// notice is this repair's progress notice.
+	notice     chat.NoticeID
 	generation *uint64
 	retry      tui.DashboardAction
 	err        error
@@ -911,6 +913,8 @@ type dashboardCreateSessionUpdate interface {
 }
 
 type dashboardCreateSessionUpdateRemoteRepair struct {
+	// notice is the launch's progress notice.
+	notice   chat.NoticeID
 	bundleID string
 	repairs  []core.LocalRemoteRepair
 	retry    tui.DashboardAction
@@ -1401,10 +1405,12 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			// The wizard is gone, but the repair the person asked for still ran.
 			if update.err != nil {
 				c.dashboard.SetFailureNotice(l10n.F("Could not repair Git tracking: %s", update.err.Error()))
+			} else {
+				c.dashboard.ReplaceNotice(update.notice, l10n.T("Git tracking repaired."))
 			}
 			return
 		}
-		c.dashboard.ClearNotice()
+		c.dashboard.ClearNotice(update.notice)
 		if update.err != nil {
 			if update.generation != nil {
 				c.dashboard.ApplyRemoteSessionPreflight(*update.generation, nil, update.err)
@@ -2173,7 +2179,7 @@ func (c *dashboardContext) reportedSessionNotice(sessionID string) (string, bool
 func (c *dashboardContext) applyCreateSessionUpdate(update dashboardCreateSessionUpdate) {
 	switch update := update.(type) {
 	case dashboardCreateSessionUpdateRemoteRepair:
-		c.dashboard.ClearNotice()
+		c.dashboard.ClearNotice(update.notice)
 		c.dashboard.ShowRemoteRepairConfirmation(update.bundleID, update.repairs, update.retry)
 	case dashboardCreateSessionUpdateRegistered:
 		registered := update.registered

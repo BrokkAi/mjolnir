@@ -131,7 +131,7 @@ func (s *ChatState) replaceInputRange(r ByteRange, inserted *PromptPayload) Prom
 	s.inputCursor = cursor
 	s.inputGeneration++
 	s.composerRuntime.submitWhenReady = nil
-	s.feedback.Clear()
+	s.feedback.ClearAny()
 	next := uint64(1)
 	for _, image := range s.inputImages {
 		following := image.Number

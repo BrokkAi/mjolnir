@@ -68,7 +68,7 @@ func TestLifecycleNoticesAreReportedOncePerObservedTransition(t *testing.T) {
 		observeRemoteLifecycle(operations, dashboard, &lifecycle)
 	}
 	drainsTestEqualNotice(t, drainsTestNotice(dashboard), pointer("A later background notice"))
-	dashboard.ClearNotice()
+	emptyBar(dashboard)
 	observeRemoteLifecycle(operations, dashboard, &lifecycle)
 	if drainsTestNotice(dashboard) != nil {
 		t.Fatal("dismissed warnings must stay dismissed")
@@ -80,13 +80,13 @@ func TestLifecycleNoticesAreReportedOncePerObservedTransition(t *testing.T) {
 	lifecycle.Notice = pointer("Clone-cache cleanup was skipped")
 	observeRemoteLifecycle(operations, dashboard, &lifecycle)
 	drainsTestEqualNotice(t, drainsTestNotice(dashboard), lifecycle.Notice)
-	dashboard.ClearNotice()
+	emptyBar(dashboard)
 	lifecycle.OperationID = "second"
 	if !observeRemoteLifecycle(operations, dashboard, &lifecycle) {
 		t.Fatal("a new operation must supersede the observed one")
 	}
 	drainsTestEqualNotice(t, drainsTestNotice(dashboard), lifecycle.Notice)
-	dashboard.ClearNotice()
+	emptyBar(dashboard)
 	lifecycle.Notice = nil
 	observeRemoteLifecycle(operations, dashboard, &lifecycle)
 	lifecycle.Notice = pointer("Clone cache preparation failed")

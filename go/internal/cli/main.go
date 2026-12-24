@@ -1711,12 +1711,8 @@ func moveSession(ctx context.Context, args moveArgs) error {
 			return refusal
 		}
 	}
-	if !args.json && preparation.DestinationChecks == core.DestinationChecksAfterProvisioning {
-		fmt.Fprintln(os.Stderr, core.EC2MovePreparationNotice)
-	}
-	if !args.json && len(preparation.SkipKeepSizes) > 0 {
-		fmt.Fprintln(os.Stderr, l10n.T("Skipped .mj/keep/ paths (deleted when managed source is retired; kept on raw checkout):"))
-		fmt.Fprint(os.Stderr, formatSkipKeepSizes(preparation.SkipKeepSizes, preparation.SuspendPreflight))
+	if !args.json {
+		fmt.Fprint(os.Stderr, formatMoveNotices(&preparation))
 	}
 	pending := len(preparation.QueuedCommands)
 	var queue *core.ResumeQueueDisposition
@@ -2185,6 +2181,25 @@ func readMoveAnswer(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	return strings.EqualFold(strings.TrimSpace(line), "y"), nil
+}
+
+// formatMoveNotices is what `mj move` says about a prepared Move without
+// asking anything.
+func formatMoveNotices(preparation *core.MovePreparation) string {
+	var out strings.Builder
+	if preparation.DestinationChecks == core.DestinationChecksAfterProvisioning {
+		fmt.Fprintln(&out, core.EC2MovePreparationNotice)
+	}
+	if found := preparation.SuspendPreflight; found != nil {
+		if notice, ok := found.DisplayOperationsLeftBehind(); ok {
+			out.WriteString(notice + "\n")
+		}
+	}
+	if len(preparation.SkipKeepSizes) > 0 {
+		out.WriteString(l10n.T("Skipped .mj/keep/ paths (deleted when managed source is retired; kept on raw checkout):") + "\n")
+		out.WriteString(formatSkipKeepSizes(preparation.SkipKeepSizes, preparation.SuspendPreflight))
+	}
+	return out.String()
 }
 
 // formatSkipKeepSizes is one line for each keep path a Move leaves out.

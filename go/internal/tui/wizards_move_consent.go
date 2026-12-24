@@ -39,7 +39,7 @@ func (c *moveConsent) boxes() []delegationCheckbox {
 		return nil
 	}
 	var boxes []delegationCheckbox
-	if len(c.found.Operations) > 0 || bool(c.given.AbortOperations) {
+	if len(c.found.OperationsToAbort()) > 0 || bool(c.given.AbortOperations) {
 		boxes = append(boxes, delegationCheckbox{
 			WizardControlAbortOperations,
 			l10n.T("I understand that Git operations in progress across this session will be aborted."),
@@ -69,10 +69,11 @@ func (c *moveConsent) missing() bool {
 // lossLines are what the question id is about.
 func (c *moveConsent) lossLines(id WizardControl) []chat.Line {
 	if id == WizardControlAbortOperations {
-		if len(c.found.Operations) == 0 {
+		operations := c.found.OperationsToAbort()
+		if len(operations) == 0 {
 			return nil
 		}
-		return []chat.Line{abortedOperationsLine(c.found.Operations)}
+		return []chat.Line{abortedOperationsLine(operations)}
 	}
 	if c.found.UntrackedDiscardCount() == 0 {
 		return nil

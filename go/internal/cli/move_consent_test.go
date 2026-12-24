@@ -35,6 +35,8 @@ func TestGoldenInteractiveMoveAsksOnceForWhatItWouldLose(t *testing.T) {
 	blocked.Blockers = []core.SuspendBlocker{{Kind: "dirty_submodule", Paths: []string{"vendor/module"}, Remedy: "commit or discard the changes in vendor/module"}}
 	raw := both
 	raw.Raw = true
+	idle := untracked
+	idle.Raw = true
 	managed := core.RawConversionPreview{
 		Checkout: "/work/repo", Destination: "/workspace/session-1/repo", DefaultBranch: "main",
 		FetchURL: "https://github.com/example/repo.git", UntrackedFiles: 3, UntrackedBytes: 2_621_440,
@@ -67,7 +69,7 @@ func TestGoldenInteractiveMoveAsksOnceForWhatItWouldLose(t *testing.T) {
 		{name: "--abort-operation", given: abort, finds: []*core.SuspendPreflight{&both, &both}, answers: "y"},
 		{name: "raw checkout", finds: []*core.SuspendPreflight{&raw}},
 		{name: "a managed checkout moves into a container", finds: []*core.SuspendPreflight{&untracked, &untracked}, answers: "y", converts: &managed},
-		{name: "a raw checkout moves into a container", finds: []*core.SuspendPreflight{&raw}, converts: &kept},
+		{name: "a raw checkout moves into a container", finds: []*core.SuspendPreflight{&idle}, converts: &kept},
 		{name: "in place", finds: []*core.SuspendPreflight{nil}},
 	} {
 		fmt.Fprintf(&golden, "=== %s ===\n", tc.name)
@@ -115,6 +117,7 @@ func TestGoldenInteractiveMoveAsksOnceForWhatItWouldLose(t *testing.T) {
 		case err != nil:
 			fmt.Fprintf(&golden, "failed: %s\n\n", err)
 		default:
+			golden.WriteString(formatMoveNotices(&settled))
 			golden.WriteString(moveConversionText(&settled))
 			consent := settled.Selection.Consent
 			fmt.Fprintf(&golden, "submitted: discard %t, abort %t\n\n", consent.DiscardUntracked, consent.AbortOperations)

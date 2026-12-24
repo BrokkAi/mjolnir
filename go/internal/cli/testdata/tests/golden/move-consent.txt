@@ -116,6 +116,7 @@ Discard all untracked files, nested repositories and stashes across this session
 submitted: discard true, abort true
 
 === raw checkout ===
+In-progress Git operation (rebase) stays in the raw checkout. Uncommitted changes to tracked files there do not travel with the session.
 submitted: discard false, abort false
 
 === a managed checkout moves into a container ===
