@@ -240,9 +240,11 @@ func TestAStalledWorkspaceRefusesTheReloadBeforeItCommits(t *testing.T) {
 			if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
 				t.Fatalf("the live profile home was written: %v (%v)", entries, err)
 			}
-			// Nothing wrote in the workspace while its state was unknown.
+			// No keep directory was created. When the keep lookup is the one
+			// that stalls, the git-sandbox step before it may already have
+			// created missing Git directories (#2285).
 			if _, err := os.Lstat(filepath.Join(launch.Cwd, ".mj", "keep", launch.SessionID)); !os.IsNotExist(err) {
-				t.Fatalf("the workspace was written: %v", err)
+				t.Fatalf("the refused reload created the keep directory: %v", err)
 			}
 
 			// The first read is still stuck; the next reload applies.
