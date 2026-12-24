@@ -76,14 +76,17 @@ type RuntimeSessionView struct {
 	Attention        core.SessionAttention `json:"attention"`
 	// PolicyConfigKeys are config selectors owned by the target permission
 	// policy.
-	PolicyConfigKeys           []string                                         `json:"policy_config_keys" serde:"default"`
-	SessionID                  string                                           `json:"session_id"`
-	ProjectionOrdinal          uint64                                           `json:"projection_ordinal"`
-	ProjectionDigest           string                                           `json:"projection_digest"`
-	Operational                *core.SharedSnapshot[core.RelayOperationalState] `json:"operational"`
-	LatestCredentialSyncSignal *core.CredentialSyncSignal                       `json:"latest_credential_sync_signal"`
-	Connected                  bool                                             `json:"connected"`
-	Error                      *ViewError                                       `json:"error"`
+	PolicyConfigKeys  []string                                         `json:"policy_config_keys" serde:"default"`
+	SessionID         string                                           `json:"session_id"`
+	ProjectionOrdinal uint64                                           `json:"projection_ordinal"`
+	ProjectionDigest  string                                           `json:"projection_digest"`
+	Operational       *core.SharedSnapshot[core.RelayOperationalState] `json:"operational"`
+	// OperationalArrivedAtMs is core.ManagedSessionSnapshot's, for in-process
+	// viewers; never serialized.
+	OperationalArrivedAtMs     *int64                     `json:"-"`
+	LatestCredentialSyncSignal *core.CredentialSyncSignal `json:"latest_credential_sync_signal"`
+	Connected                  bool                       `json:"connected"`
+	Error                      *ViewError                 `json:"error"`
 }
 
 func (v RuntimeSessionView) MarshalJSON() ([]byte, error) {
