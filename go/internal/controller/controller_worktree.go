@@ -3959,12 +3959,16 @@ func retireCloneTree(executor core.CommandExecutor, target core.ManagedWorktreeT
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return targets.RemoveTreeOnManagedTarget(executor, target, path, purpose)
 	}
-	dst := filepath.Join(filepath.Dir(path), ".removing-"+filepath.Base(path)+"-"+rand.Text())
+	// Split does not clean the path: a "/link/.." in it must stay as written.
+	parent, name := filepath.Split(path)
+	dst := parent + ".removing-" + name + "-" + rand.Text()
 	if err := store.RecordTreeRemoval(dst); err != nil {
 		return false, err
 	}
+	// NFS can report a rename that took effect as failed, so leave the record
+	// for the next daemon start to settle.
 	if err := targets.RenameRetiredTree(path, dst); err != nil {
-		return false, errors.Join(err, store.ForgetTreeRemoval(dst))
+		return false, err
 	}
 	return true, RetiredTrees.Send(dst)
 }

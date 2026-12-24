@@ -174,6 +174,13 @@ func TestRetiredCloneRemovalSurvivesHandoff(t *testing.T) {
 		}
 		_, err = os.Stat(sentinel)
 		resumeMust(t, err)
+		// A Resume can be creating a clone when the last tree goes.
+		resumeMust(t, os.RemoveAll(clone))
+		last := filepath.Join(filepath.Dir(clone), ".removing-last")
+		resumeMust(t, os.Mkdir(last, 0700))
+		resumeMust(t, store.RecordTreeRemoval(last))
+		resumeMust(t, removeRetiredTree(t.Context(), last))
+		resumeMust(t, os.Mkdir(clone, 0700))
 		return
 	}
 	resumeMust(t, os.Mkdir(repo, 0700))

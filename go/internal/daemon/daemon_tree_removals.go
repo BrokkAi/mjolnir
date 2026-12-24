@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"log/slog"
-	"path/filepath"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
@@ -36,18 +35,15 @@ func (r *RuntimeState) runTreeRemovals(ctx context.Context, inherited []string, 
 	}
 }
 
+// removeRetiredTree touches only path. Its parent stays even when empty: a
+// Resume can be about to create a clone in it.
 func removeRetiredTree(ctx context.Context, path string) error {
 	start := time.Now()
-	target := core.ManagedWorktreeTargetLocal{}
-	removed, err := targets.RemoveTreeOnManagedTarget(core.ProcessExecutor{}, target, path, "delete retired clone")
+	removed, err := targets.RemoveTreeOnManagedTarget(core.ProcessExecutor{}, core.ManagedWorktreeTargetLocal{}, path, "delete retired clone")
 	if err != nil || ctx.Err() != nil {
 		return err
 	}
 	if removed {
-		clones := filepath.Dir(path)
-		if err := targets.RemoveEmptyDirectoriesOnManagedTarget(core.ProcessExecutor{}, target, clones, filepath.Dir(clones)); err != nil {
-			return err
-		}
 		slog.Info("deleted retired clone", "path", path, "elapsed_ms", time.Since(start).Milliseconds())
 	}
 	return store.ForgetTreeRemoval(path)
