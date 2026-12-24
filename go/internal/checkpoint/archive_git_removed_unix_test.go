@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -45,12 +46,17 @@ func removedTestLink(t *testing.T, target string, path string) {
 // Hard-won: #2348: the restore refused the file, or the capture failed when a link had taken its directory's place.
 func TestLinksAndModesOfFilesRemovedOnlyFromTheIndexAreRestored(t *testing.T) {
 	t.Parallel()
+	// Longer than the 100 bytes of a tar header's link name.
+	long := strings.Repeat("a", 60) + "/./" + strings.Repeat("b", 60)
 	lab := removedLab(t, map[string]string{
+		"became-long-link": "file\n", "became-ignored-long-link": "file\n", "[id].env": "file\n", "i.env": "file\n", "a*b.env": "file\n", "acb.env": "file\n",
 		"became-link": "file\n", "became-ignored-link": "file\n", "executable": "file\n", "private.env": "file\n",
 		"new\nline": "file\n", ":(top)magic[x].env": "file\n", "dir/a.txt": "a\n", "kept.txt": "kept\n",
 	}, func(checkout string) {
 		git(checkout, "--literal-pathspecs", "rm", "-rq", "--cached", "became-link", "became-ignored-link", "executable", "private.env",
-			"new\nline", ":(top)magic[x].env", "dir")
+			"became-long-link", "became-ignored-long-link", "[id].env", "a*b.env", "new\nline", ":(top)magic[x].env", "dir")
+		removedTestLink(t, long, filepath.Join(checkout, "became-long-link"))
+		removedTestLink(t, long, filepath.Join(checkout, "became-ignored-long-link"))
 		removedTestLink(t, "kept.txt", filepath.Join(checkout, "became-link"))
 		removedTestLink(t, "kept.txt", filepath.Join(checkout, "became-ignored-link"))
 		if err := os.Chmod(filepath.Join(checkout, "executable"), 0o755); err != nil {
@@ -63,12 +69,12 @@ func TestLinksAndModesOfFilesRemovedOnlyFromTheIndexAreRestored(t *testing.T) {
 			t.Fatal(err)
 		}
 		removedTestLink(t, "moved", filepath.Join(checkout, "dir"))
-		archiveWriteFile(t, filepath.Join(checkout, ".gitignore"), []byte("became-ignored-link\n*.env\n"))
+		archiveWriteFile(t, filepath.Join(checkout, ".gitignore"), []byte("became-ignored-*\n*.env\n"))
 	})
 	restored, _ := conflictRoundTrip(t, lab, SystemGit{})
-	requireSameRemovals(t, lab, restored, []string{"new\nline", ":(top)magic[x].env", "private.env", "executable", "moved/a.txt"})
+	requireSameRemovals(t, lab, restored, []string{"new\nline", ":(top)magic[x].env", "[id].env", "i.env", "a*b.env", "acb.env", "private.env", "executable", "moved/a.txt"})
 	for _, relative := range []string{"", "linked"} {
-		for _, name := range []string{"became-link", "became-ignored-link", "dir", "executable", "private.env"} {
+		for _, name := range []string{"became-link", "became-ignored-link", "became-long-link", "became-ignored-long-link", "dir", "executable", "private.env"} {
 			requireSameEntry(t, filepath.Join(lab.source, relative), filepath.Join(restored, relative), name)
 		}
 	}
@@ -78,8 +84,10 @@ func TestLinksAndModesOfFilesRemovedOnlyFromTheIndexAreRestored(t *testing.T) {
 // out rather than stopping the capture.
 func TestAnIgnoredRemovedLinkOutOfTheCheckoutDoesNotStopTheCapture(t *testing.T) {
 	t.Parallel()
-	lab := removedLab(t, map[string]string{"absolute": "file\n", "escaping": "file\n", "kept.env": "file\n"}, func(checkout string) {
-		git(checkout, "rm", "-q", "--cached", "absolute", "escaping", "kept.env")
+	lab := removedLab(t, map[string]string{"absolute": "file\n", "escaping": "file\n", "loop/a.txt": "file\n", "kept.env": "file\n"}, func(checkout string) {
+		git(checkout, "rm", "-q", "-r", "--cached", "absolute", "escaping", "kept.env", "loop")
+		// Nothing below a link to itself can be read.
+		removedTestLink(t, "loop", filepath.Join(checkout, "loop"))
 		removedTestLink(t, "/nonexistent/target", filepath.Join(checkout, "absolute"))
 		removedTestLink(t, "../../outside", filepath.Join(checkout, "escaping"))
 		archiveWriteFile(t, filepath.Join(checkout, ".gitignore"), []byte("absolute\nescaping\n*.env\n"))

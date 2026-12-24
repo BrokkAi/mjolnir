@@ -12,10 +12,6 @@ import (
 // manyRefs is enough refs for their names to outgrow a Windows command line.
 const manyRefs = 1500
 
-// windowsCommandLineLimit is the length of the longest command line
-// CreateProcess accepts, including its closing NUL.
-const windowsCommandLineLimit = 32767
-
 // strictGit runs the system's Git, but refuses a command line Windows cannot
 // start and revision input Git before 2.42 refuses, whichever system and Git
 // run the tests.

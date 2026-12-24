@@ -2,8 +2,11 @@ package checkpoint
 
 import (
 	"bytes"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -99,6 +102,85 @@ func TestFilesRemovedOnlyFromTheIndexAreRestored(t *testing.T) {
 	})
 }
 
+// Hard-won: #2348: the unstaged patch carried files the index does not hold. An import excludes untracked files, but HEAD holds these.
+func TestOnlyTheUntrackedFilesCarryAFileRemovedFromTheIndex(t *testing.T) {
+	t.Parallel()
+	lab := removedLab(t, map[string]string{"file.txt": "old\n", ".env": "old\n", "deleted.txt": "old\n"}, func(checkout string) {
+		git(checkout, "rm", "-q", "--cached", "file.txt", ".env", "deleted.txt")
+		archiveWriteFile(t, filepath.Join(checkout, "file.txt"), []byte("new\n"))
+		archiveWriteFile(t, filepath.Join(checkout, ".env"), []byte("SECRET=new\n"))
+		if err := os.Remove(filepath.Join(checkout, "deleted.txt")); err != nil {
+			t.Fatal(err)
+		}
+		archiveWriteFile(t, filepath.Join(checkout, "untracked.txt"), []byte("untracked\n"))
+	})
+	archiveWriteFile(t, filepath.Join(lab.source, ".git", "info", "exclude"), []byte(".env\n"))
+	for _, test := range []struct {
+		name           string
+		untrackedFiles UntrackedFiles
+		want           []string
+	}{
+		{"untracked files included", UntrackedFilesInclude, []string{".env", "file.txt", "untracked.txt"}},
+		{"untracked files excluded", UntrackedFilesExclude, []string{".env", "file.txt"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			snapshot, err := CollectGitSnapshotWithProgress(SystemGit{}, lab.source, &GitCollectionSpec{
+				ID: "repo", RelativeDestination: "repo", History: GitHistoryModeCloneFrom(lab.base),
+			}, test.untrackedFiles, func(GitSnapshotProgress) error { return nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			destination := cloneRepository(t, t.TempDir(), lab.origin, "restored")
+			if err := RestoreGitSnapshot(SystemGit{}, destination, &snapshot); err != nil {
+				t.Fatal(err)
+			}
+			linked := snapshot.LinkedWorktrees[0]
+			for _, checkout := range []struct {
+				relative         string
+				patch, untracked []byte
+			}{{"", snapshot.UnstagedPatch, snapshot.UntrackedTar}, {"linked", linked.UnstagedPatch, linked.UntrackedTar}} {
+				if len(checkout.patch) != 0 {
+					t.Errorf("%q: the unstaged patch carries a file:\n%s", checkout.relative, checkout.patch)
+				}
+				if got := slices.Sorted(slices.Values(archiveTarEntryPaths(t, checkout.untracked))); !slices.Equal(got, test.want) {
+					t.Errorf("%q: untracked files %q, want %q", checkout.relative, got, test.want)
+				}
+				for _, name := range test.want {
+					requireSameFile(t, filepath.Join(lab.source, checkout.relative), filepath.Join(destination, checkout.relative), name)
+				}
+			}
+		})
+	}
+}
+
+func TestMoreFilesRemovedFromTheIndexThanFitOnACommandLineAreRestored(t *testing.T) {
+	t.Parallel()
+	files := map[string]string{}
+	for index := range 800 {
+		files[fmt.Sprintf("many/%04d-%s", index, strings.Repeat("p", 70))] = "old\n"
+	}
+	names := slices.Sorted(maps.Keys(files))
+	lab := removedLab(t, files, func(checkout string) {
+		git(checkout, "rm", "-rq", "--cached", "many")
+		archiveWriteFile(t, filepath.Join(checkout, names[0]), []byte("new\n"))
+		archiveWriteFile(t, filepath.Join(checkout, "many", "never-tracked"), []byte("ignored\n"))
+		archiveWriteFile(t, filepath.Join(checkout, ".gitignore"), []byte("many\n"))
+	})
+	snapshot, err := CollectGitSnapshot(strictGit{}, lab.source, &GitCollectionSpec{
+		ID: "repo", RelativeDestination: "repo", History: GitHistoryModeCloneFrom(lab.base),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, untracked := range map[string][]byte{"clone": snapshot.UntrackedTar, "linked": snapshot.LinkedWorktrees[0].UntrackedTar} {
+		want := append([]string{".gitignore"}, names...)
+		if got := slices.Sorted(slices.Values(archiveTarEntryPaths(t, untracked))); !slices.Equal(got, want) {
+			t.Errorf("%s: %d untracked files, want %d", name, len(got), len(want))
+		}
+	}
+}
+
 // An ignored file is kept only while its removal is not committed, and a file
 // that was never tracked is not kept because it took a tracked file's path.
 func TestOnlyFilesHeadHoldsAreKeptAmongIgnoredFiles(t *testing.T) {
@@ -158,6 +240,20 @@ func TestACheckpointThatCarriesARemovedFileTwiceIsRestored(t *testing.T) {
 	_, err = restore("different", "CHANGED")
 	if err == nil {
 		t.Fatal("the restore replaced a file with different contents")
+	}
+	archiveAssertErrorContains(t, err, "refusing to overwrite restored untracked path")
+
+	// The copies are compared in parts of 64 KiB.
+	large := strings.Repeat("x", 200_000)
+	for _, checkout := range []string{"", "linked"} {
+		archiveWriteFile(t, filepath.Join(lab.source, checkout, "file.txt"), []byte(large+"a\n"))
+	}
+	if restored, err = restore("large", large+"a"); err != nil {
+		t.Fatal(err)
+	}
+	requireSameRemovals(t, lab, restored, []string{"file.txt"})
+	if _, err = restore("large-different", large+"b"); err == nil {
+		t.Fatal("the restore took a large file for one that ends differently")
 	}
 	archiveAssertErrorContains(t, err, "refusing to overwrite restored untracked path")
 }

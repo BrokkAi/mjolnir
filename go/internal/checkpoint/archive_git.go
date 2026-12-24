@@ -274,6 +274,8 @@ type GitSnapshotProgressUntrackedFile struct {
 
 func (GitSnapshotProgressUntrackedFile) isGitSnapshotProgress() {}
 
+// UntrackedFiles is whether a capture carries the untracked files. A file that
+// HEAD holds and only the index lost is carried either way (removedFiles).
 type UntrackedFiles int
 
 const (
@@ -1892,8 +1894,8 @@ func unstagedTrees(runner GitCommandRunner, repository string, unmergedPaths []s
 }
 
 // collectUntrackedTar carries the files on disk that the index does not hold:
-// the untracked files Git does not ignore, and the ignored ones that
-// ignoredRemovedFiles lists.
+// the untracked files Git does not ignore, unless untrackedFiles excludes
+// them, and the files removedFiles lists.
 func collectUntrackedTar[B repositoryPayloadBody](
 	runner GitCommandRunner,
 	repository string,
@@ -1903,17 +1905,21 @@ func collectUntrackedTar[B repositoryPayloadBody](
 	payloads capturePayloads[B],
 ) (B, error) {
 	var empty B
-	if untrackedFiles == UntrackedFilesExclude {
+	var untracked []byte
+	if untrackedFiles != UntrackedFilesExclude {
+		listed, err := gitBytes(runner, repository,
+			[]string{"ls-files", "--others", "--exclude-standard", "-z"}, nil, "list nonignored untracked files")
+		if err != nil {
+			return empty, err
+		}
+		untracked = listed
+	}
+	removed, err := removedFiles(runner, repository, untracked)
+	if err != nil {
+		return empty, err
+	}
+	if untrackedFiles == UntrackedFilesExclude && len(removed) == 0 {
 		return empty, nil
-	}
-	untracked, err := gitBytes(runner, repository,
-		[]string{"ls-files", "--others", "--exclude-standard", "-z"}, nil, "list nonignored untracked files")
-	if err != nil {
-		return empty, err
-	}
-	removed, err := ignoredRemovedFiles(runner, repository, untracked)
-	if err != nil {
-		return empty, err
 	}
 	untracked = append(untracked, removed...)
 	return payloads.write(func(output io.Writer) error {
@@ -1921,65 +1927,74 @@ func collectUntrackedTar[B repositoryPayloadBody](
 	})
 }
 
-// ignoredRemovedFiles lists the ignored files that HEAD holds and the index
-// does not, NUL-terminated, given the untracked files Git does not ignore.
-// `git rm --cached .env` with .env in .gitignore leaves such a file. Ignored
-// files are not kept otherwise, but until that removal is committed the file
-// is part of the change in progress, and HEAD holds only its old contents.
-func ignoredRemovedFiles(runner GitCommandRunner, repository string, untracked []byte) ([]byte, error) {
-	listed, err := gitBytes(runner, repository,
+// windowsCommandLineLimit is the length of the longest command line
+// CreateProcess accepts, including its closing NUL.
+const windowsCommandLineLimit = 32767
+
+// removedFiles lists the files on disk that HEAD holds and the index does
+// not, NUL-terminated and without those already in listed. `git rm --cached`
+// leaves such a file. Until that removal is committed the file is part of the
+// change in progress and HEAD holds only its old contents, so it is kept even
+// when it is ignored or untracked files are excluded.
+func removedFiles(runner GitCommandRunner, repository string, listed []byte) ([]byte, error) {
+	output, err := gitBytes(runner, repository,
 		[]string{"diff", "--cached", "--diff-filter=D", "--name-only", "-z", "--no-renames", "--ignore-submodules=none"}, nil,
 		"list the files removed from the index")
 	if err != nil {
 		return nil, err
 	}
-	notIgnored := map[string]bool{}
-	for _, raw := range snapshotNonEmptyFields(untracked, 0) {
-		notIgnored[string(raw)] = true
+	candidates := map[string]bool{}
+	for _, raw := range snapshotNonEmptyFields(output, 0) {
+		candidates[string(raw)] = true
 	}
-	present := map[string]string{}
+	if len(candidates) == 0 {
+		return nil, nil
+	}
 	for _, raw := range snapshotNonEmptyFields(listed, 0) {
-		if notIgnored[string(raw)] {
+		delete(candidates, string(raw))
+	}
+	// Most removed files are gone from disk, and the files of a directory that
+	// took a path were never tracked. Git decides about the rest: a path can
+	// also lead through a link or into another repository.
+	maps.DeleteFunc(candidates, func(raw string, _ bool) bool {
+		relative, err := core.FromGitBytes([]byte(raw))
+		if err != nil {
+			// The name is not one a file on this system can have.
+			return true
+		}
+		metadata, err := os.Lstat(gitJoin(repository, relative))
+		return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || err == nil && metadata.IsDir()
+	})
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	// Git takes the paths only as arguments. When they may not fit on a
+	// command line it lists every untracked file instead; the result is the
+	// same. Quoting can double an argument, so they may take half the limit.
+	arguments := []string{"--literal-pathspecs", "ls-files", "--others", "-z", "--"}
+	paths := slices.Sorted(maps.Keys(candidates))
+	if len(strings.Join(slices.Concat(arguments, paths), "   ")) < windowsCommandLineLimit/2 {
+		arguments = append(arguments, paths...)
+	}
+	output, err = gitBytes(runner, repository, arguments, nil, "find the removed files left on disk")
+	if err != nil {
+		return nil, err
+	}
+	var removed []byte
+	for _, raw := range snapshotNonEmptyFields(output, 0) {
+		if !candidates[string(raw)] {
 			continue
 		}
 		relative, err := core.FromGitBytes(raw)
 		if err != nil {
 			return nil, err
 		}
-		source := gitJoin(repository, relative)
-		metadata, err := os.Lstat(source)
-		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-			continue
-		}
-		if err != nil {
-			return nil, fmt.Errorf("stat removed path %s: %w", source, err)
-		}
-		// The files of a directory that took the path were never tracked.
-		if !metadata.IsDir() {
-			present[string(raw)] = relative
-		}
-	}
-	if len(present) == 0 {
-		return nil, nil
-	}
-	// Git takes the paths to ask about only as arguments, which can outgrow a
-	// command line, so it lists every ignored file.
-	ignored, err := gitBytes(runner, repository,
-		[]string{"ls-files", "--others", "--ignored", "--exclude-standard", "-z"}, nil, "list ignored files")
-	if err != nil {
-		return nil, err
-	}
-	var removed []byte
-	for _, raw := range snapshotNonEmptyFields(ignored, 0) {
-		relative, ok := present[string(raw)]
-		if !ok {
-			continue
-		}
-		// The restore refuses a link out of the checkout. An ignored one must
-		// not stop the capture.
+		// The restore refuses a link out of the checkout. The capture stops at
+		// an untracked one, which the user can ignore; this one is already
+		// ignored or excluded.
 		if target, err := os.Readlink(gitJoin(repository, relative)); err == nil {
 			if err := ValidateSymlinkTarget(relative, target); err != nil {
-				slog.Warn("checkpoint leaves out an ignored symbolic link removed from the index",
+				slog.Warn("checkpoint leaves out a symbolic link removed from the index",
 					"repository", repository, "path", relative, "error", err)
 				continue
 			}
@@ -3889,14 +3904,10 @@ func appendWorktreeEntry(builder *tar.Writer, repository string, relative string
 				return err
 			}
 		}
-		linkName, err := gitTarLinkName(target)
-		if err != nil {
-			return err
-		}
 		return builder.WriteHeader(&tar.Header{
 			Typeflag: tar.TypeSymlink,
 			Name:     gitTarName(relative),
-			Linkname: linkName,
+			Linkname: filepath.ToSlash(target),
 			Mode:     0o777,
 			ModTime:  time.Unix(0, 0),
 			Format:   tar.FormatGNU,
@@ -3946,42 +3957,6 @@ func gitTarName(relative string) string {
 		texts[index] = filepath.ToSlash(component.text)
 	}
 	return strings.Join(texts, "/")
-}
-
-// gitTarLinkNameBytes is the size of a tar header's link name field.
-// Rust's `Header::set_link_name` fills only this field, with no GNU long
-// link entry, so a longer target cannot be archived.
-const gitTarLinkNameBytes = 100
-
-// gitTarLinkName is a symbolic link's target as the tar crate's
-// `Header::set_link_name` writes it: its components joined by `/`, a root
-// kept as `/`, and a trailing `/` kept, failing as Rust does when the
-// result does not fit the header's link name field.
-func gitTarLinkName(target string) (string, error) {
-	var name strings.Builder
-	emitted, needsSlash := false, false
-	for _, component := range archivePathComponents(target) {
-		text := filepath.ToSlash(component.text)
-		if needsSlash {
-			name.WriteByte('/')
-		}
-		name.WriteString(text)
-		needsSlash = text != "/"
-		emitted = true
-	}
-	if !emitted {
-		return "", errors.New("paths in archives must have at least one component when setting link name for ")
-	}
-	if target != "" && os.IsPathSeparator(target[len(target)-1]) {
-		name.WriteByte('/')
-	}
-	if strings.IndexByte(name.String(), 0) >= 0 {
-		return "", errors.New("provided value contains a nul byte when setting link name for ")
-	}
-	if name.Len() > gitTarLinkNameBytes {
-		return "", errors.New("provided value is too long when setting link name for ")
-	}
-	return name.String(), nil
 }
 
 // gitTarFileInfo leaves a tar header's user and group names empty, as the
@@ -4170,21 +4145,33 @@ func holdsTarEntry(path string, metadata fs.FileInfo, header *tar.Header, conten
 		if err != nil {
 			return false, fmt.Errorf("read symlink %s: %w", path, err)
 		}
-		name, err := gitTarLinkName(target)
-		return name == header.Linkname, err
+		// An older capture simplified the target it put in the tar.
+		return gitComponentKey(target) == gitComponentKey(header.Linkname), nil
 	}
 	if !metadata.Mode().IsRegular() || metadata.Size() != header.Size {
 		return false, nil
 	}
-	existing, err := os.ReadFile(path)
+	file, err := openUntrackedFile(path)
 	if err != nil {
 		return false, err
 	}
-	archived, err := io.ReadAll(contents)
-	if err != nil {
-		return false, fmt.Errorf("read the archived %s: %w", path, err)
+	defer file.Close() //nolint:errcheck // read-only handle
+	// The file can be large, so neither copy is read into memory whole.
+	existing, archived := make([]byte, 64*1024), make([]byte, 64*1024)
+	for unread := header.Size; unread > 0; {
+		count := min(unread, int64(len(existing)))
+		if _, err := io.ReadFull(file, existing[:count]); err != nil {
+			return false, fmt.Errorf("read %s: %w", path, err)
+		}
+		if _, err := io.ReadFull(contents, archived[:count]); err != nil {
+			return false, fmt.Errorf("read the archived %s: %w", path, err)
+		}
+		if !bytes.Equal(existing[:count], archived[:count]) {
+			return false, nil
+		}
+		unread -= count
 	}
-	return bytes.Equal(existing, archived), nil
+	return true, nil
 }
 
 // removeWorktreeFile removes the file or symbolic link at `path`, if there
