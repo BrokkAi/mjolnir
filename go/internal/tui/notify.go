@@ -145,7 +145,7 @@ func (d *DashboardState) notificationEventsAt(now time.Time) []Notification {
 // alertItemStillPublished reports whether a published card still holds the
 // item an alert event was made from, on a session that is not muted.
 func (d *DashboardState) alertItemStillPublished(event *wiretypes.AlertEvent) bool {
-	for _, card := range *d.decisionCards.Get() {
+	for _, card := range d.decisionCards.Get().list {
 		if card.SessionID == event.Destination && "decision:"+card.DecisionID == event.Identity {
 			record := d.state.Get().Sessions.GetShared(card.SessionID)
 			return record != nil && !record.NotificationsIgnored
