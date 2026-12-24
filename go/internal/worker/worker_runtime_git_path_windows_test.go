@@ -14,10 +14,10 @@ import (
 )
 
 func TestGitLauncherPrependsWithoutReplacingWindowsPath(t *testing.T) {
-	original := filepath.Join(t.TempDir(), "Git", "cmd")
+	original := `"` + filepath.Join(t.TempDir(), "Git;x", "cmd") + `";` + t.TempDir()
 	bin := filepath.Join(t.TempDir(), "launchers")
 	environment := map[string]string{"Path": original}
-	if err := prependGithubCLIPath(bin, environment); err != nil {
+	if err := prependGithubCLIPath(bin, environment, core.SshHostOsWindows); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := environment["Path"], bin+string(os.PathListSeparator)+original; got != want {

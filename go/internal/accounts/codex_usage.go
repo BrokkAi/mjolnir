@@ -136,13 +136,7 @@ func (c *CodexUsageClient) preparedProgram(launcher CodexLauncher) *quotaProgram
 // spawnCodexUsageClient starts app-server with program, which the client
 // then holds.
 func spawnCodexUsageClient(ctx context.Context, cwd string, env map[string]string, launcher CodexLauncher, program *quotaProgram) (*CodexUsageClient, error) {
-	merged := make(map[string]string, len(env)+len(program.environment))
-	for name, value := range env {
-		merged[name] = value
-	}
-	for name, value := range program.environment {
-		merged[name] = value
-	}
+	merged := core.LayerEnvironmentForTarget(nil, core.ThisMachineOS(), env, program.environment)
 	stdio, err := spawnAppServer(program.command, cwd, merged)
 	if err != nil {
 		return nil, err
@@ -599,10 +593,7 @@ func refreshLoginWithCacheRoot(ctx context.Context, logger *slog.Logger, client 
 func spawnAppServer(launcher, cwd string, env map[string]string) (*targets.ProxyStdio, error) {
 	spec := core.NewCommandSpec(launcher, []string{"app-server", "--stdio"})
 	spec.Cwd = &cwd
-	spec.Env = make(map[string]string, len(env)+1)
-	for name, value := range env {
-		spec.Env[name] = value
-	}
+	spec.Env = core.LayerEnvironmentForTarget(nil, core.ThisMachineOS(), env)
 	// This probe reads a ChatGPT login's rate limits and refreshes that
 	// login. An API key from the profile's environment or the daemon's own
 	// would let Codex use the key instead (#1160).
@@ -610,7 +601,7 @@ func spawnAppServer(launcher, cwd string, env map[string]string) (*targets.Proxy
 	// Its stderr is kept for diagnostics. At error level app-server reports
 	// a rejected token refresh; a broader level inherited from the daemon
 	// would add HTTP request bodies that carry the refresh token.
-	spec.Env["RUST_LOG"] = "error"
+	core.SetEnvironmentForTarget(spec.Env, "RUST_LOG", "error", core.ThisMachineOS())
 	stdio, err := targets.SpawnProxy(&spec)
 	if err != nil {
 		if targets.IsMissingProgram(err) {

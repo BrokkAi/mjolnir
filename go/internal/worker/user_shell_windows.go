@@ -13,27 +13,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"unicode/utf16"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// userShellEnvironmentValue is the session's value for a variable, whose
-// name Windows compares without regard to case.
-func userShellEnvironmentValue(environment map[string]string, name string) (string, bool) {
-	for key, value := range environment {
-		if strings.EqualFold(key, name) {
-			return value, true
-		}
-	}
-	return "", false
-}
-
 // userShellSystemRoot is the Windows directory: the session's `SystemRoot`,
 // or this worker's own when the session names none.
 func userShellSystemRoot(environment map[string]string) string {
-	if root, ok := userShellEnvironmentValue(environment, "SystemRoot"); ok && filepath.IsAbs(root) {
+	if root, ok := core.LookupEnvironment(environment, "SystemRoot"); ok && filepath.IsAbs(root) {
 		return root
 	}
 	return os.Getenv("SystemRoot")
@@ -75,7 +63,7 @@ func userShellCommand(environment map[string]string, text string) (*exec.Cmd, st
 		script = append(script, byte(unit), byte(unit>>8))
 	}
 	environment = maps.Clone(environment)
-	if _, ok := userShellEnvironmentValue(environment, "SystemRoot"); !ok {
+	if _, ok := core.LookupEnvironment(environment, "SystemRoot"); !ok {
 		applyEnvOverrides(environment, map[string]string{"SystemRoot": userShellSystemRoot(environment)})
 	}
 	return childCommand(shell, []string{

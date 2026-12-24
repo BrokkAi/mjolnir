@@ -3169,9 +3169,9 @@ func prependPath(environment map[string]string, bin string) error {
 		if !ok {
 			key = "PATH"
 		}
-		entry := bin
-		if strings.ContainsRune(bin, ';') {
-			entry = `"` + bin + `"`
+		entry, err := core.JoinPathListForTarget([]string{bin}, core.SshHostOsWindows)
+		if err != nil {
+			return fmt.Errorf("construct managed Node.js PATH: %w", err)
 		}
 		first := path
 		if len(path) >= len(entry) && strings.EqualFold(path[:len(entry)], entry) && (len(path) == len(entry) || path[len(entry)] == ';') {
