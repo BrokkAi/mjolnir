@@ -226,6 +226,7 @@ for line in sys.stdin:
 child.kill()
 child.wait()
 `, pids}
+	guardianSupervised(t, &spec, t.TempDir())
 	spec.OwnChildren = observer.Children
 	host, err := reviewerHostStart(context.Background(), &spec)
 	if err != nil {
