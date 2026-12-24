@@ -761,3 +761,57 @@ func TestFailedResumeMatchingFrontierFencesDelayedPages(t *testing.T) {
 		}
 	}
 }
+
+func TestReplacementShutdownRollbackRequiresCleanDestination(t *testing.T) {
+	previous := failedRollbackPreviousSession()
+	previous.State = core.SessionStateError
+	previous.Target = nil
+	previous.SetLastFailure(core.SessionFailureTargetMissing, "spot host lost")
+	partial := core.TargetLocatorLocalPodman{ContainerID: "partial", WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	current := core.SessionRecord{State: core.SessionStateProvisioning, Target: partial, WorkspaceID: "accepted"}
+	cleanup := "podman rm failed"
+	failure := applyFailedResumeRollbackWithOwnership(&current, &previous, false, "interrupted", &cleanup, true)
+	if errors.Is(failure, core.ErrOperationCancelled) || !strings.Contains(failure.Error(), cleanup) ||
+		current.State != core.SessionStateError || !reflect.DeepEqual(current.Target, partial) || current.UpdatedAt == previous.UpdatedAt {
+		t.Fatalf("partial target lost: %+v, %v", current, failure)
+	}
+	failure = applyFailedResumeRollbackWithOwnership(&current, &previous, false, "interrupted", nil, true)
+	want := previous
+	want.WorkspaceID = "accepted"
+	if !errors.Is(failure, core.ErrOperationCancelled) || !reflect.DeepEqual(current, want) {
+		t.Fatalf("clean rollback: %+v, %v", current, failure)
+	}
+}
+
+func TestReplacementShutdownRollbackPreservesDurableSource(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	previous := store.CheckpointTestSession(failedSessionID)
+	previous.State = core.SessionStateError
+	previous.SetLastFailure(core.SessionFailureTargetMissing, "spot host lost")
+	requireNoError(t, store.SaveSession(&previous))
+	for _, preserve := range []bool{true, false} {
+		current := previous
+		current.State = core.SessionStateProvisioning
+		current.LastError = nil
+		current.UpdatedAt = now()
+		requireNoError(t, store.SaveResumedSession(&current, nil))
+		c, err := ControllerLoad()
+		requireNoError(t, err)
+		failure, err := c.RollbackFailedResume(t.Context(), previous.ID, &previous, nil, false, errors.New("upload interrupted"), preserve)
+		requireNoError(t, err)
+		got, err := store.ReadDurableSessionRecord(previous.ID)
+		requireNoError(t, err)
+		if preserve {
+			if !errors.Is(failure, core.ErrOperationCancelled) || got.State != previous.State || got.Target != nil || got.UpdatedAt != previous.UpdatedAt ||
+				!reflect.DeepEqual(got.LastError, previous.LastError) || !reflect.DeepEqual(got.LastFailure, previous.LastFailure) {
+				t.Fatalf("shutdown rollback: %+v, %v", got, failure)
+			}
+		} else if errors.Is(failure, core.ErrOperationCancelled) || got.State != core.SessionStateStopped || got.UpdatedAt == previous.UpdatedAt ||
+			got.LastError == nil || *got.LastError != "resume failed: upload interrupted" {
+			t.Fatalf("ordinary rollback: %+v, %v", got, failure)
+		}
+	}
+}

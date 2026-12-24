@@ -1033,25 +1033,26 @@ official DSH runtime over ACP. DSH owns model calls, the agent loop, tools,
 permissions, MCP clients, session persistence, and plugins; dsh-acp owns the
 ACP protocol and replay projection. It is not the DeepSeek harness earlier
 releases offered as `kind = "deepseek"`; that kind still fails to load. The
-profile home is `DSH_ACP_DATA_DIR`; Mjolnir puts the native DSH home in its
-`dsh-home/` subdirectory. The profile home holds an optional `AGENTS.md`,
-dsh-acp's session projection, and that native DSH state. dsh-acp reads
-`AGENTS.md` itself from the data directory, the session working directory, and
-each additional workspace root. An existing `AGENTS.md` must be a regular
-UTF-8 file of at most 1 MiB. Mjolnir checks the staged data-directory file,
-including the notes it adds to describe a container or EC2 session's
-environment, and refuses to start a session whose file breaks any of those
-rules. The refusal says which rule and by how much, and `mj doctor` reports the
-same source file. If the profile has no `AGENTS.md`, Mjolnir looks for
+profile home is DSH's own home and holds your optional `AGENTS.md` and
+`skills/`. A session's staged home is `DSH_ACP_DATA_DIR`: it holds dsh-acp's
+session records and, in its `dsh-home/` subdirectory, the DSH home that the
+session runs with. Mjolnir stages `AGENTS.md` and `skills/` in `dsh-home/`,
+where DSH reads them. An existing `AGENTS.md` must be a regular
+UTF-8 file of at most 1 MiB. Mjolnir checks the staged file, including the
+notes it adds for the session, and refuses to start a session whose file
+breaks any of those rules. The refusal says which rule and by how much, and
+`mj doctor` reports the same source file. If the profile has no `AGENTS.md`, Mjolnir looks for
 `~/.dsh/AGENTS.md`. A session can start without either file. Create
 `~/.dsh` when you want to keep instructions there or move
-the profile; `mj doctor` reports it missing until you do. Mjolnir stages its
-instructions as the data directory's `AGENTS.md` and clears
-`DSH_ACP_SYSTEM_PROMPT` so a target login shell cannot add a duplicate prompt.
-The staged file is the selected `AGENTS.md` plus any guidance Mjolnir adds
-for the session: a disposable-environment note on container and EC2 targets,
-container storage notes, and sub-agent instructions when sub-agent delegation
-applies. On a bare local or SSH target with none of these, the file is unchanged.
+the profile; `mj doctor` reports it missing until you do. The staged file is
+the selected `AGENTS.md` plus the guidance Mjolnir adds for the session, such
+as notes about its environment, project memory, and sub-agent instructions.
+dsh-acp does not pass a system prompt sent over ACP to the model, so this file
+carries all of it. Mjolnir clears `DSH_ACP_SYSTEM_PROMPT` so a target login
+shell cannot add another prompt. DSH shows the model at most 64 KiB of
+instructions by default; Mjolnir raises that limit in the session's DSH home so
+that the staged file arrives whole. This replaces any `agent-instructions`
+settings in your own DSH profile patch.
 
 DSH authenticates with a DeepSeek API key, `DEEPSEEK_API_KEY`. Mjolnir uses
 the first of these that holds one:
@@ -1214,7 +1215,7 @@ from the profile home:
 | Muse Code | `auth.json`, `settings.json`, `trust.json`, `AGENTS.md`, `skills/`, `rules/` |
 | OpenCode | `opencode.json`, `opencode.jsonc`, `AGENTS.md`, `skills/`, and the logins from `opencode.db`, as `.data/opencode/mjolnir-credentials.json` |
 | Antigravity | `antigravity-cli/antigravity-oauth-token`, `AGENTS.md`, `skills/` |
-| DSH | `AGENTS.md`, `skills/` (staged, but DSH does not read skills) |
+| DSH | `AGENTS.md` and `skills/`, both under `dsh-home/` |
 | MiniMax Code | `AGENTS.md`, `skills/`, and a generated `config.yaml` that reads `MINIMAX_API_KEY` |
 | Copilot CLI | `config.json`, `settings.json`, `mcp-config.json`, `copilot-instructions.md`, `skills/`, `agents/` |
 
@@ -1297,7 +1298,7 @@ Mjolnir then adds its own files to the staged home:
   of each session-open request, so the grant is scoped to the session and no
   settings file is edited. The worker answers OpenCode and DSH permission
   requests for a single literal `gh` invocation;
-- for DSH, the staged `AGENTS.md` in the session's `DSH_ACP_DATA_DIR` (with
+- for DSH, the staged `dsh-home/AGENTS.md` in the session's `DSH_ACP_DATA_DIR` (with
   `DSH_ACP_SYSTEM_PROMPT` cleared), and dsh-acp's `permission_mode` on every
   session open: `ask` under configured approvals, `allow` under an
   unconstrained policy;
@@ -1414,12 +1415,12 @@ The GitHub token is also excluded from checkpoints and archives.
 
 ## Skills synchronization
 
-Every supported harness except DSH resolves Mjolnir-managed skills from
-`skills/` beneath its profile home. Mjolnir treats the controller copy as
-authoritative and pushes it to live sessions on the same reconciliation cycle.
-This direction is deliberate: a session cannot overwrite the canonical skills
-tree on your machine. DSH can load skills from its own `.agents/skills` trees,
-but Mjolnir does not manage those yet.
+Every supported harness resolves Mjolnir-managed skills from `skills/` beneath
+its home. Mjolnir treats the controller copy as authoritative and pushes it to
+live sessions on the same reconciliation cycle. This direction is deliberate:
+a session cannot overwrite the canonical skills tree on your machine. DSH also
+loads skills from `.agents/skills` in the workspace and in the target account's
+home, which Mjolnir does not manage.
 
 For each skill name, launch and live sync use the first available entry in
 this order.

@@ -72,9 +72,9 @@ func TestDecodeAttachmentWrapsVerificationFailures(t *testing.T) {
 		LatestDigest:  event.Digest,
 	}
 	request := core.RelayRequestAttach{AfterOrdinal: 0, AfterDigest: core.RelayEventGenesisDigest}
-	_, err := relay.decodeAttachment(request, core.RelayResponsePayloadAttached{
+	_, err := relay.decodeAttachment(request, smReply(core.RelayResponsePayloadAttached{
 		State: state, Events: []core.RelayEvent{event}, ThroughOrdinal: 1, ThroughDigest: event.Digest,
-	})
+	}))
 	failure, ok := RelayEventVerificationFailure(err)
 	if !ok {
 		t.Fatalf("digest failure must classify as verification: %v", err)
@@ -93,9 +93,9 @@ func TestDecodeAttachmentWrapsVerificationFailures(t *testing.T) {
 	}
 	good.Digest = digest
 	state.LatestDigest = digest
-	_, err = relay.decodeAttachment(request, core.RelayResponsePayloadAttached{
+	_, err = relay.decodeAttachment(request, smReply(core.RelayResponsePayloadAttached{
 		State: state, Events: []core.RelayEvent{good}, ThroughOrdinal: 1, ThroughDigest: strings.Repeat("0", 64),
-	})
+	}))
 	failure, ok = RelayEventVerificationFailure(err)
 	if !ok || failure.Ordinal != 1 {
 		t.Fatalf("frontier mismatch must classify as verification at the frontier: %v (%+v)", err, failure)

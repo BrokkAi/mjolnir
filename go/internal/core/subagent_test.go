@@ -485,26 +485,31 @@ func TestAReminderTurnThatLeftProcessesRunningHoldsTheChild(t *testing.T) {
 		}
 		reminderTurn := subagentTestFinished(reminderID, "end_turn")
 		ordinal := reminderTurn.CompletedOrdinal
+		waited, waiting := true, false
 		live := func(ordinal uint64, alive uint32) WorkLiveness {
-			return WorkLiveness{CompletedOrdinal: ordinal, Alive: alive}
+			return WorkLiveness{CompletedOrdinal: ordinal, Alive: alive, WaitedOut: &waiting}
 		}
+		waitedOut := live(ordinal, 2)
+		waitedOut.WaitedOut = &waited
 		known := func(liveness WorkLiveness) *Liveness { return &Liveness{Known: true, Liveness: &liveness} }
 		held := func(nowMs int64, liveness *Liveness) ReportState {
 			return ReportStateOf(true, &reminded, &reminderTurn, liveness, nil, nowMs)
 		}
-		giveUpAtMs := reminderTurn.CompletedAtMs + HoldGiveUpMs
 		hold := func(followUp *HoldFollowUpKind) ReportState {
 			return ReportStateHeld{
-				SinceMs:    reminderTurn.CompletedAtMs,
-				GiveUpAtMs: giveUpAtMs,
-				WaitingOn:  []string{},
-				FollowUp:   followUp,
+				SinceMs:   reminderTurn.CompletedAtMs,
+				WaitingOn: []string{},
+				FollowUp:  followUp,
 			}
 		}
 		giveUpKind := HoldFollowUpKindGiveUp
 		exitedKind := HoldFollowUpKindProcessesExited
-		subagentTestReportState(t, held(giveUpAtMs-1, known(live(ordinal, 2))), hold(nil))
-		subagentTestReportState(t, held(giveUpAtMs, known(live(ordinal, 2))), hold(&giveUpKind))
+		// The worker says when the wait is over; the reader's clock, however
+		// far from the worker's, does not.
+		for _, nowMs := range []int64{0, reminderTurn.CompletedAtMs + 2*HoldGiveUpMs} {
+			subagentTestReportState(t, held(nowMs, known(live(ordinal, 2))), hold(nil))
+			subagentTestReportState(t, held(nowMs, known(waitedOut)), hold(&giveUpKind))
+		}
 		subagentTestReportState(t, held(5, known(live(ordinal, 0))), hold(&exitedKind))
 		// A worker that publishes nothing, or liveness of another turn, never holds.
 		subagentTestReportState(t, held(5, &Liveness{Known: true}), ReportStateFallback{})

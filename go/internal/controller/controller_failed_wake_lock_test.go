@@ -13,7 +13,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
-	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
 )
 
 type realWakeFenceExecutor struct {
@@ -87,7 +86,7 @@ func testFailedWakeRealFence(t *testing.T, held bool) {
 			}
 			defer holder.Release()
 		}
-		_ = controller.settleFailedUnpark(ctx, owner, core.LatchRelaySession, errors.New("connection failed"), &controller, nil, nil, workerlaunch.StagedWorkerProfile{}, realWakeFenceExecutor{root: root}, &backend, root)
+		_, _ = controller.settleFailedUnpark(ctx, owner, core.LatchRelaySession, failedWakeBoot{ID: owner.OperationID()}, errors.New("connection failed"), realWakeFenceExecutor{root: root}, &backend, root)
 		state, known, err := store.LoadSessionState(core.LatchRelaySession)
 		requireNoError(t, err)
 		expected := core.SessionStateParked

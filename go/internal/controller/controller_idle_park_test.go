@@ -727,3 +727,151 @@ func TestAnIdleSessionWithAnOlderWorkerIsNotReserved(t *testing.T) {
 		t.Fatalf("waiting session: outcome %v (%s), settled %v, commands %v, error %v", outcome, why, settled, executor.recordedPurposes(), err)
 	}
 }
+
+func terminatedEc2ParkSession(t *testing.T, state core.SessionState) core.SessionRecord {
+	t.Helper()
+	root := core.Ec2RecordsDir()
+	operation := strings.Repeat("b", 32)
+	instance := "i-1"
+	record := Ec2Record{Operation: operation, Target: "spot", Region: "region", InstanceID: &instance, State: Ec2RecordStateActive, InstanceTerminated: true}
+	requireNoError(t, os.MkdirAll(filepath.Join(root, operation), 0700))
+	requireNoError(t, record.Save(root))
+	identity := filepath.Join(root, operation, "id_ed25519")
+	session := store.CheckpointTestSession(core.LatchRelaySession)
+	session.State = state
+	session.NoProjectMemory = true
+	session.Checkpoint = nil
+	session.TargetTemplateID = "spot"
+	container, err := core.ResourceName(session.ID)
+	requireNoError(t, err)
+	session.Target = core.TargetLocatorSshPodman{Host: "host", ContainerID: container, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+	runtime.Kind = core.LocatorKindName(session.Target)
+	runtime.Connection = core.TargetConnectionSsh{SSH: core.SshConnection{Host: "host", IdentityFile: &identity}}
+	session.TargetRuntime = &runtime
+	requireNoError(t, store.SaveSession(&session))
+	return session
+}
+
+func TestUnparkTerminatedEc2HostWithoutSSH(t *testing.T) {
+	if !subagentParkInChild(t, parkInContainer) {
+		return
+	}
+	installIsolatedWriter(t)
+	session := terminatedEc2ParkSession(t, core.SessionStateParked)
+	for _, tc := range []struct {
+		mirrored bool
+		advice   string
+	}{{false, "there is no recovery copy to resume from. Start a new session"}, {true, "Resume the session"}} {
+		if tc.mirrored {
+			_, err := store.PublishGeneration(session.ID, 1, 1, "build", store.MirrorManifestSHA256([]byte("{}")), false)
+			requireNoError(t, err)
+		}
+		controller := loadedParkController(t)
+		executor := newWakeTarget(t)
+		admission := store.SessionAdmission(session.ID)
+		err := controller.UnparkSession(t.Context(), &admission, session.ID, nil, executor, nil)
+		var refusal core.Refusal
+		if !errors.As(err, &refusal) || refusal.Kind() != core.RefusalKindPrecondition || errors.Is(err, errParkedContainerMissing) || !strings.Contains(err.Error(), "EC2 host for this session was terminated") || !strings.Contains(err.Error(), tc.advice) {
+			t.Fatalf("wake: %v", err)
+		}
+		stored, err := store.ReadDurableSessionRecord(session.ID)
+		requireNoError(t, err)
+		if stored.State != core.SessionStateParked || stored.Target == nil || core.Ec2AutoResumeEligible(stored, false) != tc.mirrored {
+			t.Fatalf("session after wake: %#v", stored)
+		}
+		if calls := executor.recordedPurposes(); len(calls) != 0 {
+			t.Fatalf("unexpected commands: %v", calls)
+		}
+	}
+}
+
+func TestBorrowedTerminatedEc2HostWakeAndStartupCleanupWithoutSSH(t *testing.T) {
+	if !subagentParkInChild(t, parkInContainer) {
+		return
+	}
+	installIsolatedWriter(t)
+	parent := terminatedEc2ParkSession(t, core.SessionStateRunning)
+	child := store.CheckpointTestSession("0123456789abcdef0123456789abcdef")
+	child.State = core.SessionStateStartupCleanup
+	child.TargetTemplateID = parent.TargetTemplateID
+	target := parent.Target.(core.TargetLocatorSshPodman)
+	target.BorrowedFrom = &parent.ID
+	child.Target, child.TargetRuntime = target, parent.TargetRuntime
+	relation := failedSubagentRelation(child.ID)
+	relation.ParentSessionID = parent.ID
+	requireNoError(t, store.SaveSubagentSession(&child, &relation))
+	controller := loadedParkController(t)
+	executor := newWakeTarget(t)
+	backend, err := core.TargetsTargetLocatorFromRecordedTarget(core.RecordedTarget{Locator: child.Target, Runtime: child.TargetRuntime, SessionID: child.ID})
+	requireNoError(t, err)
+	// Older borrowers can lack an identity of their own.
+	controller.State.Sessions.IndexMut(child.ID).TargetRuntime = nil
+	err = controller.startParkedTarget(child.ID, &backend, executor)
+	var refusal core.Refusal
+	if !errors.As(err, &refusal) || refusal.Kind() != core.RefusalKindPrecondition || errors.Is(err, errParkedContainerMissing) || !strings.Contains(err.Error(), "EC2 host for this sub-agent was terminated") || !strings.Contains(err.Error(), "Close the sub-agent") {
+		t.Fatalf("child wake: %v", err)
+	}
+	controller.State.Sessions.IndexMut(child.ID).TargetRuntime = child.TargetRuntime
+	environments, err := store.WorkerEnvironments(child.ID)
+	requireNoError(t, err)
+	if len(environments) != 1 || environments[0].OwnerSessionID != parent.ID {
+		t.Fatalf("borrowed environments: %#v", environments)
+	}
+	// A worker's recorded placement also suffices without the environment runtime.
+	environments[0].Placement.Runtime = nil
+	store.WorkerTestScope(t.Context(), child.ID, func(ctx context.Context) struct{} {
+		requireNoError(t, stopWorkersInEnvironmentsWithLoss(ctx, child.ID, &controller.Config, executor, []*store.EnvironmentRecord{&environments[0]}, nil))
+		requireNoError(t, controller.CleanupFailedStartupControlled(ctx, child.ID, executor))
+		return struct{}{}
+	})
+	stored, err := store.ReadDurableSessionRecord(child.ID)
+	requireNoError(t, err)
+	if stored.State != core.SessionStateError {
+		t.Fatalf("child after cleanup: %v", stored.State)
+	}
+	if calls := executor.recordedPurposes(); len(calls) != 0 {
+		t.Fatalf("unexpected commands: %v", calls)
+	}
+}
+
+// Hard-won: #2297: a bare SSH locator names no owner, and asking it for one
+// panicked every wake of a parked sub-agent there.
+func TestWakeOfABareSSHSubagentAsksTheEnvironmentOwnersHost(t *testing.T) {
+	if !subagentParkInChild(t, parkInContainer) {
+		return
+	}
+	installIsolatedWriter(t)
+	parent := terminatedEc2ParkSession(t, core.SessionStateRunning)
+	bare := core.TargetLocatorSshBare{Host: "host", Workspace: "/srv/workspaces/" + parent.ID}
+	parent.Target = bare
+	parent.TargetRuntime.Kind = core.LocatorKindName(bare)
+	requireNoError(t, store.SaveSession(&parent))
+	child := store.CheckpointTestSession("0123456789abcdef0123456789abcdef")
+	child.State = core.SessionStateParked
+	child.TargetTemplateID = parent.TargetTemplateID
+	target, err := borrowedLocator(bare, parent.ID, child.ID)
+	requireNoError(t, err)
+	child.Target, child.TargetRuntime = target, parent.TargetRuntime
+	relation := failedSubagentRelation(child.ID)
+	relation.ParentSessionID = parent.ID
+	requireNoError(t, store.SaveSubagentSession(&child, &relation))
+	controller := loadedParkController(t)
+	executor := newWakeTarget(t)
+	backend, err := core.TargetsTargetLocatorFromRecordedTarget(core.RecordedTarget{Locator: child.Target, Runtime: child.TargetRuntime, SessionID: child.ID})
+	requireNoError(t, err)
+
+	// Older borrowers can lack an identity of their own.
+	controller.State.Sessions.IndexMut(child.ID).TargetRuntime = nil
+	err = controller.startParkedTarget(child.ID, &backend, executor)
+	var refusal core.Refusal
+	if !errors.As(err, &refusal) || refusal.Kind() != core.RefusalKindPrecondition || !strings.Contains(err.Error(), "EC2 host for this sub-agent was terminated") {
+		t.Fatalf("wake on the terminated host: %v", err)
+	}
+	// Any other SSH host has no container to start, and the wake goes on.
+	controller.State.Sessions.IndexMut(parent.ID).TargetRuntime = nil
+	requireNoError(t, controller.startParkedTarget(child.ID, &backend, executor))
+	if calls := executor.recordedPurposes(); len(calls) != 0 {
+		t.Fatalf("unexpected commands: %v", calls)
+	}
+}

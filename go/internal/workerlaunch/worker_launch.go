@@ -239,7 +239,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		operationID := preparation.OperationID
 		launch.AcceptedReloadOperationID = &operationID
 	}
-	staging, err := os.MkdirTemp("", ".tmp")
+	staging, err := core.CreateSecretStaging()
 	if err != nil {
 		return fail(fmt.Errorf("create worker staging directory: %w", rustIOError(err)))
 	}

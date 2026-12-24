@@ -2009,7 +2009,9 @@ func (r *RuntimeState) startStartupCleanup(ctx context.Context, sessionID string
 	result, err := r.startAutomaticLifecycle(ctx, sessionID, lifecycleKindStartupCleanup,
 		func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
 			// The durable record remains until cleanup succeeds and is retried.
-			archived, err := blocking(ctx, func() (bool, error) {
+			// Nothing here may take upgrade admission: a command can hang, and
+			// a handoff must not wait for it.
+			archived, err := func() (bool, error) {
 				loaded, err := controller.ControllerLoad()
 				if err != nil {
 					return false, err
@@ -2019,13 +2021,13 @@ func (r *RuntimeState) startStartupCleanup(ctx context.Context, sessionID string
 				if current := loaded.State.Sessions.GetShared(sessionID); current == nil || current.State != core.SessionStateStartupCleanup {
 					return false, nil
 				}
-				executor := core.NewCleanupTimeout(control.executor(), controller.FailedStartupCleanupTimeout)
-				if err := loaded.CleanupFailedStartupControlled(ctx, sessionID, executor); err != nil {
+				executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
+				if err := loaded.CleanupFailedStartupControlled(ctx, sessionID, core.NewShutdownOnly(&executor)); err != nil {
 					return false, err
 				}
 				current := loaded.State.Sessions.GetShared(sessionID)
 				return current != nil && current.Archived, nil
-			})
+			}()
 			if err == nil && archived && state.reviewHost.Events != nil {
 				if notifyErr := state.reviewHost.NotifySessionSuspended(ctx, sessionID); notifyErr != nil {
 					slog.Warn("failed to notify review host of archived session", "session_id", sessionID, "error", notifyErr)

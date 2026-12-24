@@ -410,9 +410,17 @@ func OpencodeACPScript() string {
 	)
 }
 
-// DshACPInstructionsLimit is the most bytes dsh-acp reads from one
-// instruction file.
+// DshACPInstructionsLimit is the most bytes DSH reads from one instruction
+// file (`maxSourceBytes` of its agent-instructions plugin). DSH drops a longer
+// file without reporting it.
 const DshACPInstructionsLimit = 1024 * 1024
+
+// DshInstructionsBudget is the most instruction text DSH may show the model
+// from a session's home and `~/.agents` together. DSH's default is 64 KiB;
+// past it DSH drops the session's own file first, or cuts off its end, where
+// Mjolnir's notes are. Two files of DshACPInstructionsLimit fit, with room for
+// the text DSH writes around them.
+const DshInstructionsBudget = 3 * DshACPInstructionsLimit
 
 // UndeliverableDshInstructions is why dsh-acp cannot load an instruction
 // file. The controller refuses a session for any of these before it launches
@@ -543,16 +551,22 @@ var DshNativeSubagentPluginRows = []string{
 	"tool-workflow",
 }
 
-// DshNativeSubagentsPatch is the DSH home patch for one launch.
+// DshSessionHomePatch is the DSH home patch for one launch: the instruction
+// budget, and DshNativeSubagentsPatch when suppressNativeSubagents.
 // suppressNativeSubagents comes from the session's effective delegation
 // policy (SubagentPolicy.SuppressesNative), so this file applies exactly the
-// decision the harness-neutral launchers make. A native session gets an
-// empty patch rather than no file, so a retained home cannot keep an older
-// launch's suppression.
-func DshNativeSubagentsPatch(suppressNativeSubagents bool) string {
-	if !suppressNativeSubagents {
-		return "[]\n"
+// decision the harness-neutral launchers make.
+func DshSessionHomePatch(suppressNativeSubagents bool) string {
+	patch := fmt.Sprintf("- id: agent-instructions\n  config:\n    maxBytes: %d\n", DshInstructionsBudget)
+	if suppressNativeSubagents {
+		patch += DshNativeSubagentsPatch()
 	}
+	return patch
+}
+
+// DshNativeSubagentsPatch is the part of a DSH home patch that removes native
+// sub-agents.
+func DshNativeSubagentsPatch() string {
 	var patch strings.Builder
 	patch.WriteString("# Mjolnir suppresses DSH's own delegation plugins for this session.\n" +
 		"# The ids are the pinned DSH base bundle's native-delegation rows.\n")

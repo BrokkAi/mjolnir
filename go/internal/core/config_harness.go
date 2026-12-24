@@ -1337,7 +1337,8 @@ func (k HarnessKind) CLIBinaryName() string {
 	panic(fmt.Sprintf("unknown harness kind %q", string(k)))
 }
 
-// AgentInstructionsFile is the project instruction file this harness reads.
+// AgentInstructionsFile is the personal instruction file in a profile home.
+// StagedUserPath is where a session's staged home holds it.
 func (k HarnessKind) AgentInstructionsFile() string {
 	if k == HarnessKindClaude {
 		return "CLAUDE.md"
@@ -1347,9 +1348,19 @@ func (k HarnessKind) AgentInstructionsFile() string {
 		// a workspace's AGENTS.md itself.
 		return "copilot-instructions.md"
 	}
-	// dsh-acp reads AGENTS.md from its data directory and workspace
-	// roots.
 	return "AGENTS.md"
+}
+
+// StagedUserPath is where a session's staged home holds the instruction file
+// or skills path that a profile home holds at name. They differ only for DSH.
+// A DSH profile home is DSH's own home, while a session's DSH home is
+// DshHomeDirectory inside the staged home, dsh-acp's data directory. DSH
+// passes nothing in that data directory to the model.
+func (k HarnessKind) StagedUserPath(name string) string {
+	if k == HarnessKindDsh {
+		return DshHomeDirectory + "/" + name
+	}
+	return name
 }
 
 // InheritedProfileEntry selects one instruction file or user directory.
@@ -1401,13 +1412,11 @@ func (k HarnessKind) InheritedProfileEntry(selected, name string, defaultHome *s
 	return filepath.Join(selected, name), nil, nil
 }
 
-// SyncedSkillDirs is the harness-home-relative directories Hel keeps in sync
-// for a profile.
+// SyncedSkillDirs is the profile-home-relative directories Hel keeps in sync
+// for a profile. StagedUserPath is where a staged home holds each one.
 //
 // Every harness resolves user skills from a `skills/` directory under its
-// home, matching the provisioning allowlist the controller stages. DSH reads
-// `.agents/skills`, not the generated `skills/` tree; this tree is staged
-// like every other harness's and stays inert.
+// home, matching the provisioning allowlist the controller stages.
 func (k HarnessKind) SyncedSkillDirs() []string { return []string{"skills"} }
 
 // HarnessOwnedSkillPaths is the home-relative paths inside a synced skills
@@ -1423,8 +1432,7 @@ func (k HarnessKind) SyncedSkillDirs() []string { return []string{"skills"} }
 // its built-in skills in memory, Grok caches its bundled skills under
 // `bundled/skills/`, Muse writes its own under its data directory
 // (`.data/muse/skills/` in a Mjolnir home), and OpenCode embeds its built-in
-// skill. DSH reads `.agents/skills`, which Mjolnir does not manage as part of
-// its generated `skills/` tree.
+// skill. DSH writes none.
 func (k HarnessKind) HarnessOwnedSkillPaths() []string {
 	switch k {
 	case HarnessKindClaude:
@@ -3334,7 +3342,7 @@ func (h HarnessProfile) ensureInstructionsDeliverable(staged *string) error {
 	}
 	checked := own
 	if staged != nil {
-		checked = filepath.Join(*staged, name)
+		checked = filepath.Join(*staged, h.Kind.StagedUserPath(name))
 	}
 	problem, err := FindUndeliverableDshInstructions(checked)
 	if err != nil {

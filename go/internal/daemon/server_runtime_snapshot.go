@@ -111,14 +111,9 @@ func hostCapacityForTarget(metadata *wiretypes.RuntimeMetadata, targetID string)
 }
 
 type targetContainerSizing struct {
-	// remembered is the host's saved size, reported only when it is the
-	// tier that governs this target's default (neither the bundle nor the
-	// target configures a size). Reporting it otherwise would let a
-	// remembered-first reader re-apply the stale row over config.
-	remembered *core.HostContainerSize
-	capacity   *core.HostContainerCapacity
-	def        core.HostContainerSize
-	source     core.ContainerSizeSource
+	capacity *core.HostContainerCapacity
+	def      core.HostContainerSize
+	source   core.ContainerSizeSource
 }
 
 // snapshotTargetContainerSizing resolves a target's default container size
@@ -142,13 +137,7 @@ func snapshotTargetContainerSizing(template core.TargetTemplate, metadata *wiret
 	if !ok {
 		return targetContainerSizing{}, false
 	}
-	sizing := targetContainerSizing{capacity: capacity, def: resolved.Size, source: resolved.Source}
-	if resolved.Source == core.ContainerSizeSourceRemembered {
-		if sizeHost, found := core.ContainerSizeHost(template); found {
-			sizing.remembered = metadata.ContainerSizes.GetShared(sizeHost)
-		}
-	}
-	return sizing, true
+	return targetContainerSizing{capacity: capacity, def: resolved.Size, source: resolved.Source}, true
 }
 
 // Turn one lifecycle operation into the projection a phone follows.
@@ -419,25 +408,24 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 		}
 		target.ResourceAllocationKind = core.ResourceAllocationKindFrom(template)
 		host := hostCapacityForTarget(metadata, target.ID)
-		if sizing, ok := snapshotTargetContainerSizing(template, metadata, host, nil); ok {
-			target.RememberedContainerSize = sizing.remembered
-			target.ContainerHostLimits = nil
-			if sizing.capacity != nil {
-				total := sizing.capacity.Total
-				target.ContainerHostLimits = &total
-			}
-			target.ContainerCapacity = sizing.capacity
-			var allocation core.SessionResourceAllocation = core.SessionResourceAllocationContainer{
-				Cpus:        sizing.def.Cpus,
-				MemoryBytes: sizing.def.MemoryBytes,
-			}
-			target.DefaultResourceAllocation = &allocation
-		} else {
-			target.RememberedContainerSize = nil
-			target.ContainerHostLimits = nil
-			target.ContainerCapacity = nil
-			target.DefaultResourceAllocation = nil
+		sizing, ok := snapshotTargetContainerSizing(template, metadata, host, nil)
+		if !ok {
+			continue
 		}
+		if sizeHost, found := core.ContainerSizeHost(template); found {
+			target.RememberedContainerSize = metadata.ContainerSizes.GetShared(sizeHost)
+		}
+		if sizing.capacity != nil {
+			total := sizing.capacity.Total
+			target.ContainerHostLimits = &total
+		}
+		target.ContainerCapacity = sizing.capacity
+		var allocation core.SessionResourceAllocation = core.SessionResourceAllocationContainer{
+			Cpus:        sizing.def.Cpus,
+			MemoryBytes: sizing.def.MemoryBytes,
+		}
+		target.DefaultResourceAllocation = &allocation
+		target.DefaultContainerSizeSource = sizing.source
 	}
 	snapshot.LaunchFailures = slices.Clone(views.launchFailures)
 	snapshot.Workspaces = nil

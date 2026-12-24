@@ -50,7 +50,9 @@ func reviewerRemoveSessionEnvironment(environment map[string]string) {
 // own plugins, `policies` and `experimental`: a `plugin.use` deny or a
 // `provider.use` allow there must still apply to the reviewer, and the plugins
 // stay because a provider may need one to sign in (#1621; #2192 tracks
-// narrowing them).
+// narrowing them). `automations` is on when absent, so dropping it here would
+// not turn it off; the document configureOpencodeRules writes does, for the
+// session and its reviewer alike.
 //
 // The names come from the pinned OpenCode 2.5.1: Config.Info in
 // packages/schema/src/config.ts and normalize in
@@ -328,7 +330,7 @@ func reviewerStageVibeConfig(spec *LaunchSpec, home string) error {
 // come from the environment, so nothing else is needed.
 func reviewerStageDshHome(source, home string) error {
 	if err := core.AtomicWrite(filepath.Join(home, core.DshHomeDirectory, core.DshHomePatchFile),
-		[]byte(core.DshNativeSubagentsPatch(true))); err != nil {
+		[]byte(core.DshNativeSubagentsPatch())); err != nil {
 		return err
 	}
 	data, ok, err := reviewerReadOptional(filepath.Join(source, core.DshSdkProfilePatchPath))

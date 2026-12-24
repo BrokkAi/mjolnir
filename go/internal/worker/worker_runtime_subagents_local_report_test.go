@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -186,7 +187,7 @@ func TestAPlainBorrowedChildRecordsAHandbackLocallyWithTheDaemonShape(t *testing
 	call := localReportStartCall(t, endpoint, localReportHandbackRequest("report-1", "done"))
 	reply := localReportReadReply(t, call)
 	localReportServed(t, call)
-	if reply["accepted"] != true || reply["acknowledgment_required"] != true {
+	if reply["accepted"] != true {
 		t.Fatalf("%v", reply)
 	}
 	if got := localReportReplyJSON(t, reply); !reflect.DeepEqual(got, localReportDelivered) {
@@ -619,36 +620,9 @@ func TestTheLocalHandbackRecordChecksReviewOpenUnderTheRelayLock(t *testing.T) {
 	}
 }
 
-// localReportAcknowledge acknowledges requestID over the socket, as a caller
-// does.
-func localReportAcknowledge(t *testing.T, endpoint *SubagentEndpoint, requestID string) {
-	t.Helper()
-	client, server := subagentsSocketPair(t)
-	defer client.Close()
-	served := make(chan error, 1)
-	service := endpoint.clone()
-	go func() { served <- subagentsServeOne(context.Background(), server, service) }()
-	body, err := json.Marshal(map[string]string{"acknowledge_result": requestID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := client.Write(append(body, '\n')); err != nil {
-		t.Fatal(err)
-	}
-	if err := client.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := bufio.NewReader(client).ReadString('\n'); err != nil {
-		t.Fatalf("the worker acknowledges: %v", err)
-	}
-	if err := <-served; err != nil {
-		t.Fatal(err)
-	}
-}
-
 // Local handbacks never reach the daemon, so the daemon never acknowledges
-// them. Their receipts must still retire on the caller's acknowledgement, or
-// a long outage fills the 512-slot admission bound and refuses later work.
+// them. Their receipts and reply bodies must still retire, or a long outage
+// fills the 512-slot admission bound and refuses later work.
 func TestLocalHandbacksRetireWithoutDaemonAcknowledgements(t *testing.T) {
 	pair := newWorkerPair(t, peerTestInstance)
 	endpoint, relay := localReportChildEndpoint(t, pair)
@@ -660,7 +634,6 @@ func TestLocalHandbacksRetireWithoutDaemonAcknowledgements(t *testing.T) {
 		if reply["accepted"] != true {
 			t.Fatalf("%v", reply)
 		}
-		localReportAcknowledge(t, endpoint, requestID)
 	}
 	queued, completed := endpoint.snapshot()
 	if len(queued) != 0 {
@@ -668,6 +641,14 @@ func TestLocalHandbacksRetireWithoutDaemonAcknowledgements(t *testing.T) {
 	}
 	if len(completed) > core.RelayRetryIDRetention {
 		t.Fatalf("acknowledged local receipts are evictable, not stuck at %d", len(completed))
+	}
+
+	bodies, err := os.ReadDir(filepath.Join(filepath.Dir(endpoint.path), "subagent-replies"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bodies) != len(completed) {
+		t.Fatalf("%d reply bodies are left for %d receipts", len(bodies), len(completed))
 	}
 
 	// A later send is still admitted: the admission bound no longer counts

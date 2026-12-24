@@ -651,6 +651,7 @@ describe('move session', () => {
     expect(prepared[0].profile_id).toBe('p1');
   });
 
+  // Hard-won: #2267: Prepare was enabled before the account was checked again.
   it('keeps the provider choice through an unknown lookup failure', async () => {
     const targets = [viewerTarget('t1'), viewerTarget('t2')];
     const rowWithProfile = (key: string) => snapshot([SESSION], { meta: {
@@ -658,6 +659,7 @@ describe('move session', () => {
     } });
     useSessionStore.getState().applySnapshot(rowWithProfile('one'));
     let lookups = 0;
+    let finishCheck: (response: Response) => void = () => {};
     const requests: Array<Record<string, unknown>> = [];
     mockFetch({
       '/api/v1/profiles/providers': () => ++lookups === 2
@@ -665,7 +667,8 @@ describe('move session', () => {
         : jsonResponse({ providers: { p1: 'Anthropic' } }),
       '/api/v1/profiles/select': (_url, init) => {
         requests.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
-        return jsonResponse('p1');
+        return requests.length === 1
+          ? jsonResponse('p1') : new Promise<Response>(resolve => { finishCheck = resolve; });
       },
     });
     render(<MoveView workspaceId="w1" sessionId="s1" />);
@@ -676,9 +679,32 @@ describe('move session', () => {
     expect(screen.queryByText('The selected provider is no longer available.')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Prepare move' })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(requests).toHaveLength(2));
+    expect(requests[1]).toMatchObject({ profile_id: 'p1', move_session_id: 's1' });
+    expect(screen.getByRole('button', { name: 'Prepare move' })).toBeDisabled();
+    await act(async () => finishCheck(jsonResponse('p1')));
     await screen.findByRole('button', { name: 'Auto (Anthropic) → p1' });
     expect(screen.getByRole('button', { name: 'Prepare move' })).toBeEnabled();
-    expect(requests[1]).toMatchObject({ profile_id: 'p1', move_session_id: 's1' });
+  });
+
+  it('checks the account again when the target changes and changes back', async () => {
+    const pending: Array<(response: Response) => void> = [];
+    let selections = 0;
+    mockFetch({
+      '/api/v1/profiles/select': () => ++selections === 1
+        ? jsonResponse('p1') : new Promise<Response>(resolve => { pending.push(resolve); }),
+    });
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Auto (Anthropic)' }));
+    await screen.findByRole('button', { name: 'Auto (Anthropic) → p1' });
+    fireEvent.change(screen.getByLabelText('Target'), { target: { value: 't1' } });
+    await waitFor(() => expect(pending).toHaveLength(1));
+    fireEvent.change(screen.getByLabelText('Target'), { target: { value: 't2' } });
+    await waitFor(() => expect(pending).toHaveLength(2));
+    expect(screen.getByRole('button', { name: 'Prepare move' })).toBeDisabled();
+    await act(async () => pending[1](jsonResponse('p1')));
+    await screen.findByRole('button', { name: 'Auto (Anthropic) → p1' });
+    expect(screen.getByRole('button', { name: 'Prepare move' })).toBeEnabled();
   });
 
   it('pins the resolved account across an unrelated profile catalog change', async () => {
@@ -905,6 +931,36 @@ describe('move session', () => {
     expect((screen.getByLabelText('Memory (GiB)') as HTMLInputElement).value).toBe('4.5');
   });
 
+  it('leaves the size of a session without one to the daemon until one is typed', async () => {
+    const prepareBodies: MoveSelection[] = [];
+    mockFetch({
+      '/api/v1/moves/prepare': (_url, init) => {
+        prepareBodies.push(JSON.parse(String(init?.body)) as MoveSelection);
+        return jsonResponse(preparation([]));
+      },
+    });
+    const unsized = liveRow('s1', { ...SESSION, bundle_id: 'b1', resource_allocation: undefined, compatible_resume_targets: ['t1', 't2'] });
+    useSessionStore.getState().applySnapshot(snapshot([unsized], { meta: {
+      profiles: [viewerProfile('p1')],
+      targets: [viewerTarget('t1'), viewerTarget('t2')],
+      bundles: [{ id: 'b1', primary_repository: 'app', repositories: [], default_container_size: { cpus: 6, memory_bytes: 12 * GIB } }],
+    } }));
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    // On its own target it may keep its container, whose size is unknown.
+    expect(screen.getByLabelText('CPU cores')).toHaveValue(null);
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
+    await waitFor(() => expect(prepareBodies).toHaveLength(1));
+    expect(prepareBodies[0]).toMatchObject({ target_template_id: 't1', clear_resource_allocation: false, resource_allocation: null });
+
+    fireEvent.change(screen.getByLabelText('Target'), { target: { value: 't2' } });
+    expect(screen.getByLabelText('CPU cores')).toHaveValue(6);
+    expect(screen.getByText("This is the project's default size.")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('CPU cores'), { target: { value: '5' } });
+    fireEvent.click(await screen.findByRole('button', { name: /Prepare/ }));
+    await waitFor(() => expect(prepareBodies).toHaveLength(2));
+    expect(prepareBodies[1].resource_allocation).toEqual({ kind: 'container', cpus: 5, memory_bytes: 12 * GIB });
+  });
+
   it('clears a failed detail load once a later refresh of the stopped session succeeds', async () => {
     let calls = 0;
     mockFetch({
@@ -982,7 +1038,8 @@ describe('move session', () => {
       target_template_id: 't2',
       clear_resource_allocation: false,
       additional_mounts: [{ source: '/host/x', destination: '/work/x', read_only: true }],
-      resource_allocation: { kind: 'container', cpus: 2, memory_bytes: 8 * GIB },
+      // The size was not edited, so the session's own is left to the daemon.
+      resource_allocation: null,
     });
 
     expect(screen.getByText('Direct push to the destination')).toBeInTheDocument();

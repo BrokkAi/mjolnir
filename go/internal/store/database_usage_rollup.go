@@ -327,9 +327,7 @@ func loadUsageRollupFrom(ctx context.Context, path string, query core.UsageRollu
 	}
 	if query.SinceTime == nil && query.UntilTime == nil {
 		err = func() error {
-			rows, err := db.Query(`SELECT s.session_id,s.profile,s.harness_kind FROM session_turn_selections s
-        WHERE NOT EXISTS(SELECT 1 FROM session_turn_usage u WHERE u.session_id=s.session_id AND u.command_id=s.command_id)
-        AND (s.started_at_ms IS NOT NULL OR EXISTS (SELECT 1 FROM materialized_sessions m WHERE m.session_id=s.session_id AND COALESCE(json_extract(m.active_turn_json,'$.steered_into'),json_extract(m.active_turn_json,'$.command_id'))=s.command_id) OR NOT EXISTS (SELECT 1 FROM api_events e WHERE e.session_id=s.session_id AND json_extract(e.body,'$.type')='turn_started' AND json_extract(e.body,'$.data.turn.steered_into') IS NOT NULL AND json_extract(e.body,'$.data.turn.command_id')=s.command_id))`)
+			rows, err := db.Query("SELECT session_id, profile, harness_kind FROM " + unfinishedTurnsSQL)
 			if err != nil {
 				return err
 			}

@@ -1079,14 +1079,15 @@ func TestCreateWithoutAFullSizeRecordsTheDefaultAdmissionResolved(t *testing.T) 
 	}
 	// An enforced limit gets the default clamped to the host.
 	expect("strict", core.ContainerSizeOverride{}, container(4, 40<<30))
-	expect("podman", core.ContainerSizeOverride{Cpus: ptrTo(uint64(2))}, container(2, 40<<30))
+	// The request names no size and asks to save it: the resolved one is saved.
 	remembered, err := store.LoadState()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if size, _ := remembered.ContainerSizes.Get("local"); size != (core.HostContainerSize{Cpus: 2, MemoryBytes: 40 << 30}) {
+	if size, _ := remembered.ContainerSizes.Get("local"); size != (core.HostContainerSize{Cpus: 4, MemoryBytes: 40 << 30}) {
 		t.Fatalf("remembered size = %+v, want the resolved size", size)
 	}
+	expect("podman", core.ContainerSizeOverride{Cpus: ptrTo(uint64(2))}, container(2, 40<<30))
 	_, err = create("podman", core.ContainerSizeOverride{Cpus: ptrTo(uint64(5))})
 	if _, refused := core.RefusalOf(err); !refused {
 		t.Fatalf("a named size over the host's total: %v, want a refusal", err)

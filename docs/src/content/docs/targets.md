@@ -479,13 +479,13 @@ To see how much CPU, memory, and disk each host has left before you launch,
 run `mj hosts` (see the [CLI reference](/cli-reference/)); the Targets pane
 shows the same figures.
 
-Container target `cpus` and `memory` values are backend fallbacks for launch
-requests that do not supply a per-session allocation. The terminal wizard does
-not seed from them: it starts with the remembered size for that physical host
-or a baseline of 4 CPUs and 8 GiB. Checking **Save as default sizing** on a new
+A container session with no size of its own gets the default: the project's
+configured `cpus` and `memory`, else the target's, else the size remembered for
+that physical host, else 4 CPUs and 8 GiB, never more than the host has. The
+terminal wizard shows this default until you type a size. Checking **Save as default sizing** on a new
 session makes that session's choice the remembered size for the host. The
-minimum accepted size is 2 CPUs and 4 GiB. The per-session choice overrides the
-fallback. Later **Container settings** edits the same allocation in whole CPUs and GiB.
+minimum accepted size is 2 CPUs and 4 GiB. A size you type overrides the
+default. Later **Container settings** edits the same allocation in whole CPUs and GiB.
 It takes effect when that session's container is next created. Host capacity counts
 the running container's applied size until recreation.
 

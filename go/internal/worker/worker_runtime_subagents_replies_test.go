@@ -12,6 +12,10 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+// A reply's body goes once the caller is gone and the daemon has acknowledged
+// the completion, in either order. The caller leaving never deletes it, so a
+// repeat of the request gets the first answer until then; when the daemon was
+// first, its next connection acknowledges the completion again.
 func TestReplyRetirementRequiresBothReceiptsAndSurvivesReopen(t *testing.T) {
 	for _, callerFirst := range []bool{false, true} {
 		directory := t.TempDir()
@@ -27,11 +31,17 @@ func TestReplyRetirementRequiresBothReceiptsAndSurvivesReopen(t *testing.T) {
 			Message:       strings.Repeat("reply", 20_000),
 		}
 		ids := []string{request.RequestID}
-		// A pending-tool status is not receipt of its eventual reply.
-		subagentsMust(t, endpoint.acknowledgeReplies(ids, true))
 		_, err = endpoint.Complete(result)
 		subagentsMust(t, err)
-		subagentsMust(t, endpoint.acknowledgeReplies(ids, callerFirst))
+		if callerFirst {
+			endpoint.callerLeft(request.RequestID)
+		} else {
+			subagentsMust(t, endpoint.acknowledgeReplies(ids))
+			if _, err := os.Stat(endpoint.resultPath(request.RequestID)); err != nil {
+				t.Fatalf("a waiting caller lost its reply: %v", err)
+			}
+			endpoint.callerLeft(request.RequestID)
+		}
 		endpoint, err = SubagentEndpointOpen(directory)
 		subagentsMust(t, err)
 		cached, err := endpoint.enqueue(request)
@@ -48,7 +58,11 @@ func TestReplyRetirementRequiresBothReceiptsAndSurvivesReopen(t *testing.T) {
 		if cached == nil || *cached != result {
 			t.Fatalf("cached = %v", cached)
 		}
-		subagentsMust(t, endpoint.acknowledgeReplies(ids, !callerFirst))
+		connection := defaultSubagentFeed()
+		page, err := connection.Poll(endpoint, nil)
+		subagentsMust(t, err)
+		_, err = connection.Poll(endpoint, &page.Sequence)
+		subagentsMust(t, err)
 		if _, err := os.Stat(endpoint.resultPath(request.RequestID)); err == nil {
 			t.Fatal("an acknowledged reply body is retired")
 		}

@@ -408,7 +408,7 @@ func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core
 		if err != nil {
 			return err
 		}
-		rollbackErr, err := c.RollbackFailedResume(ctx, id, &previous, sourceEnvironment, false, cause, executor)
+		rollbackErr, err := c.RollbackFailedResume(ctx, id, &previous, sourceEnvironment, false, cause, false)
 		if err != nil {
 			return err
 		}
@@ -947,7 +947,15 @@ func (c *Controller) prepareInPlaceHandoff(ctx context.Context, id string, previ
 
 func (c *Controller) finishParkedInPlaceMove(ctx context.Context, admission *core.SessionAdmission, operation *core.MoveOperation, executor core.CommandExecutor) error {
 	id := operation.Selection.SessionID
-	if err := c.settlePendingParkedMoveBoot(ctx, admission, id, executor); err != nil {
+	returned, err := c.settlePendingParkedMoveBoot(ctx, admission, id, operation.OperationID, executor)
+	if returned {
+		// The Move is still accepted work on a parked session, which a daemon
+		// that finds it later would run as well.
+		slog.Warn("the worker of a parked Move did not start under an earlier daemon; running the Move again",
+			"session_id", id, "operation_id", operation.OperationID, "error", err.Error())
+		return c.executeParkedInPlaceMove(ctx, admission, operation, executor)
+	}
+	if err != nil {
 		return err
 	}
 	core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindHandoffInstalled})

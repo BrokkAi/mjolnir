@@ -3529,6 +3529,11 @@
         "internal/cli/clapparse.go"
       ]
     },
+    "(Mjolnir's default size)": {
+      "in": [
+        "internal/tui/wizards_resources.go"
+      ]
+    },
     "(hidden)": {
       "in": [
         "internal/client/settings_hidden.go"
@@ -3554,9 +3559,24 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "(the project's default size)": {
+      "in": [
+        "internal/tui/wizards_resources.go"
+      ]
+    },
     "(the repository mj was started in)": {
       "in": [
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "(the size saved for this host)": {
+      "in": [
+        "internal/tui/wizards_resources.go"
+      ]
+    },
+    "(the target's default size)": {
+      "in": [
+        "internal/tui/wizards_resources.go"
       ]
     },
     "(unavailable)": {
@@ -7336,6 +7356,11 @@
         "internal/cli/ec2.go"
       ]
     },
+    "Default size. A project that sets its own size uses that instead.": {
+      "in": [
+        "internal/tui/wizards_resources.go"
+      ]
+    },
     "Delay before notifying (seconds)": {
       "in": [
         "internal/client/settings_schema.go"
@@ -10919,6 +10944,11 @@
         "internal/cli/main.go"
       ]
     },
+    "Mjolnir is still waiting for `%s`.": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
     "Mjolnir is using the %s profile with model %s for its own work. Change its internal-use permission under Agent Profiles in Settings.": {
       "in": [
         "internal/daemon/daemon_internal_inference.go"
@@ -14403,12 +14433,6 @@
         "internal/tui/setup_previews.go"
       ]
     },
-    "Resource sizing is not ready.": {
-      "in": [
-        "internal/tui/wizards_dashboard_new_session.go",
-        "internal/tui/wizards_dashboard_resume.go"
-      ]
-    },
     "Respond to a structured input request": {
       "in": [
         "internal/cli/root.go"
@@ -17585,6 +17609,21 @@
         "internal/setup/doctor.go"
       ]
     },
+    "The EC2 host for this session was terminated, and there is no recovery copy to resume from. Start a new session to continue the work.": {
+      "in": [
+        "internal/controller/controller_subagent_park.go"
+      ]
+    },
+    "The EC2 host for this session was terminated, so its worker cannot start. Resume the session to continue from its latest recovery copy.": {
+      "in": [
+        "internal/controller/controller_subagent_park.go"
+      ]
+    },
+    "The EC2 host for this sub-agent was terminated, so its worker cannot start. Close the sub-agent and start a new one if you still need it.": {
+      "in": [
+        "internal/controller/controller_subagent_park.go"
+      ]
+    },
     "The EC2 host was interrupted.": {
       "in": [
         "internal/daemon/daemon_ec2_fence.go"
@@ -18280,6 +18319,13 @@
     },
     "The turn changed before it could be stopped. To stop the current turn, try again.": {
       "in": [
+        "internal/core/relay.go",
+        "internal/transcript/projection_observation.go"
+      ]
+    },
+    "The turn changed before it could be stopped. Wait for the previous prompt to finish, then interrupt again.": {
+      "in": [
+        "internal/core/relay.go",
         "internal/transcript/projection_observation.go"
       ]
     },
@@ -18501,6 +18547,11 @@
     "This installs the pinned mbx release (a build cache shared by your sessions) on %s and runs `mbx setup --yes`.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "This launch would be refused: %s": {
+      "in": [
+        "internal/tui/wizards_resources.go"
       ]
     },
     "This list entry does not exist.": {

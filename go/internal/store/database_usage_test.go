@@ -910,12 +910,14 @@ func TestHourlyRoleDemandQueryUsesTheCompletedTimeIndex(t *testing.T) {
 	}
 	usageMust(t, rows.Err())
 	usageMust(t, rows.Close())
-	if !slices.ContainsFunc(plan, func(detail string) bool {
-		return strings.Contains(detail, "SEARCH u USING INDEX session_turn_usage_completed_time")
-	}) {
-		t.Fatalf("hourly demand query does not range-scan the completed-time index: %q", plan)
+	for _, table := range []string{"session_turn_usage", "session_quiet_turn_usage"} {
+		if !slices.ContainsFunc(plan, func(detail string) bool {
+			return strings.Contains(detail, "SEARCH "+table+" USING INDEX "+table+"_completed_time")
+		}) {
+			t.Fatalf("hourly demand query does not range-scan the completed-time index of %s: %q", table, plan)
+		}
 	}
-	if slices.ContainsFunc(plan, func(detail string) bool { return strings.Contains(detail, "SCAN u") }) {
+	if slices.ContainsFunc(plan, func(detail string) bool { return strings.HasPrefix(detail, "SCAN") }) {
 		t.Fatalf("hourly demand query falls back to a full table scan: %q", plan)
 	}
 }
@@ -1176,6 +1178,10 @@ func TestHistoricalSteeredSelectionsAreExcludedFromSessionAndTree(t *testing.T) 
 	body, err := serializeTurnOutcome(&outcome)
 	usageMust(t, err)
 	exec("INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES ('root','T0',4,?1)", body)
+	// The daemon's reconciliation at startup alone decides that a selection is a
+	// wake (#1763). The usage readers do not look at the events again (#2279).
+	_, err = reconcileLegacyTurnSelectionsWith(connection, "root", 0, math.MaxInt64)
+	usageMust(t, err)
 	usageMust(t, connection.Close())
 	page, err := loadSessionUsageFrom(path, "root", 0, 100)
 	usageMust(t, err)

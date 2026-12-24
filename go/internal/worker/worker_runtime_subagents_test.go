@@ -1817,9 +1817,6 @@ func TestSendInputAcknowledgesStorageWithoutCompletingTheRequest(t *testing.T) {
 	subagentsMust(t, <-served)
 	var reply map[string]any
 	subagentsMust(t, json.Unmarshal([]byte(line), &reply))
-	if reply["acknowledgment_required"] != false {
-		t.Fatalf("reply = %v", reply)
-	}
 	var payload map[string]any
 	subagentsMust(t, json.Unmarshal([]byte(subagentsGet(reply, "result", "message").(string)), &payload))
 	if payload["status"] != "queued" || payload["child_session_id"] != "starting-child" {
@@ -1963,7 +1960,7 @@ func TestAnUnansweredRequestIsAnsweredHereWithWhetherTheDaemonPickedItUp(t *test
 		// so it retires on the daemon's acknowledgement alone (#1866).
 		_, err = endpoint.Complete(subagentsTestDone("r-list"))
 		subagentsMust(t, err)
-		subagentsMust(t, endpoint.acknowledgeReplies([]string{"r-list"}, false))
+		subagentsMust(t, endpoint.acknowledgeReplies([]string{"r-list"}))
 		if _, err := os.Stat(endpoint.resultPath("r-list")); err == nil {
 			t.Fatal("a reply completed after the pending answer still retires")
 		}
@@ -2062,7 +2059,7 @@ func TestDaemonPresenceRefusesAnUnavailableQueueBeforeEnqueue(t *testing.T) {
 	served, client := subagentsStartCall(t, endpoint, subagentsTestRequest("refused"))
 	reply := subagentsReadReply(t, client, clock)
 	subagentsJoin(t, served)
-	if reply["accepted"] != false || reply["acknowledgment_required"] != false {
+	if reply["accepted"] != false {
 		t.Fatalf("%v", reply)
 	}
 	payload := subagentsRefusalPayload(t, reply)
@@ -2212,7 +2209,7 @@ func TestDaemonPresenceKeepsAThirtySecondUpgradeTransparentAtTheWorker(t *testin
 	subagentsMust(t, err)
 	reply := subagentsReadReply(t, client, clock)
 	subagentsJoin(t, served)
-	if reply["accepted"] != true || reply["acknowledgment_required"] != true {
+	if reply["accepted"] != true {
 		t.Fatalf("%v", reply)
 	}
 	if subagentsGet(reply, "result", "request_id") != "upgrading" {
@@ -2364,9 +2361,6 @@ func TestDaemonPresenceKeepsWaitingBehindAConnectedBusyLane(t *testing.T) {
 	if subagentsGet(reply, "result", "request_id") != "busy-lane" {
 		t.Fatalf("%v", reply)
 	}
-	if reply["acknowledgment_required"] != true {
-		t.Fatalf("%v", reply)
-	}
 }
 
 // The queue wait can wake just before a daemon poll takes the queue lock.
@@ -2437,7 +2431,7 @@ func TestDaemonPresenceNeverWithdrawsAClaimedRequestAndRetiresItsReceipt(t *test
 	served, client := subagentsStartCall(t, endpoint, subagentsContentFetch("claimed"))
 	reply := subagentsReadReply(t, client, clock)
 	subagentsJoin(t, served)
-	if reply["accepted"] != true || reply["acknowledgment_required"] != false {
+	if reply["accepted"] != true {
 		t.Fatalf("%v", reply)
 	}
 	payload := subagentsRefusalPayload(t, reply)
@@ -2479,7 +2473,7 @@ func TestDaemonPresenceNeverWithdrawsAClaimedRequestAndRetiresItsReceipt(t *test
 	if !acknowledged || stillAnswered || remainingClaims != 0 {
 		t.Fatalf("acknowledged %v, answered %v, claims %d", acknowledged, stillAnswered, remainingClaims)
 	}
-	subagentsMust(t, endpoint.acknowledgeReplies([]string{"claimed"}, false))
+	subagentsMust(t, endpoint.acknowledgeReplies([]string{"claimed"}))
 	if _, err := os.Stat(endpoint.resultPath("claimed")); err == nil {
 		t.Fatal("the receipt retires once both acknowledgements are present")
 	}

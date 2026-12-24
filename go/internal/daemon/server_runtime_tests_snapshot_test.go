@@ -135,6 +135,50 @@ func TestSnapshotPublishesLaunchAvailabilityFromTheRuntimeCapture(t *testing.T) 
 	}
 }
 
+// The size saved for a host is reported even where the target's own size
+// outranks it, and the default names the setting it came from.
+func TestSnapshotReportsTheSavedSizeBesideTheDefaultThatOutranksIt(t *testing.T) {
+	controllerArg := controllerWithProfilesS2("codex")
+	cpus, memory := "6", "12g"
+	controllerArg.Config.Targets["sized"] = core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{CPUs: &cpus, Memory: &memory}}
+	controllerArg.Config.Targets["plain"] = core.TargetTemplateLocalPodman{}
+	saved := core.HostContainerSize{Cpus: 3, MemoryBytes: 5 << 30}
+	var runtimeArg wiretypes.RuntimeProjection
+	runtimeArg.Metadata.ContainerSizes.Insert("local", saved)
+	var publication viewerPublication
+	publication.observeRuntime(&runtimeArg, map[string][]core.NativeAgent{}, viewerMoveRecoveries{})
+	views := emptyPhoneViews()
+	resolved := newPhoneProjectSources().resolved(&controllerArg)
+	views.projectSources = &resolved
+	snapshot := publication.snapshot(&controllerArg, nil, nil, views, 1)
+
+	want := map[string]struct {
+		size   core.HostContainerSize
+		source core.ContainerSizeSource
+	}{
+		"sized": {core.HostContainerSize{Cpus: 6, MemoryBytes: 12 << 30}, core.ContainerSizeSourceTarget},
+		"plain": {saved, core.ContainerSizeSourceRemembered},
+	}
+	seen := 0
+	for _, target := range snapshot.Targets {
+		expected, ok := want[target.ID]
+		if !ok {
+			continue
+		}
+		seen++
+		if target.RememberedContainerSize == nil || *target.RememberedContainerSize != saved {
+			t.Errorf("%s: saved size %+v, want %+v", target.ID, target.RememberedContainerSize, saved)
+		}
+		if target.DefaultContainerSizeSource != expected.source || target.DefaultResourceAllocation == nil ||
+			*target.DefaultResourceAllocation != core.SessionResourceAllocation(core.SessionResourceAllocationContainer(expected.size)) {
+			t.Errorf("%s: default %+v from %q, want %+v from %q", target.ID, target.DefaultResourceAllocation, target.DefaultContainerSizeSource, expected.size, expected.source)
+		}
+	}
+	if seen != len(want) {
+		t.Fatalf("%d of %d targets in the snapshot", seen, len(want))
+	}
+}
+
 func TestQuotaProjectionPreservesResetMetadataAndMarksOnlyOverdueReadingsStale(t *testing.T) {
 	controllerArg := controllerWithProfilesS2("codex")
 	// The readings are dated from the clock the snapshot is taken at: a
