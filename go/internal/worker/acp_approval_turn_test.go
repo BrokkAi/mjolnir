@@ -464,7 +464,7 @@ func TestAStoppedCodexExecutionKeepsItsApprovalsCancelledPastItsPrompt(t *testin
 		rtNoErr(p.s.sendCancel(stopped))
 		frames.expectCancel()
 		live, unlock := p.d.spec.GoalRecovery.Lock()
-		p.d.pending.endStopped(&live.State, true) // the prompt answered
+		p.d.pending.endStopped(live, true) // the prompt answered
 		unlock()
 		p.d.pending.approvalTurn().end() // the next prompt started
 		frames.expectReply(p.request(), `"cancelled"`)
@@ -494,6 +494,26 @@ func TestAStoppedCodexExecutionKeepsItsApprovalsCancelledPastItsPrompt(t *testin
 		rtNoErr(p.s.sendCancel(stopped))
 		frames.expectCancel()
 		frames.expectReply(early, `"cancelled"`)
+		next = p.request()
+		p.approve()
+		frames.expectReply(next, kind.approved)
+
+		// Stopped before Codex says which execution the prompt started.
+		recovery := func(change func(*core.GoalRecoveryContext)) {
+			live, unlock := p.d.spec.GoalRecovery.Lock()
+			defer unlock()
+			change(live)
+		}
+		recovery((*core.GoalRecoveryContext).PromptSent)
+		stopped, err = p.s.stopTurn(turnStop{})
+		rtNoErr(err)
+		rtNoErr(p.s.sendCancel(&stoppedTurn{turn: stopped.turn}))
+		frames.expectCancel()
+		execution("running", "fourth")
+		frames.expectReply(p.request(), `"cancelled"`)
+		recovery(func(live *core.GoalRecoveryContext) { p.d.pending.endStopped(live, true) })
+		frames.expectReply(p.request(), `"cancelled"`)
+		execution("idle", "fourth")
 		next = p.request()
 		p.approve()
 		frames.expectReply(next, kind.approved)

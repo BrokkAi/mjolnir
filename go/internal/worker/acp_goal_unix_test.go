@@ -8,6 +8,8 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -853,8 +855,11 @@ func TestCodexInterruptChecksLiveExecutionAfterPermissionWrite(t *testing.T) {
 				releases := relay.Releases()
 				started := make(chan bool, 1)
 				go func() {
-					stopped, _ := s.stopTurn(turnStop{commandID: request.RequestID, current: func(relay *DurableRelay, live *core.GoalState) bool {
-						return s.ownsUnprompted(relay, live, request.Target)
+					stopped, _ := s.stopTurn(turnStop{commandID: request.RequestID, refuse: func(relay *DurableRelay, live *core.GoalRecoveryContext) error {
+						if !s.ownsUnprompted(relay, &live.State, request.Target) {
+							return core.TurnChanged{}
+						}
+						return nil
 					}})
 					started <- stopped != nil
 				}()
@@ -879,5 +884,161 @@ func TestCodexInterruptChecksLiveExecutionAfterPermissionWrite(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// promptExecutionsScript is Codex with two executions inside one prompt: a
+// goal's successor turn, or the implementation of an approved plan.
+const promptExecutionsScript = `
+import json, os, sys
+plan = json.loads(os.environ['PLAN'])
+successor = os.environ['SUCCESSOR'] == 'true'
+def emit(x): print(json.dumps(x), flush=True)
+def update(x): emit({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'native','update':x}})
+def execution(status, turn): update({'sessionUpdate':'session_info_update','_meta':{'execution':{'version':1,'status':status,'turnId':turn}}})
+prompt = None
+for line in sys.stdin:
+    r=json.loads(line); m=r.get('method'); i=r.get('id')
+    if m=='initialize':
+        emit({'jsonrpc':'2.0','id':i,'result':{'protocolVersion':1,'agentCapabilities':{},'_meta':{'execution':{'version':1}}}})
+    elif m=='session/prompt':
+        prompt=i
+        execution('running','first')
+        if successor: execution('running','second')
+        ask = plan or {'toolCall':{'toolCallId':'call','title':'make deploy','kind':'execute','rawInput':{'command':'make deploy'}},
+            'options':[{'optionId':'allow','name':'Allow','kind':'allow_once'},{'optionId':'reject','name':'Reject','kind':'reject_once'}]}
+        emit({'jsonrpc':'2.0','id':'ask','method':'session/request_permission','params':dict(ask, sessionId='native')})
+    elif i=='ask':
+        answer=r['result']['outcome']['optionId']
+        if plan:
+            assert answer=='implement_plan', answer
+            execution('idle','second' if successor else 'first'); execution('running','third')
+            update({'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'implementing'}})
+        else:
+            assert answer=='allow', answer
+            emit({'jsonrpc':'2.0','id':prompt,'result':{'stopReason':'end_turn'}}); prompt=None
+    elif m=='session/cancel':
+        assert plan or prompt is None, 'the interrupt of the first turn stopped the second'
+        execution('idle','third' if plan else 'second')
+        if prompt is not None: emit({'jsonrpc':'2.0','id':prompt,'result':{'stopReason':'cancelled'}}); prompt=None
+    elif i is not None:
+        emit({'jsonrpc':'2.0','id':i,'result':{'sessionId':'native','modes':{'currentModeId':'agent','availableModes':[{'id':'agent','name':'Guardian'},{'id':'auto','name':'Auto'}]}} if m=='session/new' else {}})
+`
+
+// An interrupt names the turn its prompt started. When Codex runs another
+// turn before the prompt answers, the interrupt and Cancel on the open form
+// are refused, change nothing and say what to do; an interrupt after the
+// prompt answers stops the turn that runs. An approved plan is implemented in
+// a second turn of the same prompt, which the prompt's interrupt does stop,
+// unless the plan was the other turn's.
+func TestAnInterruptOfAnOpenCodexPromptStopsOnlyWhatThePromptStarted(t *testing.T) {
+	for _, test := range []struct{ plan, successor bool }{{successor: true}, {plan: true}, {plan: true, successor: true}} {
+		plan := test.plan
+		t.Run(fmt.Sprintf("%+v", test), func(t *testing.T) {
+			root := t.TempDir()
+			script := filepath.Join(root, "executions.py")
+			rtNoErr(os.WriteFile(script, []byte(promptExecutionsScript), 0o644))
+			request := []byte("null")
+			if plan {
+				params, _, _ := bridgePlanRequest(t, core.HarnessKindCodex)
+				request = rtMust(json.Marshal(params))
+			}
+			spec := acpFeaturesSpec(core.TestPython(), []string{script}, map[string]string{
+				"PLAN": string(request), "SUCCESSOR": strconv.FormatBool(test.successor)}, root)
+			spec.Harness = core.HarnessKindCodex
+			spec.ExecutionPolicy = core.ExecutionPolicyConfiguredApprovals
+			spec.GoalRecovery = NewShared(core.GoalRecoveryContext{})
+			spec.OperatorAway = &OperatorAway{}
+			durable := rtMust(openRelay(t, t.TempDir(), session, "test"))
+			durable.SetHarnessTurnPolicy(HarnessTurnPolicyCodexAdapter)
+			relay := newTestRelayCell(t, durable)
+			owner := weak.Make(relay)
+			spec.TerminalOwner = &owner
+			requests, queue := newCommandChannel(8), newRuntimeEventQueue(2)
+			runtime := make(chan error, 1)
+			go func() { runtime <- Run(spec, requests.rx, RuntimeEventSenderFrom(queue)) }()
+			inFlight := map[string]core.RelayCommand{}
+			await := func(wanted func(core.RuntimeEvent) bool) {
+				t.Helper()
+				for {
+					event, ok := goalNext(t, queue.rx, 10*time.Second)
+					if !ok {
+						t.Fatal("the runtime ended")
+					}
+					goalRecord(t, relay, inFlight, event)
+					if wanted(event) {
+						return
+					}
+				}
+			}
+			submit := func(id string, command func(*DurableRelay) core.RelayCommand) {
+				claimed := RelayWriteValue(relay, func(r *DurableRelay) []core.ClaimedRelayCommand {
+					submitRelay(r, id, command(r))
+					return rtMust(r.ClaimPendingCommands(true))
+				})
+				rtEqual(t, len(claimed), 1)
+				inFlight[id] = claimed[0].Command
+				sendTestCommand(requests, acpCommand(&claimed[0]))
+			}
+			interrupt := func(r *DurableRelay) core.RelayCommand { return r.OperationalState().TurnControls.Interrupt }
+			var form core.ElicitationRequest
+			resolve := func(response core.ElicitationResponse) error {
+				resolved := make(chan error, 1)
+				sendTestCommand(requests, CommandRequestResolveElicitation{ElicitationID: form.ID, Response: response, Resolved: resolved})
+				return awaitApproval(t, "the form was not resolved", resolved)
+			}
+			applied := func(id string) func(core.RuntimeEvent) bool {
+				return func(event core.RuntimeEvent) bool {
+					cancel, ok := event.(core.RuntimeEventCancelApplied)
+					return ok && cancel.RequestID == id
+				}
+			}
+
+			await(func(event core.RuntimeEvent) bool { _, ok := event.(core.RuntimeEventSessionStarted); return ok })
+			submit("codex-prompt", func(*DurableRelay) core.RelayCommand { return prompt("work") })
+			await(func(event core.RuntimeEvent) bool {
+				requested, ok := event.(core.RuntimeEventElicitationRequested)
+				form = requested.Request
+				return ok
+			})
+			refused := func(event core.RuntimeEvent) bool {
+				rejected, ok := event.(core.RuntimeEventCommandRejected)
+				if ok {
+					rtEqual(t, rejected.RequestID, "early-interrupt")
+					rtEqual(t, rejected.Reason, core.OutcomeReasonAdmissionRejected)
+					rtEqual(t, rejected.Message, core.InterruptPromptTurnChanged)
+				}
+				return ok
+			}
+			finished := func(event core.RuntimeEvent) bool { _, ok := event.(core.RuntimeEventPromptFinished); return ok }
+			if plan {
+				rtNoErr(resolve(planImplement()))
+				await(func(event core.RuntimeEvent) bool {
+					update, ok := event.(core.RuntimeEventSessionUpdate)
+					return ok && goalUpdateText(update.Update) == "implementing"
+				})
+				if test.successor {
+					submit("early-interrupt", interrupt)
+					await(refused)
+				} else {
+					submit("plan-interrupt", interrupt)
+					await(applied("plan-interrupt"))
+					await(finished)
+				}
+			} else {
+				submit("early-interrupt", interrupt)
+				await(refused)
+				var changed core.TurnChanged
+				if err := resolve(core.ElicitationResponse{Action: core.ElicitationResponseCancel}); !errors.As(err, &changed) || !changed.PromptOpen {
+					t.Fatalf("Cancel on the form: %v", err)
+				}
+				rtNoErr(resolve(core.ElicitationResponse{Action: core.ElicitationResponseAccept,
+					Content: map[string]core.ElicitationValue{"choice": core.ElicitationValueString("allow")}}))
+				await(finished)
+				submit("fresh-interrupt", interrupt)
+				await(applied("fresh-interrupt"))
+			}
+			goalAwaitStopped(t, requests, queue.rx, runtime)
+		})
 	}
 }
