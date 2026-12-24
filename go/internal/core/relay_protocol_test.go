@@ -1636,3 +1636,56 @@ func TestRawMembersFollowEncodingJSONAndLeaveTheFrameAlone(t *testing.T) {
 		}
 	}
 }
+
+// A pointer to a variant is a variant too, and is written as the value is: in
+// the older form for an older peer, and flattened into a response.
+func TestEnvelopesWritePointersAsTheirValues(t *testing.T) {
+	sync := RelayRequestPrepareSync{
+		Repositories:      []SyncRepository{{ID: "r", Checkout: "/r", Managed: true, Borrowed: true}},
+		ReportDirectories: &[]string{"/reports"},
+	}
+	terminal := RelayRequestSessionTerminal{Operation: RelaySessionTerminalWrite, InputAttachment: "viewer", InputSequence: 7}
+	ok := RelayResponseBodyOk{Payload: RelayResponsePayloadProjectMemoryTransfer{Result: ProjectMemoryTransferResultSnapshotPage{Chunk: "c"}}}
+	failure := RelayResponseBodyError{Error: RelayProtocolError{Code: "internal", Message: "m"}}
+	for _, version := range []uint32{RelayLegacyMailboxProtocol, RelaySyncReportDirectoriesProtocol, RelaySyncRepositoryBorrowedProtocol, RelayProtocolVersion} {
+		for _, pair := range [][2]RelayRequest{{sync, &sync}, {terminal, &terminal}} {
+			value := encodedFrame(t, RelayRequestEnvelope{RequestID: "r", ProtocolVersion: version, Request: pair[0]})
+			pointer := encodedFrame(t, RelayRequestEnvelope{RequestID: "r", ProtocolVersion: version, Request: pair[1]})
+			if !bytes.Equal(pointer, value) {
+				t.Errorf("protocol %d: a pointer is written %s, its value %s", version, pointer, value)
+			}
+		}
+		for _, missing := range []RelayRequest{nil, (*RelayRequestPrepareSync)(nil), (*RelayRequestSessionTerminal)(nil)} {
+			frame := encodedFrame(t, RelayRequestEnvelope{RequestID: "r", ProtocolVersion: version, Request: missing})
+			if !bytes.HasSuffix(frame, []byte(`"request":null}`)) {
+				t.Errorf("protocol %d: %T is written %s", version, missing, frame)
+			}
+		}
+	}
+	for _, pair := range [][2]RelayResponseBody{{ok, &ok}, {failure, &failure}} {
+		value, pointer := encodedFrame(t, RelayResponseEnvelope{Body: pair[0]}), encodedFrame(t, RelayResponseEnvelope{Body: pair[1]})
+		if !bytes.Equal(pointer, value) {
+			t.Errorf("a pointer is written %s, its value %s", pointer, value)
+		}
+	}
+	for _, missing := range []RelayResponseBody{nil, (*RelayResponseBodyOk)(nil), (*RelayResponseBodyError)(nil)} {
+		if _, err := SerdeJSON(RelayResponseEnvelope{Body: missing}); err == nil || !strings.Contains(err.Error(), "relay response body is not an object") {
+			t.Errorf("%T: %v", missing, err)
+		}
+	}
+}
+
+// The depth limit counts from the frame, not from the member that is deep, so
+// what this accepts is what encoding/json accepts.
+func TestARequestFrameIsRefusedOneLevelPastTheDepthLimit(t *testing.T) {
+	const limit = 10000 // encoding/json's maximum nesting depth
+	for _, depth := range []int{limit, limit + 1} {
+		arrays := depth - 2 // inside the frame and its request
+		frame := []byte(`{"request_id":"r","protocol_version":123,"request":{"method":"nope","params":` +
+			strings.Repeat("[", arrays) + strings.Repeat("]", arrays) + `}}`)
+		_, unknown := DecodeRelayRequest(frame).(DecodedRelayRequestUnknown)
+		if unknown != (depth <= limit) || unknown != json.Valid(frame) {
+			t.Errorf("%d levels: read as a request: %v, valid JSON: %v", depth, unknown, json.Valid(frame))
+		}
+	}
+}

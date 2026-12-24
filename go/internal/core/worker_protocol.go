@@ -11,8 +11,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
-
-	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
 // DecodedRelayRequest is the outcome of decoding one relay request frame.
@@ -51,8 +49,13 @@ func (DecodedRelayRequestInvalid) isDecodedRelayRequest() {}
 // answered on this relay's own protocol version, because no version the peer
 // asked for could be recovered from the frame.
 func DecodeRelayRequest(data []byte) DecodedRelayRequest {
-	// This checks the whole frame; what follows only splits it.
-	identity, _, invalid := serdejson.ReadObject(data, nil)
+	// The whole frame is checked once here; what follows only splits it.
+	var identity map[string]json.RawMessage
+	decode := json.Unmarshal // words what is wrong
+	if json.Valid(data) {
+		identity, _ = relayMembers(data)
+		decode = relayUnmarshal
+	}
 	requestID := "invalid-request"
 	if raw, ok := identity["request_id"]; ok {
 		var text string
@@ -68,10 +71,6 @@ func DecodeRelayRequest(data []byte) DecodedRelayRequest {
 		}
 	}
 	var raw rawRequestEnvelope
-	decode := relayUnmarshal
-	if invalid != nil {
-		decode = json.Unmarshal // words what is wrong
-	}
 	if err := decode(data, &raw); err != nil {
 		return DecodedRelayRequestInvalid{
 			RequestID:       requestID,

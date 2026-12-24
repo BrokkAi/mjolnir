@@ -1392,64 +1392,62 @@ func (e RelayRequestEnvelope) MarshalJSONTo(enc *jsontext.Encoder) error {
 	}{e.RequestID, e.ProtocolVersion, request})
 }
 
-// requestForPeer is the request itself, or its JSON as a peer of an older
-// protocol reads it for the requests that have such a form.
+// requestForPeer is the request itself, or its JSON with the edits that turn
+// it into the form a peer of an older protocol reads.
 func (e RelayRequestEnvelope) requestForPeer() (any, error) {
-	_, isSync := e.Request.(RelayRequestPrepareSync)
-	_, isTerminal := e.Request.(RelayRequestSessionTerminal)
-	oldSync := isSync && e.ProtocolVersion < max(RelaySyncReportDirectoriesProtocol, RelayManagedWorktreeSyncProtocol, RelaySyncRepositoryBorrowedProtocol)
-	oldTerminal := isTerminal && e.ProtocolVersion < RelaySessionTerminalInputProtocol
-	if !oldSync && !oldTerminal && e.ProtocolVersion != RelayLegacyMailboxProtocol {
+	edits := relayOlderPeerEdits(e.Request, e.ProtocolVersion)
+	if len(edits) == 0 {
 		return e.Request, nil
 	}
-	encoded, err := relayMarshalJSON(e.Request)
-	if err != nil {
-		return nil, err
-	}
-	request := json.RawMessage(encoded)
-	if e.ProtocolVersion < RelaySyncReportDirectoriesProtocol && isSync {
-		if request, err = relayRewritePath(request, []string{"params"}, func(params json.RawMessage) (json.RawMessage, error) {
-			return relaySwapRemove(params, "report_directories")
-		}); err != nil {
+	request, err := relayMarshalJSON(e.Request)
+	for _, edit := range edits {
+		if err != nil {
 			return nil, err
 		}
-		if request, err = relayRewriteRepositories(request, func(repository json.RawMessage) (json.RawMessage, error) {
-			return relaySwapRemove(repository, "accepted_origin")
-		}); err != nil {
-			return nil, err
-		}
+		request, err = edit(request)
 	}
-	if e.ProtocolVersion < RelayManagedWorktreeSyncProtocol && isSync {
-		if request, err = relayRewriteRepositories(request, func(repository json.RawMessage) (json.RawMessage, error) {
-			return relaySwapRemove(repository, "managed")
-		}); err != nil {
-			return nil, err
-		}
+	return json.RawMessage(request), err
+}
+
+// relayOlderPeerEdits is what has to change in a request's JSON for a peer of
+// this protocol, in order: removing a member can reorder the others.
+func relayOlderPeerEdits(request RelayRequest, protocol uint32) (edits []func([]byte) ([]byte, error)) {
+	removeParams := func(keys ...string) {
+		edits = append(edits, func(request []byte) ([]byte, error) {
+			return relayRewritePath(request, []string{"params"}, func(params json.RawMessage) (json.RawMessage, error) {
+				return relaySwapRemove(params, keys...)
+			})
+		})
 	}
-	if e.ProtocolVersion < RelaySyncRepositoryBorrowedProtocol && isSync {
-		if request, err = relayRewriteRepositories(request, func(repository json.RawMessage) (json.RawMessage, error) {
-			return relaySwapRemove(repository, "borrowed")
-		}); err != nil {
-			return nil, err
-		}
+	removeFromRepositories := func(key string) {
+		edits = append(edits, func(request []byte) ([]byte, error) {
+			return relayRewriteRepositories(request, func(repository json.RawMessage) (json.RawMessage, error) {
+				return relaySwapRemove(repository, key)
+			})
+		})
 	}
-	if e.ProtocolVersion < RelaySessionTerminalInputProtocol && isTerminal {
-		if request, err = relayRewritePath(request, []string{"params"}, func(params json.RawMessage) (json.RawMessage, error) {
-			withoutAttachment, err := relaySwapRemove(params, "input_attachment")
-			if err != nil {
-				return nil, err
-			}
-			return relaySwapRemove(withoutAttachment, "input_sequence")
-		}); err != nil {
-			return nil, err
+	switch request.(type) {
+	case RelayRequestPrepareSync, *RelayRequestPrepareSync:
+		if protocol < RelaySyncReportDirectoriesProtocol {
+			removeParams("report_directories")
+			removeFromRepositories("accepted_origin")
 		}
-	}
-	if e.ProtocolVersion == RelayLegacyMailboxProtocol {
-		if request, err = rewriteProtocol33MailboxCommands(request); err != nil {
-			return nil, err
+		if protocol < RelayManagedWorktreeSyncProtocol {
+			removeFromRepositories("managed")
 		}
+		if protocol < RelaySyncRepositoryBorrowedProtocol {
+			removeFromRepositories("borrowed")
+		}
+	case RelayRequestSessionTerminal, *RelayRequestSessionTerminal:
+		if protocol < RelaySessionTerminalInputProtocol {
+			removeParams("input_attachment", "input_sequence")
+		}
+	default:
 	}
-	return request, nil
+	if protocol == RelayLegacyMailboxProtocol {
+		edits = append(edits, rewriteProtocol33MailboxCommands)
+	}
+	return edits
 }
 
 // UnmarshalJSON refuses unknown fields and decodes the request by its method.
@@ -1599,22 +1597,26 @@ func relayRewritePath(value json.RawMessage, path []string, rewrite func(json.Ra
 	return value, nil
 }
 
-// relaySwapRemove removes key from a serialized object as serde_json's
+// relaySwapRemove removes keys, in order, from a serialized object as serde_json's
 // Map::remove does with preserve_order: it swaps the last member into the
 // removed member's place, so the order of the others can change. An absent
 // key, or a value that is not an object, leaves it unchanged.
-func relaySwapRemove(object json.RawMessage, key string) (json.RawMessage, error) {
+func relaySwapRemove(object json.RawMessage, keys ...string) (json.RawMessage, error) {
 	members, _, err := serdejson.Members(object)
 	if err != nil || members == nil {
 		return object, err
 	}
-	index := slices.IndexFunc(members, func(member serdejson.Member) bool { return member.Name == key })
-	if index < 0 {
+	removed := false
+	for _, key := range keys {
+		if index := slices.IndexFunc(members, func(member serdejson.Member) bool { return member.Name == key }); index >= 0 {
+			last := len(members) - 1
+			members[index] = members[last]
+			members, removed = members[:last], true
+		}
+	}
+	if !removed {
 		return object, nil
 	}
-	last := len(members) - 1
-	members[index] = members[last]
-	members = members[:last]
 	var b bytes.Buffer
 	b.WriteByte('{')
 	for i, member := range members {
@@ -1672,14 +1674,11 @@ type RelayResponseEnvelope struct {
 // MarshalJSONTo writes request_id and protocol_version, then the body's
 // result tag and its payload or error.
 func (e RelayResponseEnvelope) MarshalJSONTo(enc *jsontext.Encoder) error {
-	head := []relayMember{{"request_id", e.RequestID}, {"protocol_version", e.ProtocolVersion}}
-	switch body := e.Body.(type) {
-	case RelayResponseBodyOk:
-		return relayWriteObject(enc, append(head, relayMember{"result", "ok"}, relayMember{"payload", body.Payload})...)
-	case RelayResponseBodyError:
-		return relayWriteObject(enc, append(head, relayMember{"result", "error"}, relayMember{"error", body.Error})...)
+	if body := reflect.ValueOf(e.Body); !body.IsValid() || body.Kind() == reflect.Pointer && body.IsNil() {
+		return errors.New("relay response body is not an object")
 	}
-	return errors.New("relay response body is not an object")
+	return relayWriteObject(enc, append(
+		[]relayMember{{"request_id", e.RequestID}, {"protocol_version", e.ProtocolVersion}}, e.Body.responseMembers()...)...)
 }
 
 // UnmarshalJSON decodes the flattened wire form directly. Payload can only
@@ -3828,8 +3827,7 @@ var relayRequestVariants = map[string]func(json.RawMessage) (RelayRequest, error
 	"reviewer":                        relayRequiredVariant[RelayRequestReviewer, RelayRequest](),
 }
 
-// UnmarshalRelayRequestJSON decodes the serde-tagged form of RelayRequest. data must be valid
-// JSON: only the values this reads are checked (see relayMembers).
+// UnmarshalRelayRequestJSON decodes the serde-tagged form of RelayRequest.
 func UnmarshalRelayRequestJSON(data []byte) (RelayRequest, error) {
 	return relayChecked(data, unmarshalRelayRequestJSON)
 }
@@ -3983,20 +3981,22 @@ func unmarshalReviewerRequestJSON(data []byte) (ReviewerRequest, error) {
 //
 //sumtype:decl
 type RelayResponseBody interface {
-	json.Marshaler
-	isRelayResponseBody()
+	jsonv2.MarshalerTo
+	// responseMembers is the wire form: the result tag, then the payload or error.
+	responseMembers() []relayMember
 }
 
 type RelayResponseBodyOk struct {
 	Payload RelayResponsePayload `json:"payload"`
 }
 
-func (RelayResponseBodyOk) isRelayResponseBody() {}
+func (v RelayResponseBodyOk) responseMembers() []relayMember {
+	return []relayMember{{"result", "ok"}, {"payload", v.Payload}}
+}
 
-// MarshalJSON writes the serde-tagged form of RelayResponseBodyOk.
-func (v RelayResponseBodyOk) MarshalJSON() ([]byte, error) {
-	type plain RelayResponseBodyOk
-	return relayInternalJSON("result", "ok", plain(v))
+// MarshalJSONTo writes the serde-tagged form of RelayResponseBodyOk.
+func (v RelayResponseBodyOk) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return relayWriteObject(enc, v.responseMembers()...)
 }
 
 // UnmarshalJSON decodes the interface-typed fields through their variant tables.
@@ -4023,12 +4023,13 @@ type RelayResponseBodyError struct {
 	Error RelayProtocolError `json:"error"`
 }
 
-func (RelayResponseBodyError) isRelayResponseBody() {}
+func (v RelayResponseBodyError) responseMembers() []relayMember {
+	return []relayMember{{"result", "error"}, {"error", v.Error}}
+}
 
-// MarshalJSON writes the serde-tagged form of RelayResponseBodyError.
-func (v RelayResponseBodyError) MarshalJSON() ([]byte, error) {
-	type plain RelayResponseBodyError
-	return relayInternalJSON("result", "error", plain(v))
+// MarshalJSONTo writes the serde-tagged form of RelayResponseBodyError.
+func (v RelayResponseBodyError) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return relayWriteObject(enc, v.responseMembers()...)
 }
 
 // relayResponseBodyVariants decodes each RelayResponseBody variant by its wire name.
@@ -5346,8 +5347,7 @@ var relayResponsePayloadVariants = map[string]func(json.RawMessage) (RelayRespon
 	"review_base_set":                          relayVariant[RelayResponsePayloadReviewBaseSet, RelayResponsePayload](false),
 }
 
-// UnmarshalRelayResponsePayloadJSON decodes the serde-tagged form of RelayResponsePayload. data must be valid
-// JSON: only the values this reads are checked (see relayMembers).
+// UnmarshalRelayResponsePayloadJSON decodes the serde-tagged form of RelayResponsePayload.
 func UnmarshalRelayResponsePayloadJSON(data []byte) (RelayResponsePayload, error) {
 	return relayChecked(data, unmarshalRelayResponsePayloadJSON)
 }
