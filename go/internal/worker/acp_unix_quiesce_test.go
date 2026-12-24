@@ -47,12 +47,6 @@ func TestQuiescenceTerminalCreateRefusesBeforeRegistrationAndFork(t *testing.T) 
 
 func TestQuiescenceTerminalSpawnCrossingCutWaitsThenSpoilsIt(t *testing.T) {
 	skipOnWindows(t, windowsLacksClientTerminals)
-	t.Run("started", func(t *testing.T) { testTerminalSpawnCrossingCut(t, false) })
-	// Its command may have run for a moment.
-	t.Run("cancelled", func(t *testing.T) { testTerminalSpawnCrossingCut(t, true) })
-}
-
-func testTerminalSpawnCrossingCut(t *testing.T, cancelled bool) {
 	gate := &terminalSpawnTestGate{reached: make(chan struct{}), release: make(chan struct{})}
 	terminalSpawnTestGateMu.Lock()
 	terminalSpawnGate = gate
@@ -111,19 +105,12 @@ func testTerminalSpawnCrossingCut(t *testing.T, cancelled bool) {
 	if !attempt.drainMore {
 		t.Fatalf("a terminal spawn in flight must be waited for: %#v", attempt)
 	}
-	if cancelled {
-		runner.agent.scripted <- map[string]any{
-			"jsonrpc": "2.0", "method": "$/cancel_request", "params": map[string]any{"requestId": requestID},
-		}
-		// An answer to a later request shows that the cancellation was read.
-		_ = runner.agent.call(t, "terminal/output", terminalParams("missing"))
-	}
 	close(gate.release)
 	answer := runner.agent.answer(t, requestID)
 	result, _ := answer["result"].(map[string]any)
-	terminal, started := result["terminalId"].(string)
-	if started == cancelled {
-		t.Fatalf("the terminal's start answered %v", answer)
+	terminal, ok := result["terminalId"].(string)
+	if !ok {
+		t.Fatalf("terminal did not start: %v", answer)
 	}
 	deadline = time.Now().Add(answerTimeout)
 	for {
@@ -144,9 +131,7 @@ func testTerminalSpawnCrossingCut(t *testing.T, cancelled bool) {
 	if decision.drainMore || decision.accepted != nil || !quiesceInvalidState(decision.answer) {
 		t.Fatalf("a terminal started across the cut must spoil it: %#v", decision)
 	}
-	if started {
-		_ = runner.agent.call(t, "terminal/kill", terminalParams(terminal))
-	}
+	_ = runner.agent.call(t, "terminal/kill", terminalParams(terminal))
 	runner.stop(t)
 	runtime.KeepAlive(owner)
 }

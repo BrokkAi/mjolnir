@@ -239,7 +239,7 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 	if supportsToolCache() {
 		before := maps.Clone(environment)
 		launch.notices = restoreToolCacheRoots(environment)
-		if err := toolCachePrepare(ctx, spec.Cwd, environment); err != nil {
+		if err := toolCachePrepare(spec.Cwd, environment); err != nil {
 			launch.Release()
 			return nil, err
 		}

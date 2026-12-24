@@ -147,9 +147,9 @@ func TestGeneratedLaunchersPreserveShellArgumentsAndExplicitBazelFlags(t *testin
 	toolCacheMust(t, writeLauncher(filepath.Join(tools, "bazel"), body))
 	env := toolCacheTestEnvironment(root, checkout)
 	env["PATH"] = tools
-	toolCacheMust(t, toolCachePrepare(t.Context(), checkout, env))
+	toolCacheMust(t, toolCachePrepare(checkout, env))
 	// Re-preparation must not resolve its own launcher and recurse forever.
-	toolCacheMust(t, toolCachePrepare(t.Context(), checkout, env))
+	toolCacheMust(t, toolCachePrepare(checkout, env))
 	output, err := toolCacheTestRun(checkout, env, "bazel",
 		"--batch", "build", "--disk_cache=/explicit user's cache", "//:target $literal")
 	toolCacheMust(t, err)
@@ -172,9 +172,9 @@ func TestGeneratedLaunchersPreserveShellArgumentsAndExplicitBazelFlags(t *testin
 	env["BASH_ENV"] = userHook
 	gitHook := filepath.Join(root, "github-shell-env")
 	toolCacheMust(t, shellEnvironmentConfigure(gitHook, env))
-	toolCacheMust(t, toolCachePrepare(t.Context(), checkout, env))
+	toolCacheMust(t, toolCachePrepare(checkout, env))
 	toolCacheMust(t, shellEnvironmentConfigure(gitHook, env))
-	toolCacheMust(t, toolCachePrepare(t.Context(), checkout, env))
+	toolCacheMust(t, toolCachePrepare(checkout, env))
 	if env["MJ_SESSION_BASH_ENV"] != gitHook {
 		t.Fatalf("MJ_SESSION_BASH_ENV = %q, want %q", env["MJ_SESSION_BASH_ENV"], gitHook)
 	}
@@ -190,7 +190,7 @@ func TestGeneratedLaunchersPreserveShellArgumentsAndExplicitBazelFlags(t *testin
 	toolCacheMust(t, os.MkdirAll(other, 0o777))
 	toolCacheMust(t, os.WriteFile(filepath.Join(other, "MODULE.bazel"), nil, 0o666))
 	env["PATH"] = fmt.Sprintf("%s:%s", env["MJ_BUILD_TOOL_BIN"], tools)
-	toolCacheMust(t, toolCachePrepare(t.Context(), other, env))
+	toolCacheMust(t, toolCachePrepare(other, env))
 	output, err = toolCacheTestRun(other, env, "bazel", "build", "//:target")
 	toolCacheMust(t, err)
 	if strings.Count(output, "<--bazelrc=") != 1 {
@@ -237,7 +237,7 @@ func TestRealToolsReuseInvalidateAndBuildConcurrently(t *testing.T) {
 		run(pair.checkout, pair.env, "git", "remote", "add", "origin", "https://cache-fixture.example/project.git")
 		run(pair.checkout, pair.env, "git", "add", ".")
 		run(pair.checkout, pair.env, "git", "-c", "user.name=Cache Test", "-c", "user.email=cache@example.test", "commit", "-qm", "fixture")
-		toolCacheMust(t, toolCachePrepare(t.Context(), pair.checkout, pair.env))
+		toolCacheMust(t, toolCachePrepare(pair.checkout, pair.env))
 	}
 	for _, tool := range []struct {
 		name string
@@ -465,7 +465,7 @@ func TestToolCachePrepareDetectsImmediateChildManifests(t *testing.T) {
 			toolCacheMust(t, os.MkdirAll(filepath.Join(checkout, "go"), 0o777))
 			toolCacheMust(t, os.WriteFile(filepath.Join(checkout, "go", manifest), nil, 0o666))
 			env := newEnv(root, checkout)
-			toolCacheMust(t, toolCachePrepare(t.Context(), checkout, env))
+			toolCacheMust(t, toolCachePrepare(checkout, env))
 			wantCache := filepath.Join(env["MJ_TOOL_CACHE_DIR"], "go")
 			if env["GOCACHE"] != wantCache {
 				t.Fatalf("GOCACHE = %q, want %q", env["GOCACHE"], wantCache)
@@ -484,7 +484,7 @@ func TestToolCachePrepareDetectsImmediateChildManifests(t *testing.T) {
 		env := newEnv(root, checkout)
 		env["GOCACHE"] = "/explicit/go-cache"
 		env["GOFLAGS"] = "-trimpath=false"
-		toolCacheMust(t, toolCachePrepare(t.Context(), checkout, env))
+		toolCacheMust(t, toolCachePrepare(checkout, env))
 		if env["GOCACHE"] != "/explicit/go-cache" || env["GOFLAGS"] != "-trimpath=false" {
 			t.Fatalf("got GOCACHE=%q GOFLAGS=%q", env["GOCACHE"], env["GOFLAGS"])
 		}
@@ -504,7 +504,7 @@ func TestToolCachePrepareDetectsImmediateChildManifests(t *testing.T) {
 		}
 		toolCacheMust(t, os.Symlink(outside, filepath.Join(checkout, "linked")))
 		env := newEnv(root, checkout)
-		toolCacheMust(t, toolCachePrepare(t.Context(), checkout, env))
+		toolCacheMust(t, toolCachePrepare(checkout, env))
 		if _, set := env["GOCACHE"]; set {
 			t.Fatalf("unexpected GOCACHE = %q", env["GOCACHE"])
 		}
@@ -522,7 +522,7 @@ func TestToolCachePrepareDetectsImmediateChildManifests(t *testing.T) {
 		toolCacheMust(t, os.WriteFile(filepath.Join(sub, "settings.gradle.kts"), nil, 0o666))
 		toolCacheMust(t, os.WriteFile(filepath.Join(sub, "gradle.properties"), []byte("org.gradle.caching=false\n"), 0o666))
 		env := newEnv(root, checkout)
-		toolCacheMust(t, toolCachePrepare(t.Context(), checkout, env))
+		toolCacheMust(t, toolCachePrepare(checkout, env))
 		props, err := os.ReadFile(filepath.Join(env["GRADLE_USER_HOME"], "gradle.properties"))
 		toolCacheMust(t, err)
 		if !strings.Contains(string(props), "org.gradle.caching=true") {
@@ -543,7 +543,7 @@ func TestToolCachePrepareDetectsImmediateChildManifests(t *testing.T) {
 			t.Skipf("environment permits reading mode-0111 directory: %v", err)
 		}
 		env := newEnv(root, checkout)
-		toolCacheMust(t, toolCachePrepare(t.Context(), checkout, env))
+		toolCacheMust(t, toolCachePrepare(checkout, env))
 		wantCache := filepath.Join(env["MJ_TOOL_CACHE_DIR"], "go")
 		if env["GOCACHE"] != wantCache || env["GOFLAGS"] != "-trimpath" {
 			t.Fatalf("got GOCACHE=%q GOFLAGS=%q", env["GOCACHE"], env["GOFLAGS"])
@@ -560,7 +560,7 @@ func TestToolCachePrepareDetectsImmediateChildManifests(t *testing.T) {
 		env["MJ_NX_HOME_DIR"] = filepath.Join(root, "other-home/.nx")
 		var logs bytes.Buffer
 		t.Cleanup(testSupportUseSlog(slog.New(slog.NewTextHandler(&logs, nil))))
-		toolCacheMust(t, toolCachePrepare(t.Context(), checkout, env))
+		toolCacheMust(t, toolCachePrepare(checkout, env))
 		if !strings.Contains(logs.String(), "nested Nx cache mount does not match HOME") {
 			t.Fatalf("expected warning for unused nested Nx cache mount, got %q", logs.String())
 		}

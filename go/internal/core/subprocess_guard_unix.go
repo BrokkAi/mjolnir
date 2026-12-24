@@ -44,8 +44,7 @@ func init() {
 // group. It does the same when the command exits, and in each case ends only
 // after every process of the group has stopped. A descendant that leaves the
 // group is not covered, as in Capture; one that starts a session of its own
-// does so. A command that is still entering its directory is killed, but not
-// waited for.
+// does so.
 //
 // The guard's arguments name command's working directory, so the process list
 // shows the directory as long as the group can still write to it. A command
@@ -113,8 +112,6 @@ func CaptureUntilOwnerExits(ctx context.Context, command *exec.Cmd, maxBytes int
 		// The guard must not wait for the rest.
 		_ = lifeline.Close()
 	}
-	// The command can take as long to start as its directory does to answer.
-	defer context.AfterFunc(ctx, func() { _ = lifeline.Close() })()
 	report, err := io.ReadAll(reportRead)
 	if err == nil && string(report) != childGuardStarted {
 		err = spawnReportError(string(report))
@@ -122,7 +119,7 @@ func CaptureUntilOwnerExits(ctx context.Context, command *exec.Cmd, maxBytes int
 	if err = errors.Join(err, sendErr); err != nil {
 		_ = lifeline.Close()
 		<-waited
-		return ProcessOutput{}, cmp.Or(ctx.Err(), fmt.Errorf("start captured subprocess: %w", err))
+		return ProcessOutput{}, fmt.Errorf("start captured subprocess: %w", err)
 	}
 	select {
 	case outcome := <-waited:
@@ -167,14 +164,14 @@ func runChildGuard() {
 		Stdout: os.Stdout, Stderr: os.Stderr,
 	}
 	prepareOwnedGroup(command)
-	ownerGone, stop := ContextUntilInputCloses(context.Background(), input)
-	defer stop()
-	if err := SpawnChildInDirectory(ownerGone, command); err != nil {
+	if err := command.Start(); err != nil {
 		fail(err)
 	}
 	_, _ = io.WriteString(report, childGuardStarted)
 	_ = report.Close()
 
+	ownerGone, stop := ContextUntilInputCloses(context.Background(), input)
+	defer stop()
 	// The command is not reaped here, so its process ID keeps naming its group
 	// until stopOwnedGroup has killed the group.
 	leader := command.Process.Pid

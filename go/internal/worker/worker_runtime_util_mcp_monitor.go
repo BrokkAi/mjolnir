@@ -211,19 +211,17 @@ func utilMCPMonitorStart(starting context.Context, s *utilMCPService, arguments 
 		cancel()
 	}
 	stdout, stderr, group, err := startUserShell(ctx, child)
-	// A command whose start was cancelled may have run for a moment.
-	if err == nil || ctx.Err() != nil {
-		s.relay.Write(func(relay *DurableRelay) {
-			if err := relay.spoilCheckpointCut(); err != nil {
-				slog.Warn("could not invalidate checkpoint cut after starting monitor", "error", err)
-			}
-		})
-	}
-	abandoned := !keepFromCaller() || ctx.Err() != nil
 	if err != nil {
+		keepFromCaller()
 		retire()
 		return nil, err
 	}
+	s.relay.Write(func(relay *DurableRelay) {
+		if err := relay.spoilCheckpointCut(); err != nil {
+			slog.Warn("could not invalidate checkpoint cut after starting monitor", "error", err)
+		}
+	})
+	abandoned := !keepFromCaller() || ctx.Err() != nil
 	if abandoned {
 		// The supervisor below kills the command and reaps it.
 		cancel()

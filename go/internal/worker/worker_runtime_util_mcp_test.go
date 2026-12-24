@@ -386,8 +386,8 @@ func TestUtilMcpShutdownJoinsPersistentMonitorProcessGroups(t *testing.T) {
 }
 
 // The relay offers to stop a monitor before its command starts. Whatever ends
-// the monitor from then on also ends its start, its command and its entries,
-// and a checkpoint does not take the state from before for current.
+// the monitor from then on also ends its start, its command and its entries. A
+// checkpoint takes the state from before for current only if no command ran.
 func TestUtilMcpMonitorEndedWhileItStartsIsGone(t *testing.T) {
 	for name, test := range map[string]struct {
 		end     string
@@ -513,7 +513,7 @@ func TestUtilMcpMonitorEndedWhileItStartsIsGone(t *testing.T) {
 				registered = len(state.activeMonitors)
 				_, spoiled = state.closeCutRefusal("barrier-1", &cut)
 			})
-			if listed != 0 || registered != 0 || !spoiled {
+			if listed != 0 || registered != 0 || spoiled != test.running {
 				t.Errorf("%d monitors listed, %d registered, checkpoint cut spoiled: %t", listed, registered, spoiled)
 			}
 		})

@@ -20,8 +20,7 @@ import (
 // a directory and then become another program.
 const enterDirectoryName = "mj-enter-directory"
 
-// directoryEntered is what this program reports before it becomes the other
-// one.
+// directoryEntered is what this program reports once it is in the directory.
 const directoryEntered = "entered "
 
 func init() {
@@ -40,9 +39,11 @@ func init() {
 // command. So the command keeps the process ID, the standard streams, the
 // process group and the exit status it would have had.
 //
-// The call returns once the command runs or has failed to start. When ctx ends
-// first, the child is killed. The kernel may not let a child go that waits for
-// a file system, so the call does not wait for its end.
+// The child runs the command only after this process has sent it the command's
+// environment, and that is not sent once ctx has ended. So a cancelled start
+// never ran the command, and a command that did start is the caller's to stop
+// and reap, even if ctx ends in the meantime. The kernel may not let a child go
+// that waits for a file system, so a cancelled start does not wait for its end.
 func SpawnChildInDirectory(ctx context.Context, command *exec.Cmd) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -87,28 +88,34 @@ func SpawnChildInDirectory(ctx context.Context, command *exec.Cmd) error {
 		// command.
 		return fmt.Errorf("start the process that enters %s: %v", directory, err)
 	}
-	// The child reads all of it before it enters the directory. A child that
-	// ends earlier closes the pipe and reports, or is seen to have ended.
-	go func() {
-		_ = gob.NewEncoder(environmentWrite).Encode(target)
-		_ = environmentWrite.Close()
-	}()
-	defer context.AfterFunc(ctx, func() { _ = reportRead.SetReadDeadline(time.Now()) })()
-	report, err := io.ReadAll(reportRead)
-	if err != nil {
-		if command.SysProcAttr != nil && command.SysProcAttr.Setpgid {
-			killProcessGroup(command.Process.Pid)
-		} else {
-			_ = command.Process.Kill()
-		}
+	defer environmentWrite.Close() //nolint:errcheck // pipe end: closing it cannot lose data
+	stopWatching := context.AfterFunc(ctx, func() { _ = reportRead.SetReadDeadline(time.Now()) })
+	// An error report is at least as long.
+	entered := make([]byte, len(directoryEntered))
+	read, readErr := io.ReadFull(reportRead, entered)
+	stopWatching()
+	if err := ctx.Err(); err != nil {
+		_ = command.Process.Kill()
 		go func() { _ = command.Wait() }()
-		return cmp.Or(ctx.Err(), err)
+		return err
 	}
-	if string(report) == directoryEntered {
+	report := string(entered[:read])
+	if report == directoryEntered {
+		// The command may run from here on. The child is reading, so this does
+		// not wait for a file system.
+		report, readErr = "", gob.NewEncoder(environmentWrite).Encode(target)
+		_ = environmentWrite.Close()
+	}
+	rest, err := io.ReadAll(reportRead)
+	if report += string(rest); report == "" && readErr == nil && err == nil {
 		return nil
 	}
+	_ = command.Process.Kill()
 	_ = command.Wait()
-	return spawnReportError(strings.TrimPrefix(string(report), directoryEntered))
+	if report == "" {
+		return fmt.Errorf("start %s in %s: %w", path, directory, cmp.Or(readErr, err))
+	}
+	return spawnReportError(report)
 }
 
 // runEnterDirectory is the child SpawnChildInDirectory starts. It becomes the
@@ -123,20 +130,20 @@ func runEnterDirectory() {
 	syscall.CloseOnExec(reportFD)
 	syscall.CloseOnExec(reportFD + 1)
 	report := os.NewFile(uintptr(reportFD), "enter directory report")
-	var environment []string
-	// gob keeps every byte of a variable; JSON would replace those that are not
-	// UTF-8.
-	if err := gob.NewDecoder(os.NewFile(uintptr(reportFD+1), "command environment")).Decode(&environment); err != nil {
-		reportSpawnFailure(report, fmt.Errorf("read the command's environment: %w", err))
-		os.Exit(1)
-	}
 	if err := os.Chdir(directory); err != nil {
 		reportSpawnFailure(report, err)
 		os.Exit(1)
 	}
-	// This fails when the process that asked has ended. Nobody owns the command
-	// then, so it must not run.
-	if _, err := io.WriteString(report, directoryEntered); err != nil {
+	_, _ = io.WriteString(report, directoryEntered)
+	// The environment is the permission to run the command. The pipe ends
+	// without it when the start was cancelled or the process that asked has
+	// ended.
+	//
+	// gob keeps every byte of a variable; JSON would replace those that are not
+	// UTF-8.
+	var environment []string
+	if err := gob.NewDecoder(os.NewFile(uintptr(reportFD+1), "command environment")).Decode(&environment); err != nil {
+		reportSpawnFailure(report, fmt.Errorf("read the command's environment: %w", err))
 		os.Exit(1)
 	}
 	err = syscall.Exec(program, argv, environment)
