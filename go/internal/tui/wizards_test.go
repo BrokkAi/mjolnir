@@ -2524,6 +2524,16 @@ func dashboardAtMountEditor(source string) *DashboardState {
 	return dashboard
 }
 
+// askPath attaches the entry of an open directory editor and returns the
+// context its path check was asked under.
+func askPath(t testing.TB, dashboard *DashboardState) string {
+	t.Helper()
+	if action := dashboard.activateWizardControl(dashboard.openWizard(), WizardControlAdd); !isValidateMountSource(action) {
+		t.Fatalf("path check %s", wzDebug(action))
+	}
+	return dashboard.PathInputContext()
+}
+
 // wzBackTab is crossterm's BackTab: Bubble Tea reports Shift-Tab as Tab
 // with Shift held.
 func wzBackTab() tea.KeyPressMsg {
@@ -4908,7 +4918,7 @@ func TestALateSecondReadyIsDropped(t *testing.T) {
 		applied := deliverResumeCheckResult(dashboard, generation, func(dashboard *DashboardState) {
 			switch first {
 			case "Ready":
-				dashboard.FinishResumeRepositoryPreflight()
+				dashboard.FinishLaunchCheck()
 			case "RawConversion":
 				dashboard.ShowRawConversionConfirmation(launch, resumeReceipt(), rawConversionPreview())
 			case "MovedOrigin":
@@ -4925,7 +4935,7 @@ func TestALateSecondReadyIsDropped(t *testing.T) {
 		afterFirst := wzSnapshotMode(dashboard.mode)
 
 		late := deliverResumeCheckResult(dashboard, generation, func(dashboard *DashboardState) {
-			dashboard.FinishResumeRepositoryPreflight()
+			dashboard.FinishLaunchCheck()
 		})
 		if late {
 			t.Fatalf("%s: the late Ready was applied", first)
@@ -5003,7 +5013,7 @@ func TestResumeStartsANewCheckOnceTheFirstFailsOrTheWizardCloses(t *testing.T) {
 	readyKey(dashboard, key(tea.KeyEscape))
 	wzInDashboard(t, dashboard)
 	if deliverResumeCheckResult(dashboard, generation, func(dashboard *DashboardState) {
-		dashboard.FinishResumeRepositoryPreflight()
+		dashboard.FinishLaunchCheck()
 	}) {
 		t.Fatal("the closed wizard's result is dropped")
 	}
@@ -6059,7 +6069,7 @@ func TestCancellingAWizardInvalidatesChecksBeforeReopeningTheSameForm(t *testing
 // session would refuse.
 func TestAResolvedMountSourceTheSharedCheckRefusesStaysOnTheEntry(t *testing.T) {
 	dashboard := dashboardAtMountEditor("~/cache")
-	context := dashboard.PathInputContext()
+	context := askPath(t, dashboard)
 	if action := dashboard.ApplyResolvedMountSource(context, "~/cache", "/remote/cache,readonly", nil, nil); !wizardActionIsNone(action) {
 		t.Fatalf("action %s, want none", wzDebug(action))
 	}
@@ -6077,16 +6087,13 @@ func TestAResolvedMountSourceTheSharedCheckRefusesStaysOnTheEntry(t *testing.T) 
 
 func TestHomeMountApplyUsesResolvedSourceAndIgnoresChangedDestination(t *testing.T) {
 	dashboard := dashboardAtMountEditor("~/cache")
-	if message, invalid := validateMountEntry(wizardMounts(dashboard)); invalid {
-		t.Fatalf("the entry is valid: %s", message)
-	}
-	context := dashboard.PathInputContext()
+	context := askPath(t, dashboard)
 	newWizard(dashboard).mounts.destination.SetValue("/mnt/newer")
 	dashboard.ApplyResolvedMountSource(context, "~/cache", "/remote/cache", nil, nil)
 	if mounts := wizardMounts(dashboard).mounts; len(mounts) != 0 {
 		t.Fatalf("a resolution for a changed entry was applied: %+v", mounts)
 	}
-	context = dashboard.PathInputContext()
+	context = askPath(t, dashboard)
 	dashboard.ApplyResolvedMountSource(context, "~/cache", "/remote/cache", nil, nil)
 	mounts := wizardMounts(dashboard).mounts
 	if len(mounts) == 0 || mounts[0].Source != "/remote/cache" || mounts[0].Destination != "/mnt/newer" {
@@ -6174,6 +6181,7 @@ func TestWorktreeInspectionIgnoresOldDirectoriesAndAllowsLinkedCheckoutOptIn(t *
 	wizard := newWizard(dashboard)
 	wizard.step = WizardStepReview
 	wizard.projectDirectory = chat.PathInputFromValue("/work/main")
+	dashboard.TakePrerequisiteCheck()
 	oldContext := dashboard.PathInputContext()
 	newWizard(dashboard).projectDirectory = chat.PathInputFromValue("/work/linked")
 	dashboard.ApplyResolvedProjectDirectory(oldContext, "/work/main", "/work/main",
@@ -6181,6 +6189,8 @@ func TestWorktreeInspectionIgnoresOldDirectoriesAndAllowsLinkedCheckoutOptIn(t *
 	if options := newWizard(dashboard).worktreeOptions; options != nil {
 		t.Fatalf("an old directory's inspection was applied: %+v", *options)
 	}
+	newWizard(dashboard).remotePreflightInFlight = false
+	dashboard.TakePrerequisiteCheck()
 	dashboard.ApplyResolvedProjectDirectory(dashboard.PathInputContext(), "/work/linked", "/work/linked",
 		core.ManagedWorktreeOptions{Available: true, DefaultCreate: false}, false, nil)
 	wizard = newWizard(dashboard)

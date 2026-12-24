@@ -241,7 +241,7 @@ func (d *DashboardState) ApplyResolvedProjectDirectory(context string, directory
 }
 
 func (d *DashboardState) applyResolvedProjectDirectory(context string, directory string, resolved string, options core.ManagedWorktreeOptions, reviewTurnsOff bool, err error) {
-	if d.PathInputContext() != context {
+	if !d.endPathCheck(context) {
 		return
 	}
 	if err != nil {
@@ -295,7 +295,7 @@ func (d *DashboardState) ApplyResolvedMountSource(context string, source string,
 }
 
 func (d *DashboardState) applyResolvedMountSource(context string, source string, resolved string, forced *string, err error) DashboardAction {
-	if d.PathInputContext() != context {
+	if !d.endPathCheck(context) {
 		return DashboardActionNone{}
 	}
 	if err != nil {
@@ -321,6 +321,48 @@ func (d *DashboardState) startPathCheck(input *chat.PathInput) {
 	input.DismissCompletion()
 }
 
+// startWizardPathCheck starts a check of the path in input and makes wizard,
+// which it puts on screen, wait for its answer.
+func (d *DashboardState) startWizardPathCheck(wizard WizardDraft, input *chat.PathInput) {
+	d.startPathCheck(input)
+	d.mode = wizard.IntoMode()
+	*wizard.PathCheck() = d.pathInputContext()
+	d.settlePathCheck()
+}
+
+// settlePathCheck decides whether the open wizard still waits for its path
+// check: only while the draft is the one the check was asked for. It runs
+// before every event and frame and before every answer, so nothing that
+// changes a draft has to end the wait itself.
+func (d *DashboardState) settlePathCheck() {
+	wizard := d.openWizard()
+	if wizard == nil || *wizard.PathCheck() == "" {
+		return
+	}
+	waiting := *wizard.PathCheck() == d.pathInputContext()
+	if !waiting {
+		*wizard.PathCheck() = ""
+	}
+	// The form ends its submission on any edit, but only a changed draft ends
+	// the check. The review's own check locks only its launch button.
+	submitted := wizard.Step() == WizardStepProjectDirectory || wizard.Step() == WizardStepMounts
+	wizard.FormMut().SetSubmissionPending(waiting && submitted)
+}
+
+// endPathCheck ends the open wizard's wait for the check asked under context.
+// It reports false, and changes nothing, when the wizard waits for no such
+// check.
+func (d *DashboardState) endPathCheck(context string) bool {
+	d.settlePathCheck()
+	wizard := d.openWizard()
+	if wizard == nil || *wizard.PathCheck() == "" || *wizard.PathCheck() != context {
+		return false
+	}
+	*wizard.PathCheck() = ""
+	wizard.FormMut().SetSubmissionPending(false)
+	return true
+}
+
 // PathInputContext identifies the draft a background path operation is
 // allowed to update, on screen or under a confirmation. A target counts by its
 // machine, because its other settings do not change what a path there is.
@@ -336,10 +378,11 @@ func (d *DashboardState) pathInputContext() string {
 	case ModeNew:
 		w := mode.NewWizard
 		draft = fmt.Sprintf(
-			"new:%s:%d:%q:%q:%q:%q:%v:%s",
+			"new:%s:%d:%q:%t:%q:%q:%q:%v:%s",
 			pathContextTarget(config, w.target),
 			w.step,
 			w.projectDirectory.Value(),
+			w.newRepository.enabled,
 			w.newBundleSource.Value(),
 			w.mounts.source.Value(),
 			w.mounts.destination.Value(),

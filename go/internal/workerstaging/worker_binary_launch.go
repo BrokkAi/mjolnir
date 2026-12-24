@@ -444,7 +444,7 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 	}
 	environment := make(map[string]string, len(targetEnvironment))
 	core.ApplyEnvironmentForTarget(environment, targetEnvironment, backend.HostOS())
-	core.ApplyEnvironmentForTarget(environment, profile.Environment.Resolved(), backend.HostOS())
+	core.ApplyEnvironmentForTarget(environment, profile.Environment.Resolved(backend.HostOS()), backend.HostOS())
 	// Only the placement may set the Nitro mbx launch directive.
 	nitroMbxDirective := core.SessionNitroMbxEnv
 	core.RemoveEnvironmentForTarget(targetEnvironment, nitroMbxDirective, backend.HostOS())
@@ -573,7 +573,7 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 	}
 	approvalChoices := config.ProfileApprovalChoices(*profile)
 	var authenticationMarker *string
-	if name, ok := pathStripPrefix(profile.AuthenticationMarkerWithResolver(resolver), profile.Home); ok {
+	if name, ok := pathStripPrefix(profile.AuthenticationMarkerForTarget(resolver, backend.HostOS()), profile.Home); ok {
 		authenticationMarker = &name
 	}
 	// A Windows host spells every path with `\`. Only these fields name

@@ -579,7 +579,7 @@ func discoverWithProvenance(config *core.Config, profileID string, model *string
 	if err != nil {
 		return Discovery{}, err
 	}
-	environment := maps.Clone(profile.Environment.Resolved())
+	environment := maps.Clone(profile.Environment.Resolved(core.ThisMachineOS()))
 	if environment == nil {
 		environment = map[string]string{}
 	}
@@ -714,7 +714,7 @@ func probeProfile(profileID string, profile *core.HarnessProfile, environment ma
 	// Muse and OpenCode read `$XDG_CONFIG_HOME/<id>`, so their staged home
 	// must carry that leaf name or the harness never sees the staged login.
 	home := profile.Kind.HomeFromEnvironment(filepath.Join(root, "profile"))
-	if err := workerstaging.StageProfileWithCatalog(profileID, profile, core.CanonicalSkillSources(profile.Kind), home, workerstaging.FetchCatalogOverHTTPS, workerstaging.SharedCatalogCache{}); err != nil {
+	if err := workerstaging.StageProfileWithCatalog(profileID, profile, core.CanonicalSkillSources(profile.Kind), home, core.ThisMachineOS(), workerstaging.FetchCatalogOverHTTPS, workerstaging.SharedCatalogCache{}); err != nil {
 		return core.ProfileConfig{}, err
 	}
 	cwd := filepath.Join(root, "workspace")

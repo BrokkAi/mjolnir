@@ -96,6 +96,9 @@ type WizardDraft interface {
 	SetTargetStepSkipped(skipped bool)
 	Mounts() *MountWizard
 	MountsMut() *MountWizard
+	// PathCheck is the PathInputContext of the path check the draft waits for,
+	// empty for none.
+	PathCheck() *string
 	Form() *chat.Dialog[WizardControl]
 	FormMut() *chat.Dialog[WizardControl]
 	// ResourceAllocation is nil for fixed or default resources.
@@ -271,6 +274,7 @@ func (w *NewWizard) TargetStepSkipped() bool            { return w.targetStepSki
 func (w *NewWizard) SetTargetStepSkipped(skipped bool)  { w.targetStepSkipped = skipped }
 func (w *NewWizard) Mounts() *MountWizard               { return &w.mounts }
 func (w *NewWizard) MountsMut() *MountWizard            { return &w.mounts }
+func (w *NewWizard) PathCheck() *string                 { return &w.pathCheck }
 func (w *NewWizard) Form() *chat.Dialog[WizardControl]  { return &w.form }
 func (w *NewWizard) FormMut() *chat.Dialog[WizardControl] {
 	return &w.form
@@ -914,6 +918,7 @@ func (w *ResumeWizard) TargetStepSkipped() bool           { return w.targetStepS
 func (w *ResumeWizard) SetTargetStepSkipped(skipped bool) { w.targetStepSkipped = skipped }
 func (w *ResumeWizard) Mounts() *MountWizard              { return &w.mounts }
 func (w *ResumeWizard) MountsMut() *MountWizard           { return &w.mounts }
+func (w *ResumeWizard) PathCheck() *string                { return &w.pathCheck }
 func (w *ResumeWizard) Form() *chat.Dialog[WizardControl] { return &w.form }
 func (w *ResumeWizard) FormMut() *chat.Dialog[WizardControl] {
 	return &w.form
