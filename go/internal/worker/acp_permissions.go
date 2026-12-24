@@ -686,10 +686,9 @@ func (o *OwnedMcpApprovals) response(request *schema.RequestPermissionRequest) *
 // Once a human or AFK answer was accepted, cancellation still receives it so
 // its resolution is recorded even when both notifications are ready. A nil
 // cancellation never fires. Returns nil when the question was withdrawn or
-// its answer was dropped. It consumes answer (Rust takes the oneshot
-// receiver by value), so it closes answer before returning.
+// its answer was dropped. The caller closes answer, after it has written its
+// reply.
 func awaitElicitationResponse(ctx context.Context, pending *PendingElicitations, id string, answer *PendingAnswerReceiver, cancellation <-chan struct{}) PendingAnswer {
-	defer answer.Close()
 	// The classifier's refinement belongs to this wait: an answer or a
 	// cancellation ends it and drops its work. Rust drops the refinement
 	// future before returning, so its classification has recorded its
@@ -732,8 +731,4 @@ func awaitElicitationResponse(ctx context.Context, pending *PendingElicitations,
 		}
 		return value
 	}
-}
-
-func resolvePendingElicitation(pending *PendingElicitations, elicitationID string, response core.ElicitationResponse) error {
-	return pending.resolve(elicitationID, response)
 }

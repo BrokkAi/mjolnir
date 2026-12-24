@@ -4,6 +4,7 @@ package worker
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -215,15 +216,6 @@ func (s *servedSession) returnPreparingSteer(pendingSteer **PendingSteer, steeri
 	return s.emit(core.RuntimeEventSteerReturned{RequestID: pending.requestID, QueuedCommandID: pending.queuedCommandID})
 }
 
-// cancelSendOutcomeOf is how sending a cancel notification went, as the log
-// of an unacknowledged cancel shows it.
-func cancelSendOutcomeOf(sendErr *string) string {
-	if sendErr == nil {
-		return "ok"
-	}
-	return "err: " + *sendErr
-}
-
 // reportPromptSteerError reports a concurrent steering prompt the harness
 // refused or lost: a definite refusal leaves the prompt queued, anything else
 // leaves delivery unconfirmed.
@@ -328,46 +320,32 @@ func acceptLiveHistory(liveHistoryEnabled *atomic.Bool) {
 // as the response has been routed. A bridge that sends live updates right
 // behind the response (Claude Code cycles that ran before the first prompt,
 // for example) would therefore reach the notification handler before this
-// session task resumed and flipped a flag. An ordered result callback runs
-// inside the dispatch loop and holds it, so `ReplayCommit` and the flag
-// change happen before any later notification is handled and every earlier
-// one was handled as replay. The notification handler reads the flag; this
+// session task resumed and flipped a flag. An ordered callback runs inside
+// the dispatch loop and holds it, so `ReplayCommit` and the flag change
+// happen before any later notification is handled and every earlier one was
+// handled as replay. The notification handler reads the flag; this
 // callback is its only writer for `session/load`. A failed load decides
 // nothing: the caller owns that error path. boundary is the connection's
 // transport tap, which runs the callback in that order (responseTap).
 func loadAtReplayBoundary(ctx context.Context, connection *acp.Connection, request schema.LoadSessionRequest, events *RuntimeEventSender, nativeChildren bool, liveHistoryEnabled *atomic.Bool, boundary *responseTap) (schema.LoadSessionResponse, error) {
-	decided := make(chan error, 1)
-	boundary.expect("session/load", func(success bool) {
-		if success {
-			if nativeChildren && emitRuntimeEvent(ctx, events, core.RuntimeEventNativeAgent{Event: core.NativeAgentEventReplayCommit{}}) != nil {
-				// Give the session task the real cause; a dropped answer
-				// would read as the connection ending.
-				decided <- acpDisplayError{relayEventChannelError()}
-				return
-			}
-			acceptLiveHistory(liveHistoryEnabled)
+	var failure error
+	stop := boundary.onAnswer("session/load", func(success bool) {
+		if !success {
+			return
 		}
-		decided <- nil
+		if nativeChildren && emitRuntimeEvent(ctx, events, core.RuntimeEventNativeAgent{Event: core.NativeAgentEventReplayCommit{}}) != nil {
+			failure = acpDisplayError{relayEventChannelError()}
+			return
+		}
+		acceptLiveHistory(liveHistoryEnabled)
 	})
+	defer stop()
 	var response schema.LoadSessionResponse
 	err := connection.Call(context.WithoutCancel(ctx), "session/load", request, &response)
-	var answered *acp.RPCError
-	if err == nil || errors.As(err, &answered) {
-		// The answer came, so the callback runs before the reader takes the
-		// next message.
-		select {
-		case failure := <-decided:
-			if failure != nil {
-				return schema.LoadSessionResponse{}, failure
-			}
-		case <-connection.Done():
-			if err == nil {
-				return schema.LoadSessionResponse{}, acpDisplayError{acpInternalError(
-					"ACP connection ended before the session/load response was delivered")}
-			}
-		}
+	if err != nil {
+		return response, acpCallError(err)
 	}
-	return response, acpCallError(err)
+	return response, failure
 }
 
 // opencodeToolRegistrySettle is how long after a session opens OpenCode
@@ -489,6 +467,7 @@ func stopReasonDebug(reason schema.StopReason) string {
 type servedSession struct {
 	ctx               context.Context
 	connection        *acp.Connection
+	boundary          *responseTap
 	spec              *LaunchSpec
 	requests          *async.MpscReceiver[CommandRequest]
 	events            *RuntimeEventSender
@@ -1095,6 +1074,7 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 	session := &servedSession{
 		ctx:                     ctx,
 		connection:              connection,
+		boundary:                boundary,
 		spec:                    spec,
 		requests:                requests,
 		events:                  events,
@@ -1267,50 +1247,144 @@ func (s *servedSession) tryRetireBridge(purpose core.MovePurpose) bool {
 	return err == nil && retired
 }
 
-// A native turn can change while an approved permission reply is being
-// written. Wait off the relay writer, then retry the entire decision before
-// stopping terminals or withdrawing permissions.
-func (s *servedSession) beginUnpromptedCancel(request CommandRequestCancelUnpromptedTurn) bool {
-	if s.spec.TerminalOwner == nil {
-		return false
-	}
-	owner := s.spec.TerminalOwner.Value()
-	if owner == nil {
-		return false
+// turnStop asks to stop a turn.
+type turnStop struct {
+	// current reports, at the moment of the stop, whether its target still
+	// runs. nil stops whatever runs then, as Suspend, Move and Restart want.
+	// relay is nil when a prompt runs or the session has no relay.
+	current func(relay *DurableRelay, live *core.GoalState) bool
+	// prompts counts the running turn's prompt requests the harness has not
+	// answered: the last answer ends the turn. nil when no prompt runs.
+	prompts *int
+	// form is the permission form whose Cancel asks for the stop, or empty.
+	form string
+	// commandID is the relay command that asks for the stop when no prompt
+	// runs: the decision is made on the relay writer then, which owns the
+	// harness turn.
+	commandID string
+}
+
+// stoppedTurn is a stop that won. sendCancel tells the harness.
+type stoppedTurn struct {
+	turn *approvalTurn
+	form *PendingElicitation
+	// endsOnCancel: nothing runs whose end would be reported later.
+	endsOnCancel bool
+}
+
+// errTurnChanged refuses a stop whose target no longer runs.
+var errTurnChanged = errors.New(core.InterruptTurnChanged)
+
+// stopTurn is the one decision that stops a turn. It holds the owner of each
+// fact it reads: the relay writer (when no prompt runs), then the live goal
+// state, then the approvals. A refused stop changes nothing. A reply being
+// written goes first: the stop waits for it with no lock held and decides
+// again from the start, because another turn may run by then.
+func (s *servedSession) stopTurn(stop turnStop) (*stoppedTurn, error) {
+	var relayOwner *RelayCell
+	if stop.commandID != "" && s.spec.TerminalOwner != nil {
+		relayOwner = s.spec.TerminalOwner.Value()
 	}
 	for {
-		var writing <-chan struct{}
-		started, err := RelayTryWriteValue(owner, func(relay *DurableRelay) bool {
-			if !relay.OwnsUnpromptedInterrupt(request.Target) {
-				return false
+		var written <-chan struct{}
+		var stopped *stoppedTurn
+		decide := func(relay *DurableRelay) error {
+			live, unlock := s.spec.GoalRecovery.Lock()
+			defer unlock()
+			if stop.current != nil && !stop.current(relay, &live.State) {
+				return errTurnChanged
 			}
-			if s.spec.Harness == core.HarnessKindCodex {
-				// The bridge applies execution updates before forwarding them
-				// to the relay. Hold both owners through the stop decision.
-				live, unlock := s.spec.GoalRecovery.Lock()
-				defer unlock()
-				if _, resume := request.Target.(core.TurnInterruptTargetGoalResume); resume {
-					// Once a turn starts, only its own interrupt can stop it.
-					if live.State.Running() {
-						return false
-					}
-				} else if !sameRunningCodexTurn(&relay.snapshot.Goal, &live.State) {
-					return false
+			// Only Codex reports its executions.
+			var execution *string
+			if live.State.Running() {
+				execution = live.State.Execution.TurnID
+			}
+			turn, form, writing, err := s.pending.tryStop(stop.form, execution)
+			if err != nil || writing != nil {
+				written = writing
+				return err
+			}
+			s.terminals.KillLive()
+			stopped = &stoppedTurn{turn: turn, form: form,
+				endsOnCancel: execution == nil && (stop.prompts == nil || *stop.prompts == 0)}
+			if relay != nil {
+				relay.acpStopID, relay.acpStopTurn = stop.commandID, nil
+				if execution == nil && relay.snapshot.AutonomousHarnessTurn() != nil {
+					relay.acpStopTurn, stopped.endsOnCancel = turn, false
 				}
 			}
-			writing = s.pending.tryWithdraw()
-			if writing != nil {
-				return false
-			}
-			relay.acpStopID = request.RequestID
-			s.terminals.KillLive()
-			return true
-		})
-		if err != nil || writing == nil {
-			return started
+			return nil
 		}
-		<-writing
+		var refused, err error
+		if relayOwner == nil {
+			refused = decide(nil)
+		} else {
+			refused, err = RelayTryWriteValue(relayOwner, decide)
+		}
+		if err = cmp.Or(err, refused); err != nil || written == nil {
+			return stopped, err
+		}
+		<-written
 	}
+}
+
+// sendCancel sends `session/cancel` for a stopped turn, then closes the
+// turn's approvals; ACP requires that order. Notify returns once the frame is
+// written to the harness's stdin, which does not happen while the harness
+// leaves a full pipe unread, so this must never run on the relay writer.
+func (s *servedSession) sendCancel(stopped *stoppedTurn) error {
+	err := s.connection.Notify(context.WithoutCancel(s.ctx), "session/cancel", schema.CancelNotification{SessionID: s.sessionID})
+	// Some agents (Kimi, I2-15) never withdraw the request themselves, which
+	// left the form open on an idle session.
+	stopped.turn.cancelSent()
+	if stopped.form != nil {
+		stopped.form.cancel()
+	}
+	if stopped.endsOnCancel {
+		stopped.turn.end()
+	}
+	if err != nil {
+		slog.Warn("failed to send ACP cancel notification", "error", acpErrorDisplay(err))
+		return errors.New("cancel ACP prompt: " + acpErrorDisplay(err))
+	}
+	return nil
+}
+
+// cancelTurn stops a turn and tells the harness.
+func (s *servedSession) cancelTurn(stop turnStop) error {
+	stopped, err := s.stopTurn(stop)
+	if err != nil {
+		return err
+	}
+	return s.sendCancel(stopped)
+}
+
+// reportCancel reports how a cancel command went.
+func (s *servedSession) reportCancel(cancelID string, outcome error) error {
+	switch {
+	case outcome == nil:
+		return s.emit(core.RuntimeEventCancelApplied{RequestID: cancelID})
+	case errors.Is(outcome, errTurnChanged):
+		return s.reject(core.OutcomeReasonAdmissionRejected, cancelID, outcome.Error())
+	}
+	return s.reject(core.OutcomeReasonCommandFailed, cancelID, outcome.Error())
+}
+
+// ownsUnprompted is whether target is the unprompted turn running now. The
+// reader applies Codex's execution updates before the relay records them, so
+// for Codex both must name the same execution. stopTurn holds both owners.
+func (s *servedSession) ownsUnprompted(relay *DurableRelay, live *core.GoalState, target core.TurnInterruptTarget) bool {
+	if !relay.OwnsUnpromptedInterrupt(target) {
+		return false
+	}
+	if s.spec.Harness != core.HarnessKindCodex {
+		return true
+	}
+	if _, resume := target.(core.TurnInterruptTargetGoalResume); resume {
+		// Once a turn starts, only its own interrupt can stop it.
+		return !live.Running()
+	}
+	return sameRunningCodexTurn(&relay.snapshot.Goal, live)
 }
 
 // command handles one command while no prompt runs. done says the session
@@ -1399,10 +1473,10 @@ func (s *servedSession) command(request CommandRequest) (restart SessionRestart,
 	case CommandRequestCancelTurnFor:
 		return nil, false, s.reject(core.OutcomeReasonAdmissionRejected, request.RequestID, core.InterruptTurnChanged)
 	case CommandRequestCancelUnpromptedTurn:
-		if !s.beginUnpromptedCancel(request) {
-			return nil, false, s.reject(core.OutcomeReasonAdmissionRejected, request.RequestID, core.InterruptTurnChanged)
-		}
-		if spec.Harness == core.HarnessKindKimi {
+		stopped, err := s.stopTurn(turnStop{commandID: request.RequestID, current: func(relay *DurableRelay, live *core.GoalState) bool {
+			return relay != nil && s.ownsUnprompted(relay, live, request.Target)
+		}})
+		if err == nil && spec.Harness == core.HarnessKindKimi {
 			// Kimi's session/cancel stops only a prompt a client sent. A turn
 			// it started itself ends only with its process. The stop stays in
 			// flight, which holds queued prompts, until the restart ends the
@@ -1413,21 +1487,14 @@ func (s *servedSession) command(request CommandRequest) (restart SessionRestart,
 			}
 			return SessionRestartResume{Value: string(s.sessionID)}, true, nil
 		}
-		outcome := finishPromptCancel(ctx, connection, s.sessionID, s.pending)
-		s.pending.endWithdrawal()
-		if _, err := reportCancel(ctx, s.events, request.RequestID, outcome); err != nil {
-			return nil, true, err
+		if err == nil {
+			err = s.sendCancel(stopped)
 		}
-		return nil, false, nil
+		return nil, false, s.reportCancel(request.RequestID, err)
 	case CommandRequestSteer:
 		return nil, false, s.reject(core.OutcomeReasonAdmissionRejected, request.RequestID, "The requested turn is no longer running")
 	case CommandRequestCancel:
-		if _, err := applyCancel(ctx, connection, s.sessionID, request.RequestID, s.events, s.terminals, s.pending); err != nil {
-			return nil, true, err
-		}
-		// No prompt runs, so no turn stays withdrawn.
-		s.pending.endWithdrawal()
-		return nil, false, nil
+		return nil, false, s.reportCancel(request.RequestID, s.cancelTurn(turnStop{commandID: request.RequestID}))
 	case CommandRequestResolveElicitation:
 		outcome, err := s.resolveIdle(request)
 		if err != nil {
@@ -1513,7 +1580,7 @@ func (s *servedSession) resolveIdle(request CommandRequestResolveElicitation) (e
 	if handled {
 		return answer, nil
 	}
-	return resolvePendingElicitation(s.pending, request.ElicitationID, request.Response), nil
+	return s.pending.resolve(request.ElicitationID, request.Response), nil
 }
 
 func (s *servedSession) setConfig(request CommandRequestSetConfig) error {
@@ -1651,7 +1718,8 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 	}
 	commandID := requestID
 	spec.TurnContext.Reset(&commandID, strings.Join(texts, "\n"))
-	s.pending.endWithdrawal()
+	// Whatever was stopped before belongs to an earlier turn.
+	s.pending.approvalTurn().end()
 	spec.StepClock.BeginTurn()
 	if harness == core.HarnessKindGrok {
 		s.grokUsage.Begin(string(s.sessionID))
@@ -1679,8 +1747,38 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 	*slot = implementations
 	unlock()
 	defer ActivePlanImplementation{slot: s.planSlot}.release()
-	active, dropActive := acpStartCall[promptAnswer](ctx, connection, "session/prompt",
-		schema.PromptRequest{SessionID: s.sessionID, Prompt: prompt})
+	// open counts this turn's prompt requests the harness has not answered:
+	// steering can add one. The connection's reader lowers it, in order with
+	// the harness's other messages, so a stop never relies on whether this
+	// loop has read an answer yet. The GoalRecovery lock guards it.
+	open := 0
+	send := func(prompt []schema.ContentBlock) (ActivePrompt, context.CancelFunc) {
+		_, unlock := spec.GoalRecovery.Lock()
+		open++
+		unlock()
+		if prompt == nil {
+			prompt = []schema.ContentBlock{}
+		}
+		return acpStartCall[promptAnswer](ctx, connection, "session/prompt",
+			schema.PromptRequest{SessionID: s.sessionID, Prompt: prompt})
+	}
+	stopWatching := s.boundary.onAnswer("session/prompt", func(bool) {
+		live, unlock := spec.GoalRecovery.Lock()
+		defer unlock()
+		if open--; open == 0 {
+			// A stopped turn is over now, unless its Codex execution runs on.
+			s.pending.endStopped(&live.State, true)
+		}
+	})
+	// A prompt abandoned unanswered no longer counts, even if the reader is
+	// handling its answer right now.
+	defer func() {
+		stopWatching()
+		_, unlock := spec.GoalRecovery.Lock()
+		defer unlock()
+		open = 0
+	}()
+	active, dropActive := send(prompt)
 	// Whatever ends this loop drops the requests it still waits for.
 	defer func() { dropActive() }()
 	var approvedPlan *PlanImplementation
@@ -1750,22 +1848,35 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 		}
 		return nil
 	}
-	cancelRunningPrompt := func(id string) error {
+	// cancelRunningPrompt stops this prompt, for an interrupt or for Cancel on
+	// its permission form. outcome is the refusal, which leaves everything as
+	// it was, or how sending the cancel failed.
+	cancelRunningPrompt := func(stop turnStop) (outcome error, err error) {
+		stop.prompts = &open
+		stopped, outcome := s.stopTurn(stop)
+		if outcome != nil {
+			return outcome, nil
+		}
 		if err := clearImplementation(); err != nil {
-			return err
+			return nil, err
 		}
 		if err := s.returnPreparingSteer(&pendingSteer, &steeringDeadline); err != nil {
-			return err
+			return nil, err
 		}
-		sendErr, err := applyCancel(ctx, connection, s.sessionID, id, s.events, s.terminals, s.pending)
-		if err != nil {
-			return err
+		outcome = s.sendCancel(stopped)
+		cancelSendOutcome = "ok"
+		if outcome != nil {
+			cancelSendOutcome = "err: " + outcome.Error()
 		}
-		cancelSendOutcome = cancelSendOutcomeOf(sendErr)
 		if cancelDeadline == nil {
 			cancelDeadline = time.NewTimer(cancelAckTimeout)
 		}
-		return nil
+		return outcome, nil
+	}
+	// An interrupt names this turn. It is over at its last prompt's answer,
+	// unless an approved plan is still to be implemented.
+	running := func(*DurableRelay, *core.GoalState) bool {
+		return open > 0 || approvedPlan != nil || len(implementations.ready()) > 0
 	}
 	for {
 		var goalEvents <-chan core.RuntimeEvent
@@ -1999,8 +2110,6 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 				implementationDeadline = time.NewTimer(cancelAckTimeout)
 			}
 			spec.StepClock.EndTurn()
-			// A cancelled turn is over once its prompt answers.
-			s.pending.endWithdrawal()
 			if approvedPlan != nil && cancelDeadline == nil {
 				if answer.err == nil && (schema.StopReason(answer.value.StopReason) == schema.StopReasonEndTurn ||
 					schema.StopReason(answer.value.StopReason) == schema.StopReasonCancelled) {
@@ -2164,7 +2273,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 				}
 				continue
 			}
-			sent, drop := startPromptSteer(ctx, connection, s.sessionID, steerPrepared.value)
+			sent, drop := send(steerPrepared.value)
 			pending.preparing, pending.sent, pending.drop = nil, sent, drop
 			pendingSteer = &pending
 		case turnSteerPromptAnswered:
@@ -2206,7 +2315,11 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 					}
 					continue
 				}
-				if err := cancelRunningPrompt(command.RequestID); err != nil {
+				outcome, err := cancelRunningPrompt(turnStop{current: running})
+				if err != nil {
+					return nil, true, err
+				}
+				if err := s.reportCancel(command.RequestID, outcome); err != nil {
 					return nil, true, err
 				}
 			case CommandRequestCancelUnpromptedTurn:
@@ -2226,7 +2339,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 					}
 					continue
 				}
-				steer := startSteer(ctx, connection, s.sessionID, command.RequestID, command.SteeringPrompt, s.usePromptSteering)
+				steer := startSteer(ctx, connection, s.sessionID, command.RequestID, command.SteeringPrompt, s.usePromptSteering, send)
 				pendingSteer = &steer
 				stopTimer(&steeringDeadline)
 				steeringDeadline = time.NewTimer(30 * time.Second)
@@ -2235,14 +2348,16 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 					if err := clearImplementation(); err != nil {
 						return nil, true, err
 					}
-					if _, err := applyCancel(ctx, connection, s.sessionID, command.RequestID, s.events, s.terminals, s.pending); err != nil {
+					if err := s.reportCancel(command.RequestID, s.cancelTurn(turnStop{})); err != nil {
 						return nil, true, err
 					}
-					// No turn runs, so none stays withdrawn.
-					s.pending.endWithdrawal()
 					return nil, false, s.emit(core.RuntimeEventPromptFinished{RequestID: requestID, StopReason: "Cancelled"})
 				}
-				if err := cancelRunningPrompt(command.RequestID); err != nil {
+				outcome, err := cancelRunningPrompt(turnStop{})
+				if err != nil {
+					return nil, true, err
+				}
+				if err := s.reportCancel(command.RequestID, outcome); err != nil {
 					return nil, true, err
 				}
 			case CommandRequestClose:
@@ -2302,37 +2417,15 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 					return nil, true, err
 				}
 			case CommandRequestResolveElicitation:
-				var permission *PendingElicitation
-				if promptRunning {
-					permission = s.pending.takeTurnCancel(command.ElicitationID, &command.Response)
+				// Cancel on a tool permission stops the turn, as an interrupt
+				// does. With no turn running, the request alone is cancelled.
+				var outcome error
+				var err error
+				if promptRunning && command.Response.Action == core.ElicitationResponseCancel && s.pending.isToolPermission(command.ElicitationID) {
+					outcome, err = cancelRunningPrompt(turnStop{current: running, form: command.ElicitationID})
+				} else {
+					outcome, err = s.resolveRunning(command)
 				}
-				if permission != nil {
-					// Cancel on a tool permission stops the turn, as an
-					// interrupt does. Cancelling it answers the request
-					// `cancelled`. With no turn running, the request alone is
-					// cancelled.
-					if err := clearImplementation(); err != nil {
-						return nil, true, err
-					}
-					outcome := cancelPromptTurn(ctx, connection, s.sessionID, s.terminals, s.pending)
-					if outcome != nil {
-						outcome = errors.New("cancel ACP prompt: " + acpErrorDisplay(outcome))
-					}
-					cancelSendOutcome = "ok"
-					if outcome != nil {
-						cancelSendOutcome = "err: " + outcome.Error()
-					}
-					permission.cancel()
-					if outcome == nil && cancelDeadline == nil {
-						cancelDeadline = time.NewTimer(cancelAckTimeout)
-					}
-					if !sendResolution(command.Resolved, outcome) {
-						slog.Debug("elicitation resolution receiver was already closed", "session_id", string(s.sessionID),
-							"operation", "resolve_elicitation", "elicitation_id", command.ElicitationID)
-					}
-					continue
-				}
-				outcome, err := s.resolveRunning(command)
 				if err != nil {
 					return nil, true, err
 				}
@@ -2376,10 +2469,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 			askedToCompact = false
 			spec.StepClock.BeginTurn()
 			dropActive()
-			active, dropActive = acpStartCall[promptAnswer](ctx, connection, "session/prompt", schema.PromptRequest{
-				SessionID: s.sessionID,
-				Prompt:    []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: continuation}}},
-			})
+			active, dropActive = send([]schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: continuation}}})
 			promptRunning = true
 		}
 	}
@@ -2404,7 +2494,7 @@ func (s *servedSession) resolveRunning(request CommandRequestResolveElicitation)
 	if handled {
 		return answer, nil
 	}
-	return resolvePendingElicitation(s.pending, request.ElicitationID, request.Response), nil
+	return s.pending.resolve(request.ElicitationID, request.Response), nil
 }
 
 // promptFinished is the PromptFinished event of a prompt the harness
