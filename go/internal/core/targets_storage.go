@@ -340,6 +340,20 @@ func (c CommandSpec) WithWritesPath(path string) CommandSpec {
 	return c
 }
 
+// WithWritesPathAt is WithWritesPath for a command that writes path on
+// locator's target. A path inside a container is not a path of the host the
+// failure is recorded against, so there, as with no locator, the path stays
+// unknown.
+func (c CommandSpec) WithWritesPathAt(locator *TargetsTargetLocator, path string) CommandSpec {
+	if locator == nil {
+		return c
+	}
+	if _, container := locator.ContainerEngine(); container {
+		return c
+	}
+	return c.WithWritesPath(path)
+}
+
 // peerStderrTag starts each error line that came from the second host of a
 // command that drives two.
 const peerStderrTag = "mj-peer: "

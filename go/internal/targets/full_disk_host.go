@@ -1,0 +1,129 @@
+package targets
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+// FullDiskSession is the session the locators of FullDiskHost belong to.
+const FullDiskSession = "0123456789abcdef0123456789abcdef"
+
+// FullDiskHost is a stand-in for the SSH host `build` whose disk is full and
+// whose programs do not answer in English. Its remote commands run for real in
+// a shell of this machine, with Home as the login's home. Its `podman` runs a
+// container's command there too, with `/var/lib/hel` below Home. Unix only.
+type FullDiskHost struct {
+	Home string
+	SSH  *core.SshTarget
+	// room is a file that exists while the disk has room.
+	room string
+}
+
+const fullDiskHostPodman = `n=$#
+while [ "$n" -gt 0 ]; do
+    a=$1
+    shift
+    case "$a" in /var/lib/hel/*) a=$HOME/container/${a#/var/lib/hel/} ;; esac
+    set -- "$@" "$a"
+    n=$((n - 1))
+done
+[ "$1 $2" = 'exec -i' ] || { echo "unexpected podman $*" >&2; exit 97; }
+shift 3
+exec "$@"
+`
+
+// NewFullDiskHost puts the host's `ssh`, `podman` and `cat` on PATH and
+// records a measurement in which `/` and Home are separate, healthy file
+// systems.
+func NewFullDiskHost(t testing.TB) *FullDiskHost {
+	t.Helper()
+	host := &FullDiskHost{
+		Home: t.TempDir(),
+		SSH:  &core.SshTarget{Destination: "user@build", SSHArgs: []string{}},
+		room: filepath.Join(t.TempDir(), "room"),
+	}
+	cat, err := exec.LookPath("cat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	core.InstallScriptOnlyFake(bin, "ssh", `for last; do :; done
+cd "$HOME" && exec sh -c "$last"
+`)
+	core.InstallScriptOnlyFake(bin, "podman", fullDiskHostPodman)
+	// Only a `cat` into a file writes to the disk; others feed pipes.
+	core.InstallScriptOnlyFake(bin, "cat", `if [ ! -f /dev/stdout ] || [ -e `+core.PosixQuote(host.room)+` ]; then exec `+core.PosixQuote(cat)+` "$@"; fi
+if [ "$LC_ALL" = C ]; then
+    echo 'cat: write error: No space left on device' >&2
+else
+    echo 'cat: Schreibfehler: Auf dem Gerät ist kein Speicherplatz mehr verfügbar' >&2
+fi
+exit 1
+`)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("LC_ALL", "POSIX")
+	t.Setenv("HOME", host.Home)
+	core.SetSSHConnectionSharingForTest(&core.SshSharingForTest{Kind: core.SshSharingForTestDisabled})
+	t.Cleanup(func() { core.SetSSHConnectionSharingForTest(nil) })
+	// The storage board is one per data directory.
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	InstallNoSpaceObserver()
+	space := func(mount string) core.FilesystemSpace {
+		return core.FilesystemSpace{Mount: mount, AvailableBytes: 40 << 30, TotalBytes: 80 << 30, Paths: []string{mount}}
+	}
+	RecordSamples([]core.HostStorageSample{{
+		Host: "build", Home: &host.Home, Filesystems: []core.FilesystemSpace{space("/"), space(host.Home)},
+	}}, core.EpochSeconds())
+	return host
+}
+
+// SetRoom gives the disk room, or fills it.
+func (h *FullDiskHost) SetRoom(t testing.TB, room bool) {
+	t.Helper()
+	err := os.WriteFile(h.room, nil, 0o600)
+	if !room {
+		err = os.Remove(h.room)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Bare is a session that runs on the host itself.
+func (h *FullDiskHost) Bare() *core.TargetsTargetLocator {
+	return &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: h.SSH, Workspace: h.Home + "/" + FullDiskSession}
+}
+
+// Container is a session in a container of the host.
+func (h *FullDiskHost) Container() *core.TargetsTargetLocator {
+	return &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshPodman, SSH: h.SSH, ContainerID: strings.Repeat("a", 64)}
+}
+
+// CheckRecorded fails unless uploadErr is the full disk and the storage board
+// has recorded it: against Home's file system alone for a write on the host
+// itself, or against the whole host for a write in a container, whose paths
+// are not the host's.
+func (h *FullDiskHost) CheckRecorded(t testing.TB, uploadErr error, inContainer bool) {
+	t.Helper()
+	if uploadErr == nil || !strings.Contains(uploadErr.Error(), "No space left on device") {
+		t.Fatalf("error = %v, want the full disk in English", uploadErr)
+	}
+	view, _ := View("build")
+	if held := view.UnattributedNoSpace != nil; held != inContainer {
+		t.Errorf("the whole host is held: %v, want %v", held, inContainer)
+	}
+	for _, filesystem := range view.Filesystems {
+		want := core.StorageConditionOk
+		if inContainer || filesystem.Mount == h.Home {
+			want = core.StorageConditionFull
+		}
+		if filesystem.Condition != want {
+			t.Errorf("%s is %s, want %s", filesystem.Mount, filesystem.Condition, want)
+		}
+	}
+}
