@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"maps"
 	"reflect"
-	"runtime/debug"
 	"slices"
 	"strings"
 	"time"
@@ -2190,10 +2189,10 @@ func (r *RuntimeState) finishStartupStep(ctx context.Context, step *store.Startu
 // `catch_unwind` does. The step's first panic is logged with its stack.
 func (r *RuntimeState) drainStartupStepRecovering(ctx context.Context, sessionID string, cancel context.Context, step *store.StartupDelivery, retry *startupRetry) (err error) {
 	defer func() {
-		if recovered := recover(); recovered != nil {
+		if panicked := async.CapturePanic(recover()); panicked != nil {
 			if !retry.panicked {
 				retry.panicked = true
-				slog.Error("the startup delivery task panicked", "session_id", sessionID, "command_id", retry.commandID, "panic", recovered, "stack", string(debug.Stack()))
+				slog.Error("the startup delivery task panicked", "session_id", sessionID, "command_id", retry.commandID, "panic", panicked.Error(), "stack", panicked.Stack)
 			}
 			err = errors.New("the startup delivery task panicked")
 			retry.attempted(err)
@@ -2287,8 +2286,8 @@ func WithControllerOf[T any](r *RuntimeState, read func(*controller.Controller) 
 // no admission held.
 func runRoleSyncRequest(owner *async.Mutex[runtimeStateOwner], request roleSyncRequest) {
 	defer func() {
-		if recovered := recover(); recovered != nil {
-			slog.Warn("role assignment sync task failed", "panic", recovered, "stack", string(debug.Stack()))
+		if panicked := async.CapturePanic(recover()); panicked != nil {
+			slog.Warn("role assignment sync task failed", "panic", panicked.Error(), "stack", panicked.Stack)
 			if request.ack != nil {
 				request.ack.Drop()
 			}
@@ -2323,8 +2322,8 @@ func runRoleSyncRequest(owner *async.Mutex[runtimeStateOwner], request roleSyncR
 func goLogged(what string, work func()) {
 	go func() {
 		defer func() {
-			if recovered := recover(); recovered != nil {
-				slog.Error("a background task panicked", "task", what, "panic", recovered, "stack", string(debug.Stack()))
+			if panicked := async.CapturePanic(recover()); panicked != nil {
+				slog.Error("a background task panicked", "task", what, "panic", panicked.Error(), "stack", panicked.Stack)
 			}
 		}()
 		work()

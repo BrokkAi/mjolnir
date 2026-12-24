@@ -280,6 +280,7 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 		pushSystemMessage(mutation, event, l10n.Msg("permission auto-approved: %s (%s)", observation.OptionName, observation.OptionID))
 	case core.RelayObservationElicitationRequested:
 		request := observation.Request
+		request.Words = observation.Words
 		pending := slices.DeleteFunc(slices.Clone(current.PendingElicitations), func(existing core.ElicitationRequest) bool {
 			return existing.ID == request.ID
 		})

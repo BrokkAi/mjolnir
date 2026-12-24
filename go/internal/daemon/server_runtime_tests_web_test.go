@@ -17,6 +17,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -134,7 +135,7 @@ func TestOrdinaryWebPublicationsProjectOnlyChangedRowsAtEveryHistorySize(t *test
 		}
 		if !reflect.DeepEqual(
 			viewerTestMember(t, runtimeView, "attention"),
-			viewerTestMember(t, server.ApiSessionFromViewer(viewer), "attention"),
+			viewerTestMember(t, server.ApiSessionFromViewer(viewer, l10n.Localizer{}), "attention"),
 		) {
 			t.Fatalf("%d sessions: the API attention differs from the runtime's", count)
 		}
