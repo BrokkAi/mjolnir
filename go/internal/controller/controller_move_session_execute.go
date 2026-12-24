@@ -22,11 +22,11 @@ import (
 //
 // `sourceRelay` is moved into this function, as in Rust: it is dropped when
 // the Move ends, and the caller must not use it afterwards.
-func (c *Controller) ExecuteMove(ctx context.Context, admission *core.SessionAdmission, operation *core.MoveOperation, preparation *core.MovePreparation, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, sourceRelay MoveSourceRelay) error {
+func (c *Controller) ExecuteMove(ctx context.Context, admission *core.SessionAdmission, operation *core.MoveOperation, preparation *core.MovePreparation, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, sourceRelay MoveSourceRelay, worker LifecycleWorker) error {
 	defer sourceRelay.Drop()
 	id := operation.Selection.SessionID
 	if operation.InPlace && c.State.Sessions.Index(id).State == core.SessionStateParked {
-		return c.executeParkedInPlaceMove(ctx, admission, operation, executor)
+		return c.executeParkedInPlaceMove(ctx, admission, operation, executor, worker)
 	}
 	retained := sourceRelay.owner()
 	admissionID := operation.Selection.SessionID
@@ -39,7 +39,7 @@ func (c *Controller) ExecuteMove(ctx context.Context, admission *core.SessionAdm
 
 // The parked in-place Move: the destination is applied to the record, and
 // the session's wake launches it.
-func (c *Controller) executeParkedInPlaceMove(ctx context.Context, admission *core.SessionAdmission, operation *core.MoveOperation, executor core.CommandExecutor) error {
+func (c *Controller) executeParkedInPlaceMove(ctx context.Context, admission *core.SessionAdmission, operation *core.MoveOperation, executor core.CommandExecutor, worker LifecycleWorker) error {
 	id := operation.Selection.SessionID
 	if operation.CancellationRequested {
 		return core.OperationCancelled("Move cancelled")
@@ -64,30 +64,34 @@ func (c *Controller) executeParkedInPlaceMove(ctx context.Context, admission *co
 	if err != nil {
 		return err
 	}
+	if worker.Request != nil {
+		return worker.Request
+	}
+	preparedWake := worker.Prepared
+	if preparedWake == nil {
+		return errors.New("parked Move requires a prepared worker")
+	}
+	if err := preparedWake.checkPlacement(backend, "parked session"); err != nil {
+		return err
+	}
+	if executor.CancellationRequested() {
+		return core.OperationCancelled("Move cancelled")
+	}
 	var handoff *string
-	if err := executor.BeginResumableWork(); err != nil {
-		return err
-	}
-	// Staged before the destination is durable, so that a failure leaves the
-	// source parked as it was. A Move still uploads under the permit (#1991).
-	preparedWake := c.PrepareWake(ctx, id, executor)
-	defer preparedWake.Close()
-	preparedErr := func() error {
-		if preparedWake.Err != nil || nativeContinuity {
-			return preparedWake.Err
+	if !nativeContinuity {
+		if err := executor.BeginResumableWork(); err != nil {
+			return err
 		}
-		// The handoff reads the transcript inside the container, which the
-		// preparation started.
+		// Read the transcript in the container started during preparation.
 		prepared, err := c.prepareInPlaceHandoff(ctx, id, &previous, &backend, &profile, true, executor)
+		held := executor.EndResumableWork("commit parked Move destination")
+		if err != nil {
+			return err
+		}
+		if held != nil {
+			return held
+		}
 		handoff = &prepared
-		return err
-	}()
-	held := executor.EndResumableWork("commit parked Move destination")
-	if preparedErr != nil {
-		return preparedErr
-	}
-	if held != nil {
-		return held
 	}
 	var quotaContinuation *core.InitialWorkerCommand
 	if operation.Queue == core.ResumeQueueDispositionStart && operation.QuotaStopReason != nil {
@@ -128,14 +132,15 @@ func (c *Controller) executeParkedInPlaceMove(ctx context.Context, admission *co
 		V0 *core.SessionRecord
 		V1 core.ParkedMoveLaunch
 	}{V0: &destination, V1: parkedMove}, executor, preparedWake)
-	held = executor.EndResumableWork("finish parked Move")
+	held := executor.EndResumableWork("finish parked Move")
 	if wake != nil {
 		return wake
 	}
 	if held != nil {
 		return held
 	}
-	return c.finishParkedInPlaceMove(ctx, admission, operation, executor)
+	worker.installed()
+	return c.finishParkedInPlaceMove(ctx, admission, operation, executor, worker)
 }
 
 // What `execute_move` runs once the session's worker permit is held (the

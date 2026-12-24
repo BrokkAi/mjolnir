@@ -187,7 +187,7 @@ func (s *teSourceStop) retryStale() {
 	if generation != nil {
 		t.Fatal("the session has a suspend generation")
 	}
-	err = controller.ExecuteMove(s.ctx, admission, operation, nil, &teStopBeforeCapture{}, &channels.Control, MoveSourceRelay{})
+	err = controller.ExecuteMove(s.ctx, admission, operation, nil, &teStopBeforeCapture{}, &channels.Control, MoveSourceRelay{}, LifecycleWorker{})
 	if err == nil {
 		t.Fatal("the Move succeeded")
 	}
@@ -276,7 +276,7 @@ func (s *teSourceStop) deadOrLive() {
 	operation.Error = &message
 	requireNoError(t, store.SaveMoveOperation(operation))
 	outcome, err := teTimeout(t, 15*time.Second, "recover_move_managed_controlled", func(ctx context.Context) (core.MoveOutcome, error) {
-		return controller.RecoverMoveManagedControlled(ctx, admission, *operation, executor, &channels.Control)
+		return controller.RecoverMoveManagedControlled(ctx, admission, *operation, executor, &channels.Control, LifecycleWorker{})
 	})
 	requireNoError(t, err)
 	if outcome.Outcome != "cancelled" {
@@ -369,7 +369,7 @@ func (s *teSourceStop) reconcile() {
 		}()
 	}
 	recovered, err := teTimeout(t, 15*time.Second, mode+": source-stop reconciliation must finish", func(ctx context.Context) (core.MoveOutcome, error) {
-		return controller.RecoverMoveManagedControlled(ctx, admission, *operation, cancellable, &channels.Control)
+		return controller.RecoverMoveManagedControlled(ctx, admission, *operation, cancellable, &channels.Control, LifecycleWorker{})
 	})
 	requireNoError(t, err)
 	if canceller != nil {

@@ -849,7 +849,7 @@ func runParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
 	requireNoError(t, err)
 	admission := store.SessionAdmission(core.LatchRelaySession)
 	if pendingBoot {
-		outcome, err := controller.RecoverMoveManagedControlled(ctx, &admission, operation, executor, &channels.Control)
+		outcome, err := controller.RecoverMoveManagedControlled(ctx, &admission, operation, executor, &channels.Control, LifecycleWorker{})
 		if err != nil {
 			t.Fatalf("recovery: %v, purposes: %v", err, executor.recordedPurposes())
 		}
@@ -897,7 +897,7 @@ func runParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
 			t.Fatalf("staged_aws_profile = %v", aws)
 		}
 	} else {
-		requireNoError(t, controller.ExecuteMove(ctx, &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{}))
+		requireNoError(t, controller.ExecuteMove(ctx, &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{}, LifecycleWorker{Prepared: prepareTestWake(t, &controller, ctx, executor)}))
 	}
 	if executor.gate.TryClose() {
 		t.Fatal("Move completion must hold daemon admission")
@@ -978,7 +978,7 @@ func runParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
 		operation.InPlaceState = core.InPlaceMoveState{Kind: core.InPlaceMoveStateUnfenced}
 		requireNoError(t, store.SaveMoveOperation(&operation))
 		recovery := store.SessionAdmission(core.LatchRelaySession)
-		outcome, err := controller.RecoverMoveManagedControlled(ctx, &recovery, operation, newWakeTarget(t), &channels.Control)
+		outcome, err := controller.RecoverMoveManagedControlled(ctx, &recovery, operation, newWakeTarget(t), &channels.Control, LifecycleWorker{})
 		requireNoError(t, err)
 		if outcome.Outcome != "completed" {
 			t.Fatalf("%+v", outcome)
@@ -1183,7 +1183,7 @@ func TestFailedParkedMoveLeavesTheChildParkedAndMovable(t *testing.T) {
 				}
 			}
 			requireNoError(t, store.SaveMoveOperation(&operation))
-			moveErr := controller.ExecuteMove(ctx, &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{})
+			moveErr := controller.ExecuteMove(ctx, &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{}, LifecycleWorker{Prepared: prepareTestWake(t, &controller, ctx, executor)})
 			outcome, err := controller.FinishMoveResult(&operation, async.Result[struct{}]{Err: moveErr}, executor)
 			requireNoError(t, err)
 			if outcome.Outcome != want {
@@ -1210,7 +1210,8 @@ func TestFailedParkedMoveLeavesTheChildParkedAndMovable(t *testing.T) {
 		operation := newMove()
 		operation.OperationID = "retried-move"
 		requireNoError(t, store.SaveMoveOperation(&operation))
-		requireNoError(t, controller.ExecuteMove(ctx, &admission, &operation, nil, newWakeTarget(t), &channels.Control, MoveSourceRelay{}))
+		retryExecutor := newWakeTarget(t)
+		requireNoError(t, controller.ExecuteMove(ctx, &admission, &operation, nil, retryExecutor, &channels.Control, MoveSourceRelay{}, LifecycleWorker{Prepared: prepareTestWake(t, &controller, ctx, retryExecutor)}))
 		requireNoError(t, channels.Shutdown.Shutdown(ctx))
 		moved, err := store.LoadSessionRecord(core.LatchRelaySession)
 		requireNoError(t, err)
@@ -1297,7 +1298,7 @@ func TestWakeStartsTheStoppedContainerOfAParkedChild(t *testing.T) {
 			operation.InPlace = true
 			operation.Selection.TargetTemplateID = &record.TargetTemplateID
 			requireNoError(t, store.SaveMoveOperation(&operation))
-			requireNoError(t, controller.ExecuteMove(ctx, &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{}))
+			requireNoError(t, controller.ExecuteMove(ctx, &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{}, LifecycleWorker{Prepared: prepareTestWake(t, &controller, ctx, executor)}))
 			requireAwake(t, "Move", "destination")
 		}
 		requireNoError(t, channels.Shutdown.Shutdown(ctx))

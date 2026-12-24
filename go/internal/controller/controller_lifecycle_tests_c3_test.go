@@ -131,7 +131,7 @@ exit 2
 	leased := sourceRelay
 	sourceRelay = MoveSourceRelay{}
 	go func() {
-		results <- controller.ExecuteMove(callCtx, &admission, &operation, nil, executor, &channels.Control, leased)
+		results <- controller.ExecuteMove(callCtx, &admission, &operation, nil, executor, &channels.Control, leased, LifecycleWorker{})
 	}()
 	var suspendErr error
 	select {

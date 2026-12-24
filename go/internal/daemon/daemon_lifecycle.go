@@ -199,7 +199,11 @@ func (r *RuntimeState) startOrJoinLifecycleControlledWork(ctx context.Context, s
 }
 
 func (r *RuntimeState) admitLifecycle(ctx context.Context, sessionID string, kind lifecycleKind, start lifecycleStart, work func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error)) (lifecycleWatch, error) {
-	started, err := r.admitLifecycleMode(ctx, sessionID, kind, start, nil, admissionModeReplay, false, boxedLifecycleWork(work))
+	return r.admitLifecycleWork(ctx, sessionID, kind, start, boxedLifecycleWork(work))
+}
+
+func (r *RuntimeState) admitLifecycleWork(ctx context.Context, sessionID string, kind lifecycleKind, start lifecycleStart, work lifecycleWork) (lifecycleWatch, error) {
+	started, err := r.admitLifecycleMode(ctx, sessionID, kind, start, nil, admissionModeReplay, false, work)
 	if err != nil {
 		return nil, err
 	}
@@ -1099,6 +1103,7 @@ func (t *lifecycleTask) run() {
 	var foregroundHold *core.ForegroundAdmission
 	defer func() { foregroundHold.Release() }()
 	var result lifecycleResult
+	settling := false
 	for {
 		var admission *core.ForegroundAdmission
 		var foregroundErr error
@@ -1122,14 +1127,19 @@ func (t *lifecycleTask) run() {
 				if kind == lifecycleKindMove && t.origin == core.LifecycleOriginAutomatic {
 					label = "automatic Move"
 				}
-				admission, foregroundErr = state.sessionGate().EnterForeground(ctx, sessionID, label, t.origin, t.cancelled, &executor)
+				if settling {
+					// Only admission ignores the cancel. The work retains its real control.
+					admission, foregroundErr = state.sessionGate().EnterForeground(ctx, sessionID, label, t.origin, new(atomic.Bool), core.ProcessExecutor{})
+				} else {
+					admission, foregroundErr = state.sessionGate().EnterForeground(ctx, sessionID, label, t.origin, t.cancelled, &executor)
+				}
 			}
 		}
 		switch {
 		// A Move cancelled before it owned the session did no source work. It
 		// ends as it does when the cancel lands in the startup delivery wait
 		// below: cancelled, not failed.
-		case foregroundErr != nil && kind == lifecycleKindMove && t.cancelled.Load():
+		case foregroundErr != nil && kind == lifecycleKindMove && !settling && t.cancelled.Load():
 			result = lifecycleResult{Value: daemonLifecycleResultDone{}}
 		case foregroundErr != nil:
 			result = failedLifecycleResult(lifecycleFailureOf(foregroundErr))
@@ -1153,7 +1163,12 @@ func (t *lifecycleTask) run() {
 			}
 			foregroundHold.Release()
 			foregroundHold = nil
+			settling = request.mustSettle
 			prepared, foregroundErr = t.prepareBetweenPasses(ctx, &executor, request)
+			if settling && foregroundErr != nil {
+				prepared = &controller.PreparedWorker{Err: foregroundErr}
+				continue
+			}
 			if foregroundErr == nil {
 				continue
 			}
@@ -1540,7 +1555,11 @@ func (t *lifecycleTask) watchStall(ctx context.Context) <-chan *string {
 
 // lifecyclePreparation ends only this admission pass. The lifecycle keeps
 // its registry entry and waiters while the session is free.
-type lifecyclePreparation struct{ prepare workerPreparation }
+type lifecyclePreparation struct {
+	prepare workerPreparation
+	// An accepted Move still needs to settle cancellation, failure or handoff.
+	mustSettle bool
+}
 
 func (*lifecyclePreparation) Error() string { return "lifecycle needs preparation" }
 
@@ -1620,7 +1639,7 @@ func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.Sessi
 		// Move was already published under the lifecycle owner.
 		// Any earlier startup submit must settle before source
 		// sealing; later startup submits see that same owner.
-		if kind == lifecycleKindMove {
+		if kind == lifecycleKindMove && prepared == nil {
 			gate := state.startupDeliveryGate(sessionID)
 			held, cancelled := t.lockStartupDelivery(ctx, gate)
 			if cancelled {
