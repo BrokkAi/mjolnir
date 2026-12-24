@@ -125,6 +125,20 @@ func BenchmarkPriorityLoadedTranscripts(b *testing.B) {
 	}
 }
 
+// BenchmarkPriorityDeck builds the stream of 500 cards from 100 sessions, as
+// input handling does outside a frame.
+func BenchmarkPriorityDeck(b *testing.B) {
+	for tab, name := range []string{"activity", "notifications"} {
+		d := priorityBenchDashboard(500, PriorityTab(tab))
+		b.Run(name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				d.buildPriorityEntries(PriorityTab(tab))
+			}
+		})
+	}
+}
+
 // BenchmarkPriorityUnchangedDecision is what one unchanged Decision Card costs
 // a frame before it is drawn: gathering its inputs and comparing them.
 func BenchmarkPriorityUnchangedDecision(b *testing.B) {
