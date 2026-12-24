@@ -24,7 +24,7 @@ export interface MjCommand {
   prefix: string[];
 }
 
-export interface LocalDaemon {
+interface LocalDaemon {
   /** Scheme, host and port of the daemon's local API, which also serves the viewer. */
   origin: string;
   /** The loopback credential that address accepts; used once, to sign in. */
@@ -154,7 +154,7 @@ function run(command: MjCommand, args: string[], env: NodeJS.ProcessEnv, onLine:
 }
 
 /** The local API's origin and credential from `mj daemon endpoint --json`. */
-export function parseEndpoint(output: string): LocalDaemon {
+function parseEndpoint(output: string): LocalDaemon {
   let endpoint: { api_address?: unknown; api_token?: unknown } | null = null;
   try {
     endpoint = JSON.parse(output) as { api_address?: unknown; api_token?: unknown };
@@ -182,7 +182,7 @@ export async function discoverLocal(command: MjCommand, env: NodeJS.ProcessEnv =
  * `latest`, can only be updated by the person running `command`, or is a
  * development build that its developer rebuilds.
  */
-export type MjUpdate =
+type MjUpdate =
   | { outcome: 'up_to_date' | 'development_build'; current: string }
   | { outcome: 'updated'; current: string; latest: string }
   | { outcome: 'manual'; current: string; latest: string; command: string };
