@@ -390,7 +390,7 @@ func TestHarnessFailureSettlementHoldsHandoffAdmissionAndRespectsTheRevision(t *
 	settling := func() bool {
 		return slices.ContainsFunc(core.UpgradeBlockers(), func(blocker core.Blocker) bool { return blocker.Label == "harness failure record" })
 	}
-	failure := sessionruntime.HarnessStartupFailure{Cause: "prepare: broken harness", ObservedUpdatedAt: session.UpdatedAt}
+	failure := sessionruntime.HarnessStartupFailure{Cause: "prepare: broken harness", ObservedState: session.State, ObservedUpdatedAt: session.UpdatedAt}
 
 	// The daemon's records can trail the store: the durable revision decides.
 	observe("older revision")
@@ -466,6 +466,85 @@ func TestHarnessFailureSettlementHoldsHandoffAdmissionAndRespectsTheRevision(t *
 	}
 	if settling() {
 		t.Fatal("settlement kept its daemon admission after it finished")
+	}
+}
+
+// #2255: a failure observed under a Disconnected record settles it, unless a
+// lifecycle or an unfinished create owns the record. A daemon restart can
+// leave a create with nothing but its durable intent.
+func TestHarnessFailureSettlesADisconnectedRecordOnlyWithoutAnotherOwner(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	ctx := t.Context()
+	state := testRuntimeState(t)
+	setLifecycle := func(id string, active *activeLifecycle) {
+		withOwner(state, func(owner *runtimeStateOwner) struct{} {
+			if active == nil {
+				delete(owner.lifecycle, id)
+			} else {
+				owner.lifecycle[id] = active
+			}
+			return struct{}{}
+		})
+	}
+	settle := func(session core.SessionRecord) (bool, core.SessionRecord) {
+		t.Helper()
+		applied, err := state.failUnreadySession(ctx, session.ID, sessionruntime.HarnessStartupFailure{
+			Cause: "prepare: broken harness", ObservedState: session.State, ObservedUpdatedAt: session.UpdatedAt,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		durable, err := store.ReadDurableSessionRecord(session.ID)
+		if err != nil || durable == nil {
+			t.Fatalf("durable record: %v %v", durable, err)
+		}
+		return applied, *durable
+	}
+	noticed := func(id string) bool {
+		notices := state.notices.Lock()
+		defer state.notices.Unlock()
+		return slices.ContainsFunc(*notices, func(notice surfaceNotice) bool {
+			return notice.notice.SessionID == id && strings.Contains(notice.notice.Text, "broken harness")
+		})
+	}
+	add := func(session core.SessionRecord) {
+		withOwner(state, func(owner *runtimeStateOwner) struct{} {
+			owner.controllerField.State.Sessions.Insert(session.ID, session)
+			return struct{}{}
+		})
+	}
+
+	creating := upgradeTestSession(core.SessionStateDisconnected)
+	creating.ID = "session-creating"
+	if err := store.SaveNewSession(&creating, nil, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	add(creating)
+	if applied, durable := settle(creating); applied || durable.State != core.SessionStateDisconnected || noticed(creating.ID) {
+		t.Fatalf("an unfinished create was settled: applied=%v state=%v", applied, durable.State)
+	}
+	if pending, err := store.HasSessionCreateIntent(creating.ID); err != nil || !pending {
+		t.Fatalf("the create lost its intent: pending=%v err=%v", pending, err)
+	}
+
+	resumed := upgradeTestSession(core.SessionStateDisconnected)
+	if err := store.SaveSession(&resumed); err != nil {
+		t.Fatal(err)
+	}
+	add(resumed)
+	setLifecycle(resumed.ID, lifecycleControlOperation(lifecycleKindResume, NewLifecycleControl()))
+	if applied, durable := settle(resumed); applied || durable.State != core.SessionStateDisconnected || noticed(resumed.ID) {
+		t.Fatalf("a running resume was settled: applied=%v state=%v", applied, durable.State)
+	}
+	setLifecycle(resumed.ID, nil)
+	applied, durable := settle(resumed)
+	if !applied || durable.State != core.SessionStateError || durable.LastError == nil || !strings.Contains(*durable.LastError, "broken harness") {
+		t.Fatalf("settlement = %v, record = %v %v", applied, durable.State, durable.LastError)
+	}
+	if !noticed(resumed.ID) {
+		t.Fatal("the applied failure was not announced")
 	}
 }
 

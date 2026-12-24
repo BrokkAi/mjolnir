@@ -735,7 +735,7 @@ func TestASessionWhoseHarnessNeverBecameUsableIsFailedWithItsReason(t *testing.T
 	PersistControllerFixture(&controller)
 	cause := "the harness never advertised its configuration within 300s"
 
-	failed, err := controller.FailUnreadySession(sessionID, cause, "2026-09-18T15:20:00Z")
+	failed, err := controller.FailUnreadySession(sessionID, cause, core.SessionStateRunning, "2026-09-18T15:20:00Z")
 	requireNoError(t, err)
 	if failed {
 		t.Fatal("a record that has moved since the observation belongs to whatever moved it")
@@ -749,7 +749,7 @@ func TestASessionWhoseHarnessNeverBecameUsableIsFailedWithItsReason(t *testing.T
 		t.Fatalf("durable state = %v", durable.State)
 	}
 
-	failed, err = controller.FailUnreadySession(sessionID, cause, "2026-09-18T15:28:35Z")
+	failed, err = controller.FailUnreadySession(sessionID, cause, core.SessionStateRunning, "2026-09-18T15:28:35Z")
 	requireNoError(t, err)
 	if !failed {
 		t.Fatal("the unready session was not failed")

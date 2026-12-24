@@ -1208,11 +1208,12 @@ func (c *Controller) observeStartedWorker(ctx context.Context, sessionID string,
 	}
 	session := c.State.Sessions.GetShared(sessionID)
 	harness := core.HarnessKindCodex
+	var observedState core.SessionState
 	var observedUpdatedAt *string
 	if session != nil {
 		harness = session.HarnessKind
 		updatedAt := session.UpdatedAt
-		observedUpdatedAt = &updatedAt
+		observedState, observedUpdatedAt = session.State, &updatedAt
 	} else if restart.Launch != nil {
 		harness = restart.Launch.Harness
 	}
@@ -1258,7 +1259,7 @@ func (c *Controller) observeStartedWorker(ctx context.Context, sessionID string,
 		readiness = enrichReadinessError(executor, restart.Backend, restart.WorkerRoot, sessionID, readiness)
 		var failure sessiontypes.HarnessPreparationFailure
 		if errors.As(readiness, &failure) && observedUpdatedAt != nil {
-			if err := c.persistHarnessPreparationFailure(ctx, sessionID, failure.Error(), *observedUpdatedAt); err != nil {
+			if err := c.persistHarnessPreparationFailure(ctx, sessionID, failure.Error(), observedState, *observedUpdatedAt); err != nil {
 				return sessionruntime.StandaloneSession{}, err
 			}
 		}

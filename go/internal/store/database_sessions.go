@@ -2060,7 +2060,8 @@ func recordAdoptionFailureIfCurrentTo(path string, expected *core.SessionRecord,
 
 // FailUnreadySession applies either a live preparation failure or a dead
 // worker's startup failure only to the lifecycle state and revision that the
-// caller observed.
+// caller observed. It returns nil when the record moved on or belongs to an
+// unfinished create.
 func FailUnreadySession(sessionID string, cause string, observedState core.SessionState, observedUpdatedAt string) (*core.SessionRecord, error) {
 	return submitDatabaseWrite("fail_unready_session", func(connection *Connection) (*core.SessionRecord, error) {
 		tx, err := connection.BeginWith(TransactionImmediate)
@@ -2075,6 +2076,12 @@ func FailUnreadySession(sessionID string, cause string, observedState core.Sessi
 		if (observedState != core.SessionStateRunning && observedState != core.SessionStateDisconnected) ||
 			record.State != observedState || record.UpdatedAt != observedUpdatedAt {
 			return nil, nil
+		}
+		// An unfinished create owns its record, and settles its own failure.
+		if HoldsCreateIntent(record.State) {
+			if creating, err := hasCreateIntentWith(tx, sessionID); err != nil || creating {
+				return nil, err
+			}
 		}
 		record.State = core.SessionStateError
 		record.UpdatedAt = time.Now().UTC().Format("2006-01-02T15:04:05Z")
