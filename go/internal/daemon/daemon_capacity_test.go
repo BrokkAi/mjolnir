@@ -1004,6 +1004,7 @@ func TestCreateWithoutAFullSizeRecordsTheDefaultAdmissionResolved(t *testing.T) 
 	enforced := true
 	config.Targets["podman"] = core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "unused-test-image"}}
 	config.Targets["strict"] = core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "unused-test-image", MemoryHardLimit: &enforced}}
+	config.Targets["bare"] = core.TargetTemplateLocalBare{}
 	bundleCPUs, bundleMemory, github := "20", "64g", "https://github.com/example/p1.git"
 	config.Bundles["sized"] = core.ProjectBundle{
 		PrimaryRepo:  "app",
@@ -1088,5 +1089,9 @@ func TestCreateWithoutAFullSizeRecordsTheDefaultAdmissionResolved(t *testing.T) 
 	_, err = create("podman", core.ContainerSizeOverride{Cpus: ptrTo(uint64(5))})
 	if _, refused := core.RefusalOf(err); !refused {
 		t.Fatalf("a named size over the host's total: %v, want a refusal", err)
+	}
+	_, err = create("bare", core.ContainerSizeOverride{Cpus: ptrTo(uint64(2))})
+	if refusal, refused := core.RefusalOf(err); !refused || !strings.Contains(refusal.Message(), "not a container target") {
+		t.Fatalf("a named size on a target that takes none: %v, want a refusal", err)
 	}
 }

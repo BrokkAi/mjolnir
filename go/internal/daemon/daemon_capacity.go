@@ -661,6 +661,11 @@ func (r *RuntimeState) admitContainerLaunch(ctx context.Context, launch containe
 		return containerAdmission{}, err
 	}
 	if !core.IsContainerTarget(template.template) {
+		// The API checked a snapshot; the target may have changed since.
+		if launch.override != (core.ContainerSizeOverride{}) {
+			return containerAdmission{}, core.RefusalUnusablef(
+				"target \"%s\" is not a container target; `cpus` and `memory_bytes` size container sessions only", targetID)
+		}
 		return containerAdmission{allocation: allocation}, nil
 	}
 	hardMemory := template.hardLimit
