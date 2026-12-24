@@ -122,9 +122,6 @@ func (c *ChatState) ApplyEvents(events []core.SequencedEvent) {
 		c.applyEvent(event)
 		c.latestSeq = event.Seq
 	}
-	if len(events) > 0 {
-		c.invalidateRenderCache()
-	}
 }
 
 func (c *ChatState) resetInteraction() {
