@@ -597,18 +597,16 @@ func isMode[M Mode](mode Mode) bool {
 }
 
 // openLate runs open, which opens a dialog or wizard that a background result
-// asks for, on the dashboard or beneath the confirmations over it. When the
-// person has something else open it does nothing and reports false: the result
-// must not replace their work, nor open over what they are typing, nor appear
-// later when they no longer expect it.
+// asks for, when the dashboard is on screen. When the person has anything else
+// open it does nothing and reports false: the result must not replace their
+// work, nor appear later when they no longer expect it. Beneath a confirmation
+// it could also be lost unseen, because some buttons lead elsewhere.
 func (d *DashboardState) openLate(open func()) (opened bool) {
-	d.underConfirmations(func() {
-		if isMode[ModeDashboard](d.mode) {
-			open()
-			opened = true
-		}
-	})
-	return opened
+	if !isMode[ModeDashboard](d.mode) {
+		return false
+	}
+	open()
+	return true
 }
 
 // openWizard is the session wizard on screen, nil for none.

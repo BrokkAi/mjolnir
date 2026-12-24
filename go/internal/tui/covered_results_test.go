@@ -221,9 +221,39 @@ func TestStoppedSessionsArriveUnderTheDestroyQuestion(t *testing.T) {
 	}
 }
 
-// A restart question opens on the dashboard or beneath a confirmation over it.
-// It never replaces what the person has opened since; a notice then says how
-// to ask again.
+// Asking to delete a session ends a resume that still waits for its record:
+// both answers return to Sessions, whenever the record arrives.
+func TestDeletingASessionEndsItsPendingResume(t *testing.T) {
+	for _, order := range []string{"record first", "answer first"} {
+		for button, name := range []string{"cancel", "delete"} {
+			t.Run(order+", "+name, func(t *testing.T) {
+				dashboard := openedSessions(t)
+				dashboard.ApplyResumeCandidates(2, coveredCandidates(), nil)
+				resumeSwitchToHel(t, dashboard)
+				action := dashboard.activateSelectedResumeRow(dashboard.selectedResumeRow())
+				resumeAssertAction(t, action, DashboardActionLoadResumeRecord{SessionID: "session-1"})
+				dashboard.destroySelectedResumeRow()
+				record := func() {
+					dashboard.ApplyResumeRecord("session-1", &client.SessionRecordWithVerdict{
+						Record: stoppedSession(), Verdict: wiretypes.SessionVerdict{Resume: wiretypes.SessionOfferReady},
+					}, nil)
+				}
+				if order == "record first" {
+					record()
+				}
+				dashboard.activateConfirmationButton(dashboard.mode.(ModeConfirm).confirmation, button)
+				record()
+				if _, ok := dashboard.mode.(ModeResumeDialog); !ok {
+					t.Errorf("mode %T", dashboard.mode)
+				}
+			})
+		}
+	}
+}
+
+// A restart question opens on the dashboard only. It neither replaces what the
+// person has opened since nor waits beneath a failure, whose Settings button
+// would discard it unseen; a notice then says how to ask again.
 func TestALateRestartQuestionKeepsWhatIsOpen(t *testing.T) {
 	image := "sha256:next"
 	preview := core.ContainerUpgradePreview{SessionID: "session-1", Available: true, TargetImageID: &image}
@@ -259,11 +289,20 @@ func TestALateRestartQuestionKeepsWhatIsOpen(t *testing.T) {
 				}
 			}
 			dashboard := dashboardWithSession(runningSession())
-			coverWizard(dashboard)
+			dashboard.ShowLaunchFailure("failed", nil)
+			dashboard.notices.ClearAny()
 			test.ask(dashboard)
-			uncoverWizard(dashboard)
+			notice, _ := dashboard.Notice()
+			if !strings.Contains(notice, test.want) {
+				t.Errorf("under a failed launch: notice %q", notice)
+			}
+			dashboard.HandleKey(key(tea.KeyEscape))
+			if _, ok := dashboard.mode.(ModeDashboard); !ok {
+				t.Errorf("under a failed launch: the question appears later: %T", dashboard.mode)
+			}
+			test.ask(dashboard)
 			if _, ok := dashboard.mode.(ModeConfirm); !ok {
-				t.Errorf("the question is not beneath the dialogs: %T", dashboard.mode)
+				t.Errorf("on the dashboard: %T", dashboard.mode)
 			}
 		})
 	}

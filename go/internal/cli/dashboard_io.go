@@ -1646,9 +1646,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 	case dashboardIoUpdateResumeRecord:
 		action := c.dashboard.ApplyResumeRecord(update.sessionID, update.record, update.err)
-		if _, none := action.(tui.DashboardActionNone); !none {
-			slog.Warn("the resume wizard asked for an action its record loader cannot run", "action", fmt.Sprintf("%T", action))
-		}
+		c.uiRequestActions = append(c.uiRequestActions, action)
 	case dashboardIoUpdateWikiSync:
 		if c.shutdownRequestedAt != nil || !c.dashboard.ApplyWikiSync(update.dialog, update.episode, update.status, update.err) {
 			return

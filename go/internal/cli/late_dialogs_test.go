@@ -7,6 +7,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
@@ -75,5 +76,35 @@ func TestAnImportedSessionDoesNotReplaceAnOpenWizard(t *testing.T) {
 	}})
 	if got := importDialogText(t, c.dashboard); !strings.Contains(got, "New session") {
 		t.Errorf("the wizard was replaced:\n%s", got)
+	}
+}
+
+// A Resume with nothing left to choose starts its checks as soon as its record
+// arrives, which only the host can do.
+func TestARecordThatArrivesStartsTheChecksOfItsResume(t *testing.T) {
+	config := core.DefaultConfig()
+	config.Profiles = map[string]core.HarnessProfile{"codex-1": core.NewHarnessProfile(core.HarnessKindCodex, "/profiles/codex-1")}
+	config.Targets = map[string]core.TargetTemplate{"local": core.TargetTemplateLocalBare{}}
+	session := lifecycleSession("stopped", core.DefaultWorkspaceID, core.SessionStateStopped)
+	directory := "/work/project"
+	session.LastProfile, session.TargetTemplateID, session.ProjectDirectory = "codex-1", "local", &directory
+	c := &dashboardContext{dashboard: tui.NewDashboardState(config, core.NewStateState(), map[string]wiretypes.ProfileQuota{})}
+	c.dashboard.ShowResumeDialog(1, nil)
+	c.applyDashboardIoUpdate(dashboardIoUpdateResumeCandidates{discoveryID: 1, candidates: client.ResumeCandidates{
+		Candidates: []client.ResumeCandidate{client.ResumeCandidateOf(&session, &config)},
+	}})
+	c.dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyRight})
+	action := c.dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if _, ok := action.(tui.DashboardActionLoadResumeRecord); !ok {
+		t.Fatalf("Enter on the session: %T\n%s", action, importDialogText(t, c.dashboard))
+	}
+	c.applyDashboardIoUpdate(dashboardIoUpdateResumeRecord{sessionID: session.ID, record: &client.SessionRecordWithVerdict{
+		Record: session, Verdict: wiretypes.SessionVerdict{Resume: wiretypes.SessionOfferReady},
+	}})
+	if len(c.uiRequestActions) != 1 {
+		t.Fatalf("actions %v", c.uiRequestActions)
+	}
+	if _, ok := c.uiRequestActions[0].(tui.DashboardActionPreflightResumeRepositories); !ok {
+		t.Errorf("the host is asked for %T", c.uiRequestActions[0])
 	}
 }

@@ -2831,6 +2831,9 @@ func (d *DashboardState) destroySelectedResumeRow() DashboardAction {
 	if !ok {
 		return DashboardActionNone{}
 	}
+	// The person has turned from resuming a row to deleting one. Both answers
+	// return here, so a record that still arrives must not open its wizard.
+	mode.opening = nil
 	// The row is named as listed; the dashboard may not hold the record.
 	confirm := newConfirmDialog(ConfirmationDestroyStopped{
 		SessionID: sessionID,
