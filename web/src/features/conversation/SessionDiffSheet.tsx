@@ -85,6 +85,10 @@ export function DiffWarning({ diff }: { diff: SessionDiff }) {
   );
 }
 
+export function pickFileLabel(count: number): string {
+  return tn(count, '%d file changed. Pick one above to read its diff.', '%d files changed. Pick one above to read its diff.', count);
+}
+
 export function untrackedLabel(diff: SessionDiff) {
   const count = diff.untracked_files?.length ?? 0;
   return diff.untracked_total && diff.untracked_total > count
@@ -226,14 +230,7 @@ export function SessionDiffSheet({ sessionId, onClose }: SessionDiffSheetProps) 
               <p className="rounded-md border border-line bg-surface px-3 py-2 text-[13px] text-muted">
                 {selectedPath
                   ? t('No tracked changes for this file.')
-                  : !hasPatchRequest && tracked.length > 0
-                    ? tn(
-                        tracked.length,
-                        '%d file changed. Pick one above to read its diff.',
-                        '%d files changed. Pick one above to read its diff.',
-                        tracked.length,
-                      )
-                    : t('No tracked changes.')}
+                  : !hasPatchRequest && tracked.length > 0 ? pickFileLabel(tracked.length) : t('No tracked changes.')}
               </p>
             )}
           </section>

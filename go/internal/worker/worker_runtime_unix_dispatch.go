@@ -2216,6 +2216,7 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 			ElicitationID:      event.ElicitationID,
 			Action:             event.Action,
 			Reply:              event.Reply,
+			Words:              event.Words,
 			Answers:            event.Answers,
 			PermissionDecision: event.PermissionDecision,
 		})

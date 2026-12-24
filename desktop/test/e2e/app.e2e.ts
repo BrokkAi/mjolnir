@@ -67,8 +67,8 @@ test('the app signs in to the local daemon and follows it across a restart', { s
 
   // No `mj` command was run by this test: the app started the daemon itself.
   const status = page.getByTitle(/^Mjolnir this window shows/);
-  await status.getByText(/mj \d+\.\d+/).waitFor({ timeout: 120_000 });
-  assert.match((await status.textContent()) ?? '', /This computer/);
+  await status.getByText(/Daemon \d+\.\d+/).waitFor({ timeout: 120_000 });
+  assert.match((await status.textContent()) ?? '', /This computer.*App \d+\.\d+/);
   await page.getByText('No sessions yet', { exact: true }).waitFor();
   assert.equal(page.url().startsWith('mj://app/'), true);
 
@@ -575,7 +575,7 @@ test('the app signs in to the local daemon and follows it across a restart', { s
   // The daemon is gone. The app notices, starts it again through `mj`, signs
   // in with the new viewer code and shows itself connected, with no reload.
   await status.getByText(/reconnecting|upgrading/).waitFor({ timeout: 60_000 });
-  await status.getByText(/mj \d+\.\d+/).waitFor({ timeout: 120_000 });
+  await status.getByText(/Daemon \d+\.\d+/).waitFor({ timeout: 120_000 });
   const second = await daemonPid();
   assert.ok(second);
   assert.notEqual(second, first);

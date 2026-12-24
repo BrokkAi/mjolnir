@@ -24,7 +24,7 @@ export interface Notice {
   text: string;
 }
 
-export interface MjSyncOptions {
+interface MjSyncOptions {
   /** The release this app is from, such as `3.11.0`, or null when `mj` is to be left as it is. */
   release: string | null;
   env: NodeJS.ProcessEnv;
