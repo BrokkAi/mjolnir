@@ -1118,6 +1118,21 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "A bare target cannot attach directories. The session loses its saved directories: %s.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "A bare target cannot attach directories. The session starts without its saved directories: %s. They stay saved for a later resume in a container.": {
+      "in": [
+        "web/src/features/resume/SuspendedSessions.tsx"
+      ]
+    },
+    "A bare target does not use a container size. The saved size stays for a later resume in a container.": {
+      "in": [
+        "web/src/features/resume/SuspendedSessions.tsx"
+      ]
+    },
     "A container upgrade is in progress.": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
