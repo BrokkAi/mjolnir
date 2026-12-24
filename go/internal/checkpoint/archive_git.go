@@ -416,9 +416,23 @@ func collectGitSnapshotInto[B repositoryPayloadBody](
 	if err != nil {
 		return RepositorySnapshotOf[B]{}, err
 	}
+	// Every read of the index during the capture is of one copy, so the
+	// operation, the patches and the untracked files agree on what was
+	// unmerged, staged and tracked however the checkout's own index changes
+	// meanwhile (#2316). Each linked worktree has a copy of its own.
+	index, err := privateIndex(runner, repository)
+	if err != nil {
+		return RepositorySnapshotOf[B]{}, err
+	}
+	indexes := []snapshotTempFile{index}
+	defer func() {
+		for _, index := range indexes {
+			index.remove()
+		}
+	}()
 	var cloneState *cloneRefState[B]
 	if base, ok := spec.History.(GitHistoryModeCloneFrom); ok {
-		state, err := collectCloneRefs(runner, repository, string(base), payloads)
+		state, err := collectCloneRefs(runner, repository, index, string(base), payloads)
 		if err != nil {
 			return RepositorySnapshotOf[B]{}, err
 		}
@@ -455,7 +469,7 @@ func collectGitSnapshotInto[B repositoryPayloadBody](
 		for _, worktree := range linked {
 			linkedDirectories[worktree.directory] = struct{}{}
 		}
-		prepared, err := prepareLinkedWorktrees(runner, linked, cloneState != nil, &worktreeRefs, payloads)
+		prepared, err := prepareLinkedWorktrees(runner, linked, cloneState != nil, &worktreeRefs, &indexes, payloads)
 		if err != nil {
 			return RepositorySnapshotOf[B]{}, err
 		}
@@ -466,7 +480,7 @@ func collectGitSnapshotInto[B repositoryPayloadBody](
 		if cloneState != nil && cloneState.operation != nil {
 			unmergedPaths = cloneState.operation.unmergedPaths()
 		}
-		snapshot, err := collectGitContents(runner, &checkout, spec, identity, history, unmergedPaths,
+		snapshot, err := collectGitContents(runner, &checkout, index, spec, identity, history, unmergedPaths,
 			untrackedFiles, linkedDirectories, progress, payloads)
 		if err != nil {
 			return RepositorySnapshotOf[B]{}, err
@@ -1557,10 +1571,10 @@ type cloneRefState[B repositoryPayloadBody] struct {
 	temporaryRefs []string
 }
 
-func collectCloneRefs[B repositoryPayloadBody](runner GitCommandRunner, repository string, base string, payloads capturePayloads[B]) (cloneRefState[B], error) {
+func collectCloneRefs[B repositoryPayloadBody](runner GitCommandRunner, repository string, index snapshotTempFile, base string, payloads capturePayloads[B]) (cloneRefState[B], error) {
 	// An unfinished operation is part of the clone's work: it travels in the
 	// snapshot, and its objects in the bundle, like a stash entry's.
-	operation, err := operationCollect(runner, repository, payloads)
+	operation, err := operationCollect(runner, repository, index, payloads)
 	if err != nil {
 		return cloneRefState[B]{}, err
 	}
@@ -1749,24 +1763,24 @@ func selectGitHistory(runner GitCommandRunner, repository string, mode GitHistor
 // paths, which --diff-filter=u leaves out: Git describes one as "Unmerged
 // path", which `git apply` does not accept. The operation capture carries
 // those paths; the patch keeps everything else, such as the files a merge
-// staged cleanly. Git picks them out itself because their names, passed as
-// arguments, outgrow the 32,767 characters Windows allows a command line
-// (#2308).
-func collectStagedPatch[B repositoryPayloadBody](runner GitCommandRunner, repository string, payloads capturePayloads[B]) (B, error) {
-	command := GitCommand{Arguments: []string{"diff", "--binary", "--cached", "--no-ext-diff", "--diff-filter=u"}}
+// staged cleanly. Git picks them out of index, the copy the operation was
+// read from, because their names, passed as arguments, outgrow the 32,767
+// characters Windows allows a command line (#2308).
+func collectStagedPatch[B repositoryPayloadBody](runner GitCommandRunner, repository string, index snapshotTempFile, payloads capturePayloads[B]) (B, error) {
+	command := GitCommand{Arguments: []string{"diff", "--binary", "--cached", "--no-ext-diff", "--diff-filter=u"}, Env: index.env()}
 	return payloads.git(runner, repository, command, "collect staged Git patch")
 }
 
 // collectUnstagedPatch is the patch from the index to the working tree, which
 // carries each changed file as its bytes on disk (raw_worktree.go).
-func collectUnstagedPatch[B repositoryPayloadBody](runner GitCommandRunner, repository string, unmergedPaths []string, payloads capturePayloads[B]) (B, error) {
+func collectUnstagedPatch[B repositoryPayloadBody](runner GitCommandRunner, repository string, base snapshotTempFile, unmergedPaths []string, payloads capturePayloads[B]) (B, error) {
 	var empty B
 	objects, err := objectQuarantineCreate(runner, repository)
 	if err != nil {
 		return empty, err
 	}
 	defer objects.close()
-	index, work, err := unstagedTrees(runner, repository, unmergedPaths, objects.env)
+	index, work, err := unstagedTrees(runner, repository, base, unmergedPaths, objects.env)
 	if err != nil {
 		return empty, err
 	}
@@ -1778,10 +1792,10 @@ func collectUnstagedPatch[B repositoryPayloadBody](runner GitCommandRunner, repo
 // trees, leaving the unmerged paths out of both. The working tree is the
 // index with every path Git reports changed, staged or not, recorded as
 // `git stash create` records it, and then each changed file's blob replaced
-// by its bytes on disk (rawWorktreeTree). The new objects go where env
-// says.
-func unstagedTrees(runner GitCommandRunner, repository string, unmergedPaths []string, env [][2]string) (index string, work string, err error) {
-	temporary, err := privateIndex(runner, repository)
+// by its bytes on disk (rawWorktreeTree). base is the capture's copy of the
+// index, and the new objects go where env says.
+func unstagedTrees(runner GitCommandRunner, repository string, base snapshotTempFile, unmergedPaths []string, env [][2]string) (index string, work string, err error) {
+	temporary, err := copyIndex(base.path)
 	if err != nil {
 		return "", "", err
 	}
@@ -1816,14 +1830,10 @@ func unstagedTrees(runner GitCommandRunner, repository string, unmergedPaths []s
 		{"diff", "--name-only", "-z", "--no-renames"},
 		{"diff", "--cached", "--name-only", "-z", "--no-renames"},
 	} {
-		listed, err := gitSuccess(runner, repository, &GitCommand{Arguments: arguments}, "list the changed tracked files")
+		listed, err := gitSuccess(runner, repository, &GitCommand{Arguments: arguments, Env: base.env()}, "list the changed tracked files")
 		if err != nil {
 			return "", "", err
 		}
-		// The recorded paths decide what to leave out, as they did for the
-		// index tree, even when one has been resolved since. A path left out
-		// of only one of the two trees would make a patch that adds a file
-		// the restored checkout already has.
 		for _, path := range bytes.SplitAfter(listed, []byte{0}) {
 			if _, unmerged := leftOut[string(bytes.TrimSuffix(path, []byte{0}))]; !unmerged {
 				changed = append(changed, path...)
@@ -1850,6 +1860,8 @@ func unstagedTrees(runner GitCommandRunner, repository string, unmergedPaths []s
 func collectUntrackedTar[B repositoryPayloadBody](
 	runner GitCommandRunner,
 	repository string,
+	index snapshotTempFile,
+	unmergedPaths []string,
 	untrackedFiles UntrackedFiles,
 	linkedWorktrees map[string]struct{},
 	progress func(GitSnapshotProgress) error,
@@ -1859,10 +1871,20 @@ func collectUntrackedTar[B repositoryPayloadBody](
 	if untrackedFiles == UntrackedFilesExclude {
 		return empty, nil
 	}
-	untracked, err := gitBytes(runner, repository,
-		[]string{"ls-files", "--others", "--exclude-standard", "-z"}, nil, "list nonignored untracked files")
+	listed, err := gitSuccess(runner, repository, &GitCommand{
+		Arguments: []string{"ls-files", "--others", "--exclude-standard", "-z"}, Env: index.env(),
+	}, "list nonignored untracked files")
 	if err != nil {
 		return empty, err
+	}
+	// The operation found a file or nothing at each unmerged path. A file
+	// below one was made since, when the path became a directory, which the
+	// restored checkout cannot hold beside the conflicted file.
+	untracked, unmerged := listed[:0], unmergedSet(unmergedPaths)
+	for _, raw := range bytes.SplitAfter(listed, []byte{0}) {
+		if _, below := unmergedAncestor(unmerged, string(bytes.TrimSuffix(raw, []byte{0}))); !below {
+			untracked = append(untracked, raw...)
+		}
 	}
 	return payloads.write(func(output io.Writer) error {
 		return writeUntrackedTar(repository, untracked, linkedWorktrees, progress, output)
@@ -1872,6 +1894,7 @@ func collectUntrackedTar[B repositoryPayloadBody](
 func collectGitContents[B repositoryPayloadBody](
 	runner GitCommandRunner,
 	checkout *checkoutLocation,
+	index snapshotTempFile,
 	spec *GitCollectionSpec,
 	identity collectedGitIdentity,
 	history gitHistorySelection,
@@ -1894,12 +1917,12 @@ func collectGitContents[B repositoryPayloadBody](
 				history.bundle.bundleCommand(), "create committed delta bundle")
 		}
 	})
-	group.Go(func() { stagedPatch, stagedErr = collectStagedPatch(runner, repository, payloads) })
+	group.Go(func() { stagedPatch, stagedErr = collectStagedPatch(runner, repository, index, payloads) })
 	group.Go(func() {
-		unstagedPatch, unstagedErr = collectUnstagedPatch(runner, repository, unmergedPaths, payloads)
+		unstagedPatch, unstagedErr = collectUnstagedPatch(runner, repository, index, unmergedPaths, payloads)
 	})
 	group.Go(func() {
-		untrackedTar, untrackedErr = collectUntrackedTar(runner, repository, untrackedFiles, linkedWorktrees,
+		untrackedTar, untrackedErr = collectUntrackedTar(runner, repository, index, unmergedPaths, untrackedFiles, linkedWorktrees,
 			progress, payloads)
 	})
 	group.Wait()
@@ -1940,7 +1963,9 @@ type linkedWorktreeDirectory struct {
 // preparedWorktree is a linked worktree whose state has been read and whose
 // commits are held by temporary refs.
 type preparedWorktree[B repositoryPayloadBody] struct {
-	location   linkedWorktreeDirectory
+	location linkedWorktreeDirectory
+	// index is the capture's copy of the worktree's index.
+	index      snapshotTempFile
 	headCommit string
 	branch     *string
 	lockReason *string
@@ -2298,13 +2323,14 @@ func linkedWorktreeDirectoriesForHistory(runner GitCommandRunner, repository str
 // prepareLinkedWorktrees reads each worktree's HEAD, lock and (for a clone)
 // operation, and makes temporary refs so the committed bundle carries every
 // worktree's commits, including a detached HEAD that no branch holds. Each
-// ref is added to `temporaryRefs` as soon as it exists, so the caller
-// removes it on every path.
+// ref is added to `temporaryRefs`, and each index copy to `indexes`, as soon
+// as it exists, so the caller removes it on every path.
 func prepareLinkedWorktrees[B repositoryPayloadBody](
 	runner GitCommandRunner,
 	worktrees []linkedWorktreeDirectory,
 	captureOperations bool,
 	temporaryRefs *[]string,
+	indexes *[]snapshotTempFile,
 	payloads capturePayloads[B],
 ) ([]preparedWorktree[B], error) {
 	if len(worktrees) == 0 {
@@ -2367,9 +2393,14 @@ func prepareLinkedWorktrees[B repositoryPayloadBody](
 			return nil, err
 		}
 		*temporaryRefs = append(*temporaryRefs, pin)
+		copied, err := privateIndex(runner, directory)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", describe("copy the index"), err)
+		}
+		*indexes = append(*indexes, copied)
 		var operation *collectedOperation[B]
 		if captureOperations {
-			operation, err = operationCollect(runner, directory, payloads)
+			operation, err = operationCollect(runner, directory, copied, payloads)
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", describe("capture the Git operation"), err)
 			}
@@ -2383,6 +2414,7 @@ func prepareLinkedWorktrees[B repositoryPayloadBody](
 		}
 		prepared = append(prepared, preparedWorktree[B]{
 			location:   location,
+			index:      copied,
 			headCommit: headCommit,
 			branch:     branch,
 			lockReason: lockReason,
@@ -2480,12 +2512,12 @@ func collectLinkedWorktreeContent[B repositoryPayloadBody](
 	var stagedPatch, unstagedPatch, untrackedTar B
 	var stagedErr, unstagedErr, untrackedErr error
 	var group sync.WaitGroup
-	group.Go(func() { stagedPatch, stagedErr = collectStagedPatch(runner, directory, payloads) })
+	group.Go(func() { stagedPatch, stagedErr = collectStagedPatch(runner, directory, worktree.index, payloads) })
 	group.Go(func() {
-		unstagedPatch, unstagedErr = collectUnstagedPatch(runner, directory, unmergedPaths, payloads)
+		unstagedPatch, unstagedErr = collectUnstagedPatch(runner, directory, worktree.index, unmergedPaths, payloads)
 	})
 	group.Go(func() {
-		untrackedTar, untrackedErr = collectUntrackedTar(runner, directory, untrackedFiles, linkedWorktrees,
+		untrackedTar, untrackedErr = collectUntrackedTar(runner, directory, worktree.index, unmergedPaths, untrackedFiles, linkedWorktrees,
 			worktreeProgress, payloads)
 	})
 	group.Wait()

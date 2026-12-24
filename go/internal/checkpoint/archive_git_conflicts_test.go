@@ -2,6 +2,7 @@ package checkpoint
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -10,6 +11,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -201,48 +203,132 @@ func TestPatchesLeaveOutEveryKindOfConflict(t *testing.T) {
 	}
 }
 
-// resolvingGit resolves conflicts once the capture has read the operation
-// and before it collects the patches: in between, it lists the worktrees.
-type resolvingGit struct {
-	resolve func()
+// interruptedGit calls interrupt once, before the first command it matches.
+type interruptedGit struct {
+	SystemGit
+	matches   func(arguments []string) bool
+	interrupt func()
+	once      *sync.Once
 }
 
-func (g *resolvingGit) Run(repository string, command *GitCommand) (GitOutput, error) {
-	if g.resolve != nil && slices.Contains(command.Arguments, "worktree") {
-		g.resolve()
-		g.resolve = nil
+func (g interruptedGit) Run(repository string, command *GitCommand) (GitOutput, error) {
+	if g.matches(command.Arguments) {
+		g.once.Do(g.interrupt)
 	}
-	return SystemGit{}.Run(repository, command)
+	return g.SystemGit.Run(repository, command)
 }
 
 func TestConflictsResolvedDuringACaptureLeaveARestorableCheckpoint(t *testing.T) {
 	t.Parallel()
 	lab := newOperationLab(t)
-	paths := []string{"a.txt", "b.txt", "e.txt", "m.txt", "new.txt"}
-	conflictPaths(t, lab.source, paths...)
-	for _, path := range paths {
-		archiveWriteFile(t, filepath.Join(lab.source, path), []byte("<<<<<<< "+path+"\n"))
+	linked := filepath.Join(lab.source, "linked")
+	git(lab.source, "worktree", "add", "-q", "--detach", linked)
+	checkouts := []string{lab.source, linked}
+	paths := []string{"a.txt", "b.txt", "d.txt", "e.txt", "m.txt", "new.txt"}
+	for _, checkout := range checkouts {
+		conflictPaths(t, checkout, paths...)
+		for _, path := range paths {
+			archiveWriteFile(t, filepath.Join(checkout, path), []byte("<<<<<<< "+path+"\n"))
+		}
+		archiveWriteFile(t, filepath.Join(checkout, "untracked.txt"), []byte("untracked\n"))
 	}
-	runner := &resolvingGit{resolve: func() {
-		archiveWriteFile(t, filepath.Join(lab.source, "a.txt"), []byte("resolved a\n"))
-		operationStepOK(t, lab.source, "add", "a.txt", "new.txt")
-		archiveWriteFile(t, filepath.Join(lab.source, "new.txt"), []byte("edited again\n"))
-		operationStepOK(t, lab.source, "rm", "-q", "-f", "b.txt")
-		operationStepOK(t, lab.source, "rm", "-q", "--cached", "e.txt")
+	resolved := false
+	runner := interruptedGit{once: &sync.Once{}, matches: func(arguments []string) bool {
+		// Both operations have been read and no patch has been collected.
+		return arguments[0] == "update-ref" && strings.Contains(arguments[1], "/worktree-operation/")
+	}, interrupt: func() {
+		resolved = true
+		for _, checkout := range checkouts {
+			archiveWriteFile(t, filepath.Join(checkout, "a.txt"), []byte("resolved a\n"))
+			operationStepOK(t, checkout, "add", "a.txt", "new.txt", "untracked.txt")
+			archiveWriteFile(t, filepath.Join(checkout, "new.txt"), []byte("edited again\n"))
+			operationStepOK(t, checkout, "rm", "-q", "-f", "b.txt")
+			operationStepOK(t, checkout, "rm", "-q", "--cached", "e.txt")
+			// A directory takes the place of a conflicted file, with a staged
+			// file in one and an untracked file in the other.
+			for _, path := range []string{"d.txt", "m.txt"} {
+				operationStepOK(t, checkout, "rm", "-q", "-f", path)
+				if err := os.Mkdir(filepath.Join(checkout, path), 0o777); err != nil {
+					t.Fatal(err)
+				}
+				archiveWriteFile(t, filepath.Join(checkout, path, "below"), []byte("below\n"))
+			}
+			operationStepOK(t, checkout, "add", "d.txt/below")
+		}
 	}}
-	restored, snapshot := conflictRoundTrip(t, lab, runner)
-	if runner.resolve != nil || len(snapshot.Metadata.GitOperation.Unmerged) != 3*len(paths) {
-		t.Fatalf("the conflicts were not resolved after the operation was read: %+v", snapshot.Metadata.GitOperation)
+	restored, _ := conflictRoundTrip(t, lab, runner)
+	if !resolved {
+		t.Fatal("the conflicts were not resolved during the capture")
 	}
-	// The files are the conflicted ones the operation recorded.
-	for _, path := range paths {
-		if got := archiveReadFile(t, filepath.Join(restored, path)); string(got) != "<<<<<<< "+path+"\n" {
-			t.Fatalf("%s = %q", path, got)
+	// The checkpoint holds the index and the conflicted files as they were
+	// when the capture read the operation.
+	for _, relative := range []string{"", "linked"} {
+		checkout := filepath.Join(restored, relative)
+		for _, path := range paths {
+			if got := archiveReadFile(t, filepath.Join(checkout, path)); string(got) != "<<<<<<< "+path+"\n" {
+				t.Fatalf("%s = %q", path, got)
+			}
+		}
+		if got := archiveReadFile(t, filepath.Join(checkout, "untracked.txt")); string(got) != "untracked\n" {
+			t.Fatalf("untracked.txt = %q", got)
+		}
+		if staged := gitLine(checkout, "diff", "--cached", "--name-only"); staged != "" {
+			t.Fatalf("staged paths %q", staged)
 		}
 	}
-	if got, want := gitLine(restored, "ls-files", "-s", "a.txt", "b.txt", "e.txt", "new.txt"),
-		gitLine(lab.source, "ls-files", "-s", "a.txt", "b.txt", "e.txt", "new.txt"); got != want {
-		t.Fatalf("restored index:\n%s\nwant:\n%s", got, want)
+}
+
+func TestACancelledCaptureLeavesNoIndexCopies(t *testing.T) {
+	t.Parallel()
+	for name, argument := range map[string]string{
+		"while reading the operation":     "--unmerged",
+		"while collecting staged patches": "--diff-filter=u",
+		"while listing untracked files":   "--others",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			lab := newOperationLab(t)
+			linked := filepath.Join(lab.source, "linked")
+			git(lab.source, "worktree", "add", "-q", "--detach", linked)
+			directories := []string{gitLine(lab.source, "rev-parse", "--absolute-git-dir"), gitLine(linked, "rev-parse", "--absolute-git-dir")}
+			for _, checkout := range []string{lab.source, linked} {
+				conflictPaths(t, checkout, "a.txt")
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			copies := func() []string {
+				var found []string
+				for _, directory := range directories {
+					entries, err := os.ReadDir(directory)
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, entry := range entries {
+						if strings.HasPrefix(entry.Name(), ".tmp") {
+							found = append(found, filepath.Join(directory, entry.Name()))
+						}
+					}
+				}
+				return found
+			}
+			var during []string
+			_, err := CollectGitSnapshot(interruptedGit{SystemGit: SystemGit{Context: ctx}, once: &sync.Once{},
+				matches: func(arguments []string) bool { return slices.Contains(arguments, argument) },
+				interrupt: func() {
+					during = copies()
+					cancel()
+				},
+			}, lab.source, &GitCollectionSpec{ID: "repo", RelativeDestination: "repo", History: GitHistoryModeCloneFrom(lab.base)})
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("capture error %v", err)
+			}
+			if len(during) == 0 {
+				t.Fatal("the capture had no index copy when it was cancelled")
+			}
+			if left := copies(); len(left) > 0 {
+				t.Fatalf("index copies left behind: %q", left)
+			}
+		})
 	}
 }
 
