@@ -1232,15 +1232,17 @@ func (c *Controller) executeCrossTargetMove(ctx context.Context, admission *core
 // nothing changes them while the Move owns the session. A Move that an earlier
 // release accepted has already lost them; its line is then worded from
 // accepted, which is nil when that release has recorded the line itself.
+// Where the destination runs decides: its target may have been removed from the
+// configuration or changed since it started.
 func (c *Controller) commitMoveDestinationOwns(operation *core.MoveOperation, destination *core.SessionRecord, accepted *core.SessionRecord) error {
 	stored, err := store.LoadSessionRecord(destination.ID)
 	if err != nil {
 		return err
 	}
-	target := c.Config.Targets[destination.TargetTemplateID]
-	dropped := moveDestinationNotice(target, stored)
+	bare := core.TargetLocatorIsBare(destination.Target)
+	dropped := moveDestinationNotice(bare, stored)
 	if dropped == nil {
-		dropped = moveDestinationNotice(target, accepted)
+		dropped = moveDestinationNotice(bare, accepted)
 	}
 	if err := store.CommitMoveDestinationOwns(operation, destination, dropped); err != nil {
 		return err

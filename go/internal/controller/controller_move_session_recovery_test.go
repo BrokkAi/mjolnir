@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -454,9 +455,10 @@ func TestAMoveAcceptedByAnEarlierReleaseStillSaysWhichSettingsItDropped(t *testi
 	session := store.CheckpointTestSession("earlier-release-move")
 	session.State = core.SessionStateRunning
 	session.TargetTemplateID = "local-bare"
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(t.TempDir(), session.ID)}
 	session.ResourceAllocation, session.AdditionalMounts = nil, nil
 	requireNoError(t, store.SaveSession(&session))
-	controller := Controller{Config: core.Config{Targets: map[string]core.TargetTemplate{"local-bare": core.TargetTemplateLocalBare{}}}}
+	controller := Controller{State: core.NewStateState()}
 	accepted := session
 	accepted.ResourceAllocation = core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 8 << 30}
 	operation := SourceRecoveryOperation(&session)

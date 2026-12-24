@@ -359,6 +359,7 @@ exit 0
 		defer func() { ec2KeepS3Hooks.loadConfig = old; ec2KeepS3Hooks.restoreViaWorker = oldRestore }()
 	}
 	var restoreErr error
+	var settingsNotices []store.SessionNotice
 	store.WorkerTestScopeAsync(ctx, sessionID, func(ctx context.Context) struct{} {
 		if resumedOnBare {
 			_, restoreErr = controller.ResumeSessionControlled(ctx, sessionID, profileID, "local-bare", store.SessionResumeOptions{}, core.ProcessExecutor{})
@@ -379,7 +380,16 @@ exit 0
 			destination := *controller.State.Sessions.GetShared(sessionID)
 			core.MoveMachineStep(&operation, core.MoveMachineEventDestinationIdentified(&destination))
 			core.MoveMachineStep(&operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindDestinationReady})
-			restoreErr = controller.commitMoveDestinationOwns(&operation, &destination, operation.RecoverySession)
+			requireNoError(t, controller.commitMoveDestinationOwns(&operation, &destination, operation.RecoverySession))
+			settingsNotices, err = store.LoadSessionNotices(sessionID)
+			requireNoError(t, err)
+			operation.Queue = core.ResumeQueueDispositionStart
+			content, err := json.Marshal(textPrompt("queued before the Move")[0])
+			requireNoError(t, err)
+			operation.SourceSnapshot = &core.MoveSourceSnapshot{QueuedPrompts: []core.CanonicalQueuedPrompt{{
+				CommandID: "queued-before-move", Content: []json.RawMessage{content}, QueuedAtMs: 1,
+			}}}
+			restoreErr = controller.admitMoveQueue(ctx, &operation, core.ProcessExecutor{})
 			return struct{}{}
 		}
 		owner, err := store.Require(ctx, sessionID)
@@ -587,13 +597,14 @@ exit 0
 		requireNoError(t, err)
 		defer relay.Close()
 		if movedToBare {
-			// The daemon gives the worker each queued line under its command ID.
-			notices, err := store.LoadSessionNotices(sessionID)
+			remaining, err := store.LoadSessionNotices(sessionID)
 			requireNoError(t, err)
-			for _, notice := range notices {
-				_, err := relay.Submit(ctx, notice.CommandID, core.RecordNoticeOf(*notice.Words))
-				requireNoError(t, err)
+			if len(settingsNotices) != 1 || len(remaining) != 0 {
+				t.Fatalf("queued %+v, and %+v remains after the queue was admitted", settingsNotices, remaining)
 			}
+			// A daemon that stopped before it deleted the row delivers it again.
+			_, err = relay.Submit(ctx, settingsNotices[0].CommandID, settingsNotices[0].Command())
+			requireNoError(t, err)
 		}
 		if resumedOnBare {
 			// Hard-won: #2491: a line given to the same worker again was recorded twice.
@@ -676,6 +687,18 @@ exit 0
 			if settingsNotice != "" && (mentions(projection, settingsNotice) != 1 || mentions(projection, "container size") != 1) {
 				t.Fatalf("want one line %q: %#v", settingsNotice, projection.Transcript)
 			}
+			if movedToBare {
+				position := func(text string) int {
+					return slices.IndexFunc(projection.Transcript, func(item *core.TranscriptItem) bool {
+						encoded, err := core.SerdeJSON(item)
+						requireNoError(t, err)
+						return strings.Contains(string(encoded), text)
+					})
+				}
+				if line, prompt := position(settingsNotice), position("queued before the Move"); prompt < 0 || line > prompt {
+					t.Fatalf("the settings line is item %d and the queued prompt item %d", line, prompt)
+				}
+			}
 			// The person sees one line about the stopped sub-agent.
 			wantStopped := 0
 			if stoppedSubagents == freshNativeStoppedSubagentsOne {
@@ -733,7 +756,8 @@ func TestRestoreFencesOldGenerationWithAndWithoutRebuild(t *testing.T) {
 }
 
 // The Move restores its destination while the session still has the settings
-// saved. The conversation gets the Move's line and not the Resume's.
+// saved. The conversation gets the Move's line and not the Resume's, once and
+// before the queued work that the destination starts.
 //
 // Hard-won: live Move to bare omitted its dropped-settings transcript notice.
 func TestMoveToBareRecordsDroppedSettingsInTranscript(t *testing.T) {

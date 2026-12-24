@@ -25,7 +25,7 @@ import (
 func TestMoveToANewBareEnvironmentDropsContainerSettingsWhenTheDestinationTakesOver(t *testing.T) { //nolint:tparallel // the defers run only in the serial child; the parent runs parallel subtests
 	skipLocalBareOnWindows(t)
 	const marker = "MJ_BARE_SETTINGS_FLOW"
-	flows := []string{"destination ready", "cancelled", "failed"}
+	flows := []string{"destination ready", "target removed", "target now a container", "cancelled", "failed"}
 	flow, isChild := os.LookupEnv(marker)
 	if !isChild {
 		for _, flow := range flows {
@@ -72,7 +72,7 @@ func TestMoveToANewBareEnvironmentDropsContainerSettingsWhenTheDestinationTakesO
 	admission := store.SessionAdmission(record.ID)
 	outcome, err := ctl.MoveSessionManagedControlledWithAdmission(ctx, &admission, catalog, core.MoveSessionRequest{Preparation: preparation, AcknowledgeInterruption: true}, nil, executor, &channels.Control, func() {
 		switch flow {
-		case "destination ready":
+		case "destination ready", "target removed", "target now a container":
 			executor.Shutdown.Store(true)
 			executor.Cancelled.Store(true)
 		case "cancelled":
@@ -83,8 +83,8 @@ func TestMoveToANewBareEnvironmentDropsContainerSettingsWhenTheDestinationTakesO
 		}
 	}, controller.LifecycleWorker{})
 	moveSessionMust(t, err)
-	want := map[string]string{"destination ready": "interrupted"}[flow]
-	if want == "" {
+	want := "interrupted"
+	if flow == "cancelled" || flow == "failed" {
 		want = flow
 	}
 	if outcome.Outcome != want {
@@ -104,7 +104,7 @@ func TestMoveToANewBareEnvironmentDropsContainerSettingsWhenTheDestinationTakesO
 			t.Fatalf("stored %+v, %+v and %+v, want %+v, %+v and %+v", stored.ResourceAllocation, stored.AdditionalMounts, queued, size, mounts, notices)
 		}
 	}
-	if flow != "destination ready" {
+	if want != "interrupted" {
 		expect(record.ResourceAllocation, record.AdditionalMounts)
 		return
 	}
@@ -133,6 +133,14 @@ func TestMoveToANewBareEnvironmentDropsContainerSettingsWhenTheDestinationTakesO
 	destination.State = core.SessionStateRunning
 	moveSessionMust(t, store.SaveLifecycleSession(&destination))
 
+	// Recovery adopts the destination that runs, whatever its target is now.
+	switch flow {
+	case "target removed":
+		delete(ctl.Config.Targets, bare)
+	case "target now a container":
+		ctl.Config.Targets[bare] = ctl.Config.Targets[record.TargetTemplateID]
+	}
+	moveSessionMust(t, ctl.Config.Save())
 	next, err := controller.ControllerLoad()
 	moveSessionMust(t, err)
 	manager, err := sessionruntime.SpawnSessionManager(ctx)

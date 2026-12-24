@@ -667,7 +667,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 		queue, lockedQueue := core.RetryQueue(request.Queue, retry)
 		updatesRetryPolicy := retry != nil &&
 			!prepareOptionalPolicyEqual(retry.Selection.Subagents, checked.Selection.Subagents)
-		dropped := moveDestinationNotice(c.Config.Targets[*checked.Selection.TargetTemplateID], &source)
+		dropped := moveDestinationNotice(core.IsBareProjectTarget(c.Config.Targets[*checked.Selection.TargetTemplateID]), &source)
 		if retry == nil && moveChangesNothing(&source, &checked.Selection) {
 			if err := c.acceptMoveWithExpectedProvider(&prepared.Selection, request.ExpectedProvider, func() error {
 				return store.AcceptUnchangedMove(prepared.OperationID, &checked.Selection, dropped)

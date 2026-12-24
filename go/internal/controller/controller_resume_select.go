@@ -159,6 +159,17 @@ type droppedSettings struct {
 	mounts []string
 }
 
+// containerOnlySettings is the part of a session's saved settings that applies
+// in a container alone.
+func containerOnlySettings(size core.SessionResourceAllocation, mounts []core.AdditionalMount) droppedSettings {
+	_, inContainer := size.(core.SessionResourceAllocationContainer)
+	dropped := droppedSettings{size: inContainer}
+	for _, mount := range mounts {
+		dropped.mounts = append(dropped.mounts, mount.Source)
+	}
+	return dropped
+}
+
 func (d droppedSettings) any() bool { return d.size || len(d.mounts) > 0 }
 
 // moveNotice says that the session lost the settings: a Move removes them.
@@ -192,12 +203,12 @@ func (d droppedSettings) resumeNotice() (l10n.Message, bool) {
 }
 
 func destinationSettingsOf(target core.TargetTemplate, inheritedSize core.SessionResourceAllocation, inheritedMounts []core.AdditionalMount, requestedSize core.SessionResourceAllocation, requestedMounts *[]core.AdditionalMount) (core.SessionResourceAllocation, []core.AdditionalMount, droppedSettings) {
-	bare := core.IsBareProjectTarget(target)
-	_, inheritedContainer := inheritedSize.(core.SessionResourceAllocationContainer)
-	dropped := droppedSettings{size: bare && requestedSize == nil && inheritedContainer}
-	if bare && requestedMounts == nil {
-		for _, mount := range inheritedMounts {
-			dropped.mounts = append(dropped.mounts, mount.Source)
+	var dropped droppedSettings
+	if core.IsBareProjectTarget(target) {
+		dropped = containerOnlySettings(inheritedSize, inheritedMounts)
+		dropped.size = dropped.size && requestedSize == nil
+		if requestedMounts != nil {
+			dropped.mounts = nil
 		}
 	}
 	size := requestedSize
@@ -782,15 +793,14 @@ func (c *Controller) ensureMirrorSessionOwnedBy(source restoreSource, sessionID 
 	return ensureMirrorCheckoutOwned(source, checkout)
 }
 
-// moveDestinationNotice words the settings a Move of source to target removes.
-// source is the record from before the Move removes them. It is nil when the
-// Move removes nothing.
-func moveDestinationNotice(target core.TargetTemplate, source *core.SessionRecord) *l10n.Message {
-	if source == nil {
+// moveDestinationNotice words the settings a Move of source removes when its
+// destination is bare. source is the record from before the Move removes them.
+// It is nil when the Move removes nothing.
+func moveDestinationNotice(bare bool, source *core.SessionRecord) *l10n.Message {
+	if !bare || source == nil {
 		return nil
 	}
-	_, _, dropped := destinationSettings(target, source.ResourceAllocation, slices.Clone(source.AdditionalMounts), nil, nil)
-	if notice, ok := dropped.moveNotice(); ok {
+	if notice, ok := containerOnlySettings(source.ResourceAllocation, source.AdditionalMounts).moveNotice(); ok {
 		return &notice
 	}
 	return nil

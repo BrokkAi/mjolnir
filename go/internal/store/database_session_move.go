@@ -271,7 +271,7 @@ func AcceptUnchangedMove(operationID string, selection *core.MoveSelection, drop
 // delivers it under the Move's own command ID, so it is recorded once.
 func updateMoveRequests(tx *Transaction, operationID string, selection *core.MoveSelection, dropped *l10n.Message) error {
 	if dropped != nil {
-		if _, err := insertSessionNoticeAs(tx, operationID+"-settings-notice", selection.SessionID, dropped.English(), dropped); err != nil {
+		if _, err := insertSessionNoticeAs(tx, core.MoveSettingsNoticeCommandID(operationID), selection.SessionID, dropped.English(), dropped); err != nil {
 			return err
 		}
 	}
