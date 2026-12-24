@@ -9,6 +9,7 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -870,12 +871,16 @@ func replayArchivedQueue(ctx context.Context, relay *sessionruntime.StandaloneSe
 	return nil
 }
 
+// recordResumeNotice records a line about this restore. The command ID names
+// the worker's store, which every restore creates anew, and the line: the same
+// worker records it once, and a later restore records its own.
 func recordResumeNotice(ctx context.Context, relay *sessionruntime.StandaloneSession, notice l10n.Message) error {
-	commandID, err := core.NewCommandID("resume-notice")
-	if err != nil {
-		return err
+	storeID := relay.OperationalState().StoreID
+	if storeID == nil {
+		return errors.New("the restored worker reports no store identity")
 	}
-	_, err = relay.Submit(ctx, commandID, core.RecordNoticeOf(notice))
+	line := sha256.Sum256([]byte(notice.English()))
+	_, err := relay.Submit(ctx, fmt.Sprintf("resume-notice-%s-%x", *storeID, line[:8]), core.RecordNoticeOf(notice))
 	return err
 }
 
