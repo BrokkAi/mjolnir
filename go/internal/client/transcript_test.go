@@ -580,7 +580,7 @@ func TestParkedOutputPreservesEntryReuseAcrossPrefixAndTail(t *testing.T) {
 		t.Fatal("an unchanged entry was rebuilt")
 	}
 	split := len(session.Transcript) - TailSeedItems
-	entries := MaterializedPrefixEntries(session.Transcript[:split], 301)
+	entries := TranscriptEntriesReusing(session.Transcript[:split], 301, nil)
 	entries = append(entries, MaterializedChatEntriesReusing(&session, split, nil)...)
 	count := 0
 	for _, entry := range entries {

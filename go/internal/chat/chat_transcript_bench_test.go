@@ -71,12 +71,9 @@ func BenchmarkLongConversationFrame(b *testing.B) {
 				b.StopTimer()
 				chat := ChatStateFromMaterializedTail(session, nil, nil)
 				draw(chat, 240)
-				pending := pendingPrefixOf(session, chat.unconvertedPrefix)
-				prefix := client.MaterializedPrefixEntries(pending.items, pending.frontier)
+				history := convertedHistory(chat)
 				b.StartTimer()
-				if !chat.spliceTranscriptPrefix(prefix) {
-					b.Fatal("the prefix was refused")
-				}
+				applyChatIoUpdate(chat, history)
 				draw(chat, 240)
 			}
 		})
