@@ -221,6 +221,14 @@ To see it today: set `language = "fr"` in `config.toml`, start `mj` (or open the
   Rationale: the second part of #2447. The relay observation and the stored body are decoded leniently, so an older reader shows the English text. The canonical body in an archive is decoded strictly, so an archive that holds a reply's words declares schema 20, as one with a system line's words declares schema 19. The session's own worker packs that archive, and an older worker would refuse the field, so only the worker's own event may put words on a user row: the daemon must not add them to a row it writes itself.
   Date/Author: 2026-12-24, Claude.
 
+- Decision: the text of an item in the API's transcript (`GET /sessions/{id}/transcript`) is English whatever `Accept-Language` says, and `mj transcript` words what it prints from the item's `body`. `core.TranscriptBodyWords` is the one place that says whether a row has words. Earlier history (`GET /sessions/{id}/history`, a native agent's history and the terminal's reader) is what a person reads, so `client.HistoryEntries` takes the reader's language.
+  Rationale: agents read `text`, and a caller's HTTP library can state a language nobody chose (#2524).
+  Date/Author: 2026-12-24, Claude.
+
+- Decision: a review in progress is worded for each client. `RuntimeReviewView.StatusWords` and `VerdictView.Words` sit beside the English and are never sent; `RuntimeReviewView.In` words the status, the reviewers' names, the failure and the questions for the terminal's feed, the viewer's rows and `GET /sessions/{id}/review`. A reviewer's `state` and a verdict's `kind` are fixed words a client matches, so each client names them. A group that fails keeps the words of every failure. A notice that shortens a failure cuts the errors it quotes (`Message.WithQuotes`), never a worded sentence.
+  Rationale: a notice is stored and worded later, so it cannot be shortened after it is translated (#2524).
+  Date/Author: 2026-12-24, Claude.
+
 - Decision: the canonical (archive) transcript body does not carry `Words`. `CanonicalTranscriptBodySystem` is decoded strictly, and archives move between hosts that may run different builds, so adding a field there would make an older build refuse the archive. A conversation restored from an archive shows its recorded notices in English.
   Rationale: a one-way degradation of old history is better than an archive an older host cannot read; revisit when archives gain a versioned field.
   Date/Author: 2026-12-11, Claude.

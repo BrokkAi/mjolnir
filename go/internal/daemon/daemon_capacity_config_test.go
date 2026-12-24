@@ -276,13 +276,13 @@ func TestSameHostMoveChargesItsSourceBeforeTheFeedKnowsTheDestination(t *testing
 		})
 		return struct{}{}
 	})
-	lease, held, err := fixture.state.reserveContainerCapacityForMove(t.Context(), &core.MoveSessionRequest{
+	capacity, admitted, err := fixture.state.reserveContainerCapacityForMove(t.Context(), &core.MoveSessionRequest{
 		Preparation: core.MovePreparation{Selection: core.MoveSelection{SessionID: source.ID, TargetTemplateID: ptrTo("destination"), ResourceAllocation: container(2, 4<<30)}},
 	})
-	if err != nil || !held {
-		t.Fatalf("held = %v, err = %v", held, err)
+	if err != nil || !admitted {
+		t.Fatalf("admitted = %v, err = %v", admitted, err)
 	}
-	defer lease.Drop()
+	defer capacity.Drop()
 	reservation := fixture.state.containerCapacityReservations()[source.ID]
 	if reservation.hostID != "ssh:shared" {
 		t.Fatalf("reservation = %+v", reservation)

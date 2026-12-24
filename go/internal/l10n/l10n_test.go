@@ -108,6 +108,10 @@ func TestEveryCatalogTranslatesEveryMessageOfTheSource(t *testing.T) {
 			if want, got := edges(english), edges(translated); want != got {
 				t.Errorf("%s: %q and its translation %q do not start and end with the same spaces", catalog.language, english, translated)
 			}
+			// Hard-won: #2567: an encoding that lost accented letters left "?" in their place.
+			if strings.Count(translated, "?") > strings.Count(english, "?") || strings.ContainsRune(translated, '\uFFFD') {
+				t.Errorf("%s: the translation %q of %q has a \"?\" the English does not, or U+FFFD: characters were lost", catalog.language, translated, english)
+			}
 		}
 		for key, entry := range source.Messages {
 			if entry.Other == "" {
