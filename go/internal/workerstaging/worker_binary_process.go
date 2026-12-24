@@ -954,27 +954,28 @@ func (p *WorkerProbe) UnmarshalJSON(data []byte) error {
 	if err != nil {
 		return err
 	}
-	// A worker writes its records before it releases the root's lock, so once
-	// the lock is free its records are final, but the first read may predate
-	// the last of them. Take the second read when either read shows that the
-	// launch it describes had started before the lock was seen free, or has
-	// recorded its exit. Any other launch claimed the root since and may be
-	// alive.
+	// The first read decides which launches this probe may judge. A launch in
+	// it had taken the root's lock before the lock was seen free, so it has
+	// finished and its records are final, but the first read may predate the
+	// last of them: take each from the second read. A launch only in the second
+	// read may have taken the lock since and still hold it, even with an exit
+	// record, because a worker writes that before it shuts down. Calling it
+	// dead would race with its restart, so the next probe reports it.
 	if final := wire.Final; final != nil && len(*wire.Pids) == 0 && wire.HolderError == "" {
 		finalExit, err := decodeExit(final.Exit)
 		if err != nil {
 			return err
 		}
-		if final.Startup == nil {
-			// The worker failed before its first startup step, or a later
-			// launch has cleared the step since.
-			if finalExit != nil {
-				exit = finalExit
-			}
-		} else if launch := final.Startup.LaunchID; startup != nil && startup.LaunchID == launch ||
-			exit != nil && exit.LaunchID == launch ||
-			finalExit != nil && finalExit.LaunchID == launch {
-			startup, exit = final.Startup, finalExit
+		finished := func(launch string) bool {
+			return wire.Startup != nil && wire.Startup.LaunchID == launch || exit != nil && exit.LaunchID == launch
+		}
+		takeStartup := final.Startup != nil && finished(final.Startup.LaunchID)
+		takeExit := finalExit != nil && finished(finalExit.LaunchID)
+		if takeStartup {
+			startup = final.Startup
+		}
+		if takeExit {
+			exit = finalExit
 		}
 	}
 	*p = WorkerProbe{Startup: startup, Exit: exit, Pids: *wire.Pids, Holder: wire.Holder, HolderError: wire.HolderError}

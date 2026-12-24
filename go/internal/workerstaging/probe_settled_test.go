@@ -46,16 +46,15 @@ func TestProbingAWorkerThatExitsDuringTheProbeReadsItsLastRecords(t *testing.T) 
 			duringStartup: startup("a", lastStep),
 			launch:        "a", step: lastStep, exitLaunch: "a",
 		},
+		// The script cannot tell whether a launch that is only in the second
+		// read claimed the root before or after the holder answered. Reporting
+		// it could call a worker dead that is starting or still holds the lock.
 		"starts and exits after both reads": {
 			duringStartup: startup("a", lastStep), duringExit: exit("a"),
-			launch: "a", step: lastStep, exitLaunch: "a",
 		},
 		"exits before its first startup step": {
 			duringExit: exit("a"),
-			exitLaunch: "a",
 		},
-		// Reporting a launch that claimed the root after the holder answered
-		// would call a worker that is starting dead.
 		"another launch starts": {
 			startup:       startup("a", "durable-relay"),
 			duringStartup: startup("b", "start"),
@@ -100,17 +99,47 @@ func TestProbingAWorkerThatExitsDuringTheProbeReadsItsLastRecords(t *testing.T) 
 		})
 	}
 
-	// An unanswered holder question does not say that the lock is free, so
-	// nothing makes the second read final.
-	t.Run("the holder is unknown", func(t *testing.T) {
-		var probe WorkerProbe
-		if err := json.Unmarshal(fmt.Appendf(nil,
-			`{"startup":%s,"exit":null,"pids":[],"holder":"unknown","holder_error":"denied","final":{"exit":%s,"startup":%s}}`,
-			startup("a", "durable-relay"), exit("a"), startup("a", lastStep)), &probe); err != nil {
-			t.Fatal(err)
-		}
-		requireProbeRecords(t, &probe, "a", "durable-relay", "")
-	})
+	// Nothing runs between the second read's two records, so these cases are
+	// the printed document itself.
+	for name, test := range map[string]struct {
+		startup, exit, holder    string
+		finalExit, finalStartup  string
+		launch, step, exitLaunch string
+	}{
+		"another launch starts between the last two reads": {
+			startup: startup("a", lastStep), exit: "null",
+			finalExit: exit("a"), finalStartup: startup("b", "start"),
+			launch: "a", step: lastStep, exitLaunch: "a",
+		},
+		"another launch has removed only the exit record": {
+			startup: startup("a", "durable-relay"), exit: exit("a"),
+			finalExit: "null", finalStartup: startup("a", lastStep),
+			launch: "a", step: lastStep, exitLaunch: "a",
+		},
+		// b claimed the root after the holder answered. It has recorded its
+		// exit but holds the lock until it has shut down.
+		"another launch is still shutting down": {
+			startup: startup("a", lastStep), exit: exit("a"),
+			finalExit: exit("b"), finalStartup: startup("b", lastStep),
+			launch: "a", step: lastStep, exitLaunch: "a",
+		},
+		// An unanswered holder question does not say that the lock is free, so
+		// nothing makes the second read final.
+		"the holder is unknown": {
+			startup: startup("a", "durable-relay"), exit: "null", holder: `"holder":"unknown","holder_error":"denied",`,
+			finalExit: exit("a"), finalStartup: startup("a", lastStep),
+			launch: "a", step: "durable-relay",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var probe WorkerProbe
+			if err := json.Unmarshal(fmt.Appendf(nil, `{"startup":%s,"exit":%s,"pids":[],%s"final":{"exit":%s,"startup":%s}}`,
+				test.startup, test.exit, test.holder, test.finalExit, test.finalStartup), &probe); err != nil {
+				t.Fatal(err)
+			}
+			requireProbeRecords(t, &probe, test.launch, test.step, test.exitLaunch)
+		})
+	}
 }
 
 // A launch that claims the root removes the records of the one before it. A
