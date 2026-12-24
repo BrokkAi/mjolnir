@@ -86,14 +86,21 @@ type GitOutput struct {
 	Stderr []byte
 }
 
-// NonInteractiveGitEnv is environment that keeps a Git child from waiting on
-// a person. No command run through SystemGit has an operator watching its
-// terminal - a checkpoint export shares the controller's - so a credential
-// prompt or a promisor lazy fetch would hold the command open until its
-// caller's deadline. Both have to fail fast instead.
-var NonInteractiveGitEnv = [2][2]string{
+// RunnerGitEnv is the environment every GitCommandRunner gives its Git
+// commands.
+//
+// No command has an operator watching its terminal - a checkpoint export
+// shares the controller's - so a credential prompt or a promisor lazy fetch
+// would hold the command open until its caller's deadline. Both have to fail
+// fast instead.
+//
+// GIT_DIFF_OPTS is cleared because it overrides even an explicit number of
+// context lines, also in the patches `git stash apply` makes for itself, and
+// `git apply` refuses a patch without context.
+var RunnerGitEnv = [...][2]string{
 	{"GIT_TERMINAL_PROMPT", "0"},
 	{"GIT_NO_LAZY_FETCH", "1"},
+	{"GIT_DIFF_OPTS", ""},
 }
 
 // SystemGit runs the host's `git` executable.
@@ -163,12 +170,8 @@ func HostGitArguments(arguments []string) []string {
 // by a native program as a glob, so `[` in a path made a pattern:
 // `git submodule update -- 'sub[0]'` initialized the module at sub0. Its
 // noglob option turns the expansion off.
-//
-// GIT_DIFF_OPTS is cleared because it overrides even an explicit number of
-// context lines, also in the patches `git stash apply` makes for itself, and
-// `git apply` refuses a patch without context.
 func hostGitEnvironment() []string {
-	environment := append(os.Environ(), "GIT_DIFF_OPTS=")
+	environment := os.Environ()
 	if runtime.GOOS != "windows" {
 		return environment
 	}
@@ -180,7 +183,7 @@ func prepareGitCommand(repository string, command *GitCommand) *exec.Cmd {
 	process.Dir = repository
 	// Later entries win in os/exec, as later `Command::env` calls do in Rust.
 	process.Env = hostGitEnvironment()
-	for _, pair := range NonInteractiveGitEnv {
+	for _, pair := range RunnerGitEnv {
 		process.Env = append(process.Env, pair[0]+"="+pair[1])
 	}
 	for _, pair := range command.Env {
@@ -4526,17 +4529,18 @@ func sessionPatch(runner GitCommandRunner, repository string, base string, paths
 	return core.LossyUTF8(patch), nil
 }
 
+// sessionPatchBytes is the patch from base to the working tree. diff-index
+// ignores the settings that make `git diff` write a patch `git apply` refuses
+// (patchFormat), and never writes the user's index. Edits inside a submodule
+// are left out: a patch cannot carry them, and Git would only add "-dirty" to
+// the submodule's commit.
 func sessionPatchBytes(runner GitCommandRunner, repository string, base string, paths []string) ([]byte, error) {
-	arguments := slices.Clone(sessionDiffConfig[:])
+	var arguments []string
 	if paths != nil {
 		arguments = append(arguments, "--literal-pathspecs")
 	}
-	arguments = append(arguments, "diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=dirty", base, "--")
-	if paths != nil {
-		arguments = append(arguments, paths...)
-	} else {
-		arguments = append(arguments, ":/")
-	}
+	arguments = append(arguments, "diff-index", "-p", "--binary", "--no-ext-diff", "--ignore-submodules=dirty", "-M", base, "--")
+	arguments = append(arguments, paths...)
 	return gitBytesOwned(runner, repository, arguments, "diff tracked session paths")
 }
 

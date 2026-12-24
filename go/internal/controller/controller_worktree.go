@@ -1842,8 +1842,8 @@ func (e *executorGit[E]) Run(repository string, command *checkpoint.GitCommand) 
 	if !local && (len(command.Stdin) != 0 || len(command.Env) != 0) {
 		return checkpoint.GitOutput{}, errors.New("a target Git command takes no standard input or extra environment")
 	}
-	environment := make([][2]string, 0, len(checkpoint.NonInteractiveGitEnv)+1)
-	for _, entry := range checkpoint.NonInteractiveGitEnv {
+	environment := make([][2]string, 0, len(checkpoint.RunnerGitEnv)+1)
+	for _, entry := range checkpoint.RunnerGitEnv {
 		environment = append(environment, entry)
 	}
 	// Git on this computer inherits an operator's command exactly; Git on
