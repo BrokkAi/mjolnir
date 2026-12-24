@@ -207,7 +207,8 @@ that reach Mjolnir from any harness. A local Wolf Defender Jev model can
 approve short actions it scores as strongly aligned with your task. Other
 actions go to the configured direct utility model, or to a separate review
 on the session's harness and model when none is configured. These reviewers
-receive bounded project instructions from `AGENTS.md`. Any profile can
+receive bounded project instructions from `AGENTS.md` as context, not as your
+authorization. Any profile can
 [turn it off](#turn-off-the-mjolnir-guardian).
 Muse's native guardian is
 muse-acp's auto-review, or Muse's own approval judge on a `muse-native`
@@ -801,6 +802,27 @@ The name must be ASCII letters, digits, `-` or `_`, as `codex -p` requires.
 When the named file is missing or does not parse, the profile is unusable and
 `mj doctor` and every launch say so. Codex itself would quietly run without the
 file instead.
+
+## Paths in a Codex profile
+
+Codex's `config.toml` can allow paths beyond the project, for example under
+`[permissions.<name>.filesystem]`, `workspace_roots`, `writable_roots` or
+`unix_sockets`. Those paths belong to the machine that holds the profile.
+
+A session on a `bare` runtime on that same machine keeps them. For every other
+runtime (containers, SSH machines and EC2) Mjolnir leaves them out of the
+session's copy of the profile, because the same path there is missing or holds
+something else. This includes paths that start with `~/`. Your own file is not
+changed. When the session asks for approvals, a notice names the paths that were
+left out; the daemon log always lists them.
+
+Two kinds of entry stay:
+
+- Codex's own names for places, such as `:workspace_roots`.
+- Rules that deny access, when the other machine can express the path.
+
+To allow a directory on another machine, use the runtime's
+[`writable_paths`](/targets/#writable-directories).
 
 ## Configure a profile
 

@@ -1954,6 +1954,12 @@
       ],
       "other": "%d on"
     },
+    "%d path rule in the Codex profile was left out, because it is written for this machine and does not apply to this session's runtime: %s. %s": {
+      "in": [
+        "internal/workerlaunch/worker_launch.go"
+      ],
+      "other": "%d path rules in the Codex profile were left out, because they are written for this machine and do not apply to this session's runtime: %s. %s"
+    },
     "%d queued": {
       "in": [
         "internal/chat/chat_active_render.go"
@@ -5827,11 +5833,6 @@
         "internal/profilecatalog/profile_catalog.go"
       ]
     },
-    "Codex on Windows: omitted %d Linux filesystem grants (full list: daemon log): %s": {
-      "in": [
-        "internal/workerlaunch/worker_launch.go"
-      ]
-    },
     "Codex only: the name of a profile file in the account directory, such as ds for ds.config.toml, layered over config.toml like codex -p ds.": {
       "in": [
         "internal/client/settings_schema.go"
@@ -7595,6 +7596,11 @@
     "Dictation worker stopped: %v": {
       "in": [
         "internal/chat/chat_active_dispatch.go"
+      ]
+    },
+    "Directories on the runtime's machine that agents may write beside the project when they ask for approvals: a full path, or one starting with ~/. Runtimes that allow all actions do not need this. Applies when a session starts or resumes.": {
+      "in": [
+        "internal/client/settings_schema.go"
       ]
     },
     "Directories the daemon container sees, beside your home, Mjolnir's data and settings, and /tmp. Add local projects kept elsewhere.": {
@@ -11307,6 +11313,11 @@
     "Moving the Mjolnir daemon where Settings say...": {
       "in": [
         "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "Muse works in one directory, so it cannot use the runtime's writable directories: %s": {
+      "in": [
+        "internal/workerlaunch/worker_launch.go"
       ]
     },
     "NAME": {
@@ -18734,6 +18745,12 @@
         "internal/daemon/daemon_close_workspace.go"
       ]
     },
+    "This writable directory is not available on the session's machine, so the agent was not given it: %s": {
+      "in": [
+        "internal/worker/worker_runtime_unix.go"
+      ],
+      "other": "These writable directories are not available on the session's machine, so the agent was not given them: %s"
+    },
     "Timed out saving %s after %d seconds; the latest choice may not have been saved": {
       "in": [
         "internal/cli/dashboard_workspace_settings.go"
@@ -18747,6 +18764,16 @@
     "Title shown in session lists. Defaults to the project and profile": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "To allow writing to a directory there, add it to the runtime's writable directories in Settings.": {
+      "in": [
+        "internal/workerlaunch/worker_launch.go"
+      ]
+    },
+    "To give a container a directory, attach it to the session.": {
+      "in": [
+        "internal/workerlaunch/worker_launch.go"
       ]
     },
     "To keep worker choices, select Mjolnir delegation and omit worker model overrides.": {
@@ -19820,6 +19847,11 @@
         "internal/tui/setup_previews.go"
       ],
       "other": "Would reclaim %s of %s (%d of %d sessions)"
+    },
+    "Writable directories": {
+      "in": [
+        "internal/client/settings_schema.go"
+      ]
     },
     "Writable-layer state, including manually installed packages, may be lost.": {
       "in": [
@@ -25563,12 +25595,22 @@
         "internal/core/config.go"
       ]
     },
+    "target %s sets `writable_paths`, which only applies to a bare runtime; attach the directory to the session's container instead": {
+      "in": [
+        "internal/core/config.go"
+      ]
+    },
     "target %s sets build_cache, which now belongs to [machines.%s]": {
       "in": [
         "internal/core/config_machines.go"
       ]
     },
     "target %s sets permissions, which only applies to a bare runtime on an SSH machine": {
+      "in": [
+        "internal/core/config_machines.go"
+      ]
+    },
+    "target %s sets writable_paths, which does not apply to an EC2 machine": {
       "in": [
         "internal/core/config_machines.go"
       ]
@@ -25602,6 +25644,11 @@
     "target %s: an EC2 machine runs a bare harness only": {
       "in": [
         "internal/core/config_machines.go"
+      ]
+    },
+    "target %s: writable path %s must be absolute on that machine, or start with ~/ and name a directory below the home directory, and must not contain ..": {
+      "in": [
+        "internal/core/config_targets.go"
       ]
     },
     "target session %s does not exist or was destroyed": {
