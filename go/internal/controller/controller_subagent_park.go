@@ -183,6 +183,14 @@ func (c *Controller) IdleParkRefusal(session *core.SessionRecord) (string, error
 			return fmt.Sprintf("session %s still runs in its environment", id), nil
 		}
 	}
+	// A session that waits for a person's decision is not idle.
+	deciding, err := store.SessionHasOpenDecision(session.ID)
+	if err != nil {
+		return "", err
+	}
+	if deciding {
+		return "a decision is open", nil
+	}
 	pending, err := store.NextStartupDelivery(session.ID)
 	if err != nil {
 		return "", err

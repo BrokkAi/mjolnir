@@ -6573,6 +6573,19 @@ PRAGMA user_version=%[1]d;`, mirrorManifestRevision)); err != nil {
 		}
 	}
 
+	// Compatible: it changes nothing. The migrations below were numbered one
+	// lower for a day, so a store may already hold any of them. Each one can
+	// run again.
+	if version < withdrawnOracleDigestRevision {
+		if _, err := connection.Exec(fmt.Sprintf(`BEGIN IMMEDIATE;
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+             PRAGMA user_version=%[1]d;
+             COMMIT;`, withdrawnOracleDigestRevision)); err != nil {
+			return err
+		}
+	}
+
 	// Compatible: a new table beside session_turn_usage, which keeps its rows
 	// and its meaning. An older build ignores the table; it only counts each
 	// quiet turn as a started turn without a completion report, because it
