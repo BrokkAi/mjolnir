@@ -4994,6 +4994,8 @@
     "machine %s has an unsafe workspace prefix": "la máquina %s tiene un prefijo de espacio de trabajo no seguro",
     "machine %s is reserved for this machine": "la máquina %s está reservada para esta máquina",
     "machine %s is this machine, which is always called %s": "la máquina %s es esta máquina, que siempre se llama %s",
+    "machine %s: workspace_prefix %s must name a directory below the login's home, such as ~/workspaces, or an absolute path below the root, such as /srv/workspaces, without ..": "máquina %s: workspace_prefix %s debe nombrar un directorio dentro del directorio personal de la cuenta, como ~/workspaces, o una ruta absoluta por debajo de la raíz, como /srv/workspaces, sin ..",
+    "machine %s: workspace_prefix %s must name a directory below the login's home, such as ~/workspaces, or below the root of a drive, such as C:\\workspaces, without ..": "máquina %s: workspace_prefix %s debe nombrar un directorio dentro del directorio personal de la cuenta, como ~/workspaces, o por debajo de la raíz de una unidad, como C:\\workspaces, sin ..",
     "machine or target %s already exists": "ya existe la máquina o el destino %s",
     "machine or target %s was added concurrently; the VM is retained": "la máquina o el destino %s se agregó al mismo tiempo; la VM se conserva",
     "machine request cancelled": "solicitud a la máquina cancelada",

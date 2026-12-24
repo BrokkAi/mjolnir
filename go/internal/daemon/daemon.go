@@ -768,6 +768,8 @@ type activeLifecycle struct {
 	moveGuard         *sessionruntime.MoveMutationGuard
 	result            lifecycleWatch
 	acceptance        lifecycleAcceptance
+	// wakeAccepted confirms an Unpark once its start is durable (acceptWake).
+	wakeAccepted *async.WatchSender[*async.Result[struct{}]]
 }
 
 //sumtype:decl

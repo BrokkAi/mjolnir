@@ -140,6 +140,16 @@ func TestInputToAParkedSessionJoinsItsOneStart(t *testing.T) {
 		t.Fatal("resume with unchanged placement did not join the start")
 	}
 
+	restarted, err := state.startRestartSession(ctx, id, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restarted.acceptance.Close()
+	defer restarted.result.Close()
+	if !restarted.result.SameChannel(watch) {
+		t.Fatal("restart did not join the start")
+	}
+
 	stale := "stale-terminal"
 	reattached := make(chan error, 1)
 	go func() {
@@ -164,6 +174,17 @@ func TestInputToAParkedSessionJoinsItsOneStart(t *testing.T) {
 	late := make(chan error, 1)
 	go func() { late <- state.UnparkSession(ctx, id) }()
 	stillWaiting(t, late, "a late caller")
+	// Input, Restart and Resume share this wake. Restart and Resume ask for its
+	// outcome in a second request, which can come after input has seen it.
+	state.acceptWake(id)
+	receipts := map[string]client.LifecycleReceipt{}
+	for name, started := range map[string]startedLifecycle{"restart": restarted, "resume": resumed} {
+		receipt, err := started.accepted(ctx)
+		if err != nil {
+			t.Fatalf("%s was not accepted: %v", name, err)
+		}
+		receipts[name] = receipt
+	}
 	finish(errors.New("its machine is off"))
 	for name, result := range results {
 		if err := waitForResult(t, result, name); err == nil || !strings.Contains(err.Error(), "its machine is off") {
@@ -172,6 +193,15 @@ func TestInputToAParkedSessionJoinsItsOneStart(t *testing.T) {
 	}
 	if err := waitForResult(t, late, "a late caller"); err == nil {
 		t.Error("a late caller took a failed start for success")
+	}
+	for name, receipt := range receipts {
+		completion, err := state.waitSessionLifecycle(ctx, receipt)
+		if failed, ok := completion.(client.LifecycleCompletionLifecycleFailed); err != nil || !ok || !strings.Contains(failed.Detail, "restart failed") {
+			t.Errorf("%s asked for the outcome of its wake: %#v, %v", name, completion, err)
+		}
+	}
+	if cancelled, err := state.CancelLifecycleIfActive(ctx, id); cancelled || err != nil {
+		t.Errorf("cancelling after the wake ended: %v, %v", cancelled, err)
 	}
 	pollDaemonTest(t, daemonTestWait, "every hold is released", func() bool { return !state.sessionInputRouting(id) })
 }
@@ -235,6 +265,94 @@ func TestAPersonsInputDoesNotStartAParkedSubagent(t *testing.T) {
 }
 
 // Resume may start a parked session where it is, and changes nothing else.
+// A Restart that arrives while the session is being parked waits for the park
+// and then wakes the session: it is never admitted as a worker replacement.
+func TestRestartDuringAParkWakesTheSession(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	configureTopLevel(t, core.HarnessKindCodex)
+	record := saveTopLevel(t, "restart-parking", core.SessionStateRunning)
+	state := testRuntimeStateLoadingTheStore(t)
+	parking, stop := make(chan struct{}), make(chan struct{})
+	parked := make(chan error, 1)
+	go func() {
+		_, err := state.runHousekeepingPark(t.Context(), record.ID, func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
+			close(parking)
+			<-stop
+			stopped := record
+			stopped.State = core.SessionStateParked
+			return daemonLifecycleResultPark{value: core.ParkOutcomeParked}, store.SaveLifecycleSession(&stopped)
+		})
+		parked <- err
+	}()
+	parkTestWait(t, parking, "the park")
+	var started startedLifecycle
+	admitted := make(chan error, 1)
+	go func() {
+		var err error
+		started, err = state.startRestartSession(t.Context(), record.ID, false, nil)
+		admitted <- err
+	}()
+	stillWaiting(t, admitted, "a restart during the park")
+	close(stop)
+	if err := waitForResult(t, parked, "the park"); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitForResult(t, admitted, "the restart"); err != nil {
+		t.Fatal(err)
+	}
+	defer started.acceptance.Close()
+	defer started.result.Close()
+	if kind, ok := activeLifecycleKind(state, record.ID); !ok || kind != lifecycleKindUnpark {
+		t.Fatalf("the restart of a session parked meanwhile runs as %v (%v), want a wake", kind, ok)
+	}
+	// This fixture has no harness to start, so only the end of the wake matters.
+	ended := make(chan error, 1)
+	go func() {
+		_, _ = runtimeStateWaitLifecycleResult(t.Context(), started.result)
+		ended <- nil
+	}()
+	_ = waitForResult(t, ended, "the wake")
+}
+
+// A failed Move that holds a parked source needs it as it is for a retry, so
+// Restart starts nothing there.
+func TestRestartLeavesTheParkedSourceOfAFailedMove(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	configureTopLevel(t, core.HarnessKindCodex)
+	record := saveTopLevel(t, "restart-move-source", core.SessionStateParked)
+	operation := retainedStartupTestMove(&record)
+	operation.SourceTarget = record.Target
+	operation.Phase, operation.QueueAdmissionStarted = core.MovePhaseFailed, false
+	if !operation.HoldsSourceEnvironment() {
+		t.Fatal("the fixture's Move does not hold its source")
+	}
+	if err := store.SaveMoveOperation(&operation); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	if err := state.RestartSession(t.Context(), record.ID, false); err == nil || !strings.Contains(err.Error(), "a Move still owns this environment") {
+		t.Fatalf("restart of a held Move source: %v", err)
+	}
+	if kind, ok := activeLifecycleKind(state, record.ID); ok {
+		t.Fatalf("the refused restart ran as %v, which can start the parked target", kind)
+	}
+	stored, err := store.ReadDurableSessionRecord(record.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent, err := store.LoadWorkerRestart(record.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.State != core.SessionStateParked || intent != nil {
+		t.Fatalf("the refused restart left state %v and boot intent %+v", stored.State, intent)
+	}
+}
+
 func TestResumeOfAParkedSessionRefusesAnotherPlacement(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
