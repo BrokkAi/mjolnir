@@ -217,12 +217,13 @@ func TestAnUnreachableWorkerIsReportedPlainlyAndWithdrawnOnRecovery(t *testing.T
 // Hard-won: #1444: repeated worker polls restored a dismissed unreachable warning.
 func TestUnreachableEpisodeStaysDismissedUntilRecoveryAndNewFailure(t *testing.T) {
 	dashboard := notifyDashboard()
+	advanceClock := stopClickClock(dashboard)
 	dashboard.ReportSessionUnreachable("done")
-	firstDeadline := time.Now().Add(chat.NoticeMinimumDisplay)
 	first, _ := dashboard.Notice()
-	time.Sleep(time.Millisecond)
+	advanceClock(time.Millisecond)
 	dashboard.ReportSessionUnreachable("done")
-	if !dashboard.notices.Dismiss(firstDeadline) {
+	advanceClock(chat.NoticeMinimumDisplay - time.Millisecond)
+	if !dashboard.notices.Dismiss() {
 		t.Fatal("the notice is dismissed after its minimum display")
 	}
 	dashboard.ReportSessionUnreachable("done")

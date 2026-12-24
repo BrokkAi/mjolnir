@@ -457,7 +457,7 @@ func renderNoticeLog(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 	if len(history) == 0 {
 		frame.RenderWidget(dialogsTextParagraph(l10n.T("Nothing has been reported yet.")).WithStyle(chat.Muted()), listArea)
 	} else {
-		now := time.Now()
+		now := dashboard.notices.Now()
 		seconds := make([]uint64, 0, len(history))
 		for _, record := range history {
 			seconds = append(seconds, uint64(max(now.Sub(record.At), 0)/time.Second))
@@ -1403,7 +1403,15 @@ func qrPenalty(code *coding.Code) int {
 }
 
 func renderRepositoryOrigin(frame *chat.Frame, area uv.Rectangle, dialog *RepositoryOriginDialog, surfaces *chat.FrameSurfaces) {
-	lines := []chat.Line{
+	var lines []chat.Line
+	// A short terminal cuts the text off at the bottom, so the reason comes first.
+	if dialog.error != nil {
+		for _, line := range dialogsLines(*dialog.error) {
+			lines = append(lines, chat.StyledLine(line, dialogsWarningStyle()))
+		}
+		lines = append(lines, chat.RawLine(""))
+	}
+	lines = append(lines,
 		chat.RawLine(l10n.F("Repository: %s", dialog.repositoryID)),
 		chat.RawLine(""),
 		chat.RawLine(l10n.F("The configured source does not contain checkpoint base %s.", dialog.missingCommit)),
@@ -1411,20 +1419,23 @@ func renderRepositoryOrigin(frame *chat.Frame, area uv.Rectangle, dialog *Reposi
 		chat.RawLine(l10n.F("Configured source checked: %s", dialog.configuredOrigin)),
 		chat.RawLine(""),
 		chat.RawLine(l10n.T("Enter a GitHub origin or absolute local path that contains this history:")),
-	}
-	if dialog.error != nil {
-		lines = append(lines, chat.StyledLine(*dialog.error, dialogsWarningStyle()))
-	}
+	)
 	bodyParagraph := dialogsParagraph(lines).WithWrap(chat.Wrap{Trim: false})
-	popup := centeredModal(frame, surfaces, 76, popupHeight(&bodyParagraph, 76, 14, area), area)
+	const controlsHeight = 5
+	popup := centeredModal(frame, surfaces, 76, popupHeight(&bodyParagraph, 76, 7, area)+controlsHeight+2, area)
 	inner := dialogsInner(popup)
 	if inner.Dy() == 0 {
 		clearDialogFormGeometry(&dialog.form)
 		return
 	}
-	const controlsHeight = 5
-	text := uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), max(inner.Dy()-controlsHeight, 0))
-	frame.RenderWidget(bodyParagraph, text)
+	// When the text does not fit, it takes the rows of the hint and its blank
+	// lines, leaving the field and the buttons.
+	total := bodyParagraph.LineCount(inner.Dx())
+	controls := controlsHeight
+	if total+controlsHeight > inner.Dy() {
+		controls = 2
+	}
+	text := uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), max(inner.Dy()-controls, 0))
 	fieldY := inner.Min.Y + text.Dy()
 	// The field starts one column after the label, however long the
 	// language makes it.
@@ -1433,17 +1444,25 @@ func renderRepositoryOrigin(frame *chat.Frame, area uv.Rectangle, dialog *Reposi
 	labelWidth := min(labelCells, inner.Dx())
 	frame.RenderWidget(dialogsTextParagraph(label), uv.Rect(inner.Min.X, fieldY, labelWidth, 1))
 	field := uv.Rect(inner.Min.X+labelWidth, fieldY, max(inner.Dx()-labelCells, 0), 1)
-	hintY := max(inner.Max.Y-3, 0)
-	frame.RenderWidget(
-		dialogsTextParagraph(l10n.T("Type or paste into Source · Tab moves · Enter checks")).
-			WithStyle(chat.Style{}.Foreground(chat.ThemePalette().Muted)),
-		uv.Rect(inner.Min.X, hintY, inner.Dx(), 1),
-	)
+	if controls == controlsHeight {
+		frame.RenderWidget(
+			dialogsTextParagraph(l10n.T("Type or paste into Source · Tab moves · Enter checks")).
+				WithStyle(chat.Style{}.Foreground(chat.ThemePalette().Muted)),
+			uv.Rect(inner.Min.X, inner.Max.Y-3, inner.Dx(), 1),
+		)
+	}
 	footer := uv.Rect(inner.Min.X, max(inner.Max.Y-1, 0), inner.Dx(), 1)
 	form := &dialog.form
 	form.BeginFrame()
+	// Moving focus scrolls back to the top, where the reason is.
+	viewport := form.Viewport(text, total, &chat.RowRange{Start: 0, End: 1})
+	frame.RenderWidget(bodyParagraph.WithScroll(viewport.Offset(), 0), text)
 	title := dismissibleModalTitle(&form.Form, popup, l10n.T("Repository history is missing"), chat.Title(true), true)
-	frame.RenderWidget(chat.Modal().WithTitle(title), popup)
+	modal := chat.Modal().WithTitle(title)
+	if total > text.Dy() {
+		modal = modal.WithTitleBottom(chat.StyledLine(" "+l10n.T("PgUp/PgDn scroll")+" ", chat.Muted()))
+	}
+	frame.RenderWidget(modal, popup)
 	chat.PathFieldRender(frame, field, &dialog.replacement, &form.Form, DialogControlField)
 	form.RenderActions(frame, footer, []chat.ButtonSpec[DialogControl]{
 		{ID: DialogControlCancel, Label: l10n.T("Cancel"), Enabled: true},
@@ -1757,6 +1776,63 @@ func (dashboard *DashboardState) confirmationBody(confirmation Confirmation, ses
 	panic(fmt.Sprintf("unknown confirmation %T", confirmation))
 }
 
+// suspendBlockerLines lists what stops a checkpoint and how to fix it.
+func suspendBlockerLines(blockers []core.SuspendBlocker, all bool) []chat.Line {
+	var lines []chat.Line
+	for index := range blockers {
+		blocker := &blockers[index]
+		if index > 0 {
+			lines = append(lines, chat.RawLine(""))
+		}
+		lines = append(lines, chat.StyledLine(
+			l10n.Count(len(blocker.Paths), "%d. %s (%d item)", "%d. %s (%d items)", index+1, blocker.DisplayTitle(), len(blocker.Paths)),
+			dialogsWarningStyle(),
+		))
+		limit := len(blocker.Paths)
+		if !all {
+			limit = min(limit, 5)
+		}
+		for _, path := range blocker.Paths[:limit] {
+			lines = append(lines, chat.RawLine("  - "+path))
+		}
+		if more := len(blocker.Paths) - limit; more > 0 {
+			lines = append(lines, chat.RawLine(l10n.Count(more, "  and %d more (v to view all)", "  and %d more (v to view all)", more)))
+		}
+		lines = append(lines, chat.RawLine(l10n.F("  Fix: %s", blocker.Remedy)))
+	}
+	return lines
+}
+
+func abortedOperationsLine(operations []core.GitOperation) chat.Line {
+	kinds := make([]string, 0, len(operations))
+	for _, operation := range operations {
+		kinds = append(kinds, operation.DisplayName())
+	}
+	return chat.StyledLine(
+		l10n.F("In-progress Git operation (%s) will be aborted, discarding conflict resolution.", strings.Join(kinds, ", ")),
+		dialogsWarningStyle(),
+	)
+}
+
+// untrackedPathLines lists paths, only the first few unless all.
+func untrackedPathLines(paths []string, all bool) []chat.Line {
+	limit := len(paths)
+	if !all {
+		limit = min(limit, 5)
+	}
+	lines := make([]chat.Line, 0, limit+1)
+	for _, path := range paths[:limit] {
+		lines = append(lines, chat.RawLine("  "+path))
+	}
+	if more := len(paths) - limit; more > 0 {
+		lines = append(lines, chat.StyledLine(
+			l10n.Count(more, "  and %d more (v to view all)", "  and %d more (v to view all)", more),
+			chat.Style{}.Foreground(chat.ThemePalette().Muted),
+		))
+	}
+	return lines
+}
+
 // suspendSessionBody is the body of the suspend confirmation.
 func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width int) []chat.Line {
 	warning := dialogsWarningStyle()
@@ -1783,28 +1859,7 @@ func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width
 			l10n.T("Cannot suspend until these blockers are resolved:"),
 			chat.Style{}.Foreground(chat.ThemePalette().Error),
 		))
-		for index := range preflight.Blockers {
-			blocker := &preflight.Blockers[index]
-			if index > 0 {
-				lines = append(lines, chat.RawLine(""))
-			}
-			lines = append(lines, chat.StyledLine(
-				l10n.Count(len(blocker.Paths), "%d. %s (%d item)", "%d. %s (%d items)", index+1, blocker.DisplayTitle(), len(blocker.Paths)),
-				chat.Style{}.Foreground(chat.ThemePalette().Warning),
-			))
-			limit := 5
-			if c.ViewingAllUntracked {
-				limit = len(blocker.Paths)
-			}
-			for _, path := range blocker.Paths[:min(limit, len(blocker.Paths))] {
-				lines = append(lines, chat.RawLine("  - "+path))
-			}
-			if len(blocker.Paths) > limit {
-				more := len(blocker.Paths) - limit
-				lines = append(lines, chat.RawLine(l10n.Count(more, "  and %d more (v to view all)", "  and %d more (v to view all)", more)))
-			}
-			lines = append(lines, chat.RawLine(l10n.F("  Fix: %s", blocker.Remedy)))
-		}
+		lines = append(lines, suspendBlockerLines(preflight.Blockers, c.ViewingAllUntracked)...)
 	default:
 		lines = append(lines,
 			chat.RawLine(l10n.T("Save a recovery copy and release the environment.")),
@@ -1817,14 +1872,7 @@ func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width
 			))
 		}
 		if len(preflight.Operations) > 0 {
-			kinds := make([]string, 0, len(preflight.Operations))
-			for _, operation := range preflight.Operations {
-				kinds = append(kinds, operation.DisplayName())
-			}
-			lines = append(lines, chat.StyledLine(
-				l10n.F("In-progress Git operation (%s) will be aborted, discarding conflict resolution.", strings.Join(kinds, ", ")),
-				warning,
-			))
+			lines = append(lines, abortedOperationsLine(preflight.Operations))
 		}
 		if untrackedPaths := preflight.UntrackedDisplayPaths(); len(untrackedPaths) > 0 {
 			count := len(untrackedPaths)
@@ -1839,20 +1887,7 @@ func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width
 					count)
 			}
 			lines = append(lines, chat.StyledLine(heading, warning))
-			limit := 5
-			if c.ViewingAllUntracked {
-				limit = len(untrackedPaths)
-			}
-			for _, path := range untrackedPaths[:min(limit, len(untrackedPaths))] {
-				lines = append(lines, chat.RawLine("  "+path))
-			}
-			if !c.ViewingAllUntracked && len(untrackedPaths) > limit {
-				more := len(untrackedPaths) - limit
-				lines = append(lines, chat.StyledLine(
-					l10n.Count(more, "  and %d more (v to view all)", "  and %d more (v to view all)", more),
-					chat.Style{}.Foreground(chat.ThemePalette().Muted),
-				))
-			}
+			lines = append(lines, untrackedPathLines(untrackedPaths, c.ViewingAllUntracked)...)
 		}
 	}
 	if warningText, ok := core.DisplayOwningChildrenSuspendWarning(preflight.OwningChildrenToSuspend); ok {

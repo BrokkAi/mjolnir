@@ -127,15 +127,29 @@ type scrollbarEntryIdentity struct {
 }
 
 func scrollbarIdentityOf(entry *core.ChatEntry) scrollbarEntryIdentity {
-	identity := scrollbarEntryIdentity{startSeq: entry.StartSeq}
+	return scrollbarEntryIdentity{startSeq: entry.StartSeq, id: entryID(entry)}
+}
+
+// entryID tells an entry from others at its position: its item's stable ID, or
+// the ID that this view gave a row of its own. A message's MessageID is also its
+// item's stable ID (core.TranscriptItem.Validate).
+func entryID(entry *core.ChatEntry) string {
 	switch {
 	case entry.StableID != nil:
-		identity.id = *entry.StableID
+		return *entry.StableID
 	case entry.MessageID != nil:
-		identity.id = *entry.MessageID
+		return *entry.MessageID
 	}
-	return identity
+	return ""
 }
+
+// viewRowIDPrefix starts the ID of a row that this view adds to the entries: a
+// receipt or a /help row. No transcript item has such an ID. View rows are drawn
+// after the items at their position, so their IDs continue in drawn order:
+// /help rows, then receipts, each oldest first.
+const viewRowIDPrefix = "local-"
+
+func isViewRowID(id string) bool { return strings.HasPrefix(id, viewRowIDPrefix) }
 
 // transcriptTextEstimate is one element of
 // TranscriptScrollbarState.textEstimates: an entry's estimated rows and what
@@ -1215,12 +1229,8 @@ func (s *ChatState) TranscriptPosition() TranscriptPosition {
 			StartSeq: entry.StartSeq,
 			Row:      anchor.Row,
 		}
-		if entry.Role == core.ChatRoleMessage ||
-			(entry.IncomingMessage != nil && entry.IncomingMessage.IsDecisionResponse()) {
-			if entry.MessageID == nil {
-				panic("message identity")
-			}
-			saved.StableID, saved.HasStableID = *entry.MessageID, true
+		if id := entryID(&entry); id != "" {
+			saved.StableID, saved.HasStableID = id, true
 		}
 		if s.revealedAnchor != nil && s.restsOnOpeningReveal() {
 			saved.RevealedThrough, saved.HasRevealedThrough = s.revealedAnchor.newestStartSeq, true
@@ -1258,17 +1268,16 @@ func (s *ChatState) resolveTranscriptPosition() {
 		row := position.Row
 		index := s.entryIndex(func(entry *core.ChatEntry) bool {
 			if position.HasStableID {
-				return entry.MessageID != nil && *entry.MessageID == position.StableID
+				return entryID(entry) == position.StableID
 			}
+			// Previous builds saved most entries by position alone.
 			return entry.StartSeq == position.StartSeq
 		})
 		if index < 0 && !s.transcriptLoading {
 			// The saved entry left the conversation. Go to the start of the
 			// next one that remains.
 			row = 0
-			index = s.entryIndex(func(entry *core.ChatEntry) bool {
-				return position.isBefore(entry.StartSeq, scrollbarIdentityOf(entry).id)
-			})
+			index = s.entryIndex(position.isBefore)
 		}
 		if index >= 0 {
 			anchor = TranscriptAnchorRow{Entry: index, Row: row}
@@ -1288,20 +1297,25 @@ func (s *ChatState) resolveTranscriptPosition() {
 }
 
 // isBefore is whether the saved entry comes before another one in transcript
-// order: by position, then by stable ID. Item positions start at 1
-// (core.TranscriptItem.Validate), so a saved ID at position 0 is a target known
-// only by its ID. It has no place in that order and is before nothing. Neither
-// is an opening reveal: the reader did not choose it, so no other entry takes
-// its place, and without it the view follows the tail.
-func (a SavedTranscriptAnchor) isBefore(startSeq uint64, stableID string) bool {
+// order: by position, then items before view rows, then by ID. Item positions
+// start at 1 (core.TranscriptItem.Validate), so an item's ID at position 0 is a
+// target known only by its ID. It has no place in that order and is before
+// nothing. Neither is an opening reveal: the reader did not choose it, so no
+// other entry takes its place, and without it the view follows the tail.
+func (a SavedTranscriptAnchor) isBefore(entry *core.ChatEntry) bool {
 	if a.HasRevealedThrough {
 		return false
 	}
-	if !a.HasStableID {
-		return a.StartSeq < startSeq
+	id, viewRow := entryID(entry), isViewRowID(a.StableID)
+	switch {
+	case a.StartSeq == 0 && a.HasStableID && !viewRow:
+		return false
+	case a.StartSeq != entry.StartSeq || !a.HasStableID:
+		return a.StartSeq < entry.StartSeq
+	case viewRow != isViewRowID(id):
+		return !viewRow
 	}
-	return a.StartSeq != 0 &&
-		(a.StartSeq < startSeq || a.StartSeq == startSeq && a.StableID < stableID)
+	return a.StableID < id
 }
 
 func (s *ChatState) cancelTranscriptPositionRestore() {
