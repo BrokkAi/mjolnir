@@ -5403,6 +5403,11 @@
         "internal/buildcache/git_cache.go"
       ]
     },
+    "Cannot move the session because %s no longer exists. Restore the working directory and retry Move.": {
+      "in": [
+        "internal/controller/controller_move_session_prepare.go"
+      ]
+    },
     "Cannot prepare %s on the container host. Verify that the host can fetch the source with Git and write its cache. For a pinned checkout, verify that the requested commits are available from the source.": {
       "in": [
         "internal/buildcache/git_cache.go"
@@ -18693,6 +18698,31 @@
     "The worker is closing; this shell command was not sent": {
       "in": [
         "internal/chat/chat_input_state.go"
+      ]
+    },
+    "The working directory %s no longer exists, so Suspend is saving the conversation and the Git changes captured at %s.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
+    "The working directory %s no longer exists, so Suspend is saving the conversation and the Git changes from an earlier checkpoint.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
+    "The working directory %s no longer exists, so Suspend is saving the conversation without it.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
+    "The working directory %s no longer exists. Recreate it there (for a Git worktree, run `git worktree add`), then resume again.": {
+      "in": [
+        "internal/controller/controller_resume_session.go"
+      ]
+    },
+    "The working directory %s no longer exists. Suspend again to save the conversation, or recreate the directory and resume.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
       ]
     },
     "The working tree at %s moved from %s (%s) to %s (%s) while this session was stopped.": {

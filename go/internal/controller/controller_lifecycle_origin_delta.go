@@ -39,6 +39,8 @@ func (workerPollExited) isWorkerPoll() {}
 func (workerPollAlive) isWorkerPoll()  {}
 
 type originDeltaSuspend struct {
+	// Move and Suspend share the wire operation. A Move owns its own rollback.
+	forMove              bool
 	sessionID            string
 	backend              core.TargetsTargetLocator
 	root                 string
@@ -601,6 +603,7 @@ func (o *originDeltaSuspend) reconcileAcceptancePolicy(executor core.CommandExec
 
 func loadMoveSuspend(controller *Controller, sessionID string, executor core.CommandExecutor) (originDeltaSuspend, error) {
 	attempt, err := originDeltaSuspendLoad(controller, sessionID, executor)
+	attempt.forMove = true
 	if err == nil && attempt.skipCheckoutHolders {
 		return originDeltaSuspend{}, errors.New("Move recovery encountered a suspend that skips checkout holders")
 	}

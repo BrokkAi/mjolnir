@@ -22,6 +22,7 @@ import (
 // SyncInputs is what a session's live sync captures: its repositories and the
 // report directories.
 type SyncInputs struct {
+	prior             *PriorGit
 	Repositories      []core.SyncRepository
 	ReportDirectories []string
 }

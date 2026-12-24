@@ -1061,6 +1061,9 @@ func locatorIsRemote(locator *core.TargetsTargetLocator) bool {
 
 // Directory evidence shared by advisory preflight and the lifecycle decision.
 func directoryAvailable(backend *core.TargetsTargetLocator, directory string, executor core.CommandExecutor) (bool, error) {
+	if _, windows := targets.WindowsTargetOf(backend); windows {
+		return targets.OperationsFor(backend, workerstaging.ControlWorker{}).DirectoryExists(executor, "", directory)
+	}
 	command := workerstaging.DirectoryPresenceCommand(backend, directory)
 	output, err := executor.Execute(&command)
 	if err != nil {
@@ -1724,4 +1727,33 @@ func probeResumeEnvironment(ctx context.Context, controller *Controller, session
 	default:
 		return resumeEnvironmentWorkerMissing{}, nil
 	}
+}
+
+// missingCheckout reports absence only for a confirmed missing owned directory.
+func (c *Controller) missingCheckout(sessionID string, executor core.CommandExecutor) (string, bool, error) {
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil || session.Target == nil {
+		return "", false, nil
+	}
+	owns, _ := c.State.OwnsEnvironment(sessionID)
+	if !owns {
+		return "", false, nil
+	}
+	checkout, err := c.State.Checkout(sessionID)
+	if err != nil {
+		return "", false, err
+	}
+	backend, err := targets.BackendLocator(session.Target, session, &c.Config)
+	if err != nil {
+		return "", false, err
+	}
+	path, ok := checkout.ProjectDirectory()
+	if !ok {
+		path = targets.WorkspaceRoot(&backend, session.ContainerWorkspace, sessionID)
+	}
+	if path == "" {
+		return "", false, errors.New("missing working directory path")
+	}
+	present, err := directoryAvailable(&backend, path, executor)
+	return path, err == nil && !present, err
 }

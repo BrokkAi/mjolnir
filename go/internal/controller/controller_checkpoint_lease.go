@@ -240,6 +240,7 @@ type checkpointExportPolicy int
 const (
 	// Save conversation and repository identity without workspace Git state.
 	checkpointExportPolicyHistoryOnly checkpointExportPolicy = iota
+	checkpointExportPolicyMissingCheckout
 	// Explicit suspend of an independent managed clone.
 	checkpointExportPolicyOriginDelta
 	// Explicit suspend of a raw Git checkout.

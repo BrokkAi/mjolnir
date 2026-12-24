@@ -125,8 +125,9 @@ func (c SessionManagerControl) TriggerLiveSync(ctx context.Context, sessionID, t
 
 // FinalLiveSync runs a final live sync of the session. A nil repositories
 // resolves them through the provider; a non-nil one uses exactly the supplied
-// list, including an empty list for native-only capture.
-func (c SessionManagerControl) FinalLiveSync(ctx context.Context, sessionID string, trigger string, repositories *[]core.SyncRepository, historyOnly bool) (FinalSyncReceipt, error) {
+// list, including an empty list for native-only capture. Only a missing
+// checkout may supply a prior generation for Git inheritance.
+func (c SessionManagerControl) FinalLiveSync(ctx context.Context, sessionID string, trigger string, repositories *[]core.SyncRepository, historyOnly bool, prior *PriorGit) (FinalSyncReceipt, error) {
 	actor, err := c.FindSession(ctx, sessionID)
 	if err != nil {
 		return FinalSyncReceipt{}, err
@@ -140,6 +141,7 @@ func (c SessionManagerControl) FinalLiveSync(ctx context.Context, sessionID stri
 		Trigger:      trigger,
 		Repositories: repositories,
 		HistoryOnly:  historyOnly,
+		Prior:        prior,
 		Reply:        reply,
 	}); err != nil {
 		return FinalSyncReceipt{}, fmt.Errorf("session actor stopped before final live sync: %w", err)

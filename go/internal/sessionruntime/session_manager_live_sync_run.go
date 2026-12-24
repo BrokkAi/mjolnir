@@ -234,10 +234,10 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 		return nil, errors.New("worker returned an unexpected repository capture list")
 	}
 	// A periodic sync can inherit a failed Git capture from a verified
-	// base. A rebuild and a final sync must cover every requested repo.
+	// base. Only a missing checkout permits the same in a final sync.
 	if isFinal || baseErr != nil {
 		for _, capture := range git {
-			if failed, isFailed := capture.Capture.(core.GitCaptureFailed); isFailed {
+			if failed, isFailed := capture.Capture.(core.GitCaptureFailed); isFailed && (baseErr != nil || inputs.prior == nil) {
 				return nil, fmt.Errorf("live sync could not capture repository %s: %s", core.RustDebugString(capture.ID), failed.Error)
 			}
 		}
@@ -252,17 +252,23 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 			}
 		}
 	}
-	checkpointMetadata, err := store.LoadSessionCheckpoint(sessionID)
+	checkpointTime, err := syncCheckpointTime(sessionID)
 	if err != nil {
 		return nil, err
 	}
-	var checkpointTime *time.Time
-	if checkpointMetadata != nil {
-		parsed, ok := core.ParseChronoRFC3339(checkpointMetadata.CreatedAt)
-		if !ok {
-			return nil, errors.New("invalid checkpoint creation time")
+	if isFinal && inputs.prior != nil {
+		prior, err := inheritableGit(record, published, repositories, checkpointTime)
+		if err != nil {
+			return nil, err
 		}
-		checkpointTime = &parsed
+		if prior == nil || prior.generation != inputs.prior.generation {
+			return nil, errors.New("previous Git capture changed before final sync")
+		}
+		for _, capture := range git {
+			if _, ok := capture.Capture.(core.GitCaptureFailed); !ok {
+				return nil, errors.New("working directory reappeared during final sync")
+			}
+		}
 	}
 	answer := PrepareSyncAnswer{
 		CaptureTime:         captureTime,
@@ -473,4 +479,20 @@ func processReadBytes() uint64 {
 		}
 	}
 	return 0
+}
+
+func syncCheckpointTime(sessionID string) (*time.Time, error) {
+	checkpointMetadata, err := store.LoadSessionCheckpoint(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	var checkpointTime *time.Time
+	if checkpointMetadata != nil {
+		parsed, ok := core.ParseChronoRFC3339(checkpointMetadata.CreatedAt)
+		if !ok {
+			return nil, errors.New("invalid checkpoint creation time")
+		}
+		checkpointTime = &parsed
+	}
+	return checkpointTime, nil
 }

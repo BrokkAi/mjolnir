@@ -399,6 +399,7 @@ func TestRawGitSessionUsesOriginDeltaRawPolicyAndRemovesLaunchRecordOnDestroy(t 
 
 	cutoffSession := rawSession
 	cutoffSession.ID = "cutoff-session"
+	cutoffSession.Target = core.TargetLocatorLocalBare{WorkerRoot: t.TempDir()}
 	cutoffSession.Project = nil
 	cutoffSession.ProjectDirectory = nil
 	cutoffSession.Checkout = &core.ExactCheckout{
@@ -435,7 +436,11 @@ func TestRawGitSessionUsesOriginDeltaRawPolicyAndRemovesLaunchRecordOnDestroy(t 
 type preflightHereExecutor struct{ *ctlTestExecutor }
 
 func newPreflightHereExecutor() preflightHereExecutor {
-	return preflightHereExecutor{&ctlTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+	return preflightHereExecutor{&ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if command.Purpose == "probe retained environment directory" {
+			return core.CommandOutput{Stdout: []byte("present")}, nil
+		}
+
 		return core.CommandOutput{Stdout: []byte(core.WorkerBuildID())}, nil
 	}}}
 }

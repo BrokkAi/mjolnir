@@ -737,6 +737,9 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	if plan == client.ResumePlanInPlace && isAttachedCheckout {
 		if projectDirectory, found := checkout.ProjectDirectory(); found {
 			if err := c.validateExistingProjectDirectory(&previous, targetID, projectDirectory, executor); err != nil {
+				if c.resumeDirectoryMissing(&previous, targetID, targetTemplate, projectDirectory, executor) {
+					return none, core.RefusalPreconditionf("The working directory %s no longer exists. Recreate it there (for a Git worktree, run `git worktree add`), then resume again.", projectDirectory)
+				}
 				return none, fmt.Errorf("raw project is unavailable for resume: %w", err)
 			}
 		}
@@ -1996,4 +1999,30 @@ func restoreArchivePath(backend *core.TargetsTargetLocator, verifiedArchive stri
 
 func shouldUploadRestoreArchive(backend *core.TargetsTargetLocator) bool {
 	return backend.Kind != core.TargetsTargetLocatorLocalBare
+}
+
+// Validation also checks Git and the remote connection. Only confirmed
+// absence warrants asking the user to recreate the directory.
+func (c *Controller) resumeDirectoryMissing(previous *core.SessionRecord, targetID string, target core.TargetTemplate, path string, executor core.CommandExecutor) bool {
+	var backend core.TargetsTargetLocator
+	if locator, ok := previous.Target.(core.TargetLocatorSshHostBare); ok && targetID == previous.TargetTemplateID {
+		var err error
+		backend, err = targets.BackendLocator(locator, previous, &c.Config)
+		if err != nil {
+			return false
+		}
+	} else {
+		switch template := target.(type) {
+		case core.TargetTemplateLocalBare:
+			_, err := os.Stat(path)
+			return errors.Is(err, os.ErrNotExist)
+		case core.TargetTemplateSshBare:
+			ssh := core.SshTargetFromSshConnection(&template.SSH)
+			backend = core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh}
+		default:
+			return false
+		}
+	}
+	present, err := directoryAvailable(&backend, path, executor)
+	return err == nil && !present
 }

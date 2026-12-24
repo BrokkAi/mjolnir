@@ -106,6 +106,7 @@ type ActorCommandTriggerLiveSync struct{ Trigger string }
 
 // ActorCommandFinalLiveSync runs a final live sync.
 type ActorCommandFinalLiveSync struct {
+	Prior        *PriorGit
 	Context      context.Context
 	Trigger      string
 	Repositories *[]core.SyncRepository
