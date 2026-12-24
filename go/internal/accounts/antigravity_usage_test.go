@@ -278,6 +278,15 @@ func TestRecordedRefusalsReportOnlyAGoogleVerificationPage(t *testing.T) {
 		errors.As(err, &verification)
 		return verification
 	}
+	// A complete reading from an agy that then failed is not a successful
+	// check, which would lift the block on an unverified account.
+	usage, err := os.ReadFile(filepath.Join("testdata", "tests", "fixtures", "antigravity-usage.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if verification := read(usage); verification != nil {
+		t.Fatalf("a reading asked for verification at %q", verification.URL)
+	}
 	for name, want := range map[string]string{
 		"verify-tier":         page,
 		"verify-403":          page,

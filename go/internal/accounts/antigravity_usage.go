@@ -132,14 +132,22 @@ func AntigravityUsageQuery(ctx context.Context, home string, environment map[str
 	return antigravityUsageRead(&output)
 }
 
-// antigravityUsageRead reads what `agy /usage` printed. agy reports a
-// refusal as its JSON result and a nonzero exit; only a failure before that
-// leaves the reason on stderr alone.
+// antigravityUsageRead reads what `agy /usage` printed. Only a successful
+// exit can give a reading. agy exits nonzero with a refusal and puts the
+// reason in its JSON result; a failure before that leaves it on stderr.
 func antigravityUsageRead(output *core.ProcessOutput) ([]wiretypes.QuotaWindow, error) {
-	if (output.Status == nil || !output.Status.Success()) && !json.Valid(output.Stdout) {
-		return nil, fmt.Errorf("agy /usage failed: %s", strings.TrimSpace(strings.ToValidUTF8(string(output.Stderr), "�")))
+	windows, err := antigravityUsageParse(output.Stdout)
+	if output.Status != nil && output.Status.Success() {
+		return windows, err
 	}
-	return antigravityUsageParse(output.Stdout)
+	if err != nil && json.Valid(output.Stdout) {
+		return nil, err
+	}
+	reason := strings.TrimSpace(strings.ToValidUTF8(string(output.Stderr), "�"))
+	if reason == "" {
+		reason = output.Status.String()
+	}
+	return nil, fmt.Errorf("agy /usage failed: %s", reason)
 }
 
 // antigravityVerificationURL is the Google page where the account's owner
