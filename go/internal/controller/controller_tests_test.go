@@ -984,7 +984,12 @@ func TestConfigurationIDRenameRewritesDurableSessionReferences(t *testing.T) {
 	// Alone in this child process, so it installs the one writer.
 	installIsolatedWriter(t)
 
-	controller := registrationController(registrationConfig())
+	config := registrationConfig()
+	// A prefix no new session can use is not the rename's to refuse (#2303).
+	config.Targets["old-prefix"] = core.TargetTemplateSshBare{
+		SSH: core.SshConnection{Host: "old.test"}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: "./",
+	}
+	controller := registrationController(config)
 	requireNoError(t, controller.Config.Save())
 	options := launchOptions(nil)
 	options.OracleChoice = &core.SubagentChoice{Model: "advisor", Effort: nil}
@@ -1010,6 +1015,7 @@ func TestConfigurationIDRenameRewritesDurableSessionReferences(t *testing.T) {
 	})
 	requireNoError(t, err)
 	requireNoError(t, controller.RenameTargetID("podman", "podman-renamed"))
+	requireNoError(t, controller.RenameTargetID("old-prefix", "old-prefix-renamed"))
 
 	loaded, err := ControllerLoad()
 	requireNoError(t, err)
@@ -1025,6 +1031,9 @@ func TestConfigurationIDRenameRewritesDurableSessionReferences(t *testing.T) {
 	}
 	if _, found := loaded.Config.Targets["podman-renamed"]; !found {
 		t.Fatal("the renamed target is missing")
+	}
+	if renamed, ok := loaded.Config.Targets["old-prefix-renamed"].(core.TargetTemplateSshBare); !ok || renamed.WorkspacePrefix != "./" {
+		t.Fatalf("the renamed SSH target = %+v", loaded.Config.Targets["old-prefix-renamed"])
 	}
 	if _, enabled := loaded.Config.EnabledTarget("podman-renamed"); enabled {
 		t.Fatal("the renamed target is enabled")
