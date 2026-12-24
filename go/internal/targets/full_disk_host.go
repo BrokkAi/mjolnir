@@ -16,7 +16,9 @@ const FullDiskSession = "0123456789abcdef0123456789abcdef"
 // FullDiskHost is a stand-in for the SSH host `build` whose disk is full and
 // whose programs do not answer in English. Its remote commands run for real in
 // a shell of this machine, with Home as the login's home. Its `podman` runs a
-// container's command there too, with `/var/lib/hel` below Home. Unix only.
+// container's command there too, with `/var/lib/hel` below Home. On the host a
+// write fails with an error that names no path; in the container the file cannot
+// even be opened, and the error names it. Unix only.
 type FullDiskHost struct {
 	Home string
 	SSH  *core.SshTarget
@@ -34,7 +36,7 @@ while [ "$n" -gt 0 ]; do
 done
 [ "$1 $2" = 'exec -i' ] || { echo "unexpected podman $*" >&2; exit 97; }
 shift 3
-exec "$@"
+FULL_DISK_CONTAINER=1 exec "$@"
 `
 
 // NewFullDiskHost puts the host's `ssh`, `podman` and `cat` on PATH and
@@ -58,7 +60,9 @@ cd "$HOME" && exec sh -c "$last"
 	core.InstallScriptOnlyFake(bin, "podman", fullDiskHostPodman)
 	// Only a `cat` into a file writes to the disk; others feed pipes.
 	core.InstallScriptOnlyFake(bin, "cat", `if [ ! -f /dev/stdout ] || [ -e `+core.PosixQuote(host.room)+` ]; then exec `+core.PosixQuote(cat)+` "$@"; fi
-if [ "$LC_ALL" = C ]; then
+if [ "$LC_ALL $FULL_DISK_CONTAINER" = 'C 1' ]; then
+    echo 'sh: 1: cannot create /var/lib/hel/file: No space left on device' >&2
+elif [ "$LC_ALL" = C ]; then
     echo 'cat: write error: No space left on device' >&2
 else
     echo 'cat: Schreibfehler: Auf dem Gerät ist kein Speicherplatz mehr verfügbar' >&2

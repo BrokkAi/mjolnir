@@ -714,7 +714,8 @@ func StageMbxConfiguration(executor core.CommandExecutor, locator *core.TargetsT
 	command := core.LocatorCommand(core.SshTrafficClassControl, locator, args).
 		WithSensitiveStdin([]byte(configuration)).
 		WithPurpose("stage the session mbx configuration").
-		WithStage(core.ProvisionStage{Kind: core.ProvisionStageSyncing})
+		WithStage(core.ProvisionStage{Kind: core.ProvisionStageSyncing}).
+		WithWritesPathAt(locator, directory)
 	if _, err := targets.ExecuteChecked(executor, command); err != nil {
 		return "", err
 	}
@@ -928,7 +929,8 @@ func StageSSHContainerMbx(executor core.CommandExecutor, locator *core.TargetsTa
 	command := core.SSHCommandOwned(core.SshTrafficClassBulk, ssh, []string{"sh", "-c", script, "mj-mbx-stage"}).
 		WithSensitiveStdin([]byte(configuration)).
 		WithPurpose("stage the session mbx in the container").
-		WithStage(core.ProvisionStage{Kind: core.ProvisionStageSyncing})
+		WithStage(core.ProvisionStage{Kind: core.ProvisionStageSyncing}).
+		WithWritesPathAt(locator, workerRoot)
 	output, err := executor.Execute(&command)
 	if err != nil {
 		return SshContainerMbx{}, err

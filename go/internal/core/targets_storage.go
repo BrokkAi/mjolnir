@@ -314,13 +314,14 @@ func SetNoSpaceObserver(observer NoSpaceObserver) {
 // ReportIfNoSpace reports detail to the installed owner when it says the
 // disk on host is full. path is where the command writes; when it is empty, the
 // path detail names is used, which is cut short at a space unless it is quoted.
+// In a container that path is not one of host's, so there it stays unknown.
 // Returns whether detail says so.
-func ReportIfNoSpace(host, path, detail string) bool {
+func ReportIfNoSpace(host, path string, inContainer bool, detail string) bool {
 	if !ReportsNoSpace(detail) {
 		return false
 	}
 	if observer := noSpaceObserver; observer != nil {
-		if path == "" {
+		if path == "" && !inContainer {
 			path, _ = NoSpacePath(detail)
 		}
 		var known *string
@@ -341,14 +342,15 @@ func (c CommandSpec) WithWritesPath(path string) CommandSpec {
 }
 
 // WithWritesPathAt is WithWritesPath for a command that writes path on
-// locator's target. A path inside a container is not a path of the host the
-// failure is recorded against, so there, as with no locator, the path stays
-// unknown.
+// locator's target. A path inside a container, whether given here or named by
+// an error, is not a path of the host the failure is recorded against, so there
+// the path stays unknown.
 func (c CommandSpec) WithWritesPathAt(locator *TargetsTargetLocator, path string) CommandSpec {
 	if locator == nil {
 		return c
 	}
 	if _, container := locator.ContainerEngine(); container {
+		c.writesInContainer = true
 		return c
 	}
 	return c.WithWritesPath(path)
@@ -404,14 +406,14 @@ func observeCommandOutput(command *CommandSpec, output *CommandOutput) {
 	}
 	if command.stderrPeer != "" {
 		own, peer := splitPeerStderr(stderr)
-		observeHostStderr(command, StorageHostOfDestination(&command.stderrPeer), "", peer)
+		observeHostStderr(command, StorageHostOfDestination(&command.stderrPeer), "", false, peer)
 		stderr = own
 	}
-	observeHostStderr(command, host, command.writesPath, stderr)
+	observeHostStderr(command, host, command.writesPath, command.writesInContainer, stderr)
 }
 
-func observeHostStderr(command *CommandSpec, host, path, stderr string) {
-	if ReportIfNoSpace(host, path, stderr) {
+func observeHostStderr(command *CommandSpec, host, path string, inContainer bool, stderr string) {
+	if ReportIfNoSpace(host, path, inContainer, stderr) {
 		slog.Warn("target command failed because the disk is full", "stderr", strings.TrimSpace(stderr),
 			"host", host, "purpose", command.Purpose)
 	}
