@@ -704,7 +704,7 @@ type ChatState struct {
 	phase                 core.WorkerPhase
 	latestSeq             uint64
 	lastCompactionSeq     uint64
-	entries               []core.ChatEntry
+	entries               *client.EntryList
 	earlier               *EarlierMessages
 	earlierGeneration     uint64
 	// pendingDiffstats is the finished tool calls whose diff summary is still
@@ -954,9 +954,9 @@ type ChatState struct {
 	// rows on screen. Read and cleared after each draw; the caller drops the
 	// selection.
 	transcriptSelectionInvalid bool
-	// renderCacheGeneration is bumped whenever the cached rows are dropped
-	// wholesale, so a frozen row space can tell that the rows it was pinned
-	// against are gone.
+	// renderCacheGeneration is bumped whenever rows may have moved for a
+	// reason transcriptRowInputs does not hold, so a frozen row space can tell
+	// that the rows it was pinned against are gone.
 	renderCacheGeneration uint64
 	lastClockText         *string
 	lastAnimationFrame    *Line
@@ -993,6 +993,7 @@ func NewChatState(snapshot *core.WorkerSnapshot, events []core.SequencedEvent) *
 		revealLatestAgentOnDraw:  true,
 		renderMode:               client.TranscriptRenderModeRich,
 		toolDisplay:              DefaultToolDisplay(),
+		entries:                  client.NewEntryList(nil),
 		renderCache:              defaultTranscriptRenderCache(),
 		transcriptScrollbar:      defaultTranscriptScrollbarState(),
 		expandedToolCalls:        map[uint64]struct{}{},
@@ -1111,7 +1112,7 @@ func (s *ChatState) DrawPromptBand(frame *Frame, area uv.Rectangle, promptFocuse
 func ChatStateFromTail(sessionID string, phase core.WorkerPhase, latestSeq uint64, entries []core.ChatEntry) *ChatState {
 	snapshot := core.WorkerSnapshotSummary(sessionID, phase, latestSeq)
 	state := NewChatState(&snapshot, nil)
-	state.entries = entries
+	state.entries = client.NewEntryList(entries)
 	return state
 }
 
@@ -1142,10 +1143,10 @@ func chatStateFromMaterializedWithHistory(session *core.MaterializedSession, con
 // transcript: at the first item the view already shows, so that no update
 // takes a loaded message away. A transcript with none of them was rewritten,
 // and the view starts again on its tail.
-func pendingHistoryEnd(transcript []*core.TranscriptItem, entries []core.ChatEntry) int {
-	loaded := make(map[string]struct{}, len(entries))
-	for index := range entries {
-		if item := entries[index].Source.Item; item != nil {
+func pendingHistoryEnd(transcript []*core.TranscriptItem, entries *client.EntryList) int {
+	loaded := make(map[string]struct{}, entries.Len())
+	for _, entry := range entries.All() {
+		if item := entry.Source.Item; item != nil {
 			loaded[item.StableID] = struct{}{}
 		}
 	}
@@ -1213,17 +1214,13 @@ func (s *ChatState) applyMaterializedWithGoal(session *core.MaterializedSession,
 		if len(s.pendingHistory) > 0 {
 			s.pendingHistory = session.Transcript[:pendingHistoryEnd(session.Transcript, s.entries)]
 		}
-		previous := s.entries
-		s.entries = nil
-		s.entries = client.MaterializedChatEntriesReusing(session, len(s.pendingHistory), previous)
+		s.entries.Update(func(previous []core.ChatEntry) []core.ChatEntry {
+			return client.MaterializedChatEntriesReusing(session, len(s.pendingHistory), previous)
+		})
 		if s.hasInlineSubmissions() {
 			s.syncInlineSubmissions()
 		}
 		s.refreshExpandedToolDetails()
-		// Reusing entry rows is safe only after the collapse topology is
-		// recomputed. A tool can become completed without changing the
-		// transcript length, joining or splitting a collapsed streak.
-		s.invalidateRenderCache()
 		if position != nil {
 			s.RestoreTranscriptPosition(*position)
 		}
@@ -1330,13 +1327,15 @@ func (s *ChatState) takeDiffstatRequests(maximum int) []*core.TranscriptItem {
 // reports why it could not be computed (err non-nil). The summary of a call
 // that changed or went meanwhile is dropped.
 func (s *ChatState) applyDiffstats(item *core.TranscriptItem, diffstats []string, err error) {
-	index := slices.IndexFunc(s.entries, func(entry core.ChatEntry) bool { return entry.Source.Is(item) })
+	index := s.entryIndex(func(entry *core.ChatEntry) bool { return entry.Source.Is(item) })
 	if index < 0 {
 		return
 	}
 	if err == nil {
-		s.entries[index].ToolDiffstats = diffstats
-		s.invalidateRenderCache()
+		s.entries.Update(func(entries []core.ChatEntry) []core.ChatEntry {
+			entries[index].ToolDiffstats = diffstats
+			return entries
+		})
 		return
 	}
 	delete(s.scheduledDiffstats, item)
@@ -1575,9 +1574,9 @@ func (s *ChatState) restoreElicitation(request core.ElicitationRequest) {
 // boundedEntries is the tail of the entries bounded for the dashboard. Only
 // tests use this.
 func (s *ChatState) boundedEntries(maximumEntries, maximumBytes int) []core.ChatEntry {
-	start := max(len(s.entries)-maximumEntries, 0)
-	entries := make([]core.ChatEntry, 0, len(s.entries)-start)
-	for _, entry := range s.entries[start:] {
+	start := max(s.entries.Len()-maximumEntries, 0)
+	entries := make([]core.ChatEntry, 0, s.entries.Len()-start)
+	for _, entry := range s.entries.Range(start, s.entries.Len()) {
 		entries = append(entries, entry.BoundedForDashboard())
 	}
 	for len(entries) > 1 {
