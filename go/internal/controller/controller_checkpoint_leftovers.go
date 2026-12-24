@@ -322,7 +322,7 @@ func sweepHostSnapshotGroup(hostKey string, entries []store.HostSnapshotCacheEnt
 			return swept
 		}
 		// An unreadable configuration does not show that a host left it.
-		configured = config == nil || sshDestinationConfigured(ssh.value.Destination, config)
+		configured = config == nil || sshTargetConfigured(&ssh.value, config)
 	}
 	if hostIsBackedOff(hostKey, now, configured) {
 		return swept

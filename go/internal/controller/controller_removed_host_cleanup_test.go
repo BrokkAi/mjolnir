@@ -214,13 +214,45 @@ func TestMoveGrantCleanupForgetsOnlyRevokedAndTerminatedHosts(t *testing.T) {
 		t.Fatalf("grants after the host returned = %v, want %v", got, want)
 	}
 
-	// The configuration does not list the instances of a launch template, so
-	// a host that can be one is still retried.
-	for user, want := range map[string]int{"u": 2, "other": 0} {
-		requireNoError(t, os.WriteFile(core.ConfigPath(), []byte(fmt.Sprintf("version = 1\n[machines.launch]\nkind = \"aws-ec2\"\nregion = \"us-east-1\"\nlaunch_template = \"lt-1\"\nssh_user = %q\naddress_source = \"private-ip\"\n", user)), 0o600))
-		cleanup = moveKeyCleanup{}
-		pass(want)
-		pass(want)
+	// A grant already tried is forgotten once its instance is terminated.
+	contacts := hosts.count("destroyed.test")
+	ec2CleanupKey(t, "destroyed", goneEc2Host)
+	pass(0)
+	if got, want := remainingGrants(t, session), []string{"live-ec2.test"}; !slices.Equal(got, want) {
+		t.Fatalf("grants after a later termination = %v, want %v", got, want)
+	}
+	if got := hosts.count("destroyed.test"); got != contacts {
+		t.Errorf("a terminated instance was sent %d more commands", got-contacts)
+	}
+}
+
+func TestOnlyTheConfiguredConnectionKeepsAHostConfigured(t *testing.T) {
+	launchKey, staticKey := "/keys/launch", "/keys/static"
+	options := []string{"-p", "2222"}
+	config := core.Config{Machines: map[core.MachineID]core.Machine{
+		"alias":  core.MachineSsh{SSH: core.SshConnection{Host: "dev@with-user.test"}},
+		"plain":  core.MachineSsh{SSH: core.SshConnection{Host: "plain.test", User: ctlStr("dev")}},
+		"launch": core.MachineAwsEc2{SSHUser: "ubuntu", SSHArgs: options, IdentityFile: &launchKey},
+	}}
+	for _, test := range []struct {
+		name        string
+		destination string
+		args        []string
+		want        bool
+	}{
+		{"host configured with its user", "dev@with-user.test", nil, true},
+		{"host configured with a separate user", "dev@plain.test", nil, true},
+		{"host that left the configuration", "dev@removed.test", nil, false},
+		{"launch template instance", "ubuntu@10.0.0.9", core.SSHArgsWithIdentity(options, &launchKey), true},
+		{"template user with another key", "ubuntu@removed.test", core.SSHArgsWithIdentity(options, &staticKey), false},
+		{"template user with other options", "ubuntu@removed.test", core.SSHArgsWithIdentity(nil, &launchKey), false},
+		{"template key with another user", "dev@removed.test", core.SSHArgsWithIdentity(options, &launchKey), false},
+		{"no user", "removed.test", core.SSHArgsWithIdentity(options, &launchKey), false},
+	} {
+		ssh := core.SshTarget{Destination: test.destination, SSHArgs: test.args}
+		if got := sshTargetConfigured(&ssh, &config); got != test.want {
+			t.Errorf("%s: configured = %t, want %t", test.name, got, test.want)
+		}
 	}
 }
 

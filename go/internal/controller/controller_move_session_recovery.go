@@ -394,7 +394,8 @@ func (m *moveKeyCleanup) pass(executor core.CommandExecutor) (int, error) {
 	for index := range operations {
 		operation := &operations[index]
 		operation.GrantedKeys = slices.DeleteFunc(operation.GrantedKeys, func(key core.GrantedMoveKey) bool {
-			return !moveKeyHostConfigured(&key, &controller.Config) &&
+			// An instance terminated since then is forgotten below, uncontacted.
+			return !moveKeyHostConfigured(&key, &controller.Config) && !sshTargetEc2Terminated(key.SSHTarget) &&
 				slices.ContainsFunc(m.tried, func(tried core.GrantedMoveKey) bool { return reflect.DeepEqual(tried, key) })
 		})
 		cause := map[string]string{}
@@ -424,12 +425,11 @@ func (m *moveKeyCleanup) pass(executor core.CommandExecutor) (int, error) {
 }
 
 func moveKeyHostConfigured(key *core.GrantedMoveKey, config *core.Config) bool {
-	destination := key.Host
-	if key.SSHTarget != nil {
-		// Host can be the private address one EC2 host reaches another at.
-		destination = key.SSHTarget.Destination
+	if key.SSHTarget == nil {
+		return sshHostConfigured(key.Host, config)
 	}
-	return sshDestinationConfigured(destination, config)
+	// Host can be the private address one EC2 host reaches another at.
+	return sshTargetConfigured(key.SSHTarget, config)
 }
 
 // Spawn a non-admitted background exponential-backoff retry task that revokes

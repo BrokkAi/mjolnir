@@ -958,29 +958,33 @@ func PlacementNoLongerConfigured(locator core.TargetLocator, targetTemplateID st
 	return !sshHostConfigured(host, config)
 }
 
+// sshHostConfigured compares host names without a login user, which the
+// configuration and a recorded destination can both carry before an `@`.
 func sshHostConfigured(host string, config *core.Config) bool {
+	host = sshHostOf(&core.SshTarget{Destination: host})
 	for _, candidate := range config.Machines {
-		if ssh, ok := candidate.(core.MachineSsh); ok && ssh.SSH.Host == host {
-			return true
+		if ssh, ok := candidate.(core.MachineSsh); ok {
+			configured := core.SshTargetFromSshConnection(&ssh.SSH)
+			if sshHostOf(&configured) == host {
+				return true
+			}
 		}
 	}
 	return false
 }
 
-// sshDestinationConfigured reports whether the configuration can still name the
-// machine at an SSH destination. It does not list the instances of an EC2
-// launch template, so a destination with a template's login user counts, and so
-// does one that records no user.
-func sshDestinationConfigured(destination string, config *core.Config) bool {
-	user, host, found := directRsplitOnce(destination, '@')
-	if !found {
-		user, host = "", destination
-	}
-	if sshHostConfigured(host, config) {
+// sshTargetConfigured reports whether the configuration can still name the
+// machine ssh reaches. It does not list the instances of an EC2 launch
+// template, so a target that connects exactly as a template's instances do
+// counts as one of them.
+func sshTargetConfigured(ssh *core.SshTarget, config *core.Config) bool {
+	if sshHostConfigured(ssh.Destination, config) {
 		return true
 	}
+	user, _, _ := directRsplitOnce(ssh.Destination, '@')
 	for _, candidate := range config.Machines {
-		if template, ok := candidate.(core.MachineAwsEc2); ok && (user == "" || template.SSHUser == user) {
+		if template, ok := candidate.(core.MachineAwsEc2); ok && template.SSHUser == user &&
+			slices.Equal(ssh.SSHArgs, core.SSHArgsWithIdentity(template.SSHArgs, template.IdentityFile)) {
 			return true
 		}
 	}
