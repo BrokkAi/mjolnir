@@ -135,8 +135,8 @@ func runtimeStateArchiveSelection(controllerArg *controller.Controller, now time
 }
 
 // Reserve the host resources a resume would create before its potentially
-// long preflight begins. The lease lives until the daemon has published
-// the resumed session as `Provisioning` or the lifecycle ends.
+// long preflight begins. The caller holds the lease until the resume finishes,
+// which is after the resumed session is saved as `Provisioning`.
 //
 // The allocation decided here is the one decision for this resume: the
 // caller carries it into the controller's resume as the sizeless default,
