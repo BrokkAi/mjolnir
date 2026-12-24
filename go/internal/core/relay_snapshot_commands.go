@@ -1261,7 +1261,7 @@ func (s *RelaySnapshot) ApplyCommandCompleted(commandID string, observedKind *Re
 		if quiet {
 			break
 		}
-		s.queueMessage()
+		s.endTurnMessage(outcome.StopReason)
 		s.applyPromptCompletionAssessment(commandID, outcome.StopReason, outcome.Diagnostic, ordinal, recordedAtMs)
 	case RelayCommandOutcomeContextCleared:
 		s.applyContextClearedAssessment(ordinal)
