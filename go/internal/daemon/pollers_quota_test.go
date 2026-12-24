@@ -267,9 +267,9 @@ func TestExtraProfilesAreProbedOnceAndNeverOnTheBatchSchedule(t *testing.T) {
 // A Codex profile whose check hangs in its app-server until the test
 // creates `release` in `directory`, and a count of the checks started. Closing
 // the poller waits for a running check instead of cancelling it, so the end of
-// the test creates `release` before any cleanup runs. The check also ends once
-// the directory or this process is gone, so a killed test leaves nothing
-// running.
+// the test creates `release` before any cleanup runs. The check also ends by
+// itself once the directory or this process is gone, or after a little over a
+// minute, so a killed test leaves nothing running.
 func hangingCodexProfile(t *testing.T, directory, profileID string) (accounts.QuotaRefreshRequest, func() int) {
 	t.Helper()
 	release := filepath.Join(directory, "release")
@@ -280,13 +280,17 @@ func hangingCodexProfile(t *testing.T, directory, profileID string) (accounts.Qu
 		_ = os.WriteFile(release, nil, 0o666)
 	})
 	t.Cleanup(func() { <-released })
-	held := fmt.Sprintf("[ ! -e '%s' ] && [ -d '%s' ]", release, directory)
+	// The product stops a check that has not answered within a minute
+	// (codexUsageRequestTimeout in internal/accounts), so none is held longer.
+	const pause = 50 * time.Millisecond
+	held := fmt.Sprintf("[ ! -e '%s' ] && [ -d '%s' ] && [ \"$n\" -lt %d ]", release, directory, time.Minute/pause)
 	if runtime.GOOS != "windows" {
-		// Git's shell on Windows does not know this process by its Windows id.
+		// Git's shell on Windows may not know this process by its Windows id,
+		// so there only the limit ends the check of a killed test.
 		held += fmt.Sprintf(" && kill -0 %d 2>/dev/null", os.Getpid())
 	}
 	core.InstallFakeCommand(directory, "codex", fmt.Sprintf(
-		"#!/bin/sh\necho started >> '%s'\nwhile %s; do sleep 0.05; done\nexit 1\n", starts, held))
+		"#!/bin/sh\necho started >> '%s'\nn=0\nwhile %s; do n=$((n+1)); sleep %g; done\nexit 1\n", starts, held, pause.Seconds()))
 	request := probelessRequest(profileID)
 	request.AuthScheme = core.AuthSchemeNativeLogin{}
 	request.CodexSource = core.CodexQuotaSourceChatGptLogin{}
