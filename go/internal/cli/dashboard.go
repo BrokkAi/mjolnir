@@ -1216,8 +1216,8 @@ type dashboardScreen struct {
 }
 
 // enterDashboardScreen takes this process's terminal and starts reading its
-// input (DashboardScreen::enter). A termination signal that arrives before the
-// terminal is taken is errTerminalEntryInterrupted.
+// input (DashboardScreen::enter). A termination signal that arrives, or a
+// Ctrl-C typed, before the terminal is taken is errTerminalEntryInterrupted.
 //
 // Signals are handled before the terminal is taken, so none can end the
 // process with the terminal half taken. From then on mj has to be the
@@ -1232,7 +1232,9 @@ func enterDashboardScreen() (*dashboardScreen, error) {
 		_ = term.Restore(os.Stdin.Fd(), modes)
 	}
 	terminal := &terminalGuard{console: uv.NewConsole(os.Stdin, os.Stdout, os.Environ())}
-	termination := targets.CoordinatorInstall(terminal.closeForExit, terminal.leaveRawModeForHangup).Token()
+	coordinator := targets.CoordinatorInstall(terminal.closeForExit, terminal.leaveRawModeForHangup)
+	terminal.interrupt = coordinator.Interrupt
+	termination := coordinator.Token()
 	// The first entry asks the terminal for its background.
 	events, err := terminal.enterAndStartInput(termination, func(ctx context.Context, terminal *terminalGuard) {
 		chat.TerminalBackgroundOrProbe(func() *chat.Rgb { return queryTerminalBackground(ctx, terminal) })

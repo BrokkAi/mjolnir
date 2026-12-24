@@ -163,6 +163,20 @@ func (c *Coordinator) receivedSignal(signal terminationSignal) {
 	}
 }
 
+// Interrupt is a Ctrl-C that reached this process as a key, because raw mode
+// keeps the terminal from sending SIGINT for it. It cancels as a first SIGINT
+// does, so a signal that follows ends the process at once. Once any request
+// has been seen it does nothing: keys typed before that request may still be
+// read after it, and must not end the process as a repeated signal does.
+func (c *Coordinator) Interrupt() {
+	if suppressedInterrupts.Load() > 0 {
+		return
+	}
+	if c.login || c.signalsSeen.CompareAndSwap(0, 1) {
+		c.cancel()
+	}
+}
+
 func (c *Coordinator) FinishLogin() {
 	finishLoginPlatform(c)
 }

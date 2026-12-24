@@ -24,7 +24,8 @@ import (
 // queryTerminalBackground is the terminal's background, or nil when it does
 // not report one before ctx ends. Call in raw mode, before anything else reads the
 // terminal's input. Bytes that arrive ahead of the replies, such as keys
-// typed while mj starts, are consumed with them.
+// typed while mj starts, are consumed with them; a Ctrl-C among them calls
+// terminal.interrupt.
 func queryTerminalBackground(ctx context.Context, terminal *terminalGuard) *chat.Rgb {
 	background, err := askTerminalBackground(ctx, terminal)
 	if err != nil {
