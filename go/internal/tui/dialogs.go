@@ -1813,14 +1813,11 @@ func (d *DashboardState) handleImportBundleEvent(event tea.Msg, confirmation Imp
 	case chat.InteractionToggle[DialogControl]:
 		if interaction.ID == DialogControlImportManagedWorktree && confirmation.managedWorktree.Available {
 			confirmation.createManagedWorktree = !confirmation.createManagedWorktree
-			confirmation.form.RevealFocused()
 		}
 		d.mode = ModeConfirmImportBundle{&confirmation}
 	case chat.InteractionEdit[DialogControl]:
 		if interaction.ID == DialogControlField {
 			chat.TextFieldApply(&confirmation.projectRoot, interaction.Edit)
-			// The page keys may have scrolled the field away.
-			confirmation.form.RevealFocused()
 		}
 		d.mode = ModeConfirmImportBundle{&confirmation}
 	default:

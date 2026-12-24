@@ -678,6 +678,39 @@ func TestPageKeysScrollOnlyABodyThatDoesNotFit(t *testing.T) {
 	requireAction[uint8](t, form.Handle(key(tea.KeyPgDown)).Action, InteractionSelect[uint8]{ID: 1, Index: 5})
 }
 
+func TestInputBringsBackAFocusedControlScrolledOutOfView(t *testing.T) {
+	area := uv.Rect(0, 0, 20, 4)
+	for _, test := range []struct {
+		name   string
+		event  tea.Msg
+		offset int
+	}{
+		{"a key the control ignores", key(tea.KeyHome), 9},
+		{"a paste", tea.PasteMsg{Content: "x"}, 9},
+		{"a page key", key(tea.KeyPgDown), 4},
+		{"the wheel", tea.MouseWheelMsg{X: 1, Y: 1, Button: tea.MouseWheelUp}, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			form := NewForm[uint8]()
+			draw := func() FormViewport {
+				form.BeginFrame()
+				viewport := form.Viewport(area, 20, rowRange(12, 13))
+				form.PageViewport()
+				form.Register(1, ControlKindTextField{}, viewport.Row(12, 1), true)
+				form.EndFrame(1)
+				return viewport
+			}
+			requireOffset(t, draw(), 9)
+			form.core.ScrollViewport(-4)
+			form.core.ScrollViewport(-4)
+			form.core.ScrollViewport(-4)
+			requireOffset(t, draw(), 0)
+			form.Handle(test.event)
+			requireOffset(t, draw(), test.offset)
+		})
+	}
+}
+
 func TestTheLastRevealRequestedBeforeALayoutWins(t *testing.T) {
 	form := scopeForm()
 	area := uv.Rect(0, 0, 20, 4)

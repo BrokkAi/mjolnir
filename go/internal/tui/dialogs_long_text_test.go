@@ -72,7 +72,7 @@ func TestGoldenTuiDialogLongText(t *testing.T) {
 	identity.DispatchCommand(CommandIdNewSessionWizard)
 	name := "Ada Lovelace"
 	identity.ApplyGitIdentityCheck(client.GitIdentity{Name: &name}, nil)
-	state("identity: the focused field on a short terminal", identity, 60, 9)
+	state("identity: the explanation comes first on a short terminal", identity, 60, 9)
 	identity.HandleKey(key('a'))
 	identity.HandleKey(key(tea.KeyEnter))
 	identity.ApplyGitIdentitySave(client.GitIdentity{}, errors.New(failure))
@@ -139,6 +139,9 @@ func TestGoldenTuiDialogLongText(t *testing.T) {
 	targets.HandleKey(key(tea.KeyDown))
 	state("targets: Down moves the selection", targets, 60, 12)
 	state("targets: the whole failure", targets, 100, 40)
+	drawn(targets, 60, 8)
+	targets.HandleKey(key(tea.KeyPgDown))
+	state("targets: Page Down moves the selection while no text fits", targets, 60, 8)
 
 	container := dashboardWithContainerSession()
 	container.beginContainerEdit()
@@ -193,6 +196,43 @@ func TestGoldenTuiDialogLongText(t *testing.T) {
 	state("container: opening the access list returns to its field", container, 60, 15)
 	wheelAway()
 	state("container: no access list without its field", container, 60, 15)
+
+	container = dashboardWithContainerSession()
+	container.beginContainerEdit()
+	editor = containerEditor(t, container)
+	for _, name := range []string{"b", "c"} {
+		editor.mounts = append(editor.mounts, core.AdditionalMount{Source: "/srv/" + name, Destination: "/mnt/" + name})
+	}
+	editor.prepare()
+	editor.form.Focus(ContainerEditFocusMounts)
+	drawn(container, 60, 12)
+	scrollAway := func() {
+		for range 3 {
+			// The wheel would move the selection while it is over the list.
+			container.HandleKey(key(tea.KeyPgDown))
+			drawn(container, 60, 12)
+		}
+	}
+	scrollAway()
+	state("container: the attached directories scrolled away", container, 60, 12)
+	container.HandleKey(key(tea.KeyDown))
+	state("container: Down returns to the attached directories", container, 60, 12)
+	scrollAway()
+	container.HandleKey(key('d'))
+	state("container: d returns to the list it shortens", container, 60, 12)
+
+	wizard := dashboardAtMountEditor("/opt")
+	newWizard(wizard).form.Focus(WizardControlMountSource)
+	drawn(wizard, 60, 14)
+	wizard.HandleKey(dialogsControlKey(' '))
+	wizard.ApplyPathCompletions(wizard.PathInputContext(), "/opt", core.PathCompletion{Candidates: []string{"/opt/one/", "/opt/two/"}})
+	state("wizard: completions beside their field", wizard, 60, 14)
+	for range 20 {
+		wizard.HandleMouse(tea.MouseWheelMsg{X: 12, Y: 4, Button: tea.MouseWheelUp})
+	}
+	state("wizard: no completions without their field", wizard, 60, 14)
+	wizard.HandleKey(key(tea.KeyDown))
+	state("wizard: Down brings back the field and its completions", wizard, 60, 14)
 
 	core.AssertGolden(t, "testdata", "tui-dialog-long-text", strings.TrimRight(output.String(), "\n"))
 }

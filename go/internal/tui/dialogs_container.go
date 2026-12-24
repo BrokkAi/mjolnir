@@ -486,15 +486,6 @@ func renderContainerEditor(frame *chat.Frame, area uv.Rectangle, editor *Contain
 	for _, row := range rows {
 		height := containerRowHeight(row, width)
 		rect := viewport.Row(rowY, height)
-		if rect.Dy() == 0 {
-			// A control scrolled out of view stays in the tab order but draws
-			// nothing: its popup would have no field to hang from.
-			if id, kind, ok := containerRowControl(row, editor); ok {
-				form.Register(id, kind, uv.Rectangle{}, true)
-			}
-			rowY += height
-			continue
-		}
 		switch row := row.(type) {
 		case containerRowText:
 			renderViewportText(frame, viewport, row.paragraph(), rowY, height)
@@ -651,26 +642,11 @@ func (d *DashboardState) containerTargetChanged(sessionID string) string {
 
 // handleContainerEditEvent handles event and settles the path check after it.
 func (d *DashboardState) handleContainerEditEvent(event tea.Msg, editor ContainerEditor) DashboardAction {
-	popupWasOpen := editor.popupOpen()
 	action := d.applyContainerEditEvent(event, editor)
 	if mode, ok := d.mode.(ModeEditContainer); ok {
 		mode.settlePathCheck()
-		// The wheel can scroll the field of an open popup away, and the page
-		// keys the field a popup is about to open for. A key that opens or
-		// works a popup brings its field back.
-		_, press := event.(tea.KeyPressMsg)
-		_, completes := action.(DashboardActionCompletePath)
-		if completes || press && (popupWasOpen || mode.popupOpen()) {
-			mode.form.RevealFocused()
-		}
 	}
 	return action
-}
-
-// popupOpen reports whether the path completions or the access list are open.
-func (e *ContainerEditor) popupOpen() bool {
-	_, access := e.accessCombo.OpenID()
-	return access || e.source.IsCompleting()
 }
 
 func (d *DashboardState) applyContainerEditEvent(event tea.Msg, editor ContainerEditor) DashboardAction {
@@ -682,6 +658,7 @@ func (d *DashboardState) applyContainerEditEvent(event tea.Msg, editor Container
 			if modifiers == 0 && (code == tea.KeyDelete || code == 'd') &&
 				(focused == ContainerEditFocusMounts || focused == ContainerEditFocusSuggestions) {
 				editor.removeSelected()
+				editor.form.RevealFocused()
 				editor.prepare()
 				d.mode = ModeEditContainer{&editor}
 				return DashboardActionNone{}
@@ -717,8 +694,6 @@ func (d *DashboardState) applyContainerEditEvent(event tea.Msg, editor Container
 		}
 		if changed {
 			editor.error = nil
-			// The message may have scrolled the field away.
-			editor.form.RevealFocused()
 			changedStructure = true
 		}
 	case chat.InteractionSelect[ContainerEditFocus]:

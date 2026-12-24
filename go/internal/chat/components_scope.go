@@ -872,8 +872,11 @@ const viewportPageRows = 5
 //
 //go:noinline
 func (f *formCore) PageViewport() bool {
-	f.viewportPaged = f.viewport != nil && f.viewportActive &&
-		f.viewport.contentHeight > f.viewport.viewport.areaRect().Dy()
+	rows := 0
+	if f.viewport != nil && f.viewportActive {
+		rows = f.viewport.viewport.areaRect().Dy()
+	}
+	f.viewportPaged = rows > 0 && f.viewport.contentHeight > rows
 	return f.viewportPaged
 }
 
@@ -1195,6 +1198,7 @@ func (f *formCore) SetRowEnabled(id any, enabled []bool) {
 //go:noinline
 func (f *formCore) ResetGeometry() {
 	f.viewportActive = false
+	f.viewportPaged = false
 	for i := range f.controls {
 		control := &f.controls[i]
 		control.area = uv.Rectangle{}
@@ -1358,6 +1362,12 @@ func (f *formCore) HandleAt(event tea.Msg, now time.Time) formResult {
 		f.blockedActivation = nil
 	} else if isPress || mouseKind == mouseKindDown {
 		f.blockedActivation = nil
+	}
+	switch event.(type) {
+	case tea.KeyPressMsg, tea.PasteMsg:
+		// Scrolling can leave the focused control out of view. Input that goes
+		// to it brings it back; a page key that scrolls the body withdraws this.
+		f.viewportReveal = revealFocus
 	}
 	return f.handleInner(event)
 }

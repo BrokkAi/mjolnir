@@ -115,6 +115,8 @@ func newGitIdentityDialog(resume GitIdentityResume, name *string, email *string)
 	form.Declare(GitIdentityControlSkip, chat.ControlKindButton{})
 	form.Declare(GitIdentityControlSave, chat.ControlKindButton{})
 	form.EndFrame(initial)
+	// The dialog opens on what a save changes, not on the first field.
+	form.RevealTop()
 	var nameValue, emailValue string
 	if name != nil {
 		nameValue = *name
@@ -326,8 +328,6 @@ func (d *DashboardState) handleGitIdentityEvent(event tea.Msg, dialog GitIdentit
 		}
 		if field != nil {
 			chat.TextFieldApply(field, interaction.Edit)
-			// The reason a save failed may have scrolled the field away.
-			dialog.form.RevealFocused()
 		}
 		d.mode = ModeGitIdentity{&dialog}
 		return DashboardActionNone{}

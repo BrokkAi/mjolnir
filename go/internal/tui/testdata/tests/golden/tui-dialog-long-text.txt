@@ -176,12 +176,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? pale
 
 
 
-=== identity: the focused field on a short terminal (60x9) ===
+=== identity: the explanation comes first on a short terminal (60x9) ===
 
      Incre                                        y 9).
             ╭ × Set up Git identity ───────────╮
-            │Name:  Ada Lovelace               │
-            │Email:                            │
+            │Git on this host has no commit    │
+            │author, so sessions cannot commit.│
             │  Skip     Save                   │
             ╰ PgUp/PgDn scroll ────────────────╯
 
@@ -377,6 +377,16 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? pale
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
 
+=== targets: Page Down moves the selection while no text fits (60x8) ===
+
+     I                                               ).
+        ╭ × Target actions ───────────────────────╮
+        │spare-6                  local Podman    │
+        │  Rename     Test     Settings           │
+        ╰─────────────────────────────────────────╯
+
+
+
 === container: the focused field on a short terminal (60x12) ===
 
      In                                              2).
@@ -549,3 +559,93 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
          │Enter attaches/accepts · Space edits · d│
          │  Cancel     Save                       │
          ╰ PgUp/PgDn scroll ──────────────────────╯
+
+
+
+=== container: the attached directories scrolled away (60x12) ===
+
+     In                                              2).
+         ╭ × Edit container size and mounts ──────╮
+         │/srv/models                             │
+         │                                        │
+         │Build cache                             │
+         │  none for this session                 │
+         │Enter attaches/accepts · Space edits · d│
+         │  Cancel     Save                       │
+         ╰ PgUp/PgDn scroll ──────────────────────╯
+
+
+
+=== container: Down returns to the attached directories (60x12) ===
+
+     In                                              2).
+         ╭ × Edit container size and mounts ──────╮
+         │/srv/data -> /mnt/data · cow            │
+         │/srv/b -> /mnt/b ·                      │
+         │                                        │
+         │Attach host directory:                  │
+         │Enter attaches/accepts · Space edits · d│
+         │  Cancel     Save                       │
+         ╰ PgUp/PgDn scroll ──────────────────────╯
+
+
+
+=== container: d returns to the list it shortens (60x12) ===
+
+     In                                              2).
+         ╭ × Edit container size and mounts ──────╮
+         │/srv/c -> /mnt/c ·                      │
+         │                                        │
+         │Attach host directory:                  │
+         │Container destination:                  │
+         │Enter attaches/accepts · Space edits · d│
+         │  Cancel     Save                       │
+         ╰ PgUp/PgDn scroll ──────────────────────╯
+
+
+
+=== wizard: completions beside their field (60x14) ===
+
+
+  ╭ × Add attached directory ────────────────────────────╮
+  │                                                      │
+  │              ╭ matches ──────────────────────────╮   │
+  │ Podman uses :│/opt/one/                          │   │
+  │ skips the ove│/opt/two/                          │   │
+  │              ╰───────────────────────────────────╯   │
+  │ Source:      /opt                                    │
+  │                                                      │
+  │   Cancel     Back     Add directory                  │
+  ╰──────────────────────────────────────────────────────╯
+
+
+
+=== wizard: no completions without their field (60x14) ===
+
+
+  ╭ × Add attached directory ────────────────────────────╮
+  │                                                      │
+  │ Target: podman (local Podman)                        │
+  │                                                      │
+  │ Podman uses :O copy-on-write overlays; read-only     │
+  │ skips the overlay.                                   │
+  │                                                      │
+  │                                                      │
+  │   Cancel     Back     Add directory                  │
+  ╰──────────────────────────────────────────────────────╯
+
+
+
+=== wizard: Down brings back the field and its completions (60x14) ===
+
+
+  ╭ × Add attached directory ────────────────────────────╮
+  │                                                      │
+  │              ╭ matches ──────────────────────────╮   │
+  │ Podman uses :│/opt/one/                          │   │
+  │ skips the ove│/opt/two/                          │   │
+  │              ╰───────────────────────────────────╯   │
+  │ Source:      /opt                                    │
+  │                                                      │
+  │   Cancel     Back     Add directory                  │
+  ╰──────────────────────────────────────────────────────╯
