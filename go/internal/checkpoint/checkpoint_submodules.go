@@ -26,11 +26,13 @@ import (
 // checkout.
 type SubmoduleInspection struct {
 	// Dirty are checked-out submodules, registered in `.gitmodules`, whose
-	// working tree has changes. A snapshot would lose those changes.
+	// working tree has changes. A snapshot would lose those changes. While
+	// `.gitmodules` is in conflict, every checked-out gitlink counts.
 	Dirty []string
 	// Unregistered are gitlinks with no `.gitmodules` entry, which is what a
 	// nested repository committed without `git submodule add` leaves. A
-	// snapshot carries only the commit each one points to.
+	// snapshot carries only the commit each one points to. There are none
+	// while `.gitmodules` is in conflict.
 	Unregistered []string
 }
 
@@ -71,8 +73,8 @@ func InspectSubmodules(runner GitCommandRunner, repository string) (SubmoduleIns
 
 // rejectDirtySubmodules refuses a repository with uncommitted submodule
 // changes, which the snapshot would lose. A gitlink with no `.gitmodules`
-// entry never blocks the checkpoint, but its files are not in the snapshot,
-// so it is named.
+// entry blocks the checkpoint only while that file is in conflict. Its files
+// are not in the snapshot, so it is named.
 func rejectDirtySubmodules(runner GitCommandRunner, repository string) error {
 	inspection, err := InspectSubmodules(runner, repository)
 	if err != nil {
@@ -99,13 +101,22 @@ func inspectCheckout(runner GitCommandRunner, checkout string, prefix string, in
 	if len(links) == 0 {
 		return nil
 	}
-	registered, err := registeredSubmodulePaths(runner, checkout)
+	// Git reads no registration while .gitmodules is in conflict, so nothing
+	// tells a submodule from any other gitlink. Each one is then inspected:
+	// passing over a submodule would lose its unsaved work.
+	conflicted, err := gitmodulesUnmerged(runner, checkout)
 	if err != nil {
 		return err
 	}
+	var registered map[string]struct{}
+	if !conflicted {
+		if registered, err = registeredSubmodulePaths(runner, checkout); err != nil {
+			return err
+		}
+	}
 	for _, gitlink := range links {
 		named := core.Join(prefix, gitlink)
-		if _, ok := registered[checkpointNormalize(gitlink)]; !ok {
+		if _, ok := registered[checkpointNormalize(gitlink)]; !ok && !conflicted {
 			inspection.Unregistered = append(inspection.Unregistered, named)
 			continue
 		}
@@ -243,6 +254,12 @@ func registeredSubmodulePaths(runner GitCommandRunner, checkout string) (map[str
 		registered[checkpointNormalize(path)] = struct{}{}
 	}
 	return registered, nil
+}
+
+// gitmodulesUnmerged is whether .gitmodules is in conflict in the index.
+func gitmodulesUnmerged(runner GitCommandRunner, checkout string) (bool, error) {
+	unmerged, err := submoduleGit(runner, checkout, []string{"ls-files", "--unmerged", "--", ".gitmodules"})
+	return len(unmerged) != 0, err
 }
 
 func submoduleGit(runner GitCommandRunner, directory string, arguments []string) ([]byte, error) {
@@ -538,13 +555,13 @@ func (c snapshotModulesConfig) registered(path string) bool {
 }
 
 func snapshotRegisteredSubmodules(runner GitCommandRunner, checkout string) (snapshotModulesConfig, error) {
-	unmerged, err := submoduleGit(runner, checkout, []string{"ls-files", "--unmerged", "--", ".gitmodules"})
+	unmerged, err := gitmodulesUnmerged(runner, checkout)
 	if err != nil {
 		return snapshotModulesConfig{}, err
 	}
 	var source [2]string
 	switch {
-	case len(unmerged) != 0:
+	case unmerged:
 		// Conflict markers cannot be parsed; the operation policy needs the
 		// committed registration before managed abort/raw committed-only cuts.
 		committed, err := submoduleGit(runner, checkout, []string{"ls-tree", "HEAD", "--", ".gitmodules"})
