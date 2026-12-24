@@ -185,7 +185,7 @@ func (r *RuntimeState) recoverRestarts(ctx context.Context, intents []store.Sess
 			kind = lifecycleKindUpgradeContainer
 		}
 		var phase lifecyclePhase = lifecyclePhaseExecuting{}
-		if intent.ContainerUpgrade != nil && intent.Phase == store.SessionRestartPhaseRecreatingContainer {
+		if intent.IsCommittedContainerUpgrade() {
 			phase = lifecyclePhaseRetiringContainer{}
 		}
 		started, err := r.admitLifecycleMode(ctx, sessionID, kind, lifecycleStart{
@@ -267,6 +267,22 @@ func (r *RuntimeState) restartAdmittedInner(ctx context.Context, sessionAdmissio
 	}
 
 	if intent.ContainerUpgrade != nil {
+		// A committed upgrade owns this session until it finishes, so an error
+		// recorded over it is not the session's outcome. Older daemons recorded
+		// one when the replacement's harness failed. Resume is refused from the
+		// commit on, so the session must keep offering the retry. An error under
+		// a pending upgrade is the source's own and stays.
+		if current := loaded.State.Sessions.GetMut(sessionID); current != nil && current.State == core.SessionStateError && intent.IsCommittedContainerUpgrade() {
+			current.State = core.SessionStateRunning
+			current.LastError = nil
+			current.UpdatedAt = core.FormatChronoRFC3339(time.Now())
+			if err := store.SaveLifecycleSession(current); err != nil {
+				return nil, err
+			}
+			if err := r.ReloadController(ctx); err != nil {
+				return nil, err
+			}
+		}
 		return r.upgradeContainerAdmitted(ctx, sessionAdmission, &loaded, control, intent, nil)
 	}
 

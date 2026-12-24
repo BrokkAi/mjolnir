@@ -53,7 +53,8 @@
     "file list": {
       "None": {
         "in": [
-          "web/src/features/lifecycle/SuspendDialog.tsx"
+          "web/src/features/lifecycle/SuspendDialog.tsx",
+          "web/src/features/lifecycle/UntrackedLists.tsx"
         ]
       }
     },
@@ -479,7 +480,8 @@
     },
     "%d file changed. Pick one above to read its diff.": {
       "in": [
-        "desktop/src/app/SidePanel.tsx"
+        "desktop/src/app/SidePanel.tsx",
+        "web/src/features/conversation/SessionDiffSheet.tsx"
       ],
       "other": "%d files changed. Pick one above to read its diff."
     },
@@ -678,7 +680,8 @@
     },
     "%d untracked item will not be kept": {
       "in": [
-        "web/src/features/lifecycle/SuspendDialog.tsx"
+        "web/src/features/lifecycle/SuspendDialog.tsx",
+        "web/src/features/move/MoveView.tsx"
       ],
       "other": "%d untracked items will not be kept"
     },
@@ -787,17 +790,17 @@
     },
     "%s (nested repository)": {
       "in": [
-        "web/src/features/lifecycle/SuspendDialog.tsx"
+        "web/src/features/lifecycle/UntrackedLists.tsx"
       ]
     },
     "%s (nested repository, unreadable)": {
       "in": [
-        "web/src/features/lifecycle/SuspendDialog.tsx"
+        "web/src/features/lifecycle/UntrackedLists.tsx"
       ]
     },
     "%s (unreadable)": {
       "in": [
-        "web/src/features/lifecycle/SuspendDialog.tsx"
+        "web/src/features/lifecycle/UntrackedLists.tsx"
       ]
     },
     "%s B": {
@@ -3075,7 +3078,7 @@
     },
     "Files": {
       "in": [
-        "web/src/features/lifecycle/SuspendDialog.tsx"
+        "web/src/features/lifecycle/UntrackedLists.tsx"
       ]
     },
     "Filter bundles or repositories…": {
@@ -3392,9 +3395,19 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "I understand all untracked files, nested repositories and stashes across this session (all repositories and linked worktrees), and any keep files this Move does not carry, including unreadable or newly changed files, will be discarded.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
     "I understand all untracked files, nested repositories, stashes and keep files across this session (all repositories and linked worktrees), including unreadable or newly changed files, will be discarded.": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "I understand that Git operations in progress across this session will be aborted.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
       ]
     },
     "I understand that state in the container's writable layer, including manually installed packages, may be lost, and that a checkpoint does not preserve the whole environment.": {
@@ -3627,7 +3640,7 @@
     },
     "Keep directory files": {
       "in": [
-        "web/src/features/lifecycle/SuspendDialog.tsx"
+        "web/src/features/lifecycle/UntrackedLists.tsx"
       ]
     },
     "Keep editing": {
@@ -4267,7 +4280,7 @@
     },
     "Nested repositories": {
       "in": [
-        "web/src/features/lifecycle/SuspendDialog.tsx"
+        "web/src/features/lifecycle/UntrackedLists.tsx"
       ]
     },
     "Network sources": {
@@ -7529,7 +7542,7 @@
     },
     "Untracked stashes": {
       "in": [
-        "web/src/features/lifecycle/SuspendDialog.tsx"
+        "web/src/features/lifecycle/UntrackedLists.tsx"
       ]
     },
     "Up": {
@@ -7856,7 +7869,7 @@
     "and %d more": {
       "in": [
         "desktop/src/app/Away.tsx",
-        "web/src/features/lifecycle/SuspendDialog.tsx"
+        "web/src/features/lifecycle/UntrackedLists.tsx"
       ],
       "other": "and %d more"
     },
@@ -8057,7 +8070,7 @@
     },
     "stash %s (%s)": {
       "in": [
-        "web/src/features/lifecycle/SuspendDialog.tsx"
+        "web/src/features/lifecycle/UntrackedLists.tsx"
       ]
     },
     "stopped by %s": {

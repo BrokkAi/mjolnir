@@ -13607,6 +13607,7 @@
     },
     "Project %s is no longer configured.": {
       "in": [
+        "internal/tui/availability.go",
         "internal/tui/wizards_dashboard_new_session.go"
       ]
     },
@@ -19019,6 +19020,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "This session failed, so it has no running agent to restart. Resume it with `mj resume --session %s`.": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
     "This session has no verified recovery copy to resume.": {
       "in": [
         "internal/tui/wizards_dashboard_begin.go"
@@ -19046,6 +19052,11 @@
     "This session is parked, and Resume starts it where it is. Use `mj move` to change its profile, target, mounts or size, or change its workspace once it runs.": {
       "in": [
         "internal/daemon/daemon_resume.go"
+      ]
+    },
+    "This session is still starting, so it has no agent to restart yet. Wait for it to start, then retry.": {
+      "in": [
+        "internal/core/state.go"
       ]
     },
     "This session is suspended, so it has no running agent to restart. Resume it with `mj resume --session %s`.": {
@@ -26612,7 +26623,7 @@
         "internal/cli/clapparse.go"
       ]
     },
-    "the harness made no session startup progress for %ds; use Restart agent to retry in the existing environment": {
+    "the harness made no session startup progress for %ds": {
       "in": [
         "internal/worker/worker_runtime_unix_dispatch.go"
       ]

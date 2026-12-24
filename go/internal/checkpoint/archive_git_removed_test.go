@@ -206,7 +206,9 @@ func TestOnlyFilesHeadHoldsAreKeptAmongIgnoredFiles(t *testing.T) {
 }
 
 // carryRemovedFileTwice makes snapshot what a capture before #2348 made: its
-// unstaged patches also create the untracked file at path.
+// unstaged patches also create the untracked file at path. That capture stored
+// the file's bytes on disk without Git's conversion, so line is what the file
+// holds there, whatever core.autocrlf says.
 func carryRemovedFileTwice(snapshot *RepositorySnapshot, path string, mode string, line string) {
 	patch := []byte("diff --git a/" + path + " b/" + path + "\nnew file mode " + mode +
 		"\n--- /dev/null\n+++ b/" + path + "\n@@ -0,0 +1 @@\n+" + line + "\n")

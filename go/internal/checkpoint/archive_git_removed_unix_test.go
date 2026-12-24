@@ -110,6 +110,8 @@ func TestACheckpointThatCarriesARemovedFileWithTwoModesRestoresTheModeOnDisk(t *
 	lab := removedLab(t, map[string]string{"file.txt": "same\n"}, func(checkout string) {
 		git(checkout, "config", "core.filemode", "false")
 		git(checkout, "rm", "-q", "--cached", "file.txt")
+		// The clone wrote it with the line endings the host's Git chooses.
+		archiveWriteFile(t, filepath.Join(checkout, "file.txt"), []byte("same\n"))
 		if err := os.Chmod(filepath.Join(checkout, "file.txt"), 0o755); err != nil {
 			t.Fatal(err)
 		}
