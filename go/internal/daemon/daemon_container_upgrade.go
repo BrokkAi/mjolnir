@@ -235,11 +235,13 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 			// A new upgrade must not record an intent it cannot carry out. One
 			// already recorded owns the environment and is retried.
 			if existing == nil {
-				current, err := blocking(ctx, func() (*core.SessionRecord, error) { return store.ReadDurableSessionRecord(sessionID) })
-				if err != nil {
-					return nil, err
-				}
-				if err := refuseRestartOfState(ctx, current); err != nil {
+				if _, err := blocking(ctx, func() (struct{}, error) {
+					current, err := store.ReadDurableSessionRecord(sessionID)
+					if err != nil {
+						return struct{}{}, err
+					}
+					return struct{}{}, controller.RefuseRestartOfState(current)
+				}); err != nil {
 					return nil, err
 				}
 			}

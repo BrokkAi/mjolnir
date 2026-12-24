@@ -59,7 +59,7 @@ func (r *RuntimeState) removedHostObservations() []removedHostObservation {
 		ctrl := owner.controller()
 		var observed []removedHostObservation
 		for session := range owner.activeRecords() {
-			if session.State != core.SessionStateRunning && session.State != core.SessionStateDisconnected && session.State != core.SessionStateParked {
+			if _, retires := core.RemovedHostOutcome(session.State, ctrl.State.Subagents.ContainsKey(session.ID), session.HasRecoveryCopy()); !retires {
 				continue
 			}
 			if active, ok := owner.lifecycle[session.ID]; ok &&
@@ -71,7 +71,7 @@ func (r *RuntimeState) removedHostObservations() []removedHostObservation {
 			}
 			// An unresolved Move can wait indefinitely for manual recovery.
 			// The store rechecks Moves that start after this snapshot.
-			if committed := owner.committed(); session.State == core.SessionStateParked && committed != nil {
+			if committed := owner.committed(); (session.State == core.SessionStateParked || session.State == core.SessionStateError) && committed != nil {
 				if move := committed.Moves.GetShared(session.ID); move != nil && !move.IsResolved() {
 					continue
 				}
@@ -241,9 +241,8 @@ func (r *RuntimeState) persistMissingTargetInner(ctx context.Context, sessionID 
 		}
 	}
 	type missingTargetWrite struct {
-		state     core.SessionState
-		changed   bool
-		wasParked bool
+		state   core.SessionState
+		changed bool
 	}
 	failureReported := false
 	var changed missingTargetWrite
@@ -269,7 +268,7 @@ func (r *RuntimeState) persistMissingTargetInner(ctx context.Context, sessionID 
 					return missingTargetWrite{}, nil
 				}
 				state, written, err := store.MarkRemovedHostSessionMissingIfCurrent(sessionID, detail, updatedAt, observedUpdatedAt)
-				return missingTargetWrite{state: state, changed: written, wasParked: session.State == core.SessionStateParked}, err
+				return missingTargetWrite{state: state, changed: written}, err
 			}
 			state, written, err := store.MarkSessionTargetMissingIfCurrent(sessionID, detail, updatedAt, observedUpdatedAt)
 			if err != nil {
@@ -303,10 +302,10 @@ func (r *RuntimeState) persistMissingTargetInner(ctx context.Context, sessionID 
 			return
 		}
 	}
-	// A parked sub-agent already reported its finish, so its loss is not news.
-	parkedSubagent := false
+	// The loss was recorded as dismissed when the child had already reported its
+	// end, so it is not news.
+	alreadyTold := false
 	notify := withOwner(r, func(owner *runtimeStateOwner) bool {
-		parkedSubagent = changed.wasParked && owner.controller().State.IsSubagentSession(sessionID)
 		session := owner.controller().State.Sessions.GetShared(sessionID)
 		if session == nil || !changed.changed || session.State != changed.state || session.UpdatedAt != committedAt {
 			return false
@@ -316,11 +315,12 @@ func (r *RuntimeState) persistMissingTargetInner(ctx context.Context, sessionID 
 			owner.queueLeafDiscard(sessionID)
 			return false
 		}
+		alreadyTold = session.DismissedFailure != nil
 		return true
 	})
 	if notify {
-		if parkedSubagent {
-			slog.Info("retired parked sub-agent on removed host", "session_id", sessionID)
+		if alreadyTold {
+			slog.Info("retired finished sub-agent on removed host", "session_id", sessionID)
 		} else {
 			r.pushNotice(sessionID, detail)
 		}
