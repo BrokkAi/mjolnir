@@ -525,3 +525,129 @@ func TestDestroyingAParkedTopLevelSessionDoesNotStartItsWorker(t *testing.T) {
 		t.Fatal("destroying the session started its worker")
 	}
 }
+
+func TestDeadWorkerParkRechecksPendingWorkAndInput(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	configureTopLevel(t, core.HarnessKindCodex)
+	const id = "session-1"
+	record := saveTopLevel(t, id, core.SessionStateRunning)
+	root := filepath.Join(t.TempDir(), id)
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	record.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
+	native := "native-conversation"
+	record.NativeSessionID = &native
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	projection := core.MaterializedSessionEmpty(id)
+	projection.AppliedEventOrdinal = 9
+	projection.AppliedEventDigest = strings.Repeat("1", 64)
+	projection.LastTurnOutcome = &core.MaterializedTurnOutcome{CommandID: "first", CompletedOrdinal: 7, CompletedAtMs: core.EpochMillis() - int64(2*time.Hour/time.Millisecond), Outcome: core.TurnOutcomeKindCompleted{StopReason: "end_turn"}}
+	save := func() {
+		t.Helper()
+		if err := store.SaveMaterializedSession(&projection); err != nil {
+			t.Fatal(err)
+		}
+	}
+	limit := func(minutes uint32) {
+		t.Helper()
+		if _, _, err := core.ConfigUpdate(func(c *core.Config) (struct{}, error) {
+			c.Advanced.IdleParkAfterMinutes = &minutes
+			return struct{}{}, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	offer := func() func(context.Context) bool {
+		return state.offerDeadWorkerPark(t.Context(), id, record.Target, core.ProcessExecutor{})
+	}
+	save()
+	limit(0)
+	if offer() != nil {
+		t.Fatal("parking offered with the limit off")
+	}
+	limit(50)
+	park := offer()
+	if park == nil {
+		t.Fatal("old normal completion did not offer a park")
+	}
+	release := state.HoldSessionInput(id)
+	if park(t.Context()) {
+		t.Fatal("parked while input was being routed")
+	}
+	// The upgrade supervisor also hands off to the registered park. An
+	// input held through the handoff sends it back to normal replacement.
+	config, err := core.ConfigLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt, refusal := state.sessionGate().TryStart(id, core.BackgroundWorkWorkerPreparation)
+	if refusal != nil {
+		t.Fatal(refusal)
+	}
+	observation := WorkerUpgradeObservation{runtime: state, Session: record, Config: core.NewSharedSnapshot(config), WorkerBuild: buildOf("old"), Quiet: true}
+	runWorkerUpgradeAttempt(state.sessionManager, observation, attempt, func(done upgradeAttemptFinished) {
+		if done.admission != nil {
+			done.admission.Release()
+		}
+		if !done.parkRefused || done.result != nil {
+			t.Fatalf("upgrade did not hand off: %+v", done)
+		}
+	})
+	release()
+	projection.QueuedPrompts = []core.MaterializedQueuedPrompt{{CommandID: "next", Content: []any{}, QueuedAtMs: core.EpochMillis()}}
+	save()
+	if offer() != nil || park(t.Context()) {
+		t.Fatal("missed a prompt queued after the first check")
+	}
+	projection.QueuedPrompts = nil
+	projection.ActiveTurn = &core.MaterializedTurn{CommandID: "next"}
+	save()
+	if offer() != nil {
+		t.Fatal("parked with a newer unfinished turn")
+	}
+	projection.ActiveTurn = nil
+	save()
+	rows, err := store.LoadActivityState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.initActivity(rows); err != nil {
+		t.Fatal(err)
+	}
+	live, err := state.runtimePublication()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	cards.Insert(id, wiretypes.NotificationCard{Entries: []core.NotificationStackEntry{{CompletedOrdinal: 7, Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "unread"}}}})
+	live.Metadata.NotificationCards = &cards
+	if _, err := state.updateActivity(&live, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	if why, err := state.parkIdleSession(t.Context(), id, controller.IdlePark{Mode: controller.IdleParkDeadWorker}, record.Target); why != "" || err != nil {
+		t.Fatalf("dead worker park: %s %v", why, err)
+	}
+	stored, err := store.LoadActivityState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	unread := false
+	for _, row := range stored.Rows {
+		if row.SessionID == id && row.Completion != nil && row.Completion.CompletedOrdinal == 7 && row.State == store.ActivityRetained && row.Seq > stored.ReadThroughSeq {
+			unread = true
+		}
+	}
+	if !unread {
+		t.Fatalf("missing unread alert: %+v", stored.Rows)
+	}
+	parked, err := store.ReadDurableSessionRecord(id)
+	if err != nil || parked.State != core.SessionStateParked || parked.NativeSessionID == nil || *parked.NativeSessionID != native {
+		t.Fatalf("stored record %+v, %v", parked, err)
+	}
+}

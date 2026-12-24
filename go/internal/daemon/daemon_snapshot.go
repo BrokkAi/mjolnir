@@ -85,6 +85,7 @@ func (r *RuntimeState) removedHostObservations() []removedHostObservation {
 func (r *RuntimeState) observeBackgroundPolicy(session *core.SessionRecord, config *core.SharedSnapshot[core.Config], policy *backgroundPolicyState) {
 	if policy.quiet {
 		r.workerUpgradeObserver.Observe(WorkerUpgradeObservation{
+			runtime:     r,
 			Session:     *session,
 			Config:      *config,
 			WorkerBuild: policy.workerBuild,

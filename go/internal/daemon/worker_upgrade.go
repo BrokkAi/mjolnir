@@ -49,6 +49,7 @@ const workerUpgradeTimeout time.Duration = 15 * 60 * time.Second
 
 // One session view, reduced to what the upgrade decision reads.
 type WorkerUpgradeObservation struct {
+	runtime *RuntimeState
 	Session core.SessionRecord
 	Config  core.SharedSnapshot[core.Config]
 	// Worker-input compatibility identity reported in hello, or `None` when
@@ -122,10 +123,13 @@ type upgradeObservationsEnded struct{}
 
 // upgradeAttemptFinished carries an attempt's result and the admission it
 // still holds, which stays held until the result is recorded and published.
-// A nil admission and result mark an attempt that panicked.
+// A park runs after releasing admission and publishes its own result.
+// Neither a park nor a panic produces a worker upgrade result.
 type upgradeAttemptFinished struct {
-	result    *WorkerUpgradeResult
-	admission *core.RecoveryAttempt
+	sessionID   string
+	parkRefused bool
+	result      *WorkerUpgradeResult
+	admission   *core.RecoveryAttempt
 }
 
 func (upgradeGateClosed) isUpgradeEvent()        {}
@@ -223,7 +227,7 @@ func superviseWorkerUpgrades(sessionManager sessionruntime.SessionManagerControl
 			sessionID := observation.Session.ID
 			policy := policyOf(sessionID)
 			policy.observe(&observation)
-			if !policy.due(&observation, time.Now()) {
+			if policy.inFlight || !policy.due(&observation, time.Now()) {
 				continue
 			}
 			// Preparation shares the session; the swap widens this admission (#1601).
@@ -233,17 +237,25 @@ func superviseWorkerUpgrades(sessionManager sessionruntime.SessionManagerControl
 				continue
 			}
 			inFlight++
+			policy.inFlight = true
+			if policy.parkRefused {
+				observation.runtime = nil
+			}
 			go runWorkerUpgradeAttempt(sessionManager, observation, attempt, func(finished upgradeAttemptFinished) {
 				// The supervisor reads until every attempt has finished.
+				finished.sessionID = sessionID
 				events <- finished
 			})
 		case upgradeAttemptFinished:
 			inFlight--
+			policy := policyOf(event.sessionID)
+			policy.inFlight = false
+			policy.parkRefused = event.parkRefused
 			if event.result == nil {
 				continue
 			}
 			result := *event.result
-			policyOf(result.SessionID).record(&result, time.Now())
+			policy.record(&result, time.Now())
 			if result.Outcome.Err != nil && !result.Cancelled {
 				slog.Warn("background worker upgrade failed", "session_id", result.SessionID, "error", result.Outcome.Err.Error())
 			}
@@ -261,6 +273,7 @@ func superviseWorkerUpgrades(sessionManager sessionruntime.SessionManagerControl
 // the failure that kept it from running (Rust's
 // `Result<(Result<Outcome, String>, Option<HarnessPreparationFailure>), String>`).
 type attemptWork struct {
+	park               func(context.Context) bool
 	outcome            async.Result[controller.WorkerUpgradeOutcome]
 	preparationFailure *sessiontypes.HarnessPreparationFailure
 	err                error
@@ -302,6 +315,11 @@ func runWorkerUpgradeAttempt(sessionManager sessionruntime.SessionManagerControl
 			State:  state,
 		}
 		executor := core.NewCancellableProcessExecutor(cancelled.Cancellation()).WithDeadline(workerUpgradeTimeout)
+		if observation.runtime != nil && !observation.Unverified && !controller.WorkerRunsInstalledBuild(observation.WorkerBuild, core.WorkerBuildID()) {
+			if park := observation.runtime.offerReplacementPark(context.Background(), &upgradeController, sessionID, session.Target, controller.IdleParkInsteadOfUpgrade, executor); park != nil {
+				return attemptWork{park: park}
+			}
+		}
 		held := cancelled.Admission()
 		defer held.Release()
 		var outcome controller.WorkerUpgradeOutcome
@@ -323,6 +341,11 @@ func runWorkerUpgradeAttempt(sessionManager sessionruntime.SessionManagerControl
 		}
 		return attemptWork{outcome: async.Result[controller.WorkerUpgradeOutcome]{Value: outcome}}
 	})
+	if joinErr == nil && work.park != nil {
+		admission.Release()
+		finished.parkRefused = !work.park(context.Background())
+		return
+	}
 	var outcome async.Result[controller.WorkerUpgradeOutcome]
 	var preparationFailure *sessiontypes.HarnessPreparationFailure
 	switch {
@@ -448,6 +471,9 @@ func settlePreparationFailure(sessionID string, failure *sessiontypes.HarnessPre
 //
 // Rust derives: Debug, Default, PartialEq, Eq
 type policyState struct {
+	// Parking releases the preparation slot. Keep the attempt single until
+	// it finishes, and let a refused park through to the ordinary upgrade.
+	inFlight, parkRefused bool
 	// The build proved current for this coordinator. While the observed
 	// build still matches it, no attempt is needed and nothing is hashed.
 	currentBuild        *string
