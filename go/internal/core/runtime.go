@@ -24,6 +24,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 )
 
 // BlockingWork says how to treat blocking work that is not guarded by
@@ -151,14 +153,14 @@ func blockOnRegistered[T any](s *ShutdownState, guard inFlightGuard, future func
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	type outcome struct {
-		value     T
-		recovered any
+		value    T
+		panicked *async.TaskPanic
 	}
 	done := make(chan outcome, 1)
 	go func() {
 		var result outcome
 		defer func() {
-			result.recovered = recover()
+			result.panicked = async.CapturePanic(recover())
 			done <- result
 		}()
 		result.value = future(ctx)
@@ -173,8 +175,8 @@ func blockOnRegistered[T any](s *ShutdownState, guard inFlightGuard, future func
 	case <-s.signalledChan():
 		return zero, errRuntimeShuttingDown
 	case result := <-done:
-		if result.recovered != nil {
-			panic(result.recovered)
+		if result.panicked != nil {
+			panic(result.panicked)
 		}
 		return result.value, nil
 	}
@@ -474,7 +476,8 @@ func Shutdown(runtime *Runtime, work BlockingWork, grace time.Duration) Shutdown
 }
 
 // JoinHandle is the result of a spawned task. A task that panics reports the
-// panic as its error, so a failure is never silently dropped.
+// panic as its error, so a failure is never silently dropped. Its stack goes to
+// the log only.
 type JoinHandle[T any] struct {
 	done  chan struct{}
 	value T
@@ -496,7 +499,9 @@ func (h *JoinHandle[T]) run(work func() T) {
 			if failure, ok := recovered.(joinError); ok {
 				h.err = failure.err
 			} else {
-				h.err = fmt.Errorf("task panicked: %v", recovered)
+				panicked := async.CapturePanic(recovered)
+				slog.Error("a task panicked", "panic", panicked.Error(), "stack", panicked.Stack)
+				h.err = fmt.Errorf("task panicked: %v", panicked)
 			}
 		}
 	}()

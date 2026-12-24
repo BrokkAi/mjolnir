@@ -1131,12 +1131,12 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 			droppedSelectorWarning(droppedSelectors, session.configOptions), strings.Join(selectorFailures, "; ")))); err != nil {
 			return nil, err
 		}
-		if request := sessionConfigRecoveryRequest(droppedSelectors, session.configOptions); request != nil {
-			question := pendingElicitations.registerCommandLoop(*request)
+		if request, words := sessionConfigRecoveryRequest(droppedSelectors, session.configOptions); request != nil {
+			question := pendingElicitations.registerCommandLoop(*request, words)
 			// Its local wrapper registers liveness with the shared owner; the
 			// command loop below still owns the recovery answer path.
 			session.configRecovery = question
-			if err := emit(core.RuntimeEventElicitationRequested{Request: question.ElicitationRequest}); err != nil {
+			if err := emit(core.RuntimeEventElicitationRequested{Request: question.ElicitationRequest, Words: words}); err != nil {
 				return nil, err
 			}
 		}

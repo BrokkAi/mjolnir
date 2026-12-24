@@ -265,7 +265,7 @@ func (r *RuntimeState) cancelAndWaitLifecycles(ctx context.Context) error {
 	// The watchdog names only its shutdown step, so these lines name the
 	// operations that step waits for.
 	for _, operation := range pending {
-		slog.Info("daemon shutdown is joining a lifecycle operation", "session_id", operation.sessionID, "kind", operation.kind.label(), "stage", operation.stage)
+		slog.Info("daemon shutdown is joining a lifecycle operation", "session_id", operation.sessionID, "kind", operation.kind.logLabel(), "stage", operation.stage)
 	}
 	for _, operation := range pending {
 		r.interruptOperation(operation.sessionID, operation.operationID)

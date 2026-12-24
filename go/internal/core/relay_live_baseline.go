@@ -43,11 +43,14 @@ type LiveSessionBaseline struct {
 	FinishedKeyPins []FinishedKeyPin      `json:"finished_key_pins,omitempty"`
 	Queue           []LiveQueuedCommand   `json:"queue"`
 	// Started startup briefs; preserves launch idempotency through a later archive.
-	DeliveredInitialPrompts []LiveQueuedCommand       `json:"delivered_initial_prompts"`
-	Questions               []ElicitationRequest      `json:"questions"`
-	UnavailableQuestions    int                       `json:"unavailable_questions"`
-	NativeAgentReplay       *[]NativeAgent            `json:"native_agent_replay"`
-	NativeUseEvidence       *NativeSessionUseEvidence `json:"native_use_evidence"`
+	DeliveredInitialPrompts []LiveQueuedCommand  `json:"delivered_initial_prompts"`
+	Questions               []ElicitationRequest `json:"questions"`
+	// QuestionWords is the texts of the questions in pieces, by question ID,
+	// for those that have them. Older readers refuse them inside a question.
+	QuestionWords        map[string]*ElicitationWords `json:"question_words,omitempty"`
+	UnavailableQuestions int                          `json:"unavailable_questions"`
+	NativeAgentReplay    *[]NativeAgent               `json:"native_agent_replay"`
+	NativeUseEvidence    *NativeSessionUseEvidence    `json:"native_use_evidence"`
 }
 
 type FrozenSnapshotPage struct {

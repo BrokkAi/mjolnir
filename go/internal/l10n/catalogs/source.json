@@ -3967,12 +3967,13 @@
     },
     "A prompt can contain at most %d files": {
       "in": [
-        "internal/chat/chat_input.go",
+        "internal/chat/chat_composer.go",
         "internal/chat/chat_input_state.go"
       ]
     },
     "A prompt can contain at most %d images": {
       "in": [
+        "internal/chat/chat_composer.go",
         "internal/chat/chat_input_state.go"
       ]
     },
@@ -5750,6 +5751,11 @@
     "Choose a project to get started.": {
       "in": [
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "Choose a replacement": {
+      "in": [
+        "internal/worker/acp_session_config.go"
       ]
     },
     "Choose a setup and also make it the default for other new projects": {
@@ -12992,6 +12998,11 @@
         "internal/tui/wizards_projects.go"
       ]
     },
+    "Pick what this session should use from now on. Declining keeps the current configuration.": {
+      "in": [
+        "internal/worker/acp_session_config.go"
+      ]
+    },
     "Pin as preferred": {
       "in": [
         "internal/tui/pane_controls.go"
@@ -13651,7 +13662,8 @@
     },
     "Prompt was not sent: %s": {
       "in": [
-        "internal/chat/chat_remote.go"
+        "internal/chat/chat_remote.go",
+        "internal/chat/chat_submissions.go"
       ]
     },
     "Prompt was not sent: %s\n%s": {
