@@ -2201,6 +2201,7 @@
     "Git source %s is host-only and needs a container host with the Git cache. Choose a target that can mount the cache or configure a reachable Git source.": "El origen Git %s es exclusivo del host y necesita un host de contenedores con la caché de Git. Elige un destino que pueda montar la caché o configura un origen Git accesible.",
     "Git source %s is reachable only from %s, and Move clones from the source. Keep the existing environment on %s for an in-place Move, or set the checkout's origin to a URL the destination can reach and retry.": "El origen Git %s solo es accesible desde %s, y Mover clona desde el origen. Conserva el entorno existente en %s para un traslado in situ, o establece el origin de la copia de trabajo en una URL que el destino pueda alcanzar y reintenta.",
     "Git tracking needs repair": "El seguimiento de Git necesita reparación",
+    "Git tracking repaired.": "Seguimiento de Git reparado.",
     "GitHub Copilot subscription": "Suscripción a GitHub Copilot",
     "GitHub accepted no SSH key (%s)": "GitHub no aceptó ninguna clave SSH (%s)",
     "GitHub access from target %s": "Acceso a GitHub desde el destino %s",

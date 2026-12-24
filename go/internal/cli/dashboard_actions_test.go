@@ -318,21 +318,28 @@ func openSettingsFromLaunchFailure(dashboard *tui.DashboardState) {
 	dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyEnter})
 }
 
-// A repair of Git tracking that fails after Settings replaced its wizard has
-// no wizard or dialog to report in, so the footer reports it.
-func TestAFailedRepairIsReportedAfterItsWizardIsGone(t *testing.T) {
+// A repair of Git tracking that ends after Settings replaced its wizard has no
+// wizard or dialog to report in, so the footer reports it. Only a failure
+// replaces a newer notice.
+func TestARepairIsReportedAfterItsWizardIsGone(t *testing.T) {
+	const repairing, newer = "Repairing Git tracking…", "Session renamed."
 	for _, c := range []struct {
-		err  error
-		want string
+		notice string
+		err    error
+		want   string
 	}{
-		{errors.New("remote refused"), "Could not repair Git tracking: remote refused"},
-		{fmt.Errorf("%w while repairing", core.ErrOperationCancelled), ""},
+		{repairing, nil, "Git tracking repaired."},
+		{newer, nil, newer},
+		{newer, errors.New("remote refused"), "Could not repair Git tracking: remote refused"},
+		{newer, fmt.Errorf("%w while repairing", core.ErrOperationCancelled), newer},
 	} {
 		dashboard := actionsPopulatedDashboard()
 		context := dashboardContext{dashboard: dashboard}
 		dashboard.BeginGo(tui.GoMode{}, true, nil)
 		generation := dashboard.SessionPreflightGeneration()
 		openSettingsFromLaunchFailure(dashboard)
+		dashboard.ClearNotice()
+		dashboard.SetNotice(c.notice)
 		context.applyDashboardIoUpdate(dashboardIoUpdateRepositoryRemotesRepaired{
 			generation: &generation,
 			retry:      tui.DashboardActionPreflightCreateSession{Launch: tui.DashboardActionCreateSession{}},
