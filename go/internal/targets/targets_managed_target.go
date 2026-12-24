@@ -76,6 +76,50 @@ func PathExistsOnManagedTarget(executor core.CommandExecutor, target core.Manage
 	return false, fmt.Errorf("check managed worktree path failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
 }
 
+// ListPathOnManagedTarget is the names in the directory at path, the path
+// itself when something else is there, such as a file or a link, or nothing when
+// nothing is there. It fails when that cannot be read. A name that holds a
+// newline comes back in parts from an SSH host.
+func ListPathOnManagedTarget(executor core.CommandExecutor, target core.ManagedWorktreeTarget, path string, purpose string) ([]string, error) {
+	var names []string
+	if isLocalManagedTarget(target) {
+		info, err := os.Lstat(path)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return nil, nil
+		case err != nil:
+			return nil, fmt.Errorf("%s: %w", purpose, err)
+		case !info.IsDir():
+			return []string{path}, nil
+		}
+		entries, err := os.ReadDir(path)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", purpose, err)
+		}
+		for _, entry := range entries {
+			names = append(names, entry.Name())
+		}
+		return names, nil
+	}
+	output, err := ExecuteChecked(executor, ManagedTargetCommand(core.SshTrafficClassControl, target, "sh",
+		[]string{"-c", listPathScript, "mj-list-path", path}).WithPurpose(purpose))
+	if err != nil {
+		return nil, err
+	}
+	for name := range strings.Lines(string(output.Stdout)) {
+		names = append(names, strings.TrimSuffix(name, "\n"))
+	}
+	return names, nil
+}
+
+const listPathScript = `if [ -L "$1" ]; then
+	printf '%s\n' "$1"
+elif [ -d "$1" ]; then
+	exec ls -A -- "$1"
+elif [ -e "$1" ]; then
+	printf '%s\n' "$1"
+fi`
+
 // isLocalManagedTarget is the exhaustive target-kind check for operations on
 // the controller's own filesystem.
 func isLocalManagedTarget(target core.ManagedWorktreeTarget) bool {
