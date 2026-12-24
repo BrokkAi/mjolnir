@@ -254,23 +254,13 @@ func InspectPodmanWorkspaceStorage(locator *core.TargetsTargetLocator, sessionID
 				return core.TargetsPodmanWorkspaceLocator{}, err
 			}
 			if configured.EffectiveKind() == core.TargetsPodmanWorkspaceLocatorHostPath &&
-				libSamePath(podmanMachinePath(configured.Path), source) {
+				libSamePath(configured.Path, source) {
 				return configured, nil
 			}
 			return core.TargetsPodmanWorkspaceLocator{}, &UnmanagedWorkspaceDirectoryError{Path: source, Root: path.Dir(source)}
 		}
 	}
 	return core.TargetsPodmanWorkspaceLocator{Kind: core.TargetsPodmanWorkspaceLocatorContainerLayer}, nil
-}
-
-// podmanMachinePath is how a Podman machine names a directory of its Windows
-// host, which is what an inspection reports: `C:\work` is `/mnt/c/work`. Any
-// other path is the same on both sides.
-func podmanMachinePath(directory string) string {
-	if !core.IsWindowsAbsolute(directory) {
-		return directory
-	}
-	return "/mnt/" + strings.ToLower(directory[:1]) + strings.ReplaceAll(directory[2:], `\`, "/")
 }
 
 // containerInspectedMount is one mount an engine reports for a container, in its

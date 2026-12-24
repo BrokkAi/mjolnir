@@ -2,7 +2,6 @@ package targets
 
 import (
 	"errors"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -10,7 +9,7 @@ import (
 )
 
 // The mounts are what Podman 4.9.3 reported for containers that
-// podmanContainerRun made, except the Windows path and the image mount.
+// podmanContainerRun made, except the image mount.
 func TestAPodmanContainersMountsNameTheStorageItsCleanupRemoves(t *testing.T) {
 	name := mustResourceName(t, testSession)
 	resource := name + "-workspace"
@@ -22,12 +21,6 @@ func TestAPodmanContainersMountsNameTheStorageItsCleanupRemoves(t *testing.T) {
 	}
 	const directory = `[{"Type":"volume","Name":"mj-018f9dd2a3b4-d0f791-tmp","Source":"/var/lib/containers/storage/volumes/mj-018f9dd2a3b4-d0f791-tmp/_data","Destination":"/tmp","Driver":"local","Mode":"","Options":["nosuid","nodev","rbind"],"RW":true,"Propagation":"rprivate"},{"Type":"bind","Source":"/srv/ws/mj-018f9dd2a3b4-d0f791-workspace","Destination":"/workspace/018f9dd2-a3b4-7c8d-9000-123456789abc","Driver":"","Mode":"","Options":["nosuid","nodev","rbind"],"RW":true,"Propagation":"rprivate"}]`
 	posix, posixWorkspace := helper("/srv/ws/", "/srv/ws/"+resource)
-	// A Podman machine names a directory of its Windows host its own way.
-	nativeRoot, reportedRoot := "/srv/native", "/srv/native/"
-	if runtime.GOOS == "windows" {
-		nativeRoot, reportedRoot = `C:\ws`, "/mnt/c/ws/"
-	}
-	native, nativeWorkspace := helper(nativeRoot, core.Text(core.Join(core.Text(nativeRoot), resource)))
 	for label, test := range map[string]struct {
 		mounts string
 		target core.TargetsPodmanWorkspaceStorage
@@ -42,7 +35,6 @@ func TestAPodmanContainersMountsNameTheStorageItsCleanupRemoves(t *testing.T) {
 		"the user's own volume":                            {mounts: `[{"Type":"volume","Name":"mine","Source":"/var/lib/containers/storage/volumes/mine/_data","Destination":"/workspace/018f9dd2-a3b4-7c8d-9000-123456789abc","Driver":"local","Mode":"","Options":["nosuid","nodev","rbind"],"RW":true,"Propagation":"rprivate"},{"Type":"volume","Name":"mj-018f9dd2a3b4-d0f791-tmp","Source":"/var/lib/containers/storage/volumes/mj-018f9dd2a3b4-d0f791-tmp/_data","Destination":"/tmp","Driver":"local","Mode":"","Options":["nosuid","nodev","rbind"],"RW":true,"Propagation":"rprivate"}]`, want: layer},
 		"an image mount":                                   {mounts: `[{"Type":"image","Source":"localhost/e:1","Destination":"/workspace/` + testSession + `","Driver":"","Mode":"","Options":null,"RW":false,"Propagation":""}]`, want: layer},
 		"a helper's directory":                             {mounts: directory, target: posix, want: posixWorkspace},
-		"a helper's directory of this computer":            {mounts: strings.ReplaceAll(directory, "/srv/ws/", reportedRoot), target: native, want: nativeWorkspace},
 		"another helper's directory":                       {mounts: strings.ReplaceAll(directory, "/srv/ws/", "/old/ws/"), target: posix, root: "/old/ws", err: "/old/ws/" + resource},
 		"another helper's directory with a trailing slash": {mounts: strings.ReplaceAll(strings.ReplaceAll(directory, "/srv/ws/", "/old/ws/"), resource+`","Dest`, resource+`/","Dest`), target: posix, root: "/old/ws", err: "/old/ws/" + resource},
 		"a volume of that name mounted elsewhere":          {mounts: `[{"Type":"volume","Name":"` + resource + `","Source":"/volumes/x/_data","Destination":"/mnt/data","RW":true}]`, want: layer},
