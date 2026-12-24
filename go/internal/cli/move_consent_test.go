@@ -102,6 +102,7 @@ func TestGoldenInteractiveMoveAsksOnceForWhatItWouldLose(t *testing.T) {
 		case err != nil:
 			fmt.Fprintf(&golden, "failed: %s\n\n", err)
 		default:
+			golden.WriteString(formatMoveNotices(&settled))
 			consent := settled.Selection.Consent
 			fmt.Fprintf(&golden, "submitted: discard %t, abort %t\n\n", consent.DiscardUntracked, consent.AbortOperations)
 		}

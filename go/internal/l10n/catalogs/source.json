@@ -9479,6 +9479,11 @@
         "internal/cli/dashboard_io.go"
       ]
     },
+    "Git tracking repaired.": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "GitHub Copilot subscription": {
       "in": [
         "internal/client/settings_profiles.go"
@@ -10056,6 +10061,11 @@
         "internal/core/subagent.go"
       ],
       "other": "In-place harness swap kept %d sub-agents attached. Any wait in progress was interrupted; reissue wait without arguments to collect reports. Check list_agents for pending_messages before resending a message."
+    },
+    "In-progress Git operation (%s) stays in the raw checkout. Uncommitted changes to tracked files there do not travel with the session.": {
+      "in": [
+        "internal/core/suspend_consent.go"
+      ]
     },
     "In-progress Git operation (%s) will be aborted, discarding conflict resolution.": {
       "in": [
@@ -10777,14 +10787,12 @@
     },
     "Loading reviewers…": {
       "in": [
-        "internal/cli/dashboard_chat_tasks.go",
-        "internal/cli/dashboard_drains.go"
+        "internal/cli/dashboard_chat_tasks.go"
       ]
     },
     "Loading sub-agents…": {
       "in": [
-        "internal/cli/dashboard_chat_tasks.go",
-        "internal/cli/dashboard_drains.go"
+        "internal/cli/dashboard_chat_tasks.go"
       ]
     },
     "Loading suspended sessions…": {
@@ -11294,8 +11302,7 @@
     },
     "Mjolnir daemon is running again.": {
       "in": [
-        "internal/cli/dashboard.go",
-        "internal/cli/dashboard_run.go"
+        "internal/cli/dashboard.go"
       ]
     },
     "Mjolnir daemon is stopped (no %s).": {
@@ -14420,8 +14427,7 @@
     },
     "Refreshing targets and quotas…": {
       "in": [
-        "internal/cli/dashboard_actions.go",
-        "internal/cli/dashboard_drains.go"
+        "internal/cli/dashboard_actions.go"
       ]
     },
     "Refuse container launches that ask for more RAM than the host has left or when the RAM left is unknown. Turn off to allow RAM overcommit.": {

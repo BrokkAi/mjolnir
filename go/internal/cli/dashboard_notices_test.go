@@ -29,6 +29,12 @@ func emptyDashboard() *tui.DashboardState {
 	return tui.NewDashboardState(core.DefaultConfig(), core.NewStateState(), map[string]wiretypes.ProfileQuota{})
 }
 
+// emptyBar removes whatever notice shows, so a test starts from an empty bar.
+func emptyBar(dashboard *tui.DashboardState) {
+	shown, _ := dashboard.ShownNotice()
+	dashboard.ClearNotice(shown)
+}
+
 // Hard-won: #1444: the terminal overwrote the daemon's missing-target notice while duplicating its persistence write.
 func TestMissingTargetPollPreservesTheDaemonNotice(t *testing.T) {
 	dashboard := populatedDashboard()
@@ -110,7 +116,8 @@ func TestAStoreFailureIsShownUntilEverySessionRecovers(t *testing.T) {
 	requireNotice(t, dashboard, storeNotice)
 	view("session-1", true, nil)
 	requireNotice(t, dashboard, "Could not save the layout.")
-	dashboard.ClearNotice()
+	saved, _ := dashboard.ShownNotice()
+	dashboard.ClearNotice(saved)
 
 	// The feed recovers first.
 	view("session-1", false, failed)
@@ -184,28 +191,23 @@ func TestAnAttachedKeepAliveClearsADaemonFailureWithoutATransition(t *testing.T)
 	// connection state alone must still take the failure down, and arm the
 	// reconnect notice's expiry.
 	dashboard := emptyDashboard()
-	now := time.Now()
-	var since *time.Time
 
 	dashboard.SetFailureNotice(daemonUnavailableNotice)
 	var missing DaemonPresence = DaemonPresenceMissing{Reason: "gone"}
-	if reconcileDaemonFailure(dashboard, missing, &since, now) {
+	if reconcileDaemonFailure(dashboard, missing) != 0 {
 		t.Fatal("a missing daemon must not change the bar")
 	}
 	requireNotice(t, dashboard, daemonUnavailableNotice)
 
-	if !reconcileDaemonFailure(dashboard, DaemonPresenceAttached{}, &since, now) {
-		t.Fatal("an attached keep-alive must replace the daemon failure")
-	}
+	notice := reconcileDaemonFailure(dashboard, DaemonPresenceAttached{})
 	requireNotice(t, dashboard, daemonRunningAgainNotice)
-	if since == nil || !since.Equal(now) {
-		t.Fatalf("running-again since = %v, want Some(%v)", since, now)
+	if shown, _ := dashboard.ShownNotice(); notice == 0 || notice != shown {
+		t.Fatalf("the expiry got notice %d, want %d", notice, shown)
 	}
 
 	// An unrelated failure is not the connection state's to clear.
 	dashboard.SetFailureNotice("Could not save the layout.")
-	since = nil
-	if reconcileDaemonFailure(dashboard, DaemonPresenceAttached{}, &since, now) {
+	if reconcileDaemonFailure(dashboard, DaemonPresenceAttached{}) != 0 {
 		t.Fatal("an unrelated failure was cleared by the connection state")
 	}
 	requireNotice(t, dashboard, "Could not save the layout.")
@@ -213,42 +215,34 @@ func TestAnAttachedKeepAliveClearsADaemonFailureWithoutATransition(t *testing.T)
 
 // Hard-won: 98c04fa29d: The reconnect notice had remained for over 16 minutes on an idle dashboard; the clock tick now expires it and preserves replacement notices.
 func TestTheDaemonRunningAgainNoticeExpiresByItself(t *testing.T) {
-	shownAt := time.Now()
-	clock := shownAt
+	clock := time.Now()
 	notices := chat.NewNoticesWithClock(func() time.Time { return clock })
-	notices.Set(daemonRunningAgainNotice)
-	since := &shownAt
+	dashboard := emptyDashboard()
+	dashboard.ShareNotices(notices)
+	notice := showDaemonReattached(dashboard)
 
 	// Still readable: it stays.
-	clock = shownAt.Add(daemonRunningAgainDisplay / 2)
-	if expireDaemonRunningAgain(notices, &since) {
+	clock = clock.Add(daemonRunningAgainDisplay / 2)
+	if notices.Expire(notice, daemonRunningAgainDisplay) {
 		t.Fatal("the notice expired while still readable")
 	}
-	if current, ok := notices.Current(); !ok || current != daemonRunningAgainNotice {
-		t.Fatalf("notice = %q (present %v), want Some(%q)", current, ok, daemonRunningAgainNotice)
-	}
+	requireNotice(t, dashboard, daemonRunningAgainNotice)
 
 	// Past its display time with no key press: the bar clears.
-	clock = shownAt.Add(daemonRunningAgainDisplay)
-	if !expireDaemonRunningAgain(notices, &since) {
+	clock = clock.Add(daemonRunningAgainDisplay / 2)
+	if !notices.Expire(notice, daemonRunningAgainDisplay) {
 		t.Fatal("the notice did not expire after its display time")
 	}
 	if current, ok := notices.Current(); ok {
 		t.Fatalf("notice = %q, want None", current)
 	}
-	if since != nil {
-		t.Fatalf("running-again since = %v, want None", since)
-	}
 
 	// A different notice that has replaced it is not this expiry's to clear.
-	notices.Set(daemonRunningAgainNotice)
-	since = &shownAt
+	notice = showDaemonReattached(dashboard)
 	notices.Set("Could not save the layout.")
-	clock = shownAt.Add(daemonRunningAgainDisplay * 2)
-	if expireDaemonRunningAgain(notices, &since) {
+	clock = clock.Add(daemonRunningAgainDisplay * 2)
+	if notices.Expire(notice, daemonRunningAgainDisplay) {
 		t.Fatal("a replacement notice was cleared by the expiry")
 	}
-	if current, ok := notices.Current(); !ok || current != "Could not save the layout." {
-		t.Fatalf("notice = %q (present %v), want Some(%q)", current, ok, "Could not save the layout.")
-	}
+	requireNotice(t, dashboard, "Could not save the layout.")
 }

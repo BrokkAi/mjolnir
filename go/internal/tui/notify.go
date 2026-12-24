@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -345,35 +346,60 @@ func (d *DashboardState) ReportSessionUnreachable(sessionID string) {
 		return
 	}
 	text := l10n.F("Session %s cannot be reached. The log has the worker's details.", d.SessionNoticeTitle(sessionID))
-	d.SetNotice(text)
 	if d.unreachableNotices == nil {
-		d.unreachableNotices = map[string]string{}
+		d.unreachableNotices = map[string]chat.NoticeID{}
 	}
-	d.unreachableNotices[sessionID] = text
+	d.unreachableNotices[sessionID] = d.SetNotice(text)
 }
 
 // ClearSessionUnreachable forgets an unreachable episode when its worker is
 // no longer expected.
 func (d *DashboardState) ClearSessionUnreachable(sessionID string) {
-	text, reported := d.unreachableNotices[sessionID]
-	if !reported {
-		return
-	}
+	d.ClearNotice(d.unreachableNotices[sessionID])
 	delete(d.unreachableNotices, sessionID)
-	if notice, ok := d.Notice(); ok && notice == text {
-		d.ClearNotice()
-	}
 }
 
 // ReportSessionReachable withdraws the unreachable notice for a session
 // whose worker answered again, if that notice is still the one showing.
 func (d *DashboardState) ReportSessionReachable(sessionID string) {
-	text, reported := d.unreachableNotices[sessionID]
+	notice, reported := d.unreachableNotices[sessionID]
 	if !reported {
 		return
 	}
 	delete(d.unreachableNotices, sessionID)
-	d.ReplaceNoticeIf(text, l10n.F("Session %s is reachable again.", d.SessionNoticeTitle(sessionID)))
+	d.ReplaceNotice(notice, l10n.F("Session %s is reachable again.", d.SessionNoticeTitle(sessionID)))
+}
+
+// openReport is the last notice about opening a conversation: the "Opening
+// session" progress while opening is set, and the failure otherwise. One is
+// enough, because the bar shows one notice and a newer report displaces it.
+type openReport struct {
+	session string
+	notice  chat.NoticeID
+	opening bool
+}
+
+// ReportOpening reports that sessionID's conversation is being opened.
+func (d *DashboardState) ReportOpening(sessionID, text string) {
+	d.openReport = openReport{session: sessionID, notice: d.SetNotice(text), opening: true}
+}
+
+// SyncOpening keeps the opening notice true: it reads text while pending says
+// its session is still being opened, and is withdrawn once it is not.
+func (d *DashboardState) SyncOpening(pending func(sessionID string) bool, text string) {
+	if !d.openReport.opening {
+		return
+	}
+	if pending(d.openReport.session) {
+		d.ReplaceNotice(d.openReport.notice, text)
+		return
+	}
+	d.withdrawOpenReport()
+}
+
+func (d *DashboardState) withdrawOpenReport() {
+	d.ClearNotice(d.openReport.notice)
+	d.openReport = openReport{}
 }
 
 // SetFeedFailure records what keeps this dashboard from following the daemon,
@@ -421,11 +447,11 @@ func (d *DashboardState) showContinuingFailure() {
 // about.
 func (d *DashboardState) ReportOpenFailure(sessionID string, errorText string) {
 	name := d.SessionNoticeTitle(sessionID)
+	text := l10n.F("Could not open Session %s: %s. Press Enter in Sessions to retry, or select another session.", name, errorText)
 	if key, ok := d.FirstKeyLabel(CommandIdQuitDetach); ok {
-		d.SetNotice(l10n.F("Could not open Session %s: %s. Press Enter in Sessions to retry, or select another session. %s quits.", name, errorText, key))
-		return
+		text = l10n.F("Could not open Session %s: %s. Press Enter in Sessions to retry, or select another session. %s quits.", name, errorText, key)
 	}
-	d.SetNotice(l10n.F("Could not open Session %s: %s. Press Enter in Sessions to retry, or select another session.", name, errorText))
+	d.openReport = openReport{session: sessionID, notice: d.SetNotice(text)}
 }
 
 // PaneSessionIsSuspended reports whether a pane holding sessionID must let

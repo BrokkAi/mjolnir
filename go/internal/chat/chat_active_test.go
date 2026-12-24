@@ -2944,7 +2944,7 @@ func TestGoldenActiveChatRender(t *testing.T) {
 	appendActiveGoldenState(&output, "shared warning notice in the composer footer", buffer, []string{
 		"footer text fg=" + activeCellColorDebug(buffer.CellAt(buffer.Bounds().Min.X, footerRow).Style.Fg),
 	})
-	shared.Clear()
+	shared.ClearAny()
 	buffer = activeGoldenBuffer(chat, 120, 24)
 	appendActiveGoldenState(&output, "cleared notice restores normal footer hints", buffer, []string{
 		"footer text fg=" + activeCellColorDebug(buffer.CellAt(buffer.Bounds().Min.X, footerRow).Style.Fg),

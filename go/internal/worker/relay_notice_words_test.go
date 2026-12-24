@@ -307,7 +307,7 @@ func TestAnAnsweredQuestionsReplyKeepsItsWordsInTheRelayJournal(t *testing.T) {
 		if !ok || resolved.Reply == nil {
 			t.Fatalf("%s: the journal ends with %+v, want an answered question", test.name, journal[len(journal)-1].Observation)
 		}
-		encoded := string(rtMust(resolved.MarshalJSON()))
+		encoded := string(rtMust(core.SerdeJSON(resolved)))
 		if strings.Contains(encoded, "private-token") {
 			t.Errorf("%s: a secret answer reached the journal: %s", test.name, encoded)
 		}

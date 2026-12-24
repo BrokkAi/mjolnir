@@ -18,6 +18,13 @@ session state: unavailable
 in-progress operations (would be aborted):
   - rebase (workspace)
 
+=== dry run during rebase in a raw checkout ===
+dry run for session session-2
+git delta: Git size estimate unavailable during rebase
+session state: unavailable
+.mj/keep/: 0 B
+In-progress Git operation (rebase) stays in the raw checkout. Uncommitted changes to tracked files there do not travel with the session.
+
 === dry run with part of the keep directory unreadable ===
 dry run for session session-3
 git delta: 64.0 KiB
