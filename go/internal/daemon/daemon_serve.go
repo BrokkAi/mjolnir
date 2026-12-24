@@ -171,14 +171,31 @@ func (r *replyFirst) written() {
 	}
 }
 
+// peersAreForwarded reports whether a container engine forwards this daemon's
+// clients to it, so that their address is the engine's and not loopback:
+// Docker uses the bridge gateway, slirp4netns the container's own address. It
+// is so only when Mjolnir's launcher runs the daemon in Docker or Podman. The
+// launcher publishes the port on the host's loopback address alone and chooses
+// a random token, which keeps other containers on the same network out. A
+// container without an engine, such as a Kubernetes pod, has neither.
+func peersAreForwarded(placement client.DaemonPlacement) bool {
+	if _, inContainer := placement.Container(); !inContainer || placement.Runtime == nil {
+		return false
+	}
+	_, engine := placement.Runtime.Engine()
+	return engine
+}
+
 // acceptClients hands each connection the daemon accepts to serve, until
 // stopped is closed and the listener's deadline passes, or accepting fails. It
-// closes a connection from a non-loopback peer unless placement allows those.
+// closes a connection from a non-loopback peer unless an engine forwards
+// this daemon's clients.
 //
 // Running out of file descriptors passes when some are closed, so accepting
 // then resumes after a delay, on the schedule net/http's Server uses. Ending
 // instead would end the daemon.
 func acceptClients(listener net.Listener, placement client.DaemonPlacement, stopped <-chan struct{}, serve func(net.Conn)) error {
+	forwarded := peersAreForwarded(placement)
 	exhausted := uint32(0)
 	for {
 		connection, err := listener.Accept()
@@ -208,7 +225,7 @@ func acceptClients(listener net.Listener, placement client.DaemonPlacement, stop
 		default:
 		}
 		peer, _ := connection.RemoteAddr().(*net.TCPAddr)
-		if peer == nil || (!peer.IP.IsLoopback() && !allowsNonLoopback(placement)) {
+		if peer == nil || (!peer.IP.IsLoopback() && !forwarded) {
 			slog.Warn("rejected non-loopback daemon client", "peer", connection.RemoteAddr())
 			connection.Close()
 			continue

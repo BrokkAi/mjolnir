@@ -557,9 +557,10 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 		return fmt.Errorf("bind the Mjolnir daemon endpoint %s: %w", listen, err)
 	}
 	defer listener.Close()
-	tokenOverride, _ := core.EnvOverride("DAEMON_TOKEN")
-	token, err := controlToken(tokenOverride)
-	if err != nil {
+	var token string
+	if override, set := core.EnvOverride("DAEMON_TOKEN"); set && override != "" {
+		token = override
+	} else if token, err = randomHex(32); err != nil {
 		return err
 	}
 	listenerAddr, err := listenerAddress(listener)

@@ -2192,7 +2192,7 @@ func ReadFrame[T any](r io.Reader) (T, error) {
 // MaxRequestFrameBytes is the largest request a daemon whose token is token
 // reads. A request is buffered before its token is checked, so the limit stays
 // near what a request needs. Apart from the token that is at most one nonce of
-// 128 characters and the envelope's names and numbers, well under 4 KiB. JSON
+// 64 characters and the envelope's names and numbers, well under 4 KiB. JSON
 // writes a byte of the token as at most six (\u0001). Only responses need
 // MaxFrameBytes.
 func MaxRequestFrameBytes(token string) uint32 {

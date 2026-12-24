@@ -1019,36 +1019,43 @@ func (l forwardedListener) Accept() (net.Conn, error) {
 func (c forwardedConn) RemoteAddr() net.Addr { return c.peer }
 
 // Hard-won: #2586: a daemon in a container refused its own client, whose connections the engine forwards from a non-loopback address.
-func TestOnlyAContainerDaemonServesNonLoopbackPeersAndStillRequiresTheToken(t *testing.T) {
+func TestOnlyADaemonAnEngineRunsServesNonLoopbackPeersAndStillRequiresTheToken(t *testing.T) {
 	if !isolatedTestStore(t, "mj_daemon::daemon::serve::tests") {
 		return
 	}
 	const refused = "connection closed"
 	const unauthenticated = "daemon authentication failed"
-	host := client.DaemonPlacement{Kind: client.DaemonPlacementKindHost}
-	container := client.DaemonPlacement{Kind: client.DaemonPlacementKindContainer, Name: "mj-daemon-test"}
 	state := testRuntimeState(t)
 	for _, test := range []struct {
-		name      string
-		placement client.DaemonPlacement
-		peer      string
-		token     string
-		want      string
+		name string
+		// container and runtime are what the launcher puts in the daemon's
+		// environment.
+		container, runtime string
+		peer               string
+		token              string
+		want               string
 	}{
-		{"host, loopback", host, "127.0.0.1", "right-token", ""},
-		{"host, IPv6 loopback", host, "::1", "right-token", ""},
-		{"host, slirp4netns", host, "10.0.2.100", "right-token", refused},
-		{"host, Docker bridge", host, "172.17.0.1", "right-token", refused},
-		{"host, IPv6", host, "fd00::1", "right-token", refused},
-		{"container, pasta", container, "127.0.0.1", "right-token", ""},
-		{"container, slirp4netns", container, "10.0.2.100", "right-token", ""},
-		{"container, Docker bridge", container, "172.17.0.1", "right-token", ""},
-		{"container, neighbour without the token", container, "172.17.0.3", "", unauthenticated},
-		{"container, neighbour with a wrong token", container, "172.17.0.3", "wrong-token", unauthenticated},
+		{"host, loopback", "", "", "127.0.0.1", "right-token", ""},
+		{"host, IPv6 loopback", "", "", "::1", "right-token", ""},
+		{"host, slirp4netns", "", "", "10.0.2.100", "right-token", refused},
+		{"host, Docker bridge", "", "", "172.17.0.1", "right-token", refused},
+		{"host, IPv6", "", "", "fd00::1", "right-token", refused},
+		{"host with a stray runtime", "", "docker", "172.17.0.1", "right-token", refused},
+		{"Podman, pasta", "mj-daemon-test", "podman", "127.0.0.1", "right-token", ""},
+		{"Podman, slirp4netns", "mj-daemon-test", "podman", "10.0.2.100", "right-token", ""},
+		{"Docker, bridge", "mj-daemon-test", "docker", "172.17.0.1", "right-token", ""},
+		{"Docker, neighbour without the token", "mj-daemon-test", "docker", "172.17.0.3", "", unauthenticated},
+		{"Docker, neighbour with a wrong token", "mj-daemon-test", "docker", "172.17.0.3", "wrong-token", unauthenticated},
+		{"Kubernetes pod, loopback", "mjolnir-daemon-0", "", "127.0.0.1", "right-token", ""},
+		{"Kubernetes pod, another pod", "mjolnir-daemon-0", "", "10.244.0.7", "right-token", refused},
+		{"unknown engine, loopback", "mj-daemon-test", "containerd", "127.0.0.1", "right-token", ""},
+		{"unknown engine, forwarded", "mj-daemon-test", "containerd", "172.17.0.1", "right-token", refused},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Setenv(client.DaemonContainerEnv, test.container)
+			t.Setenv(client.DaemonContainerRuntimeEnv, test.runtime)
 			listener, metadata := protocolTestListener(t, "right-token")
-			metadata.Placement = test.placement
+			metadata.Placement = placement()
 			cancellation := newCancellationToken(context.Background())
 			defer cancelToken(cancellation)
 			stopped := make(chan struct{})
