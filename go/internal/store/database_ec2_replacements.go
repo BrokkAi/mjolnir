@@ -206,7 +206,7 @@ func UpdateEc2HostReplacementCAS(targetName, replacementID string, expectedPhase
 func pendingEc2AutoResume(q Queryer, sessionID, version string) (bool, error) {
 	var found bool
 	err := q.QueryRow(`SELECT EXISTS(SELECT 1 FROM ec2_host_replacements r, json_each(r.sessions_to_resume_json) c
- WHERE r.phase IN ('fencing','releasing_old_eip','provisioning','swapping_target','resuming_sessions')
+ WHERE r.phase IN ('preprovisioning','fencing','releasing_old_eip','provisioning','swapping_target','resuming_sessions')
  AND json_extract(c.value,'$.session_id')=?1 AND json_extract(c.value,'$.expected_updated_at')=?2
  AND COALESCE(json_extract(r.resumed_sessions_json, '$.' || json_quote(?1)), '') NOT IN ('failed','skipped'))`, sessionID, version).Scan(&found)
 	return found, err
@@ -311,6 +311,7 @@ func HasActionableReferencesToEc2Identity(identityPath string) (bool, error) {
 // Workers must be those returned by EnvironmentWorkers;
 // their private lease IDs are retained to detect replacement of a lease.
 type Ec2HostFenceGroupCommit struct {
+	ExpectedPhase                                          core.Ec2HostReplacementPhase
 	TargetName, ReplacementID, IdentityPath, EnvironmentID string
 	Workers                                                []EnvironmentWorker
 	Members                                                []core.SessionRecord
@@ -334,7 +335,11 @@ func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOu
 		if err != nil {
 			return skip, err
 		}
-		if !core.Ec2CASAllowed(replacement, input.TargetName, input.ReplacementID, core.Ec2ReplacementPhaseFencing) {
+		phase := input.ExpectedPhase
+		if phase == "" {
+			phase = core.Ec2ReplacementPhaseFencing
+		}
+		if (phase != core.Ec2ReplacementPhaseFencing && phase != core.Ec2ReplacementPhasePreprovisioning) || !core.Ec2CASAllowed(replacement, input.TargetName, input.ReplacementID, phase) {
 			return skip, nil
 		}
 		identity := filepath.Clean(input.IdentityPath)

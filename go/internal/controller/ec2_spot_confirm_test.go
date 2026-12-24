@@ -219,3 +219,37 @@ func TestConfirmSpotInterruptionFISAndUserTermination(t *testing.T) {
 		})
 	}
 }
+
+func TestEc2StandbyRunningRequiresPositiveInventory(t *testing.T) {
+	id := "i-1"
+	instance := func(id, state string) string {
+		return fmt.Sprintf(`<Response><reservationSet><item><instancesSet><item><instanceId>%s</instanceId><instanceState><name>%s</name></instanceState></item></instancesSet></item></reservationSet></Response>`, id, state)
+	}
+	for _, tc := range []struct {
+		name, reply                  string
+		running, terminated, wantErr bool
+	}{
+		{"running", instance(id, "running"), true, false, false},
+		{"shutting-down", instance(id, "shutting-down"), false, false, false},
+		{"stopped", instance(id, "stopped"), false, false, false},
+		{"terminated", instance(id, "terminated"), false, true, false},
+		{"missing", "ERROR:InvalidInstanceID.NotFound", false, true, false},
+		{"empty", `<Response><reservationSet/></Response>`, false, true, false},
+		{"wrong instance", instance("i-other", "running"), false, false, true},
+		{"expired", "ERROR:ExpiredToken", false, false, true},
+		{"transient", "ERROR:InternalError", false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := &spotFixtureExecutor{responses: map[string]string{"describe-instances": tc.reply}}
+			running, terminated, err := CheckEc2StandbyRunning(t.Context(), fixture.cloud(t), &id)
+			if running != tc.running || terminated != tc.terminated || (err != nil) != tc.wantErr {
+				t.Fatalf("running %v terminated %v error %v", running, terminated, err)
+			}
+			if tc.name == "expired" {
+				if _, ok := IsEc2AuthError(err); !ok {
+					t.Fatal("lost auth error", err)
+				}
+			}
+		})
+	}
+}

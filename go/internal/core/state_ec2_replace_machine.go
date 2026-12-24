@@ -64,17 +64,18 @@ func Ec2SpotActionTriggersPreprovision(action string) bool {
 type Ec2AttemptDisposition string
 
 const (
-	Ec2AttemptDispositionEipDeferred Ec2AttemptDisposition = "eip_deferred"
-	Ec2AttemptPreparing              Ec2AttemptDisposition = "preparing"
-	Ec2AttemptLaunching              Ec2AttemptDisposition = "launching"
-	Ec2AttemptRefusedCleaning        Ec2AttemptDisposition = "refused_cleaning"
-	Ec2AttemptFailedCleaning         Ec2AttemptDisposition = "failed_cleaning"
-	Ec2AttemptReady                  Ec2AttemptDisposition = "ready"
+	Ec2AttemptDispositionPreprovisionPaused Ec2AttemptDisposition = "preprovision_paused"
+	Ec2AttemptDispositionEipDeferred        Ec2AttemptDisposition = "eip_deferred"
+	Ec2AttemptPreparing                     Ec2AttemptDisposition = "preparing"
+	Ec2AttemptLaunching                     Ec2AttemptDisposition = "launching"
+	Ec2AttemptRefusedCleaning               Ec2AttemptDisposition = "refused_cleaning"
+	Ec2AttemptFailedCleaning                Ec2AttemptDisposition = "failed_cleaning"
+	Ec2AttemptReady                         Ec2AttemptDisposition = "ready"
 )
 
 func (d Ec2AttemptDisposition) IsValid() bool {
 	switch d {
-	case Ec2AttemptDispositionEipDeferred, Ec2AttemptPreparing, Ec2AttemptLaunching, Ec2AttemptRefusedCleaning, Ec2AttemptFailedCleaning, Ec2AttemptReady:
+	case Ec2AttemptDispositionPreprovisionPaused, Ec2AttemptDispositionEipDeferred, Ec2AttemptPreparing, Ec2AttemptLaunching, Ec2AttemptRefusedCleaning, Ec2AttemptFailedCleaning, Ec2AttemptReady:
 		return true
 	}
 	return false
@@ -220,6 +221,7 @@ const (
 
 // Ec2ProvisionStepInput contains the locked snapshot used for a placement decision.
 type Ec2ProvisionStepInput struct {
+	RetryFailedPlacement                                                                bool
 	Preprovisioning                                                                     bool
 	ReplacementID                                                                       string
 	CurrentAttemptIndex, PlacementCount                                                 int
@@ -249,6 +251,12 @@ func Ec2ProvisionStepDecision(i Ec2ProvisionStepInput) Ec2ProvisionDecision {
 	}
 	if i.Cancelled {
 		d.Effect = Ec2ProvisionWait
+		return d
+	}
+	if i.Disposition != nil && *i.Disposition == Ec2AttemptDispositionPreprovisionPaused {
+		if i.Preprovisioning {
+			d.Effect = Ec2ProvisionWait
+		}
 		return d
 	}
 	if i.AuthFailed || i.AccountMismatch {
@@ -288,7 +296,7 @@ func Ec2ProvisionStepDecision(i Ec2ProvisionStepInput) Ec2ProvisionDecision {
 	}
 	switch *i.Disposition {
 	case Ec2AttemptRefusedCleaning, Ec2AttemptFailedCleaning:
-		if i.CleanupSettled && *i.Disposition == Ec2AttemptFailedCleaning && !i.Preprovisioning {
+		if i.CleanupSettled && *i.Disposition == Ec2AttemptFailedCleaning && !i.Preprovisioning && !i.RetryFailedPlacement {
 			d.Effect = Ec2ProvisionFail
 		} else if i.CleanupSettled {
 			d.Effect = Ec2ProvisionAdvancePlacement

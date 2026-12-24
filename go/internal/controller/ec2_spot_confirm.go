@@ -7,6 +7,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
+	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/aws/smithy-go"
 )
 
@@ -130,4 +131,29 @@ func ConfirmSpotInterruption(ctx context.Context, record *Ec2Record, cloud *Ec2C
 		code = instanceReasonCode
 	}
 	return UserOrOtherTermination{ReasonCode: code}, nil
+}
+
+// CheckEc2StandbyRunning revalidates an already bootstrapped instance before
+// publishing its address. Only a known terminal or missing instance may skip
+// termination during cleanup.
+func CheckEc2StandbyRunning(ctx context.Context, cloud *Ec2Cloud, instanceID *string) (running, terminated bool, err error) {
+	id := aws.ToString(instanceID)
+	if id == "" {
+		return false, true, nil
+	}
+	instances, err := cloud.withContext(ctx).DescribeInstances(&ec2.DescribeInstancesInput{InstanceIds: []string{id}})
+	if Ec2AwsErrorCode(err, "InvalidInstanceID.NotFound") {
+		return false, true, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	if len(instances) == 0 {
+		return false, true, nil
+	}
+	if len(instances) != 1 || aws.ToString(instances[0].InstanceId) != id || instances[0].State == nil || instances[0].State.Name == "" {
+		return false, false, errors.New("AWS returned unexpected standby inventory")
+	}
+	state := instances[0].State.Name
+	return state == types.InstanceStateNameRunning, state == types.InstanceStateNameTerminated, nil
 }

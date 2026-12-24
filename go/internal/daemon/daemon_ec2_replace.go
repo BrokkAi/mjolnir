@@ -26,6 +26,7 @@ type ec2ReplacementServiceConfig struct {
 	keepS3CleanupFunc                                        func(context.Context, string, *core.RecoveryGate, core.CommandExecutor) (bool, error)
 	recordsRoot, configPath                                  string
 	debounce, preprovisionNoticeTimeout                      time.Duration
+	preprovisionConfirmPollInterval                          time.Duration
 	imdsExecutorFactory                                      func(context.Context) core.CommandExecutor
 	triggerLiveSync                                          func(context.Context, string, string) bool
 	imdsRetryDelay, imdsFlushInterval, imdsFallbackWakeDelay time.Duration
@@ -71,6 +72,9 @@ func newEc2ReplacementServiceWithConfig(r *RuntimeState, parent context.Context,
 	}
 	if c.nowFunc == nil {
 		c.nowFunc = time.Now
+	}
+	if c.preprovisionConfirmPollInterval == 0 {
+		c.preprovisionConfirmPollInterval = 15 * time.Second
 	}
 	if c.preprovisionNoticeTimeout == 0 {
 		// Allow the two-minute Spot warning window plus shutdown and API propagation.
@@ -244,6 +248,20 @@ func (s *ec2ReplacementService) runTarget(ctx context.Context, name string, hint
 		s.scheduleRetry(ctx, name, hint)
 		return
 	}
+	if row != nil && row.Phase == core.Ec2ReplacementPhasePaused {
+		next, handled, e := s.recheckPausedStandby(ctx, *row)
+		if e != nil {
+			s.logError(ctx, name, e)
+			s.scheduleRetry(ctx, name, hint)
+			return
+		}
+		if handled {
+			if next.Phase != core.Ec2ReplacementPhaseFencing {
+				return
+			}
+			row = &next
+		}
+	}
 	if row == nil || !row.Phase.IsInFlight() {
 		res, e := claimEc2HostReplacement(ctx, s.state, name, hint, s.claimEIPDeps())
 		if e != nil {
@@ -262,7 +280,7 @@ func (s *ec2ReplacementService) runTarget(ctx context.Context, name string, hint
 	}
 	defer func() {
 		if err == nil && row != nil && row.Phase == core.Ec2ReplacementPhasePreprovisioning && ctx.Err() == nil && !core.UpgradeIsDraining() {
-			s.wakes.scheduleRetry(name, 15*time.Second, false)
+			s.wakes.scheduleRetry(name, s.cfg.preprovisionConfirmPollInterval, false)
 		} else {
 			s.scheduleInFlightRetry(ctx, name)
 		}
@@ -375,7 +393,7 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 	for _, r := range rows {
 		toWake[r.TargetName] = struct{}{}
 		owned[r.OldOperation] = struct{}{}
-		if r.Phase == core.Ec2ReplacementPhasePreprovisioning {
+		if r.Phase == core.Ec2ReplacementPhasePreprovisioning && !ec2PreprovisionFenced(r) {
 			s.mu.Lock()
 			s.interruptionNoticed[r.OldOperation] = struct{}{}
 			s.interruptionAt[r.OldOperation], _ = time.Parse(time.RFC3339Nano, r.StartedAt)
@@ -434,6 +452,9 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 			continue
 		}
 		if configured[row.OldOperation] == row.TargetName {
+			if _, active := activeRecords[row.OldOperation]; active && row.Phase == core.Ec2ReplacementPhasePaused {
+				toWake[row.TargetName] = struct{}{}
+			}
 			s.emitNotice(*row.LastError)
 			if row.CurrentAttemptOperation != nil && strings.Contains(*row.LastError, *row.CurrentAttemptOperation) {
 				surfacedOps[*row.CurrentAttemptOperation] = struct{}{}

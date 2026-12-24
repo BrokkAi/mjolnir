@@ -1242,11 +1242,19 @@ func (a ec2PreActor) Moves(s ec2PreModel) iter.Seq2[string, ec2PreModel] {
 				ready.Paid++
 				ready.Attempt = Ec2AttemptReady
 				yield("ready", ready)
+				uncertain := ready
+				uncertain.Attempt = Ec2AttemptDispositionPreprovisionPaused
+				yield("uncertain", uncertain)
 				ready.Deferred = true
 				ready.Attempt = Ec2AttemptDispositionEipDeferred
 				yield("quota", ready)
 				s.Exhausted = true
 				yield("refused", s)
+				return
+			}
+			if s.Attempt == Ec2AttemptDispositionPreprovisionPaused && (step.Effect != Ec2ProvisionWait || a == "uncertain") {
+				s.Done = true
+				yield("abandoned confirmation", s)
 				return
 			}
 			if step.Effect != Ec2ProvisionWait && step.Effect != Ec2ProvisionReady {
@@ -1257,6 +1265,9 @@ func (a ec2PreActor) Moves(s ec2PreModel) iter.Seq2[string, ec2PreModel] {
 			}
 			for _, confirmed := range []bool{false, true} {
 				n := s
+				if !confirmed && s.Attempt == Ec2AttemptDispositionPreprovisionPaused {
+					continue
+				}
 				n.Confirmed = confirmed
 				status := Ec2PreprovisionLive
 				if confirmed {
@@ -1289,6 +1300,9 @@ func (a ec2PreActor) Moves(s ec2PreModel) iter.Seq2[string, ec2PreModel] {
 			s.Phase = Ec2ReplacementPhaseProvisioning
 			yield("release", s)
 		case Ec2ReplacementPhaseProvisioning:
+			if s.Attempt == Ec2AttemptDispositionPreprovisionPaused && step.Effect != Ec2ProvisionPause {
+				s.Paid++
+			}
 			if a == "duplicate" {
 				s.Paid++
 			}
@@ -1302,6 +1316,9 @@ func (a ec2PreActor) Moves(s ec2PreModel) iter.Seq2[string, ec2PreModel] {
 }
 func TestEc2PreprovisionModel(t *testing.T) {
 	checks := map[ec2PreActor]func(ec2PreModel) bool{
+		"uncertain": func(s ec2PreModel) bool {
+			return s.Attempt != Ec2AttemptDispositionPreprovisionPaused || !s.Done || s.Confirmed && s.Fenced && s.Released && s.Paid == 1
+		},
 		"admission": func(s ec2PreModel) bool { return s.Confirmed || !Ec2ReplacementBlocksAdmission(s.Phase) },
 		"duplicate": func(s ec2PreModel) bool { return s.Paid <= 1 },
 		"cleanup": func(s ec2PreModel) bool {
@@ -1317,7 +1334,7 @@ func TestEc2PreprovisionModel(t *testing.T) {
 			return !s.Exhausted || !s.Done || s.Fenced || s.Phase == Ec2ReplacementPhasePreprovisionAborted
 		},
 	}
-	for _, mutant := range []ec2PreActor{"", "admission", "duplicate", "cleanup", "resume", "exhaustion"} {
+	for _, mutant := range []ec2PreActor{"", "admission", "duplicate", "cleanup", "resume", "exhaustion", "uncertain"} {
 		sys := modelcheck.New(ec2PreModel{Phase: Ec2ReplacementPhasePreprovisioning})
 		sys.Actor(mutant)
 		for name, check := range checks {

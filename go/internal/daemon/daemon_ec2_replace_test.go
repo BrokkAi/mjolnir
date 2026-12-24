@@ -230,8 +230,9 @@ func TestEc2ReplacementStartupRecoveryScan(t *testing.T) {
 }
 
 type ec2FiveEIPExecutor struct {
-	verdict string
-	running bool
+	reclaimed bool
+	verdict   string
+	running   bool
 	core.ProcessExecutor
 	mu                                                        sync.Mutex
 	oldOp                                                     string
@@ -250,6 +251,13 @@ func (e *ec2FiveEIPExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput,
 	case strings.Contains(args, "get-caller-identity"):
 		return output(`{"Account":"123"}`)
 	case strings.Contains(args, "describe-instances"):
+		if strings.Contains(args, "InstanceId.1=i-new-1") {
+			state := "running"
+			if e.reclaimed {
+				state = "terminated"
+			}
+			return output(fmt.Sprintf(`{"Reservations":[{"Instances":[{"InstanceId":"i-new-1","State":{"Name":%q}}]}]}`, state))
+		}
 		if !e.released {
 			e.confirmAttempts++
 			switch e.verdict {

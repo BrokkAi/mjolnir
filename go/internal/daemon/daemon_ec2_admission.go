@@ -197,7 +197,7 @@ func (r *RuntimeState) hydrateDeadConfiguredEc2Operations(ctx context.Context) e
 			return err
 		}
 		record, found, err := controller.LoadEc2Record(core.Ec2RecordsDir(), operation)
-		if row != nil && row.OldOperation == operation && core.Ec2ReplacementBlocksAdmission(row.Phase) && !ec2StoppedBeforeConfirmation(row.Phase, record) {
+		if row != nil && row.OldOperation == operation && (ec2PreprovisionFenced(*row) || core.Ec2ReplacementBlocksAdmission(row.Phase) && !ec2StoppedBeforeConfirmation(row.Phase, record)) {
 			r.markEc2OperationDead(identity, string(name), operation, "replacement in progress")
 		}
 		if err != nil {
@@ -218,4 +218,10 @@ func (r *RuntimeState) hydrateDeadConfiguredEc2Operations(ctx context.Context) e
 // ambiguity without changing the persisted format of existing replacements.
 func ec2StoppedBeforeConfirmation(phase core.Ec2HostReplacementPhase, rec *controller.Ec2Record) bool {
 	return (phase == core.Ec2ReplacementPhasePaused || phase == core.Ec2ReplacementPhaseCancelled) && ec2ImdsRecordEligible(rec)
+}
+
+// A fence transaction can commit before the provisioning lock is available
+// to tombstone the old record. Resume candidates only come from that transaction.
+func ec2PreprovisionFenced(row core.Ec2HostReplacementRecord) bool {
+	return row.Phase == core.Ec2ReplacementPhasePreprovisioning && len(row.SessionsToResume) > 0
 }

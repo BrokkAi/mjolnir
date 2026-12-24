@@ -20,15 +20,16 @@ import (
 )
 
 type ec2ProvisionDeps struct {
-	recordsRoot     string
-	configPath      string
-	cloudFactory    func(context.Context, core.Ec2HostReplacementRecord) *controller.Ec2Cloud
-	executorFactory func(context.Context) core.CommandExecutor
-	provisionLocked func(context.Context, string, *controller.Ec2Cloud, core.CommandExecutor, controller.Ec2ProvisionPlacementOptions) (controller.Ec2Record, error)
-	cleanupLocked   func(context.Context, string, string, *controller.Ec2Cloud, *controller.Ec2Record, bool) error
-	newID           func() (string, error)
-	nowFunc         func() time.Time
-	notify          func(string)
+	confirmedDuringProvision *atomic.Bool
+	recordsRoot              string
+	configPath               string
+	cloudFactory             func(context.Context, core.Ec2HostReplacementRecord) *controller.Ec2Cloud
+	executorFactory          func(context.Context) core.CommandExecutor
+	provisionLocked          func(context.Context, string, *controller.Ec2Cloud, core.CommandExecutor, controller.Ec2ProvisionPlacementOptions) (controller.Ec2Record, error)
+	cleanupLocked            func(context.Context, string, string, *controller.Ec2Cloud, *controller.Ec2Record, bool) error
+	newID                    func() (string, error)
+	nowFunc                  func() time.Time
+	notify                   func(string)
 }
 
 func ec2ProvisionCheckOld(d ec2ProvisionDeps, row core.Ec2HostReplacementRecord) (controller.Ec2Record, bool, error) {
@@ -137,8 +138,14 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 		if pre && phase == core.Ec2ReplacementPhaseCancelled {
 			phase = core.Ec2ReplacementPhasePreprovisionAborted
 		}
+		park := pre && phase == core.Ec2ReplacementPhasePaused
 		updated, changed, err := cas(func(next *core.Ec2HostReplacementRecord) {
-			next.Phase = phase
+			if park {
+				disp := core.Ec2AttemptDispositionPreprovisionPaused
+				next.CurrentAttemptDisposition = &disp
+			} else {
+				next.Phase = phase
+			}
 			if msg != "" {
 				next.LastError = &msg
 			}
@@ -146,7 +153,7 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 		if changed {
 			wake(msg)
 		}
-		return updated, false, err
+		return updated, changed && park, err
 	}
 	pause := func(op string) (core.Ec2HostReplacementRecord, bool, error) {
 		msg := l10n.F("EC2 replacement attempt %s in account %s, region %s needs attention. Run mj ec2 destroy %s --region %s", op, row.Account, row.Region, op, row.Region)
@@ -176,6 +183,12 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 	decisionInput := func() core.Ec2ProvisionStepInput {
 		return core.Ec2ProvisionStepInput{Preprovisioning: pre, ReplacementID: row.ReplacementID, CurrentAttemptIndex: row.CurrentAttemptIndex, PlacementCount: len(row.Placements), CurrentAttemptOperation: row.CurrentAttemptOperation, Disposition: row.CurrentAttemptDisposition}
 	}
+	if row.CurrentAttemptDisposition != nil && *row.CurrentAttemptDisposition == core.Ec2AttemptDispositionPreprovisionPaused {
+		if core.Ec2ProvisionStepDecision(decisionInput()).Effect == core.Ec2ProvisionWait {
+			return row, true, nil
+		}
+		return finish(core.Ec2ReplacementPhasePaused, "")
+	}
 	for {
 		if cancelled(nil) {
 			wake("")
@@ -194,6 +207,10 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 			return pause(*row.CompletedNewOperation)
 		}
 		if row.CurrentAttemptOperation == nil {
+			if pre && d.confirmedDuringProvision != nil && d.confirmedDuringProvision.Load() {
+				lock.Drop()
+				return row, true, nil
+			}
 			old, matches, e := ec2ProvisionCheckOld(d, row)
 			if e != nil {
 				lock.Drop()
@@ -296,6 +313,9 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 			}
 			cleanedInput := decisionInput()
 			cleanedInput.CleanupSettled = true
+			// A deterministic bootstrap failure carries the terminal error written
+			// with FailedCleaning. A reclaimed standby has no provisioning error.
+			cleanedInput.RetryFailedPlacement = row.LastError == nil
 			cleanupDecision := core.Ec2ProvisionStepDecision(cleanedInput)
 			if cleanupDecision.Effect == core.Ec2ProvisionFail {
 				msg := l10n.F("EC2 replacement for %s in region %s failed", row.TargetName, row.Region)
@@ -328,7 +348,7 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 			}
 			return row, false, e
 		}
-		if rec.DestroyRequested || rec.InstanceTerminated || !matches {
+		if rec.DestroyRequested || rec.InstanceTerminated && disp != core.Ec2AttemptReady || !matches {
 			if rec.State != controller.Ec2RecordStateActive && rec.State != controller.Ec2RecordStatePreparing {
 				lock.Drop()
 				return pause(op)
@@ -366,6 +386,46 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 		if attemptDecision.Effect == core.Ec2ProvisionWait {
 			lock.Drop()
 			return row, true, nil
+		}
+		if !pre && (attemptDecision.Effect == core.Ec2ProvisionReady || disp == core.Ec2AttemptReady) {
+			// A cached HostReady can outlive the Spot instance. A cleared flag
+			// on a ready attempt means we crashed before recording cleanup.
+			if rec.HostReady && !rec.InstanceTerminated {
+				running, terminated, checkErr := controller.CheckEc2StandbyRunning(ctx, d.cloudFactory(ctx, row), rec.InstanceID)
+				if checkErr != nil {
+					lock.Drop()
+					if cancelled(checkErr) {
+						wake("")
+						return row, false, nil
+					}
+					if _, auth := controller.IsEc2AuthError(checkErr); auth {
+						return pause(op)
+					}
+					return row, false, checkErr
+				}
+				if running {
+					lock.Drop()
+					return ready(op)
+				}
+				rec.HostReady = false
+				rec.InstanceTerminated = terminated
+				if err := rec.Save(d.recordsRoot); err != nil {
+					lock.Drop()
+					return row, false, err
+				}
+			}
+			lock.Drop()
+			next, changed, err := cas(func(next *core.Ec2HostReplacementRecord) {
+				disp := core.Ec2AttemptFailedCleaning
+				next.CompletedNewOperation = nil
+				next.CurrentAttemptDisposition = &disp
+				next.LastError = nil
+			})
+			if err != nil || !changed {
+				return next, false, err
+			}
+			row = next
+			continue
 		}
 		if attemptDecision.Effect == core.Ec2ProvisionReady {
 			lock.Drop()

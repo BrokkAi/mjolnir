@@ -94,7 +94,7 @@ func (s *ec2ReplacementService) reconcileImdsWatchers(ctx context.Context) {
 			continue
 		}
 		row, err := store.LoadEc2HostReplacement(name)
-		if err == nil && row != nil && row.OldOperation == op && !core.Ec2ReplacementAllowsImdsWatcher(row.Phase) && !ec2StoppedBeforeConfirmation(row.Phase, rec) {
+		if err == nil && row != nil && row.OldOperation == op && (ec2PreprovisionFenced(*row) || !core.Ec2ReplacementAllowsImdsWatcher(row.Phase) && !ec2StoppedBeforeConfirmation(row.Phase, rec)) {
 			continue
 		}
 		s.ensureImdsWatcher(name, op)
@@ -190,7 +190,7 @@ func (s *ec2ReplacementService) imdsEligible(ctx context.Context, name, op strin
 		return empty, nil, false, fmt.Errorf("load replacement row: %w", err)
 	}
 	if row != nil && row.OldOperation == op {
-		if !core.Ec2ReplacementAllowsImdsWatcher(row.Phase) && !ec2StoppedBeforeConfirmation(row.Phase, rec) {
+		if ec2PreprovisionFenced(*row) || !core.Ec2ReplacementAllowsImdsWatcher(row.Phase) && !ec2StoppedBeforeConfirmation(row.Phase, rec) {
 			return empty, nil, false, nil
 		}
 	} else if suppressed {

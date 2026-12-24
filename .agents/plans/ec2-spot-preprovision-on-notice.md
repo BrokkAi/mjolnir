@@ -16,6 +16,8 @@ A contributor can observe this end-to-end without spending AWS money by running 
 
 ## Progress
 
+- [x] (2026-12-24 04:49Z) Round 1 review fixes. Added concurrent Spot confirmation and fencing during bootstrap, retained confirmation across uncertain attempts and failed cleanup, and checked a cached standby against AWS before adoption. All four regression scenarios passed in the daemon tests.
+
 - [x] (2026-12-24 04:15Z) Completed read-only reconnaissance across IMDSv2 watcher (`daemon_ec2_replace_imds.go`), EC2 replacement phases (`daemon_ec2_replace*.go`), pure state machine (`core/state_ec2_replace_machine.go`), SQLite store (`store/database_ec2_replacements.go`), and controller EC2 provisioning/EIP/cleanup (`controller/ec2_*.go`).
 - [x] (2026-12-24 04:20Z) Authored ExecPlan in `.agents/plans/ec2-spot-preprovision-on-notice.md`.
 - [x] Milestone 1: Pure state machine (`core/state_ec2_replace_machine.go`) — add `preprovisioning`, `preprovision_aborted`, `eip_deferred`, `ParseEc2SpotInstanceAction`, `Ec2SpendCapPeek`, `Ec2ReplacementBlocksAdmission`, updated lineage rules, and `modelcheck` invariants.
@@ -25,6 +27,10 @@ A contributor can observe this end-to-end without spending AWS money by running 
 
 
 ## Surprises & Discoveries
+
+- Bootstrap holds the target lock for the full cloud-init wait. A queued disconnect wake could leave sessions on a dead machine until that wait finished. An independent AWS probe can fence sessions via the store writer while the target lock remains held.
+- The existing failed-cleaning path stops after a deterministic post-launch error. Reclaimed standbys need cleanup followed by the next placement. The failed-cleaning CAS now clears the terminal error for a reclaimed standby, preserving the distinction through restart.
+- A failed attempt and a confirmed host loss are independent events. Pausing the entire row on an ambiguous launch prevented later fencing. A failed false-notice cleanup also needs to permit a later confirmed loss.
 
 - A pause or cancellation can occur before confirmation. The old active record distinguishes that case from a confirmed loss because fencing always follows the durable tombstone.
 
@@ -47,6 +53,10 @@ A contributor can observe this end-to-end without spending AWS money by running 
 
 
 ## Decision Log
+
+- (2026-12-24, round 1) Keep a single target runner. During provisioning it owns a cancellable, joined monitor that checks AWS every 15 seconds and on target wakes. Only positive confirmation permits the monitor to block admission, stop mirror flushing, and fence sessions. The target runner persists the tombstone and advances the phase under the target lock. Fencing rechecks skipped groups.
+- (2026-12-24, round 1) Fence commits accept the exact expected phase of preprovisioning or fencing. Resume candidates in preprovisioning are evidence that confirmation preceded the transaction. They block old-host admission after restart and count as pending auto-resumes. This supersedes the original exclusion of preprovisioning from pendingEc2AutoResume.
+- (2026-12-24, round 1) Persist preprovision_paused as an attempt disposition. Preserve the cleanup command while checking the old host, then finish paused after fencing and EIP release. Recheck an earlier cleanup pause on later wakes. Verify cached HostReady in DescribeInstances before swap. A missing or non-running standby goes through cleanup before advancing placement.
 
 - Keep admissions and mirror flushing available after a pre-confirmation cleanup failure. Expose the replacement operation and destroy command on cleanup failure, spend cap, and old EIP release failure.
 
@@ -71,6 +81,8 @@ A contributor can observe this end-to-end without spending AWS money by running 
 
 
 ## Outcomes & Retrospective
+
+- Round 1 (2026-12-24 04:55Z). All four package EC2 race suites passed. The focused follow-up verified all 14 daemon pre-provisioning cases, including retry after a failed cleanup and a shutting-down verdict, plus standby inventory and service-error responses. Formatting, diff checks, vet and command builds passed. No live AWS resources were used.
 
 - Milestone 4. Formatting, git diff --check, vet, command builds, and focused EC2 tests passed, including race runs in all four packages. The daemon fixture covered eleven scenarios with simulated launch and cleanup. The controller fixture exercised RunInstances, EIP association and mbx through the actual provisioning path. No live AWS resources were used.
 

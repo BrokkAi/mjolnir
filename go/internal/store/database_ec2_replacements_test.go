@@ -110,7 +110,7 @@ func TestEc2HostReplacementClaimLineageAndCAS(t *testing.T) {
 		}
 		pending, err := pendingEc2AutoResume(q, "s", "v")
 		done()
-		if pending || err != nil {
+		if pending != (phase == core.Ec2ReplacementPhasePreprovisioning) || err != nil {
 			t.Fatalf("pending: %v %v", pending, err)
 		}
 	}
