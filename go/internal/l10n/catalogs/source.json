@@ -18295,6 +18295,13 @@
     },
     "The turn changed before it could be stopped. To stop the current turn, try again.": {
       "in": [
+        "internal/core/relay.go",
+        "internal/transcript/projection_observation.go"
+      ]
+    },
+    "The turn changed before it could be stopped. Wait for the previous prompt to finish, then interrupt again.": {
+      "in": [
+        "internal/core/relay.go",
         "internal/transcript/projection_observation.go"
       ]
     },

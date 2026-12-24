@@ -483,15 +483,17 @@ func verifyPublishedCommits(executor core.CommandExecutor, target core.ManagedWo
 	if len(tips) == 0 {
 		return errors.New("no advertised branch tip available locally")
 	}
-	args := []string{"rev-list", "--max-count=1"}
+	// Thousands of tips can exceed the command-line limit, so they go on
+	// standard input. Git before 2.42 refuses a `--not` line there. The saved
+	// commits stay arguments: with nothing to walk, Git succeeds silently.
+	args := []string{"rev-list", "--max-count=1", "--stdin"}
 	for _, oid := range slices.Sorted(maps.Keys(wanted)) {
 		args = append(args, oid+"^{commit}")
 	}
-	args = append(args, "--not")
-	args = append(args, tips...)
 	args = append(args, "--")
 	cmd := storedObjectsGit(target, directory, args, "verify saved commits against remote branch tips")
-	output, err := executor.Execute(&cmd)
+	exclusions := "^" + strings.Join(tips, "\n^") + "\n"
+	output, err := executor.ExecuteWithStdin(&cmd, strings.NewReader(exclusions))
 	if err != nil {
 		return err
 	}

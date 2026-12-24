@@ -170,10 +170,7 @@ func (c *RelayClient) reviewerRequest(role *string, request core.ReviewerRequest
 func (c *RelayClient) RespondElicitation(ctx context.Context, elicitationID string, response core.ElicitationResponse) error {
 	payload, err := c.Call(ctx, core.RelayRequestRespondElicitation{ElicitationID: elicitationID, Response: response})
 	if err != nil {
-		if elicitationHadEnded(err) {
-			return core.RefusalPreconditionf("This question was already answered or has ended.").WithCode(client.ElicitationNotPendingCode).Wrap(err)
-		}
-		return err
+		return elicitationRefusal(err)
 	}
 	if resolved, ok := payload.(core.RelayResponsePayloadElicitationResolved); ok {
 		if resolved.ElicitationID == elicitationID {
@@ -182,6 +179,21 @@ func (c *RelayClient) RespondElicitation(ctx context.Context, elicitationID stri
 		return fmt.Errorf("relay resolved elicitation %s, expected %s", core.RustDebugString(resolved.ElicitationID), core.RustDebugString(elicitationID))
 	}
 	return errors.New("relay returned an unexpected elicitation response")
+}
+
+// elicitationRefusal words the worker's typed refusals of an answer for the
+// person who gave it. Any other error is unchanged.
+func elicitationRefusal(err error) error {
+	if elicitationHadEnded(err) {
+		return core.RefusalPreconditionf("This question was already answered or has ended.").WithCode(client.ElicitationNotPendingCode).Wrap(err)
+	}
+	var rejected *RelayRejected
+	if errors.As(err, &rejected) {
+		if changed, ok := rejected.Err.Detail.(core.RelayErrorDetailTurnChanged); ok {
+			return core.RefusalPreconditionMsg(core.TurnChanged(changed).Words()).Wrap(err)
+		}
+	}
+	return err
 }
 
 // elicitationHadEnded is whether the worker refused an answer because the

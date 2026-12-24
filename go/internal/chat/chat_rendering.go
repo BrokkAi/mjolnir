@@ -1177,6 +1177,23 @@ func WrapStyledLine(line Line, width, continuationIndent int) []Line {
 	return wrapLine(line, width, continuationIndent, nil, nil)
 }
 
+// styledRowCount is len(WrapStyledLine(...)) without building the rows.
+func styledRowCount(line Line, width, continuationIndent int) int {
+	rows := 0
+	wrapGraphemes(&line, width, continuationIndent, func(*styledBuffer, []grapheme, rowCopy) bool {
+		rows++
+		return true
+	})
+	return rows
+}
+
+// printableASCIICluster reports whether text opens with a printable ASCII
+// character that is a grapheme cluster of its own, one cell wide. Only a
+// following non-ASCII character can join it to a longer cluster.
+func printableASCIICluster(text string) bool {
+	return text != "" && text[0] >= ' ' && text[0] <= '~' && (len(text) == 1 || text[1] < utf8.RuneSelf)
+}
+
 // rowCopy is how copying one rendered row gives back the text it was drawn
 // from.
 type rowCopy struct {
@@ -1315,6 +1332,13 @@ func (b *styledBuffer) graphemes() iter.Seq[grapheme] {
 	return func(yield func(grapheme) bool) {
 		for style, span := range b.spans {
 			for offset := span[0]; offset < span[1]; {
+				if printableASCIICluster(b.text[offset:span[1]]) {
+					if !yield(grapheme{start: offset, end: offset + 1, style: style, width: 1, whitespace: b.text[offset] == ' '}) {
+						return
+					}
+					offset++
+					continue
+				}
 				cluster, _ := ansi.FirstGraphemeCluster(b.text[offset:span[1]], ansi.GraphemeWidth)
 				if cluster == "" {
 					break
@@ -1510,6 +1534,11 @@ func trimTrailingWhitespace(graphemes *[]grapheme) bool {
 func displayWidth(text string) int {
 	width := 0
 	for rest := text; rest != ""; {
+		if printableASCIICluster(rest) {
+			width++
+			rest = rest[1:]
+			continue
+		}
 		cluster, clusterWidth := ansi.FirstGraphemeCluster(rest, ansi.GraphemeWidth)
 		if cluster == "" {
 			break

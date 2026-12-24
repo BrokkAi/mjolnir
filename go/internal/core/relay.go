@@ -31,12 +31,35 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
 // InterruptTurnChanged is the notice for an accepted stop whose target
 // ended before the worker could act on it.
 const InterruptTurnChanged = "The turn changed before it could be stopped. To stop the current turn, try again."
+
+// InterruptPromptTurnChanged is that notice when the prompt that started the
+// ended turn is still open, so an interrupt still names it.
+const InterruptPromptTurnChanged = "The turn changed before it could be stopped. Wait for the previous prompt to finish, then interrupt again."
+
+// TurnChanged is the worker's refusal of a stop whose target no longer runs.
+// Readers decide by the type.
+type TurnChanged struct {
+	// PromptOpen: the target's prompt has not finished, and the harness runs
+	// another turn in the meantime.
+	PromptOpen bool
+}
+
+func (e TurnChanged) Error() string { return e.Words().English() }
+
+// Words is the refusal for a person.
+func (e TurnChanged) Words() l10n.Message {
+	if e.PromptOpen {
+		return l10n.Msg(InterruptPromptTurnChanged)
+	}
+	return l10n.Msg(InterruptTurnChanged)
+}
 
 // Fixed worker admission outcomes safe to show to a person (Rust's
 // `relay::public_refusal` module).
