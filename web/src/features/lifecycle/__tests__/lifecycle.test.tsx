@@ -278,6 +278,74 @@ describe('Session lifecycle dialogs', () => {
     expect(actions[0]).toMatchObject({ interrupt: true, discard_untracked: { Shown: [{ Path: entry }, { NestedRepository: entry }, { KeepDir: { checkout: entry.checkout } }] }, abort_operations: { Shown: preflight.operations } });
   });
 
+  const keep = {
+    ...preflight,
+    operations: [],
+    untracked: [],
+    keep_dirs: [
+      { checkout: preflight.untracked[0].checkout, path: 'C:\\repo\\.mj\\keep\\s1', title: 'This session' },
+      { checkout: preflight.untracked[0].checkout, path: 'C:\\repo\\.mj\\keep\\s2', title: 'Review' },
+    ],
+  };
+  const file = (name: string) => ({ name, kind: 'file', modified: null, size: 123 });
+
+  it('ignores a late listing after closing and reopening a keep directory', async () => {
+    let resolveFirst!: (response: Response) => void;
+    const first = new Promise<Response>(resolve => { resolveFirst = resolve; });
+    let requests = 0;
+    const { calls } = mockFetch({
+      '/api/v1/sessions/s1/suspend-preflight': () => jsonResponse(keep),
+      '/api/v1/sessions/s1/files': () => ++requests === 1 ? first : jsonResponse({ entries: [file('fresh')] }),
+    });
+    render(<SessionActionModal />);
+    openModal('suspend');
+    const row = await screen.findByRole('button', { name: 'This session', expanded: true });
+    fireEvent.click(row);
+    expect(calls.find(call => call.url.includes('/files?'))?.init?.signal?.aborted).toBe(true);
+    fireEvent.click(row);
+    await screen.findByText('fresh');
+    await act(async () => resolveFirst(jsonResponse({ entries: [file('obsolete')] })));
+    expect(screen.queryByText('obsolete')).not.toBeInTheDocument();
+    expect(screen.getByText('fresh')).toBeInTheDocument();
+  });
+
+  it('counts overlapping keep pages by unique names and advances by the full page', async () => {
+    const pages = [[file('a')], [file('a'), file('b')], [file('c')]];
+    const offsets: string[] = [];
+    mockFetch({
+      '/api/v1/sessions/s1/suspend-preflight': () => jsonResponse(keep),
+      '/api/v1/sessions/s1/files': url => {
+        offsets.push(new URL(url, location.href).searchParams.get('offset')!);
+        return jsonResponse({ entries: pages.shift(), total: 4 });
+      },
+    });
+    render(<SessionActionModal />);
+    openModal('suspend');
+    fireEvent.click(await screen.findByRole('button', { name: '… and 3 more' }));
+    fireEvent.click(await screen.findByRole('button', { name: '… and 2 more' }));
+    await screen.findByText('c');
+    expect(screen.getAllByText('a')).toHaveLength(1);
+    expect(offsets).toEqual(['0', '1', '3']);
+  });
+
+  it('can suspend with consent while a failed keep listing can be retried', async () => {
+    let requests = 0;
+    mockFetch({
+      '/api/v1/sessions/s1/suspend-preflight': () => jsonResponse(keep),
+      '/api/v1/sessions/s1/files': () => ++requests === 1
+        ? jsonResponse({ error: 'Listing failed' }, { status: 500 })
+        : jsonResponse({ entries: [file('recovered')] }),
+    });
+    render(<SessionActionModal />);
+    openModal('suspend');
+    await screen.findByText('Listing failed');
+    fireEvent.click(screen.getByRole('checkbox', { name: /will be discarded/ }));
+    expect(screen.getByRole('button', { name: 'Suspend session' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await screen.findByText('recovered');
+    expect(screen.queryByText('Listing failed')).not.toBeInTheDocument();
+  });
+
   it('does not request discard for raw checkouts', async () => {
     const raw = { ...preflight, raw: true, operations: [] };
     const actions: ControllerAction[] = [];

@@ -1,9 +1,10 @@
-import { AlertTriangle, CheckCircle2, LoaderCircle, RefreshCw } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ChevronRight, LoaderCircle, RefreshCw } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
-import { suspendPreflight } from '../../api/client';
+import { listSessionFiles, suspendPreflight } from '../../api/client';
 import type {
   ControllerAction,
   ExistingCheckpointSummary,
+  ListedEntry,
   SuspendPreflight,
   UntrackedItem,
   ViewerSession,
@@ -79,15 +80,109 @@ function pathList(paths: string[], empty: string) {
   );
 }
 
-function KeepDirectories({ dirs }: { dirs: SuspendPreflight['keep_dirs'] }) {
+function KeepDirectories({ id, dirs }: { id: string; dirs: SuspendPreflight['keep_dirs'] }) {
   if (!dirs.length) return null;
   return (
     <div>
       <p className="text-xs text-warn">{t('Suspend deletes the keep directory without saving its contents.')}</p>
-      <ul className="ml-4 list-disc break-all text-xs text-fg">
-        {dirs.map(dir => <li key={dir.path}>{dir.title}</li>)}
+      <ul className="mt-1 max-h-[35dvh] overflow-auto rounded-lg border border-line p-1 text-xs text-fg">
+        {dirs.map(dir => (
+          <KeepDirectory key={dir.path} id={id} path={dir.path} title={dir.title}
+            initiallyOpen={dirs.length === 1 || dir.path.split(/[\\/]/).pop() === id} />
+        ))}
       </ul>
     </div>
+  );
+}
+
+function KeepDirectory({ id, path, title, initiallyOpen = false, date }: {
+  id: string;
+  path: string;
+  title: string;
+  initiallyOpen?: boolean;
+  date?: ReactNode;
+}) {
+  const [open, setOpen] = useState(initiallyOpen);
+  return (
+    <li>
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
+        className="flex min-h-8 w-full items-center gap-1 rounded px-1 text-left font-medium hover:bg-raised">
+        <ChevronRight aria-hidden className={`size-4 shrink-0 ${open ? 'rotate-90' : ''}`} />
+        <span className="min-w-0 flex-1 break-all">{title}</span>
+        {date}
+      </button>
+      {open && <KeepListing id={id} path={path} />}
+    </li>
+  );
+}
+
+function KeepListing({ id, path }: { id: string; path: string }) {
+  const [entries, setEntries] = useState<ListedEntry[]>([]);
+  const [total, setTotal] = useState(0);
+  const [offset, setOffset] = useState(0);
+  const [status, setStatus] = useState<'loading' | 'ready' | { error: string }>('loading');
+
+  useEffect(() => {
+    if (status !== 'loading') return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    listSessionFiles(id, path, 'newest', offset, offset === 0 ? 30 : 100, signal)
+      .then(page => {
+        if (signal.aborted) return;
+        // A new file can shift a name onto the next page. Advance by the
+        // raw page length, even when that name is already on screen.
+        setEntries(previous => {
+          const byName = new Map(previous.map(entry => [entry.name, entry]));
+          for (const entry of page.entries) byName.set(entry.name, entry);
+          return [...byName.values()];
+        });
+        setOffset(offset + page.entries.length);
+        setTotal(page.total ?? 0);
+        setStatus('ready');
+      })
+      .catch(error => {
+        if (!signal.aborted) setStatus({ error: error instanceof Error ? error.message : String(error) });
+      });
+    return () => controller.abort();
+  }, [id, path, offset, status]);
+
+  const separator = path.startsWith('/') ? '/' : '\\';
+  const remaining = total - entries.length;
+  return (
+    <ul className="ml-2 border-l border-line pl-1">
+      {entries.map(entry => {
+        const date = (
+          <span className="shrink-0 font-normal text-muted">
+            {entry.modified ? new Date(entry.modified).toLocaleDateString(activeLocale()) : '—'}
+          </span>
+        );
+        return entry.kind === 'directory' ? (
+          <KeepDirectory key={entry.name} id={id} path={path + separator + entry.name}
+            title={entry.name + '/'} date={date} />
+        ) : (
+          <li key={entry.name} className="flex items-center gap-2 py-1 pl-6 pr-1">
+            <span className="min-w-0 flex-1 break-all">{entry.name}</span>
+            {entry.kind === 'file' && <span className="shrink-0 text-muted">{formatBytes(entry.size)}</span>}
+            {date}
+          </li>
+        );
+      })}
+      {status === 'loading' && <li role="status" className="p-2 text-muted">{t('Loading…')}</li>}
+      {status === 'ready' && entries.length === 0 && <li className="p-2 text-muted">{t('This directory is empty.')}</li>}
+      {typeof status === 'object' && (
+        <li className="break-all text-danger">
+          {status.error}
+          <button type="button" className="p-2 underline" onClick={() => setStatus('loading')}>{t('Retry')}</button>
+        </li>
+      )}
+      {status === 'ready' && offset < total && (
+        <li>
+          <button type="button" className="p-2 underline" onClick={() => setStatus('loading')}>
+            {tn(remaining, '… and %d more', '… and %d more', remaining)}
+          </button>
+        </li>
+      )}
+    </ul>
   );
 }
 
@@ -338,7 +433,7 @@ export function SuspendDialog({
                     )}
                   </div>
                 )}
-                <KeepDirectories dirs={preflight.keep_dirs} />
+                {!loading && <KeepDirectories id={session.id} dirs={preflight.keep_dirs} />}
                 {needsUntracked && (
                   <label className="mt-1 flex items-start gap-2 rounded-lg bg-danger/5 p-2 text-xs text-fg">
                     <input

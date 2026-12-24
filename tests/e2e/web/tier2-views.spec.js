@@ -671,18 +671,31 @@ test('guardian settings use the automatic GPU without a saved index', async ({ b
 
 test('suspend and destroy run through their confirmation dialogs', async ({ browser }) => {
   server.setSnapshot(snapshot({ sessions: [liveSession('s1', { title: 'Lifecycle session' })] }));
+  const checkout = { repository_id: 'r1', checkout_path: '/proj/app' };
+  const keep = '/proj/app/.mj/keep/s1';
+  const modified = '2026-12-18T02:15:00Z';
+  const files = Array.from({ length: 135 }, (_, index) => ({
+    name: `result-${index}.log`, kind: 'file', size: 2048, modified,
+  }));
+  server.handle('GET', '/api/v1/sessions/s1/files', ({ entry: { query } }) => {
+    const offset = Number(query.offset);
+    const entries = query.path === keep
+      ? [{ name: 'reports', kind: 'directory', size: 0, modified }]
+      : query.path === keep + '/reports' ? files : [];
+    return { json: { path: query.path, entries: entries.slice(offset, offset + Number(query.limit)), total: entries.length } };
+  });
   server.handle('GET', '/api/v1/sessions/s1/suspend-preflight', () => ({
     json: {
       session_id: 's1',
       untracked: [
         {
-          checkout: { repository_id: 'r1', checkout_path: '/proj/app' },
+          checkout,
           path: 'tmp/output.txt',
         },
       ],
       nested_repositories: [],
       untracked_stashes: [],
-      keep_dirs: [],
+      keep_dirs: [{ checkout, path: keep, title: 'This session' }],
       operations: [],
       raw: false,
       interrupting: false,
@@ -704,8 +717,14 @@ test('suspend and destroy run through their confirmation dialogs', async ({ brow
     await page.getByRole('button', { name: 'More actions' }).click();
     await page.getByRole('menuitem', { name: 'Suspend', exact: true }).click();
     const suspendDialog = page.getByRole('dialog');
-    await expect(suspendDialog).toContainText('1 untracked item will not be kept');
+    await expect(suspendDialog).toContainText('2 untracked items will not be kept');
     await expect(suspendDialog).toContainText('tmp/output.txt');
+    await suspendDialog.getByRole('button', { name: /reports\// }).click();
+    const more = suspendDialog.getByRole('button', { name: '… and 105 more' });
+    await expect(more).toBeVisible();
+    expect(lastRequest('GET', '/api/v1/sessions/s1/files').query.sort).toBe('newest');
+    await more.click();
+    await expect(suspendDialog.getByRole('button', { name: '… and 5 more' })).toBeVisible();
     const suspendButton = suspendDialog.getByRole('button', { name: 'Suspend session' });
     await expect(suspendButton).toBeDisabled();
     await suspendDialog.getByRole('checkbox', { name: /will be discarded/ }).check();
@@ -719,10 +738,11 @@ test('suspend and destroy run through their confirmation dialogs', async ({ brow
         Shown: [
           {
             Path: {
-              checkout: { repository_id: 'r1', checkout_path: '/proj/app' },
+              checkout,
               path: 'tmp/output.txt',
             },
           },
+          { KeepDir: { checkout } },
         ],
       },
     });

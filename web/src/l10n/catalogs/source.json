@@ -3861,6 +3861,7 @@
         "web/src/features/conversation/SessionDiffSheet.tsx",
         "web/src/features/conversation/SubagentsSheet.tsx",
         "web/src/features/dashboard/DashboardView.tsx",
+        "web/src/features/lifecycle/SuspendDialog.tsx",
         "web/src/features/resume/SuspendedSessions.tsx",
         "web/src/features/usage/UsageView.tsx"
       ]
@@ -5652,6 +5653,7 @@
         "web/src/features/conversation/SubagentsSheet.tsx",
         "web/src/features/dashboard/DashboardView.tsx",
         "web/src/features/lifecycle/SessionActionModal.tsx",
+        "web/src/features/lifecycle/SuspendDialog.tsx",
         "web/src/features/move/MoveView.tsx",
         "web/src/features/new-session/NewSessionView.tsx",
         "web/src/features/notifications/InlineElicitationCard.tsx",
@@ -6996,6 +6998,11 @@
         "desktop/src/app/PhoneDialog.tsx"
       ]
     },
+    "This directory is empty.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
     "This host has %s GiB of RAM left; choose less.": {
       "in": [
         "web/src/features/containerSize.ts"
@@ -8145,6 +8152,12 @@
         "web/src/features/conversation/ToolCard.tsx"
       ],
       "other": "… +%d lines"
+    },
+    "… and %d more": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ],
+      "other": "… and %d more"
     },
     "‹ Previous": {
       "in": [
