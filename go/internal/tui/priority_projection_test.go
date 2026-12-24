@@ -3,6 +3,7 @@ package tui
 import (
 	"errors"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -50,6 +51,60 @@ func TestProjectionCapabilitiesAndStaleGestures(t *testing.T) {
 				t.Fatal("projected capability disabled")
 			}
 		})
+	}
+}
+
+// A card's project name is kept between builds of the deck, so everything the
+// name comes from must replace it.
+func TestProjectionProjectNamesFollowStateAndConfig(t *testing.T) {
+	d := priorityDashboard()
+	setTestPriority(d, nil, []core.PriorityItem{
+		{ID: "one", SessionID: "d1", Kind: core.PriorityKindFollowUp, Headline: "One"},
+		{ID: "two", SessionID: "d1", Kind: core.PriorityKindFollowUp, Headline: "Two"},
+		{ID: "three", SessionID: "d2", Kind: core.PriorityKindFollowUp, Headline: "Three"},
+	})
+	check := func(step string, d1, d2 string) {
+		t.Helper()
+		derived := d.projectNamesField.derivations
+		for range 2 {
+			deck := d.buildPriorityEntries(PriorityTabActivity)
+			if got := []string{deck[0].project, deck[1].project, deck[2].project}; !slices.Equal(got, []string{d1, d1, d2}) {
+				t.Fatalf("%s: projects %q, want %q and %q", step, got, d1, d2)
+			}
+		}
+		if added := d.projectNamesField.derivations - derived; added > 2 {
+			t.Fatalf("%s: two builds derived %d names for two sessions", step, added)
+		}
+	}
+	setRemote := func(remote string) {
+		config := *d.config.Get()
+		bundle := config.Bundles["hel"]
+		bundle.Repositories = []core.ProjectRepository{{ID: "hel", Github: &remote}}
+		config.Bundles = map[string]core.ProjectBundle{"hel": bundle}
+		d.SetConfig(config)
+	}
+	setRemote("https://github.com/acme/first.git")
+	check("start", "first", "first")
+	setRemote("https://github.com/acme/second.git")
+	check("changed remote", "second", "second")
+
+	state := *d.state.Get()
+	directory := "/srv/checkout"
+	state.Sessions.GetMut("d1").ProjectDirectory = &directory
+	d.SetState(state)
+	check("changed session", "checkout", "second")
+
+	state = *d.state.Get()
+	state.EnvironmentOwners.Insert("d2", "d1")
+	d.SetState(state)
+	check("d2 works in d1's environment", "checkout", "checkout")
+
+	state = *d.state.Get()
+	state.Sessions.Remove("d1")
+	d.SetState(state)
+	check("removed session", "", "second")
+	if _, kept := d.projectNamesField.bySession["d1"]; kept {
+		t.Fatal("the removed session's name was kept")
 	}
 }
 

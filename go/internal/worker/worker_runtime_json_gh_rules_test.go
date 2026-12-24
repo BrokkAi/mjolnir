@@ -492,7 +492,7 @@ func TestLiveOpencodeOffersMjAgentsDirectlyAndDropsDeniedTools(t *testing.T) {
 			"prompt": []any{map[string]any{"type": "text", "text": "hello"}}}, "once")
 		var tools []string
 		for _, list := range offered.snapshot() {
-			if slices.Contains(list, "mj-agents_spawn") {
+			if slices.Contains(list, "mj-agents_spawn_worker") {
 				tools = list
 				break
 			}
