@@ -87,10 +87,14 @@ const windowsBinName = "mj.exe"
 
 const voiceWorkerName = "mj-voice-worker"
 
+// Shared with install.ps1, which takes the same lock.
 const updateLockName = ".mj-self-update.lock"
 
 // Shared with install.ps1, which also sweeps these files.
 const replacedPrefix = ".mj-replaced-"
+
+// The directory a release is unpacked in, beside the installed files.
+const stagingPrefix = ".mj-self-update-"
 
 const npmManagedEnv = "MJOLNIR_MANAGED_BY_NPM"
 
@@ -1231,16 +1235,16 @@ func installReleaseArchive(ctx context.Context, currentExe string, archiveName s
 		lock.Drop()
 		_ = lockFile.Close()
 	}()
+	// What an update that was killed unpacked (#2456). Under the lock no other
+	// update is using it, and unlike the files swept below it never holds an
+	// installed file, so it goes first and leaves its space to this update.
+	sweepStagingDirectories(parent)
 	// Keep staging on the destination filesystem for the final renames.
-	staging, err := os.MkdirTemp(parent, ".mj-self-update-")
+	staging, err := os.MkdirTemp(parent, stagingPrefix)
 	if err != nil {
 		return "", fmt.Errorf("create update staging directory: %w", err)
 	}
-	defer func() {
-		if err := os.RemoveAll(staging); err != nil {
-			slog.Warn("could not remove the update staging directory", "path", staging, "error", err)
-		}
-	}()
+	defer core.RemoveAllLeftover(staging, core.LeftoverScratch)
 	binaries, err := stageReleaseArchive(archiveName, archiveBytes, staging)
 	if err != nil {
 		return "", err
@@ -1372,6 +1376,17 @@ func boolOrder(value bool) int {
 		return 1
 	}
 	return 0
+}
+
+// sweepStagingDirectories removes the staging directories in directory, never
+// one that a symbolic link leads to.
+func sweepStagingDirectories(directory string) {
+	entries, _ := os.ReadDir(directory)
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), stagingPrefix) && entry.IsDir() {
+			core.RemoveAllLeftover(core.PathPush(directory, entry.Name()), core.LeftoverScratch)
+		}
+	}
 }
 
 func sweepReplacedFiles(directory string) {

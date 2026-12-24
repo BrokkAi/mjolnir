@@ -1165,6 +1165,21 @@ func rawLines(source string, style Style) []logicalLine {
 	return lines
 }
 
+// linkedLines draws source as written, with each URL in it a link to itself.
+func linkedLines(source string, style Style) []logicalLine {
+	lines := rawLines(source, style)
+	for i, text := range strings.Split(source, "\n") {
+		if text == "" {
+			continue
+		}
+		var writer markdownWriter
+		writer.pushLinkified(text, style)
+		lines[i].line = LineFrom(writer.spans...)
+		lines[i].links = writer.lineLinks
+	}
+	return lines
+}
+
 // leadingSpaceWidth is the cells of the whitespace line opens with, which its
 // continuation rows repeat as their indent.
 func leadingSpaceWidth(line string) int {
