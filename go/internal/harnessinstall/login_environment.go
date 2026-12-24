@@ -221,6 +221,27 @@ func PinMiseConfigDirectory(environment LoginEnvironmentEnvironment, containerHo
 	environment["MISE_CONFIG_DIR"] = directory
 }
 
+// MiseDataDirectory is where mise keeps an account's installed tools and shims
+// when MISE_DATA_DIR is unset, by mise's own rules. account is an environment
+// whose XDG_DATA_HOME is still the account's, not a staged harness home's.
+// False when the environment names no absolute directory.
+func MiseDataDirectory(account LoginEnvironmentEnvironment) (string, bool) {
+	dataHome, _ := core.LookupEnvironment(account, "XDG_DATA_HOME")
+	if dataHome == "" && runtime.GOOS == "windows" {
+		dataHome, _ = core.LookupEnvironment(account, "LOCALAPPDATA")
+	}
+	if dataHome == "" {
+		if runtime.GOOS == "windows" {
+			home, _ := core.LookupEnvironment(account, "USERPROFILE")
+			dataHome = filepath.Join(home, "AppData", "Local")
+		} else {
+			dataHome = filepath.Join(account["HOME"], ".local", "share")
+		}
+	}
+	directory := filepath.Join(dataHome, "mise")
+	return directory, filepath.IsAbs(directory)
+}
+
 // Bootstrap is the minimal account identity for recovery that must not
 // depend on shell startup. It requires a Unix account.
 func Bootstrap() (LoginEnvironmentEnvironment, error) {

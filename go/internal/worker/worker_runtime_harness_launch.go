@@ -184,6 +184,13 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 		removeEnvKey(spec.Environment, name)
 	}
 	applyEnvOverrides(environment, spec.Environment)
+	account, err := resolveLoginEnvironment(ctx)
+	if err != nil {
+		return nil, err
+	}
+	miseData := accountMiseData(harness, account, environment)
+	applyEnvOverrides(environment, miseData)
+	applyEnvOverrides(spec.Environment, miseData)
 	for _, name := range append([]string{core.WorkerTelemetryCapture, core.WorkerTelemetryConsent}, core.JevPrivateEnvironment...) {
 		removeEnvKey(environment, name)
 	}
@@ -375,6 +382,30 @@ func prepareNodeEntrypoints(ctx context.Context, launch *PreparedHarnessLaunch, 
 		return applyHarnessNodePath(launch.environment, &launch.Spec, node)
 	}
 	return nil
+}
+
+// accountMiseData is the MISE_DATA_DIR a harness needs so that mise keeps
+// finding the account's installed tools. Muse and OpenCode run with
+// XDG_DATA_HOME in their staged home, where mise would otherwise look (#2225).
+// nil for other harnesses, and when environment already names a directory.
+//
+// It is decided at launch because only then is it known whether the checkout
+// has a recipe: projectToolsApplyEnvironment has already named the project
+// tools' directory if it does. It goes into the launch and never into the
+// session's config, where a recipe added later would take it for the image's
+// choice.
+func accountMiseData(harness core.HarnessKind, account, environment map[string]string) map[string]string {
+	if !harness.NestedHome() {
+		return nil
+	}
+	if directory, _ := core.LookupEnvironment(environment, "MISE_DATA_DIR"); directory != "" {
+		return nil
+	}
+	directory, ok := harnessinstall.MiseDataDirectory(account)
+	if !ok {
+		return nil
+	}
+	return map[string]string{"MISE_DATA_DIR": directory}
 }
 
 // launchEnvironment is the environment a launch starts from: the login
