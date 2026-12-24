@@ -231,6 +231,7 @@ func TestEc2ProvisionPlacementRefusal(t *testing.T) {
 }
 
 type ec2HappyExecutor struct {
+	quota bool
 	core.ProcessExecutor
 	calls       []string
 	failPurpose string
@@ -265,6 +266,9 @@ func (e *ec2HappyExecutor) cloud(t *testing.T) *Ec2Cloud {
 			op = "GetParameter"
 		}
 		e.calls = append(e.calls, op)
+		if op == "AllocateAddress" && e.quota {
+			return ec2FixtureResponse(r, 400, `<Response><Errors><Error><Code>AddressLimitExceeded</Code><Message>quota</Message></Error></Errors></Response>`), nil
+		}
 		replies := map[string]string{
 			"GetCallerIdentity": `<GetCallerIdentityResponse><GetCallerIdentityResult><Account>123</Account></GetCallerIdentityResult></GetCallerIdentityResponse>`,
 			"DescribeInstances": `<Response><reservationSet/></Response>`, "DescribeSpotInstanceRequests": `<Response><spotInstanceRequestSet/></Response>`, "DescribeAddresses": `<Response><addressesSet/></Response>`,
@@ -295,6 +299,12 @@ func (e *ec2HappyExecutor) ExecuteWithStdin(cmd *core.CommandSpec, _ io.Reader) 
 }
 
 func TestEc2ProvisionHappyPathPersistsReadyHost(t *testing.T) {
+	testEc2ProvisionReady(t, false)
+}
+func TestEc2ProvisionDeferredEIP(t *testing.T) {
+	testEc2ProvisionReady(t, true)
+}
+func testEc2ProvisionReady(t *testing.T, quota bool) {
 	data := t.TempDir()
 	t.Setenv("MJ_DATA_DIR", data)
 	mbx := filepath.Join(core.CurrentDataLayout().MbxDir(), core.MbxVersion, "x86_64", "mbx")
@@ -312,10 +322,30 @@ func TestEc2ProvisionHappyPathPersistsReadyHost(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	executor := &ec2HappyExecutor{}
+	executor := &ec2HappyExecutor{quota: quota}
+	if quota {
+		opts.DeferEipOnLimit = true
+		_, err := Ec2ProvisionPlacementLocked(t.Context(), root, executor.cloud(t), executor, opts)
+		if !errors.Is(err, ErrEc2ProvisionEipDeferred) {
+			t.Fatal(err)
+		}
+		saved, found, err := LoadEc2Record(root, r.Operation)
+		if err != nil || !found || saved.EipAllocationPending || saved.EipAllocationID != nil || saved.HostReady || aws.ToString(saved.InstanceID) != "i-1" || !saved.LaunchAcknowledged {
+			t.Fatalf("deferred: %+v %v", saved, err)
+		}
+		opts.DeferEipOnLimit = false
+		executor.quota = false
+	}
 	got, err := Ec2ProvisionPlacementLocked(context.Background(), root, executor.cloud(t), executor, opts)
 	if err != nil {
 		t.Fatalf("%v; calls %v", err, executor.calls)
+	}
+	counts := map[string]int{}
+	for _, call := range executor.calls {
+		counts[call]++
+	}
+	if counts["RunInstances"] != 1 || counts["AssociateAddress"] != 1 || quota && counts["AllocateAddress"] != 2 {
+		t.Fatal(executor.calls)
 	}
 	saved, found, err := LoadEc2Record(root, r.Operation)
 	if err != nil || !found || !saved.HostReady || !saved.AutoReplace || !saved.LocalNVMe || saved.Platform == nil || *saved.Platform != "linux/amd64" || saved.PublicIP == nil || *saved.PublicIP != "192.0.2.7" || saved.EipAllocationID == nil || *saved.EipAllocationID != "eipalloc-1" || saved.LaunchSpec.CreatedZone != "us-east-1b" || !got.HostReady {

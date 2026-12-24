@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
+	"github.com/aws/smithy-go"
 )
 
 func ec2VerifyAddressOwnership(address types.Address, allocationID, operation string) error {
@@ -109,6 +111,14 @@ func ec2ReconcileAddressLocked(cloud *Ec2Cloud, record *Ec2Record, root string, 
 		return "", "", err
 	}
 	return id, ip, nil
+}
+
+func isEc2AddressLimitExceeded(err error) bool {
+	var api smithy.APIError
+	if errors.As(err, &api) {
+		return api.ErrorCode() == "AddressLimitExceeded"
+	}
+	return err != nil && strings.Contains(err.Error(), "(AddressLimitExceeded) when calling AllocateAddress")
 }
 
 // Ec2AllocateAddressLocked reconciles before non-idempotent allocation. The caller holds the target lock.
