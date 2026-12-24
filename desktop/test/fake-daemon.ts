@@ -6,9 +6,10 @@
 // `code` stands for both credentials, which change when the daemon restarts.
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { mkdtemp, rename, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { TestContext } from 'node:test';
 import type { AddressInfo } from 'node:net';
 import type { Fetch, MjCommand, Probe } from '../electron/daemon.ts';
 
@@ -25,6 +26,7 @@ export interface FakeDaemon {
   renewTo: string | null;
   /** Answer the local sign-in route with 404, as a daemon that predates it does. */
   predatesLocalSignIn: boolean;
+  /** Never rejects, and may be called again: a test closes the daemon itself and in its `t.after`. */
   close(): Promise<void>;
 }
 
@@ -150,8 +152,9 @@ export function probeWith(fetchImpl: Fetch): Probe {
  * what it does and letting a package manager print there; until then it does
  * not know `--to` and exits with status 2, as an older `mj` does. `calls`
  * lists every command it was given, in order.
+ * Its directory is removed when the test `t` ends, which also ends a run that is still waiting.
  */
-export async function fakeMj(): Promise<{
+export async function fakeMj(t: TestContext): Promise<{
   command: MjCommand;
   point: (daemon: Pick<FakeDaemon, 'origin' | 'code'>, notices?: string[]) => Promise<void>;
   runs: () => Promise<number>;
@@ -159,6 +162,7 @@ export async function fakeMj(): Promise<{
   answerUpdate: (line: string | null) => Promise<void>;
 }> {
   const directory = await mkdtemp(join(tmpdir(), 'mj-desktop-test-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
   const state = join(directory, 'state.json');
   const counter = join(directory, 'runs');
   const script = join(directory, 'mj.mjs');
@@ -188,7 +192,6 @@ if (args === 'daemon endpoint --json') {
 }
 `,
   );
-  const { readFile, rm } = await import('node:fs/promises');
   return {
     command: { path: process.execPath, prefix: [script] },
     point: async (daemon, notices) => {

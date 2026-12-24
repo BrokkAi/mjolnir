@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { Connections, type ConnectionState, type Persisted } from '../electron/connections.ts';
 import { applyConnectionSnapshot } from '../src/app/connectionState.ts';
 import type { Fetch, Probe } from '../electron/daemon.ts';
@@ -10,10 +10,11 @@ import { fakeMj, probeWith, startFakeDaemon } from './fake-daemon.ts';
 /** For tests that add no remote. */
 const unprobed: Probe = async url => { throw new Error(`unexpected probe of ${url}`); };
 
-async function setup(code = '111111', options: { notices?: string[]; predatesLocalSignIn?: boolean } = {}) {
+async function setup(t: TestContext, code = '111111', options: { notices?: string[]; predatesLocalSignIn?: boolean } = {}) {
   const daemon = await startFakeDaemon(code);
+  t.after(() => daemon.close());
   daemon.predatesLocalSignIn = options.predatesLocalSignIn ?? false;
-  const mj = await fakeMj();
+  const mj = await fakeMj(t);
   await mj.point(daemon, options.notices);
   let saved: Persisted = { activeId: null, remotes: [] };
   // Every state the window would be sent, in order.
@@ -41,9 +42,9 @@ async function setup(code = '111111', options: { notices?: string[]; predatesLoc
 // `mj`, which waits for the daemon, and what `mj` reports meanwhile reaches
 // the window as it is printed.
 // Hard-won: 64dba26f1: a daemon whose Web UI was still starting or could not start left the app on "Not connected" for good.
-test('while mj waits for the daemon the window hears what it reports, then the app is signed in', async () => {
+test('while mj waits for the daemon the window hears what it reports, then the app is signed in', async t => {
   const notice = 'Mjolnir daemon 4242 has been starting for 30s; still waiting.';
-  const { daemon, mj, connections, seen, started } = await setup('222222', { notices: [notice] });
+  const { daemon, mj, connections, seen, started } = await setup(t, '222222', { notices: [notice] });
   try {
     const deadline = Date.now() + 10_000;
     while (!seen.some(state => state.local.status === 'discovering' && state.local.progress.detail === notice)) {
@@ -76,8 +77,8 @@ test('while mj waits for the daemon the window hears what it reports, then the a
 // A desktop app that updated itself past the `mj` on the computer meets a
 // daemon without the local sign-in. That is not a dead end: the window offers
 // to update Mjolnir.
-test('a daemon older than the app is reported as outdated, not as a failure to connect', async () => {
-  const { daemon, connections } = await setup('333333', { predatesLocalSignIn: true });
+test('a daemon older than the app is reported as outdated, not as a failure to connect', async t => {
+  const { daemon, connections } = await setup(t, '333333', { predatesLocalSignIn: true });
   try {
     const state = connections.state();
     assert.equal(state.local.status, 'unavailable');
@@ -89,8 +90,8 @@ test('a daemon older than the app is reported as outdated, not as a failure to c
   }
 });
 
-test('signs in to the local daemon and keeps the session away from the renderer', async () => {
-  const { daemon, call } = await setup();
+test('signs in to the local daemon and keeps the session away from the renderer', async t => {
+  const { daemon, call } = await setup(t);
   try {
     const response = await call('/api/v1/echo', { method: 'POST', body: 'hello', headers: { origin: 'mj://app', cookie: 'mj_session=forged' } });
     assert.equal(response.status, 200);
@@ -106,9 +107,10 @@ test('signs in to the local daemon and keeps the session away from the renderer'
   }
 });
 
-test('a restarted local daemon is found once and refused requests are sent again unchanged', async () => {
-  const { daemon, mj, connections, call } = await setup();
+test('a restarted local daemon is found once and refused requests are sent again unchanged', async t => {
+  const { daemon, mj, connections, call } = await setup(t);
   const restarted = await startFakeDaemon('222222');
+  t.after(() => restarted.close());
   try {
     assert.equal((await call('/api/v1/echo', { method: 'POST', body: 'warm' })).status, 200);
     // The daemon restarts: another port, another viewer code. The old one is gone.
@@ -135,8 +137,8 @@ test('a restarted local daemon is found once and refused requests are sent again
   }
 });
 
-test('a session the local daemon no longer accepts is replaced and the request retried', async () => {
-  const { daemon, call } = await setup();
+test('a session the local daemon no longer accepts is replaced and the request retried', async t => {
+  const { daemon, call } = await setup(t);
   try {
     assert.equal((await call('/api/v1/echo', { method: 'POST', body: 'one' })).status, 200);
     daemon.sessions.clear();
@@ -150,8 +152,8 @@ test('a session the local daemon no longer accepts is replaced and the request r
   }
 });
 
-test('a renewed session cookie replaces the old one for the next request', async () => {
-  const { daemon, call } = await setup();
+test('a renewed session cookie replaces the old one for the next request', async t => {
+  const { daemon, call } = await setup(t);
   try {
     daemon.renewTo = 'renewed';
     const first = await call('/api/v1/echo', { method: 'POST', body: 'a' });
@@ -165,8 +167,8 @@ test('a renewed session cookie replaces the old one for the next request', async
   }
 });
 
-test('an event stream is delivered as it arrives, not when it ends', async () => {
-  const { daemon, call } = await setup();
+test('an event stream is delivered as it arrives, not when it ends', async t => {
+  const { daemon, call } = await setup(t);
   try {
     const abort = new AbortController();
     const response = await call('/api/v1/events', { signal: abort.signal });
@@ -181,8 +183,8 @@ test('an event stream is delivered as it arrives, not when it ends', async () =>
   }
 });
 
-test('a remote daemon is never rediscovered or signed in to behind the person\'s back', async () => {
-  const { daemon, mj, connections, call, saved } = await setup();
+test('a remote daemon is never rediscovered or signed in to behind the person\'s back', async t => {
+  const { daemon, mj, connections, call, saved } = await setup(t);
   const remote = await startFakeDaemon('999999');
   try {
     const added = await connections.connectRemote({ name: 'forge', url: remote.origin, token: 'first' });
