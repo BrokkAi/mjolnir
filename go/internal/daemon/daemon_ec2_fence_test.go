@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
-	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -704,7 +703,7 @@ func TestEc2ReplacementFencingRevisitsQueuedSuspendAtSwap(t *testing.T) {
 	installIsolatedWriter(t)
 	ctx, cancel := context.WithTimeout(t.Context(), lifecycleRegistryTestTimeout)
 	defer cancel()
-	root := core.Ec2RecordsDir()
+	root := t.TempDir()
 	oldOp, newOp := strings.Repeat("a", 32), strings.Repeat("b", 32)
 	row := core.Ec2HostReplacementRecord{TargetName: "spot", ReplacementID: "replacement", OldOperation: oldOp, Phase: core.Ec2ReplacementPhaseFencing, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
 	if _, _, err := store.ClaimEc2HostReplacement(row); err != nil {
@@ -763,7 +762,7 @@ func TestEc2ReplacementFencingRevisitsQueuedSuspendAtSwap(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Roll forward after the configuration was swapped to the new identity.
-	config := filepath.Join(t.TempDir(), "config.toml")
+	config := filepath.Join(root, "config.toml")
 	next := filepath.Join(root, newOp, "id_ed25519")
 	ssh := core.SshConnection{Host: "new", IdentityFile: &next}
 	_, _, err = core.ConfigUpdateTo(config, func(c *core.Config) (struct{}, error) {
@@ -786,31 +785,7 @@ func TestEc2ReplacementFencingRevisitsQueuedSuspendAtSwap(t *testing.T) {
 	if err != nil || !changed {
 		t.Fatalf("advance to swap: %v %v", changed, err)
 	}
-	// A second group is still contested at the final fence. Finish its
-	// lifecycle and its retry inside the gap before the phase change.
-	late := ec2PodmanTestSession(identity, "late", "other", core.SessionStateRunning, nil)
-	resumeSaveSession(t, &late)
-	_, err = store.PublishGeneration(late.ID, 1, 1, "build", store.MirrorManifestSHA256([]byte("{}")), false)
-	resumeMust(t, err)
-	resumeMust(t, store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: oldOp}))
-	resumeMust(t, state.ReloadController(ctx))
-	end := make(chan struct{})
-	ready, lateWork := closeTestEnteredWaiter(end)
-	lateWatch, err := state.startOrJoinLifecycle(ctx, late.ID, lifecycleKindSuspend, lateWork)
-	resumeMust(t, err)
-	defer lateWatch.Close()
-	closeTestReceive(t, ready, "late suspend admission")
-	deps := ec2SwapCleanDeps{recordsRoot: root, configPath: config, prestageFunc: func(context.Context, core.Ec2HostReplacementRecord) {
-		close(end)
-		waitEc2LifecycleExit(t, ctx, lateWatch)
-		if current := resumeDurableRecord(t, late.ID); current.Target == nil {
-			t.Fatal("lifecycle retired a group still owned by swapping_target")
-		}
-	}}
-	resuming, cont, err := runEc2ReplacementSwapPhase(ctx, state, swapping, deps)
-	if current := resumeDurableRecord(t, late.ID); current.Target != nil || current.State != core.SessionStateError {
-		t.Fatalf("group skipped at swap: %+v", current)
-	}
+	resuming, cont, err := runEc2ReplacementSwapPhase(ctx, state, swapping, ec2SwapCleanDeps{recordsRoot: root, configPath: config})
 	if err != nil || !cont || resuming.Phase != core.Ec2ReplacementPhaseResumingSessions || len(resuming.SessionsToResume) != 1 || resuming.SessionsToResume[0].SessionID != owner.ID {
 		t.Fatalf("resume after swap: %#v %v", resuming, err)
 	}
@@ -953,101 +928,6 @@ func TestEc2ReplacementFencingParkedOrchestrators(t *testing.T) {
 	}
 }
 
-func TestPostLifecycleRetireAfterContestedSuspend(t *testing.T) {
-	if !inIsolatedParkedTest(t) {
-		return
-	}
-	installIsolatedWriter(t)
-	for _, phase := range []core.Ec2HostReplacementPhase{"", core.Ec2ReplacementPhaseProvisioning, core.Ec2ReplacementPhaseResumingSessions} {
-		name := "manual"
-		if phase != "" {
-			name = string(phase)
-		}
-		t.Run(name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), lifecycleRegistryTestTimeout)
-			defer cancel()
-			identity := filepath.Join(core.Ec2RecordsDir(), name, "id_ed25519")
-			owner := ec2PodmanTestSession(identity, name+"-owner", name, core.SessionStateRunning, nil)
-			if err := store.SaveSession(&owner); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := store.PublishGeneration(owner.ID, 1, 1, "build", store.MirrorManifestSHA256([]byte("{}")), false); err != nil {
-				t.Fatal(err)
-			}
-			child := ec2PodmanTestSession(identity, name+"-child", name, core.SessionStateParked, &owner.ID)
-			child.TargetRuntime = nil
-			relation := runtimeTestSubagent(child.ID, owner.ID)
-			resumeMust(t, store.SaveSubagentSession(&child, &relation))
-			state := testRuntimeStateLoadingTheStore(t)
-			entered := make(chan struct{})
-			release := make(chan struct{})
-			watch, err := state.startOrJoinLifecycle(ctx, owner.ID, lifecycleKindSuspend, func(_ context.Context, _ *RuntimeState, _ string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
-				close(entered)
-				select {
-				case <-release:
-					return nil, core.OperationCancelled("suspend cancelled after termination")
-				case <-ctx.Done():
-					return nil, ctx.Err()
-				}
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer watch.Close()
-			select {
-			case <-entered:
-			case <-ctx.Done():
-				t.Fatal(ctx.Err())
-			}
-			row := core.Ec2HostReplacementRecord{TargetName: name, ReplacementID: name, OldOperation: name, Phase: phase, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
-			if phase != "" {
-				_, _, err := store.ClaimEc2HostReplacement(row)
-				resumeMust(t, err)
-			}
-			if err := store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: name}); err != nil {
-				t.Fatal(err)
-			}
-			close(release)
-			if _, err := runtimeStateWaitLifecycleResult(ctx, watch); err == nil || !strings.Contains(err.Error(), "suspend cancelled after termination") {
-				t.Fatalf("original suspend result: %v", err)
-			}
-			if phase == core.Ec2ReplacementPhaseProvisioning {
-				for _, id := range []string{owner.ID, child.ID} {
-					current, err := store.ReadDurableSessionRecord(id)
-					if err != nil || current == nil || current.Target == nil {
-						t.Fatalf("early retirement: %+v %v", current, err)
-					}
-				}
-				swap, changed, err := store.UpdateEc2HostReplacementCAS(name, name, phase, func(r *core.Ec2HostReplacementRecord) error {
-					r.Phase = core.Ec2ReplacementPhaseSwappingTarget
-					return nil
-				})
-				if err != nil || !changed {
-					t.Fatalf("swap: %v %v", changed, err)
-				}
-				_, err = state.fenceConfirmedDeadEc2Host(ctx, swap, identity)
-				resumeMust(t, err)
-				saved, err := store.LoadEc2HostReplacement(name)
-				if err != nil || len(saved.SessionsToResume) != 1 || saved.SessionsToResume[0].SessionID != owner.ID {
-					t.Fatalf("swap resume: %+v %v", saved, err)
-				}
-			}
-			borrower, err := store.ReadDurableSessionRecord(child.ID)
-			if err != nil || borrower == nil || borrower.State != core.SessionStateLost || borrower.Target != nil {
-				t.Fatalf("borrower: %+v %v", borrower, err)
-			}
-			stored, err := store.ReadDurableSessionRecord(owner.ID)
-			if err != nil || stored == nil || stored.State != core.SessionStateError || stored.Target != nil {
-				t.Fatalf("owner at completion: %#v %v", stored, err)
-			}
-			env, err := store.SessionEnvironment(owner.ID)
-			if err != nil || env == nil || env.Phase != store.EnvironmentPhaseReclaimed {
-				t.Fatalf("environment at completion: %#v %v", env, err)
-			}
-		})
-	}
-}
-
 func TestEc2ReplacementFencingLegacyBorrower(t *testing.T) {
 	if !inIsolatedParkedTest(t) {
 		return
@@ -1168,75 +1048,5 @@ func TestEc2ReplacementFencingAllowsAlreadyLostMemberWithTarget(t *testing.T) {
 	}
 	if got := resumeDurableRecord(t, child.ID); got == nil || got.State != core.SessionStateLost || got.Target != nil {
 		t.Fatalf("child after fence: %+v", got)
-	}
-}
-
-// Publication precedes the final retirement pass. Sender closure means that
-// the lifecycle has also finished any work after publication.
-func waitEc2LifecycleExit(t *testing.T, ctx context.Context, watch lifecycleWatch) {
-	t.Helper()
-	_, err := runtimeStateWaitLifecycleResult(ctx, watch)
-	resumeMust(t, err)
-	if err := watch.Changed(ctx); err != async.ErrChannelClosed {
-		t.Fatalf("waiting for lifecycle exit: %v", err)
-	}
-}
-
-func TestPostLifecycleRetireSimultaneousGroupCompletion(t *testing.T) {
-	if !inIsolatedParkedTest(t) {
-		return
-	}
-	installIsolatedWriter(t)
-	ctx, cancel := context.WithTimeout(t.Context(), lifecycleRegistryTestTimeout)
-	defer cancel()
-	identity := filepath.Join(core.Ec2RecordsDir(), "old", "id_ed25519")
-	owner := ec2PodmanTestSession(identity, "owner", "shared", core.SessionStateRunning, nil)
-	resumeSaveSession(t, &owner)
-	child := ec2PodmanTestSession(identity, "child", "shared", core.SessionStateRunning, &owner.ID)
-	relation := runtimeTestSubagent(child.ID, owner.ID)
-	resumeMust(t, store.SaveSubagentSession(&child, &relation))
-	state := testRuntimeStateLoadingTheStore(t)
-
-	// Neither finishing lifecycle may publish until both have observed
-	// the other's reservation and deferred retirement.
-	arrived := make(chan struct{}, 2)
-	publish := make(chan struct{})
-	barrier := func() {
-		arrived <- struct{}{}
-		select {
-		case <-publish:
-		case <-ctx.Done():
-		}
-	}
-	beforeEc2RetireRetryTestHook.Store(&barrier)
-	defer beforeEc2RetireRetryTestHook.Store(nil)
-	finish := make(chan struct{})
-	var watches []lifecycleWatch
-	for _, id := range []string{owner.ID, child.ID} {
-		entered, work := closeTestEnteredWaiter(finish)
-		watch, err := state.startOrJoinLifecycle(ctx, id, lifecycleKindSuspend, work)
-		resumeMust(t, err)
-		defer watch.Close()
-		watches = append(watches, watch)
-		closeTestReceive(t, entered, "suspend admission")
-	}
-	resumeMust(t, store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: "old"}))
-	close(finish)
-	for range watches {
-		closeTestReceive(t, arrived, "deferred group retirement")
-	}
-	close(publish)
-	for _, watch := range watches {
-		waitEc2LifecycleExit(t, ctx, watch)
-	}
-	for _, id := range []string{owner.ID, child.ID} {
-		if current := resumeDurableRecord(t, id); current.Target != nil || current.State != core.SessionStateLost {
-			t.Fatalf("unretired member: %+v", current)
-		}
-	}
-	env, err := store.SessionEnvironment(owner.ID)
-	resumeMust(t, err)
-	if env == nil || env.Phase != store.EnvironmentPhaseReclaimed {
-		t.Fatalf("environment: %+v", env)
 	}
 }

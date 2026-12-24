@@ -154,23 +154,14 @@ func runEc2ReplacementSwapPhase(ctx context.Context, r *RuntimeState, row core.E
 	}
 	// A lifecycle that held the group during the first fence may have
 	// finished while the replacement was being provisioned.
-	fenceSummary, err := r.fenceConfirmedDeadEc2Host(ctx, row, oldKey)
-	if err != nil {
+	if _, err := r.fenceConfirmedDeadEc2Host(ctx, row, oldKey); err != nil {
 		return row, false, err
 	}
 	r.clearEc2OperationDeadAfterReload(oldKey)
 	if d.prestageFunc != nil {
 		d.prestageFunc(ctx, row)
 	}
-	updated, changed, err := ec2SwapCleanCAS(row, core.Ec2ReplacementPhaseResumingSessions, nil, d)
-	// A lifecycle may have yielded to swapping_target after the last
-	// fence and released its group before the phase change.
-	if changed && len(fenceSummary.SkippedSessions) > 0 {
-		if _, retireErr := r.retireTerminatedEc2HostGroups(ctx, oldKey, "", nil); retireErr != nil {
-			slog.Warn("could not retire skipped EC2 environments after target swap", "target", row.TargetName, "error", retireErr)
-		}
-	}
-	return updated, changed, err
+	return ec2SwapCleanCAS(row, core.Ec2ReplacementPhaseResumingSessions, nil, d)
 }
 
 func runEc2ReplacementCleanOldHostPhase(ctx context.Context, r *RuntimeState, row core.Ec2HostReplacementRecord, d ec2SwapCleanDeps) (core.Ec2HostReplacementRecord, error) {

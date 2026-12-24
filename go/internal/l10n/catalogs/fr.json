@@ -1744,7 +1744,6 @@
     "Could not restore this session's saved %s.": "Impossible de restaurer la sélection enregistrée de cette session : %s.",
     "Could not restore this session's saved %s. The harness currently reports %s.": "Impossible de restaurer la sélection enregistrée de cette session : %s. Le harness indique actuellement %s.",
     "Could not resume container storage cleanup: %s": "Impossible de reprendre le nettoyage du stockage du conteneur : %s",
-    "Could not retire the session on its terminated EC2 host: %s": "Impossible de retirer la session de son hôte EC2 terminé : %s",
     "Could not run `git --version`: %s": "Impossible d'exécuter `git --version` : %s",
     "Could not run `ssh %s true`: %s": "Impossible d'exécuter `ssh %s true` : %s",
     "Could not save %s before exit: %w": "Impossible d'enregistrer avant la sortie (%s): %w",

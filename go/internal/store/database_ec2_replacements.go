@@ -397,22 +397,34 @@ func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOu
 	})
 }
 
-// Ec2ReplacementOwnsFence lets a lifecycle yield before reserving its
-// siblings. Retirement repeats the check in its write transaction.
-func Ec2ReplacementOwnsFence(op string) (bool, error) {
-	q, done, err := openReadSnapshot(DatabasePath())
+// ListReleasedEc2ReplacementOldOperations rebuilds the retirement work
+// list on startup. The write transaction checks ownership again.
+func ListReleasedEc2ReplacementOldOperations() ([]string, error) {
+	c, err := openReader(DatabasePath())
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	defer done()
-	return ec2ReplacementOwnsFence(q, op)
+	defer c.Close()
+	return releasedEc2OperationsWith(c, "")
 }
 
-func ec2ReplacementOwnsFence(q Queryer, op string) (bool, error) {
-	var pending bool
-	err := q.QueryRow(`SELECT EXISTS(SELECT 1 FROM ec2_host_replacements
-    WHERE old_operation=? AND phase IN ('preprovisioning','fencing','releasing_old_eip','provisioning','swapping_target'))`, op).Scan(&pending)
-	return pending, err
+func releasedEc2OperationsWith(q Queryer, op string) ([]string, error) {
+	rows, err := q.Query("SELECT "+ec2ReplacementColumns+" FROM ec2_host_replacements WHERE ?1='' OR old_operation=?1 ORDER BY target_name", op)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var operations []string
+	for rows.Next() {
+		row, err := scanEc2Replacement(rows)
+		if err != nil {
+			return nil, err
+		}
+		if row.FenceReleased() {
+			operations = append(operations, row.OldOperation)
+		}
+	}
+	return operations, rows.Err()
 }
 
 // RetireGroupOnTerminatedEc2Host fences an environment after a foreground
@@ -433,8 +445,10 @@ func RetireGroupOnTerminatedEc2Host(input Ec2HostFenceGroupCommit) (Ec2HostFence
 		if err != nil || !terminated {
 			return skip, err
 		}
-		pending, err := ec2ReplacementOwnsFence(tx, op)
-		if err != nil || pending {
+		// Proof of termination may precede the claim, or come from manual
+		// destruction. Only a released replacement authorizes retirement.
+		released, err := releasedEc2OperationsWith(tx, op)
+		if err != nil || len(released) == 0 {
 			return skip, err
 		}
 		return commitEc2FenceGroup(tx, input, nil)

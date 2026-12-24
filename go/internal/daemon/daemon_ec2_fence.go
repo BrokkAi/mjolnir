@@ -2,16 +2,13 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -217,7 +214,7 @@ func (r *RuntimeState) fenceConfirmedDeadEc2Host(ctx context.Context, row core.E
 		}
 	}
 	for _, group := range groups {
-		outcome, skipped, err := r.fenceEc2Group(ctx, row, oldIdentityPath, group)
+		outcome, skipped, err := r.fenceEc2Group(ctx, &row, oldIdentityPath, group)
 		if err != nil {
 			return summary, err
 		}
@@ -283,7 +280,7 @@ func (r *RuntimeState) finishEc2FenceGroup(ctx context.Context, group ec2FenceGr
 	return r.ReloadController(ctx)
 }
 
-func (r *RuntimeState) fenceEc2Group(ctx context.Context, row core.Ec2HostReplacementRecord, identity string, group ec2FenceGroup) (store.Ec2HostFenceGroupOutcome, bool, error) {
+func (r *RuntimeState) fenceEc2Group(ctx context.Context, row *core.Ec2HostReplacementRecord, identity string, group ec2FenceGroup) (store.Ec2HostFenceGroupOutcome, bool, error) {
 	var empty store.Ec2HostFenceGroupOutcome
 	// A foreground owner makes the group contested. Background leases are
 	// retried after releasing every resource acquired for the group.
@@ -314,7 +311,7 @@ func (r *RuntimeState) fenceEc2Group(ctx context.Context, row core.Ec2HostReplac
 			}
 			continue
 		}
-		result, busy, err := r.fenceReservedEc2Group(ctx, &row, identity, group, gates)
+		result, busy, err := r.fenceReservedEc2Group(ctx, row, identity, group, gates)
 		release()
 		if err != nil {
 			return empty, false, err
@@ -329,7 +326,7 @@ func (r *RuntimeState) fenceEc2Group(ctx context.Context, row core.Ec2HostReplac
 }
 
 // Both entry points take worker permits and memory guards in the same
-// owner-first order. A nil row means the durable termination is authoritative.
+// owner-first order. A nil row requires proof of termination and release.
 func (r *RuntimeState) fenceReservedEc2Group(ctx context.Context, row *core.Ec2HostReplacementRecord, identity string, group ec2FenceGroup, gates map[string]*core.ForegroundAdmission) (store.Ec2HostFenceGroupOutcome, bool, error) {
 	empty := store.Ec2HostFenceGroupOutcome{Skipped: true}
 	memberIDs := make(map[string]struct{}, len(group.members))
@@ -427,113 +424,4 @@ func (r *RuntimeState) fenceReservedEc2Group(ctx context.Context, row *core.Ec2H
 
 func ec2FenceWords() (l10n.Message, l10n.Message) {
 	return l10n.Msg("The EC2 host was interrupted."), l10n.Msg("The EC2 host was interrupted. Automatic resume was skipped because host bind mounts do not carry over to a new EC2 VM. For manual Podman Resume, provide replacement mounts or clear the mounts.")
-}
-
-func (r *RuntimeState) retirePostLifecycleOnTerminatedEc2Host(ctx context.Context, id string, hold *core.ForegroundAdmission) (string, error) {
-	old, err := store.ReadDurableSessionRecord(id)
-	if err != nil || old == nil || old.Target == nil {
-		return "", err
-	}
-	runtime, err := controller.EffectiveSessionTargetRuntime(old)
-	if err != nil || runtime == nil {
-		return "", err
-	}
-	ssh, ok := runtime.Connection.(core.TargetConnectionSsh)
-	if !ok {
-		return "", nil
-	}
-	op, ok := core.Ec2OperationOf(ssh.SSH)
-	if !ok {
-		return "", nil
-	}
-	terminated, err := store.IsEc2OperationTerminated(op)
-	if err != nil || !terminated {
-		return "", err
-	}
-	contested := withOwner(r, func(owner *runtimeStateOwner) bool {
-		active := owner.lifecycle[id]
-		if active == nil || active.restartIntent != nil {
-			return true
-		}
-		// Permanent Close keeps its own hold through result publication.
-		// The transaction also excludes closing and destroying states.
-		if active.closeHold != nil {
-			return active.closeHold.HasOtherHolders()
-		}
-		_, closing := owner.inProgressCloseKind(id)
-		return closing
-	})
-	if contested {
-		return "", nil
-	}
-	// Cancellation before admission or between passes leaves no hold.
-	if hold == nil {
-		var refusal *core.RecoveryRefusal
-		hold, refusal = r.sessionGate().TryEnterForeground(id, "EC2 host fencing", core.LifecycleOriginAutomatic)
-		if refusal != nil {
-			return "", nil
-		}
-		defer hold.Release()
-	}
-	identity := *ssh.SSH.IdentityFile
-	retry, err := r.retireTerminatedEc2HostGroups(ctx, identity, id, hold)
-	if retry {
-		return identity, err
-	}
-	return "", err
-}
-
-// An empty member ID revisits all groups skipped at swap. Only the first
-// lifecycle pass supplies a hold. Later passes reserve the entire group.
-func (r *RuntimeState) retireTerminatedEc2HostGroups(ctx context.Context, identity, memberID string, hold *core.ForegroundAdmission) (bool, error) {
-	op, ok := core.Ec2IdentityOperation(identity, core.Ec2RecordsDir())
-	if !ok {
-		return false, nil
-	}
-	// Never reserve gates on a retry while the swap still owns fencing.
-	// Otherwise its post-CAS pass could see our reservation just after
-	// our transaction deferred to the old phase, and both would skip.
-	pending, err := store.Ec2ReplacementOwnsFence(op)
-	if err != nil || pending {
-		return pending, err
-	}
-	groups, err := ec2FenceGroups(identity)
-	if err != nil {
-		return false, err
-	}
-	var failures error
-	for _, group := range groups {
-		if memberID != "" && !slices.ContainsFunc(group.members, func(member core.SessionRecord) bool {
-			return member.ID == memberID
-		}) {
-			continue
-		}
-		ids := group.ids
-		if hold != nil {
-			ids = slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return id == memberID })
-		}
-		gates, release, ok := r.reserveFenceGroup(ids)
-		if !ok {
-			if hold != nil {
-				return true, nil
-			}
-			continue
-		}
-		if hold != nil {
-			// Release only the reservation's own gates. The lifecycle
-			// keeps its hold through result publication.
-			gates = maps.Clone(gates)
-			gates[memberID] = hold
-		}
-		outcome, busy, err := r.fenceReservedEc2Group(ctx, nil, identity, group, gates)
-		release()
-		if busy && hold != nil {
-			return true, nil
-		}
-		if err == nil && !outcome.Skipped {
-			err = r.finishEc2FenceGroup(ctx, group, outcome, nil)
-		}
-		failures = errors.Join(failures, err)
-	}
-	return false, failures
 }

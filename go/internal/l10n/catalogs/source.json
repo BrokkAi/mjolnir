@@ -7179,11 +7179,6 @@
         "internal/daemon/daemon_close.go"
       ]
     },
-    "Could not retire the session on its terminated EC2 host: %s": {
-      "in": [
-        "internal/daemon/daemon_lifecycle.go"
-      ]
-    },
     "Could not run `git --version`: %s": {
       "in": [
         "internal/setup/doctor.go"

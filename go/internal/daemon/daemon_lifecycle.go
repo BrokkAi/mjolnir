@@ -1115,8 +1115,6 @@ func failedLifecycleResult(failure lifecycleFailure) lifecycleResult {
 	return lifecycleResult{Err: &failure}
 }
 
-var beforeEc2RetireRetryTestHook atomic.Pointer[func()]
-
 func (t *lifecycleTask) run() {
 	ctx := context.Background()
 	state := t.state
@@ -1521,24 +1519,6 @@ func (t *lifecycleTask) run() {
 			slog.Warn("could not persist failed session action notice", "session_id", sessionID, "error", errorChainText(err))
 		}
 	}
-	// A replacement can finish around a contested lifecycle. Retire its
-	// old placement while we still own the session, before publishing
-	// the original result. Close uses Suspend.
-	var retryIdentity string
-	switch kind {
-	case lifecycleKindMove, lifecycleKindUpgradeContainer, lifecycleKindSuspend, lifecycleKindResume, lifecycleKindRestart:
-		var err error
-		retryIdentity, err = state.retirePostLifecycleOnTerminatedEc2Host(ctx, sessionID, foregroundHold)
-		if err != nil {
-			slog.Warn("could not retire session on terminated EC2 host after lifecycle operation", "session_id", sessionID, "error", err)
-			state.pushNoticef(sessionID, "Could not retire the session on its terminated EC2 host: %s", errorChainText(err))
-		}
-	}
-	if retryIdentity != "" {
-		if hook := beforeEc2RetireRetryTestHook.Load(); hook != nil {
-			(*hook)()
-		}
-	}
 	withOwner(state, func(owner *runtimeStateOwner) struct{} {
 		owner.completeLifecycle(sessionID, t.operationReference, result)
 		state.wakeMailboxSessionLocked(owner, sessionID)
@@ -1554,14 +1534,8 @@ func (t *lifecycleTask) run() {
 	})
 	state.publishRevision()
 	state.wakeKeepS3Cleanup()
+	state.wakeDeadHostRetirementForSession(sessionID)
 	releaseStartupEnqueue()
-	// Simultaneous finishers can each see the other still running.
-	// The last publication releases every finishing member's gate.
-	if retryIdentity != "" {
-		if _, err := state.retireTerminatedEc2HostGroups(ctx, retryIdentity, sessionID, nil); err != nil {
-			slog.Warn("could not retire terminated EC2 environment after lifecycle publication", "session_id", sessionID, "error", err)
-		}
-	}
 	// Keep the notice under upgrade admission, but publish the
 	// result first: the relay actor can queue submissions
 	// behind a lease. A durable row survives a worker that is
@@ -2025,5 +1999,6 @@ func (l *lifecycleIntent) Drop() {
 		}
 		return struct{}{}
 	})
+	l.state.wakeDeadHostRetirementForSession(l.sessionID)
 	l.state.publishRevision()
 }
