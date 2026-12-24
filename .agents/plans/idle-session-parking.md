@@ -32,8 +32,8 @@ The Activity feed is the daemon's stored, ordered list of things a person should
 - [x] (2026-12-23) Milestone 1 reviewed. One finding declined: a worker from before the change still loses its timers on the automatic replacement that installs it, because it reports them nowhere.
 - [x] (2026-12-23) Milestone 2 reviewed and on master as 1c61894792: worker reservation for parking, relay protocol 129, exact process start times on Windows and macOS, one check instead of two. One finding declined: programs started while the agent session is still opening count as the agent program's own. The Go run on Linux passed; the macOS and Windows runs were still going when this was written.
 - [x] (2026-12-23) Milestone 3 reviewed and on master as ab2b4d9283. One finding declined: the wake path could not start a top-level session yet, which was unreachable until Milestone 4.
-- [ ] Milestone 4: park and unpark in the controller and daemon, every input path wakes, stored alerts and transcript shown; off by default (completed: alerts, conversation and browser permissions of a parked session, on master as 8e0a068e59, with one finding declined because no top-level session can be parked before the wake paths exist; parking, waking, the setting and the sweep that asks and parks are implemented, tested and merged with Milestones 2 and 4b; remaining: their review).
-- [ ] Milestone 4b: the question to the agent and the `park` tool, relay protocol 130; still off by default (completed: implementation, tests, three review rounds with two findings declined; remaining: the owner's answer to the review check-in after round 3 about the preview filter, one more round, the push).
+- [ ] Milestone 4: park and unpark in the controller and daemon, every input path wakes, stored alerts and transcript shown; off by default (completed: alerts, conversation and browser permissions of a parked session, on master as 8e0a068e59, with one finding declined because no top-level session can be parked before the wake paths exist; parking, waking, the setting and the sweep that asks and parks are implemented, tested and merged with Milestones 2 and 4b and with master up to b891529637; remaining: their review).
+- [ ] Milestone 4b: the question to the agent and the `park` tool, relay protocol 130; still off by default (completed: implementation, tests, five review rounds with three findings declined, the preview filter removed; remaining: the owner's answer to the review check-in after round 5 about the reason a session waits, one short round because the merge of master changes one test, the push).
 - [ ] Milestone 5: dashboard, web viewer, Settings, documentation; on by default at 50 minutes, once agents' answers have been measured (completed: dashboard and web viewer, reviewed and on master as a93b78756e; the measurement for Claude and Codex; the Settings row, documentation and the measurement script `tests/e2e/park_answers.py` are written; remaining: the review of those three, the default).
 - [ ] Milestone 6: a session past the limit that has no worker, or whose worker is due for an automatic upgrade, is parked instead of started (completed: implementation and tests; remaining: review).
 - [ ] Milestone 7: end-to-end proof in an isolated instance (completed 2026-12-23 on the combined, unreviewed tree: every step of the milestone with Claude, including the dashboard, the web viewer and an imitated reboot; remaining: a repeat on the reviewed code).
@@ -105,6 +105,12 @@ The Activity feed is the daemon's stored, ordered list of things a person should
 - Observation: a job that Codex starts with `nohup setsid` inside its sandbox ends together with the command, so there is nothing a park could lose. Without the sandbox the job survives, and the worker's scan counts it.
   Evidence: `codex sandbox` with `workspace-write` and with `danger-full-access`.
 
+- Observation: Claude could not read the reply of the `park` tool. Mjolnir's tool server sent a plain sentence as `structuredContent`, which the protocol allows only for objects, and Claude Code rejected the whole result. The answer had been recorded, so every session was kept or parked rightly and the measurement showed nothing, but Claude called the tool twice and told the user that its timer might be lost. A sentence is now sent as plain text, for all of Mjolnir's tools. The measurement script also prints what each agent wrote last.
+  Evidence: 7 of 7 `timer` sessions before the fix; after it, Claude `timer` 2 of 2 and `told` 2 of 2 and Codex `told` 1 of 1 without doubt in the last reply, for 69,000 to 104,000 cached and 398 to 832 new input tokens.
+
+- Observation: a daemon that was shutting down could not stop the park of a top-level session. Master gave the park of a sub-agent a deadline and a stop signal while this work was in review; the top-level park ran outside that. It now runs on the same executor.
+  Evidence: `TestShutdownInterruptsAStopThatHangsAndLeavesItToTheNextDaemon`, which hangs for the top-level session without the change.
+
 
 ## Decision Log
 
@@ -146,6 +152,8 @@ The Activity feed is the daemon's stored, ordered list of things a person should
 - Decision: a reply to the question is neither classified nor announced, also when it asks the person something. Rationale: the owner decided that a reply without `waiting_for` means park, with no second check. The question is a system notice; what the agent asked in its real turn keeps its marks through the question and the park, and announcing the reply would raise the same request again. No agent answered with a new request in 18 measured sessions. Date/Author: 2026-12-23, Claude.
 
 - Decision: when the agent does real work in the question's turn, the turn is an ordinary one from that tool call on: it moves the session in the list, its reply is unread, and an interruption shows. It is still not continued after a worker restart, because a continuation would repeat the question. Date/Author: 2026-12-23, Claude.
+
+- Decision: no filter keeps the question and its answer out of the desktop app's status line. Rationale: two of three review rounds found a case the filter got wrong. A parked session shows "Parked" there, as in the web viewer. Date/Author: 2026-12-23, owner.
 
 - Decision: ship the backend first with the setting absent meaning off, then turn the default on with the display. Rationale: each push can reach users through the nightly release, and a parked session that the dashboard cannot show properly would look broken. Date/Author: 2026-12-23, Claude.
 
@@ -229,7 +237,7 @@ The question's turn is visible but quiet. The transcript shows the question as a
 1. When the turn completes, no assessment, message rating or retry runs, the last reply does not change, and a failure is logged and dropped. The exception is a turn that used any tool besides `park`: it did work, so it is assessed like any other and may alert.
 2. Work Complete and the dashboard's busy display use a view of the worker's facts without the question. Physical checks (dispatch, reservation, checkpoint, upgrade) keep the truth.
 3. Projecting events of the question's turn does not move the session's activity time, so its place in the list stays.
-4. The list preview skips the question's turn and keeps showing the last real reply.
+4. The lists need no exception for the preview. A parked session shows "Parked" in the web viewer and the desktop app.
 5. Input that arrives meanwhile is queued and starts the next turn. It is not steered into the question, and the question takes no mail or other context with it.
 
 Where the tool cannot be offered or would need a person's approval (an older Muse without tool servers, a plan mode that prompts), Mjolnir does not ask and the session stays running.
