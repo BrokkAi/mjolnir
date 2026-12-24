@@ -259,18 +259,19 @@ func (c *ActiveChat) dispatch(action ChatAction) ChatEventOutcome {
 			queueChatRemoteOperation(c.remote.operations(), operation, c.ChatState)
 		}
 	case ChatActionPrompt:
+		// Sending emptied the composer, so the prompt fits there again.
 		images := c.submittingImages
 		c.submittingImages = nil
 		files := c.submittingFiles
 		c.submittingFiles = nil
 		if len(images) > 0 && !c.promptImagesSupported {
-			restoreUnsentPrompt(c.ChatState, PromptPayload{Text: action.Text, Images: images, Files: files})
+			_ = restoreUnsentPrompt(c.ChatState, PromptPayload{Text: action.Text, Images: images, Files: files})
 			c.SetNotice(imageCapabilityNotice.T())
 			return ChatEventOutcomeHandled{}
 		}
 		commandID, ok := c.commandID("prompt")
 		if !ok {
-			restoreUnsentPrompt(c.ChatState, PromptPayload{Text: action.Text, Images: images, Files: files})
+			_ = restoreUnsentPrompt(c.ChatState, PromptPayload{Text: action.Text, Images: images, Files: files})
 			return ChatEventOutcomeHandled{}
 		}
 		queueChatRemoteOperation(c.remote.operations(), chatRemoteOperationPrompt{

@@ -18,9 +18,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
-
-	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // HandleSingleLinePromptKey: a single-line host uses the real Prompt editor;
@@ -388,14 +385,14 @@ func (s *ChatState) yank() {
 	if s.killBuffer == "" {
 		return
 	}
-	if len(s.inputFiles)+len(s.killFiles) > core.MaxFiles {
-		s.SetNotice(l10n.F("A prompt can contain at most %d files", core.MaxFiles))
-		return
-	}
 	payload := PromptPayload{
 		Text:   s.killBuffer,
 		Images: append([]PromptImage(nil), s.killImages...),
 		Files:  append([]PromptFile(nil), s.killFiles...),
+	}
+	if err := s.attachmentsFit(&payload); err != nil {
+		s.SetNotice(err.Error())
+		return
 	}
 	s.replaceInputRange(ByteRange{Start: s.inputCursor, End: s.inputCursor}, &payload)
 }
