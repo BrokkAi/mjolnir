@@ -429,8 +429,6 @@ func TestWaitForStopRunsShutdownOnlyCommandsAfterCancellationOnNonLocalTarget(t 
 	}
 }
 
-// remotePreflightStageFake is Rust's `RemotePreflightStageFake` of
-// `remote_suspend_preflight_stages_current_worker_when_installed_worker_lacks_subcommand`.
 type remotePreflightStageFake struct {
 	core.CommandExecutorDefaults
 	oldPreflightCalls       async.Mutex[int]
@@ -439,6 +437,9 @@ type remotePreflightStageFake struct {
 }
 
 func (f *remotePreflightStageFake) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if command.Purpose == "identify worker preflight protocol" {
+		return core.CommandOutput{Stdout: []byte("older-build\n")}, nil
+	}
 	joined := strings.Join(command.Args, " ")
 	if answer, ok := batchedSuspendProbeAnswer(
 		command,
@@ -474,7 +475,6 @@ func (f *remotePreflightStageFake) ExecuteWithStdin(command *core.CommandSpec, i
 	if err != nil {
 		return core.CommandOutput{}, err
 	}
-	joined := strings.Join(command.Args, " ")
 	if command.Purpose == "suspend preflight target" {
 		var spec core.WorkerSuspendPreflightSpec
 		if err := json.Unmarshal(stdinBytes, &spec); err != nil {
@@ -487,22 +487,17 @@ func (f *remotePreflightStageFake) ExecuteWithStdin(command *core.CommandSpec, i
 		if index := slices.IndexFunc(command.Args, func(argument string) bool { return strings.Contains(argument, "hel.prepared-") }); index >= 0 {
 			staged := command.Args[index]
 			f.stagedPreflightBinaries.With(func(binaries *[]string) { *binaries = append(*binaries, staged) })
-			result := core.WorkerSuspendPreflightResult{
-				Untracked: []core.UntrackedPath{{
-					Checkout: core.DefaultCheckoutKey(),
-					Path:     "scratch.txt",
-				}},
-			}
-			return core.CommandOutput{Status: 0, Stdout: lifecycleDSerdeJSON(result), Stderr: []byte{}}, nil
-		}
-		if strings.Contains(joined, "/hel") {
+		} else {
 			f.oldPreflightCalls.With(func(calls *int) { *calls++ })
-			return core.CommandOutput{
-				Status: 2,
-				Stdout: []byte{},
-				Stderr: []byte("error: unrecognized subcommand 'suspend-preflight'\n"),
-			}, nil
 		}
+		result := core.WorkerSuspendPreflightResult{
+			AcceptedOrigins: map[string]*string{},
+			Untracked:       []core.UntrackedPath{{Checkout: core.DefaultCheckoutKey(), Path: "scratch.txt"}},
+		}
+		for _, repo := range spec.Repositories {
+			result.AcceptedOrigins[repo.ID] = nil
+		}
+		return core.CommandOutput{Stdout: lifecycleDSerdeJSON(result)}, nil
 	}
 	return lifecycleDEmptyOutput(), nil
 }
@@ -521,7 +516,7 @@ func (f *remotePreflightStageFake) PauseDeadline() *core.DeadlinePause {
 	return core.DeadlinePauseNone()
 }
 
-func TestRemoteSuspendPreflightStagesCurrentWorkerWhenInstalledWorkerLacksSubcommand(t *testing.T) {
+func TestRemoteSuspendPreflightStagesCurrentWorkerWhenInstalledBuildIsOlder(t *testing.T) {
 	const child = "MJ_TEST_REMOTE_PREFLIGHT_STAGED_WORKER"
 	var directory string
 	if _, ok := os.LookupEnv(child); !ok {
@@ -552,12 +547,12 @@ func TestRemoteSuspendPreflightStagesCurrentWorkerWhenInstalledWorkerLacksSubcom
 	fake := &remotePreflightStageFake{}
 	preflight, err := controller.SuspendPreflight(sessionID, false, false, false, fake)
 	if err != nil {
-		t.Fatalf("preflight must succeed by staging current worker when installed worker lacks subcommand: %v", err)
+		t.Fatalf("preflight must succeed by staging current worker when installed build is older: %v", err)
 	}
 	var oldCalls int
 	fake.oldPreflightCalls.With(func(calls *int) { oldCalls = *calls })
-	if oldCalls != 1 {
-		t.Fatalf("old preflight calls = %d, want 1", oldCalls)
+	if oldCalls != 0 {
+		t.Fatalf("old preflight calls = %d, want 0", oldCalls)
 	}
 	var staged []string
 	fake.stagedPreflightBinaries.With(func(binaries *[]string) { staged = slices.Clone(*binaries) })

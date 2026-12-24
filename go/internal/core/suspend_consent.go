@@ -693,9 +693,7 @@ type WorkerSuspendPreflightSpec struct {
 	SessionID    string                `json:"session_id"`
 	Repositories []WorkerPreflightRepo `json:"repositories"`
 	DryRun       bool                  `json:"dry_run"`
-	// IncludeOrigins is serialized only when set.
-	IncludeOrigins bool      `json:"include_origins,omitempty"`
-	MoveKeep       *MoveKeep `json:"move_keep,omitempty"`
+	MoveKeep     *MoveKeep             `json:"move_keep,omitempty"`
 }
 
 func (s WorkerSuspendPreflightSpec) MarshalJSON() ([]byte, error) {
@@ -716,16 +714,14 @@ func (s *WorkerSuspendPreflightSpec) UnmarshalJSON(data []byte) error {
 
 // WorkerSuspendPreflightResult is serialized with deny_unknown_fields.
 type WorkerSuspendPreflightResult struct {
-	// AcceptedOrigins is serialized only when present; a value is null for a
-	// repository with no origin.
-	AcceptedOrigins    *map[string]*string     `json:"accepted_origins,omitempty"`
+	// Every requested repository is present. A null value means no origin.
+	AcceptedOrigins    map[string]*string      `json:"accepted_origins"`
 	Untracked          []UntrackedPath         `json:"untracked"`
 	NestedRepositories []UntrackedPath         `json:"nested_repositories"`
 	UntrackedStashes   []SuspendUntrackedStash `json:"untracked_stashes"`
 	KeepDirs           []KeepDir               `json:"keep_dirs"`
 	KeepDirBytes       uint64                  `json:"keep_dir_bytes,omitempty"`
 	SkipKeepSizes      []SkipKeepSize          `json:"skip_keep_sizes,omitempty"`
-	LegacyKeepFiles    []LegacyKeepFile        `json:"-"`
 	Operations         []ShownOperation        `json:"operations"`
 	Raw                bool                    `json:"raw"`
 	Blockers           []SuspendBlocker        `json:"blockers"`
@@ -743,26 +739,13 @@ func (r WorkerSuspendPreflightResult) MarshalJSON() ([]byte, error) {
 	return json.Marshal(plain(r))
 }
 
-// LegacyKeepFile has a path relative to the keep root in the request.
-type LegacyKeepFile struct {
-	Checkout CheckoutKey `json:"checkout"`
-	Path     string      `json:"path"`
-	Bytes    uint64      `json:"bytes"`
-}
-
 func (r *WorkerSuspendPreflightResult) UnmarshalJSON(data []byte) error {
 	type plain WorkerSuspendPreflightResult
-	var decoded struct {
-		plain
-		Files json.RawMessage `json:"keep_dir_entries"`
-	}
-	if err := workerLaunchDecodeStrict(data, &decoded); err != nil {
+	var decoded plain
+	if err := workerLaunchDecodeStrict(data, &decoded, "accepted_origins"); err != nil {
 		return err
 	}
-	*r = WorkerSuspendPreflightResult(decoded.plain)
-	if decoded.Files != nil {
-		return json.Unmarshal(decoded.Files, &r.LegacyKeepFiles)
-	}
+	*r = WorkerSuspendPreflightResult(decoded)
 	return nil
 }
 
