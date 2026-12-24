@@ -4089,6 +4089,54 @@ func TestUneditedContainerSizeIsShownFromTheCurrentDefaultsAndNeverSent(t *testi
 	}
 }
 
+// Leaving the wizard asks before it discards a typed size. A default that
+// changed while it was open is not one, nor is a size dropped with its target.
+func TestOnlyATypedSizeIsADraftToDiscard(t *testing.T) {
+	configuration := config()
+	configuration.Targets["another"] = configuration.Targets["podman"]
+	open := func() *DashboardState {
+		dashboard := wzNewDashboard(configuration, core.NewStateState())
+		readyOpenNewWizard(dashboard)
+		readyKey(dashboard, key(tea.KeyEnter))
+		newWizard(dashboard).form.Focus(WizardControlResourceCpu)
+		capturedDrawn(dashboard, 120, 30)
+		readyKey(dashboard, key(tea.KeyLeft))
+		return dashboard
+	}
+	leavingAsks := func(dashboard *DashboardState) bool {
+		readyKey(dashboard, key(tea.KeyEscape))
+		return dashboard.dialogConfirmationOpen()
+	}
+
+	dashboard := open()
+	changed := config()
+	container := *config().Targets["podman"].Container()
+	container.CPUs, container.Memory = wzPtr("6"), wzPtr("12g")
+	changed.Targets["another"] = core.TargetTemplateLocalPodman{ContainerTemplate: container}
+	changed.Targets["podman"] = changed.Targets["another"]
+	dashboard.SetConfig(changed)
+	readyKey(dashboard, key(tea.KeyLeft))
+	wzDefaultSizeIs(t, dashboard, core.HostContainerSize{Cpus: 6, MemoryBytes: 12 * gib})
+	if leavingAsks(dashboard) {
+		t.Fatal("asks about a default size that changed")
+	}
+
+	dashboard = open()
+	readyKey(dashboard, key('1'))
+	if !leavingAsks(dashboard) {
+		t.Fatal("discards a typed size without asking")
+	}
+
+	dashboard = open()
+	readyKey(dashboard, key('1'))
+	wizard := newWizard(dashboard)
+	dashboard.selectWizardTarget(wizard, (wizard.Target(dashboard)+1)%len(configuration.Targets))
+	capturedDrawn(dashboard, 120, 30)
+	if leavingAsks(dashboard) {
+		t.Fatal("asks about a size dropped with its target")
+	}
+}
+
 // The daemon also refuses a default below the minimum, on every host and
 // before it looks at the RAM left.
 func TestDefaultSizeBelowTheMinimumIsSaidToBeRefused(t *testing.T) {
