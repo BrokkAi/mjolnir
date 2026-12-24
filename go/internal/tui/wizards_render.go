@@ -97,7 +97,7 @@ func targetStepChoices[W WizardDraft](dashboard *DashboardState, wizard W, sizin
 					))
 					// The Host line already says when the RAM left is unknown.
 					if capacity.Complete && size != nil {
-						if message, ok := capacity.DisplayOvercommitWarning(size); ok {
+						if message := dashboard.wizardSizeWarning(wizard, size); message != "" {
 							help = append(help, chat.StyledLine(message, warning))
 						}
 					}
@@ -412,7 +412,7 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 				targetID:     targetID,
 				allocation:   size,
 				sizeNote:     dashboard.defaultSizeNote(wizard),
-				sizeWarning:  dashboard.newSessionSizeWarning(targetID, size),
+				sizeWarning:  dashboard.wizardSizeWarning(wizard, size),
 				mounts:       &wizard.mounts,
 				title:        title,
 				submitLabel:  submitLabel,

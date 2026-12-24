@@ -3950,14 +3950,22 @@ func TestHardRamOvercommitBlocksSubmissionWithTheTargetsReason(t *testing.T) {
 	} {
 		dashboard := wizardWithCapacity(c.target, core.HostContainerSize{Cpus: 12, MemoryBytes: 4 << 30})
 		// The default is the daemon's to refuse: the project may yet bring a
-		// smaller one, so only the review says it does not fit.
+		// smaller one. So the wizard only says that it does not fit.
 		wzDefaultSizeIs(t, dashboard, core.HostContainerSize{Cpus: 4, MemoryBytes: 8 << 30})
+		saysWhy := func() {
+			t.Helper()
+			screen := strings.Join(capturedDrawn(dashboard, 200, 40), " ")
+			words := strings.Join(strings.FieldsFunc(screen, func(r rune) bool { return r == ' ' || r == '│' }), " ")
+			wzContains(t, words, c.reason)
+			wzNotContains(t, words, "will still start")
+		}
+		saysWhy()
 		readyKey(dashboard, key(tea.KeyEnter))
 		readyKey(dashboard, key(tea.KeyEnter))
 		if step := newWizard(dashboard).step; step != WizardStepReview {
 			t.Fatalf("step %v, want the review", step)
 		}
-		wzContains(t, strings.Join(strings.Fields(strings.Join(capturedDrawn(dashboard, 200, 40), " ")), " "), c.reason)
+		saysWhy()
 
 		// A size typed for this session is checked at once.
 		dashboard = wizardWithCapacity(c.target, core.HostContainerSize{Cpus: 12, MemoryBytes: 4 << 30})

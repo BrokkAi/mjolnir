@@ -138,11 +138,15 @@ func (d *DashboardState) containerSizeRefusal(targetID string, size core.Session
 	return capacity.RefusalWords(size, reason.Explanation()).In(l10n.Current()), true
 }
 
-// newSessionSizeWarning is what the review says when a new session's size
-// does not fit the RAM left on its host; empty when it fits.
-func (d *DashboardState) newSessionSizeWarning(targetID string, size core.SessionResourceAllocation) string {
-	if refusal, refused := d.containerSizeRefusal(targetID, size); refused {
-		return refusal
+// wizardSizeWarning is what the wizard says when size does not fit the RAM
+// left on its host; empty when it fits. Only a new session is told it would
+// be refused: a resumed or moved one may already be counted in what is left.
+func (d *DashboardState) wizardSizeWarning(wizard WizardDraft, size core.SessionResourceAllocation) string {
+	targetID := wizard.TargetID(d)
+	if _, isNew := wizard.RememberContainerSize(); isNew {
+		if refusal, refused := d.containerSizeRefusal(targetID, size); refused {
+			return refusal
+		}
 	}
 	if capacity := d.hostContainerCapacity(targetID); capacity != nil {
 		if warning, overcommitted := capacity.DisplayOvercommitWarning(size); overcommitted {
