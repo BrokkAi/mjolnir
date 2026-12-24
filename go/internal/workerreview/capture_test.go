@@ -1823,6 +1823,18 @@ func TestCommitLandedOnRemoteDefaultFollowsANonStandardRemoteHead(t *testing.T) 
 	}
 }
 
+// refWriteGit reports each update-ref just before it starts.
+type refWriteGit struct {
+	starting chan<- struct{}
+}
+
+func (g refWriteGit) Run(root string, command *checkpoint.GitCommand) (checkpoint.GitOutput, error) {
+	if command.Arguments[0] == "update-ref" {
+		g.starting <- struct{}{}
+	}
+	return checkpoint.SystemGit{}.Run(root, command)
+}
+
 // Another process that holds the lock of a reftable repository's refs, which
 // is one lock for all of them, must not make a launch fail (#2495).
 func TestTheSessionStartWaitsForAnotherProcessToReleaseTheRefLock(t *testing.T) {
@@ -1872,15 +1884,20 @@ func TestTheSessionStartWaitsForAnotherProcessToReleaseTheRefLock(t *testing.T) 
 			t.Fatalf("the other process answered %q, %v; want %q", answer, err, want)
 		}
 	}
-	result := make(chan error, 1)
+	starting, result := make(chan struct{}, 1), make(chan error, 1)
 	go func() {
-		head, err := EnsureSessionStartHead(git, root, "session")
+		head, err := EnsureSessionStartHead(refWriteGit{starting}, root, "session")
 		if err == nil && head == nil {
 			err = errors.New("no start was recorded")
 		}
 		result <- err
 	}()
-	// Well over the 100 ms that Git waits by default.
+	select {
+	case <-starting:
+	case err := <-result:
+		t.Fatalf("no start was written: %v", err)
+	}
+	// Time for Git to start, and well over the 100 ms that it waits by default.
 	time.Sleep(time.Second)
 	if _, err := io.WriteString(input, "commit\n"); err != nil {
 		t.Fatal(err)
