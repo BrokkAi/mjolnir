@@ -4,8 +4,10 @@ package worker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -373,6 +375,105 @@ func TestRepositoriesThatShareAHooksDirectoryKeepTheUsersHook(t *testing.T) {
 			if want := map[string]int{"linked worktrees": len(names), "core.hooksPath": 1}[shared]; len(strings.Split(starts, "\n")) != want {
 				t.Fatalf("session starts = %q, want %d", starts, want)
 			}
+		})
+	}
+}
+
+// The published state must follow the tools the reloaded harness gets, not
+// the ones the previous harness had: verdict messages ask for the review tools
+// only when the harness has them (#2497). Claude gets no Mjolnir servers when it
+// runs on the person's own profile, whatever the launch offers.
+func TestReloadPublishesWhetherTheHarnessGetsTheReviewTools(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		trigger core.ReviewTrigger
+		profile string
+		offered bool
+	}{
+		{"push", core.ReviewTriggerPush, "profile", true},
+		{"off", core.ReviewTriggerOff, "profile", false},
+		{"shared-profile", core.ReviewTriggerPush, "shared", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			home := filepath.Join(root, test.profile)
+			if err := os.MkdirAll(home, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			launch := launchConfig(root)
+			launch.Cwd = root
+			launch.Harness = core.HarnessKindClaude
+			launch.HarnessHome = home
+			launch.Environment = map[string]string{"CLAUDE_CONFIG_DIR": home, core.SessionMessageMCPEnv: "1"}
+			launch.ReviewTrigger = test.trigger
+			durable, err := openRelay(t, root, launch.SessionID, "1.0.0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			relay := NewRelayCell(durable)
+			var storeID string
+			relay.Write(func(guard *DurableRelay) {
+				if published := guard.OperationalState().ReviewTools; published != nil {
+					t.Errorf("review tools = %v before a launch decided them", *published)
+				}
+				guard.SetReviewTools(!test.offered)
+				storeID = *guard.OperationalState().StoreID
+				guard.Handle(core.RelayRequestEnvelope{
+					RequestID:       "hold",
+					ProtocolVersion: core.RelayProtocolVersion,
+					Request:         core.RelayRequestHoldInPlaceMoveDispatch{OperationID: "move", ExpectedStoreID: storeID},
+				})
+			})
+			endpoint, endpointErr := credentialEndpoint(&launch)
+			credentials := newSharedCredentials(credentialEndpointResult{endpoint: endpoint, err: endpointErr})
+			commands := newCommandChannel(1)
+			shared := &sharedSubagents{}
+			defer shared.stop()
+			applied := core.Spawn(func() error {
+				reload, ok := recvTest(commands.rx).(CommandRequestReloadLaunchConfig)
+				if !ok {
+					return errors.New("the restart sent no reload")
+				}
+				if reload.Leases != nil {
+					defer reload.Leases.Release()
+				}
+				_, err := applyHarnessReloadTransition(context.Background(), relay, &taskMonitors{}, reload.OnRestart)
+				if err != nil {
+					reload.Resolved.answer(ReloadResolution{Kind: ReloadResolutionRefusedBeforeCommit, Message: err.Error()})
+					return err
+				}
+				reload.Resolved.answer(ReloadResolution{Kind: ReloadResolutionStarted})
+				return nil
+			})
+			response := restartHarnessInPlaceResponse(context.Background(), core.RelayRequestEnvelope{
+				RequestID:       "reload",
+				ProtocolVersion: 90,
+				Request:         core.RelayRequestRestartHarnessInPlace{OperationID: "move", ExpectedStoreID: storeID, LaunchConfig: launch},
+			}, commands, relay, credentials, root, shared, nil)
+			if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
+				t.Fatalf("response = %#v", response.Body)
+			}
+			if err, joinErr := applied.Join(context.Background()); joinErr != nil || err != nil {
+				t.Fatal(joinErr, err)
+			}
+			var profile struct {
+				Servers map[string]json.RawMessage `json:"mcpServers"`
+			}
+			if data, err := os.ReadFile(filepath.Join(home, ".claude.json")); err == nil {
+				if err := json.Unmarshal(data, &profile); err != nil {
+					t.Fatal(err)
+				}
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				t.Fatal(err)
+			}
+			if _, registered := profile.Servers[core.ReviewMCPServer]; registered != test.offered {
+				t.Fatalf("the reloaded profile registers %s = %v, want %v", core.ReviewMCPServer, registered, test.offered)
+			}
+			relay.Write(func(guard *DurableRelay) {
+				if published := guard.OperationalState().ReviewTools; published == nil || *published != test.offered {
+					t.Errorf("published review tools = %v, want %v", published, test.offered)
+				}
+			})
 		})
 	}
 }

@@ -22,7 +22,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"os/exec"
 	"path"
@@ -31,7 +30,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -375,8 +373,9 @@ const speechOutputBytes = 4 * 1024 * 1024
 
 // Transcribe runs the engine on a 16-bit mono PCM WAV file and returns what
 // was said, with the utterances joined by spaces. Silence is the empty
-// string. Cancelling ctx stops the engine; it has no deadline of its own,
-// because how long a recording takes depends on the machine.
+// string. Cancelling ctx stops the engine, and so does the end of this process,
+// however it ends (#2528). It has no deadline of its own, because how long a
+// recording takes depends on the machine.
 func (r SpeechRuntime) Transcribe(ctx context.Context, wav string) (string, error) {
 	command := exec.Command(r.Program,
 		"--silero-vad-model="+r.VAD,
@@ -386,7 +385,7 @@ func (r SpeechRuntime) Transcribe(ctx context.Context, wav string) (string, erro
 		"--num-threads="+strconv.Itoa(speechThreads()),
 		wav,
 	)
-	output, err := core.RunBounded(ctx, command, speechOutputBytes, time.Duration(math.MaxInt64))
+	output, err := core.CaptureUntilOwnerExits(ctx, command, speechOutputBytes)
 	if err != nil {
 		return "", fmt.Errorf("run the local speech engine: %w", err)
 	}

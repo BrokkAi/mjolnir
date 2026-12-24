@@ -523,8 +523,11 @@ type DurableRelay struct {
 	// preparation resolves it, and for harnesses whose delivery is not
 	// classified here; nil never permits a PostToolUse delivery.
 	mailboxDeliveryMode *core.MailboxDeliveryMode
-	snapshot            core.RelaySnapshot
-	db                  *relayDB
+	// reviewTools is whether the running harness was given the `mj-review`
+	// tools. Nil until preparation decides it.
+	reviewTools *bool
+	snapshot    core.RelaySnapshot
+	db          *relayDB
 	// durableAcknowledgedThrough is the acknowledgement the database holds.
 	// An Acknowledge request only advances the in-memory cursor; the outbox
 	// is pruned up to what is durable.
@@ -1770,6 +1773,10 @@ func (r *DurableRelay) OperationalState() core.RelayOperationalState {
 		mode := *r.mailboxDeliveryMode
 		state.MailboxDelivery = &mode
 	}
+	if r.reviewTools != nil {
+		offered := *r.reviewTools
+		state.ReviewTools = &offered
+	}
 	controls := r.turnControls()
 	state.TurnControls = &controls
 	if at, ok := r.acpActivity.LastAtMs(); ok {
@@ -1948,6 +1955,12 @@ func (r *DurableRelay) SetMailboxDeliveryMode(mode core.MailboxDeliveryMode) {
 
 func (r *DurableRelay) updateMailboxDeliveryMode(mode *core.MailboxDeliveryMode) {
 	r.mailboxDeliveryMode = mode
+}
+
+// SetReviewTools records whether the harness about to start is given the
+// `mj-review` tools.
+func (r *DurableRelay) SetReviewTools(offered bool) {
+	r.reviewTools = &offered
 }
 
 func (r *DurableRelay) inPlaceMoveHoldActive() bool {

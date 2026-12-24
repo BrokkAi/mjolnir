@@ -404,8 +404,9 @@ func TestOnlyFailedDeliveriesUseUpAStartupStep(t *testing.T) {
 		startupTestWaitUntil(t, 5*time.Second, "the claimed step to finish", func() bool { return phaseOf(t, "unclaimed") == "done" })
 	})
 	t.Run("cannot save a peer message", func(t *testing.T) {
+		// RAISE would break a constraint, which is no failure of the store.
 		end := outage(t, `CREATE TRIGGER refuse_write BEFORE INSERT ON mailbox_outbox
-			WHEN NEW.target_session_id='session-1' BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`, allowWrites)
+			BEGIN INSERT INTO missing_table VALUES (1); END`, allowWrites)
 		if err := state.queueStartupSessionMessage(t.Context(), "session-1", queuedSessionMessage{
 			RequestID: "note", SenderID: "sender-1", SenderTitle: "sender", Text: "a note", CreatedAtMs: 5,
 		}); err != nil {
