@@ -45,12 +45,16 @@ func (c *Controller) sessionCheckout(sessionID string) (backend core.TargetsTarg
 }
 
 // checkoutGit runs one git command in a session's checkout. A Windows host has
-// no POSIX shell or `env`, so its command goes through the Windows helper.
-// Elsewhere the C locale keeps git's messages the ones checkoutGitFailure reads.
+// no POSIX shell or `env`: this one runs git directly, and one reached over SSH
+// runs it through the session's worker. Elsewhere the C locale keeps git's messages the ones checkoutGitFailure reads.
 func checkoutGit(executor core.CommandExecutor, backend *core.TargetsTargetLocator, sessionID, cwd string, args []string, purpose string) (core.CommandOutput, error) {
 	args = append([]string{"-C", cwd}, args...)
-	if _, windows := targets.WindowsTargetOf(backend); windows {
-		return targets.OperationsFor(backend, workerstaging.ControlWorker{}).WindowsCheckoutGit(executor, args, purpose)
+	if windows, ok := targets.WindowsTargetOf(backend); ok {
+		if windows.Local() {
+			command := core.NewCommandSpec("git", args).WithPurpose(purpose)
+			return executor.Execute(&command)
+		}
+		return workerstaging.RunWindowsSessionGit(executor, backend, sessionID, args, purpose)
 	}
 	command, err := core.CommandOnLocator(core.SshTrafficClassControl, backend, sessionID, append([]string{"env", "LC_ALL=C", "git"}, args...), purpose)
 	if err != nil {

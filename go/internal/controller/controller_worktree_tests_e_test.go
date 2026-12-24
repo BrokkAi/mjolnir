@@ -330,9 +330,11 @@ func TestAWindowsProjectPreflightOffersOnlyTheDirectCheckout(t *testing.T) {
 	}
 }
 
-// A Windows SSH host has no POSIX shell, so both readings of a checkout must
-// go through the Windows helper; the fake host refuses anything else.
-func TestAWindowsSSHCheckoutIsReadThroughTheWindowsGitHelper(t *testing.T) {
+// A Windows SSH host has no POSIX shell, so both readings of a checkout go
+// through a worker binary; the fake host refuses anything else. It must be the
+// session's own: after a daemon upgrade the host has no copy of the new build
+// while the old worker keeps running.
+func TestAWindowsSSHCheckoutIsReadThroughTheSessionsOwnWorker(t *testing.T) {
 	if !inIsolatedStore(t) {
 		return
 	}
@@ -347,8 +349,17 @@ func TestAWindowsSSHCheckoutIsReadThroughTheWindowsGitHelper(t *testing.T) {
 	controller := worktreeTestsController(config, session)
 
 	host := newWindowsGitHost()
+	// The upgraded daemon has no pinned build for this host.
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{}})
+	installed := true
 	answer := host.execute
 	host.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if line := command.Args[len(command.Args)-1]; !strings.Contains(line, `\workers\`+id+`\hel.exe" "worker" "--hel-run" "windows-git"`) {
+			t.Errorf("not the session's worker: %s", line)
+		}
+		if !installed {
+			return core.CommandOutput{Status: 1, Stderr: []byte("The system cannot find the path specified.\r\n")}, nil
+		}
 		output, err := answer(command)
 		if err != nil {
 			return output, err
@@ -369,10 +380,23 @@ func TestAWindowsSSHCheckoutIsReadThroughTheWindowsGitHelper(t *testing.T) {
 	if branch != "main" {
 		t.Errorf("branch = %q", branch)
 	}
+	if trips := len(host.scriptsSnapshot()); trips != 1 {
+		t.Errorf("the working context took %d trips, want 1", trips)
+	}
 	status, err := controller.SessionGitStatus(id, host)
 	requireNoError(t, err)
 	added, removed := status.Totals()
 	if got := status.RowText(); got != "⎇ main ↓3 ±1" || added != 2 || removed != 1 {
 		t.Errorf("row = %q, +%d-%d", got, added, removed)
+	}
+	if trips := len(host.scriptsSnapshot()) - 1; trips != 2 {
+		t.Errorf("the git status took %d trips, want 2", trips)
+	}
+
+	// A host still being set up has no worker to ask, which is not an answer
+	// from git.
+	installed = false
+	if status, err := controller.SessionGitStatus(id, host); err == nil || !strings.Contains(err.Error(), "may not be installed yet") {
+		t.Errorf("status = %#v, error = %v", status, err)
 	}
 }
