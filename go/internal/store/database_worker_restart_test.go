@@ -121,7 +121,7 @@ func TestWorkerRestartAndSessionRestartGateOnlySameEnvironmentPeers(t *testing.T
 	}
 	commitUpgrade := func(record *core.SessionRecord) bool {
 		t.Helper()
-		commit, err := TryCommitContainerUpgrade(record.ID, "upgrade-test")
+		commit, err := TryCommitContainerUpgrade(record.ID, "upgrade-test", nil)
 		if err != nil {
 			t.Fatal(err)
 		}

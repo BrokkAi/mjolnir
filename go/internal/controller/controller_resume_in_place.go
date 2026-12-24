@@ -651,22 +651,14 @@ func (c *Controller) planInPlaceRestore(previous *core.SessionRecord, profileID 
 // The Move owns this environment; cleanup may stop its worker, never retire
 // its checkout or destroy the container. Error keeps ordinary recovery out.
 func (c *Controller) retainFailedInPlaceMove(ctx context.Context, sessionID string, previous *core.SessionRecord, errorArg error) (error, error) {
-	return c.retainFailedInPlaceMoveWithPersist(ctx, sessionID, previous, errorArg, func(record *core.SessionRecord) error {
-		return store.SaveResumedSession(record, nil)
-	})
-}
-
-func (c *Controller) retainFailedInPlaceMoveWithPersist(ctx context.Context, sessionID string, previous *core.SessionRecord, errorArg error, persist func(*core.SessionRecord) error) (error, error) {
-	return c.retainFailedInPlaceRestore(ctx, sessionID, previous, errorArg, "Move", persist)
+	return c.retainFailedInPlaceRestore(ctx, sessionID, previous, errorArg, "Move")
 }
 
 func (c *Controller) retainFailedInPlaceRestart(ctx context.Context, sessionID string, previous *core.SessionRecord, errorArg error) (error, error) {
-	return c.retainFailedInPlaceRestore(ctx, sessionID, previous, errorArg, "Restart", func(record *core.SessionRecord) error {
-		return store.SaveResumedSession(record, nil)
-	})
+	return c.retainFailedInPlaceRestore(ctx, sessionID, previous, errorArg, "Restart")
 }
 
-func (c *Controller) retainFailedInPlaceRestore(ctx context.Context, sessionID string, previous *core.SessionRecord, errorArg error, owner string, persist func(*core.SessionRecord) error) (error, error) {
+func (c *Controller) retainFailedInPlaceRestore(ctx context.Context, sessionID string, previous *core.SessionRecord, errorArg error, owner string) (error, error) {
 	return store.RunBlocking(ctx, sessionID, "retain failed in-place restore", core.ProcessExecutor{}, func(ctx context.Context) (error, error) {
 		current := c.State.Sessions.GetShared(sessionID)
 		if current == nil {
@@ -705,7 +697,7 @@ func (c *Controller) retainFailedInPlaceRestore(ctx context.Context, sessionID s
 			lastError = fmt.Sprintf("%s; stopping retained worker failed: %s", alternateErrorText(errorArg), alternateErrorText(cleanup))
 		}
 		retained.LastError = &lastError
-		if err := persist(&retained); err != nil {
+		if err := store.SaveResumedSession(&retained, nil); err != nil {
 			return nil, err
 		}
 		c.State.Sessions.Insert(sessionID, retained)

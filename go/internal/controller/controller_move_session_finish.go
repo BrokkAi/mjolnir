@@ -309,13 +309,7 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 		recovery = &recoveryText
 	}
 	operation.UpdatedAt = now()
-	if operation.Phase == core.MovePhaseCancelled &&
-		!operation.InPlace &&
-		!operation.QueueAdmissionStarted &&
-		operation.RecoverySession == nil &&
-		(operation.PreparedDestination == nil || !operation.PreparedDestination.OwnsResource()) &&
-		!hasGeneration &&
-		(latest.State == core.SessionStateRunning || latest.State == core.SessionStateDisconnected) {
+	if core.CancelledMoveLeftSourceIntact(operation, latest.State, hasGeneration) {
 		operation.QueueAdmissionFinished = true
 	}
 	failedClosingSource, err := store.SaveMoveOutcome(operation, lastError, lastFailure, failClosingSource)

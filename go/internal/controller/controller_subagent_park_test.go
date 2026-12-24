@@ -20,6 +20,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -208,6 +209,11 @@ func loadedParkController(t *testing.T) Controller {
 type parkContainer struct {
 	t    *testing.T
 	root string
+	// status is the engine's word for the container's state, "missing" when
+	// it does not exist.
+	status async.Mutex[string]
+	// owner is the session the container's label names.
+	owner string
 }
 
 // newParkContainer is the container of this child run, nil on the local
@@ -217,7 +223,49 @@ func newParkContainer(t *testing.T) *parkContainer {
 	if currentParkPlacement(t) != parkInContainer {
 		return nil
 	}
-	return &parkContainer{t: t, root: filepath.Join(core.CurrentDataLayout().Root(), parkContainerFileSystem)}
+	container := &parkContainer{
+		t: t, root: filepath.Join(core.CurrentDataLayout().Root(), parkContainerFileSystem), owner: parkParentID,
+	}
+	container.setStatus("running")
+	return container
+}
+
+func (c *parkContainer) setStatus(status string) {
+	c.status.With(func(current *string) { *current = status })
+}
+
+func (c *parkContainer) currentStatus() string {
+	var status string
+	c.status.With(func(current *string) { status = *current })
+	return status
+}
+
+// engineAnswer carries out the commands that read or start the container, and
+// refuses every other one as the engine does while it is not running.
+func (c *parkContainer) engineAnswer(command *core.CommandSpec) (core.CommandOutput, bool) {
+	status := c.currentStatus()
+	switch command.Purpose {
+	case "check for Mjolnir Docker session container":
+		if status == "missing" {
+			return core.CommandOutput{Status: 1}, true
+		}
+		return core.CommandOutput{}, true
+	case "inspect Mjolnir Docker session container":
+		return core.CommandOutput{Stdout: fmt.Appendf(nil,
+			`[{"Config":{"Labels":{%q:"true",%q:%q}},"State":{"Status":%q}}]`,
+			core.ManagedLabel, core.SessionLabel, c.owner, status)}, true
+	case "start stopped Mjolnir Docker session container":
+		if status == "missing" {
+			return core.CommandOutput{Status: 1, Stderr: []byte("no such container")}, true
+		}
+		c.setStatus("running")
+		return core.CommandOutput{}, true
+	}
+	if command.Program == "docker" && status != "running" {
+		return core.CommandOutput{Status: 255, Stderr: []byte(
+			"can only create exec sessions on running containers: container state improper")}, true
+	}
+	return core.CommandOutput{}, false
 }
 
 // path is where a path of the container is on this machine.

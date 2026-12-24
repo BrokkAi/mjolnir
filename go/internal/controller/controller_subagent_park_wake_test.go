@@ -32,6 +32,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -181,6 +182,11 @@ func (w *wakeTarget) Execute(command *core.CommandSpec) (core.CommandOutput, err
 	w.recordPurpose(command.Purpose)
 	if command.Purpose == "remove a parked sub-agent's daemon-return notice" && w.failNoticeRemoval {
 		return core.CommandOutput{}, errors.New("notice removal failed")
+	}
+	if w.container != nil {
+		if output, answered := w.container.engineAnswer(command); answered {
+			return output, nil
+		}
 	}
 	if command.Purpose == "remove a parked sub-agent's daemon-return notice" && w.noticePath != "" {
 		if err := os.Remove(w.noticePath); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -824,7 +830,6 @@ func runParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
 		requireNoError(t, err)
 		controller.State = state
 		operation.Phase = core.MovePhaseDestinationStarting
-		operation.RecoverySession = &previous
 		requireNoError(t, store.SaveMoveOperation(&operation))
 		executor.deadBeforeStart.Store(deadBoot)
 		requireNoError(t, executor.EndResumableWork("recover parked Move"))
@@ -1096,6 +1101,211 @@ func failedParkedBootCase(t *testing.T, marker failedBootMarker) {
 			t.Fatalf("outcome = %q, want %q: %+v", outcome.Outcome, want, outcome)
 		}
 	})
+}
+
+// Hard-won: #1898: any failure of a parked in-place Move left a record that refused every retry and Resume over a checkpoint archive the Move never had.
+func TestFailedParkedMoveLeavesTheChildParkedAndMovable(t *testing.T) {
+	if !subagentParkInChild(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	skipWhenUnported(t, func() {
+		ctx := context.Background()
+		controller := wakingController(t, t.TempDir(), 0)
+		previous := *controller.State.Sessions.Index(core.LatchRelaySession)
+		controller.Config.Profiles["destination"] = controller.Config.Profiles["codex"]
+		channels, err := sessionruntime.SpawnSessionManager(ctx)
+		requireNoError(t, err)
+		admission := store.SessionAdmission(core.LatchRelaySession)
+		catalog := profilecatalog.NewProfileCatalogWithProbe(profilecatalog.CountingProbe(new(atomic.Int64)))
+		newMove := func() core.MoveOperation {
+			operation := SourceRecoveryOperation(&previous)
+			operation.OperationID = "failed-boot-move"
+			operation.InPlace = true
+			operation.Selection.TargetTemplateID = &previous.TargetTemplateID
+			return operation
+		}
+		// The child is where the Move found it, and a new Move is accepted.
+		requireMovable := func(after string) {
+			t.Helper()
+			state, err := store.LoadState()
+			requireNoError(t, err)
+			controller.State = state
+			record := controller.State.Sessions.Index(core.LatchRelaySession)
+			if record.State != core.SessionStateParked || record.LastProfile != previous.LastProfile {
+				t.Fatalf("%s: the child is %s on %s", after, record.State, record.LastProfile)
+			}
+			if message := optionalString(record.LastError); !strings.Contains(message, "still parked on its previous profile") {
+				t.Fatalf("%s: guidance = %q", after, message)
+			}
+			if saved, err := store.LoadMoveOperation(core.LatchRelaySession); err != nil {
+				t.Fatal(err)
+			} else if saved != nil && (saved.RecoverySession != nil || saved.HoldsRetryState() ||
+				(saved.Phase == core.MovePhaseCancelled && !saved.IsResolved())) {
+				t.Fatalf("%s: the Move still owns the child: %+v", after, saved)
+			}
+			// The container fixture opens a host checkout, which only a
+			// bare target can prepare.
+			if currentParkPlacement(t) == parkInContainer {
+				return
+			}
+			if _, err := controller.PrepareMoveSessionControlled(ctx, catalog, newMove().Selection, newWakeTarget(t), nil); err != nil {
+				t.Fatalf("%s: a new Move is refused: %v", after, err)
+			}
+		}
+
+		for _, failure := range []string{"staging", "dead boot", "cancelled"} {
+			executor := newWakeTarget(t)
+			operation := newMove()
+			want := "failed"
+			switch failure {
+			case "staging":
+				executor.failNoticeRemoval = true
+			case "cancelled":
+				operation.CancellationRequested = true
+				want = "cancelled"
+			case "dead boot":
+				executor.deadBeforeStart.Store(true)
+				executor.failedBootJournal = &failedBootJournal{
+					path:   filepath.Join(parkWorkerRootOnHost(t, &controller), core.RelayStateFile),
+					marker: failedBootMarkerAbsent,
+				}
+			}
+			requireNoError(t, store.SaveMoveOperation(&operation))
+			moveErr := controller.ExecuteMove(ctx, &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{})
+			outcome, err := controller.FinishMoveResult(&operation, async.Result[struct{}]{Err: moveErr}, executor)
+			requireNoError(t, err)
+			if outcome.Outcome != want {
+				t.Fatalf("%s: outcome = %+v", failure, outcome)
+			}
+			requireMovable(failure)
+		}
+
+		// Rows that 3.5.0 already left stuck are released at startup.
+		for _, phase := range []core.MovePhase{core.MovePhaseFailed, core.MovePhaseCancelled} {
+			stuck := newMove()
+			stuck.Phase = phase
+			stuck.RecoverySession = &previous
+			published := core.SessionRecord{}
+			published.SetLastFailureWords(core.SessionFailureMove, failedMoveMessage(nil, false,
+				missingMoveCheckpointRecovery(&controller.State, core.LatchRelaySession), stuck.OperationID))
+			_, err := store.SaveMoveOutcome(&stuck, published.LastError, published.LastFailureFact(), false)
+			requireNoError(t, err)
+			_, err = ReconcileManagedCheckpointArchives()
+			requireNoError(t, err)
+			requireMovable("a stuck " + string(phase) + " row")
+		}
+
+		operation := newMove()
+		operation.OperationID = "retried-move"
+		requireNoError(t, store.SaveMoveOperation(&operation))
+		requireNoError(t, controller.ExecuteMove(ctx, &admission, &operation, nil, newWakeTarget(t), &channels.Control, MoveSourceRelay{}))
+		requireNoError(t, channels.Shutdown.Shutdown(ctx))
+		moved, err := store.LoadSessionRecord(core.LatchRelaySession)
+		requireNoError(t, err)
+		if moved.State != core.SessionStateRunning || moved.LastProfile != "destination" {
+			t.Fatalf("the retried Move left the child %s on %s", moved.State, moved.LastProfile)
+		}
+	})
+}
+
+// Hard-won: #1898: nothing started the stopped container of a parked sub-agent, so neither a Move nor a message could wake it.
+func TestWakeStartsTheStoppedContainerOfAParkedChild(t *testing.T) {
+	if !subagentParkInChild(t) {
+		return
+	}
+	if currentParkPlacement(t) != parkInContainer {
+		t.Skip("a bare target has no container to start")
+	}
+	installIsolatedWriter(t)
+	skipWhenUnported(t, func() {
+		ctx := context.Background()
+		controller := wakingController(t, t.TempDir(), 0)
+		controller.Config.Profiles["destination"] = controller.Config.Profiles["codex"]
+		channels, err := sessionruntime.SpawnSessionManager(ctx)
+		requireNoError(t, err)
+		admission := store.SessionAdmission(core.LatchRelaySession)
+		borrowed := *controller.State.Sessions.Index(core.LatchRelaySession)
+		owned := borrowed
+		name, err := core.ResourceName(core.LatchRelaySession)
+		requireNoError(t, err)
+		owned.Target = core.TargetLocatorLocalDocker{ContainerID: name}
+
+		// park puts the child back to sleep in a container of this status.
+		park := func(record core.SessionRecord, status string) *wakeTarget {
+			t.Helper()
+			requireNoError(t, store.SaveSession(&record))
+			controller.State.Sessions.Insert(core.LatchRelaySession, record)
+			executor := newWakeTarget(t)
+			executor.container.setStatus(status)
+			if record.Target.(core.TargetLocatorLocalDocker).BorrowedFrom == nil {
+				executor.container.owner = core.LatchRelaySession
+			}
+			return executor
+		}
+		wake := func(executor *wakeTarget) error {
+			return controller.UnparkSubagentWorker(ctx, &admission, core.LatchRelaySession, nil, executor, nil)
+		}
+		requireRefused := func(name string, executor *wakeTarget, err error, want string) {
+			t.Helper()
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("%s: error = %v, want %q", name, err, want)
+			}
+			if slices.Contains(executor.recordedPurposes(), "start stopped Mjolnir Docker session container") {
+				t.Fatalf("%s: the container was started", name)
+			}
+			record, err := store.LoadSessionRecord(core.LatchRelaySession)
+			requireNoError(t, err)
+			if record.State != core.SessionStateParked {
+				t.Fatalf("%s: the child is %s", name, record.State)
+			}
+		}
+
+		executor := park(borrowed, "missing")
+		requireRefused("missing", executor, wake(executor), "no longer exists")
+
+		executor = park(borrowed, "exited")
+		executor.container.owner = "another-session"
+		requireRefused("foreign", executor, wake(executor), "owned by another session")
+
+		parent, err := store.ReadDurableSessionRecord(parkParentID)
+		requireNoError(t, err)
+		closing := *parent
+		closing.State = core.SessionStateClosing
+		requireNoError(t, store.SaveSession(&closing))
+		executor = park(borrowed, "exited")
+		requireRefused("closing parent", executor, wake(executor), core.BorrowRefusalParentNotAcceptingWork{}.Error())
+		requireNoError(t, store.SaveSession(parent))
+
+		for _, record := range []core.SessionRecord{borrowed, owned} {
+			executor = park(record, "exited")
+			requireNoError(t, wake(executor))
+			requireAwake(t, "wake", "codex")
+
+			executor = park(record, "exited")
+			operation := SourceRecoveryOperation(&record)
+			operation.InPlace = true
+			operation.Selection.TargetTemplateID = &record.TargetTemplateID
+			requireNoError(t, store.SaveMoveOperation(&operation))
+			requireNoError(t, controller.ExecuteMove(ctx, &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{}))
+			requireAwake(t, "Move", "destination")
+		}
+		requireNoError(t, channels.Shutdown.Shutdown(ctx))
+
+		executor = park(borrowed, "exited")
+		_, err = store.BeginContainerUpgrade(parkParentID, "upgrade-test", new(atomic.Bool), targets.ContainerUpgradeTestPlan(parkParentID), nil)
+		requireNoError(t, err)
+		requireRefused("upgrading parent", executor, wake(executor), core.BorrowRefusalContainerUpgrading{}.Error())
+	})
+}
+
+func requireAwake(t *testing.T, after, profileID string) {
+	t.Helper()
+	record, err := store.LoadSessionRecord(core.LatchRelaySession)
+	requireNoError(t, err)
+	if record.State != core.SessionStateRunning || record.LastProfile != profileID {
+		t.Fatalf("%s left the child %s on %s", after, record.State, record.LastProfile)
+	}
 }
 
 func TestParkedMoveFailureSettlementUsesTheDurableBootState(t *testing.T) {

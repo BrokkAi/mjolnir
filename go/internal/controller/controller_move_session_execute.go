@@ -69,7 +69,12 @@ func (c *Controller) executeParkedInPlaceMove(ctx context.Context, admission *co
 		if err := executor.BeginResumableWork(); err != nil {
 			return err
 		}
-		prepared, preparedErr := c.prepareInPlaceHandoff(ctx, id, &previous, &backend, &profile, true, executor)
+		// The handoff reads the transcript inside the container.
+		preparedErr := startParkedTarget(id, &backend, executor)
+		var prepared string
+		if preparedErr == nil {
+			prepared, preparedErr = c.prepareInPlaceHandoff(ctx, id, &previous, &backend, &profile, true, executor)
+		}
 		held := executor.EndResumableWork("commit parked Move destination")
 		if preparedErr != nil {
 			return preparedErr
@@ -102,8 +107,6 @@ func (c *Controller) executeParkedInPlaceMove(ctx context.Context, admission *co
 		DiscardQueuedPrompts:   operation.Queue == core.ResumeQueueDispositionDiscard,
 		QuotaContinuation:      quotaContinuation,
 	}
-	recovery := previous
-	operation.RecoverySession = &recovery
 	core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindDestinationStarting})
 	if err := store.SaveMoveOperation(operation); err != nil {
 		return err
@@ -208,34 +211,23 @@ func (c *Controller) executeMovePreAdmission(ctx context.Context, admission *cor
 			return false, errors.New("retained Move target is missing or changed; refusing to recreate the environment")
 		}
 	}
-	if c.State.Sessions.Index(id).State == core.SessionStateError && operation.RecoverySession != nil {
+	if c.State.Sessions.Index(id).State == core.SessionStateError && operation.HoldsSourceEnvironment() {
 		previous := operation.RecoverySession
 		// A prior failed teardown retains its exact partial checkout.
 		// Restore source identity only after that owner is stopped.
 		cause := errors.New("clean up the partial Move destination before retry")
-		if operation.InPlace {
-			// The record stays `Error`: `restore_session_in_place`
-			// accepts a retained environment in that state, and every
-			// failure before the swap leaves it there for Destroy or
-			// another retry. Marking it `Closing` here left a failed
-			// retry suspending with nothing to finish it.
-			if _, err := c.retainFailedInPlaceMove(ctx, id, previous, cause); err != nil {
-				return false, err
-			}
-		} else {
-			sourceEnvironment, err := store.MoveSourceEnvironment(operation.OperationID)
-			if err != nil {
-				return false, err
-			}
-			failure, err := c.RollbackFailedResume(ctx, id, previous, sourceEnvironment, false, cause, executor)
-			if err != nil {
-				return false, err
-			}
-			switch c.State.Sessions.Index(id).State {
-			case core.SessionStateStopped, core.SessionStateClosing, core.SessionStateParked:
-			default:
-				return false, errors.New(alternateErrorText(failure))
-			}
+		sourceEnvironment, err := store.MoveSourceEnvironment(operation.OperationID)
+		if err != nil {
+			return false, err
+		}
+		failure, err := c.RollbackFailedResume(ctx, id, previous, sourceEnvironment, false, cause, executor)
+		if err != nil {
+			return false, err
+		}
+		switch c.State.Sessions.Index(id).State {
+		case core.SessionStateStopped, core.SessionStateClosing, core.SessionStateParked:
+		default:
+			return false, errors.New(alternateErrorText(failure))
 		}
 	}
 	if sourceSnapshotMissing {
