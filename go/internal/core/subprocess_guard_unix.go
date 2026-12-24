@@ -4,7 +4,7 @@ package core
 
 import (
 	"bufio"
-	"bytes"
+	"cmp"
 	"context"
 	"encoding/gob"
 	"errors"
@@ -49,7 +49,10 @@ func init() {
 // The guard's arguments name command's working directory, so the process list
 // shows the directory as long as the group can still write to it. A command
 // that a signal ended reports exit status 128 plus the signal, as a shell does.
-func CaptureUntilOwnerExits(ctx context.Context, command *exec.Cmd) (ProcessOutput, error) {
+//
+// Once stdout or stderr passes maxBytes, the group is killed and the call
+// fails.
+func CaptureUntilOwnerExits(ctx context.Context, command *exec.Cmd, maxBytes int) (ProcessOutput, error) {
 	if command.Err != nil {
 		return ProcessOutput{}, fmt.Errorf("start captured subprocess: %w", command.Err)
 	}
@@ -68,7 +71,10 @@ func CaptureUntilOwnerExits(ctx context.Context, command *exec.Cmd) (ProcessOutp
 		return ProcessOutput{}, fmt.Errorf("start captured subprocess: %w", err)
 	}
 	defer reportRead.Close() //nolint:errcheck // pipe end: closing it cannot lose data
-	var stdout, stderr bytes.Buffer
+	running, stop := context.WithCancel(ctx)
+	defer stop()
+	stdout := limitedOutput{max: maxBytes, stop: stop}
+	stderr := limitedOutput{max: maxBytes, stop: stop}
 	guard := exec.Command(spawnDetachedProgram())
 	guard.Args = []string{"mj-child-guard", command.Dir}
 	// The command's environment can hold credentials, so it goes through the
@@ -76,13 +82,18 @@ func CaptureUntilOwnerExits(ctx context.Context, command *exec.Cmd) (ProcessOutp
 	guard.Env = []string{childGuardVariable + "=1"}
 	guard.Stdin, guard.Stdout, guard.Stderr = input, &stdout, &stderr
 	guard.ExtraFiles = []*os.File{reportWrite}
+	// A descendant that left the group can hold the output pipes for as long
+	// as it runs.
+	guard.WaitDelay = ioDrainTimeout
 	// A signal to this process's group must not end the guard early.
 	prepareOwnedGroup(guard)
 	err = SpawnChild(guard)
 	_ = input.Close()
 	_ = reportWrite.Close()
 	if err != nil {
-		return ProcessOutput{}, fmt.Errorf("start the subprocess guard: %w", err)
+		// Not wrapped: a caller must not take a missing guard program for a
+		// missing command.
+		return ProcessOutput{}, fmt.Errorf("start the subprocess guard: %v", err)
 	}
 	waited := make(chan waitResult, 1)
 	go func() { waited <- waitForExit(guard) }()
@@ -108,14 +119,14 @@ func CaptureUntilOwnerExits(ctx context.Context, command *exec.Cmd) (ProcessOutp
 	}
 	select {
 	case outcome := <-waited:
-		if outcome.err != nil {
-			return ProcessOutput{}, fmt.Errorf("capture subprocess output: %w", outcome.err)
+		if err := cmp.Or(stdout.err, stderr.err, outcome.err); err != nil {
+			return ProcessOutput{}, fmt.Errorf("capture subprocess output: %w", err)
 		}
-		return ProcessOutput{Status: outcome.state, Stdout: stdout.Bytes(), Stderr: stderr.Bytes()}, nil
-	case <-ctx.Done():
+		return ProcessOutput{Status: outcome.state, Stdout: stdout.buffer.Bytes(), Stderr: stderr.buffer.Bytes()}, nil
+	case <-running.Done():
 		_ = lifeline.Close()
 		<-waited
-		return ProcessOutput{}, ctx.Err()
+		return ProcessOutput{}, cmp.Or(ctx.Err(), stdout.err, stderr.err)
 	}
 }
 

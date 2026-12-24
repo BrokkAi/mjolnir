@@ -507,6 +507,9 @@ func ec2DestroyLocatedContext(ctx context.Context, args ec2CommandDestroy, root 
 		if err != nil {
 			return err
 		}
+		if err := controller.RecordEc2HostTermination(saved); err != nil {
+			return err
+		}
 		if saved.ReplacementTombstone {
 			if err := ec2RemoveLocalKeys(directory); err != nil {
 				return err

@@ -175,8 +175,8 @@ func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admissio
 		if err != nil {
 			return false, err
 		}
-		if liveness.Status != 0 {
-			return false, errors.New("cannot establish source worker liveness; container retained")
+		if _, err := targets.CheckOutput(&core.CommandSpec{Purpose: "read worker liveness"}, liveness); err != nil {
+			return false, fmt.Errorf("cannot establish source worker liveness; container retained: %w", err)
 		}
 		if strings.TrimSpace(string(liveness.Stdout)) == "dead" {
 			if !recovering {
@@ -264,8 +264,8 @@ func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admissio
 	if err != nil {
 		return false, err
 	}
-	if liveness.Status != 0 {
-		return false, errors.New("cannot establish replacement worker liveness; environment retained")
+	if _, err := targets.CheckOutput(&core.CommandSpec{Purpose: "read worker liveness"}, liveness); err != nil {
+		return false, fmt.Errorf("cannot establish replacement worker liveness; environment retained: %w", err)
 	}
 	dead := strings.TrimSpace(string(liveness.Stdout)) == "dead"
 	if !plan.ControlStateRestored {

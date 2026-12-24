@@ -1085,6 +1085,10 @@ type RelayOperationalState struct {
 	// delivery the worker has not classified; absence never means tool
 	// boundary.
 	MailboxDelivery *MailboxDeliveryMode `json:"mailbox_delivery,omitempty"`
+	// ReviewTools is whether the running harness was given the `mj-review`
+	// tools, which its launch decided. The current review setting can differ.
+	// Absent before the launch is prepared and from older workers.
+	ReviewTools *bool `json:"review_tools,omitempty"`
 	// Actions decided by the worker against its ordered command queue.
 	TurnControls         *TurnControls                   `json:"turn_controls,omitempty"`
 	ConfigOptions        []acpschema.SessionConfigOption `json:"config_options"`
@@ -3727,6 +3731,10 @@ type RelayObservationElicitationResolved struct {
 	Action        string `json:"action"`
 	// Rendered user reply, with secret fields masked before recording.
 	Reply *string `json:"reply,omitempty"`
+	// Words is Reply in pieces, for each reader to word, when it says
+	// something of ours. Reply and Answers stay English: agents and the
+	// guardian read those.
+	Words *l10n.Message `json:"words,omitempty"`
 	// Answers is the person's submitted values; nil is none, as Rust's
 	// Option.
 	Answers *[]TrustedUserAnswerField `json:"answers,omitempty"`

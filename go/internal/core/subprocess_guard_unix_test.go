@@ -5,6 +5,7 @@ package core
 import (
 	"errors"
 	"io/fs"
+	"math"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -19,7 +20,7 @@ func TestAGuardedCommandReportsWhatItWroteAndHowItEnded(t *testing.T) {
 	for end, status := range map[string]int{"exit 7": 7, "kill -9 $$": 128 + 9} {
 		command := exec.Command("sh", "-c", write+end, "sh", argument)
 		command.Env = []string{"PATH=/usr/bin:/bin", "BIG=" + big}
-		output, err := CaptureUntilOwnerExits(t.Context(), command)
+		output, err := CaptureUntilOwnerExits(t.Context(), command, math.MaxInt)
 		if err != nil {
 			t.Fatalf("%s: %v", end, err)
 		}
@@ -37,7 +38,7 @@ func TestAGuardedCommandReportsWhatItWroteAndHowItEnded(t *testing.T) {
 func TestAGuardedCommandDoesNotGetTheGuardsEnvironment(t *testing.T) {
 	command := exec.Command("/usr/bin/env")
 	command.Env = []string{}
-	output, err := CaptureUntilOwnerExits(t.Context(), command)
+	output, err := CaptureUntilOwnerExits(t.Context(), command, math.MaxInt)
 	if err != nil || !output.Status.Success() || len(output.Stdout) != 0 {
 		t.Fatalf("%s: %q, %v", output.Status, output.Stdout, err)
 	}
@@ -48,7 +49,7 @@ func TestAGuardedCommandDoesNotGetTheGuardsEnvironment(t *testing.T) {
 func TestACommandThatCannotStartLeavesNoGuard(t *testing.T) {
 	command := exec.Command(filepath.Join(t.TempDir(), "missing"))
 	command.Dir = t.TempDir()
-	if _, err := CaptureUntilOwnerExits(t.Context(), command); !errors.Is(err, fs.ErrNotExist) {
+	if _, err := CaptureUntilOwnerExits(t.Context(), command, math.MaxInt); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("error = %v", err)
 	}
 	running, err := exec.Command("ps", "-A", "-ww", "-o", "args=").Output()

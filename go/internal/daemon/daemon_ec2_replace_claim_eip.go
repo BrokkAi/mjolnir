@@ -256,9 +256,7 @@ func ec2ClaimEIPClaim(ctx context.Context, r *RuntimeState, target string, hint 
 	current, eligible, err := ec2ClaimEIPActive(d, target)
 	if err == nil && eligible && current.Operation == rec.Operation {
 		if !current.InstanceTerminated || !current.ReplacementTombstone {
-			current.InstanceTerminated = true
-			current.ReplacementTombstone = true
-			err = current.Save(d.recordsRoot)
+			err = recordSpotHostTerminatedLocked(current, d.recordsRoot)
 		}
 	} else {
 		eligible = false

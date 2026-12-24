@@ -208,12 +208,24 @@ func configureStartup(ctx context.Context, handle *client.SessionHandle, command
 	ordinal, err := handle.Submit(ctx, commandID, core.RelayCommandSetConfig{Key: key, Value: value})
 	switch {
 	case err == nil:
+	case ctx.Err() != nil:
+		// A stopping daemon is no answer: the next one delivers the step.
+		return 0, false, err
 	case optional:
-		slog.Warn("optional startup configuration was rejected", "key", key, "value", value, "error", err)
+		// An optional setting never holds back the steps behind it.
+		switch {
+		case errors.Is(err, client.Refused{}):
+			slog.Warn("optional startup configuration was rejected", "session_id", handle.SessionID(), "key", key, "value", value, "error", err)
+		case errors.Is(err, client.DeliveryUnconfirmed{}):
+			slog.Warn("optional startup configuration could not be confirmed", "session_id", handle.SessionID(), "key", key, "value", value, "error", err)
+		default:
+			slog.Warn("optional startup configuration was not delivered", "session_id", handle.SessionID(), "key", key, "value", value, "error", err)
+		}
 		return 0, false, nil
-	case errors.Is(err, client.DeliveryUnconfirmed{}):
-		// A lost acknowledgement leaves the outcome unknown: the step stays
-		// delivering and the next round settles it from the worker's result.
+	case errors.Is(err, client.DeliveryUnconfirmed{}), store.IsLocalFailure(err):
+		// A lost acknowledgement leaves the outcome unknown, and a store this
+		// daemon cannot read leaves the command undecided: the step stays
+		// delivering and the next round settles it.
 		return 0, false, err
 	default:
 		// Any other submit failure is definite: the worker refused the

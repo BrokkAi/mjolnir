@@ -65,7 +65,7 @@ func PartialReviewEvents(owner string, previous *core.ActiveReviewGroup, current
 				Wake:        true,
 				CreatedAtMs: uint64(max(core.EpochMillis(), 0)),
 				Body: core.MailboxEventBodyPlainText{
-					Text: fmt.Sprintf("Review %d/%d — partial result for commits %s in %s (review %s).\n%s\n%d of %d reviewers are still running. Independent reviewer reports may overlap. Start investigating and fixing findings you agree with now instead of idling until all reviewers finish. Wait for the final result before committing, pushing, calling override_review, or requesting another review.",
+					Text: fmt.Sprintf("Review %d/%d — partial result for commits %s in %s (review %s).\n%s\n%d of %d reviewers are still running. Independent reviewer reports may overlap. Start investigating and fixing findings you agree with now instead of idling until all reviewers finish. Wait for the final result before committing or pushing; it says what to do about findings you will not fix and about another review.",
 						completed, total, commits, delta.Root, snapshot.ReviewID, report, total-completed, total),
 				},
 			})

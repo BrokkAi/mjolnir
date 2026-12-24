@@ -6658,6 +6658,25 @@ PRAGMA user_version=%[1]d;`, mirrorManifestRevision)); err != nil {
 		}
 	}
 
+	// Compatible: termination evidence survives session deletion by older writers.
+	if version < ec2TerminatedOperationsRevision {
+		if _, err := connection.Exec(fmt.Sprintf(`BEGIN IMMEDIATE;
+             CREATE TABLE IF NOT EXISTS ec2_terminated_operations (
+                 operation TEXT PRIMARY KEY,
+                 instance_id TEXT NOT NULL,
+                 region TEXT NOT NULL,
+                 account TEXT NOT NULL,
+                 target_name TEXT NOT NULL,
+                 recorded_at TEXT NOT NULL
+             ) STRICT;
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+             PRAGMA user_version=%[1]d;
+             COMMIT;`, ec2TerminatedOperationsRevision)); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err

@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -570,6 +571,14 @@ func TestZipReleaseReplacesApplicationBinariesAndSweepsOnlyReplacedFiles(t *test
 }
 
 func TestReleaseUpgradeWaitsForInstallationLockBeforeSweepingOrReplacingFiles(t *testing.T) {
+	// The holder has the file open for writing. The update may not write to a
+	// file that is 0444, as with one that another user created (#2516).
+	for _, mode := range []fs.FileMode{0o644, 0o444} {
+		t.Run(mode.String(), func(t *testing.T) { requireReleaseUpgradeWaitsForLock(t, mode) })
+	}
+}
+
+func requireReleaseUpgradeWaitsForLock(t *testing.T, mode fs.FileMode) {
 	root := t.TempDir()
 	executable := fakeUpdateExecutable(t, filepath.Join(root, windowsBinName))
 	worker := fakeUpdateExecutable(t, filepath.Join(root, "mj-worker-x86_64-unknown-linux-musl"))
@@ -580,6 +589,7 @@ func TestReleaseUpgradeWaitsForInstallationLockBeforeSweepingOrReplacingFiles(t 
 	lockPath := filepath.Join(root, ".mj-self-update.lock")
 	owner, err := core.AcquireFileLockBlocking(lockPath)
 	requireNoError(t, err)
+	requireNoError(t, os.Chmod(lockPath, mode))
 	archive := releaseZip(t, []releaseEntry{
 		{"mj.exe", []byte("new controller")},
 		{"mj-worker-x86_64-unknown-linux-musl", []byte("new worker")},

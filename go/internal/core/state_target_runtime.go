@@ -311,14 +311,13 @@ func MachineHostsPlacement(machine Machine, locatorHost *string, runtime *Target
 }
 
 // sameSSHPlace reports whether two SSH connections reach the same place: the
-// same host, login user and port, and—when both use managed EC2 identities—the
-// same EC2 provisioning operation. The other options say how to connect, not
-// where.
+// same host, login user and port, and the same EC2 provisioning operation (or
+// none for both). The other options say how to connect, not where.
 func sameSSHPlace(recorded, now SshConnection) bool {
-	if recOp, recOK := Ec2OperationOf(recorded); recOK {
-		if nowOp, nowOK := Ec2OperationOf(now); nowOK && recOp != nowOp {
-			return false
-		}
+	recOp, recOK := Ec2OperationOf(recorded)
+	nowOp, nowOK := Ec2OperationOf(now)
+	if recOK != nowOK || recOp != nowOp {
+		return false
 	}
 	location := func(ssh *SshConnection) ManagedWorktreeTargetSsh {
 		target := SshTargetFromSshConnection(ssh)

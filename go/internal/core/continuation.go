@@ -166,6 +166,14 @@ func CarriesMailboxWake(commandID string) bool {
 	return ok && producer == GeneratedPromptMailboxWake
 }
 
+// IsUserVisibleQueuedPrompt reports whether a queued command belongs in
+// user-facing queue lists and counts. Real mailbox wakes (and their restart
+// continuations) stay in the internal materialized queue for scheduling,
+// turn-to-come checks, and mirror compatibility, but are hidden from people.
+func IsUserVisibleQueuedPrompt(commandID string) bool {
+	return !CarriesMailboxWake(commandID)
+}
+
 const UserBytes = 32 * 1024
 const AssistantBytes = 16 * 1024
 const MaxBodyBytes = 64 * 1024

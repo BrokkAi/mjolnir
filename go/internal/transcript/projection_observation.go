@@ -174,11 +174,20 @@ func projectSteeredPrompt(
 	queueIndex := slices.IndexFunc(*queue, func(queued core.MaterializedQueuedPrompt) bool {
 		return queued.CommandID == queuedPromptID
 	})
+	// Older workers steered wakes through the prompt queue. The mailbox
+	// rows already represent that delivery, and the original turn continues.
+	if core.CarriesMailboxWake(queuedPromptID) {
+		if queueIndex >= 0 {
+			*queue = slices.Delete(*queue, queueIndex, queueIndex+1)
+		}
+		closeStreams(index, mutation, event.RecordedAtMs)
+		return nil
+	}
 	if queueIndex < 0 {
 		return errors.New("steered prompt is missing from the materialized queue")
 	}
 	entry := (*queue)[queueIndex]
-	*queue = slices.Delete(slices.Clone(*queue), queueIndex, queueIndex+1)
+	*queue = slices.Delete(*queue, queueIndex, queueIndex+1)
 	if !queuedIsPrompt(&entry) {
 		return errors.New("steered queue entry is not a prompt")
 	}
@@ -204,6 +213,9 @@ func projectSteeredPrompt(
 	content, err := queuedContentRaw(entry.Content)
 	if err != nil {
 		return err
+	}
+	if len(content) == 0 {
+		return nil
 	}
 	item := core.TranscriptItem{
 		StableID:        "user:" + queuedPromptID,
@@ -322,7 +334,7 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 				Position:        event.Ordinal,
 				CreatedAtMs:     event.RecordedAtMs,
 				LastChangedAtMs: event.RecordedAtMs,
-				Body:            core.TranscriptBodyUser{Content: []json.RawMessage{content}},
+				Body:            core.TranscriptBodyUser{Content: []json.RawMessage{content}, Words: observation.Words},
 			}
 			upsert(mutation, item)
 			if item.HasUserText() {
@@ -570,10 +582,13 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 					Ordinal:          event.Ordinal,
 				})
 			}
-		case core.MailboxDeliveryPathToolHook:
+		case core.MailboxDeliveryPathToolHook, core.MailboxDeliveryPathSteering:
 			path := core.ProjectedMailboxPathToolHook
-			if observation.Steering != nil {
+			if observation.Path == core.MailboxDeliveryPathSteering || observation.Steering != nil {
 				path = core.ProjectedMailboxPathSteering
+			}
+			if observation.Path == core.MailboxDeliveryPathSteering {
+				closeStreams(index, mutation, event.RecordedAtMs)
 			}
 			mutation.MailboxDeliveries = append(mutation.MailboxDeliveries, core.MaterializedMailboxDeliveryEventExplicitlyAcknowledged{
 				EventKeys: append([]string{}, observation.EventKeys...),
@@ -792,7 +807,7 @@ func projectCommandStarted(
 				slash = core.PromptIsSlashCommand([]schema.ContentBlock{textBlock(text)})
 			}
 		}
-		if core.IsRestartContinuation(commandID) && !slash {
+		if !core.CarriesMailboxWake(commandID) && core.IsRestartContinuation(commandID) && !slash {
 			note, err := projectionJSON(textBlock(core.RestartRecoveryNote))
 			if err != nil {
 				return err
