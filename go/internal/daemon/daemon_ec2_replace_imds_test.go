@@ -452,6 +452,235 @@ func TestEc2ImdsFallbackRetriesAfterDisconnectUntilClaimOrSuppression(t *testing
 	}
 }
 
+// ec2ParkedConfirmExecutor answers DescribeInstances from an atomic state so
+// the test goroutine can flip AWS from running to Spot-terminated without
+// racing the httptest handler goroutine that runs it.
+type ec2ParkedConfirmExecutor struct {
+	terminated atomic.Bool
+	describes  atomic.Int32
+	core.ProcessExecutor
+}
+
+func (e *ec2ParkedConfirmExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput, error) {
+	for _, arg := range cmd.Args {
+		if arg != "describe-instances" {
+			continue
+		}
+		e.describes.Add(1)
+		if e.terminated.Load() {
+			return core.CommandOutput{Stdout: []byte(`{"Reservations":[{"Instances":[{"InstanceId":"i-1","State":{"Name":"terminated"},"StateReason":{"Code":"Server.SpotInstanceTermination"}}]}]}`)}, nil
+		}
+		return core.CommandOutput{Stdout: []byte(`{"Reservations":[{"Instances":[{"InstanceId":"i-1","State":{"Name":"running"}}]}]}`)}, nil
+	}
+	return core.CommandOutput{}, fmt.Errorf("unexpected AWS command %v", cmd.Args)
+}
+
+func TestEc2ImdsParkedOnlyWatcherEligibilityAndStop(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	root := core.Ec2RecordsDir()
+	op := strings.Repeat("a", 32)
+	id := "i-1"
+	key := filepath.Join(root, op, "id_ed25519")
+	ssh := core.SshConnection{Host: "example", IdentityFile: &key}
+	cfg := core.DefaultConfig()
+	cfg.Machines["spot"] = core.MachineSsh{SSH: ssh, WorkspacePrefix: "work"}
+	cfg.Targets["spot"] = core.TargetTemplateSshPodman{SSH: ssh, ContainerTemplate: core.ContainerTemplate{Image: "image", PullPolicy: core.ImagePullPolicyAuto, WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{}}}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	rec := controller.Ec2Record{Operation: op, Target: "spot", Region: "region", Account: "123", InstanceID: &id, State: controller.Ec2RecordStateActive, Spot: true, AutoReplace: true, LaunchSpec: &controller.Ec2LaunchSpec{Runtime: "podman"}}
+	if err := rec.Save(root); err != nil {
+		t.Fatal(err)
+	}
+	session := runtimeTestSession("session", core.DefaultWorkspaceID, core.SessionStateParked)
+	session.Target = core.TargetLocatorSshBare{Host: "example", Workspace: "/work/session"}
+	rt := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+	rt.Connection = core.TargetConnectionSsh{SSH: ssh}
+	session.TargetRuntime = &rt
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	r := testRuntimeState(t)
+	followActiveTestStore(t, r)
+	calls := make(chan string, 10)
+	responses := make(chan int, 10)
+	flushes := make(chan string, 10)
+	notices := make(chan string, 10)
+	wakes := make(chan bool, 20)
+	s := newEc2ReplacementServiceWithConfig(r, t.Context(), ec2ReplacementServiceConfig{imdsRetryDelay: 10 * time.Millisecond, imdsFlushInterval: 15 * time.Millisecond, imdsFallbackWakeDelay: 10 * time.Millisecond, imdsExecutorFactory: func(ctx context.Context) core.CommandExecutor {
+		return &imdsFixtureExecutor{ctx: ctx, calls: calls, responses: responses}
+	}, triggerLiveSync: func(_ context.Context, id, trigger string) bool { flushes <- id + ":" + trigger; return true }, notify: func(msg string) { notices <- msg }})
+	s.wakes.stop()
+	s.wakes = newEc2ReplacementWakes(s.ctx, time.Hour, func(_ context.Context, _ string, hint bool) { wakes <- hint })
+	defer s.stop()
+	// Parked-only keeps the watcher eligible but contributes no live session
+	// to mirror-flush (its worker tree is stopped; durable state is current).
+	if _, sessions, ok, err := s.imdsEligible(t.Context(), "spot", op); err != nil || !ok || len(sessions) != 0 {
+		t.Fatalf("parked eligibility: ok=%v sessions=%v err=%v", ok, sessions, err)
+	}
+	receiveCall := func() {
+		t.Helper()
+		select {
+		case <-calls:
+		case <-time.After(3 * time.Second):
+			t.Fatal("parked-only host was not probed over IMDS")
+		}
+	}
+	s.ensureImdsWatcher("spot", op)
+	receiveCall()
+	responses <- 75
+	receiveCall()
+	// A parked-only host has nothing live to flush, so a probe failure stays
+	// silent instead of emitting the live-session failure notice.
+	responses <- 76
+	receiveCall()
+	responses <- 75
+	receiveCall()
+	select {
+	case notice := <-notices:
+		t.Fatalf("parked-only probe failure raised a notice: %s", notice)
+	case <-time.After(50 * time.Millisecond):
+	}
+	responses <- 0
+	pollDaemonTest(t, 3*time.Second, "parked interruption noticed", func() bool { return s.isInterruptionNoticed(op) })
+	for range 2 {
+		select {
+		case hint := <-wakes:
+			if !hint {
+				t.Fatal("parked fallback wake lacked hint")
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("parked-only fallback stopped waking replacement")
+		}
+	}
+	select {
+	case flushed := <-flushes:
+		t.Fatalf("parked session was mirror-flushed: %s", flushed)
+	default:
+	}
+	row := core.Ec2HostReplacementRecord{TargetName: "spot", ReplacementID: "r", OldOperation: op, Phase: core.Ec2ReplacementPhaseFencing, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+	if _, ok, err := store.ClaimEc2HostReplacement(row); err != nil || !ok {
+		t.Fatalf("claim %v", err)
+	}
+	pollDaemonTest(t, 3*time.Second, "parked watcher stop on fencing", func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.imdsWatchers[ec2ImdsWatcherKey{target: "spot", operation: op}] == nil
+	})
+	select {
+	case flushed := <-flushes:
+		t.Fatalf("parked session was mirror-flushed: %s", flushed)
+	default:
+	}
+}
+
+func TestEc2ImdsParkedOnlyFallbackConfirmsWithoutPreprovision(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	root := core.Ec2RecordsDir()
+	op := strings.Repeat("a", 32)
+	id := "i-1"
+	key := filepath.Join(root, op, "id_ed25519")
+	ssh := core.SshConnection{Host: "example", IdentityFile: &key}
+	cfg := core.DefaultConfig()
+	cfg.Machines["spot"] = core.MachineSsh{SSH: ssh, WorkspacePrefix: "work"}
+	cfg.Targets["spot"] = core.TargetTemplateSshPodman{SSH: ssh, ContainerTemplate: core.ContainerTemplate{Image: "image", PullPolicy: core.ImagePullPolicyAuto, WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{}}}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	rec := controller.Ec2Record{Operation: op, Target: "spot", Region: "region", Account: "123", InstanceID: &id, State: controller.Ec2RecordStateActive, Spot: true, AutoReplace: true, LaunchSpec: &controller.Ec2LaunchSpec{Runtime: "podman", InstanceTypes: []string{"m5"}, Zones: []string{"z1", "z2"}, CreatedZone: "z1"}}
+	if err := rec.Save(root); err != nil {
+		t.Fatal(err)
+	}
+	session := runtimeTestSession("session", core.DefaultWorkspaceID, core.SessionStateParked)
+	session.Target = core.TargetLocatorSshBare{Host: "example", Workspace: "/work/session"}
+	rt := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+	rt.Connection = core.TargetConnectionSsh{SSH: ssh}
+	session.TargetRuntime = &rt
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	r := testRuntimeState(t)
+	followActiveTestStore(t, r)
+	awsExec := &ec2ParkedConfirmExecutor{}
+	ec2ReplacementAWSFixture(t, awsExec)
+	calls := make(chan string, 10)
+	responses := make(chan int, 10)
+	flushes := make(chan string, 10)
+	wakes := make(chan bool, 20)
+	s := newEc2ReplacementServiceWithConfig(r, t.Context(), ec2ReplacementServiceConfig{imdsRetryDelay: 5 * time.Millisecond, imdsFlushInterval: 15 * time.Millisecond, imdsFallbackWakeDelay: 10 * time.Millisecond, imdsExecutorFactory: func(ctx context.Context) core.CommandExecutor {
+		return &imdsFixtureExecutor{ctx: ctx, calls: calls, responses: responses}
+	}, executorFactory: func(context.Context) core.CommandExecutor { return awsExec }, isAttached: func(context.Context, string) (bool, error) { return false, nil }, triggerLiveSync: func(_ context.Context, id, trigger string) bool { flushes <- id + ":" + trigger; return true }, notify: func(string) {}})
+	s.wakes.stop()
+	s.wakes = newEc2ReplacementWakes(s.ctx, time.Hour, func(_ context.Context, _ string, hint bool) { wakes <- hint })
+	defer s.stop()
+	s.ensureImdsWatcher("spot", op)
+	select {
+	case <-calls:
+	case <-time.After(3 * time.Second):
+		t.Fatal("missing IMDS probe")
+	}
+	responses <- 0
+	pollDaemonTest(t, 3*time.Second, "parked interruption noticed", func() bool {
+		return s.isInterruptionNoticed(op) && s.hasPreprovisionNotice(op)
+	})
+	for range 2 {
+		select {
+		case hint := <-wakes:
+			if !hint {
+				t.Fatal("parked wake lacked hint")
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("parked-only fallback stopped waking replacement")
+		}
+	}
+	// The hint wake runs AWS confirmation, but a parked-only host must not
+	// build a speculative standby: no Preprovisioning row while AWS reports
+	// the instance still running, and no claim-side 15s recheck either —
+	// polling comes from the IMDS fallback wakes above.
+	var scheduled atomic.Int32
+	d := s.claimEIPDeps()
+	d.scheduleRecheck = func(string, time.Duration) { scheduled.Add(1) }
+	got, err := claimEc2HostReplacement(t.Context(), r, "spot", true, d)
+	if err != nil || got.Claimed {
+		t.Fatalf("unconfirmed claim: %+v %v", got, err)
+	}
+	if awsExec.describes.Load() == 0 {
+		t.Fatal("hint wake did not run AWS confirmation")
+	}
+	if scheduled.Load() != 0 {
+		t.Fatal("parked-only NotTerminated scheduled a claim-side recheck")
+	}
+	if row, err := store.LoadEc2HostReplacement("spot"); err != nil || row != nil {
+		t.Fatalf("speculative row while unconfirmed: %+v %v", row, err)
+	}
+	awsExec.terminated.Store(true)
+	got, err = claimEc2HostReplacement(t.Context(), r, "spot", true, d)
+	if err != nil || !got.Claimed || got.Row.Phase != core.Ec2ReplacementPhaseFencing {
+		t.Fatalf("confirmed claim: %+v %v", got, err)
+	}
+	if row, err := store.LoadEc2HostReplacement("spot"); err != nil || row == nil || row.Phase != core.Ec2ReplacementPhaseFencing {
+		t.Fatalf("stored row: %+v %v", row, err)
+	}
+	pollDaemonTest(t, 3*time.Second, "parked watcher stop on fencing", func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.imdsWatchers[ec2ImdsWatcherKey{target: "spot", operation: op}] == nil
+	})
+	select {
+	case flushed := <-flushes:
+		t.Fatalf("parked session was mirror-flushed: %s", flushed)
+	default:
+	}
+}
+
 type imdsRound2Fixture struct {
 	root, oldOp, newOp string
 	session            core.SessionRecord

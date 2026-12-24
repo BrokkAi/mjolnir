@@ -215,7 +215,7 @@ func (s *ec2ReplacementService) imdsEligible(ctx context.Context, name, op strin
 		if session.State == core.SessionStateRunning {
 			active = true
 			sessions = append(sessions, session.ID)
-		} else if session.State == core.SessionStateDisconnected && rec.AutoReplace && rec.LaunchSpec.Runtime == controller.Ec2Runtime("podman") && ec2ClaimEIPConfig(cfg, name, identity) {
+		} else if (session.State == core.SessionStateDisconnected || session.State == core.SessionStateParked) && rec.AutoReplace && rec.LaunchSpec.Runtime == controller.Ec2Runtime("podman") && ec2ClaimEIPConfig(cfg, name, identity) {
 			active = true
 		}
 	}
