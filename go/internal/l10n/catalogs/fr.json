@@ -4960,6 +4960,7 @@
     "in container %s": "dans le conteneur %s",
     "in-progress %s requires `--abort-operation` consent before suspending": "l'opération %s en cours exige le consentement `--abort-operation` avant la suspension",
     "in-progress operations (would be aborted):": "opérations en cours (seraient abandonnées) :",
+    "in-progress operations staying in the raw checkout:": "opérations en cours qui restent dans la copie de travail sans isolation :",
     "included in parent": "inclus dans le parent",
     "incomplete fetch download: expected %d bytes, received %d": "téléchargement incomplet : %d octets attendus, %d reçus",
     "incomplete or no longer in AWS inventory": "incomplète ou absente de l'inventaire AWS",

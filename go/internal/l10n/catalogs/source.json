@@ -22964,6 +22964,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "in-progress operations staying in the raw checkout:": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "included in parent": {
       "in": [
         "internal/tui/session_cpu_report.go",

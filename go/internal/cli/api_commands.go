@@ -3512,7 +3512,11 @@ func formatSuspendDryRun(preflight *core.SuspendPreflight) string {
 		}
 	}
 	if len(preflight.Operations) > 0 {
-		line(l10n.T("in-progress operations (would be aborted):"))
+		heading := l10n.T("in-progress operations (would be aborted):")
+		if preflight.Raw {
+			heading = l10n.T("in-progress operations staying in the raw checkout:")
+		}
+		line(heading)
 		for _, operation := range preflight.Operations {
 			fmt.Fprintf(&out, "  - %s (%s)\n", operation.DisplayName(), operation.Checkout.RepositoryID)
 		}

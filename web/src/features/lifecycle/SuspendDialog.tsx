@@ -212,7 +212,8 @@ export function SuspendDialog({
   }, [session.id, withoutCheckpoint, historyOnly, reloadKey]);
 
   const untrackedCount = preflight ? countUntracked(preflight) : 0;
-  const operations = preflight?.operations ?? [];
+  // A raw checkout stays as it is, with its Git operation still in progress.
+  const operations = preflight && !preflight.raw ? preflight.operations : [];
   const blockers = preflight?.blockers ?? [];
   const needsUntracked = untrackedCount > 0 && !preflight?.raw;
   const needsOperations = operations.length > 0;

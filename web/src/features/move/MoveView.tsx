@@ -470,7 +470,8 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   // An answer that will be sent stays on screen, even once nothing is listed, so it can be withdrawn.
   const lost = suspend && !suspend.raw ? countUntracked(suspend) : 0;
   const asksDiscard = !sealedRetry && (lost > 0 || discardAgreed);
-  const asksAbort = !sealedRetry && (!!suspend?.operations.length || abortAgreed);
+  const aborts = !!suspend && !suspend.raw && suspend.operations.length > 0;
+  const asksAbort = !sealedRetry && (aborts || abortAgreed);
   // An unavailable source is recovered from its saved data, so its checkout blocks nothing.
   const blocked = !!suspend?.blockers.length && !preparation?.source_unavailable;
   const canConfirm = !!preview && !preview.superseded && profileValid && !reviewStale && !preparing && !moving &&

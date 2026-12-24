@@ -526,6 +526,21 @@ describe('move session', () => {
       expect(selections.at(-1)!.consent).toEqual({ discard_untracked: 'None', abort_operations: 'Any' });
     });
 
+    // A Move leaves a raw checkout as it is, so it aborts and discards nothing there.
+    it('asks nothing about a raw checkout', async () => {
+      const { selections, moves } = daemon(() => ({
+        raw: true, untracked: [file('notes.txt')], operations: [{ kind: 'Merge', checkout }],
+      }));
+      const confirm = await openPrepared();
+      expect(screen.queryByLabelText(ABORT)).toBeNull();
+      expect(screen.queryByLabelText(DISCARD)).toBeNull();
+      expect(confirm).toBeEnabled();
+      fireEvent.click(confirm);
+      await waitFor(() => expect(moves).toHaveLength(1));
+      expect(selections).toHaveLength(1);
+      expect(moves[0].request.preparation.selection.consent).toBeUndefined();
+    });
+
     it('cannot be confirmed while the preflight lists a blocker', async () => {
       daemon(() => ({ blockers: [{ kind: 'conflict', paths: ['a.txt'], remedy: 'resolve it' }] }));
       expect(await openPrepared()).toBeDisabled();
