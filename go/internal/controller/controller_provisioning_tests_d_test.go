@@ -426,7 +426,7 @@ func TestFailedStartupClearsPriorLifecycleFailureKind(t *testing.T) {
 	session := store.CheckpointTestSession("startup-failure-kind")
 	session.SetLastFailure(core.SessionFailureDestruction, "worker bootstrap failed: cause")
 	state.Sessions.Insert(session.ID, session)
-	applyFailedNewSessionLaunch(&state, session.ID, "cause")
+	applyFailedStartup(&state, session.ID, "worker bootstrap failed: cause")
 	current := state.Sessions.GetShared(session.ID)
 	if current.FailureKind() != "" || current.LastFailure != nil {
 		t.Fatalf("raw startup failure retained kind: %+v", current.LastFailure)

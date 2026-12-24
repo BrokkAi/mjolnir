@@ -203,20 +203,10 @@ func DiscardSessionCreateIntent(sessionID string, operationID string) error {
 	return err
 }
 
-// restoreCreateIntentForRetry: a sub-agent's failed worker start that is
-// retried stays the same create: the cleanup between the attempts moves the
-// record out of the creating states and settles its intent, so the retry
-// puts the intent back.
-func restoreCreateIntentForRetry(tx *Transaction, session *core.SessionRecord) error {
-	_, err := insertCreateIntent(tx, session, false)
-	return err
-}
-
 // deleteWorkerRestartIntentWith removes a session's worker restart intent.
-// Callers use it only after proving no worker the intent describes exists:
-// ResetSessionForCreateRetry after the environment is retired, and
-// SaveStartupCleanupOutcome's retry branch after startup cleanup stopped
-// the worker.
+// ResetSessionForCreateRetry uses it only after its caller retired the
+// environment or stopped the borrowed worker, so no worker the intent
+// describes exists.
 func deleteWorkerRestartIntentWith(tx Queryer, sessionID string) error {
 	_, err := tx.Exec("DELETE FROM worker_restart_intents WHERE session_id = ?1", sessionID)
 	return err
@@ -317,9 +307,9 @@ func BeginFailedLaunchRetry(expected core.SessionRecord) (*string, error) {
 }
 
 // ResetSessionForCreateRetry resets a session to its registered form so its
-// create can run again: the failed attempt's environment is retired by the
-// caller first, so nothing the worker restart intent describes exists any
-// more.
+// create can run again: the failed attempt's environment is retired, or its
+// borrowed worker stopped, by the caller first, so nothing the worker restart
+// intent describes exists any more.
 func ResetSessionForCreateRetry(session *core.SessionRecord) error {
 	_, err := submitDatabaseWrite("reset_session_for_create_retry", func(connection *Connection) (struct{}, error) {
 		tx, err := connection.BeginWith(TransactionImmediate)
