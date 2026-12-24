@@ -594,9 +594,9 @@
       "one": "%d ativada",
       "other": "%d ativadas"
     },
-    "%d path rule in the Codex profile was left out, because it is written for this machine and does not apply to this session's runtime: %s. %s": {
-      "one": "%d regra de caminho do perfil do Codex foi omitida, porque foi escrita para esta máquina e não se aplica ao ambiente de execução desta sessão: %s. %s",
-      "other": "%d regras de caminho do perfil do Codex foram omitidas, porque foram escritas para esta máquina e não se aplicam ao ambiente de execução desta sessão: %s. %s"
+    "%d path rule in the %s profile was left out, because it is written for this machine and does not apply to this session's runtime: %s. %s": {
+      "one": "%d regra de caminho do perfil do %s foi omitida, porque foi escrita para esta máquina e não se aplica ao ambiente de execução desta sessão: %s. %s",
+      "other": "%d regras de caminho do perfil do %s foram omitidas, porque foram escritas para esta máquina e não se aplicam ao ambiente de execução desta sessão: %s. %s"
     },
     "%d queued": {
       "one": "%d na fila",

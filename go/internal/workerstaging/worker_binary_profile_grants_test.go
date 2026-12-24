@@ -1,0 +1,267 @@
+package workerstaging
+
+import (
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/BurntSushi/toml"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+// A profile's file is the harness's own format, so what is left out has to
+// match how each harness writes a path, and the rest has to survive: a
+// denial, a command that mentions a path, a rule relative to the project, and
+// comments and rule order where the harness reads them.
+func TestProfilePathGrantsStayOnTheProfilesOwnMachine(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		harness       core.HarnessKind
+		file          string
+		profile, want string
+		omitted       []string
+	}{
+		{
+			"Claude", core.HarnessKindClaude, "settings.json", `{
+  "model": "opus",
+  "permissions": {
+    "allow": ["Read(//etc/**)", "Read(/src/**)", "Edit(~/notes/*.md)", "Bash(cat /home/me/x)", "Edit(docs/**)", "Read", "Read(//c/Users/me/**)"],
+    "deny": ["Read(//etc/shadow)", "Read(~/.ssh/**)"],
+    "ask": ["Edit(//srv/**)"],
+    "additionalDirectories": ["/data", "../sibling", "C:\\work"]
+  },
+  "sandbox": {
+    "filesystem": {
+      "allowWrite": ["/var/cache", "./out"],
+      "allowRead": ["~/.cache"],
+      "allow": ["/opt/tool", {"path": ["/mixed", "./tmp"]}, {"path": ["/one", "/two"]}, {"path": "~/three"}],
+      "denyWrite": ["/etc"]
+    },
+    "network": {"allowUnixSockets": ["/var/run/docker.sock"], "allowAllUnixSockets": false}
+  }
+}
+`, `{
+  "model": "opus",
+  "permissions": {
+    "allow": [ "Read(/src/**)", "Bash(cat /home/me/x)", "Edit(docs/**)", "Read"],
+    "deny": ["Read(//etc/shadow)", "Read(~/.ssh/**)"],
+    "ask": ["Edit(//srv/**)"],
+    "additionalDirectories": [ "../sibling"]
+  },
+  "sandbox": {
+    "filesystem": {
+      "allowWrite": [ "./out"],
+      "allowRead": [],
+      "allow": [ {"path": [ "./tmp"]}],
+      "denyWrite": ["/etc"]
+    },
+    "network": {"allowUnixSockets": [], "allowAllUnixSockets": false}
+  }
+}
+`, []string{"//c/Users/me/**", "//etc/**", "/data", "/mixed", "/one, /two", "/opt/tool", "/var/cache", "/var/run/docker.sock", `C:\work`, "~/.cache", "~/notes/*.md", "~/three"},
+		},
+		{
+			"OpenCode", core.HarnessKindOpenCode, "opencode.jsonc", `{
+  // The last matching rule decides.
+  "permission": {
+    "read": {"*": "ask", "/tmp/*": "allow", "src/*": "allow", "~/.ssh/*": "deny"},
+    "external_directory": {"$HOME/share/*": "allow", "local:C:/data/*": "allow", "{env:HOME}/x/*": "allow"},
+    "bash": {"cat /tmp/*": "allow"},
+    "edit": "allow",
+  },
+  "permissions": [
+    {"effect": "deny", "action": "read", "resource": "/secret/*"},
+    {"effect": "allow", "action": "read", "resource": "*"}, // everything here
+    {"effect": "allow", "action": "shell", "resource": "/usr/bin/make"},
+    {"effect": "allow", "action": "external_directory", "resource": "/data/*"}
+  ],
+  "agent": {"build": {"permission": {"write": {"/out/*": "allow", "z/*": "allow", "a/*": "ask"}}}},
+  "agents": {"plan": {"permissions": [{"effect": "allow", "action": "edit", "resource": "~/plans/*"}]}},
+  "mode": {"plan": {"permission": {"patch": {"/patches/*": "allow"}}}}
+}
+`, `{
+  // The last matching rule decides.
+  "permission": {
+    "read": {"*": "ask", "src/*": "allow", "~/.ssh/*": "deny"},
+    "external_directory": {},
+    "bash": {"cat /tmp/*": "allow"},
+    "edit": "allow",
+  },
+  "permissions": [
+    {"effect": "deny", "action": "read", "resource": "/secret/*"},
+    {"effect": "allow", "action": "read", "resource": "*"}, // everything here
+    {"effect": "allow", "action": "shell", "resource": "/usr/bin/make"}
+  ],
+  "agent": {"build": {"permission": {"write": { "z/*": "allow", "a/*": "ask"}}}},
+  "agents": {"plan": {"permissions": []}},
+  "mode": {"plan": {"permission": {"patch": {}}}}
+}
+`, []string{"$HOME/share/*", "/data/*", "/out/*", "/patches/*", "/tmp/*", "local:C:/data/*", "{env:HOME}/x/*", "~/plans/*"},
+		},
+		{
+			"Antigravity settings", core.HarnessKindAntigravity, "antigravity-cli/settings.json",
+			`{"permissions":{"allow":["read_file(/data/)","write_file(*)","command(cat /data/x)"],"deny":["read_file(/etc/)"]}}`,
+			`{"permissions":{"allow":["write_file(*)","command(cat /data/x)"],"deny":["read_file(/etc/)"]}}`,
+			[]string{"/data/"},
+		},
+		{
+			"Antigravity project", core.HarnessKindAntigravity, "config/projects/default-cli-project.json",
+			`{"id":9007199254740993,"permissionGrants":{"permissionGrants":{"allow":["mcp(a/b)","write_file(/data/)"],"ask":["write_file(/srv/)"]}}}`,
+			`{"id":9007199254740993,"permissionGrants":{"permissionGrants":{"allow":["mcp(a/b)"],"ask":["write_file(/srv/)"]}}}`,
+			[]string{"/data/"},
+		},
+		{
+			"Copilot", core.HarnessKindCopilot, "settings.json",
+			`{"sandbox":{"userPolicy":{"filesystem":{"readwritePaths":["~/cache","./out"],"readonlyPaths":["/ro"],"deniedPaths":["/no"],"platforms":{"linux":{"enumeratePaths":["${HOME}/x"],"deniedPaths":["/no"]}}}}}}`,
+			`{"sandbox":{"userPolicy":{"filesystem":{"readwritePaths":["./out"],"readonlyPaths":["/ro"],"deniedPaths":["/no"],"platforms":{"linux":{"enumeratePaths":[],"deniedPaths":["/no"]}}}}}}`,
+			[]string{"${HOME}/x", "~/cache"},
+		},
+		{
+			"Vibe", core.HarnessKindVibe, "config.toml", `
+[tools.read_file]
+allowlist = ["/tmp/*", "src/*", 'vibe-path-read:directory_recursive:C:\data']
+denylist = ["/etc/*"]
+[tools.edit]
+allowlist_extra = ["~/notes.md"]
+[tools.bash]
+allowlist = ["vibe-path:exact:/data/x"]
+allowlist_extra = ["cat /tmp/x", "/usr/bin/make"]
+`, `
+[tools.read_file]
+allowlist = ["src/*"]
+denylist = ["/etc/*"]
+[tools.edit]
+allowlist_extra = []
+[tools.bash]
+allowlist = []
+allowlist_extra = ["cat /tmp/x", "/usr/bin/make"]
+`, []string{"/data/x", "/tmp/*", `C:\data`, "~/notes.md"},
+		},
+		{
+			"Kimi", core.HarnessKindKimi, "config.toml", `
+[[permission.rules]]
+decision = "allow"
+pattern = "Read(/data/**)"
+[[permission.rules]]
+decision = "deny"
+pattern = "Read(/etc/**)"
+[[permission.rules]]
+decision = "allow"
+tool = "Write"
+match = "~/out/**"
+[[permission.rules]]
+decision = "allow"
+pattern = "Bash(cat /data/x)"
+[permission.allow]
+pattern = "Edit(/one/table)"
+[[permission.ask]]
+pattern = "Write(/srv/**)"
+`, `
+[[permission.rules]]
+decision = "deny"
+pattern = "Read(/etc/**)"
+[[permission.rules]]
+decision = "allow"
+pattern = "Bash(cat /data/x)"
+[[permission.ask]]
+pattern = "Write(/srv/**)"
+`, []string{"/data/**", "/one/table", "~/out/**"},
+		},
+		{
+			"Grok", core.HarnessKindGrok, "config.toml", `
+[permission]
+allow = ["Read(/home/me/**)", "Grep(src/**)", "Bash(cat /home/me/x)", "Read"]
+deny = ["Read(/etc/**)"]
+[[permission.rules]]
+action = "allow"
+tool = "edit"
+pattern = "/data/**"
+[[permission.rules]]
+action = "deny"
+tool = "edit"
+pattern = "/etc/**"
+`, `
+[permission]
+allow = ["Grep(src/**)", "Bash(cat /home/me/x)", "Read"]
+deny = ["Read(/etc/**)"]
+[[permission.rules]]
+action = "deny"
+tool = "edit"
+pattern = "/etc/**"
+`, []string{"/data/**", "/home/me/**"},
+		},
+		{
+			"DSH", core.HarnessKindDsh, core.DshSdkProfilePatchPath, `# mine
+- id: sandbox-policy
+  config:
+    additionalWritableRoots: [/data, !!js "process.env.CACHE"]
+- id: other
+  config:
+    additionalWritableRoots: [/kept]
+`, `# mine
+- id: sandbox-policy
+  config:
+    additionalWritableRoots: [!!js "process.env.CACHE"]
+- id: other
+  config:
+    additionalWritableRoots: [/kept]
+`, []string{"/data"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			home := t.TempDir()
+			path := filepath.Join(home, filepath.FromSlash(test.file))
+			writeFixture(t, path, []byte(test.profile))
+			local := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare}
+			if omitted, err := OmitProfilePathGrants(test.harness, home, &local); err != nil || len(omitted) != 0 || readFixture(t, path) != test.profile {
+				t.Fatalf("a session on the profile's own machine lost %q, %v", omitted, err)
+			}
+			for _, os := range []core.SshHostOs{core.SshHostOsPosix, core.SshHostOsWindows} {
+				writeFixture(t, path, []byte(test.profile))
+				target := core.SshTargetFromSshConnection(&core.SshConnection{Host: "host.test", Os: os})
+				backend := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &target}
+				omitted, err := OmitProfilePathGrants(test.harness, home, &backend)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Equal(omitted, test.omitted) {
+					t.Errorf("omitted %q, want %q", omitted, test.omitted)
+				}
+				staged := readFixture(t, path)
+				if strings.HasSuffix(test.file, ".toml") {
+					var got, want map[string]any
+					if _, err := toml.Decode(staged, &got); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := toml.Decode(test.want, &want); err != nil {
+						t.Fatal(err)
+					}
+					if !reflect.DeepEqual(got, want) {
+						t.Errorf("staged %v\nwant %v", got, want)
+					}
+				} else if staged != test.want {
+					t.Errorf("staged:\n%s\nwant:\n%s", staged, test.want)
+				}
+				if omitted, err := OmitProfilePathGrants(test.harness, home, &backend); err != nil || len(omitted) != 0 || readFixture(t, path) != staged {
+					t.Errorf("a file with nothing to leave out changed: %q, %v", omitted, err)
+				}
+			}
+		})
+	}
+}
+
+// OpenCode replaces {env:…} in the text before it reads it, so a file can be
+// valid for OpenCode and not for Mjolnir. The session must still start.
+func TestAnOpenCodeFileMjolnirCannotReadDoesNotStopTheSession(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "opencode.json")
+	const profile = `{"timeout": {env:TIMEOUT}, "permission": {"read": {"/data/*": "allow"}}}`
+	writeFixture(t, path, []byte(profile))
+	backend := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalPodman}
+	if omitted, err := OmitProfilePathGrants(core.HarnessKindOpenCode, home, &backend); err != nil || len(omitted) != 0 || readFixture(t, path) != profile {
+		t.Fatalf("omitted %q, %v; the file is now %s", omitted, err, readFixture(t, path))
+	}
+}
