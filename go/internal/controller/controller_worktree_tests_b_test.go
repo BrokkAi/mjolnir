@@ -104,6 +104,11 @@ func TestARawCheckoutThatStayedPutGetsNoConversationLine(t *testing.T) {
 	if notice, ok := rawCheckoutDivergenceNotice(directory, recordedRepository(strings.Repeat("a", 40), ctlStr("main")), &live); ok {
 		t.Fatalf("a checkout that stayed put was reported: %q", notice)
 	}
+
+	unborn := checkoutPosition{branch: ctlStr("pages")}
+	if notice, ok := rawCheckoutDivergenceNotice(directory, recordedRepository("", ctlStr("pages")), &unborn); ok {
+		t.Fatalf("a checkout that stayed on a branch with no commit was reported: %q", notice)
+	}
 }
 
 func TestARawCheckoutComparesFullBranchRefsForOriginDeltaCheckpoints(t *testing.T) {
@@ -425,6 +430,21 @@ func TestAConversionPreviewCountsUnpushedCommitsAndDirtyFiles(t *testing.T) {
 	// The destination is a path in the container, joined as the preview joins it.
 	if want := core.Join(workspace, filepath.Base(checkout)); preview.Destination != want {
 		t.Fatalf("destination = %q, want %q", preview.Destination, want)
+	}
+}
+
+// Hard-won: #2517: a branch with no commit stopped the preview of a Move.
+func TestAConversionPreviewDescribesABranchWithNoCommit(t *testing.T) {
+	checkout, _, remote := CheckoutWithNetworkRemote(t)
+	store.TestGit(checkout, []string{"checkout", "-q", "--orphan", "pages"})
+	session := RawSessionOn("local-bare", checkout)
+	executor := &FixtureRemoteExecutor{remote: remote}
+	conversion, err := planRawToWorkspace(&session, executor)
+	requireNoError(t, err)
+	preview, err := rawConversionPreview(&session, &conversion, executor)
+	requireNoError(t, err)
+	if preview.Branch == nil || *preview.Branch != "pages" || preview.UnpushedCommits != 0 || preview.StagedFiles != 1 {
+		t.Fatalf("preview = %+v", preview)
 	}
 }
 

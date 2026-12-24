@@ -5179,6 +5179,7 @@
     "no MCP server named %s is configured; none are configured": "no hay ningún servidor MCP llamado %s configurado; no hay ninguno configurado",
     "no accounting identity exists for that session": "no existe ninguna identidad de contabilidad para esa sesión",
     "no checkpoint · %s": "sin punto de control · %s",
+    "no commits yet": "ningún commit todavía",
     "no compiled DSN": "sin DSN compilado",
     "no configured MCP servers": "no hay servidores MCP configurados",
     "no desktop clipboard is reachable: run Hel in a Wayland session with wl-clipboard installed, or an X11 session with xclip installed": "no hay ningún portapapeles de escritorio accesible: ejecuta Hel en una sesión de Wayland con wl-clipboard instalado, o en una sesión de X11 con xclip instalado",

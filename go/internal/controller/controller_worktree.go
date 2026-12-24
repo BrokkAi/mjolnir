@@ -194,8 +194,10 @@ func (c *Controller) ValidateProjectDirectory(targetID string, directory string,
 	return err
 }
 
-// Validate an existing host-bare checkout on its actual SSH host; it may
-// be a plain directory, just like the original local-bare checkout.
+// Validate a session's own checkout. Work in it can have left its branch with
+// no commit, which a project for a new session on an SSH host may not have. An
+// existing host-bare checkout is checked on its actual SSH host; it may be a
+// plain directory, just like the original local-bare checkout.
 func (c *Controller) validateExistingProjectDirectory(session *core.SessionRecord, targetID string, directory string, executor core.CommandExecutor) error {
 	if locator, ok := session.Target.(core.TargetLocatorSshHostBare); ok && targetID == session.TargetTemplateID {
 		backend, err := targets.BackendLocator(locator, session, &c.Config)
@@ -215,7 +217,29 @@ func (c *Controller) validateExistingProjectDirectory(session *core.SessionRecor
 		_, err = targets.ExecuteChecked(executor, command)
 		return err
 	}
+	if template, ok := c.Config.Targets[targetID].(core.TargetTemplateSshBare); ok {
+		return validateSSHProject(&template, directory, true, executor)
+	}
 	return c.ValidateProjectDirectory(targetID, directory, executor)
+}
+
+// validateSSHProject checks a repository on an SSH host. unbornAllowed accepts
+// one whose branch has no commit; a damaged HEAD is refused either way.
+func validateSSHProject(template *core.TargetTemplateSshBare, directory string, unbornAllowed bool, executor core.CommandExecutor) error {
+	ssh := core.SshTargetFromSshConnection(&template.SSH)
+	projectGit := workerstaging.NewProjectGit(executor, &ssh)
+	if err := projectGit.Validate(directory); err != nil {
+		var withoutHead core.ProjectWithoutGitHeadError
+		if !unbornAllowed || !errors.As(err, &withoutHead) {
+			return err
+		}
+		// The executor carries the Git commands to the host.
+		if _, positionErr := readCheckoutPosition(projectGit.Executor(), core.ManagedWorktreeTargetLocal{}, directory, true); positionErr != nil {
+			return errors.Join(err, positionErr)
+		}
+	}
+	_, err := core.ResolveLocalRepository(directory, projectGit.Executor())
+	return err
 }
 
 // Verify a bare project, and say whether it is a plain folder. Only a
@@ -238,15 +262,7 @@ func (c *Controller) classifyProjectDirectory(targetID string, directory string,
 		}
 		return resolved.PlainDirectory, nil
 	case core.TargetTemplateSshBare:
-		ssh := core.SshTargetFromSshConnection(&template.SSH)
-		projectGit := workerstaging.NewProjectGit(executor, &ssh)
-		if err := projectGit.Validate(directory); err != nil {
-			return false, err
-		}
-		if _, err := core.ResolveLocalRepository(directory, projectGit.Executor()); err != nil {
-			return false, err
-		}
-		return false, nil
+		return false, validateSSHProject(&template, directory, false, executor)
 	default:
 		return false, errors.New("project directory validation requires a bare target")
 	}
@@ -1746,9 +1762,11 @@ func rawConversionPreviewWithCheckout(session *core.SessionRecord, conversion *r
 	if err != nil {
 		return core.RawConversionPreview{}, err
 	}
-	unpushedCommits, err := unpushedCommitCount(executor, checkoutPath)
-	if err != nil {
-		return core.RawConversionPreview{}, err
+	var unpushedCommits uint64
+	if position.headCommit != "" {
+		if unpushedCommits, err = unpushedCommitCount(executor, checkoutPath); err != nil {
+			return core.RawConversionPreview{}, err
+		}
 	}
 	dirty, err := worktreeDirtyFileCounts(executor, checkoutPath)
 	if err != nil {
@@ -2109,7 +2127,8 @@ func untrackedBytes(executor core.CommandExecutor, checkoutPath string) (uint64,
 	return total, nil
 }
 
-// Where a checkout stands: its head commit and, unless detached, its branch.
+// Where a checkout stands: its head commit and, unless detached, its branch. A
+// branch with no commits yet has an empty head commit.
 type checkoutPosition struct {
 	headCommit string
 	branch     *string
@@ -2124,16 +2143,18 @@ func readCheckoutPosition(executor core.CommandExecutor, target core.ManagedWork
 		command := managedGitCommand(core.SshTrafficClassControl, target, directory, args, purpose)
 		return executor.Execute(&command)
 	}
-	headOutput, err := run([]string{"rev-parse", "HEAD"}, "resolve checkout head commit")
+	headOutput, err := run([]string{"rev-parse", "--verify", "--quiet", "HEAD"}, "resolve checkout head commit")
 	if err != nil {
 		return checkoutPosition{}, err
 	}
-	headCommit, err := commandStdout(headOutput, "resolve checkout head commit")
-	if err != nil {
-		return checkoutPosition{}, err
+	var headCommit string
+	if headOutput.Status != 1 {
+		if headCommit, err = commandStdout(headOutput, "resolve checkout head commit"); err != nil {
+			return checkoutPosition{}, err
+		}
 	}
 	branchArgs := []string{"symbolic-ref", "--quiet", "--short", "HEAD"}
-	if fullBranchRef {
+	if fullBranchRef || headCommit == "" {
 		branchArgs = []string{"symbolic-ref", "--quiet", "HEAD"}
 	}
 	branchOutput, err := run(branchArgs, "resolve checkout branch")
@@ -2148,9 +2169,21 @@ func readCheckoutPosition(executor core.CommandExecutor, target core.ManagedWork
 			return checkoutPosition{}, fmt.Errorf("checkout branch was not UTF-8: %w", err)
 		}
 		trimmed := strings.TrimSpace(text)
+		if headCommit == "" {
+			name, isBranch := strings.CutPrefix(trimmed, "refs/heads/")
+			if !isBranch {
+				return checkoutPosition{}, fmt.Errorf("the checkout at %s has a HEAD that names %s, which does not exist and is not a branch", directory, trimmed)
+			}
+			if !fullBranchRef {
+				trimmed = name
+			}
+		}
 		branch = &trimmed
 	// A detached head reports no branch rather than failing.
 	case 1, 128:
+		if headCommit == "" {
+			return checkoutPosition{}, fmt.Errorf("the checkout at %s has a damaged HEAD: %s", directory, strings.TrimSpace(lossyText(branchOutput.Stderr)))
+		}
 	default:
 		return checkoutPosition{}, fmt.Errorf("resolve checkout branch failed with status %d: %s", branchOutput.Status, strings.TrimSpace(lossyText(branchOutput.Stderr)))
 	}
@@ -2241,11 +2274,13 @@ func rawCheckoutDivergenceNotice(directory string, recorded *core.RepositoryMeta
 	if recorded == nil {
 		return l10n.Message{}, false
 	}
-	if recorded.HeadCommit == "" ||
+	// A branch with no commit yet is a position too; only a record that names
+	// neither a commit nor a branch has nothing to compare.
+	if (recorded.HeadCommit == "" && recorded.Branch == nil) ||
 		(recorded.HeadCommit == live.headCommit && optionalStringsEqual(recorded.Branch, live.branch)) {
 		return l10n.Message{}, false
 	}
-	from, to := shortCommit(recorded.HeadCommit), shortCommit(live.headCommit)
+	from, to := noticeCommit(recorded.HeadCommit), noticeCommit(live.headCommit)
 	// Each end is on a branch or detached: four whole sentences.
 	switch {
 	case recorded.Branch != nil && live.branch != nil:
@@ -2260,6 +2295,15 @@ func rawCheckoutDivergenceNotice(directory string, recorded *core.RepositoryMeta
 	}
 	return l10n.Msg("The working tree at %s moved from %s (detached) to %s (detached) while this session was stopped.",
 		directory, from, to), true
+}
+
+// noticeCommit is a checkout's commit as a notice shows it: a short ID, or
+// words when its branch has no commit.
+func noticeCommit(headCommit string) any {
+	if headCommit == "" {
+		return l10n.Msg("no commits yet")
+	}
+	return shortCommit(headCommit)
 }
 
 func shortCommit(headCommit string) string {
