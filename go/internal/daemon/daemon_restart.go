@@ -459,9 +459,9 @@ func containerUpgradeGuidance(err error, phase store.SessionRestartPhase) error 
 	}
 	commands := strings.Join(missing.Commands, ", ")
 	if phase == store.SessionRestartPhaseRecreatingContainer {
-		return core.RefusalPreconditionf("The new image %s has no working copy of these commands: %s. The replacement has already started, so this upgrade cannot be cancelled, and a retry uses the same image. The session's storage was kept. To end the upgrade, copy the files you need and destroy the session", missing.Image, commands).Wrap(err)
+		return core.RefusalPreconditionf("In the new image %s, Mjolnir found no working copy of these commands: %s. Mjolnir looks for them only in the directories on the container's PATH, which can come from the session's old container. The replacement has already started, so this upgrade cannot be cancelled, and a retry uses the same image. The session's storage was kept. To end the upgrade, copy the files you need and destroy the session", missing.Image, commands).Wrap(err)
 	}
-	return core.RefusalPreconditionf("The new image %s must contain a working copy of each of these commands: %s. A command that exists only on one of the session's mounts is not enough. Cancel this upgrade, add the commands to the image, then upgrade again", missing.Image, commands).Wrap(err)
+	return core.RefusalPreconditionf("The new image %s must contain a working copy of each of these commands: %s. A command that exists only on one of the session's mounts is not enough. Mjolnir looks for them only in the directories on the container's PATH, which can come from the session's old container. Cancel this upgrade, make the commands available there, then upgrade again", missing.Image, commands).Wrap(err)
 }
 
 func (r *RuntimeState) upgradeContainerAdmitted(ctx context.Context, sessionAdmission *core.SessionAdmission, loaded *controller.Controller, control LifecycleControl, intent store.SessionRestartIntent, prepared *controller.PreparedWorker) (daemonLifecycleResult, error) {

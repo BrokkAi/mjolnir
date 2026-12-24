@@ -381,6 +381,14 @@ func TestUpgradeShedsEnvironmentTheSessionNowDeliversFromASecretReference(t *tes
 	if text := strings.Join(args, " "); !strings.Contains(text, "--env PATH=/usr/bin ") || strings.Contains(text, "MODE") {
 		t.Fatalf("image check arguments %q", args)
 	}
+	// The image may have a command that this PATH hides, so a report names it.
+	_, err = retained.RunInPreparedImage("true", &testExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+		return core.CommandOutput{Status: 127, Stderr: []byte("executable file `sh` not found in $PATH")}, nil
+	}})
+	var missing *MissingImageCommands
+	if !errors.As(err, &missing) || missing.SearchPath != "/usr/bin" || !strings.Contains(err.Error(), "/usr/bin") {
+		t.Fatalf("missing shell reported as %v", err)
+	}
 }
 
 func TestRetainedContainerRejectsASecurityOptionTheReplacementWouldDrop(t *testing.T) {

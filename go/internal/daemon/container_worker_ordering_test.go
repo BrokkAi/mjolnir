@@ -162,9 +162,9 @@ func checkContainerWorkerUpload(t *testing.T, mode string) {
 	missing := map[string]string{"no-tools": "tar, flock, mkdir", "no-sh": "sh", "no-uname": "uname", "committed-image-without-uname": "uname"}[mode]
 	if missing != "" {
 		startupTestWaitUntil(t, daemonTestWait, "refusal", func() bool { return !fencedLifecycleRunning(state, id) })
-		guidance := "The new image " + plan.TargetImage + " must contain a working copy of each of these commands: " + missing + ". A command that exists only on one of the session's mounts is not enough. Cancel this upgrade, add the commands to the image, then upgrade again"
+		guidance := "The new image " + plan.TargetImage + " must contain a working copy of each of these commands: " + missing + ". A command that exists only on one of the session's mounts is not enough. Mjolnir looks for them only in the directories on the container's PATH, which can come from the session's old container. Cancel this upgrade, make the commands available there, then upgrade again"
 		if committed {
-			guidance = "The new image " + plan.TargetImage + " has no working copy of these commands: " + missing + ". The replacement has already started, so this upgrade cannot be cancelled, and a retry uses the same image. The session's storage was kept. To end the upgrade, copy the files you need and destroy the session"
+			guidance = "In the new image " + plan.TargetImage + ", Mjolnir found no working copy of these commands: " + missing + ". Mjolnir looks for them only in the directories on the container's PATH, which can come from the session's old container. The replacement has already started, so this upgrade cannot be cancelled, and a retry uses the same image. The session's storage was kept. To end the upgrade, copy the files you need and destroy the session"
 		}
 		reference := withOwner(state, func(owner *runtimeStateOwner) string { return owner.lifecycle[id].operationID })
 		completion, err := state.waitSessionLifecycle(ctx, client.LifecycleReceipt{SessionID: id, OperationID: reference})

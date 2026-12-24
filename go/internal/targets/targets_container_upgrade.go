@@ -1188,11 +1188,17 @@ mkdir -p /var/lib/hel && test -w /var/lib/hel || { echo "the container's user ca
 type MissingImageCommands struct {
 	Image    string
 	Commands []string
-	cause    error
+	// SearchPath is the PATH from the old container that the check used, empty
+	// when it used the image's own.
+	SearchPath string
+	cause      error
 }
 
 func (m *MissingImageCommands) Error() string {
 	text := fmt.Sprintf("image %s has no working copy of: %s", m.Image, strings.Join(m.Commands, ", "))
+	if m.SearchPath != "" {
+		text += " (searched the old container's PATH: " + m.SearchPath + ")"
+	}
 	if m.cause != nil {
 		text += ": " + m.cause.Error()
 	}
@@ -1242,15 +1248,30 @@ func (r *RetainedContainer) RunInPreparedImage(script string, executor core.Comm
 		return nil, errors.New("container image has not been prepared")
 	}
 	options := []string{"--pull=never"}
+	path := r.SearchPath()
+	if path != "" {
+		options = append(options, "--env", "PATH="+path)
+	}
 	if r.user != "" {
 		options = append(options, "--user", r.user)
 	}
+	output, err := r.runImageCheck(&host, options, script, executor)
+	if missing, ok := err.(*MissingImageCommands); ok {
+		missing.SearchPath = path
+	}
+	return output, err
+}
+
+// SearchPath is the PATH that the replacement takes over from the old
+// container, empty when it has none and the image's own applies.
+func (r *RetainedContainer) SearchPath() string {
+	path := ""
 	for _, assignment := range r.environment {
-		if strings.HasPrefix(assignment, "PATH=") {
-			options = append(options, "--env", assignment)
+		if value, found := strings.CutPrefix(assignment, "PATH="); found {
+			path = value
 		}
 	}
-	return r.runImageCheck(&host, options, script, executor)
+	return path
 }
 
 // pullTargetImage downloads the target image and records its immutable

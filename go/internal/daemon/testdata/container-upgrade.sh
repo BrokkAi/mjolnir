@@ -70,7 +70,7 @@ case "$*" in
         sha256sum hel ;;
     *"uname -sm") echo Linux x86_64 ;;
     *'source=$1; temporary=$2; destination=$3'*) [ -f pin ] || exit 75 ;;
-    *'df '*) echo 999999999 ;;
+    *'df -'[BP]*) echo 999999999 ;;
     "cp "*)
         echo x >>upload
         hold release
