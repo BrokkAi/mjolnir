@@ -149,6 +149,7 @@ func (d *GitIdentityDialog) prepareDialogState() {
 	values := []string{d.name.String(), d.email.String()}
 	form := &d.form
 	form.TrackDraft(values)
+	form.SetDismissalEnabled(!d.saving)
 	form.SetDismissActions([]GitIdentityControl{GitIdentityControlSkip})
 	form.SetSubmit(GitIdentityControlName, GitIdentityControlSave)
 	form.SetSubmit(GitIdentityControlEmail, GitIdentityControlSave)
@@ -300,6 +301,10 @@ func (d *DashboardState) resumeAfterGitIdentity(resume GitIdentityResume) {
 
 func (d *DashboardState) handleGitIdentityEvent(event tea.Msg, dialog GitIdentityDialog) DashboardAction {
 	if dialog.saving {
+		// The text still scrolls; nothing else may change until the save ends.
+		if gitIdentityScrolls(event) {
+			dialog.form.Handle(event)
+		}
 		d.lastEventConsumed = true
 		d.mode = ModeGitIdentity{&dialog}
 		return DashboardActionNone{}
@@ -333,6 +338,7 @@ func (d *DashboardState) handleGitIdentityEvent(event tea.Msg, dialog GitIdentit
 		}
 		dialog.saving = true
 		dialog.error = nil
+		dialog.form.RevealTop()
 		action := DashboardActionSaveGitIdentity{Name: dialog.name.String(), Email: dialog.email.String()}
 		d.mode = ModeGitIdentity{&dialog}
 		return action
@@ -345,6 +351,19 @@ func (d *DashboardState) handleGitIdentityEvent(event tea.Msg, dialog GitIdentit
 	}
 	d.mode = ModeGitIdentity{&dialog}
 	return DashboardActionNone{}
+}
+
+// gitIdentityScrolls reports whether event is one that scrolls a form's body:
+// Page Up, Page Down or the wheel.
+func gitIdentityScrolls(event tea.Msg) bool {
+	switch event := event.(type) {
+	case tea.MouseWheelMsg:
+		return true
+	case tea.KeyPressMsg:
+		code := chat.KeyPressCode(event)
+		return code == tea.KeyPgUp || code == tea.KeyPgDown
+	}
+	return false
 }
 
 func renderGitIdentityDialog(frame *chat.Frame, area uv.Rectangle, dialog *GitIdentityDialog, surfaces *chat.FrameSurfaces) {
@@ -385,7 +404,9 @@ func renderGitIdentityDialog(frame *chat.Frame, area uv.Rectangle, dialog *GitId
 	var focusedRow *chat.RowRange
 	for index, field := range fields {
 		fieldStart = max(fieldStart, chat.RawLine(field.label).Width()+1)
-		if form.IsFocused(field.id) {
+		// Saving disables the buttons, which can move the focus to a field.
+		// That must not scroll the status away.
+		if !dialog.saving && form.IsFocused(field.id) {
 			focusedRow = &chat.RowRange{Start: fieldsTop + index, End: fieldsTop + index + 1}
 		}
 	}

@@ -198,6 +198,50 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? pale
 
 
 
+=== identity: a second save shows its status (60x9) ===
+
+     Incre                                        y 9).
+            ╭ × Set up Git identity ───────────╮
+            │Saving Git identity…              │
+            │                                  │
+            │  Skip     Save                   │
+            ╰ PgUp/PgDn scroll ────────────────╯
+
+
+
+=== identity: other keys leave the status in view (60x9) ===
+
+     Incre                                        y 9).
+            ╭ × Set up Git identity ───────────╮
+            │Saving Git identity…              │
+            │                                  │
+            │  Skip     Save                   │
+            ╰ PgUp/PgDn scroll ────────────────╯
+
+
+
+=== identity: Page Down while saving (60x9) ===
+
+     Incre                                        y 9).
+            ╭ × Set up Git identity ───────────╮
+            │Git on this host has no commit    │
+            │author, so sessions cannot commit.│
+            │  Skip     Save                   │
+            ╰ PgUp/PgDn scroll ────────────────╯
+
+
+
+=== identity: the wheel while saving (60x9) ===
+
+     Incre                                        y 9).
+            ╭ × Set up Git identity ───────────╮
+            │                                  │
+            │Git on this host has no commit    │
+            │  Skip     Save                   │
+            ╰ PgUp/PgDn scroll ────────────────╯
+
+
+
 === identity: typing returns to the field (60x9) ===
 
      Incre                                        y 9).
@@ -402,4 +446,106 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
          │                       │~/caches-7/    ││
          │Enter attaches/accepts │~/caches-8/    ││
          │  Cancel     Save      ╰───────────────╯│
+         ╰ PgUp/PgDn scroll ──────────────────────╯
+
+
+
+=== container: no completions without their field (60x15) ===
+
+     In                                              5).
+         ╭ × Edit container size and mounts ──────╮
+         │Session: ACP pretty name                │
+         │Replace the container where supported,  │
+         │or save for its next creation.          │
+         │                                        │
+         │CPUs:                                   │
+         │Memory (GiB):                           │
+         │Empty keeps the target's value.         │
+         │Enter attaches/accepts · Space edits · d│
+         │  Cancel     Save                       │
+         ╰ PgUp/PgDn scroll ──────────────────────╯
+
+
+
+=== container: Down brings back the field and its completions (60x15) ===
+
+     In                                              5).
+         ╭ × Edit container size ╭ matches ──────╮╮
+         │Memory (GiB):          │~/caches-1/    ││
+         │Empty keeps the target'│~/caches-2/    ││
+         │                       │~/caches-3/    ││
+         │Attached directories   │~/caches-4/    ││
+         │/srv/data -> /mnt/data │~/caches-5/    ││
+         │                       │~/caches-6/    ││
+         │Attach host directory: │~/caches-7/    ││
+         │Enter attaches/accepts │~/caches-8/    ││
+         │  Cancel     Save      ╰───────────────╯│
+         ╰ PgUp/PgDn scroll ──────────────────────╯
+
+
+
+=== container: asking for completions returns to the field (60x15) ===
+
+     In                                              5).
+         ╭ × Edit container size and mounts ──────╮
+         │Memory (GiB):                           │
+         │Empty keeps the target's value.         │
+         │                                        │
+         │Attached directories                    │
+         │/srv/data -> /mnt/data · cow            │
+         │                                        │
+         │Attach host directory: ~/caches         │
+         │Enter attaches/accepts ╭ completing ───╮│
+         │  Cancel     Save      │Completing…    ││
+         ╰ PgUp/PgDn scroll ─────╰───────────────╯╯
+
+
+
+=== container: completions return to the field (60x15) ===
+
+     In                                              5).
+         ╭ × Edit container size ╭ matches ──────╮╮
+         │Memory (GiB):          │~/caches-0/    ││
+         │Empty keeps the target'│~/caches-1/    ││
+         │                       │~/caches-2/    ││
+         │Attached directories   │~/caches-3/    ││
+         │/srv/data -> /mnt/data │~/caches-4/    ││
+         │                       │~/caches-5/    ││
+         │Attach host directory: │~/caches-6/    ││
+         │Enter attaches/accepts │~/caches-7/    ││
+         │  Cancel     Save      ╰───────────────╯│
+         ╰ PgUp/PgDn scroll ──────────────────────╯
+
+
+
+=== container: opening the access list returns to its field (60x15) ===
+
+     In                                              5).
+         ╭ × Edit container size and mounts ──────╮
+         │                                        │
+         │╭ Access ──────────────────────────────╮│
+         ││ro · read-only                        ││
+         ││cow · container-private copy-on-write ││
+         ││rw · writes reach the host directory  ││
+         │╰──────────────────────────────────────╯│
+         │Access: ro · read-only ▾                │
+         │Enter attaches/accepts · Space edits · d│
+         │  Cancel     Save                       │
+         ╰ PgUp/PgDn scroll ──────────────────────╯
+
+
+
+=== container: no access list without its field (60x15) ===
+
+     In                                              5).
+         ╭ × Edit container size and mounts ──────╮
+         │Empty keeps the target's value.         │
+         │                                        │
+         │Attached directories                    │
+         │/srv/data -> /mnt/data · cow            │
+         │                                        │
+         │Attach host directory: ~/caches         │
+         │Container destination:                  │
+         │Enter attaches/accepts · Space edits · d│
+         │  Cancel     Save                       │
          ╰ PgUp/PgDn scroll ──────────────────────╯

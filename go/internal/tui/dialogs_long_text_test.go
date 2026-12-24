@@ -3,6 +3,7 @@ package tui
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -76,6 +77,40 @@ func TestGoldenTuiDialogLongText(t *testing.T) {
 	identity.HandleKey(key(tea.KeyEnter))
 	identity.ApplyGitIdentitySave(client.GitIdentity{}, errors.New(failure))
 	state("identity: a failure comes into view", identity, 60, 9)
+	for !identity.mode.(ModeGitIdentity).form.IsFocused(GitIdentityControlSave) {
+		identity.HandleKey(key(tea.KeyTab))
+	}
+	identity.HandleKey(key(tea.KeyEnter))
+	drawn(identity, 60, 9)
+	state("identity: a second save shows its status", identity, 60, 9)
+	saving := func() GitIdentityControl {
+		t.Helper()
+		mode, ok := identity.mode.(ModeGitIdentity)
+		if !ok || !mode.saving || mode.form.ConfirmationOpen() {
+			t.Fatalf("the save does not hold the dialog: %#v", identity.mode)
+		}
+		focused, _ := mode.form.Focused()
+		return focused
+	}
+	focused := saving()
+	for _, event := range []tea.KeyPressMsg{
+		key(tea.KeyTab), key(tea.KeyDown), key(tea.KeyEscape), key(tea.KeyEnter), key('x'),
+	} {
+		if action := identity.HandleKey(event); !reflect.DeepEqual(action, DashboardActionNone{}) {
+			t.Fatalf("%v while saving: %#v", event, action)
+		}
+		if now := saving(); now != focused {
+			t.Fatalf("%v while saving moved the focus from %v to %v", event, focused, now)
+		}
+	}
+	state("identity: other keys leave the status in view", identity, 60, 9)
+	identity.HandleKey(key(tea.KeyPgDown))
+	state("identity: Page Down while saving", identity, 60, 9)
+	identity.HandleMouse(tea.MouseWheelMsg{X: 20, Y: 4, Button: tea.MouseWheelUp})
+	state("identity: the wheel while saving", identity, 60, 9)
+	saving()
+	identity.ApplyGitIdentitySave(client.GitIdentity{}, errors.New(failure))
+	identity.HandleKey(key(tea.KeyTab))
 	identity.HandleKey(key('b'))
 	state("identity: typing returns to the field", identity, 60, 9)
 	state("identity: the whole failure", identity, 80, 24)
@@ -127,6 +162,37 @@ func TestGoldenTuiDialogLongText(t *testing.T) {
 	drawn(container, 60, 15)
 	container.HandleKey(key(tea.KeyPgDown))
 	state("container: Page Down moves in the open completions", container, 60, 15)
+	wheelAway := func() {
+		for range 20 {
+			container.HandleMouse(tea.MouseWheelMsg{X: 12, Y: 3, Button: tea.MouseWheelUp})
+		}
+	}
+	wheelAway()
+	state("container: no completions without their field", container, 60, 15)
+	container.HandleKey(key(tea.KeyDown))
+	state("container: Down brings back the field and its completions", container, 60, 15)
+	container.HandleKey(key(tea.KeyEscape))
+	wheelAway()
+	drawn(container, 60, 15)
+	container.HandleKey(dialogsControlKey(' '))
+	state("container: asking for completions returns to the field", container, 60, 15)
+	container.HandleKey(key(tea.KeyPgUp))
+	container.HandleKey(key(tea.KeyPgUp))
+	drawn(container, 60, 15)
+	container.ApplyPathCompletions(container.PathInputContext(), "~/caches", core.PathCompletion{Candidates: candidates})
+	state("container: completions return to the field", container, 60, 15)
+	container.HandleKey(key(tea.KeyEscape))
+	for containerEditor(t, container).focused() != ContainerEditFocusAccess {
+		container.HandleKey(key(tea.KeyTab))
+	}
+	drawn(container, 60, 15)
+	container.HandleKey(key(tea.KeyPgUp))
+	container.HandleKey(key(tea.KeyPgUp))
+	drawn(container, 60, 15)
+	container.HandleKey(key(tea.KeyEnter))
+	state("container: opening the access list returns to its field", container, 60, 15)
+	wheelAway()
+	state("container: no access list without its field", container, 60, 15)
 
 	core.AssertGolden(t, "testdata", "tui-dialog-long-text", strings.TrimRight(output.String(), "\n"))
 }
