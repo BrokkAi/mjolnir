@@ -79,7 +79,8 @@ type WorkerClock struct {
 }
 
 // NewWorkerClock is the clock of a worker that read workerMs between sentMs
-// and receivedMs.
+// and receivedMs. A sentMs that is too early or a receivedMs that is too late
+// makes the bounds wider, never wrong.
 func NewWorkerClock(sentMs, workerMs, receivedMs int64) WorkerClock {
 	return WorkerClock{
 		earliest: core.SaturatingSubInt64(sentMs, workerMs),

@@ -314,7 +314,7 @@ func TestAWorkersImminentTurnSurvivesClockSkew(t *testing.T) {
 			state.IdleSinceMs = &workerNow
 			state.LastACPActivityAtMs = &workerNow
 			state.TurnImminent = imminent
-			attachment, err := relay.decodeAttachment(core.RelayRequestAttach{AfterDigest: "digest"}, core.RelayResponsePayloadAttached{State: state, ThroughDigest: "digest"})
+			attachment, err := relay.decodeAttachment(core.RelayRequestAttach{AfterDigest: "digest"}, smReply(core.RelayResponsePayloadAttached{State: state, ThroughDigest: "digest"}))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -348,7 +348,7 @@ func TestAWorkersHoldSurvivesClockSkew(t *testing.T) {
 			view := smViewAtOrdinal(7)
 			state := *view.Snapshot.Operational.Get()
 			state.WorkLiveness = &core.WorkLiveness{CompletedOrdinal: 20, Alive: 1, CheckedAtMs: uint64(workerNow), WaitedOut: &waitedOut}
-			attachment, err := relay.decodeAttachment(core.RelayRequestAttach{AfterDigest: "digest"}, core.RelayResponsePayloadAttached{State: state, ThroughDigest: "digest"})
+			attachment, err := relay.decodeAttachment(core.RelayRequestAttach{AfterDigest: "digest"}, smReply(core.RelayResponsePayloadAttached{State: state, ThroughDigest: "digest"}))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -388,7 +388,7 @@ func TestHarnessSilenceSurvivesClockSkew(t *testing.T) {
 					LastACPActivityAtMs: &last, Activity: activity},
 				ThroughDigest: "digest", StateDigest: &digest, WorkerTimeMs: &workerNow,
 			}
-			attachment, err := relay.decodeAttachment(relay.attachRequest(0, "digest"), answer)
+			attachment, err := relay.decodeAttachment(relay.attachRequest(0, "digest"), smReply(answer))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -409,7 +409,7 @@ func TestHarnessSilenceSurvivesClockSkew(t *testing.T) {
 			// much later the answer that says so.
 			later := workerNow + time.Hour.Milliseconds()
 			attachment, err = relay.decodeAttachment(relay.attachRequest(0, "digest"),
-				core.RelayResponsePayloadAttachedWithKnownState{ThroughDigest: "digest", WorkerTimeMs: &later})
+				smReply(core.RelayResponsePayloadAttachedWithKnownState{ThroughDigest: "digest", WorkerTimeMs: &later}))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -422,8 +422,8 @@ func TestHarnessSilenceSurvivesClockSkew(t *testing.T) {
 	// An older worker sends no time, so its own times are used as they are.
 	relay := &RelayClient{protocolVersion: core.RelayProtocolVersion}
 	last := core.EpochMillis()
-	attachment, err := relay.decodeAttachment(core.RelayRequestAttach{AfterDigest: "digest"}, core.RelayResponsePayloadAttached{
-		State: core.RelayOperationalState{LastACPActivityAtMs: &last}, ThroughDigest: "digest"})
+	attachment, err := relay.decodeAttachment(core.RelayRequestAttach{AfterDigest: "digest"}, smReply(core.RelayResponsePayloadAttached{
+		State: core.RelayOperationalState{LastACPActivityAtMs: &last}, ThroughDigest: "digest"}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -479,8 +479,6 @@ func TestReplayedFailuresAreRecentByThisHostsClock(t *testing.T) {
 			}
 			relay := &RelayClient{protocolVersion: core.RelayProtocolVersion}
 			session.Client = relay
-			request := relay.attachRequest(cursor.Ordinal, cursor.Digest)
-			relay.attachSentAtMs -= (outbound + inbound).Milliseconds()
 			workerNow := time.Now().Add(c.skew)
 			event := core.RelayEvent{Format: core.RelayEventFormatV2, Ordinal: cursor.Ordinal + 1, CommandID: &command,
 				RecordedAtMs: workerNow.Add(-age).UnixMilli(),
@@ -495,7 +493,9 @@ func TestReplayedFailuresAreRecentByThisHostsClock(t *testing.T) {
 				workerMs := workerNow.Add(-inbound).UnixMilli()
 				answer.WorkerTimeMs = &workerMs
 			}
-			attachment, err := relay.decodeAttachment(request, answer)
+			reply := smReply(answer)
+			reply.sentMs -= (outbound + inbound).Milliseconds()
+			attachment, err := relay.decodeAttachment(relay.attachRequest(cursor.Ordinal, cursor.Digest), reply)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -600,11 +600,11 @@ func TestAnOlderWorkersSettleEndsWithoutANewState(t *testing.T) {
 	attached := func(relay *RelayClient, settled int64) *core.RelayOperationalState {
 		t.Helper()
 		stateDigest := digest
-		attachment, err := relay.decodeAttachment(core.RelayRequestAttach{AfterDigest: "digest"}, core.RelayResponsePayloadAttached{
+		attachment, err := relay.decodeAttachment(core.RelayRequestAttach{AfterDigest: "digest"}, smReply(core.RelayResponsePayloadAttached{
 			State:         core.RelayOperationalState{TaskSettledAtMs: &settled},
 			ThroughDigest: "digest",
 			StateDigest:   &stateDigest,
-		})
+		}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -614,7 +614,7 @@ func TestAnOlderWorkersSettleEndsWithoutANewState(t *testing.T) {
 		t.Helper()
 		known := digest
 		attachment, err := relay.decodeAttachment(core.RelayRequestAttach{AfterDigest: "digest", KnownStateDigest: &known},
-			core.RelayResponsePayloadAttachedWithKnownState{ThroughDigest: "digest"})
+			smReply(core.RelayResponsePayloadAttachedWithKnownState{ThroughDigest: "digest"}))
 		if err != nil {
 			t.Fatal(err)
 		}

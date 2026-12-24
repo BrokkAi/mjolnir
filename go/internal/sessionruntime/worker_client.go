@@ -192,8 +192,6 @@ type RelayClient struct {
 	// connection and its digest. A protocol-57 worker skips resending a state
 	// that matches it.
 	knownState *knownRelayState
-	// attachSentAtMs is when this host made the attach request in progress.
-	attachSentAtMs int64
 	// handshakeComplete is whether the relay handshake has finished. An
 	// unestablished proxy dropped on connect cancellation has no protocol
 	// stream to drain, so Close stops its process group immediately instead of

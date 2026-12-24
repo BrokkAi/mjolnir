@@ -39,8 +39,8 @@ func (a *rawRelayAttach) finishPayload() (core.RelayResponsePayload, error) {
 	if err != nil {
 		return nil, err
 	}
-	workerTimeMs := core.EpochMillis()
 	if a.knownStateDigest != nil && *a.knownStateDigest == digest {
+		workerTimeMs := core.EpochMillis()
 		return core.RelayResponsePayloadAttachedWithKnownState{
 			Events:         page.events,
 			ThroughOrdinal: page.throughOrdinal,
@@ -51,6 +51,7 @@ func (a *rawRelayAttach) finishPayload() (core.RelayResponsePayload, error) {
 	if err := core.EnsureSerializedBudget(a.state, core.RelayStateByteBudget, "relay operational state"); err != nil {
 		return nil, err
 	}
+	workerTimeMs := core.EpochMillis()
 	return core.RelayResponsePayloadAttached{
 		State:          a.state,
 		Events:         page.events,

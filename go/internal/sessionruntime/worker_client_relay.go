@@ -325,11 +325,14 @@ func (c *RelayClient) LatestDigest() string { return c.latestDigest }
 
 func (c *RelayClient) Attach(ctx context.Context, afterOrdinal uint64, afterDigest string) (client.RelayAttachment, error) {
 	request := c.attachRequest(afterOrdinal, afterDigest)
-	response, err := c.CallWithTimeout(ctx, request, relayHistoryTimeout)
+	replies, err := c.CallMany(ctx, []core.RelayRequest{request})
 	if err != nil {
 		return client.RelayAttachment{}, err
 	}
-	return c.decodeAttachment(request, response)
+	if err := replies[0].Err; err != nil {
+		return client.RelayAttachment{}, fmt.Errorf("relay %s could not perform attach: %w", c.relayVersion, err)
+	}
+	return c.decodeAttachment(request, replies[0])
 }
 
 // receivedState is a state the worker sent, with what this connection adds
@@ -367,15 +370,6 @@ func activityOnThisClock(state core.RelayOperationalState, clock client.WorkerCl
 	return state
 }
 
-// workerClock is the clock of the worker that answered the attach request in
-// progress with workerMs.
-func (c *RelayClient) workerClock(workerMs *int64) client.WorkerClock {
-	if workerMs == nil {
-		return client.WorkerClock{}
-	}
-	return client.NewWorkerClock(c.attachSentAtMs, *workerMs, core.EpochMillis())
-}
-
 // turnImminentOf is the worker's own TurnImminent, or the answer for an older
 // worker that publishes only when the task settled. That time is from the
 // worker's clock and is compared with this host's, so clock skew can end the
@@ -390,7 +384,6 @@ func turnImminentOf(state *core.RelayOperationalState, nowMs int64) bool {
 }
 
 func (c *RelayClient) attachRequest(afterOrdinal uint64, afterDigest string) core.RelayRequest {
-	c.attachSentAtMs = core.EpochMillis()
 	var knownStateDigest *string
 	if c.protocolVersion >= core.RelayStateDigestProtocol && c.knownState != nil {
 		digest := c.knownState.Digest
@@ -403,7 +396,7 @@ func (c *RelayClient) attachRequest(afterOrdinal uint64, afterDigest string) cor
 	}
 }
 
-func (c *RelayClient) decodeAttachment(request core.RelayRequest, response core.RelayResponsePayload) (client.RelayAttachment, error) {
+func (c *RelayClient) decodeAttachment(request core.RelayRequest, reply RelayReply) (client.RelayAttachment, error) {
 	attach, ok := request.(core.RelayRequestAttach)
 	if !ok {
 		return client.RelayAttachment{}, errors.New("expected attach request")
@@ -415,9 +408,9 @@ func (c *RelayClient) decodeAttachment(request core.RelayRequest, response core.
 		throughDigest  string
 		clock          client.WorkerClock
 	)
-	switch response := response.(type) {
+	switch response := reply.Value.(type) {
 	case core.RelayResponsePayloadAttached:
-		clock = c.workerClock(response.WorkerTimeMs)
+		clock = reply.workerClock(response.WorkerTimeMs)
 		state = core.NewSharedSnapshot(activityOnThisClock(c.receivedState(response.State), clock))
 		if response.StateDigest != nil {
 			c.knownState = &knownRelayState{Digest: *response.StateDigest, State: state}
@@ -429,7 +422,7 @@ func (c *RelayClient) decodeAttachment(request core.RelayRequest, response core.
 		if c.knownState == nil || attach.KnownStateDigest == nil || c.knownState.Digest != *attach.KnownStateDigest {
 			return client.RelayAttachment{}, errors.New("relay answered with a state this connection does not hold")
 		}
-		clock = c.workerClock(response.WorkerTimeMs)
+		clock = reply.workerClock(response.WorkerTimeMs)
 		state = c.knownState.State
 		// An older worker resends nothing when the window it opened ends.
 		if imminent := turnImminentOf(state.Get(), core.EpochMillis()); imminent != state.Get().TurnImminent {

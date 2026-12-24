@@ -870,7 +870,7 @@ func (s *StandaloneSession) syncReads(ctx context.Context, actor *GuardianReadAc
 		if err != nil {
 			return syncReadsResult{}, err
 		}
-		replies := map[string]async.Result[core.RelayResponsePayload]{}
+		replies := map[string]RelayReply{}
 		for index, method := range methods {
 			replies[method] = answers[index]
 		}
@@ -915,7 +915,7 @@ func (s *StandaloneSession) syncReads(ctx context.Context, actor *GuardianReadAc
 			if attachReply.Err != nil {
 				return RelayCatchUp{}, attachReply.Err
 			}
-			first, err := s.Client.decodeAttachment(attach, attachReply.Value)
+			first, err := s.Client.decodeAttachment(attach, attachReply)
 			if err != nil {
 				return RelayCatchUp{}, err
 			}
