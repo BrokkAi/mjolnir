@@ -582,8 +582,8 @@ func TestConcurrentPOSIXWakesJoinOneLifecycle(t *testing.T) {
 	firstCtx, cancelFirst := context.WithCancel(t.Context())
 	defer cancelFirst()
 	first, second := make(chan error, 1), make(chan error, 1)
-	go func() { first <- state.UnparkSubagent(firstCtx, parkTestChild) }()
-	go func() { second <- state.UnparkSubagent(t.Context(), parkTestChild) }()
+	go func() { first <- state.UnparkSession(firstCtx, parkTestChild) }()
+	go func() { second <- state.UnparkSession(t.Context(), parkTestChild) }()
 	select {
 	case err := <-second:
 		t.Fatalf("second wake returned before release: %v", err)
@@ -804,14 +804,16 @@ func TestShutdownInterruptsAStopThatHangsAndLeavesItToTheNextDaemon(t *testing.T
 		failedStart = "55555555555555555555555555555555"
 		cleanup     = "66666666666666666666666666666666"
 		idle        = "77777777777777777777777777777777"
+		topLevel    = "88888888888888888888888888888888"
 	)
 	// The failed start and the cleanup hang in the worker's stop command. The
-	// idle park hangs before it, in the wait for the worker's idle lease.
+	// idle parks, of a sub-agent and of a top-level session, hang before it, in
+	// the wait for the worker's idle lease.
 	saved := map[string]core.SessionRecord{}
 	for _, child := range []struct {
 		id    string
 		state core.SessionState
-	}{{failedStart, core.SessionStateError}, {cleanup, core.SessionStateStartupCleanup}, {idle, core.SessionStateRunning}} {
+	}{{failedStart, core.SessionStateError}, {cleanup, core.SessionStateStartupCleanup}, {idle, core.SessionStateRunning}, {topLevel, core.SessionStateRunning}} {
 		workerRoot := filepath.Join(root, child.id)
 		if err := os.MkdirAll(workerRoot, 0o777); err != nil {
 			t.Fatal(err)
@@ -820,7 +822,11 @@ func TestShutdownInterruptsAStopThatHangsAndLeavesItToTheNextDaemon(t *testing.T
 		record := runtimeTestSession(child.id, workspace.ID, child.state)
 		record.Target = core.TargetLocatorLocalBare{WorkerRoot: workerRoot}
 		relation := runtimeTestSubagent(child.id, parkTestParent)
-		if err := store.SaveSubagentSession(&record, &relation); err != nil {
+		save := func() error { return store.SaveSubagentSession(&record, &relation) }
+		if child.id == topLevel {
+			save = func() error { return store.SaveSession(&record) }
+		}
+		if err := save(); err != nil {
 			t.Fatal(err)
 		}
 		stored, err := store.LoadSessionRecord(child.id)
@@ -834,7 +840,8 @@ func TestShutdownInterruptsAStopThatHangsAndLeavesItToTheNextDaemon(t *testing.T
 		t.Fatal(err)
 	}
 	t.Cleanup(channels.Shutdown.Close)
-	if err := channels.Targets.Send([]sessiontypes.RelaySessionTarget{{SessionID: idle, Spec: core.NewCommandSpec("sleep", []string{"600"})}}); err != nil {
+	hung := core.NewCommandSpec("sleep", []string{"600"})
+	if err := channels.Targets.Send([]sessiontypes.RelaySessionTarget{{SessionID: idle, Spec: hung}, {SessionID: topLevel, Spec: hung}}); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err := controller.ControllerLoad()
@@ -845,7 +852,7 @@ func TestShutdownInterruptsAStopThatHangsAndLeavesItToTheNextDaemon(t *testing.T
 	upgrades := WorkerUpgradeCoordinatorSpawn(channels.Control, recovery)
 	state := runtimeStateNewWithControllerLoader(channels.Control, loaded, recovery, upgrades.Observer(), nil, controller.ControllerLoad)
 
-	parks := make(chan error, 2)
+	parks := make(chan error, 3)
 	go func() {
 		cause := "startup rejected"
 		_, err := state.stopIdleSubagent(ctx, failedStart, &cause, nil)
@@ -853,6 +860,10 @@ func TestShutdownInterruptsAStopThatHangsAndLeavesItToTheNextDaemon(t *testing.T
 	}()
 	go func() {
 		_, err := state.ParkSubagent(ctx, idle, 0)
+		parks <- err
+	}()
+	go func() {
+		_, err := state.ParkIdleSession(ctx, topLevel, core.IdleParkTerms{})
 		parks <- err
 	}()
 	if err := state.startStartupCleanup(ctx, cleanup); err != nil {
@@ -863,7 +874,8 @@ func TestShutdownInterruptsAStopThatHangsAndLeavesItToTheNextDaemon(t *testing.T
 		_, failedStartErr := os.Stat(filepath.Join(root, "stopping-"+failedStart))
 		_, cleanupErr := os.Stat(filepath.Join(root, "stopping-"+cleanup))
 		_, idleParking := activeLifecycleKind(state, idle)
-		if failedStartErr == nil && cleanupErr == nil && idleParking {
+		_, topLevelParking := activeLifecycleKind(state, topLevel)
+		if failedStartErr == nil && cleanupErr == nil && idleParking && topLevelParking {
 			break
 		}
 		select {
@@ -872,7 +884,7 @@ func TestShutdownInterruptsAStopThatHangsAndLeavesItToTheNextDaemon(t *testing.T
 		case <-time.After(10 * time.Millisecond):
 		}
 		if time.Now().After(waitUntilHung) {
-			t.Fatalf("not every stop began: failed start %v, cleanup %v, idle park %v", failedStartErr, cleanupErr, idleParking)
+			t.Fatalf("not every stop began: failed start %v, cleanup %v, idle park %v, top-level park %v", failedStartErr, cleanupErr, idleParking, topLevelParking)
 		}
 	}
 
@@ -881,7 +893,7 @@ func TestShutdownInterruptsAStopThatHangsAndLeavesItToTheNextDaemon(t *testing.T
 	if err := state.cancelAndWaitLifecycles(joinCtx); err != nil {
 		t.Fatalf("shutdown did not end the hung stops: %s", errorChainText(err))
 	}
-	for range 2 {
+	for range 3 {
 		if err := <-parks; err == nil {
 			t.Fatal("an interrupted park reported success")
 		}

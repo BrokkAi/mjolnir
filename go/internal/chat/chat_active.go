@@ -300,7 +300,7 @@ func applySessionView(state *ChatState, view client.ManagedSessionView, err erro
 		state.setTranscriptLoading(false)
 	}
 	if view.Snapshot == nil {
-		state.setPromptImagesSupported(false)
+		state.setPromptImagesSupported(state.parked)
 	}
 	if snapshot := view.Snapshot; snapshot != nil {
 		operational := snapshot.Operational.Get()
@@ -568,7 +568,7 @@ func activeChatFromPrepared(prepared PreparedChat, composer *LiveComposer) *Acti
 	state.parked = parked
 	state.activityConnection = view.Connectivity()
 	state.clearContextSupported = operational != nil && operational.ClearContext
-	state.setPromptImagesSupported(operational != nil && operational.AcceptsPromptImages())
+	state.setPromptImagesSupported(parked || operational != nil && operational.AcceptsPromptImages())
 	if operational != nil {
 		state.goalState = operational.Goal
 	}
@@ -824,7 +824,9 @@ func (c *ChatState) setParked(parked bool) {
 	if parked {
 		c.connectionFeedback = nil
 		c.setTranscriptLoading(false)
-		c.setPromptImagesSupported(false)
+		// Only a running agent says whether it takes images. An image wakes the
+		// session like any prompt, and its agent answers for itself.
+		c.setPromptImagesSupported(true)
 		c.clearContextSupported = false
 		c.acpSurface.SetAgentCommands(nil)
 		c.setConfigOptions(nil)

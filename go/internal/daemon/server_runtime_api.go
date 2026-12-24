@@ -217,14 +217,16 @@ type ExportRuntime interface {
 	// has been told its turn ended (#1161).
 	// (Rust provides a default body.)
 	ParkSubagent(ctx context.Context, sessionID string, completedOrdinal uint64) (core.ParkOutcome, error)
-	// Start a parked child's worker again. A child that is not parked needs
+	// Start a parked session's worker again. A session that is not parked needs
 	// nothing.
 	// (Rust provides a default body.)
-	UnparkSubagent(ctx context.Context, sessionID string) error
-	// Hold the child's park off while input for it is routed, from before
+	UnparkSession(ctx context.Context, sessionID string) error
+	// Hold the session's park off while input for it is routed, from before
 	// any wake until the input is in its outbox or worker; call the result
 	// to release. A backend without a daemon parks nothing.
-	HoldChildInput(sessionID string) func()
+	HoldSessionInput(sessionID string) func()
+	// Both of the above, for input that goes straight to the worker.
+	EnsureSessionAwakeForInput(ctx context.Context, sessionID string) (release func(), err error)
 	CancelOrWaitIdleAutoSuspend(ctx context.Context, sessionID string)
 	// Refresh the daemon's shared workspace feed before a new workspace is
 	// returned to callers. Test backends without a daemon have no feed.
@@ -603,11 +605,6 @@ func (r *RuntimeState) CloseSubagent(ctx context.Context, sessionID string) erro
 // Rust: `ExportRuntime::park_subagent`.
 func (r *RuntimeState) ParkSubagent2(ctx context.Context, sessionID string, completedOrdinal uint64) (core.ParkOutcome, error) {
 	return r.ParkSubagent(ctx, sessionID, completedOrdinal)
-}
-
-// Rust: `ExportRuntime::unpark_subagent`.
-func (r *RuntimeState) UnparkSubagent2(ctx context.Context, sessionID string) error {
-	return r.UnparkSubagent(ctx, sessionID)
 }
 
 // Rust: `ExportRuntime::refresh_workspaces`.
@@ -1738,7 +1735,7 @@ func (a *ApiBackend) unparkChild(ctx context.Context, childID string) (bool, err
 	}); err != nil {
 		return false, err
 	}
-	if err := a.exports.UnparkSubagent(ctx, childID); err != nil {
+	if err := a.exports.UnparkSession(ctx, childID); err != nil {
 		detail := "could not start the parked sub-agent again"
 		if record, life, _, found := a.exports.ChildParkSnapshot(childID); found {
 			switch record.State {
@@ -1758,18 +1755,30 @@ func (a *ApiBackend) unparkChild(ctx context.Context, childID string) (bool, err
 	if record, found := a.exports.SessionRecord(childID); !found || record.State != core.SessionStateRunning {
 		return false, nil
 	}
+	if err := waitForStartedWorker(ctx, a.sessions, childID); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// waitForStartedWorker waits until the actor of a session that was just started
+// shows a worker that takes prompts.
+func waitForStartedWorker(ctx context.Context, sessions client.SessionControl, sessionID string) error {
 	deadline := time.Now().Add(unparkAttachTimeout)
-	handle, err := a.sessions.WaitForSession(ctx, childID, unparkAttachTimeout)
+	handle, err := sessions.WaitForSession(ctx, sessionID, unparkAttachTimeout)
 	if err != nil {
-		return false, &wakeNotReady{value: fmt.Sprintf("the restarted sub-agent did not reattach: %s", errorChainText(err))}
+		return &wakeNotReady{value: fmt.Sprintf("the restarted session did not reattach: %s", errorChainText(err))}
 	}
 	for {
 		view := handle.View()
 		if view.Connected && view.Snapshot != nil && view.Snapshot.Operational.Get().NativeSessionIsReady() {
-			return true, nil
+			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		if !time.Now().Before(deadline) {
-			return false, &wakeNotReady{value: fmt.Sprintf("the restarted sub-agent was not ready for a prompt within %d seconds", int64(unparkAttachTimeout/time.Second))}
+			return &wakeNotReady{value: fmt.Sprintf("the restarted session was not ready for a prompt within %d seconds", int64(unparkAttachTimeout/time.Second))}
 		}
 		changed, cancel := context.WithTimeout(ctx, startPoll)
 		_, _ = handle.Changed(changed)
@@ -6219,6 +6228,12 @@ func (a *ApiBackend) PromptWithID(ctx context.Context, sessionID string, text st
 		return 0, err
 	}
 	return turn, nil
+}
+
+// EnsureSessionAwakeForInput starts a parked top-level session for an API
+// prompt and keeps it from being parked until release.
+func (a *ApiBackend) EnsureSessionAwakeForInput(ctx context.Context, sessionID string) (release func(), err error) {
+	return a.exports.EnsureSessionAwakeForInput(ctx, sessionID)
 }
 
 // Rust: `SubagentBackend::submit_human_prompt_with_id`.
