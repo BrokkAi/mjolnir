@@ -4778,6 +4778,87 @@ func TestCheckpointWakeRecordsAlreadyQueuedRuntimeEventsFirst(t *testing.T) {
 	runtimeRelayJoinOk(t, coordinator, "relay coordinator")
 }
 
+func TestHarnessRestartLeavesUnacknowledgedMailboxSteerPending(t *testing.T) {
+	durable := runtimeRelayOpen(t, t.TempDir(), "1.0.0")
+	durable.SetSteeringDeliveryMode(core.HarnessKindDsh, false)
+	durable.SetSteeringSupported(rtBool(true))
+	durable.SetAutomaticSteering(true)
+	durable.setAcpReady(true)
+	runtimeRelayTestsSubmit(t, durable, "turn-active-1", runtimeRelayTestsPrompt("work"))
+	inFlight := map[string]core.RelayCommand{}
+	runtimeRelayClaimInto(t, durable, inFlight)
+	mail := mailboxFixtureEvent("message", true)
+	runtimeRelayTestsSubmit(t, durable, "deliver-mail-1", core.RelayCommandDeliverMailboxEvent{Event: mail})
+	if rtMust(durable.ClaimPendingMailboxSteer(true)) == nil {
+		t.Fatal("missing mailbox steer before restart")
+	}
+	relay := newTestRelayCell(t, durable)
+	runtimeRelayRecord(t, relay, inFlight, core.RuntimeEventHarnessRestarting{Message: "bridge exited"})
+	events := runtimeRelayLockedEvents(t, relay)
+	if slices.ContainsFunc(events, func(e core.RelayEvent) bool {
+		_, ok := e.Observation.(core.RelayObservationMailboxEventsDelivered)
+		return ok
+	}) {
+		t.Fatal("restart journaled delivery for an unacknowledged mailbox steer")
+	}
+	runtimeRelayRecord(t, relay, inFlight, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
+	relay.Write(func(guard *DurableRelay) {
+		rtEqual(t, guard.snapshot.PendingMailboxEvents, []core.MailboxEvent{mail})
+		if _, ok := guard.snapshot.DeliveredMailboxEventKeys[mail.Key]; ok {
+			t.Fatal("unacknowledged mailbox steer consumed deduplication key")
+		}
+		claimed := rtMust(guard.ClaimPendingCommands(true))
+		rtEqual(t, len(claimed), 1)
+		rtEqual(t, claimed[0].CommandID, core.RestartContinuationID("turn-active-1"))
+		if claimed[0].HiddenPromptContext == nil || *claimed[0].HiddenPromptContext != core.RenderMailboxEvents([]core.MailboxEvent{mail}) {
+			t.Fatalf("restarted turn did not pick up pending mail: %#v", claimed[0].HiddenPromptContext)
+		}
+	})
+}
+
+func TestMailboxSteerDispatchUsesOnePermitAndNoDurableCommand(t *testing.T) {
+	temp := t.TempDir()
+	durable := runtimeRelayOpen(t, temp, "1.0.0")
+	durable.SetSteeringDeliveryMode(core.HarnessKindDsh, false)
+	durable.SetSteeringSupported(rtBool(true))
+	durable.SetAutomaticSteering(true)
+	runtimeRelayTestsSubmit(t, durable, "turn-active-1", runtimeRelayTestsPrompt("work"))
+	inFlight := map[string]core.RelayCommand{}
+	runtimeRelayClaimInto(t, durable, inFlight)
+	mail := mailboxFixtureEvent("message", true)
+	runtimeRelayTestsSubmit(t, durable, "deliver-mail-1", core.RelayCommandDeliverMailboxEvent{Event: mail})
+	relay := newTestRelayCell(t, durable)
+	_, eventRx := runtimeEventChannel()
+	commands := newCommandChannel(1)
+	shells := NewUserShellRegistry(temp, map[string]string{}, RuntimeEventSenderFrom(newRuntimeEventQueue(1)))
+	var watermark uint64
+	runtimeRelayMust(t, dispatchPendingAsync(&watermark, eventRx, relay, commands, inFlight, true, shells))
+	request, _, _ := commands.rx.TryRecv()
+	steer, ok := request.(CommandRequestSteerMailbox)
+	if !ok || steer.ActivePromptID != "turn-active-1" || len(inFlight) != 1 {
+		t.Fatalf("request %#v in flight %#v", request, inFlight)
+	}
+	relay.Write(func(guard *DurableRelay) {
+		runtimeRelayTestsSubmit(t, guard, "user-prompt-1", runtimeRelayTestsPrompt("change direction"))
+		controls := guard.turnControls()
+		if controls.Interrupt == nil || controls.Primary == nil ||
+			controls.Primary.Kind != core.TurnControlKindInterrupt ||
+			controls.Status != core.TurnControlStatusReady {
+			t.Fatalf("controls during mailbox steering %#v", controls)
+		}
+		rtRefused(t, guard, "steer-user-1", core.RelayCommandSteer{ActivePromptID: "turn-active-1", QueuedPromptID: "user-prompt-1"})
+		rtEqual(t, len(rtMust(guard.ClaimPendingCommands(true))), 0)
+	})
+	runtimeRelayRecord(t, relay, inFlight, core.RuntimeEventMailboxSteerApplied{LeaseID: steer.LeaseID, ActivePromptID: steer.ActivePromptID})
+	events := runtimeRelayLockedEvents(t, relay)
+	if !slices.ContainsFunc(events, func(e core.RelayEvent) bool {
+		delivered, ok := e.Observation.(core.RelayObservationMailboxEventsDelivered)
+		return ok && delivered.Path == core.MailboxDeliveryPathSteering && slices.Equal(delivered.EventKeys, []string{mail.Key})
+	}) {
+		t.Fatal("missing steering delivery in journal")
+	}
+}
+
 func TestCheckpointSubmittedAfterEarlierWakeWaitsForQueuedRuntimeEvent(t *testing.T) {
 	temp := t.TempDir()
 	durable := runtimeRelayOpen(t, temp, "1.0.0")

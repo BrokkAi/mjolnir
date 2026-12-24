@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -17,7 +18,11 @@ type KeepInventory struct {
 	Dirs    []core.KeepDir
 	Bytes   uint64
 	Skipped []core.SkipKeepSize
-	move    *core.MoveKeep
+	// Incomplete means Bytes is a minimum, because something could not be
+	// read. IncompleteSkips names the paths in Skipped with the same problem.
+	Incomplete      bool
+	IncompleteSkips []string
+	move            *core.MoveKeep
 }
 
 func NewKeepInventory(move *core.MoveKeep) KeepInventory {
@@ -31,12 +36,25 @@ func NewKeepInventory(move *core.MoveKeep) KeepInventory {
 }
 
 // A disappearing entry needs no consent. Any other read failure might
-// hide scratch, so ask for consent without blocking the operation.
-func unreadableKeep(err error) bool {
+// hide scratch, so ask for consent without blocking the operation, and mark
+// the sizes that leave it out. entry is relative to the directory the Move
+// carries when moved is set; otherwise it can hold no excluded path.
+func (k *KeepInventory) unreadable(err error, entry string, moved bool) bool {
 	if errors.Is(err, fs.ErrNotExist) {
 		return false
 	}
 	slog.Debug("treating unreadable keep path as present", "error", err)
+	k.Incomplete = true
+	if !moved {
+		return true
+	}
+	for _, skip := range k.Skipped {
+		// An unreadable parent can hide the excluded path itself.
+		affected := core.PathStartsWith(entry, skip.Path) || core.PathStartsWith(skip.Path, entry)
+		if affected && !slices.Contains(k.IncompleteSkips, skip.Path) {
+			k.IncompleteSkips = append(k.IncompleteSkips, skip.Path)
+		}
+	}
 	return true
 }
 
@@ -51,10 +69,11 @@ func (k *KeepInventory) Scan(checkout CheckoutKey, root string, dryRun bool) {
 		}
 	}
 	loose := core.KeepDir{Checkout: checkout, Path: absolute}
+	holdsMoved := k.move != nil && core.PathStartsWith(k.move.Directory(), root)
 	info, err := os.Lstat(absolute)
 	if err != nil {
 		// With a regular file named .mj there is no keep directory.
-		if !errors.Is(err, syscall.ENOTDIR) && unreadableKeep(err) {
+		if !errors.Is(err, syscall.ENOTDIR) && k.unreadable(err, "", holdsMoved) {
 			k.Dirs = append(k.Dirs, loose)
 		}
 		return
@@ -68,7 +87,7 @@ func (k *KeepInventory) Scan(checkout CheckoutKey, root string, dryRun bool) {
 	}
 	children, err := os.ReadDir(absolute)
 	if err != nil {
-		if unreadableKeep(err) {
+		if k.unreadable(err, "", holdsMoved) {
 			k.Dirs = append(k.Dirs, loose)
 		}
 		return
@@ -79,7 +98,9 @@ func (k *KeepInventory) Scan(checkout CheckoutKey, root string, dryRun bool) {
 			if reportedLoose && !dryRun {
 				continue
 			}
-			if keepFile(child, dryRun, &k.Bytes) && !reportedLoose {
+			size, present := k.keepFile(child, child.Name(), false, dryRun)
+			k.Bytes = core.SaturatingAddUint64(k.Bytes, size)
+			if present && !reportedLoose {
 				k.Dirs = append(k.Dirs, loose)
 				reportedLoose = true
 			}
@@ -93,15 +114,17 @@ func (k *KeepInventory) Scan(checkout CheckoutKey, root string, dryRun bool) {
 	}
 }
 
-func keepFile(child fs.DirEntry, dryRun bool, total *uint64) bool {
-	if dryRun {
-		info, err := child.Info()
-		if err != nil {
-			return unreadableKeep(err)
-		}
-		*total = core.SaturatingAddUint64(*total, uint64(info.Size()))
+// keepFile returns the size of child, measured only for a dry run, and
+// whether there is something to discard.
+func (k *KeepInventory) keepFile(child fs.DirEntry, entry string, moved, dryRun bool) (uint64, bool) {
+	if !dryRun {
+		return 0, true
 	}
-	return true
+	info, err := child.Info()
+	if err != nil {
+		return 0, k.unreadable(err, entry, moved)
+	}
+	return uint64(info.Size()), true
 }
 
 // scanSession reports whether anything under root would be discarded. When a
@@ -133,7 +156,7 @@ func (k *KeepInventory) scanDirectory(root, relative string, moved, dryRun bool,
 	// A running agent can put a pipe or link here after the parent was listed.
 	dir, err := openUntrackedFile(path)
 	if err != nil {
-		return unreadableKeep(err)
+		return k.unreadable(err, relative, moved)
 	}
 	defer dir.Close() //nolint:errcheck // read-only directory
 	found := false
@@ -154,8 +177,8 @@ func (k *KeepInventory) scanDirectory(root, relative string, moved, dryRun bool,
 				*pending = append(*pending, entry)
 				continue
 			}
-			var size uint64
-			if keepFile(child, dryRun, &size) {
+			size, present := k.keepFile(child, entry, moved, dryRun)
+			if present {
 				if !dryRun {
 					return true
 				}
@@ -177,7 +200,7 @@ func (k *KeepInventory) scanDirectory(root, relative string, moved, dryRun bool,
 			return found
 		}
 		if err != nil {
-			return unreadableKeep(err) || found
+			return k.unreadable(err, relative, moved) || found
 		}
 	}
 }
