@@ -22,11 +22,11 @@ import (
 //
 // `sourceRelay` is moved into this function, as in Rust: it is dropped when
 // the Move ends, and the caller must not use it afterwards.
-func (c *Controller) ExecuteMove(ctx context.Context, admission *core.SessionAdmission, preparedWake *PreparedWorker, operation *core.MoveOperation, preparation *core.MovePreparation, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, sourceRelay MoveSourceRelay) error {
+func (c *Controller) ExecuteMove(ctx context.Context, admission *core.SessionAdmission, operation *core.MoveOperation, preparation *core.MovePreparation, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, sourceRelay MoveSourceRelay) error {
 	defer sourceRelay.Drop()
 	id := operation.Selection.SessionID
 	if operation.InPlace && c.State.Sessions.Index(id).State == core.SessionStateParked {
-		return c.executeParkedInPlaceMove(ctx, admission, preparedWake, operation, executor)
+		return c.executeParkedInPlaceMove(ctx, admission, operation, executor)
 	}
 	retained := sourceRelay.owner()
 	admissionID := operation.Selection.SessionID
@@ -39,7 +39,7 @@ func (c *Controller) ExecuteMove(ctx context.Context, admission *core.SessionAdm
 
 // The parked in-place Move: the destination is applied to the record, and
 // the session's wake launches it.
-func (c *Controller) executeParkedInPlaceMove(ctx context.Context, admission *core.SessionAdmission, preparedWake *PreparedWorker, operation *core.MoveOperation, executor core.CommandExecutor) error {
+func (c *Controller) executeParkedInPlaceMove(ctx context.Context, admission *core.SessionAdmission, operation *core.MoveOperation, executor core.CommandExecutor) error {
 	id := operation.Selection.SessionID
 	if operation.CancellationRequested {
 		return core.OperationCancelled("Move cancelled")
@@ -68,20 +68,16 @@ func (c *Controller) executeParkedInPlaceMove(ctx context.Context, admission *co
 	if err := executor.BeginResumableWork(); err != nil {
 		return err
 	}
+	// Staged before the destination is durable, so that a failure leaves the
+	// source parked as it was. A Move still uploads under the permit (#1991).
+	preparedWake := c.PrepareWake(ctx, id, executor)
+	defer preparedWake.Close()
 	preparedErr := func() error {
-		if preparedWake == nil {
-			return errors.New("parked worker was not prepared before admission")
-		}
-		// The handoff reads the transcript inside the container.
-		if err := c.startParkedTarget(id, &backend, executor); err != nil {
-			return err
-		}
-		if preparedWake.Err != nil {
+		if preparedWake.Err != nil || nativeContinuity {
 			return preparedWake.Err
 		}
-		if nativeContinuity {
-			return nil
-		}
+		// The handoff reads the transcript inside the container, which the
+		// preparation started.
 		prepared, err := c.prepareInPlaceHandoff(ctx, id, &previous, &backend, &profile, true, executor)
 		handoff = &prepared
 		return err

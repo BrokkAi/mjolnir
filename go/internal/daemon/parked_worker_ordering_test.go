@@ -33,7 +33,7 @@ func TestParkedWorkerUpload(t *testing.T) {
 	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{
 		{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementPortableLinux}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}},
 	}})
-	for _, mode := range []string{"wake", "preempt", "move", "drain"} {
+	for _, mode := range []string{"wake", "preempt", "drain"} {
 		t.Run(mode, func(t *testing.T) { checkParkedUpload(t, mode, data) })
 	}
 }
@@ -77,11 +77,9 @@ fi
 `)
 	ctl := fencedRecordedSource(t)
 	ctl.Config.Bundles["project"] = store.LocalBundle(dir)
-	for _, key := range []string{controller.InPlaceSourceProfile, controller.InPlaceDestinationProfile} {
-		home := path(key)
-		fencedMustNoError(t, "profile", os.MkdirAll(home, 0700))
-		ctl.Config.Profiles[key] = core.NewHarnessProfile(core.HarnessKindCodex, home)
-	}
+	home := path(controller.InPlaceSourceProfile)
+	fencedMustNoError(t, "profile", os.MkdirAll(home, 0700))
+	ctl.Config.Profiles[controller.InPlaceSourceProfile] = core.NewHarnessProfile(core.HarnessKindCodex, home)
 	remote := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "posix.test"}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
 	ctl.Config.Targets["remote"] = remote
 	fencedMustNoError(t, "config", ctl.Config.Save())
@@ -116,14 +114,7 @@ fi
 		defer held.Release()
 	}
 	done := make(chan error, 1)
-	if mode == "move" || mode == "drain" {
-		op := controller.InPlaceOperation(&ctl, controller.InPlaceDestinationProfile)
-		fencedSaveMove(t, &op)
-		_, err := state.recoverMoves(t.Context(), []core.MoveOperation{op}, nil, nil)
-		fencedMustNoError(t, "recover", err)
-	} else {
-		go func() { done <- state.UnparkSession(t.Context(), id) }()
-	}
+	go func() { done <- state.UnparkSession(t.Context(), id) }()
 	read := func(name string) []byte { b, _ := os.ReadFile(path(name)); return b }
 	defer func() {
 		write("upload.release", nil)
@@ -163,13 +154,19 @@ fi
 		next.Release()
 	}
 	if mode == "drain" {
-		// An abandoned handoff must not leave the accepted Move without an owner.
+		// A handoff stops the upload, and the wake says that is why it ended.
 		wait("upload")
 		core.UpgradeGate().BeginDraining()
 		defer core.UpgradeGate().ExpireDrainForTest()
-		pollDaemonTest(t, daemonTestWait, "drained upload stops", func() bool { return !gate.IsBusy(id) })
-		fencedMustNoError(t, "clear drained upload", os.Remove(path("upload")))
-		core.UpgradeGate().ExpireDrainForTest()
+		select {
+		case err := <-done:
+			if !isUpgradeHandoffRefusal(err) {
+				t.Fatalf("the drained wake ended with %v", err)
+			}
+		case <-time.After(daemonTestWait):
+			t.Fatal("the drained wake did not end")
+		}
+		return
 	}
 	wait("upload")
 	if labels, active := gate.ForegroundReservationLabels(id), core.UpgradeGate().ActiveLabels(); len(labels) != 0 || len(active) != 0 {

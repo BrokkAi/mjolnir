@@ -467,9 +467,10 @@ func (r *RuntimeState) bindRestartIntent(sessionID string, intentID string) erro
 // tryCommitContainerUpgrade decides, under the lifecycle owner, whether the
 // replacement may begin. It holds the owner across the database decision on
 // purpose: a cancel uses this same owner and child admission uses this same
-// database writer, so neither can race the irreversible commit. A wake or Move
-// registers before preparing its worker. Either the commit waits for it or
-// preparation finds the commit and leaves the stopped container alone.
+// database writer, so neither can race the irreversible commit. A wake is
+// registered under this owner before it looks for an upgrade, so either this
+// commit waits for the wake or the wake finds the commit and leaves the stopped
+// container alone.
 func (r *RuntimeState) tryCommitContainerUpgrade(sessionID string, operationID string) (bool, error) {
 	type decision struct {
 		committed bool
@@ -487,7 +488,7 @@ func (r *RuntimeState) tryCommitContainerUpgrade(sessionID string, operationID s
 		}
 		waking := []string{}
 		for id, other := range owner.lifecycle {
-			if (other.kind == lifecycleKindUnpark || other.kind == lifecycleKindMove) && other.isRunning() {
+			if other.kind == lifecycleKindUnpark && other.isRunning() {
 				waking = append(waking, id)
 			}
 		}

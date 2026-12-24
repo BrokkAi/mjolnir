@@ -291,7 +291,7 @@ func (s *teSourceStop) run() {
 		message := "source temporarily unreachable"
 		operation.Error = &message
 		requireNoError(t, store.SaveMoveOperation(operation))
-		outcome, err := controller.RecoverMoveManagedControlled(ctx, admission, nil, *operation, executor, &channels.Control)
+		outcome, err := controller.RecoverMoveManagedControlled(ctx, admission, *operation, executor, &channels.Control)
 		requireNoError(t, err)
 		want, wantPhase := "failed", core.MovePhaseFailed
 		if mode == "running_cancelled" {

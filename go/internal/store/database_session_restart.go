@@ -666,8 +666,8 @@ func (ContainerUpgradeCommitWaiting) IsCommitted() bool   { return false }
 
 // TryCommitContainerUpgrade commits the replacement unless a session bound to
 // the same environment is using it. waking names the sessions the caller knows
-// may start the container during wake or Move preparation before saving
-// anything here.
+// are being started: a wake may start the container before it saves anything
+// here.
 func TryCommitContainerUpgrade(sessionID, operationID string, waking []string) (ContainerUpgradeCommit, error) {
 	return submitDatabaseWrite("commit container upgrade", func(connection *Connection) (ContainerUpgradeCommit, error) {
 		tx, err := connection.Begin()

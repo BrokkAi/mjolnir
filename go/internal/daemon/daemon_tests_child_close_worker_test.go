@@ -309,7 +309,7 @@ func TestFencedDeadWorkerInPlaceMoveClose(t *testing.T) {
 	_, err = channels.Control.WaitForSession(ctx, core.LatchRelaySession, 10*time.Second)
 	parkedMust(t, err)
 	admission = store.SessionAdmission(core.LatchRelaySession)
-	_, err = loaded.RecoverMoveManagedControlled(ctx, &admission, nil, operation, executor, &channels.Control)
+	_, err = loaded.RecoverMoveManagedControlled(ctx, &admission, operation, executor, &channels.Control)
 	parkedMust(t, err)
 	pending := movesLoadMove(t, core.LatchRelaySession)
 	if pending.IsResolved() {

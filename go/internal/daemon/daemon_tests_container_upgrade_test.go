@@ -668,7 +668,7 @@ func TestContainerReplacementWaitsForAWakeThatHasSavedNothingYet(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := testRuntimeState(t)
-	releaseUpgrade := make(chan struct{})
+	releaseUpgrade, releaseWake := make(chan struct{}), make(chan struct{})
 	hold := func(release chan struct{}) func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
 		return func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error) {
 			<-release
@@ -679,19 +679,16 @@ func TestContainerReplacementWaitsForAWakeThatHasSavedNothingYet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, kind := range []lifecycleKind{lifecycleKindUnpark, lifecycleKindMove} {
-		releaseWake := make(chan struct{})
-		wake, err := state.startOrJoinLifecycle(ctx, "child-1", kind, hold(releaseWake))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if committed, err := state.tryCommitContainerUpgrade("session-1", "upgrade-test"); err != nil || committed {
-			t.Fatalf("commit during %v = %v (%v), want it to wait", kind, committed, err)
-		}
-		close(releaseWake)
-		if _, err := runtimeStateWaitLifecycleResult(ctx, wake); err != nil {
-			t.Fatal(err)
-		}
+	wake, err := state.startOrJoinLifecycle(ctx, "child-1", lifecycleKindUnpark, hold(releaseWake))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if committed, err := state.tryCommitContainerUpgrade("session-1", "upgrade-test"); err != nil || committed {
+		t.Fatalf("commit during the wake = %v (%v), want it to wait", committed, err)
+	}
+	close(releaseWake)
+	if _, err := runtimeStateWaitLifecycleResult(ctx, wake); err != nil {
+		t.Fatal(err)
 	}
 	if committed, err := state.tryCommitContainerUpgrade("session-1", "upgrade-test"); err != nil || !committed {
 		t.Fatalf("commit after the wake = %v (%v), want committed", committed, err)

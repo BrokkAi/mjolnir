@@ -180,7 +180,7 @@ func stagedRunCase(t *testing.T, mode string) {
 	channels := StartSourceRelayManager(ctx, relayRoot)
 	executor := stagedMoveExecutor()
 	admission := store.SessionAdmission(core.LatchRelaySession)
-	result := fixture.Controller.ExecuteMove(ctx, &admission, nil, &operation, nil, executor, &channels.Control, MoveSourceRelay{})
+	result := fixture.Controller.ExecuteMove(ctx, &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{})
 	requireNoError(t, channels.Shutdown.Shutdown(ctx))
 	switch mode {
 	case "refused":
@@ -266,7 +266,7 @@ func stagedRunCase(t *testing.T, mode string) {
 		legacy := LatchRelayTarget(relayRoot, nil, ReleaseSupportSupported, false)
 		legacy.Spec.Env[core.LatchRelayMaxProtocol] = "92"
 		requireNoError(t, legacyChannels.Targets.Send([]sessiontypes.RelaySessionTarget{legacy}))
-		outcome, err := fixture.Controller.RecoverMoveManagedControlled(ctx, &admission, nil, operation, executor, &legacyChannels.Control)
+		outcome, err := fixture.Controller.RecoverMoveManagedControlled(ctx, &admission, operation, executor, &legacyChannels.Control)
 		requireNoError(t, err)
 		requireNoError(t, legacyChannels.Shutdown.Shutdown(ctx))
 		if outcome.Outcome != "completed" {
@@ -345,7 +345,7 @@ func stagedRunCase(t *testing.T, mode string) {
 		operation.InPlaceState.FenceDispatch(*operational.StoreID)
 		requireNoError(t, store.SaveMoveOperation(&operation))
 		channels = StartSourceRelayManager(ctx, relayRoot)
-		outcome, err = fixture.Controller.RecoverMoveManagedControlled(ctx, &admission, nil, operation, executor, &channels.Control)
+		outcome, err = fixture.Controller.RecoverMoveManagedControlled(ctx, &admission, operation, executor, &channels.Control)
 		requireNoError(t, err)
 		requireNoError(t, channels.Shutdown.Shutdown(ctx))
 		if outcome.Outcome != "failed" {
@@ -467,7 +467,7 @@ func TestInPlaceMoveDatabaseFailureAfterCommitKeepsFenceUntilRecovery(t *testing
 	channels := StartSourceRelayManager(ctx, relayRoot)
 	executor := stagedMoveExecutor()
 	admission := store.SessionAdmission(core.LatchRelaySession)
-	executeError := tcRequireError(t, fixture.Controller.ExecuteMove(ctx, &admission, nil, &operation, nil, executor, &channels.Control, MoveSourceRelay{}))
+	executeError := tcRequireError(t, fixture.Controller.ExecuteMove(ctx, &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{}))
 	requireNoError(t, channels.Shutdown.Shutdown(ctx))
 	if text := alternateErrorText(executeError); !strings.Contains(text, "injected destination write failure") {
 		t.Fatalf("%s", text)
@@ -497,7 +497,7 @@ func TestInPlaceMoveDatabaseFailureAfterCommitKeepsFenceUntilRecovery(t *testing
 	fixture.Controller.State, err = store.LoadState()
 	requireNoError(t, err)
 	channels = StartSourceRelayManager(ctx, relayRoot)
-	outcome, err = fixture.Controller.RecoverMoveManagedControlled(ctx, &admission, nil, operation, executor, &channels.Control)
+	outcome, err = fixture.Controller.RecoverMoveManagedControlled(ctx, &admission, operation, executor, &channels.Control)
 	requireNoError(t, err)
 	requireNoError(t, channels.Shutdown.Shutdown(ctx))
 	if outcome.Outcome != "failed" {
@@ -535,7 +535,7 @@ func TestInPlaceMoveReloadFailureAfterAdmissionClosedSettlesNothing(t *testing.T
 	refused := "in-place Move reload"
 	executor.RefuseResume = &refused
 	admission := store.SessionAdmission(core.LatchRelaySession)
-	executeError := tcRequireError(t, fixture.Controller.ExecuteMove(ctx, &admission, nil, &operation, nil, executor, &channels.Control, MoveSourceRelay{}))
+	executeError := tcRequireError(t, fixture.Controller.ExecuteMove(ctx, &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{}))
 	requireNoError(t, channels.Shutdown.Shutdown(ctx))
 	if text := alternateErrorText(executeError); !strings.Contains(text, "handoff") {
 		t.Fatalf("%s", text)
@@ -588,7 +588,7 @@ func TestInPlaceMoveInterruptDuringReloadReturnsPromptlyAndRecoverySettles(t *te
 		executor.Shutdown.Store(true)
 		interruptedAt = time.Now()
 	}()
-	result := fixture.Controller.ExecuteMove(ctx, &admission, nil, &operation, nil, executor, &channels.Control, MoveSourceRelay{})
+	result := fixture.Controller.ExecuteMove(ctx, &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{})
 	returnedAt := time.Now()
 	<-interrupt
 	requireNoError(t, channels.Shutdown.Shutdown(ctx))
@@ -615,7 +615,7 @@ func TestInPlaceMoveInterruptDuringReloadReturnsPromptlyAndRecoverySettles(t *te
 	requireNoError(t, err)
 	executor = stagedMoveExecutor()
 	channels = StartSourceRelayManager(ctx, relayRoot)
-	outcome, err := fixture.Controller.RecoverMoveManagedControlled(ctx, &admission, nil, operation, executor, &channels.Control)
+	outcome, err := fixture.Controller.RecoverMoveManagedControlled(ctx, &admission, operation, executor, &channels.Control)
 	requireNoError(t, err)
 	requireNoError(t, channels.Shutdown.Shutdown(ctx))
 	if outcome.Outcome != "completed" {
@@ -751,7 +751,7 @@ func TestInPlaceMoveCancelledAfterStartedSettlesDestinationAndInstallsRecentHand
 	operation.InPlaceContinuationCommandID = &continuationCommandID
 	requireNoError(t, store.SaveMoveOperation(&operation))
 	channels = StartSourceRelayManager(ctx, relayRoot)
-	outcome, err := fixture.Controller.RecoverMoveManagedControlled(ctx, &admission, nil, operation, executor, &channels.Control)
+	outcome, err := fixture.Controller.RecoverMoveManagedControlled(ctx, &admission, operation, executor, &channels.Control)
 	requireNoError(t, err)
 	requireNoError(t, channels.Shutdown.Shutdown(ctx))
 	if outcome.Outcome != "cancelled" {
@@ -833,7 +833,7 @@ func TestLostHoldReplyKeepsTheFenceAndTheSameOperationFinishes(t *testing.T) {
 
 	channels := StartSourceRelayManager(ctx, relayRoot)
 	executor := stagedMoveExecutor()
-	executeError := tcRequireError(t, fixture.Controller.ExecuteMove(ctx, &admission, nil, &operation, nil, executor, &channels.Control, MoveSourceRelay{}))
+	executeError := tcRequireError(t, fixture.Controller.ExecuteMove(ctx, &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{}))
 	// The worker committed the hold before its reply was lost.
 	if !operation.InPlaceState.IsFenced() {
 		t.Fatalf("%s", alternateErrorText(executeError))
@@ -864,7 +864,7 @@ func TestLostHoldReplyKeepsTheFenceAndTheSameOperationFinishes(t *testing.T) {
 	channels = StartSourceRelayManager(ctx, relayRoot)
 	executor = stagedMoveExecutor()
 	retried := tcLoadMove(t)
-	requireNoError(t, fixture.Controller.ExecuteMove(ctx, &admission, nil, &retried, nil, executor, &channels.Control, MoveSourceRelay{}))
+	requireNoError(t, fixture.Controller.ExecuteMove(ctx, &admission, &retried, nil, executor, &channels.Control, MoveSourceRelay{}))
 	outcome, err = fixture.Controller.FinishMoveResult(&retried, async.Result[struct{}]{}, executor)
 	requireNoError(t, err)
 	if outcome.Outcome != "completed" {
@@ -906,7 +906,7 @@ func TestInternalHoldErrorAfterCommitKeepsTheFenceUntilRetry(t *testing.T) {
 
 	channels := StartSourceRelayManager(ctx, relayRoot)
 	executor := stagedMoveExecutor()
-	executeError := tcRequireError(t, fixture.Controller.ExecuteMove(ctx, &admission, nil, &operation, nil, executor, &channels.Control, MoveSourceRelay{}))
+	executeError := tcRequireError(t, fixture.Controller.ExecuteMove(ctx, &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{}))
 	if text := alternateErrorText(executeError); !strings.Contains(text, "persist relay snapshot failed after commit") {
 		t.Fatalf("%s", text)
 	}
@@ -924,7 +924,7 @@ func TestInternalHoldErrorAfterCommitKeepsTheFenceUntilRetry(t *testing.T) {
 
 	// The retry reuses the committed hold and finishes the Move.
 	retried := tcLoadMove(t)
-	requireNoError(t, fixture.Controller.ExecuteMove(ctx, &admission, nil, &retried, nil, executor, &channels.Control, MoveSourceRelay{}))
+	requireNoError(t, fixture.Controller.ExecuteMove(ctx, &admission, &retried, nil, executor, &channels.Control, MoveSourceRelay{}))
 	outcome, err = fixture.Controller.FinishMoveResult(&retried, async.Result[struct{}]{}, executor)
 	requireNoError(t, err)
 	if outcome.Outcome != "completed" {
@@ -957,7 +957,7 @@ func TestRejectedHoldBeforeCommitClearsTheFenceAndReopensAdmission(t *testing.T)
 
 	channels := StartSourceRelayManager(ctx, relayRoot)
 	executor := stagedMoveExecutor()
-	executeError := tcRequireError(t, fixture.Controller.ExecuteMove(ctx, &admission, nil, &operation, nil, executor, &channels.Control, MoveSourceRelay{}))
+	executeError := tcRequireError(t, fixture.Controller.ExecuteMove(ctx, &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{}))
 	if text := alternateErrorText(executeError); !strings.Contains(text, "dispatch is already held") {
 		t.Fatalf("%s", text)
 	}
@@ -1014,7 +1014,7 @@ func TestRetryingDispatchReleasedReleasesAndClearsTheQueueHold(t *testing.T) {
 	executor := stagedMoveExecutor()
 
 	channels := StartSourceRelayManager(ctx, relayRoot)
-	requireNoError(t, fixture.Controller.ExecuteMove(ctx, &admission, nil, &operation, nil, executor, &channels.Control, MoveSourceRelay{}))
+	requireNoError(t, fixture.Controller.ExecuteMove(ctx, &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{}))
 	outcome, err := fixture.Controller.FinishMoveResult(&operation, async.Result[struct{}]{}, executor)
 	requireNoError(t, err)
 	if outcome.Outcome != "completed" {
@@ -1091,7 +1091,7 @@ func TestRetryingAnInterruptedInPlaceMoveFinishesItsQueue(t *testing.T) {
 
 	admission := store.SessionAdmission(core.LatchRelaySession)
 	channels := StartSourceRelayManager(ctx, relayRoot)
-	requireNoError(t, fixture.Controller.ExecuteMove(ctx, &admission, nil, &operation, nil, stagedMoveExecutor(), &channels.Control, MoveSourceRelay{}))
+	requireNoError(t, fixture.Controller.ExecuteMove(ctx, &admission, &operation, nil, stagedMoveExecutor(), &channels.Control, MoveSourceRelay{}))
 	requireNoError(t, channels.Shutdown.Shutdown(ctx))
 	if settled := tcLoadMove(t); settled.Phase != core.MovePhaseCompleted || settled.QueueAdmissionIncomplete() {
 		t.Fatalf("settled = %+v", settled)
@@ -1123,7 +1123,7 @@ func TestDispatchReleasedWithARecreatedStoreCompletesWithoutARelease(t *testing.
 	admission := store.SessionAdmission(core.LatchRelaySession)
 
 	channels := StartSourceRelayManager(ctx, relayRoot)
-	outcome, err := fixture.Controller.RecoverMoveManagedControlled(ctx, &admission, nil, tcLoadMove(t), stagedMoveExecutor(), &channels.Control)
+	outcome, err := fixture.Controller.RecoverMoveManagedControlled(ctx, &admission, tcLoadMove(t), stagedMoveExecutor(), &channels.Control)
 	requireNoError(t, err)
 	if outcome.Outcome != "completed" {
 		t.Fatalf("outcome = %s", tcMoveOutcomeText(outcome))
@@ -1169,7 +1169,7 @@ func TestCancelledFencedMoveSettlesOnARecreatedStore(t *testing.T) {
 	admission := store.SessionAdmission(core.LatchRelaySession)
 
 	channels := StartSourceRelayManager(ctx, relayRoot)
-	outcome, err := fixture.Controller.RecoverMoveManagedControlled(ctx, &admission, nil, tcLoadMove(t), stagedMoveExecutor(), &channels.Control)
+	outcome, err := fixture.Controller.RecoverMoveManagedControlled(ctx, &admission, tcLoadMove(t), stagedMoveExecutor(), &channels.Control)
 	requireNoError(t, err)
 	if outcome.Outcome != "cancelled" {
 		t.Fatalf("outcome = %s", tcMoveOutcomeText(outcome))
@@ -1213,7 +1213,7 @@ func TestActiveFencedMoveOnARecreatedStoreSettlesAsFailed(t *testing.T) {
 	executor := stagedMoveExecutor()
 
 	channels := StartSourceRelayManager(ctx, relayRoot)
-	outcome, err := fixture.Controller.RecoverMoveManagedControlled(ctx, &admission, nil, tcLoadMove(t), executor, &channels.Control)
+	outcome, err := fixture.Controller.RecoverMoveManagedControlled(ctx, &admission, tcLoadMove(t), executor, &channels.Control)
 	requireNoError(t, err)
 	if outcome.Outcome != "failed" {
 		t.Fatalf("outcome = %s", tcMoveOutcomeText(outcome))

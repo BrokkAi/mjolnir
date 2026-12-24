@@ -38,9 +38,6 @@ func (p *parkDeferred) Error() string {
 var errAutomaticQuotaRecoveryDisabled = errors.New("automatic quota recovery is disabled")
 
 type lifecycleStart struct {
-	// A Move that keeps the environment. It starts the worker of a parked
-	// session, so that worker is prepared before the session is held.
-	inPlaceMove            bool
 	idleAutoSuspend        bool
 	automaticQuotaRecovery bool
 	origin                 core.LifecycleOrigin
@@ -202,11 +199,7 @@ func (r *RuntimeState) startOrJoinLifecycleControlledWork(ctx context.Context, s
 }
 
 func (r *RuntimeState) admitLifecycle(ctx context.Context, sessionID string, kind lifecycleKind, start lifecycleStart, work func(context.Context, *RuntimeState, string, LifecycleControl, core.SessionAdmission) (daemonLifecycleResult, error)) (lifecycleWatch, error) {
-	return r.admitLifecycleWork(ctx, sessionID, kind, start, boxedLifecycleWork(work))
-}
-
-func (r *RuntimeState) admitLifecycleWork(ctx context.Context, sessionID string, kind lifecycleKind, start lifecycleStart, work lifecycleWork) (lifecycleWatch, error) {
-	started, err := r.admitLifecycleMode(ctx, sessionID, kind, start, nil, admissionModeReplay, false, work)
+	started, err := r.admitLifecycleMode(ctx, sessionID, kind, start, nil, admissionModeReplay, false, boxedLifecycleWork(work))
 	if err != nil {
 		return nil, err
 	}
@@ -909,7 +902,6 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 	// The task owns what was taken above from here on, and releases it.
 	held.disarm()
 	task := &lifecycleTask{
-		inPlaceMove:             start.inPlaceMove,
 		state:                   r,
 		sessionID:               sessionID,
 		kind:                    kind,
@@ -1059,7 +1051,6 @@ type lifecycleOutcome struct {
 // it, and publishes the result. It is owned by the daemon, not by whoever
 // requested the lifecycle, so the operation finishes if the requester leaves.
 type lifecycleTask struct {
-	inPlaceMove             bool
 	state                   *RuntimeState
 	sessionID               string
 	kind                    lifecycleKind
@@ -1111,13 +1102,16 @@ func (t *lifecycleTask) run() {
 	if t.parkAdmission != nil {
 		admission = t.parkAdmission
 	} else {
-		if kind == lifecycleKindUnpark || t.inPlaceMove {
-			watchCtx, stopWatch := context.WithCancel(ctx)
-			stalled := t.watchStall(watchCtx)
-			preparedWake, foregroundErr = t.prepareParkedWorker(ctx, &executor)
-			stopWatch()
-			if stall := <-stalled; stall != nil {
-				foregroundErr = errors.New(*stall)
+		if kind == lifecycleKindUnpark {
+			foregroundErr = executor.BeginResumableWork()
+			if foregroundErr == nil {
+				watchCtx, stopWatch := context.WithCancel(ctx)
+				stalled := t.watchStall(watchCtx)
+				preparedWake, foregroundErr = t.prepareUnparkWorker(ctx, unparkTimeout)
+				stopWatch()
+				if stall := <-stalled; stall != nil {
+					foregroundErr = errors.New(*stall)
+				}
 			}
 		}
 		if foregroundErr == nil {
@@ -1535,7 +1529,7 @@ func (t *lifecycleTask) watchStall(ctx context.Context) <-chan *string {
 // and answers how it ended. The work runs off the async workers (see run).
 func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.SessionAdmission, prepared *controller.PreparedWorker) lifecycleResult {
 	var lease *wakeExecutionLease
-	if prepared != nil {
+	if t.kind == lifecycleKindUnpark {
 		lease = &wakeExecutionLease{prepared: prepared}
 		defer lease.closeUnclaimed()
 	}

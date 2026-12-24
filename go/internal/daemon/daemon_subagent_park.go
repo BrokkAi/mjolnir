@@ -317,50 +317,11 @@ func (r *RuntimeState) stopIdleSubagent(ctx context.Context, childSessionID stri
 	return parked.value, nil
 }
 
-// prepareParkedWorker stages the worker a wake or a parked in-place Move
-// needs, before the lifecycle holds the session (#1991). nil means the session
-// needs no start. The work is safe to stop, so it holds no handoff admission:
-// a wake stays yielded until its launch, a Move takes admission back here.
-func (t *lifecycleTask) prepareParkedWorker(ctx context.Context, executor core.CommandExecutor) (*controller.PreparedWorker, error) {
-	if !t.inPlaceMove {
-		if err := executor.BeginResumableWork(); err != nil {
-			return nil, err
-		}
-		return t.stageParkedWorker(ctx, unparkTimeout)
-	}
-	loaded, err := blocking(ctx, controller.ControllerLoad)
-	if err != nil {
-		return nil, err
-	}
-	if session := loaded.State.Sessions.GetShared(t.sessionID); session == nil || session.State != core.SessionStateParked {
-		return nil, nil
-	}
-	for {
-		if err := executor.BeginResumableWork(); err != nil {
-			return nil, err
-		}
-		// A Move has no deadline.
-		prepared, err := t.stageParkedWorker(ctx, 0)
-		// A person's request is not accepted yet, so its client can send it to
-		// the next daemon. Nothing sends an automatic Move again here if the
-		// handoff is abandoned, so that one waits the drain out.
-		drained := t.origin == core.LifecycleOriginAutomatic && isUpgradeHandoffRefusal(err)
-		if err != nil && !drained {
-			return nil, err
-		}
-		if err := executor.EndResumableWork("Move"); err != nil {
-			prepared.Close()
-			return nil, err
-		}
-		if !drained {
-			return prepared, nil
-		}
-	}
-}
-
-// stageParkedWorker waits while another operation holds the session, and
-// stages again after one preempts it.
-func (t *lifecycleTask) stageParkedWorker(ctx context.Context, timeout time.Duration) (*controller.PreparedWorker, error) {
+// prepareUnparkWorker stages the worker a wake needs, on the joinable
+// lifecycle and before that lifecycle holds the session (#1991). nil means the
+// session needs no start. It waits while another operation holds the session,
+// and stages again after one preempts it.
+func (t *lifecycleTask) prepareUnparkWorker(ctx context.Context, timeout time.Duration) (*controller.PreparedWorker, error) {
 	prepCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	if shutdown := t.operationControl.shutdown; shutdown != nil {

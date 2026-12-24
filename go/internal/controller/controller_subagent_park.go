@@ -801,8 +801,8 @@ func (c *Controller) settlePendingParkedMoveBoot(ctx context.Context, admission 
 // accepted, a proved dead worker settles with its failure; uncertain
 // liveness leaves the active record and boot intent for recovery.
 // It never stops a worker that may have resumed accepted work.
-// PreparedWorker is staged outside the lifecycle's worker permit. Under the
-// permit it is only renamed into place. Err is why staging failed; the admitted
+// PreparedWorker is a private worker, only renamed into place when the session
+// starts. A wake stages it outside the lifecycle's worker permit. Err is why staging failed; the admitted
 // step that needs the worker reports it, after the checks only it can make.
 type PreparedWorker struct {
 	Err       error
@@ -817,7 +817,7 @@ func (p *PreparedWorker) Close() {
 	}
 }
 
-// PrepareWake starts the parked target and stages a private worker before admission.
+// PrepareWake starts the parked target and stages a private worker.
 func (c *Controller) PrepareWake(ctx context.Context, sessionID string, executor core.CommandExecutor) *PreparedWorker {
 	backend, _, err := c.workerPlacement(ctx, sessionID)
 	if err != nil {
@@ -931,7 +931,7 @@ func (c *Controller) UnparkSession(ctx context.Context, admission *core.SessionA
 	V1 core.ParkedMoveLaunch
 }, executor core.CommandExecutor, preparedWake *PreparedWorker) error {
 	if session := c.State.Sessions.GetShared(sessionID); session != nil && session.State == core.SessionStateParked && preparedWake == nil {
-		return errors.New("parked worker was not prepared before admission")
+		return errors.New("parked worker was not prepared")
 	}
 	_, err := store.RunAdmitted(ctx, admission, sessionID, func(ctx context.Context) (struct{}, error) {
 		owner, err := store.Require(ctx, sessionID)
