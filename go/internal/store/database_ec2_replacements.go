@@ -239,7 +239,7 @@ func PendingEc2AutoResumeSessions(versions map[string]string) (map[string]bool, 
 func pendingEc2AutoResume(q Queryer, sessionID, version string) (bool, error) {
 	var found bool
 	err := q.QueryRow(`SELECT EXISTS(SELECT 1 FROM ec2_host_replacements r, json_each(r.sessions_to_resume_json) c
- WHERE r.phase IN ('fencing','releasing_old_eip','provisioning','swapping_target','resuming_sessions')
+ WHERE r.phase IN ('preprovisioning','fencing','releasing_old_eip','provisioning','swapping_target','resuming_sessions')
  AND json_extract(c.value,'$.session_id')=?1 AND json_extract(c.value,'$.expected_updated_at')=?2
  AND COALESCE(json_extract(r.resumed_sessions_json, '$.' || json_quote(?1)), '') NOT IN ('failed','skipped'))`, sessionID, version).Scan(&found)
 	return found, err
@@ -383,7 +383,7 @@ func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOu
 		if expectedPhase == "" {
 			expectedPhase = core.Ec2ReplacementPhaseFencing
 		}
-		if expectedPhase != core.Ec2ReplacementPhaseFencing && expectedPhase != core.Ec2ReplacementPhaseSwappingTarget {
+		if expectedPhase != core.Ec2ReplacementPhasePreprovisioning && expectedPhase != core.Ec2ReplacementPhaseFencing && expectedPhase != core.Ec2ReplacementPhaseSwappingTarget {
 			return skip, nil
 		}
 		if !core.Ec2CASAllowed(replacement, input.TargetName, input.ReplacementID, expectedPhase) {
