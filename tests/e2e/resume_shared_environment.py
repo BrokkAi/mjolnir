@@ -19,11 +19,12 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import urllib.request
-import zipfile
+import uuid
 
-import container_upgrades
 from container_upgrades import Regression, WAIT
-from reliability_lab import ScenarioFailure, process_is_running
+from mirror_manifest import read_mirror
+from reliability_lab import ScenarioFailure, process_is_running, replace_present
+from test_hook_chaos import logical_mirror_file
 
 
 class ResumeRegression(Regression):
@@ -46,16 +47,17 @@ class ResumeRegression(Regression):
                     'printf "staged work\\n" > "$2" && git -C "$1" add -- "$3" && printf "unstaged work\\n" >> "$2"',
                     "sh", checkout, f"{checkout}/{tracked}", tracked)
         self.cli("suspend", "--session", session)
-        self.wait(lambda: any(row["id"] == session and row["state"] == "suspended"
-                              and row["capabilities"]["resume"] for row in self.snapshot()["sessions"]),
-                  "OriginDelta fixture suspended and ready to resume")
-        checkpoint = self.record(session)["checkpoint"]
-        with zipfile.ZipFile(checkpoint["archive_path"]) as archive:
-            manifest = json.loads(archive.read("manifest.json"))
-        repository, = manifest["repositories"]
-        delta = repository["origin_delta"]
-        assert delta["origin_url"].startswith("git://") and delta["prerequisites"]
-        assert delta["working_state"] and repository.get("origin_delta_pack_path")
+        def resumable():
+            row = self.session(self.snapshot(), session)
+            return row and row["state"] == "suspended" and row["capabilities"]["resume"]
+        self.wait(resumable, "OriginDelta fixture suspended and ready to resume")
+        # Suspend seals a recovery copy whose Git part is a delta on origin.
+        _, _, manifest, sealed = read_mirror(self.data, session)
+        assert sealed and not manifest["history_only"], manifest
+        files = {entry["path"]: entry for entry in manifest["files"]}
+        delta = json.loads(logical_mirror_file(self.data / "session-mirrors" / session, files["git/fixture/metadata.json"]))
+        assert delta["origin_url"].startswith("git://") and delta["prerequisites"], delta
+        assert delta["working_state"] and "git/fixture/pack" in files, delta
 
         self.cli("resume", "--session", session)
         self.wait(lambda: self.record(session)["state"] == "running", "OriginDelta fixture resumed")
@@ -72,16 +74,28 @@ class ResumeRegression(Regression):
         print(json.dumps({"result": "passed", "scenario": "origin-delta-resume",
                           "instance": self.instance, "artifacts": str(self.root)}), flush=True)
 
-    def save_recovery_point(self, session):
-        # A live bundle export saves the archive before deciding whether the
-        # repository has new commits to export. Fresh fixtures have none.
-        before = self.record(session).get("checkpoint")
-        result = self.cli("export", "--session", session, "--kind", "bundle", "--out",
-                          str(self.root / f"{session}-recovery.bundle"), check=False)
-        if result.returncode and "no commits beyond the session base" not in result.stderr:
-            raise ScenarioFailure(f"save recovery point: {result.stderr}")
-        checkpoint = self.record(session).get("checkpoint")
-        assert checkpoint and checkpoint != before, "bundle export did not save a fresh recovery point"
+    def recovery_copy_time(self, session):
+        """Read it with the daemon stopped: live sync can publish at any time."""
+        with sqlite3.connect(f"file:{self.data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
+            return database.execute("SELECT published_at FROM session_mirrors WHERE session_id=?", (session,)).fetchone()[0]
+
+    def save_recovery_point(self, session, repositories=()):
+        """Save the session's primary repository, or every one named."""
+        # Live sync publishes a recovery copy when a turn settles. When a Git
+        # capture fails, the copy reuses that repository's older one, so each
+        # repository must itself be captured after this point.
+        seen = self.worker_status(session)["state"]["latest_ordinal"]
+        text = "publish a recovery copy " + uuid.uuid4().hex
+        self.prompt(session, text)
+        self.release(session, text)
+        def saved():
+            mirror = read_mirror(self.data, session, live=True)
+            if not mirror:
+                return False
+            manifest = mirror[2]
+            return all(manifest["git_ordinals"].get(name, 0) > seen
+                       for name in repositories or (manifest["primary_repository"],))
+        self.wait(saved, "recovery copy of the settled turn")
 
     def worker_python(self, session, script, *arguments):
         target = self.record(session).get("target")
@@ -221,8 +235,8 @@ with socket.socket(socket.AF_UNIX) as connection:
         assert self.working(child)["command_id"] == active["command_id"]
         # The checkout and child remain current when only the parent runtime
         # and native home disappear. Restore parent history, never the worktree.
-        copy_time = self.record(parent)["checkpoint"]["created_at"]
         self.cli("daemon", "stop")
+        copy_time = self.recovery_copy_time(parent)
         assert not child_root.is_relative_to(root)
         self.lose_bare_parent_root(parent, root, child_pid)
         with sqlite3.connect(self.data / "mj.sqlite3") as database:
@@ -263,7 +277,7 @@ with socket.socket(socket.AF_UNIX) as connection:
         # Hard-won: 337bc5e: store-only recovery must pass real worker path validation.
         self.lose_bare_parent_root(parent, root, child_pid, preserve_home=native_home)
         with sqlite3.connect(self.data / "mj.sqlite3") as database:
-            database.execute("DELETE FROM session_checkpoints WHERE session_id=?", (parent,))
+            database.execute("DELETE FROM session_mirrors WHERE session_id=?", (parent,))
             database.execute("UPDATE sessions SET state='error',last_error='injected relay loss with retained native history' WHERE session_id=?", (parent,))
         self.cli("resume", "--session", parent)
         self.authenticate()
@@ -296,8 +310,7 @@ with socket.socket(socket.AF_UNIX) as connection:
         container = self.container(parent)
         root = self.record(parent)["container_workspace"]
         self.podman("exec", container, "sh", "-c", 'printf archived-second >"$1/second/README.md"', "fixture", root)
-        self.save_recovery_point(parent)
-        self.podman("exec", container, "sh", "-c", 'printf current-third >"$1/current/README.md"', "fixture", root)
+        self.save_recovery_point(parent, ("fixture", "second", "current"))
         text = "hold parent work while its checkout is reconstructed"
         command = self.prompt(parent, text)
         pid_script = 'import pathlib,sys; print((pathlib.Path(sys.argv[1]) / "worker.pid").read_text())'
@@ -308,6 +321,8 @@ with socket.socket(socket.AF_UNIX) as connection:
         self.wait_child_started(child)
         child_pid = self.worker_python(child, pid_script)
         self.cli("daemon", "stop")
+        # With the daemon stopped, no recovery copy can include this newer work.
+        self.podman("exec", container, "sh", "-c", 'printf current-third >"$1/current/README.md"', "fixture", root)
         self.podman("exec", container, "/usr/bin/python3", "-c", "import shutil,sys; [shutil.rmtree(sys.argv[1]+'/'+name) for name in ['fixture','second']]", root)
         with sqlite3.connect(self.data / "mj.sqlite3") as database:
             database.execute("UPDATE sessions SET state='error' WHERE session_id=?", (parent,))
@@ -343,17 +358,18 @@ with socket.socket(socket.AF_UNIX) as connection:
                          if row.get("title") == "resume-bound" and row.get("state") == "running"), None)
         parent = self.wait(ready, "bound checkout parent ready")
         self.sessions.append(parent)
-        self.save_recovery_point(parent)
-        copy_time = self.record(parent)["checkpoint"]["created_at"]
+        self.save_recovery_point(parent, ("fixture", "current"))
         checkout = directory / Path(self.record(parent)["container_workspace"]).relative_to("/workspace") / "fixture"
         readme = checkout / "README.md"
         assert readme.is_file()
         archived_primary = readme.read_text()
         secondary = checkout.parent / "second"
-        (secondary / "README.md").write_text("newer secondary work after checkpoint")
-        index = self.git_output(["ls-files", "--stage"], secondary)
         container = self.container(parent)
         self.cli("daemon", "stop")
+        copy_time = self.recovery_copy_time(parent)
+        # With the daemon stopped, no recovery copy can include this newer work.
+        (secondary / "README.md").write_text("newer secondary work after checkpoint")
+        index = self.git_output(["ls-files", "--stage"], secondary)
         self.podman("container", "rm", "--force", container)
         # Only the secondary checkout survives; its mount still owns current work.
         shutil.rmtree(checkout)
@@ -389,50 +405,31 @@ print(reply["result"]["message"])
         self.podman("exec", self.container_from_database(parent), "/usr/bin/python3", "-c",
             'import os, signal, sys; os.killpg(int(open("/var/lib/hel/workers/" + sys.argv[1] + "/worker.pid").read()), signal.SIGKILL)', parent)
 
-    def parent_profile_fault(self, parent, restore=False):
-        script = r"""
-import json, pathlib, sys
-root = pathlib.Path("/var/lib/hel/workers") / sys.argv[1]
-home = pathlib.Path(sys.argv[3])
-config = home / "config.toml"
-backup = home / "config.toml.resume-original"
-if sys.argv[2] == "restore":
-    backup.replace(config)
-else:
-    config.rename(backup)
-    config.write_text("[injected invalid TOML")
-"""
-        cid = self.container_from_database(parent)
-        root = "/var/lib/hel/workers/" + parent
-        def remote_run(argv, check=True):
-            return self.podman(*argv[1:], check=check)
-        settings = json.loads(worker_launch.remote_read(remote_run, cid, root, "settings"))
-        self.podman("exec", cid, "/usr/bin/python3", "-c",
-                    script, parent, "restore" if restore else "break", settings["environment"]["CODEX_HOME"])
-
     # Hard-won: 94d7 resume: Resume of a failed session deleted a container its live sub-agents used and restored older work
     def prepare_resume_fixture(self):
-        self.prepare_container_fixture()
+        self.prepare_container_fixture(self.args.image)
+        # The daemon spawns sub-agents only on a profile that is logged in.
+        (self.profile / "auth.json").write_text(json.dumps({"auth_mode": "chatgpt", "tokens": {"access_token": "fixture-token"}}))
         bridge = self.runtime_root / "fake_acp.py"
         options = [{"id": "model", "name": "Model", "category": "model", "type": "select",
                     "currentValue": "tiny", "options": [{"value": "tiny", "name": "Tiny fixture"}]},
                    {"id": "effort", "name": "Effort", "category": "thought_level", "type": "select",
                     "currentValue": "high", "options": [{"value": "high", "name": "High"}]}]
-        script = bridge.read_text().replace(
+        script = replace_present(bridge.read_text(),
             '            "sessionId": session_id,\n            "modes":',
             '            "sessionId": session_id,\n            "configOptions": ' + repr(options) + ',\n            "modes":')
-        script = script.replace('            "protocolVersion": 1,',
-            '            "protocolVersion": 1,\n            "agentCapabilities": {"promptCapabilities": {"image": True}},')
-        script = script.replace('    elif method == "session/set_mode":',
+        script = replace_present(script, '"protocolVersion": 1,',
+            '"protocolVersion": 1, "agentCapabilities": {"promptCapabilities": {"image": True}},')
+        script = replace_present(script, '    elif method == "session/set_mode":',
             '    elif method == "session/set_config_option":\n        result = {"configOptions": ' + repr(options) + '}\n    elif method == "session/set_mode":')
-        script = script.replace('def wait_for_prompt_cancel():\n',
+        script = replace_present(script, 'def wait_for_prompt_cancel():\n',
             'def wait_for_prompt_cancel():\n    if "Keep working during" in text and "parent repair." in text:\n        name = "bare-child-prompt.txt" if "bare parent repair." in text else "child-prompt.txt"\n        open(' + repr(str(self.runtime_root)) + ' + "/" + name, "w").write(text)\n')
         compile(script, str(bridge), "exec")
         bridge.write_text(script)
         bare_project = self.runtime_root / "bare-project"
         self.git_output(["clone", "--no-hardlinks", str(self.project), str(bare_project)], self.runtime_root)
         origin = self.git_output(["remote", "get-url", "origin"], self.project).strip()
-        self.git_output(["remote", "set-url", "origin", origin.replace("host.containers.internal", "127.0.0.1")], bare_project)
+        self.git_output(["remote", "set-url", "origin", replace_present(origin, "host.containers.internal", "127.0.0.1")], bare_project)
         config = self.config / "config.toml"
         config.write_text(config.read_text() + '\n[bundles.bare-fixture]\nprimary_repo = "fixture"\n[[bundles.bare-fixture.repositories]]\nid = "fixture"\nlocal = ' + json.dumps(str(bare_project)) + '\ndestination = "fixture"\n')
         config = self.config / "config.toml"
@@ -486,7 +483,7 @@ else:
                 database.execute("UPDATE sessions SET state='error',last_error='injected harness preparation failure' WHERE session_id=?", (parent,))
                 if dead:
                     # The second repair must work without any recovery archive.
-                    database.execute("DELETE FROM session_checkpoints WHERE session_id=?", (parent,))
+                    database.execute("DELETE FROM session_mirrors WHERE session_id=?", (parent,))
             if dead:
                 self.cli("workspaces", "list")
                 self.authenticate()
@@ -508,11 +505,13 @@ else:
             assert self.worker_status(parent)["state"]["native_session_id"] == native
             assert self.working(child)["command_id"] == active["command_id"]
             assert self.podman("exec", self.container(parent), "cat", workspace_path + "/resume-sentinel") == "newer"
-        # A real profile-preparation failure leaves a live relay with no coordinator.
-        # Once the fixture is repaired, Resume must replace only that failed boot.
+        # A worker whose harness cannot be prepared exits and names the reason.
+        # Once the profile is repaired, Resume must replace only that failed boot.
         self.cli("daemon", "stop")
         self.kill_parent_worker(parent)
-        self.parent_profile_fault(parent)
+        # Resume stages the profile again, so the fault goes in the profile itself.
+        profile_config = self.profile / "config.toml"
+        profile_config.write_text('mcp_servers = "injected value that is not a table"\n')
         with sqlite3.connect(self.data / "mj.sqlite3") as database:
             database.execute("UPDATE sessions SET state='error' WHERE session_id=?", (parent,))
         self.cli("resume", "--session", parent)
@@ -520,11 +519,11 @@ else:
         def failed_boot():
             row = self.session(self.snapshot(), parent)
             return (row and row.get("state") == "error" and not row.get("operation")
-                    and (self.worker_status(parent)["state"].get("harness_preparation") or {}).get("state") == "failed")
+                    and "harness preparation failed" in (self.record(parent).get("last_error") or ""))
         self.wait(failed_boot, "terminal harness preparation failure")
-        self.parent_profile_fault(parent, restore=True)
+        profile_config.unlink()
         self.cli("resume", "--session", parent)
-        self.wait(lambda: self.record(parent)["state"] == "running", "failed live worker repaired")
+        self.wait(lambda: self.record(parent)["state"] == "running", "failed boot repaired")
         assert self.inspect(parent)["Id"] == before["Id"]
         assert self.worker_status(parent)["state"]["native_session_id"] == native
         assert self.working(child)["command_id"] == active["command_id"]
@@ -533,19 +532,19 @@ else:
         # A missing container does not authorize replacing a surviving volume.
         self.save_recovery_point(parent)
         volume = self.record(parent)["target"]["workspace_storage"]["name"]
-        copy_time = self.record(parent)["checkpoint"]["created_at"]
         old_container = self.inspect(parent)["Id"]
         self.prompt(parent, "work lost with removed fixture container")
         discarded = self.prompt(parent, "queued prompt explicitly discarded during replacement")
         self.wait(lambda: any(item["command_id"] == discarded for item in self.worker_status(parent)["state"]["queued_prompts"]), "prompt queued before container loss")
         container_name = self.container(parent)
         self.cli("daemon", "stop")
+        copy_time = self.recovery_copy_time(parent)
         self.podman("container", "rm", "--force", container_name)
         with sqlite3.connect(self.data / "mj.sqlite3") as database:
             database.execute("UPDATE sessions SET state='error' WHERE session_id=?", (parent,))
         config = self.config / "config.toml"
         good_config = config.read_text()
-        config.write_text(good_config.replace(json.dumps(self.args.image), '"localhost/mj-resume-missing-image:review-regression"'))
+        config.write_text(replace_present(good_config, json.dumps(self.args.image), '"localhost/mj-resume-missing-image:review-regression"'))
         self.cli("resume", "--session", parent)
         self.authenticate()
         self.wait(lambda: self.record(parent)["state"] == "error" and "image" in (self.record(parent).get("last_error") or "").lower(), "failed container recreation remains retryable")
@@ -571,7 +570,7 @@ else:
         self.podman("container", "rm", "--force", container_name)
         self.podman("volume", "rm", volume)
         with sqlite3.connect(self.data / "mj.sqlite3") as database:
-            database.execute("DELETE FROM session_checkpoints WHERE session_id=?", (parent,))
+            database.execute("DELETE FROM session_mirrors WHERE session_id=?", (parent,))
             database.execute("UPDATE sessions SET state='error' WHERE session_id=?", (parent,))
         self.cli("resume", "--session", parent, check=False)
         self.authenticate()
@@ -600,7 +599,6 @@ def main():
     args = parser.parse_args()
     if args.instance == "default":
         parser.error("use a separate named test instance")
-    container_upgrades.OLD_IMAGE = args.image
     regression = ResumeRegression(args)
     try:
         if args.origin_delta_only:

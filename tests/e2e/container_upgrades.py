@@ -20,7 +20,7 @@ import subprocess
 import time
 import uuid
 
-from reliability_lab import Lab, ScenarioFailure
+from reliability_lab import Lab, ScenarioFailure, replace_present
 from test_hook_chaos import wait_hook
 
 
@@ -230,10 +230,10 @@ with socket.socket(socket.AF_UNIX) as connection:
         python.write_text('#!/bin/sh\nexec /usr/bin/python3 "$@"\n')
         python.chmod(0o700)
         bridge = self.runtime_root / "fake_acp.py"
-        script = bridge.read_text().replace('session_id = "reliability-native"',
+        script = replace_present(bridge.read_text(), 'session_id = "reliability-native"',
             'session_id = "fixture-" + __import__("hashlib").sha256(os.environ.get("CODEX_HOME", "").encode()).hexdigest()[:24]')
-        script = script.replace('def report_execution(status, goal_cleared=False):', 'def report_execution(status, goal_cleared=True):')
-        script = script.replace('def wait_for_prompt_cancel():\n', '''def wait_for_prompt_cancel():
+        script = replace_present(script, 'def report_execution(status, goal_cleared=False):', 'def report_execution(status, goal_cleared=True):')
+        script = replace_present(script, 'def wait_for_prompt_cancel():\n', '''def wait_for_prompt_cancel():
     release = os.path.join(os.environ["MJ_FAKE_ACP_RELEASE_ROOT"], __import__("hashlib").sha256(text.encode()).hexdigest())
     while not os.path.exists(release):
         ready, _, _ = select.select([sys.stdin], [], [], 0.05)
@@ -258,15 +258,15 @@ def unused_timer_wait():
         self.git_output(["remote", "add", "origin", origin], self.project)
         config = self.config / "config.toml"
         body = config.read_text()
-        body = body.replace(f'image = "ghcr.io/brokkai/mjolnir/session-base:latest"', f'image = "{image}"', 1)
-        body = body.replace('[targets.podman]\nkind = "podman"', '[targets.podman]\nkind = "podman"\nworkspace_storage = { kind = "podman-volume" }')
-        body = body.replace('environment = { MJ_FAKE_ACP_LOG', f'environment = {{ MJ_FAKE_ACP_RELEASE_ROOT = {json.dumps(str(self.runtime_root / "releases"))}, MJ_FAKE_ACP_LOG')
+        body = replace_present(body, 'image = "ghcr.io/brokkai/mjolnir/session-base:latest"', f'image = "{image}"', 1)
+        body = replace_present(body, '[targets.podman]\nkind = "podman"', '[targets.podman]\nkind = "podman"\nworkspace_storage = { kind = "podman-volume" }')
+        body = replace_present(body, 'environment = {', f'environment = {{ MJ_FAKE_ACP_RELEASE_ROOT = {json.dumps(str(self.runtime_root / "releases"))},')
         config.write_text(body + '\n[github.watch]\nenabled = false\n[machines.local]\nkind = "local"\nbuild_cache = { enabled = false }\n')
 
     def run_settings_replacement(self):
         self.prepare_container_fixture("ghcr.io/brokkai/mjolnir/session-base:latest")
         config = self.config / "config.toml"
-        config.write_text(config.read_text().replace("[targets.podman]\n", '[targets.podman]\ncpus = "2.5"\nmemory = "5g"\n'))
+        config.write_text(replace_present(config.read_text(), "[targets.podman]\n", '[targets.podman]\ncpus = "2.5"\nmemory = "5g"\n'))
         self.cli("workspaces", "create", "Container settings replacement")
         self.authenticate()
         workspace = self.snapshot()["workspaces"][0]["id"]
@@ -376,7 +376,7 @@ def unused_timer_wait():
         assert self.working(session)["command_id"] == first
         assert self.inspect(session)["Id"] == original["Id"]
         config = self.config / "config.toml"
-        config.write_text(config.read_text().replace(OLD_IMAGE, NEW_IMAGE))
+        config.write_text(replace_present(config.read_text(), OLD_IMAGE, NEW_IMAGE))
         self.wait(lambda: self.request("GET", f"/api/v1/sessions/{session}/container-upgrade")[1].get("target_image") == NEW_IMAGE, "configuration refresh")
         newer = self.create_session(workspace, mounts, "new-default-image")
         assert self.inspect(newer)["Image"] != original["Image"]
