@@ -308,15 +308,16 @@ func SetNoSpaceObserver(observer NoSpaceObserver) {
 }
 
 // ReportIfNoSpace reports detail to the installed owner when it says the
-// disk on host is full. The failed write was to the path detail names, or, when
-// it names none, to path, which may be empty. Returns whether detail says so.
+// disk on host is full. path is where the command writes; when it is empty, the
+// path detail names is used, which is cut short at a space unless it is quoted.
+// Returns whether detail says so.
 func ReportIfNoSpace(host, path, detail string) bool {
 	if !ReportsNoSpace(detail) {
 		return false
 	}
 	if observer := noSpaceObserver; observer != nil {
-		if named, ok := NoSpacePath(detail); ok {
-			path = named
+		if path == "" {
+			path, _ = NoSpacePath(detail)
 		}
 		var known *string
 		if path != "" {

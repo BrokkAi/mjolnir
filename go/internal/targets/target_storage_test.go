@@ -106,30 +106,35 @@ func TestAFailedWriteMarksTheFilesystemItNamesUntilALaterMeasurement(t *testing.
 	storageMustHaveRoom(t, EnsureRoom(target, storageClone, 0, "restore"))
 }
 
-// A command knows which path it writes. Its own error, when it names a path,
-// knows better: the command can fail on another filesystem, such as /tmp.
-func TestAFailedWriteIsPlacedByItsErrorAndThenByItsCommand(t *testing.T) {
+// The path a command declares is exact. The one in its error can be missing, or
+// cut short at a space, so it is read only when the command declared none.
+func TestAFailedWriteIsPlacedByItsCommandAndThenByItsError(t *testing.T) {
 	InstallNoSpaceObserver()
 	t.Setenv("MJ_DATA_DIR", t.TempDir())
-	const written = "/home/jonathan/Projects/app/.mj/clones/abc/x"
-	for detail, full := range map[string]string{
-		"cat: write error: No space left on device":            "/home/jonathan/Projects",
-		"sh: cannot create /tmp/sh-1: No space left on device": "/",
+	const mount = "/mnt/Build Data"
+	for _, c := range []struct{ host, declared, detail, full string }{
+		{"error-names-no-path", mount + "/x", "cat: write error: No space left on device", mount},
+		{"error-path-has-a-space", mount + "/x", "sh: 1: cannot create " + mount + "/x: No space left on device", mount},
+		{"nothing-declared", "", "sh: 1: cannot create /tmp/x: No space left on device", "/"},
 	} {
-		host := "placed-" + full
-		RecordSamples(storageSample(host, 20<<30, 20<<30), nowEpochSeconds())
-		if !core.ReportIfNoSpace(host, written, detail) {
-			t.Fatalf("%q is not a full disk", detail)
-		}
-		view, _ := View(host)
-		if view.UnattributedNoSpace != nil {
-			t.Fatalf("%q holds the whole host", detail)
-		}
-		for _, filesystem := range view.Filesystems {
-			if got := filesystem.Condition == core.StorageConditionFull; got != (filesystem.Mount == full) {
-				t.Errorf("%q: %s is %s, want only %s full", detail, filesystem.Mount, filesystem.Condition, full)
+		t.Run(c.host, func(t *testing.T) {
+			sample := TestStorageSample(c.host, 20<<30, 20<<30)
+			sample.Filesystems[1].Mount = mount
+			sample.Filesystems[1].Paths = []string{mount}
+			RecordSamples([]core.HostStorageSample{sample}, nowEpochSeconds())
+			if !core.ReportIfNoSpace(c.host, c.declared, c.detail) {
+				t.Fatalf("%q is not a full disk", c.detail)
 			}
-		}
+			view, _ := View(c.host)
+			if view.UnattributedNoSpace != nil {
+				t.Fatal("the whole host is held")
+			}
+			for _, filesystem := range view.Filesystems {
+				if full := filesystem.Condition == core.StorageConditionFull; full != (filesystem.Mount == c.full) {
+					t.Errorf("%s is %s, want only %s full", filesystem.Mount, filesystem.Condition, c.full)
+				}
+			}
+		})
 	}
 }
 
