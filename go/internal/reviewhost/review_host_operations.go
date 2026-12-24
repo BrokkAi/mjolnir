@@ -215,6 +215,16 @@ func (s *HostState) decide(operation uint64, sessionID string, name string, requ
 		if request.Root != nil {
 			roots = []string{*request.Root}
 		}
+		// The move resets the round count, so it would end a pause nobody
+		// answered. A worker that cannot name the repository may be moving
+		// any of them, so every paused one holds it back.
+		paused := roots
+		if owner, held := s.ReviewState[sessionID]; held && request.Root == nil {
+			paused = sortedRoots(owner.Part.ReviewChains)
+		}
+		if refusal := s.CheckinRefusal(sessionID, paused); refusal != nil {
+			return nil, refusal
+		}
 		if err := s.Reserve(operation, sessionID, name, request.Protocol, roots, nil); err != nil {
 			return nil, err
 		}
