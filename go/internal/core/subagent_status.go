@@ -180,6 +180,10 @@ func SubagentStatusForObserved(record *SessionRecord, summary *MaterializedSessi
 		return ChildStatus{"stopped", nil, true}
 	case *lifecycle == SessionStateError:
 		return ChildStatus{"error", recordedCause, true}
+	case *lifecycle == SessionStateLost && startPending:
+		// The startup queue settles the first input of a lost child as failed,
+		// and that failure is the one finish its parent is told.
+		return ChildStatus{"stopping", nil, false}
 	case *lifecycle == SessionStateLost:
 		return ChildStatus{"lost", nil, true}
 	case *lifecycle == SessionStateStopped || *lifecycle == SessionStateDestroyedWithDataLoss:

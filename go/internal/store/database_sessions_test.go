@@ -656,6 +656,20 @@ func TestMarkRemovedHostSessionMissingIfCurrent(t *testing.T) {
 		dtEqual(t, saved.DismissedFailure, (*core.FailureIdentity)(nil), id)
 	}
 
+	// Hard-won: #2418: a failed start on a removed host was cleaned up forever.
+	launch := CheckpointTestSession("launch")
+	launch.State = core.SessionStateProvisioning
+	dtOK(t, SaveSession(&launch))
+	launch.State = core.SessionStateStartupCleanup
+	launch.SetLastFailure("", "launch failed")
+	dtOK(t, SaveLifecycleSession(&launch))
+	connection := dtMust(open(DatabasePath()))
+	defer connection.Close()
+	dtMust(connection.Exec("INSERT OR REPLACE INTO session_create_intents(session_id, operation_id, remember_launch_choices, created_at) VALUES ('launch', 'create-launch', 0, ?1)", now))
+	dtEqual(t, dtMarked(MarkRemovedHostSessionMissingIfCurrent("launch", "removed", now, launch.UpdatedAt)), dtPtr(core.SessionStateLost))
+	dtEqual(t, dtMust(HasSessionCreateIntent("launch")), false)
+	dtEqual(t, dtMust(SessionCreateEnd("launch")), CreateEnd(CreateEndFailed{Message: "launch failed\nremoved"}))
+
 	round, _, err := OpenOraclePoolRound(parent.ID, "question", []core.SubagentChoice{{Model: "first"}})
 	dtOK(t, err)
 	oracle := CheckpointTestSession("oracle")

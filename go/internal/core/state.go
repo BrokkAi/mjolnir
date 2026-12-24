@@ -1379,6 +1379,27 @@ func (s SessionState) IsActive() bool {
 	}
 }
 
+// RemovedHostOutcome is the only rule for which sessions leave their state when
+// their host is removed from configuration, and for the state they enter.
+//
+// Lost keeps the target and every recovery copy. A sub-agent becomes Lost from
+// Error too, because an Error record with a target still asks for its worker to
+// be stopped, and that host can never answer. A top-level Error session already
+// shows its failure and can be resumed, so it stays as it is.
+func RemovedHostOutcome(state SessionState, isSubagent, hasRecoveryCopy bool) (SessionState, bool) {
+	switch state {
+	case SessionStateRunning, SessionStateDisconnected, SessionStateParked, SessionStateStartupCleanup:
+		if hasRecoveryCopy && !isSubagent {
+			return SessionStateError, true
+		}
+		return SessionStateLost, true
+	case SessionStateError:
+		return SessionStateLost, isSubagent
+	default:
+		return "", false
+	}
+}
+
 // AdmitsRestart reports whether a session in this state may be asked to
 // restart its agent. Restart replaces the worker inside the session's
 // environment, which an inactive session has given up. A stopped record can
