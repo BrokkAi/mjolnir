@@ -308,7 +308,7 @@ func currentGitmodules(runner GitCommandRunner, checkout string) ([]string, erro
 // committedGitmodules names the `.gitmodules` in HEAD as currentGitmodules
 // does.
 func committedGitmodules(runner GitCommandRunner, checkout string) ([]string, error) {
-	if exists, err := headExists(runner, checkout); err != nil || !exists {
+	if head, err := headOID(runner, checkout); err != nil || head == "" {
 		return nil, err
 	}
 	committed, err := submoduleGit(runner, checkout, []string{"ls-tree", "HEAD", "--", ".gitmodules"})
@@ -316,18 +316,6 @@ func committedGitmodules(runner GitCommandRunner, checkout string) ([]string, er
 		return nil, err
 	}
 	return []string{"--blob", "HEAD:.gitmodules"}, nil
-}
-
-// headExists is false in a repository with no commits.
-func headExists(runner GitCommandRunner, checkout string) (bool, error) {
-	output, err := runner.Run(checkout, new(gitCommand([]string{"rev-parse", "--verify", "--quiet", "HEAD"})))
-	if err != nil {
-		return false, err
-	}
-	if output.Status == 1 {
-		return false, nil
-	}
-	return true, ensureInspected(&output)
 }
 
 // gitmodulesUnmerged is whether .gitmodules is in conflict in the index.
@@ -576,14 +564,20 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 // committed and staged gitlinks. HEAD may have no entry for a newly added
 // submodule; conflicted stages all count.
 func snapshotGitlinkCommits(runner GitCommandRunner, checkout string, path string) ([]string, error) {
-	commits := []string{}
-	for _, query := range []struct {
+	type gitlinkQuery struct {
 		arguments []string
 		oidIndex  int
-	}{
-		{[]string{"ls-tree", "-z", "HEAD", "--"}, 2},
-		{[]string{"ls-files", "--stage", "-z", "--"}, 1},
-	} {
+	}
+	queries := []gitlinkQuery{{[]string{"ls-files", "--stage", "-z", "--"}, 1}}
+	head, err := headOID(runner, checkout)
+	if err != nil {
+		return nil, err
+	}
+	if head != "" {
+		queries = append(queries, gitlinkQuery{[]string{"ls-tree", "-z", "HEAD", "--"}, 2})
+	}
+	commits := []string{}
+	for _, query := range queries {
 		arguments := append([]string{"--literal-pathspecs"}, query.arguments...)
 		arguments = append(arguments, path)
 		output, err := runner.Run(checkout, &GitCommand{Arguments: arguments})

@@ -998,18 +998,18 @@ func TestSuspendRecordPOSIXCommandsUnchanged(t *testing.T) {
 	root := originDeltaWorkerRoot(t, 1)
 	backend := originDeltaBackend()
 	executor := &identityCommandCapture{}
+	const name = "test-record.json"
 	check := func(args []string, purpose string, input []byte) {
 		t.Helper()
 		want, err := core.CommandOnLocator(core.SshTrafficClassControl, &backend, originDeltaSession, args, purpose)
 		if input != nil {
-			want = want.WithSensitiveStdin(input)
+			want = want.WithSensitiveStdin(input).WithWritesPath(root + "/" + name)
 		}
 		if err != nil || !reflect.DeepEqual(executor.command, want) {
 			t.Fatalf("%s command = %#v, want %#v: %v", purpose, executor.command, want, err)
 		}
 	}
 	const readFile = "read_file() { if [ -e \"$1\" ]; then exec cat -- \"$1\"; fi; exit 44; }\n"
-	const name = "test-record.json"
 	value := map[string]string{"key": "value"}
 	body, err := core.SerdeJSON(value)
 	if err != nil {
@@ -1019,7 +1019,7 @@ func TestSuspendRecordPOSIXCommandsUnchanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := root + "/" + name
-	script := fmt.Sprintf("path=%s; tmp=%s; mkdir -p -- \"$(dirname -- \"$path\")\" && cat > \"$tmp\" && mv -f -- \"$tmp\" \"$path\"", core.PosixQuote(path), core.PosixQuote(path+".tmp.$$"))
+	script := fmt.Sprintf("export LC_ALL=C; path=%s; tmp=%s; mkdir -p -- \"$(dirname -- \"$path\")\" && cat > \"$tmp\" && mv -f -- \"$tmp\" \"$path\"", core.PosixQuote(path), core.PosixQuote(path+".tmp.$$"))
 	check([]string{"sh", "-c", script}, "write suspend record "+name, body)
 	if _, err := readWireBatch(&backend, originDeltaSession, root, []string{name, "missing"}, "test read", executor); err != nil {
 		t.Fatal(err)

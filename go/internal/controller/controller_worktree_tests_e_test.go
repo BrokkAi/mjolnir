@@ -260,6 +260,54 @@ func TestAWindowsSessionRunsInTheSelectedCheckoutAndSaysWhatThatLacksOnce(t *tes
 	requireErrorContains(t, err, "#1791")
 }
 
+// A Windows host answers the same questions about a session's own checkout
+// through the pinned helper as a POSIX host does through its shell.
+func TestAWindowsSessionsOwnCheckoutMayHaveABranchWithNoCommit(t *testing.T) {
+	session := RawSessionOn("winbox", `C:\Users\dev\repo`)
+	controller := worktreeTestsController(windowsWinboxConfig(), session)
+	for _, test := range []struct {
+		name     string
+		symbolic int
+		head     string
+		accepted bool
+	}{
+		{name: "branch with no commit", head: "refs/heads/pages\n", accepted: true},
+		{name: "damaged branch", symbolic: 128},
+		{name: "missing tag", head: "refs/tags/missing\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			host := newWindowsGitHost()
+			answer := host.execute
+			host.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
+				output, err := answer(command)
+				if err != nil {
+					return output, err
+				}
+				reply := func(status int, stdout string) (core.CommandOutput, error) {
+					return core.CommandOutput{Status: status, Stdout: []byte(stdout), Stderr: fmt.Appendf(nil, "hel-run-start\n\nhel-run-exit: %d\n", status)}, nil
+				}
+				scripts := host.scriptsSnapshot()
+				switch script := scripts[len(scripts)-1]; {
+				case strings.Contains(script, `validate=C:`):
+					return reply(128, "")
+				case strings.Contains(script, `"rev-parse" "--verify" "--quiet" "HEAD"`):
+					return reply(1, "")
+				case strings.Contains(script, `"symbolic-ref"`):
+					return reply(test.symbolic, test.head)
+				}
+				return output, nil
+			}
+			err := controller.validateExistingProjectDirectory(&session, "winbox", *session.ProjectDirectory, host)
+			if (err == nil) != test.accepted {
+				t.Fatalf("accepted = %t, want %t: %v", err == nil, test.accepted, err)
+			}
+			if err := controller.ValidateProjectDirectory("winbox", *session.ProjectDirectory, host); err == nil {
+				t.Fatal("a new session's project has no commit")
+			}
+		})
+	}
+}
+
 // The dashboard asks these two questions before it creates the session. On a
 // Windows host both run only Windows commands, and the answer is the direct
 // checkout that creation accepts.

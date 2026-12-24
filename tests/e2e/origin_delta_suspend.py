@@ -46,7 +46,7 @@ def main():
     parser.add_argument("--instance", required=True)
     parser.add_argument(
         "--case",
-        choices=["history-only", "history-only-capture", "round-trip", "untracked", "detached", "late-file", "git-error", "raw", *RECOVERY_HOOKS],
+        choices=["history-only", "history-only-capture", "round-trip", "no-commits", "untracked", "detached", "late-file", "git-error", "raw", *RECOVERY_HOOKS],
         required=True,
     )
     args = parser.parse_args()
@@ -610,6 +610,57 @@ while True:
                     assert index.read_bytes() == b"injected corrupt Git index"
                     index.write_bytes(original_index)
                     git(checkout, "status", "--porcelain")
+            return
+
+        if args.case == "no-commits":
+            (checkout / "local.txt").write_text("unpushed commit\n")
+            git(checkout, "add", "local.txt")
+            git(checkout, "commit", "-m", "unpushed")
+            nested = checkout / "nested"
+            git(checkout, "worktree", "add", "--detach", nested)
+            for directory, branch in ((checkout, "pages"), (nested, "nested-pages")):
+                git(directory, "checkout", "--orphan", branch)
+                (directory / "staged.txt").write_text("staged\n")
+                git(directory, "add", "staged.txt")
+                (directory / "local.txt").write_text("unstaged edit\n")
+
+            def state():
+                return [
+                    (git(directory, "status", "--porcelain=v2", "--branch", "--untracked-files=no").stdout,
+                     git(directory, "for-each-ref", "refs/heads").stdout,
+                     (directory / "local.txt").read_text())
+                    for directory in (checkout, nested)
+                ]
+
+            expected = state()
+            assert all("# branch.oid (initial)" in status for status, _, _ in expected), expected
+
+            def saved_heads():
+                row = mirror(live=True)
+                if not row:
+                    return None
+                _, manifest, _ = row
+                for file in manifest["files"]:
+                    if file["path"].startswith("git/") and file["path"].endswith("metadata.json"):
+                        try:
+                            data = (lab.data / "session-mirrors" / session / file["storage"]).read_text()
+                        except FileNotFoundError:
+                            return None  # A newer publication replaced it.
+                        saved = json.loads(data)
+                        return [saved["head"], *(tree["head"] for tree in saved["worktrees"])]
+                return None
+
+            wait_for(lambda: saved_heads() == [
+                {"Branch": {"name": "refs/heads/pages", "commit": ""}},
+                {"Branch": {"name": "refs/heads/nested-pages", "commit": ""}},
+            ], "a live checkpoint of the branches with no commits")
+            json.loads(run("suspend", "--session", session, "--dry-run", "--json").stdout)
+            run("suspend", "--session", session)
+            wait_for(lambda: record()["state"] == "stopped", "session to stop")
+            assert not checkout.exists(), str(checkout)
+            run("resume", "--session", session, "--json")
+            wait_for(lambda: record()["state"] == "running", "resumed worker ready")
+            assert state() == expected, (state(), expected)
             return
 
         git(checkout, "submodule", "update", "--init")

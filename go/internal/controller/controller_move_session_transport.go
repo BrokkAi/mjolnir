@@ -731,6 +731,7 @@ func archiveWriteScript(separator string, destinationPath string, expectedSHA256
 	dest := shellQuote(destinationPath)
 	sha := shellQuote(expectedSHA256)
 	statements := []string{
+		"export LC_ALL=C",
 		"set -euo pipefail",
 		"mkdir -p -- " + quotedParent,
 		"tmp=$(mktemp " + dest + ".tmp.XXXXXX)",
@@ -753,7 +754,8 @@ func TransferDaemonStreamWithPipe(source *core.TargetsTargetLocator, sourcePath 
 	writeScript := archiveWriteScript("\n", destinationPath, expectedSHA256) + "\n"
 	importSpec := core.LocatorCommand(core.SshTrafficClassBulk, destination,
 		[]string{"bash", "-c", writeScript, "mj-daemon-stream-import"}).
-		WithPurpose("daemon-stream write destination archive")
+		WithPurpose("daemon-stream write destination archive").
+		WithWritesPathAt(destination, destinationPath)
 
 	return pipe.Pipe(&exportSpec, &importSpec, &expectedSHA256)
 }
@@ -1115,12 +1117,13 @@ func stageMode0600File(executor core.CommandExecutor, host *core.TargetsTargetLo
 	if !ok {
 		parent = "."
 	}
-	script := "set -euo pipefail\nmkdir -p -- " + shellQuote(parent) +
+	script := "export LC_ALL=C\nset -euo pipefail\nmkdir -p -- " + shellQuote(parent) +
 		"\numask 077\ncat > " + shellQuote(path) +
 		"\nchmod -- 0600 " + shellQuote(path) + "\n"
 	spec := core.LocatorCommand(core.SshTrafficClassControl, host,
 		[]string{"bash", "-c", script, "mj-stage-0600"}).
-		WithPurpose("stage mode 0600 SSH transfer file")
+		WithPurpose("stage mode 0600 SSH transfer file").
+		WithWritesPathAt(host, path)
 	out, err := executor.ExecuteWithStdin(&spec, bytes.NewReader(bytesArg))
 	if err != nil {
 		return err
