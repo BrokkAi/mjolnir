@@ -177,6 +177,7 @@ export interface WorkCompleteNotice {
 }
 
 export interface SessionVerdict {
+  waiting_for?: string;
   subtree_idle?: boolean;
   /** A sub-agent or native agent under this session is disconnected. */
   descendants_disconnected?: boolean;

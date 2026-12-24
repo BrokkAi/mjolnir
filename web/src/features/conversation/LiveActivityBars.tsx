@@ -75,7 +75,7 @@ export function LiveActivityBars({ session }: LiveActivityBarsProps) {
     : [];
 
   return (
-    <div className="border-b border-line bg-surface" data-testid="live-activity-bars">
+    <div className="max-h-live-activity shrink-0 overflow-y-auto overscroll-contain border-b border-line bg-surface" data-testid="live-activity-bars">
       <div className="mx-auto w-full max-w-3xl divide-y divide-line/60 px-3">
         {review && (
           <section className="flex flex-wrap items-center gap-x-2 gap-y-1 py-1.5 text-[11.5px]">

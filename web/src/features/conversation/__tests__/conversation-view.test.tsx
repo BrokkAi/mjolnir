@@ -99,6 +99,10 @@ describe('ConversationView', () => {
     expect(screen.queryByRole('button', { name: 'Resume' })).toBeNull();
     act(() => useSessionStore.getState().applySnapshot(snapshot([liveRow('s1', { waking: true })])));
     expect(screen.getByText('Waking…')).toBeInTheDocument();
+    const idle = liveRow('s1');
+    idle.verdict.waiting_for = 'CI results';
+    act(() => useSessionStore.getState().applySnapshot(snapshot([idle])));
+    expect(screen.getByText('Waiting for: CI results')).toBeInTheDocument();
     expect(screen.getByPlaceholderText('Message the agent…')).toBeEnabled();
   });
 

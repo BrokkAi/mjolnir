@@ -311,11 +311,6 @@ func (r *DurableRelay) parkScanBlocker(learned *parkScan) string {
 		(learned.hookEpoch == nil || *learned.hookEpoch != r.AntigravityHookEpoch()) {
 		return "the Antigravity task inventory is not synchronized"
 	}
-	// Without a configured harness every process counts as the harness's, so
-	// a scan that found none proves nothing.
-	if learned.launch == nil {
-		return "the agent is not ready, so its processes cannot be told from its work"
-	}
 	facts := learned.processes.Value
 	switch {
 	case facts == nil:

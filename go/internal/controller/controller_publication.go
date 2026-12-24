@@ -459,8 +459,12 @@ func verifyPublishedCommits(executor core.CommandExecutor, target core.ManagedWo
 	}
 	// A remote may advertise unrelated branches we never fetched. Use
 	// only tips available here. Never filter the saved side of the walk.
-	query := managedGitCommand(core.SshTrafficClassControl, target, directory,
-		[]string{"--no-lazy-fetch", "--no-replace-objects", "cat-file", "--batch-check=%(objectname) %(objecttype)"}, "find available remote tips")
+	if ssh := targets.ManagedTargetSSH(target); ssh != nil {
+		executor = workerstaging.ProjectGitExecutor(executor, ssh)
+	}
+	// Both options are needed to skip an absent tip on every supported Git.
+	// Never add them to the walk below: it has to fail on an absent commit.
+	query := storedObjectsGit(target, directory, []string{"rev-list", "--no-walk", "--ignore-missing", "--missing=allow-any", "--stdin"}, "find available remote tips")
 	input := strings.Join(slices.Sorted(maps.Keys(heads)), "\n") + "\n"
 	objects, err := executor.ExecuteWithStdin(&query, strings.NewReader(input))
 	if err != nil {
@@ -471,33 +475,22 @@ func verifyPublishedCommits(executor core.CommandExecutor, target core.ManagedWo
 		return err
 	}
 	var tips []string
-	for _, line := range rustLines(lines) {
-		oid, kind, _ := strings.Cut(line, " ")
-		if _, advertised := heads[oid]; advertised && kind == "commit" {
+	for _, oid := range rustLines(lines) {
+		if _, advertised := heads[oid]; advertised {
 			tips = append(tips, oid)
 		}
 	}
 	if len(tips) == 0 {
 		return errors.New("no advertised branch tip available locally")
 	}
-	args := []string{"-C", directory, "--no-lazy-fetch", "--no-replace-objects", "rev-list", "--max-count=1"}
+	args := []string{"rev-list", "--max-count=1"}
 	for _, oid := range slices.Sorted(maps.Keys(wanted)) {
 		args = append(args, oid+"^{commit}")
 	}
 	args = append(args, "--not")
 	args = append(args, tips...)
 	args = append(args, "--")
-	// --no-replace-objects doesn't turn off .git/info/grafts. Disable
-	// grafts on the machine doing the walk so only real parents count.
-	cmd := core.NewCommandSpec("git", args).WithPurpose("verify saved commits against remote branch tips")
-	cmd.Env["GIT_GRAFT_FILE"] = os.DevNull
-	if ssh := targets.ManagedTargetSSH(target); ssh != nil {
-		executor = workerstaging.ProjectGitExecutor(executor, ssh)
-		cmd.Env["GIT_GRAFT_FILE"] = "/dev/null"
-		if ssh.Os == core.SshHostOsWindows {
-			cmd.Env["GIT_GRAFT_FILE"] = "NUL"
-		}
-	}
+	cmd := storedObjectsGit(target, directory, args, "verify saved commits against remote branch tips")
 	output, err := executor.Execute(&cmd)
 	if err != nil {
 		return err
@@ -510,6 +503,28 @@ func verifyPublishedCommits(executor core.CommandExecutor, target core.ManagedWo
 		return errors.New("saved commits are not confirmed on the remote")
 	}
 	return nil
+}
+
+// storedObjectsGit builds a Git command that sees only the objects and the
+// ancestry the repository really stores: no replacements, no grafts, and no
+// downloads from a promisor remote. Its settings are environment variables,
+// so an SSH target needs an executor that carries them to the host.
+func storedObjectsGit(target core.ManagedWorktreeTarget, directory string, args []string, purpose string) core.CommandSpec {
+	command := core.NewCommandSpec("git", append([]string{"-C", directory, "--no-replace-objects"}, args...)).WithPurpose(purpose)
+	// The --no-lazy-fetch option needs Git 2.45. Older maintenance releases
+	// (2.39.4, 2.43.4, 2.44.1) read the variable, but 2.43.0 and 2.44.0
+	// ignore it and start a fetch. Allowing no protocol makes that fetch fail.
+	command.Env["GIT_NO_LAZY_FETCH"] = "1"
+	command.Env["GIT_ALLOW_PROTOCOL"] = "none"
+	// --no-replace-objects doesn't turn off .git/info/grafts.
+	command.Env["GIT_GRAFT_FILE"] = os.DevNull
+	if ssh := targets.ManagedTargetSSH(target); ssh != nil {
+		command.Env["GIT_GRAFT_FILE"] = "/dev/null"
+		if ssh.Os == core.SshHostOsWindows {
+			command.Env["GIT_GRAFT_FILE"] = "NUL"
+		}
+	}
+	return command
 }
 
 func publicationOrigin(executor core.CommandExecutor, checkout *core.ManagedWorktree) (string, error) {

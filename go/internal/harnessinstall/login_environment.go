@@ -97,12 +97,9 @@ func Resolve(ctx context.Context) (LoginEnvironmentEnvironment, error) {
 		environment LoginEnvironmentEnvironment
 		err         error
 	}
-	cancellation, cancellable := core.ScopedPreparationCancellation(ctx)
-	if !cancellable {
-		cancellation = nil
-	}
+	cancellation := core.PreparationCancellation(ctx)
 	result, err := core.SpawnBlockingIn(ctx, func() discovered {
-		environment, err := discoverWithCancellation(cancellation)
+		environment, err := Discover(cancellation)
 		return discovered{environment, err}
 	}).Join(ctx)
 	if err != nil {
@@ -224,13 +221,42 @@ func PinMiseConfigDirectory(environment LoginEnvironmentEnvironment, containerHo
 	environment["MISE_CONFIG_DIR"] = directory
 }
 
+// MiseDataDirectory is the MISE_DATA_DIR that makes mise keep an account's
+// installed tools and shims where it does when the variable is unset. account
+// is an environment whose XDG_DATA_HOME is still the account's, not a staged
+// harness home's. "" when the environment names no home.
+//
+// The account's part of the path is never judged or cleaned: only mise knows
+// what it means. mise expands a leading "~" itself, so cleaning
+// "~/../shared" would name another directory.
+func MiseDataDirectory(account LoginEnvironmentEnvironment) string {
+	names, homeName, leaf := []string{"XDG_DATA_HOME"}, "HOME", filepath.Join(".local", "share")
+	if runtime.GOOS == "windows" {
+		names, homeName, leaf = append(names, "LOCALAPPDATA"), "USERPROFILE", filepath.Join("AppData", "Local")
+	}
+	dataHome := ""
+	for _, name := range names {
+		if dataHome == "" {
+			dataHome, _ = core.LookupEnvironment(account, name)
+		}
+	}
+	if dataHome == "" {
+		home, _ := core.LookupEnvironment(account, homeName)
+		if home == "" {
+			return ""
+		}
+		dataHome = core.PathPush(home, leaf)
+	}
+	return core.PathPush(dataHome, "mise")
+}
+
 // Bootstrap is the minimal account identity for recovery that must not
 // depend on shell startup. It requires a Unix account.
 func Bootstrap() (LoginEnvironmentEnvironment, error) {
 	if runtime.GOOS == "windows" {
 		return nil, errors.New("target login environment requires a Unix account")
 	}
-	account, err := accountCurrent()
+	account, err := accountCurrent(context.Background())
 	if err != nil {
 		return nil, err
 	}
@@ -262,24 +288,19 @@ const LoginEnvironmentProbeTimeout = 240 * time.Second
 // Discover reproduces the account's terminal environment: on Unix through
 // its login shell, on Windows through the account's registry-backed
 // environment block (CreateEnvironmentBlock with bInherit = FALSE).
-func Discover() (LoginEnvironmentEnvironment, error) {
-	return discoverWithCancellation(nil) //nolint:staticcheck // SA1012: nil means no cancellation
-}
-
-// discoverWithCancellation is Discover, cancelled with cancellation when it
-// is not nil. On Windows the account's environment block needs no probe, and
-// cancellation is not used.
-func discoverWithCancellation(cancellation context.Context) (LoginEnvironmentEnvironment, error) {
+// Cancelling ctx stops the account lookup and the login shell; the environment
+// block needs no probe, so Windows does not use ctx.
+func Discover(ctx context.Context) (LoginEnvironmentEnvironment, error) {
 	if runtime.GOOS == "windows" {
 		return discoverWindowsAccount()
 	}
 	started := time.Now()
-	account, err := accountCurrent()
+	account, err := accountCurrent(ctx)
 	if err != nil {
 		return nil, err
 	}
 	shell := account.shell
-	environment, err := discoverAccount(account, LoginEnvironmentProbeTimeout, cancellation)
+	environment, err := discoverAccount(account, LoginEnvironmentProbeTimeout, ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -300,7 +321,7 @@ func AccountShell() (string, error) {
 	if runtime.GOOS == "windows" {
 		return "", errors.New("target shell environment requires a Unix account")
 	}
-	account, err := accountCurrent()
+	account, err := accountCurrent(context.Background())
 	if err != nil {
 		return "", err
 	}
@@ -313,7 +334,7 @@ func AccountName() (string, error) {
 	if runtime.GOOS == "windows" {
 		return "", errors.New("account names come from the Unix account database")
 	}
-	account, err := accountCurrent()
+	account, err := accountCurrent(context.Background())
 	if err != nil {
 		return "", err
 	}
@@ -369,13 +390,13 @@ func accountTool(name string) (string, error) {
 // configured with. Go has no such call without cgo, so the entry comes from
 // the system's own account-database tool: `getent passwd` (NSS) or, on
 // macOS, Directory Services through `dscl`.
-func accountCurrent() (Account, error) {
+func accountCurrent(ctx context.Context) (Account, error) {
 	var account Account
 	var err error
 	if runtime.GOOS == "darwin" {
-		account, err = accountFromDirectoryServices()
+		account, err = accountFromDirectoryServices(ctx)
 	} else {
-		account, err = accountFromNameService()
+		account, err = accountFromNameService(ctx)
 	}
 	if err != nil {
 		return Account{}, err
@@ -394,12 +415,12 @@ func accountCurrent() (Account, error) {
 
 // accountFromNameService reads `getent passwd <euid>`:
 // name:password:uid:gid:gecos:home:shell.
-func accountFromNameService() (Account, error) {
+func accountFromNameService(ctx context.Context) (Account, error) {
 	getent, err := accountTool("getent")
 	if err != nil {
 		return Account{}, err
 	}
-	output, err := core.Capture(context.Background(), exec.Command(getent, "passwd", strconv.Itoa(os.Geteuid())))
+	output, err := core.Capture(ctx, exec.Command(getent, "passwd", strconv.Itoa(os.Geteuid())))
 	if err != nil {
 		return Account{}, fmt.Errorf("read target account: %w", err)
 	}
@@ -424,7 +445,7 @@ func accountFromNameService() (Account, error) {
 // accountFromDirectoryServices reads the account's name and home through the
 // system library (os/user uses getpwuid_r on macOS) and its shell from
 // Directory Services.
-func accountFromDirectoryServices() (Account, error) {
+func accountFromDirectoryServices(ctx context.Context) (Account, error) {
 	current, err := user.LookupId(strconv.Itoa(os.Geteuid()))
 	if err != nil {
 		var unknown user.UnknownUserIdError
@@ -433,7 +454,7 @@ func accountFromDirectoryServices() (Account, error) {
 		}
 		return Account{}, fmt.Errorf("read target account: %w", err)
 	}
-	output, err := core.Capture(context.Background(), exec.Command("/usr/bin/dscl", ".", "-read", "/Users/"+current.Username, "UserShell"))
+	output, err := core.Capture(ctx, exec.Command("/usr/bin/dscl", ".", "-read", "/Users/"+current.Username, "UserShell"))
 	if err != nil {
 		return Account{}, fmt.Errorf("read target account: %w", err)
 	}
@@ -461,10 +482,7 @@ func accountFromDirectoryServices() (Account, error) {
 func discoverAccount(account Account, timeout time.Duration, cancellation context.Context) (LoginEnvironmentEnvironment, error) {
 	// Every caller starts an interactive shell in an owned process group.
 	// Its terminal policy must be the same with or without cancellation.
-	executor := core.CancellableProcessExecutorWithTimeout(timeout).WithForegroundTerminal()
-	if cancellation != nil {
-		executor = executor.WithCancellation(cancellation)
-	}
+	executor := core.CancellableProcessExecutorWithTimeout(timeout).WithForegroundTerminal().WithCancellation(cancellation)
 	var nonceBytes [16]byte
 	if _, err := rand.Read(nonceBytes[:]); err != nil {
 		return nil, fmt.Errorf("create login capture marker: %v", err)

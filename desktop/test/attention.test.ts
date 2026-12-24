@@ -17,7 +17,7 @@ test('daemon needs-input attention stays a question and lifts the parent', async
           ? 'export const countsDecisionCard = (card, row) => !!row && card.status === "open" && !card.hidden_in_priority;'
           : args.path.endsWith('/l10n')
             ? 'export const t = x => x; export const tf = x => x;'
-            : 'export const sessionActivityLabel = () => ""; export const isParkedRoot = () => false;',
+            : 'export const sessionActivityLabel = () => "activity label"; export const isParkedRoot = () => false;',
         loader: 'js',
       }));
     } }],
@@ -43,6 +43,9 @@ test('daemon needs-input attention stays a question and lifts the parent', async
   assert.equal(model.effectiveAttention(pendingSuspending), 'needs_input');
   assert.deepEqual(model.displayAttention(pendingSuspending), { attention: 'needs_input' });
   const quietParent = { id: 'quiet', attention: 'idle', created_at: '2026-01-01T00:00:04Z' };
+  assert.equal(model.snippet({
+    ...quietParent, lifecycle: 'live', verdict: { waiting_for: 'CI results' }, preview: ['previous reply'],
+  }), 'activity label');
   const suspendingChild = { id: 'closing-child', subagent_parent_id: 'quiet', lifecycle: 'suspending', attention: 'working', created_at: '2026-01-01T00:00:05Z' };
   assert.equal(model.buildTree({ quiet: quietParent, 'closing-child': suspendingChild }).treeAttention(quietParent), 'idle');
 });

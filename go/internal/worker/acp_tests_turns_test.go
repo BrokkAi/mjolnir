@@ -17,6 +17,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	acp "github.com/BrokkAi/acp-go"
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -368,25 +369,28 @@ func TestAcknowledgedCancelKeepsTheBridgeForTheNextPrompt(t *testing.T) {
 }
 
 func TestCancelNotificationOutcomesPreserveEventsAndError(t *testing.T) {
-	queue := newRuntimeEventQueue(2)
-	received := queue.rx
-	sendError, err := reportCancel(context.Background(), RuntimeEventSenderFrom(queue), "sent", nil)
-	if err != nil || sendError != nil {
-		t.Fatalf("%v %v", sendError, err)
-	}
-	if applied, ok := (recvTest(received)).(core.RuntimeEventCancelApplied); !ok || applied.RequestID != "sent" {
-		t.Fatalf("applied %#v", applied)
-	}
-
-	failure := acpInternalErrorWithoutData()
-	expected := acpErrorDisplay(failure)
-	sendError, err = reportCancel(context.Background(), RuntimeEventSenderFrom(queue), "failed", failure)
-	if err != nil || sendError == nil || *sendError != expected {
-		t.Fatalf("%v %v", sendError, err)
-	}
-	rejected, ok := (recvTest(received)).(core.RuntimeEventCommandRejected)
-	if !ok || rejected.RequestID != "failed" || rejected.Message != "cancel ACP prompt: "+expected {
-		t.Fatalf("rejected %#v", rejected)
+	for _, refuse := range []bool{false, true} {
+		queue := newRuntimeEventQueue(2)
+		events := RuntimeEventSenderFrom(queue)
+		spec := acpDriveSpec("cancel", core.HarnessKindKimi, core.ExecutionPolicyConfiguredApprovals, t.TempDir())
+		pending := DefaultPendingElicitations()
+		reader, writer := io.Pipe()
+		connection := acp.Connect(reader, responderOutput{refuse: refuse}, nil, nil)
+		s := servedSession{ctx: t.Context(), spec: &spec, events: events, connection: connection, sessionID: "session",
+			pending: &pending, terminals: rtMust(NewTerminalRegistry(events))}
+		if _, _, err := s.command(CommandRequestCancel{RequestID: "cancel"}); err != nil {
+			t.Fatal(err)
+		}
+		event := recvTest(queue.rx)
+		if applied, ok := event.(core.RuntimeEventCancelApplied); !refuse && (!ok || applied.RequestID != "cancel") {
+			t.Fatalf("applied %#v", event)
+		}
+		if rejected, ok := event.(core.RuntimeEventCommandRejected); refuse && (!ok || rejected.RequestID != "cancel" ||
+			rejected.Reason != core.OutcomeReasonCommandFailed || !strings.HasPrefix(rejected.Message, "cancel ACP prompt: ")) {
+			t.Fatalf("rejected %#v", event)
+		}
+		_ = writer.Close()
+		_ = connection.Close()
 	}
 }
 

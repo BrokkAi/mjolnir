@@ -28,7 +28,29 @@ var workerExecutable string
 // concurrently. This is a hang guard, not an application SLA.
 const ioTimeout = 30 * time.Second
 
+// discoveryOwnerVariable names the probe spec this test binary, run again,
+// starts a discovery worker with, as the daemon does.
+const discoveryOwnerVariable = "MJ_TEST_DISCOVERY_OWNER"
+
+// runDiscoveryOwner is the daemon's part of a profile probe: it runs the
+// discovery worker and waits for it.
+func runDiscoveryOwner(spec string) int {
+	command := core.NewCommandSpec(os.Args[1], []string{"worker", "discover-config", "--spec", spec}).
+		WithPurpose("discover profile configuration").
+		WithKeepStdinOpen()
+	output, err := core.CancellableProcessExecutorWithTimeout(time.Minute).Execute(&command)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	fmt.Fprintf(os.Stderr, "discovery ended with status %d: %s%s\n", output.Status, output.Stdout, output.Stderr)
+	return output.Status
+}
+
 func TestMain(m *testing.M) {
+	if spec := os.Getenv(discoveryOwnerVariable); spec != "" {
+		os.Exit(runDiscoveryOwner(spec))
+	}
 	core.EnableTestFixtures()
 	directory, err := buildWorkerExecutable()
 	if err != nil {

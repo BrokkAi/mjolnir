@@ -1305,7 +1305,7 @@ func TestParkedRootActivityReplay(t *testing.T) {
 	check(false, false)
 	wake()
 	check(false, false)
-	if err := state.flushActivity(); err != nil {
+	if _, err := state.flushActivity(); err != nil {
 		t.Fatal(err)
 	}
 	if feed := state.activity.current.Load().feed; len(feed.Entries) != 1 || len(feed.Answers) != 0 || feed.ReadThroughSeq != 1 {

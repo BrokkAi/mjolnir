@@ -5,6 +5,7 @@
 package workerbin
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"os"
@@ -114,6 +115,6 @@ func prepareRootOwner(owner *worker.WorkerRootOwner, _ bool) error {
 
 // bootstrapLoginEnvironmentReexec is unreachable: bootstrapLoginEnvironment
 // returns before it on Windows, as Rust's Windows bootstrap does.
-func bootstrapLoginEnvironmentReexec(workerCommand, bool, *worker.WorkerRootOwner) error {
+func bootstrapLoginEnvironmentReexec(context.Context, workerCommand, bool, *worker.WorkerRootOwner) error {
 	return nil
 }

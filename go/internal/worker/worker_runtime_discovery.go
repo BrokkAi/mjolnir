@@ -63,7 +63,9 @@ func DiscoverProfileConfig(ctx context.Context, spec core.ProfileProbeSpec) (cor
 	prepared.managedNode = managedNode
 	// The probe runs from a staged copy of the profile, like a session, and
 	// starts the harness a local session would.
+	miseData := accountMiseData(spec.Harness, environment, environment)
 	spec.Harness.ConfigureHomeEnvironment(spec.ProfileHome, environment)
+	applyEnvOverrides(environment, miseData)
 	builtInCommand, builtInArgs := core.FallbackLaunch(spec.Harness, policy)
 	located, err := harnessinstall.LocateWithNode(ctx, spec.HarnessRuntime, spec.Harness, policy, builtInCommand, builtInArgs, environment, managedNode)
 	if err != nil {

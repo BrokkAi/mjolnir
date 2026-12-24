@@ -403,25 +403,11 @@ func moveRequestedAllocation(source *core.SessionRecord, selection *core.MoveSel
 // (`Config.BundleContainerSize`), so a config edit applies to the next
 // Move or resume.
 func DefaultContainerAllocation(state *core.StateState, target core.TargetTemplate, bundle *core.HostContainerSize, limits *core.HostContainerSize) core.SessionResourceAllocation {
-	host, ok := core.ContainerSizeHost(target)
+	resolved, ok := core.DefaultContainerSize(target, bundle, state.ContainerSizes, limits)
 	if !ok {
 		return nil
 	}
-	var templateDefault *core.HostContainerSize
-	if container := target.Container(); container != nil {
-		templateDefault = container.DefaultHostContainerSize()
-	}
-	var remembered *core.HostContainerSize
-	if size, found := state.ContainerSizes.Get(host); found {
-		remembered = &size
-	}
-	resolved := core.ResolveDefaultContainerSize(core.ContainerSizeDefaults{
-		Bundle:     bundle,
-		Target:     templateDefault,
-		Remembered: remembered,
-		Limits:     limits,
-	})
-	return core.SessionResourceAllocationContainer{Cpus: resolved.Size.Cpus, MemoryBytes: resolved.Size.MemoryBytes}
+	return core.SessionResourceAllocationContainer(resolved.Size)
 }
 
 // Decide a Move's environment and, when it provisions, the size it will

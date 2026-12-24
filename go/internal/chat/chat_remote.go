@@ -1037,8 +1037,8 @@ func enqueueChatRemoteOperation(
 			return
 		}
 		if len(normalized) > 0 {
-			view := session.View()
-			if view.Snapshot == nil || !view.Snapshot.Operational.Get().AcceptsPromptImages() {
+			// A parked session has no view to ask.
+			if view := session.View(); view.Snapshot != nil && !view.Snapshot.Operational.Get().AcceptsPromptImages() {
 				// The refusal becomes a conversation notice, which the transcript
 				// stores, so it stays in English (see conversationNotice).
 				publish(chatRemoteResultPrompt{CommandID: commandID, Text: text, Images: normalized, Files: files, Err: errors.New(string(imageCapabilityNotice))})

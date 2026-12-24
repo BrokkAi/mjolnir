@@ -240,52 +240,15 @@ func getSession(ctx context.Context, state *serverState, r *http.Request) (*Resp
 	return JSONResponse(http.StatusOK, session), nil
 }
 
-// newSessionAllocation uses the same resolved default as the viewer's create
-// form, with any explicit CPU or memory overrides supplied by the caller.
-// Bundle is the request bundle's configured default size, when it sets
-// one: it outranks the target's resolved default (the viewer's snapshot
-// default is resolved without a bundle), clamped to the host totals the
-// snapshot reports. An override replaces only its own field.
-func newSessionAllocation(state *serverState, targetID string, bundle *core.HostContainerSize, cpus, memoryBytes *uint64) (*core.SessionResourceAllocation, error) {
-	snapshot := state.snapshotRx.Borrow()
-	target, err := requireLaunchableTarget(&snapshot, targetID)
-	if err != nil {
-		return nil, err
+// requestedContainerSize is the size the caller named: a whole allocation when
+// both fields are given, otherwise the one field for the daemon to complete
+// from the default size. With neither, the session takes the default.
+func requestedContainerSize(cpus, memoryBytes *uint64) (*core.SessionResourceAllocation, core.ContainerSizeOverride) {
+	if cpus == nil || memoryBytes == nil {
+		return nil, core.ContainerSizeOverride{Cpus: cpus, MemoryBytes: memoryBytes}
 	}
-	var container core.SessionResourceAllocationContainer
-	hasBase := false
-	if bundle != nil && target.ResourceAllocationKind == core.ResourceAllocationKindContainer {
-		var limits *core.HostContainerSize
-		if target.ContainerCapacity != nil {
-			total := target.ContainerCapacity.Total
-			limits = &total
-		} else {
-			limits = target.ContainerHostLimits
-		}
-		resolved := core.ResolveDefaultContainerSize(core.ContainerSizeDefaults{Bundle: bundle, Limits: limits})
-		container = core.SessionResourceAllocationContainer{Cpus: resolved.Size.Cpus, MemoryBytes: resolved.Size.MemoryBytes}
-		hasBase = true
-	} else if target.DefaultResourceAllocation != nil {
-		if snapshotContainer, ok := (*target.DefaultResourceAllocation).(core.SessionResourceAllocationContainer); ok {
-			container = snapshotContainer
-			hasBase = true
-		}
-	}
-	if hasBase {
-		if cpus != nil {
-			container.Cpus = *cpus
-		}
-		if memoryBytes != nil {
-			container.MemoryBytes = *memoryBytes
-		}
-		allocation := core.SessionResourceAllocation(container)
-		return &allocation, nil
-	}
-	if cpus == nil && memoryBytes == nil {
-		return nil, nil
-	}
-	return nil, ApiFailureBadRequestf(
-		"target \"%s\" is not a container target; `cpus` and `memory_bytes` size container sessions only", targetID)
+	allocation := core.SessionResourceAllocation(core.SessionResourceAllocationContainer{Cpus: *cpus, MemoryBytes: *memoryBytes})
+	return &allocation, core.ContainerSizeOverride{}
 }
 
 // discoverProject finds the project source of a directory on the controller
@@ -433,6 +396,10 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 		if err != nil {
 			return nil, err
 		}
+		if (request.Cpus != nil || request.MemoryBytes != nil) && target.ResourceAllocationKind != core.ResourceAllocationKindContainer {
+			return nil, ApiFailureBadRequestf(
+				"target \"%s\" is not a container target; `cpus` and `memory_bytes` size container sessions only", targetID)
+		}
 		bare = target.RequiresProjectDirectory
 	}
 	projectDirectory := request.ProjectDirectory
@@ -471,20 +438,7 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 	if request.At != nil && bundleID == "" {
 		return nil, ApiFailureBadRequestf("`at` requires bundle_id: it checks out the bundle's primary repository")
 	}
-	// The size default depends on the bundle this request resolved to, so
-	// it is computed here rather than beside the profile selection above.
-	// The size comes from the backend's live config read, not the async
-	// viewer snapshot: requestBundle above may just have consolidated a
-	// sized alias into the canonical bundle, and the snapshot need not
-	// have caught up with that transfer yet.
-	bundleSize, err := backend.BundleContainerSize(ctx, bundleID)
-	if err != nil {
-		return nil, ApiFailureFromError(ctx, err)
-	}
-	resourceAllocation, err := newSessionAllocation(state, targetID, bundleSize, request.Cpus, request.MemoryBytes)
-	if err != nil {
-		return nil, err
-	}
+	resourceAllocation, sizeOverride := requestedContainerSize(request.Cpus, request.MemoryBytes)
 	if bundleID != "" {
 		if failure := backend.ValidateGithubBundle(ctx, bundleID); failure != nil {
 			var selection *sessionruntime.GithubBundleSelectionError
@@ -523,6 +477,7 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 		BundleID:              bundleID,
 		TargetID:              targetID,
 		ResourceAllocation:    resourceAllocation,
+		ContainerSizeOverride: sizeOverride,
 		Title:                 request.Title,
 		ProjectDirectory:      projectDirectory,
 		AdditionalMounts:      nil,
