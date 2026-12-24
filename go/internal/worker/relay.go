@@ -941,12 +941,16 @@ func (r *DurableRelay) LiveSessionBaseline() (core.LiveSessionBaseline, error) {
 	}
 	liveQuestions := r.operatorAway.liveQuestions()
 	questions := []core.ElicitationRequest{}
+	questionWords := map[string]*core.ElicitationWords{}
 	unavailable := 0
 	for _, id := range slices.Sorted(maps.Keys(r.snapshot.PendingElicitations)) {
 		body := r.snapshot.PendingElicitations[id]
 		live, isLive := liveQuestions[id]
-		if body != nil && isLive && reflect.DeepEqual(live, *body) {
+		if body != nil && isLive && reflect.DeepEqual(live.question, *body) {
 			questions = append(questions, *body)
+			if live.words != nil {
+				questionWords[id] = live.words
+			}
 		}
 		if isLive && body == nil {
 			unavailable++
@@ -972,6 +976,7 @@ func (r *DurableRelay) LiveSessionBaseline() (core.LiveSessionBaseline, error) {
 		FinishedKeyPins:         r.snapshot.PinnedFinishedKeys(),
 		Queue:                   queue,
 		Questions:               questions,
+		QuestionWords:           questionWords,
 		UnavailableQuestions:    unavailable,
 		NativeAgentReplay:       nativeAgentReplay,
 		NativeUseEvidence:       evidence,

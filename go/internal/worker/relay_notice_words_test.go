@@ -158,6 +158,13 @@ func TestAnOversizedLineIsRecordedInEnglishAlone(t *testing.T) {
 		interrupted.Words != nil || interrupted.Message != oversized.English() {
 		t.Errorf("an oversized interruption was not recorded whole in English alone (%v)", err)
 	}
+	form := core.ElicitationRequest{ID: "form-1", Message: oversized.English(), Fields: []core.ElicitationField{}}
+	clamped, err = core.ClampObservation(core.RelayObservationElicitationRequested{
+		Request: form, Words: &core.ElicitationWords{Message: &oversized},
+	}, core.RelayEventByteBudget)
+	if asked, ok := clamped.(core.RelayObservationElicitationRequested); err != nil || !ok || asked.Words != nil || !reflect.DeepEqual(asked.Request, form) {
+		t.Errorf("an oversized question was not recorded whole in English alone (%v)", err)
+	}
 	var lines []string
 	for _, event := range retainedEvents(relay) {
 		switch line := event.Observation.(type) {

@@ -1132,7 +1132,7 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 			return nil, err
 		}
 		if request, words := sessionConfigRecoveryRequest(droppedSelectors, session.configOptions); request != nil {
-			question := pendingElicitations.registerCommandLoop(*request)
+			question := pendingElicitations.registerCommandLoop(*request, words)
 			// Its local wrapper registers liveness with the shared owner; the
 			// command loop below still owns the recovery answer path.
 			session.configRecovery = question
