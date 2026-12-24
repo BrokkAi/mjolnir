@@ -21,6 +21,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -796,24 +797,12 @@ func (s *StandaloneSession) StopObserving(ctx context.Context) {
 // FollowsClosely is whether the actor should follow this worker at the fast
 // cadence.
 //
-// True while the worker owns work whose events stream in, while it classifies
-// a turn that just ended (`mj prompt` returns on that verdict and automatic
-// continuation acts on it, and it lands a moment after the turn goes quiet),
-// or while a history search this connection runs still has a result to
-// deliver on its next sync. A classification that is still pending well after
-// its turn ended is left to the slow sweep, so no worker state can hold the
-// fast cadence forever.
+// True while the worker owns work whose events stream in, or while a history
+// search or guardian review this connection runs still has a result to deliver
+// on its next sync. A worker's verdict on the turn that just ended changes its
+// state, so it arrives with the change wait like any other quiet change.
 func (s *StandaloneSession) FollowsClosely() bool {
-	const freshClassificationMs = 60_000
-	now := core.EpochMillis()
-	if len(s.historyActive) != 0 || len(s.guardianActive) != 0 || s.Operational.Get().HasWorkInFlight() {
-		return true
-	}
-	assessment := s.Operational.Get().Assessment
-	return assessment != nil &&
-		assessment.Current() &&
-		assessment.NeedsClassification(now) &&
-		now-assessment.CompletedAtMs < freshClassificationMs
+	return len(s.historyActive) != 0 || len(s.guardianActive) != 0 || s.Operational.Get().HasWorkInFlight()
 }
 
 func (s *StandaloneSession) SyncInPlace(ctx context.Context) (bool, error) {
@@ -881,7 +870,7 @@ func (s *StandaloneSession) syncReads(ctx context.Context, actor *GuardianReadAc
 		if err != nil {
 			return syncReadsResult{}, err
 		}
-		replies := map[string]async.Result[core.RelayResponsePayload]{}
+		replies := map[string]RelayReply{}
 		for index, method := range methods {
 			replies[method] = answers[index]
 		}
@@ -926,7 +915,7 @@ func (s *StandaloneSession) syncReads(ctx context.Context, actor *GuardianReadAc
 			if attachReply.Err != nil {
 				return RelayCatchUp{}, attachReply.Err
 			}
-			first, err := s.Client.decodeAttachment(attach, attachReply.Value)
+			first, err := s.Client.decodeAttachment(attach, attachReply)
 			if err != nil {
 				return RelayCatchUp{}, err
 			}
@@ -1642,7 +1631,7 @@ func (s *StandaloneSession) ApplyEventPage(ctx context.Context, page RelayEventP
 			return core.RelayCursor{}, errPollingStopped
 		}
 		chunk := events[start:min(start+projectionTransactionEventBudget, len(events))]
-		if err := s.applyEventChunk(ctx, chunk, now, historyFloorMs); err != nil {
+		if err := s.applyEventChunk(ctx, chunk, page.Clock, now, historyFloorMs); err != nil {
 			return core.RelayCursor{}, err
 		}
 	}
@@ -1708,12 +1697,20 @@ type profileHealthObservation struct {
 
 // applyEventChunk applies one bounded chunk of a relay page: the profile
 // health observations first, then one durable projection page.
-func (s *StandaloneSession) applyEventChunk(ctx context.Context, events []core.RelayEvent, now time.Time, historyFloorMs int64) error {
+//
+// The marks are shared with sessions on other hosts, and a success clears only
+// a mark set before it. So a failure counts as late as it can have happened and
+// a success as early: an answer that was slow can leave a mark until the next
+// success, but cannot clear the mark of a later failure.
+func (s *StandaloneSession) applyEventChunk(ctx context.Context, events []core.RelayEvent, clock client.WorkerClock, now time.Time, historyFloorMs int64) error {
 	priorOrdinal := s.Materialized.AppliedEventOrdinal
 	var healthObservations []profileHealthObservation
 	for index := range events {
 		event := &events[index]
-		if event.Ordinal <= priorOrdinal || event.RecordedAtMs < historyFloorMs {
+		if event.Ordinal <= priorOrdinal {
+			continue
+		}
+		if clock.Latest(event.RecordedAtMs) < historyFloorMs {
 			continue
 		}
 		completed, isCompleted := event.Observation.(core.RelayObservationCommandCompleted)
@@ -1735,8 +1732,8 @@ func (s *StandaloneSession) applyEventChunk(ctx context.Context, events []core.R
 				continue
 			}
 			recordedAt := now
-			if event.RecordedAtMs >= 0 {
-				if recorded := time.UnixMilli(event.RecordedAtMs); recorded.Before(now) {
+			if latestMs := clock.Latest(event.RecordedAtMs); latestMs >= 0 {
+				if recorded := time.UnixMilli(latestMs); recorded.Before(now) {
 					recordedAt = recorded
 				}
 			}
@@ -1746,11 +1743,11 @@ func (s *StandaloneSession) applyEventChunk(ctx context.Context, events []core.R
 				health:     accounts.TurnHealthFailed{Fault: fault, Diagnostic: *prompt.Diagnostic},
 			})
 		case core.TurnResultKindCompleted:
-			if event.RecordedAtMs >= 0 {
+			if earliestMs := clock.Earliest(event.RecordedAtMs); earliestMs >= 0 {
 				healthObservations = append(healthObservations, profileHealthObservation{
 					commandID:  completed.CommandID,
 					observedAt: now,
-					health:     accounts.TurnHealthSucceeded{CompletedAt: time.UnixMilli(event.RecordedAtMs)},
+					health:     accounts.TurnHealthSucceeded{CompletedAt: time.UnixMilli(earliestMs)},
 				})
 			}
 		case core.TurnResultKindInputRequired, core.TurnResultKindCancelled,

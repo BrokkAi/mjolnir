@@ -336,6 +336,10 @@ func TestRemoteUpgradePreparesManagedHarnessWithoutTouchingRunningWorker(t *test
 	if rendered := prepare.Program + " " + strings.Join(prepare.Args, " "); !strings.Contains(rendered, "worker' 'prepare-harness' '--config'") {
 		t.Fatal(rendered)
 	}
+	// The worker stops preparing at once when nobody holds its input.
+	if !prepare.KeepStdinOpen {
+		t.Fatal("the preparation's input is not kept open")
+	}
 }
 
 func TestLocalUpgradePreflightUsesCurrentBinaryAndPreservesLaunchPolicy(t *testing.T) {

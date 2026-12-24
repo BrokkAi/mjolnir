@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // workerExecutable is the built worker (Rust's
@@ -47,9 +48,50 @@ func runDiscoveryOwner(spec string) int {
 	return output.Status
 }
 
+// preparationOwnerVariable names the worker root this test binary, run again,
+// prepares a managed harness for, as the daemon does. The root holds the
+// launch as launch.json.
+const preparationOwnerVariable = "MJ_TEST_PREPARATION_OWNER"
+
+// The daemon's two ways to prepare a managed harness.
+const (
+	preparationForUpgrade = "for an upgrade"
+	preparationInstalled  = "with the installed worker"
+)
+
+// runPreparationOwner is the daemon's part of a harness preparation on this
+// machine: it runs the worker executable and waits for it.
+func runPreparationOwner(root string) int {
+	err := func() error {
+		settings, err := os.ReadFile(filepath.Join(root, "launch.json"))
+		if err != nil {
+			return err
+		}
+		launch, err := core.WorkerLaunchConfigRead(filepath.Join(root, "launch.json"))
+		if err != nil {
+			return err
+		}
+		locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
+		executor := core.CancellableProcessExecutorWithTimeout(time.Minute)
+		if os.Args[2] == preparationForUpgrade {
+			return workerstaging.PrepareManagedHarnessForUpgrade(executor, &locator, launch.SessionID,
+				workerstaging.WorkerInstallHost{Path: os.Args[1]}, &launch)
+		}
+		return workerstaging.PrepareInstalledManagedHarness(executor, &locator, root, &launch, settings)
+	}()
+	fmt.Fprintf(os.Stderr, "preparation ended: %v\n", err)
+	if err != nil {
+		return 1
+	}
+	return 0
+}
+
 func TestMain(m *testing.M) {
 	if spec := os.Getenv(discoveryOwnerVariable); spec != "" {
 		os.Exit(runDiscoveryOwner(spec))
+	}
+	if root := os.Getenv(preparationOwnerVariable); root != "" {
+		os.Exit(runPreparationOwner(root))
 	}
 	core.EnableTestFixtures()
 	directory, err := buildWorkerExecutable()
