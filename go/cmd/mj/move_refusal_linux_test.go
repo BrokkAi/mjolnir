@@ -36,7 +36,7 @@ func TestAMoveBlockedByItsCheckoutIsRefusedInItsOwnWordsAndAsJSON(t *testing.T) 
 	project, tools := filepath.Join(root, "project"), filepath.Join(root, "tools")
 	harnessHome, cacheHome := filepath.Join(root, "kimi-home"), filepath.Join(root, "cache")
 	mustMkdirAll(t, data, config, project, tools, harnessHome)
-	storage := newDaemonStorage(t, root, config, data)
+	newDaemonStorage(t, root, config, data)
 	worker := workerExecutable(t)
 	mustWrite(t, filepath.Join(tools, "podman"), []byte(standInPodman), 0o755)
 
@@ -116,15 +116,35 @@ pull_policy = "never"
 	var session struct {
 		ID string `json:"session_id"`
 	}
-	if err := json.Unmarshal(created.Stdout, &session); err != nil || !created.Status.Success() {
-		t.Fatalf("mj new: %v, %s\n%s", err, created.Status, created.Stderr)
+	if err := json.Unmarshal(created.Stdout, &session); err != nil || session.ID == "" {
+		t.Fatalf("mj new named no session: %v, %s\n%s\n%s", err, created.Status, created.Stdout, created.Stderr)
 	}
+	// A worker outlives its daemon, so the session has to end before the
+	// storage's own cleanup stops the daemon, however the test ends.
 	t.Cleanup(func() {
+		workerRoot := core.DataLayoutAt(data).WorkerRoot(session.ID)
 		if t.Failed() {
-			logWorkerRoot(t, core.DataLayoutAt(data).WorkerRoot(session.ID))
+			logWorkerRoot(t, workerRoot)
 			logLaunchDiagnostics(t, filepath.Join(data, "diagnostics"))
 		}
+		// A launch that failed early recorded no worker.
+		var pid uint32
+		if exists(filepath.Join(workerRoot, core.WorkerStartupFile)) {
+			pid = workerPID(t, workerRoot)
+		}
+		if destroyed := mj("destroy", "--session", session.ID); !destroyed.Status.Success() {
+			t.Errorf("mj destroy: %s\n%s", destroyed.Status, destroyed.Stderr)
+		}
+		// The destroy above is only accepted; the daemon finishes it later.
+		waitUntil(t, time.Now().Add(localSessionWait), 50*time.Millisecond, func() bool {
+			listing := mj("sessions", "--all", "--json")
+			return listing.Status.Success() && !strings.Contains(string(listing.Stdout), session.ID) &&
+				!exists(workerRoot) && (pid == 0 || !processExists(pid))
+		}, "the destroy left the session, its worker root %s or its worker %d", workerRoot, pid)
 	})
+	if !created.Status.Success() {
+		t.Fatalf("mj new: %s\n%s", created.Status, created.Stderr)
+	}
 	for deadline := time.Now().Add(localSessionWait); ; time.Sleep(100 * time.Millisecond) {
 		listing := mj("sessions", "--session", session.ID, "--json")
 		var view struct {
@@ -158,14 +178,6 @@ pull_policy = "never"
 		outcome.Error == nil || !strings.HasPrefix(*outcome.Error, refusal) {
 		t.Errorf("mj move --json: %s\nstdout: %s\nstderr: %s", scripted.Status, scripted.Stdout, scripted.Stderr)
 	}
-	// The destroy is only accepted here. The daemon must not stop before it
-	// has ended the worker.
-	pid := workerPID(t, core.DataLayoutAt(data).WorkerRoot(session.ID))
-	if destroyed := mj("destroy", "--session", session.ID); !destroyed.Status.Success() {
-		t.Errorf("mj destroy: %s\n%s", destroyed.Status, destroyed.Stderr)
-	}
-	waitUntil(t, time.Now().Add(localSessionWait), 50*time.Millisecond, func() bool { return !processExists(pid) }, "the worker %d outlived its session", pid)
-	storage.close()
 }
 
 // serveRepositories serves the repositories under directory with git daemon
