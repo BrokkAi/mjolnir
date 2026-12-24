@@ -4005,6 +4005,11 @@
       ],
       "other": "... and %d more"
     },
+    ".mj/keep files that cannot be copied": {
+      "in": [
+        "internal/core/suspend_consent.go"
+      ]
+    },
     ".mj/keep/: %s, not saved by suspend; copy out anything you need first, for example with `mj fetch`": {
       "in": [
         "internal/cli/api_commands.go"
