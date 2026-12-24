@@ -184,6 +184,55 @@ func TestHistoryRoundTripsLargeRepliesWithoutDelegationOrDurableEvents(t *testin
 	}
 }
 
+// A worker start whose working directory does not answer ends with an error
+// that says so and leaves the stuck read behind. It is not the permanent
+// failure of a directory that is gone, which would stop later starts (#2314).
+func TestAStalledWorkingDirectoryEndsTheWorkerStart(t *testing.T) {
+	for _, ends := range []string{"timeout", "cancellation"} {
+		t.Run(ends, func(t *testing.T) {
+			root := t.TempDir()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			timeout := 50 * time.Millisecond
+			if ends == "cancellation" {
+				timeout = localPreparationStepTimeout
+			}
+			entered, unstall := make(chan struct{}), make(chan struct{})
+			defer close(unstall)
+			ended := make(chan error, 1)
+			go func() {
+				ended <- checkWorkingDirectory(ctx, root, "/stalled", timeout, func(string) (os.FileInfo, error) {
+					close(entered)
+					<-unstall
+					return nil, os.ErrNotExist
+				})
+			}()
+			<-entered
+			if ends == "cancellation" {
+				cancel()
+			}
+			var err error
+			select {
+			case err = <-ended:
+			case <-time.After(ioTimeout):
+				t.Fatal("the worker start waits for the stalled directory")
+			}
+			var permanent core.WorkerHarnessStartupFailure
+			if err == nil || errors.As(err, &permanent) || !strings.Contains(err.Error(), "/stalled") {
+				t.Fatalf("error = %#v, want an ordinary error that names the directory", err)
+			}
+			record, readErr := os.ReadFile(filepath.Join(root, startupEvidenceFile()))
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			// A worker that was told to stop did not fail to start.
+			if recorded := strings.Contains(string(record), "did not respond within"); recorded != (ends == "timeout") {
+				t.Fatalf("startup record = %s", record)
+			}
+		})
+	}
+}
+
 func preparationTestRelay(t *testing.T, root string) *RelayCell {
 	t.Helper()
 	durable, err := openRelay(t, root, "preparation-test", "1.0.0")

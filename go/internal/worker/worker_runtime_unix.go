@@ -1811,6 +1811,47 @@ func initializeChildQuotaRecovery(relay *DurableRelay, config *core.WorkerLaunch
 		!relay.jevDisabled
 }
 
+// checkWorkingDirectory fails a worker start whose working directory cannot be
+// used, and records why. It gives the directory's file system until timeout to
+// answer. The check only reads, so one that is still waiting is left behind and
+// does not hold up the worker's exit.
+func checkWorkingDirectory(ctx context.Context, root, cwd string, timeout time.Duration, stat func(string) (os.FileInfo, error)) error {
+	const step = "working-directory"
+	RecordStartupStep(root, step)
+	statCtx, stop := context.WithTimeout(ctx, timeout)
+	defer stop()
+	info, err := fileReadOffRuntime(statCtx, step, func() (os.FileInfo, error) { return stat(cwd) })
+	if ctx.Err() != nil {
+		return fmt.Errorf("worker stopped while checking its working directory %s: %w", cwd, ctx.Err())
+	}
+	// Only a directory that is gone or is not a directory is permanent.
+	// Other errors, such as ESTALE or EIO from a network filesystem, or no
+	// answer at all, can clear up. They exit with an ordinary error and no
+	// startup-failure marker, because every reader of that marker (unpark and
+	// recovery) takes it to mean that starting again would only repeat the
+	// failure.
+	var problem string
+	permanent := false
+	switch {
+	case err == nil && info.IsDir():
+		return nil
+	case err == nil:
+		problem, permanent = "path is not a directory", true
+	case errors.Is(err, context.DeadlineExceeded):
+		problem = fmt.Sprintf("its file system did not respond within %s", preparationDurationDebug(timeout))
+	default:
+		problem = core.IOErrorDisplay(err)
+		permanent = errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
+	}
+	message := fmt.Sprintf("worker working directory %s is unavailable: %s", cwd, problem)
+	RecordStartupFailure(root, step, message)
+	if !permanent {
+		return errors.New(message)
+	}
+	kind := core.WorkerHarnessStartupFailureKindWorkingDirectoryUnavailable
+	return core.WorkerHarnessStartupFailure{Message: message, Kind: &kind}
+}
+
 func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.WorkerLaunchConfig, clients *clientsSlot) error {
 	root := owner.Root()
 	// The daemon owns its launch config, as Rust's takes it by value; the
@@ -1889,29 +1930,8 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	// and a caller that already attached can see only the ensuing relay
 	// disconnect.
 	if !checkpointOnly {
-		const step = "working-directory"
-		RecordStartupStep(root, step)
-		// Only a directory that is gone or is not a directory is permanent.
-		// Other errors, such as ESTALE or EIO from a network filesystem, can
-		// clear up. They exit with an ordinary error and no startup-failure
-		// marker, because every reader of that marker (unpark and recovery)
-		// takes it to mean that starting again would only repeat the
-		// failure.
-		problem, permanent := "", false
-		if info, err := os.Stat(config.Cwd); err == nil && !info.IsDir() {
-			problem, permanent = "path is not a directory", true
-		} else if err != nil {
-			problem = core.IOErrorDisplay(err)
-			permanent = errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
-		}
-		if problem != "" {
-			message := fmt.Sprintf("worker working directory %s is unavailable: %s", config.Cwd, problem)
-			RecordStartupFailure(root, step, message)
-			if !permanent {
-				return errors.New(message)
-			}
-			kind := core.WorkerHarnessStartupFailureKindWorkingDirectoryUnavailable
-			return core.WorkerHarnessStartupFailure{Message: message, Kind: &kind}
+		if err := checkWorkingDirectory(ctx, root, config.Cwd, localPreparationStepTimeout, os.Stat); err != nil {
+			return err
 		}
 	}
 	_, relayStateErr := os.Stat(filepath.Join(root, core.RelayStateFile))
