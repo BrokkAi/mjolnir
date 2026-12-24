@@ -1162,8 +1162,17 @@ func (r *RetainedContainer) Prepare(executor core.CommandExecutor) error {
 		if user == "" {
 			user = "0"
 		}
-		const script = "command -v tar >/dev/null && command -v flock >/dev/null && mkdir -p /var/lib/hel && test -w /var/lib/hel"
-		if _, err := r.runPreparedImage(&host, user, script, executor); err != nil {
+		if _, err := checked(&host, []string{
+			"run",
+			"--rm",
+			"--entrypoint",
+			"sh",
+			"--user",
+			user,
+			*r.PreparedImage,
+			"-c",
+			"command -v tar >/dev/null && command -v flock >/dev/null && mkdir -p /var/lib/hel && test -w /var/lib/hel",
+		}, executor); err != nil {
 			return err
 		}
 	}
@@ -1184,7 +1193,9 @@ func (r *RetainedContainer) InspectPreparedImage(executor core.CommandExecutor) 
 }
 
 // RunInPreparedImage runs a shell script in a temporary container of the
-// pinned image, as the replacement's user and without its volumes.
+// pinned image, with the replacement's user and PATH. It does not have the
+// session's mounts, which its running container still uses, so it cannot find
+// a command that exists only on one of them (#2407).
 func (r *RetainedContainer) RunInPreparedImage(script string, executor core.CommandExecutor) ([]byte, error) {
 	host, _, err := hostAndName(&r.Locator)
 	if err != nil {
@@ -1193,23 +1204,17 @@ func (r *RetainedContainer) RunInPreparedImage(script string, executor core.Comm
 	if r.PreparedImage == nil {
 		return nil, errors.New("container image has not been prepared")
 	}
-	out, err := r.runPreparedImage(&host, r.user, script, executor)
-	return out.Stdout, err
-}
-
-func (r *RetainedContainer) runPreparedImage(host *core.ImageHost, user, script string, executor core.CommandExecutor) (core.CommandOutput, error) {
 	args := []string{"run", "--rm", "--pull=never", "--entrypoint", "sh"}
-	if user != "" {
-		args = append(args, "--user", user)
+	if r.user != "" {
+		args = append(args, "--user", r.user)
 	}
-	// The replacement finds its commands with the retained PATH, which can
-	// differ from the image's.
 	for _, assignment := range r.environment {
 		if strings.HasPrefix(assignment, "PATH=") {
 			args = append(args, "--env", assignment)
 		}
 	}
-	return checked(host, append(args, *r.PreparedImage, "-c", script), executor)
+	out, err := checked(&host, append(args, *r.PreparedImage, "-c", script), executor)
+	return out.Stdout, err
 }
 
 // pullTargetImage downloads the target image and records its immutable
