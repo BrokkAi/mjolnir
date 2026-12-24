@@ -199,12 +199,10 @@ func uniquePaths(entries []core.SavedUnmergedEntry) []string {
 // operationCollect reads the operation `repository` is in the middle of, or
 // nil when it has no unmerged entries and no operation in progress. nil
 // leaves the snapshot exactly as it was before operations were captured.
-// index is the capture's copy of the checkout's index.
 // (Rust: operation::collect.)
-func operationCollect[B repositoryPayloadBody](runner GitCommandRunner, repository string, index snapshotTempFile, payloads capturePayloads[B]) (*collectedOperation[B], error) {
-	listed, err := gitSuccess(runner, repository, &GitCommand{
-		Arguments: []string{"ls-files", "--unmerged", "-z"}, Env: index.env(),
-	}, "inspect clone merge conflicts")
+func operationCollect[B repositoryPayloadBody](runner GitCommandRunner, repository string, payloads capturePayloads[B]) (*collectedOperation[B], error) {
+	listed, err := gitBytes(runner, repository, []string{"ls-files", "--unmerged", "-z"}, nil,
+		"inspect clone merge conflicts")
 	if err != nil {
 		return nil, err
 	}
@@ -269,7 +267,7 @@ func operationCollect[B repositoryPayloadBody](runner GitCommandRunner, reposito
 	}
 
 	paths := uniquePaths(unmerged)
-	if err := refuseIndexEntriesBelow(runner, repository, index, paths); err != nil {
+	if err := refuseIndexEntriesBelow(runner, repository, paths); err != nil {
 		return nil, err
 	}
 	var missingWorktreePaths []string
@@ -369,15 +367,16 @@ func gitPaths(runner GitCommandRunner, repository string, names []string) ([][2]
 }
 
 // refuseIndexEntriesBelow fails when the index holds an entry below an
-// unmerged path. The staged patch would restore the entry's file, and a
-// directory with it, where the operation restores the conflicted file. Git's
-// merge backend never leaves one: it moves the file aside instead, as
-// `path~HEAD`.
-func refuseIndexEntriesBelow(runner GitCommandRunner, repository string, index snapshotTempFile, unmerged []string) error {
-	unmergedPaths := unmergedSet(unmerged)
-	listed, err := gitSuccess(runner, repository, &GitCommand{
-		Arguments: []string{"ls-files", "-z"}, Env: index.env(),
-	}, "list the clone's index")
+// unmerged path. A patch leaves out an excluded path together with
+// everything below it, so such an entry would silently fall out of the
+// staged patch. Git's merge backend never leaves one: it moves the file
+// aside instead, as `path~HEAD`.
+func refuseIndexEntriesBelow(runner GitCommandRunner, repository string, unmerged []string) error {
+	unmergedPaths := make(map[string]struct{}, len(unmerged))
+	for _, path := range unmerged {
+		unmergedPaths[gitComponentKey(path)] = struct{}{}
+	}
+	listed, err := gitBytes(runner, repository, []string{"ls-files", "-z"}, nil, "list the clone's index")
 	if err != nil {
 		return err
 	}
@@ -389,37 +388,22 @@ func refuseIndexEntriesBelow(runner GitCommandRunner, repository string, index s
 		if err != nil {
 			return err
 		}
-		if ancestor, found := unmergedAncestor(unmergedPaths, path); found {
-			return fmt.Errorf("cannot checkpoint unmerged path '%s': the index also holds '%s' below it",
-				ancestor, path)
+		// Path::ancestors after the path itself, nearest first. Git names
+		// index paths with `/`, so an ancestor is a `/`-joined prefix.
+		components := archivePathComponents(path)
+		texts := make([]string, len(components))
+		for index, component := range components {
+			texts[index] = component.text
+		}
+		for length := len(texts) - 1; length >= 1; length-- {
+			ancestor := strings.Join(texts[:length], "/")
+			if _, found := unmergedPaths[ancestor]; found {
+				return fmt.Errorf("cannot checkpoint unmerged path '%s': the index also holds '%s' below it",
+					ancestor, path)
+			}
 		}
 	}
 	return nil
-}
-
-// unmergedSet is the paths by gitComponentKey, for unmergedAncestor.
-func unmergedSet(paths []string) map[string]struct{} {
-	set := make(map[string]struct{}, len(paths))
-	for _, path := range paths {
-		set[gitComponentKey(path)] = struct{}{}
-	}
-	return set
-}
-
-// unmergedAncestor is the nearest unmerged path that path lies below. Git
-// names paths with `/`, so an ancestor is a `/`-joined prefix.
-func unmergedAncestor(unmerged map[string]struct{}, path string) (string, bool) {
-	ancestor := gitComponentKey(path)
-	for {
-		end := strings.LastIndexByte(ancestor, '/')
-		if end <= 0 {
-			return "", false
-		}
-		ancestor = ancestor[:end]
-		if _, found := unmerged[ancestor]; found {
-			return ancestor, true
-		}
-	}
 }
 
 // stateEntry is one Git-directory entry of an operation's state.

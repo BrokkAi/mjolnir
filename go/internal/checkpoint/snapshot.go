@@ -1831,11 +1831,6 @@ func (t snapshotTempFile) remove() {
 	removeTemporaryGitIndex(t.path)
 }
 
-// env points one Git command at this index instead of the checkout's own.
-func (t snapshotTempFile) env() [][2]string {
-	return [][2]string{{"GIT_INDEX_FILE", t.path}}
-}
-
 // removeTemporaryGitIndex removes an index and its Git-created sidecars.
 // Callers must first ensure that no Git process using the index is running.
 func removeTemporaryGitIndex(path string) {
@@ -1860,12 +1855,6 @@ func privateIndex(runner GitCommandRunner, checkout string) (snapshotTempFile, e
 	if err != nil {
 		return snapshotTempFile{}, err
 	}
-	return copyIndex(index)
-}
-
-// copyIndex is a private copy beside index, which may itself be a private
-// one or not exist. The caller removes it.
-func copyIndex(index string) (snapshotTempFile, error) {
 	parent, ok := checkpointParent(index)
 	if !ok {
 		return snapshotTempFile{}, errors.New("index has no parent")
