@@ -189,6 +189,10 @@ To see it today: set `language = "fr"` in `config.toml`, start `mj` (or open the
   Rationale: the first part of #2302. The digest there is over a rebuilt event, so a new field in it would no longer match one already stored.
   Date/Author: 2026-12-24, Claude.
 
+- Decision: why a turn ended is worded for each caller of `mj wait` and of the session query. The words travel beside the diagnostic (`diagnostic_words` in `RuntimeEventPromptFinished` and `RelayCommandOutcomePrompt`), are kept in memory as `MaterializedTurnOutcome.Words` (`json:"-"`: the words of `Result().Message`, whether that is a diagnostic or an interruption) and in the store as `words` beside `raw_outcome`. On read they count only while their English is the stored message. A provider's message has none. An agent's `mj wait` stays English because `mj` in a session does.
+  Rationale: the second part of #2302. `TurnDiagnostic` and `MaterializedTurnOutcome` are decoded strictly by older readers, so nothing new may appear inside them. The API's message and diagnostic are worded together because `mj wait` prints the diagnostic only when it differs from the message.
+  Date/Author: 2026-12-24, Claude.
+
 - Decision: the canonical (archive) transcript body does not carry `Words`. `CanonicalTranscriptBodySystem` is decoded strictly, and archives move between hosts that may run different builds, so adding a field there would make an older build refuse the archive. A conversation restored from an archive shows its recorded notices in English.
   Rationale: a one-way degradation of old history is better than an archive an older host cannot read; revisit when archives gain a versioned field.
   Date/Author: 2026-12-11, Claude.

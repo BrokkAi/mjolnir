@@ -516,6 +516,24 @@ type MaterializedTurnOutcome struct {
 	// WorkFacts is what the child's worker observed when this turn ended
 	// (see RelayCommandOutcome::Prompt).
 	WorkFacts *WorkFacts `json:"work_facts,omitempty"`
+	// Words is the message of Result in pieces, for each reader to word in
+	// its own language; nil when it is not a sentence of ours. It stays out of
+	// this type's JSON because older readers refuse a field they do not know;
+	// the store keeps it beside the turn.
+	Words *l10n.Message `json:"-"`
+}
+
+// DiagnosticIn is the turn's diagnostic with its message in the localizer's
+// language; nil for a turn without one.
+func (o *MaterializedTurnOutcome) DiagnosticIn(localizer l10n.Localizer) *TurnDiagnostic {
+	if o.Diagnostic == nil {
+		return nil
+	}
+	worded := *o.Diagnostic
+	if o.Words != nil {
+		worded.Message = o.Words.In(localizer)
+	}
+	return &worded
 }
 
 func (o *MaterializedTurnOutcome) UnmarshalJSON(data []byte) error {

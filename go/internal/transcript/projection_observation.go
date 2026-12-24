@@ -858,6 +858,7 @@ func projectCommandCompleted(
 	if prompt, ok := observation.Outcome.(core.RelayCommandOutcomePrompt); ok && prompt.Quiet {
 		endParkQuestion(index, event, commandID, core.MaterializedTurnOutcome{
 			Diagnostic: cloneDiagnostic(prompt.Diagnostic),
+			Words:      prompt.DiagnosticWords,
 			Usage:      cloneUsage(prompt.Usage),
 			Outcome:    core.TurnOutcomeKindCompleted{StopReason: prompt.StopReason},
 		}, mutation)
@@ -917,6 +918,7 @@ func projectCommandCompleted(
 		}
 		turnOutcome := &core.MaterializedTurnOutcome{
 			Diagnostic:       cloneDiagnostic(outcome.Diagnostic),
+			Words:            outcome.DiagnosticWords,
 			Usage:            cloneUsage(outcome.Usage),
 			CommandID:        commandID,
 			CompletedOrdinal: event.Ordinal,
@@ -1023,7 +1025,7 @@ func projectCommandFailure(
 ) {
 	commandID := failure.commandID
 	if core.IsParkQuestion(commandID) && !parkQuestionWorks(current, commandID) {
-		endParkQuestion(index, event, commandID, core.MaterializedTurnOutcome{Outcome: failure.outcome()}, mutation)
+		endParkQuestion(index, event, commandID, core.MaterializedTurnOutcome{Outcome: failure.outcome(), Words: failure.words}, mutation)
 		return
 	}
 	mutation.CompletedCommands = append(mutation.CompletedCommands, core.MaterializedCompletedCommand{CommandID: commandID, TerminalOrdinal: event.Ordinal})
@@ -1114,6 +1116,7 @@ func projectCommandFailure(
 			CompletedOrdinal: event.Ordinal,
 			CompletedAtMs:    event.RecordedAtMs,
 			Outcome:          failure.outcome(),
+			Words:            failure.words,
 		}
 		if active != nil {
 			start := active.TurnStartPosition
