@@ -879,16 +879,18 @@ func TestAFreshNoticeSurvivesAKeyPressAndClearsOnceItHasBeenReadable(t *testing.
 	session := stoppedSession()
 	session.State = core.SessionStateRunning
 	dashboard := dashboardWithSession(session)
+	advanceClock := stopClickClock(dashboard)
 
 	dashboard.SetNotice("Rename failed: relay unreachable")
-	shownAt := time.Now()
+	advanceClock(chat.NoticeMinimumDisplay - time.Nanosecond)
 
-	requireDashboardAction(t, dashboard.HandleKeyAt(key(tea.KeyDown), shownAt), DashboardActionNone{})
+	requireDashboardAction(t, dashboard.HandleKey(key(tea.KeyDown)), DashboardActionNone{})
 	if notice, _ := dashboard.Notice(); notice != "Rename failed: relay unreachable" {
 		t.Fatalf("notice %q", notice)
 	}
 
-	requireDashboardAction(t, dashboard.HandleKeyAt(key(tea.KeyDown), shownAt.Add(chat.NoticeMinimumDisplay)), DashboardActionNone{})
+	advanceClock(time.Nanosecond)
+	requireDashboardAction(t, dashboard.HandleKey(key(tea.KeyDown)), DashboardActionNone{})
 	if notice, ok := dashboard.Notice(); ok {
 		t.Fatalf("notice %q", notice)
 	}

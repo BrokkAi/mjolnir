@@ -438,6 +438,10 @@ const (
 	MoveMachineEventKindDispatchReleaseCompleted
 	MoveMachineEventKindRetry
 	MoveMachineEventKindFailed
+	// MoveMachineEventKindSourceReleased: the source goes back into service,
+	// so what the Move captured no longer describes it. The Move stops
+	// holding the source, and a later Move captures it again.
+	MoveMachineEventKindSourceReleased
 )
 
 // MoveMachineEvent is a cross-target transition after the corresponding
@@ -591,6 +595,14 @@ func MoveMachineStep(operation *MoveOperation, event MoveMachineEvent) {
 		operation.Phase = MovePhaseCompleted
 		operation.InPlaceState.ReleaseFence()
 		operation.QueueAdmissionFinished = true
+	case MoveMachineEventKindSourceReleased:
+		operation.RecoverySession = nil
+		operation.SourceSnapshot = nil
+		operation.Checkpoint = nil
+		operation.SourceCheckpointOnly = false
+		if CancelledMoveLeftSourceIntact(operation, SessionStateRunning, false) {
+			operation.QueueAdmissionFinished = true
+		}
 	case MoveMachineEventKindRetry:
 		operation.Queue = event.Queue
 		operation.CancellationRequested = false
@@ -884,7 +896,7 @@ func CancelledMoveLeftSourceIntact(operation *MoveOperation, state SessionState,
 	return operation.RecoverySession == nil &&
 		(operation.PreparedDestination == nil || !operation.PreparedDestination.OwnsResource()) &&
 		!hasGeneration &&
-		(state == SessionStateRunning || state == SessionStateDisconnected)
+		(state == SessionStateRunning || state == SessionStateDisconnected || state == SessionStateParked)
 }
 
 func FailedMoveHasOnlyItsSource(operation *MoveOperation) bool {
@@ -954,7 +966,8 @@ func RecoveryContinuationOf(operation *MoveOperation, sessionState SessionState)
 		return RecoveryContinuationCancelBeforeInterruption
 	case operation.Phase == MovePhaseDestinationOwns || operation.Phase == MovePhaseSourceRetired || operation.Phase == MovePhaseQueueAdmitted:
 		return RecoveryContinuationResumeDestination
-	case RecoveryHasReadyDestination(operation.Phase, sessionState):
+	// Without a held source, the Running session is the source itself.
+	case operation.RecoverySession != nil && RecoveryHasReadyDestination(operation.Phase, sessionState):
 		return RecoveryContinuationAdoptReadyDestination
 	case operation.Phase == MovePhaseTransferring || operation.Phase == MovePhaseRestoring || operation.Phase == MovePhaseDestinationStarting:
 		return RecoveryContinuationRollBackDestination

@@ -412,6 +412,14 @@ type CommandSpec struct {
 	// to, when it does. Tagged commands retry a server refusal before
 	// authentication rather than reporting it as a command failure.
 	SSHDestination *string
+	// writesLocally: this command's own writes land on this machine although
+	// it connects to SSHDestination (SCPDownload), so a full disk it reports
+	// is this machine's. Executor-local, never persisted in command plans.
+	writesLocally bool
+	// stderrPeer is the SSH destination of the second host this command
+	// drives, whose error lines TagPeerStderr marked; empty means none.
+	// Executor-local, never persisted in command plans.
+	stderrPeer string
 	// SSHSession is the shared SSH connection this command runs on as one
 	// session, when it does. Just before spawning, the executor leases a
 	// session on one of the connection's masters with SshSessionsLease and
@@ -2097,11 +2105,11 @@ func SleepUnlessCancelled(delay time.Duration, isCancelled func() bool) bool {
 	}
 }
 
-// finishedCommand: every process executor finishes a command here: one debug
+// FinishedCommand: every process executor finishes a command here: one debug
 // line, so a slow launch or resume phase can be attributed from logs instead
 // of re-profiled by hand, and one look at a failure for a full disk on the
 // target.
-func finishedCommand(command *CommandSpec, started time.Time, status int, stdout, stderr []byte) CommandOutput {
+func FinishedCommand(command *CommandSpec, started time.Time, status int, stdout, stderr []byte) CommandOutput {
 	slog.Debug("target command finished",
 		"purpose", command.Purpose,
 		"program", command.Program,
@@ -2551,7 +2559,7 @@ func streamCommandWithStdin(
 			return CommandOutput{}, fmt.Errorf("%s exited successfully without reporting that its command started, so its input was never sent", command.Purpose)
 		}
 	}
-	return finishedCommand(command, started, status.ExitCode(), stdoutBytes, stderrBytes), nil
+	return FinishedCommand(command, started, status.ExitCode(), stdoutBytes, stderrBytes), nil
 }
 
 // CancellableProcessExecutor runs commands as local processes in their own
@@ -3198,9 +3206,14 @@ func (c *PipeCollector) finish(stream string, deadline time.Time) ([]byte, error
 // close stops the reader (Rust: Drop).
 func (c *PipeCollector) close() { c.stop.Store(true) }
 
-// terminateCancellableChild kills the child (and its process group, unless
-// its children are preserved) and reaps it.
+// terminateCancellableChild ends the child and its process group, and reaps the
+// child. It asks the group to end first, and kills what is left of it after
+// captureStopGrace: a killed Git leaves its lock files behind (#2509). When the
+// children are preserved, only the child is killed.
 func terminateCancellableChild(child *targetChild, preserveChildren bool) {
+	if !preserveChildren {
+		NewProcessGroupGuard(child.pid()).Terminate()
+	}
 	targetsKillChild(child, preserveChildren)
 	<-child.exited
 	if child.err != nil {
@@ -3331,7 +3344,7 @@ func (e CancellableProcessExecutor) captureProcess(process *exec.Cmd, command *C
 			}
 			return CommandOutput{}, fmt.Errorf("run %s for %s: %w", command.Program, command.Purpose, err)
 		}
-		return finishedCommand(command, started, captured.Status.ExitCode(), captured.Stdout, captured.Stderr), nil
+		return FinishedCommand(command, started, captured.Status.ExitCode(), captured.Stdout, captured.Stderr), nil
 	}
 	ownTree := !command.Detaches && !command.preserveChildrenOnCancel
 	child, _, stdout, stderr, err := spawnTargetChild(process, false, ownTree)
@@ -3406,7 +3419,7 @@ func (e CancellableProcessExecutor) captureProcess(process *exec.Cmd, command *C
 	if err != nil {
 		return CommandOutput{}, err
 	}
-	return finishedCommand(command, started, status.ExitCode(), stdoutBytes, stderrBytes), nil
+	return FinishedCommand(command, started, status.ExitCode(), stdoutBytes, stderrBytes), nil
 }
 
 func (e CancellableProcessExecutor) PauseDeadline() *DeadlinePause {
@@ -5301,17 +5314,6 @@ func ResourceNameBelongsTo(name, sessionID string) (bool, error) {
 		}
 	}
 	return true, nil
-}
-
-// PodmanWorkspaceLocatorFor is the workspace locator for a session's new
-// container (Rust: podman_workspace_locator; renamed because the type takes
-// the name).
-func PodmanWorkspaceLocatorFor(template *TargetsContainerTemplate, sessionID string) (TargetsPodmanWorkspaceLocator, error) {
-	name, err := ResourceName(sessionID)
-	if err != nil {
-		return TargetsPodmanWorkspaceLocator{}, err
-	}
-	return PodmanWorkspaceLocatorNamed(template, name)
 }
 
 // PodmanWorkspaceLocatorNamed is the workspace locator for the container

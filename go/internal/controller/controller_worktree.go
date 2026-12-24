@@ -991,7 +991,7 @@ func managedNetworkGitCommand(class core.SshTrafficClass, target core.ManagedWor
 }
 
 func managedGitCommand(class core.SshTrafficClass, target core.ManagedWorktreeTarget, directory string, args []string, purpose string) core.CommandSpec {
-	commandArgs := append([]string{"-C", directory}, args...)
+	commandArgs := append([]string{"-C", directory, "-c", core.GitRefLockWaitConfig}, args...)
 	return targets.ManagedTargetCommand(class, target, "git", commandArgs).WithPurpose(purpose)
 }
 
@@ -2019,28 +2019,23 @@ func splitNonEmptyNUL(data []byte) [][]byte {
 	return records
 }
 
-// statusHidingNothing is a `git status` that reports work which the user's
-// configuration, or an ignore setting the checkout has for a submodule, would
-// hide. Git runs another status inside each submodule. That one does not get
-// the options, but it does get the -c settings, which override its own
-// configuration. Only an ignore setting that a submodule has for a submodule
-// of its own still applies (#2410).
-func statusHidingNothing(untracked string, options ...string) []string {
-	return append([]string{
-		"-c", "status.showUntrackedFiles=" + untracked, "-c", "diff.ignoreSubmodules=none",
-		"status", "--porcelain=v1", "--untracked-files=" + untracked, "--ignore-submodules=none",
-	}, options...)
-}
-
 // Count what `git status` reports, one entry per path, whatever the user's
-// configuration hides. A rename's second record names the original path, so it
-// is consumed rather than counted.
+// configuration, or an ignore setting the checkout has for a submodule, hides.
+// Git runs another status inside each submodule. That one does not get the
+// options, but it does get the -c settings, which override its own
+// configuration. Changes that a submodule hides in a submodule of its own are
+// not counted, but rejectDirtySubmodulesForMove has already refused those. A
+// rename's second record names the original path, so it is consumed rather than
+// counted.
 func worktreeDirtyFileCounts(executor core.CommandExecutor, checkoutPath string) (dirtyFileCounts, error) {
 	command := managedGitCommand(
 		core.SshTrafficClassControl,
 		core.ManagedWorktreeTargetLocal{},
 		checkoutPath,
-		statusHidingNothing("normal", "-z"),
+		[]string{
+			"-c", "status.showUntrackedFiles=normal", "-c", "diff.ignoreSubmodules=none",
+			"status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none", "-z",
+		},
 		"read checkout status",
 	)
 	output, err := executor.Execute(&command)
@@ -2621,17 +2616,65 @@ func managedWorktreeCheckoutIsDirty(executor core.CommandExecutor, worktree *cor
 	if !exists {
 		return false, nil
 	}
+	return checkoutHasUncommittedChanges(executor, worktree.Target, worktree.WorktreeRoot)
+}
+
+// Git's own status descends into submodules, but a submodule's settings can
+// hide changes, or a failure, in a submodule of its own. So this asks each
+// checkout only about its own files and the commits its submodules are at, and
+// visits every submodule itself (#2410). An error means the answer is unknown.
+func checkoutHasUncommittedChanges(executor core.CommandExecutor, target core.ManagedWorktreeTarget, checkout string) (bool, error) {
+	// Naming the Git directory keeps Git from answering for an outer checkout
+	// when this one's is damaged.
 	status, err := managedGitStdout(
 		executor,
-		worktree.Target,
-		worktree.WorktreeRoot,
-		statusHidingNothing("all"),
-		"inspect managed worktree changes",
+		target,
+		checkout,
+		[]string{"--git-dir=.git", "status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=dirty"},
+		"inspect changes in "+checkout,
 	)
+	if err != nil || status != "" {
+		return status != "", err
+	}
+	command := managedGitCommand(
+		core.SshTrafficClassControl,
+		target,
+		checkout,
+		[]string{"--git-dir=.git", "ls-files", "--stage", "-z"},
+		"list submodules in "+checkout,
+	)
+	index, err := targets.ExecuteChecked(executor, command)
 	if err != nil {
 		return false, err
 	}
-	return status != "", nil
+	gitlinks, err := checkpoint.GitlinkPaths(index.Stdout)
+	if err != nil {
+		return false, err
+	}
+	for _, gitlink := range gitlinks {
+		submodule := core.Join(checkout, gitlink)
+		if ssh := targets.ManagedTargetSSH(target); ssh != nil {
+			submodule = core.JoinForSSH(ssh.Os, checkout, gitlink)
+		}
+		names, err := targets.ListPathOnManagedTarget(executor, target, submodule, "list files in "+submodule)
+		if err != nil {
+			return false, err
+		}
+		if len(names) == 0 {
+			// Never checked out, or left out by a sparse checkout.
+			continue
+		}
+		if !slices.Contains(names, ".git") {
+			// Git reports nothing about files in a submodule that is not
+			// checked out.
+			return true, nil
+		}
+		dirty, err := checkoutHasUncommittedChanges(executor, target, submodule)
+		if err != nil || dirty {
+			return dirty, err
+		}
+	}
+	return false, nil
 }
 
 // Whether a new managed worktree needs the primary checkout to be clean.

@@ -15,15 +15,15 @@
 │             │                                                                                         │              │
 │             │Checked creates a clean, separate checkout. Unchecked uses the original directory with   │              │
 │             │its current files.                                                                       │  ────────────╯
-│             │Project root on daemon host:                                                             │  ────────────╮
+│             │                                                                                         │  ────────────╮
+│             │Project root on daemon host:                                                             │              │
 │             │/work/repo                                                                               │              │
-│             │☒ Create isolated checkout                                                               │              │
-│             │                                                                                         │  ────────────╯
-│             │  Cancel     Continue                                                                    │  ───── ▁   ▄ ╮
-│             ╰─────────────────────────────────────────────────────────────────────────────────────────╯  Add machine │
-│                                                                                                          ────────────╯
+│             │☒ Create isolated checkout                                                               │  ────────────╯
+│             │                                                                                         │  ───── ▁   ▄ ╮
+│             │  Cancel     Continue                                                                    │  Add machine │
+│             ╰─────────────────────────────────────────────────────────────────────────────────────────╯  ────────────╯
 │                                                                                                          ───── ▁   ▄ ╮
-│                                      ││ANTHROPIC                                                                     │
+│                                                                                                                      │
 │                                      ││ + refreshing…                                                                │
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │

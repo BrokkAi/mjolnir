@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -509,7 +510,9 @@ func sessionKeepGit(ctx context.Context, cwd string, args []string, purpose stri
 		environment = append(environment, entry)
 	}
 	command.Env = append(environment, "LC_ALL=C")
-	output, err := CaptureWithInput(ctx, command, nil)
+	// A caller that gave up on ctx does not wait for this call, so this process
+	// may end first. The commands only read, so killing them leaves no lock.
+	output, err := CaptureUntilOwnerExits(ctx, command, math.MaxInt)
 	if err != nil {
 		return ProcessOutput{}, fmt.Errorf("run git to %s in %s: %w", purpose, cwd, err)
 	}

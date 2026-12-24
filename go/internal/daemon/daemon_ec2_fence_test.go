@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -857,7 +858,7 @@ func TestEc2ReplacementFencingParkedOrchestrators(t *testing.T) {
 	parent := runtimeTestSession("parent", core.DefaultWorkspaceID, core.SessionStateRunning)
 	resumeSaveSession(t, &parent)
 	identity := "/ec2/old/id_ed25519"
-	for _, id := range []string{"mirrored", "mounted", "unmirrored"} {
+	for _, id := range []string{"mirrored", "waking", "mounted", "unmirrored"} {
 		child := ec2PodmanTestSession(identity, id, id, core.SessionStateParked, nil)
 		if id == "mounted" {
 			child.AdditionalMounts = []core.AdditionalMount{{Source: "/host", Destination: "/guest", Access: core.MountAccessRw}}
@@ -870,18 +871,31 @@ func TestEc2ReplacementFencingParkedOrchestrators(t *testing.T) {
 			resumeMust(t, err)
 		}
 	}
+	event := core.MailboxEvent{Key: core.ParentMessageEventKey("pending"), Source: parent.ID, Wake: true, Body: core.MailboxEventBodyParentMessage{Text: "continue"}}
+	encoded, err := core.SerdeJSON(event)
+	resumeMust(t, err)
+	_, err = store.EnqueueMailboxEvent(event.Key, "waking", string(encoded), true, true)
+	resumeMust(t, err)
 	state, _, _ := testRuntimeStateLoadingTheStoreWithLiveRecovery(t)
 	summary, err := state.fenceConfirmedDeadEc2Host(t.Context(), row, identity)
 	resumeMust(t, err)
-	if !slices.Equal(summary.AutoResumeCandidates, []string{"mirrored"}) {
+	if !slices.Equal(summary.AutoResumeCandidates, []string{"waking"}) {
 		t.Fatalf("fence summary: %+v", summary)
 	}
 	replacement, err := store.LoadEc2HostReplacement(row.TargetName)
 	resumeMust(t, err)
 	mirrored := resumeDurableRecord(t, "mirrored")
-	if mirrored.State != core.SessionStateError || mirrored.Target != nil || mirrored.PublishedMirrorAtMs == nil ||
-		!slices.Equal(replacement.SessionsToResume, []core.Ec2ResumeCandidate{{SessionID: mirrored.ID, ExpectedUpdatedAt: mirrored.UpdatedAt}}) {
-		t.Fatalf("mirrored child = %+v, replacement = %+v", mirrored, replacement)
+	relation, err := store.LoadSubagent(mirrored.ID)
+	resumeMust(t, err)
+	snapshot, err := store.ActorSubmissionCheck(mirrored.ID, nil)
+	resumeMust(t, err)
+	if mirrored.State != core.SessionStateStopped || mirrored.Target != nil || mirrored.PublishedMirrorAtMs == nil || mirrored.State.HasLiveWorker() ||
+		!core.IsAutoSuspendedChild(mirrored, snapshot.CloseKind, snapshot.AutoSuspended) || relation.ParkedAt == nil || *relation.ParkedAt != mirrored.UpdatedAt || relation.ResumeWithParent {
+		t.Fatalf("mirrored child=%+v relation=%+v snapshot=%+v", mirrored, relation, snapshot)
+	}
+	waking := resumeDurableRecord(t, "waking")
+	if waking.State != core.SessionStateError || waking.Target != nil || !slices.Equal(replacement.SessionsToResume, []core.Ec2ResumeCandidate{{SessionID: waking.ID, ExpectedUpdatedAt: waking.UpdatedAt}}) {
+		t.Fatalf("waking child=%+v replacement=%+v", waking, replacement)
 	}
 	if lost := resumeDurableRecord(t, "unmirrored"); lost.State != core.SessionStateLost || lost.Target != nil {
 		t.Fatalf("unmirrored child = %+v", lost)
@@ -897,8 +911,19 @@ func TestEc2ReplacementFencingParkedOrchestrators(t *testing.T) {
 	}
 	reviewHostReady(t, state)
 	backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, delegationExports{state})
+	observation := backend.observeChildLifecycle(mirrored.ID)
+	if observation.life == nil || *observation.life != core.ChildLifeAutoSuspended {
+		t.Fatalf("child lifecycle=%+v", observation)
+	}
+	var entry jsonvalue.Object
+	markParkedObserved(&entry, observation)
+	progress := core.Progress{LastCompletedOrdinal: new(uint64(1)), ReportView: core.ReportViewAbsent{}}
+	status := core.SubagentStatusForObserved(mirrored, &core.MaterializedSessionSummary{}, nil, nil, false, &progress, observation.isAutoSuspended())
+	if parked, _ := entry.Get("parked"); parked != true || status.State != "completed" {
+		t.Fatalf("parked=%v status=%+v", parked, status)
+	}
 	resumeMust(t, backend.reconcileParentReports(t.Context(), parent.ID))
-	if reports := reportsByChild(t); reports["mirrored"] != 0 || reports["unmirrored"] != 0 || reports["mounted"] != 1 {
+	if reports := reportsByChild(t); reports["mirrored"] != 0 || reports["waking"] != 0 || reports["unmirrored"] != 0 || reports["mounted"] != 1 {
 		t.Fatalf("reports during auto-resume = %v", reports)
 	}
 }

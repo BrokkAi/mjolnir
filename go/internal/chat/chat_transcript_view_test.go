@@ -1184,9 +1184,6 @@ func TestAHeldScrollbarThumbMovesOnlyWithThePointer(t *testing.T) {
 		name   string
 		update func(chat *ChatState, session *core.MaterializedSession)
 	}{
-		{"older history arrives", func(chat *ChatState, session *core.MaterializedSession) {
-			applyChatIoUpdate(chat, convertedHistory(chat))
-		}},
 		{"a message arrives", func(chat *ChatState, _ *core.MaterializedSession) {
 			apply(chat, append(slices.Clone(items), reply(601, strings.Repeat("new\n", 80))))
 		}},
@@ -1203,8 +1200,7 @@ func TestAHeldScrollbarThumbMovesOnlyWithThePointer(t *testing.T) {
 		{"messages below the view go", func(chat *ChatState, _ *core.MaterializedSession) {
 			apply(chat, slices.Delete(slices.Clone(items), 560, 590))
 		}},
-		{"older history arrives, the thumb moves, and messages above the view go", func(chat *ChatState, session *core.MaterializedSession) {
-			applyChatIoUpdate(chat, convertedHistory(chat))
+		{"the thumb moves, and messages above the view go", func(chat *ChatState, session *core.MaterializedSession) {
 			geometry := transcriptScrollbarGeometry(t, chat)
 			scrollbarMouse(chat, tea.MouseMotionMsg{}, geometry.Track.Min.X, geometry.Track.Min.Y)
 			apply(chat, slices.Delete(slices.Clone(items), 350, 440))
@@ -1214,9 +1210,10 @@ func TestAHeldScrollbarThumbMovesOnlyWithThePointer(t *testing.T) {
 		for _, drawFirst := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s, drawn first %v", step.name, drawFirst), func(t *testing.T) {
 				session := core.MaterializedSessionEmpty("drag")
-				session.Transcript = items
+				// Every update below also brings the older messages.
+				session.Transcript = items[344:]
 				session.AppliedEventOrdinal = 600
-				chat := ChatStateFromMaterializedTail(&session, nil, nil)
+				chat := ChatStateFromMaterialized(&session, nil, nil)
 				drawnTranscript(chat, 60, 24)
 				geometry := transcriptScrollbarGeometry(t, chat)
 				middle := geometry.Track.Min.Y + geometry.Track.Dy()/2
@@ -1275,7 +1272,7 @@ func TestAHeldScrollbarThumbMovesOnlyWithThePointer(t *testing.T) {
 // "loading", and history that kept changing was never loaded.
 // Hard-won: 93fa5d9a: a same-size compaction rewrite let stale history match
 // the current transcript.
-func TestUpdatesWhileOlderHistoryLoadsKeepTheViewAndTheHistory(t *testing.T) {
+func TestUpdatesKeepTheViewAndTheHistory(t *testing.T) {
 	tool := func(position uint64, status, newText string) *core.TranscriptItem {
 		return fixtureItem(position, fmt.Sprintf("item %04d", position), core.TranscriptBodyTool{
 			Call: core.OpaqueToolCallFromValue(json.RawMessage(fmt.Sprintf(
@@ -1369,7 +1366,7 @@ func TestUpdatesWhileOlderHistoryLoadsKeepTheViewAndTheHistory(t *testing.T) {
 			// Opening starts the conversion. Its result waits for the pump below.
 			active := activeOpenChat(t, handle, nil, fixture.Control, SessionHeaderIdentity{}, "")
 			chat := active.ChatState
-			chat.setAnchor(TranscriptAnchorRow{Entry: 0, Row: 0})
+			chat.setAnchor(TranscriptAnchorRow{Entry: 256, Row: 0})
 			drawnTranscript(chat, 60, 24)
 			geometry := transcriptScrollbarGeometry(t, chat)
 			scrollbarMouse(chat, tea.MouseClickMsg{}, geometry.Thumb.Min.X, geometry.Thumb.Min.Y)
@@ -1416,7 +1413,7 @@ func TestUpdatesWhileOlderHistoryLoadsKeepTheViewAndTheHistory(t *testing.T) {
 			want := client.MaterializedChatEntriesWithDiffstats(&session, diffstats)
 			activePumpUntil(t, active, 30*time.Second, func() bool {
 				check("while the history arrives")
-				return len(chat.pendingHistory) == 0 && chatEntriesEqual(t, chat.entries.Range(0, chat.entries.Len()), want)
+				return chatEntriesEqual(t, chat.entries.Range(0, chat.entries.Len()), want)
 			}, "the older history or its diff summaries never matched the transcript")
 			if notice, ok := chat.Notice(); ok {
 				t.Fatalf("notice %q", notice)
@@ -1447,13 +1444,9 @@ func TestAReopenedViewWhoseMessageIsGoneShowsTheNextOne(t *testing.T) {
 		{name: "gone while it waits", opened: 0, updated: 5},
 	} {
 		t.Run(step.name, func(t *testing.T) {
-			reopened := ChatStateFromMaterializedTail(without(step.opened), nil, nil)
+			reopened := ChatStateFromMaterialized(without(step.opened), nil, nil)
 			reopened.RestoreTranscriptPosition(saved)
-			if rows := drawnTranscript(reopened, 60, 24); !shows(rows, "Loading") {
-				t.Fatalf("%#v", rows)
-			}
 			reopened.ApplyMaterialized(without(step.updated), nil, nil)
-			applyChatIoUpdate(reopened, convertedHistory(reopened))
 			drawnTranscript(reopened, 60, 24)
 			if want := (TranscriptAnchorRow{Entry: 0, Row: 0}); reopened.anchor != TranscriptAnchor(want) {
 				t.Fatalf("anchor %#v, want %#v", reopened.anchor, want)
@@ -1524,6 +1517,172 @@ func TestARemovedMessageLeadsToTheNextOneOfItsDelivery(t *testing.T) {
 	}
 }
 
+// Rows from one delivery, receipts and /help can share a position. The reader
+// stays at the same row while it remains, and moves to the next one drawn when
+// it leaves, in the open view and in one reopened from a terminal handoff.
+func TestAReaderAtASharedPositionStaysOrMovesToTheNextRow(t *testing.T) {
+	session := core.MaterializedSessionEmpty("shared")
+	for position := uint64(1); position <= 40; position++ {
+		if position != 20 {
+			session.Transcript = append(session.Transcript, fixtureSystemItem(position))
+			continue
+		}
+		for _, key := range []string{"a", "b"} {
+			session.Transcript = append(session.Transcript, fixtureItem(20, core.MessageItemID(key), core.TranscriptBodyMessage{
+				Event: &core.MailboxEvent{Key: key, Body: core.MailboxEventBodyParentMessage{Text: key}},
+			}))
+		}
+		steered := fixtureUserItem(20)
+		steered.StableID = "user:steered"
+		session.Transcript = append(session.Transcript,
+			fixtureItem(20, core.MailboxEventsItemPrefix+"c", core.TranscriptBodySystem{Text: "Mailbox events:\n  - c"}), steered)
+	}
+	session.AppliedEventOrdinal = 40
+
+	handoff := func(t *testing.T, chat *ChatState) TranscriptPosition {
+		t.Helper()
+		encoded, err := json.Marshal(chat.TranscriptPosition())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var position TranscriptPosition
+		if err := json.Unmarshal(encoded, &position); err != nil {
+			t.Fatal(err)
+		}
+		return position
+	}
+	check := func(t *testing.T, when string, chat *ChatState, id string, row int) {
+		t.Helper()
+		anchor, ok := chat.anchor.(TranscriptAnchorRow)
+		if !ok {
+			t.Fatalf("%s: anchor %#v, want %s", when, chat.anchor, id)
+		}
+		entry := chat.entries.At(anchor.Entry)
+		if got := entryID(&entry); got != id || anchor.Row != row {
+			t.Fatalf("%s: at %s row %d, want %s row %d", when, got, anchor.Row, id, row)
+		}
+	}
+
+	for _, step := range []struct {
+		name string
+		at   uint64
+		help int
+		rows []string
+	}{
+		{name: "a delivery and receipts", at: 20, rows: []string{
+			"message:a", "message:b", core.MailboxEventsItemPrefix + "c", "user:steered", "receipt z", "receipt x", "receipt y", "system:21",
+		}},
+		{name: "receipts from before the first item", at: 0, rows: []string{"receipt z", "receipt x", "receipt y", "system:1"}},
+		{name: "help and receipts at the end", at: 40, help: 2, rows: []string{
+			"system:40", "help", "help", "receipt z", "receipt x", "receipt y",
+		}},
+	} {
+		// The clock went back before the second receipt, and the third has the same
+		// time as the first. The times differ in their number of digits.
+		pending := func() []PendingSubmission {
+			var receipts []PendingSubmission
+			for index, id := range []string{"y", "z", "x"} {
+				receipts = append(receipts, PendingSubmission{
+					id: id, kind: SubmissionKindPrompt, payload: PromptPayloadText(id),
+					status: pendingStatus{kind: pendingUnconfirmed}, finished: true,
+					recordedAtMs: []int64{10, 9, 10}[index], submittedAfter: &step.at,
+				})
+			}
+			return receipts
+		}
+		open := func(session *core.MaterializedSession) *ChatState {
+			chat := ChatStateFromMaterialized(session, nil, nil)
+			chat.restoreSubmissions(pending())
+			for range step.help {
+				chat.showHelp()
+			}
+			return chat
+		}
+		for offset, name := range step.rows {
+			t.Run(fmt.Sprintf("%s/%d %s", step.name, offset, name), func(t *testing.T) {
+				help := name == "help"
+				receipt, isReceipt := strings.CutPrefix(name, "receipt ")
+				at := func() (*ChatState, []string) {
+					chat := open(&session)
+					first := chat.entryIndex(func(entry *core.ChatEntry) bool {
+						return entry.StartSeq == step.at
+					})
+					var ids []string
+					for _, entry := range chat.entries.Range(first, first+len(step.rows)) {
+						ids = append(ids, entryID(&entry))
+					}
+					chat.setAnchor(TranscriptAnchorRow{Entry: first + offset, Row: 1})
+					return chat, ids
+				}
+
+				chat, ids := at()
+				if isReceipt && !strings.HasSuffix(ids[offset], ":"+receipt) || !help && !isReceipt && ids[offset] != name {
+					t.Fatalf("row %d is %s", offset, ids[offset])
+				}
+				chat.syncInlineSubmissions()
+				check(t, "receipts redrawn", chat, ids[offset], 1)
+
+				// Every transcript update drops the /help rows.
+				updated := cloneMaterializedSession(&session)
+				updated.AppliedEventOrdinal++
+				if !help {
+					updated.Transcript = append(updated.Transcript, fixtureSystemItem(41))
+					chat, ids = at()
+					position := handoff(t, chat)
+					chat.ApplyMaterialized(updated, nil, nil)
+					check(t, "updated", chat, ids[offset], 1)
+					reopened := ChatStateFromMaterialized(updated, nil, nil)
+					reopened.restoreSubmissions(pending())
+					reopened.RestoreTranscriptPosition(position)
+					check(t, "reopened", reopened, ids[offset], 1)
+				}
+
+				next := offset + 1
+				for next < len(step.rows) && step.rows[next] == "help" {
+					next++
+				}
+				if next == len(step.rows) {
+					return
+				}
+				left := cloneMaterializedSession(&session)
+				left.AppliedEventOrdinal++
+				left.Transcript = slices.DeleteFunc(left.Transcript, func(item *core.TranscriptItem) bool {
+					return item.StableID == name
+				})
+				if isReceipt {
+					confirmed := fixtureUserItem(41)
+					confirmed.StableID = "user:" + receipt
+					left.Transcript = append(left.Transcript, confirmed)
+				}
+				chat, ids = at()
+				position := handoff(t, chat)
+				chat.ApplyMaterialized(left, nil, nil)
+				check(t, "left", chat, ids[next], 0)
+				reopened := ChatStateFromMaterialized(left, nil, nil)
+				reopened.restoreSubmissions(pending())
+				reopened.RestoreTranscriptPosition(position)
+				check(t, "left before reopening", reopened, ids[next], 0)
+			})
+		}
+	}
+
+	// Previous builds saved an ID only for messages.
+	for saved, want := range map[string]string{
+		`{"Entry":{"start_seq":21,"row":1}}`:                         "system:21",
+		`{"Entry":{"start_seq":20,"stable_id":null,"row":1}}`:        "message:a",
+		`{"Entry":{"start_seq":20,"stable_id":"message:b","row":1}}`: "message:b",
+		`{"Row":{"entry":21,"row":1}}`:                               core.MailboxEventsItemPrefix + "c",
+	} {
+		var position TranscriptPosition
+		if err := json.Unmarshal([]byte(saved), &position); err != nil {
+			t.Fatal(err)
+		}
+		reopened := ChatStateFromMaterialized(&session, nil, nil)
+		reopened.RestoreTranscriptPosition(position)
+		check(t, saved, reopened, want, 1)
+	}
+}
+
 // The place of a removed message can lead to one that takes no rows, which
 // must be passed over.
 func TestTheScrollbarPassesOverHiddenEntriesWhereMessagesWereRemoved(t *testing.T) {
@@ -1556,36 +1715,6 @@ func TestTheScrollbarPassesOverHiddenEntriesWhereMessagesWereRemoved(t *testing.
 				t.Fatalf("drawn first %v, drag %v: anchor %#v", drawFirst, drag, chat.anchor)
 			}
 		}
-	}
-}
-
-func TestADragTellsMessagesOfOneDeliveryApartWhenHistoryArrives(t *testing.T) {
-	session := core.MaterializedSessionEmpty("delivery")
-	for index := range client.TailSeedItems + 1 {
-		// The first two messages share a position. Only the second is in
-		// the tail the view opens on.
-		session.Transcript = append(session.Transcript,
-			agentMessageItem(fmt.Sprintf("message %d", index), uint64(max(index, 1)), strings.Repeat("a line\n", 8)))
-	}
-	session.AppliedEventOrdinal = 300
-	chat := ChatStateFromMaterializedTail(&session, nil, nil)
-	drawnTranscript(chat, 60, 24)
-	geometry := transcriptScrollbarGeometry(t, chat)
-	top := func() string {
-		scrollbarMouse(chat, tea.MouseMotionMsg{}, geometry.Track.Min.X, geometry.Track.Min.Y)
-		anchor, ok := chat.anchor.(TranscriptAnchorRow)
-		if !ok {
-			t.Fatalf("anchor %#v", chat.anchor)
-		}
-		return *chat.entries.At(anchor.Entry).StableID
-	}
-	scrollbarMouse(chat, tea.MouseClickMsg{}, geometry.Thumb.Min.X, geometry.Thumb.Min.Y)
-	if got := top(); got != "message 1" {
-		t.Fatalf("the drag reached %q", got)
-	}
-	applyChatIoUpdate(chat, convertedHistory(chat))
-	if got := top(); got != "message 1" {
-		t.Fatalf("the same pointer row shows %q", got)
 	}
 }
 
@@ -2097,65 +2226,5 @@ func TestRowEstimatesFollowEveryTranscriptChangeAndOutliveTheOthers(t *testing.T
 	}
 	if !slices.Contains(measured, position) || len(measured) > 3 {
 		t.Fatalf("one new message measured the entries at %v", measured)
-	}
-}
-
-func TestOlderHistoryArrivesWhileOneOfItsMessagesKeepsChanging(t *testing.T) {
-	for _, step := range []struct {
-		name string
-		// top is the item the reader is at.
-		top int
-	}{
-		{name: "reading a loaded message", top: TailSeedItems + 21},
-		{name: "reopened at an older message", top: 1},
-		{name: "reopened at the changing message", top: 5},
-	} {
-		t.Run(step.name, func(t *testing.T) {
-			session := longMaterializedSession(2 * uint64(TailSeedItems))
-			fixture := client.NewReplacementSessionTestFixture(session.SessionID, 12)
-			fixture.ReplacementView.SendReplace(managedView(*session))
-			handle, err := fixture.Control.Session(context.Background(), session.SessionID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			active := activeOpenChat(t, handle, nil, fixture.Control, SessionHeaderIdentity{}, "")
-			top := session.Transcript[step.top].StableID
-			saved := ChatStateFromMaterialized(session, nil, nil)
-			saved.setAnchor(TranscriptAnchorRow{Entry: step.top, Row: 0})
-			active.RestoreTranscriptPosition(saved.TranscriptPosition())
-
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			conversions := 0
-			for len(active.pendingHistory) > 0 {
-				update, ok := active.chatIo.Recv(ctx)
-				if !ok {
-					t.Fatal("the older history never arrived")
-				}
-				if _, history := update.(ChatIoUpdateTranscriptHistory); history {
-					if conversions++; conversions > 2 {
-						t.Fatal("the older history was converted a third time")
-					}
-					// The message changes after every conversion, before its
-					// result is applied.
-					changing := session.Transcript[5]
-					session.Transcript = slices.Clone(session.Transcript)
-					session.Transcript[5] = agentMessageItem(changing.StableID, changing.Position, fmt.Sprintf("version %d", conversions))
-					session.AppliedEventOrdinal++
-					active.ApplyMaterialized(session, nil, nil)
-				}
-				active.applyIoUpdate(update)
-			}
-			if !chatEntriesEqual(t, active.entries.Range(0, active.entries.Len()), client.MaterializedChatEntries(session)) {
-				t.Fatal("the entries do not match the transcript")
-			}
-			if rows := drawnTranscript(active.ChatState, 60, 24); shows(rows, "Loading") {
-				t.Fatalf("the view still waits for history:\n%s", strings.Join(rows, "\n"))
-			}
-			anchor, ok := active.anchor.(TranscriptAnchorRow)
-			if !ok || *active.entries.At(anchor.Entry).StableID != top {
-				t.Fatalf("anchor %#v, want %s", active.anchor, top)
-			}
-		})
 	}
 }

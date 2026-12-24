@@ -92,7 +92,7 @@ func PreflightHarness(template core.TargetTemplate, profile *core.HarnessProfile
 	// controller only needs to establish that one of the two paths exists
 	// before provisioning creates target state.
 	script := nodeOrDownloaderPreflightScript(profile.Kind)
-	path, hasPath := profile.Environment.Get("PATH")
+	path, hasPath := profile.Environment.Get("PATH", template.HostOS())
 	args := []string{"-lc", script}
 	if hasPath {
 		args = []string{"-c", "export PATH=\"$1\"; " + script, "mj-node-preflight", path}
@@ -449,9 +449,9 @@ func StripStagedRefreshToken(harness core.HarnessKind, destination string) error
 // capability probe all offer the same models: a reviewer staged without the
 // catalog offered OpenAI's built-in model names on a DeepSeek profile
 // (#1320).
-func StageProfileWithCatalog(profileID string, profile *core.HarnessProfile, skillSources core.SkillSources, destination string, fetch CatalogFetch, cache CatalogCache) error {
+func StageProfileWithCatalog(profileID string, profile *core.HarnessProfile, skillSources core.SkillSources, destination string, target core.SshHostOs, fetch CatalogFetch, cache CatalogCache) error {
 	if err := StageProfile(profile, skillSources, destination); err != nil {
 		return err
 	}
-	return StageCodexCatalog(profileID, profile, destination, fetch, cache)
+	return StageCodexCatalog(profileID, profile, destination, target, fetch, cache)
 }
