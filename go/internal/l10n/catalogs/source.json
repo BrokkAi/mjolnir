@@ -1841,16 +1841,6 @@
         "internal/tui/session_usage_report.go"
       ]
     },
-    "%.1f KB": {
-      "in": [
-        "internal/core/state_session_move.go"
-      ]
-    },
-    "%.1f MB": {
-      "in": [
-        "internal/core/state_session_move.go"
-      ]
-    },
     "%.1fG": {
       "in": [
         "internal/core/text.go"
@@ -2194,12 +2184,6 @@
         "internal/chat/chat_transcript.go"
       ]
     },
-    "%d staged, %d unstaged, and %d untracked file (%s) will be copied into the container. Ignored files such as build output, .env, and node_modules will not.": {
-      "in": [
-        "internal/core/state_session_move.go"
-      ],
-      "other": "%d staged, %d unstaged, and %d untracked files (%s) will be copied into the container. Ignored files such as build output, .env, and node_modules will not."
-    },
     "%d started turns without a completion report": {
       "in": [
         "internal/cli/api_commands.go"
@@ -2281,6 +2265,18 @@
         "internal/tui/dialogs_render.go"
       ],
       "other": "%d untracked files will not be kept (ignored files are never kept):"
+    },
+    "%d untracked item will not be copied into the container and will be lost.": {
+      "in": [
+        "internal/core/state_session_move.go"
+      ],
+      "other": "%d untracked items will not be copied into the container and will be lost."
+    },
+    "%d untracked item will not be copied into the container. It stays in the original checkout.": {
+      "in": [
+        "internal/core/state_session_move.go"
+      ],
+      "other": "%d untracked items will not be copied into the container. They stay in the original checkout."
     },
     "%d untracked item will not be kept": {
       "in": [
@@ -9918,6 +9914,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "Ignored files such as build output, .env, and node_modules will not be copied.": {
+      "in": [
+        "internal/core/state_session_move.go"
+      ]
+    },
     "Image %s is not present in Apple container storage on %s: %s": {
       "in": [
         "internal/setup/doctor_ssh.go"
@@ -17181,6 +17182,11 @@
     "Stage 2": {
       "in": [
         "internal/tui/setup_render.go"
+      ]
+    },
+    "Staged (%d) and unstaged (%d) changes will be copied into the container.": {
+      "in": [
+        "internal/core/state_session_move.go"
       ]
     },
     "Start %d queued command after move": {

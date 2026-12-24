@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -16,22 +17,7 @@ func (r *RuntimeState) wakeKeepS3Cleanup() {
 }
 
 func (s *ec2ReplacementService) runKeepS3Cleanup() {
-	var delay time.Duration
-	for s.ctx.Err() == nil {
-		waitCtx := s.ctx
-		cancel := func() {}
-		if delay > 0 {
-			waitCtx, cancel = context.WithTimeout(s.ctx, delay)
-		}
-		err := s.state.keepS3CleanupWake.Notified(waitCtx)
-		cancel()
-		if s.ctx.Err() != nil {
-			return
-		}
-		if err == nil {
-			delay = 0
-		}
-		drainCtx, cancelDrain := ec2ClaimEIPDrainContext(s.ctx)
+	s.runEc2Cleanup(s.state.keepS3CleanupWake, func(drainCtx context.Context) bool {
 		ids, listErr := store.ListRetiredSessionKeepS3()
 		retry := listErr != nil
 		if listErr != nil && drainCtx.Err() == nil {
@@ -49,13 +35,37 @@ func (s *ec2ReplacementService) runKeepS3Cleanup() {
 				slog.Warn("could not delete retired EC2 keep S3 data; retrying", "session_id", id, "error", err)
 			}
 		}
+		return retry
+	})
+}
+
+// Cleanup is resumable. A wake interrupts backoff, and handoff interrupts
+// the current pass without keeping the daemon alive.
+func (s *ec2ReplacementService) runEc2Cleanup(wake *async.Notify, pass func(context.Context) bool) {
+	var delay time.Duration
+	for s.ctx.Err() == nil {
+		waitCtx := s.ctx
+		cancel := func() {}
+		if delay > 0 {
+			waitCtx, cancel = context.WithTimeout(s.ctx, delay)
+		}
+		err := wake.Notified(waitCtx)
+		cancel()
+		if s.ctx.Err() != nil {
+			return
+		}
+		if err == nil {
+			delay = 0
+		}
+		drainCtx, cancelDrain := ec2ClaimEIPDrainContext(s.ctx)
+		retry := pass(drainCtx)
 		drained := drainCtx.Err() != nil && s.ctx.Err() == nil
 		cancelDrain()
 		if drained {
 			if !core.UpgradeGate().WaitAfterDraining(s.ctx) {
 				return
 			}
-			s.state.wakeKeepS3Cleanup()
+			wake.NotifyOne()
 			delay = 0
 			continue
 		}
