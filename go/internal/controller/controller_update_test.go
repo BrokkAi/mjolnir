@@ -655,7 +655,7 @@ func TestRenameAsideRestoresTheOldFileAfterFailedPromotion(t *testing.T) {
 	}
 }
 
-func TestRenameAsideRestoresTheOldFileWhenCancelledBeforePromotion(t *testing.T) {
+func TestRenameAsideFinishesTheSwapItStartedWhenCancelled(t *testing.T) {
 	root := t.TempDir()
 	executable := filepath.Join(root, windowsBinName)
 	staged := filepath.Join(root, "staged")
@@ -665,17 +665,13 @@ func TestRenameAsideRestoresTheOldFileWhenCancelledBeforePromotion(t *testing.T)
 	defer cancel()
 
 	// The update is cancelled once the old file is out of the way.
-	err := replaceInstalledFileRenameAside(ctx, staged, executable, func(from, to string) error {
+	requireNoError(t, replaceInstalledFileRenameAside(ctx, staged, executable, func(from, to string) error {
 		defer cancel()
 		return os.Rename(from, to)
-	})
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("error = %v, want cancelled", err)
-	}
-	requireFileText(t, executable, "old executable")
-	requireFileText(t, staged, "new executable")
-	if got := directoryEntryCount(t, root); got != 2 {
-		t.Fatalf("directory entries = %d, want 2", got)
+	}))
+	requireFileText(t, executable, "new executable")
+	if got := directoryEntryCount(t, root); got != 1 {
+		t.Fatalf("directory entries = %d, want 1", got)
 	}
 }
 

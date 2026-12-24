@@ -1309,12 +1309,16 @@ func replaceInstalledFile(ctx context.Context, staged string, target string) err
 // Rust: #[cfg(any(windows, test))]
 //
 // Windows refuses to rename a file another program has open without sharing it
-// for deletion, as one that scans new files may (#2282), so each move goes
-// through move, which waits for a short hold to end. rename makes one attempt.
+// for deletion, as one that scans new files may (#2282). The whole swap is
+// repeated, not a single rename, so that the installed file is in place during
+// every wait and cancellation never falls between the two renames.
 func replaceInstalledFileRenameAside(ctx context.Context, staged string, target string, rename func(from, to string) error) error {
-	move := func(ctx context.Context, from, to string) error {
-		return core.RetryWhileBusyContext(ctx, func() error { return rename(from, to) })
-	}
+	return core.RetryWhileBusyContext(ctx, func() error { return swapInstalledFile(staged, target, rename) })
+}
+
+// swapInstalledFile tries once to move target aside and staged into its place.
+// When staged cannot be moved, it puts the old file back before it returns.
+func swapInstalledFile(staged string, target string, rename func(from, to string) error) error {
 	metadata, err := os.Lstat(target)
 	switch {
 	case err == nil:
@@ -1322,7 +1326,7 @@ func replaceInstalledFileRenameAside(ctx context.Context, staged string, target 
 			return fmt.Errorf("%s is a directory", target)
 		}
 	case errors.Is(err, fs.ErrNotExist):
-		if err := move(ctx, staged, target); err != nil {
+		if err := rename(staged, target); err != nil {
 			return fmt.Errorf("promote staged binary: %w", err)
 		}
 		return nil
@@ -1338,19 +1342,20 @@ func replaceInstalledFileRenameAside(ctx context.Context, staged string, target 
 		return errors.New("installed binary has no file name")
 	}
 	aside := core.PathPush(parent, replacedPrefix+name+"-"+rand.Text())
-	if err := move(ctx, target, aside); err != nil {
+	if err := rename(target, aside); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			if err := move(ctx, staged, target); err != nil {
+			if err := rename(staged, target); err != nil {
 				return fmt.Errorf("promote staged binary: %w", err)
 			}
 			return nil
 		}
 		return fmt.Errorf("move installed binary aside: %w", err)
 	}
-	if err := move(ctx, staged, target); err != nil {
-		// Cancelling the update must not leave the install without this file.
-		if restore := move(context.WithoutCancel(ctx), aside, target); restore != nil {
-			return fmt.Errorf("promote staged binary and restore %s: %s: %w", aside, core.IOErrorDisplay(restore), err)
+	if err := rename(staged, target); err != nil {
+		if restore := core.RetryWhileBusy(func() error { return rename(aside, target) }); restore != nil {
+			// Neither cause is wrapped: a refusal inside this error would have
+			// the swap repeated while the installed file is missing.
+			return fmt.Errorf("promote staged binary and restore %s: %s: %s", aside, core.IOErrorDisplay(restore), core.IOErrorDisplay(err))
 		}
 		return fmt.Errorf("promote staged binary: %w", err)
 	}
