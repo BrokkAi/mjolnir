@@ -231,7 +231,7 @@ func TestDirectMoveUsesSourceSnapshotWhenOlderRecoveryCopyFails(t *testing.T) {
 	err = store.WorkerTestScope(context.Background(), id, func(ctx context.Context) error {
 		_, err := controller.resumeSessionWithOrigin(
 			ctx, id, "missing-profile", "missing-target", options, nil, &operation, nil, sourceCheckout, func() {}, nil,
-			ResumeWorker{},
+			LifecycleWorker{},
 		)
 		return err
 	})
@@ -247,7 +247,7 @@ func TestDirectMoveUsesSourceSnapshotWhenOlderRecoveryCopyFails(t *testing.T) {
 		_, err := controller.resumeSessionWithOrigin(
 			ctx, id, "missing-profile", "missing-target", options, nil, &operation, nil,
 			&RefusingExecutor{Value: "legacy local archive"}, func() {}, nil,
-			ResumeWorker{},
+			LifecycleWorker{},
 		)
 		return err
 	})
