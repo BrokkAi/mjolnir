@@ -1811,6 +1811,47 @@ func initializeChildQuotaRecovery(relay *DurableRelay, config *core.WorkerLaunch
 		!relay.jevDisabled
 }
 
+// checkWorkingDirectory fails a worker start whose working directory cannot be
+// used, and records why. It gives the directory's file system until timeout to
+// answer. The check only reads, so one that is still waiting is left behind and
+// does not hold up the worker's exit.
+func checkWorkingDirectory(ctx context.Context, root, cwd string, timeout time.Duration, stat func(string) (os.FileInfo, error)) error {
+	const step = "working-directory"
+	RecordStartupStep(root, step)
+	statCtx, stop := context.WithTimeout(ctx, timeout)
+	defer stop()
+	info, err := fileReadOffRuntime(statCtx, step, func() (os.FileInfo, error) { return stat(cwd) })
+	if ctx.Err() != nil {
+		return fmt.Errorf("worker stopped while checking its working directory %s: %w", cwd, ctx.Err())
+	}
+	// Only a directory that is gone or is not a directory is permanent.
+	// Other errors, such as ESTALE or EIO from a network filesystem, or no
+	// answer at all, can clear up. They exit with an ordinary error and no
+	// startup-failure marker, because every reader of that marker (unpark and
+	// recovery) takes it to mean that starting again would only repeat the
+	// failure.
+	var problem string
+	permanent := false
+	switch {
+	case err == nil && info.IsDir():
+		return nil
+	case err == nil:
+		problem, permanent = "path is not a directory", true
+	case errors.Is(err, context.DeadlineExceeded):
+		problem = fmt.Sprintf("its file system did not respond within %s", preparationDurationDebug(timeout))
+	default:
+		problem = core.IOErrorDisplay(err)
+		permanent = errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
+	}
+	message := fmt.Sprintf("worker working directory %s is unavailable: %s", cwd, problem)
+	RecordStartupFailure(root, step, message)
+	if !permanent {
+		return errors.New(message)
+	}
+	kind := core.WorkerHarnessStartupFailureKindWorkingDirectoryUnavailable
+	return core.WorkerHarnessStartupFailure{Message: message, Kind: &kind}
+}
+
 func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.WorkerLaunchConfig, clients *clientsSlot) error {
 	root := owner.Root()
 	// The daemon owns its launch config, as Rust's takes it by value; the
@@ -1889,29 +1930,8 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	// and a caller that already attached can see only the ensuing relay
 	// disconnect.
 	if !checkpointOnly {
-		const step = "working-directory"
-		RecordStartupStep(root, step)
-		// Only a directory that is gone or is not a directory is permanent.
-		// Other errors, such as ESTALE or EIO from a network filesystem, can
-		// clear up. They exit with an ordinary error and no startup-failure
-		// marker, because every reader of that marker (unpark and recovery)
-		// takes it to mean that starting again would only repeat the
-		// failure.
-		problem, permanent := "", false
-		if info, err := os.Stat(config.Cwd); err == nil && !info.IsDir() {
-			problem, permanent = "path is not a directory", true
-		} else if err != nil {
-			problem = core.IOErrorDisplay(err)
-			permanent = errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
-		}
-		if problem != "" {
-			message := fmt.Sprintf("worker working directory %s is unavailable: %s", config.Cwd, problem)
-			RecordStartupFailure(root, step, message)
-			if !permanent {
-				return errors.New(message)
-			}
-			kind := core.WorkerHarnessStartupFailureKindWorkingDirectoryUnavailable
-			return core.WorkerHarnessStartupFailure{Message: message, Kind: &kind}
+		if err := checkWorkingDirectory(ctx, root, config.Cwd, localPreparationStepTimeout, os.Stat); err != nil {
+			return err
 		}
 	}
 	_, relayStateErr := os.Stat(filepath.Join(root, core.RelayStateFile))
@@ -2661,8 +2681,10 @@ func boundedPreparationStep[T any](ctx context.Context, budget *preparationStepB
 
 // boundedBlockingPreparationStep runs blocking operation on its own
 // goroutine within the step's budget. ctx is the preparation's cancellation
-// token; operation gets a child of it that is cancelled when the step is
-// cancelled or times out.
+// token; operation gets a child of it that ends when the step is cancelled or
+// its budget is spent. That one context decides both when to stop waiting and
+// whether work may still start: operation always runs, since it may own
+// something to clean up, and must check stepCtx before it does anything else.
 //
 // Synchronous filesystem/socket calls cannot be forcibly interrupted. On
 // timeout or cancellation this stops waiting for the goroutine; the
@@ -2671,7 +2693,14 @@ func boundedPreparationStep[T any](ctx context.Context, budget *preparationStepB
 // which ends the goroutine.
 func boundedBlockingPreparationStep[T any](ctx context.Context, budget *preparationStepBudget, operation func(stepCtx context.Context) (T, error)) (T, error) {
 	var zero T
-	stepCtx, stepCancel := context.WithCancel(ctx)
+	var stepCtx context.Context
+	var stepCancel context.CancelFunc
+	if budget.deadline.IsZero() {
+		stepCtx, stepCancel = context.WithCancel(ctx)
+	} else {
+		stepCtx, stepCancel = context.WithDeadline(ctx, budget.deadline)
+	}
+	defer stepCancel()
 	type result struct {
 		value T
 		err   error
@@ -2680,33 +2709,29 @@ func boundedBlockingPreparationStep[T any](ctx context.Context, budget *preparat
 		value, err := operation(stepCtx)
 		return result{value, err}
 	})
-	cancelled := func() (T, error) {
-		stepCancel()
-		return zero, fmt.Errorf("worker preparation step %s cancelled", budget.step)
-	}
+	cancelled := fmt.Errorf("worker preparation step %s cancelled", budget.step)
 	// Cancellation is checked first, as Rust's biased select does.
 	if ctx.Err() != nil {
-		return cancelled()
-	}
-	var timeout <-chan time.Time
-	if !budget.deadline.IsZero() {
-		timer := time.NewTimer(time.Until(budget.deadline))
-		defer timer.Stop()
-		timeout = timer.C
+		return zero, cancelled
 	}
 	select {
-	case <-ctx.Done():
-		return cancelled()
+	case <-stepCtx.Done():
+		if ctx.Err() != nil {
+			return zero, cancelled
+		}
+		return zero, budget.deadlineError()
 	case <-task.Done():
 		outcome, joinErr := task.Join(context.Background())
-		stepCancel()
 		if joinErr != nil {
 			return zero, fmt.Errorf("worker preparation step %s stopped: %w", budget.step, joinErr)
 		}
+		if outcome.err != nil && ctx.Err() == nil && errors.Is(stepCtx.Err(), context.DeadlineExceeded) {
+			// The operation usually failed because its time ran out, and says
+			// so in its own words. Report the limit, as the case above does.
+			slog.Warn("harness preparation step failed after its deadline", "step", budget.step, "error", outcome.err)
+			return zero, budget.deadlineError()
+		}
 		return outcome.value, outcome.err
-	case <-timeout:
-		stepCancel()
-		return zero, budget.deadlineError()
 	}
 }
 
@@ -3448,8 +3473,11 @@ func prepareHarnessPrivate(
 type harnessPreparationReads struct {
 	loginTimeout       time.Duration
 	sessionDirectories func(*core.WorkerLaunchConfig, map[string]string) resolvedSessionDirectories
-	gitSandboxTimeout  time.Duration
-	gitSandbox         gitSandboxLookup
+	// workspaceTimeout limits each step that reads the workspace.
+	workspaceTimeout time.Duration
+	statDirectory    func(string) (os.FileInfo, error)
+	gitSandbox       gitSandboxLookup
+	sessionKeep      sessionKeepLookup
 }
 
 // launchPreparationReads is what every launch prepares with.
@@ -3457,8 +3485,10 @@ func launchPreparationReads() harnessPreparationReads {
 	return harnessPreparationReads{
 		loginTimeout:       localPreparationStepTimeout,
 		sessionDirectories: resolveSessionDirectories,
-		gitSandboxTimeout:  localPreparationStepTimeout,
+		workspaceTimeout:   localPreparationStepTimeout,
+		statDirectory:      os.Stat,
 		gitSandbox:         resolveGitSandboxAccess,
+		sessionKeep:        core.PlanSessionKeepDir,
 	}
 }
 
@@ -3673,12 +3703,18 @@ func prepareHarnessPrivateWith(
 		})
 		return err
 	}
-	writableBudget, err := preparationStep(ctx, root, status, "writable-directories", localPreparationStepTimeout)
+	writableBudget, err := preparationStep(ctx, root, status, "writable-directories", reads.workspaceTimeout)
 	if err != nil {
 		return nil, err
 	}
 	checkCtx, stopChecking := context.WithDeadline(ctx, writableBudget.deadline)
-	existing, missing, err := existingDirectories(checkCtx, config.WritableDirectories, os.Stat)
+	existing, missing, err := existingDirectories(checkCtx, config.WritableDirectories, reads.statDirectory)
+	if err == nil && !needsGitSandbox(config.Harness, config.ExecutionPolicy) {
+		// Later steps also read the additional directories. A missing one is no
+		// failure; one that does not answer stops the launch here. The
+		// git-sandbox step reads them itself.
+		_, _, err = existingDirectories(checkCtx, config.AdditionalDirectories, reads.statDirectory)
+	}
 	stopChecking()
 	if err != nil {
 		if ctx.Err() != nil {
@@ -3702,7 +3738,7 @@ func prepareHarnessPrivateWith(
 	// holds nothing and a reload leaves the running harness alone.
 	var gitSandbox *gitSandboxAccess
 	if needsGitSandbox(config.Harness, config.ExecutionPolicy) {
-		gitBudget, err := preparationStep(ctx, root, status, "git-sandbox", reads.gitSandboxTimeout)
+		gitBudget, err := preparationStep(ctx, root, status, "git-sandbox", reads.workspaceTimeout)
 		if err != nil {
 			return nil, err
 		}
@@ -3721,6 +3757,12 @@ func prepareHarnessPrivateWith(
 				return nil, err
 			}
 		}
+	}
+
+	// The first step that uses the working directory under every harness and
+	// policy, so the later ones run only once it has answered.
+	if err := prepareSessionKeep(ctx, root, config, status, reads); err != nil {
+		return nil, err
 	}
 
 	if recordRawLaunch && recordLaunchBaseline {
@@ -3781,28 +3823,6 @@ func prepareHarnessPrivateWith(
 		if err != nil {
 			return nil, err
 		}
-	}
-
-	keepBudget, err := preparationStep(ctx, root, status, "session-keep", localPreparationStepTimeout)
-	if err != nil {
-		return nil, err
-	}
-	keepCwd, keepSessionID := config.Cwd, config.SessionID
-	keepEnvironment := maps.Clone(config.Environment)
-	config.Environment, err = boundedBlockingPreparationStep(ctx, &keepBudget, func(stepCtx context.Context) (map[string]string, error) {
-		if stepCtx.Err() != nil {
-			return nil, errors.New("preparation cancelled before preparing the session keep directory")
-		}
-		if _, err := core.InstallSessionKeepDir(keepCwd, keepSessionID, keepEnvironment); err != nil {
-			// A read-only checkout, or a symlinked `.mj` path, must not
-			// block the session. The harness then has no MJ_KEEP_DIR.
-			slog.Warn("could not prepare the session keep directory; continuing without MJ_KEEP_DIR",
-				"session_id", keepSessionID, "cwd", keepCwd, "error", err)
-		}
-		return keepEnvironment, nil
-	})
-	if err != nil {
-		return nil, err
 	}
 
 	harnessBudget, err := preparationStep(ctx, root, status, "harness-resolve", 20*time.Minute)
@@ -3917,15 +3937,38 @@ func boundedSessionDirectories(
 	return directories, nil
 }
 
+// boundedWorkspaceRead runs read within the step's budget. read only reads, so,
+// as in boundedSessionDirectories, one that a stalled file system holds keeps
+// neither the next reload nor a suspend waiting. read tells reading each path
+// before it touches it; stuckAt is the one that did not answer in time.
+func boundedWorkspaceRead[T any](
+	ctx context.Context,
+	budget *preparationStepBudget,
+	read func(ctx context.Context, reading func(path string)) (T, error),
+) (value T, stuckAt string, err error) {
+	var current atomic.Pointer[string]
+	readCtx, stop := context.WithDeadline(ctx, budget.deadline)
+	defer stop()
+	value, err = fileReadOffRuntime(readCtx, budget.step, func() (T, error) {
+		return read(readCtx, func(path string) { current.Store(&path) })
+	})
+	if ctx.Err() != nil {
+		var none T
+		return none, "", fmt.Errorf("worker preparation step %s cancelled", budget.step)
+	}
+	if path := current.Load(); path != nil && errors.Is(err, context.DeadlineExceeded) {
+		stuckAt = *path
+	}
+	return value, stuckAt, err
+}
+
 // gitSandboxLookup is resolveGitSandboxAccess, or a test's stand-in for it.
 type gitSandboxLookup func(harness core.HarnessKind, roots gitSandboxRoots, reading func(path string)) *gitSandboxAccess
 
 // boundedGitSandboxAccess looks up a launch's Git directories within the
 // step's budget. Past it the launch fails: the session would still be given
 // the directory, so a profile written without its Git directories would leave
-// their hooks and configuration writable. lookup only reads, so, as in
-// boundedSessionDirectories, one that a stalled file system holds keeps
-// neither the next reload nor a suspend waiting.
+// their hooks and configuration writable.
 func boundedGitSandboxAccess(
 	ctx context.Context,
 	budget *preparationStepBudget,
@@ -3933,23 +3976,69 @@ func boundedGitSandboxAccess(
 	roots gitSandboxRoots,
 	lookup gitSandboxLookup,
 ) (*gitSandboxAccess, error) {
-	var current atomic.Pointer[string]
-	lookupCtx, stop := context.WithDeadline(ctx, budget.deadline)
-	defer stop()
-	access, err := fileReadOffRuntime(lookupCtx, budget.step, func() (*gitSandboxAccess, error) {
-		return lookup(harness, roots, func(path string) { current.Store(&path) }), nil
+	access, stuckAt, err := boundedWorkspaceRead(ctx, budget, func(_ context.Context, reading func(string)) (*gitSandboxAccess, error) {
+		return lookup(harness, roots, reading), nil
 	})
 	switch {
-	case ctx.Err() != nil:
-		return nil, fmt.Errorf("worker preparation step %s cancelled", budget.step)
 	case err == nil:
 		return access, nil
-	}
-	path := current.Load()
-	if path == nil || !errors.Is(err, context.DeadlineExceeded) {
+	case stuckAt == "":
 		return nil, fmt.Errorf("look up the session's Git directories: %w", err)
 	}
-	return nil, fmt.Errorf("the directory %s, or the Git directory it uses, did not respond, so its Git hooks and configuration cannot be protected: %w. Make sure its file system responds, or use a workspace without that directory, then try again", *path, err)
+	return nil, fmt.Errorf("the directory %s, or the Git directory it uses, did not respond, so its Git hooks and configuration cannot be protected: %w. Make sure its file system responds, or use a workspace without that directory, then try again", stuckAt, err)
+}
+
+// sessionKeepLookup is core.PlanSessionKeepDir, or a test's stand-in for it.
+type sessionKeepLookup func(ctx context.Context, cwd, sessionID string, reading func(path string)) (*core.SessionKeepPlan, error)
+
+// prepareSessionKeep creates the session's keep directory in its checkout and
+// adds MJ_KEEP_DIR to config's environment. A write that a stalled file system
+// holds keeps the preparation gate until it returns. So everything the write
+// needs is read first, by a lookup that holds nothing, and a checkout that
+// does not answer stops the launch there, before a reload commits. For any
+// other failure the launch goes on without MJ_KEEP_DIR: a read-only checkout,
+// or a symlinked `.mj` path, must not block the session.
+func prepareSessionKeep(ctx context.Context, root string, config *core.WorkerLaunchConfig, status *async.WatchCell[preparationSnapshot], reads harnessPreparationReads) error {
+	budget, err := preparationStep(ctx, root, status, "session-keep", reads.workspaceTimeout)
+	if err != nil {
+		return err
+	}
+	cwd, sessionID := config.Cwd, config.SessionID
+	unavailable := func(err error) {
+		slog.Warn("could not prepare the session keep directory; continuing without MJ_KEEP_DIR",
+			"session_id", sessionID, "cwd", cwd, "error", err)
+	}
+	plan, stuckAt, err := boundedWorkspaceRead(ctx, &budget, func(readCtx context.Context, reading func(string)) (*core.SessionKeepPlan, error) {
+		plan, err := reads.sessionKeep(readCtx, cwd, sessionID, reading)
+		if err != nil && readCtx.Err() == nil {
+			unavailable(err)
+			return nil, nil
+		}
+		return plan, err
+	})
+	switch {
+	case stuckAt != "":
+		return fmt.Errorf("the session's working directory %s did not respond at %s: %w. Make sure its file system, and that of the Git directory it uses, responds, then try again", cwd, stuckAt, err)
+	case err != nil:
+		return fmt.Errorf("prepare the session keep directory: %w", err)
+	case plan == nil:
+		return nil
+	}
+	environment := maps.Clone(config.Environment)
+	installed, err := boundedBlockingPreparationStep(ctx, &budget, func(stepCtx context.Context) (map[string]string, error) {
+		if stepCtx.Err() != nil {
+			return nil, errors.New("preparation cancelled before preparing the session keep directory")
+		}
+		if _, err := plan.Install(environment); err != nil {
+			unavailable(err)
+		}
+		return environment, nil
+	})
+	if err != nil {
+		return err
+	}
+	config.Environment = installed
+	return nil
 }
 
 // stepHandoff passes what a blocking step produced to the step's caller,

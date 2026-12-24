@@ -162,7 +162,7 @@ func TestRemovedRawHostPreviewsTheSelectedMirrorWithoutASourceProbe(t *testing.T
 				ctx, id, "codex", "podman", store.SessionResumeOptions{}, nil, nil,
 				preflightProbe(0), func() {},
 				nil,
-				ResumeWorker{},
+				LifecycleWorker{},
 			)
 			return preflightResumeOutcome{materialized: materialized, err: err}
 		}).unpack()
@@ -270,7 +270,7 @@ func TestRemovedRawHostPreviewsTheSelectedMirrorWithoutASourceProbe(t *testing.T
 				ctx, id, "codex", "podman", store.SessionResumeOptions{}, nil, loss,
 				resumeExecutor, func() { accepted.Store(true) },
 				nil,
-				ResumeWorker{},
+				LifecycleWorker{},
 			)
 			return preflightResumeOutcome{materialized: materialized, err: err}
 		}).unpack()
@@ -422,7 +422,7 @@ func TestLostRawLegacyArchiveRestoresHistoryOnFreshOrigin(t *testing.T) {
 				ctx, id, "codex", "podman", store.SessionResumeOptions{}, nil, loss,
 				resumeExecutor, func() { accepted.Store(true) },
 				nil,
-				ResumeWorker{},
+				LifecycleWorker{},
 			)
 			return preflightResumeOutcome{materialized: materialized, err: err}
 		}).unpack()

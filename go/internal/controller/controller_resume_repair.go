@@ -342,7 +342,7 @@ func (c *Controller) reconcileInPlaceMoveForRepair(ctx context.Context, sessionI
 	return relay.Sync(ctx)
 }
 
-func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID string, workerState retainedWorker, discardQueue bool, executor core.CommandExecutor, rebindWorkspaceID *string, prep ResumeWorker) (core.MaterializedSession, error) {
+func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID string, workerState retainedWorker, discardQueue bool, executor core.CommandExecutor, rebindWorkspaceID *string, prep LifecycleWorker) (core.MaterializedSession, error) {
 	if prep.Request != nil {
 		return core.MaterializedSession{}, prep.Request
 	}
@@ -693,7 +693,7 @@ func (c *Controller) persistMissingNativeHistory(sessionID string, message strin
 	return newMissingNativeHistoryError(message), nil
 }
 
-func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID string, discardQueue bool, executor core.CommandExecutor, rebindWorkspaceID *string, prep ResumeWorker) (core.MaterializedSession, error) {
+func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID string, discardQueue bool, executor core.CommandExecutor, rebindWorkspaceID *string, prep LifecycleWorker) (core.MaterializedSession, error) {
 	record := *c.State.Sessions.Index(sessionID)
 	backend, _, err := c.workerPlacement(ctx, sessionID)
 	if err != nil {
@@ -1339,7 +1339,7 @@ func pathHasParentDir(path string) bool {
 	return slices.Contains(parts, "..")
 }
 
-func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID string, discardQueue bool, executor core.CommandExecutor, selection *restoreSelection, rebindWorkspaceID *string, prep ResumeWorker) (core.MaterializedSession, error) {
+func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID string, discardQueue bool, executor core.CommandExecutor, selection *restoreSelection, rebindWorkspaceID *string, prep LifecycleWorker) (core.MaterializedSession, error) {
 	current := c.State.Sessions.GetShared(sessionID)
 	if current == nil {
 		return core.MaterializedSession{}, fmt.Errorf("unknown session %s", sessionID)
@@ -1903,7 +1903,7 @@ func reportLostWakes(executor core.CommandExecutor, sessionID string, lost []str
 	executor.NotifyNotice(lostWakesNotice(len(lost), "recovered", "only the stopped worker held their prompts"))
 }
 
-func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionID string, discardQueue bool, executor core.CommandExecutor, rebindWorkspaceID *string, prep ResumeWorker) (core.MaterializedSession, error) {
+func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionID string, discardQueue bool, executor core.CommandExecutor, rebindWorkspaceID *string, prep LifecycleWorker) (core.MaterializedSession, error) {
 	backend, root, err := c.workerPlacement(ctx, sessionID)
 	if err != nil {
 		return core.MaterializedSession{}, err
@@ -2031,14 +2031,15 @@ func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionI
 	return c.repairExistingEnvironment(ctx, sessionID, retainedWorkerInstalled{value: staged}, discardQueue, executor, rebindWorkspaceID, prep)
 }
 
-// ResumeWorker requests a pass outside the session or supplies its result.
-// The zero value stages in place for callers that cannot repeat their work.
-type ResumeWorker struct {
+// LifecycleWorker requests a pass outside the session or supplies its result.
+// Resume callers that cannot repeat their work use the zero value to stage in place.
+// A parked in-place Move requires preparation.
+type LifecycleWorker struct {
 	Prepared *PreparedWorker
 	Request  error
 }
 
-func (r *ResumeWorker) stage(ctx context.Context, c *Controller, id string, backend *core.TargetsTargetLocator, root string, executor core.CommandExecutor, kind workerstaging.WorkerFilePreparationKind, history workerstaging.LaunchHistory) (*workerlaunch.StagedWorkerProfile, error) {
+func (r *LifecycleWorker) stage(ctx context.Context, c *Controller, id string, backend *core.TargetsTargetLocator, root string, executor core.CommandExecutor, kind workerstaging.WorkerFilePreparationKind, history workerstaging.LaunchHistory) (*workerlaunch.StagedWorkerProfile, error) {
 	files := workerstaging.WorkerFilePreparation{Kind: kind}
 	if p := r.Prepared; p != nil {
 		if err := p.checkPlacement(*backend, "session"); err != nil {
@@ -2052,13 +2053,19 @@ func (r *ResumeWorker) stage(ctx context.Context, c *Controller, id string, back
 			return nil, err
 		}
 		// Checkout recovery may also need to restore parent data in this pass.
-		installed := *p
-		installed.Candidate = nil
-		r.Prepared = &installed
+		r.installed()
 	}
 	profile, err := c.prepareWorkerFilesFor(ctx, id, backend, root, executor, files, history)
 	if err != nil {
 		return nil, err
 	}
 	return &profile, nil
+}
+
+// A repeated start in the same pass uses the installed binary. The lifecycle
+// still owns the original candidate and closes its pin.
+func (r *LifecycleWorker) installed() {
+	installed := *r.Prepared
+	installed.Candidate = nil
+	r.Prepared = &installed
 }
