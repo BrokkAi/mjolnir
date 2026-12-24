@@ -21,7 +21,7 @@ func TestCreateRetryResetsOnlyTheRetiredWorkerProjection(t *testing.T) {
 			Env(child, "1").
 			Env("MJ_INSTANCE", "create-projection-reset").
 			IsolatedStore(t.TempDir()).
-			Run()
+			Run(t)
 		return
 	}
 
@@ -254,7 +254,7 @@ func TestSessionCreateEndReadsFailureBeforeCachePublication(t *testing.T) {
 			Env(child, "1").
 			Env("MJ_INSTANCE", "create-end-snapshot").
 			IsolatedStore(t.TempDir()).
-			Run()
+			Run(t)
 		return
 	}
 
