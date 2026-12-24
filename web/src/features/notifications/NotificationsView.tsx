@@ -8,7 +8,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { useShallow } from 'zustand/react/shallow';
 import type { DecisionCard, NotificationCard, PriorityItem, SessionRow, ViewerLaunchFailure } from '../../api/types';
 import { PushBanner } from '../push/PushBanner';
-import { acknowledgeWorkOnOpen, useSessionStore, visiblePriorityNotificationItems } from '../../stores/useSessionStore';
+import { acknowledgeWorkOnOpen, useServerNow, useSessionStore, visiblePriorityNotificationItems } from '../../stores/useSessionStore';
 import { priorityLaunchFailures } from '../../stores/selectors';
 import { setActivityViewing, useActivitySinceViewed, useTrackedActivity } from '../../stores/activitySinceViewed';
 import { usePendingDecisionInputGuard, useUiStore, type PriorityAnchor, type PriorityTab } from '../../stores/useUiStore';
@@ -329,7 +329,6 @@ function ActivityItem({ item, row, previous, workspaceName, now, onOpenDecision,
 
 export default function NotificationsView({ emptyAction }: NotificationsViewProps) {
   const workspaces = useSessionStore(state => state.meta?.workspaces);
-  const serverTime = useSessionStore(state => state.meta?.server_time_ms);
   const sessionsById = useSessionStore(state => state.sessionsById);
   const decisionCards = useSessionStore(state => state.decisionCards);
   const priorityNotifications = useSessionStore(state => state.meta?.priority_notifications);
@@ -459,7 +458,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
     main.scrollTop += anchor.getBoundingClientRect().top - main.getBoundingClientRect().top - barHeight;
     targetEl.querySelector<HTMLElement>('article')?.focus({ preventScroll: true });
   }, []);
-  const now = serverTime ?? Date.now();
+  const now = useServerNow();
   const workspaceNames = useMemo(() => {
     const names: Record<string, string> = {};
     for (const workspace of workspaces ?? []) names[workspace.id] = workspace.name;

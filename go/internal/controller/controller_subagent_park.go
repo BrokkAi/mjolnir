@@ -836,55 +836,78 @@ func (c *Controller) reloadSession(sessionID string) error {
 // accepted, a proved dead worker settles with its failure; uncertain
 // liveness leaves the active record and boot intent for recovery.
 // It never stops a worker that may have resumed accepted work.
-// PreparedWindowsWake is staged outside the lifecycle's worker permit.
-type PreparedWindowsWake struct {
+// PreparedWorker is a private worker, only renamed into place when the session
+// starts. A wake stages it outside the lifecycle's worker permit. Err is why staging failed; the admitted
+// step that needs the worker reports it, after the checks only it can make.
+type PreparedWorker struct {
+	Err       error
 	Backend   core.TargetsTargetLocator
 	Candidate *workerstaging.PreparedWorkerBinary
 	Seed      *workerstaging.WindowsStoreRunner
 }
 
-func (p *PreparedWindowsWake) Close() {
+func (p *PreparedWorker) Close() {
 	if p != nil && p.Candidate != nil {
 		p.Candidate.Close()
 	}
 }
 
-// PrepareWindowsWake publishes the pinned helper and stages a worker on SSH Windows.
-func (c *Controller) PrepareWindowsWake(ctx context.Context, sessionID string, executor core.CommandExecutor) (*PreparedWindowsWake, error) {
+// PrepareWake starts the parked target and stages a private worker.
+func (c *Controller) PrepareWake(ctx context.Context, sessionID string, executor core.CommandExecutor) *PreparedWorker {
+	return c.prepareRetainedWorker(ctx, sessionID, executor, true)
+}
+
+func (c *Controller) PrepareResumeWorker(ctx context.Context, sessionID string, executor core.CommandExecutor) *PreparedWorker {
+	return c.prepareRetainedWorker(ctx, sessionID, executor, false)
+}
+
+func (c *Controller) prepareRetainedWorker(ctx context.Context, sessionID string, executor core.CommandExecutor, wake bool) *PreparedWorker {
 	backend, _, err := c.workerPlacement(ctx, sessionID)
 	if err != nil {
-		return nil, err
+		return &PreparedWorker{Err: err}
+	}
+	if wake {
+		if err := c.startParkedTarget(sessionID, &backend, executor); err != nil {
+			return &PreparedWorker{Err: err}
+		}
 	}
 	windows, ok := targets.WindowsTargetOf(&backend)
-	if !ok || windows.Local() {
-		return nil, nil
-	}
-	if err := workerstaging.PrepareWindowsCleanupWorker(ctx, executor, &backend); err != nil {
-		return nil, fmt.Errorf("prepare Windows wake helper: %w", err)
+	sshWindows := ok && !windows.Local()
+	if sshWindows {
+		if err := workerstaging.PrepareWindowsCleanupWorker(ctx, executor, &backend); err != nil {
+			return &PreparedWorker{Err: fmt.Errorf("prepare Windows wake helper: %w", err)}
+		}
 	}
 	plan, err := workerstaging.WorkerBinaryRefreshPlan(&backend, sessionID)
 	if err != nil {
-		return nil, err
+		return &PreparedWorker{Err: err}
 	}
 	refresh := plan.(sessiontypes.WorkerBinaryRefreshDeferred)
-	candidate, err := workerstaging.PrepareRecoveryWorkerBinary(executor, &refresh.Refresh)
+	prepare := workerstaging.PrepareRecoveryWorkerBinary
+	if !wake {
+		prepare = workerstaging.PrepareResumeWorkerBinary
+	}
+	candidate, err := prepare(executor, &refresh.Refresh)
 	if err != nil {
 		if candidate != nil {
 			candidate.Close()
 		}
-		return nil, fmt.Errorf("prepare parked worker: %w", err)
+		if !wake {
+			return &PreparedWorker{Err: err}
+		}
+		return &PreparedWorker{Err: fmt.Errorf("prepare parked worker: %w", err)}
 	}
 	var seed *workerstaging.WindowsStoreRunner
-	if session := c.State.Sessions.GetShared(sessionID); session != nil && !session.NoProjectMemory {
+	if session := c.State.Sessions.GetShared(sessionID); sshWindows && session != nil && !session.NoProjectMemory {
 		seed, err = workerstaging.PrepareWindowsMemorySeedRunner(executor, &backend)
 		if err != nil {
 			if candidate != nil {
 				candidate.Close()
 			}
-			return nil, fmt.Errorf("prepare Windows project memory helper: %w", err)
+			return &PreparedWorker{Err: fmt.Errorf("prepare Windows project memory helper: %w", err)}
 		}
 	}
-	return &PreparedWindowsWake{Backend: backend, Candidate: candidate, Seed: seed}, nil
+	return &PreparedWorker{Backend: backend, Candidate: candidate, Seed: seed}
 }
 
 // errParkedContainerMissing marks the refusal to start a parked session whose
@@ -929,7 +952,9 @@ func (c *Controller) startParkedTarget(sessionID string, backend *core.TargetsTa
 		return fmt.Errorf("check the parked session's container: %w", err)
 	}
 	if state == targets.ContainerStateRunning {
-		return nil
+		// A committed upgrade may have started the replacement already. One
+		// that is still waiting to commit waits for this wake.
+		return store.EnsureContainerParentAvailable(sessionID)
 	}
 	// An upgrade renames the container, so a missing one may be its work.
 	upgrading, err := store.ContainerUpgradeOwnsTarget(sessionID)
@@ -980,27 +1005,9 @@ func recordParkedTargetMissing(session *core.SessionRecord, missing error) error
 func (c *Controller) UnparkSession(ctx context.Context, admission *core.SessionAdmission, sessionID string, moveDestination *struct {
 	V0 *core.SessionRecord
 	V1 core.ParkedMoveLaunch
-}, executor core.CommandExecutor, preparedWake *PreparedWindowsWake) error {
-	var seedRunner *workerstaging.WindowsStoreRunner
-	var preparedTarget core.TargetLocator
-	if session := c.State.Sessions.GetShared(sessionID); session != nil && session.Target != nil &&
-		(!session.NoProjectMemory || (moveDestination != nil && moveDestination.V0 != nil && !moveDestination.V0.NoProjectMemory)) {
-		decision := core.UnparkDecisionOf(session.State, false, nil)
-		if _, already := decision.(core.UnparkDecisionAlreadyRunning); !already {
-			if _, refused := decision.(core.UnparkDecisionRefuse); !refused {
-				backend, _, err := c.workerPlacement(ctx, sessionID)
-				if err != nil {
-					return err
-				}
-				if windows, ok := targets.WindowsTargetOf(&backend); ok && !windows.Local() {
-					if preparedWake == nil {
-						return errors.New("Windows SSH parked worker was not prepared before admission")
-					}
-					seedRunner = preparedWake.Seed
-					preparedTarget = session.Target
-				}
-			}
-		}
+}, executor core.CommandExecutor, preparedWake *PreparedWorker) error {
+	if session := c.State.Sessions.GetShared(sessionID); session != nil && session.State == core.SessionStateParked && preparedWake == nil {
+		return errors.New("parked worker was not prepared")
 	}
 	_, err := store.RunAdmitted(ctx, admission, sessionID, func(ctx context.Context) (struct{}, error) {
 		owner, err := store.Require(ctx, sessionID)
@@ -1009,11 +1016,6 @@ func (c *Controller) UnparkSession(ctx context.Context, admission *core.SessionA
 		}
 		if err := owner.VerifyCachedTarget(&c.State); err != nil {
 			return struct{}{}, err
-		}
-		if preparedTarget != nil {
-			if err := owner.VerifyTarget(preparedTarget); err != nil {
-				return struct{}{}, err
-			}
 		}
 		isSubagent := c.State.Subagents.ContainsKey(sessionID)
 		session := c.State.Sessions.GetShared(sessionID)
@@ -1030,16 +1032,6 @@ func (c *Controller) UnparkSession(ctx context.Context, admission *core.SessionA
 		backend, workerRoot, err := c.workerPlacement(ctx, sessionID)
 		if err != nil {
 			return struct{}{}, err
-		}
-		if windows, ok := targets.WindowsTargetOf(&backend); ok && !windows.Local() {
-			if preparedWake == nil {
-				return struct{}{}, errors.New("Windows SSH parked worker was not prepared before admission")
-			}
-			if !reflect.DeepEqual(preparedWake.Backend, backend) {
-				return struct{}{}, errors.New("parked session's placement changed after Windows worker preparation")
-			}
-		} else if preparedWake != nil {
-			return struct{}{}, errors.New("parked session's placement changed after Windows worker preparation")
 		}
 		plan, err := targets.ReconnectPlan(&backend, sessionID)
 		if err != nil {
@@ -1071,24 +1063,22 @@ func (c *Controller) UnparkSession(ctx context.Context, admission *core.SessionA
 			liveness := core.ChildParkLivenessFromProbe(int32(output.Status), core.LossyUTF8(output.Stdout))
 			decision = core.UnparkDecisionOf(session.State, intent, &liveness)
 		}
-		switch decision.(type) {
-		case core.UnparkDecisionRetireDeadIntent:
+		if _, live := decision.(core.UnparkDecisionRefuseLiveBoot); live {
+			return struct{}{}, errors.New("parked session still has a live worker boot")
+		}
+		if err := preparedWake.checkPlacement(backend, "parked session"); err != nil {
+			return struct{}{}, err
+		}
+		if _, retire := decision.(core.UnparkDecisionRetireDeadIntent); retire {
 			if session.Target == nil {
 				return struct{}{}, errors.New("parked session has no target")
 			}
-			var candidate *workerstaging.PreparedWorkerBinary
-			if preparedWake != nil {
-				candidate = preparedWake.Candidate
-			}
-			if err := workerstaging.FenceDeadWorkerUsingCandidate(ctx, owner, executor, &backend, workerRoot, candidate); err != nil {
+			if err := workerstaging.FenceDeadWorkerUsingCandidate(ctx, owner, executor, &backend, workerRoot, preparedWake.Candidate); err != nil {
 				return struct{}{}, err
 			}
 			if err := owner.SettleDeadRestart(ctx, session.Target); err != nil {
 				return struct{}{}, err
 			}
-		case core.UnparkDecisionRefuseLiveBoot:
-			return struct{}{}, errors.New("parked session still has a live worker boot")
-		default:
 		}
 		// The next worker of a top-level session still owes its agent the wake
 		// this notice names.
@@ -1103,15 +1093,13 @@ func (c *Controller) UnparkSession(ctx context.Context, admission *core.SessionA
 		if moveDestination != nil {
 			staging.State.Sessions.Insert(sessionID, *moveDestination.V0)
 		}
-		// Without a candidate the installed worker is already current.
-		if preparedWake != nil && preparedWake.Candidate != nil {
-			if err := preparedWake.Candidate.InstallWithExecutor(owner, executor); err != nil {
-				return struct{}{}, fmt.Errorf("%s: %w", restartFromParked.Replace, err)
-			}
+		files := workerstaging.WorkerFilePreparation{Kind: workerstaging.WorkerFilePreparationRefreshProfile}
+		if err := preparedWake.install(owner, executor, &files); err != nil {
+			return struct{}{}, fmt.Errorf("%s: %w", restartFromParked.Replace, err)
 		}
 		// Stage the current login even when the parked session kept its profile.
 		staged, err := staging.prepareWorkerFilesFor(ctx, sessionID, &backend, workerRoot, executor,
-			workerstaging.WorkerFilePreparation{Kind: workerstaging.WorkerFilePreparationRefreshProfile, BinaryInstalled: preparedWake != nil, WindowsMemorySeedRunner: seedRunner}, workerstaging.LaunchHistoryStored{})
+			files, workerstaging.LaunchHistoryStored{})
 		if err != nil {
 			return struct{}{}, fmt.Errorf("stage the current worker and profile login for the parked session: %w", err)
 		}
@@ -1396,4 +1384,26 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 // wakeExitMatchesLaunch excludes evidence from earlier wake attempts.
 func wakeExitMatchesLaunch(exit *workerstaging.WorkerExitRecord, launchID string) bool {
 	return launchID != "" && exit.LaunchID == launchID
+}
+
+func (p *PreparedWorker) checkPlacement(backend core.TargetsTargetLocator, subject string) error {
+	if p.Err != nil {
+		return p.Err
+	}
+	if !reflect.DeepEqual(p.Backend, backend) {
+		return fmt.Errorf("%s's placement changed after worker preparation", subject)
+	}
+	return nil
+}
+
+func (p *PreparedWorker) install(owner *store.WorkerPermit, executor core.CommandExecutor, files *workerstaging.WorkerFilePreparation) error {
+	// Without a candidate the installed worker is already current.
+	if p.Candidate != nil {
+		if err := p.Candidate.InstallWithExecutor(owner, executor); err != nil {
+			return err
+		}
+	}
+	files.BinaryInstalled = true
+	files.WindowsMemorySeedRunner = p.Seed
+	return nil
 }

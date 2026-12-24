@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -105,11 +104,11 @@ type RelayReply struct {
 
 // workerClock is the clock of a worker that read workerMs while it made this
 // reply.
-func (r *RelayReply) workerClock(workerMs *int64) client.WorkerClock {
+func (r *RelayReply) workerClock(workerMs *int64) core.WorkerClock {
 	if workerMs == nil {
-		return client.WorkerClock{}
+		return core.WorkerClock{}
 	}
-	return client.NewWorkerClock(r.sentMs, *workerMs, r.receivedMs)
+	return core.NewWorkerClock(r.sentMs, *workerMs, r.receivedMs)
 }
 
 // relayWriteFrames writes frames to a relay proxy's stdin. A failed write is a

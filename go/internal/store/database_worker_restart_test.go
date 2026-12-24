@@ -19,7 +19,7 @@ func TestWorkerRestartBuildRequiresCurrentIntent(t *testing.T) {
 	const child = "MJ_TEST_RESTART_BUILD"
 	if _, ok := os.LookupEnv(child); !ok {
 		targets.NewIsolatedTest(targets.TestName("mj_store::database::worker_restart::tests", "TestWorkerRestartBuildRequiresCurrentIntent")).
-			Env(child, "1").IsolatedStore(t.TempDir()).Run()
+			Env(child, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()
@@ -81,7 +81,7 @@ func TestWorkerRestartAndSessionRestartGateOnlySameEnvironmentPeers(t *testing.T
 		)).
 			Env(child, "1").
 			IsolatedStore(root).
-			Run()
+			Run(t)
 		return
 	}
 
@@ -247,7 +247,7 @@ func TestWorkerRestartUnavailableDirectorySettlesOnlyUnrecoverableMail(t *testin
 		)).
 			Env(child, "1").
 			IsolatedStore(t.TempDir()).
-			Run()
+			Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()
@@ -340,7 +340,7 @@ func TestSessionUnparkAndItsRollbackAreAtomicForEitherRole(t *testing.T) {
 		)).
 			Env(childEnv, "1").
 			IsolatedStore(t.TempDir()).
-			Run()
+			Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()
@@ -491,7 +491,7 @@ func TestParkedMoveStartIgnoresActorReportsWhileTheMoveIsActive(t *testing.T) {
 		)).
 			Env(childEnv, "1").
 			IsolatedStore(t.TempDir()).
-			Run()
+			Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()
@@ -590,7 +590,7 @@ func TestParkedSourceMigrationKeepsAnInFlightWakeWithoutASource(t *testing.T) {
 	const child = "MJ_TEST_PARKED_SOURCE_MIGRATION"
 	if _, ok := os.LookupEnv(child); !ok {
 		targets.NewIsolatedTest(targets.TestName("mj_store::database::worker_restart::tests", "TestParkedSourceMigrationKeepsAnInFlightWakeWithoutASource")).
-			Env(child, "1").IsolatedStore(t.TempDir()).Run()
+			Env(child, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	record := session("in-flight", "project")
@@ -625,7 +625,7 @@ func TestParkedTopLevelSessionCommitsWithItsNativeSession(t *testing.T) {
 	const child = "MJ_TEST_PARK_TOP_LEVEL"
 	if _, ok := os.LookupEnv(child); !ok {
 		targets.NewIsolatedTest(targets.TestName("mj_store::database::worker_restart::tests", "TestParkedTopLevelSessionCommitsWithItsNativeSession")).
-			Env(child, "1").IsolatedStore(t.TempDir()).Run()
+			Env(child, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()

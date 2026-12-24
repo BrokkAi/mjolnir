@@ -480,7 +480,7 @@ func TestAnIdleMuseProfileKeepsItsWeeklyFigureOnlyAcrossContinuousProbes(t *test
 		targets.NewIsolatedTest(targets.TestName("quota::tests", "TestAnIdleMuseProfileKeepsItsWeeklyFigureOnlyAcrossContinuousProbes")).
 			Env(child, "1").
 			IsolatedStore(t.TempDir()).
-			Run()
+			Run(t)
 		return
 	}
 	idleMuseQuotaCarriesTheWeekAcrossContinuousProbes(t)
@@ -630,7 +630,7 @@ func TestAProfileWhoseQuotaCannotBeReadSaysWhyInTheLogOnce(t *testing.T) {
 		targets.NewIsolatedTest(targets.TestName("quota::tests", "TestAProfileWhoseQuotaCannotBeReadSaysWhyInTheLogOnce")).
 			Env(child, "1").
 			IsolatedStore(t.TempDir()).
-			Run()
+			Run(t)
 		return
 	}
 	log := core.NewCapturedLog()
@@ -1078,7 +1078,7 @@ func TestOnlyTheProcessWithTheDatabaseWriterKeepsQuotaResetTimes(t *testing.T) {
 		targets.NewIsolatedTest(targets.TestName("quota::tests", "TestOnlyTheProcessWithTheDatabaseWriterKeepsQuotaResetTimes")).
 			Env(child, "1").
 			IsolatedStore(t.TempDir()).
-			Run()
+			Run(t)
 		return
 	}
 	home := t.TempDir()

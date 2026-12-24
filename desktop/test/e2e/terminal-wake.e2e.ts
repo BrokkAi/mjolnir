@@ -4,16 +4,13 @@
 
 import assert from 'node:assert/strict';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { _electron as electron } from 'playwright';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import type { ElectronApplication, Frame, Page } from 'playwright';
+import { appRoot, cleanupFor, launchApp, tempDir, waitFor } from './harness.ts';
 
-const appRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const require = createRequire(import.meta.url);
 const fixtures = require(join(appRoot, '..', 'tests', 'e2e', 'web', 'fixtures.js')) as {
   snapshot: (options: { sessions?: unknown[]; meta?: Record<string, unknown> }) => unknown;
@@ -219,63 +216,19 @@ class FakeDaemon {
   get createdShell(): boolean { return this.shellCreated; }
 }
 
-async function waitFor(check: () => boolean | Promise<boolean>, timeout = 10_000): Promise<void> {
-  const deadline = Date.now() + timeout;
-  while (Date.now() < deadline) {
-    if (await check()) return;
-    await new Promise(resolve => setTimeout(resolve, 20));
-  }
-  if (!(await check())) throw new Error('condition did not become true in time');
-}
-
-async function launch(daemon: FakeDaemon) {
-  const root = await mkdtemp(join(tmpdir(), 'mj-terminal-e2e-'));
-  const userData = join(root, 'electron');
-  await mkdir(userData, { recursive: true });
-  await writeFile(join(userData, 'connections.json'), JSON.stringify({
-    activeId: 'remote-1',
-    remotes: [{ id: 'remote-1', name: 'Fake', origin: daemon.origin, cookie: daemon.cookie, encrypted: false }],
-  }));
-  const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value;
-  const app = await electron.launch({
-    args: [
-      '--no-sandbox',
-      ...(process.env.MJ_DESKTOP_HEADLESS ? ['--ozone-platform=headless'] : []),
-      appRoot,
-      `--user-data-dir=${userData}`,
-    ],
-    env,
-  });
-  const page = await app.firstWindow();
-  const failures: string[] = [];
-  page.on('pageerror', error => failures.push(String(error)));
-  const close = async () => {
-    await app.close();
-    await rm(root, { recursive: true, force: true });
-  };
-  return { app, page, failures, close };
-}
-
-async function waitForFrame(page: import('playwright').Page, pattern: RegExp) {
-  const deadline = Date.now() + 30_000;
-  while (Date.now() < deadline) {
-    const frame = page.frames().find(candidate => pattern.test(candidate.url()));
-    if (frame) return frame;
-    await new Promise(resolve => setTimeout(resolve, 50));
-  }
-  throw new Error(`no frame matching ${pattern}; frames: ${page.frames().map(frame => frame.url()).join(', ')}`);
-}
-
-async function openTerminal(page: import('playwright').Page) {
+async function openTerminal(page: Page) {
   await page.getByText('Shell session').first().waitFor({ timeout: 30_000 });
   await page.keyboard.press('Control+`');
-  const frame = await waitForFrame(page, /terminal\.html#s1/);
+  const frame = await waitFor(
+    () => page.frames().find(candidate => /terminal\.html#s1/.test(candidate.url())),
+    () => `no terminal frame; frames: ${page.frames().map(candidate => candidate.url()).join(', ')}`,
+    30_000,
+  );
   await frame.locator('textarea').waitFor({ state: 'attached' });
   return frame;
 }
 
-async function paste(frame: import('playwright').Frame, text: string): Promise<void> {
+async function paste(frame: Frame, text: string): Promise<void> {
   await frame.locator('textarea').evaluate((element, value) => {
     const data = new DataTransfer();
     data.setData('text/plain', value);
@@ -283,11 +236,11 @@ async function paste(frame: import('playwright').Frame, text: string): Promise<v
   }, text);
 }
 
-async function wake(app: Awaited<ReturnType<typeof electron.launch>>): Promise<void> {
+async function wake(app: ElectronApplication): Promise<void> {
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.webContents.send('mj:resume'));
 }
 
-async function terminalText(frame: import('playwright').Frame): Promise<string> {
+async function terminalText(frame: Frame): Promise<string> {
   return (await frame.locator('.xterm-rows').innerText()).replace(/\s+/g, ' ');
 }
 
@@ -295,50 +248,50 @@ function warningCount(text: string): number {
   return (text.match(/Terminal input may have reached/g) ?? []).length;
 }
 
-async function openTerminalForScenario(options: FakeDaemonOptions = {}) {
+async function openTerminalForScenario(t: TestContext, options: FakeDaemonOptions = {}) {
+  const cleanup = cleanupFor(t);
   const daemon = await FakeDaemon.start(options);
-  const running = await launch(daemon);
+  cleanup.defer(() => daemon.close());
+  const running = await launchApp(cleanup, {
+    userData: await tempDir(cleanup, 'mj-terminal-e2e-'),
+    remote: { name: 'Fake', origin: daemon.origin, cookie: daemon.cookie },
+  });
   const frame = await openTerminal(running.page);
   await waitFor(() => daemon.attaches.length >= 1);
   return { daemon, running, frame };
 }
 
-test('wake reattaches a live shell by terminal id and output offset, and recovers from a cut stream', async () => {
-  const { daemon, running, frame } = await openTerminalForScenario();
-  try {
-    await waitFor(() => resizeInputs(daemon.accepted).length >= 1);
-    daemon.writeOutput('before\r\n');
-    await waitFor(() => daemon.output.toString('utf8').endsWith('before\r\n'));
-    await frame.getByText('before', { exact: false }).waitFor({ timeout: 10_000 });
-    const reached = daemon.output.length;
+test('wake reattaches a live shell by terminal id and output offset, and recovers from a cut stream', async t => {
+  const { daemon, running, frame } = await openTerminalForScenario(t);
+  await waitFor(() => resizeInputs(daemon.accepted).length >= 1);
+  daemon.writeOutput('before\r\n');
+  await waitFor(() => daemon.output.toString('utf8').endsWith('before\r\n'));
+  await frame.getByText('before', { exact: false }).waitFor({ timeout: 10_000 });
+  const reached = daemon.output.length;
 
-    // Cut the stream: the page attaches again by shell id and offset.
-    for (const stream of [...daemon.streams]) stream.end();
-    await waitFor(() => daemon.attaches.length === 2);
-    assert.equal(daemon.attaches[1].body.terminal_id, 't1');
-    assert.equal(daemon.attaches[1].body.after, reached);
-    daemon.writeOutput('after-cut\r\n');
-    await frame.getByText('after-cut', { exact: false }).waitFor({ timeout: 10_000 });
-    const afterCut = daemon.output.length;
+  // Cut the stream: the page attaches again by shell id and offset.
+  for (const stream of [...daemon.streams]) stream.end();
+  await waitFor(() => daemon.attaches.length === 2);
+  assert.equal(daemon.attaches[1].body.terminal_id, 't1');
+  assert.equal(daemon.attaches[1].body.after, reached);
+  daemon.writeOutput('after-cut\r\n');
+  await frame.getByText('after-cut', { exact: false }).waitFor({ timeout: 10_000 });
+  const afterCut = daemon.output.length;
 
-    // Wake retires the live attachment and attaches immediately from the offset it reached.
-    await wake(running.app);
-    await waitFor(() => daemon.attaches.length === 3);
-    assert.equal(daemon.attaches[2].body.terminal_id, 't1');
-    assert.equal(daemon.attaches[2].body.after, afterCut);
-    daemon.writeOutput('after-wake\r\n');
-    await frame.getByText('after-wake', { exact: false }).waitFor({ timeout: 10_000 });
-    assert.equal(warningCount(await terminalText(frame)), 0);
-    assert.deepEqual(running.failures, []);
-  } finally {
-    await running.close();
-    await daemon.close();
-  }
+  // Wake retires the live attachment and attaches immediately from the offset it reached.
+  await wake(running.app);
+  await waitFor(() => daemon.attaches.length === 3);
+  assert.equal(daemon.attaches[2].body.terminal_id, 't1');
+  assert.equal(daemon.attaches[2].body.after, afterCut);
+  daemon.writeOutput('after-wake\r\n');
+  await frame.getByText('after-wake', { exact: false }).waitFor({ timeout: 10_000 });
+  assert.equal(warningCount(await terminalText(frame)), 0);
+  assert.deepEqual(running.failures, []);
 });
 
-test('wake recovers a stalled first open and ignores its late response', async () => {
+test('wake recovers a stalled first open and ignores its late response', async t => {
   const held: { response: ServerResponse | null } = { response: null };
-  const { daemon, running, frame } = await openTerminalForScenario({
+  const { daemon, running, frame } = await openTerminalForScenario(t, {
     onAttach: (body, response, attempt, daemon) => {
       if (attempt === 1) {
         held.response = response;
@@ -347,39 +300,34 @@ test('wake recovers a stalled first open and ignores its late response', async (
       daemon.attachDefault(body, response);
     },
   });
-  try {
-    assert.equal(daemon.attaches.length, 1);
-    assert.equal('terminal_id' in daemon.attaches[0].body, false);
-    await wake(running.app);
-    await waitFor(() => daemon.attaches.length === 2);
-    assert.equal('terminal_id' in daemon.attaches[1].body, false);
-    await frame.getByText('ready', { exact: false }).waitFor({ timeout: 10_000 });
-    assert.equal(daemon.createdShell, true);
+  assert.equal(daemon.attaches.length, 1);
+  assert.equal('terminal_id' in daemon.attaches[0].body, false);
+  await wake(running.app);
+  await waitFor(() => daemon.attaches.length === 2);
+  assert.equal('terminal_id' in daemon.attaches[1].body, false);
+  await frame.getByText('ready', { exact: false }).waitFor({ timeout: 10_000 });
+  assert.equal(daemon.createdShell, true);
 
-    // A late response from the retired first open must not replace the newer attachment.
-    try {
-      held.response?.writeHead(200, { 'content-type': 'application/x-ndjson', 'x-mjolnir-terminal-id': 't1' });
-      held.response?.write(JSON.stringify({ offset: 0, data: Buffer.from('STALE\r\n').toString('base64'), live_from: 7 }) + '\n');
-      held.response?.end();
-    } catch {
-      // The retired request may already have closed on the client.
-    }
-    await new Promise(resolve => setTimeout(resolve, 150));
-    daemon.writeOutput('current\r\n');
-    await frame.getByText('current', { exact: false }).waitFor({ timeout: 10_000 });
-    assert.equal((await terminalText(frame)).includes('STALE'), false);
-    assert.equal(daemon.attaches.length, 2);
-    assert.equal(warningCount(await terminalText(frame)), 0);
-    assert.deepEqual(running.failures, []);
-  } finally {
-    await running.close();
-    await daemon.close();
+  // A late response from the retired first open must not replace the newer attachment.
+  try {
+    held.response?.writeHead(200, { 'content-type': 'application/x-ndjson', 'x-mjolnir-terminal-id': 't1' });
+    held.response?.write(JSON.stringify({ offset: 0, data: Buffer.from('STALE\r\n').toString('base64'), live_from: 7 }) + '\n');
+    held.response?.end();
+  } catch {
+    // The retired request may already have closed on the client.
   }
+  await new Promise(resolve => setTimeout(resolve, 150));
+  daemon.writeOutput('current\r\n');
+  await frame.getByText('current', { exact: false }).waitFor({ timeout: 10_000 });
+  assert.equal((await terminalText(frame)).includes('STALE'), false);
+  assert.equal(daemon.attaches.length, 2);
+  assert.equal(warningCount(await terminalText(frame)), 0);
+  assert.deepEqual(running.failures, []);
 });
 
-test('a stale partial error body does not end a newer attachment', async () => {
+test('a stale partial error body does not end a newer attachment', async t => {
   const stale: { response: ServerResponse | null } = { response: null };
-  const { daemon, running, frame } = await openTerminalForScenario({
+  const { daemon, running, frame } = await openTerminalForScenario(t, {
     onAttach: (body, response, attempt, daemon) => {
       if (attempt === 1) {
         stale.response = response;
@@ -390,31 +338,26 @@ test('a stale partial error body does not end a newer attachment', async () => {
       daemon.attachDefault(body, response);
     },
   });
-  try {
-    await wake(running.app);
-    await waitFor(() => daemon.attaches.length === 2);
-    await frame.getByText('ready', { exact: false }).waitFor({ timeout: 10_000 });
-    try { stale.response?.end('"}'); } catch { /* closed by the retired request */ }
-    await new Promise(resolve => setTimeout(resolve, 200));
-    daemon.writeOutput('still-here\r\n');
-    await frame.getByText('still-here', { exact: false }).waitFor({ timeout: 10_000 });
-    const text = await terminalText(frame);
-    assert.equal(text.includes('Could not open a terminal'), false);
-    assert.equal(text.includes('Press Enter to start a new shell'), false);
-    assert.equal(daemon.attaches.length, 2);
-    assert.deepEqual(running.failures, []);
-  } finally {
-    await running.close();
-    await daemon.close();
-  }
+  await wake(running.app);
+  await waitFor(() => daemon.attaches.length === 2);
+  await frame.getByText('ready', { exact: false }).waitFor({ timeout: 10_000 });
+  try { stale.response?.end('"}'); } catch { /* closed by the retired request */ }
+  await new Promise(resolve => setTimeout(resolve, 200));
+  daemon.writeOutput('still-here\r\n');
+  await frame.getByText('still-here', { exact: false }).waitFor({ timeout: 10_000 });
+  const text = await terminalText(frame);
+  assert.equal(text.includes('Could not open a terminal'), false);
+  assert.equal(text.includes('Press Enter to start a new shell'), false);
+  assert.equal(daemon.attaches.length, 2);
+  assert.deepEqual(running.failures, []);
 });
 
-test('wake during a marked upgrade refusal keeps refused bytes and queued input once in order', async () => {
+test('wake during a marked upgrade refusal keeps refused bytes and queued input once in order', async t => {
   const probe = { held: false };
   const firstChunk = 16 * 1024;
   const large = 'q'.repeat(40_000);
   const queued = 'TAIL';
-  const { daemon, running, frame } = await openTerminalForScenario({
+  const { daemon, running, frame } = await openTerminalForScenario(t, {
     onProbe: (_response, _count, _daemon) => {
       probe.held = true;
     },
@@ -428,40 +371,35 @@ test('wake during a marked upgrade refusal keeps refused bytes and queued input 
       daemon.acceptInput(input, response);
     },
   });
-  try {
-    await waitFor(() => resizeInputs(daemon.accepted).length >= 1);
-    await paste(frame, large);
-    // The first chunk was explicitly refused and the readiness probe is held.
-    await waitFor(() => bytesInputs(daemon.inputs).length === 1);
-    assert.equal(bytesInputs(daemon.inputs)[0].body.Bytes ? (bytesInputs(daemon.inputs)[0].body.Bytes as number[]).length : 0, firstChunk);
-    await waitFor(() => daemon.probes.length >= 1 && probe.held);
-    assert.equal(bytesInputs(daemon.accepted).length, 0);
+  await waitFor(() => resizeInputs(daemon.accepted).length >= 1);
+  await paste(frame, large);
+  // The first chunk was explicitly refused and the readiness probe is held.
+  await waitFor(() => bytesInputs(daemon.inputs).length === 1);
+  assert.equal(bytesInputs(daemon.inputs)[0].body.Bytes ? (bytesInputs(daemon.inputs)[0].body.Bytes as number[]).length : 0, firstChunk);
+  await waitFor(() => daemon.probes.length >= 1 && probe.held);
+  assert.equal(bytesInputs(daemon.accepted).length, 0);
 
-    // More input queued behind the refused write.
-    await paste(frame, queued);
-    assert.equal(bytesInputs(daemon.inputs).length, 1);
+  // More input queued behind the refused write.
+  await paste(frame, queued);
+  assert.equal(bytesInputs(daemon.inputs).length, 1);
 
-    await wake(running.app);
-    await waitFor(() => daemon.attaches.length === 2);
-    assert.equal(daemon.attaches[1].body.terminal_id, 't1');
-    assert.equal(daemon.attaches[1].body.after, daemon.output.length);
-    await waitFor(() => bytesInputs(daemon.accepted).reduce((sum, entry) => sum + (bytesOf(entry)?.length ?? 0), 0) === encoder.encode(large + queued).length);
-    const delivered = bytesInputs(daemon.accepted).map(decodedBytes).join('');
-    assert.equal(delivered, large + queued);
-    const sizes = bytesInputs(daemon.accepted).map(entry => decodedBytes(entry).length);
-    assert.deepEqual(sizes, [16 * 1024, 16 * 1024, large.length - 2 * 16 * 1024 + queued.length]);
-    assert.equal(bytesInputs(daemon.inputs).length, 1 + bytesInputs(daemon.accepted).length);
-    assert.equal(warningCount(await terminalText(frame)), 0);
-    assert.deepEqual(running.failures, []);
-  } finally {
-    await running.close();
-    await daemon.close();
-  }
+  await wake(running.app);
+  await waitFor(() => daemon.attaches.length === 2);
+  assert.equal(daemon.attaches[1].body.terminal_id, 't1');
+  assert.equal(daemon.attaches[1].body.after, daemon.output.length);
+  await waitFor(() => bytesInputs(daemon.accepted).reduce((sum, entry) => sum + (bytesOf(entry)?.length ?? 0), 0) === encoder.encode(large + queued).length);
+  const delivered = bytesInputs(daemon.accepted).map(decodedBytes).join('');
+  assert.equal(delivered, large + queued);
+  const sizes = bytesInputs(daemon.accepted).map(entry => decodedBytes(entry).length);
+  assert.deepEqual(sizes, [16 * 1024, 16 * 1024, large.length - 2 * 16 * 1024 + queued.length]);
+  assert.equal(bytesInputs(daemon.inputs).length, 1 + bytesInputs(daemon.accepted).length);
+  assert.equal(warningCount(await terminalText(frame)), 0);
+  assert.deepEqual(running.failures, []);
 });
 
-test('a lost reply after an upgrade retry discards typeahead, warns once and preserves fresh typing', async () => {
+test('a lost reply after an upgrade retry discards typeahead, warns once and preserves fresh typing', async t => {
   const held: { response: ServerResponse | null } = { response: null };
-  const { daemon, running, frame } = await openTerminalForScenario({
+  const { daemon, running, frame } = await openTerminalForScenario(t, {
     onInput: (input, response, _index, daemon) => {
       const bytes = bytesOf(input);
       if (bytes === null) {
@@ -483,41 +421,36 @@ test('a lost reply after an upgrade retry discards typeahead, warns once and pre
     },
     onProbe: response => { response.writeHead(200, { 'cache-control': 'no-store' }).end(); },
   });
-  try {
-    await waitFor(() => resizeInputs(daemon.accepted).length >= 1);
-    await paste(frame, 'A');
-    await waitFor(() => bytesInputs(daemon.inputs).length === 2 && held.response !== null);
-    assert.equal(decodedBytes(bytesInputs(daemon.accepted)[0]), 'A');
-    assert.equal(warningCount(await terminalText(frame)), 0);
+  await waitFor(() => resizeInputs(daemon.accepted).length >= 1);
+  await paste(frame, 'A');
+  await waitFor(() => bytesInputs(daemon.inputs).length === 2 && held.response !== null);
+  assert.equal(decodedBytes(bytesInputs(daemon.accepted)[0]), 'A');
+  assert.equal(warningCount(await terminalText(frame)), 0);
 
-    // Typeahead queued while the acknowledgement is outstanding belongs to the same paste.
-    await paste(frame, 'T');
-    assert.equal(bytesInputs(daemon.inputs).length, 2);
-    // The worker applied the retried write, then answered with a bare failure:
-    // the acknowledgement is unknown and the write must not be replayed.
-    held.response?.writeHead(503, { 'content-type': 'application/json' }).end('{"error":"worker acknowledgement unavailable"}');
-    await waitFor(async () => warningCount(await terminalText(frame)) === 1);
-    await new Promise(resolve => setTimeout(resolve, 100));
-    assert.equal(bytesInputs(daemon.inputs).length, 2);
-    assert.equal(bytesInputs(daemon.accepted).map(decodedBytes).join(''), 'A');
+  // Typeahead queued while the acknowledgement is outstanding belongs to the same paste.
+  await paste(frame, 'T');
+  assert.equal(bytesInputs(daemon.inputs).length, 2);
+  // The worker applied the retried write, then answered with a bare failure:
+  // the acknowledgement is unknown and the write must not be replayed.
+  held.response?.writeHead(503, { 'content-type': 'application/json' }).end('{"error":"worker acknowledgement unavailable"}');
+  await waitFor(async () => warningCount(await terminalText(frame)) === 1);
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(bytesInputs(daemon.inputs).length, 2);
+  assert.equal(bytesInputs(daemon.accepted).map(decodedBytes).join(''), 'A');
 
-    // Typing after the warning still reaches the same shell; neither the uncertain
-    // write nor the discarded tail is replayed.
-    await paste(frame, 'F');
-    await waitFor(() => bytesInputs(daemon.accepted).length === 2);
-    assert.equal(bytesInputs(daemon.accepted).map(decodedBytes).join(''), 'AF');
-    assert.equal(bytesInputs(daemon.inputs).length, 3);
-    assert.equal(warningCount(await terminalText(frame)), 1);
-    assert.deepEqual(running.failures, []);
-  } finally {
-    await running.close();
-    await daemon.close();
-  }
+  // Typing after the warning still reaches the same shell; neither the uncertain
+  // write nor the discarded tail is replayed.
+  await paste(frame, 'F');
+  await waitFor(() => bytesInputs(daemon.accepted).length === 2);
+  assert.equal(bytesInputs(daemon.accepted).map(decodedBytes).join(''), 'AF');
+  assert.equal(bytesInputs(daemon.inputs).length, 3);
+  assert.equal(warningCount(await terminalText(frame)), 1);
+  assert.deepEqual(running.failures, []);
 });
 
-test('a stalled resize preserves queued typing across wake', async () => {
+test('a stalled resize preserves queued typing across wake', async t => {
   const resize: { response: ServerResponse | null } = { response: null };
-  const { daemon, running, frame } = await openTerminalForScenario({
+  const { daemon, running, frame } = await openTerminalForScenario(t, {
     onInput: (input, response, _index, daemon) => {
       if (input.body.Resize !== undefined && resizeInputs(daemon.inputs).length === 1) {
         resize.response = response;
@@ -526,58 +459,48 @@ test('a stalled resize preserves queued typing across wake', async () => {
       daemon.acceptInput(input, response);
     },
   });
-  try {
-    await waitFor(() => resize.response !== null);
-    await paste(frame, 'abc');
-    assert.equal(bytesInputs(daemon.inputs).length, 0);
-    await wake(running.app);
-    await waitFor(() => daemon.attaches.length === 2);
-    assert.equal(daemon.attaches[1].body.terminal_id, 't1');
-    await waitFor(() => bytesInputs(daemon.accepted).map(decodedBytes).join('') === 'abc');
-    assert.equal(bytesInputs(daemon.accepted).length, 1);
-    assert.ok(resizeInputs(daemon.accepted).length >= 1);
-    // Let the retired resize response go after the newer attachment is carrying input.
-    try { resize.response?.socket?.destroy(); } catch { /* already closed */ }
-    assert.equal(warningCount(await terminalText(frame)), 0);
-    assert.deepEqual(running.failures, []);
-  } finally {
-    await running.close();
-    await daemon.close();
-  }
+  await waitFor(() => resize.response !== null);
+  await paste(frame, 'abc');
+  assert.equal(bytesInputs(daemon.inputs).length, 0);
+  await wake(running.app);
+  await waitFor(() => daemon.attaches.length === 2);
+  assert.equal(daemon.attaches[1].body.terminal_id, 't1');
+  await waitFor(() => bytesInputs(daemon.accepted).map(decodedBytes).join('') === 'abc');
+  assert.equal(bytesInputs(daemon.accepted).length, 1);
+  assert.ok(resizeInputs(daemon.accepted).length >= 1);
+  // Let the retired resize response go after the newer attachment is carrying input.
+  try { resize.response?.socket?.destroy(); } catch { /* already closed */ }
+  assert.equal(warningCount(await terminalText(frame)), 0);
+  assert.deepEqual(running.failures, []);
 });
 
-test('terminal input carries one viewer attachment identity and increasing sequences through a remote connection', async () => {
-  const { daemon, running, frame } = await openTerminalForScenario();
-  try {
-    await waitFor(() => resizeInputs(daemon.accepted).length >= 1);
-    assert.equal(resizeInputs(daemon.inputs)[0].attachment, undefined);
-    assert.equal(resizeInputs(daemon.inputs)[0].sequence, undefined);
+test('terminal input carries one viewer attachment identity and increasing sequences through a remote connection', async t => {
+  const { daemon, running, frame } = await openTerminalForScenario(t);
+  await waitFor(() => resizeInputs(daemon.accepted).length >= 1);
+  assert.equal(resizeInputs(daemon.inputs)[0].attachment, undefined);
+  assert.equal(resizeInputs(daemon.inputs)[0].sequence, undefined);
 
-    await paste(frame, 'x');
-    await waitFor(() => bytesInputs(daemon.inputs).length === 1);
-    await paste(frame, 'y');
-    await waitFor(() => bytesInputs(daemon.inputs).length === 2);
-    const [first, second] = bytesInputs(daemon.inputs);
-    assert.match(first.attachment ?? '', /^[0-9a-f]{32}$/);
-    assert.equal(second.attachment, first.attachment);
-    assert.deepEqual([first.sequence, second.sequence], ['1', '2']);
-    assert.equal(decodedBytes(first), 'x');
-    assert.equal(decodedBytes(second), 'y');
+  await paste(frame, 'x');
+  await waitFor(() => bytesInputs(daemon.inputs).length === 1);
+  await paste(frame, 'y');
+  await waitFor(() => bytesInputs(daemon.inputs).length === 2);
+  const [first, second] = bytesInputs(daemon.inputs);
+  assert.match(first.attachment ?? '', /^[0-9a-f]{32}$/);
+  assert.equal(second.attachment, first.attachment);
+  assert.deepEqual([first.sequence, second.sequence], ['1', '2']);
+  assert.equal(decodedBytes(first), 'x');
+  assert.equal(decodedBytes(second), 'y');
 
-    // Reattaching the same terminal document keeps its identity and continues
-    // the sequence; a new input request is not sequence one again.
-    await wake(running.app);
-    await waitFor(() => daemon.attaches.length === 2);
-    await paste(frame, 'z');
-    await waitFor(() => bytesInputs(daemon.accepted).length === 3);
-    const third = bytesInputs(daemon.inputs)[2];
-    assert.equal(third.attachment, first.attachment);
-    assert.equal(third.sequence, '3');
-    assert.equal(decodedBytes(third), 'z');
-    assert.equal(warningCount(await terminalText(frame)), 0);
-    assert.deepEqual(running.failures, []);
-  } finally {
-    await running.close();
-    await daemon.close();
-  }
+  // Reattaching the same terminal document keeps its identity and continues
+  // the sequence; a new input request is not sequence one again.
+  await wake(running.app);
+  await waitFor(() => daemon.attaches.length === 2);
+  await paste(frame, 'z');
+  await waitFor(() => bytesInputs(daemon.accepted).length === 3);
+  const third = bytesInputs(daemon.inputs)[2];
+  assert.equal(third.attachment, first.attachment);
+  assert.equal(third.sequence, '3');
+  assert.equal(decodedBytes(third), 'z');
+  assert.equal(warningCount(await terminalText(frame)), 0);
+  assert.deepEqual(running.failures, []);
 });

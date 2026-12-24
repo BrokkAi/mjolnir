@@ -85,6 +85,8 @@ export interface SessionState {
   upgrading: boolean;
   bootError: string | null;
   meta: SnapshotMetadata | null;
+  /** The daemon's clock minus this browser's, from the latest update that named the daemon's time. */
+  clockOffsetMs: number;
   decisionCards: DecisionCard[];
   decisionCardsCursor: RuntimeCursor | null;
   sessionsById: Record<string, SessionRow>;
@@ -383,12 +385,18 @@ export function pruneElicitationSubmissionsForSessions(
   }
 }
 
+/** The daemon's clock minus this browser's, or undefined when the update does not name the daemon's time. */
+function clockOffset(serverTimeMs: number | undefined): number | undefined {
+  return serverTimeMs !== undefined && Number.isFinite(serverTimeMs) && serverTimeMs > 0 ? serverTimeMs - Date.now() : undefined;
+}
+
 export const useSessionStore = create<SessionState>((set, get) => ({
   auth: 'checking',
   streamStatus: 'idle',
   upgrading: false,
   bootError: null,
   meta: null,
+  clockOffsetMs: 0,
   decisionCards: [],
   decisionCardsCursor: null,
   sessionsById: {},
@@ -543,6 +551,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       upgrading: false,
       bootError: null,
       meta: null,
+      clockOffsetMs: 0,
       decisionCards: [],
       decisionCardsCursor: null,
       sessionsById: {},
@@ -589,6 +598,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       ...catalog,
       catalogResetEpoch: state.catalogResetEpoch + (state.meta !== null ? 1 : 0),
       meta: nextMeta,
+      clockOffsetMs: clockOffset(nextMeta.server_time_ms) ?? 0,
       decisionCards: snapshot.decision_cards !== undefined ? sortDecisionCards(snapshot.decision_cards) : state.decisionCards,
       decisionCardsCursor: snapshot.decision_cards !== undefined ? snapshot.cursor : null,
       sessionsById: rows,
@@ -787,6 +797,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         conversationVersions,
         interned,
         meta,
+        clockOffsetMs: clockOffset(frame.metadata.server_time_ms) ?? current.clockOffsetMs,
         decisionCards: frame.metadata.decision_cards !== undefined ? sortDecisionCards(frame.metadata.decision_cards) : current.decisionCards,
         decisionCardsCursor: frame.metadata.decision_cards !== undefined || (!frame.decision_cards_changed && sameCursor(current.decisionCardsCursor, frame.from))
           ? frame.cursor : current.decisionCardsCursor,
@@ -967,6 +978,20 @@ function startStream(): void {
     },
   });
   stream.start();
+}
+
+/**
+ * The time now on the daemon's clock. Compare the daemon's timestamps with
+ * this, never with `Date.now()`: the browser's clock can be wrong.
+ */
+export function serverNow(): number {
+  return Date.now() + useSessionStore.getState().clockOffsetMs;
+}
+
+/** `serverNow()` for a view that also redraws its times on every daemon update. */
+export function useServerNow(): number {
+  useSessionStore(state => state.meta?.server_time_ms);
+  return serverNow();
 }
 
 /** The connection the shell shows: an upgrade handoff outranks the stream's own status. */

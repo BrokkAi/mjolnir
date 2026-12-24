@@ -43,8 +43,8 @@ export function formatBytes(bytes: number): string {
   return BYTE_UNITS[unit](formatNumber(value, digits, true));
 }
 
-/** How long ago a start time was, e.g. `2m 5s`. */
-export function formatSince(startedAtMs: number | null | undefined, now = Date.now()): string | null {
+/** How long before `now` a start time was, e.g. `2m 5s`; both are on the daemon's clock. */
+export function formatSince(startedAtMs: number | null | undefined, now: number): string | null {
   if (startedAtMs === null || startedAtMs === undefined || !Number.isFinite(startedAtMs)) return null;
   return formatDuration(Math.max(0, now - startedAtMs));
 }

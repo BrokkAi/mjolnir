@@ -21,6 +21,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -272,8 +273,11 @@ for line in sys.stdin:
 		Env(childHome, directory).
 		Env(childEnvironment, string(encoded)).
 		IsolatedStore(filepath.Join(directory, "child-instance"))
-	childDone := make(chan core.ProcessOutput, 1)
-	go func() { childDone <- isolated.Output() }()
+	childDone := make(chan async.Result[core.ProcessOutput], 1)
+	go func() {
+		output, err := isolated.Output()
+		childDone <- async.Result[core.ProcessOutput]{Value: output, Err: err}
+	}()
 	accepted := make(chan net.Conn, 1)
 	go func() {
 		connection, err := listener.Accept()
@@ -284,8 +288,8 @@ for line in sys.stdin:
 	var control net.Conn
 	select {
 	case control = <-accepted:
-	case output := <-childDone:
-		t.Fatalf("first quota process exited before its refresh: %s\n%s", output.Stdout, output.Stderr)
+	case first := <-childDone:
+		t.Fatalf("first quota process exited before its refresh: %v\n%s\n%s", first.Err, first.Value.Stdout, first.Value.Stderr)
 	case <-time.After(20 * time.Second):
 		t.Fatal("first process entered its refresh")
 	}
@@ -332,9 +336,9 @@ for line in sys.stdin:
 	case <-time.After(20 * time.Second):
 		t.Fatal("the waiting probe resumes after the first transaction")
 	}
-	output := <-childDone
-	if output.Status == nil || !output.Status.Success() {
-		t.Fatalf("first quota process failed: %s\n%s", output.Stdout, output.Stderr)
+	first := <-childDone
+	if output := first.Value; first.Err != nil || output.Status == nil || !output.Status.Success() {
+		t.Fatalf("first quota process failed: %v\n%s\n%s", first.Err, output.Stdout, output.Stderr)
 	}
 	rotations := func(log string) int {
 		count := 0
@@ -527,14 +531,11 @@ IFS= read -r line || exit 1
 printf '%s\n' '{"id":3,"result":{"rateLimits":{"primary":{"usedPercent":25,"windowDurationMins":300}}}}'
 IFS= read -r line
 `)
-	output := targets.NewIsolatedTest(targets.TestName("quota::tests", "TestInheritedNativePathReportsANonUTF8QuotaHarness")).
+	targets.NewIsolatedTest(targets.TestName("quota::tests", "TestInheritedNativePathReportsANonUTF8QuotaHarness")).
 		Env(childHome, directory).
 		Env("PATH", bin).
 		IsolatedStore(filepath.Join(directory, "child-instance")).
-		Output()
-	if output.Status == nil || !output.Status.Success() {
-		t.Fatalf("%s\n%s", output.Stdout, output.Stderr)
-	}
+		Run(t)
 }
 
 // TestACachedAppServerStopsWhenTheProfileLeavesTheChatgptLogin: a profile

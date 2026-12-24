@@ -632,6 +632,9 @@ describe('new session wizard', () => {
       fireEvent.change(screen.getByLabelText('CPU cores'), { target: { value: '3' } });
       expect(screen.getByText('This host has 5 GiB of RAM left; choose less.')).toBeInTheDocument();
       expect(launchButton()).toBeDisabled();
+      fireEvent.change(screen.getByLabelText('Memory (GiB)'), { target: { value: '3' } });
+      expect(screen.getByText('Memory must be at least 4 GiB.')).toBeInTheDocument();
+      expect(launchButton()).toBeDisabled();
       fireEvent.change(screen.getByLabelText('Memory (GiB)'), { target: { value: '4.5' } });
       fireEvent.click(screen.getByRole('option', { name: /^plain/ }));
       shows(3, 4.5);

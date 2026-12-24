@@ -1750,14 +1750,32 @@ func selectGitHistory(runner GitCommandRunner, repository string, mode GitHistor
 // `git apply` accepts. The operation capture carries those paths, so both
 // patches leave them out and keep everything else, such as the files a merge
 // staged cleanly.
+//
+// Git reads the paths from standard input: as arguments, the names of a few
+// hundred outgrow the 32,767 characters Windows allows a command line
+// (#2308). It reads one path from each line and drops a carriage return at
+// the line's end, so a name it would change that way stays an argument.
+// Windows allows no such name.
 func patchCommand(arguments []string, unmergedPaths []string) GitCommand {
 	command := GitCommand{Arguments: slices.Clone(arguments)}
-	if len(unmergedPaths) > 0 {
-		command.Arguments = append(command.Arguments, "--")
+	if len(unmergedPaths) == 0 {
+		return command
 	}
+	var lines []byte
+	named := []string{"--"}
 	for _, path := range unmergedPaths {
-		command.Arguments = append(command.Arguments, ":(exclude,literal)"+path)
+		exclusion := ":(exclude,literal)" + path
+		if strings.Contains(path, "\n") || strings.HasSuffix(path, "\r") {
+			named = append(named, exclusion)
+		} else {
+			lines = append(lines, exclusion+"\n"...)
+		}
 	}
+	if len(lines) > 0 {
+		command.Arguments = append(command.Arguments, "--stdin")
+		command.Stdin = append([]byte("--\n"), lines...)
+	}
+	command.Arguments = append(command.Arguments, named...)
 	return command
 }
 

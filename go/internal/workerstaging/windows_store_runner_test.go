@@ -150,7 +150,7 @@ func TestWindowsRecoveryProbeDistinguishesMissingFromFailedHelper(t *testing.T) 
 func TestWindowsRecoveryLivenessPreservesPreparationError(t *testing.T) {
 	const marker = "MJ_TEST_STORE_RECOVERY_PIN"
 	if os.Getenv(marker) == "" {
-		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	PinnedWorkerBinarySources.Set(&WorkerBinarySourceSnapshot{Entries: map[WorkerBinarySourceKey]WorkerBinarySourceResult{{Arch: "x86_64", Requirement: WorkerBinaryRequirementWindows}: {Availability: WorkerBinaryAvailabilityRemote{SHA256: strings.Repeat("a", 64)}}}})
@@ -207,7 +207,7 @@ func TestWindowsLivenessRejectsFailedOrInvalidControl(t *testing.T) {
 func TestWindowsProbeUsesStartupPinDigest(t *testing.T) {
 	const marker = "MJ_TEST_STARTUP_PIN_DIGEST"
 	if os.Getenv(marker) == "" {
-		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	source := filepath.Join(t.TempDir(), "download")

@@ -21,7 +21,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -177,6 +176,8 @@ type StandaloneSession struct {
 	// published. Any caller can sync, and most do not publish, so a sync that
 	// finds nothing new does not mean watchers have seen the last one.
 	unpublished bool
+	// clock is the worker's clock as the last catch-up measured it.
+	clock core.WorkerClock
 	// lifetime is the context of what this connection starts (history and
 	// guardian jobs, the queue observer); Close cancels it.
 	lifetime       context.Context
@@ -1295,6 +1296,7 @@ func (s *StandaloneSession) applyCatchUp(ctx context.Context, catchUp RelayCatch
 	if cursor != catchUp.Frontier {
 		return errors.New("controller projection did not reach the captured relay frontier")
 	}
+	s.clock = catchUp.FirstPage.Clock
 	state := catchUp.State.Get()
 	if cursor.Ordinal > 0 &&
 		(state.AcknowledgedThrough != cursor.Ordinal ||
@@ -1435,6 +1437,7 @@ func (s *StandaloneSession) Snapshot() core.ManagedSessionSnapshot {
 		Window:                       s.Window,
 		Materialized:                 cloneMaterializedSession(&s.Materialized),
 		Operational:                  s.Operational,
+		Clock:                        s.clock,
 		LatestCredentialSyncSignal:   s.LatestCredentialSyncSignal,
 		WorkerBuild:                  s.Client.WorkerBuild(),
 		SubagentRequests:             s.SubagentRequests,
@@ -1702,7 +1705,7 @@ type profileHealthObservation struct {
 // a mark set before it. So a failure counts as late as it can have happened and
 // a success as early: an answer that was slow can leave a mark until the next
 // success, but cannot clear the mark of a later failure.
-func (s *StandaloneSession) applyEventChunk(ctx context.Context, events []core.RelayEvent, clock client.WorkerClock, now time.Time, historyFloorMs int64) error {
+func (s *StandaloneSession) applyEventChunk(ctx context.Context, events []core.RelayEvent, clock core.WorkerClock, now time.Time, historyFloorMs int64) error {
 	priorOrdinal := s.Materialized.AppliedEventOrdinal
 	var healthObservations []profileHealthObservation
 	for index := range events {

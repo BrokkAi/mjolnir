@@ -13,10 +13,10 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// Output runs the child and returns its output. It panics when the child
-// ran no test (see requireRan) and otherwise leaves the verdict to the
-// caller.
-func (t *IsolatedTest) Output() core.ProcessOutput {
+// Output runs the child and returns its output. It fails when the child could
+// not be run or ran no test (see requireRan) and otherwise leaves the verdict
+// to the caller.
+func (t *IsolatedTest) Output() (core.ProcessOutput, error) {
 	defer t.removeConfigDir()
 	command := t.command
 	command.Env = t.environment()
@@ -26,7 +26,7 @@ func (t *IsolatedTest) Output() core.ProcessOutput {
 	err := command.Run()
 	var exited *exec.ExitError
 	if err != nil && !errors.As(err, &exited) {
-		panic(fmt.Sprintf("run isolated %s: %v", t.name, err))
+		return core.ProcessOutput{}, fmt.Errorf("run isolated %s: %w", t.name, err)
 	}
 	return t.requireRan(core.ProcessOutput{Status: command.ProcessState, Stdout: stdout.Bytes(), Stderr: stderr.Bytes()})
 }

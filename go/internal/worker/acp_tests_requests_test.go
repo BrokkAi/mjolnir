@@ -1463,7 +1463,7 @@ func TestSalvageSettlesANamedToolAndIgnoresTheRest(t *testing.T) {
 
 // Hard-won: be5abcc: Stalled turns lacked a clear cause and recovery action for the user.
 func TestTheStallMessageSaysWhatHappenedAndWhatToDo(t *testing.T) {
-	silent := turnStallMessage(core.HarnessKindMuse, core.StallVerdictSilent{SilentMs: 630_000})
+	silent := turnStallMessage(core.HarnessKindMuse, core.StallVerdictSilent{SilentMs: 630_000}).English()
 	if !strings.Contains(silent, "stopped responding") {
 		t.Fatal(silent)
 	}
@@ -1486,7 +1486,7 @@ func TestTheStallMessageSaysWhatHappenedAndWhatToDo(t *testing.T) {
 		ToolCallID: "job_output-7",
 		RunningMs:  14_460_000,
 		SilentMs:   14_400_000,
-	})
+	}).English()
 	if !strings.Contains(tool, "job_output-7") {
 		t.Fatalf("names the tool call: %s", tool)
 	}
@@ -1510,7 +1510,7 @@ func TestTheToolCallBoundReadsTheVariableItsMessageAdvertises(t *testing.T) {
 		ToolCallID: "bash-1",
 		RunningMs:  1,
 		SilentMs:   1,
-	})
+	}).English()
 	if !strings.Contains(message, toolCallStallTimeoutVariable) {
 		t.Fatalf("the message names the variable the code reads: %s", message)
 	}

@@ -71,7 +71,7 @@ func TestRegistrationAndPlacementKeepOwnedEnvironmentsSeparate(t *testing.T) {
 			"TestRegistrationAndPlacementKeepOwnedEnvironmentsSeparate")).
 			Env(child, "1").
 			IsolatedStore(t.TempDir()).
-			Run()
+			Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()
@@ -378,7 +378,7 @@ func TestMigrationAndLogicalDeletionPreservePhysicalWorkersIncludingUnknownHarne
 func TestMoveRollbackRestoresReportPointerWithoutChangingDestinationLedger(t *testing.T) {
 	const child = "MJ_ISOLATED_MOVE_REPORT_ROLLBACK"
 	if os.Getenv(child) == "" {
-		targets.NewIsolatedTest(targets.TestName("database::environments::tests", t.Name())).Env(child, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("database::environments::tests", t.Name())).Env(child, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()
@@ -507,7 +507,7 @@ func TestMoveRollbackRestoresReportPointerWithoutChangingDestinationLedger(t *te
 func TestSupersededMoveRestoresExactSourceReport(t *testing.T) {
 	const child = "MJ_TEST_SUPERSEDED_MOVE_REPORT"
 	if os.Getenv(child) == "" {
-		targets.NewIsolatedTest(targets.TestName("database::environments::tests", t.Name())).Env(child, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("database::environments::tests", t.Name())).Env(child, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()

@@ -803,26 +803,60 @@ When the named file is missing or does not parse, the profile is unusable and
 `mj doctor` and every launch say so. Codex itself would quietly run without the
 file instead.
 
-## Paths in a Codex profile
+## Paths in a profile
 
-Codex's `config.toml` can allow paths beyond the project, for example under
-`[permissions.<name>.filesystem]`, `workspace_roots`, `writable_roots` or
-`unix_sockets`. Those paths belong to the machine that holds the profile.
+A harness's own settings can allow paths beyond the project. Those paths belong
+to the machine that holds the profile.
 
 A session on a `bare` runtime on that same machine keeps them. For every other
 runtime (containers, SSH machines and EC2) Mjolnir leaves them out of the
 session's copy of the profile, because the same path there is missing or holds
-something else. This includes paths that start with `~/`. Your own file is not
-changed. When the session asks for approvals, a notice names the paths that were
-left out; the daemon log always lists them.
+something else. This includes paths that start with `~/` or with a variable,
+such as `$HOME` or OpenCode's `{env:NAME}`. Your own file is not changed. When
+the session asks for approvals, a notice names the paths that were left out;
+the daemon log always lists them.
 
-Two kinds of entry stay:
+| Harness | Left out of the session's copy |
+| --- | --- |
+| Codex | paths in `[permissions.<name>.filesystem]`, `workspace_roots`, `writable_roots` and `unix_sockets` |
+| Claude Code | `additionalDirectories`, `Read` and `Edit` rules under `allow`, and the sandbox's allowed paths and sockets |
+| OpenCode | `allow` rules for `read`, `edit` and `external_directory` |
+| Vibe | allowed paths of the file tools, and `vibe-path` entries of any tool |
+| Antigravity | `read_file` and `write_file` rules under `allow` |
+| Kimi Code | `allow` rules for its file tools |
+| Grok Build | `allow` rules for its file and search tools |
+| Copilot | `readwritePaths` and `enumeratePaths` of the sandbox |
+| DSH | `additionalWritableRoots` of the sandbox policy, when written as plain paths |
 
-- Codex's own names for places, such as `:workspace_roots`.
-- Rules that deny access, when the other machine can express the path.
+These stay:
+
+- Rules that deny access or ask first. Codex refuses a denial for a path the
+  other machine cannot express, so Mjolnir leaves that one out.
+- Paths relative to the project, `*`, and Codex's own names for places, such as
+  `:workspace_roots`.
+- Rules for commands, even when the command names a path.
+- Copilot's `readonlyPaths`, because they also prevent writes.
+- OpenCode rules whose effect comes from a variable, such as
+  `"/data/*": "{env:ACCESS}"`, because they may deny access.
+- Settings you pass in `[profiles.<id>.environment]`, such as
+  `OPENCODE_CONFIG_CONTENT`. Every runtime gets those as you wrote them.
+- Rules in a form Mjolnir does not recognize, such as a tool name written as a
+  pattern, or rules inside Grok's `[[version_overrides]]`. Mjolnir recognizes
+  the forms in the table, as each harness documents them, and changes nothing
+  else.
+- Every rule in a file Mjolnir cannot parse. The daemon log then has a warning.
+- Everything in a Muse or MiniMax Code profile: neither has a setting known to
+  allow a path.
 
 To allow a directory on another machine, use the runtime's
-[`writable_paths`](/targets/#writable-directories).
+[`writable_paths`](/targets/#writable-directories), if the harness supports
+extra directories.
+
+Mjolnir copies the profile when a session starts or resumes, when it moves or
+switches profile, and when a parked sub-agent wakes. Restarting, upgrading or
+recovering a session's worker keeps the copy it has. A session created by an
+older version can therefore keep earlier path rules, next to `writable_paths`,
+until its profile is copied again.
 
 ## Configure a profile
 
@@ -1017,8 +1051,37 @@ dsh-acp does not pass a system prompt sent over ACP to the model, so this file
 carries all of it. Mjolnir clears `DSH_ACP_SYSTEM_PROMPT` so a target login
 shell cannot add another prompt. DSH shows the model at most 64 KiB of
 instructions by default; Mjolnir raises that limit in the session's DSH home so
-that the staged file arrives whole. This replaces any `agent-instructions`
-settings in your own DSH profile patch.
+that the staged file arrives whole.
+
+A session also uses your own patch of DSH's `sdk` profile, for example for a
+custom model endpoint. Mjolnir reads it from `profiles/sdk/cordis.patch.yml` in
+the profile home, where DSH itself keeps it. If that file does not exist or
+holds only an empty list (`[]`), Mjolnir reads
+`dsh-home/profiles/sdk/cordis.patch.yml` in the profile home, the only place
+that releases through 3.15.0 read. DSH generates a file with an empty list when
+it first runs that profile. To stop using a patch in the older place, delete it.
+Mjolnir never combines the two files.
+DSH requires the file to hold one YAML list, so Mjolnir refuses a profile whose
+file does not, and names the file.
+
+Some of the patch works differently in a session. Your own file is never
+changed.
+
+- DSH's `agent-instructions` plugin stays on, even if your patch sets
+  `disabled: true`, because it delivers the session's instructions, project
+  memory, and sub-agent roles. Your `projectRootMarkers`,
+  `instructionFileCandidates`, and `localInstructionFileCandidates` apply when
+  each is a plain list of names. Mjolnir sets the size limits itself and ignores
+  the plugin's other settings.
+- On a runtime other than a `bare` one on this machine, Mjolnir leaves out
+  [paths written for this machine](#paths-in-a-profile).
+- The Mjolnir guardian uses only the `llm-deepseek` and `llm-retry` entries. If
+  one of them has a value that DSH computes (`!!js`), the guardian does not
+  start and permission requests come to you. DSH would run that value as code,
+  and a session can edit its copy of the patch.
+
+A session does not use a `cordis.patch.yml` directly in the profile home, or
+plugins that your patch adds from the profile's own files.
 
 DSH authenticates with a DeepSeek API key, `DEEPSEEK_API_KEY`. Mjolnir uses
 the first of these that holds one:

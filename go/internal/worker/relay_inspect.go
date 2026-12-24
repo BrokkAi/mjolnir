@@ -61,6 +61,9 @@ type inspectSummary struct {
 	// Operational is what the worker would report of this state. What lived
 	// only in its process, such as whether its harness was ready, is unset.
 	Operational *core.RelayOperationalState `json:"operational"`
+	// WorkerTimeMs is this host's clock at the answer. The times in the state
+	// were recorded on it, and the controller's clock may differ.
+	WorkerTimeMs int64 `json:"worker_time_ms"`
 }
 
 type inspectEvents struct {
@@ -129,7 +132,7 @@ func InspectRoot(root, mode string, ids []string) ([]byte, error) {
 			}
 			return core.SerdeJSON(inspectReceiptCheck{Present: false, HandledCommands: handled})
 		case "summary":
-			return core.SerdeJSON(inspectSummary{HandledCommands: map[string]inspectReceipt{}})
+			return core.SerdeJSON(inspectSummary{HandledCommands: map[string]inspectReceipt{}, WorkerTimeMs: core.EpochMillis()})
 		case "export-events":
 			return core.SerdeJSON(inspectEvents{Events: []core.RelayEvent{}, HandledCommands: map[string]inspectReceipt{}})
 		}
@@ -176,6 +179,7 @@ func InspectRoot(root, mode string, ids []string) ([]byte, error) {
 			LocallyReportedFinishes: snapshot.LocallyReportedFinishes,
 			HandledCommands:         receipts,
 			Operational:             &operational,
+			WorkerTimeMs:            core.EpochMillis(),
 		})
 	case "export-events":
 		return core.SerdeJSON(inspectEvents{Present: true, Events: events, HandledCommands: receipts})

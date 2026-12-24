@@ -523,11 +523,17 @@ func TestDestroyingAParkedTopLevelSessionDoesNotStartItsWorker(t *testing.T) {
 	}
 }
 
-// decideWorkComplete stores that a session's completion at ordinal was judged.
-func decideWorkComplete(t *testing.T, id string, state store.WorkCompleteState, ordinal uint64) {
+// decideWorkComplete stores that a session's completion at ordinal was judged
+// this long ago, as the daemon does: only an open row keeps the start of the
+// idle time apart from the decision.
+func decideWorkComplete(t *testing.T, id string, state store.WorkCompleteState, ordinal uint64, ago time.Duration) {
 	t.Helper()
+	row := store.WorkCompleteRow{SessionID: id, State: state, EpisodeID: "finished", CompletedOrdinal: ordinal, UpdatedAtMs: time.Now().Add(-ago).UnixMilli()}
+	if state == store.WorkCompleteStateOpen {
+		row.IdleSinceMs = row.UpdatedAtMs
+	}
 	if _, err := store.ReconcileWorkComplete(func(map[string]store.WorkCompleteRow, map[string]store.WorkCompleteSessionFact) ([]store.WorkCompleteMutation, error) {
-		return []store.WorkCompleteMutation{{SessionID: id, Row: store.WorkCompleteRow{SessionID: id, State: state, EpisodeID: "finished", CompletedOrdinal: ordinal}}}, nil
+		return []store.WorkCompleteMutation{{SessionID: id, Row: row}}, nil
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -568,10 +574,13 @@ func TestDeadWorkerParkRechecksPendingWorkAndInput(t *testing.T) {
 	if err := os.Mkdir(root, 0700); err != nil {
 		t.Fatal(err)
 	}
+	// The worker recorded every time on a clock two hours ahead of this one.
+	workerNow := time.Now().Add(2 * time.Hour)
+	ended := workerNow.Add(-2 * time.Hour).UnixMilli()
 	// The dead worker's journal ends where the stored projection does.
-	journal := (&core.RelaySnapshot{Execution: core.RelayExecutionStateIdle, LatestOrdinal: 9, LatestDigest: strings.Repeat("1", 64),
+	journal := (&core.RelaySnapshot{Execution: core.RelayExecutionStateIdle, LatestOrdinal: 9, LatestDigest: strings.Repeat("1", 64), IdleSinceMs: &ended,
 		NotificationStack: core.NotificationStack{Revision: 8, Entries: []core.NotificationStackEntry{{CompletedOrdinal: 7, Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "unread"}}}}}).OperationalState()
-	summary, err := json.Marshal(map[string]any{"operational": journal})
+	summary, err := json.Marshal(map[string]any{"operational": journal, "worker_time_ms": workerNow.UnixMilli()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -586,7 +595,7 @@ func TestDeadWorkerParkRechecksPendingWorkAndInput(t *testing.T) {
 	projection := core.MaterializedSessionEmpty(id)
 	projection.AppliedEventOrdinal = 9
 	projection.AppliedEventDigest = strings.Repeat("1", 64)
-	projection.LastTurnOutcome = &core.MaterializedTurnOutcome{CommandID: "first", CompletedOrdinal: 7, CompletedAtMs: core.EpochMillis() - int64(2*time.Hour/time.Millisecond), Outcome: core.TurnOutcomeKindCompleted{StopReason: "end_turn"}}
+	projection.LastTurnOutcome = &core.MaterializedTurnOutcome{CommandID: "first", CompletedOrdinal: 7, CompletedAtMs: ended, Outcome: core.TurnOutcomeKindCompleted{StopReason: "end_turn"}}
 	save := func() {
 		t.Helper()
 		if err := store.SaveMaterializedSession(&projection); err != nil {
@@ -616,12 +625,12 @@ func TestDeadWorkerParkRechecksPendingWorkAndInput(t *testing.T) {
 		state   store.WorkCompleteState
 		ordinal uint64
 	}{{store.WorkCompleteStateDismissed, 6}, {store.WorkCompleteStateArmed, 7}} {
-		decideWorkComplete(t, id, work.state, work.ordinal)
+		decideWorkComplete(t, id, work.state, work.ordinal, 2*time.Hour)
 		if offer() != nil {
 			t.Fatalf("offered a park that would lose the finished work: %+v", work)
 		}
 	}
-	decideWorkComplete(t, id, store.WorkCompleteStateOpen, 7)
+	decideWorkComplete(t, id, store.WorkCompleteStateOpen, 7, 2*time.Hour)
 	park := offer()
 	if park == nil {
 		t.Fatal("old normal completion did not offer a park")
@@ -738,5 +747,67 @@ func TestDeadWorkerParkRechecksPendingWorkAndInput(t *testing.T) {
 	parked, err := store.ReadDurableSessionRecord(id)
 	if err != nil || parked.State != core.SessionStateParked || parked.NativeSessionID == nil || *parked.NativeSessionID != native {
 		t.Fatalf("stored record %+v, %v", parked, err)
+	}
+}
+
+// The idle limit counts from when the daemon saw the work end, whatever the
+// clock of the worker says, and whether or not that worker still runs.
+func TestReplacementParkCountsTheIdleLimitOnTheDaemonsClock(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	configureTopLevel(t, core.HarnessKindCodex)
+	const id = "session-1"
+	record := saveTopLevel(t, id, core.SessionStateRunning)
+	state := testRuntimeStateLoadingTheStore(t)
+	minutes := uint32(50)
+	if _, _, err := core.ConfigUpdate(func(c *core.Config) (struct{}, error) {
+		c.Advanced.IdleParkAfterMinutes = &minutes
+		return struct{}{}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	projection := core.MaterializedSessionEmpty(id)
+	projection.AppliedEventOrdinal = 9
+	projection.AppliedEventDigest = strings.Repeat("1", 64)
+	offered := func() map[string]bool {
+		t.Helper()
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return map[string]bool{
+			"live": state.offerReplacementPark(t.Context(), &loaded, id, record.Target, controller.IdleParkInsteadOfUpgrade, core.ProcessExecutor{}) != nil,
+			"dead": state.offerDeadWorkerPark(t.Context(), id, record.Target, core.ProcessExecutor{}) != nil,
+		}
+	}
+	endedAt := func(skew, ago time.Duration) {
+		t.Helper()
+		projection.LastTurnOutcome = &core.MaterializedTurnOutcome{CommandID: "first", CompletedOrdinal: 7, CompletedAtMs: time.Now().Add(skew - ago).UnixMilli(), Outcome: core.TurnOutcomeKindCompleted{StopReason: "end_turn"}}
+		if err := store.SaveMaterializedSession(&projection); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, skew := range []time.Duration{0, time.Hour, -time.Hour} {
+		for _, ago := range []time.Duration{40 * time.Minute, time.Hour} {
+			endedAt(skew, ago)
+			for _, work := range []store.WorkCompleteState{store.WorkCompleteStateOpen, store.WorkCompleteStateDismissed} {
+				decideWorkComplete(t, id, work, 7, ago)
+				for worker, got := range offered() {
+					if want := ago > 50*time.Minute; got != want {
+						t.Errorf("%s worker's clock ahead by %v, work %s ended %v ago: park offered = %v", worker, skew, work, ago, got)
+					}
+				}
+			}
+		}
+	}
+	// The daemon has not judged the last turn, so it does not know since when
+	// the work is complete.
+	endedAt(-time.Hour, 0)
+	decideWorkComplete(t, id, store.WorkCompleteStateOpen, 6, 2*time.Hour)
+	for worker, got := range offered() {
+		if got {
+			t.Errorf("%s worker: offered a park from the end of an earlier turn", worker)
+		}
 	}
 }

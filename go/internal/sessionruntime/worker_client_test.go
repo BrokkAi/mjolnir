@@ -246,7 +246,7 @@ while IFS= read -r request; do :; done
 func globalLogInIsolatedChild(t *testing.T, test string) *core.CapturedLog {
 	t.Helper()
 	log := core.NewCapturedLog()
-	if !targets.GlobalLogInIsolatedChild("worker_client::tests", test, t.TempDir(), log) {
+	if !targets.GlobalLogInIsolatedChild(t, "worker_client::tests", test, t.TempDir(), log) {
 		return nil
 	}
 	return log
@@ -552,7 +552,7 @@ func TestAMissingWorkerSocketRetriesOnTheSameShard(t *testing.T) {
 		targets.NewIsolatedTest(targets.TestName("worker_client::tests", "TestAMissingWorkerSocketRetriesOnTheSameShard")).
 			Env(child, "1").
 			IsolatedStore(t.TempDir()).
-			Run()
+			Run(t)
 		return
 	}
 	sockets, err := os.MkdirTemp("/tmp", "mj-sockets-")
@@ -5400,7 +5400,7 @@ func runIsolatedChild(t *testing.T, test string, environment map[string]string) 
 	for name, value := range environment {
 		isolated.Env(name, value)
 	}
-	output := isolated.Run()
+	output := isolated.Run(t)
 	if strings.Contains(string(output.Stdout), "--- SKIP") {
 		t.Skipf("the child skipped: %s", output.Stdout)
 	}
@@ -6956,7 +6956,7 @@ func TestBulkTransfersPreserveControlConnectionOwnership(t *testing.T) {
 		targets.NewIsolatedTest(targets.TestName("worker_client::tests", "TestBulkTransfersPreserveControlConnectionOwnership")).
 			Env(child, "1").
 			IsolatedStore(t.TempDir()).
-			Run()
+			Run(t)
 		return
 	}
 	ctx := context.Background()
