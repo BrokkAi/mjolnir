@@ -3,9 +3,11 @@ package chat
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -83,6 +85,37 @@ func BenchmarkLongConversationFrame(b *testing.B) {
 			b.ReportAllocs()
 			for width := 240; b.Loop(); width = 420 - width {
 				draw(chat, width)
+			}
+		})
+	}
+}
+
+// BenchmarkLongConversationDrag times one motion of a held scrollbar thumb,
+// before and after older history arrives (#2292).
+func BenchmarkLongConversationDrag(b *testing.B) {
+	session := longConversation("The worker keeps its journal and replays every event after a restart. ")
+	for _, history := range []bool{false, true} {
+		b.Run(fmt.Sprintf("history arrived %v", history), func(b *testing.B) {
+			chat := ChatStateFromMaterialized(session, nil, nil)
+			var older []core.ChatEntry
+			if history {
+				older = slices.Clone(chat.entries[:len(chat.entries)-client.TailSeedItems])
+				chat.entries = slices.Clone(chat.entries[len(older):])
+			}
+			drawnTranscript(chat, 240, 70)
+			geometry, ok := chat.transcriptScrollbar.pointer.Geometry()
+			if !ok {
+				b.Fatal("no scrollbar was drawn")
+			}
+			scrollbarMouse(chat, tea.MouseClickMsg{}, geometry.Thumb.Min.X, geometry.Thumb.Min.Y)
+			if history {
+				chat.entries = append(older, chat.entries...)
+				chat.invalidateRenderCache()
+			}
+			middle := geometry.Track.Min.Y + geometry.Track.Dy()/2
+			b.ReportAllocs()
+			for step := 0; b.Loop(); step++ {
+				scrollbarMouse(chat, tea.MouseMotionMsg{}, geometry.Track.Min.X, middle+step%3)
 			}
 		})
 	}

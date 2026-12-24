@@ -114,7 +114,7 @@ func TestCancelledUnfencedMoveRecoveryResolvesWithoutAWorker(t *testing.T) {
 	executor := stagedMoveExecutor()
 	executor.TestLiveness = ctlStr("dead")
 	originalLaunch := tbReadFile(t, filepath.Join(fixture.WorkerRoot, "launch.json"))
-	outcome, err := fixture.Controller.RecoverMoveManagedControlled(ctx, &admission, operation, executor, &channels.Control)
+	outcome, err := fixture.Controller.RecoverMoveManagedControlled(ctx, &admission, operation, executor, &channels.Control, LifecycleWorker{})
 	requireNoError(t, err)
 	if outcome.Outcome != "cancelled" {
 		t.Fatalf("outcome = %q", outcome.Outcome)
@@ -425,7 +425,7 @@ func TestCancelledUnfencedMoveUnreachableTargetKeepsPlacementAndFailsClosing(t *
 	defer admission.Release()
 	executor := stagedMoveExecutor()
 	executor.FailPurpose = ctlStr("read suspend record")
-	_, err = fixture.Controller.RecoverMoveManagedControlled(ctx, &admission, operation, executor, &channels.Control)
+	_, err = fixture.Controller.RecoverMoveManagedControlled(ctx, &admission, operation, executor, &channels.Control, LifecycleWorker{})
 	requireNoError(t, err)
 	if tbLoadMove(t).IsResolved() {
 		t.Fatal("the Move was resolved")
@@ -488,7 +488,7 @@ func TestRepairReleasesSettledFailedHoldButKeepsUnsettledStartedHold(t *testing.
 					t.Fatal("the legacy restart did not reconnect")
 				}
 			} else {
-				_, err := fixture.Controller.repairExistingEnvironment(ctx, core.LatchRelaySession, retainedWorkerLive{}, false, stagedMoveExecutor(), nil, ResumeWorker{})
+				_, err := fixture.Controller.repairExistingEnvironment(ctx, core.LatchRelaySession, retainedWorkerLive{}, false, stagedMoveExecutor(), nil, LifecycleWorker{})
 				requireNoError(t, err)
 			}
 			hold := tbRelayHold(t, relayRoot)
@@ -531,7 +531,7 @@ func TestRecoverCancelledFencedMovePreservesFailedAfterCommit(t *testing.T) {
 	requireNoError(t, err)
 	admission := store.SessionAdmission(core.LatchRelaySession)
 	defer admission.Release()
-	outcome, err := fixture.Controller.RecoverMoveManagedControlled(ctx, &admission, operation, stagedMoveExecutor(), &channels.Control)
+	outcome, err := fixture.Controller.RecoverMoveManagedControlled(ctx, &admission, operation, stagedMoveExecutor(), &channels.Control, LifecycleWorker{})
 	requireNoError(t, err)
 	shutdownLatchSessionManager(ctx, t, channels)
 
