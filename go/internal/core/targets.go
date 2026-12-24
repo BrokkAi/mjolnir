@@ -2105,11 +2105,11 @@ func SleepUnlessCancelled(delay time.Duration, isCancelled func() bool) bool {
 	}
 }
 
-// finishedCommand: every process executor finishes a command here: one debug
+// FinishedCommand: every process executor finishes a command here: one debug
 // line, so a slow launch or resume phase can be attributed from logs instead
 // of re-profiled by hand, and one look at a failure for a full disk on the
 // target.
-func finishedCommand(command *CommandSpec, started time.Time, status int, stdout, stderr []byte) CommandOutput {
+func FinishedCommand(command *CommandSpec, started time.Time, status int, stdout, stderr []byte) CommandOutput {
 	slog.Debug("target command finished",
 		"purpose", command.Purpose,
 		"program", command.Program,
@@ -2559,7 +2559,7 @@ func streamCommandWithStdin(
 			return CommandOutput{}, fmt.Errorf("%s exited successfully without reporting that its command started, so its input was never sent", command.Purpose)
 		}
 	}
-	return finishedCommand(command, started, status.ExitCode(), stdoutBytes, stderrBytes), nil
+	return FinishedCommand(command, started, status.ExitCode(), stdoutBytes, stderrBytes), nil
 }
 
 // CancellableProcessExecutor runs commands as local processes in their own
@@ -3344,7 +3344,7 @@ func (e CancellableProcessExecutor) captureProcess(process *exec.Cmd, command *C
 			}
 			return CommandOutput{}, fmt.Errorf("run %s for %s: %w", command.Program, command.Purpose, err)
 		}
-		return finishedCommand(command, started, captured.Status.ExitCode(), captured.Stdout, captured.Stderr), nil
+		return FinishedCommand(command, started, captured.Status.ExitCode(), captured.Stdout, captured.Stderr), nil
 	}
 	ownTree := !command.Detaches && !command.preserveChildrenOnCancel
 	child, _, stdout, stderr, err := spawnTargetChild(process, false, ownTree)
@@ -3419,7 +3419,7 @@ func (e CancellableProcessExecutor) captureProcess(process *exec.Cmd, command *C
 	if err != nil {
 		return CommandOutput{}, err
 	}
-	return finishedCommand(command, started, status.ExitCode(), stdoutBytes, stderrBytes), nil
+	return FinishedCommand(command, started, status.ExitCode(), stdoutBytes, stderrBytes), nil
 }
 
 func (e CancellableProcessExecutor) PauseDeadline() *DeadlinePause {

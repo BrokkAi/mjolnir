@@ -29,6 +29,7 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"time"
 	"unicode"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
@@ -556,6 +557,7 @@ func (p *ProcessStreamPipe) PipeCaptureStdout(source *core.CommandSpec, destinat
 		return nil, fmt.Errorf("destination stderr pipe missing: %w", err)
 	}
 
+	started := time.Now()
 	srcCmd := buildStdCommand(srcSession.Command(), p.executor.CancellationRequested)
 	srcCmd.Stdin = nil
 	srcCmd.Stdout = srcStdoutWrite
@@ -605,12 +607,13 @@ func (p *ProcessStreamPipe) PipeCaptureStdout(source *core.CommandSpec, destinat
 	hasher := sha256.New()
 	buf := make([]byte, pipeCaptureStdoutBufSize)
 	var copyErr error
+	destinationClosed := false
 	for {
 		n, readErr := srcStdoutRead.Read(buf)
 		if n > 0 {
 			hasher.Write(buf[:n])
 			if _, writeErr := dstStdinWrite.Write(buf[:n]); writeErr != nil {
-				copyErr = writeErr
+				copyErr, destinationClosed = writeErr, true
 				break
 			}
 		}
@@ -642,6 +645,18 @@ func (p *ProcessStreamPipe) PipeCaptureStdout(source *core.CommandSpec, destinat
 	dstStdoutBytes := (<-dstOutDone).data
 	dstStderrBytes := (<-dstErrDone).data
 
+	core.FinishedCommand(source, started, srcStatus.ExitCode(), nil, srcStderrBytes)
+	core.FinishedCommand(destination, started, dstStatus.ExitCode(), dstStdoutBytes, dstStderrBytes)
+
+	destinationFailure := func() error {
+		return fmt.Errorf("daemon-stream destination write failed (%s): %s",
+			client.ExitStatusDisplay(dstStatus), strings.TrimSpace(core.LossyUTF8(dstStderrBytes)))
+	}
+	// The source was killed because the destination stopped reading, so the
+	// destination's failure is the cause.
+	if destinationClosed && !dstStatus.Success() {
+		return nil, destinationFailure()
+	}
 	if !srcStatus.Success() {
 		return nil, fmt.Errorf("daemon-stream source read failed (%s): %s",
 			client.ExitStatusDisplay(srcStatus), strings.TrimSpace(core.LossyUTF8(srcStderrBytes)))
@@ -656,8 +671,7 @@ func (p *ProcessStreamPipe) PipeCaptureStdout(source *core.CommandSpec, destinat
 		}
 	}
 	if !dstStatus.Success() {
-		return nil, fmt.Errorf("daemon-stream destination write failed (%s): %s",
-			client.ExitStatusDisplay(dstStatus), strings.TrimSpace(core.LossyUTF8(dstStderrBytes)))
+		return nil, destinationFailure()
 	}
 	return dstStdoutBytes, nil
 }

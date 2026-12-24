@@ -63,6 +63,8 @@ func assertOnlyFullHost(t *testing.T, want string) {
 
 // A direct transfer is one command on one host that runs another over ssh, so
 // both hosts' errors arrive as that command's stderr.
+// The daemon stream runs one command on each host; when the destination stops
+// reading, the source is killed, and the destination's error is the cause.
 func TestMoveTransferRecordsAFullDiskAgainstTheHostThatReportedIt(t *testing.T) {
 	routes := map[string]func(source, destination *core.TargetsTargetLocator, peer *DirectPeerConfig) error{
 		"push": func(source, destination *core.TargetsTargetLocator, peer *DirectPeerConfig) error {
@@ -72,6 +74,10 @@ func TestMoveTransferRecordsAFullDiskAgainstTheHostThatReportedIt(t *testing.T) 
 		"pull": func(source, destination *core.TargetsTargetLocator, peer *DirectPeerConfig) error {
 			_, _, err := tryDirectPull(source, "/src.zip", destination, "/dst.zip", strings.Repeat("a", 64), core.ProcessExecutor{}, peer, nil)
 			return err
+		},
+		"daemon-stream": func(source, destination *core.TargetsTargetLocator, peer *DirectPeerConfig) error {
+			pipe := NewProcessStreamPipe(core.ProcessExecutor{})
+			return TransferDaemonStreamWithWorker(source, "/src.zip", destination, "/dst.zip", strings.Repeat("a", 64), peer, &pipe)
 		},
 	}
 	for route, transfer := range routes {
