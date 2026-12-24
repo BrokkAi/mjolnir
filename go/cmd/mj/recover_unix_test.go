@@ -89,7 +89,8 @@ func TestRecoverAdoptsARenamedTargetsWorkerAndSaysWhatItGuessed(t *testing.T) {
 			warned, adopting := test.chosen, ""
 			if test.warning != "" {
 				warned += fmt.Sprintf(test.warning, "box-a") + "note: if a target's workspace_prefix has changed, put the old value back before you adopt the worker\n"
-				adopting = fmt.Sprintf(test.warning, "box-b")
+				adopting = "warning: worker " + sessionID + " recorded no usable workspace. Mjolnir assumed /srv/" + sessionID +
+					", from the workspace_prefix that target box-b had when the worker was adopted. If the session was created with another prefix, closing it leaves its real workspace behind.\n"
 			}
 			if stderr != warned {
 				t.Errorf("scan warned %q, want %q", stderr, warned)
@@ -143,6 +144,13 @@ func TestRecoverAdoptRepeatsAWorkspaceGuessThatNoClientRead(t *testing.T) {
 	if err == nil || !installed {
 		t.Fatalf("the client left after installation %v: %v", installed, err)
 	}
+	// A stopped daemon can no longer finish the first adoption.
+	stop := ownTestDaemons(mjCommand(t, "--instance", "upgrade-test", "daemon", "stop"))
+	setEnv(stop, "MJ_DATA_DIR", filepath.Join(root, "data"))
+	setEnv(stop, "MJ_CONFIG_DIR", filepath.Join(root, "config"))
+	if output := runCaptured(t, stop); !output.Status.Success() {
+		t.Fatalf("stop the daemon: %s", output.Stderr)
+	}
 	if err := os.Remove(hold); err != nil {
 		t.Fatal(err)
 	}
@@ -159,8 +167,9 @@ func TestRecoverAdoptRepeatsAWorkspaceGuessThatNoClientRead(t *testing.T) {
 	stdout, stderr, ok := recover("adopt", "--session", sessionID, "--target", "box")
 
 	want := "adopted worker " + sessionID + "; reattaching\nwarning: worker " + sessionID +
-		" recorded no usable workspace. Mjolnir assumes /srv/" + sessionID + ","
-	if !ok || stdout != "adopted worker "+sessionID+"\n" || !strings.HasPrefix(stderr, want) {
+		" recorded no usable workspace. Mjolnir assumed /srv/" + sessionID +
+		", from the workspace_prefix that target box had when the worker was adopted. If the session was created with another prefix, closing it leaves its real workspace behind.\n"
+	if !ok || stdout != "adopted worker "+sessionID+"\n" || !strings.HasSuffix(stderr, want) {
 		t.Errorf("the retry printed %q and warned %q, want %q", stdout, stderr, want)
 	}
 }
