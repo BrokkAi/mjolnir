@@ -3237,6 +3237,7 @@ type ProjectionPage struct {
 	// as Rust's BTreeMap iterates.
 	pendingTranscript map[string]*pendingTranscriptMutation
 	pendingTurns      []core.MaterializedTurnOutcome
+	pendingQuietTurns []core.MaterializedTurnOutcome
 	// usageConfiguration: configuration changes are coalesced for the
 	// session, but selection is captured at each turn start before later
 	// events can overwrite it.
@@ -3464,6 +3465,12 @@ func (p *ProjectionPage) Apply(eventOrdinal uint64, previousEventDigest string, 
 		p.pendingTurns = append(p.pendingTurns, outcome)
 		p.pending.LastTurnOutcome = &outcome
 	}
+	if turn := mutation.QuietTurn; turn != nil {
+		if err := recordTurnSelectionAt(p.transaction, sessionID, turn.Outcome.CommandID, &p.usageConfiguration, &turn.StartedAtMs); err != nil {
+			return 0, err
+		}
+		p.pendingQuietTurns = append(p.pendingQuietTurns, turn.Outcome)
+	}
 	if mutation.LastCommandResult != nil {
 		result := *mutation.LastCommandResult
 		p.pending.LastCommandResult = &result
@@ -3621,6 +3628,17 @@ func (p *ProjectionPage) Flush() error {
 		}
 		if _, err := tx.Exec("INSERT OR REPLACE INTO session_turn_usage(session_id, command_id, completed_ordinal, turn_start_position, body) VALUES (?1, ?2, ?3, ?4, ?5)",
 			sessionID, turn.CommandID, turn.CompletedOrdinal, turn.TurnStartPosition, body); err != nil {
+			return err
+		}
+	}
+	for i := range p.pendingQuietTurns {
+		turn := &p.pendingQuietTurns[i]
+		body, err := serializeTurnOutcome(turn)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec("INSERT OR REPLACE INTO session_quiet_turn_usage(session_id, command_id, completed_ordinal, body) VALUES (?1, ?2, ?3, ?4)",
+			sessionID, turn.CommandID, turn.CompletedOrdinal, body); err != nil {
 			return err
 		}
 	}

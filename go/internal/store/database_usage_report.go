@@ -17,12 +17,12 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// reportTurnsSQL matches the expressions indexed by migration 125. Read the
-// selected time window once, regardless of how many historical descendants
-// its roots retain.
+// reportTurnsSQL matches the expressions indexed by migration 125 and, for
+// quiet turns, by quietTurnUsageRevision. Read the selected time window once,
+// regardless of how many historical descendants its roots retain.
 const reportTurnsSQL = `SELECT u.session_id, u.body, s.model, s.effort, s.profile,
             COALESCE(s.category, a.category), a.kind, s.model_identity, s.harness_kind
-    FROM session_turn_usage u
+    FROM ` + tokenUsageRows + ` u
     LEFT JOIN session_turn_selections s USING(session_id, command_id)
     LEFT JOIN subagent_accounting a ON a.child_session_id=u.session_id
     WHERE json_extract(u.body, '$.completed_at_ms') >= ?1

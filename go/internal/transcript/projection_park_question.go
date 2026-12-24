@@ -9,8 +9,9 @@ import (
 // The park question's turn is in the conversation but is not the session's: as
 // long as the agent only answers, the projection starts no turn, publishes no
 // outcome and keeps the reply, so nothing that reads those can alert, count or
-// reorder. The worker marks the events; the first tool call that does more
-// carries core.ParkWork, and from there the turn is projected like any other.
+// reorder. What the turn used is recorded apart, for the usage reports alone.
+// The worker marks the events; the first tool call that does more carries
+// core.ParkWork, and from there the turn is projected like any other.
 
 // ofParkQuestion is whether event belongs to a park question's turn, quiet or
 // not. The worker puts the question's ID on every event of its turn.
@@ -61,15 +62,21 @@ func projectParkWork(index *ProjectionIndex, work *core.ParkWork, mutation *core
 }
 
 // endParkQuestion ends a question's turn that did nothing but answer, or that
-// failed before it did more. Nobody waits for it, so it leaves no outcome; the
-// worker's log has the failure.
-func endParkQuestion(index *ProjectionIndex, event *core.RelayEvent, commandID string, mutation *core.MaterializedSessionMutation) {
+// failed before it did more. Nobody waits for it, so its outcome is a quiet turn
+// and not the session's last; the worker's log has the failure. A question that
+// never started used nothing and leaves none.
+func endParkQuestion(index *ProjectionIndex, event *core.RelayEvent, commandID string, outcome core.MaterializedTurnOutcome, mutation *core.MaterializedSessionMutation) {
 	mutation.CompletedCommands = append(mutation.CompletedCommands, core.MaterializedCompletedCommand{CommandID: commandID, TerminalOrdinal: event.Ordinal})
 	question := index.get(parkQuestionItemID(commandID))
 	if question == nil {
 		return
 	}
 	start := question.Position
+	outcome.CommandID = commandID
+	outcome.TurnStartPosition = &start
+	outcome.CompletedOrdinal = event.Ordinal
+	outcome.CompletedAtMs = event.RecordedAtMs
+	mutation.QuietTurn = &core.MaterializedQuietTurn{StartedAtMs: question.CreatedAtMs, Outcome: outcome}
 	settleForegroundTools(index, mutation, &start, event)
 	closeStreams(index, mutation, event.RecordedAtMs)
 }
