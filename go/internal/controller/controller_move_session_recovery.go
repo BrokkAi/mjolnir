@@ -13,7 +13,8 @@ import (
 	"os"
 	"reflect"
 	"slices"
-	"sync/atomic"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -322,13 +323,113 @@ func SpawnEC2GrantReconcileBackground(ctx context.Context, activeOperationIDs ma
 	})
 }
 
-var moveKeyCleanupRunning atomic.Bool
+// moveKeyFailureLevel chooses how loudly one failure to clean up a grant is
+// logged.
+type moveKeyFailureLevel = func(key *core.GrantedMoveKey, message, failure string) slog.Level
 
-type moveKeyCleanupGuard struct{}
+// moveKeyCleanupLoop is the daemon's one credential cleanup loop. A request
+// that arrives while it runs makes it look once more before it ends, so a
+// request is never lost to a loop that is just ending.
+type moveKeyCleanupLoop struct {
+	mu        sync.Mutex
+	running   bool
+	requested bool
+	// Only the running loop uses cleanup.
+	cleanup moveKeyCleanup
+}
 
-// Rust: `Drop::drop`.
-func (m *moveKeyCleanupGuard) Drop() {
-	moveKeyCleanupRunning.Store(false)
+var daemonMoveKeyCleanup moveKeyCleanupLoop
+
+// request reports whether the caller must start the loop.
+func (l *moveKeyCleanupLoop) request() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.running {
+		l.requested = true
+		return false
+	}
+	l.running = true
+	l.cleanup.failures = core.FailureLog{}
+	return true
+}
+
+// settle ends the loop unless there was another request.
+func (l *moveKeyCleanupLoop) settle() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.running, l.requested = l.requested, false
+	return !l.running
+}
+
+// moveKeyCleanup is what the credential cleanup remembers between passes.
+type moveKeyCleanup struct {
+	// failures is what this run of the loop reported.
+	failures core.FailureLog
+	// tried is the grants this daemon tried on hosts outside the configuration.
+	tried []core.GrantedMoveKey
+}
+
+// pass tries to revoke every pending grant and returns how many to retry.
+//
+// A grant is forgotten only when it was revoked, or when its EC2 instance is
+// confirmed terminated. A host that left the configuration may still be running
+// with the key installed, so it is tried once and its grant stays in the store
+// until the host is configured again or the next daemon starts.
+func (m *moveKeyCleanup) pass(executor core.CommandExecutor) (int, error) {
+	operations, err := store.LoadMoveOperations()
+	if err != nil {
+		return 0, err
+	}
+	operations = slices.DeleteFunc(operations, func(operation core.MoveOperation) bool {
+		return operation.IsActive() || len(operation.GrantedKeys) == 0
+	})
+	if len(operations) == 0 {
+		return 0, nil
+	}
+	controller, err := ControllerLoad()
+	if err != nil {
+		return 0, err
+	}
+	retry := 0
+	for index := range operations {
+		operation := &operations[index]
+		operation.GrantedKeys = slices.DeleteFunc(operation.GrantedKeys, func(key core.GrantedMoveKey) bool {
+			return !moveKeyHostConfigured(&key, &controller.Config) &&
+				slices.ContainsFunc(m.tried, func(tried core.GrantedMoveKey) bool { return reflect.DeepEqual(tried, key) })
+		})
+		cause := map[string]string{}
+		controller.CleanupMoveGrantedKeys(operation, executor, func(key *core.GrantedMoveKey, message, failure string) slog.Level {
+			if !moveKeyHostConfigured(key, &controller.Config) {
+				// The one warning below reports it with the way to act on it.
+				cause[key.Host+" "+key.Comment] = failure
+				return slog.LevelDebug
+			}
+			return m.failures.Level(strings.Join([]string{message, key.Host, key.Comment, failure}, "\n"))
+		})
+		for _, key := range operation.GrantedKeys {
+			if moveKeyHostConfigured(&key, &controller.Config) {
+				retry++
+				continue
+			}
+			m.tried = append(m.tried, key)
+			authorizedKeys := ""
+			if key.AuthorizedKeysPath != nil {
+				authorizedKeys = *key.AuthorizedKeysPath
+			}
+			slog.Warn("a host that left the configuration still holds a temporary Move SSH grant; it is tried again when the host is configured again or the daemon restarts. To remove it by hand, delete the line that ends with key_comment",
+				"session_id", operation.Selection.SessionID, "host", key.Host, "authorized_keys", authorizedKeys, "key_comment", key.Comment, "error", cause[key.Host+" "+key.Comment])
+		}
+	}
+	return retry, nil
+}
+
+func moveKeyHostConfigured(key *core.GrantedMoveKey, config *core.Config) bool {
+	destination := key.Host
+	if key.SSHTarget != nil {
+		// Host can be the private address one EC2 host reaches another at.
+		destination = key.SSHTarget.Destination
+	}
+	return sshDestinationConfigured(destination, config)
 }
 
 // Spawn a non-admitted background exponential-backoff retry task that revokes
@@ -337,59 +438,42 @@ func (m *moveKeyCleanupGuard) Drop() {
 //
 // Only non-active (`Completed | Failed | Cancelled`) moves are touched so an
 // in-flight transfer's keys are never revoked mid-stream. At most one loop
-// runs per daemon; it exits once no non-active move has remaining keys.
+// runs per daemon; it exits once no configured host has remaining keys, and
+// starts again when the configuration gains a machine.
 func SpawnMoveKeyCleanupBackground() {
-	if !moveKeyCleanupRunning.CompareAndSwap(false, true) {
+	if !daemonMoveKeyCleanup.request() {
 		return
 	}
 	spawnMoveBackground("ephemeral Move SSH credential cleanup", func() {
-		guard := moveKeyCleanupGuard{}
-		defer guard.Drop()
+		cleanup := &daemonMoveKeyCleanup.cleanup
 		backoff := moveBackgroundInitialBackoff
 		for {
 			type outcome struct {
-				remaining int
-				err       error
+				retry int
+				err   error
 			}
 			joined, joinErr := core.SpawnBlocking(func() outcome {
-				operations, err := store.LoadMoveOperations()
-				if err != nil {
-					return outcome{err: err}
-				}
-				var pending []core.MoveOperation
-				for _, operation := range operations {
-					if !operation.IsActive() && len(operation.GrantedKeys) != 0 {
-						pending = append(pending, operation)
-					}
-				}
-				if len(pending) == 0 {
-					return outcome{}
-				}
-				controller, err := ControllerLoad()
-				if err != nil {
-					return outcome{err: err}
-				}
-				executor := core.ProcessExecutor{}
-				remaining := 0
-				for index := range pending {
-					controller.CleanupMoveGrantedKeys(&pending[index], executor)
-					remaining += len(pending[index].GrantedKeys)
-				}
-				return outcome{remaining: remaining}
+				retry, err := cleanup.pass(core.ProcessExecutor{})
+				return outcome{retry, err}
 			}).Join(context.Background())
 			switch {
 			case joinErr != nil:
 				slog.Warn("ephemeral Move SSH credential cleanup task panicked", "error", joinErr)
-				return
-			case joined.err == nil && joined.remaining == 0:
-				slog.Debug("ephemeral Move SSH credential cleanup settled")
-				return
+				if daemonMoveKeyCleanup.settle() {
+					return
+				}
+			case joined.err == nil && joined.retry == 0:
+				if daemonMoveKeyCleanup.settle() {
+					slog.Debug("ephemeral Move SSH credential cleanup settled")
+					return
+				}
+				continue
 			case joined.err == nil:
-				slog.Info("ephemeral Move SSH credential cleanup has unreachable hosts; retrying",
-					"remaining_keys", joined.remaining,
+				slog.Debug("ephemeral Move SSH credential cleanup has unreachable hosts; retrying",
+					"remaining_keys", joined.retry,
 					"backoff_secs", int64(backoff/time.Second))
 			default:
-				slog.Warn("ephemeral Move SSH credential cleanup error; retrying",
+				slog.Log(context.Background(), cleanup.failures.Level(joined.err.Error()), "ephemeral Move SSH credential cleanup error; retrying",
 					"error", joined.err,
 					"backoff_secs", int64(backoff/time.Second))
 			}

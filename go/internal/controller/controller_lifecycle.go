@@ -4024,7 +4024,7 @@ func (c *Controller) revokeRetiredMoveCredentials(retired *store.RetiredHarnessS
 			}
 		}
 	}
-	remaining := cleanupInterruptedMoveCredentials(operationID, grantedKeys, candidates, executor)
+	remaining := cleanupInterruptedMoveCredentials(operationID, grantedKeys, candidates, executor, nil)
 	var revoked []core.GrantedMoveKey
 	for _, key := range grantedKeys {
 		if !slices.ContainsFunc(remaining, func(left core.GrantedMoveKey) bool { return reflect.DeepEqual(left, key) }) {

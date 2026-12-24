@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/setup"
@@ -107,6 +108,8 @@ func run(ctx context.Context, state *RuntimeState, cancellation context.Context)
 			return nil
 		case <-requested:
 		case <-gained:
+			// A host that returned can still hold a temporary Move key.
+			controller.SpawnMoveKeyCleanupBackground()
 			// The configuration gained a machine (installConfig): ask it what
 			// it runs, as a picker opening would.
 			if err := state.requestAvailabilityCheck(); err != nil {

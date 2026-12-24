@@ -351,7 +351,7 @@ func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core
 		}
 		return core.OperationCancelled("Move was cancelled before source interruption; source retained and sub-agent requests reopened")
 	case core.RecoveryContinuationResumeDestination:
-		c.CleanupMoveGrantedKeys(operation, executor)
+		c.CleanupMoveGrantedKeys(operation, executor, nil)
 		if !core.DestinationQueueMayContinue(operation) {
 			return core.OperationCancelled("Move was cancelled; ready destination retained")
 		}
@@ -361,7 +361,7 @@ func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core
 		RestoreMoveQueueHold(operation)
 		return c.admitMoveQueue(ctx, operation, executor)
 	case core.RecoveryContinuationAdoptReadyDestination, core.RecoveryContinuationReadyDestinationMismatch:
-		c.CleanupMoveGrantedKeys(operation, executor)
+		c.CleanupMoveGrantedKeys(operation, executor, nil)
 		if *continuation != core.RecoveryContinuationAdoptReadyDestination {
 			return errors.New("ready destination does not match the move intent")
 		}
@@ -379,7 +379,7 @@ func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core
 		}
 		return c.admitMoveQueue(ctx, operation, executor)
 	case core.RecoveryContinuationRollBackDestination:
-		c.CleanupMoveGrantedKeys(operation, executor)
+		c.CleanupMoveGrantedKeys(operation, executor, nil)
 		if operation.RecoverySession == nil {
 			return errors.New("move lacks its stopped recovery identity; retain resources for inspection")
 		}

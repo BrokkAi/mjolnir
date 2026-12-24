@@ -955,12 +955,45 @@ func PlacementNoLongerConfigured(locator core.TargetLocator, targetTemplateID st
 		_, configured := config.Machines[machine]
 		return !configured
 	}
+	return !sshHostConfigured(host, config)
+}
+
+func sshHostConfigured(host string, config *core.Config) bool {
 	for _, candidate := range config.Machines {
 		if ssh, ok := candidate.(core.MachineSsh); ok && ssh.SSH.Host == host {
-			return false
+			return true
 		}
 	}
-	return true
+	return false
+}
+
+// sshDestinationConfigured reports whether the configuration can still name the
+// machine at an SSH destination. It does not list the instances of an EC2
+// launch template, so a destination with a template's login user counts, and so
+// does one that records no user.
+func sshDestinationConfigured(destination string, config *core.Config) bool {
+	user, host, found := directRsplitOnce(destination, '@')
+	if !found {
+		user, host = "", destination
+	}
+	if sshHostConfigured(host, config) {
+		return true
+	}
+	for _, candidate := range config.Machines {
+		if template, ok := candidate.(core.MachineAwsEc2); ok && (user == "" || template.SSHUser == user) {
+			return true
+		}
+	}
+	return false
+}
+
+// sshTargetEc2Terminated reports whether ssh reached an EC2 instance that is
+// confirmed terminated. Housekeeping rows keep only this SSH destination, whose
+// key names the instance. Nothing else proves that a host is gone: a host that
+// left the configuration can still be running.
+func sshTargetEc2Terminated(ssh *core.SshTarget) bool {
+	instance, found := core.LookupEc2HostForLocator(&core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: ssh})
+	return found && instance.ConfirmedTerminated
 }
 
 func TargetAvailability(controller *Controller, sessionID string, executor core.CommandExecutor) (targets.TargetAvailability, error) {

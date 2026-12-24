@@ -16,6 +16,7 @@ package controller
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -1124,8 +1125,17 @@ func stageMode0600File(executor core.CommandExecutor, host *core.TargetsTargetLo
 // pending. Local-only keys fall back to local file removal.
 //
 // Returns the subset of keys whose remote cleanup failed so callers can retain
-// them for retry if a host was unreachable.
-func cleanupInterruptedMoveCredentials(operationID string, grantedKeys []core.GrantedMoveKey, candidateTargets []*core.TargetsTargetLocator, executor core.CommandExecutor) []core.GrantedMoveKey {
+// them for retry if a host was unreachable. A caller that retries passes
+// levelOf to choose how loudly each failure is logged; nil warns every time.
+func cleanupInterruptedMoveCredentials(operationID string, grantedKeys []core.GrantedMoveKey, candidateTargets []*core.TargetsTargetLocator, executor core.CommandExecutor, levelOf moveKeyFailureLevel) []core.GrantedMoveKey {
+	report := func(key *core.GrantedMoveKey, message, failure string, attributes ...any) {
+		level := slog.LevelWarn
+		if levelOf != nil {
+			level = levelOf(key, message, failure)
+		}
+		attributes = append([]any{"operation_id", operationID, "host", key.Host}, attributes...)
+		slog.Log(context.Background(), level, message, attributes...) //nolint:sloglint // the callers pass constants
+	}
 	remaining := []core.GrantedMoveKey{}
 	for _, key := range grantedKeys {
 		var host *core.TargetsTargetLocator
@@ -1143,13 +1153,17 @@ func cleanupInterruptedMoveCredentials(operationID string, grantedKeys []core.Gr
 		}
 		if host == nil {
 			if key.AuthorizedKeysPath != nil || key.WorkerBin != nil {
-				slog.Warn("cannot resolve the host for a pending Move SSH grant",
-					"operation_id", operationID,
-					"host", key.Host)
+				report(&key, "cannot resolve the host for a pending Move SSH grant", "cannot resolve the host")
 				remaining = append(remaining, key)
 			} else {
 				CleanupLocalMoveKeyFiles([]core.GrantedMoveKey{key})
 			}
+			continue
+		}
+		if sshTargetEc2Terminated(host.SSH) {
+			// The grant and its files ended with the instance, and another
+			// machine can hold the address now.
+			slog.Info("forgot a Move SSH grant on a terminated EC2 host", "operation_id", operationID, "host", key.Host)
 			continue
 		}
 		keyOperationID := operationID
@@ -1172,17 +1186,11 @@ func cleanupInterruptedMoveCredentials(operationID string, grantedKeys []core.Gr
 			switch {
 			case err != nil:
 				ok = false
-				slog.Warn("failed to revoke temporary Move authorized_keys entry during recovery",
-					"operation_id", operationID,
-					"host", key.Host,
-					"error", err)
+				report(&key, "failed to revoke temporary Move authorized_keys entry during recovery", err.Error(), "error", err)
 			case output.Status != 0:
 				ok = false
-				slog.Warn("failed to revoke temporary Move authorized_keys entry during recovery",
-					"operation_id", operationID,
-					"host", key.Host,
-					"status", output.Status,
-					"stderr", strings.TrimSpace(core.LossyUTF8(output.Stderr)))
+				stderr := strings.TrimSpace(core.LossyUTF8(output.Stderr))
+				report(&key, "failed to revoke temporary Move authorized_keys entry during recovery", stderr, "status", output.Status, "stderr", stderr)
 			}
 		}
 		stageFiles := []string{}
@@ -1200,17 +1208,11 @@ func cleanupInterruptedMoveCredentials(operationID string, grantedKeys []core.Gr
 			switch {
 			case err != nil:
 				ok = false
-				slog.Warn("failed to remove temporary Move SSH files during recovery",
-					"operation_id", operationID,
-					"host", key.Host,
-					"error", err)
+				report(&key, "failed to remove temporary Move SSH files during recovery", err.Error(), "error", err)
 			case output.Status != 0:
 				ok = false
-				slog.Warn("failed to remove temporary Move SSH files during recovery",
-					"operation_id", operationID,
-					"host", key.Host,
-					"status", output.Status,
-					"stderr", strings.TrimSpace(core.LossyUTF8(output.Stderr)))
+				stderr := strings.TrimSpace(core.LossyUTF8(output.Stderr))
+				report(&key, "failed to remove temporary Move SSH files during recovery", stderr, "status", output.Status, "stderr", stderr)
 			}
 		}
 		if !ok {

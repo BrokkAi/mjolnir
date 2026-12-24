@@ -84,7 +84,7 @@ type capacityProbeState struct {
 	outages  map[string]*capacityOutage
 	// localStorage is the free-space probe of this machine, which can fail
 	// while CPU and memory still publish.
-	localStorage failureLog
+	localStorage core.FailureLog
 }
 
 // capacityOutage is one target's run of failed probes. It ends when a probe
@@ -93,28 +93,12 @@ type capacityOutage struct {
 	target     core.DeploymentCapacityTarget
 	generation uint64
 	since      time.Time
-	log        failureLog
+	log        core.FailureLog
 	// failures and skipRounds are the wait, counted in timer rounds. A refresh
 	// or a launch on the host restarts it; the failures already reported stay
 	// reported.
 	failures   int
 	skipRounds int
-}
-
-// failureLog reports each distinct failure of one operation once until the
-// operation succeeds. A dead host can alternate between two errors, such as
-// SSH's own timeout and the probe's, so the last error alone is not enough.
-type failureLog struct{ reported map[string]struct{} }
-
-func (l *failureLog) level(text string) slog.Level {
-	if _, known := l.reported[text]; known {
-		return slog.LevelDebug
-	}
-	if l.reported == nil {
-		l.reported = map[string]struct{}{}
-	}
-	l.reported[text] = struct{}{}
-	return slog.LevelWarn
 }
 
 // admitRound reports whether a timer round probes the target, and counts the
@@ -174,7 +158,7 @@ func (s *capacityProbeState) settle(target core.DeploymentCapacityTarget, genera
 		outage.skipRounds = int(delay/CapacityPollInterval) - 1
 	}
 	text := err.Error()
-	slog.Log(context.Background(), outage.log.level(text), "capacity probe failed", "target_id", target.ID, "error", text,
+	slog.Log(context.Background(), outage.log.Level(text), "capacity probe failed", "target_id", target.ID, "error", text,
 		"retry_in_ms", uint64(time.Duration(outage.skipRounds+1)*CapacityPollInterval/time.Millisecond))
 }
 
@@ -185,9 +169,8 @@ func (s *capacityProbeState) settleLocalStorage(err error) {
 	defer s.mu.Unlock()
 	if err != nil {
 		text := errorChainText(err)
-		slog.Log(context.Background(), s.localStorage.level(text), "local free-space probe failed", "error", text)
-	} else if s.localStorage.reported != nil {
-		s.localStorage.reported = nil
+		slog.Log(context.Background(), s.localStorage.Level(text), "local free-space probe failed", "error", text)
+	} else if s.localStorage.Succeeded() {
 		slog.Info("local free-space probe answered again")
 	}
 }

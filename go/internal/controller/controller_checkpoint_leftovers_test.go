@@ -310,6 +310,7 @@ func TestAnUnreachableHostIsSkippedUntilItsBackoffExpires(t *testing.T) {
 	}
 	installIsolatedWriter(t)
 	clearHostSweepBackoffForTest()
+	writeCleanupConfig(t, "a.example", "b.example")
 	start := time.Now()
 	after := func(seconds int64) time.Time { return start.Add(time.Duration(seconds) * time.Second) }
 	leftoverRecordOverdue(t, "sess-a1", "a.example", start)

@@ -422,7 +422,7 @@ func (c *Controller) finishMoveResultWithSubagentRecovery(ctx context.Context, a
 // entries and staged private-key/`known_hosts` files) still recorded on
 // `operation.granted_keys`, and persist the updated key list when entries
 // are cleared.
-func (c *Controller) CleanupMoveGrantedKeys(operation *core.MoveOperation, executor core.CommandExecutor) {
+func (c *Controller) CleanupMoveGrantedKeys(operation *core.MoveOperation, executor core.CommandExecutor, levelOf moveKeyFailureLevel) {
 	if len(operation.GrantedKeys) == 0 {
 		return
 	}
@@ -458,6 +458,7 @@ func (c *Controller) CleanupMoveGrantedKeys(operation *core.MoveOperation, execu
 		operation.GrantedKeys,
 		backendTargets,
 		executor,
+		levelOf,
 	)
 	if len(remaining) != len(operation.GrantedKeys) {
 		var revoked []core.GrantedMoveKey
