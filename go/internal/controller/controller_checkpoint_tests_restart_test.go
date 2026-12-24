@@ -20,6 +20,14 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
+func preparedRestart(t *testing.T, ctx context.Context, c *Controller, executor core.CommandExecutor) LifecycleWorker {
+	t.Helper()
+	p := c.PrepareRestartWorker(ctx, core.LatchRelaySession, executor)
+	requireNoError(t, p.Err)
+	t.Cleanup(p.Close)
+	return LifecycleWorker{Prepared: p, Request: errors.New("unexpected restart preparation request")}
+}
+
 // Hard-won: #1769: `mj restart` refused busy workers with suspend-upgrade wording
 // and reused suspend's swap admission label.
 func TestRestartSessionWorkerUsesRestartAdmissionAndBusyRefusal(t *testing.T) {
@@ -61,8 +69,9 @@ func TestRestartSessionWorkerUsesRestartAdmissionAndBusyRefusal(t *testing.T) {
 		barrierLease.Release()
 
 		executor := newRestartCheckpointExecutor(t, true, "")
+		worker := preparedRestart(t, ctx, &controller, executor)
 		restartError := controller.RestartSessionWorker(ctx, &admission, core.LatchRelaySession, executor, &channels.Control, true,
-			func() { panic("busy worker must not accept restart") })
+			func() { panic("busy worker must not accept restart") }, worker)
 		if restartError == nil {
 			t.Fatal("busy worker must refuse restart")
 		}
@@ -86,7 +95,7 @@ func TestRestartSessionWorkerUsesRestartAdmissionAndBusyRefusal(t *testing.T) {
 		if strings.Contains(message, "suspend") || strings.Contains(message, "upgrade older worker") {
 			t.Fatalf("%s", message)
 		}
-		if labels := executor.endResumableLabels(); !slices.Equal(labels, []string{"prepare worker restart"}) {
+		if labels := executor.endResumableLabels(); len(labels) != 0 {
 			t.Fatalf("end resumable labels = %v", labels)
 		}
 
@@ -97,7 +106,7 @@ func TestRestartSessionWorkerUsesRestartAdmissionAndBusyRefusal(t *testing.T) {
 		swapCheck := make(chan error, 1)
 		go func() {
 			swapCheck <- controller.RestartSessionWorker(ctx, &admission, core.LatchRelaySession, executor, &channels.Control, false,
-				func() { panic("busy worker must not accept restart") })
+				func() { panic("busy worker must not accept restart") }, worker)
 		}()
 		sawRestartSwap := false
 		deadline := time.Now().Add(10 * time.Second)
@@ -147,7 +156,7 @@ func TestRestartSessionWorkerUsesRestartAdmissionAndBusyRefusal(t *testing.T) {
 		if !strings.Contains(suspendRefusal.Message(), "cannot upgrade older worker before suspend: worker is not idle") {
 			t.Fatalf("%s", suspendRefusal.Message())
 		}
-		wantLabels := []string{"prepare worker restart", "prepare worker restart", "prepare worker upgrade for suspend"}
+		wantLabels := []string{"prepare worker upgrade for suspend"}
 		if labels := executor.endResumableLabels(); !slices.Equal(labels, wantLabels) {
 			t.Fatalf("end resumable labels = %v, want %v", labels, wantLabels)
 		}
