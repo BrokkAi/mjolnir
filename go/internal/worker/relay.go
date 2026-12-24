@@ -499,6 +499,9 @@ type DurableRelay struct {
 	// (SubagentEndpoint). Nil while no queue is open. It takes the queue's
 	// lock, which is taken after this owner, never before.
 	unfinishedToolRequests func() int
+	// parkBarrier is the command ID of the park reservation granted last, whose
+	// barrier may have ended since. Empty when this worker granted none.
+	parkBarrier string
 	// idleFloorMs is the earliest instant from which a park counts idle time:
 	// when this worker opened its relay, so a session that was just started or
 	// woken is not parked for what it did not do before, and later the end of

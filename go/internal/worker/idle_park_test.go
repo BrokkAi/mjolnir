@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -275,5 +276,81 @@ func TestAParkIsRefusedWhenAToolRequestArrivesWhileProcessesAreListed(t *testing
 	})
 	if ordinal != nil || !strings.Contains(refused, "tool request") || parkHasBarrier(relay) {
 		t.Fatalf("ordinal %v, refused %q", ordinal, refused)
+	}
+}
+
+// A tool request can also arrive after the park was granted, before or after
+// its barrier is ready. It ends the park, and what waited behind the barrier
+// goes on once the connection that asked for the park has ended.
+func TestAToolRequestEndsAGrantedPark(t *testing.T) {
+	for _, ready := range []bool{false, true} {
+		t.Run(fmt.Sprintf("ready=%v", ready), func(t *testing.T) {
+			root := t.TempDir()
+			relay := NewRelayCell(readySuspendRelay(t, root))
+			defer relay.Close()
+			queue := parkTestQueue(relay, root)
+			if ordinal, refused := requestPark(t, relay, "park-command", 0, parkNoProcesses); ordinal == nil {
+				t.Fatal(refused)
+			}
+			if ready {
+				rtMust(claimPendingForDispatch(relay, true, 1, nil))
+			}
+			relay.Write(func(owner *DurableRelay) { submitRelay(owner, "waiting-command", prompt("next")) })
+			parkTestRequest(t, queue, "listing", core.SubagentToolActionListAgents{})
+			if !parkHasBarrier(relay) {
+				t.Fatal("a request that changes nothing ended the park")
+			}
+			parkTestRequest(t, queue, "decision", core.SubagentToolActionProposeDecision{})
+			if parkHasBarrier(relay) || queue.unfinishedEffects() != 1 {
+				t.Fatalf("the park goes on beside %d unfinished request(s)", queue.unfinishedEffects())
+			}
+			if ordinal, refused := requestPark(t, relay, "again-command", 0, parkNoProcesses); ordinal != nil {
+				t.Fatalf("parked again: %v %q", ordinal, refused)
+			}
+			wake := newDispatchWakeChannel()
+			rtNoErr(releaseCheckpointBarriers(relay, wake, map[string]struct{}{"park-command": {}}))
+			select {
+			case <-wake.receive():
+			default:
+				t.Fatal("nothing wakes the dispatcher for the prompt behind the barrier")
+			}
+			if claim := rtMust(claimPendingForDispatch(relay, true, 1, nil)); len(claim.pending) != 1 || claim.pending[0].relayCommand.CommandID != "waiting-command" {
+				t.Fatalf("claimed %#v", claim.pending)
+			}
+		})
+	}
+}
+
+// Only a park gives way. A Suspend, a Move, a checkpoint or an upgrade that
+// holds a barrier keeps it when the agent's tool request arrives, also when a
+// park of the same worker was given up before.
+func TestAToolRequestLeavesTheBarrierOfOtherOperationsAlone(t *testing.T) {
+	for name, reserve := range map[string]core.RelayRequest{
+		"suspend":    core.RelayRequestReserveSuspendIdle{CommandID: "other-command"},
+		"upgrade":    core.RelayRequestReserveIdle{CommandID: "other-command", Unrequested: true},
+		"checkpoint": core.RelayRequestSubmit{CommandID: "other-command", Command: core.RelayCommandBeginCheckpoint{}},
+	} {
+		for _, ready := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s ready=%v", name, ready), func(t *testing.T) {
+				root := t.TempDir()
+				relay := NewRelayCell(readySuspendRelay(t, root))
+				defer relay.Close()
+				queue := parkTestQueue(relay, root)
+				if ordinal, refused := requestPark(t, relay, "park-command", 0, parkNoProcesses); ordinal == nil {
+					t.Fatal(refused)
+				}
+				relay.Write(func(owner *DurableRelay) {
+					rtMust2(owner.CancelCheckpointBarrierOnDisconnect("park-command"))
+					rtOkPayload(t, owner.Handle(relayRequest("other", reserve)))
+				})
+				if ready {
+					rtMust(claimPendingForDispatch(relay, true, 1, nil))
+				}
+				parkTestRequest(t, queue, "decision", core.SubagentToolActionProposeDecision{})
+				if !RelayReadValue(relay, func(owner *DurableRelay) bool { return owner.reservationBarrierLive("other-command") }) {
+					t.Fatal("the tool request cancelled the barrier")
+				}
+			})
+		}
 	}
 }

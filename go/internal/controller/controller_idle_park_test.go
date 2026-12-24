@@ -701,6 +701,51 @@ func TestAParkThatDoesNotFinishLeavesTheSessionRunningWithoutABarrier(t *testing
 	shutdownLatchSessionManager(ctx, t, channels)
 }
 
+// The worker takes a granted park back when its agent's tool request arrives.
+// The park then ends at once instead of waiting for a barrier that cannot
+// become ready.
+func TestAToolRequestBeforeTheBarrierIsReadyEndsTheParkAtOnce(t *testing.T) {
+	parkEndedByAToolRequest(t, "granted")
+}
+
+func TestAToolRequestAfterTheBarrierIsReadyEndsTheParkAtOnce(t *testing.T) {
+	parkEndedByAToolRequest(t, "ready")
+}
+
+// parkEndedByAToolRequest has the stand-in worker accept the request at step.
+func parkEndedByAToolRequest(t *testing.T, step string) {
+	if !subagentParkInChild(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	t.Setenv(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayIdleParkProtocol))
+	ctx := context.Background()
+	root, controller, channels, handle := idleParkFixture(ctx, t, "0")
+	requireNoError(t, os.WriteFile(filepath.Join(root, "park-tool-request"), []byte(step), 0o600))
+	admission := store.SessionAdmission(core.LatchRelaySession)
+	executor := newIdleParkTarget(t, nil)
+	started := time.Now()
+	outcome, refused, err := controller.ParkIdleSession(ctx, &admission, core.LatchRelaySession, IdlePark{
+		Settle: func(context.Context, string, uint64) error { return nil },
+	}, executor, &channels.Control)
+	elapsed := time.Since(started)
+	requireNoError(t, err)
+	if outcome != ParkOutcomeBusy || refused != "the worker ended the reservation" {
+		t.Fatalf("outcome = %v, refused %q", outcome, refused)
+	}
+	if elapsed >= idleWorkerReservationTimeout/2 {
+		t.Fatalf("the refusal took %s", elapsed)
+	}
+	if slices.Contains(executor.recordedPurposes(), "stop Mjolnir worker daemon") {
+		t.Fatal("the worker was stopped")
+	}
+	waitUntilTheActorIsSafeToReplace(ctx, t, handle, core.HarnessKindCodex)
+	if barrier := handle.CurrentView().Snapshot.Operational.Get().CheckpointBarrier; barrier != nil {
+		t.Fatalf("the barrier %s is still held", *barrier)
+	}
+	shutdownLatchSessionManager(ctx, t, channels)
+}
+
 // A worker that cannot look at its processes must not be asked the older,
 // weaker question instead.
 func TestAnIdleSessionWithAnOlderWorkerIsNotReserved(t *testing.T) {

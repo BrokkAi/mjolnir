@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -238,7 +239,14 @@ func idleWorkspaceLeaseReserveConnection(ctx context.Context, connection *sessio
 			// holds open in the session terminal. The worker decides that
 			// with the reservation, so the reservation says which kind it is.
 			unrequested := replacement.Unrequested()
+			sessionID := connection.Materialized.SessionID
+			var eventsThrough *uint64
 			if park != nil {
+				_, newest, err := commandEndedSince(sessionID, commandID, nil)
+				if err != nil {
+					return reservation{}, err
+				}
+				eventsThrough = &newest
 				// Never the plain reservation: it does not look for the
 				// processes that a park would end.
 				refused, err := connection.ReserveIdleForPark(ctx, commandID, *park)
@@ -286,6 +294,17 @@ func idleWorkspaceLeaseReserveConnection(ctx context.Context, connection *sessio
 					}
 					readyCursor = &cursor
 				}
+				if park != nil {
+					ended, through, err := commandEndedSince(sessionID, commandID, eventsThrough)
+					if err != nil {
+						return reservation{}, err
+					}
+					eventsThrough = &through
+					if ended {
+						// The worker took the park back, so it never gets ready.
+						return reservation{refused: "the worker ended the reservation"}, nil
+					}
+				}
 				holdingBarrier := idleContext.HoldingBarrier()
 				if !snapshot.Operational.Get().IdleFor(&holdingBarrier).IsIdle() {
 					// Dropping the connection releases the barrier even if its
@@ -322,6 +341,21 @@ func idleWorkspaceLeaseReserveConnection(ctx context.Context, connection *sessio
 		return "", core.RelayCursor{}, "", err
 	}
 	return result.commandID, result.readyCursor, result.refused, nil
+}
+
+// commandEndedSince is whether the worker reported the end of commandID after
+// the stored event after, and the event to go on from. A nil after starts at
+// the newest event. A sync stores the worker's events before it returns, so the
+// answer covers everything the last sync read.
+func commandEndedSince(sessionID, commandID string, after *uint64) (bool, uint64, error) {
+	page, err := store.LoadAPIEvents(&core.ApiEventFilter{SessionID: &sessionID}, after, 200)
+	if err != nil {
+		return false, 0, fmt.Errorf("read whether the reservation has ended: %w", err)
+	}
+	return slices.ContainsFunc(page.Events, func(event core.ApiEvent) bool {
+		ended, ok := event.Event.(core.ApiEventDataCommandEnded)
+		return ok && ended.Result.CommandID == commandID
+	}), page.NextAfterSeq, nil
 }
 
 func (i *IdleWorkspaceLease) protocolVersion() uint32 {
