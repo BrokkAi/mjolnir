@@ -76,7 +76,7 @@ func runWindowsObservationRecovery(t *testing.T, answers []string, denied bool, 
 	t.Helper()
 	const marker = "MJ_TEST_WINDOWS_OBSERVATION_RETRY"
 	if os.Getenv(marker) == "" {
-		targets.NewIsolatedTest(targets.TestName("session_manager::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("session_manager::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	writer := store.InstallIsolatedTestWriter()
@@ -167,7 +167,7 @@ func (e *blockedCleanupRecoveryExecutor) Execute(command *core.CommandSpec) (cor
 func TestWindowsRecoveryBlockedCleanupReleasesSession(t *testing.T) {
 	const marker = "MJ_TEST_WINDOWS_BLOCKED_RECOVERY_CLEANUP"
 	if os.Getenv(marker) == "" {
-		targets.NewIsolatedTest(targets.TestName("session_manager::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("session_manager::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	writer := store.InstallIsolatedTestWriter()
@@ -282,7 +282,7 @@ func (e *unresponsiveRecoveryExecutor) Execute(command *core.CommandSpec) (core.
 func TestWindowsRecoveryCurrentBinaryUsesPreparedDecision(t *testing.T) {
 	const marker = "MJ_TEST_CURRENT_BUILD_PIN"
 	if os.Getenv(marker) == "" {
-		targets.NewIsolatedTest(targets.TestName("session_manager::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("session_manager::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	source := filepath.Join(t.TempDir(), "worker")
@@ -339,7 +339,7 @@ func (e *unresponsiveRecoveryExecutor) ExecuteWithStdinWithoutDeadline(_ *core.C
 func TestWindowsUnresponsiveRecoveryPreparesOutsidePermit(t *testing.T) {
 	const marker = "MJ_TEST_WINDOWS_RECOVERY_PERMIT_CHILD"
 	if os.Getenv(marker) == "" {
-		targets.NewIsolatedTest(targets.TestName("session_manager::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("session_manager::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	writer := store.InstallIsolatedTestWriter()
@@ -409,7 +409,7 @@ func (e *fullMissingControlExecutor) Execute(command *core.CommandSpec) (core.Co
 func TestWindowsRecoveryFullDiskMissingControl(t *testing.T) {
 	const marker = "MJ_TEST_FULL_MISSING_CONTROL_PIN"
 	if os.Getenv(marker) == "" {
-		targets.NewIsolatedTest(targets.TestName("session_manager::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("session_manager::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityRemote{SHA256: strings.Repeat("a", 64)}}}})
@@ -471,7 +471,7 @@ func (e *storageFlapRecoveryExecutor) Execute(command *core.CommandSpec) (core.C
 func TestWindowsRecoveryExitEvidenceMarksFull(t *testing.T) {
 	const marker = "MJ_TEST_STORAGE_SKIP_RETRY"
 	if os.Getenv(marker) == "" {
-		targets.NewIsolatedTest(targets.TestName("session_manager::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("session_manager::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	writer := store.InstallIsolatedTestWriter()
@@ -513,7 +513,7 @@ func TestWindowsRecoveryExitEvidenceMarksFull(t *testing.T) {
 func TestWindowsRecoveryFullHintClearsBeforeAdmittedDecision(t *testing.T) {
 	const marker = "MJ_TEST_STORAGE_HINT_CLEARS"
 	if os.Getenv(marker) == "" {
-		targets.NewIsolatedTest(targets.TestName("session_manager::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("session_manager::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	writer := store.InstallIsolatedTestWriter()

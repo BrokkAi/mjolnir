@@ -63,7 +63,7 @@ func TestProjectMemoryInstallQueuesOnlyReplicaChanges(t *testing.T) {
 		targets.NewIsolatedTest(targets.TestName("session_manager::tests", "TestProjectMemoryInstallQueuesOnlyReplicaChanges")).
 			Env(child, "1").
 			IsolatedStore(writableTempDir(t)).
-			Run()
+			Run(t)
 		return
 	}
 	ctx := context.Background()
@@ -219,7 +219,7 @@ func TestRelayAttachDoesNotProbeOrInstallProjectMemory(t *testing.T) {
 			targets.NewIsolatedTest(targets.TestName("session_manager::tests", "TestRelayAttachDoesNotProbeOrInstallProjectMemory")).
 				Env(child, strconv.Itoa(protocol)).
 				IsolatedStore(writableTempDir(t)).
-				Run()
+				Run(t)
 		}
 		return
 	}

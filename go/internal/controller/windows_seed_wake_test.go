@@ -20,7 +20,7 @@ import (
 func TestWindowsWakePreparesSeedHelperBeforeSessionPermit(t *testing.T) {
 	const marker = "MJ_TEST_WINDOWS_WAKE_SEED_PREPARATION"
 	if os.Getenv(marker) == "" {
-		targets.NewIsolatedTest(targets.TestName("controller::tests", t.Name())).IsolatedStore(t.TempDir()).Env(marker, "1").Run()
+		targets.NewIsolatedTest(targets.TestName("controller::tests", t.Name())).IsolatedStore(t.TempDir()).Env(marker, "1").Run(t)
 		return
 	}
 	writer := store.InstallIsolatedTestWriter()
@@ -90,7 +90,7 @@ func TestWindowsWakePreparesSeedHelperBeforeSessionPermit(t *testing.T) {
 func TestWindowsWakePromotesThePreparedWorkerBeforePublishingSettings(t *testing.T) {
 	const marker = "MJ_TEST_WINDOWS_WAKE_WORKER_ORDER"
 	if os.Getenv(marker) == "" {
-		targets.NewIsolatedTest(targets.TestName("controller::tests", t.Name())).IsolatedStore(t.TempDir()).Env(marker, "1").Run()
+		targets.NewIsolatedTest(targets.TestName("controller::tests", t.Name())).IsolatedStore(t.TempDir()).Env(marker, "1").Run(t)
 		return
 	}
 	writer := store.InstallIsolatedTestWriter()

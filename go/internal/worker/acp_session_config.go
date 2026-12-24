@@ -19,6 +19,7 @@ import (
 	"github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // sessionConfigSelector is one selector and its value: a stored selector a
@@ -36,7 +37,7 @@ func selectorValueIsOffered(options []schema.SessionConfigOption, key, value str
 	return option != nil && core.SelectContains(option, value)
 }
 
-func droppedSelectorWarning(dropped []sessionConfigSelector, options []schema.SessionConfigOption) string {
+func droppedSelectorWarning(dropped []sessionConfigSelector, options []schema.SessionConfigOption) l10n.Message {
 	listed := make([]string, 0, len(dropped))
 	var current []string
 	for _, selector := range dropped {
@@ -47,11 +48,20 @@ func droppedSelectorWarning(dropped []sessionConfigSelector, options []schema.Se
 		}
 		current = append(current, selector.key+" "+sessionConfigDebugString(string(option.Select.CurrentValue)))
 	}
-	message := fmt.Sprintf("Could not restore this session's saved %s.", strings.Join(listed, " and "))
-	if len(current) > 0 {
-		message += fmt.Sprintf(" The harness currently reports %s.", strings.Join(current, " and "))
+	if len(current) == 0 {
+		return l10n.Msg("Could not restore this session's saved %s.", selectorsWords(listed))
 	}
-	return message
+	return l10n.Msg("Could not restore this session's saved %s. The harness currently reports %s.",
+		selectorsWords(listed), selectorsWords(current))
+}
+
+// selectorsWords lists selectors in a sentence: the model, the effort, or both.
+func selectorsWords(selectors []string) l10n.Message {
+	words := l10n.Msg("%s", selectors[0])
+	for _, selector := range selectors[1:] {
+		words = l10n.Msg("%s and %s", words, selector)
+	}
+	return words
 }
 
 // sessionConfigRecoveryRequest is the one form that asks the operator to
@@ -100,7 +110,7 @@ func sessionConfigRecoveryRequest(dropped []sessionConfigSelector, options []sch
 	return &core.ElicitationRequest{
 		ID:          core.SessionConfigRecoveryID,
 		Title:       &title,
-		Message:     droppedSelectorWarning(dropped, options),
+		Message:     droppedSelectorWarning(dropped, options).English(),
 		Description: &description,
 		Fields:      fields,
 	}
@@ -178,14 +188,14 @@ func resolveSessionConfigRecovery(
 		}
 		applied = append(applied, selector.key+" "+sessionConfigDebugString(value))
 	}
-	message := "This session keeps its current configuration."
+	message := l10n.Msg("This session keeps its current configuration.")
 	if len(applied) > 0 {
-		message = fmt.Sprintf("This session now uses %s.", strings.Join(applied, " and "))
+		message = l10n.Msg("This session now uses %s.", selectorsWords(applied))
 	}
 	if len(refused) > 0 {
-		message += fmt.Sprintf(" The harness refused %s.", strings.Join(refused, " and "))
+		message = l10n.Msg("%s %s", message, l10n.Msg("The harness refused %s.", selectorsWords(refused)))
 	}
-	if err := emitRuntimeEvent(ctx, events, core.RuntimeEventWarning{Message: message}); err != nil {
+	if err := emitRuntimeEvent(ctx, events, core.RuntimeWarningOf(message)); err != nil {
 		return nil, true, err
 	}
 	return nil, true, nil
@@ -616,10 +626,10 @@ func refusedModeWarning(
 	harness core.HarnessKind,
 	selector *string,
 	desired string,
-	refusal string,
+	refusal l10n.Message,
 	modes *schema.SessionModeState,
 	configOptions []schema.SessionConfigOption,
-) string {
+) l10n.Message {
 	harnessName := harness.DisplayName()
 	var current *string
 	if selector != nil {
@@ -638,29 +648,24 @@ func refusedModeWarning(
 		id := string(modes.CurrentModeID)
 		current = &id
 	}
-	kept := "its own mode"
-	if current != nil {
-		id := *current
-		var name *string
-		if modes != nil {
-			for _, mode := range modes.AvailableModes {
-				if string(mode.ID) == id {
-					if mode.Name != id {
-						modeName := mode.Name
-						name = &modeName
-					}
-					break
-				}
+	if current == nil {
+		return l10n.Msg("%s refused execution mode %s for this session (%s), so the session continues in its own mode.",
+			harnessName, desired, refusal)
+	}
+	if modes != nil {
+		for _, mode := range modes.AvailableModes {
+			if string(mode.ID) != *current {
+				continue
 			}
-		}
-		if name != nil {
-			kept = fmt.Sprintf("its own mode, %s (%s)", *name, id)
-		} else {
-			kept = "its own mode, " + id
+			if mode.Name != *current {
+				return l10n.Msg("%s refused execution mode %s for this session (%s), so the session continues in its own mode, %s (%s).",
+					harnessName, desired, refusal, mode.Name, *current)
+			}
+			break
 		}
 	}
-	return fmt.Sprintf("%s refused execution mode %s for this session (%s), so the session continues in %s.",
-		harnessName, desired, refusal, kept)
+	return l10n.Msg("%s refused execution mode %s for this session (%s), so the session continues in its own mode, %s.",
+		harnessName, desired, refusal, *current)
 }
 
 // PolicySync is how reassertExecutionPolicy treats the cached mode.
@@ -679,7 +684,8 @@ const (
 // reads it.
 type ModeRefusal struct {
 	error error
-	text  string
+	// words is the refusal as the warning quotes it.
+	words l10n.Message
 	// unoffered: the bridge does not offer the mode at all, as opposed to
 	// refusing a request for it.
 	unoffered bool
@@ -731,15 +737,15 @@ func reassertExecutionPolicy(
 		needed := sync == PolicySyncAlways ||
 			((current == nil || *current != desired) && (current == nil || *current != harness.PlanModeID()))
 		if needed && !offered {
-			text := fmt.Sprintf("%s does not offer the %s mode here", harness.DisplayName(), desired)
-			refused = &ModeRefusal{error: errors.New(text), text: text, unoffered: true}
+			words := l10n.Msg("%s does not offer the %s mode here", harness.DisplayName(), desired)
+			refused = &ModeRefusal{error: errors.New(words.English()), words: words, unoffered: true}
 		} else if needed {
 			if _, err := enforceExecutionMode(ctx, connection, sessionID, harness, modeSelector, desired, configOptions, modes); err != nil {
 				text, ok := modeRefusal(err)
 				if !ok {
 					return nil, err
 				}
-				refused = &ModeRefusal{error: err, text: text, unoffered: false}
+				refused = &ModeRefusal{error: err, words: l10n.Msg("%s", text), unoffered: false}
 			}
 		}
 	}
@@ -761,7 +767,7 @@ func refusedPolicyWarning(
 	refusal *ModeRefusal,
 	modes *schema.SessionModeState,
 	configOptions []schema.SessionConfigOption,
-) string {
+) l10n.Message {
 	var desired string
 	var selector *string
 	if enforcement != nil {
@@ -770,7 +776,7 @@ func refusedPolicyWarning(
 	}
 	slog.Warn("the harness refused the execution mode",
 		"harness", harness, "mode", desired, "error", refusal.error.Error())
-	return refusedModeWarning(harness, selector, desired, refusal.text, modes, configOptions)
+	return refusedModeWarning(harness, selector, desired, refusal.words, modes, configOptions)
 }
 
 // planExitDefaultMode is the mode Claude and Kimi leave Plan for when the
@@ -791,7 +797,7 @@ func takeSafeMode(
 	configOptions *[]schema.SessionConfigOption,
 	modes *schema.SessionModeState,
 	refusal *ModeRefusal,
-) (warning string, ok bool, err error) {
+) (warning l10n.Message, ok bool, err error) {
 	// Only modes explicitly known to be at least as protective belong here.
 	// Claude's existing refusal handling applies to all its policy modes;
 	// Antigravity's default asks before acting while auto uses its sandbox.
@@ -824,10 +830,10 @@ func takeSafeMode(
 		}
 	}
 	if !found {
-		return "", false, nil
+		return l10n.Message{}, false, nil
 	}
 	if _, err := enforceExecutionMode(ctx, connection, sessionID, harness, nil, safeMode, configOptions, modes); err != nil {
-		return "", false, err
+		return l10n.Message{}, false, err
 	}
 	return refusedPolicyWarning(harness, enforcement, refusal, modes, *configOptions), true, nil
 }
@@ -844,25 +850,25 @@ func leavePlanForPolicy(
 	enforcement *core.ExecutionEnforcement,
 	configOptions *[]schema.SessionConfigOption,
 	modes *schema.SessionModeState,
-) (warning string, ok bool, err error) {
+) (warning l10n.Message, ok bool, err error) {
 	if _, hasMode := sessionConfigEnforcementMode(enforcement); !hasMode {
 		if _, err := enforceExecutionMode(ctx, connection, sessionID, harness, nil, planExitDefaultMode, configOptions, modes); err != nil {
-			return "", false, err
+			return l10n.Message{}, false, err
 		}
 	}
 	refusal, err := reassertExecutionPolicy(ctx, connection, sessionID, harness, enforcement, configOptions, modes, PolicySyncAlways)
 	if err != nil {
-		return "", false, err
+		return l10n.Message{}, false, err
 	}
 	if refusal == nil {
-		return "", false, nil
+		return l10n.Message{}, false, nil
 	}
 	warning, ok, err = takeSafeMode(ctx, connection, sessionID, harness, enforcement, configOptions, modes, refusal)
 	if err != nil {
-		return "", false, err
+		return l10n.Message{}, false, err
 	}
 	if !ok {
-		return "", false, refusal.error
+		return l10n.Message{}, false, refusal.error
 	}
 	return warning, true, nil
 }
@@ -908,7 +914,7 @@ func reconcileExecutionPolicy(
 		}
 		message = refusedPolicyWarning(harness, enforcement, refusal, modes, *configOptions)
 	}
-	return emitRuntimeEvent(ctx, events, core.RuntimeEventWarning{Message: message})
+	return emitRuntimeEvent(ctx, events, core.RuntimeWarningOf(message))
 }
 
 // sessionModel is the model the session reports, which decides whether the

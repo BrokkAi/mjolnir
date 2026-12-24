@@ -436,20 +436,29 @@ func TestGoneSourceMoveGivesResumeHintWithoutTransition(t *testing.T) {
 }
 
 // admissionHeldCommand is `held_command`: a command that records its process
-// id and waits for `release`.
+// id and waits for `release`. It runs in a process group of its own, which
+// killing this process does not end, so it also ends by itself once its
+// directory or this process is gone.
 func admissionHeldCommand(directory string, purpose string) core.CommandSpec {
 	return core.NewCommandSpec("sh", []string{
 		"-c",
-		fmt.Sprintf("echo $$ > '%[1]s/pid.part' && mv '%[1]s/pid.part' '%[1]s/pid' && while [ ! -e '%[1]s/release' ]; do sleep 0.05; done", directory),
+		fmt.Sprintf("echo $$ > '%[1]s/pid.part' && mv '%[1]s/pid.part' '%[1]s/pid' && while [ ! -e '%[1]s/release' ] && [ -d '%[1]s' ] && kill -0 %[2]d 2>/dev/null; do sleep 0.05; done", directory, os.Getpid()),
 	}).WithPurpose(purpose)
 }
 
-// admissionReleaseOnDrop is `ReleaseOnDrop`: it releases a held command when
-// the test ends, so a failing assertion does not leave the runtime waiting
-// for it forever.
-func admissionReleaseOnDrop(t *testing.T, release string) {
+// admissionEndHeldCommand is `ReleaseOnDrop`: however the test ends, it
+// releases the held command in directory and waits for state's lifecycles, so
+// neither outlives the directory.
+func admissionEndHeldCommand(t *testing.T, state *RuntimeState, directory string) {
 	t.Helper()
-	t.Cleanup(func() { _ = os.WriteFile(release, nil, 0o666) })
+	t.Cleanup(func() {
+		_ = os.WriteFile(filepath.Join(directory, "release"), nil, 0o666)
+		ctx, cancel := context.WithTimeout(context.Background(), shutdownForceExitTimeout)
+		defer cancel()
+		if err := state.cancelAndWaitLifecycles(ctx); err != nil {
+			t.Errorf("stop the held Move: %v", err)
+		}
+	})
 }
 
 // admissionWaitForFile is `wait_for_file`. A lifecycle that ends before the
@@ -542,9 +551,9 @@ func TestAHandoffDoesNotWaitForASlowPathMoveCopy(t *testing.T) {
 		// Notify::notify_one stores one permit when nobody waits.
 		copyFinished := make(chan struct{}, 1)
 		directory := t.TempDir()
-		admissionReleaseOnDrop(t, filepath.Join(directory, "release"))
 		copyCommand := admissionHeldCommand(directory, "copy Move workspace")
 		state := testRuntimeState(t)
+		admissionEndHeldCommand(t, state, directory)
 		result, err := state.startAutomaticLifecycle(t.Context(), "moving-session", lifecycleKindMove,
 			func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
 				outcome, err := state.runMoveControllerWork(ctx, sessionID, control,
@@ -688,9 +697,9 @@ func TestAHandoffWaitsForAFastPathMove(t *testing.T) {
 	}
 	skipWhenUnported(t, func() {
 		directory := t.TempDir()
-		admissionReleaseOnDrop(t, filepath.Join(directory, "release"))
 		swap := admissionHeldCommand(directory, "swap the harness in place")
 		state := testRuntimeState(t)
+		admissionEndHeldCommand(t, state, directory)
 		result, err := state.startAutomaticLifecycle(t.Context(), "moving-session", lifecycleKindMove,
 			func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
 				outcome, err := state.runMoveControllerWork(ctx, sessionID, control,
