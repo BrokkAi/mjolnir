@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -313,7 +314,7 @@ func TestAWorkersImminentTurnSurvivesClockSkew(t *testing.T) {
 			state.IdleSinceMs = &workerNow
 			state.LastACPActivityAtMs = &workerNow
 			state.TurnImminent = imminent
-			attachment, err := relay.decodeAttachment(core.RelayRequestAttach{AfterDigest: "digest"}, core.RelayResponsePayloadAttached{State: state, ThroughDigest: "digest"})
+			attachment, err := relay.decodeAttachment(core.RelayRequestAttach{AfterDigest: "digest"}, smReply(core.RelayResponsePayloadAttached{State: state, ThroughDigest: "digest"}))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -347,7 +348,7 @@ func TestAWorkersHoldSurvivesClockSkew(t *testing.T) {
 			view := smViewAtOrdinal(7)
 			state := *view.Snapshot.Operational.Get()
 			state.WorkLiveness = &core.WorkLiveness{CompletedOrdinal: 20, Alive: 1, CheckedAtMs: uint64(workerNow), WaitedOut: &waitedOut}
-			attachment, err := relay.decodeAttachment(core.RelayRequestAttach{AfterDigest: "digest"}, core.RelayResponsePayloadAttached{State: state, ThroughDigest: "digest"})
+			attachment, err := relay.decodeAttachment(core.RelayRequestAttach{AfterDigest: "digest"}, smReply(core.RelayResponsePayloadAttached{State: state, ThroughDigest: "digest"}))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -362,6 +363,185 @@ func TestAWorkersHoldSurvivesClockSkew(t *testing.T) {
 			if !ok || (held.FollowUp != nil) != waitedOut {
 				t.Fatalf("skew %v, waited out %v: held = %+v", skew, waitedOut, held)
 			}
+		}
+	}
+}
+
+// A worker that sends its time with each attach answer has its harness clock
+// read on this host's clock, so the time since the harness last sent anything
+// is the same however far apart the two clocks are.
+func TestHarnessSilenceSurvivesClockSkew(t *testing.T) {
+	const silentMs = 5 * 60 * 1000
+	digest := "state"
+	for _, skew := range []time.Duration{0, 20 * time.Minute, -20 * time.Minute} {
+		relay := &RelayClient{protocolVersion: core.RelayProtocolVersion}
+		workerNow := time.Now().Add(skew).UnixMilli()
+		last := workerNow - silentMs
+		for _, activity := range []core.ActivityState{
+			{Kind: core.ActivityStateTurn, LastActivityAtMs: &last},
+			{Kind: core.ActivityStateUnknown, LastKnown: &core.ActivityState{Kind: core.ActivityStateTurn, LastActivityAtMs: &last}},
+			// A worker that publishes no classification leaves it to the facts.
+			{},
+		} {
+			answer := core.RelayResponsePayloadAttached{
+				State: core.RelayOperationalState{Execution: core.RelayExecutionStateRunning, HarnessTurn: &core.HarnessTurn{StartedAtMs: last},
+					LastACPActivityAtMs: &last, Activity: activity},
+				ThroughDigest: "digest", StateDigest: &digest, WorkerTimeMs: &workerNow,
+			}
+			attachment, err := relay.decodeAttachment(relay.attachRequest(0, "digest"), smReply(answer))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if last != workerNow-silentMs {
+				t.Fatal("reading the answer changed it")
+			}
+			check := func(state core.RelayOperationalState) {
+				t.Helper()
+				activity := state.ActivityState()
+				silent, ok := activity.SilentForMs(core.EpochMillis())
+				if !ok || silent < silentMs || silent > silentMs+60_000 {
+					t.Fatalf("skew %v: silent for %d ms (%v), want about %d", skew, silent, ok, silentMs)
+				}
+			}
+			check(*attachment.State.Get())
+			held := attachment.State
+			// An unchanged state is not sent again and keeps its times, however
+			// much later the answer that says so.
+			later := workerNow + time.Hour.Milliseconds()
+			attachment, err = relay.decodeAttachment(relay.attachRequest(0, "digest"),
+				smReply(core.RelayResponsePayloadAttachedWithKnownState{ThroughDigest: "digest", WorkerTimeMs: &later}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !attachment.State.PtrEq(held) {
+				t.Fatal("an unchanged state was replaced")
+			}
+		}
+	}
+
+	// An older worker sends no time, so its own times are used as they are.
+	relay := &RelayClient{protocolVersion: core.RelayProtocolVersion}
+	last := core.EpochMillis()
+	attachment, err := relay.decodeAttachment(core.RelayRequestAttach{AfterDigest: "digest"}, smReply(core.RelayResponsePayloadAttached{
+		State: core.RelayOperationalState{LastACPActivityAtMs: &last}, ThroughDigest: "digest"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := *attachment.State.Get().LastACPActivityAtMs; got != last {
+		t.Fatalf("an older worker's time moved by %d ms", got-last)
+	}
+}
+
+// Failures replayed after a reconnect mark a profile only when they are
+// recent, and a later success clears the mark, whatever the worker's clock says.
+func TestReplayedFailuresAreRecentByThisHostsClock(t *testing.T) {
+	const child = "MJ_TEST_REPLAYED_FAILURE_CHILD"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestReplayedFailuresAreRecentByThisHostsClock")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	RegisterLeasedRelaySession()
+	connection, err := store.OpenConnection(store.DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	session := &StandaloneSession{Materialized: core.MaterializedSessionEmpty(core.LeasedRelaySession),
+		Operational: core.NewSharedSnapshot(core.RelayOperationalState{})}
+	for _, c := range []struct {
+		name       string
+		skew       time.Duration
+		sendsClock bool
+	}{
+		{"same clock", 0, true},
+		{"worker ahead", 20 * time.Minute, true},
+		{"worker behind", -20 * time.Minute, true},
+		{"older worker", 0, false},
+	} {
+		marked := func() bool {
+			health := accounts.ProfileHealthShared()
+			health.Lock()
+			defer health.Unlock()
+			return health.Health.Unhealthy("skewed", "sol", time.Now()) != nil
+		}
+		// finish replays one turn that ended age ago on a new connection, and
+		// reports whether the profile is marked afterwards. The request took
+		// outbound to reach the worker and the answer took inbound to return.
+		finish := func(age, outbound, inbound time.Duration, outcome core.RelayCommandOutcomePrompt) bool {
+			t.Helper()
+			cursor := core.RelayCursor{Ordinal: session.Materialized.AppliedEventOrdinal, Digest: session.Materialized.AppliedEventDigest}
+			command := fmt.Sprintf("turn-%d", cursor.Ordinal+1)
+			if _, err := connection.Exec(`INSERT INTO session_turn_selections(session_id,command_id,profile,model) VALUES (?1,?2,'skewed','sol')`,
+				core.LeasedRelaySession, command); err != nil {
+				t.Fatal(err)
+			}
+			relay := &RelayClient{protocolVersion: core.RelayProtocolVersion}
+			session.Client = relay
+			workerNow := time.Now().Add(c.skew)
+			event := core.RelayEvent{Format: core.RelayEventFormatV2, Ordinal: cursor.Ordinal + 1, CommandID: &command,
+				RecordedAtMs: workerNow.Add(-age).UnixMilli(),
+				Observation:  core.RelayObservationCommandCompleted{CommandID: command, Outcome: outcome}}
+			digest, err := core.RelayEventDigest(&event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			event.Digest = digest
+			answer := core.RelayResponsePayloadAttached{Events: []core.RelayEvent{event}, ThroughOrdinal: event.Ordinal, ThroughDigest: digest}
+			if c.sendsClock {
+				workerMs := workerNow.Add(-inbound).UnixMilli()
+				answer.WorkerTimeMs = &workerMs
+			}
+			reply := smReply(answer)
+			reply.sentMs -= (outbound + inbound).Milliseconds()
+			attachment, err := relay.decodeAttachment(relay.attachRequest(cursor.Ordinal, cursor.Digest), reply)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := session.ApplyEventPage(t.Context(), RelayEventPage{Events: attachment.Events,
+				ThroughOrdinal: attachment.ThroughOrdinal, ThroughDigest: attachment.ThroughDigest, Clock: attachment.Clock}); err != nil {
+				t.Fatal(err)
+			}
+			return marked()
+		}
+		limited := "limit"
+		failed := core.RelayCommandOutcomePrompt{StopReason: core.CapacityStopReason, Diagnostic: &core.TurnDiagnostic{Message: "429 Too Many Requests", Code: &limited}}
+		if finish(25*time.Minute, 0, 0, failed) {
+			t.Fatalf("%s: a failure from 25 minutes ago marked the profile", c.name)
+		}
+		if !finish(2*time.Second, 0, 0, failed) {
+			t.Fatalf("%s: a failure from 2 seconds ago left no mark", c.name)
+		}
+		succeeded := core.RelayCommandOutcomePrompt{StopReason: "end_turn"}
+		if finish(0, 0, 0, succeeded) {
+			t.Fatalf("%s: a later success did not clear the mark", c.name)
+		}
+
+		// Another session's turn ended between this one's and now. A slow
+		// exchange must not reverse which of the two came last.
+		elsewhere := func(ago time.Duration, health func(time.Time) accounts.TurnHealth) {
+			at := time.Now().Add(-ago)
+			accounts.ObserveSharedProfileHealth("skewed", "sol", health(at), at)
+		}
+		elsewhere(20*time.Second, func(time.Time) accounts.TurnHealth {
+			return accounts.TurnHealthFailed{Fault: accounts.ProfileFaultRateLimited, Diagnostic: *failed.Diagnostic}
+		})
+		if !finish(31*time.Second, 0, 30*time.Second, succeeded) {
+			t.Fatalf("%s: a success in a slow answer cleared the mark of a later failure", c.name)
+		}
+		if finish(0, 0, 0, succeeded) {
+			t.Fatalf("%s: a later success did not clear the other session's mark", c.name)
+		}
+		if !finish(10*time.Second, 30*time.Second, 0, failed) {
+			t.Fatalf("%s: a failure answered after a slow request left no mark", c.name)
+		}
+		elsewhere(20*time.Second, func(at time.Time) accounts.TurnHealth { return accounts.TurnHealthSucceeded{CompletedAt: at} })
+		if !marked() {
+			t.Fatalf("%s: a success from before the failure cleared its mark", c.name)
+		}
+		if finish(0, 0, 0, succeeded) {
+			t.Fatalf("%s: the last success did not clear the mark", c.name)
 		}
 	}
 }
@@ -420,11 +600,11 @@ func TestAnOlderWorkersSettleEndsWithoutANewState(t *testing.T) {
 	attached := func(relay *RelayClient, settled int64) *core.RelayOperationalState {
 		t.Helper()
 		stateDigest := digest
-		attachment, err := relay.decodeAttachment(core.RelayRequestAttach{AfterDigest: "digest"}, core.RelayResponsePayloadAttached{
+		attachment, err := relay.decodeAttachment(core.RelayRequestAttach{AfterDigest: "digest"}, smReply(core.RelayResponsePayloadAttached{
 			State:         core.RelayOperationalState{TaskSettledAtMs: &settled},
 			ThroughDigest: "digest",
 			StateDigest:   &stateDigest,
-		})
+		}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -434,7 +614,7 @@ func TestAnOlderWorkersSettleEndsWithoutANewState(t *testing.T) {
 		t.Helper()
 		known := digest
 		attachment, err := relay.decodeAttachment(core.RelayRequestAttach{AfterDigest: "digest", KnownStateDigest: &known},
-			core.RelayResponsePayloadAttachedWithKnownState{ThroughDigest: "digest"})
+			smReply(core.RelayResponsePayloadAttachedWithKnownState{ThroughDigest: "digest"}))
 		if err != nil {
 			t.Fatal(err)
 		}

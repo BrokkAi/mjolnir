@@ -99,7 +99,7 @@ func TestUsageReportTimeIndexMigrationKeepsOldWritesAndSkipsHistory(t *testing.T
 	restorePre153TranscriptLayout(t, connection)
 	restorePre185MaterializedSessions(t, connection)
 	usageReportExec(t, connection, `DROP INDEX session_turn_usage_completed_time;
-             DROP INDEX materialized_sessions_active_usage;
+             DROP INDEX IF EXISTS materialized_sessions_active_usage;
              DELETE FROM schema_migrations WHERE version>=125;
              UPDATE schema_compatibility SET minimum_compatible_version=124;
              PRAGMA user_version=124;`)
@@ -122,15 +122,23 @@ func TestUsageReportTimeIndexMigrationKeepsOldWritesAndSkipsHistory(t *testing.T
 	if !slices.Equal(before, []string{body}) {
 		t.Fatalf("window rows = %v", before)
 	}
-	readActive := func() ([]string, int32) {
-		return usageReportVMSteps(t, path, reportActiveSQL, 0, usageReportInt(2_000))
+	// Two turns have no completion report; the second is from before revision 182
+	// and has no start, so no window can hold it.
+	usageReportExec(t, connection, "INSERT INTO session_turn_selections(session_id,command_id,started_at_ms) VALUES ('root','open',1500),('root','undated',NULL)")
+	readUnfinished := func() ([]string, int32) {
+		return usageReportVMSteps(t, path, reportUnfinishedSQL, 0, usageReportInt(2_000))
 	}
-	activeBefore, activeStepsBefore := readActive()
+	unfinishedBefore, unfinishedStepsBefore := readUnfinished()
+	if !slices.Equal(unfinishedBefore, []string{"root"}) {
+		t.Fatalf("members with an unfinished turn = %v", unfinishedBefore)
+	}
 	// Previous writers still use the same columns. SQLite maintains the
 	// expression index for their inserts and updates without a new writer.
 	usageReportExec(t, connection, `WITH RECURSIVE history(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM history WHERE n<4096)
              INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body)
              SELECT 'root','old-' || n,n+1,json_set(?1,'$.completed_at_ms',0) FROM history`, body)
+	usageReportExec(t, connection, `INSERT INTO session_turn_selections(session_id,command_id,started_at_ms)
+             SELECT session_id,command_id,0 FROM session_turn_usage WHERE command_id LIKE 'old-%'`)
 	after, stepsAfter := read()
 	if !slices.Equal(after, before) {
 		t.Fatalf("window rows after history = %v", after)
@@ -146,20 +154,17 @@ func TestUsageReportTimeIndexMigrationKeepsOldWritesAndSkipsHistory(t *testing.T
              INSERT INTO sessions(session_id,title,harness_kind,last_profile,target_template_id,state,updated_at)
                  SELECT id,id,'codex','codex','local','stopped','now' FROM idle_members;
              INSERT INTO materialized_sessions(session_id) SELECT id FROM idle_members;`)
-	activeAfter, activeStepsAfter := readActive()
-	if !slices.Equal(activeAfter, activeBefore) || activeStepsAfter != activeStepsBefore {
-		t.Fatalf("active-turn query work grew with inactive sessions: %d -> %d", activeStepsBefore, activeStepsAfter)
+	usageReportExec(t, connection, `WITH RECURSIVE history(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM history WHERE n<4096)
+             INSERT INTO api_events(session_id,recorded_at_ms,body)
+             SELECT 'root',n,json_object('type','turn_started','data',json_object('turn',json_object('command_id','old-'||n))) FROM history`)
+	unfinishedAfter, unfinishedStepsAfter := readUnfinished()
+	if !slices.Equal(unfinishedAfter, unfinishedBefore) || unfinishedStepsAfter != unfinishedStepsBefore {
+		t.Fatalf("unfinished-turn query work grew with finished turns, events and inactive sessions: %d -> %d", unfinishedStepsBefore, unfinishedStepsAfter)
 	}
 	usageReportExec(t, connection, `UPDATE session_turn_usage SET body=json_set(body,'$.completed_at_ms',1500)
              WHERE session_id='root' AND command_id='old-1'`)
 	if rows, _ := read(); len(rows) != 2 {
 		t.Fatalf("window rows after an old update = %d", len(rows))
-	}
-	usageReportExec(t, connection, `UPDATE materialized_sessions SET active_turn_json=
-                 json_object('command_id','recent','started_at_ms',1500)
-             WHERE session_id='root'`)
-	if members, _ := readActive(); !slices.Equal(members, []string{"root"}) {
-		t.Fatalf("active members = %v", members)
 	}
 }
 
