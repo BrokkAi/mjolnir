@@ -207,7 +207,8 @@ const (
 	originAdmissionRefuse
 )
 
-// trackedPrompt is one queued prompt: waiting for its outcome, or settled.
+// trackedPrompt is one queued prompt: waiting for its outcome, refused but
+// not back in the composer yet, or settled.
 //
 //sumtype:decl
 type trackedPrompt interface{ isTrackedPrompt() }
@@ -225,22 +226,25 @@ type trackedPromptWaiting struct {
 	// settle ends it.
 	settlement context.Context
 	settle     context.CancelFunc
-	// unrestored is a refusal whose prompt the composer could not take back.
-	unrestored *unrestoredPrompt
 }
 
-// unrestoredPrompt is a refused prompt that did not fit in the composer. The
-// refusal is final, so nothing asks for it again; the prompt goes back once
-// the composer is no longer at the version it did not fit in.
-type unrestoredPrompt struct {
-	refusal  wiretypes.StartupPromptOutcomeRefused
-	composer chat.ComposerVersion
-	failure  string
+// trackedPromptRefused is a prompt that will not be sent and does not fit in
+// the composer. Its outcome is final: it waits only for its composer to move
+// on from the version it did not fit in, or for the user to recall it.
+type trackedPromptRefused struct {
+	prompt         chat.StartupPrompt
+	inheritedDraft *string
+	order          uint64
+	reason         string
+	composer       chat.ComposerVersion
+	// failure is why it did not fit, as last shown.
+	failure string
 }
 
 type trackedPromptSettled struct{}
 
 func (*trackedPromptWaiting) isTrackedPrompt() {}
+func (*trackedPromptRefused) isTrackedPrompt() {}
 func (trackedPromptSettled) isTrackedPrompt()  {}
 
 // outcomePoll is one session's outcome query and its backoff.
@@ -456,7 +460,7 @@ func (p *startupPrompts) flushHeld(state *core.StateState, updates *async.Unboun
 		entries := p.pending[sessionID]
 		for _, id := range sortedKeys(entries) {
 			waiting, ok := entries[id].(*trackedPromptWaiting)
-			if !ok || waiting.held == nil || waiting.unrestored != nil {
+			if !ok || waiting.held == nil {
 				continue
 			}
 			switch p.originAdmission(sessionID, waiting.prompt.MoveOperationID) {
@@ -509,14 +513,24 @@ func (p *startupPrompts) retainUnconfirmed(dashboard *tui.DashboardState, chats 
 	for _, sessionID := range p.sortedPending() {
 		entries := p.pending[sessionID]
 		for _, id := range sortedKeys(entries) {
-			waiting, ok := entries[id].(*trackedPromptWaiting)
-			if !ok {
+			var prompt chat.StartupPrompt
+			var inheritedDraft *string
+			switch entry := entries[id].(type) {
+			case *trackedPromptWaiting:
+				prompt, inheritedDraft = entry.prompt, entry.inheritedDraft
+			case *trackedPromptRefused:
+				prompt, inheritedDraft = entry.prompt, entry.inheritedDraft
+				// A receipt saved beside the preview counts as already shown by
+				// the session, and the next view of the session drops it. The
+				// receipt may be the only copy of this prompt.
+				clearFromComposer(sessionID, id, dashboard, chats)
+			case trackedPromptSettled:
 				continue
 			}
-			if active := chats[sessionID]; active != nil && !dashboard.HasStandbyComposer(sessionID) {
-				active.RetainStartupReceipt(waiting.prompt, waiting.inheritedDraft)
+			if active := composerChat(dashboard, chats, sessionID); active != nil {
+				active.RetainStartupReceipt(prompt, inheritedDraft)
 			} else {
-				dashboard.RetainStartupReceipt(sessionID, waiting.prompt, waiting.inheritedDraft)
+				dashboard.RetainStartupReceipt(sessionID, prompt, inheritedDraft)
 			}
 		}
 	}
@@ -737,13 +751,18 @@ func (p *startupPrompts) enqueueInner(session namedSession, prompt chat.StartupP
 
 func (p *startupPrompts) withdraw(session namedSession, prompt chat.StartupPrompt, dashboard *tui.DashboardState, chats map[string]*chat.ActiveChat, updates *async.Unbounded[dashboardIoUpdate], tracker client.CriticalOperationTracker) {
 	sessionID := session.id
-	if waiting, ok := p.pending[sessionID][prompt.CommandID].(*trackedPromptWaiting); ok {
-		waiting.recalled = true
-		// The daemon has no part in a prompt it never saw or has refused.
-		if waiting.held != nil || waiting.unrestored != nil {
+	// The daemon has no part in a prompt it never saw or has refused.
+	switch entry := p.pending[sessionID][prompt.CommandID].(type) {
+	case *trackedPromptWaiting:
+		entry.recalled = true
+		if entry.held != nil {
 			p.settleInComposer(sessionID, prompt.CommandID, dashboard, chats)
 			return
 		}
+	case *trackedPromptRefused:
+		p.settleInComposer(sessionID, prompt.CommandID, dashboard, chats)
+		return
+	case trackedPromptSettled:
 	}
 	label := l10n.F("withdrawing a prompt for session %s", session.name)
 	guard := tracker.Begin(label)
@@ -791,9 +810,15 @@ func (p *startupPrompts) withdraw(session namedSession, prompt chat.StartupPromp
 	}
 }
 
-func (p *startupPrompts) isSettled(sessionID, commandID string) bool {
-	_, settled := p.pending[sessionID][commandID].(trackedPromptSettled)
-	return settled
+// isDecided is whether a tracked prompt's outcome is known, so that a late
+// answer about it says nothing new.
+func (p *startupPrompts) isDecided(sessionID, commandID string) bool {
+	switch p.pending[sessionID][commandID].(type) {
+	case trackedPromptSettled, *trackedPromptRefused:
+		return true
+	case *trackedPromptWaiting:
+	}
+	return false
 }
 
 // admissionFailed records a failed admission. False means admission is
@@ -819,7 +844,7 @@ func (p *startupPrompts) admissionFailed(sessionID, commandID, failure string, d
 
 func (p *startupPrompts) withdrawalNeedsReceipt(sessionID, commandID string) bool {
 	switch entry := p.pending[sessionID][commandID].(type) {
-	case trackedPromptSettled:
+	case trackedPromptSettled, *trackedPromptRefused:
 		return true
 	case *trackedPromptWaiting:
 		return entry.admissionError != nil
@@ -833,7 +858,7 @@ func (p *startupPrompts) awaitingOutcome(sessionID string) []string {
 	entries := p.pending[sessionID]
 	var ids []string
 	for _, id := range sortedKeys(entries) {
-		if waiting, ok := entries[id].(*trackedPromptWaiting); ok && waiting.held == nil && waiting.unrestored == nil {
+		if waiting, ok := entries[id].(*trackedPromptWaiting); ok && waiting.held == nil {
 			ids = append(ids, id)
 		}
 	}
@@ -914,21 +939,32 @@ func sessionComposerVersion(dashboard *tui.DashboardState, chats map[string]*cha
 	return chat.ComposerVersion{}
 }
 
-// retryUnrestored offers each refused prompt to its composer again once that
-// composer has changed.
-func (p *startupPrompts) retryUnrestored(dashboard *tui.DashboardState, chats map[string]*chat.ActiveChat) {
+// composerChat is the open chat whose composer takes a session's refused
+// prompts back; nil when that is the standby composer.
+func composerChat(dashboard *tui.DashboardState, chats map[string]*chat.ActiveChat, sessionID string) *chat.ActiveChat {
+	if dashboard.HasStandbyComposer(sessionID) {
+		return nil
+	}
+	return chats[sessionID]
+}
+
+// retryRefused offers each refused prompt to its composer again once that
+// composer has changed, and reports whether there is something new to draw.
+func (p *startupPrompts) retryRefused(dashboard *tui.DashboardState, chats map[string]*chat.ActiveChat) bool {
+	changed := false
 	for _, sessionID := range p.sortedPending() {
-		changed := map[string]wiretypes.StartupPromptOutcome{}
-		for id, entry := range p.pending[sessionID] {
-			if waiting, ok := entry.(*trackedPromptWaiting); ok && waiting.unrestored != nil &&
-				waiting.unrestored.composer != sessionComposerVersion(dashboard, chats, sessionID) {
-				changed[id] = waiting.unrestored.refusal
+		var refused []*trackedPromptRefused
+		for _, entry := range p.pending[sessionID] {
+			if entry, ok := entry.(*trackedPromptRefused); ok && entry.composer != sessionComposerVersion(dashboard, chats, sessionID) {
+				refused = append(refused, entry)
 			}
 		}
-		if len(changed) > 0 {
-			p.applyOutcomes(sessionID, changed, dashboard, chats)
+		slices.SortFunc(refused, func(a, b *trackedPromptRefused) int { return cmp.Compare(a.order, b.order) })
+		for _, entry := range refused {
+			changed = p.restoreRefused(sessionID, entry, dashboard, chats) || changed
 		}
 	}
+	return changed
 }
 
 func (p *startupPrompts) applyOutcomes(sessionID string, outcomes map[string]wiretypes.StartupPromptOutcome, dashboard *tui.DashboardState, chats map[string]*chat.ActiveChat) {
@@ -939,10 +975,12 @@ func (p *startupPrompts) applyOutcomes(sessionID string, outcomes map[string]wir
 	})
 	for _, commandID := range ordered {
 		outcome := outcomes[commandID]
-		prompt, recalled, known := p.knownPrompt(sessionID, commandID)
-		if !known {
+		// Only the first outcome counts.
+		waiting, ok := p.pending[sessionID][commandID].(*trackedPromptWaiting)
+		if !ok {
 			continue
 		}
+		prompt := waiting.prompt
 		var replyResult error
 		// The daemon returns no draft for a prompt it saved apart.
 		savedApart := false
@@ -958,39 +996,27 @@ func (p *startupPrompts) applyOutcomes(sessionID string, outcomes map[string]wir
 			p.settle(sessionID, commandID)
 			continue
 		}
-		active := !dashboard.HasStandbyComposer(sessionID)
-		activeChat := chats[sessionID]
-		if !active {
-			activeChat = nil
-		}
 		switch outcome := outcome.(type) {
 		case wiretypes.StartupPromptOutcomeRefused:
 			if savedApart {
 				dashboard.SetFailureNotice(l10n.F("Queued prompt not sent. To recover it, open Workspaces and choose Drafts: %s", outcome.Reason))
 				break
 			}
-			// The prompt is still here as it was queued, so the daemon's copy
-			// of it is not needed.
-			var failure error
-			switch {
-			case recalled:
-			case activeChat != nil:
-				failure = activeChat.RestoreStartupPrompt(prompt)
-			default:
-				failure = dashboard.RestoreStartupPrompt(sessionID, prompt)
-			}
-			if failure != nil {
-				p.keepUnrestored(sessionID, commandID, outcome, failure, dashboard, chats)
+			if !waiting.recalled {
+				// The prompt is still here as it was queued, so the daemon's
+				// copy of it is not needed.
+				p.refuse(sessionID, waiting, outcome.Reason, dashboard, chats)
 				continue
 			}
 			dashboard.SetFailureNotice(l10n.F("Queued prompt returned to the draft: %s", outcome.Reason))
 		case wiretypes.StartupPromptOutcomeAccepted:
+			if !waiting.recalled {
+				break
+			}
 			// The error these return is only the one they are given.
-			switch {
-			case !recalled:
-			case activeChat != nil:
-				_, _ = activeChat.StartupPromptWithdrawn(prompt, false, nil)
-			default:
+			if active := composerChat(dashboard, chats, sessionID); active != nil {
+				_, _ = active.StartupPromptWithdrawn(prompt, false, nil)
+			} else {
 				_, _ = dashboard.StartupPromptWithdrawn(sessionID, prompt, false, nil)
 			}
 		default:
@@ -999,32 +1025,59 @@ func (p *startupPrompts) applyOutcomes(sessionID string, outcomes map[string]wir
 	}
 }
 
-// settleInComposer ends a prompt whose text is where it belongs: its preview
-// and its saved receipt leave the composer, and nothing tracks it any more.
-func (p *startupPrompts) settleInComposer(sessionID, commandID string, dashboard *tui.DashboardState, chats map[string]*chat.ActiveChat) {
-	if active := chats[sessionID]; active != nil && !dashboard.HasStandbyComposer(sessionID) {
+// clearFromComposer removes a prompt's preview and saved receipt from the
+// session's composer.
+func clearFromComposer(sessionID, commandID string, dashboard *tui.DashboardState, chats map[string]*chat.ActiveChat) {
+	if active := composerChat(dashboard, chats, sessionID); active != nil {
 		active.SettleStartupPreview(commandID)
 	} else {
 		dashboard.SettleStartupPreview(sessionID, commandID)
 	}
+}
+
+// settleInComposer ends a prompt whose text is where it belongs: its preview
+// and its saved receipt leave the composer, and nothing tracks it any more.
+func (p *startupPrompts) settleInComposer(sessionID, commandID string, dashboard *tui.DashboardState, chats map[string]*chat.ActiveChat) {
+	clearFromComposer(sessionID, commandID, dashboard, chats)
 	p.settle(sessionID, commandID)
 }
 
-// keepUnrestored holds a refused prompt that did not fit in the composer
-// until the composer changes, and says so once for each reason.
-func (p *startupPrompts) keepUnrestored(sessionID, commandID string, refusal wiretypes.StartupPromptOutcomeRefused, failure error, dashboard *tui.DashboardState, chats map[string]*chat.ActiveChat) {
-	waiting, ok := p.pending[sessionID][commandID].(*trackedPromptWaiting)
-	if !ok {
-		return
+// refuse takes a prompt that will not be sent and gives it back to its
+// composer, now or once it fits there.
+func (p *startupPrompts) refuse(sessionID string, waiting *trackedPromptWaiting, reason string, dashboard *tui.DashboardState, chats map[string]*chat.ActiveChat) {
+	waiting.retire()
+	refused := &trackedPromptRefused{
+		prompt:         waiting.prompt,
+		inheritedDraft: waiting.inheritedDraft,
+		order:          waiting.order,
+		reason:         reason,
 	}
-	if waiting.unrestored == nil || waiting.unrestored.failure != failure.Error() {
-		dashboard.SetFailureNotice(l10n.F("Could not restore the queued prompt yet; it remains saved: %s", failure))
+	p.pending[sessionID][waiting.prompt.CommandID] = refused
+	p.restoreRefused(sessionID, refused, dashboard, chats)
+}
+
+// restoreRefused puts a refused prompt back into its composer, which settles
+// it, or notes the version it does not fit in. It reports whether there is
+// something new to draw: why it does not fit is said once for each reason.
+func (p *startupPrompts) restoreRefused(sessionID string, refused *trackedPromptRefused, dashboard *tui.DashboardState, chats map[string]*chat.ActiveChat) bool {
+	var err error
+	if active := composerChat(dashboard, chats, sessionID); active != nil {
+		err = active.RestoreStartupPrompt(refused.prompt)
+	} else {
+		err = dashboard.RestoreStartupPrompt(sessionID, refused.prompt)
 	}
-	waiting.unrestored = &unrestoredPrompt{
-		refusal:  refusal,
-		composer: sessionComposerVersion(dashboard, chats, sessionID),
-		failure:  failure.Error(),
+	if err == nil {
+		p.settleInComposer(sessionID, refused.prompt.CommandID, dashboard, chats)
+		dashboard.SetFailureNotice(l10n.F("Queued prompt returned to the draft: %s", refused.reason))
+		return true
 	}
+	refused.composer = sessionComposerVersion(dashboard, chats, sessionID)
+	if refused.failure == err.Error() {
+		return false
+	}
+	refused.failure = err.Error()
+	dashboard.SetFailureNotice(l10n.F("Could not restore the queued prompt yet; it remains saved: %s", err))
+	return true
 }
 
 func (p *startupPrompts) orderOf(sessionID, commandID string) uint64 {
@@ -1034,13 +1087,17 @@ func (p *startupPrompts) orderOf(sessionID, commandID string) uint64 {
 	return ^uint64(0)
 }
 
-// knownPrompt is a waiting prompt and whether it was recalled; ok is false
-// when it is unknown or settled.
-func (p *startupPrompts) knownPrompt(sessionID, commandID string) (prompt chat.StartupPrompt, recalled bool, ok bool) {
-	if waiting, waits := p.pending[sessionID][commandID].(*trackedPromptWaiting); waits {
-		return waiting.prompt, waiting.recalled, true
+// knownPrompt is a prompt that is still tracked here; ok is false when it is
+// unknown or settled.
+func (p *startupPrompts) knownPrompt(sessionID, commandID string) (prompt chat.StartupPrompt, ok bool) {
+	switch entry := p.pending[sessionID][commandID].(type) {
+	case *trackedPromptWaiting:
+		return entry.prompt, true
+	case *trackedPromptRefused:
+		return entry.prompt, true
+	case trackedPromptSettled:
 	}
-	return chat.StartupPrompt{}, false, false
+	return chat.StartupPrompt{}, false
 }
 
 func (p *startupPrompts) settle(sessionID, commandID string) {
