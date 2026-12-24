@@ -5316,17 +5316,6 @@ func ResourceNameBelongsTo(name, sessionID string) (bool, error) {
 	return true, nil
 }
 
-// PodmanWorkspaceLocatorFor is the workspace locator for a session's new
-// container (Rust: podman_workspace_locator; renamed because the type takes
-// the name).
-func PodmanWorkspaceLocatorFor(template *TargetsContainerTemplate, sessionID string) (TargetsPodmanWorkspaceLocator, error) {
-	name, err := ResourceName(sessionID)
-	if err != nil {
-		return TargetsPodmanWorkspaceLocator{}, err
-	}
-	return PodmanWorkspaceLocatorNamed(template, name)
-}
-
 // PodmanWorkspaceLocatorNamed is the workspace locator for the container
 // resource name.
 func PodmanWorkspaceLocatorNamed(template *TargetsContainerTemplate, name string) (TargetsPodmanWorkspaceLocator, error) {
