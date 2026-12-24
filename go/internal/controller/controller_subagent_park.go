@@ -290,6 +290,7 @@ func (c *Controller) stopIdleWorker(ctx context.Context, admission *core.Session
 			return ParkOutcomeNotRunning, err
 		}
 		replacement := core.WorkerReplacementIdlePark
+		limit, _ := c.Config.Advanced.IdleParkLimit()
 		if request.idle != nil {
 			switch request.idle.Mode {
 			case IdleParkAfterInquiry:
@@ -331,7 +332,7 @@ func (c *Controller) stopIdleWorker(ctx context.Context, admission *core.Session
 				case !request.idle.TookIn(sessionID, &stopped.NotificationStack):
 					refused = "a notice of the dead worker is not in the Activity feed"
 				default:
-					refused = stopped.UnaskedParkBlocker(session.HarnessKind)
+					refused = stopped.UnaskedParkBlocker(session.HarnessKind, limit)
 				}
 				if refused != "" {
 					return ParkOutcomeBusy, nil
@@ -403,7 +404,7 @@ func (c *Controller) stopIdleWorker(ctx context.Context, admission *core.Session
 					refused = "worker already current"
 					return ParkOutcomeBusy, nil
 				}
-				if refused = snapshot.Operational.Get().UnaskedParkBlocker(session.HarnessKind); refused != "" {
+				if refused = snapshot.Operational.Get().UnaskedParkBlocker(session.HarnessKind, limit); refused != "" {
 					return ParkOutcomeBusy, nil
 				}
 				// The reservation's sync stored every event up to the snapshot,

@@ -134,6 +134,8 @@ func TestUnparkTopLevelStartsRetainedTargetAndPreservesNotice(t *testing.T) {
 	executor.deadBeforeStart.Store(true)
 	executor.started = true
 	parkAdmission := store.SessionAdmission(core.LatchRelaySession)
+	minutes := uint32(50)
+	controller.Config.Advanced.IdleParkAfterMinutes = &minutes
 	deadPark := IdlePark{Mode: IdleParkDeadWorker, Recheck: func() (string, error) { return "", nil },
 		TookIn: func(_ string, notices *core.NotificationStack) bool { return len(notices.Entries) == 0 }}
 	idle := (&core.RelaySnapshot{Execution: core.RelayExecutionStateIdle, LatestDigest: core.RelayEventGenesisDigest}).OperationalState()
@@ -149,6 +151,11 @@ func TestUnparkTopLevelStartsRetainedTargetAndPreservesNotice(t *testing.T) {
 			s.NotificationStack.Entries = []core.NotificationStackEntry{{CompletedOrdinal: 1, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}}}
 		}},
 		{"a review", func(s *core.RelayOperationalState) { s.ReviewOpen = true }},
+		// A background job ended long after the last turn.
+		{"idle for the limit", func(s *core.RelayOperationalState) {
+			since := core.EpochMillis() - time.Minute.Milliseconds()
+			s.IdleSinceMs = &since
+		}},
 		{"the nightly build", func(s *core.RelayOperationalState) {
 			s.ParkInquiry = &core.ParkInquiry{State: core.ParkStateWaiting, WaitingFor: "the nightly build"}
 		}},
