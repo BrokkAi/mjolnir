@@ -183,7 +183,10 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     setTargetId(compatible.includes(target) ? target : (compatible[0] ?? detail.target_id));
     const profile = retry?.destination_profile_id || detail.profile_id;
     picker.chooseProfile(profiles.some(item => item.id === profile) ? profile : (profiles[0]?.id ?? ''));
-    setMounts((retry?.destination_additional_mounts ?? detail.additional_mounts ?? []).map(normalizeMountAccess));
+    // A Move to a bare target records no directories, which is not a choice to remove the saved ones.
+    const retryTarget = meta.targets.find(item => item.id === retry?.destination_target_template_id);
+    const chosenMounts = retryTarget?.requires_project_directory ? undefined : retry?.destination_additional_mounts;
+    setMounts((chosenMounts ?? detail.additional_mounts ?? []).map(normalizeMountAccess));
     setDelegationEdit(undefined);
     setQueueChoice(retry?.queue === 'start' ? 'start' : 'discard');
   }, [detail, meta, profiles, destinationKey]);
@@ -219,6 +222,8 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   currentChoice.current = choiceKey;
   const reviewStale = invalidated || (!!preview && preview.key !== choiceKey);
   const destinationKind = destinationTarget?.resource_allocation_kind ?? 'fixed';
+  // Only a bare target requires a project directory. It cannot attach others, so edits wait for another target.
+  const bareDestination = !!destinationTarget?.requires_project_directory;
 
   useEffect(() => {
     if (!targetId || !meta || allocationTarget.current === targetId) return;
@@ -252,7 +257,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     invalidate();
   };
 
-  const mountsIncomplete = !retained && mounts.some(mount => !mount.source.trim() || !mount.destination.trim());
+  const mountsIncomplete = !retained && !bareDestination && mounts.some(mount => !mount.source.trim() || !mount.destination.trim());
 
   const invalidate = useCallback(() => {
     prepareController.current?.abort();
@@ -300,7 +305,8 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
         target_template_id: targetId || null,
         ...(subagents ? { subagents } : {}),
         clear_resource_allocation: destinationKind !== 'container' || clearAllocation,
-        additional_mounts: mounts.length ? mounts.map(serializeAdditionalMount) : null,
+        // Null keeps the session's saved directories, so an emptied list is sent as one.
+        additional_mounts: bareDestination ? null : mounts.map(serializeAdditionalMount),
         resource_allocation: typedSize?.size ? { kind: 'container', ...typedSize.size } : null,
         skip_keep_paths: skip,
       };
@@ -310,6 +316,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
       profileId,
       targetId,
       destinationKind,
+      bareDestination,
       clearAllocation,
       mounts,
       typedSize,
@@ -622,18 +629,27 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                 </p>
               )}
 
-              <details className="border-t border-line pt-3" open>
-                <summary className="cursor-pointer text-xs font-semibold text-fg">{t('Attached directories')}</summary>
-                <div className="mt-2">
-                  <MountsEditor
-                    mounts={mounts}
-                    onChange={next => {
-                      setMounts(next);
-                      invalidate();
-                    }}
-                  />
-                </div>
-              </details>
+              {!bareDestination ? (
+                <details className="border-t border-line pt-3" open>
+                  <summary className="cursor-pointer text-xs font-semibold text-fg">{t('Attached directories')}</summary>
+                  <div className="mt-2">
+                    <MountsEditor
+                      mounts={mounts}
+                      onChange={next => {
+                        setMounts(next);
+                        invalidate();
+                      }}
+                    />
+                  </div>
+                </details>
+              ) : !!detail.additional_mounts?.length && (
+                <p className="rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm text-warn">
+                  {tf(
+                    'A bare target cannot attach directories. The session loses its saved directories: %s.',
+                    detail.additional_mounts.map(mount => mount.source).join(', '),
+                  )}
+                </p>
+              )}
             </>}
 
             {showDelegation && (

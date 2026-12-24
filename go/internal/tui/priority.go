@@ -446,7 +446,7 @@ func (d *DashboardState) priorityEntry(item core.PriorityItem) NotificationEntry
 	var title, project string
 	if session := d.state.Get().Sessions.GetShared(item.SessionID); session != nil {
 		title = session.ListedTitle()
-		project = d.state.Get().ProjectIdentitySession(session).ProjectName(d.config.Get())
+		project = d.sessionProjectName(session.ID)
 	} else if item.Kind == core.PriorityKindLaunch {
 		title = l10n.T("Launch failed")
 		if item.Launch != nil && item.Launch.WorkspaceID != "" {
