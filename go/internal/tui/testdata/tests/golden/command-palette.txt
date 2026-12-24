@@ -420,7 +420,7 @@ mode after selecting Open settings: "Setup"
 │           │   Display                                                                                    │   machine │
 │           │   Interface                       Monochrome (NO_COLOR; configured: Midnight) · sidebar left │  ─────────╯
 │           │   Notifications                   Terminal                                                   │  ── ▁   ▄ ╮
-│           │   Advanced                        All off                                                    │           │
+│           │   Advanced                        All off · parks after 50 min                               │           │
 │           │                                                                                              │           │
 │           │   Save and Close                                                                             │           │
 │           ╰ ↑/↓ move · Enter apply/open · Tab moves · Esc back ──────────────────────────────────────────╯           │
