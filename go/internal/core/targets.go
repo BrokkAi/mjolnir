@@ -3198,9 +3198,14 @@ func (c *PipeCollector) finish(stream string, deadline time.Time) ([]byte, error
 // close stops the reader (Rust: Drop).
 func (c *PipeCollector) close() { c.stop.Store(true) }
 
-// terminateCancellableChild kills the child (and its process group, unless
-// its children are preserved) and reaps it.
+// terminateCancellableChild ends the child and its process group, and reaps the
+// child. It asks the group to end first, and kills what is left once the child
+// has exited or captureStopGrace has passed: a killed Git leaves its lock files
+// behind (#2509). When the children are preserved, only the child is killed.
 func terminateCancellableChild(child *targetChild, preserveChildren bool) {
+	if !preserveChildren && NewProcessGroupGuard(child.pid()).Terminate() {
+		child.waitExit(captureStopGrace)
+	}
 	targetsKillChild(child, preserveChildren)
 	<-child.exited
 	if child.err != nil {

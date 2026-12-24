@@ -679,9 +679,10 @@ func CaptureWithInputToFile(ctx context.Context, command *exec.Cmd, input []byte
 	return captureWithInputStdio(ctx, command, input, output)
 }
 
-// captureStopGrace is how long the child of a stopped capture has to clean up
-// before it is killed. Git removes its lock files within milliseconds; the
-// worker gives a harness bridge's group the same time after SIGTERM.
+// captureStopGrace is how long the child of a stopped capture or target command
+// has to clean up before it is killed. Git removes its lock files within
+// milliseconds; the worker gives a harness bridge's group the same time after
+// SIGTERM.
 const captureStopGrace = 2 * time.Second
 
 // captureWithInputStdio captures stdout when output is nil and sends it to
