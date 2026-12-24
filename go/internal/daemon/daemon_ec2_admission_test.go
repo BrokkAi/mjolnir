@@ -550,4 +550,30 @@ func TestEc2StartupImportConflictAndConfiguredAdmission(t *testing.T) {
 	if _, err := restarted.acquireEc2AdmissionGuard(&cfg, "spot-manual"); !errors.As(err, &refusal) {
 		t.Fatalf("restarted daemon admitted manually terminated target: %v", err)
 	}
+
+	// Interrupted destroy that saved InstanceTerminated on disk before SQLite
+	// committed must still block both configured and recorded admission live.
+	interruptedOp := strings.Repeat("d", 32)
+	interruptedKey := saveTerminated(interruptedOp, "spot-interrupted", "i-interrupted")
+	cfg.Machines["spot-interrupted"] = core.MachineSsh{SSH: core.SshConnection{IdentityFile: &interruptedKey}}
+	cfg.Targets["spot-interrupted"] = core.TargetTemplateSshBare{SSH: core.SshConnection{IdentityFile: &interruptedKey}}
+	live := testRuntimeState(t)
+	withOwner(live, func(o *runtimeStateOwner) struct{} { o.controllerField.Config = cfg; return struct{}{} })
+	if _, err := live.acquireRecordedEc2AdmissionGuard(interruptedKey, "spot-interrupted"); !errors.As(err, &refusal) {
+		t.Fatalf("live daemon admitted recorded interrupted-destroy operation: %v", err)
+	}
+	live2 := testRuntimeState(t)
+	withOwner(live2, func(o *runtimeStateOwner) struct{} { o.controllerField.Config = cfg; return struct{}{} })
+	if _, err := live2.acquireEc2AdmissionGuard(&cfg, "spot-interrupted"); !errors.As(err, &refusal) {
+		t.Fatalf("live daemon admitted configured interrupted-destroy operation: %v", err)
+	}
+
+	// Traversal paths must be classified identically by admission and core.
+	traversal := filepath.Join(root, interruptedOp) + "/../" + interruptedOp + "/id_ed25519"
+	if got := canonicalEc2Identity(traversal); got != "" {
+		t.Fatalf("canonicalEc2Identity accepted traversal %q -> %q", traversal, got)
+	}
+	if op, ok := core.Ec2OperationOf(core.SshConnection{IdentityFile: &traversal}); ok {
+		t.Fatalf("Ec2OperationOf accepted traversal %q -> %q", traversal, op)
+	}
 }
