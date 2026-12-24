@@ -507,7 +507,6 @@ func utilMCPMonitorStart(starting context.Context, s *utilMCPService, arguments 
 		}
 	}()
 	if abandoned {
-		<-done
 		return nil, context.Canceled
 	}
 	return view, nil

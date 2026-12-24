@@ -497,6 +497,7 @@ func TestUtilMcpMonitorEndedWhileItStartsIsGone(t *testing.T) {
 			case <-time.After(10 * time.Second):
 				t.Fatalf("%s did not return", test.end)
 			}
+			service.supervisors.Wait()
 			if test.running {
 				if err := syscall.Kill(-group, 0); err != syscall.ESRCH {
 					_ = syscall.Kill(-group, syscall.SIGKILL)
