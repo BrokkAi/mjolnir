@@ -1524,7 +1524,9 @@ func settledTask(id string) AirTaskFixture {
 func TestACompletedTaskKeepsTheSessionBusyUntilItsTurnOpens(t *testing.T) {
 	dir := t.TempDir()
 	relay := settledClaudeRelay(t, dir)
-	verdictSetAirTasks(t, relay, []AirTaskFixture{settledTask("a"), settledTask("b")})
+	// Nothing but the settle keeps this session busy.
+	relay.setAcpReady(true)
+	verdictSetAirTasks(t, relay, []AirTaskFixture{settledTask("a")})
 	if relay.ActivityFacts().TurnImminent {
 		t.Fatal("a settle was recorded before any task ended")
 	}
