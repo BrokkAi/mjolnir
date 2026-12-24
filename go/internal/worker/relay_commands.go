@@ -1459,6 +1459,9 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 			return invalidState("quota recovery evidence is stale")
 		}
 	}
+	// The daemon set the deadline of a quota recovery and decides on its own
+	// clock when it has passed. The checks below only confirm that the recovery
+	// it resumes is still the one recorded here and has a deadline at all.
 	if control, ok := command.(core.RelayCommandGoalControl); ok && core.IsQuotaGoalResume(commandID) {
 		facts := r.ActivityFacts()
 		recovery := r.snapshot.Continuation.QuotaRecovery
@@ -1468,10 +1471,10 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 			recovery != nil &&
 			!recovery.Submitted &&
 			!r.turnHandedBack(recovery.CompletedCommandID) &&
-			recovery.RetryAtMs != nil && *recovery.RetryAtMs <= core.EpochMillis() &&
+			recovery.RetryAtMs != nil &&
 			r.quotaRecoveryAdmissible(recovery.UserCommandID, recovery.CompletedCommandID)
 		if !valid {
-			return invalidState("quota goal resume is not due or its goal changed")
+			return invalidState("quota goal resume has no scheduled recovery or its goal changed")
 		}
 	}
 	if resume, ok := command.(core.RelayCommandResumeAfterQuota); ok {
@@ -1482,7 +1485,7 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 				!recovery.Submitted &&
 				!r.turnHandedBack(resume.CompletedCommandID) &&
 				recovery.CompletedCommandID == resume.CompletedCommandID &&
-				recovery.RetryAtMs != nil && *recovery.RetryAtMs <= core.EpochMillis()
+				recovery.RetryAtMs != nil
 			if valid {
 				facts := r.ActivityFacts()
 				valid = core.CanSubmit(&facts) &&
@@ -1490,7 +1493,7 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 			}
 		}
 		if !valid {
-			return invalidState("quota recovery is not due or its evidence changed")
+			return invalidState("quota recovery is not scheduled or its evidence changed")
 		}
 	}
 	var completedCommandID string
