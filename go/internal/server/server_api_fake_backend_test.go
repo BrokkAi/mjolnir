@@ -375,6 +375,8 @@ func notifyOne(ch chan struct{}) {
 // in Go.
 type FakeBackend struct {
 	SubagentBackendDefaults
+	// wakeInput answers EnsureSessionAwakeForInput; nil parks nothing.
+	wakeInput func(ctx context.Context, sessionID string) (func(), error)
 
 	// mu guards the fields a test may change while a handler reads them:
 	// turnStates, transcript, childReport, events, bundleCalls, purgeCalls
@@ -390,10 +392,8 @@ type FakeBackend struct {
 	// dashboardBackend, when set, is the DashboardBackend instead of the
 	// profile backend fake (Go-only: a test that needs the dashboard
 	// operations answered).
-	dashboardBackend DashboardBackend
-	bundleCalls      *async.MpscSender[BundleCall]
-	// bundleSizes is the live-config sizes BundleContainerSize answers.
-	bundleSizes          map[string]*core.HostContainerSize
+	dashboardBackend     DashboardBackend
+	bundleCalls          *async.MpscSender[BundleCall]
 	purgeCalls           *async.MpscSender[PurgeCall]
 	wikiRestoreRequests  recorder[client.WikiRestoreRequest]
 	nativeHistoryCursors recorder[*NativeAgentHistoryCursor]
@@ -608,10 +608,6 @@ func (b *FakeBackend) PurgeUntracked(ctx context.Context, request PurgeUntracked
 		return InnerResult[PurgeUntrackedResponse, PurgeUntrackedFailure]{}, unavailable()
 	}
 	return result, nil
-}
-
-func (b *FakeBackend) BundleContainerSize(ctx context.Context, bundleID string) (*core.HostContainerSize, error) {
-	return b.bundleSizes[bundleID], nil
 }
 
 func (b *FakeBackend) WikiRestore(ctx context.Context, request client.WikiRestoreRequest) (*client.RegisteredSession, error) {
@@ -1259,4 +1255,11 @@ func apiAppWithPreferences(
 func apiApp(t *testing.T, backend *FakeBackend, adjust func(*ViewerSnapshot)) (http.Handler, *testServer) {
 	t.Helper()
 	return apiAppWithPreferences(t, backend, adjust, absentPreferencesPath(t))
+}
+
+func (b *FakeBackend) EnsureSessionAwakeForInput(ctx context.Context, sessionID string) (func(), error) {
+	if b.wakeInput == nil {
+		return b.SubagentBackendDefaults.EnsureSessionAwakeForInput(ctx, sessionID)
+	}
+	return b.wakeInput(ctx, sessionID)
 }

@@ -611,7 +611,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 	if kind == lifecycleKindUnpark {
 		_, closing := lifecycleOwner.inProgressCloseKind(sessionID)
 		if core.UnparkAdmissionOf(&core.UnparkAdmissionInput{CloseRequested: closing}) != core.UnparkAdmissionAdmit {
-			return startedLifecycle{}, core.RefusalPreconditionf("sub-agent %s is closing; its worker was not started", sessionID)
+			return startedLifecycle{}, core.RefusalPreconditionf("session %s is closing; its worker was not started", sessionID)
 		}
 	}
 	if !core.LifecycleAllowedWithPendingMoveQueue(moveLifecycleRequest(kind)) && sessionruntime.MoveHasPendingQueue(sessionID) {
@@ -727,13 +727,13 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 			}
 			return core.UpgradeDestroyActivity(sessionID)
 		case mode == admissionModeHousekeepingPark:
-			work, err := core.UpgradeActivityUnlessDrainingDescribed("subagent park admission", describer)
+			work, err := core.UpgradeActivityUnlessDrainingDescribed("session park admission", describer)
 			if err != nil {
 				return nil, &parkDeferred{}
 			}
 			return work, nil
 		case kind == lifecycleKindUnpark:
-			return core.UpgradeActivityUnlessDrainingDescribed("subagent unpark admission", describer)
+			return core.UpgradeActivityUnlessDrainingDescribed("session unpark admission", describer)
 		}
 		label := "session lifecycle"
 		if childClose {
@@ -979,7 +979,7 @@ func (r *RuntimeState) reserveFenceGroup(ids []string) (map[string]*core.Foregro
 			tx, rx := async.NewWatch[*lifecycleResult](nil)
 			control := NewLifecycleControl()
 			control.GrantCommit()
-			entry := &activeLifecycle{kind: lifecycleKindPark, origin: core.LifecycleOriginAutomatic, idleAutoSuspend: true, phase: lifecyclePhaseExecuting{}, control: control, result: rx, upgradeWork: async.NewMutex[*core.UpgradeWork](nil), progress: newLifecycleProgress()}
+			entry := &activeLifecycle{kind: lifecycleKindFence, origin: core.LifecycleOriginAutomatic, idleAutoSuspend: true, phase: lifecyclePhaseExecuting{}, control: control, result: rx, upgradeWork: async.NewMutex[*core.UpgradeWork](nil), progress: newLifecycleProgress()}
 			v.previous[id] = owner.lifecycle[id]
 			v.entries[id] = entry
 			v.senders = append(v.senders, tx)
@@ -1401,14 +1401,14 @@ func (t *lifecycleTask) run() {
 			reason = "Move was cancelled before destination delivery"
 		}
 		_, err := blocking(ctx, func() (struct{}, error) {
-			return struct{}{}, store.RejectPendingMoveStartupPrompts(sessionID, moveOrigin, reason)
+			return struct{}{}, store.RefusePendingMoveStartupPrompts(sessionID, moveOrigin, reason)
 		})
 		if err == nil {
 			state.pushNoticef(sessionID, "Move did not deliver queued input; unsent prompts remain saved for draft recovery: %s", reason)
 		} else if errors.Is(err, context.Canceled) || errors.Is(err, core.ErrOperationCancelled) || core.IsRuntimeShuttingDown(err) {
 			slog.Debug("Move prompt disposition remains saved", "session_id", sessionID, "error", errorChainText(err))
 		} else {
-			slog.Error("Move prompt disposition remains saved", "session_id", sessionID, "error", errorChainText(err))
+			slog.Warn("could not return the Move's queued prompts; startup delivery will", "session_id", sessionID, "error", errorChainText(err))
 		}
 	}
 	// The notice's command identity is committed before the

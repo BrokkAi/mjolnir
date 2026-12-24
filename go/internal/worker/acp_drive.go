@@ -103,6 +103,9 @@ type bridgeDriver struct {
 	liveToolCalls      *Shared[map[string]struct{}]
 	toolContent        *pendingToolCalls
 	pending            *PendingElicitations
+	// approvals holds the turn of each approval request whose handler has
+	// not started, by the address of the request's bytes (bindApproval).
+	approvals sync.Map
 	// bridgeElicitationID makes this bridge's question IDs unique across
 	// reloads and worker restarts.
 	bridgeElicitationID string
@@ -116,8 +119,8 @@ type bridgeDriver struct {
 	ownedMcp            OwnedMcpApprovals
 	planSlot            *PlanImplementationSlot
 	nativeAgents        *Shared[NativeAgentRouter]
-	// respond writes a guardian verdict; nil is respondToRequest. Only tests
-	// set it, to stop a verdict between its settlement and its write.
+	// respond writes an approval's reply; nil is respondToRequest. Only tests
+	// set it, to stop a reply between its commit and its write.
 	respond func(ctx context.Context, value any) error
 	// afterVerdictWritten runs once a guardian verdict's write has returned,
 	// before the review is recorded. Only tests set it.
@@ -154,6 +157,7 @@ func (d *bridgeDriver) observeRequest(method string, params json.RawMessage) {
 	switch method {
 	case "session/request_permission":
 		// Rust marks a permission request inside the task it spawns.
+		d.bindApproval(params)
 		return
 	case "terminal/create":
 		typed = &schema.CreateTerminalRequest{}
@@ -167,6 +171,9 @@ func (d *bridgeDriver) observeRequest(method string, params json.RawMessage) {
 		typed = &schema.ReleaseTerminalRequest{}
 	default:
 		// The catch-all (extRequest) answers every other request.
+		if core.GrokHandlesExitPlanMode(d.spec.Harness, method) {
+			d.bindApproval(params)
+		}
 		sessionID, _ := sessionIDParam(params)
 		d.markAgentRequest(sessionID)
 		d.spec.StepClock.BeginClientWork()
@@ -188,8 +195,8 @@ func driveWithTerminals(ctx context.Context, transport ByteStreams, spec LaunchS
 	bridgeCtx, endBridge := context.WithCancel(ctx)
 	defer endBridge()
 	pendingElicitations := spec.OperatorAway.pendingForBridgeWithSource(spec.Verdict, spec.TurnContext)
-	bridgeLifetime := pendingElicitations.bridgeLifetime()
-	defer bridgeLifetime.Close()
+	// The connection, not its responder tasks, owns the bridge.
+	defer pendingElicitations.close()
 	// A bridge-local counter alone repeats after reload (and worker restart).
 	// Use the same unique identity source as sessions, keeping the namespace.
 	identity, err := core.NewSessionID()
@@ -236,7 +243,7 @@ func driveWithTerminals(ctx context.Context, transport ByteStreams, spec LaunchS
 		toolContent:         &pendingToolCalls{},
 		pending:             &pendingElicitations,
 		bridgeElicitationID: identity,
-		permissionIDPrefix:  toolPermissionIDPrefix + identity + "-",
+		permissionIDPrefix:  core.ToolPermissionIDPrefix + identity + "-",
 		enforcement:         sessionEnforcement(&spec),
 		ownedMcp:            ownedMcpApprovalsForLaunch(&spec),
 		planSlot:            &PlanImplementationSlot{},
@@ -324,11 +331,13 @@ func (d *bridgeDriver) handle(ctx context.Context, method string, params json.Ra
 	}
 	switch method {
 	case "session/request_permission":
-		var request schema.RequestPermissionRequest
-		if err := decode(&request); err != nil {
-			return nil, err
-		}
-		return d.permission(ctx, request)
+		return d.approval(ctx, params, cancelledPermissionResponse(), func(turn *approvalTurn) (any, error) {
+			var request schema.RequestPermissionRequest
+			if err := decode(&request); err != nil {
+				return nil, err
+			}
+			return d.permission(ctx, turn, request)
+		})
 	case "terminal/create":
 		var request schema.CreateTerminalRequest
 		if err := decode(&request); err != nil {
@@ -417,7 +426,7 @@ func permissionOutcomeDebug(response *schema.RequestPermissionResponse) string {
 	return "Cancelled"
 }
 
-func (d *bridgeDriver) permission(ctx context.Context, request schema.RequestPermissionRequest) (any, error) {
+func (d *bridgeDriver) permission(ctx context.Context, turn *approvalTurn, request schema.RequestPermissionRequest) (any, error) {
 	spec := d.spec
 	harness := spec.Harness
 	policy := spec.ExecutionPolicy
@@ -457,13 +466,13 @@ func (d *bridgeDriver) permission(ctx context.Context, request schema.RequestPer
 		}
 		slog.Debug("automatically approved tool permission in YOLO mode", "harness", harness.DisplayName(),
 			"session_id", sessionID, "tool_call_id", toolCallID, "selected_option", permissionOutcomeDebug(response))
-		return *response, nil
+		return d.approve(ctx, turn, *response), nil
 	}
 	if planPermission == nil {
 		if response := d.ownedMcp.response(&request); response != nil {
 			slog.Debug("automatically approved a Mjolnir-owned MCP tool", "harness", harness.DisplayName(),
 				"session_id", sessionID, "tool_call_id", toolCallID, "selected_option", permissionOutcomeDebug(response))
-			return *response, nil
+			return d.approve(ctx, turn, *response), nil
 		}
 	}
 	input, _ := permissionToolInput(&request.ToolCall, streamed.Content)
@@ -471,7 +480,7 @@ func (d *bridgeDriver) permission(ctx context.Context, request schema.RequestPer
 		if response := ghPermissionResponse(&request, input); response != nil {
 			slog.Debug("automatically approved a gh invocation", "harness", harness.DisplayName(),
 				"session_id", sessionID, "tool_call_id", toolCallID, "selected_option", permissionOutcomeDebug(response))
-			return *response, nil
+			return d.approve(ctx, turn, *response), nil
 		}
 	}
 	// Review permissions that reached ACP after the existing native and
@@ -479,7 +488,7 @@ func (d *bridgeDriver) permission(ctx context.Context, request schema.RequestPer
 	guardianPreface := ""
 	var escalated *guardianEscalation
 	if planPermission == nil && d.guardian != nil {
-		answer, preface, escalation, answered, err := d.guardianReview(ctx, &request, input)
+		answer, preface, escalation, answered, err := d.guardianReview(ctx, turn, &request, input)
 		if answered || err != nil {
 			return answer, err
 		}
@@ -501,7 +510,7 @@ func (d *bridgeDriver) permission(ctx context.Context, request schema.RequestPer
 			return nil, acpInternalErrorWithoutData()
 		}
 		if _, planText := core.PermissionPlanText(value); *planPermission == PlanPermissionCodex || planText {
-			return d.planReview(ctx, &request, *planPermission, value)
+			return d.planReview(ctx, turn, &request, *planPermission, value)
 		}
 	}
 	// What the call would run with, as streamed by now.
@@ -577,14 +586,11 @@ func (d *bridgeDriver) permission(ctx context.Context, request schema.RequestPer
 	if nativeChild {
 		requestingAgent = sessionID
 	}
-	answerRx := d.pending.register(form, requestingAgent, identity)
-	var response PendingAnswer
-	if emitRuntimeEvent(d.taskCtx, d.events, core.RuntimeEventElicitationRequested{Request: form}) == nil {
-		response = awaitElicitationResponse(ctx, d.pending, id, answerRx, ctx.Done())
-	} else {
-		d.pending.remove(id)
-		answerRx.Close()
+	response, done, err := d.askPerson(ctx, turn, form, requestingAgent, identity)
+	if err != nil {
+		return nil, err
 	}
+	defer done()
 	action := "closed"
 	var human *core.ElicitationResponse
 	if response != nil {
@@ -671,7 +677,35 @@ func (d *bridgeDriver) permission(ctx context.Context, request schema.RequestPer
 		slog.Info("guardian-flagged permission request resolved", "target", "mj_guardian",
 			"review_id", escalated.reviewID, "form_id", id, "tool_call_id", escalated.toolCallID, "outcome", outcome)
 	}
+	if response != nil {
+		_ = d.reply(ctx, harnessAnswer) // reply logged the failure
+	}
 	return harnessAnswer, nil
+}
+
+// approve sends an approval no person or guardian decides, unless the turn
+// was stopped, and returns the answer.
+func (d *bridgeDriver) approve(ctx context.Context, turn *approvalTurn, answer schema.RequestPermissionResponse) schema.RequestPermissionResponse {
+	if !turn.commit(ctx) {
+		return cancelledPermissionResponse()
+	}
+	defer turn.finishWrite()
+	_ = d.reply(ctx, answer) // reply logged the failure
+	return answer
+}
+
+// reply writes the reply its turn has committed to, and returns why the
+// peer's transport did not take it.
+func (d *bridgeDriver) reply(ctx context.Context, answer any) error {
+	respond := d.respond
+	if respond == nil {
+		respond = respondToRequest
+	}
+	err := respond(ctx, answer)
+	if err != nil {
+		slog.Debug("approval reply was not delivered", "error", err)
+	}
+	return err
 }
 
 // guardianEscalation is a request the guardian flagged and handed to the
@@ -721,24 +755,19 @@ func trimmedTitle(title *string) string {
 // answered is true when the guardian's verdict (or the turn's withdrawal)
 // answers the request; otherwise preface heads the form the person gets, and
 // escalated is set when that form asks about a request the guardian flagged.
-func (d *bridgeDriver) guardianReview(ctx context.Context, request *schema.RequestPermissionRequest, input any) (answer any, preface string, escalated *guardianEscalation, answered bool, err error) {
+func (d *bridgeDriver) guardianReview(ctx context.Context, turn *approvalTurn, request *schema.RequestPermissionRequest, input any) (answer any, preface string, escalated *guardianEscalation, answered bool, err error) {
 	nativeChild := d.isChild(string(request.SessionID))
 	// The request this verdict counts on. Read before anything is written to
 	// the harness: one that reads the allow can finish the turn and start the
 	// next before this handler records the verdict.
 	breakerEpoch := d.spec.TurnContext.GuardianBreakerEpoch()
-	// Registered like an open form, so withdrawing the turn reaches the
-	// review too; a turn already withdrawn answers `cancelled` without one.
-	ticket := d.pending.beginReview()
-	if ticket == nil {
+	// Registered like an open form; a stopped turn answers `cancelled`
+	// without a review.
+	endReview := d.pending.beginReview(turn)
+	if endReview == nil {
 		return cancelledPermissionResponse(), "", nil, true, nil
 	}
-	settled := false
-	defer func() {
-		if !settled {
-			ticket.Close()
-		}
-	}()
+	defer endReview()
 	reviewCtx, stopReview := context.WithCancel(ctx)
 	defer stopReview()
 	decided := make(chan GuardianDecision, 1)
@@ -747,13 +776,13 @@ func (d *bridgeDriver) guardianReview(ctx context.Context, request *schema.Reque
 	}()
 	var decision GuardianDecision
 	select {
-	case <-ticket.withdrawn():
+	case <-turn.closed.Done():
 	case <-ctx.Done():
 	case decision = <-decided:
 		// Biased as Rust's select: a withdrawal or cancellation already
 		// there wins over the verdict.
 		select {
-		case <-ticket.withdrawn():
+		case <-turn.closed.Done():
 			decision = nil
 		case <-ctx.Done():
 			decision = nil
@@ -793,13 +822,13 @@ func (d *bridgeDriver) guardianReview(ctx context.Context, request *schema.Reque
 	// recorded. Biased as Rust's select: a withdrawal or cancellation
 	// already there wins over the slot.
 	reserveCtx, stopReserve := context.WithCancel(d.taskCtx)
-	stopOnWithdrawal := context.AfterFunc(ticket.withdrawnCtx, stopReserve)
+	stopOnWithdrawal := context.AfterFunc(turn.closed, stopReserve)
 	stopOnCancel := context.AfterFunc(ctx, stopReserve)
 	journal, reserveErr := d.events.Reserve(reserveCtx)
 	stopOnWithdrawal()
 	stopOnCancel()
 	stopReserve()
-	if ticket.withdrawnCtx.Err() != nil || ctx.Err() != nil {
+	if turn.closed.Err() != nil || ctx.Err() != nil {
 		if reserveErr == nil {
 			journal.Release()
 		}
@@ -808,67 +837,39 @@ func (d *bridgeDriver) guardianReview(ctx context.Context, request *schema.Reque
 	if reserveErr != nil {
 		return nil, "", nil, true, relayEventChannelError()
 	}
-	// Settled under the withdrawal lock: a verdict never follows a cancel the
-	// agent was told of, and the live history records exactly the verdicts
-	// that take effect. The review's journal entry goes into the reserved
-	// slot under the same lock, so a cancel that follows the settle cannot
-	// overtake it.
-	settled = true
+	// Committed before anything is recorded: the live history holds exactly
+	// the verdicts that take effect. A Stop that comes later waits until the
+	// verdict is written and recorded.
+	if !turn.commit(ctx) {
+		journal.Release()
+		return cancelledPermissionResponse(), "", nil, true, nil
+	}
+	defer turn.finishWrite()
 	if escalate {
 		// The denial is recorded but not counted on the breaker: only the
 		// person's answer decides whether the agent is refused.
-		withdrawnBeforeSettle := false
 		riskLevel := review.RiskLevel
 		reviewID := ""
 		if review.ReviewID != nil {
 			reviewID = *review.ReviewID
 		}
-		ticket.settle(func(withdrawn bool) {
-			withdrawn = withdrawn || ctx.Err() != nil
-			if withdrawn {
-				journal.Release()
-				withdrawnBeforeSettle = true
-				return
-			}
-			d.guardian.recordEscalatedReview(review, journal)
-		})
-		if withdrawnBeforeSettle {
-			return cancelledPermissionResponse(), "", nil, true, nil
-		}
+		d.guardian.recordEscalatedReview(review, journal)
 		return nil, deniedEscalationPreface(riskLevel, rationale),
 			&guardianEscalation{reviewID: reviewID, toolCallID: string(request.ToolCall.ToolCallID)}, false, nil
 	}
-	// The verdict is settled under the withdrawal lock, but the answer is
-	// written after it is released: acp-go's Respond waits for the harness to
-	// drain its stdin, and a harness that stopped reading would otherwise
-	// hold the lock and stall every cancel and permission operation of the
-	// session. A verdict that won settlement stays registered until it is
-	// written and recorded, and the turn's `session/cancel` waits for that
-	// (finishPromptCancel): the cancel never overtakes the verdict on the
-	// wire, and a cancel that has returned finds the verdict in the history.
 	// The review is recorded only if the write succeeded: a peer that never
 	// received the allow must not have it remembered. A failed write leaves
 	// the slot unused.
-	withdrawnBeforeSettle, finishWrite := ticket.settleAllow(ctx)
-	defer finishWrite()
-	result := response
-	if withdrawnBeforeSettle {
-		result = cancelledPermissionResponse()
-	}
-	respond := d.respond
-	if respond == nil {
-		respond = respondToRequest
-	}
-	writeErr := respond(ctx, result)
+	writeErr := d.reply(ctx, response)
 	if d.afterVerdictWritten != nil {
 		d.afterVerdictWritten()
 	}
-	if withdrawnBeforeSettle || writeErr != nil {
+	if writeErr != nil {
 		journal.Release()
-		return result, "", nil, true, nil
+		return response, "", nil, true, nil
 	}
 	d.guardian.recordSettledReviewForEpoch(breakerEpoch, review, journal)
-	return result, "", nil, true, nil
+	return response, "", nil, true, nil
 }
 
 // respondToRequest writes value as the answer to the request ctx belongs to
@@ -887,20 +888,18 @@ func respondToRequest(ctx context.Context, value any) error {
 
 // planReview shows a plan permission request as a plan review and answers
 // it as the person decides. value is the request as decoded JSON.
-func (d *bridgeDriver) planReview(ctx context.Context, request *schema.RequestPermissionRequest, plan PlanPermission, value any) (any, error) {
+func (d *bridgeDriver) planReview(ctx context.Context, turn *approvalTurn, request *schema.RequestPermissionRequest, plan PlanPermission, value any) (any, error) {
 	id := fmt.Sprintf("plan-review-%d", d.permissionReviewIDs.Add(1))
 	review := core.NormalizedPlanReview(id, value)
 	approvedPlan, _ := core.PlanReviewProposal(&review)
 	slot, unlock := d.planSlot.Lock()
 	implementation := *slot
 	unlock()
-	answerRx := d.pending.register(review, "", AwayRequestPlan{})
-	if emitRuntimeEvent(d.taskCtx, d.events, core.RuntimeEventElicitationRequested{Request: review}) != nil {
-		d.pending.remove(id)
-		answerRx.Close()
-		return nil, relayEventChannelError()
+	response, done, err := d.askPerson(ctx, turn, review, "", AwayRequestPlan{})
+	if err != nil {
+		return nil, err
 	}
-	response := awaitElicitationResponse(ctx, d.pending, id, answerRx, ctx.Done())
+	defer done()
 	action := "cancel"
 	var human *core.ElicitationResponse
 	if response != nil {
@@ -971,15 +970,15 @@ func (d *bridgeDriver) planReview(ctx context.Context, request *schema.RequestPe
 		}
 		answer = cancelledPermissionResponse()
 	}
+	if response == nil {
+		return answer, nil
+	}
 	// Written before the handoff is told, so completion reports whether the
 	// peer's transport took the answer (Rust: responder.respond(..).is_ok()).
-	delivered := respondToRequest(ctx, answer)
+	delivered := d.reply(ctx, answer)
 	if handoffCompletion != nil {
 		handoffCompletion <- delivered == nil
 		close(handoffCompletion)
-	}
-	if delivered != nil {
-		slog.Debug("plan permission response was not delivered", "id", id, "error", delivered)
 	}
 	return answer, nil
 }
@@ -1149,13 +1148,11 @@ func (d *bridgeDriver) extRequest(ctx context.Context, method string, params jso
 			}
 			return jsonvalue.Object{{Key: "action", Value: "cancel"}}, nil
 		}
-		answerRx := d.pending.register(request, child, AwayRequestQuestion{})
-		if emitRuntimeEvent(d.taskCtx, d.events, core.RuntimeEventElicitationRequested{Request: request}) != nil {
-			d.pending.remove(id)
-			answerRx.Close()
-			return nil, relayEventChannelError()
+		response, done, err := d.askPerson(ctx, nil, request, child, AwayRequestQuestion{})
+		if err != nil {
+			return nil, err
 		}
-		response := awaitElicitationResponse(ctx, d.pending, id, answerRx, ctx.Done())
+		defer done()
 		action := "cancel"
 		var human *core.ElicitationResponse
 		if response != nil {
@@ -1167,7 +1164,7 @@ func (d *bridgeDriver) extRequest(ctx context.Context, method string, params jso
 				"id", id, "operation", "elicitation_resolved", "error", err)
 		}
 		if response == nil {
-			return nil, &acp.RPCError{Code: rpcCodeRequestCancelled, Message: "Request cancelled"}
+			return nil, errRequestCancelled
 		}
 		encoded, err := json.Marshal(response.harnessResponse())
 		if err != nil {
@@ -1176,38 +1173,46 @@ func (d *bridgeDriver) extRequest(ctx context.Context, method string, params jso
 		return json.RawMessage(encoded), nil
 	}
 	if core.GrokHandlesExitPlanMode(spec.Harness, method) {
-		id := core.GrokPlanReviewID(d.bridgeElicitationID, d.extReviewIDs.Add(1))
-		var value any = jsonvalue.Object{}
-		if parsed, err := jsonvalue.Parse(params); err == nil {
-			value = parsed
-		}
-		review := core.NormalizedPlanReview(id, value)
-		answerRx := d.pending.register(review, child, AwayRequestPlan{})
-		if emitRuntimeEvent(d.taskCtx, d.events, core.RuntimeEventElicitationRequested{Request: review}) != nil {
-			d.pending.remove(id)
-			answerRx.Close()
-			return nil, relayEventChannelError()
-		}
-		response := awaitElicitationResponse(ctx, d.pending, id, answerRx, ctx.Done())
-		action := "cancel"
-		var human *core.ElicitationResponse
-		if response != nil {
-			action = response.actionName()
-			human = response.human()
-		}
-		if err := emitElicitationResolution(d.taskCtx, d.events, d.spec.TurnContext, &review, action, human, nil); err != nil {
-			slog.Debug("could not report plan review response to relay coordinator",
-				"id", id, "operation", "plan_review_resolved", "error", err)
-		}
-		if response == nil {
-			return jsonvalue.Object{{Key: "outcome", Value: "cancelled"}}, nil
-		}
-		return core.GrokPlanResponse(response.harnessResponse()), nil
+		return d.approval(ctx, params, jsonvalue.Object{{Key: "outcome", Value: "cancelled"}}, func(turn *approvalTurn) (any, error) {
+			return d.grokPlanReview(ctx, turn, child, params)
+		})
 	}
 	if emitRuntimeEvent(d.bridgeCtx, d.events, core.RuntimeEventWarning{Message: unsupportedClientRequestReport(method)}) != nil {
 		return nil, relayEventChannelError()
 	}
 	return nil, rpcErrorWithData(rpcCodeMethodNotFound, "Method not found", method)
+}
+
+// grokPlanReview shows Grok's plan request as a plan review and answers it as
+// the person decides.
+func (d *bridgeDriver) grokPlanReview(ctx context.Context, turn *approvalTurn, child string, params json.RawMessage) (any, error) {
+	id := core.GrokPlanReviewID(d.bridgeElicitationID, d.extReviewIDs.Add(1))
+	var value any = jsonvalue.Object{}
+	if parsed, err := jsonvalue.Parse(params); err == nil {
+		value = parsed
+	}
+	review := core.NormalizedPlanReview(id, value)
+	response, done, err := d.askPerson(ctx, turn, review, child, AwayRequestPlan{})
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	action := "cancel"
+	var human *core.ElicitationResponse
+	if response != nil {
+		action = response.actionName()
+		human = response.human()
+	}
+	if err := emitElicitationResolution(d.taskCtx, d.events, d.spec.TurnContext, &review, action, human, nil); err != nil {
+		slog.Debug("could not report plan review response to relay coordinator",
+			"id", id, "operation", "plan_review_resolved", "error", err)
+	}
+	if response == nil {
+		return jsonvalue.Object{{Key: "outcome", Value: "cancelled"}}, nil
+	}
+	answer := core.GrokPlanResponse(response.harnessResponse())
+	_ = d.reply(ctx, answer) // reply logged the failure
+	return answer, nil
 }
 
 // notify serves the notifications the agent sends, in wire order on the
@@ -1326,7 +1331,10 @@ func (d *bridgeDriver) sessionUpdate(notification RawSessionNotification) error 
 	}
 	suppressCodexSandboxWarning(harness, spec.ExecutionPolicy, &update)
 	goal, unlockGoal := spec.GoalRecovery.Lock()
-	_, err = goal.State.Apply(&update)
+	changed, err := goal.State.Apply(&update)
+	if changed {
+		d.pending.endStopped(&goal.State, false)
+	}
 	unlockGoal()
 	if err != nil {
 		return rpcErrorWithData(rpcCodeInvalidParams, "Invalid params", err.Error())
@@ -1381,9 +1389,9 @@ func (d *bridgeDriver) claudeSdkMessage(notification ClaudeSdkMessageNotificatio
 // has and acp-go does not: a callback that runs where a request's response
 // sits in the connection's incoming message order (Rust's
 // `on_receiving_result`). acp-go's reader handles one frame before it reads
-// the next, so the tap hands it one frame per read and runs the callback
-// at the read that follows the response: after the response has been
-// routed and before any later notification is handled.
+// the next, so the tap hands it one frame per read and runs the callback just
+// before it hands over the response: every earlier message has been handled,
+// and no later one, nor whoever waits for the response, runs before it.
 type responseTap struct {
 	in  *bufio.Reader
 	raw io.ReadCloser
@@ -1391,24 +1399,20 @@ type responseTap struct {
 
 	// mu guards what the session, the writer and the reader share.
 	mu sync.Mutex
-	// expecting is the method of the next outgoing request whose response
-	// the tap watches, and onResponse its callback.
-	expecting  string
+	// answering is the method of the outgoing requests whose responses the
+	// tap watches, and onResponse the callback for each.
+	answering  string
 	onResponse func(success bool)
-	// watching are the watched requests by their id.
-	watching map[string]func(success bool)
+	// watching are the ids of the requests waiting for such a response.
+	watching map[string]struct{}
 	// writtenWatchers are one-shot signals that an outgoing request with
 	// their method has been written to the transport.
 	writtenWatchers []writtenWatcher
 
 	// The rest belongs to the connection's reader, its only caller.
-	// rest is what is left of the frame being handed out, and after the
-	// callback its end triggers.
-	rest  []byte
-	after func()
-	// ready is the callback to run before the next frame is read.
-	ready func()
-	err   error
+	// rest is what is left of the frame being handed out.
+	rest []byte
+	err  error
 
 	// outputClosed is closed once the connection has closed its output: a
 	// connection shut down in order has written everything it queued by
@@ -1422,7 +1426,7 @@ func newResponseTap(transport ByteStreams) *responseTap {
 		in:           bufio.NewReaderSize(transport.Incoming, 64*1024),
 		raw:          transport.Incoming,
 		out:          transport.Outgoing,
-		watching:     map[string]func(bool){},
+		watching:     map[string]struct{}{},
 		outputClosed: make(chan struct{}),
 	}
 }
@@ -1454,12 +1458,17 @@ func (t *responseTap) watchWritten(method string) (<-chan struct{}, func()) {
 	return ch, cancel
 }
 
-// expect watches the response to the next request sent with method.
-func (t *responseTap) expect(method string, onResponse func(success bool)) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.expecting = method
-	t.onResponse = onResponse
+// onAnswer watches the responses to the requests sent with method until stop,
+// which forgets those that never came. There is one such watch at a time.
+func (t *responseTap) onAnswer(method string, callback func(success bool)) (stop func()) {
+	set := func(method string, callback func(success bool)) {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		t.answering, t.onResponse = method, callback
+		clear(t.watching)
+	}
+	set(method, callback)
+	return func() { set("", nil) }
 }
 
 // canonicalID is a JSON-RPC id's compact text.
@@ -1475,10 +1484,6 @@ type tapIncoming struct{ tap *responseTap }
 
 func (r tapIncoming) Read(p []byte) (int, error) {
 	t := r.tap
-	if ready := t.ready; ready != nil {
-		t.ready = nil
-		ready()
-	}
 	if len(t.rest) == 0 {
 		if t.err != nil {
 			return 0, t.err
@@ -1501,22 +1506,18 @@ func (r tapIncoming) Read(p []byte) (int, error) {
 			if json.Unmarshal(line, &frame) == nil && frame.Method == nil && len(frame.ID) > 0 {
 				id := canonicalID(frame.ID)
 				t.mu.Lock()
-				callback, ok := t.watching[id]
+				_, ok := t.watching[id]
+				callback := t.onResponse
 				delete(t.watching, id)
 				t.mu.Unlock()
 				if ok {
-					success := acpRawValueAbsent(frame.Error)
-					t.after = func() { callback(success) }
+					callback(acpRawValueAbsent(frame.Error))
 				}
 			}
 		}
 	}
 	n := copy(p, t.rest)
 	t.rest = t.rest[n:]
-	if len(t.rest) == 0 && t.after != nil {
-		t.ready = t.after
-		t.after = nil
-	}
 	return n, nil
 }
 
@@ -1530,15 +1531,15 @@ func (w tapOutgoing) Write(p []byte) (int, error) {
 		ID     json.RawMessage `json:"id"`
 		Method string          `json:"method"`
 	}
-	// A frame is parsed only while something watches outgoing requests.
+	// Frames are parsed only while something watches outgoing requests, and
+	// incoming ones only while a watched request is unanswered.
 	t.mu.Lock()
-	watched := t.expecting != "" || len(t.writtenWatchers) > 0
+	watched := t.answering != "" || len(t.writtenWatchers) > 0
 	t.mu.Unlock()
 	request := watched && json.Unmarshal(p, &frame) == nil && len(frame.ID) > 0
 	t.mu.Lock()
-	if t.expecting != "" && request && frame.Method == t.expecting {
-		t.watching[canonicalID(frame.ID)] = t.onResponse
-		t.expecting, t.onResponse = "", nil
+	if request && frame.Method == t.answering {
+		t.watching[canonicalID(frame.ID)] = struct{}{}
 	}
 	t.mu.Unlock()
 	n, err := t.out.Write(p)
@@ -1716,54 +1717,6 @@ func permissionTitleWithCommand(title string, rawInput any) string {
 	}
 	return title
 }
-
-// cancelPromptTurn cancels the session's prompt turn: stops its terminals,
-// sends `session/cancel`, then answers every pending tool permission request
-// `cancelled`. ACP requires that order of a client that cancels a turn, and
-// reserves `cancelled` for it.
-func cancelPromptTurn(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, terminals *TerminalRegistry, pending *PendingElicitations) error {
-	beginPromptCancel(terminals, pending)
-	return finishPromptCancel(ctx, connection, sessionID, pending)
-}
-
-// beginPromptCancel is the part of cancelPromptTurn that never waits, so it
-// may run on the relay writer: it stops the turn's terminals and marks the
-// turn withdrawn before the agent is told of the cancel.
-func beginPromptCancel(terminals *TerminalRegistry, pending *PendingElicitations) {
-	terminals.KillLive()
-	pending.beginWithdrawal()
-}
-
-// finishPromptCancel is the rest of cancelPromptTurn: it sends
-// `session/cancel` and then withdraws the tool permission requests. It first
-// waits for any approved guardian verdict that settled before the turn's
-// withdrawal to finish its write, so the agent sees that verdict before the
-// cancel (beginPromptCancel, which never waits, has already stopped new ones
-// from settling). Notify
-// returns once the frame is written to the harness's stdin, which does not
-// happen while the harness leaves a full pipe unread, so this must never run
-// on the relay writer. Rust's send_notification only queues the frame, which
-// is why its whole cancel can; acp-go has no public queue-only send.
-func finishPromptCancel(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, pending *PendingElicitations) error {
-	pending.waitSettlingAnswers()
-	sent := connection.Notify(context.WithoutCancel(ctx), "session/cancel", schema.CancelNotification{SessionID: sessionID})
-	// Some agents (Kimi, I2-15) never withdraw the request themselves, which
-	// left the form open on an idle session.
-	withdrawToolPermissions(pending)
-	return sent
-}
-
-// withdrawToolPermissions withdraws the turn's tool permission requests:
-// every open form and every Mjolnir guardian review in flight is answered
-// `cancelled`, and so is one that arrives later in the same turn (see
-// PendingElicitations.withdrawToolPermissions).
-func withdrawToolPermissions(pending *PendingElicitations) {
-	pending.withdrawToolPermissions()
-}
-
-// toolPermissionIDPrefix is the id prefix of a permission request shown as a
-// form.
-const toolPermissionIDPrefix = core.ToolPermissionIDPrefix
 
 // protocolFailure describes a failed ACP connection. The hint about stray
 // bridge output only helps when the connection itself broke or could not
@@ -2212,31 +2165,6 @@ func driveConnection(ctx context.Context, connection *acp.Connection, spec *Laun
 	return restart, err
 }
 
-// applyCancel cancels the turn and reports it. It returns the error the
-// cancel notification failed to send with, when it did.
-func applyCancel(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, cancelID string, events *RuntimeEventSender, terminals *TerminalRegistry, pending *PendingElicitations) (*string, error) {
-	outcome := cancelPromptTurn(ctx, connection, sessionID, terminals, pending)
-	return reportCancel(ctx, events, cancelID, outcome)
-}
-
-// reportCancel reports how sending a cancel notification went, and returns
-// the error it failed with, when it did.
-func reportCancel(ctx context.Context, events *RuntimeEventSender, cancelID string, outcome error) (*string, error) {
-	if err := outcome; err != nil {
-		slog.Warn("failed to send ACP cancel notification", "error", acpErrorDisplay(err), "request_id", cancelID)
-		sendError := acpErrorDisplay(err)
-		if err := emitRuntimeEvent(ctx, events, core.RuntimeEventCommandRejected{
-			Reason:    core.OutcomeReasonCommandFailed,
-			RequestID: cancelID,
-			Message:   "cancel ACP prompt: " + sendError,
-		}); err != nil {
-			return nil, err
-		}
-		return &sendError, nil
-	}
-	return nil, emitRuntimeEvent(ctx, events, core.RuntimeEventCancelApplied{RequestID: cancelID})
-}
-
 const sessionSteeringMethod = "_session/steering"
 
 func steeringSupportedFromMeta(meta schema.Meta) bool {
@@ -2322,7 +2250,7 @@ func resolveSteeringPrompt(steeringPrompt core.ClaimedSteeringPrompt) ([]schema.
 	return prompt, nil
 }
 
-func startSteer(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, requestID string, steeringPrompt core.ClaimedSteeringPrompt, usePromptSteering bool) PendingSteer {
+func startSteer(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, requestID string, steeringPrompt core.ClaimedSteeringPrompt, usePromptSteering bool, send func([]schema.ContentBlock) (ActivePrompt, context.CancelFunc)) PendingSteer {
 	queuedCommandID := steeringPrompt.QueuedCommandID
 	if usePromptSteering {
 		if steeringPrompt.AttachmentRoot != nil {
@@ -2333,7 +2261,7 @@ func startSteer(ctx context.Context, connection *acp.Connection, sessionID schem
 			}()
 			return PendingSteer{requestID: requestID, queuedCommandID: queuedCommandID, preparing: preparing, drop: func() {}}
 		}
-		sent, drop := startPromptSteer(ctx, connection, sessionID, steeringPrompt.Prompt)
+		sent, drop := send(steeringPrompt.Prompt)
 		return PendingSteer{requestID: requestID, queuedCommandID: queuedCommandID, sent: sent, drop: drop}
 	}
 	response := make(chan asyncResult[any], 1)
@@ -2369,15 +2297,6 @@ func startSteer(ctx context.Context, connection *acp.Connection, sessionID schem
 		response <- asyncResult[any]{value: value}
 	}()
 	return PendingSteer{requestID: requestID, queuedCommandID: queuedCommandID, response: response, drop: drop}
-}
-
-// startPromptSteer sends the steering prompt as a second, concurrent
-// `session/prompt`.
-func startPromptSteer(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, prompt []schema.ContentBlock) (ActivePrompt, context.CancelFunc) {
-	if prompt == nil {
-		prompt = []schema.ContentBlock{}
-	}
-	return acpStartCall[promptAnswer](ctx, connection, "session/prompt", schema.PromptRequest{SessionID: sessionID, Prompt: prompt})
 }
 
 // steerOutcomeDebug is Rust's `{outcome:?}` of a steering result.

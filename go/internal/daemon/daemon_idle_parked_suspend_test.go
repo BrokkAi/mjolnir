@@ -25,7 +25,7 @@ import (
 func TestIdleParkedAdmissionDefersForInput(t *testing.T) {
 	isolateTestStore(t)
 	state := testRuntimeState(t)
-	release := state.HoldChildInput("child")
+	release := state.HoldSessionInput("child")
 	defer release()
 	start := lifecycleStartRequest("", nil, nil)
 	start.origin = core.LifecycleOriginAutomatic
@@ -177,7 +177,7 @@ func TestIdleParkedFailedCheckpointRestoresEpisode(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitHook(t, reached, "before idle suspend intent")
-	release := state.HoldChildInput(childID)
+	release := state.HoldSessionInput(childID)
 	cancelled := make(chan struct{})
 	flag := withOwner(state, func(owner *runtimeStateOwner) *atomic.Bool { return owner.lifecycle[childID].control.Cancelled })
 	go func() { state.CancelOrWaitIdleAutoSuspend(t.Context(), childID); close(cancelled) }()
@@ -585,7 +585,7 @@ func TestIdleParkedInputCancelsUncommittedSuspend(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-ready
-	release := state.HoldChildInput("child")
+	release := state.HoldSessionInput("child")
 	defer release()
 	state.CancelOrWaitIdleAutoSuspend(t.Context(), "child")
 	if _, err := waitStartedLifecycle(t.Context(), started); err == nil {
@@ -722,7 +722,7 @@ func (p *idleMailboxProbe) ChildParkSnapshot(id string) (core.SessionRecord, cor
 	life := core.ChildLifeOfWithAutoSuspend(r.State, false, false, snapshot.AutoSuspended, snapshot.CloseKind)
 	return r, life, life == core.ChildLifeClosing, true
 }
-func (p *idleMailboxProbe) UnparkSubagent(context.Context, string) error {
+func (p *idleMailboxProbe) UnparkSession(context.Context, string) error {
 	p.wakes++
 	return errors.New("wake observed")
 }
@@ -1239,7 +1239,7 @@ func TestAutoSuspendMailboxWakeDoesNotGateOnSiblingSlotCap(t *testing.T) {
 		t.Fatal("expected sibling to fill the delegation slot cap")
 	}
 	state := testRuntimeStateLoadingTheStore(t)
-	// Mailbox wake uses UnparkSubagent -> resumeAutoSuspendedChild directly;
+	// Mailbox wake uses UnparkSession -> resumeAutoSuspendedChild directly;
 	// even when siblings fill the delegation slot cap it must not fail on the
 	// slot limit (matching parked child mailbox wake).
 	err = state.resumeAutoSuspendedChild(t.Context(), targetID)
@@ -1447,7 +1447,7 @@ func (e *blockingAutoSuspendInputExports) CancelOrWaitIdleAutoSuspend(ctx contex
 	}
 }
 
-func (e *blockingAutoSuspendInputExports) UnparkSubagent(ctx context.Context, _ string) error {
+func (e *blockingAutoSuspendInputExports) UnparkSession(ctx context.Context, _ string) error {
 	if e.unpark != nil {
 		return e.unpark(ctx)
 	}
@@ -1491,7 +1491,7 @@ func TestDeliverSubagentInputAppliesDeadlineWhileWaitingForAutoSuspend(t *testin
 	// The delivery reads the store (startup status, prior acceptance, the
 	// controller for the restart slot) before it asks for the wake. On the
 	// real clock those reads can outlast the window on a loaded machine, and
-	// the delivery then times out without ever calling UnparkSubagent. In a
+	// the delivery then times out without ever calling UnparkSession. In a
 	// synctest bubble the clock moves only once every goroutine is blocked,
 	// so the window starts running down only when the wake stalls.
 	t.Run("stalled cold resume wake", func(t *testing.T) {
@@ -1519,10 +1519,10 @@ func TestDeliverSubagentInputAppliesDeadlineWhileWaitingForAutoSuspend(t *testin
 				t.Fatalf("err = %v, want 30-minute readiness timeout", err)
 			}
 			if !unparkObservedDeadline {
-				t.Fatal("UnparkSubagent did not receive a deadline-bounded context")
+				t.Fatal("UnparkSession did not receive a deadline-bounded context")
 			}
 			if want := pickedUp.Add(window); !unparkDeadline.Equal(want) {
-				t.Fatalf("UnparkSubagent deadline = %v, want the delivery's own %v", unparkDeadline, want)
+				t.Fatalf("UnparkSession deadline = %v, want the delivery's own %v", unparkDeadline, want)
 			}
 		})
 	})

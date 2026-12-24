@@ -23,23 +23,21 @@ func TestRecoveryCutAsksResponderOwnerBeforeTerminalCloseReleasesIt(t *testing.T
 		owner = guard.operatorAway
 	})
 	old := owner.pendingForBridge()
-	oldLifetime := old.bridgeLifetime()
 	replacement := owner.pendingForBridge()
-	replacementLifetime := replacement.bridgeLifetime()
-	defer replacementLifetime.Close()
+	defer replacement.close()
 	oldQuestion := afkQuestion("old", "Old bridge question")
 	liveQuestion := afkQuestion("live", "Replacement bridge question")
 	abandoned := afkQuestion("abandoned", "Responder disappeared")
 	oldReusedQuestion := afkQuestion("reused", "Previous bridge's form")
 	currentReusedQuestion := afkQuestion("reused", "Replacement bridge's different form")
-	reusedAnswer := replacement.register(currentReusedQuestion, "", AwayRequestQuestion{})
+	reusedAnswer := replacement.register(nil, currentReusedQuestion, "", AwayRequestQuestion{}, func() {})
 	defer reusedAnswer.Close()
 
-	oldAnswer := old.register(oldQuestion, "", AwayRequestQuestion{})
+	oldAnswer := old.register(nil, oldQuestion, "", AwayRequestQuestion{}, func() {})
 	defer oldAnswer.Close()
-	liveAnswer := replacement.register(liveQuestion, "", AwayRequestQuestion{})
+	liveAnswer := replacement.register(nil, liveQuestion, "", AwayRequestQuestion{}, func() {})
 	defer liveAnswer.Close()
-	replacement.register(abandoned, "", AwayRequestQuestion{}).Close()
+	replacement.register(nil, abandoned, "", AwayRequestQuestion{}, func() {}).Close()
 	{
 		relay.Write(func(state *DurableRelay) {
 			for _, request := range []core.ElicitationRequest{oldQuestion, liveQuestion, abandoned, oldReusedQuestion} {
@@ -72,7 +70,7 @@ func TestRecoveryCutAsksResponderOwnerBeforeTerminalCloseReleasesIt(t *testing.T
 	}
 	// Responder clones and their resolution tasks still exist. The actual
 	// bridge lifetime owner is decisive even without HarnessRestarting.
-	oldLifetime.Close()
+	old.close()
 	exitCode := uint32(0)
 	if _, err := recordRuntimeEvent(relay, map[string]core.RelayCommand{}, core.RuntimeEventTerminalClosed{
 		TerminalID: "old-terminal",

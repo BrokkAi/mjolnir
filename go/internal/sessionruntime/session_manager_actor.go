@@ -1596,8 +1596,8 @@ func (a *sessionActor) tickFailed(err error) (stop bool) {
 	if a.failures >= unreachableFailureThreshold {
 		if outcome, known := durableSessionOutcome(a.ctx, id); known && TerminalForReconnect(outcome.State) {
 			slog.Info("session reached a terminal state; retiring its relay actor", "session_id", id, "state", outcome.State)
-			// A parked sub-agent stopped its worker on purpose; it is not
-			// unreachable.
+			// A parked session's worker was stopped on purpose; it is
+			// not unreachable.
 			if outcome.State == core.SessionStateParked {
 				return true
 			}
@@ -2197,6 +2197,12 @@ func (a *sessionActor) grantLease(command ActorCommandLease, connection *Standal
 		a.nextLeaseID = 1
 	}
 	lease := &ManagedSessionLease{SessionID: id, LeaseID: &leaseID, Connection: connection, Releases: command.Returns, Unverified: unverified, BarrierCommandID: barrierCommandID, BarrierReadyCursor: barrierReadyCursor}
+	if !unverified {
+		view, updates, generation := a.viewTx, a.updates, connection.ConnectionGeneration()
+		lease.publish = func(snapshot core.ManagedSessionSnapshot) {
+			PublishView(id, client.ManagedSessionView{Snapshot: &snapshot, Connected: true, ConnectionGeneration: generation}, view, updates)
+		}
+	}
 	if command.Reply.Send(async.Result[*ManagedSessionLease]{Value: lease}) {
 		a.lifecycle.ActivateLease(leaseID, command.Admission)
 		return true

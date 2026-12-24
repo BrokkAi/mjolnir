@@ -259,16 +259,22 @@ func (a *ApiBackend) oracleQuotaExhausted(ctx context.Context, parent, oracle st
 	if model == nil {
 		return nil, nil
 	}
-	health := accounts.ProfileHealthShared()
-	health.Lock()
-	defer health.Unlock()
-	mark := health.Health.Unhealthy(session.LastProfile, *model, time.Now())
 	// Unmarked quota stops and expired backoffs reuse the oracle. A lost
 	// acknowledgement racing replacement can leave both answering.
-	if mark == nil || mark.Fault != accounts.ProfileFaultQuotaExhausted {
+	if !loginQuotaExhausted(session.LastProfile, *model) {
 		return nil, nil
 	}
 	return &exhaustedOraclePlacement{profileID: session.LastProfile, model: *model}, nil
+}
+
+// loginQuotaExhausted is whether the shared profile health marks the model as
+// out of quota on this login.
+func loginQuotaExhausted(profileID, model string) bool {
+	health := accounts.ProfileHealthShared()
+	health.Lock()
+	defer health.Unlock()
+	mark := health.Health.Unhealthy(profileID, model, time.Now())
+	return mark != nil && mark.Fault == accounts.ProfileFaultQuotaExhausted
 }
 
 type exhaustedOraclePlacement struct{ profileID, model string }

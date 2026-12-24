@@ -1010,8 +1010,8 @@ func RefreshTargetWorkerBinaryIfStale(executor core.CommandExecutor, refresh *se
 
 // RefreshInstalledWorkerBinary copies the worker binary this controller
 // would install for locator over the session's installed one, only when
-// their digests differ. A parked sub-agent calls this before its worker
-// starts again, so a daemon that was upgraded while the child was parked
+// their digests differ. A parked session calls this before its worker
+// starts again, so a daemon that was upgraded while it was parked
 // starts it on the current build.
 func RefreshInstalledWorkerBinary(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string) error {
 	refresh, err := WorkerBinaryRefreshPlan(locator, sessionID)

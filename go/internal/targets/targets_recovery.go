@@ -6,6 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -153,6 +158,7 @@ func containerRecoveryPlan(locator *core.TargetsTargetLocator, ownerID string) *
 	}
 	containerID := endpoint.ContainerID
 	var exists, inspect, start core.CommandSpec
+	var probe, stop *core.CommandSpec
 	switch endpoint.Engine {
 	case "podman":
 		exists = core.NewCommandSpec("sh", []string{
@@ -165,6 +171,13 @@ func containerRecoveryPlan(locator *core.TargetsTargetLocator, ownerID string) *
 			WithWindowsHostSteps(core.HostContainerExists{Engine: "podman", Container: containerID})
 		inspect = core.NewCommandSpec("podman", []string{"container", "inspect", containerID}).
 			WithPurpose("inspect Mjolnir session container")
+		probeCmd := core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", ":"}).
+			WithPurpose("probe running Mjolnir session container")
+		probe = &probeCmd
+		stopCmd := endpoint.HostCommand(core.SshTrafficClassControl,
+			core.NewCommandSpec("podman", []string{"stop", "--time", "0", containerID}).
+				WithPurpose("stop stale Mjolnir session container"))
+		stop = &stopCmd
 		start = core.NewCommandSpec("podman", []string{"start", containerID}).
 			WithPurpose("start stopped Mjolnir session container")
 	case "docker":
@@ -194,12 +207,120 @@ func containerRecoveryPlan(locator *core.TargetsTargetLocator, ownerID string) *
 	exists = endpoint.HostCommand(core.SshTrafficClassControl, exists)
 	inspect = endpoint.HostCommand(core.SshTrafficClassControl, inspect)
 	start = endpoint.HostCommand(core.SshTrafficClassControl, start)
-	return &core.TargetRecoveryPlan{Exists: exists, Inspect: inspect, Start: start, SessionID: ownerID}
+	return &core.TargetRecoveryPlan{
+		Exists:       exists,
+		Inspect:      inspect,
+		Probe:        probe,
+		Stop:         stop,
+		Start:        start,
+		SessionID:    ownerID,
+		ContainerKey: containerRecoveryKey(endpoint),
+	}
 }
 
-// ParkedContainer is the container a parked sub-agent's worker runs in, its
-// own or one it borrows. No worker runs there while the child is parked, so
-// nothing else restarts the container when it stops.
+func containerRecoveryKey(endpoint core.ContainerEndpoint) string {
+	var b strings.Builder
+	b.WriteString(endpoint.Engine)
+	b.WriteByte(0)
+	if endpoint.SSH != nil {
+		b.WriteString(endpoint.SSH.Destination)
+		for _, arg := range endpoint.SSH.SSHArgs {
+			b.WriteByte(0)
+			b.WriteString(arg)
+		}
+	}
+	b.WriteByte(0)
+	b.WriteString(endpoint.ContainerID)
+	return b.String()
+}
+
+func recoveryLockKey(plan *core.TargetRecoveryPlan) string {
+	if plan.ContainerKey != "" {
+		return plan.ContainerKey
+	}
+	if plan.SessionID != "" {
+		return "session\x00" + plan.SessionID
+	}
+	return ""
+}
+
+type containerRecoveryLockEntry struct {
+	ch   chan struct{}
+	refs int
+}
+
+var (
+	containerRecoveryLockMu    sync.Mutex
+	containerRecoveryLockTable = map[string]*containerRecoveryLockEntry{}
+)
+
+// acquireContainerRecoveryLock serializes target recovery observations and
+// transitions per shared container so concurrent wakes or recoveries on the
+// same container cannot observe a stale state and stop a freshly restarted one.
+func acquireContainerRecoveryLock(key string, executor core.CommandExecutor) (func(), error) {
+	if key == "" {
+		return func() {}, nil
+	}
+	if executor.CancellationRequested() {
+		return nil, core.OperationCancelled("container recovery cancelled")
+	}
+
+	containerRecoveryLockMu.Lock()
+	entry := containerRecoveryLockTable[key]
+	if entry == nil {
+		entry = &containerRecoveryLockEntry{ch: make(chan struct{}, 1)}
+		entry.ch <- struct{}{}
+		containerRecoveryLockTable[key] = entry
+	}
+	entry.refs++
+	containerRecoveryLockMu.Unlock()
+
+	releaseRef := func() {
+		containerRecoveryLockMu.Lock()
+		entry.refs--
+		if entry.refs == 0 && containerRecoveryLockTable[key] == entry {
+			delete(containerRecoveryLockTable, key)
+		}
+		containerRecoveryLockMu.Unlock()
+	}
+
+	select {
+	case <-entry.ch:
+		return func() {
+			entry.ch <- struct{}{}
+			releaseRef()
+		}, nil
+	default:
+	}
+
+	pause := executor.PauseDeadline()
+	defer pause.End()
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if executor.CancellationRequestedWithoutDeadline() {
+			releaseRef()
+			return nil, core.OperationCancelled("container recovery cancelled")
+		}
+		select {
+		case <-entry.ch:
+			if executor.CancellationRequestedWithoutDeadline() {
+				entry.ch <- struct{}{}
+				releaseRef()
+				return nil, core.OperationCancelled("container recovery cancelled")
+			}
+			return func() {
+				entry.ch <- struct{}{}
+				releaseRef()
+			}, nil
+		case <-ticker.C:
+		}
+	}
+}
+
+// ParkedContainer is the container a parked session's worker runs in, its
+// own or one it borrows. No worker of it runs while it is parked, so nothing
+// else restarts the container when it stops.
 type ParkedContainer struct {
 	endpoint core.ContainerEndpoint
 	// plan is nil for an Apple container, which has no inspection plan.
@@ -222,11 +343,18 @@ func ParkedContainerOf(locator *core.TargetsTargetLocator, sessionID string) (*P
 	return &ParkedContainer{endpoint: endpoint, plan: containerRecoveryPlan(locator, owner)}, nil
 }
 
-// State inspects the container without starting it.
+// State inspects the container without starting it. It serializes behind any
+// in-flight recovery of the same container so callers do not observe transient
+// states such as "stopping" during stale-container reconciliation.
 func (p *ParkedContainer) State(executor core.CommandExecutor) (ContainerState, error) {
 	if p.plan == nil {
 		return appleContainerState(p.endpoint, executor)
 	}
+	unlock, err := acquireContainerRecoveryLock(recoveryLockKey(p.plan), executor)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
 	return recoveryTargetState(executor, p.plan)
 }
 
@@ -255,24 +383,46 @@ const (
 	ContainerStateRunning
 )
 
+// recoveryInspectState distinguishes a cleanly stopped container from one
+// whose engine database still says "running" after conmon died without writing
+// an exit file.
+type recoveryInspectState int
+
+const (
+	recoveryInspectMissing recoveryInspectState = iota
+	recoveryInspectStopped
+	recoveryInspectStaleRunning
+	recoveryInspectRunning
+)
+
 // EnsureRecoveryTargetRunning starts a confirmed stopped container target
 // and verifies it reached `running`. Missing or foreign containers,
 // transport failures, and transitional states fail without running the
-// start command.
+// start command. When Podman still reports "running" for a container whose
+// conmon died prematurely, it reconciles the stale state via Stop first.
 func EnsureRecoveryTargetRunning(executor core.CommandExecutor, plan *core.TargetRecoveryPlan) (core.TargetRecoveryOutcome, error) {
 	if plan == nil {
 		return core.TargetRecoveryOutcomeNotRequired, nil
 	}
-	state, err := recoveryTargetState(executor, plan)
+	unlock, err := acquireContainerRecoveryLock(recoveryLockKey(plan), executor)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	state, err := recoveryTargetDetailedState(executor, plan)
 	if err != nil {
 		return 0, err
 	}
 	switch state {
-	case ContainerStateMissing:
+	case recoveryInspectMissing:
 		return core.TargetRecoveryOutcomeMissing, nil
-	case ContainerStateRunning:
+	case recoveryInspectRunning:
 		return core.TargetRecoveryOutcomeAlreadyRunning, nil
-	case ContainerStateStopped:
+	case recoveryInspectStaleRunning:
+		if err := reconcileStaleRunningTarget(executor, plan); err != nil {
+			return 0, err
+		}
+	case recoveryInspectStopped:
 	}
 	output, err := executor.Execute(&plan.Start)
 	if err != nil {
@@ -288,12 +438,38 @@ func EnsureRecoveryTargetRunning(executor core.CommandExecutor, plan *core.Targe
 	if after != "running" {
 		return 0, fmt.Errorf("container session target reported %s after start", core.RustDebugString(after))
 	}
+	if plan.Probe != nil {
+		probed, err := probeRecoveryTarget(executor, plan.Probe)
+		if err != nil {
+			return 0, fmt.Errorf("verify container session target after starting it: %w", err)
+		}
+		if probed != recoveryInspectRunning {
+			return 0, errors.New("container session target reported running after start but is not accepting exec")
+		}
+	}
 	return core.TargetRecoveryOutcomeStarted, nil
 }
 
 // recoveryTargetState checks that the container exists and belongs to the
-// plan's session, and fails for a state that cannot be started.
+// plan's session, and fails for a state that cannot be started. A stale
+// reported-running Podman container maps to ContainerStateStopped without
+// mutating it so callers decide whether to start it.
 func recoveryTargetState(executor core.CommandExecutor, plan *core.TargetRecoveryPlan) (ContainerState, error) {
+	state, err := recoveryTargetDetailedState(executor, plan)
+	if err != nil {
+		return 0, err
+	}
+	switch state {
+	case recoveryInspectMissing:
+		return ContainerStateMissing, nil
+	case recoveryInspectRunning:
+		return ContainerStateRunning, nil
+	default:
+		return ContainerStateStopped, nil
+	}
+}
+
+func recoveryTargetDetailedState(executor core.CommandExecutor, plan *core.TargetRecoveryPlan) (recoveryInspectState, error) {
 	existence, err := executor.Execute(&plan.Exists)
 	if err != nil {
 		return 0, fmt.Errorf("check whether container session target exists: %w", err)
@@ -304,7 +480,7 @@ func recoveryTargetState(executor core.CommandExecutor, plan *core.TargetRecover
 		// Podman existence plans report 1 only from a successful engine
 		// listing; `podman exists` itself also returns 1 when its rootless
 		// runtime is broken (#1708). SSH preserves the remote status.
-		return ContainerStateMissing, nil
+		return recoveryInspectMissing, nil
 	default:
 		if _, err := core.CheckedCommandOutput(&plan.Exists, existence); err != nil {
 			return 0, fmt.Errorf("check whether container session target exists: %w", err)
@@ -317,13 +493,135 @@ func recoveryTargetState(executor core.CommandExecutor, plan *core.TargetRecover
 	}
 	switch status {
 	case "running":
-		return ContainerStateRunning, nil
+		if plan.Probe == nil {
+			return recoveryInspectRunning, nil
+		}
+		return probeRecoveryTarget(executor, plan.Probe)
 	case "created", "initialized", "stopped", "exited":
-		return ContainerStateStopped, nil
+		return recoveryInspectStopped, nil
 	case "paused", "removing", "stopping", "unknown":
 		return 0, fmt.Errorf("refusing to start container session target in %s state", core.RustDebugString(status))
 	}
 	return 0, fmt.Errorf("container session target reported unexpected state %s", core.RustDebugString(status))
+}
+
+var ociContainerNotRunningPattern = regexp.MustCompile(`^(?i)(?:the\s+)?container\s+(?:[` + "`" + `'"][0-9a-zA-Z_.-]+[` + "`" + `'"]|mj-[0-9a-zA-Z_.-]+|[0-9a-f]{12,64})\s+is not running$`)
+
+// extractPodmanOCIRuntimeMessage extracts the OCI runtime diagnostic from one
+// Podman CLI stderr line. Podman's libpod getOCIRuntimeError formats
+// "<runtime>: <msg>: OCI runtime error" and cmd/podman's formatError reorders
+// it to "Error: OCI runtime error: <runtime>: <msg>". Anchoring to Podman's
+// OCI runtime error envelope ensures unrelated SSH or transport diagnostics
+// (such as an identity-file path containing "container not running") never
+// trigger a destructive Stop.
+func extractPodmanOCIRuntimeMessage(line string) (string, bool) {
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return "", false
+	}
+	const ociTag = "OCI runtime error"
+	body := strings.TrimPrefix(line, "Error: ")
+	var rest string
+	switch {
+	case strings.HasPrefix(body, ociTag+": "):
+		rest = strings.TrimSpace(strings.TrimPrefix(body, ociTag+": "))
+		rest = strings.TrimSpace(strings.TrimSuffix(rest, ": "+ociTag))
+	case strings.HasSuffix(body, ": "+ociTag):
+		rest = strings.TrimSpace(strings.TrimSuffix(body, ": "+ociTag))
+	default:
+		return "", false
+	}
+	runtimeName, msg, ok := strings.Cut(rest, ": ")
+	if !ok || runtimeName == "" || strings.ContainsAny(runtimeName, " \t") {
+		return "", false
+	}
+	return strings.TrimSpace(msg), true
+}
+
+func isOciDeadContainerMessage(msg string) bool {
+	lower := strings.ToLower(msg)
+	lower = strings.TrimPrefix(lower, "runc ")
+	lower = strings.TrimPrefix(lower, "exec failed: ")
+	switch lower {
+	case "cannot exec in a stopped container",
+		"cannot exec in a container that has stopped",
+		"cannot exec in a stopped state",
+		"container not running":
+		return true
+	}
+	return ociContainerNotRunningPattern.MatchString(msg)
+}
+
+// isOciContainerNotRunning reports whether a failed `podman exec` stderr
+// carries a Podman OCI runtime diagnostic (crun/runc) proving the container
+// process is dead while Podman's DB still reports "running" (for example after
+// conmon died without writing an exit file). Generic Podman state errors such
+// as "can only create exec sessions on running containers: container state
+// improper" and non-OCI SSH/transport errors return false so recovery never
+// force-stops a live or paused container.
+func isOciContainerNotRunning(stderr string) bool {
+	for _, line := range strings.Split(stderr, "\n") {
+		msg, ok := extractPodmanOCIRuntimeMessage(line)
+		if ok && isOciDeadContainerMessage(msg) {
+			return true
+		}
+	}
+	return false
+}
+
+func probeRecoveryTarget(executor core.CommandExecutor, probe *core.CommandSpec) (recoveryInspectState, error) {
+	output, err := executor.Execute(probe)
+	if err != nil {
+		return 0, fmt.Errorf("probe running container session target: %w", err)
+	}
+	if output.Status == 0 {
+		return recoveryInspectRunning, nil
+	}
+	if isOciContainerNotRunning(core.LossyUTF8(output.Stderr)) {
+		return recoveryInspectStaleRunning, nil
+	}
+	if _, err := core.CheckedCommandOutput(probe, output); err != nil {
+		return 0, fmt.Errorf("probe running container session target: %w", err)
+	}
+	panic("unreachable: a successful checked command has status zero")
+}
+
+// reconcileStaleRunningTarget runs `podman stop --time 0` to make Podman check
+// conmon liveness, clean up stale runtime mounts/network, and transition the
+// container out of its stuck "running" state. Podman exits nonzero with
+// ErrConmonDead ("conmon exited prematurely") even after reconciling the state,
+// so the post-stop inspection decides whether Start may proceed.
+func reconcileStaleRunningTarget(executor core.CommandExecutor, plan *core.TargetRecoveryPlan) error {
+	if plan.Stop == nil {
+		return errors.New("container session target reported running but is not running")
+	}
+	stopOutput, err := executor.Execute(plan.Stop)
+	if err != nil {
+		return fmt.Errorf("stop stale running container session target: %w", err)
+	}
+	afterStop, err := inspectRecoveryTarget(executor, plan)
+	if err != nil {
+		if _, stopErr := core.CheckedCommandOutput(plan.Stop, stopOutput); stopErr != nil {
+			return fmt.Errorf("stop stale running container session target: %w (re-inspect: %v)", stopErr, err)
+		}
+		return fmt.Errorf("verify container session target after stopping stale state: %w", err)
+	}
+	switch afterStop {
+	case "created", "initialized", "stopped", "exited":
+		if stopOutput.Status != 0 {
+			slog.Warn("reconciled stale running container before start",
+				"session_id", plan.SessionID, "status", stopOutput.Status,
+				"stderr", strings.TrimSpace(core.LossyUTF8(stopOutput.Stderr)))
+		}
+		return nil
+	case "paused", "removing", "stopping", "unknown":
+		return fmt.Errorf("refusing to start container session target in %s state", core.RustDebugString(afterStop))
+	default:
+		if _, stopErr := core.CheckedCommandOutput(plan.Stop, stopOutput); stopErr != nil {
+			return fmt.Errorf("stop stale running container session target (still %s): %w", core.RustDebugString(afterStop), stopErr)
+		}
+		return fmt.Errorf("stale container session target still reported %s after stop", core.RustDebugString(afterStop))
+	}
 }
 
 func inspectRecoveryTarget(executor core.CommandExecutor, plan *core.TargetRecoveryPlan) (string, error) {

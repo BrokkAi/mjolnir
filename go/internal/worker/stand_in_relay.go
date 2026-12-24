@@ -23,6 +23,7 @@ package worker
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -532,6 +533,9 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 			ProtocolVersion: capProtocol(maxProtocol, request.ProtocolVersion),
 			Body:            body,
 		}
+	case parkRequestOf(request.Request) != nil && standInExists(filepath.Join(root, "park-processes")):
+		response = standInParkAnswer(relay, request, filepath.Join(root, "park-processes"))
+		response.ProtocolVersion = capProtocol(maxProtocol, request.ProtocolVersion)
 	default:
 		if queued := subagentConnectionResponse(request); queued != nil {
 			response = *queued
@@ -579,6 +583,16 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 			standInMust(err, "answer the prompt")
 			_, err = relay.RecordCommandCompleted(command.CommandID, core.RelayCommandOutcomePrompt{StopReason: "end_turn"})
 			standInMust(err, "complete the answered prompt")
+		case core.RelayCommandParkQuestion:
+			// The agent answers what the file holds, or nothing.
+			waitingFor, err := os.ReadFile(filepath.Join(root, "park-waiting-for"))
+			if err == nil {
+				standInMust(relay.recordParkAnswer(string(waitingFor)), "answer the park question")
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				standInMust(err, "read the answer to the park question")
+			}
+			_, err = relay.RecordCommandCompleted(command.CommandID, core.RelayCommandOutcomePrompt{StopReason: "end_turn"})
+			standInMust(err, "complete the park question")
 		case core.RelayCommandClose:
 			if !journalsBeforeClose {
 				continue
@@ -612,6 +626,25 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 		return latchFrameBreak
 	}
 	return latchFrameContinue
+}
+
+// standInParkAnswer answers a reservation with park terms, or the question that
+// precedes it, as the worker does. path holds how many processes the worker
+// finds running.
+func standInParkAnswer(relay *DurableRelay, request *core.RelayRequestEnvelope, path string) core.RelayResponseEnvelope {
+	// Not closed: that would shut down the relay, which this stand-in keeps
+	// using. The cell's idle writer ends with the process.
+	cell := NewRelayCell(relay)
+	offered := ""
+	relay.parkToolBlocker = &offered
+	return decidePark(context.Background(), cell, *request, *parkRequestOf(request.Request), nil, &WorkObserver{}, nil,
+		func(*WorkObserver) core.Observed[core.ProcessFacts] {
+			data, err := os.ReadFile(path)
+			standInMust(err, "read the process count")
+			running, err := strconv.ParseUint(strings.TrimSpace(string(data)), 10, 32)
+			standInMust(err, "parse the process count")
+			return core.ObservedKnown(core.ProcessFacts{Running: uint32(running)})
+		})
 }
 
 // capProtocol is `max_protocol.map(|limit| limit.min(RELAY_PROTOCOL_VERSION))

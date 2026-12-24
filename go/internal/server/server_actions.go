@@ -399,6 +399,10 @@ type ControllerActionTurnControl struct {
 type ControllerActionNew struct {
 	DelegationFallback bool              `json:"-"`
 	ExpectedHarness    *core.HarnessKind `json:"-"`
+	// ContainerSizeOverride is the CPU count or memory limit an API caller
+	// named without the other; the default size supplies the rest. Never set
+	// together with ResourceAllocation.
+	ContainerSizeOverride core.ContainerSizeOverride `json:"-"`
 	// RememberLaunchChoices is `#[serde(skip)]`: never on the wire.
 	RememberLaunchChoices bool `json:"-"`
 	// RememberContainerSize saves this session's selected container size as
@@ -448,9 +452,9 @@ type ControllerActionNew struct {
 	// AdditionalMounts are the host directories attached when the session is
 	// first provisioned.
 	AdditionalMounts []core.AdditionalMount `json:"additional_mounts,omitempty" serde:"default"`
-	// ResourceAllocation is the explicit container or EC2 sizing selected in
-	// the create wizard. Omitted preserves the historical target defaults for
-	// older clients.
+	// ResourceAllocation is the container size the person chose. Omitted
+	// takes the default size, which the daemon resolves when it admits the
+	// launch.
 	ResourceAllocation *core.SessionResourceAllocation `json:"resource_allocation,omitempty" serde:"default"`
 	// Title absent means "derive it", which is what the terminal does.
 	Title            *string `json:"title" serde:"default"`

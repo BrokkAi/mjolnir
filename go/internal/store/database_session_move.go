@@ -344,8 +344,7 @@ func saveMoveOperationWith(connection Queryer, operation *core.MoveOperation) er
 		operation.Selection.SessionID, operation.OperationID, string(encoded)); err != nil {
 		return err
 	}
-	_, err = rejectFailedMoveStartupPromptsWith(connection, operation.Selection.SessionID)
-	return err
+	return refuseFailedMoveStartupPromptsWith(connection, operation.Selection.SessionID)
 }
 
 func LoadMoveOperation(sessionID string) (*core.MoveOperation, error) {

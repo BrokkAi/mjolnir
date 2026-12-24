@@ -3219,6 +3219,12 @@ func MarkSessionTargetMissingIfCurrent(sessionID string, detail string, updatedA
 	return submitTargetMissing("mark_session_target_missing_if_current", sessionID, detail, updatedAt, &observedUpdatedAt, "", core.SessionFailureTargetMissing)
 }
 
+// MarkParkedTargetMissingIfCurrent is MarkSessionTargetMissingIfCurrent for a
+// parked session. Only its wake, which looked for the target, calls this.
+func MarkParkedTargetMissingIfCurrent(sessionID, detail, updatedAt, observedUpdatedAt string) (core.SessionState, bool, error) {
+	return submitTargetMissing("mark_parked_target_missing", sessionID, detail, updatedAt, &observedUpdatedAt, core.SessionStateParked, core.SessionFailureTargetMissing)
+}
+
 // MarkRemovedHostSessionMissingIfCurrent also retires parked sessions. Only
 // the removed-host watcher calls this, under the configuration lock.
 func MarkRemovedHostSessionMissingIfCurrent(sessionID, detail, updatedAt, observedUpdatedAt string) (core.SessionState, bool, error) {
@@ -3261,7 +3267,8 @@ func markSessionTargetMissingWith(connection *Connection, sessionID, detail, upd
 		return "", false, nil
 	}
 	// BEGIN IMMEDIATE holds the writer through the eligibility check and
-	// transition. Only explicit resume and host removal admit an extra state.
+	// transition. Only explicit resume, a wake and host removal admit an extra
+	// state.
 	var previous string
 	var previousError *string
 	found, err := valuesOptional(tx.QueryRow(`SELECT state, last_error FROM sessions

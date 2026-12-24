@@ -555,10 +555,11 @@ either. The choice is stored with the session and kept on resume and Move.
 registering the session as a delivery target. Sub-agents inherit the flag. This
 is the flag's only effect. Global `[github.watch] enabled` controls GitHub event production independently of `[jev]`.
 
-On a container target, the session gets the same CPU and memory limit that
-the viewer's create form selects: the size last chosen for that host, else
-4 CPUs and 8 GiB. New containers need at least 2 CPUs and 4 GiB. `cpus` and
-`memory_bytes` override either one:
+On a container target, a session that names no size gets the default: the
+bundle's configured size, else the target's, else the size last chosen for that
+host, else 4 CPUs and 8 GiB. The daemon caps it at the host's totals when it
+admits the session. New containers need at least 2 CPUs and 4 GiB. `cpus` and
+`memory_bytes` each replace their part of the default:
 
 ```json
 {"remember_container_size": true, "cpus": 16, "memory_bytes": 68719476736}
