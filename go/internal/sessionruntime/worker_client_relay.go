@@ -442,7 +442,12 @@ func (c *RelayClient) decodeAttachment(request core.RelayRequest, reply RelayRep
 	switch response := reply.Value.(type) {
 	case core.RelayResponsePayloadAttached:
 		clock = reply.workerClock(response.WorkerTimeMs)
-		state = core.NewSharedSnapshot(activityOnThisClock(c.receivedState(response.State), clock))
+		received := activityOnThisClock(c.receivedState(response.State), clock)
+		if response.WorkerTimeMs != nil {
+			arrivedAtMs := reply.receivedMs
+			received.ArrivedAtMs = &arrivedAtMs
+		}
+		state = core.NewSharedSnapshot(received)
 		if response.StateDigest != nil {
 			c.knownState = &knownRelayState{Digest: *response.StateDigest, State: state}
 		} else {

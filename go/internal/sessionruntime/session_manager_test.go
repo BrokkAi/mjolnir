@@ -415,9 +415,13 @@ func TestActivityTimesSurviveClockSkew(t *testing.T) {
 					LastACPActivityAtMs: &last, Activity: activity}, last),
 				ThroughDigest: "digest", StateDigest: &digest, WorkerTimeMs: &workerNow,
 			}
-			attachment, err := relay.decodeAttachment(relay.attachRequest(0, "digest"), smReply(answer))
+			reply := smReply(answer)
+			attachment, err := relay.decodeAttachment(relay.attachRequest(0, "digest"), reply)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if at := attachment.State.Get().ArrivedAtMs; at == nil || *at != reply.receivedMs {
+				t.Fatalf("skew %v: the state arrived at %v, want %d", skew, at, reply.receivedMs)
 			}
 			for name, at := range starts(answer.State) {
 				if at != workerNow-silentMs {
@@ -442,13 +446,15 @@ func TestActivityTimesSurviveClockSkew(t *testing.T) {
 			// An unchanged state is not sent again and keeps its times, however
 			// much later the answer that says so.
 			later := workerNow + time.Hour.Milliseconds()
-			attachment, err = relay.decodeAttachment(relay.attachRequest(0, "digest"),
-				smReply(core.RelayResponsePayloadAttachedWithKnownState{ThroughDigest: "digest", WorkerTimeMs: &later}))
+			unchanged := smReply(core.RelayResponsePayloadAttachedWithKnownState{ThroughDigest: "digest", WorkerTimeMs: &later})
+			unchanged.sentMs += time.Hour.Milliseconds()
+			unchanged.receivedMs += time.Hour.Milliseconds()
+			attachment, err = relay.decodeAttachment(relay.attachRequest(0, "digest"), unchanged)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !attachment.State.PtrEq(held) {
-				t.Fatal("an unchanged state was replaced")
+			if !attachment.State.PtrEq(held) || *attachment.State.Get().ArrivedAtMs != reply.receivedMs {
+				t.Fatal("an unchanged state was replaced or given a new arrival")
 			}
 		}
 	}
@@ -463,6 +469,9 @@ func TestActivityTimesSurviveClockSkew(t *testing.T) {
 	}
 	if got := *attachment.State.Get().LastACPActivityAtMs; got != last {
 		t.Fatalf("an older worker's time moved by %d ms", got-last)
+	}
+	if at := attachment.State.Get().ArrivedAtMs; at != nil {
+		t.Fatalf("an older worker's state arrived at %d on this host's clock", *at)
 	}
 	for name, at := range starts(*attachment.State.Get()) {
 		if at != last {

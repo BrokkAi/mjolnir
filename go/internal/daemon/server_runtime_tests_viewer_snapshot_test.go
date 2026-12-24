@@ -402,34 +402,60 @@ func TestPhoneSnapshotProjectsActivityAndCapabilityGatedCommandsWithProvenance(t
 	}
 }
 
-// The stored last activity keeps the worker's clock, so the label must not
-// measure live start times against it.
+// The label measures a worker's times from when its state arrived, whatever the
+// worker's clock says and whatever was stored. A worker too old to send its time
+// has every time on its own clock, and the label measures from the newest.
 func TestTheWebActivityLabelIgnoresTheWorkersClock(t *testing.T) {
-	const now = int64(1_700_000_000_000)
-	started, step, last := now-600_000, now-300_000, now
+	const arrived, day = int64(1_700_000_000_000), int64(86_400_000)
 	for _, skew := range []int64{0, 3_600_000, -3_600_000} {
-		for _, c := range []struct {
-			want string
-			live core.RelayOperationalState
-		}{
-			{"Turn 10m00s  Step 5m00s", core.RelayOperationalState{Execution: core.RelayExecutionStateRunning,
-				ActivePrompt: &core.ActiveRelayPrompt{CommandID: "prompt", StartedAtMs: started}, CurrentStepStartedAtMs: &step}},
-			{"BG 10m00s", core.RelayOperationalState{Execution: core.RelayExecutionStateIdle,
-				BackgroundCommands: []core.BackgroundCommand{{ID: "task", StartedAtMs: started}}}},
-		} {
-			controllerArg := controllerWithProfiles("codex")
-			record := phoneSessionS1("session-1", 0)
-			record.State = core.SessionStateRunning
-			insertSessionFixtureS1(&controllerArg, record, nil)
-			c.live.SessionID, c.live.LastACPActivityAtMs = "session-1", &last
-			stored := last + skew
-			views := viewerTestViews()
-			views.sessions = fixtureRuntimeSessionsS1(
-				map[string]core.SharedSnapshot[core.RelayOperationalState]{"session-1": core.NewSharedSnapshot(c.live)},
-				map[string]wiretypes.RuntimeMaterializedSession{"session-1": {LastActivityAtMs: &stored, Execution: core.MaterializedExecutionStateIdle{}}})
-			row := firstViewerRow(t, viewerSnapshot(&controllerArg, nil, map[string]wiretypes.ProfileQuota{}, &views, 1))
-			if row.Activity != c.want {
-				t.Errorf("skew %d ms: activity = %q, want %q", skew, row.Activity, c.want)
+		for _, older := range []bool{false, true} {
+			// at is a live time some seconds before the state arrived.
+			at := func(ago int64) *int64 {
+				ms := arrived - ago*1_000
+				if older {
+					ms += skew
+				}
+				return &ms
+			}
+			idle, running := core.RelayExecutionStateIdle, core.RelayExecutionStateRunning
+			for _, c := range []struct {
+				want string
+				live core.RelayOperationalState
+				// storedAhead is how far the stored last activity is ahead of
+				// the worker's clock.
+				storedAhead int64
+			}{
+				{"Turn 10m00s  Step 5m00s", core.RelayOperationalState{Execution: running, LastACPActivityAtMs: at(0),
+					ActivePrompt: &core.ActiveRelayPrompt{CommandID: "prompt", StartedAtMs: *at(600)}, CurrentStepStartedAtMs: at(300)}, 0},
+				// The shell began after the harness was last heard from.
+				{"BG 2m00s", core.RelayOperationalState{Execution: idle, LastACPActivityAtMs: at(180),
+					ActiveUserShells: []core.ActiveUserShell{{CommandID: "shell", StartedAtMs: at(120)}}}, 0},
+				{"BG 2m00s", core.RelayOperationalState{Execution: idle, LastACPActivityAtMs: at(180),
+					ActiveUserShells: []core.ActiveUserShell{{CommandID: "shell", StartedAtMs: at(120)}}}, day},
+				// The deadline stays on the worker's clock.
+				{"Provider unavailable · retrying in 1m00s", core.RelayOperationalState{Execution: idle,
+					CapacityRetry: &core.CapacityRetry{Attempt: 1, RetryAtMs: arrived + skew + 60_000}}, 0},
+			} {
+				if older && c.storedAhead != 0 {
+					continue
+				}
+				if !older {
+					c.live.ArrivedAtMs = at(0)
+				}
+				c.live.SessionID = "session-1"
+				controllerArg := controllerWithProfiles("codex")
+				record := phoneSessionS1("session-1", 0)
+				record.State = core.SessionStateRunning
+				insertSessionFixtureS1(&controllerArg, record, nil)
+				stored := arrived + skew + c.storedAhead
+				views := viewerTestViews()
+				views.sessions = fixtureRuntimeSessionsS1(
+					map[string]core.SharedSnapshot[core.RelayOperationalState]{"session-1": core.NewSharedSnapshot(c.live)},
+					map[string]wiretypes.RuntimeMaterializedSession{"session-1": {LastActivityAtMs: &stored, Execution: core.MaterializedExecutionStateIdle{}}})
+				row := firstViewerRow(t, viewerSnapshot(&controllerArg, nil, map[string]wiretypes.ProfileQuota{}, &views, 1))
+				if row.Activity != c.want {
+					t.Errorf("skew %d ms, older worker %v, stored %d ms ahead: activity = %q, want %q", skew, older, c.storedAhead, row.Activity, c.want)
+				}
 			}
 		}
 	}
