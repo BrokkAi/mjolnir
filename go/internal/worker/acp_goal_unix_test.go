@@ -25,6 +25,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
@@ -426,11 +427,12 @@ func TestStoredGoalsPauseOnReopenAndOnlyResumeOnExplicitIntent(t *testing.T) {
 		bytes := 0
 		if asking && status == "active" {
 			var request core.ElicitationRequest
+			var words *core.ElicitationWords
 			deadline := time.Now().Add(10 * time.Second)
 			for {
 				event, _ := goalNext(t, events, time.Until(deadline))
 				if requested, ok := event.(core.RuntimeEventElicitationRequested); ok {
-					request = requested.Request
+					request, words = requested.Request, requested.Words
 					break
 				}
 				goalRecord(t, relay, inFlight, event)
@@ -462,9 +464,14 @@ func TestStoredGoalsPauseOnReopenAndOnlyResumeOnExplicitIntent(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if !reflect.DeepEqual(adopted.PendingElicitations, []core.ElicitationRequest{request}) {
-					t.Fatalf("pending %+v", adopted.PendingElicitations)
+				// The question is English in the worker, and its words reach
+				// the daemon beside it, on the event and on adoption.
+				worded := request
+				worded.Words = words
+				if words == nil || request.Words != nil || !reflect.DeepEqual(adopted.PendingElicitations, []core.ElicitationRequest{worded}) {
+					t.Fatalf("pending %+v, want %+v in the words %+v", adopted.PendingElicitations, request, words)
 				}
+				goalRequireWorded(t, worded)
 			}
 			if answer != nil {
 				response := core.ElicitationResponse{Action: core.ElicitationResponseDecline}
@@ -1071,5 +1078,35 @@ func TestAnInterruptOfAnOpenCodexPromptStopsOnlyWhatThePromptStarted(t *testing.
 			}
 			goalAwaitStopped(t, requests, queue.rx, runtime)
 		})
+	}
+}
+
+// goalRequireWorded checks that every sentence of the goal question that is
+// ours reads in each language, and that the person's own objective, the
+// option values and the English question stay as they are.
+func goalRequireWorded(t *testing.T, request core.ElicitationRequest) {
+	t.Helper()
+	sentences := func(request core.ElicitationRequest) []string {
+		field := request.Fields[0]
+		options := field.Kind.(core.ElicitationFieldKindSingleSelect).Options
+		if options[0].Value != "resume" || options[1].Value != "pause" {
+			t.Fatalf("the options are %+v", options)
+		}
+		return []string{*request.Title, *request.Description, field.Title, options[0].Title, options[1].Title}
+	}
+	english := sentences(request.In(l10n.For(l10n.English)))
+	for _, language := range []l10n.Language{"es", "fr", "pt-BR"} {
+		worded := request.In(l10n.For(language))
+		if worded.Message != request.Message {
+			t.Errorf("%s: the objective reads %q, want %q", language, worded.Message, request.Message)
+		}
+		for i, sentence := range sentences(worded) {
+			if sentence == english[i] {
+				t.Errorf("%s: %q is in English", language, sentence)
+			}
+		}
+	}
+	if again := sentences(request); !slices.Equal(again, english) {
+		t.Errorf("wording the question changed it to %q, want %q", again, english)
 	}
 }

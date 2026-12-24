@@ -160,7 +160,7 @@ func TestAnOversizedLineIsRecordedInEnglishAlone(t *testing.T) {
 	}
 	form := core.ElicitationRequest{ID: "form-1", Message: oversized.English(), Fields: []core.ElicitationField{}}
 	clamped, err = core.ClampObservation(core.RelayObservationElicitationRequested{
-		Request: form, Words: &core.ElicitationWords{Message: &oversized},
+		Request: form, Words: &core.ElicitationWords{Fields: map[string]core.ElicitationFieldWords{"action": {Title: &oversized}}},
 	}, core.RelayEventByteBudget)
 	if asked, ok := clamped.(core.RelayObservationElicitationRequested); err != nil || !ok || asked.Words != nil || !reflect.DeepEqual(asked.Request, form) {
 		t.Errorf("an oversized question was not recorded whole in English alone (%v)", err)
@@ -202,8 +202,11 @@ func TestARecoveryQuestionKeepsItsWordsInTheRelayJournal(t *testing.T) {
 	relay := rtMust(openRelay(t, root, session, "test"))
 	title, message := l10n.Msg("Settings"), l10n.Msg("Review failed: %s", "the reviewer stopped")
 	titleText := title.English()
-	request := core.ElicitationRequest{ID: "form-1", Title: &titleText, Message: message.English(), Fields: []core.ElicitationField{}}
-	event := core.RuntimeEventElicitationRequested{Request: request, Words: &core.ElicitationWords{Title: &title, Message: &message}}
+	request := core.ElicitationRequest{ID: "form-1", Title: &titleText, Message: message.English(), Fields: []core.ElicitationField{{
+		ID: "choice", Title: title.English(), Kind: core.ElicitationFieldKindSingleSelect{Options: []core.ElicitationOption{{Value: "a", Title: title.English()}}},
+	}}}
+	fields := map[string]core.ElicitationFieldWords{"choice": {Title: &title, Options: map[string]*l10n.Message{"a": &title}}}
+	event := core.RuntimeEventElicitationRequested{Request: request, Words: &core.ElicitationWords{Title: &title, Message: &message, Fields: fields}}
 	if err := recordRuntimeEventLocked(relay, map[string]core.RelayCommand{}, event, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +227,8 @@ func TestARecoveryQuestionKeepsItsWordsInTheRelayJournal(t *testing.T) {
 		if !reflect.DeepEqual(question.Request, request) {
 			t.Errorf("the journal's question is %+v, want %+v", question.Request, request)
 		}
-		if words := question.Words; words == nil || words.Title.In(french) != "Paramètres" || words.Message.In(french) != message.In(french) || words.Description != nil {
+		if words := question.Words; words == nil || words.Title.In(french) != "Paramètres" || words.Message.In(french) != message.In(french) || words.Description != nil ||
+			!reflect.DeepEqual(words.Fields, fields) {
 			t.Errorf("the journal's question has the words %+v", words)
 		}
 	}

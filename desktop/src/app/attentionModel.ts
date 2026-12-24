@@ -1,21 +1,32 @@
-import type { FailureIdentity } from '../../../web/src/api/types.ts';
+import type { FailureIdentity, SessionRow } from '../../../web/src/api/types.ts';
 
-/** A missing baseline is the first snapshot, not a set of new alerts. */
-export interface AttentionBaseline {
-  incarnation: string;
-  entries: Map<string, string>;
+/** What each open alert shows, by session or decision. */
+export type AttentionBaseline = ReadonlyMap<string, string>;
+
+/**
+ * The list to compare and show, given the one before it. After a daemon restart
+ * a session is `unknown`, with nothing listed, until its worker reconnects, so
+ * it keeps its entry. Whatever the daemon lists for any other session is final.
+ */
+export function withHeldAttention(
+  previous: AttentionBaseline | null,
+  current: AttentionBaseline,
+  rows: Readonly<Record<string, Pick<SessionRow, 'attention' | 'notifications_ignored'> | undefined>>,
+): AttentionBaseline {
+  const entries = new Map(current);
+  for (const [id, entry] of previous ?? []) {
+    if (rows[id]?.attention === 'unknown' && rows[id].notifications_ignored !== true) entries.set(id, entry);
+  }
+  return entries;
 }
 
-export function advanceAttention(
-  previous: AttentionBaseline | null,
-  incarnation: string,
-  entries: Map<string, string>,
-): { baseline: AttentionBaseline; changed: string[] } {
-  const prior = previous?.incarnation === incarnation ? previous.entries : null;
-  return {
-    baseline: { incarnation, entries },
-    changed: prior ? [...entries].filter(([id, value]) => prior.get(id) !== value).map(([id]) => id) : [],
-  };
+/**
+ * The entries that differ from the list before, which may come from an earlier
+ * daemon process: item identities are stored, so they survive a restart. A
+ * missing baseline is the first list, not a set of new alerts.
+ */
+export function changedAttention(previous: AttentionBaseline | null, entries: AttentionBaseline): string[] {
+  return previous ? [...entries].filter(([id, value]) => previous.get(id) !== value).map(([id]) => id) : [];
 }
 
 export interface DecisionOfferControls {
