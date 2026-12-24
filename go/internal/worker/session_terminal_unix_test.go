@@ -142,7 +142,13 @@ func TestSessionTerminalIsOneShellWhoseOutputAViewerCanRejoin(t *testing.T) {
 		}
 	}
 	jobs(0)
-	first.typeIn("sleep 600\n")
+	// The shell makes a job the foreground group before the job's process has
+	// dropped the shell's own SIGINT handler, and a Ctrl-C in between is lost
+	// (#2227). The job's own line says that it is past that. The typed line
+	// echoes `job=$$`; only the job's line has digits.
+	first.typeIn("sh -c 'echo job=$$; exec sleep 600'\n")
+	printed := regexp.MustCompile(`job=\d+\r?\n`)
+	first.until("the job's own line", func() bool { return printed.MatchString(first.text) })
 	jobs(1)
 	first.typeIn("\x03")
 	jobs(0)
