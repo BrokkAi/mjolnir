@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -164,7 +165,7 @@ func pushTestSaveMaterialized(t *testing.T, path string, transcript *core.Materi
 func TestAlertIDLessEntryReadsOnlyItsOwnTurn(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "push-test.sqlite3")
 	db := pushTestOpen(t, path)
-	if err := pushSubscribeWith(db, pushTestSubscription()); err != nil {
+	if err := pushSubscribeWith(db, pushTestSubscription(), l10n.English); err != nil {
 		t.Fatal(err)
 	}
 	pushTestSaveSession(t, path, "s")
@@ -202,7 +203,7 @@ func TestAlertLocatorSettlesOnceAcrossWorkingRestartAndReclassification(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := pushSubscribeWith(db, pushTestSubscription()); err != nil {
+	if err := pushSubscribeWith(db, pushTestSubscription(), l10n.English); err != nil {
 		t.Fatal(err)
 	}
 	runtime := pushTestRuntime(true)
@@ -275,7 +276,7 @@ func TestPromotedQuestionPushUsesTheCardOwnerMutePreference(t *testing.T) {
 		{false, false, "child", pushTestPointer("child")},
 	} {
 		db := pushTestOpen(t, filepath.Join(t.TempDir(), "push.sqlite3"))
-		if err := pushSubscribeWith(db, pushTestSubscription()); err != nil {
+		if err := pushSubscribeWith(db, pushTestSubscription(), l10n.English); err != nil {
 			t.Fatal(err)
 		}
 		runtime := pushTestRuntime(true)
@@ -404,7 +405,7 @@ func TestAlertDecisionIsIndependentOfPresenceDevicesAndReusedFormIDs(t *testing.
 func TestPushOrdersOneDeviceTagAcrossRetryAndWorkerUnavailability(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "push-test.sqlite3")
 	db := pushTestOpen(t, path)
-	if err := pushSubscribeWith(db, pushTestSubscription()); err != nil {
+	if err := pushSubscribeWith(db, pushTestSubscription(), l10n.English); err != nil {
 		t.Fatal(err)
 	}
 	runtime := pushTestRuntime(false)
@@ -495,7 +496,7 @@ func TestPushUpgradeLeavesActivityRetriesOutOfDecisionsDelivery(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "push.sqlite3")
 	db := pushTestOpen(t, path)
 	subscription := pushTestSubscription()
-	if err := pushSubscribeWith(db, subscription); err != nil {
+	if err := pushSubscribeWith(db, subscription, l10n.English); err != nil {
 		t.Fatal(err)
 	}
 	runtime := pushTestRuntime(true)
@@ -560,7 +561,7 @@ func TestPushCompatibleMigrationBaselinesFirstAuthoritativeMap(t *testing.T) {
 		t.Fatal(err)
 	}
 	subscription := pushTestSubscription()
-	if err := pushSubscribeWith(db, subscription); err != nil {
+	if err := pushSubscribeWith(db, subscription, l10n.English); err != nil {
 		t.Fatal(err)
 	}
 	restoreGithubV166Schema(t, db)
@@ -672,7 +673,7 @@ func TestPushRestartReceiptsEnrollmentAndExpiryAreDurable(t *testing.T) {
 		t.Fatal(err)
 	}
 	subscription := pushTestSubscription()
-	if err := pushSubscribeWith(db, subscription); err != nil {
+	if err := pushSubscribeWith(db, subscription, l10n.English); err != nil {
 		t.Fatal(err)
 	}
 	runtime := pushTestRuntime(true)
@@ -707,7 +708,7 @@ func TestPushRestartReceiptsEnrollmentAndExpiryAreDurable(t *testing.T) {
 	pushTestDecisions(&runtime, "c")
 	pending := pushTestClaim(t, db, &runtime, 0)[0]
 	pushTestResult(t, db, &pending, pushTestStatus(429), 100)
-	if err := pushSubscribeWith(db, subscription); err != nil {
+	if err := pushSubscribeWith(db, subscription, l10n.English); err != nil {
 		t.Fatal(err)
 	}
 	pushTestDecisions(&runtime, "c", "d")
@@ -735,7 +736,7 @@ func TestPushRestartReceiptsEnrollmentAndExpiryAreDurable(t *testing.T) {
 	refreshed := subscription
 	expiration := 123.0
 	refreshed.ExpirationTime = &expiration
-	if err := pushSubscribeWith(db, refreshed); err != nil {
+	if err := pushSubscribeWith(db, refreshed, l10n.English); err != nil {
 		t.Fatal(err)
 	}
 	if again := pushTestClaim(t, db, &runtime, 100); len(again) != 0 {
@@ -743,12 +744,12 @@ func TestPushRestartReceiptsEnrollmentAndExpiryAreDurable(t *testing.T) {
 	}
 	replaced := subscription
 	replaced.Keys.Auth = "replacement"
-	if err := pushSubscribeWith(db, replaced); err != nil {
+	if err := pushSubscribeWith(db, replaced, l10n.English); err != nil {
 		t.Fatal(err)
 	}
 	replacement := pushTestClaim(t, db, &runtime, 100)[0]
 	pushTestResult(t, db, &old, pushTestStatus(410), 0)
-	if err := pushSubscribeWith(db, subscription); err != nil {
+	if err := pushSubscribeWith(db, subscription, l10n.English); err != nil {
 		t.Fatal(err)
 	}
 	aba := pushTestClaim(t, db, &runtime, 100)[0]
@@ -763,10 +764,10 @@ func TestPushRestartReceiptsEnrollmentAndExpiryAreDurable(t *testing.T) {
 	uncertain := pushTestClaim(t, db, &runtime, 100)[0]
 	rotated := subscription
 	rotated.Endpoint = "https://push.example.com/rotated"
-	if err := pushRenewWith(db, subscription.Endpoint, rotated); err != nil {
+	if err := pushRenewWith(db, subscription.Endpoint, rotated, l10n.English); err != nil {
 		t.Fatal(err)
 	}
-	if err := pushRenewWith(db, subscription.Endpoint, rotated); err != nil {
+	if err := pushRenewWith(db, subscription.Endpoint, rotated, l10n.English); err != nil {
 		t.Fatal(err)
 	}
 	pushTestResult(t, db, &uncertain, pushTestStatus(410), 0)
@@ -790,7 +791,7 @@ func TestPushReadyReportsActiveAndSnapshotLag(t *testing.T) {
 	if active || lagged {
 		t.Fatalf("empty store reported active=%v lagged=%v", active, lagged)
 	}
-	if err := pushSubscribeWith(db, pushTestSubscription()); err != nil {
+	if err := pushSubscribeWith(db, pushTestSubscription(), l10n.English); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := pushReconcileStateWith(db, &runtime, 0, false, &active, &lagged); err != nil {
@@ -874,7 +875,7 @@ func TestPushSubscribeAndOperatorAwayWakeAfterCommit(t *testing.T) {
 		t.Fatal("operator away woke delivery with no enrolled devices")
 	}
 	subscription := pushTestSubscription()
-	if err := PushSubscribe(subscription); err != nil {
+	if err := PushSubscribe(subscription, l10n.English); err != nil {
 		t.Fatal(err)
 	}
 	if !drain() {
@@ -898,5 +899,114 @@ func TestPushSubscribeAndOperatorAwayWakeAfterCommit(t *testing.T) {
 	}
 	if drain() {
 		t.Fatal("no-op operator away call woke delivery")
+	}
+}
+
+// One item goes to devices and terminals of several languages, each in its own.
+// A device and an alert from before the languages were recorded, or from an
+// older daemon, read in English.
+func TestPushesAndAlertsAreWordedForEachReader(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "push-test.sqlite3")
+	previous := schemaTestWriter(t, path)
+	pushTestSaveSession(t, path, "s")
+	old := pushTestSubscription()
+	old.Endpoint += "/old"
+	schemaTestExec(t, previous, "ALTER TABLE push_devices DROP COLUMN language; ALTER TABLE alert_events DROP COLUMN words")
+	schemaTestExec(t, previous, fmt.Sprintf("DELETE FROM schema_migrations WHERE version>%[1]d; PRAGMA user_version=%[1]d;", notificationWordsRevision-1))
+	encoded, err := databaseMarshalJSON(old)
+	schemaTestMust(t, err)
+	schemaTestExec(t, previous, "INSERT INTO push_devices(endpoint,subscription,enrollment) VALUES(?1,?2,'old')", old.Endpoint, string(encoded))
+	schemaTestExec(t, previous, "INSERT INTO push_entries(identity,session,visible,baseline,first_seen_at_ms) VALUES('earlier','s',0,0,0)")
+	schemaTestExec(t, previous, `INSERT INTO alert_events(identity,destination,session_title,text,kind) VALUES('earlier','s','s','Needs your input','"needs_input"')`)
+	schemaTestMust(t, previous.Close())
+
+	db := schemaTestWriter(t, path)
+	schemaTestExpectState(t, schemaTestState(t, db), schemaVersion, minimumCompatibleVersion)
+	devices := map[string]l10n.Language{old.Endpoint: l10n.English}
+	for _, language := range []l10n.Language{"fr", "es", "pt-BR"} {
+		subscription := pushTestSubscription()
+		subscription.Endpoint += "/" + string(language)
+		devices[subscription.Endpoint] = language
+		schemaTestMust(t, pushSubscribeWith(db, subscription, language))
+	}
+	// Two devices of one language share its payload.
+	twin := pushTestSubscription()
+	twin.Endpoint += "/fr-2"
+	devices[twin.Endpoint] = "fr"
+	schemaTestMust(t, pushSubscribeWith(db, twin, "fr"))
+	// The browser replaces an endpoint, and later the person changes language.
+	rotated := pushTestSubscription()
+	rotated.Endpoint += "/es-2"
+	delete(devices, pushTestSubscription().Endpoint+"/es")
+	devices[rotated.Endpoint] = "es"
+	schemaTestMust(t, pushRenewWith(db, pushTestSubscription().Endpoint+"/es", rotated, "es"))
+	delete(devices, pushTestSubscription().Endpoint+"/pt-BR")
+	changed := pushTestSubscription()
+	changed.Endpoint += "/pt-BR"
+	devices[changed.Endpoint] = "fr"
+	schemaTestMust(t, pushSubscribeWith(db, changed, "fr"))
+
+	runtime := pushTestRuntime(true)
+	pushTestClaim(t, db, &runtime, 0) // Cutover.
+	question := l10n.Msg("Resume this goal?")
+	ask := func(session, message string, words *l10n.Message) {
+		pushTestSaveSession(t, path, session)
+		runtime.Metadata.NotificationCards.Insert(session, wiretypes.NotificationCard{
+			Badge: core.NotificationKindNeedsInput,
+			Form:  &wiretypes.CardForm{Source: wiretypes.CardFormSourceElicitation, RequestID: "q", RaisedAtMs: 1, Message: message, Words: words},
+		})
+	}
+	ask("worded", question.English(), &question)
+	ask("agent", "Which project?", nil)
+	ask("blank", "", nil)
+	needs := l10n.Msg("Needs your input")
+	want := func(session string, language l10n.Language) string {
+		switch session {
+		case "worded":
+			return question.In(l10n.For(language))
+		case "blank":
+			return needs.In(l10n.For(language))
+		}
+		return "Which project?"
+	}
+	if question.In(l10n.For("fr")) != "Reprendre cet objectif ?" || needs.In(l10n.For("fr")) == needs.English() {
+		t.Fatal("the French catalog has no words for this test")
+	}
+	due := pushTestClaim(t, db, &runtime, 1)
+	if len(due) != 3*len(devices) {
+		t.Fatalf("%d pushes, want %d", len(due), 3*len(devices))
+	}
+	for i := range due {
+		notice := pushTestNotice(t, &due[i])
+		if language := devices[due[i].Subscription.Endpoint]; notice.Body != want(*notice.SessionID, language) {
+			t.Errorf("%s reads %q about %s, want %q", due[i].Subscription.Endpoint, notice.Body, *notice.SessionID, want(*notice.SessionID, language))
+		}
+		pushTestResult(t, db, &due[i], pushTestStatus(201), 0)
+	}
+
+	_, alerts := pushTestAlerts(t, db, pushTestZero())
+	if len(alerts) != 4 {
+		t.Fatalf("alerts = %+v", alerts)
+	}
+	for _, language := range []l10n.Language{l10n.English, "fr", "es"} {
+		for _, alert := range alerts {
+			said := want(alert.Destination, language)
+			if alert.Identity == "earlier" {
+				said = "Needs your input"
+			}
+			if in := alert.In(l10n.For(language)); in.Text != said {
+				t.Errorf("%s: the alert about %s reads %q, want %q", language, alert.Destination, in.Text, said)
+			}
+		}
+	}
+
+	for endpoint, language := range devices {
+		schemaTestMust(t, pushTestWith(db, endpoint))
+		tested := pushTestClaim(t, db, &runtime, 2)
+		enabled := l10n.Msg("Notifications are enabled on this device")
+		if len(tested) != 1 || pushTestNotice(t, &tested[0]).Body != enabled.In(l10n.For(language)) {
+			t.Fatalf("%s: the test push is %+v", language, tested)
+		}
+		pushTestResult(t, db, &tested[0], pushTestStatus(201), 0)
 	}
 }
