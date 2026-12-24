@@ -3,6 +3,7 @@
 package microvm
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -10,7 +11,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -460,23 +460,15 @@ func TestMbxProxyKeepsHostDetailsFromTheGuest(t *testing.T) {
 			request := httptest.NewRequest(http.MethodGet, microvmMbxBlobPath(microvmMbxDigestBlake3([]byte("data"))), nil)
 			request.Header.Set(microvmMbxNamespaceHeader, microvmMbxTestNamespace)
 			guest := httptest.NewRecorder()
-			log, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer log.Close()
-			stderr := os.Stderr
-			os.Stderr = log
+			// Nothing else writes to the buffer: the failed read logs before
+			// ServeHTTP returns, and publishes nothing that could start a trim.
+			var log bytes.Buffer
+			proxy.log = &log
 			proxy.ServeHTTP(guest, request)
-			os.Stderr = stderr
 			if guest.Code != http.StatusBadGateway || guest.Body.String() != "mbx cache read failed; the reason is in the proxy's log on the Nitro host" {
 				t.Errorf("guest read %d: %s", guest.Code, guest.Body)
 			}
-			logged, err := os.ReadFile(log.Name())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if string(logged) != "mbx cache read for "+microvmMbxTestNamespace+": "+tc.want+"\n" {
+			if logged := log.String(); logged != "mbx cache read for "+microvmMbxTestNamespace+": "+tc.want+"\n" {
 				t.Errorf("host log: %s", logged)
 			}
 		})

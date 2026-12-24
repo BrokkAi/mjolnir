@@ -78,6 +78,29 @@ func TestGitStatusOfAnSSHContainerIsReadInOneCommand(t *testing.T) {
 	requireNoError(t, os.Mkdir(repository, 0o755))
 	expect("plain folder", repository, "not a git checkout")
 
+	// The wording depends on Git's version. A submodule's missing repository
+	// does not make the checkout around it a plain folder.
+	unavailable := func(state, directory string) {
+		t.Helper()
+		if got := describe(read(directory)); !strings.HasPrefix(got, "unavailable: fatal: ") {
+			t.Errorf("%s: %q, want the reason it is unavailable", state, got)
+		}
+	}
+	gone, super := filepath.Join(t.TempDir(), "gone"), filepath.Join(t.TempDir(), "super")
+	module := filepath.Join(super, "module")
+	requireNoError(t, os.MkdirAll(gone, 0o755))
+	write(filepath.Join(gone, ".git"), "gitdir: "+gone+"/unmounted\n")
+	unavailable("repository gone", gone)
+	requireNoError(t, os.MkdirAll(module, 0o755))
+	for _, directory := range []string{module, super} {
+		store.TestGit(directory, []string{"init", "--initial-branch=main"})
+		store.TestGit(directory, []string{"add", "."})
+		store.TestGit(directory, []string{"-c", "user.name=Hel Tests", "-c", "user.email=hel@example.invalid", "commit", "--allow-empty", "-m", "base"})
+	}
+	requireNoError(t, os.RemoveAll(filepath.Join(module, ".git")))
+	write(filepath.Join(module, ".git"), "gitdir: ../.git/modules/module\n")
+	unavailable("submodule repository gone", super)
+
 	store.TestGit(repository, []string{"init", "--initial-branch=main"})
 	store.TestGit(repository, []string{"config", "user.name", "Hel Tests"})
 	store.TestGit(repository, []string{"config", "user.email", "hel@example.invalid"})

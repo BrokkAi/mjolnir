@@ -28,8 +28,10 @@ import (
 // microvmRecordingSystem records stop calls instead of powering anything
 // off (guest_agent.rs's test_support::RecordingSystem).
 type microvmRecordingSystem struct {
-	quiesced       atomic.Bool
-	poweredOff     atomic.Bool
+	quiesced atomic.Bool
+	// powerOffs counts the calls: a stop request makes one, and so does the
+	// main command's exit, as the last thing its monitor does.
+	powerOffs      atomic.Int32
 	dockerdPidfile *string
 	dockerdReaped  atomic.Bool
 }
@@ -40,8 +42,7 @@ func (s *microvmRecordingSystem) Quiesce() {
 		if err != nil {
 			// Rust's unwrap panics only the agent's thread, so the test
 			// sees neither dockerd_reaped nor quiesced set; a Go panic
-			// would end the whole test binary. A late second quiesce,
-			// after the test removed its directory, lands here too.
+			// would end the whole test binary.
 			return
 		}
 		s.dockerdReaped.Store(!microvmExists(filepath.Join("/proc", strings.TrimSpace(string(pid)))))
@@ -49,7 +50,7 @@ func (s *microvmRecordingSystem) Quiesce() {
 	s.quiesced.Store(true)
 }
 
-func (s *microvmRecordingSystem) PowerOff() { s.poweredOff.Store(true) }
+func (s *microvmRecordingSystem) PowerOff() { s.powerOffs.Add(1) }
 
 type microvmHarness struct {
 	agent  *MicrovmAgent
@@ -645,7 +646,7 @@ func TestStopFlushesBeforeItAnswersAndThenPowersOff(t *testing.T) {
 		t.Fatal("the agent answered before it quiesced")
 	}
 	for range 100 {
-		if harness.system.poweredOff.Load() {
+		if harness.system.powerOffs.Load() == 1 {
 			return
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -717,6 +718,9 @@ func TestStartAndStopWithoutDockerd(t *testing.T) {
 	if !harness.system.quiesced.Load() {
 		t.Fatal("the agent never quiesced")
 	}
+	// The stop request, then the main command's exit: its monitor must not
+	// outlive the test.
+	microvmWaitFor(t, func() bool { return harness.system.powerOffs.Load() == 2 })
 }
 
 func TestDockerdListensBeforeMainAndExitsBeforeQuiesce(t *testing.T) {
@@ -811,7 +815,10 @@ while ready.exists() and not release.exists():
 		if fmt.Sprintf("%q", got) != fmt.Sprintf("%q", want) {
 			t.Fatalf("dockerd arguments: got %q, want %q", got, want)
 		}
+		powerOffs := int32(1)
 		if stopRequested {
+			// The main command's monitor powers off as well.
+			powerOffs = 2
 			if err := harness.client(t).Stop(); err != nil {
 				t.Fatal(err)
 			}
@@ -819,7 +826,7 @@ while ready.exists() and not release.exists():
 		if err := os.WriteFile(release, nil, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		microvmWaitFor(t, func() bool { return harness.system.poweredOff.Load() })
+		microvmWaitFor(t, func() bool { return harness.system.powerOffs.Load() == powerOffs })
 		if !microvmExists(filepath.Join(work, "sigterm")) {
 			t.Fatal("dockerd never received SIGTERM")
 		}
@@ -845,7 +852,7 @@ func TestDockerdEarlyExitDoesNotBlockMain(t *testing.T) {
 	if elapsed := time.Since(start); elapsed >= 5*time.Second {
 		t.Fatalf("took %s", elapsed)
 	}
-	microvmWaitFor(t, func() bool { return harness.system.poweredOff.Load() })
+	microvmWaitFor(t, func() bool { return harness.system.powerOffs.Load() == 1 })
 	if !microvmExists(ran) {
 		t.Fatal("the main command never ran")
 	}
