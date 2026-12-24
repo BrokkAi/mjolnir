@@ -2360,7 +2360,7 @@ func harnessTestRunChecked(t *testing.T, command *exec.Cmd, operation string) {
 func TestGrokRealInstallLaunchesFromFinalDirectory(t *testing.T) {
 	skipUnlessIgnoredTestsRequested(t, "downloads the pinned Grok artifact into a disposable cache")
 	temp := harnessTestValidationDirectory(t, "grok-install-validation")
-	environment, err := Discover()
+	environment, err := Discover(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2379,7 +2379,7 @@ func TestGrokRealInstallLaunchesFromFinalDirectory(t *testing.T) {
 func TestKimiRealInstallLaunchesFromFinalDirectory(t *testing.T) {
 	skipUnlessIgnoredTestsRequested(t, "downloads the pinned Kimi artifact into a disposable cache")
 	temp := harnessTestValidationDirectory(t, "kimi-install-validation")
-	environment, err := Discover()
+	environment, err := Discover(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
