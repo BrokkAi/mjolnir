@@ -203,6 +203,39 @@ func UpdateEc2HostReplacementCAS(targetName, replacementID string, expectedPhase
 	return result.record, result.changed, err
 }
 
+// PendingEc2AutoResume checks the exact session version fenced for replacement.
+func PendingEc2AutoResume(sessionID, version string) (bool, error) {
+	c, err := openReader(DatabasePath())
+	if err != nil {
+		return false, err
+	}
+	defer c.Close()
+	return pendingEc2AutoResume(c, sessionID, version)
+}
+
+// PendingEc2AutoResumeSessions returns only pending IDs from one replacement snapshot.
+func PendingEc2AutoResumeSessions(versions map[string]string) (map[string]bool, error) {
+	pending := map[string]bool{}
+	if len(versions) == 0 {
+		return pending, nil
+	}
+	q, done, err := openReadSnapshot(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	for id, version := range versions {
+		found, err := pendingEc2AutoResume(q, id, version)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			pending[id] = true
+		}
+	}
+	return pending, nil
+}
+
 func pendingEc2AutoResume(q Queryer, sessionID, version string) (bool, error) {
 	var found bool
 	err := q.QueryRow(`SELECT EXISTS(SELECT 1 FROM ec2_host_replacements r, json_each(r.sessions_to_resume_json) c
