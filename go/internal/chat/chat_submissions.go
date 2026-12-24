@@ -715,6 +715,9 @@ func (s *ChatState) syncInlineSubmissions() {
 		entry.MessageID = &messageID
 		inline = append(inline, entry)
 	}
+	// Two receipts can have one time, and the clock can go back, so their IDs
+	// decide the drawn order, as they do for stored items at one position.
+	slices.SortFunc(inline, func(a, b core.ChatEntry) int { return strings.Compare(*a.MessageID, *b.MessageID) })
 	if len(inline) == 0 && !removed {
 		s.invalidateRenderCache()
 		return

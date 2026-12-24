@@ -1577,14 +1577,15 @@ func TestAReaderAtASharedPositionStaysOrMovesToTheNextRow(t *testing.T) {
 			"system:40", "help", "help", "receipt z", "receipt x", "receipt y",
 		}},
 	} {
-		// The IDs are not in the order of the times, whose digits differ in number.
+		// The clock went back before the second receipt, and the third has the same
+		// time as the first. The times differ in their number of digits.
 		pending := func() []PendingSubmission {
 			var receipts []PendingSubmission
-			for index, id := range []string{"z", "x", "y"} {
+			for index, id := range []string{"y", "z", "x"} {
 				receipts = append(receipts, PendingSubmission{
 					id: id, kind: SubmissionKindPrompt, payload: PromptPayloadText(id),
 					status: pendingStatus{kind: pendingUnconfirmed}, finished: true,
-					recordedAtMs: int64(9 + index), submittedAfter: &step.at,
+					recordedAtMs: []int64{10, 9, 10}[index], submittedAfter: &step.at,
 				})
 			}
 			return receipts
@@ -1615,7 +1616,7 @@ func TestAReaderAtASharedPositionStaysOrMovesToTheNextRow(t *testing.T) {
 				}
 
 				chat, ids := at()
-				if !help && !isReceipt && ids[offset] != name {
+				if isReceipt && !strings.HasSuffix(ids[offset], ":"+receipt) || !help && !isReceipt && ids[offset] != name {
 					t.Fatalf("row %d is %s", offset, ids[offset])
 				}
 				chat.syncInlineSubmissions()
