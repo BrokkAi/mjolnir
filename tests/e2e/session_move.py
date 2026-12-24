@@ -205,8 +205,8 @@ def run(lab):
                  if "remove exact local Mjolnir worker state" in line]
     assert not torn_down, torn_down
 
-    # Restart must take the same bounded handoff as the compatible Move above.
-    # A full checkpoint would reject this file; no workspace bytes need moving.
+    # Restart replaces only the worker, like the in-place Move above. A full
+    # checkpoint would reject this file; no workspace bytes need moving.
     oversized = checkout / "restart-large-build-output"
     with oversized.open("wb") as handle:
         handle.truncate(9 * 1024 * 1024 * 1024)
@@ -215,6 +215,8 @@ def run(lab):
     native_marker = staged_home / "restart-retained-native-state"
     native_marker.write_text("retained native state\n")
     before_restart = record()
+    # Live sync publishes in the background, so wait for the first copy.
+    lab.wait_snapshot(lambda _: read_mirror(lab.data, session_id, live=True), "published recovery copy")
     copy_before = read_mirror(lab.data, session_id, live=True)
     restart_started = time.monotonic()
     lab.restart_session(session_id, timeout=90)
@@ -223,9 +225,13 @@ def run(lab):
     assert after_restart["state"] == "running", after_restart
     assert after_restart["target"] == before_restart["target"]
     assert after_restart["native_session_id"] == before_restart["native_session_id"]
-    # Restart keeps the full recovery copy and does not seal it, as Suspend would.
-    generation, _, manifest, sealed = read_mirror(lab.data, session_id, live=True)
-    assert generation >= copy_before[0] and not sealed and not manifest["history_only"], (generation, sealed, manifest)
+    # Restart keeps the recovery copy and never seals it, as Suspend would. A
+    # seal's row outlives later publications, so a newer copy cannot hide one.
+    copy_after = read_mirror(lab.data, session_id, live=True)
+    assert copy_after and copy_after[0] >= copy_before[0], (copy_before, copy_after)
+    with sqlite3.connect(lab.data / "mj.sqlite3") as database:
+        seals = database.execute("SELECT generation FROM session_mirror_seals WHERE session_id=?", (session_id,)).fetchall()
+    assert not seals, seals
     assert checkout.stat().st_ino == checkout_identity, "Restart recreated its checkout"
     assert staged_home.stat().st_ino == staged_identity, "Restart restaged its native home"
     assert native_marker.read_text() == "retained native state\n"

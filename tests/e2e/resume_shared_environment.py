@@ -311,7 +311,6 @@ with socket.socket(socket.AF_UNIX) as connection:
         root = self.record(parent)["container_workspace"]
         self.podman("exec", container, "sh", "-c", 'printf archived-second >"$1/second/README.md"', "fixture", root)
         self.save_recovery_point(parent, ("fixture", "second", "current"))
-        self.podman("exec", container, "sh", "-c", 'printf current-third >"$1/current/README.md"', "fixture", root)
         text = "hold parent work while its checkout is reconstructed"
         command = self.prompt(parent, text)
         pid_script = 'import pathlib,sys; print((pathlib.Path(sys.argv[1]) / "worker.pid").read_text())'
@@ -322,6 +321,8 @@ with socket.socket(socket.AF_UNIX) as connection:
         self.wait_child_started(child)
         child_pid = self.worker_python(child, pid_script)
         self.cli("daemon", "stop")
+        # With the daemon stopped, no recovery copy can include this newer work.
+        self.podman("exec", container, "sh", "-c", 'printf current-third >"$1/current/README.md"', "fixture", root)
         self.podman("exec", container, "/usr/bin/python3", "-c", "import shutil,sys; [shutil.rmtree(sys.argv[1]+'/'+name) for name in ['fixture','second']]", root)
         with sqlite3.connect(self.data / "mj.sqlite3") as database:
             database.execute("UPDATE sessions SET state='error' WHERE session_id=?", (parent,))
@@ -363,11 +364,12 @@ with socket.socket(socket.AF_UNIX) as connection:
         assert readme.is_file()
         archived_primary = readme.read_text()
         secondary = checkout.parent / "second"
-        (secondary / "README.md").write_text("newer secondary work after checkpoint")
-        index = self.git_output(["ls-files", "--stage"], secondary)
         container = self.container(parent)
         self.cli("daemon", "stop")
         copy_time = self.recovery_copy_time(parent)
+        # With the daemon stopped, no recovery copy can include this newer work.
+        (secondary / "README.md").write_text("newer secondary work after checkpoint")
+        index = self.git_output(["ls-files", "--stage"], secondary)
         self.podman("container", "rm", "--force", container)
         # Only the secondary checkout survives; its mount still owns current work.
         shutil.rmtree(checkout)
