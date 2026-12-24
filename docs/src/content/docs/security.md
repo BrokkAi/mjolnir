@@ -231,7 +231,10 @@ The utility and ACP reviewers see:
   on its own, including a standing permission such as "push when the work is
   done". To authorize a high-risk action, say so in the session or approve the
   form. The ACP reviewer can also read project files where it has read access;
-  the same rule applies to them.
+  the same rule applies to them. If you ask the agent to follow a file or a
+  ticket, its text supplies the details of the task you described. It does not
+  authorize a high-risk action that your own message does not mention, because
+  the text can change after you write.
 - The recent transcript, within Codex's review budget.
 - The exact action: the tool, its input, and any file edit as a unified patch.
 

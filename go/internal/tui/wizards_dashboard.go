@@ -259,19 +259,24 @@ func (d *DashboardState) applyWizardInteraction(wizard WizardDraft, interaction 
 
 func (d *DashboardState) applyWizardFieldEdit(wizard WizardDraft, id WizardControl, edit chat.FieldEdit) {
 	if id == WizardControlResourceCpu || id == WizardControlResourceMemory {
-		before := wizard.ResourceEditor().draftValues()
-		wizard.FormMut().TrackDraftPart("resources", before)
 		editor := wizard.ResourceEditorMut()
+		*editor = d.shownResourceEditor(wizard)
+		before, chosen := editor.draftValues(), chosenSizeText(wizard)
 		input := &editor.memory
 		if id == WizardControlResourceCpu {
 			input = &editor.cpu
 		}
 		if chat.TextFieldApply(input, edit) == chat.EditOutcomeChanged {
+			// Moving the cursor also counts as a change. Only new text chooses
+			// a size and is a draft to lose; a default shown is neither.
+			if !slices.Equal(before, editor.draftValues()) {
+				editor.edited = true
+				wizard.FormMut().TrackDraftPart("resources", chosen)
+				wizard.FormMut().TrackDraftPart("resources", chosenSizeText(wizard))
+			}
 			d.validateWizardResources(wizard)
 			d.recordEventHandled()
 		}
-		after := wizard.ResourceEditor().draftValues()
-		wizard.FormMut().TrackDraftPart("resources", after)
 		return
 	}
 	if wizard.ApplyExtraFieldEdit(d, id, edit) {
