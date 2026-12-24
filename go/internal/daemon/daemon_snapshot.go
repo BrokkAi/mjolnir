@@ -362,13 +362,23 @@ func (r *RuntimeState) failUnreadySession(ctx context.Context, sessionID string,
 		return false, err
 	}
 	defer activity.Release()
-	if !r.harnessFailureCurrent(sessionID, failure) {
-		return false, nil
-	}
 	cause := failure.CauseText()
 	config := withOwner(r, func(owner *runtimeStateOwner) core.SharedSnapshot[core.Config] { return owner.configSnapshot })
-	slog.Warn("runtime snapshot failed", "session_id", sessionID, "detail", cause)
 	applied, err := blocking(ctx, func() (*string, error) {
+		// A lifecycle publishes itself before it asks the gate for the
+		// session. Taking the session first means the check below sees that
+		// lifecycle, or the lifecycle waits until this write is done. The work
+		// owns the admission, because it outlives a cancelled caller.
+		admission, refusal := r.sessionGate().TryStart(sessionID, core.BackgroundWorkRelayRecovery)
+		if refusal != nil {
+			slog.Debug("harness failure record deferred", "session_id", sessionID, "holders", refusal.Holders)
+			return nil, nil
+		}
+		defer admission.Release()
+		if !r.harnessFailureCurrent(sessionID, failure) {
+			return nil, nil
+		}
+		slog.Warn("runtime snapshot failed", "session_id", sessionID, "detail", cause)
 		state, err := store.LoadState()
 		if err != nil {
 			return nil, err

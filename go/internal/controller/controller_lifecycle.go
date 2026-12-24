@@ -3194,18 +3194,6 @@ func (c *Controller) FailUnreadySession(sessionID string, cause string, observed
 	return true, nil
 }
 
-// Persist a worker-reported harness failure from an async lifecycle
-// method that only has a shared controller reference. The revision check
-// still belongs to the controller loaded from the current store.
-func (c *Controller) persistHarnessPreparationFailure(ctx context.Context, sessionID string, cause string, observedState core.SessionState, observedUpdatedAt string) error {
-	loaded, err := ControllerLoad()
-	if err != nil {
-		return err
-	}
-	_, err = loaded.FailUnreadySession(sessionID, cause, observedState, observedUpdatedAt)
-	return err
-}
-
 // Publish a safe lifecycle failure even if a previous internal error exists.
 // Detailed diagnostics belong in logs; the stored outcome must be visible
 // on all control surfaces. Reports whether the session still exists.

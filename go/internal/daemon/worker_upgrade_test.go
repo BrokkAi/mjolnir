@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -545,6 +546,120 @@ func TestHarnessFailureSettlesADisconnectedRecordOnlyWithoutAnotherOwner(t *test
 	}
 	if !noticed(resumed.ID) {
 		t.Fatal("the applied failure was not announced")
+	}
+}
+
+// Settling a failure and a lifecycle never overlap: a lifecycle that holds the
+// session refuses the failure, and one that arrives during the write waits for
+// it, even when the actor that asked for the write has gone.
+func TestHarnessFailureSettlementAndALifecycleExcludeEachOther(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	ctx := t.Context()
+	state := testRuntimeState(t)
+	gate := state.sessionGate()
+	session := upgradeTestSession(core.SessionStateDisconnected)
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		owner.controllerField.State.Sessions.Insert(session.ID, session)
+		return struct{}{}
+	})
+	failure := sessionruntime.HarnessStartupFailure{Cause: "prepare: broken harness", ObservedState: session.State, ObservedUpdatedAt: session.UpdatedAt}
+	durableState := func() (core.SessionState, error) {
+		durable, err := store.ReadDurableSessionRecord(session.ID)
+		if err != nil {
+			return "", err
+		}
+		return durable.State, nil
+	}
+	resume := func() (*core.ForegroundAdmission, error) {
+		return gate.EnterForeground(ctx, session.ID, "resume", core.LifecycleOriginPerson, new(atomic.Bool), &core.ProcessExecutor{})
+	}
+
+	held, err := resume()
+	if err != nil {
+		t.Fatal(err)
+	}
+	applied, err := state.failUnreadySession(ctx, session.ID, failure)
+	if err != nil || applied {
+		t.Fatalf("a failure settled a session a lifecycle held: applied=%v err=%v", applied, err)
+	}
+	if current, err := durableState(); err != nil || current != core.SessionStateDisconnected {
+		t.Fatalf("record under a held session = %v %v", current, err)
+	}
+	held.Release()
+
+	// Hold SQLite's writer lock so the settlement stops at its write.
+	database, err := sql.Open("sqlite", store.DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	lock, err := database.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if _, err := lock.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	actor, retire := context.WithCancel(ctx)
+	defer retire()
+	settled := make(chan error, 1)
+	go func() {
+		_, err := state.failUnreadySession(actor, session.ID, failure)
+		settled <- err
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for gate.BackgroundRefusal(session.ID, core.BackgroundWorkRelayRecovery) == nil {
+		if time.Now().After(deadline) {
+			t.Fatal("the settlement never took the session")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	type admission struct {
+		state core.SessionState
+		err   error
+	}
+	admitted := make(chan admission, 1)
+	go func() {
+		held, err := resume()
+		if err != nil {
+			admitted <- admission{err: err}
+			return
+		}
+		defer held.Release()
+		current, err := durableState()
+		admitted <- admission{current, err}
+	}()
+	for len(gate.ForegroundReservationLabels(session.ID)) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the lifecycle never asked for the session")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	retire()
+	if err := <-settled; !errors.Is(err, context.Canceled) {
+		t.Fatalf("the retired actor's settlement returned %v", err)
+	}
+	select {
+	case early := <-admitted:
+		t.Fatalf("a lifecycle took the session during the failure's write: %+v", early)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if _, err := lock.ExecContext(ctx, "COMMIT"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case result := <-admitted:
+		if result.err != nil || result.state != core.SessionStateError {
+			t.Fatalf("the waiting lifecycle found %+v", result)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the lifecycle was not admitted after the write")
 	}
 }
 

@@ -588,3 +588,63 @@ func harnessFailureReachesTheStore(t *testing.T, state core.SessionState, worker
 	default:
 	}
 }
+
+// A resume repair replaces a worker whose harness failed, so observing that
+// failure must not fail the session: that would also settle its mail.
+func TestObservingAFailedHarnessLeavesTheRecordToTheCaller(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	const child = "MJ_TEST_OBSERVED_HARNESS_FAILURE_CHILD"
+	if _, inChild := os.LookupEnv(child); !inChild {
+		runInIsolatedSessionRuntimeChild(t, child)
+		return
+	}
+	installIsolatedWriter(t)
+	sessionruntime.RegisterLeasedRelaySession()
+	for _, observed := range []core.SessionState{core.SessionStateDisconnected, core.SessionStateRunning} {
+		t.Run(string(observed), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			relayRoot := filepath.Join(sessionruntime.RelayRootForTest(t), core.LeasedRelaySession)
+			requireNoError(t, os.Mkdir(relayRoot, 0o777))
+			failed, err := core.SerdeJSON(core.HarnessPreparationFailed{Step: "prepare", Error: "broken harness", AtMs: 1})
+			requireNoError(t, err)
+			requireNoError(t, os.WriteFile(filepath.Join(relayRoot, "preparation.json"), failed, 0o666))
+			before, err := store.ReadDurableSessionRecord(core.LeasedRelaySession)
+			requireNoError(t, err)
+			before.State = observed
+			before.Target = core.TargetLocatorLocalBare{WorkerRoot: relayRoot}
+			requireNoError(t, store.SaveSession(before))
+			before, err = store.ReadDurableSessionRecord(core.LeasedRelaySession)
+			requireNoError(t, err)
+			controller, err := ControllerLoad()
+			requireNoError(t, err)
+			target := sessionruntime.LeasedRelayTarget(relayRoot)
+			backend := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: relayRoot}
+			owner, err := store.WorkerTestPermit(ctx, core.LeasedRelaySession, "test failed harness observation")
+			requireNoError(t, err)
+			if owner == nil {
+				t.Fatal("the test gate refused a worker permit")
+			}
+			defer owner.Release()
+			connection, err := controller.observeStartedWorker(owner.Scope(ctx), core.LeasedRelaySession, core.ProcessExecutor{}, installedWorkerRestart{
+				Backend:    &backend,
+				WorkerRoot: relayRoot,
+				Reconnect:  &target.Spec,
+				Prepared:   true,
+				Messages:   &restartForCheckpoint,
+			})
+			if err == nil {
+				connection.Close()
+			}
+			var failure sessiontypes.HarnessPreparationFailure
+			if !errors.As(err, &failure) {
+				t.Fatalf("observing a failed harness returned %v", err)
+			}
+			after, err := store.ReadDurableSessionRecord(core.LeasedRelaySession)
+			requireNoError(t, err)
+			if after.State != observed || after.LastError != nil || after.UpdatedAt != before.UpdatedAt {
+				t.Fatalf("the observation changed the record: %v %v", after.State, after.LastError)
+			}
+		})
+	}
+}
