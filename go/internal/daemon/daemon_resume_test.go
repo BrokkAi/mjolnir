@@ -3323,4 +3323,28 @@ func TestEc2TerminatedResumeDespiteConnectedWorkers(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "no recovery copy") || resumeDurableRecord(t, owner.ID).State != core.SessionStateLost {
 		t.Fatalf("expected conversion to Lost before resume: %v", err)
 	}
+
+	// A legacy borrower with TargetRuntime == nil must inherit the terminated
+	// EC2 operation across both attachment bypass and loss classification/commit.
+	legacyOwner := ec2PodmanTestSession(identity, "33333333333333333333333333333333", "box", core.SessionStateRunning, nil)
+	resumeSaveSession(t, &legacyOwner)
+	legacyChild := ec2PodmanTestSession(identity, "44444444444444444444444444444444", "box", core.SessionStateRunning, &legacyOwner.ID)
+	legacyChild.TargetRuntime = nil
+	borrowed := legacyChild.Target.(core.TargetLocatorSshPodman)
+	borrowed.BorrowedFrom = &legacyOwner.ID
+	legacyChild.Target = borrowed
+	resumeRegisterSubagent(t, &legacyChild, runtimeTestSubagent(legacyChild.ID, legacyOwner.ID), false)
+	legacyState, legacyManager := resumeStoreRuntimeWithManager(t, legacyChild.ID)
+	resumeMust(t, legacyManager.publisher.Publish(t.Context(), legacyChild.ID, client.ManagedSessionView{Connected: true}))
+	resumeWaitConnected(t, legacyManager, legacyChild.ID)
+	loss, found, err := legacyState.inspectDisconnectedTarget(t.Context(), &legacyChild, nil)
+	if err != nil || !found {
+		t.Fatalf("legacy nil-runtime borrower loss = (%v, %v), want confirmed loss", found, err)
+	}
+	if _, err := controller.CommitConfirmedTargetLoss(&legacyChild, &loss); err != nil {
+		t.Fatalf("CommitConfirmedTargetLoss for legacy borrower: %v", err)
+	}
+	if got := resumeDurableRecord(t, legacyChild.ID); got == nil || got.State != core.SessionStateLost {
+		t.Fatalf("legacy borrower after commit: %+v", got)
+	}
 }

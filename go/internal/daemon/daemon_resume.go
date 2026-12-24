@@ -197,26 +197,16 @@ func (r *RuntimeState) lossAffectedWorkerIsAttached(ctx context.Context, session
 // Legacy borrowers recorded only their locator. Inherit the environment
 // runtime only while the borrower still has that exact placement.
 func borrowedEc2Runtime(session *core.SessionRecord, env *store.EnvironmentRecord) *core.TargetRuntimeSettings {
-	if env != nil && env.OwnerSessionID != session.ID && reflect.DeepEqual(env.Placement.Target, session.Target) {
+	if env != nil && env.OwnerSessionID != session.ID && env.Placement.Target != nil && env.Placement.Target.SameResource(session.Target) {
 		return env.Placement.Runtime
 	}
 	return nil
 }
 
 func sessionConfirmedTerminatedEc2(session *core.SessionRecord) (bool, error) {
-	if session == nil || session.Target == nil {
-		return false, nil
-	}
-	runtime := session.TargetRuntime
-	if runtime == nil {
-		env, err := store.SessionEnvironment(session.ID)
-		if err != nil {
-			return false, err
-		}
-		runtime = borrowedEc2Runtime(session, env)
-		if runtime == nil {
-			return false, nil
-		}
+	runtime, err := controller.EffectiveSessionTargetRuntime(session)
+	if err != nil || runtime == nil {
+		return false, err
 	}
 	ssh, ok := runtime.Connection.(core.TargetConnectionSsh)
 	if !ok {

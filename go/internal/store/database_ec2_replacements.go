@@ -464,7 +464,7 @@ func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOu
 				return skip, nil
 			}
 			// This transaction-local record also feeds the backend decision below.
-			if session.TargetRuntime == nil && env != nil && session.ID != environmentOwner && targetLocatorsEqual(session.Target, env.Placement.Target) {
+			if session.TargetRuntime == nil && env != nil && session.ID != environmentOwner && env.Placement.Target != nil && env.Placement.Target.SameResource(session.Target) {
 				session.TargetRuntime = env.Placement.Runtime
 			}
 			if !ec2RuntimeMatches(session.TargetRuntime, input.IdentityPath) {

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
-	"reflect"
 	"sync"
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
@@ -46,7 +45,7 @@ func (o *runtimeStateOwner) sessionOnDeadEc2Host(sessionID string) bool {
 			return false
 		}
 		owner := state.Sessions.GetShared(ownerID)
-		if owner == nil || !reflect.DeepEqual(owner.Target, session.Target) {
+		if owner == nil || owner.Target == nil || !owner.Target.SameResource(session.Target) {
 			return false
 		}
 		session = owner

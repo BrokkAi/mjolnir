@@ -917,9 +917,12 @@ func TestEc2ReplacementFencingLegacyBorrower(t *testing.T) {
 		resumeSaveSession(t, &parent)
 		child := ec2PodmanTestSession(identity, name+"-child", name, core.SessionStateRunning, nil)
 		child.TargetRuntime = nil
+		borrowed := child.Target.(core.TargetLocatorSshPodman)
+		borrowed.BorrowedFrom = &parent.ID
 		if name == "different" {
-			child.Target = core.TargetLocatorSshPodman{Host: "other", ContainerID: name, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+			borrowed.Host = "other"
 		}
+		child.Target = borrowed
 		resumeRegisterSubagent(t, &child, runtimeTestSubagent(child.ID, parent.ID), false)
 		groups, err := ec2FenceGroups(identity)
 		resumeMust(t, err)
@@ -951,6 +954,9 @@ func TestHousekeepingParkDeadEc2(t *testing.T) {
 	resumeSaveSession(t, &parent)
 	child := ec2PodmanTestSession(identity, "child", "box", core.SessionStateRunning, nil)
 	child.TargetRuntime = nil
+	borrowed := child.Target.(core.TargetLocatorSshPodman)
+	borrowed.BorrowedFrom = &parent.ID
+	child.Target = borrowed
 	resumeRegisterSubagent(t, &child, runtimeTestSubagent(child.ID, parent.ID), false)
 	state := testRuntimeStateLoadingTheStore(t)
 	// A competing reservation makes any attempted park return Busy.

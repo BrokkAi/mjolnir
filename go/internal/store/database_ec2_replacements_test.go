@@ -719,8 +719,10 @@ func TestCommitEc2HostFenceGroupBorrowedStartupAndDetachedBindings(t *testing.T)
 			child.Target, child.TargetRuntime = target, &runtime
 			if tc.name == "legacy" || tc.name == "different" {
 				child.TargetRuntime = nil
-				if tc.name == "legacy" {
-					child.Target = owner.Target
+				if tc.name == "different" {
+					other := target
+					other.Host = "other"
+					child.Target = other
 				}
 			}
 			relation := testSubagent(owner.ID, child.ID)
