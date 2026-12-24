@@ -153,7 +153,6 @@ func TestRetiredCloneRemovalSurvivesHandoff(t *testing.T) {
 	repo := filepath.Join(root, "repository")
 	clone := filepath.Join(repo, ".mj", "clones", id)
 	sentinel := filepath.Join(clone, "replacement")
-	resumeMust(t, forgetAbsentTreeRemovals())
 	if phase == "recovery" {
 		state := testRuntimeStateLoadingTheStore(t)
 		paths, err := store.ListPendingTreeRemovals()
@@ -161,7 +160,7 @@ func TestRetiredCloneRemovalSurvivesHandoff(t *testing.T) {
 		if len(paths) != 1 {
 			t.Fatalf("pending removals = %v", paths)
 		}
-		resumeMust(t, state.runTreeRemovals(ctx, func(ctx context.Context, path string) error {
+		resumeMust(t, state.runTreeRemovals(ctx, paths, func(ctx context.Context, path string) error {
 			defer cancel()
 			return removeRetiredTree(ctx, path)
 		}))
@@ -197,7 +196,7 @@ func TestRetiredCloneRemovalSurvivesHandoff(t *testing.T) {
 	started := make(chan string, 1)
 	// A real filesystem walk cannot observe shutdown until it returns.
 	blocked := resultTask(func() error {
-		return state.runTreeRemovals(shutdown, func(_ context.Context, path string) error {
+		return state.runTreeRemovals(shutdown, nil, func(_ context.Context, path string) error {
 			started <- path
 			<-ctx.Done()
 			return ctx.Err()
@@ -210,6 +209,16 @@ func TestRetiredCloneRemovalSurvivesHandoff(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
+	}
+	// A stalled tree must not hold up the next one.
+	resumeMust(t, controller.RetiredTrees.Send("next"))
+	select {
+	case path := <-started:
+		if path != "next" {
+			t.Fatalf("unexpected removal path %s", path)
+		}
+	case <-ctx.Done():
+		t.Fatal("the blocked removal held up the next one")
 	}
 	stopped := resumeDurableRecord(t, id)
 	if stopped == nil || stopped.State != core.SessionStateStopped || stopped.Target != nil {
@@ -245,17 +254,15 @@ func TestInterruptedCloneRenameLeavesOriginalAlone(t *testing.T) {
 		resumeMust(t, os.Mkdir(clone, 0700))
 		path := filepath.Join(root, ".removing-clone-unused")
 		resumeMust(t, store.RecordTreeRemoval(path))
-		// A concurrent sweep before rename must leave the intent intact.
-		resumeMust(t, removeRetiredTree(t.Context(), path))
-		paths, err := store.ListPendingTreeRemovals()
-		resumeMust(t, err)
-		if len(paths) != 1 || paths[0] != path {
-			t.Fatalf("pending removals = %v", paths)
-		}
 		return
 	}
-	resumeMust(t, forgetAbsentTreeRemovals())
 	paths, err := store.ListPendingTreeRemovals()
+	resumeMust(t, err)
+	if len(paths) != 1 {
+		t.Fatalf("pending removals = %v", paths)
+	}
+	resumeMust(t, removeRetiredTree(t.Context(), paths[0]))
+	paths, err = store.ListPendingTreeRemovals()
 	resumeMust(t, err)
 	if len(paths) != 0 {
 		t.Fatalf("pending removals = %v", paths)

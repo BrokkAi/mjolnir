@@ -451,8 +451,10 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 	// than this belongs to a checkpoint that no longer runs.
 	started := time.Now()
 	defer startupWork.Release()
-	if err := forgetAbsentTreeRemovals(); err != nil {
-		return fmt.Errorf("recover pending tree removals: %w", err)
+	// Before this daemon can retire a clone, so all of these are an earlier one's.
+	inheritedTreeRemovals, err := store.ListPendingTreeRemovals()
+	if err != nil {
+		return fmt.Errorf("list pending tree removals: %w", err)
 	}
 	// Freeze worker sources before any session can be created or upgraded.
 	// Copying binaries belongs on a blocking task, never the runtime event loop.
@@ -1279,7 +1281,7 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 	githubWatchTask := resultTask(func() error { return githubwatch.Run(cancellation, state) })
 	alertTask := resultTask(func() error { return runAlerts(ctx, state, cancellation) })
 	// Never join at shutdown. A partly removed tree remains recorded for startup.
-	treeRemovals := resultTask(func() error { return state.runTreeRemovals(cancellation, removeRetiredTree) })
+	treeRemovals := resultTask(func() error { return state.runTreeRemovals(cancellation, inheritedTreeRemovals, removeRetiredTree) })
 	activityTask := resultTask(func() error { return runActivityFeedTracker(ctx, state, cancellation) })
 	var activityOutcome async.Result[struct{}]
 	activityCollected := false

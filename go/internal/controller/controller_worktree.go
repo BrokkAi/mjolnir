@@ -3938,9 +3938,9 @@ func retireManagedWorktree(authority *checkoutRemoval, executor core.CommandExec
 	return cleanupManagedWorktree(authority, executor, worktree, BranchDispositionKeep)
 }
 
-// TreeRetired wakes the daemon's delete task. The rename itself signals it, so
-// no caller that retires a clone has to.
-var TreeRetired = async.NewNotify()
+// RetiredTrees hands each renamed clone to the daemon's delete task. The rename
+// itself sends it, so no caller that retires a clone has to.
+var RetiredTrees = async.NewUnbounded[string]()
 
 // Record only the random sibling. Once renamed, the checkout name can
 // immediately belong to a new generation of this session.
@@ -3966,8 +3966,7 @@ func retireCloneTree(executor core.CommandExecutor, target core.ManagedWorktreeT
 	if err := targets.RenameRetiredTree(path, dst); err != nil {
 		return false, errors.Join(err, store.ForgetTreeRemoval(dst))
 	}
-	TreeRetired.NotifyOne()
-	return true, nil
+	return true, RetiredTrees.Send(dst)
 }
 
 // Remove the checkout and its own registration without pruning sibling
