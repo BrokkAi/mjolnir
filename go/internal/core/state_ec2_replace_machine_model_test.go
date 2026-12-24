@@ -1018,8 +1018,24 @@ func TestEc2ReplaceMachineSwapDestroyedRecords(t *testing.T) {
 			}
 		})
 	}
-	if got := Ec2FenceMemberDecision(Ec2FenceMemberInput{HasTarget: true, Reviewer: true, ParkedSubagent: true}); got != Ec2FenceRetireToLostReviewer {
-		t.Fatalf("reviewer classified as %v", got)
+}
+
+func TestEc2FenceParkedSubagent(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		input Ec2FenceMemberInput
+		want  Ec2FenceDecision
+	}{
+		{"reviewer", Ec2FenceMemberInput{Reviewer: true, HasRecoveryCopy: true, AutoResumeEligible: true}, Ec2FenceRetireToLostReviewer},
+		{"borrowed", Ec2FenceMemberInput{Borrowed: true, HasRecoveryCopy: true, AutoResumeEligible: true}, Ec2FenceRetireToLostParkedSuppressed},
+		{"unmirrored", Ec2FenceMemberInput{}, Ec2FenceRetireToLostParkedSuppressed},
+		{"mirrored", Ec2FenceMemberInput{HasRecoveryCopy: true, AutoResumeEligible: true}, Ec2FenceRetireToErrorAutoResume},
+		{"manual", Ec2FenceMemberInput{HasRecoveryCopy: true}, Ec2FenceRetireToErrorManualOnly},
+	} {
+		tc.input.HasTarget, tc.input.ParkedSubagent = true, true
+		if got := Ec2FenceMemberDecision(tc.input); got != tc.want {
+			t.Fatalf("parked %s classified as %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }
 
@@ -1137,28 +1153,8 @@ func ec2MutatedProvisionDecision(i Ec2ProvisionStepInput, mutant string) Ec2Prov
 }
 
 func ec2FenceWithoutNilGuard(i Ec2FenceMemberInput) Ec2FenceDecision {
-	if i.Contested {
-		return Ec2FenceSkipContestedGroup
-	}
-	if i.BusyLease {
-		return Ec2FenceDeferBusyLease
-	}
-	if i.Reclaimed {
-		return Ec2FenceIgnoreAlreadyReclaimedOrNilTarget
-	}
-	if i.Reviewer {
-		return Ec2FenceRetireToLostReviewer
-	}
-	if i.ParkedSubagent {
-		return Ec2FenceRetireToLostParkedSuppressed
-	}
-	if i.Borrowed || !i.HasRecoveryCopy {
-		return Ec2FenceRetireToLostNotifyParent
-	}
-	if i.AutoResumeEligible {
-		return Ec2FenceRetireToErrorAutoResume
-	}
-	return Ec2FenceRetireToErrorManualOnly
+	i.HasTarget = true
+	return Ec2FenceMemberDecision(i)
 }
 
 func ec2ResumeWithoutPreserve(i Ec2ResumeOriginInput) Ec2ResumeDecision {

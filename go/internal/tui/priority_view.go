@@ -92,7 +92,6 @@ type streamRow struct {
 	text               string
 	continuation       bool
 	selectable         *chat.SelectableText
-	selectionWidth     int
 	buttons            []streamButton
 	buttonContinuation bool // part of the same wrapped hitbox as the previous row
 	paint              cardPaint
@@ -137,8 +136,8 @@ type priorityStream struct {
 	spans []streamSpan
 	// block is the active card's inline form, in stream rows.
 	block *streamBlock
-	// signature changes with the text of the stream's rows, so registering
-	// the text can tell an unchanged deck without rescanning it.
+	// signature changes with what a selection of the stream's rows copies, so
+	// registering the text can tell an unchanged deck without rescanning it.
 	signature uint64
 }
 
@@ -805,14 +804,13 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 
 // registerPriorityText makes the stream's message text selectable: one row
 // space over the whole stream, so a selection can run from card to card.
-// The stream's signature and the width say whether the rows already
-// registered are this stream's; a scroll, a spinner tick or a pointer
+// The signature says whether the rows already registered copy as this
+// stream's do; a scroll, a spinner tick or a pointer
 // move then registers them again without rescanning every row or
 // rebuilding the source text.
 func registerPriorityText(dashboard *DashboardState, signature uint64, total int, area uv.Rectangle, top int, text func() (chat.SelectableText, bool)) {
 	pane := &dashboard.notifications
-	if pane.textRows == nil || !pane.textSignatureValid ||
-		pane.textSignature != signature || pane.textSignatureWidth != area.Dx() {
+	if pane.textRows == nil || !pane.textSignatureValid || pane.textSignature != signature {
 		rows, selectable := text()
 		if !selectable {
 			pane.textRows = nil
@@ -825,7 +823,6 @@ func registerPriorityText(dashboard *DashboardState, signature uint64, total int
 		generation, textRows := pane.textGeneration, pane.textRows
 		pane.textOnSelect = func() { dashboard.pinPriorityTextSelection(generation, textRows) }
 		pane.textSignature = signature
-		pane.textSignatureWidth = area.Dx()
 		pane.textSignatureValid = true
 	}
 	rows := pane.textRows.Rows()

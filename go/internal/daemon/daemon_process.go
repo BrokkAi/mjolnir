@@ -489,6 +489,9 @@ func isTombstone(session *core.SessionRecord) bool {
 	if session.State != core.SessionStateLost {
 		return session.State == core.SessionStateDestroyedWithDataLoss
 	}
+	if session.HasRecoveryCopy() {
+		return false
+	}
 	// A removed machine name can be reused. Require positive evidence
 	// before discarding a remote placement, including after restart.
 	return !controller.RecordedPlacementIsRemote(session.Target) || session.FailureKind() == core.SessionFailureTargetMissing
