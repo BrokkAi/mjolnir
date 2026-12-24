@@ -233,6 +233,11 @@ func superviseWorkerUpgrades(attemptUpgrade workerUpgradeAttempt, gate *core.Rec
 			inFlight--
 			result := event.result
 			policyOf(result.SessionID).record(&result, time.Now())
+			// Logged here, not where results are published: this loop still
+			// runs after the serving loop has read its last result.
+			if result.Outcome.Err != nil && !result.Cancelled {
+				slog.Warn("could not upgrade the session worker; retrying after a delay", "session_id", result.SessionID, "error", alternateText(result.Outcome.Err))
+			}
 			results.Send(result.SessionID, result, func(WorkerUpgradeResult, *WorkerUpgradeResult) {})
 			// Keep the per-session slot through settlement: foreground
 			// lifecycle work cancels us and waits for this slot before
