@@ -183,6 +183,11 @@ func (r *DurableRelay) parkBlocker(request *parkRequest, preparation core.Harnes
 	if r.scheduledWakes > 0 {
 		return fmt.Sprintf("%d wakeup(s) or cron job(s) are scheduled", r.scheduledWakes)
 	}
+	if r.unfinishedToolRequests != nil {
+		if count := r.unfinishedToolRequests(); count > 0 {
+			return fmt.Sprintf("%d tool request(s) of the session are not finished", count)
+		}
+	}
 	inquiry := r.snapshot.CurrentParkInquiry()
 	if !request.question && inquiry != nil {
 		return inquiry.ParkBlocker()
