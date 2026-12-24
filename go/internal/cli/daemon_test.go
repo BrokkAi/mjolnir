@@ -136,7 +136,7 @@ func writeMetadata(t *testing.T, metadata *client.DaemonMetadata) {
 	t.Helper()
 	body, err := json.Marshal(metadata)
 	check(t, err)
-	check(t, os.WriteFile(client.MetadataPath(), body, 0o600))
+	check(t, core.AtomicWrite(client.MetadataPath(), body))
 }
 
 // acquiring runs acquire in the background, as Rust's spawned task does.
