@@ -3727,9 +3727,11 @@ func TestARestoreIsReviewedAgainWhenItsOnlyTargetBecomesBare(t *testing.T) {
 	}
 }
 
-// A container session with attached directories can go to a bare target, which
-// takes none. Resume and Move say which are lost and send no list, which the
-// daemon settles, instead of one it refuses.
+// A container session with saved directories can go to a bare target, which
+// takes none. Whatever the wizard now lists, Resume and Move send no list
+// there, because the daemon refuses one. The review says what becomes of each
+// directory: Move removes the saved ones, Resume only starts without them, and
+// the ones added in the wizard were never saved.
 func TestResumeAndMoveOntoABareTargetLeaveDirectoriesOut(t *testing.T) {
 	configuration := config()
 	configuration.Targets["bare"] = core.TargetTemplateLocalBare{}
@@ -3738,51 +3740,108 @@ func TestResumeAndMoveOntoABareTargetLeaveDirectoriesOut(t *testing.T) {
 	bundle.Repositories = slices.Clone(bundle.Repositories)
 	bundle.Repositories[0].Github, bundle.Repositories[0].Local = nil, &local
 	configuration.Bundles["hel"] = bundle
-	opened := attachedWizards(t, configuration)
-	for _, name := range []string{"resume", "move"} {
-		t.Run(name, func(t *testing.T) {
-			dashboard := opened[name]
-			choose := func(target string) DashboardAction {
-				t.Helper()
-				dashboard.activateWizardControl(resumeWizard(dashboard), WizardControlBack)
-				readyKey(dashboard, key(tea.KeyUp))
-				dashboard.selectWizardTarget(resumeWizard(dashboard), slices.Index(slices.Sorted(maps.Keys(configuration.Targets)), target))
-				resumeWizard(dashboard).form.Focus(WizardControlTargetList)
-				action := readyKey(dashboard, key(tea.KeyEnter))
-				if step := resumeWizard(dashboard).step; step != WizardStepReview {
-					t.Fatalf("step %v on %s, want Review", step, target)
+	added := core.AdditionalMount{Source: "/opt/new", Destination: "/opt/new", Access: core.MountAccessRo}
+	const loses, without = "The session loses these: ", "The session starts without these: "
+	for edit, test := range map[string]struct {
+		draft        []core.AdditionalMount
+		move, resume []string
+	}{
+		"unchanged":   {[]core.AdditionalMount{cacheMount()}, []string{loses + "/opt/cache"}, []string{without + "/opt/cache"}},
+		"added":       {[]core.AdditionalMount{cacheMount(), added}, []string{loses + "/opt/cache", without + "/opt/new"}, []string{without + "/opt/cache, /opt/new"}},
+		"replaced":    {[]core.AdditionalMount{added}, []string{loses + "/opt/cache", without + "/opt/new"}, []string{without + "/opt/cache, /opt/new"}},
+		"all removed": {[]core.AdditionalMount{}, []string{loses + "/opt/cache"}, []string{without + "/opt/cache"}},
+	} {
+		opened := attachedWizards(t, configuration)
+		for name, expected := range map[string][]string{"resume": test.resume, "move": test.move} {
+			t.Run(name+"/"+edit, func(t *testing.T) {
+				dashboard := opened[name]
+				resumeWizard(dashboard).mounts.mounts = slices.Clone(test.draft)
+				choose := func(target string) DashboardAction {
+					t.Helper()
+					dashboard.activateWizardControl(resumeWizard(dashboard), WizardControlBack)
+					readyKey(dashboard, key(tea.KeyUp))
+					dashboard.selectWizardTarget(resumeWizard(dashboard), slices.Index(slices.Sorted(maps.Keys(configuration.Targets)), target))
+					resumeWizard(dashboard).form.Focus(WizardControlTargetList)
+					action := readyKey(dashboard, key(tea.KeyEnter))
+					if step := resumeWizard(dashboard).step; step != WizardStepReview {
+						t.Fatalf("step %v on %s, want Review", step, target)
+					}
+					return action
 				}
-				return action
-			}
-			warned := func() bool {
-				text := strings.Join(strings.Fields(strings.ReplaceAll(strings.Join(capturedDrawn(dashboard, 160, 40), " "), "│", " ")), " ")
-				return strings.Contains(text, "The session loses these: /opt/cache")
-			}
-			sent := func(action DashboardAction) *[]core.AdditionalMount {
-				t.Helper()
-				if name == "move" {
-					return action.(DashboardActionMoveSession).AdditionalMounts
+				warnings := func() []string {
+					var found []string
+					const lead = "This target cannot attach directories. "
+					rows := capturedDrawn(dashboard, 200, 50)
+					for index, row := range rows {
+						// A warning can wrap onto the dialog's next row.
+						for column, text := range strings.Split(row, "│") {
+							if _, warning, ok := strings.Cut(text, lead); ok {
+								next := strings.Split(rows[index+1], "│")[column]
+								found = append(found, strings.TrimSpace(strings.TrimSpace(warning)+" "+strings.TrimSpace(next)))
+							}
+						}
+					}
+					return found
 				}
-				resumeWizard(dashboard).form.Focus(WizardControlSubmit)
-				action = readyKey(dashboard, key(tea.KeyEnter))
-				return resumeLaunch(t, action).(DashboardActionResumeSession).AdditionalMounts
-			}
+				sent := func(action DashboardAction) *[]core.AdditionalMount {
+					t.Helper()
+					if name == "move" {
+						return action.(DashboardActionMoveSession).AdditionalMounts
+					}
+					resumeWizard(dashboard).form.Focus(WizardControlSubmit)
+					action = readyKey(dashboard, key(tea.KeyEnter))
+					return resumeLaunch(t, action).(DashboardActionResumeSession).AdditionalMounts
+				}
 
-			prepare := choose("bare")
-			if !warned() {
-				t.Fatal("the review does not name the directory left out")
-			}
-			if mounts := sent(prepare); mounts != nil {
-				t.Fatalf("sent %v to a bare target", *mounts)
-			}
-			prepare = choose("podman")
-			if warned() {
-				t.Fatal("the review still warns on a container target")
-			}
-			if mounts := sent(prepare); mounts == nil || !wzEqual(*mounts, []core.AdditionalMount{cacheMount()}) {
-				t.Fatalf("sent %v to a container target", mounts)
-			}
-		})
+				prepare := choose("bare")
+				if found := warnings(); !slices.Equal(found, expected) {
+					t.Fatalf("the review says %q, want %q", found, expected)
+				}
+				if mounts := sent(prepare); mounts != nil {
+					t.Fatalf("sent %v to a bare target", *mounts)
+				}
+				prepare = choose("podman")
+				if found := warnings(); len(found) != 0 {
+					t.Fatalf("the review still says %q on a container target", found)
+				}
+				if mounts := sent(prepare); mounts == nil || !wzEqual(*mounts, test.draft) {
+					t.Fatalf("sent %v to a container target", mounts)
+				}
+			})
+		}
+	}
+}
+
+// The only target left can be bare, which the wizard passes without asking. A
+// wizard that waits for a new project does not, or the answer would put a
+// project meant for the old target on the new one.
+func TestAWizardWaitingForItsProjectPassesNoStep(t *testing.T) {
+	for _, step := range []WizardStep{WizardStepNewBundle, WizardStepProjectDirectory} {
+		configuration := config()
+		configuration.Targets["podman"] = containerTarget("", "image")
+		if step == WizardStepProjectDirectory {
+			configuration.Targets["podman"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "alpha"}}
+		}
+		dashboard := wzNewDashboard(configuration, core.NewStateState())
+		readyOpenNewWizard(dashboard)
+		wizard := newWizard(dashboard)
+		wizard.target, wizard.step, wizard.bundleCreationInFlight = "podman", step, true
+		reloaded := configuration
+		reloaded.Targets = map[string]core.TargetTemplate{"podman": core.TargetTemplateLocalBare{}}
+		dashboard.SetRuntimeConfig(reloaded, core.SharedSnapshot[wiretypes.RuntimeAvailability]{})
+		dashboard.TakePrerequisiteCheck()
+		if step == WizardStepNewBundle {
+			dashboard.ApplyCreatedBundle(reloaded, "hel")
+		} else {
+			dashboard.ApplyCreatedProjectDirectory("/old/folder")
+		}
+		if wizard := newWizard(dashboard); wizard.step != WizardStepTarget || wizard.projectDirectory.Value() == "/old/folder" {
+			t.Fatalf("from step %v: step %v with folder %q", step, wizard.step, wizard.projectDirectory.Value())
+		}
+		dashboard.TakePrerequisiteCheck()
+		if step := newWizard(dashboard).step; step != WizardStepProjectDirectory {
+			t.Fatalf("step %v after the answer, want the project directory", step)
+		}
 	}
 }
 

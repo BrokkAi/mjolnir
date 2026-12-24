@@ -258,6 +258,29 @@ func TestMoveOntoABareTargetDropsDirectoriesOnlyWithoutAList(t *testing.T) {
 	}
 }
 
+// The Resume wizard says that a session starts without its saved directories on
+// a bare target, not that it loses them. That holds only while accepting a
+// Resume without a list leaves the stored ones alone.
+func TestAcceptingAResumeWithoutAListKeepsTheSavedDirectories(t *testing.T) {
+	if !taInChild(t, "MJ_RESUME_KEEPS_MOUNTS_CHILD", core.TestWorkerExecutable()) {
+		return
+	}
+	installIsolatedWriter(t)
+	session := store.CheckpointTestSession("resume-keeps-mounts")
+	session.State = core.SessionStateStopped
+	saved := []core.AdditionalMount{{Source: "/old", Destination: "/old", Access: core.MountAccessRo}}
+	session.AdditionalMounts = saved
+	requireNoError(t, store.SaveSession(&session))
+	session.State = core.SessionStateProvisioning
+	session.AdditionalMounts = []core.AdditionalMount{}
+	requireNoError(t, store.AcceptResumedSession(&session, &store.SessionResumeOptions{}))
+	accepted, err := store.LoadSessionRecord(session.ID)
+	requireNoError(t, err)
+	if !reflect.DeepEqual(accepted.AdditionalMounts, saved) {
+		t.Fatalf("saved directories = %v, want %v", accepted.AdditionalMounts, saved)
+	}
+}
+
 // A cross-target Move that clears its size takes the destination's
 // default, clamped to the destination host's published totals (the
 // limits the daemon passes in). When those totals are below the launch

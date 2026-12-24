@@ -505,8 +505,8 @@ type DashboardActionResumeSession struct {
 	SessionID        string
 	ProfileID        string
 	TargetTemplateID string
-	// AdditionalMounts is nil to leave the session's own directories to the
-	// daemon, which drops them where the target takes none.
+	// AdditionalMounts is nil to leave the session's saved directories to the
+	// daemon, which starts without them where the target takes none.
 	AdditionalMounts   *[]core.AdditionalMount
 	ResourceAllocation core.SessionResourceAllocation
 	DiscardQueue       bool

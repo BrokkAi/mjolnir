@@ -182,14 +182,20 @@ func (d *DashboardState) startMovePreparation(wizard *ResumeWizard) DashboardAct
 	return action
 }
 
-// requestedMounts is the directory list a Resume or Move asks for. It is nil
-// where the target takes none: the daemon then drops the session's own and
-// says so in the conversation.
+// leavesMountsToDaemon reports whether a Resume or Move names no directory
+// list. A bare target takes none, whatever the draft lists: the daemon starts
+// without the session's saved ones and says so in the conversation.
+func (d *DashboardState) leavesMountsToDaemon(wizard *ResumeWizard) bool {
+	target := d.config.Get().Targets[wizard.TargetID(d)]
+	return !wizard.StartsNewSession() && target != nil && core.IsBareProjectTarget(target)
+}
+
+// requestedMounts is the directory list a Resume or Move asks for.
 func (d *DashboardState) requestedMounts(wizard *ResumeWizard) *[]core.AdditionalMount {
-	sent, leftOut := d.launchMounts(wizard)
-	if len(leftOut) != 0 {
+	if d.leavesMountsToDaemon(wizard) {
 		return nil
 	}
+	sent, _ := d.launchMounts(wizard)
 	mounts := append([]core.AdditionalMount{}, sent...)
 	return &mounts
 }

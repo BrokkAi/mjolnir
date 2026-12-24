@@ -316,6 +316,11 @@ func (d *DashboardState) TakePrerequisiteCheck() (DashboardAction, bool) {
 	if action := d.takeSetupSubagentChoices(); action != nil {
 		return action, true
 	}
+	// A project being created answers for the choices it was asked for, so no
+	// step passes by itself before that.
+	if mode, ok := d.mode.(ModeNew); ok && mode.InputLocked() {
+		return nil, false
+	}
 	profileStep := false
 	switch mode := d.mode.(type) {
 	case ModeNew:
@@ -463,22 +468,43 @@ func (d *DashboardState) launchMounts(wizard WizardDraft) (sent, leftOut []core.
 	return mounts, nil
 }
 
-// leftOutMountsWarning names the attached directories the launch leaves out,
-// empty when it sends them all.
-func (d *DashboardState) leftOutMountsWarning(wizard WizardDraft) string {
+// leftOutMountsWarnings names the directories the launch leaves out, one
+// sentence for each thing that happens to them; none when it sends them all.
+//
+// A bare target also leaves out what an existing session has saved, whatever
+// the draft now lists. A Move removes those from the session. Resume keeps
+// them for a later launch, so it only starts without them. The draft's own
+// additions were never saved.
+func (d *DashboardState) leftOutMountsWarnings(wizard WizardDraft) []string {
+	sources := func(mounts []core.AdditionalMount) []string {
+		paths := make([]string, len(mounts))
+		for index, mount := range mounts {
+			paths[index] = mount.Source
+		}
+		return paths
+	}
 	_, leftOut := d.launchMounts(wizard)
-	if len(leftOut) == 0 {
-		return ""
+	without := sources(leftOut)
+	var lost []string
+	if resume, ok := wizard.(*ResumeWizard); ok && d.leavesMountsToDaemon(resume) {
+		if record := d.SessionRecord(resume.sessionID); record != nil {
+			saved := sources(record.AdditionalMounts)
+			without = slices.DeleteFunc(without, func(path string) bool { return slices.Contains(saved, path) })
+			if resume.moving {
+				lost = saved
+			} else {
+				without = append(saved, without...)
+			}
+		}
 	}
-	sources := make([]string, len(leftOut))
-	for index, mount := range leftOut {
-		sources[index] = mount.Source
+	var warnings []string
+	if len(lost) != 0 {
+		warnings = append(warnings, l10n.F("This target cannot attach directories. The session loses these: %s", strings.Join(lost, ", ")))
 	}
-	if wizard.StartsNewSession() {
-		return l10n.F("This target cannot attach directories. The session starts without these: %s", strings.Join(sources, ", "))
+	if len(without) != 0 {
+		warnings = append(warnings, l10n.F("This target cannot attach directories. The session starts without these: %s", strings.Join(without, ", ")))
 	}
-	// An existing session has them on its record, which does not keep them.
-	return l10n.F("This target cannot attach directories. The session loses these: %s", strings.Join(sources, ", "))
+	return warnings
 }
 
 func (d *DashboardState) createSessionActionWithoutClosing(wizard *NewWizard) DashboardAction {
