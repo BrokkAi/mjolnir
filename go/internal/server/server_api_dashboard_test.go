@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -81,6 +82,12 @@ func TestViewerCookieReachesProfileQueryBackend(t *testing.T) {
 func TestViewerProviderSelectionForMoveChecksSession(t *testing.T) {
 	app, _ := apiApp(t, &FakeBackend{profileBackend: true}, func(snapshot *ViewerSnapshot) {
 		snapshot.Sessions.Rows.GetMut("session-1").Capabilities.MoveSession = true
+		// A retained checkpoint alone does not permit a Move; the capability does.
+		busy := core.DeepClone(*snapshot.Sessions.Rows.GetShared("session-1"))
+		busy.ID = "busy"
+		busy.Capabilities.MoveSession = false
+		busy.MoveRecovery = &sessiontypes.ViewerMoveRecovery{CheckpointRetained: true}
+		snapshot.Sessions.Rows.Insert("busy", busy)
 	})
 	cookie := loginCookie(t, app)
 	for _, tc := range []struct {
@@ -88,6 +95,7 @@ func TestViewerProviderSelectionForMoveChecksSession(t *testing.T) {
 		status int
 	}{
 		{"session-1", http.StatusOK},
+		{"busy", http.StatusConflict},
 		{"missing", http.StatusNotFound},
 		{"../bad", http.StatusBadRequest},
 	} {

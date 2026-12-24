@@ -199,6 +199,8 @@ export interface SessionVerdict {
   stop: SessionOffer;
   restart: SessionOffer;
   move_session: SessionOffer;
+  /** The offered Move retries an interrupted operation. */
+  move_retry?: boolean;
   change_workspace: SessionOffer;
   container_settings: SessionOffer;
   resume: SessionOffer;

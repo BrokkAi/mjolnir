@@ -488,7 +488,7 @@ func reconcileCommandRetentionOwners(ctx context.Context, sessionID string, stat
 			return retentionReconciliation{}, err
 		}
 		var pending *core.MoveOperation
-		if operation != nil && operation.QueueAdmissionStarted && !operation.QueueAdmissionFinished {
+		if operation != nil && operation.QueueAdmissionIncomplete() {
 			pending = operation
 		}
 		var completed []string

@@ -518,10 +518,7 @@ func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, id string, record *core
 	}
 	reviewIsWorking := reviewWorking(runtimeArg, id)
 
-	moveRetry := false
-	if moveOp != nil {
-		moveRetry = moveOp.CanRetry(record.LifecycleGenerationPinned)
-	}
+	moveRetry := transition == nil && moveOp != nil && moveOp.CanRetry(record.LifecycleGenerationPinned)
 	neededBackgroundHiddenByInference := false
 	if live != nil {
 		facts := live.Facts()

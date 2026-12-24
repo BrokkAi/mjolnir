@@ -232,7 +232,7 @@ export function ConversationHeader({
     },
     {
       id: 'move',
-      label: t('Move session'),
+      label: session.verdict.move_retry ? t('Retry move') : t('Move session'),
       icon: <MoveRight className="size-4" />,
       separatorBefore: true,
       onSelect: () => navigate({ name: 'move', workspaceId: session.workspace_id ?? '', sessionId }),
@@ -329,11 +329,7 @@ export function ConversationHeader({
       case 'review':
         return capabilities.open && !transitioning;
       case 'move':
-        return (
-          Boolean(capabilities.move_session) &&
-          session.verdict.move_session === 'ready' &&
-          Boolean(session.workspace_id)
-        );
+        return Boolean(capabilities.move_session && session.workspace_id);
       case 'rename':
         return Boolean(capabilities.rename);
       case 'show-work-complete':

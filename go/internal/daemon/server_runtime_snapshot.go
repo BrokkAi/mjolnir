@@ -267,8 +267,9 @@ func viewerCapabilities(session *server.ViewerSession, operational *core.RelayOp
 		DismissNotification: session.NotificationDismissal != nil,
 		Rename:              !session.Transitioning,
 		Resume:              !parked && verdict.Resume.Offered(),
-		MoveSession:         verdict.MoveSession.Offered(),
-		SetConfig:           live && attached && facts != nil && !mutationBusy,
+		// A retry finishes the Move that a new one would be refused for.
+		MoveSession: verdict.MoveSession.Offered() || verdict.MoveRetry,
+		SetConfig:   live && attached && facts != nil && !mutationBusy,
 		// Plan mode is a turn boundary: the terminal offers it only while the
 		// agent is idle, and the phone must not be looser.
 		SetPlanMode:       live && !mutationBusy && idle && facts != nil && facts.SupportsPlanMode(),

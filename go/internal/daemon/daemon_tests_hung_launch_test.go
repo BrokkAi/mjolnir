@@ -288,7 +288,9 @@ func TestHungLaunchCommandsLeaveTheDaemonServingAndEndWhenCancelled(t *testing.T
 
 	// Stopping the daemon cancels the rest the same way.
 	stopping := time.Now()
-	if err := state.cancelAndWaitLifecycles(t.Context()); err != nil {
+	stopCtx, cancelStop := context.WithTimeout(t.Context(), shutdownForceExitTimeout)
+	defer cancelStop()
+	if err := state.cancelAndWaitLifecycles(stopCtx); err != nil {
 		t.Fatal(err)
 	}
 	if elapsed := time.Since(stopping); elapsed >= bound {

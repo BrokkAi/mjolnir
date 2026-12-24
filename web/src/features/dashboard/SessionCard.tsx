@@ -236,7 +236,7 @@ export const SessionCard = memo(function SessionCard({ session, workspaceName }:
     if (can.move_session === true) {
       list.push({
         id: 'move',
-        label: t('Move…'),
+        label: session.verdict.move_retry ? t('Retry move') : t('Move…'),
         run: () =>
           navigate({
             name: 'move',
@@ -366,7 +366,7 @@ export const SessionCard = memo(function SessionCard({ session, workspaceName }:
         navigate({ name: 'conversation', sessionId: session.id });
       }
     }
-  }, [can.change_workspace, can.container_settings, can.destroy, can.move_session, can.rename, can.restart, can.suspend, canOpen, dismissNotification, dispatchAction, hasWorkers, navigate, openDestination, reviewerIds.length, activeReviewers, reviewWorking, session.id, session.notification_dismissal, session.notifications_ignored, session.work_complete_ignored, session.state, session.title, session.workspace_id, workers]);
+  }, [can.change_workspace, can.container_settings, can.destroy, can.move_session, can.rename, can.restart, can.suspend, canOpen, dismissNotification, dispatchAction, hasWorkers, navigate, openDestination, reviewerIds.length, activeReviewers, reviewWorking, session.id, session.notification_dismissal, session.notifications_ignored, session.work_complete_ignored, session.state, session.title, session.verdict.move_retry, session.workspace_id, workers]);
 
   const open = () => {
     if (openDestination === 'resume') {
