@@ -13,6 +13,14 @@ import time
 import uuid
 
 
+def contains(path, token):
+    """Whether the file holds the token; a model can create a file before it fills it."""
+    try:
+        return token.encode() in path.read_bytes()
+    except FileNotFoundError:
+        return False
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mj", type=Path, required=True)
@@ -256,11 +264,10 @@ to {project / 'report-b'}, and give your final answer.
         gates[0].touch()
         event_a = eventually("A report accepted into parent's mailbox", lambda: report_for(child_a["child_session_id"]))
         event_a = check_report_event(event_a, child_a["child_session_id"], "delayed-a", "REPORT_A_1302")
-        eventually("parent wrote A token during first turn", lambda: (project / "report-a").exists())
+        eventually("parent wrote A token during first turn", lambda: contains(project / "report-a", "REPORT_A_1302"))
         active_after_a = status(parent)
         assert active_after_a and active_after_a.get("active_prompt", {}).get("command_id") == initial_command, active_after_a
         assert not parent_commands(), "A's report started a new turn while the original turn was active"
-        assert "REPORT_A_1302" in (project / "report-a").read_text()
         observe("A report handled through mailbox hook inside initial turn", active_after_a)
 
         first = eventually("initial parent turn ended", lambda: waiting(parent))
@@ -291,8 +298,7 @@ to {project / 'report-b'}, and give your final answer.
         wake_state = eventually("B mailbox event wakes the idle parent", lambda: (
             state if (state := status(parent)) and state.get("active_prompt") else None))
         assert wake_state["active_prompt"]["command_id"].startswith("mailbox-wake-"), wake_state
-        eventually("parent wrote B token", lambda: (project / "report-b").exists())
-        assert "REPORT_B_1302" in (project / "report-b").read_text()
+        eventually("parent wrote B token", lambda: contains(project / "report-b", "REPORT_B_1302"))
         final = eventually("final parent turn ended", lambda: (
             state if (state := status(parent)) and state.get("active_prompt") is None
             and state["execution"] == "idle" and state.get("harness_turn") is None else None))
