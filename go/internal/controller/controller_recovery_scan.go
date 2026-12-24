@@ -43,9 +43,8 @@ type AdoptionControl struct {
 type AdoptionPublication struct {
 	Admission    AdoptionInstall
 	Acknowledged *async.OneshotSender[struct{}]
-	// GuessedWorkspace is the candidate's, for a record this adoption
-	// installed. A retry of an unfinished adoption installs nothing new and
-	// leaves it empty.
+	// GuessedWorkspace is the saved record's AdoptedWorkspaceGuess, so a retry
+	// of an unfinished adoption repeats it.
 	GuessedWorkspace string
 }
 
@@ -408,7 +407,6 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 	allInstances := request.AllInstances
 	var record core.SessionRecord
 	var newlyAdopted bool
-	var guessedWorkspace string
 	if existing, tracked := c.State.Sessions.Get(sessionID); tracked {
 		// Adoption records its session before projection attachment, so a
 		// failed attachment leaves a tracked session that never connected. That
@@ -531,7 +529,7 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 		record.NoGithubCredentials = noGithubCredentials
 		record.ContainerWorkspace = containerWorkspace
 		record.Project = &project
-		guessedWorkspace = candidate.GuessedWorkspace
+		record.AdoptedWorkspaceGuess = candidate.GuessedWorkspace
 		newlyAdopted = true
 	}
 	// Capture the definition used to discover/build this record. A built-in
@@ -780,16 +778,15 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 	c.State.Sessions.Insert(sessionID, current)
 	owner := current
 	*failureOwner = &owner
-	// The client can be gone before it reads the installed notice.
-	if guessedWorkspace != "" {
+	if newlyAdopted && current.AdoptedWorkspaceGuess != "" {
 		slog.Warn("adopted a worker whose workspace is a guess; closing the session removes only the guessed place",
 			"session_id", sessionID, "target_id", record.TargetTemplateID,
-			"workspace", guessedWorkspace)
+			"workspace", current.AdoptedWorkspaceGuess)
 	}
 	if err := c.finishAdoptionAttachment(ctx, struct {
 		V0 *core.CommandSpec
 		V1 *sessionruntime.RelayClient
-	}{V0: &spec, V1: relay}, current, reply.Guard.install, guessedWorkspace, executor, control, installAdmission); err != nil {
+	}{V0: &spec, V1: relay}, current, reply.Guard.install, executor, control, installAdmission); err != nil {
 		return fmt.Errorf("worker adopted; reattaching failed: %w", err)
 	}
 	return nil
@@ -821,7 +818,7 @@ func closeConfigReadGuard(guard *core.ConfigReadGuard) {
 func (c *Controller) finishAdoptionAttachment(ctx context.Context, prepared struct {
 	V0 *core.CommandSpec
 	V1 *sessionruntime.RelayClient
-}, expected core.SessionRecord, guard AdoptionInstall, guessedWorkspace string, executor core.CommandExecutor, control *AdoptionControl, publicationAdmission **AdoptionInstall) error {
+}, expected core.SessionRecord, guard AdoptionInstall, executor core.CommandExecutor, control *AdoptionControl, publicationAdmission **AdoptionInstall) error {
 	spec, relay := prepared.V0, prepared.V1
 	// The preparation connection is closed on every exit; detaching it below
 	// closes it first.
@@ -831,7 +828,7 @@ func (c *Controller) finishAdoptionAttachment(ctx context.Context, prepared stru
 	control.Installed = nil
 	if installed != nil {
 		acknowledged, notice := async.NewOneshot[struct{}]()
-		if !installed.Send(AdoptionPublication{Admission: guard, Acknowledged: acknowledged, GuessedWorkspace: guessedWorkspace}) {
+		if !installed.Send(AdoptionPublication{Admission: guard, Acknowledged: acknowledged, GuessedWorkspace: expected.AdoptedWorkspaceGuess}) {
 			guard.Release()
 			acknowledged.Drop()
 			return errors.New("worker adopted; reattaching interrupted before installed notice")

@@ -3,6 +3,8 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -13,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -99,6 +102,66 @@ func TestRecoverAdoptsARenamedTargetsWorkerAndSaysWhatItGuessed(t *testing.T) {
 				t.Errorf("adopt warned %q, want %q", stderr, want)
 			}
 		})
+	}
+}
+
+// The warning about a guessed workspace was lost with the connection of a
+// client that left before it read it, and the retry said nothing (#2482).
+func TestRecoverAdoptRepeatsAWorkspaceGuessThatNoClientRead(t *testing.T) {
+	t.Parallel()
+	const sessionID = core.LatchRelaySession
+	target := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.test"}, Permissions: core.PermissionModeYolo, WorkspacePrefix: "/srv"}
+	recover, mark, root := recoverFixture(t, map[string]core.TargetTemplate{"box": target})
+	stdout, _, _ := recover("scan", "--json")
+	var scan core.RecoveryScan
+	if err := json.Unmarshal([]byte(stdout), &scan); err != nil {
+		t.Fatal(err)
+	}
+	mark(scan.InstanceID, true)
+	// The connection that prepares the adoption is answered. The one that
+	// reattaches, after the record is saved, waits until the client is gone.
+	hold := filepath.Join(root, "hold")
+	if err := os.WriteFile(hold, nil, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	endpoint, err := client.ReadAPIEndpointFrom(client.APIEndpointPathIn(filepath.Join(root, "data")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	daemon, err := client.NewHttpDaemonClient("http://"+endpoint.Address.String(), endpoint.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	connected, disconnect := context.WithCancel(t.Context())
+	defer disconnect()
+	installed := false
+	err = daemon.AdoptRecovery(connected, client.RecoveryAdoptionRequest{SessionID: sessionID, TargetID: "box"},
+		func(event client.RecoveryAdoptionProgress) {
+			_, installed = event.(client.RecoveryAdoptionProgressInstalled)
+			disconnect()
+		})
+	if err == nil || !installed {
+		t.Fatalf("the client left after installation %v: %v", installed, err)
+	}
+	if err := os.Remove(hold); err != nil {
+		t.Fatal(err)
+	}
+	// The retry repeats the recorded guess. It does not guess again.
+	configured := filepath.Join(root, "config", "config.toml")
+	config, err := os.ReadFile(configured)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configured, bytes.ReplaceAll(config, []byte("/srv"), []byte("/changed")), 0o666); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, stderr, ok := recover("adopt", "--session", sessionID, "--target", "box")
+
+	want := "adopted worker " + sessionID + "; reattaching\nwarning: worker " + sessionID +
+		" recorded no usable workspace. Mjolnir assumes /srv/" + sessionID + ","
+	if !ok || stdout != "adopted worker "+sessionID+"\n" || !strings.HasPrefix(stderr, want) {
+		t.Errorf("the retry printed %q and warned %q, want %q", stdout, stderr, want)
 	}
 }
 
@@ -204,10 +267,15 @@ func recoverFixture(t *testing.T, targets map[string]core.TargetTemplate) (recov
 		t.Fatal(err)
 	}
 	// The stand-in relay is this test binary, which must not build mj again.
-	reach := fmt.Sprintf(`  *ownership.json*) cat %s ;;
-  *proxy*) %s=1 %s ;;
+	// While the file `hold` exists, the worker answers one connection and keeps
+	// the next one waiting.
+	reach := fmt.Sprintf(`  *ownership.json*) cat %[1]s ;;
+  *proxy*)
+    if [ -e %[2]s.used ]; then while [ -e %[2]s ]; do sleep 0.05; done; fi
+    if [ -e %[2]s ]; then : > %[2]s.used; fi
+    %[3]s=1 %[4]s ;;
 esac
-`, core.PosixQuote(marker), rerunVariable, controller.LatchRelayProxyCommand(relay))
+`, core.PosixQuote(marker), core.PosixQuote(filepath.Join(storage.path(), "hold")), rerunVariable, controller.LatchRelayProxyCommand(relay))
 	core.InstallFakeCommand(tools, "ssh", `case " $* " in *" -O "*) exit 0 ;; esac
 case "$*" in
   *"'find'"*) printf '.local/share/hel/workers/`+sessionID+`/ownership.json\n' ;;
