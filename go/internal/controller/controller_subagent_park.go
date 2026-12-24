@@ -852,6 +852,28 @@ func (p *PreparedWorker) Close() {
 	}
 }
 
+// PrepareContainerWorker pins a host worker before the source disappears.
+// Even an identical installed worker can be a link into the old image.
+func (c *Controller) PrepareContainerWorker(ctx context.Context, sessionID string, plan *targets.RetainedContainer, executor core.CommandExecutor) *PreparedWorker {
+	backend, _, err := c.workerPlacement(ctx, sessionID)
+	if err != nil {
+		return &PreparedWorker{Err: err}
+	}
+	source, err := plan.SourceIsCurrent(executor)
+	if err != nil {
+		return &PreparedWorker{Err: err}
+	}
+	if !source {
+		return prepareWorkerRefresh(&backend, sessionID, executor, false)
+	}
+	path, err := workerstaging.WorkerBinaryFor(&backend, executor)
+	if err != nil {
+		return &PreparedWorker{Err: err}
+	}
+	candidate, err := workerstaging.StageWorkerBinaryForUpgrade(executor, &backend, sessionID, workerstaging.WorkerInstallHost{Path: path})
+	return &PreparedWorker{Backend: backend, Candidate: candidate, Err: err}
+}
+
 // PrepareWake starts the parked target and stages a private worker.
 func (c *Controller) PrepareWake(ctx context.Context, sessionID string, executor core.CommandExecutor) *PreparedWorker {
 	return c.prepareRetainedWorker(ctx, sessionID, executor, true)
@@ -878,16 +900,8 @@ func (c *Controller) prepareRetainedWorker(ctx context.Context, sessionID string
 			return &PreparedWorker{Err: fmt.Errorf("prepare Windows wake helper: %w", err)}
 		}
 	}
-	plan, err := workerstaging.WorkerBinaryRefreshPlan(&backend, sessionID)
-	if err != nil {
-		return &PreparedWorker{Err: err}
-	}
-	refresh := plan.(sessiontypes.WorkerBinaryRefreshDeferred)
-	prepare := workerstaging.PrepareRecoveryWorkerBinary
-	if !wake {
-		prepare = workerstaging.PrepareResumeWorkerBinary
-	}
-	candidate, err := prepare(executor, &refresh.Refresh)
+	prepared := prepareWorkerRefresh(&backend, sessionID, executor, !wake)
+	candidate, err := prepared.Candidate, prepared.Err
 	if err != nil {
 		if candidate != nil {
 			candidate.Close()
@@ -908,6 +922,20 @@ func (c *Controller) prepareRetainedWorker(ctx context.Context, sessionID string
 		}
 	}
 	return &PreparedWorker{Backend: backend, Candidate: candidate, Seed: seed}
+}
+
+func prepareWorkerRefresh(backend *core.TargetsTargetLocator, sessionID string, executor core.CommandExecutor, resume bool) *PreparedWorker {
+	plan, err := workerstaging.WorkerBinaryRefreshPlan(backend, sessionID)
+	if err != nil {
+		return &PreparedWorker{Err: err}
+	}
+	refresh := plan.(sessiontypes.WorkerBinaryRefreshDeferred)
+	prepare := workerstaging.PrepareRecoveryWorkerBinary
+	if resume {
+		prepare = workerstaging.PrepareResumeWorkerBinary
+	}
+	candidate, err := prepare(executor, &refresh.Refresh)
+	return &PreparedWorker{Backend: *backend, Candidate: candidate, Err: err}
 }
 
 // errParkedContainerMissing marks the refusal to start a parked session whose

@@ -1179,6 +1179,23 @@ func (r *RetainedContainer) Prepare(executor core.CommandExecutor) error {
 	return nil
 }
 
+// InspectPreparedImage reads the pinned image rather than a mutable tag.
+func (r *RetainedContainer) InspectPreparedImage(executor core.CommandExecutor) ([]byte, error) {
+	host, _, err := hostAndName(&r.Locator)
+	if err != nil {
+		return nil, err
+	}
+	if r.PreparedImage == nil {
+		return nil, errors.New("container image has not been prepared")
+	}
+	image := *r.PreparedImage
+	if host.Kind == core.ImageHostSshNitro {
+		image = trimSha256Prefixes(image)
+	}
+	out, err := checked(&host, []string{"image", "inspect", image}, executor)
+	return out.Stdout, err
+}
+
 // pullTargetImage downloads the target image and records its immutable
 // identity, holding the image's pull gate for the download (Rust holds the
 // guard for the rest of the `if` block in Prepare).

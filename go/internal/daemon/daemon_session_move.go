@@ -555,8 +555,7 @@ func (r *RuntimeState) moveWorker(loaded *controller.Controller, id, operationID
 				defer state.armMoveRetry(id, operationID, true)
 			}
 			accepted := func() (controller.Controller, error) {
-				saved, err := store.LoadState()
-				return controller.Controller{Config: loaded.Config, State: saved}, err
+				return reloadAcceptedController(loaded)
 			}
 			outcome, err := state.moveControllerWork(ctx, id, control, accepted, func(ctx context.Context, current controller.Controller, executor *daemonStageReportingExecutor[core.CancellableProcessExecutor], manager *sessionruntime.SessionManagerControl) (core.MoveOutcome, error) {
 				// The saved operation carries a cancel recorded during staging.
