@@ -4509,8 +4509,17 @@ func fetchArguments(layout *controller.SessionExportLayout, path string, mode ch
 		layout.ReportRoot,
 		"--temp",
 	}
-	if mode == checkpoint.FetchModeListing {
+	if mode.List {
 		arguments = append(arguments, "--list")
+	}
+	if mode.Sort != nil {
+		arguments = append(arguments, "--sort", *mode.Sort)
+	}
+	if mode.Offset != nil {
+		arguments = append(arguments, "--offset", strconv.FormatUint(*mode.Offset, 10))
+	}
+	if mode.Limit != nil {
+		arguments = append(arguments, "--limit", strconv.FormatUint(*mode.Limit, 10))
 	}
 	return arguments, nil
 }

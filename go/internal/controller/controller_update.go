@@ -87,6 +87,7 @@ const windowsBinName = "mj.exe"
 
 const voiceWorkerName = "mj-voice-worker"
 
+// Shared with install.ps1, which takes the same lock.
 const updateLockName = ".mj-self-update.lock"
 
 // Shared with install.ps1, which also sweeps these files.

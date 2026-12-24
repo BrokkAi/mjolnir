@@ -2972,6 +2972,15 @@ func (c *DaemonClient) WaitSessionLifecycle(ctx context.Context, receipt Lifecyc
 	panic(fmt.Sprintf("unclassified LifecycleCompletion %T", reply))
 }
 
+// ListSessionFiles requests one page in name order (empty sort) or newest first.
+func (c *DaemonClient) ListSessionFiles(ctx context.Context, sessionID, path, sort string, offset, limit uint64) (wiretypes.SessionListing, error) {
+	api, err := c.HTTP(ctx)
+	if err != nil {
+		return wiretypes.SessionListing{}, err
+	}
+	return api.ListSessionFiles(ctx, sessionID, path, sort, offset, limit)
+}
+
 func (c *DaemonClient) SuspendPreflight(ctx context.Context, sessionID string, dryRun, withoutCheckpoint, historyOnly bool) (core.SuspendPreflight, error) {
 	request := SuspendPreflightRequest{DryRun: dryRun, WithoutCheckpoint: withoutCheckpoint, HistoryOnly: historyOnly}
 	api, err := c.HTTP(ctx)
