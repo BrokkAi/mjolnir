@@ -13,7 +13,7 @@ import { appRoot, cleanupFor, launchApp, tempDir, waitFor } from './harness.ts';
 
 const require = createRequire(import.meta.url);
 const fixtures = require(join(appRoot, '..', 'tests', 'e2e', 'web', 'fixtures.js')) as {
-  snapshot: (options: { sessions?: unknown[]; meta?: Record<string, unknown> }) => unknown;
+  snapshot: (options: { sessions?: unknown[]; meta?: Record<string, unknown>; sequence?: number }) => { cursor: unknown };
   liveSession: (id: string, overrides?: Record<string, unknown>) => unknown;
   transcript: (options?: Record<string, unknown>) => unknown;
 };
@@ -30,6 +30,7 @@ interface TerminalInput {
 interface FakeDaemonOptions {
   onAttach?: (body: Json, response: ServerResponse, attempt: number, daemon: FakeDaemon) => void | Promise<void>;
   onInput?: (input: TerminalInput, response: ServerResponse, index: number, daemon: FakeDaemon) => void | Promise<void>;
+  onEnd?: (response: ServerResponse) => void;
   onProbe?: (response: ServerResponse, count: number, daemon: FakeDaemon) => void | Promise<void>;
 }
 
@@ -92,6 +93,14 @@ class FakeDaemon {
     this.sse.clear();
     this.server.closeAllConnections();
     await new Promise<void>(resolve => this.server.close(() => resolve()));
+  }
+
+  publishSession(sequence: number, overrides: Json) {
+    this.snapshot = fixtures.snapshot({
+      sessions: [fixtures.liveSession('s1', overrides)], meta: { language: 'en' }, sequence,
+    });
+    const frame = { kind: 'snapshot', cursor: this.snapshot.cursor, snapshot: this.snapshot };
+    for (const stream of this.sse) stream.write(`event: runtime\ndata: ${JSON.stringify(frame)}\n\n`);
   }
 
   writeOutput(text: string): void {
@@ -172,6 +181,7 @@ class FakeDaemon {
       return;
     }
     if (/^\/api\/v1\/viewer\/sessions\/s1\/terminal\/[^/]+$/.test(url.pathname) && request.method === 'DELETE') {
+      if (this.options.onEnd) return this.options.onEnd(response);
       response.writeHead(204).end();
       return;
     }
@@ -261,6 +271,36 @@ async function openTerminalForScenario(t: TestContext, options: FakeDaemonOption
   return { daemon, running, frame };
 }
 
+test('losing open during suspension preserves the frame until the session stops', async t => {
+  const { daemon, running, frame } = await openTerminalForScenario(t);
+  await waitFor(() => resizeInputs(daemon.accepted).length > 0);
+  daemon.publishSession(2, { title: 'Moving session', transitioning: true, capabilities: { open: false } });
+  await running.page.getByText('Moving session').first().waitFor();
+  daemon.publishSession(3, { title: 'Suspending session', lifecycle: 'suspending', capabilities: { open: false } });
+  await running.page.getByText('Suspending session').first().waitFor();
+  assert.equal(frame.isDetached(), false);
+  daemon.publishSession(4, { lifecycle: 'suspended', state: 'stopped', capabilities: { open: false } });
+  await waitFor(() => frame.isDetached());
+});
+
+test('a refused close keeps the shell usable until a successful retry', async t => {
+  let requests = 0;
+  const { daemon, running, frame } = await openTerminalForScenario(t, {
+    onEnd(response) {
+      if (++requests === 1) response.writeHead(503).end(JSON.stringify({ error: 'worker unavailable' }));
+      else response.writeHead(204).end();
+    },
+  });
+  const close = running.page.getByRole('button', { name: 'End this shell' });
+  await close.click();
+  await waitFor(async () => (await terminalText(frame)).includes('worker unavailable'));
+  await paste(frame, 'still here');
+  await waitFor(() => bytesInputs(daemon.accepted).some(input => decodedBytes(input) === 'still here'));
+  await close.click();
+  await waitFor(() => frame.isDetached());
+  assert.equal(requests, 2);
+});
+
 test('wake reattaches a live shell by terminal id and output offset, and recovers from a cut stream', async t => {
   const { daemon, running, frame } = await openTerminalForScenario(t);
   await waitFor(() => resizeInputs(daemon.accepted).length >= 1);
@@ -287,6 +327,40 @@ test('wake reattaches a live shell by terminal id and output offset, and recover
   await frame.getByText('after-wake', { exact: false }).waitFor({ timeout: 10_000 });
   assert.equal(warningCount(await terminalText(frame)), 0);
   assert.deepEqual(running.failures, []);
+});
+
+test('Enter after a refused reattachment starts a new shell instead of asking for the old one', async t => {
+  const { daemon, frame } = await openTerminalForScenario(t, {
+    onAttach: (body, response, attempt, daemon) => {
+      if (attempt === 2) response.writeHead(409).end(JSON.stringify({ error: 'no running worker' }));
+      else daemon.attachDefault(body, response);
+    },
+  });
+  await frame.getByText('ready', { exact: false }).waitFor({ timeout: 10_000 });
+  for (const stream of [...daemon.streams]) stream.end();
+  await waitFor(async () => (await terminalText(frame)).includes('Press Enter to start a new shell'));
+  assert.equal(daemon.attaches[1].body.terminal_id, 't1');
+  await frame.locator('textarea').press('Enter');
+  await waitFor(() => daemon.attaches.length === 3);
+  assert.equal('terminal_id' in daemon.attaches[2].body, false);
+});
+
+test('a terminal that never opened says why and can be removed', async t => {
+  const { daemon, running, frame } = await openTerminalForScenario(t, {
+    onAttach: (_, response, attempt) => {
+      if (attempt === 1) response.writeHead(404).end();
+      else response.writeHead(404).end(JSON.stringify({ error: 'no such session' }));
+    },
+  });
+  const advice = 'Update Mjolnir on its machine';
+  const occurrences = (text: string) => text.replace(/\s+/g, ' ').split(advice).length - 1;
+  await waitFor(async () => occurrences(await terminalText(frame)) === 1);
+  await frame.locator('textarea').press('Enter');
+  await waitFor(async () => (await terminalText(frame)).includes('no such session'));
+  assert.equal(occurrences(await terminalText(frame)), 1);
+  assert.equal(daemon.attaches.length, 2);
+  await running.page.getByRole('button', { name: 'End this shell' }).click();
+  await waitFor(() => frame.isDetached());
 });
 
 test('wake recovers a stalled first open and ignores its late response', async t => {
