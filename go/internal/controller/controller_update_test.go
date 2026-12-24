@@ -572,9 +572,8 @@ func TestZipReleaseReplacesApplicationBinariesAndSweepsOnlyReplacedFiles(t *test
 
 func TestReleaseUpgradeWaitsForInstallationLockBeforeSweepingOrReplacingFiles(t *testing.T) {
 	// The holder has the file open for writing. The update may not write to a
-	// file that is 0444, as with one that another user created (#2516). It
-	// leaves one that is 0600 readable for the next user.
-	for _, mode := range []fs.FileMode{0o600, 0o444} {
+	// file that is 0444, as with one that another user created (#2516).
+	for _, mode := range []fs.FileMode{0o644, 0o444} {
 		t.Run(mode.String(), func(t *testing.T) { requireReleaseUpgradeWaitsForLock(t, mode) })
 	}
 }
@@ -641,10 +640,8 @@ func requireReleaseUpgradeWaitsForLock(t *testing.T, mode fs.FileMode) {
 	requireFileText(t, worker, "new worker")
 	requirePathAbsent(t, aside)
 	requirePathAbsent(t, staging)
-	metadata, err := os.Stat(lockPath)
-	requireNoError(t, err)
-	if !metadata.Mode().IsRegular() || metadata.Mode()&0o444 != 0o444 {
-		t.Fatalf("the lock file is %s", metadata.Mode())
+	if metadata, err := os.Stat(lockPath); err != nil || !metadata.Mode().IsRegular() {
+		t.Fatalf("the lock file is gone: %v", err)
 	}
 }
 

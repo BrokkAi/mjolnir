@@ -1212,9 +1212,18 @@ func sha256Hex(bytesArg []byte) string {
 // acquireUpdateLock waits for the lock that every updater of a directory takes.
 // The file stays in place so that all of them lock the same one.
 func acquireUpdateLock(ctx context.Context, path string) (*core.FileLock, error) {
-	// For writing where possible: NFS refuses an exclusive lock otherwise.
 	// Never writable by everyone, as install.sh creates it.
-	file, refused := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o664)
+	file, refused := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o664)
+	if refused == nil && runtime.GOOS != "windows" {
+		if err := makeUpdateLockReadable(file); err != nil {
+			_ = file.Close()
+			return nil, fmt.Errorf("make update lock %s readable: %w", path, err)
+		}
+	}
+	if errors.Is(refused, fs.ErrExist) {
+		// For writing where possible: NFS refuses an exclusive lock otherwise.
+		file, refused = os.OpenFile(path, os.O_RDWR, 0)
+	}
 	if errors.Is(refused, fs.ErrPermission) {
 		// Another user can have created the file (#2516). It is only locked, so
 		// reading is enough. Opening a named pipe to read can wait forever.
@@ -1230,13 +1239,6 @@ func acquireUpdateLock(ctx context.Context, path string) (*core.FileLock, error)
 	if file == nil {
 		return nil, fmt.Errorf("open update lock %s: %w", path, refused)
 	}
-	// Whatever the umask of its creator, the next user must be able to read it.
-	// Only the owner can change that, so a failure is expected for others.
-	if runtime.GOOS != "windows" {
-		if info, err := file.Stat(); err == nil && info.Mode().Perm()&0o444 != 0o444 {
-			_ = file.Chmod(info.Mode().Perm() | 0o444)
-		}
-	}
 	lock, err := core.AcquireFileLockCancellable(file, func() bool { return ctx.Err() != nil })
 	if err != nil {
 		_ = file.Close()
@@ -1246,6 +1248,17 @@ func acquireUpdateLock(ctx context.Context, path string) (*core.FileLock, error)
 		return nil, fmt.Errorf("acquire update lock %s: %w", path, err)
 	}
 	return lock, nil
+}
+
+// makeUpdateLockReadable lets the next user open a lock file whatever the umask
+// of this one. The caller must have created the file: a path that was already
+// there can be a link to any file of this user, such as a credential.
+func makeUpdateLockReadable(created *os.File) error {
+	info, err := created.Stat()
+	if err != nil {
+		return err
+	}
+	return created.Chmod(info.Mode().Perm() | 0o444)
 }
 
 // Extract the complete application bundle before changing any installed file.

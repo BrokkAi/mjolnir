@@ -76,3 +76,37 @@ func TestReleaseUpgradeNeverLeavesACompanionMissing(t *testing.T) {
 	requireNoError(t, err)
 	requireFileText(t, target, "old")
 }
+
+// #2516: the next user must be able to open the lock file that an update
+// creates. A lock path that is already there can lead to a private file.
+func TestReleaseUpgradeMakesOnlyALockFileItCreatesReadable(t *testing.T) {
+	defer syscall.Umask(syscall.Umask(0o077))
+	for _, lock := range []struct {
+		name  string
+		place func(private, path string) error
+		mode  os.FileMode
+	}{
+		{"created", func(string, string) error { return nil }, 0o644},
+		{"symbolic link", os.Symlink, 0o600},
+		{"hard link", os.Link, 0o600},
+	} {
+		t.Run(lock.name, func(t *testing.T) {
+			root := t.TempDir()
+			executable, private := filepath.Join(root, "mj"), filepath.Join(root, "private")
+			requireNoError(t, os.WriteFile(executable, []byte("old"), 0o700))
+			requireNoError(t, os.WriteFile(private, []byte("secret"), 0o600))
+			lockPath := filepath.Join(root, updateLockName)
+			requireNoError(t, lock.place(private, lockPath))
+			_, err := installReleaseArchive(t.Context(), executable, "release.tar.gz", releaseTar(t, []releaseEntry{{"mj", []byte("new")}}))
+			requireNoError(t, err)
+			requireFileText(t, executable, "new")
+			for path, want := range map[string]os.FileMode{lockPath: lock.mode, private: 0o600} {
+				info, err := os.Stat(path)
+				requireNoError(t, err)
+				if info.Mode().Perm() != want {
+					t.Errorf("%s is %s, want %s", path, info.Mode().Perm(), want)
+				}
+			}
+		})
+	}
+}
