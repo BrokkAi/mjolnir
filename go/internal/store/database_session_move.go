@@ -211,7 +211,9 @@ func finishMoveQueueAdmissionWith(connection *Connection, operation *core.MoveOp
 }
 
 // AcceptMoveOperation records the person's requests atomically with
-// acceptance of the Move intent. dropped is as for updateMoveRequests.
+// acceptance of the Move intent. dropped is as for updateMoveRequests, but a
+// Move to a new environment keeps those settings until
+// CommitMoveDestinationOwns.
 func AcceptMoveOperation(operation *core.MoveOperation, newMove bool, dropped *l10n.Message) error {
 	_, err := submitDatabaseWrite("accept Move", func(connection *Connection) (struct{}, error) {
 		tx, err := connection.Begin()
@@ -222,8 +224,10 @@ func AcceptMoveOperation(operation *core.MoveOperation, newMove bool, dropped *l
 		if err := ensureNoPeerContainerUpgrade(tx, operation.Selection.SessionID); err != nil {
 			return struct{}{}, err
 		}
-		if err := updateMoveRequests(tx, operation.OperationID, &operation.Selection, dropped); err != nil {
-			return struct{}{}, err
+		if operation.InPlace || dropped == nil {
+			if err := updateMoveRequests(tx, operation.OperationID, &operation.Selection, dropped); err != nil {
+				return struct{}{}, err
+			}
 		}
 		if newMove && !operation.InPlace {
 			report, err := loadSubagentReportWith(tx, operation.Selection.SessionID)
@@ -713,8 +717,10 @@ func DeleteMoveOperation(sessionID string) error {
 
 // CommitMoveDestinationOwns is the single-transaction commit point for a
 // cross-target Move: moves the operation to DestinationOwns and updates the
-// session's placement to the destination.
-func CommitMoveDestinationOwns(operation *core.MoveOperation, destinationSession *core.SessionRecord) error {
+// session's placement to the destination. dropped is as for
+// updateMoveRequests: a Move that fails before this point returns the session
+// to its source, which keeps its settings.
+func CommitMoveDestinationOwns(operation *core.MoveOperation, destinationSession *core.SessionRecord, dropped *l10n.Message) error {
 	if operation.Phase != core.MovePhaseDestinationOwns {
 		return errors.New("commit_move_destination_owns requires MovePhase::DestinationOwns")
 	}
@@ -729,6 +735,11 @@ func CommitMoveDestinationOwns(operation *core.MoveOperation, destinationSession
 		}
 		if err := replaceTargets(tx, destinationSession); err != nil {
 			return struct{}{}, err
+		}
+		if dropped != nil {
+			if err := updateMoveRequests(tx, operation.OperationID, &operation.Selection, dropped); err != nil {
+				return struct{}{}, err
+			}
 		}
 		if err := saveMoveOperationWith(tx, operation); err != nil {
 			return struct{}{}, err

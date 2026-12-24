@@ -783,13 +783,17 @@ func (c *Controller) ensureMirrorSessionOwnedBy(source restoreSource, sessionID 
 }
 
 // moveDestinationNotice words the settings a Move of source to target removes.
-// source is the record from before the Move removed them.
-func moveDestinationNotice(target core.TargetTemplate, source *core.SessionRecord) (l10n.Message, bool) {
+// source is the record from before the Move removes them. It is nil when the
+// Move removes nothing.
+func moveDestinationNotice(target core.TargetTemplate, source *core.SessionRecord) *l10n.Message {
 	if source == nil {
-		return l10n.Message{}, false
+		return nil
 	}
 	_, _, dropped := destinationSettings(target, source.ResourceAllocation, slices.Clone(source.AdditionalMounts), nil, nil)
-	return dropped.moveNotice()
+	if notice, ok := dropped.moveNotice(); ok {
+		return &notice
+	}
+	return nil
 }
 
 func (r *resumePhaseTimer) logCompleted() {

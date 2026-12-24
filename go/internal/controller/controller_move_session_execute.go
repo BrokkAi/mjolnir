@@ -1219,12 +1219,38 @@ func (c *Controller) executeCrossTargetMove(ctx context.Context, admission *core
 	// Single-transaction commit point: DestinationOwns + session placement.
 	core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindDestinationReady})
 	operation.UpdatedAt = now()
-	if err := store.CommitMoveDestinationOwns(operation, &destination); err != nil {
+	if err := c.commitMoveDestinationOwns(operation, &destination, operation.RecoverySession); err != nil {
 		return err
 	}
 
 	// Retire the source environment ONLY AFTER DestinationOwns has committed.
 	return c.retireMoveSourceIfNeeded(ctx, operation, executor)
+}
+
+// commitMoveDestinationOwns hands the session to the destination and removes
+// the saved settings that the destination cannot use. They are still stored:
+// nothing changes them while the Move owns the session. A Move that an earlier
+// release accepted has already lost them; its line is then worded from
+// accepted, which is nil when that release has recorded the line itself.
+func (c *Controller) commitMoveDestinationOwns(operation *core.MoveOperation, destination *core.SessionRecord, accepted *core.SessionRecord) error {
+	stored, err := store.LoadSessionRecord(destination.ID)
+	if err != nil {
+		return err
+	}
+	target := c.Config.Targets[destination.TargetTemplateID]
+	dropped := moveDestinationNotice(target, stored)
+	if dropped == nil {
+		dropped = moveDestinationNotice(target, accepted)
+	}
+	if err := store.CommitMoveDestinationOwns(operation, destination, dropped); err != nil {
+		return err
+	}
+	if record := c.State.Sessions.GetMut(destination.ID); record != nil && dropped != nil {
+		settings := operation.DestinationContainerSettings()
+		record.ResourceAllocation = settings.ResourceAllocation
+		record.AdditionalMounts = settings.AdditionalMounts
+	}
+	return nil
 }
 
 // A channel that closes once a person cancels the Move or the daemon stops
