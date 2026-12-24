@@ -1,6 +1,7 @@
 package core
 
 import (
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,22 +24,22 @@ func TestAGuardedCommandKeepsAPathThatIsNotUTF8(t *testing.T) {
 	}
 	command := exec.Command(program, "-c", "pwd -P")
 	command.Dir = directory
-	output, err := CaptureUntilOwnerExits(t.Context(), command)
+	output, err := CaptureUntilOwnerExits(t.Context(), command, math.MaxInt)
 	if err != nil || strings.TrimSuffix(string(output.Stdout), "\n") != directory {
 		t.Fatalf("ran in %q, not %q: %v", output.Stdout, directory, err)
 	}
 }
 
 // The guard adopts every orphan of the command, and must not wait for one that
-// left the command's group: nothing ends it.
+// left the group, even one that keeps the output open: nothing ends it.
 func TestAGuardDoesNotWaitForADescendantThatLeftTheGroup(t *testing.T) {
 	report := filepath.Join(t.TempDir(), "escaped")
 	command := exec.Command("sh", "-c", `
-setsid sh -c 'echo $$ > "$1.new"; mv "$1.new" "$1"; exec sleep 300' sh "$1" >/dev/null 2>&1 &
+setsid sh -c 'echo $$ > "$1.new"; mv "$1.new" "$1"; exec sleep 300' sh "$1" &
 while [ ! -e "$1" ]; do sleep 0.01; done`, "sh", report)
 	ended := make(chan error, 1)
 	go func() {
-		_, err := CaptureUntilOwnerExits(t.Context(), command)
+		_, err := CaptureUntilOwnerExits(t.Context(), command, math.MaxInt)
 		ended <- err
 	}()
 	select {

@@ -18,6 +18,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -338,7 +339,7 @@ func projectToolsStatusOutput(ctx context.Context, mise string, root string, env
 	}
 	// The preparation does not wait for a command it gave up on, so the worker
 	// may exit first.
-	output, err := core.CaptureUntilOwnerExits(ctx, miseCommand(mise, root, environment, args))
+	output, err := core.CaptureUntilOwnerExits(ctx, miseCommand(mise, root, environment, args), math.MaxInt)
 	if err != nil {
 		return nil, fmt.Errorf("mise %s: %w", joined, err)
 	}
