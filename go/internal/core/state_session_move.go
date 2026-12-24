@@ -1409,15 +1409,8 @@ func (o *MoveOperation) DestinationContainerSettings() ContainerSettings {
 // relay records it once however often it is submitted.
 func (o *MoveOperation) NoticeCommandID() string { return o.OperationID + "-notice" }
 
-// SwitchedInPlace reports whether an in-place Move took effect and settled its
-// queue. Queue admission starts only once the destination is committed; a
-// parked session's Move completes without it.
-func (o *MoveOperation) SwitchedInPlace() bool {
-	return o.InPlace && (o.Phase == MovePhaseCompleted || (o.QueueAdmissionStarted && o.QueueAdmissionFinished))
-}
-
-// SwitchedInPlaceNotice words the conversation's line about a Move that
-// switched in place. Each combination is a whole sentence, so a translation can
+// SwitchedInPlaceNotice words the conversation's line about a finished
+// in-place Move. Each combination is a whole sentence, so a translation can
 // reorder it.
 func (o *MoveOperation) SwitchedInPlaceNotice() l10n.Message {
 	profile, target := o.SourceProfileID, o.SourceTargetTemplateID

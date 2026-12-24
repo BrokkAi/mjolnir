@@ -773,6 +773,7 @@ func TestInPlaceMoveCancelledAfterStartedSettlesDestinationAndInstallsRecentHand
 	if inMemory := fixture.Controller.State.Sessions.Index(core.LatchRelaySession).LastError; inMemory != nil {
 		t.Fatalf("the in-memory view must clear the stale Move failure too: %q", *inMemory)
 	}
+	requireNoSwitchedInPlaceNotice(t)
 	settled := tcLoadMove(t)
 	if !settled.InPlaceState.HandoffComplete() {
 		t.Fatal("the handoff must be complete")
@@ -1244,6 +1245,38 @@ func requireSwitchedInPlaceNotice(t *testing.T, operationID, text string) {
 		notices[0].Words == nil || notices[0].Words.English() != text {
 		t.Fatalf("queued lines = %+v, want one that says %q", notices, text)
 	}
+}
+
+// requireNoSwitchedInPlaceNotice checks that a Move that recovery only closed
+// tells the conversation nothing: its queue may still be held, or its
+// environment may be a new one.
+func requireNoSwitchedInPlaceNotice(t *testing.T) {
+	t.Helper()
+	notices, err := store.LoadSessionNotices(core.LatchRelaySession)
+	requireNoError(t, err)
+	if len(notices) != 0 {
+		t.Fatalf("queued lines = %+v, want none", notices)
+	}
+}
+
+// A Resume that rebuilt the environment closes the Move, but the environment
+// that the Move switched is gone.
+func TestAnInPlaceMoveClosedByARebuiltEnvironmentDoesNotSayThatItSwitched(t *testing.T) {
+	if !stagedIsolated(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	fixture := TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
+	defer fixture.Drop()
+	operation := InPlaceOperation(&fixture.Controller, InPlaceDestinationProfile)
+	operation.InPlaceState.MarkHandoffComplete()
+	core.MoveMachineStep(&operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindDispatchReleaseStarted})
+	requireNoError(t, store.SaveMoveOperation(&operation))
+	requireNoError(t, fixture.Controller.retireDeadInPlaceMove(core.LatchRelaySession, "the environment was rebuilt"))
+	if settled := tcLoadMove(t); settled.Phase != core.MovePhaseCompleted || !settled.QueueAdmissionFinished {
+		t.Fatalf("the Move is not closed: %+v", settled)
+	}
+	requireNoSwitchedInPlaceNotice(t)
 }
 
 // An in-place Move from an earlier release can still have to admit its queue
