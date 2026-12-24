@@ -147,7 +147,7 @@ func listSessions(ctx context.Context, state *serverState, r *http.Request) (*Re
 		if query.WorkspaceID != nil && record.WorkspaceID != *query.WorkspaceID {
 			continue
 		}
-		session := ApiSessionFromViewer(record)
+		session := ApiSessionFromViewer(record, requestLocalizer(ctx))
 		if loginError, found := loginErrors[session.ProfileID]; found {
 			session.ProfileLoginError = &loginError
 		}
@@ -168,7 +168,7 @@ func getSession(ctx context.Context, state *serverState, r *http.Request) (*Resp
 		if err != nil {
 			return nil, err
 		}
-		session = ApiSessionFromViewer(record)
+		session = ApiSessionFromViewer(record, requestLocalizer(ctx))
 		// Like the public session error, this omits raw runtime errors that
 		// can contain hostnames and paths. Publish the stages and relay state.
 		session.Operation = nil

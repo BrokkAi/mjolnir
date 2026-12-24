@@ -663,7 +663,7 @@ func TestStoredGoalsPauseOnReopenAndOnlyResumeOnExplicitIntent(t *testing.T) {
 			}
 		}
 		goalAwaitStopped(t, requests, events, runtime)
-		var live map[string]core.ElicitationRequest
+		var live map[string]PendingElicitation
 		relay.Read(func(observed *DurableRelay) {
 			live = observed.operatorAway.liveQuestions()
 		})

@@ -1244,17 +1244,17 @@ func enqueueChatRemoteOperation(
 }
 
 func restoreUnsentInput(chat *ChatState, input string) {
-	restoreUnsentPrompt(chat, PromptPayloadText(input))
+	// Text always fits.
+	_ = restoreUnsentPrompt(chat, PromptPayloadText(input))
 }
 
-func restoreUnsentPrompt(chat *ChatState, payload PromptPayload) {
+// restoreUnsentPrompt puts a prompt that was not sent ahead of the draft, or
+// fails and changes nothing when its attachments do not fit there.
+func restoreUnsentPrompt(chat *ChatState, payload PromptPayload) error {
 	if draft := chat.draftPayload(); draft.Equal(&payload) {
-		return
+		return nil
 	}
-	if chat.input != "" {
-		payload.Text += "\n\n"
-	}
-	chat.replaceInputRange(ByteRange{Start: 0, End: 0}, &payload)
+	return chat.returnToDraft(payload, draftPlaceBefore)
 }
 
 // reportRefusedSubmission reports a submit the relay refused as a dated
@@ -1382,18 +1382,17 @@ func applyChatRemoteResultWith(chat *ChatState, result chatRemoteResult, recordO
 			chat.finishSubmission(result.CommandID, true)
 			return
 		}
-		if !chat.finishSubmission(result.CommandID, false) {
+		if !chat.refusePrompt(result.CommandID, PromptPayload{
+			Text:   result.Text,
+			Images: slices.Clone(result.Images),
+			Files:  slices.Clone(result.Files),
+		}, result.Err.Error()) {
 			return
 		}
 		command, isCommand := "", false
 		if len(result.Files) == 0 {
 			command, isCommand = refusedSlashCommand(result.Text, result.Images)
 		}
-		restoreUnsentPrompt(chat, PromptPayload{
-			Text:   result.Text,
-			Images: slices.Clone(result.Images),
-			Files:  slices.Clone(result.Files),
-		})
 		// A refusal is an event in the conversation, and the draft already
 		// holds the text for a retry. It becomes a dated notice in time
 		// order instead of a row pinned below every later turn (I1-12).
@@ -1570,9 +1569,9 @@ func queueChatRemoteOperation(operations *chatRemoteOperationSender, operation c
 	queueFull := l10n.T("session command queue is full")
 	switch operation := operation.(type) {
 	case chatRemoteOperationPrompt:
-		chat.finishSubmission(operation.CommandID, false)
-		restoreUnsentPrompt(chat, PromptPayload{Text: operation.Text, Images: operation.Images, Files: operation.Files})
-		reportRefusedSubmission(chat, SubmissionKindPrompt, operation.Text, queueFull)
+		if chat.refusePrompt(operation.CommandID, PromptPayload{Text: operation.Text, Images: operation.Images, Files: operation.Files}, queueFull) {
+			reportRefusedSubmission(chat, SubmissionKindPrompt, operation.Text, queueFull)
+		}
 	case chatRemoteOperationRunShell:
 		chat.finishSubmission(operation.CommandID, false)
 		reportRefusedSubmission(chat, SubmissionKindShell, operation.Command, queueFull)

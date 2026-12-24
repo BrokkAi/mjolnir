@@ -25,6 +25,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -502,12 +503,12 @@ func Run(ctx context.Context, host GithubWatchHost) error {
 // caller once every started item has returned.
 func bufferUnordered[T, R any](items []T, limit int, work func(T) R) []R {
 	type outcome struct {
-		result    R
-		recovered any
+		result   R
+		panicked *async.TaskPanic
 	}
 	outcomes := make(chan outcome)
 	results := make([]R, 0, len(items))
-	var panicked any
+	var panicked *async.TaskPanic
 	running := 0
 	for len(items) > 0 || running > 0 {
 		for running < limit && len(items) > 0 {
@@ -517,7 +518,7 @@ func bufferUnordered[T, R any](items []T, limit int, work func(T) R) []R {
 			go func() {
 				var done outcome
 				defer func() {
-					done.recovered = recover()
+					done.panicked = async.CapturePanic(recover())
 					outcomes <- done
 				}()
 				done.result = work(item)
@@ -525,9 +526,9 @@ func bufferUnordered[T, R any](items []T, limit int, work func(T) R) []R {
 		}
 		done := <-outcomes
 		running--
-		if done.recovered != nil {
+		if done.panicked != nil {
 			if panicked == nil {
-				panicked = done.recovered
+				panicked = done.panicked
 			}
 			continue
 		}

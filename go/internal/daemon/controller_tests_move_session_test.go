@@ -31,6 +31,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -432,7 +433,7 @@ func TestMoveOutcomePublishesSafeRecoveryAndClearsItAfterASuccessfulRetry(t *tes
 	if first == nil {
 		t.Fatal("the snapshot has no sessions")
 	}
-	public := server.ApiSessionFromViewer(first)
+	public := server.ApiSessionFromViewer(first, l10n.Localizer{})
 	if !public.HasError {
 		t.Fatal("the public session has no error")
 	}
