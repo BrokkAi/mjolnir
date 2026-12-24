@@ -57,3 +57,126 @@ cursor: hidden
 source field focused: false
 both actions selected: false
 Cancel action focused: true
+
+=== rejected origin (100x24) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
+│ default                                                                                          │
+╰─────────                                                                                         │
+╭ Sessions  ╭ × Repository history is missing ─────────────────────────────────────────╮           │
+│ Create    │That origin does not contain checkpoint base                              │  .        │
+│           │0123456789012345678901234567890123456789.                                 │           │
+│  Priorit  │                                                                          │           │
+│           │Repository: bifrost                                                       │           │
+│hel ─────  │                                                                          │           │
+│› ■ ACP p  │The configured source does not contain checkpoint base                    │  ─────────╯
+│  Stopped  │0123456789012345678901234567890123456789.                                 │  ─────────╮
+│  │ No me  │Checkpoint origin: https://github.com/BrokkAi/bifrost.git                 │           │
+│  │        │Configured source checked: BrokkAi/bifrost-dev                            │  open.    │
+╰─────────  │                                                                          │  ─────────╯
+╭ Targets   │Enter a GitHub origin or absolute local path that contains this history:  │  ── ▁   ▄ ╮
+│  Host /   │Source:                                                                   │   machine │
+╰─────────  │                                                                          │  ─────────╯
+╭ Profiles  │Type or paste into Source · Tab moves · Enter checks                      │  ── ▁   ▄ ╮
+│ANTHROPIC  │                                                                          │           │
+│ + refres  │  Cancel     Check origin                                                 │           │
+│OPENAI     ╰──────────────────────────────────────────────────────────────────────────╯           │
+│ + 2 refr                                                                                         │
+╰─────────                                                                                ─────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
+cursor: (21, 15)
+source field focused: true
+both actions selected: true
+Cancel action focused: false
+
+=== two-line Git error on a short terminal (60x15) ===
+
+                                                      ).
+       ╭ × Repository history is missing ──────────╮
+       │could not check configured source          │
+       │"https://github.com/BrokkAi/bifrost-nope.gi│
+       │t": remote: Repository not found.          │
+       │fatal: repository                          │
+       │'https://github.com/BrokkAi/bifrost-nope.gi│
+       │t/' not found                              │
+       │                                           │
+       │Source:                                    │
+       │  Cancel     Check origin                  │
+       ╰ PgUp/PgDn scroll ─────────────────────────╯
+
+
+cursor: (16, 10)
+source field focused: true
+both actions selected: true
+Cancel action focused: false
+
+=== Git error cut off on a shorter terminal (60x12) ===
+
+                                                      ).
+       ╭ × Repository history is missing ──────────╮
+       │could not check configured source          │
+       │"https://github.com/BrokkAi/bifrost-nope.gi│
+       │t": remote: Repository not found.          │
+       │fatal: repository                          │
+       │Source:                                    │
+       │  Cancel     Check origin                  │
+       ╰ PgUp/PgDn scroll ─────────────────────────╯
+
+
+cursor: (16, 7)
+source field focused: true
+both actions selected: true
+Cancel action focused: false
+
+=== wheel reaches the end of the error (60x12) ===
+
+                                                      ).
+       ╭ × Repository history is missing ──────────╮
+       │t": remote: Repository not found.          │
+       │fatal: repository                          │
+       │'https://github.com/BrokkAi/bifrost-nope.gi│
+       │t/' not found                              │
+       │Source:                                    │
+       │  Cancel     Check origin                  │
+       ╰ PgUp/PgDn scroll ─────────────────────────╯
+
+
+cursor: (16, 7)
+source field focused: true
+both actions selected: true
+Cancel action focused: false
+
+=== Page Down reaches the repository details (60x12) ===
+
+                                                      ).
+       ╭ × Repository history is missing ──────────╮
+       │                                           │
+       │Repository: bifrost                        │
+       │                                           │
+       │The configured source does not contain     │
+       │Source:                                    │
+       │  Cancel     Check origin                  │
+       ╰ PgUp/PgDn scroll ─────────────────────────╯
+
+
+cursor: (16, 7)
+source field focused: true
+both actions selected: true
+Cancel action focused: false
+
+=== a new error returns to the top (60x12) ===
+
+                                                      ).
+       ╭ × Repository history is missing ──────────╮
+       │That origin does not contain checkpoint    │
+       │base                                       │
+       │0123456789012345678901234567890123456789.  │
+       │                                           │
+       │Source:                                    │
+       │  Cancel     Check origin                  │
+       ╰ PgUp/PgDn scroll ─────────────────────────╯
+
+
+cursor: (16, 7)
+source field focused: true
+both actions selected: true
+Cancel action focused: false

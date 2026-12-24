@@ -820,6 +820,30 @@ func (f *formCore) Viewport(area uv.Rectangle, contentHeight int, focusedBlock *
 	return viewport
 }
 
+// ScrollViewport moves the scrolling body by rows, up when negative. It
+// moves at most one body height, so no row is passed over unread.
+//
+//go:noinline
+func (f *formCore) ScrollViewport(rows int) {
+	if f.viewport == nil || !f.viewportActive {
+		return
+	}
+	viewport, height := f.viewport.viewport, f.viewport.contentHeight
+	area := viewport.areaRect()
+	rows = min(max(rows, -area.Dy()), area.Dy())
+	f.viewport = &formViewport{
+		viewport:      NewFormViewport(area, height, max(viewport.Offset()+rows, 0), nil),
+		contentHeight: height,
+	}
+	// Scrolling follows any focus repair in the last frame. Only a
+	// subsequent focus change should reveal again.
+	f.viewportFocus = optionalKey(f.pendingFocus)
+	if f.viewportFocus == nil {
+		f.viewportFocus = f.focusedKey()
+	}
+	f.viewportReveal = false
+}
+
 // RevealFocused reveals the focused block on the next layout, even if focus
 // did not change. Use after validation adds error or help rows beneath an
 // existing field.
@@ -1997,29 +2021,15 @@ func (f *formCore) handlePointer(event tea.Msg) (formResult, bool) {
 			}
 		}
 		if target == nil {
-			if f.viewport == nil {
-				return formResult{}, false
-			}
-			viewport, height := f.viewport.viewport, f.viewport.contentHeight
-			if !f.viewportActive || !pointIn(x, y, viewport.areaRect()) {
+			if f.viewport == nil || !f.viewportActive || !pointIn(x, y, f.viewport.viewport.areaRect()) {
 				return formResult{}, false
 			}
 			// ChoiceList wheel events move by one row too.
-			offset := viewport.Offset() + 1
+			rows := 1
 			if kind == mouseKindScrollUp {
-				offset = max(viewport.Offset()-1, 0)
+				rows = -1
 			}
-			f.viewport = &formViewport{
-				viewport:      NewFormViewport(viewport.areaRect(), height, offset, nil),
-				contentHeight: height,
-			}
-			// Scrolling follows any focus repair in the last frame. Only a
-			// subsequent focus change should reveal again.
-			f.viewportFocus = optionalKey(f.pendingFocus)
-			if f.viewportFocus == nil {
-				f.viewportFocus = f.focusedKey()
-			}
-			f.viewportReveal = false
+			f.ScrollViewport(rows)
 			return handled()
 		}
 		id := target.id
