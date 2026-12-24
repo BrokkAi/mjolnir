@@ -80,11 +80,19 @@ func (r *RuntimeState) resumeSessionForHostReplacement(ctx context.Context, cand
 	}
 	request := client.ResumeSessionRequest{SessionID: session.ID, WorkspaceID: session.WorkspaceID, ProfileID: session.LastProfile, TargetTemplateID: targetName}
 	origin := &hostReplacementResume{replacementID, candidate.ExpectedUpdatedAt, expectedNewOp}
-	started, err := r.startResumeSessionInner(ctx, request, NewLifecycleControl(), false, false, nil, origin)
+	control := NewLifecycleControl()
+	started, err := r.startResumeSessionInner(ctx, request, control, false, false, nil, origin)
 	if err != nil {
 		return "failed", err
 	}
+	return waitHostReplacementResume(ctx, candidate, started, control)
+}
+
+func waitHostReplacementResume(ctx context.Context, candidate core.Ec2ResumeCandidate, started startedLifecycle, control LifecycleControl) (ec2HostResumeOutcome, error) {
 	result, err := waitStartedLifecycle(ctx, started)
+	if errors.Is(err, controller.ErrReplacementResumeHandedOff) {
+		return "failed", err
+	}
 	if err != nil {
 		current, loadErr := blocking(ctx, func() (*core.SessionRecord, error) { return store.ReadDurableSessionRecord(candidate.SessionID) })
 		if loadErr != nil {
@@ -93,6 +101,10 @@ func (r *RuntimeState) resumeSessionForHostReplacement(ctx context.Context, cand
 		if current != nil && core.Ec2ResumeOriginDecision(core.Ec2ResumeOriginInput{FailedAfterStart: true, HasTarget: current.Target != nil}) == core.Ec2ResumePreserveAttachedTarget {
 			// The controller retains the destination when startup might have succeeded.
 			return "failed", err
+		}
+		// Shutdown before acceptance has no controller rollback to signal a retry.
+		if control.StoppedForShutdown() && current != nil && current.State == core.SessionStateError && current.Target == nil && current.UpdatedAt == candidate.ExpectedUpdatedAt {
+			return "failed", core.OperationCancelled(err.Error())
 		}
 		return "failed", err
 	}

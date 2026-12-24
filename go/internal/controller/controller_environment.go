@@ -567,7 +567,7 @@ func stopWorkersInEnvironmentsWithLoss(ctx context.Context, sessionID string, co
 		return true
 	}
 	for _, environment := range environments {
-		if environment.Phase == store.EnvironmentPhaseReclaimed {
+		if environment.Phase == store.EnvironmentPhaseReclaimed || runtimeConfirmedEc2Terminated(environment.Placement.Runtime, core.Ec2RecordsDir()) {
 			continue
 		}
 		workers, err := store.EnvironmentWorkers(environment.ID)
@@ -575,7 +575,7 @@ func stopWorkersInEnvironmentsWithLoss(ctx context.Context, sessionID string, co
 			return err
 		}
 		for i := range workers {
-			if workers[i].SessionID != sessionID {
+			if workers[i].SessionID != sessionID || runtimeConfirmedEc2Terminated(workers[i].Runtime, core.Ec2RecordsDir()) {
 				continue
 			}
 			target, err := backend(&workers[i], config)
@@ -1305,10 +1305,26 @@ func lossPlacement(session *core.SessionRecord) (core.TargetLocator, *core.Machi
 }
 
 func recordedSSHIdentity(session *core.SessionRecord) (string, bool) {
-	if session == nil || session.TargetRuntime == nil {
+	if session == nil {
 		return "", false
 	}
-	connection, ok := session.TargetRuntime.Connection.(core.TargetConnectionSsh)
+	return runtimeSSHIdentity(session.TargetRuntime)
+}
+
+func runtimeConfirmedEc2Terminated(runtime *core.TargetRuntimeSettings, recordsRoot string) bool {
+	identity, ok := runtimeSSHIdentity(runtime)
+	if !ok {
+		return false
+	}
+	instance, found := core.LookupEc2HostForIdentity(identity, recordsRoot)
+	return found && instance.ConfirmedTerminated
+}
+
+func runtimeSSHIdentity(runtime *core.TargetRuntimeSettings) (string, bool) {
+	if runtime == nil {
+		return "", false
+	}
+	connection, ok := runtime.Connection.(core.TargetConnectionSsh)
 	if !ok || connection.SSH.IdentityFile == nil || *connection.SSH.IdentityFile == "" {
 		return "", false
 	}

@@ -19,10 +19,11 @@ var BriefWriterInstructions string
 // DeliveredByStaging reports whether a harness receives Mjolnir's session
 // instructions in its staged home's instruction file rather than over ACP.
 // Copilot CLI offers no ACP system prompt and reads `copilot-instructions.md`
-// from its home.
+// from its home. dsh-acp advertises an ACP system prompt but only stores it:
+// the model never receives it.
 func DeliveredByStaging(harness HarnessKind) bool {
 	return harness == HarnessKindKimi || harness == HarnessKindOpenCode || harness == HarnessKindGrok || harness == HarnessKindMuseNative ||
-		harness == HarnessKindCopilot || harness == HarnessKindVibe
+		harness == HarnessKindCopilot || harness == HarnessKindVibe || harness == HarnessKindDsh
 }
 
 type InstructionRole int

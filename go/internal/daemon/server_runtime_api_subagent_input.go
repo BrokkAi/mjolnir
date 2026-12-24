@@ -81,14 +81,29 @@ func subagentInputDeliveryVia(self subagentInputDelivery) string {
 	panic(fmt.Sprintf("unhandled sub-agent input delivery %T", self))
 }
 
-func ensureSubagentChildCanReceiveWorkObserved(record *core.SessionRecord, life core.ChildLife, work string) error {
+func childFailureGuidance(ctx context.Context, state core.SessionState, id, version string) (string, error) {
+	if state == core.SessionStateError {
+		pending, err := apiBlocking(ctx, "check child EC2 auto-resume", func() (bool, error) {
+			return store.PendingEc2AutoResume(id, version)
+		})
+		if err != nil {
+			return "", err
+		}
+		if pending {
+			return core.PendingEc2AutoResumeGuidance, nil
+		}
+	}
+	return core.FailedChildCloseGuidance, nil
+}
+
+func ensureSubagentChildCanReceiveWorkObserved(ctx context.Context, record *core.SessionRecord, life core.ChildLife, work string) error {
 	if life == core.ChildLifeAutoSuspended || life == core.ChildLifeAutoSuspending {
 		return nil
 	}
-	return ensureSubagentChildCanReceiveWork(record, work)
+	return ensureSubagentChildCanReceiveWork(ctx, record, work)
 }
 
-func ensureSubagentChildCanReceiveWork(record *core.SessionRecord, work string) error {
+func ensureSubagentChildCanReceiveWork(ctx context.Context, record *core.SessionRecord, work string) error {
 	if record.State.CanReceiveChildWork() {
 		return nil
 	}
@@ -98,7 +113,11 @@ func ensureSubagentChildCanReceiveWork(record *core.SessionRecord, work string) 
 	}
 	err := fmt.Errorf("child session is %s; queued %s was not delivered%s", sessionStateVariantName(record.State), work, lastError)
 	if record.State == core.SessionStateError || record.State == core.SessionStateLost {
-		err = fmt.Errorf("%s: %w", core.FailedChildCloseGuidance, err)
+		guidance, lookupErr := childFailureGuidance(ctx, record.State, record.ID, record.UpdatedAt)
+		if lookupErr != nil {
+			return lookupErr
+		}
+		err = fmt.Errorf("%s: %w", guidance, err)
 	}
 	if record.State == core.SessionStateStartupCleanup || record.State == core.SessionStateClosing {
 		err = fmt.Errorf("Wait for cleanup to finish (check list_agents with child_session_id) before replacing it.: %w", err)
@@ -827,7 +846,7 @@ func (a *ApiBackend) deliverSubagentInputWithDeadline(ctx context.Context, child
 	if failed, isFailed := status.(sessionruntime.StartStatusFailed); isFailed {
 		return nil, fmt.Errorf("child startup failed: %s", failed.Message)
 	}
-	if err := ensureSubagentChildCanReceiveWorkObserved(&record, life, "message"); err != nil {
+	if err := ensureSubagentChildCanReceiveWorkObserved(ctx, &record, life, "message"); err != nil {
 		return nil, parentUnsealedMoveGuidance(ctx, child, err)
 	}
 
@@ -898,7 +917,7 @@ func (a *ApiBackend) deliverSubagentInputWithDeadline(ctx context.Context, child
 		if failed, isFailed := start.(sessionruntime.StartStatusFailed); isFailed {
 			return nil, fmt.Errorf("child startup failed: %s", failed.Message)
 		}
-		if err := ensureSubagentChildCanReceiveWorkObserved(&record, life, "message"); err != nil {
+		if err := ensureSubagentChildCanReceiveWorkObserved(ctx, &record, life, "message"); err != nil {
 			return nil, parentUnsealedMoveGuidance(ctx, child, err)
 		}
 		if !time.Now().Before(deadline) {
