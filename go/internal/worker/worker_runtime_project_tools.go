@@ -514,6 +514,8 @@ func projectToolsPlan(ctx context.Context, workerRoot string, recipes []projectR
 		environment: maps.Clone(environment),
 		launchMs:    time.Now().UnixMilli(),
 	}
+	// Nothing here may fail for another reason than cancellation: what follows
+	// decides whether the launch goes on.
 	var answered []int
 	var unanswered []string
 	for index, root := range roots {
@@ -522,20 +524,16 @@ func projectToolsPlan(ctx context.Context, workerRoot string, recipes []projectR
 			return nil, err
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
+			slog.Warn("mise did not answer in time; installing no project tools in this checkout",
+				"checkout", root, "error", budget.deadlineError())
 			unanswered = append(unanswered, root)
-			err = budget.deadlineError()
-		} else {
-			answered = append(answered, index)
-		}
-		if err == nil {
 			continue
 		}
-		failure := err.Error()
-		reported[index] = projectToolsMissing{root: root, statusFailure: &failure}
-		text := fmt.Sprintf("\nmise could not report what is missing in %s: %s\n", root, failure)
-		if err := projectToolsAppendLog(ctx, workerRoot, text); err != nil {
-			return nil, err
+		if err != nil {
+			failure := err.Error()
+			reported[index] = projectToolsMissing{root: root, statusFailure: &failure}
 		}
+		answered = append(answered, index)
 	}
 	if len(unanswered) != 0 {
 		// mise may have been stuck on the checkout. If the checkout does not
@@ -564,21 +562,6 @@ func projectToolsPlan(ctx context.Context, workerRoot string, recipes []projectR
 		return nil, nil
 	}
 	return install, nil
-}
-
-func projectToolsAppendLog(ctx context.Context, workerRoot string, text string) error {
-	log, err := os.OpenFile(filepath.Join(workerRoot, projectToolsLogFile), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o666)
-	if err != nil {
-		return fmt.Errorf("open project tools log: %w", err)
-	}
-	if _, err := log.WriteString(text); err != nil {
-		log.Close() //nolint:errcheck // already failing; the earlier error is reported
-		return err
-	}
-	if err := log.Close(); err != nil {
-		return fmt.Errorf("close project tools log: %w", err)
-	}
-	return nil
 }
 
 const projectToolsMessageSource = "project-tools"
@@ -678,6 +661,12 @@ func (i *projectToolsInstall) install(ctx context.Context, workerRoot string) ([
 	}()
 	var notices, failures []string
 	for _, missing := range i.missing {
+		if missing.statusFailure != nil {
+			text := fmt.Sprintf("\nmise could not report what is missing in %s: %s\n", missing.root, *missing.statusFailure)
+			if _, err := log.WriteString(text); err != nil {
+				return nil, nil, err
+			}
+		}
 		for _, args := range [][]string{{"bootstrap", "packages", "apply", "--yes"}, {"install"}} {
 			label := fmt.Sprintf("mise %s (in %s)", strings.Join(args, " "), missing.root)
 			if _, err := log.WriteString(fmt.Sprintf("\n$ %s\n", label)); err != nil {

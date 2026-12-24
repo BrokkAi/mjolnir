@@ -388,7 +388,7 @@ func TestAStalledRecipeReadRefusesTheWorkerStart(t *testing.T) {
 // A mise status command that neither answers nor ends when it is killed holds
 // nothing. What the checkout is missing stays unknown, so nothing is installed
 // there, where an installation could get stuck too, and the user and the agent
-// are told. Another checkout still gets its tools. If the stuck checkout's
+// are told. Other checkouts still get their tools. If the stuck checkout's
 // recipe does not answer any more either, the launch is refused (#2346).
 func TestAStuckMiseStatusCommandHoldsNothing(t *testing.T) {
 	t.Parallel()
@@ -397,17 +397,25 @@ func TestAStuckMiseStatusCommandHoldsNothing(t *testing.T) {
 			t.Parallel()
 			start := newProjectToolsStart(t, `case "$*" in
 */other\ ls\ *) echo '{"node":[{"installed":false,"requested_version":"24"}]}'; exit;;
-*/other\ *) echo '{}'; exit;;
+*/broken\ install\ --dry-run) echo 'bad recipe' >&2; exit 42;;
+*/other\ *|*/broken\ *) echo '{}'; exit;;
 esac
 `+stuckMise(t))
-			other := filepath.Join(start.root, "other")
-			if err := os.Mkdir(other, 0o755); err != nil {
+			other, broken := filepath.Join(start.root, "other"), filepath.Join(start.root, "broken")
+			start.others = []string{other, broken}
+			for _, checkout := range start.others {
+				if err := os.Mkdir(checkout, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(checkout, "mise.toml"), []byte("[tools]\nnode = '24'\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// A log that cannot be written must not decide anything.
+			logPath := filepath.Join(start.root, projectToolsLogFile)
+			if err := os.Mkdir(logPath, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(other, "mise.toml"), []byte("[tools]\nnode = '24'\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			start.others = []string{other}
 			// Long enough for the stuck mise to start.
 			start.reads.workspaceTimeout = 10 * time.Second
 			stalled := newStalledRead(t, start.recipe)
@@ -422,15 +430,19 @@ esac
 				}
 			}
 			install, err := start.run(t, context.Background())
+			if err := os.Remove(logPath); err != nil {
+				t.Fatal(err)
+			}
 			if checkoutStalls {
 				start.checkRefused(t, install, err)
 				stalled.finish(t, start.relay.preparationWriter)
 				start.checkMiseWasKilled(t)
 				return
 			}
-			if err != nil || install == nil || len(install.missing) != 1 || install.missing[0].root != other ||
-				!slices.Equal(install.missing[0].tools, []string{"node@24"}) {
-				t.Fatalf("install = %+v, error = %v, want node@24 in the other checkout only", install, err)
+			if err != nil || install == nil || len(install.missing) != 2 || install.missing[0].root != other ||
+				!slices.Equal(install.missing[0].tools, []string{"node@24"}) ||
+				install.missing[1].root != broken || install.missing[1].statusFailure == nil {
+				t.Fatalf("install = %+v, error = %v, want node@24 in %s and whatever %s declares", install, err, other, broken)
 			}
 			start.checkGateIsFree(t)
 			start.checkMiseWasKilled(t)
@@ -453,8 +465,13 @@ esac
 			if want := []string{"/ --cd=" + start.checkout + " install --dry-run"}; !slices.Equal(first, want) {
 				t.Errorf("mise calls in the stuck checkout = %q, want %q", first, want)
 			}
-			if !strings.HasSuffix(string(calls), "/ --cd="+other+" install\n") {
-				t.Errorf("mise calls = %q, want an installation in the other checkout last", calls)
+			for _, checkout := range start.others {
+				if !strings.Contains(string(calls), "/ --cd="+checkout+" install\n") {
+					t.Errorf("mise calls = %q, want an installation in %s", calls, checkout)
+				}
+			}
+			if log, err := os.ReadFile(logPath); err != nil || !strings.Contains(string(log), "missing in "+broken+": mise install --dry-run failed: exit status: 42: bad recipe") {
+				t.Errorf("log = %s (%v), want why the status command failed", log, err)
 			}
 			start.relay.Write(func(guard *DurableRelay) {
 				events, err := guard.EventsAfter(0, core.RelayEventGenesisDigest)
