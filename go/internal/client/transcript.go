@@ -628,11 +628,25 @@ func SystemLineText(body *core.TranscriptBodySystem) string {
 	return body.Words.In(l10n.Current())
 }
 
+// userReplyWords is the words of the user's reply to a question, or nil for any
+// other user row and for words that do not say in English what the row does.
+func userReplyWords(body *core.TranscriptBodyUser) *l10n.Message {
+	if body.Words == nil ||
+		core.SanitizeTerminalText(body.Words.English()) != core.MaterializedContentText(body.Content) {
+		return nil
+	}
+	return body.Words
+}
+
 func MaterializedChatEntryWithOutputs(item *core.TranscriptItem, outputs *core.TerminalOutputs[core.TerminalOutputRecord], frontier uint64, exactDiffstats *[]string) core.ChatEntry {
 	var entry core.ChatEntry
 	switch body := item.Body.(type) {
 	case core.TranscriptBodyUser:
-		entry = core.ChatEntryPlain(item.Position, EntryRole(item), core.MaterializedContentText(body.Content))
+		text := core.MaterializedContentText(body.Content)
+		if words := userReplyWords(&body); words != nil {
+			text = words.In(l10n.Current())
+		}
+		entry = core.ChatEntryPlain(item.Position, EntryRole(item), text)
 	case core.TranscriptBodyMessage:
 		if body.Event.IsDecisionResponse() {
 			entry = core.ChatEntryDecisionResponse(item.Position, body.Event)
@@ -917,9 +931,15 @@ func browserEntryWithDisplay(entry *core.ChatEntry, display BrowserToolDisplay, 
 		}
 	}
 	var words *l10n.Message
-	if item := entry.Source.Item; item != nil && entry.Role == core.ChatRoleSystem {
-		if system, ok := item.Body.(core.TranscriptBodySystem); ok && system.Words != nil && !system.Words.IsZero() {
-			words = system.Words
+	if item := entry.Source.Item; item != nil {
+		switch body := item.Body.(type) {
+		case core.TranscriptBodySystem:
+			if body.Words != nil && !body.Words.IsZero() {
+				words = body.Words
+			}
+		case core.TranscriptBodyUser:
+			words = userReplyWords(&body)
+		default:
 		}
 	}
 	var toolTitle string

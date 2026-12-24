@@ -2456,7 +2456,7 @@ func ApplyRuntimeEventToEntries(entries *[]core.ChatEntry, seq uint64, recordedA
 			return nil
 		}
 		if event.Reply != nil {
-			entry := core.ChatEntryPlain(seq, core.ChatRoleUser, *event.Reply).WithRecordedAt(recordedAtMs)
+			entry := core.ChatEntryPlain(seq, core.ChatRoleUser, event.Words.WordedAs(*event.Reply, l10n.Current())).WithRecordedAt(recordedAtMs)
 			messageID := core.ElicitationReplyItemID(seq, event.Action)
 			entry.MessageID = &messageID
 			*entries = append(*entries, entry)

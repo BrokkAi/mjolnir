@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"context"
 	"maps"
 	"reflect"
 	"slices"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
 // A notice recorded with its words reaches the relay journal with them, beside
@@ -165,6 +167,13 @@ func TestAnOversizedLineIsRecordedInEnglishAlone(t *testing.T) {
 	if asked, ok := clamped.(core.RelayObservationElicitationRequested); err != nil || !ok || asked.Words != nil || !reflect.DeepEqual(asked.Request, form) {
 		t.Errorf("an oversized question was not recorded whole in English alone (%v)", err)
 	}
+	reply := oversized.English()
+	clamped, err = core.ClampObservation(core.RelayObservationElicitationResolved{
+		ElicitationID: "form-1", Action: "accept", Reply: &reply, Words: &oversized,
+	}, core.RelayEventByteBudget)
+	if answered, ok := clamped.(core.RelayObservationElicitationResolved); err != nil || !ok || answered.Words != nil || *answered.Reply != reply {
+		t.Errorf("an oversized answer was not recorded whole in English alone (%v)", err)
+	}
 	var lines []string
 	for _, event := range retainedEvents(relay) {
 		switch line := event.Observation.(type) {
@@ -234,5 +243,91 @@ func TestARecoveryQuestionKeepsItsWordsInTheRelayJournal(t *testing.T) {
 	}
 	if asked != 1 {
 		t.Errorf("the journal holds %d questions, want 1", asked)
+	}
+}
+
+// The reply to a question reaches the relay journal with its words, so each
+// reader sees the labels of a question Mjolnir asked and the answers it names
+// itself in their language. The reply and the answers beside them stay in
+// English, a secret is in neither, and a reply that says nothing of ours has no
+// words and is written as earlier builds wrote it.
+func TestAnAnsweredQuestionsReplyKeepsItsWordsInTheRelayJournal(t *testing.T) {
+	goal, goalWords := goalRecoveryRequest(&core.GoalSnapshot{Objective: "Ship the release"})
+	accept := func(content map[string]core.ElicitationValue) *core.ElicitationResponse {
+		return &core.ElicitationResponse{Action: core.ElicitationResponseAccept, Content: content}
+	}
+	title, choose := "Settings", l10n.Msg("Choose a replacement")
+	chooseText := choose.English()
+	// The model question's field and options are the harness's own names.
+	model := core.ElicitationRequest{ID: "model", Title: &chooseText, Message: "gone", Fields: []core.ElicitationField{{
+		ID: "model", Title: "Model", Kind: core.ElicitationFieldKindSingleSelect{Options: []core.ElicitationOption{{Value: "yes", Title: "Yes"}}},
+	}}}
+	form := core.ElicitationRequest{ID: "form", Title: &title, Message: "asked by the harness", Fields: []core.ElicitationField{
+		{ID: "name", Title: "Name", Kind: core.ElicitationFieldKindText{}},
+		{ID: "token", Title: "Token", Secret: true, Kind: core.ElicitationFieldKindText{}},
+		{ID: "verify", Title: "Verify", Kind: core.ElicitationFieldKindBoolean{}},
+	}}
+	stale := l10n.Msg("Goal")
+	cases := []struct {
+		name            string
+		request         core.ElicitationRequest
+		words           *core.ElicitationWords
+		response        *core.ElicitationResponse
+		english, french string
+	}{
+		{"goal resumed", goal, goalWords, accept(map[string]core.ElicitationValue{"action": core.ElicitationValueString("resume")}),
+			"Resume this goal?\n\nGoal: Resume goal", "Reprendre cet objectif ?\n\nObjectif : Reprendre l'objectif"},
+		{"goal skipped", goal, goalWords, &core.ElicitationResponse{Action: core.ElicitationResponseDecline},
+			"Resume this goal?\n\nSkipped", "Reprendre cet objectif ?\n\nIgnoré"},
+		{"model chosen", model, &core.ElicitationWords{Title: &choose}, accept(map[string]core.ElicitationValue{"model": core.ElicitationValueString("yes")}),
+			"Choose a replacement\n\nModel: Yes", "Choisissez un remplacement\n\nModel : Yes"},
+		{"harness form", form, nil, accept(map[string]core.ElicitationValue{
+			"name": core.ElicitationValueString("Accepted\n100% %s"), "token": core.ElicitationValueString("private-token"), "verify": core.ElicitationValueBoolean(true),
+		}), "Settings\n\nName: Accepted\n100% %s\nToken: [hidden]\nVerify: Yes", "Settings\n\nName : Accepted\n100% %s\nToken : [masqué]\nVerify : Oui"},
+		{"harness form cancelled", form, nil, &core.ElicitationResponse{Action: core.ElicitationResponseCancel},
+			"Settings\n\nCancelled", "Settings\n\nAnnulé"},
+		{"words of another title", form, &core.ElicitationWords{Title: &stale}, accept(nil), "Settings\n\nAccepted", "Settings\n\nAccepté"},
+		{"nothing of ours", form, nil, accept(map[string]core.ElicitationValue{"name": core.ElicitationValueString("Yes")}), "Settings\n\nName: Yes", ""},
+	}
+	french := l10n.For("fr")
+	for _, test := range cases {
+		relay := rtMust(openRelay(t, t.TempDir(), session, "test"))
+		events := newRuntimeEventQueue(1)
+		err := emitElicitationResolution(context.Background(), RuntimeEventSenderFrom(events), &transcript.TurnContext{},
+			&test.request, test.words, test.response.ActionName(), test.response, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := recordRuntimeEventLocked(relay, map[string]core.RelayCommand{}, recvTest(events.rx), nil); err != nil {
+			t.Fatal(err)
+		}
+		journal := retainedEvents(relay)
+		resolved, ok := journal[len(journal)-1].Observation.(core.RelayObservationElicitationResolved)
+		if !ok || resolved.Reply == nil {
+			t.Fatalf("%s: the journal ends with %+v, want an answered question", test.name, journal[len(journal)-1].Observation)
+		}
+		encoded := string(rtMust(resolved.MarshalJSON()))
+		if strings.Contains(encoded, "private-token") {
+			t.Errorf("%s: a secret answer reached the journal: %s", test.name, encoded)
+		}
+		if *resolved.Reply != test.english {
+			t.Errorf("%s: the reply is %q, want %q", test.name, *resolved.Reply, test.english)
+		}
+		if resolved.Answers != nil {
+			for _, answer := range *resolved.Answers {
+				if answer.OptionLabel != nil && !strings.Contains(test.english, *answer.OptionLabel) {
+					t.Errorf("%s: the trusted answer names the option %q, want its English", test.name, *answer.OptionLabel)
+				}
+			}
+		}
+		if test.french == "" {
+			if strings.Contains(encoded, `"words"`) {
+				t.Errorf("%s: a reply that says nothing of ours carries words: %s", test.name, encoded)
+			}
+			continue
+		}
+		if resolved.Words == nil || resolved.Words.English() != test.english || resolved.Words.In(french) != test.french {
+			t.Errorf("%s: the words are %+v, want %q in French", test.name, resolved.Words, test.french)
+		}
 	}
 }
