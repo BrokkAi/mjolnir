@@ -110,13 +110,18 @@ func (in *cardContent) equal(other *cardContent) bool {
 	return in.cardContentFacts == other.cardContentFacts && sameRequest && sameDraft && reflect.DeepEqual(in.decision, other.decision)
 }
 
+func (in *cardInputs) equal(other *cardInputs) bool {
+	return in.cardSurroundings == other.cardSurroundings && in.cardContent.equal(&other.cardContent)
+}
+
 // cardLayout is one card laid out: its rows, and what they were made from.
 type cardLayout struct {
 	inputs cardInputs
 	rows   []streamRow
 	// reply is the card's Quick reply row, or -1.
 	reply int
-	// content is made from inputs.cardContent alone.
+	// content is the content the card last showed, or nil. A live form takes
+	// its place without dropping it; shownContent says whether it is current.
 	content *laidContent
 	// block is the rows of the live form, or nil.
 	block *streamBlock
@@ -129,38 +134,51 @@ type cardLayout struct {
 }
 
 // laidContent is a card's content laid out: its message, or the rows of its
-// question or decision.
+// question or decision, and what they were made from.
 type laidContent struct {
+	from    cardContent
 	message wrappedText
 	rows    []streamRow
 }
 
 func layoutContent(in *cardContent) *laidContent {
+	content := &laidContent{from: *in}
 	switch {
 	case in.decision != nil:
-		return &laidContent{rows: decisionContentRows(in)}
+		// A copy, so that keeping the content does not keep every card
+		// published with this one.
+		card := *in.decision
+		content.from.decision = &card
+		content.rows = decisionContentRows(in)
 	case in.request != nil:
-		return &laidContent{rows: elicitationContentRows(in)}
+		content.rows = elicitationContentRows(in)
 	default:
-		return &laidContent{message: wrapNotificationText(in.prefix, in.text, in.width)}
+		content.message = wrapNotificationText(in.prefix, in.text, in.width)
 	}
+	return content
+}
+
+// shownContent is the card's content for a layout that shows it: the kept one
+// when that was made from the same inputs, else a new one.
+func (l *cardLayout) shownContent() *laidContent {
+	if l.content == nil || !l.content.from.equal(&l.inputs.cardContent) {
+		l.content = layoutContent(&l.inputs.cardContent)
+	}
+	return l.content
 }
 
 // layoutCard is the card laid out from inputs: previous, when that was made
-// from the same inputs, else a new layout, with previous's content when that
-// was.
+// from the same inputs, else a new layout, which starts from the content
+// previous kept.
 func layoutCard(previous *cardLayout, inputs cardInputs) *cardLayout {
-	sameContent := previous != nil && previous.inputs.cardContent.equal(&inputs.cardContent)
-	if sameContent && previous.inputs.cardSurroundings == inputs.cardSurroundings {
+	if previous != nil && previous.inputs.equal(&inputs) {
 		// The equal inputs may be a newer publication; do not keep the old one.
 		previous.inputs = inputs
 		return previous
 	}
 	l := &cardLayout{inputs: inputs, reply: -1, signature: fnvOffsetBasis64}
-	if sameContent {
+	if previous != nil {
 		l.content = previous.content
-	} else {
-		l.content = layoutContent(&inputs.cardContent)
 	}
 	switch inputs.shape {
 	case cardShapeDecision:
@@ -273,6 +291,12 @@ func elicitationContentRows(in *cardContent) []streamRow {
 			}
 		}})
 	}
+	for index := range rows {
+		if row := &rows[index]; !row.continuation {
+			part := chat.NewSelectableText(row.text, in.width)
+			row.selectable = &part
+		}
+	}
 	return rows
 }
 
@@ -340,7 +364,7 @@ func (l *cardLayout) buildDecision() {
 		return SurfaceControlDecision{DecisionID: card.DecisionID, Kind: kind, Conversation: in.conversation}
 	}
 	l.add((*streamContext).drawDecisionHeader)
-	for _, row := range l.content.rows {
+	for _, row := range l.shownContent().rows {
 		l.appendRow(row)
 	}
 	l.add(func(c *streamContext, entry *NotificationEntry, frame *chat.Frame, row uv.Rectangle) {
@@ -641,7 +665,7 @@ func (l *cardLayout) buildNotification() {
 	if in.formHeight > 0 {
 		l.addFormBlock()
 	} else {
-		l.addMessage(&l.content.message)
+		l.addMessage(&l.shownContent().message)
 	}
 	if in.canReply {
 		l.reply = len(l.rows)
@@ -791,7 +815,7 @@ func (l *cardLayout) buildElicitation() {
 		if in.status != "" && !in.statusAfter {
 			l.addStatus(in.status)
 		}
-		rows := l.content.rows
+		rows := l.shownContent().rows
 		if in.status != "" {
 			// The active card's status replaces the preview's "Click to
 			// answer" hint, the last row.
@@ -804,7 +828,7 @@ func (l *cardLayout) buildElicitation() {
 			l.addStatus(in.status)
 		}
 	default:
-		l.addMessage(&l.content.message)
+		l.addMessage(&l.shownContent().message)
 	}
 	l.add(func(c *streamContext, entry *NotificationEntry, frame *chat.Frame, row uv.Rectangle) {
 		// Go to Session leads: the row draws only the buttons that fit, and it
@@ -874,7 +898,7 @@ const previewTextRows = 5
 // addMessagePreview adds the first rows of the message, marked where it is cut.
 func (l *cardLayout) addMessagePreview() {
 	width := l.inputs.width
-	wrapped := &l.content.message
+	wrapped := &l.shownContent().message
 	remaining := min(wrapped.rows, previewTextRows)
 	for group, part := range wrapped.parts {
 		if remaining == 0 {

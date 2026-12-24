@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -166,6 +167,30 @@ func (r *priorityReuseRig) drag() {
 	r.did, _ = r.d.NotificationSelectionText(uint64(surface), &action.Range)
 }
 
+// checkKeptLayouts fails when a layout is kept for a card that was resolved,
+// whether or not its tab or pane is on screen.
+func (r *priorityReuseRig) checkKeptLayouts(t *testing.T, step string) {
+	t.Helper()
+	activity, decisions := r.d.activity.activity, r.d.activity.decisions
+	items := map[PriorityTab][]core.PriorityItem{}
+	if activity != nil {
+		items[PriorityTabActivity] = activity.Items
+	}
+	if decisions != nil {
+		items[PriorityTabNotifications] = decisions.Items
+	}
+	for _, tab := range []PriorityTab{PriorityTabActivity, PriorityTabNotifications} {
+		for key := range r.d.notifications.priority.tabs[tab].layouts {
+			if !slices.ContainsFunc(items[tab], func(item core.PriorityItem) bool { return priorityCardKey(item.ID) == key }) {
+				t.Fatalf("%s: tab %v keeps the layout of resolved card %s", step, tab, key)
+			}
+		}
+	}
+	if layout := r.d.inlineDecisions.layout; layout != nil && r.d.decisionCard(layout.inputs.decision.DecisionID) == nil {
+		t.Fatalf("%s: the conversation keeps the layout of a resolved card", step)
+	}
+}
+
 // laid says how many cards a step may lay out: every card when negative.
 type priorityReuseStep struct {
 	name string
@@ -177,7 +202,7 @@ func priorityReuseScript() []priorityReuseStep {
 	step := func(name string, do func(*priorityReuseRig)) priorityReuseStep {
 		laid := 2
 		switch strings.TrimPrefix(name, "activity/") {
-		case "activity", "restart", "conversation", "other tab",
+		case "activity", "restart", "conversation", "other tab", "cards return",
 			"narrow", "tiny", "short", "wide", "language", "English", "light", "mono", "ascii", "back", "form narrow", "form back":
 			laid = -1
 		case "steady", "steady2", "tick", "minute", "hour", "reply more", "cursor", "blur", "focus", "rename", "drag after insert", "drag after remove", "tab back":
@@ -249,7 +274,15 @@ func priorityReuseScript() []priorityReuseStep {
 			r.publish()
 		}),
 		step("drag after remove", (*priorityReuseRig).drag), step("click after remove", (*priorityReuseRig).click), step("clicked again", func(*priorityReuseRig) {}),
-		step("other tab", func(r *priorityReuseRig) { r.d.togglePriorityTab() }), step("tab back", func(r *priorityReuseRig) { r.d.togglePriorityTab() }),
+		step("other tab", func(r *priorityReuseRig) { r.d.togglePriorityTab() }),
+		step("resolved while hidden", func(r *priorityReuseRig) {
+			f := func(i core.PriorityItem) bool {
+				return i.ID == "fail" || i.ID == core.PriorityDecisionItemID("loading")
+			}
+			r.act, r.dec = slices.DeleteFunc(r.act, f), slices.DeleteFunc(r.dec, f)
+			r.publish()
+		}),
+		step("tab back", func(r *priorityReuseRig) { r.d.togglePriorityTab() }),
 		step("actions", func(r *priorityReuseRig) {
 			r.act[3].Actions = core.PriorityActions{Dismiss: true}
 			r.dec[4].Actions = core.PriorityActions{OpenSession: true}
@@ -262,6 +295,12 @@ func priorityReuseScript() []priorityReuseStep {
 		}),
 		step("skip", func(r *priorityReuseRig) { r.d.notifications.skipped = append(r.d.notifications.skipped, "p1") }),
 		step("all cards resolved", func(r *priorityReuseRig) { r.act, r.dec, r.cards = nil, nil, nil; r.publish() }),
+		step("cards return", func(r *priorityReuseRig) {
+			all := newPriorityReuseRig()
+			r.act, r.dec, r.cards = all.act, all.dec, all.cards
+			r.publish()
+		}),
+		step("no feed", func(r *priorityReuseRig) { r.d.SetPriority(nil, nil) }),
 	}
 	var script []priorityReuseStep
 	script = append(script, step("activity", func(r *priorityReuseRig) { r.d.SetPriorityTab(PriorityTabActivity) }))
@@ -330,6 +369,7 @@ func priorityReuseScript() []priorityReuseStep {
 			step("form short", func(r *priorityReuseRig) { r.h = 11 }), step("form narrow", func(r *priorityReuseRig) { r.w = 40; r.h = 40 }), step("form back", func(r *priorityReuseRig) { r.w = 120 }),
 			step("form scroll", func(r *priorityReuseRig) { r.d.scrollNotification(-3) }),
 			step("form leave", func(r *priorityReuseRig) { r.d.movePriorityCard(-1) }), step("form return", func(r *priorityReuseRig) { r.d.movePriorityCard(1) }),
+			step("form left again", func(r *priorityReuseRig) { r.d.movePriorityCard(-1) }), step("form returned again", func(r *priorityReuseRig) { r.d.movePriorityCard(1) }),
 			step("form text", func(r *priorityReuseRig) {
 				req := mutableSessionDetail(r.d, id).pendingElicitations[0]
 				req.Message = "Other\n\nquestion " + id
@@ -382,7 +422,7 @@ func priorityReuseScript() []priorityReuseStep {
 var priorityContentKept = []string{
 	"activity/up", "activity/up2", "activity/down", "activity/reply", "activity/actions",
 	"activity/click after insert", "activity/click after remove",
-	"actions", "type", "done", "form error",
+	"actions", "type", "done", "form error", "form leave", "form return", "form left again", "form returned again",
 }
 
 // A card laid out for an earlier frame must draw, hit-test and copy as one laid
@@ -394,11 +434,12 @@ func TestPriorityCardReuseDrawsWhatAFreshLayoutDraws(t *testing.T) {
 	for _, step := range priorityReuseScript() {
 		step.do(reused)
 		step.do(fresh)
+		reused.checkKeptLayouts(t, step.name)
 		for tab := range fresh.d.notifications.priority.tabs {
 			fresh.d.notifications.priority.tabs[tab].layouts = nil
 		}
 		fresh.d.inlineDecisions.layout = nil
-		before := reused.d.notifications.priority.current().layouts
+		before := maps.Clone(reused.d.notifications.priority.current().layouts)
 		if got, want := reused.frame(), fresh.frame(); got != want {
 			t.Fatalf("%s: reused layouts drew\n%s\nfresh ones\n%s", step.name, got, want)
 		}

@@ -138,7 +138,7 @@ func (d *DashboardState) SetDecisionCards(cards []core.DecisionCard) {
 		}
 	}
 	if prune(d.inlineDecisions.active) {
-		d.inlineDecisions.active = ""
+		d.inlineDecisions.active, d.inlineDecisions.layout = "", nil
 	}
 	if state.qaArmed != "" && prune(state.qaArmed) {
 		state.qaArmed = ""

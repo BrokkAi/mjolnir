@@ -376,9 +376,9 @@ func layoutPriorityStream(c *streamContext, deck []NotificationEntry, active int
 		signature: fnvOffsetBasis64,
 	}
 	grouped := tab == PriorityTabNotifications
-	// Only this deck's layouts are kept: a card that left it takes its rows
-	// with it.
-	layouts := make(map[priorityCardKey]*cardLayout, len(deck))
+	if state.layouts == nil {
+		state.layouts = make(map[priorityCardKey]*cardLayout, len(deck))
+	}
 	rows := 0
 	for index := range deck {
 		entry := &deck[index]
@@ -393,7 +393,7 @@ func layoutPriorityStream(c *streamContext, deck []NotificationEntry, active int
 			rows++
 		}
 		layout := layoutCard(state.layouts[entry.key()], c.inputs(entry, grouped, index == active, !grouped && card.chained))
-		layouts[entry.key()] = layout
+		state.layouts[entry.key()] = layout
 		card.layout = layout
 		span := streamSpan{start: rows, end: rows + len(layout.rows), reveal: reveal, reply: -1}
 		if layout.reply >= 0 {
@@ -406,7 +406,6 @@ func layoutPriorityStream(c *streamContext, deck []NotificationEntry, active int
 		stream.signature = foldUint(foldUint(stream.signature, uint64(rows)), layout.signature)
 		rows = span.end
 	}
-	state.layouts = layouts
 	return stream
 }
 
