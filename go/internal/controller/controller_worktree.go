@@ -991,7 +991,7 @@ func managedNetworkGitCommand(class core.SshTrafficClass, target core.ManagedWor
 }
 
 func managedGitCommand(class core.SshTrafficClass, target core.ManagedWorktreeTarget, directory string, args []string, purpose string) core.CommandSpec {
-	commandArgs := append([]string{"-C", directory}, args...)
+	commandArgs := append([]string{"-C", directory, "-c", core.GitRefLockWaitConfig}, args...)
 	return targets.ManagedTargetCommand(class, target, "git", commandArgs).WithPurpose(purpose)
 }
 

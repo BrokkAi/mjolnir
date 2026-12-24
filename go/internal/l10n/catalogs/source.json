@@ -17718,22 +17718,17 @@
     },
     "Switched from %s / %s to %s / %s in place; the workspace and environment were kept. Queued work was accepted. The interrupted prompt was not replayed.": {
       "in": [
-        "internal/controller/controller_move_session_admit.go"
+        "internal/core/state_session_move.go"
       ]
     },
     "Switched from %s / %s to %s / %s in place; the workspace and environment were kept. Queued work was discarded; ready and idle. The interrupted prompt was not replayed.": {
       "in": [
-        "internal/controller/controller_move_session_admit.go"
+        "internal/core/state_session_move.go"
       ]
     },
-    "Switched from %s to %s in place because %s; the workspace and environment were kept. Continuing the interrupted work. Queued work was accepted.": {
+    "Switched from %s to %s in place because %s; the workspace and environment were kept. Queued work was accepted.": {
       "in": [
-        "internal/controller/controller_move_session_admit.go"
-      ]
-    },
-    "Switched from %s to %s in place because %s; the workspace and environment were kept. Continuing the interrupted work. Queued work was discarded; ready and idle.": {
-      "in": [
-        "internal/controller/controller_move_session_admit.go"
+        "internal/core/state_session_move.go"
       ]
     },
     "Symbols": {
