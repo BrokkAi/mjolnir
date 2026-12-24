@@ -671,8 +671,9 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 		detailIDs := make([]string, 0, len(prepared))
 		for _, item := range prepared {
 			detailIDs = append(detailIDs, item.relation.ChildSessionID)
-			if item.state == "error" && item.displayRecord != nil && item.displayRecord.State == core.SessionStateError {
-				versions[item.relation.ChildSessionID] = item.displayRecord.UpdatedAt
+			record := item.observation.record
+			if item.state == "error" && record != nil && record.State == core.SessionStateError {
+				versions[item.relation.ChildSessionID] = record.UpdatedAt
 			}
 		}
 		listedDetails, err := apiBlocking(ctx, "load child listing details", func() ([]store.SubagentListingDetails, error) {

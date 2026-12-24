@@ -1195,3 +1195,37 @@ func TestSendMessageAndParentMailboxPendingEc2AutoResume(t *testing.T) {
 		t.Fatalf("parent mailbox: %#v, %v", result, err)
 	}
 }
+
+type fencedListingExports struct {
+	listingExports
+	fenced core.SessionRecord
+}
+
+func (e fencedListingExports) ChildParkSnapshot(id string) (core.SessionRecord, core.ChildLife, bool, bool) {
+	if id != e.fenced.ID {
+		return e.listingExports.ChildParkSnapshot(id)
+	}
+	record, life := childParkView(e.fenced, false, false)
+	return record, life, false, true
+}
+
+func TestListAgentsPendingEc2AutoResumeAfterProjection(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	child := queueEc2ChildResume(t)
+	// The projection still shows the running child when the controller
+	// observes the newer version fenced for replacement.
+	projection := listingProjection(t, 17)
+	before := apiParentRecord(child.ID, child.LastProfile)
+	before.UpdatedAt = before.CreatedAt
+	projection.Records.Insert(child.ID, before)
+	exports := fencedListingExports{listingExports: listingExports{projection: projection}, fenced: child}
+	_, agents, _ := parseListing(t, runListingWithExports(t, core.SubagentToolActionListAgents{}, exports))
+	listingWantIDs(t, agents, child.ID)
+	for key, want := range map[string]any{"state": "error", "auto_resume_pending": true, "next_action": core.PendingEc2AutoResumeGuidance} {
+		if got, _ := agents[0].Get(key); got != want {
+			t.Errorf("%s = %v, want %v", key, got, want)
+		}
+	}
+}
