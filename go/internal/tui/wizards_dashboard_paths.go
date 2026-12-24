@@ -139,6 +139,8 @@ func (d *DashboardState) applyPathCompletions(context string, prefix string, com
 		applyFocusedCompletion(screen.ResumeWizard, d, prefix, completion)
 	case ModeEditContainer:
 		if applyFocusedCompletion(screen.ContainerEditor, d, prefix, completion) {
+			// The user may have scrolled the field away while waiting.
+			screen.form.RevealFocused()
 			screen.prepare()
 			screen.settlePathCheck()
 		}

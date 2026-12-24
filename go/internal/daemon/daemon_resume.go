@@ -369,7 +369,7 @@ func (r *RuntimeState) startResumeSession(ctx context.Context, request client.Re
 		// Everything a resume would restore is still in place, and a parked
 		// worker had nothing queued, so starting the worker is the whole resume.
 		if !keepsPlacement(request, parked) {
-			return startedLifecycle{}, core.RefusalPreconditionf("This session is parked, and Resume starts it where it is. Use `mj move` to change its profile, target, mounts or size, or change its workspace once it runs.")
+			return startedLifecycle{}, core.RefusalPreconditionf("This session is parked, and Resume starts it where it is. Use `mj move` to change its profile, target, mounts or size, or change its workspace once it runs.").Final()
 		}
 		return r.admitLifecycleMode(ctx, request.SessionID, lifecycleKindUnpark, lifecycleStart{
 			origin:  core.LifecycleOriginAutomatic,
@@ -392,7 +392,7 @@ func keepsPlacement(request client.ResumeSessionRequest, record *core.SessionRec
 func validateFailedLaunchRequest(request client.ResumeSessionRequest, record *core.SessionRecord) error {
 	if !keepsPlacement(request, record) ||
 		request.RepositoryPreflight != nil || request.DiscardQueue {
-		return core.RefusalPreconditionf("Retry launch uses the session's stored launch request. Retry without changing its settings.")
+		return core.RefusalPreconditionf("Retry launch uses the session's stored launch request. Retry without changing its settings.").Final()
 	}
 	return nil
 }

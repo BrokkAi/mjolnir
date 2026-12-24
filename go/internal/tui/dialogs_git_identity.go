@@ -14,8 +14,6 @@
 package tui
 
 import (
-	"strings"
-
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 
@@ -117,6 +115,8 @@ func newGitIdentityDialog(resume GitIdentityResume, name *string, email *string)
 	form.Declare(GitIdentityControlSkip, chat.ControlKindButton{})
 	form.Declare(GitIdentityControlSave, chat.ControlKindButton{})
 	form.EndFrame(initial)
+	// The dialog opens on what a save changes, not on the first field.
+	form.RevealTop()
 	var nameValue, emailValue string
 	if name != nil {
 		nameValue = *name
@@ -151,6 +151,7 @@ func (d *GitIdentityDialog) prepareDialogState() {
 	values := []string{d.name.String(), d.email.String()}
 	form := &d.form
 	form.TrackDraft(values)
+	form.SetDismissalEnabled(!d.saving)
 	form.SetDismissActions([]GitIdentityControl{GitIdentityControlSkip})
 	form.SetSubmit(GitIdentityControlName, GitIdentityControlSave)
 	form.SetSubmit(GitIdentityControlEmail, GitIdentityControlSave)
@@ -234,7 +235,7 @@ func (d *DashboardState) ApplyGitIdentityCheck(identity client.GitIdentity, err 
 }
 
 // ApplyGitIdentitySave takes the result of saving the identity. A failure
-// keeps the dialog and what was typed, with the reason under the fields.
+// keeps the dialog and what was typed, with the reason above the fields.
 func (d *DashboardState) ApplyGitIdentitySave(identity client.GitIdentity, err error) {
 	open, isOpen := d.mode.(ModeGitIdentity)
 	saving := isOpen && open.saving
@@ -259,6 +260,7 @@ func (d *DashboardState) ApplyGitIdentitySave(identity client.GitIdentity, err e
 		open.saving = false
 		message := err.Error()
 		open.error = &message
+		open.form.RevealTop()
 		return
 	}
 	d.SetFailureNotice(l10n.F("Could not save the Git identity: %s", err))
@@ -301,6 +303,10 @@ func (d *DashboardState) resumeAfterGitIdentity(resume GitIdentityResume) {
 
 func (d *DashboardState) handleGitIdentityEvent(event tea.Msg, dialog GitIdentityDialog) DashboardAction {
 	if dialog.saving {
+		// The text still scrolls; nothing else may change until the save ends.
+		if gitIdentityScrolls(event) {
+			dialog.form.Handle(event)
+		}
 		d.lastEventConsumed = true
 		d.mode = ModeGitIdentity{&dialog}
 		return DashboardActionNone{}
@@ -332,6 +338,7 @@ func (d *DashboardState) handleGitIdentityEvent(event tea.Msg, dialog GitIdentit
 		}
 		dialog.saving = true
 		dialog.error = nil
+		dialog.form.RevealTop()
 		action := DashboardActionSaveGitIdentity{Name: dialog.name.String(), Email: dialog.email.String()}
 		d.mode = ModeGitIdentity{&dialog}
 		return action
@@ -346,42 +353,71 @@ func (d *DashboardState) handleGitIdentityEvent(event tea.Msg, dialog GitIdentit
 	return DashboardActionNone{}
 }
 
+// gitIdentityScrolls reports whether event is one that scrolls a form's body:
+// Page Up, Page Down or the wheel.
+func gitIdentityScrolls(event tea.Msg) bool {
+	switch event := event.(type) {
+	case tea.MouseWheelMsg:
+		return true
+	case tea.KeyPressMsg:
+		code := chat.KeyPressCode(event)
+		return code == tea.KeyPgUp || code == tea.KeyPgDown
+	}
+	return false
+}
+
 func renderGitIdentityDialog(frame *chat.Frame, area uv.Rectangle, dialog *GitIdentityDialog, surfaces *chat.FrameSurfaces) {
-	popup := centeredModal(frame, surfaces, 60, 12, area)
-	inner := chat.RectInner(popup, chat.Margin{Horizontal: 1, Vertical: 1})
-	form := &dialog.form
-	form.BeginFrame()
-	title := dismissibleModalTitle(&form.Form, popup, l10n.T("Set up Git identity"), chat.Title(true), !dialog.saving)
-	frame.RenderWidget(chat.Modal().WithTitle(title), popup)
-	row := func(offset, height int) uv.Rectangle {
-		return uv.Rect(inner.Min.X, inner.Min.Y+offset, inner.Dx(), min(height, max(inner.Dy()-offset, 0)))
+	var lines []chat.Line
+	switch {
+	case dialog.saving:
+		lines = []chat.Line{chat.StyledLine(l10n.T("Saving Git identity…"), chat.Muted()), chat.RawLine("")}
+	case dialog.error != nil:
+		// A short terminal cuts the text off at the bottom, so the reason comes first.
+		lines = append(dialogsMessageLines(*dialog.error, dialogsWarningStyle()), chat.RawLine(""))
 	}
-	frame.RenderWidget(
-		chat.NewParagraph(chat.RawText(gitIdentityExplanation.T())).
-			WithStyle(chat.Style{}.Foreground(chat.ThemePalette().Muted)).
-			WithWrap(chat.Wrap{Trim: true}),
-		row(0, 3),
-	)
+	lines = append(lines, chat.StyledLine(gitIdentityExplanation.T(), chat.Muted()), chat.RawLine(""))
+	text := dialogsParagraph(lines).WithWrap(chat.Wrap{Trim: false})
 	fields := []struct {
-		offset int
-		label  string
-		input  *chat.TextInput
-		id     GitIdentityControl
+		label string
+		input *chat.TextInput
+		id    GitIdentityControl
 	}{
-		{4, l10n.T("Name:"), &dialog.name, GitIdentityControlName},
-		{5, l10n.T("Email:"), &dialog.email, GitIdentityControlEmail},
+		{l10n.T("Name:"), &dialog.name, GitIdentityControlName},
+		{l10n.T("Email:"), &dialog.email, GitIdentityControlEmail},
 	}
+	popup := centeredModal(frame, surfaces, 60, popupHeight(&text, 60, 6, len(fields)+2, area), area)
+	inner := dialogsInner(popup)
+	form := &dialog.form
+	if inner.Dy() == 0 {
+		form.CancelPointer()
+		form.ResetGeometry()
+		return
+	}
+	// The fields follow the text and scroll with it, above the fixed buttons.
+	// Spare rows go between the text and the fields.
+	body := uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), inner.Dy()-1)
+	textRows := text.LineCount(inner.Dx())
+	fieldsTop := max(textRows, body.Dy()-1-len(fields))
 	// Both fields start one column after the wider label, whatever the
 	// language makes that.
 	fieldStart := 0
-	for _, field := range fields {
+	var focusedRow *chat.RowRange
+	for index, field := range fields {
 		fieldStart = max(fieldStart, chat.RawLine(field.label).Width()+1)
+		// Saving disables the buttons, which can move the focus to a field.
+		// That must not scroll the status away.
+		if !dialog.saving && form.IsFocused(field.id) {
+			focusedRow = &chat.RowRange{Start: fieldsTop + index, End: fieldsTop + index + 1}
+		}
 	}
-	for _, field := range fields {
-		rect := row(field.offset, 1)
+	form.BeginFrame()
+	title := dismissibleModalTitle(&form.Form, popup, l10n.T("Set up Git identity"), chat.Title(true), !dialog.saving)
+	viewport := renderScrollingModal(frame, form, popup, title, body, fieldsTop+len(fields), focusedRow)
+	renderViewportText(frame, viewport, text, 0, textRows)
+	for index, field := range fields {
+		rect := viewport.Row(fieldsTop+index, 1)
 		labelWidth := min(fieldStart, rect.Dx())
-		label := field.label + strings.Repeat(" ", max(fieldStart-chat.RawLine(field.label).Width(), 0))
-		frame.RenderWidget(chat.RawLine(label), uv.Rect(rect.Min.X, rect.Min.Y, labelWidth, rect.Dy()))
+		frame.RenderWidget(chat.RawLine(field.label), uv.Rect(rect.Min.X, rect.Min.Y, labelWidth, rect.Dy()))
 		chat.TextFieldRender(
 			frame,
 			uv.Rect(rect.Min.X+labelWidth, rect.Min.Y, rect.Dx()-labelWidth, rect.Dy()),
@@ -390,23 +426,7 @@ func renderGitIdentityDialog(frame *chat.Frame, area uv.Rectangle, dialog *GitId
 			field.id,
 		)
 	}
-	var status *chat.Line
-	if dialog.saving {
-		line := chat.StyledLine(l10n.T("Saving Git identity…"), chat.Muted())
-		status = &line
-	} else if dialog.error != nil {
-		line := chat.StyledLine(*dialog.error, chat.Style{}.Foreground(chat.ThemePalette().Warning))
-		status = &line
-	}
-	if status != nil {
-		frame.RenderWidget(*status, row(7, 1))
-	}
-	footerHeight := 0
-	if inner.Dy() > 0 {
-		footerHeight = 1
-	}
-	footer := uv.Rect(inner.Min.X, max(inner.Max.Y-1, 0), inner.Dx(), footerHeight)
-	form.RenderActions(frame, footer, []chat.ButtonSpec[GitIdentityControl]{
+	form.RenderActions(frame, uv.Rect(inner.Min.X, inner.Max.Y-1, inner.Dx(), 1), []chat.ButtonSpec[GitIdentityControl]{
 		{ID: GitIdentityControlSkip, Label: l10n.T("Skip"), Enabled: !dialog.saving},
 		{ID: GitIdentityControlSave, Label: l10n.T("Save"), Enabled: !dialog.saving},
 	})
