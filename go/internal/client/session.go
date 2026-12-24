@@ -63,6 +63,8 @@ type RelayAttachment struct {
 	Events         []core.RelayEvent                               `json:"events"`
 	ThroughOrdinal uint64                                          `json:"through_ordinal"`
 	ThroughDigest  string                                          `json:"through_digest"`
+	// Clock places the times in Events on this host's clock.
+	Clock core.WorkerClock `json:"-"`
 }
 
 func (v RelayAttachment) MarshalJSON() ([]byte, error) {

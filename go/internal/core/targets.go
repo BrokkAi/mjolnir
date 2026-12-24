@@ -5383,22 +5383,16 @@ func WorkspaceFor(template *TargetsTargetTemplate, sessionID string) (string, er
 	case TargetsTargetTemplateLocalBare:
 		return "", errors.New("local bare projects use their selected directory")
 	case TargetsTargetTemplateSshBare:
+		// Remote commands are single-quoted, so a literal tilde would name a
+		// directory called "~". A relative path starts at the login home for
+		// ssh and scp alike.
 		hostOS := template.SSH.hostOS()
-		if err := ValidateWorkspacePrefixFor(hostOS, template.WorkspacePrefix); err != nil {
-			return "", err
+		prefix, ok := WorkspacePrefixForSSH(hostOS, template.WorkspacePrefix)
+		if !ok {
+			return "", fmt.Errorf("workspace_prefix %s must name a directory below the login's home, such as ~/workspaces, or an absolute path below the root, without ..",
+				debugString(template.WorkspacePrefix))
 		}
-		// Interpret a leading "~/" as home-relative. Remote commands are
-		// single-quoted, so a literal tilde would name a directory called
-		// "~"; a relative path resolves against the login home for ssh and
-		// scp alike.
-		prefix := strings.TrimPrefix(template.WorkspacePrefix, "~/")
-		switch hostOS {
-		case SshHostOsPosix:
-			return strings.TrimRight(prefix, "/") + "/" + sessionID, nil
-		case SshHostOsWindows:
-			return TextForSSH(hostOS, JoinForSSH(hostOS, prefix, sessionID)), nil
-		}
-		panic("unclassified SSH host os " + string(hostOS))
+		return TextForSSH(hostOS, JoinForSSH(hostOS, prefix, sessionID)), nil
 	default:
 		// A container workspace is per session and recorded on the session
 		// record, so it is read with ContainerWorkspaceRoot instead.

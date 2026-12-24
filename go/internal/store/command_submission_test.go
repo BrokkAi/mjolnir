@@ -15,7 +15,7 @@ import (
 func TestCommandSubmissionDurableAcceptance(t *testing.T) {
 	const child = "MJ_TEST_COMMAND_SUBMISSION_DURABLE"
 	if _, ok := os.LookupEnv(child); !ok {
-		targets.NewIsolatedTest(targets.TestName("store", "TestCommandSubmissionDurableAcceptance")).Env(child, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("store", "TestCommandSubmissionDurableAcceptance")).Env(child, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()
@@ -230,7 +230,7 @@ func TestProjectedPromptAcceptanceSurvivesQueueRemoval(t *testing.T) {
 func TestAcceptedCommandRollbackAndReplay(t *testing.T) {
 	const child = "MJ_TEST_ACCEPTED_COMMAND_ROLLBACK"
 	if _, ok := os.LookupEnv(child); !ok {
-		targets.NewIsolatedTest(targets.TestName("store", "TestAcceptedCommandRollbackAndReplay")).Env(child, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("store", "TestAcceptedCommandRollbackAndReplay")).Env(child, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()
@@ -361,7 +361,7 @@ func TestAcceptedCommandRollbackAndReplay(t *testing.T) {
 func TestRolledBackTurnStaysDiscardedUntilReplayed(t *testing.T) {
 	const child = "MJ_TEST_ROLLED_BACK_TURN_TOMBSTONE"
 	if _, ok := os.LookupEnv(child); !ok {
-		targets.NewIsolatedTest(targets.TestName("store", "TestRolledBackTurnStaysDiscardedUntilReplayed")).Env(child, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("store", "TestRolledBackTurnStaysDiscardedUntilReplayed")).Env(child, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()
@@ -457,7 +457,7 @@ func TestRolledBackTurnStaysDiscardedUntilReplayed(t *testing.T) {
 func TestRestoredQueueWinsOverDiscardedUsage(t *testing.T) {
 	const child = "MJ_TEST_RESTORED_QUEUE_WINS"
 	if _, ok := os.LookupEnv(child); !ok {
-		targets.NewIsolatedTest(targets.TestName("store", "TestRestoredQueueWinsOverDiscardedUsage")).Env(child, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("store", "TestRestoredQueueWinsOverDiscardedUsage")).Env(child, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()
@@ -592,7 +592,7 @@ func TestRestoredQueueWinsOverDiscardedUsage(t *testing.T) {
 func TestRestoredQueuedConfigsClearOnlyTheirResults(t *testing.T) {
 	const child = "MJ_TEST_RESTORED_CONFIG_QUEUE"
 	if _, ok := os.LookupEnv(child); !ok {
-		targets.NewIsolatedTest(targets.TestName("store", "TestRestoredQueuedConfigsClearOnlyTheirResults")).Env(child, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("store", "TestRestoredQueuedConfigsClearOnlyTheirResults")).Env(child, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()

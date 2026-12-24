@@ -290,6 +290,7 @@ func ClipCatchUpPage(page RelayEventPage, previous *core.RelayCursor, frontier *
 			Events:         []core.RelayEvent{},
 			ThroughOrdinal: previous.Ordinal,
 			ThroughDigest:  previous.Digest,
+			Clock:          page.Clock,
 		}, nil
 	}
 	if page.ThroughOrdinal <= previous.Ordinal || len(page.Events) == 0 {
@@ -304,6 +305,7 @@ func ClipCatchUpPage(page RelayEventPage, previous *core.RelayCursor, frontier *
 			Events:         page.Events,
 			ThroughOrdinal: through.Ordinal,
 			ThroughDigest:  through.Digest,
+			Clock:          page.Clock,
 		}, nil
 	}
 
@@ -326,6 +328,7 @@ func ClipCatchUpPage(page RelayEventPage, previous *core.RelayCursor, frontier *
 		Events:         events,
 		ThroughOrdinal: reached.Ordinal,
 		ThroughDigest:  reached.Digest,
+		Clock:          page.Clock,
 	}, nil
 }
 

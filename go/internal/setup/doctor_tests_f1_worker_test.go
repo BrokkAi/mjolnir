@@ -177,7 +177,7 @@ func TestAppleContainerDoctorSmokeStartsStoppedServicesBeforeCreatingAContainer(
 			Env(child, "1").
 			Env("MJ_INSTANCE", "apple-container-doctor-smoke").
 			IsolatedStore(root).
-			Run()
+			Run(t)
 		return
 	}
 

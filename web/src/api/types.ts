@@ -127,6 +127,9 @@ export interface HostContainerSize {
   memory_bytes: number;
 }
 
+/** The setting a default container size came from. */
+export type ContainerSizeSource = 'bundle' | 'target' | 'remembered' | 'baseline';
+
 export interface HostContainerCapacity {
   total: HostContainerSize;
   reserved: HostContainerSize;
@@ -863,6 +866,8 @@ export interface ViewerTarget {
   container_capacity?: HostContainerCapacity;
   container_memory_hard_limit_reason?: string;
   default_resource_allocation?: SessionResourceAllocation;
+  /** Where `default_resource_allocation` came from. */
+  default_container_size_source?: ContainerSizeSource;
   runtime_missing?: boolean;
   default_candidate?: boolean;
   availability: AvailabilityVerdict;
@@ -907,6 +912,7 @@ export interface ViewerBundle {
   id: string;
   primary_repository: string;
   repositories: ViewerRepository[];
+  default_container_size?: HostContainerSize;
 }
 
 export interface ViewerReviewConfig {

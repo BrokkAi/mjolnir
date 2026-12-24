@@ -20,7 +20,7 @@ import (
 func TestWindowsProjectGitUsesPinnedHelperAndDoesNotPublish(t *testing.T) {
 	const marker = "MJ_TEST_PROJECT_GIT_PIN"
 	if os.Getenv(marker) == "" {
-		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	PinnedWorkerBinarySources.Set(&WorkerBinarySourceSnapshot{Entries: map[WorkerBinarySourceKey]WorkerBinarySourceResult{{Arch: "x86_64", Requirement: WorkerBinaryRequirementWindows}: {Availability: WorkerBinaryAvailabilityRemote{SHA256: strings.Repeat("a", 64)}}}})
@@ -101,7 +101,7 @@ func (e *projectDeadlineExecutor) CancellationRequestedWithoutDeadline() bool {
 func TestProjectPreparationDoesNotConsumeValidationDeadline(t *testing.T) {
 	const isolated = "MJ_TEST_SLOW_PROJECT_PREPARATION"
 	if os.Getenv(isolated) == "" {
-		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	data := []byte(core.WorkerBuildStamp())
@@ -158,7 +158,7 @@ func TestProjectInspectionDoesNotPrepareOnTransportFailure(t *testing.T) {
 func testProjectInspectionFailure(t *testing.T, missingPin bool) {
 	const isolated = "MJ_TEST_PROJECT_INSPECTION_FAILURE"
 	if os.Getenv(isolated) == "" {
-		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	entries := map[WorkerBinarySourceKey]WorkerBinarySourceResult{}

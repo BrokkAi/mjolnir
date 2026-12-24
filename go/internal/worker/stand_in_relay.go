@@ -1363,6 +1363,9 @@ func ServeLeasedRelayOn(lookup func(string) (string, bool), stdin io.Reader, std
 	// The queue files this connection last reported to a change wait.
 	var reportedQueue *[3][]byte
 	at := func(name string) string { return filepath.Join(root, name) }
+	// An assessment for the session's own connection to record. Until it has,
+	// a change wait reports an event the controller does not hold.
+	assessment := at("turn-assessment.json")
 	for {
 		request, err := core.ReadRelayFrame(input)
 		standInMust(err, "read a relay request")
@@ -1427,6 +1430,7 @@ func ServeLeasedRelayOn(lookup func(string) (string, bool), stdin io.Reader, std
 			}
 			deadline := time.Now().Add(2 * time.Second)
 			var queueChanged, guardianQueueChanged bool
+			latest := wait.AfterOrdinal
 			for {
 				if standInExists(at("worker-unreachable")) {
 					return
@@ -1435,7 +1439,10 @@ func ServeLeasedRelayOn(lookup func(string) (string, bool), stdin io.Reader, std
 				subagent := reportedQueue == nil || !standInSameQueue(reportedQueue[:2], queue[:2])
 				guardian := queue[2] != nil && (reportedQueue == nil || !standInSameQueue(reportedQueue[2:], queue[2:]))
 				reportedQueue = &queue
-				if subagent || guardian || !time.Now().Before(deadline) {
+				if standInExists(assessment) {
+					latest++
+				}
+				if subagent || guardian || latest != wait.AfterOrdinal || !time.Now().Before(deadline) {
 					queueChanged, guardianQueueChanged = subagent, guardian
 					break
 				}
@@ -1451,7 +1458,7 @@ func ServeLeasedRelayOn(lookup func(string) (string, bool), stdin io.Reader, std
 				RequestID:       request.RequestID,
 				ProtocolVersion: request.ProtocolVersion,
 				Body: core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadChangeObserved{
-					LatestOrdinal:        wait.AfterOrdinal,
+					LatestOrdinal:        latest,
 					StateDigest:          digest,
 					SubagentQueueChanged: queueChanged,
 					GuardianQueueChanged: guardianQueueChanged,
@@ -1653,6 +1660,11 @@ func ServeLeasedRelayOn(lookup func(string) (string, bool), stdin io.Reader, std
 			standInMust(os.Remove(completeClear), "remove the clear marker")
 			_, err := relay.RecordCommandCompleted("clear-request", core.RelayCommandOutcomeContextCleared{NativeSessionID: "replacement"})
 			standInMust(err, "complete the clear")
+		}
+		if standInExists(assessment) {
+			observed := standInReadJSON[core.TurnAssessment](assessment)
+			standInMust(relay.storeAssessment(observed), "record the turn assessment")
+			standInMust(os.Remove(assessment), "remove the recorded turn assessment")
 		}
 		startsClear := standInSubmits[core.RelayCommandClearContext](request.Request)
 		// This fake edits the state below, after the relay digested it, so

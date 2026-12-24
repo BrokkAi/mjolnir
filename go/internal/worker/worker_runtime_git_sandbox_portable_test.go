@@ -39,8 +39,14 @@ func gitSandboxTestRepositories(t *testing.T) gitSandboxRepositories {
 	return gitSandboxRepositories{base: base, clone: clone, worktree: worktree}
 }
 
-func gitSandboxTestSandbox(gitRoots, directories []string) *gitHarnessSandbox {
-	return &gitHarnessSandbox{directories: directories, gitRoots: gitRoots, approvedRoots: slices.Clone(gitRoots)}
+// gitSandboxTestInput is what a launch knows about its directories before it
+// looks its Git directories up.
+type gitSandboxTestInput struct {
+	directories, gitRoots, approvedRoots []string
+}
+
+func gitSandboxTestSandbox(gitRoots, directories []string) *gitSandboxTestInput {
+	return &gitSandboxTestInput{directories: directories, gitRoots: gitRoots, approvedRoots: slices.Clone(gitRoots)}
 }
 
 func TestGitDirectoriesResolveFromACloneASubdirectoryAndALinkedWorktree(t *testing.T) {
@@ -61,7 +67,7 @@ func TestGitDirectoriesResolveFromACloneASubdirectoryAndALinkedWorktree(t *testi
 		filepath.Join(repositories.base, "missing"),
 		"relative",
 	}
-	targets := resolveGitSandboxTargets(roots, roots)
+	targets := resolveGitSandboxTargets(roots, roots, func(string) {})
 	// The scratch directory may itself sit inside a repository; the plain
 	// directory resolves to that one, which is not under test.
 	targets = slices.DeleteFunc(targets, func(target gitSandboxTarget) bool {

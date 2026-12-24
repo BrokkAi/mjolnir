@@ -88,7 +88,7 @@ func TestProbingStoppingAndClosingARootWithAnOldWorkerRunTheRootsControlWorker(t
 			Env("MJ_INSTANCE", "issue-816ca1d77-old-root").
 			Env(child, "1").
 			Env("MJ_WORKER_BINARY", current).
-			Run()
+			Run(t)
 		return
 	}
 	directory := t.TempDir()
@@ -172,7 +172,7 @@ func TestInstallingAWorkerBinaryCreatesAMissingWorkerRoot(t *testing.T) {
 			Env(child, "1").
 			Env("MJ_WORKER_BINARY", current).
 			IsolatedStore(directory).
-			Run()
+			Run(t)
 		return
 	}
 	directory := t.TempDir()
@@ -218,7 +218,7 @@ func TestAClosePlanStagesTheControlWorkerItselfOnAFreshBareTarget(t *testing.T) 
 			Env("MJ_INSTANCE", "issue-816ca1d77-fresh-close").
 			Env(child, "1").
 			Env("MJ_WORKER_BINARY", current).
-			Run()
+			Run(t)
 		return
 	}
 	directory := t.TempDir()
@@ -320,7 +320,7 @@ func TestAControlWorkerInstallWaitsWithoutHoldingAdmissionAndACancelEndsIt(t *te
 			Env("MJ_INSTANCE", "issue-1573-control-admission").
 			Env(child, "1").
 			Env("MJ_WORKER_BINARY", current).
-			Run()
+			Run(t)
 		return
 	}
 	directory := t.TempDir()
@@ -441,7 +441,7 @@ func inIsolatedStoreWithWorker(t *testing.T, test, workerScript string) bool {
 		Env("MJ_INSTANCE", "control-staging").
 		Env(child, "1").
 		Env("MJ_WORKER_BINARY", current).
-		Run()
+		Run(t)
 	return true
 }
 
@@ -507,7 +507,7 @@ func TestStatus78StagesTheControlWorkerAndRerunsOnce(t *testing.T) {
 				Env("MJ_CONTROL_STAGING_CHILD", "1").
 				Env(serves, marker).
 				Env("MJ_WORKER_BINARY", current).
-				Run()
+				Run(t)
 			continue
 		}
 		if os.Getenv(serves) != marker {
@@ -578,7 +578,7 @@ func TestProbingAWorkerInstallsTheControlWorkerItself(t *testing.T) {
 			Env("MJ_INSTANCE", "issue-816ca1d77-probe-stages").
 			Env(child, "1").
 			Env("MJ_WORKER_BINARY", current).
-			Run()
+			Run(t)
 		return
 	}
 	directory := t.TempDir()

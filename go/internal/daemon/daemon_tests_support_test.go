@@ -338,16 +338,7 @@ func runIsolatedChild(t *testing.T, test *targets.IsolatedTest) {
 		t.Fatal(err)
 	}
 	test.Env("MJ_TEST_FENCE_READ_WORKER", executable)
-	var output core.ProcessOutput
-	func() {
-		defer func() {
-			if recovered := recover(); recovered != nil {
-				t.Fatalf("%v", recovered)
-			}
-		}()
-		output = test.Run()
-	}()
-	report := string(output.Stdout)
+	report := string(test.Run(t).Stdout)
 	if index := strings.Index(report, "--- SKIP: "+t.Name()+" "); index >= 0 {
 		lines := strings.Split(strings.TrimSpace(report[:index]), "\n")
 		reason := strings.TrimSpace(lines[len(lines)-1])

@@ -223,7 +223,12 @@ func (p *PreparedWorkerBinary) Close() {
 		p.cleanupNeeded = false
 	}
 	if p.cleanupNeeded {
-		if _, err := targets.ExecuteChecked(core.NewShutdownOnly(p.executor), p.cleanup); err != nil {
+		_, err := targets.ExecuteChecked(core.NewShutdownOnly(p.executor), p.cleanup)
+		switch {
+		case errors.Is(err, core.ErrOperationCancelled):
+			// The next preparation sweeps private pins left by shutdown.
+			slog.Debug("worker binary staging cleanup cancelled", "staging", p.name)
+		case err != nil:
 			slog.Warn("worker binary staging cleanup failed", "error", err.Error(), "staging", p.name)
 		}
 		p.cleanupNeeded = false

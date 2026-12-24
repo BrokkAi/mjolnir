@@ -57,12 +57,7 @@ func groupDRunIsolated(t *testing.T, test string, env map[string]string) {
 	for name, value := range env {
 		isolated.Env(name, value)
 	}
-	// IsolatedTest.Run panics on a failing child; Output lets the failure
-	// belong to this test alone.
-	output := isolated.IsolatedStore(t.TempDir()).Output()
-	if output.Status == nil || !output.Status.Success() {
-		t.Fatalf("isolated %s failed\nstdout:\n%s\nstderr:\n%s", test, output.Stdout, output.Stderr)
-	}
+	isolated.IsolatedStore(t.TempDir()).Run(t)
 }
 
 // groupDPaused runs body as Rust's `start_paused = true` test: in a

@@ -302,8 +302,8 @@ The setting is the same for every profile and harness that uses the runtime:
 - If a directory's file system does not respond, such as a network mount that
   is down, the session does not start. The error names the directory. Restore
   the file system, or remove the directory from the setting.
-- Grok Build and the npm version of Muse take a single directory, so they
-  cannot use the setting. Mjolnir says so.
+- Grok Build, Copilot and the npm version of Muse take a single directory, so
+  they cannot use the setting. Mjolnir says so.
 - A runtime with `permissions = "yolo"` does not limit writes, so it ignores
   the setting.
 - Agents treat these directories as extra workspaces and may load instructions
@@ -312,9 +312,9 @@ The setting is the same for every profile and harness that uses the runtime:
 A container sees only the directories you attach to it, so container runtimes
 do not take `writable_paths`. [Attach the directory](/containers/) instead.
 
-A Codex profile can also allow paths in its `config.toml`. Those name
+A profile can also allow paths in the harness's own settings. Those name
 directories on this machine, so only `bare` runtimes on `local` use them. See
-[Paths in a Codex profile](/profiles/#paths-in-a-codex-profile).
+[Paths in a profile](/profiles/#paths-in-a-profile).
 
 ## Container targets
 

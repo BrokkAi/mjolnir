@@ -178,7 +178,7 @@ func TestWarmingPinsTheSourcesForTheNextDaemonWithoutTakingItsSnapshot(t *testin
 			Env(child, "1").
 			Env("MJ_WORKER_DIR", workers).
 			EnvRemove("MJ_WORKER_BINARY").
-			Run()
+			Run(t)
 		return
 	}
 	source := filepath.Join(os.Getenv("MJ_WORKER_DIR"), "mj-worker-x86_64-unknown-linux-musl")
@@ -242,7 +242,7 @@ func TestPinningLogsEachSelectedWorkerWithItsSourceAndBuild(t *testing.T) {
 		targets.NewIsolatedTest(targets.TestName(testsModule, "TestPinningLogsEachSelectedWorkerWithItsSourceAndBuild")).
 			Env(child, "1").
 			IsolatedStore(root).
-			Run()
+			Run(t)
 		return
 	}
 	directory := t.TempDir()
@@ -306,7 +306,7 @@ func TestDownloadsRejectStaleBuildsEvenWithTheExpectedChecksum(t *testing.T) {
 			IsolatedStore(directory).
 			Env("MJ_INSTANCE", "issue-1138-download").
 			Env(child, "1").
-			Run()
+			Run(t)
 		return
 	}
 	body := []byte(strings.Repeat("x", 150_000) + strings.Replace(core.WorkerBuildStamp(), core.PackageVersion, "3.3.0", 1))
@@ -365,7 +365,7 @@ func TestDownloadsRejectStaleBuildsEvenWithTheExpectedChecksum(t *testing.T) {
 func TestCancelledCallerDoesNotWaitForAnotherWorkerDownload(t *testing.T) {
 	const child = "MJ_DOWNLOAD_NO_GATE_CHILD"
 	if os.Getenv(child) == "" {
-		targets.NewIsolatedTest(targets.TestName(testsModule, t.Name())).IsolatedStore(t.TempDir()).Env(child, "1").Run()
+		targets.NewIsolatedTest(targets.TestName(testsModule, t.Name())).IsolatedStore(t.TempDir()).Env(child, "1").Run(t)
 		return
 	}
 	started := make(chan struct{})
@@ -424,7 +424,7 @@ func TestWarmURLPinRejectsCorruptionWithValidStamp(t *testing.T) {
 	const child = "MJ_CORRUPT_URL_PIN_CHILD"
 	if os.Getenv(child) == "" {
 		targets.NewIsolatedTest(targets.TestName(testsModule, t.Name())).
-			IsolatedStore(t.TempDir()).Env(child, "1").Run()
+			IsolatedStore(t.TempDir()).Env(child, "1").Run(t)
 		return
 	}
 	original := []byte("original worker bytes" + core.WorkerBuildStamp())
@@ -862,7 +862,7 @@ func TestStartingAWorkerUsesPrivateLogsWithoutTouchingIncumbentFiles(t *testing.
 		targets.NewIsolatedTest(targets.TestName(testsModule, "TestStartingAWorkerUsesPrivateLogsWithoutTouchingIncumbentFiles")).
 			IsolatedStore(directory).
 			Env(child, "1").
-			Run()
+			Run(t)
 		return
 	}
 	writer := store.InstallIsolatedTestWriter()

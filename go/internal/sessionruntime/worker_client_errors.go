@@ -16,6 +16,8 @@ type RelayEventPage struct {
 	Events         []core.RelayEvent
 	ThroughOrdinal uint64
 	ThroughDigest  string
+	// Clock places the times in Events on this host's clock.
+	Clock core.WorkerClock
 }
 
 // RelayCatchUp is the first page of a catch-up and the fixed frontier it

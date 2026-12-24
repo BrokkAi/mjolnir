@@ -85,11 +85,30 @@ type relayPipelineSlot struct {
 	operation string
 }
 
-// relayFrameRead is one frame, or why there is none.
+// relayFrameRead is one frame, or why there is none, and when it was read.
 type relayFrameRead struct {
-	line string
-	ok   bool
-	err  error
+	line       string
+	ok         bool
+	err        error
+	receivedMs int64
+}
+
+// RelayReply is one reply of a pipeline. The worker made it between sentMs,
+// just before the pipeline was written, and receivedMs, when this reply had
+// been read. Both are this host's clock. How long the replies after it take
+// does not count.
+type RelayReply struct {
+	async.Result[core.RelayResponsePayload]
+	sentMs, receivedMs int64
+}
+
+// workerClock is the clock of a worker that read workerMs while it made this
+// reply.
+func (r *RelayReply) workerClock(workerMs *int64) core.WorkerClock {
+	if workerMs == nil {
+		return core.WorkerClock{}
+	}
+	return core.NewWorkerClock(r.sentMs, *workerMs, r.receivedMs)
 }
 
 // relayWriteFrames writes frames to a relay proxy's stdin. A failed write is a
@@ -110,9 +129,9 @@ func relayWriteFrames(input io.Writer, frames []byte, kind ExchangeKind) error {
 // format. A framed rejection belongs to its slot; transport or framing
 // failure invalidates the entire connection, including all outstanding
 // replies.
-func (c *RelayClient) CallMany(ctx context.Context, requests []core.RelayRequest) ([]async.Result[core.RelayResponsePayload], error) {
+func (c *RelayClient) CallMany(ctx context.Context, requests []core.RelayRequest) ([]RelayReply, error) {
 	if len(requests) == 0 {
-		return []async.Result[core.RelayResponsePayload]{}, nil
+		return []RelayReply{}, nil
 	}
 	if c.abandoned != nil {
 		return nil, errors.New(*c.abandoned)
@@ -159,8 +178,13 @@ func (c *RelayClient) CallMany(ctx context.Context, requests []core.RelayRequest
 	if input == nil {
 		return nil, errors.New("relay proxy stdin is closed")
 	}
+	// Nothing is on the wire yet, so the connection stays usable.
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("relay pipeline cancelled: %w", err)
+	}
 	sessionID := c.sessionID
 	protocolVersion := c.protocolVersion
+	sentMs := core.EpochMillis()
 	// The sequential worker writes each reply before reading the next
 	// request. Drain concurrently so bounded pipes cannot block both ends.
 	written := make(chan error, 1)
@@ -174,13 +198,13 @@ func (c *RelayClient) CallMany(ctx context.Context, requests []core.RelayRequest
 		defer c.inflight.Done()
 		for range slots {
 			line, ok, err := ReadBoundedFrame(context.Background(), output, ExchangeKindCall)
-			reads <- relayFrameRead{line: line, ok: ok, err: err}
+			reads <- relayFrameRead{line: line, ok: ok, err: err, receivedMs: core.EpochMillis()}
 			if err != nil || !ok {
 				return
 			}
 		}
 	}()
-	replies, err := collectPipelineReplies(ctx, slots, sessionID, protocolVersion, reads, written)
+	replies, err := collectPipelineReplies(ctx, slots, sessionID, protocolVersion, sentMs, reads, written)
 	if err != nil {
 		c.abandoned = relayAbandoned("relay connection abandoned after pipeline failure: " + err.Error())
 		return nil, err
@@ -192,8 +216,8 @@ func relayAbandoned(reason string) *string { return &reason }
 
 // collectPipelineReplies is the read half of CallMany: one reply per slot, in
 // order, each within its own budget.
-func collectPipelineReplies(ctx context.Context, slots []relayPipelineSlot, sessionID string, protocolVersion uint32, reads <-chan relayFrameRead, written <-chan error) ([]async.Result[core.RelayResponsePayload], error) {
-	replies := make([]async.Result[core.RelayResponsePayload], 0, len(slots))
+func collectPipelineReplies(ctx context.Context, slots []relayPipelineSlot, sessionID string, protocolVersion uint32, sentMs int64, reads <-chan relayFrameRead, written <-chan error) ([]RelayReply, error) {
+	replies := make([]RelayReply, 0, len(slots))
 	writing := written
 	for _, slot := range slots {
 		// Only this slot's wait counts against its budget. An earlier cold
@@ -249,7 +273,10 @@ func collectPipelineReplies(ctx context.Context, slots []relayPipelineSlot, sess
 		if err != nil && !errors.As(err, &rejected) {
 			return nil, fmt.Errorf("invalid relay pipeline response: %s", err.Error())
 		}
-		replies = append(replies, async.Result[core.RelayResponsePayload]{Value: payload, Err: err})
+		replies = append(replies, RelayReply{
+			Result: async.Result[core.RelayResponsePayload]{Value: payload, Err: err},
+			sentMs: sentMs, receivedMs: got.receivedMs,
+		})
 	}
 	if writing != nil {
 		select {

@@ -30,7 +30,7 @@ func TestConnectingToAnAbsentWorkerNeverReadsTheProjection(t *testing.T) {
 		targets.NewIsolatedTest(targets.TestName("session_manager::tests", "TestConnectingToAnAbsentWorkerNeverReadsTheProjection")).
 			Env(child, "1").
 			IsolatedStore(t.TempDir()).
-			Run()
+			Run(t)
 		return
 	}
 	ctx := context.Background()
@@ -77,7 +77,7 @@ func TestSubmittingDoesNotCatchTheProjectionUpUntilAsked(t *testing.T) {
 		targets.NewIsolatedTest(targets.TestName("session_manager::tests", "TestSubmittingDoesNotCatchTheProjectionUpUntilAsked")).
 			Env(child, "1").
 			IsolatedStore(t.TempDir()).
-			Run()
+			Run(t)
 		return
 	}
 	ctx := context.Background()

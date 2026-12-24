@@ -398,7 +398,7 @@ func TestAClaimedSpawnRecoversWhenTheDaemonVanishes(t *testing.T) {
 	if _, err := endpoint.Complete(subagentsTestDone("claimed-spawn")); err != nil {
 		t.Fatal(err)
 	}
-	if err := endpoint.acknowledgeReplies([]string{"claimed-spawn"}, false); err != nil {
+	if err := endpoint.acknowledgeReplies([]string{"claimed-spawn"}); err != nil {
 		t.Fatal(err)
 	}
 	func() {

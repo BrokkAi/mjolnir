@@ -11,7 +11,7 @@ import (
 func TestToolDetailBackfillResumesSparseHistoryAndDrainsOnlyPendingSessions(t *testing.T) {
 	const child = "MJ_TEST_TOOL_DETAIL_BACKFILL"
 	if _, ok := os.LookupEnv(child); !ok {
-		targets.NewIsolatedTest(targets.TestName("database::tests", t.Name())).Env(child, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("database::tests", t.Name())).Env(child, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	path := DatabasePath()

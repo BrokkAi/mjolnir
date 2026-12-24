@@ -1279,7 +1279,7 @@ func TestWorkerURLOverridePrecedesBuildPinAndValidatesChecksum(t *testing.T) {
 				}
 				test = test.Env("MJ_WORKER_SHA256", checksum)
 			}
-			test.Run()
+			test.Run(t)
 		}
 		return
 	}

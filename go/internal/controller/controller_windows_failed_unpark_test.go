@@ -14,7 +14,6 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
-	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
@@ -63,7 +62,7 @@ func TestFailedUnparkWindowsLiveOrUnknownSkipsEvidence(t *testing.T) {
 			backend := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "windows", Os: core.SshHostOsWindows}}
 			executor := &failedWakeReadOnlyExecutor{liveness: liveness}
 			controller := &Controller{}
-			err := controller.settleFailedUnpark(context.Background(), nil, "session", errors.New("connection failed"), controller, nil, nil, workerlaunch.StagedWorkerProfile{}, executor, backend, "worker")
+			_, err := controller.settleFailedUnpark(context.Background(), nil, "session", failedWakeBoot{}, errors.New("connection failed"), executor, backend, "worker")
 			if err == nil || executor.reads != 0 || executor.platforms != 0 {
 				t.Fatalf("err=%v reads=%d platforms=%d", err, executor.reads, executor.platforms)
 			}
@@ -104,7 +103,7 @@ func failedUnparkWindowsEvidence(t *testing.T, present bool) {
 	backend := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "windows", Os: core.SshHostOsWindows}}
 	executor := &failedWakeReadOnlyExecutor{present: present, liveness: "dead", launchID: owner.OperationID()}
 	fenced := newFenceFixtureExecutor(t, executor)
-	err = controller.settleFailedUnpark(ctx, owner, core.LatchRelaySession, errors.New("connection failed"), &controller, nil, nil, workerlaunch.StagedWorkerProfile{}, fenced, backend, "worker")
+	_, err = controller.settleFailedUnpark(ctx, owner, core.LatchRelaySession, failedWakeBoot{ID: owner.OperationID()}, errors.New("connection failed"), fenced, backend, "worker")
 	if err == nil || executor.reads != 1 || downloads.Load() != 0 || (!present && !strings.Contains(logs.String(), "could not read the failed wake's worker exit record")) {
 		t.Fatalf("error=%v reads=%d downloads=%d logs=%s", err, executor.reads, downloads.Load(), logs.String())
 	}
@@ -158,7 +157,7 @@ func TestFailedUnparkWithTruncatedExitRollsBack(t *testing.T) {
 	target := controller.State.Sessions.Index(core.LatchRelaySession).Target
 	requireNoError(t, store.BeginSessionUnpark(ctx, core.LatchRelaySession, &store.WorkerRestartIntent{OperationID: owner.OperationID(), Target: target}, nil, nil))
 	backend := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare}
-	err = controller.settleFailedUnpark(ctx, owner, core.LatchRelaySession, errors.New("connection failed"), &controller, nil, nil, workerlaunch.StagedWorkerProfile{}, truncatedWakeEvidenceExecutor{}, backend, "worker")
+	_, err = controller.settleFailedUnpark(ctx, owner, core.LatchRelaySession, failedWakeBoot{ID: owner.OperationID()}, errors.New("connection failed"), truncatedWakeEvidenceExecutor{}, backend, "worker")
 	if err == nil || strings.Contains(err.Error(), "unpark remains pending") {
 		t.Fatalf("error=%v", err)
 	}
@@ -188,7 +187,7 @@ func TestFailedUnparkFenceReadFailureKeepsIntent(t *testing.T) {
 	requireNoError(t, store.BeginSessionUnpark(ctx, core.LatchRelaySession, &store.WorkerRestartIntent{OperationID: owner.OperationID(), Target: target}, nil, nil))
 	backend := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "windows", Os: core.SshHostOsWindows}}
 	executor := &failedWakeReadOnlyExecutor{liveness: "dead", layoutStatus: 2}
-	err = controller.settleFailedUnpark(ctx, owner, core.LatchRelaySession, errors.New("connection failed"), &controller, nil, nil, workerlaunch.StagedWorkerProfile{}, executor, backend, "worker")
+	_, err = controller.settleFailedUnpark(ctx, owner, core.LatchRelaySession, failedWakeBoot{ID: owner.OperationID()}, errors.New("connection failed"), executor, backend, "worker")
 	if err == nil || !strings.Contains(err.Error(), "read the worker launch fence") {
 		t.Fatalf("error=%v", err)
 	}

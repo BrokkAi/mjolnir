@@ -50,7 +50,7 @@ func TestAFailedStagingLeavesAWorkerThatReadsTheSettingsBesideIt(t *testing.T) {
 			Env(marker, "1").
 			Env("MJ_WORKER_BINARY", core.FakeWorkerDispatcher()).
 			IsolatedStore(t.TempDir()).
-			Run()
+			Run(t)
 		return
 	}
 	writer := store.InstallIsolatedTestWriter()

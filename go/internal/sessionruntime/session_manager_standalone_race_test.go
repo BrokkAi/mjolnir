@@ -206,7 +206,7 @@ func isolatedProjectionChild(t *testing.T, marker string) bool {
 	targets.NewIsolatedTest(targets.TestName("session_manager::tests", t.Name())).
 		Env(marker, "1").
 		IsolatedStore(t.TempDir()).
-		Run()
+		Run(t)
 	return false
 }
 

@@ -61,7 +61,7 @@ func TestPermitPublishesDistinctBoots(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	const marker = "MJ_TWO_FENCED_BOOTS"
 	if os.Getenv(marker) == "" {
-		targets.NewIsolatedTest(targets.TestName("daemon::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("daemon::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	installIsolatedWriter(t)

@@ -644,7 +644,7 @@ func bytes32(value byte) [32]byte {
 // Hard-won: f75e023e0: thread-local log capture raced the global callsite cache in parallel tests.
 func TestADisabledProfileRetriesAFailureOnlyWhenRequestedAgain(t *testing.T) {
 	log := core.NewCapturedLog()
-	if !targets.GlobalLogInIsolatedChild("profile_catalog::tests", "TestADisabledProfileRetriesAFailureOnlyWhenRequestedAgain", t.TempDir(), log) {
+	if !targets.GlobalLogInIsolatedChild(t, "profile_catalog::tests", "TestADisabledProfileRetriesAFailureOnlyWhenRequestedAgain", t.TempDir(), log) {
 		return
 	}
 	catalogTest(t, func(t *testing.T, shutdown context.Context) {
