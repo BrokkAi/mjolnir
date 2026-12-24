@@ -592,13 +592,7 @@ func Classify(facts *ActivityFacts) ActivityState {
 // harness started, or a tool it is still running, is live — which is why
 // this reads the classified state rather than that flag.
 func HasWorkInFlight(facts *ActivityFacts) bool {
-	return QuietAt(facts, EpochMillis()).WorkInFlight()
-}
-
-// HasWorkInFlightAt is HasWorkInFlight at a given time, for callers and
-// tests that hold a clock.
-func HasWorkInFlightAt(facts *ActivityFacts, nowMs int64) bool {
-	return QuietAt(facts, nowMs).WorkInFlight()
+	return QuietOf(facts).WorkInFlight()
 }
 
 // QuietKind names a Quiet variant.
@@ -659,7 +653,7 @@ const (
 	quietBackground      QuietReason = "background work"
 )
 
-func QuietAt(facts *ActivityFacts, nowMs int64) Quiet {
+func QuietOf(facts *ActivityFacts) Quiet {
 	no := func(reason QuietReason) Quiet { return Quiet{Kind: QuietNo, NoReason: reason} }
 	if facts.Execution == RelayExecutionStateClosed {
 		return Quiet{Kind: QuietYes}
@@ -758,11 +752,6 @@ func SubmitBlockers(facts *ActivityFacts) []string {
 // judgment, unlike in HasWorkInFlight, which asks whether killing the worker
 // loses work.
 func DriverPresent(facts *ActivityFacts) bool {
-	return DriverPresentAt(facts, EpochMillis())
-}
-
-// DriverPresentAt is the driver predicate at a caller-supplied instant.
-func DriverPresentAt(facts *ActivityFacts, nowMs int64) bool {
 	state := Classify(facts)
 	return state.Kind == ActivityStateGoal ||
 		state.HasWorkInFlight() ||
@@ -776,7 +765,7 @@ func DriverPresentAt(facts *ActivityFacts, nowMs int64) bool {
 // caller already holding a barrier asks HasWorkInFlight to learn whether
 // anything *else* is running.
 func IsQuiet(facts *ActivityFacts) bool {
-	return QuietAt(facts, EpochMillis()).IsYes()
+	return QuietOf(facts).IsYes()
 }
 
 // SafeToReplace reports whether a controller may replace this worker without
@@ -946,7 +935,7 @@ func (v IdleVerdict) Reasons() []string {
 }
 
 // IdleFor decides whether the worker may be stopped or held for a barrier.
-func IdleFor(facts *ActivityFacts, context *IdleContext, nowMs int64) IdleVerdict {
+func IdleFor(facts *ActivityFacts, context *IdleContext) IdleVerdict {
 	adjusted := *facts
 	if context.QueuedPromptsTolerated {
 		adjusted.QueuedCommands = 0
@@ -1026,8 +1015,8 @@ func IdleFor(facts *ActivityFacts, context *IdleContext, nowMs int64) IdleVerdic
 		}
 		return verdict
 	}
-	quiet := QuietAt(facts, nowMs)
-	// QuietAt reports work ahead of a held barrier. Admission needs both:
+	quiet := QuietOf(facts)
+	// QuietOf reports work ahead of a held barrier. Admission needs both:
 	// refreshing the provider inventory cannot release someone else's barrier.
 	if facts.CheckpointBarrier && !quiet.IsYes() {
 		barrier("a checkpoint barrier is held")
@@ -1102,11 +1091,11 @@ func ReservationBarrier(accepted RelayCommand, protocolVersion uint32) RelayComm
 	}
 }
 
-// SafeToReplaceFor is IdleFor at the current time, for a caller that has no
-// instant of its own. Prefer passing the instant of the surrounding decision.
+// SafeToReplaceFor reports whether IdleFor finds the session idle for this
+// replacement.
 func SafeToReplaceFor(facts *ActivityFacts, harness HarnessKind, replacement WorkerReplacement) bool {
 	context := NewIdleContext(harness, replacement)
-	return IdleFor(facts, &context, EpochMillis()).IsIdle()
+	return IdleFor(facts, &context).IsIdle()
 }
 
 // LegacyAntigravityWorker reports a worker that predates Antigravity task
@@ -1152,7 +1141,7 @@ func NewMoveIdleContext(harness HarnessKind, purpose MovePurpose) IdleContext {
 // exactly when SafeToReplaceFor is true, because both are IdleFor.
 func ReplacementBlockers(facts *ActivityFacts, harness HarnessKind, replacement WorkerReplacement) []string {
 	context := NewIdleContext(harness, replacement)
-	return IdleFor(facts, &context, EpochMillis()).Reasons()
+	return IdleFor(facts, &context).Reasons()
 }
 
 // CheckpointBlocker says why provider-owned work rules out a routine

@@ -322,14 +322,14 @@ func TestAWorkersImminentTurnSurvivesClockSkew(t *testing.T) {
 				t.Fatalf("skew %v, imminent %v: observation = %+v", skew, imminent, observation)
 			}
 			upgrade := core.NewIdleContext(core.HarnessKindClaude, core.WorkerReplacementAutomaticUpgrade)
-			if idle := attachment.State.Get().IdleFor(&upgrade, core.EpochMillis()).IsIdle(); idle == imminent {
+			if idle := attachment.State.Get().IdleFor(&upgrade).IsIdle(); idle == imminent {
 				t.Fatalf("skew %v, imminent %v: replaceable = %v", skew, imminent, idle)
 			}
 			want := core.DashboardIdleIdle
 			if imminent {
 				want = core.DashboardIdleBusy
 			}
-			if got := attachment.State.Get().DashboardIdle(core.HarnessKindClaude, core.EpochMillis()); got.State != want {
+			if got := attachment.State.Get().DashboardIdle(core.HarnessKindClaude); got.State != want {
 				t.Fatalf("skew %v, imminent %v: dashboard = %+v", skew, imminent, got)
 			}
 		}

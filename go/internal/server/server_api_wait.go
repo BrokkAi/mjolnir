@@ -278,7 +278,7 @@ func waitForTurn(ctx context.Context, state *serverState, sessionID string, requ
 				return WaitResponse{}, err
 			}
 			now := core.EpochMillis()
-			observation = buildObservationAt(&snapshot, viewerSession, live, durable, startStatus, now)
+			observation = buildObservation(&snapshot, viewerSession, live, durable, startStatus)
 			if childReport != nil {
 				observation.WorkLiveness = childLiveness
 				observation.ApplySubagentReport(childReport.HasHandback, &childReport.Report, now)
@@ -512,17 +512,6 @@ func buildObservation(
 	durable *TurnState,
 	startStatus sessionruntime.StartStatus,
 ) sessionruntime.WaitObservation {
-	return buildObservationAt(snapshot, session, live, durable, startStatus, core.EpochMillis())
-}
-
-func buildObservationAt(
-	snapshot *ViewerSnapshot,
-	session *ViewerSession,
-	live *client.ManagedSessionView,
-	durable *TurnState,
-	startStatus sessionruntime.StartStatus,
-	nowMs int64,
-) sessionruntime.WaitObservation {
 	var launchFailure *ViewerLaunchFailure
 	if session.Lifecycle != sessionruntime.ViewerLifecycleCategoryLive {
 		launchFailure = launchFailureFor(snapshot, session.ID)
@@ -579,7 +568,7 @@ func buildObservationAt(
 		if live.Connected {
 			operational := worker.Operational.Get()
 			observation.Activity = operational.ActivityState()
-			dash := operational.DashboardIdle(core.HarnessKind(session.HarnessKind), nowMs)
+			dash := operational.DashboardIdle(core.HarnessKind(session.HarnessKind))
 			state := dash.State
 			observation.DashboardIdle = &state
 		} else {

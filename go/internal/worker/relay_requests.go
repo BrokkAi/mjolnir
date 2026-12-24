@@ -1192,7 +1192,7 @@ func (r *DurableRelay) workerIdleVerdict(suspend bool, preparation core.HarnessP
 	context = r.workerIdleContext(context, ignoreBarrier)
 	state := r.OperationalState()
 	state.HarnessPreparation = preparation
-	return state.IdleFor(&context, core.EpochMillis())
+	return state.IdleFor(&context)
 }
 
 // Both kinds of Move use the same private worker observations. A source

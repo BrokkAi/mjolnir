@@ -406,7 +406,7 @@ func sessionUnreachable(record *core.SessionRecord, view *wiretypes.RuntimeSessi
 	return view != nil && client.RelayConnectivityOf(view.Connected, view.Operational != nil, view.Error) == client.RelayUnreachable
 }
 
-func ownDashboardIdle(runtimeArg *wiretypes.RuntimeProjection, id string, record *core.SessionRecord, lifecycle *wiretypes.RuntimeLifecycleKind, nowMs int64) core.DashboardIdleResult {
+func ownDashboardIdle(runtimeArg *wiretypes.RuntimeProjection, id string, record *core.SessionRecord, lifecycle *wiretypes.RuntimeLifecycleKind) core.DashboardIdleResult {
 	if _, transitioning := transitionKind(record, lifecycle, runtimeArg.Moves.GetShared(id)); transitioning {
 		return core.DashboardIdleResult{State: core.DashboardIdleUnknown}
 	}
@@ -416,7 +416,7 @@ func ownDashboardIdle(runtimeArg *wiretypes.RuntimeProjection, id string, record
 	if record.State == core.SessionStateRunning {
 		view := runtimeArg.Sessions.GetShared(id)
 		if view != nil && view.Connected && view.Operational != nil {
-			return view.Operational.Get().DashboardIdle(record.HarnessKind, nowMs)
+			return view.Operational.Get().DashboardIdle(record.HarnessKind)
 		}
 	}
 	return core.DashboardIdleResult{State: core.DashboardIdleUnknown}
@@ -703,7 +703,7 @@ func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previo
 			if kind, ok := lifecycles[id]; ok {
 				lifecycle = &kind
 			}
-			dashboard := ownDashboardIdle(runtimeArg, id, record, lifecycle, nowMs)
+			dashboard := ownDashboardIdle(runtimeArg, id, record, lifecycle)
 			view := runtimeArg.Sessions.GetShared(id)
 			var live *core.RelayOperationalState
 			if view != nil && view.Operational != nil {

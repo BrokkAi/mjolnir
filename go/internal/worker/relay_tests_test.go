@@ -7162,7 +7162,7 @@ func TestCapacityRetryInterruptIsLocalUntilTheSameRetryPromotes(t *testing.T) {
 
 		if row.promoted {
 			rtMust(relay.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []schema.SessionConfigOption{}}))
-			if !rtMust(relay.SubmitDueCapacityRetry(60_000, 60_000)) {
+			if !rtMust(relay.SubmitDueCapacityRetry(60_000)) {
 				t.Fatal("the retry is due")
 			}
 			rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, retryID)

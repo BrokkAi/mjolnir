@@ -1642,7 +1642,7 @@ func TestAConfidentUnneededJudgmentReleasesTheLeftoverTasksUntilTheEvidenceMoves
 		state := relay.OperationalState()
 		for _, replacement := range []core.WorkerReplacement{core.WorkerReplacementOther, core.WorkerReplacementAutomaticUpgrade, core.WorkerReplacementIdlePark} {
 			context := core.NewIdleContext(core.HarnessKindClaude, replacement)
-			if verdict := state.IdleFor(&context, core.EpochMillis()); verdict.IsIdle() != wantIdle {
+			if verdict := state.IdleFor(&context); verdict.IsIdle() != wantIdle {
 				t.Errorf("%s replacement %v: %#v", stage, replacement, verdict)
 			}
 		}
