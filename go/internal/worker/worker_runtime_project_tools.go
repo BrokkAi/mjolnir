@@ -31,6 +31,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 const projectToolsLogFile = "project-tools.log"
@@ -130,111 +131,100 @@ func (e projectRecipesStalled) Error() string {
 
 func (e projectRecipesStalled) Unwrap() error { return e.err }
 
-// recipeReader reads recipe files inside a boundedWorkspaceRead: it names each
-// path before it touches it, and touches none once ctx has ended.
-type recipeReader struct {
-	reads   harnessPreparationReads
-	reading func(path string)
+// projectRecipe is the recipe files one directory holds, by name.
+type projectRecipe struct {
+	root  string
+	files map[string]recipeFile
+	// err is why a file could not be looked for.
+	err error
 }
 
-// readProjectRecipes runs read, which reads the recipe files of roots, as a
-// preparation step of its own.
-func readProjectRecipes[T any](
-	ctx context.Context,
-	workerRoot string,
-	status *async.WatchCell[preparationSnapshot],
-	step string,
-	roots []string,
-	reads harnessPreparationReads,
-	read func(ctx context.Context, recipes recipeReader) (T, error),
-) (T, error) {
-	budget, err := preparationStep(ctx, workerRoot, status, step, reads.workspaceTimeout)
-	if err != nil {
-		var none T
-		return none, err
-	}
-	value, stuckAt, err := boundedWorkspaceRead(ctx, &budget, func(readCtx context.Context, reading func(string)) (T, error) {
-		return read(readCtx, recipeReader{reads: reads, reading: reading})
-	})
-	if errors.Is(err, context.DeadlineExceeded) {
-		err = projectRecipesStalled{path: cmp.Or(stuckAt, strings.Join(roots, ", ")), err: err}
-	}
-	return value, err
-}
-
-// exists is Rust's `fs::try_exists`: false for a missing path or a dangling
-// link, an error when existence cannot be checked.
-func (r recipeReader) exists(ctx context.Context, path string) (bool, error) {
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	r.reading(path)
-	_, err := r.reads.stat(path)
-	if err == nil {
-		return true, nil
-	}
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
-	return false, fmt.Errorf("check project recipe %s: %w", path, err)
-}
-
-// recipeFile is a recipe file that exists.
 type recipeFile struct {
 	contents []byte
 	// err is why the contents could not be read.
 	err error
 }
 
-// files reads the recipe files in directory, by name. A file that cannot be
-// read is an error only for a caller that needs its contents.
-func (r recipeReader) files(ctx context.Context, directory string) (map[string]recipeFile, error) {
-	files := map[string]recipeFile{}
+// names is the files the directory holds, in the order of RecipeFiles.
+func (r projectRecipe) names() []string {
+	var names []string
 	for _, name := range harnessinstall.RecipeFiles {
-		if err := ctx.Err(); err != nil {
-			return nil, err
+		if _, present := r.files[name]; present {
+			names = append(names, name)
 		}
-		path := filepath.Join(directory, name)
-		r.reading(path)
-		info, err := r.reads.stat(path)
+	}
+	return names
+}
+
+// readProjectRecipes reads the recipe files of roots, in their order, as a
+// preparation step of its own. One that does not answer within the step's limit
+// is projectRecipesStalled. The contents are read even where a name would do,
+// because a file system that no longer answers can still answer a stat from its
+// cache. Any other failure is in the recipe, for the caller that needs the file.
+func readProjectRecipes(
+	ctx context.Context,
+	workerRoot string,
+	status *async.WatchCell[preparationSnapshot],
+	step string,
+	roots []string,
+	reads harnessPreparationReads,
+) ([]projectRecipe, error) {
+	budget, err := preparationStep(ctx, workerRoot, status, step, reads.workspaceTimeout)
+	if err != nil {
+		return nil, err
+	}
+	recipes, stuckAt, err := boundedWorkspaceRead(ctx, &budget, func(readCtx context.Context, reading func(string)) ([]projectRecipe, error) {
+		recipes := make([]projectRecipe, len(roots))
+		for index, root := range roots {
+			var err error
+			if recipes[index], err = readProjectRecipe(readCtx, root, reads, reading); err != nil {
+				return nil, err
+			}
+		}
+		return recipes, nil
+	})
+	if errors.Is(err, context.DeadlineExceeded) {
+		err = projectRecipesStalled{path: cmp.Or(stuckAt, strings.Join(roots, ", ")), err: err}
+	}
+	return recipes, err
+}
+
+// readProjectRecipe names each path before it touches it, and touches none once
+// ctx has ended, which is its only error.
+func readProjectRecipe(ctx context.Context, root string, reads harnessPreparationReads, reading func(path string)) (projectRecipe, error) {
+	recipe := projectRecipe{root: root, files: map[string]recipeFile{}}
+	for _, name := range harnessinstall.RecipeFiles {
+		path := filepath.Join(root, name)
+		reading(path)
+		if err := ctx.Err(); err != nil {
+			return projectRecipe{}, err
+		}
+		info, err := reads.stat(path)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return nil, fmt.Errorf("check project recipe %s: %w", path, err)
+			recipe.err = cmp.Or(recipe.err, fmt.Errorf("check project recipe %s: %w", path, err))
+			continue
 		}
 		// Reading anything else, such as a pipe or a device, may never end.
 		if !info.Mode().IsRegular() {
-			files[name] = recipeFile{err: fmt.Errorf("read %s: not a regular file", path)}
+			recipe.files[name] = recipeFile{err: fmt.Errorf("read %s: not a regular file", path)}
 			continue
 		}
-		contents, err := r.reads.readFile(path)
+		if err := ctx.Err(); err != nil {
+			return projectRecipe{}, err
+		}
+		contents, err := reads.readFile(path)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err != nil {
 			err = fmt.Errorf("read %s: %w", path, err)
 		}
-		files[name] = recipeFile{contents: contents, err: err}
+		recipe.files[name] = recipeFile{contents: contents, err: err}
 	}
-	return files, nil
-}
-
-func projectToolsRecipeRoots(ctx context.Context, roots []string, recipes recipeReader) ([]string, error) {
-	found := []string{}
-	for _, root := range roots {
-		for _, file := range harnessinstall.RecipeFiles {
-			exists, err := recipes.exists(ctx, filepath.Join(root, file))
-			if err != nil {
-				return nil, err
-			}
-			if exists {
-				found = append(found, root)
-				break
-			}
-		}
-	}
-	return found, nil
+	return recipe, nil
 }
 
 // projectToolsMissing is what one recipe checkout still needs, from mise's
@@ -367,32 +357,6 @@ func projectToolsStatusIn(ctx context.Context, mise string, root string, environ
 	return missing, nil
 }
 
-// readRecipes adds what the recipe files themselves say to what mise reported.
-// It reads their contents even when only their names are needed: a file system
-// that has stopped answering can still answer a stat from its cache.
-func (m projectToolsMissing) readRecipes(ctx context.Context, recipes recipeReader) (projectToolsMissing, error) {
-	checkout, err := recipes.files(ctx, m.root)
-	if err != nil {
-		return projectToolsMissing{}, err
-	}
-	for _, name := range harnessinstall.RecipeFiles {
-		if _, present := checkout[name]; present {
-			m.files = append(m.files, name)
-		}
-	}
-	if m.isEmpty() {
-		image, err := recipes.files(ctx, harnessinstall.ImageRecipeDir)
-		if err != nil {
-			return projectToolsMissing{}, err
-		}
-		m.hook, err = pendingPostinstallHook(m.root, checkout, image)
-		if err != nil {
-			return projectToolsMissing{}, err
-		}
-	}
-	return m, nil
-}
-
 // projectToolsIndex is serde_json's `value[key]`: the member of an object,
 // nil (JSON null) for anything else.
 func projectToolsIndex(value any, key string) any {
@@ -410,12 +374,15 @@ func projectToolsIndex(value any, key string) any {
 // (a stale image, or a container whose earlier install stopped during the
 // hook) it still has to run. Returns the recipe file that declares the hook
 // in that case.
-func pendingPostinstallHook(root string, checkout, image map[string]recipeFile) (*string, error) {
+func pendingPostinstallHook(checkout, image projectRecipe) (*string, error) {
+	if image.err != nil {
+		return nil, image.err
+	}
 	var hook *string
 	builtFromThisRecipe := true
 	for _, file := range harnessinstall.RecipeFiles {
-		recipe, present := checkout[file]
-		baked, imagePresent := image[file]
+		recipe, present := checkout.files[file]
+		baked, imagePresent := image.files[file]
 		if err := cmp.Or(recipe.err, baked.err); err != nil {
 			return nil, err
 		}
@@ -433,7 +400,7 @@ func pendingPostinstallHook(root string, checkout, image map[string]recipeFile) 
 			table, err = core.TOMLTableFromStr(string(contents))
 		}
 		if !utf8.Valid(contents) || err != nil {
-			return nil, fmt.Errorf("parse %s", filepath.Join(root, file))
+			return nil, fmt.Errorf("parse %s", filepath.Join(checkout.root, file))
 		}
 		if hooks, ok := table["hooks"].(map[string]any); ok {
 			if _, ok := hooks["postinstall"]; ok && hook == nil {
@@ -494,14 +461,28 @@ func unsatisfiedPackages(status any) []string {
 
 // projectToolsPlan installs mise if the image has none, applies the session
 // environment and asks mise what each recipe checkout is missing. nil when
-// nothing is missing.
+// there is nothing to install.
 //
-// A status command that a stalled checkout holds is left behind, like a read,
-// so it keeps neither the preparation gate nor a suspend waiting. One that runs
-// out of time counts as one that failed, because a slow download server looks
-// the same; reading the recipe files afterwards tells whether the checkout
-// answers.
-func projectToolsPlan(ctx context.Context, workerRoot string, roots []string, environment map[string]string, status *async.WatchCell[preparationSnapshot], reads harnessPreparationReads) (*projectToolsInstall, error) {
+// A status command that does not answer in time is killed and left behind, so
+// it does not keep the preparation gate. What it would have said is unknown, so
+// nothing is installed in that checkout: an installation could get stuck in the
+// same place.
+func projectToolsPlan(ctx context.Context, workerRoot string, recipes []projectRecipe, environment map[string]string, status *async.WatchCell[preparationSnapshot], relay *RelayCell, reads harnessPreparationReads) (*projectToolsInstall, error) {
+	roots := make([]string, len(recipes))
+	for index, recipe := range recipes {
+		if recipe.err != nil {
+			return nil, recipe.err
+		}
+		roots[index] = recipe.root
+	}
+	image, err := readProjectRecipes(ctx, workerRoot, status, "project-tools-image", []string{harnessinstall.ImageRecipeDir}, reads)
+	if err != nil {
+		return nil, err
+	}
+	// Installing mise itself (when the image has none) has its own limits.
+	if _, err := preparationStep(ctx, workerRoot, status, projectToolsInstallStep, 0); err != nil {
+		return nil, err
+	}
 	mise, err := harnessinstall.EnsureMiseRuntime(ctx, environment)
 	if err != nil {
 		return nil, fmt.Errorf("install mise runtime: %w", err)
@@ -528,16 +509,26 @@ func projectToolsPlan(ctx context.Context, workerRoot string, roots []string, en
 		})
 	}
 	asking.Wait()
+	install := &projectToolsInstall{
+		mise:        mise,
+		environment: maps.Clone(environment),
+		launchMs:    time.Now().UnixMilli(),
+	}
+	var answered []int
+	var unanswered []string
 	for index, root := range roots {
 		err := failures[index]
-		if err == nil {
-			continue
-		}
-		if ctx.Err() != nil {
+		if err != nil && ctx.Err() != nil {
 			return nil, err
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
+			unanswered = append(unanswered, root)
 			err = budget.deadlineError()
+		} else {
+			answered = append(answered, index)
+		}
+		if err == nil {
+			continue
 		}
 		failure := err.Error()
 		reported[index] = projectToolsMissing{root: root, statusFailure: &failure}
@@ -546,31 +537,33 @@ func projectToolsPlan(ctx context.Context, workerRoot string, roots []string, en
 			return nil, err
 		}
 	}
-	missing, err := readProjectRecipes(ctx, workerRoot, status, "project-tools-files", roots, reads, func(readCtx context.Context, recipes recipeReader) ([]projectToolsMissing, error) {
-		var missing []projectToolsMissing
-		for _, found := range reported {
-			found, err := found.readRecipes(readCtx, recipes)
-			if err != nil {
+	if len(unanswered) != 0 {
+		// mise may have been stuck on the checkout. If the checkout does not
+		// answer now either, refuse the launch rather than start the harness
+		// there. An answer does not prove that the checkout is well.
+		if _, err := readProjectRecipes(ctx, workerRoot, status, "project-tools-recheck", unanswered, reads); err != nil {
+			return nil, err
+		}
+		if err := install.tellSkipped(relay, unanswered); err != nil {
+			return nil, err
+		}
+	}
+	for _, index := range answered {
+		found := reported[index]
+		found.files = recipes[index].names()
+		if found.isEmpty() {
+			if found.hook, err = pendingPostinstallHook(recipes[index], image[0]); err != nil {
 				return nil, err
 			}
-			if !found.isEmpty() {
-				missing = append(missing, found)
-			}
 		}
-		return missing, nil
-	})
-	if err != nil {
-		return nil, err
+		if !found.isEmpty() {
+			install.missing = append(install.missing, found)
+		}
 	}
-	if len(missing) == 0 {
+	if len(install.missing) == 0 {
 		return nil, nil
 	}
-	return &projectToolsInstall{
-		mise:        mise,
-		environment: maps.Clone(environment),
-		missing:     missing,
-		launchMs:    time.Now().UnixMilli(),
-	}, nil
+	return install, nil
 }
 
 func projectToolsAppendLog(ctx context.Context, workerRoot string, text string) error {
@@ -589,6 +582,30 @@ func projectToolsAppendLog(ctx context.Context, workerRoot string, text string) 
 }
 
 const projectToolsMessageSource = "project-tools"
+
+// projectToolsInstallStep is the step that installs mise itself.
+const projectToolsInstallStep = "Install project tools"
+
+// tellSkipped tells the user and the agent that nothing is installed in roots,
+// where mise did not say what is missing.
+func (i *projectToolsInstall) tellSkipped(relay *RelayCell, roots []string) error {
+	return RelayWriteValue(relay, func(owner *DurableRelay) error {
+		for index, root := range roots {
+			notice := l10n.Msg("mise did not answer in time in %s, so Mjolnir did not install the project tools of that checkout. The session continues. To install them, run `mise bootstrap packages apply --yes` and then `mise install` in that checkout.", root)
+			if _, err := owner.RecordObservation(core.RelayObservationNotice{Message: notice.English(), Words: &notice}); err != nil {
+				return err
+			}
+			text := fmt.Sprintf("Mjolnir: mise did not say in time which project tools are missing in %s, so nothing is being installed there. "+
+				"Commands that need those tools may fail, or run a different version the image already has. "+
+				"To install them, run `mise bootstrap packages apply --yes` and then `mise install` in that checkout.", root)
+			key := fmt.Sprintf("project-tools-%d-skipped-%d", i.launchMs, index)
+			if err := owner.DeliverAgentMessage(projectToolsMessageSource, key, text); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
 
 // tellAgentStarted tells the agent, before it starts, what is being
 // installed.
@@ -622,7 +639,7 @@ func (i *projectToolsInstall) run(ctx context.Context, workerRoot string, relay 
 		notices = []string{fmt.Sprintf("Project tools: %s. See %s. The session will continue.", failure, logPath)}
 		failures = []string{failure}
 	}
-	text := "Mjolnir: the project tools finished installing. Everything the recipe declares is now available."
+	text := "Mjolnir: the project tools finished installing. Everything listed in the message about this installation is now available."
 	if len(failures) > 0 {
 		text = fmt.Sprintf("Mjolnir: the project tools did not finish installing: %s. Output is in %s. "+
 			"The session is otherwise unaffected: repair the recipe and rerun `mise install` (and `mise bootstrap packages apply --yes` for package failures) in the checkout.",
@@ -739,12 +756,16 @@ func prepareProjectTools(ctx context.Context, root string, roots []string, confi
 	maps.Copy(environment, config.Environment)
 	applied := false
 	install, err := func() (*projectToolsInstall, error) {
-		recipes, err := readProjectRecipes(ctx, root, status, "project-tools-recipes", roots, reads, func(readCtx context.Context, recipes recipeReader) ([]string, error) {
-			return projectToolsRecipeRoots(readCtx, roots, recipes)
-		})
+		recipes, err := readProjectRecipes(ctx, root, status, "project-tools-recipes", roots, reads)
 		if err != nil {
 			return nil, err
 		}
+		for _, recipe := range recipes {
+			if len(recipe.files) == 0 && recipe.err != nil {
+				return nil, recipe.err
+			}
+		}
+		recipes = slices.DeleteFunc(recipes, func(recipe projectRecipe) bool { return len(recipe.files) == 0 })
 		if len(recipes) == 0 {
 			// Without a recipe the image's own environment (its Rust homes,
 			// PATH and tools) is left exactly as it was.
@@ -755,11 +776,10 @@ func prepareProjectTools(ctx context.Context, root string, roots []string, confi
 		}
 		config.Environment = maps.Clone(environment)
 		applied = true
-		// Installing mise itself (when the image has none) has its own limits.
-		if _, err := preparationStep(ctx, root, status, "Install project tools", 0); err != nil {
-			return nil, err
-		}
 		if status == nil {
+			if _, err := preparationStep(ctx, root, nil, projectToolsInstallStep, 0); err != nil {
+				return nil, err
+			}
 			// The running worker already owns any install in progress.
 			// Resolve the same mise runtime and PATH without starting
 			// another install.
@@ -776,7 +796,7 @@ func prepareProjectTools(ctx context.Context, root string, roots []string, confi
 		// Installing mise and asking what is missing are short; the installation
 		// proper runs after the harness starts. The preparation owner cancels
 		// this on close.
-		install, err := projectToolsPlan(ctx, root, recipes, environment, status, reads)
+		install, err := projectToolsPlan(ctx, root, recipes, environment, status, relay, reads)
 		if err != nil {
 			return nil, err
 		}

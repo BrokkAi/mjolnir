@@ -138,16 +138,14 @@ func TestPostinstallHookRunsUnlessTheImageWasBuiltFromThisRecipe(t *testing.T) {
 	}
 	pending := func(baked string) *string {
 		t.Helper()
-		recipes := recipeReader{reads: launchPreparationReads(), reading: func(string) {}}
-		files, err := recipes.files(context.Background(), checkout)
-		if err != nil {
-			t.Fatal(err)
+		read := func(directory string) projectRecipe {
+			recipe, err := readProjectRecipe(context.Background(), directory, launchPreparationReads(), func(string) {})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return recipe
 		}
-		image, err := recipes.files(context.Background(), baked)
-		if err != nil {
-			t.Fatal(err)
-		}
-		hook, err := pendingPostinstallHook(checkout, files, image)
+		hook, err := pendingPostinstallHook(read(checkout), read(baked))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -372,32 +370,14 @@ func (s *projectToolsStart) checkMiseWasKilled(t *testing.T) {
 // leaves the preparation gate free while the read is still stuck (#2346).
 func TestAStalledRecipeReadRefusesTheWorkerStart(t *testing.T) {
 	t.Parallel()
-	for _, test := range []struct {
-		name  string
-		stall func(reads *harnessPreparationReads, stalled *stalledRead)
-	}{
-		{"recipe lookup", func(reads *harnessPreparationReads, stalled *stalledRead) {
-			reads.stat = func(path string) (os.FileInfo, error) {
-				defer stalled.ended()
-				stalled.wait(path)
-				return os.Stat(path)
-			}
-		}},
-		{"postinstall hook", func(reads *harnessPreparationReads, stalled *stalledRead) {
-			reads.readFile = func(path string) ([]byte, error) {
-				defer stalled.ended()
-				stalled.wait(path)
-				return os.ReadFile(path)
-			}
-		}},
-	} {
-		t.Run(test.name, func(t *testing.T) {
+	for _, contentsOnly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("contents only %t", contentsOnly), func(t *testing.T) {
 			t.Parallel()
 			start := newProjectToolsStart(t, "echo '{}'")
 			stalled := newStalledRead(t, start.recipe)
-			test.stall(&start.reads, stalled)
-			// Long enough for the status commands before the hook, under load.
-			start.reads.workspaceTimeout = 10 * time.Second
+			stalled.contentsOnly = contentsOnly
+			start.reads = stalled.reads()
+			start.reads.workspaceTimeout = 2 * time.Second
 			install, err := start.run(t, context.Background())
 			start.checkRefused(t, install, err)
 			stalled.finish(t, start.relay.preparationWriter)
@@ -406,20 +386,25 @@ func TestAStalledRecipeReadRefusesTheWorkerStart(t *testing.T) {
 }
 
 // A mise status command that neither answers nor ends when it is killed holds
-// nothing. If the checkout still answers, the launch goes on as after any failed
-// status command, and another checkout's answer still counts. If it does not,
-// the launch is refused, even when its cache still answers a stat (#2346).
+// nothing. What the checkout is missing stays unknown, so nothing is installed
+// there, where an installation could get stuck too, and the user and the agent
+// are told. Another checkout still gets its tools. If the stuck checkout's
+// recipe does not answer any more either, the launch is refused (#2346).
 func TestAStuckMiseStatusCommandHoldsNothing(t *testing.T) {
 	t.Parallel()
 	for _, checkoutStalls := range []bool{false, true} {
 		t.Run(fmt.Sprintf("checkout stalls %t", checkoutStalls), func(t *testing.T) {
 			t.Parallel()
-			start := newProjectToolsStart(t, "case \"$1\" in */other) echo '{}'; exit;; esac\n"+stuckMise(t))
+			start := newProjectToolsStart(t, `case "$*" in
+*/other\ ls\ *) echo '{"node":[{"installed":false,"requested_version":"24"}]}'; exit;;
+*/other\ *) echo '{}'; exit;;
+esac
+`+stuckMise(t))
 			other := filepath.Join(start.root, "other")
 			if err := os.Mkdir(other, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(other, "mise.toml"), []byte("[tools]\n"), 0o644); err != nil {
+			if err := os.WriteFile(filepath.Join(other, "mise.toml"), []byte("[tools]\nnode = '24'\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			start.others = []string{other}
@@ -427,9 +412,12 @@ func TestAStuckMiseStatusCommandHoldsNothing(t *testing.T) {
 			start.reads.workspaceTimeout = 10 * time.Second
 			stalled := newStalledRead(t, start.recipe)
 			if checkoutStalls {
+				started := filepath.Join(start.root, "bin", "mise.pid")
 				start.reads.readFile = func(path string) ([]byte, error) {
-					defer stalled.ended()
-					stalled.wait(path)
+					if fileExists(started) {
+						defer stalled.ended()
+						stalled.wait(path)
+					}
 					return os.ReadFile(path)
 				}
 			}
@@ -437,23 +425,60 @@ func TestAStuckMiseStatusCommandHoldsNothing(t *testing.T) {
 			if checkoutStalls {
 				start.checkRefused(t, install, err)
 				stalled.finish(t, start.relay.preparationWriter)
-			} else {
-				if err != nil || install == nil || len(install.missing) != 1 || install.missing[0].root != start.checkout {
-					t.Fatalf("install = %v, error = %v, want an installation for the first checkout only", install, err)
-				}
-				missing := install.missing[0]
-				if missing.statusFailure == nil || !strings.Contains(*missing.statusFailure, "exceeded") || !slices.Equal(missing.files, []string{"mise.toml"}) {
-					t.Fatalf("missing = %#v", missing)
-				}
-				start.checkGateIsFree(t)
+				start.checkMiseWasKilled(t)
+				return
 			}
+			if err != nil || install == nil || len(install.missing) != 1 || install.missing[0].root != other ||
+				!slices.Equal(install.missing[0].tools, []string{"node@24"}) {
+				t.Fatalf("install = %+v, error = %v, want node@24 in the other checkout only", install, err)
+			}
+			start.checkGateIsFree(t)
 			start.checkMiseWasKilled(t)
-			// The worker must not change to the checkout to start mise: that
-			// blocks every later command it starts.
+			install.run(context.Background(), start.root, start.relay)
 			calls, err := os.ReadFile(filepath.Join(start.root, "mise.calls"))
-			if want := fmt.Sprintf("/ --cd=%s install --dry-run\n", start.checkout); err != nil || !strings.Contains("\n"+string(calls), "\n"+want) {
-				t.Errorf("mise calls = %q (%v), want %q", calls, err, want)
+			if err != nil {
+				t.Fatal(err)
 			}
+			// The worker must not change to a checkout to start mise: that
+			// blocks every later command it starts.
+			var first []string
+			for _, call := range strings.Split(strings.TrimSpace(string(calls)), "\n") {
+				if !strings.HasPrefix(call, "/ --cd=") {
+					t.Errorf("mise was not started in /: %s", call)
+				}
+				if strings.Contains(call, "--cd="+start.checkout+" ") {
+					first = append(first, call)
+				}
+			}
+			if want := []string{"/ --cd=" + start.checkout + " install --dry-run"}; !slices.Equal(first, want) {
+				t.Errorf("mise calls in the stuck checkout = %q, want %q", first, want)
+			}
+			if !strings.HasSuffix(string(calls), "/ --cd="+other+" install\n") {
+				t.Errorf("mise calls = %q, want an installation in the other checkout last", calls)
+			}
+			start.relay.Write(func(guard *DurableRelay) {
+				events, err := guard.EventsAfter(0, core.RelayEventGenesisDigest)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var notices []core.RelayObservationNotice
+				for _, event := range events {
+					if notice, ok := event.Observation.(core.RelayObservationNotice); ok {
+						notices = append(notices, notice)
+					}
+				}
+				if len(notices) != 1 || notices[0].Words == nil || !strings.Contains(notices[0].Message, "did not answer in time in "+start.checkout) {
+					t.Errorf("notices = %+v, want one about the stuck checkout", notices)
+				}
+				payload, err := guard.DrainMailbox("PostToolBatch", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				drained, ok := payload.(core.RelayResponsePayloadMailboxDrained)
+				if !ok || drained.Text == nil || drained.Count != 3 || !strings.Contains(*drained.Text, "missing in "+start.checkout+", so nothing is being installed there") {
+					t.Errorf("agent messages = %#v, want the skipped checkout, the start and the end", payload)
+				}
+			})
 		})
 	}
 }

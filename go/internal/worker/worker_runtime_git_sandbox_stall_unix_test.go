@@ -24,6 +24,8 @@ type stalledRead struct {
 	path                       string
 	entered, unstall, returned chan struct{}
 	enter, release, end        sync.Once
+	// contentsOnly is a file system whose cache still answers a stat of path.
+	contentsOnly bool
 }
 
 func newStalledRead(t *testing.T, path string) *stalledRead {
@@ -61,8 +63,15 @@ func (s *stalledRead) reads() harnessPreparationReads {
 	reads := launchPreparationReads()
 	reads.stat = func(path string) (os.FileInfo, error) {
 		defer s.ended()
-		s.wait(path)
+		if !s.contentsOnly {
+			s.wait(path)
+		}
 		return os.Stat(path)
+	}
+	reads.readFile = func(path string) ([]byte, error) {
+		defer s.ended()
+		s.wait(path)
+		return os.ReadFile(path)
 	}
 	reads.gitSandbox = func(harness core.HarnessKind, roots gitSandboxRoots, reading func(string)) *gitSandboxAccess {
 		defer s.ended()
@@ -158,7 +167,7 @@ func (s workspaceStall) path(launch *core.WorkerLaunchConfig) string {
 		return filepath.Join(launch.Cwd, ".mj", "keep")
 	case "exclude file":
 		return filepath.Join(filepath.Dir(launch.Cwd), "clone", ".git", "info", "exclude")
-	case "recipe file":
+	case "recipe file", "recipe contents":
 		return filepath.Join(launch.Cwd, "mise.toml")
 	default:
 		return launch.Cwd
@@ -167,11 +176,15 @@ func (s workspaceStall) path(launch *core.WorkerLaunchConfig) string {
 
 // keepComesFirst is whether the preparation creates the keep directory before
 // it reaches the stall.
-func (s workspaceStall) keepComesFirst() bool { return s.where == "recipe file" }
+func (s workspaceStall) keepComesFirst() bool { return s.recipe() }
+
+func (s workspaceStall) recipe() bool {
+	return s.where == "recipe file" || s.where == "recipe contents"
+}
 
 // arrange gives the launch what the stalled lookup needs to run at all.
 func (s workspaceStall) arrange(t *testing.T, launch *core.WorkerLaunchConfig) {
-	if s.where != "recipe file" {
+	if !s.recipe() {
 		return
 	}
 	if err := os.WriteFile(s.path(launch), []byte("[tools]\n"), 0o666); err != nil {
@@ -203,6 +216,7 @@ var workspaceStalls = []workspaceStall{
 	{core.HarnessKindKimi, core.ExecutionPolicyUnconstrained, "working directory"},
 	{core.HarnessKindKimi, core.ExecutionPolicyUnconstrained, "exclude file"},
 	{core.HarnessKindOpenCode, core.ExecutionPolicyUnconstrained, "recipe file"},
+	{core.HarnessKindOpenCode, core.ExecutionPolicyUnconstrained, "recipe contents"},
 }
 
 // A workspace that stops answering while a launch reads it refuses an in-place
@@ -244,6 +258,7 @@ func TestAStalledWorkspaceRefusesTheReloadBeforeItCommits(t *testing.T) {
 			}
 
 			stalled := newStalledRead(t, path)
+			stalled.contentsOnly = stall.where == "recipe contents"
 			reads := stalled.reads()
 			// Long enough for the Git commands that run before the stall.
 			reads.workspaceTimeout = 5 * time.Second
