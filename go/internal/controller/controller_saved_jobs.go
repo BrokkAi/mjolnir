@@ -11,9 +11,26 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
+// PrepareWindowsHelper puts this build's helper on the session's Windows host,
+// where checks such as HasSavedClaudeJobs run it. It can upload the helper, so
+// never call it while holding a worker permit or upgrade admission. Other
+// targets need no helper.
+func (c *Controller) PrepareWindowsHelper(ctx context.Context, id string, executor core.CommandExecutor) error {
+	backend, _, err := c.workerPlacement(ctx, id)
+	if err != nil {
+		return err
+	}
+	if workerstaging.WindowsHost(&backend) == nil {
+		return nil
+	}
+	return workerstaging.PrepareWindowsCleanupWorker(ctx, executor, &backend)
+}
+
 // HasSavedClaudeJobs checks in the harness's working directory, including
 // when the target is a remote container. Only a confirmed absence permits
-// parking. Never interpret the contents of Claude's schedule.
+// parking. Never interpret the contents of Claude's schedule. A Windows host
+// without this build's helper is targets.ErrWindowsHelperUnavailable: callers
+// can hold a worker permit, so it is not uploaded here.
 func (c *Controller) HasSavedClaudeJobs(ctx context.Context, id string, executor core.CommandExecutor) (bool, error) {
 	backend, _, err := c.workerPlacement(ctx, id)
 	if err != nil {
