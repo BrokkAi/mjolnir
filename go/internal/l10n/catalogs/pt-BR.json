@@ -2336,6 +2336,7 @@
       "one": "A troca de harness no local manteve %d subagente conectado. Qualquer espera em andamento foi interrompida; execute wait de novo sem argumentos para coletar os relatórios. Confira pending_messages em list_agents antes de reenviar uma mensagem.",
       "other": "A troca de harness no local manteve %d subagentes conectados. Qualquer espera em andamento foi interrompida; execute wait de novo sem argumentos para coletar os relatórios. Confira pending_messages em list_agents antes de reenviar uma mensagem."
     },
+    "In-progress Git operation (%s) stays in the raw checkout. Uncommitted changes to tracked files there do not travel with the session.": "A operação do Git em andamento (%s) permanece na cópia de trabalho sem isolamento. As alterações sem commit em arquivos rastreados dessa cópia não acompanham a sessão.",
     "In-progress Git operation (%s) will be aborted, discarding conflict resolution.": "A operação do Git em andamento (%s) será abortada, descartando a resolução de conflitos.",
     "Include disabled profiles, probing once for any without a report": "Incluir os perfis desativados, sondando uma vez os que não têm relatório",
     "Include sessions overlapping this lower time bound": "Incluir sessões que se sobreponham a este limite temporal inferior",
@@ -4960,7 +4961,6 @@
     "in container %s": "no contêiner %s",
     "in-progress %s requires `--abort-operation` consent before suspending": "a operação %s em andamento exige o consentimento `--abort-operation` antes de suspender",
     "in-progress operations (would be aborted):": "operações em andamento (seriam abortadas):",
-    "in-progress operations staying in the raw checkout:": "operações em andamento que permanecem na cópia de trabalho sem isolamento:",
     "included in parent": "incluído na sessão principal",
     "incomplete fetch download: expected %d bytes, received %d": "download incompleto: eram esperados %d bytes, foram recebidos %d",
     "incomplete or no longer in AWS inventory": "incompleta ou não está mais no inventário da AWS",

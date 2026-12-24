@@ -1896,6 +1896,9 @@ func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width
 		if operations := preflight.OperationsToAbort(); len(operations) > 0 {
 			lines = append(lines, abortedOperationsLine(operations))
 		}
+		if notice, ok := preflight.DisplayOperationsLeftBehind(); ok {
+			lines = append(lines, chat.StyledLine(notice, warning))
+		}
 		if untrackedPaths := preflight.UntrackedDisplayPaths(); len(untrackedPaths) > 0 {
 			count := len(untrackedPaths)
 			heading := l10n.Count(count,

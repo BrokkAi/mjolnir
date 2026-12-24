@@ -344,6 +344,9 @@ action: MoveSession { subagents: Some(None), oracle_choice: None, consent: Suspe
 │       │ Target: podman (local Podman)                                                    │       │
 │       │ Compute: fixed/default resources                                                 │       │
 │       │                                                                                  │       │
+│       │ In-progress Git operation (merge) stays in the raw checkout. Uncommitted changes │       │
+│       │ to tracked files there do not travel with the session.                           │       │
+│       │                                                                                  │       │
 │       │ Attached directories: 0                                                          │       │
 │       │                                                                                  │       │
 │       │ Sub-agents                                                                       │       │
@@ -351,9 +354,6 @@ action: MoveSession { subagents: Some(None), oracle_choice: None, consent: Suspe
 │       │ ☐ Orchestrators                                                                  │       │
 │       │ ☐ Oracle                                                                         │       │
 │       │ Set up workers in Settings → Sub-agents.                                         │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
 │       │                                                                                  │       │
 │       │                                                                                  │       │
 │       │                                                                                  │  ─────╯

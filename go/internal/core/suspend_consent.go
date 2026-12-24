@@ -740,6 +740,20 @@ func (p *SuspendPreflight) OperationsToAbort() []GitOperation {
 	return p.Operations
 }
 
+// DisplayOperationsLeftBehind tells a person which Git operations stay in a
+// raw checkout, and that the capture leaves out the tracked changes there. It
+// is in the interface's language, for the terminal.
+func (p *SuspendPreflight) DisplayOperationsLeftBehind() (string, bool) {
+	if !p.Raw || len(p.Operations) == 0 {
+		return "", false
+	}
+	names := make([]string, 0, len(p.Operations))
+	for _, operation := range p.Operations {
+		names = append(names, SanitizeTerminalLine(operation.DisplayName()))
+	}
+	return l10n.F("In-progress Git operation (%s) stays in the raw checkout. Uncommitted changes to tracked files there do not travel with the session.", strings.Join(names, ", ")), true
+}
+
 func (p *SuspendPreflight) HasWarnings() bool {
 	return p.UntrackedDiscardCount() > 0 ||
 		len(p.OperationsToAbort()) > 0 ||

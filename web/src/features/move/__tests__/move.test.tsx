@@ -527,11 +527,12 @@ describe('move session', () => {
     });
 
     // A Move leaves a raw checkout as it is, so it aborts and discards nothing there.
-    it('asks nothing about a raw checkout', async () => {
+    it('asks nothing about a raw checkout, but says what stays there', async () => {
       const { selections, moves } = daemon(() => ({
         raw: true, untracked: [file('notes.txt')], operations: [{ kind: 'Merge', checkout }],
       }));
       const confirm = await openPrepared();
+      expect(screen.getByText(/^In-progress Git operation \(Merge\) stays in the raw checkout\./)).toBeVisible();
       expect(screen.queryByLabelText(ABORT)).toBeNull();
       expect(screen.queryByLabelText(DISCARD)).toBeNull();
       expect(confirm).toBeEnabled();

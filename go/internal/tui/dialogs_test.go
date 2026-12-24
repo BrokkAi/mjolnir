@@ -1004,7 +1004,7 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 				Kind:     core.GitOperationKindRebase,
 			}},
 		}},
-		// A raw checkout keeps its Git operation, so the dialog must not say it is aborted.
+		// A raw checkout keeps its Git operation. The dialog must say so, not that it is aborted.
 		{"suspend dialog with raw checkout", core.SuspendPreflight{
 			SessionID: "session-1", Raw: true, Untracked: untracked,
 			Operations: []core.GitOperation{{Checkout: core.DefaultCheckoutKey(), Kind: core.GitOperationKindRebase}},

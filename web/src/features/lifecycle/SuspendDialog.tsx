@@ -13,7 +13,7 @@ import { activeLocale, t, tc, tf, tn } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { DialogButton, ModalFrame } from './ModalFrame';
-import { UntrackedLists, countUntracked, pathList } from './UntrackedLists';
+import { UntrackedLists, countUntracked, operationsLeftBehind, pathList } from './UntrackedLists';
 
 const INTERRUPT_REFUSAL_HINT = 'pass --interrupt';
 
@@ -214,6 +214,7 @@ export function SuspendDialog({
   const untrackedCount = preflight ? countUntracked(preflight) : 0;
   // A raw checkout stays as it is, with its Git operation still in progress.
   const operations = preflight && !preflight.raw ? preflight.operations : [];
+  const leftBehind = preflight && operationsLeftBehind(preflight);
   const blockers = preflight?.blockers ?? [];
   const needsUntracked = untrackedCount > 0 && !preflight?.raw;
   const needsOperations = operations.length > 0;
@@ -307,6 +308,8 @@ export function SuspendDialog({
                 )}
               </p>
             )}
+
+            {leftBehind && <p className="rounded-lg bg-warn/10 p-2 text-xs text-warn">{leftBehind}</p>}
 
             {preflight.interrupting && (
               <p className="text-xs text-warn">

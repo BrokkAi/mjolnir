@@ -127,6 +127,7 @@ describe('Session lifecycle dialogs', () => {
 
     expect(await screen.findByText('/repo/scratch.txt')).toBeInTheDocument();
     expect(screen.getByText(/1 untracked item will stay in the raw checkout/)).toBeInTheDocument();
+    expect(screen.getByText(/^In-progress Git operation \(.+\) stays in the raw checkout\./)).toBeInTheDocument();
     expect(screen.queryByText(/will be aborted/)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Suspend session' }));
     await waitFor(() => expect(actions).toEqual([{ action: 'suspend', session_id: 's1' }]));

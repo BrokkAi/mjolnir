@@ -2336,6 +2336,7 @@
       "one": "L'échange de harness sur place a conservé %d sous-agent attaché. Toute attente en cours a été interrompue ; relancez wait sans arguments pour recueillir les rapports. Vérifiez pending_messages dans list_agents avant de renvoyer un message.",
       "other": "L'échange de harness sur place a conservé %d sous-agents attachés. Toute attente en cours a été interrompue ; relancez wait sans arguments pour recueillir les rapports. Vérifiez pending_messages dans list_agents avant de renvoyer un message."
     },
+    "In-progress Git operation (%s) stays in the raw checkout. Uncommitted changes to tracked files there do not travel with the session.": "L'opération Git en cours (%s) reste dans la copie de travail sans isolation. Les modifications non commitées des fichiers suivis de cette copie ne voyagent pas avec la session.",
     "In-progress Git operation (%s) will be aborted, discarding conflict resolution.": "L'opération Git en cours (%s) sera abandonnée, ainsi que la résolution des conflits.",
     "Include disabled profiles, probing once for any without a report": "Inclure les profils désactivés, en sondant une fois ceux qui n'ont pas de rapport",
     "Include sessions overlapping this lower time bound": "Inclure les sessions chevauchant cette borne temporelle inférieure",
@@ -4960,7 +4961,6 @@
     "in container %s": "dans le conteneur %s",
     "in-progress %s requires `--abort-operation` consent before suspending": "l'opération %s en cours exige le consentement `--abort-operation` avant la suspension",
     "in-progress operations (would be aborted):": "opérations en cours (seraient abandonnées) :",
-    "in-progress operations staying in the raw checkout:": "opérations en cours qui restent dans la copie de travail sans isolation :",
     "included in parent": "inclus dans le parent",
     "incomplete fetch download: expected %d bytes, received %d": "téléchargement incomplet : %d octets attendus, %d reçus",
     "incomplete or no longer in AWS inventory": "incomplète ou absente de l'inventaire AWS",

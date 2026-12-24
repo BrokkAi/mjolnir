@@ -899,6 +899,7 @@
     "In place: only the harness and profile are replaced. The environment and workspace stay.": "No local: apenas o harness e o perfil são substituídos. O ambiente e o espaço de trabalho permanecem.",
     "In the message box": "Na caixa de mensagem",
     "In-flight %s in %s.": "%s em andamento em %s.",
+    "In-progress Git operation (%s) stays in the raw checkout. Uncommitted changes to tracked files there do not travel with the session.": "A operação do Git em andamento (%s) permanece na cópia de trabalho sem isolamento. As alterações sem commit em arquivos rastreados dessa cópia não acompanham a sessão.",
     "In-progress Git operations will be aborted": "As operações do Git em andamento serão abortadas",
     "Inactive": "Inativa",
     "Inbox": "Entrada",

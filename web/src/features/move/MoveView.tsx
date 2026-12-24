@@ -19,7 +19,7 @@ import { t, tf, tfc, tn } from '../../l10n';
 import { selectDetailLoading, selectDetailError, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { DelegationCheckboxes, delegation, delegationPolicy, type Delegation } from '../Delegation';
-import { UntrackedLists, countUntracked } from '../lifecycle/UntrackedLists';
+import { UntrackedLists, countUntracked, operationsLeftBehind } from '../lifecycle/UntrackedLists';
 import { MountsEditor } from '../new-session/MountsEditor';
 import { ProfilePicker, useProfilePicker } from '../profile-picker/ProfilePicker';
 import { RawConversionPreview, formatBytes } from '../resume/RawConversionPreview';
@@ -471,6 +471,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const lost = suspend && !suspend.raw ? countUntracked(suspend) : 0;
   const asksDiscard = !sealedRetry && (lost > 0 || discardAgreed);
   const aborts = !!suspend && !suspend.raw && suspend.operations.length > 0;
+  const leftBehind = suspend && operationsLeftBehind(suspend);
   const asksAbort = !sealedRetry && (aborts || abortAgreed);
   // An unavailable source is recovered from its saved data, so its checkout blocks nothing.
   const blocked = !!suspend?.blockers.length && !preparation?.source_unavailable;
@@ -848,7 +849,8 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                       )}
                     </p>
                   )}
-                  {suspend.operations.map((operation, index) => (
+                  {leftBehind && <p className="text-sm text-warn">{leftBehind}</p>}
+                  {!suspend.raw && suspend.operations.map((operation, index) => (
                     <p key={`${operation.kind}:${index}`} className="text-sm text-warn">
                       {tf('In-flight %s in %s.', operation.kind, checkoutLabel(operation.checkout, operation.checkout.repository_id))}
                     </p>
