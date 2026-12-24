@@ -2340,7 +2340,7 @@ type MuseQuotaEndpoints struct {
 // first, then the daemon environment, exactly as the quota adapter does.
 func MuseQuotaEndpointsOf(environment map[string]string) MuseQuotaEndpoints {
 	configured := func(name, fallback string) string {
-		if value, ok := environment[name]; ok {
+		if value, ok := LookupEnvironment(environment, name); ok {
 			return value
 		}
 		if value, ok := os.LookupEnv(name); ok {

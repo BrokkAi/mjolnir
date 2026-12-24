@@ -1288,7 +1288,7 @@ func queryKimi(ctx context.Context, home string, environment map[string]string) 
 	httpClient := &http.Client{Timeout: 10 * time.Second}
 	usageURL := runtime.BaseURL + "/usages"
 	var response *http.Response
-	if apiKey, ok := environment["KIMI_API_KEY"]; ok && strings.TrimSpace(apiKey) != "" {
+	if apiKey, ok := core.LookupEnvironment(environment, "KIMI_API_KEY"); ok && strings.TrimSpace(apiKey) != "" {
 		response, err = fetchBearer(ctx, httpClient, usageURL, strings.TrimSpace(apiKey))
 	} else {
 		response, err = fetchBearerWithAuthRetry(ctx, httpClient, usageURL, func(ctx context.Context, force bool, rejectedToken *string) (string, error) {

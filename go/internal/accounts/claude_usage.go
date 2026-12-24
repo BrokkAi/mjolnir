@@ -1273,7 +1273,7 @@ func readClaudeLogin(ctx context.Context, source LoginSource) (any, error) {
 }
 
 func (s LoginSourceFile) configureEnvironment(environment map[string]string) {
-	environment["CLAUDE_CONFIG_DIR"] = s.Home
+	core.SetEnvironmentForTarget(environment, "CLAUDE_CONFIG_DIR", s.Home, core.ThisMachineOS())
 }
 
 func (LoginSourceKeychain) configureEnvironment(environment map[string]string) {
@@ -1495,8 +1495,7 @@ func judgeRenewedLogin(ctx context.Context, source LoginSource, before *string, 
 func runClaudeUsage(ctx context.Context, environment map[string]string, executor core.CommandExecutor, purpose string, program claudeProgram) (core.CommandOutput, error) {
 	command := core.NewCommandSpec(program.command, []string{"-p", "/usage", "--no-session-persistence"})
 	command.Purpose = purpose
-	maps.Copy(command.Env, environment)
-	maps.Copy(command.Env, program.environment)
+	command.Env = core.LayerEnvironmentForTarget(nil, core.ThisMachineOS(), environment, program.environment)
 	type executed struct {
 		output core.CommandOutput
 		err    error
@@ -1535,12 +1534,11 @@ func runClaudeRefresh(credentials any, source LoginSource, environment map[strin
 		return err
 	}
 	for _, entry := range request.environment() {
-		environment[entry[0]] = entry[1]
+		core.SetEnvironmentForTarget(environment, entry[0], entry[1], core.ThisMachineOS())
 	}
 	program := held.program
 	command := core.NewCommandSpec(program.command, []string{"auth", "login"})
-	maps.Copy(command.Env, environment)
-	maps.Copy(command.Env, program.environment)
+	command.Env = core.LayerEnvironmentForTarget(nil, core.ThisMachineOS(), environment, program.environment)
 	source.confineCommand(&command)
 	command.Purpose = "refresh Claude login"
 	command.SensitiveOutput = true
