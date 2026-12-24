@@ -636,21 +636,22 @@ func TestStartupImageRefusalRecoversCompleteDraftsAndInvalidMergesStayDurable(t 
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.RejectStartupPrompt("recover-invalid", "unsupported image"); err != nil {
+	unmerged, err := store.RefuseStartupPrompt("recover-invalid", "unsupported image")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.RecoverStartupPrompt("recover-invalid", recovered); err == nil {
-		t.Fatal("an invalid draft merge was recovered")
+	if unmerged == nil || unmerged.Notice == nil {
+		t.Fatalf("an invalid draft merge was not reported: %+v", unmerged)
 	}
-	rows := startupTestDeliveries(t)
-	if len(rows) == 0 {
-		t.Fatal("the rejected startup row was dropped")
+	if rows := startupTestDeliveries(t); len(rows) != 0 {
+		t.Fatalf("a refused startup row is still unfinished: %+v", rows)
 	}
-	if rows[0].Phase != "rejecting" {
-		t.Fatalf("row phase = %q, want rejecting", rows[0].Phase)
+	detached, err := store.ListAllDetachedDrafts()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(rows[0].StepJSON, "queued [image 1]") {
-		t.Fatalf("the rejected row lost its payload: %s", rows[0].StepJSON)
+	if len(detached) != 1 || detached[0].Text != recovered || detached[0].SessionID == nil || *detached[0].SessionID != "session-1" {
+		t.Fatalf("detached drafts = %+v, want the complete refused draft", detached)
 	}
 	if got := sessionDraftInput(t, state); got != "mjolnir-chat-draft-v1:broken" {
 		t.Fatalf("an invalid merge changed the draft: %q", got)
@@ -853,11 +854,12 @@ func TestStartupRetryExhaustionPreservesUncertainCommandIdentity(t *testing.T) {
 	}
 	manager := newTestRemoteManager(t, "session-1")
 	state := testRuntimeStateWithManager(t, manager)
-	state.startupRetryBackoff = 50 * time.Millisecond
+	state.startupRetryBackoff = 5 * time.Millisecond
 	insertStartingSession(t, state, "")
 	startupTestPublish(t, manager, "session-1", readyStartupView())
 	startupTestQueue(t, state, queuedPromptAction("uncertain original"))
-	for attempt := uint32(0); attempt <= startupStepAttempts; attempt++ {
+	const attempts = 3 * startupStepAttempts
+	for attempt := uint32(0); attempt <= attempts; attempt++ {
 		submit := startupTestRecvSubmit(t, manager, 20*time.Second, "receipt reconciliation")
 		if submit.CommandID != "startup-uncertain original" {
 			t.Fatalf("attempt %d submitted command %q, want startup-uncertain original", attempt, submit.CommandID)
@@ -865,10 +867,10 @@ func TestStartupRetryExhaustionPreservesUncertainCommandIdentity(t *testing.T) {
 		if got := sessionDraftInput(t, state); got != "" {
 			t.Fatalf("uncertain acceptance became editable input: %q", got)
 		}
-		if attempt == startupStepAttempts {
+		if attempt == attempts {
 			startupTestAccept(submit.Reply, 77)
 		} else {
-			failure := unconfirmed("receipt lookup unavailable after original acceptance")
+			failure := unconfirmed(fmt.Sprintf("receipt lookup %d unavailable after original acceptance", attempt))
 			submit.Reply.Send(sessionruntime.ClientSubmitReply{Failure: &failure})
 		}
 	}
@@ -877,6 +879,17 @@ func TestStartupRetryExhaustionPreservesUncertainCommandIdentity(t *testing.T) {
 	})
 	if got := sessionDraftInput(t, state); got != "" {
 		t.Fatalf("draft = %q, want it empty", got)
+	}
+	// It is reported when it first pauses and when its attempts run out,
+	// however long it lasts and however its reason changes.
+	paused := 0
+	for _, notice := range noticeTexts(state) {
+		if strings.Contains(notice, "remains saved") {
+			paused++
+		}
+	}
+	if paused != 2 {
+		t.Fatalf("%d pause notices, want 2: %q", paused, noticeTexts(state))
 	}
 	if outcome := startupTestOutcomes(t, "session-1", "startup-uncertain original")["startup-uncertain original"]; !reflect.DeepEqual(outcome, wiretypes.StartupPromptOutcome(wiretypes.StartupPromptOutcomeAccepted{})) {
 		t.Fatalf("outcome = %#v, want Accepted", outcome)

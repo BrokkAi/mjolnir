@@ -1070,6 +1070,7 @@
     "A project is already being created in %s. Wait for it to finish, then use that folder as it is.": "Ya se está creando un proyecto en %s. Espera a que termine y, después, usa esa carpeta tal como está.",
     "A prompt can contain at most %d files": "Un prompt puede contener como máximo %d archivos",
     "A prompt can contain at most %d images": "Un prompt puede contener como máximo %d imágenes",
+    "A queued prompt could not be added to your draft: %s. It was saved as a detached draft. To recover it, open Workspaces in the terminal dashboard, select this workspace, and choose Drafts.": "No se pudo añadir un prompt en cola a tu borrador: %s. Se guardó como borrador desconectado. Para recuperarlo, abre Espacios de trabajo en el tablero del terminal, selecciona este espacio de trabajo y elige Borradores.",
     "A queued prompt was refused and returned to your draft: %s": "Se rechazó un prompt en cola y se devolvió a tu borrador: %s",
     "A readiness probe is still pending": "Un sondeo de disponibilidad sigue pendiente",
     "A startup file may be waiting for input, exiting early, or taking longer than the probe allows. Fix that file, then rerun `mj doctor`; an explicit [profiles.<id>.environment] PATH cannot be used until the probe succeeds.": "Puede que un archivo de inicio esté esperando entrada, termine antes de tiempo o tarde más de lo que permite la sonda. Corrige ese archivo y vuelve a ejecutar `mj doctor`; un PATH explícito en [profiles.<id>.environment] no se puede usar hasta que la sonda tenga éxito.",

@@ -2292,6 +2292,7 @@
         "internal/daemon/daemon_create.go",
         "internal/daemon/daemon_lifecycle.go",
         "internal/daemon/daemon_session_move.go",
+        "internal/daemon/daemon_state.go",
         "internal/reviewhost/review_host_persist.go",
         "internal/server/server_actions.go",
         "internal/server/server_viewer_types.go",
@@ -3875,6 +3876,11 @@
     "A prompt can contain at most %d images": {
       "in": [
         "internal/chat/chat_input_state.go"
+      ]
+    },
+    "A queued prompt could not be added to your draft: %s. It was saved as a detached draft. To recover it, open Workspaces in the terminal dashboard, select this workspace, and choose Drafts.": {
+      "in": [
+        "internal/store/database_startup.go"
       ]
     },
     "A queued prompt was refused and returned to your draft: %s": {

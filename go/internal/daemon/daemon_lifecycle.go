@@ -1397,14 +1397,14 @@ func (t *lifecycleTask) run() {
 			reason = "Move was cancelled before destination delivery"
 		}
 		_, err := blocking(ctx, func() (struct{}, error) {
-			return struct{}{}, store.RejectPendingMoveStartupPrompts(sessionID, moveOrigin, reason)
+			return struct{}{}, store.RefusePendingMoveStartupPrompts(sessionID, moveOrigin, reason)
 		})
 		if err == nil {
 			state.pushNoticef(sessionID, "Move did not deliver queued input; unsent prompts remain saved for draft recovery: %s", reason)
 		} else if errors.Is(err, context.Canceled) || errors.Is(err, core.ErrOperationCancelled) || core.IsRuntimeShuttingDown(err) {
 			slog.Debug("Move prompt disposition remains saved", "session_id", sessionID, "error", errorChainText(err))
 		} else {
-			slog.Error("Move prompt disposition remains saved", "session_id", sessionID, "error", errorChainText(err))
+			slog.Warn("could not return the Move's queued prompts; startup delivery will", "session_id", sessionID, "error", errorChainText(err))
 		}
 	}
 	// The notice's command identity is committed before the
