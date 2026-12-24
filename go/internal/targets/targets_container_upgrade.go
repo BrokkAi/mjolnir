@@ -1179,7 +1179,7 @@ func (r *RetainedContainer) Prepare(executor core.CommandExecutor) error {
 	return nil
 }
 
-// InspectPreparedImage reads the pinned image rather than a mutable tag.
+// InspectPreparedImage reads the pinned image of a Nitro replacement.
 func (r *RetainedContainer) InspectPreparedImage(executor core.CommandExecutor) ([]byte, error) {
 	host, _, err := hostAndName(&r.Locator)
 	if err != nil {
@@ -1188,11 +1188,26 @@ func (r *RetainedContainer) InspectPreparedImage(executor core.CommandExecutor) 
 	if r.PreparedImage == nil {
 		return nil, errors.New("container image has not been prepared")
 	}
-	image := *r.PreparedImage
-	if host.Kind == core.ImageHostSshNitro {
-		image = trimSha256Prefixes(image)
+	out, err := checked(&host, []string{"image", "inspect", trimSha256Prefixes(*r.PreparedImage)}, executor)
+	return out.Stdout, err
+}
+
+// RunInPreparedImage runs a shell script in a temporary container of the
+// pinned image, as the replacement's user and without its volumes or
+// environment.
+func (r *RetainedContainer) RunInPreparedImage(script string, executor core.CommandExecutor) ([]byte, error) {
+	host, _, err := hostAndName(&r.Locator)
+	if err != nil {
+		return nil, err
 	}
-	out, err := checked(&host, []string{"image", "inspect", image}, executor)
+	if r.PreparedImage == nil {
+		return nil, errors.New("container image has not been prepared")
+	}
+	args := []string{"run", "--rm", "--pull=never", "--entrypoint", "sh"}
+	if r.user != "" {
+		args = append(args, "--user", r.user)
+	}
+	out, err := checked(&host, append(args, *r.PreparedImage, "-c", script), executor)
 	return out.Stdout, err
 }
 

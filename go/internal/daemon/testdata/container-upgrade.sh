@@ -11,12 +11,14 @@ case "$*" in
         if [ -f killed ]; then running=false; fi
         if [ -f replaced ]; then current=new; running=true; fi
         echo '[{"Name":"test","Image":"sha256:source","ImageName":"source","HostConfig":{},"Mounts":[],"Id":"'"$current"'","Config":{"Image":"source","Labels":{"dev.mj.managed":"true","dev.mj.session":"'"$MJ_TEST_ID"'","dev.mj.container-upgrade":"'"$(cat replaced 2>/dev/null)"'"}},"State":{"Running":'"$running"'}}]' ;;
-    "image inspect "*)
-        case "$MJ_TEST_MODE" in
-            release-image|development-image|no-host-worker) echo '[{"Config":{"Labels":{"org.brokk.mjolnir.worker-build":"'"$MJ_TEST_BUILD"'"}}}]' ;;
-            *) echo '[{}]' ;;
-        esac ;;
     "kill "*) touch killed ;;
+    "run --rm "*"uname -sm"*)
+        case "$*" in *" --pull=never "*" sha256:target "*) ;; *) exit 1 ;; esac
+        case "$MJ_TEST_MODE" in architecture) echo Linux aarch64 ;; *) echo Linux x86_64 ;; esac
+        case "$MJ_TEST_MODE" in
+            release-image|development-image|no-host-worker|missing-worker) echo "$MJ_TEST_BUILD" ;;
+            *) echo absent ;;
+        esac ;;
     "run --rm "*) ;;
     "run --detach "*)
         echo x >>replace

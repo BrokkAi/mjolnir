@@ -233,8 +233,6 @@ func TestAQueuedContainerUpgradeYieldsHandoffAndCancelsWithoutInterruptingWork(t
 	if !checkpointTestsInCloseCutChild(t, core.LateHarnessNotification) {
 		return
 	}
-	build := fmt.Sprintf("%s+%040x", core.PackageVersion, 0)
-	core.Install(core.BuildIdentity{BuildID: build, WorkerBuildID: build, ReleaseImageCarriesWorker: true})
 	// The upgrade reserves the worker on a goroutine of its own, where a
 	// stub's panic cannot be caught by skipWhenUnported.
 	skipUntilStubPorted(t, "ctl-u04 workspace_lease.rs", func() {
@@ -268,8 +266,6 @@ func TestAQueuedContainerUpgradeYieldsHandoffAndCancelsWithoutInterruptingWork(t
 			engine.mutex.Unlock()
 			var stdout []byte
 			switch command.Purpose {
-			case "upgrade container while retaining storage":
-				stdout = []byte(fmt.Sprintf(`[{"Labels":{"org.brokk.mjolnir.worker-build":%q}}]`, core.WorkerBuildID()))
 			case "inspect retained session container":
 				encoded, err := json.Marshal([]map[string]any{{
 					"Id": "source-container", "Name": engine.name, "Image": "sha256:source", "ImageName": "session-base:2.51.0",
@@ -310,8 +306,10 @@ func TestAQueuedContainerUpgradeYieldsHandoffAndCancelsWithoutInterruptingWork(t
 		intent, err := store.BeginContainerUpgrade(core.LatchRelaySession, "upgrade-test", engine.cancel, plan, nil)
 		requireNoError(t, err)
 		admission := store.SessionAdmission(core.LatchRelaySession)
+		backend, _, err := controller.workerPlacement(ctx, core.LatchRelaySession)
+		requireNoError(t, err)
 		err = controller.UpgradeContainerWorker(ctx, &admission, core.LatchRelaySession, &plan, false, engine, &channels.Control,
-			func() (bool, error) { panic("a busy worker cannot commit container replacement") }, LifecycleWorker{Request: errors.New("unexpected worker preparation")})
+			func() (bool, error) { panic("a busy worker cannot commit container replacement") }, LifecycleWorker{Prepared: &PreparedWorker{Backend: backend, ImageWorker: true}, Request: errors.New("unexpected worker preparation")})
 		if err == nil || !strings.Contains(err.Error(), "cancelled") {
 			t.Fatalf("the upgrade did not report cancellation: %v", err)
 		}

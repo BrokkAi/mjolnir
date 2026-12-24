@@ -73,16 +73,6 @@ func (c *Controller) ReconnectLegacyRestart(ctx context.Context, sessionID strin
 	})
 }
 
-func imageCarriesThisBuild(build string, carried bool) bool {
-	return carried && build == core.WorkerBuildID()
-}
-
-// A development build can have uncommitted worker changes with the same ID, so
-// it prefers its host worker.
-func canUseContainerImageWorker(build string, carried bool) bool {
-	return imageCarriesThisBuild(build, carried) && core.ReleaseImageCarriesWorker()
-}
-
 // Replace an explicitly selected container under the worker's atomic idle
 // reservation. The private journal and profile are transferred separately from retained
 // workspace/cache mounts; no checkpoint or worker-root reset is involved.
@@ -93,13 +83,7 @@ func (c *Controller) UpgradeContainerWorker(ctx context.Context, admission *core
 		return worker.Prepared.Err
 	}
 	if !recovering && worker.Prepared == nil {
-		inspection, err := plan.InspectPreparedImage(executor)
-		if err != nil {
-			return err
-		}
-		if !canUseContainerImageWorker(workerstaging.ImageWorkerLabel(inspection)) {
-			return worker.Request
-		}
+		return worker.Request
 	}
 	record := c.State.Sessions.GetShared(sessionID)
 	if record == nil {
@@ -327,16 +311,16 @@ func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admissio
 // advanced. Nested in `upgrade_container_worker` in Rust.
 func (c *Controller) startReplacementWorker(ctx context.Context, owner *store.WorkerPermit, target core.TargetLocator, backend *core.TargetsTargetLocator, root string, executor core.CommandExecutor, worker LifecycleWorker) error {
 	sessionID := owner.SessionID()
-	var staging *workerstaging.PreparedWorkerBinary
-	if worker.Prepared != nil && !worker.Prepared.ImageWorker {
-		staging = worker.Prepared.Candidate
-	} else {
+	if worker.Prepared == nil {
+		return worker.Request
+	}
+	staging := worker.Prepared.Candidate
+	if worker.Prepared.ImageWorker {
 		build, carried, err := workerstaging.ImageWorkerBuild(backend, executor)
 		if err != nil {
 			return err
 		}
-		noHostWorker := worker.Prepared != nil && imageCarriesThisBuild(build, carried)
-		if !noHostWorker && !canUseContainerImageWorker(build, carried) {
+		if !carried || build != core.WorkerBuildID() {
 			return worker.Request
 		}
 		staging, err = workerstaging.StageWorkerBinaryForUpgrade(executor, backend, sessionID, workerstaging.WorkerInstallImage{})

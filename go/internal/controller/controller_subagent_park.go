@@ -844,8 +844,8 @@ type PreparedWorker struct {
 	Backend   core.TargetsTargetLocator
 	Candidate *workerstaging.PreparedWorkerBinary
 	Seed      *workerstaging.WindowsStoreRunner
-	// ImageWorker: no host worker exists for a container replacement, and the
-	// new image reports this build, so its own worker is linked instead.
+	// ImageWorker: a container replacement will link its image's worker, which
+	// it can do only once it runs.
 	ImageWorker bool
 }
 
@@ -855,8 +855,9 @@ func (p *PreparedWorker) Close() {
 	}
 }
 
-// PrepareContainerWorker pins a host worker before the source disappears.
-// Even an identical installed worker can be a link into the old image.
+// PrepareContainerWorker stages the worker a container replacement will run.
+// While the source exists it always stages a host worker's bytes: even an
+// identical installed worker can be a link into the old image.
 func (c *Controller) PrepareContainerWorker(ctx context.Context, sessionID string, plan *targets.RetainedContainer, executor core.CommandExecutor) *PreparedWorker {
 	backend, _, err := c.workerPlacement(ctx, sessionID)
 	if err != nil {
@@ -869,16 +870,14 @@ func (c *Controller) PrepareContainerWorker(ctx context.Context, sessionID strin
 	if !source {
 		return prepareWorkerRefresh(&backend, sessionID, executor, false)
 	}
-	path, err := workerstaging.WorkerBinaryFor(&backend, executor)
+	install, err := workerstaging.WorkerInstallForPreparedImage(plan, &backend, executor)
 	if err != nil {
-		inspection, inspectErr := plan.InspectPreparedImage(executor)
-		if inspectErr == nil && imageCarriesThisBuild(workerstaging.ImageWorkerLabel(inspection)) {
-			slog.Info("this build has no host worker; the replacement will run its image's worker of the same build", "session_id", sessionID, "error", err)
-			return &PreparedWorker{Backend: backend, ImageWorker: true}
-		}
 		return &PreparedWorker{Err: err}
 	}
-	candidate, err := workerstaging.StageWorkerBinaryForUpgrade(executor, &backend, sessionID, workerstaging.WorkerInstallHost{Path: path})
+	if _, image := install.(workerstaging.WorkerInstallImage); image {
+		return &PreparedWorker{Backend: backend, ImageWorker: true}
+	}
+	candidate, err := workerstaging.StageWorkerBinaryForUpgrade(executor, &backend, sessionID, install)
 	return &PreparedWorker{Backend: backend, Candidate: candidate, Err: err}
 }
 

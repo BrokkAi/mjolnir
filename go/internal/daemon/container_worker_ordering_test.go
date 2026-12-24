@@ -23,7 +23,7 @@ import (
 
 // Hard-won: #1991: the replacement uploaded a worker after stopping the source.
 func TestContainerWorkerUpload(t *testing.T) {
-	for _, mode := range []string{"custom", "release-image", "development-image", "no-host-worker", "recovered", "cancel", "fail", "drain", "config", "restored-link"} {
+	for _, mode := range []string{"custom", "release-image", "development-image", "no-host-worker", "architecture", "missing-worker", "recovered", "cancel", "fail", "drain", "config", "restored-link"} {
 		// The isolated child's filter matches suffixes, so no mode may end with another.
 		t.Run(mode, func(t *testing.T) { checkContainerWorkerUpload(t, mode) })
 	}
@@ -33,12 +33,14 @@ func checkContainerWorkerUpload(t *testing.T, mode string) {
 	if !startupPromptTestStore(t) {
 		return
 	}
-	if mode == "release-image" {
+	if mode == "release-image" || mode == "missing-worker" {
 		build := fmt.Sprintf("%s+%040x", core.PackageVersion, 0)
 		core.Install(core.BuildIdentity{BuildID: build, WorkerBuildID: build, ReleaseImageCarriesWorker: true})
 	}
 	const id = core.LatchRelaySession
 	recovered := mode == "recovered" || mode == "restored-link"
+	// The replacement lacks the worker that its image reported.
+	late := mode == "missing-worker"
 	uploads := mode != "release-image" && mode != "no-host-worker" && mode != "restored-link"
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -60,8 +62,12 @@ func checkContainerWorkerUpload(t *testing.T, mode string) {
 	if mode == "no-host-worker" { // A download that cannot succeed.
 		source = workerstaging.WorkerBinaryAvailabilityRemote{URL: "http://127.0.0.1:1/worker", SHA256: strings.Repeat("a", 64), Triple: "x86_64-unknown-linux-musl"}
 	}
+	arch := "x86_64"
+	if mode == "architecture" { // The source still runs x86_64.
+		arch = "aarch64"
+	}
 	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{
-		{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementPortableLinux}: {Availability: source},
+		{Arch: arch, Requirement: workerstaging.WorkerBinaryRequirementPortableLinux}: {Availability: source},
 	}})
 	plan := targets.ContainerUpgradeTestPlan(id)
 	t.Setenv("MJ_TEST_REMOTE", dir)
@@ -135,13 +141,13 @@ func checkContainerWorkerUpload(t *testing.T, mode string) {
 	checkUpload := func() {
 		t.Helper()
 		wait("upload")
-		if labels := gate.ForegroundReservationLabels(id); len(labels) != 0 || exists("killed") || exists("stopped") {
+		if labels := gate.ForegroundReservationLabels(id); len(labels) != 0 || (exists("killed") || exists("stopped")) != late {
 			t.Fatalf("upload under foreground %v source killed %v", labels, exists("killed"))
 		}
 		waitForUploadWithoutHandoffAdmission(t)
 		saved, err := store.LoadSessionRestart(id)
 		must(err)
-		if saved == nil || saved.OperationID != plan.OperationID || (saved.Phase == store.SessionRestartPhaseRecreatingContainer) != recovered || saved.ContainerUpgrade.ControlStateRestored != recovered {
+		if saved == nil || saved.OperationID != plan.OperationID || (saved.Phase == store.SessionRestartPhaseRecreatingContainer) != (recovered || late) || saved.ContainerUpgrade.ControlStateRestored != (recovered || late) {
 			t.Fatalf("wrong intent during upload: %+v", saved)
 		}
 	}
