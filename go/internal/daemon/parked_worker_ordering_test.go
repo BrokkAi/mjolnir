@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +18,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
@@ -28,6 +31,11 @@ func TestParkedWorkerUpload(t *testing.T) {
 // Hard-won: #1991: Resume uploaded a retained worker under foreground admission.
 func TestResumeRepairWorkerUpload(t *testing.T) {
 	checkWorkerUploads(t, []string{"resume", "resume-cancel", "resume-drain", "resume-refused", "resume-live", "resume-missing"})
+}
+
+// Hard-won: #1991: a parked Move held the session while uploading its worker.
+func TestParkedMoveWorkerUpload(t *testing.T) {
+	checkWorkerUploads(t, []string{"move", "move-recovered", "move-drain", "move-recovered-drain", "move-cancel", "move-cancel-bad-config", "move-failed", "move-unchanged", "move-stale", "move-retried", "move-closed"})
 }
 
 func checkWorkerUploads(t *testing.T, modes []string) {
@@ -51,6 +59,7 @@ func checkWorkerUploads(t *testing.T, modes []string) {
 }
 
 func checkWorkerUpload(t *testing.T, mode string, data []byte) {
+	move := strings.HasPrefix(mode, "move")
 	resume := strings.HasPrefix(mode, "resume")
 	dir := t.TempDir()
 	path := func(name string) string { return filepath.Join(dir, name) }
@@ -86,17 +95,25 @@ while [ ! -f "$step.release" ]; do sleep .02; done
 if [ -f teardown ]; then echo MJOLNIR-SSH-SESSION-STARTED; exit 1; fi
 if [ "$step" = upload ]; then
  exec sh -c "$command"
+elif [ -f stand-in ]; then
+ sh -c "$command" || exit 1
+ cp stand-in ".local/share/hel/workers/$MJ_TEST_ID/hel"
 else
  # End the lifecycle here, before it attempts to boot the fixture.
  echo MJOLNIR-SSH-SESSION-STARTED
  exit 1
 fi
 `)
+	if move {
+		fencedMustNoError(t, "reset Move fixture", store.DeleteMoveOperation(id))
+	}
 	ctl := fencedRecordedSource(t)
 	ctl.Config.Bundles["project"] = store.LocalBundle(dir)
-	home := path(controller.InPlaceSourceProfile)
-	fencedMustNoError(t, "profile", os.MkdirAll(home, 0700))
-	ctl.Config.Profiles[controller.InPlaceSourceProfile] = core.NewHarnessProfile(core.HarnessKindCodex, home)
+	for _, key := range []string{controller.InPlaceSourceProfile, controller.InPlaceDestinationProfile} {
+		home := path(key)
+		fencedMustNoError(t, "profile", os.MkdirAll(home, 0700))
+		ctl.Config.Profiles[key] = core.NewHarnessProfile(core.HarnessKindCodex, home)
+	}
 	remote := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "posix.test"}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
 	ctl.Config.Targets["remote"] = remote
 	fencedMustNoError(t, "config", ctl.Config.Save())
@@ -146,13 +163,40 @@ fi
 	done := make(chan error, 1)
 	var acceptance lifecycleAcceptance
 	var result lifecycleWatch
-	if resume {
-		request := client.ResumeSessionRequest{SessionID: id, WorkspaceID: s.WorkspaceID, ProfileID: s.LastProfile, TargetTemplateID: s.TargetTemplateID}
-		if mode == "resume-refused" {
-			request.ProfileID = "changed"
+	startMove := func() startedLifecycle {
+		t.Helper()
+		dest := controller.InPlaceDestinationProfile
+		if mode == "move-unchanged" {
+			dest = s.LastProfile
 		}
-		started, err := state.startResumeSession(t.Context(), request, NewLifecycleControl())
-		fencedMustNoError(t, "start resume", err)
+		prep, err := state.PrepareMoveSession(t.Context(), core.MoveSelection{SessionID: id, ProfileID: &dest})
+		fencedMustNoError(t, "prepare Move", err)
+		if mode == "move-stale" {
+			prep.Fingerprint = "stale"
+		}
+		started, err := state.startMoveSession(t.Context(), core.MoveSessionRequest{Preparation: prep, AcknowledgeInterruption: true}, NewLifecycleControl())
+		fencedMustNoError(t, "start Move", err)
+		return started
+	}
+	if strings.HasPrefix(mode, "move-recovered") {
+		op := controller.InPlaceOperation(&ctl, controller.InPlaceDestinationProfile)
+		fencedSaveMove(t, &op)
+		_, err := state.recoverMoves(t.Context(), []core.MoveOperation{op}, nil, nil)
+		fencedMustNoError(t, "recover Move", err)
+	} else if move || resume {
+		var started startedLifecycle
+		if move {
+			state.profileCatalog.Set(profilecatalog.NewProfileCatalog(t.Context()))
+			started = startMove()
+		} else {
+			request := client.ResumeSessionRequest{SessionID: id, WorkspaceID: s.WorkspaceID, ProfileID: s.LastProfile, TargetTemplateID: s.TargetTemplateID}
+			if mode == "resume-refused" {
+				request.ProfileID = "changed"
+			}
+			var err error
+			started, err = state.startResumeSession(t.Context(), request, NewLifecycleControl())
+			fencedMustNoError(t, "start resume", err)
+		}
 		acceptance = started.acceptance.Clone()
 		result = started.result.Clone()
 		defer result.Close()
@@ -169,7 +213,7 @@ fi
 		pollDaemonTest(t, daemonTestWait, "lifecycle finish", func() bool {
 			return withOwner(state, func(owner *runtimeStateOwner) bool {
 				active, ok := owner.lifecycle[id]
-				return !ok || (resume && !active.isVisible())
+				return !ok || ((resume || move) && !active.isVisible())
 			})
 		})
 	}()
@@ -185,6 +229,41 @@ fi
 			case <-time.After(10 * time.Millisecond):
 			}
 		}
+	}
+	moveResult := func(want string) {
+		t.Helper()
+		select {
+		case err := <-done:
+			if mode == "move-stale" {
+				if err == nil || !strings.Contains(err.Error(), "prepare and confirm Move again") {
+					t.Fatalf("stale Move: %v", err)
+				}
+				return
+			}
+			fencedMustNoError(t, "Move result", err)
+			outcome, ok := result.Borrow().Value.(daemonLifecycleResultMove)
+			if !ok || outcome.value.Outcome != want {
+				t.Fatalf("Move result = %+v, want %s", result.Borrow(), want)
+			}
+		case <-time.After(daemonTestWait):
+			t.Fatal("Move did not finish")
+		}
+	}
+	noRetry := func() {
+		t.Helper()
+		pollDaemonTest(t, daemonTestWait, "end of the Move's retries", func() bool {
+			entries := state.moveRetries.Lock()
+			defer state.moveRetries.Unlock()
+			_, found := (*entries)[id]
+			return !found
+		})
+	}
+	if mode == "move-stale" || mode == "move-unchanged" {
+		moveResult("unchanged")
+		if len(read("upload")) != 0 || len(read("promote")) != 0 || strings.Contains(string(read("log")), "start") {
+			t.Fatalf("unexpected target work: %s", read("log"))
+		}
+		return
 	}
 	if mode == "resume-live" || mode == "resume-refused" {
 		if mode == "resume-live" {
@@ -236,6 +315,137 @@ fi
 	wait("upload")
 	if labels, active := gate.ForegroundReservationLabels(id), core.UpgradeGate().ActiveLabels(); len(labels) != 0 || len(active) != 0 {
 		t.Fatalf("upload held foreground %v, upgrade %v", labels, active)
+	}
+	if move {
+		op := fencedMustLoadMove(t)
+		if acceptance != nil {
+			defer func() {
+				if changed, _ := acceptance.HasChanged(); changed {
+					t.Error("Move accepted twice")
+				}
+			}()
+		}
+		if (acceptance != nil && acceptance.BorrowAndUpdate() == nil) || op.Phase != core.MovePhaseCapturing || !op.IsActive() {
+			t.Fatalf("Move not accepted in Capturing: %s", op.Phase)
+		}
+		switch mode {
+		case "move-recovered":
+			// The Move goes on without reading the settings again.
+			fencedMustNoError(t, "break config", os.WriteFile(core.ConfigPath(), []byte("not = [toml"), 0600))
+		case "move":
+			// The Move keeps the settings it was accepted with.
+			edited, err := core.ConfigLoad()
+			fencedMustNoError(t, "load config", err)
+			delete(edited.Profiles, controller.InPlaceDestinationProfile)
+			fencedMustNoError(t, "edit config", edited.Save())
+		case "move-drain", "move-recovered-drain":
+			upgrade := core.UpgradeGate()
+			upgrade.BeginDraining()
+			defer upgrade.ExpireDrainForTest()
+			ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+			defer cancel()
+			fencedMustNoError(t, "interrupted preparation", upgrade.WaitForResumableWaiterForTest(ctx))
+			fencedMustNoError(t, "clear interrupted upload", os.Remove(path("upload")))
+			upgrade.ExpireDrainForTest()
+			wait("upload")
+			if fencedMustLoadMove(t).OperationID != op.OperationID {
+				t.Fatal("Move replaced during drain")
+			}
+		case "move-retried":
+			// This worker does not start, and does not say so until the test
+			// lets it answer. The Move then owns a start it cannot settle.
+			receipts, err := json.Marshal(map[string]any{"handled_commands": map[string]bool{
+				"parked-move:" + op.OperationID: false, "parked-move-started:" + op.OperationID: false,
+			}})
+			fencedMustNoError(t, "encode the receipts", err)
+			fencedMustNoError(t, "write the stand-in", os.WriteFile(path("stand-in"), fmt.Appendf(nil, `#!/bin/sh
+[ -f "$MJ_TEST_REMOTE/answer" ] || exit 1
+case " $* " in
+*" build-id "*) echo '%s' ;;
+*" liveness "*) echo dead ;;
+*" inspect-root "*) echo '%s' ;;
+*) exit 1 ;;
+esac
+`, core.WorkerBuildID(), receipts), 0700))
+			write("upload.release", nil)
+			write("promote.release", nil)
+			moveResult("interrupted")
+			record, err := store.ReadDurableSessionRecord(id)
+			fencedMustNoError(t, "started session", err)
+			if _, found, err := unsettledMove(id, op.OperationID); err != nil || !found || record.State != core.SessionStateRunning {
+				t.Fatalf("the Move does not own a pending start: %v, session %s", err, record.State)
+			}
+			fencedMustNoError(t, "hold the next upload", os.Remove(path("upload.release")))
+			fencedMustNoError(t, "clear the first upload", os.Remove(path("upload")))
+			// Without the target's shared copy, the next attempt uploads again.
+			fencedMustNoError(t, "remove the shared worker", os.RemoveAll(path(".local/share/hel/workers/worker-binaries")))
+			write("answer", nil)
+			// The retry returns the session to its source, then asks for a
+			// worker like the first attempt.
+			done = make(chan error)
+			wait("upload")
+			if labels, active := gate.ForegroundReservationLabels(id), core.UpgradeGate().ActiveLabels(); len(labels) != 0 || len(active) != 0 {
+				t.Fatalf("the retry's upload held foreground %v, upgrade %v", labels, active)
+			}
+			fencedMustNoError(t, "cancel the retry", state.TerminalCancelMove(t.Context(), id, &op.OperationID))
+			pollDaemonTest(t, daemonTestWait, "the cancelled retry", func() bool { return !fencedMustLoadMove(t).IsActive() })
+			noRetry()
+			record, err = store.ReadDurableSessionRecord(id)
+			fencedMustNoError(t, "source", err)
+			saved := fencedMustLoadMove(t)
+			if saved.Phase != core.MovePhaseCancelled || saved.OperationID != op.OperationID || record.State != core.SessionStateParked || record.LastProfile != s.LastProfile || string(read("promote")) != "x\n" {
+				t.Fatalf("Move phase %s, session %s profile %s, promotions %q", saved.Phase, record.State, record.LastProfile, read("promote"))
+			}
+			return
+		case "move-cancel", "move-cancel-bad-config", "move-closed", "move-failed":
+			switch mode {
+			case "move-cancel-bad-config":
+				fencedMustNoError(t, "break config", os.WriteFile(core.ConfigPath(), []byte("not = [toml"), 0600))
+				fencedMustNoError(t, "cancel Move", state.TerminalCancelMove(t.Context(), id, &op.OperationID))
+				select {
+				case err := <-done:
+					// The daemon's own reload may still report the bad file.
+					t.Logf("Move result: %v", err)
+				case <-time.After(daemonTestWait):
+					t.Fatal("Move did not finish")
+				}
+			case "move-cancel":
+				fencedMustNoError(t, "cancel Move", state.TerminalCancelMove(t.Context(), id, &op.OperationID))
+				moveResult("cancelled")
+			case "move-closed":
+				if !core.UpgradeGate().TryClose() {
+					t.Fatal("could not close handoff gate")
+				}
+				moveResult("interrupted")
+			case "move-failed":
+				write("teardown", nil)
+				write("upload.release", nil)
+				moveResult("failed")
+			}
+			record, err := store.ReadDurableSessionRecord(id)
+			fencedMustNoError(t, "source", err)
+			saved := fencedMustLoadMove(t)
+			if len(read("promote")) != 0 || record.State != core.SessionStateParked || record.LastProfile != s.LastProfile || saved.OperationID != op.OperationID || saved.IsActive() != (mode == "move-closed") {
+				t.Fatalf("Move phase %s, session %s profile %s", saved.Phase, record.State, record.LastProfile)
+			}
+			if mode != "move-closed" {
+				noRetry()
+			}
+			if strings.HasPrefix(mode, "move-cancel") && saved.Phase != core.MovePhaseCancelled {
+				t.Fatalf("phase = %s", saved.Phase)
+			}
+			if mode == "move-cancel" {
+				retry := startMove()
+				accepted := retry.acceptance.Clone()
+				defer accepted.Close()
+				write("teardown", nil)
+				write("upload.release", nil)
+				if _, err := waitStartedLifecycle(t.Context(), retry); err != nil || accepted.Borrow() == nil || fencedMustLoadMove(t).OperationID == saved.OperationID {
+					t.Fatalf("new Move not accepted: %v", err)
+				}
+			}
+			return
+		}
 	}
 	if resume {
 		workspace := state.workspaceResumeGate(s.WorkspaceID)
