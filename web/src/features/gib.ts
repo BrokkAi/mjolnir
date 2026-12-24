@@ -17,8 +17,12 @@ export function displayGiB(bytes: number): string {
   });
 }
 
-/** A decimal GiB amount typed by the user, in bytes; `null` when it is not a plain decimal. */
-export function parseGiB(text: string): number | null {
+/**
+ * A decimal GiB amount typed by the user, in bytes; `null` when it is not a plain decimal. `total`, as
+ * `formatGiB` shows it, reads back as `total` itself: its rounded text can be more than the host has.
+ */
+export function parseGiB(text: string, total?: number): number | null {
+  if (total && text.trim() === formatGiB(total)) return total;
   const match = /^(\d+)(?:\.(\d*))?$/.exec(text.trim());
   if (!match) return null;
   const whole = Number(match[1]);

@@ -581,6 +581,7 @@ describe('new session wizard', () => {
       mockFetch({
         '/api/v1/options': () => jsonResponse({
           ...LAUNCH_OPTIONS,
+          targets: [LAUNCH_OPTIONS.targets[0], { ...LAUNCH_OPTIONS.targets[0], id: 't2' }],
           bundles: [...LAUNCH_OPTIONS.bundles, { ...LAUNCH_OPTIONS.bundles[0], id: 'plain' }],
           default: { ...LAUNCH_OPTIONS.default, bundle_id: 'b1' },
         }),
@@ -631,6 +632,28 @@ describe('new session wizard', () => {
       fireEvent.click(launchButton());
       await waitFor(() => expect(bodies).toHaveLength(1));
       expect(bodies[0].resource_allocation).toEqual({ kind: 'container', cpus: 3, memory_bytes: 4.5 * GIB });
+    });
+
+    it('keeps all of the host memory when only the CPU is typed, and drops both on another target', async () => {
+      // Shown as 31.3 GiB, which is more than the host has when read back.
+      const memory_bytes = Math.round(31.3 * GIB) - 1000;
+      publish(2, { container_host_limits: { cpus: 8, memory_bytes } });
+      render(<NewSessionView workspaceId="w1" />);
+      await launchable();
+      const edit = () => {
+        fireEvent.change(screen.getByLabelText('CPU cores'), { target: { value: '3' } });
+        fireEvent.click(screen.getByLabelText('Remember this size for this host'));
+      };
+      edit();
+      for (const id of ['t2', 't1']) fireEvent.change(screen.getByLabelText('Target'), { target: { value: id } });
+      shows(6, 31.3);
+      expect(screen.getByLabelText('Remember this size for this host')).not.toBeChecked();
+
+      edit();
+      await launchable();
+      fireEvent.click(launchButton());
+      await waitFor(() => expect(bodies).toHaveLength(1));
+      expect(bodies[0].resource_allocation).toEqual({ kind: 'container', cpus: 3, memory_bytes });
     });
   });
 

@@ -71,12 +71,12 @@ function belowMinimum(size: HostContainerSize): string {
 export function readSizeEdit(edit: SizeEdit, target?: ViewerTarget): { size?: HostContainerSize; error: string } {
   const cpus = Number(edit.cpu);
   if (!Number.isInteger(cpus)) return { error: tf('CPU must be a whole number of at least %d.', MIN_CPUS) };
-  const memory = parseGiB(edit.memory);
+  const limit = hostTotals(target);
+  const memory = parseGiB(edit.memory, limit?.memory_bytes);
   if (memory === null) return { error: t('Memory must be a positive number of GiB.') };
   const size = { cpus, memory_bytes: memory };
   const tooSmall = belowMinimum(size);
   if (tooSmall) return { error: tooSmall };
-  const limit = hostTotals(target);
   if (limit && cpus > limit.cpus) {
     return {
       error: tn(limit.cpus, 'CPU exceeds the %d CPU on this host.', 'CPU exceeds the %d CPUs on this host.', limit.cpus),

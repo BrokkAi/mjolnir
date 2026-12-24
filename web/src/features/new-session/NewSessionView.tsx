@@ -454,6 +454,8 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   useEffect(() => {
     if (!targetId || !meta || lastTarget.current === targetId) return;
     lastTarget.current = targetId;
+    setSizeEdit(undefined);
+    setRememberFor('');
     const target = meta.targets.find(item => item.id === targetId);
     if (!target?.requires_project_directory) {
       setProjectDirectory('');
