@@ -49,7 +49,7 @@ func TestEveryReferenceFormResolvesAndSerializesAsWritten(t *testing.T) {
 	}
 	environment := read.environment
 	for key, want := range map[string]string{"LITERAL": "plain", "A": "process-value", "B": "stored-value"} {
-		if got, ok := environment.Get(key); !ok || got != want {
+		if got, ok := environment.Get(key, ThisMachineOS()); !ok || got != want {
 			t.Fatalf("%s = %q, %v", key, got, ok)
 		}
 	}
@@ -107,8 +107,8 @@ func TestSourceProjectionsNeedNoCredentialsAndPreserveReferencesForBackgroundRes
 		if projected.err != nil {
 			t.Fatal(projected.err)
 		}
-		if len(projected.environment.Resolved()) != 0 {
-			t.Fatalf("%v", projected.environment.Resolved())
+		if len(projected.environment.Resolved(ThisMachineOS())) != 0 {
+			t.Fatalf("%v", projected.environment.Resolved(ThisMachineOS()))
 		}
 		encoded, err := json.Marshal(projected.environment)
 		if err != nil {
@@ -125,10 +125,10 @@ func TestSourceProjectionsNeedNoCredentialsAndPreserveReferencesForBackgroundRes
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(resolved.Resolved()) != 1 {
-			t.Fatalf("%v", resolved.Resolved())
+		if len(resolved.Resolved(ThisMachineOS())) != 1 {
+			t.Fatalf("%v", resolved.Resolved(ThisMachineOS()))
 		}
-		if resolved.EnsureResolved() == nil {
+		if resolved.EnsureResolved(ThisMachineOS()) == nil {
 			t.Fatal("normal reads still resolve, and report what is missing")
 		}
 		malformed := WithEnvironmentSourcesOnly(func() environmentRead {
@@ -151,13 +151,13 @@ func TestAMissingSecretOrVariableStillReadsAndNamesWhatToSet(t *testing.T) {
 	if missingSecret.err != nil {
 		t.Fatal(missingSecret.err)
 	}
-	if _, ok := missingSecret.environment.Get("KEY"); ok {
+	if _, ok := missingSecret.environment.Get("KEY", ThisMachineOS()); ok {
 		t.Fatal("an absent secret has a value")
 	}
-	if got, _ := missingSecret.environment.Get("OTHER"); got != "kept" {
+	if got, _ := missingSecret.environment.Get("OTHER", ThisMachineOS()); got != "kept" {
 		t.Fatalf("OTHER = %q", got)
 	}
-	err := missingSecret.environment.EnsureResolved()
+	err := missingSecret.environment.EnsureResolved(ThisMachineOS())
 	if err == nil || !strings.Contains(err.Error(), "ABSENT") || !strings.Contains(err.Error(), "KEY") {
 		t.Fatalf("%v", err)
 	}
@@ -169,7 +169,7 @@ func TestAMissingSecretOrVariableStillReadsAndNamesWhatToSet(t *testing.T) {
 		t.Fatal(missingVariable.err)
 	}
 	environment := missingVariable.environment
-	err = environment.EnsureResolved()
+	err = environment.EnsureResolved(ThisMachineOS())
 	if err == nil || !strings.Contains(err.Error(), "ABSENT set") {
 		t.Fatalf("%v", err)
 	}
@@ -182,7 +182,7 @@ func TestAMissingSecretOrVariableStillReadsAndNamesWhatToSet(t *testing.T) {
 		t.Fatal(written)
 	}
 	environment.Insert("KEY", "set")
-	if err := environment.EnsureResolved(); err != nil {
+	if err := environment.EnsureResolved(ThisMachineOS()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -221,7 +221,7 @@ func TestTheSecretsFileIsAFlatTableOfStrings(t *testing.T) {
 	if read.err != nil {
 		t.Fatal(read.err)
 	}
-	if got, _ := read.environment.Get("KEY"); got != "from-file" {
+	if got, _ := read.environment.Get("KEY", ThisMachineOS()); got != "from-file" {
 		t.Fatalf("KEY = %q", got)
 	}
 }
@@ -290,7 +290,7 @@ func TestAKeySavedFromSetupIsWhatTheProfileEntryReads(t *testing.T) {
 	if read.err != nil {
 		t.Fatal(read.err)
 	}
-	if got, ok := read.environment.Get("MINIMAX_API_KEY"); !ok || got != "sk-minimax" {
+	if got, ok := read.environment.Get("MINIMAX_API_KEY", ThisMachineOS()); !ok || got != "sk-minimax" {
 		t.Fatalf("MINIMAX_API_KEY = %q, %v", got, ok)
 	}
 }

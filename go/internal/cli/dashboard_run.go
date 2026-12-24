@@ -1066,6 +1066,9 @@ func (c *dashboardContext) finishDashboard(restartExecutable *UpgradeTarget, clo
 		resume = &captured
 	}
 	closeTerminal()
+	for _, sessionID := range sortedKeys(c.chats) {
+		c.dropChat(sessionID)
+	}
 	c.printSaveFailures()
 	// All final persistence shares one budget; independent saves run
 	// together.

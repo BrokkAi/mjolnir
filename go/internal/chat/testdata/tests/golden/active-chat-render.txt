@@ -50,32 +50,6 @@ Tab pane · Ctrl-V paste · Enter send · Ctrl-R history │ ctrl+b then q detac
 ╰─────────────────────────────────────────────────────────────────────── Enter  send   /  commands ╯
 Tab pane · Ctrl-V paste · Enter send · Ctrl-R history │ ctrl+b then q detach · : / ? palette
 
-=== history prefix not converted (100x24) ===
-╭ Conversation ────────────────────────────────────────────────────────────────────────────────────╮
-│ No messages yet — send a prompt to begin.                                                       ▐│
-│                                                                                                 ▐│
-│                                                                                                 ▐│
-│                                                                                                 ▐│
-│                                                                                                 ▐│
-│                                                                                                 ▐│
-│                                                                                                 ▐│
-│                                                                                                 ▐│
-│                                                                                                 ▐│
-│                                                                                                 ▐│
-│                                                                                                 ▐│
-│                                                                                                 ▐│
-│                                                                                                 ▐│
-│                                                                                                 ▐│
-│                                                                                                 ▐│
-│                                                                                                 ▐│
-╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-╭  mic ────────────────────────────────────────────────────────────────────────────────────────────╮
-│> Message the agent, or / for commands                                                            │
-│                                                                                                  │
-│                                                                                                  │
-╰─────────────────────────────────────────────────────────────────────── Enter  send   /  commands ╯
-Tab pane · Ctrl-V paste · Enter send · Ctrl-R history │ ctrl+b then q detach · : / ? palette
-
 === conversation has history (100x24) ===
 ╭ Conversation ────────────────────────────────────────────────────────────────────────────────────╮
 │ ❯ You                                                                                           ▐│

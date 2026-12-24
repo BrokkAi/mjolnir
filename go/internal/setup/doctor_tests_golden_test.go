@@ -264,8 +264,8 @@ func TestGoldenDoctorReportsExternalAWSSSHDockerAndPodmanObservations(t *testing
 		if command.Program != executable || !slices.Equal(command.Args, []string{targets.AWSHelperArg}) || !command.SensitiveOutput {
 			t.Fatalf("unexpected helper command: %+v", command)
 		}
-		if !mapsEqual(command.Env, claude.Environment.Resolved()) {
-			t.Fatalf("%v != %v", command.Env, claude.Environment.Resolved())
+		if !mapsEqual(command.Env, claude.Environment.Resolved(core.ThisMachineOS())) {
+			t.Fatalf("%v != %v", command.Env, claude.Environment.Resolved(core.ThisMachineOS()))
 		}
 		if string(aws.inputs[i]) != `{"identity":true}` {
 			t.Fatalf("request: %s", aws.inputs[i])
