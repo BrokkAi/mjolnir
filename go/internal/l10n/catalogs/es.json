@@ -2337,6 +2337,7 @@
       "one": "El cambio de harness en el lugar mantuvo %d subagente conectado. Se interrumpió cualquier espera en curso; vuelve a ejecutar wait sin argumentos para recoger los informes. Consulta pending_messages en list_agents antes de reenviar un mensaje.",
       "other": "El cambio de harness en el lugar mantuvo %d subagentes conectados. Se interrumpió cualquier espera en curso; vuelve a ejecutar wait sin argumentos para recoger los informes. Consulta pending_messages en list_agents antes de reenviar un mensaje."
     },
+    "In-progress Git operation (%s) stays in the raw checkout. Uncommitted changes to tracked files there do not travel with the session.": "La operación de Git en curso (%s) permanece en la copia de trabajo sin aislamiento. Los cambios sin commit en los archivos con seguimiento de esa copia no viajan con la sesión.",
     "In-progress Git operation (%s) will be aborted, discarding conflict resolution.": "La operación de Git en curso (%s) se cancelará y se descartará la resolución de conflictos.",
     "Include disabled profiles, probing once for any without a report": "Incluir los perfiles desactivados, sondeando una vez los que no tienen informe",
     "Include sessions overlapping this lower time bound": "Incluir sesiones que se solapen con este límite temporal inferior",

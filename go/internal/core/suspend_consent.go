@@ -731,9 +731,32 @@ func (p *SuspendPreflight) UntrackedDiscardCount() int {
 	return p.UntrackedCount()
 }
 
+// OperationsToAbort are the Git operations a suspend or Move would abort. A
+// raw checkout stays as it is, with its operation still in progress.
+func (p *SuspendPreflight) OperationsToAbort() []GitOperation {
+	if p.Raw {
+		return nil
+	}
+	return p.Operations
+}
+
+// DisplayOperationsLeftBehind tells a person which Git operations stay in a
+// raw checkout, and that the capture leaves out the tracked changes there. It
+// is in the interface's language, for the terminal.
+func (p *SuspendPreflight) DisplayOperationsLeftBehind() (string, bool) {
+	if !p.Raw || len(p.Operations) == 0 {
+		return "", false
+	}
+	names := make([]string, 0, len(p.Operations))
+	for _, operation := range p.Operations {
+		names = append(names, SanitizeTerminalLine(operation.DisplayName()))
+	}
+	return l10n.F("In-progress Git operation (%s) stays in the raw checkout. Uncommitted changes to tracked files there do not travel with the session.", strings.Join(names, ", ")), true
+}
+
 func (p *SuspendPreflight) HasWarnings() bool {
 	return p.UntrackedDiscardCount() > 0 ||
-		len(p.Operations) > 0 ||
+		len(p.OperationsToAbort()) > 0 ||
 		p.Interrupting ||
 		len(p.ChildrenNotHandedBack) > 0 ||
 		p.OwningChildrenToSuspend > 0
@@ -767,7 +790,7 @@ func (p *SuspendPreflight) UntrackedItems() []UntrackedItem {
 func (p *SuspendPreflight) ShownConsent() SuspendConsent {
 	return SuspendConsent{
 		DiscardUntracked: p.UntrackedDiscardCount() > 0,
-		AbortOperations:  len(p.Operations) > 0,
+		AbortOperations:  len(p.OperationsToAbort()) > 0,
 	}
 }
 
