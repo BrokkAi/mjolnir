@@ -510,7 +510,7 @@ func (c *Controller) upgradeSessionWorker(ctx context.Context, admission *core.S
 	if err != nil {
 		return nil, err
 	}
-	sameLaunch, err := workerLaunchConfigsEqual(&currentLaunch, &launch)
+	sameLaunch, err := workerLaunchConfigsEqual(&currentLaunch, launch)
 	if err != nil {
 		return nil, err
 	}
@@ -621,7 +621,7 @@ func (c *Controller) upgradeSessionWorker(ctx context.Context, admission *core.S
 		return nil, fmt.Errorf("%s: %w", restartForUpgrade.Stop, err)
 	}
 	slog.Debug("worker restart confirmed old process tree stopped", "session_id", sessionID, "worker_root", workerRoot)
-	settings, err := workerstaging.EncodeWorkerLaunchSettings(&launch)
+	settings, err := workerstaging.EncodeWorkerLaunchSettings(launch)
 	if err != nil {
 		return nil, err
 	}
@@ -669,28 +669,30 @@ func (c *Controller) upgradeSessionWorker(ctx context.Context, admission *core.S
 }
 
 // Prepare the harness and pin the replacement while the old worker is available.
-func (c *Controller) prepareWorkerReplacement(sessionID string, backend *core.TargetsTargetLocator, executor core.CommandExecutor) (core.WorkerLaunchConfig, *workerstaging.PreparedWorkerBinary, error) {
-	worker, err := workerstaging.WorkerInstallForTarget(backend, executor)
-	if err != nil {
-		return core.WorkerLaunchConfig{}, nil, fmt.Errorf("resolve the worker this controller would install: %w", err)
-	}
+// The launch configuration comes back with a later failure too, so the caller
+// can tell whether the failure still applies. It is nil if it could not be read.
+func (c *Controller) prepareWorkerReplacement(sessionID string, backend *core.TargetsTargetLocator, executor core.CommandExecutor) (*core.WorkerLaunchConfig, *workerstaging.PreparedWorkerBinary, error) {
 	launch, err := c.currentWorkerLaunchConfig(sessionID, backend)
 	if err != nil {
-		return core.WorkerLaunchConfig{}, nil, err
+		return nil, nil, err
+	}
+	worker, err := workerstaging.WorkerInstallForTarget(backend, executor)
+	if err != nil {
+		return &launch, nil, fmt.Errorf("resolve the worker this controller would install: %w", err)
 	}
 	if session := c.State.Sessions.GetShared(sessionID); session != nil && session.BuildCache != nil {
 		if err := c.prepareBuildCacheLinks(session, backend, &launch, executor); err != nil {
-			return core.WorkerLaunchConfig{}, nil, fmt.Errorf("prepare shared machine cache configuration before worker upgrade: %w", err)
+			return &launch, nil, fmt.Errorf("prepare shared machine cache configuration before worker upgrade: %w", err)
 		}
 	}
 	if err := workerstaging.PrepareManagedHarnessForUpgrade(executor, backend, sessionID, worker, &launch); err != nil {
-		return core.WorkerLaunchConfig{}, nil, fmt.Errorf("prepare the current managed harness before replacing the worker: %w", err)
+		return &launch, nil, fmt.Errorf("prepare the current managed harness before replacing the worker: %w", err)
 	}
 	staging, err := workerstaging.StageWorkerBinaryForUpgrade(executor, backend, sessionID, worker)
 	if err != nil {
-		return core.WorkerLaunchConfig{}, nil, fmt.Errorf("stage the current worker while the old worker remains available: %w", err)
+		return &launch, nil, fmt.Errorf("stage the current worker while the old worker remains available: %w", err)
 	}
-	return launch, staging, nil
+	return &launch, staging, nil
 }
 
 // projectMemoryTargetAfterRestart is where the restarted worker's project
@@ -745,7 +747,7 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 		if owned {
 			return purpose.containerUpgradeRefusal()
 		}
-		var launch core.WorkerLaunchConfig
+		var launch *core.WorkerLaunchConfig
 		var staging *workerstaging.PreparedWorkerBinary
 		if purpose == workerSwapPurposeSuspendUpgrade {
 			// Suspend still prepares in place, yielding handoff until the swap.
@@ -797,19 +799,23 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 			if worker.Prepared == nil {
 				return worker.Request
 			}
-			if err := worker.Prepared.checkPlacement(backend, "session"); err != nil {
-				return err
+			// The settings or how the target is reached may have changed since the
+			// preparation started. Prepare again then, even if the old one failed.
+			if launch = worker.Prepared.Launch; launch != nil {
+				current, err := c.currentWorkerLaunchConfig(sessionID, &backend)
+				if err != nil {
+					return err
+				}
+				same, err := workerLaunchConfigsEqual(&current, launch)
+				if err != nil {
+					return err
+				}
+				if !same || !reflect.DeepEqual(worker.Prepared.Backend, backend) {
+					return worker.Request
+				}
 			}
-			launch, err = c.currentWorkerLaunchConfig(sessionID, &backend)
-			if err != nil {
+			if err := worker.Prepared.Err; err != nil {
 				return err
-			}
-			same, err := workerLaunchConfigsEqual(&launch, worker.Prepared.Launch)
-			if err != nil {
-				return err
-			}
-			if !same {
-				return worker.Request
 			}
 			staging = worker.Prepared.Candidate
 		}
@@ -882,7 +888,7 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 			return withWorkerRestartLeftNoWorker(fmt.Errorf("%s: %w", restartForUpgrade.Stop, err))
 		}
 		slog.Info("suspend worker upgrade confirmed old process tree stopped", "session_id", sessionID, "worker_root", workerRoot)
-		settings, err := workerstaging.EncodeWorkerLaunchSettings(&launch)
+		settings, err := workerstaging.EncodeWorkerLaunchSettings(launch)
 		if err != nil {
 			return err
 		}

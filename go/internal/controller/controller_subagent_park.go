@@ -856,7 +856,8 @@ func (c *Controller) reloadSession(sessionID string) error {
 // starts. A wake stages it outside the lifecycle's worker permit. Err is why staging failed; the admitted
 // step that needs the worker reports it, after the checks only it can make.
 type PreparedWorker struct {
-	// Launch is the configuration Restart prepared and must recheck before the swap.
+	// Launch is the configuration Restart prepared for, also when Err is set.
+	// Restart prepares again if it or Backend has changed.
 	Launch    *core.WorkerLaunchConfig
 	Err       error
 	Backend   core.TargetsTargetLocator
@@ -873,7 +874,7 @@ func (c *Controller) PrepareRestartWorker(ctx context.Context, sessionID string,
 		return &PreparedWorker{Err: err}
 	}
 	launch, candidate, err := c.prepareWorkerReplacement(sessionID, &backend, executor)
-	return &PreparedWorker{Backend: backend, Launch: &launch, Candidate: candidate, Err: err}
+	return &PreparedWorker{Backend: backend, Launch: launch, Candidate: candidate, Err: err}
 }
 
 func (p *PreparedWorker) Close() {

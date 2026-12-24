@@ -89,6 +89,12 @@ esac
 		_, err := store.BeginContainerUpgrade(id, plan.OperationID, new(atomic.Bool), plan, nil)
 		must(err)
 	}
+	// A preparation that fails is repeated only if the settings changed meanwhile.
+	ssh, failed := mode == "restart-ssh", mode == "restart-failed"
+	corrected := ssh || mode == "restart-corrected"
+	if corrected || failed {
+		write("break", "")
+	}
 	if mode == "restart-owned" {
 		claim()
 	}
@@ -157,9 +163,16 @@ esac
 			if refused != idleParkOtherOperation || current.State != core.SessionStateRunning {
 				t.Fatalf("park = %q state %s", refused, current.State)
 			}
-		case "restart-settings":
+		case "restart-settings", "restart-corrected":
 			record.NoGithubCredentials = true
 			must(store.SaveSession(record))
+		case "restart-ssh":
+			edited, err := core.ConfigLoad()
+			must(err)
+			remote := edited.Targets["remote"].(core.TargetTemplateSshBare)
+			remote.SSH.ExtraArgs = []string{"-oBatchMode=yes"}
+			edited.Targets["remote"] = remote
+			must(edited.Save())
 		case "restart-lost", "restart-recovered-lost":
 			record.State = core.SessionStateLost
 			lostMessage = core.RestartRefusal(id, record.State, record.HasRecoveryCopy()).Message()
@@ -177,7 +190,7 @@ esac
 		}
 		write("upload.release", "")
 	}
-	success := mode == "restart-live" || mode == "restart-settings" || mode == "restart-recovered"
+	success := corrected || mode == "restart-live" || mode == "restart-settings" || mode == "restart-recovered"
 	if success {
 		wait("promote")
 		if acceptance != nil && acceptance.BorrowAndUpdate() == nil {
@@ -196,6 +209,10 @@ esac
 	case mode == "restart-owned" || mode == "restart-taken":
 		if err == nil || !strings.Contains(err.Error(), "container upgrade") {
 			t.Fatalf("upgrade refusal: %v", err)
+		}
+	case failed:
+		if err == nil || !strings.Contains(err.Error(), "upload broke") {
+			t.Fatalf("failed preparation: %v", err)
 		}
 	case mode == "restart-handoff":
 		if !isUpgradeHandoffRefusal(err) {
@@ -226,6 +243,8 @@ esac
 	if mode == "restart-owned" {
 		count("upload", 0)
 		count("prepare", 0)
+	} else if corrected {
+		count("upload", 2)
 	} else {
 		count("upload", 1)
 	}
@@ -238,7 +257,7 @@ esac
 		}
 		launch, err := core.WorkerLaunchConfigRead(path("settings"))
 		must(err)
-		if launch.NoGithubCredentials != (mode == "restart-settings") {
+		if launch.NoGithubCredentials != (corrected && !ssh || mode == "restart-settings") {
 			t.Fatal("wrong launch settings")
 		}
 	} else {
@@ -246,7 +265,7 @@ esac
 		count("stopped", 0)
 		count("started", 0)
 	}
-	if mode == "restart-settings" {
+	if corrected || mode == "restart-settings" {
 		count("prepare", 2)
 	} else if mode != "restart-owned" {
 		count("prepare", 1)

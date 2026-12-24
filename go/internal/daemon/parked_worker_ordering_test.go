@@ -32,7 +32,7 @@ func TestParkedWorkerUpload(t *testing.T) {
 
 // Hard-won: #1991: Restart held foreground admission and the worker permit during upload.
 func TestRestartWorkerUpload(t *testing.T) {
-	checkWorkerUploads(t, []string{"restart-live", "restart-settings", "restart-cancel", "restart-handoff", "restart-owned", "restart-lost", "restart-taken", "restart-recovered", "restart-recovered-lost"})
+	checkWorkerUploads(t, []string{"restart-live", "restart-settings", "restart-corrected", "restart-ssh", "restart-failed", "restart-cancel", "restart-handoff", "restart-owned", "restart-lost", "restart-taken", "restart-recovered", "restart-recovered-lost"})
 }
 
 // Hard-won: #1991: Resume uploaded a retained worker under foreground admission.
@@ -122,6 +122,8 @@ while [ ! -f "$step.release" ]; do
 done
 if [ -f teardown ]; then echo MJOLNIR-SSH-SESSION-STARTED; exit 1; fi
 if [ "$step" = upload ]; then
+ # The first upload of a failing preparation breaks on the target.
+ if [ -f break ]; then rm break; echo MJOLNIR-SSH-SESSION-STARTED; echo "upload broke" >&2; exit 1; fi
  exec sh -c "$command"
 elif [ -f stand-in ]; then
  sh -c "$command" || exit 1
