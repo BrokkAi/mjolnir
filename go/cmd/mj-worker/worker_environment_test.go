@@ -7,6 +7,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
@@ -1021,6 +1023,120 @@ func TestHarnessKeepsTheAccountsMiseToolsUnlessTheCheckoutHasARecipe(t *testing.
 			expected := strings.Join([]string{stagedData, inRoot(test.want), inRoot(test.wantShared), "unset", ""}, "\n")
 			if string(got) != expected {
 				t.Fatalf("harness environment %q, want %q", got, expected)
+			}
+		})
+	}
+}
+
+// #2321: the login shell's PATH replaced the image's, so tools an image put on PATH did not run.
+func TestHarnessPathEndsWithTheEntriesOnlyTheImageDeclares(t *testing.T) {
+	account, err := harnessinstall.Discover(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	login := account["PATH"]
+	const explicit = "/usr/bin:/bin"
+	for _, test := range []struct {
+		name string
+		bare bool
+		// target and profile are explicit PATH settings.
+		target, profile string
+		recipe          bool
+		// want is PATH after Mjolnir's own directories, without the image's.
+		want      string
+		wantImage bool
+	}{
+		{name: "container", want: login, wantImage: true},
+		{name: "container with a recipe", recipe: true, want: login, wantImage: true},
+		{name: "bare target", bare: true, want: login},
+		{name: "target PATH", target: explicit, want: explicit},
+		{name: "profile PATH", profile: explicit, want: explicit},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			checkout, workerRoot := filepath.Join(root, "checkout"), filepath.Join(root, "worker")
+			imageShims, projectShims := filepath.Join(root, "image", "shims"), filepath.Join(root, "mise", "shims")
+			for _, directory := range []string{filepath.Join(root, "login"), filepath.Join(root, "grok"), checkout, workerRoot, imageShims, projectShims} {
+				if err := os.MkdirAll(directory, 0o777); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for path, script := range map[string]string{
+				filepath.Join(imageShims, "mj-image-tool"): "#!/bin/sh\necho image\n",
+				// This mise reports nothing missing, so no installation
+				// starts. It stands where every recipe session looks first.
+				filepath.Join(projectShims, "mise"): "#!/bin/sh\necho '{}'\n",
+			} {
+				if err := os.WriteFile(path, []byte(script), 0o777); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if test.recipe {
+				if err := os.WriteFile(filepath.Join(checkout, "mise.toml"), []byte("[tools]\nnode = \"24\"\n"), 0o666); err != nil {
+					t.Fatal(err)
+				}
+			}
+			target := map[string]string{"MJ_INSTANCE": "image-path-2321", "HOME": filepath.Join(root, "login")}
+			if test.target != "" {
+				target["PATH"] = test.target
+			}
+			environment := map[string]any{"GROK_HOME": filepath.Join(root, "grok")}
+			if test.profile != "" {
+				environment["PATH"] = test.profile
+			}
+			if !test.bare {
+				roots, err := json.Marshal([]string{checkout})
+				if err != nil {
+					t.Fatal(err)
+				}
+				environment[core.SessionProjectToolsRoots] = string(roots)
+			}
+			seen := filepath.Join(root, "seen")
+			config := filepath.Join(root, "launch.json")
+			writeJSON(t, config, map[string]any{
+				"session_id": stopTestSession, "harness": "grok",
+				"seed_image_environment": !test.bare,
+				"bridge_command":         "/bin/sh",
+				"bridge_args":            []string{"-c", `{ printf '%s\n' "$PATH"; mj-image-tool; } >"$1" 2>/dev/null`, "sh", seen},
+				"environment":            environment,
+				"target_environment":     target,
+				"cwd":                    checkout, "execution_policy": "configured_approvals",
+				"harness_home": filepath.Join(root, "grok"),
+			})
+			stageWorkers(t, workerRoot)
+			// The image repeats the login shell's entries and its own, and has
+			// empty and relative ones.
+			image := imageShims + ":" + login + "::.:" + imageShims + "/"
+			command := core.NewCommandSpec("/usr/bin/env", append([]string{
+				"HOME=" + filepath.Join(root, "container"), "MISE_DATA_DIR=" + filepath.Dir(projectShims), "PATH=" + image, workerExecutable,
+			}, publishTestLaunch(t, workerRoot, config)...))
+			// The bridge exits at once, so the worker reports it and exits.
+			output, err := core.NewBoundedProcessExecutor(60 * time.Second).Execute(&command)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := os.ReadFile(seen)
+			if err != nil {
+				t.Fatalf("the harness never started: %v: %s", err, output.Stderr)
+			}
+			path, tool, _ := strings.Cut(string(got), "\n")
+			want, wantTool := test.want, ""
+			if test.wantImage {
+				want, wantTool = want+":"+imageShims, "image\n"
+			}
+			own, ok := strings.CutSuffix(path, ":"+want)
+			if !ok || tool != wantTool {
+				t.Fatalf("PATH %q and tool output %q; want PATH to end with %q and output %q", path, tool, want, wantTool)
+			}
+			project := false
+			for _, entry := range filepath.SplitList(own) {
+				project = project || entry == projectShims
+				if entry != projectShims && !core.IsWithin(entry, workerRoot) {
+					t.Errorf("%q comes before the login shell's entries in %q", entry, path)
+				}
+			}
+			if project != test.recipe {
+				t.Errorf("the project's shims lead PATH: %t, want %t: %q", project, test.recipe, path)
 			}
 		})
 	}
