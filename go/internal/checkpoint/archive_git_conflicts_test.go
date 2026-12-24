@@ -137,7 +137,7 @@ func requirePatchesWithout(t testing.TB, lab *operationLab, paths ...string) {
 	for _, path := range paths {
 		excluded = append(excluded, ":(exclude,literal)"+path)
 	}
-	staged := git(lab.source, append([]string{"diff", "--binary", "--cached"}, excluded...)...)
+	staged := git(lab.source, append([]string{"-c", "diff.renames=true", "diff", "--binary", "--cached"}, excluded...)...)
 	unstaged := git(lab.source, append([]string{"diff", "--binary", "--no-renames"}, excluded...)...)
 	if len(staged) == 0 || len(unstaged) == 0 {
 		t.Fatalf("nothing to compare: staged %q, unstaged %q", staged, unstaged)
