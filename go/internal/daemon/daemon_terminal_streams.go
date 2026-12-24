@@ -136,16 +136,14 @@ func (r *RuntimeState) TerminalOpenLogin(request client.LoginTerminalRequest, sh
 	arguments = append(arguments, "login", "--daemon-local", "--profile", request.ProfileID)
 	command := exec.Command(executable, arguments...)
 	// The command starts from this process's environment, as portable_pty's
-	// builder does; a later duplicate key wins.
-	command.Env = os.Environ()
-	for name, value := range profile.Environment.Resolved() {
-		command.Env = append(command.Env, name+"="+value)
-	}
-	command.Env = append(command.Env,
-		"MJ_LOGIN_TERMINAL=1",
-		"MJ_CONFIG_DIR="+core.CurrentConfigLayout().Root(),
-		"MJ_DATA_DIR="+core.CurrentDataLayout().Root(),
-	)
+	// builder does.
+	host := core.ThisMachineOS()
+	overrides := core.LayerEnvironmentForTarget(nil, host, profile.Environment.Resolved(), map[string]string{
+		"MJ_LOGIN_TERMINAL": "1",
+		"MJ_CONFIG_DIR":     core.CurrentConfigLayout().Root(),
+		"MJ_DATA_DIR":       core.CurrentDataLayout().Root(),
+	})
+	command.Env = core.ChildEnvironmentForTarget(os.Environ(), overrides, nil, host)
 	id, stream, err := r.openLoginStream(command, request.Cols, request.Rows, shutdown)
 	if err != nil {
 		return "", nil, err

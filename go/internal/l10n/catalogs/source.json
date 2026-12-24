@@ -4016,12 +4016,22 @@
         "internal/worker/acp.go"
       ]
     },
+    "ACP command channel closed while the prompt was running": {
+      "in": [
+        "internal/worker/acp_session.go"
+      ]
+    },
     "ACP prompt returned no session updates: %s ended the turn without producing any message, thought or tool call, so this prompt may never have been acted on. Check the workspace before resending it, in case the work was done without being reported.": {
       "in": [
         "internal/worker/acp_drive.go"
       ]
     },
     "ACP runtime stopped": {
+      "in": [
+        "internal/worker/worker_runtime_unix_dispatch.go"
+      ]
+    },
+    "ACP runtime stopped before the command completed": {
       "in": [
         "internal/worker/worker_runtime_unix_dispatch.go"
       ]
@@ -17027,6 +17037,26 @@
         "internal/chat/chat_turn_control.go"
       ]
     },
+    "Steering delivery is unconfirmed: %s": {
+      "in": [
+        "internal/worker/acp_session.go"
+      ]
+    },
+    "Steering delivery is unconfirmed: the harness reported a session failure": {
+      "in": [
+        "internal/worker/acp_session.go"
+      ]
+    },
+    "Steering delivery is unconfirmed: the steering prompt was cancelled; queued input is held for review": {
+      "in": [
+        "internal/worker/acp_session.go"
+      ]
+    },
+    "Steering delivery unconfirmed after the turn ended; queued input is held for review": {
+      "in": [
+        "internal/worker/acp_drive.go"
+      ]
+    },
     "Steering request failed: %s": {
       "in": [
         "internal/chat/chat.go"
@@ -19310,6 +19340,11 @@
         "internal/core/usage_report.go"
       ]
     },
+    "Unexpected steering response; delivery is unconfirmed: %s": {
+      "in": [
+        "internal/worker/acp_drive.go"
+      ]
+    },
     "Unknown": {
       "in": [
         "internal/client/settings_schema.go",
@@ -19582,6 +19617,11 @@
     "Use the selected directory directly.": {
       "in": [
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "User cancelled queued restart recovery": {
+      "in": [
+        "internal/worker/relay_commands.go"
       ]
     },
     "User messages only": {
@@ -23145,6 +23185,16 @@
         "internal/core/config_machines.go"
       ]
     },
+    "machine %s: workspace_prefix %s must name a directory below the login's home, such as ~/workspaces, or an absolute path below the root, such as /srv/workspaces, without ..": {
+      "in": [
+        "internal/core/config_machines.go"
+      ]
+    },
+    "machine %s: workspace_prefix %s must name a directory below the login's home, such as ~/workspaces, or below the root of a drive, such as C:\\workspaces, without ..": {
+      "in": [
+        "internal/core/config_machines.go"
+      ]
+    },
     "machine or target %s already exists": {
       "in": [
         "internal/cli/ec2_create.go"
@@ -24551,6 +24601,11 @@
         "internal/worker/worker_runtime_unix_kimi.go"
       ]
     },
+    "prompt interrupted because the session was closed": {
+      "in": [
+        "internal/worker/acp_session.go"
+      ]
+    },
     "prompt must contain text or an attachment": {
       "in": [
         "internal/server/server_validation.go"
@@ -25654,6 +25709,11 @@
         "internal/server/server_validation.go"
       ]
     },
+    "shell command was cancelled before it started": {
+      "in": [
+        "internal/worker/worker_runtime_unix_dispatch.go"
+      ]
+    },
     "show available Mjolnir and agent commands": {
       "in": [
         "internal/chat/chat_autocomplete.go"
@@ -26440,6 +26500,11 @@
     "the following required arguments were not provided:": {
       "in": [
         "internal/cli/clapparse.go"
+      ]
+    },
+    "the harness made no session startup progress for %ds; use Restart agent to retry in the existing environment": {
+      "in": [
+        "internal/worker/worker_runtime_unix_dispatch.go"
       ]
     },
     "the host did not report its boot ID": {
@@ -27505,6 +27570,16 @@
     "worker relay is %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "worker restarted while the ACP command was in flight; it was not replayed": {
+      "in": [
+        "internal/worker/relay_journal.go"
+      ]
+    },
+    "worker restarted with a retired cancel command": {
+      "in": [
+        "internal/worker/relay_journal.go"
       ]
     },
     "working": {

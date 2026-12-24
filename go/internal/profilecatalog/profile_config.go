@@ -737,7 +737,7 @@ func probeProfile(profileID string, profile *core.HarnessProfile, environment ma
 		environment = map[string]string{}
 	}
 	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
-		environment[name] = temporary
+		core.SetEnvironmentForTarget(environment, name, temporary, core.ThisMachineOS())
 	}
 	excludedEnvironment := profile.ExcludeHarnessEnvironment(environment)
 	spec := core.ProfileProbeSpec{

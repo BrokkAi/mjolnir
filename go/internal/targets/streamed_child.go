@@ -14,9 +14,6 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
-	"path/filepath"
-	"runtime"
-	"slices"
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -248,19 +245,19 @@ func SpawnSessionProxy(ctx context.Context, spec *core.CommandSpec, lease *core.
 	spec = spec.OnThisHost()
 	command := exec.Command(spec.Program, spec.Args...)
 	if spec.ClearEnv || len(spec.Env) > 0 || len(spec.EnvRemove) > 0 {
-		command.Env = proxyEnvironment(spec)
+		command.Env = spec.ChildEnvironment()
 	}
 	// As Rust's Command does, a PATH given to the child is also where its
 	// program is looked up.
-	if path, ok := spec.Env["PATH"]; ok && !strings.ContainsAny(spec.Program, `/\`) {
-		if resolved, found := proxyLookPathIn(spec.Program, path); found {
+	if path, ok := core.LookupEnvironment(spec.Env, "PATH"); ok && !strings.ContainsAny(spec.Program, `/\`) {
+		if resolved, found := core.LookPathIn(spec.Program, path); found {
 			command.Path = resolved
 			command.Err = nil
 		}
 	}
 	if socket, ok := core.SSHChildSocket(spec); ok {
 		if command.Env == nil {
-			command.Env = proxyEnvironment(spec)
+			command.Env = spec.ChildEnvironment()
 		}
 		command.Env = append(command.Env, "SSH_AUTH_SOCK="+socket)
 	}
@@ -326,59 +323,4 @@ func SpawnSessionProxy(ctx context.Context, spec *core.CommandSpec, lease *core.
 		stdout = &stripStart{inner: stdoutRead, scan: core.NewStartScan(), gate: lease.Gate()}
 	}
 	return &ProxyStdio{Child: child, Stdin: stdinWrite, Stdout: stdout, Stderr: stderrRead}, nil
-}
-
-// proxyEnvironment is the child's environment: the inherited one unless
-// cleared, with spec.Env set and spec.EnvRemove removed.
-func proxyEnvironment(spec *core.CommandSpec) []string {
-	sameName := func(left, right string) bool {
-		if runtime.GOOS == "windows" {
-			return strings.EqualFold(left, right)
-		}
-		return left == right
-	}
-	removed := func(name string) bool {
-		return slices.ContainsFunc(spec.EnvRemove, func(entry string) bool { return sameName(entry, name) })
-	}
-	overridden := func(name string) bool {
-		for key := range spec.Env {
-			if sameName(key, name) {
-				return true
-			}
-		}
-		return removed(name)
-	}
-	environment := []string{}
-	if !spec.ClearEnv {
-		for _, entry := range os.Environ() {
-			name, _, _ := strings.Cut(entry, "=")
-			if !overridden(name) {
-				environment = append(environment, entry)
-			}
-		}
-	}
-	names := make([]string, 0, len(spec.Env))
-	for name := range spec.Env {
-		if !removed(name) {
-			names = append(names, name)
-		}
-	}
-	slices.Sort(names)
-	for _, name := range names {
-		environment = append(environment, name+"="+spec.Env[name])
-	}
-	return environment
-}
-
-// proxyLookPathIn finds program on the search path path.
-func proxyLookPathIn(program, path string) (string, bool) {
-	for _, directory := range filepath.SplitList(path) {
-		if directory == "" {
-			directory = "."
-		}
-		if resolved, err := exec.LookPath(filepath.Join(directory, program)); err == nil {
-			return resolved, true
-		}
-	}
-	return "", false
 }

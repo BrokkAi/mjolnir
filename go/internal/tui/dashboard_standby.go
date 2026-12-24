@@ -350,6 +350,10 @@ func (d *DashboardState) RetainStartupReceipt(sessionID string, prompt chat.Star
 	d.standbyPromptMut(sessionID).RetainStartupReceipt(prompt, inheritedDraft)
 }
 
+func (d *DashboardState) RetainUnsentPrompt(sessionID string, prompt chat.StartupPrompt, reason string) {
+	d.standbyPromptMut(sessionID).RetainUnsentPrompt(prompt, reason)
+}
+
 func (d *DashboardState) SettleStartupPreview(sessionID string, commandID string) {
 	if standby, ok := d.standbyPrompts[sessionID]; ok {
 		standby.SettleStartupPreview(commandID)
@@ -402,6 +406,15 @@ func (d *DashboardState) StandbyPromptDraft(sessionID string) (string, bool) {
 		return "", false
 	}
 	return standby.Draft(), true
+}
+
+// StandbyComposerVersion is the version of the session's standby composer.
+func (d *DashboardState) StandbyComposerVersion(sessionID string) (chat.ComposerVersion, bool) {
+	standby, ok := d.standbyPrompts[sessionID]
+	if !ok {
+		return chat.ComposerVersion{}, false
+	}
+	return standby.ComposerVersion(), true
 }
 
 // TakeStandbyComposer removes a session's standby composer and hands over its

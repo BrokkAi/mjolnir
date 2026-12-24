@@ -2399,10 +2399,16 @@ func markToolEnd(entry *core.ChatEntry, recordedAtMs *int64) {
 // warningLine is the conversation line of a warning: the sentence it holds in
 // pieces, or the English text of one recorded without them.
 func warningLine(message string, words *l10n.Message) l10n.Message {
+	return l10n.Msg("warning: %s", sentenceArg(message, words))
+}
+
+// sentenceArg is a sentence an observation holds, as the argument of the line
+// that quotes it: in pieces, or the English text of one recorded without them.
+func sentenceArg(message string, words *l10n.Message) any {
 	if words == nil || words.IsZero() {
-		return l10n.Msg("warning: %s", message)
+		return message
 	}
-	return l10n.Msg("warning: %s", *words)
+	return *words
 }
 
 // ApplyRuntimeEventToEntries applies the transcript-visible part of one

@@ -11,9 +11,11 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -478,4 +480,36 @@ func TestRuntimeDrainPreservesActivityPublicationOrder(t *testing.T) {
 	if failureRow < 0 || completionRow < 0 || failureRow >= completionRow {
 		t.Fatalf("Activity must show failure before later completion, got rows %d and %d:\n%s", failureRow, completionRow, strings.Join(terminal.rows(), "\n"))
 	}
+}
+
+// idleDrainContext is a dashboard whose feeds have nothing queued, so a drain
+// reports only what it changed by itself.
+func idleDrainContext(dashboard *tui.DashboardState) *dashboardContext {
+	updates := async.NewUnbounded[dashboardIoUpdate]()
+	tracker, _ := client.NewCriticalOperationTracker()
+	return &dashboardContext{
+		dashboard:            dashboard,
+		controller:           controller.Controller{State: core.NewStateState()},
+		criticalOperations:   tracker,
+		dashboardIoTx:        updates,
+		quota:                idleFeed[wiretypes.QuotaSnapshot](),
+		profileCapabilities:  idleFeed[core.ProfileCapabilitiesSnapshot](),
+		worker:               idleFeed[sessionruntime.SessionManagerUpdate](),
+		runtimeState:         idleFeed[daemonfeed.RuntimeStateUpdate](),
+		runtimeAlerts:        idleFeed[daemonfeed.AlertBatch](),
+		runtimeHealth:        idleFeed[daemonfeed.RuntimeFeedHealth](),
+		runtimeReviews:       idleFeed[[]wiretypes.RuntimeReviewView](),
+		runtimeNotices:       idleFeed[[]wiretypes.RuntimeNotice](),
+		runtimeDecisionCards: idleFeed[[]core.DecisionCard](),
+		runtimeUIRequests:    idleFeed[[]wiretypes.UiRequest](),
+		runtimeConfig:        idleFeed[daemonfeed.RuntimeLaunchConfig](),
+		lifecycle:            idleFeed[dashboardLifecycleUpdate](),
+		importProfiles:       idleFeed[importProfileUpdate](),
+		importTasks:          idleFeed[dashboardImportUpdate](),
+		dashboardIo:          daemonfeed.NewFeed(daemonfeed.NewUnboundedSource(updates)),
+	}
+}
+
+func idleFeed[T any]() *daemonfeed.Feed[T] {
+	return daemonfeed.NewFeed(daemonfeed.NewUnboundedSource(async.NewUnbounded[T]()))
 }

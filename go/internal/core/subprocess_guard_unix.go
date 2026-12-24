@@ -1,0 +1,200 @@
+//go:build unix
+
+package core
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/gob"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"syscall"
+)
+
+// childGuardVariable marks the guard process of CaptureUntilOwnerExits: a copy
+// of this program that never reaches main, as spawnDetached's intermediate is.
+const childGuardVariable = "MJ_GO_CHILD_GUARD"
+
+// childGuardReportFD is where the guard says whether the command started.
+const childGuardReportFD = 3
+
+// childGuardStarted is the guard's report for a command that started. Any
+// other report is a failure, as reportSpawnFailure writes it.
+const childGuardStarted = "started"
+
+func init() {
+	if os.Getenv(childGuardVariable) == "1" {
+		runChildGuard()
+	}
+}
+
+// CaptureUntilOwnerExits is Capture for a command that must not outlive this
+// process, however this process ends. Use it for a program that does not watch
+// for its caller's death itself.
+//
+// A guard process starts the command and owns its process group. This process
+// holds the only write end of the guard's input, so the input closes when ctx
+// is cancelled here and however this process ends. The guard then kills the
+// group. It does the same when the command exits, and in each case ends only
+// after every process of the group has stopped. A descendant that leaves the
+// group is not covered, as in Capture; one that starts a session of its own
+// does so.
+//
+// The guard's arguments name command's working directory, so the process list
+// shows the directory as long as the group can still write to it. A command
+// that a signal ended reports exit status 128 plus the signal, as a shell does.
+func CaptureUntilOwnerExits(ctx context.Context, command *exec.Cmd) (ProcessOutput, error) {
+	if command.Err != nil {
+		return ProcessOutput{}, fmt.Errorf("start captured subprocess: %w", command.Err)
+	}
+	environment := command.Env
+	if environment == nil {
+		environment = command.Environ()
+	}
+	input, lifeline, err := os.Pipe()
+	if err != nil {
+		return ProcessOutput{}, fmt.Errorf("start captured subprocess: %w", err)
+	}
+	defer lifeline.Close() //nolint:errcheck // pipe end: closing it cannot lose data
+	reportRead, reportWrite, err := os.Pipe()
+	if err != nil {
+		_ = input.Close()
+		return ProcessOutput{}, fmt.Errorf("start captured subprocess: %w", err)
+	}
+	defer reportRead.Close() //nolint:errcheck // pipe end: closing it cannot lose data
+	var stdout, stderr bytes.Buffer
+	guard := exec.Command(spawnDetachedProgram())
+	guard.Args = []string{"mj-child-guard", command.Dir}
+	// The command's environment can hold credentials, so it goes through the
+	// pipe and never into the guard's own.
+	guard.Env = []string{childGuardVariable + "=1"}
+	guard.Stdin, guard.Stdout, guard.Stderr = input, &stdout, &stderr
+	guard.ExtraFiles = []*os.File{reportWrite}
+	// A signal to this process's group must not end the guard early.
+	prepareOwnedGroup(guard)
+	err = SpawnChild(guard)
+	_ = input.Close()
+	_ = reportWrite.Close()
+	if err != nil {
+		return ProcessOutput{}, fmt.Errorf("start the subprocess guard: %w", err)
+	}
+	waited := make(chan waitResult, 1)
+	go func() { waited <- waitForExit(guard) }()
+
+	// gob keeps every byte of a path, an argument or a variable; JSON would
+	// replace those that are not UTF-8. The guard reads the whole request
+	// before it writes anything.
+	sendErr := gob.NewEncoder(lifeline).Encode(spawnDetachedSpec{
+		Path: command.Path, Args: command.Args, Dir: command.Dir, Env: environment,
+	})
+	if sendErr != nil {
+		// The guard must not wait for the rest.
+		_ = lifeline.Close()
+	}
+	report, err := io.ReadAll(reportRead)
+	if err == nil && string(report) != childGuardStarted {
+		err = spawnReportError(string(report))
+	}
+	if err = errors.Join(err, sendErr); err != nil {
+		_ = lifeline.Close()
+		<-waited
+		return ProcessOutput{}, fmt.Errorf("start captured subprocess: %w", err)
+	}
+	select {
+	case outcome := <-waited:
+		if outcome.err != nil {
+			return ProcessOutput{}, fmt.Errorf("capture subprocess output: %w", outcome.err)
+		}
+		return ProcessOutput{Status: outcome.state, Stdout: stdout.Bytes(), Stderr: stderr.Bytes()}, nil
+	case <-ctx.Done():
+		_ = lifeline.Close()
+		<-waited
+		return ProcessOutput{}, ctx.Err()
+	}
+}
+
+// runChildGuard is the guard. It starts the command its input describes, and
+// ends with the command's exit status once nothing of the command's process
+// group runs any more.
+func runChildGuard() {
+	// The command must not keep the report open.
+	syscall.CloseOnExec(childGuardReportFD)
+	report := os.NewFile(childGuardReportFD, "subprocess guard report")
+	fail := func(err error) {
+		reportSpawnFailure(report, err)
+		os.Exit(1)
+	}
+	input := bufio.NewReader(os.Stdin)
+	var target spawnDetachedSpec
+	if err := gob.NewDecoder(input).Decode(&target); err != nil {
+		// The owner died before it had sent the whole request.
+		fail(fmt.Errorf("read the guarded command: %w", err))
+	}
+	if target.Env == nil {
+		// gob does not send an empty list, and nil would mean the guard's own
+		// environment.
+		target.Env = []string{}
+	}
+	if err := adoptOrphans(); err != nil {
+		fail(fmt.Errorf("prepare to wait for the guarded command: %w", err))
+	}
+	command := &exec.Cmd{
+		Path: target.Path, Args: target.Args, Dir: target.Dir, Env: target.Env,
+		Stdout: os.Stdout, Stderr: os.Stderr,
+	}
+	prepareOwnedGroup(command)
+	if err := command.Start(); err != nil {
+		fail(err)
+	}
+	_, _ = io.WriteString(report, childGuardStarted)
+	_ = report.Close()
+
+	ownerGone, stop := ContextUntilInputCloses(context.Background(), input)
+	defer stop()
+	// The command is not reaped here, so its process ID keeps naming its group
+	// until stopOwnedGroup has killed the group.
+	leader := command.Process.Pid
+	exited := make(chan error, 1)
+	go func() { exited <- WaitForExitWithoutReaping(leader) }()
+	var watchErr error
+	select {
+	case watchErr = <-exited:
+	case <-ownerGone.Done():
+	}
+	status, err := stopOwnedGroup(leader)
+	if err = errors.Join(watchErr, err); err != nil {
+		fmt.Fprintf(os.Stderr, "wait for the guarded command: %v\n", err)
+		os.Exit(1)
+	}
+	if status.Signaled() {
+		os.Exit(128 + int(status.Signal()))
+	}
+	os.Exit(status.ExitStatus())
+}
+
+// reportSpawnFailure tells the process that asked for a spawn why it failed.
+// spawnReportError reads it.
+func reportSpawnFailure(report io.Writer, err error) {
+	var errno syscall.Errno
+	if !errors.As(err, &errno) {
+		errno = syscall.EINVAL
+	}
+	_, _ = fmt.Fprintf(report, "error %d %s", int(errno), err)
+}
+
+// spawnReportError is the failure in a report that names no started process.
+func spawnReportError(report string) error {
+	kind, rest, _ := strings.Cut(report, " ")
+	number, message, _ := strings.Cut(rest, " ")
+	errno, err := strconv.Atoi(number)
+	if kind != "error" || err != nil {
+		return fmt.Errorf("unexpected report %q from the process that starts it", report)
+	}
+	return &spawnDetachedError{message: message, errno: syscall.Errno(errno)}
+}
