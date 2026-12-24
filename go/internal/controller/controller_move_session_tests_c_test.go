@@ -1064,6 +1064,11 @@ func TestRetryingAnInterruptedInPlaceMoveFinishesItsQueue(t *testing.T) {
 	operation.InPlaceState = core.InPlaceMoveState{Kind: core.InPlaceMoveStateSettledOnDestination}
 	worker.SeedInPlaceHold(relayRoot, operation.OperationID, true)
 	requireNoError(t, store.SaveMoveOperation(&operation))
+	// A daemon that starts while the worker is live leaves the retry in place.
+	requireNoError(t, releaseInPlaceMoveSources(&fixture.Controller.State, []core.MoveOperation{operation}))
+	if stored := tcLoadMove(t); !stored.OffersRetry() {
+		t.Fatalf("startup withdrew the retry: %+v", stored)
+	}
 	session := fixture.Controller.State.Sessions.GetMut(core.LatchRelaySession)
 	session.LastProfile = InPlaceDestinationProfile
 	catalog := profilecatalog.NewProfileCatalog(ctx)

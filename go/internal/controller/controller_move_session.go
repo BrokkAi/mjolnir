@@ -443,12 +443,15 @@ func forgetUnsealedMoveArchives(operation *core.MoveOperation, sourceLive bool) 
 //
 // Releases up to 3.15.0 also left queue admission open when a reload failed
 // after the hold was released, which blocked the Resume that repairs the
-// session. Settle those rows as that failure settles now.
+// session. Settle those rows as that failure settles now. While the session is
+// live, its worker can still finish the queue, so the retry stays offered.
 func releaseInPlaceMoveSources(state *core.StateState, operations []core.MoveOperation) error {
 	for i := range operations {
 		operation := &operations[i]
+		record := state.Sessions.GetShared(operation.Selection.SessionID)
+		workerLive := record != nil && (record.State == core.SessionStateRunning || record.State == core.SessionStateDisconnected)
 		if operation.InPlace && operation.Phase == core.MovePhaseFailed && !operation.InPlaceState.IsFenced() &&
-			operation.QueueAdmissionIncomplete() && !operation.CheckpointRetained() {
+			operation.QueueAdmissionIncomplete() && !operation.CheckpointRetained() && !workerLive {
 			operation.RecoverySession = nil
 			core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindReloadFailedAfterCommit})
 			if err := RecordFinishedMoveRecovery(state, operation); err != nil {
@@ -461,7 +464,7 @@ func releaseInPlaceMoveSources(state *core.StateState, operations []core.MoveOpe
 			continue
 		}
 		operation.RecoverySession = nil
-		if record := state.Sessions.GetShared(operation.Selection.SessionID); record != nil &&
+		if record != nil &&
 			core.CancelledMoveLeftSourceIntact(operation, record.State, false) {
 			operation.QueueAdmissionFinished = true
 		}
