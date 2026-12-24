@@ -108,6 +108,11 @@ func bootstrapLoginEnvironmentReexec(ctx context.Context, command workerCommand,
 			}
 		}
 		applyLaunchSettings(environment, &launch, containerHome)
+		// The re-executed worker takes this out of its environment.
+		delete(environment, harnessinstall.ContainerHomeEnvironment)
+		if containerHome != "" {
+			environment[harnessinstall.ContainerHomeEnvironment] = containerHome
+		}
 	}
 	if push, ok := command.(workerCommandPushBranch); ok {
 		launch, err := branchExportSettings(push.root)

@@ -26,6 +26,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -47,6 +48,23 @@ var loginEnvironmentCache struct {
 	mu    sync.Mutex
 	value LoginEnvironmentEnvironment
 	set   bool
+	// containerHome is the HOME the session's container was created with, or
+	// "" outside a container (ContainerHomeEnvironment).
+	containerHome string
+}
+
+// ContainerHomeEnvironment carries the HOME a container was created with
+// across the worker's re-exec, which replaces HOME with the login account's.
+// InitializeFromParent takes it out of the environment, so no process the
+// worker starts sees it.
+const ContainerHomeEnvironment = "MJ_CONTAINER_HOME"
+
+// ContainerHome is the HOME the session's container was created with, or ""
+// outside a container.
+func ContainerHome() string {
+	loginEnvironmentCache.mu.Lock()
+	defer loginEnvironmentCache.mu.Unlock()
+	return loginEnvironmentCache.containerHome
 }
 
 // InitializeFromParent: the worker's internal re-exec passes a resolved
@@ -73,7 +91,18 @@ func InitializeFromParent() error {
 		}
 		environment[name] = value
 	}
-	return Initialize(environment)
+	containerHome := environment[ContainerHomeEnvironment]
+	delete(environment, ContainerHomeEnvironment)
+	if err := os.Unsetenv(ContainerHomeEnvironment); err != nil {
+		return fmt.Errorf("remove %s from the worker's environment: %w", ContainerHomeEnvironment, err)
+	}
+	if err := Initialize(environment); err != nil {
+		return err
+	}
+	loginEnvironmentCache.mu.Lock()
+	defer loginEnvironmentCache.mu.Unlock()
+	loginEnvironmentCache.containerHome = containerHome
+	return nil
 }
 
 // Initialize makes environment the one Resolve returns in this process.
@@ -281,6 +310,44 @@ func MiseDataDirectory(host core.SshHostOs, account LoginEnvironmentEnvironment)
 		dataHome = core.PathPushForSSH(host, home, leaf)
 	}
 	return core.PathPushForSSH(host, dataHome, "mise")
+}
+
+// ContainerMiseInstalls is the directory of the tools mise installed under
+// containerHome, for MISE_SHARED_INSTALL_DIRS. An image that ran
+// `mise use --global` as the container's user has its tools there, while mise
+// looks under the login account's home (#2254). "" when there are none, or
+// when account's own data directory is the same one.
+//
+// mise only reads a shared directory, after its own, so tools a session
+// installed under the login account's home stay in use and later installs
+// still go there. Moving MISE_DATA_DIR instead would hide those tools. mise
+// older than 2026.3.9 ignores the variable.
+func ContainerMiseInstalls(account LoginEnvironmentEnvironment, containerHome string) string {
+	if !filepath.IsAbs(containerHome) {
+		return ""
+	}
+	data := filepath.Join(containerHome, ".local", "share", "mise")
+	installs := filepath.Join(data, "installs")
+	entries, err := os.ReadDir(installs)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		slog.Warn("could not read the container's mise tools; the session does not use them",
+			"path", installs, "error", err)
+	}
+	// mise keeps an index beside the tools, in a file whose name starts with
+	// a dot.
+	if !slices.ContainsFunc(entries, func(entry fs.DirEntry) bool { return !strings.HasPrefix(entry.Name(), ".") }) {
+		return ""
+	}
+	home := account["HOME"]
+	own, err := core.ExpandHome(MiseDataDirectory(core.SshHostOsPosix, account), &home)
+	if err == nil {
+		ownInfo, ownErr := os.Stat(own)
+		dataInfo, dataErr := os.Stat(data)
+		if ownErr == nil && dataErr == nil && os.SameFile(ownInfo, dataInfo) {
+			return ""
+		}
+	}
+	return installs
 }
 
 // Bootstrap is the minimal account identity for recovery that must not

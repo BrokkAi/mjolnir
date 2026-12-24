@@ -98,7 +98,7 @@ func TestWindowsRulesFindTheAccountsMiseDirectories(t *testing.T) {
 				"XDG_CONFIG_HOME": `C:\staged`, "XDG_DATA_HOME": `C:\staged\opencode\.data`,
 			}, windows)
 			core.ApplyEnvironmentForTarget(environment,
-				accountMiseData(windows, core.HarnessKindOpenCode, account, environment), windows)
+				accountMiseData(windows, core.HarnessKindOpenCode, account, environment, ""), windows)
 			for name, want := range map[string]string{"MISE_CONFIG_DIR": test.config, "MISE_DATA_DIR": test.data} {
 				spellings := 0
 				for key := range environment {
