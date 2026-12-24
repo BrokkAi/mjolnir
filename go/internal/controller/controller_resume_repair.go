@@ -738,34 +738,26 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 		}
 	}()
 	var archive verifiedResumeArchive
+	var archivedNativeSessionID string
 	switch source := source.(type) {
 	case restoreSourceLegacyArchive:
 		archive, err = verifyResumeCheckpoint(sessionID, &source.value)
 		if err != nil {
 			return core.MaterializedSession{}, err
 		}
+		archivedNativeSessionID = archive.Manifest.Session.NativeSessionID
 	case restoreSourceMirror:
-		generated, err := c.mirrorRepairArchiveSelected(&record, &source.value, false, &selection)
-		if err != nil {
+		// Building the archive can take long, so it waits until this pass is
+		// the one that repairs. Its identity is known without it.
+		if _, _, err := c.mirrorRepairContents(&record, false, &selection); err != nil {
 			return core.MaterializedSession{}, err
 		}
-		// Owned from here on, whether or not it verifies.
-		transient = &generated
-		archiveCheckpoint := core.CheckpointMetadata{
-			ArchivePath:   generated.Path,
-			Sha256:        generated.Sha256,
-			CreatedAt:     source.value.PublishedAt,
-			EventFrontier: 0,
-		}
-		archive, err = verifyResumeCheckpoint(sessionID, &archiveCheckpoint)
-		if err != nil {
-			return core.MaterializedSession{}, err
-		}
+		archivedNativeSessionID = mirrorArchiveNativeSessionID(&record, selection.MirrorFields)
 	case restoreSourceNone:
 		panic("unreachable: the recovery source was checked above")
 	}
-	if record.NativeSessionID != nil && *record.NativeSessionID != archive.Manifest.Session.NativeSessionID {
-		message := mismatchedCheckpointMessage(c, &record, &backend, archive.Manifest.Session.NativeSessionID)
+	if record.NativeSessionID != nil && *record.NativeSessionID != archivedNativeSessionID {
+		message := mismatchedCheckpointMessage(c, &record, &backend, archivedNativeSessionID)
 		refusal, err := c.persistMissingNativeHistory(sessionID, message)
 		if err != nil {
 			return core.MaterializedSession{}, err
@@ -811,6 +803,12 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 	}
 	if prep.Request != nil {
 		return core.MaterializedSession{}, prep.Request
+	}
+	if mirror, ok := source.(restoreSourceMirror); ok {
+		transient, archive, err = c.openMirrorRepairArchive(&record, &mirror.value, false, &selection)
+		if err != nil {
+			return core.MaterializedSession{}, err
+		}
 	}
 	// Publish the retry input before installing any parent state. The
 	// environment probe recognizes it until a worker is ready again.
@@ -1367,38 +1365,32 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 			slog.Warn("could not remove the transient recovery archive", "session_id", sessionID, "error", alternateErrorText(err))
 		}
 	}()
-	var archive *verifiedResumeArchive
-	switch selected := source.(type) {
+	// A mirror's archive can take long to build, so it waits until this pass
+	// is the one that repairs.
+	var archive verifiedResumeArchive
+	plainDirectory := false
+	switch source.(type) {
 	case restoreSourceLegacyArchive:
 		if selection.Archive == nil {
 			return core.MaterializedSession{}, errors.New("selected archive was not verified")
 		}
-		archive = selection.Archive
+		archive = *selection.Archive
+		for _, repository := range archive.Manifest.Repositories {
+			plainDirectory = plainDirectory || repository.Metadata.PlainDirectory
+		}
 	case restoreSourceMirror:
-		generation := selected.value
-		generated, err := c.mirrorRepairArchiveSelected(&record, &generation, true, selection)
+		_, repositories, err := c.mirrorRepairContents(&record, true, selection)
 		if err != nil {
 			return core.MaterializedSession{}, err
 		}
-		transient = &generated
-		checkpointRecord := core.CheckpointMetadata{
-			ArchivePath:   generated.Path,
-			Sha256:        generated.Sha256,
-			CreatedAt:     generation.PublishedAt,
-			EventFrontier: 0,
+		for _, repository := range repositories {
+			plainDirectory = plainDirectory || repository.PlainDirectory
 		}
-		verified, err := verifyResumeCheckpoint(sessionID, &checkpointRecord)
-		if err != nil {
-			return core.MaterializedSession{}, err
-		}
-		archive = &verified
 	default:
 		return core.MaterializedSession{}, errors.New("The parent history was kept but its checkout is missing and no recovery copy holds the files.")
 	}
-	for _, repository := range archive.Manifest.Repositories {
-		if repository.Metadata.PlainDirectory {
-			return core.MaterializedSession{}, errors.New("The missing attached directory was not captured in the recovery copy. Restore that directory and retry Resume; parent history and children were kept.")
-		}
+	if plainDirectory {
+		return core.MaterializedSession{}, errors.New("The missing attached directory was not captured in the recovery copy. Restore that directory and retry Resume; parent history and children were kept.")
 	}
 	var githubToken *string
 	token, found, err := c.githubTokenForRepositoryPreflight(ctx, sessionID)
@@ -1647,7 +1639,14 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 		hasParentDir(recovery.Restore.WorkspaceRoot) {
 		return core.MaterializedSession{}, errors.New("pending checkout recovery identity changed; all files were kept")
 	}
-	if _, mirror := source.(restoreSourceMirror); mirror {
+	if prep.Request != nil {
+		return core.MaterializedSession{}, prep.Request
+	}
+	if mirror, ok := source.(restoreSourceMirror); ok {
+		transient, archive, err = c.openMirrorRepairArchive(&record, &mirror.value, true, selection)
+		if err != nil {
+			return core.MaterializedSession{}, err
+		}
 		// A prior attempt's transient archive is gone. The source ID
 		// above binds this retry; pass this attempt's fresh archive path.
 		recovery.Restore.ArchivePath = restoreArchivePath(
@@ -1655,9 +1654,6 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 			archive.ArchivePath,
 			targetPath(root+"/resume-checkout-recovery.hel.zip"),
 		)
-	}
-	if prep.Request != nil {
-		return core.MaterializedSession{}, prep.Request
 	}
 	mkdir, err := core.CommandOnLocator(
 		core.SshTrafficClassControl,
