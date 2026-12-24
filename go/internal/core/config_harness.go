@@ -3184,16 +3184,14 @@ func (h *HarnessProfile) resolveDshKey() {
 		h.Environment.supply(envKey, *key)
 		return
 	}
-	if h.SuppliesAPIKey(envKey, ThisMachineOS()) {
-		return
-	}
+	// Whether the profile's own entry is a key depends on the session's host.
 	if accountSignedIn {
 		problems = append(problems, l10n.NewError(
 			"DSH in %s is signed in to a DeepSeek account but holds no API key; dsh-acp authenticates only with an API key, so save one in DSH's Models settings, or export %s and run `mj daemon restart`",
 			home, envKey))
 	}
 	if len(problems) > 0 {
-		h.Environment.refuse(envKey, joinedReasons(problems))
+		h.Environment.explainUnsupplied(envKey, joinedReasons(problems))
 	}
 }
 
@@ -3249,7 +3247,7 @@ func (h HarnessProfile) EnsureReadyForTarget(id string, target SshHostOs) error 
 }
 
 func (h HarnessProfile) ready(id string, target SshHostOs) error {
-	if err := h.Environment.EnsureResolved(); err != nil {
+	if err := h.Environment.EnsureResolved(target); err != nil {
 		return err
 	}
 	provider, err := h.CodexProvider()

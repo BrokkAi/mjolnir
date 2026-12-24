@@ -151,18 +151,20 @@ func CredentialsWithheldForWithResolver(profile *core.HarnessProfile, host Sessi
 	return 0, false
 }
 
-// IsBedrock reports whether sessions on this profile authenticate with the
-// AWS credential chain: CredentialsWithheldFor (so launch, the unused-role
-// notice and the sync's decision to mint) and `mj doctor` ask it. Other code
-// that reads AuthScheme for other reasons does not. A profile whose
-// configuration cannot be read is unknown, and with a role it is treated as
-// Bedrock (see unreadableProvider). It decides whether credentials are
-// minted, never whether a configured role withdraws the ones a session
-// holds.
+// IsBedrock reports whether a session on this machine would authenticate with
+// the AWS credential chain. `mj doctor` asks it only when no target is
+// configured; a question about a target or a session is
+// CredentialsWithheldFor's.
 func IsBedrock(profile *core.HarnessProfile) bool {
 	return isBedrockWithResolver(profile, nil, core.ThisMachineOS())
 }
 
+// isBedrockWithResolver reports whether sessions of this profile on targetOS
+// authenticate with the AWS credential chain. Other code that reads AuthScheme
+// for other reasons does not ask it. A profile whose configuration cannot be
+// read is unknown, and with a role it is treated as Bedrock (see
+// unreadableProvider). It decides whether credentials are minted, never
+// whether a configured role withdraws the ones a session holds.
 func isBedrockWithResolver(profile *core.HarnessProfile, resolver *core.CodexProviderResolver, targetOS core.SshHostOs) bool {
 	if _, chain := profile.AuthSchemeForTarget(resolver, targetOS).(core.AuthSchemeAwsCredentialChain); chain {
 		return true
@@ -208,7 +210,7 @@ func sourceWithResolver(profile *core.HarnessProfile, backend *core.TargetsTarge
 	if _, withheld := CredentialsWithheldForWithResolver(profile, SessionHostFromTargetLocator(backend), backend.HostOS(), targetEnvironment, resolver); withheld {
 		return nil, nil
 	}
-	source, err := SelectedSource(profile)
+	source, err := SelectedSource(profile, backend.HostOS())
 	if err != nil {
 		return nil, err
 	}
@@ -251,7 +253,7 @@ func SyncSource(profile *core.HarnessProfile, backend *core.TargetsTargetLocator
 		return &source, nil
 	}
 	if _, withheld := CredentialsWithheldFor(profile, host, backend.HostOS(), targetEnvironment); !withheld {
-		if source, err := SelectedSource(profile); err == nil {
+		if source, err := SelectedSource(profile, backend.HostOS()); err == nil {
 			return &source, nil
 		}
 	}
@@ -266,15 +268,20 @@ func SyncSource(profile *core.HarnessProfile, backend *core.TargetsTargetLocator
 // session's host decides whether it brings credentials of its own; the
 // credential helper reads the source's environment on the controller.
 func pinnedSource(profile *core.HarnessProfile, targetEnvironment map[string]string, pinned string, targetOS, controllerOS core.SshHostOs) core.AwsCredentialSource {
-	environment := awsProfileEnvironment(profile, controllerOS)
-	mints := !targetOverrides(targetEnvironment, targetOS) && !hasCredentialSource(profile.Environment.Resolved(targetOS), targetOS)
-	core.RemoveEnvironmentForTarget(environment, "AWS_DEFAULT_PROFILE", controllerOS)
-	core.SetEnvironmentForTarget(environment, "AWS_PROFILE", pinned, controllerOS)
 	return core.AwsCredentialSource{
-		Environment: environment,
+		Environment: awsHelperEnvironment(profile, pinned, controllerOS),
 		Role:        awsCloneRole(profile.AWS),
-		Mints:       mints,
+		Mints:       !targetOverrides(targetEnvironment, targetOS) && !hasCredentialSource(profile.Environment.Resolved(targetOS), targetOS),
 	}
+}
+
+// awsHelperEnvironment is the credential helper's own environment, in which
+// the helper on the controller reads selected and no other AWS profile name.
+func awsHelperEnvironment(profile *core.HarnessProfile, selected string, controllerOS core.SshHostOs) map[string]string {
+	environment := awsProfileEnvironment(profile, controllerOS)
+	core.RemoveEnvironmentForTarget(environment, "AWS_DEFAULT_PROFILE", controllerOS)
+	core.SetEnvironmentForTarget(environment, "AWS_PROFILE", selected, controllerOS)
+	return environment
 }
 
 // awsProfileEnvironment is a copy of the profile's environment that the
@@ -309,16 +316,16 @@ func awsParseTOMLValue(text string) (map[string]any, error) {
 
 // SelectedSource resolves the host identity used by the credential helper for fresh
 // staging. Callers have already decided that the profile receives synced
-// credentials.
-func SelectedSource(profile *core.HarnessProfile) (core.AwsCredentialSource, error) {
-	return selectedSource(profile, core.ThisMachineOS())
+// credentials. The profile's own choice is the one a session on targetOS
+// reads, as it decides whether the session uses Bedrock at all.
+func SelectedSource(profile *core.HarnessProfile, targetOS core.SshHostOs) (core.AwsCredentialSource, error) {
+	return selectedSource(profile, targetOS, core.ThisMachineOS())
 }
 
-func selectedSource(profile *core.HarnessProfile, controllerOS core.SshHostOs) (core.AwsCredentialSource, error) {
-	environment := awsProfileEnvironment(profile, controllerOS)
-	selected, ok := core.LookupEnvironmentForTarget(environment, "AWS_PROFILE", controllerOS)
+func selectedSource(profile *core.HarnessProfile, targetOS, controllerOS core.SshHostOs) (core.AwsCredentialSource, error) {
+	selected, ok := profile.Environment.Get("AWS_PROFILE", targetOS)
 	if !ok {
-		selected, ok = core.LookupEnvironmentForTarget(environment, "AWS_DEFAULT_PROFILE", controllerOS)
+		selected, ok = profile.Environment.Get("AWS_DEFAULT_PROFILE", targetOS)
 	}
 	if !ok {
 		selected, ok = os.LookupEnv("AWS_PROFILE")
@@ -349,10 +356,8 @@ func selectedSource(profile *core.HarnessProfile, controllerOS core.SshHostOs) (
 			}
 		}
 	}
-	core.RemoveEnvironmentForTarget(environment, "AWS_DEFAULT_PROFILE", controllerOS)
-	core.SetEnvironmentForTarget(environment, "AWS_PROFILE", selected, controllerOS)
 	return core.AwsCredentialSource{
-		Environment: environment,
+		Environment: awsHelperEnvironment(profile, selected, controllerOS),
 		Role:        awsCloneRole(profile.AWS),
 		Mints:       true,
 	}, nil

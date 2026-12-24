@@ -101,13 +101,10 @@ func awsScopeCheck(id string, profile *core.HarnessProfile, targetsArg map[strin
 	}
 	checkID := fmt.Sprintf("harness.%s.aws-scope", id)
 	title := l10n.F("AWS credentials for profile %s", id)
-	if !targets.IsBedrock(profile) {
-		// Sessions run, without scoping; they are not refused.
-		role := profile.AWS
-		if role == nil {
-			return nil
-		}
-		return []DoctorCheck{doctorCheckWarning(
+	role := profile.AWS
+	// Sessions run, without scoping; they are not refused.
+	notBedrockCheck := func(checkID, title string) DoctorCheck {
+		return doctorCheckWarning(
 			checkID,
 			title,
 			l10n.F(
@@ -118,9 +115,12 @@ func awsScopeCheck(id string, profile *core.HarnessProfile, targetsArg map[strin
 				"Remove `[profiles.%s.aws]`, or configure Bedrock (the AWS credential chain) for this profile.",
 				id,
 			),
-		)}
+		)
 	}
-	// The same question launch and the sync ask, per configured target.
+	// The same question launch and the sync ask, per configured target. The
+	// target's system decides which of the profile's variables count, so one
+	// profile can use Bedrock on one target and not on another.
+	bedrock := len(targetsArg) == 0 && targets.IsBedrock(profile)
 	var receiving []string
 	type withheldTarget struct {
 		id     string
@@ -131,13 +131,19 @@ func awsScopeCheck(id string, profile *core.HarnessProfile, targetsArg map[strin
 		template := targetsArg[targetID]
 		environment := core.TargetRuntimeSettingsFromTemplate(template).Environment
 		reason, refused := targets.CredentialsWithheldFor(profile, targets.SessionHostFromTargetTemplate(template), template.HostOS(), environment)
+		bedrock = bedrock || !refused || reason != targets.CredentialsWithheldNotBedrock
 		if !refused {
 			receiving = append(receiving, targetID)
 		} else {
 			withheld = append(withheld, withheldTarget{targetID, reason})
 		}
 	}
-	role := profile.AWS
+	if !bedrock {
+		if role == nil {
+			return nil
+		}
+		return []DoctorCheck{notBedrockCheck(checkID, title)}
+	}
 	if role == nil {
 		if len(receiving) == 0 {
 			return nil
@@ -156,10 +162,18 @@ func awsScopeCheck(id string, profile *core.HarnessProfile, targetsArg map[strin
 		)}
 	}
 	var checks []DoctorCheck
+	targetCheckID := func(targetID string) string { return fmt.Sprintf("%s.%s", checkID, targetID) }
+	targetTitle := func(targetIDs string) string {
+		return l10n.F("AWS credentials for profile %s on target %s", id, targetIDs)
+	}
 	for _, entry := range withheld {
+		if entry.reason == targets.CredentialsWithheldNotBedrock {
+			checks = append(checks, notBedrockCheck(targetCheckID(entry.id), targetTitle(entry.id)))
+			continue
+		}
 		checks = append(checks, doctorCheckWarning(
-			fmt.Sprintf("%s.%s", checkID, entry.id),
-			l10n.F("AWS credentials for profile %s on target %s", id, entry.id),
+			targetCheckID(entry.id),
+			targetTitle(entry.id),
 			l10n.F(
 				"[profiles.%s.aws] names %s, but it has no effect on sessions on target %s: %s. Those sessions run with that target's own AWS identity, not role-scoped credentials.",
 				id, role.RoleARN, entry.id, entry.reason.WhyARoleCannotApply(),
@@ -167,20 +181,46 @@ func awsScopeCheck(id string, profile *core.HarnessProfile, targetsArg map[strin
 			l10n.T("Run this profile's Bedrock sessions on a container or SSH target without AWS credentials in its environment, or use the target's own identity deliberately and give it only the access sessions need."),
 		))
 	}
-	if len(receiving) == 0 {
-		return checks
+	// Targets whose sessions use the same AWS login share one probe.
+	type loginGroup struct {
+		source  core.AwsCredentialSource
+		targets []string
 	}
-	source, err := targets.SelectedSource(profile)
-	if err != nil {
-		checks = append(checks, DoctorCheckFixable(
-			checkID,
-			title,
-			l10n.F("The profile's AWS identity could not be selected: %s", strings.Join(core.ErrorChain(err), ": ")),
-			l10n.T("Fix the profile's Codex configuration or AWS_PROFILE setting."),
-		))
-		return checks
+	var logins []*loginGroup
+	for _, targetID := range receiving {
+		source, err := targets.SelectedSource(profile, targetsArg[targetID].HostOS())
+		if err != nil {
+			// The profile's Codex configuration, which every target shares.
+			return append(checks, DoctorCheckFixable(
+				checkID,
+				title,
+				l10n.F("The profile's AWS identity could not be selected: %s", strings.Join(core.ErrorChain(err), ": ")),
+				l10n.T("Fix the profile's Codex configuration or AWS_PROFILE setting."),
+			))
+		}
+		index := slices.IndexFunc(logins, func(login *loginGroup) bool {
+			return login.source.Environment["AWS_PROFILE"] == source.Environment["AWS_PROFILE"]
+		})
+		if index < 0 {
+			logins = append(logins, &loginGroup{source: source})
+			index = len(logins) - 1
+		}
+		logins[index].targets = append(logins[index].targets, targetID)
 	}
-	credentials, err := targets.Probe(&source, executor)
+	for _, login := range logins {
+		loginCheckID, loginTitle := checkID, title
+		if len(logins) > 1 {
+			loginCheckID, loginTitle = targetCheckID(login.targets[0]), targetTitle(strings.Join(login.targets, ", "))
+		}
+		checks = append(checks, awsRoleCheck(loginCheckID, loginTitle, role, &login.source, login.targets, executor))
+	}
+	return checks
+}
+
+// awsRoleCheck is whether the controller's AWS login in source can assume role
+// for the sessions on receiving.
+func awsRoleCheck(checkID, title string, role *core.AwsRoleConfig, source *core.AwsCredentialSource, receiving []string, executor core.CommandExecutor) DoctorCheck {
+	credentials, err := targets.Probe(source, executor)
 	if err == nil {
 		detail := l10n.F(
 			"The host's AWS login assumed %s for a probe session that exists only for this check, named like a real session (mj-<32 hex digits>); sessions on %s receive credentials limited to it.",
@@ -191,11 +231,10 @@ func awsScopeCheck(id string, profile *core.HarnessProfile, targetsArg map[strin
 				detail = l10n.F("%s Those credentials last until %s.", detail, at)
 			}
 		}
-		checks = append(checks, doctorCheckReady(checkID, title, detail))
-		return checks
+		return doctorCheckReady(checkID, title, detail)
 	}
 	if errors.Is(err, targets.ErrAWSProfileMFA) {
-		return append(checks, awsProfileMFACheck(checkID, title))
+		return awsProfileMFACheck(checkID, title)
 	}
 	awsProfile, ok := source.Environment["AWS_PROFILE"]
 	if !ok {
@@ -211,13 +250,12 @@ func awsScopeCheck(id string, profile *core.HarnessProfile, targetsArg map[strin
 			awsProfile,
 		)
 	}
-	checks = append(checks, DoctorCheckFixable(
+	return DoctorCheckFixable(
 		checkID,
 		title,
 		strings.Join(core.ErrorChain(err), ": "),
 		remediation,
-	))
-	return checks
+	)
 }
 
 // harnessChronoMillisDisplay is chrono's `DateTime::<Utc>::from_timestamp_millis`

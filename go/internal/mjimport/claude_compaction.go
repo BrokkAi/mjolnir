@@ -578,7 +578,7 @@ func ResolveClaudePrintCompactionBackend(ctx context.Context, config *core.Confi
 	var candidates []claudeCandidate
 	for _, ranked := range claudeRankProfiles(claude, quotas) {
 		profileID, profile := ranked.profileID, ranked.profile
-		if err := profile.Environment.EnsureResolved(); err != nil {
+		if err := profile.Environment.EnsureResolved(core.ThisMachineOS()); err != nil {
 			slog.Warn("skipping a Claude profile for print-mode compaction: its environment does not resolve",
 				"profile_id", profileID, "error", err.Error())
 			continue

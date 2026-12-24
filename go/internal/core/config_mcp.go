@@ -92,7 +92,7 @@ func (c McpConfig) LaunchServers() []ReviewMcpServer {
 	servers := make([]ReviewMcpServer, 0, len(names))
 	for _, name := range names {
 		server := c.Servers[name]
-		if err := server.Env.EnsureResolved(); err != nil {
+		if err := server.Env.EnsureResolved(SshHostOsPosix); err != nil {
 			slog.Warn("MCP server environment did not resolve; starting it without those variables",
 				"server", name, "error", err.Error())
 		}

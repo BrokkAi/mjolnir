@@ -128,7 +128,7 @@ func TestSourceProjectionsNeedNoCredentialsAndPreserveReferencesForBackgroundRes
 		if len(resolved.Resolved(ThisMachineOS())) != 1 {
 			t.Fatalf("%v", resolved.Resolved(ThisMachineOS()))
 		}
-		if resolved.EnsureResolved() == nil {
+		if resolved.EnsureResolved(ThisMachineOS()) == nil {
 			t.Fatal("normal reads still resolve, and report what is missing")
 		}
 		malformed := WithEnvironmentSourcesOnly(func() environmentRead {
@@ -157,7 +157,7 @@ func TestAMissingSecretOrVariableStillReadsAndNamesWhatToSet(t *testing.T) {
 	if got, _ := missingSecret.environment.Get("OTHER", ThisMachineOS()); got != "kept" {
 		t.Fatalf("OTHER = %q", got)
 	}
-	err := missingSecret.environment.EnsureResolved()
+	err := missingSecret.environment.EnsureResolved(ThisMachineOS())
 	if err == nil || !strings.Contains(err.Error(), "ABSENT") || !strings.Contains(err.Error(), "KEY") {
 		t.Fatalf("%v", err)
 	}
@@ -169,7 +169,7 @@ func TestAMissingSecretOrVariableStillReadsAndNamesWhatToSet(t *testing.T) {
 		t.Fatal(missingVariable.err)
 	}
 	environment := missingVariable.environment
-	err = environment.EnsureResolved()
+	err = environment.EnsureResolved(ThisMachineOS())
 	if err == nil || !strings.Contains(err.Error(), "ABSENT set") {
 		t.Fatalf("%v", err)
 	}
@@ -182,7 +182,7 @@ func TestAMissingSecretOrVariableStillReadsAndNamesWhatToSet(t *testing.T) {
 		t.Fatal(written)
 	}
 	environment.Insert("KEY", "set")
-	if err := environment.EnsureResolved(); err != nil {
+	if err := environment.EnsureResolved(ThisMachineOS()); err != nil {
 		t.Fatal(err)
 	}
 }

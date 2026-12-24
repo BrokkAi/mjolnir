@@ -4,6 +4,8 @@ import (
 	"errors"
 	"maps"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -34,14 +36,14 @@ func TestVibeAPIKeyPrefersSignInThenProfileThenProcess(t *testing.T) {
 	for _, sources := range []map[string]EnvironmentValue{nil, profileKey, missingSecret} {
 		profile := resolve(sources)
 		assertKey(profile, "sign-in-key")
-		if err := profile.Environment.EnsureResolved(); err != nil {
+		if err := profile.Environment.EnsureResolved(ThisMachineOS()); err != nil {
 			t.Fatal(err)
 		}
 	}
 	// A stored key that cannot be read must not hand sessions another key.
 	assertRefused := func(profile HarnessProfile) {
 		t.Helper()
-		if profile.Environment.EnsureResolved() == nil || profile.SuppliesAPIKey(name, ThisMachineOS()) {
+		if profile.Environment.EnsureResolved(ThisMachineOS()) == nil || profile.SuppliesAPIKey(name, ThisMachineOS()) {
 			t.Fatal("another source hid an unusable key")
 		}
 	}
@@ -93,7 +95,7 @@ func TestAProfilesKeyIsReadByTheNameRulesOfTheHostThatUsesIt(t *testing.T) {
 
 	// The table loads before its host is known, so what Mjolnir supplies or
 	// refuses must not cost a POSIX host an entry in another case. On a
-	// Windows host both names are one, and the decision outranks the entry.
+	// Windows host both names are one, and what Mjolnir found outranks the entry.
 	supplied, refused := dsh.Environment.Clone(), dsh.Environment.Clone()
 	supplied.supply("DEEPSEEK_API_KEY", "stored")
 	refused.refuse("DEEPSEEK_API_KEY", errors.New("unreadable"))
@@ -116,10 +118,75 @@ func TestAProfilesKeyIsReadByTheNameRulesOfTheHostThatUsesIt(t *testing.T) {
 			}
 		}
 	}
-	// An unrelated spelling whose reference did not resolve is still reported.
+	// An entry whose reference did not resolve is also another name on a POSIX
+	// host, while on a Windows host the supplied value settles it.
 	pending := EnvironmentFromSources(map[string]EnvironmentValue{"DeepSeek_Api_Key": EnvironmentValueFromSecret{Value: "absent"}})
 	pending.supply("DEEPSEEK_API_KEY", "stored")
-	if pending.EnsureResolved() == nil {
-		t.Error("supplying the key settled another name's reference")
+	if err := pending.EnsureResolved(SshHostOsWindows); err != nil {
+		t.Errorf("a Windows host has the supplied key: %v", err)
+	}
+	if pending.EnsureResolved(SshHostOsPosix) == nil {
+		t.Error("supplying the key settled another name's reference on a POSIX host")
+	}
+}
+
+// An entry outranks a value from the environment Mjolnir started with, also
+// when a Windows host reads the two spellings as one name and the inherited
+// one sorts last. An entry without a value is reported, never replaced.
+func TestAnEntryOutranksAnInheritedValueByTheNameRulesOfTheHost(t *testing.T) {
+	const name = "my_provider_key"
+	resolver := SecretResolverFixed(map[string]string{name: "inherited"}, nil)
+	for _, test := range []struct {
+		entry          EnvironmentValue
+		windows, posix string
+	}{
+		{EnvironmentValueLiteral{Value: "entry"}, "entry", "inherited"},
+		{EnvironmentValueLiteral{Value: ""}, "", "inherited"},
+		{EnvironmentValueFromSecret{Value: "absent"}, "", "inherited"},
+	} {
+		environment := WithSecretResolver(resolver, func() Environment {
+			environment := EnvironmentFromSources(map[string]EnvironmentValue{"MY_PROVIDER_KEY": test.entry})
+			environment.inherit(name)
+			return environment
+		})
+		for host, want := range map[SshHostOs]string{SshHostOsWindows: test.windows, SshHostOsPosix: test.posix} {
+			if got, _ := environment.Get(name, host); got != want {
+				t.Errorf("%q, entry %v: the harness reads %q, want %q", host, test.entry, got, want)
+			}
+		}
+	}
+}
+
+// DSH's own files are read when the profile loads, before its host is known,
+// so a problem with them must not settle whether the profile's entry is a key.
+func TestADshHomeWithoutAKeyIsReportedOnlyWhereNoEntrySuppliesOne(t *testing.T) {
+	home := t.TempDir()
+	// A directory in the file's place cannot be read on any system.
+	if err := os.Mkdir(filepath.Join(home, dshCredentialsFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		entries        map[string]string
+		windows, posix bool
+	}{
+		{map[string]string{"DeepSeek_Api_Key": "entry"}, true, false},
+		// The spelling that sorts last is the one a Windows host reads.
+		{map[string]string{"DEEPSEEK_API_KEY": "entry", "deepseek_api_key": " "}, false, true},
+	} {
+		profile := WithSecretResolver(SecretResolverFixed(map[string]string{}, nil), func() HarnessProfile {
+			profile := NewHarnessProfile(HarnessKindDsh, home)
+			profile.Environment = EnvironmentFromMap(test.entries)
+			profile.InheritProviderKey()
+			return profile
+		})
+		for host, ready := range map[SshHostOs]bool{SshHostOsWindows: test.windows, SshHostOsPosix: test.posix} {
+			err := profile.EnsureReadyForTarget("dsh", host)
+			if ready && err != nil {
+				t.Errorf("%q, %v: %v", host, test.entries, err)
+			}
+			if !ready && (err == nil || !strings.Contains(err.Error(), dshCredentialsFile)) {
+				t.Errorf("%q, %v: the unreadable file is not the reason: %v", host, test.entries, err)
+			}
+		}
 	}
 }

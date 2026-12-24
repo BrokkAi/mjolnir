@@ -123,7 +123,7 @@ func TestAnUnreadableLegacyCodexConfigurationFailsLaunchButKeepsWithdrawal(t *te
 	if got := repaired.Environment["AWS_PROFILE"]; got != "team" {
 		t.Fatalf("repaired sync AWS_PROFILE = %q", got)
 	}
-	selected, err := SelectedSource(&profile)
+	selected, err := SelectedSource(&profile, core.SshHostOsPosix)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -436,41 +436,42 @@ func cloneAwsCredentialSource(source *core.AwsCredentialSource) core.AwsCredenti
 	return clone
 }
 
-// Windows reads two spellings of a name as one variable and the last spelling
-// wins, so a profile's Aws_Profile replaced the AWS_PROFILE Mjolnir pinned.
-func TestAwsProfileSelectionFollowsTheControllersNameRules(t *testing.T) {
+// The session's host decides which AWS profile the table names, as it decides
+// whether the session uses Bedrock. The controller's rules then make the
+// helper read that name and no other: Windows reads two spellings as one
+// variable and the last wins, so an Aws_Profile replaced the pinned
+// AWS_PROFILE there.
+func TestAwsProfileIsChosenByTheSessionsHostAndReadByTheControllersHelper(t *testing.T) {
 	profile := core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
 	profile.Environment.Insert("Aws_Profile", "edited")
 	profile.Environment.Insert("aws_default_profile", "fallback")
 	t.Setenv("AWS_PROFILE", "ambient")
-	helper := func(source core.AwsCredentialSource, controller core.SshHostOs) []string {
-		return core.ChildEnvironmentForTarget([]string{"AWS_PROFILE=ambient"}, source.Environment, nil, controller)
-	}
+	const posix, windows = core.SshHostOsPosix, core.SshHostOsWindows
 	for _, test := range []struct {
-		controller       core.SshHostOs
-		pinned, selected []string
+		controller, target core.SshHostOs
+		selected           string
 	}{
-		{core.SshHostOsWindows, []string{"AWS_PROFILE=staged"}, []string{"AWS_PROFILE=edited"}},
-		{
-			core.SshHostOsPosix,
-			[]string{"AWS_PROFILE=staged", "Aws_Profile=edited", "aws_default_profile=fallback"},
-			[]string{"AWS_PROFILE=ambient", "Aws_Profile=edited", "aws_default_profile=fallback"},
-		},
+		{posix, posix, "ambient"},
+		{posix, windows, "edited"},
+		{windows, posix, "ambient"},
+		{windows, windows, "edited"},
 	} {
-		// The session's host is the other system, whose rule must not apply.
-		target := core.SshHostOsWindows
-		if test.controller.IsWindows() {
-			target = core.SshHostOsPosix
-		}
-		if got := helper(pinnedSource(&profile, nil, "staged", target, test.controller), test.controller); !slices.Equal(got, test.pinned) {
-			t.Errorf("%v: pinned helper environment = %q, want %q", test.controller, got, test.pinned)
-		}
-		source, err := selectedSource(&profile, test.controller)
+		source, err := selectedSource(&profile, test.target, test.controller)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := helper(source, test.controller); !slices.Equal(got, test.selected) {
-			t.Errorf("%v: selected helper environment = %q, want %q", test.controller, got, test.selected)
+		for name, got := range map[string]core.AwsCredentialSource{
+			test.selected: source,
+			"staged":      pinnedSource(&profile, nil, "staged", test.target, test.controller),
+		} {
+			want := []string{"AWS_PROFILE=" + name}
+			if test.controller == posix {
+				want = append(want, "Aws_Profile=edited", "aws_default_profile=fallback")
+			}
+			helper := core.ChildEnvironmentForTarget([]string{"AWS_PROFILE=ambient"}, got.Environment, nil, test.controller)
+			if !slices.Equal(helper, want) {
+				t.Errorf("controller %q, session %q: helper environment = %q, want %q", test.controller, test.target, helper, want)
+			}
 		}
 	}
 }
