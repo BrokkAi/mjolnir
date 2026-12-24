@@ -226,7 +226,8 @@ func TestRelayEventsVerifyAndTravelAsWrittenWhenAFloatRereadsDifferently(t *test
 	}
 }
 
-// A warning's words, and an interruption's, were added without a relay protocol gate, which holds only
+// The words of a warning, an interruption and a turn's diagnostic were added
+// without a relay protocol gate, which holds only
 // while a reader that does not know an observation's field drops it, checks
 // the digest over the bytes it read, and passes those bytes on.
 func TestAWarningWithAFieldTheReaderDoesNotKnowVerifiesAndTravelsAsWritten(t *testing.T) {
@@ -242,6 +243,11 @@ func TestAWarningWithAFieldTheReaderDoesNotKnowVerifiesAndTravelsAsWritten(t *te
 		{`{"type":"command_interrupted","data":{"command_id":"prompt-1","command":"prompt","message":"disk is nearly full",` + later + `}}`, func(read RelayObservation) bool {
 			interrupted, ok := read.(RelayObservationCommandInterrupted)
 			return ok && interrupted.Message == "disk is nearly full"
+		}},
+		{`{"type":"command_completed","data":{"command_id":"prompt-1","outcome":{"type":"prompt","data":{"stop_reason":"TurnStalled","diagnostic":{"message":"disk is nearly full"},` + later + `}}}}`, func(read RelayObservation) bool {
+			completed, _ := read.(RelayObservationCommandCompleted)
+			outcome, ok := completed.Outcome.(RelayCommandOutcomePrompt)
+			return ok && outcome.Diagnostic.Message == "disk is nearly full"
 		}},
 	} {
 		observationTravelsAsWritten(t, json.RawMessage(test.observation), test.read)

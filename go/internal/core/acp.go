@@ -972,9 +972,12 @@ type RuntimeEventElicitationResolved struct {
 
 type RuntimeEventPromptFinished struct {
 	Diagnostic *TurnDiagnostic `json:"diagnostic,omitempty"`
-	RequestID  string          `json:"request_id,omitempty"`
-	StopReason string          `json:"stop_reason"`
-	Usage      *TokenUsage     `json:"usage,omitempty"`
+	// DiagnosticWords is the diagnostic's message in pieces, when it is a
+	// sentence of ours and not the provider's.
+	DiagnosticWords *l10n.Message `json:"diagnostic_words,omitempty"`
+	RequestID       string        `json:"request_id,omitempty"`
+	StopReason      string        `json:"stop_reason"`
+	Usage           *TokenUsage   `json:"usage,omitempty"`
 }
 
 type RuntimeEventNotice struct {
