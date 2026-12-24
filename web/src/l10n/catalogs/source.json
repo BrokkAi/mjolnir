@@ -27,16 +27,6 @@
         "in": [
           "web/src/features/conversation/SessionInfoSheet.tsx"
         ]
-      },
-      "none": {
-        "in": [
-          "desktop/src/app/SidePanel.tsx"
-        ]
-      },
-      "present": {
-        "in": [
-          "desktop/src/app/SidePanel.tsx"
-        ]
       }
     },
     "container size": {
@@ -297,27 +287,27 @@
     "sub-agent state": {
       "cancelled": {
         "in": [
-          "desktop/src/app/SidePanel.tsx"
+          "web/src/features/conversation/SubagentsSheet.tsx"
         ]
       },
       "completed": {
         "in": [
-          "desktop/src/app/SidePanel.tsx"
+          "web/src/features/conversation/SubagentsSheet.tsx"
         ]
       },
       "disconnected": {
         "in": [
-          "desktop/src/app/SidePanel.tsx"
+          "web/src/features/conversation/SubagentsSheet.tsx"
         ]
       },
       "failed": {
         "in": [
-          "desktop/src/app/SidePanel.tsx"
+          "web/src/features/conversation/SubagentsSheet.tsx"
         ]
       },
       "running": {
         "in": [
-          "desktop/src/app/SidePanel.tsx"
+          "web/src/features/conversation/SubagentsSheet.tsx"
         ]
       }
     },
@@ -1533,7 +1523,6 @@
     },
     "Base": {
       "in": [
-        "desktop/src/app/SidePanel.tsx",
         "web/src/features/conversation/SessionInfoSheet.tsx"
       ]
     },
@@ -1550,7 +1539,6 @@
     "Branch": {
       "in": [
         "desktop/src/app/Conversation.tsx",
-        "desktop/src/app/SidePanel.tsx",
         "web/src/features/conversation/SessionInfoSheet.tsx",
         "web/src/features/new-session/NewSessionView.tsx",
         "web/src/features/resume/RawConversionPreview.tsx"
@@ -1809,7 +1797,6 @@
     },
     "Checkpoint": {
       "in": [
-        "desktop/src/app/SidePanel.tsx",
         "web/src/features/conversation/SessionInfoSheet.tsx"
       ]
     },
@@ -2514,7 +2501,6 @@
     },
     "Created": {
       "in": [
-        "desktop/src/app/SidePanel.tsx",
         "web/src/features/conversation/SessionInfoSheet.tsx"
       ]
     },
@@ -3327,7 +3313,6 @@
     },
     "Hide idle sub-agents": {
       "in": [
-        "desktop/src/app/SidePanel.tsx",
         "web/src/features/conversation/SubagentsSheet.tsx"
       ]
     },
@@ -3852,6 +3837,7 @@
     "Loading session details…": {
       "in": [
         "desktop/src/app/Conversation.tsx",
+        "desktop/src/app/SidePanel.tsx",
         "web/src/features/conversation/ConversationView.tsx",
         "web/src/features/move/MoveView.tsx",
         "web/src/features/resume/SuspendedSessions.tsx"
@@ -3897,6 +3883,7 @@
       "in": [
         "desktop/src/app/Chrome.tsx",
         "desktop/src/app/SessionMenu.tsx",
+        "desktop/src/app/SidePanel.tsx",
         "desktop/src/app/Sidebar.tsx",
         "web/src/features/conversation/SessionDiffSheet.tsx",
         "web/src/features/conversation/SubagentsSheet.tsx",
@@ -3922,7 +3909,6 @@
     },
     "Location": {
       "in": [
-        "desktop/src/app/SidePanel.tsx",
         "web/src/features/conversation/SessionInfoSheet.tsx",
         "web/src/features/lifecycle/DestroyDialog.tsx"
       ]
@@ -5084,7 +5070,6 @@
     },
     "Profile": {
       "in": [
-        "desktop/src/app/SidePanel.tsx",
         "web/src/features/conversation/SessionInfoSheet.tsx",
         "web/src/features/move/MoveView.tsx",
         "web/src/features/profile-picker/ProfilePicker.tsx",
@@ -5162,7 +5147,6 @@
     },
     "Publication": {
       "in": [
-        "desktop/src/app/SidePanel.tsx",
         "web/src/features/conversation/SessionInfoSheet.tsx"
       ]
     },
@@ -5529,11 +5513,6 @@
         "desktop/electron/main.ts"
       ]
     },
-    "Repository": {
-      "in": [
-        "desktop/src/app/SidePanel.tsx"
-      ]
-    },
     "Repository source": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -5700,6 +5679,7 @@
       "in": [
         "desktop/src/app/Conversation.tsx",
         "desktop/src/app/SessionMenu.tsx",
+        "desktop/src/app/SidePanel.tsx",
         "web/src/features/conversation/ConversationView.tsx",
         "web/src/features/conversation/SubagentsSheet.tsx",
         "web/src/features/dashboard/DashboardView.tsx",
@@ -5769,11 +5749,6 @@
     "Review on push": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
-      ]
-    },
-    "Review: %s": {
-      "in": [
-        "desktop/src/app/SidePanel.tsx"
       ]
     },
     "Reviewer": {
@@ -6008,7 +5983,6 @@
     },
     "Session": {
       "in": [
-        "desktop/src/app/SidePanel.tsx",
         "web/src/features/conversation/PromptHistoryModal.tsx",
         "web/src/features/conversation/SessionInfoSheet.tsx",
         "web/src/features/lifecycle/DestroyDialog.tsx"
@@ -6188,7 +6162,6 @@
     },
     "Show %d idle sub-agent": {
       "in": [
-        "desktop/src/app/SidePanel.tsx",
         "web/src/features/conversation/SubagentsSheet.tsx"
       ],
       "other": "Show %d idle sub-agents"
@@ -6427,11 +6400,6 @@
     "Starting dictation…": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
-      ]
-    },
-    "State": {
-      "in": [
-        "desktop/src/app/SidePanel.tsx"
       ]
     },
     "Status: %s": {
@@ -6714,7 +6682,6 @@
     },
     "Target": {
       "in": [
-        "desktop/src/app/SidePanel.tsx",
         "web/src/features/conversation/SessionInfoSheet.tsx",
         "web/src/features/move/MoveView.tsx",
         "web/src/features/new-session/NewSessionView.tsx",
@@ -7600,7 +7567,6 @@
     },
     "Updated": {
       "in": [
-        "desktop/src/app/SidePanel.tsx",
         "web/src/features/conversation/SessionInfoSheet.tsx"
       ]
     },
@@ -7800,7 +7766,6 @@
     },
     "Workspace": {
       "in": [
-        "desktop/src/app/SidePanel.tsx",
         "web/src/features/conversation/SessionInfoSheet.tsx",
         "web/src/features/dashboard/DashboardView.tsx",
         "web/src/features/lifecycle/WorkspacePickerDialog.tsx"

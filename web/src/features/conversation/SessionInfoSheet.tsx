@@ -26,6 +26,14 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 }
 
 export function SessionInfoSheet({ session, onClose }: SessionInfoSheetProps) {
+  return (
+    <OverlaySheet title={t('Session info')} subtitle={session.title || session.id} onClose={onClose} testId="session-info-sheet">
+      <SessionInfoBody session={session} />
+    </OverlaySheet>
+  );
+}
+
+export function SessionInfoBody({ session }: Pick<SessionInfoSheetProps, 'session'>) {
   const meta = useSessionStore(state => state.meta);
   const full = isSummaryRow(session) ? null : session;
   const profile = meta?.profiles.find(item => item.id === session.profile_id);
@@ -60,7 +68,7 @@ export function SessionInfoSheet({ session, onClose }: SessionInfoSheetProps) {
   }
 
   return (
-    <OverlaySheet title={t('Session info')} subtitle={session.title || session.id} onClose={onClose} testId="session-info-sheet">
+    <>
       <dl className="divide-y divide-line/60">
         <Row label={t('Session')}>{session.id}</Row>
         <Row label={t('Lifecycle')}>
@@ -141,6 +149,6 @@ export function SessionInfoSheet({ session, onClose }: SessionInfoSheetProps) {
           ))}
         </section>
       )}
-    </OverlaySheet>
+    </>
   );
 }

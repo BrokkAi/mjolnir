@@ -15,7 +15,7 @@ import { isIdleAttention } from '../../stores/selectors';
 import { OverlaySheet } from './OverlaySheet';
 import { ToolDetailBody } from './ToolCard';
 import { describeError } from './format';
-import { t, tf, tn } from '../../l10n';
+import { t, tc, tf, tn } from '../../l10n';
 
 /**
  * The sub-agent and reviewer switcher. Mjolnir children are real sessions and
@@ -37,20 +37,13 @@ function StateDot({ className }: { className: string }) {
   return <span className={`size-1.5 shrink-0 rounded-full ${className}`} aria-hidden />;
 }
 
-function nativeStateDot(state: string): string {
-  switch (state) {
-    case 'running':
-      return 'bg-ok animate-pulse';
-    case 'completed':
-      return 'bg-ok';
-    case 'failed':
-      return 'bg-danger';
-    case 'cancelled':
-      return 'bg-warn';
-    default:
-      return 'bg-muted';
-  }
-}
+const nativeState: Record<NativeAgent['state'], { dot: string; label: () => string }> = {
+  running: { dot: 'bg-ok animate-pulse', label: () => tc('sub-agent state', 'running') },
+  completed: { dot: 'bg-ok', label: () => tc('sub-agent state', 'completed') },
+  failed: { dot: 'bg-danger', label: () => tc('sub-agent state', 'failed') },
+  cancelled: { dot: 'bg-warn', label: () => tc('sub-agent state', 'cancelled') },
+  disconnected: { dot: 'bg-muted', label: () => tc('sub-agent state', 'disconnected') },
+};
 
 function NativeHistoryRow({ item, ownerSessionId, nativeChildId }: { item: NativeHistoryItem; ownerSessionId: string; nativeChildId: string }) {
   const [detail, setDetail] = useState<ToolCallDetailResponse | null>(null);
@@ -177,9 +170,9 @@ export function NativeAgentRow({ agent, ownerSessionId }: { agent: NativeAgent; 
         aria-expanded={expanded}
         className="flex min-h-10 w-full items-center gap-2 px-2.5 py-1.5 text-left"
       >
-        <StateDot className={nativeStateDot(agent.state)} />
+        <StateDot className={nativeState[agent.state]?.dot ?? 'bg-muted'} />
         <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-fg">{agent.name || agent.session_id}</span>
-        <span className="shrink-0 text-[11px] text-muted">{agent.state}</span>
+        <span className="shrink-0 text-[11px] text-muted">{nativeState[agent.state]?.label() ?? agent.state}</span>
         {agent.availability !== 'available' && (
           <span className="shrink-0 text-[10.5px] text-warn">
             {agent.availability_reason || agent.availability}

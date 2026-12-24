@@ -7,9 +7,7 @@
     },
     "checkpoint": {
       "None": "Nenhum",
-      "Present": "Presente",
-      "none": "nenhum",
-      "present": "presente"
+      "Present": "Presente"
     },
     "container size": {
       "None": "Nenhum"
@@ -1284,7 +1282,6 @@
     "Repair tracking and recheck": "Reparar o acompanhamento e verificar novamente",
     "Replace additional mounts": "Substituir as montagens adicionais",
     "Reply": "Responder",
-    "Repository": "Repositório",
     "Repository source": "Origem do repositório",
     "Requires a project directory.": "Requer um diretório de projeto.",
     "Reserved CPUs": "CPUs reservadas",
@@ -1328,7 +1325,6 @@
     "Review check-in · Round %d": "Consulta da revisão · rodada %d",
     "Review mode": "Modo de revisão",
     "Review on push": "Revisão no push",
-    "Review: %s": "Revisão: %s",
     "Reviewer": "Revisor",
     "Reviewers": "Revisores",
     "Reviewers (%d)": "Revisores (%d)",
@@ -1456,7 +1452,6 @@
     "Starting Mjolnir…": "Iniciando o Mjolnir…",
     "Starting a shell…": "Iniciando um shell…",
     "Starting dictation…": "Iniciando o ditado…",
-    "State": "Estado",
     "Status: %s": "Status: %s",
     "Steer": "Redirecionar",
     "Steer & resume": "Orientar e retomar",

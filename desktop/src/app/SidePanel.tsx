@@ -6,7 +6,8 @@ import { describeError } from '@/features/conversation/format';
 import { refreshSessionDetail, selectDetailError, selectSessionRow, serverNow, useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { NativeAgentRow, useSessionChildren } from '@/features/conversation/SubagentsSheet';
-import { activeLocale, t, tc, tf, tn } from '@/l10n';
+import { t, tf, tn } from '@/l10n';
+import { SessionInfoBody } from '@/features/conversation/SessionInfoSheet';
 import { TurnReview } from '@/features/conversation/LiveActivityBars';
 import { DiffView } from './DiffView';
 import { displayAttention, snippet } from './model';
@@ -239,38 +240,6 @@ function Agents({ session }: { session: SessionRow }) {
   );
 }
 
-function InfoTab({ session }: { session: SessionRow }) {
-  const meta = useSessionStore(state => state.meta);
-  const full = session.detail === false ? undefined : session;
-  const workspace = meta?.workspaces?.find(item => item.id === session.workspace_id);
-  const bundle = meta?.bundles.find(item => item.id === session.bundle_id);
-  const facts: [string, ReactNode][] = [
-    [t('Session'), <span className="font-mono">{session.id}</span>],
-    [t('State'), `${session.lifecycle} · ${session.state}`],
-    [t('Target'), session.target_id],
-    [t('Profile'), session.profile_id],
-    [t('Workspace'), workspace?.name ?? session.workspace_id ?? '—'],
-    [t('Repository'), bundle?.primary_repository ?? session.bundle_id],
-    [t('Location'), session.display_location || '—'],
-    [t('Branch'), full?.branch ?? '—'],
-    [t('Base'), full?.base ? <span className="font-mono">{full.base}</span> : '—'],
-    [t('Publication'), full?.publication_state ?? '—'],
-    [t('Checkpoint'), full ? (full.has_checkpoint ? tc('checkpoint', 'present') : tc('checkpoint', 'none')) : '—'],
-    [t('Created'), new Date(session.created_at).toLocaleString(activeLocale())],
-    [t('Updated'), new Date(session.updated_at).toLocaleString(activeLocale())],
-  ];
-  return (
-    <dl className="min-h-0 flex-1 overflow-y-auto p-3 text-[12px]">
-      {facts.map(([label, value]) => (
-        <div key={label} className="flex gap-3 border-b border-line/60 py-1.5">
-          <dt className="w-24 shrink-0 text-muted">{label}</dt>
-          <dd className="min-w-0 flex-1 select-text break-words">{value}</dd>
-        </div>
-      ))}
-    </dl>
-  );
-}
-
 export function SidePanel({ sessionId }: { sessionId: string }) {
   const session = useSessionStore(state => selectSessionRow(state, sessionId));
   const mode = useDesktop(state => state.panel);
@@ -310,7 +279,9 @@ export function SidePanel({ sessionId }: { sessionId: string }) {
       ) : mode === 'agents' ? (
         <Agents key={session.id} session={session} />
       ) : (
-        <InfoTab session={session} />
+        <div className="min-h-0 flex-1 select-text overflow-y-auto p-3">
+          <SessionInfoBody session={session} />
+        </div>
       )}
     </aside>
   );
