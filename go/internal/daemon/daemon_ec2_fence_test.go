@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/review"
@@ -702,7 +704,7 @@ func TestEc2ReplacementFencingRevisitsQueuedSuspendAtSwap(t *testing.T) {
 	installIsolatedWriter(t)
 	ctx, cancel := context.WithTimeout(t.Context(), lifecycleRegistryTestTimeout)
 	defer cancel()
-	root := t.TempDir()
+	root := core.Ec2RecordsDir()
 	oldOp, newOp := strings.Repeat("a", 32), strings.Repeat("b", 32)
 	row := core.Ec2HostReplacementRecord{TargetName: "spot", ReplacementID: "replacement", OldOperation: oldOp, Phase: core.Ec2ReplacementPhaseFencing, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
 	if _, _, err := store.ClaimEc2HostReplacement(row); err != nil {
@@ -761,7 +763,7 @@ func TestEc2ReplacementFencingRevisitsQueuedSuspendAtSwap(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Roll forward after the configuration was swapped to the new identity.
-	config := filepath.Join(root, "config.toml")
+	config := filepath.Join(t.TempDir(), "config.toml")
 	next := filepath.Join(root, newOp, "id_ed25519")
 	ssh := core.SshConnection{Host: "new", IdentityFile: &next}
 	_, _, err = core.ConfigUpdateTo(config, func(c *core.Config) (struct{}, error) {
@@ -784,7 +786,31 @@ func TestEc2ReplacementFencingRevisitsQueuedSuspendAtSwap(t *testing.T) {
 	if err != nil || !changed {
 		t.Fatalf("advance to swap: %v %v", changed, err)
 	}
-	resuming, cont, err := runEc2ReplacementSwapPhase(ctx, state, swapping, ec2SwapCleanDeps{recordsRoot: root, configPath: config})
+	// A second group is still contested at the final fence. Finish its
+	// lifecycle and its retry inside the gap before the phase change.
+	late := ec2PodmanTestSession(identity, "late", "other", core.SessionStateRunning, nil)
+	resumeSaveSession(t, &late)
+	_, err = store.PublishGeneration(late.ID, 1, 1, "build", store.MirrorManifestSHA256([]byte("{}")), false)
+	resumeMust(t, err)
+	resumeMust(t, store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: oldOp}))
+	resumeMust(t, state.ReloadController(ctx))
+	end := make(chan struct{})
+	ready, lateWork := closeTestEnteredWaiter(end)
+	lateWatch, err := state.startOrJoinLifecycle(ctx, late.ID, lifecycleKindSuspend, lateWork)
+	resumeMust(t, err)
+	defer lateWatch.Close()
+	closeTestReceive(t, ready, "late suspend admission")
+	deps := ec2SwapCleanDeps{recordsRoot: root, configPath: config, prestageFunc: func(context.Context, core.Ec2HostReplacementRecord) {
+		close(end)
+		waitEc2LifecycleExit(t, ctx, lateWatch)
+		if current := resumeDurableRecord(t, late.ID); current.Target == nil {
+			t.Fatal("lifecycle retired a group still owned by swapping_target")
+		}
+	}}
+	resuming, cont, err := runEc2ReplacementSwapPhase(ctx, state, swapping, deps)
+	if current := resumeDurableRecord(t, late.ID); current.Target != nil || current.State != core.SessionStateError {
+		t.Fatalf("group skipped at swap: %+v", current)
+	}
 	if err != nil || !cont || resuming.Phase != core.Ec2ReplacementPhaseResumingSessions || len(resuming.SessionsToResume) != 1 || resuming.SessionsToResume[0].SessionID != owner.ID {
 		t.Fatalf("resume after swap: %#v %v", resuming, err)
 	}
@@ -1019,5 +1045,198 @@ func TestPostLifecycleRetireAfterContestedSuspend(t *testing.T) {
 				t.Fatalf("environment at completion: %#v %v", env, err)
 			}
 		})
+	}
+}
+
+func TestEc2ReplacementFencingLegacyBorrower(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	identity := filepath.Join(core.Ec2RecordsDir(), "old", "id_ed25519")
+	for _, name := range []string{"matching", "different"} {
+		row := core.Ec2HostReplacementRecord{TargetName: name, ReplacementID: name, OldOperation: "old", Phase: core.Ec2ReplacementPhaseFencing, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+		_, _, err := store.ClaimEc2HostReplacement(row)
+		resumeMust(t, err)
+		parent := ec2PodmanTestSession(identity, name, name, core.SessionStateRunning, nil)
+		resumeSaveSession(t, &parent)
+		child := ec2PodmanTestSession(identity, name+"-child", name, core.SessionStateRunning, nil)
+		child.TargetRuntime = nil
+		borrowed := child.Target.(core.TargetLocatorSshPodman)
+		borrowed.BorrowedFrom = &parent.ID
+		if name == "different" {
+			borrowed.Host = "other"
+		}
+		child.Target = borrowed
+		resumeRegisterSubagent(t, &child, runtimeTestSubagent(child.ID, parent.ID), false)
+		groups, err := ec2FenceGroups(identity)
+		resumeMust(t, err)
+		if len(groups) != 1 || slices.ContainsFunc(groups[0].members, func(s core.SessionRecord) bool { return s.ID == child.ID }) != (name == "matching") {
+			t.Fatalf("%s groups: %#v", name, groups)
+		}
+		state, manager := resumeStoreRuntimeWithManager(t, child.ID)
+		resumeMust(t, manager.publisher.Publish(t.Context(), child.ID, client.ManagedSessionView{Connected: true}))
+		resumeWaitConnected(t, manager, child.ID)
+		summary, err := state.fenceConfirmedDeadEc2Host(t.Context(), row, identity)
+		resumeMust(t, err)
+		if name == "matching" {
+			if len(summary.FencedSessions) != 2 || resumeDurableRecord(t, child.ID).State != core.SessionStateLost {
+				t.Fatalf("fence: %#v", summary)
+			}
+		} else if len(summary.FencedSessions) != 0 {
+			t.Fatalf("unexpected fence: %#v", summary)
+		}
+	}
+}
+
+func TestHousekeepingParkDeadEc2(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	identity := filepath.Join(core.Ec2RecordsDir(), "old", "id_ed25519")
+	parent := ec2PodmanTestSession(identity, "parent", "box", core.SessionStateRunning, nil)
+	resumeSaveSession(t, &parent)
+	child := ec2PodmanTestSession(identity, "child", "box", core.SessionStateRunning, nil)
+	child.TargetRuntime = nil
+	borrowed := child.Target.(core.TargetLocatorSshPodman)
+	borrowed.BorrowedFrom = &parent.ID
+	child.Target = borrowed
+	resumeRegisterSubagent(t, &child, runtimeTestSubagent(child.ID, parent.ID), false)
+	state := testRuntimeStateLoadingTheStore(t)
+	// A competing reservation makes any attempted park return Busy.
+	_, release, ok := state.reserveFenceGroup([]string{child.ID})
+	if !ok {
+		t.Fatal("reserve child")
+	}
+	defer release()
+	check := func(want core.ParkOutcome) {
+		t.Helper()
+		got, err := state.ParkSubagent(t.Context(), child.ID, 1)
+		if err != nil || got != want {
+			t.Fatalf("park: %v %v, want %v", got, err, want)
+		}
+	}
+	state.markEc2OperationUnreadable(identity, "host", "old", "unreadable")
+	check(core.ParkOutcomeBusy)
+	state.markEc2OperationDead(identity, "host", "old", "confirmed")
+	check(core.ParkOutcomeNotRunning)
+	state.clearEc2OperationDeadAfterReload(identity)
+	resumeMust(t, store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: "old"}))
+	check(core.ParkOutcomeNotRunning)
+}
+
+func TestEc2ReplacementFencingAllowsAlreadyLostMemberWithTarget(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	identity := filepath.Join(core.Ec2RecordsDir(), "old", "id_ed25519")
+	row := core.Ec2HostReplacementRecord{TargetName: "box", ReplacementID: "rep", OldOperation: "old", Phase: core.Ec2ReplacementPhaseFencing, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+	_, _, err := store.ClaimEc2HostReplacement(row)
+	resumeMust(t, err)
+	parent := ec2PodmanTestSession(identity, "parent", "box", core.SessionStateRunning, nil)
+	resumeSaveSession(t, &parent)
+	_, err = store.PublishGeneration(parent.ID, 1, 1, "build", store.MirrorManifestSHA256([]byte("{}")), false)
+	resumeMust(t, err)
+	child := ec2PodmanTestSession(identity, "child", "box", core.SessionStateRunning, &parent.ID)
+	borrowed := child.Target.(core.TargetLocatorSshPodman)
+	borrowed.BorrowedFrom = &parent.ID
+	child.Target = borrowed
+	resumeRegisterSubagent(t, &child, runtimeTestSubagent(child.ID, parent.ID), false)
+	resumeMust(t, store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: "old"}))
+	state, manager := resumeStoreRuntimeWithManager(t, child.ID)
+	resumeMust(t, manager.publisher.Publish(t.Context(), child.ID, client.ManagedSessionView{Connected: true}))
+	resumeWaitConnected(t, manager, child.ID)
+	// A manual Resume of the borrowed child converts it to Lost while retaining Target.
+	err = state.ResumeSession(t.Context(), resumeRequest(child.ID, core.DefaultWorkspaceID, "missing-profile", "missing-target"))
+	if err == nil || !strings.Contains(err.Error(), "no recovery copy") {
+		t.Fatalf("expected no-recovery-copy error, got: %v", err)
+	}
+	lostChild := resumeDurableRecord(t, child.ID)
+	if lostChild == nil || lostChild.State != core.SessionStateLost || lostChild.Target == nil {
+		t.Fatalf("child should be Lost with retained Target: %+v", lostChild)
+	}
+	// Spot fencing must still retire both members and queue the parent for auto-resume.
+	summary, err := state.fenceConfirmedDeadEc2Host(t.Context(), row, identity)
+	resumeMust(t, err)
+	if len(summary.SkippedSessions) != 0 || len(summary.FencedSessions) != 2 || !slices.Contains(summary.AutoResumeCandidates, parent.ID) {
+		t.Fatalf("unexpected fence summary: %+v", summary)
+	}
+	if got := resumeDurableRecord(t, parent.ID); got == nil || got.State != core.SessionStateError || got.Target != nil {
+		t.Fatalf("parent after fence: %+v", got)
+	}
+	if got := resumeDurableRecord(t, child.ID); got == nil || got.State != core.SessionStateLost || got.Target != nil {
+		t.Fatalf("child after fence: %+v", got)
+	}
+}
+
+// Publication precedes the final retirement pass. Sender closure means that
+// the lifecycle has also finished any work after publication.
+func waitEc2LifecycleExit(t *testing.T, ctx context.Context, watch lifecycleWatch) {
+	t.Helper()
+	_, err := runtimeStateWaitLifecycleResult(ctx, watch)
+	resumeMust(t, err)
+	if err := watch.Changed(ctx); err != async.ErrChannelClosed {
+		t.Fatalf("waiting for lifecycle exit: %v", err)
+	}
+}
+
+func TestPostLifecycleRetireSimultaneousGroupCompletion(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx, cancel := context.WithTimeout(t.Context(), lifecycleRegistryTestTimeout)
+	defer cancel()
+	identity := filepath.Join(core.Ec2RecordsDir(), "old", "id_ed25519")
+	owner := ec2PodmanTestSession(identity, "owner", "shared", core.SessionStateRunning, nil)
+	resumeSaveSession(t, &owner)
+	child := ec2PodmanTestSession(identity, "child", "shared", core.SessionStateRunning, &owner.ID)
+	relation := runtimeTestSubagent(child.ID, owner.ID)
+	resumeMust(t, store.SaveSubagentSession(&child, &relation))
+	state := testRuntimeStateLoadingTheStore(t)
+
+	// Neither finishing lifecycle may publish until both have observed
+	// the other's reservation and deferred retirement.
+	arrived := make(chan struct{}, 2)
+	publish := make(chan struct{})
+	barrier := func() {
+		arrived <- struct{}{}
+		select {
+		case <-publish:
+		case <-ctx.Done():
+		}
+	}
+	beforeEc2RetireRetryTestHook.Store(&barrier)
+	defer beforeEc2RetireRetryTestHook.Store(nil)
+	finish := make(chan struct{})
+	var watches []lifecycleWatch
+	for _, id := range []string{owner.ID, child.ID} {
+		entered, work := closeTestEnteredWaiter(finish)
+		watch, err := state.startOrJoinLifecycle(ctx, id, lifecycleKindSuspend, work)
+		resumeMust(t, err)
+		defer watch.Close()
+		watches = append(watches, watch)
+		closeTestReceive(t, entered, "suspend admission")
+	}
+	resumeMust(t, store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: "old"}))
+	close(finish)
+	for range watches {
+		closeTestReceive(t, arrived, "deferred group retirement")
+	}
+	close(publish)
+	for _, watch := range watches {
+		waitEc2LifecycleExit(t, ctx, watch)
+	}
+	for _, id := range []string{owner.ID, child.ID} {
+		if current := resumeDurableRecord(t, id); current.Target != nil || current.State != core.SessionStateLost {
+			t.Fatalf("unretired member: %+v", current)
+		}
+	}
+	env, err := store.SessionEnvironment(owner.ID)
+	resumeMust(t, err)
+	if env == nil || env.Phase != store.EnvironmentPhaseReclaimed {
+		t.Fatalf("environment: %+v", env)
 	}
 }

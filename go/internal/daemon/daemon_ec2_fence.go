@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -168,8 +170,9 @@ func (r *RuntimeState) cancelDeadEc2HostLifecycles(ctx context.Context, identity
 					continue
 				}
 				if id != group.owner && current.TargetRuntime == nil {
-					// Legacy borrowers only recorded the runtime on their owner.
-					current = owner.controller().State.Sessions.GetShared(group.owner)
+					legacy := *current
+					legacy.TargetRuntime = store.Ec2FenceRuntime(current, group.environment)
+					current = &legacy
 				}
 				if current == nil || !ec2FenceMatches(current, identity) {
 					continue
@@ -301,15 +304,6 @@ func (r *RuntimeState) fenceEc2Group(ctx context.Context, row core.Ec2HostReplac
 		if contested {
 			return empty, true, nil
 		}
-		for _, id := range group.ids {
-			attached, err := r.lossAffectedWorkerIsAttached(ctx, id)
-			if err != nil {
-				return empty, false, err
-			}
-			if attached {
-				return empty, true, nil
-			}
-		}
 		gates, release, ok := r.reserveFenceGroup(group.ids)
 		if !ok {
 			if core.UpgradeIsDraining() || r.sessionGate().IsClosed() {
@@ -367,15 +361,6 @@ func (r *RuntimeState) fenceReservedEc2Group(ctx context.Context, row *core.Ec2H
 		guards = append(guards, guard)
 	}
 	for _, id := range group.ids {
-		if row != nil {
-			attached, err := r.lossAffectedWorkerIsAttached(ctx, id)
-			if err != nil {
-				return empty, false, err
-			}
-			if attached {
-				return empty, false, nil
-			}
-		}
 		// Active member states and durable operations are checked in
 		// the transaction. Historical workers still need their gates.
 		if _, member := memberIDs[id]; member {
@@ -444,33 +429,26 @@ func ec2FenceWords() (l10n.Message, l10n.Message) {
 	return l10n.Msg("The EC2 host was interrupted."), l10n.Msg("The EC2 host was interrupted. Automatic resume was skipped because host bind mounts do not carry over to a new EC2 VM. For manual Podman Resume, provide replacement mounts or clear the mounts.")
 }
 
-func (r *RuntimeState) retirePostLifecycleOnTerminatedEc2Host(ctx context.Context, id string, hold *core.ForegroundAdmission) error {
+func (r *RuntimeState) retirePostLifecycleOnTerminatedEc2Host(ctx context.Context, id string, hold *core.ForegroundAdmission) (string, error) {
 	old, err := store.ReadDurableSessionRecord(id)
 	if err != nil || old == nil || old.Target == nil {
-		return err
+		return "", err
 	}
-	var env *store.EnvironmentRecord
-	if old.TargetRuntime == nil {
-		env, err = store.SessionEnvironment(id)
-		if err != nil {
-			return err
-		}
-	}
-	runtime := store.Ec2FenceRuntime(old, env)
-	if runtime == nil {
-		return nil
+	runtime, err := controller.EffectiveSessionTargetRuntime(old)
+	if err != nil || runtime == nil {
+		return "", err
 	}
 	ssh, ok := runtime.Connection.(core.TargetConnectionSsh)
 	if !ok {
-		return nil
+		return "", nil
 	}
 	op, ok := core.Ec2OperationOf(ssh.SSH)
 	if !ok {
-		return nil
+		return "", nil
 	}
 	terminated, err := store.IsEc2OperationTerminated(op)
 	if err != nil || !terminated {
-		return err
+		return "", err
 	}
 	contested := withOwner(r, func(owner *runtimeStateOwner) bool {
 		active := owner.lifecycle[id]
@@ -486,45 +464,76 @@ func (r *RuntimeState) retirePostLifecycleOnTerminatedEc2Host(ctx context.Contex
 		return closing
 	})
 	if contested {
-		return nil
+		return "", nil
 	}
 	// Cancellation before admission or between passes leaves no hold.
 	if hold == nil {
 		var refusal *core.RecoveryRefusal
 		hold, refusal = r.sessionGate().TryEnterForeground(id, "EC2 host fencing", core.LifecycleOriginAutomatic)
 		if refusal != nil {
-			return nil
+			return "", nil
 		}
 		defer hold.Release()
 	}
 	identity := *ssh.SSH.IdentityFile
+	retry, err := r.retireTerminatedEc2HostGroups(ctx, identity, id, hold)
+	if retry {
+		return identity, err
+	}
+	return "", err
+}
+
+// An empty member ID revisits all groups skipped at swap. Only the first
+// lifecycle pass supplies a hold. Later passes reserve the entire group.
+func (r *RuntimeState) retireTerminatedEc2HostGroups(ctx context.Context, identity, memberID string, hold *core.ForegroundAdmission) (bool, error) {
+	op, ok := core.Ec2IdentityOperation(identity, core.Ec2RecordsDir())
+	if !ok {
+		return false, nil
+	}
+	// Never reserve gates on a retry while the swap still owns fencing.
+	// Otherwise its post-CAS pass could see our reservation just after
+	// our transaction deferred to the old phase, and both would skip.
+	pending, err := store.Ec2ReplacementOwnsFence(op)
+	if err != nil || pending {
+		return pending, err
+	}
 	groups, err := ec2FenceGroups(identity)
 	if err != nil {
-		return err
+		return false, err
 	}
+	var failures error
 	for _, group := range groups {
-		if !slices.ContainsFunc(group.members, func(member core.SessionRecord) bool {
-			return member.ID == id && member.UpdatedAt == old.UpdatedAt
+		if memberID != "" && !slices.ContainsFunc(group.members, func(member core.SessionRecord) bool {
+			return member.ID == memberID
 		}) {
 			continue
 		}
-		// reserveFenceGroup checks all other lifecycle owners and intents
-		// under the owner lock and only tries their foreground gates.
-		others := slices.DeleteFunc(slices.Clone(group.ids), func(other string) bool { return other == id })
-		reserved, release, ok := r.reserveFenceGroup(others)
-		if !ok {
-			return nil
+		ids := group.ids
+		if hold != nil {
+			ids = slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return id == memberID })
 		}
-		// The reservation releases only its own gates. The finishing
-		// lifecycle keeps its hold through result publication.
-		gates := maps.Clone(reserved)
-		gates[id] = hold
+		gates, release, ok := r.reserveFenceGroup(ids)
+		if !ok {
+			if hold != nil {
+				return true, nil
+			}
+			continue
+		}
+		if hold != nil {
+			// Release only the reservation's own gates. The lifecycle
+			// keeps its hold through result publication.
+			gates = maps.Clone(gates)
+			gates[memberID] = hold
+		}
 		outcome, busy, err := r.fenceReservedEc2Group(ctx, nil, identity, group, gates)
 		release()
-		if err != nil || busy || outcome.Skipped {
-			return err
+		if busy && hold != nil {
+			return true, nil
 		}
-		return r.finishEc2FenceGroup(ctx, group, outcome, nil)
+		if err == nil && !outcome.Skipped {
+			err = r.finishEc2FenceGroup(ctx, group, outcome, nil)
+		}
+		failures = errors.Join(failures, err)
 	}
-	return nil
+	return false, failures
 }

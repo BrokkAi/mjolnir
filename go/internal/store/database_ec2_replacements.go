@@ -397,6 +397,24 @@ func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOu
 	})
 }
 
+// Ec2ReplacementOwnsFence lets a lifecycle yield before reserving its
+// siblings. Retirement repeats the check in its write transaction.
+func Ec2ReplacementOwnsFence(op string) (bool, error) {
+	q, done, err := openReadSnapshot(DatabasePath())
+	if err != nil {
+		return false, err
+	}
+	defer done()
+	return ec2ReplacementOwnsFence(q, op)
+}
+
+func ec2ReplacementOwnsFence(q Queryer, op string) (bool, error) {
+	var pending bool
+	err := q.QueryRow(`SELECT EXISTS(SELECT 1 FROM ec2_host_replacements
+    WHERE old_operation=? AND phase IN ('preprovisioning','fencing','releasing_old_eip','provisioning','swapping_target'))`, op).Scan(&pending)
+	return pending, err
+}
+
 // RetireGroupOnTerminatedEc2Host fences an environment after a foreground
 // operation ends. Until swap finishes the replacement owns the resume queue.
 func RetireGroupOnTerminatedEc2Host(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOutcome, error) {
@@ -415,9 +433,7 @@ func RetireGroupOnTerminatedEc2Host(input Ec2HostFenceGroupCommit) (Ec2HostFence
 		if err != nil || !terminated {
 			return skip, err
 		}
-		var pending bool
-		err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM ec2_host_replacements
-    WHERE old_operation=? AND phase IN ('preprovisioning','fencing','releasing_old_eip','provisioning','swapping_target'))`, op).Scan(&pending)
+		pending, err := ec2ReplacementOwnsFence(tx, op)
 		if err != nil || pending {
 			return skip, err
 		}
@@ -575,7 +591,7 @@ func reclaimEc2Environment(tx *Transaction, environmentID string) error {
 
 func ec2FenceAdmissible(session *core.SessionRecord, env *EnvironmentRecord) bool {
 	switch session.State {
-	case core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateError, core.SessionStateParked:
+	case core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateError, core.SessionStateParked, core.SessionStateLost:
 		return true
 	case core.SessionStateStartupCleanup, core.SessionStateProvisioning:
 		return env != nil && env.OwnerSessionID != session.ID
