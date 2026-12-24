@@ -23,6 +23,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/review"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
@@ -655,7 +656,7 @@ func TestHistoryPagesJoinParkedTerminalOutputWithoutChangingPageBoundaries(t *te
 		page := dtMust(loadTranscriptHistoryFrom(path, full.SessionID, before, 1))
 		dtTrue(t, page != nil)
 		dtEqual(t, page.Items[0].StableID, owner.StableID)
-		dtTrue(t, !strings.Contains(client.HistoryEntries(page)[0].Text, "authoritative terminal output"))
+		dtTrue(t, !strings.Contains(client.HistoryEntries(page, l10n.Localizer{})[0].Text, "authoritative terminal output"))
 		// Convert single-item pages independently, as dispatch_earlier_history does.
 		newest := dtMust(loadTranscriptHistoryFrom(path, full.SessionID, nil, 1))
 		dtTrue(t, newest != nil)
@@ -663,7 +664,7 @@ func TestHistoryPagesJoinParkedTerminalOutputWithoutChangingPageBoundaries(t *te
 		dtTrue(t, older != nil)
 		var texts []string
 		for _, historyPage := range []*core.TranscriptHistoryPage{newest, older} {
-			for _, entry := range client.HistoryEntries(historyPage) {
+			for _, entry := range client.HistoryEntries(historyPage, l10n.Localizer{}) {
 				texts = append(texts, entry.Text)
 			}
 		}
@@ -728,13 +729,13 @@ func TestTerminalOutputForEvictedOwnerParksAndJoinsHistoryPages(t *testing.T) {
 	before := core.TranscriptCursorOf(full.Transcript[3])
 	page := dtMust(loadTranscriptHistoryFrom(path, full.SessionID, &before, 1))
 	dtTrue(t, page != nil)
-	dtEqual(t, strings.Count(client.HistoryEntries(page)[0].Text, output), 0)
+	dtEqual(t, strings.Count(client.HistoryEntries(page, l10n.Localizer{})[0].Text, output), 0)
 	all := core.TranscriptHistoryPage{
 		Items:    stored.Transcript,
 		Frontier: stored.AppliedEventOrdinal,
 	}
 	total := 0
-	for _, entry := range client.HistoryEntries(&all) {
+	for _, entry := range client.HistoryEntries(&all, l10n.Localizer{}) {
 		total += strings.Count(entry.Text, output)
 	}
 	dtEqual(t, total, 1)

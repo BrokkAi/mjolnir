@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/async"
@@ -438,7 +437,7 @@ func ResolutionNotice(phase core.TurnReviewPhase, lastVerdict core.ReviewVerdict
 	switch resolved.Resolution {
 	case core.ResolutionCompleted:
 		if failed, isFailed := lastVerdict.(core.ReviewVerdictFailed); isFailed {
-			return l10n.Msg("Review failed: %s", failed.Reason), true
+			return l10n.Msg("Review failed: %s", failed.Message()), true
 		}
 		return l10n.Message{}, false
 	default:
@@ -446,29 +445,22 @@ func ResolutionNotice(phase core.TurnReviewPhase, lastVerdict core.ReviewVerdict
 		case core.ReviewVerdictClean:
 			return l10n.Msg("Review cancelled: stopped waiting for approval recording. The worker may already have recorded approval; if it did, the push is allowed. Otherwise, request review again."), true
 		case core.ReviewVerdictFailed:
-			return l10n.Msg("Review failed: %s. The change stays unreviewed", shortFailureReason(verdict.Reason)), true
+			return l10n.Msg("Review failed: %s. The change stays unreviewed", verdict.Message().WithQuotes(shortFailureReason)), true
 		default:
 			return l10n.Msg("Review cancelled"), true
 		}
 	}
 }
 
-func shortFailureReason(reason string) string {
-	// `str::lines` ends a line at "\n" or "\r\n", never at a lone "\r", and
-	// has no first line for an empty text.
-	firstLine := "unknown error"
-	if reason != "" {
-		if before, _, found := strings.Cut(reason, "\n"); found {
-			firstLine = strings.TrimSuffix(before, "\r")
-		} else {
-			firstLine = reason
-		}
+// shortFailureReason is the first line of an error a failure quotes, cut to 160
+// characters.
+func shortFailureReason(quoted string) string {
+	line, _, _ := strings.Cut(quoted, "\n")
+	line = strings.TrimSuffix(line, "\r")
+	if runes := []rune(line); len(runes) > 160 {
+		return string(runes[:160]) + "…"
 	}
-	if utf8.RuneCountInString(firstLine) <= 160 {
-		return firstLine
-	}
-	runes := []rune(firstLine)
-	return string(runes[:160]) + "…"
+	return line
 }
 
 // SeedFromSession is the review's task and user messages from the session

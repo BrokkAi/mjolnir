@@ -22,6 +22,19 @@ export interface LiveActivityBarsProps {
 /** Stands for the verdict text in its translated `label: text`, which is drawn in its own colour. */
 const VERDICT_MARK = '\u0000';
 
+/** The fixed words the daemon sends for a reviewer's state and a verdict's kind, as the reader sees them. */
+const reviewStateLabels = new Map<string, () => string>([
+  ['pending', () => tc('review state', 'pending')],
+  ['running', () => tc('review state', 'running')],
+  ['done', () => tc('review state', 'done')],
+  ['clean', () => tc('review state', 'clean')],
+  ['findings', () => tc('review state', 'findings')],
+  ['failed', () => tc('review state', 'failed')],
+]);
+
+/** A word this viewer does not know is shown as it was sent. */
+const reviewStateLabel = (state: string) => reviewStateLabels.get(state)?.() ?? state;
+
 function SectionHeading({ icon, children }: { icon: ReactNode; children: ReactNode }) {
   return (
     <h3 className="flex items-center gap-1.5 text-[10.5px] font-medium uppercase tracking-wide text-muted">
@@ -36,7 +49,7 @@ export function TurnReview({ review, openReviewer }: {
   openReviewer: (id: string) => void;
 }) {
   const [beforeVerdict, afterVerdict = ''] = review.verdict
-    ? tf('%s: %s', review.verdict.kind || t('verdict'), VERDICT_MARK).split(VERDICT_MARK)
+    ? tf('%s: %s', reviewStateLabel(review.verdict.kind) || t('verdict'), VERDICT_MARK).split(VERDICT_MARK)
     : [];
 
   return (
@@ -53,7 +66,7 @@ export function TurnReview({ review, openReviewer }: {
         </span>
       )}
       {review.roles?.map((role, index) => {
-        const label = tf('%s: %s', role.label, role.state);
+        const label = tf('%s: %s', role.label, reviewStateLabel(role.state));
         return role.child_session_id ? (
           <button
             key={`${role.label}:${index}`}
