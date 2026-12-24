@@ -66,6 +66,7 @@ function statusOf(session: SessionRow): { label: string; dot: string } {
   }
   if (isParkedRoot(session)) return { label: t('Parked'), dot: 'bg-muted' };
   if (session.lifecycle === 'suspended') return { label: t('Suspended'), dot: 'bg-muted' };
+  if (session.verdict.waiting_for) return { label: tf('Waiting for: %s', session.verdict.waiting_for), dot: 'bg-ok' };
   if (session.lifecycle === 'live') return { label: tc('session state', 'Live'), dot: 'bg-ok' };
   return { label: session.lifecycle, dot: 'bg-muted' };
 }
@@ -421,9 +422,9 @@ export function ConversationHeader({
             <h2 className="min-w-0 truncate text-[13.5px] font-semibold tracking-tight text-fg">
               {session.title || sessionId}
             </h2>
-            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-line px-2 py-0.5 text-[10.5px] text-muted">
-              <span className={`size-1.5 rounded-full ${status.dot}`} aria-hidden />
-              {status.label}
+            <span className={`inline-flex items-center gap-1.5 rounded-full border border-line px-2 py-0.5 text-[10.5px] text-muted ${session.verdict.waiting_for ? 'min-w-0' : 'shrink-0'}`}>
+              <span className={`size-1.5 shrink-0 rounded-full ${status.dot}`} aria-hidden />
+              <span className="truncate">{status.label}</span>
             </span>
             {childKind === 'reviewer' && (
               <span className="shrink-0 rounded-full bg-raised px-2 py-0.5 text-[10.5px] text-muted">{t('Reviewer')}</span>

@@ -50,7 +50,7 @@ func init() {
 // nothing the test runner exported, such as `GIT_DIR` or `MJ_*` variables.
 func liveTestEnvironment(t *testing.T) harnessinstall.LoginEnvironmentEnvironment {
 	t.Helper()
-	environment, err := harnessinstall.Discover()
+	environment, err := harnessinstall.Discover(context.Background())
 	if err != nil {
 		t.Fatalf("live tests need the account's login environment: %v", err)
 	}

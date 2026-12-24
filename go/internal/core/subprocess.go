@@ -75,17 +75,10 @@ func IsPreparationCancelled(err error) bool {
 	return errors.As(err, &cancelled)
 }
 
-// ScopedPreparationCancellation is the current preparation token, if the
-// caller is in a preparation scope.
-func ScopedPreparationCancellation(ctx context.Context) (context.Context, bool) {
-	token, ok := ctx.Value(preparationCancellationKey{}).(context.Context)
-	return token, ok
-}
-
 // PreparationCancellation is the preparation token of ctx, or one that never
 // fires.
 func PreparationCancellation(ctx context.Context) context.Context {
-	if token, ok := ScopedPreparationCancellation(ctx); ok {
+	if token, ok := ctx.Value(preparationCancellationKey{}).(context.Context); ok {
 		return token
 	}
 	return context.Background()
@@ -566,6 +559,19 @@ func ContextCancelledWhen(parent context.Context, cancelled func() bool) (contex
 				}
 			}
 		}
+	}()
+	return derived, stop
+}
+
+// ContextUntilInputCloses is a context that ends with parent, or once input
+// closes. A helper whose caller holds the other end (see
+// CommandSpec.WithKeepStdinOpen) learns this way that the caller gave up or
+// died, on every platform. It reads and discards what is left of input.
+func ContextUntilInputCloses(parent context.Context, input io.Reader) (context.Context, context.CancelFunc) {
+	derived, stop := context.WithCancel(parent)
+	go func() {
+		_, _ = io.Copy(io.Discard, input)
+		stop()
 	}()
 	return derived, stop
 }

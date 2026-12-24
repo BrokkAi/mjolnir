@@ -21,10 +21,7 @@ func TestLaunchCapabilitiesAndArgumentsFollowSubscriptionGate(t *testing.T) {
 			t.Errorf("%v: subscription argument gate", harness)
 		}
 	}
-	if !UtilMcpCapabilitiesForLaunch(HarnessKindClaude, false).IsEmpty() {
-		t.Error("Claude without subscription is not empty")
-	}
-	if got := UtilMcpCapabilitiesForLaunch(HarnessKindClaude, true).ToolNames(); !slices.Equal(got, GithubSubscribeTools[:]) {
-		t.Errorf("Claude tools = %v, want %v", got, GithubSubscribeTools)
+	if got := UtilMcpCapabilitiesForLaunch(HarnessKindClaude, false).ToolNames(); !slices.Equal(got, []string{ParkToolName}) {
+		t.Errorf("Claude tools = %v, want only %s", got, ParkToolName)
 	}
 }

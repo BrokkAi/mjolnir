@@ -75,7 +75,7 @@ func TestWindowsWakePreparesSeedHelperBeforeSessionPermit(t *testing.T) {
 	}
 	admission := store.SessionAdmission(id)
 	defer admission.Release()
-	err = controller.UnparkSubagentWorker(ctx, &admission, id, nil, executor, nil)
+	err = controller.UnparkSession(ctx, &admission, id, nil, executor, nil)
 	if err == nil || !strings.Contains(err.Error(), "not prepared") {
 		t.Fatalf("unprepared Windows wake: %v", err)
 	}
@@ -161,7 +161,7 @@ func TestWindowsWakePromotesThePreparedWorkerBeforePublishingSettings(t *testing
 	purposes = nil
 	admission := store.SessionAdmission(id)
 	defer admission.Release()
-	err = controller.UnparkSubagentWorker(context.Background(), &admission, id, nil, executor, prepared)
+	err = controller.UnparkSession(context.Background(), &admission, id, nil, executor, prepared)
 	if !errors.Is(err, refused) {
 		t.Fatalf("wake: %v after %q", err, purposes)
 	}

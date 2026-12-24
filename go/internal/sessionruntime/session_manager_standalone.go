@@ -687,6 +687,11 @@ func (s *StandaloneSession) ReserveIdleForPark(ctx context.Context, commandID st
 	return s.Client.ReserveIdleForPark(ctx, commandID, terms)
 }
 
+// AskParkQuestion is RelayClient.AskParkQuestion.
+func (s *StandaloneSession) AskParkQuestion(ctx context.Context, since uint64, terms core.IdleParkTerms) (refused string, err error) {
+	return s.Client.AskParkQuestion(ctx, since, terms)
+}
+
 // Detach consumes the connection: it detaches the client and retires the
 // session.
 func (s *StandaloneSession) Detach(ctx context.Context) error {

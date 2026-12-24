@@ -74,6 +74,7 @@ var relayDBParts = []relayDBPart{
 		{"harness_turn", func(s *core.RelaySnapshot) any { return s.HarnessTurn }},
 		{"last_harness_turn_started_ordinal", func(s *core.RelaySnapshot) any { return s.LastHarnessTurnStartedOrdinal }},
 		{"cancelling_harness_turn", func(s *core.RelaySnapshot) any { return s.CancellingHarnessTurn }},
+		{"park_inquiry", func(s *core.RelaySnapshot) any { return s.ParkInquiry }},
 	}},
 	{"prompt_contexts", []relayDBPartField{
 		{"active_prompt", func(s *core.RelaySnapshot) any { return s.ActivePrompt }},

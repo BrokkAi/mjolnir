@@ -273,8 +273,8 @@ type unparkingStoreExports struct {
 	sessionID string
 }
 
-func (e *unparkingStoreExports) UnparkSubagent(ctx context.Context, id string) error {
-	if err := e.parkingTestExports.UnparkSubagent(ctx, id); err != nil {
+func (e *unparkingStoreExports) UnparkSession(ctx context.Context, id string) error {
+	if err := e.parkingTestExports.UnparkSession(ctx, id); err != nil {
 		return err
 	}
 	record, err := store.LoadSessionRecord(e.sessionID)

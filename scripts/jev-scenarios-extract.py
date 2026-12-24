@@ -266,6 +266,7 @@ GENERATED_PROMPT_PREFIXES = (
     "handback-reminder-",
     "hold-wake-",
     "hold-give-up-",
+    "park-question-",
     "session-message-turn-",
     "server-retry-",
     "capacity-retry-",

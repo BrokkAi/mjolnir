@@ -108,8 +108,9 @@ type SessionActivity struct {
 }
 
 // SessionActivityOf reads the activity out of what a session's relay last
-// reported.
+// reported. The park question is not the session's activity.
 func SessionActivityOf(operational *core.RelayOperationalState) SessionActivity {
+	operational = operational.WithoutParkQuestion()
 	activity := SessionActivity{
 		DismissQuestionSupported: operational.RelayProtocolVersion != nil &&
 			*operational.RelayProtocolVersion >= core.RelayDismissQuestionProtocol,

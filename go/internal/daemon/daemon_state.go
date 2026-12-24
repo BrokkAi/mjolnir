@@ -36,6 +36,13 @@ import (
 // Consecutive failed delivery rounds before a startup step is given up.
 const startupStepAttempts uint32 = 5
 
+// startupWakeFailure is why a parked session that a queued step needs could not
+// be started.
+type startupWakeFailure struct{ cause error }
+
+func (e *startupWakeFailure) Error() string { return e.cause.Error() }
+func (e *startupWakeFailure) Unwrap() error { return e.cause }
+
 type startupQueueChanged struct{}
 
 // Rust: `Display::fmt`.
@@ -776,6 +783,9 @@ func (r *RuntimeState) waitForReadySession(ctx context.Context, sessionID string
 		// checkDeadline: the attempt found the session not ready yet, so the
 		// wait is bounded; a Move still owning the source only waits.
 		checkDeadline bool
+		// parked: the session has to be started first, without the gate, which
+		// a Move that waits for the session's lifecycle may hold.
+		parked bool
 	}
 	for {
 		tried, err := func() (attempt, error) {
@@ -806,13 +816,14 @@ func (r *RuntimeState) waitForReadySession(ctx context.Context, sessionID string
 				}
 				return attempt{}, nil
 			}
-			state, known := r.SessionState(sessionID)
+			destination := r.startupDestination(sessionID)
 			switch {
-			case !known:
+			case !destination.known:
 				return attempt{}, fmt.Errorf("session %s disappeared before its hand-off", sessionID)
-			case state != core.SessionStateProvisioning && state != core.SessionStateRunning &&
-				state != core.SessionStateDisconnected && state != core.SessionStateCheckpointing:
-				return attempt{}, fmt.Errorf("session %s is %s before its hand-off", sessionID, sessionStateVariantName(state))
+			case !destination.takesSteps:
+				return attempt{}, fmt.Errorf("session %s is %s before its hand-off", sessionID, sessionStateVariantName(destination.state))
+			case destination.state == core.SessionStateParked:
+				return attempt{parked: true}, nil
 			}
 			if handle, err := r.sessionManager.Session(ctx, sessionID); err == nil {
 				view := handle.View.Borrow()
@@ -839,6 +850,19 @@ func (r *RuntimeState) waitForReadySession(ctx context.Context, sessionID string
 		if tried.ready {
 			return tried.handle, tried.gate, nil
 		}
+		if tried.parked {
+			// The queued step itself keeps the session from being parked again.
+			started, err := r.unparkSession(ctx, sessionID)
+			if err != nil {
+				return sessionruntime.ManagedSessionHandle{}, nil, &startupWakeFailure{cause: err}
+			}
+			if started {
+				continue
+			}
+			// Another request started it, or an operation such as a close took
+			// it, since it was read: the next attempt sees which.
+			tried.checkDeadline = true
+		}
 		if tried.checkDeadline && !time.Now().Before(deadline) {
 			return sessionruntime.ManagedSessionHandle{}, nil, fmt.Errorf("session %s was not ready for its hand-off within 30 minutes", sessionID)
 		}
@@ -846,6 +870,33 @@ func (r *RuntimeState) waitForReadySession(ctx context.Context, sessionID string
 			return sessionruntime.ManagedSessionHandle{}, nil, ctx.Err()
 		}
 	}
+}
+
+// startupDestination is the session that a queued step is for. takesSteps is
+// whether the step can be handed to it now or later; a parked session has to be
+// started for that. All of it is read at once, because a session can start
+// between two reads.
+type startupDestination struct {
+	state      core.SessionState
+	known      bool
+	takesSteps bool
+}
+
+func (r *RuntimeState) startupDestination(sessionID string) startupDestination {
+	return withOwner(r, func(owner *runtimeStateOwner) startupDestination {
+		state, known := owner.sessionState(sessionID)
+		takes := false
+		switch state {
+		case core.SessionStateProvisioning, core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateCheckpointing:
+			takes = true
+		case core.SessionStateParked:
+			// A parked sub-agent is started only by a message from an agent.
+			takes = !owner.controller().State.Subagents.ContainsKey(sessionID)
+		case core.SessionStateStartupCleanup, core.SessionStateStopped, core.SessionStateClosing, core.SessionStateDestroying,
+			core.SessionStateDestroyedWithDataLoss, core.SessionStateLost, core.SessionStateError:
+		}
+		return startupDestination{state: state, known: known, takesSteps: takes}
+	})
 }
 
 // Nested in `wait_for_ready_session` in Rust.
@@ -1116,28 +1167,26 @@ func (r *RuntimeState) queueStartupStepsAdmitted(ctx context.Context, sessionID 
 	V0 string
 	V1 store.StartupStep
 }, groupID *string, cancellation context.Context) error {
-	// The same set `wait_for_ready_session` accepts: anything else will
-	// never become ready, so queueing would only lose the text later.
-	state, known := r.SessionState(sessionID)
+	// A session that takes no steps will never become ready, so queueing
+	// would only lose the text later.
+	destination := r.startupDestination(sessionID)
 	movePrompt := false
 	for _, step := range steps {
 		if prompt, ok := step.V1.(store.StartupStepPrompt); ok && prompt.MoveOperationID != nil {
 			movePrompt = true
 		}
 	}
-	if !(known && movePrompt) {
+	if !(destination.known && movePrompt) {
 		submit, err := r.startupCanSubmit(sessionID, nil, nil)
 		if err != nil {
 			return err
 		}
 		if submit {
 			switch {
-			case known && (state == core.SessionStateProvisioning || state == core.SessionStateRunning ||
-				state == core.SessionStateDisconnected || state == core.SessionStateCheckpointing):
-			case known:
-				return fmt.Errorf("session %s is %s; it cannot take a queued prompt", sessionID, sessionStateVariantName(state))
-			default:
+			case !destination.known:
 				return fmt.Errorf("unknown session %s", sessionID)
+			case !destination.takesSteps:
+				return fmt.Errorf("session %s is %s; it cannot take a queued prompt", sessionID, sessionStateVariantName(destination.state))
 			}
 		}
 	}
@@ -1767,9 +1816,15 @@ func startupRefused(step *store.StartupDelivery, decoded store.StartupStep, err 
 		var rejected *startupRejected
 		return errors.As(err, &rejected)
 	}
-	_, isPrompt := decoded.(store.StartupStepPrompt)
+	if _, isPrompt := decoded.(store.StartupStepPrompt); !isPrompt {
+		return false
+	}
 	var refused client.Refused
-	return isPrompt && errors.As(err, &refused)
+	var wake *startupWakeFailure
+	// A handoff or a cancelled wake is tried again; any other failure to start
+	// the session gives the prompt back to the person.
+	wakeFailed := errors.As(err, &wake) && !isUpgradeHandoffRefusal(err) && !errors.Is(err, core.ErrOperationCancelled)
+	return wakeFailed || errors.As(err, &refused)
 }
 
 // settleRefusedStartupStep ends a step that will not be delivered: an API

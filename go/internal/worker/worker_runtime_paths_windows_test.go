@@ -98,7 +98,7 @@ func TestWorkerRuntimeWindowsPaths(t *testing.T) {
 }
 
 func TestWindowsIntegrationRegistrationsAreAvailable(t *testing.T) {
-	if got := launchUtilMcpSocket(`C:\worker`, core.HarnessKindKimi, true, false); got == nil {
+	if got := launchUtilMcpSocket(`C:\worker`, true, false); got == nil {
 		t.Fatalf("utility socket = %#v", got)
 	}
 	role := core.SubagentMcpRoleChild

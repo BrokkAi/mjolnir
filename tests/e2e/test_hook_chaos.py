@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import json
 import os
 import pathlib
 import signal
@@ -34,6 +35,61 @@ HOOKS = [
     "live_suspend_seal_committed",
     "live_suspend_cancel_after_publication",
 ]
+
+SLOW_PROFILE = "slow"
+
+
+def add_slow_profile(lab: Lab) -> None:
+    """Give the daemon a profile whose discovery outlasts the run.
+
+    Its bridge takes ten minutes to open a session, so the probe is in flight
+    when a daemon crashes or stops after `wait_slow_probe`, and `leak_report`
+    proves that the probe ended with the daemon.
+    """
+    path = lab.config / "config.toml"
+    config = path.read_text()
+    fake = config.split("[profiles.fake]", 1)[1].split("\n[", 1)[0]
+    slow = fake.replace('MJ_FAKE_ACP_DELAY_MS = "0"', 'MJ_FAKE_ACP_DELAY_MS = "600000"')
+    if slow == fake:
+        raise ScenarioFailure("the fake profile has no reply delay to raise")
+    log = json.dumps(str(lab.runtime_root / "fake-acp.log"))
+    if log not in slow:
+        raise ScenarioFailure("the fake profile does not name its bridge log")
+    slow = slow.replace(log, json.dumps(str(slow_probe_log(lab))))
+    path.write_text(f"{config}\n[profiles.{SLOW_PROFILE}]{slow}\n")
+
+
+def slow_probe_log(lab: Lab) -> pathlib.Path:
+    return lab.runtime_root / "slow-acp.log"
+
+
+def wait_slow_probe(lab: Lab) -> None:
+    """Wait until the running daemon's slow probe is opening its session.
+
+    The bridge logs the request before it delays. Removing the log makes the
+    next wait see only the next daemon's probe. A run's first probe downloads
+    the managed Node.js, which alone can take most of TIMEOUT.
+    """
+    log = slow_probe_log(lab)
+    deadline = time.monotonic() + 3 * TIMEOUT
+    while time.monotonic() < deadline:
+        with contextlib.suppress(FileNotFoundError):
+            if '"session/new"' in log.read_text():
+                log.unlink()
+                lab.record_action("slow-probe-running")
+                return
+        time.sleep(0.05)
+    raise ScenarioFailure("the slow profile's probe never opened a session")
+
+
+def check_profiles(lab: Lab) -> None:
+    """Fail if the daemon added a profile for an agent this machine has."""
+    with (lab.config / "config.toml").open("rb") as config_file:
+        detected = set(tomllib.load(config_file)["profiles"]) - {"fake", SLOW_PROFILE}
+    if detected:
+        raise ScenarioFailure(
+            f"the daemon detected this machine's agents: {sorted(detected)}; hide them in HOST_AGENTS"
+        )
 
 
 def wait_hook(lab: Lab, hook: str) -> int:
@@ -254,6 +310,7 @@ def published_mirror(lab: Lab, session_id: str) -> tuple[int, str] | None:
 
 def crash_and_restart_daemon(lab: Lab, hook: str, port: int, ordinal: int) -> object:
     pid = wait_hook(lab, hook)
+    wait_slow_probe(lab)
     kill_hook_owner(lab, hook, pid)
     if lab.daemon_pid == pid:
         lab.daemon_pid = None
@@ -262,6 +319,7 @@ def crash_and_restart_daemon(lab: Lab, hook: str, port: int, ordinal: int) -> ob
 
 def run_hook(lab: Lab, hook: str) -> None:
     port = lab.prepare()
+    add_slow_profile(lab)
     if hook.startswith("live_suspend_"):
         origin = lab.runtime_root / "origin.git"
         lab.git_output(["init", "--bare", "--initial-branch=main", str(origin)])
@@ -432,6 +490,7 @@ def run_hook(lab: Lab, hook: str) -> None:
             if db.execute("SELECT 1 FROM session_mirrors").fetchone() is not None:
                 raise ScenarioFailure("worker staged first generation after publication")
         kill_hook_owner(lab, hook, pid)
+        wait_slow_probe(lab)
         lab.stop_daemon()
         lab.daemon_pid = None
         restart_after_daemon_crash(lab, port, 1)
@@ -520,6 +579,7 @@ def finish(lab: Lab) -> None:
     if lab.daemon_pid is not None:
         lab.stop_daemon()
     lab.integrity()
+    check_profiles(lab)
     git_daemon = getattr(lab, "git_daemon", None)
     if git_daemon is not None:
         git_daemon.terminate()
@@ -539,6 +599,7 @@ def run_one(binary: pathlib.Path, hook: str, seed: int) -> None:
     print(f"hook-chaos: hook={hook} artifacts={lab.root}", flush=True)
     try:
         run_hook(lab, hook)
+        wait_slow_probe(lab)
         finish(lab)
     except BaseException as error:
         lab.trace["finished_at"] = lab.timestamp()

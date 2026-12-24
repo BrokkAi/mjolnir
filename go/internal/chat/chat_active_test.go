@@ -572,7 +572,13 @@ func TestParkedChatKeepsTheStoredTailAndRestoresARefusedSend(t *testing.T) {
 	if active.transcriptLoading || active.LatestSeq() != 5 || active.input != "continue" || !remoteTranscriptShows(active.ChatState, "stored reply") {
 		t.Fatalf("parked chat: loading=%v seq=%d input=%q", active.transcriptLoading, active.LatestSeq(), active.input)
 	}
-	active.dispatch(ChatActionPrompt{Text: active.input})
+	// The agent of a parked session has not said whether it takes images, so
+	// one that comes with the prompt wakes it too.
+	picture := attachmentImage("")
+	picture.Reference = &core.AttachmentRef{MimeType: picture.MimeType}
+	sent := tracked(active.input+" "+marker(1), 1, picture)
+	active.submittingImages = sent.Images
+	active.dispatch(ChatActionPrompt{Text: sent.Text})
 	active.setInput("new draft")
 	if !strings.Contains(transcriptTitle(active.ChatState, 0).String(), "Waking…") {
 		t.Fatal("send did not show wake immediately")
@@ -583,12 +589,12 @@ func TestParkedChatKeepsTheStoredTailAndRestoresARefusedSend(t *testing.T) {
 	active.SetWaking(false)
 	result := remoteRecv(t, active.remote, time.Second)
 	prompt, ok := result.(chatRemoteResultPrompt)
-	if !ok || prompt.Text != "continue" || prompt.Err != nil {
+	if !ok || prompt.Text != sent.Text || prompt.Err != nil || len(prompt.Images) != 1 {
 		t.Fatalf("first operation on a parked chat: %#v", result)
 	}
 	prompt.Err = errors.New("wake failed")
 	active.applyRemoteResult(prompt)
-	if active.input != "continue\n\nnew draft" || !remoteTranscriptShows(active.ChatState, "wake failed") || !strings.Contains(transcriptTitle(active.ChatState, 0).String(), "Parked") {
+	if active.input != sent.Text+"\n\nnew draft" || !remoteTranscriptShows(active.ChatState, "wake failed") || !strings.Contains(transcriptTitle(active.ChatState, 0).String(), "Parked") {
 		t.Fatalf("refusal left input %q and header %s", active.input, transcriptTitle(active.ChatState, 0).String())
 	}
 }

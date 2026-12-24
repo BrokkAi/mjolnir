@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
@@ -362,6 +363,24 @@ type AdvancedConfig struct {
 	// AutoAfkMinutes enters AFK after this many minutes without operator
 	// input. Zero disables automatic AFK.
 	AutoAfkMinutes uint32 `json:"auto_afk_minutes" toml:"auto_afk_minutes"`
+	// IdleParkAfterMinutes parks a top-level session nobody has used for this
+	// many minutes. Nil is the default (IdleParkLimit); zero turns it off. It
+	// never affects how a parked session starts again.
+	IdleParkAfterMinutes *uint32 `json:"idle_park_after_minutes,omitempty" toml:"idle_park_after_minutes,omitempty"`
+}
+
+// defaultIdleParkAfterMinutes: off until it has been measured how reliably
+// agents say that they are done.
+const defaultIdleParkAfterMinutes uint32 = 0
+
+// IdleParkLimit is how long a top-level session stays unused before it may be
+// parked, or false when sessions are not parked for that.
+func (a AdvancedConfig) IdleParkLimit() (time.Duration, bool) {
+	minutes := defaultIdleParkAfterMinutes
+	if a.IdleParkAfterMinutes != nil {
+		minutes = *a.IdleParkAfterMinutes
+	}
+	return time.Duration(minutes) * time.Minute, minutes != 0
 }
 
 // DefaultAdvancedConfig is AdvancedConfig's Default.
@@ -381,6 +400,7 @@ func (a AdvancedConfig) MarshalJSON() ([]byte, error) {
 	object.fieldUnless(a.ToolOutput.isDefault(), "tool_output", a.ToolOutput)
 	object.fieldUnless(isDefaultToolOutputLines(a.ToolOutputLines), "tool_output_lines", a.ToolOutputLines)
 	object.fieldUnless(isZero(a.AutoAfkMinutes), "auto_afk_minutes", a.AutoAfkMinutes)
+	object.fieldUnless(a.IdleParkAfterMinutes == nil, "idle_park_after_minutes", a.IdleParkAfterMinutes)
 	return object.finish()
 }
 
@@ -536,5 +556,6 @@ func (s *SessionOrder) UnmarshalText(text []byte) error {
 
 func (a AdvancedConfig) isDefault() bool {
 	return !a.DetailedActivityClocks && a.SessionOrder == DefaultSessionOrder() && a.Symbols == nil &&
-		a.ToolOutput == DefaultToolOutput() && a.ToolOutputLines == DefaultToolOutputLines && a.AutoAfkMinutes == 0
+		a.ToolOutput == DefaultToolOutput() && a.ToolOutputLines == DefaultToolOutputLines && a.AutoAfkMinutes == 0 &&
+		a.IdleParkAfterMinutes == nil
 }
