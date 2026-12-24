@@ -103,22 +103,6 @@ func needsGitSandbox(harness core.HarnessKind, policy core.ExecutionPolicy) bool
 		(harness == core.HarnessKindCodex || harness == core.HarnessKindClaude)
 }
 
-// workspaceCheck is checkWorkspace, or a test's stand-in for it.
-type workspaceCheck func(harness core.HarnessKind, policy core.ExecutionPolicy, roots gitSandboxRoots, reading func(path string)) *gitSandboxAccess
-
-// checkWorkspace reads the session's workspace roots and the Git directories
-// they use, so that a file system that does not answer shows here, before a
-// step that writes there. It returns what the harness profile says about those
-// Git directories, or nil for a profile that names none. A root that is
-// missing or in no repository is no failure.
-func checkWorkspace(harness core.HarnessKind, policy core.ExecutionPolicy, roots gitSandboxRoots, reading func(path string)) *gitSandboxAccess {
-	if needsGitSandbox(harness, policy) {
-		return resolveGitSandboxAccess(harness, roots, reading)
-	}
-	findGitSandboxTargets(roots.gitRoots, roots.gitRoots, reading, func(string, error) {})
-	return nil
-}
-
 // resolveGitSandboxAccess looks up what harness's profile says about the Git
 // directories of roots. It only reads, and it does all the reading in the
 // workspace that the profile needs. reading is told each path before the
@@ -452,16 +436,7 @@ func gitSandboxAncestors(path string) []string {
 	}
 }
 
-// resolveGitSandboxTargets is findGitSandboxTargets for a sandbox profile: it
-// logs each Git directory the profile leaves out.
-func resolveGitSandboxTargets(roots, approvedRoots []string, reading func(path string)) []gitSandboxTarget {
-	return findGitSandboxTargets(roots, approvedRoots, reading, func(dotgit string, err error) {
-		slog.Warn("skipping a Git directory the harness sandbox cannot be told about",
-			"path", dotgit, "error", err.Error())
-	})
-}
-
-// findGitSandboxTargets resolves the Git directories enclosing roots;
+// resolveGitSandboxTargets resolves the Git directories enclosing roots;
 // those named by a `.git` file outside approvedRoots need proof of
 // ownership. A root that does not exist, lies in no repository, or names Git
 // directories the workspace has no claim to contributes nothing.
@@ -473,10 +448,8 @@ func resolveGitSandboxTargets(roots, approvedRoots []string, reading func(path s
 // (`<common>/worktrees/<name>`, whose `gitdir` file points back at the
 // `.git` file that names it).
 //
-// reading is told each root, and each Git directory a `.git` file names, before
-// the lookup touches it. skipped is told each `.git` that contributes nothing
-// because of an error.
-func findGitSandboxTargets(roots, approvedRoots []string, reading func(path string), skipped func(dotgit string, err error)) []gitSandboxTarget {
+// reading is told each root before the lookup touches it.
+func resolveGitSandboxTargets(roots, approvedRoots []string, reading func(path string)) []gitSandboxTarget {
 	approved := gitSandboxCanonicalAll(approvedRoots, reading)
 	var targets []gitSandboxTarget
 	for _, root := range roots {
@@ -501,10 +474,11 @@ func findGitSandboxTargets(roots, approvedRoots []string, reading func(path stri
 		if dotgit == "" {
 			continue
 		}
-		target, ok, err := resolveDotgit(dotgit, base, approved, reading)
+		target, ok, err := resolveDotgit(dotgit, base, approved)
 		switch {
 		case err != nil:
-			skipped(dotgit, err)
+			slog.Warn("skipping a Git directory the harness sandbox cannot be told about",
+				"path", dotgit, "error", err.Error())
 		case ok:
 			index, found := slices.BinarySearchFunc(targets, target, gitSandboxTargetCompare)
 			if !found {
@@ -573,7 +547,7 @@ func gitSandboxInside(approved []string, directory string) bool {
 	})
 }
 
-func resolveDotgit(dotgit, base string, approved []string, reading func(path string)) (gitSandboxTarget, bool, error) {
+func resolveDotgit(dotgit, base string, approved []string) (gitSandboxTarget, bool, error) {
 	info, err := os.Stat(dotgit)
 	if err != nil {
 		return gitSandboxTarget{}, false, err
@@ -611,9 +585,7 @@ func resolveDotgit(dotgit, base string, approved []string, reading func(path str
 	if pointer == "" {
 		return gitSandboxTarget{}, false, fmt.Errorf("gitfile %s has no gitdir line", dotgit)
 	}
-	named := core.Join(base, pointer)
-	reading(named)
-	gitDir, err := core.Canonicalize(named)
+	gitDir, err := core.Canonicalize(core.Join(base, pointer))
 	if err != nil {
 		return gitSandboxTarget{}, false, nil
 	}

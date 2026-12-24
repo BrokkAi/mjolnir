@@ -67,7 +67,7 @@ func TestWindowsCaseSensitiveSiblingCannotBorrowGitGrant(t *testing.T) {
 	if gitSandboxInside(roots, gitSandboxCanonical(gitDir)) {
 		t.Fatal("case-distinct sibling was authorized")
 	}
-	if _, ok, err := resolveDotgit(gitfile, approved, roots, func(string) {}); err == nil || ok {
+	if _, ok, err := resolveDotgit(gitfile, approved, roots); err == nil || ok {
 		t.Fatalf("outside Git grant accepted: ok=%v err=%v", ok, err)
 	}
 	config := core.WorkerLaunchConfig{Cwd: approved, WritableDirectories: []string{outside}}
