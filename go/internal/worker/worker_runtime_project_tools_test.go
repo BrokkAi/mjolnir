@@ -601,6 +601,111 @@ func TestTheImageRecipeNeverStopsAStart(t *testing.T) {
 	}
 }
 
+// A recipe edited while mise answers decides whether a postinstall hook must
+// run, when mise finds nothing missing. An edit that is only half written costs
+// no other checkout its tools (#2428).
+func TestARecipeEditedWhileMiseAnswersDecidesTheHook(t *testing.T) {
+	t.Parallel()
+	const noHook, hook = "[tools]\n", "[hooks]\npostinstall = 'old'\n"
+	for _, test := range []struct {
+		name string
+		// before is the recipe at the first read, which the image was built from.
+		before, file, edited string
+		planned              []string
+		imageReads           int32
+	}{
+		{"added in a new file", noHook, ".mise.toml", "[hooks]\npostinstall = 'new'\n", []string{".mise.toml hook of [mise.toml .mise.toml]"}, 1},
+		{"changed", hook, "mise.toml", "[hooks]\npostinstall = 'new'\n", []string{"mise.toml hook of [mise.toml]"}, 1},
+		{"removed", hook, "mise.toml", noHook, nil, 0},
+		{"half written", hook, "mise.toml", "[hoo", []string{"unknown of [mise.toml]"}, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			start := newProjectToolsStart(t, `case "$*" in
+*/needs-node\ ls\ *) echo '{"node":[{"installed":false,"requested_version":"24"}]}'; exit;;
+*/checkout\ bootstrap\ packages\ status\ *) cp "${0%/*}/edited" "${0%/*}/../checkout/`+test.file+`";;
+esac
+echo '{}'`)
+			needsNode, image := filepath.Join(start.root, "needs-node"), filepath.Join(start.root, "image")
+			start.others = []string{needsNode}
+			for _, directory := range []string{needsNode, image} {
+				if err := os.Mkdir(directory, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for path, contents := range map[string]string{
+				start.recipe:                               test.before,
+				filepath.Join(image, "mise.toml"):          test.before,
+				filepath.Join(needsNode, "mise.toml"):      "[tools]\nnode = '24'\n",
+				filepath.Join(start.root, "bin", "edited"): test.edited,
+			} {
+				if err := os.WriteFile(path, []byte(contents), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var imageReads atomic.Int32
+			onDisk := func(path string) string {
+				if name, ok := strings.CutPrefix(path, harnessinstall.ImageRecipeDir); ok {
+					return image + name
+				}
+				return path
+			}
+			start.reads.stat = func(path string) (os.FileInfo, error) {
+				if path == filepath.Join(harnessinstall.ImageRecipeDir, "mise.toml") {
+					imageReads.Add(1)
+				}
+				return os.Stat(onDisk(path))
+			}
+			start.reads.readFile = func(path string) ([]byte, error) { return os.ReadFile(onDisk(path)) }
+			install, err := start.run(t, context.Background())
+			if err != nil || install == nil {
+				t.Fatalf("install = %+v, error = %v, want a planned installation", install, err)
+			}
+			var planned []string
+			for _, missing := range install.missing {
+				what := strings.Join(missing.tools, " ")
+				if missing.hook != nil {
+					what = *missing.hook + " hook"
+				} else if missing.statusFailure != nil {
+					what = "unknown"
+				}
+				planned = append(planned, fmt.Sprintf("%s of %v", what, missing.files))
+			}
+			if want := append(slices.Clone(test.planned), "node@24 of [mise.toml]"); !slices.Equal(planned, want) {
+				t.Errorf("planned %q, want %q", planned, want)
+			}
+			if got := imageReads.Load(); got != test.imageReads {
+				t.Errorf("the image's recipe was read %d times, want %d", got, test.imageReads)
+			}
+			if notices := journaledNotices(start.relay); len(notices) != 0 {
+				t.Errorf("notices = %q, want none", notices)
+			}
+		})
+	}
+}
+
+// A checkout that stops answering after mise found nothing missing there
+// refuses the start and leaves the preparation gate free (#2428).
+func TestACheckoutThatStallsAfterMiseAnsweredRefusesTheStart(t *testing.T) {
+	t.Parallel()
+	start := newProjectToolsStart(t, `case "$*" in *\ bootstrap\ packages\ status\ *) : > "${0%/*}/answered";; esac
+echo '{}'`)
+	answered := filepath.Join(start.root, "bin", "answered")
+	stalled := newStalledRead(t, start.recipe)
+	// Long enough for mise to answer.
+	start.reads.workspaceTimeout = 10 * time.Second
+	start.reads.readFile = func(path string) ([]byte, error) {
+		if fileExists(answered) {
+			defer stalled.ended()
+			stalled.wait(path)
+		}
+		return os.ReadFile(path)
+	}
+	install, err := start.run(t, context.Background())
+	start.checkRefused(t, install, err)
+	stalled.finish(t, start.relay.preparationWriter)
+}
+
 // Cancelling a worker start during a stuck status command ends the preparation
 // at once, frees the gate and kills the command (#2346).
 func TestCancellingAStuckMiseStatusCommandEndsThePreparation(t *testing.T) {
