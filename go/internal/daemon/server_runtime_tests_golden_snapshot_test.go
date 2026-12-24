@@ -314,9 +314,10 @@ func TestGoldenPhoneSessionSnapshot(t *testing.T) {
 		}},
 	})
 
-	quotaController := controllerWithProfiles("agy", "claude", "claude-unknown", "codex")
+	quotaController := controllerWithProfiles("agy", "agy-new", "claude", "claude-unknown", "codex")
 	for id, kind := range map[string]core.HarnessKind{
 		"agy":            core.HarnessKindAntigravity,
+		"agy-new":        core.HarnessKindAntigravity,
 		"claude":         core.HarnessKindClaude,
 		"claude-unknown": core.HarnessKindClaude,
 	} {
@@ -380,6 +381,10 @@ func TestGoldenPhoneSessionSnapshot(t *testing.T) {
 			quotaWindow("5H", percent(80), nil, fiveHours),
 		}),
 	}
+	pending := quotaReport("agy-new", core.HarnessKindAntigravity, []wiretypes.QuotaWindow{})
+	pending.Error = scope("account verification required")
+	pending.AccountVerificationURL = scope("https://accounts.google.com/v3/signin/continue?plt=FAKE")
+	quotaReports["agy-new"] = pending
 	quotaViews := viewerTestViews()
 	quotaSnapshot := viewerSnapshot(&quotaController, nil, quotaReports, &quotaViews, 1)
 	profiles := make([]any, 0, len(quotaSnapshot.Profiles))
@@ -395,7 +400,7 @@ func TestGoldenPhoneSessionSnapshot(t *testing.T) {
 			{Key: "quota", Value: viewerTestValue(t, profile.Quota)},
 		})
 	}
-	section("viewer quota windows", "Antigravity, Claude, unknown Claude, and Codex profiles", jsonvalue.Object{
+	section("viewer quota windows", "Antigravity, unverified Antigravity, Claude, unknown Claude, and Codex profiles", jsonvalue.Object{
 		{Key: "profiles", Value: profiles},
 	})
 

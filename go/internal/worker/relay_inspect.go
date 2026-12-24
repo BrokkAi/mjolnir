@@ -58,12 +58,28 @@ type inspectSummary struct {
 	NativeSessionID         *string                   `json:"native_session_id"`
 	LocallyReportedFinishes []core.LocalFinishReceipt `json:"locally_reported_finishes"`
 	HandledCommands         map[string]inspectReceipt `json:"handled_commands"`
+	// Operational is what the worker would report of this state. What lived
+	// only in its process, such as whether its harness was ready, is unset.
+	Operational *core.RelayOperationalState `json:"operational"`
 }
 
 type inspectEvents struct {
 	Present         bool                      `json:"present"`
 	Events          []core.RelayEvent         `json:"events"`
 	HandledCommands map[string]inspectReceipt `json:"handled_commands"`
+}
+
+// HasSavedClaudeJobs is whether Claude Code saved scheduled jobs in its launch
+// directory. Only a confirmed absence is "no"; the schedule itself is not read.
+func HasSavedClaudeJobs(directory string) (bool, error) {
+	if info, err := os.Stat(directory); err != nil || !info.IsDir() {
+		return false, fmt.Errorf("cannot access Claude launch directory %q", directory)
+	}
+	_, err := os.Lstat(filepath.Join(directory, ".claude", "scheduled_tasks.json"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // InspectRoot reads the worker root and answers the mode as compact JSON: the
@@ -151,7 +167,7 @@ func InspectRoot(root, mode string, ids []string) ([]byte, error) {
 		}
 		return core.SerdeJSON(inspectReceiptCheck{Present: true, HandledCommands: handled})
 	case "summary":
-		execution := snapshot.Execution
+		execution, operational := snapshot.Execution, snapshot.OperationalState()
 		return core.SerdeJSON(inspectSummary{
 			Present:                 true,
 			Execution:               &execution,
@@ -159,6 +175,7 @@ func InspectRoot(root, mode string, ids []string) ([]byte, error) {
 			NativeSessionID:         snapshot.NativeSessionID,
 			LocallyReportedFinishes: snapshot.LocallyReportedFinishes,
 			HandledCommands:         receipts,
+			Operational:             &operational,
 		})
 	case "export-events":
 		return core.SerdeJSON(inspectEvents{Present: true, Events: events, HandledCommands: receipts})

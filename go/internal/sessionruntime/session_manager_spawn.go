@@ -79,6 +79,7 @@ func SpawnSessionManagerObserved(ctx context.Context, delegation *DelegationSend
 			CredentialWakes:    credentialWakes,
 			HarnessFailure:     harnessFailure,
 			SessionUnreachable: updatesTx.SessionUnreachable,
+			DeadWorkerPark:     updatesTx.DeadWorkerPark,
 			GuardianStage1:     guardianStage1,
 			GuardianStats:      guardianStats,
 			SyncRepositories:   syncRepositories,

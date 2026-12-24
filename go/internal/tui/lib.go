@@ -693,6 +693,12 @@ type DashboardActionCopySessionId struct {
 	SessionID string
 }
 
+// DashboardActionVerifyAccount opens the page where a provider verifies a
+// profile's account.
+type DashboardActionVerifyAccount struct {
+	URL string
+}
+
 type DashboardActionMarkAllRead struct {
 	// Receipts are (session id, read-through sequence) pairs.
 	Receipts []wiretypes.DaemonPair[string, uint64]
@@ -1005,6 +1011,7 @@ func (DashboardActionCancelWebAccess) isDashboardAction()                {}
 func (DashboardActionPasteFromClipboard) isDashboardAction()             {}
 func (DashboardActionCopyNativeSessionId) isDashboardAction()            {}
 func (DashboardActionCopySessionId) isDashboardAction()                  {}
+func (DashboardActionVerifyAccount) isDashboardAction()                  {}
 func (DashboardActionMarkAllRead) isDashboardAction()                    {}
 func (DashboardActionDismissNotification) isDashboardAction()            {}
 func (DashboardActionPriorityAction) isDashboardAction()                 {}

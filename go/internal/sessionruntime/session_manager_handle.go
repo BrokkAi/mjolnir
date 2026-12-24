@@ -40,6 +40,7 @@ type SessionManagerControl struct {
 	CredentialWakes    *CredentialWakes
 	HarnessFailure     *async.OnceLock[HarnessFailureHandler]
 	SessionUnreachable *async.OnceLock[func(string)]
+	DeadWorkerPark     *async.OnceLock[DeadWorkerPark]
 	GuardianStage1     *async.OnceLock[GuardianStage1]
 	GuardianStats      *async.OnceLock[GuardianStatsRecorder]
 	SyncRepositories   *async.OnceLock[SyncRepositoryProvider]
