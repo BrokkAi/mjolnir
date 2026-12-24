@@ -420,10 +420,6 @@ type CommandSpec struct {
 	// whose full-disk error does not name it, such as `cat > path`; empty
 	// means unknown. Executor-local, never persisted in command plans.
 	writesPath string
-	// writesInContainer: this command writes inside a container, so a path
-	// its errors name is not one of the host's. Executor-local, never
-	// persisted in command plans.
-	writesInContainer bool
 	// stderrPeer is the SSH destination of the second host this command
 	// drives, whose error lines TagPeerStderr marked; empty means none.
 	// Executor-local, never persisted in command plans.

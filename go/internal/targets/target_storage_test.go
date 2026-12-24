@@ -122,7 +122,7 @@ func TestAFailedWriteIsPlacedByItsCommandAndThenByItsError(t *testing.T) {
 			sample.Filesystems[1].Mount = mount
 			sample.Filesystems[1].Paths = []string{mount}
 			RecordSamples([]core.HostStorageSample{sample}, nowEpochSeconds())
-			if !core.ReportIfNoSpace(c.host, c.declared, false, c.detail) {
+			if !core.ReportIfNoSpace(c.host, c.declared, c.detail) {
 				t.Fatalf("%q is not a full disk", c.detail)
 			}
 			view, _ := View(c.host)

@@ -40,8 +40,8 @@ FULL_DISK_CONTAINER=1 exec "$@"
 `
 
 // NewFullDiskHost puts the host's `ssh`, `podman` and `cat` on PATH and
-// records a measurement in which `/` and Home are separate, healthy file
-// systems.
+// records a measurement of healthy file systems. As in a real one, each lists
+// the directories measured on it, and none of them contains `/var/lib/hel`.
 func NewFullDiskHost(t testing.TB) *FullDiskHost {
 	t.Helper()
 	host := &FullDiskHost{
@@ -77,11 +77,15 @@ exit 1
 	// The storage board is one per data directory.
 	t.Setenv("MJ_DATA_DIR", t.TempDir())
 	InstallNoSpaceObserver()
-	space := func(mount string) core.FilesystemSpace {
-		return core.FilesystemSpace{Mount: mount, AvailableBytes: 40 << 30, TotalBytes: 80 << 30, Paths: []string{mount}}
+	space := func(mount string, paths ...string) core.FilesystemSpace {
+		return core.FilesystemSpace{Mount: mount, AvailableBytes: 40 << 30, TotalBytes: 80 << 30, Paths: paths}
 	}
 	RecordSamples([]core.HostStorageSample{{
-		Host: "build", Home: &host.Home, Filesystems: []core.FilesystemSpace{space("/"), space(host.Home)},
+		Host: "build", Home: &host.Home, Filesystems: []core.FilesystemSpace{
+			space("/", core.TemporaryDirectory),
+			space("/storage", core.Join(host.Home, core.ContainerStoragePodman.Path())),
+			space(host.Home, host.Home),
+		},
 	}}, core.EpochSeconds())
 	return host
 }
