@@ -1423,45 +1423,27 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 		c.startupPrompts.applyOutcomes(update.sessionID, update.outcomes, c.dashboard, c.chats)
 	case dashboardIoUpdateStartupPromptQueued:
-		sessionID, prompt := update.sessionID, update.prompt
-		if c.startupPrompts.isDecided(sessionID, prompt.CommandID) {
-			return
-		}
-		if update.err == nil {
+		sessionID, commandID := update.sessionID, update.prompt.CommandID
+		waiting := c.startupPrompts.undecided(sessionID, commandID)
+		if waiting == nil || update.err == nil {
 			return
 		}
 		failure := update.err.Error()
-		if !c.startupPrompts.admissionFailed(sessionID, prompt.CommandID, failure, update.definitelyUnaccepted) {
-			if c.dashboard.NotificationReplyUnconfirmed(sessionID, prompt.CommandID, failure) {
-				return
-			}
-			if update.definitelyUnaccepted {
-				c.dashboard.SetFailureNotice(l10n.F("The prompt was not queued: %s; the recalled draft is kept.", failure))
-			} else {
-				c.dashboard.SetFailureNotice(l10n.F("Could not confirm whether the prompt was queued: %s; checking its status.", failure))
+		if update.definitelyUnaccepted {
+			// The daemon did not take the prompt, so it has no record of it.
+			c.startupPrompts.refuse(sessionID, waiting, failure, false, c.dashboard, c.chats)
+			if c.shutdownRequestedAt != nil {
+				// The receipt saved for a waiting prompt would queue it again.
+				c.startupPrompts.retainUnconfirmed(c.dashboard, c.chats)
 			}
 			return
 		}
-		if finishNotificationReply(c.dashboard, c.chats, sessionID, &prompt, errors.New(failure), false) {
+		// Admission is uncertain: never create a resendable duplicate.
+		waiting.admissionError = &failure
+		if c.dashboard.NotificationReplyUnconfirmed(sessionID, commandID, failure) {
 			return
 		}
-		var restored error
-		if conversation, ok := c.chats[sessionID]; ok && !c.dashboard.HasStandbyComposer(sessionID) {
-			restored = conversation.RestoreStartupPrompt(prompt)
-		} else {
-			restored = c.dashboard.RestoreStartupPrompt(sessionID, prompt)
-		}
-		if restored != nil {
-			c.dashboard.SetFailureNotice(l10n.F(
-				"Could not queue the prompt for session %s: %s; restoring the draft failed: %s",
-				c.sessionNoticeName(sessionID), failure, restored.Error(),
-			))
-		} else {
-			c.dashboard.SetFailureNotice(l10n.F(
-				"Could not queue the prompt for session %s: %s",
-				c.sessionNoticeName(sessionID), failure,
-			))
-		}
+		c.dashboard.SetFailureNotice(l10n.F("Could not confirm whether the prompt was queued: %s; checking its status.", failure))
 	case dashboardIoUpdateStartupPromptWithdrawn:
 		sessionID, prompt := update.sessionID, update.prompt
 		if c.startupPrompts.withdrawalNeedsReceipt(sessionID, prompt.CommandID) {

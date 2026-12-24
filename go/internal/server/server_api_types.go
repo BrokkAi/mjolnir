@@ -15,6 +15,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -904,8 +905,9 @@ type DiffOptions struct {
 	Paths []string `json:"paths" serde:"default"`
 }
 
-// ApiSessionFromViewer is `From<&ViewerSession> for ApiSession`.
-func ApiSessionFromViewer(session *ViewerSession) ApiSession {
+// ApiSessionFromViewer is the session as the API answers it, with its pending
+// questions in localizer, the language of the client that asked.
+func ApiSessionFromViewer(session *ViewerSession, localizer l10n.Localizer) ApiSession {
 	var turnControls *core.TurnControls
 	if session.TurnControls != nil {
 		controls := *session.TurnControls
@@ -954,7 +956,7 @@ func ApiSessionFromViewer(session *ViewerSession) ApiSession {
 		LastTurnDiagnostic:        nil,
 		ConfigOptions:             slices.Clone(session.ConfigOptions),
 		TurnControls:              turnControls,
-		PendingElicitations:       slices.Clone(session.PendingElicitations),
+		PendingElicitations:       slices.Clone(core.ElicitationsIn(session.PendingElicitations, localizer)),
 	}
 }
 
