@@ -182,11 +182,6 @@ func proposeDecisionWithGate(conn *Connection, in ProposeDecisionInput, root str
 			if archived {
 				return out, fmt.Errorf("decision requires an unarchived session")
 			}
-			// SaveParkedTopLevelSession refuses a session with an open card, so
-			// whichever of the two commits first excludes the other.
-			if sessionState == "parked" {
-				return out, fmt.Errorf("decision requires a session that is not parked")
-			}
 			if sessionState == "stopped" {
 				moving, err := moveActiveForProposalWith(tx, in.SessionID)
 				if err != nil {
@@ -614,11 +609,8 @@ func SessionHasOpenDecision(sessionID string) (bool, error) {
 		return false, err
 	}
 	defer connection.Close()
-	return sessionHasOpenDecisionWith(connection, sessionID)
-}
-
-func sessionHasOpenDecisionWith(q Queryer, sessionID string) (open bool, err error) {
-	err = q.QueryRow("SELECT EXISTS(SELECT 1 FROM decision_cards WHERE session_id=?1 AND status='open')", sessionID).Scan(&open)
+	var open bool
+	err = connection.QueryRow("SELECT EXISTS(SELECT 1 FROM decision_cards WHERE session_id=?1 AND status='open')", sessionID).Scan(&open)
 	return open, err
 }
 

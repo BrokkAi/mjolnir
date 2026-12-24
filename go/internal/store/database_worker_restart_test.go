@@ -645,23 +645,7 @@ func TestParkedTopLevelSessionCommitsWithItsNativeSession(t *testing.T) {
 		t.Fatalf("failed park: %#v, %v, want Running", stored, err)
 	}
 	mailboxTestExec(t, connection, "DROP TRIGGER fail_native")
-	// A decision and a park exclude each other, whichever commits first.
-	propose := func(request string) (ProposeDecisionOutcome, error) {
-		return ProposeDecision(ProposeDecisionInput{SessionID: record.ID, RequestID: request, Proposal: core.DecisionProposalInput{
-			Headline: "Ship it?", Options: []core.DecisionOption{{ID: "ship", Label: "Ship"}},
-		}})
-	}
-	proposed, err := propose("before")
-	mailboxTestMust(t, err)
-	if err := SaveParkedTopLevelSession(&parked); err == nil {
-		t.Fatal("parked with an open decision")
-	}
-	_, err = WithdrawDecision(record.ID, proposed.Card.DecisionID)
-	mailboxTestMust(t, err)
 	mailboxTestMust(t, SaveParkedTopLevelSession(&parked))
-	if _, err := propose("after"); err == nil {
-		t.Fatal("a parked session opened a decision")
-	}
 	stored, err = LoadSessionRecord(record.ID)
 	if err != nil || stored == nil || stored.State != core.SessionStateParked || stored.NativeSessionID == nil || *stored.NativeSessionID != native {
 		t.Fatalf("parked: %#v, %v", stored, err)

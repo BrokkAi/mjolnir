@@ -4340,8 +4340,7 @@ func ClearSubagentParkedAt(id string) error {
 // SaveParkedTopLevelSession records a top-level session as parked together
 // with the native session its stopped worker was using, which the row does not
 // carry after a /clear. A failed write leaves the record Running, and ordinary
-// recovery starts its worker again. An open decision fails it: the session
-// waits for a person.
+// recovery starts its worker again.
 func SaveParkedTopLevelSession(session *core.SessionRecord) error {
 	copy := *session
 	_, err := submitDatabaseWrite("save parked session", func(c *Connection) (unitResult, error) {
@@ -4362,13 +4361,6 @@ func SaveParkedTopLevelSession(session *core.SessionRecord) error {
 		}
 		if isSubagent {
 			return unitResult{}, fmt.Errorf("session %s is a sub-agent", copy.ID)
-		}
-		deciding, err := sessionHasOpenDecisionWith(tx, copy.ID)
-		if err != nil {
-			return unitResult{}, err
-		}
-		if deciding {
-			return unitResult{}, fmt.Errorf("session %s has an open decision", copy.ID)
 		}
 		if err := updateLifecycleFields(tx, &copy); err != nil {
 			return unitResult{}, err
