@@ -1084,7 +1084,9 @@ func (d *bridgeDriver) createTerminal(ctx context.Context, request schema.Create
 			return "", err
 		}
 		if owner != nil {
-			RelayWriteValue(owner, func(relay *DurableRelay) struct{} {
+			// The bridge does not wait for a start when it ends, so the relay
+			// may be closed by now. Then no checkpoint can use the cut.
+			_, _ = RelayTryWriteValue(owner, func(relay *DurableRelay) struct{} {
 				if err := relay.spoilCheckpointCut(); err != nil {
 					slog.Warn("could not invalidate checkpoint cut after starting terminal", "error", err)
 				}
@@ -1103,8 +1105,7 @@ func (d *bridgeDriver) createTerminal(ctx context.Context, request schema.Create
 		emitRuntimeEvent(d.bridgeCtx, d.events, core.RuntimeEventTerminalStartFailed{TerminalID: terminalID}) == nil
 	if registered && !failureQueued && owner != nil {
 		cleanupID := terminalID
-		// The bridge does not wait for a cancelled start when it ends, so the
-		// relay may be closed by now.
+		// The relay may be closed here too.
 		cleanup, closed := RelayTryWriteValue(owner, func(relay *DurableRelay) error {
 			return relay.AgentTerminalClosed(cleanupID)
 		})

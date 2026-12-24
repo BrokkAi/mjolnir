@@ -181,6 +181,8 @@ type TerminalRegistry struct {
 	reports   *RuntimeEventSender
 	mu        sync.Mutex
 	terminals map[string]*terminalEntry
+	// closed is set by Shutdown. Nobody stops a terminal registered later.
+	closed bool
 	// connection is random per registry. The session transcript outlives
 	// this connection and attaches output by terminal id, so ids must not
 	// repeat after a harness restart or worker replacement opens a new
@@ -241,13 +243,21 @@ func (r *TerminalRegistry) createWithID(ctx context.Context, terminalID string, 
 		superviseTerminal(terminalID, child, stdout, stderr, buffer, exit, r.reports)
 		return struct{}{}
 	})
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.terminals[terminalID] = &terminalEntry{
+	entry := &terminalEntry{
 		group:      terminalProcessGroup{pid: child.Process.Pid, exit: exit},
 		buffer:     buffer,
 		exit:       exit,
 		supervisor: supervisor,
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.closed {
+		r.terminals[terminalID] = entry
+	}
+	if r.closed || ctx.Err() != nil {
+		// Nobody waits for this terminal any more. Its supervisor reaps it and
+		// reports its end.
+		entry.group.killIfLive()
 	}
 	return terminalID, nil
 }
@@ -337,6 +347,7 @@ func (r *TerminalRegistry) Shutdown(ctx context.Context) {
 	r.mu.Lock()
 	entries := r.terminals
 	r.terminals = map[string]*terminalEntry{}
+	r.closed = true
 	r.mu.Unlock()
 
 	type reaped struct {

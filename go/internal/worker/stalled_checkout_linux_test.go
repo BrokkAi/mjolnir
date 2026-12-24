@@ -291,7 +291,7 @@ func TestACancelledStartNeverRanItsCommand(t *testing.T) {
 		directory := t.TempDir()
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		command := exec.Command(shell, "-c", ": > ran; exit 7")
+		command := exec.Command(shell, "-c", ": > ran")
 		command.Dir = directory
 		started := make(chan error, 1)
 		go func() { started <- core.SpawnChildInDirectory(ctx, command) }()
@@ -306,14 +306,6 @@ func TestACancelledStartNeverRanItsCommand(t *testing.T) {
 			held = next() // that process becomes the command
 		}
 		cancel()
-		if permitted {
-			select {
-			case err := <-started:
-				t.Fatalf("the start answered %v before the command ran", err)
-			case <-time.After(200 * time.Millisecond):
-			}
-			letGo(held)
-		}
 		select {
 		case err := <-started:
 			if permitted && err != nil || !permitted && !errors.Is(err, context.Canceled) {
@@ -323,24 +315,91 @@ func TestACancelledStartNeverRanItsCommand(t *testing.T) {
 			t.Fatalf("permitted %t: the start still waits", permitted)
 		}
 		if permitted {
-			if err := command.Wait(); command.ProcessState.ExitCode() != 7 {
-				t.Errorf("the caller's command ended with %v", err)
+			if err := command.Process.Kill(); err != nil {
+				t.Errorf("stop the caller's process: %v", err)
 			}
-		} else {
-			letGo(held)
-			for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-				if none, err := suspendNoChildren(); err != nil {
-					t.Fatal(err)
-				} else if none {
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatal("the cancelled start left a process")
-				}
+			if err := command.Wait(); command.ProcessState.ExitCode() != -1 {
+				t.Errorf("the caller's process ended with %v", err)
 			}
 		}
-		if _, err := os.Stat(filepath.Join(directory, "ran")); (err == nil) != permitted {
-			t.Errorf("permitted %t, and the command's file: %v", permitted, err)
+		letGo(held)
+		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+			if none, err := suspendNoChildren(); err != nil {
+				t.Fatal(err)
+			} else if none {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("permitted %t: the start left a process", permitted)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(directory, "ran")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("permitted %t: the command ran: %v", permitted, err)
+		}
+	}
+}
+
+// The start of a client terminal can outlast its request and its connection.
+// The terminal is then stopped, reaped and reported all the same.
+func TestATerminalThatStartsTooLateIsStopped(t *testing.T) {
+	if !inAProcessOfItsOwn(t) {
+		return
+	}
+	// See TestACommandStuckEnteringTheCheckoutHoldsUpNothingElse.
+	debug.SetGCPercent(-1)
+	next, letGo := holdCalls(t, unix.SYS_CHDIR, unix.SYS_EXECVE)
+	for _, late := range []string{"request", "connection"} {
+		queue := newRuntimeEventQueue(64)
+		terminals, err := NewTerminalRegistry(RuntimeEventSenderFrom(queue))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		spawn := TerminalSpawn{
+			Command: "kill -STOP $$", Cwd: t.TempDir(), OutputByteLimit: 1024,
+			Env: [][2]string{{"PATH", os.Getenv("PATH")}},
+		}
+		started := make(chan error, 1)
+		go func() {
+			_, err := terminals.Create(ctx, spawn)
+			started <- err
+		}()
+		held := next()
+		for ; held.call != unix.SYS_CHDIR; held = next() {
+			letGo(held)
+		}
+		letGo(held)
+		held = next() // the command may run now
+		if late == "request" {
+			cancel()
+		} else {
+			terminals.Shutdown(t.Context())
+			letGo(held)
+		}
+		select {
+		case err := <-started:
+			if err != nil {
+				t.Errorf("%s: %v", late, err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: the start still waits", late)
+		}
+		closed := 0
+		for wait := 10 * time.Second; ; wait = 200 * time.Millisecond {
+			receiving, giveUp := context.WithTimeout(t.Context(), wait)
+			event, ok := queue.rx.Recv(receiving)
+			giveUp()
+			if !ok {
+				break
+			}
+			if _, ok := event.(core.RuntimeEventTerminalClosed); !ok {
+				t.Errorf("%s: reported %#v", late, event)
+			}
+			closed++
+		}
+		if closed != 1 {
+			t.Errorf("%s: the terminal's end was reported %d times", late, closed)
 		}
 	}
 }

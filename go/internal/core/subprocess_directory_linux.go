@@ -42,8 +42,10 @@ func init() {
 // The child runs the command only after this process has sent it the command's
 // environment, and that is not sent once ctx has ended. So a cancelled start
 // never ran the command, and a command that did start is the caller's to stop
-// and reap, even if ctx ends in the meantime. The kernel may not let a child go
-// that waits for a file system, so a cancelled start does not wait for its end.
+// and reap. If ctx ends once the command may run, the call returns nil at once,
+// and the caller finds a command that could not start only by reaping it. The
+// kernel may not let a child go that waits for a file system, so a cancelled
+// start does not wait for its end.
 func SpawnChildInDirectory(ctx context.Context, command *exec.Cmd) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -89,33 +91,38 @@ func SpawnChildInDirectory(ctx context.Context, command *exec.Cmd) error {
 		return fmt.Errorf("start the process that enters %s: %v", directory, err)
 	}
 	defer environmentWrite.Close() //nolint:errcheck // pipe end: closing it cannot lose data
-	stopWatching := context.AfterFunc(ctx, func() { _ = reportRead.SetReadDeadline(time.Now()) })
+	defer context.AfterFunc(ctx, func() { _ = reportRead.SetReadDeadline(time.Now()) })()
 	// An error report is at least as long.
 	entered := make([]byte, len(directoryEntered))
-	read, readErr := io.ReadFull(reportRead, entered)
-	stopWatching()
+	read, _ := io.ReadFull(reportRead, entered)
 	if err := ctx.Err(); err != nil {
 		_ = command.Process.Kill()
 		go func() { _ = command.Wait() }()
 		return err
 	}
-	report := string(entered[:read])
-	if report == directoryEntered {
-		// The command may run from here on. The child is reading, so this does
-		// not wait for a file system.
-		report, readErr = "", gob.NewEncoder(environmentWrite).Encode(target)
-		_ = environmentWrite.Close()
+	if string(entered[:read]) != directoryEntered {
+		rest, _ := io.ReadAll(reportRead)
+		_ = command.Wait()
+		return cmp.Or(ctx.Err(), spawnReportError(string(entered[:read])+string(rest)))
 	}
-	rest, err := io.ReadAll(reportRead)
-	if report += string(rest); report == "" && readErr == nil && err == nil {
+	// The command may run from here on. The child is reading, so sending does
+	// not wait for a file system, but the command's program can be on one.
+	sendErr := gob.NewEncoder(environmentWrite).Encode(target)
+	_ = environmentWrite.Close()
+	report, err := io.ReadAll(reportRead)
+	switch {
+	case err != nil && ctx.Err() != nil:
+		return nil // the caller has the process to stop, wherever it is by now
+	case len(report) > 0:
+		err = spawnReportError(string(report))
+	case err == nil && sendErr == nil:
 		return nil
+	default:
+		err = fmt.Errorf("start %s in %s: %w", path, directory, cmp.Or(sendErr, err))
 	}
 	_ = command.Process.Kill()
 	_ = command.Wait()
-	if report == "" {
-		return fmt.Errorf("start %s in %s: %w", path, directory, cmp.Or(readErr, err))
-	}
-	return spawnReportError(report)
+	return err
 }
 
 // runEnterDirectory is the child SpawnChildInDirectory starts. It becomes the
