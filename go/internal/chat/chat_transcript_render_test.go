@@ -6,9 +6,9 @@ package chat
 // are all incremental now, so this exists only for tests that assert on the
 // whole projection.
 func transcriptLines(chat *ChatState, width int) []Line {
-	chat.prepareEntryRowsAtWidth(width)
+	chat.prepareEntryRowsOn(currentRowSurface(width))
 	var lines []Line
-	for index := range chat.entries {
+	for index := range chat.entries.All() {
 		lines = append(lines, cachedEntryLines(chat.entries, &chat.renderCache, index)...)
 	}
 	trailing := chat.trailingEntries()

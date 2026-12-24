@@ -109,7 +109,7 @@ func (s *ChatState) applyEvent(event *core.SequencedEvent) {
 		s.RequestSessionHistory()
 		s.markPromptSubmitted(worker.Text)
 		s.startTurnClock(event.RecordedAtMs)
-		s.entries = append(s.entries,
+		s.entries.Append(
 			core.ChatEntryPlain(event.Seq, core.ChatRoleUser, worker.Text).WithRecordedAt(event.RecordedAtMs))
 	case core.WorkerEventTurnCompleted:
 		s.phase = core.WorkerPhaseIdle
@@ -166,7 +166,7 @@ func (s *ChatState) applyEvent(event *core.SequencedEvent) {
 		s.phase = core.WorkerPhaseRunning
 		s.promptInFlight = true
 		s.startTurnClock(event.RecordedAtMs)
-		s.entries = append(s.entries,
+		s.entries.Append(
 			core.ChatEntryPlain(event.Seq, core.ChatRoleUser, worker.Prompt.Text).WithRecordedAt(event.RecordedAtMs))
 	case core.WorkerEventQueuedPromptsCleared:
 		s.queuedPrompts = s.queuedPrompts[:0]
@@ -181,7 +181,10 @@ func (s *ChatState) applyAdapter(seq uint64, recordedAtMs *int64, payload json.R
 		slog.Warn("ignoring malformed persisted runtime event", "seq", seq, "error", err)
 		return
 	}
-	runtime = transcript.ApplyRuntimeEventToEntries(&s.entries, seq, recordedAtMs, runtime)
+	s.entries.Update(func(entries []core.ChatEntry) []core.ChatEntry {
+		runtime = transcript.ApplyRuntimeEventToEntries(&entries, seq, recordedAtMs, runtime)
+		return entries
+	})
 	switch runtime := runtime.(type) {
 	case core.RuntimeEventSessionUpdate:
 		s.applySessionUpdateAt(seq, recordedAtMs, runtime.Update)
@@ -222,7 +225,12 @@ func (s *ChatState) applySessionUpdateAt(seq uint64, recordedAtMs *int64, update
 		slog.Debug("ignoring invalid ACP session update", "error", err)
 		return
 	}
-	if _, surface := transcript.ApplySessionUpdateToEntries(&s.entries, seq, recordedAtMs, entries); !surface {
+	var surface bool
+	s.entries.Update(func(current []core.ChatEntry) []core.ChatEntry {
+		_, surface = transcript.ApplySessionUpdateToEntries(&current, seq, recordedAtMs, entries)
+		return current
+	})
+	if !surface {
 		return
 	}
 	switch parsed.Kind {

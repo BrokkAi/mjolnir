@@ -172,7 +172,7 @@ func transcriptTitle(chat *ChatState, nowEpochSeconds uint64) Line {
 	case TranscriptAnchorRestoring:
 		suffix = separator + l10n.T("Loading…") + " "
 	case TranscriptAnchorRow:
-		suffix = separator + l10n.F("message %d of %d", transcriptSaturatingAdd(anchor.Entry, 1), len(chat.entries)) +
+		suffix = separator + l10n.F("message %d of %d", transcriptSaturatingAdd(anchor.Entry, 1), chat.entries.Len()) +
 			separator + l10n.T("End to follow") + " "
 	default:
 		if chat.renderMode == client.TranscriptRenderModeRaw {

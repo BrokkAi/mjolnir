@@ -301,7 +301,7 @@ func TestCaptureChatPreview(t *testing.T) {
 		entry.ToolSummary = &summary
 		return entry
 	}
-	chat.entries = []core.ChatEntry{
+	chat.entries = client.NewEntryList([]core.ChatEntry{
 		core.ChatEntryPlain(1, core.ChatRoleUser,
 			"Make the terminal feel beautifully crafted. Keep it fast, readable, and calm."),
 		core.ChatEntryPlain(2, core.ChatRoleAgent,
@@ -311,7 +311,7 @@ func TestCaptureChatPreview(t *testing.T) {
 		core.ChatEntryPlain(5, core.ChatRoleAgent,
 			"The shared theme is in place. Here’s the panel style used throughout the app:\n\n```rust\nlet panel = theme::panel(focused)\n    .title(\" Conversation \");\n```\n\nI’m checking the narrow layouts and selection behavior now."),
 		tool(6, "cargo clippy --all-targets -- -D warnings", "cargo clippy", core.ToolStatusRunning),
-	}
+	})
 	// Keep the capture representative of the in-place tool expansion: the
 	// first completed call opens to its provider title and splits the
 	// surrounding completed streak.
@@ -437,8 +437,8 @@ func TestDetachingLeavesTheUnsentInputWhereTheDashboardSavesItFrom(t *testing.T)
 	if chat.input != "half typed thought" {
 		t.Fatalf("input = %q", chat.input)
 	}
-	if len(chat.entries) != 1 {
-		t.Fatalf("%d entries", len(chat.entries))
+	if chat.entries.Len() != 1 {
+		t.Fatalf("%d entries", chat.entries.Len())
 	}
 	if len(chat.queuedPrompts) != 0 {
 		t.Fatalf("queued prompts = %#v", chat.queuedPrompts)
@@ -460,9 +460,9 @@ func TestDetachingLeavesTheUnsentInputWhereTheDashboardSavesItFrom(t *testing.T)
 
 func TestTranscriptWheelScrollsTheReducedViewportIndependently(t *testing.T) {
 	chat := activeTestSnapshotChat()
-	chat.entries = nil
+	chat.entries = client.NewEntryList(nil)
 	for index := range uint64(40) {
-		chat.entries = append(chat.entries, core.ChatEntryPlain(index, core.ChatRoleAgent, fmt.Sprintf("transcript row %d", index)))
+		chat.entries.Append(core.ChatEntryPlain(index, core.ChatRoleAgent, fmt.Sprintf("transcript row %d", index)))
 	}
 	chat.elicitation = newElicitationDialog(activeElicitationRequest("scroll-question", "Answer this"))
 	chat.taskDialogOpen = true
@@ -511,9 +511,9 @@ func TestTranscriptWheelScrollsTheReducedViewportIndependently(t *testing.T) {
 
 func TestQuestionPointerCaptureWinsWhenDraggedIntoTranscript(t *testing.T) {
 	chat := activeTestSnapshotChat()
-	chat.entries = nil
+	chat.entries = client.NewEntryList(nil)
 	for index := range uint64(40) {
-		chat.entries = append(chat.entries, core.ChatEntryPlain(index, core.ChatRoleAgent, "transcript"))
+		chat.entries.Append(core.ChatEntryPlain(index, core.ChatRoleAgent, "transcript"))
 	}
 	notByDefault := false
 	request := activeElicitationRequest("captured-question", "Choose whether to continue")
@@ -618,8 +618,8 @@ func TestAnOffScreenChatFollowsTheSessionView(t *testing.T) {
 	if chat.LatestSeq() != 5 {
 		t.Fatalf("latest seq %d", chat.LatestSeq())
 	}
-	if len(chat.entries) != 1 {
-		t.Fatalf("%d entries", len(chat.entries))
+	if chat.entries.Len() != 1 {
+		t.Fatalf("%d entries", chat.entries.Len())
 	}
 	if chat.currentStepStartedAtMs == nil || *chat.currentStepStartedAtMs != 12_345 {
 		t.Fatalf("current step started at %v", chat.currentStepStartedAtMs)
@@ -636,8 +636,8 @@ func TestAnOffScreenChatFollowsTheSessionView(t *testing.T) {
 	if chat.LatestSeq() != 8 {
 		t.Fatalf("latest seq %d", chat.LatestSeq())
 	}
-	if len(chat.entries) != 2 {
-		t.Fatalf("%d entries", len(chat.entries))
+	if chat.entries.Len() != 2 {
+		t.Fatalf("%d entries", chat.entries.Len())
 	}
 	if chat.currentStepStartedAtMs != nil {
 		t.Fatalf("current step started at %v", *chat.currentStepStartedAtMs)
@@ -1252,7 +1252,7 @@ func TestASameSessionContextRefreshUpdatesTheVisibleHeaderWithoutLosingChatState
 		SubagentCount: 0,
 		Reviewers:     ReviewerCounts{},
 	}, "keep this draft")
-	chat.entries = append(chat.entries, core.ChatEntryPlain(1, core.ChatRoleUser, "history that must remain"))
+	chat.entries.Append(core.ChatEntryPlain(1, core.ChatRoleUser, "history that must remain"))
 
 	reloaded := configWithProfiles([]activeHarnessProfile{
 		{"codex-1", core.HarnessKindCodex},
@@ -1271,7 +1271,7 @@ func TestASameSessionContextRefreshUpdatesTheVisibleHeaderWithoutLosingChatState
 	if draft := chat.Draft(); draft != "keep this draft" {
 		t.Fatalf("draft = %q", draft)
 	}
-	if !slices.ContainsFunc(chat.entries, func(entry core.ChatEntry) bool { return entry.Text == "history that must remain" }) {
+	if !slices.ContainsFunc(chat.entries.Range(0, chat.entries.Len()), func(entry core.ChatEntry) bool { return entry.Text == "history that must remain" }) {
 		t.Fatal("the transcript survives the refresh")
 	}
 
@@ -2136,11 +2136,11 @@ func TestTheConvertedHistoryCompletesAChatOpenedOnItsTail(t *testing.T) {
 	if len(chat.pendingHistory) != 0 {
 		t.Fatalf("%d items still pending", len(chat.pendingHistory))
 	}
-	if len(chat.entries) != len(session.Transcript) {
-		t.Fatalf("%d entries", len(chat.entries))
+	if chat.entries.Len() != len(session.Transcript) {
+		t.Fatalf("%d entries", chat.entries.Len())
 	}
-	if chat.entries[0].Text != "message 1" {
-		t.Fatalf("first entry %q", chat.entries[0].Text)
+	if chat.entries.At(0).Text != "message 1" {
+		t.Fatalf("first entry %q", chat.entries.At(0).Text)
 	}
 	if notice, ok := chat.Notice(); ok {
 		t.Fatalf("notice = %q", notice)
@@ -2623,7 +2623,7 @@ func TestRemovedOrFailedPendingAttachmentsDoNotReappear(t *testing.T) {
 // Hard-won: 987af2e: an open transcript reused Unicode rows after switching to ASCII
 func TestAnOpenTranscriptFollowsASymbolSetChangeOnTheNextDraw(t *testing.T) {
 	chat := activeTestSnapshotChat()
-	chat.entries = append(chat.entries, core.ChatEntryPlain(1, core.ChatRoleUser, "hello there"))
+	chat.entries.Append(core.ChatEntryPlain(1, core.ChatRoleUser, "hello there"))
 	var unicodeRows, asciiRows []string
 	WithSymbols(core.SymbolSetUnicode, func() { unicodeRows = drawnTranscript(chat, 60, 12) })
 	if !slices.ContainsFunc(unicodeRows, func(row string) bool { return strings.ContainsRune(row, '❯') }) {
@@ -2801,9 +2801,9 @@ func TestGoldenActiveChatRender(t *testing.T) {
 	chat.pendingHistory = []*core.TranscriptItem{fixtureUserItem(1)}
 	appendActiveGoldenState(&output, "history prefix not converted", activeGoldenBuffer(chat, 100, 24), nil)
 	chat.pendingHistory = nil
-	chat.entries = append(chat.entries, core.ChatEntryPlain(1, core.ChatRoleUser, "Hello"))
+	chat.entries.Append(core.ChatEntryPlain(1, core.ChatRoleUser, "Hello"))
 	appendActiveGoldenState(&output, "conversation has history", activeGoldenBuffer(chat, 100, 24), nil)
-	chat.entries = nil
+	chat.entries = client.NewEntryList(nil)
 	chat.phase = core.WorkerPhaseRunning
 	appendActiveGoldenState(&output, "running conversation follow-up", activeGoldenBuffer(chat, 100, 24), nil)
 
@@ -2872,7 +2872,7 @@ func TestGoldenActiveChatRender(t *testing.T) {
 	})
 
 	chat = activeTestSnapshotChat()
-	chat.entries = append(chat.entries, core.ChatEntryPlain(1, core.ChatRoleAgent, "UNDERLYING CHAT SENTINEL"))
+	chat.entries.Append(core.ChatEntryPlain(1, core.ChatRoleAgent, "UNDERLYING CHAT SENTINEL"))
 	overlaid := activeElicitationRequest("question-1", "Visible dialog message")
 	overlaidTitle := "Overlaid dialog"
 	overlaid.Title = &overlaidTitle
@@ -4090,8 +4090,8 @@ func TestGoldenUnconfirmedSubmissionPrecedesNewerTurns(t *testing.T) {
 	view, err := chat.session.Changed(context.Background())
 	chat.applySessionView(view, err)
 	// Timestamps are unrelated to placement and vary with the local timezone.
-	for index := range chat.entries {
-		chat.entries[index].RecordedAtMs = nil
+	for index := range chat.entries.All() {
+		editEntry(chat.ChatState, index, func(entry *core.ChatEntry) { entry.RecordedAtMs = nil })
 	}
 	screen := activeTrimmedScreen(chat.ChatState)
 	if strings.Index(screen, "Previous reply") >= strings.Index(screen, "Prompt whose") {
@@ -4112,8 +4112,8 @@ func TestGoldenUnconfirmedSubmissionPrecedesNewerTurns(t *testing.T) {
 	// tail.
 	reopened := ChatStateFromMaterialized(&session, nil, nil)
 	reopened.restoreDraft(saved)
-	for index := range reopened.entries {
-		reopened.entries[index].RecordedAtMs = nil
+	for index := range reopened.entries.All() {
+		editEntry(reopened, index, func(entry *core.ChatEntry) { entry.RecordedAtMs = nil })
 	}
 	if reopenedScreen := activeTrimmedScreen(reopened); reopenedScreen != screen {
 		t.Fatalf("%q != %q", reopenedScreen, screen)
