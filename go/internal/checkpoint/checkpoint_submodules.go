@@ -99,13 +99,13 @@ func inspectCheckout(runner GitCommandRunner, checkout string, prefix string, in
 	if len(links) == 0 {
 		return nil
 	}
-	registered, err := registeredSubmodulePaths(runner, checkout)
+	config, err := registeredSubmodules(runner, checkout, true)
 	if err != nil {
 		return err
 	}
 	for _, gitlink := range links {
 		named := core.Join(prefix, gitlink)
-		if _, ok := registered[checkpointNormalize(gitlink)]; !ok {
+		if !config.registered(gitlink) {
 			inspection.Unregistered = append(inspection.Unregistered, named)
 			continue
 		}
@@ -200,51 +200,6 @@ func untrackedPathsWithSubmodules(runner GitCommandRunner, checkout string) ([]s
 	return slices.CompactFunc(paths, checkpointPathEqual), nil
 }
 
-// registeredSubmodulePaths are the submodule paths that `.gitmodules`
-// registers, keyed by normalized path. Git's own submodule commands read the
-// file from the working tree, and so does this.
-func registeredSubmodulePaths(runner GitCommandRunner, checkout string) (map[string]struct{}, error) {
-	registered := map[string]struct{}{}
-	if !checkpointExists(core.Join(checkout, ".gitmodules")) {
-		return registered, nil
-	}
-	command := gitCommand([]string{
-		"config",
-		"--file",
-		".gitmodules",
-		"--null",
-		"--get-regexp",
-		`^submodule\..*\.path$`,
-	})
-	output, err := runner.Run(checkout, &command)
-	if err != nil {
-		return nil, err
-	}
-	// `git config` exits 1 when no key matches.
-	if output.Status == 1 {
-		return registered, nil
-	}
-	if err := ensureInspected(&output); err != nil {
-		return nil, err
-	}
-	// With `--null`, each entry is the key, a newline, the value, and a NUL.
-	for _, entry := range bytes.Split(output.Stdout, []byte{0}) {
-		if len(entry) == 0 {
-			continue
-		}
-		newline := bytes.IndexByte(entry, '\n')
-		if newline < 0 {
-			return nil, errors.New("failed to inspect submodules: git config printed a key with no value")
-		}
-		path, err := core.FromGitBytes(entry[newline+1:])
-		if err != nil {
-			return nil, err
-		}
-		registered[checkpointNormalize(path)] = struct{}{}
-	}
-	return registered, nil
-}
-
 func submoduleGit(runner GitCommandRunner, directory string, arguments []string) ([]byte, error) {
 	command := gitCommand(arguments)
 	output, err := runner.Run(directory, &command)
@@ -327,7 +282,7 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 	if len(paths) == 0 {
 		return nil
 	}
-	config, err := snapshotRegisteredSubmodules(runner, checkout)
+	config, err := registeredSubmodules(runner, checkout, false)
 	if err != nil {
 		return err
 	}
@@ -537,96 +492,42 @@ func (c snapshotModulesConfig) registered(path string) bool {
 	return ok
 }
 
-func snapshotRegisteredSubmodules(runner GitCommandRunner, checkout string) (snapshotModulesConfig, error) {
-	unmerged, err := submoduleGit(runner, checkout, []string{"ls-files", "--unmerged", "--", ".gitmodules"})
-	if err != nil {
-		return snapshotModulesConfig{}, err
-	}
-	var source [2]string
-	switch {
-	case len(unmerged) != 0:
-		// Conflict markers cannot be parsed; the operation policy needs the
-		// committed registration before managed abort/raw committed-only cuts.
-		committed, err := submoduleGit(runner, checkout, []string{"ls-tree", "HEAD", "--", ".gitmodules"})
-		if err != nil {
-			return snapshotModulesConfig{}, err
-		}
-		if len(committed) == 0 {
-			return snapshotModulesConfig{}, nil
-		}
-		source = [2]string{"--blob", "HEAD:.gitmodules"}
-	case checkpointExists(gitJoin(checkout, ".gitmodules")):
-		source = [2]string{"--file", ".gitmodules"}
-	default:
-		// Match Git's registration fallback when working-tree deletion leaves
-		// the index or HEAD version available, including staged deletions.
-		indexed, err := submoduleGit(runner, checkout, []string{"ls-files", "--stage", "-z", "--", ".gitmodules"})
-		if err != nil {
-			return snapshotModulesConfig{}, err
-		}
-		if len(indexed) != 0 {
-			source = [2]string{"--blob", ":.gitmodules"}
-		} else {
-			committed, err := submoduleGit(runner, checkout, []string{"ls-tree", "HEAD", "--", ".gitmodules"})
-			if err != nil {
-				return snapshotModulesConfig{}, err
-			}
-			if len(committed) == 0 {
-				return snapshotModulesConfig{}, nil
-			}
-			source = [2]string{"--blob", "HEAD:.gitmodules"}
-		}
-	}
-	command := gitCommand([]string{"config", source[0], source[1], "--null", "--get-regexp", `^submodule\..*\.(path|url)$`})
-	output, err := runner.Run(checkout, &command)
-	if err != nil {
-		return snapshotModulesConfig{}, err
-	}
-	if output.Status == 1 {
-		return snapshotModulesConfig{}, nil
-	}
-	if err := ensureInspected(&output); err != nil {
-		return snapshotModulesConfig{}, err
-	}
+// registeredSubmodules reads which submodules the checkout registers from the
+// .gitmodules in its working tree, as Git does. Git cannot read a file with
+// conflict markers, so while .gitmodules is unmerged the registration comes
+// from commits. With everySide every side of the conflict counts, and the
+// checkout's own side decides where they disagree. Without it only HEAD
+// counts, which is all that a snapshot taken during a merge restores.
+func registeredSubmodules(runner GitCommandRunner, checkout string, everySide bool) (snapshotModulesConfig, error) {
 	config := snapshotModulesConfig{urls: map[string]string{}}
-	for _, entry := range snapshotNonEmptyFields(output.Stdout, 0) {
-		newline := bytes.IndexByte(entry, '\n')
-		if newline < 0 {
-			return snapshotModulesConfig{}, errors.New("invalid submodule config")
-		}
-		key, value := entry[:newline], entry[newline+1:]
-		if bytes.HasSuffix(key, []byte(".path")) {
-			path, err := core.FromGitBytes(value)
-			if err != nil {
-				return snapshotModulesConfig{}, err
-			}
-			// A BTreeMap insert replaces an earlier key for the same path.
-			replaced := false
-			for index := range config.paths {
-				if checkpointPathEqual(config.paths[index].path, path) {
-					config.paths[index].key = slices.Clone(key)
-					replaced = true
-				}
-			}
-			if !replaced {
-				config.paths = append(config.paths, snapshotModulePath{path: path, key: slices.Clone(key)})
-			}
-		} else {
-			keyText, err := gitDecodeUTF8(key)
-			if err != nil {
-				return snapshotModulesConfig{}, err
-			}
-			valueText, err := gitDecodeUTF8(value)
-			if err != nil {
-				return snapshotModulesConfig{}, err
-			}
-			config.urls[keyText] = valueText
-		}
+	unmerged, err := submoduleGit(runner, checkout, []string{"ls-files", "--unmerged", "-z", "--", ".gitmodules"})
+	if err != nil {
+		return snapshotModulesConfig{}, err
 	}
-	slices.SortStableFunc(config.paths, func(left, right snapshotModulePath) int {
-		return checkpointPathCompare(left.path, right.path)
-	})
-	if source[0] == "--file" {
+	versions := []struct {
+		listed []string
+		blob   string
+	}{
+		{[]string{"ls-files", "--stage", "-z", "--", ".gitmodules"}, ":.gitmodules"},
+		{[]string{"ls-tree", "HEAD", "--", ".gitmodules"}, "HEAD:.gitmodules"},
+	}
+	switch {
+	case len(unmerged) != 0 && !everySide:
+		versions = versions[1:]
+	case len(unmerged) != 0:
+		for _, stage := range []string{"1", "3", "2"} {
+			if !bytes.Contains(unmerged, []byte(" "+stage+"\t")) {
+				continue
+			}
+			if err := config.read(runner, checkout, "--blob", ":"+stage+":.gitmodules"); err != nil {
+				return snapshotModulesConfig{}, err
+			}
+		}
+		return config, nil
+	case checkpointExists(gitJoin(checkout, ".gitmodules")):
+		if err := config.read(runner, checkout, "--file", ".gitmodules"); err != nil {
+			return snapshotModulesConfig{}, err
+		}
 		tracked, err := runner.Run(checkout, new(gitCommand([]string{"ls-files", "--error-unmatch", "--", ".gitmodules"})))
 		if err != nil {
 			return snapshotModulesConfig{}, err
@@ -634,9 +535,69 @@ func snapshotRegisteredSubmodules(runner GitCommandRunner, checkout string) (sna
 		if tracked.Status != 0 && tracked.Status != 1 {
 			return snapshotModulesConfig{}, fmt.Errorf("failed to inspect submodule registration: %s", checkpointLossy(tracked.Stderr))
 		}
-		config.untrackedRegistration = tracked.Status == 1
+		config.untrackedRegistration = tracked.Status == 1 && len(config.paths)+len(config.urls) != 0
+		return config, nil
+	}
+	// Match Git's registration fallback when working-tree deletion leaves
+	// the index or HEAD version available, including staged deletions.
+	for _, version := range versions {
+		listed, err := submoduleGit(runner, checkout, version.listed)
+		if err != nil {
+			return snapshotModulesConfig{}, err
+		}
+		if len(listed) != 0 {
+			return config, config.read(runner, checkout, "--blob", version.blob)
+		}
 	}
 	return config, nil
+}
+
+// read adds the submodules that one version of .gitmodules registers.
+func (c *snapshotModulesConfig) read(runner GitCommandRunner, checkout string, source string, name string) error {
+	command := gitCommand([]string{"config", source, name, "--null", "--get-regexp", `^submodule\..*\.(path|url)$`})
+	output, err := runner.Run(checkout, &command)
+	if err != nil {
+		return err
+	}
+	// git config exits 1 when no key matches.
+	if output.Status == 1 {
+		return nil
+	}
+	if err := ensureInspected(&output); err != nil {
+		return err
+	}
+	for _, entry := range snapshotNonEmptyFields(output.Stdout, 0) {
+		newline := bytes.IndexByte(entry, '\n')
+		if newline < 0 {
+			return errors.New("invalid submodule config")
+		}
+		key, value := entry[:newline], entry[newline+1:]
+		if !bytes.HasSuffix(key, []byte(".path")) {
+			keyText, err := gitDecodeUTF8(key)
+			if err != nil {
+				return err
+			}
+			valueText, err := gitDecodeUTF8(value)
+			if err != nil {
+				return err
+			}
+			c.urls[keyText] = valueText
+			continue
+		}
+		path, err := core.FromGitBytes(value)
+		if err != nil {
+			return err
+		}
+		// A BTreeMap insert replaces an earlier key for the same path.
+		position, found := slices.BinarySearchFunc(c.paths, path, func(entry snapshotModulePath, path string) int {
+			return checkpointPathCompare(entry.path, path)
+		})
+		if !found {
+			c.paths = slices.Insert(c.paths, position, snapshotModulePath{path: path})
+		}
+		c.paths[position].key = slices.Clone(key)
+	}
+	return nil
 }
 
 // inventoryUninitializedFiles lists the ordinary files that uninitialized
