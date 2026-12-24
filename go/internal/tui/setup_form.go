@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
@@ -385,9 +386,19 @@ func (d *SetupDialog) resetGeometry() {
 	d.form.ResetGeometry()
 }
 
+func (d *SetupDialog) withholdsInput(event tea.Msg) bool {
+	if d.reviewEditor != nil {
+		return d.reviewEditor.form.WithholdsInput(event)
+	}
+	return d.form.WithholdsInput(event)
+}
+
 // textInputFocused: field ownership comes from this page's descriptor, not
 // retained draft buffers.
 func (d *SetupDialog) textInputFocused() bool {
+	if d.saving {
+		return false
+	}
 	if d.form.IsFocused(SetupControlField) {
 		return true
 	}

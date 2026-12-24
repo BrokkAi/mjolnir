@@ -199,6 +199,11 @@ func (d *dialogCore) confirmationOpen() bool {
 }
 
 //go:noinline
+func (d *dialogCore) withholdsInput(form *formCore, event tea.Msg) bool {
+	return !d.confirmationOpen() && form.withholdsInput(event)
+}
+
+//go:noinline
 func (d *dialogCore) requestDismissal(form *formCore, action formAction) formResult {
 	if !d.dismissalEnabled {
 		return formHandled()

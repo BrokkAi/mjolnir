@@ -149,7 +149,7 @@ func retainedInspection(securityOpt []string) string {
 			"User":       "",
 			"Env":        []string{},
 			"WorkingDir": "",
-			"Cmd":        []string{"sh", "-c", keepaliveScript},
+			"Cmd":        []string{"sh", "-c", KeepaliveScript},
 			"Entrypoint": nil,
 		},
 		"HostConfig": map[string]any{
@@ -200,7 +200,7 @@ func inspectFixture(locator *core.TargetsTargetLocator, securityOpt []string) (R
 //
 // Podman 5 writes an entrypoint cleared with --entrypoint "" as [""] (#2561).
 func TestRetainedInspectionReadsEachEnginesEntrypoint(t *testing.T) {
-	shell := []string{"sh", "-c", keepaliveScript}
+	shell := []string{"sh", "-c", KeepaliveScript}
 	for _, testCase := range []struct {
 		name, entrypoint string
 		command          []string
@@ -943,7 +943,7 @@ func (e *fakeNitroEngine) inspection() string {
 			"User":       "0:0",
 			"Env":        []string{"HOME=/home/hel"},
 			"WorkingDir": "",
-			"Cmd":        []string{"sh", "-c", keepaliveScript},
+			"Cmd":        []string{"sh", "-c", KeepaliveScript},
 			"Entrypoint": []string{},
 		},
 		"HostConfig": map[string]any{"Memory": uint64(4294967296), "NanoCpus": uint64(2000000000), "NetworkMode": "nitro"},

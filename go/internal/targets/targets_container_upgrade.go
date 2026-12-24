@@ -572,9 +572,9 @@ func InspectRetainedContainer(locator *core.TargetsTargetLocator, sessionID stri
 	entrypoint := record.Config.Entrypoint
 	command := record.Config.Cmd
 	if !((len(entrypoint) == 0 &&
-		(slices.Equal(command, []string{"sh", "-c", keepaliveScript}) ||
+		(slices.Equal(command, []string{"sh", "-c", KeepaliveScript}) ||
 			slices.Equal(command, []string{"sleep", "infinity"}))) ||
-		(slices.Equal(entrypoint, []string{"sh"}) && slices.Equal(command, []string{"-c", keepaliveScript}))) {
+		(slices.Equal(entrypoint, []string{"sh"}) && slices.Equal(command, []string{"-c", KeepaliveScript}))) {
 		return RetainedContainer{}, storageUnavailable("container upgrade cannot safely restart this custom container entrypoint; retain the current environment")
 	}
 	nonempty := func(value any) bool {
@@ -1521,7 +1521,7 @@ func (r *RetainedContainer) Replace(sessionID string, instance string, executor 
 		}
 		args = append(args, "--mount", fmt.Sprintf("type=%s,source=%s,target=%s%s", mount.Kind, mount.Source, mount.Destination, readonly))
 	}
-	args = append(args, "--entrypoint", "sh", image, "-c", keepaliveScript)
+	args = append(args, "--entrypoint", "sh", image, "-c", KeepaliveScript)
 	args = append([]string{host.Engine()}, args...)
 	command := host.Command(args, "start replacement on retained storage")
 	if environmentOnStdin {

@@ -484,7 +484,7 @@ describe('resume and session history', () => {
     expect(screen.getByRole('button', { name: /Archived chat/ })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Search' }));
     await waitFor(() => expect(watches).toBe(2));
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
   });
 
   it('stops following the archive import when the page closes', async () => {
@@ -544,7 +544,9 @@ describe('resume and session history', () => {
     expect(await screen.findByText('needle')).toBeInTheDocument();
     expect(screen.getByText(/2 earlier messages omitted/)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Restore session' }));
+    const restore = screen.getByRole('button', { name: 'Restore session' });
+    await waitFor(() => expect(restore).toBeEnabled());
+    fireEvent.click(restore);
     await waitFor(() => expect(restoreBodies).toHaveLength(1));
     expect(restoreBodies[0]).toEqual({
       workspace_id: 'w1',

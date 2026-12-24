@@ -35,6 +35,10 @@ import (
 //
 // The errno names count only as words of their own: `/work/enospc-repro` in
 // an unrelated error is a path, not a full disk.
+//
+// It reads English. A command whose failed writes must be recognised sets
+// LC_ALL=C on its target, where the shell and `cat` otherwise answer in the
+// host's language.
 func ReportsNoSpace(text string) bool {
 	lower := ASCIILowercase(text)
 	if strings.Contains(lower, "no space left on device") ||
@@ -293,8 +297,8 @@ func pathWithin(path, base string) bool {
 }
 
 // NoSpaceObserver is told that a write failed on host because its disk is
-// full.
-type NoSpaceObserver func(host, detail string)
+// full. path is where that write landed, when it is known.
+type NoSpaceObserver func(host string, path *string, detail string)
 
 var (
 	noSpaceObserverOnce sync.Once
@@ -308,15 +312,32 @@ func SetNoSpaceObserver(observer NoSpaceObserver) {
 }
 
 // ReportIfNoSpace reports detail to the installed owner when it says the
-// disk on host is full. Returns whether it did.
-func ReportIfNoSpace(host, detail string) bool {
+// disk on host is full. path is where the command writes; when it is empty, the
+// path detail names is used, which is cut short at a space unless it is quoted.
+// Returns whether detail says so.
+func ReportIfNoSpace(host, path, detail string) bool {
 	if !ReportsNoSpace(detail) {
 		return false
 	}
 	if observer := noSpaceObserver; observer != nil {
-		observer(host, strings.TrimSpace(detail))
+		if path == "" {
+			path, _ = NoSpacePath(detail)
+		}
+		var known *string
+		if path != "" {
+			known = &path
+		}
+		observer(host, known, strings.TrimSpace(detail))
 	}
 	return true
+}
+
+// WithWritesPath records the one target path this command writes, so a full
+// disk is recorded against that path's filesystem even when the error does not
+// name it.
+func (c CommandSpec) WithWritesPath(path string) CommandSpec {
+	c.writesPath = path
+	return c
 }
 
 // peerStderrTag starts each error line that came from the second host of a
@@ -369,14 +390,14 @@ func observeCommandOutput(command *CommandSpec, output *CommandOutput) {
 	}
 	if command.stderrPeer != "" {
 		own, peer := splitPeerStderr(stderr)
-		observeHostStderr(command, StorageHostOfDestination(&command.stderrPeer), peer)
+		observeHostStderr(command, StorageHostOfDestination(&command.stderrPeer), "", peer)
 		stderr = own
 	}
-	observeHostStderr(command, host, stderr)
+	observeHostStderr(command, host, command.writesPath, stderr)
 }
 
-func observeHostStderr(command *CommandSpec, host, stderr string) {
-	if ReportIfNoSpace(host, stderr) {
+func observeHostStderr(command *CommandSpec, host, path, stderr string) {
+	if ReportIfNoSpace(host, path, stderr) {
 		slog.Warn("target command failed because the disk is full", "stderr", strings.TrimSpace(stderr),
 			"host", host, "purpose", command.Purpose)
 	}

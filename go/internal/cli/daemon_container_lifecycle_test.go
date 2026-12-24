@@ -25,6 +25,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 )
 
@@ -66,26 +67,29 @@ case "$1" in
       *) exit 64 ;;
     esac ;;
   inspect)
-    [ "$2 $3" = "--format={{.State.Running}} $id" ] || exit 64
-    case "$state" in
-      inspect-error) echo 'No such container (simulated engine failure)' >&2; exit 125 ;;
-      stopped) echo false ;;
-      *) echo true ;;
+    [ "$3" = "$id" ] || exit 64
+    case "$2 $state" in
+      *' inspect-error') echo 'No such container (simulated engine failure)' >&2; exit 125 ;;
+      '--format={{.State.Running}} stopped') echo false ;;
+      '--format={{.State.Running}} '*) echo true ;;
+      '--format={{.HostConfig.Init}} legacy-'*) echo false ;;
+      '--format={{.HostConfig.Init}} '*) echo true ;;
+      *) exit 64 ;;
     esac ;;
   top)
     [ "$2" = "$id" ] || exit 64
-    case "$3" in
-      args)
-        printf 'COMMAND\nsleep infinity\n'
-        case "$state" in
-          daemon) echo '/opt/mjolnir/mj daemon-run' ;;
-          legacy-idle) ;;
-          *) printf 'hel worker\ncodex app-server\n' ;;
-        esac ;;
-      pid)
-        printf 'PID\n1\n'
-        [ "$state" = legacy-idle ] || printf '2\n3\n' ;;
-      *) exit 64 ;;
+    [ "$3 $4 $5" = 'pid state args' ] || exit 64
+    echo 'PID STATE COMMAND'
+    case "$state" in
+      legacy-*) printf '1 S sleep infinity\n3 Z [git]\n' ;;
+      *)
+        echo "1 S /run/podman-init -- sh -c ` + targets.KeepaliveScript + `"
+        echo '2 S sleep infinity' ;;
+    esac
+    case "$state" in
+      daemon) echo '4 S /opt/mjolnir/mj daemon-run' ;;
+      legacy-idle) ;;
+      *) printf '4 S hel worker\n5 S codex app-server\n' ;;
     esac ;;
   start)
     [ "$2" = 'test-container-id' ] || exit 64
@@ -105,12 +109,10 @@ case "$1" in
   rm)
     [ "$2 $3 $state" = '--force test-container-id legacy-idle' ] || exit 64
     echo removed > "$MJ_DATA_DIR/engine.state" ;;
-  volume)
-    [ "$2 $state" = 'create removed' ] || exit 64 ;;
   run)
     [ "$state" = removed ] || exit 64
     case "$*" in
-      *--publish=127.0.0.1::8787*--publish=127.0.0.1::8788*) ;;
+      *--publish=127.0.0.1::8787*--publish=127.0.0.1::8788*--init*--stop-signal=KILL*) ;;
       *) exit 64 ;;
     esac
     touch "$MJ_DATA_DIR/engine.recreated"
@@ -437,7 +439,11 @@ func TestSinglePortContainerIsRecreatedOnlyWhenIdle(t *testing.T) {
 			t.Fatalf("%s: the pending launch's token was replaced by %q", step.state, owner.Token)
 		}
 		calls := engineCalls()
-		if strings.Contains(calls, "top test-container-id pid") == step.pending {
+		// The launch reads the ports, and then asks what runs in the container
+		// unless a pending launch settles that it stays.
+		_, launch, _ := strings.Cut(calls, "\nport ")
+		launch, _, _ = strings.Cut(launch, "\nexec ")
+		if strings.Contains(launch, "top test-container-id pid state args") == step.pending {
 			t.Fatalf("%s: %s", step.state, calls)
 		}
 		if strings.Contains(calls, "rm --force test-container-id") != step.recreate {
@@ -1161,7 +1167,7 @@ func TestLegacyContainerStopRefusesSilenceAndSeedsAnAnsweringOwner(t *testing.T)
 		listener.Close()
 		// The endpoint goes away before the daemon process, as in real
 		// teardown. Wait until the client observes that process.
-		for !strings.Contains(engineCalls(), "top test-container-id args") {
+		for !strings.Contains(engineCalls(), "top test-container-id pid state args") {
 			time.Sleep(10 * time.Millisecond)
 		}
 		if !pathExists(client.MetadataPath()) || !pathExists(client.ContainerOwnerPath()) {

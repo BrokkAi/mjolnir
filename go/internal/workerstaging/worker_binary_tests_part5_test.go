@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -296,6 +297,9 @@ func TestRemoteUpgradePreparesManagedHarnessWithoutTouchingRunningWorker(t *test
 	const session = "session-remote"
 	var recorder commandRecorder
 	executor := digestExecutor("", &recorder)
+	executor.executeWithStdin = func(command *core.CommandSpec, _ io.Reader) (core.CommandOutput, error) {
+		return executor.execute(command)
+	}
 	launch := managedCodexLaunch(session, "/srv/mj/session-remote/project", nil)
 
 	// A host of its own, so no other test has claimed this store's

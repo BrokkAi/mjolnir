@@ -478,7 +478,7 @@ func renderContainerEditor(frame *chat.Frame, area uv.Rectangle, editor *Contain
 	form := &editor.form
 	form.BeginFrame()
 	title := dismissibleModalTitle(&form.Form, popup, l10n.T("Edit container size and mounts"), chat.Title(true), true)
-	viewport := renderScrollingModal(frame, form, popup, title, body, total, focusRow)
+	viewport := renderScrollingModal(frame, form, popup, chat.Modal().WithTitle(title), body, total, focusRow)
 	rowY = 0
 	choices := accessChoices(false)
 	var accessField, sourceField *uv.Rectangle

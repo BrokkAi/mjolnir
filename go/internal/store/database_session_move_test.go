@@ -676,7 +676,7 @@ func TestMoveDestinationFencePurgesOnlySourceAndHistoricalClosedBorrowers(t *tes
 	defer connection.Close()
 	dtMust(connection.Exec(`CREATE TRIGGER reject_purge BEFORE DELETE ON sessions
             WHEN OLD.session_id='source' BEGIN SELECT RAISE(ABORT, 'injected purge failure'); END;`))
-	err := CommitMoveDestinationOwns(&intent, &parent)
+	err := CommitMoveDestinationOwns(&intent, &parent, nil)
 	if err == nil || !strings.Contains(err.Error(), "injected purge failure") {
 		t.Fatalf("commit error = %v", err)
 	}
@@ -686,7 +686,7 @@ func TestMoveDestinationFencePurgesOnlySourceAndHistoricalClosedBorrowers(t *tes
 	}
 
 	dtMust(connection.Exec("DROP TRIGGER reject_purge"))
-	dtOK(t, CommitMoveDestinationOwns(&intent, &parent))
+	dtOK(t, CommitMoveDestinationOwns(&intent, &parent, nil))
 	dtEqual(t, dtMust(LoadMoveOperation("parent")).Phase, core.MovePhaseDestinationOwns)
 	for _, id := range []string{"old", "nested", "source"} {
 		if exists(id) {

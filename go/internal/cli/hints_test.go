@@ -79,7 +79,7 @@ func TestAHintWaitsForTheNoticeBarAndIsRecordedOnlyOnceItIsInIt(t *testing.T) {
 	}
 
 	// The attach finished and cleared the bar.
-	notices.Clear()
+	notices.ClearAny()
 	if !hints.pump(&notices, true, now) {
 		t.Fatal("the hint did not take the free bar")
 	}

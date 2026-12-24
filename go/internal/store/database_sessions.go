@@ -1863,6 +1863,12 @@ func installAdoptedSessionWith(connection *Connection, expected core.SessionReco
 		if err := insertSession(tx, &expected, configuredSessionsRoot()); err != nil {
 			return core.SessionRecord{}, err
 		}
+		if expected.AdoptedWorkspaceGuess != "" {
+			if _, err := tx.Exec("UPDATE sessions SET adopted_workspace_guess=?2 WHERE session_id=?1",
+				expected.ID, expected.AdoptedWorkspaceGuess); err != nil {
+				return core.SessionRecord{}, err
+			}
+		}
 	}
 	if cut != nil {
 		if cut.Projection.SessionID != expected.ID {
