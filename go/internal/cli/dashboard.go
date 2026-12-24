@@ -1243,7 +1243,7 @@ func enterDashboardScreen() (*dashboardScreen, error) {
 	// still end the process by their default action. If the modes cannot be
 	// read or set, taking the terminal below reports it.
 	if modes, err := term.GetState(os.Stdin.Fd()); err == nil {
-		_ = term.Restore(os.Stdin.Fd(), modes)
+		_ = setTerminalModes(func() error { return term.Restore(os.Stdin.Fd(), modes) })
 	}
 	terminal := &terminalGuard{console: uv.NewConsole(os.Stdin, os.Stdout, os.Environ())}
 	coordinator := targets.CoordinatorInstall(terminal.closeForExit, terminal.leaveRawModeForHangup)

@@ -867,7 +867,6 @@
     "%s contains an invalid environment variable name": "%s contient un nom de variable d'environnement non valide",
     "%s could not be read as an image: %v": "%s n'a pas pu être lu comme une image : %v",
     "%s could not create %s (%s): %s": "%s n'a pas pu créer %s (%s) : %s",
-    "%s could not create data volume %s (%s): %s": "%s n'a pas pu créer le volume de données %s (%s) : %s",
     "%s could not inspect container %s (%s): %s": "%s n'a pas pu inspecter le conteneur %s (%s) : %s",
     "%s could not list containers matching %s (%s): %s": "%s n'a pas pu lister les conteneurs correspondant à %s (%s) : %s",
     "%s could not list daemon containers (%s): %s": "%s n'a pas pu lister les conteneurs du démon (%s) : %s",
