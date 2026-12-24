@@ -151,6 +151,8 @@ func TestStagedConfigRewritesProfileHomesAndEc2PathsWithNativeDaemon(t *testing.
 		WorkspacePrefix:  ".local/share/mjolnir/workspaces",
 		TargetBuildCache: nil,
 	}
+	// A migration carries over a prefix no new session can use (#2303).
+	config.Machines[machineID("old-prefix")] = core.MachineSsh{SSH: core.SshConnection{Host: "old-host"}, WorkspacePrefix: "./"}
 	personalSSH.Host = "target-host"
 	config.Targets["localhost"] = core.TargetTemplateLocalBare{WritablePaths: []string{"~/cache"}}
 	config.Targets["personal-ssh-target"] = core.TargetTemplateSshBare{
@@ -265,6 +267,9 @@ func TestStagedConfigRewritesProfileHomesAndEc2PathsWithNativeDaemon(t *testing.
 	wantArg := fmt.Sprintf("-i%s", filepath.Join(newHome, ".ssh", "other"))
 	if ssh.SSH.ExtraArgs[0] != wantArg {
 		t.Fatalf("personal-ssh argument = %q, want %q", ssh.SSH.ExtraArgs[0], wantArg)
+	}
+	if old, ok := reloaded.Machines["old-prefix"].(core.MachineSsh); !ok || old.WorkspacePrefix != "./" {
+		t.Fatalf("old-prefix = %+v", reloaded.Machines["old-prefix"])
 	}
 	target, ok := reloaded.Targets["personal-ssh-target"].(core.TargetTemplateSshBare)
 	if !ok {
