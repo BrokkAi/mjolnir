@@ -153,13 +153,17 @@ func (t *approvalTurn) replaceIfDone() {
 // endStopped ends the current turn if it was stopped and is over. A Codex
 // execution is over when live no longer runs it, even after its prompt
 // answered; any other turn of a prompt is over when the prompt answers.
-func (p PendingElicitations) endStopped(live *core.GoalState, promptAnswered bool) {
+func (p PendingElicitations) endStopped(live *core.GoalRecoveryContext, promptAnswered bool) {
 	p.bridge.owner.mu.Lock()
 	defer p.bridge.owner.mu.Unlock()
 	turn := p.bridge.turn
 	over := promptAnswered
+	if over && turn.execution == nil {
+		// It was stopped before its execution had started.
+		turn.execution = live.PromptExecution
+	}
 	if turn.execution != nil {
-		over = !live.Running() || !relayOptionalStringEqual(live.Execution.TurnID, turn.execution)
+		over = !relayOptionalStringEqual(live.State.RunningTurn(), turn.execution)
 	}
 	if over && turn.stopped {
 		turn.over = true

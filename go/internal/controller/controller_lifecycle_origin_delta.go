@@ -1043,24 +1043,33 @@ func (o *originDeltaSuspend) waitForStopOutcome(ctx context.Context, executor co
 }
 
 func (o *originDeltaSuspend) liveWorkerMode(executor core.CommandExecutor) (core.WorkerRunMode, bool, error) {
-	existing, err := workerstaging.ProbeWorkerLiveness(executor, &o.backend, o.sessionID, o.root)
-	if err != nil {
+	launch, err := o.liveWorkerLaunch(executor)
+	if err != nil || launch == nil {
 		return 0, false, err
 	}
+	return launch.RunMode, true, nil
+}
+
+// The settings the live worker was started with; nil when it is dead.
+func (o *originDeltaSuspend) liveWorkerLaunch(executor core.CommandExecutor) (*core.WorkerLaunchConfig, error) {
+	existing, err := workerstaging.ProbeWorkerLiveness(executor, &o.backend, o.sessionID, o.root)
+	if err != nil {
+		return nil, err
+	}
 	if existing.Status != 0 {
-		return 0, false, fmt.Errorf("cannot verify the retained worker's liveness: %s", strings.TrimSpace(core.LossyUTF8(existing.Stderr)))
+		return nil, fmt.Errorf("cannot verify the retained worker's liveness: %s", strings.TrimSpace(core.LossyUTF8(existing.Stderr)))
 	}
 	switch string(existing.Stdout) {
 	case "dead\n":
-		return 0, false, nil
+		return nil, nil
 	case "alive\n", "starting\n":
 		launch, _, err := readLaunchConfig(&o.backend, o.sessionID, o.root, executor)
 		if err != nil {
-			return 0, false, err
+			return nil, err
 		}
-		return launch.RunMode, true, nil
+		return &launch, nil
 	}
-	return 0, false, errors.New("unexpected retained worker liveness response")
+	return nil, errors.New("unexpected retained worker liveness response")
 }
 
 func (o *originDeltaSuspend) startWorker(ctx context.Context, controller *Controller, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, runMode core.WorkerRunMode, reattachOnly bool, replaceExisting bool) func(ctx context.Context) (controllerRelayLease, error) {
@@ -1082,9 +1091,9 @@ func (o *originDeltaSuspend) startWorker(ctx context.Context, controller *Contro
 		}
 		launch.RunMode = runMode
 		launch.SuspendCapture = nil
+		scope := o.captureScope()
 		if runMode == core.WorkerRunModeCheckpointOnly {
-			capture := o.captureScope()
-			launch.SuspendCapture = &capture
+			launch.SuspendCapture = &scope
 		}
 		restart := installedWorkerRestart{
 			Backend:              &o.backend,
@@ -1100,8 +1109,7 @@ func (o *originDeltaSuspend) startWorker(ctx context.Context, controller *Contro
 		// Quiescence proved the original worker exited. If a worker has since
 		// booted in the requested mode, observe it through the existing launch
 		// owner, including when the daemon exited before recording readiness.
-		var existingMode core.WorkerRunMode
-		hasExistingMode := false
+		var existing *core.WorkerLaunchConfig
 		if !replaceExisting {
 			if err := executor.BeginResumableWork(); err != nil {
 				return nil, err
@@ -1110,7 +1118,7 @@ func (o *originDeltaSuspend) startWorker(ctx context.Context, controller *Contro
 			if executor.ShutdownInterrupted() {
 				probeErr = errors.New("retained suspend worker probe was handed off")
 			} else {
-				existingMode, hasExistingMode, probeErr = o.liveWorkerMode(executor)
+				existing, probeErr = o.liveWorkerLaunch(executor)
 			}
 			readmitted := executor.EndResumableWork("probe retained suspend worker")
 			if executor.ShutdownInterrupted() {
@@ -1127,7 +1135,8 @@ func (o *originDeltaSuspend) startWorker(ctx context.Context, controller *Contro
 			}
 		}
 		var connection sessionruntime.StandaloneSession
-		if hasExistingMode && existingMode == runMode {
+		reattached := false
+		if existing != nil && existing.RunMode == runMode {
 			pending, err := store.LoadWorkerRestart(sessionID)
 			if err != nil {
 				return nil, err
@@ -1148,9 +1157,20 @@ func (o *originDeltaSuspend) startWorker(ctx context.Context, controller *Contro
 					return nil, err
 				}
 			}
-		} else {
+			// A worker checks its launch scope once, before it serves. One
+			// started without this scope proves nothing about the checkout, so
+			// it may only finish an accepted close; replace it for a capture.
+			execution := connection.OperationalState().Execution
+			sealed := execution == core.RelayExecutionStateClosing || execution == core.RelayExecutionStateClosed
+			reattached = runMode != core.WorkerRunModeCheckpointOnly || sealed ||
+				(existing.SuspendCapture != nil && existing.SuspendCapture.Equal(scope))
+			if !reattached {
+				connection.Close()
+			}
+		}
+		if !reattached {
 			if reattachOnly {
-				return nil, errors.New("the retained suspend worker exited before reattachment")
+				return nil, errors.New("the retained suspend worker exited, or was not started with the requested run mode and capture scope")
 			}
 			// A draining handoff refuses the swap. Step aside instead of
 			// failing the accepted suspend: either the handoff closes the
