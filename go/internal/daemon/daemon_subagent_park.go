@@ -301,7 +301,12 @@ func (r *RuntimeState) stopIdleSubagent(ctx context.Context, childSessionID stri
 	if housekeeping {
 		result, err = r.runHousekeepingPark(ctx, childSessionID, work)
 	} else {
-		result, err = r.runLifecycle(ctx, childSessionID, lifecycleKindPark, work)
+		// The startup queue owns this retry and reports it, so the lifecycle
+		// does not report each attempt as a failure of its own.
+		result, err = r.runLifecycle(ctx, childSessionID, lifecycleKindPark, func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, admission core.SessionAdmission) (daemonLifecycleResult, error) {
+			stopped, err := work(ctx, state, sessionID, control, admission)
+			return stopped, core.RetryScheduled(err)
+		})
 	}
 	if err != nil {
 		var deferred *parkDeferred

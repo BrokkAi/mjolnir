@@ -2006,6 +2006,8 @@ func (r *RuntimeState) resumeStartupCleanups(ctx, shutdown context.Context, imme
 }
 
 func (r *RuntimeState) startStartupCleanup(ctx context.Context, sessionID string) error {
+	// The controller reports a failure it saved on the record, once per cause.
+	var reported atomic.Bool
 	result, err := r.startAutomaticLifecycle(ctx, sessionID, lifecycleKindStartupCleanup,
 		func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
 			// The durable record remains until cleanup succeeds and is retried.
@@ -2023,6 +2025,7 @@ func (r *RuntimeState) startStartupCleanup(ctx context.Context, sessionID string
 				}
 				executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
 				if err := loaded.CleanupFailedStartupControlled(ctx, sessionID, core.NewShutdownOnly(&executor)); err != nil {
+					reported.Store(errors.Is(err, core.ErrRetryScheduled))
 					return false, err
 				}
 				current := loaded.State.Sessions.GetShared(sessionID)
@@ -2044,7 +2047,7 @@ func (r *RuntimeState) startStartupCleanup(ctx context.Context, sessionID string
 	goLogged("startup cleanup", func() {
 		defer result.Close()
 		defer completed.Close()
-		if _, err := runtimeStateWaitLifecycleResult(context.Background(), result); err != nil {
+		if _, err := runtimeStateWaitLifecycleResult(context.Background(), result); err != nil && !reported.Load() {
 			pending, checkErr := startupCleanupPending(sessionID)
 			switch {
 			case checkErr != nil:
