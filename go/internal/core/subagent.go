@@ -2457,10 +2457,9 @@ type ReportStatePending struct {
 // processes it started are still running (or just exited): it is waiting,
 // not done. No report is owed to the parent and the child is not parked.
 type ReportStateHeld struct {
-	// SinceMs is when the reminder turn ended, which is when the hold began.
+	// SinceMs is when the reminder turn ended, which is when the hold began,
+	// on the worker's clock.
 	SinceMs int64
-	// GiveUpAtMs is when the hold gives up and asks the child to hand back.
-	GiveUpAtMs int64
 	// WaitingOn is the processes the child waits on, rendered one per line.
 	WaitingOn []string
 	// FollowUp is the follow-up prompt due now, if any. Nil while still waiting.
@@ -2509,7 +2508,9 @@ func subagentTurnFinished(turn *MaterializedTurnOutcome) bool {
 // already had its one reminder does too, unless the reminder turn ended
 // with processes the child started still alive (liveness names that turn):
 // then the child is held, see ReportStateHeld. A worker that publishes no
-// liveness never holds a child.
+// liveness never holds a child. The worker also says when the hold has lasted
+// long enough; nowMs judges only the reminder's grace period, which this
+// host's clock recorded.
 func ReportStateOf(
 	handbackTool bool,
 	report *SubagentReport,
@@ -2543,13 +2544,12 @@ func ReportStateOf(
 		if known == nil || known.CompletedOrdinal != turn.CompletedOrdinal {
 			return ReportStateFallback{}
 		}
-		giveUpAtMs := SaturatingAddInt64(turn.CompletedAtMs, HoldGiveUpMs)
 		var followUp *HoldFollowUpKind
 		switch {
 		case known.Alive == 0:
 			kind := HoldFollowUpKindProcessesExited
 			followUp = &kind
-		case nowMs >= giveUpAtMs:
+		case known.WaitedOut != nil && *known.WaitedOut:
 			kind := HoldFollowUpKindGiveUp
 			followUp = &kind
 		}
@@ -2558,10 +2558,9 @@ func ReportStateOf(
 			waitingOn = RunningProcessLines(turn.WorkFacts)
 		}
 		return ReportStateHeld{
-			SinceMs:    turn.CompletedAtMs,
-			GiveUpAtMs: giveUpAtMs,
-			WaitingOn:  waitingOn,
-			FollowUp:   followUp,
+			SinceMs:   turn.CompletedAtMs,
+			WaitingOn: waitingOn,
+			FollowUp:  followUp,
 		}
 	}
 	if kind, _, ok := HoldFollowUpOf(turn.CommandID); !finished || IsHandbackReminder(turn.CommandID) ||

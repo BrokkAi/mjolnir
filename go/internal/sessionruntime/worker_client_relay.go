@@ -337,7 +337,9 @@ func (c *RelayClient) Attach(ctx context.Context, afterOrdinal uint64, afterDige
 func (c *RelayClient) receivedState(state core.RelayOperationalState) core.RelayOperationalState {
 	protocol := c.protocolVersion
 	state.RelayProtocolVersion = &protocol
-	state.TurnImminent = turnImminentOf(&state, core.EpochMillis())
+	now := core.EpochMillis()
+	state.TurnImminent = turnImminentOf(&state, now)
+	state.WorkLiveness = workLivenessOf(&state, now)
 	return state
 }
 
@@ -352,6 +354,22 @@ func turnImminentOf(state *core.RelayOperationalState, nowMs int64) bool {
 	}
 	age := core.SaturatingSubInt64(nowMs, *state.TaskSettledAtMs)
 	return age >= 0 && age <= core.ImminentTurnWindowMs
+}
+
+// workLivenessOf is the worker's own WorkLiveness, or the answer for an older
+// worker that does not say whether the wait has lasted long enough. Like
+// turnImminentOf it compares the worker's clock with this host's. The time it
+// has is of the last change in the count, so the wait starts again when some
+// of the processes exit.
+func workLivenessOf(state *core.RelayOperationalState, nowMs int64) *core.WorkLiveness {
+	liveness := state.WorkLiveness
+	if liveness == nil || liveness.WaitedOut != nil ||
+		core.SaturatingSubInt64(nowMs, int64(liveness.CheckedAtMs)) < core.HoldGiveUpMs {
+		return liveness
+	}
+	waitedOut, waited := *liveness, true
+	waitedOut.WaitedOut = &waited
+	return &waitedOut
 }
 
 func (c *RelayClient) attachRequest(afterOrdinal uint64, afterDigest string) core.RelayRequest {
@@ -392,10 +410,13 @@ func (c *RelayClient) decodeAttachment(request core.RelayRequest, response core.
 			return client.RelayAttachment{}, errors.New("relay answered with a state this connection does not hold")
 		}
 		state = c.knownState.State
-		// An older worker resends nothing when the window it opened ends.
-		if imminent := turnImminentOf(state.Get(), core.EpochMillis()); imminent != state.Get().TurnImminent {
+		// An older worker resends nothing when the window it opened ends, or
+		// when a wait for its processes has lasted long enough.
+		now := core.EpochMillis()
+		imminent, liveness := turnImminentOf(state.Get(), now), workLivenessOf(state.Get(), now)
+		if imminent != state.Get().TurnImminent || liveness != state.Get().WorkLiveness {
 			operational := *state.Get()
-			operational.TurnImminent = imminent
+			operational.TurnImminent, operational.WorkLiveness = imminent, liveness
 			state = core.NewSharedSnapshot(operational)
 			c.knownState.State = state
 		}

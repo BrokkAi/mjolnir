@@ -750,7 +750,7 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 			entry.Set("waiting_on", jsonvalue.Object{
 				{Key: "processes", Value: stringsValue(held.WaitingOn)},
 				{Key: "since_ms", Value: held.SinceMs},
-				{Key: "give_up_at_ms", Value: held.GiveUpAtMs},
+				{Key: "give_up_at_ms", Value: core.SaturatingAddInt64(held.SinceMs, core.HoldGiveUpMs)},
 			})
 		}
 		if progress.Answer != nil && progress.Answer.WorkFacts != nil {

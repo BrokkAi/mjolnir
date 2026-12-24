@@ -220,6 +220,11 @@ type WorkLiveness struct {
 	Alive uint32 `json:"alive"`
 	// CheckedAtMs is the wall-clock time of the check that produced Alive.
 	CheckedAtMs uint64 `json:"checked_at_ms"`
+	// WaitedOut is whether HoldGiveUpMs has passed since that turn ended,
+	// decided on the worker's clock each time it publishes its state and
+	// never recorded in the journal. Older workers leave it nil; RelayClient
+	// then sets it once the time has passed.
+	WaitedOut *bool `json:"waited_out,omitempty"`
 }
 
 // WorkLivenessFromTurnFacts is the one rule for starting to watch a

@@ -336,6 +336,76 @@ func TestAWorkersImminentTurnSurvivesClockSkew(t *testing.T) {
 	}
 }
 
+// The worker decides when a held child has waited long enough, so a clock far
+// from this host's neither ends the hold early nor keeps it open.
+func TestAWorkersHoldSurvivesClockSkew(t *testing.T) {
+	relay := &RelayClient{protocolVersion: core.RelayProtocolVersion}
+	for _, skew := range []time.Duration{40 * time.Minute, -40 * time.Minute} {
+		workerNow := time.Now().Add(skew).UnixMilli()
+		for _, waitedOut := range []bool{true, false} {
+			view := smViewAtOrdinal(7)
+			state := *view.Snapshot.Operational.Get()
+			state.WorkLiveness = &core.WorkLiveness{CompletedOrdinal: 20, Alive: 1, CheckedAtMs: uint64(workerNow), WaitedOut: &waitedOut}
+			attachment, err := relay.decodeAttachment(core.RelayRequestAttach{AfterDigest: "digest"}, core.RelayResponsePayloadAttached{State: state, ThroughDigest: "digest"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			view.Snapshot.Operational = attachment.State
+			observation, ok := DelegationObservationFromView(&view)
+			if !ok {
+				t.Fatal("the view has no observation")
+			}
+			turn := core.MaterializedTurnOutcome{CommandID: core.HandbackReminderCommandID(10), CompletedOrdinal: 20, CompletedAtMs: workerNow,
+				Outcome: core.TurnOutcomeKindCompleted{StopReason: "end_turn"}}
+			held, ok := core.ReportStateOf(true, &core.SubagentReport{}, &turn, &core.Liveness{Known: true, Liveness: observation.WorkLiveness}, nil, core.EpochMillis()).(core.ReportStateHeld)
+			if !ok || (held.FollowUp != nil) != waitedOut {
+				t.Fatalf("skew %v, waited out %v: held = %+v", skew, waitedOut, held)
+			}
+		}
+	}
+}
+
+// An older worker says only when it last counted a held child's processes. The
+// hold must end for it while its state stays the same.
+func TestAnOlderWorkersHoldEndsWithoutANewState(t *testing.T) {
+	digest := "state"
+	relay := &RelayClient{protocolVersion: core.RelayWorkLivenessProtocol}
+	checked := uint64(core.EpochMillis())
+	attachment, err := relay.decodeAttachment(core.RelayRequestAttach{AfterDigest: "digest"}, core.RelayResponsePayloadAttached{
+		State:         core.RelayOperationalState{WorkLiveness: &core.WorkLiveness{CompletedOrdinal: 20, Alive: 1, CheckedAtMs: checked}},
+		ThroughDigest: "digest",
+		StateDigest:   &digest,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := attachment.State.Get()
+	unchanged := func() *core.RelayOperationalState {
+		t.Helper()
+		attachment, err := relay.decodeAttachment(core.RelayRequestAttach{AfterDigest: "digest", KnownStateDigest: &digest},
+			core.RelayResponsePayloadAttachedWithKnownState{ThroughDigest: "digest"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return attachment.State.Get()
+	}
+	if first.WorkLiveness.WaitedOut != nil || unchanged() != first {
+		t.Fatal("a wait that is not over changed the state")
+	}
+	// The wait passes.
+	first.WorkLiveness.CheckedAtMs = checked - uint64(core.HoldGiveUpMs)
+	over := unchanged()
+	if over.WorkLiveness.WaitedOut == nil || !*over.WorkLiveness.WaitedOut {
+		t.Fatal("the wait did not end")
+	}
+	if first.WorkLiveness.WaitedOut != nil {
+		t.Fatal("the end of the wait changed a state already handed out")
+	}
+	if unchanged() != over {
+		t.Fatal("a wait that is over replaced the state again")
+	}
+}
+
 // An older worker publishes only when the task settled, and never withdraws
 // it. The window must end for it while its state stays the same, and a settle
 // long past must not look recent to a new connection.
