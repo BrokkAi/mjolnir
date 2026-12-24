@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -319,19 +318,16 @@ func openSettingsFromLaunchFailure(dashboard *tui.DashboardState) {
 }
 
 // A repair of Git tracking that ends after Settings replaced its wizard has no
-// wizard or dialog to report in, so the footer reports it. Only a failure
-// replaces a newer notice.
+// wizard or dialog to report in. The footer reports a failure. A success leaves
+// it alone, because its notice may be about a newer repair.
 func TestARepairIsReportedAfterItsWizardIsGone(t *testing.T) {
-	const repairing, newer = "Repairing Git tracking…", "Session renamed."
+	const repairing = "Repairing Git tracking…"
 	for _, c := range []struct {
-		notice string
-		err    error
-		want   string
+		err  error
+		want string
 	}{
-		{repairing, nil, "Git tracking repaired."},
-		{newer, nil, newer},
-		{newer, errors.New("remote refused"), "Could not repair Git tracking: remote refused"},
-		{newer, fmt.Errorf("%w while repairing", core.ErrOperationCancelled), newer},
+		{nil, repairing},
+		{errors.New("remote refused"), "Could not repair Git tracking: remote refused"},
 	} {
 		dashboard := actionsPopulatedDashboard()
 		context := dashboardContext{dashboard: dashboard}
@@ -339,7 +335,7 @@ func TestARepairIsReportedAfterItsWizardIsGone(t *testing.T) {
 		generation := dashboard.SessionPreflightGeneration()
 		openSettingsFromLaunchFailure(dashboard)
 		dashboard.ClearNotice()
-		dashboard.SetNotice(c.notice)
+		dashboard.SetNotice(repairing)
 		context.applyDashboardIoUpdate(dashboardIoUpdateRepositoryRemotesRepaired{
 			generation: &generation,
 			retry:      tui.DashboardActionPreflightCreateSession{Launch: tui.DashboardActionCreateSession{}},

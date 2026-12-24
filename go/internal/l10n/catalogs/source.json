@@ -9422,11 +9422,6 @@
         "internal/cli/dashboard_io.go"
       ]
     },
-    "Git tracking repaired.": {
-      "in": [
-        "internal/cli/dashboard_io.go"
-      ]
-    },
     "GitHub Copilot subscription": {
       "in": [
         "internal/client/settings_profiles.go"
