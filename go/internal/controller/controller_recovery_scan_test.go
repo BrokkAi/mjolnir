@@ -733,22 +733,35 @@ func TestABareSSHWorkerItsSessionStillNamesIsNotAnOrphan(t *testing.T) {
 	state := core.NewStateState()
 	requireNoError(t, store.SaveState(&state))
 	alice, bob := "alice", "bob"
+	bare := func(host string, user *string, prefix string) core.TargetTemplate {
+		return core.TargetTemplateSshBare{SSH: core.SshConnection{Host: host, User: user}, WorkspacePrefix: prefix}
+	}
+	at := func(host, workspace string) core.TargetLocator {
+		return core.TargetLocatorSshBare{Host: host, Workspace: workspace + sessionID}
+	}
 	for name, test := range map[string]struct {
-		target   core.TargetLocator
-		user     *string
-		orphaned bool
+		target core.TargetLocator
+		// The session's target when it was placed, and as configured now.
+		placed, now core.TargetTemplate
+		orphaned    bool
 	}{
-		"an older spelling of the prefix":    {core.TargetLocatorSshBare{Host: "box.test", Workspace: "./work/" + sessionID}, &alice, false},
-		"a prefix since edited":              {core.TargetLocatorSshBare{Host: "box.test", Workspace: "/srv/" + sessionID}, &alice, false},
-		"the target it had elsewhere":        {core.TargetLocatorSshBare{Host: "other.test", Workspace: "./work/" + sessionID}, &alice, true},
-		"moved to another login of the host": {core.TargetLocatorSshBare{Host: "box.test", Workspace: "/srv/" + sessionID}, &bob, true},
-		"a failed provision or Move":         {nil, &alice, true},
+		"an older spelling of the prefix":    {at("box.test", "./work/"), bare("box.test", &alice, "./work"), bare("box.test", &alice, "./work"), false},
+		"a prefix since edited":              {at("box.test", "/old/"), bare("box.test", &alice, "/old"), bare("box.test", &alice, "/srv"), false},
+		"a target since removed":             {at("box.test", "./work/"), bare("box.test", &alice, "./work"), nil, false},
+		"a target since repointed":           {at("box.test", "./work/"), bare("box.test", &alice, "./work"), bare("other.test", &alice, "./work"), false},
+		"placed on another host":             {at("other.test", "./work/"), bare("other.test", &alice, "./work"), bare("box.test", &alice, "./work"), true},
+		"moved to another login of the host": {at("box.test", "/srv/"), bare("box.test", &bob, "/srv"), bare("box.test", &alice, "/srv/new"), true},
+		"a failed provision or Move":         {nil, bare("box.test", &alice, "./work"), bare("box.test", &alice, "./work"), true},
 	} {
 		config := core.DefaultConfig()
-		config.Targets["scanned"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.test", User: &alice}, WorkspacePrefix: "./work"}
-		config.Targets["recorded"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.test", User: test.user}, WorkspacePrefix: "/srv"}
+		config.Targets["scanned"] = bare("box.test", &alice, "./work")
+		if test.now != nil {
+			config.Targets["recorded"] = test.now
+		}
 		record := adoptedSessionRecord(sessionID, "recorded", "codex", core.HarnessKindCodex, "project", core.DefaultWorkspaceID, test.target)
 		record.State = core.SessionStateDisconnected
+		settings := core.TargetRuntimeSettingsFromTemplate(test.placed)
+		record.TargetRuntime = &settings
 		controller := Controller{Config: config, State: core.NewStateState()}
 		controller.State.Sessions.Insert(sessionID, record)
 		// Only alice's login holds the worker.

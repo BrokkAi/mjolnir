@@ -171,10 +171,11 @@ func finishOrphanScan(scan *core.RecoveryScan, allInstances bool) {
 //
 // A bare SSH worker is the exception. Its root is named by the session id
 // alone, so one login has one worker per session, and a Move between bare
-// targets of one connection keeps it. The session's record on that connection
+// targets of one login keeps it. The session's record placed at that login
 // therefore stands for it whatever the workspace paths say: the scan derives
 // its path from the prefix as configured now, and the record keeps the one the
-// session was created with.
+// session was created with. The record's own settings say which login that is,
+// because its target may have been changed or removed since.
 //
 // While the controller is provisioning or tearing a session down it is
 // writing that locator, so a record in one of those states is taken as
@@ -186,10 +187,13 @@ func (c *Controller) stateRepresents(candidate *core.RecoveryCandidate) bool {
 			return true
 		}
 		recorded, recordedBare := record.Target.(core.TargetLocatorSshBare)
-		found, foundBare := candidate.Locator.(core.TargetLocatorSshBare)
-		if recordedBare && foundBare && recorded.Host == found.Host &&
-			bareTargetsShareEnvironment(c.Config.Targets, record.TargetTemplateID, candidate.TargetTemplateID) {
-			return true
+		scanned, scannedBare := c.Config.Targets[candidate.TargetTemplateID].(core.TargetTemplateSshBare)
+		if recordedBare && scannedBare {
+			// Without settings the login is unknown, and the paths below decide.
+			settings, err := record.TargetRuntimeSettings(&c.Config)
+			if err == nil && core.MachineHostsPlacement(core.MachineSsh{SSH: scanned.SSH}, &recorded.Host, settings) {
+				return true
+			}
 		}
 	}
 	for record := range c.State.Sessions.Values() {

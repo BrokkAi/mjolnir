@@ -2513,8 +2513,14 @@ func TestWorkspacePrefixNamesADirectoryBelowHomeOrAnAbsoluteOne(t *testing.T) {
 			"~//srv":                    "srv/",
 			"~/./srv":                   "srv/",
 			`~/C:\data`:                 `C:\data/`,
-			`~\data`:                    `~\data/`,
+			`~\data`:                    `./~\data/`,
 			"/srv//":                    "/srv/",
+			"-w":                        "./-w/",
+			"./-w":                      "./-w/",
+			"~/-w":                      "./-w/",
+			"./~/x":                     "./~/x/",
+			"~/~/x":                     "./~/x/",
+			"~bob/x":                    "./~bob/x/",
 		}, []string{"", "~", "~/", "~//", "~/.", ".", "./", "/", "//", "/.", "~/../srv", "/srv/..", "a\x00b"}},
 		{core.SshHostOsWindows, map[string]string{
 			core.DefaultWorkspacePrefix: `.local\share\mjolnir\workspaces\`,
@@ -2525,6 +2531,10 @@ func TestWorkspacePrefixNamesADirectoryBelowHomeOrAnAbsoluteOne(t *testing.T) {
 			`C:\data\`:                  `C:\data\`,
 			"C:/data":                   `C:\data\`,
 			"C:/data//":                 `C:\data\`,
+			`.\-w`:                      `.\-w\`,
+			`~\-w`:                      `.\-w\`,
+			"-w":                        `.\-w\`,
+			`.\~\x`:                     `.\~\x\`,
 		}, []string{"~", `~\`, "~//", `~\.`, `~/C:\data`, "~/C:/data", "C:data", "C:", `C:\`, "C:/", `C:\.`, `\srv`, "/srv", `\\host\share\x`, `a\..\b`, `~\..\srv`}},
 	} {
 		ssh := testSSH()

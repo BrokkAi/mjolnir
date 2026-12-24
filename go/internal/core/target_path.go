@@ -260,23 +260,27 @@ func WritablePathForSSH(os SshHostOs, entry string) (path string, belowHome, ok 
 // directory itself, a path with `..`, or on Windows a path below home with a
 // `:` or a root without a drive. An absolute path is returned without trailing
 // separators. Any other path, with or without a leading `~/`, is below the
-// login's home and is returned relative to it, where ssh and scp start.
+// login's home and is returned relative to it, where ssh and scp start. That
+// path goes to programs as an argument, so one whose first name would read as
+// an option or as home itself starts with `./`.
 func WorkspacePrefixForSSH(os SshHostOs, prefix string) (path string, ok bool) {
 	if strings.ContainsRune(prefix, 0) || HasParentDirForSSH(os, prefix) {
 		return "", false
-	}
-	if rest, belowHome := cutHomeForSSH(os, prefix); belowHome {
-		return pathBelowHomeForSSH(os, rest)
 	}
 	separators, belowRoot := "/", prefix
 	if os.IsWindows() {
 		separators = `/\`
 	}
 	if !IsAbsoluteForSSH(os, prefix) {
-		if prefix == "~" || strings.IndexAny(prefix, separators) == 0 {
+		rest, belowHome := cutHomeForSSH(os, prefix)
+		if !belowHome && (prefix == "~" || strings.IndexAny(prefix, separators) == 0) {
 			return "", false
 		}
-		return pathBelowHomeForSSH(os, prefix)
+		path, ok = pathBelowHomeForSSH(os, rest)
+		if strings.HasPrefix(path, "-") || strings.HasPrefix(path, "~") {
+			path = "./" + path
+		}
+		return path, ok
 	}
 	if os.IsWindows() {
 		belowRoot = prefix[len(`C:\`):]
