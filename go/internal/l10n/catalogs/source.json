@@ -10914,6 +10914,11 @@
         "internal/cli/main.go"
       ]
     },
+    "Mjolnir is still waiting for `%s`.": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
     "Mjolnir is using the %s profile with model %s for its own work. Change its internal-use permission under Agent Profiles in Settings.": {
       "in": [
         "internal/daemon/daemon_internal_inference.go"

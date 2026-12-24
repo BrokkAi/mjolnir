@@ -431,7 +431,7 @@ func TestWindowsLauncherIdentityUsesLoginBudgetBeforeStore(t *testing.T) {
 	launch.Environment["LAUNCH_MARKER"] = "from-session"
 	launch.TargetEnvironment[core.SessionGitConfigIncludePath] = include
 	status := async.NewWatchCell(preparationSnapshot{})
-	_, err = prepareHarnessPrivateWithLoginTimeout(context.Background(), root, &launch, nil, status, false, 2*time.Second)
+	_, err = prepareHarnessPrivateWith(context.Background(), root, &launch, nil, status, false, 2*time.Second, resolveSessionDirectories)
 	if err == nil || !strings.Contains(err.Error(), "login-resolve") || !strings.Contains(err.Error(), "deadline") {
 		t.Fatalf("stalled identity did not consume login budget: %v", err)
 	}
