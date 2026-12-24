@@ -6677,6 +6677,15 @@ PRAGMA user_version=%[1]d;`, mirrorManifestRevision)); err != nil {
 		}
 	}
 
+	// Compatible: one nullable column. An older daemon's session saves name
+	// their columns and keep it; a session it adopts has no guess recorded.
+	// O(1): no existing row is touched.
+	if version < adoptedWorkspaceGuessRevision {
+		if err := migrateAdoptedWorkspaceGuess(connection); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err
@@ -6802,6 +6811,31 @@ func goneSessionRowsV188SQL(gone string) string {
 func goneSessionRowsV189SQL(gone string) string {
 	return goneSessionRowsV188SQL(gone) + ` DELETE FROM decision_card_appends WHERE session_id = ` + gone + `.session_id;
  DELETE FROM decision_cards WHERE session_id = ` + gone + `.session_id;`
+}
+
+// migrateAdoptedWorkspaceGuess is revision 228: sessions keep the workspace
+// path that their adoption guessed.
+func migrateAdoptedWorkspaceGuess(connection *Connection) error {
+	tx, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	present, err := tableHasColumn(tx, "sessions", "adopted_workspace_guess")
+	if err != nil {
+		return err
+	}
+	if !present {
+		if _, err := tx.Exec("ALTER TABLE sessions ADD COLUMN adopted_workspace_guess TEXT"); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(fmt.Sprintf(`INSERT INTO schema_migrations(version, applied_at)
+             VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+         PRAGMA user_version=%[1]d;`, adoptedWorkspaceGuessRevision)); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // migrateGithubWatchFollowers is migration 130: a PR watch may have no
