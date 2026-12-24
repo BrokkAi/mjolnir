@@ -9,6 +9,7 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -48,6 +49,7 @@ while True:
 	spec.Args = []string{script, pidFile}
 	spec.Cwd = temp
 	spec.Harness = core.HarnessKindKimi
+	guardianSupervised(t, &spec, temp)
 
 	ctx, drop := context.WithCancel(context.Background())
 	started := make(chan error, 1)
@@ -207,14 +209,14 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 			write(filepath.Join(home, "permission.json"), `{"version":2,"allow":[{"tool_name":"bash","matcher":{"kind":"tool"}}]}`)
 		default:
 		}
-		profile, err := reviewerProfileStage(root, harness, environment, args)
+		workspace := t.TempDir()
+		profile, cwd, err := reviewerDirectoryCreate(root)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if profile == "" {
-			t.Fatalf("%s staged no profile", harness)
+		if err := reviewerStageHome(profile, &LaunchSpec{Harness: harness, Cwd: workspace}, environment, args); err != nil {
+			t.Fatal(err)
 		}
-		defer reviewerRemoveProfile(profile)
 		if filepath.Dir(profile) != filepath.Join(root, reviewerHomesDirectory) {
 			t.Fatalf("%s reviewer profile %s is outside the worker root", harness, profile)
 		}
@@ -224,15 +226,30 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 			}
 		}
 		reviewer := harness.HomeFromEnvironment(environment[harness.HomeEnv()])
-		if !strings.HasPrefix(reviewer, profile) {
-			t.Fatalf("reviewer home %s is outside %s", reviewer, profile)
+		if !strings.HasPrefix(reviewer, profile) || strings.HasPrefix(reviewer, cwd) {
+			t.Fatalf("reviewer home %s is not in %s, apart from its working directory", reviewer, profile)
 		}
 		copied, err := os.ReadFile(filepath.Join(reviewer, harness.CredentialFileName()))
 		switch {
 		case harness == core.HarnessKindVibe:
 			entries, err := os.ReadDir(reviewer)
-			if err != nil || len(entries) != 0 {
-				t.Fatalf("the Vibe reviewer home must be empty: %v %v", entries, err)
+			if err != nil || len(entries) != 1 || entries[0].Name() != "config.toml" {
+				t.Fatalf("the Vibe reviewer home must hold only its own configuration: %v %v", entries, err)
+			}
+			var config map[string]any
+			if _, err := toml.DecodeFile(filepath.Join(reviewer, "config.toml"), &config); err != nil {
+				t.Fatal(err)
+			}
+			resolved, err := core.EvalSymlinks(workspace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			grant := []any{"vibe-path-read:directory_recursive:" + resolved}
+			if want := map[string]any{"tools": map[string]any{
+				"read_file": map[string]any{"allowlist": grant, "denylist": []any{"*/.[eE][nN][vV]*"}},
+				"bash":      map[string]any{"allowlist_extra": grant},
+			}}; !reflect.DeepEqual(config, want) {
+				t.Fatalf("reviewer Vibe configuration %v", config)
 			}
 			if environment["MISTRAL_API_KEY"] != "synthetic-environment-key" {
 				t.Fatal("the reviewer lost its API-key environment")
@@ -295,6 +312,11 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 				t.Fatalf("args %v", args)
 			}
 		case core.HarnessKindCopilot:
+			// A target's own Copilot starts from a script with two commands.
+			_, script := core.FallbackLaunch(harness, core.ExecutionPolicyConfiguredApprovals)
+			if args := reviewerCopilotArgs(script); len(args) != 2 || strings.Count(args[1], " --acp --allow-all-paths;") != 2 {
+				t.Fatalf("Copilot reviewer script %q", args)
+			}
 			settings := acpFeaturesJSONFile(t, filepath.Join(reviewer, "settings.json"))
 			for _, key := range []string{"hooks", "allowedUrls"} {
 				if _, ok := acpFeaturesGet(settings, key); ok {
@@ -407,12 +429,15 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 			if _, err := os.Stat(filepath.Join(reviewer, harness.AgentInstructionsFile())); err == nil {
 				t.Fatal("the session's instructions reached the reviewer")
 			}
+			if permissions, err := os.ReadFile(filepath.Join(reviewer, "permission.json")); err != nil || !json.Valid(permissions) || strings.Contains(string(permissions), "bash") {
+				t.Fatalf("reviewer mcode permissions %s %v", permissions, err)
+			}
 		default:
 		}
 		if _, err := os.Stat(filepath.Join(home, "mcp.json")); err != nil {
 			t.Fatal("the session's own home changed")
 		}
-		reviewerRemoveProfile(profile)
+		reviewerRemoveDirectory(profile)
 		if _, err := os.Stat(profile); err == nil {
 			t.Fatalf("%s reviewer profile outlived its removal", harness)
 		}
@@ -454,8 +479,8 @@ func TestKimiGuardianReviewerIsolatesSupervisorProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { reviewerRemoveProfile(launch.profile) })
-	if launch.profile == "" || len(launch.args) == 0 {
+	t.Cleanup(func() { reviewerRemoveDirectory(launch.directory) })
+	if len(launch.args) == 0 {
 		t.Fatal("reviewer did not stage its own supervisor profile")
 	}
 	staged, err := AcpSupervisorSpecRead(launch.args[len(launch.args)-1])
@@ -463,12 +488,18 @@ func TestKimiGuardianReviewerIsolatesSupervisorProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Destroy removes the worker root, so a home there cannot outlive it.
-	if filepath.Dir(launch.profile) != filepath.Join(root, reviewerHomesDirectory) {
-		t.Fatalf("reviewer profile %q is outside the worker root", launch.profile)
+	if filepath.Dir(launch.directory) != filepath.Join(root, reviewerHomesDirectory) {
+		t.Fatalf("reviewer directory %q is outside the worker root", launch.directory)
+	}
+	if staged.Cwd != launch.cwd || filepath.Dir(launch.cwd) != launch.directory {
+		t.Fatalf("the reviewer's harness starts in %q, not its own directory %q", staged.Cwd, launch.cwd)
+	}
+	if entries, err := os.ReadDir(launch.cwd); err != nil || len(entries) != 1 || entries[0].Name() != ".git" {
+		t.Fatalf("the reviewer's working directory holds %v: %v", entries, err)
 	}
 	reviewerHome := core.HarnessKindKimi.HomeFromEnvironment(staged.Environment[core.HarnessKindKimi.HomeEnv()])
-	if reviewerHome == home || !strings.HasPrefix(reviewerHome, launch.profile) {
-		t.Fatalf("reviewer home %q is not in %q", reviewerHome, launch.profile)
+	if reviewerHome == home || !strings.HasPrefix(reviewerHome, launch.directory) {
+		t.Fatalf("reviewer home %q is not in %q", reviewerHome, launch.directory)
 	}
 	if staged.Environment["SYNTHETIC_PROVIDER"] != "retained" {
 		t.Fatal("supervisor provider environment was lost")
@@ -481,8 +512,14 @@ func TestKimiGuardianReviewerIsolatesSupervisorProfile(t *testing.T) {
 	if err := toml.Unmarshal(data, &parsed); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := parsed["permission"]; ok {
-		t.Fatal("session permissions reached the reviewer")
+	if strings.Contains(string(data), "allow") {
+		t.Fatalf("session permissions reached the reviewer:\n%s", data)
+	}
+	// Kimi approves writes inside its own Git worktree unless a rule denies them.
+	for _, tool := range []string{"Write", "Edit"} {
+		if !strings.Contains(fmt.Sprint(parsed["permission"]), fmt.Sprint(map[string]any{"decision": "deny", "pattern": tool})) {
+			t.Fatalf("the reviewer may use %s in its own directory:\n%s", tool, data)
+		}
 	}
 	if parsed["default_model"] != "synthetic-model" || parsed["providers"] == nil {
 		t.Fatalf("provider configuration was lost: %v", parsed)
@@ -493,7 +530,7 @@ func TestKimiGuardianReviewerIsolatesSupervisorProfile(t *testing.T) {
 	if login, err := os.ReadFile(filepath.Join(reviewerHome, core.HarnessKindKimi.CredentialFileName())); err != nil || string(login) != "synthetic login" {
 		t.Fatalf("reviewer login %q: %v", login, err)
 	}
-	reviewerRemoveProfile(launch.profile)
+	reviewerRemoveDirectory(launch.directory)
 	if login, err := os.ReadFile(credential); err != nil || string(login) != "synthetic login" {
 		t.Fatalf("session login after reviewer cleanup %q: %v", login, err)
 	}

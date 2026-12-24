@@ -86,52 +86,67 @@ skills: {external: {enabled: false}}
 // can carry prompts, tools, permissions or code.
 var dshReviewerPatchRows = []string{"llm-deepseek", "llm-retry"}
 
-// reviewerHomesDirectory holds the private homes of a worker's reviewers,
+// mcodeReviewerPermissions lets those tools read outside the working directory
+// without asking. mcode still asks about secret files such as `.env`, and that
+// request is refused. An entry mcode cannot parse makes it ask about every tool.
+const mcodeReviewerPermissions = `{"version":2,"allow":[` +
+	`{"tool_name":"read","matcher":{"kind":"tool"}},` +
+	`{"tool_name":"glob","matcher":{"kind":"tool"}},` +
+	`{"tool_name":"grep","matcher":{"kind":"tool"}}],"deny":[],"ask":[]}`
+
+// reviewerHomesDirectory holds a directory for each of a worker's reviewers,
 // under the worker root: whatever removes a stopped worker's root removes
 // them with it, however the worker ended.
 const reviewerHomesDirectory = "guardian"
 
-// clearReviewerHomes removes the reviewer homes a killed worker left in root.
+// clearReviewerHomes removes what the reviewers of a killed worker left in root.
 func clearReviewerHomes(root string) {
-	reviewerRemoveProfile(filepath.Join(root, reviewerHomesDirectory))
+	reviewerRemoveDirectory(filepath.Join(root, reviewerHomesDirectory))
 }
 
-// reviewerProfileStage stages the reviewer's private home, under the worker
-// root, from the session's: the login and provider settings, without
-// the session's hooks, permission exceptions, or MCP registrations. It
-// points environment and args at the new home and returns its directory,
-// which the caller removes once the reviewer is gone; "" when the environment
-// names no harness home.
-func reviewerProfileStage(root string, harness core.HarnessKind, environment map[string]string, args []string) (string, error) {
+// reviewerDirectoryCreate creates a reviewer's own directory under the worker
+// root and, in it, the empty directory it works in. Each reviewer has its own:
+// a replacement can start while the reviewer it replaces is still being
+// stopped.
+func reviewerDirectoryCreate(root string) (directory, cwd string, err error) {
+	homes := filepath.Join(root, reviewerHomesDirectory)
+	if err := os.MkdirAll(homes, 0o700); err != nil {
+		return "", "", err
+	}
+	if directory, err = os.MkdirTemp(homes, ""); err != nil {
+		return "", "", err
+	}
+	cwd = filepath.Join(directory, "cwd")
+	// Harnesses look for project files in each parent up to a `.git`. An empty
+	// one ends that search here, should the worker root lie in a repository.
+	if err := os.MkdirAll(filepath.Join(cwd, ".git"), 0o755); err != nil {
+		reviewerRemoveDirectory(directory)
+		return "", "", err
+	}
+	return directory, cwd, nil
+}
+
+// reviewerStageHome stages the reviewer's private home in its directory, from
+// the session's: the login and provider settings, without the session's hooks,
+// permission exceptions, or MCP registrations. It points environment and args
+// at the new home. Where a harness would ask before reading the workspace from
+// another directory, the home also lets it read there. An environment that
+// names no harness home gets none.
+func reviewerStageHome(directory string, spec *LaunchSpec, environment map[string]string, args []string) error {
+	harness := spec.Harness
 	value, ok := core.LookupEnvironment(environment, harness.HomeEnv())
 	if !ok {
 		// Standalone bridges can supply a self-contained command instead of
 		// a worker-staged harness profile.
-		return "", nil
+		return nil
 	}
 	source := harness.HomeFromEnvironment(value)
-	homes := filepath.Join(root, reviewerHomesDirectory)
-	if err := os.MkdirAll(homes, 0o700); err != nil {
-		return "", err
-	}
-	// Each reviewer has a home of its own: a replacement can start while the
-	// reviewer it replaces is still being stopped.
-	profile, err := os.MkdirTemp(homes, "")
-	if err != nil {
-		return "", err
-	}
-	staged := false
-	defer func() {
-		if !staged {
-			reviewerRemoveProfile(profile)
-		}
-	}()
-	home := profile
+	home := filepath.Join(directory, "home")
 	if harness.NestedHome() {
-		home = filepath.Join(profile, harness.ProductLeaf())
+		home = filepath.Join(home, harness.ProductLeaf())
 	}
 	if err := os.MkdirAll(home, 0o755); err != nil {
-		return "", err
+		return err
 	}
 	_, apiKeyOnly := harness.APIKeyVariable()
 	if harness == core.HarnessKindKimi {
@@ -140,20 +155,20 @@ func reviewerProfileStage(root string, harness core.HarnessKind, environment map
 		credentials := filepath.Join(source, "credentials")
 		if _, err := os.Lstat(credentials); err == nil {
 			if err := core.InstallDirectoryLink(credentials, filepath.Join(home, "credentials")); err != nil {
-				return "", err
+				return err
 			}
 		} else if !errors.Is(err, fs.ErrNotExist) {
-			return "", err
+			return err
 		}
 		if err := reviewerCopyFile(source, home, "device_id"); err != nil {
-			return "", err
+			return err
 		}
 	} else if !apiKeyOnly && !harness.KeepsLoginsInDatabase() {
 		// OpenCode's logins live in the session's database, which refreshes
 		// them in place. The reviewer keeps using that database (see below)
 		// instead of importing a second copy of a rotating token.
 		if err := reviewerCopyFile(source, home, harness.CredentialFileName()); err != nil {
-			return "", err
+			return err
 		}
 	}
 	switch harness {
@@ -167,15 +182,15 @@ func reviewerProfileStage(root string, harness core.HarnessKind, environment map
 				config["model_catalog_json"] = core.Text(filepath.Join(source, catalog))
 			}
 		}); err != nil {
-			return "", err
+			return err
 		}
 	case core.HarnessKindClaude:
 		if err := reviewerStageJSON(source, home, ".claude.json", "mcpServers", "projects"); err != nil {
-			return "", err
+			return err
 		}
 		if err := reviewerStageJSON(source, home, "settings.json",
 			"hooks", "permissions", "enabledPlugins", "extraKnownMarketplaces"); err != nil {
-			return "", err
+			return err
 		}
 	case core.HarnessKindAntigravity:
 		homeArgs := harness.HomeCLIArgs(home)
@@ -190,12 +205,20 @@ func reviewerProfileStage(root string, harness core.HarnessKind, environment map
 			for _, key := range []string{"hooks", "mcp_servers", "plugins", "permission"} {
 				delete(config, key)
 			}
+			if harness == core.HarnessKindKimi {
+				// Kimi 2.10.0 writes inside its own Git worktree without asking,
+				// and the reviewer's working directory looks like one.
+				config["permission"] = map[string]any{"rules": []map[string]any{
+					{"pattern": "Write", "decision": "deny"},
+					{"pattern": "Edit", "decision": "deny"},
+				}}
+			}
 		}); err != nil {
-			return "", err
+			return err
 		}
 		if harness == core.HarnessKindGrok {
 			if err := reviewerCopyFile(source, home, "agent_id"); err != nil {
-				return "", err
+				return err
 			}
 		}
 	case core.HarnessKindOpenCode:
@@ -203,44 +226,47 @@ func reviewerProfileStage(root string, harness core.HarnessKind, environment map
 		// session's AGENTS.md, skills and other files there stay behind.
 		for _, file := range []string{"opencode.json", "opencode.jsonc"} {
 			if err := reviewerStageOpencodeConfig(source, home, file); err != nil {
-				return "", err
+				return err
 			}
 		}
 	case core.HarnessKindMuse, core.HarnessKindMuseNative:
 		if err := reviewerStageJSON(source, home, "settings.json", "hooks", "permissions"); err != nil {
-			return "", err
+			return err
 		}
 		if err := reviewerCopyFile(source, home, "trust.json"); err != nil {
-			return "", err
+			return err
 		}
 		catalog := filepath.Join(".data", "muse", "model-catalog")
 		if info, err := os.Stat(filepath.Join(source, catalog)); err == nil && info.IsDir() {
 			entries, err := os.ReadDir(filepath.Join(source, catalog))
 			if err != nil {
-				return "", err
+				return err
 			}
 			for _, entry := range entries {
 				if entry.Type().IsRegular() {
 					if err := reviewerCopyFile(source, home, filepath.Join(catalog, entry.Name())); err != nil {
-						return "", err
+						return err
 					}
 				}
 			}
 		}
 	case core.HarnessKindVibe:
-		// The API key is in the environment. The empty home also leaves the
-		// workspace untrusted, so Vibe will not load its rules or config.
+		// The API key is in the environment. No folder is trusted here, so
+		// Vibe loads no rules or configuration from one.
+		if err := reviewerStageVibeConfig(spec, home); err != nil {
+			return err
+		}
 	case core.HarnessKindCopilot:
 		// The login is in config.json, copied above. settings.json can grant
 		// URLs without asking, run hooks, add plugin marketplaces and open
 		// other local sessions to this one.
 		if err := reviewerStageJSON(source, home, "settings.json",
 			"hooks", "allowedUrls", "extraKnownMarketplaces", "enabledPlugins", "sessionManagementTools"); err != nil {
-			return "", err
+			return err
 		}
 	case core.HarnessKindDsh:
 		if err := reviewerStageDshHome(source, home); err != nil {
-			return "", err
+			return err
 		}
 		// DSH also reads the person's ~/.agents unless this names another
 		// directory; the private one has none.
@@ -249,7 +275,10 @@ func reviewerProfileStage(root string, harness core.HarnessKind, environment map
 		// Written afresh, because the session can edit its own copy. The key
 		// is in the environment.
 		if err := core.WriteMcodeHome(home, core.McodeProviderConfig+mcodeReviewerConfig); err != nil {
-			return "", err
+			return err
+		}
+		if err := core.AtomicWrite(filepath.Join(home, "permission.json"), []byte(mcodeReviewerPermissions)); err != nil {
+			return err
 		}
 	default:
 		panic(fmt.Sprintf("unknown harness kind %q", string(harness)))
@@ -266,8 +295,32 @@ func reviewerProfileStage(root string, harness core.HarnessKind, environment map
 			removeEnvKey(environment, "XDG_DATA_HOME")
 		}
 	}
-	staged = true
-	return profile, nil
+	return nil
+}
+
+// reviewerStageVibeConfig lets the reviewer's Vibe read the workspace, which
+// is not its working directory. The grants are Vibe 3.2.7's own encoding of a
+// read-only path grant. Neither changes which commands run without asking:
+// Vibe's built-in list of read-only commands decides that, as it does for a
+// Vibe that works in the workspace. A read grant would also cover the `.env`
+// files Vibe asks about there, so those are denied.
+func reviewerStageVibeConfig(spec *LaunchSpec, home string) error {
+	roots, err := vibeWorkspaceRoots(spec)
+	if err != nil {
+		return err
+	}
+	grants := make([]string, len(roots))
+	for index, root := range roots {
+		grants[index] = "vibe-path-read:directory_recursive:" + core.Text(root)
+	}
+	var body bytes.Buffer
+	if err := toml.NewEncoder(&body).Encode(map[string]any{"tools": map[string]any{
+		"read_file": map[string]any{"allowlist": grants, "denylist": []string{"*/.[eE][nN][vV]*"}},
+		"bash":      map[string]any{"allowlist_extra": grants},
+	}}); err != nil {
+		return err
+	}
+	return core.AtomicWrite(filepath.Join(home, "config.toml"), body.Bytes())
 }
 
 // reviewerStageDshHome writes the reviewer's DSH home: no native sub-agents,
@@ -386,9 +439,11 @@ func reviewerCopyFile(source, home, file string) error {
 	return core.AtomicWrite(filepath.Join(home, file), data)
 }
 
+// reviewerStageTOML writes the reviewer's config.toml: the session's after edit.
+// A session without one still gets the reviewer's own restrictions.
 func reviewerStageTOML(source, home string, edit func(config map[string]any)) error {
-	data, ok, err := reviewerReadOptional(filepath.Join(source, "config.toml"))
-	if err != nil || !ok {
+	data, _, err := reviewerReadOptional(filepath.Join(source, "config.toml"))
+	if err != nil {
 		return err
 	}
 	config := map[string]any{}

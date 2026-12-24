@@ -362,7 +362,14 @@ func opencodeReviewerEnvironment(environment map[string]string) (map[string]stri
 		}))
 	}
 	reviewer := maps.Clone(environment)
-	applyEnvOverrides(reviewer, map[string]string{opencodeContent: document.String()})
+	// OpenCode looks for a project configuration in every parent directory,
+	// past a `.git`. OPENCODE_CONFIG_PROJECT_DISABLE would override the
+	// setting that turns that off.
+	removeEnvKey(reviewer, "OPENCODE_CONFIG_PROJECT_DISABLE")
+	applyEnvOverrides(reviewer, map[string]string{
+		opencodeContent:                   document.String(),
+		"OPENCODE_DISABLE_PROJECT_CONFIG": "1",
+	})
 	return reviewer, nil
 }
 

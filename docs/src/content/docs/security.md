@@ -204,8 +204,11 @@ and retained evidence for a structured decision. This reviewer has no tools
 or file access. If no direct utility model is configured, the worker starts a
 separate session using the same harness, login, and model. It removes
 session-owned mailbox hooks and MCP registrations, supplies no MCP servers or
-client tools, and refuses its permission requests. This reviewer can inspect
-files where the harness allows reads. A review already waiting for the daemon
+client tools, and refuses its permission requests. The reviewer has a private
+harness home and works in an empty directory of its own, so it does not load
+instructions, settings, hooks, or MCP servers that a project defines for the
+harness. It inspects workspace files by absolute path, where the harness allows
+reads. A review already waiting for the daemon
 keeps its request if the daemon restarts.
 
 The utility and ACP reviewers see:
