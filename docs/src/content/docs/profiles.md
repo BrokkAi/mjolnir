@@ -844,6 +844,7 @@ These stay:
   pattern, or rules inside Grok's `[[version_overrides]]`. Mjolnir recognizes
   the forms in the table, as each harness documents them, and changes nothing
   else.
+- Every rule in a file Mjolnir cannot parse. The daemon log then has a warning.
 - Everything in a Muse or MiniMax Code profile: neither has a setting known to
   allow a path.
 

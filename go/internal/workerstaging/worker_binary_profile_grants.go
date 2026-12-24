@@ -39,12 +39,15 @@ func OmitProfilePathGrants(harness core.HarnessKind, home string, backend *core.
 		if errors.Is(err, os.ErrNotExist) || err == nil && len(bytes.TrimSpace(data)) == 0 {
 			continue
 		}
-		if err != nil {
-			return nil, err
+		var output []byte
+		var omitted []string
+		if err == nil {
+			output, omitted, err = file.omit(data)
 		}
-		output, omitted, err := file.omit(data)
 		if err != nil {
-			return nil, fmt.Errorf("read the path rules in the profile's %s: %w", file.path, err)
+			// The harness may read a file Mjolnir cannot, or start without it.
+			slog.Warn("could not read the path rules of a profile's file, so the session gets it unchanged", "file", file.path, "error", err)
+			continue
 		}
 		if len(omitted) == 0 {
 			continue
@@ -245,12 +248,7 @@ func omitFromOpencode(data []byte) ([]byte, []string, error) {
 		}
 	}
 	output, omitted, err := omitFromJSON(grants)(data)
-	if err != nil {
-		// OpenCode warns about a file it cannot read and starts without it.
-		slog.Warn("could not read the path rules of an OpenCode configuration file, so the session gets it unchanged", "error", err)
-		return nil, nil, nil
-	}
-	return []byte(restore(string(output))), omitted, nil
+	return []byte(restore(string(output))), omitted, err
 }
 
 // opencodeResourcePath reads a member of an action's table: a path, which can
@@ -274,8 +272,8 @@ func antigravityRulePath(key string, entry any) string {
 func vibeEncodedPath(key string, entry any) string {
 	text, _ := entry.(string)
 	kind, rest, _ := strings.Cut(text, ":")
-	_, path, _ := strings.Cut(rest, ":")
-	if kind != "vibe-path" && kind != "vibe-path-read" {
+	scope, path, _ := strings.Cut(rest, ":")
+	if kind != "vibe-path" && kind != "vibe-path-read" || scope != "exact" && scope != "directory_recursive" {
 		return ""
 	}
 	return plainPath(key, path)
@@ -494,7 +492,7 @@ func omitDshWritableRoots(data []byte) ([]byte, []string, error) {
 				})
 			}
 			visit(member(entry, "insert"))
-			if group := member(entry, "group"); group != nil && group.Value == "true" {
+			if group := member(entry, "group"); group != nil && strings.EqualFold(group.Value, "true") {
 				visit(config)
 			}
 		}

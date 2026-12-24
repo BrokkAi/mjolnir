@@ -1,6 +1,7 @@
 package workerstaging
 
 import (
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -133,7 +134,7 @@ denylist = ["/etc/*"]
 allowlist_extra = ["~/notes.md"]
 [tools.bash]
 allowlist = ["vibe-path:exact:/data/x"]
-allowlist_extra = ["cat /tmp/x", "/usr/bin/make"]
+allowlist_extra = ["cat /tmp/x", "/usr/bin/make", "vibe-path:other:/data"]
 `, `
 since = 2026-12-24
 [tools.read_file]
@@ -143,7 +144,7 @@ denylist = ["/etc/*"]
 allowlist_extra = []
 [tools.bash]
 allowlist = []
-allowlist_extra = ["cat /tmp/x", "/usr/bin/make"]
+allowlist_extra = ["cat /tmp/x", "/usr/bin/make", "vibe-path:other:/data"]
 `, []string{"/data/x", "/tmp/*", `C:\data`, "~/notes.md"},
 		},
 		{
@@ -217,7 +218,7 @@ pattern = "/etc/**"
 - id: rows
   config: [{id: sandbox-policy, config: {additionalWritableRoots: [/kept]}}]
 - id: tools
-  group: true
+  group: True
   config:
     - id: sandbox-policy
       config: {additionalWritableRoots: [/group, ./out]}
@@ -238,7 +239,7 @@ pattern = "/etc/**"
 - id: rows
   config: [{id: sandbox-policy, config: {additionalWritableRoots: [/kept]}}]
 - id: tools
-  group: true
+  group: True
   config:
     - id: sandbox-policy
       config: {additionalWritableRoots: [./out]}
@@ -287,14 +288,25 @@ pattern = "/etc/**"
 	}
 }
 
-// OpenCode starts without a file it cannot read, so the session must too.
-func TestAnOpenCodeFileMjolnirCannotReadDoesNotStopTheSession(t *testing.T) {
+// The harness may read a file Mjolnir cannot, or start without it, so the
+// session must start too: a directory, a syntax error, and TOML 1.1.
+func TestAProfileFileMjolnirCannotReadDoesNotStopTheSession(t *testing.T) {
 	home := t.TempDir()
-	path := filepath.Join(home, "opencode.json")
-	const profile = `{"timeout": , "permission": {"read": {"/data/*": "allow"}}}`
-	writeFixture(t, path, []byte(profile))
+	if err := os.Mkdir(filepath.Join(home, "opencode.jsonc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	backend := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalPodman}
-	if omitted, err := OmitProfilePathGrants(core.HarnessKindOpenCode, home, &backend); err != nil || len(omitted) != 0 || readFixture(t, path) != profile {
-		t.Fatalf("omitted %q, %v; the file is now %s", omitted, err, readFixture(t, path))
+	for _, test := range []struct {
+		harness       core.HarnessKind
+		file, profile string
+	}{
+		{core.HarnessKindOpenCode, "opencode.json", `{"timeout": , "permission": {"read": {"/data/*": "allow"}}}`},
+		{core.HarnessKindGrok, "config.toml", "permission = {\n  allow = [\"Read(/data/**)\"],\n}\n"},
+	} {
+		path := filepath.Join(home, test.file)
+		writeFixture(t, path, []byte(test.profile))
+		if omitted, err := OmitProfilePathGrants(test.harness, home, &backend); err != nil || len(omitted) != 0 || readFixture(t, path) != test.profile {
+			t.Errorf("%s: omitted %q, %v; the file is now %s", test.file, omitted, err, readFixture(t, path))
+		}
 	}
 }
